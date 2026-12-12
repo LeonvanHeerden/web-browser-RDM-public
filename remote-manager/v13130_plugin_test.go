@@ -340,7 +340,12 @@ func TestV13130SetupAllApps(t *testing.T) {
 	bin := t.TempDir()
 	os.Symlink(node, filepath.Join(bin, "node"))
 	cmd := exec.Command("sh", script)
-	cmd.Env = []string{"HOME=" + home, "PATH=" + bin + ":/usr/bin:/bin", "WRM_MCP_TOKEN=" + tok}
+	// every home and app-data variable points into the test's own folder: on Windows Node
+	// takes the home from USERPROFILE and the Claude app config from APPDATA, and without
+	// them the setup wrote into the real user's claude_desktop_config.json
+	cmd.Env = []string{"HOME=" + home, "USERPROFILE=" + home, "APPDATA=" + filepath.Join(home, "AppData", "Roaming"),
+		"LOCALAPPDATA=" + filepath.Join(home, "AppData", "Local"), "XDG_CONFIG_HOME=" + filepath.Join(home, ".config"),
+		"PATH=" + bin + ":/usr/bin:/bin", "WRM_MCP_TOKEN=" + tok}
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("setup: %v\n%s", err, out)
