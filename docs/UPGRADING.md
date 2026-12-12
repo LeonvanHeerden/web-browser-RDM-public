@@ -2,6 +2,12 @@
 
 In general: replace the executable, AppImage or container image and keep the database and the encryption key. Database changes are additive, so the previous version still starts on the database after an upgrade. The notes below list what changes per version, newest first; see also the [changelog](../CHANGELOG.md).
 
+## Upgrading from v14.15.2
+
+- No database changes, no new settings.
+- MCP sessions stay 24 hours without requests (was one hour), and a request with a session id WRM no longer knows (after a restart) continues under the same valid token instead of answering 404; the audit log shows `mcp.resumed`.
+- Claude plugin 1.2.6: update the plugin (or download the Claude Desktop extension again) for the bridge that reopens one session for parallel calls.
+
 ## Upgrading from v14.15.1
 
 - No database or setting changes.

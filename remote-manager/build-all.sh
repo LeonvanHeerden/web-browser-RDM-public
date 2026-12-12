@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # ─────────────────────────────────────────────────────────────────────────────
-#  Web Remote Manager PRO v14.15.2 — build all platform binaries
+#  Web Remote Manager PRO v14.15.3 — build all platform binaries
 #  Run this from the repo root OR from inside remote-manager/
 #  Usage:  bash remote-manager/build-all.sh
 #          bash build-all.sh          (if you're already in remote-manager/)
@@ -20,7 +20,7 @@ warn() { echo -e "${YELLOW}⚠${NC} $*"; }
 die()  { echo -e "${RED}✗ ERROR:${NC} $*" >&2; exit 1; }
 
 echo ""
-echo "  Web Remote Manager PRO v14.15.2 — multiplatform build"
+echo "  Web Remote Manager PRO v14.15.3 — multiplatform build"
 echo "  =================================================="
 echo ""
 
@@ -44,26 +44,26 @@ if command -v git &>/dev/null; then
   _sha=$(git -C "$REPO_ROOT" rev-parse --short HEAD 2>/dev/null || true)
   [[ -n "$_sha" ]] && GIT_SHORT="-$_sha"
 fi
-VERSION="v14.15.2${GIT_SHORT}"
+VERSION="v14.15.3${GIT_SHORT}"
 ok "Build version: $VERSION"
 echo ""
 
 # ── 4. Target matrix ─────────────────────────────────────────────────────────
 # Format: "GOOS/GOARCH[/GOARM]/output-suffix"
 TARGETS=(
-  "linux/amd64//wrm-pro-v14.15.2-linux-amd64"
-  "linux/arm64//wrm-pro-v14.15.2-linux-arm64"
-  "linux/arm/7/wrm-pro-v14.15.2-linux-armv7"
-  "linux/arm/6/wrm-pro-v14.15.2-linux-armv6"
-  "linux/386//wrm-pro-v14.15.2-linux-386"
-  "darwin/amd64//wrm-pro-v14.15.2-darwin-amd64"
-  "darwin/arm64//wrm-pro-v14.15.2-darwin-arm64"
-  "windows/amd64//wrm-pro-v14.15.2-windows-amd64.exe"
-  "windows/arm64//wrm-pro-v14.15.2-windows-arm64.exe"
-  "android/arm64//wrm-pro-v14.15.2-android-arm64"
-  "freebsd/amd64//wrm-pro-v14.15.2-freebsd-amd64"
-  "freebsd/arm64//wrm-pro-v14.15.2-freebsd-arm64"
-  "openbsd/amd64//wrm-pro-v14.15.2-openbsd-amd64"
+  "linux/amd64//wrm-pro-v14.15.3-linux-amd64"
+  "linux/arm64//wrm-pro-v14.15.3-linux-arm64"
+  "linux/arm/7/wrm-pro-v14.15.3-linux-armv7"
+  "linux/arm/6/wrm-pro-v14.15.3-linux-armv6"
+  "linux/386//wrm-pro-v14.15.3-linux-386"
+  "darwin/amd64//wrm-pro-v14.15.3-darwin-amd64"
+  "darwin/arm64//wrm-pro-v14.15.3-darwin-arm64"
+  "windows/amd64//wrm-pro-v14.15.3-windows-amd64.exe"
+  "windows/arm64//wrm-pro-v14.15.3-windows-arm64.exe"
+  "android/arm64//wrm-pro-v14.15.3-android-arm64"
+  "freebsd/amd64//wrm-pro-v14.15.3-freebsd-amd64"
+  "freebsd/arm64//wrm-pro-v14.15.3-freebsd-arm64"
+  "openbsd/amd64//wrm-pro-v14.15.3-openbsd-amd64"
 )
 
 BUILT=()
@@ -116,6 +116,6 @@ echo ""
 ok "All ${#BUILT[@]} binaries ready in: $DIST_DIR/"
 echo ""
 echo "  Quick start:"
-echo "    chmod +x $DIST_DIR/wrm-pro-v14.15.2-linux-amd64"
-echo "    PORT=8080 $DIST_DIR/wrm-pro-v14.15.2-linux-amd64"
+echo "    chmod +x $DIST_DIR/wrm-pro-v14.15.3-linux-amd64"
+echo "    PORT=8080 $DIST_DIR/wrm-pro-v14.15.3-linux-amd64"
 echo ""

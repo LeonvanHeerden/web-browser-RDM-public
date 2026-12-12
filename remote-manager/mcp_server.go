@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -37,7 +38,7 @@ import (
 var mcpProtocolVersions = []string{"2025-11-25", "2025-06-18", "2025-03-26"}
 
 const (
-	mcpConnIdle        = time.Hour
+	mcpConnIdle        = 24 * time.Hour
 	mcpMaxConnsPerUser = 20
 	mcpMaxBody         = 4 << 20
 	// Tool work shares SSH, database and process resources with the WRM UI. Keep a
@@ -347,12 +348,15 @@ func mcpPost(w http.ResponseWriter, r *http.Request, g *mcpGrant) {
 		return
 	}
 	c := mcpConnFor(r, g)
+	if c == nil && r.Header.Get("Mcp-Session-Id") == "" {
+		writeRPC(w, 400, rpcErr(m.ID, -32000, "missing Mcp-Session-Id: initialize first"))
+		return
+	}
 	if c == nil {
-		if r.Header.Get("Mcp-Session-Id") == "" {
-			writeRPC(w, 400, rpcErr(m.ID, -32000, "missing Mcp-Session-Id: initialize first"))
-		} else {
-			writeRPC(w, 404, rpcErr(m.ID, -32001, "session not found: initialize again"))
-		}
+		c = mcpResumeConn(r, g)
+	}
+	if c == nil {
+		writeRPC(w, 404, rpcErr(m.ID, -32001, "session not found: initialize again"))
 		return
 	}
 	if v := r.Header.Get("MCP-Protocol-Version"); v != "" && !oneOf(v, mcpProtocolVersions...) {
@@ -372,6 +376,64 @@ func mcpPost(w http.ResponseWriter, r *http.Request, g *mcpGrant) {
 	default:
 		writeRPC(w, 400, rpcErr(nil, -32600, "invalid request"))
 	}
+}
+
+// mcpAddConn registers a new MCP session; a user's oldest session makes room at the limit.
+// It returns false when the id is already taken.
+func mcpAddConn(c *mcpConn) bool {
+	mcpConns.Lock()
+	if _, taken := mcpConns.m[c.id]; taken {
+		mcpConns.Unlock()
+		return false
+	}
+	n := 0
+	var oldest *mcpConn
+	for _, x := range mcpConns.m {
+		if x.userID == c.userID {
+			n++
+			if oldest == nil || x.lastSeenNs.Load() < oldest.lastSeenNs.Load() {
+				oldest = x
+			}
+		}
+	}
+	mcpConns.Unlock()
+	if n >= mcpMaxConnsPerUser && oldest != nil {
+		mcpDropConns(func(x *mcpConn) bool { return x == oldest })
+	}
+	c.lastSeenNs.Store(time.Now().UnixNano())
+	mcpConns.Lock()
+	defer mcpConns.Unlock()
+	if _, taken := mcpConns.m[c.id]; taken {
+		return false
+	}
+	mcpConns.m[c.id] = c
+	return true
+}
+
+var mcpSessionIDRe = regexp.MustCompile(`^[A-Za-z0-9_-]{32}$`)
+
+// mcpResumeConn continues an MCP session WRM no longer knows (WRM restarted, or the session
+// was idle too long) under the same, still valid AI connection, so that AI apps do not lose
+// their tools or ask the user to reconnect. The bearer token is the credential; the session
+// id only names the session. AI sessions opened through the old session are not restored,
+// and the app is treated as one that cannot ask for approvals itself.
+func mcpResumeConn(r *http.Request, g *mcpGrant) *mcpConn {
+	sid := r.Header.Get("Mcp-Session-Id")
+	if !mcpSessionIDRe.MatchString(sid) {
+		return nil
+	}
+	ver := r.Header.Get("MCP-Protocol-Version")
+	if !oneOf(ver, mcpProtocolVersions...) {
+		ver = "2025-06-18"
+	}
+	c := &mcpConn{id: sid, grantID: g.ID, userID: g.UserID, clientName: nonEmpty(g.ClientName, "MCP client"), protocol: ver,
+		ip: clientIP(r), created: time.Now(), elicits: map[string]mcpElicit{}, inflight: map[string]context.CancelFunc{}, opened: map[int64]bool{}}
+	if !mcpAddConn(c) {
+		return nil
+	}
+	auditLog(r, g.UserID, "mcp.resumed", c.clientName, map[string]interface{}{"mcp_grant": g.ID, "protocol": ver})
+	mcpNotifyUser(g.UserID)
+	return c
 }
 
 func mcpInitialize(w http.ResponseWriter, r *http.Request, g *mcpGrant, m rpcMsg) {
@@ -406,28 +468,10 @@ func mcpInitialize(w http.ResponseWriter, r *http.Request, g *mcpGrant, m rpcMsg
 			elicit = !urlOnly
 		}
 	}
-	mcpConns.Lock()
-	n := 0
-	var oldest *mcpConn
-	for _, c := range mcpConns.m {
-		if c.userID == g.UserID {
-			n++
-			if oldest == nil || c.lastSeenNs.Load() < oldest.lastSeenNs.Load() {
-				oldest = c
-			}
-		}
-	}
-	mcpConns.Unlock()
-	if n >= mcpMaxConnsPerUser && oldest != nil {
-		mcpDropConns(func(x *mcpConn) bool { return x == oldest })
-	}
 	c := &mcpConn{id: randomToken(24), grantID: g.ID, userID: g.UserID, clientName: name, clientVersion: truncateStr(p.ClientInfo.Version, 40),
 		protocol: ver, elicitation: elicit, ip: clientIP(r), created: time.Now(),
 		elicits: map[string]mcpElicit{}, inflight: map[string]context.CancelFunc{}, opened: map[int64]bool{}}
-	c.lastSeenNs.Store(time.Now().UnixNano())
-	mcpConns.Lock()
-	mcpConns.m[c.id] = c
-	mcpConns.Unlock()
+	mcpAddConn(c)
 	auditLog(r, g.UserID, "mcp.connected", name, map[string]interface{}{"mcp_grant": g.ID, "client": name, "version": c.clientVersion,
 		"protocol": ver, "elicitation": elicit, "scopes": strings.Join(g.Scopes, ","), "mode": g.Mode})
 	mcpNotifyUser(g.UserID)

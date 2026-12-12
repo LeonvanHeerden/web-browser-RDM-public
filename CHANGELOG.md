@@ -1,3 +1,9 @@
+## [14.15.3] - 2026-12-12
+
+### Fixed
+- **AI apps still asked to sign in again after a pause**: WRM dropped an MCP session after one hour without requests and forgot all sessions when it restarted. An AI app with an hourly or slower loop then got *404 session not found* on every call (eight parallel `open_session` calls at once) and the AI started a new sign-in. Now WRM continues a session it no longer knows under the same, still valid AI connection (only a well-formed id that no other session uses; audited as `mcp.resumed`; AI sessions opened through the old session are not restored), keeps idle sessions for 24 hours instead of one, and the WRM bridge reopens one session for all calls that fail at once, retries twice and tells the AI not to sign in again. Claude plugin 1.2.6.
+- Tests: `TestMCPResumeForgottenSession` and a bridge test with eight parallel calls after a lost session (`tools/test-mcpb-restart.js`).
+
 ## [14.15.2] - 2026-12-12
 
 ### Fixed

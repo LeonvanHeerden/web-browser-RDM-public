@@ -530,8 +530,7 @@ async function reinitializeWRM() {
   if (!reinitializePromise) {
     reinitializePromise = (async () => {
       if (!clientInit) throw new Error('WRM MCP client did not initialize');
-      session = '';
-      protocolVersion = '';
+      protocolVersion = ''; // the old session id stays until the new one replaces it
       const init = Object.assign({}, clientInit, {id: 'wrm-restart-' + Date.now()});
       await openWRM(init);
       const ack = await request('POST', JSON.stringify({jsonrpc: '2.0', method: 'notifications/initialized'}));
@@ -605,16 +604,22 @@ async function forward(raw, msg) {
   const isRequest = msg.id !== undefined && msg.id !== null && typeof msg.method === 'string';
   const fail = text => { log(text); if (isRequest) write(rpcError(msg.id, text)); };
   const transform = msg.method === 'tools/list' ? s => withConnectTool(s, msg.id) : s => s;
-  let res;
-  try { res = await request('POST', raw); } catch (e) { fail('WRM is not reachable at ' + url + ': ' + e.message + '. The saved sign-in is still valid: do not call wrm_connect, try again in a moment.'); return; }
-  let ct = String(res.headers['content-type'] || '');
-  if (res.statusCode === 202) { res.resume(); return; }
-  if (ct.startsWith('text/event-stream')) { await copyEvents(res, transform); return; }
-  let body = await readAll(res, ct.startsWith('application/json') ? MAX_BODY : 4096);
-  if (expiredWRMSession(res.statusCode, body)) {
+  let res, ct, body;
+  // WRM forgets an MCP session when it restarts or after a long idle time. Several calls that
+  // run at once then all get "session not found": the first starts one new session, the
+  // others reuse it (only a call that failed on the current session starts another one).
+  for (let attempt = 0; ; attempt++) {
+    if (reinitializePromise) await reinitializePromise.catch(() => {});
+    const used = session;
+    try { res = await request('POST', raw); } catch (e) { fail('WRM is not reachable at ' + url + ': ' + e.message + '. The saved sign-in is still valid: do not call wrm_connect, try again in a moment.'); return; }
+    ct = String(res.headers['content-type'] || '');
+    if (res.statusCode === 202) { res.resume(); return; }
+    if (ct.startsWith('text/event-stream')) { await copyEvents(res, transform); return; }
+    body = await readAll(res, ct.startsWith('application/json') ? MAX_BODY : 4096);
+    if (!expiredWRMSession(res.statusCode, body)) break;
+    if (attempt >= 2) { fail('WRM keeps losing the MCP session (' + url + '). The saved sign-in is still valid: do NOT call wrm_connect; try the call again in a moment.'); return; }
     try {
-      await reinitializeWRM();
-      res = await request('POST', raw);
+      if (session === used || !session) await reinitializeWRM();
     } catch (e) {
       lastError = e.message;
       session = '';
@@ -622,10 +627,6 @@ async function forward(raw, msg) {
       local(raw, msg);
       return;
     }
-    ct = String(res.headers['content-type'] || '');
-    if (res.statusCode === 202) { res.resume(); return; }
-    if (ct.startsWith('text/event-stream')) { await copyEvents(res, transform); return; }
-    body = await readAll(res, ct.startsWith('application/json') ? MAX_BODY : 4096);
   }
   if (res.statusCode !== 200 || !ct.startsWith('application/json')) { fail(httpFailure(res.statusCode, body)); return; }
   write(transform(body));

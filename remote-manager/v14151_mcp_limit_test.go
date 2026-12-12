@@ -28,3 +28,25 @@ func TestMCPMaxConnectionsPolicy(t *testing.T) {
 		t.Fatalf("the policy must limit the servers: %d %v", code, v)
 	}
 }
+
+// An MCP session WRM forgot (restart, long idle) continues under the same valid token, so AI
+// apps keep their tools; an unknown id of the wrong shape or another token's live session
+// is still refused.
+func TestMCPResumeForgottenSession(t *testing.T) {
+	e := newMCPEnv(t)
+	tok, _ := e.pat("read_only", []string{"read_logs"}, nil)
+	c := e.client(tok)
+	c.initialize(false)
+	sid := c.session
+	mcpDropConns(func(*mcpConn) bool { return true }) // WRM restarted
+	if names := strings.Join(c.toolNames(), ","); !strings.Contains(names, "list_connections") || c.session != sid {
+		t.Fatalf("the forgotten session did not continue: %s", names)
+	}
+	if mcpAuditCount("mcp.resumed", "") == 0 {
+		t.Error("the resumed session is not audited")
+	}
+	c.session = "short"
+	if code, _, _ := c.post(map[string]interface{}{"jsonrpc": "2.0", "id": 9, "method": "tools/list"}); code != 404 {
+		t.Fatalf("an invalid session id was accepted: %d", code)
+	}
+}

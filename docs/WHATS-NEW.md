@@ -2,6 +2,10 @@
 
 The [README](../README.md) shows the five latest versions. Earlier highlights are kept here, newest first; every change is in the [changelog](../CHANGELOG.md), and upgrade notes per version are in [UPGRADING.md](UPGRADING.md).
 
+## What's new in v14.14.0
+
+**Help is built in, in English and Croatian, and it can show you or do it for you.** **?** in the top bar (or **F1**; on phones in the account menu) opens Help on the side: 34 articles, one per feature, searchable with or without č, ć, š, ž, đ, and the article about the dialog you have open comes first. **⌖ Pick** lets you click any button, dialog or window (or drag a frame around an area) to see the articles about it and ask the **help AI** what it does. The help AI answers from the articles and never runs anything: when you ask it to do something it offers buttons such as *Open New connection (filled in)* or *Open app-01 with the AI assistant*, each saying exactly what it does. Error messages get a **?** that opens Help with the error. **🧭 Set up AI** is one page with a light per step (AI on, an AI service, help AI, AI apps). Adding an AI service now **connects to it and adds every model it offers** (every installed model for Ollama), and **⟳ Models** refreshes the list later. AI apps connected over MCP get the **wrm_help** tool to read the same help. The articles are also on GitHub: [docs/HELP.md](docs/HELP.md).
+
 ## What's new in v14.13.0
 
 **One import with a preview for every tool you come from.** *Settings → Data → Import from another tool* takes a file from **mRemoteNG** (XML or CSV, also old fully encrypted files), **Remote Desktop Manager** (CSV), **RDCMan** (`.rdg`), a Windows **`.rdp`** file, **MobaXterm**, **WinSCP** (with stored passwords), **Remmina**, an **OpenSSH config** or **PuTTY**. WRM recognises the format and shows every connection it would create, with folder and jump host, and what it would skip, before anything is saved. The same server in two folders comes over into both, and importing the same file again creates nothing new. See [Import from other tools](#import-from-other-tools).

@@ -322,3 +322,62 @@ test('Claude bridge keeps the saved tool list while WRM is down at start', async
   server.listen(port, '127.0.0.1');
   await new Promise(resolve => server.once('listening', resolve));
 });
+
+// WRM forgets the MCP session after a long idle time or a restart. Eight calls that arrive at
+// once must all succeed with one new session, without a new sign-in.
+test('Claude bridge reopens one WRM session for parallel calls after the session was lost', async t => {
+  let active = '';
+  let inits = 0;
+  const server = http.createServer(async (req, res) => {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : {};
+    if (body.method === 'initialize') {
+      active = 'sess-' + (++inits);
+      await new Promise(r => setTimeout(r, 30));
+      res.writeHead(200, {'Content-Type': 'application/json', 'Mcp-Session-Id': active});
+      res.end(JSON.stringify({jsonrpc: '2.0', id: body.id, result: {protocolVersion: '2025-06-18', capabilities: {tools: {}}, serverInfo: {name: 'wrm', version: '1'}}}));
+      return;
+    }
+    if (req.headers['mcp-session-id'] !== active) {
+      res.writeHead(404, {'Content-Type': 'application/json'});
+      res.end(JSON.stringify({jsonrpc: '2.0', id: body.id, error: {code: -32001, message: 'session not found: initialize again'}}));
+      return;
+    }
+    if (body.method === 'notifications/initialized') { res.writeHead(202); res.end(); return; }
+    await new Promise(r => setTimeout(r, 5 + Math.random() * 20));
+    res.writeHead(200, {'Content-Type': 'application/json'});
+    res.end(JSON.stringify({jsonrpc: '2.0', id: body.id, result: {content: [{type: 'text', text: 'opened ' + body.params.arguments.n}]}}));
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const fs = require('node:fs');
+  const os = require('node:os');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'wrm-mcpb-par-'));
+  t.after(() => fs.rmSync(dir, {recursive: true, force: true}));
+  const child = spawn(process.execPath, [bridge], {
+    env: {...process.env, WRM_MCP_URL: `http://127.0.0.1:${server.address().port}/mcp`, WRM_MCP_TOKEN: 'wrm_pat_test', WRM_MCP_CONFIG: path.join(dir, 'mcp.json')},
+    stdio: ['pipe', 'pipe', 'pipe'],
+  });
+  t.after(() => { if (!child.killed) child.kill(); });
+  child.stderr.resume();
+  const pending = new Map();
+  readline.createInterface({input: child.stdout}).on('line', line => {
+    let m;
+    try { m = JSON.parse(line); } catch (e) { return; }
+    if (m.id !== undefined && pending.has(String(m.id))) { pending.get(String(m.id))(m); pending.delete(String(m.id)); }
+  });
+  const send = m => new Promise((resolve, reject) => {
+    pending.set(String(m.id), resolve);
+    child.stdin.write(JSON.stringify(m) + '\n');
+    setTimeout(() => { if (pending.delete(String(m.id))) reject(new Error('timed out waiting for ' + m.id)); }, 8000).unref();
+  });
+  await send({jsonrpc: '2.0', id: 1, method: 'initialize', params: {protocolVersion: '2025-06-18', capabilities: {}, clientInfo: {name: 'par'}}});
+  assert.equal(inits, 1);
+  active = 'forgotten'; // WRM dropped the idle session
+  const calls = [];
+  for (let i = 0; i < 8; i++) calls.push(send({jsonrpc: '2.0', id: 10 + i, method: 'tools/call', params: {name: 'open_session', arguments: {n: i}}}));
+  const results = await Promise.all(calls);
+  results.forEach((r, i) => assert.equal(r.result && r.result.content[0].text, 'opened ' + i, JSON.stringify(r)));
+  assert.equal(inits, 2, 'one new session for all parallel calls');
+});

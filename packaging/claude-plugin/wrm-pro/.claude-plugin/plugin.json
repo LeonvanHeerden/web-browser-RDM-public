@@ -1,7 +1,7 @@
 {
   "name": "wrm-pro",
   "displayName": "WRM PRO",
-  "version": "1.2.5",
+  "version": "1.2.6",
   "description": "Work on your servers through WRM PRO: logs, files, services and commands under WRM's permissions, approvals and audit. No settings: type /wrm-pro:wrm, give the WRM address and approve the sign-in in the browser.",
   "author": {
     "name": "vedranius",

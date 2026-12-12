@@ -1,14 +1,20 @@
-## Web Remote Manager PRO v14.15.2 — Long PowerShell scripts on Windows servers
+## Web Remote Manager PRO v14.15.3 — AI apps keep their WRM connection through pauses and restarts
 
 ### Fixed
 
-- **Long PowerShell scripts**: on Windows servers the AI's `run_powershell` accepted only about 2400 characters, although its description says 8000. WRM now sends the script over the WinRM input stream, so scripts up to 8000 characters run.
+- **No more new sign-in after a pause**: an AI app that worked in cycles an hour or more apart found its WRM connection gone (*session not found*) and asked you to sign in again. WRM now keeps an idle AI connection's session for 24 hours and simply continues it after a restart, as long as the approved access is valid. Update the Claude plugin to 1.2.6 as well.
 
 ### Upgrade
 
-Use WRM's update action or replace the executable/container with the matching [v14.15.2](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.15.2) download. No database changes.
+Use WRM's update action or replace the executable/container with the matching [v14.15.3](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.15.3) download. No database changes.
 
 [Full changelog](CHANGELOG.md)
+
+## Included from v14.15.2 — Long PowerShell scripts on Windows servers
+
+#### Fixed
+
+- **Long PowerShell scripts**: on Windows servers the AI's `run_powershell` accepted only about 2400 characters, although its description says 8000. WRM now sends the script over the WinRM input stream, so scripts up to 8000 characters run.
 
 ## Included from v14.15.1 — AI apps stay connected, and more servers per AI connection
 
