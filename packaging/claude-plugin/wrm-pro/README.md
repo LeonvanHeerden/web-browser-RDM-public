@@ -70,14 +70,62 @@ servers of plugins, so for chat use WRM → Settings → AI connections → *Cla
 extension) or *All AI apps at once* (a script that also connects Claude Code, Codex, Gemini CLI,
 VS Code, Cursor, Windsurf and OpenCode with the same sign-in).
 
+## What the plugin runs and connects to
+
+Everything the plugin does is listed here; it has no hooks and no telemetry.
+
+- **The bridge** (`server/wrm.mcpb`) is started by the Claude app or Claude Code as a local MCP
+  server with `node`. It has no dependencies. Its readable source is
+  [`remote-manager/mcpb/server/index.js`](https://github.com/vedranius/web-browser-RDM-public/blob/main/remote-manager/mcpb/server/index.js);
+  the bundle is built reproducibly from that file, and the repository's tests fail if the
+  committed bundle differs from the source.
+- **Network:** the bridge connects only to the WRM address you give it (`/mcp` and WRM's OAuth
+  endpoints `/oauth/*` and `/.well-known/*`). It contacts no other host.
+- **Sign-in:** `wrm_connect` opens WRM's sign-in page in your default browser (`open`,
+  `xdg-open` or `rundll32 url.dll`) and listens on `127.0.0.1` on a random port only until the
+  browser returns the OAuth code (PKCE). Nothing listens on other interfaces.
+- **Files:** it reads and writes `~/.wrm/mcp.json` (WRM address and access token, readable only
+  by you) and `~/.wrm/mcp-tools.json` (the last tool list, so Claude keeps its tools while WRM is
+  unreachable). `WRM_MCP_CONFIG` moves both; an optional CA file (`ca_file`, `WRM_MCP_CA_FILE`)
+  is only read.
+- **Desktop notifications:** while WRM waits for your approval it shows a system notification
+  (PowerShell on Windows, `osascript` on macOS, `notify-send` on Linux).
+- **Not run by the plugin:** the same file has a `--setup` mode for WRM's "All AI apps at once"
+  script, which registers the bridge in other AI apps (with a backup of every file it edits).
+  It runs only when you start it yourself from WRM → Settings → AI connections.
+- **Skills and the command** are text instructions for Claude. They tell Claude to say what it
+  will run on a server and to wait for your approval; WRM enforces the same on its side.
+
 ## Privacy
 
-The plugin sends nothing anywhere on its own. The bridge talks only to the WRM address you give
-it, and WRM talks to your servers over SSH. The sign-in token is stored on your computer in
-`~/.wrm/mcp.json` (readable only by you) and never passes through the chat. Server passwords and
-keys stay in WRM and are never given to Claude. What Claude reads (command output, log lines,
-files) goes to the model provider of your Claude account, like anything else in the chat, after
-WRM's redaction. Revoke the access at any time in WRM → Settings → AI connections.
+This section is the privacy policy of the WRM PRO plugin.
+
+- **What is collected:** nothing by the plugin's author. The plugin sends no data to the author,
+  to Anthropic or to any third party. It has no analytics, telemetry or crash reporting.
+- **What is used and stored, and where:** the bridge stores the WRM address and an access token
+  in `~/.wrm/mcp.json` and WRM's tool list in `~/.wrm/mcp-tools.json` on your computer. Tool calls (for example a command, a log name, a file
+  path) go to your own WRM, which runs them on your servers over SSH or WinRM and keeps its own
+  audit log on your WRM server. Server passwords and keys stay in WRM and are never given to
+  Claude, and the token never passes through the chat.
+- **Third parties:** what Claude reads through WRM (command output, log lines, file content,
+  after WRM's redaction of secrets) becomes part of your conversation and is processed by
+  Anthropic like anything else in the chat, under your Claude account's terms. Nothing else
+  leaves your computer and your WRM.
+- **Retention:** the connection file stays until you delete it or sign in again; the token
+  expires after the lifetime you chose in WRM and can be revoked at any time in WRM → Settings →
+  AI connections. WRM's audit log follows your WRM's retention settings. The plugin keeps
+  nothing else.
+- **Who it is for:** system administrators; not intended for people under 18.
+- **Contact:** open an issue at
+  <https://github.com/vedranius/web-browser-RDM-public/issues>; report security problems as
+  described in [SECURITY.md](https://github.com/vedranius/web-browser-RDM-public/blob/main/SECURITY.md).
+
+## License
+
+WRM PRO and this plugin are source-available: free for noncommercial use and for internal use in
+companies and other organizations; see
+[LICENSE](https://github.com/vedranius/web-browser-RDM-public/blob/main/LICENSE) and
+[COMMERCIAL-LICENSE.md](https://github.com/vedranius/web-browser-RDM-public/blob/main/COMMERCIAL-LICENSE.md).
 
 ## Without the plugin
 
