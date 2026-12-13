@@ -1235,15 +1235,22 @@ func addonHTTPLogHandler(w http.ResponseWriter, userID int, admin bool, in addon
 	rows, err := db.Query(q+` ORDER BY id DESC LIMIT 50`, args...)
 	out := []addonHTTPLogEntry{}
 	if err == nil {
+		// user names are looked up after the rows are closed: a query inside an open rows
+		// loop holds a second pool connection and can exhaust the pool under load
 		defer rows.Close()
+		var uids []int
 		for rows.Next() {
 			var e addonHTTPLogEntry
 			var uid int
 			if rows.Scan(&e.At, &uid, &e.Method, &e.Origin, &e.Path, &e.Status, &e.Bytes, &e.MS, &e.Code) == nil {
-				if admin && uid != userID {
-					e.User = usernameOf(uid)
-				}
 				out = append(out, e)
+				uids = append(uids, uid)
+			}
+		}
+		rows.Close()
+		for i, uid := range uids {
+			if admin && uid != userID {
+				out[i].User = usernameOf(uid)
 			}
 		}
 	}

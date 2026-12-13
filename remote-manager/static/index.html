@@ -13573,12 +13573,12 @@ async function startDesktop(wo) {
     touch.onEach(['mousedown', 'mouseup', 'mousemove'], e => sendMouse(e.state));
   } catch (_) {}
   // Clipboard like an RDP client: the local clipboard goes to the remote one when the
-  // desktop gets focus or the pointer, and right before Ctrl+V / Shift+Insert.
+  // desktop gets focus and right before Ctrl+V / Shift+Insert (not on mere pointer entry, which
+  // made some browsers show a paste or permission prompt while just moving the mouse).
   desk.lastClip = '';
   desk.keyQ = Promise.resolve();
   const pushClip = () => deskPushClipboard(wo);
   wrap.addEventListener('focus', pushClip);
-  wrap.addEventListener('mouseenter', pushClip);
   const mods = new Set();
   const kb = new Guacamole.Keyboard(wrap);
   // Keys on the toolbar's own buttons (Enter, Space, Tab) stay local.
@@ -18037,6 +18037,12 @@ function renderTabs() {
     const a = active.getBoundingClientRect(), b = sc.getBoundingClientRect(), z = uiZ();
     if (a.left < b.left) sc.scrollLeft -= (b.left - a.left) / z + 8;
     else if (a.right > b.right) sc.scrollLeft += (a.right - b.right) / z + 8;
+  }
+  // ‹ › only when the tabs overflow (an empty strip showed them for nothing)
+  const sw = document.getElementById('tab-bar-scroll');
+  if (sw) {
+    const over = sw.scrollWidth > sw.clientWidth + 1;
+    document.querySelectorAll('#tab-bar-wrap > .tab-scroll-btn').forEach(b => { b.style.visibility = over ? '' : 'hidden'; });
   }
   enhanceTabScrollers();
 }

@@ -64,7 +64,7 @@ const wrmHelp = (() => {
   background: var(--bg2, #1e1e2e); border-left: 1px solid var(--border, #444); box-shadow: -6px 0 24px rgba(0,0,0,.35); font-size: 13px; }
 body.help-open #help-panel { display: flex; }
 #help-panel .hp-head { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-bottom: 1px solid var(--border, #444); }
-#help-panel .hp-search { padding: 8px 10px 4px; } #help-panel .hp-search input { width: 100%; }
+#help-panel .hp-search { padding: 8px 10px 4px; } #help-panel .hp-search input { width: 100%; padding: 6px 9px; background: var(--bg); color: var(--text); border: 1px solid var(--border2); border-radius: 7px; font: inherit; outline: none; } #help-panel .hp-search input:focus { border-color: var(--accent); }
 #help-panel .hp-tabs { display: flex; gap: 4px; padding: 4px 10px; } #help-panel .hp-tabs button { flex: 1; background: transparent; color: var(--text2); border: 1px solid var(--border, #444); padding: 4px; }
 #help-panel .hp-tabs button.on { background: var(--accent, #4a7); color: var(--accent-fg, #fff); border-color: transparent; }
 #help-panel .hp-body { flex: 1; overflow: auto; padding: 8px 12px; }

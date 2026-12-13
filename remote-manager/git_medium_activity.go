@@ -318,12 +318,24 @@ func mediumActivity(uid, limit int, withOutput bool) []mediumActivityRow {
 	q += ` ORDER BY id DESC LIMIT ?`
 	args = append(args, limit)
 	out := []mediumActivityRow{}
+	// settings and the viewer's role are read once, before the query: no nested queries
+	outMode, viewerAdmin := getSetting("medium_log_output"), isAdminUser(uid)
+	outputVisible := func(owner int, shared bool) bool {
+		switch outMode {
+		case "none":
+			return false
+		case "admins":
+			return viewerAdmin
+		}
+		return viewerAdmin || owner == uid || shared
+	}
 	rows, err := db.Query(q, args...)
 	if err != nil {
 		return out
 	}
 	defer rows.Close()
 	names := map[int]string{}
+	var owners []int
 	for rows.Next() {
 		var r mediumActivityRow
 		var owner, shared int
@@ -331,19 +343,24 @@ func mediumActivity(uid, limit int, withOutput bool) []mediumActivityRow {
 		if rows.Scan(&r.ID, &r.At, &owner, &r.Op, &r.Status, &r.Ms, &r.Detail, &r.Error, &steps, &output, &shared) != nil {
 			continue
 		}
-		if _, ok := names[owner]; !ok {
-			names[owner] = usernameOf(owner)
-		}
-		r.User, r.Mine, r.Shared = names[owner], owner == uid, shared == 1
+		r.Mine, r.Shared = owner == uid, shared == 1
+		owners = append(owners, owner)
 		if steps != "" {
 			json.Unmarshal([]byte(steps), &r.Steps)
 		}
-		if withOutput && output != "" && mediumOutputVisible(uid, owner, r.Shared) {
+		if withOutput && output != "" && outputVisible(owner, r.Shared) {
 			if v := decryptValue(output); v != "" {
 				r.Output = &v
 			}
 		}
 		out = append(out, r)
+	}
+	rows.Close() // user names after the rows are closed (no nested query on the pool)
+	for i, owner := range owners {
+		if _, ok := names[owner]; !ok {
+			names[owner] = usernameOf(owner)
+		}
+		out[i].User = names[owner]
 	}
 	return out
 }
