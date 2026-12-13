@@ -13,12 +13,16 @@
 
 Manage **SSH terminals, SFTP / FTP / FTPS files and RDP / VNC desktops**, Git service comparison and deployment, jump hosts, proxies, tunnels, BMC and serial consoles, keys and credentials, inventory imports, server-to-server transfers, notifications and collaboration with voice. AI tools can inspect logs and services, diagnose problems, run permitted commands and propose file changes with read-only, approval or limited automatic modes. WRM also provides sharing roles, 2FA, audit logs and session recordings. Run WRM as one self-hosted binary, a Docker container or a Linux AppImage.
 
-**Current version: v14.15.6** · [Download](https://github.com/vedranius/web-browser-RDM-public/releases/latest) · [Release notes](RELEASE_NOTES.md) · [Changelog](CHANGELOG.md) · [Wiki](https://github.com/vedranius/web-browser-RDM-public/wiki) · [Security](SECURITY.md) · [Architecture](ARCHITECTURE.md)
+**Current version: v14.15.7** · [Download](https://github.com/vedranius/web-browser-RDM-public/releases/latest) · [Release notes](RELEASE_NOTES.md) · [Changelog](CHANGELOG.md) · [Wiki](https://github.com/vedranius/web-browser-RDM-public/wiki) · [Security](SECURITY.md) · [Architecture](ARCHITECTURE.md)
 
 <p align="center">
   <a href="docs/video/wrm-pro-overview.mp4"><img src="docs/video/wrm-pro-overview.jpg" alt="WRM PRO overview video (1:45): terminals, files, monitoring, logs, chains, security, keys and themes" width="720"></a>
   <br><sub>▶ <a href="docs/video/wrm-pro-overview.mp4">Watch the 1:45 overview</a>, recorded in a simulated demo installation with invented servers and data. Music is original and generated for this video.</sub>
 </p>
+
+## What's new in v14.15.7
+
+**A sturdier server.** An unexpected error in a background job (monitoring, chains, notifications, mail, SIEM export) or in one session no longer stops WRM and every other user's terminals and desktops; the job restarts and the error is logged. A remote desktop whose browser vanished (laptop asleep, network gone) is closed after a few minutes instead of holding the server connection for a quarter of an hour, ending many sessions at once (lockdown, revocation) no longer waits for each one in turn, and stopping WRM closes sessions and their recordings cleanly.
 
 ## What's new in v14.15.6
 
@@ -35,10 +39,6 @@ Manage **SSH terminals, SFTP / FTP / FTPS files and RDP / VNC desktops**, Git se
 ## What's new in v14.15.3
 
 **AI apps keep their WRM connection through pauses and restarts.** WRM used to forget an AI app's MCP session after an hour without requests and on every restart, so an AI working in hourly cycles got *session not found* and asked you to sign in again. Idle sessions now last 24 hours, and WRM continues a forgotten session as long as the approved access is still valid.
-
-## What's new in v14.15.2
-
-**Long PowerShell scripts on Windows servers.** `run_powershell` now accepts scripts up to 8000 characters, as its description says, instead of stopping at about 2400. WRM sends the script to the server over the WinRM input stream, so the PowerShell command line stays short.
 
 ## 📜 License: free for personal use and as a work tool in companies
 
@@ -203,21 +203,21 @@ A short, fair comparison with tools sysadmins often use for the same job. It is 
 
    **Linux / macOS / FreeBSD / OpenBSD**
    ```bash
-   chmod +x wrm-pro-v14.15.6-linux-amd64
-   ./wrm-pro-v14.15.6-linux-amd64
+   chmod +x wrm-pro-v14.15.7-linux-amd64
+   ./wrm-pro-v14.15.7-linux-amd64
    ```
    On macOS, if Gatekeeper blocks the file: `xattr -d com.apple.quarantine wrm-pro-*-darwin-*`.
 
    **Windows** (PowerShell), or just double-click the `.exe`:
    ```powershell
-   .\wrm-pro-v14.15.6-windows-amd64.exe
+   .\wrm-pro-v14.15.7-windows-amd64.exe
    ```
 
    **Linux AppImage (x86_64 / ARM64)**
    ```bash
-   chmod +x wrm-pro-v14.15.6-linux-amd64.AppImage
-   ./wrm-pro-v14.15.6-linux-amd64.AppImage
-   # On ARM64 use wrm-pro-v14.15.6-linux-arm64.AppImage instead.
+   chmod +x wrm-pro-v14.15.7-linux-amd64.AppImage
+   ./wrm-pro-v14.15.7-linux-amd64.AppImage
+   # On ARM64 use wrm-pro-v14.15.7-linux-arm64.AppImage instead.
    ```
    Open **http://localhost:8080**. The AppImage runs in a terminal and binds to localhost by default; use `PORT` or `LISTEN_ADDR` to change that. Stop it with Ctrl+C. If FUSE is unavailable, run with `--appimage-extract-and-run`.
 
@@ -226,8 +226,8 @@ A short, fair comparison with tools sysadmins often use for the same job. It is 
    **Android (Termux)**
    ```bash
    pkg install wget
-   wget https://github.com/vedranius/web-browser-RDM-public/releases/download/v14.15.6/wrm-pro-v14.15.6-android-arm64
-   chmod +x wrm-pro-v14.15.6-android-arm64 && ./wrm-pro-v14.15.6-android-arm64
+   wget https://github.com/vedranius/web-browser-RDM-public/releases/download/v14.15.7/wrm-pro-v14.15.7-android-arm64
+   chmod +x wrm-pro-v14.15.7-android-arm64 && ./wrm-pro-v14.15.7-android-arm64
    ```
 
    **Docker**

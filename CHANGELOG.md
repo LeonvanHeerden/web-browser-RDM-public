@@ -1,3 +1,14 @@
+## [14.15.7] - 2026-12-13
+
+### Fixed
+- **A panic in a background goroutine ended the whole server.** Long-running loops (monitoring, status, notifications, guacd auto start, storage status, chains, mail, OIDC revalidation, LDAP sync, lockdown watch, SIEM export) now restart after a panic (`goSafeLoop`), and terminal, desktop, chain-check, monitoring-check and session-kill goroutines recover (`recoverGo`) after running their own cleanup; the panic and its stack are logged.
+- **A remote desktop whose browser disappeared stayed open** (guacd, jump tunnel and SSH) until TCP gave up, often 15 minutes or more: the desktop websocket now has a 3 minute read deadline (the browser pings far more often, also in a hidden tab).
+- **Ending many sessions at once** (lockdown, revocation, disabling a user) waited up to a minute per stalled client: sessions are now ended in parallel with a bounded wait. Stopping or restarting WRM ends terminals and desktops before the database closes, so their sessions and recordings are finalised instead of staying active until the next start.
+- Five handlers (session revoke, host key removal, SCIM token rotation and revocation, CLI reset decision) panicked on a nil result when the database was busy; they answer 503 now.
+- AI approval events are marshalled from a copy (data race with *later* and *run now*).
+- `ipmitool sol deactivate` before a Serial-over-LAN console has a 15 second timeout (an unreachable BMC held the terminal); upload requests accept at most 32 form fields; the Git relay transport stops waiting when its request is cancelled.
+- Tests: `v14157_robust_test.go` (loop restart after a panic, cleanup before recover, parallel session kill).
+
 ## [14.15.6] - 2026-12-13
 
 ### Fixed

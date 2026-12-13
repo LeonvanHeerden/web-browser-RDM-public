@@ -2,6 +2,10 @@
 
 The [README](../README.md) shows the five latest versions. Earlier highlights are kept here, newest first; every change is in the [changelog](../CHANGELOG.md), and upgrade notes per version are in [UPGRADING.md](UPGRADING.md).
 
+## What's new in v14.15.2
+
+**Long PowerShell scripts on Windows servers.** `run_powershell` now accepts scripts up to 8000 characters, as its description says, instead of stopping at about 2400. WRM sends the script to the server over the WinRM input stream, so the PowerShell command line stays short.
+
 ## What's new in v14.15.1
 
 **AI apps stay connected, and one AI connection can include up to 1000 servers.** When WRM did not answer while an AI app started the WRM plugin, the plugin offered only its sign-in tool and the app asked you to *Reconnect* although the sign-in was valid for days. It now keeps offering the WRM tools and connects on the next call. The fixed limit of 50 servers per AI connection is now a policy, *Servers per AI connection* (`ai_mcp_max_connections`, default 1000).

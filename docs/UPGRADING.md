@@ -2,6 +2,13 @@
 
 In general: replace the executable, AppImage or container image and keep the database and the encryption key. Database changes are additive, so the previous version still starts on the database after an upgrade. The notes below list what changes per version, newest first; see also the [changelog](../CHANGELOG.md).
 
+## Upgrading from v14.15.6
+
+- No database or setting changes.
+- A remote desktop tab that sends nothing for 3 minutes is closed by the server (normal browsers ping every few seconds, also in the background).
+- Stopping or restarting WRM now ends open terminals and desktops first; users see "WRM is stopping".
+- Upload requests with more than 32 form fields ignore the extra fields.
+
 ## Upgrading from v14.15.5
 
 - No database or setting changes.
