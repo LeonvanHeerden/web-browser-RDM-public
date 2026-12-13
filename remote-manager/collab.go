@@ -363,9 +363,25 @@ func shareWSHandler(w http.ResponseWriter, r *http.Request) {
 	touchParticipant(sa, p.ip)
 	go p.writer()
 
+	// Join under the rooms lock: the room may have been dropped by the last leaver since
+	// getRoom (the newcomer would sit in an orphaned room), and the "full" check above can
+	// race with other joiners.
+	rooms.Lock()
+	if cur := rooms.m[sa.Share.ID]; cur == nil {
+		rooms.m[sa.Share.ID] = rm
+	} else {
+		rm = cur
+	}
 	rm.mu.Lock()
+	if len(rm.parts) >= roomMaxParticipants {
+		rm.mu.Unlock()
+		rooms.Unlock()
+		p.send <- outMsg{close: true, code: 1013, reason: "The room is full"}
+		return
+	}
 	p.name = rm.uniqueNameLocked(base)
 	rm.parts[p.pid] = p
+	rooms.Unlock()
 	hist := make([]map[string]interface{}, len(rm.history))
 	copy(hist, rm.history)
 	p.sendJSON(map[string]interface{}{

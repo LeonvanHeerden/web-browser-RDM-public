@@ -1,6 +1,7 @@
 package main
 
 import (
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -62,5 +63,32 @@ func TestKillTerminalsParallel(t *testing.T) {
 	}
 	if d := time.Since(start); d > 6*time.Second {
 		t.Fatalf("kill took %v", d)
+	}
+}
+
+// Raw SQLite errors stay in the log; the API answers with a neutral message and status.
+func TestPublicDBError(t *testing.T) {
+	cases := []struct {
+		in   string
+		code int
+		want int
+	}{
+		{"constraint failed: UNIQUE constraint failed: credentials.name (2067)", 500, 409},
+		{"database is locked (5) (SQLITE_BUSY)", 500, 503},
+		{"SQL logic error: no such column: foo (1)", 500, 500},
+		{"connection refused", 500, 500},
+		{"UNIQUE constraint failed: x", 400, 400},
+	}
+	for _, c := range cases {
+		msg, code := publicDBError(c.in, c.code)
+		if code != c.want {
+			t.Errorf("%q: status %d, want %d", c.in, code, c.want)
+		}
+		if c.code >= 500 && c.in != "connection refused" && strings.Contains(msg, "constraint") {
+			t.Errorf("%q leaked: %q", c.in, msg)
+		}
+	}
+	if msg, _ := publicDBError("connection refused", 500); msg != "connection refused" {
+		t.Errorf("non-database error changed: %q", msg)
 	}
 }

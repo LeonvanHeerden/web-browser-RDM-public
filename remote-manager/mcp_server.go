@@ -823,6 +823,15 @@ func mcpToolsCall(w http.ResponseWriter, r *http.Request, c *mcpConn, g *mcpGran
 	progress := 0
 	elicited := map[string]bool{}
 	asked := map[string]string{} // approval id → id of WRM's question in the app
+	// questions still open when the call ends (timed out, expired, result first) are
+	// forgotten here, or c.elicits grows for the life of the MCP connection
+	defer func() {
+		c.mu.Lock()
+		for _, eid := range asked {
+			delete(c.elicits, eid)
+		}
+		c.mu.Unlock()
+	}()
 	for {
 		select {
 		case res := <-done:

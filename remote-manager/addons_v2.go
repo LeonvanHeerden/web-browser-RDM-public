@@ -640,13 +640,16 @@ func addonInstanceList(ref addonRef, userID int, all bool) []addonInstance {
 		}
 		in.Shared = in.OwnerID == 0
 		in.Mine = in.OwnerID == userID
-		if !in.Shared && !in.Mine {
-			in.Owner = usernameOf(in.OwnerID)
-		}
 		if state != "" {
 			in.Window = json.RawMessage(state)
 		}
 		out = append(out, in)
+	}
+	rows.Close() // owner names after the rows are closed (no nested query on the pool)
+	for i := range out {
+		if !out[i].Shared && !out[i].Mine {
+			out[i].Owner = usernameOf(out[i].OwnerID)
+		}
 	}
 	return out
 }

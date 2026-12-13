@@ -1146,6 +1146,7 @@ func exportProxies(userID int, withSecrets bool) []proxyExport {
 		return out
 	}
 	defer rows.Close()
+	var credIDs []*int
 	for rows.Next() {
 		p, err := scanProxy(rows)
 		if err != nil {
@@ -1155,13 +1156,17 @@ func exportProxies(userID int, withSecrets bool) []proxyExport {
 		if withSecrets {
 			e.Password = decryptValue(p.password)
 		}
-		if p.CredentialID != nil {
-			db.QueryRow(`SELECT name FROM credentials WHERE id=?`, *p.CredentialID).Scan(&e.CredentialRef)
-		}
 		if p.TunnelID != nil {
 			e.TunnelID = *p.TunnelID
 		}
 		out = append(out, e)
+		credIDs = append(credIDs, p.CredentialID)
+	}
+	rows.Close() // credential names after the rows are closed (no nested query on the pool)
+	for i, cid := range credIDs {
+		if cid != nil {
+			db.QueryRow(`SELECT name FROM credentials WHERE id=?`, *cid).Scan(&out[i].CredentialRef)
+		}
 	}
 	return out
 }

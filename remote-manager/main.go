@@ -39,7 +39,7 @@ import (
 var staticFiles embed.FS
 
 // AppVersion can be overridden at build time with -ldflags "-X main.AppVersion=..."
-var AppVersion = "v14.15.7"
+var AppVersion = "v14.15.8"
 
 const sessionCookieName = "wrm_session"
 
@@ -1777,9 +1777,35 @@ func createColumns(create string) []string {
 }
 
 func jsonError(w http.ResponseWriter, msg string, code int) {
+	msg, code = publicDBError(msg, code)
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(code)
 	json.NewEncoder(w).Encode(map[string]string{"error": msg})
+}
+
+// publicDBError keeps raw SQLite errors (table and column names, internal codes) out of
+// API answers: they are logged, a unique-constraint conflict becomes 409 and a busy
+// database 503, everything else a plain 500 message.
+func publicDBError(msg string, code int) (string, int) {
+	if code < 500 {
+		return msg, code
+	}
+	low := strings.ToLower(msg)
+	// one log line per error: line breaks in the error text are flattened
+	logged := strings.ReplaceAll(strings.ReplaceAll(msg, "\n", " "), "\r", " ")
+	switch {
+	case strings.Contains(low, "unique constraint failed"):
+		log.Printf("database conflict: %s", logged)
+		return "An entry with this name already exists", http.StatusConflict
+	case strings.Contains(low, "database is locked") || strings.Contains(low, "sqlite_busy"):
+		log.Printf("database busy: %s", logged)
+		return "Database busy, try again", http.StatusServiceUnavailable
+	case strings.Contains(low, "constraint failed") || strings.Contains(low, "sql logic error") ||
+		strings.Contains(low, "no such table") || strings.Contains(low, "no such column") || strings.Contains(low, "(sqlite_"):
+		log.Printf("database error: %s", logged)
+		return "Database error (details in the server log)", code
+	}
+	return msg, code
 }
 
 func jsonOK(w http.ResponseWriter, v interface{}) {
