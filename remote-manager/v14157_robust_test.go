@@ -29,8 +29,7 @@ func TestRecoverGoRunsCleanup(t *testing.T) {
 	go func() {
 		defer recoverGo("test goroutine")
 		defer func() { cleaned <- true }()
-		var m map[string]int
-		m["x"] = 1 // nil map write panics
+		panic("boom in a session goroutine")
 	}()
 	select {
 	case <-cleaned:
