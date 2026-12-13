@@ -233,6 +233,8 @@ func (t *gitRelayTransport) RoundTrip(req *http.Request) (*http.Response, error)
 				}
 			}
 			return relayHTTPResponse(req, res), nil
+		case <-req.Context().Done():
+			return nil, req.Context().Err()
 		case <-policy.C:
 			if !relaySourceAllowed(viewer, j.Source.ID) || !relayJobAccess(j) {
 				return nil, fmt.Errorf("shared Git source access was removed")

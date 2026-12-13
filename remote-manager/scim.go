@@ -20,6 +20,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"sort"
 	"strconv"
@@ -1126,7 +1127,12 @@ func apiAdminSCIMHandler(w http.ResponseWriter, r *http.Request) {
 		}
 		id := atoiOr(parts[0], 0)
 		tok, hash := newToken()
-		res, _ := db.Exec(`UPDATE scim_clients SET token_hash=?, revoked_at='' WHERE id=?`, hash, id)
+		res, err := db.Exec(`UPDATE scim_clients SET token_hash=?, revoked_at='' WHERE id=?`, hash, id)
+		if err != nil {
+			log.Printf("rotate SCIM token: %v", err)
+			jsonError(w, "Database busy, try again", 503)
+			return
+		}
 		if n, _ := res.RowsAffected(); n == 0 {
 			jsonError(w, "Not found", 404)
 			return
@@ -1178,7 +1184,12 @@ func apiAdminSCIMHandler(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		id := atoiOr(parts[0], 0)
-		res, _ := db.Exec(`UPDATE scim_clients SET revoked_at=? WHERE id=? AND revoked_at=''`, nowRFC(), id)
+		res, err := db.Exec(`UPDATE scim_clients SET revoked_at=? WHERE id=? AND revoked_at=''`, nowRFC(), id)
+		if err != nil {
+			log.Printf("revoke SCIM client: %v", err)
+			jsonError(w, "Database busy, try again", 503)
+			return
+		}
 		if n, _ := res.RowsAffected(); n == 0 {
 			jsonError(w, "Not found", 404)
 			return

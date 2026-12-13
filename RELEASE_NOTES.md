@@ -1,16 +1,25 @@
-## Web Remote Manager PRO v14.15.6 — Croatian everywhere, policies and confirmations
+## Web Remote Manager PRO v14.15.7 — A sturdier server
 
 ### Fixed
+
+- **One error no longer stops WRM**: an unexpected error in a background job or in one session is logged and the job restarts, instead of ending every user's terminals and desktops.
+- **Vanished browsers free their desktops**: a remote desktop whose browser went away (sleep, network loss) is closed after a few minutes instead of a quarter of an hour.
+- **Faster lockdown and clean stops**: ending many sessions at once no longer waits for each one in turn, and stopping WRM closes sessions and recordings cleanly.
+- Smaller fixes: no crash when the database is busy in five admin actions, a timeout for Serial-over-LAN start-up, a limit on upload form fields.
+
+### Upgrade
+
+Use WRM's update action or replace the executable/container with the matching [v14.15.7](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.15.7) download. No database or setting changes.
+
+[Full changelog](CHANGELOG.md)
+
+## Included from v14.15.6 — Croatian everywhere, policies and confirmations
+
+#### Fixed
 
 - **Croatian everywhere**: the server-to-server transfer, conflict and close dialogs, the connection form, the guest share password page, file manager messages and many tooltips are translated; a few Croatian texts that were still English are fixed.
 - **No offers that fail later**: with remote desktop or network tools switched off for you, RDP/VNC/Telnet and *Tools from here* are hidden; the Tools button stays while serial or proxies are allowed.
 - **Asks before it is too late**: deleting a locked session, clearing an addon secret and removing the screen-lock PIN ask first; new recovery codes say that the old ones stopped working.
-
-### Upgrade
-
-Use WRM's update action or replace the executable/container with the matching [v14.15.6](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.15.6) download. No database or setting changes.
-
-[Full changelog](CHANGELOG.md)
 
 ## Included from v14.15.5 — Interface size, terminal selection and remote desktop fixes
 

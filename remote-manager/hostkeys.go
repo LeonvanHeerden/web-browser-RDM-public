@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"log"
 	"net"
 	"net/http"
 	"strconv"
@@ -305,7 +306,12 @@ func apiAdminKnownHostsHandler(w http.ResponseWriter, r *http.Request) {
 		id, _ := strconv.Atoi(idStr)
 		var host string
 		db.QueryRow(`SELECT host FROM known_hosts WHERE id=?`, id).Scan(&host)
-		res, _ := db.Exec(`DELETE FROM known_hosts WHERE id=?`, id)
+		res, err := db.Exec(`DELETE FROM known_hosts WHERE id=?`, id)
+		if err != nil {
+			log.Printf("remove host key: %v", err)
+			jsonError(w, "Database busy, try again", 503)
+			return
+		}
 		if n, _ := res.RowsAffected(); n == 0 {
 			jsonError(w, "Not found", 404)
 			return

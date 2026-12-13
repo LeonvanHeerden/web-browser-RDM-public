@@ -621,7 +621,8 @@ func uploadRemoteFileHandler(w http.ResponseWriter, r *http.Request) {
 			val, _ := io.ReadAll(io.LimitReader(part, 64*1024))
 			if name == "relpath" {
 				relDir = string(val)
-			} else {
+			} else if _, seen := params[name]; seen || len(params) < 32 {
+				// a bounded number of form fields: the body itself is unlimited for uploads
 				params[name] = string(val)
 			}
 			continue

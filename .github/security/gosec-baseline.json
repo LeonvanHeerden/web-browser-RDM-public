@@ -62,7 +62,7 @@
   "G204 bitwarden.go cmd := exec.CommandContext(ctx, cli, append(args, \"--nointeraction\")...)",
   "G204 bmc.go cmd := exec.CommandContext(ctx, path, full...)",
   "G204 console.go cmd := exec.Command(path, args...)",
-  "G204 console.go deact := exec.Command(path, append(ipmiArgs(b, user), \"sol\", \"deactivate\")...)",
+  "G204 console.go deact := exec.CommandContext(dctx, path, append(ipmiArgs(b, user), \"sol\", \"deactivate\")...)",
   "G204 git_medium.go cmd := exec.CommandContext(ctx, binary, args...)",
   "G204 git_medium.go cmd := exec.CommandContext(ctx, mediumVenvPython(), \"-m\", \"uvicorn\", \"medium_wrapper:app\", \"--host\", \"127.0.0.1\", \"--port\", strconv.Itoa(port), \"--no-proxy-headers\", \"--no-access-log\")",
   "G204 git_medium.go cmd = exec.CommandContext(ctx, mediumDockerCLI(), mediumDockerStartArgs(uid, port, name, keys)...)",
@@ -269,6 +269,7 @@
   "G706 security.go log.Fatalf(\"ENCRYPTION_KEY_FILE %s: cannot read a key (at least 16 characters): %v\", p, err)",
   "G706 setupcode.go log.Print(msg)",
   "G710 mcp_oauth.go http.Redirect(w, r, u.String(), http.StatusFound)",
-  "G710 security.go http.Redirect(w, r, target, http.StatusFound)"
+  "G710 security.go http.Redirect(w, r, target, http.StatusFound)",
+  "G706 safego.go log.Printf(\"panic in %s (recovered): %v\\n%s\", name, r, debug.Stack())"
  ]
 }
