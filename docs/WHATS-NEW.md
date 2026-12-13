@@ -2,6 +2,10 @@
 
 The [README](../README.md) shows the five latest versions. Earlier highlights are kept here, newest first; every change is in the [changelog](../CHANGELOG.md), and upgrade notes per version are in [UPGRADING.md](UPGRADING.md).
 
+## What's new in v14.14.1
+
+**A wiki with a screenshot of every feature, in English and Croatian.** The [wiki](https://github.com/vedranius/web-browser-RDM-public/wiki) has a page for every help article with a picture of the feature it explains, a home page per language, a keyword index, what's new, the comparison with other tools and the quick start. It is rebuilt automatically, screenshots included, whenever the help or the interface changes, so it always matches the current version. *Open it* in Help now always opens the requested administration tab.
+
 ## What's new in v14.14.0
 
 **Help is built in, in English and Croatian, and it can show you or do it for you.** **?** in the top bar (or **F1**; on phones in the account menu) opens Help on the side: 34 articles, one per feature, searchable with or without č, ć, š, ž, đ, and the article about the dialog you have open comes first. **⌖ Pick** lets you click any button, dialog or window (or drag a frame around an area) to see the articles about it and ask the **help AI** what it does. The help AI answers from the articles and never runs anything: when you ask it to do something it offers buttons such as *Open New connection (filled in)* or *Open app-01 with the AI assistant*, each saying exactly what it does. Error messages get a **?** that opens Help with the error. **🧭 Set up AI** is one page with a light per step (AI on, an AI service, help AI, AI apps). Adding an AI service now **connects to it and adds every model it offers** (every installed model for Ollama), and **⟳ Models** refreshes the list later. AI apps connected over MCP get the **wrm_help** tool to read the same help. The articles are also on GitHub: [docs/HELP.md](docs/HELP.md).

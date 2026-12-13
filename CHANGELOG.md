@@ -1,3 +1,14 @@
+## [14.15.4] - 2026-12-13
+
+### Fixed
+- **Terminal selection picked the wrong (often empty) lines** when *Appearance → Interface size* was not 100 % or the terminal sat in a scaled Workboard tile: xterm.js maps the pointer with its own unzoomed cell size, so the error grew towards the bottom of a tall or docked pane. Terminals (also Web Serial) now undo the zoom of their ancestors and scale the font instead (`termUnzoom`), and refit when the size changes.
+- **The page could jump up and down while working in a remote desktop**: under a zoom the page was taller or shorter than the window (`100vh` scales with CSS zoom) and could be scrolled by scripts; the tab bar called `scrollIntoView`, which scrolls every ancestor, on every click, and a desktop click focused the window twice. `body`/`#layout` now use `100%` with `overflow: clip`, the tab strip scrolls only itself, and a desktop click focuses once.
+- **Dialogs, menus and drags under a zoom**: `vh`/`vw` in CSS are divided by the zoom (`--uiz`), so Settings, New connection, Storage, Chains and the Panels menu stay inside the window; the dialog ▁ ⤢ ↺ bar and resize grip, context menus and top-bar menus are placed at the pointer; windows, floating panels, the transfer box, monitoring log panels, the sidebar, the right panel and the bottom dock move exactly as far as the pointer.
+- **Remote desktop keyboard**: held keys (Alt, Ctrl) are released on both sides when the desktop loses focus (Alt+Tab); Esc and Alt+N typed into a desktop no longer also close WRM panels or open a window; Enter and Space on the desktop toolbar work; clicking a desktop's tab gives it the keyboard, also after copying; a reconnect starts on fresh elements instead of piling up listeners of the previous client; the toolbar no longer wraps to a second line (which rescaled the picture).
+- **Closing and leaving**: closing a window with a connected desktop and leaving the page with open desktops now ask first, like SSH (texts translated).
+- A terminal's selection timer is cleared when it closes; a duplicate `copyText` was removed.
+- Tests: `tools/test-term-zoom.js` (selection near the bottom of a tall terminal and a window drag at 80, 100, 125 and 150 %).
+
 ## [14.15.3] - 2026-12-12
 
 ### Fixed
