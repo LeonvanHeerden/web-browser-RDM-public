@@ -1268,7 +1268,9 @@ func (s *aiSession) requestApproval(ctx context.Context, call aiToolCall, pl *ai
 		}
 	}
 	s.pending[a.ID] = a
-	s.emitLocked("approval_required", map[string]interface{}{"approval": a})
+	// a copy: Later, Expires and RunNow change under s.mu while subscribers marshal the event
+	snap := *a
+	s.emitLocked("approval_required", map[string]interface{}{"approval": &snap})
 	s.mu.Unlock()
 	s.notifyMCP()
 	s.audit(nil, "ai.approval_requested", map[string]interface{}{"approval": a.ID, "tool": call.Name, "command": redactText(truncateStr(a.Command, 1000)),
@@ -1330,7 +1332,10 @@ func (s *aiSession) requestApproval(ctx context.Context, call aiToolCall, pl *ai
 	s.audit(nil, action, d)
 	s.emit("approval_resolved", map[string]interface{}{"approval_id": a.ID, "call_id": call.ID, "outcome": r.Outcome, "edited": r.Edited, "by": r.ByName, "via": r.Via, "later": r.Deferred})
 	if r.Deferred {
-		s.emit("approval_deferred", map[string]interface{}{"approval": a})
+		s.mu.Lock()
+		snap := *a
+		s.mu.Unlock()
+		s.emit("approval_deferred", map[string]interface{}{"approval": &snap})
 	}
 	s.notifyMCP()
 	s.transcript("decision", nonEmpty(r.ByName, "WRM"), r.Outcome+map[bool]string{true: " (edited)", false: ""}[r.Edited], d)

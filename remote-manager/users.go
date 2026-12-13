@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"strconv"
 	"strings"
@@ -1067,7 +1068,12 @@ func apiAuthSessionsHandler(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		id, _ := strconv.Atoi(idStr)
-		res, _ := db.Exec(`DELETE FROM auth_sessions WHERE id=? AND user_id=?`, id, s.UserID)
+		res, err := db.Exec(`DELETE FROM auth_sessions WHERE id=? AND user_id=?`, id, s.UserID)
+		if err != nil {
+			log.Printf("revoke session: %v", err)
+			jsonError(w, "Database busy, try again", 503)
+			return
+		}
 		n, _ := res.RowsAffected()
 		if n == 0 {
 			jsonError(w, "Not found", 404)

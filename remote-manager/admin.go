@@ -61,8 +61,22 @@ func killTerminals(filter func(*termSession) bool, reason string) int {
 		}
 	}
 	terms.Unlock()
+	// In parallel: a kill tells the browser why under a write deadline, so one stalled client
+	// must not hold up a lockdown or revocation of every other session.
+	var wg sync.WaitGroup
 	for _, t := range list {
-		t.kill(reason)
+		wg.Add(1)
+		go func(t *termSession) {
+			defer wg.Done()
+			defer recoverGo("session kill")
+			t.kill(reason)
+		}(t)
+	}
+	done := make(chan struct{})
+	go func() { wg.Wait(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
 	}
 	return len(list)
 }

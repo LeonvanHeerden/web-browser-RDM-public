@@ -46,6 +46,11 @@ import (
 
 const guacRecordingFormat = "guacamole+gzip"
 
+// guacReadIdle ends a desktop session whose browser sent nothing (not even its internal
+// pings) for this long. Chrome throttles timers of a hidden tab to about once a minute, so
+// the limit stays well above that.
+const guacReadIdle = 3 * time.Minute
+
 var errGuacSyntax = errors.New("guacamole protocol error")
 
 // guacEncode builds one instruction: LENGTH.VALUE,LENGTH.VALUE,…; (lengths in characters).
@@ -647,6 +652,7 @@ func desktopWSHandler(w http.ResponseWriter, r *http.Request) {
 	// a first frame in time WRM ends the session with a message that says where it hangs.
 	var firstFrame atomic.Bool
 	go func() {
+		defer recoverGo("desktop session")
 		wait := time.Duration(desktopFirstFrameTimeout.Load())
 		tm := time.NewTimer(wait)
 		defer tm.Stop()
@@ -668,6 +674,7 @@ func desktopWSHandler(w http.ResponseWriter, r *http.Request) {
 
 	// guacd → browser: complete instructions, batched into WebSocket messages.
 	go func() {
+		defer recoverGo("desktop session")
 		defer finish()
 		var batch bytes.Buffer
 		for {
@@ -708,8 +715,13 @@ func desktopWSHandler(w http.ResponseWriter, r *http.Request) {
 
 	// browser → guacd: allowed instructions only; internal pings are answered here.
 	go func() {
+		defer recoverGo("desktop session")
 		defer finish()
 		for {
+			// The browser pings every few hundred milliseconds: a client that vanished without
+			// closing (sleep, NAT drop) ends the session after a few minutes instead of holding
+			// guacd, the jump tunnel and the SSH connection until TCP gives up.
+			_ = ws.SetReadDeadline(time.Now().Add(guacReadIdle))
 			_, msg, err := ws.ReadMessage()
 			if err != nil {
 				return

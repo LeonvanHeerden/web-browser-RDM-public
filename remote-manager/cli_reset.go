@@ -3,6 +3,7 @@ package main
 import (
 	"database/sql"
 	"fmt"
+	"log"
 	"net/http"
 	"os"
 	"strconv"
@@ -313,7 +314,12 @@ func apiAdminCLIResetsHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	newStatus := map[string]string{"approve": "approved", "reject": "rejected"}[parts[1]]
-	res, _ := db.Exec(`UPDATE cli_reset_requests SET status=?, decided_by=?, decided_at=? WHERE id=? AND status='pending'`, newStatus, me, time.Now().UTC().Format(time.RFC3339), id)
+	res, err := db.Exec(`UPDATE cli_reset_requests SET status=?, decided_by=?, decided_at=? WHERE id=? AND status='pending'`, newStatus, me, time.Now().UTC().Format(time.RFC3339), id)
+	if err != nil {
+		log.Printf("decide reset request: %v", err)
+		jsonError(w, "Database busy, try again", 503)
+		return
+	}
 	if n, _ := res.RowsAffected(); n != 1 {
 		jsonError(w, "This request was already decided", 409)
 		return
