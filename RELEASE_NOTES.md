@@ -1,18 +1,26 @@
-## Web Remote Manager PRO v14.15.5 — Interface size, terminal selection and remote desktop fixes
+## Web Remote Manager PRO v14.15.6 — Croatian everywhere, policies and confirmations
 
 ### Fixed
+
+- **Croatian everywhere**: the server-to-server transfer, conflict and close dialogs, the connection form, the guest share password page, file manager messages and many tooltips are translated; a few Croatian texts that were still English are fixed.
+- **No offers that fail later**: with remote desktop or network tools switched off for you, RDP/VNC/Telnet and *Tools from here* are hidden; the Tools button stays while serial or proxies are allowed.
+- **Asks before it is too late**: deleting a locked session, clearing an addon secret and removing the screen-lock PIN ask first; new recovery codes say that the old ones stopped working.
+
+### Upgrade
+
+Use WRM's update action or replace the executable/container with the matching [v14.15.6](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.15.6) download. No database or setting changes.
+
+[Full changelog](CHANGELOG.md)
+
+## Included from v14.15.5 — Interface size, terminal selection and remote desktop fixes
+
+#### Fixed
 
 - **Selecting text in an SSH terminal picks the right lines again** at every *Interface size* (Settings → Appearance) and in scaled Workboard tiles. Before, a drag near the bottom of a tall or docked terminal selected lines further down, often empty ones.
 - **No more page jumps while working in a remote desktop**, and no cut-off or empty strip at the bottom of the window when the interface size is not 100 %.
 - **Dialogs, menus and drags follow the pointer at every interface size**: dialogs and their ▁ ⤢ ↺ buttons stay on the screen; windows, panels and the sidebar move exactly as far as the mouse.
 - **Remote desktop keyboard**: Alt and Ctrl no longer stay pressed after Alt+Tab; Esc and Alt+N go to the remote desktop only; clicking a desktop's tab lets you type right away.
 - **WRM asks before closing** a window or the browser tab with an open remote desktop, as it already did for SSH.
-
-### Upgrade
-
-Use WRM's update action or replace the executable/container with the matching [v14.15.5](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.15.5) download. No database or setting changes.
-
-[Full changelog](CHANGELOG.md)
 
 ## Included from v14.15.4 — No false "sign in to WRM again"
 

@@ -2,6 +2,10 @@
 
 The [README](../README.md) shows the five latest versions. Earlier highlights are kept here, newest first; every change is in the [changelog](../CHANGELOG.md), and upgrade notes per version are in [UPGRADING.md](UPGRADING.md).
 
+## What's new in v14.15.1
+
+**AI apps stay connected, and one AI connection can include up to 1000 servers.** When WRM did not answer while an AI app started the WRM plugin, the plugin offered only its sign-in tool and the app asked you to *Reconnect* although the sign-in was valid for days. It now keeps offering the WRM tools and connects on the next call. The fixed limit of 50 servers per AI connection is now a policy, *Servers per AI connection* (`ai_mcp_max_connections`, default 1000).
+
 ## What's new in v14.15.0
 
 **The AI assistant and MCP on Windows servers.** Switch on *PowerShell remoting for AI (WinRM)* on an RDP connection you already have, and the AI button on its window (and your AI connections) can read the Event Log, services, disks, processes, the network and log folders such as `C:\IR`, run a **security and patch review** with a search for missing updates, and run PowerShell. WRM logs in with the RDP connection's user over WinRM (HTTP 5985 with NTLM-encrypted messages, or HTTPS 5986). Reading runs directly; every change shows you the exact script and waits for your approval, exactly as on SSH. See [AI and MCP on Windows servers](remote-manager/help/en/ai-windows.md).

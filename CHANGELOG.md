@@ -1,3 +1,14 @@
+## [14.15.6] - 2026-12-13
+
+### Fixed
+- **English texts in the Croatian interface**: the server-to-server transfer (dialog, progress bar, every status, toast and error), the file conflict, pre-check and transfer-close dialogs, the close-window dialog, the connection form (protocol and authentication options, name placeholder, "no folder"), the guest share password page, the session context menu, file manager confirms and errors, *Download as ZIP*, sidebar and top-bar tooltips (`data-i18n-title`, kept in step when the sidebar or panel is collapsed), tab scroll buttons and the help close button. 136 new keys (`xf_*`, `ux_*`).
+- Croatian values that were still English (*Admin panel* → *Administracija*, *Upload*, *Offline bundle*, *Jump host* …), also in four Croatian help articles. `storages.js` defined `stg_upload` twice, so the *Allow adding new files* switch read "Upload"; it is `stg_allow_upload` now.
+- **Policies respected in the interface**: with `desktop` off, RDP, VNC and Telnet are not offered in the connection and quick-connect forms and such connections do not open (a translated notice instead of an English error inside the window); *Tools from here* and *Check ports* follow `network_tools`; the Tools button hides only when network tools, serial, proxies and broadcast are all unavailable, and the proxies item follows its policy.
+- **Confirmations**: deleting a locked session names the lock in a second danger confirm before it is forced; *Save current windows here* is hidden for locked sessions; clearing an addon secret and removing the screen-lock PIN ask first. The close-window dialog also mentions a connected remote desktop.
+- Regenerating recovery codes says that new codes were generated and the old ones no longer work (it showed "Two-factor authentication is on").
+- Example snippets are created in the interface language and are not added twice.
+- `tools/check-ui.js` also checks `storages.js`.
+
 ## [14.15.5] - 2026-12-13
 
 ### Fixed
