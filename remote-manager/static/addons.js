@@ -540,9 +540,9 @@ Object.assign(LANGS.hr, {
       m.style.zIndex = 9660;
       document.body.appendChild(m);
     }
-    m.innerHTML = `<div class="modal" style="width:900px;max-width:calc(100vw - 32px);max-height:calc(100vh - 32px);overflow:auto;">
+    m.innerHTML = `<div class="modal" style="width:900px;max-width:calc(calc(100vw / var(--uiz, 1)) - 32px);max-height:calc(calc(100vh / var(--uiz, 1)) - 32px);overflow:auto;">
       <h3>${esc(tf('add_draft_diff_title', {name: (draft && (draft.name || draft.id)) || id}))}</h3>
-      <pre style="margin:0;padding:8px;background:var(--bg2);border:1px solid var(--border);border-radius:6px;font:11.5px var(--font-mono);white-space:pre-wrap;max-height:60vh;overflow:auto;color:var(--text2);">${esc(d.diff || t('add_draft_empty'))}</pre>
+      <pre style="margin:0;padding:8px;background:var(--bg2);border:1px solid var(--border);border-radius:6px;font:11.5px var(--font-mono);white-space:pre-wrap;max-height:calc(60vh / var(--uiz, 1));overflow:auto;color:var(--text2);">${esc(d.diff || t('add_draft_empty'))}</pre>
       <div style="display:flex;justify-content:flex-end;margin-top:10px;"><button onclick="wrmAddons.closeDraftDiff()">${esc(t('add_ai_close'))}</button></div>
     </div>`;
     m.classList.add('open');
@@ -918,9 +918,9 @@ Object.assign(LANGS.hr, {
       document.body.appendChild(m);
     }
     const rows = st.diag.map(d => `${d.at.slice(11, 19)}  ${d.kind || 'error'}  ${d.message || ''}${d.source ? '  (' + d.source + (d.line ? ':' + d.line : '') + ')' : ''}`).join('\n');
-    const pre = 'margin:0;padding:8px;background:var(--bg2);border:1px solid var(--border);border-radius:6px;font:11.5px \'JetBrains Mono\',monospace;white-space:pre-wrap;max-height:40vh;overflow:auto;color:var(--text2);';
+    const pre = 'margin:0;padding:8px;background:var(--bg2);border:1px solid var(--border);border-radius:6px;font:11.5px \'JetBrains Mono\',monospace;white-space:pre-wrap;max-height:calc(40vh / var(--uiz, 1));overflow:auto;color:var(--text2);';
     const httpBox = hasCap(st.a, 'http') ? `<div class="adm-h" style="margin-top:10px;">${esc(t('add_diag_http'))}</div><pre id="addon-diag-http" style="${pre}">…</pre>` : '';
-    m.innerHTML = `<div class="modal" style="width:760px;max-width:calc(100vw - 32px);max-height:calc(100vh - 32px);overflow:auto;">
+    m.innerHTML = `<div class="modal" style="width:760px;max-width:calc(calc(100vw / var(--uiz, 1)) - 32px);max-height:calc(calc(100vh / var(--uiz, 1)) - 32px);overflow:auto;">
       <h3>${esc(tf('add_diag_t', {name: st.a.ui.title || st.a.name}))}</h3>
       <pre style="${pre}">${esc(rows || t('add_diag_none'))}</pre>
       ${httpBox}
@@ -1192,7 +1192,7 @@ Object.assign(LANGS.hr, {
         ${origins.map(o => `<label class="mcp-check" style="display:flex;gap:6px;align-items:center;margin:4px 0;font-size:12px;"><input type="checkbox" data-private="${esc(o)}" ${granted[o] || o.startsWith('http://') ? 'checked' : ''}><span>${esc(tf('add_net_private', {origin: o}))}</span></label>`).join('')}`
         : `<div class="hint-box warn" style="margin-top:8px;">${esc(t('add_net_wait_owner'))}</div>`;
       const items = (a.permissions || []).map(p => `<li style="margin:4px 0;">${esc(permText(p, a))}${added.has(p) ? ` <span class="pill warn">${esc(t('add_approve_new'))}</span>` : ''}</li>`).join('');
-      m.innerHTML = `<div class="modal" style="width:560px;max-width:calc(100vw - 32px);">
+      m.innerHTML = `<div class="modal" style="width:560px;max-width:calc(calc(100vw / var(--uiz, 1)) - 32px);">
         <h3>${esc(tf('add_approve_t', {name: a.name}))} ${a.personal ? `<span class="pill">${esc(t('add_personal'))}</span>` : ''}</h3>
         <div class="hint-box">${esc(t('add_approve_d'))}</div>
         <ul style="margin:8px 0 0 18px;padding:0;font-size:12.5px;">${items}</ul>
@@ -1421,7 +1421,7 @@ Object.assign(LANGS.hr, {
         ${d.hint && d.level !== 'info' ? `<div style="color:var(--text2);font-size:11.5px;margin-top:2px;">→ ${esc(d.hint)}</div>` : ''}</div>`).join('');
     const perms = (rep.summary || []).map(s => `<li>${esc(s)}</li>`).join('');
     const head = rep.ok ? tf('add_lint_ok', {warnings: rep.warnings || 0}) : tf('add_lint_fail', {errors: rep.errors || 0, warnings: rep.warnings || 0});
-    m.innerHTML = `<div class="modal" style="width:680px;max-width:calc(100vw - 32px);max-height:calc(100vh - 32px);overflow:auto;">
+    m.innerHTML = `<div class="modal" style="width:680px;max-width:calc(calc(100vw / var(--uiz, 1)) - 32px);max-height:calc(calc(100vh / var(--uiz, 1)) - 32px);overflow:auto;">
       <h3>🛠 ${esc(tf('add_lint_t', {name: rep.name ? rep.name + ' ' + (rep.version || '') : fileName || ''}))}</h3>
       ${note ? `<div class="hint-box warn">${esc(note)}</div>` : ''}
       <div style="font-weight:600;color:${rep.ok ? 'var(--green)' : 'var(--red)'};margin:4px 0 8px;">${esc(head)}</div>
@@ -1448,7 +1448,7 @@ Object.assign(LANGS.hr, {
         <div style="flex:1;min-width:200px;"><b>${esc(x.title)}</b> <code style="font-size:11px;color:var(--text3);">${esc(x.name)}</code>${x.server ? ` <span style="font-size:11px;color:var(--yellow);">${esc(t('add_tpl_server'))}</span>` : ''}
           <div style="font-size:11.5px;color:var(--text2);">${esc(x.description)}</div></div>
         <a class="btn-sec btn-sm" href="/api/addons/dev/templates/${encodeURIComponent(x.name)}.zip" download>${esc(t('add_tpl_dl'))}</a></div>`).join('');
-    m.innerHTML = `<div class="modal" style="width:640px;max-width:calc(100vw - 32px);max-height:calc(100vh - 32px);overflow:auto;">
+    m.innerHTML = `<div class="modal" style="width:640px;max-width:calc(calc(100vw / var(--uiz, 1)) - 32px);max-height:calc(calc(100vh / var(--uiz, 1)) - 32px);overflow:auto;">
       <h3>🛠 ${esc(t('add_tpl_t'))}</h3>
       ${rows}
       <div class="hint-box" style="margin-top:10px;">${esc(t('add_tpl_d'))}
@@ -1524,7 +1524,7 @@ wrm -addon-dev ./my-addon</pre></div>
       const granted = {};
       for (const g of a.http_grants || []) granted[g.origin] = g.private;
       const perms = (a.permissions || []).filter(p => p.startsWith('http') || p.startsWith('secret:'));
-      m.innerHTML = `<div class="modal" style="width:560px;max-width:calc(100vw - 32px);">
+      m.innerHTML = `<div class="modal" style="width:560px;max-width:calc(calc(100vw / var(--uiz, 1)) - 32px);">
         <h3>${esc(tf('add_net_t', {name: a.name}))} ${a.personal ? `<span class="pill">${esc(tf('add_personal_of', {user: a.owner || ''}))}</span>` : ''}</h3>
         <div class="hint-box">${esc(t('add_net_d'))}</div>
         <ul style="margin:8px 0 0 18px;padding:0;font-size:12.5px;">${perms.map(p => `<li style="margin:4px 0;">${esc(permText(p, a))}</li>`).join('')}</ul>
@@ -1587,7 +1587,7 @@ wrm -addon-dev ./my-addon</pre></div>
           ${x.can_set_instance && x.instance_set ? `<button class="btn-danger btn-sm" onclick="wrmAddons.secretClear('${k}', ${iid}, '${esc(x.name)}', 'instance')">${esc(t('add_sec_clear'))}</button>` : ''}
           ${x.own_set ? `<button class="btn-danger btn-sm" onclick="wrmAddons.secretClear('${k}', ${iid}, '${esc(x.name)}', 'own')">${esc(t('add_sec_clear_own'))}</button>` : ''}
         </div></div>`).join('');
-    m.innerHTML = `<div class="modal" style="width:600px;max-width:calc(100vw - 32px);max-height:calc(100vh - 32px);overflow:auto;">
+    m.innerHTML = `<div class="modal" style="width:600px;max-width:calc(calc(100vw / var(--uiz, 1)) - 32px);max-height:calc(calc(100vh / var(--uiz, 1)) - 32px);overflow:auto;">
       <h3>🔑 ${esc(tf('add_sec_t', {name: a.name, instance: inst ? inst.name : '#' + iid}))}</h3>
       <div class="hint-box">${esc(t('add_sec_d'))}</div>
       ${rows}
@@ -1773,7 +1773,7 @@ wrm -addon-dev ./my-addon</pre></div>
       m.style.zIndex = 9660;
       document.body.appendChild(m);
     }
-    m.innerHTML = `<div class="modal" style="width:760px;max-width:calc(100vw - 32px);max-height:calc(100vh - 32px);overflow:auto;">
+    m.innerHTML = `<div class="modal" style="width:760px;max-width:calc(calc(100vw / var(--uiz, 1)) - 32px);max-height:calc(calc(100vh / var(--uiz, 1)) - 32px);overflow:auto;">
       <h3>✨ ${esc(t('add_ai_q'))}</h3>
       <div class="hint-box">${esc(t('add_ai_help'))}</div>
       <textarea id="addon-ai-text" spellcheck="false" style="width:100%;min-height:320px;background:var(--bg3);color:var(--text);border:1px solid var(--border);border-radius:6px;font:11.5px var(--font-mono);padding:8px;">${esc(aiPromptText())}</textarea>

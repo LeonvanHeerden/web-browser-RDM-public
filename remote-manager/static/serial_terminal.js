@@ -4,7 +4,9 @@
   function createSerialTerminal(host, port, hooks = {}) {
     const term = root && root.Terminal && host ? new root.Terminal({convertEol: true, scrollback: 5000, fontSize: 13}) : null;
     const fitAddon = term && root.FitAddon ? new root.FitAddon.FitAddon() : null;
-    if (term) { if (fitAddon) term.loadAddon(fitAddon); term.open(host); fitAddon?.fit(); }
+    // undo a CSS zoom of the page for xterm's mouse mapping (see termUnzoom in index.html)
+    const doFit = () => { if (root && root.termUnzoom) root.termUnzoom(term, host, 13); fitAddon?.fit(); };
+    if (term) { if (fitAddon) term.loadAddon(fitAddon); term.open(host); doFit(); }
     let stopped = false, reader = null, pending = Promise.resolve();
     const decoder = new TextDecoder();
     const reading = (async () => {
@@ -45,7 +47,7 @@
       await pending;
       try { await port.close(); } finally { term?.dispose(); }
     }
-    return {send, disconnect, fit: () => fitAddon?.fit()};
+    return {send, disconnect, fit: () => { if (term) doFit(); }};
   }
   if (typeof module !== 'undefined' && module.exports) module.exports = {createSerialTerminal};
   if (root) root.createSerialTerminal = createSerialTerminal;

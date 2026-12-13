@@ -60,7 +60,7 @@ const wrmHelp = (() => {
   const tf = (k, v) => t(k).replace(/\{(\w+)\}/g, (m, x) => (v && v[x] != null ? v[x] : m));
   const lang = () => (typeof currentLang === 'string' && currentLang === 'hr' ? 'hr' : 'en');
   const css = `
-#help-panel { position: fixed; top: var(--topbar-h, 44px); right: 0; bottom: 0; width: min(420px, 100vw); z-index: 9600; display: none; flex-direction: column;
+#help-panel { position: fixed; top: var(--topbar-h, 44px); right: 0; bottom: 0; width: min(420px, calc(100vw / var(--uiz, 1))); z-index: 9600; display: none; flex-direction: column;
   background: var(--bg2, #1e1e2e); border-left: 1px solid var(--border, #444); box-shadow: -6px 0 24px rgba(0,0,0,.35); font-size: 13px; }
 body.help-open #help-panel { display: flex; }
 #help-panel .hp-head { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-bottom: 1px solid var(--border, #444); }
@@ -93,7 +93,7 @@ body.help-open #help-panel { display: flex; }
 #ai-setup .ais-light { font-size: 18px; line-height: 1; } #ai-setup .ais-light.ok { color: var(--green-t, #4c8); } #ai-setup .ais-light.todo { color: var(--yellow-t, #db4); }
 #ai-setup .ais-btns { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 4px; font-size: 12px; }
 .toast .toast-help { margin-left: 8px; background: transparent; border: 1px solid currentColor; color: inherit; border-radius: 50%; width: 20px; height: 20px; padding: 0; font-size: 11px; cursor: pointer; flex: none; }
-@media (max-width: 600px) { #help-panel { width: 100vw; border-left: 0; } }
+@media (max-width: 600px) { #help-panel { width: calc(100vw / var(--uiz, 1)); border-left: 0; } }
 `;
   if (!$('help-style')) { const st = document.createElement('style'); st.id = 'help-style'; st.textContent = css; document.head.appendChild(st); }
   let index = null, indexLang = '', view = 'topics', article = null, ctx = null, chat = [], status = null, busy = null, picking = null;
@@ -531,7 +531,7 @@ body.help-open #help-panel { display: flex; }
     const step = (ok, title, desc, btns, why) => `<div class="ais-step">${light(ok)}<div><b>${esc(title)}</b> <span class="pill">${esc(ok ? t('ais_done') : t('ais_todo'))}</span>
       <div class="ai-see">${esc(desc)}</div>${!ok && why ? `<div class="ai-see">${esc(tf('ais_reason', {r: why}))}</div>` : ''}<div class="ais-btns">${btns || ''}</div></div></div>`;
     const onAI = s.assistant.policy !== 'off' && !s.assistant.kill_switch;
-    const html = `<div class="modal" style="width:min(620px,calc(100vw - 24px))" id="ai-setup"><div style="display:flex;align-items:center;gap:10px;"><h3 style="margin:0;flex:1;">🧭 ${esc(t('ais_title'))}</h3>
+    const html = `<div class="modal" style="width:min(620px,calc(calc(100vw / var(--uiz, 1)) - 24px))" id="ai-setup"><div style="display:flex;align-items:center;gap:10px;"><h3 style="margin:0;flex:1;">🧭 ${esc(t('ais_title'))}</h3>
       <button class="icon-btn" onclick="wrmHelp.closeSetup()">✕</button></div><div class="ai-see" style="margin:6px 0 10px;">${esc(t('ais_intro'))}</div>
       ${s.assistant.kill_switch ? `<div class="hint-box warn">${esc(t('ais_kill'))}</div>` : ''}
       ${step(onAI, t('ais_s1'), tf('ais_s1_d', {v: pol(s.assistant.policy)}), admin && !s.assistant.locked

@@ -72,14 +72,14 @@ async function openImportPicker(file) {
   const m = document.createElement('div');
   m.id = 'imp-modal'; m.className = 'modal-overlay open'; m.style.zIndex = 9700;
   const opts = `<option value="">${esc(t('imp_auto'))}</option>` + impFormats.map(f => `<option value="${esc(f.ID)}">${esc(f.Name)}</option>`).join('');
-  m.innerHTML = `<div class="modal" style="width:min(760px,calc(100vw - 24px))">
+  m.innerHTML = `<div class="modal" style="width:min(760px,calc(calc(100vw / var(--uiz, 1)) - 24px))">
     <h3>${esc(t('imp_title'))}</h3>
     <div class="field"><label for="imp-file">${esc(t('imp_file'))}</label><input type="file" id="imp-file"></div>
     <div class="field"><label for="imp-format">${esc(t('imp_format'))}</label><select id="imp-format">${opts}</select></div>
     <div class="field"><label for="imp-base">${esc(t('imp_base'))}</label><input id="imp-base" maxlength="200" placeholder="${esc(t('imp_base_ph'))}"></div>
     <div class="field" id="imp-pw-f" style="display:none;"><label for="imp-pw">${esc(t('imp_password'))}</label><input id="imp-pw" type="password" autocomplete="off">
       <div style="font-size:11.5px;color:var(--text2);margin-top:4px;" id="imp-pw-hint">${esc(t('imp_password_hint'))}</div></div>
-    <div id="imp-out" style="max-height:45vh;overflow:auto;font-size:12.5px;"></div>
+    <div id="imp-out" style="max-height:calc(45vh / var(--uiz, 1));overflow:auto;font-size:12.5px;"></div>
     <div class="modal-footer"><button class="btn-sec" id="imp-cancel">${esc(t('cancel'))}</button>
       <button class="btn-sec" id="imp-prev">${esc(t('imp_preview'))}</button><button id="imp-go" disabled>${esc(t('imp_do'))}</button></div>
   </div>`;

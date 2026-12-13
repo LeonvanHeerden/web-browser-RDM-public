@@ -43,15 +43,16 @@
   --purple:  #8b5cf6;
 }
 *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
-html, body { height: 100%; overflow: hidden; }
+html, body { height: 100%; overflow: hidden; overflow: clip; }
 body {
   background: var(--bg);
   color: var(--text);
   font-family: var(--font-ui);
   font-size: 13px;
   display: flex;
-  height: 100vh;
+  height: 100%;
   overflow: hidden;
+  overflow: clip;
   user-select: text;
 }
 /* Every text on the page can be selected and copied. Only controls that are dragged or
@@ -100,8 +101,8 @@ button:hover { background: var(--accent-h); }
 .modal-overlay.open { display: flex; }
 /* resizable and maximisable big dialogs (wrmWinSize) */
 /* full screen below a 32 px strip that holds the window bar, so the bar never covers the dialog's own buttons */
-.modal.wm-max { width: 100vw !important; height: calc(100vh - 32px) !important; max-width: 100vw !important; max-height: calc(100vh - 32px) !important; margin-top: 32px; border-radius: 0 !important; }
-.modal.wm-sized { max-width: calc(100vw - 8px) !important; max-height: calc(100vh - 8px) !important; }
+.modal.wm-max { width: calc(100vw / var(--uiz, 1)) !important; height: calc(calc(100vh / var(--uiz, 1)) - 32px) !important; max-width: calc(100vw / var(--uiz, 1)) !important; max-height: calc(calc(100vh / var(--uiz, 1)) - 32px) !important; margin-top: 32px; border-radius: 0 !important; }
+.modal.wm-sized { max-width: calc(calc(100vw / var(--uiz, 1)) - 8px) !important; max-height: calc(calc(100vh / var(--uiz, 1)) - 8px) !important; }
 .wm-bar { position: fixed; z-index: 2; display: flex; gap: 2px; padding: 2px; border-radius: 7px; background: var(--bg2); border: 1px solid var(--border2); box-shadow: 0 4px 14px rgba(0,0,0,.35); }
 .wm-bar button { background: transparent; border: 0; color: var(--text2); cursor: pointer; font-size: 13px; line-height: 1; padding: 3px 7px; border-radius: 5px; min-height: 0; }
 .wm-bar button:hover { background: var(--bg4); color: var(--text); }
@@ -109,7 +110,7 @@ button:hover { background: var(--accent-h); }
   background: linear-gradient(135deg, transparent 50%, var(--text3) 50%, var(--text3) 58%, transparent 58%, transparent 70%, var(--text3) 70%, var(--text3) 78%, transparent 78%); opacity: .7; }
 .wm-grip:hover { opacity: 1; }
 /* minimised dialogs wait as chips in a tray at the bottom of the screen */
-#wm-tray { position: fixed; left: 50%; bottom: 8px; transform: translateX(-50%); z-index: 8500; display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; max-width: calc(100vw - 16px); pointer-events: none; }
+#wm-tray { position: fixed; left: 50%; bottom: 8px; transform: translateX(-50%); z-index: 8500; display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; max-width: calc(calc(100vw / var(--uiz, 1)) - 16px); pointer-events: none; }
 #wm-tray:empty { display: none; }
 .wm-chip { pointer-events: auto; display: inline-flex; align-items: center; gap: 4px; max-width: 260px; padding: 0 2px 0 10px; height: 30px; border-radius: 15px; background: var(--bg2); border: 1px solid var(--border2); box-shadow: 0 4px 14px rgba(0,0,0,.35); color: var(--text); font-size: 12.5px; }
 .wm-chip .wm-chip-open { background: transparent; border: 0; color: inherit; cursor: pointer; padding: 0; min-height: 0; font: inherit; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -123,8 +124,8 @@ button:hover { background: var(--accent-h); }
   border-radius: 10px;
   padding: 24px 28px;
   width: 460px;
-  max-width: 95vw;
-  max-height: 90vh;
+  max-width: calc(95vw / var(--uiz, 1));
+  max-height: calc(90vh / var(--uiz, 1));
   overflow-y: auto;
   box-shadow: 0 24px 64px rgba(0,0,0,.8);
 }
@@ -327,7 +328,7 @@ button:hover { background: var(--accent-h); }
 
 /* ══ MAIN LAYOUT ══ */
 #app { display: none; flex: 1; overflow: hidden; min-width: 0; }
-#layout { display: flex; flex: 1; height: 100vh; overflow: hidden; }
+#layout { display: flex; flex: 1; height: 100%; overflow: hidden; }
 
 /* ══ SIDEBAR ══ */
 #sidebar {
@@ -770,7 +771,7 @@ button:disabled { opacity: .55; cursor: not-allowed; }
 
 /* Auth */
 #auth-screen { background: radial-gradient(900px 500px at 20% 20%, rgba(var(--accent-rgb),.16), transparent 60%), radial-gradient(700px 500px at 90% 90%, rgba(var(--purple-rgb),.12), transparent 60%), var(--bg0); }
-.auth-card { border-radius: 16px; background: color-mix(in srgb, var(--bg2) 90%, transparent); backdrop-filter: blur(12px); max-width: calc(100vw - 32px); padding: 34px 32px; }
+.auth-card { border-radius: 16px; background: color-mix(in srgb, var(--bg2) 90%, transparent); backdrop-filter: blur(12px); max-width: calc(calc(100vw / var(--uiz, 1)) - 32px); padding: 34px 32px; }
 .auth-btn { border-radius: 8px; padding: 11px; background: linear-gradient(180deg, color-mix(in srgb, var(--accent) 86%, #fff), var(--accent)); color: var(--on-accent); }
 .auth-field input { background: var(--bg); padding: 10px 12px; border-radius: 8px; }
 
@@ -991,14 +992,14 @@ kbd { font-family: var(--font-mono); font-size: 10px; background: var(--bg4); bo
   :root { --topbar-h: 50px; }
   body { font-size: 14px; }
   .btn-menu { display: inline-flex; }
-  #sidebar { position: fixed; left: 0; top: 0; bottom: 0; z-index: 8500; width: min(86vw, 320px) !important; transform: translateX(-102%); transition: transform .22s ease; box-shadow: var(--shadow-lg); }
-  #sidebar.collapsed { width: min(86vw, 320px) !important; }
+  #sidebar { position: fixed; left: 0; top: 0; bottom: 0; z-index: 8500; width: min(calc(86vw / var(--uiz, 1)), 320px) !important; transform: translateX(-102%); transition: transform .22s ease; box-shadow: var(--shadow-lg); }
+  #sidebar.collapsed { width: min(calc(86vw / var(--uiz, 1)), 320px) !important; }
   #sidebar.collapsed #dz-left { opacity: 1; pointer-events: auto; }
   #sidebar.collapsed .sb-collapsed-strip { display: none !important; }
   #sidebar.mobile-open { transform: none; }
   .sidebar-toggle-wrap, .sidebar-resize-handle { display: none; }
-  #sess-panel { position: fixed; right: 0; top: 0; bottom: 0; z-index: 8500; width: min(86vw, 320px) !important; transform: translateX(102%); transition: transform .22s ease; box-shadow: var(--shadow-lg); }
-  #sess-panel.collapsed { width: min(86vw, 320px) !important; }
+  #sess-panel { position: fixed; right: 0; top: 0; bottom: 0; z-index: 8500; width: min(calc(86vw / var(--uiz, 1)), 320px) !important; transform: translateX(102%); transition: transform .22s ease; box-shadow: var(--shadow-lg); }
+  #sess-panel.collapsed { width: min(calc(86vw / var(--uiz, 1)), 320px) !important; }
   #sess-panel.collapsed .sess-panel-inner { opacity: 1; pointer-events: auto; }
   #sess-panel.mobile-open { transform: none; }
   .sess-toggle-wrap, .sess-resize-handle { display: none; }
@@ -1009,20 +1010,20 @@ kbd { font-family: var(--font-mono); font-size: 10px; background: var(--bg4); bo
   #admin-badge { display: none !important; }
   .win { min-width: 0; min-height: 0; }
   .win-corner-btns, .rh, .win-btn.screen-share { display: none; }
-  .modal { padding: 18px 16px; width: 100% !important; max-width: calc(100vw - 20px) !important; max-height: calc(100vh - 20px); }
+  .modal { padding: 18px 16px; width: 100% !important; max-width: calc(calc(100vw / var(--uiz, 1)) - 20px) !important; max-height: calc(calc(100vh / var(--uiz, 1)) - 20px); }
   #modal-transfer .modal > div[style*="display:flex;gap:10px"] { flex-direction: column; }
   .field-row { flex-direction: column; gap: 0; }
   .file-row { padding: 9px 8px; }
   .tab-item { padding: 8px 10px; }
   .term-search input { width: 120px; }
-  #chat-panel { left: 8px; right: 8px; width: auto; bottom: 8px; height: 60vh; }
+  #chat-panel { left: 8px; right: 8px; width: auto; bottom: 8px; height: calc(60vh / var(--uiz, 1)); }
 }
 /* v14.11.0: on tablets and narrow laptops (761-1024 px) the right panel (sessions, clipboard,
    docked AI) slides in as a drawer from the 🗂 button, so the work area keeps its width */
 @media (min-width: 761px) and (max-width: 1024px) {
   #btn-sess-drawer { display: inline-flex; }
-  #sess-panel { position: fixed; right: 0; top: 0; bottom: 0; z-index: 8500; width: min(90vw, 400px) !important; transform: translateX(102%); transition: transform .22s ease; box-shadow: var(--shadow-lg); }
-  #sess-panel.collapsed { width: min(90vw, 400px) !important; }
+  #sess-panel { position: fixed; right: 0; top: 0; bottom: 0; z-index: 8500; width: min(calc(90vw / var(--uiz, 1)), 400px) !important; transform: translateX(102%); transition: transform .22s ease; box-shadow: var(--shadow-lg); }
+  #sess-panel.collapsed { width: min(calc(90vw / var(--uiz, 1)), 400px) !important; }
   #sess-panel.collapsed .sess-panel-inner { opacity: 1; pointer-events: auto; }
   #sess-panel.mobile-open { transform: none; }
   .sess-toggle-wrap, .sess-resize-handle { display: none; }
@@ -1058,7 +1059,7 @@ kbd { font-family: var(--font-mono); font-size: 10px; background: var(--bg4); bo
 .upd-tag { display: inline-block; margin-left: 6px; font-size: 10.5px; padding: 1px 7px; border-radius: 999px; background: var(--bg4); color: var(--text2); }
 .upd-tag.new { background: rgba(var(--green-rgb),.16); color: var(--green); }
 .upd-h { font-size: 12px; font-weight: 600; color: var(--text2); margin: 12px 0 6px; }
-.upd-notes { white-space: pre-wrap; word-break: break-word; max-height: 32vh; overflow: auto; font-size: 12px; line-height: 1.5; background: var(--bg); border: 1px solid var(--border2); border-radius: 8px; padding: 10px 12px; margin: 0; font-family: inherit; }
+.upd-notes { white-space: pre-wrap; word-break: break-word; max-height: calc(32vh / var(--uiz, 1)); overflow: auto; font-size: 12px; line-height: 1.5; background: var(--bg); border: 1px solid var(--border2); border-radius: 8px; padding: 10px 12px; margin: 0; font-family: inherit; }
 .upd-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
 .upd-progress { height: 6px; background: var(--bg4); border-radius: 3px; overflow: hidden; margin: 8px 0 4px; }
 .upd-progress > div { height: 100%; background: var(--accent); width: 0; transition: width .2s; }
@@ -1114,7 +1115,7 @@ kbd { font-family: var(--font-mono); font-size: 10px; background: var(--bg4); bo
 }
 
 /* Side panels: people & chat */
-.side-panel { position: fixed; right: 14px; top: 96px; bottom: 14px; width: 340px; max-width: calc(100vw - 28px); background: linear-gradient(180deg, var(--bg3), var(--bg2)); border: 1px solid var(--border2); border-radius: 14px; box-shadow: var(--shadow-lg); z-index: 8900; display: none; flex-direction: column; overflow: hidden; }
+.side-panel { position: fixed; right: 14px; top: 96px; bottom: 14px; width: 340px; max-width: calc(calc(100vw / var(--uiz, 1)) - 28px); background: linear-gradient(180deg, var(--bg3), var(--bg2)); border: 1px solid var(--border2); border-radius: 14px; box-shadow: var(--shadow-lg); z-index: 8900; display: none; flex-direction: column; overflow: hidden; }
 .side-panel.open { display: flex; animation: modalIn .16s ease-out; }
 .sp-head { display: flex; align-items: center; gap: 8px; padding: 11px 12px; border-bottom: 1px solid var(--border); font-weight: 700; font-size: 13px; flex-shrink: 0; }
 .sp-head .sp-title { flex: 1; }
@@ -1171,7 +1172,7 @@ kbd { font-family: var(--font-mono); font-size: 10px; background: var(--bg4); bo
 .toast-group-head .toast-msg { flex: 1; }
 .toast-group-head button { padding: 2px 8px; font-size: 11px; min-height: 0; }
 .toast-group-head .toast-x { background: transparent; border: 0; color: var(--text2); cursor: pointer; }
-.toast-group-list { max-height: 40vh; overflow-y: auto; display: flex; flex-direction: column; gap: 4px; }
+.toast-group-list { max-height: calc(40vh / var(--uiz, 1)); overflow-y: auto; display: flex; flex-direction: column; gap: 4px; }
 .toast-group-item { border-left: 3px solid var(--accent); padding: 2px 8px; font-size: 11.5px; }
 .toast-group-item.success { border-color: var(--green); } .toast-group-item.error { border-color: var(--red); } .toast-group-item.warning { border-color: var(--yellow); }
 
@@ -1191,11 +1192,11 @@ kbd { font-family: var(--font-mono); font-size: 10px; background: var(--bg4); bo
 .tab-intro::before { content: 'ℹ '; color: var(--accent); }
 .tab-pane { display: none; }
 .tab-pane.active { display: block; }
-#modal-settings .modal { width: min(1080px, 96vw); height: min(88vh, 900px); max-height: 90vh; display: flex; flex-direction: column; }
+#modal-settings .modal { width: min(1080px, calc(96vw / var(--uiz, 1))); height: min(calc(88vh / var(--uiz, 1)), 900px); max-height: calc(90vh / var(--uiz, 1)); display: flex; flex-direction: column; }
 #modal-settings .modal > .tab-pane { flex: 1; overflow-y: auto; min-height: 0; padding-right: 4px; }
-#modal-admin .modal { width: min(1080px, 96vw); height: min(88vh, 900px); display: flex; flex-direction: column; }
+#modal-admin .modal { width: min(1080px, calc(96vw / var(--uiz, 1))); height: min(calc(88vh / var(--uiz, 1)), 900px); display: flex; flex-direction: column; }
 #modal-admin .adm-body { flex: 1; overflow-y: auto; min-height: 0; padding-right: 4px; }
-.adm-toolbar { position:sticky;top:0;z-index:20;background:var(--bg2);max-height:40vh;overflow-y:auto;padding:6px 0;display: flex; align-items: center; gap: 8px; margin-bottom: 10px; flex-wrap: wrap; }
+.adm-toolbar { position:sticky;top:0;z-index:20;background:var(--bg2);max-height:calc(40vh / var(--uiz, 1));overflow-y:auto;padding:6px 0;display: flex; align-items: center; gap: 8px; margin-bottom: 10px; flex-wrap: wrap; }
 .adm-toolbar input, .adm-toolbar select { background: var(--bg); border: 1px solid var(--border2); color: var(--text); border-radius: 7px; padding: 6px 9px; font-size: 12px; outline: none; }
 .adm-toolbar .grow { flex: 1; }
 .admin-table td, .admin-table th { padding: 7px 8px; vertical-align: middle; }
@@ -1326,7 +1327,7 @@ details.help summary { cursor: pointer; color: var(--accent); font-weight: 600; 
   .side-panel { top: 60px; right: 8px; left: 8px; width: auto; bottom: 8px; }
   #collab-bar { height: 46px; }
   .mode-cards { grid-template-columns: 1fr; }
-  #modal-admin .modal, #modal-settings .modal { height: calc(100vh - 20px); max-height: none; }
+  #modal-admin .modal, #modal-settings .modal { height: calc(calc(100vh / var(--uiz, 1)) - 20px); max-height: none; }
 }
 
 /* ══════════════════════════════════════════════════════════════
@@ -1343,7 +1344,7 @@ details.help summary { cursor: pointer; color: var(--accent); font-weight: 600; 
 .win-rec { flex: none; font-size: 9.5px; font-weight: 800; letter-spacing: .06em; color: var(--red-t); background: rgba(var(--red-rgb),.12); border: 1px solid rgba(var(--red-rgb),.35); border-radius: 10px; padding: 0 6px; line-height: 15px; margin-right: 4px; cursor: default; animation: recPulse 2.4s ease-in-out infinite; }
 .win-ai { flex: none; font-size: 9.5px; font-weight: 800; letter-spacing: .05em; color: var(--purple-t); background: rgba(var(--purple-rgb),.14); border: 1px solid rgba(var(--purple-rgb),.45); border-radius: 10px; padding: 0 6px; line-height: 15px; margin-right: 4px; cursor: pointer; animation: recPulse 2.4s ease-in-out infinite; }
 .remote-preview-overlay { position:fixed; inset:0; z-index:11000; background:rgba(0,0,0,.65); display:flex; align-items:center; justify-content:center; padding:12px; }
-.remote-preview-text { white-space:pre-wrap; overflow-wrap:anywhere; max-height:65vh; overflow:auto; user-select:text; margin:0; padding:10px 12px; background:var(--bg2); border:1px solid var(--border); border-radius:6px; font-family:var(--font-mono); font-size:12px; line-height:1.55; tab-size:4; }
+.remote-preview-text { white-space:pre-wrap; overflow-wrap:anywhere; max-height:calc(65vh / var(--uiz, 1)); overflow:auto; user-select:text; margin:0; padding:10px 12px; background:var(--bg2); border:1px solid var(--border); border-radius:6px; font-family:var(--font-mono); font-size:12px; line-height:1.55; tab-size:4; }
 .remote-preview-text code { font:inherit; color:inherit; background:none; padding:0; }
 .remote-preview-text .token.comment, .remote-preview-text .token.prolog, .remote-preview-text .token.doctype, .remote-preview-text .token.cdata { color:#7f8c98; font-style:italic; }
 .remote-preview-text .token.punctuation { color:#aab2bd; }
@@ -1370,8 +1371,8 @@ details.help summary { cursor: pointer; color: var(--accent); font-weight: 600; 
 .ts-table td .act { display: flex; gap: 5px; align-items: center; flex-wrap: wrap; }
 .ts-table a.btn-sec { text-decoration: none; display: inline-flex; align-items: center; }
 .sha { font-family: var(--font-mono); font-size: 10.5px; color: var(--text3); cursor: help; }
-.replay-modal { width: min(1100px, calc(100vw - 32px)); max-height: calc(100vh - 32px); display: flex; flex-direction: column; gap: 10px; resize: both; overflow: auto; min-width: min(340px, 95vw); min-height: 300px; max-width: 98vw; }
-.replay-modal.rp-fs { position: fixed; inset: 0; width: 100vw !important; height: 100vh !important; max-width: none; max-height: none; border-radius: 0; border: 0; resize: none; padding: 12px 14px; }
+.replay-modal { width: min(1100px, calc(calc(100vw / var(--uiz, 1)) - 32px)); max-height: calc(calc(100vh / var(--uiz, 1)) - 32px); display: flex; flex-direction: column; gap: 10px; resize: both; overflow: auto; min-width: min(340px, calc(95vw / var(--uiz, 1))); min-height: 300px; max-width: calc(98vw / var(--uiz, 1)); }
+.replay-modal.rp-fs { position: fixed; inset: 0; width: calc(100vw / var(--uiz, 1)) !important; height: calc(100vh / var(--uiz, 1)) !important; max-width: none; max-height: none; border-radius: 0; border: 0; resize: none; padding: 12px 14px; }
 .rp-head-btns { display: flex; gap: 4px; flex: none; }
 .rp-meta { font-size: 11.5px; color: var(--text2); display: flex; flex-wrap: wrap; gap: 4px 14px; }
 .rp-meta b { color: var(--text); font-weight: 600; }
@@ -1395,7 +1396,7 @@ details.help summary { cursor: pointer; color: var(--accent); font-weight: 600; 
 /* ══════════════════════════════════════════════════════════════
    v10.2 — JUMP HOSTS, TUNNELS, WEB INTERFACES, IMPORT
    ══════════════════════════════════════════════════════════════ */
-#modal-conn .modal { width: min(720px, calc(100vw - 24px)); max-height: calc(100vh - 24px); overflow-y: auto; }
+#modal-conn .modal { width: min(720px, calc(calc(100vw / var(--uiz, 1)) - 24px)); max-height: calc(calc(100vh / var(--uiz, 1)) - 24px); overflow-y: auto; }
 .conn-proto-badge.http, .conn-proto-badge.https { background: rgba(var(--purple-rgb),.14); color: var(--purple-t); }
 .conn-route { flex: none; font-size: 11px; color: var(--text3); cursor: help; }
 .conn-tun { flex: none; font-size: 10px; opacity: .55; cursor: pointer; filter: grayscale(1); }
@@ -1421,7 +1422,7 @@ details.help summary { cursor: pointer; color: var(--accent); font-weight: 600; 
 .tun-add { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
 .tun-add select { width: auto !important; }
 .tun-badge { min-width: 16px; height: 16px; padding: 0 4px; border-radius: 8px; background: var(--green); color: #052e16; font-size: 10px; font-weight: 800; display: inline-flex; align-items: center; justify-content: center; margin-left: 2px; }
-.tun-modal { width: min(980px, calc(100vw - 24px)); max-height: calc(100vh - 24px); display: flex; flex-direction: column; }
+.tun-modal { width: min(980px, calc(calc(100vw / var(--uiz, 1)) - 24px)); max-height: calc(calc(100vh / var(--uiz, 1)) - 24px); display: flex; flex-direction: column; }
 #tun-list { overflow-y: auto; }
 .tun-group { margin-bottom: 14px; }
 .tun-group-h { display: flex; align-items: center; gap: 8px; font-weight: 700; font-size: 12.5px; color: var(--text); margin: 4px 0 6px; }
@@ -1452,7 +1453,7 @@ details.help summary { cursor: pointer; color: var(--accent); font-weight: 600; 
 }
 
 /* v10.10: folder bookmarks */
-.ctx-menu.bm-menu { max-height: min(70vh, 520px); overflow-y: auto; max-width: min(420px, calc(100vw - 16px)); }
+.ctx-menu.bm-menu { max-height: min(calc(70vh / var(--uiz, 1)), 520px); overflow-y: auto; max-width: min(420px, calc(calc(100vw / var(--uiz, 1)) - 16px)); }
 .bm-menu .ctx-item { display: flex; align-items: center; gap: 7px; }
 .bm-menu .bm-row-name { flex: 0 0 auto; max-width: 55%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .bm-path { color: var(--text3); font-family: monospace; font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; flex: 1 1 auto; }
@@ -1516,7 +1517,7 @@ details.help summary { cursor: pointer; color: var(--accent); font-weight: 600; 
 .pw-wrap input { flex: 1; padding-right: 34px; }
 .pw-eye { position: absolute; right: 3px; top: 50%; transform: translateY(-50%); background: transparent; border: 0; box-shadow: none; padding: 3px 6px; cursor: pointer; opacity: .7; font-size: 13px; }
 .pw-eye:hover, .pw-eye:focus-visible { opacity: 1; }
-.cs-box { font-family: var(--font-mono); font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; background: var(--bg); border: 1px solid var(--border2); border-radius: 8px; padding: 8px 10px; max-height: 40vh; overflow: auto; user-select: all; }
+.cs-box { font-family: var(--font-mono); font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; background: var(--bg); border: 1px solid var(--border2); border-radius: 8px; padding: 8px 10px; max-height: calc(40vh / var(--uiz, 1)); overflow: auto; user-select: all; }
 #bc-bar { display: none; align-items: center; gap: 10px; padding: 5px 12px; background: linear-gradient(90deg, rgba(234,88,12,.30), rgba(234,88,12,.10)); border-bottom: 1px solid rgba(234,88,12,.55); color: var(--orange-t); font-size: 12px; flex-shrink: 0; }
 #bc-bar .sp { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #bc-bar b { color: #fff; }
@@ -1542,7 +1543,7 @@ details.help summary { cursor: pointer; color: var(--accent); font-weight: 600; 
 .bc-dot.connected { background: var(--green); }
 .bc-host { margin-left: auto; font-size: 11px; color: var(--text3); }
 .bc-tools { display: flex; gap: 6px; margin: 10px 0 8px; }
-#bc-list { max-height: 50vh; overflow-y: auto; }
+#bc-list { max-height: calc(50vh / var(--uiz, 1)); overflow-y: auto; }
 
 /* v10.3: live up/down status */
 .conn-st { width: 7px; height: 7px; border-radius: 50%; flex: none; box-sizing: border-box; }
@@ -1563,9 +1564,10 @@ details.help summary { cursor: pointer; color: var(--accent); font-weight: 600; 
 .conn-proto-badge.vnc { background: rgba(168,85,247,.16); color: #c084fc; }
 .conn-proto-badge.telnet { background: rgba(var(--muted-rgb),.16); color: var(--text); }
 .desk-wrap { position: relative; display: flex; flex-direction: column; height: 100%; background: #04060a; outline: none; }
-.desk-bar { display: flex; gap: 4px; align-items: center; padding: 4px 6px; border-bottom: 1px solid var(--border); background: var(--bg2); flex: none; flex-wrap: wrap; }
+.desk-bar { display: flex; gap: 4px; align-items: center; padding: 4px 6px; border-bottom: 1px solid var(--border); background: var(--bg2); flex: none; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
+.desk-bar > * { flex: none; }
 .desk-bar button { padding: 3px 8px; font-size: 11px; }
-.desk-bar .desk-st { margin-left: auto; font-size: 11px; color: var(--text3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 45%; }
+.desk-bar .desk-st { flex: 0 1 auto; min-width: 0; margin-left: auto; font-size: 11px; color: var(--text3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 45%; }
 .desk-view { flex: 1; min-height: 0; overflow: hidden; position: relative; display: flex; align-items: flex-start; justify-content: center; }
 .desk-view.scroll { overflow: auto; justify-content: flex-start; }
 .desk-view > div { flex: none; }
@@ -1591,18 +1593,18 @@ details.help summary { cursor: pointer; color: var(--accent); font-weight: 600; 
 .vk-pub { font-family: var(--font-mono); font-size: 10.5px; color: var(--text2); background: var(--bg3); border: 1px solid var(--border); border-radius: 6px; padding: 5px 7px; margin-top: 6px; word-break: break-all; max-height: 3.3em; overflow: hidden; cursor: copy; }
 .vk-pub:hover { border-color: var(--accent); }
 .vk-empty { text-align: center; padding: 22px 10px; color: var(--text3); font-size: 12.5px; line-height: 1.6; border: 1px dashed var(--border2); border-radius: 12px; }
-.kd-list { max-height: 36vh; overflow-y: auto; border: 1px solid var(--border2); border-radius: 8px; padding: 4px; background: var(--bg); }
+.kd-list { max-height: calc(36vh / var(--uiz, 1)); overflow-y: auto; border: 1px solid var(--border2); border-radius: 8px; padding: 4px; background: var(--bg); }
 .kd-row { display: flex; align-items: center; gap: 8px; padding: 5px 7px; border-radius: 6px; font-size: 12px; cursor: pointer; text-transform: none; letter-spacing: 0; font-weight: 400; color: var(--text); margin: 0; }
 .kd-row:hover { background: var(--bg4); }
 .kd-row.off { opacity: .55; cursor: default; }
 .kd-row input { width: auto; }
 .kd-row .bc-host { margin-left: auto; white-space: nowrap; }
 .kd-folder { font-size: 10px; text-transform: uppercase; letter-spacing: .06em; color: var(--text3); padding: 7px 7px 2px; }
-.kd-res { margin-top: 10px; max-height: 30vh; overflow-y: auto; }
+.kd-res { margin-top: 10px; max-height: calc(30vh / var(--uiz, 1)); overflow-y: auto; }
 .kd-res .r { display: flex; gap: 8px; align-items: baseline; font-size: 12px; padding: 5px 2px; border-bottom: 1px solid var(--border); }
 .kd-res .r .m { color: var(--text3); font-size: 11px; }
 .kd-res .r .e { color: var(--red-t); font-size: 11px; }
-.rot-hosts { max-height: 40vh; overflow-y: auto; margin-top: 8px; }
+.rot-hosts { max-height: calc(40vh / var(--uiz, 1)); overflow-y: auto; margin-top: 8px; }
 .rot-host { display: flex; gap: 8px; align-items: flex-start; padding: 6px 8px; border: 1px solid var(--border); border-radius: 7px; margin-bottom: 5px; font-size: 12px; }
 .rot-host .st { flex: none; width: 18px; text-align: center; }
 .rot-host .k { font-family: var(--font-mono); font-size: 11.5px; color: var(--text); }
@@ -1633,7 +1635,7 @@ details.help summary { cursor: pointer; color: var(--accent); font-weight: 600; 
 .tag-chip.on { background: var(--accent-d); border-color: var(--accent); color: var(--text); }
 .tag-chip .n { color: var(--text3); margin-left: 3px; }
 .tag-sugg { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
-.inv-map { overflow-x: auto; max-height: 42vh; border: 1px solid var(--border2); border-radius: 8px; margin-top: 8px; }
+.inv-map { overflow-x: auto; max-height: calc(42vh / var(--uiz, 1)); border: 1px solid var(--border2); border-radius: 8px; margin-top: 8px; }
 .inv-map table { border-collapse: collapse; font-size: 11.5px; min-width: 100%; }
 .inv-map th, .inv-map td { padding: 4px 6px; border-bottom: 1px solid var(--border); white-space: nowrap; max-width: 220px; overflow: hidden; text-overflow: ellipsis; text-align: left; }
 .inv-map th { position: sticky; top: 0; background: var(--bg2); z-index: 1; vertical-align: bottom; }
@@ -1665,7 +1667,7 @@ details.help summary { cursor: pointer; color: var(--accent); font-weight: 600; 
 .conn-note:hover { opacity: 1; }
 .quick-act { font-size: 11px; cursor: pointer; opacity: .65; flex: none; padding: 0 2px; }
 .quick-act:hover { opacity: 1; }
-.notes-view { font-size: 13px; line-height: 1.6; color: var(--text); max-height: 60vh; overflow-y: auto; padding: 4px 2px; word-break: break-word; }
+.notes-view { font-size: 13px; line-height: 1.6; color: var(--text); max-height: calc(60vh / var(--uiz, 1)); overflow-y: auto; padding: 4px 2px; word-break: break-word; }
 .notes-view h1, .notes-view h2, .notes-view h3 { margin: 10px 0 4px; font-size: 15px; }
 .notes-view h1 { font-size: 17px; }
 .notes-view code { font-family: var(--font-mono); font-size: 12px; background: var(--bg3); border-radius: 4px; padding: 1px 5px; }
@@ -1674,7 +1676,7 @@ details.help summary { cursor: pointer; color: var(--accent); font-weight: 600; 
 .notes-view a { color: var(--accent); }
 .notes-view .empty { color: var(--text3); }
 #m-notes, #notes-edit { width: 100%; min-height: 140px; font-family: var(--font-mono); font-size: 12px; }
-.tools-out { font-family: var(--font-mono); font-size: 11.5px; white-space: pre-wrap; background: var(--bg); border: 1px solid var(--border2); border-radius: 8px; padding: 8px 10px; max-height: 46vh; overflow: auto; margin-top: 8px; color: var(--text2); }
+.tools-out { font-family: var(--font-mono); font-size: 11.5px; white-space: pre-wrap; background: var(--bg); border: 1px solid var(--border2); border-radius: 8px; padding: 8px 10px; max-height: calc(46vh / var(--uiz, 1)); overflow: auto; margin-top: 8px; color: var(--text2); }
 .port-row { display: inline-flex; align-items: center; gap: 6px; margin: 3px 10px 3px 0; font-family: var(--font-mono); font-size: 12px; }
 #tools-result .kv .v { word-break: normal; overflow-wrap: anywhere; }
 #tools-tabs { flex-wrap: wrap; row-gap: 2px; }
@@ -1699,7 +1701,7 @@ details.help summary { cursor: pointer; color: var(--accent); font-weight: 600; 
 #user-chip .caret { font-size: 9px; opacity: .7; }
 #top-bar.tb4 #user-chip .caret { display: none; }
 #top-bar.tb4 #user-chip { padding: 2px; }
-.tb-menu { position: fixed; z-index: 9500; display: none; flex-direction: column; min-width: 210px; max-height: calc(100vh - 70px); overflow-y: auto; padding: 6px; background: var(--glass); border: 1px solid var(--border2); border-radius: 10px; box-shadow: var(--shadow-lg); backdrop-filter: blur(10px); }
+.tb-menu { position: fixed; z-index: 9500; display: none; flex-direction: column; min-width: 210px; max-height: calc(calc(100vh / var(--uiz, 1)) - 70px); overflow-y: auto; padding: 6px; background: var(--glass); border: 1px solid var(--border2); border-radius: 10px; box-shadow: var(--shadow-lg); backdrop-filter: blur(10px); }
 .tb-menu.open { display: flex; }
 .tb-menu button { display: flex; align-items: center; gap: 10px; text-align: left; background: transparent; border: 0; border-radius: 6px; color: var(--text); padding: 8px 10px; font-size: 13px; cursor: pointer; box-shadow: none; }
 .tb-menu button:hover, .tb-menu button:focus-visible { background: var(--bg4); }
@@ -2210,7 +2212,7 @@ details.help summary { cursor: pointer; color: var(--accent); font-weight: 600; 
 
 <!-- Folder Modal -->
 <div class="modal-overlay" id="modal-folder">
-  <div class="modal" style="width:min(480px, calc(100vw - 24px));">
+  <div class="modal" style="width:min(480px, calc(calc(100vw / var(--uiz, 1)) - 24px));">
     <h3 id="f-title">New Folder</h3>
     <input type="hidden" id="f-id">
     <div class="field"><label data-i18n="name_lbl" for="f-name">Name</label><input type="text" id="f-name" placeholder="e.g. Production" onkeydown="if(event.key==='Enter') saveFolder()"></div>
@@ -2227,7 +2229,7 @@ details.help summary { cursor: pointer; color: var(--accent); font-weight: 600; 
 
 <!-- Move to folder -->
 <div class="modal-overlay" id="modal-move">
-  <div class="modal" style="width:min(480px, calc(100vw - 24px));">
+  <div class="modal" style="width:min(480px, calc(calc(100vw / var(--uiz, 1)) - 24px));">
     <h3 id="mv-title">Move</h3>
     <div class="field"><label data-i18n="destination" for="mv-folder">Destination folder</label><select id="mv-folder"></select></div>
     <div class="modal-footer">
@@ -2336,7 +2338,7 @@ details.help summary { cursor: pointer; color: var(--accent); font-weight: 600; 
       <h3 style="margin:0;flex:1;" data-i18n="manage_shares">🤝 My shares</h3>
       <button class="btn-sm" onclick="openShareModal({})" data-i18n="new_share">+ New share</button>
     </div>
-    <div id="manage-shares-list" style="max-height:62vh;overflow-y:auto;"></div>
+    <div id="manage-shares-list" style="max-height:calc(62vh / var(--uiz, 1));overflow-y:auto;"></div>
     <div class="modal-footer">
       <button class="btn-sec" onclick="closeModal('modal-manage-shares')" data-i18n="close">Close</button>
     </div>
@@ -2360,7 +2362,7 @@ details.help summary { cursor: pointer; color: var(--accent); font-weight: 600; 
   <div class="modal" style="width:820px;">
     <h3 id="share-people-title">People</h3>
     <div class="muted-text" style="margin-bottom:10px;" data-i18n="share_people_desc">Everyone who has opened this share. Change a person's role or ban them — it takes effect immediately.</div>
-    <div id="share-people-body" style="max-height:60vh;overflow-y:auto;"></div>
+    <div id="share-people-body" style="max-height:calc(60vh / var(--uiz, 1));overflow-y:auto;"></div>
     <div class="modal-footer"><button class="btn-sec" onclick="closeModal('modal-share-people')" data-i18n="close">Close</button></div>
   </div>
 </div>
@@ -2483,7 +2485,7 @@ details.help summary { cursor: pointer; color: var(--accent); font-weight: 600; 
 
 <!-- Snippet editor (v10.3) -->
 <div class="modal-overlay" id="modal-snippet">
-  <div class="modal" style="width:min(640px, calc(100vw - 24px)); max-height: calc(100vh - 24px); overflow-y: auto;">
+  <div class="modal" style="width:min(640px, calc(calc(100vw / var(--uiz, 1)) - 24px)); max-height: calc(calc(100vh / var(--uiz, 1)) - 24px); overflow-y: auto;">
     <h3 id="snip-modal-title">⚡ Snippet</h3>
     <input type="hidden" id="sn-id">
     <div class="field-row">
@@ -2509,7 +2511,7 @@ details.help summary { cursor: pointer; color: var(--accent); font-weight: 600; 
 
 <!-- Folder bookmark editor (v10.10) -->
 <div class="modal-overlay" id="modal-bookmark" style="z-index:9550;">
-  <div class="modal" style="width:min(600px, calc(100vw - 24px)); max-height: calc(100vh - 24px); overflow-y: auto;">
+  <div class="modal" style="width:min(600px, calc(calc(100vw / var(--uiz, 1)) - 24px)); max-height: calc(calc(100vh / var(--uiz, 1)) - 24px); overflow-y: auto;">
     <h3 id="bm-modal-title">★</h3>
     <input type="hidden" id="bm-id">
     <div class="field-row">
@@ -2541,7 +2543,7 @@ details.help summary { cursor: pointer; color: var(--accent); font-weight: 600; 
 
 <!-- Folder bookmarks: manage (v10.10) -->
 <div class="modal-overlay" id="modal-bookmarks">
-  <div class="modal" style="width:min(760px, calc(100vw - 24px)); max-height: calc(100vh - 24px); display:flex; flex-direction:column;">
+  <div class="modal" style="width:min(760px, calc(calc(100vw / var(--uiz, 1)) - 24px)); max-height: calc(calc(100vh / var(--uiz, 1)) - 24px); display:flex; flex-direction:column;">
     <h3>★ <span data-i18n="bm_title">Folder bookmarks</span></h3>
     <div class="bm-tools">
       <button class="btn-sm" onclick="openBookmarkModal(null)">＋ <span data-i18n="bm_new">New bookmark</span></button>
@@ -2554,7 +2556,7 @@ details.help summary { cursor: pointer; color: var(--accent); font-weight: 600; 
 
 <!-- Snippet variables (v10.3) -->
 <div class="modal-overlay" id="modal-snipvars" style="z-index:9600;">
-  <div class="modal" style="width:min(480px, calc(100vw - 24px));">
+  <div class="modal" style="width:min(480px, calc(calc(100vw / var(--uiz, 1)) - 24px));">
     <h3 id="sv-title">⚡</h3>
     <div class="muted-text" id="sv-target" style="margin-bottom:10px;"></div>
     <div id="sv-fields"></div>
@@ -2572,7 +2574,7 @@ details.help summary { cursor: pointer; color: var(--accent); font-weight: 600; 
 
 <!-- Quick connect, notes, network tools (v10.8) -->
 <div class="modal-overlay" id="modal-quick" style="z-index:9500;">
-  <div class="modal" style="width:min(520px, calc(100vw - 24px));">
+  <div class="modal" style="width:min(520px, calc(calc(100vw / var(--uiz, 1)) - 24px));">
     <h3>⚡ <span data-i18n="quick_title">Quick connect</span></h3>
     <div class="muted-text" style="line-height:1.5;" data-i18n="quick_help">Connect without saving: user@host:port, or ssh://, sftp://, rdp://, vnc://, telnet://, https://. The connection stays under "Quick connections" for 24 hours after its last use; 💾 keeps it.</div>
     <div class="field" style="margin-top:10px;"><label data-i18n="quick_target" for="qc-target">Address</label><input type="text" id="qc-target" autocomplete="off" spellcheck="false" placeholder="root@10.0.0.5:22" onkeydown="if(event.key==='Enter'){event.preventDefault(); quickConnect();}"></div>
@@ -2590,7 +2592,7 @@ details.help summary { cursor: pointer; color: var(--accent); font-weight: 600; 
 </div>
 
 <div class="modal-overlay" id="modal-notes">
-  <div class="modal" style="width:min(720px, calc(100vw - 24px)); max-height: calc(100vh - 24px); overflow-y: auto;">
+  <div class="modal" style="width:min(720px, calc(calc(100vw / var(--uiz, 1)) - 24px)); max-height: calc(calc(100vh / var(--uiz, 1)) - 24px); overflow-y: auto;">
     <h3>📝 <span id="notes-title"></span></h3>
     <div class="notes-view" id="notes-view"></div>
     <textarea id="notes-edit" rows="14" spellcheck="false" maxlength="20000" style="display:none;"></textarea>
@@ -2603,7 +2605,7 @@ details.help summary { cursor: pointer; color: var(--accent); font-weight: 600; 
 </div>
 
 <div class="modal-overlay" id="modal-tools">
-  <div class="modal" style="width:min(780px, calc(100vw - 24px)); max-height: calc(100vh - 24px); overflow-y: auto;">
+  <div class="modal" style="width:min(780px, calc(calc(100vw / var(--uiz, 1)) - 24px)); max-height: calc(calc(100vh / var(--uiz, 1)) - 24px); overflow-y: auto;">
     <h3>🧰 <span data-i18n="tools_title">Network tools</span></h3>
     <div class="tabs" id="tools-tabs">
       <button class="tab-btn active" data-tab="ports" onclick="setToolsTab('ports')">🔍 <span data-i18n="tools_ports">Port check</span></button>
@@ -2628,7 +2630,7 @@ details.help summary { cursor: pointer; color: var(--accent); font-weight: 600; 
 
 <!-- Out-of-band management (v10.7) -->
 <div class="modal-overlay" id="modal-bmc">
-  <div class="modal" style="width:min(680px, calc(100vw - 24px)); max-height: calc(100vh - 24px); overflow-y: auto;">
+  <div class="modal" style="width:min(680px, calc(calc(100vw / var(--uiz, 1)) - 24px)); max-height: calc(calc(100vh / var(--uiz, 1)) - 24px); overflow-y: auto;">
     <h3>⚡ <span id="bmc-title"></span></h3>
     <div class="muted-text" id="bmc-sub"></div>
     <div id="bmc-body"></div>
@@ -2643,7 +2645,7 @@ details.help summary { cursor: pointer; color: var(--accent); font-weight: 600; 
 
 <!-- Inventory import (v10.6) -->
 <div class="modal-overlay" id="modal-inventory">
-  <div class="modal" style="width:min(980px, calc(100vw - 24px)); max-height: calc(100vh - 24px); overflow-y: auto;">
+  <div class="modal" style="width:min(980px, calc(calc(100vw / var(--uiz, 1)) - 24px)); max-height: calc(calc(100vh / var(--uiz, 1)) - 24px); overflow-y: auto;">
     <h3>📥 <span data-i18n="inv_title">Import inventory</span></h3>
     <div class="tabs" id="inv-tabs">
       <button class="tab-btn active" data-tab="file" onclick="setInvTab('file')">📄 <span data-i18n="inv_tab_file">CSV / Excel</span></button>
@@ -2710,7 +2712,7 @@ details.help summary { cursor: pointer; color: var(--accent); font-weight: 600; 
 
 <!-- SSH keys & credentials vault (v10.5) -->
 <div class="modal-overlay" id="modal-vault">
-  <div class="modal" style="width:min(820px, calc(100vw - 24px)); max-height: calc(100vh - 24px); overflow-y: auto;">
+  <div class="modal" style="width:min(820px, calc(calc(100vw / var(--uiz, 1)) - 24px)); max-height: calc(calc(100vh / var(--uiz, 1)) - 24px); overflow-y: auto;">
     <h3>🔑 <span data-i18n="vault_title">SSH keys &amp; credentials</span></h3>
     <div class="tabs" id="vault-tabs">
       <button class="tab-btn active" data-tab="keys" onclick="setVaultTab('keys')">🔑 <span data-i18n="vault_keys">SSH keys</span></button>
@@ -2743,7 +2745,7 @@ details.help summary { cursor: pointer; color: var(--accent); font-weight: 600; 
 </div>
 
 <div class="modal-overlay" id="modal-keynew" style="z-index:9500;">
-  <div class="modal" style="width:min(560px, calc(100vw - 24px)); max-height: calc(100vh - 24px); overflow-y: auto;">
+  <div class="modal" style="width:min(560px, calc(calc(100vw / var(--uiz, 1)) - 24px)); max-height: calc(calc(100vh / var(--uiz, 1)) - 24px); overflow-y: auto;">
     <h3 id="kn-title">🔑</h3>
     <div class="field"><label data-i18n="name_lbl" for="kn-name">Name</label><input type="text" id="kn-name" maxlength="120" placeholder="ops-2026"></div>
     <div id="kn-gen">
@@ -2768,7 +2770,7 @@ details.help summary { cursor: pointer; color: var(--accent); font-weight: 600; 
 </div>
 
 <div class="modal-overlay" id="modal-keydeploy" style="z-index:9500;">
-  <div class="modal" style="width:min(640px, calc(100vw - 24px)); max-height: calc(100vh - 24px); overflow-y: auto;">
+  <div class="modal" style="width:min(640px, calc(calc(100vw / var(--uiz, 1)) - 24px)); max-height: calc(calc(100vh / var(--uiz, 1)) - 24px); overflow-y: auto;">
     <h3 id="kd-title">🚀</h3>
     <div class="muted-text" id="kd-help" style="line-height:1.5;"></div>
     <div class="field" style="margin-top:10px;"><label data-i18n="vk_key" for="kd-key">SSH key</label><select id="kd-key" onchange="renderKeyDeployList(true)"></select></div>
@@ -2784,7 +2786,7 @@ details.help summary { cursor: pointer; color: var(--accent); font-weight: 600; 
 </div>
 
 <div class="modal-overlay" id="modal-authkeys">
-  <div class="modal" style="width:min(860px, calc(100vw - 24px)); max-height: calc(100vh - 24px); overflow-y: auto;">
+  <div class="modal" style="width:min(860px, calc(calc(100vw / var(--uiz, 1)) - 24px)); max-height: calc(calc(100vh / var(--uiz, 1)) - 24px); overflow-y: auto;">
     <h3>🔐 <span data-i18n="ak_title">Who has access</span></h3>
     <div class="muted-text" id="ak-sub" style="line-height:1.5;"></div>
     <div id="ak-body" style="margin-top:10px;"></div>
@@ -2797,7 +2799,7 @@ details.help summary { cursor: pointer; color: var(--accent); font-weight: 600; 
 </div>
 
 <div class="modal-overlay" id="modal-cred" style="z-index:9500;">
-  <div class="modal" style="width:min(600px, calc(100vw - 24px)); max-height: calc(100vh - 24px); overflow-y: auto;">
+  <div class="modal" style="width:min(600px, calc(calc(100vw / var(--uiz, 1)) - 24px)); max-height: calc(calc(100vh / var(--uiz, 1)) - 24px); overflow-y: auto;">
     <h3 id="cr-title">🗝</h3>
     <input type="hidden" id="cr-id">
     <div class="field-row">
@@ -2830,7 +2832,7 @@ details.help summary { cursor: pointer; color: var(--accent); font-weight: 600; 
 </div>
 
 <div class="modal-overlay" id="modal-proxy" style="z-index:9550;">
-  <div class="modal" style="width:min(600px, calc(100vw - 24px)); max-height: calc(100vh - 24px); overflow-y: auto;">
+  <div class="modal" style="width:min(600px, calc(calc(100vw / var(--uiz, 1)) - 24px)); max-height: calc(calc(100vh / var(--uiz, 1)) - 24px); overflow-y: auto;">
     <h3 id="px-title">🌐</h3>
     <input type="hidden" id="px-id">
     <div class="field-row">
@@ -2875,7 +2877,7 @@ details.help summary { cursor: pointer; color: var(--accent); font-weight: 600; 
 </div>
 
 <div class="modal-overlay" id="modal-rotate" style="z-index:9500;">
-  <div class="modal" style="width:min(640px, calc(100vw - 24px)); max-height: calc(100vh - 24px); overflow-y: auto;">
+  <div class="modal" style="width:min(640px, calc(calc(100vw / var(--uiz, 1)) - 24px)); max-height: calc(calc(100vh / var(--uiz, 1)) - 24px); overflow-y: auto;">
     <h3>🔄 <span id="rot-title"></span></h3>
     <div class="muted-text" style="line-height:1.5;" data-i18n="rot_help">Check logs in to every SSH server that uses this credential with the stored password and changes nothing. Rotate does the same check first, then runs passwd on each server, logs in with the new password and stores it. If a server fails, the servers already changed get the old password back.</div>
     <div class="field" style="margin-top:10px;"><label data-i18n="rot_new" for="rot-mode">New password</label>
@@ -2894,7 +2896,7 @@ details.help summary { cursor: pointer; color: var(--accent); font-weight: 600; 
 
 <!-- Broadcast input (v10.3) -->
 <div class="modal-overlay" id="modal-broadcast">
-  <div class="modal" style="width:min(580px, calc(100vw - 24px));">
+  <div class="modal" style="width:min(580px, calc(calc(100vw / var(--uiz, 1)) - 24px));">
     <h3>📣 <span data-i18n="bc_title">Broadcast input</span></h3>
     <div class="muted-text" style="line-height:1.5;" data-i18n="bc_help">What you type in one of the selected terminals is sent to all of them at the same time — run the same command on many servers. Commands that look dangerous (rm -rf, shutdown, mkfs, DROP TABLE…) and pasted multi-line text ask for confirmation first. Snippets run on every selected terminal with their own host and user.</div>
     <div class="bc-tools"><button class="btn-sec btn-sm" onclick="bcSelect(true)" data-i18n="bc_all">All</button><button class="btn-sec btn-sm" onclick="bcSelect(false)" data-i18n="bc_none">None</button></div>
@@ -2942,7 +2944,7 @@ details.help summary { cursor: pointer; color: var(--accent); font-weight: 600; 
 
 <!-- Admin Panel Modal -->
 <div class="modal-overlay" id="modal-notify-ch" style="z-index:9500;">
-  <div class="modal" style="width:min(600px, calc(100vw - 24px)); max-height: calc(100vh - 24px); overflow-y: auto;">
+  <div class="modal" style="width:min(600px, calc(calc(100vw / var(--uiz, 1)) - 24px)); max-height: calc(calc(100vh / var(--uiz, 1)) - 24px); overflow-y: auto;">
     <h3>🔔 <span id="nc-title"></span></h3>
     <input type="hidden" id="nc-id">
     <div class="field-row">
@@ -3049,7 +3051,7 @@ details.help summary { cursor: pointer; color: var(--accent); font-weight: 600; 
 
 <!-- Transfer to Server Modal (Dual-Panel) -->
 <div class="modal-overlay" id="modal-transfer" style="z-index:9100;">
-  <div class="modal" style="width:820px;max-width:95vw;">
+  <div class="modal" style="width:820px;max-width:calc(95vw / var(--uiz, 1));">
     <div style="display:flex;justify-content:space-between;align-items:center;">
       <h3 style="margin:0;">⚡ Server-to-Server Transfer</h3>
       <button id="transfer-min-btn" onclick="minimizeTransferModal()" style="display:none;background:none;border:1px solid var(--border);color:var(--text2);cursor:pointer;border-radius:4px;padding:2px 8px;font-size:12px;" title="Minimize to floating bar">—</button>
@@ -3319,7 +3321,7 @@ details.help summary { cursor: pointer; color: var(--accent); font-weight: 600; 
 
 <!-- Conflict Resolution Dialog -->
 <div class="modal-overlay" id="modal-conflict" style="z-index:9200;">
-  <div class="modal" style="width:420px;max-width:95vw;">
+  <div class="modal" style="width:420px;max-width:calc(95vw / var(--uiz, 1));">
     <h3>⚠️ File Conflict</h3>
     <div style="margin-bottom:12px;">
       <p style="font-size:12px;color:var(--text1);margin-bottom:4px;" id="conflict-file-name">file.txt</p>
@@ -3339,7 +3341,7 @@ details.help summary { cursor: pointer; color: var(--accent); font-weight: 600; 
 
 <!-- Pre-check Conflicts Dialog -->
 <div class="modal-overlay" id="modal-precheck-conflicts" style="z-index:9200;">
-  <div class="modal" style="width:480px;max-width:95vw;">
+  <div class="modal" style="width:480px;max-width:calc(95vw / var(--uiz, 1));">
     <h3>⚠️ Files Already Exist at Destination</h3>
     <p style="font-size:11px;color:var(--text2);margin-bottom:8px;" id="precheck-conflict-count">3 files will be overwritten:</p>
     <div id="precheck-conflict-list" style="max-height:200px;overflow-y:auto;border:1px solid var(--border);border-radius:4px;padding:4px;margin-bottom:12px;font-size:11px;color:var(--text1);"></div>
@@ -3353,7 +3355,7 @@ details.help summary { cursor: pointer; color: var(--accent); font-weight: 600; 
 
 <!-- Transfer Close Confirmation -->
 <div class="modal-overlay" id="modal-transfer-close" style="z-index:9200;">
-  <div class="modal" style="width:360px;max-width:95vw;">
+  <div class="modal" style="width:360px;max-width:calc(95vw / var(--uiz, 1));">
     <h3>⚡ Transfer in Progress</h3>
     <p style="font-size:12px;color:var(--text2);margin-bottom:16px;">What would you like to do?</p>
     <div style="display:flex;flex-direction:column;gap:6px;">
@@ -6847,6 +6849,14 @@ Object.assign(LANGS.hr, {
   mcp_conn_windows: 'Windows, PowerShell remoting', desk_winrm_port: 'WinRM port (prazno = 5985 / 5986)', desk_winrm_verify: 'WinRM HTTPS: provjeri certifikat',
   desk_winrm_help: 'Kad je PowerShell remoting uključen, AI asistent (gumb AI na ovom prozoru) i tvoje AI veze (MCP) mogu raditi na ovom Windows serveru: Event Log, servisi, diskovi, procesi, mreža, mape s logovima poput C:\\IR, sigurnosna provjera i zakrpe te PowerShell. Prijavljuju se korisnikom, lozinkom i domenom ove veze. Alati koji samo čitaju rade odmah; sve što mijenja server najprije ti se prikaže i izvršava se tek nakon tvog odobrenja. Na serveru mora biti uključen WinRM (Enable-PSRemoting), a račun mora biti administrator ili u grupi Remote Management Users.',
 });
+Object.assign(LANGS.en, {
+  leave_active_conns: 'You have {n} active connection(s) (SSH or remote desktop). Leave anyway?',
+  leave_transfer: 'A transfer is in progress. Leaving will abort it!',
+});
+Object.assign(LANGS.hr, {
+  leave_active_conns: 'Imaš {n} aktivnih veza (SSH ili udaljena radna površina). Svejedno napustiti?',
+  leave_transfer: 'Prijenos je u tijeku. Napuštanje stranice će ga prekinuti!',
+});
 function t(k) { return (LANGS[currentLang] && LANGS[currentLang][k]) || (LANGS.en && LANGS.en[k]) || k; }
 function applyLang() {
   document.documentElement.lang = currentLang === 'hr' ? 'hr' : 'en';
@@ -6998,8 +7008,8 @@ const wrmWinSize = (() => {
     m.classList.toggle('wm-max', !!(s && s.max));
     m.classList.toggle('wm-sized', !!(s && s.w));
     if (s && s.w && !s.max) {
-      m.style.width = Math.min(s.w, innerWidth - 8) + 'px';
-      m.style.height = Math.min(s.h, innerHeight - 8) + 'px';
+      m.style.width = Math.min(s.w, innerWidth / uiZ() - 8) + 'px';
+      m.style.height = Math.min(s.h, innerHeight / uiZ() - 8) + 'px';
     } else {
       m.style.width = m.dataset.wmW || '';
       m.style.height = m.dataset.wmH || '';
@@ -7018,7 +7028,8 @@ const wrmWinSize = (() => {
   }
   function place() {
     if (!ctl) return;
-    const r = ctl.m.getBoundingClientRect();
+    const z = uiZ(), r0 = ctl.m.getBoundingClientRect();
+    const r = {top: r0.top / z, left: r0.left / z, right: r0.right / z, bottom: r0.bottom / z, width: r0.width / z};
     const bw = ctl.bar.offsetWidth || 60;
     if (r.top >= 30) { ctl.bar.style.top = (r.top - 27) + 'px'; ctl.bar.style.left = (r.right - bw) + 'px'; }
     else { ctl.bar.style.top = (r.top + 3) + 'px'; ctl.bar.style.left = Math.round(r.left + r.width / 2 - bw / 2) + 'px'; }
@@ -7049,12 +7060,12 @@ const wrmWinSize = (() => {
     bar.querySelector('.wm-reset').onclick = (e) => { e.stopPropagation(); delete saved[ctl.key]; save(); apply(m, null); };
     grip.onpointerdown = (e) => {
       e.preventDefault(); e.stopPropagation();
-      const r = m.getBoundingClientRect(), x0 = e.clientX, y0 = e.clientY;
+      const z = uiZ(), r = {width: m.offsetWidth, height: m.offsetHeight}, x0 = e.clientX, y0 = e.clientY;
       grip.setPointerCapture(e.pointerId);
       // the overlay centres the dialog: it grows on both sides, so the grip moves twice the pointer distance
       grip.onpointermove = (ev) => {
-        const w = Math.max(420, Math.min(innerWidth - 8, r.width + 2 * (ev.clientX - x0)));
-        const h = Math.max(280, Math.min(innerHeight - 8, r.height + 2 * (ev.clientY - y0)));
+        const w = Math.max(420, Math.min(innerWidth / z - 8, r.width + 2 * (ev.clientX - x0) / z));
+        const h = Math.max(280, Math.min(innerHeight / z - 8, r.height + 2 * (ev.clientY - y0) / z));
         saved[ctl.key] = {w: Math.round(w), h: Math.round(h)};
         apply(m, saved[ctl.key]);
       };
@@ -7208,11 +7219,17 @@ function refreshTabScrollers() {
 }
 function closeAllCtx() { document.querySelectorAll('.ctx-menu').forEach(m => m.classList.remove('open', 'bm-menu')); }
 
+// The CSS zoom of Settings → Appearance → Size: pointer and getBoundingClientRect values are
+// screen pixels, style.left/top/width and offset* are zoomed CSS pixels. Divide the first by
+// this before mixing them; vh/vw in CSS use var(--uiz) for the same reason.
+function uiZ() { const z = parseFloat(document.body && document.body.style.zoom); return z > 0 ? z : 1; }
+window.uiZ = uiZ;
 function showCtx(menuId, x, y) {
   closeAllCtx();
   const m = document.getElementById(menuId);
   m.classList.add('open');
-  const vw = window.innerWidth, vh = window.innerHeight;
+  const z = uiZ(); x /= z; y /= z;
+  const vw = window.innerWidth / z, vh = window.innerHeight / z;
   const mw = m.offsetWidth || 210, mh = m.offsetHeight || 220;
   m.style.left = Math.min(x, vw - mw - 8) + 'px';
   m.style.top = Math.min(y, vh - mh - 8) + 'px';
@@ -8542,7 +8559,7 @@ function showConnSecret(s) {
   document.getElementById('cs-modal')?.remove();
   const m = document.createElement('div');
   m.id = 'cs-modal'; m.className = 'modal-overlay open'; m.style.zIndex = 9700;
-  m.innerHTML = `<div class="modal" style="width:min(560px,calc(100vw - 24px))"><h3>🔐 ${esc(t('cs_title'))}</h3>${rows.join('')}
+  m.innerHTML = `<div class="modal" style="width:min(560px,calc(calc(100vw / var(--uiz, 1)) - 24px))"><h3>🔐 ${esc(t('cs_title'))}</h3>${rows.join('')}
     <div class="modal-footer">${s.password ? `<button class="btn-sec" id="cs-copy-pw">📋 ${esc(t('copy_password'))}</button>` : ''}<button id="cs-close">${esc(t('close'))}</button></div></div>`;
   document.body.appendChild(m);
   const close = () => m.remove();
@@ -11310,7 +11327,7 @@ async function adminFileEditDiff(id) {
   box.innerHTML = `<div class="hint-box" style="margin-bottom:10px;"><div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;"><b class="mono" style="word-break:break-all;">${esc(x.conn_name || x.host)}:${esc(x.path)}</b>
       <span class="sub">${esc(fmtTime(x.ts))} · ${esc(x.username || '—')} · ${esc(t('edits_src_' + x.source) || x.source)}${x.session ? ' · ' + esc(x.session) : ''}</span>
       <span style="flex:1"></span><button class="btn-sec btn-sm" onclick="document.getElementById('fe-diff').innerHTML=''">✕</button></div>
-    <pre class="mono" style="max-height:50vh;overflow:auto;margin:8px 0 0;font-size:12px;line-height:1.45;user-select:text;">${(x.diff || '').split('\n').map(l => `<div style="${cls(l)};white-space:pre">${esc(l) || ' '}</div>`).join('')}</pre></div>`;
+    <pre class="mono" style="max-height:calc(50vh / var(--uiz, 1));overflow:auto;margin:8px 0 0;font-size:12px;line-height:1.45;user-select:text;">${(x.diff || '').split('\n').map(l => `<div style="${cls(l)};white-space:pre">${esc(l) || ' '}</div>`).join('')}</pre></div>`;
   box.scrollIntoView({block: 'nearest'});
 }
 function adminFileEditsCSV() {
@@ -11655,12 +11672,6 @@ async function openTunnelURL(key, viaIP) {
     return;
   }
   window.open(url, '_blank', 'noopener');
-}
-
-async function copyText(s) {
-  try { await navigator.clipboard.writeText(s); }
-  catch (_) { const ta = document.createElement('textarea'); ta.value = s; document.body.appendChild(ta); ta.select(); document.execCommand('copy'); ta.remove(); }
-  showToast(t('copied') + ': ' + s, 'success', 2500);
 }
 
 // ── web interface connections ──
@@ -13178,8 +13189,17 @@ async function startDesktop(wo) {
   setTermState(wo, 'connecting');
   try { await loadGuacLib(); } catch (e) { deskOverlay(wo, `<div class="big">⚠ ${esc(t('desk_lib_failed'))}</div>`); return; }
   if (wo._disposed || wo.mode !== 'desk') return;
-  const view = document.getElementById('dv-' + wo.id), wrap = document.getElementById('dw-' + wo.id);
+  let view = document.getElementById('dv-' + wo.id), wrap = document.getElementById('dw-' + wo.id);
   if (!view || !wrap) return;
+  // A reconnect starts on fresh elements: listeners of the previous client (keyboard, pointer,
+  // clipboard) would otherwise pile up and keep the old client and its canvases alive.
+  if (wrap._wrmUsed) {
+    const fresh = wrap.cloneNode(true);
+    wrap.replaceWith(fresh);
+    wrap = fresh; view = document.getElementById('dv-' + wo.id);
+    if (!view) return;
+  }
+  wrap._wrmUsed = true;
   view.innerHTML = '';
   const tunnel = new Guacamole.WebSocketTunnel(`${wsProto()}//${location.host}/ws/desktop`);
   const client = new Guacamole.Client(tunnel);
@@ -13273,7 +13293,10 @@ async function startDesktop(wo) {
   wrap.addEventListener('mouseenter', pushClip);
   const mods = new Set();
   const kb = new Guacamole.Keyboard(wrap);
+  // Keys on the toolbar's own buttons (Enter, Space, Tab) stay local.
+  const onBar = () => { const a = document.activeElement; return !!(a && a !== wrap && a.closest && a.closest('.desk-bar')); };
   kb.onkeydown = keysym => {
+    if (onBar()) return true;
     if (desk !== wo.desk || !desk.connected) return false;
     mods.add(keysym);
     const ctrl = mods.has(0xFFE3) || mods.has(0xFFE4), shift = mods.has(0xFFE1) || mods.has(0xFFE2);
@@ -13282,11 +13305,17 @@ async function startDesktop(wo) {
     return false;
   };
   kb.onkeyup = keysym => {
+    if (!mods.has(keysym)) return;
     mods.delete(keysym);
     if (desk === wo.desk && desk.connected) desk.keyQ = desk.keyQ.then(() => { if (desk === wo.desk) client.sendKeyEvent(0, keysym); });
   };
   desk.keyboard = kb;
-  wrap.onmousedown = () => { focusWindow(wo.id); setTimeout(() => { try { wrap.focus({preventScroll: true}); } catch (_) {} }, 0); };
+  wrap.onmousedown = () => { setTimeout(() => { try { wrap.focus({preventScroll: true}); } catch (_) {} }, 0); };
+  // Alt+Tab away or a click elsewhere: release every held key on both sides, or Alt/Ctrl
+  // stays pressed on the remote desktop.
+  const releaseKeys = () => { try { kb.reset(); } catch (_) {} mods.clear(); };
+  desk.releaseKeys = releaseKeys;
+  wrap.addEventListener('blur', releaseKeys);
   wo.resizeObs = new ResizeObserver(() => { clearTimeout(desk._rt); desk._rt = setTimeout(() => deskResized(wo), 250); });
   wo.resizeObs.observe(view);
   const z = deskZoom();
@@ -13335,7 +13364,7 @@ function deskResized(wo) {
 
 // CSS zoom of the page (Settings → Appearance → Size): the remote desktop is requested in
 // real screen pixels and scaled back, so it stays sharp and fills the window.
-function deskZoom() { const z = parseFloat(document.body && document.body.style.zoom); return z > 0 ? z : 1; }
+function deskZoom() { return uiZ(); }
 
 function deskRescale(wo) {
   const d = wo.desk, view = document.getElementById('dv-' + wo.id);
@@ -14928,10 +14957,10 @@ function openSnapMenu(e, id) {
   const m = document.getElementById('snap-menu');
   m.innerHTML = SNAP_ORDER.map(d => `<button title="${snapTitle(d)}" onclick="closeSnapMenu();snapWindow(${id},'${d}')">${snapIcon(d)}</button>`).join('');
   m.classList.add('open');
-  const r = e.currentTarget.getBoundingClientRect();
+  const z = uiZ(), r = e.currentTarget.getBoundingClientRect();
   const mw = m.offsetWidth, mh = m.offsetHeight;
-  m.style.left = Math.max(6, Math.min(r.left, window.innerWidth - mw - 6)) + 'px';
-  m.style.top = Math.max(6, Math.min(r.bottom + 6, window.innerHeight - mh - 6)) + 'px';
+  m.style.left = Math.max(6, Math.min(r.left / z, window.innerWidth / z - mw - 6)) + 'px';
+  m.style.top = Math.max(6, Math.min(r.bottom / z + 6, window.innerHeight / z - mh - 6)) + 'px';
 }
 function closeSnapMenu() { document.getElementById('snap-menu').classList.remove('open'); }
 document.addEventListener('mousedown', e => { if (!e.target.closest('#snap-menu') && !e.target.closest('.win-snap-menu-btn')) closeSnapMenu(); });
@@ -15116,9 +15145,9 @@ function showFmCtx(e, winId, path, isDir, size) {
   const dlBtn = document.getElementById('fm-ctx-dl-btn');
   dlBtn.textContent = nSel > 1 ? `📥 ${t('fm_download')} (${nSel})` : (isDir ? '📦 Download as ZIP' : '📥 ' + t('fm_download'));
   menu.style.display = 'block';
-  const mw = menu.offsetWidth || 200, mh = menu.offsetHeight || 260;
-  menu.style.left = Math.max(4, Math.min(e.clientX, window.innerWidth - mw - 6)) + 'px';
-  menu.style.top = Math.max(4, Math.min(e.clientY, window.innerHeight - mh - 6)) + 'px';
+  const mw = menu.offsetWidth || 200, mh = menu.offsetHeight || 260, z = uiZ();
+  menu.style.left = Math.max(4, Math.min(e.clientX / z, window.innerWidth / z - mw - 6)) + 'px';
+  menu.style.top = Math.max(4, Math.min(e.clientY / z, window.innerHeight / z - mh - 6)) + 'px';
 }
 
 function hideFmCtx() { const m = document.getElementById('fm-ctx-menu'); if (m) m.style.display = 'none'; }
@@ -15328,6 +15357,7 @@ function copyText(text, silent) {
   // Keep focus in the terminal after copying
   const wo = winObjects.find(w => w.el && w.el.classList.contains('focused'));
   if (wo && wo.term && silent) setTimeout(() => { try { wo.term.focus(); } catch(_) {} }, 0);
+  else if (wo && wo.mode === 'desk') { const dw = document.getElementById('dw-' + wo.id); if (dw) setTimeout(() => { try { dw.focus({preventScroll: true}); } catch(_) {} }, 0); }
 }
 
 function scheduleFit(wo) {
@@ -15336,12 +15366,44 @@ function scheduleFit(wo) {
   wo._fitT = setTimeout(() => fitTerm(wo), 25);
 }
 
+// xterm.js maps the mouse to cells with its own (unzoomed) cell size, so under a CSS zoom
+// (Settings → Appearance → Size on <body>, a Workboard tile scale) a drag selected the wrong
+// rows: the error grew with the distance from the top, and near the bottom of a tall pane it
+// selected empty rows. The terminal host undoes the zoom of its ancestors and the font is
+// scaled instead, so the text looks the same and xterm sees an effective zoom of 1.
+function termAncestorZoom(el) {
+  let z = 1;
+  for (let n = el; n && n.nodeType === 1; n = n.parentElement) {
+    const v = parseFloat(getComputedStyle(n).zoom);
+    if (v > 0) z *= v;
+  }
+  return z;
+}
+function termUnzoom(term, host, baseFont) {
+  if (!term || !host) return;
+  const z = termAncestorZoom(host.parentElement);
+  if (host._wrmPad === undefined) host._wrmPad = getComputedStyle(host).padding || '';
+  if (Math.abs(z - 1) < 0.001) {
+    host.style.zoom = ''; host.style.padding = '';
+  } else {
+    host.style.zoom = String(1 / z);
+    host.style.padding = host._wrmPad ? host._wrmPad.replace(/([\d.]+)px/g, (_, n) => (parseFloat(n) * z) + 'px') : '';
+  }
+  const fs = Math.round((baseFont || 13) * z * 100) / 100;
+  if (term.options.fontSize !== fs) term.options.fontSize = fs;
+}
+window.termUnzoom = termUnzoom;
+
 function fitTerm(wo) {
   if (!wo.term || !wo.fitAddon || !wo.el || wo.el.style.display === 'none') return;
   const host = wo.el.querySelector('.term-host');
-  if (!host || host.clientWidth < 30 || host.clientHeight < 20) return;
+  if (!host) return;
+  termUnzoom(wo.term, host, settings.fontSize);
+  if (host.clientWidth < 30 || host.clientHeight < 20) return;
   try { wo.fitAddon.fit(); } catch(_) {}
 }
+// The zoom can change without any resize of the pane (Appearance → Size): refit every terminal.
+window.addEventListener('wrm-zoom-changed', () => { if (window.winObjects) winObjects.forEach(wo => { if (wo.term) scheduleFit(wo); }); });
 
 function sendTermCtl(wo, obj) {
   if (wo.socket && wo.socket.readyState === 1) { try { wo.socket.send(JSON.stringify(obj)); } catch(_) {} }
@@ -15558,7 +15620,7 @@ function cancelAutoReconnect(id) {
 function disposeWinTerminal(wo) {
   wo._disposed = true;
   if (wo.desk) disposeDesktop(wo);
-  clearTimeout(wo._reconnectT); clearInterval(wo._countdownT); clearTimeout(wo._fitT);
+  clearTimeout(wo._reconnectT); clearInterval(wo._countdownT); clearTimeout(wo._fitT); clearTimeout(wo._selT);
   if (wo.socket) { const s = wo.socket; wo.socket = null; try { s.close(); } catch(_) {} }
   if (wo.resizeObs) { try { wo.resizeObs.disconnect(); } catch(_) {} wo.resizeObs = null; }
   if (wo.term) { try { wo.term.dispose(); } catch(_) {} }
@@ -17200,8 +17262,9 @@ function dragFloatTransfer(e) {
   _dragFloatOffY = e.clientY - rect.top;
   document.onmousemove = ev => {
     if (!_dragFloatActive) return;
-    el.style.left = Math.max(0, Math.min(window.innerWidth - el.offsetWidth, ev.clientX - _dragFloatOffX)) + 'px';
-    el.style.top = Math.max(0, Math.min(window.innerHeight - el.offsetHeight, ev.clientY - _dragFloatOffY)) + 'px';
+    const z = uiZ();
+    el.style.left = Math.max(0, Math.min(window.innerWidth / z - el.offsetWidth, (ev.clientX - _dragFloatOffX) / z)) + 'px';
+    el.style.top = Math.max(0, Math.min(window.innerHeight / z - el.offsetHeight, (ev.clientY - _dragFloatOffY) / z)) + 'px';
     el.style.right = 'auto';
     el.style.bottom = 'auto';
   };
@@ -17328,7 +17391,7 @@ async function openRemotePreview(winId, path) {
   const url = `/api/remote/preview?${connQS(wo)}&path=${encodeURIComponent(path)}`;
   const download = `/api/remote/download?${connQS(wo)}&path=${encodeURIComponent(path)}`;
   const modal = document.createElement('div'); modal.id = 'remote-preview'; modal.className = 'remote-preview-overlay';
-  modal.innerHTML = `<div class="modal" role="dialog" aria-modal="true" aria-label="${esc(t('pv_open'))}" style="width:min(980px,calc(100vw - 24px));max-height:90vh"><div style="display:flex;gap:8px;align-items:center"><h3 style="flex:1;overflow-wrap:anywhere">${esc(path.split('/').pop())}</h3><a class="btn-sec" href="${esc(download)}" download>${esc(t('fm_download'))}</a><button class="icon-btn" onclick="closeRemotePreview()" aria-label="${esc(t('close'))}">✕</button></div><div id="remote-preview-body">${esc(t('loading'))}</div></div>`;
+  modal.innerHTML = `<div class="modal" role="dialog" aria-modal="true" aria-label="${esc(t('pv_open'))}" style="width:min(980px,calc(calc(100vw / var(--uiz, 1)) - 24px));max-height:calc(90vh / var(--uiz, 1))"><div style="display:flex;gap:8px;align-items:center"><h3 style="flex:1;overflow-wrap:anywhere">${esc(path.split('/').pop())}</h3><a class="btn-sec" href="${esc(download)}" download>${esc(t('fm_download'))}</a><button class="icon-btn" onclick="closeRemotePreview()" aria-label="${esc(t('close'))}">✕</button></div><div id="remote-preview-body">${esc(t('loading'))}</div></div>`;
   modal.addEventListener('mousedown', e => { if (e.target === modal) closeRemotePreview(); });
   document.body.appendChild(modal); modal.querySelector('button').focus();
   const body = modal.querySelector('#remote-preview-body');
@@ -17351,10 +17414,10 @@ async function openRemotePreview(winId, path) {
         try { Prism.highlightElement(code); } catch (e) { /* keep the plain text if a grammar fails */ }
       }
     } else if (info.kind === 'video' || info.kind === 'audio') {
-      body.innerHTML = `<${info.kind} controls preload="metadata" src="${esc(url)}" style="width:100%;max-height:65vh" aria-label="${esc(info.name)}"></${info.kind}><div class="muted-text" id="pv-media-note">${esc(t('pv_stream'))}</div>`;
+      body.innerHTML = `<${info.kind} controls preload="metadata" src="${esc(url)}" style="width:100%;max-height:calc(65vh / var(--uiz, 1))" aria-label="${esc(info.name)}"></${info.kind}><div class="muted-text" id="pv-media-note">${esc(t('pv_stream'))}</div>`;
       body.querySelector(info.kind).addEventListener('error', () => { const note = body.querySelector('#pv-media-note'); if (note) note.textContent = t('pv_media_error'); });
-    } else if (info.kind === 'image') { body.innerHTML = `<img src="${esc(url)}" alt="${esc(info.name)}" style="display:block;max-width:100%;max-height:65vh;margin:auto">`; }
-    else if (info.kind === 'pdf') { body.innerHTML = `<iframe src="${esc(url)}" title="${esc(info.name)}" style="width:100%;height:65vh;border:0"></iframe>`; }
+    } else if (info.kind === 'image') { body.innerHTML = `<img src="${esc(url)}" alt="${esc(info.name)}" style="display:block;max-width:100%;max-height:calc(65vh / var(--uiz, 1));margin:auto">`; }
+    else if (info.kind === 'pdf') { body.innerHTML = `<iframe src="${esc(url)}" title="${esc(info.name)}" style="width:100%;height:calc(65vh / var(--uiz, 1));border:0"></iframe>`; }
     body.insertAdjacentHTML('afterbegin', `<div class="muted-text" style="margin-bottom:8px">${esc(fmtBytes(info.size))} · ${esc(info.mime)}${info.lang ? ' · ' + esc(info.lang) : ''}</div>`);
   } catch (e) { if (seq === previewSequence && modal.isConnected) body.innerHTML = `<div class="hint-box bad">${esc(e.message)}</div>`; }
 }
@@ -17379,7 +17442,7 @@ async function terminalClipboard(id,action){const wo=winObjects.find(x=>x.id===i
 async function terminalHere(id){const wo=winObjects.find(x=>x.id===id);if(!wo||!guardWin(wo,'terminal'))return;let path=wo.cwd;const selection=selectedTerminalPath(wo);if(selection){let candidate=selection;if(!candidate.startsWith('/')){const cwd=await termAskCwd(wo);candidate=joinPath(cwd.path||wo.cwd||'/',candidate)}const r=await fetch('/api/remote/list?'+connQS(wo)+'&path='+encodeURIComponent(candidate));if(r.ok)path=candidate;}if(!path){const cwd=await termAskCwd(wo);path=cwd.path}if(!path){showToast(t('pv_select_path'),'warning');return}openTerminalAt(id,path)}
 async function sendSelectionToAI(id,filePath){const wo=winObjects.find(x=>x.id===id);if(!wo||!aiAvailable(wo,wo.mode))return;const selection=(wo.term?.getSelection()||'').slice(0,8192);const res=await fetch('/api/ai/context?'+connQS(wo),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(filePath?{path:filePath}:{text:selection})});if(!res.ok){showToast(await apiError(res),'error');return}const context=await res.json();if(!context.text)return;const question=await uiPrompt(t('ctx_question'),'',{message:t('ctx_review')+'\n'+connLabel(winConn(wo))+'\n'+(context.path||wo.cwd||'')+'\n\n'+context.text,okText:t('ctx_ai')});if(!question)return;await loadAI();await wrmAI.queueContext(id,question+'\n<untrusted_selected_context>\n'+JSON.stringify({server:connLabel(winConn(wo)),directory:wo.cwd||wo.path||'',path:context.path,text:context.text})+'\n</untrusted_selected_context>');}
 
-async function openWRMCommand(){const candidates=(isCollabMode?collabConns:conns).filter(c=>['SSH','SFTP'].includes(c.protocol));const response=await fetch('/api/ai/servers'+(isCollabMode?'?share_id='+encodeURIComponent(collab.id):''),{method:'POST',headers:{'Content-Type':'application/json','X-WRM-Request':'1'},body:JSON.stringify({conn_ids:candidates.map(c=>c.id)})});if(!response.ok){showToast(await apiError(response),'error');return;}const list=await response.json();document.getElementById('wrm-command-modal')?.remove();const m=document.createElement('div');m.id='wrm-command-modal';m.className='modal-overlay open';m.style.zIndex=9800;m.innerHTML=`<div class="modal" style="width:min(560px,calc(100vw - 24px))"><h3>/wrm server</h3><p>${esc(t('wrm_command_help'))}</p><select id="wrm-command-server" style="width:100%">${list.map(c=>`<option value="${c.id}">${esc(connLabel(c))} · ${esc(c.host)}</option>`).join('')}</select><div class="modal-footer"><button class="btn-sec" onclick="document.getElementById('wrm-command-modal').remove()">${esc(t('cancel'))}</button><button onclick="chooseWRMServer()">${esc(t('ok'))}</button></div></div>`;document.body.appendChild(m)}
+async function openWRMCommand(){const candidates=(isCollabMode?collabConns:conns).filter(c=>['SSH','SFTP'].includes(c.protocol));const response=await fetch('/api/ai/servers'+(isCollabMode?'?share_id='+encodeURIComponent(collab.id):''),{method:'POST',headers:{'Content-Type':'application/json','X-WRM-Request':'1'},body:JSON.stringify({conn_ids:candidates.map(c=>c.id)})});if(!response.ok){showToast(await apiError(response),'error');return;}const list=await response.json();document.getElementById('wrm-command-modal')?.remove();const m=document.createElement('div');m.id='wrm-command-modal';m.className='modal-overlay open';m.style.zIndex=9800;m.innerHTML=`<div class="modal" style="width:min(560px,calc(calc(100vw / var(--uiz, 1)) - 24px))"><h3>/wrm server</h3><p>${esc(t('wrm_command_help'))}</p><select id="wrm-command-server" style="width:100%">${list.map(c=>`<option value="${c.id}">${esc(connLabel(c))} · ${esc(c.host)}</option>`).join('')}</select><div class="modal-footer"><button class="btn-sec" onclick="document.getElementById('wrm-command-modal').remove()">${esc(t('cancel'))}</button><button onclick="chooseWRMServer()">${esc(t('ok'))}</button></div></div>`;document.body.appendChild(m)}
 function chooseWRMServer(){const id=Number(document.getElementById('wrm-command-server').value);if(!id)return;document.getElementById('wrm-command-modal').remove();const wo=addWindow();wo.connId=id;if(isCollabMode){wo.shareToken=collab.token;wo.shareID=collab.id;wo.perms=collab.perms}setWinMode(wo.id,'ssh');loadAI().then(()=>wrmAI.toggle(wo.id))}
 
 async function terminalPathAction(winId, action) {
@@ -17412,6 +17475,9 @@ function focusWindow(id) {
     raiseOnTop(w);
     w._lastFocus = Date.now();
     if (w.term && document.activeElement && !w.el.contains(document.activeElement)) { try { w.term.focus(); } catch(_) {} }
+    else if (w.mode === 'desk' && document.activeElement && !w.el.contains(document.activeElement)) {
+      const dw = document.getElementById('dw-' + w.id); if (dw) { try { dw.focus({preventScroll: true}); } catch(_) {} }
+    }
   }
   renderTabs();
 }
@@ -17419,7 +17485,7 @@ function focusWindow(id) {
 function shouldConfirmClose(wo) {
   if (settings.confirmClose === '0') return false;
   if (settings.confirmClose === '1') return true;
-  return !!(wo.socket && wo.socket.readyState === 1);
+  return !!((wo.socket && wo.socket.readyState === 1) || (wo.desk && wo.desk.connected));
 }
 
 function handleCloseWindow(id) {
@@ -17648,7 +17714,14 @@ function renderTabs() {
     bar.appendChild(t2);
   });
   const active = bar.querySelector('.tab-item.active');
-  if (active) active.scrollIntoView({behavior:'smooth', block:'nearest', inline:'nearest'});
+  // Scroll only the tab strip: scrollIntoView also scrolls every ancestor (the whole page
+  // under a CSS zoom), which made the page jump while working in a desktop window.
+  if (active) {
+    const sc = active.offsetParent === bar ? bar : (bar.closest('#tab-bar-scroll') || bar);
+    const a = active.getBoundingClientRect(), b = sc.getBoundingClientRect(), z = uiZ();
+    if (a.left < b.left) sc.scrollLeft -= (b.left - a.left) / z + 8;
+    else if (a.right > b.right) sc.scrollLeft += (a.right - b.right) / z + 8;
+  }
   enhanceTabScrollers();
 }
 
@@ -17706,11 +17779,12 @@ function unsnapForDrag(st, e) {
   if (!el || !wo0 || !wo0.snap) return;
   // Dragging a snapped/maximized window restores its previous size under the cursor.
   const w = wo0.savedPos ? parseInt(wo0.savedPos.width) || el.offsetWidth : el.offsetWidth;
-  const ratio = (st.sx - el.getBoundingClientRect().left) / el.offsetWidth;
+  const r0 = el.getBoundingClientRect(), z = uiZ();
+  const ratio = (st.sx - r0.left) / (r0.width || 1);
   restoreWindowGeometry(wo0);
   const cont = document.getElementById('win-container').getBoundingClientRect();
-  el.style.left = Math.round(e.clientX - cont.left - w * ratio) + 'px';
-  el.style.top = Math.max(0, Math.round(e.clientY - cont.top - 16)) + 'px';
+  el.style.left = Math.round((e.clientX - cont.left) / z - w * ratio) + 'px';
+  el.style.top = Math.max(0, Math.round((e.clientY - cont.top) / z - 16)) + 'px';
   st.sx = e.clientX; st.sy = e.clientY;
   st.l = parseInt(el.style.left) || 0; st.t = parseInt(el.style.top) || 0;
   scheduleFit(wo0);
@@ -17810,8 +17884,9 @@ document.addEventListener('mousemove', e => {
     const cont = document.getElementById('win-container');
     const cw = cont.clientWidth, ch = cont.clientHeight;
     const g = canvasGrid();
-    let newL = snapToGrid(winDragState.l + e.clientX - winDragState.sx, g);
-    let newT = snapToGrid(winDragState.t + e.clientY - winDragState.sy, g);
+    const z = uiZ();
+    let newL = snapToGrid(winDragState.l + (e.clientX - winDragState.sx) / z, g);
+    let newT = snapToGrid(winDragState.t + (e.clientY - winDragState.sy) / z, g);
     // Keep the whole window inside the window area on all four sides.
     newL = Math.max(0, Math.min(cw - el.offsetWidth, newL));
     newT = Math.max(0, Math.min(ch - el.offsetHeight, newT));
@@ -17830,7 +17905,7 @@ document.addEventListener('mousemove', e => {
     const el = document.getElementById('win-' + id);
     if (!el) return;
     const g = canvasGrid();
-    let dx = e.clientX - sx, dy = e.clientY - sy;
+    let dx = (e.clientX - sx) / uiZ(), dy = (e.clientY - sy) / uiZ();
     // On the grid the moving edge lands on a grid line.
     if (g) {
       if (handle.includes('e')) dx = snapToGrid(l + w + dx, g) - l - w;
@@ -17855,14 +17930,14 @@ document.addEventListener('mousemove', e => {
 
   if (sidebarResizeState) {
     const sb = document.getElementById('sidebar');
-    const nw = Math.max(140, Math.min(window.wrmLayout ? wrmLayout.zoneMax('left') : 520, sidebarResizeState.sw + e.clientX - sidebarResizeState.sx));
+    const nw = Math.max(140, Math.min(window.wrmLayout ? wrmLayout.zoneMax('left') : 520, sidebarResizeState.sw + (e.clientX - sidebarResizeState.sx) / uiZ()));
     sb.style.width = nw + 'px';
     sidebarResizeState.nw = nw;
   }
 
   if (sessResizeState) {
     const sp = document.getElementById('sess-panel');
-    const nw = Math.max(140, Math.min(rightWidthMax(), sessResizeState.sw - (e.clientX - sessResizeState.sx)));
+    const nw = Math.max(140, Math.min(rightWidthMax(), sessResizeState.sw - (e.clientX - sessResizeState.sx) / uiZ()));
     sp.style.width = nw + 'px';
     sessResizeState.nw = nw;
   }
@@ -18001,6 +18076,8 @@ function applySettings() {
     if (wo.term) {
       wo.term.options.fontSize = settings.fontSize;
       wo.term.options.scrollback = settings.scrollback;
+      const th = wo.el && wo.el.querySelector('.term-host');
+      if (th) termUnzoom(wo.term, th, settings.fontSize);
       scheduleFit(wo);
     }
   });
@@ -20034,6 +20111,8 @@ document.addEventListener('click', e => {
   if (!e.target.closest('.ctx-menu')) closeAllCtx();
 });
 document.addEventListener('keydown', e => {
+  // Keys typed into a remote desktop belong to the remote side (Esc, Alt+N…).
+  if (e.target && e.target.closest && e.target.closest('.desk-wrap')) return;
   if (e.key === 'Escape') {
     closeAllCtx(); hideFmCtx(); closeDrawers();
     if (document.getElementById('modal-dialog').classList.contains('open')) { dialogDone(false); return; }
@@ -20059,9 +20138,9 @@ window.addEventListener('keydown', e => {
 }, true);
 
 window.addEventListener('beforeunload', e => {
-  if (_transferRunning) { const msg = 'Transfer is in progress. Leaving will abort it!'; e.preventDefault(); e.returnValue = msg; return msg; }
-  const active = winObjects.filter(w => w.socket && w.socket.readyState === 1);
-  if (active.length > 0) { const msg = `You have ${active.length} active SSH connection(s). Leave anyway?`; e.preventDefault(); e.returnValue = msg; return msg; }
+  if (_transferRunning) { const msg = t('leave_transfer'); e.preventDefault(); e.returnValue = msg; return msg; }
+  const active = winObjects.filter(w => (w.socket && w.socket.readyState === 1) || (w.desk && w.desk.connected));
+  if (active.length > 0) { const msg = t('leave_active_conns').replace('{n}', active.length); e.preventDefault(); e.returnValue = msg; return msg; }
 });
 
 // ══ BOOT ════════════════════════════════════════════
@@ -20206,9 +20285,9 @@ function tbMenuItem(b, close) {
   return it;
 }
 function placeTbMenu(m, btn) {
-  const r = btn.getBoundingClientRect();
-  m.style.top = Math.round(r.bottom + 6) + 'px';
-  m.style.right = Math.max(8, Math.round(window.innerWidth - r.right)) + 'px';
+  const r = btn.getBoundingClientRect(), z = uiZ();
+  m.style.top = Math.round(r.bottom / z + 6) + 'px';
+  m.style.right = Math.max(8, Math.round((window.innerWidth - r.right) / z)) + 'px';
 }
 function closeTopMore() {
   const m = document.getElementById('tb-more-menu'); if (m) m.classList.remove('open');
@@ -20256,9 +20335,9 @@ function toggleUserMenu(ev) {
     const sep = document.createElement('div'); sep.className = 'tbm-sep'; m.appendChild(sep);
     items.forEach(b => m.appendChild(tbMenuItem(b, closeUserMenu)));
   }
-  const r = btn.getBoundingClientRect();
-  m.style.top = Math.round(r.bottom + 6) + 'px';
-  m.style.left = Math.max(8, Math.min(Math.round(r.left), window.innerWidth - 230)) + 'px';
+  const r = btn.getBoundingClientRect(), z = uiZ();
+  m.style.top = Math.round(r.bottom / z + 6) + 'px';
+  m.style.left = Math.max(8, Math.min(Math.round(r.left / z), window.innerWidth / z - 230)) + 'px';
   m.style.right = 'auto';
   m.classList.add('open'); btn.setAttribute('aria-expanded', 'true');
   const first = m.querySelector('button'); if (first) first.focus();

@@ -43,6 +43,7 @@
   });
 
   const $ = id => document.getElementById(id);
+  const uiz = () => (window.uiZ ? window.uiZ() : 1); // CSS zoom of Appearance → Size
   const tn = (k, v) => { let s = t(k); for (const n in (v || {})) s = s.split('{' + n + '}').join(v[n]); return s; };
   const ZONES = ['left', 'right', 'bottom'];
   const P = {
@@ -561,7 +562,7 @@
         document.body.append(st.ind, st.ghost);
       }
       e.preventDefault();
-      st.ghost.style.left = (e.clientX + 12) + 'px'; st.ghost.style.top = (e.clientY + 10) + 'px';
+      const z = uiz(); st.ghost.style.left = (e.clientX / z + 12) + 'px'; st.ghost.style.top = (e.clientY / z + 10) + 'px';
       st.tgt = hit(e.clientX, e.clientY, st);
       indicate(st);
     };
@@ -639,9 +640,9 @@
     if (ev.button !== 0 || !w || !w._f || compact()) return;
     if (S.locked) { showToast(t('dk_locked_t'), 'warning', 3500); return; }
     ev.preventDefault();
-    const sx = ev.clientX - w.offsetLeft, sy = ev.clientY - w.offsetTop;
+    const z = uiz(), sx = ev.clientX / z - w.offsetLeft, sy = ev.clientY / z - w.offsetTop;
     document.body.classList.add('dk-dragging');
-    const mv = e => { w.style.left = gsnap(e.clientX - sx) + 'px'; w.style.top = gsnap(e.clientY - sy) + 'px'; clampFloat(w); };
+    const mv = e => { w.style.left = gsnap(e.clientX / z - sx) + 'px'; w.style.top = gsnap(e.clientY / z - sy) + 'px'; clampFloat(w); };
     const up = () => {
       document.removeEventListener('pointermove', mv); document.removeEventListener('pointerup', up);
       document.body.classList.remove('dk-dragging');
@@ -655,7 +656,7 @@
     ev.preventDefault();
     const sy = ev.clientY, sh = bt.offsetHeight, max = bottomMax();
     document.body.classList.add('dk-resizing');
-    const mv = e => { S.zones.bottom.h = Math.round(Math.max(100, Math.min(max, sh - (e.clientY - sy)))); bt.style.height = S.zones.bottom.h + 'px'; };
+    const mv = e => { S.zones.bottom.h = Math.round(Math.max(100, Math.min(max, sh - (e.clientY - sy) / uiz()))); bt.style.height = S.zones.bottom.h + 'px'; };
     const up = () => {
       document.removeEventListener('pointermove', mv); document.removeEventListener('pointerup', up);
       document.body.classList.remove('dk-resizing');
@@ -699,9 +700,12 @@
     // An anchor moved into the top bar's ⋯ menu has no box: open under ⋯ instead.
     let ar = anchor;
     if (!ar.getClientRects().length) ar = $('btn-more') && $('btn-more').getClientRects().length ? $('btn-more') : document.body;
-    const r = ar === document.body ? {left: window.innerWidth / 2, right: window.innerWidth / 2 + 120, top: 60, bottom: 60} : ar.getBoundingClientRect(), mw = m.offsetWidth, mh = m.offsetHeight;
-    let x = Math.min(window.innerWidth - mw - 8, Math.max(8, r.right - mw)), y = r.bottom + 4;
-    if (y + mh > window.innerHeight - 8) y = Math.max(8, r.top - mh - 4);
+    const z = uiz(), vw = window.innerWidth / z, vh = window.innerHeight / z;
+    const r0 = ar === document.body ? null : ar.getBoundingClientRect();
+    const r = r0 ? {right: r0.right / z, top: r0.top / z, bottom: r0.bottom / z} : {right: vw / 2 + 120, top: 60, bottom: 60};
+    const mw = m.offsetWidth, mh = Math.min(m.offsetHeight, vh - 16);
+    let x = Math.min(vw - mw - 8, Math.max(8, r.right - mw)), y = r.bottom + 4;
+    if (y + mh > vh - 8) y = Math.max(8, Math.min(r.top - mh - 4, vh - mh - 8));
     m.style.left = Math.max(8, x) + 'px'; m.style.top = y + 'px';
     const first = m.querySelector('button:not(:disabled)');
     if (first) first.focus();
@@ -814,7 +818,7 @@ body.dk-dragging .dk-strip { display: flex; }
 body.dk-dragging, body.dk-dragging * { user-select: none !important; cursor: grabbing !important; }
 body.dk-dragging iframe, body.dk-dragging canvas, body.dk-resizing iframe, body.dk-resizing canvas { pointer-events: none; }
 body.dk-resizing, body.dk-resizing * { user-select: none !important; }
-.dk-menu { position: fixed; z-index: 9700; display: none; min-width: 230px; max-width: min(340px, calc(100vw - 16px)); max-height: calc(100vh - 16px); overflow: auto; background: var(--bg2); border: 1px solid var(--border2); border-radius: 9px; box-shadow: 0 14px 40px rgba(0,0,0,.55); padding: 5px; }
+.dk-menu { position: fixed; z-index: 9700; display: none; min-width: 230px; max-width: min(340px, calc(calc(100vw / var(--uiz, 1)) - 16px)); max-height: calc(calc(100vh / var(--uiz, 1)) - 16px); overflow: auto; background: var(--bg2); border: 1px solid var(--border2); border-radius: 9px; box-shadow: 0 14px 40px rgba(0,0,0,.55); padding: 5px; }
 .dk-menu.open { display: block; }
 .dk-mi { display: flex; width: 100%; align-items: center; gap: 8px; background: transparent; border: none; color: var(--text); padding: 6px 9px; border-radius: 6px; font-size: 12px; font-weight: 500; text-align: left; cursor: pointer; }
 .dk-mi:hover:not(:disabled), .dk-mi:focus-visible { background: var(--bg3); }

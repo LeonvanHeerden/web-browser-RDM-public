@@ -1,14 +1,24 @@
-## Web Remote Manager PRO v14.15.4 — No false "sign in to WRM again"
+## Web Remote Manager PRO v14.15.5 — Interface size, terminal selection and remote desktop fixes
 
 ### Fixed
 
-- **AI apps no longer ask you to sign in to WRM while WRM works.** Another entry called `wrm` (an old Claude Code server or a claude.ai connector to a LAN address) shows *needs authentication*, and the AI took that for WRM. WRM and the Claude plugin 1.2.7 now tell the AI to check with WRM's own tools first and to ask for a sign-in only when WRM itself refuses the access. Remove such old `wrm` entries if you have them (claude.ai → Settings → Connectors, or `claude mcp remove wrm -s user`).
+- **Selecting text in an SSH terminal picks the right lines again** at every *Interface size* (Settings → Appearance) and in scaled Workboard tiles. Before, a drag near the bottom of a tall or docked terminal selected lines further down, often empty ones.
+- **No more page jumps while working in a remote desktop**, and no cut-off or empty strip at the bottom of the window when the interface size is not 100 %.
+- **Dialogs, menus and drags follow the pointer at every interface size**: dialogs and their ▁ ⤢ ↺ buttons stay on the screen; windows, panels and the sidebar move exactly as far as the mouse.
+- **Remote desktop keyboard**: Alt and Ctrl no longer stay pressed after Alt+Tab; Esc and Alt+N go to the remote desktop only; clicking a desktop's tab lets you type right away.
+- **WRM asks before closing** a window or the browser tab with an open remote desktop, as it already did for SSH.
 
 ### Upgrade
 
-Use WRM's update action or replace the executable/container with the matching [v14.15.4](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.15.4) download, and update the Claude plugin to 1.2.7. No database changes.
+Use WRM's update action or replace the executable/container with the matching [v14.15.5](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.15.5) download. No database or setting changes.
 
 [Full changelog](CHANGELOG.md)
+
+## Included from v14.15.4 — No false "sign in to WRM again"
+
+#### Fixed
+
+- **AI apps no longer ask you to sign in to WRM while WRM works.** Another entry called `wrm` (an old Claude Code server or a claude.ai connector to a LAN address) shows *needs authentication*, and the AI took that for WRM. WRM and the Claude plugin 1.2.7 now tell the AI to check with WRM's own tools first and to ask for a sign-in only when WRM itself refuses the access. Remove such old `wrm` entries if you have them (claude.ai → Settings → Connectors, or `claude mcp remove wrm -s user`).
 
 ## Included from v14.15.3 — AI apps keep their WRM connection through pauses and restarts
 

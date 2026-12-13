@@ -141,7 +141,7 @@ function stModal(id, inner) {
   document.getElementById(id)?.remove();
   const m = document.createElement('div');
   m.id = id; m.className = 'modal-overlay open'; m.style.zIndex = 9700;
-  m.innerHTML = `<div class="modal" style="width:min(520px,calc(100vw - 24px))">${inner}</div>`;
+  m.innerHTML = `<div class="modal" style="width:min(520px,calc(calc(100vw / var(--uiz, 1)) - 24px))">${inner}</div>`;
   m.addEventListener('click', ev => { if (ev.target === m) m.remove(); });
   document.body.appendChild(m);
   return m;
@@ -239,7 +239,7 @@ async function shareTeamEditTunnels(token, connId, connName) {
     #st-tunedit-modal .st-t-line{display:flex;gap:4px;min-width:0}#st-tunedit-modal .st-t-line>*{min-width:0;flex:1 1 auto;width:auto}
     #st-tunedit-modal .st-t-port{flex:0 0 76px}#st-tunedit-modal .st-t-del{flex:0 0 auto;padding:2px 8px}</style>
     <div style="font-size:11px;color:var(--text3);margin-bottom:6px;">${esc(t('st_tun_listen'))} · ${esc(t('st_tun_target'))}</div>
-    <div id="st-tun-rows" style="max-height:55vh;overflow:auto;">${defs.length ? defs.map(row).join('') : ''}</div>
+    <div id="st-tun-rows" style="max-height:calc(55vh / var(--uiz, 1));overflow:auto;">${defs.length ? defs.map(row).join('') : ''}</div>
     <p id="st-tun-none" style="${defs.length ? 'display:none;' : ''}">${esc(t('st_tun_none'))}</p>
     <button class="btn-sec" id="st-tun-add">${esc(t('st_tun_add'))}</button>
     <p style="font-size:11.5px;color:var(--text2);">${esc(t('st_tun_hint'))}</p>
