@@ -1,3 +1,14 @@
+## [14.15.8] - 2026-12-13
+
+### Fixed
+- **Raw database errors reached the browser** as *500* with table and column names. `jsonError` now logs them and answers neutrally: a unique-constraint conflict is *409 An entry with this name already exists*, a busy database *503*, other SQLite errors *Database error (details in the server log)* (`publicDBError`).
+- **Nested queries could exhaust the connection pool**: the addon HTTP log, addon instance list, Medium activity and proxy export looked up user or credential names inside an open `rows` loop, so 32 such requests at once could wait for ever for a second connection. Names are now looked up after the rows are closed; Medium activity reads its output policy before the query.
+- **Shared rooms**: the *room full* check and the join now happen under one lock (more participants than the limit could join), and a newcomer no longer lands in a room the last leaver just dropped.
+- **MCP**: approval questions still open when a tool call ends (timed out, expired, result first) are forgotten instead of piling up for the life of the connection.
+- **Remote desktop clipboard**: the local clipboard is sent to the desktop on focus and before Ctrl+V / Shift+Insert, no longer when the pointer merely enters (some browsers showed a paste or permission prompt).
+- The help search field has the theme's style; the ‹ › buttons of the window tab strip show only when the tabs overflow.
+- Tests: `TestPublicDBError`.
+
 ## [14.15.7] - 2026-12-13
 
 ### Fixed

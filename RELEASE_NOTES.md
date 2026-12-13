@@ -1,17 +1,26 @@
-## Web Remote Manager PRO v14.15.7 — A sturdier server
+## Web Remote Manager PRO v14.15.8 — Fewer rough edges under load and in shared rooms
 
 ### Fixed
+
+- **Clear error messages**: no internal database details in the browser; a duplicate name says it already exists, a busy database asks you to try again.
+- **No stalls under load**: lists that looked up names while still reading from the database could stall WRM when many users opened them at once.
+- **Shared rooms** keep their participant limit and never split newcomers into a separate empty room.
+- **Remote desktop**: moving the mouse over a desktop no longer triggers the browser's paste prompt; the clipboard is sent when you click into it and before Ctrl+V.
+
+### Upgrade
+
+Use WRM's update action or replace the executable/container with the matching [v14.15.8](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.15.8) download. No database or setting changes.
+
+[Full changelog](CHANGELOG.md)
+
+## Included from v14.15.7 — A sturdier server
+
+#### Fixed
 
 - **One error no longer stops WRM**: an unexpected error in a background job or in one session is logged and the job restarts, instead of ending every user's terminals and desktops.
 - **Vanished browsers free their desktops**: a remote desktop whose browser went away (sleep, network loss) is closed after a few minutes instead of a quarter of an hour.
 - **Faster lockdown and clean stops**: ending many sessions at once no longer waits for each one in turn, and stopping WRM closes sessions and recordings cleanly.
 - Smaller fixes: no crash when the database is busy in five admin actions, a timeout for Serial-over-LAN start-up, a limit on upload form fields.
-
-### Upgrade
-
-Use WRM's update action or replace the executable/container with the matching [v14.15.7](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.15.7) download. No database or setting changes.
-
-[Full changelog](CHANGELOG.md)
 
 ## Included from v14.15.6 — Croatian everywhere, policies and confirmations
 

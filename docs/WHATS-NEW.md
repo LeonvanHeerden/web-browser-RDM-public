@@ -2,6 +2,10 @@
 
 The [README](../README.md) shows the five latest versions. Earlier highlights are kept here, newest first; every change is in the [changelog](../CHANGELOG.md), and upgrade notes per version are in [UPGRADING.md](UPGRADING.md).
 
+## What's new in v14.15.3
+
+**AI apps keep their WRM connection through pauses and restarts.** WRM used to forget an AI app's MCP session after an hour without requests and on every restart, so an AI working in hourly cycles got *session not found* and asked you to sign in again. Idle sessions now last 24 hours, and WRM continues a forgotten session as long as the approved access is still valid.
+
 ## What's new in v14.15.2
 
 **Long PowerShell scripts on Windows servers.** `run_powershell` now accepts scripts up to 8000 characters, as its description says, instead of stopping at about 2400. WRM sends the script to the server over the WinRM input stream, so the PowerShell command line stays short.

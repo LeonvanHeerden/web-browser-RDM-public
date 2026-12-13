@@ -2,6 +2,12 @@
 
 In general: replace the executable, AppImage or container image and keep the database and the encryption key. Database changes are additive, so the previous version still starts on the database after an upgrade. The notes below list what changes per version, newest first; see also the [changelog](../CHANGELOG.md).
 
+## Upgrading from v14.15.7
+
+- No database or setting changes.
+- API clients that matched raw SQLite error texts: duplicates now answer 409 *An entry with this name already exists*, a busy database 503; the full error is in the server log.
+- The remote desktop no longer reads the local clipboard when the pointer enters it, only on focus and before Ctrl+V / Shift+Insert.
+
 ## Upgrading from v14.15.6
 
 - No database or setting changes.
