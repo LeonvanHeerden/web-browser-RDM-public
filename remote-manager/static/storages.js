@@ -29,7 +29,7 @@ Object.assign(LANGS.en, {
   stg_name: 'Name', stg_endpoint: 'Endpoint', stg_region: 'Region', stg_bucket: 'Bucket', stg_prefix: 'Prefix (folder inside the bucket)',
   stg_access: 'Access key', stg_secret: 'Secret key', stg_secret_keep: 'Leave empty to keep the current key',
   stg_pathstyle: 'Path-style addressing (Hetzner, DigitalOcean, MinIO)', stg_sse: 'Server-side encryption', stg_sse_none: 'None',
-  stg_ca: 'TLS certificate fingerprint (only for a self-signed endpoint)', stg_write: 'Allow editing files', stg_upload: 'Allow adding new files',
+  stg_ca: 'TLS certificate fingerprint (only for a self-signed endpoint)', stg_write: 'Allow editing files', stg_allow_upload: 'Allow adding new files',
   stg_delete: 'Allow deleting files', stg_delete_hint: 'Deleting is permanent and asks for a confirmation.',
   stg_test: 'Test connection', stg_testing: 'Testing…', stg_test_ok: 'The bucket answered.', stg_save: 'Save', stg_cancel: 'Cancel', stg_edit: 'Edit',
   stg_delete_storage: 'Remove storage', stg_storage_removed: 'Storage removed. The files in the bucket stay.', stg_delete_storage_q: 'Remove the storage {name}? The files in the bucket stay where they are.',
@@ -69,11 +69,11 @@ Object.assign(LANGS.hr, {
   stg_name: 'Naziv', stg_endpoint: 'Endpoint', stg_region: 'Regija', stg_bucket: 'Bucket', stg_prefix: 'Prefiks (mapa unutar bucketa)',
   stg_access: 'Access key', stg_secret: 'Secret key', stg_secret_keep: 'Ostavite prazno da ostane postojeći ključ',
   stg_pathstyle: 'Path-style adresiranje (Hetzner, DigitalOcean, MinIO)', stg_sse: 'Šifriranje na strani poslužitelja', stg_sse_none: 'Bez',
-  stg_ca: 'Fingerprint TLS certifikata (samo za self-signed endpoint)', stg_write: 'Dopusti uređivanje datoteka', stg_upload: 'Dopusti dodavanje novih datoteka',
+  stg_ca: 'Fingerprint TLS certifikata (samo za self-signed endpoint)', stg_write: 'Dopusti uređivanje datoteka', stg_allow_upload: 'Dopusti dodavanje novih datoteka',
   stg_delete: 'Dopusti brisanje datoteka', stg_delete_hint: 'Brisanje je trajno i traži potvrdu.',
   stg_test: 'Testiraj vezu', stg_testing: 'Testiram…', stg_test_ok: 'Bucket je odgovorio.', stg_save: 'Spremi', stg_cancel: 'Odustani', stg_edit: 'Uredi',
   stg_delete_storage: 'Ukloni storage', stg_storage_removed: 'Storage je uklonjen. Datoteke u bucketu ostaju.', stg_delete_storage_q: 'Ukloniti storage {name}? Datoteke u bucketu ostaju gdje jesu.',
-  stg_empty_bucket: 'Ova mapa je prazna.', stg_upload: 'Upload', stg_new_folder: 'Nova mapa', stg_folder_name: 'Naziv mape',
+  stg_empty_bucket: 'Ova mapa je prazna.', stg_upload: 'Pošalji', stg_new_folder: 'Nova mapa', stg_folder_name: 'Naziv mape',
   stg_new_name: 'Novi naziv', stg_rename: 'Preimenuj', stg_download: 'Preuzmi', stg_delete_file: 'Obriši', stg_delete_file_q: 'Obrisati {key}? To se ne može poništiti.',
   stg_edit_file: 'Uredi', stg_play: 'Pusti', stg_saved: 'Spremljeno', stg_conflict: 'Datoteka je u međuvremenu promijenjena. Učitajte ponovno ili svejedno prepišite.',
   stg_reload: 'Učitaj ponovno', stg_overwrite: 'Prepiši', stg_too_big: 'Datoteka je prevelika za editor; preuzmite je.',
@@ -1142,7 +1142,7 @@ Object.assign(LANGS.hr, {
       <div class="field"><label for="stg-f-ca">${esc(t('stg_ca'))}</label><input id="stg-f-ca" type="text" value="${esc(src.ca_fingerprint || '')}" placeholder="sha256:..."></div>
       <div class="field field-check"><input id="stg-f-path" type="checkbox" ${src.path_style ? 'checked' : ''}><label for="stg-f-path" style="margin:0;text-transform:none;letter-spacing:0;font-size:11.5px;">${esc(t('stg_pathstyle'))}</label></div>
       <div class="field field-check"><input id="stg-f-write" type="checkbox" ${src.allow_write ? 'checked' : ''}><label for="stg-f-write" style="margin:0;text-transform:none;letter-spacing:0;font-size:11.5px;">${esc(t('stg_write'))}</label></div>
-      <div class="field field-check"><input id="stg-f-upload" type="checkbox" ${src.allow_upload ? 'checked' : ''}><label for="stg-f-upload" style="margin:0;text-transform:none;letter-spacing:0;font-size:11.5px;">${esc(t('stg_upload'))}</label></div>
+      <div class="field field-check"><input id="stg-f-upload" type="checkbox" ${src.allow_upload ? 'checked' : ''}><label for="stg-f-upload" style="margin:0;text-transform:none;letter-spacing:0;font-size:11.5px;">${esc(t('stg_allow_upload'))}</label></div>
       <div class="field field-check"><input id="stg-f-delete" type="checkbox" ${src.allow_delete ? 'checked' : ''}><label for="stg-f-delete" style="margin:0;text-transform:none;letter-spacing:0;font-size:11.5px;">${esc(t('stg_delete'))}</label></div>
       <div class="stg-hintx">${esc(t('stg_delete_hint'))}</div>
       <div class="modal-footer">

@@ -1610,6 +1610,9 @@ wrm -addon-dev ./my-addon</pre></div>
 
   async function secretClear(key, iid, name, scope) {
     const a = byKey(key);
+    const own = scope === 'own';
+    if (!(await uiConfirm(t(own ? 'ux_sec_clear_own_q' : 'ux_sec_clear_q').replace('{name}', name),
+      {title: t(own ? 'add_sec_clear_own' : 'add_sec_clear'), okText: t('delete'), danger: true}))) return;
     try {
       await api('DELETE', apiBase(a) + '/instances/' + iid + '/secrets/' + encodeURIComponent(name) + '?scope=' + scope);
       showToast(t('add_sec_cleared'), 'success');

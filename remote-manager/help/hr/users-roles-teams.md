@@ -9,7 +9,7 @@ ui: #modal-admin, #modal-user-new, #modal-team, #modal-user-delete
 open: admin:users
 admin: true
 ---
-**Postavke → 🛡 Admin panel → Korisnici** (administratori).
+**Postavke → 🛡 Administracija → Korisnici** (administratori).
 
 ## Računi
 - **Novi korisnik:** ime, uloga, neobavezni e-mail (poveznica za aktivaciju kad je pošta postavljena) ili privremena lozinka koja se mora promijeniti pri prvoj prijavi.

@@ -46,7 +46,7 @@ Object.assign(LANGS.hr, {
   imp_unknown: 'Format nije prepoznat. Odaberite ga na popisu iznad.',
   imp_summary: '{n} veza, {f} novih mapa, {j} jump hostova, {t} tunela',
   imp_dupes_note: 'Veza čije se ime, host, protokol i mapa poklapaju s postojećom se preskače, pa je ponovni uvoz siguran.',
-  imp_col_name: 'Ime', imp_col_proto: 'Protokol', imp_col_host: 'Host', imp_col_user: 'Korisnik', imp_col_folder: 'Mapa', imp_col_jump: 'Jump host',
+  imp_col_name: 'Ime', imp_col_proto: 'Protokol', imp_col_host: 'Host', imp_col_user: 'Korisnik', imp_col_folder: 'Mapa', imp_col_jump: 'Posrednički host (jump)',
   imp_secret: 'ima spremljenu lozinku ili ključ',
   imp_more: '… i još {n}',
   imp_nothing: 'U ovoj datoteci nema ničega za uvoz.',

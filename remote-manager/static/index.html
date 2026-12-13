@@ -1918,13 +1918,13 @@ details.help summary { cursor: pointer; color: var(--accent); font-weight: 600; 
 <div id="sidebar">
   <!-- Toggle button always visible -->
   <div class="sidebar-toggle-wrap">
-    <button class="collapse-btn" id="sidebar-toggle-btn" onclick="toggleSidebar()" title="Collapse sidebar">◀</button>
+    <button class="collapse-btn" id="sidebar-toggle-btn" onclick="toggleSidebar()" title="Collapse sidebar" data-i18n-title="ux_sb_collapse">◀</button>
   </div>
   <!-- Collapsed icon strip -->
   <div class="sb-collapsed-strip">
-    <button class="sb-icon-btn" onclick="toggleSidebar()" title="Expand sidebar">▶</button>
-    <button class="sb-icon-btn" onclick="openConnModal(null)" title="New Connection">+</button>
-    <button class="sb-icon-btn" onclick="openFolderModal()" title="New Folder">📁</button>
+    <button class="sb-icon-btn" onclick="toggleSidebar()" title="Expand sidebar" data-i18n-title="ux_sb_expand">▶</button>
+    <button class="sb-icon-btn" onclick="openConnModal(null)" title="New Connection" data-i18n-title="new_connection_title">+</button>
+    <button class="sb-icon-btn" onclick="openFolderModal()" title="New Folder" data-i18n-title="new_folder_title">📁</button>
   </div>
   <div id="dz-left">
   <div class="sidebar-inner" id="pnl-conn">
@@ -1940,13 +1940,13 @@ details.help summary { cursor: pointer; color: var(--accent); font-weight: 600; 
       </div>
       <div class="bulk-actions" id="bulk-actions" style="display:none;">
         <button class="btn-sec btn-sm" style="flex:1;" onclick="openShareModalBulk()">🤝 Share</button>
-        <button class="btn-sec btn-sm" style="flex:1;" onclick="openKeyDeploy(null, 'deploy', [...selectedConns])" title="Deploy an SSH key">🔑 <span data-i18n="vault_key_short">Key</span></button>
+        <button class="btn-sec btn-sm" style="flex:1;" onclick="openKeyDeploy(null, 'deploy', [...selectedConns])" title="Deploy an SSH key" data-i18n-title="ux_deploy_key_t">🔑 <span data-i18n="vault_key_short">Key</span></button>
         <button class="btn-sec btn-sm" style="flex:1;" onclick="bulkTags()" title="Tags">🏷 <span data-i18n="tags_short">Tags</span></button>
         <button class="btn-danger btn-sm" style="flex:1;" onclick="bulkDelete()">Delete</button>
       </div>
     </div>
     <div id="tree-wrap">
-      <div id="root-drop" title="Drop here to remove from folder">↓ Drop here</div>
+      <div id="root-drop" title="Drop here to remove from folder" data-i18n-title="ux_root_drop_t">↓ Drop here</div>
     </div>
   </div>
   </div>
@@ -1967,7 +1967,7 @@ details.help summary { cursor: pointer; color: var(--accent); font-weight: 600; 
       <span id="admin-badge" class="admin-badge" style="display:none;">ADMIN</span>
       <button class="btn-top" id="btn-ai" onclick="openAIHome()" data-i18n-title="ai_btn_t" title="AI assistant">✦ AI</button>
       <button class="btn-top" id="btn-mcp" style="display:none;" onclick="openMCPPop()" title="AI apps connected through MCP"><span>🤖</span><span class="lbl" data-i18n="mcp_connected_lbl">AI connected</span><span class="tun-badge" id="mcp-badge"></span></button>
-      <button class="btn-top" id="btn-tunnels" onclick="openTunnelsPanel()" title="Tunnels"><span>🔀</span><span class="lbl" data-i18n="tunnels_lbl">Tunnels</span><span class="tun-badge" id="tun-badge" style="display:none;"></span></button>
+      <button class="btn-top" id="btn-tunnels" onclick="openTunnelsPanel()" title="Tunnels" data-i18n-title="tunnels_lbl"><span>🔀</span><span class="lbl" data-i18n="tunnels_lbl">Tunnels</span><span class="tun-badge" id="tun-badge" style="display:none;"></span></button>
       <button class="btn-top" id="btn-tools" onclick="openToolsMenu(this)" data-i18n-title="tools_menu_t" title="Tools: network tools and broadcast input" aria-haspopup="menu"><span>🧰</span><span class="lbl" data-i18n="tools_lbl">Tools</span><span class="tools-bc" id="tools-bc" style="display:none;">📣</span></button>
       <button class="btn-top" id="btn-monitoring" onclick="openMonitoring()" title="Monitoring"><span>📊</span><span class="lbl" data-i18n="mon_title">Monitoring</span></button>
       <button class="btn-top" id="btn-git" onclick="openGit()" title="Git"><span>⎇</span><span class="lbl" data-i18n="git_lbl">Git</span></button>
@@ -1986,33 +1986,33 @@ details.help summary { cursor: pointer; color: var(--accent); font-weight: 600; 
       <button class="btn-top icon-only" id="btn-lock" onclick="window.wrmLock && wrmLock.lock()" title="Lock now" aria-label="Lock now"><span>🔒</span><span class="lbl">Lock</span></button>
       <button class="btn-top tb-user-item" id="btn-logout" onclick="doLogout()" title="Sign Out"><span>⏻</span><span class="lbl" data-i18n="sign_out">Sign Out</span></button>
     </div>
-    <button class="add-win-btn" onclick="addWindow()" title="New window (Alt+N)"><span>＋</span><span class="lbl" data-i18n="new_window_lbl">New Window</span></button>
+    <button class="add-win-btn" onclick="addWindow()" title="New window (Alt+N)" data-i18n-title="ux_new_win_t"><span>＋</span><span class="lbl" data-i18n="new_window_lbl">New Window</span></button>
   </div>
   <div id="collab-bar">
     <span class="cb-live" id="cb-live">LIVE</span>
     <span class="cb-title" id="cb-title"></span>
     <span class="cb-role" id="cb-role"></span>
     <div id="collab-users-list" onclick="togglePeople(true)"></div>
-    <button class="cb-btn" id="cb-hand" onclick="toggleHand()" title="Raise hand"><span>✋</span></button>
+    <button class="cb-btn" id="cb-hand" onclick="toggleHand()" title="Raise hand" data-i18n-title="ux_raise_hand"><span>✋</span></button>
     <button class="cb-btn" id="cb-people" onclick="togglePeople()" title="People"><span>👥</span><span class="lbl" data-i18n="people">People</span><span class="cb-count" id="cb-people-count" style="background:var(--bg5);"></span></button>
     <button class="cb-btn" id="btn-chat" onclick="toggleChat()" title="Chat"><span>💬</span><span class="lbl" data-i18n="chat_lbl">Chat</span><span class="cb-count" id="cb-chat-unread"></span></button>
     <span class="cb-sep"></span>
     <button class="cb-btn join" id="cb-voice-join" onclick="voiceJoin()" title="Join the voice call"><span>🎙</span><span class="lbl" data-i18n="join_voice">Join voice</span></button>
     <div class="cb-voice" id="cb-voice">
       <span class="cb-vstate connecting" id="cb-vstate"><span class="lbl" data-i18n="voice_connecting">Connecting…</span></span>
-      <button class="cb-btn" id="cb-mute" onclick="voiceToggleMute()" title="Mute (Ctrl+Shift+M)">🎤</button>
+      <button class="cb-btn" id="cb-mute" onclick="voiceToggleMute()" title="Mute (Ctrl+Shift+M)" data-i18n-title="ux_mute_t">🎤</button>
       <button class="cb-btn" id="cb-deafen" onclick="voiceToggleDeafen()" title="Deafen (Ctrl+Shift+D)">🎧</button>
-      <button class="cb-btn" onclick="openVoiceSettings()" title="Voice settings">⚙</button>
+      <button class="cb-btn" onclick="openVoiceSettings()" title="Voice settings" data-i18n-title="ux_voice_settings">⚙</button>
       <button class="cb-btn leave" onclick="voiceLeave()" title="Leave the call"><span>📞</span><span class="lbl" data-i18n="leave">Leave</span></button>
     </div>
   </div>
   <div id="folder-tab-bar" aria-label="Folders"></div>
   <div id="tab-bar-wrap">
-    <button class="tab-scroll-btn" onclick="scrollTabBar(-120)" title="Scroll left">‹</button>
+    <button class="tab-scroll-btn" onclick="scrollTabBar(-120)" title="Scroll left" data-i18n-title="ux_scroll_left">‹</button>
     <div id="tab-bar-scroll">
       <div id="tab-bar"></div>
     </div>
-    <button class="tab-scroll-btn" onclick="scrollTabBar(120)" title="Scroll right">›</button>
+    <button class="tab-scroll-btn" onclick="scrollTabBar(120)" title="Scroll right" data-i18n-title="ux_scroll_right">›</button>
   </div>
   <div id="bc-bar"><span>📣</span><span class="sp" id="bc-bar-text"></span><button class="btn-sec btn-sm" onclick="openBroadcastModal()" data-i18n="bc_change">Change…</button><button class="btn-danger btn-sm" onclick="stopBroadcast()">■ <span data-i18n="bc_stop">Stop</span></button></div>
   <div id="win-container">
@@ -2031,7 +2031,7 @@ details.help summary { cursor: pointer; color: var(--accent); font-weight: 600; 
 <div id="sess-panel">
   <div class="sess-resize-handle" id="sess-resize-handle"></div>
   <div class="sess-toggle-wrap">
-    <button class="collapse-btn" id="sess-toggle-btn" onclick="toggleSessPanel()" title="Collapse panel">▶</button>
+    <button class="collapse-btn" id="sess-toggle-btn" onclick="toggleSessPanel()" title="Collapse panel" data-i18n-title="ux_panel_collapse">▶</button>
   </div>
   <div class="sess-panel-inner" id="dz-right">
     <div id="pnl-sess">
@@ -2078,7 +2078,7 @@ details.help summary { cursor: pointer; color: var(--accent); font-weight: 600; 
 <div id="people-panel" class="side-panel">
   <div class="sp-head">
     <span class="sp-title">👥 <span data-i18n="people">People</span></span>
-    <button class="icon-btn" onclick="openVoiceSettings()" title="Voice settings">⚙</button>
+    <button class="icon-btn" onclick="openVoiceSettings()" title="Voice settings" data-i18n-title="ux_voice_settings">⚙</button>
     <button class="icon-btn" onclick="togglePeople(false)" title="Close">✕</button>
   </div>
   <div class="sp-body" id="people-list"></div>
@@ -2094,25 +2094,25 @@ details.help summary { cursor: pointer; color: var(--accent); font-weight: 600; 
     <div class="field-row">
       <div class="field">
         <label data-i18n="folder_lbl" for="m-folder">Folder</label>
-        <select id="m-folder" onchange="onConnFolderChange()"><option value="">— No Folder —</option></select>
+        <select id="m-folder" onchange="onConnFolderChange()"><option value="" data-i18n="no_folder">— No Folder —</option></select>
       </div>
       <div class="field">
         <label data-i18n="protocol" for="m-proto">Protocol</label>
         <select id="m-proto" onchange="onProtoChange()">
           <option value="SSH">SSH</option>
           <option value="SFTP">SFTP</option>
-          <option value="RDP">🖥 RDP (Windows Remote Desktop)</option>
+          <option value="RDP" data-i18n="ux_proto_rdp">🖥 RDP (Windows Remote Desktop)</option>
           <option value="VNC">🖥 VNC</option>
           <option value="TELNET">Telnet</option>
-          <option value="SERIAL" id="opt-serial">🔌 Serial port (of the WRM server)</option>
+          <option value="SERIAL" id="opt-serial" data-i18n="ux_proto_serial">🔌 Serial port (of the WRM server)</option>
           <option value="FTP">FTP</option>
-          <option value="FTPS">FTPS (explicit TLS)</option>
-          <option value="HTTPS">🌐 Web interface (HTTPS)</option>
-          <option value="HTTP">🌐 Web interface (HTTP)</option>
+          <option value="FTPS" data-i18n="ux_proto_ftps">FTPS (explicit TLS)</option>
+          <option value="HTTPS" data-i18n="ux_proto_https">🌐 Web interface (HTTPS)</option>
+          <option value="HTTP" data-i18n="ux_proto_http">🌐 Web interface (HTTP)</option>
         </select>
       </div>
     </div>
-    <div class="field"><label data-i18n="name_lbl" for="m-name">Name</label><input type="text" id="m-name" placeholder="e.g. Web Server 1">
+    <div class="field"><label data-i18n="name_lbl" for="m-name">Name</label><input type="text" id="m-name" placeholder="e.g. Web Server 1" data-i18n-placeholder="ux_name_ph">
       <label class="check-row" style="margin:6px 0 0;"><input type="checkbox" id="m-name-host" onchange="onNameFromHost()"> <span><b data-i18n="name_from_host">Use the server's hostname as the name</b> — <span data-i18n="name_from_host_d">After saving, WRM logs in once and reads the hostname.</span></span></label></div>
     <div class="field"><label data-i18n="tags_lbl" for="m-tags">Tags</label><input type="text" id="m-tags" autocomplete="off" oninput="renderTagSuggestions()" placeholder="env:prod, site:dc1, rack:a12, web">
       <div class="tag-sugg" id="m-tags-sugg"></div></div>
@@ -2137,13 +2137,13 @@ details.help summary { cursor: pointer; color: var(--accent); font-weight: 600; 
     <div class="field">
       <label data-i18n="authentication" for="m-auth">Authentication</label>
       <select id="m-auth" onchange="onAuthMethodChange()">
-        <option value="PASSWORD">Password</option>
-        <option value="KEY">Private Key (paste)</option>
-        <option value="KEY_FILE" id="opt-key-file">Key File (path on the WRM server)</option>
-        <option value="KEY_AUTO" id="opt-key-auto">Auto (~/.ssh/ of the WRM server)</option>
-        <option value="KEY_REF" id="opt-key-ref">🔑 SSH key from the key store</option>
-        <option value="CREDENTIAL" id="opt-cred">🗝 Credential from the vault</option>
-        <option value="BITWARDEN" id="opt-bitwarden">🔐 Bitwarden SSH key</option>
+        <option value="PASSWORD" data-i18n="password_auth">Password</option>
+        <option value="KEY" data-i18n="key_paste">Private Key (paste)</option>
+        <option value="KEY_FILE" id="opt-key-file" data-i18n="ux_auth_keyfile">Key File (path on the WRM server)</option>
+        <option value="KEY_AUTO" id="opt-key-auto" data-i18n="ux_auth_keyauto">Auto (~/.ssh/ of the WRM server)</option>
+        <option value="KEY_REF" id="opt-key-ref" data-i18n="ux_auth_keyref">🔑 SSH key from the key store</option>
+        <option value="CREDENTIAL" id="opt-cred" data-i18n="ux_auth_cred">🗝 Credential from the vault</option>
+        <option value="BITWARDEN" id="opt-bitwarden" data-i18n="ux_auth_bw">🔐 Bitwarden SSH key</option>
       </select>
     </div>
     <div class="field" id="field-keyref" style="display:none;"><label data-i18n="vk_key" for="m-keyref">SSH key</label><select id="m-keyref"></select>
@@ -2370,11 +2370,11 @@ details.help summary { cursor: pointer; color: var(--accent); font-weight: 600; 
 <!-- Share Password Modal -->
 <div class="modal-overlay" id="modal-share-auth" style="z-index:9600;">
   <div class="modal" style="width:320px;">
-    <h3>🔒 Password Protected Share</h3>
-    <p style="font-size:11px;color:var(--text2);margin-bottom:16px;">This shared workspace is password protected.</p>
-    <div class="field"><label for="share-unlock-pass">Password</label><input type="password" id="share-unlock-pass" placeholder="Enter password" onkeydown="if(event.key==='Enter') unlockShare()"></div>
+    <h3>🔒 <span data-i18n="ux_share_pw_title">Password Protected Share</span></h3>
+    <p style="font-size:11px;color:var(--text2);margin-bottom:16px;" data-i18n="ux_share_pw_d">This shared workspace is password protected.</p>
+    <div class="field"><label for="share-unlock-pass" data-i18n="password">Password</label><input type="password" id="share-unlock-pass" placeholder="Enter password" data-i18n-placeholder="auth_ph_pass" onkeydown="if(event.key==='Enter') unlockShare()"></div>
     <div class="modal-footer">
-      <button onclick="unlockShare()">Unlock</button>
+      <button onclick="unlockShare()" data-i18n="unlock">Unlock</button>
     </div>
   </div>
 </div>
@@ -3053,41 +3053,41 @@ details.help summary { cursor: pointer; color: var(--accent); font-weight: 600; 
 <div class="modal-overlay" id="modal-transfer" style="z-index:9100;">
   <div class="modal" style="width:820px;max-width:calc(95vw / var(--uiz, 1));">
     <div style="display:flex;justify-content:space-between;align-items:center;">
-      <h3 style="margin:0;">⚡ Server-to-Server Transfer</h3>
-      <button id="transfer-min-btn" onclick="minimizeTransferModal()" style="display:none;background:none;border:1px solid var(--border);color:var(--text2);cursor:pointer;border-radius:4px;padding:2px 8px;font-size:12px;" title="Minimize to floating bar">—</button>
+      <h3 style="margin:0;">⚡ <span data-i18n="xf_title">Server-to-Server Transfer</span></h3>
+      <button id="transfer-min-btn" onclick="minimizeTransferModal()" style="display:none;background:none;border:1px solid var(--border);color:var(--text2);cursor:pointer;border-radius:4px;padding:2px 8px;font-size:12px;" title="Minimize to floating bar" data-i18n-title="xf_minimize_t">—</button>
     </div>
-    <p style="font-size:11px;color:var(--text2);margin-bottom:10px;">Select files on the left (source), browse destination on the right, then click Transfer.</p>
+    <p style="font-size:11px;color:var(--text2);margin-bottom:10px;" data-i18n="xf_hint">Select files on the left (source), browse destination on the right, then click Transfer.</p>
     <div style="display:flex;gap:10px;margin-bottom:10px;">
       <!-- LEFT: Source Panel -->
       <div style="flex:1;min-width:0;">
-        <div style="font-size:11px;color:var(--accent);margin-bottom:4px;font-weight:600;" id="transfer-src-label">SOURCE</div>
+        <div style="font-size:11px;color:var(--accent);margin-bottom:4px;font-weight:600;" id="transfer-src-label" data-i18n="xf_source">SOURCE</div>
         <div style="display:flex;gap:4px;margin-bottom:4px;">
           <input id="transfer-src-path" style="flex:1;padding:5px;background:var(--bg);color:var(--text1);border:1px solid var(--border);border-radius:4px;font-size:11px;"
-                 onkeydown="if(event.key==='Enter'){event.preventDefault();loadTransferSrcFiles();}" placeholder="Path...">
-          <button class="btn-sec btn-sm" onclick="loadTransferSrcFiles()" style="font-size:10px;padding:3px 8px;">Go</button>
+                 onkeydown="if(event.key==='Enter'){event.preventDefault();loadTransferSrcFiles();}" placeholder="Path..." data-i18n-placeholder="xf_path_ph">
+          <button class="btn-sec btn-sm" onclick="loadTransferSrcFiles()" style="font-size:10px;padding:3px 8px;" data-i18n="xf_go">Go</button>
         </div>
         <div id="transfer-src-list" style="background:var(--bg);border:1px solid var(--border);border-radius:5px;height:260px;overflow-y:auto;font-size:11px;"></div>
-        <div style="font-size:10px;color:var(--text2);margin-top:3px;" id="transfer-src-info">0 files selected</div>
+        <div style="font-size:10px;color:var(--text2);margin-top:3px;" id="transfer-src-info" data-i18n="xf_none_selected">0 files selected</div>
       </div>
       <!-- RIGHT: Destination Panel -->
       <div style="flex:1;min-width:0;">
-        <div style="font-size:11px;color:var(--green);margin-bottom:4px;font-weight:600;">DESTINATION</div>
+        <div style="font-size:11px;color:var(--green);margin-bottom:4px;font-weight:600;" data-i18n="xf_dest">DESTINATION</div>
         <div style="margin-bottom:4px;">
           <select id="transfer-dest-conn" style="width:100%;padding:5px;background:var(--bg);color:var(--text1);border:1px solid var(--border);border-radius:4px;font-size:11px;" onchange="loadTransferDestFiles('/')">
           </select>
         </div>
         <div style="display:flex;gap:4px;margin-bottom:4px;">
           <input id="transfer-dest-path" style="flex:1;padding:5px;background:var(--bg);color:var(--text1);border:1px solid var(--border);border-radius:4px;font-size:11px;"
-                 onkeydown="if(event.key==='Enter'){event.preventDefault();loadTransferDestFiles(this.value);}" placeholder="Path...">
-          <button class="btn-sec btn-sm" onclick="loadTransferDestFiles(document.getElementById('transfer-dest-path').value)" style="font-size:10px;padding:3px 8px;">Go</button>
-          <button class="btn-sec btn-sm" onclick="newTransferDestFolder()" title="New folder" style="font-size:10px;padding:3px 8px;">+ 📁</button>
+                 onkeydown="if(event.key==='Enter'){event.preventDefault();loadTransferDestFiles(this.value);}" placeholder="Path..." data-i18n-placeholder="xf_path_ph">
+          <button class="btn-sec btn-sm" onclick="loadTransferDestFiles(document.getElementById('transfer-dest-path').value)" style="font-size:10px;padding:3px 8px;" data-i18n="xf_go">Go</button>
+          <button class="btn-sec btn-sm" onclick="newTransferDestFolder()" title="New folder" data-i18n-title="fd_new_folder" style="font-size:10px;padding:3px 8px;">+ 📁</button>
         </div>
         <div id="transfer-dest-list" style="background:var(--bg);border:1px solid var(--border);border-radius:5px;height:260px;overflow-y:auto;font-size:11px;"></div>
-        <div style="font-size:10px;color:var(--text2);margin-top:3px;" id="transfer-dest-info">Select a connection</div>
+        <div style="font-size:10px;color:var(--text2);margin-top:3px;" id="transfer-dest-info" data-i18n="pick_connection">Select a connection</div>
       </div>
     </div>
     <div id="transfer-progress" style="display:none;margin-bottom:8px;">
-      <div style="font-size:11px;color:var(--text2);margin-bottom:3px;" id="transfer-progress-text">Transferring...</div>
+      <div style="font-size:11px;color:var(--text2);margin-bottom:3px;" id="transfer-progress-text" data-i18n="xf_transferring">Transferring...</div>
       <div style="background:var(--bg);border-radius:4px;height:5px;overflow:hidden;">
         <div id="transfer-progress-bar" style="background:var(--accent);height:100%;width:0%;transition:width .3s;"></div>
       </div>
@@ -3095,17 +3095,17 @@ details.help summary { cursor: pointer; color: var(--accent); font-weight: 600; 
     <div id="transfer-result" style="display:none;margin-bottom:8px;max-height:200px;overflow-y:auto;font-size:11px;background:var(--bg);border:1px solid var(--border);border-radius:5px;padding:6px;"></div>
     <div class="modal-footer" style="justify-content:space-between;">
       <div style="display:flex;align-items:center;gap:6px;">
-        <span style="font-size:10px;color:var(--text2);">If file exists:</span>
+        <span style="font-size:10px;color:var(--text2);" data-i18n="xf_if_exists">If file exists:</span>
         <select id="transfer-conflict-mode" style="padding:3px 6px;background:var(--bg);color:var(--text1);border:1px solid var(--border);border-radius:4px;font-size:10px;">
-          <option value="abort">Ask each time</option>
-          <option value="overwrite">Overwrite all</option>
-          <option value="skip">Skip existing</option>
-          <option value="newer">Overwrite if newer</option>
+          <option value="abort" data-i18n="xf_m_ask">Ask each time</option>
+          <option value="overwrite" data-i18n="xf_m_overwrite">Overwrite all</option>
+          <option value="skip" data-i18n="xf_m_skip">Skip existing</option>
+          <option value="newer" data-i18n="xf_m_newer">Overwrite if newer</option>
         </select>
       </div>
       <div style="display:flex;gap:6px;">
-        <button class="btn-sec" onclick="handleTransferClose()">Close</button>
-        <button class="btn-primary" id="transfer-btn" onclick="startTransfer()">⚡ Transfer</button>
+        <button class="btn-sec" onclick="handleTransferClose()" data-i18n="close">Close</button>
+        <button class="btn-primary" id="transfer-btn" onclick="startTransfer()" data-i18n="xf_btn">⚡ Transfer</button>
       </div>
     </div>
   </div>
@@ -3287,11 +3287,11 @@ details.help summary { cursor: pointer; color: var(--accent); font-weight: 600; 
 <!-- Close Confirmation Modal -->
 <div class="modal-overlay" id="modal-confirm-close" style="z-index:9100;">
   <div class="modal" style="width:300px;">
-    <h3>Close Window?</h3>
-    <p style="font-size:12px;color:var(--text2);margin-bottom:16px;" id="confirm-close-msg">Close this window?</p>
+    <h3 data-i18n="xf_cw_title">Close Window?</h3>
+    <p style="font-size:12px;color:var(--text2);margin-bottom:16px;" id="confirm-close-msg" data-i18n="xf_cw_msg">Close this window?</p>
     <div class="modal-footer">
-      <button class="btn-sec" onclick="closeModal('modal-confirm-close')">Cancel</button>
-      <button class="btn-danger" id="confirm-close-btn">Close Window</button>
+      <button class="btn-sec" onclick="closeModal('modal-confirm-close')" data-i18n="cancel">Cancel</button>
+      <button class="btn-danger" id="confirm-close-btn" data-i18n="xf_cw_btn">Close Window</button>
     </div>
   </div>
 </div>
@@ -3299,18 +3299,18 @@ details.help summary { cursor: pointer; color: var(--accent); font-weight: 600; 
 <!-- Floating Transfer Progress (shown when modal minimized) -->
 <div id="transfer-float" style="display:none;position:fixed;bottom:20px;right:20px;z-index:9999;background:var(--bg2);border:1px solid var(--border);border-radius:8px;padding:12px 16px;width:320px;box-shadow:0 4px 20px rgba(0,0,0,.4);cursor:move;" onmousedown="dragFloatTransfer(event)">
   <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
-    <span style="font-size:12px;font-weight:600;color:var(--accent);">⚡ Transfer in progress</span>
+    <span style="font-size:12px;font-weight:600;color:var(--accent);">⚡ <span data-i18n="xf_in_progress">Transfer in progress</span></span>
     <div style="display:flex;gap:6px;">
-      <button onclick="restoreTransferModal()" style="background:none;border:none;color:var(--text2);cursor:pointer;font-size:14px;" title="Restore">⬜</button>
-      <button onclick="cancelTransfer()" style="background:none;border:none;color:var(--red);cursor:pointer;font-size:14px;" title="Cancel">✕</button>
+      <button onclick="restoreTransferModal()" style="background:none;border:none;color:var(--text2);cursor:pointer;font-size:14px;" title="Restore" data-i18n-title="xf_restore">⬜</button>
+      <button onclick="cancelTransfer()" style="background:none;border:none;color:var(--red);cursor:pointer;font-size:14px;" title="Cancel" data-i18n-title="cancel">✕</button>
     </div>
   </div>
-  <div style="font-size:11px;color:var(--text2);margin-bottom:4px;" id="float-transfer-text">Starting...</div>
+  <div style="font-size:11px;color:var(--text2);margin-bottom:4px;" id="float-transfer-text" data-i18n="xf_starting">Starting...</div>
   <div style="background:var(--bg);border-radius:4px;height:6px;overflow:hidden;margin-bottom:6px;">
     <div id="float-transfer-bar" style="background:var(--accent);height:100%;width:0%;transition:width .3s;border-radius:4px;"></div>
   </div>
   <div style="font-size:10px;color:var(--text2);display:flex;justify-content:space-between;">
-    <span id="float-transfer-detail">0 / 0 files</span>
+    <span id="float-transfer-detail"></span>
     <span id="float-transfer-speed"></span>
   </div>
 </div>
@@ -3322,19 +3322,19 @@ details.help summary { cursor: pointer; color: var(--accent); font-weight: 600; 
 <!-- Conflict Resolution Dialog -->
 <div class="modal-overlay" id="modal-conflict" style="z-index:9200;">
   <div class="modal" style="width:420px;max-width:calc(95vw / var(--uiz, 1));">
-    <h3>⚠️ File Conflict</h3>
+    <h3>⚠️ <span data-i18n="xf_conflict_title">File Conflict</span></h3>
     <div style="margin-bottom:12px;">
       <p style="font-size:12px;color:var(--text1);margin-bottom:4px;" id="conflict-file-name">file.txt</p>
       <p style="font-size:11px;color:var(--text2);" id="conflict-file-info">Source: 1.2MB | Dest: 800KB</p>
     </div>
     <div style="display:flex;flex-direction:column;gap:6px;margin-bottom:12px;">
-      <button class="btn-primary" onclick="resolveConflict('overwrite')" id="conflict-overwrite-btn" style="text-align:left;">Overwrite — Replace existing file</button>
-      <button class="btn-sec" onclick="resolveConflict('skip')" style="text-align:left;">Skip — Don't transfer this file</button>
-      <button class="btn-sec" onclick="resolveConflict('newer')" style="text-align:left;">Overwrite if newer — Only if source is newer</button>
-      <button class="btn-sec" onclick="resolveConflict('abort')" style="text-align:left;color:var(--red);">Cancel — Abort entire transfer</button>
+      <button class="btn-primary" onclick="resolveConflict('overwrite')" id="conflict-overwrite-btn" style="text-align:left;" data-i18n="xf_c_overwrite">Overwrite — Replace existing file</button>
+      <button class="btn-sec" onclick="resolveConflict('skip')" style="text-align:left;" data-i18n="xf_c_skip">Skip — Don't transfer this file</button>
+      <button class="btn-sec" onclick="resolveConflict('newer')" style="text-align:left;" data-i18n="xf_c_newer">Overwrite if newer — Only if source is newer</button>
+      <button class="btn-sec" onclick="resolveConflict('abort')" style="text-align:left;color:var(--red);" data-i18n="xf_c_abort">Cancel — Abort entire transfer</button>
     </div>
     <label style="font-size:11px;color:var(--text2);display:flex;align-items:center;gap:6px;cursor:pointer;">
-      <input type="checkbox" id="conflict-apply-all"> Apply to all remaining conflicts
+      <input type="checkbox" id="conflict-apply-all"> <span data-i18n="xf_c_apply_all">Apply to all remaining conflicts</span>
     </label>
   </div>
 </div>
@@ -3342,13 +3342,13 @@ details.help summary { cursor: pointer; color: var(--accent); font-weight: 600; 
 <!-- Pre-check Conflicts Dialog -->
 <div class="modal-overlay" id="modal-precheck-conflicts" style="z-index:9200;">
   <div class="modal" style="width:480px;max-width:calc(95vw / var(--uiz, 1));">
-    <h3>⚠️ Files Already Exist at Destination</h3>
+    <h3>⚠️ <span data-i18n="xf_pc_title">Files Already Exist at Destination</span></h3>
     <p style="font-size:11px;color:var(--text2);margin-bottom:8px;" id="precheck-conflict-count">3 files will be overwritten:</p>
     <div id="precheck-conflict-list" style="max-height:200px;overflow-y:auto;border:1px solid var(--border);border-radius:4px;padding:4px;margin-bottom:12px;font-size:11px;color:var(--text1);"></div>
     <div style="display:flex;flex-direction:column;gap:6px;">
-      <button class="btn-primary" onclick="resolvePrecheck('overwrite')" style="text-align:left;">✅ Overwrite all conflicting files</button>
-      <button class="btn-sec" onclick="resolvePrecheck('skip')" style="text-align:left;">⏭ Skip all — Only transfer new files</button>
-      <button class="btn-sec" onclick="resolvePrecheck('cancel')" style="text-align:left;color:var(--red);">❌ Cancel transfer</button>
+      <button class="btn-primary" onclick="resolvePrecheck('overwrite')" style="text-align:left;" data-i18n="xf_pc_overwrite">✅ Overwrite all conflicting files</button>
+      <button class="btn-sec" onclick="resolvePrecheck('skip')" style="text-align:left;" data-i18n="xf_pc_skip">⏭ Skip all — Only transfer new files</button>
+      <button class="btn-sec" onclick="resolvePrecheck('cancel')" style="text-align:left;color:var(--red);" data-i18n="xf_pc_cancel">❌ Cancel transfer</button>
     </div>
   </div>
 </div>
@@ -3356,12 +3356,12 @@ details.help summary { cursor: pointer; color: var(--accent); font-weight: 600; 
 <!-- Transfer Close Confirmation -->
 <div class="modal-overlay" id="modal-transfer-close" style="z-index:9200;">
   <div class="modal" style="width:360px;max-width:calc(95vw / var(--uiz, 1));">
-    <h3>⚡ Transfer in Progress</h3>
-    <p style="font-size:12px;color:var(--text2);margin-bottom:16px;">What would you like to do?</p>
+    <h3>⚡ <span data-i18n="xf_in_progress">Transfer in progress</span></h3>
+    <p style="font-size:12px;color:var(--text2);margin-bottom:16px;" data-i18n="xf_tc_q">What would you like to do?</p>
     <div style="display:flex;flex-direction:column;gap:6px;">
-      <button class="btn-sec" onclick="transferAction('minimize')" style="text-align:left;">⬜ Minimize — Continue in background</button>
-      <button class="btn-danger" onclick="transferAction('stop')" style="text-align:left;">⛔ Cancel Transfer — Abort completely</button>
-      <button class="btn-primary" onclick="transferAction('stay')" style="text-align:left;">↩ Go Back — Close this dialog</button>
+      <button class="btn-sec" onclick="transferAction('minimize')" style="text-align:left;" data-i18n="xf_tc_min">⬜ Minimize — Continue in background</button>
+      <button class="btn-danger" onclick="transferAction('stop')" style="text-align:left;" data-i18n="xf_tc_stop">⛔ Cancel Transfer — Abort completely</button>
+      <button class="btn-primary" onclick="transferAction('stay')" style="text-align:left;" data-i18n="xf_tc_stay">↩ Go Back — Close this dialog</button>
     </div>
   </div>
 </div>
@@ -3373,12 +3373,12 @@ details.help summary { cursor: pointer; color: var(--accent); font-weight: 600; 
 <div class="ctx-menu" id="sess-ctx">
   <div class="ctx-item" onclick="ctxOpenSession('replace')">▶ <span data-i18n="sess_open">Open (replace windows)</span></div>
   <div class="ctx-item" onclick="ctxOpenSession('add')">➕ <span data-i18n="sess_open_add">Open (add to current)</span></div>
-  <div class="ctx-item" onclick="ctxUpdateSession()">💾 <span data-i18n="sess_update">Save current windows here</span></div>
+  <div class="ctx-item" id="sess-ctx-update" onclick="ctxUpdateSession()">💾 <span data-i18n="sess_update">Save current windows here</span></div>
   <div class="ctx-hr"></div>
-  <div class="ctx-item" onclick="ctxRenameSession()">✏ Rename</div>
-  <div class="ctx-item" onclick="ctxToggleLockSession()">🔒 Toggle Lock</div>
+  <div class="ctx-item" onclick="ctxRenameSession()">✏ <span data-i18n="rename_plain">Rename</span></div>
+  <div class="ctx-item" onclick="ctxToggleLockSession()" data-i18n="toggle_lock">🔒 Toggle Lock</div>
   <div class="ctx-hr"></div>
-  <div class="ctx-item danger" onclick="ctxDeleteSession()">Delete Session</div>
+  <div class="ctx-item danger" onclick="ctxDeleteSession()" data-i18n="delete_session">Delete Session</div>
 </div>
 
 <script>
@@ -3536,7 +3536,7 @@ const LANGS = {
     import_config:'Uvezi konfiguraciju', import_config_desc:'Uvezi iz JSON datoteke',
     language:'Jezik', language_desc:'Jezik sučelja',
     export:'Izvezi', import:'Uvezi', close:'Zatvori', cancel:'Odustani', done:'Gotovo',
-    admin_panel:'Admin panel', admin_panel_desc:'Upravljanje korisnicima (samo admin)',
+    admin_panel:'Administracija', admin_panel_desc:'Upravljanje korisnicima (samo admin)',
     copy:'Kopiraj', delete:'Obriši', make_admin:'Postavi admina', remove_admin:'Ukloni admina',
     share_title:'🤝 Podijeli veze', share_name:'Naziv dijeljenja',
     share_pass:'Lozinka (neobavezno)', share_users:'Podijeli s korisnicima (odvojeno zarezom)',
@@ -3582,7 +3582,7 @@ const LANGS = {
     fm_search_hint:'Tipkaj za filtriranje ove mape · Enter = pretraga svih podmapa', fm_filter_ph:'Filtriraj · Enter = duboka pretraga',
     fm_search_sub:'Traži u svim podmapama', fm_search_opts:'Opcije pretrage', fm_search_in:'Traži u:', fm_mode_name:'Nazivima datoteka', fm_mode_content:'Sadržaju datoteka (grep)',
     fm_hidden:'uključi skrivene', fm_max:'maks.', fm_glob_hint:'Zamjenski znakovi: *.log, nginx*.conf',
-    fm_upload:'Upload', fm_upload_files:'Uploadaj datoteke (ili ih povuci ovdje)', fm_upload_folder:'Uploadaj cijelu mapu', fm_upload_folder_short:'Mapa',
+    fm_upload:'Pošalji', fm_upload_files:'Uploadaj datoteke (ili ih povuci ovdje)', fm_upload_folder:'Uploadaj cijelu mapu', fm_upload_folder_short:'Mapa',
     fm_new_folder:'Nova mapa', fm_download:'Preuzmi', fm_download_sel:'Preuzmi odabrano (mape kao ZIP)', fm_transfer:'Prijenos', fm_transfer_hint:'Prijenos na drugi server',
     fm_terminal:'Terminal', fm_open_term_here:'Otvori terminal ovdje', fm_delete_sel:'Obriši odabrano', fm_select_all:'Odaberi sve', fm_drop_here:'Ispusti datoteke ili mape za upload',
     fm_no_match:'Nema rezultata za', fm_press_enter_deep:'pritisni Enter za pretragu podmapa', fm_empty_folder:'Mapa je prazna',
@@ -4147,7 +4147,7 @@ Object.assign(LANGS.hr, {
   tun_hint_exposed:'sluša na mreži — svatko tko dosegne tu adresu može koristiti tunel.',
   tun_add:'Dodaj tunel…', tun_start_all:'Pokreni tunele', tun_stop_all:'Zaustavi tunele', tun_count_title:'{n} tunel(a), {r} aktivno — klikni za tunele',
   tun_save_failed:'Veza je spremljena, ali tuneli nisu', tun_none:'Još nema tunela. Dodaj ih u vezi (desni klik → Dodaj tunel…).',
-  tun_disabled:'SSH tuneli su isključeni ili nisu dopušteni za tvoj račun (Admin panel → Sigurnosna pravila).',
+  tun_disabled:'SSH tuneli su isključeni ili nisu dopušteni za tvoj račun (Administracija → Sigurnosna pravila).',
   tun_conns:'veza', tun_temporary:'privremeni', tun_started:'Tunel radi na {addr}', tun_on_server:'na serveru',
   tun_state_up:'Radi', tun_state_starting:'Pokreće se', tun_state_reconnecting:'Ponovno spajanje', tun_state_error:'Greška', tun_state_stopped:'Zaustavljen',
   tun_open_ip_title:'Otvori preko ove adrese WRM hosta. Koristi kad preglednik odbije certifikat web sučelja zbog HSTS-a na nazivu WRM hosta.',
@@ -4182,7 +4182,7 @@ Object.assign(LANGS.hr, {
   ev_recording:'Snimke', all_directions:'Svi smjerovi', dir_upload:'Slanje', dir_download:'Preuzimanje', dir_s2s:'Server → server',
   source:'Izvor', destination:'Odredište', rs_size:'Veličina',
   pg_recording:'Snimanje sesija',
-  p_audit_enabled:'Audit log', p_audit_enabled_d:'Bilježi sigurnosne događaje. Radnje administratora bilježe se uvijek, i kad je ovo isključeno.',
+  p_audit_enabled:'Revizijski zapis', p_audit_enabled_d:'Bilježi sigurnosne događaje. Radnje administratora bilježe se uvijek, i kad je ovo isključeno.',
   p_session_recording:'Snimaj terminalske sesije', p_session_recording_d:'Snima izlaz svakog SSH terminala (asciinema format). Korisnici vide obavijest i oznaku REC. Serveri ne ispisuju lozinke, pa ih nema u snimci.',
   p_session_recording_input:'Snimaj unos s tipkovnice', p_session_recording_input_d:'Snima i ono što se tipka. Unos na upitima za lozinku, passphrase i PIN se maskira.',
   p_recording_retention_days:'Čuvaj snimke (dana)', p_recording_retention_days_d:'Starije snimke se automatski brišu (najmanje 7 dana).',
@@ -4280,7 +4280,7 @@ Object.assign(LANGS.hr, {
 "file_too_large_max": "Datoteka je prevelika (maks. {n} MB)",
 "filter": "Filtriraj",
 "fingerprint": "Otisak",
-"first_run_note": "Dobrodošli! Stvori administratorski račun. Nakon toga nove račune stvara administrator (Admin panel → Korisnici).",
+"first_run_note": "Dobrodošli! Stvori administratorski račun. Nakon toga nove račune stvara administrator (Administracija → Korisnici).",
 "first_seen": "Prvi put",
 "forget": "Zaboravi",
 "forget_host_q": "Zaboraviti ovaj ključ? Sljedeće spajanje prihvatit će ključ koji server tada pokaže.",
@@ -4630,7 +4630,7 @@ Object.assign(LANGS.hr, {
 "export_config_desc": "Mape i veze kao JSON, bez lozinki i ključeva",
 "import_config": "Uvezi veze",
 "import_config_desc": "Uvoz iz JSON izvoza",
-"admin_panel": "Admin panel",
+"admin_panel": "Administracija",
 "copy_url": "📋 Kopiraj link",
 "collaboration_chat": "Chat",
 "share_pass": "Lozinka (neobavezno)",
@@ -5072,7 +5072,7 @@ Object.assign(LANGS.hr, {
   ne_status_down:'Server je postao nedostupan', ne_status_up:'Server je ponovno dostupan', ne_storage_down:'Storage je postao nedostupan', ne_storage_up:'Storage je ponovno dostupan', ne_chain_scenario_changed:'Lanac je promijenio scenarij', ne_chain_check_changed:'Provjera u lancu je pala ili se oporavila', ne_chain_node_down:'Server u lancu je postao nedostupan', ne_chain_node_up:'Server u lancu je ponovno dostupan', ne_credential_rotation_due:'Vrijeme je za rotaciju vjerodajnice', ne_credential_rotation_incomplete:'Rotacija vjerodajnice nije dovršena',
   nf_user_help:'Poruke izvan preglednika: odaberi koje događaje primaš i kroz koji kanal. Događaji jednog kruga provjere stižu kao jedna poruka. Obavijesti u samom WRM-u i u pregledniku (Općenito → Obavijesti kad server postane nedostupan) ostaju kakve jesu.',
   nf_disabled:'Administrator je isključio obavijesti.', nf_no_channels:'Još nema kanala za obavijesti: postavlja ih administrator.',
-  nf_no_channels_admin:'Još nema kanala za obavijesti: dodaj ga u Admin panel → Obavijesti.', nf_event:'Događaj',
+  nf_no_channels_admin:'Još nema kanala za obavijesti: dodaj ga u Administracija → Obavijesti.', nf_event:'Događaj',
   nf_your_to:'tvoja adresa e-pošte', nf_your_chat_id:'tvoj Telegram ID chata', nf_your_topic:'tvoja ntfy tema', nf_your_user_key:'tvoj Pushover korisnički ključ', nf_addr_default:'prazno = primatelj kanala',
   nf_quiet:'Tihi sati', nf_quiet_on:'Zadrži poruke tijekom tihih sati', nf_quiet_d:'šalju se zajedno kad tihi sati završe.', nf_quiet_from:'Od', nf_quiet_to:'Do', nf_tz:'Vremenska zona',
   nf_pending:'{n} poruka čeka slanje', ev_notify:'Obavijesti',
@@ -6857,6 +6857,283 @@ Object.assign(LANGS.hr, {
   leave_active_conns: 'Imaš {n} aktivnih veza (SSH ili udaljena radna površina). Svejedno napustiti?',
   leave_transfer: 'Prijenos je u tijeku. Napuštanje stranice će ga prekinuti!',
 });
+// UI texts: transfer, conflict and close dialogs, tooltips, policy and confirm messages, example snippets.
+Object.assign(LANGS.en, {
+  xf_title: "Server-to-Server Transfer",
+  xf_minimize_t: "Minimize to floating bar",
+  xf_hint: "Select files on the left (source), browse destination on the right, then click Transfer.",
+  xf_source: "SOURCE",
+  xf_path_ph: "Path...",
+  xf_go: "Go",
+  xf_none_selected: "0 files selected",
+  xf_dest: "DESTINATION",
+  xf_transferring: "Transferring...",
+  xf_if_exists: "If file exists:",
+  xf_m_ask: "Ask each time",
+  xf_m_overwrite: "Overwrite all",
+  xf_m_skip: "Skip existing",
+  xf_m_newer: "Overwrite if newer",
+  xf_btn: "⚡ Transfer",
+  xf_cw_title: "Close Window?",
+  xf_cw_msg: "Close this window?",
+  xf_cw_btn: "Close Window",
+  xf_cw_active: "This window has an active connection. Close anyway?",
+  xf_in_progress: "Transfer in progress",
+  xf_restore: "Restore",
+  xf_starting: "Starting...",
+  xf_conflict_title: "File Conflict",
+  xf_c_overwrite: "Overwrite — Replace existing file",
+  xf_c_skip: "Skip — Don't transfer this file",
+  xf_c_newer: "Overwrite if newer — Only if source is newer",
+  xf_c_abort: "Cancel — Abort entire transfer",
+  xf_c_apply_all: "Apply to all remaining conflicts",
+  xf_pc_title: "Files Already Exist at Destination",
+  xf_pc_overwrite: "✅ Overwrite all conflicting files",
+  xf_pc_skip: "⏭ Skip all — Only transfer new files",
+  xf_pc_cancel: "❌ Cancel transfer",
+  xf_pc_count: "{n} file(s) already exist at destination:",
+  xf_tc_q: "What would you like to do?",
+  xf_tc_min: "⬜ Minimize — Continue in background",
+  xf_tc_stop: "⛔ Cancel Transfer — Abort completely",
+  xf_tc_stay: "↩ Go Back — Close this dialog",
+  xf_no_conn: "No connection selected",
+  xf_select_opt: "-- Select --",
+  xf_pick_above: "Select a connection above",
+  xf_load_failed: "Failed to load",
+  xf_error: "Error: {msg}",
+  xf_selected: "{n} item(s) selected",
+  xf_already: "A transfer is already in progress. Minimize the window to keep it running.",
+  xf_src_lost: "Source connection lost",
+  xf_dest_pick: "Select a destination connection",
+  xf_dest_path: "Enter a destination path",
+  xf_pick_files: "Select files to transfer",
+  xf_checking: "Checking for conflicts...",
+  xf_checking_dest: "Checking destination for existing files...",
+  xf_cancelled: "Transfer cancelled",
+  xf_check_failed: "Conflict check failed: {msg}",
+  xf_connecting_n: "Connecting... ({n} item(s))",
+  xf_connecting_srv: "Connecting to servers...",
+  xf_eta: "ETA",
+  xf_left: "{size} left",
+  xf_failed: "Transfer failed",
+  xf_timeout30: "Connection timeout: no response from server after 30s",
+  xf_connecting: "Connecting...",
+  xf_conn_failed: "Connection failed",
+  xf_connected: "Connected. {n} files ({size})",
+  xf_done_ok: "Transfer complete! {n} files",
+  xf_skipped_n: "{n} skipped",
+  xf_in_time: "{size} in {s}s",
+  xf_done_toast: "Transfer complete: {n} files in {s}s",
+  xf_done_partial: "Transfer done: {ok} ok, {failed} failed",
+  xf_errors_n: "Transfer: {n} error(s)",
+  xf_errors: "Errors",
+  xf_timeout: "Connection timeout: server unreachable or SSH connection failed",
+  xf_cancelled_user: "Transfer cancelled by user",
+  xf_size: "Size",
+  xf_log: "TRANSFER LOG",
+  xf_aborted: "Transfer aborted",
+  xf_files_of: "{done} / {total} files",
+  ux_proto_rdp: "🖥 RDP (Windows Remote Desktop)",
+  ux_proto_serial: "🔌 Serial port (of the WRM server)",
+  ux_proto_ftps: "FTPS (explicit TLS)",
+  ux_proto_https: "🌐 Web interface (HTTPS)",
+  ux_proto_http: "🌐 Web interface (HTTP)",
+  ux_name_ph: "e.g. Web Server 1",
+  ux_auth_keyfile: "Key File (path on the WRM server)",
+  ux_auth_keyauto: "Auto (~/.ssh/ of the WRM server)",
+  ux_auth_keyref: "🔑 SSH key from the key store",
+  ux_auth_cred: "🗝 Credential from the vault",
+  ux_auth_bw: "🔐 Bitwarden SSH key",
+  ux_dl_zip: "Download as ZIP",
+  ux_rename_failed: "Rename failed: {msg}",
+  ux_name_slash: "The name cannot contain \"/\"",
+  ux_del_folder_q: "Delete folder \"{name}\" and ALL its contents?",
+  ux_del_file_q: "Delete file \"{name}\"?",
+  ux_share_pw_title: "Password Protected Share",
+  ux_share_pw_d: "This shared workspace is password protected.",
+  ux_sess_del_locked_q: "The session \"{name}\" is locked. Delete it anyway? This cannot be undone.",
+  ux_sb_collapse: "Collapse sidebar",
+  ux_sb_expand: "Expand sidebar",
+  ux_deploy_key_t: "Deploy an SSH key",
+  ux_root_drop_t: "Drop here to remove from folder",
+  ux_new_win_t: "New window (Alt+N)",
+  ux_raise_hand: "Raise hand",
+  ux_mute_t: "Mute (Ctrl+Shift+M)",
+  ux_voice_settings: "Voice settings",
+  ux_scroll_left: "Scroll left",
+  ux_scroll_right: "Scroll right",
+  ux_panel_collapse: "Collapse panel",
+  ux_panel_expand: "Expand panel",
+  ux_desk_off: "Remote desktop (RDP, VNC, Telnet) is turned off by the administrator.",
+  ux_sec_clear_q: "Clear the secret \"{name}\" of this instance? The addon cannot use it until a new value is saved.",
+  ux_sec_clear_own_q: "Clear your own value of the secret \"{name}\"?",
+  ux_pin_remove_q: "Remove the unlock PIN? The screen lock will no longer accept it.",
+  ux_recovery_regen: "New recovery codes were generated. The old codes no longer work.",
+  ux_sg_diag: "Diagnostics",
+  ux_sg_svc: "Services",
+  ux_sg_net: "Network",
+  ux_sg_files: "Files",
+  ux_sn_disk: "Disk usage",
+  ux_sn_mem: "Memory",
+  ux_sn_uptime: "Uptime & load",
+  ux_sn_top_cpu: "Top processes (CPU)",
+  ux_sn_top_mem: "Top processes (memory)",
+  ux_sn_failed: "Failed services",
+  ux_sn_journal: "Errors in the journal (last hour)",
+  ux_sn_logins: "Last logins",
+  ux_sn_svc_status: "Service status",
+  ux_sn_svc_log: "Follow service log",
+  ux_sn_svc_restart: "Restart service",
+  ux_sn_ip: "IP addresses",
+  ux_sn_ports: "Listening ports",
+  ux_sn_routes: "Routes",
+  ux_sn_tcp: "Test a TCP port",
+  ux_sn_dirs: "Largest directories",
+  ux_sn_bigfiles: "Big files",
+  ux_sp_service: "Service",
+  ux_sp_host: "Host",
+  ux_sp_port: "Port",
+  ux_sp_path: "Path",
+  ux_sp_minsize: "Minimum size",
+});
+Object.assign(LANGS.hr, {
+  xf_title: "Prijenos između servera",
+  xf_minimize_t: "Smanji na plutajuću traku",
+  xf_hint: "Lijevo odaberi datoteke (izvor), desno odaberi odredište, zatim klikni Prenesi.",
+  xf_source: "IZVOR",
+  xf_path_ph: "Putanja...",
+  xf_go: "Idi",
+  xf_none_selected: "Odabrano: 0",
+  xf_dest: "ODREDIŠTE",
+  xf_transferring: "Prenosim...",
+  xf_if_exists: "Ako datoteka postoji:",
+  xf_m_ask: "Pitaj svaki put",
+  xf_m_overwrite: "Prepiši sve",
+  xf_m_skip: "Preskoči postojeće",
+  xf_m_newer: "Prepiši ako je novija",
+  xf_btn: "⚡ Prenesi",
+  xf_cw_title: "Zatvoriti prozor?",
+  xf_cw_msg: "Zatvoriti ovaj prozor?",
+  xf_cw_btn: "Zatvori prozor",
+  xf_cw_active: "Ovaj prozor ima aktivnu vezu. Ipak zatvoriti?",
+  xf_in_progress: "Prijenos u tijeku",
+  xf_restore: "Vrati",
+  xf_starting: "Pokrećem...",
+  xf_conflict_title: "Sukob datoteka",
+  xf_c_overwrite: "Prepiši — zamijeni postojeću datoteku",
+  xf_c_skip: "Preskoči — ne prenosi ovu datoteku",
+  xf_c_newer: "Prepiši ako je novija — samo ako je izvor noviji",
+  xf_c_abort: "Odustani — prekini cijeli prijenos",
+  xf_c_apply_all: "Primijeni na sve preostale sukobe",
+  xf_pc_title: "Datoteke već postoje na odredištu",
+  xf_pc_overwrite: "✅ Prepiši sve datoteke u sukobu",
+  xf_pc_skip: "⏭ Preskoči sve — prenesi samo nove datoteke",
+  xf_pc_cancel: "❌ Odustani od prijenosa",
+  xf_pc_count: "Na odredištu već postoji datoteka: {n}",
+  xf_tc_q: "Što želiš učiniti?",
+  xf_tc_min: "⬜ Smanji — nastavi u pozadini",
+  xf_tc_stop: "⛔ Odustani od prijenosa — prekini potpuno",
+  xf_tc_stay: "↩ Natrag — zatvori ovaj dijalog",
+  xf_no_conn: "Nije odabrana veza",
+  xf_select_opt: "-- Odaberi --",
+  xf_pick_above: "Odaberi vezu iznad",
+  xf_load_failed: "Učitavanje nije uspjelo",
+  xf_error: "Greška: {msg}",
+  xf_selected: "Odabrano: {n}",
+  xf_already: "Prijenos je već u tijeku. Smanji prozor da se nastavi.",
+  xf_src_lost: "Izvorna veza je izgubljena",
+  xf_dest_pick: "Odaberi odredišnu vezu",
+  xf_dest_path: "Upiši odredišnu putanju",
+  xf_pick_files: "Odaberi datoteke za prijenos",
+  xf_checking: "Provjeravam sukobe...",
+  xf_checking_dest: "Provjeravam postoje li datoteke na odredištu...",
+  xf_cancelled: "Prijenos otkazan",
+  xf_check_failed: "Provjera sukoba nije uspjela: {msg}",
+  xf_connecting_n: "Spajam se... (stavki: {n})",
+  xf_connecting_srv: "Spajam se na servere...",
+  xf_eta: "Preostalo vrijeme",
+  xf_left: "preostalo {size}",
+  xf_failed: "Prijenos nije uspio",
+  xf_timeout30: "Isteklo vrijeme veze: server ne odgovara 30 s",
+  xf_connecting: "Spajam se...",
+  xf_conn_failed: "Spajanje nije uspjelo",
+  xf_connected: "Spojeno. Datoteka: {n} ({size})",
+  xf_done_ok: "Prijenos završen! Datoteka: {n}",
+  xf_skipped_n: "preskočeno: {n}",
+  xf_in_time: "{size} za {s} s",
+  xf_done_toast: "Prijenos završen: datoteka {n} za {s} s",
+  xf_done_partial: "Prijenos gotov: uspjelo {ok}, neuspjelo {failed}",
+  xf_errors_n: "Prijenos: grešaka {n}",
+  xf_errors: "Greške",
+  xf_timeout: "Isteklo vrijeme veze: server nije dostupan ili SSH spajanje nije uspjelo",
+  xf_cancelled_user: "Korisnik je otkazao prijenos",
+  xf_size: "Veličina",
+  xf_log: "ZAPIS PRIJENOSA",
+  xf_aborted: "Prijenos prekinut",
+  xf_files_of: "{done} / {total} datoteka",
+  ux_proto_rdp: "🖥 RDP (Windows udaljena radna površina)",
+  ux_proto_serial: "🔌 Serijski port (WRM servera)",
+  ux_proto_ftps: "FTPS (eksplicitni TLS)",
+  ux_proto_https: "🌐 Web sučelje (HTTPS)",
+  ux_proto_http: "🌐 Web sučelje (HTTP)",
+  ux_name_ph: "npr. Web server 1",
+  ux_auth_keyfile: "Datoteka ključa (putanja na WRM serveru)",
+  ux_auth_keyauto: "Automatski (~/.ssh/ WRM servera)",
+  ux_auth_keyref: "🔑 SSH ključ iz spremišta ključeva",
+  ux_auth_cred: "🗝 Vjerodajnica iz trezora",
+  ux_auth_bw: "🔐 Bitwarden SSH ključ",
+  ux_dl_zip: "Preuzmi kao ZIP",
+  ux_rename_failed: "Preimenovanje nije uspjelo: {msg}",
+  ux_name_slash: "Naziv ne smije sadržavati \"/\"",
+  ux_del_folder_q: "Obrisati mapu „{name}” i SAV njezin sadržaj?",
+  ux_del_file_q: "Obrisati datoteku „{name}”?",
+  ux_share_pw_title: "Dijeljenje zaštićeno lozinkom",
+  ux_share_pw_d: "Ovaj dijeljeni radni prostor zaštićen je lozinkom.",
+  ux_sess_del_locked_q: "Sesija „{name}” je zaključana. Ipak je obrisati? To se ne može poništiti.",
+  ux_sb_collapse: "Sakrij bočnu traku",
+  ux_sb_expand: "Prikaži bočnu traku",
+  ux_deploy_key_t: "Postavi SSH ključ na servere",
+  ux_root_drop_t: "Ispusti ovdje za uklanjanje iz mape",
+  ux_new_win_t: "Novi prozor (Alt+N)",
+  ux_raise_hand: "Podigni ruku",
+  ux_mute_t: "Isključi mikrofon (Ctrl+Shift+M)",
+  ux_voice_settings: "Postavke glasa",
+  ux_scroll_left: "Pomakni lijevo",
+  ux_scroll_right: "Pomakni desno",
+  ux_panel_collapse: "Sakrij panel",
+  ux_panel_expand: "Prikaži panel",
+  ux_desk_off: "Udaljenu radnu površinu (RDP, VNC, Telnet) isključio je administrator.",
+  ux_sec_clear_q: "Obrisati tajnu „{name}” ove instance? Addon je ne može koristiti dok se ne spremi nova vrijednost.",
+  ux_sec_clear_own_q: "Obrisati tvoju vrijednost tajne „{name}”?",
+  ux_pin_remove_q: "Ukloniti PIN za otključavanje? Zaključani zaslon ga više neće prihvaćati.",
+  ux_recovery_regen: "Izrađeni su novi kodovi za oporavak. Stari kodovi više ne vrijede.",
+  ux_sg_diag: "Dijagnostika",
+  ux_sg_svc: "Servisi",
+  ux_sg_net: "Mreža",
+  ux_sg_files: "Datoteke",
+  ux_sn_disk: "Zauzeće diska",
+  ux_sn_mem: "Memorija",
+  ux_sn_uptime: "Vrijeme rada i opterećenje",
+  ux_sn_top_cpu: "Najzahtjevniji procesi (CPU)",
+  ux_sn_top_mem: "Najzahtjevniji procesi (memorija)",
+  ux_sn_failed: "Neuspjeli servisi",
+  ux_sn_journal: "Greške u journalu (zadnji sat)",
+  ux_sn_logins: "Zadnje prijave",
+  ux_sn_svc_status: "Stanje servisa",
+  ux_sn_svc_log: "Praćenje loga servisa",
+  ux_sn_svc_restart: "Ponovno pokretanje servisa",
+  ux_sn_ip: "IP adrese",
+  ux_sn_ports: "Portovi koji slušaju",
+  ux_sn_routes: "Rute",
+  ux_sn_tcp: "Provjera TCP porta",
+  ux_sn_dirs: "Najveći direktoriji",
+  ux_sn_bigfiles: "Velike datoteke",
+  ux_sp_service: "Servis",
+  ux_sp_host: "Host",
+  ux_sp_port: "Port",
+  ux_sp_path: "Putanja",
+  ux_sp_minsize: "Minimalna veličina",
+});
 function t(k) { return (LANGS[currentLang] && LANGS[currentLang][k]) || (LANGS.en && LANGS.en[k]) || k; }
 function applyLang() {
   document.documentElement.lang = currentLang === 'hr' ? 'hr' : 'en';
@@ -7191,7 +7468,7 @@ function enhanceTabScrollers() {
       b.type = 'button';
       b.className = 'tabs-scroll-btn ' + dir;
       b.textContent = glyph;
-      b.title = dir === 'left' ? 'Scroll left' : 'Scroll right';
+      b.title = t(dir === 'left' ? 'ux_scroll_left' : 'ux_scroll_right');
       b.onclick = e => { e.preventDefault(); e.stopPropagation(); el.scrollLeft += dir === 'left' ? -180 : 180; update(); };
       return b;
     };
@@ -8061,6 +8338,7 @@ function makeConnItem(c) {
     selectedConns.clear();
     closeDrawers();
     if (isWebConn(c)) { openWebConn(c); return; }
+    if (deskBlocked(c)) { showToast(t('ux_desk_off'), 'warning', 6000); return; }
     const wo = addWindow();
     wo.connId = c.id;
     setWinMode(wo.id, defaultWinMode(c));
@@ -8241,6 +8519,8 @@ function showConnCtx(x, y, conn) {
   const menu = document.getElementById('dyn-ctx-menu');
   const web = isWebConn(conn);
   const tunRunning = tunnelState.tunnels.some(v => v.conn_id === conn.id && v.running && !v.ephemeral);
+  const pol = (currentUser && currentUser.policy) || {};
+  const netTools = pol.network_tools !== false;
   const tunItems = !web && !isFtpConn(conn) && !isDeskConn(conn) ? `
     <div class="ctx-hr"></div>
     ${conn.tunnels ? `<div class="ctx-item" onclick="closeAllCtx(); openTunnelsPanel(${conn.id})">🔀 ${esc(t('tunnels_lbl'))} (${conn.tunnels})</div>
@@ -8250,7 +8530,7 @@ function showConnCtx(x, y, conn) {
     <div class="ctx-item" onclick="closeAllCtx(); openSnippetModal(null, {scope: 'connection', scope_id: ${conn.id}, auto_run: true, group: t('snip_group_onconnect')})">⚡ ${esc(t('snip_onconnect'))}</div>
     <div class="ctx-item" onclick="closeAllCtx(); openBookmarkModal(null, {scope: 'connection', scope_id: ${conn.id}, start_dir: true})">★ ${esc(t('bm_start_menu'))}</div>
     <div class="ctx-hr"></div>
-    <div class="ctx-item" onclick="closeAllCtx(); openTools({source: ${conn.id}})">🧰 ${esc(t('tools_from_here'))}</div>
+    ${netTools ? `<div class="ctx-item" onclick="closeAllCtx(); openTools({source: ${conn.id}})">🧰 ${esc(t('tools_from_here'))}</div>` : ''}
     <div class="ctx-item" onclick="closeAllCtx(); openAuthKeys(${conn.id})">🔐 ${esc(t('ak_menu'))}</div>
     <div class="ctx-item" onclick="closeAllCtx(); openKeyDeploy(null, 'deploy', [${conn.id}])">🚀 ${esc(t('vk_deploy_menu'))}</div>` : '';
   menu.innerHTML = web ? `
@@ -8259,13 +8539,12 @@ function showConnCtx(x, y, conn) {
     <div class="ctx-section">${esc(conn.protocol)}</div>
     ${buildWinOptions('desk')}
     <div class="ctx-hr"></div>` : `
-    <div class="ctx-section">Open as</div>
+    <div class="ctx-section">${esc(t('tun_open_as'))}</div>
     ${buildWinOptions('ssh')}
     <div class="ctx-hr"></div>
     ${buildWinOptions('sftp')}
     ${tunItems}
     <div class="ctx-hr"></div>`;
-  const pol = (currentUser && currentUser.policy) || {};
   if (conn.bmc && pol.bmc !== false) menu.innerHTML += `
     <div class="ctx-item" onclick="closeAllCtx(); openBMC(${conn.id})">⚡ ${esc(t('bmc_menu'))}</div>
     <div class="ctx-item" onclick="closeAllCtx(); openConsoleWindow(${conn.id}, ${jsq(conn.bmc.type === 'ipmi' ? 'sol' : 'bmc')})">📟 ${esc(t('bmc_console_menu'))}</div>
@@ -8273,7 +8552,7 @@ function showConnCtx(x, y, conn) {
   menu.innerHTML += `
     ${conn.temporary ? `<div class="ctx-item" onclick="closeAllCtx(); openConnModal(${conn.id})">💾 ${esc(t('quick_save'))}</div>` : ''}
     <div class="ctx-item" onclick="closeAllCtx(); openNotes(${conn.id})">📝 ${esc(t('notes_title'))}</div>
-    ${conn.protocol !== 'SERIAL' ? `<div class="ctx-item" onclick="closeAllCtx(); openTools({target: ${jsq(conn.host)}, tool: 'ports'})">🔍 ${esc(t('tools_check_ports'))}</div>` : ''}
+    ${conn.protocol !== 'SERIAL' && netTools ? `<div class="ctx-item" onclick="closeAllCtx(); openTools({target: ${jsq(conn.host)}, tool: 'ports'})">🔍 ${esc(t('tools_check_ports'))}</div>` : ''}
     <div class="ctx-item" onclick="closeAllCtx(); checkStatusNow([${conn.id}])">🔄 ${esc(t('st_check_now'))}</div>
     <div class="ctx-item" onclick="closeAllCtx(); openConnModal(${conn.id})">${t('edit_connection')}</div>
     <div class="ctx-item" onclick="closeAllCtx(); openMoveModal('conn', ${conn.id})">${esc(t('move_to_folder'))}</div>
@@ -8340,9 +8619,15 @@ function applyPolicyToUI() {
   ['opt-key-file', 'opt-key-auto'].forEach(id => { const o = document.getElementById(id); if (o) { o.hidden = !pol.server_keys; o.disabled = !pol.server_keys; o.dataset.polHidden = pol.server_keys ? '0' : '1'; } });
   const ex = document.getElementById('export-secrets-row');
   if (ex) ex.style.display = pol.secret_export ? '' : 'none';
-  // Tools holds the network tools and broadcast input; it is hidden only when both are off.
+  // Tools holds network tools, serial ports, proxies and broadcast input; it is hidden only when none of them is available.
   const tb = document.getElementById('btn-tools');
-  if (tb) tb.style.display = pol.network_tools === false && pol.broadcast === false ? 'none' : '';
+  if (tb) tb.style.display = isCollabMode || !toolsMenuAvailable(pol) ? 'none' : '';
+  // Remote desktop off: RDP, VNC and Telnet are not offered for new connections.
+  const deskOff = pol.desktop === false;
+  document.querySelectorAll('#m-proto option, #qc-proto option').forEach(o => {
+    if (!DESK_PROTOCOLS.includes(o.value)) return;
+    o.hidden = deskOff; o.disabled = deskOff; o.dataset.polHidden = deskOff ? '1' : '0';
+  });
   const gb = document.getElementById('btn-git');
   if (gb) gb.style.display = pol.git === false ? 'none' : '';
   const os = document.getElementById('opt-serial');
@@ -8580,7 +8865,7 @@ function toggleConnPass() {
 function onNameFromHost() {
   const on = document.getElementById('m-name-host').checked, n = document.getElementById('m-name');
   n.disabled = on;
-  n.placeholder = on ? t('name_from_host_ph') : 'e.g. Web Server 1';
+  n.placeholder = on ? t('name_from_host_ph') : t('ux_name_ph');
 }
 async function copyConnPassword(id) {
   const s = await fetchConnSecret(id, 'copy');
@@ -11743,6 +12028,7 @@ async function quickConnect() {
   document.getElementById('quick-input').value = '';
   await loadData();
   if (isWebConn(c)) { openWebConn(conns.find(x => x.id === c.id) || c); return; }
+  if (deskBlocked(c)) { showToast(t('ux_desk_off'), 'warning', 6000); return; }
   const wo = addWindow();
   wo.connId = c.id;
   setWinMode(wo.id, defaultWinMode(c));
@@ -13081,6 +13367,8 @@ function renderRotation(st) {
 // ══ REMOTE DESKTOP (v10.4): RDP / VNC / Telnet through guacd ═══
 const DESK_PROTOCOLS = ['RDP', 'VNC', 'TELNET'];
 function isDeskConn(c) { return c && DESK_PROTOCOLS.includes(c.protocol); }
+// deskBlocked: remote desktop (RDP, VNC, Telnet) is turned off for this account, so such connections do not open.
+function deskBlocked(c) { return !!(isDeskConn(c) && currentUser && currentUser.policy && currentUser.policy.desktop === false); }
 function defaultWinMode(c) { return isDeskConn(c) ? 'desk' : (c && (c.protocol === 'SFTP' || c.protocol === 'FTP' || c.protocol === 'FTPS') ? 'sftp' : 'ssh'); }
 
 let _guacLoading = null;
@@ -13962,29 +14250,40 @@ async function deleteSnippet(id) {
   loadSnippets();
 }
 
+// EXAMPLE_SNIPPETS: [group key, name key, command]; {{?label}} prompts use translated labels (see exampleSnippets).
 const EXAMPLE_SNIPPETS = [
-  ['Diagnostics', 'Disk usage', 'df -hT -x tmpfs -x devtmpfs -x overlay'],
-  ['Diagnostics', 'Memory', 'free -h'],
-  ['Diagnostics', 'Uptime & load', 'uptime'],
-  ['Diagnostics', 'Top processes (CPU)', 'ps aux --sort=-%cpu | head -15'],
-  ['Diagnostics', 'Top processes (memory)', 'ps aux --sort=-%mem | head -15'],
-  ['Diagnostics', 'Failed services', 'systemctl --failed --no-pager'],
-  ['Diagnostics', 'Errors in the journal (last hour)', 'journalctl -p err --since "1 hour ago" --no-pager | tail -50'],
-  ['Diagnostics', 'Last logins', 'last -n 20'],
-  ['Services', 'Service status', 'systemctl status {{?Service=nginx}} --no-pager'],
-  ['Services', 'Follow service log', 'journalctl -u {{?Service=nginx}} -f'],
-  ['Services', 'Restart service', 'sudo systemctl restart {{?Service=nginx}} && systemctl status {{?Service=nginx}} --no-pager | head -5'],
-  ['Network', 'IP addresses', 'ip -br address'],
-  ['Network', 'Listening ports', 'ss -tulpn'],
-  ['Network', 'Routes', 'ip route'],
-  ['Network', 'Test a TCP port', 'timeout 5 bash -c "</dev/tcp/{{?Host}}/{{?Port=443}}" && echo open || echo closed'],
-  ['Files', 'Largest directories', 'du -xh --max-depth=1 {{?Path=/}} 2>/dev/null | sort -rh | head -20'],
-  ['Files', 'Big files', 'find {{?Path=/var}} -xdev -type f -size +{{?Minimum size=100M}} -exec ls -lh {} + 2>/dev/null | sort -k5 -rh | head -20'],
+  ['ux_sg_diag', 'ux_sn_disk', 'df -hT -x tmpfs -x devtmpfs -x overlay'],
+  ['ux_sg_diag', 'ux_sn_mem', 'free -h'],
+  ['ux_sg_diag', 'ux_sn_uptime', 'uptime'],
+  ['ux_sg_diag', 'ux_sn_top_cpu', 'ps aux --sort=-%cpu | head -15'],
+  ['ux_sg_diag', 'ux_sn_top_mem', 'ps aux --sort=-%mem | head -15'],
+  ['ux_sg_diag', 'ux_sn_failed', 'systemctl --failed --no-pager'],
+  ['ux_sg_diag', 'ux_sn_journal', 'journalctl -p err --since "1 hour ago" --no-pager | tail -50'],
+  ['ux_sg_diag', 'ux_sn_logins', 'last -n 20'],
+  ['ux_sg_svc', 'ux_sn_svc_status', 'systemctl status {{?%ux_sp_service%=nginx}} --no-pager'],
+  ['ux_sg_svc', 'ux_sn_svc_log', 'journalctl -u {{?%ux_sp_service%=nginx}} -f'],
+  ['ux_sg_svc', 'ux_sn_svc_restart', 'sudo systemctl restart {{?%ux_sp_service%=nginx}} && systemctl status {{?%ux_sp_service%=nginx}} --no-pager | head -5'],
+  ['ux_sg_net', 'ux_sn_ip', 'ip -br address'],
+  ['ux_sg_net', 'ux_sn_ports', 'ss -tulpn'],
+  ['ux_sg_net', 'ux_sn_routes', 'ip route'],
+  ['ux_sg_net', 'ux_sn_tcp', 'timeout 5 bash -c "</dev/tcp/{{?%ux_sp_host%}}/{{?%ux_sp_port%=443}}" && echo open || echo closed'],
+  ['ux_sg_files', 'ux_sn_dirs', 'du -xh --max-depth=1 {{?%ux_sp_path%=/}} 2>/dev/null | sort -rh | head -20'],
+  ['ux_sg_files', 'ux_sn_bigfiles', 'find {{?%ux_sp_path%=/var}} -xdev -type f -size +{{?%ux_sp_minsize%=100M}} -exec ls -lh {} + 2>/dev/null | sort -k5 -rh | head -20'],
 ];
+
+// exampleSnippets returns the examples in the UI language (names, groups and prompt labels).
+function exampleSnippets() {
+  return EXAMPLE_SNIPPETS.map(([g, n, c]) => ({group: t(g), name: t(n), en: (LANGS.en && LANGS.en[n]) || n,
+    command: c.replace(/%([a-z_]+)%/g, (m, k) => t(k))}));
+}
 
 async function addExampleSnippets() {
   let n = 0;
-  for (const [group, name, command] of EXAMPLE_SNIPPETS) {
+  // Examples whose name already exists (in either language) are skipped, so the button never adds duplicates.
+  const have = new Set(snippets.map(s => String(s.name || '').trim().toLowerCase()));
+  for (const {group, name, en, command} of exampleSnippets()) {
+    if (have.has(name.toLowerCase()) || have.has(en.toLowerCase())) continue;
+    have.add(name.toLowerCase());
     const r = await fetch('/api/snippets', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({group, name, command})});
     if (r.ok) n++;
   }
@@ -14400,18 +14699,24 @@ function renderBroadcastUI() {
 
 // The Tools button opens a small menu: network tools and broadcast input (a broadcast that is
 // on is shown on the button and can be changed or stopped from here).
+// toolsMenuAvailable tells whether the Tools menu has at least one item the account may use.
+function toolsMenuAvailable(pol) {
+  pol = pol || {};
+  return pol.network_tools !== false || pol.serial !== false || pol.proxies !== false || pol.broadcast !== false;
+}
+
 function openToolsMenu(anchor) {
   const pol = (currentUser && currentUser.policy) || {};
   const items = [{head: '🧰 ' + t('tools_lbl')}];
   if (pol.network_tools !== false) items.push({ico: '🛠', label: t('tools_net'), title: t('tools_net_t'), do: () => openTools()});
   if (pol.serial !== false) items.push({ico: '⌁', label: t('tools_serial'), title: t('tools_serial_t'), do: () => openSerial()});
-  items.push({ico: '🌐', label: t('vault_proxies'), title: t('p_proxies_d'), do: () => openVault('proxies')});
+  if (pol.proxies !== false) items.push({ico: '🌐', label: t('vault_proxies'), title: t('p_proxies_d'), do: () => openVault('proxies')});
   if (pol.broadcast !== false) {
     items.push({ico: '📣', label: t('broadcast_lbl') + '…', side: bcast.on ? t('tools_bc_on') : '', title: t('tools_bc_t'), do: () => openBroadcastModal()});
     if (bcast.on) items.push({ico: '■', label: t('bc_stop'), do: () => stopBroadcast()});
   }
   if (window.wrmLayout && wrmLayout.menu) wrmLayout.menu(anchor, items);
-  else openTools();
+  else if (pol.network_tools !== false) openTools();
 }
 
 function bcastTrackLine(d) {
@@ -14484,7 +14789,12 @@ function renderSessions() {
     r.innerHTML = `<div class="sess-iname">${sv.locked ? '🔒 ' : ''}${esc(sv.name)}<span class="sess-open">▶ ${t('fm_open')}</span></div>
       <div class="sess-imeta">${new Date(sv.created_at.replace(' ', 'T')).toLocaleDateString()}${n ? ` · <span class="sess-wins">${n} ${t('sess_windows')}</span>` : ''}</div>`;
     r.onclick = () => openSession(sv.id);
-    r.oncontextmenu = e => { e.preventDefault(); ctxSessId = sv.id; showCtx('sess-ctx', e.clientX, e.clientY); };
+    r.oncontextmenu = e => {
+      e.preventDefault(); ctxSessId = sv.id;
+      // A locked session cannot be overwritten, so its "save current windows here" item is hidden.
+      const upd = document.getElementById('sess-ctx-update'); if (upd) upd.style.display = sv.locked ? 'none' : '';
+      showCtx('sess-ctx', e.clientX, e.clientY);
+    };
     list.appendChild(r);
   });
   // Keep the "saved sessions" shortcuts in empty windows up to date.
@@ -14623,7 +14933,7 @@ async function saveCurrentSession() {
     method: 'POST', headers: {'Content-Type': 'application/json'},
     body: JSON.stringify({name: name || new Date().toLocaleString(), layout: JSON.stringify(layout)})
   });
-  if (!res.ok) { showToast('Save failed', 'error'); return; }
+  if (!res.ok) { showToast(t('save_failed'), 'error'); return; }
   const s = await res.json();
   // Migrate clipboard to new session key without clearing
   const newKey = sessionClipKey(s.id);
@@ -14665,6 +14975,8 @@ async function ctxDeleteSession() {
   if (!s) return;
   const extra = s.locked ? '?force=true' : '';
   if (!(await uiConfirm(t('delete_session') + ' "' + s.name + '"?', {okText: t('delete'), danger: true}))) return;
+  // A locked session needs a second, explicit confirmation before it is force-deleted.
+  if (s.locked && !(await uiConfirm(t('ux_sess_del_locked_q').replace('{name}', s.name), {title: t('locked'), okText: t('delete'), danger: true}))) return;
   try {
     const res = await apiOk('/api/sessions/' + ctxSessId + extra, {method: 'DELETE'});
     if (!res) return;
@@ -15077,6 +15389,10 @@ function setWinMode(id, mode) {
       requestAnimationFrame(start);
       setTimeout(start, 150);
     });
+  } else if (mode === 'desk' && deskBlocked(c)) {
+    setTermState(wo, null);
+    wc.innerHTML = `<div class="empty" style="padding:24px;text-align:center;">${esc(t('ux_desk_off'))}</div>`;
+    showToast(t('ux_desk_off'), 'warning', 6000);
   } else if (mode === 'desk') {
     wc.innerHTML = deskHTML(id);
     const el = document.getElementById('wt-' + id);
@@ -15143,7 +15459,7 @@ function showFmCtx(e, winId, path, isDir, size) {
   const canWrite = winCan(wo, 'files_write');
   menu.querySelectorAll('[data-perm="write"]').forEach(el => { el.style.display = canWrite ? '' : 'none'; });
   const dlBtn = document.getElementById('fm-ctx-dl-btn');
-  dlBtn.textContent = nSel > 1 ? `📥 ${t('fm_download')} (${nSel})` : (isDir ? '📦 Download as ZIP' : '📥 ' + t('fm_download'));
+  dlBtn.textContent = nSel > 1 ? `📥 ${t('fm_download')} (${nSel})` : (isDir ? '📦 ' + t('ux_dl_zip') : '📥 ' + t('fm_download'));
   menu.style.display = 'block';
   const mw = menu.offsetWidth || 200, mh = menu.offsetHeight || 260, z = uiZ();
   menu.style.left = Math.max(4, Math.min(e.clientX / z, window.innerWidth / z - mw - 6)) + 'px';
@@ -15218,12 +15534,12 @@ async function fmCtxRename() {
   hideFmCtx();
   const {winId, path} = fmCtxState;
   const wo = winObjects.find(w => w.id === winId);
-  if (!wo || !wo.connId) { showToast('No connection', 'error'); return; }
+  if (!wo || !wo.connId) { showToast(t('xf_no_conn'), 'error'); return; }
   if (!guardWin(wo, 'files_write')) return;
   const oldName = path.split('/').pop();
   const newName = await uiPrompt(t('rename_to'), oldName, {okText: t('rename_plain'), selectBase: true});
   if (!newName || newName.trim() === oldName) return;
-  if (newName.includes('/')) { showToast('Name cannot contain "/"', 'error'); return; }
+  if (newName.includes('/')) { showToast(t('ux_name_slash'), 'error'); return; }
   const parent = parentPath(path);
   const newPath = joinPath(parent, newName.trim());
   try {
@@ -15232,7 +15548,7 @@ async function fmCtxRename() {
     showToast('✏️ ' + oldName + ' → ' + newName.trim(), 'success');
     if (wo._searchResults) endFmSearch(winId);
     loadFiles(winId, wo.path || parent, {highlight: parent === wo.path ? newPath : null});
-  } catch(e) { showToast('Rename failed: ' + e.message, 'error', 5000); }
+  } catch(e) { showToast(t('ux_rename_failed').replace('{msg}', e.message), 'error', 5000); }
 }
 
 // ══ TERMINAL (v9.10) ══════════════════════════════════
@@ -16535,13 +16851,13 @@ let _transferDestPath = '/';
 function openTransferModal(winId, extraFiles) {
   if (!guardWin(winObjects.find(w => w.id === winId), 'files_write')) return;
   if (_transferRunning) {
-    showToast('Transfer already in progress! Minimize to continue.', 'warning');
+    showToast(t('xf_already'), 'warning');
     restoreTransferModal();
     return;
   }
 
   const wo = winObjects.find(w => w.id === winId);
-  if (!wo || !wo.connId) { showToast('No connection selected', 'error'); return; }
+  if (!wo || !wo.connId) { showToast(t('xf_no_conn'), 'error'); return; }
 
   _transferWinId = winId;
   _transferSrcConnId = wo.connId;
@@ -16557,12 +16873,12 @@ function openTransferModal(winId, extraFiles) {
 
   // Set source label
   const srcConn = conns.find(c => c.id === _transferSrcConnId);
-  document.getElementById('transfer-src-label').textContent = 'SOURCE — ' + (srcConn ? srcConn.name : 'Unknown');
+  document.getElementById('transfer-src-label').textContent = t('xf_source') + ' — ' + (srcConn ? srcConn.name : t('mon_unknown'));
   document.getElementById('transfer-src-path').value = _transferSrcPath;
 
   // Populate destination connection dropdown
   const sel = document.getElementById('transfer-dest-conn');
-  sel.innerHTML = '<option value="">-- Select --</option>';
+  sel.innerHTML = '<option value="">' + esc(t('xf_select_opt')) + '</option>';
   const allConns = isCollabMode ? collabConns : conns;
   allConns.forEach(c => {
     if (c.id !== _transferSrcConnId && (c.protocol === 'SFTP' || c.protocol === 'SSH')) {
@@ -16575,8 +16891,8 @@ function openTransferModal(winId, extraFiles) {
 
   _transferDestPath = '/';
   document.getElementById('transfer-dest-path').value = '/';
-  document.getElementById('transfer-dest-list').innerHTML = '<div style="padding:10px;color:var(--text2);font-size:11px;">Select a connection above</div>';
-  document.getElementById('transfer-dest-info').textContent = 'Select a connection';
+  document.getElementById('transfer-dest-list').innerHTML = '<div style="padding:10px;color:var(--text2);font-size:11px;">' + esc(t('xf_pick_above')) + '</div>';
+  document.getElementById('transfer-dest-info').textContent = t('pick_connection');
   document.getElementById('transfer-progress').style.display = 'none';
   document.getElementById('transfer-result').style.display = 'none';
   document.getElementById('transfer-btn').disabled = false;
@@ -16599,11 +16915,11 @@ async function loadTransferSrcFiles(path) {
   document.getElementById('transfer-src-path').value = path;
 
   const list = document.getElementById('transfer-src-list');
-  list.innerHTML = '<div style="padding:8px;color:var(--text2);font-size:11px;">Loading...</div>';
+  list.innerHTML = '<div style="padding:8px;color:var(--text2);font-size:11px;">' + esc(t('loading')) + '</div>';
 
   try {
     const res = await fetch('/api/remote/list?id=' + _transferSrcConnId + '&path=' + encodeURIComponent(path));
-    if (!res.ok) { list.innerHTML = '<div style="padding:8px;color:var(--red);font-size:11px;">Failed to load</div>'; return; }
+    if (!res.ok) { list.innerHTML = '<div style="padding:8px;color:var(--red);font-size:11px;">' + esc(t('xf_load_failed')) + '</div>'; return; }
     const data = await res.json();
     _transferSrcPath = data.path;
     document.getElementById('transfer-src-path').value = data.path;
@@ -16655,19 +16971,19 @@ async function loadTransferSrcFiles(path) {
 
     updateTransferSrcInfo();
   } catch(e) {
-    list.innerHTML = '<div style="padding:8px;color:var(--red);font-size:11px;">Error: ' + esc(e.message) + '</div>';
+    list.innerHTML = '<div style="padding:8px;color:var(--red);font-size:11px;">' + esc(t('xf_error').replace('{msg}', e.message)) + '</div>';
   }
 }
 
 function updateTransferSrcInfo() {
   const info = document.getElementById('transfer-src-info');
   const n = _transferSrcSelected.size;
-  info.textContent = n + ' item' + (n !== 1 ? 's' : '') + ' selected';
+  info.textContent = t('xf_selected').replace('{n}', n);
 }
 
 async function newTransferDestFolder() {
   const connId = parseInt(document.getElementById('transfer-dest-conn').value);
-  if (!connId) { showToast(t('fm_select_first') || 'Select a connection first', 'warning'); return; }
+  if (!connId) { showToast(t('xf_dest_pick'), 'warning'); return; }
   const name = await uiPrompt(t('new_folder_name'), '', {okText: t('create'), placeholder: 'folder'});
   if (!name || !name.trim()) return;
   const full = joinPath(_transferDestPath || '/', name.trim());
@@ -16690,11 +17006,11 @@ async function loadTransferDestFiles(path) {
   document.getElementById('transfer-dest-path').value = path;
 
   const list = document.getElementById('transfer-dest-list');
-  list.innerHTML = '<div style="padding:8px;color:var(--text2);font-size:11px;">Loading...</div>';
+  list.innerHTML = '<div style="padding:8px;color:var(--text2);font-size:11px;">' + esc(t('loading')) + '</div>';
 
   try {
     const res = await fetch('/api/remote/list?id=' + _transferDestConnId + '&path=' + encodeURIComponent(path));
-    if (!res.ok) { list.innerHTML = '<div style="padding:8px;color:var(--red);font-size:11px;">Failed to load</div>'; return; }
+    if (!res.ok) { list.innerHTML = '<div style="padding:8px;color:var(--red);font-size:11px;">' + esc(t('xf_load_failed')) + '</div>'; return; }
     const data = await res.json();
     _transferDestPath = data.path;
     document.getElementById('transfer-dest-path').value = data.path;
@@ -16733,7 +17049,7 @@ async function loadTransferDestFiles(path) {
       list.appendChild(row);
     });
   } catch(e) {
-    list.innerHTML = '<div style="padding:8px;color:var(--red);font-size:11px;">Error: ' + esc(e.message) + '</div>';
+    list.innerHTML = '<div style="padding:8px;color:var(--red);font-size:11px;">' + esc(t('xf_error').replace('{msg}', e.message)) + '</div>';
   }
 }
 
@@ -16780,7 +17096,7 @@ async function flattenTransferFiles(connId, selectedPaths) {
 
 async function startTransfer() {
   if (_transferRunning) {
-    showToast('Transfer already in progress! Minimize to continue.', 'warning');
+    showToast(t('xf_already'), 'warning');
     restoreTransferModal();
     return;
   }
@@ -16788,10 +17104,10 @@ async function startTransfer() {
   const dstConnId = parseInt(document.getElementById('transfer-dest-conn').value);
   const dstPath = document.getElementById('transfer-dest-path').value.trim();
 
-  if (!_transferSrcConnId) { showToast('Source connection lost', 'error'); return; }
-  if (!dstConnId) { showToast('Select a destination connection', 'warning'); return; }
-  if (!dstPath) { showToast('Enter a destination path', 'warning'); return; }
-  if (!_transferSrcSelected.size) { showToast('Select files to transfer', 'warning'); return; }
+  if (!_transferSrcConnId) { showToast(t('xf_src_lost'), 'error'); return; }
+  if (!dstConnId) { showToast(t('xf_dest_pick'), 'warning'); return; }
+  if (!dstPath) { showToast(t('xf_dest_path'), 'warning'); return; }
+  if (!_transferSrcSelected.size) { showToast(t('xf_pick_files'), 'warning'); return; }
 
   const rawFiles = [..._transferSrcSelected];
   const btn = document.getElementById('transfer-btn');
@@ -16801,7 +17117,7 @@ async function startTransfer() {
   const resultDiv = document.getElementById('transfer-result');
   const minBtn = document.getElementById('transfer-min-btn');
 
-  if (!rawFiles.length) { showToast('Select files to transfer', 'warning'); return; }
+  if (!rawFiles.length) { showToast(t('xf_pick_files'), 'warning'); return; }
 
   _transferAborted = false;
   _transferRunning = true;
@@ -16814,10 +17130,10 @@ async function startTransfer() {
     const wo = winObjects.find(w => w.id === _transferWinId);
     if (wo && wo.connId) {
       prog.style.display = 'block';
-      progText.textContent = 'Checking for conflicts...';
+      progText.textContent = t('xf_checking');
       progBar.style.width = '5%';
       resultDiv.style.display = 'block';
-      resultDiv.innerHTML = '<div style="color:var(--text2);font-size:11px;">Checking destination for existing files...</div>';
+      resultDiv.innerHTML = '<div style="color:var(--text2);font-size:11px;">' + esc(t('xf_checking_dest')) + '</div>';
       try {
         const flatFiles = await flattenTransferFiles(wo.connId, rawFiles);
         const conflictFiles = [];
@@ -16840,20 +17156,20 @@ async function startTransfer() {
             _transferRunning = false;
             prog.style.display = 'none';
             btn.disabled = false;
-            btn.textContent = '⚡ Transfer';
+            btn.textContent = t('xf_btn');
             minBtn.style.display = 'none';
             hideFloatTransfer();
-            showToast('Transfer cancelled', 'warning');
+            showToast(t('xf_cancelled'), 'warning');
             return;
           }
           _transferOnConflict = resolved;
         }
       } catch(e) {
-        showToast('Conflict check failed: ' + e.message, 'error');
+        showToast(t('xf_check_failed').replace('{msg}', e.message), 'error');
         _transferRunning = false;
         prog.style.display = 'none';
         btn.disabled = false;
-        btn.textContent = '⚡ Transfer';
+        btn.textContent = t('xf_btn');
         minBtn.style.display = 'none';
         hideFloatTransfer();
         return;
@@ -16862,13 +17178,13 @@ async function startTransfer() {
   }
 
   btn.disabled = true;
-  btn.textContent = 'Transferring...';
+  btn.textContent = t('xf_transferring');
   minBtn.style.display = '';
   prog.style.display = 'block';
-  progText.textContent = 'Connecting... (' + rawFiles.length + ' item(s))';
+  progText.textContent = t('xf_connecting_n').replace('{n}', rawFiles.length);
   progBar.style.width = '5%';
   resultDiv.style.display = 'block';
-  resultDiv.innerHTML = '<div style="color:var(--text2);font-size:11px;">Connecting to servers...</div>';
+  resultDiv.innerHTML = '<div style="color:var(--text2);font-size:11px;">' + esc(t('xf_connecting_srv')) + '</div>';
 
   const startTime = Date.now();
   let totalSizeTransferred = 0;
@@ -16905,7 +17221,7 @@ async function startTransfer() {
     let etaText = '';
     if (speed > 0 && remaining > 0) {
       const etaSec = Math.ceil(remaining / speed);
-      etaText = ' | ETA: ' + formatEta(etaSec);
+      etaText = ' | ' + t('xf_eta') + ': ' + formatEta(etaSec);
     }
 
     const pct = expectedTotal > 0 ? Math.round((totalSizeTransferred / expectedTotal) * 100) : 0;
@@ -16923,7 +17239,7 @@ async function startTransfer() {
 
     // Overall
     let overallText = fmtBytes(totalSizeTransferred) + ' / ' + fmtBytes(expectedTotal);
-    if (remaining > 0) overallText += ' (' + fmtBytes(remaining) + ' left)';
+    if (remaining > 0) overallText += ' (' + t('xf_left').replace('{size}', fmtBytes(remaining)) + ')';
 
     const displayTotal = actualTotalFiles || rawFiles.length;
     progText.textContent = '[' + done + '/' + displayTotal + '] ' + overallText +
@@ -16958,11 +17274,11 @@ async function startTransfer() {
       if (_transferTimer) { clearInterval(_transferTimer); _transferTimer = null; }
       progBar.style.width = '100%';
       progBar.style.background = 'var(--red)';
-      progText.textContent = '❌ Transfer failed: ' + err;
+      progText.textContent = '❌ ' + t('xf_failed') + ': ' + err;
       resultDiv.innerHTML = '<div style="color:var(--red);font-size:11px;">' + esc(err) + '</div>';
       playTransferSound(false);
-      showToast('❌ Transfer failed', 'error');
-      btn.disabled = false; btn.textContent = '⚡ Transfer';
+      showToast('❌ ' + t('xf_failed'), 'error');
+      btn.disabled = false; btn.textContent = t('xf_btn');
       _transferRunning = false;
       hideFloatTransfer();
       return;
@@ -16983,7 +17299,7 @@ async function startTransfer() {
       const readPromise = reader.read();
       const timeoutPromise = new Promise((_, reject) => {
         if (gotFirstMessage) return; // no timeout once transfer started
-        setTimeout(() => reject(new Error('Connection timeout: no response from server after 30s')), 30000);
+        setTimeout(() => reject(new Error(t('xf_timeout30'))), 30000);
       });
       const { done: streamDone, value } = await Promise.race([readPromise, timeoutPromise]);
       if (streamDone) break;
@@ -16998,16 +17314,16 @@ async function startTransfer() {
         try {
           const msg = JSON.parse(line);
           if (msg.type === 'status') {
-            progText.textContent = msg.message || 'Connecting...';
+            progText.textContent = msg.message || t('xf_connecting');
           } else if (msg.type === 'error') {
             if (_transferTimer) { clearInterval(_transferTimer); _transferTimer = null; }
             progBar.style.width = '100%';
             progBar.style.background = 'var(--red)';
-            progText.textContent = '❌ ' + (msg.error || 'Connection failed');
-            resultDiv.innerHTML = '<div style="color:var(--red);font-size:11px;">' + esc(msg.error || 'Connection failed') + '</div>';
+            progText.textContent = '❌ ' + (msg.error || t('xf_conn_failed'));
+            resultDiv.innerHTML = '<div style="color:var(--red);font-size:11px;">' + esc(msg.error || t('xf_conn_failed')) + '</div>';
             playTransferSound(false);
-            showToast('❌ ' + (msg.error || 'Connection failed'), 'error');
-            btn.disabled = false; btn.textContent = '⚡ Transfer';
+            showToast('❌ ' + (msg.error || t('xf_conn_failed')), 'error');
+            btn.disabled = false; btn.textContent = t('xf_btn');
             minBtn.style.display = 'none';
             _transferRunning = false;
             hideFloatTransfer();
@@ -17016,8 +17332,8 @@ async function startTransfer() {
             expectedTotal = msg.totalSize || 0;
             actualTotalFiles = msg.total || 0;
             const displayTotal = actualTotalFiles || rawFiles.length;
-            progText.textContent = 'Connected. ' + displayTotal + ' files (' + fmtBytes(expectedTotal) + ')...';
-            resultDiv.innerHTML = '<div style="color:var(--text2);font-size:11px;">Connected. ' + displayTotal + ' files (' + fmtBytes(expectedTotal) + ')</div>';
+            progText.textContent = t('xf_connected').replace('{n}', displayTotal).replace('{size}', fmtBytes(expectedTotal)) + '...';
+            resultDiv.innerHTML = '<div style="color:var(--text2);font-size:11px;">' + esc(t('xf_connected').replace('{n}', displayTotal).replace('{size}', fmtBytes(expectedTotal))) + '</div>';
           } else if (msg.type === 'file_start') {
             const filePath = msg.file || '';
             const shortName = filePath.split('/').pop() || filePath;
@@ -17093,23 +17409,23 @@ async function startTransfer() {
             progBar.style.width = '100%';
             if (msg.failed === 0) {
               progBar.style.background = 'var(--green)';
-              progText.textContent = '✅ Transfer complete! ' + msg.ok + ' files' +
-                (msg.skipped ? ' (' + msg.skipped + ' skipped)' : '') +
-                ' — ' + fmtBytes(totalSizeTransferred) + ' in ' + elapsed + 's';
+              progText.textContent = '✅ ' + t('xf_done_ok').replace('{n}', msg.ok) +
+                (msg.skipped ? ' (' + t('xf_skipped_n').replace('{n}', msg.skipped) + ')' : '') +
+                ' — ' + t('xf_in_time').replace('{size}', fmtBytes(totalSizeTransferred)).replace('{s}', elapsed);
               playTransferSound(true);
-              showToast('✅ Transfer complete: ' + msg.ok + ' files in ' + elapsed + 's', 'success');
+              showToast('✅ ' + t('xf_done_toast').replace('{n}', msg.ok).replace('{s}', elapsed), 'success');
             } else {
               progBar.style.background = 'var(--yellow)';
-              progText.textContent = '⚠️ Transfer done: ' + msg.ok + ' ok, ' + msg.failed + ' failed' +
-                (msg.skipped ? ', ' + msg.skipped + ' skipped' : '') +
-                ' — ' + fmtBytes(totalSizeTransferred) + ' in ' + elapsed + 's';
+              progText.textContent = '⚠️ ' + t('xf_done_partial').replace('{ok}', msg.ok).replace('{failed}', msg.failed) +
+                (msg.skipped ? ', ' + t('xf_skipped_n').replace('{n}', msg.skipped) : '') +
+                ' — ' + t('xf_in_time').replace('{size}', fmtBytes(totalSizeTransferred)).replace('{s}', elapsed);
               playTransferSound(false);
-              showToast('⚠️ Transfer: ' + msg.failed + ' error(s)', 'error');
+              showToast('⚠️ ' + t('xf_errors_n').replace('{n}', msg.failed), 'error');
             }
             if (msg.errorList && msg.errorList.length) {
               const errDiv = document.createElement('div');
               errDiv.style.cssText = 'margin-top:6px;padding-top:4px;border-top:1px solid var(--border);color:var(--red);font-size:11px;';
-              errDiv.innerHTML = '<b>Errors:</b><br>' + msg.errorList.map(e => esc(e)).join('<br>');
+              errDiv.innerHTML = '<b>' + esc(t('xf_errors')) + ':</b><br>' + msg.errorList.map(e => esc(e)).join('<br>');
               resultDiv.appendChild(errDiv);
             }
           }
@@ -17118,7 +17434,7 @@ async function startTransfer() {
     }
   } catch(e) {
     if (_transferTimer) { clearInterval(_transferTimer); _transferTimer = null; }
-    const errMsg = e.name === 'AbortError' ? 'Connection timeout: server unreachable or SSH connection failed' : e.message;
+    const errMsg = e.name === 'AbortError' ? t('xf_timeout') : e.message;
     progBar.style.width = '100%';
     progBar.style.background = 'var(--red)';
     progText.textContent = '❌ ' + errMsg;
@@ -17128,7 +17444,7 @@ async function startTransfer() {
   }
 
   btn.disabled = false;
-  btn.textContent = '⚡ Transfer';
+  btn.textContent = t('xf_btn');
   minBtn.style.display = 'none';
   _transferRunning = false;
   hideFloatTransfer();
@@ -17138,8 +17454,8 @@ async function startTransfer() {
   if (_transferAborted) {
     progBar.style.width = '100%';
     progBar.style.background = 'var(--red)';
-    progText.textContent = '⛔ Transfer cancelled by user';
-    showToast('Transfer cancelled', 'warning');
+    progText.textContent = '⛔ ' + t('xf_cancelled_user');
+    showToast(t('xf_cancelled'), 'warning');
   }
 
   if (_transferWinId) loadFiles(_transferWinId, (winObjects.find(w => w.id === _transferWinId) || {}).path);
@@ -17156,7 +17472,7 @@ function showConflictDialog(fileName, fileSize, filePath) {
   return new Promise(resolve => {
     _transferConflictResolve = resolve;
     document.getElementById('conflict-file-name').textContent = fileName;
-    document.getElementById('conflict-file-info').textContent = 'Size: ' + fmtBytes(fileSize) + ' | ' + filePath;
+    document.getElementById('conflict-file-info').textContent = t('xf_size') + ': ' + fmtBytes(fileSize) + ' | ' + filePath;
     document.getElementById('conflict-apply-all').checked = false;
     document.getElementById('modal-conflict').classList.add('open');
   });
@@ -17166,7 +17482,7 @@ let _precheckResolve = null;
 function showPrecheckConflictDialog(conflictFiles) {
   return new Promise(resolve => {
     _precheckResolve = resolve;
-    document.getElementById('precheck-conflict-count').textContent = conflictFiles.length + ' file(s) already exist at destination:';
+    document.getElementById('precheck-conflict-count').textContent = t('xf_pc_count').replace('{n}', conflictFiles.length);
     const list = document.getElementById('precheck-conflict-list');
     list.innerHTML = conflictFiles.map(f => '<div style="padding:2px 0;border-bottom:1px solid var(--border);">📄 ' + esc(f.name) + '</div>').join('');
     document.getElementById('modal-precheck-conflicts').classList.add('open');
@@ -17180,7 +17496,7 @@ function resolvePrecheck(choice) {
 
 function updateTransferLog(resultDiv, results, done, total, totalSize, elapsed, speed, okCount, failCount) {
   let html = '<div style="margin-bottom:6px;padding-bottom:4px;border-bottom:1px solid var(--border);color:var(--text2);font-size:10px;display:flex;justify-content:space-between;">' +
-    '<span>TRANSFER LOG — ' + new Date().toLocaleTimeString() + '</span>' +
+    '<span>' + esc(t('xf_log')) + ' — ' + new Date().toLocaleTimeString() + '</span>' +
     '<span>' + done + '/' + total + ' | ' + fmtBytes(totalSize) + ' | ' + elapsed + 's' +
     (speed > 0 ? ' | ' + fmtBytes(Math.round(speed)) + '/s' : '') + '</span></div>';
 
@@ -17203,7 +17519,7 @@ function updateTransferLog(resultDiv, results, done, total, totalSize, elapsed, 
 
 function cancelTransfer() {
   _transferAborted = true;
-  showToast('Transfer cancelled', 'warning');
+  showToast(t('xf_cancelled'), 'warning');
 }
 
 // ══ TRANSFER CLOSE CONFIRMATION ════════════════════
@@ -17223,7 +17539,7 @@ function transferAction(action) {
     _transferAborted = true;
     if (_transferTimer) { clearInterval(_transferTimer); _transferTimer = null; }
     hideFloatTransfer();
-    showToast('Transfer aborted', 'warning');
+    showToast(t('xf_aborted'), 'warning');
   }
   // 'stay' = do nothing, keep modal open
 }
@@ -17246,7 +17562,7 @@ function hideFloatTransfer() {
 function updateFloatTransfer(text, pct, done, total, speedEta) {
   document.getElementById('float-transfer-text').textContent = text;
   document.getElementById('float-transfer-bar').style.width = pct + '%';
-  document.getElementById('float-transfer-detail').textContent = done + ' / ' + total + ' files';
+  document.getElementById('float-transfer-detail').textContent = t('xf_files_of').replace('{done}', done).replace('{total}', total);
   if (speedEta) {
     document.getElementById('float-transfer-speed').textContent = speedEta;
   }
@@ -17338,7 +17654,7 @@ async function createRemoteFolder(winId) {
   try {
     const res = await fetch(`/api/remote/mkdir?${connQS(wo)}&path=${encodeURIComponent(fullPath)}`, {method: 'POST'});
     if (res.ok) { showToast('📁 ' + name.trim(), 'success'); loadFiles(winId, wo.path, {highlight: fullPath}); }
-    else showToast('Error: ' + await apiError(res), 'error', 5000);
+    else showToast(t('xf_error').replace('{msg}', await apiError(res)), 'error', 5000);
   } catch (e) { showToast(t('network_error') + ': ' + String(e.message || e), 'error', 5000); }
 }
 
@@ -17347,12 +17663,12 @@ async function deleteRemoteItem(winId, path, isDir, name) {
   const wo = winObjects.find(w => w.id === winId);
   if (!wo || !wo.connId || !guardWin(wo, 'files_write')) return;
   const label = name || path.split('/').pop();
-  const msg = isDir ? `Delete folder "${label}" and ALL its contents?` : `Delete file "${label}"?`;
+  const msg = (isDir ? t('ux_del_folder_q') : t('ux_del_file_q')).replace('{name}', label);
   if (!(await uiConfirm(msg, {title: t('delete'), okText: t('delete'), danger: true}))) return;
   try {
     const res = await fetch(`/api/remote/delete?${connQS(wo)}&path=${encodeURIComponent(path)}&dir=${isDir ? 1 : 0}`, {method: 'DELETE'});
     if (res.ok) { showToast('🗑 ' + label, 'success'); if (wo._searchResults) endFmSearch(winId); loadFiles(winId, wo.path); }
-    else showToast('Error: ' + await apiError(res), 'error', 5000);
+    else showToast(t('xf_error').replace('{msg}', await apiError(res)), 'error', 5000);
   } catch (e) { showToast(t('network_error') + ': ' + String(e.message || e), 'error', 5000); }
 }
 
@@ -17493,8 +17809,8 @@ function handleCloseWindow(id) {
   if (!wo) return;
   if (wo.mode === 'addon' && window.wrmWorkboard) { wrmWorkboard.closeAddon(wo); return; }
   if (shouldConfirmClose(wo)) {
-    document.getElementById('confirm-close-msg').textContent = wo.socket && wo.socket.readyState === 1
-      ? 'This window has an active connection. Close anyway?' : 'Close this window?';
+    document.getElementById('confirm-close-msg').textContent = (wo.socket && wo.socket.readyState === 1) || (wo.desk && wo.desk.connected)
+      ? t('xf_cw_active') : t('xf_cw_msg');
     document.getElementById('confirm-close-btn').onclick = () => { closeModal('modal-confirm-close'); closeWindow(id); };
     document.getElementById('modal-confirm-close').classList.add('open');
   } else { closeWindow(id); }
@@ -17995,7 +18311,8 @@ function toggleSidebar() {
   const btn = document.getElementById('sidebar-toggle-btn');
   const collapsed = sb.classList.toggle('collapsed');
   btn.textContent = collapsed ? '▶' : '◀';
-  btn.title = collapsed ? 'Expand sidebar' : 'Collapse sidebar';
+  btn.dataset.i18nTitle = collapsed ? 'ux_sb_expand' : 'ux_sb_collapse';
+  btn.title = t(btn.dataset.i18nTitle);
   try { localStorage.setItem('wrm_sidebar_collapsed', collapsed ? '1' : '0'); } catch(_) {}
 }
 
@@ -18020,7 +18337,8 @@ function toggleSessPanel() {
   const btn = document.getElementById('sess-toggle-btn');
   const collapsed = sp.classList.toggle('collapsed');
   btn.textContent = collapsed ? '◀' : '▶';
-  btn.title = collapsed ? 'Expand panel' : 'Collapse panel';
+  btn.dataset.i18nTitle = collapsed ? 'ux_panel_expand' : 'ux_panel_collapse';
+  btn.title = t(btn.dataset.i18nTitle);
   try { localStorage.setItem('wrm_sess_collapsed', collapsed ? '1' : '0'); } catch(_) {}
 }
 
@@ -18591,12 +18909,12 @@ async function confirm2FA() {
   showRecoveryCodes(d.recovery_codes, wasForced);
 }
 
-function showRecoveryCodes(codes, reloadAfter) {
+function showRecoveryCodes(codes, reloadAfter, regenerated) {
   const m = document.getElementById('modal-2fa');
   m.dataset.locked = '1';
   m.classList.add('open');
   document.getElementById('twofa-body').innerHTML = `
-    <div class="hint-box ok">✅ ${esc(t('twofa_enabled'))}</div>
+    <div class="hint-box ok">✅ ${esc(t(regenerated ? 'ux_recovery_regen' : 'twofa_enabled'))}</div>
     <p style="font-size:12.5px;color:var(--text2);line-height:1.55;">${esc(t('recovery_codes_desc'))}</p>
     <div class="recovery-grid">${codes.map(c => `<div>${esc(c)}</div>`).join('')}</div>
     <div class="modal-footer">
@@ -18647,7 +18965,7 @@ async function regenRecoveryCodes() {
   const res = await fetch('/api/auth/2fa/recovery', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({password: pw})});
   const d = await res.json().catch(() => ({}));
   if (!res.ok) { showToast(d.error || t('failed'), 'error'); return; }
-  showRecoveryCodes(d.recovery_codes, false);
+  showRecoveryCodes(d.recovery_codes, false, true);
 }
 
 // ── Export / import ──

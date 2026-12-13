@@ -9,7 +9,7 @@ ui: #modal-sso, #modal-ldap, #modal-scim, #modal-sso-test
 open: admin:sso
 admin: true
 ---
-**Admin panel → Prijava preko imenika**.
+**Administracija → Prijava preko imenika**.
 
 ## OpenID Connect (Entra ID, ADFS, Okta, Keycloak, Google)
 1. **Dodajte pružatelja** i odaberite vrstu; uređivač kaže gdje tamo napraviti klijenta.
