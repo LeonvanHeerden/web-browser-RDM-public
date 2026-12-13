@@ -1,3 +1,9 @@
+## [14.15.4] - 2026-12-13
+
+### Fixed
+- **AI apps told the user to sign in to WRM again although the WRM tools worked.** A second MCP server or claude.ai connector also named `wrm` (for example an old `claude mcp add` HTTP entry or a connector to a LAN address that the cloud cannot reach) shows *needs authentication*, and the AI took that for WRM. WRM's MCP instructions and the plugin's `wrm` skill now say: check with `list_connections` first, ignore another `wrm` entry, and ask for a new sign-in only when a WRM tool itself answers HTTP 401 or the saved access expired; when WRM does not answer, wait and retry. Claude plugin 1.2.7.
+- Tests: the setup-all test points `USERPROFILE`, `APPDATA` and `LOCALAPPDATA` into its own folder, so a run on Windows no longer writes into the real Claude app config (PR #223).
+
 ## [14.15.3] - 2026-12-12
 
 ### Fixed

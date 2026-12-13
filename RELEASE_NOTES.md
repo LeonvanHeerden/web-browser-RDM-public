@@ -1,14 +1,20 @@
-## Web Remote Manager PRO v14.15.3 — AI apps keep their WRM connection through pauses and restarts
+## Web Remote Manager PRO v14.15.4 — No false "sign in to WRM again"
 
 ### Fixed
 
-- **No more new sign-in after a pause**: an AI app that worked in cycles an hour or more apart found its WRM connection gone (*session not found*) and asked you to sign in again. WRM now keeps an idle AI connection's session for 24 hours and simply continues it after a restart, as long as the approved access is valid. Update the Claude plugin to 1.2.6 as well.
+- **AI apps no longer ask you to sign in to WRM while WRM works.** Another entry called `wrm` (an old Claude Code server or a claude.ai connector to a LAN address) shows *needs authentication*, and the AI took that for WRM. WRM and the Claude plugin 1.2.7 now tell the AI to check with WRM's own tools first and to ask for a sign-in only when WRM itself refuses the access. Remove such old `wrm` entries if you have them (claude.ai → Settings → Connectors, or `claude mcp remove wrm -s user`).
 
 ### Upgrade
 
-Use WRM's update action or replace the executable/container with the matching [v14.15.3](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.15.3) download. No database changes.
+Use WRM's update action or replace the executable/container with the matching [v14.15.4](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.15.4) download, and update the Claude plugin to 1.2.7. No database changes.
 
 [Full changelog](CHANGELOG.md)
+
+## Included from v14.15.3 — AI apps keep their WRM connection through pauses and restarts
+
+#### Fixed
+
+- **No more new sign-in after a pause**: an AI app that worked in cycles an hour or more apart found its WRM connection gone (*session not found*) and asked you to sign in again. WRM now keeps an idle AI connection's session for 24 hours and simply continues it after a restart, as long as the approved access is valid. Update the Claude plugin to 1.2.6 as well.
 
 ## Included from v14.15.2 — Long PowerShell scripts on Windows servers
 

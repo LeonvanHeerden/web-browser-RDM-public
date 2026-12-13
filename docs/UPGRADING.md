@@ -2,6 +2,11 @@
 
 In general: replace the executable, AppImage or container image and keep the database and the encryption key. Database changes are additive, so the previous version still starts on the database after an upgrade. The notes below list what changes per version, newest first; see also the [changelog](../CHANGELOG.md).
 
+## Upgrading from v14.15.3
+
+- No database changes, no new settings.
+- Claude plugin 1.2.7 (skill text only). If an old MCP server or claude.ai connector named `wrm` shows "needs authentication", remove it (`claude mcp remove wrm -s user`, or claude.ai → Settings → Connectors); the plugin's server is `plugin:wrm-pro:wrm`.
+
 ## Upgrading from v14.15.2
 
 - No database changes, no new settings.
