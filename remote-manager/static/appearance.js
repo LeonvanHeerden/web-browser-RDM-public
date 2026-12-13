@@ -537,7 +537,13 @@ Object.assign(LANGS.hr, {
     root.style.setProperty('--ap-letter', prefs.letter ? prefs.letter + 'em' : 'normal');
     cls.toggle('ap-text-spacing', !!(prefs.line_height || prefs.letter));
     const size = Math.max(70, Math.min(160, parseInt(prefs.ui_size, 10) || 100));
-    document.body && (document.body.style.zoom = size === 100 ? '' : String(size / 100));
+    const zoom = size === 100 ? '' : String(size / 100);
+    // vh/vw grow with the zoom: CSS divides them by --uiz to keep dialogs inside the window
+    root.style.setProperty('--uiz', String(size / 100));
+    if (document.body && document.body.style.zoom !== zoom) {
+      document.body.style.zoom = zoom;
+      try { window.dispatchEvent(new Event('wrm-zoom-changed')); } catch (_) {}
+    }
     // brand marks drawn for a dark or a light background
     document.querySelectorAll('img[src*="-on-dark.svg"], img[src*="-on-light.svg"]').forEach(img => {
       const want = img.getAttribute('src').replace(/-on-(dark|light)\.svg$/, light ? '-on-light.svg' : '-on-dark.svg');

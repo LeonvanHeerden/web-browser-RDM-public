@@ -298,7 +298,7 @@ Object.assign(LANGS.hr, {
       box = document.createElement('div');
       box.id = 'lv-ai';
       logBox = box;
-      box.style.cssText = 'flex:none;width:min(420px,92vw);border-left:1px solid var(--border);min-height:0;display:flex;flex-direction:column';
+      box.style.cssText = 'flex:none;width:min(420px,calc(92vw / var(--uiz, 1)));border-left:1px solid var(--border);min-height:0;display:flex;flex-direction:column';
       host.appendChild(box);
       const parts = [];
       if (ctx.file) parts.push((ctx.find ? `In ${ctx.file}, about "${ctx.find}": ` : `About the log ${ctx.file}: `));

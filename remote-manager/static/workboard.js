@@ -534,7 +534,12 @@
   function bodyOf(tile) {
     let b = bodies[tile.id];
     if (!b) { b = document.createElement('div'); b.className = 'wb-body'; bodies[tile.id] = b; }
-    b.style.zoom = SCALES[tile.cfg.scale] || 1;
+    const z = String(SCALES[tile.cfg.scale] || 1);
+    if (b.style.zoom !== z) {
+      b.style.zoom = z;
+      // terminals inside undo this zoom (termUnzoom) and have to refit
+      setTimeout(() => { try { window.dispatchEvent(new Event('wrm-zoom-changed')); } catch (_) {} }, 0);
+    }
     return b;
   }
   const ctxOf = tile => ctxs[tile.id] || (ctxs[tile.id] = {});
@@ -1151,7 +1156,7 @@
 .wb-quick { display: flex; flex-wrap: wrap; gap: 6px; }
 .wb-quick button { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; padding: 6px 10px; }
 .wb-note { width: 100%; height: 100%; min-height: 110px; resize: none; background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 7px; padding: 8px; font-family: inherit; font-size: 12px; line-height: 1.5; box-sizing: border-box; }
-.wb-modal { width: min(560px, calc(100vw - 24px)); max-height: calc(100vh - 32px); overflow: auto; }
+.wb-modal { width: min(560px, calc(calc(100vw / var(--uiz, 1)) - 24px)); max-height: calc(calc(100vh / var(--uiz, 1)) - 32px); overflow: auto; }
 .wb-cat { display: flex; flex-direction: column; gap: 6px; }
 .wb-cat-h { font-size: 11px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--text3); margin: 12px 0 6px; }
 .wb-cat-h:first-of-type { margin-top: 2px; }

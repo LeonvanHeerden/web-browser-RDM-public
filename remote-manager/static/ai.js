@@ -428,7 +428,7 @@ Object.assign(LANGS.hr, {
 .ai-bar select { font-size: 11.5px; padding: 2px 6px; max-width: 100%; }
 #admin-body button.btn-sm.danger, .ai-modal button.btn-sm.danger, .ai-panel button.danger { background: var(--red); border-color: var(--red); color: #fff; }
 #admin-body button.btn-sm.danger:hover, .ai-modal button.btn-sm.danger:hover { background: #b91c1c; }
-.ai-modal .modal { width: 760px; max-width: calc(100vw - 24px); max-height: calc(100vh - 40px); overflow-y: auto; }
+.ai-modal .modal { width: 760px; max-width: calc(calc(100vw / var(--uiz, 1)) - 24px); max-height: calc(calc(100vh / var(--uiz, 1)) - 40px); overflow-y: auto; }
 .ai-tr { display: flex; flex-direction: column; gap: 6px; }
 .ai-tr .k { font-size: 10px; font-weight: 700; color: var(--text3); text-transform: uppercase; }
 .ai-form .field { margin-bottom: 9px; }

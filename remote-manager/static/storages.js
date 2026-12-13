@@ -102,7 +102,7 @@ Object.assign(LANGS.hr, {
     state.styleAdded = true;
     const s = document.createElement('style');
     s.textContent = `
-.stg-wrap { display:flex; width:min(1180px,96vw); height:86vh; padding:0; overflow:hidden; }
+.stg-wrap { display:flex; width:min(1180px,calc(96vw / var(--uiz, 1))); height:calc(86vh / var(--uiz, 1)); padding:0; overflow:hidden; }
 .stg-side { width:var(--stg-side,250px); min-width:160px; flex:none; border-right:1px solid var(--border2); display:flex; flex-direction:column; }
 .stg-side-head { padding:14px 14px 8px; display:flex; align-items:center; justify-content:space-between; gap:8px; }
 .stg-side-head h3 { margin:0; font-size:14px; }
@@ -147,7 +147,7 @@ Object.assign(LANGS.hr, {
 .stg-player .close { position:absolute; top:8px; right:10px; }
 .stg-modal { position:relative; }
 .stg-badge { font-size:10px; padding:1px 6px; border-radius:10px; background:var(--bg3); color:var(--text2); margin-left:4px; }
-.stg-form { width:min(620px,94vw); max-height:86vh; overflow:auto; }
+.stg-form { width:min(620px,calc(94vw / var(--uiz, 1))); max-height:calc(86vh / var(--uiz, 1)); overflow:auto; }
 .stg-form .row2 { display:flex; gap:10px; }
 .stg-form .row2 .field { flex:1; }
 .stg-hintx { font-size:10.5px; color:var(--text3); margin-top:3px; }
@@ -187,9 +187,9 @@ Object.assign(LANGS.hr, {
 .stg-price a { color:var(--accent); word-break:break-all; }
 @media (max-width:900px) { .stg-act { width:240px; min-width:200px; } }
 @media (max-width:640px) {
-  .stg-wrap { flex-direction:column; height:92vh; }
-  .stg-side { width:auto; min-width:0; max-height:32vh; border-right:0; border-bottom:1px solid var(--border2); }
-  .stg-act { width:auto; max-height:30vh; border-left:0; border-top:1px solid var(--border2); }
+  .stg-wrap { flex-direction:column; height:calc(92vh / var(--uiz, 1)); }
+  .stg-side { width:auto; min-width:0; max-height:calc(32vh / var(--uiz, 1)); border-right:0; border-bottom:1px solid var(--border2); }
+  .stg-act { width:auto; max-height:calc(30vh / var(--uiz, 1)); border-left:0; border-top:1px solid var(--border2); }
   .stg-row { flex-wrap:wrap; gap:6px; }
   .stg-row .k { flex:1 1 100%; }
   .stg-row .d { display:none; }

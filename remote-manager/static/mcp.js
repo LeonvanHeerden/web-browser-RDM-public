@@ -312,14 +312,14 @@ Object.assign(LANGS.hr, {
 .mcpw-nav { display: flex; gap: 8px; justify-content: flex-end; margin-top: 12px; }
 #mcpw-auto-form .mcp-form > .field, #mcpw-auto-form .mcp-form > .mcp-row, #mcpw-auto-form .mcp-form > .sub {display:none;}
 .mcpw-adv { margin-top: 12px; } .mcpw-adv > summary { cursor: pointer; font-size: 12px; color: var(--text2); }
-#mcp-cards { position: fixed; right: 16px; bottom: 16px; z-index: 9700; display: flex; flex-direction: column; gap: 10px; max-width: min(460px, calc(100vw - 32px)); max-height: calc(100vh - 32px); overflow: auto; }
+#mcp-cards { position: fixed; right: 16px; bottom: 16px; z-index: 9700; display: flex; flex-direction: column; gap: 10px; max-width: min(460px, calc(calc(100vw / var(--uiz, 1)) - 32px)); max-height: calc(calc(100vh / var(--uiz, 1)) - 32px); overflow: auto; }
 .mcp-card { background: var(--bg2); border: 1px solid var(--yellow); border-radius: 10px; padding: 12px 14px; box-shadow: 0 10px 30px rgba(0,0,0,.45); font-size: 12px; color: var(--text2); }
 .mcp-card h4 { margin: 0 0 8px; font-size: 13px; color: var(--text); } .mcp-card pre { background: var(--bg); border: 1px solid var(--border2); border-radius: 6px; padding: 7px 9px; font: 11px var(--font-mono); white-space: pre-wrap; word-break: break-all; max-height: 200px; overflow: auto; margin: 4px 0 8px; }
 .mcp-card pre .a { color: var(--green-t); } .mcp-card pre .d { color: var(--red-t); } .mcp-card pre .h { color: var(--text3); }
 .mcp-card > .sub { display: block; margin-top: 3px; font-size: 11px; color: var(--text3); }
 .mcp-card .acts { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px; } .mcp-card textarea, .mcp-card input[type=text] { width: 100%; box-sizing: border-box; font: 11px var(--font-mono); }
 .mcp-card textarea { min-height: 70px; }
-#mcp-pop { position: fixed; z-index: 9650; top: 52px; right: 12px; width: min(420px, calc(100vw - 24px)); background: var(--bg2); border: 1px solid var(--border2); border-radius: 10px; padding: 12px 14px; box-shadow: 0 12px 34px rgba(0,0,0,.5); display: none; }
+#mcp-pop { position: fixed; z-index: 9650; top: 52px; right: 12px; width: min(420px, calc(calc(100vw / var(--uiz, 1)) - 24px)); background: var(--bg2); border: 1px solid var(--border2); border-radius: 10px; padding: 12px 14px; box-shadow: 0 12px 34px rgba(0,0,0,.5); display: none; }
 #mcp-pop.open { display: block; }
 #mcp-watch { display: none; flex-direction: column; min-height: 0; min-width: 0; font-size: 12px; color: var(--text2); }
 #mcp-watch.on { display: flex; }
@@ -329,7 +329,7 @@ Object.assign(LANGS.hr, {
 #mcp-watch .ad-head .icon-btn { width: 24px; height: 22px; padding: 0; font-size: 12px; }
 #mcp-watch .ad-head .icon-btn.on { color: var(--accent); border-color: var(--accent); }
 #mcp-watch .ad-body { flex: 1; min-height: 0; overflow: auto; padding: 8px; display: flex; flex-direction: column; gap: 8px; }
-#mcp-watch.m-float { position: fixed; left: 16px; bottom: 16px; z-index: 9690; width: min(560px, calc(100vw - 32px)); max-height: calc(100vh - 80px); min-width: 280px; min-height: 120px; background: var(--bg); border: 1px solid var(--border2); border-radius: 10px; box-shadow: 0 14px 40px rgba(0,0,0,.5); resize: both; overflow: hidden; }
+#mcp-watch.m-float { position: fixed; left: 16px; bottom: 16px; z-index: 9690; width: min(560px, calc(calc(100vw / var(--uiz, 1)) - 32px)); max-height: calc(calc(100vh / var(--uiz, 1)) - 80px); min-width: 280px; min-height: 120px; background: var(--bg); border: 1px solid var(--border2); border-radius: 10px; box-shadow: 0 14px 40px rgba(0,0,0,.5); resize: both; overflow: hidden; }
 #mcp-watch.m-float .ad-head { cursor: move; }
 #mcp-watch.m-right, #mcp-watch.m-bottom { flex: 1; }
 #mcp-watch.m-right .mcp-wbox, #mcp-watch.m-bottom .mcp-wbox { box-shadow: none; }
@@ -348,7 +348,7 @@ Object.assign(LANGS.hr, {
 .ad-seg { display: inline-flex; gap: 2px; background: var(--bg); border: 1px solid var(--border); border-radius: 7px; padding: 2px; }
 .ad-seg button { background: transparent; border: none; color: var(--text3); font-size: 11px; padding: 3px 8px; border-radius: 5px; cursor: pointer; } .ad-seg button.active { background: var(--bg3); color: var(--text); }
 @media (max-width: 759px) {
-  #mcp-watch.m-float { left: 8px !important; right: 8px; top: auto !important; bottom: 8px !important; width: auto !important; height: auto !important; max-height: 55vh; resize: none; }
+  #mcp-watch.m-float { left: 8px !important; right: 8px; top: auto !important; bottom: 8px !important; width: auto !important; height: auto !important; max-height: calc(55vh / var(--uiz, 1)); resize: none; }
   #mcp-watch.m-float .ad-head { cursor: default; }
   #ai-dock-chip { left: 8px; bottom: 8px; }
 }
@@ -727,7 +727,7 @@ Object.assign(LANGS.hr, {
   async function editGrant(id) {
     const g = grantViews.find(x => x.id === id); if (!g) return;
     const box = document.createElement('div'); box.id = 'mcp-edit'; box.className = 'modal-overlay open';
-    box.innerHTML = `<div class="modal" style="width:560px;max-height:90vh;overflow:auto;"><h3>${esc(t('edit'))} · ${esc(g.name)}</h3>${formHTML('mcpe', cfg, g)}<div class="hint-box">${esc(t('mcp_edit_note'))}</div><div class="modal-footer"><button class="btn-sec" onclick="document.getElementById('mcp-edit').remove()">${esc(t('cancel'))}</button><button onclick="wrmMCP.saveGrant(${id})">${esc(t('save'))}</button></div></div>`;
+    box.innerHTML = `<div class="modal" style="width:560px;max-height:calc(90vh / var(--uiz, 1));overflow:auto;"><h3>${esc(t('edit'))} · ${esc(g.name)}</h3>${formHTML('mcpe', cfg, g)}<div class="hint-box">${esc(t('mcp_edit_note'))}</div><div class="modal-footer"><button class="btn-sec" onclick="document.getElementById('mcp-edit').remove()">${esc(t('cancel'))}</button><button onclick="wrmMCP.saveGrant(${id})">${esc(t('save'))}</button></div></div>`;
     document.body.appendChild(box);
     $('mcpe-name').value = g.name; $('mcpe-mode').value = g.mode;
     document.querySelectorAll('.mcpe-conn').forEach(x => x.checked = g.connections.some(c => c.id === +x.value));
@@ -1137,7 +1137,7 @@ Object.assign(LANGS.hr, {
   function showModal(html) {
     let m = $('mcp-modal');
     if (!m) { m = document.createElement('div'); m.id = 'mcp-modal'; m.className = 'modal-overlay'; m.style.zIndex = 9650; document.body.appendChild(m); }
-    m.innerHTML = `<div class="modal" style="width:560px;max-width:calc(100vw - 32px);max-height:calc(100vh - 32px);overflow:auto;">${html}</div>`;
+    m.innerHTML = `<div class="modal" style="width:560px;max-width:calc(calc(100vw / var(--uiz, 1)) - 32px);max-height:calc(calc(100vh / var(--uiz, 1)) - 32px);overflow:auto;">${html}</div>`;
     m.classList.add('open');
   }
   function closeModal() { const m = $('mcp-modal'); if (m) m.classList.remove('open'); }
