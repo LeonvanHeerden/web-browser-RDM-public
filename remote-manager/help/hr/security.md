@@ -9,7 +9,7 @@ ui: #modal-admin
 open: admin:security
 admin: true
 ---
-**Admin panel → Sigurnost**.
+**Administracija → Sigurnost**.
 
 ## Razina sigurnosti
 - **Home:** razumne zadane postavke za jednu osobu ili laboratorij.

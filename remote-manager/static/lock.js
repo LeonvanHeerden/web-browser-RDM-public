@@ -580,6 +580,7 @@ Object.assign(LANGS.hr, {
     on('lk-message', 'change', e => savePrefs({message: e.target.value.slice(0, 300)}));
     on('lk-pin-set', 'click', () => pinForm(box, me));
     on('lk-pin-del', 'click', async () => {
+      if (!(await uiConfirm(t('ux_pin_remove_q'), {title: t('lk_pin_remove'), okText: t('remove'), danger: true}))) return;
       const r = await fetch('/api/auth/lock/pin', {method: 'DELETE'});
       if (r.ok) { showToast(t('lk_pin_removed'), 'success'); await refreshMe(); renderSettings(box); }
       else showToast(await apiError(r), 'error');

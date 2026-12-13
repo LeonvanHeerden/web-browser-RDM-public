@@ -2,6 +2,12 @@
 
 In general: replace the executable, AppImage or container image and keep the database and the encryption key. Database changes are additive, so the previous version still starts on the database after an upgrade. The notes below list what changes per version, newest first; see also the [changelog](../CHANGELOG.md).
 
+## Upgrading from v14.15.5
+
+- No database or setting changes.
+- Users whose policy turns remote desktop off no longer see RDP, VNC and Telnet in the connection forms, and existing connections of those types do not open for them (the server already refused them).
+- Croatian: *Admin panel* is now *Administracija* in the interface and the help.
+
 ## Upgrading from v14.15.4
 
 - No database or setting changes.

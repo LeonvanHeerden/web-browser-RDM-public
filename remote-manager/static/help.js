@@ -166,7 +166,7 @@ body.help-open #help-panel { display: flex; }
     p.id = 'help-panel';
     p.setAttribute('role', 'complementary');
     p.innerHTML = `<div class="hp-head"><b>❓ <span id="hp-ttl"></span></b><span style="flex:1"></span>
-      <button class="btn-sec btn-sm" id="hp-pick" onclick="wrmHelp.pick()"></button><button class="icon-btn" onclick="wrmHelp.close()" aria-label="Close">✕</button></div>
+      <button class="btn-sec btn-sm" id="hp-pick" onclick="wrmHelp.pick()"></button><button class="icon-btn" onclick="wrmHelp.close()" aria-label="${esc(t('close'))}" title="${esc(t('close'))}">✕</button></div>
       <div class="hp-search"><input type="search" id="hp-q" autocomplete="off" oninput="wrmHelp.search(this.value)" onkeydown="if(event.key==='Escape'){this.value='';wrmHelp.search('')}"></div>
       <div class="hp-tabs"><button id="hp-tab-topics" onclick="wrmHelp.show('topics')"></button><button id="hp-tab-ask" onclick="wrmHelp.show('ask')"></button></div>
       <div class="hp-body" id="hp-body"></div><div class="hp-foot" id="hp-foot"></div>`;

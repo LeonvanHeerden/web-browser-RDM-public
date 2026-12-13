@@ -34,7 +34,7 @@ Način rada sesije, odobrenja i revizija potpuno su isti kao kod SSH asistenta:
 - Destruktivne skripte uvijek se odbijaju: formatiranje ili brisanje diskova, brisanje dnevnika događaja, brisanje shadow kopija ili backupa, mijenjanje boot konfiguracije, brisanje korijena diska ili mape Windows, gašenje PowerShell remotinga. Restart i gašenje uvijek traže odobrenje.
 - Datoteke koje mogu sadržavati tajne (registry hiveovi, AD baza, datoteke odgovora instalacije, spremišta ključeva i certifikata, web.config) traže tvoje odobrenje, a vrijednosti nalik tajnama se maskiraju.
 
-Administrator može cijelu funkciju isključiti u **Admin panel → AI → AI i MCP na Windows serverima** (`WRM_AI_WINDOWS=0`).
+Administrator može cijelu funkciju isključiti u **Administracija → AI → AI i MCP na Windows serverima** (`WRM_AI_WINDOWS=0`).
 
 ## Ako se ne spaja
 - *cannot reach WinRM*: port je zatvoren; provjeri pravilo vatrozida "Windows Remote Management (HTTP-In)".

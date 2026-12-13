@@ -223,7 +223,7 @@ Object.assign(LANGS.hr, {
   lv_view: 'Prikaz',
   lv_view_list: 'Popis',
   lv_view_tree: 'Stablo foldera',
-  lv_place_logs: 'log folder',
+  lv_place_logs: 'mapa s logovima',
   lv_place_app: 'folder aplikacije',
   lv_place_logs_d: 'Log folder: /var/log ili folder imena log, logs, …',
   lv_place_app_d: 'Folder aplikacije ili skripti (nije log folder)',
