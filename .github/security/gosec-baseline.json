@@ -271,8 +271,8 @@
   "G710 mcp_oauth.go http.Redirect(w, r, u.String(), http.StatusFound)",
   "G710 security.go http.Redirect(w, r, target, http.StatusFound)",
   "G706 safego.go log.Printf(\"panic in %s (recovered): %v\\n%s\", name, r, debug.Stack())",
-  "G706 main.go log.Printf(\"database conflict: %s\", msg)",
-  "G706 main.go log.Printf(\"database busy: %s\", msg)",
-  "G706 main.go log.Printf(\"database error: %s\", msg)"
+  "G706 main.go log.Printf(\"database conflict: %s\", logged)",
+  "G706 main.go log.Printf(\"database busy: %s\", logged)",
+  "G706 main.go log.Printf(\"database error: %s\", logged)"
  ]
 }

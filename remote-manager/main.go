@@ -1791,16 +1791,18 @@ func publicDBError(msg string, code int) (string, int) {
 		return msg, code
 	}
 	low := strings.ToLower(msg)
+	// one log line per error: line breaks in the error text are flattened
+	logged := strings.ReplaceAll(strings.ReplaceAll(msg, "\n", " "), "\r", " ")
 	switch {
 	case strings.Contains(low, "unique constraint failed"):
-		log.Printf("database conflict: %s", msg)
+		log.Printf("database conflict: %s", logged)
 		return "An entry with this name already exists", http.StatusConflict
 	case strings.Contains(low, "database is locked") || strings.Contains(low, "sqlite_busy"):
-		log.Printf("database busy: %s", msg)
+		log.Printf("database busy: %s", logged)
 		return "Database busy, try again", http.StatusServiceUnavailable
 	case strings.Contains(low, "constraint failed") || strings.Contains(low, "sql logic error") ||
 		strings.Contains(low, "no such table") || strings.Contains(low, "no such column") || strings.Contains(low, "(sqlite_"):
-		log.Printf("database error: %s", msg)
+		log.Printf("database error: %s", logged)
 		return "Database error (details in the server log)", code
 	}
 	return msg, code
