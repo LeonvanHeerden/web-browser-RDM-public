@@ -2,11 +2,16 @@
 
 In general: replace the executable, AppImage or container image and keep the database and the encryption key. Database changes are additive, so the previous version still starts on the database after an upgrade. The notes below list what changes per version, newest first; see also the [changelog](../CHANGELOG.md).
 
-## Upgrading from v14.15.3
+## Upgrading from v14.15.4
 
 - No database or setting changes.
 - With *Interface size* other than 100 %, terminals render their font scaled by that size inside an unzoomed box; the terminal font size setting is unchanged. Custom CSS that set `zoom` on `.term-host` should be removed.
 - Closing a window or the browser tab with a connected remote desktop now asks first (*Confirm before closing* in Settings still controls the window prompt).
+
+## Upgrading from v14.15.3
+
+- No database changes, no new settings.
+- Claude plugin 1.2.7 (skill text only). If an old MCP server or claude.ai connector named `wrm` shows "needs authentication", remove it (`claude mcp remove wrm -s user`, or claude.ai → Settings → Connectors); the plugin's server is `plugin:wrm-pro:wrm`.
 
 ## Upgrading from v14.15.2
 

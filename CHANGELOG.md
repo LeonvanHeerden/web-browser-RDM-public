@@ -1,4 +1,4 @@
-## [14.15.4] - 2026-12-13
+## [14.15.5] - 2026-12-13
 
 ### Fixed
 - **Terminal selection picked the wrong (often empty) lines** when *Appearance → Interface size* was not 100 % or the terminal sat in a scaled Workboard tile: xterm.js maps the pointer with its own unzoomed cell size, so the error grew towards the bottom of a tall or docked pane. Terminals (also Web Serial) now undo the zoom of their ancestors and scale the font instead (`termUnzoom`), and refit when the size changes.
@@ -8,6 +8,12 @@
 - **Closing and leaving**: closing a window with a connected desktop and leaving the page with open desktops now ask first, like SSH (texts translated).
 - A terminal's selection timer is cleared when it closes; a duplicate `copyText` was removed.
 - Tests: `tools/test-term-zoom.js` (selection near the bottom of a tall terminal and a window drag at 80, 100, 125 and 150 %).
+
+## [14.15.4] - 2026-12-13
+
+### Fixed
+- **AI apps told the user to sign in to WRM again although the WRM tools worked.** A second MCP server or claude.ai connector also named `wrm` (for example an old `claude mcp add` HTTP entry or a connector to a LAN address that the cloud cannot reach) shows *needs authentication*, and the AI took that for WRM. WRM's MCP instructions and the plugin's `wrm` skill now say: check with `list_connections` first, ignore another `wrm` entry, and ask for a new sign-in only when a WRM tool itself answers HTTP 401 or the saved access expired; when WRM does not answer, wait and retry. Claude plugin 1.2.7.
+- Tests: the setup-all test points `USERPROFILE`, `APPDATA` and `LOCALAPPDATA` into its own folder, so a run on Windows no longer writes into the real Claude app config (PR #223).
 
 ## [14.15.3] - 2026-12-12
 

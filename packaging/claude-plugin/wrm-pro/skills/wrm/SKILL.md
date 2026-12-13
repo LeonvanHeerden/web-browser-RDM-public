@@ -28,6 +28,15 @@ access expired):
 If a tool answers that the token is wrong, expired or revoked, run `wrm_connect` again (the last
 address is remembered). To switch to another WRM, call `wrm_connect` with the new address.
 
+**Do not ask the user to sign in again when the WRM tools work.** Before you say WRM needs a
+sign-in, call `list_connections`: if it answers, the sign-in is valid. Another MCP server or
+connector that is also called `wrm` (an old `claude mcp add` entry or a claude.ai connector to a
+LAN address) may show "needs authentication" or "sign in via /mcp"; that is not this plugin and
+not WRM, ignore it and tell the user they can remove it. Ask for a new sign-in only when a WRM
+tool itself answered HTTP 401 or `wrm_connect` says the saved access expired. When WRM does not
+answer (stopped, restarting, VPN or network down), say so and try again later: the saved sign-in
+stays valid and the plugin reconnects by itself.
+
 ## 2. Show what WRM offers
 
 When the user typed `/wrm` without a task, call `list_connections` and answer with:

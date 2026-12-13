@@ -1,4 +1,4 @@
-## Web Remote Manager PRO v14.15.4 — Interface size, terminal selection and remote desktop fixes
+## Web Remote Manager PRO v14.15.5 — Interface size, terminal selection and remote desktop fixes
 
 ### Fixed
 
@@ -10,9 +10,15 @@
 
 ### Upgrade
 
-Use WRM's update action or replace the executable/container with the matching [v14.15.4](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.15.4) download. No database or setting changes.
+Use WRM's update action or replace the executable/container with the matching [v14.15.5](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.15.5) download. No database or setting changes.
 
 [Full changelog](CHANGELOG.md)
+
+## Included from v14.15.4 — No false "sign in to WRM again"
+
+#### Fixed
+
+- **AI apps no longer ask you to sign in to WRM while WRM works.** Another entry called `wrm` (an old Claude Code server or a claude.ai connector to a LAN address) shows *needs authentication*, and the AI took that for WRM. WRM and the Claude plugin 1.2.7 now tell the AI to check with WRM's own tools first and to ask for a sign-in only when WRM itself refuses the access. Remove such old `wrm` entries if you have them (claude.ai → Settings → Connectors, or `claude mcp remove wrm -s user`).
 
 ## Included from v14.15.3 — AI apps keep their WRM connection through pauses and restarts
 
