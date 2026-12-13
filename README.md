@@ -13,12 +13,16 @@
 
 Manage **SSH terminals, SFTP / FTP / FTPS files and RDP / VNC desktops**, Git service comparison and deployment, jump hosts, proxies, tunnels, BMC and serial consoles, keys and credentials, inventory imports, server-to-server transfers, notifications and collaboration with voice. AI tools can inspect logs and services, diagnose problems, run permitted commands and propose file changes with read-only, approval or limited automatic modes. WRM also provides sharing roles, 2FA, audit logs and session recordings. Run WRM as one self-hosted binary, a Docker container or a Linux AppImage.
 
-**Current version: v14.15.3** · [Download](https://github.com/vedranius/web-browser-RDM-public/releases/latest) · [Release notes](RELEASE_NOTES.md) · [Changelog](CHANGELOG.md) · [Wiki](https://github.com/vedranius/web-browser-RDM-public/wiki) · [Security](SECURITY.md) · [Architecture](ARCHITECTURE.md)
+**Current version: v14.15.4** · [Download](https://github.com/vedranius/web-browser-RDM-public/releases/latest) · [Release notes](RELEASE_NOTES.md) · [Changelog](CHANGELOG.md) · [Wiki](https://github.com/vedranius/web-browser-RDM-public/wiki) · [Security](SECURITY.md) · [Architecture](ARCHITECTURE.md)
 
 <p align="center">
   <a href="docs/video/wrm-pro-overview.mp4"><img src="docs/video/wrm-pro-overview.jpg" alt="WRM PRO overview video (1:45): terminals, files, monitoring, logs, chains, security, keys and themes" width="720"></a>
   <br><sub>▶ <a href="docs/video/wrm-pro-overview.mp4">Watch the 1:45 overview</a>, recorded in a simulated demo installation with invented servers and data. Music is original and generated for this video.</sub>
 </p>
+
+## What's new in v14.15.4
+
+**No false "sign in to WRM again".** When another entry called `wrm` (an old Claude Code server or a claude.ai connector to a LAN address) showed *needs authentication*, AI apps told you to sign in to WRM although WRM worked. WRM and the Claude plugin 1.2.7 now have the AI check with WRM's own tools first and ask for a sign-in only when WRM itself refuses the access.
 
 ## What's new in v14.15.3
 
@@ -35,10 +39,6 @@ Manage **SSH terminals, SFTP / FTP / FTPS files and RDP / VNC desktops**, Git se
 ## What's new in v14.15.0
 
 **The AI assistant and MCP on Windows servers.** Switch on *PowerShell remoting for AI (WinRM)* on an RDP connection you already have, and the AI button on its window (and your AI connections) can read the Event Log, services, disks, processes, the network and log folders such as `C:\IR`, run a **security and patch review** with a search for missing updates, and run PowerShell. WRM logs in with the RDP connection's user over WinRM (HTTP 5985 with NTLM-encrypted messages, or HTTPS 5986). Reading runs directly; every change shows you the exact script and waits for your approval, exactly as on SSH. See [AI and MCP on Windows servers](remote-manager/help/en/ai-windows.md).
-
-## What's new in v14.14.1
-
-**A wiki with a screenshot of every feature, in English and Croatian.** The [wiki](https://github.com/vedranius/web-browser-RDM-public/wiki) has a page for every help article with a picture of the feature it explains, a home page per language, a keyword index, what's new, the comparison with other tools and the quick start. It is rebuilt automatically, screenshots included, whenever the help or the interface changes, so it always matches the current version. *Open it* in Help now always opens the requested administration tab.
 
 ## 📜 License: free for personal use and as a work tool in companies
 
@@ -203,21 +203,21 @@ A short, fair comparison with tools sysadmins often use for the same job. It is 
 
    **Linux / macOS / FreeBSD / OpenBSD**
    ```bash
-   chmod +x wrm-pro-v14.15.3-linux-amd64
-   ./wrm-pro-v14.15.3-linux-amd64
+   chmod +x wrm-pro-v14.15.4-linux-amd64
+   ./wrm-pro-v14.15.4-linux-amd64
    ```
    On macOS, if Gatekeeper blocks the file: `xattr -d com.apple.quarantine wrm-pro-*-darwin-*`.
 
    **Windows** (PowerShell), or just double-click the `.exe`:
    ```powershell
-   .\wrm-pro-v14.15.3-windows-amd64.exe
+   .\wrm-pro-v14.15.4-windows-amd64.exe
    ```
 
    **Linux AppImage (x86_64 / ARM64)**
    ```bash
-   chmod +x wrm-pro-v14.15.3-linux-amd64.AppImage
-   ./wrm-pro-v14.15.3-linux-amd64.AppImage
-   # On ARM64 use wrm-pro-v14.15.3-linux-arm64.AppImage instead.
+   chmod +x wrm-pro-v14.15.4-linux-amd64.AppImage
+   ./wrm-pro-v14.15.4-linux-amd64.AppImage
+   # On ARM64 use wrm-pro-v14.15.4-linux-arm64.AppImage instead.
    ```
    Open **http://localhost:8080**. The AppImage runs in a terminal and binds to localhost by default; use `PORT` or `LISTEN_ADDR` to change that. Stop it with Ctrl+C. If FUSE is unavailable, run with `--appimage-extract-and-run`.
 
@@ -226,8 +226,8 @@ A short, fair comparison with tools sysadmins often use for the same job. It is 
    **Android (Termux)**
    ```bash
    pkg install wget
-   wget https://github.com/vedranius/web-browser-RDM-public/releases/download/v14.15.3/wrm-pro-v14.15.3-android-arm64
-   chmod +x wrm-pro-v14.15.3-android-arm64 && ./wrm-pro-v14.15.3-android-arm64
+   wget https://github.com/vedranius/web-browser-RDM-public/releases/download/v14.15.4/wrm-pro-v14.15.4-android-arm64
+   chmod +x wrm-pro-v14.15.4-android-arm64 && ./wrm-pro-v14.15.4-android-arm64
    ```
 
    **Docker**
@@ -1362,7 +1362,7 @@ The wizard also offers an `AGENTS.md` / `CLAUDE.md` / `GEMINI.md` text that expl
 **Set up your app** — *Settings → AI connections* shows the address (`https://<your WRM>/mcp`) and, after you create a token, ready-to-copy snippets:
 
 1. **Claude Desktop — one-click extension (recommended for Claude Desktop).** In the wizard pick *Claude Desktop*, choose the servers and press *Create token*, then **Download Claude Desktop extension**. Open the downloaded `wrm-pro.mcpb` (or *Claude → Settings → Extensions → Advanced settings → Install extension…*) and press **Install**: the WRM address and the token are already filled in. The extension is an [MCP bundle](https://github.com/modelcontextprotocol/mcpb) with a small Node.js bridge (`remote-manager/mcpb/server/index.js`, no dependencies) that Claude Desktop runs with its own built-in Node.js; it passes MCP messages, including approval questions, between Claude and WRM's `/mcp`. It runs on your computer, so it reaches a WRM on your own network and over plain HTTP; for a self-signed HTTPS certificate choose the CA file in the extension's settings. Claude Desktop keeps the token in the operating system's secure storage; delete the downloaded file after installing, since it contains the token. When the token expires or is revoked, the extension keeps running and offers `wrm_connect` with the reason (since v13.13.0): ask Claude to connect to WRM again and approve the sign-in in the browser, or download the extension again with a new token. `POST /api/mcp/claude-desktop` builds the bundle; downloads are audited (`mcp.desktop_extension`).
-2. **Claude app and Claude Code — WRM PRO plugin** (no settings, see the quick start above). The plugin (`packaging/claude-plugin/wrm-pro`, version 1.2.6) carries the bridge as an MCP bundle, the skills `wrm` (`/wrm-pro:wrm`), `wrm-safe-operator` and `linux-incident-triage`, and the command `/wrm-pro:connect`. Without a saved connection the bridge starts anyway and offers one tool, `wrm_connect`; a wrong, expired or revoked token also leaves it running with that tool and the reason. An unreachable WRM (restarting, updating, hanging or off the network) does not: while the saved access is still valid (`expires_at` in `~/.wrm/mcp.json`), the bridge tells the app that WRM does not answer and that no new sign-in is needed, tries the saved token again before the next request (and picks up a token another app on the computer renewed), and `wrm_connect` reconnects with it instead of opening a new approval (`force: true` signs in again anyway). The first request to WRM gives up after 20 seconds (`WRM_MCP_INIT_TIMEOUT_MS`), so a hanging WRM cannot block the app. Since v14.15.1 the bridge also keeps the app's tool list: it saves WRM's tools in `~/.wrm/mcp-tools.json` and offers them while WRM does not answer and the saved access is valid, so an app never loses the WRM tools of a running conversation and does not ask to reconnect; the next tool call connects to WRM. A refused connection at start is tried up to three times (`WRM_MCP_INIT_TRIES`). Since v14.11.4 the bridge shows every approval request as an operating-system notification (Windows notification area balloon, macOS Notification Center, `notify-send` on Linux) with the server and the command, also when no WRM tab is open or in front; a click opens WRM at the saved address. `WRM_MCP_NOTIFY=0` turns it off. `wrm_connect` registers itself with WRM (dynamic client registration with a `http://127.0.0.1:<port>/callback` redirect, which the default `ai_mcp_redirect_uris` allows), opens WRM's consent dialog in the browser, exchanges the code with PKCE and saves the token in `~/.wrm/mcp.json` (`WRM_MCP_CONFIG` to move it; mode 0600). The app is told that the tool list changed, and the WRM tools appear. `wrm_connect` with another address switches to another WRM. It needs AI connections with OAuth (`ai_mcp_oauth`, on by default). Needs Claude Code 2.1.275 or later for the one-line install.
+2. **Claude app and Claude Code — WRM PRO plugin** (no settings, see the quick start above). The plugin (`packaging/claude-plugin/wrm-pro`, version 1.2.7) carries the bridge as an MCP bundle, the skills `wrm` (`/wrm-pro:wrm`), `wrm-safe-operator` and `linux-incident-triage`, and the command `/wrm-pro:connect`. Without a saved connection the bridge starts anyway and offers one tool, `wrm_connect`; a wrong, expired or revoked token also leaves it running with that tool and the reason. An unreachable WRM (restarting, updating, hanging or off the network) does not: while the saved access is still valid (`expires_at` in `~/.wrm/mcp.json`), the bridge tells the app that WRM does not answer and that no new sign-in is needed, tries the saved token again before the next request (and picks up a token another app on the computer renewed), and `wrm_connect` reconnects with it instead of opening a new approval (`force: true` signs in again anyway). The first request to WRM gives up after 20 seconds (`WRM_MCP_INIT_TIMEOUT_MS`), so a hanging WRM cannot block the app. Since v14.15.1 the bridge also keeps the app's tool list: it saves WRM's tools in `~/.wrm/mcp-tools.json` and offers them while WRM does not answer and the saved access is valid, so an app never loses the WRM tools of a running conversation and does not ask to reconnect; the next tool call connects to WRM. A refused connection at start is tried up to three times (`WRM_MCP_INIT_TRIES`). Since v14.11.4 the bridge shows every approval request as an operating-system notification (Windows notification area balloon, macOS Notification Center, `notify-send` on Linux) with the server and the command, also when no WRM tab is open or in front; a click opens WRM at the saved address. `WRM_MCP_NOTIFY=0` turns it off. `wrm_connect` registers itself with WRM (dynamic client registration with a `http://127.0.0.1:<port>/callback` redirect, which the default `ai_mcp_redirect_uris` allows), opens WRM's consent dialog in the browser, exchanges the code with PKCE and saves the token in `~/.wrm/mcp.json` (`WRM_MCP_CONFIG` to move it; mode 0600). The app is told that the tool list changed, and the WRM tools appear. `wrm_connect` with another address switches to another WRM. It needs AI connections with OAuth (`ai_mcp_oauth`, on by default). Needs Claude Code 2.1.275 or later for the one-line install.
 3. **claude.ai — custom connector with OAuth.** *Settings → Connectors → Add custom connector*, enter `https://<your WRM>/mcp`. Claude registers itself (dynamic client registration), opens WRM in the browser, you sign in (with 2FA) and choose the servers, the mode, the scopes and the lifetime; Claude then gets a token for exactly that. claude.ai connects from Anthropic's cloud, so WRM must be reachable from the internet over HTTPS (put it behind a reverse proxy with a real certificate, and keep the other hardening of [SECURITY.md](SECURITY.md)).
 4. **ChatGPT — connector.** *Settings → Apps & Connectors → Advanced settings → Developer mode*, then *Create* (*Add custom connector*): the MCP server URL `https://<your WRM>/mcp`, authentication **OAuth**. ChatGPT opens WRM for your approval, as above. ChatGPT also connects from its cloud: WRM must be reachable over HTTPS.
 5. **Any stdio client — the bridge in the WRM binary** (no inbound access from the internet needed; Claude Desktop users prefer the extension above). Copy the WRM binary for your computer's system (the same release file as the server) to your computer, create a token, and add to `claude_desktop_config.json` (*Claude → Settings → Developer → Edit config*):
