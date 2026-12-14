@@ -460,7 +460,8 @@ func addonServersPushAll(why string) {
 		rt.mu.Unlock()
 		if up {
 			if err := addonServersPush(id, false); err != nil {
-				log.Printf("Addon app instance %d: server list not delivered (%s): %v", id, why, err)
+				msg := strings.NewReplacer("\n", " ", "\r", " ").Replace(err.Error())
+				log.Printf("Addon app instance %d: server list not delivered (%s): %s", id, why, msg)
 			}
 		}
 	}
