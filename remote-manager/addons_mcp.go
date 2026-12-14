@@ -267,6 +267,10 @@ func addonMCPPlan(userID int, name string, in aiToolInput) (*addonMCPCall, error
 			perr = fmt.Errorf("params.%s is required", k)
 			return ""
 		}
+		if v == "." || v == ".." {
+			perr = fmt.Errorf("params.%s cannot be . or ..", k)
+			return ""
+		}
 		used[k] = true
 		return url.PathEscape(v)
 	})

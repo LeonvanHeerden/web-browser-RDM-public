@@ -85,6 +85,9 @@ func TestAddonMCPTools(t *testing.T) {
 		t.Fatalf("unknown instance: %v %s", isErr, text)
 	}
 
+	if text, isErr := c.call("addon_demo_tools_restart", map[string]interface{}{"session_id": sid, "instance": "Main", "params": map[string]interface{}{"id": ".."}}); !isErr || !strings.Contains(text, "cannot be") {
+		t.Fatalf("dot segment accepted: %v %s", isErr, text)
+	}
 	// a changing tool waits for the user's approval
 	var wg sync.WaitGroup
 	wg.Add(1)
