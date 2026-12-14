@@ -8324,17 +8324,20 @@ function makeConnItem(c) {
   if (envTag) { el.classList.add('has-env'); if (envClass(envTag.slice(4)) === 'prod') el.classList.add('env-prod'); }
   if (winObjects.some(w => w.connId === c.id && w.connState === 'connected')) el.classList.add('live');
 
+  // A plain click re-renders the tree, so the second click of a double-click lands on a new
+  // element and the browser fires no dblclick. Open on the click with detail 2 instead.
   el.onclick = e => {
-    if (!e.ctrlKey && !e.metaKey && window.matchMedia && window.matchMedia('(pointer: coarse)').matches) { el.ondblclick(); return; }
+    if (!e.ctrlKey && !e.metaKey && (e.detail === 2 || (window.matchMedia && window.matchMedia('(pointer: coarse)').matches))) { openConnItem(); return; }
+    if (e.detail > 2) return;
     if (e.ctrlKey || e.metaKey) {
       if (selectedConns.has(c.id)) selectedConns.delete(c.id); else selectedConns.add(c.id);
       renderTree();
-    } else {
+    } else if (selectedConns.size) {
       selectedConns.clear();
       renderTree();
     }
   };
-  el.ondblclick = () => {
+  const openConnItem = () => {
     selectedConns.clear();
     closeDrawers();
     if (isWebConn(c)) { openWebConn(c); return; }
