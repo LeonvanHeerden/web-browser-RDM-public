@@ -408,6 +408,15 @@ Object.assign(LANGS.en, {
   add_perm_app: 'Show an internal web app that listens at 127.0.0.1:{port} on the server an administrator picks per instance. WRM reaches it over that SSH connection and shows it on its own origin.',
   add_perm_app_identity: 'The app learns who opens it: WRM user name, role in the app (viewer, operator, admin) and the instance.',
   app_srv: 'Server',
+  anr_btn: 'Notifications',
+  anr_t: 'Notifications of {name}',
+  anr_d: 'Send this addon\'s messages and the state changes of its checks to notification channels. Messages are marked "addon: <name>", at most 30 a minute per addon, and the same message within 5 minutes is sent once.',
+  anr_none: 'No notification channels are set up yet (Administration → Notifications).',
+  anr_level: 'Send from level',
+  anr_l_info: 'Information',
+  anr_l_warn: 'Warning',
+  anr_l_error: 'Error',
+  anr_jobs: 'Send state changes of checks',
   app_cfg_t: 'App: {name} · {instance}',
   app_cfg_d: 'WRM reaches 127.0.0.1:{port} of this server over SSH and shows the app on its own origin. Only users who can open this instance get in, with their WRM sign-in.',
   app_cfg_conn: 'SSH connection the app runs on',
@@ -481,6 +490,15 @@ Object.assign(LANGS.hr, {
   add_perm_app: 'Prikazati internu web aplikaciju koja sluša na 127.0.0.1:{port} servera koji administrator odabere za svaku instancu. WRM joj pristupa preko te SSH veze i prikazuje je na zasebnom originu.',
   add_perm_app_identity: 'Aplikacija saznaje tko je otvara: WRM korisničko ime, ulogu u aplikaciji (viewer, operator, admin) i instancu.',
   app_srv: 'Server',
+  anr_btn: 'Obavijesti',
+  anr_t: 'Obavijesti dodatka {name}',
+  anr_d: 'Šalje poruke ovog dodatka i promjene stanja njegovih provjera u kanale obavijesti. Poruke su označene s „addon: <ime>”, najviše 30 u minuti po dodatku, a ista poruka unutar 5 minuta šalje se jednom.',
+  anr_none: 'Još nema kanala obavijesti (Administracija → Obavijesti).',
+  anr_level: 'Šalji od razine',
+  anr_l_info: 'Informacija',
+  anr_l_warn: 'Upozorenje',
+  anr_l_error: 'Greška',
+  anr_jobs: 'Šalji promjene stanja provjera',
   app_cfg_t: 'Aplikacija: {name} · {instance}',
   app_cfg_d: 'WRM preko SSH-a pristupa adresi 127.0.0.1:{port} ovog servera i prikazuje aplikaciju na zasebnom originu. Ulaze samo korisnici koji smiju otvoriti ovu instancu, svojom WRM prijavom.',
   app_cfg_conn: 'SSH veza na kojoj aplikacija radi',
@@ -1142,6 +1160,7 @@ Object.assign(LANGS.hr, {
         log.push({text, at: now});
         const level = {error: 'error', warn: 'warning', warning: 'warning', success: 'success'}[d.level || d.kind] || 'info';
         showToast((a.ui.title || a.name) + ': ' + text, level, 6000);
+        api('POST', apiBase(a) + '/instances/' + st.inst.id + '/notify', {level: d.level || d.kind || 'info', text}).catch(() => {});
         return;
       }
       case 'wrm:store.get':
@@ -1443,6 +1462,7 @@ Object.assign(LANGS.hr, {
         <button class="btn-sec btn-sm" onclick="wrmAddons.openPanel('${k}', ${i.id})">${esc(t('add_open'))}</button>
         ${i.mine || (i.shared && isAdmin()) ? `<button class="btn-sec btn-sm" onclick="wrmAddons.instRename('${k}', ${i.id})">${esc(t('add_inst_rename'))}</button>` : ''}
         ${app && (i.mine || (i.shared && isAdmin())) ? `<button class="btn-sec btn-sm" onclick="wrmAddons.appConfig('${k}', ${i.id})">⚙ ${esc(t('app_srv'))}</button>` : ''}
+        ${isAdmin() && (hasCap(a, 'notify') || hasCap(a, 'jobs')) ? `<button class="btn-sec btn-sm" onclick="wrmAddons.notifyRoutes('${k}', ${i.id})">🔔 ${esc(t('anr_btn'))}</button>` : ''}
         ${(a.secrets || []).length ? `<button class="btn-sec btn-sm" onclick="wrmAddons.secrets('${k}', ${i.id})">🔑 ${esc(t('add_sec'))}</button>` : ''}
         ${hasCap(a, 'store') ? `<button class="btn-sec btn-sm" onclick="wrmAddons.instExport('${k}', ${i.id})">${esc(t('add_inst_export'))}</button>
         <button class="btn-sec btn-sm" onclick="wrmAddons.instImport('${k}', ${i.id})">${esc(t('add_inst_import'))}</button>` : ''}
@@ -1875,6 +1895,62 @@ wrm -addon-dev ./my-addon</pre></div>
     m.classList.add('open');
   }
 
+  async function notifyRoutes(key, iid) {
+    const a = byKey(key);
+    if (!a) return;
+    let d, ch;
+    try {
+      d = await api('GET', apiBase(a) + '/instances/' + iid + '/notify/routes');
+      ch = await api('GET', '/api/notify');
+    } catch (e) { showToast(e.message, 'error', 8000); return; }
+    let m = $('addon-nr-modal');
+    if (!m) {
+      m = document.createElement('div');
+      m.id = 'addon-nr-modal';
+      m.className = 'modal-overlay';
+      m.style.zIndex = 9665;
+      document.body.appendChild(m);
+    }
+    const fld = 'background:var(--bg3);color:var(--text);border:1px solid var(--border);border-radius:6px;font-size:12px;padding:5px 7px;box-sizing:border-box;';
+    const cur = Object.fromEntries((d.routes || []).map(r => [r.channel, r.address || '']));
+    const list = (ch.channels || []);
+    const rows = list.length ? list.map(c => `<div style="display:flex;gap:8px;align-items:center;margin:4px 0;flex-wrap:wrap;">
+        <label style="font-size:12px;min-width:180px;"><input type="checkbox" data-nr-ch="${Number(c.id)}" ${c.id in cur ? 'checked' : ''}> ${esc(c.name)} <span style="color:var(--text3);">(${esc(c.kind)})</span></label>
+        ${c.user_address ? `<input data-nr-addr="${Number(c.id)}" value="${esc(cur[c.id] || '')}" placeholder="${esc(c.address_field || '')}" style="${fld}flex:1;min-width:160px;">` : ''}
+      </div>`).join('') : `<div class="setting-desc">${esc(t('anr_none'))}</div>`;
+    const lv = d.min_level || 'warn';
+    m.innerHTML = `<div class="modal" style="width:560px;max-width:calc(calc(100vw / var(--uiz, 1)) - 32px);max-height:calc(calc(100vh / var(--uiz, 1)) - 32px);overflow:auto;">
+      <h3>🔔 ${esc(tf('anr_t', {name: (a.ui && a.ui.title) || a.name}))}</h3>
+      <div class="hint-box">${esc(t('anr_d'))}</div>
+      <div style="margin-top:8px;">${rows}</div>
+      <div style="display:flex;gap:12px;align-items:center;margin-top:10px;flex-wrap:wrap;font-size:12px;">
+        <label>${esc(t('anr_level'))} <select id="anr-level" style="${fld}">${['info', 'warn', 'error'].map(x => `<option value="${x}" ${x === lv ? 'selected' : ''}>${esc(t('anr_l_' + x))}</option>`).join('')}</select></label>
+        ${hasCap(a, 'jobs') ? `<label><input type="checkbox" id="anr-jobs" ${d.jobs ? 'checked' : ''}> ${esc(t('anr_jobs'))}</label>` : ''}
+      </div>
+      <div style="display:flex;gap:6px;justify-content:flex-end;margin-top:12px;">
+        <button class="btn-sec" onclick="document.getElementById('addon-nr-modal').classList.remove('open')">${esc(t('add_ai_close'))}</button>
+        <button onclick="wrmAddons.notifyRoutesSave('${esc(key)}', ${Number(iid)})">${esc(t('app_cfg_save'))}</button>
+      </div></div>`;
+    m.classList.add('open');
+  }
+
+  async function notifyRoutesSave(key, iid) {
+    const a = byKey(key);
+    if (!a) return;
+    const routes = [];
+    document.querySelectorAll('#addon-nr-modal [data-nr-ch]').forEach(el => {
+      if (!el.checked) return;
+      const id = Number(el.dataset.nrCh), ad = document.querySelector('#addon-nr-modal [data-nr-addr="' + id + '"]');
+      routes.push({channel: id, address: ad ? ad.value.trim() : ''});
+    });
+    const jobs = $('anr-jobs');
+    try {
+      await api('PUT', apiBase(a) + '/instances/' + iid + '/notify/routes', {routes, min_level: $('anr-level').value, jobs: !!(jobs && jobs.checked)});
+      $('addon-nr-modal').classList.remove('open');
+      showToast(t('cf_saved'), 'success', 3000);
+    } catch (e) { showToast(e.message, 'error', 8000); }
+  }
+
   async function connFieldsSave(connId) {
     const fields = {};
     for (const line of ($('cf-fields').value || '').split(/\n/)) {
@@ -2178,7 +2254,7 @@ wrm -addon-dev ./my-addon</pre></div>
     if ($('addons-pane') && $('st-addons') && $('st-addons').classList.contains('active')) render();
   }
 
-  window.wrmAddons = {jobResume, connFields, connFieldsSave, appConfig, appSave, appRotate, boot, pane, install, toggle, remove, openPanel, run, aiPrompt, closeAIPrompt, copyPrompt, openAssistant, communityInstall, applyThemes, reload: after,
+  window.wrmAddons = {notifyRoutes, notifyRoutesSave, jobResume, connFields, connFieldsSave, appConfig, appSave, appRotate, boot, pane, install, toggle, remove, openPanel, run, aiPrompt, closeAIPrompt, copyPrompt, openAssistant, communityInstall, applyThemes, reload: after,
     draftInstall, draftDiff, draftDiscard, closeDraftDiff, windowChanged, windowGone, list: () => list.slice(),
     instNew, instRename, instDelete, instExport, instImport, otherDisable, otherRemove, netApprove, netRevoke, secrets, secretSave, secretClear,
     lintCheck, lintCopy, templates};

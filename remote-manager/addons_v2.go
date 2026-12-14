@@ -825,7 +825,7 @@ func addonInstancesHandler(w http.ResponseWriter, r *http.Request, userID int, a
 		}
 		return
 	}
-	if !rec.Enabled && oneOf(rest[1], "window", "secrets", "http", "chains", "app", "servers", "jobs", "history", "events") {
+	if !rec.Enabled && oneOf(rest[1], "window", "secrets", "http", "chains", "app", "servers", "jobs", "history", "events", "notify") {
 		addonFail(w, addonErrf("E_DISABLED", "The addon is disabled"), 409)
 		return
 	}
@@ -847,6 +847,9 @@ func addonInstancesHandler(w http.ResponseWriter, r *http.Request, userID int, a
 		return
 	case "jobs", "history", "events":
 		addonJobsHandler(w, r, userID, manage, rec, in, rest[1], rest[2:])
+		return
+	case "notify":
+		addonNotifyHandler(w, r, userID, admin, rec, in, rest[2:])
 		return
 	case "app":
 		addonAppHandler(w, r, userID, admin, manage, rec, in, rest[2:])

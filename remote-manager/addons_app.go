@@ -77,6 +77,8 @@ type addonAppConf struct {
 	ServersOwner int `json:"servers_owner,omitempty"`
 	// PausedJobs: checks paused after repeated failures, until someone resumes them.
 	PausedJobs []string `json:"paused_jobs,omitempty"`
+	// Notify: where addon notifications go (addons_notify.go).
+	Notify *addonNotifyConf `json:"notify,omitempty"`
 }
 
 var (
@@ -995,6 +997,7 @@ func addonAppHandler(w http.ResponseWriter, r *http.Request, userID int, admin, 
 		req.Port = conf.Port
 		req.ServersOwner = userID
 		req.PausedJobs = conf.PausedJobs
+		req.Notify = conf.Notify
 		if err := addonAppSaveConf(in.ID, req); err != nil {
 			jsonError(w, "Cannot save", 500)
 			return
