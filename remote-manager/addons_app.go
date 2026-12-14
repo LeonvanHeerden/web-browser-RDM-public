@@ -45,7 +45,7 @@ const (
 	addonAppCookieTTL   = 12 * time.Hour
 	addonAppBodyMax     = 16 << 20
 	addonAppCookieName  = "wrma_"
-	addonAppKeySecret   = "wrm.app_key"
+	addonAppSlotName    = "wrm.app"
 	addonAppDefaultRate = 3000
 	addonAppDefaultConc = 64
 )
@@ -162,7 +162,7 @@ func addonAppSaveConf(iid int, c addonAppConf) error {
 
 func addonAppKey(iid int) string {
 	var v string
-	if db.QueryRow(`SELECT value FROM addon_secrets WHERE instance_id=? AND user_id=0 AND name=?`, iid, addonAppKeySecret).Scan(&v) == nil && v != "" {
+	if db.QueryRow(`SELECT value FROM addon_secrets WHERE instance_id=? AND user_id=0 AND name=?`, iid, addonAppSlotName).Scan(&v) == nil && v != "" {
 		return decryptValue(v)
 	}
 	return ""
@@ -176,7 +176,7 @@ func addonAppNewKey(iid int, by string) error {
 	enc := encryptValue(hex.EncodeToString(b))
 	_, err := db.Exec(`INSERT INTO addon_secrets (instance_id, user_id, name, value, updated_at, updated_by) VALUES (?,0,?,?,?,?)
 		ON CONFLICT(instance_id, user_id, name) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at, updated_by=excluded.updated_by`,
-		iid, addonAppKeySecret, enc, nowRFC(), by)
+		iid, addonAppSlotName, enc, nowRFC(), by)
 	return err
 }
 
@@ -265,7 +265,7 @@ type addonAppRuntime struct {
 	connID    int
 	proxy     *httputil.ReverseProxy
 	listener  *http.Server
-	port      atomic.Int32
+	port      atomic.Int64
 	lastUse   atomic.Int64
 	active    atomic.Int32 // requests in flight, WebSockets included
 	inflight  atomic.Int32 // HTTP requests in flight, WebSockets not counted
@@ -428,7 +428,7 @@ func addonAppEnsureListener(iid int, conf *addonAppConf) (int, error) {
 			ReadHeaderTimeout: 30 * time.Second, IdleTimeout: 120 * time.Second, MaxHeaderBytes: 64 << 10,
 		}
 		rt.listener = srv
-		rt.port.Store(int32(p))
+		rt.port.Store(int64(p))
 		go func() {
 			var err error
 			if appTLSCertFile != "" {
