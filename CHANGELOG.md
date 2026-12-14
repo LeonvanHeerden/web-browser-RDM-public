@@ -1,3 +1,15 @@
+## [14.16.0] - 2026-12-14
+
+### Added
+- **Addons: internal web apps (`app.proxy`).** An apiVersion 2 organisation addon declares `app` (`port`, `path`, `websocket`, `streaming`, `identity`, `healthPath`, `stepUpPaths`). Each instance is bound to an SSH connection an administrator picks (**⚙ Server**); WRM dials `127.0.0.1:<port>` through it (jump hosts and proxies included) and serves the app on its own origin: a port per instance from `addon_app_ports`, or `app-<instance>.<addon_app_domain>`. HTTP/1.1 and WebSocket, unbuffered streaming, 16 MB request bodies, per-instance rate and concurrency limits, idle close after `addon_app_idle_minutes` (an open WebSocket counts as activity).
+- **Access to the app origin** only with a one-time ticket from WRM, turned into an HttpOnly cookie bound to user, instance and WRM sign-in session (12 h); signing out ends it. Cross-origin posts and WebSockets are refused. Responses keep the app's CSP and add `connect-src 'self'` and `frame-ancestors <WRM>`; `X-Frame-Options` is removed. HttpOnly app cookies are kept per instance; cookies that would shadow WRM's are dropped.
+- **Identity, roles and step-up.** With `app.identity` every request carries `Authorization: Bearer <instance key>`, `X-WRM-User`, `X-WRM-User-Id`, `X-WRM-Role`, `X-WRM-Instance` (browser copies are stripped). Instance key: random, encrypted, rotatable. Roles per instance from WRM roles, teams or users (`viewer` cannot send non-GET requests). Optional step-up: changes need a WRM confirmation within N hours.
+- **Audit:** `addon.app_open`, `addon.app_close`, `addon.app_request` (every non-GET), `addon.app_configured`, `addon.app_key_rotated`.
+- **`distribution: private`** in addon.json: such an addon is never installed from the community registry.
+- Lint and schema know `app.proxy`, `app` and `distribution`; new codes `E_APP_PORT`, `E_APP_TUNNEL`, `E_APP_IDENTITY`, `E_PRIVATE`. Coded manifest errors keep their code on install.
+- Settings `addon_app_ports`, `addon_app_domain`, `addon_app_idle_minutes`; WRM's CSP allows framing the app origins.
+- Tests: `addons_app_test.go` (fake app behind the test SSH server: identity headers, cookies, WebSocket, roles, step-up, sign-out, port and domain mode, key rotation).
+
 ## [14.15.9] - 2026-12-14
 
 ### Fixed

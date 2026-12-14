@@ -1,14 +1,22 @@
-## Web Remote Manager PRO v14.15.9 — Double-click opens connections again
+## Web Remote Manager PRO v14.16.0 — Internal web apps as addons
 
-### Fixed
+### Added
 
-- **Double-click on a connection opens it again**: a click in the connection tree redrew the tree, so in some browsers the double-click got lost. Single click, Ctrl+click selection and touch screens work as before.
+- **Internal web apps in WRM windows**: an addon can show a web UI that runs on one of your servers at `127.0.0.1` only. An administrator picks the server per instance (**⚙ Server** in Settings → Addons); WRM reaches it over SSH and shows it on its own port or host name, with live views over WebSocket.
+- **Used only through WRM**: the app opens only with your WRM sign-in, learns your user name and role (viewer, operator, admin) together with a per-instance key, can ask for a fresh password and 2FA confirmation before changes, and every change is in WRM's audit log.
+- **Private addons**: `"distribution": "private"` keeps an addon out of the community registry. The addon checker knows the new fields.
 
 ### Upgrade
 
-Use WRM's update action or replace the executable/container with the matching [v14.15.9](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.15.9) download. No database or setting changes.
+Use WRM's update action or replace the executable/container with the matching [v14.16.0](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.16.0) download. Apps open ports from `18780-18879` on WRM's host when used (setting *App ports*); see [UPGRADING](docs/UPGRADING.md).
 
 [Full changelog](CHANGELOG.md)
+
+## Included from v14.15.9 — Double-click opens connections again
+
+#### Fixed
+
+- **Double-click on a connection opens it again**: a click in the connection tree redrew the tree, so in some browsers the double-click got lost. Single click, Ctrl+click selection and touch screens work as before.
 
 ## Included from v14.15.8 — Fewer rough edges under load and in shared rooms
 
