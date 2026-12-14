@@ -10,8 +10,8 @@ import (
 // Addon notifications: admin routes, minimum level, dedupe, rate limit and check state changes.
 func TestAddonNotifyRoutes(t *testing.T) {
 	srv := newTestServer(t)
-	admin := newTestUser(t, srv, "notify-admin", true)
-	user := newTestUser(t, srv, "notify-user", false)
+	admin := newTestUser(t, srv, "addon-notify-admin", true)
+	user := newTestUser(t, srv, "addon-notify-user", false)
 	setSetting("notifications_enabled", "1")
 	now := time.Now().UTC().Format(time.RFC3339)
 	res, err := db.Exec(`INSERT INTO notify_channels (name, kind, config, enabled, user_address, created_at, updated_at) VALUES ('hook','webhook','{}',1,0,?,?)`, now, now)
