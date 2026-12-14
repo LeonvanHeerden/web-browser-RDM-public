@@ -2,6 +2,10 @@
 
 The [README](../README.md) shows the five latest versions. Earlier highlights are kept here, newest first; every change is in the [changelog](../CHANGELOG.md), and upgrade notes per version are in [UPGRADING.md](UPGRADING.md).
 
+## What's new in v14.15.5
+
+**Interface size no longer breaks the mouse.** With *Settings → Appearance → Interface size* other than 100 % (or a scaled Workboard tile), selecting text in an SSH terminal picked the wrong lines, often empty ones near the bottom; windows, panels and the sidebar moved faster than the pointer; dialogs and their ▁ ⤢ buttons ran off the screen; and the page could shift up and down while working in a remote desktop. All of this now follows the pointer at every size. Remote desktops also release held keys when you switch away, keep Esc and Alt+N for the remote side, and WRM warns before closing a tab with an open desktop.
+
 ## What's new in v14.15.4
 
 **No false "sign in to WRM again".** When another entry called `wrm` (an old Claude Code server or a claude.ai connector to a LAN address) showed *needs authentication*, AI apps told you to sign in to WRM although WRM worked. WRM and the Claude plugin 1.2.7 now have the AI check with WRM's own tools first and ask for a sign-in only when WRM itself refuses the access.

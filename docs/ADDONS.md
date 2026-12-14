@@ -193,6 +193,41 @@ A chain in `wrm:chain`:
 - *Check now* (`wrm:chains.check`) shares the limit of the Chains window (20 a minute per user), waits up to 90 seconds and is audited as `chain.checked` with the addon and instance.
 - With `wrm-bridge.js`: `await wrm.chains()`, `await wrm.chain(id)`, `await wrm.chainCheck(id)`.
 
+## Internal web apps (app.proxy)
+
+For a web UI that already runs on a server WRM manages and listens only on `127.0.0.1` there (a monitoring console, a test tool, a NOC page). The app is shown in a WRM window and is used only through WRM: WRM sign-in and 2FA, WRM users and roles, WRM audit.
+
+```json
+{
+  "apiVersion": 2,
+  "id": "example.internal-app",
+  "name": "Internal app",
+  "version": "1.0.0",
+  "capabilities": ["app.proxy"],
+  "distribution": "private",
+  "app": {
+    "port": 8080,
+    "path": "/",
+    "websocket": true,
+    "streaming": true,
+    "identity": true,
+    "healthPath": "/api/v1/status",
+    "stepUpPaths": ["/api/v1/admin"]
+  },
+  "ui": { "title": "Internal app", "defaultSize": { "w": 1280, "h": 800 }, "minSize": { "w": 640, "h": 420 } }
+}
+```
+
+- **Instance = addon + server.** Organisation addons only. An administrator adds an instance and, with **⚙ Server**, picks the SSH connection the app runs on. WRM always connects to `127.0.0.1:<app.port>` as seen from that server, through the connection's jump hosts and proxy; the manifest cannot name another host.
+- **Own origin.** The app is served on an origin of its own, never WRM's: a port per instance from **App ports** (`addon_app_ports`, default `18780-18879`, open it in the firewall), or `app-<instance>.<App domain>` (`addon_app_domain`, wildcard DNS and certificate; use this behind a reverse proxy). The window is an iframe with `allow-scripts allow-same-origin allow-forms allow-downloads`, which is safe only because that origin is separate. HttpOnly cookies of the app are kept per instance (WRM renames them `a<instance>_<name>` in the browser), a cookie that would shadow one of WRM's is dropped, and the app's own CSP is kept, with `connect-src 'self'` and `frame-ancestors <WRM>` added.
+- **Access.** Opening the window gives the browser a one-time ticket (60 s) that the app origin turns into an HttpOnly cookie bound to the user, the instance and the WRM sign-in session (12 h). Without it the origin answers 401; signing out of WRM or losing access ends it. Cross-origin form posts and WebSockets are refused.
+- **Transport.** HTTP/1.1 and WebSocket, bodies streamed without buffering (chunked, `multipart/x-mixed-replace`, long polls), request bodies up to 16 MB. Per instance: 3000 requests a minute and 64 at once by default (set in ⚙ Server); WebSocket frames are not counted. The SSH transport closes after `addon_app_idle_minutes` (30) without requests; an open WebSocket keeps it up.
+- **Identity (`app.identity`).** Every request carries `Authorization: Bearer <instance key>`, `X-WRM-User`, `X-WRM-User-Id`, `X-WRM-Role` and `X-WRM-Instance`. WRM strips these headers from browser requests first. The instance key is random, encrypted in WRM and rotatable (⚙ Server → *Rotate instance key*); the app must trust the identity headers only together with it, and may keep its own login otherwise.
+- **Roles.** Per instance: *App administrators* and *App operators* as `role:<WRM role>`, `team:<name>` or `user:<name>` (defaults `role:admin` and `role:operator`); everybody else who can open the instance is a `viewer`, and WRM refuses their non-GET requests. WRM can only judge HTTP methods: actions an app takes over WebSocket messages must check `X-WRM-Role` itself.
+- **Step-up.** Optional per instance: changes (every non-GET request, or only `app.stepUpPaths`) need a WRM confirmation (password and 2FA) within N hours. The proxy answers `403 {"step_up": true}` and the WRM window shows *Confirm*.
+- **Audit.** `addon.app_open`, `addon.app_close`, `addon.app_request` (every non-GET: user, instance, method, path, status, duration, role), `addon.app_configured`, `addon.app_key_rotated`.
+- **Health.** With `healthPath` the window shows when the app stops answering.
+
 ## Approvals and updates
 
 Enabling an addon approves its permission sheet. An update that asks for **more** (a new capability, a larger store, a shared store, more server exports) is installed but stays **off until the sheet is approved again**; the new lines are marked. An update that asks for the same or less keeps the addon enabled.
@@ -230,6 +265,10 @@ Every refusal of the API carries `{error, code, hint}`:
 | `E_LIMIT_RATE` | too many requests (120 a minute, 20 at once), or too many checks now |
 | `E_CHAINS_OFF` | an administrator turned Chains off |
 | `E_CHAIN_BUSY` | the chain is being checked right now |
+| `E_APP_PORT` | the `app` block is missing or invalid (port, paths), or used without `app.proxy` / apiVersion 2 |
+| `E_APP_TUNNEL` | the instance has no server yet, the SSH connection failed, the app does not answer, or no app origin is configured |
+| `E_APP_IDENTITY` | `app.stepUpPaths` is invalid |
+| `E_PRIVATE` | a `distribution: private` addon offered by the community registry |
 
 In the panel, `wrm:store` answers carry the same codes, and *Diagnostics* lists the last 20 bridge errors (`E_BRIDGE`, `E_LIMIT_RATE`, …).
 

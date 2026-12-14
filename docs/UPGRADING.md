@@ -2,6 +2,13 @@
 
 In general: replace the executable, AppImage or container image and keep the database and the encryption key. Database changes are additive, so the previous version still starts on the database after an upgrade. The notes below list what changes per version, newest first; see also the [changelog](../CHANGELOG.md).
 
+## Upgrading from v14.15.9
+
+- Database: `addon_instances` gets the column `app_conf` (added on start; older versions ignore it). The instance key of an app is kept with the addon secrets (`wrm.app`).
+- New settings `addon_app_ports` (default `18780-18879`), `addon_app_domain` (empty) and `addon_app_idle_minutes` (30). Ports are opened only when someone opens an app window; set `addon_app_ports` empty to never open them.
+- WRM's own CSP gets `frame-src 'self'` plus the app origins (port mode: any port of WRM's host name; domain mode: `*.<addon_app_domain>`).
+- Requests whose host is `app-<n>.<addon_app_domain>` go to the app proxy, not to WRM.
+
 ## Upgrading from v14.15.8
 
 - No database or setting changes.

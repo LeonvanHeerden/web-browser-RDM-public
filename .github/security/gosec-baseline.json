@@ -273,6 +273,9 @@
   "G706 safego.go log.Printf(\"panic in %s (recovered): %v\\n%s\", name, r, debug.Stack())",
   "G706 main.go log.Printf(\"database conflict: %s\", logged)",
   "G706 main.go log.Printf(\"database busy: %s\", logged)",
-  "G706 main.go log.Printf(\"database error: %s\", logged)"
+  "G706 main.go log.Printf(\"database error: %s\", logged)",
+  "G124 addons_app.go http.SetCookie(w, &http.Cookie{Name: addonAppCookieName + strconv.Itoa(iid), Value: addonAppCookieValue(t.uid, iid, t.sid, t.origin, exp),",
+  "G710 addons_app.go http.Redirect(w, r, next, http.StatusSeeOther)",
+  "G706 addons_app.go log.Printf(\"Addon app instance %d: transport closed (%s)\", iid, why)"
  ]
 }

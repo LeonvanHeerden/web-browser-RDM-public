@@ -17,7 +17,7 @@
     "homepage": { "type": "string" },
     "capabilities": {
       "type": "array", "minItems": 1, "maxItems": 8, "uniqueItems": true,
-      "items": { "enum": ["ui.panel", "ui.theme", "store", "notify", "http", "chains.read", "server.wasm"] },
+      "items": { "enum": ["ui.panel", "ui.theme", "store", "notify", "http", "chains.read", "app.proxy", "server.wasm"] },
       "description": "The grant list. Every block needs its capability and every capability its block."
     },
     "ui": {
@@ -30,6 +30,20 @@
         "defaultSize": { "$ref": "#/$defs/size" },
         "minSize": { "$ref": "#/$defs/size" },
         "themes": { "type": "array", "maxItems": 16, "items": { "$ref": "#/$defs/theme" } }
+      }
+    },
+    "distribution": { "enum": ["private", "public"], "description": "private: installed from a ZIP by an administrator, never uploaded to or installed from the community registry." },
+    "app": {
+      "type": "object", "additionalProperties": false, "required": ["port"],
+      "description": "An internal web app at 127.0.0.1:port of the server an administrator picks per instance (app.proxy capability, organisation addons). WRM reaches it over SSH and shows it on its own origin.",
+      "properties": {
+        "port": { "type": "integer", "minimum": 1, "maximum": 65535 },
+        "path": { "type": "string", "pattern": "^/", "description": "First page, default /." },
+        "websocket": { "type": "boolean", "description": "Allow WebSocket upgrades." },
+        "streaming": { "type": "boolean", "description": "Streaming bodies (chunked, multipart/x-mixed-replace, long polls); always passed through unbuffered." },
+        "identity": { "type": "boolean", "description": "Send Authorization: Bearer <instance key>, X-WRM-User, X-WRM-User-Id, X-WRM-Role, X-WRM-Instance." },
+        "healthPath": { "type": "string", "pattern": "^/" },
+        "stepUpPaths": { "type": "array", "maxItems": 32, "items": { "type": "string", "pattern": "^/" }, "description": "Paths that need a fresh WRM confirmation when the instance asks for step-up; default every non-GET request." }
       }
     },
     "store": {

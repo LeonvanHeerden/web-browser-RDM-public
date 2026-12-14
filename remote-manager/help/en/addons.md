@@ -4,7 +4,7 @@ title: Addons
 section: Personalise
 order: 120
 summary: Extend WRM with addons (panels, themes, server code), install from the community list or build your own with AI.
-keywords: addon, addons, plugin, extension, install, zip, community, theme, panel, wasm, build addon, develop, permissions, instance
+keywords: addon, addons, app proxy, internal web app, plugin, extension, install, zip, community, theme, panel, wasm, build addon, develop, permissions, instance
 ui: #st-addons, #addons-pane
 open: addons
 ---
@@ -18,6 +18,9 @@ An addon is a ZIP with `addon.json`: a panel (window), colour themes and, for or
 
 ## Use
 *Open panel* opens it as a window on the canvas (or dock it as a panel). **Instances** keep separate settings, for example one *Server metrics* per cluster.
+
+## Internal web apps
+An addon with **app.proxy** shows a web app that runs on one of your servers at `127.0.0.1` (for example a monitoring console). An administrator adds an instance and picks the server with **⚙ Server**, sets who is *app administrator* or *operator* (everybody else only reads) and, if wanted, a fresh confirmation for changes. The app opens on its own port or host name (administrator settings *App ports* or *App domain*), only with your WRM sign-in, and every change is in the audit log.
 
 ## Build your own
 - **With AI:** ask the AI assistant (or an AI app over MCP) to build an addon; it writes a **draft** that you review as a diff in Settings → Addons and install yourself.

@@ -175,7 +175,7 @@ func TestV130AddonUIHooks(t *testing.T) {
 			t.Errorf("addons.js lacks %s", want)
 		}
 	}
-	if strings.Contains(a, "allow-same-origin") {
+	if !addonsJSPanelSandboxOK(a) {
 		t.Error("a panel must never get allow-same-origin")
 	}
 }

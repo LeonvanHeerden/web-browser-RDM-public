@@ -404,7 +404,36 @@ Object.assign(LANGS.en, {
   add_tpl_server: 'server code, administrators only',
   add_tpl_ai: 'For an AI writing an addon:',
   add_tpl_schema: 'manifest schema (JSON)',
-  add_tpl_llms: 'llms.txt guide'
+  add_tpl_llms: 'llms.txt guide',
+  add_perm_app: 'Show an internal web app that listens at 127.0.0.1:{port} on the server an administrator picks per instance. WRM reaches it over that SSH connection and shows it on its own origin.',
+  add_perm_app_identity: 'The app learns who opens it: WRM user name, role in the app (viewer, operator, admin) and the instance.',
+  app_srv: 'Server',
+  app_cfg_t: 'App: {name} · {instance}',
+  app_cfg_d: 'WRM reaches 127.0.0.1:{port} of this server over SSH and shows the app on its own origin. Only users who can open this instance get in, with their WRM sign-in.',
+  app_cfg_conn: 'SSH connection the app runs on',
+  app_cfg_admins: 'App administrators',
+  app_cfg_ops: 'App operators (start, stop, change)',
+  app_cfg_roles_d: 'One per line: role:admin, role:operator, team:<name> or user:<name>. Everybody else who can open the instance is a viewer (read only).',
+  app_cfg_stepup: 'Confirm again (password and 2FA) for changes, valid for hours (0 = off)',
+  app_cfg_rate: 'Requests per minute',
+  app_cfg_conc: 'Parallel requests',
+  app_cfg_save: 'Save',
+  app_cfg_rotate: 'Rotate instance key',
+  app_cfg_rotate_q: 'Rotate the key WRM sends to this app? The app must accept the new key.',
+  app_cfg_rotated: 'The instance key was rotated',
+  app_cfg_saved: 'Saved',
+  app_no_conf: 'An administrator has not picked the server of this app yet (Settings → Addons → Instances → Server).',
+  app_no_inst: 'There is no instance of this app yet. An administrator adds one in Settings → Addons.',
+  app_stepup: 'This change needs a fresh confirmation in WRM.',
+  app_stepup_btn: 'Confirm',
+  app_offline: 'The app does not answer its health check on the server.',
+  app_role: 'Your role: {role}',
+  p_addon_app_ports: 'App ports',
+  p_addon_app_ports_d: 'Each internal web app (app.proxy) gets its own port from this range on WRM\'s host, so its cookies and storage never reach WRM or another app. Open the range in the firewall. Empty: off, unless App domain is set.',
+  p_addon_app_domain: 'App domain',
+  p_addon_app_domain_d: 'Instead of ports: each app opens at app-<instance>.<this domain> (needs wildcard DNS and a wildcard certificate, also behind a reverse proxy). Example: apps.wrm.example.com.',
+  p_addon_app_idle_minutes: 'App tunnel idle limit (minutes)',
+  p_addon_app_idle_minutes_d: 'The SSH tunnel of an app closes after this long without requests. An open live view (WebSocket) keeps it open.'
 });
 Object.assign(LANGS.hr, {
   add_dev: 'Alati za razvoj',
@@ -425,7 +454,36 @@ Object.assign(LANGS.hr, {
   add_tpl_server: 'kôd na serveru, samo administratori',
   add_tpl_ai: 'Za AI koji piše dodatak:',
   add_tpl_schema: 'shema manifesta (JSON)',
-  add_tpl_llms: 'vodič llms.txt'
+  add_tpl_llms: 'vodič llms.txt',
+  add_perm_app: 'Prikazati internu web aplikaciju koja sluša na 127.0.0.1:{port} servera koji administrator odabere za svaku instancu. WRM joj pristupa preko te SSH veze i prikazuje je na zasebnom originu.',
+  add_perm_app_identity: 'Aplikacija saznaje tko je otvara: WRM korisničko ime, ulogu u aplikaciji (viewer, operator, admin) i instancu.',
+  app_srv: 'Server',
+  app_cfg_t: 'Aplikacija: {name} · {instance}',
+  app_cfg_d: 'WRM preko SSH-a pristupa adresi 127.0.0.1:{port} ovog servera i prikazuje aplikaciju na zasebnom originu. Ulaze samo korisnici koji smiju otvoriti ovu instancu, svojom WRM prijavom.',
+  app_cfg_conn: 'SSH veza na kojoj aplikacija radi',
+  app_cfg_admins: 'Administratori aplikacije',
+  app_cfg_ops: 'Operateri aplikacije (pokretanje, zaustavljanje, promjene)',
+  app_cfg_roles_d: 'Jedan po retku: role:admin, role:operator, team:<ime> ili user:<ime>. Svi ostali koji smiju otvoriti instancu su promatrači (samo čitanje).',
+  app_cfg_stepup: 'Ponovna potvrda (lozinka i 2FA) za promjene, vrijedi sati (0 = isključeno)',
+  app_cfg_rate: 'Zahtjeva u minuti',
+  app_cfg_conc: 'Istodobnih zahtjeva',
+  app_cfg_save: 'Spremi',
+  app_cfg_rotate: 'Zamijeni ključ instance',
+  app_cfg_rotate_q: 'Zamijeniti ključ koji WRM šalje ovoj aplikaciji? Aplikacija mora prihvatiti novi ključ.',
+  app_cfg_rotated: 'Ključ instance je zamijenjen',
+  app_cfg_saved: 'Spremljeno',
+  app_no_conf: 'Administrator još nije odabrao server ove aplikacije (Postavke → Dodaci → Instance → Server).',
+  app_no_inst: 'Ova aplikacija još nema instancu. Administrator je dodaje u Postavke → Dodaci.',
+  app_stepup: 'Ova promjena traži novu potvrdu u WRM-u.',
+  app_stepup_btn: 'Potvrdi',
+  app_offline: 'Aplikacija ne odgovara na provjeru zdravlja na serveru.',
+  app_role: 'Vaša uloga: {role}',
+  p_addon_app_ports: 'Portovi aplikacija',
+  p_addon_app_ports_d: 'Svaka interna web aplikacija (app.proxy) dobiva vlastiti port iz ovog raspona na WRM računalu, pa njezini kolačići i spremište nikad ne dolaze do WRM-a ni do druge aplikacije. Otvorite raspon u vatrozidu. Prazno: isključeno, osim ako je postavljena domena aplikacija.',
+  p_addon_app_domain: 'Domena aplikacija',
+  p_addon_app_domain_d: 'Umjesto portova: svaka se aplikacija otvara na app-<instanca>.<ova domena> (treba wildcard DNS i wildcard certifikat, radi i iza reverse proxyja). Primjer: apps.wrm.example.com.',
+  p_addon_app_idle_minutes: 'Gašenje tunela aplikacije (minuta)',
+  p_addon_app_idle_minutes_d: 'SSH tunel aplikacije zatvara se nakon ovoliko vremena bez zahtjeva. Otvoren prikaz uživo (WebSocket) drži ga otvorenim.'
 });
 
 (function () {
@@ -655,7 +713,9 @@ Object.assign(LANGS.hr, {
 
   function openPanel(key, instanceId) {
     const a = byKey(key);
-    if (!a || !a.enabled || !a.ui || !a.ui.panel) return;
+    if (!a || !a.enabled) return;
+    if (hasCap(a, 'app.proxy')) return openV2(a, instanceId);
+    if (!a.ui || !a.ui.panel) return;
     if ((a.apiVersion || 1) >= 2) return openV2(a, instanceId);
     const have = openWins[key];
     if (have && typeof winObjects !== 'undefined' && winObjects.some(w => w.id === have.id && w.el)) {
@@ -705,6 +765,7 @@ Object.assign(LANGS.hr, {
     let inst = instanceId ? insts.find(i => i.id === instanceId) : (insts.find(i => i.mine) || insts.find(i => i.shared));
     if (!inst) {
       if (instanceId) return;
+      if (hasCap(a, 'app.proxy')) { showToast(t('app_no_inst'), 'warning', 8000); return; }
       try {
         const d = await api('POST', apiBase(a) + '/instances', {name: t('add_inst_default')});
         insts = await loadInstances(a);
@@ -722,8 +783,8 @@ Object.assign(LANGS.hr, {
     if (typeof addWindow !== 'function') return;
     const wo = addWindow({mode: 'addon-panel'});
     wo.addonPanel = keyOf(a);
-    wo.addonTitle = (a.ui.title || a.name) + (insts.length > 1 ? ' · ' + inst.name : '');
-    const st = {a, inst, wo, frame: null, ready: false, revoked: false, secureBridge: false, bridgeToken: '', bridgePort: null, frameGeneration: 0, started: 0, beat: 0, diag: [], dropped: 0, visible: true, saveT: 0, restoring: !!opts.restore};
+    wo.addonTitle = ((a.ui && a.ui.title) || a.name) + (insts.length > 1 ? ' · ' + inst.name : '');
+    const st = {a, inst, wo, app: hasCap(a, 'app.proxy'), frame: null, ready: false, revoked: false, secureBridge: false, bridgeToken: '', bridgePort: null, frameGeneration: 0, started: 0, beat: 0, diag: [], dropped: 0, visible: true, saveT: 0, restoring: !!opts.restore};
     v2.set(wo.id, st);
     const tt = $('wt-' + wo.id);
     if (tt) tt.textContent = '▣ ' + wo.addonTitle;
@@ -805,7 +866,67 @@ Object.assign(LANGS.hr, {
     }, open ? 500 : 0);
   }
 
+  // ── app.proxy windows ──────────────────────────────
+  // The app runs on its own origin (a port or a host name per instance), so the frame may
+  // run with its own origin: it is never WRM's origin. WRM opens it with a one-time ticket
+  // and then only watches it: health, and a step-up the proxy asked for.
+  async function loadApp(st) {
+    const wc = $('wc-' + st.wo.id);
+    if (!wc) return;
+    if (st.frame) st.frame.remove();
+    st.frame = null;
+    banner(st, null);
+    st.ready = true;
+    st.beat = Date.now();
+    const base = apiBase(st.a) + '/instances/' + st.inst.id + '/app';
+    let d;
+    try { d = await api('POST', base + '/open', {}); } catch (e) {
+      const msg = /not picked/.test(e.message) ? t('app_no_conf') : e.message;
+      wc.innerHTML = `<div class="hint-box" style="margin:14px;">${esc(msg)}</div>`;
+      return;
+    }
+    wc.innerHTML = '';
+    const f = document.createElement('iframe');
+    f.className = 'addon-app-frame';
+    f.setAttribute('sandbox', 'allow-scripts allow-same-origin allow-forms allow-downloads');
+    f.setAttribute('referrerpolicy', 'no-referrer');
+    f.setAttribute('allow', 'fullscreen');
+    f.style.cssText = 'width:100%;height:100%;border:0;display:block;background:#fff';
+    f.src = d.url;
+    st.frame = f;
+    st.appRole = d.role;
+    wc.appendChild(f);
+    clearInterval(st.appPoll);
+    st.appPoll = setInterval(() => appStatus(st), 10000);
+  }
+
+  async function appStatus(st) {
+    if (!st.wo.el) { clearInterval(st.appPoll); return; }
+    st.beat = Date.now();
+    let d;
+    try { d = await api('GET', apiBase(st.a) + '/instances/' + st.inst.id + '/app/status'); } catch (_) { return; }
+    const wc = $('wc-' + st.wo.id);
+    let b = $('app-note-' + st.wo.id);
+    const note = d.step_up_wanted ? 'stepup' : d.online === false ? 'offline' : '';
+    if (!note) { if (b) b.remove(); return; }
+    if (!b && wc) {
+      b = document.createElement('div');
+      b.id = 'app-note-' + st.wo.id;
+      b.style.cssText = 'position:absolute;left:8px;right:8px;top:8px;z-index:5;display:flex;gap:8px;align-items:center;background:var(--bg2);border:1px solid var(--yellow);border-radius:8px;padding:6px 10px;font-size:12px;';
+      wc.appendChild(b);
+    }
+    if (!b) return;
+    b.innerHTML = note === 'stepup'
+      ? `<span style="flex:1;">${esc(t('app_stepup'))}</span><button class="btn-sec btn-sm" id="app-su-${st.wo.id}">${esc(t('app_stepup_btn'))}</button>`
+      : `<span style="flex:1;">${esc(t('app_offline'))}</span>`;
+    const btn = $('app-su-' + st.wo.id);
+    if (btn) btn.onclick = async () => {
+      if (typeof window.wrmStepUp === 'function' && await window.wrmStepUp({action: 'addon app'})) b.remove();
+    };
+  }
+
   function loadFrame(st) {
+    if (st.app) return loadApp(st);
     const wc = $('wc-' + st.wo.id);
     if (!wc) return;
     if (st.bridgePort) { try { st.bridgePort.close(); } catch (_) {} }
@@ -941,7 +1062,7 @@ Object.assign(LANGS.hr, {
   setInterval(() => {
     const now = Date.now();
     for (const st of v2.values()) {
-      if (!st.wo.el) continue;
+      if (!st.wo.el || st.app) continue;
       if (!st.ready) { if (now - st.started > 5000) banner(st, 'start'); }
       else if (now - st.beat > 45000) banner(st, 'hang');
       else if (st.banner === 'hang') banner(st, null);
@@ -1087,7 +1208,10 @@ Object.assign(LANGS.hr, {
   function windowGone(wo) {
     const st = v2.get(wo.id);
     if (!st) return;
-    post(st, {type: 'wrm:visibility', visible: false});
+    if (st.app) {
+      clearInterval(st.appPoll);
+      fetch(apiBase(st.a) + '/instances/' + st.inst.id + '/app/close', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: '{}'}).catch(() => {});
+    } else post(st, {type: 'wrm:visibility', visible: false});
     saveWindow(st, false);
     v2.delete(wo.id);
   }
@@ -1125,7 +1249,7 @@ Object.assign(LANGS.hr, {
   // Windows that were open come back after a reload or on another device.
   async function restoreWindows() {
     for (const a of list) {
-      if (!a.enabled || (a.apiVersion || 1) < 2 || !a.ui || !a.ui.panel) continue;
+      if (!a.enabled || (a.apiVersion || 1) < 2 || ((!a.ui || !a.ui.panel) && !hasCap(a, 'app.proxy'))) continue;
       let insts;
       try { insts = await loadInstances(a); } catch (_) { continue; }
       for (const inst of insts) if (inst.window && inst.window.open) await openV2(a, inst.id, {restore: true});
@@ -1167,6 +1291,7 @@ Object.assign(LANGS.hr, {
     if (kind === 'store') return tf(extra === 'shared' ? 'add_perm_store_shared' : 'add_perm_store', {kb: val});
     if (kind === 'notify') return t('add_perm_notify');
     if (kind === 'chains') return t('add_perm_chains');
+    if (kind === 'app') return tf('add_perm_app', {port: val}) + (extra === 'identity' ? ' ' + t('add_perm_app_identity') : '');
     if (kind === 'server') return tf('add_perm_server', {exports: (val || '').split(',').join(', ')});
     return tf('add_perm_other', {p});
   }
@@ -1212,13 +1337,15 @@ Object.assign(LANGS.hr, {
   function pill(text) { return `<span class="pill">${esc(text)}</span>`; }
 
   function instancesHTML(a) {
-    if (!a.enabled || (a.apiVersion || 1) < 2 || !a.ui || !a.ui.panel) return '';
+    const app = hasCap(a, 'app.proxy');
+    if (!a.enabled || (a.apiVersion || 1) < 2 || ((!a.ui || !a.ui.panel) && !app)) return '';
     const k = esc(keyOf(a)), insts = instCache[keyOf(a)] || [];
     const rows = insts.map(i => `<div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin:4px 0;">
         <b style="font-size:12px;">${esc(i.name)}</b> ${pill(i.shared ? t('add_inst_shared') : i.mine ? t('add_inst_mine') : (i.owner || ''))}
         <span style="flex:1;"></span>
         <button class="btn-sec btn-sm" onclick="wrmAddons.openPanel('${k}', ${i.id})">${esc(t('add_open'))}</button>
         ${i.mine || (i.shared && isAdmin()) ? `<button class="btn-sec btn-sm" onclick="wrmAddons.instRename('${k}', ${i.id})">${esc(t('add_inst_rename'))}</button>` : ''}
+        ${app && (i.mine || (i.shared && isAdmin())) ? `<button class="btn-sec btn-sm" onclick="wrmAddons.appConfig('${k}', ${i.id})">⚙ ${esc(t('app_srv'))}</button>` : ''}
         ${(a.secrets || []).length ? `<button class="btn-sec btn-sm" onclick="wrmAddons.secrets('${k}', ${i.id})">🔑 ${esc(t('add_sec'))}</button>` : ''}
         ${hasCap(a, 'store') ? `<button class="btn-sec btn-sm" onclick="wrmAddons.instExport('${k}', ${i.id})">${esc(t('add_inst_export'))}</button>
         <button class="btn-sec btn-sm" onclick="wrmAddons.instImport('${k}', ${i.id})">${esc(t('add_inst_import'))}</button>` : ''}
@@ -1234,7 +1361,7 @@ Object.assign(LANGS.hr, {
 
   function rowHTML(a) {
     const admin = isAdmin(), k = esc(keyOf(a));
-    const panel = a.ui && a.ui.panel;
+    const panel = (a.ui && a.ui.panel) || hasCap(a, 'app.proxy');
     const btns = [];
     if (panel && a.enabled) btns.push(`<button class="btn-sec btn-sm" onclick="wrmAddons.openPanel('${k}')">${esc(t('add_open'))}</button>`);
     if (canManage(a)) {
@@ -1558,6 +1685,64 @@ wrm -addon-dev ./my-addon</pre></div>
   }
 
   // ── secrets ──────────────────────────────────────────
+  async function appConfig(key, iid) {
+    const a = byKey(key), inst = (instCache[key] || []).find(x => x.id === iid);
+    if (!a) return;
+    const base = apiBase(a) + '/instances/' + iid + '/app';
+    let d;
+    try { d = await api('GET', base); } catch (e) { showToast(e.message, 'error', 8000); return; }
+    let m = $('addon-app-modal');
+    if (!m) {
+      m = document.createElement('div');
+      m.id = 'addon-app-modal';
+      m.className = 'modal-overlay';
+      m.style.zIndex = 9665;
+      document.body.appendChild(m);
+    }
+    const ssh = (typeof conns !== 'undefined' ? conns : []).filter(c => String(c.protocol || '').toUpperCase() === 'SSH');
+    const opts = `<option value="0">—</option>` + ssh.map(c => `<option value="${c.id}" ${c.id === d.conn_id ? 'selected' : ''}>${esc(c.name)} (${esc(c.host || '')})</option>`).join('');
+    const fld = 'width:100%;background:var(--bg3);color:var(--text);border:1px solid var(--border);border-radius:6px;font-size:12px;padding:5px 7px;box-sizing:border-box;';
+    const lab = s => `<label style="display:block;font-size:11.5px;color:var(--text2);margin:8px 0 3px;">${esc(s)}</label>`;
+    m.innerHTML = `<div class="modal" style="width:560px;max-width:calc(calc(100vw / var(--uiz, 1)) - 32px);max-height:calc(calc(100vh / var(--uiz, 1)) - 32px);overflow:auto;">
+      <h3>⚙ ${esc(tf('app_cfg_t', {name: a.name, instance: inst ? inst.name : '#' + iid}))}</h3>
+      <div class="hint-box">${esc(tf('app_cfg_d', {port: d.port}))}</div>
+      ${lab(t('app_cfg_conn'))}<select id="app-cfg-conn" style="${fld}">${opts}</select>
+      ${lab(t('app_cfg_admins'))}<textarea id="app-cfg-admins" rows="2" style="${fld}">${esc((d.admins || []).join('\n'))}</textarea>
+      ${lab(t('app_cfg_ops'))}<textarea id="app-cfg-ops" rows="2" style="${fld}">${esc((d.operators || []).join('\n'))}</textarea>
+      <div class="setting-desc">${esc(t('app_cfg_roles_d'))}</div>
+      ${lab(t('app_cfg_stepup'))}<input id="app-cfg-su" type="number" min="0" max="24" value="${d.step_up_hours || 0}" style="${fld}">
+      <div style="display:flex;gap:8px;"><div style="flex:1;">${lab(t('app_cfg_rate'))}<input id="app-cfg-rate" type="number" min="10" value="${d.rate_per_min || 3000}" style="${fld}"></div>
+      <div style="flex:1;">${lab(t('app_cfg_conc'))}<input id="app-cfg-conc" type="number" min="1" value="${d.concurrent || 64}" style="${fld}"></div></div>
+      <div style="display:flex;gap:6px;justify-content:flex-end;flex-wrap:wrap;margin-top:12px;">
+        ${d.key_set ? `<button class="btn-sec" onclick="wrmAddons.appRotate('${esc(key)}', ${iid})">${esc(t('app_cfg_rotate'))}</button>` : ''}
+        <button class="btn-sec" onclick="document.getElementById('addon-app-modal').classList.remove('open')">${esc(t('add_ai_close'))}</button>
+        <button onclick="wrmAddons.appSave('${esc(key)}', ${iid})">${esc(t('app_cfg_save'))}</button>
+      </div></div>`;
+    m.classList.add('open');
+  }
+
+  async function appSave(key, iid) {
+    const a = byKey(key);
+    if (!a) return;
+    const lines = id => ($(id).value || '').split(/\n/).map(s => s.trim()).filter(Boolean);
+    const body = {conn_id: parseInt($('app-cfg-conn').value, 10) || 0, admins: lines('app-cfg-admins'), operators: lines('app-cfg-ops'),
+      step_up_hours: parseInt($('app-cfg-su').value, 10) || 0, rate_per_min: parseInt($('app-cfg-rate').value, 10) || 0, concurrent: parseInt($('app-cfg-conc').value, 10) || 0};
+    try {
+      await api('PUT', apiBase(a) + '/instances/' + iid + '/app', body);
+      $('addon-app-modal').classList.remove('open');
+      showToast(t('app_cfg_saved'), 'success', 3000);
+    } catch (e) { showToast(e.message, 'error', 8000); }
+  }
+
+  async function appRotate(key, iid) {
+    const a = byKey(key);
+    if (!a || !(await uiConfirm(t('app_cfg_rotate_q')))) return;
+    try {
+      await api('POST', apiBase(a) + '/instances/' + iid + '/app/rotate', {});
+      showToast(t('app_cfg_rotated'), 'success', 3000);
+    } catch (e) { showToast(e.message, 'error', 8000); }
+  }
+
   async function secrets(key, iid) {
     const a = byKey(key), inst = (instCache[key] || []).find(x => x.id === iid);
     if (!a) return;
@@ -1821,7 +2006,7 @@ wrm -addon-dev ./my-addon</pre></div>
     if ($('addons-pane') && $('st-addons') && $('st-addons').classList.contains('active')) render();
   }
 
-  window.wrmAddons = {boot, pane, install, toggle, remove, openPanel, run, aiPrompt, closeAIPrompt, copyPrompt, openAssistant, communityInstall, applyThemes, reload: after,
+  window.wrmAddons = {appConfig, appSave, appRotate, boot, pane, install, toggle, remove, openPanel, run, aiPrompt, closeAIPrompt, copyPrompt, openAssistant, communityInstall, applyThemes, reload: after,
     draftInstall, draftDiff, draftDiscard, closeDraftDiff, windowChanged, windowGone, list: () => list.slice(),
     instNew, instRename, instDelete, instExport, instImport, otherDisable, otherRemove, netApprove, netRevoke, secrets, secretSave, secretClear,
     lintCheck, lintCopy, templates};

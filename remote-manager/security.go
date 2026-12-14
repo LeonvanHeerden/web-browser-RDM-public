@@ -525,6 +525,7 @@ func contentSecurityPolicy(r *http.Request) string {
 		"font-src 'self' data:",
 		"media-src 'self' blob: data:",
 		"connect-src 'self' ws://" + host + " wss://" + host + gitRelayBrowserOrigins(r),
+		"frame-src 'self'" + addonAppFrameSources(r),
 		"worker-src 'self' blob:",
 		"object-src 'none'",
 		"base-uri 'none'",

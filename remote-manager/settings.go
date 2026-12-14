@@ -127,6 +127,11 @@ var settingSpecs = []settingSpec{
 	{Key: "addon_personal", Default: "all", Kind: "enum", Enum: []string{"off", "admins", "all"}},
 	// Who may use addons that reach web sites through WRM (http capability).
 	{Key: "addon_http", Default: "all", Kind: "enum", Enum: []string{"off", "admins", "all"}},
+	// Addon apps (app.proxy): each instance on its own origin, a port from this range or
+	// app-<instance>.<addon_app_domain> (wildcard DNS and certificate); idle transports close.
+	{Key: "addon_app_ports", Default: "18780-18879", Kind: "string"},
+	{Key: "addon_app_domain", Default: "", Kind: "string"},
+	{Key: "addon_app_idle_minutes", Default: "30", Kind: "int", Min: 1, Max: 1440},
 	// Notifications (e-mail, chat and push channels)
 	{Key: "notifications_enabled", Default: "1", Kind: "bool", Alias: "NOTIFICATIONS_ENABLED"},
 	{Key: "notify_min_interval_seconds", Default: "60", Kind: "int", Min: 0, Max: 86400},
@@ -420,6 +425,22 @@ func validateSetting(s settingSpec, v string) (string, error) {
 		if v != "" && net.ParseIP(v) == nil {
 			return "", fmt.Errorf("not an IP address")
 		}
+	case "addon_app_ports":
+		if v != "" {
+			lo, hi, err := parsePortRange(v)
+			if err != nil {
+				return "", err
+			}
+			if lo < 1024 || int(hi)-int(lo) > 1000 {
+				return "", fmt.Errorf("use a range of at most 1000 ports above 1023, such as 18780-18879")
+			}
+		}
+	case "addon_app_domain":
+		v = strings.ToLower(strings.TrimSpace(v))
+		if v != "" && !addonAppDomainPattern.MatchString(v) {
+			return "", fmt.Errorf("use a domain such as apps.wrm.example.com (with wildcard DNS *.apps.wrm.example.com)")
+		}
+		return v, nil
 	case "turn_relay_ports":
 		if _, _, err := parsePortRange(v); err != nil {
 			return "", err
