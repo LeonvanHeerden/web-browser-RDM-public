@@ -13,12 +13,16 @@
 
 Manage **SSH terminals, SFTP / FTP / FTPS files and RDP / VNC desktops**, Git service comparison and deployment, jump hosts, proxies, tunnels, BMC and serial consoles, keys and credentials, inventory imports, server-to-server transfers, notifications and collaboration with voice. AI tools can inspect logs and services, diagnose problems, run permitted commands and propose file changes with read-only, approval or limited automatic modes. WRM also provides sharing roles, 2FA, audit logs and session recordings. Run WRM as one self-hosted binary, a Docker container or a Linux AppImage.
 
-**Current version: v14.15.8** · [Download](https://github.com/vedranius/web-browser-RDM-public/releases/latest) · [Release notes](RELEASE_NOTES.md) · [Changelog](CHANGELOG.md) · [Wiki](https://github.com/vedranius/web-browser-RDM-public/wiki) · [Security](SECURITY.md) · [Architecture](ARCHITECTURE.md)
+**Current version: v14.15.9** · [Download](https://github.com/vedranius/web-browser-RDM-public/releases/latest) · [Release notes](RELEASE_NOTES.md) · [Changelog](CHANGELOG.md) · [Wiki](https://github.com/vedranius/web-browser-RDM-public/wiki) · [Security](SECURITY.md) · [Architecture](ARCHITECTURE.md)
 
 <p align="center">
   <a href="docs/video/wrm-pro-overview.mp4"><img src="docs/video/wrm-pro-overview.jpg" alt="WRM PRO overview video (1:45): terminals, files, monitoring, logs, chains, security, keys and themes" width="720"></a>
   <br><sub>▶ <a href="docs/video/wrm-pro-overview.mp4">Watch the 1:45 overview</a>, recorded in a simulated demo installation with invented servers and data. Music is original and generated for this video.</sub>
 </p>
+
+## What's new in v14.15.9
+
+**Double-click opens a connection again.** A click in the connection tree redrew the whole tree, so in some browsers the second click of a double-click landed on a new element and nothing opened. The tree now opens a connection on the second click itself and redraws only when the selection changes.
 
 ## What's new in v14.15.8
 
@@ -35,10 +39,6 @@ Manage **SSH terminals, SFTP / FTP / FTPS files and RDP / VNC desktops**, Git se
 ## What's new in v14.15.5
 
 **Interface size no longer breaks the mouse.** With *Settings → Appearance → Interface size* other than 100 % (or a scaled Workboard tile), selecting text in an SSH terminal picked the wrong lines, often empty ones near the bottom; windows, panels and the sidebar moved faster than the pointer; dialogs and their ▁ ⤢ buttons ran off the screen; and the page could shift up and down while working in a remote desktop. All of this now follows the pointer at every size. Remote desktops also release held keys when you switch away, keep Esc and Alt+N for the remote side, and WRM warns before closing a tab with an open desktop.
-
-## What's new in v14.15.4
-
-**No false "sign in to WRM again".** When another entry called `wrm` (an old Claude Code server or a claude.ai connector to a LAN address) showed *needs authentication*, AI apps told you to sign in to WRM although WRM worked. WRM and the Claude plugin 1.2.7 now have the AI check with WRM's own tools first and ask for a sign-in only when WRM itself refuses the access.
 
 ## 📜 License: free for personal use and as a work tool in companies
 
@@ -203,21 +203,21 @@ A short, fair comparison with tools sysadmins often use for the same job. It is 
 
    **Linux / macOS / FreeBSD / OpenBSD**
    ```bash
-   chmod +x wrm-pro-v14.15.8-linux-amd64
-   ./wrm-pro-v14.15.8-linux-amd64
+   chmod +x wrm-pro-v14.15.9-linux-amd64
+   ./wrm-pro-v14.15.9-linux-amd64
    ```
    On macOS, if Gatekeeper blocks the file: `xattr -d com.apple.quarantine wrm-pro-*-darwin-*`.
 
    **Windows** (PowerShell), or just double-click the `.exe`:
    ```powershell
-   .\wrm-pro-v14.15.8-windows-amd64.exe
+   .\wrm-pro-v14.15.9-windows-amd64.exe
    ```
 
    **Linux AppImage (x86_64 / ARM64)**
    ```bash
-   chmod +x wrm-pro-v14.15.8-linux-amd64.AppImage
-   ./wrm-pro-v14.15.8-linux-amd64.AppImage
-   # On ARM64 use wrm-pro-v14.15.8-linux-arm64.AppImage instead.
+   chmod +x wrm-pro-v14.15.9-linux-amd64.AppImage
+   ./wrm-pro-v14.15.9-linux-amd64.AppImage
+   # On ARM64 use wrm-pro-v14.15.9-linux-arm64.AppImage instead.
    ```
    Open **http://localhost:8080**. The AppImage runs in a terminal and binds to localhost by default; use `PORT` or `LISTEN_ADDR` to change that. Stop it with Ctrl+C. If FUSE is unavailable, run with `--appimage-extract-and-run`.
 
@@ -226,8 +226,8 @@ A short, fair comparison with tools sysadmins often use for the same job. It is 
    **Android (Termux)**
    ```bash
    pkg install wget
-   wget https://github.com/vedranius/web-browser-RDM-public/releases/download/v14.15.8/wrm-pro-v14.15.8-android-arm64
-   chmod +x wrm-pro-v14.15.8-android-arm64 && ./wrm-pro-v14.15.8-android-arm64
+   wget https://github.com/vedranius/web-browser-RDM-public/releases/download/v14.15.9/wrm-pro-v14.15.9-android-arm64
+   chmod +x wrm-pro-v14.15.9-android-arm64 && ./wrm-pro-v14.15.9-android-arm64
    ```
 
    **Docker**

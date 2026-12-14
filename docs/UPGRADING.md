@@ -2,6 +2,11 @@
 
 In general: replace the executable, AppImage or container image and keep the database and the encryption key. Database changes are additive, so the previous version still starts on the database after an upgrade. The notes below list what changes per version, newest first; see also the [changelog](../CHANGELOG.md).
 
+## Upgrading from v14.15.8
+
+- No database or setting changes.
+- The connection tree opens a connection on the second click of a double-click; scripts that dispatched a synthetic `dblclick` on a `.conn-item` should click twice (or send a click with `detail: 2`).
+
 ## Upgrading from v14.15.7
 
 - No database or setting changes.

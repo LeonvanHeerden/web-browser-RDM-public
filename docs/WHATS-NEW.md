@@ -2,6 +2,10 @@
 
 The [README](../README.md) shows the five latest versions. Earlier highlights are kept here, newest first; every change is in the [changelog](../CHANGELOG.md), and upgrade notes per version are in [UPGRADING.md](UPGRADING.md).
 
+## What's new in v14.15.4
+
+**No false "sign in to WRM again".** When another entry called `wrm` (an old Claude Code server or a claude.ai connector to a LAN address) showed *needs authentication*, AI apps told you to sign in to WRM although WRM worked. WRM and the Claude plugin 1.2.7 now have the AI check with WRM's own tools first and ask for a sign-in only when WRM itself refuses the access.
+
 ## What's new in v14.15.3
 
 **AI apps keep their WRM connection through pauses and restarts.** WRM used to forget an AI app's MCP session after an hour without requests and on every restart, so an AI working in hourly cycles got *session not found* and asked you to sign in again. Idle sessions now last 24 hours, and WRM continues a forgotten session as long as the approved access is still valid.
