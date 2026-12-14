@@ -653,6 +653,7 @@ func mcpToolList(g *mcpGrant) []map[string]interface{} {
 	}
 	out = append(out, mcpStorageTools(g)...)
 	out = append(out, mcpChainTools(g)...)
+	out = append(out, mcpAddonTools(g, sid)...)
 	return out
 }
 

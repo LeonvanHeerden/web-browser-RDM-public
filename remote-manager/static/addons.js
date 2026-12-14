@@ -439,6 +439,8 @@ Object.assign(LANGS.en, {
   app_role: 'Your role: {role}',
   add_perm_servers: 'List the connections of whoever opens it that are tagged {tags}: name, tags, folder and the addon fields it names. No hosts, passwords or keys.',
   add_perm_servers_secrets: 'WRM sends the connection secrets {names} of those connections to the app, server to server; the window never sees them.',
+  add_perm_mcp: 'AI tool {name} ({method} on its app) for AI connections with the addon_tools scope.',
+  add_perm_mcp_ask: 'AI tool {name} ({method} on its app) for AI connections with the addon_tools scope; WRM asks you before every call.',
   add_perm_jobs: 'WRM checks its app in the background ({jobs}), also with no window open, and keeps 24 hours of history.',
   app_jobs: 'Background checks',
   app_job_line: '{id}: every {n} s · {state}',
@@ -521,6 +523,8 @@ Object.assign(LANGS.hr, {
   app_role: 'Vaša uloga: {role}',
   add_perm_servers: 'Popisati veze osobe koja ga otvori označene s {tags}: naziv, oznake, mapu i polja dodatka koja navodi. Bez adresa, lozinki i ključeva.',
   add_perm_servers_secrets: 'WRM šalje tajne veze {names} tih veza aplikaciji, od servera do servera; prozor ih nikad ne vidi.',
+  add_perm_mcp: 'AI alat {name} ({method} na njegovoj aplikaciji) za AI veze s opsegom addon_tools.',
+  add_perm_mcp_ask: 'AI alat {name} ({method} na njegovoj aplikaciji) za AI veze s opsegom addon_tools; WRM te pita prije svakog poziva.',
   add_perm_jobs: 'WRM provjerava njegovu aplikaciju u pozadini ({jobs}), i bez otvorenog prozora, i čuva 24 sata povijesti.',
   app_jobs: 'Provjere u pozadini',
   app_job_line: '{id}: svakih {n} s · {state}',
@@ -1404,6 +1408,7 @@ Object.assign(LANGS.hr, {
     if (kind === 'store') return tf(extra === 'shared' ? 'add_perm_store_shared' : 'add_perm_store', {kb: val});
     if (kind === 'notify') return t('add_perm_notify');
     if (kind === 'chains') return t('add_perm_chains');
+    if (kind === 'mcp') return tf(p.endsWith(':approval') ? 'add_perm_mcp_ask' : 'add_perm_mcp', {name: extra || '', method: val || ''});
     if (kind === 'jobs') return tf('add_perm_jobs', {jobs: (val || '').split(',').join(', ')});
     if (kind === 'servers') return tf('add_perm_servers', {tags: (val || '').split(',').join(', ')});
     if (kind === 'servers.secrets') return tf('add_perm_servers_secrets', {names: (val || '').split(',').join(', ')});

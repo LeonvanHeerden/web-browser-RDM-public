@@ -31,6 +31,7 @@ type aiToolSpec struct {
 	Self      bool // acts on WRM as the signed-in user (not only administrators)
 	PanelOnly bool // offered only in WRM's built-in assistant, not to MCP clients
 	Win       bool // Windows servers through WinRM (ai_windows.go)
+	Addon     bool // a tool declared by an addon (addons_mcp.go): scope addon_tools
 }
 
 func obj(props map[string]interface{}, required ...string) map[string]interface{} {
@@ -128,6 +129,9 @@ func aiScopesFor(name string) []string {
 	if !ok {
 		return nil
 	}
+	if spec.Addon {
+		return []string{"addon_tools"}
+	}
 	if spec.Host {
 		if spec.Self {
 			return nil // built-in assistant only; no MCP scope grants it
@@ -185,7 +189,7 @@ func aiToolSpecFor(name string) (aiToolSpec, bool) {
 			return t, true
 		}
 	}
-	return aiToolSpec{}, false
+	return addonMCPSpec(name)
 }
 
 // aiToolDefsFor lists the tools offered to the model in a mode: read-only sessions are
@@ -269,7 +273,11 @@ type aiToolInput struct {
 	// chain tools (host, built-in assistant)
 	Definition json.RawMessage `json:"definition"`
 	ChainID    int             `json:"chain_id"`
-	DraftID    int             `json:"draft_id"`
+	// addon tools (addons_mcp.go)
+	Instance interface{}            `json:"instance"`
+	Params   map[string]interface{} `json:"params"`
+	Body     json.RawMessage        `json:"body"`
+	DraftID  int                    `json:"draft_id"`
 }
 
 var (
