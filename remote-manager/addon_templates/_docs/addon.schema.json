@@ -17,7 +17,7 @@
     "homepage": { "type": "string" },
     "capabilities": {
       "type": "array", "minItems": 1, "maxItems": 8, "uniqueItems": true,
-      "items": { "enum": ["ui.panel", "ui.theme", "store", "notify", "http", "chains.read", "servers.read", "app.proxy", "server.wasm"] },
+      "items": { "enum": ["ui.panel", "ui.theme", "store", "notify", "http", "chains.read", "servers.read", "jobs", "app.proxy", "server.wasm"] },
       "description": "The grant list. Every block needs its capability and every capability its block."
     },
     "ui": {
@@ -33,6 +33,23 @@
       }
     },
     "distribution": { "enum": ["private", "public"], "description": "private: installed from a ZIP by an administrator, never uploaded to or installed from the community registry." },
+    "jobs": {
+      "type": "array", "minItems": 1, "maxItems": 4,
+      "description": "Background checks of the app (jobs capability, with app.proxy): WRM GETs path every intervalSec, keeps 24 h of history and notices state changes.",
+      "items": {
+        "type": "object", "additionalProperties": false, "required": ["id", "path", "intervalSec"],
+        "properties": {
+          "id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9_-]{0,31}$" },
+          "path": { "type": "string", "pattern": "^/" },
+          "intervalSec": { "type": "integer", "minimum": 10, "maximum": 3600 },
+          "state": {
+            "type": "object", "additionalProperties": false, "required": ["list", "key", "field"],
+            "description": "Item states in the JSON answer: answer[list][*][key] names an item, [field] is ok, warn or down, [label] its display name.",
+            "properties": { "list": { "type": "string" }, "key": { "type": "string" }, "label": { "type": "string" }, "field": { "type": "string" } }
+          }
+        }
+      }
+    },
     "servers": {
       "type": "object", "additionalProperties": false, "required": ["tags"],
       "description": "Connections of the viewer that carry one of the tags (servers.read capability).",
@@ -53,6 +70,7 @@
         "streaming": { "type": "boolean", "description": "Streaming bodies (chunked, multipart/x-mixed-replace, long polls); always passed through unbuffered." },
         "identity": { "type": "boolean", "description": "Send Authorization: Bearer <instance key>, X-WRM-User, X-WRM-User-Id, X-WRM-Role, X-WRM-Instance." },
         "healthPath": { "type": "string", "pattern": "^/" },
+        "readPaths": { "type": "array", "maxItems": 16, "items": { "type": "string", "pattern": "^/" }, "description": "GET paths panels may read from any instance they can see (wrm:app.http); a prefix may end in *." },
         "stepUpPaths": { "type": "array", "maxItems": 32, "items": { "type": "string", "pattern": "^/" }, "description": "Paths that need a fresh WRM confirmation when the instance asks for step-up; default every non-GET request." }
       }
     },

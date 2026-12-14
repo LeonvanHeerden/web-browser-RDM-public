@@ -649,6 +649,7 @@ func serve(stop <-chan struct{}) int {
 	goSafeLoop("mail", mailLoop)
 	goSafeLoop("addon apps", addonAppJanitor)
 	goSafeLoop("addon server lists", addonServersPushLoop)
+	goSafeLoop("addon jobs", addonJobsLoop)
 	heartbeatStop := make(chan struct{})
 	heartbeatDone := make(chan struct{})
 	go func() { runServerHeartbeat(heartbeatStop); close(heartbeatDone) }()

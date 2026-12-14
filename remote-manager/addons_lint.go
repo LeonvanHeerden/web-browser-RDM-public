@@ -73,6 +73,7 @@ var addonLintHints = map[string]string{
 	"E_APP_PORT":            "Declare app.port (the port the app listens on at 127.0.0.1 of its server) and absolute paths such as /api/v1/health.",
 	"E_APP_TUNNEL":          "An administrator picks the SSH connection of each instance; WRM reaches 127.0.0.1:<app.port> through it. Only organisation addons run apps.",
 	"E_APP_IDENTITY":        "With app.identity WRM sends X-WRM-User, X-WRM-Role, X-WRM-Instance and the instance key; the app must accept them only with that key.",
+	"E_JOB_LIMIT":           "jobs: 1-4 checks, each {id, path, intervalSec 10-3600, state: {list, key, field, label}}; they need app.proxy.",
 	"E_SERVERS_OFF":         "servers.read lists the viewer's connections with servers.tags and only the fields in servers.fields; an administrator can turn it off (addon_servers).",
 	"E_PRIVATE":             "distribution private: the addon is installed from a ZIP by an administrator and is never uploaded to or installed from the community registry.",
 	"E_WASM":                "Export memory, wrm_alloc(size) and every function in server.exports; the only import is wrm.log.",
@@ -445,6 +446,8 @@ func addonPermissionText(a string) string {
 		return kb + " KB of settings per instance"
 	case "notify":
 		return "Short notifications"
+	case "jobs":
+		return "WRM checks the app in the background (" + val + ") and keeps 24 hours of history"
 	case "servers":
 		return "List your connections tagged " + val + " (name, tags, folder and the fields it names; no passwords)"
 	case "servers.secrets":

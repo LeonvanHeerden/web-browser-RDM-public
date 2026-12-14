@@ -430,6 +430,13 @@ Object.assign(LANGS.en, {
   app_role: 'Your role: {role}',
   add_perm_servers: 'List the connections of whoever opens it that are tagged {tags}: name, tags, folder and the addon fields it names. No hosts, passwords or keys.',
   add_perm_servers_secrets: 'WRM sends the connection secrets {names} of those connections to the app, server to server; the window never sees them.',
+  add_perm_jobs: 'WRM checks its app in the background ({jobs}), also with no window open, and keeps 24 hours of history.',
+  app_jobs: 'Background checks',
+  app_job_line: '{id}: every {n} s · {state}',
+  app_job_ok: 'last check OK',
+  app_job_fail: '{n} failure(s): {err}',
+  app_job_paused: 'paused after repeated failures',
+  app_job_resume: 'Resume',
   cf_menu: 'Addon fields…',
   cf_t: 'Addon fields: {name}',
   cf_d: 'Values addons read from this connection when it carries one of their tags. Fields are not secret; addon secrets are stored encrypted, never shown again and only sent by WRM to an addon app that declares them.',
@@ -496,6 +503,13 @@ Object.assign(LANGS.hr, {
   app_role: 'Vaša uloga: {role}',
   add_perm_servers: 'Popisati veze osobe koja ga otvori označene s {tags}: naziv, oznake, mapu i polja dodatka koja navodi. Bez adresa, lozinki i ključeva.',
   add_perm_servers_secrets: 'WRM šalje tajne veze {names} tih veza aplikaciji, od servera do servera; prozor ih nikad ne vidi.',
+  add_perm_jobs: 'WRM provjerava njegovu aplikaciju u pozadini ({jobs}), i bez otvorenog prozora, i čuva 24 sata povijesti.',
+  app_jobs: 'Provjere u pozadini',
+  app_job_line: '{id}: svakih {n} s · {state}',
+  app_job_ok: 'zadnja provjera u redu',
+  app_job_fail: 'neuspjeha: {n}: {err}',
+  app_job_paused: 'pauzirano nakon ponovljenih neuspjeha',
+  app_job_resume: 'Nastavi',
   cf_menu: 'Polja za dodatke…',
   cf_t: 'Polja za dodatke: {name}',
   cf_d: 'Vrijednosti koje dodaci čitaju s ove veze kad nosi neku od njihovih oznaka. Polja nisu tajna; tajne za dodatke spremaju se šifrirano, više se ne prikazuju i WRM ih šalje samo aplikaciji dodatka koja ih navodi.',
@@ -1022,7 +1036,7 @@ Object.assign(LANGS.hr, {
     post(st, {type: 'wrm:context', user: {id: me.id || 0, name: me.display_name || ''},
       lang: typeof currentLang !== 'undefined' ? currentLang : 'en', theme: themeTokens(),
       addon: {id: a.id, key: keyOf(a), version: a.version, instance: st.inst.id, instanceName: st.inst.name},
-      config, features: {store: hasCap(a, 'store'), notify: hasCap(a, 'notify'), http: !!http, chains: hasCap(a, 'chains.read'), jobs: false, history: false, visibility: true}, http,
+      config, features: {store: hasCap(a, 'store'), notify: hasCap(a, 'notify'), http: !!http, chains: hasCap(a, 'chains.read'), jobs: hasCap(a, 'jobs'), history: hasCap(a, 'jobs'), servers: hasCap(a, 'servers.read'), apps: hasCap(a, 'app.proxy'), visibility: true}, http,
       size: {w: wc ? wc.clientWidth : 0, h: wc ? wc.clientHeight : 0}, visible: st.visible});
   }
 
@@ -1172,6 +1186,38 @@ Object.assign(LANGS.hr, {
         } catch (e) {
           addDiag(st, {kind: e.code || 'E_HTTP', message: e.message + (e.hint ? ' — ' + e.hint : '')});
           fail('wrm:http', d.id, e, {ok: false, status: 0});
+        }
+        return;
+      }
+      case 'wrm:history':
+      case 'wrm:instances':
+      case 'wrm:app.http': {
+        if (!reqID(d.id)) return addDiag(st, {kind: 'E_BRIDGE', message: d.type + ' needs an id'});
+        const need = d.type === 'wrm:history' ? 'jobs' : 'app.proxy';
+        if (!hasCap(a, need)) {
+          addDiag(st, {kind: 'E_CAPABILITY', message: d.type + ' needs the ' + need + ' capability'});
+          return fail(d.type, d.id, {message: 'The addon does not declare the ' + need + ' capability', code: 'E_CAPABILITY'});
+        }
+        const iid = d.instance === undefined ? st.inst.id : Number(d.instance);
+        if (!Number.isInteger(iid) || iid <= 0) return fail(d.type, d.id, {message: d.type + ' needs an instance id', code: 'E_BRIDGE'});
+        try {
+          let j;
+          if (d.type === 'wrm:instances') j = await api('GET', apiBase(a) + '/app-instances');
+          else if (d.type === 'wrm:history') {
+            const q = new URLSearchParams();
+            if (typeof d.job === 'string' && d.job.length <= 32) q.set('job', d.job);
+            if (typeof d.since === 'string' && d.since.length <= 40) q.set('since', d.since);
+            j = await api('GET', apiBase(a) + '/instances/' + iid + '/history?' + q.toString());
+            const ev = await api('GET', apiBase(a) + '/instances/' + iid + '/jobs');
+            j.jobs = ev.jobs || [];
+          } else {
+            if (typeof d.path !== 'string' || d.path.length > 400) return fail(d.type, d.id, {message: 'wrm:app.http needs a path', code: 'E_BRIDGE'});
+            j = await api('POST', apiBase(a) + '/instances/' + iid + '/app/http', {method: 'GET', path: d.path});
+          }
+          send(Object.assign({}, j, {type: d.type, id: d.id, instance: iid}));
+        } catch (e) {
+          addDiag(st, {kind: e.code || 'E_APP', message: e.message});
+          fail(d.type, d.id, e);
         }
         return;
       }
@@ -1339,6 +1385,7 @@ Object.assign(LANGS.hr, {
     if (kind === 'store') return tf(extra === 'shared' ? 'add_perm_store_shared' : 'add_perm_store', {kb: val});
     if (kind === 'notify') return t('add_perm_notify');
     if (kind === 'chains') return t('add_perm_chains');
+    if (kind === 'jobs') return tf('add_perm_jobs', {jobs: (val || '').split(',').join(', ')});
     if (kind === 'servers') return tf('add_perm_servers', {tags: (val || '').split(',').join(', ')});
     if (kind === 'servers.secrets') return tf('add_perm_servers_secrets', {names: (val || '').split(',').join(', ')});
     if (kind === 'app') return tf('add_perm_app', {port: val}) + (extra === 'identity' ? ' ' + t('add_perm_app_identity') : '');
@@ -1756,6 +1803,7 @@ wrm -addon-dev ./my-addon</pre></div>
     m.innerHTML = `<div class="modal" style="width:560px;max-width:calc(calc(100vw / var(--uiz, 1)) - 32px);max-height:calc(calc(100vh / var(--uiz, 1)) - 32px);overflow:auto;">
       <h3>⚙ ${esc(tf('app_cfg_t', {name: a.name, instance: inst ? inst.name : '#' + iid}))}</h3>
       <div class="hint-box">${esc(tf('app_cfg_d', {port: d.port}))}</div>
+      <div id="app-cfg-jobs"></div>
       ${d.push ? `<div class="setting-desc" style="margin-top:6px;">${esc(tf('app_push', {status: d.push.status, n: d.push.servers, at: fmtTime(d.push.at)}))}</div>` : ''}
       ${lab(t('app_cfg_conn'))}<select id="app-cfg-conn" style="${fld}">${opts}</select>
       ${lab(t('app_cfg_admins'))}<textarea id="app-cfg-admins" rows="2" style="${fld}">${esc((d.admins || []).join('\n'))}</textarea>
@@ -1770,6 +1818,22 @@ wrm -addon-dev ./my-addon</pre></div>
         <button onclick="wrmAddons.appSave('${esc(key)}', ${iid})">${esc(t('app_cfg_save'))}</button>
       </div></div>`;
     m.classList.add('open');
+    if (hasCap(a, 'jobs')) {
+      try {
+        const jj = await api('GET', apiBase(a) + '/instances/' + iid + '/jobs');
+        const box = $('app-cfg-jobs');
+        if (box && (jj.jobs || []).length) box.innerHTML = `<div class="setting-desc" style="margin-top:6px;"><b>${esc(t('app_jobs'))}</b><br>` + jj.jobs.map(j => {
+          const state = j.paused ? t('app_job_paused') : j.failures ? tf('app_job_fail', {n: j.failures, err: j.last_error || ''}) : j.last_ok ? t('app_job_ok') : '—';
+          return esc(tf('app_job_line', {id: j.id, n: j.interval_sec, state})) + (j.paused && d.manage ? ` <button class="btn-sec btn-sm" onclick="wrmAddons.jobResume('${esc(key)}', ${iid}, '${esc(j.id)}')">${esc(t('app_job_resume'))}</button>` : '');
+        }).join('<br>') + '</div>';
+      } catch (_) {}
+    }
+  }
+
+  async function jobResume(key, iid, job) {
+    const a = byKey(key);
+    if (!a) return;
+    try { await api('POST', apiBase(a) + '/instances/' + iid + '/jobs/' + encodeURIComponent(job) + '/resume', {}); appConfig(key, iid); } catch (e) { showToast(e.message, 'error', 8000); }
   }
 
   async function connFields(connId) {
@@ -2114,7 +2178,7 @@ wrm -addon-dev ./my-addon</pre></div>
     if ($('addons-pane') && $('st-addons') && $('st-addons').classList.contains('active')) render();
   }
 
-  window.wrmAddons = {connFields, connFieldsSave, appConfig, appSave, appRotate, boot, pane, install, toggle, remove, openPanel, run, aiPrompt, closeAIPrompt, copyPrompt, openAssistant, communityInstall, applyThemes, reload: after,
+  window.wrmAddons = {jobResume, connFields, connFieldsSave, appConfig, appSave, appRotate, boot, pane, install, toggle, remove, openPanel, run, aiPrompt, closeAIPrompt, copyPrompt, openAssistant, communityInstall, applyThemes, reload: after,
     draftInstall, draftDiff, draftDiscard, closeDraftDiff, windowChanged, windowGone, list: () => list.slice(),
     instNew, instRename, instDelete, instExport, instImport, otherDisable, otherRemove, netApprove, netRevoke, secrets, secretSave, secretClear,
     lintCheck, lintCopy, templates};

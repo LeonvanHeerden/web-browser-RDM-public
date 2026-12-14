@@ -59,6 +59,9 @@ type addonApp struct {
 	Identity    bool     `json:"identity,omitempty"`
 	HealthPath  string   `json:"healthPath,omitempty"`
 	StepUpPaths []string `json:"stepUpPaths,omitempty"`
+	// ReadPaths: GET paths panels of the addon may read from any instance they can see
+	// (wrm:app.http); exact, or a prefix ending in *.
+	ReadPaths []string `json:"readPaths,omitempty"`
 }
 
 // addonAppConf is the per-instance configuration an administrator sets.
@@ -72,6 +75,8 @@ type addonAppConf struct {
 	Port        int      `json:"port,omitempty"` // listener port in port mode, kept across restarts
 	// ServersOwner: whose tagged connections servers.push sends (the user who configured it).
 	ServersOwner int `json:"servers_owner,omitempty"`
+	// PausedJobs: checks paused after repeated failures, until someone resumes them.
+	PausedJobs []string `json:"paused_jobs,omitempty"`
 }
 
 var (
@@ -105,6 +110,14 @@ func addonValidateApp(m *addonManifest, seen map[string]bool) error {
 	for name, p := range map[string]string{"app.path": a.Path, "app.healthPath": a.HealthPath} {
 		if p != "" && !addonAppSafePath(p) {
 			return addonErrf("E_APP_PORT", "%s must be an absolute path such as /api/v1/health", name)
+		}
+	}
+	if len(a.ReadPaths) > addonReadPathsMax {
+		return addonErrf("E_APP_PORT", "app.readPaths lists at most %d paths", addonReadPathsMax)
+	}
+	for _, p := range a.ReadPaths {
+		if !addonAppSafePath(p) {
+			return addonErrf("E_APP_PORT", "app.readPaths entry %q must be an absolute path (a prefix may end in *)", p)
 		}
 	}
 	if len(a.StepUpPaths) > 32 {
@@ -979,6 +992,7 @@ func addonAppHandler(w http.ResponseWriter, r *http.Request, userID int, admin, 
 		}
 		req.Port = conf.Port
 		req.ServersOwner = userID
+		req.PausedJobs = conf.PausedJobs
 		if err := addonAppSaveConf(in.ID, req); err != nil {
 			jsonError(w, "Cannot save", 500)
 			return
@@ -1034,6 +1048,8 @@ func addonAppHandler(w http.ResponseWriter, r *http.Request, userID int, admin, 
 		go addonServersPush(in.ID, true)
 		auditLog(r, userID, "addon.app_open", rec.ID, map[string]interface{}{"instance": in.ID, "role": role})
 		jsonOK(w, map[string]interface{}{"url": origin + "/__wrm/enter?t=" + tk + "&next=" + url.QueryEscape(p), "origin": origin, "role": role})
+	case action == "http":
+		addonAppHTTPHandler(w, r, userID, rec, in)
 	case action == "close" && r.Method == http.MethodPost:
 		auditLog(r, userID, "addon.app_close", rec.ID, map[string]interface{}{"instance": in.ID})
 		jsonOK(w, map[string]bool{"ok": true})

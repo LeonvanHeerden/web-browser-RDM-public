@@ -193,6 +193,21 @@ A chain in `wrm:chain`:
 - *Check now* (`wrm:chains.check`) shares the limit of the Chains window (20 a minute per user), waits up to 90 seconds and is audited as `chain.checked` with the addon and instance.
 - With `wrm-bridge.js`: `await wrm.chains()`, `await wrm.chain(id)`, `await wrm.chainCheck(id)`.
 
+## Background checks and overviews (jobs)
+
+An app addon can let WRM watch its instances without a window open:
+
+```json
+"capabilities": ["app.proxy", "jobs", "ui.panel"],
+"app": { "port": 8080, "identity": true, "readPaths": ["/api/v1/status"] },
+"jobs": [{ "id": "status", "path": "/api/v1/status", "intervalSec": 15,
+           "state": { "list": "items", "key": "id", "label": "name", "field": "health" } }]
+```
+
+- WRM sends `GET <path>` to every configured instance through its transport every `intervalSec` (10-3600) as user `wrm` with role `viewer`, keeps one point per run for **24 hours** (status, duration, counts and item states) and records **state changes** of items (`ok`, `warn`, `down`; the same change within 5 minutes counts once). Failures back off (interval × 2ⁿ, at most an hour); after **10 failures in a row** the check pauses and ⚙ Server shows *Resume*.
+- `wrm:history {instance?, job?, since?}`, `wrm:instances` and `wrm:app.http {instance, path}` let one panel build an overview of all instances: `wrm:instances` lists the instances the viewer can open with their server, last check and whether they answer; `wrm:app.http` GETs a path from `app.readPaths` of any of them, as the viewer (identity headers, viewer's role), through the same proxy and limits.
+- API: `GET …/instances/{id}/history`, `…/jobs`, `…/events`, `POST …/jobs/{job}/resume`, `GET /api/addons/{key}/app-instances`, `POST …/instances/{id}/app/http`.
+
 ## Server lists (servers.read)
 
 An addon that works on a set of servers (destinations, targets, probes) takes them from WRM's inventory instead of its own list. Users **tag** their connections and set **addon fields** and **addon secrets** on them (connection menu → *🏷 Addon fields…*): fields are plain `name=value` pairs such as `demo.env=test` or `demo.url=rtmp://ingest.example.com/live`; secrets are stored encrypted, never shown again and never logged.
@@ -281,6 +296,7 @@ Every refusal of the API carries `{error, code, hint}`:
 | `E_APP_PORT` | the `app` block is missing or invalid (port, paths), or used without `app.proxy` / apiVersion 2 |
 | `E_APP_TUNNEL` | the instance has no server yet, the SSH connection failed, the app does not answer, or no app origin is configured |
 | `E_APP_IDENTITY` | `app.stepUpPaths` is invalid |
+| `E_JOB_LIMIT` | the jobs block breaks a rule (1-4 checks, ids, paths, intervalSec 10-3600, needs `app.proxy`) |
 | `E_SERVERS_OFF` | server lists for addons are turned off for you (`addon_servers`) |
 | `E_PRIVATE` | a `distribution: private` addon offered by the community registry |
 

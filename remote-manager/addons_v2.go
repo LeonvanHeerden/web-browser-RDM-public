@@ -131,6 +131,7 @@ var addonErrorHints = map[string]string{
 	"E_APP_PORT":        "Declare app.port (1-65535, the port at 127.0.0.1 of the server) and absolute paths, with the app.proxy capability and apiVersion 2.",
 	"E_APP_TUNNEL":      "An administrator picks the SSH connection in Settings → Addons → Instances → Server, and sets App ports or App domain.",
 	"E_APP_IDENTITY":    "List absolute paths in app.stepUpPaths (at most 32).",
+	"E_JOB_LIMIT":       "Declare 1-4 jobs with the jobs and app.proxy capabilities: unique ids, an absolute GET path, intervalSec 10-3600.",
 	"E_SERVERS_OFF":     "Ask an administrator to allow server lists for addons (addon_servers).",
 	"E_PRIVATE":         "Install a private addon from its ZIP in Settings → Addons.",
 }
@@ -268,7 +269,7 @@ func addonValidateV2(m *addonManifest, seen map[string]bool) error {
 		if seen["chains.read"] {
 			return fmt.Errorf("the chains.read capability needs \"apiVersion\": 2")
 		}
-		if seen["app.proxy"] || seen["servers.read"] || m.App != nil || m.Servers != nil || m.Distribution != "" {
+		if seen["app.proxy"] || seen["servers.read"] || seen["jobs"] || len(m.Jobs) > 0 || m.App != nil || m.Servers != nil || m.Distribution != "" {
 			return addonErrf("E_APP_PORT", "app.proxy, app and distribution need \"apiVersion\": 2")
 		}
 		return nil
@@ -280,6 +281,9 @@ func addonValidateV2(m *addonManifest, seen map[string]bool) error {
 		return err
 	}
 	if err := addonValidateServers(m, seen); err != nil {
+		return err
+	}
+	if err := addonValidateJobs(m, seen); err != nil {
 		return err
 	}
 	if seen["chains.read"] && (m.UI == nil || m.UI.Panel == "") {
@@ -335,6 +339,7 @@ func addonPermissions(m *addonManifest) []string {
 	}
 	out = append(out, addonAppPermissions(m.App)...)
 	out = append(out, addonServersPermissions(m.Servers)...)
+	out = append(out, addonJobsPermissions(m)...)
 	out = append(out, addonHTTPPermissions(m.HTTP)...)
 	if m.Server != nil {
 		out = append(out, "server:"+strings.Join(m.Server.Exports, ","))
@@ -531,6 +536,7 @@ func initAddonV2Schema() {
 	)`)
 	initAddonAppSchema()
 	initConnFieldsSchema()
+	initAddonJobsSchema()
 	mustExec(`CREATE INDEX IF NOT EXISTS idx_addon_instances_addon ON addon_instances(addon_owner, addon_id)`)
 	mustExec(`CREATE TABLE IF NOT EXISTS addon_instance_restore_migration (
 		id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -706,6 +712,8 @@ func addonForgetInstances(ref addonRef) {
 
 func addonForgetInstance(iid int) {
 	addonAppStop(iid, "instance removed")
+	db.Exec(`DELETE FROM addon_job_history WHERE instance_id=?`, iid)
+	db.Exec(`DELETE FROM addon_job_events WHERE instance_id=?`, iid)
 	db.Exec(`DELETE FROM addon_store WHERE instance_id=?`, iid)
 	db.Exec(`DELETE FROM addon_windows WHERE instance_id=?`, iid)
 	db.Exec(`DELETE FROM addon_secrets WHERE instance_id=?`, iid)
@@ -817,7 +825,7 @@ func addonInstancesHandler(w http.ResponseWriter, r *http.Request, userID int, a
 		}
 		return
 	}
-	if !rec.Enabled && oneOf(rest[1], "window", "secrets", "http", "chains", "app", "servers") {
+	if !rec.Enabled && oneOf(rest[1], "window", "secrets", "http", "chains", "app", "servers", "jobs", "history", "events") {
 		addonFail(w, addonErrf("E_DISABLED", "The addon is disabled"), 409)
 		return
 	}
@@ -836,6 +844,9 @@ func addonInstancesHandler(w http.ResponseWriter, r *http.Request, userID int, a
 		return
 	case "servers":
 		addonServersHandler(w, r, userID, rec)
+		return
+	case "jobs", "history", "events":
+		addonJobsHandler(w, r, userID, manage, rec, in, rest[1], rest[2:])
 		return
 	case "app":
 		addonAppHandler(w, r, userID, admin, manage, rec, in, rest[2:])

@@ -54,6 +54,7 @@ var (
 		"http":         "reach the web sites its addon.json lists, through WRM and after an administrator approved them (apiVersion 2)",
 		"chains.read":  "read the state of the viewer's chains and ask for a check now, without commands or secrets (apiVersion 2)",
 		"servers.read": "list the viewer's connections that carry the tags its addon.json names, with the fields it names (apiVersion 2)",
+		"jobs":         "let WRM check its app in the background and keep 24 hours of history (apiVersion 2, with app.proxy)",
 		"app.proxy":    "show an internal web app that runs at 127.0.0.1 on a server an administrator picks, on its own origin through WRM (apiVersion 2, organisation addons)",
 	}
 	addonExportPattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,63}$`)
@@ -93,6 +94,7 @@ type addonManifest struct {
 	HTTP         *addonHTTP    `json:"http,omitempty"`
 	App          *addonApp     `json:"app,omitempty"`
 	Servers      *addonServers `json:"servers,omitempty"`
+	Jobs         []addonJob    `json:"jobs,omitempty"`
 	// Distribution "private" keeps the addon out of community upload and export.
 	Distribution string `json:"distribution,omitempty"`
 }
@@ -118,6 +120,7 @@ type addonRecord struct {
 	HTTP         *addonHTTP    `json:"http,omitempty"`
 	App          *addonApp     `json:"app,omitempty"`
 	Servers      *addonServers `json:"servers,omitempty"`
+	Jobs         []addonJob    `json:"jobs,omitempty"`
 	Distribution string        `json:"distribution,omitempty"`
 	// Key names the addon in URLs: the id of an organisation addon, "~id" for
 	// the signed-in user's personal addon. AssetBase is where its files are.
@@ -214,7 +217,7 @@ func addonRecordFrom(owner int, id string, enabled int, manifest, source, checks
 	rec := addonRecord{
 		APIVersion: m.APIVersion, ID: id, Name: m.Name, Version: m.Version, Description: m.Description, Author: m.Author,
 		License: m.License, Homepage: m.Homepage, Capabilities: m.Capabilities, UI: m.UI, Server: m.Server, Store: m.Store, HTTP: m.HTTP,
-		App: m.App, Servers: m.Servers, Distribution: m.Distribution,
+		App: m.App, Servers: m.Servers, Jobs: m.Jobs, Distribution: m.Distribution,
 		Enabled: enabled == 1, InstalledAt: installedAt, InstalledBy: installedBy, Source: source, Checksum: checksum,
 		Key: ref.Key(), AssetBase: "/api/addons/" + ref.Key() + "/asset/", Personal: owner > 0, OwnerID: owner,
 		Permissions: addonPermissions(&m),
@@ -1084,6 +1087,15 @@ func apiAddonsHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	if len(parts) >= 2 && parts[1] == "instances" {
 		addonInstancesHandler(w, r, userID, admin, ref, parts[2:])
+		return
+	}
+	if len(parts) == 2 && parts[1] == "app-instances" {
+		rec, ok := addonGetRef(ref)
+		if !ok || !addonVisible(rec, userID, admin) || !rec.Enabled {
+			addonFail(w, addonErrf("E_NOT_FOUND", "Addon not found"), 404)
+			return
+		}
+		addonAppInstancesHandler(w, r, userID, rec, ref)
 		return
 	}
 	if len(parts) == 3 && parts[1] == "call" {
