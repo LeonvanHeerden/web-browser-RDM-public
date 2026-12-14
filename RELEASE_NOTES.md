@@ -1,17 +1,23 @@
-## Web Remote Manager PRO v14.15.8 — Fewer rough edges under load and in shared rooms
+## Web Remote Manager PRO v14.15.9 — Double-click opens connections again
 
 ### Fixed
+
+- **Double-click on a connection opens it again**: a click in the connection tree redrew the tree, so in some browsers the double-click got lost. Single click, Ctrl+click selection and touch screens work as before.
+
+### Upgrade
+
+Use WRM's update action or replace the executable/container with the matching [v14.15.9](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.15.9) download. No database or setting changes.
+
+[Full changelog](CHANGELOG.md)
+
+## Included from v14.15.8 — Fewer rough edges under load and in shared rooms
+
+#### Fixed
 
 - **Clear error messages**: no internal database details in the browser; a duplicate name says it already exists, a busy database asks you to try again.
 - **No stalls under load**: lists that looked up names while still reading from the database could stall WRM when many users opened them at once.
 - **Shared rooms** keep their participant limit and never split newcomers into a separate empty room.
 - **Remote desktop**: moving the mouse over a desktop no longer triggers the browser's paste prompt; the clipboard is sent when you click into it and before Ctrl+V.
-
-### Upgrade
-
-Use WRM's update action or replace the executable/container with the matching [v14.15.8](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.15.8) download. No database or setting changes.
-
-[Full changelog](CHANGELOG.md)
 
 ## Included from v14.15.7 — A sturdier server
 

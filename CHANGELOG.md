@@ -1,4 +1,10 @@
-## [14.15.8] - 2026-12-13
+## [14.15.9] - 2026-12-14
+
+### Fixed
+- **Double-click on a connection in the tree did not open it.** Every plain click redrew the whole tree (`renderTree`), so the second click of a double-click hit a new element and, depending on the browser, no `dblclick` reached the connection. The tree now opens a connection on the click with `detail === 2`, redraws on a plain click only when a selection has to be cleared, and no longer listens for `dblclick` (no double open). Ctrl/Cmd+click selection and the single tap on touch screens are unchanged.
+- Tests: `tools/test-conn-dblclick.js` (real mouse double-click, Ctrl+click, single click).
+
+ - 2026-12-13
 
 ### Fixed
 - **Raw database errors reached the browser** as *500* with table and column names. `jsonError` now logs them and answers neutrally: a unique-constraint conflict is *409 An entry with this name already exists*, a busy database *503*, other SQLite errors *Database error (details in the server log)* (`publicDBError`).
