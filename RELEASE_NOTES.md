@@ -1,16 +1,23 @@
-## Web Remote Manager PRO v14.17.0 — Server lists and background checks for addons
+## Web Remote Manager PRO v14.18.0 — Addon notifications and AI tools
 
 ### Added
+
+- **Addon notifications by e-mail, webhook or chat**: an administrator can send an addon's messages and the state changes of its background checks to WRM's notification channels, with a minimum level, at most 30 a minute and no repeats within 5 minutes.
+- **AI tools from addons**: an addon with an internal app can offer tools to AI apps connected over MCP (scope *addon_tools*). Reading tools run in every mode; tools that change something ask you before each call, and the app sees who asked and through which AI connection.
+
+### Upgrade
+
+Use WRM's update action or replace the executable/container with the matching [v14.18.0](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.18.0) download. Addon tools appear only after an administrator adds `addon_tools` to the allowed AI scopes; see [UPGRADING](docs/UPGRADING.md).
+
+[Full changelog](CHANGELOG.md)
+
+## Included from v14.17.0 — Server lists and background checks for addons
+
+#### Added
 
 - **Server lists for addons**: an addon can list your connections with chosen tags (name, host, tags, folder and its own fields; never passwords). The connection menu has **Addon fields…** for such fields and for named secrets, which WRM sends only to the addon's app on the server, never to the browser.
 - **Background checks**: an addon with an internal app can let WRM check that app every few seconds or minutes, also with no window open. WRM keeps 24 hours of history and the state changes of its items, backs off when the app fails and pauses a check after 10 failures in a row.
 - **One panel for all instances**: a panel can show every instance of an app with its state, history and a few read-only values.
-
-### Upgrade
-
-Use WRM's update action or replace the executable/container with the matching [v14.17.0](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.17.0) download. Background checks open SSH connections to the chosen servers also when nobody has the app open; see [UPGRADING](docs/UPGRADING.md).
-
-[Full changelog](CHANGELOG.md)
 
 ## Included from v14.16.0 — Internal web apps as addons
 

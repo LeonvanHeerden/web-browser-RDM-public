@@ -2,6 +2,12 @@
 
 In general: replace the executable, AppImage or container image and keep the database and the encryption key. Database changes are additive, so the previous version still starts on the database after an upgrade. The notes below list what changes per version, newest first; see also the [changelog](../CHANGELOG.md).
 
+## Upgrading from v14.17.0
+
+- No database changes: notification routes are kept in the instance settings (`addon_instances.app_conf`).
+- New AI connection scope `addon_tools`. It is not in the default `ai_mcp_scopes`; add it there to let users give AI connections the tools of addons. Existing AI connections do not get it.
+- Addon notifications queue as rows of the administrator who saved the routes, so that administrator's language and quiet hours apply.
+
 ## Upgrading from v14.16.0
 
 - Database: new tables `connection_fields`, `connection_secrets` (addon fields and secrets per connection), `addon_job_history` and `addon_job_events` (24 hours of background check history; older rows are pruned every hour). Older versions ignore them.

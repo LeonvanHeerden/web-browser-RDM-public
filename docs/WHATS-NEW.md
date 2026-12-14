@@ -2,6 +2,10 @@
 
 The [README](../README.md) shows the five latest versions. Earlier highlights are kept here, newest first; every change is in the [changelog](../CHANGELOG.md), and upgrade notes per version are in [UPGRADING.md](UPGRADING.md).
 
+## What's new in v14.15.7
+
+**A sturdier server.** An unexpected error in a background job (monitoring, chains, notifications, mail, SIEM export) or in one session no longer stops WRM and every other user's terminals and desktops; the job restarts and the error is logged. A remote desktop whose browser vanished (laptop asleep, network gone) is closed after a few minutes instead of holding the server connection for a quarter of an hour, ending many sessions at once (lockdown, revocation) no longer waits for each one in turn, and stopping WRM closes sessions and their recordings cleanly.
+
 ## What's new in v14.15.6
 
 **WRM speaks Croatian everywhere, and hides what your policy does not allow.** The server-to-server transfer, file conflict and close dialogs, the connection form's protocol and sign-in choices, the guest share password page, file manager messages and many tooltips were still English in Croatian; they are translated now. With remote desktop or network tools switched off for you, WRM no longer offers RDP/VNC or *Tools from here* only to fail later, and the Tools button stays when serial or proxies are still allowed. Deleting a locked session, clearing an addon secret and removing the screen-lock PIN now ask first.

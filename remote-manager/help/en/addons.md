@@ -4,7 +4,7 @@ title: Addons
 section: Personalise
 order: 120
 summary: Extend WRM with addons (panels, themes, server code), install from the community list or build your own with AI.
-keywords: addon, addons, app proxy, internal web app, plugin, extension, install, zip, community, theme, panel, wasm, build addon, develop, permissions, instance, servers.read, jobs, background checks, addon fields
+keywords: addon, addons, app proxy, internal web app, plugin, extension, install, zip, community, theme, panel, wasm, build addon, develop, permissions, instance, servers.read, jobs, background checks, addon fields, notifications, mcp tools, ai tools
 ui: #st-addons, #addons-pane
 open: addons
 ---
@@ -24,6 +24,9 @@ An addon with **app.proxy** shows a web app that runs on one of your servers at 
 
 ## Server lists and background checks
 An addon with **servers.read** lists your connections that carry the tags it names; it never sees passwords or keys. Give connections extra values for addons in the connection menu → **Addon fields…** (`name=value` lines and named secrets; secrets go only to the addon's app on the server). An addon with **jobs** lets WRM check its app in the background, also with no window open: it keeps 24 hours of history and state changes, and pauses a check after 10 failures in a row; resume it in **⚙ Server**.
+
+## Notifications and AI tools
+Administrators can send an addon's messages and the state changes of its checks to notification channels: 🔔 **Notifications** on an instance, pick the channels, the minimum level and whether check changes are sent. An addon with an internal app can also offer **AI tools** to AI apps over MCP; the AI connection needs the scope *addon_tools*. Reading tools run directly, tools that change something ask you each time.
 
 ## Build your own
 - **With AI:** ask the AI assistant (or an AI app over MCP) to build an addon; it writes a **draft** that you review as a diff in Settings → Addons and install yourself.

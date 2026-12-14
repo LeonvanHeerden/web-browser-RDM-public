@@ -463,6 +463,9 @@ The Medium native preview (v12.6.0) is read-only: it lists application directori
 - The origin answers only with an HttpOnly cookie bound to user, instance and WRM sign-in session, obtained through a one-time ticket (60 s); sign-out, a disabled user or a disabled addon end access within 15 s. Cross-origin non-GET requests and WebSockets are refused.
 - Identity headers and the instance key are added by WRM and stripped from browser requests. The app must trust `X-WRM-*` only together with the key; the key is encrypted at rest and rotatable. Viewers cannot send non-GET requests; step-up can require a fresh confirmation; every non-GET request is audited.
 
+- Addon AI tools (`mcp.tools`, v14.18.0) need the `addon_tools` scope, which administrators must allow first. They call only the declared paths of the instance's app as the AI connection's user; tools other than declared reads ask for approval before every call in every mode, `.`/`..` path parameters are refused, and the app's answer is passed to the AI as untrusted data.
+- Addon notifications (v14.18.0) go only to channels an administrator chose per instance, at most 30 a minute per addon, with line breaks removed.
+
 ## Addon platform v2 (v13.9.0)
 
 - **Personal addons** (policy `addon_personal`, default everybody) are visible and usable only by their owner: the URL key `~id` is always resolved against the signed-in user, so no request can name another user's personal addon. They cannot carry server code. Administrators see all of them and can disable or remove any (audited with the owner's name).
