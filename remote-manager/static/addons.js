@@ -417,6 +417,7 @@ Object.assign(LANGS.en, {
   anr_l_warn: 'Warning',
   anr_l_error: 'Error',
   anr_jobs: 'Send state changes of checks',
+  anr_saved: 'Notification routes saved',
   app_cfg_t: 'App: {name} · {instance}',
   app_cfg_d: 'WRM reaches 127.0.0.1:{port} of this server over SSH and shows the app on its own origin. Only users who can open this instance get in, with their WRM sign-in.',
   app_cfg_conn: 'SSH connection the app runs on',
@@ -501,6 +502,7 @@ Object.assign(LANGS.hr, {
   anr_l_warn: 'Upozorenje',
   anr_l_error: 'Greška',
   anr_jobs: 'Šalji promjene stanja provjera',
+  anr_saved: 'Usmjeravanje obavijesti spremljeno',
   app_cfg_t: 'Aplikacija: {name} · {instance}',
   app_cfg_d: 'WRM preko SSH-a pristupa adresi 127.0.0.1:{port} ovog servera i prikazuje aplikaciju na zasebnom originu. Ulaze samo korisnici koji smiju otvoriti ovu instancu, svojom WRM prijavom.',
   app_cfg_conn: 'SSH veza na kojoj aplikacija radi',
@@ -1952,7 +1954,7 @@ wrm -addon-dev ./my-addon</pre></div>
     try {
       await api('PUT', apiBase(a) + '/instances/' + iid + '/notify/routes', {routes, min_level: $('anr-level').value, jobs: !!(jobs && jobs.checked)});
       $('addon-nr-modal').classList.remove('open');
-      showToast(t('cf_saved'), 'success', 3000);
+      showToast(t('anr_saved'), 'success', 3000);
     } catch (e) { showToast(e.message, 'error', 8000); }
   }
 
