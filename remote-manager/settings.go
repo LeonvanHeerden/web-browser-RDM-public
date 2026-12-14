@@ -129,6 +129,7 @@ var settingSpecs = []settingSpec{
 	{Key: "addon_http", Default: "all", Kind: "enum", Enum: []string{"off", "admins", "all"}},
 	// Addon apps (app.proxy): each instance on its own origin, a port from this range or
 	// app-<instance>.<addon_app_domain> (wildcard DNS and certificate); idle transports close.
+	{Key: "addon_servers", Default: "all", Kind: "enum", Enum: []string{"off", "admins", "all"}},
 	{Key: "addon_app_ports", Default: "18780-18879", Kind: "string"},
 	{Key: "addon_app_domain", Default: "", Kind: "string"},
 	{Key: "addon_app_idle_minutes", Default: "30", Kind: "int", Min: 1, Max: 1440},

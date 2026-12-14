@@ -59,6 +59,9 @@ type addonApp struct {
 	Identity    bool     `json:"identity,omitempty"`
 	HealthPath  string   `json:"healthPath,omitempty"`
 	StepUpPaths []string `json:"stepUpPaths,omitempty"`
+	// ReadPaths: GET paths panels of the addon may read from any instance they can see
+	// (wrm:app.http); exact, or a prefix ending in *.
+	ReadPaths []string `json:"readPaths,omitempty"`
 }
 
 // addonAppConf is the per-instance configuration an administrator sets.
@@ -70,6 +73,10 @@ type addonAppConf struct {
 	RatePerMin  int      `json:"rate_per_min"`
 	Concurrent  int      `json:"concurrent"`
 	Port        int      `json:"port,omitempty"` // listener port in port mode, kept across restarts
+	// ServersOwner: whose tagged connections servers.push sends (the user who configured it).
+	ServersOwner int `json:"servers_owner,omitempty"`
+	// PausedJobs: checks paused after repeated failures, until someone resumes them.
+	PausedJobs []string `json:"paused_jobs,omitempty"`
 }
 
 var (
@@ -103,6 +110,14 @@ func addonValidateApp(m *addonManifest, seen map[string]bool) error {
 	for name, p := range map[string]string{"app.path": a.Path, "app.healthPath": a.HealthPath} {
 		if p != "" && !addonAppSafePath(p) {
 			return addonErrf("E_APP_PORT", "%s must be an absolute path such as /api/v1/health", name)
+		}
+	}
+	if len(a.ReadPaths) > addonReadPathsMax {
+		return addonErrf("E_APP_PORT", "app.readPaths lists at most %d paths", addonReadPathsMax)
+	}
+	for _, p := range a.ReadPaths {
+		if !addonAppSafePath(p) {
+			return addonErrf("E_APP_PORT", "app.readPaths entry %q must be an absolute path (a prefix may end in *)", p)
 		}
 	}
 	if len(a.StepUpPaths) > 32 {
@@ -285,6 +300,7 @@ var addonApps = struct {
 type addonAppTicket struct {
 	uid, iid, sid int
 	origin        string
+	next          string // the app path to open, fixed by WRM when the ticket is made
 	exp           time.Time
 }
 
@@ -879,7 +895,8 @@ func addonAppEnter(w http.ResponseWriter, r *http.Request, iid int) {
 	exp := time.Now().Add(addonAppCookieTTL)
 	http.SetCookie(w, &http.Cookie{Name: addonAppCookieName + strconv.Itoa(iid), Value: addonAppCookieValue(t.uid, iid, t.sid, t.origin, exp),
 		Path: "/", MaxAge: int(addonAppCookieTTL.Seconds()), HttpOnly: true, Secure: secure, SameSite: same})
-	next := r.URL.Query().Get("next")
+	// The target comes from the ticket (the manifest's app.path), never from the request.
+	next := t.next
 	if !addonAppSafePath(next) {
 		next = "/"
 	}
@@ -916,6 +933,12 @@ func addonAppHandler(w http.ResponseWriter, r *http.Request, userID int, admin, 
 		if manage {
 			out["conn_id"], out["admins"], out["operators"] = conf.ConnID, conf.Admins, conf.Operators
 			out["rate_per_min"], out["concurrent"], out["key_set"] = conf.RatePerMin, conf.Concurrent, addonAppKey(in.ID) != ""
+			if ps, ok := addonPushStateOf(in.ID); ok {
+				out["push"] = map[string]interface{}{"at": ps.At.UTC().Format(time.RFC3339), "status": ps.Status, "servers": ps.Count}
+			}
+			if rec.Servers != nil && rec.Servers.Push != "" && conf.ServersOwner > 0 {
+				out["servers_owner"] = usernameOf(conf.ServersOwner)
+			}
 		}
 		jsonOK(w, out)
 	case action == "" && r.Method == http.MethodPut:
@@ -970,6 +993,8 @@ func addonAppHandler(w http.ResponseWriter, r *http.Request, userID int, admin, 
 			req.Operators = []string{}
 		}
 		req.Port = conf.Port
+		req.ServersOwner = userID
+		req.PausedJobs = conf.PausedJobs
 		if err := addonAppSaveConf(in.ID, req); err != nil {
 			jsonError(w, "Cannot save", 500)
 			return
@@ -1014,16 +1039,19 @@ func addonAppHandler(w http.ResponseWriter, r *http.Request, userID int, admin, 
 		if isHTTPS(r) {
 			scheme = "https"
 		}
-		addonApps.Lock()
-		addonApps.tickets[tk] = addonAppTicket{uid: userID, iid: in.ID, sid: s.ID, origin: scheme + "://" + r.Host, exp: time.Now().Add(addonAppTicketTTL)}
-		addonApps.Unlock()
 		p := rec.App.Path
 		if p == "" {
 			p = "/"
 		}
+		addonApps.Lock()
+		addonApps.tickets[tk] = addonAppTicket{uid: userID, iid: in.ID, sid: s.ID, origin: scheme + "://" + r.Host, next: p, exp: time.Now().Add(addonAppTicketTTL)}
+		addonApps.Unlock()
 		role := addonAppRole(conf, userID)
+		go addonServersPush(in.ID, true)
 		auditLog(r, userID, "addon.app_open", rec.ID, map[string]interface{}{"instance": in.ID, "role": role})
-		jsonOK(w, map[string]interface{}{"url": origin + "/__wrm/enter?t=" + tk + "&next=" + url.QueryEscape(p), "origin": origin, "role": role})
+		jsonOK(w, map[string]interface{}{"url": origin + "/__wrm/enter?t=" + tk, "origin": origin, "role": role})
+	case action == "http":
+		addonAppHTTPHandler(w, r, userID, rec, in)
 	case action == "close" && r.Method == http.MethodPost:
 		auditLog(r, userID, "addon.app_close", rec.ID, map[string]interface{}{"instance": in.ID})
 		jsonOK(w, map[string]bool{"ok": true})

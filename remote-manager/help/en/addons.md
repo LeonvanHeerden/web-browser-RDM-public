@@ -4,7 +4,7 @@ title: Addons
 section: Personalise
 order: 120
 summary: Extend WRM with addons (panels, themes, server code), install from the community list or build your own with AI.
-keywords: addon, addons, app proxy, internal web app, plugin, extension, install, zip, community, theme, panel, wasm, build addon, develop, permissions, instance
+keywords: addon, addons, app proxy, internal web app, plugin, extension, install, zip, community, theme, panel, wasm, build addon, develop, permissions, instance, servers.read, jobs, background checks, addon fields
 ui: #st-addons, #addons-pane
 open: addons
 ---
@@ -21,6 +21,9 @@ An addon is a ZIP with `addon.json`: a panel (window), colour themes and, for or
 
 ## Internal web apps
 An addon with **app.proxy** shows a web app that runs on one of your servers at `127.0.0.1` (for example a monitoring console). An administrator adds an instance and picks the server with **⚙ Server**, sets who is *app administrator* or *operator* (everybody else only reads) and, if wanted, a fresh confirmation for changes. The app opens on its own port or host name (administrator settings *App ports* or *App domain*), only with your WRM sign-in, and every change is in the audit log.
+
+## Server lists and background checks
+An addon with **servers.read** lists your connections that carry the tags it names; it never sees passwords or keys. Give connections extra values for addons in the connection menu → **Addon fields…** (`name=value` lines and named secrets; secrets go only to the addon's app on the server). An addon with **jobs** lets WRM check its app in the background, also with no window open: it keeps 24 hours of history and state changes, and pauses a check after 10 failures in a row; resume it in **⚙ Server**.
 
 ## Build your own
 - **With AI:** ask the AI assistant (or an AI app over MCP) to build an addon; it writes a **draft** that you review as a diff in Settings → Addons and install yourself.

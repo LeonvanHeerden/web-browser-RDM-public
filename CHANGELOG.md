@@ -1,3 +1,13 @@
+## [14.17.0] - 2026-12-14
+
+### Added
+- **Addons: server lists (`servers.read`).** An apiVersion 2 addon declares `servers` (`tags`, `fields`, `secrets`, `push`). Its panel asks `wrm:servers` for the viewer's connections with one of the tags: name, host, port, tags, folder and the addon fields it names, never passwords or keys. Setting `addon_servers` (`off`, `admins`, `all`, default `all`) decides who may use it (`E_SERVERS_OFF`).
+- **Addon fields and secrets per connection.** Connection menu → **Addon fields…**: free `name=value` fields (up to 50) and named secrets (up to 20, encrypted, write-only in the UI). With `servers.push` and `app.proxy`, WRM PUTs the list with the named secrets to the app's path, server to server with the instance key, when the window opens, after a change and every 10 minutes (unchanged lists at most every 10 minutes). Audit `connection.addon_fields` (names only).
+- **Addons: background checks (`jobs`).** Up to 4 checks per addon (`id`, `path`, `intervalSec` 10-3600, optional `state` with `list`, `key`, `label`, `field`). WRM GETs the app path of every configured instance, also with no window open, keeps 24 hours of history and records state changes of items (`ok`, `warn`, `down`, repeated changes within 5 minutes once). Failures back off (interval x 2^n, at most 1 hour); after 10 in a row the check pauses until someone resumes it in **⚙ Server** (audit `addon.job_resumed`). Lint code `E_JOB_LIMIT`.
+- **Overviews for panels.** `wrm:history` (points and state changes), `wrm:instances` (all instances the viewer can see, with server, online state and last check) and `wrm:app.http` (GET of a path listed in `app.readPaths` of any visible instance, as the viewer) let one panel show all instances of an app.
+- Lint, schema and llms.txt know `servers`, `jobs`, `app.readPaths`; new codes `E_SERVERS_OFF`, `E_JOB_LIMIT`.
+- Tests: `addons_servers_test.go`, `addons_jobs_test.go`.
+
 ## [14.16.0] - 2026-12-14
 
 ### Added

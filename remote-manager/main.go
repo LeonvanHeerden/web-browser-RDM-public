@@ -39,7 +39,7 @@ import (
 var staticFiles embed.FS
 
 // AppVersion can be overridden at build time with -ldflags "-X main.AppVersion=..."
-var AppVersion = "v14.16.0"
+var AppVersion = "v14.17.0"
 
 const sessionCookieName = "wrm_session"
 
@@ -648,6 +648,8 @@ func serve(stop <-chan struct{}) int {
 	goSafeLoop("chains", chainsLoop)
 	goSafeLoop("mail", mailLoop)
 	goSafeLoop("addon apps", addonAppJanitor)
+	goSafeLoop("addon server lists", addonServersPushLoop)
+	goSafeLoop("addon jobs", addonJobsLoop)
 	heartbeatStop := make(chan struct{})
 	heartbeatDone := make(chan struct{})
 	go func() { runServerHeartbeat(heartbeatStop); close(heartbeatDone) }()
@@ -2090,6 +2092,8 @@ func apiConnectionsHandler(w http.ResponseWriter, r *http.Request) {
 func deleteConnectionRows(connID int) {
 	for _, q := range []string{
 		`DELETE FROM connection_tunnels WHERE conn_id=?`,
+		`DELETE FROM connection_fields WHERE conn_id=?`,
+		`DELETE FROM connection_secrets WHERE conn_id=?`,
 		`DELETE FROM ssh_key_deployments WHERE conn_id=?`,
 		`DELETE FROM monitor_samples WHERE conn_id=?`,
 		`DELETE FROM monitor_profiles WHERE conn_id=?`,
@@ -2273,6 +2277,8 @@ func apiConnectionByIDHandler(w http.ResponseWriter, r *http.Request) {
 		jsonOK(w, map[string]bool{"ok": true})
 	case action == "tunnels":
 		connectionTunnelsHandler(w, r, userID, cur)
+	case action == "addon-fields":
+		connAddonFieldsHandler(w, r, userID, cur)
 	case action == "open-web" && r.Method == http.MethodPost:
 		openWebHandler(w, r, userID, cur)
 	case action == "authorized-keys":

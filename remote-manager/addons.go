@@ -46,14 +46,16 @@ var (
 	// addonCapabilities is the whole trusted surface of an addon. A capability
 	// that is not listed here refuses the install instead of being ignored.
 	addonCapabilities = map[string]string{
-		"ui.panel":    "show a panel in the WRM interface",
-		"ui.theme":    "offer colour themes users can pick in Settings → Appearance",
-		"server.wasm": "run a WebAssembly hook in the sandbox",
-		"store":       "keep its settings on the WRM server (apiVersion 2)",
-		"notify":      "show short notifications from its panel (apiVersion 2)",
-		"http":        "reach the web sites its addon.json lists, through WRM and after an administrator approved them (apiVersion 2)",
-		"chains.read": "read the state of the viewer's chains and ask for a check now, without commands or secrets (apiVersion 2)",
-		"app.proxy":   "show an internal web app that runs at 127.0.0.1 on a server an administrator picks, on its own origin through WRM (apiVersion 2, organisation addons)",
+		"ui.panel":     "show a panel in the WRM interface",
+		"ui.theme":     "offer colour themes users can pick in Settings → Appearance",
+		"server.wasm":  "run a WebAssembly hook in the sandbox",
+		"store":        "keep its settings on the WRM server (apiVersion 2)",
+		"notify":       "show short notifications from its panel (apiVersion 2)",
+		"http":         "reach the web sites its addon.json lists, through WRM and after an administrator approved them (apiVersion 2)",
+		"chains.read":  "read the state of the viewer's chains and ask for a check now, without commands or secrets (apiVersion 2)",
+		"servers.read": "list the viewer's connections that carry the tags its addon.json names, with the fields it names (apiVersion 2)",
+		"jobs":         "let WRM check its app in the background and keep 24 hours of history (apiVersion 2, with app.proxy)",
+		"app.proxy":    "show an internal web app that runs at 127.0.0.1 on a server an administrator picks, on its own origin through WRM (apiVersion 2, organisation addons)",
 	}
 	addonExportPattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,63}$`)
 	// addonReservedIDs are path words of /api/addons/ that an addon id would
@@ -77,45 +79,49 @@ type addonServer struct {
 }
 
 type addonManifest struct {
-	APIVersion   int          `json:"apiVersion,omitempty"`
-	ID           string       `json:"id"`
-	Name         string       `json:"name"`
-	Version      string       `json:"version"`
-	Description  string       `json:"description,omitempty"`
-	Author       string       `json:"author,omitempty"`
-	License      string       `json:"license,omitempty"`
-	Homepage     string       `json:"homepage,omitempty"`
-	Capabilities []string     `json:"capabilities"`
-	UI           *addonUI     `json:"ui,omitempty"`
-	Server       *addonServer `json:"server,omitempty"`
-	Store        *addonStore  `json:"store,omitempty"`
-	HTTP         *addonHTTP   `json:"http,omitempty"`
-	App          *addonApp    `json:"app,omitempty"`
+	APIVersion   int           `json:"apiVersion,omitempty"`
+	ID           string        `json:"id"`
+	Name         string        `json:"name"`
+	Version      string        `json:"version"`
+	Description  string        `json:"description,omitempty"`
+	Author       string        `json:"author,omitempty"`
+	License      string        `json:"license,omitempty"`
+	Homepage     string        `json:"homepage,omitempty"`
+	Capabilities []string      `json:"capabilities"`
+	UI           *addonUI      `json:"ui,omitempty"`
+	Server       *addonServer  `json:"server,omitempty"`
+	Store        *addonStore   `json:"store,omitempty"`
+	HTTP         *addonHTTP    `json:"http,omitempty"`
+	App          *addonApp     `json:"app,omitempty"`
+	Servers      *addonServers `json:"servers,omitempty"`
+	Jobs         []addonJob    `json:"jobs,omitempty"`
 	// Distribution "private" keeps the addon out of community upload and export.
 	Distribution string `json:"distribution,omitempty"`
 }
 
 type addonRecord struct {
-	APIVersion   int          `json:"apiVersion,omitempty"`
-	ID           string       `json:"id"`
-	Name         string       `json:"name"`
-	Version      string       `json:"version"`
-	Description  string       `json:"description,omitempty"`
-	Author       string       `json:"author,omitempty"`
-	License      string       `json:"license,omitempty"`
-	Homepage     string       `json:"homepage,omitempty"`
-	Capabilities []string     `json:"capabilities"`
-	UI           *addonUI     `json:"ui,omitempty"`
-	Enabled      bool         `json:"enabled"`
-	InstalledAt  string       `json:"installed_at"`
-	InstalledBy  string       `json:"installed_by,omitempty"`
-	Source       string       `json:"source,omitempty"`
-	Checksum     string       `json:"checksum"`
-	Server       *addonServer `json:"server,omitempty"`
-	Store        *addonStore  `json:"store,omitempty"`
-	HTTP         *addonHTTP   `json:"http,omitempty"`
-	App          *addonApp    `json:"app,omitempty"`
-	Distribution string       `json:"distribution,omitempty"`
+	APIVersion   int           `json:"apiVersion,omitempty"`
+	ID           string        `json:"id"`
+	Name         string        `json:"name"`
+	Version      string        `json:"version"`
+	Description  string        `json:"description,omitempty"`
+	Author       string        `json:"author,omitempty"`
+	License      string        `json:"license,omitempty"`
+	Homepage     string        `json:"homepage,omitempty"`
+	Capabilities []string      `json:"capabilities"`
+	UI           *addonUI      `json:"ui,omitempty"`
+	Enabled      bool          `json:"enabled"`
+	InstalledAt  string        `json:"installed_at"`
+	InstalledBy  string        `json:"installed_by,omitempty"`
+	Source       string        `json:"source,omitempty"`
+	Checksum     string        `json:"checksum"`
+	Server       *addonServer  `json:"server,omitempty"`
+	Store        *addonStore   `json:"store,omitempty"`
+	HTTP         *addonHTTP    `json:"http,omitempty"`
+	App          *addonApp     `json:"app,omitempty"`
+	Servers      *addonServers `json:"servers,omitempty"`
+	Jobs         []addonJob    `json:"jobs,omitempty"`
+	Distribution string        `json:"distribution,omitempty"`
 	// Key names the addon in URLs: the id of an organisation addon, "~id" for
 	// the signed-in user's personal addon. AssetBase is where its files are.
 	Key       string `json:"key"`
@@ -211,7 +217,7 @@ func addonRecordFrom(owner int, id string, enabled int, manifest, source, checks
 	rec := addonRecord{
 		APIVersion: m.APIVersion, ID: id, Name: m.Name, Version: m.Version, Description: m.Description, Author: m.Author,
 		License: m.License, Homepage: m.Homepage, Capabilities: m.Capabilities, UI: m.UI, Server: m.Server, Store: m.Store, HTTP: m.HTTP,
-		App: m.App, Distribution: m.Distribution,
+		App: m.App, Servers: m.Servers, Jobs: m.Jobs, Distribution: m.Distribution,
 		Enabled: enabled == 1, InstalledAt: installedAt, InstalledBy: installedBy, Source: source, Checksum: checksum,
 		Key: ref.Key(), AssetBase: "/api/addons/" + ref.Key() + "/asset/", Personal: owner > 0, OwnerID: owner,
 		Permissions: addonPermissions(&m),
@@ -1081,6 +1087,15 @@ func apiAddonsHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	if len(parts) >= 2 && parts[1] == "instances" {
 		addonInstancesHandler(w, r, userID, admin, ref, parts[2:])
+		return
+	}
+	if len(parts) == 2 && parts[1] == "app-instances" {
+		rec, ok := addonGetRef(ref)
+		if !ok || !addonVisible(rec, userID, admin) || !rec.Enabled {
+			addonFail(w, addonErrf("E_NOT_FOUND", "Addon not found"), 404)
+			return
+		}
+		addonAppInstancesHandler(w, r, userID, rec, ref)
 		return
 	}
 	if len(parts) == 3 && parts[1] == "call" {
