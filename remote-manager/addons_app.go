@@ -300,6 +300,7 @@ var addonApps = struct {
 type addonAppTicket struct {
 	uid, iid, sid int
 	origin        string
+	next          string // the app path to open, fixed by WRM when the ticket is made
 	exp           time.Time
 }
 
@@ -894,7 +895,8 @@ func addonAppEnter(w http.ResponseWriter, r *http.Request, iid int) {
 	exp := time.Now().Add(addonAppCookieTTL)
 	http.SetCookie(w, &http.Cookie{Name: addonAppCookieName + strconv.Itoa(iid), Value: addonAppCookieValue(t.uid, iid, t.sid, t.origin, exp),
 		Path: "/", MaxAge: int(addonAppCookieTTL.Seconds()), HttpOnly: true, Secure: secure, SameSite: same})
-	next := r.URL.Query().Get("next")
+	// The target comes from the ticket (the manifest's app.path), never from the request.
+	next := t.next
 	if !addonAppSafePath(next) {
 		next = "/"
 	}
@@ -1037,17 +1039,17 @@ func addonAppHandler(w http.ResponseWriter, r *http.Request, userID int, admin, 
 		if isHTTPS(r) {
 			scheme = "https"
 		}
-		addonApps.Lock()
-		addonApps.tickets[tk] = addonAppTicket{uid: userID, iid: in.ID, sid: s.ID, origin: scheme + "://" + r.Host, exp: time.Now().Add(addonAppTicketTTL)}
-		addonApps.Unlock()
 		p := rec.App.Path
 		if p == "" {
 			p = "/"
 		}
+		addonApps.Lock()
+		addonApps.tickets[tk] = addonAppTicket{uid: userID, iid: in.ID, sid: s.ID, origin: scheme + "://" + r.Host, next: p, exp: time.Now().Add(addonAppTicketTTL)}
+		addonApps.Unlock()
 		role := addonAppRole(conf, userID)
 		go addonServersPush(in.ID, true)
 		auditLog(r, userID, "addon.app_open", rec.ID, map[string]interface{}{"instance": in.ID, "role": role})
-		jsonOK(w, map[string]interface{}{"url": origin + "/__wrm/enter?t=" + tk + "&next=" + url.QueryEscape(p), "origin": origin, "role": role})
+		jsonOK(w, map[string]interface{}{"url": origin + "/__wrm/enter?t=" + tk, "origin": origin, "role": role})
 	case action == "http":
 		addonAppHTTPHandler(w, r, userID, rec, in)
 	case action == "close" && r.Method == http.MethodPost:
