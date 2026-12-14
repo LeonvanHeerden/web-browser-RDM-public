@@ -17,7 +17,7 @@
     "homepage": { "type": "string" },
     "capabilities": {
       "type": "array", "minItems": 1, "maxItems": 8, "uniqueItems": true,
-      "items": { "enum": ["ui.panel", "ui.theme", "store", "notify", "http", "chains.read", "app.proxy", "server.wasm"] },
+      "items": { "enum": ["ui.panel", "ui.theme", "store", "notify", "http", "chains.read", "servers.read", "app.proxy", "server.wasm"] },
       "description": "The grant list. Every block needs its capability and every capability its block."
     },
     "ui": {
@@ -33,6 +33,16 @@
       }
     },
     "distribution": { "enum": ["private", "public"], "description": "private: installed from a ZIP by an administrator, never uploaded to or installed from the community registry." },
+    "servers": {
+      "type": "object", "additionalProperties": false, "required": ["tags"],
+      "description": "Connections of the viewer that carry one of the tags (servers.read capability).",
+      "properties": {
+        "tags": { "type": "array", "minItems": 1, "maxItems": 8, "items": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$" } },
+        "fields": { "type": "array", "maxItems": 16, "items": { "type": "string", "pattern": "^[a-z0-9][a-z0-9._-]{0,62}\\*?$" }, "description": "Addon fields returned: names or prefixes ending in *." },
+        "secrets": { "type": "array", "maxItems": 8, "items": { "type": "string" }, "description": "Connection secrets WRM sends to the app with servers.push; never to a panel." },
+        "push": { "type": "string", "pattern": "^/", "description": "App path (app.proxy) WRM PUTs the list to on window open, on changes and every 10 minutes." }
+      }
+    },
     "app": {
       "type": "object", "additionalProperties": false, "required": ["port"],
       "description": "An internal web app at 127.0.0.1:port of the server an administrator picks per instance (app.proxy capability, organisation addons). WRM reaches it over SSH and shows it on its own origin.",

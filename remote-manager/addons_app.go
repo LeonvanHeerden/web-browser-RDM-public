@@ -70,6 +70,8 @@ type addonAppConf struct {
 	RatePerMin  int      `json:"rate_per_min"`
 	Concurrent  int      `json:"concurrent"`
 	Port        int      `json:"port,omitempty"` // listener port in port mode, kept across restarts
+	// ServersOwner: whose tagged connections servers.push sends (the user who configured it).
+	ServersOwner int `json:"servers_owner,omitempty"`
 }
 
 var (
@@ -916,6 +918,12 @@ func addonAppHandler(w http.ResponseWriter, r *http.Request, userID int, admin, 
 		if manage {
 			out["conn_id"], out["admins"], out["operators"] = conf.ConnID, conf.Admins, conf.Operators
 			out["rate_per_min"], out["concurrent"], out["key_set"] = conf.RatePerMin, conf.Concurrent, addonAppKey(in.ID) != ""
+			if ps, ok := addonPushStateOf(in.ID); ok {
+				out["push"] = map[string]interface{}{"at": ps.At.UTC().Format(time.RFC3339), "status": ps.Status, "servers": ps.Count}
+			}
+			if rec.Servers != nil && rec.Servers.Push != "" && conf.ServersOwner > 0 {
+				out["servers_owner"] = usernameOf(conf.ServersOwner)
+			}
 		}
 		jsonOK(w, out)
 	case action == "" && r.Method == http.MethodPut:
@@ -970,6 +978,7 @@ func addonAppHandler(w http.ResponseWriter, r *http.Request, userID int, admin, 
 			req.Operators = []string{}
 		}
 		req.Port = conf.Port
+		req.ServersOwner = userID
 		if err := addonAppSaveConf(in.ID, req); err != nil {
 			jsonError(w, "Cannot save", 500)
 			return
@@ -1022,6 +1031,7 @@ func addonAppHandler(w http.ResponseWriter, r *http.Request, userID int, admin, 
 			p = "/"
 		}
 		role := addonAppRole(conf, userID)
+		go addonServersPush(in.ID, true)
 		auditLog(r, userID, "addon.app_open", rec.ID, map[string]interface{}{"instance": in.ID, "role": role})
 		jsonOK(w, map[string]interface{}{"url": origin + "/__wrm/enter?t=" + tk + "&next=" + url.QueryEscape(p), "origin": origin, "role": role})
 	case action == "close" && r.Method == http.MethodPost:

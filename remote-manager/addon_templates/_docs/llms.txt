@@ -13,7 +13,7 @@
 ## addon.json (apiVersion 2)
 
 - Unknown fields are rejected (E_MANIFEST_FIELD). Required: apiVersion 2, id (lowercase, 2-64 chars, letters digits . - _), name (1-80), version (dotted numbers), capabilities.
-- Capabilities: ui.panel (a window: ui.panel, ui.title, ui.defaultSize, ui.minSize), ui.theme (ui.themes: id, name, name_hr, mode light|dark, tokens of CSS variables and/or css), store (store.quotaKb 1-1024, store.shared), notify, http (http.origins, paths, methods, secrets), chains.read (read the viewer's Chains), app.proxy (an internal web app, see below), server.wasm (server.module, server.exports; organisation addons only, administrators install them).
+- Capabilities: ui.panel (a window: ui.panel, ui.title, ui.defaultSize, ui.minSize), ui.theme (ui.themes: id, name, name_hr, mode light|dark, tokens of CSS variables and/or css), store (store.quotaKb 1-1024, store.shared), notify, http (http.origins, paths, methods, secrets), chains.read (read the viewer's Chains), servers.read (the viewer's tagged connections, see below), app.proxy (an internal web app, see below), server.wasm (server.module, server.exports; organisation addons only, administrators install them).
 - store, notify, http and chains.read need a panel.
 
 ## The panel
@@ -47,6 +47,12 @@ The templates ship wrm-bridge.js, which wraps all of this: wrm.ready(), wrm.on('
 - The panel reads the chains of the person who opens the window (a shared instance shows every viewer their own). WRM checks chains in the background with fixed read-only checks; the panel only reads results and may ask for a check now. It never sees connections, host names, commands or raw output, and Chains drop keys that look like secrets.
 - Use confirmed for decisions and reports (a value is confirmed after the chain's confirm count), state for the latest observation.
 
+## Server lists (servers.read capability)
+
+- "servers": {"tags": ["ingest"], "fields": ["demo.*"], "secrets": ["demo_key"], "push": "/api/v1/wrm/destinations"}. Users tag connections and add addon fields (name=value, not secret) and addon secrets in WRM (connection menu → Addon fields).
+- Panel: {v:2, type:'wrm:servers', id, tag?} answers wrm:servers {id, servers: [{id, name, tags, folder, fields}]}: the viewer's own connections with one of the tags, only the fields named in servers.fields. No hosts, passwords or secrets.
+- App (with app.proxy and servers.push): WRM PUTs {source: "wrm", instance, tags, servers: [{id, name, tags, folder, fields, secrets}]} with Authorization: Bearer <instance key> to the app on window open, after changes and every 10 minutes. The list is that of the administrator who configured the instance; secrets named in servers.secrets are resolved server to server. Policy addon_servers can turn it off (E_SERVERS_OFF).
+
 ## Internal web apps (app.proxy capability)
 
 - For a web UI that already runs on a managed server at 127.0.0.1:<port>. "app": {"port": 8080, "path": "/", "websocket": true, "streaming": true, "identity": true, "healthPath": "/api/v1/health", "stepUpPaths": ["/api/v1/admin"]}. No ui.panel needed; ui.title, ui.defaultSize and ui.minSize size the window.
@@ -63,7 +69,7 @@ The templates ship wrm-bridge.js, which wraps all of this: wrm.ready(), wrm.on('
 
 ## Error codes
 
-API and bridge: E_MANIFEST, E_MANIFEST_FIELD, E_API_VERSION, E_MISSING_FILE, E_LIMIT_SIZE, E_LIMIT_QUOTA, E_LIMIT_COUNT, E_LIMIT_RATE, E_STORE_KEY, E_STORE_VALUE, E_STORE_READONLY, E_CAPABILITY, E_DISABLED, E_INTEGRITY, E_DOWNGRADE, E_PERSONAL_OFF, E_PERSONAL_SERVER, E_NOT_FOUND, E_HTTP_REQUEST, E_HTTP_ORIGIN, E_HTTP_PATH, E_HTTP_METHOD, E_HTTP_UNAPPROVED, E_HTTP_SCHEME, E_HTTP_BLOCKED, E_HTTP_REDIRECT, E_HTTP_SECRET, E_SECRET_MISSING, E_HTTP_TIMEOUT, E_HTTP_UPSTREAM, E_HTTP_OFF, E_CHAINS_OFF, E_CHAIN_BUSY, E_APP_PORT, E_APP_TUNNEL, E_APP_IDENTITY, E_PRIVATE.
+API and bridge: E_MANIFEST, E_MANIFEST_FIELD, E_API_VERSION, E_MISSING_FILE, E_LIMIT_SIZE, E_LIMIT_QUOTA, E_LIMIT_COUNT, E_LIMIT_RATE, E_STORE_KEY, E_STORE_VALUE, E_STORE_READONLY, E_CAPABILITY, E_DISABLED, E_INTEGRITY, E_DOWNGRADE, E_PERSONAL_OFF, E_PERSONAL_SERVER, E_NOT_FOUND, E_HTTP_REQUEST, E_HTTP_ORIGIN, E_HTTP_PATH, E_HTTP_METHOD, E_HTTP_UNAPPROVED, E_HTTP_SCHEME, E_HTTP_BLOCKED, E_HTTP_REDIRECT, E_HTTP_SECRET, E_SECRET_MISSING, E_HTTP_TIMEOUT, E_HTTP_UPSTREAM, E_HTTP_OFF, E_CHAINS_OFF, E_CHAIN_BUSY, E_APP_PORT, E_APP_TUNNEL, E_APP_IDENTITY, E_SERVERS_OFF, E_PRIVATE.
 
 Lint: E_LINT_REMOTE, E_LINT_INLINE_HANDLER, E_LINT_JS_URL, E_LINT_EVAL, E_LINT_NETWORK, E_LINT_STORAGE, E_LINT_SECRET, E_LINT_ORIGIN, E_LINT_READY, E_LINT_HEARTBEAT, E_LINT_CAPABILITY, E_LINT_UNSERVED, E_LINT_V1, E_LINT_SERVER, E_LINT_HIDDEN, E_WASM.
 

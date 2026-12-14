@@ -193,6 +193,19 @@ A chain in `wrm:chain`:
 - *Check now* (`wrm:chains.check`) shares the limit of the Chains window (20 a minute per user), waits up to 90 seconds and is audited as `chain.checked` with the addon and instance.
 - With `wrm-bridge.js`: `await wrm.chains()`, `await wrm.chain(id)`, `await wrm.chainCheck(id)`.
 
+## Server lists (servers.read)
+
+An addon that works on a set of servers (destinations, targets, probes) takes them from WRM's inventory instead of its own list. Users **tag** their connections and set **addon fields** and **addon secrets** on them (connection menu → *🏷 Addon fields…*): fields are plain `name=value` pairs such as `demo.env=test` or `demo.url=rtmp://ingest.example.com/live`; secrets are stored encrypted, never shown again and never logged.
+
+```json
+"capabilities": ["app.proxy", "servers.read"],
+"servers": { "tags": ["ingest"], "fields": ["demo.*"], "secrets": ["demo_key"], "push": "/api/v1/wrm/destinations" }
+```
+
+- **Panel:** `{v:2, type:'wrm:servers', id, tag?}` answers `wrm:servers {id, servers: [{id, name, tags, folder, fields}]}`: the viewer's own connections carrying one of `servers.tags`, with only the fields `servers.fields` names. No host names, credentials or secrets.
+- **App** (`app.proxy` and `servers.push`): WRM sends `PUT <push>` with `{source: "wrm", instance, tags, servers: [{id, name, tags, folder, fields, secrets}]}` and `Authorization: Bearer <instance key>` to the app: when a window opens, after addon fields change and every 10 minutes while the app's transport is up. The list is the one of the administrator who configured the instance (**⚙ Server**); the secrets named in `servers.secrets` are resolved on the server and never pass through the browser. ⚙ Server shows the last delivery.
+- Policy `addon_servers` (`off`, `admins`, `all`) limits who may use it (`E_SERVERS_OFF`). The permission sheet names the tags and the secrets.
+
 ## Internal web apps (app.proxy)
 
 For a web UI that already runs on a server WRM manages and listens only on `127.0.0.1` there (a monitoring console, a test tool, a NOC page). The app is shown in a WRM window and is used only through WRM: WRM sign-in and 2FA, WRM users and roles, WRM audit.
@@ -268,6 +281,7 @@ Every refusal of the API carries `{error, code, hint}`:
 | `E_APP_PORT` | the `app` block is missing or invalid (port, paths), or used without `app.proxy` / apiVersion 2 |
 | `E_APP_TUNNEL` | the instance has no server yet, the SSH connection failed, the app does not answer, or no app origin is configured |
 | `E_APP_IDENTITY` | `app.stepUpPaths` is invalid |
+| `E_SERVERS_OFF` | server lists for addons are turned off for you (`addon_servers`) |
 | `E_PRIVATE` | a `distribution: private` addon offered by the community registry |
 
 In the panel, `wrm:store` answers carry the same codes, and *Diagnostics* lists the last 20 bridge errors (`E_BRIDGE`, `E_LIMIT_RATE`, …).

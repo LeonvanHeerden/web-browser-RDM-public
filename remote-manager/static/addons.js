@@ -428,6 +428,22 @@ Object.assign(LANGS.en, {
   app_stepup_btn: 'Confirm',
   app_offline: 'The app does not answer its health check on the server.',
   app_role: 'Your role: {role}',
+  add_perm_servers: 'List the connections of whoever opens it that are tagged {tags}: name, tags, folder and the addon fields it names. No hosts, passwords or keys.',
+  add_perm_servers_secrets: 'WRM sends the connection secrets {names} of those connections to the app, server to server; the window never sees them.',
+  cf_menu: 'Addon fields…',
+  cf_t: 'Addon fields: {name}',
+  cf_d: 'Values addons read from this connection when it carries one of their tags. Fields are not secret; addon secrets are stored encrypted, never shown again and only sent by WRM to an addon app that declares them.',
+  cf_fields: 'Fields (one per line: name=value)',
+  cf_secrets: 'Addon secrets',
+  cf_secret_set: 'set by {by}',
+  cf_secret_new: 'New value (leave empty to keep)',
+  cf_secret_clear: 'Clear',
+  cf_secret_name: 'Name of a new secret',
+  cf_wanted: 'Used by enabled addons: {list}',
+  cf_saved: 'Addon fields saved',
+  app_push: 'Server list sent to the app: {status}, {n} server(s), {at}',
+  p_addon_servers: 'Addons listing servers',
+  p_addon_servers_d: 'Who may use addons that list their tagged connections and addon fields (servers.read). Off: refused for everybody, and no server list is sent to apps.',
   p_addon_app_ports: 'App ports',
   p_addon_app_ports_d: 'Each internal web app (app.proxy) gets its own port from this range on WRM\'s host, so its cookies and storage never reach WRM or another app. Open the range in the firewall. Empty: off, unless App domain is set.',
   p_addon_app_domain: 'App domain',
@@ -478,6 +494,22 @@ Object.assign(LANGS.hr, {
   app_stepup_btn: 'Potvrdi',
   app_offline: 'Aplikacija ne odgovara na provjeru zdravlja na serveru.',
   app_role: 'Vaša uloga: {role}',
+  add_perm_servers: 'Popisati veze osobe koja ga otvori označene s {tags}: naziv, oznake, mapu i polja dodatka koja navodi. Bez adresa, lozinki i ključeva.',
+  add_perm_servers_secrets: 'WRM šalje tajne veze {names} tih veza aplikaciji, od servera do servera; prozor ih nikad ne vidi.',
+  cf_menu: 'Polja za dodatke…',
+  cf_t: 'Polja za dodatke: {name}',
+  cf_d: 'Vrijednosti koje dodaci čitaju s ove veze kad nosi neku od njihovih oznaka. Polja nisu tajna; tajne za dodatke spremaju se šifrirano, više se ne prikazuju i WRM ih šalje samo aplikaciji dodatka koja ih navodi.',
+  cf_fields: 'Polja (jedno po retku: naziv=vrijednost)',
+  cf_secrets: 'Tajne za dodatke',
+  cf_secret_set: 'postavio {by}',
+  cf_secret_new: 'Nova vrijednost (prazno = ne mijenjaj)',
+  cf_secret_clear: 'Obriši',
+  cf_secret_name: 'Naziv nove tajne',
+  cf_wanted: 'Koriste uključeni dodaci: {list}',
+  cf_saved: 'Polja za dodatke spremljena',
+  app_push: 'Popis servera poslan aplikaciji: {status}, servera: {n}, {at}',
+  p_addon_servers: 'Dodaci koji popisuju servere',
+  p_addon_servers_d: 'Tko smije koristiti dodatke koji popisuju njegove označene veze i polja za dodatke (servers.read). Isključeno: odbija se svima i aplikacijama se ne šalje popis servera.',
   p_addon_app_ports: 'Portovi aplikacija',
   p_addon_app_ports_d: 'Svaka interna web aplikacija (app.proxy) dobiva vlastiti port iz ovog raspona na WRM računalu, pa njezini kolačići i spremište nikad ne dolaze do WRM-a ni do druge aplikacije. Otvorite raspon u vatrozidu. Prazno: isključeno, osim ako je postavljena domena aplikacija.',
   p_addon_app_domain: 'Domena aplikacija',
@@ -1143,6 +1175,22 @@ Object.assign(LANGS.hr, {
         }
         return;
       }
+      case 'wrm:servers': {
+        if (!reqID(d.id)) return addDiag(st, {kind: 'E_BRIDGE', message: d.type + ' needs an id'});
+        if (!hasCap(a, 'servers.read')) {
+          addDiag(st, {kind: 'E_CAPABILITY', message: d.type + ' needs the servers.read capability'});
+          return fail('wrm:servers', d.id, {message: 'The addon does not declare the servers.read capability', code: 'E_CAPABILITY'});
+        }
+        const tag = typeof d.tag === 'string' && d.tag.length <= 40 ? d.tag : '';
+        try {
+          const j = await api('GET', apiBase(a) + '/instances/' + st.inst.id + '/servers' + (tag ? '?tag=' + encodeURIComponent(tag) : ''));
+          send({type: 'wrm:servers', id: d.id, servers: j.servers || []});
+        } catch (e) {
+          addDiag(st, {kind: e.code || 'E_SERVERS', message: e.message});
+          fail('wrm:servers', d.id, e);
+        }
+        return;
+      }
       case 'wrm:chains.list':
       case 'wrm:chains.get':
       case 'wrm:chains.check': {
@@ -1291,6 +1339,8 @@ Object.assign(LANGS.hr, {
     if (kind === 'store') return tf(extra === 'shared' ? 'add_perm_store_shared' : 'add_perm_store', {kb: val});
     if (kind === 'notify') return t('add_perm_notify');
     if (kind === 'chains') return t('add_perm_chains');
+    if (kind === 'servers') return tf('add_perm_servers', {tags: (val || '').split(',').join(', ')});
+    if (kind === 'servers.secrets') return tf('add_perm_servers_secrets', {names: (val || '').split(',').join(', ')});
     if (kind === 'app') return tf('add_perm_app', {port: val}) + (extra === 'identity' ? ' ' + t('add_perm_app_identity') : '');
     if (kind === 'server') return tf('add_perm_server', {exports: (val || '').split(',').join(', ')});
     return tf('add_perm_other', {p});
@@ -1706,6 +1756,7 @@ wrm -addon-dev ./my-addon</pre></div>
     m.innerHTML = `<div class="modal" style="width:560px;max-width:calc(calc(100vw / var(--uiz, 1)) - 32px);max-height:calc(calc(100vh / var(--uiz, 1)) - 32px);overflow:auto;">
       <h3>⚙ ${esc(tf('app_cfg_t', {name: a.name, instance: inst ? inst.name : '#' + iid}))}</h3>
       <div class="hint-box">${esc(tf('app_cfg_d', {port: d.port}))}</div>
+      ${d.push ? `<div class="setting-desc" style="margin-top:6px;">${esc(tf('app_push', {status: d.push.status, n: d.push.servers, at: fmtTime(d.push.at)}))}</div>` : ''}
       ${lab(t('app_cfg_conn'))}<select id="app-cfg-conn" style="${fld}">${opts}</select>
       ${lab(t('app_cfg_admins'))}<textarea id="app-cfg-admins" rows="2" style="${fld}">${esc((d.admins || []).join('\n'))}</textarea>
       ${lab(t('app_cfg_ops'))}<textarea id="app-cfg-ops" rows="2" style="${fld}">${esc((d.operators || []).join('\n'))}</textarea>
@@ -1719,6 +1770,63 @@ wrm -addon-dev ./my-addon</pre></div>
         <button onclick="wrmAddons.appSave('${esc(key)}', ${iid})">${esc(t('app_cfg_save'))}</button>
       </div></div>`;
     m.classList.add('open');
+  }
+
+  async function connFields(connId) {
+    let d;
+    try { d = await api('GET', '/api/connections/' + connId + '/addon-fields'); } catch (e) { showToast(e.message, 'error', 8000); return; }
+    const c = (typeof conns !== 'undefined' ? conns : []).find(x => x.id === connId) || {name: '#' + connId};
+    let m = $('addon-cf-modal');
+    if (!m) {
+      m = document.createElement('div');
+      m.id = 'addon-cf-modal';
+      m.className = 'modal-overlay';
+      m.style.zIndex = 9665;
+      document.body.appendChild(m);
+    }
+    const fld = 'width:100%;background:var(--bg3);color:var(--text);border:1px solid var(--border);border-radius:6px;font-size:12px;padding:5px 7px;box-sizing:border-box;';
+    const fields = Object.entries(d.fields || {}).map(([k, v]) => k + '=' + v).join('\n');
+    const names = Array.from(new Set([...(d.secrets || []).map(s => s.name), ...((d.wanted || {}).secrets || [])]));
+    const info = Object.fromEntries((d.secrets || []).map(s => [s.name, s]));
+    const rows = names.map((n, i) => `<div style="display:flex;gap:6px;align-items:center;margin:4px 0;">
+        <b style="font-family:var(--font-mono);font-size:12px;min-width:120px;">${esc(n)}</b>
+        <span style="font-size:11px;color:var(--text3);min-width:90px;">${info[n] ? '✓ ' + esc(tf('cf_secret_set', {by: info[n].updated_by || '?'})) : '○'}</span>
+        <input type="password" data-cf-secret="${esc(n)}" autocomplete="new-password" placeholder="${esc(t('cf_secret_new'))}" style="${fld}flex:1;">
+        ${info[n] ? `<label style="font-size:11px;white-space:nowrap;"><input type="checkbox" data-cf-clear="${esc(n)}"> ${esc(t('cf_secret_clear'))}</label>` : ''}
+      </div>`).join('');
+    const wanted = [...((d.wanted || {}).fields || []), ...((d.wanted || {}).secrets || [])];
+    m.innerHTML = `<div class="modal" style="width:600px;max-width:calc(calc(100vw / var(--uiz, 1)) - 32px);max-height:calc(calc(100vh / var(--uiz, 1)) - 32px);overflow:auto;">
+      <h3>🏷 ${esc(tf('cf_t', {name: c.name}))}</h3>
+      <div class="hint-box">${esc(t('cf_d'))}</div>
+      ${wanted.length ? `<div class="setting-desc" style="margin-top:6px;">${esc(tf('cf_wanted', {list: wanted.join(', ')}))}</div>` : ''}
+      <label style="display:block;font-size:11.5px;color:var(--text2);margin:8px 0 3px;">${esc(t('cf_fields'))}</label>
+      <textarea id="cf-fields" rows="5" style="${fld}font-family:var(--font-mono);">${esc(fields)}</textarea>
+      <label style="display:block;font-size:11.5px;color:var(--text2);margin:10px 0 3px;">${esc(t('cf_secrets'))}</label>
+      ${rows}
+      <div style="display:flex;gap:6px;margin-top:6px;"><input id="cf-new-name" placeholder="${esc(t('cf_secret_name'))}" style="${fld}flex:1;"><input id="cf-new-val" type="password" autocomplete="new-password" placeholder="${esc(t('cf_secret_new'))}" style="${fld}flex:1;"></div>
+      <div style="display:flex;gap:6px;justify-content:flex-end;margin-top:12px;">
+        <button class="btn-sec" onclick="document.getElementById('addon-cf-modal').classList.remove('open')">${esc(t('add_ai_close'))}</button>
+        <button onclick="wrmAddons.connFieldsSave(${Number(connId)})">${esc(t('app_cfg_save'))}</button>
+      </div></div>`;
+    m.classList.add('open');
+  }
+
+  async function connFieldsSave(connId) {
+    const fields = {};
+    for (const line of ($('cf-fields').value || '').split(/\n/)) {
+      const i = line.indexOf('=');
+      if (i > 0) fields[line.slice(0, i).trim()] = line.slice(i + 1).trim();
+    }
+    const secrets = {};
+    document.querySelectorAll('#addon-cf-modal [data-cf-secret]').forEach(el => { if (el.value) secrets[el.dataset.cfSecret] = el.value; });
+    document.querySelectorAll('#addon-cf-modal [data-cf-clear]').forEach(el => { if (el.checked) secrets[el.dataset.cfClear] = null; });
+    const nn = ($('cf-new-name').value || '').trim(), nv = $('cf-new-val').value || '';
+    if (nn && nv) secrets[nn] = nv;
+    try {
+      await api('PUT', '/api/connections/' + connId + '/addon-fields', {fields, secrets});
+      $('addon-cf-modal').classList.remove('open');
+      showToast(t('cf_saved'), 'success', 3000);
+    } catch (e) { showToast(e.message, 'error', 8000); }
   }
 
   async function appSave(key, iid) {
@@ -2006,7 +2114,7 @@ wrm -addon-dev ./my-addon</pre></div>
     if ($('addons-pane') && $('st-addons') && $('st-addons').classList.contains('active')) render();
   }
 
-  window.wrmAddons = {appConfig, appSave, appRotate, boot, pane, install, toggle, remove, openPanel, run, aiPrompt, closeAIPrompt, copyPrompt, openAssistant, communityInstall, applyThemes, reload: after,
+  window.wrmAddons = {connFields, connFieldsSave, appConfig, appSave, appRotate, boot, pane, install, toggle, remove, openPanel, run, aiPrompt, closeAIPrompt, copyPrompt, openAssistant, communityInstall, applyThemes, reload: after,
     draftInstall, draftDiff, draftDiscard, closeDraftDiff, windowChanged, windowGone, list: () => list.slice(),
     instNew, instRename, instDelete, instExport, instImport, otherDisable, otherRemove, netApprove, netRevoke, secrets, secretSave, secretClear,
     lintCheck, lintCopy, templates};
