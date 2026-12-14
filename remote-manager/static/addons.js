@@ -1852,10 +1852,10 @@ wrm -addon-dev ./my-addon</pre></div>
     const fields = Object.entries(d.fields || {}).map(([k, v]) => k + '=' + v).join('\n');
     const names = Array.from(new Set([...(d.secrets || []).map(s => s.name), ...((d.wanted || {}).secrets || [])]));
     const info = Object.fromEntries((d.secrets || []).map(s => [s.name, s]));
-    const rows = names.map((n, i) => `<div style="display:flex;gap:6px;align-items:center;margin:4px 0;">
+    const rows = names.map((n, i) => `<div style="display:flex;gap:6px;align-items:center;margin:4px 0;flex-wrap:wrap;">
         <b style="font-family:var(--font-mono);font-size:12px;min-width:120px;">${esc(n)}</b>
         <span style="font-size:11px;color:var(--text3);min-width:90px;">${info[n] ? '✓ ' + esc(tf('cf_secret_set', {by: info[n].updated_by || '?'})) : '○'}</span>
-        <input type="password" data-cf-secret="${esc(n)}" autocomplete="new-password" placeholder="${esc(t('cf_secret_new'))}" style="${fld}flex:1;">
+        <input type="password" data-cf-secret="${esc(n)}" autocomplete="new-password" placeholder="${esc(t('cf_secret_new'))}" style="${fld}flex:1;min-width:150px;">
         ${info[n] ? `<label style="font-size:11px;white-space:nowrap;"><input type="checkbox" data-cf-clear="${esc(n)}"> ${esc(t('cf_secret_clear'))}</label>` : ''}
       </div>`).join('');
     const wanted = [...((d.wanted || {}).fields || []), ...((d.wanted || {}).secrets || [])];
