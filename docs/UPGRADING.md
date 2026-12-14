@@ -2,6 +2,13 @@
 
 In general: replace the executable, AppImage or container image and keep the database and the encryption key. Database changes are additive, so the previous version still starts on the database after an upgrade. The notes below list what changes per version, newest first; see also the [changelog](../CHANGELOG.md).
 
+## Upgrading from v14.16.0
+
+- Database: new tables `connection_fields`, `connection_secrets` (addon fields and secrets per connection), `addon_job_history` and `addon_job_events` (24 hours of background check history; older rows are pruned every hour). Older versions ignore them.
+- New setting `addon_servers` (default `all`): who may use addons with `servers.read`.
+- Addons with `jobs` make WRM open the SSH connection of each configured instance in the background, also when nobody has the app open. Disable the addon or remove the instance's server to stop it.
+- Removing a connection also removes its addon fields and secrets.
+
 ## Upgrading from v14.15.9
 
 - Database: `addon_instances` gets the column `app_conf` (added on start; older versions ignore it). The instance key of an app is kept with the addon secrets (`wrm.app`).

@@ -1,16 +1,24 @@
-## Web Remote Manager PRO v14.16.0 — Internal web apps as addons
+## Web Remote Manager PRO v14.17.0 — Server lists and background checks for addons
 
 ### Added
+
+- **Server lists for addons**: an addon can list your connections with chosen tags (name, host, tags, folder and its own fields; never passwords). The connection menu has **Addon fields…** for such fields and for named secrets, which WRM sends only to the addon's app on the server, never to the browser.
+- **Background checks**: an addon with an internal app can let WRM check that app every few seconds or minutes, also with no window open. WRM keeps 24 hours of history and the state changes of its items, backs off when the app fails and pauses a check after 10 failures in a row.
+- **One panel for all instances**: a panel can show every instance of an app with its state, history and a few read-only values.
+
+### Upgrade
+
+Use WRM's update action or replace the executable/container with the matching [v14.17.0](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.17.0) download. Background checks open SSH connections to the chosen servers also when nobody has the app open; see [UPGRADING](docs/UPGRADING.md).
+
+[Full changelog](CHANGELOG.md)
+
+## Included from v14.16.0 — Internal web apps as addons
+
+#### Added
 
 - **Internal web apps in WRM windows**: an addon can show a web UI that runs on one of your servers at `127.0.0.1` only. An administrator picks the server per instance (**⚙ Server** in Settings → Addons); WRM reaches it over SSH and shows it on its own port or host name, with live views over WebSocket.
 - **Used only through WRM**: the app opens only with your WRM sign-in, learns your user name and role (viewer, operator, admin) together with a per-instance key, can ask for a fresh password and 2FA confirmation before changes, and every change is in WRM's audit log.
 - **Private addons**: `"distribution": "private"` keeps an addon out of the community registry. The addon checker knows the new fields.
-
-### Upgrade
-
-Use WRM's update action or replace the executable/container with the matching [v14.16.0](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.16.0) download. Apps open ports from `18780-18879` on WRM's host when used (setting *App ports*); see [UPGRADING](docs/UPGRADING.md).
-
-[Full changelog](CHANGELOG.md)
 
 ## Included from v14.15.9 — Double-click opens connections again
 

@@ -13,12 +13,16 @@
 
 Manage **SSH terminals, SFTP / FTP / FTPS files and RDP / VNC desktops**, Git service comparison and deployment, jump hosts, proxies, tunnels, BMC and serial consoles, keys and credentials, inventory imports, server-to-server transfers, notifications and collaboration with voice. AI tools can inspect logs and services, diagnose problems, run permitted commands and propose file changes with read-only, approval or limited automatic modes. WRM also provides sharing roles, 2FA, audit logs and session recordings. Run WRM as one self-hosted binary, a Docker container or a Linux AppImage.
 
-**Current version: v14.16.0** · [Download](https://github.com/vedranius/web-browser-RDM-public/releases/latest) · [Release notes](RELEASE_NOTES.md) · [Changelog](CHANGELOG.md) · [Wiki](https://github.com/vedranius/web-browser-RDM-public/wiki) · [Security](SECURITY.md) · [Architecture](ARCHITECTURE.md)
+**Current version: v14.17.0** · [Download](https://github.com/vedranius/web-browser-RDM-public/releases/latest) · [Release notes](RELEASE_NOTES.md) · [Changelog](CHANGELOG.md) · [Wiki](https://github.com/vedranius/web-browser-RDM-public/wiki) · [Security](SECURITY.md) · [Architecture](ARCHITECTURE.md)
 
 <p align="center">
   <a href="docs/video/wrm-pro-overview.mp4"><img src="docs/video/wrm-pro-overview.jpg" alt="WRM PRO overview video (1:45): terminals, files, monitoring, logs, chains, security, keys and themes" width="720"></a>
   <br><sub>▶ <a href="docs/video/wrm-pro-overview.mp4">Watch the 1:45 overview</a>, recorded in a simulated demo installation with invented servers and data. Music is original and generated for this video.</sub>
 </p>
+
+## What's new in v14.17.0
+
+**Server lists and background checks for addons.** An addon can now list your connections with chosen tags, together with its own fields per connection (connection menu → *Addon fields…*) and named secrets that only its app on the server receives. An addon with an internal app can also let WRM check that app in the background, keep 24 hours of history and state changes, and show all its instances on one panel.
 
 ## What's new in v14.16.0
 
@@ -35,10 +39,6 @@ Manage **SSH terminals, SFTP / FTP / FTPS files and RDP / VNC desktops**, Git se
 ## What's new in v14.15.7
 
 **A sturdier server.** An unexpected error in a background job (monitoring, chains, notifications, mail, SIEM export) or in one session no longer stops WRM and every other user's terminals and desktops; the job restarts and the error is logged. A remote desktop whose browser vanished (laptop asleep, network gone) is closed after a few minutes instead of holding the server connection for a quarter of an hour, ending many sessions at once (lockdown, revocation) no longer waits for each one in turn, and stopping WRM closes sessions and their recordings cleanly.
-
-## What's new in v14.15.6
-
-**WRM speaks Croatian everywhere, and hides what your policy does not allow.** The server-to-server transfer, file conflict and close dialogs, the connection form's protocol and sign-in choices, the guest share password page, file manager messages and many tooltips were still English in Croatian; they are translated now. With remote desktop or network tools switched off for you, WRM no longer offers RDP/VNC or *Tools from here* only to fail later, and the Tools button stays when serial or proxies are still allowed. Deleting a locked session, clearing an addon secret and removing the screen-lock PIN now ask first.
 
 ## 📜 License: free for personal use and as a work tool in companies
 
@@ -203,21 +203,21 @@ A short, fair comparison with tools sysadmins often use for the same job. It is 
 
    **Linux / macOS / FreeBSD / OpenBSD**
    ```bash
-   chmod +x wrm-pro-v14.16.0-linux-amd64
-   ./wrm-pro-v14.16.0-linux-amd64
+   chmod +x wrm-pro-v14.17.0-linux-amd64
+   ./wrm-pro-v14.17.0-linux-amd64
    ```
    On macOS, if Gatekeeper blocks the file: `xattr -d com.apple.quarantine wrm-pro-*-darwin-*`.
 
    **Windows** (PowerShell), or just double-click the `.exe`:
    ```powershell
-   .\wrm-pro-v14.16.0-windows-amd64.exe
+   .\wrm-pro-v14.17.0-windows-amd64.exe
    ```
 
    **Linux AppImage (x86_64 / ARM64)**
    ```bash
-   chmod +x wrm-pro-v14.16.0-linux-amd64.AppImage
-   ./wrm-pro-v14.16.0-linux-amd64.AppImage
-   # On ARM64 use wrm-pro-v14.16.0-linux-arm64.AppImage instead.
+   chmod +x wrm-pro-v14.17.0-linux-amd64.AppImage
+   ./wrm-pro-v14.17.0-linux-amd64.AppImage
+   # On ARM64 use wrm-pro-v14.17.0-linux-arm64.AppImage instead.
    ```
    Open **http://localhost:8080**. The AppImage runs in a terminal and binds to localhost by default; use `PORT` or `LISTEN_ADDR` to change that. Stop it with Ctrl+C. If FUSE is unavailable, run with `--appimage-extract-and-run`.
 
@@ -226,8 +226,8 @@ A short, fair comparison with tools sysadmins often use for the same job. It is 
    **Android (Termux)**
    ```bash
    pkg install wget
-   wget https://github.com/vedranius/web-browser-RDM-public/releases/download/v14.16.0/wrm-pro-v14.16.0-android-arm64
-   chmod +x wrm-pro-v14.16.0-android-arm64 && ./wrm-pro-v14.16.0-android-arm64
+   wget https://github.com/vedranius/web-browser-RDM-public/releases/download/v14.17.0/wrm-pro-v14.17.0-android-arm64
+   chmod +x wrm-pro-v14.17.0-android-arm64 && ./wrm-pro-v14.17.0-android-arm64
    ```
 
    **Docker**
@@ -1414,6 +1414,7 @@ An addon extends WRM from inside itself: a panel (a window), colour themes and, 
 - **Web sites (v13.11):** an addon with the `http` capability lists its sites (`http.origins`), methods, paths and secrets in `addon.json`. The panel asks WRM, and WRM sends the request: only to a listed site, path and method, after an administrator approved the site (enabling an organisation addon approves its sites; a personal addon shows *sites wait for an administrator* with **Approve** for administrators), with names resolved by WRM and loopback, private, link-local and CGNAT addresses refused unless the administrator ticked **private network** for that site (plain `http://` needs that tick too). Redirects (3 at most) are checked again and the secret is not sent to another site. Limits: 256 KB request, 8 MB response, 10 s, 120 requests a minute and 20 at once per instance; identical GETs within 2 s share one answer. **Withdraw** removes the approval. The window's **⚠** diagnostics list the recent requests.
 - **Secrets (v13.11):** **🔑 Secrets** on an instance stores the API key or password of a site, encrypted on the server, as the administrator's value for a shared instance (or the owner's for a private one) and optionally **your own** value that replaces it for you. WRM adds it to the request (`Authorization: Bearer`, `Basic` or a named header); the panel only learns whether it is set. Setting and clearing a secret is audited without the value.
 - **Internal web apps (v14.16):** an addon with `app.proxy` shows a web UI that runs at `127.0.0.1` on a server WRM manages, used only through WRM. An administrator picks the SSH connection per instance (**⚙ Server**); WRM serves the app on its own origin (a port from *App ports* or `app-<instance>.<App domain>`) with WebSocket and streaming, adds the WRM user, role and an instance key to every request, maps WRM roles and teams to *viewer*, *operator* and *admin*, can ask for a fresh 2FA confirmation before changes, and audits every change. `"distribution": "private"` keeps such an addon out of the community registry. See [Internal web apps](docs/ADDONS.md#internal-web-apps-appproxy).
+- **Server lists and background checks (v14.17):** `servers.read` lists the viewer's connections with chosen tags and the addon fields of each connection (connection menu → **Addon fields…**, also named secrets that WRM pushes only to the addon's app). `jobs` lets WRM check an app in the background with 24 hours of history and state changes; `wrm:history`, `wrm:instances` and `wrm:app.http` give one panel an overview of all instances. See [Server lists](docs/ADDONS.md#server-lists-serversread) and [Background checks](docs/ADDONS.md#background-checks-and-overviews-jobs).
 - **Chains (v14.7):** an addon with the `chains.read` capability shows the [chains](#chains-live-service-chain-monitoring) of whoever opens its window: names, nodes and roles, check definitions, the latest and the confirmed values, the active scenario and the timeline. It may ask for a check now (the same limit as the *Check now* button, audited as `chain.checked` with the addon). WRM keeps checking in the background, so the window only reads; it never sees connections, host names, commands or raw output. Bridge `wrm:chains.list`, `wrm:chains.get`, `wrm:chains.check` (`wrm.chains()`, `wrm.chain(id)`, `wrm.chainCheck(id)` in `wrm-bridge.js`); API `GET /api/addons/{key}/instances/{id}/chains[/{chain}]`, `POST …/chains/{chain}/check`. `wrm -addon-dev` reads chains from the JSON file named by `WRM_ADDON_CHAINS`.
 - **What a panel can do:** it runs in a sandboxed frame with no access to WRM, its cookies or other windows and (apiVersion 2) **no network of its own**. It receives the display name, the language, the theme, its instance and its stored settings, and may store settings, show short notifications (5 a minute) and ask for a window size. Addons work while their window is open: WRM runs no background jobs for them, so 24/7 alerting stays in the monitored system.
 - **Writing one:** see the [addon developer guide](docs/ADDONS.md) (manifest, bridge, store, themes, error codes) or *AI addon* in the same pane for a ready prompt. The WRM assistant can write a draft that you review (**Diff**) and install.
@@ -2071,6 +2072,7 @@ Medium runtime settings (introduced in v12.4.3b):
 | `addon_app_ports` | `18780-18879` | ports for internal web apps (`app.proxy`), one per instance on WRM's host; empty turns port mode off |
 | `addon_app_domain` | (empty) | serve each app at `app-<instance>.<domain>` instead of a port (wildcard DNS and certificate) |
 | `addon_app_idle_minutes` | `30` | the SSH transport of an app closes after this long without requests (an open WebSocket keeps it) |
+| `addon_servers` | `all` | who may use addons that list connections (`servers.read`: `off`, `admins`, `all`) |
 | `addon_http` | `all` | who may use addons that reach web sites through WRM (`off`, `admins`, `all`); the sites still need an administrator's approval |
 | `workboard_ssh_metrics` | `1` | the Workboard's *Server load* addon may read CPU, RAM, load and disks over SSH (Linux) for servers without Monitoring |
 | `desktop_enabled` | `1` | RDP / VNC / Telnet in the browser. Also `REMOTE_DESKTOP_ENABLED` |

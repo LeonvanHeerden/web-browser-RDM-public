@@ -4,7 +4,7 @@ title: Dodaci
 section: Prilagodba
 order: 120
 summary: Proširite WRM dodacima (paneli, teme, kod na serveru), instalirajte s popisa zajednice ili izradite svoj s AI-jem.
-keywords: interna aplikacija, app proxy, dodatak, dodaci, plugin, proširenje, instaliraj, zip, zajednica, tema, panel, wasm, izradi dodatak, razvoj, dozvole, instanca, addon, extension, install, community, theme, develop, permissions, instance
+keywords: interna aplikacija, app proxy, dodatak, dodaci, plugin, proširenje, instaliraj, zip, zajednica, tema, panel, wasm, izradi dodatak, razvoj, dozvole, instanca, popis servera, provjere u pozadini, polja za dodatke, addon, extension, install, community, theme, develop, permissions, instance
 ui: #st-addons, #addons-pane
 open: addons
 ---
@@ -21,6 +21,9 @@ Dodatak je ZIP s `addon.json`: panel (prozor), teme boja i, za dodatke organizac
 
 ## Interne web aplikacije
 Dodatak s **app.proxy** prikazuje web aplikaciju koja radi na nekom vašem serveru na `127.0.0.1` (npr. konzolu za nadzor). Administrator dodaje instancu i bira server tipkom **⚙ Server**, određuje tko je *administrator* ili *operater aplikacije* (svi ostali samo čitaju) i po želji traži novu potvrdu za promjene. Aplikacija se otvara na vlastitom portu ili imenu (administratorske postavke *Portovi aplikacija* ili *Domena aplikacija*), samo s vašom WRM prijavom, a svaka promjena je u zapisniku.
+
+## Popisi servera i provjere u pozadini
+Dodatak s **servers.read** vidi vaše veze s oznakama koje navodi; nikad ne vidi lozinke ni ključeve. Vezama dodajte vrijednosti za dodatke u izborniku veze → **Polja za dodatke…** (retci `ime=vrijednost` i imenovane tajne; tajne idu samo aplikaciji dodatka na serveru). Dodatak s **jobs** traži od WRM-a da provjerava njegovu aplikaciju u pozadini, i bez otvorenog prozora: čuva 24 sata povijesti i promjena stanja, a provjeru pauzira nakon 10 neuspjeha zaredom; nastavite je u **⚙ Server**.
 
 ## Izradite svoj
 - **S AI-jem:** zamolite AI asistenta (ili AI aplikaciju preko MCP-a) da izradi dodatak; piše **nacrt** koji pregledate kao diff u Postavke → Dodaci i sami instalirate.

@@ -2,6 +2,10 @@
 
 The [README](../README.md) shows the five latest versions. Earlier highlights are kept here, newest first; every change is in the [changelog](../CHANGELOG.md), and upgrade notes per version are in [UPGRADING.md](UPGRADING.md).
 
+## What's new in v14.15.6
+
+**WRM speaks Croatian everywhere, and hides what your policy does not allow.** The server-to-server transfer, file conflict and close dialogs, the connection form's protocol and sign-in choices, the guest share password page, file manager messages and many tooltips were still English in Croatian; they are translated now. With remote desktop or network tools switched off for you, WRM no longer offers RDP/VNC or *Tools from here* only to fail later, and the Tools button stays when serial or proxies are still allowed. Deleting a locked session, clearing an addon secret and removing the screen-lock PIN now ask first.
+
 ## What's new in v14.15.5
 
 **Interface size no longer breaks the mouse.** With *Settings → Appearance → Interface size* other than 100 % (or a scaled Workboard tile), selecting text in an SSH terminal picked the wrong lines, often empty ones near the bottom; windows, panels and the sidebar moved faster than the pointer; dialogs and their ▁ ⤢ buttons ran off the screen; and the page could shift up and down while working in a remote desktop. All of this now follows the pointer at every size. Remote desktops also release held keys when you switch away, keep Esc and Alt+N for the remote side, and WRM warns before closing a tab with an open desktop.

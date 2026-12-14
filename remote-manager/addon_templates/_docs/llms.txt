@@ -20,7 +20,7 @@
 
 - An HTML file in an iframe with sandbox="allow-scripts" (opaque origin) and this CSP: default-src 'none'; script-src 'self' plus the SHA-256 of each inline script; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'none'; form-action 'none'; base-uri 'none'.
 - So: no fetch, XHR, WebSocket or EventSource; no localStorage, sessionStorage, IndexedDB or cookies; no remote scripts, stylesheets, fonts or images; no inline event handlers (onclick=…), javascript: links, eval or new Function. Put every file into the ZIP and use addEventListener.
-- WRM runs no background jobs for addons: poll only while the window is visible (wrm:visibility) and leave 24/7 alerting to the monitored system.
+- WRM runs no background code for addons: poll only while the window is visible (wrm:visibility). Only checks declared under jobs run in the background (see below).
 
 ## The bridge (window.parent.postMessage(message, '*'), every message carries v: 2)
 
