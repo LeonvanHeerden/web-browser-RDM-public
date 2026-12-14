@@ -403,7 +403,7 @@ func TestV133AddonDraftUI(t *testing.T) {
 	if !strings.Contains(string(page), `data-tab="st-addons"`) || !strings.Contains(string(page), `id="addons-pane"`) {
 		t.Error("the addons settings pane is not wired")
 	}
-	if strings.Contains(string(js), "allow-same-origin") {
+	if !addonsJSPanelSandboxOK(string(js)) {
 		t.Error("a panel must never get allow-same-origin")
 	}
 }

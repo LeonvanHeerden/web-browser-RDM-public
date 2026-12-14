@@ -468,7 +468,7 @@ func newRouter() http.Handler {
 	mux.HandleFunc("/ws/desktop", desktopWSHandler)
 	mux.HandleFunc("/ws/share/", shareWSHandler)
 	mux.HandleFunc("/ws/events", eventsHandler)
-	return securityMiddleware(authGate(mux))
+	return addonAppHostRouter(securityMiddleware(authGate(mux)))
 }
 
 func main() {
@@ -647,6 +647,7 @@ func serve(stop <-chan struct{}) int {
 	goSafeLoop("storage status", storageStatusLoop)
 	goSafeLoop("chains", chainsLoop)
 	goSafeLoop("mail", mailLoop)
+	goSafeLoop("addon apps", addonAppJanitor)
 	heartbeatStop := make(chan struct{})
 	heartbeatDone := make(chan struct{})
 	go func() { runServerHeartbeat(heartbeatStop); close(heartbeatDone) }()
@@ -694,6 +695,9 @@ func serve(stop <-chan struct{}) int {
 		}
 	}
 	tlsOn := certFile != "" && keyFile != ""
+	if tlsOn {
+		appTLSCertFile, appTLSKeyFile = certFile, keyFile
+	}
 	if !tlsOn {
 		log.Printf("NOTE: serving plain HTTP. Use HTTPS (HTTPS_CERT_FILE/HTTPS_KEY_FILE, HTTPS_SELF_SIGNED=1 or a reverse proxy) — browsers allow the microphone for voice calls only over HTTPS.")
 	}
