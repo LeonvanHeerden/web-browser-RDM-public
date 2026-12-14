@@ -221,6 +221,30 @@ An addon that works on a set of servers (destinations, targets, probes) takes th
 - **App** (`app.proxy` and `servers.push`): WRM sends `PUT <push>` with `{source: "wrm", instance, tags, servers: [{id, name, tags, folder, fields, secrets}]}` and `Authorization: Bearer <instance key>` to the app: when a window opens, after addon fields change and every 10 minutes while the app's transport is up. The list is the one of the administrator who configured the instance (**⚙ Server**); the secrets named in `servers.secrets` are resolved on the server and never pass through the browser. ⚙ Server shows the last delivery.
 - Policy `addon_servers` (`off`, `admins`, `all`) limits who may use it (`E_SERVERS_OFF`). The permission sheet names the tags and the secrets.
 
+## Notifications into channels
+
+An addon with `notify` (from its panel) or `jobs` (check state changes) can reach people outside WRM. An administrator opens 🔔 **Notifications** on an instance in Settings → Addons and picks notification channels (and a recipient where the channel allows one), the minimum level and whether check state changes are sent.
+
+- Sources: every `wrm:notify {text, level}` of the panel (also shown as a toast) and, with *state changes*, every change of a check item (`down` as error, `warn` and `paused` as warning, back to `ok` as info).
+- Messages go through WRM's notification queue (digests, retries, the channel's minimum interval) and read `addon: <name> (<instance>): <text>`. At most 30 a minute per addon; the same level and text within 5 minutes is sent once.
+- API: `GET …/instances/{id}/notify/routes` (everyone who sees the instance), `PUT` (administrators; audit `addon.notify_routes`), `POST …/instances/{id}/notify {level, text}` (needs `notify`).
+
+## AI tools (mcp.tools)
+
+An app addon can give AI apps connected over MCP a few precise tools instead of shell access to its server:
+
+```json
+"capabilities": ["app.proxy", "mcp.tools"],
+"mcp": { "tools": [
+  { "name": "status", "description": "Read the status of all items", "path": "/api/v1/status" },
+  { "name": "restart", "description": "Restart one item", "method": "POST", "path": "/api/v1/items/{id}/restart",
+    "params": { "id": { "type": "string", "description": "Item id" } } } ] }
+```
+
+- AI connections whose scopes include **`addon_tools`** see `addon_<addon id with . and - as _>_<name>` (at most 64 characters) with `session_id`, `instance` (id or name of an instance the user can use), `params` (fills `{placeholders}`, the rest becomes the query) and, for POST/PUT/PATCH, `body` (JSON, 256 KB).
+- Calls run in the AI session as its user: the app receives `X-WRM-User`, `X-WRM-User-Id`, `X-WRM-Role` (the user's role in the instance), `X-WRM-AI: mcp:<connection>:<mode>` and the instance key. A GET tool without `"approval": true` is a read and runs in every mode; every other tool **asks the user before each call**, also in the automatic mode and with full access, and is not offered to read-only connections. Every call is audited (`addon.mcp_tool`).
+- The answer (64 KB at most) reaches the AI marked as data from the app, not instructions.
+
 ## Internal web apps (app.proxy)
 
 For a web UI that already runs on a server WRM manages and listens only on `127.0.0.1` there (a monitoring console, a test tool, a NOC page). The app is shown in a WRM window and is used only through WRM: WRM sign-in and 2FA, WRM users and roles, WRM audit.
@@ -296,6 +320,7 @@ Every refusal of the API carries `{error, code, hint}`:
 | `E_APP_PORT` | the `app` block is missing or invalid (port, paths), or used without `app.proxy` / apiVersion 2 |
 | `E_APP_TUNNEL` | the instance has no server yet, the SSH connection failed, the app does not answer, or no app origin is configured |
 | `E_APP_IDENTITY` | `app.stepUpPaths` is invalid |
+| `E_MCP_TOOL` | the mcp block breaks a rule (1-16 tools, unique names, description, method, absolute path, needs `app.proxy`, name at most 64 characters) |
 | `E_JOB_LIMIT` | the jobs block breaks a rule (1-4 checks, ids, paths, intervalSec 10-3600, needs `app.proxy`) |
 | `E_SERVERS_OFF` | server lists for addons are turned off for you (`addon_servers`) |
 | `E_PRIVATE` | a `distribution: private` addon offered by the community registry |

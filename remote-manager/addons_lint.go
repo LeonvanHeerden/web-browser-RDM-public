@@ -73,6 +73,7 @@ var addonLintHints = map[string]string{
 	"E_APP_PORT":            "Declare app.port (the port the app listens on at 127.0.0.1 of its server) and absolute paths such as /api/v1/health.",
 	"E_APP_TUNNEL":          "An administrator picks the SSH connection of each instance; WRM reaches 127.0.0.1:<app.port> through it. Only organisation addons run apps.",
 	"E_APP_IDENTITY":        "With app.identity WRM sends X-WRM-User, X-WRM-Role, X-WRM-Instance and the instance key; the app must accept them only with that key.",
+	"E_MCP_TOOL":            "mcp.tools: 1-16 tools {name, description, method, path, approval, params}; they need app.proxy; addon_<id>_<name> must fit in 64 characters.",
 	"E_JOB_LIMIT":           "jobs: 1-4 checks, each {id, path, intervalSec 10-3600, state: {list, key, field, label}}; they need app.proxy.",
 	"E_SERVERS_OFF":         "servers.read lists the viewer's connections with servers.tags and only the fields in servers.fields; an administrator can turn it off (addon_servers).",
 	"E_PRIVATE":             "distribution private: the addon is installed from a ZIP by an administrator and is never uploaded to or installed from the community registry.",
@@ -446,6 +447,14 @@ func addonPermissionText(a string) string {
 		return kb + " KB of settings per instance"
 	case "notify":
 		return "Short notifications"
+	case "mcp":
+		method, rest, _ := strings.Cut(val, ":")
+		name, approval, _ := strings.Cut(rest, ":")
+		t := "AI tool " + name + " (" + method + " on its app) for AI connections with the addon_tools scope"
+		if approval == "approval" {
+			t += "; every call asks the user"
+		}
+		return t
 	case "jobs":
 		return "WRM checks the app in the background (" + val + ") and keeps 24 hours of history"
 	case "servers":

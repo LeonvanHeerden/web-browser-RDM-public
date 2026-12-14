@@ -1,3 +1,10 @@
+## [14.18.0] - 2026-12-14
+
+### Added
+- **Addon notifications into notification channels.** Per instance an administrator routes an addon (🔔 **Notifications** in Settings → Addons) to one or more notification channels (e-mail, webhook, chat, …) with a recipient where the channel allows one, a minimum level (`info`, `warn`, `error`) and optionally the state changes of its background checks. `wrm:notify` from the panel (besides the toast) and check state changes (`down` = error, `warn`/`paused` = warning, back to `ok` = info) go through the normal notification queue, attributed `addon: <name> (<instance>)`; at most 30 a minute per addon, the same level and text within 5 minutes once. Audit `addon.notify_routes`. API `GET|PUT …/instances/{id}/notify/routes`, `POST …/instances/{id}/notify`.
+- **Addon tools for AI connections (`mcp.tools`).** An addon with `app.proxy` declares up to 16 tools (`name`, `description`, `method`, `path` with `{param}` placeholders, `approval`, `params` schema). AI connections with the new scope **`addon_tools`** (allowed by an administrator in `ai_mcp_scopes`) see them as `addon_<addon>_<name>` with `session_id`, `instance` (id or name), `params` and `body`. They run in the AI session as the AI connection's user: the app gets `X-WRM-User`, `X-WRM-Role` and `X-WRM-AI`. A GET tool without `approval` is a read; every other tool asks the user before each call, also in the automatic mode, and is not offered to read-only connections. The answer (64 KB) is returned as data, not instructions. Audit `addon.mcp_tool`. Lint code `E_MCP_TOOL`.
+- Tests: `addons_notify_test.go`, `addons_mcp_test.go`.
+
 ## [14.17.0] - 2026-12-14
 
 ### Added

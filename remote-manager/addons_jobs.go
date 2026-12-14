@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -250,6 +251,11 @@ func addonJobPaused(c addonAppConf, job string) bool {
 // addonJobGet sends a GET to the app of an instance through its transport (with the
 // instance key and WRM as the user) and returns status, body and duration.
 func addonJobGet(iid int, conf addonAppConf, app *addonApp, path string, ident map[string]string, max int64) (int, []byte, time.Duration, error) {
+	return addonAppDo(iid, conf, app, http.MethodGet, path, nil, ident, max)
+}
+
+// addonAppDo sends one request to an instance's app through its tunnel.
+func addonAppDo(iid int, conf addonAppConf, app *addonApp, method, path string, body []byte, ident map[string]string, max int64) (int, []byte, time.Duration, error) {
 	rt := addonAppRT(iid)
 	rt.active.Add(1)
 	defer func() {
@@ -261,8 +267,18 @@ func addonJobGet(iid int, conf addonAppConf, app *addonApp, path string, ident m
 	tr := &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 		return rt.dial(ctx, conf.ConnID, app.Port)
 	}, DisableKeepAlives: true}
-	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+net.JoinHostPort("127.0.0.1", strconv.Itoa(app.Port))+path, nil)
+	var rd io.Reader
+	if body != nil {
+		rd = bytes.NewReader(body)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, "http://"+net.JoinHostPort("127.0.0.1", strconv.Itoa(app.Port))+path, rd)
+	if err != nil {
+		return 0, nil, 0, err
+	}
 	req.Header.Set("Accept", "application/json")
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
 	if app.Identity {
 		if k := addonAppKey(iid); k != "" {
 			req.Header.Set("Authorization", "Bearer "+k)
@@ -278,14 +294,14 @@ func addonJobGet(iid int, conf addonAppConf, app *addonApp, path string, ident m
 		return 0, nil, time.Since(start), err
 	}
 	defer resp.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, max+1))
+	out, err := io.ReadAll(io.LimitReader(resp.Body, max+1))
 	if err != nil {
 		return resp.StatusCode, nil, time.Since(start), err
 	}
-	if int64(len(body)) > max {
+	if int64(len(out)) > max {
 		return resp.StatusCode, nil, time.Since(start), fmt.Errorf("the answer is larger than %d bytes", max)
 	}
-	return resp.StatusCode, body, time.Since(start), nil
+	return resp.StatusCode, out, time.Since(start), nil
 }
 
 func addonJobExecute(tg addonJobTarget, j addonJob) {

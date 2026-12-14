@@ -39,7 +39,7 @@ import (
 var staticFiles embed.FS
 
 // AppVersion can be overridden at build time with -ldflags "-X main.AppVersion=..."
-var AppVersion = "v14.17.0"
+var AppVersion = "v14.18.0"
 
 const sessionCookieName = "wrm_session"
 

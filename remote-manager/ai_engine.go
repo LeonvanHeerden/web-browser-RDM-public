@@ -960,6 +960,7 @@ func (s *aiSession) CallTool(ctx context.Context, call aiToolCall) aiToolResult 
 			dec = aiDecision{Action: aiApprove, Rule: "addons.manage", Reason: "changes to addons always need the user's approval"}
 		}
 	}
+	dec = aiAddonToolDecision(spec, mode, dec)
 	if s.Scopes != nil && spec.Kind == "command" && dec.Action != aiDeny && !dec.ReadOnly && !oneOf("run_with_approval", s.Scopes...) {
 		dec = aiDecision{Action: aiDeny, Rule: "scope", Reason: "the AI connection only allows read-only commands (scope run_readonly)"}
 	}
@@ -1085,6 +1086,7 @@ func (s *aiSession) CallTool(ctx context.Context, call aiToolCall) aiToolResult 
 				again = aiDecision{Action: aiApprove, Rule: "addons.manage", Reason: "changes to addons always need the user's approval"}
 			}
 		}
+		again = aiAddonToolDecision(spec, mode, again)
 		if s.Scopes != nil && spec.Kind == "command" && again.Action != aiDeny && !again.ReadOnly && !oneOf("run_with_approval", s.Scopes...) {
 			again = aiDecision{Action: aiDeny, Rule: "scope", Reason: "the AI connection only allows read-only commands (scope run_readonly)"}
 		}
