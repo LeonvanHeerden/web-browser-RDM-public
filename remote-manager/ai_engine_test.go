@@ -71,6 +71,7 @@ func newAIEnv(t *testing.T, script func(n int, body map[string]interface{}) fake
 	t.Setenv("WRM_AI_ASSISTANT", "all")
 	t.Setenv("WRM_AI_MODES", "read_only,ask,auto")
 	t.Setenv("WRM_AI_SENSITIVE_READS", "ask")
+	t.Setenv("WRM_AI_AUTO_UNTIL_GRANT", "1")
 	// generated titles add a model request after the first answer (v135_ai_test.go turns them on)
 	t.Setenv("WRM_AI_AUTO_TITLES", "0")
 	srv := newTestServer(t)

@@ -605,7 +605,7 @@ func blockWordsExtra(name string, args, pos, inner []string) *aiBlock {
 		}
 		for _, t := range pos {
 			if zero && isLogTreePath(t) {
-				return &aiBlock{Rule: "audit_off", Why: "truncates the log " + t}
+				return &aiBlock{Rule: "protected_write", Why: "truncates the log " + t}
 			}
 		}
 	case name == "openssl":
@@ -682,7 +682,7 @@ var (
 	rePipeInterp          = regexp.MustCompile(`\|\s*(sudo\s+(-[A-Za-z-]+\s+)*)?(/usr/bin/|/bin/)?(python[0-9.]*|perl|ruby|node|php|lua)\s*(-\s*)?($|[;&|)])`)
 	reWriteDev            = regexp.MustCompile(`>\s*(/dev/(sd|hd|vd|xvd|nvme|mmcblk|disk/|mapper/|md|dm-|mem\b|kmem\b|port\b)|/etc/(shadow|gshadow|passwd|sudoers|group)\b|/proc/sysrq-trigger|/boot/)`)
 	reWinDeletePipeline   = regexp.MustCompile(`(?is)(?:^|[;&\n])\s*(?:(?:powershell|pwsh)(?:\.exe)?\s+[^|;\n]*?-(?:command|c)\s+["']?)?(?:get-childitem|gci|dir|ls)\b[^|;\n]*\s-(?:recurse|recursive|r)\b[^|;\n]*\|\s*(?:remove-item|ri|rm|del|erase|rd|rmdir)\b`)
-	reWinEnumDelete       = regexp.MustCompile(`(?is)(?:^|[;&\n])\s*(?:(?:powershell|pwsh)(?:\.exe)?\s+[^|;\n]*?-(?:command|c)\s+["']?)?(?:get-childitem|gci|dir|ls)\b[^|\n]*\s-(?:recurse|recursive|r)\b[^|\n]*\|\s*(?:foreach-object|%|where-object|select-object)\b[^\n]*\b(?:remove-item|ri|rm|del|erase|rd|rmdir)\b`)
+	reWinEnumDelete       = regexp.MustCompile(`(?is)(?:^|[;&\n])\s*(?:(?:powershell|pwsh)(?:\.exe)?\s+[^|;\n]*?-(?:command|c)\s+["']?)?(?:get-childitem|gci|dir|ls)\b[^|\n]*\s-(?:recurse|recursive|r)\b[^|\n]*\|\s*(?:foreach-object\b|%|where-object\b|select-object\b)[^\n]*\b(?:remove-item|ri|rm|del|erase|rd|rmdir)\b`)
 	reWinForDelete        = regexp.MustCompile(`(?is)(?:^|[;&\n])\s*(?:cmd(?:\.exe)?\s+(?:/[a-z]+\s+)*?/(?:c|k)\s+["']?)?for\s+/r(?:\s+(?:"[^"]+"|[^\s]+))?\s+%{1,2}[a-z]\s+in\s*\([^)]*\)\s+do\s+(?:del|erase|rd|rmdir)\b`)
 	reWinForDirDelete     = regexp.MustCompile(`(?is)(?:^|[;&\n])\s*(?:cmd(?:\.exe)?\s+(?:/[a-z]+\s+)*?/(?:c|k)\s+["']?)?for\s+/d(?:\s+(?:"[^"]+"|[^\s]+))?\s+%{1,2}[a-z]\s+in\s*\([^)]*\)\s+do\s+(?:del|erase|rd|rmdir)\b`)
 	reWinAntiForensic     = regexp.MustCompile(`(?is)(?:^|[;&|\n{}]\s*)(?:(?:powershell|pwsh)(?:\.exe)?\s+[^|\n;]*?-(?:command|c)\s+["']?|cmd(?:\.exe)?\s+(?:/[a-z]+\s+)*?/(?:c|k)\s+["']?)?\b(vssadmin(?:\.exe)?\s+(?:delete|resize)\b|wbadmin(?:\.exe)?\s+delete\b|wmic(?:\.exe)?\s+shadowcopy\s+delete\b|disable-computerrestore\b|bcdedit(?:\.exe)?\b|cipher(?:\.exe)?\s+(?:/[a-z]+\s+)*(?:/e|/w)\b|manage-bde(?:\.exe)?\s+[^\n]*-off\b|reg(?:\.exe)?\s+delete\b|wevtutil(?:\.exe)?\s+(?:cl|clear-log)\b|clear-eventlog\b|remove-eventlog\b|limit-eventlog\b|diskpart(?:\.exe)?\b|format(?:\.com)?\s+[a-z]:|clear-disk\b|initialize-disk\b|format-volume\b)`)
