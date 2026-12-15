@@ -1003,6 +1003,8 @@ func (run *gitRun) envRollbackItem(it *gitRunItem) error {
 		err = fmt.Errorf("the manifest of deploy %s is missing", e.DeployID)
 	case !haveBackup:
 		err = fmt.Errorf("the backup of deploy %s is missing", e.DeployID)
+	default:
+		err = gitEnvManifestOK(man)
 	}
 	if err != nil {
 		c.log("backups", "fail", err.Error())
@@ -1150,5 +1152,30 @@ func (run *gitRun) envRollbackItem(it *gitRunItem) error {
 		return fmt.Errorf("post_deploy: %v (%s)", postErr, note)
 	}
 	run.set(func() { it.State, it.Step = "ok", "" })
+	return nil
+}
+
+// gitEnvManifestOK checks a deploy manifest read back from the server before a rollback
+// uses it: anyone who can write the state directory could otherwise make the rollback
+// move, restore or delete files outside the application directory.
+func gitEnvManifestOK(m *gitEnvManifest) error {
+	bad := func(what, v string) error {
+		return fmt.Errorf("the manifest of deploy %s has an unsafe %s %q; nothing was rolled back", m.ID, what, truncateStr(v, 120))
+	}
+	for _, list := range [][]string{m.Added, m.Changed, m.Deleted} {
+		for _, rel := range list {
+			if !validRepoRel(rel) {
+				return bad("path", rel)
+			}
+		}
+	}
+	for _, d := range m.RemovedDirs {
+		if !validRepoRel(d.Path) {
+			return bad("path", d.Path)
+		}
+		if strings.ContainsAny(d.Mode+d.Owner, "\t\r\n\x00") {
+			return bad("mode or owner", d.Mode+" "+d.Owner)
+		}
+	}
 	return nil
 }

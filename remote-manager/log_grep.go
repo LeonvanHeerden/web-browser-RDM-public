@@ -126,7 +126,7 @@ func logGrepHandler(w http.ResponseWriter, r *http.Request, c Connection, acc *c
 				jflags = append(jflags, f)
 			}
 		}
-		sb.WriteString("journalctl --no-pager --output=short-iso --unit=" + u + " " + since + " 2>/dev/null | grep " + strings.Join(jflags, " ") + " -e \"$WRM_Q\" 2>/dev/null | head -n " + strconv.Itoa(in.Max*(1+2*in.Context)) + " | sed 's|^|journal:" + u + ":|'\n")
+		sb.WriteString("journalctl --no-pager --output=short-iso --unit=" + shellQuote(u) + " " + since + " 2>/dev/null | grep " + strings.Join(jflags, " ") + " -e \"$WRM_Q\" 2>/dev/null | head -n " + strconv.Itoa(in.Max*(1+2*in.Context)) + " | sed 's|^|journal:" + u + ":|'\n")
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 90*time.Second)
 	defer cancel()
@@ -297,7 +297,7 @@ func logLinesHandler(w http.ResponseWriter, r *http.Request, c Connection, acc *
 	journal := len(units) == 1
 	if journal {
 		u := units[0]
-		cmd = "journalctl --no-pager --output=short-iso --show-cursor --unit=" + u + " "
+		cmd = "journalctl --no-pager --output=short-iso --show-cursor --unit=" + shellQuote(u) + " "
 		switch mode {
 		case "since":
 			cur := q.Get("cursor")

@@ -393,6 +393,49 @@ func looseSegments(raw string) [][]string {
 	return out
 }
 
+// aiBlockedCandidates lists the forms of a command line that the administrator's blocked
+// patterns (ai_blocked_commands) are compared with: the raw line, and every simple command
+// with quotes removed and single spaces, also after wrappers such as sudo -n, env, timeout,
+// nice, xargs or sh -c. "sudo -n systemctl  stop 'nginx'" thus matches "systemctl stop nginx".
+func aiBlockedCandidates(cmd string) []string {
+	seen := map[string]bool{}
+	var out []string
+	add := func(words []string) {
+		c := strings.Join(words, " ")
+		if c != "" && !seen[c] {
+			seen[c] = true
+			out = append(out, c)
+		}
+	}
+	add([]string{strings.TrimSpace(cmd)})
+	add(strings.Fields(cmd))
+	p := shParse(cmd)
+	for _, s := range p.Segs {
+		add(s.Words)
+		for w := s.Words; len(w) > 0; {
+			inner, _ := innerCommand(w)
+			if len(inner) == 0 || len(inner) == len(w) {
+				break
+			}
+			add(inner)
+			w = inner
+		}
+	}
+	for _, w := range looseSegments(cmd) {
+		for i := range w {
+			if i > 0 {
+				prev, _ := cmdName(w[i-1])
+				if !(strings.HasPrefix(prev, "-") && strings.HasSuffix(prev, "c") && !strings.HasPrefix(prev, "--")) &&
+					!oneOf(prev, "eval", "exec", "sudo", "doas", "xargs", "env", "nohup", "timeout", "nice", "watch", "setsid", "su", "runuser", "command", "time") {
+					continue
+				}
+			}
+			add(w[i:])
+		}
+	}
+	return out
+}
+
 // aiDestructive returns why a command is blocked (nil when it is not destructive).
 func aiDestructive(cmd string) *aiBlock { return aiDestructiveDepth(cmd, 0) }
 
@@ -437,9 +480,14 @@ func aiDestructiveDepth(cmd string, depth int) *aiBlock {
 	if reWriteDev.MatchString(norm) {
 		return &aiBlock{Rule: "protected_write", Why: "redirect to a protected file or device"}
 	}
-	for _, pat := range splitPatterns(getSetting("ai_blocked_commands")) {
-		if globMatch(pat, strings.TrimSpace(cmd), false) || globMatch("*"+pat+"*", cmd, false) && !strings.Contains(pat, "*") {
-			return &aiBlock{Rule: "admin_pattern", Why: "blocked by the administrator: " + pat}
+	if pats := splitPatterns(getSetting("ai_blocked_commands")); len(pats) > 0 {
+		cands := aiBlockedCandidates(cmd)
+		for _, pat := range pats {
+			for _, c := range cands {
+				if globMatch(pat, c, false) || globMatch("*"+pat+"*", c, false) && !strings.Contains(pat, "*") {
+					return &aiBlock{Rule: "admin_pattern", Why: "blocked by the administrator: " + pat}
+				}
+			}
 		}
 	}
 	var power *aiBlock

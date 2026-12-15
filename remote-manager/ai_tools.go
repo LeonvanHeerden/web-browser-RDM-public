@@ -626,10 +626,15 @@ func (s *aiSession) readForEdit(ctx context.Context, p string) (string, string, 
 }
 
 // aiWriteScript writes stdin to the file if it still has the hash the diff was made from.
+// p is the real path that was checked: the write refuses a symbolic link in its place or a
+// directory on the way that now resolves elsewhere, so a link swapped in after the check
+// cannot send the content to another file (no-clobber for a new file).
 func aiWriteScript(p, oldHash string) string {
 	return `f=` + shellQuote(p) + `; want=` + shellQuote(oldHash) + `; ` +
-		`if [ "$want" = new ]; then [ -e "$f" ] && { echo "The file was created meanwhile; not written."; exit 3; }; ` +
-		`d=$(dirname -- "$f"); [ -d "$d" ] || { echo "No such directory: $d"; exit 2; }; ` +
+		`[ -L "$f" ] && { echo "The file is now a symbolic link; not written."; exit 3; }; ` +
+		`d=$(dirname -- "$f"); rd=$(cd -P -- "$d" 2>/dev/null && pwd -P) || { echo "No such directory: $d"; exit 2; }; ` +
+		`[ "$rd" = "$d" ] || { echo "The directory $d now leads to $rd; not written."; exit 3; }; ` +
+		`if [ "$want" = new ]; then [ -e "$f" ] && { echo "The file was created meanwhile; not written."; exit 3; }; set -C; ` +
 		`else cur=$( (sha256sum -- "$f" 2>/dev/null || shasum -a 256 -- "$f" 2>/dev/null || openssl dgst -sha256 -r -- "$f") | cut -d' ' -f1); ` +
 		`[ "$cur" = "$want" ] || { echo "The file changed since the diff was made; not written."; exit 3; }; fi; ` +
 		`cat > "$f" && echo "Written: $f"`

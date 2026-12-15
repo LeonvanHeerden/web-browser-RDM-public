@@ -578,7 +578,8 @@ func aiEvaluateAuto(auto *aiAutoLimits, cmd, home string, now time.Time, v roVer
 	// substitutions run too. The blocked commands, the deny lists and sensitive files still apply;
 	// only a command WRM cannot parse at all still asks.
 	all := allowsAll(auto.Allow)
-	if p.Err != "" || (!all && (p.opaque() || p.Vars)) {
+	// brace expansion asks even with "*": cat /etc/shado{w,} names no sensitive file as written
+	if p.Err != "" || p.Brace || (!all && (p.opaque() || p.Vars)) {
 		return aiDecision{Action: aiApprove, Rule: "auto_outside", Reason: "the command cannot be checked against the allow list (" + v.Reason + ")"}
 	}
 	for _, s := range p.Segs {
@@ -601,6 +602,17 @@ func aiEvaluateAuto(auto *aiAutoLimits, cmd, home string, now time.Time, v roVer
 					return aiDecision{Action: aiDeny, Rule: "auto_deny", Reason: "writes to a path on the session's deny list (" + m + ")"}
 				}
 			}
+		}
+		// cat < /etc/shadow: an input redirection reads its target like an argument does
+		for _, r := range s.Redirs {
+			if !r.writes() && strings.TrimLeft(r.Op, "0123456789") == "<" {
+				if why := aiReadDenied(aiExpandHome(r.Target, home)); why != "" {
+					return aiDecision{Action: aiApprove, Rule: "auto_outside", Reason: r.Target + " is a sensitive file (" + why + ")"}
+				}
+			}
+		}
+		if len(s.Words) == 0 {
+			continue
 		}
 		if classifySegment(shSegment{Words: s.Words}).ReadOnly {
 			continue

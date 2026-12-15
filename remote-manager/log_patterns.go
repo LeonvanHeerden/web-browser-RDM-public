@@ -329,7 +329,7 @@ func logPatternsHandler(w http.ResponseWriter, r *http.Request, c Connection, ac
 		sb.WriteString("while IFS= read -r f; do [ -f \"$f\" ] && [ ! -h \"$f\" ] && { printf '%s %s\\n' '" + marker + "' \"$f\"; tail -n " + strconv.Itoa(per) + " -- \"$f\" 2>/dev/null | cut -c1-2000; }; done\n")
 	}
 	for _, u := range units {
-		sb.WriteString("printf '%s %s\\n' '" + marker + "' 'journal:" + u + "'; journalctl --no-pager --output=short-iso --unit=" + u + " -n " + strconv.Itoa(per) + " 2>/dev/null | cut -c1-2000\n")
+		sb.WriteString("printf '%s %s\\n' '" + marker + "' " + shellQuote("journal:"+u) + "; journalctl --no-pager --output=short-iso --unit=" + shellQuote(u) + " -n " + strconv.Itoa(per) + " 2>/dev/null | cut -c1-2000\n")
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
 	defer cancel()

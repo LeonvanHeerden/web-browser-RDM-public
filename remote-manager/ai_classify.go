@@ -1040,6 +1040,8 @@ func classifyReadOnly(cmd string) roVerdict {
 		return roVerdict{false, "background jobs are not allowed"}
 	case p.Vars:
 		return roVerdict{false, "variables hide which files are read"}
+	case p.Brace:
+		return roVerdict{false, "brace expansion hides which files are read"}
 	}
 	for _, s := range p.Segs {
 		if v := classifySegment(s); !v.ReadOnly {

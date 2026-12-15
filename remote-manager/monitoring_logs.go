@@ -716,7 +716,7 @@ func monitorJournalLogHandler(w http.ResponseWriter, r *http.Request, c Connecti
 	if v, err := strconv.Atoi(r.URL.Query().Get("lines")); err == nil && v > 0 {
 		lines = min(v, 2000)
 	}
-	args := []string{"journalctl", "--no-pager", "--output=short-iso", "--unit=" + root.Unit, "--lines=" + strconv.Itoa(lines)}
+	args := []string{"journalctl", "--no-pager", "--output=short-iso", "--unit=" + shellQuote(root.Unit), "--lines=" + strconv.Itoa(lines)}
 	if !lower.IsZero() {
 		// @seconds is timezone-free, so a browser timezone can never shift the
 		// window relative to the server's journal.
