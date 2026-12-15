@@ -74,7 +74,7 @@ func TestV130MonitorServicesInUI(t *testing.T) {
 	js, _ := os.ReadFile("static/monitoring.js")
 	p := string(js)
 	for _, want := range []string{
-		"mon-c-services", "mon_services_watch", "wrmMonitoring.toggleEnabled", "s.services", "c.services",
+		"wrmMonitoring.cfgAdd('services')", "mon_services_watch", "wrmMonitoring.toggleEnabled", "s.services", "c.services",
 	} {
 		if !strings.Contains(p, want) {
 			t.Fatalf("monitoring.js lacks %s", want)

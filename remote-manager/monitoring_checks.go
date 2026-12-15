@@ -14,7 +14,7 @@ import (
 	"unicode"
 )
 
-// ─── MONITORING CHECKS (v14.9.0) ─────────────────────
+// ─── MONITORING CHECKS (v14.19.0) ─────────────────────
 //
 // Besides systemd units and Docker containers a server can check that a web
 // address answers (http), a port accepts connections (tcp), a process runs

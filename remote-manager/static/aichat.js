@@ -303,11 +303,11 @@ Object.assign(LANGS.hr, {
       const parts = [];
       if (ctx.file) parts.push((ctx.find ? `In ${ctx.file}, about "${ctx.find}": ` : `About the log ${ctx.file}: `));
       else if (ctx.find) parts.push(`About "${ctx.find}" in the logs: `);
-      const id = await mount(box, {connId: ctx.connId, purpose: 'logs', prefill: parts.join('')});
+      const id = await mount(box, {connId: ctx.connId, purpose: 'logs', prefill: ctx.prefill || parts.join('')});
       logChat = {id, conn: ctx.connId};
     } else {
       box.style.display = box.style.display === 'none' ? 'flex' : 'none';
-      if (ctx.file) prefill(logChat.id, ctx.find ? `In ${ctx.file}, about "${ctx.find}": ` : `About the log ${ctx.file}: `);
+      if (ctx.prefill) { box.style.display = 'flex'; prefill(logChat.id, ctx.prefill); } else if (ctx.file) prefill(logChat.id, ctx.find ? `In ${ctx.file}, about "${ctx.find}": ` : `About the log ${ctx.file}: `);
     }
   }
   // The log viewer re-renders its layout; put the panel back where it was.

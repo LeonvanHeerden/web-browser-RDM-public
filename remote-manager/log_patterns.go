@@ -13,7 +13,7 @@ import (
 	"time"
 )
 
-// ─── LOG PATTERNS (v14.9.0) ──────────────────────────
+// ─── LOG PATTERNS (v14.19.0) ──────────────────────────
 //
 // "What is in these logs?" The last lines of the chosen logs are read on the
 // server (tail / journalctl, one SSH command) and grouped here into patterns:

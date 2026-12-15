@@ -11,7 +11,7 @@ import (
 	"time"
 )
 
-// ─── MONITORING RULES, EVENTS AND HISTORY (v14.9.0) ──
+// ─── MONITORING RULES, EVENTS AND HISTORY (v14.19.0) ──
 //
 // Every poll ends in one state: healthy, warning, problem (a critical limit is
 // exceeded or a check fails) or failed (the server could not be read). The
@@ -45,7 +45,7 @@ func defaultMonitorThresholds() monitorThresholds {
 }
 
 // normalize fills missing limits with the defaults (a configuration saved
-// before v14.9.0 has none) and refuses nonsense. A limit above 100 % turns
+// before v14.19.0 has none) and refuses nonsense. A limit above 100 % turns
 // that rule off.
 func (t *monitorThresholds) normalize() error {
 	d := defaultMonitorThresholds()
@@ -273,7 +273,7 @@ type monitorEvent struct {
 	Detail   string `json:"detail,omitempty"`
 }
 
-func initMonitoringV149() {
+func initMonitoringV1419() {
 	ensureTable("monitor_events", `CREATE TABLE IF NOT EXISTS monitor_events(id INTEGER PRIMARY KEY AUTOINCREMENT,conn_id INTEGER NOT NULL,user_id INTEGER NOT NULL,at TEXT NOT NULL,kind TEXT NOT NULL DEFAULT '',severity TEXT NOT NULL DEFAULT '',state TEXT NOT NULL DEFAULT '',text TEXT NOT NULL DEFAULT '',detail TEXT NOT NULL DEFAULT '')`, "id", "conn_id", "user_id", "at", "kind", "severity", "state", "text", "detail")
 	db.Exec(`CREATE INDEX IF NOT EXISTS ix_monitor_events ON monitor_events(user_id,id)`)
 	db.Exec(`CREATE INDEX IF NOT EXISTS ix_monitor_events_conn ON monitor_events(conn_id,id)`)

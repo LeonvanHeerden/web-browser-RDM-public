@@ -10,7 +10,7 @@ import (
 	"time"
 )
 
-// v14.9.0: agentless monitoring over SSH, alert limits with reasons, checks
+// v14.19.0: agentless monitoring over SSH, alert limits with reasons, checks
 // that run on the monitored server, log alerts, events, history and log
 // patterns.
 
@@ -64,7 +64,7 @@ no
 @@end
 `
 
-func TestV149AgentlessParseAndRules(t *testing.T) {
+func TestV1419AgentlessParseAndRules(t *testing.T) {
 	s := monitorSample{At: nowRFC(), Metrics: map[string]monitorMetric{}}
 	ok, why := parseAgentless(v149AgentlessOutput, &s)
 	if !ok {
@@ -135,7 +135,7 @@ func TestV149AgentlessParseAndRules(t *testing.T) {
 	}
 }
 
-func TestV149CheckValidationAndJudgement(t *testing.T) {
+func TestV1419CheckValidationAndJudgement(t *testing.T) {
 	good := []monitorService{{Kind: "http", Name: "https://demo.example.com/health", Expect: "2xx"}, {Kind: "tcp", Name: "127.0.0.1:5432"},
 		{Kind: "tcp", Name: "[::1]:80"}, {Kind: "process", Name: "nginx"}, {Kind: "cert", Name: "demo.example.com"}, {Kind: "systemd", Name: "ssh.service"}}
 	for _, x := range good {
@@ -198,7 +198,7 @@ func TestV149CheckValidationAndJudgement(t *testing.T) {
 	}
 }
 
-func TestV149LogWatchAndPatterns(t *testing.T) {
+func TestV1419LogWatchAndPatterns(t *testing.T) {
 	w := monitorLogWatch{Path: "/var/log/demo.log", Pattern: "ERROR"}
 	if err := w.normalize(); err != nil || w.Severity != "warning" || w.Min != 1 || w.Hold != 15 || w.Name == "" {
 		t.Fatal(w, err)
@@ -236,7 +236,7 @@ func TestV149LogWatchAndPatterns(t *testing.T) {
 	}
 }
 
-func TestV149AgentlessEndToEnd(t *testing.T) {
+func TestV1419AgentlessEndToEnd(t *testing.T) {
 	if _, err := os.Stat("/proc/stat"); err != nil {
 		t.Skip("needs Linux /proc")
 	}

@@ -50,7 +50,7 @@ type monitorConfig struct {
 	HasSecrets  bool             `json:"has_secrets"`
 	Roots       []monitorLogRoot `json:"roots"`
 	Services    []monitorService `json:"services,omitempty"`
-	// v14.9.0: alert limits and log alerts.
+	// v14.19.0: alert limits and log alerts.
 	Thresholds monitorThresholds `json:"thresholds"`
 	LogWatches []monitorLogWatch `json:"log_watches,omitempty"`
 }
@@ -69,7 +69,7 @@ type monitorSample struct {
 	Error    string                   `json:"error,omitempty"`
 	Metrics  map[string]monitorMetric `json:"metrics"`
 	Services map[string]string        `json:"services,omitempty"` // "systemd:nginx" -> active
-	// v14.9.0: why the state is what it is, the result of every check, the
+	// v14.19.0: why the state is what it is, the result of every check, the
 	// busiest processes, the log alerts of this poll and how long each limit
 	// has been exceeded (samples in a row).
 	Source    string                        `json:"source,omitempty"` // agentless | zabbix | api
@@ -85,10 +85,10 @@ func initMonitoring() {
 	ensureTable("monitor_profiles", `CREATE TABLE IF NOT EXISTS monitor_profiles(conn_id INTEGER PRIMARY KEY,user_id INTEGER NOT NULL,config TEXT NOT NULL DEFAULT '',updated_at TEXT NOT NULL DEFAULT '')`, "conn_id", "user_id", "config", "updated_at")
 	ensureTable("monitor_samples", `CREATE TABLE IF NOT EXISTS monitor_samples(id INTEGER PRIMARY KEY AUTOINCREMENT,conn_id INTEGER NOT NULL,user_id INTEGER NOT NULL,at TEXT NOT NULL,data TEXT NOT NULL)`, "id", "conn_id", "user_id", "at", "data")
 	db.Exec(`CREATE INDEX IF NOT EXISTS ix_monitor_samples ON monitor_samples(conn_id,id)`)
-	initMonitoringV149()
+	initMonitoringV1419()
 }
 func defaultMonitorConfig() monitorConfig {
-	// v14.9.0: a new server is read over its SSH connection without an agent;
+	// v14.19.0: a new server is read over its SSH connection without an agent;
 	// a stored configuration keeps the transport it was saved with.
 	return monitorConfig{Mode: "agentless", Address: "127.0.0.1:10050", Interval: 60, TLS: "none", Roots: []monitorLogRoot{{Path: "/var/log"}}, Thresholds: defaultMonitorThresholds()}
 }

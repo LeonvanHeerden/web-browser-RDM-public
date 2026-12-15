@@ -11,7 +11,7 @@ import (
 
 // ─── MONITORED SERVICES ──────────────────────────────
 //
-// A monitored service is a systemd unit or a Docker container (v14.9.0 adds
+// A monitored service is a systemd unit or a Docker container (v14.19.0 adds
 // HTTP, TCP, process and certificate checks, monitoring_checks.go) whose state
 // is read on every SSH poll, in the same round trip as the metrics. The command
 // is one POSIX loop over a quoted heredoc, so a name cannot become shell

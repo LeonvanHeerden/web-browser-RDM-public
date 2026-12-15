@@ -15,7 +15,7 @@ import (
 	"golang.org/x/crypto/ssh"
 )
 
-// ─── LOG ALERTS (v14.9.0) ────────────────────────────
+// ─── LOG ALERTS (v14.19.0) ────────────────────────────
 //
 // A log alert watches one log file (or systemd journal unit) for a pattern.
 // On every poll WRM reads only what was appended since the previous poll (at

@@ -9,7 +9,7 @@ import (
 	"golang.org/x/crypto/ssh"
 )
 
-// ─── AGENTLESS MONITORING (v14.9.0) ──────────────────
+// ─── AGENTLESS MONITORING (v14.19.0) ──────────────────
 //
 // The default transport: WRM reads a Linux server over its existing SSH
 // connection with one read-only command (no agent, no installation, no root).
