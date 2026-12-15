@@ -15,6 +15,8 @@ The model never gets a shell. It can only call WRM's tools (system info, read fi
 - **Read-only:** only reads.
 - **Ask:** every change shows the exact command or a diff; you **Approve**, **Edit** or **Deny**.
 - **Automatic within limits:** an allow list with a time and action limit you opt into.
+Only a command, a PowerShell script or a file's new content can be edited; reads, transfers and addon calls are approved as shown.
+A command WRM cannot read with certainty (for example `$'…'` quoting, brace expansion such as `file{a,b}`, or input redirection from a sensitive file) is never treated as read-only and always asks.
 Destructive commands are refused unless an administrator allows them, and secrets in output are masked.
 
 ## Other assistants

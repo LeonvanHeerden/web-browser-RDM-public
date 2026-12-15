@@ -23,7 +23,7 @@ Na serveru WinRM mora biti uključen (`Enable-PSRemoting -Force` u administrator
 - **win_system_info**: verzija i build Windowsa, domena, uptime, memorija, zadnja ažuriranja.
 - **win_event_log**: dnevnik događaja (System, Application, Security ili bilo koji kanal), po razini, satima, izvoru, ID-u događaja i tekstu.
 - **win_services**, **win_processes**, **win_disks**, **win_network**: servisi (i "automatski, a zaustavljeni"), procesi, volumeni i stanje diskova, adrese, gatewayi, DNS i portovi koji slušaju.
-- **win_files**: mape i log datoteke, npr. `C:\IR`: popis (najnovije prvo), zadnji redovi datoteke i pretraga teksta kroz sve tekstualne datoteke mape.
+- **win_files**: mape i log datoteke, npr. `C:\IR`: popis (najnovije prvo), zadnji redovi datoteke i pretraga teksta kroz sve tekstualne datoteke mape. Pretraga preskače datoteke koje mogu sadržavati tajne (web.config, datoteke odgovora, spremišta ključeva). Koristite stvarnu dugu putanju: alternativni tokovi podataka, kratka 8.3 imena (`C:\PROGRA~1`) i putanje kroz linkove ili junctione se odbijaju.
 - **win_security_check**: pregled sigurnosti i zakrpa koji samo čita: build, instalirana ažuriranja, čeka li restart, lokalni administratori i računi, politika lozinki, vatrozid, portovi, SMBv1 i potpisivanje, RDP NLA, TLS/SSL protokoli, NTLM razina, WDigest, antivirus. S **updates** pita i Windows Update koja ažuriranja nedostaju (to može trajati minutama). Pitaj npr.: *provjeri ranjivosti i zakrpe na ovom serveru*.
 - **run_powershell**: bilo koja PowerShell skripta.
 

@@ -23,7 +23,7 @@ On the server, WinRM must be enabled (`Enable-PSRemoting -Force` in an administr
 - **win_system_info**: Windows version and build, domain, uptime, memory, last updates.
 - **win_event_log**: the Event Log (System, Application, Security or any channel), by level, hours, source, event id and text.
 - **win_services**, **win_processes**, **win_disks**, **win_network**: services (also "automatic but stopped"), processes, volumes and disk health, addresses, gateways, DNS and listening ports.
-- **win_files**: folders and log files, for example `C:\IR`: list (newest first), the last lines of a file, and a text search through all text files of a folder.
+- **win_files**: folders and log files, for example `C:\IR`: list (newest first), the last lines of a file, and a text search through all text files of a folder. The search skips files that may hold secrets (web.config, answer files, key stores). Use the real long path: alternate data streams, 8.3 short names (`C:\PROGRA~1`) and paths through links or junctions are refused.
 - **win_security_check**: a read-only hardening and patch review: build, installed updates, pending restart, local administrators and accounts, password policy, firewall, listening ports, SMBv1 and signing, RDP NLA, TLS/SSL protocols, NTLM level, WDigest, antivirus. With **updates** it also asks Windows Update which updates are missing (this can take minutes). Ask, for example: *check this server for vulnerabilities and missing patches*.
 - **run_powershell**: any PowerShell script.
 
