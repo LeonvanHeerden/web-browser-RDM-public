@@ -44,8 +44,6 @@ func (s *aiSession) runLater(a *aiApproval, by string) {
 	ctx := s.ctx
 	s.mu.Unlock()
 	pl := *a.pl
-	pl.Approved = true
-	pl.ForceRedact = pl.ForceRedact || pl.Rule == "sensitive_read"
 	s.audit(nil, "ai.later_run", map[string]interface{}{"approval": a.ID, "tool": a.Tool, "by": by})
 	go func() {
 		defer close(lr.done)
@@ -56,8 +54,11 @@ func (s *aiSession) runLater(a *aiApproval, by string) {
 		home := s.home
 		s.mu.Unlock()
 		dec := aiEvaluate(mode, auto, pl.Act, home, time.Now())
-		if s.fullAccess() {
-			dec = aiFullAccessDecision(dec, mode)
+		spec, known := aiToolSpecFor(a.Tool)
+		if known {
+			dec = s.finalizeDecision(spec, mode, dec)
+		} else {
+			dec = aiDecision{Action: aiDeny, Rule: "unknown", Reason: "the tool is no longer available"}
 		}
 		if dec.Action == aiDeny || (mode == aiModeReadOnly && (pl.Write || pl.Transfer)) {
 			why := nonEmpty(dec.Reason, "the session is read-only now")
@@ -65,6 +66,8 @@ func (s *aiSession) runLater(a *aiApproval, by string) {
 			lr.res = aiToolResult{ID: a.call.ID, Name: a.call.Name, IsError: true, Content: "Denied by WRM when it was to run after the approval: " + why + "."}
 			return
 		}
+		pl.Approved = true
+		pl.ForceRedact = pl.ForceRedact || pl.Rule == "sensitive_read"
 		lr.res = s.run(ctx, a.call, &pl)
 	}()
 }

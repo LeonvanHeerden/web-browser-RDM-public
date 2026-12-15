@@ -188,6 +188,11 @@ func newMCPEnv(t *testing.T) *mcpEnv {
 	t.Setenv("WRM_AI_MCP_ENABLED", "1")
 	t.Setenv("WRM_AI_MCP", "all")
 	t.Setenv("WRM_AI_MCP_MODES", "read_only,ask,auto")
+	// Existing tests exercise every scope (including the write scopes the default no longer
+	// includes); production defaults to mcpDefaultScopes (read-only) now.
+	t.Setenv("WRM_AI_MCP_SCOPES", mcpDefaultScopesOld+",addon_tools")
+	// Elicitation is off by default now; existing tests explicitly exercise it.
+	t.Setenv("WRM_AI_MCP_ELICITATION", "1")
 	srv := newTestServer(t)
 	mcpUserSeq++
 	e := &mcpEnv{t: t, srv: srv.URL}

@@ -260,6 +260,9 @@ func aiSessionsHandler(w http.ResponseWriter, r *http.Request, userID int, parts
 			jsonError(w, "decision must be approve or deny", 400)
 			return
 		}
+		if in.Decision == "approve" && aiStoredLaterNeedsHuman(parseID(parts[0]), parts[2], userID) && !requireStepUp(w, r, "ai_approval") {
+			return
+		}
 		found, err := aiResolveStoredLater(parseID(parts[0]), parts[2], userID, in.Decision == "approve")
 		if !found {
 			var owner int
@@ -333,6 +336,9 @@ func aiSessionsHandler(w http.ResponseWriter, r *http.Request, userID int, parts
 		}
 		if in.Decision != "approve" && in.Decision != "deny" {
 			jsonError(w, "decision must be approve or deny", 400)
+			return
+		}
+		if in.Decision == "approve" && s.approvalNeedsHuman(parts[2]) && !requireStepUp(w, r, "ai_approval") {
 			return
 		}
 		if err := s.Resolve(parts[2], userID, in.Decision == "approve", in.Command, in.Content, in.Note); err != nil {

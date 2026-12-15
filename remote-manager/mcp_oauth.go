@@ -504,6 +504,9 @@ func mcpConsentHandler(w http.ResponseWriter, r *http.Request, userID int, id st
 			jsonError(w, "Confirm that you started this connection from the named AI app before approving it", 400)
 			return
 		}
+		if !requireStepUp(w, r, "ai_connection") {
+			return
+		}
 		q := in.mcpGrantRequest
 		if q.Name == "" {
 			q.Name = p.ClientName

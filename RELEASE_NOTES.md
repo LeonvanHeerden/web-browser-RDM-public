@@ -1,6 +1,23 @@
-## Web Remote Manager PRO v14.19.2 - A safer release chain
+## Web Remote Manager PRO v14.20.0 - Safer AI approvals and MCP budgets
 
 ### Security
+
+- **AI apps cannot approve destructive or addon changes.** Those approvals must be decided in WRM itself; an app's elicitation answer only covers ordinary commands, edits, transfers and sensitive reads. MCP elicitation is off by default, and an app answering "approve" for a destructive or addon action keeps the request open in WRM.
+- **Every approval matches the exact call.** Addon and host approvals include the complete input (instance, parameters, request body, files, draft, input) instead of only the tool name, and the approval shows the body.
+- **Kept approvals end with the access they came from.** Revocation, editing the AI connection, the kill switch, lockdown and policy changes discard requests kept for later; stored approvals are tied to the connection, mode and permission policy and recheck access before use.
+- **Storage changes follow the automatic budget.** MCP storage writes and deletes need a matching automatic-mode allow list and consume the connection's shared action budget. New AI connections start read-only (`read_logs,run_readonly`).
+- **Automatic limits are counted on the server** across parallel calls and sessions, and callers cannot set their own counters or extend the window.
+- **Chains stay inside the granted servers**, and creating a token, approving OAuth consent or turning on full access needs step-up. A password change or reset revokes the account's AI connections.
+
+### Upgrade
+
+Use WRM's update action or replace the executable/container with the matching [v14.20.0](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.20.0) download. Check the AI connection policies before upgrading: see [UPGRADING](docs/UPGRADING.md).
+
+[Full changelog](CHANGELOG.md)
+
+## Included from v14.19.2 - A safer release chain
+
+#### Security
 
 - **Release checksums are signed without executing a downloaded binary.** A separate `sign-release` job runs the small `cmd/release-sign` tool built from the repository source, checks the signing key against the built-in public key, and signs `SHA256SUMS.txt`; the release is published only after the signature and container digest exist.
 - **Pull requests build with read-only tokens.** Release binaries pass to the tag-only finalize job through short-lived workflow artifacts; Docker publishing is a tag-only job with the package and provenance permissions it needs.
@@ -8,7 +25,7 @@
 - **GitLab mirror token is only available on trusted refs.** Pushes to `main` and `v*` tags run the mirror immediately; other branches are covered by the daily or manual run.
 - **Secrets are scanned in test files again.** gitleaks now allowlists only the documented invented fixture literals instead of all `_test.go` files.
 
-### Upgrade
+#### Upgrade
 
 Use WRM's update action or replace the executable/container with the matching [v14.19.2](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.19.2) download. No database or setting changes; see [UPGRADING](docs/UPGRADING.md).
 

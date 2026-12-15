@@ -229,7 +229,7 @@ var settingSpecs = []settingSpec{
 	{Key: "ai_mcp_redirect_uris", Default: mcpDefaultRedirectURIs, Kind: "string"},
 	{Key: "ai_mcp_allowed_origins", Default: "", Kind: "string"},
 	{Key: "ai_mcp_public_url", Default: "", Kind: "string"},
-	{Key: "ai_mcp_elicitation", Default: "1", Kind: "bool"},
+	{Key: "ai_mcp_elicitation", Default: "0", Kind: "bool"},
 	{Key: "ai_mcp_later_approval", Default: "run", Kind: "enum", Enum: []string{"run", "repeat"}},
 	{Key: "ai_mcp_transfer_max_mb", Default: "100", Kind: "int", Min: 1, Max: 10240},
 	{Key: "ai_mcp_max_connections", Default: "1000", Kind: "int", Min: 1, Max: 10000},
@@ -313,6 +313,9 @@ func loadAppSettings() {
 		if n, err := normalizeAIKinds(v); err == nil && n == aiProviderKindsOldDefault {
 			settingsStore.values["ai_provider_kinds"] = aiAllProviderKinds
 		}
+	}
+	if v, ok := settingsStore.values["ai_mcp_scopes"]; ok && v == mcpDefaultScopesOld {
+		settingsStore.values["ai_mcp_scopes"] = mcpDefaultScopes
 	}
 	for _, s := range settingSpecs {
 		if env, name := settingEnv(s.Key); env != "" {

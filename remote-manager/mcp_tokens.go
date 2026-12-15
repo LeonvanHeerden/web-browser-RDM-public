@@ -45,9 +45,14 @@ const (
 
 var mcpScopeOrder = strings.Split(mcpAllScopes, ",")
 
-// mcpDefaultScopes is the policy a new installation starts with: the storage scopes are
-// opt-in, because a bucket is not a server and should not arrive by default.
-const mcpDefaultScopes = "read_logs,run_readonly,run_with_approval,edit_file_with_approval,transfer,addons.manage"
+// mcpDefaultScopes is the policy a new installation starts with: read-only tools and
+// read-only commands. Writing commands, edits, transfers, storages, addons and full access
+// are explicit administrator choices.
+const mcpDefaultScopes = "read_logs,run_readonly"
+
+// mcpDefaultScopesOld is the previous default, upgraded once in loadAppSettings when an
+// installation still stores it unchanged.
+const mcpDefaultScopesOld = "read_logs,run_readonly,run_with_approval,edit_file_with_approval,transfer,addons.manage"
 
 // The redirect addresses of the common hosted clients plus loopback for desktop clients
 // and the stdio bridge's OAuth helpers. Administrators can extend the list.
@@ -391,6 +396,9 @@ func (q *mcpGrantRequest) validate(userID int) error {
 			return fmt.Errorf("automatic mode needs an explicit opt-in with limits")
 		}
 		a := *q.Auto
+		// The client may choose the policy (allow/deny lists and time/action limits); the
+		// counters and the current window are always computed and kept by the server.
+		a.Used, a.Until = 0, time.Time{}
 		if err := normalizeAutoLimits(&a); err != nil {
 			return err
 		}
@@ -437,11 +445,6 @@ func mcpCreateGrant(r *http.Request, userID int, q mcpGrantRequest, kind, client
 		prefix = mcpOAuthPrefix
 	}
 	tok := prefix + randomToken(32)
-	auto := ""
-	if q.Auto != nil {
-		b, _ := json.Marshal(q.Auto)
-		auto = string(b)
-	}
 	conns := make([]string, 0, len(q.ConnIDs))
 	for _, id := range q.ConnIDs {
 		conns = append(conns, strconv.Itoa(id))
@@ -450,7 +453,16 @@ func mcpCreateGrant(r *http.Request, userID int, q mcpGrantRequest, kind, client
 	if name == "" {
 		name = nonEmpty(clientName, "Personal access token")
 	}
-	exp := time.Now().Add(time.Duration(q.Hours) * time.Hour).UTC().Format(time.RFC3339)
+	expTime := time.Now().Add(time.Duration(q.Hours) * time.Hour).UTC()
+	exp := expTime.Format(time.RFC3339)
+	if q.Auto != nil && q.Auto.UntilGrant {
+		q.Auto.Until = expTime
+	}
+	auto := ""
+	if q.Auto != nil {
+		b, _ := json.Marshal(q.Auto)
+		auto = string(b)
+	}
 	ip := ""
 	if r != nil {
 		ip = clientIP(r)
@@ -519,6 +531,7 @@ func mcpRevoke(r *http.Request, id int64, byID int, reason string) bool {
 	}
 	db.Exec(`UPDATE mcp_tokens SET revoked_at=?, revoked_by=?, revoke_reason=? WHERE id=? AND revoked_at=''`, nowRFC(), by, truncateStr(reason, 200), id)
 	n := aiKillWhere(func(s *aiSession) bool { return s.TokenID == id }, byID, "the AI connection was revoked: "+reason)
+	aiLaterForgetToken(id)
 	mcpDropConns(func(c *mcpConn) bool { return c.grantID == id })
 	actor := byID
 	if actor <= 0 {
@@ -561,6 +574,7 @@ func mcpShutdown(byID int, reason string, pred func(userID int) bool) int {
 	n := aiKillWhere(func(s *aiSession) bool {
 		return s.Transport == "mcp" && !ocIsChild(s) && (pred == nil || pred(s.UserID))
 	}, byID, reason)
+	aiLaterForgetAll()
 	mcpDropConns(func(c *mcpConn) bool { return !ocGrantLive(c.grantID) && (pred == nil || pred(c.userID)) })
 	return n
 }
@@ -701,6 +715,9 @@ func mcpConfigHandler(w http.ResponseWriter, r *http.Request, userID int) {
 }
 
 func mcpCreatePATHandler(w http.ResponseWriter, r *http.Request, userID int) {
+	if !requireStepUp(w, r, "ai_connection") {
+		return
+	}
 	var q mcpGrantRequest
 	if err := json.NewDecoder(r.Body).Decode(&q); err != nil {
 		jsonError(w, "Bad JSON", 400)
@@ -857,6 +874,9 @@ func mcpFullAccessHandler(w http.ResponseWriter, r *http.Request, userID int) {
 	}
 	if in.On && (!settingBool("ai_full_access") || getSetting("ai_full_access_mode") != "user") {
 		jsonError(w, "The administrator does not let users turn on full access", 403)
+		return
+	}
+	if in.On && !requireStepUp(w, r, "ai_full_access") {
 		return
 	}
 	db.Exec(`UPDATE users SET ai_full_access=? WHERE id=?`, boolInt(in.On), userID)
