@@ -1,13 +1,42 @@
 # gitleaks configuration (run by .github/workflows/security.yml on every push and pull request).
-# The default rules apply. Allowed: third-party vendor files and names that only look like
-# secrets, and Go test files (their fixtures are invented keys and tokens; GitHub secret
-# scanning still checks them for real provider tokens).
+# The default rules apply. Allowed: third-party vendor files and the documented invented
+# fixture literals below (test files are scanned; add a specific fake value to this list
+# instead of excluding a whole test file).
 [extend]
 useDefault = true
 
 [[allowlists]]
 description = "Vendored third-party libraries"
-paths = ['''remote-manager/static/vendor/''', '''_test\.go$''']
+paths = ['''remote-manager/static/vendor/''']
+
+# Test fixtures are invented values, not whole files: keep scanning tests for real provider
+# tokens and allow only the documented fake literals (add a specific value here instead of
+# excluding a test file).
+[[allowlists]]
+description = "Invented fixture secrets in tests and documentation"
+regexTarget = "match"
+regexes = [
+  '''AKIA(FAKEFAKEFAKE1234|IOSFODNN7EXAMPLE)''',
+  '''ghp_abcdefghijklmnopqrstuvwxyz0123456789''',
+  '''xoxb-123456789012-abcdefghij''',
+  '''AIzaSyA1234567890abcdefghijklmnopqrstuv''',
+  '''wrm_(pat|oat)_(wrong|test|x|abc|saved)''',
+  '''sk-local-secret''',
+  '''PRIVATECHUNKMATERIAL''',
+  '''b3BlbnNzaC1r''',
+  '''MIIEowIBAAKCAQEA''',
+  '''abc123def456''',
+  '''wJalrXUtnFEMI''',
+  '''glpat-abcdefghij(klmnopqrst)?''',
+  '''abcdefghijklmnop1234''',
+  '''pw-cs-other-123456''',
+  '''pw-vault-(mate|owner)-123456''',
+  '''(Third|Fourth)-Pass-[0-9]+''',
+  '''abcdEFGHsecret1234''',
+  '''pw-bg-emergency-123456''',
+  '''WRM_TEST_SECRET''',
+  '''(Invited|Reg)-Passw0rd-1462''',
+]
 
 [[allowlists]]
 description = "Identifiers that only look like secrets"

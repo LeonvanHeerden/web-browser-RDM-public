@@ -18,7 +18,7 @@ permissions:
 
 env:
   # Version for branch builds. Tag builds use the tag name (e.g. v10.10.0) as version and in file names.
-  APP_VERSION: v14.19.1
+  APP_VERSION: v14.19.2
   GH_TOKEN: ${{ github.token }}
 
 jobs:
@@ -131,7 +131,7 @@ jobs:
     name: Build ${{ matrix.label }}
     runs-on: ubuntu-24.04
     permissions:
-      contents: write
+      contents: read
     needs: [check, create-release]
     # create-release is skipped on branch pushes; still build (compile check) in that case.
     if: ${{ !cancelled() && needs.check.result == 'success' && needs.create-release.result != 'failure' }}
@@ -190,16 +190,21 @@ jobs:
           go build -ldflags="-s -w -X main.AppVersion=${VERSION}" -trimpath -o "../dist/${OUTPUT}" .
           echo "Built ${OUTPUT} (${VERSION}) — $(du -h "../dist/${OUTPUT}" | cut -f1)"
 
-      - name: Upload to release
+      - name: Upload binaries as a workflow artifact (tags only)
         if: startsWith(github.ref, 'refs/tags/v')
-        run: gh release upload "${GITHUB_REF_NAME}" dist/* --repo "$GITHUB_REPOSITORY" --clobber
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: wrm-build-${{ matrix.label }}
+          path: dist/*
+          retention-days: 1
+          if-no-files-found: error
 
   # Linux portable desktop packages; separate from standalone service binaries.
   appimage:
     name: AppImage ${{ matrix.arch }}
     runs-on: ubuntu-24.04
     permissions:
-      contents: write
+      contents: read
     needs: [check, create-release]
     if: ${{ !cancelled() && needs.check.result == 'success' && needs.create-release.result != 'failure' }}
     strategy:
@@ -218,13 +223,18 @@ jobs:
         run: |
           if [[ "$GITHUB_REF" == refs/tags/* ]]; then VERSION="$GITHUB_REF_NAME"; else VERSION="$APP_VERSION-$(git rev-parse --short HEAD)"; fi
           bash tools/build-appimage.sh "$VERSION" "${{ matrix.arch }}"
-      - name: Upload to release
+      - name: Upload AppImage as a workflow artifact (tags only)
         if: startsWith(github.ref, 'refs/tags/v')
-        run: gh release upload "$GITHUB_REF_NAME" dist/*.AppImage --repo "$GITHUB_REPOSITORY" --clobber
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: wrm-appimage-${{ matrix.arch }}
+          path: dist/*.AppImage
+          retention-days: 1
+          if-no-files-found: error
 
   # ─────────────────────────────────────────────
-  #  Container image: built and smoke-tested on every run, published to
-  #  GitHub Container Registry (ghcr.io/<owner>/wrm-pro) for release tags
+  #  Container image: built, scanned and smoke-tested on every run.
+  #  Publishing (tag-only job below) pushes, attests and records the digest.
   # ─────────────────────────────────────────────
   docker:
     name: Docker image
@@ -232,30 +242,17 @@ jobs:
     needs: check
     permissions:
       contents: read
-      packages: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      # Docker Hub rate-limits anonymous pulls from shared runners (429 Too Many Requests).
-      # Pull the base images of the Dockerfile from Google's Docker Hub mirror first, with a
-      # few retries and Docker Hub as the fallback; docker build then uses the local copies.
-      - name: Pull base images
-        run: |
-          awk 'toupper($1)=="FROM"{print $2}' Dockerfile | sort -u | while read -r img; do
-            for try in 1 2 3; do
-              if docker pull "mirror.gcr.io/library/${img}" && docker tag "mirror.gcr.io/library/${img}" "${img}"; then break; fi
-              if docker pull "${img}"; then break; fi
-              sleep $((try * 15))
-            done
-            docker image inspect "${img}" >/dev/null
-          done
-
+      # Base images are pinned by digest in the Dockerfile and pulled through Google's Docker
+      # Hub mirror (anonymous Docker Hub pulls are rate-limited on shared runners).
       - name: Build image
         run: |
           if [[ "${GITHUB_REF}" == refs/tags/* ]]; then VERSION="${GITHUB_REF_NAME}"; else VERSION="${APP_VERSION}-$(git rev-parse --short HEAD)"; fi
-          docker build --build-arg VERSION="${VERSION}" -t wrm-pro:ci .
+          docker build --build-arg BASE_REGISTRY=mirror.gcr.io/library --build-arg VERSION="${VERSION}" -t wrm-pro:ci .
           docker run --rm wrm-pro:ci -version
 
       # Known vulnerabilities in the image's OS and npm packages (the Go binary is covered by
@@ -291,15 +288,56 @@ jobs:
           docker logs wrm
           docker rm -f wrm
 
-      - name: Publish to GitHub Container Registry
-        if: startsWith(github.ref, 'refs/tags/v')
+  # Publish the tested image only on release tags: buildx push, GitHub/Sigstore provenance
+  # attestation pushed to the registry, and the immutable digest recorded in the release.
+  docker-publish:
+    name: Publish Docker image
+    runs-on: ubuntu-24.04
+    needs: [check, create-release, docker]
+    if: startsWith(github.ref, 'refs/tags/v')
+    permissions:
+      contents: write     # upload container-digest.txt to the release
+      packages: write     # push to ghcr.io
+      id-token: write     # Sigstore attestation
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build and push image with SBOM
+        id: push
         run: |
+          set -euo pipefail
           IMAGE="ghcr.io/$(echo "${GITHUB_REPOSITORY_OWNER}" | tr '[:upper:]' '[:lower:]')/wrm-pro"
+          echo "image=${IMAGE}" >> "$GITHUB_OUTPUT"
           echo "${GH_TOKEN}" | docker login ghcr.io -u "${GITHUB_ACTOR}" --password-stdin
-          docker tag wrm-pro:ci "${IMAGE}:${GITHUB_REF_NAME}"
-          docker tag wrm-pro:ci "${IMAGE}:latest"
-          docker push "${IMAGE}:${GITHUB_REF_NAME}"
-          docker push "${IMAGE}:latest"
+          docker buildx create --use --name wrm-builder >/dev/null 2>&1 || docker buildx use wrm-builder
+          docker buildx build --push --sbom=true \
+            --build-arg BASE_REGISTRY=mirror.gcr.io/library \
+            --build-arg VERSION="${GITHUB_REF_NAME}" \
+            -t "${IMAGE}:${GITHUB_REF_NAME}" -t "${IMAGE}:latest" .
+          DIGEST=$(docker buildx imagetools inspect "${IMAGE}:${GITHUB_REF_NAME}" --format '{{.Manifest.Digest}}')
+          if [[ ! "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::Unexpected image digest: ${DIGEST}"; exit 1
+          fi
+          echo "digest=${DIGEST}" >> "$GITHUB_OUTPUT"
+          echo "Container image: ${IMAGE}@${DIGEST}" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Attest the container image
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ steps.push.outputs.image }}
+          subject-digest: ${{ steps.push.outputs.digest }}
+          push-to-registry: true
+
+      - name: Record the container digest in the release
+        env:
+          IMAGE: ${{ steps.push.outputs.image }}
+          DIGEST: ${{ steps.push.outputs.digest }}
+        run: |
+          echo "${IMAGE}@${DIGEST}" > container-digest.txt
+          gh release upload "${GITHUB_REF_NAME}" container-digest.txt --repo "$GITHUB_REPOSITORY" --clobber
 
   # ─────────────────────────────────────────────
   #  macOS universal binary + SHA-256 checksums (tags only)
@@ -348,7 +386,7 @@ jobs:
           echo "::notice::Release $V started: the workflow now runs on the tag."
 
   finalize:
-    name: Verify assets & publish release
+    name: Build and verify release assets
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -365,11 +403,15 @@ jobs:
           go-version: 'stable'
           cache: false
 
-      - name: Download release binaries
-        run: |
-          mkdir -p dist && cd dist
-          gh release download "${GITHUB_REF_NAME}" --repo "$GITHUB_REPOSITORY" --pattern 'wrm-pro-*'
-          ls -la
+      - name: Download workflow build artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: wrm-*
+          path: dist
+          merge-multiple: true
+
+      - name: List downloaded packages
+        run: ls -la dist
 
       - name: Create macOS universal binary
         run: |
@@ -385,7 +427,7 @@ jobs:
           fi
           "$LIPO" -create "wrm-pro-${BASE}-darwin-amd64" "wrm-pro-${BASE}-darwin-arm64" -output "$OUT"
           file "$OUT"
-          gh release upload "${GITHUB_REF_NAME}" "$OUT" --repo "$GITHUB_REPOSITORY" --clobber
+          gh release upload "${GITHUB_REF_NAME}" wrm-pro-* *.AppImage --repo "$GITHUB_REPOSITORY" --clobber
 
       - name: SHA-256 checksums
         run: |
@@ -394,37 +436,6 @@ jobs:
           sha256sum wrm-pro-* | sort > SHA256SUMS.txt
           cat SHA256SUMS.txt
           gh release upload "${GITHUB_REF_NAME}" SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --clobber
-
-      # ed25519 signature of SHA256SUMS.txt with the release key (repository secret
-      # RELEASE_SIGNING_KEY, made with `wrm -release-keygen`). WRM's self-update refuses an
-      # unsigned release once its public key is built in, so a build with a built-in key and no
-      # secret fails here instead of publishing a release nobody can update to.
-      - name: Sign SHA256SUMS.txt
-        env:
-          WRM_RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
-        run: |
-          set -euo pipefail
-          cd dist
-          WRM="./wrm-pro-${GITHUB_REF_NAME}-linux-amd64"
-          chmod +x "$WRM"
-          # Captured first: with pipefail, piping the failing command into grep made the
-          # check always report a built-in key.
-          builtin=1
-          probe=$("$WRM" -release-verify /dev/null 2>&1 || true)
-          case "$probe" in *"has no release key"*) builtin=0 ;; esac
-          if [ -z "$WRM_RELEASE_SIGNING_KEY" ]; then
-            if [ "$builtin" = 1 ]; then
-              echo "::error::RELEASE_SIGNING_KEY is not set, but this WRM has a built-in release key: its self-update would refuse this release."
-              exit 1
-            fi
-            echo "::warning::Release not signed: the repository secret RELEASE_SIGNING_KEY is not set (see SECURITY.md, Signed releases)."
-            exit 0
-          fi
-          "$WRM" -release-sign SHA256SUMS.txt
-          if [ "$builtin" = 1 ]; then
-            "$WRM" -release-verify SHA256SUMS.txt
-          fi
-          gh release upload "${GITHUB_REF_NAME}" SHA256SUMS.txt.sig --repo "$GITHUB_REPOSITORY" --clobber
 
       # The Claude plugin as a zip for Claude → Customize → Plugins → Upload plugin (works
       # without adding the marketplace). Not a wrm-pro-* package, so not in SHA256SUMS.txt.
@@ -452,10 +463,82 @@ jobs:
             dist/sbom-*.cdx.json
             dist/claude-plugin-wrm-pro.zip
 
-      - name: Verify complete asset set and publish
+      - name: Verify complete asset set
+        run: python3 tools/verify-release-assets.py "$GITHUB_REF_NAME" dist
+
+  # Sign SHA256SUMS.txt in its own job: it checks out the repository source and runs the
+  # small maintainer tool from source. It never executes a downloaded release binary while
+  # the private release key is in the environment (the downloaded binaries stay in finalize).
+  sign-release:
+    name: Sign release checksums
+    runs-on: ubuntu-24.04
+    needs: finalize
+    if: startsWith(github.ref, 'refs/tags/v')
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: remote-manager/go.mod
+          cache: false
+      - name: Download SHA256SUMS.txt from the draft release
         run: |
-          python3 tools/verify-release-assets.py "$GITHUB_REF_NAME" dist
-          gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft=false --latest
+          mkdir -p dist
+          gh release download "${GITHUB_REF_NAME}" --repo "$GITHUB_REPOSITORY" --pattern SHA256SUMS.txt --dir dist
+          test -s dist/SHA256SUMS.txt
+      - name: Sign SHA256SUMS.txt
+        env:
+          WRM_RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
+        run: |
+          set -euo pipefail
+          builtin=0
+          if awk '/^var builtinReleaseKeys = /,/^}/' remote-manager/releasesign.go | grep -q 'wrm-ed25519:'; then
+            builtin=1
+          fi
+          if [ -z "${WRM_RELEASE_SIGNING_KEY:-}" ]; then
+            if [ "$builtin" = 1 ]; then
+              echo "::error::RELEASE_SIGNING_KEY is not set, but this WRM has a built-in release key: its self-update would refuse this release."
+              exit 1
+            fi
+            echo "::warning::Release not signed: the repository secret RELEASE_SIGNING_KEY is not set (see SECURITY.md, Signed releases)."
+            exit 0
+          fi
+          expect=""
+          if [ "$builtin" = 1 ]; then
+            expect=$(awk '/^var builtinReleaseKeys = /,/^}/' remote-manager/releasesign.go | grep -oE 'wrm-ed25519:[A-Za-z0-9+/=]+' | head -n1)
+            if [ -z "$expect" ]; then
+              echo "::error::Could not read the built-in release public key from remote-manager/releasesign.go"; exit 1
+            fi
+          fi
+          if [ -n "$expect" ]; then
+            (cd remote-manager && go run ./cmd/release-sign -name SHA256SUMS.txt -expect-public "$expect") \
+              < dist/SHA256SUMS.txt > dist/SHA256SUMS.txt.sig
+          else
+            (cd remote-manager && go run ./cmd/release-sign -name SHA256SUMS.txt) \
+              < dist/SHA256SUMS.txt > dist/SHA256SUMS.txt.sig
+          fi
+          test -s dist/SHA256SUMS.txt.sig
+          gh release upload "${GITHUB_REF_NAME}" dist/SHA256SUMS.txt.sig --repo "$GITHUB_REPOSITORY" --clobber
+
+  publish:
+    name: Publish release
+    runs-on: ubuntu-24.04
+    needs: [finalize, sign-release, docker-publish]
+    if: startsWith(github.ref, 'refs/tags/v')
+    permissions:
+      contents: write
+    steps:
+      - name: Publish the verified and signed release
+        run: |
+          assets=$(gh release view "${GITHUB_REF_NAME}" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' | sort)
+          echo "$assets"
+          if ! grep -qx 'container-digest.txt' <<<"$assets"; then
+            echo "::error::The release has no container-digest.txt; refusing to publish"; exit 1
+          fi
+          gh release edit "${GITHUB_REF_NAME}" --repo "$GITHUB_REPOSITORY" --draft=false --latest
 
   # ─────────────────────────────────────────────
   #  MCP Registry: start mcp-registry.yml for the new release (GitHub OIDC, no stored secret)
@@ -463,7 +546,7 @@ jobs:
   mcp-registry:
     name: Start MCP Registry publish
     runs-on: ubuntu-24.04
-    needs: finalize
+    needs: publish
     if: startsWith(github.ref, 'refs/tags/v')
     permissions:
       actions: write   # workflow_dispatch of mcp-registry.yml
@@ -477,7 +560,7 @@ jobs:
   gitlab-mirror:
     name: Start GitLab release mirror
     runs-on: ubuntu-24.04
-    needs: finalize
+    needs: publish
     if: startsWith(github.ref, 'refs/tags/v')
     permissions:
       actions: write   # workflow_dispatch of gitlab-mirror.yml
