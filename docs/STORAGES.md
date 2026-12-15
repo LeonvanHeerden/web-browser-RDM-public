@@ -79,8 +79,11 @@ An AI connection reaches a storage only through its own scopes:
 | `storage_delete` | `storage_delete` (with `allow_delete` and `confirm="delete"`) |
 
 The scopes are opt-in: an administrator adds them to `ai_mcp_scopes`, then the user grants them to
-an AI connection. The AI read-deny list (`.env`, keys, certificates) applies to storage reads as
-well.
+an AI connection. Writes and deletes require the connection's automatic mode and an active
+automatic window whose allow list matches `storage_write <storage> <key>` or
+`storage_delete <storage> <key>` (or a matching `path_allow` pattern) and whose deny lists do not;
+each consumes one action from the connection's server-counted automatic budget. The AI read-deny
+list (`.env`, keys, certificates) applies to storage reads as well.
 
 ## Status and notifications
 

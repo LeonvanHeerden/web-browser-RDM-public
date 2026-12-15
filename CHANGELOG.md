@@ -1,3 +1,18 @@
+## [14.20.0] - 2026-12-15
+
+### Security
+- **Destructive and addon approvals happen only in WRM.** An MCP client's elicitation answer can approve ordinary commands, edits, transfers and sensitive reads, but destructive rules, full-access overrides of them and addon/host changes stay open for the user to decide in WRM (with step-up when `require_step_up` is on). An app answering "approve" for such an action is treated as a closed question and audited (`ai.approval_wrm_only`). MCP elicitation (`ai_mcp_elicitation`) now defaults to off; administrators can enable it explicitly.
+- **Approval keys cover the whole call.** Host, addon and addon-MCP approvals hash the complete input (instance, params, body, files, draft, input; the human reason is excluded), so one deferred approval cannot approve another instance, body or draft. Addon-MCP request bodies and `addon_run` inputs are shown in the approval.
+- **Kept-for-later approvals are bound and discarded safely.** Only a normal MCP close/disconnect or idle end keeps them; revocation, grant editing, kill switch, lockdown, administrator kill and policy changes discard them. A stored approval is bound to the connection id, mode and grant policy signature, rechecks that the connection and user are still allowed before recording it, and `runLater` applies the same full-access, addon and scope checks as a normal call before running.
+- **MCP storage writes and deletes obey the policy and budget.** `storage_write` and `storage_delete` require an active automatic-mode window whose allow/deny and path lists match the exact `storage_write|storage_delete <storage> <key>` action, and consume one action from the connection's persisted automatic budget under a lock shared with server tool calls. Refusals and successes are audited with the grant and storage key.
+- **Server-computed automatic limits.** Caller-supplied `Used` and `Until` are ignored when creating or editing AI connections and panel sessions; the server computes the window and ties `until_grant` to the connection's expiry. MCP automatic actions are reserved atomically from `mcp_tokens.auto_limits` under a lock across parallel calls and sessions; editing a grant preserves active counters only while the policy itself is unchanged.
+- **Least-privilege defaults.** `mcpDefaultScopes` is now `read_logs,run_readonly`; write, edit, transfer, addon and storage scopes are explicit administrator choices. Installations still storing the old default are narrowed once on startup; a custom list is untouched.
+- **Chains stay within the granted servers.** `chain_test`, `chain_get` and `chain_draft` refuse a chain whose server nodes use connections outside the AI connection's `conn_ids`.
+- **Step-up and token revocation.** Creating a personal token, approving OAuth consent and turning on user full access require step-up. Changing a password, using a reset link, an administrator resetting a password or 2FA, and the server-side password reset revoke the user's AI connections and end their sessions.
+
+### Tests
+- `remote-manager/v14192_ai_security_test.go`, updated `v13153_storage_mcp_test.go` and `mcp_test.go`.
+
 ## [14.19.2] - 2026-12-15
 
 ### Security

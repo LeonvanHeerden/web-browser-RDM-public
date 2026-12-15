@@ -2,6 +2,10 @@
 
 The [README](../README.md) shows the five latest versions. Earlier highlights are kept here, newest first; every change is in the [changelog](../CHANGELOG.md), and upgrade notes per version are in [UPGRADING.md](UPGRADING.md).
 
+## What's new in v14.17.0
+
+**Server lists and background checks for addons.** An addon can now list your connections with chosen tags, together with its own fields per connection (connection menu *Addon fields*) and named secrets that only its app on the server receives. An addon with an internal app can also let WRM check that app in the background, keep 24 hours of history and state changes, and show all its instances on one panel.
+
 ## What's new in v14.16.0
 
 **Internal web apps as addons.** An addon can now show a web UI that runs on one of your servers and listens only on `127.0.0.1` there, and you use it only through WRM: WRM sign-in and 2FA, WRM users, roles and audit. An administrator picks the server per instance; WRM reaches the app over that SSH connection and shows it in a normal WRM window on its own origin, with live views over WebSocket. The app learns who you are and your role (viewer, operator, admin), changes can require a fresh confirmation, and a private addon never reaches the community registry.

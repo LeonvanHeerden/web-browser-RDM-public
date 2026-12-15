@@ -2,6 +2,16 @@
 
 In general: replace the executable, AppImage or container image and keep the database and the encryption key. Database changes are additive, so the previous version still starts on the database after an upgrade. The notes below list what changes per version, newest first; see also the [changelog](../CHANGELOG.md).
 
+## Upgrading from v14.19.2
+
+- No database changes and no new settings, but several defaults and behaviours changed:
+  - `ai_mcp_scopes` defaults to `read_logs,run_readonly`; an installation still storing the old default (`read_logs,run_readonly,run_with_approval,edit_file_with_approval,transfer,addons.manage`) is narrowed to the new default on startup. Add the write/edit/transfer/addon/storage scopes you need in the policy to offer them again.
+  - `ai_mcp_elicitation` defaults to off. If you want approvals in MCP apps, turn it on explicitly; destructive commands, full-access refusals and addon/host changes always require approval in WRM and step-up when `require_step_up` is on.
+  - AI connections in automatic mode now count actions on the server across sessions, and clients cannot set `used` or `until`. Storage writes and deletes need an active automatic window whose allow/path list matches the action, and use the same action budget.
+  - Kept-for-later approvals are discarded by revocation, grant edit, kill switch, lockdown and policy changes, and are bound to the connection, mode and permission policy.
+- Creating a token, approving OAuth consent and enabling user full access ask for step-up when `require_step_up` is on. Changing or resetting a password revokes the user's AI connections (MCP tokens).
+- MCP clients with the `chains` scope can only test, read or draft chains whose server connections are in the AI connection's `conn_ids`.
+
 ## Upgrading from v14.19.1
 
 - No database or setting changes.
