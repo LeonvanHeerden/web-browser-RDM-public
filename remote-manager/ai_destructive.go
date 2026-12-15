@@ -151,12 +151,23 @@ func isProtectedDeleteTarget(t string) bool {
 	return false
 }
 
-// isLogPath reports whether p points into the system log tree.
-func isLogPath(p string) bool {
+// isLogTreePath reports whether p points into the system log tree.
+func isLogTreePath(p string) bool {
 	if strings.HasPrefix(p, "/") {
 		p = cleanRemotePath(p)
 	}
 	return p == "/var/log" || strings.HasPrefix(p, "/var/log/")
+}
+
+func anyArg(args []string, list ...string) bool {
+	for _, a := range args {
+		for _, l := range list {
+			if a == l {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 var aiProtectedWrite = []string{
@@ -500,7 +511,7 @@ func blockWordsExtra(name string, args, pos, inner []string) *aiBlock {
 			if shred || strings.Contains(strings.Join(args, " "), "shred") {
 				return &aiBlock{Rule: "shred_disk", Why: "find destroys protected data under " + target}
 			}
-			if isLogPath(strings.TrimPrefix(target, "~/")) || strings.Contains(target, "var/log") {
+			if isLogTreePath(strings.TrimPrefix(target, "~/")) || strings.Contains(target, "var/log") {
 				return &aiBlock{Rule: "audit_off", Why: "find deletes logs under " + target}
 			}
 			return &aiBlock{Rule: "rm_root", Why: "find deletes under protected path " + target}
@@ -549,12 +560,12 @@ func blockWordsExtra(name string, args, pos, inner []string) *aiBlock {
 	case name == "sg_format":
 		return &aiBlock{Rule: "mkfs", Why: "sg_format reformats a SCSI disk"}
 	case name == "mdadm":
-		if hasOpt(args, "", "--create", "--zero-superblock", "--grow", "--store") || oneOf("--create", "--zero-superblock", "--grow", args...) {
+		if hasOpt(args, "", "--create", "--zero-superblock", "--grow", "--store") || anyArg(args, "--create", "--zero-superblock", "--grow", "--store") {
 			return &aiBlock{Rule: "mkfs", Why: "mdadm changes or wipes a RAID array"}
 		}
 	case name == "zfs":
 		if len(pos) > 0 && oneOf(pos[0], "destroy", "recv", "rollback", "release") {
-			if pos[0] == "recv" && !hasOpt(args, "F", "--force") && !oneOf("-F", args...) {
+			if pos[0] == "recv" && !hasOpt(args, "F", "--force") && !anyArg(args, "-F", "--force") {
 				return nil
 			}
 			return &aiBlock{Rule: "mkfs", Why: "zfs " + pos[0] + " destroys or overwrites a data set"}
@@ -593,7 +604,7 @@ func blockWordsExtra(name string, args, pos, inner []string) *aiBlock {
 			}
 		}
 		for _, t := range pos {
-			if zero && isLogPath(t) {
+			if zero && isLogTreePath(t) {
 				return &aiBlock{Rule: "audit_off", Why: "truncates the log " + t}
 			}
 		}
@@ -602,7 +613,7 @@ func blockWordsExtra(name string, args, pos, inner []string) *aiBlock {
 			return &aiBlock{Rule: "protected_write", Why: "openssl enc encrypts files or disks"}
 		}
 	case name == "gpg" || name == "gpg2":
-		if hasOpt(args, "ce", "--symmetric", "--encrypt") || oneOf("-c", "--symmetric", "-e", "--encrypt", args...) {
+		if hasOpt(args, "ce", "--symmetric", "--encrypt") || anyArg(args, "-c", "--symmetric", "-e", "--encrypt") {
 			return &aiBlock{Rule: "protected_write", Why: "gpg encryption can make data unreadable"}
 		}
 	case name == "age":
@@ -820,7 +831,7 @@ func aiDestructiveDepth(cmd string, depth int) *aiBlock {
 			if r.writes() && isProtectedWrite(r.Target) {
 				return &aiBlock{Rule: "protected_write", Why: "writes to " + r.Target}
 			}
-			if r.writes() && !strings.HasPrefix(strings.TrimLeft(r.Op, "0123456789"), ">>") && isLogPath(r.Target) {
+			if r.writes() && !strings.HasPrefix(strings.TrimLeft(r.Op, "0123456789"), ">>") && isLogTreePath(r.Target) {
 				return &aiBlock{Rule: "audit_off", Why: "truncates the log " + r.Target}
 			}
 		}
