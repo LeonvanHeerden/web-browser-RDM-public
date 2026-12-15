@@ -119,6 +119,18 @@ func (s *aiSession) planHostTool(name string, in aiToolInput) (*aiPlanned, error
 	host := in
 	read := &aiPlanned{Act: aiAction{Tool: name, Kind: "read"}, Host: &host}
 	write := &aiPlanned{Act: aiAction{Tool: name, Kind: "write"}, Host: &host, NoEdit: true}
+	if spec, ok := aiToolSpecFor(name); ok && spec.Addon {
+		c, err := addonMCPPlan(s.UserID, name, in)
+		if err != nil {
+			return nil, err
+		}
+		pl := read
+		if spec.Kind != "read" {
+			pl = write
+		}
+		pl.Display = c.display()
+		return pl, nil
+	}
 	switch name {
 	case "chain_status", "chain_get", "chain_test", "chain_draft":
 		return s.planChainTool(name, in)
@@ -257,6 +269,14 @@ func (s *aiSession) planHostTool(name string, in aiToolInput) (*aiPlanned, error
 }
 
 func (s *aiSession) runHostTool(ctx context.Context, name string, in aiToolInput) (string, int, error) {
+	if spec, ok := aiToolSpecFor(name); ok && spec.Addon {
+		// planned again: the instance, its server and the user's role may have changed while waiting
+		c, err := addonMCPPlan(s.UserID, name, in)
+		if err != nil {
+			return "", 2, err
+		}
+		return c.run(s)
+	}
 	switch name {
 	case "chain_status", "chain_get", "chain_test", "chain_draft":
 		return s.runChainTool(ctx, name, in)

@@ -70,7 +70,7 @@ Object.assign(LANGS.hr, { hf_runtime:'Izvršavanje', hf_freshness:'Svježina', h
   git_sources: 'Git izvori', git_add_source: 'Dodaj izvor', git_kind: 'Vrsta', git_url: 'Adresa', git_token: 'Token samo za čitanje', git_token_keep: 'ostavite prazno za zadržavanje spremljenog tokena',
   git_test: 'Testiraj', git_projects_found: '{n} projekata', git_bundles: 'Offline bundleovi', git_import_bundle: 'Uvezi bundle (.tar.gz)', git_bundle_age: 'izrađen {d}',
   git_bundle_imported: 'Bundle uvezen: {n} datoteka', git_source_mode: 'Ciljevi iz', git_mode_auto: 'Automatski (Git API, inače najnoviji bundle)', git_mode_live: 'Git API',
-  git_mode_bundle: 'Offline bundle', git_newest_bundle: 'Najnoviji bundle sa servisom', git_history_depth: 'Dubina povijesti (ranije verzije po datoteci)',
+  git_mode_bundle: 'Izvanmrežni paket (bundle)', git_newest_bundle: 'Najnoviji bundle sa servisom', git_history_depth: 'Dubina povijesti (ranije verzije po datoteci)',
   git_servers: 'Serveri za provjeru', git_servers_h: 'SSH veze. Provjere samo čitaju datoteke, na serverima se ništa ne mijenja.', git_filter: 'Filtar…', git_select_all: 'Sve', git_select_none: 'Ništa',
   git_catalog_settings: 'Postavke kataloga', git_groups: 'Grupe / organizacije', git_fallback: 'Zamjenske grane', git_roots: 'Korijeni na serverima (pretraga do dubine 3)', git_ignore: 'Zanemareni direktoriji (globovi)',
   git_monitor: 'Periodične provjere', git_monitor_on: 'Provjeravaj moje servere svakih {n} minuta dok WRM radi i obavijesti me', git_monitor_off: 'Administrator je isključio periodične provjere.',
@@ -84,7 +84,7 @@ Object.assign(LANGS.en, {
   git_k_update: 'Update', git_k_upgrade: 'Upgrade', git_k_rollback: 'Rollback', git_k_stamp: 'Stamp', git_k_restart: 'Restart',
   git_rs_scheduled: 'Scheduled', git_rs_starting: 'Starting', git_rs_running: 'Running', git_rs_done: 'Done', git_rs_failed: 'Failed', git_rs_cancelled: 'Cancelled',
   git_rs_skipped: 'Skipped', git_rs_interrupted: 'Interrupted', git_rs_pending: 'Waiting', git_rs_ok: 'OK', git_rs_rolled_back: 'Rolled back',
-  git_plan_loading: 'Preparing…', git_upgrade_ref: 'Branch or tag to upgrade to', git_upgrade_ref_h: 'A branch (main) or a tag (tag:v2, tag:latest)', git_show_changes: 'Show changes',
+  git_plan_loading: 'Preparing…', git_upgrade_ref: 'Branch or tag to upgrade to', git_upgrade_ref_h: 'A branch (main) or a tag (tag:v2, tag:latest)', git_upgrade_custom: 'Enter a custom ref…', git_upgrade_loading: 'Loading refs…', git_upgrade_branch: 'Branch', git_upgrade_tag: 'Tag', git_show_changes: 'Show changes',
   git_upgrade_warn: 'An upgrade switches the installations to another branch or version. Read the summary of the changes before you continue.',
   git_changes_summary: '{changed} to change, {missing} new, {local} changed locally, {removed} no longer in the target (they stay on the server)',
   git_prod: 'production', git_files_none: 'Nothing to change: the files are up to date.', git_show_all: 'Show all files', git_local: 'changed locally',
@@ -114,7 +114,7 @@ Object.assign(LANGS.hr, {
   git_k_update: 'Ažuriranje', git_k_upgrade: 'Nadogradnja', git_k_rollback: 'Vraćanje', git_k_stamp: 'Označavanje', git_k_restart: 'Ponovno pokretanje',
   git_rs_scheduled: 'Zakazano', git_rs_starting: 'Pokreće se', git_rs_running: 'U tijeku', git_rs_done: 'Gotovo', git_rs_failed: 'Nije uspjelo', git_rs_cancelled: 'Otkazano',
   git_rs_skipped: 'Preskočeno', git_rs_interrupted: 'Prekinuto', git_rs_pending: 'Čeka', git_rs_ok: 'U redu', git_rs_rolled_back: 'Vraćeno',
-  git_plan_loading: 'Priprema…', git_upgrade_ref: 'Grana ili tag za nadogradnju', git_upgrade_ref_h: 'Grana (main) ili tag (tag:v2, tag:latest)', git_show_changes: 'Prikaži promjene',
+  git_plan_loading: 'Priprema…', git_upgrade_ref: 'Grana ili tag za nadogradnju', git_upgrade_ref_h: 'Grana (main) ili tag (tag:v2, tag:latest)', git_upgrade_custom: 'Unesite vlastiti ref…', git_upgrade_loading: 'Učitavanje refova…', git_upgrade_branch: 'Grana', git_upgrade_tag: 'Tag', git_show_changes: 'Prikaži promjene',
   git_upgrade_warn: 'Nadogradnja prebacuje instalacije na drugu granu ili verziju. Prije nastavka pročitajte sažetak promjena.',
   git_changes_summary: '{changed} za promjenu, {missing} novih, {local} lokalno izmijenjenih, {removed} više nije u cilju (ostaju na serveru)',
   git_prod: 'produkcija', git_files_none: 'Nema promjena: datoteke su ažurne.', git_show_all: 'Prikaži sve datoteke', git_local: 'lokalno izmijenjeno',
@@ -747,7 +747,7 @@ Object.assign(LANGS.hr, {
   mn_title: 'WRM engine', gm_two_preview: 'WRM-ov vlastiti engine. Pokazuje što bi deploy promijenio na svakom serveru, preko tvojih WRM veza. Projekt prebačen na WRM nativni engine deploya i vraća sam WRM, u istom stanju na serveru koje koristi izvorni alat. Treba mu samo tvoj deploy-config; samo "Usporedi s izvornim alatom" traži da izvorni alat radi.',
   mn_intro: 'WRM čita tvoj deploy-config kakav jest, priprema odabranu granu ili tag iz WRM Git izvora i uspoređuje ga sa svakim odredištem preko WRM veze povezane s tim serverom. Usporedba i probni deploy ništa ne mijenjaju. Projekt prebačen na WRM nativni engine deploya i vraća WRM: lock, backup, prijenos, provjera kontrolnih zbrojeva, post_deploy i povijest, zapisani u formatu izvornog alata, pa svaki alat može nastaviti nakon drugoga.',
   mn_build_note: 'Ovaj projekt ima build. Prije pregleda odaberite gdje se build izvodi: na WRM hostu, na Linux build serveru preko SSH-a ili nikako. Plan prikazuje mjesto builda i provjerava njegovu platformu i arhitekturu prema svakom odredištu.',
-  mn_build_where: 'Build', mn_build_choose: 'Odaberite gdje se build izvodi', mn_build_host: 'WRM host', mn_build_server: 'Linux build server', mn_build_none: 'Bez builda',
+  mn_build_where: 'Build', mn_build_choose: 'Odaberite gdje se build izvodi', mn_build_host: 'WRM host', mn_build_server: 'Linux server za build', mn_build_none: 'Bez builda',
   mn_build_conn: 'Veza build servera', mn_build_save: 'Spremi mjesto builda', mn_build_saved: 'Mjesto builda spremljeno',
   mn_build_no_conn: 'Dodajte SSH vezu za build server pod Serveri.', mn_build_pick_conn: 'Odaberite vezu build servera.', mn_build_needed: 'Prvo odaberite gdje se build izvodi.',
   mn_build_none_note: 'Bez builda: odabrane datoteke dolaze iz commita.', mn_build_ready_note: 'Plan prikazuje mjesto builda i provjerava njegovu platformu i arhitekturu prema svakom odredištu.',
@@ -759,7 +759,7 @@ Object.assign(LANGS.hr, {
   mn_dry_run: 'Probni deploy', mn_deploy: 'Deployaj', mn_dry_hint: 'Probni deploy uzima lock, pod njim ponovno uspoređuje i staje prije bilo kakve promjene.',
   mn_confirm_label: 'Upiši {0} za potvrdu', mn_deploy_needs_native: 'Prvo prebaci projekt na WRM nativni engine (Engine iznad).',
   mn_not_deployable: 'Ova usporedba se ne može nativno deployati: treba WRM Git izvor i da se svako odredište usporedilo bez greške.',
-  mn_deploy_confirm: 'Deployati {0} na {1} ({2})?', mn_job_deploy: 'Deploy', mn_job_rollback: 'Rollback', mn_job_dry: 'proba', mn_running: 'u tijeku: {0}',
+  mn_deploy_confirm: 'Deployati {0} na {1} ({2})?', mn_job_deploy: 'Deploy', mn_job_rollback: 'Vraćanje na prethodnu verziju', mn_job_dry: 'proba', mn_running: 'u tijeku: {0}',
   mn_cancel: 'Otkaži', mn_cancel_hint: 'Zaustavlja prije nego se počne mijenjati sljedeće odredište; odredište koje se upravo mijenja dovršava se.', mn_cancel_sent: 'Otkazivanje zatraženo',
   'mn_status_ok': 'gotovo', 'mn_status_dry-run': 'proba u redu', mn_status_failed: 'nije uspjelo', mn_status_mismatch: 'plan se promijenio', mn_status_locked: 'zaključano', mn_status_skipped: 'preskočeno',
   mn_sent: '{0} preneseno, {1} obrisano', mn_hist_title: 'Povijest i rollback', mn_hist_load: 'Prikaži povijest', mn_hist_none: 'Još nema deployeva.',
@@ -903,10 +903,10 @@ Object.assign(LANGS.hr, {
 #git-ws .g-intro { padding: 8px 16px; font-size: 12px; line-height: 1.5; color: var(--text2); background: var(--bg2); border-bottom: 1px solid var(--border); overflow-wrap: anywhere; }
 #git-ws .g-intro::before { content: 'ℹ '; color: var(--accent); }
 #git-ws .g-bar:has(>input[type=search]), #git-ws .gs-filters, #git-modal .g-bar:has(>input[type=search]),
-#git-ws .g-sticky { position:sticky;top:0;z-index:20;background:var(--bg2);padding:8px 0;max-height:40vh;overflow-y:auto; }
+#git-ws .g-sticky { position:sticky;top:0;z-index:20;background:var(--bg2);padding:8px 0;max-height:calc(40vh / var(--uiz, 1));overflow-y:auto; }
 #git-ws .g-bar { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; margin: 0 0 12px; }
 #git-ws .g-bar select, #git-ws .g-bar input { width: auto; min-width: 120px; flex: 0 1 auto; }
-#git-ws .g-control-stack {position:sticky;top:0;z-index:25;background:var(--bg2);padding:8px;border-bottom:1px solid var(--border);max-height:48vh;overflow:auto;}
+#git-ws .g-control-stack {position:sticky;top:0;z-index:25;background:var(--bg2);padding:8px;border-bottom:1px solid var(--border);max-height:calc(48vh / var(--uiz, 1));overflow:auto;}
 #git-ws .g-control-stack .g-bar {position:static!important;max-height:none;overflow:visible;margin-bottom:6px;}
 #git-ws .g-card { background: var(--bg2); border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; margin-bottom: 14px; }
 #git-ws .g-card h3 { margin: 0 0 10px; font-size: 13px; }
@@ -936,7 +936,7 @@ Object.assign(LANGS.hr, {
 #git-modal { position: fixed; inset: 0; z-index: 8900; background: rgba(0,0,0,.55); display: flex; align-items: flex-start; justify-content: center; padding: 30px 12px; overflow: auto; }
 #git-modal .g-dlg { min-width: 0; background: var(--bg2); border: 1px solid var(--border2); border-radius: 12px; width: min(980px, 100%); padding: 16px 18px; }
 #git-modal .g-dlg h3 { margin: 0 0 10px; font-size: 14px; word-break: break-all; }
-#git-modal .g-diff { font-family: var(--font-mono); font-size: 11.5px; background: var(--bg); border: 1px solid var(--border); border-radius: 8px; overflow: auto; max-height: 60vh; }
+#git-modal .g-diff { font-family: var(--font-mono); font-size: 11.5px; background: var(--bg); border: 1px solid var(--border); border-radius: 8px; overflow: auto; max-height: calc(60vh / var(--uiz, 1)); }
 #git-modal .g-diff div { white-space: pre; padding: 0 8px; }
 #git-modal .g-diff .d-add { background: rgba(var(--green-rgb),.13); color: #bbf7d0; }
 #git-modal .g-diff .d-del { background: rgba(var(--red-rgb),.13); color: var(--red-t); }
@@ -974,7 +974,7 @@ Object.assign(LANGS.hr, {
 #git-modal .g-item h4 { margin: 0 0 6px; font-size: 12.5px; word-break: break-all; }
 #git-modal .g-prod { background: rgba(var(--red-rgb),.16); color: var(--red); font-size: 10px; padding: 1px 6px; border-radius: 9px; font-weight: 700; text-transform: uppercase; margin-left: 4px; }
 #git-modal .g-hideok .g-okrow { display: none; }
-#git-modal .g-files { max-height: 32vh; overflow: auto; }
+#git-modal .g-files { max-height: calc(32vh / var(--uiz, 1)); overflow: auto; }
 #git-modal .g-opt { display: flex; gap: 6px; align-items: center; margin: 4px 0; flex-wrap: wrap; }
 #git-modal .g-opt input[type=radio], #git-modal .g-opt input[type=checkbox], #git-modal td input[type=checkbox], #git-modal td input[type=radio] { width: auto; }
 #git-modal .g-log { font-size: 11.5px; margin: 6px 0 0; padding: 0; list-style: none; }
@@ -987,7 +987,7 @@ Object.assign(LANGS.hr, {
 #git-ws .s-failed, #git-ws .s-rolled_back { background: rgba(var(--red-rgb),.14); color: var(--red); }
 #git-ws .s-scheduled, #git-ws .s-running, #git-ws .s-starting, #git-ws .s-pending { background: rgba(var(--yellow-rgb),.14); color: var(--yellow); }
 #git-ws .s-cancelled, #git-ws .s-skipped, #git-ws .s-interrupted { background: var(--bg4); color: var(--text2); }
-#git-ws .g-diff { font-family: var(--font-mono); font-size: 11.5px; background: var(--bg); border: 1px solid var(--border); border-radius: 8px; overflow: auto; max-height: 50vh; }
+#git-ws .g-diff { font-family: var(--font-mono); font-size: 11.5px; background: var(--bg); border: 1px solid var(--border); border-radius: 8px; overflow: auto; max-height: calc(50vh / var(--uiz, 1)); }
 #git-ws .g-diff div { white-space: pre; padding: 0 8px; }
 #git-ws .g-diff .d-add { background: rgba(var(--green-rgb),.13); color: var(--green); }
 #git-ws .g-diff .d-del { background: rgba(var(--red-rgb),.13); color: var(--red); }
@@ -996,7 +996,7 @@ Object.assign(LANGS.hr, {
 #git-ws .g-pats label { display: inline-flex; gap: 5px; align-items: center; font-family: var(--font-mono); font-size: 11.5px; }
 #git-ws .g-pats input, #git-ws td input[type=checkbox] { width: auto; }
 #git-ws .g-warn { border-color: var(--red); }
-#git-ws pre.g-pre { background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 8px; max-height: 30vh; overflow: auto; font-size: 11.5px; margin: 0; white-space: pre-wrap; word-break: break-all; }
+#git-ws pre.g-pre { background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 8px; max-height: calc(30vh / var(--uiz, 1)); overflow: auto; font-size: 11.5px; margin: 0; white-space: pre-wrap; word-break: break-all; }
 @media (max-width: 640px) { #git-ws .g-head { padding: 8px 10px; } #git-ws .g-body { padding: 10px; } #git-ws .g-intro { padding: 6px 10px; } #git-ws .g-bar select, #git-ws .g-bar input { min-width: 0; flex: 1 1 140px; } }
 #git-ws .g-cb, #git-modal .g-cb { width: auto; margin: 0 5px 0 0; vertical-align: middle; cursor: pointer; }
 #git-ws .g-inst.sel { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
@@ -1015,7 +1015,7 @@ Object.assign(LANGS.hr, {
 #git-modal .g-seg button { background: transparent; color: var(--text2); border: 0; border-right: 1px solid var(--border2); border-radius: 0; padding: 4px 10px; font-size: 12px; }
 #git-modal .g-seg button:last-child { border-right: 0; }
 #git-modal .g-seg button.on { background: var(--accent-d); color: var(--text); }
-#git-modal .g-flist { max-height: 45vh; overflow: auto; border: 1px solid var(--border); border-radius: 8px; }
+#git-modal .g-flist { max-height: calc(45vh / var(--uiz, 1)); overflow: auto; border: 1px solid var(--border); border-radius: 8px; }
 #git-modal .g-flist table td { vertical-align: top; }
 #git-modal .g-flist .g-why { color: var(--text2); font-size: 11px; }
 #git-modal .g-flist .g-pat { font-family: var(--font-mono); }
@@ -1033,7 +1033,7 @@ Object.assign(LANGS.hr, {
 #git-modal .g-split td.d-add { background: rgba(var(--green-rgb),.13); color: var(--green); }
 #git-modal .g-split td.d-none { background: var(--bg3); }
 #git-modal .g-split tr.d-hunk td { background: var(--accent-d); color: var(--text2); }
-#git-modal pre.g-code { background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 8px; max-height: 60vh; overflow: auto; font-size: 11.5px; margin: 0; white-space: pre; tab-size: 4; }
+#git-modal pre.g-code { background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 8px; max-height: calc(60vh / var(--uiz, 1)); overflow: auto; font-size: 11.5px; margin: 0; white-space: pre; tab-size: 4; }
 #git-modal .g-dhead { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 12px 0 6px; }
 #git-modal .g-dhead h3 { margin: 0; flex: 1 1 200px; }
 #git-modal .g-commits table td { white-space: normal; }
@@ -1084,7 +1084,7 @@ Object.assign(LANGS.hr, {
 #git-modal .gs-file-review td:nth-child(2) { min-width: 140px; }
 #git-modal .gs-from-to { font-size: 15px; margin: 8px 0; }
 @media (max-width: 1280px) { #git-ws .g-tabs button { padding: 6px 8px; } #git-ws .g-head { gap: 8px; } }
-@media (max-width: 640px) { #git-modal { padding: 8px 4px; } #git-modal .g-dlg { padding: 12px 10px; } #git-modal .g-hm { display: none; } #git-modal .g-flist { max-height: 55vh; } }
+@media (max-width: 640px) { #git-modal { padding: 8px 4px; } #git-modal .g-dlg { padding: 12px 10px; } #git-modal .g-hm { display: none; } #git-modal .g-flist { max-height: calc(55vh / var(--uiz, 1)); } }
 `;
 
   function stBadge(s) { return `<span class="g-st s-${esc(s)}">${esc(t('git_st_' + s))}</span>`; }
@@ -1793,7 +1793,7 @@ Object.assign(LANGS.hr, {
     if (!c) { $('git-commits').innerHTML = `<div class="g-mut">${esc(t('git_commits'))}: ${esc(err)}</div>`; return; }
     $('git-commits').innerHTML = !c.count ? `<div class="g-mut">✓ ${esc(t('git_commits_none'))}</div>`
       : `<details><summary><b>${esc(tf('git_commits_behind', {n: c.count}))}</b> <span class="g-mut g-mono">${esc(tf('git_commits_range', {f: c.from, t: c.to}))}</span></summary>
-        <div class="g-flist" style="max-height:30vh;margin-top:6px"><table>${c.commits.map(x => `<tr><td class="g-mono">${esc(x.sha.slice(0, 10))}</td><td>${esc(x.title)}</td><td class="g-mut g-hm">${esc(x.author)}</td><td class="g-mut g-hm" style="white-space:nowrap">${esc(x.date ? fmtTime(x.date) : '')}</td></tr>`).join('')}</table></div>
+        <div class="g-flist" style="max-height:calc(30vh / var(--uiz, 1));margin-top:6px"><table>${c.commits.map(x => `<tr><td class="g-mono">${esc(x.sha.slice(0, 10))}</td><td>${esc(x.title)}</td><td class="g-mut g-hm">${esc(x.author)}</td><td class="g-mut g-hm" style="white-space:nowrap">${esc(x.date ? fmtTime(x.date) : '')}</td></tr>`).join('')}</table></div>
         ${c.commits.length < c.count ? `<div class="g-mut">${esc(tf('git_commits_more', {n: c.commits.length}))}</div>` : ''}</details>`;
   }
 
@@ -2026,12 +2026,42 @@ Object.assign(LANGS.hr, {
   function upgrade(ids) {
     ids = pickIds(ids);
     if (!ids.length) return;
+    const apps = [...new Set(ids.map(id => installById(id).app).filter(Boolean))];
     modal(`<h3>${esc(kindName('upgrade'))}</h3><div class="hint-box warn">${esc(t('git_upgrade_warn'))}</div>
-      <div class="g-grid"><div><label>${esc(t('git_upgrade_ref'))}</label><input id="gu-ref" value="${esc(D.ref || '')}" placeholder="${esc(t('git_upgrade_ref_h'))}"></div></div>
+      <div class="g-grid">${apps.length > 1 ? `<div><label>${esc(t('git_service'))}</label><select id="gu-app">${apps.map(a => `<option value="${esc(a)}">${esc(a)}</option>`).join('')}</select></div>` : ''}
+        <div><label>${esc(t('git_upgrade_ref'))}</label><select id="gu-choice"><option value="">${esc(t('git_upgrade_loading'))}</option><option value="custom">${esc(t('git_upgrade_custom'))}</option></select>
+        <input id="gu-ref" value="${esc(D.ref || '')}" placeholder="${esc(t('git_upgrade_ref_h'))}" style="margin-top:6px"></div></div>
+      <div id="gu-error" class="hint-box bad" style="display:none"></div>
       <div class="g-btns"><button class="btn-sec" onclick="gitWorkspace.closeModal()">${esc(t('git_cancel'))}</button><button id="gu-go">${esc(t('git_show_changes'))}</button></div>`);
-    const go = () => { const ref = $('gu-ref').value.trim(); if (ref) { D.ref = ref; openDeploy('upgrade', ids, ref); } };
+    const choice = $('gu-choice'), input = $('gu-ref');
+    choice.onchange = () => { input.style.display = choice.value === 'custom' ? '' : 'none'; if (choice.value === 'custom') input.focus(); };
+    const load = async () => {
+      const app = $('gu-app') ? $('gu-app').value : apps[0];
+      const r = await fetch('/api/git/refs?app=' + encodeURIComponent(app));
+      if ($('gu-choice') !== choice || ($('gu-app') && $('gu-app').value !== app)) return;
+      if (!r.ok) {
+        $('gu-error').textContent = await apiError(r);
+        $('gu-error').style.display = '';
+        choice.innerHTML = `<option value="custom">${esc(t('git_upgrade_custom'))}</option>`;
+        choice.onchange();
+        return;
+      }
+      const refs = await r.json();
+      if ($('gu-choice') !== choice || ($('gu-app') && $('gu-app').value !== app)) return;
+      $('gu-error').style.display = 'none';
+      const selected = choice.value === 'custom' ? input.value.trim() : choice.value;
+      choice.innerHTML = `<option value="">${esc(t('git_upgrade_ref'))}</option>` +
+        `<optgroup label="${esc(t('git_upgrade_branch'))}">${(refs.branches || []).map(b => `<option value="${esc(b)}">⑂ ${esc(b)}</option>`).join('')}</optgroup>` +
+        `<optgroup label="${esc(t('git_upgrade_tag'))}">${(refs.tags || []).map(tag => `<option value="${esc('tag:' + tag)}">🏷 ${esc(tag)}</option>`).join('')}</optgroup>` +
+        `<option value="custom">${esc(t('git_upgrade_custom'))}</option>`;
+      choice.value = selected && [...choice.options].some(o => o.value === selected) ? selected : selected ? 'custom' : '';
+      choice.onchange();
+    };
+    if ($('gu-app')) $('gu-app').onchange = () => { choice.value = 'custom'; load(); };
+    const go = () => { const ref = (choice.value === 'custom' ? input.value : choice.value).trim(); if (ref) { D.ref = ref; openDeploy('upgrade', ids, ref); } };
     $('gu-go').onclick = go;
-    $('gu-ref').onkeydown = e => { if (e.key === 'Enter') go(); };
+    input.onkeydown = e => { if (e.key === 'Enter') go(); };
+    load();
   }
 
   async function openDeploy(kind, ids, ref) {
@@ -2497,7 +2527,7 @@ Object.assign(LANGS.hr, {
       ${x.note ? `<div class="hint-box warn" style="margin-top:8px">${esc(t('gi_note'))}: ${esc(x.note)}</div>` : ''}</div>`;
     if (x.warnings.length) h += `<div class="g-card g-warn"><h3>⚠ ${esc(t('gi_warnings'))}</h3>${x.warnings.map(w => `<div style="margin:6px 0"><span class="g-mono"><b>${esc(w.path)}</b></span> <span class="g-st s-review">${esc(t('gi_reason_' + w.reason))}</span>
       <div class="g-mut">${esc(w.reason === 'log' ? tf('gi_warn_log', {path: w.path}) : tf('gi_warn_advice', {tmpl: w.template, path: w.path}))}</div></div>`).join('')}</div>`;
-    h += `<div class="g-card"><h3>${esc(t('gi_extra'))}</h3>${x.extra.length ? `<div class="g-scroll" style="max-height:40vh"><table><tr><th></th><th>${esc(t('git_path'))}</th><th>${esc(t('gi_size'))}</th><th>${esc(t('git_server'))}</th><th>${esc(t('gi_pattern'))}</th></tr>
+    h += `<div class="g-card"><h3>${esc(t('gi_extra'))}</h3>${x.extra.length ? `<div class="g-scroll" style="max-height:calc(40vh / var(--uiz, 1))"><table><tr><th></th><th>${esc(t('git_path'))}</th><th>${esc(t('gi_size'))}</th><th>${esc(t('git_server'))}</th><th>${esc(t('gi_pattern'))}</th></tr>
       ${x.extra.map(c => `<tr><td><input type="checkbox" class="gi-p" value="${esc(c.pattern)}" ${chk(c.pattern)} onchange="gitWorkspace.ignoreMark(this)"></td><td class="g-mono">${esc(c.path)}</td><td class="g-mut" style="white-space:nowrap">${esc(fmtSize(c.size))}</td>
         <td class="g-mut">${esc(c.servers.join(', '))}</td><td class="g-mono">${esc(c.pattern)}</td></tr>`).join('')}</table></div>` : `<div class="g-mut">${esc(t('gi_extra_none'))}</div>`}</div>`;
     h += `<div class="g-card"><h3>${esc(t('gi_stacks'))}</h3>${x.stacks.map(st => `<div style="margin:6px 0"><b>${esc(st.name)}</b>${st.detected ? ` <span class="g-st s-ok">${esc(tf('gi_detected', {f: st.reason}))}</span>` : ''}<div class="g-pats">${st.patterns.map(pat).join('')}</div></div>`).join('')}
@@ -3473,7 +3503,7 @@ Object.assign(LANGS.hr, {
     mediumPaintOp(s);
     if (MS.showLog && op) mediumLoadLog();
     const host = $('medium-frame');
-    if (s.running && s.ready && host && !host.firstChild) { const f = document.createElement('iframe'); f.title = t('gm_title'); f.src = '/medium/'; f.style.cssText = 'width:100%;height:calc(100vh - 250px);min-height:420px;border:1px solid var(--border);border-radius:8px;background:#fff'; host.appendChild(f); }
+    if (s.running && s.ready && host && !host.firstChild) { const f = document.createElement('iframe'); f.title = t('gm_title'); f.src = '/medium/'; f.style.cssText = 'width:100%;height:calc(calc(100vh / var(--uiz, 1)) - 250px);min-height:420px;border:1px solid var(--border);border-radius:8px;background:#fff'; host.appendChild(f); }
     if (!(s.running && s.ready) && host) host.replaceChildren();
     // the preview card's "Compare with the original tool" follows the tool's state
     const up = !!(s.running && s.ready);
@@ -3895,7 +3925,7 @@ Object.assign(LANGS.hr, {
       ${mcGitHTML()}
       <div class="g-bar"><label>${esc(t('mn_cfg_file'))} <select id="mc-file" onchange="gitWorkspace.mcOpen(this.value)">${opts}</select></label>${ro ? '' : `<button class="btn-sec btn-sm" onclick="gitWorkspace.mcNew()">＋ ${esc(t('mn_cfg_new'))}</button>`}</div>
       ${MC.crlf ? `<p class="g-mut">${esc(t('mn_cfg_crlf'))}</p>` : ''}${MC.isNew ? `<p class="g-mut">${esc(t('mn_cfg_new_note'))}</p>` : ''}
-      <textarea id="mc-text" class="g-mono" spellcheck="false" autocomplete="off" aria-label="${esc(MC.name)}" style="min-height:50vh;font-size:12px;white-space:pre;tab-size:2" ${ro ? 'readonly' : ''}>${esc(MC.text)}</textarea>
+      <textarea id="mc-text" class="g-mono" spellcheck="false" autocomplete="off" aria-label="${esc(MC.name)}" style="min-height:calc(50vh / var(--uiz, 1));font-size:12px;white-space:pre;tab-size:2" ${ro ? 'readonly' : ''}>${esc(MC.text)}</textarea>
       <div id="mc-msg" role="status" aria-live="polite">${msg || ''}</div>
       <div class="g-btns">${ro ? '' : `<button onclick="gitWorkspace.mcSave(false)">${esc(t('mn_cfg_save'))}</button><button class="btn-sec" onclick="gitWorkspace.mcSave(true)">${esc(t('mn_cfg_check'))}</button>${MC.name.startsWith('projects/') && !MC.isNew ? `<button class="btn-danger" onclick="gitWorkspace.mcDelete()">${esc(t('mn_cfg_delete'))}</button>` : ''}`}<button class="btn-sec" onclick="gitWorkspace.mcClose()">${esc(t('close'))}</button></div>`);
     const ta = $('mc-text');

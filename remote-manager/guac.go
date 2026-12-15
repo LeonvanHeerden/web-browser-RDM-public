@@ -46,6 +46,11 @@ import (
 
 const guacRecordingFormat = "guacamole+gzip"
 
+// guacReadIdle ends a desktop session whose browser sent nothing (not even its internal
+// pings) for this long. Chrome throttles timers of a hidden tab to about once a minute, so
+// the limit stays well above that.
+const guacReadIdle = 3 * time.Minute
+
 var errGuacSyntax = errors.New("guacamole protocol error")
 
 // guacEncode builds one instruction: LENGTH.VALUE,LENGTH.VALUE,…; (lengths in characters).
@@ -188,6 +193,8 @@ var desktopOptionSpec = map[string]map[string][]string{
 			"no-no-qwerty", "fi-fi-qwerty", "hu-hu-qwertz", "ja-jp-qwerty", "tr-tr-qwerty", "failsafe"},
 		"audio": {"true", "false"}, "clipboard": {"true", "false"}, "wallpaper": {"true", "false"}, "initial_program": nil,
 		"gateway_host": nil, "gateway_port": nil, "gateway_user": nil, "gateway_domain": nil,
+		// PowerShell remoting for the AI assistant and MCP (ai_winrm.go)
+		"winrm": {"off", "http", "https"}, "winrm_port": nil, "winrm_verify": {"true", "false"},
 	},
 	"VNC": {
 		"color_depth": {"8", "16", "24", "32"}, "read_only": {"true", "false"}, "clipboard": {"true", "false"},
@@ -221,7 +228,7 @@ func normalizeDesktopOptions(protocol string, in map[string]string) (map[string]
 				return nil, fmt.Errorf("invalid value for %s", k)
 			}
 		}
-		if k == "gateway_port" {
+		if k == "gateway_port" || k == "winrm_port" {
 			if p, err := strconv.Atoi(v); err != nil || p < 1 || p > 65535 {
 				return nil, fmt.Errorf("invalid gateway port")
 			}
@@ -322,10 +329,19 @@ func guacHandshake(conn net.Conn, gr *guacReader, protocol string, params map[st
 	if _, err := conn.Write(guacEncode("select", strings.ToLower(protocol))); err != nil {
 		return "", "", err
 	}
+	// guacd answers "select" at once. A paused Docker Desktop still accepts the TCP
+	// connection on the published port but never answers: say so before the browser
+	// gives up on its own (15 s without data).
+	conn.SetReadDeadline(time.Now().Add(time.Duration(guacdAnswerTimeout.Load())))
 	_, el, err := gr.next()
 	if err != nil {
+		var ne net.Error
+		if errors.As(err, &ne) && ne.Timeout() {
+			return "", "", fmt.Errorf("guacd at %s accepted the connection but does not answer. If guacd runs in Docker Desktop, check that Docker is running and not paused (Resume)", conn.RemoteAddr())
+		}
 		return "", "", fmt.Errorf("guacd: %v", err)
 	}
+	conn.SetDeadline(time.Now().Add(20 * time.Second))
 	if el[0] == "error" {
 		return "", "", fmt.Errorf("guacd: %s", strings.Join(el[1:], " "))
 	}
@@ -630,8 +646,35 @@ func desktopWSHandler(w http.ResponseWriter, r *http.Request) {
 	var doneOnce sync.Once
 	finish := func() { doneOnce.Do(func() { close(done) }) }
 
+	// guacd answers "ready" before it reaches the remote desktop. If the target never
+	// answers (firewall drops the packets, NLA or the security mode hangs), guacd sends
+	// nothing but keep-alives and the browser would show "Connecting" for ever. Without
+	// a first frame in time WRM ends the session with a message that says where it hangs.
+	var firstFrame atomic.Bool
+	go func() {
+		defer recoverGo("desktop session")
+		wait := time.Duration(desktopFirstFrameTimeout.Load())
+		tm := time.NewTimer(wait)
+		defer tm.Stop()
+		select {
+		case <-done:
+			return
+		case <-tm.C:
+		}
+		if firstFrame.Load() {
+			return
+		}
+		msg := desktopNoFrameMessage(c.Protocol, host, port, route, wait)
+		auditLogRef(r, actorID, actorName, "desktop.error", c.Name, map[string]interface{}{"error": truncateStr(msg, 300)}, ta.ref())
+		endStatus.Store("failed")
+		send(guacEncode("error", msg, "516"))
+		time.Sleep(200 * time.Millisecond)
+		finish()
+	}()
+
 	// guacd → browser: complete instructions, batched into WebSocket messages.
 	go func() {
+		defer recoverGo("desktop session")
 		defer finish()
 		var batch bytes.Buffer
 		for {
@@ -642,7 +685,16 @@ func desktopWSHandler(w http.ResponseWriter, r *http.Request) {
 				}
 				return
 			}
+			if el[0] == "error" && len(el) >= 3 {
+				// guacd names no address ("server unreachable?"): add the target the
+				// connection points at, so a wrong host is visible at once.
+				el = []string{"error", el[1] + " (target " + addr + desktopRouteNote(route) + ")", el[2]}
+				raw = guacEncode(el[0], el[1:]...)
+			}
 			ta.desktopOutput(raw)
+			if el[0] == "sync" {
+				firstFrame.Store(true)
+			}
 			if el[0] == "error" {
 				msg := guacErrorText(el)
 				auditLogRef(r, actorID, actorName, "desktop.error", c.Name, map[string]interface{}{"error": truncateStr(msg, 300)}, ta.ref())
@@ -663,8 +715,13 @@ func desktopWSHandler(w http.ResponseWriter, r *http.Request) {
 
 	// browser → guacd: allowed instructions only; internal pings are answered here.
 	go func() {
+		defer recoverGo("desktop session")
 		defer finish()
 		for {
+			// The browser pings every few hundred milliseconds: a client that vanished without
+			// closing (sleep, NAT drop) ends the session after a few minutes instead of holding
+			// guacd, the jump tunnel and the SSH connection until TCP gives up.
+			_ = ws.SetReadDeadline(time.Now().Add(guacReadIdle))
 			_, msg, err := ws.ReadMessage()
 			if err != nil {
 				return
@@ -693,6 +750,40 @@ func desktopWSHandler(w http.ResponseWriter, r *http.Request) {
 	<-done
 	gconn.Close()
 	ws.Close()
+}
+
+func desktopRouteNote(route string) string {
+	if route == "" {
+		return ""
+	}
+	return " via " + route
+}
+
+// guacdAnswerTimeout is how long WRM waits for guacd's answer to "select" (nanoseconds;
+// atomic because tests shorten it while earlier sessions still run).
+var guacdAnswerTimeout atomic.Int64
+
+// desktopFirstFrameTimeout is how long WRM waits after guacd's "ready" for the first
+// frame of the remote desktop (a variable so tests can shorten it).
+var desktopFirstFrameTimeout atomic.Int64
+
+func init() {
+	guacdAnswerTimeout.Store(int64(8 * time.Second))
+	desktopFirstFrameTimeout.Store(int64(45 * time.Second))
+}
+
+// desktopNoFrameMessage explains a desktop session that never showed a frame.
+func desktopNoFrameMessage(protocol, host string, port int, route string, wait time.Duration) string {
+	target := net.JoinHostPort(host, strconv.Itoa(port))
+	msg := fmt.Sprintf("guacd accepted the session but %s at %s did not answer within %d s.", strings.ToUpper(protocol), target, int(wait.Seconds()))
+	if route != "" {
+		msg += " Route: " + route + "."
+	}
+	msg += " Check that guacd can reach this address (firewall, Docker network)"
+	if strings.EqualFold(protocol, "RDP") {
+		msg += ", and try another Security mode in the connection's remote desktop options (NLA, TLS or RDP)"
+	}
+	return msg + "; guacd's log shows the cause."
 }
 
 // ─── session audit ───────────────────────────────────

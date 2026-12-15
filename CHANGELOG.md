@@ -1,3 +1,336 @@
+## [14.18.0] - 2026-12-14
+
+### Added
+- **Addon notifications into notification channels.** Per instance an administrator routes an addon (🔔 **Notifications** in Settings → Addons) to one or more notification channels (e-mail, webhook, chat, …) with a recipient where the channel allows one, a minimum level (`info`, `warn`, `error`) and optionally the state changes of its background checks. `wrm:notify` from the panel (besides the toast) and check state changes (`down` = error, `warn`/`paused` = warning, back to `ok` = info) go through the normal notification queue, attributed `addon: <name> (<instance>)`; at most 30 a minute per addon, the same level and text within 5 minutes once. Audit `addon.notify_routes`. API `GET|PUT …/instances/{id}/notify/routes`, `POST …/instances/{id}/notify`.
+- **Addon tools for AI connections (`mcp.tools`).** An addon with `app.proxy` declares up to 16 tools (`name`, `description`, `method`, `path` with `{param}` placeholders, `approval`, `params` schema). AI connections with the new scope **`addon_tools`** (allowed by an administrator in `ai_mcp_scopes`) see them as `addon_<addon>_<name>` with `session_id`, `instance` (id or name), `params` and `body`. They run in the AI session as the AI connection's user: the app gets `X-WRM-User`, `X-WRM-Role` and `X-WRM-AI`. A GET tool without `approval` is a read; every other tool asks the user before each call, also in the automatic mode, and is not offered to read-only connections. The answer (64 KB) is returned as data, not instructions. Audit `addon.mcp_tool`. Lint code `E_MCP_TOOL`.
+- Tests: `addons_notify_test.go`, `addons_mcp_test.go`.
+
+## [14.17.0] - 2026-12-14
+
+### Added
+- **Addons: server lists (`servers.read`).** An apiVersion 2 addon declares `servers` (`tags`, `fields`, `secrets`, `push`). Its panel asks `wrm:servers` for the viewer's connections with one of the tags: name, host, port, tags, folder and the addon fields it names, never passwords or keys. Setting `addon_servers` (`off`, `admins`, `all`, default `all`) decides who may use it (`E_SERVERS_OFF`).
+- **Addon fields and secrets per connection.** Connection menu → **Addon fields…**: free `name=value` fields (up to 50) and named secrets (up to 20, encrypted, write-only in the UI). With `servers.push` and `app.proxy`, WRM PUTs the list with the named secrets to the app's path, server to server with the instance key, when the window opens, after a change and every 10 minutes (unchanged lists at most every 10 minutes). Audit `connection.addon_fields` (names only).
+- **Addons: background checks (`jobs`).** Up to 4 checks per addon (`id`, `path`, `intervalSec` 10-3600, optional `state` with `list`, `key`, `label`, `field`). WRM GETs the app path of every configured instance, also with no window open, keeps 24 hours of history and records state changes of items (`ok`, `warn`, `down`, repeated changes within 5 minutes once). Failures back off (interval x 2^n, at most 1 hour); after 10 in a row the check pauses until someone resumes it in **⚙ Server** (audit `addon.job_resumed`). Lint code `E_JOB_LIMIT`.
+- **Overviews for panels.** `wrm:history` (points and state changes), `wrm:instances` (all instances the viewer can see, with server, online state and last check) and `wrm:app.http` (GET of a path listed in `app.readPaths` of any visible instance, as the viewer) let one panel show all instances of an app.
+- Lint, schema and llms.txt know `servers`, `jobs`, `app.readPaths`; new codes `E_SERVERS_OFF`, `E_JOB_LIMIT`.
+- Tests: `addons_servers_test.go`, `addons_jobs_test.go`.
+
+## [14.16.0] - 2026-12-14
+
+### Added
+- **Addons: internal web apps (`app.proxy`).** An apiVersion 2 organisation addon declares `app` (`port`, `path`, `websocket`, `streaming`, `identity`, `healthPath`, `stepUpPaths`). Each instance is bound to an SSH connection an administrator picks (**⚙ Server**); WRM dials `127.0.0.1:<port>` through it (jump hosts and proxies included) and serves the app on its own origin: a port per instance from `addon_app_ports`, or `app-<instance>.<addon_app_domain>`. HTTP/1.1 and WebSocket, unbuffered streaming, 16 MB request bodies, per-instance rate and concurrency limits, idle close after `addon_app_idle_minutes` (an open WebSocket counts as activity).
+- **Access to the app origin** only with a one-time ticket from WRM, turned into an HttpOnly cookie bound to user, instance and WRM sign-in session (12 h); signing out ends it. Cross-origin posts and WebSockets are refused. Responses keep the app's CSP and add `connect-src 'self'` and `frame-ancestors <WRM>`; `X-Frame-Options` is removed. HttpOnly app cookies are kept per instance; cookies that would shadow WRM's are dropped.
+- **Identity, roles and step-up.** With `app.identity` every request carries `Authorization: Bearer <instance key>`, `X-WRM-User`, `X-WRM-User-Id`, `X-WRM-Role`, `X-WRM-Instance` (browser copies are stripped). Instance key: random, encrypted, rotatable. Roles per instance from WRM roles, teams or users (`viewer` cannot send non-GET requests). Optional step-up: changes need a WRM confirmation within N hours.
+- **Audit:** `addon.app_open`, `addon.app_close`, `addon.app_request` (every non-GET), `addon.app_configured`, `addon.app_key_rotated`.
+- **`distribution: private`** in addon.json: such an addon is never installed from the community registry.
+- Lint and schema know `app.proxy`, `app` and `distribution`; new codes `E_APP_PORT`, `E_APP_TUNNEL`, `E_APP_IDENTITY`, `E_PRIVATE`. Coded manifest errors keep their code on install.
+- Settings `addon_app_ports`, `addon_app_domain`, `addon_app_idle_minutes`; WRM's CSP allows framing the app origins.
+- Tests: `addons_app_test.go` (fake app behind the test SSH server: identity headers, cookies, WebSocket, roles, step-up, sign-out, port and domain mode, key rotation).
+
+## [14.15.9] - 2026-12-14
+
+### Fixed
+- **Double-click on a connection in the tree did not open it.** Every plain click redrew the whole tree (`renderTree`), so the second click of a double-click hit a new element and, depending on the browser, no `dblclick` reached the connection. The tree now opens a connection on the click with `detail === 2`, redraws on a plain click only when a selection has to be cleared, and no longer listens for `dblclick` (no double open). Ctrl/Cmd+click selection and the single tap on touch screens are unchanged.
+- Tests: `tools/test-conn-dblclick.js` (real mouse double-click, Ctrl+click, single click).
+
+ - 2026-12-13
+
+### Fixed
+- **Raw database errors reached the browser** as *500* with table and column names. `jsonError` now logs them and answers neutrally: a unique-constraint conflict is *409 An entry with this name already exists*, a busy database *503*, other SQLite errors *Database error (details in the server log)* (`publicDBError`).
+- **Nested queries could exhaust the connection pool**: the addon HTTP log, addon instance list, Medium activity and proxy export looked up user or credential names inside an open `rows` loop, so 32 such requests at once could wait for ever for a second connection. Names are now looked up after the rows are closed; Medium activity reads its output policy before the query.
+- **Shared rooms**: the *room full* check and the join now happen under one lock (more participants than the limit could join), and a newcomer no longer lands in a room the last leaver just dropped.
+- **MCP**: approval questions still open when a tool call ends (timed out, expired, result first) are forgotten instead of piling up for the life of the connection.
+- **Remote desktop clipboard**: the local clipboard is sent to the desktop on focus and before Ctrl+V / Shift+Insert, no longer when the pointer merely enters (some browsers showed a paste or permission prompt).
+- The help search field has the theme's style; the ‹ › buttons of the window tab strip show only when the tabs overflow.
+- Tests: `TestPublicDBError`.
+
+## [14.15.7] - 2026-12-13
+
+### Fixed
+- **A panic in a background goroutine ended the whole server.** Long-running loops (monitoring, status, notifications, guacd auto start, storage status, chains, mail, OIDC revalidation, LDAP sync, lockdown watch, SIEM export) now restart after a panic (`goSafeLoop`), and terminal, desktop, chain-check, monitoring-check and session-kill goroutines recover (`recoverGo`) after running their own cleanup; the panic and its stack are logged.
+- **A remote desktop whose browser disappeared stayed open** (guacd, jump tunnel and SSH) until TCP gave up, often 15 minutes or more: the desktop websocket now has a 3 minute read deadline (the browser pings far more often, also in a hidden tab).
+- **Ending many sessions at once** (lockdown, revocation, disabling a user) waited up to a minute per stalled client: sessions are now ended in parallel with a bounded wait. Stopping or restarting WRM ends terminals and desktops before the database closes, so their sessions and recordings are finalised instead of staying active until the next start.
+- Five handlers (session revoke, host key removal, SCIM token rotation and revocation, CLI reset decision) panicked on a nil result when the database was busy; they answer 503 now.
+- AI approval events are marshalled from a copy (data race with *later* and *run now*).
+- `ipmitool sol deactivate` before a Serial-over-LAN console has a 15 second timeout (an unreachable BMC held the terminal); upload requests accept at most 32 form fields; the Git relay transport stops waiting when its request is cancelled.
+- Tests: `v14157_robust_test.go` (loop restart after a panic, cleanup before recover, parallel session kill).
+
+## [14.15.6] - 2026-12-13
+
+### Fixed
+- **English texts in the Croatian interface**: the server-to-server transfer (dialog, progress bar, every status, toast and error), the file conflict, pre-check and transfer-close dialogs, the close-window dialog, the connection form (protocol and authentication options, name placeholder, "no folder"), the guest share password page, the session context menu, file manager confirms and errors, *Download as ZIP*, sidebar and top-bar tooltips (`data-i18n-title`, kept in step when the sidebar or panel is collapsed), tab scroll buttons and the help close button. 136 new keys (`xf_*`, `ux_*`).
+- Croatian values that were still English (*Admin panel* → *Administracija*, *Upload*, *Offline bundle*, *Jump host* …), also in four Croatian help articles. `storages.js` defined `stg_upload` twice, so the *Allow adding new files* switch read "Upload"; it is `stg_allow_upload` now.
+- **Policies respected in the interface**: with `desktop` off, RDP, VNC and Telnet are not offered in the connection and quick-connect forms and such connections do not open (a translated notice instead of an English error inside the window); *Tools from here* and *Check ports* follow `network_tools`; the Tools button hides only when network tools, serial, proxies and broadcast are all unavailable, and the proxies item follows its policy.
+- **Confirmations**: deleting a locked session names the lock in a second danger confirm before it is forced; *Save current windows here* is hidden for locked sessions; clearing an addon secret and removing the screen-lock PIN ask first. The close-window dialog also mentions a connected remote desktop.
+- Regenerating recovery codes says that new codes were generated and the old ones no longer work (it showed "Two-factor authentication is on").
+- Example snippets are created in the interface language and are not added twice.
+- `tools/check-ui.js` also checks `storages.js`.
+
+## [14.15.5] - 2026-12-13
+
+### Fixed
+- **Terminal selection picked the wrong (often empty) lines** when *Appearance → Interface size* was not 100 % or the terminal sat in a scaled Workboard tile: xterm.js maps the pointer with its own unzoomed cell size, so the error grew towards the bottom of a tall or docked pane. Terminals (also Web Serial) now undo the zoom of their ancestors and scale the font instead (`termUnzoom`), and refit when the size changes.
+- **The page could jump up and down while working in a remote desktop**: under a zoom the page was taller or shorter than the window (`100vh` scales with CSS zoom) and could be scrolled by scripts; the tab bar called `scrollIntoView`, which scrolls every ancestor, on every click, and a desktop click focused the window twice. `body`/`#layout` now use `100%` with `overflow: clip`, the tab strip scrolls only itself, and a desktop click focuses once.
+- **Dialogs, menus and drags under a zoom**: `vh`/`vw` in CSS are divided by the zoom (`--uiz`), so Settings, New connection, Storage, Chains and the Panels menu stay inside the window; the dialog ▁ ⤢ ↺ bar and resize grip, context menus and top-bar menus are placed at the pointer; windows, floating panels, the transfer box, monitoring log panels, the sidebar, the right panel and the bottom dock move exactly as far as the pointer.
+- **Remote desktop keyboard**: held keys (Alt, Ctrl) are released on both sides when the desktop loses focus (Alt+Tab); Esc and Alt+N typed into a desktop no longer also close WRM panels or open a window; Enter and Space on the desktop toolbar work; clicking a desktop's tab gives it the keyboard, also after copying; a reconnect starts on fresh elements instead of piling up listeners of the previous client; the toolbar no longer wraps to a second line (which rescaled the picture).
+- **Closing and leaving**: closing a window with a connected desktop and leaving the page with open desktops now ask first, like SSH (texts translated).
+- A terminal's selection timer is cleared when it closes; a duplicate `copyText` was removed.
+- Tests: `tools/test-term-zoom.js` (selection near the bottom of a tall terminal and a window drag at 80, 100, 125 and 150 %).
+
+## [14.15.4] - 2026-12-13
+
+### Fixed
+- **AI apps told the user to sign in to WRM again although the WRM tools worked.** A second MCP server or claude.ai connector also named `wrm` (for example an old `claude mcp add` HTTP entry or a connector to a LAN address that the cloud cannot reach) shows *needs authentication*, and the AI took that for WRM. WRM's MCP instructions and the plugin's `wrm` skill now say: check with `list_connections` first, ignore another `wrm` entry, and ask for a new sign-in only when a WRM tool itself answers HTTP 401 or the saved access expired; when WRM does not answer, wait and retry. Claude plugin 1.2.7.
+- Tests: the setup-all test points `USERPROFILE`, `APPDATA` and `LOCALAPPDATA` into its own folder, so a run on Windows no longer writes into the real Claude app config (PR #223).
+
+## [14.15.3] - 2026-12-12
+
+### Fixed
+- **AI apps still asked to sign in again after a pause**: WRM dropped an MCP session after one hour without requests and forgot all sessions when it restarted. An AI app with an hourly or slower loop then got *404 session not found* on every call (eight parallel `open_session` calls at once) and the AI started a new sign-in. Now WRM continues a session it no longer knows under the same, still valid AI connection (only a well-formed id that no other session uses; audited as `mcp.resumed`; AI sessions opened through the old session are not restored), keeps idle sessions for 24 hours instead of one, and the WRM bridge reopens one session for all calls that fail at once, retries twice and tells the AI not to sign in again. Claude plugin 1.2.6.
+- Tests: `TestMCPResumeForgottenSession` and a bridge test with eight parallel calls after a lost session (`tools/test-mcpb-restart.js`).
+
+## [14.15.2] - 2026-12-12
+
+### Fixed
+- `run_powershell` on Windows servers refused scripts longer than about 2400 characters, although its description promises 8000. The script now travels on the WinRM input stream (base64 in `Send` messages of at most 32000 characters) and a short bootstrap command reads and runs it, so the command line stays the same length whatever the script's size. The limit is 8000 characters, as for `run_command`.
+
+## [14.15.1] - 2026-12-12
+
+### Fixed
+- **AI apps asked to reconnect WRM shortly after connecting** although the sign-in was valid for days. The WRM bridge (Claude plugin, Claude Desktop extension, "all AI apps" setup) went into local mode when WRM did not answer while the app started it, and then offered only `wrm_connect`; apps that had already used WRM tools in the conversation lost them and showed *Reconnect*. The bridge now saves WRM's tool list next to the connection file (`~/.wrm/mcp-tools.json`) and offers it while the saved access is valid, reconnects to WRM on the next tool call, tries a refused connection at start up to three times (`WRM_MCP_INIT_TRIES`), and logs an unexpected error instead of exiting. Start, stop and connection problems appear in the app's MCP log (`wrm-mcp-bridge:` lines). Claude plugin 1.2.5.
+
+### Changed
+- **More than 50 servers per AI connection**: the fixed limit of 50 servers per AI connection (token or approved app) is now the policy `ai_mcp_max_connections` (default 1000, 1 to 10000, `WRM_AI_MCP_MAX_CONNECTIONS`), shown as *Servers per AI connection* in the AI connection settings.
+- Tests: `v14151_mcp_limit_test.go` and a third bridge test in `tools/test-mcpb-restart.js` (tools offered while WRM is down, reconnect on the next call, only `wrm_connect` once the access expired).
+
+## [14.15.0] - 2026-12-11
+
+### Added
+- **AI and MCP on Windows servers through PowerShell remoting (WinRM)**: an RDP connection gets the option *PowerShell remoting for AI (WinRM)* (`winrm` = `http` | `https`, `winrm_port`, `winrm_verify`). The AI assistant (AI button on the RDP window) and AI connections (MCP) then reach the server with the RDP connection's host, user, password and domain. Built-in WinRM client (`winrm.go`): NTLM on one connection, every message sealed with the NTLM session key over HTTP (the multipart/encrypted format Windows requires while `AllowUnencrypted` is false), TLS 1.2+ with channel binding over HTTPS, jump hosts supported.
+- **Windows tools** (`ai_winrm.go`): `win_system_info`, `win_event_log` (log, level, hours, source, event id, text), `win_services` (also automatic services that are stopped), `win_disks`, `win_processes`, `win_network`, `win_files` (list folders such as `C:\IR`, last lines of a file, text search through a folder), `win_security_check` (build and patch level, pending restart, local administrators and accounts, password policy, firewall, ports, SMBv1 and signing, RDP NLA, SCHANNEL protocols, NTLM level, WDigest, antivirus; with `updates` a Windows Update search for missing updates) and `run_powershell`.
+- The same permission engine as on SSH: the fixed tools only read; `run_powershell` runs directly only for a plain pipeline of reading cmdlets, otherwise it asks (or follows the automatic-mode allow list, stage by stage) and is refused in read-only mode. Destructive scripts are refused (formatting or clearing disks, clearing event logs, deleting shadow copies or backups, `bcdedit`, deleting a drive root or the Windows folder, switching off PowerShell remoting); restart and shutdown follow `ai_allow_power`. Windows files that may hold secrets (registry hives, `ntds.dit`, setup answer files, key stores, `web.config`) need an approval and are redacted.
+- Setting `ai_windows` (default on, `WRM_AI_WINDOWS`): administrators can switch the feature off. AI connections list Windows servers with 🪟.
+- Help article *AI and MCP on Windows servers* (en, hr); tests `ai_winrm_test.go` (classifier, policy, quoting, a fake WS-Management server, MCP approval round trip) and `tools/test-ai-windows.js`.
+
+### Security
+- Built with Go 1.27.5 (fixes in net/http, HTTP/2, mime/multipart and encoding/json), `github.com/pkg/sftp` v1.13.13 and `golang.org/x/crypto` v0.61.0, which govulncheck reported.
+
+## [14.14.1] - 2026-11-14
+
+### Added
+- **GitHub wiki generated from the help**: `tools/wiki/build-wiki.js` turns the 34 help articles of `remote-manager/help/en` and `help/hr` into wiki pages (one per article and language, with links to the other language and to the previous and next article), a home page per language with every section, keyword indexes (`Keyword-index`, `Indeks-pojmova`), a sidebar, and *What's new*, *How WRM compares* and *Quick start* taken from the README.
+- **Screenshots of every feature**: `tools/wiki/screenshots.js` signs in to a fresh WRM, adds invented demo folders and connections, and for every article opens the feature it explains (its `open:` target) or the help panel, in English and Croatian, plus the main screen and the phone layout.
+- **`Wiki` workflow** (`.github/workflows/wiki.yml`): on pushes to `main` that touch the help, the UI, the README or the generator it builds WRM, takes the screenshots, generates the pages and force-pushes them as one commit to the repository's wiki. If the wiki repository does not exist yet it only warns.
+- Tests: `tools/test-wiki.js` (every article in both languages, no broken wiki links, README sections found), run with the other UI checks.
+
+### Fixed
+- *Open it* in Help for an administration tab loaded the admin panel twice; the first load could finish last and show *Overview* instead of the requested tab.
+- The audit log no longer throws in the browser when its tab is changed while the list is loading.
+
+## [14.14.0] - 2026-11-13
+
+### Added
+- **Help panel** (`static/help.js`): **?** in the top bar, **F1** (not while a terminal has the focus) or the account menu opens Help on the side. *Topics* lists every article by section with the articles about the open dialog first; search folds Croatian letters; each article links to the same file on GitHub and has *Open it* for the feature it explains.
+- **⌖ Pick**: click a part of WRM or drag a frame around an area (Esc cancels). Help shows the articles whose UI selectors match it and passes the picked part (its title, location and visible text, never form values) to the help AI as context.
+- **Help AI chat** over `POST /api/help/ask` (server-sent events). Answers may carry a `wrm-actions` block; the browser keeps only known actions (`open` with a whitelisted target, `connection` with name/protocol/host/port/username/folder, `connect`, `assistant`, and `setting` for administrators), shows what each does, and runs one only when its button is pressed. A setting change asks again with the old and new value and goes through the normal settings API (step-up included); `assistant` only fills the prompt box.
+- **🧭 Set up AI**: one page (Settings → AI assistant, Help) with a light per step: AI policy, AI services, help AI policy, AI apps (MCP), with buttons for what is missing.
+- **Error toasts** get a **?** that opens Help with the error as context.
+- **Croatian help**: all 34 articles in `help/hr` translated (titles, sections, summaries, keywords in both languages). `docs/HELP.md` is generated from the articles (`WRM_WRITE_HELP_INDEX=1 go test -run TestHelpDocsIndex`).
+- **Automatic model lists**: `POST /api/admin/ai/providers/{id}/models/sync` (and `/api/ai/providers/{id}/models/sync` for own keys) connects to the provider, lists its models (installed models for Ollama and other OpenAI-compatible servers) and adds the missing ones after the existing ones; the default model stays. The AI service wizard runs it after a passing test and shows what was added; the services list has **⟳ Models**. Audited as `ai.provider_models_synced`. A provider's model list may now hold up to 20 000 characters (was 2 000).
+- **MCP tool `wrm_help`** (read-only): search the help (`query`), read one article (`article`), or list them, in English or Croatian.
+- Tests: `v14140_help_test.go` (both languages, search, docs index, API, help AI prompt and audit, policy, MCP tool), `v14140_models_sync_test.go`, browser test `tools/test-help.js`.
+
+### Changed
+- The help articles mention the new places (*✦ AI → 🧭 Set up AI*, Help in the account menu on phones).
+
+## [14.13.0] - 2026-11-13
+
+### Added
+- **One import for every tool** (*Settings → Data → Import from another tool*): pick a file, WRM detects the format and shows a **preview** (connections with protocol, host, user, folder and jump host, new folders, what would be skipped) before anything is saved; *Import* writes it. The format can be chosen by hand, everything can go under one folder, and an encrypted file asks for its master password inside the dialog. Replaces the three separate mRemoteNG, OpenSSH and PuTTY rows; a non-JSON file chosen in *Import connections* opens the same dialog. Code in `static/importer.js`; browser test `tools/test-import-picker.js`.
+- **New import formats**: mRemoteNG CSV export, Remote Desktop Manager CSV export, Remote Desktop Connection Manager (`.rdg`), Windows `.rdp` files, MobaXterm (`.mxtsessions` or the bookmarks of `MobaXterm.ini`), WinSCP (`WinSCP.ini`, with stored passwords) and Remmina (`.remmina`). API: `POST /api/config/import/auto` (`{data, name, format, folder, password, preview}`) and `GET /api/config/import/formats`.
+- **Old mRemoteNG files**: fully encrypted `confCons.xml` from versions before 2.6 and the Twofish engine are read; Serpent, CCM and EAX get a clear message instead of a decryption error.
+
+### Changed
+- Duplicates on import are judged per folder: the same server listed in two folders of the source is imported twice, as in the source; importing the same file again still creates nothing new.
+- **S3 requests**: a rename that overwrites the target no longer sends a `HEAD` for the target first. docs/STORAGES.md lists the requests of every storage action (also *New folder* and *Save in the editor*) and what they cost on AWS (Tier-1 / Tier-2) compared with Hetzner, DigitalOcean, Backblaze, R2 and MinIO.
+
+## [14.12.0] - 2026-11-13
+
+### Added
+- **Branch and tag list in Git *Upgrade…***: the dialog lists the branches (⑂) and tags (🏷, newest version first) of the service's project from GitLab, GitHub or Gitea; *Enter a custom ref…* keeps the free text field (`main`, `tag:v2`, `tag:latest`). With installations of several services selected, a *Service* list picks whose refs are shown. New `GET /api/git/refs?app=` (`{project, branches, tags}`); the project always comes from the catalog entry, never from the request.
+- **Serial / USB devices** (*Tools → Serial / USB devices…*): a browser-local manager for serial and USB-serial devices plugged into the computer that runs the browser (Web Serial, Chromium-based browsers over HTTPS or localhost). It recognises common boards by USB VID:PID (Arduino Uno / Mega / Nano, ESP32 native USB, STM32 virtual COM port, Raspberry Pi Pico, CP210x / CH340 / FTDI bridges, without guessing unknown ones), suggests and checks port settings, opens an xterm terminal with send box and line ending, counts received / sent bytes and errors, saves profiles per user in this browser, and copies prompts for the AI assistant (identify the device, minimal serial example). Serial data never goes to the WRM server. The entry follows the existing `serial` policy. Code in `static/serial.js` and `static/serial_terminal.js`, loaded on first use; tests in `tools/test-serial.js`.
+
+## [14.11.9] - 2026-11-13
+
+### Added
+- **Remote desktop clipboard like an RDP client**: the local clipboard goes to the remote desktop when the desktop gets the pointer or focus and right before **Ctrl+V** / **Shift+Insert**; text copied on the remote desktop goes to the local clipboard without taking the keyboard away from the desktop. Reading the local clipboard needs HTTPS or localhost and the browser's permission; the 📋 *Clipboard* button stays for other cases. The connection's *Clipboard* option still turns both directions off.
+
+### Fixed
+- **Remote desktop stuck on "Connecting…"**: guacamole-common-js 1.5 does not report errors of the tunnel itself, so a WebSocket that failed, timed out ("Server timeout.") or closed before the first frame left the window on *Connecting…* for ever. The desktop window now watches the tunnel and shows the error with **↻ Reconnect**; a tunnel that closes after the desktop appeared shows *Disconnected*.
+- **guacd that accepts but does not answer** (Docker Desktop paused): WRM waits 8 seconds for guacd's answer to `select` instead of 20 and says that guacd does not answer and that Docker may be paused, before the browser's own 15-second timeout.
+- **Target that never shows a frame**: when guacd reports *ready* but no frame (`sync`) follows within 45 seconds, WRM ends the session with the address guacd tried (and the jump-host route) instead of waiting for ever; the session is logged as failed with a `desktop.error` audit entry.
+
+- **Remote desktop pointer offset and blurry picture with a larger UI size**: with *Settings → Appearance → Size* above or below 100 % the page uses CSS zoom, which guacamole-common-js ignores when it measures the pointer, so clicks landed centimetres away from the mouse. The pointer is now measured against the element's real box, and the desktop is requested in real screen pixels and scaled back, so it stays sharp.
+
+### Changed
+- guacd's errors after the handshake name the address WRM gave it, e.g. *Server refused connection (server unreachable?) (target 192.0.2.10:3389)*, so a wrong host in the connection is visible at once.
+- RDP errors that mention *refused* or *unreachable* show a hint: check address, firewall and that Remote Desktop is on, then try another *Security* mode (NLA, TLS, RDP).
+
+## [14.11.8] - 2026-11-13
+
+### Added
+- **Share a theme with everyone**: administrators publish one of their themes from *Settings → Appearance* (**📢 Share with everyone**, **Stop sharing**); users see it under *From your organisation*, and it can be the default theme. Setting `appearance_shared_themes`, checked on the server (`appearance_themes.go`: `org-` ids, at most 12 themes, token names and values without `url(`, `expression`, `@import`, `;`, braces or angle brackets).
+- **Lock colours to the default theme** (`appearance_lock`, Admin → Policies → Appearance): everyone gets the default theme; theme choice, colour editor, import and custom CSS are hidden. Accessibility options, fonts and size stay per user; administrators are not locked.
+- **Save changes to this theme**: colour changes go into the selected theme of your own instead of only a new copy.
+- **Contrast check** beside the preview: WCAG ratio for text, secondary and faint text, text on the accent and terminal text, updated while you edit.
+
+### Changed
+- A theme that lists only some colours (shared, imported or from an addon) takes the missing ones from Graphite or Daylight instead of leaving them unset.
+
+## [14.11.7] - 2026-11-12
+
+The lock button is visible again. No database or API change.
+
+### Fixed
+
+- **🔒 Lock now** is back in the top bar as a one-click icon (since v14.11.0 it was only in the account menu). It is never moved into *More* and stays in the account menu as well.
+
+## [14.11.6] - 2026-11-12
+
+Clipboard and snippets for daily terminal work. No database or API change.
+
+### Added
+
+- Clipboard entries show the source connection, age and line count; **📌 pin** (pinned entries stay on top, are not pushed out and survive the first *Clear*), **✕** remove one entry, **⚡** save as snippet, and a filter field with more than four entries.
+- Snippets: a **★ Recently used** group (last snippets run or inserted, per user, in this browser).
+- `tools/test-clipboard.js` (history limit, pins, old format, paste safety), run in CI.
+
+### Changed
+
+- **Paste** from the clipboard targets the focused or last used terminal, uses bracketed paste for several lines when the shell supports it, otherwise asks first; dangerous-looking commands always ask (as snippets do). Without a terminal the text is copied.
+
+## [14.11.5] - 2026-11-12
+
+Separate share permissions for adding/editing tunnels and for enabling/disabling them ([#192](https://github.com/vedranius/web-browser-RDM-public/issues/192)). Upgrading from v14.11.4 keeps the database and the encryption key; one column is added.
+
+### Added
+
+- **Share switch "Operators may add, edit and remove tunnels"** (`allow_tunnel_edit`, off by default): signed-in operators and above get **🛠 Edit tunnels…** on a shared SSH connection and may add, change and remove its tunnels. The tunnels stay in the owner's account; each one must be allowed by the tunnel policies of both the owner and the member (listening beyond 127.0.0.1, remote forwarding). New share permission `edit_tunnels`.
+- API `GET/PUT /api/share-team/{share}/connections/{id}/tunnels`; `allow_tunnel_edit` in `/api/shares`.
+
+### Changed
+
+- The existing switch now reads *Operators may enable and disable (start and stop) tunnels*. Its meaning is unchanged, and the two tunnel switches are independent, so a member may have either one or both. Existing shares keep what they allowed; adding and editing stays off until the owner turns it on.
+- The owner's tunnel editor and the share editor use one code path (`putConnectionTunnels`).
+
+## [14.11.4] - 2026-11-12
+
+AI apps wait for your approval and show it on the desktop. Upgrading from v14.11.3 keeps the database and the encryption key; nothing is migrated.
+
+### Added
+
+- **`wait_for_approval` MCP tool**: when an AI app stopped waiting for an approval (its own tool timeout, e.g. Codex after 60 s, or it declined the question), the tool result names the `approval_id` and tells the AI to wait; `wait_for_approval` (`session_id`, `approval_id`, `seconds` 5–55, default 45) returns *Still waiting*, *Approved* (call the tool again with the same arguments) or *Denied*. The AI no longer carries on without the step or assumes an answer. The plugin's skills `wrm` and `wrm-safe-operator` say so.
+- **Desktop notifications from the plugin**: while a tool call waits for an approval, WRM sends a `notifications/message` (logger `wrm.approval`) on the call's stream; the bridge of the WRM PRO plugin and the Claude Desktop extension shows it once per request as an operating-system notification (Windows balloon via PowerShell, macOS `osascript`, Linux `notify-send`), also when no WRM tab is open or in front. A click opens WRM at the saved address (never one from the message); texts are passed through environment variables. `WRM_MCP_NOTIFY=0` turns it off.
+- Tests: `v14114_wait_test.go` (deferred result names the approval, still waiting, approved, denied, unknown id) and a notification test in `tools/test-mcpb-restart.js` (one notification per request, the log message still reaches the app).
+
+### Changed
+
+- WRM PRO Claude plugin 1.2.4 (regenerated `packaging/claude-plugin/wrm-pro/server/wrm.mcpb`).
+
+## [14.11.3] - 2026-11-12
+
+AI apps keep their approved access while WRM is briefly unreachable. Upgrading from v14.11.2 keeps the database and the encryption key; nothing is migrated.
+
+### Fixed
+
+- **No early re-approval of AI connections**: the bridge of the WRM PRO Claude plugin and the Claude Desktop extension went into its "not connected" mode whenever WRM did not answer when the AI app started or after a restart (WRM restarting, updating or hanging, or the computer off the network), and then told the AI app to call `wrm_connect`, which registered a new client and asked for a new approval although the saved access was still valid for days. Now only a token WRM refuses (HTTP 401) asks for a new sign-in. Otherwise the bridge reports that WRM is unreachable and that the saved sign-in is still valid, reconnects with the saved token before the next request (also with a token another app on the computer renewed in `~/.wrm/mcp.json`) and tells the app that the tool list changed; `wrm_connect` reconnects instead of starting a new sign-in while the saved access is valid (`force: true` signs in anyway).
+- The bridge's first request to WRM gives up after 20 seconds (`WRM_MCP_INIT_TIMEOUT_MS`) instead of waiting forever on a hanging WRM.
+
+### Changed
+
+- WRM PRO Claude plugin 1.2.3 (regenerated `packaging/claude-plugin/wrm-pro/server/wrm.mcpb`).
+- `tools/test-mcpb-restart.js`: a second test starts the bridge while WRM is down and checks the message, that `wrm_connect` does not sign in again, the reconnect when WRM is back, and that a refused token still asks for `wrm_connect`.
+
+## [14.11.2] - 2026-11-12
+
+Workboard and panels in one place. Upgrading from v14.11.1 keeps the database and the encryption key; nothing is migrated.
+
+### Changed
+
+- **The ▤ Workboard menu manages panels too**: a *Panels* section lists every panel and every addon docked as a panel with where it is, and ticks show or hide them, next to *Add to the Workboard*, the canvas tools, *Lock the layout* and the new *Reset the layout* entry. A panel's ⋯ → *Panels…* opens the same menu.
+- **One top bar button**: the separate ▦ *Panels* button is hidden while the Workboard is available (it still appears for accounts without it), so the top bar keeps more labels. A locked layout shows 🔒 on the ▤ Workboard button.
+- **Add to the Workboard** (formerly *Addons*) lists the built-in panels before the addons; a hidden panel has *Show*, which brings it back where it was last.
+
+### Added
+
+- `tools/test-workboard-panels.js`: drives a running WRM in Chromium and checks the Panels section of the Workboard menu, hiding and showing a panel, the catalog's *Show*, the lock mark, the Croatian texts and that there are no page errors.
+
+## [14.11.1] - 2026-11-12
+
+Your own order in the connection tree. Upgrading from v14.11.0 keeps the database and the encryption key; a table `connection_order` is added.
+
+### Added
+
+- **Drag and drop order for connections**: drop a connection (or a selection) above or below another connection to put it there; dropped on a connection in another folder it moves into that folder at that place. The order is kept per user in the new `connection_order` table; connections you have not placed follow by name, and a connection moved with *Move to folder…* or onto a folder row goes after the placed ones.
+- Connection context menu: **Move connection up / down** and **Sort connections here A–Z**; folder context menu: **Sort connections in this folder A–Z**.
+- API `POST /api/connections/order` (`{ids, reset}`, your own connections only), audited as `connection.reordered` / `connection.order_reset`; `GET /api/connections` lists in your order with `sort_order`.
+- Tests: `conn_order_test.go` (order, ownership, moves, reset, delete) and `tools/test-conn-order.js` (drag in Chromium, order kept after a reload, context menu, reset, no console errors).
+
+## [14.11.0] - 2026-11-12
+
+The interface fits every screen: the top bar keeps its labels, tablets get the work area back. Upgrading from v14.7.2 keeps the database and the encryption key; nothing is migrated.
+
+### Added
+
+- **Account menu** on the avatar in the top bar: who is signed in and their role, *Settings*, *Appearance*, *Shares*, *Lock now* and *Sign out*.
+- **Side panel drawer on tablets and narrow laptops** (761–1024 px wide, also a desktop browser zoomed in): *Sessions*, *Clipboard*, *Snippets* and a docked AI view slide in from the 🗂 button instead of taking a third of the screen, the same way phones already worked.
+- **Minimise a dialog** with the new ▁ button above big dialogs (Settings, Storages, Monitoring …): it becomes a chip at the bottom of the screen and keeps what you typed; click the chip, or open the dialog again from its menu, to bring it back.
+- **Grouped notifications**: the same message again raises a ×N counter instead of another toast, and beyond four toasts the oldest fold into one *N more notifications* toast with *Show* to list them, so a burst of alerts never fills the screen.
+- `tools/test-ui-sizes.js`: drives a running WRM in Chromium at phone, tablet, laptop and desktop sizes and at browser zoom 67–200 % and checks that the top bar never overlaps or leaves the screen, that buttons keep their labels from 1280 px on, that the page never scrolls sideways and that there are no page errors.
+
+### Changed
+
+- **The top bar keeps its labels.** It used to drop every label as soon as one did not fit, so even a 1920 px screen showed a row of bare icons. Now the less used buttons move into the labelled **⋯** menu one by one (Panels, Workboard, Keys, Storages, Chains, Tunnels, Tools, Git, Monitoring, Settings) and only then do the remaining buttons lose their labels. At 1920 px every button is labelled again; at 1280 px *AI*, *Tools*, *Monitoring*, *Git* and *Settings* keep theirs.
+- *Shares*, *Lock now* and *Sign out* moved from the top bar into the account menu.
+
+### Fixed
+
+- On phones the top bar buttons overlapped (*Storages* and *Chains* never moved into the **⋯** menu), and the *ADMIN* badge stayed visible on narrow screens.
+
+## [14.7.2] - 2026-11-12
+
+Shares a team can manage together. Upgrading from v14.7.1 keeps the database and the encryption key; two columns are added to `share_links`.
+
+### Added
+
+- **Team management of shares** ([#192](https://github.com/vedranius/web-browser-RDM-public/issues/192)): two per-share switches, off by default, for signed-in members with the operator role or higher (never guests). *Operators may add and edit connections and folders* (`allow_edit`): edit a shared connection's name, protocol, host, user name, password, folder (inside the share) and notes; add connections and folders under a shared folder and rename shared folders. New items are created in the owner's account. *Operators may start and stop tunnels* (`allow_tunnels`): start and stop the tunnels the owner configured on the shared connections; the owner's tunnel policy applies and the member's account must be allowed to use tunnels.
+- API `/api/share-team/{share}/connections[/{id}]`, `…/folders[/{id}]`, `…/tunnels[/{key}/start|stop]`; `allow_edit` and `allow_tunnels` in `/api/shares`; `manage_connections` and `manage_tunnels` in the share permissions (`/api/shared`, `/api/share/{token}`, the room).
+
+### Security
+
+- Members never see or choose the owner's stored secrets (key store, vault credentials, Bitwarden, server key files). Changing a connection's host or protocol through a share removes its saved password and key and any stored-secret reference, so the owner's secret is never sent to a server a member picked. Members cannot delete items or move them out of the share. All changes are audited with the member's name, `share_id` and `owner`.
+
+## [14.7.1] - 2026-11-11
+
+Security fixes and issue #190. Upgrading from v14.7.0 keeps the database and the encryption key; nothing is migrated.
+
+### Added
+
+- **First-run setup code.** While no account exists, WRM creates a one-time code at start, prints it to the console/log and writes it to `first-admin-setup-code.txt` (mode 0600) next to the database. Creating the first (administrator) account from the network needs it; a direct connection from the WRM host itself (loopback, no proxy headers) does not. The sign-in page shows the field only when needed (`setup_code_required` in `/api/auth/config`). Wrong codes count as failed sign-ins for the rate limit. The code and its file are removed when the first account is created.
+- **HSTS switch** (`hsts`, *Admin → Policies*, default on). Off sends `max-age=0`, so browsers forget an earlier entry.
+- **Open a tunnel through an IP address of the WRM host** for tunnels on 0.0.0.0 (HSTS of WRM's host name does not apply to an IP address) ([#190](https://github.com/vedranius/web-browser-RDM-public/issues/190)).
+- **Security overview: tunnels open to the network** (`exposed_tunnels`): a warning for a local tunnel on 0.0.0.0, a failure for a SOCKS (dynamic) tunnel there.
+
+### Fixed
+
+- Two concurrent first registrations could both become administrators; the check and the insert are now serialised.
+- The origin check compares the port: another service on the WRM host (for example a web interface published by a tunnel) is a different origin.
+- One AI client closing a shared AI session (same AI connection) no longer stops the running commands of the others.
+- `~` in AI tool paths could stay unexpanded when several calls started a session at the same moment.
+- A data race on the MCP session's last-seen time.
+- The sign-in page scrolls when the first-run form is taller than the window; before, the *Create account* button could be out of reach.
+- Built with Go 1.27.4 (GO-2026-6859, net/http).
+
 ## [14.7.0] - 2026-11-10
 
 Addons can read your chains. Upgrading from v14.6.3 keeps the database and the encryption key; nothing is migrated.

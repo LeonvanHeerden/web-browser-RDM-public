@@ -624,6 +624,9 @@ func aiReadDenied(p string) string {
 	if p == "" {
 		return ""
 	}
+	if reWinPath.MatchString(p) {
+		return aiWinReadDenied(p)
+	}
 	if strings.HasSuffix(p, ".pub") && !hasGlob(p) {
 		return ""
 	}

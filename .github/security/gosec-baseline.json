@@ -1,6 +1,8 @@
 {
  "note": "Reviewed gosec findings (rule, file, flagged line). See tools/gosec-baseline.js and SECURITY.md.",
  "findings": [
+  "G704 winrm.go req, err := http.NewRequest(\"POST\", c.t.url(), bytes.NewReader(body))",
+  "G709 winrm.go dec := xml.NewDecoder(bytes.NewReader(data))",
   "G101 credentials.go const credentialCols = `id,owner_id,name,username,password,key_id,description,hosts,shared_all,rotate_days,rotated_at,pending_password,rotation_status,created_at,updated_at`",
   "G101 credentials.go const pwLower, pwUpper, pwDigits, pwSymbols = \"abcdefghijkmnopqrstuvwxyz\", \"ABCDEFGHJKLMNPQRSTUVWXYZ\", \"23456789\", \"-_.,:+=!@%^*\"",
   "G101 git_core.go var defaultBackupWords = \"bkp,backup,bak,old,orig,prev,copy,kopija,stari,recyclebin,trash,snapshot\"",
@@ -60,7 +62,7 @@
   "G204 bitwarden.go cmd := exec.CommandContext(ctx, cli, append(args, \"--nointeraction\")...)",
   "G204 bmc.go cmd := exec.CommandContext(ctx, path, full...)",
   "G204 console.go cmd := exec.Command(path, args...)",
-  "G204 console.go deact := exec.Command(path, append(ipmiArgs(b, user), \"sol\", \"deactivate\")...)",
+  "G204 console.go deact := exec.CommandContext(dctx, path, append(ipmiArgs(b, user), \"sol\", \"deactivate\")...)",
   "G204 git_medium.go cmd := exec.CommandContext(ctx, binary, args...)",
   "G204 git_medium.go cmd := exec.CommandContext(ctx, mediumVenvPython(), \"-m\", \"uvicorn\", \"medium_wrapper:app\", \"--host\", \"127.0.0.1\", \"--port\", strconv.Itoa(port), \"--no-proxy-headers\", \"--no-access-log\")",
   "G204 git_medium.go cmd = exec.CommandContext(ctx, mediumDockerCLI(), mediumDockerStartArgs(uid, port, name, keys)...)",
@@ -226,6 +228,8 @@
   "G703 service.go data, err := os.ReadFile(path)",
   "G703 service.go if fi, err := os.Stat(path); err == nil && fi.Mode().IsRegular() && fi.Mode()&0o100 == 0 {",
   "G703 service.go os.Chmod(path, fi.Mode()|0o100)",
+  "G703 setupcode.go if err := os.WriteFile(path, []byte(setupCode.code+\"\\n\"), 0o600); err == nil {",
+  "G703 setupcode.go os.Remove(path)",
   "G703 siem.go if fi, err := os.Lstat(p); err == nil && fi.Mode()&os.ModeSymlink != 0 {",
   "G703 siem.go if fi, err := os.Stat(filepath.Dir(p)); err != nil || !fi.IsDir() {",
   "G703 update.go os.Remove(name)",
@@ -255,6 +259,7 @@
   "G706 git_medium_activity.go log.Printf(\"Medium (%s): %s failed after %s: %s\", h.User, mediumOpLabel(h.Op), took, redactText(err.Error()))",
   "G706 git_medium_activity.go log.Printf(\"Medium (%s): %s finished in %s\", h.User, mediumOpLabel(h.Op), took)",
   "G706 git_medium_activity.go log.Printf(\"Medium (%s): %s started\", h.User, mediumOpLabel(op))",
+  "G706 helpers.go log.Printf(\"Cross-origin request rejected: %q (host %q). Behind a reverse proxy pass the port too (proxy_set_header Host $http_host, or X-Forwarded-Port), or list the origin in WRM_ALLOWED_ORIGINS\", oneLine.Replace(origin), oneLine.Replace(r.Host))",
   "G706 helpers.go log.Printf(\"Cross-origin request rejected: %s (host %s)\", origin, r.Host)",
   "G706 helpers.go log.Printf(\"Login locked for %s for %s after repeated failures\", ip, loginLockout)",
   "G706 main.go log.Fatalf(\"Schema error: %v\\n%s\", err, q)",
@@ -262,7 +267,17 @@
   "G706 main.go log.Printf(\"Listening on %s — open %s in your browser\", addr, browserURL(addr, false))",
   "G706 recording.go log.Printf(\"recording %s: %v\", t.UID, err)",
   "G706 security.go log.Fatalf(\"ENCRYPTION_KEY_FILE %s: cannot read a key (at least 16 characters): %v\", p, err)",
+  "G706 setupcode.go log.Print(msg)",
   "G710 mcp_oauth.go http.Redirect(w, r, u.String(), http.StatusFound)",
-  "G710 security.go http.Redirect(w, r, target, http.StatusFound)"
+  "G710 security.go http.Redirect(w, r, target, http.StatusFound)",
+  "G706 safego.go log.Printf(\"panic in %s (recovered): %v\\n%s\", name, r, debug.Stack())",
+  "G706 main.go log.Printf(\"database conflict: %s\", logged)",
+  "G706 main.go log.Printf(\"database busy: %s\", logged)",
+  "G706 main.go log.Printf(\"database error: %s\", logged)",
+  "G124 addons_app.go http.SetCookie(w, &http.Cookie{Name: addonAppCookieName + strconv.Itoa(iid), Value: addonAppCookieValue(t.uid, iid, t.sid, t.origin, exp),",
+  "G710 addons_app.go http.Redirect(w, r, next, http.StatusSeeOther)",
+  "G706 addons_app.go log.Printf(\"Addon app instance %d: transport closed (%s)\", iid, why)",
+  "G706 addons_servers.go log.Printf(\"Addon app instance %d: server list not delivered (%s): %s\", id, why, msg)",
+  "G704 addons_jobs.go req, err := http.NewRequestWithContext(ctx, method, \"http://\"+net.JoinHostPort(\"127.0.0.1\", strconv.Itoa(app.Port))+path, rd)"
  ]
 }

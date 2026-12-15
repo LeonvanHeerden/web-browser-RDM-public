@@ -32,7 +32,7 @@ import (
 //   POST ollama/action                        {action: install|start|pull, model?, confirm} admin + policy ai_ollama_manage
 //   GET  ollama/runs[/{id}]                   recorded Ollama actions (admin)
 // Admin API (/api/admin/ai/…):
-//   GET|POST|PUT|DELETE providers[/{id}], POST providers/{id}/test, GET providers/{id}/models   organisation providers
+//   GET|POST|PUT|DELETE providers[/{id}], POST providers/{id}/test, GET providers/{id}/models, POST providers/{id}/models/sync   organisation providers
 //   GET  sessions?user&conn&status&limit      every session (active ones marked live)
 //   GET  sessions/{id}                        transcript
 //   POST sessions/{id}/kill
@@ -146,18 +146,22 @@ func aiConnectionHandler(w http.ResponseWriter, r *http.Request, userID, connID 
 	var proto string
 	db.QueryRow(`SELECT notes, protocol FROM connections WHERE id=?`, connID).Scan(&notes, &proto)
 	jsonOK(w, map[string]interface{}{
-		"allowed_modes": allowed, "default_mode": aiDefaultMode(allowed), "rules": rules, "ssh": strings.EqualFold(proto, "SSH") || strings.EqualFold(proto, "SFTP"),
+		"allowed_modes": allowed, "default_mode": aiDefaultMode(allowed), "rules": rules, "ssh": strings.EqualFold(proto, "SSH") || strings.EqualFold(proto, "SFTP"), "windows": aiConnWindows(connID),
 		"has_notes": strings.TrimSpace(notes) != "", "share_notes_allowed": settingBool("ai_share_notes"),
-		"sees": aiVisibility(allowed),
+		"sees": aiVisibility(allowed, aiConnWindows(connID)),
 	})
 }
 
 // aiVisibility is the "what can the AI see" summary.
-func aiVisibility(allowed []string) map[string]interface{} {
+func aiVisibility(allowed []string, win bool) map[string]interface{} {
 	read := []string{}
 	write := []string{}
+	cmd := "run_command"
+	if win {
+		cmd = "run_powershell"
+	}
 	for _, t := range aiTools {
-		if t.MCPOnly {
+		if t.MCPOnly || (t.Win != win && !t.Host) {
 			continue
 		}
 		switch t.Kind {
@@ -168,7 +172,7 @@ func aiVisibility(allowed []string) map[string]interface{} {
 		}
 	}
 	return map[string]interface{}{
-		"read_tools": read, "write_tools": write, "command_tool": "run_command",
+		"read_tools": read, "write_tools": write, "command_tool": cmd,
 		"redacted": settingBool("ai_redact_output"), "read_max_kb": settingInt("ai_output_max_kb"),
 		"never":         []string{"passwords and keys stored in WRM", "your WRM session", "other connections", "the terminal screen"},
 		"denied_paths":  len(aiReadDenyDefaults) + len(splitPatterns(getSetting("ai_read_deny_paths"))),

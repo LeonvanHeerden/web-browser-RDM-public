@@ -37,9 +37,8 @@ import (
 //   GET grants, DELETE grants/{id}, POST revoke-all, GET clients, DELETE clients/{id}
 
 const (
-	mcpAllScopes        = "read_logs,run_readonly,run_with_approval,edit_file_with_approval,transfer,addons.manage,storage_read,storage_write,storage_delete,chains,full_access"
+	mcpAllScopes        = "read_logs,run_readonly,run_with_approval,edit_file_with_approval,transfer,addons.manage,storage_read,storage_write,storage_delete,chains,addon_tools,full_access"
 	mcpMaxGrantsPerUser = 25
-	mcpMaxConnsPerGrant = 50
 	mcpPATPrefix        = "wrm_pat_"
 	mcpOAuthPrefix      = "wrm_oat_"
 )
@@ -356,8 +355,8 @@ func (q *mcpGrantRequest) validate(userID int) error {
 	if len(q.ConnIDs) == 0 {
 		return fmt.Errorf("choose at least one connection")
 	}
-	if len(q.ConnIDs) > mcpMaxConnsPerGrant {
-		return fmt.Errorf("at most %d connections per AI connection", mcpMaxConnsPerGrant)
+	if max := settingInt("ai_mcp_max_connections"); len(q.ConnIDs) > max {
+		return fmt.Errorf("at most %d connections per AI connection (policy ai_mcp_max_connections)", max)
 	}
 	seen := map[int]bool{}
 	var ids []int
@@ -371,8 +370,10 @@ func (q *mcpGrantRequest) validate(userID int) error {
 		if err := db.QueryRow(`SELECT protocol, temp_until FROM connections WHERE id=? AND user_id=?`, id, userID).Scan(&proto, &temp); err != nil {
 			return fmt.Errorf("connection %d not found (only your own connections can be used)", id)
 		}
-		if !strings.EqualFold(proto, "SSH") {
-			return fmt.Errorf("connection %d is not an SSH connection", id)
+		if c, err := loadConnectionRaw(id); err != nil {
+			return fmt.Errorf("connection %d not found (only your own connections can be used)", id)
+		} else if _, ok := aiTargetOK(c); !ok {
+			return fmt.Errorf("connection %d is not an SSH connection or an RDP connection with PowerShell remoting (WinRM)", id)
 		}
 		ids = append(ids, id)
 	}
@@ -574,7 +575,7 @@ func mcpJanitorTick(now time.Time) {
 	}
 	mcpDropConns(func(c *mcpConn) bool {
 		c.mu.Lock()
-		idle := now.Sub(c.lastSeen) > mcpConnIdle
+		idle := now.Sub(time.Unix(0, c.lastSeenNs.Load())) > mcpConnIdle
 		c.mu.Unlock()
 		return idle || !mcpGrantActive(c.grantID)
 	})
@@ -673,13 +674,13 @@ func apiMCPHandler(w http.ResponseWriter, r *http.Request) {
 func mcpConfigHandler(w http.ResponseWriter, r *http.Request, userID int) {
 	ok, why := mcpUserAllowed(userID)
 	conns := []map[string]interface{}{}
-	rows, err := db.Query(`SELECT id, name, host, tags FROM connections WHERE user_id=? AND protocol='SSH' AND (temp_until IS NULL OR temp_until='') ORDER BY name`, userID)
+	rows, err := db.Query(`SELECT id, name, host, tags, protocol FROM connections WHERE user_id=? AND `+aiTargetSQL+` AND (temp_until IS NULL OR temp_until='') ORDER BY name`, userID)
 	if err == nil {
 		for rows.Next() {
 			var id int
-			var name, host, tags string
-			if rows.Scan(&id, &name, &host, &tags) == nil {
-				conns = append(conns, map[string]interface{}{"id": id, "name": name, "host": host, "tags": parseTags(tags), "modes": aiModesFor("mcp", id)})
+			var name, host, tags, proto string
+			if rows.Scan(&id, &name, &host, &tags, &proto) == nil {
+				conns = append(conns, map[string]interface{}{"id": id, "name": name, "host": host, "tags": parseTags(tags), "modes": aiModesFor("mcp", id), "windows": strings.EqualFold(proto, "RDP")})
 			}
 		}
 		rows.Close()

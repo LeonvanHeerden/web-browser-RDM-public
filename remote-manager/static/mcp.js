@@ -37,6 +37,7 @@ Object.assign(LANGS.en, {
   mcp_sc_addons_manage: 'Draft and manage WRM addons (administrators only, every change with approval)',
   mcp_sc_storage_read: 'Read objects in the user\'s storages (S3)', mcp_sc_storage_write: 'Edit or add small text objects in a storage (automatic mode only)', mcp_sc_storage_delete: 'Delete objects in a storage (automatic mode only; the storage must allow it)',
   mcp_sc_chains: 'Read, test and draft Chains (a draft changes nothing until you apply it in the Chains window)',
+  mcp_sc_addon_tools: 'Call the tools of addons with an internal app (the app applies your role; calls that change something ask you first)',
   mcp_sc_full_access: '⚠ Full access: nothing is refused, but everything WRM would block (destructive commands, deny lists, secret files, shutdown) asks you first, every time',
   mcp_auto_allow: 'Commands that may run without asking (one pattern per line)', mcp_auto_path_allow: 'Files that may be changed without asking (/etc/nginx/**)',
   mcp_auto_minutes: 'Time limit per session (minutes)', mcp_auto_actions: 'Maximum actions per session', mcp_auto_confirm: 'I allow these changes without asking, within these limits.',
@@ -84,7 +85,7 @@ Object.assign(LANGS.en, {
   mcp_adm_help: 'MCP clients reach WRM at {url}. The kill switch of the AI assistant also stops every AI connection.',
   p_ai_mcp_enabled: 'AI connections (MCP)', p_ai_mcp_enabled_d: 'Serve the MCP endpoint /mcp and the OAuth endpoints for AI apps.',
   p_ai_mcp: 'Who may use AI connections', p_ai_mcp_d: 'Who may create tokens and approve AI apps.', po_ai_mcp_off: 'Nobody', po_ai_mcp_admins: 'Administrators', po_ai_mcp_all: 'Everybody',
-  p_ai_mcp_scopes: 'Allowed scopes', p_ai_mcp_scopes_d: 'read_logs, run_readonly, run_with_approval, edit_file_with_approval, transfer, addons.manage, storage_read, storage_write, storage_delete, chains (administrators)', p_ai_mcp_scopes_ph: 'read_logs,run_readonly',
+  p_ai_mcp_scopes: 'Allowed scopes', p_ai_mcp_scopes_d: 'read_logs, run_readonly, run_with_approval, edit_file_with_approval, transfer, addons.manage, storage_read, storage_write, storage_delete, chains, addon_tools (administrators)', p_ai_mcp_scopes_ph: 'read_logs,run_readonly',
   p_ai_mcp_modes: 'Allowed modes', p_ai_mcp_modes_d: 'read_only, ask, auto. The AI assistant\'s mode rules narrow them per connection.', p_ai_mcp_modes_ph: 'read_only,ask',
   p_ai_mcp_token_hours: 'Default lifetime (hours)', p_ai_mcp_token_hours_d: 'Lifetime of a new token or OAuth approval when the user does not choose one.',
   p_ai_mcp_max_token_hours: 'Maximum lifetime (hours)', p_ai_mcp_max_token_hours_d: 'The longest lifetime a user may choose.',
@@ -101,6 +102,7 @@ Object.assign(LANGS.en, {
   mcp_fa_user: '⚠ Full access for my AI sessions: nothing is refused outright, but everything WRM would block (destructive commands, deny lists, shutdown, secret files) asks me first, every time.',
   p_ai_mcp_elicitation: 'Approvals in the AI app', p_ai_mcp_elicitation_d: 'Ask for approvals also in the AI app (MCP elicitation) when it supports it. Approvals in WRM always work.',
   p_ai_mcp_transfer_max_mb: 'Transfer limit (MB)', p_ai_mcp_transfer_max_mb_d: 'The largest file the transfer scope copies.',
+  p_ai_mcp_max_connections: 'Servers per AI connection', p_ai_mcp_max_connections_d: 'How many servers one AI connection (token or approved app) may include.',
   mcpw_title: 'Connect an AI app (step by step)', mcpw_intro: 'WRM prepares the token and the exact setting for your app. You only copy it.',
   mcpw_s_client: 'App', mcpw_s_access: 'Servers and access', mcpw_s_connect: 'Connect', mcpw_s_test: 'Test',
   mcpw_pick: 'Which app do you want to connect?', mcpw_via_token: 'with a token (WRM creates it)', mcpw_via_oauth: 'sign in through WRM (no token)',
@@ -156,6 +158,7 @@ Object.assign(LANGS.hr, {
   mcp_sc_addons_manage: 'Skiciranje i upravljanje WRM dodacima (samo administratori, svaka promjena uz odobrenje)',
   mcp_sc_storage_read: 'Čitanje objekata u korisnikovim storageima (S3)', mcp_sc_storage_write: 'Uređivanje ili dodavanje malih tekstualnih objekata u storageu (samo u automatskom načinu)', mcp_sc_storage_delete: 'Brisanje objekata u storageu (samo u automatskom načinu; storage to mora dopuštati)',
   mcp_sc_chains: 'Čitanje, provjera i skice lanaca (Chains); skica ništa ne mijenja dok je ne primijenite u prozoru Chains',
+  mcp_sc_addon_tools: 'Pozivanje alata dodataka s internom aplikacijom (aplikacija primjenjuje tvoju ulogu; pozivi koji nešto mijenjaju prvo pitaju tebe)',
   mcp_sc_full_access: '⚠ Potpuni pristup: ništa se ne odbija, ali sve što bi WRM blokirao (destruktivne naredbe, liste zabrana, tajne datoteke, gašenje) prvo pita tebe, svaki put',
   mcp_auto_allow: 'Naredbe koje se smiju izvršiti bez pitanja (jedan uzorak po retku)', mcp_auto_path_allow: 'Datoteke koje se smiju mijenjati bez pitanja (/etc/nginx/**)',
   mcp_auto_minutes: 'Vremensko ograničenje po sesiji (minute)', mcp_auto_actions: 'Najviše radnji po sesiji', mcp_auto_confirm: 'Dopuštam ove promjene bez pitanja, unutar ovih ograničenja.',
@@ -200,7 +203,7 @@ Object.assign(LANGS.hr, {
   mcp_adm_help: 'MCP klijenti pristupaju WRM-u na {url}. Prekidač za zaustavljanje AI asistenta zaustavlja i sve AI veze.',
   p_ai_mcp_enabled: 'AI veze (MCP)', p_ai_mcp_enabled_d: 'Posluži MCP krajnju točku /mcp i OAuth krajnje točke za AI aplikacije.',
   p_ai_mcp: 'Tko smije koristiti AI veze', p_ai_mcp_d: 'Tko smije stvarati tokene i odobravati AI aplikacije.', po_ai_mcp_off: 'Nitko', po_ai_mcp_admins: 'Administratori', po_ai_mcp_all: 'Svi',
-  p_ai_mcp_scopes: 'Dopušteni opsezi', p_ai_mcp_scopes_d: 'read_logs, run_readonly, run_with_approval, edit_file_with_approval, transfer, addons.manage, storage_read, storage_write, storage_delete, chains (administratori)', p_ai_mcp_scopes_ph: 'read_logs,run_readonly',
+  p_ai_mcp_scopes: 'Dopušteni opsezi', p_ai_mcp_scopes_d: 'read_logs, run_readonly, run_with_approval, edit_file_with_approval, transfer, addons.manage, storage_read, storage_write, storage_delete, chains, addon_tools (administratori)', p_ai_mcp_scopes_ph: 'read_logs,run_readonly',
   p_ai_mcp_modes: 'Dopušteni načini rada', p_ai_mcp_modes_d: 'read_only, ask, auto. Pravila načina rada AI asistenta ih sužavaju po vezi.', p_ai_mcp_modes_ph: 'read_only,ask',
   p_ai_mcp_token_hours: 'Zadano trajanje (sati)', p_ai_mcp_token_hours_d: 'Trajanje novog tokena ili OAuth odobrenja kad ga korisnik ne odabere.',
   p_ai_mcp_max_token_hours: 'Najdulje trajanje (sati)', p_ai_mcp_max_token_hours_d: 'Najdulje trajanje koje korisnik smije odabrati.',
@@ -217,6 +220,7 @@ Object.assign(LANGS.hr, {
   mcp_fa_user: '⚠ Potpuni pristup za moje AI sesije: ništa se ne odbija, ali sve što bi WRM blokirao (destruktivne naredbe, liste zabrana, gašenje, tajne datoteke) prvo pita mene, svaki put.',
   p_ai_mcp_elicitation: 'Odobrenja u AI aplikaciji', p_ai_mcp_elicitation_d: 'Traži odobrenja i u AI aplikaciji (MCP elicitation) kad je podržava. Odobrenja u WRM-u uvijek rade.',
   p_ai_mcp_transfer_max_mb: 'Ograničenje prijenosa (MB)', p_ai_mcp_transfer_max_mb_d: 'Najveća datoteka koju opseg transfer kopira.',
+  p_ai_mcp_max_connections: 'Poslužitelja po AI vezi', p_ai_mcp_max_connections_d: 'Koliko poslužitelja smije imati jedna AI veza (token ili odobrena aplikacija).',
   mcpw_title: 'Povezivanje AI aplikacije (korak po korak)', mcpw_intro: 'WRM priprema token i točnu postavku za vašu aplikaciju. Vi je samo kopirate.',
   mcpw_s_client: 'Aplikacija', mcpw_s_access: 'Poslužitelji i pristup', mcpw_s_connect: 'Povezivanje', mcpw_s_test: 'Test',
   mcpw_pick: 'Koju aplikaciju želite povezati?', mcpw_via_token: 'tokenom (WRM ga stvara)', mcpw_via_oauth: 'prijava preko WRM-a (bez tokena)',
@@ -253,7 +257,7 @@ Object.assign(LANGS.hr, {
   mcp_ap_later: 'Nije odobreno na vrijeme ili je aplikacija odbila pitanje. Odobri da AI točno ovo izvrši jednom kad ponovi zahtjev (vrijedi sat vremena).',
   mcp_w_o_approved: 'odobreno', mcp_w_o_denied: 'odbijeno: nije pokrenuto', mcp_w_o_timeout: 'bez odgovora: nije pokrenuto', mcp_w_o_cancelled: 'otkazano', mcp_w_exit: 'izlazni kod {code}', mcp_w_output: 'Izlaz',
   mcp_w_ended: 'Sesija je završila: {reason}', mcp_w_min: 'Smanji', mcp_w_close: 'Zatvori (AI nastavlja raditi; ponovno otvori preko gumba 🤖)', mcp_w_reason: 'Zašto',
-  mcp_valid_for: 'Vrijedi', mcp_unit_hours: 'sati', mcp_unit_days: 'dana', mcp_max_days: 'najviše {n} dana', mcpw_hours_d: 'Kad token istekne, aplikacija gubi pristup dok ne stvorite novi. Možete ga opozvati bilo kada u nastavku. Najdulje trajanje postavlja administrator (Admin panel → AI veze).',
+  mcp_valid_for: 'Vrijedi', mcp_unit_hours: 'sati', mcp_unit_days: 'dana', mcp_max_days: 'najviše {n} dana', mcpw_hours_d: 'Kad token istekne, aplikacija gubi pristup dok ne stvorite novi. Možete ga opozvati bilo kada u nastavku. Najdulje trajanje postavlja administrator (Administracija → AI veze).',
 });
 
 // v13.8.0: an approval given after the AI stopped waiting runs at once (ai_mcp_later_approval)
@@ -310,14 +314,14 @@ Object.assign(LANGS.hr, {
 .mcpw-nav { display: flex; gap: 8px; justify-content: flex-end; margin-top: 12px; }
 #mcpw-auto-form .mcp-form > .field, #mcpw-auto-form .mcp-form > .mcp-row, #mcpw-auto-form .mcp-form > .sub {display:none;}
 .mcpw-adv { margin-top: 12px; } .mcpw-adv > summary { cursor: pointer; font-size: 12px; color: var(--text2); }
-#mcp-cards { position: fixed; right: 16px; bottom: 16px; z-index: 9700; display: flex; flex-direction: column; gap: 10px; max-width: min(460px, calc(100vw - 32px)); max-height: calc(100vh - 32px); overflow: auto; }
+#mcp-cards { position: fixed; right: 16px; bottom: 16px; z-index: 9700; display: flex; flex-direction: column; gap: 10px; max-width: min(460px, calc(calc(100vw / var(--uiz, 1)) - 32px)); max-height: calc(calc(100vh / var(--uiz, 1)) - 32px); overflow: auto; }
 .mcp-card { background: var(--bg2); border: 1px solid var(--yellow); border-radius: 10px; padding: 12px 14px; box-shadow: 0 10px 30px rgba(0,0,0,.45); font-size: 12px; color: var(--text2); }
 .mcp-card h4 { margin: 0 0 8px; font-size: 13px; color: var(--text); } .mcp-card pre { background: var(--bg); border: 1px solid var(--border2); border-radius: 6px; padding: 7px 9px; font: 11px var(--font-mono); white-space: pre-wrap; word-break: break-all; max-height: 200px; overflow: auto; margin: 4px 0 8px; }
 .mcp-card pre .a { color: var(--green-t); } .mcp-card pre .d { color: var(--red-t); } .mcp-card pre .h { color: var(--text3); }
 .mcp-card > .sub { display: block; margin-top: 3px; font-size: 11px; color: var(--text3); }
 .mcp-card .acts { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px; } .mcp-card textarea, .mcp-card input[type=text] { width: 100%; box-sizing: border-box; font: 11px var(--font-mono); }
 .mcp-card textarea { min-height: 70px; }
-#mcp-pop { position: fixed; z-index: 9650; top: 52px; right: 12px; width: min(420px, calc(100vw - 24px)); background: var(--bg2); border: 1px solid var(--border2); border-radius: 10px; padding: 12px 14px; box-shadow: 0 12px 34px rgba(0,0,0,.5); display: none; }
+#mcp-pop { position: fixed; z-index: 9650; top: 52px; right: 12px; width: min(420px, calc(calc(100vw / var(--uiz, 1)) - 24px)); background: var(--bg2); border: 1px solid var(--border2); border-radius: 10px; padding: 12px 14px; box-shadow: 0 12px 34px rgba(0,0,0,.5); display: none; }
 #mcp-pop.open { display: block; }
 #mcp-watch { display: none; flex-direction: column; min-height: 0; min-width: 0; font-size: 12px; color: var(--text2); }
 #mcp-watch.on { display: flex; }
@@ -327,7 +331,7 @@ Object.assign(LANGS.hr, {
 #mcp-watch .ad-head .icon-btn { width: 24px; height: 22px; padding: 0; font-size: 12px; }
 #mcp-watch .ad-head .icon-btn.on { color: var(--accent); border-color: var(--accent); }
 #mcp-watch .ad-body { flex: 1; min-height: 0; overflow: auto; padding: 8px; display: flex; flex-direction: column; gap: 8px; }
-#mcp-watch.m-float { position: fixed; left: 16px; bottom: 16px; z-index: 9690; width: min(560px, calc(100vw - 32px)); max-height: calc(100vh - 80px); min-width: 280px; min-height: 120px; background: var(--bg); border: 1px solid var(--border2); border-radius: 10px; box-shadow: 0 14px 40px rgba(0,0,0,.5); resize: both; overflow: hidden; }
+#mcp-watch.m-float { position: fixed; left: 16px; bottom: 16px; z-index: 9690; width: min(560px, calc(calc(100vw / var(--uiz, 1)) - 32px)); max-height: calc(calc(100vh / var(--uiz, 1)) - 80px); min-width: 280px; min-height: 120px; background: var(--bg); border: 1px solid var(--border2); border-radius: 10px; box-shadow: 0 14px 40px rgba(0,0,0,.5); resize: both; overflow: hidden; }
 #mcp-watch.m-float .ad-head { cursor: move; }
 #mcp-watch.m-right, #mcp-watch.m-bottom { flex: 1; }
 #mcp-watch.m-right .mcp-wbox, #mcp-watch.m-bottom .mcp-wbox { box-shadow: none; }
@@ -346,7 +350,7 @@ Object.assign(LANGS.hr, {
 .ad-seg { display: inline-flex; gap: 2px; background: var(--bg); border: 1px solid var(--border); border-radius: 7px; padding: 2px; }
 .ad-seg button { background: transparent; border: none; color: var(--text3); font-size: 11px; padding: 3px 8px; border-radius: 5px; cursor: pointer; } .ad-seg button.active { background: var(--bg3); color: var(--text); }
 @media (max-width: 759px) {
-  #mcp-watch.m-float { left: 8px !important; right: 8px; top: auto !important; bottom: 8px !important; width: auto !important; height: auto !important; max-height: 55vh; resize: none; }
+  #mcp-watch.m-float { left: 8px !important; right: 8px; top: auto !important; bottom: 8px !important; width: auto !important; height: auto !important; max-height: calc(55vh / var(--uiz, 1)); resize: none; }
   #mcp-watch.m-float .ad-head { cursor: default; }
   #ai-dock-chip { left: 8px; bottom: 8px; }
 }
@@ -389,7 +393,7 @@ Object.assign(LANGS.hr, {
     pre = pre || {};
     const scopes = pre.scopes && pre.scopes.length ? pre.scopes : c.scopes.filter(s => s === 'read_logs' || s === 'run_readonly');
     const conns = c.connections.map(x => `<label class="mcp-check" data-name="${esc((x.name + ' ' + x.host).toLowerCase())}"><input type="checkbox" class="${prefix}-conn" value="${x.id}">
-      <span>${esc(x.name)} <span class="sub">${esc(x.host)}${x.modes && x.modes.length ? '' : ' · ' + esc(t('mcp_off'))}</span></span></label>`).join('');
+      <span>${x.windows ? '🪟 ' : ''}${esc(x.name)} <span class="sub">${esc(x.host)}${x.windows ? ' · ' + esc(t('mcp_conn_windows')) : ''}${x.modes && x.modes.length ? '' : ' · ' + esc(t('mcp_off'))}</span></span></label>`).join('');
     return `<div class="mcp-form">
       ${pre.noName ? '' : `<div class="field"><label>${esc(t('mcp_name'))}</label><input type="text" id="${prefix}-name" maxlength="100" placeholder="${esc(t('mcp_name_ph'))}"></div>`}
       <div class="field"><label>${esc(t('mcp_conns'))}</label>${c.connections.length > 1 ? `<button type="button" class="btn-sec btn-sm" style="margin:4px 0;" onclick="wrmMCP.selectAll('${prefix}')">${esc(t('mcp_select_all'))}</button>` : ''}${c.connections.length > 8 ? `<input type="text" id="${prefix}-filter" placeholder="${esc(t('mcp_conns_filter'))}" style="margin-bottom:4px;" oninput="wrmMCP.filter('${prefix}')">` : ''}
@@ -567,7 +571,7 @@ Object.assign(LANGS.hr, {
       const can = cfg.modes.includes('ask');
       body = `<div class="field"><label>${esc(t('mcp_conns'))}</label>${cfg.connections.length > 1 ? `<button type="button" class="btn-sec btn-sm" style="margin:4px 0;" onclick="wrmMCP.selectAll('mcpw')">${esc(t('mcp_select_all'))}</button>` : ''}${cfg.connections.length > 8 ? `<input type="text" id="mcpw-filter" placeholder="${esc(t('mcp_conns_filter'))}" style="margin-bottom:4px;" oninput="wrmMCP.filter('mcpw')">` : ''}
         <div class="mcp-conns" id="mcpw-conns">${cfg.connections.map(x => `<label class="mcp-check" data-name="${esc((x.name + ' ' + x.host).toLowerCase())}"><input type="checkbox" class="mcpw-conn" value="${x.id}" ${W.conn_ids.includes(x.id) ? 'checked' : ''}>
-          <span>${esc(x.name)} <span class="sub">${esc(x.host)}</span></span></label>`).join('') || `<div class="sub">${esc(t('none'))}</div>`}</div></div>
+          <span>${x.windows ? '🪟 ' : ''}${esc(x.name)} <span class="sub">${esc(x.host)}${x.windows ? ' · ' + esc(t('mcp_conn_windows')) : ''}</span></span></label>`).join('') || `<div class="sub">${esc(t('none'))}</div>`}</div></div>
         <div class="field"><label>${esc(t('mcpw_access'))}</label>
           <label class="mcp-check"><input type="radio" name="mcpw-preset" value="read" onchange="wrmMCP.wizPreset(this.value)" ${W.preset === 'read' ? 'checked' : ''}><span>${esc(t('mcpw_p_read'))} <span class="sub">${esc(t('mcpw_p_read_d'))}</span></span></label>
           ${cfg.modes.includes('auto') ? `<label class="mcp-check"><input type="radio" name="mcpw-preset" value="auto" onchange="wrmMCP.wizPreset(this.value)" ${W.preset === 'auto' ? 'checked' : ''}><span>${esc(t('mcp_mode_auto'))} <span class="sub">${esc(t('mcp_mode_auto_d'))}</span></span></label>` : ''}
@@ -725,7 +729,7 @@ Object.assign(LANGS.hr, {
   async function editGrant(id) {
     const g = grantViews.find(x => x.id === id); if (!g) return;
     const box = document.createElement('div'); box.id = 'mcp-edit'; box.className = 'modal-overlay open';
-    box.innerHTML = `<div class="modal" style="width:560px;max-height:90vh;overflow:auto;"><h3>${esc(t('edit'))} · ${esc(g.name)}</h3>${formHTML('mcpe', cfg, g)}<div class="hint-box">${esc(t('mcp_edit_note'))}</div><div class="modal-footer"><button class="btn-sec" onclick="document.getElementById('mcp-edit').remove()">${esc(t('cancel'))}</button><button onclick="wrmMCP.saveGrant(${id})">${esc(t('save'))}</button></div></div>`;
+    box.innerHTML = `<div class="modal" style="width:560px;max-height:calc(90vh / var(--uiz, 1));overflow:auto;"><h3>${esc(t('edit'))} · ${esc(g.name)}</h3>${formHTML('mcpe', cfg, g)}<div class="hint-box">${esc(t('mcp_edit_note'))}</div><div class="modal-footer"><button class="btn-sec" onclick="document.getElementById('mcp-edit').remove()">${esc(t('cancel'))}</button><button onclick="wrmMCP.saveGrant(${id})">${esc(t('save'))}</button></div></div>`;
     document.body.appendChild(box);
     $('mcpe-name').value = g.name; $('mcpe-mode').value = g.mode;
     document.querySelectorAll('.mcpe-conn').forEach(x => x.checked = g.connections.some(c => c.id === +x.value));
@@ -1135,14 +1139,14 @@ Object.assign(LANGS.hr, {
   function showModal(html) {
     let m = $('mcp-modal');
     if (!m) { m = document.createElement('div'); m.id = 'mcp-modal'; m.className = 'modal-overlay'; m.style.zIndex = 9650; document.body.appendChild(m); }
-    m.innerHTML = `<div class="modal" style="width:560px;max-width:calc(100vw - 32px);max-height:calc(100vh - 32px);overflow:auto;">${html}</div>`;
+    m.innerHTML = `<div class="modal" style="width:560px;max-width:calc(calc(100vw / var(--uiz, 1)) - 32px);max-height:calc(calc(100vh / var(--uiz, 1)) - 32px);overflow:auto;">${html}</div>`;
     m.classList.add('open');
   }
   function closeModal() { const m = $('mcp-modal'); if (m) m.classList.remove('open'); }
 
   // ── Admin panel → AI connections ──────────────────────
   const MCP_POLICY_KEYS = ['ai_mcp_enabled', 'ai_mcp', 'ai_mcp_modes', 'ai_mcp_scopes', 'ai_full_access', 'ai_full_access_mode', 'ai_full_access_blocked', 'ai_mcp_token_hours', 'ai_mcp_max_token_hours', 'ai_mcp_oauth',
-    'ai_mcp_elicitation', 'ai_mcp_later_approval', 'ai_mcp_redirect_uris', 'ai_mcp_allowed_origins', 'ai_mcp_public_url', 'ai_mcp_transfer_max_mb'];
+    'ai_mcp_elicitation', 'ai_mcp_later_approval', 'ai_mcp_redirect_uris', 'ai_mcp_allowed_origins', 'ai_mcp_public_url', 'ai_mcp_transfer_max_mb', 'ai_mcp_max_connections'];
   async function adminMCP() {
     const body = $('admin-body');
     let grants, clients, settings, c;

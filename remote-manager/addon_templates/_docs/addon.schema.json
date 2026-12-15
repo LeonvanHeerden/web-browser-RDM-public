@@ -17,7 +17,7 @@
     "homepage": { "type": "string" },
     "capabilities": {
       "type": "array", "minItems": 1, "maxItems": 8, "uniqueItems": true,
-      "items": { "enum": ["ui.panel", "ui.theme", "store", "notify", "http", "chains.read", "server.wasm"] },
+      "items": { "enum": ["ui.panel", "ui.theme", "store", "notify", "http", "chains.read", "servers.read", "jobs", "mcp.tools", "app.proxy", "server.wasm"] },
       "description": "The grant list. Every block needs its capability and every capability its block."
     },
     "ui": {
@@ -30,6 +30,68 @@
         "defaultSize": { "$ref": "#/$defs/size" },
         "minSize": { "$ref": "#/$defs/size" },
         "themes": { "type": "array", "maxItems": 16, "items": { "$ref": "#/$defs/theme" } }
+      }
+    },
+    "distribution": { "enum": ["private", "public"], "description": "private: installed from a ZIP by an administrator, never uploaded to or installed from the community registry." },
+    "jobs": {
+      "type": "array", "minItems": 1, "maxItems": 4,
+      "description": "Background checks of the app (jobs capability, with app.proxy): WRM GETs path every intervalSec, keeps 24 h of history and notices state changes.",
+      "items": {
+        "type": "object", "additionalProperties": false, "required": ["id", "path", "intervalSec"],
+        "properties": {
+          "id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9_-]{0,31}$" },
+          "path": { "type": "string", "pattern": "^/" },
+          "intervalSec": { "type": "integer", "minimum": 10, "maximum": 3600 },
+          "state": {
+            "type": "object", "additionalProperties": false, "required": ["list", "key", "field"],
+            "description": "Item states in the JSON answer: answer[list][*][key] names an item, [field] is ok, warn or down, [label] its display name.",
+            "properties": { "list": { "type": "string" }, "key": { "type": "string" }, "label": { "type": "string" }, "field": { "type": "string" } }
+          }
+        }
+      }
+    },
+    "mcp": {
+      "type": "object", "additionalProperties": false, "required": ["tools"],
+      "description": "AI tools that call the app (mcp.tools capability, with app.proxy), offered to AI connections with the addon_tools scope as addon_<id>_<name>.",
+      "properties": {
+        "tools": {
+          "type": "array", "minItems": 1, "maxItems": 16,
+          "items": {
+            "type": "object", "additionalProperties": false, "required": ["name", "description", "path"],
+            "properties": {
+              "name": { "type": "string", "pattern": "^[a-z][a-z0-9_]{0,31}$" },
+              "description": { "type": "string", "minLength": 1, "maxLength": 1000 },
+              "method": { "enum": ["GET", "POST", "PUT", "PATCH", "DELETE"], "description": "Default GET. Every method other than GET asks the user before each call." },
+              "path": { "type": "string", "pattern": "^/", "description": "App path; {name} placeholders are filled from params, other params become the query." },
+              "approval": { "type": "boolean", "description": "true: also a GET tool asks the user before each call." },
+              "params": { "type": "object", "description": "JSON Schema properties of params, shown to the AI." }
+            }
+          }
+        }
+      }
+    },
+    "servers": {
+      "type": "object", "additionalProperties": false, "required": ["tags"],
+      "description": "Connections of the viewer that carry one of the tags (servers.read capability).",
+      "properties": {
+        "tags": { "type": "array", "minItems": 1, "maxItems": 8, "items": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$" } },
+        "fields": { "type": "array", "maxItems": 16, "items": { "type": "string", "pattern": "^[a-z0-9][a-z0-9._-]{0,62}\\*?$" }, "description": "Addon fields returned: names or prefixes ending in *." },
+        "secrets": { "type": "array", "maxItems": 8, "items": { "type": "string" }, "description": "Connection secrets WRM sends to the app with servers.push; never to a panel." },
+        "push": { "type": "string", "pattern": "^/", "description": "App path (app.proxy) WRM PUTs the list to on window open, on changes and every 10 minutes." }
+      }
+    },
+    "app": {
+      "type": "object", "additionalProperties": false, "required": ["port"],
+      "description": "An internal web app at 127.0.0.1:port of the server an administrator picks per instance (app.proxy capability, organisation addons). WRM reaches it over SSH and shows it on its own origin.",
+      "properties": {
+        "port": { "type": "integer", "minimum": 1, "maximum": 65535 },
+        "path": { "type": "string", "pattern": "^/", "description": "First page, default /." },
+        "websocket": { "type": "boolean", "description": "Allow WebSocket upgrades." },
+        "streaming": { "type": "boolean", "description": "Streaming bodies (chunked, multipart/x-mixed-replace, long polls); always passed through unbuffered." },
+        "identity": { "type": "boolean", "description": "Send Authorization: Bearer <instance key>, X-WRM-User, X-WRM-User-Id, X-WRM-Role, X-WRM-Instance." },
+        "healthPath": { "type": "string", "pattern": "^/" },
+        "readPaths": { "type": "array", "maxItems": 16, "items": { "type": "string", "pattern": "^/" }, "description": "GET paths panels may read from any instance they can see (wrm:app.http); a prefix may end in *." },
+        "stepUpPaths": { "type": "array", "maxItems": 32, "items": { "type": "string", "pattern": "^/" }, "description": "Paths that need a fresh WRM confirmation when the instance asks for step-up; default every non-GET request." }
       }
     },
     "store": {

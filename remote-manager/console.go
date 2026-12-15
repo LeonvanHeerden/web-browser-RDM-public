@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -232,9 +233,12 @@ exec ipmitool ` + strings.Join(q, " ")
 		if lerr != nil {
 			return nil, fmt.Errorf("ipmitool is not installed on the WRM server (apt install ipmitool), or reach the BMC through a jump host that has it")
 		}
-		deact := exec.Command(path, append(ipmiArgs(b, user), "sol", "deactivate")...)
+		// an unreachable BMC makes ipmitool retry for a long time: do not hold the terminal
+		dctx, dcancel := context.WithTimeout(context.Background(), 15*time.Second)
+		deact := exec.CommandContext(dctx, path, append(ipmiArgs(b, user), "sol", "deactivate")...)
 		deact.Env = append(os.Environ(), "IPMI_PASSWORD="+pass)
-		deact.Run()
+		_ = deact.Run()
+		dcancel()
 		cmd := exec.Command(path, args...)
 		cmd.Env = append(os.Environ(), "IPMI_PASSWORD="+pass, "TERM="+term)
 		tio, err := ptyTerm(cmd, cols, rows)

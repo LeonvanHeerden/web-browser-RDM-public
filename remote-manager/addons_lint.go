@@ -70,6 +70,13 @@ var addonLintHints = map[string]string{
 	"E_LINT_V1":             "apiVersion 2 gives the panel a store, notifications, web requests and a watchdog.",
 	"E_LINT_SERVER":         "Personal addons cannot carry server code; an administrator installs it for the organisation.",
 	"E_LINT_HIDDEN":         "Hidden files and folders are left out of the ZIP the dev tools build.",
+	"E_APP_PORT":            "Declare app.port (the port the app listens on at 127.0.0.1 of its server) and absolute paths such as /api/v1/health.",
+	"E_APP_TUNNEL":          "An administrator picks the SSH connection of each instance; WRM reaches 127.0.0.1:<app.port> through it. Only organisation addons run apps.",
+	"E_APP_IDENTITY":        "With app.identity WRM sends X-WRM-User, X-WRM-Role, X-WRM-Instance and the instance key; the app must accept them only with that key.",
+	"E_MCP_TOOL":            "mcp.tools: 1-16 tools {name, description, method, path, approval, params}; they need app.proxy; addon_<id>_<name> must fit in 64 characters.",
+	"E_JOB_LIMIT":           "jobs: 1-4 checks, each {id, path, intervalSec 10-3600, state: {list, key, field, label}}; they need app.proxy.",
+	"E_SERVERS_OFF":         "servers.read lists the viewer's connections with servers.tags and only the fields in servers.fields; an administrator can turn it off (addon_servers).",
+	"E_PRIVATE":             "distribution private: the addon is installed from a ZIP by an administrator and is never uploaded to or installed from the community registry.",
 	"E_WASM":                "Export memory, wrm_alloc(size) and every function in server.exports; the only import is wrm.log.",
 }
 
@@ -390,11 +397,26 @@ func addonLintTree(ctx context.Context, rep *addonLintReport, m *addonManifest, 
 	mine := own.String()
 	for _, u := range []struct{ msg, helper, c string }{
 		{"wrm:store.", "wrm.store", "store"}, {"wrm:notify", "wrm.notify(", "notify"}, {"wrm:http", "wrm.http(", "http"},
-		{"wrm:chains.", "wrm.chain", "chains.read"},
+		{"wrm:chains.", "wrm.chain", "chains.read"}, {"wrm:servers", "wrm.servers(", "servers.read"},
 	} {
 		if (strings.Contains(mine, u.msg) || strings.Contains(mine, u.helper)) && !caps[u.c] {
 			rep.add("warning", "E_LINT_CAPABILITY", "addon.json", 0, "The code uses %s but the %s capability is not declared", strings.TrimSuffix(u.msg, "."), u.c)
 		}
+	}
+	if m.App != nil {
+		rep.add("info", "E_APP_TUNNEL", "addon.json", 0, "The app is reached at 127.0.0.1:%d of the server an administrator picks per instance, on its own origin", m.App.Port)
+		if !m.App.Identity {
+			rep.add("warning", "E_APP_IDENTITY", "addon.json", 0, "app.identity is off: the app does not learn who the WRM user is and keeps its own login")
+		}
+	}
+	if m.Servers != nil {
+		rep.add("info", "E_SERVERS_OFF", "addon.json", 0, "Server lists (tags %s) work while the addon_servers policy allows them for the viewer", strings.Join(m.Servers.Tags, ", "))
+		if len(m.Servers.Secrets) > 0 {
+			rep.add("info", "E_SERVERS_OFF", "addon.json", 0, "Connection secrets %s are sent to the app by WRM (servers.push), never to a panel", strings.Join(m.Servers.Secrets, ", "))
+		}
+	}
+	if m.Distribution == "private" {
+		rep.add("info", "E_PRIVATE", "addon.json", 0, "Private addon: never uploaded to or installed from the community registry")
 	}
 	if m.Server != nil {
 		rep.add("info", "E_LINT_SERVER", "addon.json", 0, "Server code: only an administrator can install this addon, for the organisation")
@@ -425,6 +447,27 @@ func addonPermissionText(a string) string {
 		return kb + " KB of settings per instance"
 	case "notify":
 		return "Short notifications"
+	case "mcp":
+		method, rest, _ := strings.Cut(val, ":")
+		name, approval, _ := strings.Cut(rest, ":")
+		t := "AI tool " + name + " (" + method + " on its app) for AI connections with the addon_tools scope"
+		if approval == "approval" {
+			t += "; every call asks the user"
+		}
+		return t
+	case "jobs":
+		return "WRM checks the app in the background (" + val + ") and keeps 24 hours of history"
+	case "servers":
+		return "List your connections tagged " + val + " (name, tags, folder and the fields it names; no passwords)"
+	case "servers.secrets":
+		return "WRM sends the connection secrets " + val + " of those connections to the app, server to server"
+	case "app":
+		port, ident, _ := strings.Cut(val, ":")
+		t := "An internal web app at 127.0.0.1:" + port + " of the server an administrator picks, shown on its own origin through WRM"
+		if ident == "identity" {
+			t += "; the app learns the WRM user name and role"
+		}
+		return t
 	case "chains":
 		return "Read the state of your chains (values and timeline, no commands or secrets) and check them now"
 	case "http":

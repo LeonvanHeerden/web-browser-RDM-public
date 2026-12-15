@@ -794,6 +794,7 @@ func chainsLoop() {
 				sem <- struct{}{}
 				go func(id int) {
 					defer func() { <-sem }()
+					defer recoverGo("chain check")
 					ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 					defer cancel()
 					pollChain(ctx, id)

@@ -227,5 +227,8 @@ func addonCommunityInstall(ctx context.Context, r *http.Request, adminID int, id
 	if hex.EncodeToString(sum[:]) != chosen.SHA256 {
 		return out, 409, fmt.Errorf("the downloaded archive does not match the checksum in the index; nothing was installed")
 	}
+	if m, _, err := addonReadArchive(body); err == nil && m.Distribution == "private" {
+		return out, 409, addonErrf("E_PRIVATE", "This addon is marked private and is never installed from the community registry")
+	}
 	return addonInstallArchive(ctx, r, adminID, body, "community:"+chosen.ID+"@"+chosen.Trust)
 }

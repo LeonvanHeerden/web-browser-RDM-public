@@ -229,7 +229,7 @@
 .aiss-dot { color: var(--green, #22c55e); }
 .aiss-empty, .aiss-hint { font-size: 11px; color: var(--text3); padding: 8px 6px; line-height: 1.45; }
 .aiss-more { display: block; margin: 6px auto; }
-.aiss-modal { width: 820px; max-width: calc(100vw - 24px); max-height: calc(100vh - 32px); display: flex; flex-direction: column; }
+.aiss-modal { width: 820px; max-width: calc(calc(100vw / var(--uiz, 1)) - 24px); max-height: calc(calc(100vh / var(--uiz, 1)) - 32px); display: flex; flex-direction: column; }
 .aiss-mh { display: flex; align-items: center; gap: 10px; } .aiss-mh h3 { margin: 0; flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .aiss-sub { font-size: 11.5px; color: var(--text2); margin: 6px 0; line-height: 1.6; }
 .aiss-acts { display: flex; gap: 6px; flex-wrap: wrap; margin: 4px 0 10px; }

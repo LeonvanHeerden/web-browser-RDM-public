@@ -533,6 +533,9 @@ func aiEvaluate(mode string, auto *aiAutoLimits, act aiAction, home string, now 
 		}
 		return aiDecision{Action: aiApprove, Rule: "ask"}
 	}
+	if act.Kind == "powershell" {
+		return aiEvaluatePS(mode, auto, act.Command, now)
+	}
 	// a command
 	cmd := act.Command
 	if b := aiDestructive(cmd); b != nil {

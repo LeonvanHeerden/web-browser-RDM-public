@@ -433,7 +433,10 @@ func runMonitoring() {
 				defer wg.Done()
 				for c := range work {
 					ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-					pollMonitor(ctx, c)
+					func() {
+						defer recoverGo("monitoring check")
+						pollMonitor(ctx, c)
+					}()
 					cancel()
 				}
 			}()

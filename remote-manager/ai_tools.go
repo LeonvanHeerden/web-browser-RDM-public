@@ -30,6 +30,8 @@ type aiToolSpec struct {
 	Host      bool // acts on WRM itself, not on the session's server
 	Self      bool // acts on WRM as the signed-in user (not only administrators)
 	PanelOnly bool // offered only in WRM's built-in assistant, not to MCP clients
+	Win       bool // Windows servers through WinRM (ai_windows.go)
+	Addon     bool // a tool declared by an addon (addons_mcp.go): scope addon_tools
 }
 
 func obj(props map[string]interface{}, required ...string) map[string]interface{} {
@@ -127,6 +129,9 @@ func aiScopesFor(name string) []string {
 	if !ok {
 		return nil
 	}
+	if spec.Addon {
+		return []string{"addon_tools"}
+	}
 	if spec.Host {
 		if spec.Self {
 			return nil // built-in assistant only; no MCP scope grants it
@@ -176,7 +181,7 @@ func withTransferSource(ctx context.Context, src *aiSession) context.Context {
 
 // aiReadRealTools print the real path before any content, so the engine can
 // refuse a path that resolves to a sensitive file.
-var aiReadRealTools = map[string]bool{"read_file": true, "tail_log": true, "read_log": true}
+var aiReadRealTools = map[string]bool{"read_file": true, "tail_log": true, "read_log": true, "win_files": true}
 
 func aiToolSpecFor(name string) (aiToolSpec, bool) {
 	for _, t := range aiTools {
@@ -184,7 +189,7 @@ func aiToolSpecFor(name string) (aiToolSpec, bool) {
 			return t, true
 		}
 	}
-	return aiToolSpec{}, false
+	return addonMCPSpec(name)
 }
 
 // aiToolDefsFor lists the tools offered to the model in a mode: read-only sessions are
@@ -206,7 +211,13 @@ func aiToolDefsForUser(mode string, admin bool) []aiToolDef {
 }
 
 func (s *aiSession) toolDefs() []aiToolDef {
-	defs := aiToolDefsForUser(s.Mode, isAdminUser(s.UserID))
+	all := aiToolDefsForUser(s.Mode, isAdminUser(s.UserID))
+	defs := all[:0:0]
+	for _, d := range all {
+		if spec, ok := aiToolSpecFor(d.Name); ok && s.aiWinMismatch(spec) == "" {
+			defs = append(defs, d)
+		}
+	}
 	if _, ok := aiPurposeTools[s.Purpose]; !ok {
 		return defs
 	}
@@ -241,6 +252,15 @@ type aiToolInput struct {
 	OldText  string `json:"old_text"`
 	NewText  string `json:"new_text"`
 	FromPath string `json:"from_path"`
+	// Windows tools (ai_windows.go)
+	Script   string `json:"script"`
+	Log      string `json:"log"`
+	Level    string `json:"level"`
+	Hours    int    `json:"hours"`
+	Updates  bool   `json:"updates"`
+	Recurse  bool   `json:"recurse"`
+	Provider string `json:"provider"`
+	EventID  int    `json:"event_id"`
 	// addon tools (host)
 	ID            string            `json:"id"`
 	Files         map[string]string `json:"files"`
@@ -253,7 +273,11 @@ type aiToolInput struct {
 	// chain tools (host, built-in assistant)
 	Definition json.RawMessage `json:"definition"`
 	ChainID    int             `json:"chain_id"`
-	DraftID    int             `json:"draft_id"`
+	// addon tools (addons_mcp.go)
+	Instance interface{}            `json:"instance"`
+	Params   map[string]interface{} `json:"params"`
+	Body     json.RawMessage        `json:"body"`
+	DraftID  int                    `json:"draft_id"`
 }
 
 var (
@@ -299,7 +323,8 @@ type aiPlanned struct {
 	FromPath string
 	Size     int64
 	// NoEdit: approved or refused as it is (an OpenCode sandbox request)
-	NoEdit bool
+	NoEdit  bool
+	Timeout time.Duration // Windows tools that take longer than a command (0 = the setting)
 	// set by the engine
 	Approved    bool // the user approved this call
 	ForceRedact bool // redact secret-looking values for the model whatever ai_redact_output says
@@ -325,8 +350,13 @@ func aiReadMax() int64 { return int64(settingInt("ai_output_max_kb")) << 10 }
 // plan turns a tool call into an action. File edits read the current file first (through
 // a read-only script) to build the diff.
 func (s *aiSession) plan(ctx context.Context, name string, in aiToolInput) (*aiPlanned, error) {
+	// ~ in paths needs the login's home directory: wait for (or retry) the first look at the server.
+	s.gather(ctx)
 	if spec, ok := aiToolSpecFor(name); ok && spec.Host {
 		return s.planHostTool(name, in)
+	}
+	if s.win {
+		return s.planWindows(name, in)
 	}
 	q := shellQuote
 	switch name {

@@ -363,13 +363,29 @@ func shareWSHandler(w http.ResponseWriter, r *http.Request) {
 	touchParticipant(sa, p.ip)
 	go p.writer()
 
+	// Join under the rooms lock: the room may have been dropped by the last leaver since
+	// getRoom (the newcomer would sit in an orphaned room), and the "full" check above can
+	// race with other joiners.
+	rooms.Lock()
+	if cur := rooms.m[sa.Share.ID]; cur == nil {
+		rooms.m[sa.Share.ID] = rm
+	} else {
+		rm = cur
+	}
 	rm.mu.Lock()
+	if len(rm.parts) >= roomMaxParticipants {
+		rm.mu.Unlock()
+		rooms.Unlock()
+		p.send <- outMsg{close: true, code: 1013, reason: "The room is full"}
+		return
+	}
 	p.name = rm.uniqueNameLocked(base)
 	rm.parts[p.pid] = p
+	rooms.Unlock()
 	hist := make([]map[string]interface{}, len(rm.history))
 	copy(hist, rm.history)
 	p.sendJSON(map[string]interface{}{
-		"type": "welcome", "pid": p.pid, "name": p.name, "role": sa.Role, "perms": rolePerms(sa.Role),
+		"type": "welcome", "pid": p.pid, "name": p.name, "role": sa.Role, "perms": sharePerms(sa.Share, sa.Role, sa.Guest),
 		"guest": sa.Guest, "owner": sa.IsOwner, "chat_file_max_mb": settingInt("chat_file_max_mb"),
 		"share":        map[string]interface{}{"id": sa.Share.ID, "name": sa.Share.Name},
 		"participants": rm.participantsLocked(), "history": hist,
@@ -924,7 +940,7 @@ func revalidateRoom(shareID int, check func(accessCtx) (*ShareAccess, *shareDeni
 		}
 		if sa.Role != p.sa.Role {
 			p.sa.Role = sa.Role
-			p.sendJSON(map[string]interface{}{"type": "role", "role": sa.Role, "perms": rolePerms(sa.Role)})
+			p.sendJSON(map[string]interface{}{"type": "role", "role": sa.Role, "perms": sharePerms(sa.Share, sa.Role, sa.Guest)})
 			if !roleCan(sa.Role, PermShareScreen) && len(p.streams) > 0 {
 				p.sendJSON(map[string]interface{}{"type": "force-stop-share"})
 				rm.stopStreamsLocked(p, "")

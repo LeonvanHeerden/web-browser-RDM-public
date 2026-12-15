@@ -43,6 +43,7 @@
   });
 
   const $ = id => document.getElementById(id);
+  const uiz = () => (window.uiZ ? window.uiZ() : 1); // CSS zoom of Appearance → Size
   const tn = (k, v) => { let s = t(k); for (const n in (v || {})) s = s.split('{' + n + '}').join(v[n]); return s; };
   const ZONES = ['left', 'right', 'bottom'];
   const P = {
@@ -326,8 +327,10 @@
       lastShown[id] = s;
     });
     document.body.classList.toggle('dk-locked', !!(S && S.locked) && !compact());
-    const pb = $('btn-panels');
-    if (pb) { const i = pb.querySelector('span'); if (i) i.textContent = S && S.locked ? '🔒' : '▦'; pb.classList.toggle('dk-is-locked', !!(S && S.locked)); }
+    [['btn-panels', '▦'], ['btn-workboard', '▤']].forEach(([bid, ico]) => {
+      const pb = $(bid);
+      if (pb) { const i = pb.querySelector('span'); if (i) i.textContent = S && S.locked ? '🔒' : ico; pb.classList.toggle('dk-is-locked', !!(S && S.locked)); }
+    });
     if (typeof rightTab !== 'undefined') {
       const a = ['snip', 'ai', 'sess'].find(isShown);
       if (a) rightTab = a === 'snip' ? 'snippets' : a === 'ai' ? 'ai' : 'sessions';
@@ -361,7 +364,8 @@
     if (loc.f) { const e = P[id] && $(P[id].el), w = e && e.closest('.dk-float'); if (w) raise(w); }
     if (o && o.reveal && !compact()) {
       if (loc.z === 'left' && $('sidebar').classList.contains('collapsed') && typeof toggleSidebar === 'function') toggleSidebar();
-      if (loc.z === 'right' && $('sess-panel').classList.contains('collapsed') && typeof toggleSessPanel === 'function') toggleSessPanel();
+      if (loc.z === 'right' && typeof sessIsDrawer === 'function' && sessIsDrawer()) { if (!$('sess-panel').classList.contains('mobile-open') && typeof openDrawer === 'function') openDrawer('sess-panel'); }
+      else if (loc.z === 'right' && $('sess-panel').classList.contains('collapsed') && typeof toggleSessPanel === 'function') toggleSessPanel();
     }
   }
   function blocked() {
@@ -558,7 +562,7 @@
         document.body.append(st.ind, st.ghost);
       }
       e.preventDefault();
-      st.ghost.style.left = (e.clientX + 12) + 'px'; st.ghost.style.top = (e.clientY + 10) + 'px';
+      const z = uiz(); st.ghost.style.left = (e.clientX / z + 12) + 'px'; st.ghost.style.top = (e.clientY / z + 10) + 'px';
       st.tgt = hit(e.clientX, e.clientY, st);
       indicate(st);
     };
@@ -636,9 +640,9 @@
     if (ev.button !== 0 || !w || !w._f || compact()) return;
     if (S.locked) { showToast(t('dk_locked_t'), 'warning', 3500); return; }
     ev.preventDefault();
-    const sx = ev.clientX - w.offsetLeft, sy = ev.clientY - w.offsetTop;
+    const z = uiz(), sx = ev.clientX / z - w.offsetLeft, sy = ev.clientY / z - w.offsetTop;
     document.body.classList.add('dk-dragging');
-    const mv = e => { w.style.left = gsnap(e.clientX - sx) + 'px'; w.style.top = gsnap(e.clientY - sy) + 'px'; clampFloat(w); };
+    const mv = e => { w.style.left = gsnap(e.clientX / z - sx) + 'px'; w.style.top = gsnap(e.clientY / z - sy) + 'px'; clampFloat(w); };
     const up = () => {
       document.removeEventListener('pointermove', mv); document.removeEventListener('pointerup', up);
       document.body.classList.remove('dk-dragging');
@@ -652,7 +656,7 @@
     ev.preventDefault();
     const sy = ev.clientY, sh = bt.offsetHeight, max = bottomMax();
     document.body.classList.add('dk-resizing');
-    const mv = e => { S.zones.bottom.h = Math.round(Math.max(100, Math.min(max, sh - (e.clientY - sy)))); bt.style.height = S.zones.bottom.h + 'px'; };
+    const mv = e => { S.zones.bottom.h = Math.round(Math.max(100, Math.min(max, sh - (e.clientY - sy) / uiz()))); bt.style.height = S.zones.bottom.h + 'px'; };
     const up = () => {
       document.removeEventListener('pointermove', mv); document.removeEventListener('pointerup', up);
       document.body.classList.remove('dk-resizing');
@@ -696,9 +700,12 @@
     // An anchor moved into the top bar's ⋯ menu has no box: open under ⋯ instead.
     let ar = anchor;
     if (!ar.getClientRects().length) ar = $('btn-more') && $('btn-more').getClientRects().length ? $('btn-more') : document.body;
-    const r = ar === document.body ? {left: window.innerWidth / 2, right: window.innerWidth / 2 + 120, top: 60, bottom: 60} : ar.getBoundingClientRect(), mw = m.offsetWidth, mh = m.offsetHeight;
-    let x = Math.min(window.innerWidth - mw - 8, Math.max(8, r.right - mw)), y = r.bottom + 4;
-    if (y + mh > window.innerHeight - 8) y = Math.max(8, r.top - mh - 4);
+    const z = uiz(), vw = window.innerWidth / z, vh = window.innerHeight / z;
+    const r0 = ar === document.body ? null : ar.getBoundingClientRect();
+    const r = r0 ? {right: r0.right / z, top: r0.top / z, bottom: r0.bottom / z} : {right: vw / 2 + 120, top: 60, bottom: 60};
+    const mw = m.offsetWidth, mh = Math.min(m.offsetHeight, vh - 16);
+    let x = Math.min(vw - mw - 8, Math.max(8, r.right - mw)), y = r.bottom + 4;
+    if (y + mh > vh - 8) y = Math.max(8, Math.min(r.top - mh - 4, vh - mh - 8));
     m.style.left = Math.max(8, x) + 'px'; m.style.top = y + 'px';
     const first = m.querySelector('button:not(:disabled)');
     if (first) first.focus();
@@ -719,21 +726,34 @@
     items.push({ico: '↺', label: t('dk_reset'), off: compact() || lk, do: reset});
     openMenu(anchor, items);
   }
-  function openPanels(anchor) {
-    if (!S) return;
-    anchor = anchor || $('btn-panels');
+  // panelItems lists every panel (and every addon docked as a panel) as show/hide entries for
+  // a menu. The ▤ Workboard menu shows them in its Panels section, so panels and addons are
+  // managed in one place; openPanels is the stand-alone list when the Workboard is off.
+  function panelItems(again) {
+    if (!S) return [];
     const items = [{head: '▦ ' + t('dk_panels')}];
     IDS.forEach(id => {
       const w = where(id), on = w !== 'hidden', ok = avail(id) || !on;
       items.push({check: on, label: P[id].ico + ' ' + t(P[id].key), side: !avail(id) && on && P[id].auto ? t('dk_hint_auto') : t('dk_where_' + w),
-        off: compact() || (!ok && !P[id].auto), do: () => (on ? hide(id) : show(id)), again: () => openPanels(anchor)});
+        off: compact() || (!ok && !P[id].auto), do: () => (on ? hide(id) : show(id)), again});
     });
     const dyn = allIds().filter(id => P[id].dyn && where(id) !== 'hidden');
     if (dyn.length) {
       items.push({head: t('dk_wb_head')});
       dyn.forEach(id => items.push({check: true, label: P[id].ico + ' ' + nameOf(id), side: t('dk_where_' + where(id)), title: t('dk_wb_back'),
-        off: compact(), do: () => hide(id), again: () => openPanels(anchor)}));
+        off: compact(), do: () => hide(id), again}));
     }
+    return items;
+  }
+  // catalogPanels describes the built-in panels for the "Add to the Workboard" dialog.
+  function catalogPanels() {
+    return IDS.filter(id => !P[id].auto).map(id => ({id, ico: P[id].ico, name: t(P[id].key), where: where(id), avail: avail(id)}));
+  }
+  function openPanels(anchor) {
+    if (!S) return;
+    anchor = anchor || $('btn-workboard') || $('btn-panels');
+    if (window.wrmWorkboard && wrmWorkboard.ready && wrmWorkboard.ready()) { wrmWorkboard.menu(anchor); return; }
+    const items = panelItems(() => openPanels(anchor));
     items.push('-');
     items.push({ico: S.locked ? '🔓' : '🔒', label: t(S.locked ? 'dk_unlock' : 'dk_lock'), off: compact(), do: () => setLocked(!S.locked), again: () => openPanels(anchor)});
     items.push({ico: '↺', label: t('dk_reset'), off: compact() || S.locked, do: reset});
@@ -798,7 +818,7 @@ body.dk-dragging .dk-strip { display: flex; }
 body.dk-dragging, body.dk-dragging * { user-select: none !important; cursor: grabbing !important; }
 body.dk-dragging iframe, body.dk-dragging canvas, body.dk-resizing iframe, body.dk-resizing canvas { pointer-events: none; }
 body.dk-resizing, body.dk-resizing * { user-select: none !important; }
-.dk-menu { position: fixed; z-index: 9700; display: none; min-width: 230px; max-width: min(340px, calc(100vw - 16px)); max-height: calc(100vh - 16px); overflow: auto; background: var(--bg2); border: 1px solid var(--border2); border-radius: 9px; box-shadow: 0 14px 40px rgba(0,0,0,.55); padding: 5px; }
+.dk-menu { position: fixed; z-index: 9700; display: none; min-width: 230px; max-width: min(340px, calc(calc(100vw / var(--uiz, 1)) - 16px)); max-height: calc(calc(100vh / var(--uiz, 1)) - 16px); overflow: auto; background: var(--bg2); border: 1px solid var(--border2); border-radius: 9px; box-shadow: 0 14px 40px rgba(0,0,0,.55); padding: 5px; }
 .dk-menu.open { display: block; }
 .dk-mi { display: flex; width: 100%; align-items: center; gap: 8px; background: transparent; border: none; color: var(--text); padding: 6px 9px; border-radius: 6px; font-size: 12px; font-weight: 500; text-align: left; cursor: pointer; }
 .dk-mi:hover:not(:disabled), .dk-mi:focus-visible { background: var(--bg3); }
@@ -809,7 +829,7 @@ body.dk-resizing, body.dk-resizing * { user-select: none !important; }
 .dk-mh { padding: 6px 9px 4px; font-size: 10px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--text3); }
 .dk-msep { height: 1px; background: var(--border); margin: 4px 2px; }
 .dk-mhint { padding: 6px 9px; font-size: 11px; color: var(--text3); line-height: 1.45; }
-#btn-panels.dk-is-locked { color: var(--yellow); }
+#btn-panels.dk-is-locked, #btn-workboard.dk-is-locked { color: var(--yellow); }
 @media (max-width: 759px) { #btn-panels { display: none !important; } .dk-mbtn { display: none; } .dk-tab { touch-action: auto; } #dz-left > .dk-group:first-child > .dk-tabs, #dz-right > .dk-group:first-child > .dk-tabs { padding-left: 6px; padding-right: 6px; } }
 `;
   document.head.appendChild(css);
@@ -832,7 +852,7 @@ body.dk-resizing, body.dk-resizing * { user-select: none !important; }
   window.wrmLayout = {
     init, refresh: render, activate, moveTo, hide, show, reset, openPanels, closeMenu, zoneResized, zoneMax, where, isShown,
     isHidden: id => where(id) === 'hidden', locked: () => !!(S && S.locked && !compact()), setLocked, ready: () => !!S,
-    register, remove, placed, clampFloats, snapshot, apply, menu: openMenu,
+    register, remove, placed, clampFloats, snapshot, apply, menu: openMenu, panelItems, catalogPanels,
     _state: () => S, _sanitize: sanitize,
   };
 })();

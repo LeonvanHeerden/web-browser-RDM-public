@@ -256,6 +256,7 @@ func sshHandler(w http.ResponseWriter, r *http.Request) {
 		return nil
 	})
 	go func() {
+		defer recoverGo("terminal session")
 		defer close(readDone)
 		for {
 			mt, msg, err := ws.ReadMessage()
@@ -282,6 +283,7 @@ func sshHandler(w http.ResponseWriter, r *http.Request) {
 					case "cwd":
 						// The 📂 menu's "Open here" without OSC 7: ask the server for the shell's directory.
 						go func() {
+							defer recoverGo("terminal session")
 							p, err := terminalCwd(sshCl)
 							if err != nil {
 								sendCtl(map[string]string{"type": "cwd", "error": err.Error()})
@@ -316,6 +318,7 @@ func sshHandler(w http.ResponseWriter, r *http.Request) {
 
 	// ── stdin writer (decoupled so a slow remote never blocks control messages) ──
 	go func() {
+		defer recoverGo("terminal session")
 		for {
 			select {
 			case msg := <-stdinCh:
@@ -394,6 +397,7 @@ func sshHandler(w http.ResponseWriter, r *http.Request) {
 	// ── BMC console: the console command is typed once the BMC's prompt is quiet ──
 	if tio.typeCmd != "" {
 		go func() {
+			defer recoverGo("terminal session")
 			start := time.Now()
 			for time.Since(start) < 8*time.Second {
 				if last := lastOutput.Load(); last > 0 && time.Since(time.Unix(0, last)) >= 600*time.Millisecond {
@@ -423,6 +427,7 @@ func sshHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	if len(autos) > 0 {
 		go func() {
+			defer recoverGo("terminal session")
 			start := time.Now()
 			for time.Since(start) < 5*time.Second {
 				if last := lastOutput.Load(); last > 0 && time.Since(time.Unix(0, last)) >= 400*time.Millisecond {
@@ -456,6 +461,7 @@ func sshHandler(w http.ResponseWriter, r *http.Request) {
 	// ── WebSocket ping + SSH keepalive ──
 	var sshLost atomic.Bool
 	go func() {
+		defer recoverGo("terminal session")
 		pingT := time.NewTicker(wsPingInterval)
 		kaT := time.NewTicker(sshKeepaliveTick)
 		defer pingT.Stop()

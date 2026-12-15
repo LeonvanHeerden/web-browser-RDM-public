@@ -223,7 +223,7 @@ Object.assign(LANGS.hr, {
   lv_view: 'Prikaz',
   lv_view_list: 'Popis',
   lv_view_tree: 'Stablo foldera',
-  lv_place_logs: 'log folder',
+  lv_place_logs: 'mapa s logovima',
   lv_place_app: 'folder aplikacije',
   lv_place_logs_d: 'Log folder: /var/log ili folder imena log, logs, …',
   lv_place_app_d: 'Folder aplikacije ili skripti (nije log folder)',
@@ -327,7 +327,7 @@ Object.assign(LANGS.hr, {
 #lv-settings .lv-checks label{display:flex;gap:6px;align-items:center;font-size:13px;margin:3px 0}
 #lv-settings .lv-checks input{width:auto}
 #lv-settings .d{font-size:11px;color:var(--text3);margin-top:2px}
-@media (max-width:800px){#lv .lv-main{flex-direction:column}#lv .lv-list{max-width:none;width:auto!important;max-height:38vh;border-right:0;border-bottom:1px solid var(--border)}#lv .lv-split{display:none}}
+@media (max-width:800px){#lv .lv-main{flex-direction:column}#lv .lv-list{max-width:none;width:auto!important;max-height:calc(38vh / var(--uiz, 1));border-right:0;border-bottom:1px solid var(--border)}#lv .lv-split{display:none}}
 `;
   document.head.appendChild(style);
 
@@ -668,7 +668,7 @@ ${isJournal(f) ? '' : `<div class="lv-fp">${esc(fmtBytes(f.size || 0))} · ${esc
   function resize(e) {
     const list = S.host.querySelector('.lv-list'), x0 = e.clientX, w0 = list.offsetWidth;
     e.target.setPointerCapture(e.pointerId);
-    e.target.onpointermove = ev => { S.listW = Math.max(200, Math.min(innerWidth * 0.7, w0 + ev.clientX - x0)); list.style.width = S.listW + 'px'; };
+    e.target.onpointermove = ev => { S.listW = Math.max(200, Math.min(innerWidth * 0.7, w0 + (ev.clientX - x0) / (window.uiZ ? uiZ() : 1))); list.style.width = S.listW + 'px'; };
     e.target.onpointerup = () => { e.target.onpointermove = null; lsSet('wrm_lv_listw', String(Math.round(S.listW))); };
   }
   function activate(id) { S.active = id; render(); }
@@ -1019,7 +1019,7 @@ ${s.truncated ? `<div class="hint-box warn" style="margin:6px">${esc(t('lv_hits_
     $('lv-settings')?.remove();
     const el = document.createElement('div');
     el.id = 'lv-settings'; el.className = 'modal-overlay open'; el.style.zIndex = 8000;
-    el.innerHTML = `<div class="modal" style="max-width:min(980px,96vw);width:96vw;max-height:92vh;overflow:auto" role="dialog" aria-modal="true" aria-labelledby="lv-s-title">
+    el.innerHTML = `<div class="modal" style="max-width:min(980px,calc(96vw / var(--uiz, 1)));width:calc(96vw / var(--uiz, 1));max-height:calc(92vh / var(--uiz, 1));overflow:auto" role="dialog" aria-modal="true" aria-labelledby="lv-s-title">
 <div class="modal-header"><h3 id="lv-s-title">⚙ ${esc(t('lv_settings'))}</h3><button class="btn-sec btn-sm" onclick="document.getElementById('lv-settings').remove()">✕</button></div>
 <p class="mon-sub">${esc(t('lv_settings_hint'))}</p>${S.canEdit ? '' : `<div class="hint-box warn">${esc(t('lv_readonly'))}</div>`}
 <div class="lv-form">

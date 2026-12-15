@@ -13,14 +13,14 @@
 ## addon.json (apiVersion 2)
 
 - Unknown fields are rejected (E_MANIFEST_FIELD). Required: apiVersion 2, id (lowercase, 2-64 chars, letters digits . - _), name (1-80), version (dotted numbers), capabilities.
-- Capabilities: ui.panel (a window: ui.panel, ui.title, ui.defaultSize, ui.minSize), ui.theme (ui.themes: id, name, name_hr, mode light|dark, tokens of CSS variables and/or css), store (store.quotaKb 1-1024, store.shared), notify, http (http.origins, paths, methods, secrets), chains.read (read the viewer's Chains), server.wasm (server.module, server.exports; organisation addons only, administrators install them).
+- Capabilities: ui.panel (a window: ui.panel, ui.title, ui.defaultSize, ui.minSize), ui.theme (ui.themes: id, name, name_hr, mode light|dark, tokens of CSS variables and/or css), store (store.quotaKb 1-1024, store.shared), notify, http (http.origins, paths, methods, secrets), chains.read (read the viewer's Chains), servers.read (the viewer's tagged connections, see below), jobs (background checks with history, see below), mcp.tools (AI tools that call the app, see below), app.proxy (an internal web app, see below), server.wasm (server.module, server.exports; organisation addons only, administrators install them).
 - store, notify, http and chains.read need a panel.
 
 ## The panel
 
 - An HTML file in an iframe with sandbox="allow-scripts" (opaque origin) and this CSP: default-src 'none'; script-src 'self' plus the SHA-256 of each inline script; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'none'; form-action 'none'; base-uri 'none'.
 - So: no fetch, XHR, WebSocket or EventSource; no localStorage, sessionStorage, IndexedDB or cookies; no remote scripts, stylesheets, fonts or images; no inline event handlers (onclick=…), javascript: links, eval or new Function. Put every file into the ZIP and use addEventListener.
-- WRM runs no background jobs for addons: poll only while the window is visible (wrm:visibility) and leave 24/7 alerting to the monitored system.
+- WRM runs no background code for addons: poll only while the window is visible (wrm:visibility). Only checks declared under jobs run in the background (see below).
 
 ## The bridge (window.parent.postMessage(message, '*'), every message carries v: 2)
 
@@ -47,6 +47,29 @@ The templates ship wrm-bridge.js, which wraps all of this: wrm.ready(), wrm.on('
 - The panel reads the chains of the person who opens the window (a shared instance shows every viewer their own). WRM checks chains in the background with fixed read-only checks; the panel only reads results and may ask for a check now. It never sees connections, host names, commands or raw output, and Chains drop keys that look like secrets.
 - Use confirmed for decisions and reports (a value is confirmed after the chain's confirm count), state for the latest observation.
 
+## Server lists (servers.read capability)
+
+- "servers": {"tags": ["ingest"], "fields": ["demo.*"], "secrets": ["demo_key"], "push": "/api/v1/wrm/destinations"}. Users tag connections and add addon fields (name=value, not secret) and addon secrets in WRM (connection menu → Addon fields).
+- Panel: {v:2, type:'wrm:servers', id, tag?} answers wrm:servers {id, servers: [{id, name, tags, folder, fields}]}: the viewer's own connections with one of the tags, only the fields named in servers.fields. No hosts, passwords or secrets.
+- App (with app.proxy and servers.push): WRM PUTs {source: "wrm", instance, tags, servers: [{id, name, tags, folder, fields, secrets}]} with Authorization: Bearer <instance key> to the app on window open, after changes and every 10 minutes. The list is that of the administrator who configured the instance; secrets named in servers.secrets are resolved server to server. Policy addon_servers can turn it off (E_SERVERS_OFF).
+
+## Background checks (jobs capability, with app.proxy)
+
+- "jobs": [{"id": "status", "path": "/api/v1/status", "intervalSec": 15, "state": {"list": "items", "key": "id", "label": "name", "field": "health"}}]: 1-4 checks, intervalSec 10-3600. WRM GETs the path of every configured instance (also with no window open; X-WRM-User: wrm, X-WRM-Role: viewer), keeps one point per run for 24 hours and records state changes of items (ok, warn, down; repeated changes within 5 minutes count once). Failures back off (interval x 2^n, at most 1 hour); after 10 in a row the check pauses until someone resumes it in ⚙ Server.
+- Panel: {v:2, type:'wrm:history', id, instance?, job?, since?} answers {points: [{job, at, ok, status, ms, summary: {counts, items, error}}], jobs: [{id, last_at, last_ok, failures, paused, counts}]}. {v:2, type:'wrm:instances', id} answers {instances: [{id, name, connection, configured, online, last_check}]}. {v:2, type:'wrm:app.http', id, instance, path} GETs a path listed in app.readPaths of any instance the viewer can see and answers {status, json | text} (2 MB at most).
+
+## AI tools (mcp.tools capability, with app.proxy)
+
+- "mcp": {"tools": [{"name": "status", "description": "Read the status of all items", "path": "/api/v1/status"}, {"name": "restart", "description": "Restart one item", "method": "POST", "path": "/api/v1/items/{id}/restart", "params": {"id": {"type": "string"}}}]}: 1-16 tools. AI connections whose scopes include addon_tools see them as addon_<addon id with . and - as _>_<name> (at most 64 characters) with the arguments session_id, instance (id or name), params and, for POST/PUT/PATCH, body.
+- They run in the AI session as the AI connection's user: the app gets X-WRM-User, X-WRM-Role and X-WRM-AI (mcp:<connection>:<mode>). A GET tool without "approval" is a read; every other tool asks the user before each call, also in the automatic mode, and is not offered to read-only connections. The answer (64 KB at most) is passed to the AI as data from the app, not instructions.
+
+## Internal web apps (app.proxy capability)
+
+- For a web UI that already runs on a managed server at 127.0.0.1:<port>. "app": {"port": 8080, "path": "/", "websocket": true, "streaming": true, "identity": true, "healthPath": "/api/v1/health", "stepUpPaths": ["/api/v1/admin"]}. No ui.panel needed; ui.title, ui.defaultSize and ui.minSize size the window.
+- Organisation addons only. Per instance an administrator picks the SSH connection; the manifest cannot name a host. WRM shows the app on its own origin (a port from App ports, or app-<instance>.<App domain>), so the app keeps its own cookies and storage. Add "distribution": "private" for an addon that must never reach the community registry.
+- With identity, every request carries Authorization: Bearer <instance key>, X-WRM-User, X-WRM-User-Id, X-WRM-Role (viewer, operator, admin) and X-WRM-Instance. The app must trust those headers only together with the instance key; WRM strips them from browser requests. Viewers cannot send non-GET requests; with step-up on, changes need a fresh WRM confirmation (the proxy answers 403 {step_up: true}).
+- Limits per instance: 16 MB request body, 3000 requests a minute and 64 at once by default (set per instance); WebSocket frames are not counted. Non-GET requests are audited.
+
 ## Web sites and secrets (http capability)
 
 - http.origins: 1-8 exact origins (https://host[:port], lowercase, no path). http.paths: exact paths or prefixes ending in * (default /*). http.methods: GET (default), HEAD, POST, PUT, PATCH, DELETE.
@@ -56,7 +79,7 @@ The templates ship wrm-bridge.js, which wraps all of this: wrm.ready(), wrm.on('
 
 ## Error codes
 
-API and bridge: E_MANIFEST, E_MANIFEST_FIELD, E_API_VERSION, E_MISSING_FILE, E_LIMIT_SIZE, E_LIMIT_QUOTA, E_LIMIT_COUNT, E_LIMIT_RATE, E_STORE_KEY, E_STORE_VALUE, E_STORE_READONLY, E_CAPABILITY, E_DISABLED, E_INTEGRITY, E_DOWNGRADE, E_PERSONAL_OFF, E_PERSONAL_SERVER, E_NOT_FOUND, E_HTTP_REQUEST, E_HTTP_ORIGIN, E_HTTP_PATH, E_HTTP_METHOD, E_HTTP_UNAPPROVED, E_HTTP_SCHEME, E_HTTP_BLOCKED, E_HTTP_REDIRECT, E_HTTP_SECRET, E_SECRET_MISSING, E_HTTP_TIMEOUT, E_HTTP_UPSTREAM, E_HTTP_OFF, E_CHAINS_OFF, E_CHAIN_BUSY.
+API and bridge: E_MANIFEST, E_MANIFEST_FIELD, E_API_VERSION, E_MISSING_FILE, E_LIMIT_SIZE, E_LIMIT_QUOTA, E_LIMIT_COUNT, E_LIMIT_RATE, E_STORE_KEY, E_STORE_VALUE, E_STORE_READONLY, E_CAPABILITY, E_DISABLED, E_INTEGRITY, E_DOWNGRADE, E_PERSONAL_OFF, E_PERSONAL_SERVER, E_NOT_FOUND, E_HTTP_REQUEST, E_HTTP_ORIGIN, E_HTTP_PATH, E_HTTP_METHOD, E_HTTP_UNAPPROVED, E_HTTP_SCHEME, E_HTTP_BLOCKED, E_HTTP_REDIRECT, E_HTTP_SECRET, E_SECRET_MISSING, E_HTTP_TIMEOUT, E_HTTP_UPSTREAM, E_HTTP_OFF, E_CHAINS_OFF, E_CHAIN_BUSY, E_APP_PORT, E_APP_TUNNEL, E_APP_IDENTITY, E_SERVERS_OFF, E_JOB_LIMIT, E_MCP_TOOL, E_PRIVATE.
 
 Lint: E_LINT_REMOTE, E_LINT_INLINE_HANDLER, E_LINT_JS_URL, E_LINT_EVAL, E_LINT_NETWORK, E_LINT_STORAGE, E_LINT_SECRET, E_LINT_ORIGIN, E_LINT_READY, E_LINT_HEARTBEAT, E_LINT_CAPABILITY, E_LINT_UNSERVED, E_LINT_V1, E_LINT_SERVER, E_LINT_HIDDEN, E_WASM.
 

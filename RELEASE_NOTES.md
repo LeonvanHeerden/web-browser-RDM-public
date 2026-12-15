@@ -1,17 +1,346 @@
-## Web Remote Manager PRO v14.7.0 — Addons that show your chains
+## Web Remote Manager PRO v14.18.0 — Addon notifications and AI tools
 
 ### Added
+
+- **Addon notifications by e-mail, webhook or chat**: an administrator can send an addon's messages and the state changes of its background checks to WRM's notification channels, with a minimum level, at most 30 a minute and no repeats within 5 minutes.
+- **AI tools from addons**: an addon with an internal app can offer tools to AI apps connected over MCP (scope *addon_tools*). Reading tools run in every mode; tools that change something ask you before each call, and the app sees who asked and through which AI connection.
+
+### Upgrade
+
+Use WRM's update action or replace the executable/container with the matching [v14.18.0](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.18.0) download. Addon tools appear only after an administrator adds `addon_tools` to the allowed AI scopes; see [UPGRADING](docs/UPGRADING.md).
+
+[Full changelog](CHANGELOG.md)
+
+## Included from v14.17.0 — Server lists and background checks for addons
+
+#### Added
+
+- **Server lists for addons**: an addon can list your connections with chosen tags (name, host, tags, folder and its own fields; never passwords). The connection menu has **Addon fields…** for such fields and for named secrets, which WRM sends only to the addon's app on the server, never to the browser.
+- **Background checks**: an addon with an internal app can let WRM check that app every few seconds or minutes, also with no window open. WRM keeps 24 hours of history and the state changes of its items, backs off when the app fails and pauses a check after 10 failures in a row.
+- **One panel for all instances**: a panel can show every instance of an app with its state, history and a few read-only values.
+
+## Included from v14.16.0 — Internal web apps as addons
+
+#### Added
+
+- **Internal web apps in WRM windows**: an addon can show a web UI that runs on one of your servers at `127.0.0.1` only. An administrator picks the server per instance (**⚙ Server** in Settings → Addons); WRM reaches it over SSH and shows it on its own port or host name, with live views over WebSocket.
+- **Used only through WRM**: the app opens only with your WRM sign-in, learns your user name and role (viewer, operator, admin) together with a per-instance key, can ask for a fresh password and 2FA confirmation before changes, and every change is in WRM's audit log.
+- **Private addons**: `"distribution": "private"` keeps an addon out of the community registry. The addon checker knows the new fields.
+
+## Included from v14.15.9 — Double-click opens connections again
+
+#### Fixed
+
+- **Double-click on a connection opens it again**: a click in the connection tree redrew the tree, so in some browsers the double-click got lost. Single click, Ctrl+click selection and touch screens work as before.
+
+## Included from v14.15.8 — Fewer rough edges under load and in shared rooms
+
+#### Fixed
+
+- **Clear error messages**: no internal database details in the browser; a duplicate name says it already exists, a busy database asks you to try again.
+- **No stalls under load**: lists that looked up names while still reading from the database could stall WRM when many users opened them at once.
+- **Shared rooms** keep their participant limit and never split newcomers into a separate empty room.
+- **Remote desktop**: moving the mouse over a desktop no longer triggers the browser's paste prompt; the clipboard is sent when you click into it and before Ctrl+V.
+
+## Included from v14.15.7 — A sturdier server
+
+#### Fixed
+
+- **One error no longer stops WRM**: an unexpected error in a background job or in one session is logged and the job restarts, instead of ending every user's terminals and desktops.
+- **Vanished browsers free their desktops**: a remote desktop whose browser went away (sleep, network loss) is closed after a few minutes instead of a quarter of an hour.
+- **Faster lockdown and clean stops**: ending many sessions at once no longer waits for each one in turn, and stopping WRM closes sessions and recordings cleanly.
+- Smaller fixes: no crash when the database is busy in five admin actions, a timeout for Serial-over-LAN start-up, a limit on upload form fields.
+
+## Included from v14.15.6 — Croatian everywhere, policies and confirmations
+
+#### Fixed
+
+- **Croatian everywhere**: the server-to-server transfer, conflict and close dialogs, the connection form, the guest share password page, file manager messages and many tooltips are translated; a few Croatian texts that were still English are fixed.
+- **No offers that fail later**: with remote desktop or network tools switched off for you, RDP/VNC/Telnet and *Tools from here* are hidden; the Tools button stays while serial or proxies are allowed.
+- **Asks before it is too late**: deleting a locked session, clearing an addon secret and removing the screen-lock PIN ask first; new recovery codes say that the old ones stopped working.
+
+## Included from v14.15.5 — Interface size, terminal selection and remote desktop fixes
+
+#### Fixed
+
+- **Selecting text in an SSH terminal picks the right lines again** at every *Interface size* (Settings → Appearance) and in scaled Workboard tiles. Before, a drag near the bottom of a tall or docked terminal selected lines further down, often empty ones.
+- **No more page jumps while working in a remote desktop**, and no cut-off or empty strip at the bottom of the window when the interface size is not 100 %.
+- **Dialogs, menus and drags follow the pointer at every interface size**: dialogs and their ▁ ⤢ ↺ buttons stay on the screen; windows, panels and the sidebar move exactly as far as the mouse.
+- **Remote desktop keyboard**: Alt and Ctrl no longer stay pressed after Alt+Tab; Esc and Alt+N go to the remote desktop only; clicking a desktop's tab lets you type right away.
+- **WRM asks before closing** a window or the browser tab with an open remote desktop, as it already did for SSH.
+
+## Included from v14.15.4 — No false "sign in to WRM again"
+
+#### Fixed
+
+- **AI apps no longer ask you to sign in to WRM while WRM works.** Another entry called `wrm` (an old Claude Code server or a claude.ai connector to a LAN address) shows *needs authentication*, and the AI took that for WRM. WRM and the Claude plugin 1.2.7 now tell the AI to check with WRM's own tools first and to ask for a sign-in only when WRM itself refuses the access. Remove such old `wrm` entries if you have them (claude.ai → Settings → Connectors, or `claude mcp remove wrm -s user`).
+
+## Included from v14.15.3 — AI apps keep their WRM connection through pauses and restarts
+
+#### Fixed
+
+- **No more new sign-in after a pause**: an AI app that worked in cycles an hour or more apart found its WRM connection gone (*session not found*) and asked you to sign in again. WRM now keeps an idle AI connection's session for 24 hours and simply continues it after a restart, as long as the approved access is valid. Update the Claude plugin to 1.2.6 as well.
+
+## Included from v14.15.2 — Long PowerShell scripts on Windows servers
+
+#### Fixed
+
+- **Long PowerShell scripts**: on Windows servers the AI's `run_powershell` accepted only about 2400 characters, although its description says 8000. WRM now sends the script over the WinRM input stream, so scripts up to 8000 characters run.
+
+## Included from v14.15.1 — AI apps stay connected, and more servers per AI connection
+
+#### Fixed
+
+- **No more "Reconnect" in AI apps while the sign-in is still valid**: when WRM did not answer while the app started the WRM plugin (WRM restarting, the computer just woke up), the plugin offered only its sign-in tool and the app asked you to reconnect. It now keeps offering the WRM tools, connects on the next call and does not ask you to sign in again. Update the Claude plugin to 1.2.5 (or download the Claude Desktop extension again).
+
+#### Changed
+
+- **Up to 1000 servers per AI connection** instead of 50. Administrators can change the limit in the AI connection settings (*Servers per AI connection*).
+
+## Included from v14.15.0 — The AI assistant and MCP on Windows servers
+
+#### Added
+
+- **AI on Windows servers**: switch on *PowerShell remoting for AI (WinRM)* on an existing RDP connection and the AI assistant (AI button on the RDP window) and your AI connections (MCP) work on that Windows server, with the RDP connection's login. HTTP 5985 with NTLM and encrypted messages, or HTTPS 5986.
+- **What it can do there**: Event Log, services, disks, processes, network, log folders such as `C:\IR` (list, last lines, text search), a **security and patch review** (build, updates and missing updates, local administrators, firewall, open ports, SMBv1, TLS, RDP NLA, antivirus …) and PowerShell.
+- **Same approvals as on SSH**: reading runs directly; anything that changes the server shows you the exact script and runs only after you approve it; destructive scripts are refused.
+
+## Included from v14.14.1 — A wiki with a screenshot of every feature
+
+#### Added
+
+- **[Wiki](https://github.com/vedranius/web-browser-RDM-public/wiki)** in English and Croatian: every help article as a page with a screenshot of the feature it explains, a home page per language, a keyword index, What's new, the comparison with other tools and the quick start. It is rebuilt automatically, screenshots included, whenever the help or the interface changes.
+
+#### Fixed
+
+- *Open it* in Help for an administration tab sometimes showed *Overview* instead of the tab.
+- The audit log no longer shows a script error when you switch tabs while it loads.
+
+## Included from v14.14.0 — Built-in help in two languages, and AI that is easier to set up
+
+#### Added
+
+- **Help** (**?** in the top bar, **F1**, or the account menu on phones): 34 articles in English and Croatian, search with or without Croatian letters, the article about the open dialog first, links to the same pages on GitHub.
+- **⌖ Pick** a button, dialog, window or area of the screen to see the articles about it and ask the help AI about it.
+- **Help AI**: answers from the articles; when you ask it to do something it offers buttons that say exactly what they do, and nothing happens until you press one. Error messages get a **?** that asks Help about the error.
+- **🧭 Set up AI**: one page with a light for every step and a button for what is missing.
+- **Adding an AI service adds all its models**: after a passing test WRM lists the models the service offers (installed models for Ollama) and adds them; **⟳ Models** refreshes the list later.
+- **wrm_help** for AI apps connected over MCP: they read the same help.
+
+## Included from v14.13.0 — One import with a preview for every tool
+
+#### Added
+
+- **Import from another tool** in *Settings → Data*: one dialog for mRemoteNG (XML or CSV), Remote Desktop Manager CSV, RDCMan (`.rdg`), `.rdp` files, MobaXterm, WinSCP, Remmina, OpenSSH config and PuTTY. WRM recognises the file and shows what it would create before anything is saved.
+- **Old encrypted mRemoteNG files** (before 2.6) and the Twofish engine are read.
+
+#### Changed
+
+- The same server in two folders of the source is imported into both folders; importing the same file again still creates nothing new.
+- A storage rename that overwrites the target sends one S3 request less. The storage guide lists every request and what it costs per provider.
+
+## Included from v14.12.0 — Branch and tag list for Git upgrades, serial and USB devices in the browser
+
+#### Added
+
+- **Git *Upgrade…* lists the branches and tags** of the service's project (tags newest first), so you pick the target instead of typing it; *Enter a custom ref…* still takes any branch or `tag:…`.
+- **Serial / USB devices** in *Tools*: connect to an Arduino, ESP32, STM32, Raspberry Pi Pico or a USB-serial adapter plugged into your own computer, with a terminal, saved settings per device and AI prompt helpers. Works in Chrome, Edge and other Chromium browsers over HTTPS or localhost; the data stays in the browser.
+
+
+## Included from v14.11.9 — Remote desktops no longer hang on "Connecting"
+
+#### Added
+
+- **Copy and paste with the remote desktop like in an RDP client**: copy locally and press Ctrl+V in the remote desktop, or copy there and paste locally. The browser asks once for clipboard permission (HTTPS or localhost).
+
+#### Fixed
+
+- **Remote desktop stuck on "Connecting…"**: when the connection to WRM failed, timed out or closed before the first picture, the window now shows the error with **↻ Reconnect**.
+- **guacd that does not answer** (Docker Desktop paused) is reported after 8 seconds, with a hint to resume Docker.
+- **A target that never shows a picture** ends after 45 seconds with the address guacd tried, logged as a failed session.
+- **Remote desktop pointer in the right place** with a UI size other than 100 % (*Settings → Appearance → Size*), and a sharp picture at that size.
+
+#### Changed
+
+- guacd's errors name the target address WRM used, so a wrong host is visible at once.
+- RDP errors such as *Server refused connection* explain what to check: address, firewall, Remote Desktop on, *Security* mode.
+
+
+## Included from v14.11.8 — One look for the whole team
+
+#### Added
+
+- **📢 Share with everyone**: an administrator publishes a theme from *Settings → Appearance*; every user sees it under *From your organisation*, and it can be made the default.
+- **Lock colours to the default theme** (`appearance_lock`, Admin → Policies → Appearance). Accessibility options, fonts and size stay with each user; administrators are not locked.
+- **💾 Save changes to this theme** for your own themes.
+- **Contrast check** next to the preview with WCAG ratios for text, accent and terminal colours.
+
+#### Changed
+
+- Themes with only some colours fill the rest from Graphite or Daylight.
+
+#### Upgrade
+
+Use WRM's update action or replace the executable/container with the matching [v14.11.8](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.11.8) asset. Preserve the database and encryption key; nothing is migrated. New settings `appearance_lock` (off) and `appearance_shared_themes` (empty).
+
+[Full changelog](CHANGELOG.md)
+
+## Included from v14.11.7 — Lock now is back in the top bar
+
+#### Fixed
+
+- **🔒 Lock now** is again a one-click icon in the top bar, next to *New Window*, on every screen width. It is still in the account menu too.
+
+#### Upgrade
+
+Use WRM's update action or replace the executable/container with the matching [v14.11.7](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.11.7) asset. Preserve the database and encryption key; nothing is migrated.
+
+[Full changelog](CHANGELOG.md)
+
+## Included from v14.11.6 — Clipboard and snippets for daily terminal work
+
+#### Added
+
+- **Clipboard entries say where and when**: source connection, age and number of lines.
+- **📌 Pin** an entry: it stays on top, is not pushed out by new copies and survives the first *Clear*.
+- **⚡ Save as snippet** keeps a copied command on the server; **✕** removes one entry; a filter appears with more than four entries.
+- **★ Recently used** snippets on top of the Snippets panel.
+
+#### Changed
+
+- **Paste** types into the focused or last used terminal. Several lines use bracketed paste when the shell supports it, otherwise WRM asks first; dangerous-looking commands always ask.
+
+#### Upgrade
+
+Use WRM's update action or replace the executable/container with the matching [v14.11.6](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.11.6) asset. Preserve the database and encryption key; nothing is migrated.
+
+
+## Included from v14.11.5 — Separate permissions for adding and switching tunnels
+
+#### Added
+
+- **Share switch "Operators may add, edit and remove tunnels"** ([#192](https://github.com/vedranius/web-browser-RDM-public/issues/192)), off by default: members with the operator role or higher get **🛠 Edit tunnels…** on a shared SSH connection and may add, change and remove its tunnels. The tunnels stay in the owner's account and must be allowed by the tunnel policies of both the owner and the member.
+
+#### Changed
+
+- The existing switch now reads *Operators may enable and disable (start and stop) tunnels*; its meaning is unchanged. The two switches are independent, so some people can only switch tunnels on and off while others can also add and edit them. Existing shares keep what they allowed.
+
+#### Upgrade
+
+Use WRM's update action or replace the executable/container with the matching [v14.11.5](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.11.5) asset. Preserve the database and encryption key. One column is added (`share_links.allow_tunnel_edit`, off); an older binary still starts on the database.
+
+[Full changelog](CHANGELOG.md)
+
+## Included from v14.11.4 — AI apps wait for your approval
+
+#### Added
+
+- **AI apps wait for your decision**: when Claude Code, Codex or another AI app stops waiting for a tool call (its own timeout), WRM tells it the request still waits and gives it `wait_for_approval`, so it waits until you approve or deny instead of going on without the step.
+- **Approval requests on the desktop**: the WRM PRO plugin shows each approval request as a Windows, macOS or Linux notification, also when no WRM tab is open; a click opens WRM.
+
+#### Upgrade
+
+Use WRM's update action or replace the executable/container with the matching [v14.11.4](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.11.4) asset. Preserve the database and encryption key; nothing is migrated. Update the WRM PRO Claude plugin to 1.2.4 (or download the Claude Desktop extension again).
+
+[Full changelog](CHANGELOG.md)
+
+## Included from v14.11.3 — AI apps keep their approved access
+
+#### Fixed
+
+- **No early re-approval of AI connections**: the WRM PRO Claude plugin and the Claude Desktop extension asked for a new approval whenever WRM did not answer for a moment (restarting, updating, hanging, or the computer off the network), although the chosen lifetime had not passed. Now only a token WRM refuses leads to a new sign-in; otherwise the AI app is told WRM is unreachable and the bridge reconnects by itself with the saved access.
+
+#### Upgrade
+
+Use WRM's update action or replace the executable/container with the matching [v14.11.3](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.11.3) asset. Preserve the database and encryption key; nothing is migrated. Update the WRM PRO Claude plugin to 1.2.3 (or download the Claude Desktop extension again); the saved connection stays, so no new sign-in is needed.
+
+[Full changelog](CHANGELOG.md)
+
+## Included from v14.11.2 — Workboard and panels in one place
+
+#### Changed
+
+- **One menu for panels and addons**: the ▤ Workboard menu lists every panel with where it is, so you show, hide, lock and reset the layout where you add addons and arrange the canvas.
+- **Tidier top bar**: the separate ▦ Panels button is gone while the Workboard is available, and a locked layout shows 🔒 on the Workboard button.
+- **Add to the Workboard** lists the panels next to the addons; a hidden panel comes back with *Show*.
+
+#### Upgrade
+
+Use WRM's update action or replace the executable/container with the matching [v14.11.2](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.11.2) asset. Preserve the database and encryption key; nothing is migrated.
+
+[Full changelog](CHANGELOG.md)
+
+## Included from v14.11.1 — Your own order in the connection tree
+
+#### Added
+
+- **Drag connections into your order**: drop a connection above or below another one to put it there, or on a connection in another folder to move it into that folder at that place. Each user keeps their own order.
+- **Move connection up / down** and **Sort connections here A–Z** in the connection menu, **Sort connections in this folder A–Z** in the folder menu.
+
+#### Upgrade
+
+Use WRM's update action or replace the executable/container with the matching [v14.11.1](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.11.1) asset. Preserve the database and encryption key; one table (`connection_order`) is added and a previous version still starts on the database.
+
+## Included from v14.11.0 — An interface for every screen
+
+#### Added
+
+- **Account menu** on your avatar: your name and role, *Settings*, *Appearance*, *Shares*, *Lock now* and *Sign out* in one place.
+- **Minimise dialogs**: the ▁ button above a big dialog turns it into a chip at the bottom of the screen; click the chip to continue where you left off.
+- **Grouped notifications**: repeated messages show a ×N counter and older ones fold into one *more notifications* toast.
+- **Tablets get the work area back**: between 761 and 1024 px (a tablet, a narrow laptop or a zoomed-in browser) *Sessions*, *Clipboard*, *Snippets* and the docked AI view slide in from the 🗂 button.
+
+#### Changed
+
+- **The top bar keeps its labels.** Instead of turning every button into a bare icon as soon as one label did not fit, WRM now moves the less used buttons into the labelled **⋯** menu first. A 1920 px screen shows every button with its name again, and a laptop keeps the names of the ones you use most.
+
+#### Fixed
+
+- Top bar buttons no longer overlap on phones.
+
+#### Upgrade
+
+Use WRM's update action or replace the executable/container with the matching [v14.11.0](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.11.0) asset. Preserve the database and encryption key; nothing is migrated.
+
+[Full changelog](CHANGELOG.md)
+
+## Included from v14.7.2 — Shares a team can manage together
+
+#### Added
+
+- **Team management of shares** ([#192](https://github.com/vedranius/web-browser-RDM-public/issues/192)): the share dialog has two new switches, both off by default. *Operators may add and edit connections and folders* lets signed-in members with the operator role or higher edit shared connections and add connections and folders inside the shared folders (right-click a shared connection or folder). *Operators may start and stop tunnels* adds **⇄ Tunnels…** to the share, with *Start* / *Stop* for the tunnels you configured. Guests never get these rights.
+
+#### Security
+
+- Everything members add stays in your account. Members never see or pick your saved secrets, and changing a connection's host or protocol removes its saved password, so it is never sent to a server a member chose. Every change is audited under the member's name.
+
+#### Upgrade
+
+Use WRM's update action or replace the executable/container with the matching [v14.7.2](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.7.2) asset. Preserve the database and encryption key; two columns are added to `share_links` and an older binary still starts on the database.
+
+## Included from v14.7.1 — Security fixes, tunnels behind HSTS
+
+#### Added
+
+- **Setup code for a new installation**: until the first account exists, creating the administrator from another computer needs a one-time code that WRM prints to its console/log and writes to `first-admin-setup-code.txt` next to its database. On the WRM host itself (localhost) no code is needed. Before, whoever reached a fresh server first became its administrator.
+- **Tunnels behind HSTS** ([#190](https://github.com/vedranius/web-browser-RDM-public/issues/190)): a tunnel on 0.0.0.0 can be opened through an IP address of the WRM host, and *Admin → Policies* can turn HSTS off, so a self-signed web interface behind a tunnel opens in the browser.
+- **Security overview** warns about tunnels open to the network; a SOCKS tunnel on 0.0.0.0 is marked as a failure.
+
+#### Fixed
+
+- Two simultaneous first registrations can no longer both become administrators.
+- The origin check compares the port, so another service on the WRM host is not trusted as WRM.
+- One AI client closing a shared AI session no longer stops the others; `~` in AI paths is expanded reliably under parallel calls.
+- Built with Go 1.27.4 (net/http fix GO-2026-6859).
+
+## Included from v14.7.0 — Addons that show your chains
+
+#### Added
 
 - **`chains.read` for addons**: an addon window can now read your [chains](README.md#chains-live-service-chain-monitoring): the checked values, the active scenario and what changed when. WRM keeps checking the chains in the background, so an addon can present a whole system the way your team needs it (a table per environment, a report, an update of a wiki page) without SSH, commands or secrets of its own.
 - **Check now** from the addon window, with the same limit as in the Chains window, recorded in the audit log.
 - The permission sheet says exactly what the addon may read. Every viewer sees only their own chains, also in a shared instance.
 - For addon authors: `wrm.chains()`, `wrm.chain(id)` and `wrm.chainCheck(id)` in `wrm-bridge.js`, and sample chains in `wrm -addon-dev` through `WRM_ADDON_CHAINS`.
-
-### Upgrade
-
-Use WRM's update action or replace the executable/container with the matching [v14.7.0](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.7.0) asset. Preserve the database and encryption key; nothing is migrated.
-
-[Full changelog](CHANGELOG.md)
 
 ## Included from v14.6.3 — Proxies from SSH tunnels, a steady lock screen, log discovery that keeps going
 

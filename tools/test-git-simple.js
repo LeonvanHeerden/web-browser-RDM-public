@@ -205,7 +205,8 @@ test('enabling and disabling AI refreshes already-open terminal buttons without 
   const buttons = new Map([[1, {style: {display: 'none'}, classes: new Set(), classList: {toggle(name,on) { const item = [...buttons.values()].find(x => x.classList === this); if (on) item.classes.add(name); else item.classes.delete(name); }}}], [2, {style: {display: 'none'}, classes: new Set(), classList: {toggle(name,on) { const item = [...buttons.values()].find(x => x.classList === this); if (on) item.classes.add(name); else item.classes.delete(name); }}}]]);
   const terminal = {}, ctx = vm.createContext({currentUser: {id: 1, policy: {ai: false}}, isCollabMode: false, collab: {}, adminSettingsCache: [],
     winConn: w => w.conn, showToast() {}, t: k => k,
-    document: {getElementById: id => buttons.get(Number(id.replace('wb-ai-', ''))) || null},
+    document: {getElementById: id => buttons.get(Number(id.replace('wb-ai-', ''))) || null, querySelectorAll: () => []},
+    DESK_PROTOCOLS: ['RDP', 'VNC', 'TELNET'], toolsMenuAvailable: () => true,
     winObjects: [{id: 1, mode: 'ssh', conn: {protocol: 'SSH'}, term: terminal}, {id: 2, mode: 'ssh', conn: {protocol: 'SSH'}, shareToken: 'share', perms: {terminal: true, files_write: false}}],
   });
   let enabled = true;

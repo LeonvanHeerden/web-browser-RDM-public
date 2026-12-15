@@ -39,7 +39,7 @@ import (
 var staticFiles embed.FS
 
 // AppVersion can be overridden at build time with -ldflags "-X main.AppVersion=..."
-var AppVersion = "v14.7.0"
+var AppVersion = "v14.18.0"
 
 const sessionCookieName = "wrm_session"
 
@@ -114,6 +114,7 @@ type connView struct {
 	AuthMethod  string            `json:"auth_method"`
 	KeyPath     string            `json:"key_path"`
 	FolderID    *int              `json:"folder_id"`
+	SortOrder   int               `json:"sort_order,omitempty"` // the user's position in the tree (0 = by name)
 	JumpID      *int              `json:"jump_id"`
 	ProxyID     *int              `json:"proxy_id"`
 	ProxyName   string            `json:"proxy_name,omitempty"`
@@ -315,6 +316,7 @@ func newRouter() http.Handler {
 	// connections, folders, workspace sessions
 	mux.HandleFunc("/api/connections", apiConnectionsHandler)
 	mux.HandleFunc("/api/connections/bulk", apiConnectionsBulkHandler)
+	mux.HandleFunc("/api/connections/order", apiConnectionOrderHandler)
 	mux.HandleFunc("/api/connections/test", apiConnectionTestHandler)
 	mux.HandleFunc("/api/connections/quick", apiQuickConnectHandler)
 	mux.HandleFunc("/api/nettools", apiNetToolsHandler)
@@ -339,6 +341,7 @@ func newRouter() http.Handler {
 	mux.HandleFunc("/api/share/access", apiShareAccessHandler)
 	mux.HandleFunc("/api/share/", apiShareByTokenHandler)
 	mux.HandleFunc("/api/shared", apiSharedHandler)
+	mux.HandleFunc("/api/share-team/", apiShareTeamHandler)
 	// administration
 	mux.HandleFunc("/api/admin/users", apiAdminUsersHandler)
 	mux.HandleFunc("/api/admin/users/", apiAdminUserByIDHandler)
@@ -420,6 +423,8 @@ func newRouter() http.Handler {
 	mux.HandleFunc("/api/bookmarks/", apiBookmarksHandler)
 	mux.HandleFunc("/api/tunnels", apiTunnelsHandler)
 	mux.HandleFunc("/api/tunnels/", apiTunnelsHandler)
+	mux.HandleFunc("/api/help", apiHelpHandler)
+	mux.HandleFunc("/api/help/", apiHelpHandler)
 	mux.HandleFunc("/api/ai/", apiAIHandler)
 	mux.HandleFunc("/api/admin/ai/", apiAdminAIHandler)
 	mux.HandleFunc("/api/mcp/", apiMCPHandler)
@@ -463,7 +468,7 @@ func newRouter() http.Handler {
 	mux.HandleFunc("/ws/desktop", desktopWSHandler)
 	mux.HandleFunc("/ws/share/", shareWSHandler)
 	mux.HandleFunc("/ws/events", eventsHandler)
-	return securityMiddleware(authGate(mux))
+	return addonAppHostRouter(securityMiddleware(authGate(mux)))
 }
 
 func main() {
@@ -619,15 +624,16 @@ func serve(stop <-chan struct{}) int {
 	initEncryptionKey()
 	migrateSessionTokens()
 	ensureAdminExists()
+	initSetupCode(resolveDBPath())
 	applySecurityLevelAtStart(initialSecurityLevel)
 	mdMigrateDefaultEngine()
 	log.Printf("Web Remote Manager %s starting%s", AppVersion, map[bool]string{true: " (service: " + serviceMode + ")"}[serviceMode != ""])
 	log.Printf("Encryption key for stored secrets: %s", encryptionKeySource)
 	startTURN()
 	tunnelMgr.startAlways()
-	go runMonitoring()
-	go statusMon.run()
-	go notifier.run()
+	goSafeLoop("monitoring", runMonitoring)
+	goSafeLoop("status monitor", statusMon.run)
+	goSafeLoop("notifications", notifier.run)
 	go runCredentialReminders()
 	go runQuickCleanup()
 	go runGitMonitor()
@@ -637,10 +643,13 @@ func serve(stop <-chan struct{}) int {
 	go runAIJanitor()
 	go runMCPJanitor()
 	go opencodeCleanup()
-	go guacdAutoStartLoop()
-	go storageStatusLoop()
-	go chainsLoop()
-	go mailLoop()
+	goSafeLoop("guacd auto start", guacdAutoStartLoop)
+	goSafeLoop("storage status", storageStatusLoop)
+	goSafeLoop("chains", chainsLoop)
+	goSafeLoop("mail", mailLoop)
+	goSafeLoop("addon apps", addonAppJanitor)
+	goSafeLoop("addon server lists", addonServersPushLoop)
+	goSafeLoop("addon jobs", addonJobsLoop)
 	heartbeatStop := make(chan struct{})
 	heartbeatDone := make(chan struct{})
 	go func() { runServerHeartbeat(heartbeatStop); close(heartbeatDone) }()
@@ -670,10 +679,10 @@ func serve(stop <-chan struct{}) int {
 			time.Sleep(time.Hour)
 		}
 	}()
-	go oidcRevalidateLoop()
-	go ldapSyncLoop()
-	go lockdownWatchLoop()
-	go siemLoop()
+	goSafeLoop("OIDC revalidation", oidcRevalidateLoop)
+	goSafeLoop("LDAP sync", ldapSyncLoop)
+	goSafeLoop("lockdown watch", lockdownWatchLoop)
+	goSafeLoop("SIEM export", siemLoop)
 	go hangWatchdog()
 
 	srv := &http.Server{
@@ -688,6 +697,9 @@ func serve(stop <-chan struct{}) int {
 		}
 	}
 	tlsOn := certFile != "" && keyFile != ""
+	if tlsOn {
+		appTLSCertFile, appTLSKeyFile = certFile, keyFile
+	}
 	if !tlsOn {
 		log.Printf("NOTE: serving plain HTTP. Use HTTPS (HTTPS_CERT_FILE/HTTPS_KEY_FILE, HTTPS_SELF_SIGNED=1 or a reverse proxy) — browsers allow the microphone for voice calls only over HTTPS.")
 	}
@@ -713,6 +725,9 @@ func serve(stop <-chan struct{}) int {
 		mediumStopAll()
 		opencodeStopAll()
 		tunnelMgr.stopAll("WRM was stopped")
+		// End terminals and desktops before the database closes, so their sessions and
+		// recordings are finalised instead of staying "active" until the next start.
+		killTerminals(func(*termSession) bool { return true }, "WRM is stopping")
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		srv.Shutdown(ctx)
@@ -1031,6 +1046,7 @@ func initDB() {
 		kind TEXT NOT NULL DEFAULT 'chat',
 		text TEXT NOT NULL DEFAULT '')`,
 		"id", "share_id", "ts", "pkey", "name", "kind", "text")
+	initConnOrderTable()
 	ensureTable("audit_log", `CREATE TABLE IF NOT EXISTS audit_log (
 		id INTEGER PRIMARY KEY AUTOINCREMENT,
 		ts TEXT NOT NULL,
@@ -1537,6 +1553,10 @@ func initDB() {
 		`ALTER TABLE share_links ADD COLUMN access_mode TEXT NOT NULL DEFAULT 'link'`,
 		`ALTER TABLE share_links ADD COLUMN guest_role TEXT NOT NULL DEFAULT 'operator'`,
 		`ALTER TABLE share_links ADD COLUMN expires_at TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE share_links ADD COLUMN allow_tunnels INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE share_links ADD COLUMN allow_edit INTEGER NOT NULL DEFAULT 0`,
+		// v14.11.6: separate "add and edit tunnels" share switch (#192)
+		`ALTER TABLE share_links ADD COLUMN allow_tunnel_edit INTEGER NOT NULL DEFAULT 0`,
 		`ALTER TABLE share_members ADD COLUMN role TEXT NOT NULL DEFAULT 'operator'`,
 		`ALTER TABLE share_members ADD COLUMN added_at TEXT NOT NULL DEFAULT ''`,
 		// v10.1: audit entries reference connections and terminal sessions, and are hash-chained
@@ -1763,9 +1783,35 @@ func createColumns(create string) []string {
 }
 
 func jsonError(w http.ResponseWriter, msg string, code int) {
+	msg, code = publicDBError(msg, code)
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(code)
 	json.NewEncoder(w).Encode(map[string]string{"error": msg})
+}
+
+// publicDBError keeps raw SQLite errors (table and column names, internal codes) out of
+// API answers: they are logged, a unique-constraint conflict becomes 409 and a busy
+// database 503, everything else a plain 500 message.
+func publicDBError(msg string, code int) (string, int) {
+	if code < 500 {
+		return msg, code
+	}
+	low := strings.ToLower(msg)
+	// one log line per error: line breaks in the error text are flattened
+	logged := strings.ReplaceAll(strings.ReplaceAll(msg, "\n", " "), "\r", " ")
+	switch {
+	case strings.Contains(low, "unique constraint failed"):
+		log.Printf("database conflict: %s", logged)
+		return "An entry with this name already exists", http.StatusConflict
+	case strings.Contains(low, "database is locked") || strings.Contains(low, "sqlite_busy"):
+		log.Printf("database busy: %s", logged)
+		return "Database busy, try again", http.StatusServiceUnavailable
+	case strings.Contains(low, "constraint failed") || strings.Contains(low, "sql logic error") ||
+		strings.Contains(low, "no such table") || strings.Contains(low, "no such column") || strings.Contains(low, "(sqlite_"):
+		log.Printf("database error: %s", logged)
+		return "Database error (details in the server log)", code
+	}
+	return msg, code
 }
 
 func jsonOK(w http.ResponseWriter, v interface{}) {
@@ -1949,9 +1995,13 @@ func apiConnectionsHandler(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
 		views := []connView{}
+		order := connOrderOf(userID)
 		for _, c := range loadUserConnections(userID) {
-			views = append(views, c.view())
+			v := c.view()
+			v.SortOrder = order[c.ID]
+			views = append(views, v)
 		}
+		sortConnViews(views)
 		jsonOK(w, views)
 	case http.MethodPost:
 		var c Connection
@@ -2042,11 +2092,14 @@ func apiConnectionsHandler(w http.ResponseWriter, r *http.Request) {
 func deleteConnectionRows(connID int) {
 	for _, q := range []string{
 		`DELETE FROM connection_tunnels WHERE conn_id=?`,
+		`DELETE FROM connection_fields WHERE conn_id=?`,
+		`DELETE FROM connection_secrets WHERE conn_id=?`,
 		`DELETE FROM ssh_key_deployments WHERE conn_id=?`,
 		`DELETE FROM monitor_samples WHERE conn_id=?`,
 		`DELETE FROM monitor_profiles WHERE conn_id=?`,
 		`DELETE FROM log_settings WHERE conn_id=?`,
 		`DELETE FROM git_server_health WHERE conn_id=?`,
+		`DELETE FROM connection_order WHERE conn_id=?`,
 	} {
 		db.Exec(q, connID)
 	}
@@ -2224,6 +2277,8 @@ func apiConnectionByIDHandler(w http.ResponseWriter, r *http.Request) {
 		jsonOK(w, map[string]bool{"ok": true})
 	case action == "tunnels":
 		connectionTunnelsHandler(w, r, userID, cur)
+	case action == "addon-fields":
+		connAddonFieldsHandler(w, r, userID, cur)
 	case action == "open-web" && r.Method == http.MethodPost:
 		openWebHandler(w, r, userID, cur)
 	case action == "authorized-keys":
@@ -2336,6 +2391,8 @@ func apiConnectionsBulkHandler(w http.ResponseWriter, r *http.Request) {
 		}
 		for _, id := range moved {
 			tunnelMgr.restartConn(id)
+			// a moved connection joins the end of its new folder (by name) until it is placed
+			db.Exec(`DELETE FROM connection_order WHERE conn_id=? AND user_id=?`, id, userID)
 		}
 		statusMon.poke()
 	case "tag":

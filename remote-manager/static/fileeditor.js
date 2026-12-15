@@ -122,7 +122,7 @@ Object.assign(LANGS.hr, {
     if (styled) return; styled = true;
     const s = document.createElement('style');
     s.textContent = `
-#modal-editor .modal.fe { width:min(1500px,98vw); height:min(92vh,1000px); padding:12px; gap:8px; }
+#modal-editor .modal.fe { width:min(1500px,calc(98vw / var(--uiz, 1))); height:min(calc(92vh / var(--uiz, 1)),1000px); padding:12px; gap:8px; }
 .fe-head { display:flex; align-items:center; gap:10px; min-width:0; }
 .fe-head h3 { margin:0 !important; font-size:14px !important; flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-family:var(--font-mono); }
 .fe-meta { font-size:11px; color:var(--text3); white-space:nowrap; }
@@ -130,7 +130,7 @@ Object.assign(LANGS.hr, {
 .fe-tools label { display:flex; gap:4px; align-items:center; font-size:12px; color:var(--text2); white-space:nowrap; }
 .fe-tools select { width:auto; padding:3px 6px; font-size:12px; background:var(--bg2); color:var(--text); border:1px solid var(--border2); border-radius:6px; }
 .fe-find { display:flex; flex-wrap:wrap; gap:6px; align-items:center; padding:6px; border:1px solid var(--border); border-radius:8px; background:var(--bg2); }
-.fe-find input[type=text] { width:min(260px,60vw); padding:4px 8px; font-size:12px; font-family:var(--font-mono); background:var(--bg1); color:var(--text); border:1px solid var(--border2); border-radius:6px; }
+.fe-find input[type=text] { width:min(260px,calc(60vw / var(--uiz, 1))); padding:4px 8px; font-size:12px; font-family:var(--font-mono); background:var(--bg1); color:var(--text); border:1px solid var(--border2); border-radius:6px; }
 .fe-find .cnt { font-size:11px; color:var(--text3); min-width:70px; }
 .fe-body { flex:1; min-height:0; display:flex; gap:8px; }
 .fe-main { flex:1; min-width:0; min-height:0; display:flex; flex-direction:column; position:relative; }
@@ -176,7 +176,7 @@ Object.assign(LANGS.hr, {
 .fe-foot { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
 .fe-foot .keys { margin-right:auto; font-size:11px; color:var(--text3); }
 @media (max-width: 760px) {
-  #modal-editor .modal.fe { width:100vw; height:100dvh; max-height:none; border-radius:0; padding:8px; }
+  #modal-editor .modal.fe { width:calc(100vw / var(--uiz, 1)); height:calc(100dvh / var(--uiz, 1)); max-height:none; border-radius:0; padding:8px; }
   .fe-body { flex-direction:column; }
   .fe-ai { width:auto; height:45%; }
   .fe-foot .keys, .fe-meta .lc { display:none; }

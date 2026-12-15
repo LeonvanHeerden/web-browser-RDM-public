@@ -48,6 +48,7 @@ type aiApprovalResult struct {
 	Outcome  string // approved | denied | timeout | cancelled
 	Via      string // "mcp" when answered through MCP elicitation, "later" when approved earlier in WRM
 	Deferred bool   // not answered in time (or declined by the app): kept in WRM to approve later
+	ID       string // the approval request (set when Deferred), for wait_for_approval
 }
 
 type aiApproval struct {
@@ -120,12 +121,14 @@ type aiSession struct {
 	TokenID     int64
 	Scopes      []string
 
-	conn     Connection
-	client   *ssh.Client
-	home     string
-	osInfo   string
-	notes    string
-	gathered bool
+	conn       Connection
+	win        bool // a Windows server reached through WinRM (ai_windows.go)
+	client     *ssh.Client
+	home       string
+	osInfo     string
+	notes      string
+	gatherMu   sync.Mutex // concurrent callers wait until the running gather has finished
+	gatheredOK bool       // the server answered; a failed gather is tried again by the next caller
 
 	history       []aiMsg
 	modeNotice    string
@@ -242,8 +245,12 @@ func aiStart(p aiStartParams) (*aiSession, error) {
 	if err != nil {
 		return nil, fmt.Errorf("connection not found")
 	}
-	if !isSSHProtocol(c) {
-		return nil, fmt.Errorf("the AI assistant works with SSH connections")
+	win, targetOK := aiTargetOK(c)
+	if !targetOK {
+		return nil, fmt.Errorf("the AI assistant works with SSH connections, and with RDP connections that have PowerShell remoting (WinRM) switched on")
+	}
+	if win && p.Purpose != "" {
+		return nil, fmt.Errorf("the log and file assistants work on SSH servers; use the AI assistant on this Windows server")
 	}
 	var prov aiProvider
 	var model string
@@ -357,7 +364,7 @@ func aiStart(p aiStartParams) (*aiSession, error) {
 		UID: randomToken(12), UserID: p.UserID, Username: p.Username, ConnID: c.ID, ConnName: c.Name, Host: c.Host,
 		ShareID: p.ShareID, Transport: transport, provider: prov, Model: model, Mode: mode, Auto: auto,
 		ShareNotes: p.ShareNotes && settingBool("ai_share_notes"), Started: time.Now(), lastActive: time.Now(),
-		conn: c, pending: map[string]*aiApproval{}, notify: make(chan struct{}), TokenID: p.TokenID, Scopes: p.Scopes,
+		conn: c, win: win, pending: map[string]*aiApproval{}, notify: make(chan struct{}), TokenID: p.TokenID, Scopes: p.Scopes,
 		Purpose: p.Purpose, FilePath: p.FilePath, ResumedFrom: p.ResumeFrom, Title: prevTitle, titled: prevTitle != "",
 	}
 	s.history = prevHistory
@@ -701,6 +708,12 @@ func (l *lockedBuf) Write(p []byte) (int, error) {
 // exec runs a command line on the session's SSH connection: stdout and stderr together,
 // the exit code, cancellation by the context (stop / kill) and a time limit.
 func (s *aiSession) exec(ctx context.Context, cmd, stdin string, timeout time.Duration) (string, int, error) {
+	if s.win {
+		if stdin != "" {
+			return "", -1, fmt.Errorf("writing files is not available on Windows servers; use run_powershell")
+		}
+		return s.execWindows(ctx, cmd, timeout)
+	}
 	if timeout <= 0 {
 		timeout = time.Duration(settingInt("ai_command_timeout_seconds")) * time.Second
 	}
@@ -780,14 +793,27 @@ func sanitizeServerInfo(s string) string {
 }
 
 func (s *aiSession) gather(ctx context.Context) {
-	s.mu.Lock()
-	done := s.gathered
-	s.gathered = true
-	s.mu.Unlock()
-	if done {
+	s.gatherMu.Lock()
+	defer s.gatherMu.Unlock()
+	if s.gatheredOK {
 		return
 	}
+	s.gatheredOK = s.gatherNow(ctx)
+}
+
+// gatherNow reads the server's system, home directory and login once; false when the server
+// could not be reached.
+func (s *aiSession) gatherNow(ctx context.Context) bool {
+	if s.win {
+		out, err := s.gatherWindows(ctx)
+		return s.gatherDone(out, err)
+	}
 	out, _, err := s.exec(ctx, `uname -srm 2>/dev/null; (. /etc/os-release 2>/dev/null && echo "$PRETTY_NAME"); printf 'WRM-HOME %s\n' "$HOME"; printf 'WRM-USER %s\n' "$(id -un 2>/dev/null)"`, "", 20*time.Second)
+	return s.gatherDone(out, err)
+}
+
+// gatherDone reads the WRM-HOME / WRM-USER lines of a gather script.
+func (s *aiSession) gatherDone(out string, err error) bool {
 	info := []string{}
 	if err == nil {
 		for _, l := range strings.Split(out, "\n") {
@@ -806,6 +832,10 @@ func (s *aiSession) gather(ctx context.Context) {
 	} else {
 		info = append(info, "unknown (the server could not be reached: "+truncateStr(err.Error(), 200)+")")
 	}
+	return s.gatherInfo(info, err)
+}
+
+func (s *aiSession) gatherInfo(info []string, err error) bool {
 	notes := ""
 	if s.ShareNotes {
 		db.QueryRow(`SELECT notes FROM connections WHERE id=?`, s.ConnID).Scan(&notes)
@@ -816,6 +846,7 @@ func (s *aiSession) gather(ctx context.Context) {
 	s.notes = notes
 	s.mu.Unlock()
 	s.audit(nil, "ai.context", map[string]interface{}{"os": s.osInfo, "notes_shared": s.ShareNotes && s.notes != ""})
+	return err == nil
 }
 
 // ─── the permission engine at work ───────────────────
@@ -851,6 +882,9 @@ func (s *aiSession) CallTool(ctx context.Context, call aiToolCall) aiToolResult 
 	if !ok {
 		s.audit(nil, "ai.tool_call", map[string]interface{}{"tool": truncateStr(call.Name, 80), "decision": aiDeny, "reason": "unknown tool"})
 		return fail("Unknown tool " + truncateStr(call.Name, 80) + ". Only the listed WRM tools exist; the mode can only be changed by the user in WRM.")
+	}
+	if why := s.aiWinMismatch(spec); why != "" {
+		return fail(why)
 	}
 	if !aiToolInScopes(call.Name, s.Scopes) {
 		s.audit(nil, "ai.tool_denied", map[string]interface{}{"tool": call.Name, "rule": "scope", "scopes": strings.Join(s.Scopes, ",")})
@@ -926,6 +960,7 @@ func (s *aiSession) CallTool(ctx context.Context, call aiToolCall) aiToolResult 
 			dec = aiDecision{Action: aiApprove, Rule: "addons.manage", Reason: "changes to addons always need the user's approval"}
 		}
 	}
+	dec = aiAddonToolDecision(spec, mode, dec)
 	if s.Scopes != nil && spec.Kind == "command" && dec.Action != aiDeny && !dec.ReadOnly && !oneOf("run_with_approval", s.Scopes...) {
 		dec = aiDecision{Action: aiDeny, Rule: "scope", Reason: "the AI connection only allows read-only commands (scope run_readonly)"}
 	}
@@ -991,8 +1026,10 @@ func (s *aiSession) CallTool(ctx context.Context, call aiToolCall) aiToolResult 
 				}
 				return fail("Not run yet: " + what + ". WRM keeps the request open in the user's WRM (the live panel and the 🤖 menu show the full " +
 					"command with Approve / Deny) for " + aiLaterTTL.String() + "." + " " + aiApprovalWhy(dec, true) +
-					" Tell the user exactly what you want to run, why, and that they can approve it in WRM. When they say they approved it, call this tool again " +
-					"with exactly the same arguments: " + then + ". Do not run a variant of it on your own.")
+					" WAIT for the user's decision: call the wait_for_approval tool with approval_id \"" + r.ID + "\" (and this session_id), again and again while it says " +
+					"the request is still waiting. Do not continue with other steps, do not skip this step and do not assume an answer in the meantime. " +
+					"Tell the user once what you want to run, why, and that it waits for their approval in WRM. When wait_for_approval reports the approval, call this tool again " +
+					"with exactly the same arguments: " + then + ". After a denial or when the request expired, ask the user how to go on. Do not run a variant of it on your own.")
 			}
 			switch r.Outcome {
 			case "timeout":
@@ -1049,6 +1086,7 @@ func (s *aiSession) CallTool(ctx context.Context, call aiToolCall) aiToolResult 
 				again = aiDecision{Action: aiApprove, Rule: "addons.manage", Reason: "changes to addons always need the user's approval"}
 			}
 		}
+		again = aiAddonToolDecision(spec, mode, again)
 		if s.Scopes != nil && spec.Kind == "command" && again.Action != aiDeny && !again.ReadOnly && !oneOf("run_with_approval", s.Scopes...) {
 			again = aiDecision{Action: aiDeny, Rule: "scope", Reason: "the AI connection only allows read-only commands (scope run_readonly)"}
 		}
@@ -1128,7 +1166,7 @@ func (s *aiSession) run(ctx context.Context, call aiToolCall, pl *aiPlanned) aiT
 				OldSize: int64(len(pl.Old)), NewSize: int64(len(pl.NewText))})
 		}
 	} else {
-		out, code, err = s.exec(ctx, pl.Script, "", 0)
+		out, code, err = s.exec(ctx, pl.Script, "", pl.Timeout)
 	}
 	if err == nil && aiReadRealTools[call.Name] && strings.HasPrefix(out, "WRM-REAL ") {
 		i := strings.Index(out, "\n")
@@ -1232,7 +1270,9 @@ func (s *aiSession) requestApproval(ctx context.Context, call aiToolCall, pl *ai
 		}
 	}
 	s.pending[a.ID] = a
-	s.emitLocked("approval_required", map[string]interface{}{"approval": a})
+	// a copy: Later, Expires and RunNow change under s.mu while subscribers marshal the event
+	snap := *a
+	s.emitLocked("approval_required", map[string]interface{}{"approval": &snap})
 	s.mu.Unlock()
 	s.notifyMCP()
 	s.audit(nil, "ai.approval_requested", map[string]interface{}{"approval": a.ID, "tool": call.Name, "command": redactText(truncateStr(a.Command, 1000)),
@@ -1263,7 +1303,7 @@ func (s *aiSession) requestApproval(ctx context.Context, call aiToolCall, pl *ai
 	if s.Transport == "mcp" && !s.ended && (r.Outcome == "timeout" || r.Outcome == "cancelled" || r.Outcome == "denied" && r.Via == aiViaMCPDeclined) {
 		a.Later, a.Expires, a.ch, a.RunNow = true, time.Now().Add(aiLaterTTL), make(chan aiApprovalResult, 1), aiLaterRunsNow()
 		s.pending[a.ID] = a
-		r.Deferred = true
+		r.Deferred, r.ID = true, a.ID
 	}
 	s.mu.Unlock()
 	d := map[string]interface{}{"approval": a.ID, "tool": call.Name, "outcome": r.Outcome}
@@ -1294,7 +1334,10 @@ func (s *aiSession) requestApproval(ctx context.Context, call aiToolCall, pl *ai
 	s.audit(nil, action, d)
 	s.emit("approval_resolved", map[string]interface{}{"approval_id": a.ID, "call_id": call.ID, "outcome": r.Outcome, "edited": r.Edited, "by": r.ByName, "via": r.Via, "later": r.Deferred})
 	if r.Deferred {
-		s.emit("approval_deferred", map[string]interface{}{"approval": a})
+		s.mu.Lock()
+		snap := *a
+		s.mu.Unlock()
+		s.emit("approval_deferred", map[string]interface{}{"approval": &snap})
 	}
 	s.notifyMCP()
 	s.transcript("decision", nonEmpty(r.ByName, "WRM"), r.Outcome+map[bool]string{true: " (edited)", false: ""}[r.Edited], d)
@@ -1578,7 +1621,12 @@ func aiKillAll(by int, reason string) int { return aiKillWhere(nil, by, reason) 
 
 func (s *aiSession) systemPrompt() string {
 	var b strings.Builder
-	b.WriteString("You are the AI assistant built into WRM PRO, a web remote manager for servers. You help the user operate one server over SSH.\n\n")
+	if s.win {
+		b.WriteString("You are the AI assistant built into WRM PRO, a web remote manager for servers. You help the user operate one Windows server through PowerShell remoting (WinRM).\n\n" +
+			"This is a Windows server: the SSH tools (run_command, read_file, journal …) are not available here. Use win_system_info, win_event_log, win_services, win_disks, win_processes, win_network, win_files (folders and log files such as C:\\IR), win_security_check (hardening and patch review; updates=true searches for missing updates) and run_powershell. Scripts run non-interactively as the connection's Windows user; never use Read-Host, Get-Credential or exit, and add -Confirm:$false where a cmdlet would ask. Prefer the read tools; for a change, say exactly what the script does, give a clear reason, and wait for WRM's approval.\n\n")
+	} else {
+		b.WriteString("You are the AI assistant built into WRM PRO, a web remote manager for servers. You help the user operate one server over SSH.\n\n")
+	}
 	fmt.Fprintf(&b, "Server: %s (%s). System: %s.\n", s.ConnName, hostOnly(s.Host), nonEmpty(s.osInfo, "unknown"))
 	if s.home != "" {
 		fmt.Fprintf(&b, "Home directory of the login: %s.\n", s.home)

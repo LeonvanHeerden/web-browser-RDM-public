@@ -39,6 +39,7 @@ var settingSpecs = []settingSpec{
 	{Key: "security_level", Default: "home", Kind: "enum", Enum: securityLevels},
 	{Key: "registration", Default: "closed", Kind: "enum", Enum: []string{"closed", "open"}},
 	{Key: "require_https", Default: "0", Kind: "bool"},
+	{Key: "hsts", Default: "1", Kind: "bool"},
 	{Key: "require_2fa", Default: "off", Kind: "enum", Enum: []string{"off", "admins", "all"}},
 	{Key: "require_step_up", Default: "0", Kind: "bool"},
 	{Key: "step_up_minutes", Default: "10", Kind: "int", Min: 1, Max: 240},
@@ -51,6 +52,10 @@ var settingSpecs = []settingSpec{
 	// users may add their own CSS to their own interface.
 	{Key: "appearance_default_theme", Default: "graphite", Kind: "string"},
 	{Key: "appearance_custom_css", Default: "1", Kind: "bool"},
+	// v14.11.8 (appearance_themes.go): one colour theme for everyone, and themes the
+	// administrator publishes from Settings → Appearance.
+	{Key: "appearance_lock", Default: "0", Kind: "bool"},
+	{Key: "appearance_shared_themes", Default: "[]", Kind: "json"},
 	{Key: "break_glass_ips", Default: "", Kind: "string"},
 	{Key: "local_login", Default: "all", Kind: "enum", Enum: []string{"all", "break_glass"}},
 	{Key: "oidc_revalidate_minutes", Default: "60", Kind: "int", Min: 5, Max: 1440},
@@ -122,6 +127,12 @@ var settingSpecs = []settingSpec{
 	{Key: "addon_personal", Default: "all", Kind: "enum", Enum: []string{"off", "admins", "all"}},
 	// Who may use addons that reach web sites through WRM (http capability).
 	{Key: "addon_http", Default: "all", Kind: "enum", Enum: []string{"off", "admins", "all"}},
+	// Addon apps (app.proxy): each instance on its own origin, a port from this range or
+	// app-<instance>.<addon_app_domain> (wildcard DNS and certificate); idle transports close.
+	{Key: "addon_servers", Default: "all", Kind: "enum", Enum: []string{"off", "admins", "all"}},
+	{Key: "addon_app_ports", Default: "18780-18879", Kind: "string"},
+	{Key: "addon_app_domain", Default: "", Kind: "string"},
+	{Key: "addon_app_idle_minutes", Default: "30", Kind: "int", Min: 1, Max: 1440},
 	// Notifications (e-mail, chat and push channels)
 	{Key: "notifications_enabled", Default: "1", Kind: "bool", Alias: "NOTIFICATIONS_ENABLED"},
 	{Key: "notify_min_interval_seconds", Default: "60", Kind: "int", Min: 0, Max: 86400},
@@ -161,6 +172,7 @@ var settingSpecs = []settingSpec{
 	{Key: "bitwarden_idle_minutes", Default: "15", Kind: "int", Min: 1, Max: 240},
 	// AI assistant: who may use it, permission modes, providers, data handling, kill switch
 	{Key: "ai_assistant", Default: "off", Kind: "enum", Enum: []string{"off", "admins", "all"}},
+	{Key: "ai_help", Default: "assistant", Kind: "enum", Enum: []string{"off", "assistant", "admins", "all"}},
 	{Key: "ai_kill_switch", Default: "0", Kind: "bool"},
 	{Key: "ai_modes", Default: "read_only,ask", Kind: "string"},
 	{Key: "ai_default_mode", Default: "read_only", Kind: "enum", Enum: []string{"read_only", "ask"}},
@@ -186,6 +198,7 @@ var settingSpecs = []settingSpec{
 	{Key: "ai_auto_titles", Default: "1", Kind: "bool"},
 	{Key: "ai_keep_saved_sessions", Default: "1", Kind: "bool"},
 	{Key: "ai_share_notes", Default: "1", Kind: "bool"},
+	{Key: "ai_windows", Default: "1", Kind: "bool"}, // AI and MCP on RDP connections with PowerShell remoting (WinRM)
 	{Key: "ai_transcript_retention_days", Default: "90", Kind: "int", Min: 1, Max: 3650},
 	{Key: "ai_approval_timeout_seconds", Default: "300", Kind: "int", Min: 30, Max: 3600},
 	{Key: "ai_auto_max_minutes", Default: "60", Kind: "int", Min: 1, Max: 1440},
@@ -219,6 +232,7 @@ var settingSpecs = []settingSpec{
 	{Key: "ai_mcp_elicitation", Default: "1", Kind: "bool"},
 	{Key: "ai_mcp_later_approval", Default: "run", Kind: "enum", Enum: []string{"run", "repeat"}},
 	{Key: "ai_mcp_transfer_max_mb", Default: "100", Kind: "int", Min: 1, Max: 10240},
+	{Key: "ai_mcp_max_connections", Default: "1000", Kind: "int", Min: 1, Max: 10000},
 	// Audit & session recording
 	{Key: "audit_enabled", Default: "1", Kind: "bool", Alias: "AUDIT_ENABLED"},
 	{Key: "audit_retention_days", Default: "365", Kind: "int", Min: 7, Max: 3650},
@@ -390,6 +404,9 @@ func validateSetting(s settingSpec, v string) (string, error) {
 		if s.Key == "ai_mode_rules" {
 			return validateAIModeRules(v)
 		}
+		if s.Key == "appearance_shared_themes" {
+			return validateSharedThemes(v)
+		}
 		return v, nil
 	}
 	if len(v) > 4096 {
@@ -409,6 +426,22 @@ func validateSetting(s settingSpec, v string) (string, error) {
 		if v != "" && net.ParseIP(v) == nil {
 			return "", fmt.Errorf("not an IP address")
 		}
+	case "addon_app_ports":
+		if v != "" {
+			lo, hi, err := parsePortRange(v)
+			if err != nil {
+				return "", err
+			}
+			if lo < 1024 || int(hi)-int(lo) > 1000 {
+				return "", fmt.Errorf("use a range of at most 1000 ports above 1023, such as 18780-18879")
+			}
+		}
+	case "addon_app_domain":
+		v = strings.ToLower(strings.TrimSpace(v))
+		if v != "" && !addonAppDomainPattern.MatchString(v) {
+			return "", fmt.Errorf("use a domain such as apps.wrm.example.com (with wildcard DNS *.apps.wrm.example.com)")
+		}
+		return v, nil
 	case "turn_relay_ports":
 		if _, _, err := parsePortRange(v); err != nil {
 			return "", err

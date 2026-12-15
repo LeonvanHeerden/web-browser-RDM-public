@@ -402,7 +402,7 @@ Object.assign(LANGS.hr, {
       warnEl = document.createElement('div');
       warnEl.id = 'lock-warn';
       warnEl.setAttribute('role', 'status');
-      warnEl.style.cssText = 'position:fixed;left:50%;top:56px;transform:translateX(-50%);z-index:2147482000;background:var(--bg3,#161a23);color:var(--text,#e7e9ef);border:1px solid var(--yellow,#f59e0b);border-radius:8px;padding:8px 14px;box-shadow:0 8px 28px #0007;font-size:13px;max-width:calc(100vw - 32px);';
+      warnEl.style.cssText = 'position:fixed;left:50%;top:56px;transform:translateX(-50%);z-index:2147482000;background:var(--bg3,#161a23);color:var(--text,#e7e9ef);border:1px solid var(--yellow,#f59e0b);border-radius:8px;padding:8px 14px;box-shadow:0 8px 28px #0007;font-size:13px;max-width:calc(calc(100vw / var(--uiz, 1)) - 32px);';
       document.body.appendChild(warnEl);
     }
     warnEl.textContent = '🔒 ' + tf('lock_warn', {n: Math.max(1, Math.ceil(left / 1000))});
@@ -580,6 +580,7 @@ Object.assign(LANGS.hr, {
     on('lk-message', 'change', e => savePrefs({message: e.target.value.slice(0, 300)}));
     on('lk-pin-set', 'click', () => pinForm(box, me));
     on('lk-pin-del', 'click', async () => {
+      if (!(await uiConfirm(t('ux_pin_remove_q'), {title: t('lk_pin_remove'), okText: t('remove'), danger: true}))) return;
       const r = await fetch('/api/auth/lock/pin', {method: 'DELETE'});
       if (r.ok) { showToast(t('lk_pin_removed'), 'success'); await refreshMe(); renderSettings(box); }
       else showToast(await apiError(r), 'error');
