@@ -2,6 +2,13 @@
 
 In general: replace the executable, AppImage or container image and keep the database and the encryption key. Database changes are additive, so the previous version still starts on the database after an upgrade. The notes below list what changes per version, newest first; see also the [changelog](../CHANGELOG.md).
 
+## Upgrading from v14.19.1
+
+- No database or setting changes.
+- Release assets keep their names; `container-digest.txt` is new and records the immutable image digest (`ghcr.io/.../wrm-pro@sha256:...`). Docker users can pull the version tag or that digest.
+- `SHA256SUMS.txt.sig` is still signed by the release key; the workflow now signs it in a separate job with `cmd/release-sign` built from source, and publishes only after the signature and container digest exist.
+- GitLab mirror: pushes to `main` and `v*` tags run the mirror immediately; other branches are mirrored by the daily run or a manual dispatch.
+
 ## Upgrading from v14.19.0
 
 - No database or setting changes.

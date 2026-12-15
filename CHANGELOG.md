@@ -1,3 +1,15 @@
+## [14.19.2] - 2026-12-15
+
+### Security
+- **The release signing key stays out of the build artifact's process.** `SHA256SUMS.txt` is signed in a separate `sign-release` job with the small maintainer tool `remote-manager/cmd/release-sign`, built from the repository source, instead of executing the downloaded WRM binary while `RELEASE_SIGNING_KEY` is in its environment. The tool checks the key against the built-in public key before writing the signature; the release is published only after the signature and the container digest are ready.
+- **Least-privilege pull-request builds.** The binary and AppImage build jobs use `contents: read`; release packages pass to the tag-only finalize job through short-lived workflow artifacts. Docker publishing moved to a tag-only `docker-publish` job with package and provenance permissions, so PR runs cannot push images.
+- **Container supply chain.** Both Dockerfile base images are pinned by digest (pulled through the mirror registry build argument). Release images are pushed with an SBOM, carry a GitHub/Sigstore provenance attestation in the registry, and their immutable digest is recorded in `container-digest.txt` in the release.
+- **GitLab mirror token only on trusted refs.** The mirror workflow runs on pushes to `main` and `v*` tags (other branches are mirrored by the daily run or a manual dispatch), not on arbitrary branch pushes.
+- **Narrower gitleaks allowlist.** Test files are scanned for secrets again; only the documented invented fixture literals and vendored third-party files are allowlisted.
+
+### Tests
+- `remote-manager/cmd/release-sign/main_test.go`: signature format, context, changed manifest and expected-public-key checks.
+
 ## [14.19.1] - 2026-12-15
 
 ### Fixed
