@@ -957,6 +957,9 @@ func aiWindowsDestructive(raw string) *aiBlock {
 		}
 		return &aiBlock{Rule: rule, Why: "Windows recovery, audit, registry or disk destruction: " + truncateStr(strings.TrimSpace(m), 80)}
 	}
+	if reWinShadowDelete.MatchString(raw) {
+		return &aiBlock{Rule: "protected_write", Why: "deletes Windows shadow copies"}
+	}
 	for _, segment := range looseSegments(raw) {
 		for i, word := range segment {
 			name := aiWindowsCommandName(word)
