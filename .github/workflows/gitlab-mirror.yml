@@ -1,8 +1,10 @@
 name: GitLab mirror
 
-# Keeps a GitLab copy of this repository up to date: every branch and v* tag, and a GitLab
-# release for every published GitHub release (its download links point to the signed GitHub
-# assets). Configure it once in the repository settings:
+# Keeps a GitLab copy of this repository up to date: main and every v* tag are mirrored on a
+# push (other branches on the daily safety net / manual run), and a GitLab release is created
+# for every published GitHub release (its download links point to the signed GitHub assets).
+# The workflow only runs from trusted refs (main, release tags, schedule, manual dispatch),
+# never from an arbitrary pushed branch while the GitLab token is available. Configure once:
 #   - variable GITLAB_MIRROR_URL   = https://gitlab.com/<group>/<project>.git
 #   - secret   GITLAB_MIRROR_TOKEN = GitLab access token with write_repository and api
 # Without them every run ends with a notice and changes nothing. build.yml starts this
@@ -10,7 +12,7 @@ name: GitLab mirror
 
 on:
   push:
-    branches: ['**']
+    branches: [main]
     tags: ['v*']
   delete:
   schedule:

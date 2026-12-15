@@ -2,6 +2,10 @@
 
 The [README](../README.md) shows the five latest versions. Earlier highlights are kept here, newest first; every change is in the [changelog](../CHANGELOG.md), and upgrade notes per version are in [UPGRADING.md](UPGRADING.md).
 
+## What's new in v14.16.0
+
+**Internal web apps as addons.** An addon can now show a web UI that runs on one of your servers and listens only on `127.0.0.1` there, and you use it only through WRM: WRM sign-in and 2FA, WRM users, roles and audit. An administrator picks the server per instance; WRM reaches the app over that SSH connection and shows it in a normal WRM window on its own origin, with live views over WebSocket. The app learns who you are and your role (viewer, operator, admin), changes can require a fresh confirmation, and a private addon never reaches the community registry.
+
 ## What's new in v14.15.9
 
 **Double-click opens a connection again.** A click in the connection tree redrew the whole tree, so in some browsers the second click of a double-click landed on a new element and nothing opened. The tree now opens a connection on the second click itself and redraws only when the selection changes.

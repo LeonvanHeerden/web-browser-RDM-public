@@ -3,7 +3,8 @@
 #   docker run -d -p 8080:8080 -v wrm-data:/data wrm-pro
 # Data (database, encryption key, recordings, self-signed certificate) lives in /data.
 
-FROM golang:1.27-alpine AS build
+ARG BASE_REGISTRY=docker.io/library
+FROM ${BASE_REGISTRY}/golang:1.27-alpine@sha256:116c17d8c68fa18fe4d06e6701246279c4640780f2b45d91282fa33b3bc8e3b1 AS build
 WORKDIR /src
 COPY remote-manager/go.mod remote-manager/go.sum ./
 RUN go mod download
@@ -11,7 +12,7 @@ COPY remote-manager/ ./
 ARG VERSION=dev
 RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X main.AppVersion=${VERSION}" -o /out/wrm .
 
-FROM node:26-alpine3.22
+FROM ${BASE_REGISTRY}/node:26-alpine3.22@sha256:c7932b9e5e337b0e733d6e16abc1b0e104759e8b05e59ed56586cce967d26dfe
 # Node runs the Bitwarden CLI. npm, corepack and yarn are only needed to install it, so they
 # are removed afterwards (their bundled modules would be outdated code in the image).
 LABEL org.opencontainers.image.title="Web Remote Manager PRO" \

@@ -13,12 +13,16 @@
 
 Manage **SSH terminals, SFTP / FTP / FTPS files and RDP / VNC desktops**, Git service comparison and deployment, jump hosts, proxies, tunnels, BMC and serial consoles, keys and credentials, inventory imports, server-to-server transfers, notifications and collaboration with voice. AI tools can inspect logs and services, diagnose problems, run permitted commands and propose file changes with read-only, approval or limited automatic modes. WRM also provides sharing roles, 2FA, audit logs and session recordings. Run WRM as one self-hosted binary, a Docker container or a Linux AppImage.
 
-**Current version: v14.19.1** · [Download](https://github.com/vedranius/web-browser-RDM-public/releases/latest) · [Release notes](RELEASE_NOTES.md) · [Changelog](CHANGELOG.md) · [Wiki](https://github.com/vedranius/web-browser-RDM-public/wiki) · [Security](SECURITY.md) · [Architecture](ARCHITECTURE.md)
+**Current version: v14.19.2** · [Download](https://github.com/vedranius/web-browser-RDM-public/releases/latest) · [Release notes](RELEASE_NOTES.md) · [Changelog](CHANGELOG.md) · [Wiki](https://github.com/vedranius/web-browser-RDM-public/wiki) · [Security](SECURITY.md) · [Architecture](ARCHITECTURE.md)
 
 <p align="center">
   <a href="docs/video/wrm-pro-overview.mp4"><img src="docs/video/wrm-pro-overview.jpg" alt="WRM PRO overview video (1:45): terminals, files, monitoring, logs, chains, security, keys and themes" width="720"></a>
   <br><sub>▶ <a href="docs/video/wrm-pro-overview.mp4">Watch the 1:45 overview</a>, recorded in a simulated demo installation with invented servers and data. Music is original and generated for this video.</sub>
 </p>
+
+## What's new in v14.19.2
+
+**A safer release chain.** Release checksums are now signed in a separate job by a small tool built from the repository source, never by executing a downloaded release binary while the signing key is present. Pull-request builds run with read-only tokens, container base images are pinned by digest, release images are pushed with an SBOM, provenance attestation and a recorded digest, and the GitLab mirror token is only available to trusted refs. Test files are scanned for secrets again, with only the invented fixture values allowlisted.
 
 ## What's new in v14.19.1
 
@@ -35,10 +39,6 @@ Manage **SSH terminals, SFTP / FTP / FTPS files and RDP / VNC desktops**, Git se
 ## What's new in v14.17.0
 
 **Server lists and background checks for addons.** An addon can now list your connections with chosen tags, together with its own fields per connection (connection menu → *Addon fields…*) and named secrets that only its app on the server receives. An addon with an internal app can also let WRM check that app in the background, keep 24 hours of history and state changes, and show all its instances on one panel.
-
-## What's new in v14.16.0
-
-**Internal web apps as addons.** An addon can now show a web UI that runs on one of your servers and listens only on `127.0.0.1` there, and you use it only through WRM: WRM sign-in and 2FA, WRM users, roles and audit. An administrator picks the server per instance; WRM reaches the app over that SSH connection and shows it in a normal WRM window on its own origin, with live views over WebSocket. The app learns who you are and your role (viewer, operator, admin), changes can require a fresh confirmation, and a private addon never reaches the community registry.
 
 ## 📜 License: free for personal use and as a work tool in companies
 
@@ -203,21 +203,21 @@ A short, fair comparison with tools sysadmins often use for the same job. It is 
 
    **Linux / macOS / FreeBSD / OpenBSD**
    ```bash
-   chmod +x wrm-pro-v14.19.1-linux-amd64
-   ./wrm-pro-v14.19.1-linux-amd64
+   chmod +x wrm-pro-v14.19.2-linux-amd64
+   ./wrm-pro-v14.19.2-linux-amd64
    ```
    On macOS, if Gatekeeper blocks the file: `xattr -d com.apple.quarantine wrm-pro-*-darwin-*`.
 
    **Windows** (PowerShell), or just double-click the `.exe`:
    ```powershell
-   .\wrm-pro-v14.19.1-windows-amd64.exe
+   .\wrm-pro-v14.19.2-windows-amd64.exe
    ```
 
    **Linux AppImage (x86_64 / ARM64)**
    ```bash
-   chmod +x wrm-pro-v14.19.1-linux-amd64.AppImage
-   ./wrm-pro-v14.19.1-linux-amd64.AppImage
-   # On ARM64 use wrm-pro-v14.19.1-linux-arm64.AppImage instead.
+   chmod +x wrm-pro-v14.19.2-linux-amd64.AppImage
+   ./wrm-pro-v14.19.2-linux-amd64.AppImage
+   # On ARM64 use wrm-pro-v14.19.2-linux-arm64.AppImage instead.
    ```
    Open **http://localhost:8080**. The AppImage runs in a terminal and binds to localhost by default; use `PORT` or `LISTEN_ADDR` to change that. Stop it with Ctrl+C. If FUSE is unavailable, run with `--appimage-extract-and-run`.
 
@@ -226,8 +226,8 @@ A short, fair comparison with tools sysadmins often use for the same job. It is 
    **Android (Termux)**
    ```bash
    pkg install wget
-   wget https://github.com/vedranius/web-browser-RDM-public/releases/download/v14.19.1/wrm-pro-v14.19.1-android-arm64
-   chmod +x wrm-pro-v14.19.1-android-arm64 && ./wrm-pro-v14.19.1-android-arm64
+   wget https://github.com/vedranius/web-browser-RDM-public/releases/download/v14.19.2/wrm-pro-v14.19.2-android-arm64
+   chmod +x wrm-pro-v14.19.2-android-arm64 && ./wrm-pro-v14.19.2-android-arm64
    ```
 
    **Docker**
@@ -1928,7 +1928,7 @@ Security events (`security.*`) are recorded even with `audit_enabled` off.
 
 ### GitLab mirror
 
-The project can be mirrored to a GitLab project by `.github/workflows/gitlab-mirror.yml` (`tools/gitlab-mirror.sh`). After every push, branch deletion and once a day it pushes every branch and every `v*` tag to GitLab and removes branches that are gone from GitHub (the default branch is never force-pushed, so a diverging GitLab `main` makes the run fail instead of being overwritten). For every published release `build.yml` starts it with the tag, and it creates the matching GitLab release whose download links point to the signed GitHub assets (`SHA256SUMS.txt`, `SHA256SUMS.txt.sig`, binaries).
+The project can be mirrored to a GitLab project by `.github/workflows/gitlab-mirror.yml` (`tools/gitlab-mirror.sh`). Pushes to `main` and `v*` tags run it immediately; other branches are mirrored by the daily run or a manual dispatch, so the GitLab token is never available to an arbitrary pushed branch. It pushes every branch and every `v*` tag to GitLab and removes branches that are gone from GitHub (the default branch is never force-pushed, so a diverging GitLab `main` makes the run fail instead of being overwritten). For every published release `build.yml` starts it with the tag, and it creates the matching GitLab release whose download links point to the signed GitHub assets (`SHA256SUMS.txt`, `SHA256SUMS.txt.sig`, binaries).
 
 To turn it on, add under *Settings → Secrets and variables → Actions* the repository variable `GITLAB_MIRROR_URL` (`https://gitlab.com/<group>/<project>.git`) and the secret `GITLAB_MIRROR_TOKEN` (a GitLab project or personal access token with `write_repository` and `api`, role Maintainer). Without them every run ends with a notice and changes nothing. The token is sent in an HTTP header, never in a URL. Treat the GitLab project as a read-only copy: changes made only on GitLab are overwritten or fail the next run. A fork mirrors nothing unless it sets its own variable and secret and changes the owner check in the workflow.
 
@@ -2968,6 +2968,7 @@ remote-manager/
   security_level.go  security levels: rules, preview and apply, deviations, the first-run and start-up level, HTTPS for sign-in
   security_posture.go  the security posture checks for Admin → Security
   releasesign.go  release signatures (ed25519 over SHA256SUMS.txt): verification for the self-update, -release-keygen/-sign/-verify
+  cmd/release-sign/main.go  release CI signer (same ed25519 format; signs SHA256SUMS.txt from stdin without executing a release binary)
   ai_engine.go    AI sessions: tool calls through the permission engine, approvals, kill switch, transcript, recording, the agent loop
   ai_policy.go    AI modes, mode rules (most restrictive wins), automatic-mode limits, the decision
   ai_classify.go  read-only command classifier and unreadable sensitive files
@@ -3162,7 +3163,7 @@ ARCHITECTURE.md              how WRM is built; extension plan status and touch p
 docs/brand/                  logo kit (SVG + PNG: mark, lockup, app icons, favicon, social preview)
 ```
 
-**CI/CD:** every push builds all 13 targets and the Docker image and runs the [security checks](SECURITY.md#continuous-security-checks). Pushing a tag `v*` creates a GitHub Release with all binaries, a macOS universal binary, Linux x86_64 / ARM64 AppImages `SHA256SUMS.txt` with its signature `SHA256SUMS.txt.sig` (repository secret `RELEASE_SIGNING_KEY`), a CycloneDX SBOM and GitHub build provenance, and publishes the image `ghcr.io/vedranius/wrm-pro`.
+**CI/CD:** every push builds all 13 targets and the Docker image and runs the [security checks](SECURITY.md#continuous-security-checks). Pull requests and branch builds use read-only tokens. Pushing a tag `v*` creates a GitHub Release with all binaries, a macOS universal binary, Linux x86_64 / ARM64 AppImages, `SHA256SUMS.txt` signed in a separate job by the small `cmd/release-sign` tool built from source (repository secret `RELEASE_SIGNING_KEY`; the workflow never executes a downloaded release binary with the key in its environment), a CycloneDX SBOM and GitHub build provenance. The container image is pushed with an SBOM, carries a registry provenance attestation, and its immutable digest is recorded in `container-digest.txt`; the release is published only after assets, signature and digest are ready.
 
 ---
 

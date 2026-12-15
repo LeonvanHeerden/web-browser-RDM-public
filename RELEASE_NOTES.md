@@ -1,6 +1,22 @@
-## Web Remote Manager PRO v14.19.1 — A stricter AI command check
+## Web Remote Manager PRO v14.19.2 - A safer release chain
 
-### Fixed
+### Security
+
+- **Release checksums are signed without executing a downloaded binary.** A separate `sign-release` job runs the small `cmd/release-sign` tool built from the repository source, checks the signing key against the built-in public key, and signs `SHA256SUMS.txt`; the release is published only after the signature and container digest exist.
+- **Pull requests build with read-only tokens.** Release binaries pass to the tag-only finalize job through short-lived workflow artifacts; Docker publishing is a tag-only job with the package and provenance permissions it needs.
+- **Pinned container bases and attested images.** Both Dockerfile base images are pinned by digest; release images are pushed with an SBOM, carry a GitHub/Sigstore provenance attestation in the registry, and their immutable digest is recorded in `container-digest.txt`.
+- **GitLab mirror token is only available on trusted refs.** Pushes to `main` and `v*` tags run the mirror immediately; other branches are covered by the daily or manual run.
+- **Secrets are scanned in test files again.** gitleaks now allowlists only the documented invented fixture literals instead of all `_test.go` files.
+
+### Upgrade
+
+Use WRM's update action or replace the executable/container with the matching [v14.19.2](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.19.2) download. No database or setting changes; see [UPGRADING](docs/UPGRADING.md).
+
+[Full changelog](CHANGELOG.md)
+
+## Included from v14.19.1 - A stricter AI command check
+
+#### Fixed
 
 - **Commands WRM cannot read are never read-only**: `$'…'` quoting, `$"…"`, `$[…]` and brace expansion such as `shado{w,}` hide what a command reads or runs. Such commands always ask, also in automatic mode with every command allowed, and so does `cat < /etc/shadow`.
 - **Blocked commands cannot be dressed up**: the administrator's blocked commands also match after `sudo -n`, `env`, `timeout`, `sh -c`, quotes and extra spaces.
@@ -9,7 +25,7 @@
 - **Windows file reads**: disguised paths (data streams, short names, links and junctions) are refused, and folder searches skip files that may hold secrets.
 - **Git deploys**: a repository or rollback record with a path that would leave the application folder is refused.
 
-### Upgrade
+#### Upgrade
 
 Use WRM's update action or replace the executable/container with the matching [v14.19.1](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.19.1) download. No database or setting changes; see [UPGRADING](docs/UPGRADING.md).
 
