@@ -44,7 +44,6 @@ type logPattern struct {
 	Rising   bool     `json:"rising,omitempty"`
 	firstAt  time.Time
 	lastAt   time.Time
-	times    []time.Time
 	fileSet  map[string]bool
 }
 

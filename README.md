@@ -13,12 +13,16 @@
 
 Manage **SSH terminals, SFTP / FTP / FTPS files and RDP / VNC desktops**, Git service comparison and deployment, jump hosts, proxies, tunnels, BMC and serial consoles, keys and credentials, inventory imports, server-to-server transfers, notifications and collaboration with voice. AI tools can inspect logs and services, diagnose problems, run permitted commands and propose file changes with read-only, approval or limited automatic modes. WRM also provides sharing roles, 2FA, audit logs and session recordings. Run WRM as one self-hosted binary, a Docker container or a Linux AppImage.
 
-**Current version: v14.18.0** · [Download](https://github.com/vedranius/web-browser-RDM-public/releases/latest) · [Release notes](RELEASE_NOTES.md) · [Changelog](CHANGELOG.md) · [Wiki](https://github.com/vedranius/web-browser-RDM-public/wiki) · [Security](SECURITY.md) · [Architecture](ARCHITECTURE.md)
+**Current version: v14.19.0** · [Download](https://github.com/vedranius/web-browser-RDM-public/releases/latest) · [Release notes](RELEASE_NOTES.md) · [Changelog](CHANGELOG.md) · [Wiki](https://github.com/vedranius/web-browser-RDM-public/wiki) · [Security](SECURITY.md) · [Architecture](ARCHITECTURE.md)
 
 <p align="center">
   <a href="docs/video/wrm-pro-overview.mp4"><img src="docs/video/wrm-pro-overview.jpg" alt="WRM PRO overview video (1:45): terminals, files, monitoring, logs, chains, security, keys and themes" width="720"></a>
   <br><sub>▶ <a href="docs/video/wrm-pro-overview.mp4">Watch the 1:45 overview</a>, recorded in a simulated demo installation with invented servers and data. Music is original and generated for this video.</sub>
 </p>
+
+## What's new in v14.19.0
+
+**Monitoring without an agent, and log patterns.** Tick servers and click *Start monitoring*: WRM reads them over SSH with read-only commands, and each card says why a server needs attention. Set your own limits, checks (services, containers, URLs, ports, processes, certificates) and log alerts, see history from 1 hour to 90 days and every event in one list. Logs → *Patterns* turns thousands of lines into a short list of messages with counts and trends; one click makes an alert from a pattern or asks the AI about it.
 
 ## What's new in v14.18.0
 
@@ -35,10 +39,6 @@ Manage **SSH terminals, SFTP / FTP / FTPS files and RDP / VNC desktops**, Git se
 ## What's new in v14.15.9
 
 **Double-click opens a connection again.** A click in the connection tree redrew the whole tree, so in some browsers the second click of a double-click landed on a new element and nothing opened. The tree now opens a connection on the second click itself and redraws only when the selection changes.
-
-## What's new in v14.15.8
-
-**Fewer rough edges under load and in shared rooms.** Error messages no longer show internal database details: a duplicate name answers *already exists*, a busy database asks you to try again. Several lists no longer hold two database connections at once, so many users at the same time cannot stall WRM. A shared room can no longer take more people than its limit or split newcomers into a room nobody else sees, and moving the mouse over a remote desktop no longer triggers the browser's paste prompt.
 
 ## 📜 License: free for personal use and as a work tool in companies
 
@@ -203,21 +203,21 @@ A short, fair comparison with tools sysadmins often use for the same job. It is 
 
    **Linux / macOS / FreeBSD / OpenBSD**
    ```bash
-   chmod +x wrm-pro-v14.18.0-linux-amd64
-   ./wrm-pro-v14.18.0-linux-amd64
+   chmod +x wrm-pro-v14.19.0-linux-amd64
+   ./wrm-pro-v14.19.0-linux-amd64
    ```
    On macOS, if Gatekeeper blocks the file: `xattr -d com.apple.quarantine wrm-pro-*-darwin-*`.
 
    **Windows** (PowerShell), or just double-click the `.exe`:
    ```powershell
-   .\wrm-pro-v14.18.0-windows-amd64.exe
+   .\wrm-pro-v14.19.0-windows-amd64.exe
    ```
 
    **Linux AppImage (x86_64 / ARM64)**
    ```bash
-   chmod +x wrm-pro-v14.18.0-linux-amd64.AppImage
-   ./wrm-pro-v14.18.0-linux-amd64.AppImage
-   # On ARM64 use wrm-pro-v14.18.0-linux-arm64.AppImage instead.
+   chmod +x wrm-pro-v14.19.0-linux-amd64.AppImage
+   ./wrm-pro-v14.19.0-linux-amd64.AppImage
+   # On ARM64 use wrm-pro-v14.19.0-linux-arm64.AppImage instead.
    ```
    Open **http://localhost:8080**. The AppImage runs in a terminal and binds to localhost by default; use `PORT` or `LISTEN_ADDR` to change that. Stop it with Ctrl+C. If FUSE is unavailable, run with `--appimage-extract-and-run`.
 
@@ -226,8 +226,8 @@ A short, fair comparison with tools sysadmins often use for the same job. It is 
    **Android (Termux)**
    ```bash
    pkg install wget
-   wget https://github.com/vedranius/web-browser-RDM-public/releases/download/v14.18.0/wrm-pro-v14.18.0-android-arm64
-   chmod +x wrm-pro-v14.18.0-android-arm64 && ./wrm-pro-v14.18.0-android-arm64
+   wget https://github.com/vedranius/web-browser-RDM-public/releases/download/v14.19.0/wrm-pro-v14.19.0-android-arm64
+   chmod +x wrm-pro-v14.19.0-android-arm64 && ./wrm-pro-v14.19.0-android-arm64
    ```
 
    **Docker**
@@ -831,6 +831,15 @@ WRM checks every saved connection in the background and shows the result in the 
 
 > **fail2ban / IDS:** the check is an ordinary connection without a login. Default fail2ban `sshd` filters do not count it, but the *aggressive* / *ddos* modes may. Add the WRM server to `ignoreip`, raise the interval, or untick monitoring for such hosts.
 
+### Monitoring: servers, limits, checks and events
+
+*📊 Monitoring → Servers* shows one card per SSH server.
+
+- **Without an agent** (default): tick servers or *Select shown* and click **Start monitoring**. Every minute (30 s to 1 h) WRM runs read-only commands over the connection's SSH account (`/proc`, `df`, `systemctl`, `ps`, `timedatectl`): CPU, memory, swap, load per core, I/O wait, disks and inodes, network rates, processes, TCP connections, failed units, pending reboot, clock sync and the busiest processes. A Zabbix agent (through SSH, the network route or a Zabbix server API) remains a choice per server.
+- **State and reasons:** *Healthy*, *Warning*, *Failed*, *Unverified* or *Not monitored*, with the reasons on the card (*Disk /var 91 % full (limit 85 %)*, *Check failed: nginx*, *Log alert: …*); counters on top filter the cards. A state change is an event and a notification (*Settings → Notifications*).
+- **Settings** per server (owner only): **alert limits** for warning and problem (CPU, memory, swap, disk, inodes, load per core; polls in a row for CPU and load; certificate days; pending reboot; a limit above 100 % turns the rule off), **checks** that run on the server itself (systemd service, Docker container, HTTP address with expected status, TCP port, process, TLS certificate; *Suggest from server*) and **log alerts** (file or `journal:unit`, text or regex, minimum lines, hold time; only lines added since the previous poll count).
+- **📈 History:** 1 h to 90 days per metric (average with the min-max band, hourly roll-ups kept 90 days), availability and the server's latest events. **Events** tab: every state change and log alert, newest first.
+
 ### Logs: viewer, search and log settings
 
 *Monitoring → Logs*, choose a server.
@@ -842,6 +851,7 @@ WRM checks every saved connection in the background and shows the result in the 
 - **Operators:** labels from the path patterns and fixed folders come first. With *Guess operators* on (default), a word that repeats across service and folder names is an operator unless it is the product (the first word of several names) or an environment word (`qa`, `test`, `dev`, `prod`, `bkp` …): `VideoX_NOVA`, `VideoX_NOVA2`, `novatv` and `INGEST_SFTP_novatv` give operators `nova` and `novatv`. Operators where one name starts with another (at least four letters) form a group; the operator filter offers the group (*nova (5) · nova, novatv*) and each member. Guessed operators are marked `≈`.
 - **Log tabs:** line numbers, level colours (a stack trace keeps the level of its line), highlighting of times, IPs, URLs, HTTP status codes, UUIDs and key=value pairs, **find** in the log (regex, case, ↑ ↓, *only matching lines*), level chips (errors, warnings, info, debug, other), **Follow** (new lines every 2.5 s; for the journal by cursor), *Load older lines*, *Go to line*, wrap, line numbers, copy, download and *open a terminal here*. Keys: `/` find, `n` / `N` next and previous hit, `g` go to line, `f` follow, `w` wrap.
 - **Search tab:** the search runs **on the server** (grep), so large and old logs are searched quickly: literal or regex, case, whole word, context lines, *From* / *To* in your date format with quick ranges (15 minutes to 30 days), the time zone of the logs, the selected or the shown files. Hits are sorted by time (either order) with level chips, a per-file filter and a timeline you can zoom. A click opens the file at that line.
+- **🧩 Patterns tab:** the last 1,000 to 50,000 lines per log of the ticked (or shown) logs grouped into templates (numbers, IPs, ids, times and quoted strings become placeholders) with count, level, first and last time, a 24-step timeline and *new*/*rising* marks. Per pattern: search all logs for its fixed text, **🔔 Alert on this** (adds a monitoring log alert for that file, text editable) and ask the AI; *Ask AI about these* sends the 40 most frequent.
 - **⚙ Log settings** (per server, only its owner can change them): scan paths, **main folders** for the folder tree, *Guess operators*, excluded names, **path patterns** that give operator and service labels (default `/home/*/{operator}/{service}/{logdir}/**`, `/srv/{operator}/{service}/{logdir}/**` …), extra log name patterns, depth, maximum files and age, time budget, rotated and compressed files, empty files, the systemd journal, systemd/Supervisor/Docker metadata, explicit folders and journal units, and the method (`auto`, `ssh`, `sftp`). Zabbix settings stay in the Zabbix dialog.
 - **🤖 AI log assistant:** a chat panel next to the logs that searches every discovered log with `search_logs`, reads around the hits and explains what failed, since when, how often and which services are affected. It is always read-only. Its chats are listed separately from terminal chats, with title, date and time.
 - **Date and time format:** EU (`dd.mm.yyyy hh:mm`) by default; ISO, US or the browser's locale in *Settings → Date and time format* (saved per browser).
@@ -2435,6 +2445,12 @@ All endpoints require a WRM session and effective owner/policy access. Mutating 
 | `POST /api/monitoring/logs/discover?id=…` | Discover logs now with the log settings (SSH, or SFTP as a fallback). |
 | `POST /api/monitoring/logs/grep?id=…` | `{files, q, regex, case, word, context, max, from, to, timezone}`: grep discovered files on the server; hits with path, line, text and parsed time. |
 | `GET /api/monitoring/logs/lines?id=…&path=…&mode=tail\|around\|since` | Lines of one discovered file: `n`, or `line`/`before`/`after`, or `bytes` (files) / `cursor` (journal) for following. |
+| `POST /api/monitoring/logs/patterns?id=…` | `{files, lines, level, timezone}`: group the last lines of discovered logs into templates with count, level, first/last time, timeline, `new` and `rising`. |
+| `GET /api/monitoring?spark=1` | Monitored SSH servers with config, latest sample (state, reasons, checks, log alerts, busiest processes), the last 30 CPU/memory values and the day's availability. |
+| `GET /api/monitoring/history?id=…&range=1h\|6h\|24h\|7d\|30d\|90d` | Series per metric `[time, avg, min, max]`, samples, availability and healthy share. |
+| `GET /api/monitoring/events?limit=&conn_id=` | State changes and log alerts of your servers, newest first. |
+| `POST /api/monitoring/bulk` | `{ids, enabled, interval}`: start or stop monitoring of up to 500 of your SSH servers. |
+| `POST /api/monitoring/services/discover?id=…` | Running services, containers and listening ports of the server, as check suggestions (owner only). |
 | `GET /api/git/medium` | Runtime/import/dependency status and tool SHA-256; the running `operation` (op, user, start), the caller's `steps` with times, `pending_config` / `pending_ssh`, `running_since`, `last_exit` and `output_policy`. |
 | `GET /api/git/medium/activity?limit=&output=1` | Medium activity log (newest first): time, user, operation, result, duration, detail, error, steps and, per `medium_log_output`, redacted output. Users see their own and shared rows. |
 | `GET /api/git/medium/log` | Live output (redacted) of the caller's running operation and original-tool process, per `medium_log_output`. |
