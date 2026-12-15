@@ -14,6 +14,7 @@ import (
 func TestV1262FullAccessAlwaysAsks(t *testing.T) {
 	e := newMCPEnv(t)
 	t.Setenv("WRM_AI_BLOCKED_COMMANDS", "touch *blocked*")
+	t.Setenv("WRM_AI_FULL_ACCESS_BLOCKED", "ask")
 	scopes := []string{"read_logs", "run_with_approval", "edit_file_with_approval", "full_access"}
 	// the administrator has not allowed it
 	body := map[string]interface{}{"name": "x", "conn_ids": []int{e.connID}, "mode": "ask", "scopes": scopes}
@@ -45,10 +46,10 @@ func TestV1262FullAccessAlwaysAsks(t *testing.T) {
 	if isErr || !aiFileExists(filepath.Join(e.host.home, "blocked-ok")) || len(asked) != 1 || !strings.Contains(asked[0], "FULL ACCESS") {
 		t.Fatalf("blocked command with full access: %v %s %v", isErr, text, asked)
 	}
-	// the built-in destructive list asks too (declined here, so nothing runs)
+	// the core destructive class stays refused even under full access
 	decision = "decline"
 	text, isErr = c.call("run_command", map[string]interface{}{"session_id": sid, "command": "rm -rf --no-preserve-root /", "reason": "x"})
-	if !isErr || len(asked) != 2 || !strings.Contains(asked[1], "rm -rf") || !strings.Contains(text, "Not run yet") {
+	if !isErr || len(asked) != 1 || !strings.Contains(text, "blocked") {
 		t.Fatalf("destructive command with full access: %v %s", isErr, text)
 	}
 	// secret files even when the policy blocks them
@@ -57,13 +58,13 @@ func TestV1262FullAccessAlwaysAsks(t *testing.T) {
 	os.MkdirAll(filepath.Join(e.host.home, ".aws"), 0o700)
 	writeHostFile(t, e.host, ".aws/credentials", "region = eu-west-1\naws_secret_access_key = zzSECRETzz123456\n")
 	text, isErr = c.call("read_file", map[string]interface{}{"session_id": sid, "path": "~/.aws/credentials"})
-	if isErr || !strings.Contains(text, "eu-west-1") || strings.Contains(text, "zzSECRETzz123456") || len(asked) != 3 {
+	if isErr || !strings.Contains(text, "eu-west-1") || strings.Contains(text, "zzSECRETzz123456") || len(asked) != 2 {
 		t.Fatalf("secret file with full access: %v %s", isErr, text)
 	}
 	// the administrator turns it off: refused again, without asking
 	t.Setenv("WRM_AI_FULL_ACCESS", "0")
 	text, isErr = c.call("run_command", map[string]interface{}{"session_id": sid, "command": "touch ~/blocked-2", "reason": "x"})
-	if !isErr || aiFileExists(filepath.Join(e.host.home, "blocked-2")) || len(asked) != 3 || !strings.Contains(text, "full access") {
+	if !isErr || aiFileExists(filepath.Join(e.host.home, "blocked-2")) || len(asked) != 2 || !strings.Contains(text, "full access") {
 		t.Fatalf("after the policy is off: %v %s", isErr, text)
 	}
 }

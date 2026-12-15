@@ -28,6 +28,7 @@ func fullAccessCall(t *testing.T, e *mcpEnv, file string) (asked []string, text 
 func TestV1263FullAccessModeAll(t *testing.T) {
 	e := newMCPEnv(t)
 	t.Setenv("WRM_AI_BLOCKED_COMMANDS", "touch *blocked*")
+	t.Setenv("WRM_AI_FULL_ACCESS_BLOCKED", "ask")
 	if getSetting("ai_full_access_mode") != "all" {
 		t.Fatalf("default mode: %q", getSetting("ai_full_access_mode"))
 	}
@@ -63,6 +64,7 @@ func TestV1263FullAccessModeConnection(t *testing.T) {
 func TestV1263FullAccessModeUser(t *testing.T) {
 	e := newMCPEnv(t)
 	t.Setenv("WRM_AI_BLOCKED_COMMANDS", "touch *blocked*")
+	t.Setenv("WRM_AI_FULL_ACCESS_BLOCKED", "ask")
 	// not allowed while the administrator has not chosen this mode
 	if code, v := e.user.aiDo("POST", "/api/mcp/full-access", map[string]bool{"on": true}); code != 403 {
 		t.Fatalf("switch without the policy: %d %v", code, v)

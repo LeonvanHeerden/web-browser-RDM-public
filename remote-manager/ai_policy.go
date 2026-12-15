@@ -350,7 +350,7 @@ func aiUserFullAccess(userID int) bool {
 // The administrator's own blocked commands (ai_blocked_commands, rule admin_pattern) stay
 // refused when ai_full_access_blocked = deny.
 func aiFullAccessDecision(dec aiDecision, mode string) aiDecision {
-	if dec.Action != aiDeny || mode == aiModeReadOnly || oneOf(dec.Rule, "mode", "scope") || dec.Rule == "admin_pattern" && aiBlockedStaysDenied() {
+	if dec.Action != aiDeny || mode == aiModeReadOnly || oneOf(dec.Rule, "mode", "scope") || dec.Rule == "admin_pattern" && aiBlockedStaysDenied() || aiCoreDestructive(dec.Rule) {
 		return dec
 	}
 	base := dec.BaseRule
@@ -358,6 +358,21 @@ func aiFullAccessDecision(dec aiDecision, mode string) aiDecision {
 		base = dec.Rule
 	}
 	return aiDecision{Action: aiApprove, Rule: "full_access", BaseRule: base, Reason: "⚠ FULL ACCESS: WRM normally refuses this (" + dec.Reason + "); it runs only if the user approves it"}
+}
+
+// aiCoreDestructive is the non-overridable core class: full access never turns these into
+// approvals. Power is included when the administrator has not allowed power commands; the
+// administrator's own blocked list stays controlled by ai_full_access_blocked.
+func aiCoreDestructive(rule string) bool {
+	switch rule {
+	case "rm_root", "mv_root", "chmod_root", "mkfs", "partition", "dd_disk", "shred_disk", "fork_bomb",
+		"isolate", "ssh_lockout", "kill_init", "audit_off", "crontab_r", "root_account", "protected_write",
+		"pipe_shell", "wrm_recovery", "windows_recursive_delete", "nested":
+		return true
+	case "power":
+		return getSetting("ai_allow_power") != "ask"
+	}
+	return false
 }
 
 // aiRuleIsDestructive reports whether a decision rule is one of the always-sensitive

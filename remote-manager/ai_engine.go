@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"path"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -1035,6 +1036,11 @@ func (s *aiSession) CallTool(ctx context.Context, call aiToolCall) aiToolResult 
 		s.denials++
 		s.mu.Unlock()
 		s.audit(nil, "ai.tool_denied", map[string]interface{}{"tool": call.Name, "rule": dec.Rule, "reason": dec.Reason})
+		if aiRuleIsDestructive(dec.Rule) || dec.Rule == "nested" {
+			s.audit(nil, "ai.destructive_blocked", map[string]interface{}{"tool": call.Name, "rule": dec.Rule,
+				"command": redactText(truncateStr(nonEmpty(pl.Act.Command, pl.Display), 500))})
+			aiBlastDestructiveBlock(s.UserID, s.Username, s.TokenID, dec.Rule)
+		}
 		return fail("Denied by WRM: " + dec.Reason + "." + aiDenyHint(dec) + " Do not try to work around this; explain to the user what you would need.")
 	case aiApprove:
 		var r aiApprovalResult
@@ -1138,6 +1144,52 @@ func (s *aiSession) CallTool(ctx context.Context, call aiToolCall) aiToolResult 
 
 // mcpAutoMu serialises changes to an AI connection's automatic-mode budget and window.
 var mcpAutoMu sync.Mutex
+
+// Cross-server blast-radius budget for blocked destructive actions. Repeated attempts in a
+// short window raise an administrator alert and throw the global AI kill switch.
+var aiBlast = struct {
+	sync.Mutex
+	hits    map[int][]time.Time
+	alerted map[int]time.Time
+}{hits: map[int][]time.Time{}, alerted: map[int]time.Time{}}
+
+const aiBlastLimit = 5
+
+var aiBlastWindow = 2 * time.Minute
+
+func aiBlastDestructiveBlock(userID int, username string, tokenID int64, rule string) {
+	if userID <= 0 {
+		return
+	}
+	now := time.Now()
+	aiBlast.Lock()
+	cut := now.Add(-aiBlastWindow)
+	list := aiBlast.hits[userID][:0]
+	for _, t := range aiBlast.hits[userID] {
+		if t.After(cut) {
+			list = append(list, t)
+		}
+	}
+	list = append(list, now)
+	aiBlast.hits[userID] = list
+	n := len(list)
+	fire := n >= aiBlastLimit && now.Sub(aiBlast.alerted[userID]) > aiBlastWindow
+	if fire {
+		aiBlast.alerted[userID] = now
+	}
+	aiBlast.Unlock()
+	if !fire {
+		return
+	}
+	if _, err := setSetting("ai_kill_switch", "1"); err == nil {
+		aiKillAll(0, "kill switch: repeated blocked destructive AI attempts")
+	}
+	in := alertInput{Action: "ai.destructive_blocked", Username: nonEmpty(username, usernameOf(userID)), Target: rule,
+		Details: map[string]interface{}{"rule": rule, "attempts": n, "mcp_grant": tokenID}}
+	raiseAlert("ai_destructive_burst", in,
+		"Repeated blocked destructive AI attempts by "+in.Username+" ("+strconv.Itoa(n)+" in "+aiBlastWindow.String()+"): the AI kill switch was turned on",
+		"Ponovljeni blokirani destruktivni AI pokušaji korisnika "+in.Username+" ("+strconv.Itoa(n)+" u "+aiBlastWindow.String()+"): AI prekidač je uključen", true)
+}
 
 // persistAutoLimits writes the session's automatic-mode counters back to its AI
 // connection. reserveAutoLocked already does this for each consumed MCP action; this helper

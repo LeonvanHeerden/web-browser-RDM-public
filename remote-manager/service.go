@@ -2,7 +2,10 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -603,6 +606,45 @@ type localBinary struct {
 	Version string `json:"version"`
 }
 
+// verifyLocalBinary verifies a candidate in the binary folder against the release's signed
+// SHA256SUMS.txt and SHA256SUMS.txt.sig next to it before WRM probes or executes it. A
+// binary dropped into the folder without a valid project signature is refused.
+func verifyLocalBinary(path string) error {
+	keys := releaseTrustedKeys()
+	if len(keys) == 0 {
+		return fmt.Errorf("no release signing key is trusted for a local binary switch")
+	}
+	dir := filepath.Dir(path)
+	sums, err := os.ReadFile(filepath.Join(dir, checksumsAsset))
+	if err != nil {
+		return fmt.Errorf("no %s next to the binary: %w", checksumsAsset, err)
+	}
+	sig, err := os.ReadFile(filepath.Join(dir, checksumsAsset+releaseSignatureExt))
+	if err != nil {
+		return fmt.Errorf("no release signature next to the binary: %w", err)
+	}
+	if _, err := verifyReleaseSignature(checksumsAsset, sums, sig, keys); err != nil {
+		return fmt.Errorf("local binary folder is not signed by this project: %w", err)
+	}
+	want, ok := parseChecksums(bytes.NewReader(sums))[filepath.Base(path)]
+	if !ok {
+		return fmt.Errorf("the binary is not listed in the signed checksums file")
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return err
+	}
+	if got := hex.EncodeToString(h.Sum(nil)); got != want {
+		return fmt.Errorf("the binary does not match the signed checksum")
+	}
+	return nil
+}
+
 // findNewerBinary returns the newest wrm-pro-v<semver>-<os>-<arch>[.exe] in dir that is newer
 // than current and answers -version with the version in its name. Files of other platforms,
 // older or equal versions, the running binary itself and files that do not answer correctly
@@ -627,6 +669,9 @@ func findNewerBinary(dir, current, self string, labels []string) *localBinary {
 	}
 	sort.SliceStable(found, func(i, j int) bool { return compareSemver(found[i].Version, found[j].Version) > 0 })
 	for _, f := range found {
+		if err := verifyLocalBinary(f.Path); err != nil {
+			continue
+		}
 		makeExecutable(f.Path)
 		answer, err := probeBinaryVersion(f.Path)
 		if err == nil && versionAnswerMatches(answer, f.Version) {

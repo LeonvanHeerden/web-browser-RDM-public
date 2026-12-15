@@ -20,6 +20,7 @@ services:
     environment:
       HTTPS_SELF_SIGNED: "1"     # remove when a TLS reverse proxy is in front (then set WRM_TRUST_PROXY: "1")
       WRM_TURN_RELAY_PORTS: "49160-49200"
+      WRM_TURN_BIND: "0.0.0.0"   # the container publishes TURN 3478 to other computers
       # Voice relay from a container needs the IPv4 address browsers reach this host at:
       WRM_TURN_PUBLIC_IP: "${WRM_TURN_PUBLIC_IP:-}"
       # Optional: your own encryption key as a Docker secret instead of the generated key file
