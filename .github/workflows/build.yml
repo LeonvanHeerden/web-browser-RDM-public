@@ -427,7 +427,7 @@ jobs:
           fi
           "$LIPO" -create "wrm-pro-${BASE}-darwin-amd64" "wrm-pro-${BASE}-darwin-arm64" -output "$OUT"
           file "$OUT"
-          gh release upload "${GITHUB_REF_NAME}" wrm-pro-* *.AppImage --repo "$GITHUB_REPOSITORY" --clobber
+          gh release upload "${GITHUB_REF_NAME}" ./wrm-pro-* ./*.AppImage --repo "$GITHUB_REPOSITORY" --clobber
 
       - name: SHA-256 checksums
         run: |
