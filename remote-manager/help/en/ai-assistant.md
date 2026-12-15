@@ -14,7 +14,8 @@ Click **AI** in the title bar of an SSH terminal or file manager (or **✦ AI** 
 The model never gets a shell. It can only call WRM's tools (system info, read file, list directory, logs, journal, services, packages, processes, disk, network, run command, write and edit file). The **server-side permission engine** decides about every call:
 - **Read-only:** only reads.
 - **Ask:** every change shows the exact command or a diff; you **Approve**, **Edit** or **Deny**.
-- **Automatic within limits:** an allow list with a time and action limit you opt into.
+- **Automatic within limits:** an allow list with a time and action limit you opt into (new installations keep AI connections to read-only and ask until an administrator allows automatic mode).
+- **Full access** never overrides the core destructive class: wiping disks or protected data, disabling audit or SSH access, deleting backups and WRM's own recovery stay refused; repeated blocked destructive attempts stop AI and alert administrators.
 Only a command, a PowerShell script or a file's new content can be edited; reads, transfers and addon calls are approved as shown.
 A command WRM cannot read with certainty (for example `$'…'` quoting, brace expansion such as `file{a,b}`, or input redirection from a sensitive file) is never treated as read-only and always asks.
 Destructive commands are refused unless an administrator allows them, and secrets in output are masked. Destructive commands and addon changes are always approved in WRM itself, with step-up when the administrator requires it.
