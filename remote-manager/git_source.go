@@ -473,8 +473,36 @@ func (p *gitProvider) commitDate(project, sha string) string {
 	return dateOnly(v.Commit.Committer.Date)
 }
 
+// gitTreePathsOK refuses a listing with a path that must not become a server path
+// (absolute, .., backslash, control characters): the repository host, or whoever can push
+// to the repository, writes these names, and deploys join them to the target directory.
+func gitTreePathsOK[V any](project string, m map[string]V) error {
+	for rel := range m {
+		if !validRepoRel(rel) {
+			return fmt.Errorf("%s: the repository holds an unsafe file path %q; nothing is deployed from this commit", project, truncateStr(rel, 120))
+		}
+	}
+	return nil
+}
+
+// validRepoRel is validBundleRel without tabs, which separate fields in the deploy scripts.
+func validRepoRel(rel string) bool {
+	return validBundleRel(rel) && !strings.ContainsRune(rel, '\t')
+}
+
 // rawTree lists every file of a commit: path → blob ID.
 func (p *gitProvider) rawTree(project, commit string) (map[string]string, error) {
+	m, err := p.rawTreeUnchecked(project, commit)
+	if err == nil {
+		err = gitTreePathsOK(project, m)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return m, nil
+}
+
+func (p *gitProvider) rawTreeUnchecked(project, commit string) (map[string]string, error) {
 	out := map[string]string{}
 	if p.kind == "gitea" {
 		return p.giteaTree(project, commit)
@@ -671,6 +699,10 @@ func (p *gitProvider) tree(sourceID int, project, commit string) (map[string]str
 	if db.QueryRow(`SELECT data FROM git_trees WHERE source_id=? AND project=? AND commit_id=?`, sourceID, project, commit).Scan(&data) == nil {
 		m := map[string]string{}
 		if json.Unmarshal([]byte(data), &m) == nil {
+			// a listing cached by an older version was not checked
+			if err := gitTreePathsOK(project, m); err != nil {
+				return nil, err
+			}
 			return m, nil
 		}
 	}

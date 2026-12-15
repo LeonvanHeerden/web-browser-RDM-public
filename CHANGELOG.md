@@ -1,3 +1,16 @@
+## [14.19.1] - 2026-12-15
+
+### Fixed
+- **AI command parser fails closed.** `$'…'` (ANSI-C quoting, escapes such as `\x2f` hide a path), `$"…"` and `$[…]` make a command unparseable; unquoted brace expansion (`shado{w,}`, `{1..9}`) makes it opaque. Such commands are never read-only and ask in automatic mode, also with `*` in the allow list.
+- **Input redirection in automatic mode.** `cat < /etc/shadow` is checked against the sensitive files like an argument; before, the automatic mode ignored input redirections.
+- **Blocked commands per simple command.** `ai_blocked_commands` patterns are compared with the raw line and with every simple command after quotes, extra spaces and wrappers (`sudo -n`, `env`, `timeout`, `nice`, `xargs`, `sh -c`) are removed.
+- **Approval edits only for commands.** Only a shell command, a PowerShell script or a file's new content can be edited in an approval; reads, transfers and addon calls are approved as shown, and the server ignores an edit for them.
+- **Windows file reads.** `win_files` refuses alternate data streams, 8.3 short names, trailing dots, `.`/`..` components and paths through links or junctions; folder searches skip files that may hold secrets (the same list as single files).
+- **AI writes and transfers.** A write goes to the checked real path and refuses a symbolic link in its place or a directory that now leads elsewhere (no-clobber for a new file). A transfer re-checks that the source is still the regular file and the destination directory still the checked one, and creates its temporary file exclusively.
+- **Git paths.** Repository tree listings (also cached ones) with absolute, `..`, backslash, tab or control-character paths are refused before a deploy; environment rollback refuses a deploy manifest with such paths or with tabs or line breaks in a directory's mode or owner, and install rollbacks skip such paths from `updates.jsonl`.
+- Journal unit names are shell-quoted in log search, log patterns and monitoring log reads.
+- Tests: `v14191_parser_test.go`.
+
 ## [14.19.0] - 2026-12-15
 
 ### Added

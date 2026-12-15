@@ -191,7 +191,36 @@ func aiWinPath(p string) (string, error) {
 	if strings.ContainsAny(p, "\x00\r\n*?\"<>|") || len(p) > 1024 {
 		return "", fmt.Errorf("invalid path")
 	}
+	// Forms that name a file other than the text says are refused, so the sensitive
+	// file patterns see the real name: alternate data streams (web.config::$DATA),
+	// 8.3 short names (C:\WINDOW~1), trailing dots or spaces that Windows drops
+	// (web.config.), and . or .. components.
+	if strings.Contains(p[2:], ":") {
+		return "", fmt.Errorf("alternate data streams (file:stream) are not supported")
+	}
+	for _, part := range strings.Split(p[3:], `\`) {
+		switch {
+		case part == "." || part == "..":
+			return "", fmt.Errorf("use a path without . or .. components")
+		case reWinShortName.MatchString(part):
+			return "", fmt.Errorf("use the long file name instead of the short name %s", part)
+		case part != "" && strings.TrimRight(part, ". ") != part:
+			return "", fmt.Errorf("a path component must not end with a dot or a space")
+		}
+	}
 	return p, nil
+}
+
+var reWinShortName = regexp.MustCompile(`~[0-9]`)
+
+// psWinReadDenyFilter is a PowerShell condition on $_.FullName that is true for a file the
+// assistant may read: listings and searches leave out the files of aiWinReadDeny.
+func psWinReadDenyFilter() string {
+	var res []string
+	for _, r := range aiWinReadDeny {
+		res = append(res, psQuote(strings.TrimPrefix(r.re.String(), "(?i)")))
+	}
+	return "$f = $_.FullName; -not (@(" + strings.Join(res, ", ") + ") | Where-Object { $f -match $_ })"
 }
 
 var aiWinLevels = map[string]string{"critical": "1", "error": "1,2", "warning": "1,2,3", "information": "1,2,3,4,0", "": ""}
@@ -319,13 +348,16 @@ Get-NetTCPConnection -State Listen | Sort-Object LocalPort | Select-Object Local
 		if in.Recurse || g != "" {
 			rec = " -Recurse"
 		}
-		script := "$p = " + psQuote(p) + "\nif (-not (Test-Path -LiteralPath $p)) { throw ('No such file or folder: ' + $p) }\n$i = Get-Item -LiteralPath $p -Force\n'WRM-REAL ' + $i.FullName\n" +
+		script := "$p = " + psQuote(p) + "\nif (-not (Test-Path -LiteralPath $p)) { throw ('No such file or folder: ' + $p) }\n$i = Get-Item -LiteralPath $p -Force\n" +
+			// a link or junction on the way would hide the real file from the checks
+			"$x = $i; while ($x) { if ($x.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw ('The path goes through a link or junction: ' + $x.FullName + '. Use the real path.') }; if ($x.PSIsContainer) { $x = $x.Parent } else { $x = $x.Directory } }\n" +
+			"'WRM-REAL ' + $i.FullName\n" +
 			"if ($i.PSIsContainer) {\n"
 		if g == "" {
 			script += "  $inc = " + inc + "\n  Get-ChildItem -LiteralPath $p -Force" + rec + " -ErrorAction SilentlyContinue | Where-Object { $n = $_.Name; @($inc | Where-Object { $n -like $_ }).Count -gt 0 } | Sort-Object LastWriteTime -Descending | Select-Object -First " + strconv.Itoa(limit) +
 				" | Format-Table Mode, LastWriteTime, @{n='Size KB';e={if (-not $_.PSIsContainer) {[math]::Round($_.Length/1KB,1)}}}, FullName -AutoSize\n"
 		} else {
-			script += "  Get-ChildItem -LiteralPath $p -Force -Recurse -File -Include " + incSearch + " -ErrorAction SilentlyContinue | Where-Object { $_.Length -lt 200MB } | Select-String -SimpleMatch -Pattern " + psQuote(g) +
+			script += "  Get-ChildItem -LiteralPath $p -Force -Recurse -File -Include " + incSearch + " -ErrorAction SilentlyContinue | Where-Object { $_.Length -lt 200MB } | Where-Object { " + psWinReadDenyFilter() + " } | Select-String -SimpleMatch -Pattern " + psQuote(g) +
 				" -ErrorAction SilentlyContinue | Select-Object -First " + strconv.Itoa(limit) + " | ForEach-Object { '{0}:{1}: {2}' -f $_.Path, $_.LineNumber, $_.Line.Trim() }\n"
 		}
 		script += "} else {\n  'File: {0}  ({1:N0} bytes, changed {2:yyyy-MM-dd HH:mm:ss})' -f $i.FullName, $i.Length, $i.LastWriteTime\n"

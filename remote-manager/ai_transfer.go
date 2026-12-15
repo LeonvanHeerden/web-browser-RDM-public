@@ -56,13 +56,23 @@ func (s *aiSession) transferRun(ctx context.Context, pl *aiPlanned) (string, int
 		return fail(fmt.Errorf("destination SFTP: %v", err))
 	}
 	defer df.Close()
+	// Both paths were checked as real paths: a link swapped in since then is refused.
+	if st, err := sf.Lstat(pl.FromPath); err != nil || !st.Mode().IsRegular() {
+		return fail(fmt.Errorf("%s is no longer a regular file (a link or something else is in its place)", pl.FromPath))
+	}
+	if real, err := sf.RealPath(pl.FromPath); err != nil || real != pl.FromPath {
+		return fail(fmt.Errorf("%s now leads to another file", pl.FromPath))
+	}
+	if real, err := df.RealPath(path.Dir(pl.Path)); err != nil || real != path.Dir(pl.Path) {
+		return fail(fmt.Errorf("the directory %s now leads elsewhere", path.Dir(pl.Path)))
+	}
 	in, err := sf.Open(pl.FromPath)
 	if err != nil {
 		return fail(fmt.Errorf("open %s: %v", pl.FromPath, err))
 	}
 	defer in.Close()
 	tmp := path.Join(path.Dir(pl.Path), ".wrm-transfer-"+randomToken(6))
-	out, err := df.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC)
+	out, err := df.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL)
 	if err != nil {
 		return fail(fmt.Errorf("create in %s: %v", path.Dir(pl.Path), err))
 	}

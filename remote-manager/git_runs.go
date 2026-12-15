@@ -1292,7 +1292,8 @@ func (run *gitRun) rollbackItem(it *gitRunItem) error {
 	var restored, deleted, check []string
 	for _, rel := range files {
 		rel = cleanRel(rel)
-		if rel == "" || strings.HasPrefix(rel, "..") || toolFiles[rel] {
+		// the list comes from the server (updates.jsonl, backup listing): never a path outside
+		if rel == "" || !validRepoRel(rel) || toolFiles[rel] {
 			continue
 		}
 		_, exists := sr.Files[rel]

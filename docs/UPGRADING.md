@@ -2,6 +2,13 @@
 
 In general: replace the executable, AppImage or container image and keep the database and the encryption key. Database changes are additive, so the previous version still starts on the database after an upgrade. The notes below list what changes per version, newest first; see also the [changelog](../CHANGELOG.md).
 
+## Upgrading from v14.19.0
+
+- No database or setting changes.
+- AI sessions: commands with `$'…'`, `$"…"`, `$[…]` or brace expansion (`file{a,b}`) now always need approval, also in automatic mode with `*` allowed; rewrite them with plain quotes and full paths to run them automatically. Read approvals can no longer be edited.
+- `win_files` refuses 8.3 short names, alternate data streams and paths through links or junctions: use the real long path.
+- A Git repository with unsafe file paths (absolute, `..`, backslash, tab) can no longer be deployed; a cached listing of such a commit is refused too.
+
 ## Upgrading from v14.18.0
 
 - New tables `monitor_events` and `monitor_rollups` (created on start); `monitor_profiles` and `monitor_samples` are unchanged. v14.18.0 still starts on the database and ignores the new configuration fields.

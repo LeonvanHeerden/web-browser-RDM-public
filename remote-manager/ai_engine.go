@@ -1055,8 +1055,8 @@ func (s *aiSession) CallTool(ctx context.Context, call aiToolCall) aiToolResult 
 		if r.Edited {
 			// Apply approved edits first; every approved plan is re-evaluated below,
 			// whether or not its command or content changed.
-			if pl.Transfer {
-				// a transfer cannot be edited (Resolve ignores edits)
+			if !aiPlanEditable(pl) {
+				// a transfer, an addon call or a read cannot be edited (Resolve ignores edits)
 			} else if pl.Write {
 				pl.NewText = r.Content
 				pl.Diff = aiUnifiedDiff(pl.Path, pl.Old, pl.NewText, pl.OldHash == "new")
@@ -1156,7 +1156,7 @@ func (s *aiSession) run(ctx context.Context, call aiToolCall, pl *aiPlanned) aiT
 	} else if pl.Transfer {
 		out, code, err = s.transferRun(ctx, pl)
 	} else if pl.Write {
-		out, code, err = s.exec(ctx, aiWriteScript(pl.Path, pl.OldHash), pl.NewText, 0)
+		out, code, err = s.exec(ctx, aiWriteScript(nonEmpty(pl.Act.Path, pl.Path), pl.OldHash), pl.NewText, 0)
 		if err == nil && code == 0 {
 			// the file edit history keeps the diff of what the assistant wrote (#129)
 			max := fileEditMax()
@@ -1261,7 +1261,7 @@ func (s *aiSession) requestApproval(ctx context.Context, call aiToolCall, pl *ai
 	} else {
 		a.Command = pl.Act.Command
 	}
-	a.key, a.NoEdit, a.call, a.pl = aiApprovalKey(call.Name, pl), pl.NoEdit, call, pl
+	a.key, a.NoEdit, a.call, a.pl = aiApprovalKey(call.Name, pl), !aiPlanEditable(pl), call, pl
 	s.mu.Lock()
 	for id, old := range s.pending {
 		// the AI repeats a call that is still waiting to be approved later: ask once, here
@@ -1441,6 +1441,16 @@ func (s *aiSession) resolveVia(approvalID string, userID int, approve bool, comm
 	}
 	a.ch <- r
 	return nil
+}
+
+// aiPlanEditable reports whether the user may edit a call before approving it. Only a
+// shell command, a PowerShell script and a file's new content can be edited: an edited
+// read, transfer or addon call would run a command that was evaluated as something else.
+func aiPlanEditable(pl *aiPlanned) bool {
+	if pl.NoEdit || pl.Transfer || pl.Host != nil {
+		return false
+	}
+	return pl.Write || pl.Act.Kind == "command" || pl.Act.Kind == "powershell"
 }
 
 // recheckMode applies policy changes made while the session runs: a mode that is no

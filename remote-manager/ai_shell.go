@@ -42,12 +42,13 @@ type shParsed struct {
 	Background bool
 	Vars       bool // $NAME / ${NAME} expansions
 	Glob       bool // unquoted * ? [
+	Brace      bool // unquoted brace expansion: a{b,c} or {1..9}
 	Err        string
 }
 
 // opaque reports whether the command hides what it runs.
 func (p shParsed) opaque() bool {
-	return p.Subst || p.Heredoc || p.Group || p.Background || p.Err != ""
+	return p.Subst || p.Heredoc || p.Group || p.Background || p.Brace || p.Err != ""
 }
 
 func isAllDigits(s string) bool {
@@ -117,6 +118,10 @@ func shParse(cmd string) shParsed {
 		// rs[i] == '$'
 		if i+1 < n {
 			switch c := rs[i+1]; {
+			case !quoted && (c == '\'' || c == '"' || c == '['):
+				// $'…' decodes escapes (\x2f is /), $"…" translates, $[…] is arithmetic:
+				// what runs cannot be read from the text, so the command is not understood.
+				p.Err = "ANSI-C or locale quoting ($'…', $\"…\") and $[…] are not supported"
 			case c == '(':
 				p.Subst = true
 			case c == '{' || c == '_' || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '?' || c == '@' || c == '*' || c == '#' || c == '!' || c == '$' || c == '-':
@@ -276,6 +281,9 @@ func shParse(cmd string) shParsed {
 			if c == '*' || c == '?' || c == '[' {
 				p.Glob = true
 			}
+			if c == '{' && braceExpansion(rs[i+1:]) {
+				p.Brace = true
+			}
 			word.WriteRune(c)
 			inWord = true
 		}
@@ -285,6 +293,32 @@ func shParse(cmd string) shParsed {
 		p.Err = "empty command"
 	}
 	return p
+}
+
+// braceExpansion reports whether the text after an unquoted { holds a brace expansion
+// ({a,b} or {1..9}) closed within the same word: cat /etc/shado{w,} reads /etc/shadow.
+func braceExpansion(rs []rune) bool {
+	comma := false
+	for j := 0; j < len(rs); j++ {
+		switch c := rs[j]; {
+		case c == '}':
+			return comma || strings.Contains(string(rs[:j]), "..")
+		case c == ',':
+			comma = true
+		case c == '\'' || c == '"':
+			// a quoted part belongs to the word: skip to its end
+			k := j + 1
+			for k < len(rs) && rs[k] != c {
+				k++
+			}
+			j = k
+		case c == '\\':
+			j++
+		case strings.ContainsRune(" \t\n;|&<>()", c):
+			return false
+		}
+	}
+	return false
 }
 
 // text renders a segment back as one line (words and redirections separated by spaces).

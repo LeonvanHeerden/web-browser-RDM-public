@@ -302,7 +302,7 @@ Object.assign(LANGS.hr, {
 Object.assign(LANGS.en, {
  ai_oc_sandbox: 'Also OpenCode\'s own tools, in a Docker sandbox',
  ai_oc_sandbox_d: 'OpenCode can then also use its own shell, files and web fetch, but only in an isolated Docker container on the WRM host ({image}; only this session\'s folder, no root, limited memory and CPU). Every command, file change and web fetch there waits for your approval and cannot be edited, only approved or refused. The server is still reached only through WRM.',
- ai_oc_sandbox_off: 'Docker sandbox unavailable', ai_oc_sb_on: 'Docker sandbox', ai_oc_noedit: 'OpenCode runs it exactly as shown: approve or refuse.',
+ ai_oc_sandbox_off: 'Docker sandbox unavailable', ai_oc_sb_on: 'Docker sandbox', ai_oc_noedit: 'This runs exactly as shown and cannot be edited: approve or refuse.',
  ai_oc_sb_h: 'Docker sandbox', ai_oc_sb_ok: 'Docker {docker} · image {image} · OpenCode for the sandbox: ready', ai_oc_sb_err: 'Docker sandbox not ready: {e}',
  p_ai_opencode_sandbox: 'OpenCode\'s own tools in a Docker sandbox', p_ai_opencode_sandbox_d: 'Who may start an OpenCode agent that also uses its own shell, files and web fetch inside a Docker container on the WRM host. Each use asks the user. Needs Docker; Install then also prepares the sandbox.',
  po_ai_opencode_sandbox_off: 'Nobody', po_ai_opencode_sandbox_admins: 'Administrators', po_ai_opencode_sandbox_all: 'Everyone allowed to use OpenCode agents',
@@ -311,7 +311,7 @@ Object.assign(LANGS.en, {
 Object.assign(LANGS.hr, {
  ai_oc_sandbox: 'I vlastiti alati OpenCodea, u Docker sandboxu',
  ai_oc_sandbox_d: 'OpenCode tada može koristiti i svoju ljusku, datoteke i dohvat weba, ali samo u izoliranom Docker kontejneru na WRM hostu ({image}; samo mapa ove sesije, bez roota, ograničena memorija i CPU). Svaka naredba, promjena datoteke i dohvat weba ondje čeka tvoje odobrenje i ne može se uređivati, samo odobriti ili odbiti. Do servera i dalje dolazi samo preko WRM-a.',
- ai_oc_sandbox_off: 'Docker sandbox nije dostupan', ai_oc_sb_on: 'Docker sandbox', ai_oc_noedit: 'OpenCode pokreće točno ovo što vidiš: odobri ili odbij.',
+ ai_oc_sandbox_off: 'Docker sandbox nije dostupan', ai_oc_sb_on: 'Docker sandbox', ai_oc_noedit: 'Ovo se izvršava točno kako je prikazano i ne može se urediti: odobri ili odbij.',
  ai_oc_sb_h: 'Docker sandbox', ai_oc_sb_ok: 'Docker {docker} · slika {image} · OpenCode za sandbox: spreman', ai_oc_sb_err: 'Docker sandbox nije spreman: {e}',
  p_ai_opencode_sandbox: 'Vlastiti alati OpenCodea u Docker sandboxu', p_ai_opencode_sandbox_d: 'Tko smije pokrenuti OpenCode agenta koji koristi i svoju ljusku, datoteke i dohvat weba unutar Docker kontejnera na WRM hostu. Svaka upotreba pita korisnika. Treba Docker; Instaliraj tada pripremi i sandbox.',
  po_ai_opencode_sandbox_off: 'Nitko', po_ai_opencode_sandbox_admins: 'Administratori', po_ai_opencode_sandbox_all: 'Svi kojima su OpenCode agenti dopušteni',
@@ -1075,7 +1075,7 @@ Object.assign(LANGS.hr, {
     const box = card.querySelector('.ai-appr');
     const isWrite = !!a.path;
     box.innerHTML = `<div class="ai-why"><b>⏳ ${esc(t('ai_wait_approval'))}</b> · <span data-exp="${new Date(a.expires).getTime()}"></span></div>
-      ${a.no_edit ? (isWrite ? diffHTML(a.diff) : `<pre class="ai-cmd">${esc(a.command)}</pre>`) + `<div class="ai-why">🐳 ${esc(t('ai_oc_noedit'))}</div>`
+      ${a.no_edit ? (a.diff ? diffHTML(a.diff) : `<pre class="ai-cmd">${esc(a.transfer || a.command || a.path || '')}</pre>`) + `<div class="ai-why">🔒 ${esc(t('ai_oc_noedit'))}</div>`
         : isWrite ? diffHTML(a.diff) + `<details><summary>✏️ ${esc(t('ai_edit'))}</summary><textarea id="ai-ed-${id}-${esc(a.id)}">${esc(a.content)}</textarea></details>`
         : `<textarea id="ai-ed-${id}-${esc(a.id)}" spellcheck="false">${esc(a.command)}</textarea>`}
       <div class="ai-acts"><input type="text" id="ai-nt-${id}-${esc(a.id)}" placeholder="${esc(t('ai_note_ph'))}">

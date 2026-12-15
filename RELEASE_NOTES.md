@@ -1,17 +1,28 @@
-## Web Remote Manager PRO v14.19.0 — Monitoring without an agent, log patterns
+## Web Remote Manager PRO v14.19.1 — A stricter AI command check
 
-### Added
+### Fixed
+
+- **Commands WRM cannot read are never read-only**: `$'…'` quoting, `$"…"`, `$[…]` and brace expansion such as `shado{w,}` hide what a command reads or runs. Such commands always ask, also in automatic mode with every command allowed, and so does `cat < /etc/shadow`.
+- **Blocked commands cannot be dressed up**: the administrator's blocked commands also match after `sudo -n`, `env`, `timeout`, `sh -c`, quotes and extra spaces.
+- **Only commands can be edited in an approval**: a read, transfer or addon call is approved or refused exactly as shown.
+- **Safer AI file writes and transfers**: a symbolic link swapped in after the check, or a folder that now leads elsewhere, stops the write.
+- **Windows file reads**: disguised paths (data streams, short names, links and junctions) are refused, and folder searches skip files that may hold secrets.
+- **Git deploys**: a repository or rollback record with a path that would leave the application folder is refused.
+
+### Upgrade
+
+Use WRM's update action or replace the executable/container with the matching [v14.19.1](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.19.1) download. No database or setting changes; see [UPGRADING](docs/UPGRADING.md).
+
+[Full changelog](CHANGELOG.md)
+
+## Included from v14.19.0 — Monitoring without an agent, log patterns
+
+#### Added
 
 - **Monitoring without an agent**: tick servers and click **Start monitoring**. WRM reads them over SSH every minute with read-only commands, nothing is installed, and each card says why a server needs attention (*Disk /var 91 % full*, *Check failed: nginx*).
 - **Your limits, checks and log alerts**: warning and problem limits per server, checks for services, containers, URLs, ports, processes and certificates that run on the server itself, and alerts when new log lines contain a text.
 - **History and events**: charts from 1 hour to 90 days with availability, and an **Events** tab with every state change and log alert.
 - **Log patterns**: Logs → **Patterns** groups thousands of lines into a short list of messages with counts and trends; turn one into an alert or ask the AI about it.
-
-### Upgrade
-
-Use WRM's update action or replace the executable/container with the matching [v14.19.0](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.19.0) download. Existing monitoring settings keep their Zabbix transport; see [UPGRADING](docs/UPGRADING.md).
-
-[Full changelog](CHANGELOG.md)
 
 ## Included from v14.18.0 — Addon notifications and AI tools
 

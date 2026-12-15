@@ -2,6 +2,10 @@
 
 The [README](../README.md) shows the five latest versions. Earlier highlights are kept here, newest first; every change is in the [changelog](../CHANGELOG.md), and upgrade notes per version are in [UPGRADING.md](UPGRADING.md).
 
+## What's new in v14.15.9
+
+**Double-click opens a connection again.** A click in the connection tree redrew the whole tree, so in some browsers the second click of a double-click landed on a new element and nothing opened. The tree now opens a connection on the second click itself and redraws only when the selection changes.
+
 ## What's new in v14.15.8
 
 **Fewer rough edges under load and in shared rooms.** Error messages no longer show internal database details: a duplicate name answers *already exists*, a busy database asks you to try again. Several lists no longer hold two database connections at once, so many users at the same time cannot stall WRM. A shared room can no longer take more people than its limit or split newcomers into a room nobody else sees, and moving the mouse over a remote desktop no longer triggers the browser's paste prompt.

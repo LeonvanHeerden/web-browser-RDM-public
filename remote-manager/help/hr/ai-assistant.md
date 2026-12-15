@@ -15,6 +15,8 @@ Model nikad ne dobiva ljusku. Može samo pozivati WRM-ove alate (podaci o sustav
 - **Samo čitanje:** samo čita.
 - **Pitaj:** svaka promjena pokazuje točnu naredbu ili diff; vi **Odobravate**, **Uređujete** ili **Odbijate**.
 - **Automatski u granicama:** popis dopuštenog s ograničenjem vremena i broja radnji koje sami uključite.
+Uređivati se mogu samo naredba, PowerShell skripta ili novi sadržaj datoteke; čitanja, prijenosi i pozivi addona odobravaju se kako su prikazani.
+Naredba koju WRM ne može pouzdano pročitati (npr. navodnici `$'…'`, proširenje vitičastim zagradama kao `file{a,b}` ili ulaz preusmjeren iz osjetljive datoteke) nikad se ne smatra samo čitanjem i uvijek pita.
 Destruktivne naredbe se odbijaju osim ako ih administrator ne dopusti, a tajne u ispisu se maskiraju.
 
 ## Drugi asistenti
