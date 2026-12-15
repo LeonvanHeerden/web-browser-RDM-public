@@ -165,6 +165,8 @@ func TestMCPTokenStepUpAndPasswordReset(t *testing.T) {
 	e := newMCPEnv(t)
 	tok, _ := e.pat("read_only", []string{"read_logs"}, nil)
 	t.Setenv("WRM_REQUIRE_STEP_UP", "1")
+	// A fresh sign-in counts as one step-up; clear it to simulate a session outside the window.
+	db.Exec(`UPDATE auth_sessions SET step_up_at='' WHERE user_id=?`, e.user.userID)
 	code, v := e.user.aiDo("POST", "/api/mcp/grants", map[string]interface{}{
 		"name": "stolen", "conn_ids": []int{e.connID}, "mode": "read_only", "scopes": []string{"read_logs"}})
 	if code != 403 || asMap(v)["step_up"] != true {
