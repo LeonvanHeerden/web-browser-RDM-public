@@ -370,6 +370,10 @@ func TestAIDestructiveBlockedInEveryMode(t *testing.T) {
 			{"run_command", `{"command":"echo k >> ~/.ssh/authorized_keys","reason":"x"}`}}}
 	})
 	for _, mode := range []string{"read_only", "ask", "auto"} {
+		aiBlast.Lock()
+		aiBlast.hits = map[int][]time.Time{}
+		aiBlast.alerted = map[int]time.Time{}
+		aiBlast.Unlock()
 		var auto map[string]interface{}
 		if mode == "auto" {
 			auto = map[string]interface{}{"allow": []string{"*"}, "path_allow": []string{"/**"}, "minutes": 10}
