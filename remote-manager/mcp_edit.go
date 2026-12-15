@@ -46,7 +46,7 @@ func mcpEditGrant(w http.ResponseWriter, r *http.Request, id int64, userID int) 
 	// policy starts a fresh server-computed window.
 	if q.Auto != nil {
 		now := time.Now()
-		if oldAuto != nil && sameAutoPolicy(q.Auto, oldAuto) && oldAuto.active(now) {
+		if ok, _ := oldAuto.active(now); oldAuto != nil && ok && sameAutoPolicy(q.Auto, oldAuto) {
 			q.Auto.Used = oldAuto.Used
 			if !q.Auto.UntilGrant {
 				q.Auto.Until = oldAuto.Until
