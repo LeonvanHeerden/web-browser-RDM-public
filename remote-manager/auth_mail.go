@@ -389,6 +389,7 @@ func apiAuthResetHandler(w http.ResponseWriter, r *http.Request) {
 			db.Exec(`UPDATE users SET email=?, email_verified=1, email_pending='', email_token='', email_token_at='' WHERE id=? AND lower(email_pending)=lower(?)`, l.Email, u.ID, l.Email)
 		}
 		n := revokeUserSessions(u.ID, 0)
+		mcpRevokeWhere(r, "user_id=?", []interface{}{u.ID}, u.ID, "password reset")
 		recordLoginResult(ip, true)
 		auditLogAs(r, u.ID, u.Username, "auth.reset_link_used", "", map[string]interface{}{"kind": l.Kind, "sessions_revoked": n})
 		if l.Kind == authLinkReset {

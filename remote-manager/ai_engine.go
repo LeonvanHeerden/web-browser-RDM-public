@@ -85,6 +85,19 @@ const aiLaterTTL = time.Hour
 // aiApprovalKey identifies a call exactly (tool and command, file and content, or transfer)
 // so that a later approval covers that call and nothing else.
 func aiApprovalKey(tool string, pl *aiPlanned) string {
+	if pl.Host != nil {
+		// Host/addon/chain calls have no shell command or path fields: hash the complete
+		// input (instance, params, body, files, draft, input) so one approval cannot cover
+		// a different call of the same tool. The human reason is not part of the action.
+		in := *pl.Host
+		in.Reason = ""
+		b, err := json.Marshal(in)
+		if err != nil {
+			b = []byte(fmt.Sprintf("%#v", in))
+		}
+		sum := sha256.Sum256(b)
+		return tool + "\x00host\x00" + hex.EncodeToString(sum[:])
+	}
 	switch {
 	case pl.Transfer:
 		return tool + "\x00" + pl.Display
@@ -345,6 +358,10 @@ func aiStart(p aiStartParams) (*aiSession, error) {
 			return nil, fmt.Errorf("automatic mode needs an explicit opt-in with limits")
 		}
 		a := *p.Auto
+		if p.Transport != "mcp" || p.TokenID <= 0 {
+			// Panel sessions start their own window; counters and expiry come from the server.
+			a.Used, a.Until = 0, time.Time{}
+		}
 		if err := normalizeAutoLimits(&a); err != nil {
 			return nil, err
 		}
@@ -505,6 +522,27 @@ func (s *aiSession) modeAndAuto() (string, *aiAutoLimits) {
 	}
 	a := *s.Auto
 	return mode, &a
+}
+
+// finalizeDecision applies the overrides that do not come from aiEvaluate: full access,
+// addon changes that always ask, addon MCP tools and the connection's command scope. It is
+// shared by CallTool and runLater so a deferred approval cannot skip them.
+func (s *aiSession) finalizeDecision(spec aiToolSpec, mode string, dec aiDecision) aiDecision {
+	if s.fullAccess() {
+		dec = aiFullAccessDecision(dec, mode)
+	}
+	if spec.Host && !spec.Self && spec.Kind != "read" {
+		if mode == aiModeReadOnly {
+			dec = aiDecision{Action: aiDeny, Rule: "mode", Reason: "the session is read-only"}
+		} else {
+			dec = aiDecision{Action: aiApprove, Rule: "addons.manage", Reason: "changes to addons always need the user's approval"}
+		}
+	}
+	dec = aiAddonToolDecision(spec, mode, dec)
+	if s.Scopes != nil && spec.Kind == "command" && dec.Action != aiDeny && !dec.ReadOnly && !oneOf("run_with_approval", s.Scopes...) {
+		dec = aiDecision{Action: aiDeny, Rule: "scope", Reason: "the AI connection only allows read-only commands (scope run_readonly)"}
+	}
+	return dec
 }
 
 // view is the session as the browser sees it (no secrets).
@@ -919,8 +957,9 @@ func (s *aiSession) CallTool(ctx context.Context, call aiToolCall) aiToolResult 
 		return fail(err.Error())
 	}
 	s.recheckMode()
+	mode, auto := s.modeAndAuto()
 	s.mu.Lock()
-	mode, auto, home := s.Mode, s.Auto, s.home
+	home := s.home
 	s.mu.Unlock()
 	if spec.Kind == "write" && mode == aiModeReadOnly {
 		s.audit(nil, "ai.tool_call", map[string]interface{}{"tool": call.Name, "path": in.Path, "decision": aiDeny, "rule": "mode"})
@@ -947,23 +986,9 @@ func (s *aiSession) CallTool(ctx context.Context, call aiToolCall) aiToolResult 
 		return fail(err.Error())
 	}
 	dec := aiEvaluate(mode, auto, pl.Act, home, time.Now())
-	full := s.fullAccess()
-	if full {
-		dec = aiFullAccessDecision(dec, mode)
-	}
 	// Addon changes always ask, even in automatic mode and with full access: the
 	// addon tools act on WRM itself, and a draft must never enable itself.
-	if spec.Host && !spec.Self && spec.Kind != "read" {
-		if mode == aiModeReadOnly {
-			dec = aiDecision{Action: aiDeny, Rule: "mode", Reason: "the session is read-only"}
-		} else {
-			dec = aiDecision{Action: aiApprove, Rule: "addons.manage", Reason: "changes to addons always need the user's approval"}
-		}
-	}
-	dec = aiAddonToolDecision(spec, mode, dec)
-	if s.Scopes != nil && spec.Kind == "command" && dec.Action != aiDeny && !dec.ReadOnly && !oneOf("run_with_approval", s.Scopes...) {
-		dec = aiDecision{Action: aiDeny, Rule: "scope", Reason: "the AI connection only allows read-only commands (scope run_readonly)"}
-	}
+	dec = s.finalizeDecision(spec, mode, dec)
 	callMeta := map[string]interface{}{"call_id": call.ID, "tool": call.Name, "decision": dec.Action, "rule": dec.Rule}
 	if pl.Act.Command != "" {
 		callMeta["command"] = redactText(truncateStr(pl.Act.Command, 2000))
@@ -986,6 +1011,24 @@ func (s *aiSession) CallTool(ctx context.Context, call aiToolCall) aiToolResult 
 	s.emit("tool_call", ev)
 	s.transcript("tool_call", s.Model, pl.Display+map[bool]string{true: "\n" + pl.Diff, false: ""}[pl.Diff != ""], callMeta)
 
+	// Reserve an automatic-mode action atomically. Concurrent MCP tool calls evaluated the
+	// same copied limits; for MCP connections the budget is read and updated from the
+	// connection row under mcpAutoMu, so parallel calls and sessions share one budget.
+	autoUsed, autoMax := 0, 0
+	if dec.Action == aiAllow && dec.Auto {
+		s.mu.Lock()
+		why := ""
+		if s.Mode != aiModeAuto || s.Auto == nil {
+			why = "automatic mode is no longer active"
+		} else {
+			autoUsed, autoMax, why = s.reserveAutoLocked(time.Now())
+		}
+		if why != "" {
+			dec = aiDecision{Action: aiApprove, Rule: "auto_limit", Reason: why}
+		}
+		s.mu.Unlock()
+	}
+
 	switch dec.Action {
 	case aiDeny:
 		s.mu.Lock()
@@ -995,16 +1038,17 @@ func (s *aiSession) CallTool(ctx context.Context, call aiToolCall) aiToolResult 
 		return fail("Denied by WRM: " + dec.Reason + "." + aiDenyHint(dec) + " Do not try to work around this; explain to the user what you would need.")
 	case aiApprove:
 		var r aiApprovalResult
+		pl.Rule, pl.BaseRule = dec.Rule, dec.BaseRule
 		if lr := s.takeLaterRun(aiApprovalKey(call.Name, pl)); lr != nil {
 			// the user approved this exact call after the AI had stopped waiting, and WRM ran it then
 			return s.laterRunResult(ctx, call, lr)
 		}
-		if key := aiApprovalKey(call.Name, pl); s.takeLaterApproval(key) || aiTakeStoredLater(s.UserID, s.ConnID, key) {
+		if key := aiApprovalKey(call.Name, pl); s.takeLaterApproval(key) ||
+			aiTakeStoredLater(s.TokenID, s.UserID, s.ConnID, aiLaterScopeOf(mode, s.grantPolicy), key) {
 			r = aiApprovalResult{Approved: true, Outcome: "approved", Via: "later"}
 			s.audit(nil, "ai.approved", map[string]interface{}{"tool": call.Name, "via": "later", "rule": dec.Rule})
 			s.emit("approval_resolved", map[string]interface{}{"call_id": call.ID, "outcome": "approved", "via": "later", "by": s.Username})
 		} else {
-			pl.Rule = dec.Rule
 			r = s.requestApproval(ctx, call, pl, in.Reason, dec.Reason)
 		}
 		if r.Approved {
@@ -1076,20 +1120,7 @@ func (s *aiSession) CallTool(ctx context.Context, call aiToolCall) aiToolResult 
 		home = s.home
 		s.mu.Unlock()
 		again := aiEvaluate(mode, auto, pl.Act, home, time.Now())
-		if s.fullAccess() {
-			again = aiFullAccessDecision(again, mode)
-		}
-		if spec.Host && !spec.Self && spec.Kind != "read" {
-			if mode == aiModeReadOnly {
-				again = aiDecision{Action: aiDeny, Rule: "mode", Reason: "the session is read-only"}
-			} else {
-				again = aiDecision{Action: aiApprove, Rule: "addons.manage", Reason: "changes to addons always need the user's approval"}
-			}
-		}
-		again = aiAddonToolDecision(spec, mode, again)
-		if s.Scopes != nil && spec.Kind == "command" && again.Action != aiDeny && !again.ReadOnly && !oneOf("run_with_approval", s.Scopes...) {
-			again = aiDecision{Action: aiDeny, Rule: "scope", Reason: "the AI connection only allows read-only commands (scope run_readonly)"}
-		}
+		again = s.finalizeDecision(spec, mode, again)
 		if again.Action == aiDeny {
 			s.mu.Lock()
 			s.denials++
@@ -1099,42 +1130,87 @@ func (s *aiSession) CallTool(ctx context.Context, call aiToolCall) aiToolResult 
 		}
 	case aiAllow:
 		if dec.Auto {
-			s.mu.Lock()
-			if s.Auto != nil {
-				s.Auto.Used++
-			}
-			s.mu.Unlock()
-			s.persistAutoLimits()
-			s.mu.Lock()
-			used, maxAct := 0, 0
-			if s.Auto != nil {
-				used, maxAct = s.Auto.Used, s.Auto.MaxActions
-			}
-			s.mu.Unlock()
-			s.audit(nil, "ai.auto_allowed", map[string]interface{}{"tool": call.Name, "reason": dec.Reason, "used": used, "max_actions": maxAct})
+			s.audit(nil, "ai.auto_allowed", map[string]interface{}{"tool": call.Name, "reason": dec.Reason, "used": autoUsed, "max_actions": autoMax})
 		}
 	}
 	return s.run(ctx, call, pl)
 }
 
+// mcpAutoMu serialises changes to an AI connection's automatic-mode budget and window.
+var mcpAutoMu sync.Mutex
+
 // persistAutoLimits writes the session's automatic-mode counters back to its AI
-// connection. Without this, closing and reopening a session reset Used to zero and the
-// granted action/time budget never ran out.
+// connection. reserveAutoLocked already does this for each consumed MCP action; this helper
+// is kept for tests and for bulk write-backs.
 func (s *aiSession) persistAutoLimits() {
 	if s.Transport != "mcp" || s.TokenID <= 0 {
 		return
 	}
 	s.mu.Lock()
-	a := s.Auto
 	var data []byte
-	if a != nil {
-		data, _ = json.Marshal(a)
+	if s.Auto != nil {
+		a := *s.Auto
+		data, _ = json.Marshal(&a)
 	}
 	s.mu.Unlock()
-	if a == nil {
+	if data == nil {
 		return
 	}
+	mcpAutoMu.Lock()
 	db.Exec(`UPDATE mcp_tokens SET auto_limits=? WHERE id=?`, string(data), s.TokenID)
+	mcpAutoMu.Unlock()
+}
+
+// reserveAutoLocked consumes one automatic action. s.mu must be held. For an MCP
+// connection the limits and counters live in mcp_tokens.auto_limits: they are read,
+// checked, incremented and written back under mcpAutoMu, never trusted from the session or
+// the caller, so concurrent calls and sessions of one connection cannot overspend the
+// action budget or stretch the time window.
+func (s *aiSession) reserveAutoLocked(now time.Time) (used, max int, why string) {
+	if s.Transport == "mcp" && s.TokenID > 0 {
+		mcpAutoMu.Lock()
+		defer mcpAutoMu.Unlock()
+		a := aiAutoLimits{}
+		if s.Auto != nil {
+			a = *s.Auto
+		}
+		var raw, exp, revoked string
+		err := db.QueryRow(`SELECT COALESCE(auto_limits,''), expires_at, revoked_at FROM mcp_tokens WHERE id=? AND user_id=?`,
+			s.TokenID, s.UserID).Scan(&raw, &exp, &revoked)
+		if err == nil {
+			if revoked != "" {
+				return 0, 0, "the AI connection was revoked"
+			}
+			if t, ok := parseTS(exp); ok && now.After(t) {
+				return 0, 0, "the AI connection has expired"
+			}
+			if raw != "" {
+				if json.Unmarshal([]byte(raw), &a) != nil {
+					return 0, 0, "the automatic-mode limits cannot be read"
+				}
+			}
+		}
+		if ok, why := a.active(now); !ok {
+			return a.Used, a.MaxActions, why
+		}
+		a.Used++
+		if err == nil && raw != "" {
+			b, _ := json.Marshal(&a)
+			if _, e := db.Exec(`UPDATE mcp_tokens SET auto_limits=? WHERE id=? AND user_id=?`, string(b), s.TokenID, s.UserID); e != nil {
+				return 0, 0, "could not record the automatic action"
+			}
+		}
+		s.Auto = &a
+		return a.Used, a.MaxActions, ""
+	}
+	if s.Auto == nil {
+		return 0, 0, "automatic mode is no longer active"
+	}
+	if ok, why := s.Auto.active(now); !ok {
+		return s.Auto.Used, s.Auto.MaxActions, why
+	}
+	s.Auto.Used++
+	return s.Auto.Used, s.Auto.MaxActions, ""
 }
 
 // run executes a planned action and returns the framed result.
@@ -1360,12 +1436,25 @@ func (s *aiSession) Resolve(approvalID string, userID int, approve bool, command
 	return s.resolveVia(approvalID, userID, approve, command, content, note, "")
 }
 
+// approvalNeedsHuman reports whether a pending approval is one that may only be decided in
+// WRM's own UI (destructive rule, full-access override of one, or an addon/host change).
+func (s *aiSession) approvalNeedsHuman(id string) bool {
+	s.mu.Lock()
+	a := s.pending[id]
+	s.mu.Unlock()
+	return a != nil && aiPlanNeedsHuman(a.pl)
+}
+
 func (s *aiSession) resolveVia(approvalID string, userID int, approve bool, command, content *string, note, via string) error {
 	if userID != s.UserID {
 		return fmt.Errorf("only the user of the AI session can decide")
 	}
 	s.mu.Lock()
 	a := s.pending[approvalID]
+	if a != nil && approve && via == "mcp" && aiPlanNeedsHuman(a.pl) {
+		s.mu.Unlock()
+		return fmt.Errorf("this action needs the user's approval in WRM, not in the AI app")
+	}
 	if a != nil && a.Later && via == aiViaMCPDeclined {
 		// the app closed its question: the request stays open in WRM
 		s.mu.Unlock()
@@ -1491,6 +1580,7 @@ func (s *aiSession) SetMode(r *http.Request, userID int, mode string, auto *aiAu
 			return fmt.Errorf("automatic mode needs an explicit opt-in with limits")
 		}
 		cp := *auto
+		cp.Used, cp.Until = 0, time.Time{}
 		if err := normalizeAutoLimits(&cp); err != nil {
 			return err
 		}
@@ -1545,7 +1635,11 @@ func (s *aiSession) Kill(by int, reason string) {
 	s.ended = true
 	s.endReason = reason
 	s.cancel()
-	s.aiKeepLater(time.Now())
+	if aiSessionKeepsLater(s, by, reason) {
+		s.aiKeepLater(time.Now())
+	} else if s.TokenID > 0 {
+		aiLaterForgetToken(s.TokenID)
+	}
 	for id, a := range s.pending {
 		delete(s.pending, id)
 		select {
@@ -1625,7 +1719,10 @@ func aiKillWhere(pred func(*aiSession) bool, by int, reason string) int {
 	return n
 }
 
-func aiKillAll(by int, reason string) int { return aiKillWhere(nil, by, reason) }
+func aiKillAll(by int, reason string) int {
+	aiLaterForgetAll()
+	return aiKillWhere(nil, by, reason)
+}
 
 // ─── the built-in agent loop ─────────────────────────
 

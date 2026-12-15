@@ -353,7 +353,44 @@ func aiFullAccessDecision(dec aiDecision, mode string) aiDecision {
 	if dec.Action != aiDeny || mode == aiModeReadOnly || oneOf(dec.Rule, "mode", "scope") || dec.Rule == "admin_pattern" && aiBlockedStaysDenied() {
 		return dec
 	}
-	return aiDecision{Action: aiApprove, Rule: "full_access", Reason: "⚠ FULL ACCESS: WRM normally refuses this (" + dec.Reason + "); it runs only if the user approves it"}
+	base := dec.BaseRule
+	if base == "" {
+		base = dec.Rule
+	}
+	return aiDecision{Action: aiApprove, Rule: "full_access", BaseRule: base, Reason: "⚠ FULL ACCESS: WRM normally refuses this (" + dec.Reason + "); it runs only if the user approves it"}
+}
+
+// aiRuleIsDestructive reports whether a decision rule is one of the always-sensitive
+// destructive classes (the administrator's own pattern list is handled separately by
+// ai_full_access_blocked). These actions may only be approved in WRM's own UI, never by an
+// MCP client answering its own elicitation question.
+func aiRuleIsDestructive(rule string) bool {
+	for _, r := range aiDestructiveRules {
+		if r.ID == rule && rule != "admin_pattern" {
+			return true
+		}
+	}
+	return false
+}
+
+// aiPlanNeedsHuman reports whether an approval must be decided in WRM rather than in an MCP
+// app: destructive rules, full-access approvals of them, and addon/host changes. Ordinary
+// commands, file diffs and sensitive reads keep the app approval path.
+func aiPlanNeedsHuman(pl *aiPlanned) bool {
+	if pl == nil {
+		return false
+	}
+	if pl.Host != nil {
+		return true
+	}
+	rule := pl.BaseRule
+	if rule == "" {
+		rule = pl.Rule
+	}
+	if rule == "full_access" && pl.BaseRule == "" {
+		return true
+	}
+	return aiRuleIsDestructive(rule)
 }
 
 // aiSensitiveReadsAsk reports whether reading a file that may hold secrets can be approved
@@ -391,6 +428,9 @@ func cleanPatternList(in []string, max int) ([]string, error) {
 
 // normalizeAutoLimits validates a user's opt-in against the policy limits.
 func normalizeAutoLimits(a *aiAutoLimits) error {
+	if a.Used < 0 {
+		a.Used = 0
+	}
 	var err error
 	if a.Allow, err = cleanPatternList(a.Allow, 100); err != nil {
 		return err
@@ -491,7 +531,8 @@ type aiAction struct {
 type aiDecision struct {
 	Action   string // allow | approve | deny
 	Reason   string
-	Rule     string // destructive rule id, or "readonly", "auto", "mode" …
+	Rule     string // destructive rule id, or "readonly", "auto", "mode"
+	BaseRule string // when full access turned a refusal into an approval: the rule that refused …
 	ReadOnly bool
 	Auto     bool // allowed by the automatic mode limits (counts as an action)
 }

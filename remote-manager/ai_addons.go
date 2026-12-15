@@ -129,6 +129,13 @@ func (s *aiSession) planHostTool(name string, in aiToolInput) (*aiPlanned, error
 			pl = write
 		}
 		pl.Display = c.display()
+		if len(in.Body) > 0 && string(in.Body) != "null" {
+			// The user approves the exact body, not only the method and path.
+			pl.Diff = "Request body:\n" + truncateStr(string(in.Body), 16<<10)
+			if len(in.Body) > 16<<10 {
+				pl.Diff += "\n… (truncated)"
+			}
+		}
 		return pl, nil
 	}
 	switch name {
@@ -251,7 +258,10 @@ func (s *aiSession) planHostTool(name string, in aiToolInput) (*aiPlanned, error
 		}
 		host.Input = input
 		run := &aiPlanned{Act: aiAction{Tool: name, Kind: "command", Command: "addon run " + id + " " + in.Export},
-			Host: &host, NoEdit: true}
+			Host: &host, NoEdit: true, Diff: "Input:\n" + truncateStr(input, 16<<10)}
+		if input == "{}" {
+			run.Diff = ""
+		}
 		run.Display = "run addon " + id + " export " + in.Export
 		return run, nil
 	case "addon_install_community":

@@ -126,9 +126,6 @@ func mcpStorageWrite(g *mcpGrant, args map[string]interface{}) (map[string]inter
 	if !mcpHasScope(g, "storage_write") {
 		return nil, fmt.Errorf("this AI connection has no storage_write scope; the user can allow it in WRM")
 	}
-	if err := mcpStorageChangeMode(g); err != nil {
-		return nil, err
-	}
 	s, err := mcpStorageResolve(g, args["storage"])
 	if err != nil {
 		return nil, err
@@ -146,6 +143,9 @@ func mcpStorageWrite(g *mcpGrant, args map[string]interface{}) (map[string]inter
 	}
 	if int64(len(content)) > storageEditBytes() {
 		return nil, fmt.Errorf("the content is larger than %d KB", storageEditBytes()>>10)
+	}
+	if err := mcpStoragePolicyAllow(g, "storage_write", s.Name, key); err != nil {
+		return nil, err
 	}
 	etag, _ := args["etag"].(string)
 	c, err := s.clientFor()
@@ -166,9 +166,6 @@ func mcpStorageDelete(g *mcpGrant, args map[string]interface{}) (map[string]inte
 	if !mcpHasScope(g, "storage_delete") {
 		return nil, fmt.Errorf("this AI connection has no storage_delete scope; the user can allow it in WRM")
 	}
-	if err := mcpStorageChangeMode(g); err != nil {
-		return nil, err
-	}
 	if v, _ := args["confirm"].(string); v != "delete" {
 		return nil, fmt.Errorf(`pass confirm="delete" to delete an object; there is no undo`)
 	}
@@ -181,6 +178,9 @@ func mcpStorageDelete(g *mcpGrant, args map[string]interface{}) (map[string]inte
 	}
 	key, _ := args["key"].(string)
 	if err := validStorageKey(key); err != nil {
+		return nil, err
+	}
+	if err := mcpStoragePolicyAllow(g, "storage_delete", s.Name, key); err != nil {
 		return nil, err
 	}
 	c, err := s.clientFor()
@@ -197,17 +197,72 @@ func mcpStorageDelete(g *mcpGrant, args map[string]interface{}) (map[string]inte
 	return map[string]interface{}{"storage": s.Name, "key": key, "deleted": true, "size": size}, nil
 }
 
-// mcpStorageChangeMode: a storage has no server session, so WRM cannot ask the user to approve
-// one change there. Writes and deletes therefore need the automatic mode; the ask mode refuses
-// them instead of running them without the approval it promises.
-func mcpStorageChangeMode(g *mcpGrant) error {
+// mcpStoragePolicyAllow applies the AI connection's automatic-mode policy to a storage
+// write/delete. A storage has no server session, so it cannot ask for one approval; it is
+// allowed only by an active automatic window whose allow/deny list covers the action, and
+// consumes one automatic action. The counters and window are read from the database under a
+// lock and persisted here, never trusted from the client.
+func mcpStoragePolicyAllow(g *mcpGrant, op, storage, key string) error {
 	switch g.Mode {
 	case aiModeAuto:
-		return nil
 	case aiModeReadOnly:
 		return fmt.Errorf("this AI connection is read-only")
+	default:
+		return fmt.Errorf("storage changes cannot be approved one by one; in the ask mode the AI may only read storages. Make the change in WRM (Storages) or give this AI connection the automatic mode")
 	}
-	return fmt.Errorf("storage changes cannot be approved one by one; in the ask mode the AI may only read storages. Make the change in WRM (Storages) or give this AI connection the automatic mode")
+	mcpAutoMu.Lock()
+	defer mcpAutoMu.Unlock()
+	now := time.Now()
+	var raw string
+	var expiresAt, revokedAt string
+	var auto aiAutoLimits
+	persist := false
+	if err := db.QueryRow(`SELECT COALESCE(auto_limits,''), expires_at, revoked_at FROM mcp_tokens WHERE id=? AND user_id=?`,
+		g.ID, g.UserID).Scan(&raw, &expiresAt, &revokedAt); err == nil {
+		if revokedAt != "" {
+			return fmt.Errorf("this AI connection is no longer active")
+		}
+		if exp, ok := parseTS(expiresAt); ok && now.After(exp) {
+			return fmt.Errorf("this AI connection has expired")
+		}
+		if raw == "" {
+			return fmt.Errorf("this AI connection has no automatic-mode limits; edit it in WRM and add an allow pattern (for example storage_write * or storage_delete *) with a time and action limit")
+		}
+		if err := json.Unmarshal([]byte(raw), &auto); err != nil {
+			return fmt.Errorf("the AI connection's automatic-mode limits cannot be read")
+		}
+		persist = true
+	} else if g.ID <= 0 || !g.ExpiresAt.IsZero() || g.Auto == nil {
+		// A real (DB-backed) grant that vanished is refused; in-memory grants used by tests
+		// have no expiry and carry their limits directly.
+		return fmt.Errorf("this AI connection is no longer active")
+	} else {
+		auto = *g.Auto
+	}
+	if ok, why := auto.active(now); !ok {
+		return fmt.Errorf("%s; edit the AI connection in WRM to start a new automatic window", why)
+	}
+	action := op + " " + storage + " " + key
+	if m := matchAny(auto.Deny, action, false); m != "" {
+		return fmt.Errorf("this action matches the AI connection's deny list (%s)", m)
+	}
+	if m := matchAny(auto.PathDeny, key, true); m != "" {
+		return fmt.Errorf("the key matches the AI connection's path deny list (%s)", m)
+	}
+	allowed := allowsAll(auto.Allow) || matchAny(auto.Allow, action, false) != "" ||
+		matchAny(auto.PathAllow, key, true) != "" || matchAny(auto.PathAllow, "/"+key, true) != ""
+	if !allowed {
+		return fmt.Errorf("this storage change is not in the AI connection's automatic-mode allow list (add %s %s %s or a path pattern in WRM, or choose a matching command pattern)", op, storage, key)
+	}
+	auto.Used++
+	if persist {
+		b, _ := json.Marshal(&auto)
+		if _, err := db.Exec(`UPDATE mcp_tokens SET auto_limits=? WHERE id=? AND user_id=?`, string(b), g.ID, g.UserID); err != nil {
+			return fmt.Errorf("could not record the automatic action")
+		}
+	}
+	g.Auto = &auto
+	return nil
 }
 
 // mcpStorageTools are the tool descriptions offered when the scopes allow them.
@@ -230,7 +285,7 @@ func mcpStorageTools(g *mcpGrant) []map[string]interface{} {
 				"annotations": map[string]interface{}{"readOnlyHint": true, "openWorldHint": false},
 			})
 	}
-	if mcpHasScope(g, "storage_write") && g.Mode == aiModeAuto {
+	if mcpHasScope(g, "storage_write") && g.Mode == aiModeAuto && g.Auto != nil {
 		out = append(out, map[string]interface{}{
 			"name": "storage_write", "title": "Write a storage object",
 			"description": "Replace a small text object in a storage. Pass the etag from storage_read to avoid overwriting a change made in the meantime (the write then fails).",
@@ -240,7 +295,7 @@ func mcpStorageTools(g *mcpGrant) []map[string]interface{} {
 			"annotations": map[string]interface{}{"readOnlyHint": false, "destructiveHint": true, "openWorldHint": false},
 		})
 	}
-	if mcpHasScope(g, "storage_delete") && g.Mode == aiModeAuto {
+	if mcpHasScope(g, "storage_delete") && g.Mode == aiModeAuto && g.Auto != nil {
 		out = append(out, map[string]interface{}{
 			"name": "storage_delete", "title": "Delete a storage object",
 			"description": "Delete one object from a storage. This cannot be undone; pass confirm=delete. The storage must allow deleting.",
@@ -281,7 +336,7 @@ func mcpStorageCall(w http.ResponseWriter, r *http.Request, g *mcpGrant, m rpcMs
 		writeRPC(w, 200, rpcResult(m.ID, toolText(err.Error(), true)))
 		return
 	}
-	auditLog(r, g.UserID, "mcp."+name, storageNameArg(args), map[string]interface{}{"key": args["key"]})
+	auditLog(r, g.UserID, "mcp."+name, storageNameArg(args), map[string]interface{}{"key": args["key"], "storage": storageNameArg(args), "mcp_grant": g.ID})
 	b, _ := json.MarshalIndent(out, "", "  ")
 	writeRPC(w, 200, rpcResult(m.ID, toolText(string(b), false)))
 }

@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 )
@@ -18,12 +19,30 @@ var aiLaterStore = struct {
 }{open: map[string]*aiLaterOpen{}, approved: map[string]time.Time{}}
 
 type aiLaterOpen struct {
-	s *aiSession
-	a *aiApproval
+	s     *aiSession
+	a     *aiApproval
+	scope string // mode + grant policy signature the request was reviewed under
 }
 
-func aiLaterKey(userID, connID int, key string) string {
-	return strconv.Itoa(userID) + "\x00" + strconv.Itoa(connID) + "\x00" + key
+func aiLaterKey(tokenID int64, userID, connID int, scope, key string) string {
+	return strconv.FormatInt(tokenID, 10) + "\x00" + strconv.Itoa(userID) + "\x00" + strconv.Itoa(connID) + "\x00" + scope + "\x00" + key
+}
+
+// aiLaterScopeOf binds a kept approval to the exact mode and grant policy it was reviewed under.
+func aiLaterScopeOf(mode, policy string) string { return mode + "\x00" + policy }
+
+// aiSessionKeepsLater reports whether an ending session may hand its "kept for later"
+// approvals to the user's store. Only a normal MCP session close/disconnect and idle end
+// qualify; revocation, permissions changes, lockdown, kill switch and policy changes
+// discard them.
+func aiSessionKeepsLater(s *aiSession, by int, reason string) bool {
+	if s.Transport != "mcp" {
+		return false
+	}
+	if by == 0 && strings.HasPrefix(reason, "idle for more than") {
+		return true
+	}
+	return by == s.UserID && (reason == "closed by the MCP client" || reason == "the MCP client ended the session")
 }
 
 // aiKeepLater moves an ending session's requests kept for later, and its later approvals
@@ -31,27 +50,60 @@ func aiLaterKey(userID, connID int, key string) string {
 func (s *aiSession) aiKeepLater(now time.Time) {
 	aiLaterStore.Lock()
 	defer aiLaterStore.Unlock()
+	scope := aiLaterScopeOf(s.Mode, s.grantPolicy)
 	for _, a := range s.pending {
 		if a.Later && now.Before(a.Expires) {
 			a.RunNow = false // the session has ended: an approval lets a new session run it once
-			aiLaterStore.open[a.ID] = &aiLaterOpen{s: s, a: a}
+			aiLaterStore.open[a.ID] = &aiLaterOpen{s: s, a: a, scope: scope}
 		}
 	}
 	for k, until := range s.approvedLater {
 		if now.Before(until) {
-			aiLaterStore.approved[aiLaterKey(s.UserID, s.ConnID, k)] = until
+			aiLaterStore.approved[aiLaterKey(s.TokenID, s.UserID, s.ConnID, scope, k)] = until
 		}
 	}
 }
 
-// aiTakeStoredLater uses up an approval given after the session that asked had ended.
-func aiTakeStoredLater(userID, connID int, key string) bool {
+// aiTakeStoredLater uses up an approval given after the session that asked had ended. The
+// exact connection, mode and permission policy must match, so editing the connection or
+// reusing the approval in another mode cannot run it.
+func aiTakeStoredLater(tokenID int64, userID, connID int, scope, key string) bool {
 	aiLaterStore.Lock()
 	defer aiLaterStore.Unlock()
-	k := aiLaterKey(userID, connID, key)
+	k := aiLaterKey(tokenID, userID, connID, scope, key)
 	until, ok := aiLaterStore.approved[k]
 	delete(aiLaterStore.approved, k)
 	return ok && time.Now().Before(until)
+}
+
+// aiLaterForgetToken discards every kept request and later approval of an AI connection
+// when it is revoked, edited, killed or the assistant policy ends.
+func aiLaterForgetToken(tokenID int64) {
+	if tokenID <= 0 {
+		return
+	}
+	prefix := strconv.FormatInt(tokenID, 10) + "\x00"
+	aiLaterStore.Lock()
+	defer aiLaterStore.Unlock()
+	for id, o := range aiLaterStore.open {
+		if o.s != nil && o.s.TokenID == tokenID {
+			delete(aiLaterStore.open, id)
+		}
+	}
+	for k := range aiLaterStore.approved {
+		if strings.HasPrefix(k, prefix) {
+			delete(aiLaterStore.approved, k)
+		}
+	}
+}
+
+// aiLaterForgetAll discards every kept request and later approval (global kill, MCP off,
+// assistant policy change).
+func aiLaterForgetAll() {
+	aiLaterStore.Lock()
+	defer aiLaterStore.Unlock()
+	aiLaterStore.open = map[string]*aiLaterOpen{}
+	aiLaterStore.approved = map[string]time.Time{}
 }
 
 // aiResolveStoredLater decides a kept request of an ended session (sessionID from the URL).
@@ -70,13 +122,26 @@ func aiResolveStoredLater(sessionID int64, approvalID string, userID int, approv
 	}
 	outcome := "denied"
 	if approve {
+		if ok, why := o.s.userAllowed(); !ok {
+			aiLaterStore.Unlock()
+			return true, fmt.Errorf("the AI connection is no longer active: %s", why)
+		}
 		outcome = "approved"
-		aiLaterStore.approved[aiLaterKey(o.s.UserID, o.s.ConnID, o.a.key)] = time.Now().Add(aiLaterTTL)
+		aiLaterStore.approved[aiLaterKey(o.s.TokenID, o.s.UserID, o.s.ConnID, o.scope, o.a.key)] = time.Now().Add(aiLaterTTL)
 	}
 	aiLaterStore.Unlock()
 	d := map[string]interface{}{"approval": o.a.ID, "tool": o.a.Tool, "outcome": outcome, "by": usernameOf(userID), "later": true, "session_ended": true}
 	o.s.audit(nil, map[bool]string{true: "ai.approved", false: "ai.denied"}[approve], d)
 	return true, nil
+}
+
+// aiStoredLaterNeedsHuman reports whether a kept request of an ended session must be
+// approved in WRM's UI (never with a plain one-click app decision without step-up).
+func aiStoredLaterNeedsHuman(sessionID int64, approvalID string, userID int) bool {
+	aiLaterStore.Lock()
+	defer aiLaterStore.Unlock()
+	o := aiLaterStore.open[approvalID]
+	return o != nil && o.s.ID == sessionID && o.s.UserID == userID && aiPlanNeedsHuman(o.a.pl)
 }
 
 // aiStoredLaterFor lists the user's kept requests of ended sessions (top bar, live panel).

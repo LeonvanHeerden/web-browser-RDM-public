@@ -569,6 +569,14 @@ func mcpOnResponse(c *mcpConn, g *mcpGrant, m rpcMsg) {
 	}
 	switch {
 	case res.Action == "accept" && res.Content.Decision == "approve":
+		if s.approvalNeedsHuman(e.approvalID) {
+			// Destructive and addon/host changes may only be approved in WRM itself. Treat
+			// the app's answer like a closed question: the request stays open in WRM for
+			// the user to decide there with step-up, and the AI is not left waiting.
+			s.resolveVia(e.approvalID, g.UserID, false, nil, nil, "", aiViaMCPDeclined)
+			s.audit(nil, "ai.approval_wrm_only", map[string]interface{}{"approval": e.approvalID, "tool": "mcp_elicitation"})
+			return
+		}
 		s.resolveVia(e.approvalID, g.UserID, true, nil, nil, truncateStr(res.Content.Note, 500), "mcp")
 	case res.Action == "accept":
 		// the user chose Deny in the app's question: final, like Deny in WRM

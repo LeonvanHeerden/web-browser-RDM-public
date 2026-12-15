@@ -3,7 +3,12 @@ package main
 import (
 	"strings"
 	"testing"
+	"time"
 )
+
+func storageAuto(allow ...string) *aiAutoLimits {
+	return &aiAutoLimits{Allow: allow, Minutes: 60, MaxActions: 10, Until: time.Now().Add(time.Hour)}
+}
 
 // TestStorageMCPTools covers STG-09: an AI connection reaches a storage only through its own
 // scopes; a read-only grant cannot write, and a delete needs the delete scope, the storage's
@@ -25,7 +30,7 @@ func TestStorageMCPTools(t *testing.T) {
 	if got := strings.Join(names(readOnly), ","); got != "storage_list,storage_read" {
 		t.Fatalf("read-only tools: %s", got)
 	}
-	if got := strings.Join(names(&mcpGrant{ID: 2, UserID: u.userID, Mode: aiModeAuto,
+	if got := strings.Join(names(&mcpGrant{ID: 2, UserID: u.userID, Mode: aiModeAuto, Auto: storageAuto("*"),
 		Scopes: []string{"storage_read", "storage_write", "storage_delete"}}), ","); got != "storage_list,storage_read,storage_write,storage_delete" {
 		t.Fatalf("full tools: %s", got)
 	}
@@ -68,7 +73,7 @@ func TestStorageMCPTools(t *testing.T) {
 		t.Fatal("the AI read a .env file from the storage")
 	}
 
-	writer := &mcpGrant{ID: 4, UserID: u.userID, Mode: aiModeAuto, Scopes: []string{"storage_read", "storage_write"}}
+	writer := &mcpGrant{ID: 4, UserID: u.userID, Mode: aiModeAuto, Auto: storageAuto("storage_write *"), Scopes: []string{"storage_read", "storage_write"}}
 	write, err := mcpStorageWrite(writer, map[string]interface{}{"storage": "hetzner", "key": "new.json", "content": "{\n  \"b\": 2\n}"})
 	if err != nil {
 		t.Fatalf("write: %v", err)
@@ -92,7 +97,7 @@ func TestStorageMCPTools(t *testing.T) {
 	if _, err := mcpStorageDelete(writer, map[string]interface{}{"storage": "hetzner", "key": "new.json", "confirm": "delete"}); err == nil {
 		t.Fatal("a grant without storage_delete deleted an object")
 	}
-	deleter := &mcpGrant{ID: 5, UserID: u.userID, Mode: aiModeAuto, Scopes: []string{"storage_read", "storage_delete"}}
+	deleter := &mcpGrant{ID: 5, UserID: u.userID, Mode: aiModeAuto, Auto: storageAuto("storage_delete *"), Scopes: []string{"storage_read", "storage_delete"}}
 	if _, err := mcpStorageDelete(deleter, map[string]interface{}{"storage": "hetzner", "key": "new.json"}); err == nil {
 		t.Fatal("delete without the confirm argument was accepted")
 	}
@@ -104,6 +109,29 @@ func TestStorageMCPTools(t *testing.T) {
 	stub.mu.Unlock()
 	if still {
 		t.Fatal("the object survived the delete")
+	}
+
+	// Automatic mode is bounded by the server's allow lists and limits, not by the mode flag alone.
+	stub.put("team-a/narrow.json", []byte(`{"a":1}`))
+	narrow := &mcpGrant{ID: 8, UserID: u.userID, Mode: aiModeAuto, Auto: storageAuto("ls"), Scopes: []string{"storage_read", "storage_write", "storage_delete"}}
+	if _, err := mcpStorageWrite(narrow, map[string]interface{}{"storage": "hetzner", "key": "narrow.json", "content": "{}"}); err == nil {
+		t.Fatal("an automatic grant allowed a storage write outside its allow list")
+	}
+	if _, err := mcpStorageDelete(narrow, map[string]interface{}{"storage": "hetzner", "key": "narrow.json", "confirm": "delete"}); err == nil {
+		t.Fatal("an automatic grant allowed a storage delete outside its allow list")
+	}
+	narrow.Auto = storageAuto("*")
+	narrow.Auto.Until = time.Now().Add(-time.Minute)
+	if _, err := mcpStorageWrite(narrow, map[string]interface{}{"storage": "hetzner", "key": "narrow.json", "content": "{}"}); err == nil {
+		t.Fatal("an expired automatic window allowed a storage write")
+	}
+	narrow.Auto = storageAuto("*")
+	narrow.Auto.MaxActions = 1
+	if _, err := mcpStorageWrite(narrow, map[string]interface{}{"storage": "hetzner", "key": "narrow.json", "content": "{}"}); err != nil {
+		t.Fatalf("first allowed storage action: %v", err)
+	}
+	if _, err := mcpStorageWrite(narrow, map[string]interface{}{"storage": "hetzner", "key": "narrow.json", "content": "{}"}); err == nil {
+		t.Fatal("the automatic action limit was exceeded")
 	}
 
 	// A read-only mode refuses the write even when the scope is present.

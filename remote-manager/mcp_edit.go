@@ -36,9 +36,25 @@ func mcpEditGrant(w http.ResponseWriter, r *http.Request, id int64, userID int) 
 		}
 	}
 	q.editing = true
+	oldAuto := g.Auto
 	if err := q.validate(userID); err != nil {
 		jsonError(w, err.Error(), 400)
 		return
+	}
+	// The server owns the automatic-mode window and counters. Keep them across an edit
+	// only while the policy itself is unchanged and still active; widening/changing the
+	// policy starts a fresh server-computed window.
+	if q.Auto != nil {
+		now := time.Now()
+		if oldAuto != nil && sameAutoPolicy(q.Auto, oldAuto) && oldAuto.active(now) {
+			q.Auto.Used = oldAuto.Used
+			if !q.Auto.UntilGrant {
+				q.Auto.Until = oldAuto.Until
+			}
+		}
+		if q.Auto.UntilGrant {
+			q.Auto.Until = g.ExpiresAt
+		}
 	}
 	ids := []string{}
 	for _, id := range q.ConnIDs {
@@ -56,11 +72,33 @@ func mcpEditGrant(w http.ResponseWriter, r *http.Request, id int64, userID int) 
 		return
 	}
 	n := aiKillWhere(func(s *aiSession) bool { return s.TokenID == id }, userID, "AI connection permissions changed; reopen the session")
+	aiLaterForgetToken(id)
 	mcpDropConns(func(c *mcpConn) bool { return c.grantID == id })
 	auditLog(r, userID, "mcp.grant_updated", q.Name, map[string]interface{}{"mcp_grant": id, "conn_ids": q.ConnIDs, "mode": q.Mode, "scopes": q.Scopes, "ended": n})
 	mcpNotifyUser(userID)
 	g, _ = loadGrant(id)
 	jsonOK(w, g.view(time.Now()))
+}
+
+// sameAutoPolicy compares the user-chosen automatic-mode policy, ignoring the server-owned
+// counters and the current window.
+func sameAutoPolicy(a, b *aiAutoLimits) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	eq := func(x, y []string) bool {
+		if len(x) != len(y) {
+			return false
+		}
+		for i := range x {
+			if x[i] != y[i] {
+				return false
+			}
+		}
+		return true
+	}
+	return eq(a.Allow, b.Allow) && eq(a.Deny, b.Deny) && eq(a.PathAllow, b.PathAllow) && eq(a.PathDeny, b.PathDeny) &&
+		a.Minutes == b.Minutes && a.MaxActions == b.MaxActions && a.UntilGrant == b.UntilGrant
 }
 
 func joinMCPScopes(sc []string) string {

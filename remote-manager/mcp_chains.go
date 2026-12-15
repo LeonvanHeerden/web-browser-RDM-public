@@ -45,6 +45,21 @@ func mcpChainTools(g *mcpGrant) []map[string]interface{} {
 
 func isMCPChainTool(name string) bool { return oneOf(name, mcpChainToolNames...) }
 
+// mcpChainConnectionsAllowed checks that every server node uses one of the connections the
+// AI connection was granted. It returns the first offending connection id.
+func mcpChainConnectionsAllowed(def chainDef, allowedIDs []int) (int, bool) {
+	allowed := map[int]bool{}
+	for _, id := range allowedIDs {
+		allowed[id] = true
+	}
+	for _, n := range def.Nodes {
+		if n.Kind == "server" && n.ConnID > 0 && !allowed[n.ConnID] {
+			return n.ConnID, false
+		}
+	}
+	return 0, true
+}
+
 // mcpChainCall runs one chain tool for an AI connection and answers the RPC call.
 func mcpChainCall(w http.ResponseWriter, r *http.Request, g *mcpGrant, m rpcMsg, name string, args map[string]interface{}) {
 	fail := func(msg string) {
@@ -68,6 +83,19 @@ func mcpChainCall(w http.ResponseWriter, r *http.Request, g *mcpGrant, m rpcMsg,
 	if err := json.Unmarshal(raw, &in); err != nil {
 		fail("invalid arguments: " + truncateStr(err.Error(), 200))
 		return
+	}
+	// The chains scope only reaches the servers the AI connection's user chose for it.
+	// Testing or drafting a chain that uses another connection of the user is refused.
+	if name != "chain_status" {
+		def, err := chainDefinitionFor(g.UserID, in.Definition, in.ChainID, in.DraftID)
+		if err != nil {
+			fail(err.Error())
+			return
+		}
+		if bad, ok := mcpChainConnectionsAllowed(def, g.ConnIDs); !ok {
+			fail(fmt.Sprintf("the chain uses connection %d, which is not one of this AI connection's connections", bad))
+			return
+		}
 	}
 	if !mcpStartToolCall(w, m.ID) {
 		return
