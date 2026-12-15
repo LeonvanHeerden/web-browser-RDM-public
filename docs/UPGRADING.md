@@ -2,6 +2,14 @@
 
 In general: replace the executable, AppImage or container image and keep the database and the encryption key. Database changes are additive, so the previous version still starts on the database after an upgrade. The notes below list what changes per version, newest first; see also the [changelog](../CHANGELOG.md).
 
+## Upgrading from v14.20.0
+
+- **WRM now binds to `127.0.0.1` by default.** For access from other computers set `LISTEN_ADDR=0.0.0.0:8080` (or a specific address), or put a reverse proxy on the same host in front of it. The official container image and `docker-compose.yml` already set `LISTEN_ADDR=0.0.0.0:8080`; for voice, compose also sets `WRM_TURN_BIND=0.0.0.0`. TURN listens on `turn_bind` (default `127.0.0.1`). Addon app listeners stay on loopback unless WRM listens on one specific interface.
+- **New defaults:** `ai_mcp_modes=read_only,ask`, `ai_auto_until_grant=0`, `ai_sensitive_reads=deny`, `ai_full_access_blocked=deny`, `network_tools=admins`. Existing installations that explicitly stored other values keep them unless a Business or Enterprise level forces them; review the AI and network policies before upgrading.
+- **Guard and approvals:** recursive deletes under protected data trees, glob/substitution targets, `find`/`xargs`/wrappers, disk wipers, encryption/archiving of protected data, cloud destroy commands and PowerShell/cmd cleanup loops are refused; full access no longer overrides the core destructive class. Use a specific allow-listed workdir or let the user run those commands outside the AI when needed. Five blocked destructive attempts in two minutes turn on the AI kill switch and alert administrators.
+- **Setup code:** a first registration from loopback behind a wildcard listener (`:8080` or `0.0.0.0:8080`) now needs the setup code. Service installs on Windows copy the binary into `%ProgramFiles%\WRM\wrm-pro.exe`.
+- A newer binary dropped into the installation folder is used only when `SHA256SUMS.txt` and its `.sig` verify with the release key. Use the built-in update or place the complete release (manifest, signature and binaries) together.
+
 ## Upgrading from v14.19.2
 
 - No database changes and no new settings, but several defaults and behaviours changed:

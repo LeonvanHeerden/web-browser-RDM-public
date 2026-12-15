@@ -13,12 +13,16 @@
 
 Manage **SSH terminals, SFTP / FTP / FTPS files and RDP / VNC desktops**, Git service comparison and deployment, jump hosts, proxies, tunnels, BMC and serial consoles, keys and credentials, inventory imports, server-to-server transfers, notifications and collaboration with voice. AI tools can inspect logs and services, diagnose problems, run permitted commands and propose file changes with read-only, approval or limited automatic modes. WRM also provides sharing roles, 2FA, audit logs and session recordings. Run WRM as one self-hosted binary, a Docker container or a Linux AppImage.
 
-**Current version: v14.20.0** · [Download](https://github.com/vedranius/web-browser-RDM-public/releases/latest) · [Release notes](RELEASE_NOTES.md) · [Changelog](CHANGELOG.md) · [Wiki](https://github.com/vedranius/web-browser-RDM-public/wiki) · [Security](SECURITY.md) · [Architecture](ARCHITECTURE.md)
+**Current version: v14.21.0** · [Download](https://github.com/vedranius/web-browser-RDM-public/releases/latest) · [Release notes](RELEASE_NOTES.md) · [Changelog](CHANGELOG.md) · [Wiki](https://github.com/vedranius/web-browser-RDM-public/wiki) · [Security](SECURITY.md) · [Architecture](ARCHITECTURE.md)
 
 <p align="center">
   <a href="docs/video/wrm-pro-overview.mp4"><img src="docs/video/wrm-pro-overview.jpg" alt="WRM PRO overview video (1:45): terminals, files, monitoring, logs, chains, security, keys and themes" width="720"></a>
   <br><sub>▶ <a href="docs/video/wrm-pro-overview.mp4">Watch the 1:45 overview</a>, recorded in a simulated demo installation with invented servers and data. Music is original and generated for this video.</sub>
 </p>
+
+## What's new in v14.21.0
+
+**A stronger destructive guard and safer defaults.** The always-blocked guard now covers recursive deletes of protected data trees, wildcards, variables and substitutions, `find -delete/-exec`, `xargs`-fed deletion, `busybox`/`toybox`, `docker exec`, remote `ssh` commands, disk wipers and disk encryption, cloud and volume destroy commands, log and backup destruction, and PowerShell/cmd loops, encoded scripts and recovery deletion. Full access no longer overrides the core destructive class. Repeated blocked destructive attempts across servers raise an administrator alert and turn on the AI kill switch. New installations start with read-only MCP modes and scopes, no unlimited automatic grant, denied sensitive reads, owners-only network tools, and loopback-only WRM, TURN and addon listeners; the Business and Enterprise levels enforce those AI settings. BMC and network tools go through the egress policy; the setup code is still required behind a wildcard listener; `WRM_ALLOW_ANY_ORIGIN` no longer weakens WebSocket origin checks; local folder binary switching requires a signed checksum; and the Windows service installs into `Program Files\WRM`.
 
 ## What's new in v14.20.0
 
@@ -35,10 +39,6 @@ Manage **SSH terminals, SFTP / FTP / FTPS files and RDP / VNC desktops**, Git se
 ## What's new in v14.19.0
 
 **Monitoring without an agent, and log patterns.** Tick servers and click *Start monitoring*: WRM reads them over SSH with read-only commands, and each card says why a server needs attention. Set your own limits, checks (services, containers, URLs, ports, processes, certificates) and log alerts, see history from 1 hour to 90 days and every event in one list. Logs → *Patterns* turns thousands of lines into a short list of messages with counts and trends; one click makes an alert from a pattern or asks the AI about it.
-
-## What's new in v14.18.0
-
-**Addon notifications and AI tools.** Addons can now send their messages and the state changes of their background checks to WRM's notification channels (e-mail, webhook, chat), routed per instance by an administrator. An addon with an internal app can also offer tools to AI apps connected over MCP: reads run directly, and every tool that changes something asks you first.
 
 ## 📜 License: free for personal use and as a work tool in companies
 
@@ -203,21 +203,21 @@ A short, fair comparison with tools sysadmins often use for the same job. It is 
 
    **Linux / macOS / FreeBSD / OpenBSD**
    ```bash
-   chmod +x wrm-pro-v14.20.0-linux-amd64
-   ./wrm-pro-v14.20.0-linux-amd64
+   chmod +x wrm-pro-v14.21.0-linux-amd64
+   ./wrm-pro-v14.21.0-linux-amd64
    ```
    On macOS, if Gatekeeper blocks the file: `xattr -d com.apple.quarantine wrm-pro-*-darwin-*`.
 
    **Windows** (PowerShell), or just double-click the `.exe`:
    ```powershell
-   .\wrm-pro-v14.20.0-windows-amd64.exe
+   .\wrm-pro-v14.21.0-windows-amd64.exe
    ```
 
    **Linux AppImage (x86_64 / ARM64)**
    ```bash
-   chmod +x wrm-pro-v14.20.0-linux-amd64.AppImage
-   ./wrm-pro-v14.20.0-linux-amd64.AppImage
-   # On ARM64 use wrm-pro-v14.20.0-linux-arm64.AppImage instead.
+   chmod +x wrm-pro-v14.21.0-linux-amd64.AppImage
+   ./wrm-pro-v14.21.0-linux-amd64.AppImage
+   # On ARM64 use wrm-pro-v14.21.0-linux-arm64.AppImage instead.
    ```
    Open **http://localhost:8080**. The AppImage runs in a terminal and binds to localhost by default; use `PORT` or `LISTEN_ADDR` to change that. Stop it with Ctrl+C. If FUSE is unavailable, run with `--appimage-extract-and-run`.
 
@@ -226,8 +226,8 @@ A short, fair comparison with tools sysadmins often use for the same job. It is 
    **Android (Termux)**
    ```bash
    pkg install wget
-   wget https://github.com/vedranius/web-browser-RDM-public/releases/download/v14.20.0/wrm-pro-v14.20.0-android-arm64
-   chmod +x wrm-pro-v14.20.0-android-arm64 && ./wrm-pro-v14.20.0-android-arm64
+   wget https://github.com/vedranius/web-browser-RDM-public/releases/download/v14.21.0/wrm-pro-v14.21.0-android-arm64
+   chmod +x wrm-pro-v14.21.0-android-arm64 && ./wrm-pro-v14.21.0-android-arm64
    ```
 
    **Docker**
@@ -1365,7 +1365,7 @@ The wizard also offers an `AGENTS.md` / `CLAUDE.md` / `GEMINI.md` text that expl
 - **After a refusal** (denied in WRM or in the app, or no answer within `ai_approval_timeout_seconds`) the tool result tells the AI where it was refused, **which rule made WRM ask** (the time or action limit, a command outside the allow list, ask mode, a power command) and what you can change in WRM, and to ask you whether to continue, change the command or stop, instead of retrying a variant on its own.
 - **Full access (v12.6.2, modes v12.6.3):** the administrator's `ai_full_access` switch applies, depending on `ai_full_access_mode`, to every AI session (`all`, the default: the WRM AI panel and every AI connection), only to AI connections with the scope `full_access` (`connection`; the scope is offered only in this mode), or to users who turn on **Full access for my AI sessions** in *Settings → AI connections* (`user`). Then nothing is refused outright: commands on the destructive list or `ai_blocked_commands`, the connection's deny lists, power commands, protected paths and secret files (also with `ai_sensitive_reads` = `deny`) become approvals marked *FULL ACCESS*, asked every time and never automatic, even with "Allow everything". A read-only connection stays read-only and the other scopes still apply. With `ai_full_access_blocked` = `deny` (v12.6.4) the administrator's `ai_blocked_commands` stay refused even under full access. Turning the policy off restores the refusals at the next call. Approvals created by full access over a destructive rule require WRM itself, never an MCP elicitation answer, and step-up when `require_step_up` is on.
 - **Approve later:** an approval nobody answers within `ai_approval_timeout_seconds`, that the app declines on its own, or that the app stops waiting for does not disappear: it stays in WRM for an hour (card, live panel, 🤖 counter). Since v13.8.0 approving it there **runs the call at once** (`ai_mcp_later_approval` = `run`, the default): the output appears in the live view, and when the AI repeats the same call it gets that output (marked as run after your approval) instead of running it again. With `repeat` the approval only lets the identical call run once without asking when the AI repeats it. This also works after the AI app closed its session (v12.6.5): the approval covers the same call once in your next session on that connection. A denial in WRM stays a denial, and so does *Deny* in the app's question (v13.8.0); only closing the question without an answer keeps the request for later. Kept requests and later approvals survive only a normal app close/disconnect or idle end; revocation, grant editing, the kill switch, lockdown, administrator kill and policy changes discard them, and a stored approval matches the connection, mode and permission policy it was reviewed under. `runLater` applies the same full-access, addon and scope checks as a normal call before running. When you decide in WRM, the app's open question is closed. Since v14.11.4 the tool result of a request kept for later names its `approval_id` and tells the AI to **wait**: it calls `wait_for_approval` (`session_id`, `approval_id`, `seconds` 5–55, default 45) again while that says *Still waiting*, and continues only after your decision, so an app's short tool timeout no longer lets it go on without the step. Deciding a request that is no longer waiting tells you who decided it and where (in WRM or in the AI app), or that the AI stopped waiting. Refusals that an approval cannot change (destructive patterns, deny lists, read-only sessions, scopes) say so.
-- **Allow everything:** in automatic mode an AI connection can allow every command (`*`) and file (`/**`) with **no time or action limit**: it then stays automatic until the AI connection expires or you revoke it. With `*`, chains, variables, groups and redirections run too. Still refused or asked: the built-in destructive patterns and `ai_blocked_commands`, your deny lists, sensitive files, commands WRM cannot parse, power commands, and servers the connection does not include. The policy `ai_auto_until_grant` (default on) decides whether users may choose no limits; the browser's built-in assistant always keeps its limits.
+- **Allow everything:** in automatic mode an AI connection can allow every command (`*`) and file (`/**`) with **no time or action limit**: it then stays automatic until the AI connection expires or you revoke it. With `*`, chains, variables, groups and redirections run too. Still refused or asked: the built-in destructive patterns and `ai_blocked_commands`, your deny lists, sensitive files, commands WRM cannot parse, power commands, and servers the connection does not include. The policy `ai_auto_until_grant` (default off) decides whether users may choose no limits; the browser's built-in assistant always keeps its limits.
 - **🤖 AI connected** in the top bar shows while an app has an open session (with the number of pending approvals); click it to see the apps and **revoke** one or all with one click. Revoking ends the sessions at once; so do expiry, the kill switch and the policies.
 - Each session is an AI session with transport *mcp*: in the audit log (`mcp.*` for connecting, tokens and OAuth; `ai.*` for every tool call, approval and denial), in the transcripts and in **Sessions & recordings** (✦ AI), like the built-in assistant.
 
@@ -1410,7 +1410,7 @@ The wizard also offers an `AGENTS.md` / `CLAUDE.md` / `GEMINI.md` text that expl
 
 **From** chooses where the check runs: the **WRM server**, or **one of your SSH connections** — through its jump hosts. That answers "can *app-01* reach the database on 5432?" or "does the firewall between *dmz-web* and the API let 443 through?". From a server, port and HTTP checks go through SSH channels (nothing to install there); ping, traceroute and DNS run the commands of the server (`ping`, `traceroute`/`tracepath`, `getent`/`dig`/`nslookup`).
 
-Only your own connections can be used as a source; one check per user at a time; targets are host names or addresses only (no options or shell characters); every check is audited (`nettool.run`). Policy `network_tools`: all users (default), administrators only, or off.
+Only your own connections can be used as a source; one check per user at a time; targets are host names or addresses only (no options or shell characters), pass the egress guard (cloud metadata and link-local targets are always refused; with `egress_policy=public_only` also private hosts unless allowlisted); every check is audited (`nettool.run`). Policy `network_tools`: administrators only (default), all users, or off.
 
 ### Addons
 
@@ -1767,7 +1767,9 @@ A **security level** sets minimums for the settings that matter. Pick it on the 
 | `login_max_failures` | – | 5 | 5 |
 | `registration` | (recommended: closed) | closed | closed |
 | `host_key_policy` | (recommended: tofu) | tofu | strict |
-| `allow_server_keys`, `allow_secret_export`, `ai_full_access` | – | off | off |
+| `allow_server_keys`, `allow_secret_export`, `ai_full_access` | — | off | off |
+| `ai_mcp_modes` | — | `read_only,ask` | `read_only,ask` |
+| `ai_auto_until_grant`, `ai_mcp_elicitation`, `ai_sensitive_reads`, `ai_allow_power`, `ai_full_access_blocked` | — | `0`, `0`, `deny`, `off`, `deny` | same |
 | `allow_link_shares` | – | – | off |
 | `link_share_max_days` | – | 30 | 7 |
 | `audit_enabled` / `audit_retention_days` | (recommended: on) | on / 365 | on / 730 |
@@ -1997,7 +1999,7 @@ Medium runtime settings (introduced in v12.4.3b):
 | Variable | Default | Description |
 |---|---|---|
 | `PORT` | `8080` | Listening port |
-| `LISTEN_ADDR` | `:PORT` | Full listen address, e.g. `127.0.0.1:8080` (overrides `PORT`) |
+| `LISTEN_ADDR` | `127.0.0.1:PORT` | Full listen address, e.g. `127.0.0.1:8080` or `0.0.0.0:8080` (overrides `PORT`); set a non-loopback address to accept remote connections |
 | `DB_PATH` | `./remote_manager.db` | SQLite database file |
 | `ENCRYPTION_KEY` | – | Your own key for stored secrets (first 32 bytes are used; same derivation as v9). |
 | `ENCRYPTION_KEY_FILE` | – | Read the key from a file (64 hex characters = raw 256-bit key, anything else is hashed). |
@@ -2051,6 +2053,7 @@ Medium runtime settings (introduced in v12.4.3b):
 | `voice_max_participants` | `12` | people per call |
 | `turn_enabled` | `1` | built-in TURN relay |
 | `turn_port` | `3478` | relay port (UDP + TCP) |
+| `turn_bind` | `127.0.0.1` | address TURN listens on; use `0.0.0.0` when other computers must reach the relay |
 | `turn_public_ip` | auto | public IPv4 of the server when behind NAT |
 | `turn_host` | WRM host | host name browsers use to reach the relay |
 | `turn_relay_ports` | `49152-65535` | UDP port range for relayed audio |
@@ -2090,7 +2093,7 @@ Medium runtime settings (introduced in v12.4.3b):
 | `guacd_address` | `127.0.0.1:4822` | host:port of guacd. Also `GUACD_ADDRESS` |
 | `bmc_enabled` | `1` | out-of-band management (BMC power, status, consoles). Also `BMC_ENABLED` |
 | `serial_ports` | `admins` | who may use serial ports of the WRM server: `off`, `admins`, `all` |
-| `network_tools` | `all` | who may use the network tools (port check, ping, traceroute, DNS, HTTP/TLS): `off`, `admins`, `all` |
+| `network_tools` | `admins` | who may use the network tools (port check, ping, traceroute, DNS, HTTP/TLS): `off`, `admins`, `all` |
 | `proxies` | `all` | who may define saved proxies: `off`, `admins`, `all` (everybody may use proxies shared with them) |
 | `notifications_enabled` | `1` | send notifications through the channels of *Admin panel → Notifications*. Also `NOTIFICATIONS_ENABLED` |
 | `notify_min_interval_seconds` | `60` | at most one message per user and channel in this time (0–86400); the rest goes into the next digest |
@@ -2136,7 +2139,7 @@ Medium runtime settings (introduced in v12.4.3b):
 | `ai_mcp_later_approval` | `run` | MCP: an approval given in WRM after the AI app stopped waiting runs the call at once (`run`) or only lets the AI repeat it (`repeat`) |
 | `ai_keep_saved_sessions` | `1` | saved AI sessions (☆ in *AI sessions*) are kept beyond `ai_transcript_retention_days` |
 | `ai_auto_max_minutes` / `ai_auto_max_actions` | `60` / `50` | the largest time limit and action count a user may opt into |
-| `ai_auto_until_grant` | `1` | AI connections (MCP) may use automatic mode with no time or action limit, for as long as the connection is valid |
+| `ai_auto_until_grant` | `0` | AI connections (MCP) may use automatic mode with no time or action limit, for as long as the connection is valid (opt-in) |
 | `ai_allow_power` | `off` | `shutdown` / `reboot`: `off` (blocked) or `ask` (each needs an approval, never automatic) |
 | `ai_blocked_commands` | – | extra command patterns refused in every mode |
 | `ai_read_deny_paths` | – | extra path patterns treated as sensitive (a pattern without `/` matches the file name) |
@@ -2154,8 +2157,8 @@ Medium runtime settings (introduced in v12.4.3b):
 | `ai_opencode_sandbox_image` | `debian:stable-slim` | Docker image of the sandbox (any image with a shell) |
 | `ai_full_access` | `0` | Full access for the AI: everything WRM would refuse is asked instead (each time, never automatically); read-only stays read-only |
 | `ai_full_access_mode` | `all` | Where full access applies: `all` (every AI session), `connection` (AI connections with the `full_access` scope), `user` (users who turn it on themselves) |
-| `ai_full_access_blocked` | `ask` | Under full access, commands on `ai_blocked_commands` ask for approval (`ask`) or stay refused (`deny`); the built-in destructive list always asks |
-| `ai_sensitive_reads` | `ask` | sensitive files: `ask` reads them after the user approves each read (secret-looking values redacted), `deny` never reads them |
+| `ai_full_access_blocked` | `deny` | Under full access, commands on `ai_blocked_commands` ask for approval (`ask`) or stay refused (`deny`); the core destructive class always stays refused |
+| `ai_sensitive_reads` | `deny` | sensitive files: `ask` reads them after the user approves each read (secret-looking values redacted), `deny` never reads them |
 | `ai_command_timeout_seconds` | `60` | a tool call is stopped after this time |
 | `ai_output_max_kb` | `64` | output per tool call and the read limit for files |
 | `ai_max_steps` | `25` | model requests per user message |
@@ -2166,7 +2169,7 @@ Medium runtime settings (introduced in v12.4.3b):
 | `ai_provider_header_seconds` | `900` | provider response-header wait, 30–7200 seconds |
 | `ai_provider_request_seconds` | `3600` | total provider request, 60–14400 seconds |
 | `ai_provider_stream_idle_seconds` | `600` | provider stream inactivity, 30–7200 seconds |
-| `ai_mcp_modes` | `read_only,ask,auto` | allowed modes of AI connections (the mode rules narrow them per connection) |
+| `ai_mcp_modes` | `read_only,ask` | allowed modes of AI connections (the mode rules narrow them per connection); automatic mode is an explicit opt-in |
 | `ai_mcp_token_hours` / `ai_mcp_max_token_hours` | `168` / `720` | default and maximum lifetime of a token or OAuth approval |
 | `ai_mcp_oauth` | `1` | OAuth 2.1 (PKCE, dynamic client registration) for AI apps; `0` = tokens only |
 | `ai_mcp_redirect_uris` | claude.ai, claude.com, ChatGPT, `http://localhost:*` | OAuth redirect URI allowlist (`*` = any text; https, or http on loopback) |

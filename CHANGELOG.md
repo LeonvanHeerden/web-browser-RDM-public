@@ -1,3 +1,21 @@
+## [14.21.0] - 2026-12-15
+
+### Security
+- **Central destructive guard covers the bypass corpus.** Recursive deletes are refused for protected system and data trees (`/home`, `/var/www`, `/var/lib`, `/srv`, `/opt`, `/backup`, etc.) and for glob, brace, variable or substitution targets; pipes into `xargs`, `find -delete/-exec`, `busybox`/`toybox`, `env -S`, `watch`, `docker exec`, remote `ssh` commands, interpreters running destructive code, disk wipers/encryption (`cryptsetup`, `nvme`, `hdparm`, `sg_format`, `mdadm`, `zpool`/`zfs`/`btrfs`, `dmsetup`, `multipath`), archive encryption (`openssl enc`, `gpg`, `age`, `7z`/`zip`/`rar`, `tar` of protected data), cloud/volume destroy commands, log truncation and `journalctl --vacuum*` are refused. PowerShell and cmd scripts go through the same guard, including `ForEach-Object`/`%` delete loops, `for /d` deletion, encoded/dynamic execution, shadow-copy/backup deletion, `bcdedit`, `wevtutil cl`, `reg delete`, `cipher /e`, `manage-bde -off`, `diskpart` and `format`. Overlong commands fail closed.
+- **Full access cannot override the core destructive class.** `aiFullAccessDecision` keeps `rm_root`, `mkfs`, `shred_disk`, `audit_off`, `protected_write`, `wrm_recovery`, `windows_recursive_delete` and the other core rules refused; `ai_full_access_blocked` now defaults to `deny`. An administrator can still choose `ask` explicitly for their own blocked patterns.
+- **Blast-radius response.** Every blocked destructive attempt is audited (`ai.destructive_blocked`); after five attempts by one user in two minutes WRM raises `security.alert` (`ai_destructive_burst`) and turns on the AI kill switch.
+- **Safer defaults and level floors.** New installs start with `ai_mcp_modes=read_only,ask`, `ai_auto_until_grant=0`, `ai_sensitive_reads=deny`, `network_tools=admins`, `turn_bind=127.0.0.1` and MCP scopes `read_logs,run_readonly`. Business and Enterprise force the safe AI values (`ai_mcp_modes`, `ai_auto_until_grant`, `ai_mcp_elicitation`, `ai_sensitive_reads`, `ai_allow_power`, `ai_full_access_blocked`, `ai_full_access`).
+- **Loopback binds and proxy-safe setup.** WRM listens on `127.0.0.1` unless `LISTEN_ADDR` is set; TURN listens on `turn_bind` (default `127.0.0.1`); addon app listeners bind to loopback or one explicit WRM interface, never a wildcard. The first-run setup code is still required when a loopback request arrives through a wildcard listener or proxy.
+- **Egress checks for BMC and network tools.** BMC addresses are validated at save and dial time and Redfish/IPMI connections use the egress guard; network tools validate targets and dial through the egress guard, refusing cloud metadata and link-local targets always and private targets under `public_only`. `network_tools` defaults to administrators.
+- **Origin checks and local binaries.** `WRM_ALLOW_ANY_ORIGIN=1` no longer disables WebSocket origin checks (only API request Origin checks, with a startup warning). A newer binary in the installation folder is probed or executed only after its SHA-256 matches `SHA256SUMS.txt` verified with the project's release key.
+- **Windows service location.** Installing the Windows service copies the running binary into `%ProgramFiles%\WRM\wrm-pro.exe` before registering the service.
+
+### Changed
+- Docker images listen on `0.0.0.0:8080` so published container ports keep working; `docker-compose.yml` also sets `WRM_TURN_BIND=0.0.0.0`.
+
+### Tests
+- `remote-manager/v1421_security_test.go`; updated destructive/full-access/network-tools and local-binary tests.
+
 ## [14.20.0] - 2026-12-15
 
 ### Security
