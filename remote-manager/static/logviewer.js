@@ -235,6 +235,9 @@ Object.assign(LANGS.hr, {
   lv_select_folder: 'Označi sve prikazane logove u ovom folderu',
 });
 
+Object.assign(LANGS.en, {"lv_pat_tab": "Patterns", "lv_pat_shown": "Shown files", "lv_pat_files": "Files", "lv_pat_level": "Level", "lv_pat_all": "All levels", "lv_pat_errors": "Errors only", "lv_pat_warns": "Warnings and errors", "lv_pat_lines": "Last lines per log", "lv_pat_busy": "Grouping lines…", "lv_pat_find": "Find patterns", "lv_pat_ai_all": "Ask AI about these", "lv_pat_hint": "Groups the last lines of the selected logs (or all shown logs) into patterns: numbers, addresses, ids and times are replaced by placeholders, so the same message counts once. New means the pattern only appears in the newest part, rising means it grows.", "lv_pat_summary": "{l} lines, {d} patterns", "lv_pat_truncated": "output limit reached, the oldest lines were not read", "lv_pat_timeline": "All lines and errors over the read time span", "lv_pat_new": "new", "lv_pat_rising": "rising", "lv_pat_example": "Example", "lv_pat_search": "Search all logs for this text", "lv_pat_alert": "Alert on this", "lv_pat_alert_title": "Add a monitoring log alert that watches this file for this text", "lv_pat_ai": "Ask AI about this pattern", "lv_pat_none": "No lines matched the chosen level.", "lv_pat_no_file": "This pattern has no file that can be watched.", "lv_pat_alert_prompt": "Alert when new lines in {f} contain this text:", "lv_pat_alert_exists": "This log alert already exists.", "lv_pat_alert_done": "Log alert added. It is checked on every monitoring poll.", "lv_pat_alert_off": "Log alert added, but monitoring of this server is off. Turn it on in Monitoring → Servers."});
+Object.assign(LANGS.hr, {"lv_pat_tab": "Uzorci", "lv_pat_shown": "Prikazani fileovi", "lv_pat_files": "Fileovi", "lv_pat_level": "Razina", "lv_pat_all": "Sve razine", "lv_pat_errors": "Samo greške", "lv_pat_warns": "Upozorenja i greške", "lv_pat_lines": "Zadnjih redaka po logu", "lv_pat_busy": "Grupiram retke…", "lv_pat_find": "Pronađi uzorke", "lv_pat_ai_all": "Pitaj AI o ovome", "lv_pat_hint": "Grupira zadnje retke označenih logova (ili svih prikazanih) u uzorke: brojevi, adrese, ID-ovi i vremena zamijenjeni su oznakama, pa se ista poruka broji jednom. Novo znači da se uzorak javlja samo u najnovijem dijelu, raste znači da ga je sve više.", "lv_pat_summary": "{l} redaka, {d} uzoraka", "lv_pat_truncated": "dosegnuto ograničenje, najstariji redovi nisu pročitani", "lv_pat_timeline": "Svi redovi i greške kroz pročitano razdoblje", "lv_pat_new": "novo", "lv_pat_rising": "raste", "lv_pat_example": "Primjer", "lv_pat_search": "Pretraži sve logove za ovaj tekst", "lv_pat_alert": "Upozori na ovo", "lv_pat_alert_title": "Dodaj log upozorenje u monitoring koje prati ovaj file za ovaj tekst", "lv_pat_ai": "Pitaj AI o ovom uzorku", "lv_pat_none": "Nijedan redak ne odgovara odabranoj razini.", "lv_pat_no_file": "Ovaj uzorak nema file koji se može pratiti.", "lv_pat_alert_prompt": "Upozori kad novi redovi u {f} sadrže ovaj tekst:", "lv_pat_alert_exists": "Ovo log upozorenje već postoji.", "lv_pat_alert_done": "Log upozorenje dodano. Provjerava se pri svakom očitanju monitoringa.", "lv_pat_alert_off": "Log upozorenje dodano, ali praćenje ovog poslužitelja je isključeno. Uključite ga u Monitoring → Poslužitelji."});
+
 (function () {
   const $ = id => document.getElementById(id);
   const LEVELS = ['error', 'warn', 'info', 'debug', 'other'];
@@ -245,6 +248,7 @@ Object.assign(LANGS.hr, {
     listW: +lsGet('wrm_lv_listw', '340') || 340,
     search: {q: '', regex: false, case: false, word: false, context: 0, from: '', to: '', scope: 'shown', hits: null, running: false, desc: true, file: '', levels: new Set(LEVELS), ms: 0, truncated: false, ctrl: null, error: ''},
     tz: '', settings: null, canEdit: true,
+    pat: {level: '', lines: 5000, res: null, busy: false, err: ''},
   };
   function lsGet(k, d) { try { return localStorage.getItem(k) || d; } catch (_) { return d; } }
   function lsSet(k, v) { try { localStorage.setItem(k, v); } catch (_) {} }
@@ -293,7 +297,7 @@ Object.assign(LANGS.hr, {
 #lv .lv-tools label input{width:auto}
 #lv .lv-chip{font-size:11px;padding:2px 7px;border-radius:10px;border:1px solid var(--border2);background:var(--bg3);color:var(--text);cursor:pointer}
 #lv .lv-chip.off{opacity:.4;text-decoration:line-through}
-#lv .lv-chip.l-error{border-color:var(--red)}#lv .lv-chip.l-warn{border-color:var(--yellow)}#lv .lv-chip.l-info{border-color:var(--accent)}
+#lv .lv-chip.l-error{border-color:var(--red)}#lv .lv-pat{padding:8px}#lv .lv-pat-bar{display:flex;flex-wrap:wrap;gap:6px;align-items:center}#lv .lv-pat-time{display:grid;gap:2px;margin:6px 0}#lv .lv-pat-bars{width:96px;height:20px;flex:none;fill:var(--accent)}#lv .lv-pat-time .lv-pat-bars{width:100%;height:30px}#lv .lv-pat-bars .err{fill:var(--red)}#lv .lv-pat-row{display:flex;gap:8px;align-items:flex-start;padding:6px;border-bottom:1px solid var(--border);border-left:3px solid transparent}#lv .lv-pat-row.lv-l-error{border-left-color:var(--red)}#lv .lv-pat-row.lv-l-warn{border-left-color:var(--yellow)}#lv .lv-pat-n{flex:none;min-width:56px;text-align:right;font-weight:600}#lv .lv-pat-main{flex:1;min-width:0}#lv .lv-pat-main code{white-space:pre-wrap;overflow-wrap:anywhere;font:12px var(--font-mono)}#lv .lv-pat-main pre{white-space:pre-wrap;overflow-wrap:anywhere;font:11px var(--font-mono);max-height:120px;overflow:auto}#lv .lv-pat-act{display:flex;gap:4px;flex:none}@media (max-width:700px){#lv .lv-pat-row{flex-wrap:wrap}#lv .lv-pat-act{width:100%}}#lv .lv-chip.l-warn{border-color:var(--yellow)}#lv .lv-chip.l-info{border-color:var(--accent)}
 #lv .lv-status{font-size:11px;color:var(--text3);padding:3px 8px;border-bottom:1px solid var(--border);overflow-wrap:anywhere}
 #lv .lv-text{flex:1;min-height:0;overflow:auto;font:12px/1.45 var(--font-mono);background:var(--bg);user-select:text;outline:none}
 #lv .lv-ln{display:flex;min-width:max-content;padding-right:8px}
@@ -426,6 +430,7 @@ Object.assign(LANGS.hr, {
     const id = Number(ctx.server) || 0;
     if (id !== S.conn) {
       stopAll();
+      Object.assign(S.pat, {res: null, err: '', busy: false});
       Object.assign(S, {conn: id, files: [], meta: {}, selected: new Set(), tabs: [], active: 'search', settings: null, tz: '', folder: '', mains: [], tree: {}});
       S.search.hits = null; S.search.error = '';
       if (id) await loadFiles(false);
@@ -539,7 +544,7 @@ ${(meta.warnings || []).length ? `<details class="hint-box warn"><summary>${esc(
  </div>
  <div class="lv-split" title="↔" onpointerdown="wrmLogViewer.resize(event)"></div>
  <div class="lv-right">
-  <div class="lv-tabs" role="tablist">${tabButton('search', '🔎 ' + t('lv_search_tab') + (S.search.hits ? ` (${S.search.hits.filter(h => !h.context).length})` : ''))}${S.tabs.map(x => tabButton(x.id, (isJournal(x.file) ? '⚙ ' : '📄 ') + fileName(x.file), x.file.path)).join('')}</div>
+  <div class="lv-tabs" role="tablist">${tabButton('search', '🔎 ' + t('lv_search_tab') + (S.search.hits ? ` (${S.search.hits.filter(h => !h.context).length})` : ''))}${tabButton('patterns', '🧩 ' + t('lv_pat_tab') + (S.pat.res ? ` (${S.pat.res.patterns.length})` : ''))}${S.tabs.map(x => tabButton(x.id, (isJournal(x.file) ? '⚙ ' : '📄 ') + fileName(x.file), x.file.path)).join('')}</div>
   <div class="lv-pane" id="lv-pane"></div>
  </div>
 </div></div>`;
@@ -653,7 +658,7 @@ ${isJournal(f) ? '' : `<div class="lv-fp">${esc(fmtBytes(f.size || 0))} · ${esc
     render();
   }
   function tabButton(id, label, title) {
-    return `<button role="tab" class="lv-tab${S.active === id ? ' on' : ''}" aria-selected="${S.active === id}" title="${esc(title || label)}" onclick="wrmLogViewer.activate('${id}')">${esc(label)}${id !== 'search' ? `<span class="x" role="button" aria-label="${esc(t('lv_close_tab'))}" onclick="event.stopPropagation();wrmLogViewer.closeTab('${id}')">✕</span>` : ''}</button>`;
+    return `<button role="tab" class="lv-tab${S.active === id ? ' on' : ''}" aria-selected="${S.active === id}" title="${esc(title || label)}" onclick="wrmLogViewer.activate('${id}')">${esc(label)}${id !== 'search' && id !== 'patterns' ? `<span class="x" role="button" aria-label="${esc(t('lv_close_tab'))}" onclick="event.stopPropagation();wrmLogViewer.closeTab('${id}')">✕</span>` : ''}</button>`;
   }
   function set(k, v) {
     S[k] = v;
@@ -678,6 +683,7 @@ ${isJournal(f) ? '' : `<div class="lv-fp">${esc(fmtBytes(f.size || 0))} · ${esc
     const pane = $('lv-pane');
     if (!pane) return;
     if (S.active === 'search') return renderSearch(pane);
+    if (S.active === 'patterns') return renderPatterns(pane);
     const tab = S.tabs.find(x => x.id === S.active);
     if (!tab) { S.active = 'search'; return renderSearch(pane); }
     renderTab(pane, tab);
@@ -1064,12 +1070,102 @@ ${s.truncated ? `<div class="hint-box warn" style="margin:6px">${esc(t('lv_hits_
     } catch (e) { showToast(e.message, 'error'); }
   }
 
+  // ── Patterns: group similar lines of the chosen logs ────────────
+  function patFiles() { return (S.selected.size ? [...S.selected] : shownFiles().map(f => f.path)).slice(0, 200); }
+  function patSet(k, v) { S.pat[k] = v; renderPane(); }
+  function patBars(b, cls) {
+    const max = Math.max(1, ...b), w = 4;
+    return `<svg class="lv-pat-bars ${cls || ''}" viewBox="0 0 ${b.length * w} 20" preserveAspectRatio="none" aria-hidden="true">${b.map((n, i) => n ? `<rect x="${i * w}" y="${(20 - n / max * 20).toFixed(1)}" width="${w - 1}" height="${(n / max * 20).toFixed(1)}"/>` : '').join('')}</svg>`;
+  }
+  // All lines and the error lines on one scale, errors drawn over them.
+  function patTimeline(all, err) {
+    const max = Math.max(1, ...all), w = 10, bar = (n, i) => n ? `<rect x="${i * w}" y="${(30 - n / max * 30).toFixed(1)}" width="${w - 2}" height="${(n / max * 30).toFixed(1)}"/>` : '';
+    return `<svg class="lv-pat-bars" viewBox="0 0 ${all.length * w} 30" preserveAspectRatio="none" aria-hidden="true">${all.map(bar).join('')}<g class="err">${err.map(bar).join('')}</g></svg>`;
+  }
+  // The longest fixed part of a template: placeholders (<n>, <ip>, …) vary.
+  function patLiteral(p) {
+    const parts = String(p.template || '').split(/"<str>"|<[a-z]+>/).map(x => x.trim()).filter(x => x.length >= 3);
+    return (parts.sort((a, b) => b.length - a.length)[0] || String(p.example || '').slice(0, 80)).slice(0, 300);
+  }
+  function renderPatterns(pane) {
+    const p = S.pat, r = p.res, files = patFiles();
+    let h = `<div class="lv-pat"><div class="lv-pat-bar">
+      <span class="mon-sub">${esc(t(S.selected.size ? 'lv_scope_selected' : 'lv_pat_shown'))}: ${files.length}</span>
+      <select aria-label="${esc(t('lv_pat_level'))}" onchange="wrmLogViewer.patSet('level',this.value)">${opt('', t('lv_pat_all'), p.level)}${opt('error', t('lv_pat_errors'), p.level)}${opt('warn', t('lv_pat_warns'), p.level)}</select>
+      <select aria-label="${esc(t('lv_pat_lines'))}" onchange="wrmLogViewer.patSet('lines',+this.value)">${[1000, 5000, 20000, 50000].map(n => opt(n, t('lv_pat_lines') + ': ' + n.toLocaleString(currentLang), p.lines)).join('')}</select>
+      <button ${p.busy || !files.length ? 'disabled' : ''} onclick="wrmLogViewer.patterns()">${p.busy ? '⏳ ' + esc(t('lv_pat_busy')) : '🧩 ' + esc(t('lv_pat_find'))}</button>
+      ${r && r.patterns.length ? `<button class="btn-sec" onclick="wrmLogViewer.patAI(-1)">🤖 ${esc(t('lv_pat_ai_all'))}</button>` : ''}
+    </div><p class="mon-sub">${esc(t('lv_pat_hint'))}</p>`;
+    if (!files.length) h += `<div class="lv-empty">${esc(t('lv_no_discovery'))}</div>`;
+    if (p.err) h += `<div class="hint-box bad">${esc(p.err)}</div>`;
+    if (r) {
+      h += `<div class="mon-sub">${esc(t('lv_pat_summary').replace('{l}', r.lines).replace('{d}', r.distinct))}${r.from ? ' · ' + esc(fmtTime(r.from)) + ' → ' + esc(fmtTime(r.to)) : ''} · ${Object.entries(r.levels || {}).map(([k, n]) => esc(k) + ' ' + n).join(', ')}${r.truncated ? ' · ⚠ ' + esc(t('lv_pat_truncated')) : ''}</div>`;
+      if ((r.timeline || []).some(Boolean)) h += `<div class="lv-pat-time" title="${esc(t('lv_pat_timeline'))}">${patTimeline(r.timeline, r.error_timeline || [])}</div>`;
+      h += r.patterns.length ? r.patterns.map((x, i) => `<div class="lv-pat-row lv-l-${esc(x.level || 'other')}">
+        <div class="lv-pat-n">${x.count.toLocaleString(currentLang)}×</div>
+        <div class="lv-pat-main"><code>${esc(x.template)}</code>
+          <div class="mon-sub">${x.new ? `<span class="pill warn">${esc(t('lv_pat_new'))}</span> ` : ''}${x.rising ? `<span class="pill bad">${esc(t('lv_pat_rising'))}</span> ` : ''}${esc(x.level || '')}${x.first ? ' · ' + esc(fmtTime(x.first)) + ' → ' + esc(fmtTime(x.last)) : ''} · ${(x.files || []).slice(0, 3).map(f => esc(f.split('/').pop())).join(', ')}${(x.files || []).length > 3 ? ' +' + (x.files.length - 3) : ''}</div>
+          <details><summary>${esc(t('lv_pat_example'))}</summary><pre>${esc(x.example)}</pre></details></div>
+        ${patBars(x.buckets || [])}
+        <div class="lv-pat-act"><button class="btn-sec btn-sm" title="${esc(t('lv_pat_search'))}" aria-label="${esc(t('lv_pat_search'))}" onclick="wrmLogViewer.patSearch(${i})">🔎</button><button class="btn-sec btn-sm" title="${esc(t('lv_pat_alert_title'))}" onclick="wrmLogViewer.patAlert(${i})">🔔 ${esc(t('lv_pat_alert'))}</button><button class="btn-sec btn-sm" title="${esc(t('lv_pat_ai'))}" aria-label="${esc(t('lv_pat_ai'))}" onclick="wrmLogViewer.patAI(${i})">🤖</button></div></div>`).join('')
+        : `<div class="lv-empty">${esc(t('lv_pat_none'))}</div>`;
+    }
+    pane.innerHTML = h + '</div>';
+  }
+  async function patterns() {
+    const p = S.pat, files = patFiles();
+    if (!files.length || p.busy) return;
+    Object.assign(p, {busy: true, err: ''});
+    renderPane();
+    const conn = S.conn;
+    try {
+      const r = await api('POST', '/api/monitoring/logs/patterns?id=' + conn, {files, lines: p.lines, level: p.level, timezone: tz()});
+      if (S.conn === conn) p.res = r.result;
+    } catch (e) { if (S.conn === conn) p.err = e.message; }
+    p.busy = false;
+    if (S.active === 'patterns') renderPane(); else render();
+  }
+  function patSearch(i) {
+    const x = S.pat.res?.patterns[i];
+    if (!x) return;
+    Object.assign(S.search, {q: patLiteral(x), regex: false, word: false});
+    if ($('lv-q')) $('lv-q').value = S.search.q;
+    search();
+  }
+  async function patAlert(i) {
+    const x = S.pat.res?.patterns[i];
+    if (!x) return;
+    const file = (x.files || []).find(f => f.startsWith('/') || f.startsWith('journal:'));
+    if (!file) { showToast(t('lv_pat_no_file'), 'warning'); return; }
+    const pattern = await uiPrompt(t('lv_pat_alert_prompt').replace('{f}', file), patLiteral(x));
+    if (!pattern || !pattern.trim()) return;
+    try {
+      const cfg = await api('GET', '/api/monitoring/config?id=' + S.conn);
+      const watches = cfg.log_watches || [];
+      if (watches.some(w => w.path === file && w.pattern === pattern.trim())) { showToast(t('lv_pat_alert_exists'), 'info'); return; }
+      watches.push({name: '', path: file, pattern: pattern.trim(), severity: x.level === 'error' ? 'problem' : 'warning', min: 1, hold: 15});
+      const saved = await api('PUT', '/api/monitoring/config?id=' + S.conn, Object.assign({}, cfg, {log_watches: watches, private_key: '', api_token: ''}));
+      showToast(t(saved.enabled ? 'lv_pat_alert_done' : 'lv_pat_alert_off'), saved.enabled ? 'success' : 'warning');
+    } catch (e) { showToast(e.message, 'error'); }
+  }
+  function patAI(i) {
+    const r = S.pat.res;
+    if (!r) return;
+    const x = i >= 0 ? r.patterns[i] : null;
+    const excerpt = x ? `${x.count}× ${x.template}\n${t('lv_pat_example')}: ${x.example}\n${t('lv_pat_files')}: ${(x.files || []).join(', ')}`
+      : r.patterns.slice(0, 40).map(p => `${p.count}× [${p.level || '-'}]${p.new ? ' NEW' : ''}${p.rising ? ' RISING' : ''} ${p.template}`).join('\n');
+    const prefill = x ? `What does this repeated log line mean, is it a problem, and what should I check? It appeared ${x.count} times:\n${excerpt}\n`
+      : `These are the most frequent line patterns in the selected logs (${r.lines} lines). Which ones point to a problem, and what should I check first?\n${excerpt}\n`;
+    askAI(false, {prefill, file: x ? (x.files || [])[0] || '' : '', excerpt});
+  }
+
   // ── AI ──────────────────────────────────────────────────────────
-  function askAI(fromTab) {
+  function askAI(fromTab, extra) {
     const tab = fromTab ? cur() : null;
     const server = (S.ctx.servers || []).find(x => String(x.connection.id) === String(S.conn));
     const ctx = {connId: S.conn, connName: server?.connection.name || '', file: tab ? tab.file.path : '', find: tab ? tab.find : S.search.q,
       excerpt: tab ? shownText().split('\n').slice(-200).join('\n') : '', timezone: tz()};
+    if (extra) Object.assign(ctx, extra);
     if (typeof openLogAI === 'function') return openLogAI(ctx);
     if (!S.aiLoading) S.aiLoading = new Promise((ok, fail) => {
       const script = document.createElement('script');
@@ -1084,6 +1180,6 @@ ${s.truncated ? `<div class="hint-box warn" style="margin:6px">${esc(t('lv_hits_
   window.wrmLogViewer = {mount, render, discover, set, select, selectShown, toggleDir, selectDir, setServer, resize, activate, openFile, openHit, closeTab,
     search, stopSearch, searchSet, searchLevel, setTZ, quickRange, zoom,
     tabSet, tabLevel, jump, pickLine, gotoLine, pref, copy, download, terminal, older: () => cur() && older(cur()), follow: () => cur() && toggleFollow(cur()),
-    openSettings, saveSettings, settingsDefaults, askAI, refreshTimes, stopAll,
+    openSettings, saveSettings, settingsDefaults, askAI, patterns, patSet, patSearch, patAlert, patAI, refreshTimes, stopAll,
     _test: {highlight, lineLevel, findRegex}};
 })();

@@ -4,7 +4,7 @@ title: Nadzor i stanje servera
 section: Rad
 order: 70
 summary: Stanje radi/ne radi uživo, prozor Nadzor (servisi, funkcionalnost, metrike) i upozorenja kad se nešto pokvari.
-keywords: nadzor, monitoring, stanje, radi, ne radi, ping, latencija, upozorenje, alarm, metrike, cpu, memorija, disk, servisi, funkcionalnost, zdravlje, zabbix, provjere, status, alert, metrics, health, checks
+keywords: nadzor, monitoring, stanje, radi, ne radi, ping, latencija, upozorenje, alarm, metrike, cpu, memorija, disk, servisi, funkcionalnost, zdravlje, zabbix, provjere, status, alert, metrics, health, checks, bez agenta, granice, događaji, povijest, skupno, log upozorenje
 ui: #btn-monitoring, .mon-wrap, #mon-modal
 open: monitoring
 ---
@@ -13,7 +13,11 @@ WRM u pozadini provjerava svaku spremljenu vezu: 🟢 radi (zadržite miš za la
 
 ## Prozor Nadzor
 **📊 Nadzor** u gornjoj traci:
-- **Serveri:** stanje i povijest vaših veza, s metrikama iz Zabbix agenta: čitano kroz SSH, kroz mrežni put ili iz API-ja postojećeg Zabbix servera (*Postavke nadzora* po serveru; pomaže *Prepoznaj OS i instaliranog agenta*). *Provjeri sada* čita odmah.
+- **Poslužitelji:** jedna kartica po SSH poslužitelju sa stanjem (*Ispravno*, *Upozorenje*, *Neispravno*, *Nepotvrđeno*, *Ne prati se*) i **razlogom**: *Disk /var 91 % pun (granica 85 %)*, *Provjera ne prolazi: nginx*, *Log upozorenje: …*. Brojači na vrhu filtriraju kartice. Svaka kartica pokazuje CPU i memoriju zadnjih 30 očitanja, opterećenje, swap, najpunije diskove, provjere i najzaposlenije procese. *Provjeri sada* čita odmah.
+- **Praćenje bez agenta:** označite poslužitelje (ili *Označi prikazane*) i kliknite **Pokreni praćenje**. WRM ih tada svake minute čita preko SSH veze naredbama samo za čitanje (`/proc`, `df`, `systemctl`, `ps`); ništa se ne instalira. Zabbix agent (kroz SSH, mrežni put ili API Zabbix servera) i dalje je dostupan u postavkama.
+- **Povijest:** 📈 na kartici prikazuje grafove od 1 sata do 90 dana (prosjek s pojasom minimuma i maksimuma), koliko je često poslužitelj bio dostupan i ispravan te zadnje događaje.
+- **Postavke** na kartici: pristup, interval, **granice upozorenja** (upozorenje i problem za CPU, memoriju, swap, disk, inodove, opterećenje po jezgri; koliko očitanja zaredom CPU i opterećenje moraju biti visoki; dani do isteka certifikata; čekanje na ponovno pokretanje), **provjere** (systemd servis, Docker kontejner, HTTP adresa, TCP port, proces, TLS certifikat; *Predloži s poslužitelja* nabraja što ondje radi) i **log upozorenja** (file ili `journal:unit` i tekst koji se traži; broje se samo novi redovi). Provjere rade na samom poslužitelju preko SSH-a, pa se WRM nikad ne spaja na cilj.
+- **Događaji:** promjene stanja i log upozorenja svih vaših poslužitelja, najnovije prvo; stižu i u vaše obavijesti.
 - **Servisi i funkcionalnost:** Supervisor workeri, neuspjele systemd jedinice, disk i memorija po serveru te health URL-ovi ili TCP provjere servisa iz kataloga.
 - **Logovi:** preglednik logova (vidi *Logovi*).
 

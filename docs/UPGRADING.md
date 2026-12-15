@@ -2,6 +2,13 @@
 
 In general: replace the executable, AppImage or container image and keep the database and the encryption key. Database changes are additive, so the previous version still starts on the database after an upgrade. The notes below list what changes per version, newest first; see also the [changelog](../CHANGELOG.md).
 
+## Upgrading from v14.18.0
+
+- New tables `monitor_events` and `monitor_rollups` (created on start); `monitor_profiles` and `monitor_samples` are unchanged. v14.18.0 still starts on the database and ignores the new configuration fields.
+- Servers without saved monitoring settings now default to the agentless mode. Saved settings keep their Zabbix transport; switch a server to *Agentless over SSH* in its settings if you want it.
+- Saved settings without alert limits get the defaults (CPU 85/95 %, memory 85/95 %, swap 50/80 %, disk and inodes 85/95 %, load 1.5/3 per core, 2 polls in a row, certificates 14 days, pending reboot on). A server that used to be healthy can therefore show *Warning*, for example for a nearly full disk.
+- Watched services (`systemd:` and `docker:`) are now checks; the list is kept and more kinds can be added.
+
 ## Upgrading from v14.17.0
 
 - No database changes: notification routes are kept in the instance settings (`addon_instances.app_conf`).

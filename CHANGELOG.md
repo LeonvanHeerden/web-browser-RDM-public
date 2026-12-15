@@ -1,3 +1,18 @@
+## [14.19.0] - 2026-12-15
+
+### Added
+- **Monitoring without an agent.** New and bulk-enabled servers are read over their SSH connection with read-only commands (`/proc`, `df`, `systemctl`, `ps`, `timedatectl`): CPU, memory, swap, load per core, I/O wait, disks and inodes, network rates, processes, TCP connections, failed systemd units, pending reboot, clock sync and the busiest processes. Mode `agentless` is the default for servers without a saved configuration; Zabbix modes stay.
+- **Alert limits and reasons.** Per server warning and problem limits for CPU, memory, swap, disk, inodes and load per core, polls in a row for CPU and load, certificate days and pending reboot. Every sample carries its reasons (`cpu`, `disk`, `check`, `log`, `failed_units`, …), shown on the card and in notifications.
+- **Checks on the server.** systemd service, Docker container, HTTP address (expected status), TCP port, process and TLS certificate expiry, run on the monitored server in the same SSH pass, never from WRM. *Suggest from server* (`POST /api/monitoring/services/discover`) lists running services, containers and listening ports.
+- **Log alerts.** A log file or `journal:unit` and a text or regular expression; each poll reads only the new part (at most 8 MiB, rotation detected), counts matching lines and keeps the last three. A hit sets warning or problem for the hold time and records an event.
+- **Events and history.** Table `monitor_events` (state changes and log alerts, 1000 per server) with `GET /api/monitoring/events`; hourly roll-ups (`monitor_rollups`, 90 days) behind `GET /api/monitoring/history?range=1h|6h|24h|7d|30d|90d` (average, minimum, maximum, availability). `GET /api/monitoring?spark=1` adds the last 30 CPU and memory values and the day's availability.
+- **Monitoring overview.** Counters per state that filter the cards, *Select shown* and **Start/Stop monitoring** for many servers (`POST /api/monitoring/bulk`), cards with reasons, sparklines, disk bars, checks, log alerts and busiest processes, 📈 history charts per range with the server's events, a settings dialog for transport, limits, checks and log alerts, and an **Events** tab.
+- **Log patterns.** Logs → **🧩 Patterns** groups the last lines of the chosen logs into templates (`POST /api/monitoring/logs/patterns`) with count, level, first and last time, a timeline, *new* and *rising*. Per pattern: search all logs, **🔔 Alert on this** (adds a log alert) and ask the AI; *Ask AI about these* sends the most frequent patterns.
+- Tests: `v1419_monitoring_test.go`; `tools/test-monitoring.js` covers the overview and pattern alerts.
+
+### Changed
+- Saving the monitoring settings keeps the alert limits, checks and log alerts.
+
 ## [14.18.0] - 2026-12-14
 
 ### Added

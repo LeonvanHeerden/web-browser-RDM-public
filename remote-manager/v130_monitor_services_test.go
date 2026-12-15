@@ -30,7 +30,7 @@ func TestV130MonitorServiceConfig(t *testing.T) {
 		"empty":     {{Kind: "systemd", Name: ""}},
 	}
 	many := []monitorService{}
-	for i := 0; i < 21; i++ {
+	for i := 0; i < 41; i++ {
 		many = append(many, monitorService{Kind: "systemd", Name: "unit" + strings.Repeat("x", i%5)})
 	}
 	bad["too many"] = many
@@ -74,7 +74,7 @@ func TestV130MonitorServicesInUI(t *testing.T) {
 	js, _ := os.ReadFile("static/monitoring.js")
 	p := string(js)
 	for _, want := range []string{
-		"mon-c-services", "mon_services_watch", "wrmMonitoring.toggleEnabled", "s.services", "c.services",
+		"wrmMonitoring.cfgAdd('services')", "mon_services_watch", "wrmMonitoring.toggleEnabled", "s.services", "c.services",
 	} {
 		if !strings.Contains(p, want) {
 			t.Fatalf("monitoring.js lacks %s", want)

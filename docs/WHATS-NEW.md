@@ -2,6 +2,10 @@
 
 The [README](../README.md) shows the five latest versions. Earlier highlights are kept here, newest first; every change is in the [changelog](../CHANGELOG.md), and upgrade notes per version are in [UPGRADING.md](UPGRADING.md).
 
+## What's new in v14.15.8
+
+**Fewer rough edges under load and in shared rooms.** Error messages no longer show internal database details: a duplicate name answers *already exists*, a busy database asks you to try again. Several lists no longer hold two database connections at once, so many users at the same time cannot stall WRM. A shared room can no longer take more people than its limit or split newcomers into a room nobody else sees, and moving the mouse over a remote desktop no longer triggers the browser's paste prompt.
+
 ## What's new in v14.15.7
 
 **A sturdier server.** An unexpected error in a background job (monitoring, chains, notifications, mail, SIEM export) or in one session no longer stops WRM and every other user's terminals and desktops; the job restarts and the error is logged. A remote desktop whose browser vanished (laptop asleep, network gone) is closed after a few minutes instead of holding the server connection for a quarter of an hour, ending many sessions at once (lockdown, revocation) no longer waits for each one in turn, and stopping WRM closes sessions and their recordings cleanly.

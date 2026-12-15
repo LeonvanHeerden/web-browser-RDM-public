@@ -1,15 +1,26 @@
-## Web Remote Manager PRO v14.18.0 — Addon notifications and AI tools
+## Web Remote Manager PRO v14.19.0 — Monitoring without an agent, log patterns
 
 ### Added
+
+- **Monitoring without an agent**: tick servers and click **Start monitoring**. WRM reads them over SSH every minute with read-only commands, nothing is installed, and each card says why a server needs attention (*Disk /var 91 % full*, *Check failed: nginx*).
+- **Your limits, checks and log alerts**: warning and problem limits per server, checks for services, containers, URLs, ports, processes and certificates that run on the server itself, and alerts when new log lines contain a text.
+- **History and events**: charts from 1 hour to 90 days with availability, and an **Events** tab with every state change and log alert.
+- **Log patterns**: Logs → **Patterns** groups thousands of lines into a short list of messages with counts and trends; turn one into an alert or ask the AI about it.
+
+### Upgrade
+
+Use WRM's update action or replace the executable/container with the matching [v14.19.0](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.19.0) download. Existing monitoring settings keep their Zabbix transport; see [UPGRADING](docs/UPGRADING.md).
+
+[Full changelog](CHANGELOG.md)
+
+## Included from v14.18.0 — Addon notifications and AI tools
+
+#### Added
 
 - **Addon notifications by e-mail, webhook or chat**: an administrator can send an addon's messages and the state changes of its background checks to WRM's notification channels, with a minimum level, at most 30 a minute and no repeats within 5 minutes.
 - **AI tools from addons**: an addon with an internal app can offer tools to AI apps connected over MCP (scope *addon_tools*). Reading tools run in every mode; tools that change something ask you before each call, and the app sees who asked and through which AI connection.
 
-### Upgrade
 
-Use WRM's update action or replace the executable/container with the matching [v14.18.0](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.18.0) download. Addon tools appear only after an administrator adds `addon_tools` to the allowed AI scopes; see [UPGRADING](docs/UPGRADING.md).
-
-[Full changelog](CHANGELOG.md)
 
 ## Included from v14.17.0 — Server lists and background checks for addons
 
