@@ -2,6 +2,10 @@
 
 In general: replace the executable, AppImage or container image and keep the database and the encryption key. Database changes are additive, so the previous version still starts on the database after an upgrade. The notes below list what changes per version, newest first; see also the [changelog](../CHANGELOG.md).
 
+## Upgrading from v14.21.0
+
+- No database or setting changes. This release only fixes the release asset upload so the automatic signed release can be published.
+
 ## Upgrading from v14.20.0
 
 - **WRM now binds to `127.0.0.1` by default.** For access from other computers set `LISTEN_ADDR=0.0.0.0:8080` (or a specific address), or put a reverse proxy on the same host in front of it. The official container image and `docker-compose.yml` already set `LISTEN_ADDR=0.0.0.0:8080`; for voice, compose also sets `WRM_TURN_BIND=0.0.0.0`. TURN listens on `turn_bind` (default `127.0.0.1`). Addon app listeners stay on loopback unless WRM listens on one specific interface.
