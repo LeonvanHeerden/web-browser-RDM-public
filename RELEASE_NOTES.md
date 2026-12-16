@@ -1,6 +1,18 @@
-## Web Remote Manager PRO v14.21.0 - A stronger destructive guard and safer defaults
+## Web Remote Manager PRO v14.21.1 - Release upload fix
 
-### Security
+### Fixed
+
+- **Automatic releases publish again.** The release job uploads all binaries and AppImages once; passing both `wrm-pro-*` and `*.AppImage` matched every AppImage twice and GitHub rejected the duplicate with HTTP 422, leaving v14.20.0 and v14.21.0 as unpublished drafts.
+
+### Upgrade
+
+Use WRM's update action or replace the executable/container with the matching [v14.21.1](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.21.1) download. See [UPGRADING](docs/UPGRADING.md).
+
+[Full changelog](CHANGELOG.md)
+
+## Included from v14.21.0 - A stronger destructive guard and safer defaults
+
+#### Security
 
 - **The destructive guard now covers the bypasses:** protected data trees, wildcards and substitutions, `xargs`/`find`/`busybox`, `docker exec`/`ssh` remote commands, interpreters, disk wipers and encryption, cloud and volume destroy commands, log anti-forensics, PowerShell/cmd deletion loops, encoded scripts and shadow-copy deletion.
 - **Full access cannot override the core destructive class**, and the administrator's blocked-command list stays denied by default under full access.
@@ -8,7 +20,7 @@
 - **Safer fresh-install defaults:** read-only MCP modes and scopes, no unlimited automatic grant, sensitive reads denied, network tools for administrators, loopback-only WRM/TURN/addon listeners. Business and Enterprise force the safe AI settings.
 - **Proxy-safe setup and origin checks:** the setup code is still required behind a wildcard listener; `WRM_ALLOW_ANY_ORIGIN` cannot disable WebSocket origin checks; BMC and network tools follow the egress policy; local folder binaries must match a signed checksum; the Windows service installs into `Program Files\WRM`.
 
-### Upgrade
+#### Upgrade
 
 Use WRM's update action or replace the executable/container with the matching [v14.21.0](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.21.0) download. Remote access now needs `LISTEN_ADDR=0.0.0.0:8080` (or a specific address); containers already set it. See [UPGRADING](docs/UPGRADING.md).
 

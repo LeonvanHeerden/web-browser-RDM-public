@@ -18,7 +18,7 @@ permissions:
 
 env:
   # Version for branch builds. Tag builds use the tag name (e.g. v10.10.0) as version and in file names.
-  APP_VERSION: v14.21.0
+  APP_VERSION: v14.21.1
   GH_TOKEN: ${{ github.token }}
 
 jobs:
@@ -427,7 +427,7 @@ jobs:
           fi
           "$LIPO" -create "wrm-pro-${BASE}-darwin-amd64" "wrm-pro-${BASE}-darwin-arm64" -output "$OUT"
           file "$OUT"
-          gh release upload "${GITHUB_REF_NAME}" ./wrm-pro-* ./*.AppImage --repo "$GITHUB_REPOSITORY" --clobber
+          gh release upload "${GITHUB_REF_NAME}" ./wrm-pro-* --repo "$GITHUB_REPOSITORY" --clobber
 
       - name: SHA-256 checksums
         run: |

@@ -1,3 +1,8 @@
+## [14.21.1] - 2026-12-16
+
+### Fixed
+- **Release asset upload.** The release job no longer passes both `./wrm-pro-*` and `./*.AppImage` to `gh release upload`; every AppImage matched both globs and the second upload failed with HTTP 422 (`ReleaseAsset.name already exists`), which left the automatic releases as drafts. The single `./wrm-pro-*` glob uploads every binary and AppImage once; checksums, signature, SBOM, container digest and packages continue in the same job and the release publishes automatically.
+
 ## [14.21.0] - 2026-12-15
 
 ### Security
