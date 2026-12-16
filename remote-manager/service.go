@@ -615,11 +615,11 @@ func verifyLocalBinary(path string) error {
 		return fmt.Errorf("no release signing key is trusted for a local binary switch")
 	}
 	dir := filepath.Dir(path)
-	sums, err := os.ReadFile(filepath.Join(dir, checksumsAsset))
+	sums, err := os.ReadFile(filepath.Join(dir, checksumsAsset)) // #nosec G304 G703 -- fixed file name in the installation folder, contents verified with the release key below
 	if err != nil {
 		return fmt.Errorf("no %s next to the binary: %w", checksumsAsset, err)
 	}
-	sig, err := os.ReadFile(filepath.Join(dir, checksumsAsset+releaseSignatureExt))
+	sig, err := os.ReadFile(filepath.Join(dir, checksumsAsset+releaseSignatureExt)) // #nosec G304 G703 -- fixed file name in the installation folder, contents verified with the release key below
 	if err != nil {
 		return fmt.Errorf("no release signature next to the binary: %w", err)
 	}
@@ -630,7 +630,7 @@ func verifyLocalBinary(path string) error {
 	if !ok {
 		return fmt.Errorf("the binary is not listed in the signed checksums file")
 	}
-	f, err := os.Open(path)
+	f, err := os.Open(path) // #nosec G304 G703 -- candidate path comes from the installation folder scan and its hash must match the signed checksum above
 	if err != nil {
 		return err
 	}
