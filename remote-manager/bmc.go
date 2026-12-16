@@ -97,7 +97,7 @@ func saveBMC(c Connection, in *bmcConfig, userID int) error {
 	if !bmcHostRe.MatchString(in.Host) {
 		return fmt.Errorf("invalid BMC address (host or host:port)")
 	}
-	bmcHost := in.Host
+	var bmcHost string
 	if h, _, err := net.SplitHostPort(in.Host); err == nil {
 		bmcHost = h
 	} else {
@@ -555,7 +555,8 @@ func redfishPower(c Connection, b bmcConfig, action string) error {
 var ipmitoolPath = "ipmitool"
 
 func ipmiHostPort(b bmcConfig) (string, string) {
-	host, port := b.Host, "623"
+	var host string
+	port := "623"
 	if h, p, err := net.SplitHostPort(b.Host); err == nil {
 		host, port = strings.Trim(h, "[]"), p
 	} else {
