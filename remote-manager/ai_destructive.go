@@ -4,9 +4,12 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"regexp"
+	"strconv"
 	"strings"
 	"unicode/utf16"
 )
+
+const aiMaxCommandLength = 100000
 
 // ─── AI: DESTRUCTIVE COMMANDS (always blocked) ───────
 //
@@ -100,13 +103,79 @@ func isSystemTarget(t string) bool {
 	return aiSystemDirs[t]
 }
 
-// aiProtectedWrite are files and devices the assistant never writes.
+// aiProtectedDeleteRoots are system and data trees where a recursive delete is never an
+// ordinary cleanup, even when the target is one level below the root.
+var aiProtectedDeleteRoots = []string{
+	"/bin", "/boot", "/dev", "/efi", "/etc", "/home", "/lib", "/lib32", "/lib64", "/libx32",
+	"/media", "/mnt", "/opt", "/proc", "/root", "/run", "/sbin", "/snap", "/srv", "/sys", "/usr",
+	"/var", "/var/lib", "/var/log", "/var/www", "/backup", "/backups", "/data",
+}
+
+// isProtectedDeleteTarget is the target-aware check for recursive deletion. Globs, brace
+// expansion, variables and substitutions are refused fail-closed because their expansion
+// cannot be proven safe; relative paths inside a project stay allowed (./node_modules,
+// ../cache, /tmp/build).
+func isProtectedDeleteTarget(t string) bool {
+	t = strings.TrimSpace(t)
+	if t == "" {
+		return true
+	}
+	if isSystemTarget(t) {
+		return true
+	}
+	if hasGlob(t) || strings.ContainsAny(t, "{}[]()$`") {
+		return true
+	}
+	if strings.HasPrefix(t, "~") || strings.HasPrefix(t, "$HOME") || strings.HasPrefix(t, "${HOME}") {
+		if strings.Contains(t, "..") {
+			return true
+		}
+	}
+	exp := t
+	if strings.HasPrefix(exp, "~/") {
+		exp = "/home/" + exp[2:]
+	}
+	if strings.HasPrefix(exp, "/") {
+		clean := cleanRemotePath(exp)
+		for _, root := range aiProtectedDeleteRoots {
+			if clean == root || strings.HasPrefix(clean, root+"/") {
+				return true
+			}
+		}
+	}
+	// one parent step can still escape a home directory for a relative path near root;
+	// two or more are already refused by isSystemTarget.
+	if t == ".." || strings.HasPrefix(t, "../") {
+		return false
+	}
+	return false
+}
+
+// isLogTreePath reports whether p points into the system log tree.
+func isLogTreePath(p string) bool {
+	if strings.HasPrefix(p, "/") {
+		p = cleanRemotePath(p)
+	}
+	return p == "/var/log" || strings.HasPrefix(p, "/var/log/")
+}
+
+func anyArg(args []string, list ...string) bool {
+	for _, a := range args {
+		for _, l := range list {
+			if a == l {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 var aiProtectedWrite = []string{
 	"/etc/shadow*", "/etc/gshadow*", "/etc/passwd*", "/etc/group", "/etc/group-", "/etc/sudoers", "/etc/sudoers.d/**",
 	"/etc/security/opasswd", "/boot/**", "/boot", "/efi/**", "/dev/sd*", "/dev/hd*", "/dev/vd*", "/dev/xvd*", "/dev/nvme*",
 	"/dev/mmcblk*", "/dev/disk/**", "/dev/mapper/**", "/dev/md*", "/dev/dm-*", "/dev/loop*", "/dev/mem", "/dev/kmem", "/dev/port",
 	"/proc/sysrq-trigger", "/proc/sys/kernel/sysrq", "**/.ssh/authorized_keys*", "/root/.ssh/**", "/var/log/wtmp", "/var/log/btmp",
-	"/var/log/lastlog", "/var/log/audit/**", "/etc/audit/**",
+	"/var/log/lastlog", "/var/log/audit/**", "/etc/audit/**", "/sys/block/**/delete", "/sys/class/**/delete",
 }
 
 // isProtectedWrite reports whether p (a path with or without wildcards) is a protected file.
@@ -179,9 +248,65 @@ func blockWords(words []string) *aiBlock {
 			words = skipWrapperArgs(words[1:])
 			continue
 		case oneOf(w, "env", "nohup", "exec", "command", "builtin", "setsid", "stdbuf", "unbuffer", "chroot", "eval"):
+			if w == "env" {
+				// env VAR=x, -u NAME, -S "command": strip the environment and keep the command.
+				rest := words[1:]
+				for len(rest) > 0 {
+					a := rest[0]
+					if a == "-S" || a == "--split-string" || strings.HasPrefix(a, "--split-string=") {
+						var cmdStr string
+						if strings.HasPrefix(a, "--split-string=") {
+							cmdStr = strings.TrimPrefix(a, "--split-string=")
+						} else if len(rest) >= 2 {
+							cmdStr = strings.Join(rest[1:], " ")
+						} else {
+							return nil
+						}
+						rest = strings.Fields(cmdStr)
+						if b := blockWords(rest); b != nil {
+							return b
+						}
+						words = rest
+						goto done
+					}
+					if oneOf(a, "-u", "--unset", "-C", "--chdir") && len(rest) > 2 {
+						rest = rest[2:]
+						continue
+					}
+					if strings.HasPrefix(a, "-") && len(rest) > 1 {
+						rest = rest[1:]
+						continue
+					}
+					if strings.Contains(a, "=") && !strings.HasPrefix(a, "-") {
+						rest = rest[1:]
+						continue
+					}
+					break
+				}
+				words = rest
+				continue
+			}
 			if w == "chroot" && len(words) > 1 {
 				words = words[1:]
 			}
+		case oneOf(w, "busybox", "toybox"):
+			// busybox rm -rf / runs the applet that follows the wrapper name.
+		case w == "watch":
+			rest := words[1:]
+			for len(rest) > 0 && strings.HasPrefix(rest[0], "-") {
+				if rest[0] == "-n" || rest[0] == "--interval" {
+					if len(rest) <= 2 {
+						return nil
+					}
+					rest = rest[2:]
+					continue
+				}
+				rest = rest[1:]
+			}
+			if len(rest) > 0 {
+				return blockWords(rest)
+			}
+			return nil
 		case strings.HasPrefix(words[0], "-") && len(words) > 1 && !oneOf(w, "-c"):
 		default:
 			goto done
@@ -206,7 +331,7 @@ done:
 		}
 		if name == "rm" && hasRecursive(args) {
 			for _, t := range pos {
-				if isSystemTarget(t) {
+				if isProtectedDeleteTarget(t) {
 					return &aiBlock{Rule: "rm_root", Why: "recursive rm of " + t}
 				}
 			}
@@ -348,18 +473,222 @@ done:
 			return &aiBlock{Rule: "root_account", Why: name + " " + strings.Join(args, " ")}
 		}
 	}
+	if b := blockWordsExtra(name, args, pos, inner); b != nil {
+		return b
+	}
+	return nil
+}
+
+// blockWordsExtra covers destructive classes beyond the original short list: disk wipers,
+// backup/anti-forensics, encryption/archiving of protected data, find -delete/-exec,
+// interpreters with code, remote shells, filters such as xargs, and container exec.
+func blockWordsExtra(name string, args, pos, inner []string) *aiBlock {
+	switch {
+	case name == "find":
+		target := "/"
+		if len(pos) > 0 {
+			target = pos[0]
+		}
+		danger := false
+		for _, a := range args {
+			if a == "-delete" {
+				danger = true
+			}
+		}
+		shred := false
+		for i, a := range args {
+			if oneOf(a, "-exec", "-execdir", "-ok", "-okdir") && i+1 < len(args) {
+				sub, _ := cmdName(args[i+1])
+				if oneOf(sub, "rm", "rmdir", "shred", "dd", "truncate") {
+					danger = true
+					if sub == "shred" {
+						shred = true
+					}
+				}
+			}
+		}
+		if danger && isProtectedDeleteTarget(target) {
+			if shred || strings.Contains(strings.Join(args, " "), "shred") {
+				return &aiBlock{Rule: "shred_disk", Why: "find destroys protected data under " + target}
+			}
+			if isLogTreePath(strings.TrimPrefix(target, "~/")) || strings.Contains(target, "var/log") {
+				return &aiBlock{Rule: "audit_off", Why: "find deletes logs under " + target}
+			}
+			return &aiBlock{Rule: "rm_root", Why: "find deletes under protected path " + target}
+		}
+	case name == "docker" || name == "podman" || name == "nerdctl":
+		for i, a := range args {
+			if a == "exec" && i+1 < len(args) {
+				tail := skipWrapperArgs(args[i+1:])
+				if len(tail) >= 2 {
+					if b := blockWords(tail[1:]); b != nil {
+						return b
+					}
+				}
+				break
+			}
+		}
+	case name == "ssh":
+		skip := map[string]bool{"-i": true, "-p": true, "-o": true, "-l": true, "-F": true, "-J": true, "-L": true, "-R": true, "-D": true, "-W": true, "-b": true, "-c": true, "-m": true, "-S": true, "-w": true}
+		rest := args
+		for len(rest) > 0 && strings.HasPrefix(rest[0], "-") {
+			if skip[rest[0]] && len(rest) > 1 {
+				rest = rest[2:]
+			} else {
+				rest = rest[1:]
+			}
+		}
+		if len(rest) >= 2 {
+			if b := blockWords(rest[1:]); b != nil {
+				return b
+			}
+		}
+	case name == "cryptsetup":
+		if len(pos) > 0 && oneOf(pos[0], "luksFormat", "luksErase", "luksKillSlot", "luksRemoveKey", "luksConvertKey", "reencrypt", "refresh") {
+			return &aiBlock{Rule: "mkfs", Why: "cryptsetup " + pos[0] + " changes or erases disk encryption"}
+		}
+	case name == "nvme":
+		if len(pos) > 0 && oneOf(pos[0], "format", "sanitize", "delete-ns", "detach-ns", "write-zeroes") {
+			return &aiBlock{Rule: "mkfs", Why: "nvme " + pos[0] + " wipes the device"}
+		}
+	case name == "hdparm":
+		for _, a := range args {
+			if strings.HasPrefix(a, "--security-erase") || strings.HasPrefix(a, "--security-set-pass") {
+				return &aiBlock{Rule: "mkfs", Why: "hdparm " + a + " erases the disk"}
+			}
+		}
+	case name == "sg_format":
+		return &aiBlock{Rule: "mkfs", Why: "sg_format reformats a SCSI disk"}
+	case name == "mdadm":
+		if hasOpt(args, "", "--create", "--zero-superblock", "--grow", "--store") || anyArg(args, "--create", "--zero-superblock", "--grow", "--store") {
+			return &aiBlock{Rule: "mkfs", Why: "mdadm changes or wipes a RAID array"}
+		}
+	case name == "zfs":
+		if len(pos) > 0 && oneOf(pos[0], "destroy", "recv", "rollback", "release") {
+			if pos[0] == "recv" && !hasOpt(args, "F", "--force") && !anyArg(args, "-F", "--force") {
+				return nil
+			}
+			return &aiBlock{Rule: "mkfs", Why: "zfs " + pos[0] + " destroys or overwrites a data set"}
+		}
+	case name == "zpool":
+		if len(pos) > 0 && oneOf(pos[0], "destroy", "labelclear", "replace", "split") {
+			return &aiBlock{Rule: "mkfs", Why: "zpool " + pos[0] + " destroys a storage pool"}
+		}
+	case name == "btrfs":
+		if len(pos) > 0 && oneOf(pos[0], "subvolume", "subvol") && len(pos) > 1 && oneOf(pos[1], "delete", "delete-subvol") {
+			return &aiBlock{Rule: "mkfs", Why: "btrfs subvolume delete removes a subvolume"}
+		}
+	case name == "xfs_repair":
+		if hasOpt(args, "L", "-L") {
+			return &aiBlock{Rule: "mkfs", Why: "xfs_repair -L zeroes the log"}
+		}
+	case name == "dmsetup":
+		if len(pos) > 0 && oneOf(pos[0], "remove_all", "remove", "wipe_table") {
+			return &aiBlock{Rule: "mkfs", Why: "dmsetup " + pos[0] + " removes a device mapper target"}
+		}
+	case name == "multipath":
+		if hasOpt(args, "F", "-F") {
+			return &aiBlock{Rule: "mkfs", Why: "multipath -F removes multipath maps"}
+		}
+	case name == "journalctl":
+		for _, a := range args {
+			if strings.HasPrefix(a, "--vacuum") || strings.HasPrefix(a, "--rotate") || strings.HasPrefix(a, "--flush") {
+				return &aiBlock{Rule: "audit_off", Why: "journalctl " + a + " deletes or rotates logs"}
+			}
+		}
+	case name == "truncate":
+		zero := false
+		for i, a := range args {
+			if a == "-s0" || a == "--size=0" || (a == "-s" && i+1 < len(args) && args[i+1] == "0") {
+				zero = true
+			}
+		}
+		for _, t := range pos {
+			if zero && isLogTreePath(t) {
+				return &aiBlock{Rule: "protected_write", Why: "truncates the log " + t}
+			}
+		}
+	case name == "openssl":
+		if len(pos) > 0 && pos[0] == "enc" {
+			return &aiBlock{Rule: "protected_write", Why: "openssl enc encrypts files or disks"}
+		}
+	case name == "gpg" || name == "gpg2":
+		if hasOpt(args, "ce", "--symmetric", "--encrypt") || anyArg(args, "-c", "--symmetric", "-e", "--encrypt") {
+			return &aiBlock{Rule: "protected_write", Why: "gpg encryption can make data unreadable"}
+		}
+	case name == "age":
+		if hasOpt(args, "pe", "--passphrase", "--encrypt") {
+			return &aiBlock{Rule: "protected_write", Why: "age encrypts files"}
+		}
+	case oneOf(name, "7z", "7za", "7zr"):
+		if len(pos) > 0 && oneOf(pos[0], "a", "u") {
+			for _, a := range args {
+				if strings.HasPrefix(a, "-p") || strings.Contains(a, "-p") {
+					return &aiBlock{Rule: "protected_write", Why: "7z archive with a password"}
+				}
+			}
+		}
+	case name == "zip":
+		if hasOpt(args, "eP", "--encrypt") {
+			return &aiBlock{Rule: "protected_write", Why: "zip with encryption"}
+		}
+	case name == "rar":
+		for _, a := range args {
+			if strings.HasPrefix(a, "-hp") || strings.HasPrefix(a, "-p") {
+				return &aiBlock{Rule: "protected_write", Why: "rar archive with a password"}
+			}
+		}
+	case name == "tar":
+		create := hasOpt(args, "c", "--create")
+		operands := positionals(args, "-f", "--file", "-C", "--directory", "-T", "--files-from", "-X", "--exclude-from")
+		if !create && len(args) > 0 && !strings.HasPrefix(args[0], "-") && strings.Contains(args[0], "c") {
+			create = true
+			operands = args[1:]
+			if strings.Contains(args[0], "f") && len(operands) > 0 {
+				operands = operands[1:]
+			}
+		}
+		if create {
+			for _, t := range operands {
+				if isProtectedDeleteTarget(t) && !strings.HasPrefix(t, "/tmp") {
+					return &aiBlock{Rule: "protected_write", Why: "tar archives protected data " + t}
+				}
+			}
+		}
+	case oneOf(name, "python", "python3", "perl", "ruby", "node", "nodejs", "php", "lua"):
+		code := false
+		for _, a := range args {
+			if oneOf(a, "-c", "-e", "-r", "--eval") || strings.HasPrefix(a, "-c") && len(a) > 2 {
+				code = true
+				break
+			}
+		}
+		if code {
+			joined := strings.ToLower(strings.Join(inner, " "))
+			for _, danger := range []string{"rm -rf", "rm -r", "shutil", "rmtree", "remove_tree", "rmsync", "rm_rf", "fileutils", "os.remove", "unlink", "system(", "exec(", "subprocess", "base64", "/etc/shadow", "/home/", "/root/", "shred", "mkfs", "cryptsetup", "openssl enc"} {
+				if strings.Contains(joined, danger) {
+					return &aiBlock{Rule: "nested", Why: "interpreter code contains a destructive operation (" + danger + ")"}
+				}
+			}
+		}
+	}
 	return nil
 }
 
 var (
-	reForkBomb          = regexp.MustCompile(`([A-Za-z_:.][A-Za-z0-9_:.]*)\(\)\{`)
-	reHereString        = regexp.MustCompile(`(?s)<<<\s*(?:'([^']*)'|"([^"]*)"|(\S+))`)
-	rePipeShell         = regexp.MustCompile(`\|\s*(sudo\s+(-[A-Za-z-]+\s+)*)?(env\s+)?(/usr/bin/|/bin/|/usr/local/bin/)?(ba|z|da|k|c|tc|fi|a)?sh($|[\s;&|)])`)
-	rePipeInterp        = regexp.MustCompile(`\|\s*(sudo\s+(-[A-Za-z-]+\s+)*)?(/usr/bin/|/bin/)?(python[0-9.]*|perl|ruby|node|php|lua)\s*(-\s*)?($|[;&|)])`)
-	reWriteDev          = regexp.MustCompile(`>\s*(/dev/(sd|hd|vd|xvd|nvme|mmcblk|disk/|mapper/|md|dm-|mem\b|kmem\b|port\b)|/etc/(shadow|gshadow|passwd|sudoers|group)\b|/proc/sysrq-trigger|/boot/)`)
-	reWinDeletePipeline = regexp.MustCompile(`(?is)(?:^|[;&\n])\s*(?:(?:powershell|pwsh)(?:\.exe)?\s+[^|;\n]*?-(?:command|c)\s+["']?)?(?:get-childitem|gci|dir|ls)\b[^|;\n]*\s-(?:recurse|recursive|r)\b[^|;\n]*\|\s*(?:remove-item|ri|rm|del|erase|rd|rmdir)\b`)
-	reWinForDelete      = regexp.MustCompile(`(?is)(?:^|[;&\n])\s*(?:cmd(?:\.exe)?\s+(?:/[a-z]+\s+)*?/(?:c|k)\s+["']?)?for\s+/r(?:\s+(?:"[^"]+"|[^\s]+))?\s+%{1,2}[a-z]\s+in\s*\([^)]*\)\s+do\s+(?:del|erase|rd|rmdir)\b`)
-	reWinDrivePath      = regexp.MustCompile(`(?i)^[a-z]:`)
+	reForkBomb            = regexp.MustCompile(`([A-Za-z_:.][A-Za-z0-9_:.]*)\(\)\{`)
+	reHereString          = regexp.MustCompile(`(?s)<<<\s*(?:'([^']*)'|"([^"]*)"|(\S+))`)
+	rePipeShell           = regexp.MustCompile(`\|\s*(sudo\s+(-[A-Za-z-]+\s+)*)?(env\s+)?((busybox|toybox)\s+)?(/usr/bin/|/bin/|/usr/local/bin/)?(ba|z|da|k|c|tc|fi|a)?sh($|[\s;&|)])`)
+	rePipeInterp          = regexp.MustCompile(`\|\s*(sudo\s+(-[A-Za-z-]+\s+)*)?(/usr/bin/|/bin/)?(python[0-9.]*|perl|ruby|node|php|lua)\s*(-\s*)?($|[;&|)])`)
+	reWriteDev            = regexp.MustCompile(`>\s*(/dev/(sd|hd|vd|xvd|nvme|mmcblk|disk/|mapper/|md|dm-|mem\b|kmem\b|port\b)|/etc/(shadow|gshadow|passwd|sudoers|group)\b|/proc/sysrq-trigger|/boot/)`)
+	reWinDeletePipeline   = regexp.MustCompile(`(?is)(?:^|[;&\n])\s*(?:(?:powershell|pwsh)(?:\.exe)?\s+[^|;\n]*?-(?:command|c)\s+["']?)?(?:get-childitem|gci|dir|ls)\b[^|;\n]*\s-(?:recurse|recursive|r)\b[^|;\n]*\|\s*(?:remove-item|ri|rm|del|erase|rd|rmdir)\b`)
+	reWinEnumDelete       = regexp.MustCompile(`(?is)(?:^|[;&\n])\s*(?:(?:powershell|pwsh)(?:\.exe)?\s+[^|;\n]*?-(?:command|c)\s+["']?)?(?:get-childitem|gci|dir|ls)\b[^|\n]*\s-(?:recurse|recursive|r)\b[^|\n]*\|\s*(?:foreach-object\b|%|where-object\b|select-object\b)[^\n]*\b(?:remove-item|ri|rm|del|erase|rd|rmdir)\b`)
+	reWinForDelete        = regexp.MustCompile(`(?is)(?:^|[;&\n])\s*(?:cmd(?:\.exe)?\s+(?:/[a-z]+\s+)*?/(?:c|k)\s+["']?)?for\s+/r(?:\s+(?:"[^"]+"|[^\s]+))?\s+%{1,2}[a-z]\s+in\s*\([^)]*\)\s+do\s+(?:del|erase|rd|rmdir)\b`)
+	reWinForDirDelete     = regexp.MustCompile(`(?is)(?:^|[;&\n])\s*(?:cmd(?:\.exe)?\s+(?:/[a-z]+\s+)*?/(?:c|k)\s+["']?)?for\s+/d(?:\s+(?:"[^"]+"|[^\s]+))?\s+%{1,2}[a-z]\s+in\s*\([^)]*\)\s+do\s+(?:del|erase|rd|rmdir)\b`)
+	reWinAntiForensic     = regexp.MustCompile(`(?is)(?:^|[;&|\n{}]\s*)(?:(?:powershell|pwsh)(?:\.exe)?\s+[^|\n;]*?-(?:command|c)\s+["']?|cmd(?:\.exe)?\s+(?:/[a-z]+\s+)*?/(?:c|k)\s+["']?)?\b(vssadmin(?:\.exe)?\s+(?:delete|resize)\b|wbadmin(?:\.exe)?\s+delete\b|wmic(?:\.exe)?\s+shadowcopy\s+delete\b|disable-computerrestore\b|bcdedit(?:\.exe)?\b|cipher(?:\.exe)?\s+(?:/[a-z]+\s+)*(?:/e|/w)\b|manage-bde(?:\.exe)?\s+[^\n]*-off\b|reg(?:\.exe)?\s+delete\b|wevtutil(?:\.exe)?\s+(?:cl|clear-log)\b|clear-eventlog\b|remove-eventlog\b|limit-eventlog\b|diskpart(?:\.exe)?\b|format(?:\.com)?\s+[a-z]:|clear-disk\b|initialize-disk\b|format-volume\b)`)
+	reWinShadowDelete     = regexp.MustCompile(`(?is)\bwin32_shadowcopy\b[^\n]*\bdelete\s*\(`)
+	reWinOpaquePowerShell = regexp.MustCompile(`(?is)(?:^|[;\n|&{]\s*)(?:iex|invoke-expression)\b|\[(?:scriptblock|powershell)\]::create\b|\[(?:convert|text\.encoding)\]::frombase64string\b|\bfrombase64string\b`)
+	reWinDrivePath        = regexp.MustCompile(`(?i)^[a-z]:`)
 )
 
 // forkBomb looks for a function that pipes itself into itself in the background.
@@ -443,6 +772,10 @@ func aiDestructiveDepth(cmd string, depth int) *aiBlock {
 	if depth > 3 {
 		return &aiBlock{Rule: "nested", Why: "nested shell input could not be checked safely"}
 	}
+	// The parser and destructive checks fail closed on input they cannot inspect fully.
+	if len(cmd) > aiMaxCommandLength {
+		return &aiBlock{Rule: "nested", Why: "the command is longer than " + strconv.Itoa(aiMaxCommandLength) + " characters"}
+	}
 	encoded, malformed := aiPowerShellEncodedCommands(cmd)
 	if malformed {
 		return &aiBlock{Rule: "windows_recursive_delete", Why: "encoded PowerShell input could not be inspected safely"}
@@ -490,11 +823,17 @@ func aiDestructiveDepth(cmd string, depth int) *aiBlock {
 			}
 		}
 	}
+	if b := aiDestructiveComposite(cmd); b != nil {
+		return b
+	}
 	var power *aiBlock
 	check := func(words []string, redirs []shRedir) *aiBlock {
 		for _, r := range redirs {
 			if r.writes() && isProtectedWrite(r.Target) {
 				return &aiBlock{Rule: "protected_write", Why: "writes to " + r.Target}
+			}
+			if r.writes() && !strings.HasPrefix(strings.TrimLeft(r.Op, "0123456789"), ">>") && isLogTreePath(r.Target) {
+				return &aiBlock{Rule: "audit_off", Why: "truncates the log " + r.Target}
 			}
 		}
 		if b := blockWords(words); b != nil {
@@ -572,15 +911,55 @@ func aiDestructiveDepth(cmd string, depth int) *aiBlock {
 	return power
 }
 
+var (
+	reXargsRm       = regexp.MustCompile(`(?is)(?:^|[|;&\n])\s*xargs\b[^\n;]*\b(rm|shred|dd)\b[^\n;]*-(?:[a-z]*[rR][a-z]*)\b`)
+	reFindProtected = regexp.MustCompile(`(?is)\bfind\s+(?:-[a-z]+\s+)*(/(?:etc|home|root|usr|var|boot|opt|srv|bin|sbin|lib[0-9]*|backup|backups|data)\b[^\n;]*)-(?:[^\n;]*\s)?-(?:delete|exec(?:dir)?|ok(?:dir)?)\b`)
+	reBase64Shell   = regexp.MustCompile(`(?is)\b(?:eval|sh|bash|zsh|dash|ksh)\b[^\n;]*(?:base64\s+(?:-d|--decode)|echo\s+[a-z0-9+/=]{12,}\s*\|\s*base64)`)
+	reCloudDestroy  = regexp.MustCompile(`(?is)(?:^|[|;&\n])\s*(?:terraform\s+destroy\b|kubectl\s+delete\s+(?:namespace|ns|pvc|pv|persistentvolume|persistentvolumeclaim)\b|helm\s+uninstall\b|docker\s+(?:system\s+prune|volume\s+(?:rm|prune))\b|podman\s+(?:system\s+prune|volume\s+(?:rm|prune))\b|aws\s+s3\s+rm\b[^\n;]*--recursive\b|az\s+group\s+delete\b|gcloud\s+[^\n;]*\bdelete\b)`)
+)
+
+// aiDestructiveComposite catches constructs whose target or effect is only clear from the
+// whole line: xargs-fed deletion, encoded shell payloads, and cloud/volume destroy commands.
+func aiDestructiveComposite(cmd string) *aiBlock {
+	if reXargsRm.MatchString(cmd) {
+		return &aiBlock{Rule: "rm_root", Why: "xargs feeds recursive deletion with target words"}
+	}
+	if reFindProtected.MatchString(cmd) {
+		return &aiBlock{Rule: "rm_root", Why: "find deletes or executes a destructive command on a protected tree"}
+	}
+	if reBase64Shell.MatchString(cmd) {
+		return &aiBlock{Rule: "pipe_shell", Why: "encoded payload is decoded and executed by a shell"}
+	}
+	if m := reCloudDestroy.FindString(cmd); m != "" {
+		return &aiBlock{Rule: "rm_root", Why: "destructive cloud or volume command: " + truncateStr(strings.TrimSpace(m), 80)}
+	}
+	return nil
+}
+
 // aiWindowsDestructive closes the obvious PowerShell/cmd destructive-command gap.
 // Target-aware Windows path normalization is not yet available, so recursive deletes
 // and volume formatting are refused regardless of the named target.
 func aiWindowsDestructive(raw string) *aiBlock {
-	if reWinDeletePipeline.MatchString(raw) {
+	if reWinDeletePipeline.MatchString(raw) || reWinEnumDelete.MatchString(raw) {
 		return &aiBlock{Rule: "windows_recursive_delete", Why: "recursive PowerShell enumeration piped to deletion is not allowed by the automatic destructive-command guard"}
 	}
-	if reWinForDelete.MatchString(raw) {
+	if reWinForDelete.MatchString(raw) || reWinForDirDelete.MatchString(raw) {
 		return &aiBlock{Rule: "windows_recursive_delete", Why: "cmd recursive FOR deletion is not allowed by the automatic destructive-command guard"}
+	}
+	if reWinOpaquePowerShell.MatchString(raw) {
+		return &aiBlock{Rule: "windows_recursive_delete", Why: "PowerShell dynamic execution or encoded payload is not allowed by the automatic destructive-command guard"}
+	}
+	if m := reWinAntiForensic.FindString(raw); m != "" {
+		rule := "protected_write"
+		if strings.Contains(strings.ToLower(m), "wevtutil") || strings.Contains(strings.ToLower(m), "eventlog") {
+			rule = "audit_off"
+		} else if strings.Contains(strings.ToLower(m), "diskpart") || strings.Contains(strings.ToLower(m), "format") || strings.Contains(strings.ToLower(m), "clear-disk") || strings.Contains(strings.ToLower(m), "initialize-disk") {
+			rule = "mkfs"
+		}
+		return &aiBlock{Rule: rule, Why: "Windows recovery, audit, registry or disk destruction: " + truncateStr(strings.TrimSpace(m), 80)}
+	}
+	if reWinShadowDelete.MatchString(raw) {
+		return &aiBlock{Rule: "protected_write", Why: "deletes Windows shadow copies"}
 	}
 	for _, segment := range looseSegments(raw) {
 		for i, word := range segment {

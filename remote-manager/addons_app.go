@@ -427,12 +427,7 @@ func addonAppEnsureListener(iid int, conf *addonAppConf) (int, error) {
 			try = append(try, p)
 		}
 	}
-	bind := ""
-	if a := strings.TrimSpace(os.Getenv("LISTEN_ADDR")); a != "" {
-		if h, _, err := net.SplitHostPort(a); err == nil {
-			bind = h
-		}
-	}
+	bind := addonAppBindHost()
 	for _, p := range try {
 		if used[p] {
 			continue
@@ -465,6 +460,23 @@ func addonAppEnsureListener(iid int, conf *addonAppConf) (int, error) {
 		return p, nil
 	}
 	return 0, addonErrf("E_APP_TUNNEL", "No free port in App ports (%s)", getSetting("addon_app_ports"))
+}
+
+// addonAppBindHost is the address an addon app listener binds to. It is loopback by
+// default; when WRM itself listens on one specific non-wildcard interface, that interface
+// is used, never every interface. Exposing addon apps on another address is an explicit
+// administrator decision (LISTEN_ADDR with a specific address).
+func addonAppBindHost() string {
+	bind := "127.0.0.1"
+	if a := strings.TrimSpace(os.Getenv("LISTEN_ADDR")); a != "" {
+		if h, _, err := net.SplitHostPort(a); err == nil {
+			h = strings.Trim(h, "[]")
+			if h != "" && h != "0.0.0.0" && h != "::" && h != "*" {
+				bind = h
+			}
+		}
+	}
+	return bind
 }
 
 // addonAppJanitor closes transports that nobody used for addon_app_idle_minutes. An open

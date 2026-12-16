@@ -94,13 +94,23 @@ func startTURN() {
 		turnSrv.err = err.Error()
 		return
 	}
-	udp, err := net.ListenPacket("udp4", fmt.Sprintf("0.0.0.0:%d", port))
+	bindIP := strings.TrimSpace(getSetting("turn_bind"))
+	if bindIP == "" {
+		bindIP = "127.0.0.1"
+	}
+	if ip := net.ParseIP(bindIP); ip == nil {
+		turnSrv.err = "turn_bind must be an IP address (127.0.0.1 for local-only or 0.0.0.0 for network access)"
+		log.Printf("TURN: %s", turnSrv.err)
+		return
+	}
+	bindAddr := net.JoinHostPort(bindIP, strconv.Itoa(port))
+	udp, err := net.ListenPacket("udp4", bindAddr)
 	if err != nil {
 		turnSrv.err = fmt.Sprintf("cannot listen on UDP %d: %v", port, err)
 		log.Printf("TURN: %s — voice calls will only work peer-to-peer", turnSrv.err)
 		return
 	}
-	tcp, err := net.Listen("tcp4", fmt.Sprintf("0.0.0.0:%d", port))
+	tcp, err := net.Listen("tcp4", bindAddr)
 	if err != nil {
 		udp.Close()
 		turnSrv.err = fmt.Sprintf("cannot listen on TCP %d: %v", port, err)

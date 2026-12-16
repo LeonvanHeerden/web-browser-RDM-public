@@ -55,12 +55,41 @@ func adminHint(flag string) error {
 		filepath.Base(os.Args[0]) + " " + flag}
 }
 
+// programFilesServiceExe copies the running binary into %ProgramFiles%\WRM when the service
+// is installed from a download or temporary folder, then returns the installed path.
+func programFilesServiceExe(exe string) (string, error) {
+	pf := strings.TrimSpace(os.Getenv("ProgramFiles"))
+	if pf == "" {
+		pf = `C:\Program Files`
+	}
+	dir := filepath.Join(pf, "WRM")
+	cleanExe := filepath.Clean(exe)
+	if strings.HasPrefix(strings.ToLower(cleanExe), strings.ToLower(filepath.Clean(dir))+`\`) {
+		return cleanExe, nil
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return "", fmt.Errorf("cannot create %s: %v", dir, err)
+	}
+	data, err := os.ReadFile(exe)
+	if err != nil {
+		return "", fmt.Errorf("cannot read %s: %v", exe, err)
+	}
+	dst := filepath.Join(dir, "wrm-pro.exe")
+	if err := os.WriteFile(dst, data, 0o755); err != nil {
+		return "", fmt.Errorf("cannot install %s: %v", dst, err)
+	}
+	return dst, nil
+}
+
 func installService(o serviceOptions) error {
 	if !isElevated() {
 		return adminHint("-install-service")
 	}
 	s, err := buildServiceSpec(o)
 	if err != nil {
+		return err
+	}
+	if s.Exe, err = programFilesServiceExe(s.Exe); err != nil {
 		return err
 	}
 	m, err := mgr.Connect()

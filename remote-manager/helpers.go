@@ -190,10 +190,10 @@ func joinRemote(dir, name string) string {
 // ─── WEBSOCKET ORIGIN CHECK ──────────────────────────
 
 // checkWSOrigin blocks cross-site WebSocket hijacking: the Origin host and port must match
-// the Host (or X-Forwarded-Host) of the request. Set WRM_ALLOW_ANY_ORIGIN=1 to disable, or
-// WRM_ALLOWED_ORIGINS=a.example.com,https://b.example.com:8443 to allow extra origins.
+// the Host (or X-Forwarded-Host) of the request. WRM_ALLOWED_ORIGINS can list extra origins;
+// WRM_ALLOW_ANY_ORIGIN never disables this check for cookie-authenticated sockets.
 func checkWSOrigin(r *http.Request) bool {
-	return originAllowed(r, r.Header.Get("Origin"))
+	return originAllowedMode(r, r.Header.Get("Origin"), false)
 }
 
 // defaultPort is the port a browser leaves out of an origin for the scheme.
@@ -250,9 +250,14 @@ func selfHostMatches(r *http.Request, value, oScheme, oHost, oPort string) bool 
 	return xfp != "" && xfp == oPort
 }
 
-// originAllowed reports whether an Origin/Referer URL belongs to this server.
+// originAllowed reports whether an Origin/Referer URL belongs to this server (API CSRF check;
+// WRM_ALLOW_ANY_ORIGIN=1 is an explicit compatibility switch for that check only).
 func originAllowed(r *http.Request, origin string) bool {
-	if origin == "" || os.Getenv("WRM_ALLOW_ANY_ORIGIN") == "1" {
+	return originAllowedMode(r, origin, true)
+}
+
+func originAllowedMode(r *http.Request, origin string, allowAny bool) bool {
+	if origin == "" || (allowAny && os.Getenv("WRM_ALLOW_ANY_ORIGIN") == "1") {
 		return true
 	}
 	oScheme, oHost, oPort, ok := originHostPort(origin)

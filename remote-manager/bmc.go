@@ -97,6 +97,15 @@ func saveBMC(c Connection, in *bmcConfig, userID int) error {
 	if !bmcHostRe.MatchString(in.Host) {
 		return fmt.Errorf("invalid BMC address (host or host:port)")
 	}
+	var bmcHost string
+	if h, _, err := net.SplitHostPort(in.Host); err == nil {
+		bmcHost = h
+	} else {
+		bmcHost = strings.Trim(in.Host, "[]")
+	}
+	if err := guardEgressHost(strings.ToLower(strings.TrimSuffix(bmcHost, "."))); err != nil {
+		return fmt.Errorf("BMC address refused: %v", err)
+	}
 	in.Username = truncateStr(strings.TrimSpace(in.Username), 120)
 	in.Console = truncateStr(strings.TrimSpace(in.Console), 200)
 	if in.SSHPort < 0 || in.SSHPort > 65535 {
@@ -305,6 +314,10 @@ func newRedfish(c Connection, b bmcConfig) (*redfishClient, error) {
 	if _, _, err := net.SplitHostPort(hostport); err != nil {
 		hostport = net.JoinHostPort(strings.Trim(hostport, "[]"), "443")
 	}
+	bmcHost := hostOnly(hostport)
+	if err := guardEgressHost(strings.ToLower(strings.TrimSuffix(bmcHost, "."))); err != nil {
+		return nil, fmt.Errorf("BMC address refused: %v", err)
+	}
 	var hop *targetRoute
 	if b.ViaJump && needsRoute(c) {
 		// Redfish (HTTPS, TCP) goes through the jump hosts and the proxy of the connection.
@@ -317,8 +330,7 @@ func newRedfish(c Connection, b bmcConfig) (*redfishClient, error) {
 	if hop != nil {
 		tr.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) { return hop.Dial("tcp", addr) }
 	} else {
-		d := &net.Dialer{Timeout: 10 * time.Second}
-		tr.DialContext = d.DialContext
+		tr.DialContext = egressDialContext
 	}
 	hc := &http.Client{Timeout: 90 * time.Second, Transport: tr, CheckRedirect: func(req *http.Request, via []*http.Request) error {
 		if req.URL.Host != hostport || len(via) > 3 {
@@ -542,16 +554,28 @@ func redfishPower(c Connection, b bmcConfig, action string) error {
 
 var ipmitoolPath = "ipmitool"
 
-func ipmiArgs(b bmcConfig, user string) []string {
-	host, port := b.Host, "623"
+func ipmiHostPort(b bmcConfig) (string, string) {
+	var host string
+	port := "623"
 	if h, p, err := net.SplitHostPort(b.Host); err == nil {
-		host, port = h, p
+		host, port = strings.Trim(h, "[]"), p
+	} else {
+		host = strings.Trim(b.Host, "[]")
 	}
-	return []string{"-I", "lanplus", "-H", strings.Trim(host, "[]"), "-p", port, "-U", user, "-E", "-N", "3", "-R", "2"}
+	return host, port
+}
+
+func ipmiArgs(b bmcConfig, user string) []string {
+	host, port := ipmiHostPort(b)
+	return []string{"-I", "lanplus", "-H", host, "-p", port, "-U", user, "-E", "-N", "3", "-R", "2"}
 }
 
 // runIPMI runs ipmitool with args on the WRM server, or on the last jump host.
 func runIPMI(c Connection, b bmcConfig, args ...string) (string, error) {
+	bmcHost, _ := ipmiHostPort(b)
+	if err := guardEgressHost(strings.ToLower(strings.TrimSuffix(bmcHost, "."))); err != nil {
+		return "", fmt.Errorf("BMC address refused: %v", err)
+	}
 	user, pass, err := bmcLogin(c, b)
 	if err != nil {
 		return "", err

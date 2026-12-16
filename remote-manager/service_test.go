@@ -1,7 +1,9 @@
 package main
 
 import (
+	"crypto/sha256"
 	"flag"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -228,6 +230,22 @@ func TestNewestBinaryInFolder(t *testing.T) {
 	os.Mkdir(filepath.Join(dir, "wrm-pro-v14.0.0-linux-amd64"), 0o755)                              // a directory
 	writeFakeBinary(t, filepath.Join(dir, "wrm-pro-v11.8.0-linux-amd64"), "v11.8.0", 0o644)         // copied in without +x
 
+	// The installation folder's candidate binaries must match a signed SHA256SUMS.txt.
+	newTestServer(t)
+	pub, priv := testReleaseKey(t)
+	if _, err := setSetting("update_signing_keys", formatReleasePublicKey(pub)); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { setSetting("update_signing_keys", "") })
+	var sums strings.Builder
+	for _, name := range []string{"wrm-pro-v11.7.0-linux-amd64", "wrm-pro-v11.6.0-linux-amd64", "wrm-pro-v11.9.0-linux-amd64", "wrm-pro-v13.0.0-linux-arm64", "wrm-pro-v13.0.0-windows-amd64.exe", "wrm-pro-v11.8.0-linux-amd64"} {
+		b, _ := os.ReadFile(filepath.Join(dir, name))
+		fmt.Fprintf(&sums, "%x  %s\n", sha256.Sum256(b), name)
+	}
+	manifest := []byte(sums.String())
+	os.WriteFile(filepath.Join(dir, checksumsAsset), manifest, 0o644)
+	os.WriteFile(filepath.Join(dir, checksumsAsset+releaseSignatureExt), signRelease(priv, checksumsAsset, manifest), 0o644)
+
 	nb := findNewerBinary(dir, "v11.7.0", self, labels)
 	if nb == nil || nb.Version != "v11.8.0" || nb.File != "wrm-pro-v11.8.0-linux-amd64" {
 		t.Fatalf("newest valid binary: %+v", nb)
@@ -248,5 +266,11 @@ func TestNewestBinaryInFolder(t *testing.T) {
 	}
 	if nb := findNewerBinary(filepath.Join(dir, "missing"), "v11.7.0", self, labels); nb != nil {
 		t.Fatal("missing folder")
+	}
+	// An unsigned binary dropped into a folder is refused before it is probed.
+	unsigned := t.TempDir()
+	writeFakeBinary(t, filepath.Join(unsigned, "wrm-pro-v99.0.0-linux-amd64"), "v99.0.0", 0o755)
+	if nb := findNewerBinary(unsigned, "v11.7.0", self, labels); nb != nil {
+		t.Fatalf("unsigned local binary was accepted: %+v", nb)
 	}
 }

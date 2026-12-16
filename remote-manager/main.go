@@ -39,7 +39,7 @@ import (
 var staticFiles embed.FS
 
 // AppVersion can be overridden at build time with -ldflags "-X main.AppVersion=..."
-var AppVersion = "v14.20.0"
+var AppVersion = "v14.21.0"
 
 const sessionCookieName = "wrm_session"
 
@@ -665,7 +665,10 @@ func serve(stop <-chan struct{}) int {
 		if port == "" {
 			port = "8080"
 		}
-		addr = ":" + port
+		addr = "127.0.0.1:" + port
+	}
+	if os.Getenv("WRM_ALLOW_ANY_ORIGIN") == "1" {
+		log.Printf("WARNING: WRM_ALLOW_ANY_ORIGIN=1 disables the Origin check for API requests; WebSocket origin checks remain active. Remove it unless a proxy setup requires it.")
 	}
 
 	// Background maintenance: expired sign-in sessions every hour, audit retention daily.

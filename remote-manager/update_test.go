@@ -361,7 +361,16 @@ func TestSelfUpdateDockerAndLocalBinary(t *testing.T) {
 	// A newer binary copied into the folder: "Restart to v…".
 	label := platformLabels(runtime.GOOS, runtime.GOARCH, buildGOARM)[0]
 	local := filepath.Join(e.dir, "wrm-pro-v11.9.0-"+label)
-	os.WriteFile(local, fakeScript("v11.9.0"), 0o755)
+	localData := fakeScript("v11.9.0")
+	os.WriteFile(local, localData, 0o755)
+	pub, priv := testReleaseKey(t)
+	if _, err := setSetting("update_signing_keys", formatReleasePublicKey(pub)); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { setSetting("update_signing_keys", "") })
+	localSums := binSHA256(localData) + "  " + filepath.Base(local) + "\n"
+	os.WriteFile(filepath.Join(e.dir, checksumsAsset), []byte(localSums), 0o644)
+	os.WriteFile(filepath.Join(e.dir, checksumsAsset+releaseSignatureExt), signRelease(priv, checksumsAsset, []byte(localSums)), 0o644)
 	forgetLocalBinary()
 	st = e.status(e.admin)
 	lb, _ := st["local"].(map[string]interface{})

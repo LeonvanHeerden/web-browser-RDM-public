@@ -1,6 +1,22 @@
-## Web Remote Manager PRO v14.20.0 - Safer AI approvals and MCP budgets
+## Web Remote Manager PRO v14.21.0 - A stronger destructive guard and safer defaults
 
 ### Security
+
+- **The destructive guard now covers the bypasses:** protected data trees, wildcards and substitutions, `xargs`/`find`/`busybox`, `docker exec`/`ssh` remote commands, interpreters, disk wipers and encryption, cloud and volume destroy commands, log anti-forensics, PowerShell/cmd deletion loops, encoded scripts and shadow-copy deletion.
+- **Full access cannot override the core destructive class**, and the administrator's blocked-command list stays denied by default under full access.
+- **Repeated blocked destructive attempts** alert administrators and turn on the AI kill switch; each blocked attempt is audited as `ai.destructive_blocked`.
+- **Safer fresh-install defaults:** read-only MCP modes and scopes, no unlimited automatic grant, sensitive reads denied, network tools for administrators, loopback-only WRM/TURN/addon listeners. Business and Enterprise force the safe AI settings.
+- **Proxy-safe setup and origin checks:** the setup code is still required behind a wildcard listener; `WRM_ALLOW_ANY_ORIGIN` cannot disable WebSocket origin checks; BMC and network tools follow the egress policy; local folder binaries must match a signed checksum; the Windows service installs into `Program Files\WRM`.
+
+### Upgrade
+
+Use WRM's update action or replace the executable/container with the matching [v14.21.0](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.21.0) download. Remote access now needs `LISTEN_ADDR=0.0.0.0:8080` (or a specific address); containers already set it. See [UPGRADING](docs/UPGRADING.md).
+
+[Full changelog](CHANGELOG.md)
+
+## Included from v14.20.0 - Safer AI approvals and MCP budgets
+
+#### Security
 
 - **AI apps cannot approve destructive or addon changes.** Those approvals must be decided in WRM itself; an app's elicitation answer only covers ordinary commands, edits, transfers and sensitive reads. MCP elicitation is off by default, and an app answering "approve" for a destructive or addon action keeps the request open in WRM.
 - **Every approval matches the exact call.** Addon and host approvals include the complete input (instance, parameters, request body, files, draft, input) instead of only the tool name, and the approval shows the body.
@@ -9,7 +25,7 @@
 - **Automatic limits are counted on the server** across parallel calls and sessions, and callers cannot set their own counters or extend the window.
 - **Chains stay inside the granted servers**, and creating a token, approving OAuth consent or turning on full access needs step-up. A password change or reset revokes the account's AI connections.
 
-### Upgrade
+#### Upgrade
 
 Use WRM's update action or replace the executable/container with the matching [v14.20.0](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.20.0) download. Check the AI connection policies before upgrading: see [UPGRADING](docs/UPGRADING.md).
 

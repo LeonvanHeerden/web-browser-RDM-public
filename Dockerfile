@@ -29,7 +29,8 @@ COPY --from=build /out/wrm /usr/local/bin/wrm
 USER wrm
 WORKDIR /data
 ENV DB_PATH=/data/remote_manager.db \
-    PORT=8080
+    PORT=8080 \
+    LISTEN_ADDR=0.0.0.0:8080
 EXPOSE 8080 3478/tcp 3478/udp
 VOLUME ["/data"]
 HEALTHCHECK --interval=30s --timeout=6s --start-period=10s --retries=3 CMD ["/usr/local/bin/wrm", "-healthcheck"]

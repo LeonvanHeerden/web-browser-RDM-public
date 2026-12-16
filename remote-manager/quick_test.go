@@ -98,6 +98,10 @@ func TestQuickConnectAndNotes(t *testing.T) {
 }
 
 func TestNetworkTools(t *testing.T) {
+	if _, err := setSetting("network_tools", "all"); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { setSetting("network_tools", "admins") })
 	srv := newTestServer(t)
 	u := newTestUser(t, srv, "tools-user", false)
 	other := newTestUser(t, srv, "tools-other", false)
@@ -197,7 +201,6 @@ func TestNetworkTools(t *testing.T) {
 	if _, err := setSetting("network_tools", "admins"); err != nil {
 		t.Fatal(err)
 	}
-	defer setSetting("network_tools", "all")
 	if code := u.jsonDo("POST", "/api/nettools", map[string]interface{}{"tool": "dns", "target": "localhost"}, &map[string]interface{}{}); code != 403 {
 		t.Fatalf("policy admins: %d", code)
 	}

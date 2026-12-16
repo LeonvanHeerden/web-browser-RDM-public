@@ -69,12 +69,39 @@ func newSetupCode() string {
 	return sb.String()
 }
 
-// setupCodeRequired reports whether a first registration from r must carry the code.
+// setupCodeRequired reports whether a first registration from r must carry the code. The
+// loopback shortcut is allowed only when WRM itself listens on loopback; behind a proxy or
+// a forwarder on the same host (LISTEN_ADDR=0.0.0.0:... or :...) the code is still required.
 func setupCodeRequired(r *http.Request) bool {
 	setupCode.Lock()
 	active := setupCode.code != ""
 	setupCode.Unlock()
-	return active && !directLoopback(r)
+	return active && (!directLoopback(r) || !listenLoopbackOnly())
+}
+
+// listenLoopbackOnly reports whether the server listens only on loopback.
+func listenLoopbackOnly() bool {
+	addr := strings.TrimSpace(os.Getenv("LISTEN_ADDR"))
+	if addr == "" {
+		port := strings.TrimSpace(os.Getenv("PORT"))
+		if port == "" {
+			port = "8080"
+		}
+		addr = "127.0.0.1:" + port
+	}
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return false
+	}
+	host = strings.Trim(host, "[]")
+	if host == "" {
+		return false // ":8080" listens on every interface
+	}
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }
 
 // directLoopback is true for a connection from the WRM host itself that no proxy forwarded.

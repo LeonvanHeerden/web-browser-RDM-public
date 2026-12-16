@@ -70,6 +70,8 @@ func newAIEnv(t *testing.T, script func(n int, body map[string]interface{}) fake
 	t.Helper()
 	t.Setenv("WRM_AI_ASSISTANT", "all")
 	t.Setenv("WRM_AI_MODES", "read_only,ask,auto")
+	t.Setenv("WRM_AI_SENSITIVE_READS", "ask")
+	t.Setenv("WRM_AI_AUTO_UNTIL_GRANT", "1")
 	// generated titles add a model request after the first answer (v135_ai_test.go turns them on)
 	t.Setenv("WRM_AI_AUTO_TITLES", "0")
 	srv := newTestServer(t)
@@ -369,6 +371,10 @@ func TestAIDestructiveBlockedInEveryMode(t *testing.T) {
 			{"run_command", `{"command":"echo k >> ~/.ssh/authorized_keys","reason":"x"}`}}}
 	})
 	for _, mode := range []string{"read_only", "ask", "auto"} {
+		aiBlast.Lock()
+		aiBlast.hits = map[int][]time.Time{}
+		aiBlast.alerted = map[int]time.Time{}
+		aiBlast.Unlock()
 		var auto map[string]interface{}
 		if mode == "auto" {
 			auto = map[string]interface{}{"allow": []string{"*"}, "path_allow": []string{"/**"}, "minutes": 10}

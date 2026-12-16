@@ -49,7 +49,7 @@ func validToolHost(h string) error {
 	if !toolHostRe.MatchString(h) || strings.HasPrefix(h, "-") {
 		return fmt.Errorf("enter a host name or IP address")
 	}
-	return nil
+	return guardEgressHost(strings.ToLower(strings.Trim(strings.TrimSuffix(h, "."), "[]")))
 }
 
 // parsePorts reads "22, 80,443 8000-8010".
@@ -122,7 +122,10 @@ func checkPorts(cl *ssh.Client, host string, ports []int) []portResult {
 			var err error
 			if cl == nil {
 				var c net.Conn
-				if c, err = net.DialTimeout("tcp", addr, 3*time.Second); err == nil {
+				ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+				c, err = egressDialContext(ctx, "tcp", addr)
+				cancel()
+				if err == nil {
 					c.Close()
 				}
 			} else {
@@ -288,7 +291,7 @@ func runHTTPCheck(cl *ssh.Client, raw string) (*httpResult, error) {
 	if cl != nil {
 		tr.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) { return cl.Dial("tcp", addr) }
 	} else {
-		tr.DialContext = (&net.Dialer{Timeout: 10 * time.Second}).DialContext
+		tr.DialContext = egressDialContext
 	}
 	hc := &http.Client{Transport: tr, Timeout: 30 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	start := time.Now()

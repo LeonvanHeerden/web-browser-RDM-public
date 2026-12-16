@@ -637,6 +637,14 @@ func aiEvaluatePS(mode string, auto *aiAutoLimits, cmd string, now time.Time) ai
 		}
 		return aiDecision{Action: aiDeny, Rule: b.rule, Reason: "blocked: " + b.why}
 	}
+	// PowerShell goes through the same central destructive guard as POSIX commands so
+	// encoded scripts, loops, recovery deletion and user-data wipes cannot slip through.
+	if b := aiDestructive(cmd); b != nil {
+		if b.Power && getSetting("ai_allow_power") == "ask" && mode != aiModeReadOnly {
+			return aiDecision{Action: aiApprove, Rule: "power", Reason: "power command (" + b.Why + "): always needs an approval"}
+		}
+		return aiDecision{Action: aiDeny, Rule: b.Rule, Reason: "blocked: " + b.Why}
+	}
 	v := psClassify(cmd)
 	if v.ReadOnly {
 		return aiDecision{Action: aiAllow, Rule: "readonly", ReadOnly: true}

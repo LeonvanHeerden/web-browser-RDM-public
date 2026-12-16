@@ -2,6 +2,10 @@
 
 The [README](../README.md) shows the five latest versions. Earlier highlights are kept here, newest first; every change is in the [changelog](../CHANGELOG.md), and upgrade notes per version are in [UPGRADING.md](UPGRADING.md).
 
+## What's new in v14.18.0
+
+**Addon notifications and AI tools.** Addons can now send their messages and the state changes of their background checks to WRM's notification channels (e-mail, webhook, chat), routed per instance by an administrator. An addon with an internal app can also offer tools to AI apps connected over MCP: reads run directly, and every tool that changes something asks you first.
+
 ## What's new in v14.17.0
 
 **Server lists and background checks for addons.** An addon can now list your connections with chosen tags, together with its own fields per connection (connection menu *Addon fields*) and named secrets that only its app on the server receives. An addon with an internal app can also let WRM check that app in the background, keep 24 hours of history and state changes, and show all its instances on one panel.
