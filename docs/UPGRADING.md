@@ -2,6 +2,10 @@
 
 In general: replace the executable, AppImage or container image and keep the database and the encryption key. Database changes are additive, so the previous version still starts on the database after an upgrade. The notes below list what changes per version, newest first; see also the [changelog](../CHANGELOG.md).
 
+## Upgrading from v14.23.0
+
+- No database, setting or behaviour changes; documentation only.
+
 ## Upgrading from v14.22.0
 
 - No database or setting changes.
