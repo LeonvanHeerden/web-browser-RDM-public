@@ -26,3 +26,5 @@ The README on GitHub has every option (`PORT`, `DB_PATH`, TLS, environment varia
 
 ## Diagnose with wrm doctor
 Run `wrm doctor` (or `wrm -doctor`; add `-doctor-json` for scripts) next to the installation or the service. It is read-only and safe while WRM runs: it checks the data directory, SQLite file and quick_check, the encryption key source and permissions, the web server `/healthz`, HTTPS settings and guacd reachability, and gives one fix per problem. It never prints key or password values. Exit code 1 means at least one failing check.
+
+Administrators can run the same checks inside WRM: **Admin panel → Diagnostics** shows version, data directory, database quick_check, encryption key, web server, HTTPS and guacd with status, details and a **Fix** for every warning or failure, plus runtime information (uptime, database size, Go version, goroutines). **Run checks again** refreshes them; **Copy JSON** copies the report (never secrets). `/healthz` also reports readiness: `{"status":"ok","ready":true,"checks":{"database":"ok","encryption_key":"ok","data_dir":"ok"}}`; a missing key or data directory makes it answer 503 with `"ready":false`.
