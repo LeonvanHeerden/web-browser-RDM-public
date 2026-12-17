@@ -1,6 +1,20 @@
-## Web Remote Manager PRO v14.23.0 - Addon security hardening
+## Web Remote Manager PRO v14.23.1 - Documentation housekeeping
 
-### Security
+### Fixed
+
+- Reconciled the roadmap with delivered addon and Medium work.
+- Repaired the v14.15.8 changelog heading.
+- Corrected the README limitations for directory sign-in, LDAP/AD, SCIM and remaining identity gaps.
+
+### Upgrade
+
+Use WRM's update action or replace the executable/container with the matching [v14.23.1](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.23.1) download. See [UPGRADING](docs/UPGRADING.md).
+
+[Full changelog](CHANGELOG.md)
+
+## Included from v14.23.0 - Addon security hardening
+
+#### Security
 
 - **MCP addon tools:** the viewer and step-up gates of the app proxy now apply to addon tools too.
 - **Addon notifications:** owner/operator/admin only, per-user and per-instance caps, audit entries, hidden route addresses for non-managers, safer titles and Teams cards.
@@ -8,7 +22,7 @@
 - **App isolation:** all app cookies are prefixed `a<instance>_`, app sessions follow expiry/idle/screen lock, and encoded traversal/backslash paths are refused.
 - **Legacy and community:** v1 panels receive no connection inventory, toasts are limited, and production refuses loopback HTTP community indexes.
 
-### Upgrade
+#### Upgrade
 
 Use WRM's update action or replace the executable/container with the matching [v14.23.0](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.23.0) download. See [UPGRADING](docs/UPGRADING.md).
 

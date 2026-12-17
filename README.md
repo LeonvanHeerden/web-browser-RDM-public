@@ -13,12 +13,16 @@
 
 Manage **SSH terminals, SFTP / FTP / FTPS files and RDP / VNC desktops**, Git service comparison and deployment, jump hosts, proxies, tunnels, BMC and serial consoles, keys and credentials, inventory imports, server-to-server transfers, notifications and collaboration with voice. AI tools can inspect logs and services, diagnose problems, run permitted commands and propose file changes with read-only, approval or limited automatic modes. WRM also provides sharing roles, 2FA, audit logs and session recordings. Run WRM as one self-hosted binary, a Docker container or a Linux AppImage.
 
-**Current version: v14.23.0** · [Download](https://github.com/vedranius/web-browser-RDM-public/releases/latest) · [Release notes](RELEASE_NOTES.md) · [Changelog](CHANGELOG.md) · [Wiki](https://github.com/vedranius/web-browser-RDM-public/wiki) · [Security](SECURITY.md) · [Architecture](ARCHITECTURE.md)
+**Current version: v14.23.1** · [Download](https://github.com/vedranius/web-browser-RDM-public/releases/latest) · [Release notes](RELEASE_NOTES.md) · [Changelog](CHANGELOG.md) · [Wiki](https://github.com/vedranius/web-browser-RDM-public/wiki) · [Security](SECURITY.md) · [Architecture](ARCHITECTURE.md)
 
 <p align="center">
   <a href="docs/video/wrm-pro-overview.mp4"><img src="docs/video/wrm-pro-overview.jpg" alt="WRM PRO overview video (1:45): terminals, files, monitoring, logs, chains, security, keys and themes" width="720"></a>
   <br><sub>▶ <a href="docs/video/wrm-pro-overview.mp4">Watch the 1:45 overview</a>, recorded in a simulated demo installation with invented servers and data. Music is original and generated for this video.</sub>
 </p>
+
+## What's new in v14.23.1
+
+**Clearer documentation.** The roadmap now reflects delivered addon and Medium work, the malformed v14.15.8 changelog heading is repaired, and the README limitations correctly describe OIDC, LDAP / Active Directory and SCIM support alongside the remaining SAML, Kerberos and passkey gaps.
 
 ## What's new in v14.23.0
 
@@ -35,10 +39,6 @@ Manage **SSH terminals, SFTP / FTP / FTPS files and RDP / VNC desktops**, Git se
 ## What's new in v14.21.0
 
 **A stronger destructive guard and safer defaults.** The always-blocked guard now covers recursive deletes of protected data trees, wildcards, variables and substitutions, `find -delete/-exec`, `xargs`-fed deletion, `busybox`/`toybox`, `docker exec`, remote `ssh` commands, disk wipers and disk encryption, cloud and volume destroy commands, log and backup destruction, and PowerShell/cmd loops, encoded scripts and recovery deletion. Full access no longer overrides the core destructive class. Repeated blocked destructive attempts across servers raise an administrator alert and turn on the AI kill switch. New installations start with read-only MCP modes and scopes, no unlimited automatic grant, denied sensitive reads, owners-only network tools, and loopback-only WRM, TURN and addon listeners; the Business and Enterprise levels enforce those AI settings. BMC and network tools go through the egress policy; the setup code is still required behind a wildcard listener; `WRM_ALLOW_ANY_ORIGIN` no longer weakens WebSocket origin checks; local folder binary switching requires a signed checksum; and the Windows service installs into `Program Files\WRM`.
-
-## What's new in v14.20.0
-
-**Safer AI approvals and MCP connections.** AI apps cannot approve destructive commands or addon changes themselves: those approvals happen only in WRM, and MCP elicitation is off by default. Every approval is bound to the exact call, including addon parameters and request bodies. Kept-for-later approvals survive only a normal app close or idle session, and are discarded by revocation, editing, kill switch or policy changes. MCP storage writes and deletes obey the automatic-mode allow list and action budget; the budget is counted on the server and shared across parallel calls and sessions. New AI connections start read-only (`read_logs,run_readonly`), automatic limits cannot be supplied by the client, and chains can use only the connections granted to the AI connection. Creating a token, approving OAuth consent and turning on full access need step-up; changing or resetting a password revokes the account's AI connections.
 
 ## 📜 License: free for personal use and as a work tool in companies
 
@@ -203,21 +203,21 @@ A short, fair comparison with tools sysadmins often use for the same job. It is 
 
    **Linux / macOS / FreeBSD / OpenBSD**
    ```bash
-   chmod +x wrm-pro-v14.23.0-linux-amd64
-   ./wrm-pro-v14.23.0-linux-amd64
+   chmod +x wrm-pro-v14.23.1-linux-amd64
+   ./wrm-pro-v14.23.1-linux-amd64
    ```
    On macOS, if Gatekeeper blocks the file: `xattr -d com.apple.quarantine wrm-pro-*-darwin-*`.
 
    **Windows** (PowerShell), or just double-click the `.exe`:
    ```powershell
-   .\wrm-pro-v14.23.0-windows-amd64.exe
+   .\wrm-pro-v14.23.1-windows-amd64.exe
    ```
 
    **Linux AppImage (x86_64 / ARM64)**
    ```bash
-   chmod +x wrm-pro-v14.23.0-linux-amd64.AppImage
-   ./wrm-pro-v14.23.0-linux-amd64.AppImage
-   # On ARM64 use wrm-pro-v14.23.0-linux-arm64.AppImage instead.
+   chmod +x wrm-pro-v14.23.1-linux-amd64.AppImage
+   ./wrm-pro-v14.23.1-linux-amd64.AppImage
+   # On ARM64 use wrm-pro-v14.23.1-linux-arm64.AppImage instead.
    ```
    Open **http://localhost:8080**. The AppImage runs in a terminal and binds to localhost by default; use `PORT` or `LISTEN_ADDR` to change that. Stop it with Ctrl+C. If FUSE is unavailable, run with `--appimage-extract-and-run`.
 
@@ -226,8 +226,8 @@ A short, fair comparison with tools sysadmins often use for the same job. It is 
    **Android (Termux)**
    ```bash
    pkg install wget
-   wget https://github.com/vedranius/web-browser-RDM-public/releases/download/v14.23.0/wrm-pro-v14.23.0-android-arm64
-   chmod +x wrm-pro-v14.23.0-android-arm64 && ./wrm-pro-v14.23.0-android-arm64
+   wget https://github.com/vedranius/web-browser-RDM-public/releases/download/v14.23.1/wrm-pro-v14.23.1-android-arm64
+   chmod +x wrm-pro-v14.23.1-android-arm64 && ./wrm-pro-v14.23.1-android-arm64
    ```
 
    **Docker**
@@ -2399,7 +2399,7 @@ See also **[SECURITY.md](SECURITY.md)** (how to report vulnerabilities, hardenin
 - RDP, VNC and Telnet need **guacd** next to WRM (see [Remote desktop](#remote-desktop-rdp-vnc-telnet)); file transfer and printer redirection of RDP are not offered.
 - The AI assistant works with SSH and SSH-backed SFTP connections (not RDP / VNC / Telnet or BMC consoles), runs non-interactive commands only (no editors, pagers or password prompts), and its read-only classifier is deliberately strict: a harmless command it does not know needs an approval. Consumer chat subscriptions (Claude.ai, ChatGPT) cannot be used; desktop AI apps over MCP come with v12.1.0.
 - AI connections (MCP) work with the user's **own** SSH connections (not connections shared with them); OAuth access is not refreshed — when it expires the user approves the app again. `/mcp` offers no standalone event stream (GET) and no resumption of an interrupted stream; a call interrupted while it waits for an approval is cancelled.
-- No **SSO/LDAP/SAML** yet (local accounts with 2FA).
+- No **SAML 2.0, Kerberos/SPNEGO or passkeys/WebAuthn** yet. Directory sign-in supports OpenID Connect (Microsoft Entra ID, Okta, Keycloak, Google and other OIDC providers), LDAP / Active Directory and SCIM provisioning; local accounts support 2FA.
 - Voice calls are a **mesh**: fine up to about 12 people; larger meetings would need an SFU.
 - No SSH **agent forwarding**. Jump hosts must be SSH servers (no HTTP/SOCKS proxies as jump hosts).
 - Tunnel ports open on the **WRM machine**: when WRM runs on a server, a tunnel listening on `127.0.0.1` is not reachable from your PC (see [Where is the tunnel port?](#ssh-tunnels-port-forwarding)).

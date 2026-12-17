@@ -2,6 +2,10 @@
 
 The [README](../README.md) shows the five latest versions. Earlier highlights are kept here, newest first; every change is in the [changelog](../CHANGELOG.md), and upgrade notes per version are in [UPGRADING.md](UPGRADING.md).
 
+## What's new in v14.20.0
+
+**Safer AI approvals and MCP connections.** AI apps cannot approve destructive commands or addon changes themselves: those approvals happen only in WRM, and MCP elicitation is off by default. Every approval is bound to the exact call, including addon parameters and request bodies. Kept-for-later approvals survive only a normal app close or idle session, and are discarded by revocation, editing, kill switch or policy changes. MCP storage writes and deletes obey the automatic-mode allow list and action budget; the budget is counted on the server and shared across parallel calls and sessions. New AI connections start read-only (`read_logs,run_readonly`), automatic limits cannot be supplied by the client, and chains can use only the connections granted to the AI connection. Creating a token, approving OAuth consent and turning on full access need step-up; changing or resetting a password revokes the account's AI connections.
+
 ## What's new in v14.19.2
 
 **A safer release chain.** Release checksums are now signed in a separate job by a small tool built from the repository source, never by executing a downloaded release binary while the signing key is present. Pull-request builds run with read-only tokens, container base images are pinned by digest, release images are pushed with an SBOM, provenance attestation and a recorded digest, and the GitLab mirror token is only available to trusted refs. Test files are scanned for secrets again, with only the invented fixture values allowlisted.
