@@ -2,6 +2,14 @@
 
 In general: replace the executable, AppImage or container image and keep the database and the encryption key. Database changes are additive, so the previous version still starts on the database after an upgrade. The notes below list what changes per version, newest first; see also the [changelog](../CHANGELOG.md).
 
+## Upgrading from v14.23.1
+
+- No database migrations. New policies appear in **Security policies**: `terminal_clipboard_write` (default off), `terminal_links` (default confirm; http/https only), `terminal_inline_images` (default off), `desktop_clipboard` (default off), `desktop_file_transfer` (default off). `tunnel_remote_forward` now defaults to `off`.
+- Terminal OSC 52 clipboard writes are blocked unless `terminal_clipboard_write` is turned on. Terminal links ask before opening; only http/https are allowed. Replay terminals use the same rules.
+- Remote desktop clipboard requires `desktop_clipboard=1` and the connection's `clipboard=true` option; audio also needs the connection's `audio=true`; browser file streams need `desktop_file_transfer=1`. Existing connections with explicit options keep them, but the global policy gates them.
+- Business and Enterprise enforce the safe values for the five new policies (managed as audited deviations if kept looser).
+- Managed guacd containers start with dropped capabilities, `no-new-privileges` and a 128-process limit; recreate an existing `wrm-guacd` container to apply the new flags.
+
 ## Upgrading from v14.23.0
 
 - No database, setting or behaviour changes; documentation only.

@@ -1,3 +1,15 @@
+## [14.24.0] - 2026-12-17
+
+### Security
+- **Connection sandbox Phase 0/A: safe content defaults.** New settings make terminal output, downloads and remote desktops safe for untrusted servers. Business and Enterprise require the safe values; Security policies shows the new Terminal and Remote desktop options.
+- **Terminal output hardening.** OSC 52 clipboard writes are blocked by default (with a one-time warning) and only work when the administrator turns `terminal_clipboard_write` on. Links printed in a terminal are http/https only and ask before opening (`terminal_links`: off, confirm, open; default confirm). Inline images (OSC 1337) are ignored and `terminal_inline_images` defaults off. Terminal titles are sanitized/not rendered and the old automatic WebLinksAddon is replaced by a validating link provider. Replay terminals use the same handlers.
+- **Remote desktop opt-in.** guacd clipboard copy/paste is disabled unless the administrator enables `desktop_clipboard` and the connection also sets `clipboard=true`; audio defaults off and needs the connection option. Browser-to-guacd clipboard and file/put/get streams are dropped unless `desktop_clipboard`/`desktop_file_transfer` are enabled. Desktop clipboard reads/writes in the browser follow the same policy.
+- **Guacd and tunneling defaults.** The managed guacd container runs with `--cap-drop=ALL`, `no-new-privileges` and a 128-process limit; the compose service sets the same. Remote port forwarding (`tunnel_remote_forward`) defaults to `off` (administrators can opt in).
+- **Preview/download guarantees remain strict:** HTML/SVG/JS/XML previews stay escaped text or attachment, with `nosniff` and sandbox CSP; PDF stays behind the native-viewer CSP.
+
+### Tests
+- `remote-manager/v1424_sandbox_test.go`; guacd container argument assertions.
+
 ## [14.23.1] - 2026-12-17
 
 ### Fixed

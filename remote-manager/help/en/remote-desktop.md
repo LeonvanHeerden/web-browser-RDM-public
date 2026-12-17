@@ -21,3 +21,6 @@ In a connection: **Edit → ⚡ Out-of-band management**. Choose **Redfish** (iD
 
 ## Serial ports
 Administrators can allow serial ports of the WRM machine (policy `serial_ports`) for switch and router consoles.
+
+## Clipboard, audio and files
+Clipboard copy/paste is off by default: it needs the administrator setting `desktop_clipboard` and the connection option `clipboard=true`. Sound is off unless the connection opts in (`audio=true`). Browser-to-desktop file streams need `desktop_file_transfer`; managed guacd drops capabilities and limits processes.

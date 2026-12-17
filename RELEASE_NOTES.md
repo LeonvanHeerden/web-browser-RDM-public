@@ -1,12 +1,27 @@
-## Web Remote Manager PRO v14.23.1 - Documentation housekeeping
+## Web Remote Manager PRO v14.24.0 - Connection sandbox Phase 0/A
 
-### Fixed
+### Security
+
+- **Terminal:** OSC 52 clipboard writes are off by default (blocked with a one-time warning); terminal links are http/https only and ask before opening (`terminal_links`, default confirm); inline image sequences are ignored; titles never reach the page; replay uses the same handlers. New settings: `terminal_clipboard_write`, `terminal_links`, `terminal_inline_images`.
+- **Remote desktop:** clipboard needs both the administrator setting `desktop_clipboard` and the connection's own opt-in; audio defaults off; browser file/put/get streams need `desktop_file_transfer`. The browser only reads/writes local clipboard when allowed.
+- **Guacd and forwarding:** managed guacd drops all capabilities, disables privilege escalation and limits processes; `tunnel_remote_forward` defaults to `off`.
+- **Security levels:** Business and Enterprise force the safe terminal/desktop values; deviations are audited as usual.
+
+### Upgrade
+
+Use WRM's update action or replace the executable/container with the matching [v14.24.0](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.24.0) download. See [UPGRADING](docs/UPGRADING.md).
+
+[Full changelog](CHANGELOG.md)
+
+## Included from v14.23.1 - Documentation housekeeping
+
+#### Fixed
 
 - Reconciled the roadmap with delivered addon and Medium work.
 - Repaired the v14.15.8 changelog heading.
 - Corrected the README limitations for directory sign-in, LDAP/AD, SCIM and remaining identity gaps.
 
-### Upgrade
+#### Upgrade
 
 Use WRM's update action or replace the executable/container with the matching [v14.23.1](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.23.1) download. See [UPGRADING](docs/UPGRADING.md).
 
