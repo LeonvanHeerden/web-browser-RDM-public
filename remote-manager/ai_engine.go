@@ -65,6 +65,9 @@ type aiApproval struct {
 	Why      string    `json:"why,omitempty"`      // why WRM asks
 	Created  time.Time `json:"created"`
 	Expires  time.Time `json:"expires"`
+	Rule     string    `json:"rule,omitempty"`     // the policy rule that made WRM ask (display only)
+	Risk     string    `json:"risk,omitempty"`     // display-only risk class: read | change | destructive | unknown
+	Editable bool      `json:"editable,omitempty"` // the user may edit the command or file content before approving
 	// Later: the AI call no longer waits; the user can still approve it in WRM, and the
 	// same call then runs once without asking (approvedLater)
 	Later bool `json:"later,omitempty"`
@@ -1381,7 +1384,8 @@ func (s *aiSession) run(ctx context.Context, call aiToolCall, pl *aiPlanned) aiT
 func (s *aiSession) requestApproval(ctx context.Context, call aiToolCall, pl *aiPlanned, reason, why string) aiApprovalResult {
 	timeout := aiApprovalTimeout()
 	a := &aiApproval{ID: randomToken(8), CallID: call.ID, Tool: call.Name, Reason: redactText(truncateStr(reason, 500)), Why: why,
-		Created: time.Now(), Expires: time.Now().Add(timeout), ch: make(chan aiApprovalResult, 1)}
+		Created: time.Now(), Expires: time.Now().Add(timeout), Rule: pl.Rule, Risk: aiApprovalRisk(pl), Editable: aiPlanEditable(pl),
+		ch: make(chan aiApprovalResult, 1)}
 	if pl.Transfer {
 		a.Path, a.Transfer = pl.Path, pl.Display
 	} else if pl.Host != nil {

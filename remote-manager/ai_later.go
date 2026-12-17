@@ -24,6 +24,31 @@ type aiLaterOpen struct {
 	scope string // mode + grant policy signature the request was reviewed under
 }
 
+// aiApprovalRisk classifies an approval for display only (read, change, destructive,
+// unknown). It never changes a decision: the permission engine already decided.
+func aiApprovalRisk(pl *aiPlanned) string {
+	if pl == nil {
+		return "unknown"
+	}
+	rule := pl.Rule
+	if pl.BaseRule != "" {
+		rule = pl.BaseRule
+	}
+	if pl.Act.Kind == "read" || rule == "sensitive_read" || pl.Rule == "sensitive_read" {
+		return "read"
+	}
+	if pl.Host != nil || pl.NoEdit {
+		return "unknown"
+	}
+	if pl.Transfer || pl.Write {
+		return "change"
+	}
+	if rule == "power" || rule == "full_access" || aiRuleIsDestructive(rule) {
+		return "destructive"
+	}
+	return "change"
+}
+
 func aiLaterKey(tokenID int64, userID, connID int, scope, key string) string {
 	return strconv.FormatInt(tokenID, 10) + "\x00" + strconv.Itoa(userID) + "\x00" + strconv.Itoa(connID) + "\x00" + scope + "\x00" + key
 }
@@ -152,7 +177,8 @@ func aiStoredLaterFor(userID int) []map[string]interface{} {
 	now := time.Now()
 	for _, o := range aiLaterStore.open {
 		if o.s.UserID == userID && now.Before(o.a.Expires) {
-			out = append(out, map[string]interface{}{"session": o.s.ID, "connection": o.s.ConnName, "host": o.s.Host, "client": o.s.Model, "approval": o.a, "session_ended": true})
+			out = append(out, map[string]interface{}{"session": o.s.ID, "connection": o.s.ConnName, "host": o.s.Host, "client": o.s.Model, "approval": o.a,
+				"session_ended": true, "mode": o.s.Mode, "purpose": o.s.Purpose})
 		}
 	}
 	return out

@@ -114,6 +114,10 @@
       add('settings-ai', '✦', t('adm_ai'), t('settings_lbl'), () => openSettings('st-ai'));
     }
     if (typeof openHelp === 'function') add('help', '?', t('help_t'), t('pal_act'), () => openHelp());
+    if (window.wrmAIRail) {
+      add('ai-activity', '📡', t('rail_tab'), t('pal_act'), () => wrmAIRail.openRail());
+      add('ai-approvals', '⚠', t('rail_inbox_title'), t('pal_act'), () => wrmAIRail.openInbox());
+    }
     if (window.wrmLock && wrmLock.lock) add('lock', '🔒', t('pal_lock'), t('pal_act'), () => wrmLock.lock());
     return a;
   }
