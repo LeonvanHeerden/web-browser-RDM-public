@@ -1214,8 +1214,8 @@ func saveNotifyChannel(w http.ResponseWriter, r *http.Request, adminID int, cur 
 	}
 	// Keeping a stored secret while changing the address/endpoint would send that secret
 	// to a new destination; require it to be entered again.
-	endpointChanged := cur != nil && cur.Kind == kind
-	if endpointChanged {
+	endpointChanged := false
+	if cur != nil && cur.Kind == kind {
 		for _, f := range k.Fields {
 			if f.Kind != "url" && f.Name != "host" {
 				continue // recipient/name changes keep the same endpoint and secret
