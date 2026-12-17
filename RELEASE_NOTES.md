@@ -1,12 +1,26 @@
-## Web Remote Manager PRO v14.26.0 - AI activity rail and approval inbox
+## Web Remote Manager PRO v14.27.0 - Connection diagnostics
 
 ### Added
+
+- **Connection diagnostics:** right-click a connection → **Diagnose connection**, or press **Test connection** in the connection dialog, to see each stage with status, latency, a safe error and a fix: Route → DNS → TCP → SSH handshake → Host key → Authentication → Session (shell/PTY or SFTP).
+- **Route and login source:** route chips show direct, jump hosts (`via bastion`), proxy or WRM tunnel; the login source shows password, key, key store key (with last use) or vault credential (with rotation state). Secrets are never shown.
+- **Actions:** Retry, Edit connection, Copy diagnostics, Trust this key for a pending host key, and links to the key store, credential vault or Host keys.
+
+### Upgrade
+
+Use WRM's update action or replace the executable/container with the matching [v14.27.0](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.27.0) download. See [UPGRADING](docs/UPGRADING.md).
+
+[Full changelog](CHANGELOG.md)
+
+## Included from v14.26.0 - AI activity rail and approval inbox
+
+#### Added
 
 - **AI activity rail:** a panel with **Now** (running sessions and connected AI apps), **Needs you** (pending approvals across all sessions) and **History** (recent sessions and their last steps). It follows the panel layout (dock, stack, float, hide, lock) and opens automatically on a new approval without stealing keyboard focus.
 - **Approval inbox and risk cards:** the top-bar activity button with a pending badge opens every waiting approval across all sessions, with the exact command or diff, reason, why WRM asks, expiry, Approve once, Deny, Edit where allowed, Copy, Transcript and bulk Deny. Risk chips show read, change, destructive or opaque; kept-for-later requests stay available until they expire.
 - **Display-only risk fields:** approvals include `risk`, `rule` and `editable` for the UI; the permission engine still decides.
 
-### Upgrade
+#### Upgrade
 
 Use WRM's update action or replace the executable/container with the matching [v14.26.0](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.26.0) download. See [UPGRADING](docs/UPGRADING.md).
 
