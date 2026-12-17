@@ -2983,6 +2983,7 @@ details.help summary { cursor: pointer; color: var(--accent); font-weight: 600; 
       <button class="tab-btn" data-tab="notify" onclick="showAdminTab('notify')" data-i18n="adm_notify">Notifications</button>
       <button class="tab-btn" data-tab="mail" onclick="showAdminTab('mail')" data-i18n="adm_mail">E-mail</button>
       <button class="tab-btn" data-tab="hosts" onclick="showAdminTab('hosts')" data-i18n="adm_hosts">Host keys</button>
+      <button class="tab-btn" data-tab="diagnostics" onclick="showAdminTab('diagnostics')" data-i18n="adm_diag">Diagnostics</button>
       <button class="tab-btn" data-tab="audit" onclick="showAdminTab('audit')" data-i18n="adm_audit">Audit log</button>
       <button class="tab-btn" data-tab="sessions" onclick="showAdminTab('sessions')" data-i18n="adm_sessions">Sessions &amp; recordings</button>
       <button class="tab-btn" data-tab="transfers" onclick="showAdminTab('transfers')" data-i18n="adm_transfers">File transfers</button>
@@ -9586,7 +9587,7 @@ function showAdminTab(tab) {
   setTabIntro('admin-intro', 'adin_' + (document.querySelector(`#admin-tabs [data-tab="${tab}"]`) ? tab : 'overview'));
   body.innerHTML = `<div class="fm-loading">${esc(t('loading'))}</div>`;
   ({overview: adminOverview, security: adminSecurity, users: adminUsers, teams: adminTeams, sso: adminSSO, shares: adminShares, policies: () => adminPolicies('policies'),
-    voice: () => adminPolicies('voice'), hosts: adminHosts, audit: adminAudit, notify: adminNotify, mail: adminMail,
+    voice: () => adminPolicies('voice'), hosts: adminHosts, diagnostics: () => adminDiagnostics(), audit: adminAudit, notify: adminNotify, mail: adminMail,
     sessions: () => { document.getElementById('admin-body').innerHTML = `<div class="hint-box">${esc(t('sessions_help'))}</div><div id="adm-sessions"></div>`; renderTermSessions('adm-sessions', false); },
     transfers: adminTransfers,
     edits: adminFileEdits,
@@ -20818,6 +20819,7 @@ document.addEventListener('keydown', e => {
 <script src="/static/lock.js"></script>
 <script src="/static/aisessions.js"></script>
 <script src="/static/ai_rail.js"></script>
+<script src="/static/admin_diag.js"></script>
 <script src="/static/shareteam.js"></script>
 <script src="/static/importer.js"></script>
 <script src="/static/help.js"></script>

@@ -446,6 +446,7 @@ func newRouter() http.Handler {
 	mux.HandleFunc("/api/admin/known-hosts/", apiAdminKnownHostsHandler)
 	mux.HandleFunc("/api/admin/guacd", apiAdminGuacdHandler)
 	mux.HandleFunc("/api/admin/status", apiAdminStatusHandler)
+	mux.HandleFunc("/api/admin/diagnostics", apiAdminDiagnosticsHandler)
 	mux.HandleFunc("/api/update", apiUpdateHandler)
 	mux.HandleFunc("/api/update/", apiUpdateHandler)
 	mux.HandleFunc("/api/admin/terminals/", apiAdminTerminalsHandler)
@@ -873,7 +874,32 @@ func healthHandler(w http.ResponseWriter, r *http.Request) {
 		w.Write([]byte(`{"status":"error","database":"unavailable"}`))
 		return
 	}
-	jsonOK(w, map[string]string{"status": "ok", "version": AppVersion})
+	// Readiness (v14.28.0): database, encryption key and data directory.
+	checks := map[string]string{"database": "ok"}
+	ready := true
+	if len(getEncryptionKey()) < 16 {
+		checks["encryption_key"] = "missing"
+		ready = false
+	} else {
+		checks["encryption_key"] = "ok"
+	}
+	if dir := filepath.Dir(resolveDBPath()); dir != "" {
+		if st, err := os.Stat(dir); err == nil && st.IsDir() {
+			checks["data_dir"] = "ok"
+		} else {
+			checks["data_dir"] = "missing"
+			ready = false
+		}
+	}
+	status := "ok"
+	code := http.StatusOK
+	if !ready {
+		status = "degraded"
+		code = http.StatusServiceUnavailable
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(code)
+	json.NewEncoder(w).Encode(map[string]interface{}{"status": status, "ready": ready, "version": AppVersion, "checks": checks})
 }
 
 // localHealthURL returns the loopback /healthz URL of the server on this machine and a
