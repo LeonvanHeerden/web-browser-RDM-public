@@ -97,6 +97,31 @@ func addonAppSafePath(p string) bool {
 	return addonAppPathPattern.MatchString(p) && !strings.Contains(p, "//") && !strings.Contains(p, "/../") && !strings.HasSuffix(p, "/..")
 }
 
+// addonAppDecodeRequestPath decodes one request path and refuses encoded dot
+// segments, backslashes, control characters and double encoding. The returned path
+// is what the allowlist checks; normal percent-escaped values such as %20 are kept.
+func addonAppDecodeRequestPath(raw string) (string, bool) {
+	if raw == "" || strings.ContainsAny(raw, "\\\x00\r\n") {
+		return "", false
+	}
+	p, err := url.PathUnescape(raw)
+	if err != nil || strings.ContainsAny(p, "\\\x00\r\n") {
+		return "", false
+	}
+	if p2, err := url.PathUnescape(p); err == nil && p2 != p {
+		return "", false
+	}
+	for _, seg := range strings.Split(p, "/") {
+		if seg == "." || seg == ".." {
+			return "", false
+		}
+	}
+	if strings.Contains(p, "//") || strings.HasSuffix(p, "/..") {
+		return "", false
+	}
+	return p, true
+}
+
 // addonValidateApp checks the app block (apiVersion 2 is checked by the caller).
 func addonValidateApp(m *addonManifest, seen map[string]bool) error {
 	if m.App != nil && !seen["app.proxy"] {
@@ -137,11 +162,24 @@ func addonAppPermissions(a *addonApp) []string {
 	if a == nil {
 		return nil
 	}
+	out := []string{}
+	if a.Path != "" {
+		out = append(out, "app.path:"+a.Path)
+	}
+	if a.HealthPath != "" {
+		out = append(out, "app.health:"+a.HealthPath)
+	}
+	for _, p := range a.ReadPaths {
+		out = append(out, "app.read:"+p)
+	}
+	for _, p := range a.StepUpPaths {
+		out = append(out, "app.stepup:"+p)
+	}
 	atom := "app:" + strconv.Itoa(a.Port)
 	if a.Identity {
 		atom += ":identity"
 	}
-	return []string{atom}
+	return append(out, atom)
 }
 
 // ── per-instance configuration and key ───────────────
@@ -555,10 +593,31 @@ func addonAppCheck(uid, iid, sid int) (addonAppAccess, bool) {
 	if ok && time.Since(a.at) < 15*time.Second {
 		return a, true
 	}
-	var n int
-	db.QueryRow(`SELECT COUNT(*) FROM auth_sessions WHERE id=? AND user_id=? AND COALESCE(restricted,'')=''`, sid, uid).Scan(&n)
-	if n == 0 || userRole(uid) == "" {
+	var restricted, expiresAt, lastActive, lockedAt string
+	var disabled int
+	err := db.QueryRow(`SELECT COALESCE(a.restricted,''), a.expires_at, COALESCE(a.last_active_at,''), COALESCE(a.locked_at,''), u.disabled
+		FROM auth_sessions a JOIN users u ON u.id=a.user_id WHERE a.id=? AND a.user_id=?`, sid, uid).
+		Scan(&restricted, &expiresAt, &lastActive, &lockedAt, &disabled)
+	if err != nil || restricted != "" || disabled == 1 || lockdownRefuses(uid) {
 		return a, false
+	}
+	now := time.Now()
+	if exp, ok := parseTS(expiresAt); ok && now.After(exp) {
+		db.Exec(`DELETE FROM auth_sessions WHERE id=?`, sid)
+		return a, false
+	}
+	if la, ok := parseTS(lastActive); ok && now.Sub(la) > time.Duration(settingInt("session_idle_hours"))*time.Hour {
+		db.Exec(`DELETE FROM auth_sessions WHERE id=?`, sid)
+		return a, false
+	}
+	if lockedAt != "" && screenLockMode() == "server" {
+		return a, false
+	}
+	if userRole(uid) == "" {
+		return a, false
+	}
+	if la, ok := parseTS(lastActive); !ok || now.Sub(la) > time.Minute {
+		db.Exec(`UPDATE auth_sessions SET last_active_at=? WHERE id=?`, now.UTC().Format(time.RFC3339), sid)
 	}
 	var addonOwner, owner int
 	var addonID string
@@ -828,13 +887,10 @@ func addonAppRewriteHeaders(h http.Header, req *addonAppReq) {
 	own := "a" + strconv.Itoa(req.iid) + "_"
 	var keep []string
 	for _, c := range (&http.Request{Header: http.Header{"Cookie": h.Values("Cookie")}}).Cookies() {
-		switch {
-		case addonAppWRMCookie(c.Name):
-		case strings.HasPrefix(c.Name, own):
+		// Only this instance's prefixed cookies reach the app (stripped to the name the
+		// app set). WRM cookies, other instances and bare cookies are dropped.
+		if strings.HasPrefix(c.Name, own) {
 			keep = append(keep, strings.TrimPrefix(c.Name, own)+"="+c.Value)
-		case addonAppOtherCookie.MatchString(c.Name):
-		default:
-			keep = append(keep, c.Name+"="+c.Value)
 		}
 	}
 	h.Del("Cookie")
@@ -854,9 +910,9 @@ func addonAppRewriteHeaders(h http.Header, req *addonAppReq) {
 }
 
 // addonAppResponseHeaders frames the app inside WRM only, keeps its connections on its
-// own origin, and keeps its cookies away from WRM and from other instances: an HttpOnly
-// cookie gets the instance prefix (page script cannot read it anyway), a cookie that would
-// shadow one of WRM's is dropped, and no cookie may name a Domain.
+// own origin, and keeps its cookies away from WRM and from other instances: every app
+// cookie gets the instance prefix a<iid>_ (HttpOnly or not), a cookie that would shadow
+// one of WRM's is dropped, and no cookie may name a Domain.
 func addonAppResponseHeaders(h http.Header, req *addonAppReq) {
 	origin := ""
 	if req != nil {
@@ -882,9 +938,7 @@ func addonAppResponseHeaders(h http.Header, req *addonAppReq) {
 			continue
 		}
 		c.Domain = ""
-		if c.HttpOnly {
-			c.Name = own + c.Name
-		}
+		c.Name = own + c.Name
 		if v := c.String(); v != "" {
 			h.Add("Set-Cookie", v)
 		}

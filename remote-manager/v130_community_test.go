@@ -45,11 +45,14 @@ func TestV130CommunityInstall(t *testing.T) {
 	defer srv.Close()
 
 	old := addonCommunityIndex
+	oldLoop := addonCommunityAllowLoopback
 	addonCommunityIndex = srv.URL + "/index.json"
+	addonCommunityAllowLoopback = true
 	addonCommunityCache.at = time.Time{}
 	addonCommunityCache.list = nil
 	defer func() {
 		addonCommunityIndex = old
+		addonCommunityAllowLoopback = oldLoop
 		addonCommunityCache.at = time.Time{}
 		addonCommunityCache.list = nil
 	}()

@@ -2,6 +2,14 @@
 
 In general: replace the executable, AppImage or container image and keep the database and the encryption key. Database changes are additive, so the previous version still starts on the database after an upgrade. The notes below list what changes per version, newest first; see also the [changelog](../CHANGELOG.md).
 
+## Upgrading from v14.22.0
+
+- No database or setting changes.
+- Addon app cookies are now all prefixed `a<instance>_<name>` in the browser (the app still receives the original name). Apps whose own panel JavaScript reads `document.cookie` should use the prefixed name or rely on the server.
+- Addon updates whose manifest changes app paths/readPaths/stepUpPaths, MCP tool paths/params/descriptions, server field globs/push or job definitions are installed disabled until the permission sheet is approved again.
+- Addon notifications from the panel are limited to the instance owner, operators and administrators; per-user rate limit is 5/min and per addon 30/min.
+- Encoded traversal (`%2e%2e`, `%5c`, double encoding) in addon app/HTTP paths is refused.
+
 ## Upgrading from v14.21.1
 
 - No database or setting changes.

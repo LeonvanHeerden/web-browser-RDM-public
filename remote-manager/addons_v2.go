@@ -352,6 +352,33 @@ func addonPermissions(m *addonManifest) []string {
 	return out
 }
 
+// addonHashParts hashes canonical permission parameters so a change to a path,
+// description or state definition needs a fresh approval.
+func addonHashParts(parts ...string) string {
+	h := sha256.New()
+	for _, p := range parts {
+		h.Write([]byte(p))
+		h.Write([]byte{0})
+	}
+	return hex.EncodeToString(h.Sum(nil))[:16]
+}
+
+// addonPatternCovers reports whether one path/field pattern covers another. A
+// trailing * is a prefix wildcard; an exact pattern covers only itself.
+func addonPatternCovers(base, p string) bool {
+	if base == p {
+		return true
+	}
+	if strings.HasSuffix(base, "*") {
+		pre := strings.TrimSuffix(base, "*")
+		if strings.HasSuffix(p, "*") {
+			return strings.HasPrefix(strings.TrimSuffix(p, "*"), pre)
+		}
+		return strings.HasPrefix(p, pre)
+	}
+	return false
+}
+
 // addonPermsAdded lists the atoms of next that base does not already cover:
 // a smaller store, fewer themes or fewer exports need no new approval.
 func addonPermsAdded(next, base []string) []string {
@@ -387,6 +414,18 @@ func addonPermCovered(a string, base []string) bool {
 			}
 		case "http.methods", "http.paths":
 			if addonHTTPPermCovered(kind, val, bv) {
+				return true
+			}
+		case "app.read", "servers.fields":
+			if addonPatternCovers(bv, val) {
+				return true
+			}
+		case "jobs.interval":
+			aid, asec, aok := strings.Cut(val, ":")
+			bid, bsec, bok := strings.Cut(bv, ":")
+			ai, aerr := strconv.Atoi(asec)
+			bi, berr := strconv.Atoi(bsec)
+			if aok && bok && aid == bid && aerr == nil && berr == nil && ai >= bi {
 				return true
 			}
 		case "server":

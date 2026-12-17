@@ -2,6 +2,18 @@
 
 The [README](../README.md) shows the five latest versions. Earlier highlights are kept here, newest first; every change is in the [changelog](../CHANGELOG.md), and upgrade notes per version are in [UPGRADING.md](UPGRADING.md).
 
+## What's new in v14.19.2
+
+**A safer release chain.** Release checksums are now signed in a separate job by a small tool built from the repository source, never by executing a downloaded release binary while the signing key is present. Pull-request builds run with read-only tokens, container base images are pinned by digest, release images are pushed with an SBOM, provenance attestation and a recorded digest, and the GitLab mirror token is only available to trusted refs. Test files are scanned for secrets again, with only the invented fixture values allowlisted.
+
+## What's new in v14.19.1
+
+**A stricter AI command check.** Commands WRM cannot read with certainty, such as `$'…'` quoting that hides a path in escapes or brace expansion like `shado{w,}`, are never treated as read-only and always ask, even in automatic mode with every command allowed; so does `cat < /etc/shadow`. The administrator's blocked commands also match after `sudo -n`, `sh -c`, quotes and extra spaces. Only commands, PowerShell scripts and file contents can be edited in an approval. AI file writes refuse a symbolic link swapped in after the check, Windows file reads refuse disguised paths and skip secret files in searches, and Git deploys refuse repositories or rollback records with paths that would leave the application folder.
+
+## What's new in v14.19.0
+
+**Monitoring without an agent, and log patterns.** Tick servers and click *Start monitoring*: WRM reads them over SSH with read-only commands, and each card says why a server needs attention. Set your own limits, checks (services, containers, URLs, ports, processes, certificates) and log alerts, see history from 1 hour to 90 days and every event in one list. Logs → *Patterns* turns thousands of lines into a short list of messages with counts and trends; one click makes an alert from a pattern or asks the AI about it.
+
 ## What's new in v14.18.0
 
 **Addon notifications and AI tools.** Addons can now send their messages and the state changes of their background checks to WRM's notification channels (e-mail, webhook, chat), routed per instance by an administrator. An addon with an internal app can also offer tools to AI apps connected over MCP: reads run directly, and every tool that changes something asks you first.

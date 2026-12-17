@@ -25,6 +25,7 @@ import (
 
 const (
 	addonNotifyPerMin    = 30
+	addonNotifyPerUser   = 5 // per user and instance, so one caller cannot starve others
 	addonNotifyDedupe    = 5 * time.Minute
 	addonNotifyMaxRoutes = 10
 	addonNotifyEvent     = "addon.notice"
@@ -61,12 +62,14 @@ func addonNotifyLevel(s string) (string, int) {
 
 var addonNotifyState = struct {
 	sync.Mutex
-	sent map[string][]time.Time // addon id -> recent queue times
-	seen map[string]time.Time   // instance|level|text -> last queued
-}{sent: map[string][]time.Time{}, seen: map[string]time.Time{}}
+	sent     map[string][]time.Time // addon id -> recent queue times
+	sentUser map[string][]time.Time // user|instance -> recent queue times
+	seen     map[string]time.Time   // instance|level|text -> last queued
+}{sent: map[string][]time.Time{}, sentUser: map[string][]time.Time{}, seen: map[string]time.Time{}}
 
-// addonNotifyAllow applies the per-addon rate limit and the dedupe window.
-func addonNotifyAllow(addonID string, iid int, level, text string, now time.Time) bool {
+// addonNotifyAllow applies the per-addon and per-user+instance rate limits and the
+// dedupe window. userID 0 is the background job source and uses only the addon cap.
+func addonNotifyAllow(userID int, addonID string, iid int, level, text string, now time.Time) bool {
 	addonNotifyState.Lock()
 	defer addonNotifyState.Unlock()
 	key := fmt.Sprintf("%d|%s|%s", iid, level, text)
@@ -83,6 +86,20 @@ func addonNotifyAllow(addonID string, iid int, level, text string, now time.Time
 		addonNotifyState.sent[addonID] = recent
 		return false
 	}
+	if userID > 0 {
+		userKey := fmt.Sprintf("%d|%d", userID, iid)
+		own := addonNotifyState.sentUser[userKey][:0]
+		for _, t := range addonNotifyState.sentUser[userKey] {
+			if now.Sub(t) < time.Minute {
+				own = append(own, t)
+			}
+		}
+		if len(own) >= addonNotifyPerUser {
+			addonNotifyState.sentUser[userKey] = own
+			return false
+		}
+		addonNotifyState.sentUser[userKey] = append(own, now)
+	}
 	addonNotifyState.sent[addonID] = append(recent, now)
 	addonNotifyState.seen[key] = now
 	if len(addonNotifyState.seen) > 5000 {
@@ -95,9 +112,17 @@ func addonNotifyAllow(addonID string, iid int, level, text string, now time.Time
 	return true
 }
 
+// addonNotifyClean keeps free caller text on one line and breaks link schemes so a
+// notification card cannot render a clickable attacker link.
+func addonNotifyClean(s string, max int) string {
+	s = strings.ReplaceAll(strings.ReplaceAll(s, "\r", " "), "\n", " ")
+	s = strings.ReplaceAll(s, "://", "[:]//")
+	return truncateStr(strings.TrimSpace(s), max)
+}
+
 // addonNotify queues one addon message on the instance's routes. It reports how many
 // routes got it (0 when none are set, the level is below the minimum, or it was limited).
-func addonNotify(rec addonRecord, iid int, level, text string) int {
+func addonNotify(rec addonRecord, iid, actorID int, level, text string) int {
 	conf := addonAppLoadConf(iid)
 	nc := conf.Notify
 	if nc == nil || len(nc.Routes) == 0 || nc.Owner <= 0 || !settingBool("notifications_enabled") {
@@ -107,19 +132,22 @@ func addonNotify(rec addonRecord, iid int, level, text string) int {
 	if _, min := addonNotifyLevel(nc.MinLevel); n < min {
 		return 0
 	}
-	text = truncateStr(strings.TrimSpace(strings.ReplaceAll(strings.ReplaceAll(text, "\r", " "), "\n", " ")), 500)
-	if text == "" || !addonNotifyAllow(rec.ID, iid, level, text, time.Now()) {
+	text = addonNotifyClean(text, 500)
+	if text == "" || !addonNotifyAllow(actorID, rec.ID, iid, level, text, time.Now()) {
 		return 0
 	}
-	name := rec.Name
+	name := addonNotifyClean(rec.Name, 100)
 	if rec.UI != nil && rec.UI.Title != "" {
-		name = rec.UI.Title
+		name = addonNotifyClean(rec.UI.Title, 100)
 	}
 	var inst string
 	db.QueryRow(`SELECT name FROM addon_instances WHERE id=?`, iid).Scan(&inst)
+	inst = addonNotifyClean(inst, 40)
 	mark := map[string]string{"info": "ℹ️", "warn": "⚠️", "error": "🔴"}[level]
-	title := truncateStr(fmt.Sprintf("%s addon: %s (%s): %s", mark, name, inst, text), 300)
-	body := fmt.Sprintf("addon: %s\ninstance: %s\nlevel: %s\n\n%s", name, inst, level, text)
+	// The caller usually owns the instance name: the title shows the instance id,
+	// and the name appears only on its own plain-text line in the body.
+	title := truncateStr(fmt.Sprintf("%s addon: %s (#%d): %s", mark, name, iid, text), 300)
+	body := fmt.Sprintf("addon: %s\ninstance: %s (#%d)\nlevel: %s\n\n%s", name, inst, iid, level, text)
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	queued := 0
 	for _, rt := range nc.Routes {
@@ -133,8 +161,9 @@ func addonNotify(rec addonRecord, iid int, level, text string) int {
 		}
 	}
 	if queued > 0 {
-		db.Exec(`DELETE FROM notify_pending WHERE user_id=? AND id NOT IN (SELECT id FROM notify_pending WHERE user_id=? ORDER BY id DESC LIMIT ?)`,
-			nc.Owner, nc.Owner, maxPendingPerUser)
+		// Only older addon rows are pruned; real alerts of the same administrator stay.
+		db.Exec(`DELETE FROM notify_pending WHERE user_id=? AND event=? AND id NOT IN (SELECT id FROM notify_pending WHERE user_id=? AND event=? ORDER BY id DESC LIMIT ?)`,
+			nc.Owner, addonNotifyEvent, nc.Owner, addonNotifyEvent, maxPendingPerUser)
 		notifier.poke()
 	}
 	return queued
@@ -153,7 +182,7 @@ func addonNotifyJobChange(tg addonJobTarget, job, item, label, old, new string) 
 	if what == "" {
 		what = item
 	}
-	addonNotify(tg.rec, tg.iid, level, fmt.Sprintf("%s: %s → %s", what, old, new))
+	addonNotify(tg.rec, tg.iid, 0, level, fmt.Sprintf("%s: %s → %s", what, old, new))
 }
 
 func init() { addonJobChanged = addonNotifyJobChange }
@@ -171,6 +200,12 @@ func addonNotifyHandler(w http.ResponseWriter, r *http.Request, userID int, admi
 			addonFail(w, addonErrf("E_CAPABILITY", "The addon does not declare the notify capability"), 403)
 			return
 		}
+		conf := addonAppLoadConf(in.ID)
+		role := addonAppRole(conf, userID)
+		if !(admin || (in.OwnerID > 0 && in.OwnerID == userID) || role == "operator" || role == "admin") {
+			jsonError(w, "Your role in this app is viewer (read only)", 403)
+			return
+		}
 		var req struct {
 			Level string `json:"level"`
 			Text  string `json:"text"`
@@ -179,13 +214,22 @@ func addonNotifyHandler(w http.ResponseWriter, r *http.Request, userID int, admi
 			jsonError(w, "Invalid request", 400)
 			return
 		}
-		jsonOK(w, map[string]int{"queued": addonNotify(rec, in.ID, req.Level, req.Text)})
+		queued := addonNotify(rec, in.ID, userID, req.Level, req.Text)
+		auditLog(r, userID, "addon.notify", rec.ID, map[string]interface{}{"instance": in.ID, "level": req.Level, "queued": queued})
+		jsonOK(w, map[string]int{"queued": queued})
 	case len(rest) == 1 && rest[0] == "routes" && r.Method == http.MethodGet:
 		nc := addonAppLoadConf(in.ID).Notify
 		if nc == nil {
 			nc = &addonNotifyConf{MinLevel: "warn", Jobs: true, Routes: []addonNotifyRoute{}}
 		}
-		jsonOK(w, map[string]interface{}{"routes": nc.Routes, "min_level": nc.MinLevel, "jobs": nc.Jobs, "can_edit": admin})
+		routes := append([]addonNotifyRoute(nil), nc.Routes...)
+		manager := admin || (in.OwnerID > 0 && in.OwnerID == userID)
+		if !manager {
+			for i := range routes {
+				routes[i].Address = ""
+			}
+		}
+		jsonOK(w, map[string]interface{}{"routes": routes, "min_level": nc.MinLevel, "jobs": nc.Jobs, "can_edit": admin})
 	case len(rest) == 1 && rest[0] == "routes" && r.Method == http.MethodPut:
 		if !admin {
 			jsonError(w, "Only an administrator routes addon notifications", 403)

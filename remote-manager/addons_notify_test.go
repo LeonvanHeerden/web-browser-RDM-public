@@ -29,7 +29,10 @@ func TestAddonNotifyRoutes(t *testing.T) {
 	iid := int(in.Body["id"].(float64))
 	base := fmt.Sprintf("/api/addons/demo.notify/instances/%d/notify", iid)
 
-	if r := addonReq(user, "POST", base, `{"level":"error","text":"before routes"}`); r.Code != 200 || r.Body["queued"].(float64) != 0 {
+	if r := addonReq(user, "POST", base, `{"level":"error","text":"before routes"}`); r.Code != 403 {
+		t.Fatalf("a viewer sent an addon notification: %d %s", r.Code, r.Raw)
+	}
+	if r := addonReq(admin, "POST", base, `{"level":"error","text":"before routes"}`); r.Code != 200 || r.Body["queued"].(float64) != 0 {
 		t.Fatalf("queued without routes: %d %s", r.Code, r.Raw)
 	}
 	routes := fmt.Sprintf(`{"routes":[{"channel":%d}],"min_level":"warn","jobs":true}`, chID)
@@ -49,7 +52,7 @@ func TestAddonNotifyRoutes(t *testing.T) {
 		t.Fatalf("get routes: %d %s", r.Code, r.Raw)
 	}
 	q := func(level, text string) float64 {
-		r := addonReq(user, "POST", base, fmt.Sprintf(`{"level":%q,"text":%q}`, level, text))
+		r := addonReq(admin, "POST", base, fmt.Sprintf(`{"level":%q,"text":%q}`, level, text))
 		if r.Code != 200 {
 			t.Fatalf("notify: %d %s", r.Code, r.Raw)
 		}
@@ -80,7 +83,7 @@ func TestAddonNotifyRoutes(t *testing.T) {
 	// rate limit: at most addonNotifyPerMin a minute per addon
 	ok := 0
 	for i := 0; i < addonNotifyPerMin+5; i++ {
-		if addonNotifyAllow("rate.test", 1, "warn", fmt.Sprintf("m%d", i), time.Now()) {
+		if addonNotifyAllow(0, "rate.test", 1, "warn", fmt.Sprintf("m%d", i), time.Now()) {
 			ok++
 		}
 	}

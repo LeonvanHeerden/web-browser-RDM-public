@@ -761,10 +761,9 @@ Object.assign(LANGS.hr, {
   }
 
   function sendContext(frame, a) {
-    let conn = [];
-    try {
-      conn = (typeof conns !== 'undefined' ? conns : []).map(c => ({id: c.id, name: c.name, host: c.host, folder: c.folder_id || null}));
-    } catch (_) {}
+    // Legacy v1 panels never receive the connection inventory: the v2 bridge offers
+    // servers only through the servers.read capability and its tags.
+    const conn = [];
     // The panel gets the display name only: the sign-in name stays inside WRM.
     const me = (typeof currentUser !== 'undefined' && currentUser) ? currentUser : {};
     const ctx = {type: 'wrm:context', addon: a.id, user: me.display_name || '', lang: typeof currentLang !== 'undefined' ? currentLang : 'en', theme: themeTokens(), connections: conn};
@@ -1378,6 +1377,7 @@ Object.assign(LANGS.hr, {
   // The only words a panel gets back into WRM. v1 panels: a toast. v2 panels:
   // the protocol above. Anything
   // else is ignored (v2: dropped and counted in the diagnostics).
+  const v1NotifyLog = new WeakMap();
   window.addEventListener('message', ev => {
     const d = ev.data;
     if (!d || typeof d !== 'object' || typeof d.type !== 'string') return;
@@ -1393,7 +1393,15 @@ Object.assign(LANGS.hr, {
     }
     const a = list.find(x => { const wo = openWins[keyOf(x)]; return wo && wo.el && wo.el.contains(frame); });
     if (d.type === 'wrm:notify' && typeof d.text === 'string') {
-      showToast(String(d.text).slice(0, 500), d.kind === 'error' ? 'error' : 'success', 6000);
+      // Legacy v1 toast: same capability and limits as the v2 bridge.
+      if (!a || !hasCap(a, 'notify')) return;
+      const text = String(d.text).trim().slice(0, 200), now = Date.now();
+      if (!text) return;
+      const log = (v1NotifyLog.get(frame) || []).filter(x => now - x.at < 300000);
+      if (log.some(x => x.text === text) || log.filter(x => now - x.at < 60000).length >= 5) { v1NotifyLog.set(frame, log); return; }
+      log.push({text, at: now});
+      v1NotifyLog.set(frame, log);
+      showToast(text, d.kind === 'error' ? 'error' : 'success', 6000);
     }
   });
 

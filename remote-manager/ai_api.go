@@ -421,8 +421,12 @@ func aiStartHandler(w http.ResponseWriter, r *http.Request, userID int) {
 	if shareID > 0 {
 		in.ShareNotes = false // notes belong to the owner of the connection
 	}
+	authSessionID := 0
+	if as, err := lookupSession(r); err == nil {
+		authSessionID = as.ID
+	}
 	s, err := aiStart(aiStartParams{UserID: userID, Username: usernameOf(userID), ConnID: in.ConnID, ShareID: shareID, ProviderID: in.ProviderID,
-		Model: in.Model, Mode: in.Mode, Auto: in.Auto, ConfirmAut: in.ConfirmAuto, ShareNotes: in.ShareNotes, Transport: transport, Request: r, Agent: in.Agent,
+		Model: in.Model, Mode: in.Mode, Auto: in.Auto, ConfirmAut: in.ConfirmAuto, ShareNotes: in.ShareNotes, Transport: transport, Request: r, AuthSessionID: authSessionID, Agent: in.Agent,
 		Purpose: in.Purpose, FilePath: in.FilePath, ResumeFrom: in.ResumeFrom})
 	if err != nil {
 		auditLog(r, userID, "ai.session_refused", "", map[string]interface{}{"conn_id": in.ConnID, "reason": err.Error()})

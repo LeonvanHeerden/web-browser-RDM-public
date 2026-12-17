@@ -742,9 +742,9 @@ func sendNotification(ch notifyChannel, addr, title, body string, msgs []notifyM
 		return postJSON(ch.get("webhook_url"), map[string]interface{}{"content": truncateStr(text, 1990),
 			"allowed_mentions": map[string]interface{}{"parse": []string{}}}, nil, "")
 	case "teams":
-		blocks := []map[string]interface{}{{"type": "TextBlock", "text": title, "weight": "Bolder", "size": "Medium", "wrap": true}}
+		blocks := []map[string]interface{}{{"type": "TextBlock", "text": teamsEscape(title), "weight": "Bolder", "size": "Medium", "wrap": true}}
 		if body != "" {
-			blocks = append(blocks, map[string]interface{}{"type": "TextBlock", "text": truncateStr(body, 20000), "wrap": true})
+			blocks = append(blocks, map[string]interface{}{"type": "TextBlock", "text": teamsEscape(truncateStr(body, 20000)), "wrap": true})
 		}
 		return postJSON(ch.get("webhook_url"), map[string]interface{}{"type": "message", "attachments": []map[string]interface{}{{
 			"contentType": "application/vnd.microsoft.card.adaptive",
@@ -951,6 +951,15 @@ func slackEscape(s string) string {
 }
 
 var slackMentionRe = regexp.MustCompile(`(?i)@(channel|here|all|everyone)\b`)
+
+// teamsEscape escapes Markdown characters in Teams AdaptiveCard text blocks so
+// user- or addon-supplied text cannot create clickable links or formatting.
+func teamsEscape(s string) string {
+	return strings.NewReplacer(
+		"\\", "\\\\", "[", "\\[", "]", "\\]", "(", "\\(", ")", "\\)",
+		"*", "\\*", "_", "\\_", "~", "\\~", "`", "\\`", "#", "\\#", ">", "\\>",
+	).Replace(s)
+}
 
 func bareAddr(a string) string {
 	a = strings.TrimSpace(a)

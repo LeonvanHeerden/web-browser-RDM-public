@@ -124,6 +124,9 @@ func (s *aiSession) planHostTool(name string, in aiToolInput) (*aiPlanned, error
 		if err != nil {
 			return nil, err
 		}
+		if err := c.checkAccess(s); err != nil {
+			return nil, err
+		}
 		pl := read
 		if spec.Kind != "read" {
 			pl = write
