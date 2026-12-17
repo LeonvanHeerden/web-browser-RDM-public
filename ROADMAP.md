@@ -1,6 +1,10 @@
 # Roadmap
 
-Accepted work through **v12.8.1** is delivered in [CHANGELOG.md](CHANGELOG.md); the current release is **v14.23.0** and later work is tracked there.
+Accepted work through **v12.8.1** is delivered in [CHANGELOG.md](CHANGELOG.md); the current release is **v14.23.1** and later work is tracked there.
+
+## Next: security fix plan (accepted 2026-12-17)
+
+The next versions after v14.24.0 (connection sandbox, PR #243) follow [docs/SECURITY-PLAN-2026-12.md](docs/SECURITY-PLAN-2026-12.md), item by item: P0 clipboard switch in the sandbox, P1 service data directory with ACLs, P2 WinRM transport, P3 hardening bundle, P4 HTTPS, then the gates for the unmerged branches (B1-B4). That file has the files, tests and release steps for each item and is removed when every item is done.
 
 ## v13 (delivered through v13.5.0)
 
