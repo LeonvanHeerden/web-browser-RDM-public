@@ -43,9 +43,10 @@ func (e *hostKeyError) Error() string {
 }
 
 type pendingHostKey struct {
-	key  []byte // wire format for SSH, DER leaf certificate for TLS
-	kind string
-	seen time.Time
+	key    []byte // wire format for SSH, DER leaf certificate for TLS
+	kind   string
+	userID int // requesting user (0 = internal/shared probe, e.g. pinned TLS)
+	seen   time.Time
 }
 
 var pendingHostKeys = struct {
@@ -53,7 +54,7 @@ var pendingHostKeys = struct {
 	m map[string]pendingHostKey // host|fingerprint → key
 }{m: map[string]pendingHostKey{}}
 
-func rememberPendingKey(host, fp string, key []byte, kind string) {
+func rememberPendingKey(host, fp string, key []byte, kind string, userID int) {
 	pendingHostKeys.Lock()
 	defer pendingHostKeys.Unlock()
 	for k, v := range pendingHostKeys.m {
@@ -61,7 +62,7 @@ func rememberPendingKey(host, fp string, key []byte, kind string) {
 			delete(pendingHostKeys.m, k)
 		}
 	}
-	pendingHostKeys.m[host+"|"+fp] = pendingHostKey{key: key, kind: kind, seen: time.Now()}
+	pendingHostKeys.m[host+"|"+fp] = pendingHostKey{key: key, kind: kind, userID: userID, seen: time.Now()}
 }
 
 func normalizeHostKeyHost(hostport string) string {
@@ -157,11 +158,11 @@ func sshHostKeyCallback(connHost string, userID int, onNew func(fp string)) ssh.
 		stored, ok := lookupHostKey(host)
 		if !ok {
 			if policy == "strict" {
-				rememberPendingKey(host, fp, key.Marshal(), key.Type())
+				rememberPendingKey(host, fp, key.Marshal(), key.Type(), userID)
 				return &hostKeyError{Kind: "unknown", Host: host, KeyType: key.Type(), Got: fp}
 			}
 			if !canAutoTrustHost(userID, host) {
-				rememberPendingKey(host, fp, key.Marshal(), key.Type())
+				rememberPendingKey(host, fp, key.Marshal(), key.Type(), userID)
 				return &hostKeyError{Kind: "unknown", Host: host, KeyType: key.Type(), Got: fp}
 			}
 			if err := storeHostKey(host, key.Type(), fp, key.Marshal(), "tofu"); err == nil {
@@ -176,7 +177,7 @@ func sshHostKeyCallback(connHost string, userID int, onNew func(fp string)) ssh.
 			db.Exec(`UPDATE known_hosts SET last_seen=? WHERE id=?`, time.Now().UTC().Format(time.RFC3339), stored.ID)
 			return nil
 		}
-		rememberPendingKey(host, fp, key.Marshal(), key.Type())
+		rememberPendingKey(host, fp, key.Marshal(), key.Type(), userID)
 		auditLogAs(nil, 0, "", "hostkey.mismatch", host, map[string]string{"expected": stored.Fingerprint, "got": fp})
 		return &hostKeyError{Kind: "mismatch", Host: host, KeyType: key.Type(), Expected: stored.Fingerprint, Got: fp}
 	}
@@ -250,7 +251,15 @@ func apiHostKeyAcceptHandler(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, "This key is no longer pending — connect again and retry", 404)
 		return
 	}
+	if pk.userID != 0 && pk.userID != userID && !isAdminUser(userID) {
+		jsonError(w, "This pending key belongs to another user's connection; only that user or an administrator can accept it", 403)
+		return
+	}
 	old, hadOld := lookupHostKey(host)
+	if hadOld && !isAdminUser(userID) {
+		jsonError(w, "This host already has a trusted key; only an administrator can replace it", 403)
+		return
+	}
 	if err := storeHostKey(host, pk.kind, p.Fingerprint, pk.key, usernameOf(userID)); err != nil {
 		jsonError(w, err.Error(), 500)
 		return

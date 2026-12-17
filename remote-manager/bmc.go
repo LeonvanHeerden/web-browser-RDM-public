@@ -227,7 +227,7 @@ func pinnedTLSConfig(prefix, hostport string) *tls.Config {
 			stored, ok := lookupHostKey(host)
 			if !ok {
 				if policy == "strict" {
-					rememberPendingKey(host, fp, leaf.Raw, "tls-cert")
+					rememberPendingKey(host, fp, leaf.Raw, "tls-cert", 0)
 					return &hostKeyError{Kind: "unknown", Host: host, KeyType: "tls-cert", Got: fp}
 				}
 				storeHostKey(host, "tls-cert", fp, leaf.Raw, "tofu")
@@ -237,7 +237,7 @@ func pinnedTLSConfig(prefix, hostport string) *tls.Config {
 			if stored.Fingerprint == fp {
 				return nil
 			}
-			rememberPendingKey(host, fp, leaf.Raw, "tls-cert")
+			rememberPendingKey(host, fp, leaf.Raw, "tls-cert", 0)
 			return &hostKeyError{Kind: "mismatch", Host: host, KeyType: "tls-cert", Expected: stored.Fingerprint, Got: fp}
 		},
 	}

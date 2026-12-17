@@ -874,6 +874,10 @@ func apiAuthPasswordHandler(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, "Unauthorized", 401)
 		return
 	}
+	if screenLockRefuses(s, r) {
+		writeScreenLocked(w)
+		return
+	}
 	var p struct {
 		Current string `json:"current_password"`
 		New     string `json:"new_password"`
@@ -1042,6 +1046,10 @@ func apiAuthSessionsHandler(w http.ResponseWriter, r *http.Request) {
 	s, err := lookupSession(r)
 	if err != nil || s.Restricted != "" {
 		jsonError(w, "Unauthorized", 401)
+		return
+	}
+	if screenLockRefuses(s, r) {
+		writeScreenLocked(w)
 		return
 	}
 	idStr := strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/auth/sessions"), "/")
@@ -1331,7 +1339,7 @@ func apiAdminUserByIDHandler(w http.ResponseWriter, r *http.Request) {
 			}
 			newRole = rv
 		}
-		privileged := newRole != target.Role || (p.Disabled != nil && *p.Disabled != target.Disabled) || (p.BreakGlass != nil && *p.BreakGlass != target.BreakGlass)
+		privileged := newRole != target.Role || (p.Disabled != nil && *p.Disabled != target.Disabled) || (p.BreakGlass != nil && *p.BreakGlass != target.BreakGlass) || p.Email != nil
 		if privileged && !requireStepUp(w, r, "user_update") {
 			return
 		}

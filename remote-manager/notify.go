@@ -1100,6 +1100,9 @@ func apiAdminNotifyHandler(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if r.Method != http.MethodGet && !requireStepUp(w, r, "notify_channel") {
+		return
+	}
 	rest := strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/admin/notify/channels"), "/")
 	if rest == "" {
 		switch r.Method {
@@ -1209,6 +1212,16 @@ func saveNotifyChannel(w http.ResponseWriter, r *http.Request, adminID int, cur 
 	for _, c := range in.Clear {
 		clear[c] = true
 	}
+	// Keeping a stored secret while changing the address/endpoint would send that secret
+	// to a new destination; require it to be entered again.
+	endpointChanged := cur != nil && cur.Kind == kind && in.UserAddress != cur.UserAddress
+	if cur != nil && cur.Kind == kind {
+		for _, f := range k.Fields {
+			if !f.Secret && strings.TrimSpace(in.Config[f.Name]) != cur.cfg[f.Name] {
+				endpointChanged = true
+			}
+		}
+	}
 	for _, f := range k.Fields {
 		v := strings.TrimSpace(in.Config[f.Name])
 		old := ""
@@ -1216,6 +1229,10 @@ func saveNotifyChannel(w http.ResponseWriter, r *http.Request, adminID int, cur 
 			old = cur.cfg[f.Name]
 		}
 		if f.Secret && v == "" && !clear[f.Name] {
+			if endpointChanged && old != "" {
+				jsonError(w, "Re-enter the secret after changing the address or endpoint", 400)
+				return
+			}
 			v = old // the browser never gets secrets: empty keeps them
 		}
 		if v != old {

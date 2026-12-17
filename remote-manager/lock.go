@@ -60,6 +60,12 @@ var screenLockAllowedPaths = map[string]bool{
 	"/api/auth/lock": true, "/api/auth/lock/verify": true, "/api/me/ui/lock": true, "/api/me/ui/appearance": true,
 }
 
+func writeScreenLocked(w http.ResponseWriter) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusLocked)
+	json.NewEncoder(w).Encode(map[string]interface{}{"error": "WRM is locked; unlock it first", "screen_locked": true})
+}
+
 // screenLockRefuses: this request comes from a locked sign-in session and must wait for the unlock.
 func screenLockRefuses(s *authSession, r *http.Request) bool {
 	if s == nil || s.LockedAt == "" || screenLockAllowedPaths[r.URL.Path] {
