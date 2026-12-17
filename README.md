@@ -13,12 +13,16 @@
 
 Manage **SSH terminals, SFTP / FTP / FTPS files and RDP / VNC desktops**, Git service comparison and deployment, jump hosts, proxies, tunnels, BMC and serial consoles, keys and credentials, inventory imports, server-to-server transfers, notifications and collaboration with voice. AI tools can inspect logs and services, diagnose problems, run permitted commands and propose file changes with read-only, approval or limited automatic modes. WRM also provides sharing roles, 2FA, audit logs and session recordings. Run WRM as one self-hosted binary, a Docker container or a Linux AppImage.
 
-**Current version: v14.21.1** · [Download](https://github.com/vedranius/web-browser-RDM-public/releases/latest) · [Release notes](RELEASE_NOTES.md) · [Changelog](CHANGELOG.md) · [Wiki](https://github.com/vedranius/web-browser-RDM-public/wiki) · [Security](SECURITY.md) · [Architecture](ARCHITECTURE.md)
+**Current version: v14.22.0** · [Download](https://github.com/vedranius/web-browser-RDM-public/releases/latest) · [Release notes](RELEASE_NOTES.md) · [Changelog](CHANGELOG.md) · [Wiki](https://github.com/vedranius/web-browser-RDM-public/wiki) · [Security](SECURITY.md) · [Architecture](ARCHITECTURE.md)
 
 <p align="center">
   <a href="docs/video/wrm-pro-overview.mp4"><img src="docs/video/wrm-pro-overview.jpg" alt="WRM PRO overview video (1:45): terminals, files, monitoring, logs, chains, security, keys and themes" width="720"></a>
   <br><sub>▶ <a href="docs/video/wrm-pro-overview.mp4">Watch the 1:45 overview</a>, recorded in a simulated demo installation with invented servers and data. Music is original and generated for this video.</sub>
 </p>
+
+## What's new in v14.22.0
+
+**Harder sessions, host keys and integrations.** Screen lock now blocks password changes, session revocation, step-up, OIDC start and connection authorization (terminals, desktops, files, shares, API) with HTTP 423, while `/api/auth/me` stays available. Pending SSH/TLS host keys are bound to the requesting user and only administrators can replace an already trusted key. Changing a notification endpoint or an AI provider base URL/kind requires re-entering its stored secret; notification/provider changes and admin e-mail changes need step-up when `require_step_up` is on.
 
 ## What's new in v14.21.1
 
@@ -207,21 +211,21 @@ A short, fair comparison with tools sysadmins often use for the same job. It is 
 
    **Linux / macOS / FreeBSD / OpenBSD**
    ```bash
-   chmod +x wrm-pro-v14.21.1-linux-amd64
-   ./wrm-pro-v14.21.1-linux-amd64
+   chmod +x wrm-pro-v14.22.0-linux-amd64
+   ./wrm-pro-v14.22.0-linux-amd64
    ```
    On macOS, if Gatekeeper blocks the file: `xattr -d com.apple.quarantine wrm-pro-*-darwin-*`.
 
    **Windows** (PowerShell), or just double-click the `.exe`:
    ```powershell
-   .\wrm-pro-v14.21.1-windows-amd64.exe
+   .\wrm-pro-v14.22.0-windows-amd64.exe
    ```
 
    **Linux AppImage (x86_64 / ARM64)**
    ```bash
-   chmod +x wrm-pro-v14.21.1-linux-amd64.AppImage
-   ./wrm-pro-v14.21.1-linux-amd64.AppImage
-   # On ARM64 use wrm-pro-v14.21.1-linux-arm64.AppImage instead.
+   chmod +x wrm-pro-v14.22.0-linux-amd64.AppImage
+   ./wrm-pro-v14.22.0-linux-amd64.AppImage
+   # On ARM64 use wrm-pro-v14.22.0-linux-arm64.AppImage instead.
    ```
    Open **http://localhost:8080**. The AppImage runs in a terminal and binds to localhost by default; use `PORT` or `LISTEN_ADDR` to change that. Stop it with Ctrl+C. If FUSE is unavailable, run with `--appimage-extract-and-run`.
 
@@ -230,8 +234,8 @@ A short, fair comparison with tools sysadmins often use for the same job. It is 
    **Android (Termux)**
    ```bash
    pkg install wget
-   wget https://github.com/vedranius/web-browser-RDM-public/releases/download/v14.21.1/wrm-pro-v14.21.1-android-arm64
-   chmod +x wrm-pro-v14.21.1-android-arm64 && ./wrm-pro-v14.21.1-android-arm64
+   wget https://github.com/vedranius/web-browser-RDM-public/releases/download/v14.22.0/wrm-pro-v14.22.0-android-arm64
+   chmod +x wrm-pro-v14.22.0-android-arm64 && ./wrm-pro-v14.22.0-android-arm64
    ```
 
    **Docker**
