@@ -60,7 +60,13 @@ func check(name, status, detail, fix string) doctorCheck {
 	return doctorCheck{Name: name, Status: status, Detail: detail, Fix: fix}
 }
 
-func collectDoctorChecks() []doctorCheck {
+func collectDoctorChecks() []doctorCheck { return collectDoctorChecksFor(false) }
+
+// collectAdminDoctorChecks is the same check list for the Admin panel Diagnostics tab.
+// The web server check is trivially ok there (the page is answered by the running server).
+func collectAdminDoctorChecks() []doctorCheck { return collectDoctorChecksFor(true) }
+
+func collectDoctorChecksFor(inServer bool) []doctorCheck {
 	var out []doctorCheck
 	out = append(out, check("version", "ok", AppVersion+" ("+runtime.GOOS+"/"+runtime.GOARCH+")", ""))
 
@@ -92,7 +98,11 @@ func collectDoctorChecks() []doctorCheck {
 	}
 
 	out = append(out, doctorEncryptionKey(dbPath, dbExists))
-	out = append(out, doctorServerCheck())
+	if inServer {
+		out = append(out, check("web server", "ok", "serving this page", ""))
+	} else {
+		out = append(out, doctorServerCheck())
+	}
 	out = append(out, doctorTLSCheck())
 	out = append(out, doctorGuacdCheck(roDB))
 	return out

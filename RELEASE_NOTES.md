@@ -1,12 +1,25 @@
-## Web Remote Manager PRO v14.27.0 - Connection diagnostics
+## Web Remote Manager PRO v14.28.0 - Admin diagnostics and readiness
 
 ### Added
+
+- **Admin panel → Diagnostics:** runs the read-only `wrm doctor` checks inside WRM (data directory, database quick_check, encryption key, web server, HTTPS, guacd) with status, details and a fix for every warning or failure, plus uptime, database size, data directory, Go version and goroutines. **Run checks again** and **Copy JSON**; secrets are never included.
+- **`/healthz` readiness:** reports `ready` and `checks` for database, encryption key and data directory next to `status` and `version`; a missing key or data directory answers 503 with `ready:false`.
+
+### Upgrade
+
+Use WRM's update action or replace the executable/container with the matching [v14.28.0](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.28.0) download. See [UPGRADING](docs/UPGRADING.md).
+
+[Full changelog](CHANGELOG.md)
+
+## Included from v14.27.0 - Connection diagnostics
+
+#### Added
 
 - **Connection diagnostics:** right-click a connection → **Diagnose connection**, or press **Test connection** in the connection dialog, to see each stage with status, latency, a safe error and a fix: Route → DNS → TCP → SSH handshake → Host key → Authentication → Session (shell/PTY or SFTP).
 - **Route and login source:** route chips show direct, jump hosts (`via bastion`), proxy or WRM tunnel; the login source shows password, key, key store key (with last use) or vault credential (with rotation state). Secrets are never shown.
 - **Actions:** Retry, Edit connection, Copy diagnostics, Trust this key for a pending host key, and links to the key store, credential vault or Host keys.
 
-### Upgrade
+#### Upgrade
 
 Use WRM's update action or replace the executable/container with the matching [v14.27.0](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.27.0) download. See [UPGRADING](docs/UPGRADING.md).
 
