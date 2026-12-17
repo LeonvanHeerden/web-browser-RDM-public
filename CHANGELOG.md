@@ -1,3 +1,13 @@
+## [14.23.0] - 2026-12-17
+
+### Security
+- **Addon MCP tools obey the app proxy gates.** A viewer cannot call changing addon tools (only GET tools), and an instance with `step_up_hours` now requires a fresh WRM confirmation for changing tools on the MCP path; the role and step-up are re-checked immediately before sending.
+- **Addon notifications are restricted and capped.** Only the instance owner, operators and administrators may send them; messages are capped per user and instance (and 30/min per addon), audited as `addon.notify`, sanitize link schemes and show the instance id in the title instead of caller-chosen text; pruning removes only old addon rows and route addresses are hidden from non-managers. Teams cards escape Markdown.
+- **Addon permission atoms include reach.** Updates that change `app.path`, `app.healthPath`, `app.readPaths`, `app.stepUpPaths`, MCP tool paths/params/descriptions, `servers.fields`, `servers.push`, or job path/interval/state need fresh approval; narrowing still needs none.
+- **Addon app sessions and cookies.** All app cookies use the instance prefix `a<instance>_` and only that instance's cookies are forwarded; app access follows WRM session expiry, idle timeout, disabled users, lockdown and screen lock in server mode.
+- **Encoded path traversal refused.** `wrm:app.http`, addon MCP path parameters and `http.paths` reject encoded dot segments, backslashes and double encoding.
+- **Legacy v1 panels lose the connection inventory**, their toasts get the v2 capability and rate limits, and production refuses loopback plain-HTTP community indexes.
+
 ## [14.22.0] - 2026-12-17
 
 ### Security

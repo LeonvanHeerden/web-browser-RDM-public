@@ -1,13 +1,29 @@
-## Web Remote Manager PRO v14.22.0 - Session, host-key and integration hardening
+## Web Remote Manager PRO v14.23.0 - Addon security hardening
 
 ### Security
+
+- **MCP addon tools:** the viewer and step-up gates of the app proxy now apply to addon tools too.
+- **Addon notifications:** owner/operator/admin only, per-user and per-instance caps, audit entries, hidden route addresses for non-managers, safer titles and Teams cards.
+- **Permission changes:** updates that move app paths, MCP tools, server field globs/push or job definitions are installed disabled until approved again.
+- **App isolation:** all app cookies are prefixed `a<instance>_`, app sessions follow expiry/idle/screen lock, and encoded traversal/backslash paths are refused.
+- **Legacy and community:** v1 panels receive no connection inventory, toasts are limited, and production refuses loopback HTTP community indexes.
+
+### Upgrade
+
+Use WRM's update action or replace the executable/container with the matching [v14.23.0](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.23.0) download. See [UPGRADING](docs/UPGRADING.md).
+
+[Full changelog](CHANGELOG.md)
+
+## Included from v14.22.0 - Session, host-key and integration hardening
+
+#### Security
 
 - **Host keys:** pending keys are bound to the requesting user, and replacing a trusted key is administrator-only.
 - **Screen lock:** locked sessions receive 423 on password changes, session revocation, step-up, OIDC start and connection authorization (terminal, desktop, files, shares, API), not only on REST helpers.
 - **Integrations:** notification channel and AI provider changes need step-up; changing an endpoint/base URL requires re-entering the stored secret.
 - **Admin e-mail changes** now need step-up like other privileged account changes.
 
-### Upgrade
+#### Upgrade
 
 Use WRM's update action or replace the executable/container with the matching [v14.22.0](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.22.0) download. See [UPGRADING](docs/UPGRADING.md).
 
