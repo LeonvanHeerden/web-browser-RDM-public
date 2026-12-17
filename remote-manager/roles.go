@@ -205,6 +205,10 @@ func requireStepUpAlways(w http.ResponseWriter, r *http.Request, action string) 
 		jsonError(w, "Unauthorized", 401)
 		return false
 	}
+	if screenLockRefuses(s, r) {
+		writeScreenLocked(w)
+		return false
+	}
 	if stepUpFresh(s.ID) {
 		return true
 	}

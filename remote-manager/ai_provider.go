@@ -465,6 +465,9 @@ func saveAIProvider(p *aiProvider) error {
 //	POST   …/{id}/test       one small request to check the endpoint and key
 //	POST   …/{id}/models/sync add every model the provider offers (installed models for Ollama)
 func handleAIProviders(w http.ResponseWriter, r *http.Request, userID int, scope, rest string) {
+	if r.Method != http.MethodGet && !requireStepUp(w, r, "ai_provider") {
+		return
+	}
 	parts := strings.Split(strings.Trim(rest, "/"), "/")
 	where, args := `scope='org'`, []interface{}{}
 	if scope == "user" {
@@ -602,9 +605,24 @@ func handleAIProviders(w http.ResponseWriter, r *http.Request, userID int, scope
 			jsonError(w, "Bad JSON", 400)
 			return
 		}
+		oldBase, oldKind := p.BaseURL, p.Kind
+		oldSecret := p.secret
 		if err := in.apply(&p); err != nil {
 			jsonError(w, err.Error(), 400)
 			return
+		}
+		if oldBase != p.BaseURL || oldKind != p.Kind {
+			// A stored secret that the request leaves untouched would be sent to a new
+			// endpoint; the client must resend it (or clear it explicitly).
+			kept := (oldSecret.APIKey != "" && in.APIKey == nil) ||
+				(oldSecret.ServiceAccount != "" && in.ServiceAccount == nil) ||
+				(oldSecret.AccessKeyID != "" && in.AccessKeyID == nil) ||
+				(oldSecret.SecretKey != "" && in.SecretKey == nil) ||
+				(oldSecret.SessionToken != "" && in.SessionToken == nil)
+			if kept {
+				jsonError(w, "Re-enter the API key or secret after changing the provider endpoint or kind", 400)
+				return
+			}
 		}
 		if err := saveAIProvider(&p); err != nil {
 			jsonError(w, "Could not save the provider", 500)

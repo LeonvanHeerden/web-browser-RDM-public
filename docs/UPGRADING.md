@@ -2,6 +2,13 @@
 
 In general: replace the executable, AppImage or container image and keep the database and the encryption key. Database changes are additive, so the previous version still starts on the database after an upgrade. The notes below list what changes per version, newest first; see also the [changelog](../CHANGELOG.md).
 
+## Upgrading from v14.21.1
+
+- No database or setting changes.
+- Locked sign-in sessions now receive 423 on password changes, session management, step-up, OIDC start and connection authorization (SSH/desktop/files/shares/API); unlock first.
+- Notification channel and AI provider changes need step-up when `require_step_up` is on; changing a notification endpoint or AI provider base URL/kind requires entering its secret again.
+- Admin e-mail changes need step-up when `require_step_up` is on. A pending host key can only be accepted by the user who requested it, and replacing an existing trusted key is administrator-only.
+
 ## Upgrading from v14.21.0
 
 - No database or setting changes. This release only fixes the release asset upload so the automatic signed release can be published.

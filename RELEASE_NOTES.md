@@ -1,10 +1,25 @@
-## Web Remote Manager PRO v14.21.1 - Release upload fix
+## Web Remote Manager PRO v14.22.0 - Session, host-key and integration hardening
 
-### Fixed
+### Security
+
+- **Host keys:** pending keys are bound to the requesting user, and replacing a trusted key is administrator-only.
+- **Screen lock:** locked sessions receive 423 on password changes, session revocation, step-up, OIDC start and connection authorization (terminal, desktop, files, shares, API), not only on REST helpers.
+- **Integrations:** notification channel and AI provider changes need step-up; changing an endpoint/base URL requires re-entering the stored secret.
+- **Admin e-mail changes** now need step-up like other privileged account changes.
+
+### Upgrade
+
+Use WRM's update action or replace the executable/container with the matching [v14.22.0](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.22.0) download. See [UPGRADING](docs/UPGRADING.md).
+
+[Full changelog](CHANGELOG.md)
+
+## Included from v14.21.1 - Release upload fix
+
+#### Fixed
 
 - **Automatic releases publish again.** The release job uploads all binaries and AppImages once; passing both `wrm-pro-*` and `*.AppImage` matched every AppImage twice and GitHub rejected the duplicate with HTTP 422, leaving v14.20.0 and v14.21.0 as unpublished drafts.
 
-### Upgrade
+#### Upgrade
 
 Use WRM's update action or replace the executable/container with the matching [v14.21.1](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.21.1) download. See [UPGRADING](docs/UPGRADING.md).
 

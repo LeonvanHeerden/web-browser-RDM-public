@@ -1,3 +1,11 @@
+## [14.22.0] - 2026-12-17
+
+### Security
+- **Host-key accept is bound to its requester.** Pending keys remember the requesting user; another user cannot accept them, and only an administrator can replace an already trusted host key.
+- **Screen lock covers direct session endpoints.** Locked sign-in sessions get HTTP 423 on password changes, session revocation, step-up confirmation, OIDC start and connection authorization (SSH/desktop/files/share/API), while `/api/auth/me` stays available.
+- **Integration secrets need step-up and re-entry.** Notification channel and AI provider changes require step-up; changing a notification endpoint or AI provider base URL/kind no longer keeps a stored secret and asks for it to be entered again.
+- **Administrator e-mail changes require step-up** like other privileged account changes.
+
 ## [14.21.1] - 2026-12-16
 
 ### Fixed

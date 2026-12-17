@@ -520,6 +520,9 @@ func authorizeConnection(r *http.Request, connID int, perm string) (*connAccess,
 		if session.Restricted != "" {
 			return nil, 403, restrictedMessage(session.Restricted)
 		}
+		if screenLockRefuses(session, r) {
+			return nil, http.StatusLocked, "WRM is locked; unlock it first"
+		}
 		userID := session.UserID
 		if isAuditorUser(userID) {
 			return nil, 403, "Security auditors cannot open connections"

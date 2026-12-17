@@ -588,6 +588,10 @@ func apiOIDCStartHandler(w http.ResponseWriter, r *http.Request) {
 			jsonError(w, "Unauthorized", 401)
 			return
 		}
+		if screenLockRefuses(s, r) {
+			writeScreenLocked(w)
+			return
+		}
 		var in struct {
 			Provider int    `json:"provider"`
 			Mode     string `json:"mode"`
