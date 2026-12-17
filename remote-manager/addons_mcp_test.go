@@ -118,6 +118,33 @@ func TestAddonMCPTools(t *testing.T) {
 		t.Error("the tool call is not audited")
 	}
 
+	// Only an administrator sets step-up and roles; the MCP path enforces both.
+	if r := addonReq(e.admin, "PUT", fmt.Sprintf("/api/addons/demo.tools/instances/%d/app", iid),
+		fmt.Sprintf(`{"conn_id":%d,"operators":["user:%s"],"step_up_hours":2}`, connID, usernameOf(e.user.userID))); r.Code != 200 {
+		t.Fatalf("configure step-up: %d %s", r.Code, r.Raw)
+	}
+	text, isErr = c.call("addon_demo_tools_restart", map[string]interface{}{"session_id": sid, "instance": "Main",
+		"params": map[string]interface{}{"id": "1"}, "body": map[string]interface{}{"force": true}})
+	if !isErr || !strings.Contains(text, "step_up") {
+		t.Fatalf("step-up bypassed through MCP: %v %s", isErr, text)
+	}
+	if r := addonReq(e.admin, "PUT", fmt.Sprintf("/api/addons/demo.tools/instances/%d/app", iid),
+		fmt.Sprintf(`{"conn_id":%d,"operators":[],"step_up_hours":0}`, connID)); r.Code != 200 {
+		t.Fatalf("remove operator: %d %s", r.Code, r.Raw)
+	}
+	text, isErr = c.call("addon_demo_tools_restart", map[string]interface{}{"session_id": sid, "instance": "Main",
+		"params": map[string]interface{}{"id": "1"}, "body": map[string]interface{}{"force": true}})
+	if !isErr || !strings.Contains(text, "viewer") {
+		t.Fatalf("a viewer called a changing addon tool through MCP: %v %s", isErr, text)
+	}
+	if text, isErr := c.call("addon_demo_tools_status", map[string]interface{}{"session_id": sid, "instance": "Main"}); isErr {
+		t.Fatalf("a viewer could not read through MCP: %s", text)
+	}
+	if r := addonReq(e.admin, "PUT", fmt.Sprintf("/api/addons/demo.tools/instances/%d/app", iid),
+		fmt.Sprintf(`{"conn_id":%d,"operators":["user:%s"]}`, connID, usernameOf(e.user.userID))); r.Code != 200 {
+		t.Fatalf("restore operator: %d %s", r.Code, r.Raw)
+	}
+
 	// read-only connections do not get changing tools
 	tok, _ = e.pat("read_only", []string{"read_logs", "addon_tools"}, nil)
 	c = e.client(tok)

@@ -105,10 +105,18 @@ func addonJobsPermissions(m *addonManifest) []string {
 		return nil
 	}
 	ids := []string{}
+	out := []string{}
 	for _, j := range m.Jobs {
 		ids = append(ids, j.ID)
+		out = append(out, "jobs.path:"+j.ID+":"+j.Path, "jobs.interval:"+j.ID+":"+strconv.Itoa(j.IntervalSec))
+		state := ""
+		if j.State != nil {
+			b, _ := json.Marshal(j.State)
+			state = string(b)
+		}
+		out = append(out, "jobs.state:"+j.ID+":"+addonHashParts(state))
 	}
-	return []string{"jobs:" + strings.Join(ids, ",")}
+	return append([]string{"jobs:" + strings.Join(ids, ",")}, out...)
 }
 
 func initAddonJobsSchema() {
@@ -585,14 +593,19 @@ func addonAppHTTPHandler(w http.ResponseWriter, r *http.Request, userID int, rec
 		addonFail(w, addonErrf("E_HTTP_METHOD", "Panels only read: GET"), 403)
 		return
 	}
-	p, q, _ := strings.Cut(req.Path, "?")
+	rawP, q, _ := strings.Cut(req.Path, "?")
+	p, ok := addonAppDecodeRequestPath(rawP)
+	if !ok {
+		addonFail(w, addonErrf("E_HTTP_PATH", "The path is not in app.readPaths"), 403)
+		return
+	}
 	allowed := false
 	for _, rp := range rec.App.ReadPaths {
 		if p == rp || (strings.HasSuffix(rp, "*") && strings.HasPrefix(p, strings.TrimSuffix(rp, "*"))) {
 			allowed = true
 		}
 	}
-	if !allowed || !addonAppSafePath(p) || strings.ContainsAny(q, " #\r\n") {
+	if !allowed || !addonAppSafePath(rawP) || strings.ContainsAny(q, " #\r\n") {
 		addonFail(w, addonErrf("E_HTTP_PATH", "The path is not in app.readPaths"), 403)
 		return
 	}
@@ -606,7 +619,7 @@ func addonAppHTTPHandler(w http.ResponseWriter, r *http.Request, userID int, rec
 		addonFail(w, addonErrf("E_LIMIT_RATE", "Too many requests for this app instance"), 429)
 		return
 	}
-	target := p
+	target := rawP
 	if q != "" {
 		target += "?" + q
 	}

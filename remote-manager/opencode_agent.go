@@ -359,7 +359,7 @@ func (s *aiSession) ocStart(r *http.Request, agent string, sandbox bool) error {
 		mode = aiModeAsk
 	}
 	child, err := aiStart(aiStartParams{UserID: s.UserID, Username: s.Username, ConnID: s.ConnID, Mode: mode, Auto: auto, ConfirmAut: auto != nil,
-		Transport: "mcp", GrantPolicy: mcpPolicySignature(g), Request: r, ClientName: "OpenCode (WRM)", TokenID: g.ID, Scopes: g.Scopes})
+		Transport: "mcp", GrantPolicy: mcpPolicySignature(g), Request: r, ClientName: "OpenCode (WRM)", TokenID: g.ID, Scopes: g.Scopes, AuthSessionID: s.AuthSessionID})
 	if err != nil {
 		return fail(fmt.Errorf("WRM refused the server session for OpenCode: %v", err))
 	}

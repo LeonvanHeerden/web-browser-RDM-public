@@ -112,23 +112,24 @@ func aiApprovalKey(tool string, pl *aiPlanned) string {
 type aiSession struct {
 	mu sync.Mutex
 
-	ID         int64
-	UID        string
-	UserID     int
-	Username   string
-	ConnID     int
-	ConnName   string
-	Host       string
-	ShareID    int
-	Transport  string
-	provider   aiProvider
-	Model      string
-	Mode       string
-	Auto       *aiAutoLimits
-	ShareNotes bool
-	ClientIP   string
-	Started    time.Time
-	lastActive time.Time
+	ID            int64
+	UID           string
+	UserID        int
+	Username      string
+	ConnID        int
+	ConnName      string
+	Host          string
+	ShareID       int
+	Transport     string
+	AuthSessionID int // WRM sign-in session (panel AI); 0 for MCP connections
+	provider      aiProvider
+	Model         string
+	Mode          string
+	Auto          *aiAutoLimits
+	ShareNotes    bool
+	ClientIP      string
+	Started       time.Time
+	lastActive    time.Time
 	// MCP sessions (v12.1.0): the AI connection (mcp_tokens row) and its scopes; nil
 	// scopes mean every tool (the built-in panel).
 	grantPolicy string
@@ -228,6 +229,9 @@ type aiStartParams struct {
 	ShareNotes bool
 	Transport  string
 	Request    *http.Request
+	// AuthSessionID: the WRM sign-in session behind a panel AI session (0 for MCP
+	// connections), used to check per-instance addon step-up freshness.
+	AuthSessionID int
 	// MCP (transport "mcp"): no provider; the client's name stands for the model.
 	GrantPolicy string
 	ClientName  string
@@ -380,7 +384,7 @@ func aiStart(p aiStartParams) (*aiSession, error) {
 	}
 	s := &aiSession{
 		UID: randomToken(12), UserID: p.UserID, Username: p.Username, ConnID: c.ID, ConnName: c.Name, Host: c.Host,
-		ShareID: p.ShareID, Transport: transport, provider: prov, Model: model, Mode: mode, Auto: auto,
+		ShareID: p.ShareID, Transport: transport, AuthSessionID: p.AuthSessionID, provider: prov, Model: model, Mode: mode, Auto: auto,
 		ShareNotes: p.ShareNotes && settingBool("ai_share_notes"), Started: time.Now(), lastActive: time.Now(),
 		conn: c, win: win, pending: map[string]*aiApproval{}, notify: make(chan struct{}), TokenID: p.TokenID, Scopes: p.Scopes,
 		Purpose: p.Purpose, FilePath: p.FilePath, ResumedFrom: p.ResumeFrom, Title: prevTitle, titled: prevTitle != "",

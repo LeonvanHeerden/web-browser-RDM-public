@@ -113,6 +113,12 @@ func addonServersPermissions(s *addonServers) []string {
 		return nil
 	}
 	out := []string{"servers:" + strings.Join(s.Tags, ",")}
+	for _, f := range s.Fields {
+		out = append(out, "servers.fields:"+f)
+	}
+	if s.Push != "" {
+		out = append(out, "servers.push:"+s.Push)
+	}
 	if len(s.Secrets) > 0 {
 		out = append(out, "servers.secrets:"+strings.Join(s.Secrets, ","))
 	}

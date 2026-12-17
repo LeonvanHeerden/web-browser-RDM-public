@@ -27,6 +27,9 @@ var (
 	addonCommunityIndexURL = "https://raw.githubusercontent.com/vedranius/wrm-pro-community-addons/main/index.json"
 	// tests point this at a local server
 	addonCommunityIndex = addonCommunityIndexURL
+	// addonCommunityAllowLoopback lets the test suite serve an index on 127.0.0.1.
+	// Production only accepts HTTPS on the GitHub hosts below.
+	addonCommunityAllowLoopback bool
 
 	addonCommunityTrust = map[string]string{
 		"official":   "written by the WRM author",
@@ -66,7 +69,7 @@ func addonCommunityAllowedHost(u *url.URL) bool {
 	host := strings.ToLower(u.Hostname())
 	loop := host == "127.0.0.1" || host == "localhost" || host == "::1"
 	if loop {
-		return u.Scheme == "http" || u.Scheme == "https"
+		return addonCommunityAllowLoopback && (u.Scheme == "http" || u.Scheme == "https")
 	}
 	if u.Scheme != "https" {
 		return false

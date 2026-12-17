@@ -808,15 +808,35 @@ func addonOriginHostPort(origin string) string {
 	return strings.ToLower(net.JoinHostPort(u.Hostname(), port))
 }
 
-// addonPathHasDotDot catches traversal after percent-decoding (%2e%2e), which the
-// escaped path does not contain.
+// addonPathHasDotDot catches traversal after percent-decoding (%2e%2e) and also
+// backslashes, which Windows/IIS targets treat as separators.
 func addonPathHasDotDot(p string) bool {
+	if strings.Contains(p, "\\") {
+		return true
+	}
 	for _, seg := range strings.Split(p, "/") {
 		if seg == ".." || seg == "." {
 			return true
 		}
 	}
 	return false
+}
+
+// addonHTTPDecodePath decodes an escaped URL path once; it refuses backslashes,
+// control characters and double-encoded input, so the allowlist sees the same path
+// the upstream will use.
+func addonHTTPDecodePath(raw string) (string, bool) {
+	if strings.ContainsAny(raw, "\\\x00\r\n") {
+		return "", false
+	}
+	p, err := url.PathUnescape(raw)
+	if err != nil || strings.ContainsAny(p, "\\\x00\r\n") {
+		return "", false
+	}
+	if p2, err := url.PathUnescape(p); err == nil && p2 != p {
+		return "", false
+	}
+	return p, true
 }
 
 // addonHTTPCheckURL validates one URL (the request or a redirect) against
@@ -837,8 +857,8 @@ func addonHTTPCheckURL(rec addonRecord, grants map[string]addonHTTPGrant, u *url
 	if rawPath == "" {
 		rawPath = "/"
 	}
-	path, err := url.PathUnescape(rawPath)
-	if err != nil {
+	path, decoded := addonHTTPDecodePath(rawPath)
+	if !decoded {
 		return "", addonErrf("E_HTTP_PATH", "The path %s is not valid", rawPath)
 	}
 	if addonPathHasDotDot(path) || !addonPathAllowed(path, rec.HTTP.paths()) {

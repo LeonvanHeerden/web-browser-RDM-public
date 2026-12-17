@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"net/url"
@@ -110,7 +111,17 @@ func addonMCPPermissions(m *addonManifest) []string {
 	}
 	var out []string
 	for _, t := range m.MCP.Tools {
-		a := "mcp:" + t.method() + ":" + t.Name
+		params := ""
+		if len(t.Params) > 0 {
+			var b bytes.Buffer
+			if json.Compact(&b, t.Params) == nil {
+				params = b.String()
+			} else {
+				params = string(t.Params)
+			}
+		}
+		a := "mcp:" + t.method() + ":" + t.Name + ":" +
+			addonHashParts(t.Path, params, strings.TrimSpace(t.Description))
 		if t.asks() {
 			a += ":approval"
 		}
@@ -255,8 +266,9 @@ func addonMCPPlan(userID int, name string, in aiToolInput) (*addonMCPCall, error
 		return nil, fmt.Errorf("no app instance %q of this addon that you can use", truncateStr(want, 80))
 	}
 	c.rec, c.tool, c.conf = rec, t, addonAppLoadConf(c.inst.ID)
-	if addonAppRole(c.conf, userID) == "" {
-		return nil, fmt.Errorf("you have no role in this app instance")
+	role := addonAppRole(c.conf, userID)
+	if role == "viewer" && t.method() != "GET" {
+		return nil, fmt.Errorf("Your role in this app is viewer (read only)")
 	}
 	used := map[string]bool{}
 	var perr error
@@ -276,6 +288,12 @@ func addonMCPPlan(userID int, name string, in aiToolInput) (*addonMCPCall, error
 	})
 	if perr != nil {
 		return nil, perr
+	}
+	if !addonAppSafePath(p) {
+		return nil, fmt.Errorf("the path is not valid")
+	}
+	if _, ok := addonAppDecodeRequestPath(p); !ok {
+		return nil, fmt.Errorf("the path is not valid")
 	}
 	q := url.Values{}
 	for k, raw := range in.Params {
@@ -311,8 +329,28 @@ func (c *addonMCPCall) display() string {
 	return fmt.Sprintf("addon %s on %s: %s %s", c.rec.Name, c.inst.Name, c.tool.method(), c.target)
 }
 
+// checkAccess re-applies the browser proxy's role and step-up gates to an MCP call.
+func (c *addonMCPCall) checkAccess(s *aiSession) error {
+	role := addonAppRole(c.conf, s.UserID)
+	if role == "viewer" && c.tool.method() != "GET" {
+		return fmt.Errorf("Your role in this app is viewer (read only)")
+	}
+	if c.conf.StepUpHours > 0 && role != "viewer" && c.rec.App != nil {
+		safe := c.tool.method() == "GET"
+		path, _, _ := strings.Cut(c.target, "?")
+		if addonAppNeedsStepUp(c.rec.App, c.tool.method(), path, safe) &&
+			!(s.AuthSessionID > 0 && addonAppStepUpFresh(s.AuthSessionID, c.conf.StepUpHours)) {
+			return fmt.Errorf("Confirm in WRM (password and 2FA code) to continue: step_up required")
+		}
+	}
+	return nil
+}
+
 // run sends the request through the instance's tunnel as the AI user.
 func (c *addonMCPCall) run(s *aiSession) (string, int, error) {
+	if err := c.checkAccess(s); err != nil {
+		return "", 2, err
+	}
 	rt := addonAppRT(c.inst.ID)
 	if !rt.allow(c.conf.RatePerMin) {
 		return "", 2, fmt.Errorf("too many requests for this app instance; try again in a minute")
