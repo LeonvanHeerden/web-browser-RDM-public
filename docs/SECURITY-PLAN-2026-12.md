@@ -6,18 +6,19 @@ Status legend: `todo`, `wip`, `done` (give the PR number and version).
 
 | ID | Severity | Item | Status |
 |----|----------|------|--------|
-| P0 | Decision | RDP/VNC clipboard switch in the connection sandbox (before PR #243 merges) | todo |
+| P0 | Decision | RDP/VNC clipboard switch in the connection sandbox (follow-up to v14.24.0) | todo |
 | P1 | Critical | Service data directory: ACLs, migration, key location | todo |
 | P2 | High | WinRM: no NTLM over plain HTTP or unverified TLS for domain accounts | todo |
 | P3 | Medium | Zabbix egress and token, trusted proxy list, share auto-run, self-update fail-closed | todo |
 | P4 | Medium | HTTPS posture and enforcement | todo |
+| P5 | Decision | Access model: personal installs local-only with sharing, server installs with a chosen access mode | todo |
 | B1-B4 | High | Gates for the unmerged branches (addon server access, network scanner, passkeys, chains) | todo |
 | L1-L3 | Low | Proxy error text, Dependabot, unverified older findings | todo |
 
 ## How to work on an item
 
 1. Start from the latest `main` on a branch `claude/vX.Y.Z`.
-2. **Version number:** read the top `## [X.Y.Z]` of `CHANGELOG.md` on `main` and take the next free number. v14.24.0 is reserved for PR #243 (connection sandbox). A security fix that changes no defaults is a patch (`x.y.Z+1`). A new setting, a changed default or a migration is a minor (`x.Y+1.0`).
+2. **Version number:** read the top `## [X.Y.Z]` of `CHANGELOG.md` on `main` and take the next free number. A security fix that changes no defaults is a patch (`x.y.Z+1`). A new setting, a changed default or a migration is a minor (`x.Y+1.0`).
 3. Write the code and its test first, then the docs commit ("vX.Y.Z: version, changelog, release notes and docs"). The version lives in `main.go` (`AppVersion`), `.github/workflows/build.yml` (`APP_VERSION`), `docker-compose.yml`, `remote-manager/build-all.sh`, the README, and the root `server.json` `"version"` (checked by `TestV135PluginManifests`).
 4. Docs for every version: a new top section in CHANGELOG.md, RELEASE_NOTES.md (the previous top becomes "Included from"), README "What's new" (keep only five, move the oldest to `docs/WHATS-NEW.md`), docs/UPGRADING.md, SECURITY.md and ARCHITECTURE.md where touched, and help articles in `remote-manager/help/en` **and** `help/hr` for any UI or behaviour change.
 5. Before every push, from `remote-manager/`: `gofmt -l .` (empty), `go vet ./...`, `go test -race -count=1 -timeout 45m ./...`, `node ../tools/check-ui.js`, and the `wrm-security-review` skill (gosec against its baseline, staticcheck, govulncheck, gitleaks, zizmor). Cross-build `GOOS=windows`, `GOOS=darwin GOARCH=arm64`, `GOOS=freebsd` and `GOARCH=arm` for OS-specific code. UI changes are tested in Chromium (Playwright): no console errors, Croatian texts, 390 px phone width, top bar at 1100-1920 px.
@@ -33,9 +34,9 @@ Never commit organisation names, internal host names or private addresses. Test 
 
 **Decision (owner):** in the sandbox, RDP clipboard must be a switch that can be turned on or off. Existing installations that use the clipboard must keep working after the upgrade.
 
-PR #243 currently sets `desktop_clipboard=0` as a global default and makes guacd drop `clipboard` instructions (`guac.go` `desktopClientOpAllowed`, `guacParams`). Change it before merging #243, or in the first version after it:
+PR #243 was merged as v14.24.0 with `desktop_clipboard=0` as a global default, and the connection's `clipboard` option now defaults to off (`guac.go` `desktopClientOpAllowed`, `guacParams`: `settingBool("desktop_clipboard") && on("clipboard", false)`). Upgraded installations therefore lost the RDP clipboard. Fix it in the next version:
 
-- **Setting:** keep `desktop_clipboard` (bool), but an upgraded database keeps the old behaviour. In `initDB`, if the database predates v14.24.0 (it has connections and no stored `desktop_clipboard` row), store `desktop_clipboard=1` once, as an additive migration. New installations start with `0`.
+- **Setting:** keep `desktop_clipboard` (bool), but an upgraded database keeps the old behaviour. In `initDB`, if the database predates v14.24.0 (it has connections and no stored `desktop_clipboard` row), store `desktop_clipboard=1` once, as an additive migration. Installations already upgraded to v14.24.0/v14.25.0 get the same one-time fix only if the setting row was never written by an administrator (record the migration in a marker setting so it runs once). New installations start with `0`.
 - **Per connection:** the connection's `clipboard` option (desktop options) is the user's switch. It is shown in the desktop connection dialog and in the desktop toolbar (on/off, takes effect on the next connect; the toolbar says so). Effective value = `desktop_clipboard` AND the connection option. The connection option default is on, so the global setting alone decides on upgraded installs.
 - **Levels:** Personal leaves both free. Business and Enterprise force `desktop_clipboard=0` through `levelRules` (already in #243). An administrator can still enable it as a recorded deviation.
 - **Policy visibility:** `mePayload` already sends `desktop_clipboard`. The UI greys out the toolbar switch with the reason when the administrator turned it off.
@@ -106,6 +107,22 @@ Docs: UPGRADING (new variables and setting), SECURITY.md, help `monitoring.md`, 
 - Tests: posture item present for `LISTEN_ADDR=0.0.0.0:…` without TLS; `require_https=1` refuses a non-loopback HTTP API request and allows loopback.
 - Docs: README install, help `security.md` en/hr, UPGRADING.
 
+## P5. Access model: personal and server installations (decision 2026-12-17)
+
+**Decision (owner):** a personal installation (WRM on someone's own computer) listens on that computer only, but sharing remote access with other users keeps working as before. A server installation offers a choice of how it is reached: from anywhere, only from chosen networks or hosts, or only through an access proxy such as Cloudflare Zero Trust.
+
+Today WRM has one listener (`LISTEN_ADDR`, default `127.0.0.1` since v14.21.0). Share links (`shares.go`: `/s/<token>`, guest sign-in, the share terminal/desktop/file WebSockets) live on the same listener, so a local-only install cannot be shared.
+
+**Change.**
+- New setting `install_profile` = `personal` | `server` (the first-run wizard asks; existing installations: `server` when `LISTEN_ADDR` is not loopback, otherwise `personal`). Shown on the security posture page.
+- **Personal:** the main listener stays on loopback. New optional **share listener** `share_listen_addr` (empty = off): it serves only the share routes (share page, guest sign-in, share WebSockets, the static assets they need) and answers 404 for everything else (`/api/admin/…`, settings, the full UI, MCP, OAuth). It always uses HTTPS (self-signed or the configured certificate). The share dialog shows the share URL with that listener's address, and offers to turn the listener on when it is off. The share listener can also be put behind a tunnel or access proxy (below). Tests: every non-share route on the share listener returns 404; a share link works; a signed-in admin cookie sent to the share listener grants nothing beyond the share.
+- **Server:** setting `access_mode` = `any` | `allowlist` | `proxy`.
+  - `any`: as today (`LISTEN_ADDR` on the chosen interface), HTTPS strongly recommended (P4).
+  - `allowlist`: new setting `access_allow_cidrs` (comma-separated CIDRs and addresses). Connections from other addresses are closed before TLS/HTTP (check in the listener's `Accept`), loopback is always allowed for recovery. Changing the list requires step-up and refuses a list that would lock out the current administrator's address.
+  - `proxy`: WRM accepts requests only from `WRM_TRUSTED_PROXIES` (P3), and optionally verifies the proxy's identity assertion: for Cloudflare Access, setting `cf_access_team_domain` and `cf_access_aud`; WRM validates the `Cf-Access-Jwt-Assertion` JWT (signature from the team's JWKS, `aud`, `exp`, `iss`) on every request, reusing the JWT code in `oidc_jwt.go`. Optionally map the asserted e-mail to a WRM user (same rules as OIDC: by linked identity, never by unverified e-mail). Generic reverse proxies (Tailscale Funnel, an nginx with mTLS, other zero-trust gateways) use `proxy` without the JWT check.
+  - Business/Enterprise levels require `allowlist` or `proxy`.
+- Docs: README install section (personal vs server), help `security.md`, `sharing.md`, `getting-started.md` en/hr, UPGRADING, SECURITY.md (threat model per mode).
+
 ## B1-B4. Gates for unmerged branches
 
 None of these branches may be merged as it is. Each is 180+ commits behind `main` and misses v14.19-v14.23. For every branch: merge `main` first (take `main`'s `main.go`/`settings.go` and re-add the branch's own lines; never `git checkout --ours` a whole file), add tests, run the `wrm-security-review` skill, then the fixes below.
@@ -142,7 +159,7 @@ For an existing Windows installation that runs from a user folder. Run in an **e
    (S-1-5-18 = SYSTEM, S-1-5-32-544 = Administrators, S-1-5-32-545 = Users read and execute only.)
 4. **Move the data:** copy the database file, the key file (`<db>.key`) and, if present, `-wal`/`-shm` (only while WRM is stopped) into `%ProgramData%\WRM`. Copy `wrm-pro-vX.Y.Z-windows-amd64.exe` to `%ProgramFiles%\WRM\wrm-pro.exe`. Delete the old copies only after step 7 works.
 5. **Choose the listener and HTTPS.**
-   - Use only on this PC: `LISTEN_ADDR=127.0.0.1:8780`.
+   - Personal computer (recommended): `LISTEN_ADDR=127.0.0.1:8780`. Until P5 ships, sharing with other people needs the LAN option below; after P5, turn on the share listener instead.
    - Reach it from the LAN: `LISTEN_ADDR=<this PC's LAN address>:8780` (one interface, never `0.0.0.0`), plus `HTTPS_SELF_SIGNED=1` and `HTTPS_SELF_SIGNED_HOSTS=<host name>,<LAN address>`, or `HTTPS_CERT_FILE`/`HTTPS_KEY_FILE` from the internal CA. Allow the port in Windows Firewall only for the LAN profile and the needed subnet:
      `New-NetFirewallRule -DisplayName "WRM" -Direction Inbound -Protocol TCP -LocalPort 8780 -RemoteAddress <subnet> -Profile Domain,Private -Action Allow`.
    - TURN stays on `127.0.0.1` unless remote desktop must work from other computers.
