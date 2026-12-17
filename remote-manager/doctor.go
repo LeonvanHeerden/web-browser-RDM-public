@@ -105,7 +105,7 @@ func doctorWritable(dir string) error {
 	}
 	name := f.Name()
 	f.Close()
-	return os.Remove(name)
+	return os.Remove(name) // #nosec G703 -- temporary file created by os.CreateTemp in the operator-supplied data directory
 }
 
 func doctorOpenDB(path string) (*sql.DB, error) {
@@ -127,7 +127,7 @@ func doctorOpenDB(path string) (*sql.DB, error) {
 }
 
 func doctorDatabaseCheck(path string) doctorCheck {
-	f, err := os.Open(path)
+	f, err := os.Open(path) // #nosec G304 G703 -- operator-supplied DB_PATH from the local CLI configuration
 	if err != nil {
 		return check("database", "fail", "cannot open "+path+": "+err.Error(), "Check file permissions")
 	}
@@ -163,7 +163,7 @@ func doctorEncryptionKey(dbPath string, dbExists bool) doctorCheck {
 		return check("encryption key", status, detail, "Use a 32-character key (or 64 hex characters) for a strong key")
 	}
 	if p := os.Getenv("ENCRYPTION_KEY_FILE"); p != "" {
-		if st, err := os.Stat(p); err != nil || st.IsDir() {
+		if st, err := os.Stat(p); err != nil || st.IsDir() { // #nosec G703 -- operator-supplied ENCRYPTION_KEY_FILE
 			return check("encryption key", "fail", "ENCRYPTION_KEY_FILE "+p+" is not readable", "Mount the key file or correct ENCRYPTION_KEY_FILE")
 		} else {
 			return doctorKeyFileCheck(p, "from ENCRYPTION_KEY_FILE")
@@ -184,7 +184,7 @@ func doctorEncryptionKey(dbPath string, dbExists bool) doctorCheck {
 }
 
 func doctorKeyFileCheck(path, source string) doctorCheck {
-	b, err := os.ReadFile(path)
+	b, err := os.ReadFile(path) // #nosec G304 G703 -- operator-supplied encryption key file path
 	if err != nil {
 		return check("encryption key", "fail", "key file "+path+" is not readable", "Check permissions of the key file")
 	}
@@ -201,7 +201,7 @@ func doctorKeyFileCheck(path, source string) doctorCheck {
 	status := "ok"
 	fix := ""
 	if runtime.GOOS != "windows" {
-		if st, err := os.Stat(path); err == nil && st.Mode().Perm()&0o077 != 0 {
+		if st, err := os.Stat(path); err == nil && st.Mode().Perm()&0o077 != 0 { // #nosec G703 -- operator-supplied key file path
 			status = "warn"
 			fix = "chmod 600 " + path
 		}
@@ -234,10 +234,10 @@ func doctorTLSCheck() doctorCheck {
 		return check("HTTPS", "fail", "HTTPS_CERT_FILE and HTTPS_KEY_FILE must be set together", "Set both files or remove the one that is set")
 	}
 	if cert != "" {
-		if _, err := os.Stat(cert); err != nil {
+		if _, err := os.Stat(cert); err != nil { // #nosec G703 -- operator-supplied HTTPS_CERT_FILE
 			return check("HTTPS", "fail", "HTTPS_CERT_FILE is not readable", "Correct HTTPS_CERT_FILE")
 		}
-		if _, err := os.Stat(key); err != nil {
+		if _, err := os.Stat(key); err != nil { // #nosec G703 -- operator-supplied HTTPS_KEY_FILE
 			return check("HTTPS", "fail", "HTTPS_KEY_FILE is not readable", "Correct HTTPS_KEY_FILE")
 		}
 		return check("HTTPS", "ok", "certificate configured", "")
