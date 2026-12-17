@@ -27,3 +27,6 @@ WRM PRO je jedan program s web sučeljem. Radi na PC-u, serveru ili Raspberry Pi
 - **?** u gornjoj traci (ili **F1**) otvara ovu pomoć. Pretražite je ili pitajte AI pomoć svojim riječima.
 - **Odaberite dio zaslona:** u Pomoći pritisnite **⌖ Odaberi** i kliknite bilo koji gumb, dijalog ili prozor. Pomoć pokazuje članke o tome, a AI to može objasniti ili napraviti za vas (uvijek tek nakon što pritisnete gumb koji ponudi).
 - Poruke o greškama imaju **?**: otvara Pomoć s već upisanom greškom.
+
+## Paleta naredbi
+Pritisnite **Ctrl+K** (ili **Cmd+K** na macOS) ili kliknite ikonu pretrage u gornjoj traci. Upišite dio naziva veze, radnje (npr. Postavke ili Tuneli) ili članka pomoći; strelicama odaberite, **Enter** otvara, **Esc** zatvara. Nedavne stavke ostaju u ovom pregledniku za vaš račun. Radnje zadržavaju uobičajene dozvole i potvrde.

@@ -1,3 +1,12 @@
+## [14.25.0] - 2026-12-17
+
+### Added
+- **Command palette (UX-04).** `Ctrl/Cmd+K` or the search button in the top bar opens a search-and-command palette: connections (opens terminal/files/desktop/web as usual), common actions (new connection/window, quick connect, settings tabs, tunnels, monitoring, Git, storages, chains, shares, keys, help, lock), help articles, and recent items (per user, in this browser). Keyboard navigation with arrows/Enter/Esc, focus restored on close, no bypass of permissions or approvals. `static/command_palette.js`, en/hr strings.
+- **`wrm doctor` / `wrm -doctor` (UX-10 start).** Read-only installation diagnostics with clear fixes: version, data directory writability, database file/SQLite header/quick_check, encryption key source/validity/permissions, web server `/healthz`, HTTPS configuration, guacd reachability and remote-desktop policy. `-doctor-json` prints JSON; output never contains key material or secrets. Exit code 1 only on failing checks.
+
+### Tests
+- `remote-manager/v1425_operator_focus_test.go` (doctor text/JSON and key validation without leaking key material).
+
 ## [14.24.0] - 2026-12-17
 
 ### Security

@@ -23,3 +23,6 @@ Copy them while WRM is stopped, or use the SQLite backup of your choice. A previ
 - **Docker:** `docker compose up -d` with the file from the repository (includes guacd).
 - **Reverse proxy:** pass WebSockets through; set `ai_mcp_public_url` when the outside address differs.
 The README on GitHub has every option (`PORT`, `DB_PATH`, TLS, environment variables).
+
+## Diagnose with wrm doctor
+Run `wrm doctor` (or `wrm -doctor`; add `-doctor-json` for scripts) next to the installation or the service. It is read-only and safe while WRM runs: it checks the data directory, SQLite file and quick_check, the encryption key source and permissions, the web server `/healthz`, HTTPS settings and guacd reachability, and gives one fix per problem. It never prints key or password values. Exit code 1 means at least one failing check.

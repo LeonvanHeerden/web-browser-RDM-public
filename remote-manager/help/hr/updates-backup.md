@@ -23,3 +23,6 @@ Kopirajte ih dok je WRM zaustavljen ili koristite SQLite sigurnosnu kopiju po iz
 - **Docker:** `docker compose up -d` s datotekom iz repozitorija (uključuje guacd).
 - **Reverse proxy:** propustite WebSockete; postavite `ai_mcp_public_url` kad se vanjska adresa razlikuje.
 README na GitHubu ima svaku opciju (`PORT`, `DB_PATH`, TLS, varijable okruženja).
+
+## Dijagnostika s wrm doctor
+Pokrenite `wrm doctor` (ili `wrm -doctor`; dodajte `-doctor-json` za skripte) uz instalaciju ili servis. Radi samo za čitanje i siguran je dok WRM radi: provjerava direktorij podataka, SQLite datoteku i quick_check, izvor i dozvole ključa za šifriranje, `/healthz` web poslužitelja, HTTPS postavke i dostupnost guacd-a te za svaki problem daje jedan savjet. Nikad ne ispisuje vrijednosti ključa ni lozinki. Izlazni kod 1 znači barem jednu neuspjelu provjeru.
