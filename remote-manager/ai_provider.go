@@ -611,9 +611,18 @@ func handleAIProviders(w http.ResponseWriter, r *http.Request, userID int, scope
 			jsonError(w, err.Error(), 400)
 			return
 		}
-		if (oldBase != p.BaseURL || oldKind != p.Kind) && p.secret == oldSecret && (oldSecret.APIKey != "" || oldSecret.ServiceAccount != "" || oldSecret.SecretKey != "") {
-			jsonError(w, "Re-enter the API key or secret after changing the provider endpoint or kind", 400)
-			return
+		if oldBase != p.BaseURL || oldKind != p.Kind {
+			// A stored secret that the request leaves untouched would be sent to a new
+			// endpoint; the client must resend it (or clear it explicitly).
+			kept := (oldSecret.APIKey != "" && in.APIKey == nil) ||
+				(oldSecret.ServiceAccount != "" && in.ServiceAccount == nil) ||
+				(oldSecret.AccessKeyID != "" && in.AccessKeyID == nil) ||
+				(oldSecret.SecretKey != "" && in.SecretKey == nil) ||
+				(oldSecret.SessionToken != "" && in.SessionToken == nil)
+			if kept {
+				jsonError(w, "Re-enter the API key or secret after changing the provider endpoint or kind", 400)
+				return
+			}
 		}
 		if err := saveAIProvider(&p); err != nil {
 			jsonError(w, "Could not save the provider", 500)
