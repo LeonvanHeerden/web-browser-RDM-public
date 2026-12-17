@@ -13,12 +13,16 @@
 
 Manage **SSH terminals, SFTP / FTP / FTPS files and RDP / VNC desktops**, Git service comparison and deployment, jump hosts, proxies, tunnels, BMC and serial consoles, keys and credentials, inventory imports, server-to-server transfers, notifications and collaboration with voice. AI tools can inspect logs and services, diagnose problems, run permitted commands and propose file changes with read-only, approval or limited automatic modes. WRM also provides sharing roles, 2FA, audit logs and session recordings. Run WRM as one self-hosted binary, a Docker container or a Linux AppImage.
 
-**Current version: v14.23.1** · [Download](https://github.com/vedranius/web-browser-RDM-public/releases/latest) · [Release notes](RELEASE_NOTES.md) · [Changelog](CHANGELOG.md) · [Wiki](https://github.com/vedranius/web-browser-RDM-public/wiki) · [Security](SECURITY.md) · [Architecture](ARCHITECTURE.md)
+**Current version: v14.24.0** · [Download](https://github.com/vedranius/web-browser-RDM-public/releases/latest) · [Release notes](RELEASE_NOTES.md) · [Changelog](CHANGELOG.md) · [Wiki](https://github.com/vedranius/web-browser-RDM-public/wiki) · [Security](SECURITY.md) · [Architecture](ARCHITECTURE.md)
 
 <p align="center">
   <a href="docs/video/wrm-pro-overview.mp4"><img src="docs/video/wrm-pro-overview.jpg" alt="WRM PRO overview video (1:45): terminals, files, monitoring, logs, chains, security, keys and themes" width="720"></a>
   <br><sub>▶ <a href="docs/video/wrm-pro-overview.mp4">Watch the 1:45 overview</a>, recorded in a simulated demo installation with invented servers and data. Music is original and generated for this video.</sub>
 </p>
+
+## What's new in v14.24.0
+
+**Connection sandbox, Phase 0/A.** Terminal output is treated as untrusted: OSC 52 clipboard writes are blocked by default, terminal links are http/https only and ask before opening, inline images are ignored, and replay terminals use the same rules. Remote desktop clipboard needs both the administrator policy and the connection's opt-in; audio defaults off and file streams are off unless `desktop_file_transfer` is enabled. Managed guacd drops capabilities, disables privilege escalation and limits processes. Remote port forwarding now defaults to `off`, and Business/Enterprise enforce the safe terminal and desktop values.
 
 ## What's new in v14.23.1
 
@@ -35,10 +39,6 @@ Manage **SSH terminals, SFTP / FTP / FTPS files and RDP / VNC desktops**, Git se
 ## What's new in v14.21.1
 
 **Automatic releases publish again.** The release job passed both `wrm-pro-*` and `*.AppImage` to `gh release upload`; every AppImage matched both globs and GitHub rejected the duplicate, leaving v14.20.0 and v14.21.0 as drafts. It now uploads the single `wrm-pro-*` set once, then signs and publishes the release.
-
-## What's new in v14.21.0
-
-**A stronger destructive guard and safer defaults.** The always-blocked guard now covers recursive deletes of protected data trees, wildcards, variables and substitutions, `find -delete/-exec`, `xargs`-fed deletion, `busybox`/`toybox`, `docker exec`, remote `ssh` commands, disk wipers and disk encryption, cloud and volume destroy commands, log and backup destruction, and PowerShell/cmd loops, encoded scripts and recovery deletion. Full access no longer overrides the core destructive class. Repeated blocked destructive attempts across servers raise an administrator alert and turn on the AI kill switch. New installations start with read-only MCP modes and scopes, no unlimited automatic grant, denied sensitive reads, owners-only network tools, and loopback-only WRM, TURN and addon listeners; the Business and Enterprise levels enforce those AI settings. BMC and network tools go through the egress policy; the setup code is still required behind a wildcard listener; `WRM_ALLOW_ANY_ORIGIN` no longer weakens WebSocket origin checks; local folder binary switching requires a signed checksum; and the Windows service installs into `Program Files\WRM`.
 
 ## 📜 License: free for personal use and as a work tool in companies
 
@@ -203,21 +203,21 @@ A short, fair comparison with tools sysadmins often use for the same job. It is 
 
    **Linux / macOS / FreeBSD / OpenBSD**
    ```bash
-   chmod +x wrm-pro-v14.23.1-linux-amd64
-   ./wrm-pro-v14.23.1-linux-amd64
+   chmod +x wrm-pro-v14.24.0-linux-amd64
+   ./wrm-pro-v14.24.0-linux-amd64
    ```
    On macOS, if Gatekeeper blocks the file: `xattr -d com.apple.quarantine wrm-pro-*-darwin-*`.
 
    **Windows** (PowerShell), or just double-click the `.exe`:
    ```powershell
-   .\wrm-pro-v14.23.1-windows-amd64.exe
+   .\wrm-pro-v14.24.0-windows-amd64.exe
    ```
 
    **Linux AppImage (x86_64 / ARM64)**
    ```bash
-   chmod +x wrm-pro-v14.23.1-linux-amd64.AppImage
-   ./wrm-pro-v14.23.1-linux-amd64.AppImage
-   # On ARM64 use wrm-pro-v14.23.1-linux-arm64.AppImage instead.
+   chmod +x wrm-pro-v14.24.0-linux-amd64.AppImage
+   ./wrm-pro-v14.24.0-linux-amd64.AppImage
+   # On ARM64 use wrm-pro-v14.24.0-linux-arm64.AppImage instead.
    ```
    Open **http://localhost:8080**. The AppImage runs in a terminal and binds to localhost by default; use `PORT` or `LISTEN_ADDR` to change that. Stop it with Ctrl+C. If FUSE is unavailable, run with `--appimage-extract-and-run`.
 
@@ -226,8 +226,8 @@ A short, fair comparison with tools sysadmins often use for the same job. It is 
    **Android (Termux)**
    ```bash
    pkg install wget
-   wget https://github.com/vedranius/web-browser-RDM-public/releases/download/v14.23.1/wrm-pro-v14.23.1-android-arm64
-   chmod +x wrm-pro-v14.23.1-android-arm64 && ./wrm-pro-v14.23.1-android-arm64
+   wget https://github.com/vedranius/web-browser-RDM-public/releases/download/v14.24.0/wrm-pro-v14.24.0-android-arm64
+   chmod +x wrm-pro-v14.24.0-android-arm64 && ./wrm-pro-v14.24.0-android-arm64
    ```
 
    **Docker**
@@ -495,7 +495,7 @@ Like `ssh -L / -R / -D`, the tunnels of PuTTY and the SSH tunnel feature of mRem
 |---|---|---|
 | **Local (-L)** | A port on the **WRM machine** leads, through the SSH connection, to a host:port **as seen from that server**. | Listen `127.0.0.1:2443` → target `10.0.0.5:443`: open `https://127.0.0.1:2443` to reach the web UI of a switch behind the server |
 | **SOCKS proxy (-D)** | A SOCKS5 proxy on the WRM machine. Every destination is reached through the server. | `127.0.0.1:1080`: set it in the browser (e.g. FoxyProxy, *SOCKS v5, proxy DNS*) and browse the whole management network, or `curl --socks5-hostname 127.0.0.1:1080 http://10.0.0.5` |
-| **Remote (-R)** | A port **on the SSH server** leads back to a host:port reachable **from WRM**. | `127.0.0.1:9000` on the server → `10.10.0.2:80`: the server downloads from a mirror on your side |
+| **Remote (-R)** | A port **on the SSH server** leads back to a host:port reachable **from WRM**. Off by default (`tunnel_remote_forward`); administrators can opt in. | `127.0.0.1:9000` on the server → `10.10.0.2:80`: the server downloads from a mirror on your side |
 
 **Fields of a tunnel**
 
@@ -731,8 +731,8 @@ Windows servers (RDP), Linux desktops and KVM/IPMI consoles (VNC) and old networ
 
 - **Double-click** the connection (or right-click → *Open remote desktop*). The window shows the remote screen, scaled to fit; **⤢ Fit** switches to 1:1 with scroll bars, **⛶** to full screen. With RDP the remote desktop adapts its size to the window.
 - **Keyboard and mouse** go to the remote computer while the window has the focus (click it). **Ctrl+Alt+Del** has its own button.
-- **Clipboard:** text copied on the remote computer appears in WRM's clipboard panel and in your clipboard; **📋 Clipboard** sends text to the remote clipboard. **⌨ Type** types text as keystrokes — for login screens, BIOS/iDRAC consoles and other places without a clipboard.
-- **Sound** from RDP plays in the browser.
+- **Clipboard:** when `desktop_clipboard` is on and the connection opts in (`clipboard=true`), text copied on the remote computer appears in WRM's clipboard panel and in your clipboard; **Clipboard** sends text to the remote clipboard. **Type** types text as keystrokes — for login screens, BIOS/iDRAC consoles and other places without a clipboard.
+- **Sound** from RDP plays in the browser only when the connection opts in (`audio=true`); it is off by default.
 - If the server asks for credentials that are not stored (e.g. an empty password), WRM asks for them.
 - **↻** reconnects; the tab and the window show the connection state.
 - **Behind a jump host**, WRM opens a temporary tunnel through the jump hosts for the session (listed as *Remote desktop (temporary)* in the Tunnels panel) and closes it with the session.
@@ -740,7 +740,7 @@ Windows servers (RDP), Linux desktops and KVM/IPMI consoles (VNC) and old networ
 
 **Audit and recording:** every desktop session appears in *Sessions & recordings* and the audit log (`desktop.open`, `desktop.close`, `desktop.error`). With session recording on, WRM records the screen stream (no passwords: they are sent to guacd during the handshake and never appear on screen) and **▶ Replay** plays it in the browser with play/pause and seek; *⬇ .guac* downloads it (playable with Guacamole's tools).
 
-**Security:** the browser never picks the target: WRM performs the handshake with the stored host, user, password and options, and afterwards forwards only display data and input instructions from an allow-list. Access follows the same rules as terminals (owner; share members with the *Operator* role or higher). Policies: `desktop_enabled` (`REMOTE_DESKTOP_ENABLED`), `guacd_address` (`GUACD_ADDRESS`, default `127.0.0.1:4822`), `guacd_auto` (Windows/macOS: start the local guacd container in Docker Desktop; default on), `desktop_tunnel_bind` (address of jump-host tunnels for guacd, default `127.0.0.1`).
+**Security:** the browser never picks the target: WRM performs the handshake with the stored host, user, password and options, and afterwards forwards only display data and input instructions from an allow-list. Clipboard copy/paste needs `desktop_clipboard` on and the connection's `clipboard=true`; audio defaults off and needs the connection option; file streams need `desktop_file_transfer`. Access follows the same rules as terminals (owner; share members with the *Operator* role or higher). Policies: `desktop_enabled` (`REMOTE_DESKTOP_ENABLED`), `desktop_clipboard`, `desktop_file_transfer`, `guacd_address` (`GUACD_ADDRESS`, default `127.0.0.1:4822`), `guacd_auto` (Windows/macOS: start the local guacd container in Docker Desktop; default on), `desktop_tunnel_bind` (address of jump-host tunnels for guacd, default `127.0.0.1`). The managed guacd container and the compose service drop all capabilities, set `no-new-privileges` and limit processes.
 
 ### Out-of-band management, consoles & serial ports
 
@@ -1446,7 +1446,7 @@ An addon extends WRM from inside itself: a panel (a window), colour themes and, 
 - **Keepalive:** WRM pings the browser every 25 s and the SSH server every 30 s and detects dead connections.
 - **Copy on select:** selecting text copies it to the clipboard and adds it to the [Clipboard panel](#clipboard-panel). **Ctrl+Shift+C** copies too, and **Ctrl+Shift+V** / normal paste pastes.
 - **Search in the scrollback:** **Ctrl+Shift+F** (Enter = next, Shift+Enter = previous).
-- **Clickable URLs** in the output.
+- **Links** in the output only use `http`/`https` and ask before opening (`terminal_links`; default confirm). Remote clipboard writes (OSC 52) are blocked by default (`terminal_clipboard_write`) and inline images are ignored (`terminal_inline_images`); window titles are not rendered in the page. Replays use the same rules.
 - **Browser shortcuts are blocked while a terminal is focused:** **Ctrl+W** is sent to the terminal (nano "Where Is", bash "delete word") instead of closing the browser tab. Ctrl+T, Ctrl+N and Ctrl+Q are blocked too.
 - Configurable **font size** (11–18 px) and **scrollback** (5k–50k lines).
 - **"Open terminal here"** from the file manager opens a new terminal and `cd`s into that folder.
@@ -2076,9 +2076,12 @@ Medium runtime settings (introduced in v12.4.3b):
 | `tunnels_enabled` | `1` | SSH tunnels and web interfaces behind jump hosts; off stops running tunnels. Also `TUNNELS_ENABLED` |
 | `tunnel_users` | `all` | `all` / `admins`: who may use tunnels (every *who may* policy also accepts `operators` and `teams:<names>`) |
 | `tunnel_bind_any` | `0` | allow non-administrators to listen on network addresses (`0.0.0.0`, LAN IP) instead of `127.0.0.1` |
-| `tunnel_remote_forward` | `admins` | `off` / `admins` / `all`: remote port forwarding (`-R`) |
+| `tunnel_remote_forward` | `off` | `off` / `admins` / `all`: remote port forwarding (`-R`) |
 | `tunnel_idle_minutes` | `0` | stop tunnels started by hand after this many minutes without traffic (0 = never) |
 | `broadcast_enabled` | `1` | broadcast input (typing into several terminals at once). Also `BROADCAST_ENABLED` |
+| `terminal_clipboard_write` | `0` | allow terminal output to set the browser clipboard with OSC 52 (off by default; blocked with a one-time warning) |
+| `terminal_links` | `confirm` | `off` / `confirm` / `open`: how http/https links printed in a terminal open (only http/https are ever allowed) |
+| `terminal_inline_images` | `0` | inline images in terminal output (iTerm2/kitty/sixel; off by default, ignored) |
 | `status_enabled` | `1` | live up/down status of connections. Also `STATUS_ENABLED` |
 | `status_interval_seconds` | `60` | seconds between status rounds (15–3600) |
 | `status_jump_checks` | `0` | check connections behind jump hosts by logging in to the jump host |
@@ -2090,6 +2093,8 @@ Medium runtime settings (introduced in v12.4.3b):
 | `addon_http` | `all` | who may use addons that reach web sites through WRM (`off`, `admins`, `all`); the sites still need an administrator's approval |
 | `workboard_ssh_metrics` | `1` | the Workboard's *Server load* addon may read CPU, RAM, load and disks over SSH (Linux) for servers without Monitoring |
 | `desktop_enabled` | `1` | RDP / VNC / Telnet in the browser. Also `REMOTE_DESKTOP_ENABLED` |
+| `desktop_clipboard` | `0` | allow remote desktop clipboard copy/paste; the connection must also set `clipboard=true` |
+| `desktop_file_transfer` | `0` | allow browser <-> remote desktop file streams (off by default) |
 | `guacd_address` | `127.0.0.1:4822` | host:port of guacd. Also `GUACD_ADDRESS` |
 | `bmc_enabled` | `1` | out-of-band management (BMC power, status, consoles). Also `BMC_ENABLED` |
 | `serial_ports` | `admins` | who may use serial ports of the WRM server: `off`, `admins`, `all` |

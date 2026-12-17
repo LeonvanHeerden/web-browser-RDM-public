@@ -32,3 +32,6 @@ Type the same thing into many terminals: **🧰 Tools → 📣 Broadcast…**, t
 
 ## Recording
 Sessions are recorded when the policy says so; replay them in **Settings → Session history**.
+
+## Untrusted terminal output
+Remote programs cannot silently change your clipboard (OSC 52 is blocked unless `terminal_clipboard_write` is on), inline images are ignored, and window titles are not shown in the page. Links are only http/https and ask before opening (`terminal_links`, default confirm). Replay uses the same rules.

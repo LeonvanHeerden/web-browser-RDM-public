@@ -21,3 +21,6 @@ U vezi: **Uredi → ⚡ Upravljanje izvan pojasa**. Odaberite **Redfish** (iDRAC
 
 ## Serijski portovi
 Administratori mogu dopustiti serijske portove WRM računala (pravilo `serial_ports`) za konzole switcheva i routera.
+
+## Međuspremnik, zvuk i datoteke
+Kopiranje/lijepljenje međuspremnika isključeno je standardno: treba postavku administratora `desktop_clipboard` i opciju veze `clipboard=true`. Zvuk je isključen osim ako veza pristane (`audio=true`). Tokovi datoteka iz preglednika prema radnoj površini trebaju `desktop_file_transfer`; upravljani guacd odbacuje ovlasti i ograničava procese.

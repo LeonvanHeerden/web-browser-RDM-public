@@ -32,3 +32,6 @@ Tipkajte isto u više terminala: **🧰 Alati → 📣 Broadcast…**, označite
 
 ## Snimanje
 Sesije se snimaju kad to pravilo kaže; reproducirajte ih u **Postavke → Povijest sesija**.
+
+## Nepouzdan ispis terminala
+Udaljeni programi ne mogu tiho promijeniti vaš međuspremnik (OSC 52 je blokiran osim ako je `terminal_clipboard_write` uključen), inline slike se ignoriraju, a naslovi prozora se ne prikazuju u stranici. Poveznice su samo http/https i pitaju prije otvaranja (`terminal_links`, standardno potvrda). Reprodukcija koristi ista pravila.

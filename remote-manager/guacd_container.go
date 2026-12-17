@@ -225,6 +225,7 @@ func guacdEnsure(ctx context.Context, force bool) error {
 		rctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 		out, err = guacdDockerCommand(rctx, "run", "-d", "--name", guacdManagedContainer,
 			"--restart", "unless-stopped", "--label", "wrm.managed=guacd",
+			"--cap-drop=ALL", "--security-opt=no-new-privileges:true", "--pids-limit=128",
 			"-p", "127.0.0.1:"+port+":"+guacdContainerPort, guacdManagedImage)
 		cancel()
 		if err != nil {

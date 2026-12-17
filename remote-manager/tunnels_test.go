@@ -192,6 +192,9 @@ func TestTunnels(t *testing.T) {
 	defer srv.Close()
 	admin := newTestUser(t, srv, "tun-admin", true)
 	user := newTestUser(t, srv, "tun-user", false)
+	oldRemote := getSetting("tunnel_remote_forward")
+	setSetting("tunnel_remote_forward", "admins")
+	defer setSetting("tunnel_remote_forward", oldRemote)
 	site := admin.addConnection("site1", sshAddr)
 	inner := admin.addConnectionVia("site1-web", sshAddr, site)
 

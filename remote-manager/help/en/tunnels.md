@@ -22,3 +22,5 @@ The listen address `127.0.0.1` (default) keeps the tunnel to the WRM machine. A 
 
 ## Web interface connections
 A connection with protocol **Web interface (HTTPS/HTTP)** opens that page with a double-click. With a jump host WRM opens a temporary tunnel itself and stops it after 30 minutes without traffic.
+
+Remote forwarding (-R) is off by default (`tunnel_remote_forward`); administrators can opt in.

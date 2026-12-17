@@ -22,3 +22,5 @@ Adresa slušanja `127.0.0.1` (zadano) drži tunel na WRM računalu. Mrežna adre
 
 ## Veze na web sučelja
 Veza s protokolom **Web sučelje (HTTPS/HTTP)** dvoklikom otvara tu stranicu. S jump hostom WRM sam otvara privremeni tunel i zaustavlja ga nakon 30 minuta bez prometa.
+
+Udaljeno prosljeđivanje (-R) isključeno je standardno (`tunnel_remote_forward`); administratori mogu uključiti.
