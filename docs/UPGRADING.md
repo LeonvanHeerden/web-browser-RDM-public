@@ -2,6 +2,12 @@
 
 In general: replace the executable, AppImage or container image and keep the database and the encryption key. Database changes are additive, so the previous version still starts on the database after an upgrade. The notes below list what changes per version, newest first; see also the [changelog](../CHANGELOG.md).
 
+## Upgrading from v14.26.0
+
+- No database migrations or setting changes.
+- **Test connection** now returns `steps`, `route` and `credential` (display-only, no secrets) alongside `ok`, `message`, `latency_ms` and `hostkey`. The SSH test also checks that a shell/PTY (or SFTP subsystem) session can be opened after login; a login that cannot open a session is reported as a failing session step.
+- Right-click a connection → **Diagnose connection** opens the new diagnostics panel; **Test connection** in the connection dialog shows the same stages inline with a **Details** button.
+
 ## Upgrading from v14.25.0
 
 - No database migrations or setting changes.
