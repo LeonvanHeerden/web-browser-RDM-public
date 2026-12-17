@@ -13,12 +13,16 @@
 
 Manage **SSH terminals, SFTP / FTP / FTPS files and RDP / VNC desktops**, Git service comparison and deployment, jump hosts, proxies, tunnels, BMC and serial consoles, keys and credentials, inventory imports, server-to-server transfers, notifications and collaboration with voice. AI tools can inspect logs and services, diagnose problems, run permitted commands and propose file changes with read-only, approval or limited automatic modes. WRM also provides sharing roles, 2FA, audit logs and session recordings. Run WRM as one self-hosted binary, a Docker container or a Linux AppImage.
 
-**Current version: v14.24.0** · [Download](https://github.com/vedranius/web-browser-RDM-public/releases/latest) · [Release notes](RELEASE_NOTES.md) · [Changelog](CHANGELOG.md) · [Wiki](https://github.com/vedranius/web-browser-RDM-public/wiki) · [Security](SECURITY.md) · [Architecture](ARCHITECTURE.md)
+**Current version: v14.25.0** · [Download](https://github.com/vedranius/web-browser-RDM-public/releases/latest) · [Release notes](RELEASE_NOTES.md) · [Changelog](CHANGELOG.md) · [Wiki](https://github.com/vedranius/web-browser-RDM-public/wiki) · [Security](SECURITY.md) · [Architecture](ARCHITECTURE.md)
 
 <p align="center">
   <a href="docs/video/wrm-pro-overview.mp4"><img src="docs/video/wrm-pro-overview.jpg" alt="WRM PRO overview video (1:45): terminals, files, monitoring, logs, chains, security, keys and themes" width="720"></a>
   <br><sub>▶ <a href="docs/video/wrm-pro-overview.mp4">Watch the 1:45 overview</a>, recorded in a simulated demo installation with invented servers and data. Music is original and generated for this video.</sub>
 </p>
+
+## What's new in v14.25.0
+
+**Faster navigation and easier diagnostics.** `Ctrl/Cmd+K` or the search icon in the top bar opens a command palette for connections, common actions, help articles and recent items, with keyboard navigation and the usual permissions. `wrm doctor` (or `wrm -doctor`, `-doctor-json`) checks the database, encryption key, data directory, web server, HTTPS and guacd read-only and gives a concrete fix for each problem without printing secrets.
 
 ## What's new in v14.24.0
 
@@ -35,10 +39,6 @@ Manage **SSH terminals, SFTP / FTP / FTPS files and RDP / VNC desktops**, Git se
 ## What's new in v14.22.0
 
 **Harder sessions, host keys and integrations.** Screen lock now blocks password changes, session revocation, step-up, OIDC start and connection authorization (terminals, desktops, files, shares, API) with HTTP 423, while `/api/auth/me` stays available. Pending SSH/TLS host keys are bound to the requesting user and only administrators can replace an already trusted key. Changing a notification endpoint or an AI provider base URL/kind requires re-entering its stored secret; notification/provider changes and admin e-mail changes need step-up when `require_step_up` is on.
-
-## What's new in v14.21.1
-
-**Automatic releases publish again.** The release job passed both `wrm-pro-*` and `*.AppImage` to `gh release upload`; every AppImage matched both globs and GitHub rejected the duplicate, leaving v14.20.0 and v14.21.0 as drafts. It now uploads the single `wrm-pro-*` set once, then signs and publishes the release.
 
 ## 📜 License: free for personal use and as a work tool in companies
 
@@ -151,6 +151,8 @@ WRM is built in my spare time. If it saves you time, you can buy me a coffee:
 WRM is a **single executable** with a built-in web server and a built-in web app. You start it on any machine: your PC, a Raspberry Pi, a VPS or a company server. Then you open it in a browser and manage your remote servers from there:
 
 - **SSH terminals** in the browser (xterm.js, 256 colors, full-screen apps like `nano`, `vim`, `htop`, `mc`), with **snippets** (saved commands with variables, one click or Ctrl+Shift+Space), **run on connect** (`sudo -i`, `cd /srv/app`…) and **broadcast input** (type into many terminals at once, with a safety check for dangerous commands).
+- **Command palette:** `Ctrl/Cmd+K` (or the search icon in the top bar) searches connections, common actions, help articles and recent items from the keyboard; it reuses the normal actions and permissions.
+- **`wrm doctor`:** read-only installation diagnostics for the database, encryption key, data directory, web server, HTTPS and guacd, with a concrete fix for each problem (`-doctor-json` for scripts).
 - **Live up/down status** of every saved connection in the sidebar, with latency, server banner and a notification when a server goes down.
 - **Quick connect** — type `root@10.0.0.5:22` (or `rdp://…`, `vnc://…`) and connect without saving; **notes & runbooks** per connection (procedures, contacts, links); **network tools** — port check, ping, traceroute, DNS and HTTP/TLS check from the WRM server or **from any of your servers** ("can app-01 reach the database on 5432?").
 - **Out-of-band management** — power on/off/restart, health and inventory through the server's **BMC** (iDRAC, iLO, XClarity, Supermicro, OpenBMC via **Redfish**, or **IPMI**), and its **serial console** (BMC SSH or IPMI Serial-over-LAN) in a terminal window; **serial ports** of the WRM machine for switch and router consoles; and **serial / USB devices on your own computer** (Arduino, ESP32, STM32, Pico, USB-serial adapters) from the browser through Web Serial.
@@ -203,21 +205,21 @@ A short, fair comparison with tools sysadmins often use for the same job. It is 
 
    **Linux / macOS / FreeBSD / OpenBSD**
    ```bash
-   chmod +x wrm-pro-v14.24.0-linux-amd64
-   ./wrm-pro-v14.24.0-linux-amd64
+   chmod +x wrm-pro-v14.25.0-linux-amd64
+   ./wrm-pro-v14.25.0-linux-amd64
    ```
    On macOS, if Gatekeeper blocks the file: `xattr -d com.apple.quarantine wrm-pro-*-darwin-*`.
 
    **Windows** (PowerShell), or just double-click the `.exe`:
    ```powershell
-   .\wrm-pro-v14.24.0-windows-amd64.exe
+   .\wrm-pro-v14.25.0-windows-amd64.exe
    ```
 
    **Linux AppImage (x86_64 / ARM64)**
    ```bash
-   chmod +x wrm-pro-v14.24.0-linux-amd64.AppImage
-   ./wrm-pro-v14.24.0-linux-amd64.AppImage
-   # On ARM64 use wrm-pro-v14.24.0-linux-arm64.AppImage instead.
+   chmod +x wrm-pro-v14.25.0-linux-amd64.AppImage
+   ./wrm-pro-v14.25.0-linux-amd64.AppImage
+   # On ARM64 use wrm-pro-v14.25.0-linux-arm64.AppImage instead.
    ```
    Open **http://localhost:8080**. The AppImage runs in a terminal and binds to localhost by default; use `PORT` or `LISTEN_ADDR` to change that. Stop it with Ctrl+C. If FUSE is unavailable, run with `--appimage-extract-and-run`.
 
@@ -226,8 +228,8 @@ A short, fair comparison with tools sysadmins often use for the same job. It is 
    **Android (Termux)**
    ```bash
    pkg install wget
-   wget https://github.com/vedranius/web-browser-RDM-public/releases/download/v14.24.0/wrm-pro-v14.24.0-android-arm64
-   chmod +x wrm-pro-v14.24.0-android-arm64 && ./wrm-pro-v14.24.0-android-arm64
+   wget https://github.com/vedranius/web-browser-RDM-public/releases/download/v14.25.0/wrm-pro-v14.25.0-android-arm64
+   chmod +x wrm-pro-v14.25.0-android-arm64 && ./wrm-pro-v14.25.0-android-arm64
    ```
 
    **Docker**
@@ -3234,6 +3236,7 @@ For v12.4.4, **AI missing/unavailable** is diagnosed in Settings → AI assistan
 | What is where: *behind* shows — | The branch head or the compare could not be read (no API source, a branch that no longer exists, or the commit is not in the repository) |
 | Registration tab missing | Self-registration is closed (default). An administrator creates accounts, or opens registration in *Security policies* |
 | The service does not start / *-install-service* fails | `wrm -service-status`; Linux: `journalctl -u wrm`, macOS / Windows / BSD: `<data dir>/wrm-service.log`. Installing needs root (`sudo`) or administrator rights (Windows). Settings of the service are in `<data dir>/wrm.env` |
+| Something is broken and you need a quick diagnosis | Run `wrm doctor` (or `wrm -doctor -doctor-json`) next to the installation; it checks the database, key, directory, server, HTTPS and guacd and names a fix without printing secrets |
 | *Update refused: … SHA256SUMS.txt …* | The release has no checksums file, no line for this platform's file, or the download does not match it. WRM does not install unverified files; wait for a complete release or replace the binary by hand |
 | *WRM cannot write to the folder of its binary* | The one-click update writes next to the binary. Give the service account write access to that folder (systemd units with `ProtectSystem=strict` need it in `ReadWritePaths`) or update by hand |
 | No update badge in an air-gapped network | Expected: the check cannot reach GitHub. Turn it off with `WRM_UPDATE_CHECK=off`, or set `update_proxy` |

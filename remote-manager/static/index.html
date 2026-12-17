@@ -1982,6 +1982,7 @@ details.help summary { cursor: pointer; color: var(--accent); font-weight: 600; 
       </span>
       <button class="btn-top" id="btn-more" style="display:none;" onclick="toggleTopMore(event)" data-i18n-title="tb_more_t" title="More" aria-haspopup="menu" aria-expanded="false"><span>⋯</span><span class="more-dot"></span></button>
       <button class="btn-top btn-menu" id="btn-sess-drawer" onclick="openDrawer('sess-panel')" data-i18n-title="tb_sess_drawer_t" title="Sessions, clipboard and side panels" aria-label="Sessions, clipboard and side panels">🗂</button>
+      <button class="btn-top icon-only" id="btn-palette" onclick="wrmPalette&&wrmPalette.open()" title="Search and commands (Ctrl+K)" data-i18n-title="pal_t" aria-label="Search and commands"><span>&#128269;</span></button>
       <button class="btn-top icon-only" id="btn-help" onclick="openHelp()" data-i18n-title="help_t" title="Help (F1)" aria-label="Help"><span>?</span><span class="lbl" data-i18n="help_lbl">Help</span></button>
       <button class="btn-top icon-only" id="btn-lock" onclick="window.wrmLock && wrmLock.lock()" title="Lock now" aria-label="Lock now"><span>🔒</span><span class="lbl">Lock</span></button>
       <button class="btn-top tb-user-item" id="btn-logout" onclick="doLogout()" title="Sign Out"><span>⏻</span><span class="lbl" data-i18n="sign_out">Sign Out</span></button>
@@ -20816,5 +20817,6 @@ document.addEventListener('keydown', e => {
 <script src="/static/shareteam.js"></script>
 <script src="/static/importer.js"></script>
 <script src="/static/help.js"></script>
+<script src="/static/command_palette.js"></script>
 </body>
 </html>

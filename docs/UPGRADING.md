@@ -2,6 +2,12 @@
 
 In general: replace the executable, AppImage or container image and keep the database and the encryption key. Database changes are additive, so the previous version still starts on the database after an upgrade. The notes below list what changes per version, newest first; see also the [changelog](../CHANGELOG.md).
 
+## Upgrading from v14.24.0
+
+- No database migrations or setting changes.
+- New command palette: press `Ctrl/Cmd+K` or click the search icon in the top bar; recent items are stored per user in this browser only.
+- New CLI diagnostics: `wrm doctor` (or `wrm -doctor`) and `wrm -doctor-json`; read-only, safe while the server runs, never prints key material.
+
 ## Upgrading from v14.23.1
 
 - No database migrations. New policies appear in **Security policies**: `terminal_clipboard_write` (default off), `terminal_links` (default confirm; http/https only), `terminal_inline_images` (default off), `desktop_clipboard` (default off), `desktop_file_transfer` (default off). `tunnel_remote_forward` now defaults to `off`.

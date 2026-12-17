@@ -1,13 +1,26 @@
-## Web Remote Manager PRO v14.24.0 - Connection sandbox Phase 0/A
+## Web Remote Manager PRO v14.25.0 - Command palette and wrm doctor
 
-### Security
+### Added
+
+- **Command palette:** `Ctrl/Cmd+K` or the top-bar search button finds connections, common actions, help articles and recent items. It reuses the normal open actions and permissions.
+- **`wrm doctor` / `wrm -doctor`:** read-only diagnostics for the data directory, database quick_check, encryption key, server health, HTTPS and guacd with a fix for each problem; `-doctor-json` for scripts. Secrets are never printed.
+
+### Upgrade
+
+Use WRM's update action or replace the executable/container with the matching [v14.25.0](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.25.0) download. See [UPGRADING](docs/UPGRADING.md).
+
+[Full changelog](CHANGELOG.md)
+
+## Included from v14.24.0 - Connection sandbox Phase 0/A
+
+#### Security
 
 - **Terminal:** OSC 52 clipboard writes are off by default (blocked with a one-time warning); terminal links are http/https only and ask before opening (`terminal_links`, default confirm); inline image sequences are ignored; titles never reach the page; replay uses the same handlers. New settings: `terminal_clipboard_write`, `terminal_links`, `terminal_inline_images`.
 - **Remote desktop:** clipboard needs both the administrator setting `desktop_clipboard` and the connection's own opt-in; audio defaults off; browser file/put/get streams need `desktop_file_transfer`. The browser only reads/writes local clipboard when allowed.
 - **Guacd and forwarding:** managed guacd drops all capabilities, disables privilege escalation and limits processes; `tunnel_remote_forward` defaults to `off`.
 - **Security levels:** Business and Enterprise force the safe terminal/desktop values; deviations are audited as usual.
 
-### Upgrade
+#### Upgrade
 
 Use WRM's update action or replace the executable/container with the matching [v14.24.0](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.24.0) download. See [UPGRADING](docs/UPGRADING.md).
 

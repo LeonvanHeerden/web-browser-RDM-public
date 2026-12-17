@@ -39,7 +39,7 @@ import (
 var staticFiles embed.FS
 
 // AppVersion can be overridden at build time with -ldflags "-X main.AppVersion=..."
-var AppVersion = "v14.24.0"
+var AppVersion = "v14.25.0"
 
 const sessionCookieName = "wrm_session"
 
@@ -477,6 +477,8 @@ func main() {
 	reset2FA := flag.Bool("reset-2fa", false, "together with -reset-password: also turn off two-factor authentication")
 	resetCode := flag.String("reset-code", "", "together with -reset-password: the user's current 2FA code (or a recovery code), which confirms the reset at once when the setting cli_password_reset is confirm")
 	healthcheck := flag.Bool("healthcheck", false, "check /healthz of the server running on this machine and exit (for container health checks)")
+	doctor := flag.Bool("doctor", false, "run read-only installation diagnostics (database, key, directory, server, TLS, guacd) and exit (also: wrm doctor)")
+	doctorJSON := flag.Bool("doctor-json", false, "with -doctor (or wrm doctor): print the report as JSON")
 	installSvc := flag.Bool("install-service", false, "install WRM as a service that starts at boot (systemd, launchd, rc.d or a Windows service), start it and exit")
 	uninstallSvc := flag.Bool("uninstall-service", false, "stop and remove the WRM service and exit (the data stays)")
 	svcStatus := flag.Bool("service-status", false, "show whether the WRM service is installed and running, and exit")
@@ -514,6 +516,10 @@ func main() {
 	addonDev := flag.String("addon-dev", "", "serve the addon in `DIR` on 127.0.0.1 with the real sandbox, a stand-in for WRM and reload on change")
 	addonDevPort := flag.Int("addon-dev-port", 8790, "with -addon-dev: the `PORT` (0 picks a free one)")
 	addonDevPrivate := flag.Bool("addon-dev-private", false, "with -addon-dev: allow private and local addresses for the listed origins")
+	doctorSub := len(os.Args) > 1 && os.Args[1] == "doctor"
+	if doctorSub {
+		os.Args = append(os.Args[:1], os.Args[2:]...)
+	}
 	flag.Parse()
 	switch {
 	case *addonLint != "":
@@ -548,6 +554,9 @@ func main() {
 		if err := loadEnvFile(*envFile); err != nil {
 			log.Fatalf("-env-file: %v", err)
 		}
+	}
+	if *doctor || doctorSub {
+		os.Exit(runDoctor(os.Stdout, *doctorJSON))
 	}
 	if *healthcheck {
 		os.Exit(runHealthcheck())

@@ -27,3 +27,6 @@ WRM PRO is one program with a web interface. It runs on a PC, a server or a Rasp
 - **?** in the top bar (or **F1**) opens this help. Search it, or ask the help AI in your own words.
 - **Pick a part of the screen:** in Help press **⌖ Pick**, then click any button, dialog or window. Help shows the articles about it, and the AI can explain it or do it for you (always after you press the button it offers).
 - Error messages have a **?** too: it opens Help with the error already filled in.
+
+## Command palette
+Press **Ctrl+K** (or **Cmd+K** on macOS), or click the search icon in the top bar. Type to find a connection, an action such as Settings or Tunnels, or a help article; use arrow keys and **Enter** to open, **Esc** to close. Recent items stay in this browser for your account. Actions keep their normal permissions and confirmations.

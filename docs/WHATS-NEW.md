@@ -2,6 +2,10 @@
 
 The [README](../README.md) shows the five latest versions. Earlier highlights are kept here, newest first; every change is in the [changelog](../CHANGELOG.md), and upgrade notes per version are in [UPGRADING.md](UPGRADING.md).
 
+## What's new in v14.21.1
+
+**Automatic releases publish again.** The release job passed both `wrm-pro-*` and `*.AppImage` to `gh release upload`; every AppImage matched both globs and GitHub rejected the duplicate, leaving v14.20.0 and v14.21.0 as drafts. It now uploads the single `wrm-pro-*` set once, then signs and publishes the release.
+
 ## What's new in v14.21.0
 
 **A stronger destructive guard and safer defaults.** The always-blocked guard now covers recursive deletes of protected data trees, wildcards, variables and substitutions, `find -delete/-exec`, `xargs`-fed deletion, `busybox`/`toybox`, `docker exec`, remote `ssh` commands, disk wipers and disk encryption, cloud and volume destroy commands, log and backup destruction, and PowerShell/cmd loops, encoded scripts and recovery deletion. Full access no longer overrides the core destructive class. Repeated blocked destructive attempts across servers raise an administrator alert and turn on the AI kill switch. New installations start with read-only MCP modes and scopes, no unlimited automatic grant, denied sensitive reads, owners-only network tools, and loopback-only WRM, TURN and addon listeners; the Business and Enterprise levels enforce those AI settings. BMC and network tools go through the egress policy; the setup code is still required behind a wildcard listener; `WRM_ALLOW_ANY_ORIGIN` no longer weakens WebSocket origin checks; local folder binary switching requires a signed checksum; and the Windows service installs into `Program Files\WRM`.
