@@ -8603,6 +8603,7 @@ function showConnCtx(x, y, conn) {
     <div class="ctx-item" onclick="closeAllCtx(); openNotes(${conn.id})">📝 ${esc(t('notes_title'))}</div>
     ${conn.protocol !== 'SERIAL' && netTools ? `<div class="ctx-item" onclick="closeAllCtx(); openTools({target: ${jsq(conn.host)}, tool: 'ports'})">🔍 ${esc(t('tools_check_ports'))}</div>` : ''}
     <div class="ctx-item" onclick="closeAllCtx(); checkStatusNow([${conn.id}])">🔄 ${esc(t('st_check_now'))}</div>
+    <div class="ctx-item" onclick="closeAllCtx(); window.wrmConnDiag && wrmConnDiag.diagnose(conns.find(x => x.id === ${conn.id}) || null)">🩺 ${esc(t('cd_menu'))}</div>
     <div class="ctx-item" onclick="closeAllCtx(); openConnModal(${conn.id})">${t('edit_connection')}</div>
     <div class="ctx-item" onclick="closeAllCtx(); openMoveModal('conn', ${conn.id})">${esc(t('move_to_folder'))}</div>
     ${conn.temporary ? '' : `<div class="ctx-item" onclick="closeAllCtx(); moveConnStep(${conn.id},-1)">↑ ${esc(t('co_up'))}</div>
@@ -9068,13 +9069,17 @@ async function testConn() {
     const d = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(d.error || res.statusText);
     out.className = 'conn-test-result ' + (d.ok ? 'ok' : 'fail');
-    out.textContent = (d.ok ? '✅ ' : '❌ ') + (d.message || d.error || '') + ' · ' + d.latency_ms + ' ms';
-    if (d.hostkey) {
-      const btn2 = document.createElement('button');
-      btn2.className = 'btn-sm'; btn2.style.marginTop = '8px'; btn2.style.display = 'block';
-      btn2.textContent = t('hostkey_accept_btn');
-      btn2.onclick = async () => { if (await acceptHostKey(d.hostkey)) testConn(); };
-      out.appendChild(btn2);
+    if (window.wrmConnDiag) {
+      wrmConnDiag.renderResult(out, d, {connId: id || undefined, name: b.name, host: b.host, retry: () => testConn()});
+    } else {
+      out.textContent = (d.ok ? '✅ ' : '❌ ') + (d.message || d.error || '') + ' · ' + d.latency_ms + ' ms';
+      if (d.hostkey) {
+        const btn2 = document.createElement('button');
+        btn2.className = 'btn-sm'; btn2.style.marginTop = '8px'; btn2.style.display = 'block';
+        btn2.textContent = t('hostkey_accept_btn');
+        btn2.onclick = async () => { if (await acceptHostKey(d.hostkey)) testConn(); };
+        out.appendChild(btn2);
+      }
     }
   } catch(e) {
     out.className = 'conn-test-result fail'; out.textContent = '❌ ' + e.message;
@@ -20818,6 +20823,7 @@ document.addEventListener('keydown', e => {
 <script src="/static/lock.js"></script>
 <script src="/static/aisessions.js"></script>
 <script src="/static/ai_rail.js"></script>
+<script src="/static/conn_diag.js"></script>
 <script src="/static/shareteam.js"></script>
 <script src="/static/importer.js"></script>
 <script src="/static/help.js"></script>

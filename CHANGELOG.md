@@ -1,3 +1,20 @@
+## [14.27.0] - 2026-12-17
+
+### Added
+- **Connection diagnostics (UX-06 start).** *Test connection* now explains each stage and the connection context menu gains **Diagnose connection**, opening a diagnostics panel (`static/conn_diag.js`):
+  - **Timeline:** Route → DNS lookup → TCP connect → SSH handshake → Host key → Authentication → Session (shell/PTY or SFTP subsystem), each with status (OK / Failed / Warning / Skipped), latency, safe error and a plain-language **Fix** for the failing step. FTP, web/desktop (TCP + guacd), and serial checks get the same step view.
+  - **Route chips:** direct, jump host (`via bastion` chain), proxy (SOCKS/HTTP/tunnel name), jump + proxy, or WRM tunnel; each hop is listed with its name and host.
+  - **Login source indicator:** inline password, inline key, key file on the WRM server, `~/.ssh/` key, key store key (name, type, created, last used) or vault credential (name, rotation state); never a password, key material or token.
+  - Actions: Retry, Edit connection, Copy diagnostics (redacted text), Trust this key for a pending host key, and links to the key store / credential vault / administrator Host keys.
+- Diagnostics responses include `steps`, `route` and `credential` alongside the existing `ok`, `message`, `latency_ms` and `hostkey` fields; `conndiag.go` holds the display-only helpers and `diagnoseSSH`.
+
+### Changed
+- The SSH test now validates the shell or SFTP subsystem after login, so a login that cannot open a session is reported as a failing session step with a fix. Existing connection tests, proxy/jump routing, auth and stored-secret protection are unchanged.
+
+### Tests
+- `remote-manager/v1427_conn_diag_test.go` (SSH success stages, auth and TCP failure steps with fixes, no password in the response, route/credential views and no secret leakage).
+- `tools/test-conn-diag.js` (renderer, escaping, trust action, saved-connection payload).
+
 ## [14.26.0] - 2026-12-17
 
 ### Added

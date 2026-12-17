@@ -4,7 +4,7 @@ title: Connections and folders
 section: Basics
 order: 20
 summary: Add, edit, organise, move and search your servers; protocols, tags and notes.
-keywords: connection, server, add, new, edit, folder, move, drag, order, sort, tag, search, ssh, rdp, vnc, telnet, web, quick connect, notes, status
+keywords: connection, server, add, new, edit, folder, move, drag, order, sort, tag, search, ssh, rdp, vnc, telnet, web, quick connect, notes, status, diagnose, diagnostics, key, route, jump, proxy
 ui: #sidebar, #modal-conn, #modal-folder, #modal-move, #modal-quick, #modal-notes
 open: new_connection
 ---
@@ -29,6 +29,12 @@ Type `user@host:port` (or `rdp://…`, `vnc://…`, `https://…`) into **⚡ Qu
 - The **search** box filters by name, host, user and tags (`#env:prod`).
 - The **🏷 tag bar** filters by tags; `env:prod` connections get a red **PROD** badge.
 - The light next to each connection: 🟢 up, 🟡 slow, 🔴 down (hover for why). A red bar lists only the servers that are down.
+
+## Diagnostics
+Right-click a connection and choose **Diagnose connection** (or press **Test connection** in the connection dialog) to see every stage of the test:
+- **Route:** direct, jump host (`via bastion`), proxy or WRM tunnel, with a chip for each hop; the route also links to the settings.
+- **Login source:** inline password, private key, key file on the WRM server, key from `~/.ssh/`, key from the **key store** (with its name, creation and last use) or a **credential** from the vault (with its rotation state). A secret is never shown.
+- **Timeline:** Route → DNS → TCP connect → SSH handshake → Host key → Authentication → Session (shell/PTY or SFTP subsystem). Each step is OK, failed, warning or skipped with its latency, a safe error and a **Fix** hint for the failing step. A failing host key offers **Trust this key**; administrators get a link to *Admin panel → Host keys*.
 
 ## Notes
 📝 on a connection holds procedures, contacts and links (small Markdown). They are shown in the terminal window too.

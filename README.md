@@ -13,12 +13,16 @@
 
 Manage **SSH terminals, SFTP / FTP / FTPS files and RDP / VNC desktops**, Git service comparison and deployment, jump hosts, proxies, tunnels, BMC and serial consoles, keys and credentials, inventory imports, server-to-server transfers, notifications and collaboration with voice. AI tools can inspect logs and services, diagnose problems, run permitted commands and propose file changes with read-only, approval or limited automatic modes. WRM also provides sharing roles, 2FA, audit logs and session recordings. Run WRM as one self-hosted binary, a Docker container or a Linux AppImage.
 
-**Current version: v14.26.0** · [Download](https://github.com/vedranius/web-browser-RDM-public/releases/latest) · [Release notes](RELEASE_NOTES.md) · [Changelog](CHANGELOG.md) · [Wiki](https://github.com/vedranius/web-browser-RDM-public/wiki) · [Security](SECURITY.md) · [Architecture](ARCHITECTURE.md)
+**Current version: v14.27.0** · [Download](https://github.com/vedranius/web-browser-RDM-public/releases/latest) · [Release notes](RELEASE_NOTES.md) · [Changelog](CHANGELOG.md) · [Wiki](https://github.com/vedranius/web-browser-RDM-public/wiki) · [Security](SECURITY.md) · [Architecture](ARCHITECTURE.md)
 
 <p align="center">
   <a href="docs/video/wrm-pro-overview.mp4"><img src="docs/video/wrm-pro-overview.jpg" alt="WRM PRO overview video (1:45): terminals, files, monitoring, logs, chains, security, keys and themes" width="720"></a>
   <br><sub>▶ <a href="docs/video/wrm-pro-overview.mp4">Watch the 1:45 overview</a>, recorded in a simulated demo installation with invented servers and data. Music is original and generated for this video.</sub>
 </p>
+
+## What's new in v14.27.0
+
+**Connection diagnostics that explain failures.** **Test connection** and the new **Diagnose connection** action (right-click a connection) show the route (direct, jump host, proxy or tunnel), where the login comes from (inline password/key, key file, key store or vault credential, with rotation and last use) and a timeline: Route → DNS → TCP → SSH handshake → Host key → Authentication → Session (shell/PTY or SFTP). Each stage shows OK, Failed, Warning or Skipped with latency, a safe error and a concrete fix; a pending host key offers **Trust this key**. Secrets are never shown.
 
 ## What's new in v14.26.0
 
@@ -35,10 +39,6 @@ Manage **SSH terminals, SFTP / FTP / FTPS files and RDP / VNC desktops**, Git se
 ## What's new in v14.23.1
 
 **Clearer documentation.** The roadmap now reflects delivered addon and Medium work, the malformed v14.15.8 changelog heading is repaired, and the README limitations correctly describe OIDC, LDAP / Active Directory and SCIM support alongside the remaining SAML, Kerberos and passkey gaps.
-
-## What's new in v14.23.0
-
-**Harder addons.** Addon MCP tools now enforce the same viewer and step-up rules as the browser proxy. Addon notifications are limited to the instance owner, operators and administrators, capped per user and instance, audited, and cannot push real alerts out of an administrator's queue; Teams cards escape Markdown. Addon updates that change app paths, `readPaths`, `stepUpPaths`, MCP tool paths/params/descriptions, server field globs/push or job definitions need fresh approval. App cookies are isolated per instance (all prefixed `a<instance>_`), app sessions follow expiry, idle timeout and screen lock, encoded path traversal is refused, legacy v1 panels no longer receive the connection inventory, and production refuses loopback plain-HTTP community indexes.
 
 ## 📜 License: free for personal use and as a work tool in companies
 

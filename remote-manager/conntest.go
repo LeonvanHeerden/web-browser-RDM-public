@@ -6,8 +6,6 @@ import (
 	"net/http"
 	"strings"
 	"time"
-
-	"golang.org/x/crypto/ssh"
 )
 
 // POST /api/connections/test
@@ -78,24 +76,38 @@ func apiConnectionTestHandler(w http.ResponseWriter, r *http.Request) {
 	if c.ID > 0 && userOwnsConnection(c.ID, userID) {
 		ownID = c.ID
 	}
+	rc := c
+	rc.ID, rc.UserID = ownID, userID
+	applyFolderDefaults(&rc)
+	routeView := connectionRouteView(rc)
+	credView := connectionCredentialView(rc, userID)
 	// The proxy (own or folder default) must be one the user may use: "proxy not found"
 	// otherwise, without its name.
 	if err := validateRoute(userID, ownID, &c); err != nil {
-		jsonOK(w, map[string]interface{}{"ok": false, "message": err.Error()})
+		jsonOK(w, map[string]interface{}{"ok": false, "message": err.Error(), "route": routeView, "credential": credView,
+			"steps": []map[string]interface{}{diagStep("route", "fail", 0, err.Error(), "Check the proxy and jump route of this connection or its folder.")}})
 		return
 	}
 	applyFolderDefaults(&c) // test the route the connection would use
 	c.Host = ensurePort(c.Host, c.Protocol)
+	credView = connectionCredentialView(c, userID)
 	resolveConnectionAuth(&c)
+	if c.Username != "" {
+		credView["username"] = c.Username
+	}
 	if c.authErr != "" {
-		jsonOK(w, map[string]interface{}{"ok": false, "error": c.authErr})
+		jsonOK(w, map[string]interface{}{"ok": false, "error": c.authErr, "message": c.authErr, "route": routeView, "credential": credView,
+			"steps": []map[string]interface{}{diagStep("route", "ok", 0, routeLabel(routeView), ""), diagStep("auth", "fail", 0, c.authErr, "Check the key or credential of this connection.")}})
 		return
 	}
 
 	start := time.Now()
 	var detail string
 	var err error
+	steps := []map[string]interface{}{}
 	if isFTP(c) {
+		steps = append(steps, diagStep("route", "ok", 0, routeLabel(routeView), ""))
+		t0 := time.Now()
 		fc, done, e := dialFTP(c)
 		if e == nil {
 			if wd, e2 := fc.CurrentDir(); e2 == nil {
@@ -104,7 +116,14 @@ func apiConnectionTestHandler(w http.ResponseWriter, r *http.Request) {
 			done()
 		}
 		err = e
+		if err == nil {
+			steps = append(steps, diagStep("ftp", "ok", time.Since(t0).Milliseconds(), detail, ""))
+		} else {
+			steps = append(steps, diagStep("ftp", "fail", time.Since(t0).Milliseconds(), shortNetError(err), "Check the FTP login, the server and the route to it."))
+		}
 	} else if c.Protocol == "SERIAL" {
+		steps = append(steps, diagStep("route", "ok", 0, "local serial device", ""))
+		t0 := time.Now()
 		if !serialAllowed(userID) {
 			err = fmt.Errorf("serial ports of the WRM server are not allowed for this account")
 		} else if tio, e := openSerialPath(serialDevDir+hostOnly(c.Host), serialOptionsFrom(c.Options)); e != nil {
@@ -113,44 +132,40 @@ func apiConnectionTestHandler(w http.ResponseWriter, r *http.Request) {
 			detail = tio.banner + " Opened."
 			tio.close()
 		}
-	} else {
-		if isWeb(c) || isDesktopProtocol(c.Protocol) {
-			// Web interfaces and remote desktops: check that the port answers (through the jump hosts, if any).
-			err = testWebReachable(c)
-			if err == nil {
-				detail = "Port " + c.Host + " is reachable"
-				if route := jumpPath(c); route != "" {
-					detail += " via " + route
-				}
-				if isDesktopProtocol(c.Protocol) {
-					if v, gerr := guacdCheck(); gerr != nil {
-						detail += " · ⚠ guacd (remote desktop proxy) is not reachable at " + getSetting("guacd_address")
-					} else {
-						detail += " · guacd " + v + " ready"
-					}
+		if err == nil {
+			steps = append(steps, diagStep("serial", "ok", time.Since(t0).Milliseconds(), detail, ""))
+		} else {
+			steps = append(steps, diagStep("serial", "fail", time.Since(t0).Milliseconds(), shortNetError(err), "Check the serial device path, its permissions and the serial options."))
+		}
+	} else if isWeb(c) || isDesktopProtocol(c.Protocol) {
+		// Web interfaces and remote desktops: check that the port answers (through the jump hosts, if any).
+		steps = append(steps, diagStep("route", "ok", 0, routeLabel(routeView), ""))
+		t0 := time.Now()
+		err = testWebReachable(c)
+		if err == nil {
+			steps = append(steps, diagStep("tcp", "ok", time.Since(t0).Milliseconds(), "Port "+c.Host+" is reachable", ""))
+			detail = "Port " + c.Host + " is reachable"
+			if route := jumpPath(c); route != "" {
+				detail += " via " + route
+			}
+			if isDesktopProtocol(c.Protocol) {
+				if v, gerr := guacdCheck(); gerr != nil {
+					detail += " · ⚠ guacd (remote desktop proxy) is not reachable at " + getSetting("guacd_address")
+					steps = append(steps, diagStep("guacd", "warn", 0, "guacd is not reachable at "+getSetting("guacd_address"), "Install or start guacd, or fix guacd_address in the settings."))
+				} else {
+					detail += " · guacd " + v + " ready"
+					steps = append(steps, diagStep("guacd", "ok", 0, "guacd "+v+" ready", ""))
 				}
 			}
 		} else {
-			if err = validateJump(userID, c.ID, c.JumpID); err == nil {
-				newKeys := []string{}
-				var client *ssh.Client
-				client, err = dialSSH(c, func(host, fp string) { newKeys = append(newKeys, host+" "+fp) })
-				if err == nil {
-					detail = "SSH login OK (" + string(client.ServerVersion()) + ")"
-					if route := jumpPath(c); route != "" {
-						detail += " via " + route
-					}
-					if len(newKeys) > 0 {
-						detail += " · new host key saved: " + strings.Join(newKeys, ", ")
-					}
-					client.Close()
-				}
-			}
+			steps = append(steps, diagStep("tcp", "fail", time.Since(t0).Milliseconds(), shortNetError(err), "Check that the service is running on this port and that the route, firewall or proxy allows the connection."))
 		}
+	} else {
+		steps, detail, err = diagnoseSSH(r.Context(), userID, c, fmt.Sprint(credView["label"]))
 	}
 	ms := time.Since(start).Milliseconds()
 	if err != nil {
-		out := map[string]interface{}{"ok": false, "message": err.Error(), "latency_ms": ms}
+		out := map[string]interface{}{"ok": false, "message": err.Error(), "latency_ms": ms, "steps": steps, "route": routeView, "credential": credView}
 		if hk := asHostKeyError(err); hk != nil {
 			out["hostkey"] = hk
 			out["message"] = hk.Error()
@@ -158,7 +173,7 @@ func apiConnectionTestHandler(w http.ResponseWriter, r *http.Request) {
 		jsonOK(w, out)
 		return
 	}
-	jsonOK(w, map[string]interface{}{"ok": true, "message": detail, "latency_ms": ms})
+	jsonOK(w, map[string]interface{}{"ok": true, "message": detail, "latency_ms": ms, "steps": steps, "route": routeView, "credential": credView})
 }
 
 // reusesStoredConnectionAuth reports whether a connection test would use stored

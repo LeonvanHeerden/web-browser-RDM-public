@@ -2,6 +2,10 @@
 
 The [README](../README.md) shows the five latest versions. Earlier highlights are kept here, newest first; every change is in the [changelog](../CHANGELOG.md), and upgrade notes per version are in [UPGRADING.md](UPGRADING.md).
 
+## What's new in v14.23.0
+
+**Harder addons.** Addon MCP tools now enforce the same viewer and step-up rules as the browser proxy. Addon notifications are limited to the instance owner, operators and administrators, capped per user and instance, audited, and cannot push real alerts out of an administrator's queue; Teams cards escape Markdown. Addon updates that change app paths, `readPaths`, `stepUpPaths`, MCP tool paths/params/descriptions, server field globs/push or job definitions need fresh approval. App cookies are isolated per instance (all prefixed `a<instance>_`), app sessions follow expiry, idle timeout and screen lock, encoded path traversal is refused, legacy v1 panels no longer receive the connection inventory, and production refuses loopback plain-HTTP community indexes.
+
 ## What's new in v14.22.0
 
 **Harder sessions, host keys and integrations.** Screen lock now blocks password changes, session revocation, step-up, OIDC start and connection authorization (terminals, desktops, files, shares, API) with HTTP 423, while `/api/auth/me` stays available. Pending SSH/TLS host keys are bound to the requesting user and only administrators can replace an already trusted key. Changing a notification endpoint or an AI provider base URL/kind requires re-entering its stored secret; notification/provider changes and admin e-mail changes need step-up when `require_step_up` is on.
