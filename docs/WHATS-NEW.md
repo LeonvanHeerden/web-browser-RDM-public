@@ -2,6 +2,10 @@
 
 The [README](../README.md) shows the five latest versions. Earlier highlights are kept here, newest first; every change is in the [changelog](../CHANGELOG.md), and upgrade notes per version are in [UPGRADING.md](UPGRADING.md).
 
+## What's new in v14.24.0
+
+**Connection sandbox, Phase 0/A.** Terminal output is treated as untrusted: OSC 52 clipboard writes are blocked by default, terminal links are http/https only and ask before opening, inline images are ignored, and replay terminals use the same rules. Remote desktop clipboard needs both the administrator policy and the connection's opt-in; audio defaults off and file streams are off unless `desktop_file_transfer` is enabled. Managed guacd drops capabilities, disables privilege escalation and limits processes. Remote port forwarding now defaults to `off`, and Business/Enterprise enforce the safe terminal and desktop values.
+
 ## What's new in v14.23.0
 
 **Harder addons.** Addon MCP tools now enforce the same viewer and step-up rules as the browser proxy. Addon notifications are limited to the instance owner, operators and administrators, capped per user and instance, audited, and cannot push real alerts out of an administrator's queue; Teams cards escape Markdown. Addon updates that change app paths, `readPaths`, `stepUpPaths`, MCP tool paths/params/descriptions, server field globs/push or job definitions need fresh approval. App cookies are isolated per instance (all prefixed `a<instance>_`), app sessions follow expiry, idle timeout and screen lock, encoded path traversal is refused, legacy v1 panels no longer receive the connection inventory, and production refuses loopback plain-HTTP community indexes.

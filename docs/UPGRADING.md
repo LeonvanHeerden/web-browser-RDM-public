@@ -2,6 +2,12 @@
 
 In general: replace the executable, AppImage or container image and keep the database and the encryption key. Database changes are additive, so the previous version still starts on the database after an upgrade. The notes below list what changes per version, newest first; see also the [changelog](../CHANGELOG.md).
 
+## Upgrading from v14.27.0
+
+- No database migrations or setting changes.
+- New admin-only **Admin panel → Diagnostics** tab and `GET /api/admin/diagnostics` (read-only doctor checks plus runtime info; no secrets). Non-administrators receive 403.
+- `/healthz` keeps answering 200 with `status` and `version` and now also includes `ready` and `checks` (`database`, `encryption_key`, `data_dir`); if the encryption key or data directory is missing it answers 503 with `"ready":false`.
+
 ## Upgrading from v14.26.0
 
 - No database migrations or setting changes.

@@ -1,3 +1,16 @@
+## [14.28.0] - 2026-12-17
+
+### Added
+- **Admin panel → Diagnostics (UX-10 next).** New admin-only `GET /api/admin/diagnostics` runs the same read-only checks as `wrm doctor` inside the running server (version, data directory, database quick_check, encryption key, web server, HTTPS, guacd) and adds runtime information (uptime, database size, data directory, Go version, goroutines, generation time). The new **Diagnostics** tab shows every check with a status pill, details and a **Fix** for each warning or failure, with **Run checks again** and **Copy JSON**. No key material, password or token is returned or copied.
+- **`/healthz` readiness.** The health endpoint now reports `ready` and `checks` for the database, encryption key and data directory next to `status` and `version`; a missing key or data directory answers 503 with `ready:false`. Docker healthchecks still see 200 when ready.
+
+### Changed
+- `collectDoctorChecks` is split into a CLI variant (checks the web server over HTTP for `wrm doctor`) and an in-server variant (the Admin panel diagnostics tab, where the server check is "serving this page").
+
+### Tests
+- `remote-manager/v1428_admin_diag_test.go` (admin-only diagnostics, check list and runtime metadata, no encryption key leakage, 403 for non-admins, 405 for POST, `/healthz` readiness payload).
+- `tools/test-admin-diag.js` (diagnostics renderer, escaping, Copy JSON, en/hr keys, API error state).
+
 ## [14.27.0] - 2026-12-17
 
 ### Added

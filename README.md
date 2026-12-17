@@ -13,12 +13,16 @@
 
 Manage **SSH terminals, SFTP / FTP / FTPS files and RDP / VNC desktops**, Git service comparison and deployment, jump hosts, proxies, tunnels, BMC and serial consoles, keys and credentials, inventory imports, server-to-server transfers, notifications and collaboration with voice. AI tools can inspect logs and services, diagnose problems, run permitted commands and propose file changes with read-only, approval or limited automatic modes. WRM also provides sharing roles, 2FA, audit logs and session recordings. Run WRM as one self-hosted binary, a Docker container or a Linux AppImage.
 
-**Current version: v14.27.0** · [Download](https://github.com/vedranius/web-browser-RDM-public/releases/latest) · [Release notes](RELEASE_NOTES.md) · [Changelog](CHANGELOG.md) · [Wiki](https://github.com/vedranius/web-browser-RDM-public/wiki) · [Security](SECURITY.md) · [Architecture](ARCHITECTURE.md)
+**Current version: v14.28.0** · [Download](https://github.com/vedranius/web-browser-RDM-public/releases/latest) · [Release notes](RELEASE_NOTES.md) · [Changelog](CHANGELOG.md) · [Wiki](https://github.com/vedranius/web-browser-RDM-public/wiki) · [Security](SECURITY.md) · [Architecture](ARCHITECTURE.md)
 
 <p align="center">
   <a href="docs/video/wrm-pro-overview.mp4"><img src="docs/video/wrm-pro-overview.jpg" alt="WRM PRO overview video (1:45): terminals, files, monitoring, logs, chains, security, keys and themes" width="720"></a>
   <br><sub>▶ <a href="docs/video/wrm-pro-overview.mp4">Watch the 1:45 overview</a>, recorded in a simulated demo installation with invented servers and data. Music is original and generated for this video.</sub>
 </p>
+
+## What's new in v14.28.0
+
+**Installation diagnostics in the Admin panel and readiness checks.** **Admin panel → Diagnostics** runs the same read-only checks as `wrm doctor` inside the running server — data directory, database `quick_check`, encryption key, web server, HTTPS and guacd — with status, details and a concrete **Fix** for every warning or failure, plus uptime, database size, data directory, Go version and goroutines. **Copy JSON** copies the report without secrets. `/healthz` also reports readiness (`ready` plus `checks` for database, encryption key and data directory) and answers 503 when the key or data directory is missing.
 
 ## What's new in v14.27.0
 
@@ -31,10 +35,6 @@ Manage **SSH terminals, SFTP / FTP / FTPS files and RDP / VNC desktops**, Git se
 ## What's new in v14.25.0
 
 **Faster navigation and easier diagnostics.** `Ctrl/Cmd+K` or the search icon in the top bar opens a command palette for connections, common actions, help articles and recent items, with keyboard navigation and the usual permissions. `wrm doctor` (or `wrm -doctor`, `-doctor-json`) checks the database, encryption key, data directory, web server, HTTPS and guacd read-only and gives a concrete fix for each problem without printing secrets.
-
-## What's new in v14.24.0
-
-**Connection sandbox, Phase 0/A.** Terminal output is treated as untrusted: OSC 52 clipboard writes are blocked by default, terminal links are http/https only and ask before opening, inline images are ignored, and replay terminals use the same rules. Remote desktop clipboard needs both the administrator policy and the connection's opt-in; audio defaults off and file streams are off unless `desktop_file_transfer` is enabled. Managed guacd drops capabilities, disables privilege escalation and limits processes. Remote port forwarding now defaults to `off`, and Business/Enterprise enforce the safe terminal and desktop values.
 
 ## What's new in v14.23.1
 
@@ -152,7 +152,7 @@ WRM is a **single executable** with a built-in web server and a built-in web app
 
 - **SSH terminals** in the browser (xterm.js, 256 colors, full-screen apps like `nano`, `vim`, `htop`, `mc`), with **snippets** (saved commands with variables, one click or Ctrl+Shift+Space), **run on connect** (`sudo -i`, `cd /srv/app`…) and **broadcast input** (type into many terminals at once, with a safety check for dangerous commands).
 - **Command palette:** `Ctrl/Cmd+K` (or the search icon in the top bar) searches connections, common actions, help articles and recent items from the keyboard; it reuses the normal actions and permissions.
-- **`wrm doctor`:** read-only installation diagnostics for the database, encryption key, data directory, web server, HTTPS and guacd, with a concrete fix for each problem (`-doctor-json` for scripts).
+- **`wrm doctor` and Admin panel → Diagnostics:** read-only installation checks for the database, encryption key, data directory, web server, HTTPS and guacd, with a concrete fix for each problem (`-doctor-json` for scripts; the Admin panel tab runs the same checks in the server). `/healthz` reports `ready` and `checks` for database, encryption key and data directory as well.
 - **Live up/down status** of every saved connection in the sidebar, with latency, server banner and a notification when a server goes down.
 - **Quick connect** — type `root@10.0.0.5:22` (or `rdp://…`, `vnc://…`) and connect without saving; **notes & runbooks** per connection (procedures, contacts, links); **network tools** — port check, ping, traceroute, DNS and HTTP/TLS check from the WRM server or **from any of your servers** ("can app-01 reach the database on 5432?").
 - **Out-of-band management** — power on/off/restart, health and inventory through the server's **BMC** (iDRAC, iLO, XClarity, Supermicro, OpenBMC via **Redfish**, or **IPMI**), and its **serial console** (BMC SSH or IPMI Serial-over-LAN) in a terminal window; **serial ports** of the WRM machine for switch and router consoles; and **serial / USB devices on your own computer** (Arduino, ESP32, STM32, Pico, USB-serial adapters) from the browser through Web Serial.
