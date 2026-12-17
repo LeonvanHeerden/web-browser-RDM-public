@@ -26,7 +26,7 @@ func diagStepByID(t *testing.T, steps interface{}, id string) map[string]interfa
 func TestV1427ConnectionDiagnosticsSuccess(t *testing.T) {
 	srv := httptest.NewServer(newRouter())
 	defer srv.Close()
-	u := newTestUser(t, srv, "diag-ok", false)
+	u := newTestUser(t, srv, "diag-ok", true)
 	sshAddr := startTestSSHServer(t)
 	var res map[string]interface{}
 	code := u.jsonDo("POST", "/api/connections/test", map[string]interface{}{
@@ -61,7 +61,7 @@ func TestV1427ConnectionDiagnosticsSuccess(t *testing.T) {
 func TestV1427ConnectionDiagnosticsAuthAndTCPFailure(t *testing.T) {
 	srv := httptest.NewServer(newRouter())
 	defer srv.Close()
-	u := newTestUser(t, srv, "diag-fail", false)
+	u := newTestUser(t, srv, "diag-fail", true)
 	sshAddr := startTestSSHServer(t)
 
 	var res map[string]interface{}
