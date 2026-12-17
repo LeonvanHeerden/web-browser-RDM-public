@@ -400,6 +400,12 @@ func mePayload(userID int, restricted string) map[string]interface{} {
 			"ai_personal_keys": aiPersonalKeysAllowed(u.ID),
 			"mcp":              mcpAllowedFlag(u.ID),
 			"mcp_enabled":      settingBool("ai_mcp_enabled"),
+			// Connection sandbox content policies (v14.24.0)
+			"terminal_clipboard_write": settingBool("terminal_clipboard_write"),
+			"terminal_links":           getSetting("terminal_links"),
+			"terminal_inline_images":   settingBool("terminal_inline_images"),
+			"desktop_clipboard":        settingBool("desktop_clipboard"),
+			"desktop_file_transfer":    settingBool("desktop_file_transfer"),
 		},
 	}
 }

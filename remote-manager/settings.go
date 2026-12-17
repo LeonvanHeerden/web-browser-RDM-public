@@ -102,12 +102,18 @@ var settingSpecs = []settingSpec{
 	{Key: "tunnels_enabled", Default: "1", Kind: "bool", Alias: "TUNNELS_ENABLED"},
 	{Key: "tunnel_users", Default: "all", Kind: "enum", Enum: []string{"all", "admins"}},
 	{Key: "tunnel_bind_any", Default: "0", Kind: "bool"},
-	{Key: "tunnel_remote_forward", Default: "admins", Kind: "enum", Enum: []string{"off", "admins", "all"}},
+	{Key: "tunnel_remote_forward", Default: "off", Kind: "enum", Enum: []string{"off", "admins", "all"}},
 	{Key: "tunnel_idle_minutes", Default: "0", Kind: "int", Min: 0, Max: 10080},
+	// Terminal content security (v14.24.0): remote output is untrusted.
+	{Key: "terminal_clipboard_write", Default: "0", Kind: "bool"}, // OSC 52 clipboard writes
+	{Key: "terminal_links", Default: "confirm", Kind: "enum", Enum: []string{"off", "confirm", "open"}},
+	{Key: "terminal_inline_images", Default: "0", Kind: "bool"},
 	// Terminal productivity
 	{Key: "broadcast_enabled", Default: "1", Kind: "bool", Alias: "BROADCAST_ENABLED"},
 	// Remote desktop (RDP / VNC / Telnet through guacd)
 	{Key: "desktop_enabled", Default: "1", Kind: "bool", Alias: "REMOTE_DESKTOP_ENABLED"},
+	{Key: "desktop_clipboard", Default: "0", Kind: "bool"},     // explicit opt-in per connection still required
+	{Key: "desktop_file_transfer", Default: "0", Kind: "bool"}, // browser <-> desktop file streams
 	{Key: "guacd_address", Default: "127.0.0.1:4822", Kind: "string", Alias: "GUACD_ADDRESS"},
 	{Key: "guacd_auto", Default: "1", Kind: "bool"},
 	{Key: "desktop_tunnel_bind", Default: "127.0.0.1", Kind: "string"},

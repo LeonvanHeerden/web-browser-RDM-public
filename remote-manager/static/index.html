@@ -7138,6 +7138,44 @@ Object.assign(LANGS.hr, {
   ux_sp_path: "Putanja",
   ux_sp_minsize: "Minimalna veličina",
 });
+Object.assign(LANGS.en, {
+  terminal_clipboard_write: 'Terminal clipboard write (OSC 52)',
+  terminal_clipboard_write_d: 'Remote programs may set your browser clipboard with OSC 52. Off by default; when on, a remote program can overwrite the clipboard without asking.',
+  terminal_links: 'Terminal links',
+  terminal_links_d: 'How links printed in a terminal open: ask first (default), open directly, or refuse them. Only http and https links are ever opened.',
+  terminal_inline_images: 'Terminal inline images',
+  terminal_inline_images_d: 'Allow inline images (iTerm2/kitty/sixel) in terminal output. Off by default; keep off for untrusted servers.',
+  po_terminal_links_off: 'Refuse links',
+  po_terminal_links_confirm: 'Ask before opening',
+  po_terminal_links_open: 'Open directly',
+  desktop_clipboard: 'Remote desktop clipboard',
+  desktop_clipboard_d: 'Allow clipboard copy/paste with remote desktops. Off by default; connections must also opt in individually.',
+  desktop_file_transfer: 'Remote desktop file transfer',
+  desktop_file_transfer_d: 'Allow browser <-> remote desktop file streams. Off by default; keep off unless the desktop server is trusted.',
+  term_clipboard_blocked: 'The terminal program tried to set your clipboard (OSC 52); blocked by policy.',
+  term_link_blocked: 'Only http and https links are allowed, and links are disabled by policy.',
+  term_link_open_q: 'Open this link printed by the remote terminal?\n{url}',
+  desk_clipboard_blocked: 'Remote desktop clipboard is disabled by policy.',
+});
+Object.assign(LANGS.hr, {
+  terminal_clipboard_write: 'Pisanje u međuspremnik iz terminala (OSC 52)',
+  terminal_clipboard_write_d: 'Udaljeni programi smiju postaviti međuspremnik preglednika preko OSC 52. Isključeno je standardno; kad je uključeno, udaljeni program može prepisati međuspremnik bez pitanja.',
+  terminal_links: 'Poveznice u terminalu',
+  terminal_links_d: 'Kako se otvaraju poveznice ispisane u terminalu: pitaj prije (standardno), otvori odmah ili odbij. Otvaraju se samo http i https poveznice.',
+  terminal_inline_images: 'Inline slike u terminalu',
+  terminal_inline_images_d: 'Dopusti inline slike (iTerm2/kitty/sixel) u ispisu terminala. Isključeno standardno; ostavi isključeno za nepouzdane poslužitelje.',
+  po_terminal_links_off: 'Odbij poveznice',
+  po_terminal_links_confirm: 'Pitaj prije otvaranja',
+  po_terminal_links_open: 'Otvori odmah',
+  desktop_clipboard: 'Međuspremnik udaljene radne površine',
+  desktop_clipboard_d: 'Dopusti kopiranje/lijepljenje međuspremnika s udaljenom radnom površinom. Isključeno standardno; veze moraju i pojedinačno pristati.',
+  desktop_file_transfer: 'Prijenos datoteka s udaljenom radnom površinom',
+  desktop_file_transfer_d: 'Dopusti tokove datoteka između preglednika i udaljene radne površine. Isključeno standardno; ostavi isključeno osim za pouzdane poslužitelje.',
+  term_clipboard_blocked: 'Program u terminalu pokušao je postaviti međuspremnik (OSC 52); blokirano politikom.',
+  term_link_blocked: 'Dopuštene su samo http i https poveznice, a poveznice su onemogućene politikom.',
+  term_link_open_q: 'Otvori ovu poveznicu koju je ispisao udaljeni terminal?\n{url}',
+  desk_clipboard_blocked: 'Međuspremnik udaljene radne površine onemogućen je politikom.',
+});
 function t(k) { return (LANGS[currentLang] && LANGS[currentLang][k]) || (LANGS.en && LANGS.en[k]) || k; }
 function applyLang() {
   document.documentElement.lang = currentLang === 'hr' ? 'hr' : 'en';
@@ -10561,9 +10599,9 @@ const POLICY_GROUPS = {
     ['pg_sso', ['local_login', 'oidc_revalidate_minutes', 'oidc_unverified_hours']],
     ['pg_connections', ['host_key_policy', 'allow_server_keys', 'max_upload_mb', 'allow_secret_export', 'bitwarden', 'bitwarden_idle_minutes']],
     ['pg_sharing', ['allow_link_shares', 'link_share_max_days', 'chat_file_max_mb']],
-    ['pg_terminal', ['broadcast_enabled']],
+    ['pg_terminal', ['broadcast_enabled', 'terminal_clipboard_write', 'terminal_links', 'terminal_inline_images']],
     ['pg_status', ['status_enabled', 'status_interval_seconds', 'status_jump_checks', 'workboard_ssh_metrics']],
-    ['pg_desktop', ['desktop_enabled', 'guacd_address', 'guacd_auto', 'desktop_tunnel_bind']],
+    ['pg_desktop', ['desktop_enabled', 'desktop_clipboard', 'desktop_file_transfer', 'guacd_address', 'guacd_auto', 'desktop_tunnel_bind']],
     ['pg_bmc', ['bmc_enabled', 'serial_ports']],
     ['pg_tools', ['network_tools']],
     ['pg_addons', ['addon_personal', 'addon_http', 'addon_servers', 'addon_app_ports', 'addon_app_domain', 'addon_app_idle_minutes']],
@@ -11369,6 +11407,7 @@ async function openReplay(id) {
   screen.innerHTML = '<div class="rp-scale"></div>';
   replay.term = new Terminal(Object.assign(termOptions(), {cols: replay.header.width || 80, rows: replay.header.height || 24, scrollback: 5000, disableStdin: true, cursorBlink: false}));
   replay.term.open(screen.firstChild);
+  hardenTerminal(replay.term, null);
   replay.term.onResize(() => replayFitSoon());
   replayFitSoon();
   if (document.fonts && document.fonts.ready) document.fonts.ready.then(replayFitSoon);
@@ -13408,8 +13447,8 @@ const DESK_OPTION_FIELDS = {
     ['resize', 'select', 'desk_resize', [['display-update', 'desk_resize_update'], ['reconnect', 'desk_resize_reconnect'], ['none', 'desk_resize_none']]],
     ['color_depth', 'select', 'desk_colors', [['', 'desk_auto'], ['8', '256'], ['16', 'High color (16 bit)'], ['24', 'True color (24 bit)'], ['32', 'True color (32 bit)']]],
     ['initial_program', 'text', 'desk_program', ''],
-    ['ignore_cert', 'check', 'desk_ignore_cert', true], ['console', 'check', 'desk_console', false], ['audio', 'check', 'desk_audio', true],
-    ['clipboard', 'check', 'desk_clipboard', true], ['wallpaper', 'check', 'desk_wallpaper', false],
+    ['ignore_cert', 'check', 'desk_ignore_cert', true], ['console', 'check', 'desk_console', false], ['audio', 'check', 'desk_audio', false],
+    ['clipboard', 'check', 'desk_clipboard', false], ['wallpaper', 'check', 'desk_wallpaper', false],
     ['gateway_host', 'text', 'desk_gw_host', 'rdgw.example.com'], ['gateway_port', 'text', 'desk_gw_port', '443'],
     ['gateway_user', 'text', 'desk_gw_user', ''], ['gateway_domain', 'text', 'desk_gw_domain', ''],
     ['winrm', 'select', 'desk_winrm', [['', 'desk_winrm_off'], ['http', 'desk_winrm_http'], ['https', 'desk_winrm_https']]], ['winrm_port', 'text', 'desk_winrm_port', '5985 / 5986'],
@@ -13418,7 +13457,7 @@ const DESK_OPTION_FIELDS = {
   VNC: [
     ['color_depth', 'select', 'desk_colors', [['', 'desk_auto'], ['8', '256'], ['16', 'High color (16 bit)'], ['24', 'True color (24 bit)'], ['32', 'True color (32 bit)']]],
     ['cursor', 'select', 'desk_cursor', [['local', 'desk_cursor_local'], ['remote', 'desk_cursor_remote']]],
-    ['read_only', 'check', 'desk_read_only', false], ['clipboard', 'check', 'desk_clipboard', true],
+    ['read_only', 'check', 'desk_read_only', false], ['clipboard', 'check', 'desk_clipboard', false],
   ],
   TELNET: [
     ['font_size', 'select', 'desk_font_size', [['10', '10'], ['11', '11'], ['12', '12'], ['13', '13'], ['14', '14'], ['16', '16'], ['18', '18'], ['20', '20']]],
@@ -13542,12 +13581,13 @@ async function startDesktop(wo) {
     if (!desk.connected) client.onerror({code: 514, message: t('desk_closed_early')});
     else client.disconnect();
   };
+  const allowDeskClip = () => !!(currentUser && currentUser.policy && currentUser.policy.desktop_clipboard);
   client.onclipboard = (stream, mimetype) => {
     if (!/^text\//.test(mimetype)) return;
     const reader = new Guacamole.StringReader(stream);
     let data = '';
     reader.ontext = txt => { data += txt; };
-    reader.onend = () => { if (data) { desk.lastClip = data; addClip(data); deskCopyLocal(wo, data); } };
+    reader.onend = () => { if (data) { desk.lastClip = data; if (allowDeskClip()) { addClip(data); deskCopyLocal(wo, data); } } };
   };
   client.onrequired = async params => {
     for (const name of params) {
@@ -13628,7 +13668,7 @@ async function startDesktop(wo) {
 // them the 📋 Clipboard button still works.
 async function deskPushClipboard(wo) {
   const d = wo && wo.desk;
-  if (!d || !d.connected || !navigator.clipboard || !navigator.clipboard.readText) return;
+  if (!d || !d.connected || !(currentUser && currentUser.policy && currentUser.policy.desktop_clipboard) || !navigator.clipboard || !navigator.clipboard.readText) return;
   let text = '';
   try { text = await Promise.race([navigator.clipboard.readText(), new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), 1500))]); } catch (_) { return; }
   if (!text || text === d.lastClip || d !== wo.desk) return;
@@ -13640,6 +13680,7 @@ async function deskPushClipboard(wo) {
 // deskCopyLocal puts text copied on the remote desktop into the local clipboard without
 // taking the keyboard focus away from the desktop.
 function deskCopyLocal(wo, text) {
+  if (!(currentUser && currentUser.policy && currentUser.policy.desktop_clipboard)) return;
   if (navigator.clipboard && navigator.clipboard.writeText) {
     navigator.clipboard.writeText(text).catch(() => {});
     return;
@@ -13688,6 +13729,7 @@ function deskCAD(id) { deskKeys(winObjects.find(w => w.id === id), [0xFFE3, 0xFF
 async function deskSendClipboard(id) {
   const wo = winObjects.find(w => w.id === id);
   if (!wo || !wo.desk) return;
+  if (!(currentUser && currentUser.policy && currentUser.policy.desktop_clipboard)) { showToast(t('desk_clipboard_blocked'), 'warning', 4000); return; }
   let text = '';
   try { text = await navigator.clipboard.readText(); } catch (_) {}
   text = await uiPrompt(t('desk_clip_send_t'), text, {okText: t('desk_clip_send')});
@@ -15600,6 +15642,79 @@ function termOptions() {
   };
 }
 
+// Terminal content security: remote output is untrusted. OSC 52 clipboard writes,
+// inline images and window titles are ignored or limited; links are http(s) only and
+// require confirmation unless the administrator chose "open".
+function termSecurityPolicy() {
+  const p = (typeof currentUser !== 'undefined' && currentUser && currentUser.policy) || {};
+  return { clipboardWrite: !!p.terminal_clipboard_write, links: p.terminal_links || 'confirm', inlineImages: !!p.terminal_inline_images };
+}
+
+function hardenTerminal(term, wo) {
+  try {
+    term.parser.registerOscHandler(52, data => {
+      const s = String(data || ''), sep = s.indexOf(';');
+      if (sep < 0) return true;
+      const payload = s.slice(sep + 1).trim();
+      if (!payload || payload === '?' || payload.length > 100000) return true;
+      const pol = termSecurityPolicy();
+      if (!pol.clipboardWrite) {
+        if (wo && !wo._osc52Warned) {
+          wo._osc52Warned = true;
+          try { showToast(t('term_clipboard_blocked'), 'warning', 4000); } catch (_) {}
+        }
+        return true;
+      }
+      try {
+        const bin = atob(payload), bytes = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+        const text = new TextDecoder().decode(bytes);
+        if (text) {
+          try { navigator.clipboard.writeText(text).catch(() => copyText(text, true)); } catch (_) { copyText(text, true); }
+        }
+      } catch (_) {}
+      return true;
+    });
+  } catch (_) {}
+  try { term.parser.registerOscHandler(1337, () => true); } catch (_) {} // iTerm inline images
+  try { term.onTitleChange(() => {}); } catch (_) {} // title stays inside the terminal widget
+  if (!termSecurityPolicy().inlineImages) {
+    // xterm.js has no inline image renderer enabled here; ignore image OSC/APC safely.
+  }
+  try {
+    if (term.registerLinkProvider) {
+      term.registerLinkProvider({
+        provideLinks(y, callback) {
+          const line = term.buffer.active.getLine(y - 1);
+          if (!line) { callback(undefined); return; }
+          const text = line.translateToString(true), re = /https?:\/\/[^\s<>"'`]+/g, links = [];
+          let m;
+          while ((m = re.exec(text)) && links.length < 8) {
+            const url = m[0].replace(/[),.;!?]+$/, '');
+            if (!url) continue;
+            links.push({range: {start: {x: m.index + 1, y}, end: {x: m.index + url.length, y}}, text: url,
+              activate: (ev, uri) => { if (ev && ev.preventDefault) ev.preventDefault(); openTerminalLink(uri || url); }});
+          }
+          callback(links.length ? links : undefined);
+        }
+      });
+    }
+  } catch (_) {}
+}
+
+async function openTerminalLink(uri) {
+  const pol = termSecurityPolicy();
+  let u;
+  try { u = new URL(String(uri || '')); } catch (_) { return; }
+  if (u.protocol !== 'http:' && u.protocol !== 'https:') { showToast(t('term_link_blocked'), 'warning'); return; }
+  if (pol.links === 'off') { showToast(t('term_link_blocked'), 'warning'); return; }
+  if (pol.links === 'confirm') {
+    const ok = await uiConfirm(t('term_link_open_q').replace('{url}', u.href), {okText: t('open')});
+    if (!ok) return;
+  }
+  window.open(u.href, '_blank', 'noopener,noreferrer');
+}
+
 function bytesToB64(bytes) {
   let s = '';
   for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
@@ -15611,11 +15726,11 @@ function createTerminal(wo, host) {
   const fit = new FitAddon.FitAddon();
   term.loadAddon(fit);
   if (window.SearchAddon) { wo.searchAddon = new SearchAddon.SearchAddon(); term.loadAddon(wo.searchAddon); }
-  if (window.WebLinksAddon) { try { term.loadAddon(new WebLinksAddon.WebLinksAddon()); } catch(_) {} }
   if (window.SerializeAddon) { try { wo.serializeAddon = new SerializeAddon.SerializeAddon(); term.loadAddon(wo.serializeAddon); } catch(_) {} }
   term.open(host);
   host.addEventListener('contextmenu', e => showTerminalPathMenu(e, wo));
   wo.term = term; wo.fitAddon = fit;
+  hardenTerminal(term, wo);
   // Shells that report their directory (OSC 7, file://host/path) let the 📂 button open
   // the file manager in the terminal's current directory.
   try {

@@ -153,7 +153,7 @@ func TestGuacdAutoStartsContainer(t *testing.T) {
 		t.Fatal("docker run was not called")
 	}
 	joined := strings.Join(run, " ")
-	for _, want := range []string{"--name " + guacdManagedContainer, "--restart unless-stopped", "-p 127.0.0.1:4822:4822", guacdManagedImage} {
+	for _, want := range []string{"--name " + guacdManagedContainer, "--restart unless-stopped", "-p 127.0.0.1:4822:4822", "--cap-drop=ALL", "--security-opt=no-new-privileges:true", "--pids-limit=128", guacdManagedImage} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("docker run lacks %q: %s", want, joined)
 		}

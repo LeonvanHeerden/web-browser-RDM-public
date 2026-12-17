@@ -173,6 +173,21 @@ var guacClientOps = map[string]bool{
 // Input instructions (not allowed for read-only viewers).
 var guacInputOps = map[string]bool{"key": true, "mouse": true, "touch": true, "clipboard": true, "file": true, "pipe": true, "put": true, "argv": true, "audio": true}
 
+// desktopClientOpAllowed applies the connection sandbox defaults to browser-to-guacd
+// instructions: clipboard and file streams need explicit administrator opt-in.
+func desktopClientOpAllowed(op string) bool {
+	if !guacClientOps[op] {
+		return false
+	}
+	switch op {
+	case "clipboard":
+		return settingBool("desktop_clipboard")
+	case "file", "put", "get":
+		return settingBool("desktop_file_transfer")
+	}
+	return true
+}
+
 func isDesktopProtocol(p string) bool {
 	switch strings.ToUpper(p) {
 	case "RDP", "VNC", "TELNET":
@@ -263,6 +278,7 @@ func guacParams(c Connection, opts map[string]string, host string, port int, tz 
 		return ""
 	}
 	p := map[string]string{"hostname": host, "port": strconv.Itoa(port), "username": c.Username, "password": c.Password}
+	clipboard := settingBool("desktop_clipboard") && on("clipboard", false)
 	switch strings.ToUpper(c.Protocol) {
 	case "RDP":
 		p["domain"] = opts["domain"]
@@ -275,9 +291,9 @@ func guacParams(c Connection, opts map[string]string, host string, port int, tz 
 			p["resize-method"] = ""
 		}
 		p["server-layout"] = opts["layout"]
-		p["disable-audio"] = tf(!on("audio", true))
-		p["disable-copy"] = tf(!on("clipboard", true))
-		p["disable-paste"] = tf(!on("clipboard", true))
+		p["disable-audio"] = tf(!on("audio", false))
+		p["disable-copy"] = tf(!clipboard)
+		p["disable-paste"] = tf(!clipboard)
 		p["enable-wallpaper"] = tf(on("wallpaper", false))
 		p["enable-font-smoothing"] = "true"
 		p["initial-program"] = opts["initial_program"]
@@ -297,8 +313,8 @@ func guacParams(c Connection, opts map[string]string, host string, port int, tz 
 		if p["cursor"] == "local" {
 			p["cursor"] = ""
 		}
-		p["disable-copy"] = tf(!on("clipboard", true))
-		p["disable-paste"] = tf(!on("clipboard", true))
+		p["disable-copy"] = tf(!clipboard)
+		p["disable-paste"] = tf(!clipboard)
 		p["autoretry"] = "2"
 		p["clipboard-encoding"] = "UTF-8"
 	case "TELNET":
@@ -736,7 +752,7 @@ func desktopWSHandler(w http.ResponseWriter, r *http.Request) {
 					if len(el) > 1 && el[1] == "ping" {
 						send(raws[i])
 					}
-				case guacClientOps[el[0]]:
+				case desktopClientOpAllowed(el[0]):
 					if guacInputOps[el[0]] {
 						ta.BytesIn.Add(int64(len(raws[i])))
 					}

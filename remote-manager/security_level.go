@@ -76,6 +76,13 @@ var levelRules = []levelRule{
 	{Key: "screen_lock_mode", Order: []string{"browser", "remember", "server"}, Need: [3]string{"", "server", "server"}, Rec: "server"},
 	{Key: "screen_lock_max_minutes", Less: true, ZeroOff: true, Need: [3]string{"", "30", "15"}},
 	{Key: "screen_lock_pin", Order: []string{"1", "0"}, Need: [3]string{"", "", "0"}},
+	// Connection sandbox: remote content never gets silent clipboard, link, image or
+	// desktop file access; Business and Enterprise require the safe values.
+	{Key: "terminal_clipboard_write", Order: []string{"1", "0"}, Need: [3]string{"", "0", "0"}},
+	{Key: "terminal_links", Order: []string{"open", "confirm", "off"}, Need: [3]string{"", "confirm", "confirm"}},
+	{Key: "terminal_inline_images", Order: []string{"1", "0"}, Need: [3]string{"", "0", "0"}},
+	{Key: "desktop_clipboard", Order: []string{"1", "0"}, Need: [3]string{"", "0", "0"}},
+	{Key: "desktop_file_transfer", Order: []string{"1", "0"}, Need: [3]string{"", "0", "0"}},
 	{Key: "local_login", Order: []string{"all", "break_glass"}, Need: [3]string{"", "", "break_glass"}},
 	{Key: "audit_enabled", Order: []string{"0", "1"}, Need: [3]string{"", "1", "1"}, Rec: "1"},
 	{Key: "audit_retention_days", Need: [3]string{"", "365", "730"}},
