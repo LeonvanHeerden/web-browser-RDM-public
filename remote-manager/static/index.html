@@ -1966,6 +1966,7 @@ details.help summary { cursor: pointer; color: var(--accent); font-weight: 600; 
       <button type="button" id="user-chip" onclick="toggleUserMenu(event)" aria-haspopup="menu" aria-expanded="false" data-i18n-title="tb_user_t" title="Account: shares, lock, sign out"><span class="avatar" id="user-avatar">?</span><span class="name" id="username-display"></span><span class="caret" aria-hidden="true">▾</span></button>
       <span id="admin-badge" class="admin-badge" style="display:none;">ADMIN</span>
       <button class="btn-top" id="btn-ai" onclick="openAIHome()" data-i18n-title="ai_btn_t" title="AI assistant">✦ AI</button>
+      <button class="btn-top icon-only" id="btn-ai-act" style="display:none;" onclick="window.wrmAIRail&&wrmAIRail.openInbox()" title="AI activity" aria-label="AI activity"><span>&#128225;</span><span class="tun-badge" id="ai-act-badge" style="display:none;"></span></button>
       <button class="btn-top" id="btn-mcp" style="display:none;" onclick="openMCPPop()" title="AI apps connected through MCP"><span>🤖</span><span class="lbl" data-i18n="mcp_connected_lbl">AI connected</span><span class="tun-badge" id="mcp-badge"></span></button>
       <button class="btn-top" id="btn-tunnels" onclick="openTunnelsPanel()" title="Tunnels" data-i18n-title="tunnels_lbl"><span>🔀</span><span class="lbl" data-i18n="tunnels_lbl">Tunnels</span><span class="tun-badge" id="tun-badge" style="display:none;"></span></button>
       <button class="btn-top" id="btn-tools" onclick="openToolsMenu(this)" data-i18n-title="tools_menu_t" title="Tools: network tools and broadcast input" aria-haspopup="menu"><span>🧰</span><span class="lbl" data-i18n="tools_lbl">Tools</span><span class="tools-bc" id="tools-bc" style="display:none;">📣</span></button>
@@ -2040,6 +2041,7 @@ details.help summary { cursor: pointer; color: var(--accent); font-weight: 600; 
       <div id="sess-list"></div>
     </div>
     <div id="pnl-aisess"></div>
+    <div id="pnl-airail"></div>
     <div id="pnl-snip">
       <div class="pnl-pad"><div id="snip-tools"><input type="text" id="snip-search" data-i18n-placeholder="snip_search" placeholder="Search snippets…" oninput="renderSnippets()"><button class="btn-sm" onclick="openSnippetModal(null)" title="New snippet">＋</button></div></div>
       <div id="snip-list"></div>
@@ -7192,6 +7194,7 @@ function applyLang() {
   if (window.wrmLayout) wrmLayout.refresh();
   if (window.wrmWorkboard) wrmWorkboard.langChanged();
   if (window.wrmAISessions) wrmAISessions.langChanged();
+  if (window.wrmAIRail) wrmAIRail.langChanged();
   if (window.wrmLock && wrmLock.langChanged) wrmLock.langChanged();
 }
 function changeLang(l) {
@@ -20814,6 +20817,7 @@ document.addEventListener('keydown', e => {
 <script src="/static/appearance.js"></script>
 <script src="/static/lock.js"></script>
 <script src="/static/aisessions.js"></script>
+<script src="/static/ai_rail.js"></script>
 <script src="/static/shareteam.js"></script>
 <script src="/static/importer.js"></script>
 <script src="/static/help.js"></script>

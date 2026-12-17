@@ -777,7 +777,8 @@ func mcpActiveHandler(w http.ResponseWriter, userID int) {
 			if s.Transport == "" || s.Transport == "panel" {
 				client = "WRM · " + nonEmpty(s.Model, "assistant")
 			}
-			pending = append(pending, map[string]interface{}{"session": s.ID, "connection": s.ConnName, "host": s.Host, "client": client, "transport": s.Transport, "approval": a})
+			pending = append(pending, map[string]interface{}{"session": s.ID, "connection": s.ConnName, "host": s.Host, "client": client, "transport": s.Transport,
+				"mode": v["mode"], "purpose": v["purpose"], "title": v["title"], "started_at": v["started_at"], "approval": a})
 		}
 	}
 	pending = append(pending, aiStoredLaterFor(userID)...)

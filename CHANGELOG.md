@@ -1,3 +1,18 @@
+## [14.26.0] - 2026-12-17
+
+### Added
+- **AI activity rail (UX-01).** A new panel of the page layout with three zones: **Now** (running sessions of the signed-in user with server, mode chip, provider/model, elapsed time, tokens/cost, Stop and End; connected AI apps), **Needs you** (pending approvals across all sessions, newest first) and **History** (recent sessions with their last tool calls, decisions and results, and a link to the full transcript). It follows the existing layout persistence (dock, stack, float, hide, lock) and becomes a tab in the right panel on narrow screens. A new top-bar activity button shows a badge with the number of waiting approvals and opens the approval inbox.
+- **Approval inbox and risk cards (UX-02 start).** The top-bar activity button and the rail open an approval inbox listing every pending approval across all AI sessions with server, client, age/expiry, the exact command or diff (never truncated, monospace scroll area), the model's reason and why WRM asks. Actions: Approve once, Deny, Edit (when the engine allows editing), Copy command, Transcript. Bulk Deny is allowed for waiting approvals; bulk approve is not. Kept-for-later requests are labelled and can still be approved or denied until they expire.
+- **Display-only risk classes.** Approvals now carry `risk` (`read`, `change`, `destructive`, `unknown`), `rule` and `editable` fields for the UI: reads and sensitive reads are read; commands, file writes and transfers are change; power, full-access overrides and destructive rules are destructive; addon/host calls and opaque sandbox requests are unknown. The permission engine still decides; these fields never grant or bypass anything.
+
+### Changed
+- The cross-session active list (`/api/mcp/active`) includes the session mode, purpose, title and start time with each waiting approval; stored kept-for-later approvals include mode and purpose. The session's own view already exposes the same approval fields.
+- New approvals are announced by auto-opening the rail (on desktop, without stealing keyboard focus) when the panel is not visible; on phones the existing notification and badge remain.
+
+### Tests
+- `remote-manager/v1426_ai_rail_test.go` (risk classification, approval payload and cross-session pending list, other-user isolation, list clears after decision).
+- `tools/test-ai-rail.js` (risk cards, escaping/no truncation, editing rules, kept-for-later and opaque requests).
+
 ## [14.25.0] - 2026-12-17
 
 ### Added

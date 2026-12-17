@@ -24,5 +24,13 @@ Destructive commands are refused unless an administrator allows them, and secret
 - **Log assistant** in the log viewer (only reads), **file assistant** in the editor (proposes diffs), **Chains** (drafts a chain), **Help AI** (explains WRM).
 - **OpenCode agents** can work on a server in a sandbox, with every action as a WRM approval.
 
+## AI activity rail
+The **📡 AI activity** panel (Panels menu or the right-panel tabs) keeps every AI session in view:
+- **Now** — running sessions with server, mode chip, provider/model, elapsed time, tokens/cost, Stop and End; connected AI apps.
+- **Needs you** — every waiting approval across all sessions, newest first, as a risk card: `read`, `change`, `destructive` or opaque; the exact command or diff in a scrolling monospace area, the model's reason, why WRM asks and expiry. Approve once, Deny, Edit where the engine allows it, Copy command and Transcript. Kept-for-later requests stay until they expire.
+- **History** — recent sessions; pick one to see its last tool calls, decisions and results, and open the transcript.
+
+The **📡** top-bar button shows how many approvals wait and opens the approval inbox for all sessions (bulk Deny is allowed; bulk approve is not). Risk classes are display-only; the permission engine still decides. The rail is a normal panel: dock, stack, float, hide or lock it like any other.
+
 ## Sessions and control
 **🧠 AI sessions** (Panels menu) lists your sessions: search, open the transcript, continue, save, export. *End all* stops them. Administrators see every session, usage and cost in *Admin → AI assistant* and have a **kill switch**.
