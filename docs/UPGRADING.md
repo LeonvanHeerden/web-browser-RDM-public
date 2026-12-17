@@ -2,6 +2,13 @@
 
 In general: replace the executable, AppImage or container image and keep the database and the encryption key. Database changes are additive, so the previous version still starts on the database after an upgrade. The notes below list what changes per version, newest first; see also the [changelog](../CHANGELOG.md).
 
+## Upgrading from v14.25.0
+
+- No database migrations or setting changes.
+- New **AI activity** panel (Panels menu or the right-panel tabs): Now shows your running AI sessions and connected AI apps, Needs you lists every waiting approval across sessions with risk cards and an editor where the engine allows editing, History shows recent sessions and their last steps. Layout placement is remembered like other panels; existing layouts get the new tab next to Sessions and AI sessions.
+- The top bar gains an AI activity button (📡) with a badge for waiting approvals; clicking it opens the approval inbox. Approvals now include display-only `risk`, `rule` and `editable` fields; no permission rules changed.
+- `/api/mcp/active` pending entries include `mode`, `purpose`, `title` and `started_at`; stored kept-for-later entries include `mode` and `purpose`. Old clients ignore the extra fields.
+
 ## Upgrading from v14.24.0
 
 - No database migrations or setting changes.

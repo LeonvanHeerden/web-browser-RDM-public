@@ -2,6 +2,10 @@
 
 The [README](../README.md) shows the five latest versions. Earlier highlights are kept here, newest first; every change is in the [changelog](../CHANGELOG.md), and upgrade notes per version are in [UPGRADING.md](UPGRADING.md).
 
+## What's new in v14.22.0
+
+**Harder sessions, host keys and integrations.** Screen lock now blocks password changes, session revocation, step-up, OIDC start and connection authorization (terminals, desktops, files, shares, API) with HTTP 423, while `/api/auth/me` stays available. Pending SSH/TLS host keys are bound to the requesting user and only administrators can replace an already trusted key. Changing a notification endpoint or an AI provider base URL/kind requires re-entering its stored secret; notification/provider changes and admin e-mail changes need step-up when `require_step_up` is on.
+
 ## What's new in v14.21.1
 
 **Automatic releases publish again.** The release job passed both `wrm-pro-*` and `*.AppImage` to `gh release upload`; every AppImage matched both globs and GitHub rejected the duplicate, leaving v14.20.0 and v14.21.0 as drafts. It now uploads the single `wrm-pro-*` set once, then signs and publishes the release.

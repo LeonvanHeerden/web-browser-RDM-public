@@ -24,5 +24,13 @@ Destruktivne naredbe se odbijaju osim ako ih administrator ne dopusti, a tajne u
 - **Asistent za logove** u pregledniku logova (samo čita), **asistent za datoteke** u uređivaču (predlaže diffove), **Lanci** (izrađuje nacrt lanca), **AI pomoć** (objašnjava WRM).
 - **OpenCode agenti** mogu raditi na serveru u sandboxu, sa svakom radnjom kao WRM odobrenjem.
 
+## AI aktivnost
+Panel **📡 AI aktivnost** (izbornik Paneli ili kartice desnog panela) drži sve AI sesije na oku:
+- **Sada** — aktivne sesije s poslužiteljem, oznakom načina, pružateljem/modelom, proteklim vremenom, tokenima/troškom, Zaustavi i Završi; povezane AI aplikacije.
+- **Treba te** — sva odobrenja koja čekaju u svim sesijama, najnovija prva, kao kartice rizika: `čitanje`, `promjena`, `razorno` ili neprozirno; točna naredba ili diff u pomičnom monospace području, razlog modela, zašto WRM pita i rok. Odobri jednom, Odbij, Uredi gdje engine dopušta, Kopiraj naredbu i Transkript. Zahtjevi sačuvani za kasnije ostaju dok ne isteknu.
+- **Povijest** — nedavne sesije; odaberi jednu za posljednje pozive alata, odluke i rezultate te otvori transkript.
+
+Gumb **📡** u gornjoj traci pokazuje koliko odobrenja čeka i otvara inbox odobrenja za sve sesije (masovno Odbij je dopušteno; masovno odobravanje nije). Klase rizika su samo prikaz; mehanizam dozvola i dalje odlučuje. Panel je normalan panel: usidri ga, složi, prebaci u lebdeći prozor, sakrij ili zaključaj kao svaki drugi.
+
 ## Sesije i kontrola
 **🧠 AI sesije** (izbornik Paneli) navodi vaše sesije: pretraga, otvaranje transkripta, nastavak, spremanje, izvoz. *Završi sve* ih zaustavlja. Administratori vide svaku sesiju, potrošnju i trošak u *Admin → AI asistent* i imaju **prekidač za isključivanje**.
