@@ -160,6 +160,10 @@
         </div></li>`;
     }).join('')}</ol>`;
   }
+  function summaryText(d) {
+    const msg = d.message || d.error || '';
+    return t(d.ok ? 'cd_ok' : 'cd_fail') + (msg ? ' — ' + msg : '') + (d.latency_ms != null ? ' · ' + d.latency_ms + ' ms' : '');
+  }
   function summaryHTML(d) {
     const ok = !!d.ok;
     const msg = d.message || d.error || '';
@@ -173,7 +177,7 @@
       <div class="cd-inline-foot"><span class="cd-note">${esc(t('cd_no_secret'))}</span>${d.hostkey ? `<button type="button" class="btn-sm" onclick="wrmConnDiag.trustLast()">${esc(t('hostkey_accept_btn'))}</button>` : ''}<button type="button" class="btn-sec btn-sm" onclick="wrmConnDiag.openModal()">${esc(t('cd_open'))}</button></div>`;
   }
   function diagText(d, opts) {
-    const lines = [t('cd_title') + (opts && opts.name ? ': ' + opts.name : ''), summaryHTML(d).replace(/<[^>]+>/g, '')];
+    const lines = [t('cd_title') + (opts && opts.name ? ': ' + opts.name : ''), summaryText(d)];
     if (d.route && d.route.label) lines.push(t('cd_route') + ': ' + d.route.label);
     if (d.credential && d.credential.label) lines.push(t('cd_cred') + ': ' + d.credential.label + (d.credential.username ? ' (' + d.credential.username + ')' : ''));
     for (const s of Array.isArray(d.steps) ? d.steps : []) {
