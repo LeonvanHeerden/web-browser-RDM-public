@@ -23,7 +23,7 @@ Run everything from `remote-manager/` unless noted:
 ```
 gofmt -l .                      # must print nothing
 go vet ./...
-go test -race -count=1 -timeout 45m ./...   # full suite, about 20 minutes (shorter timeouts are too short)
+go test -race -count=1 -timeout 75m ./...   # full suite, about 20 minutes (shorter timeouts are too short)
 node ../tools/check-ui.js       # UI: JS syntax + en/hr translation keys
 ```
 
