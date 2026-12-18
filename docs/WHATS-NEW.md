@@ -2,6 +2,10 @@
 
 The [README](../README.md) shows the five latest versions. Earlier highlights are kept here, newest first; every change is in the [changelog](../CHANGELOG.md), and upgrade notes per version are in [UPGRADING.md](UPGRADING.md).
 
+## What's new in v14.25.0
+
+**Faster navigation and easier diagnostics.** `Ctrl/Cmd+K` or the search icon in the top bar opens a command palette for connections, common actions, help articles and recent items, with keyboard navigation and the usual permissions. `wrm doctor` (or `wrm -doctor`, `-doctor-json`) checks the database, encryption key, data directory, web server, HTTPS and guacd read-only and gives a concrete fix for each problem without printing secrets.
+
 ## What's new in v14.24.0
 
 **Connection sandbox, Phase 0/A.** Terminal output is treated as untrusted: OSC 52 clipboard writes are blocked by default, terminal links are http/https only and ask before opening, inline images are ignored, and replay terminals use the same rules. Remote desktop clipboard needs both the administrator policy and the connection's opt-in; audio defaults off and file streams are off unless `desktop_file_transfer` is enabled. Managed guacd drops capabilities, disables privilege escalation and limits processes. Remote port forwarding now defaults to `off`, and Business/Enterprise enforce the safe terminal and desktop values.

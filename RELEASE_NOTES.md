@@ -1,11 +1,29 @@
-## Web Remote Manager PRO v14.29.0 - Plan mode for the AI assistant
+## Web Remote Manager PRO v14.30.0 - AI profiles and simpler approvals
 
 ### Added
+
+- **AI profiles:** give each user AI observer, AI rookie, AI operator or AI god (or keep "By the AI policies", the unchanged default) in *Admin → AI assistant*; the profile sets modes, scopes, deletes, full access and whether approvals can be answered in the AI app;
+- **One-click approval links:** the AI shows a link that opens exactly the waiting request in WRM, for the destructive and addon changes that only WRM may decide;
+
+### Changed
+
+- **No more typing lists:** allowed modes, scopes and provider kinds are checkboxes; mode rules are added row by row;
+- **Cleanup of files in /:** `find / -maxdepth 1 -type f -name '…' -delete` asks for an approval instead of being refused; recursive deletes of / and system trees stay refused, and the AI no longer suggests full access for them.
+
+### Upgrade
+
+Use WRM's update action or replace the executable/container with the matching [v14.30.0](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.30.0) download. See [UPGRADING](docs/UPGRADING.md).
+
+[Full changelog](CHANGELOG.md)
+
+## Included from v14.29.0 - Plan mode for the AI assistant
+
+#### Added
 
 - **Plan mode:** tick **Plan first** when starting the assistant (on by default) and the assistant first proposes a plan: a summary and numbered steps with target, expected effect and risk class. Approve, edit or deny the plan in the chat card; an approved plan is executed step by step through the normal tools, where changes still need approval and destructive rules stay in force.
 - **Plan API:** `POST /api/ai/sessions/{id}/plan`, events `plan_required` / `plan_resolved`, session view fields `plan_mode`, `plan_state` and `plan`; audited plan lifecycle.
 
-### Upgrade
+#### Upgrade
 
 Use WRM's update action or replace the executable/container with the matching [v14.29.0](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.29.0) download. See [UPGRADING](docs/UPGRADING.md).
 
