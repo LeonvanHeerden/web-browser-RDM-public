@@ -72,12 +72,8 @@ var addonOffers = struct {
 	at   time.Time
 }{}
 
-// Overridden by tests: the folders an offer may live under, and the owner that counts as the
-// computer's administrator on Linux.
-var (
-	addonOfferBasesOverride []string
-	addonOfferRootUID       = 0
-)
+// Overridden by tests: the folders an offer may live under.
+var addonOfferBasesOverride []string
 
 // ── instance configuration helpers ───────────────
 
@@ -675,7 +671,7 @@ func addonOfferApplyUpdate(o addonOffer, adminID int) {
 	}
 	out, _, err := addonInstallArchive(context.Background(), nil, adminID, o.zip, addonOfferSourcePrefix+o.Path)
 	if err != nil {
-		log.Printf("Addon offer %s: update to %s failed: %v", o.ID, o.Version, err)
+		log.Printf("Addon offer %s: update to %s failed: %s", o.ID, logSafe(o.Version), logSafe(err.Error()))
 		return
 	}
 	conf := addonAppLoadConf(iid)
@@ -723,7 +719,7 @@ func addonOffersTick() {
 			addonOfferApplyUpdate(o, admin)
 		case v.State == "new" && mode == "auto" && addonOriginConfigured():
 			if _, e := addonOfferAccept(nil, admin, o.ID, o.Version, o.Hash, ""); e != nil {
-				log.Printf("Addon offer %s: automatic install failed: %v", o.ID, e.err)
+				log.Printf("Addon offer %s: automatic install failed: %s", o.ID, logSafe(e.err.Error()))
 			}
 		}
 	}
@@ -839,3 +835,5 @@ func addonLocalAllowed(rec addonRecord, in addonInstance, admin bool) bool {
 	_, ok := addonOfferValid(rec.ID)
 	return ok
 }
+
+func logSafe(s string) string { return strings.NewReplacer("\n", " ", "\r", " ").Replace(s) }

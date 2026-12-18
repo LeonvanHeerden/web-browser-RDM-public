@@ -22,6 +22,9 @@ import (
 // Linux: offers are /etc/wrm/addon-offers.d/<id>.json, root-owned and writable by root only.
 var addonOfferDir = "/etc/wrm/addon-offers.d"
 
+// addonOfferRootUID is the owner that counts as the computer's administrator (tests override it).
+var addonOfferRootUID = 0
+
 func localOffersSupported() bool { return true }
 
 func addonOfferBases() []string {
