@@ -1,4 +1,4 @@
-## Web Remote Manager PRO v14.33.0 - AI profiles and simpler approvals
+## Web Remote Manager PRO v14.34.0 - AI profiles and simpler approvals
 
 ### Added
 
@@ -13,6 +13,20 @@
 
 ### Upgrade
 
+Use WRM's update action or replace the executable/container with the matching [v14.34.0](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.34.0) download. See [UPGRADING](docs/UPGRADING.md).
+
+[Full changelog](CHANGELOG.md)
+
+## Included from v14.33.0 - Home dashboard and setup checklist
+
+#### Added
+
+- **Home dashboard:** new **Home** panel (first tab in the right panel and in the command palette): saved servers and up/down counts, pending approvals, running work (AI sessions, connected AI apps, Git check), security posture for administrators, pinned connections with one-click opening and quick actions (new connection, quick connect, monitoring, logs, Git workspace, Activity Center).
+- **Setup checklist for administrators:** six steps with a one-sentence risk and a direct link to the right screen or help article; HTTPS, extra accounts and a connected AI app are detected automatically, other steps can be ticked manually. State stays per user in this browser only, with no secrets; hiding the list never disables anything.
+- No new server endpoint, database migration or permission.
+
+#### Upgrade
+
 Use WRM's update action or replace the executable/container with the matching [v14.33.0](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.33.0) download. See [UPGRADING](docs/UPGRADING.md).
 
 [Full changelog](CHANGELOG.md)
@@ -21,7 +35,7 @@ Use WRM's update action or replace the executable/container with the matching [v
 
 #### Added
 
-- **Activity Center:** new **Activity** panel and top-bar 🗂 button with badge: **Running now** (AI sessions, connected AI apps, running Git check, file transfer), **Needs attention** (waiting approvals, failed AI sessions, Git checks with errors) and **History** (recent AI sessions, Git checks and transfers with kind filter). **Open** goes to the normal session, transcript, approval inbox, Git workspace or AI live view.
+- **Activity Center:** new **Activity** panel and top-bar button with badge: **Running now** (AI sessions, connected AI apps, running Git check, file transfer), **Needs attention** (waiting approvals, failed AI sessions, Git checks with errors) and **History** (recent AI sessions, Git checks and transfers with kind filter). **Open** goes to the normal session, transcript, approval inbox, Git workspace or AI live view.
 - The Activity Center never starts, cancels or retries background work by itself; Git check and transfer history stay per user in this browser only.
 
 #### Upgrade
