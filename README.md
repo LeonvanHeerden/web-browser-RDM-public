@@ -13,12 +13,16 @@
 
 Manage **SSH terminals, SFTP / FTP / FTPS files and RDP / VNC desktops**, Git service comparison and deployment, jump hosts, proxies, tunnels, BMC and serial consoles, keys and credentials, inventory imports, server-to-server transfers, notifications and collaboration with voice. AI tools can inspect logs and services, diagnose problems, run permitted commands and propose file changes with read-only, approval or limited automatic modes. WRM also provides sharing roles, 2FA, audit logs and session recordings. Run WRM as one self-hosted binary, a Docker container or a Linux AppImage.
 
-**Current version: v14.31.0** · [Download](https://github.com/vedranius/web-browser-RDM-public/releases/latest) · [Release notes](RELEASE_NOTES.md) · [Changelog](CHANGELOG.md) · [Wiki](https://github.com/vedranius/web-browser-RDM-public/wiki) · [Security](SECURITY.md) · [Architecture](ARCHITECTURE.md)
+**Current version: v14.32.0** · [Download](https://github.com/vedranius/web-browser-RDM-public/releases/latest) · [Release notes](RELEASE_NOTES.md) · [Changelog](CHANGELOG.md) · [Wiki](https://github.com/vedranius/web-browser-RDM-public/wiki) · [Security](SECURITY.md) · [Architecture](ARCHITECTURE.md)
 
 <p align="center">
   <a href="docs/video/wrm-pro-overview.mp4"><img src="docs/video/wrm-pro-overview.jpg" alt="WRM PRO overview video (1:45): terminals, files, monitoring, logs, chains, security, keys and themes" width="720"></a>
   <br><sub>▶ <a href="docs/video/wrm-pro-overview.mp4">Watch the 1:45 overview</a>, recorded in a simulated demo installation with invented servers and data. Music is original and generated for this video.</sub>
 </p>
+
+## What's new in v14.32.0
+
+**Activity Center.** A new **Activity** panel and top-bar 🗂 button collect background work in one view: **Running now** (active AI sessions, connected AI apps, a running Git check, a file transfer), **Needs attention** (waiting approvals, failed AI sessions, Git checks that finished with errors) and **History** (recent AI sessions, Git checks and transfers with a kind filter). **Open** jumps to the normal session, transcript, approval inbox, Git workspace or AI live view; the Activity Center never starts, cancels or retries work on its own, and Git check/transfer history stays per user in this browser.
 
 ## What's new in v14.31.0
 
@@ -155,6 +159,7 @@ WRM is a **single executable** with a built-in web server and a built-in web app
 - **Command palette:** `Ctrl/Cmd+K` (or the search icon in the top bar) searches open windows (with mode, connection state and focus marker), layout panels (activates or shows them), connections, common actions, help articles and recent items from the keyboard; it reuses the normal actions and permissions.
 - **`wrm doctor` and Admin panel → Diagnostics:** read-only installation checks for the database, encryption key, data directory, web server, HTTPS and guacd, with a concrete fix for each problem (`-doctor-json` for scripts; the Admin panel tab runs the same checks in the server). `/healthz` reports `ready` and `checks` for database, encryption key and data directory as well.
 - **Pinned and recent connections:** star a connection (or right-click → **Pin to top**) to keep it in the **Pinned** section of the sidebar; **Recent** lists the last connections you opened. Both follow the active filters and stay per user in this browser only (no secrets, nothing sent to the server).
+- **Activity Center (v14.32.0):** the **🗂 Activity** panel (and the top-bar 🗂 button with badge, or the command palette) collects background work: **Running now** (AI sessions, connected AI apps, running Git check, file transfer), **Needs attention** (waiting approvals, failed AI sessions, Git checks with errors) and **History** (recent AI sessions, Git checks and transfers with kind filter). **Open** jumps to the normal session, transcript, approval inbox, Git workspace or AI live view; nothing is started, cancelled or retried by the Activity Center itself, and transfer/Git history is per user in this browser only.
 - **Live up/down status** of every saved connection in the sidebar, with latency, server banner and a notification when a server goes down.
 - **Quick connect** — type `root@10.0.0.5:22` (or `rdp://…`, `vnc://…`) and connect without saving; **notes & runbooks** per connection (procedures, contacts, links); **network tools** — port check, ping, traceroute, DNS and HTTP/TLS check from the WRM server or **from any of your servers** ("can app-01 reach the database on 5432?").
 - **Out-of-band management** — power on/off/restart, health and inventory through the server's **BMC** (iDRAC, iLO, XClarity, Supermicro, OpenBMC via **Redfish**, or **IPMI**), and its **serial console** (BMC SSH or IPMI Serial-over-LAN) in a terminal window; **serial ports** of the WRM machine for switch and router consoles; and **serial / USB devices on your own computer** (Arduino, ESP32, STM32, Pico, USB-serial adapters) from the browser through Web Serial.

@@ -2,6 +2,11 @@
 
 In general: replace the executable, AppImage or container image and keep the database and the encryption key. Database changes are additive, so the previous version still starts on the database after an upgrade. The notes below list what changes per version, newest first; see also the [changelog](../CHANGELOG.md).
 
+## Upgrading from v14.31.0
+
+- No database migrations or setting changes.
+- New **Activity** panel (`activity` in the layout; existing layouts get the new tab in the right zone) and top-bar 🗂 button. It reads existing endpoints (`/api/mcp/active`, `/api/ai/config`, `/api/ai/sessions`, `/api/git/check/jobs/current`) and watches the browser's own file-transfer state; Git check and transfer history are stored only in this browser per user (`localStorage` keys `wrm_activity_git_<user id>` and `wrm_activity_local_<user id>`), without secrets. No new server endpoint or permission.
+
 ## Upgrading from v14.30.0
 
 - No database migrations or setting changes.
