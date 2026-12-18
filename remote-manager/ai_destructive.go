@@ -812,7 +812,7 @@ func aiDestructiveDepth(cmd string, depth int) *aiBlock {
 	if reWRMRecovery.MatchString(norm) {
 		return &aiBlock{Rule: "wrm_recovery", Why: "WRM account recovery (reset-password, reset-2fa, lockdown) is for a person at the server, not for an AI"}
 	}
-	if rePipeShell.MatchString(norm) || rePipeInterp.MatchString(norm) {
+	if pipeText := aiPipeCheckText(cmd, norm); rePipeShell.MatchString(pipeText) || rePipeInterp.MatchString(pipeText) {
 		return &aiBlock{Rule: "pipe_shell", Why: "piping into a shell or interpreter"}
 	}
 	if reWriteDev.MatchString(norm) {
@@ -960,6 +960,36 @@ func findDeletesNamedFilesOnly(target string, args []string) bool {
 		}
 	}
 	return depth && typeF && named
+}
+
+// reRunsStrings finds commands that run their string arguments as shell code (sh -c,
+// eval, ssh host 'cmd', watch, su -c, xargs …). On such a line quoted text is code.
+var reRunsStrings = regexp.MustCompile(`(?i)(^|[\s;&|(/` + "`" + `])(sh|bash|zsh|dash|ksh|mksh|ash|fish|csh|tcsh|busybox|toybox|eval|exec|ssh|watch|su|sudo\s+-s|script|xargs|parallel|nohup|timeout|nice|env|setsid|flock|runuser|chroot|nsenter|docker|podman|kubectl|python[0-9.]*|perl|ruby|node|php|lua|source|\.)($|[\s;&|)])`)
+
+// aiPipeCheckText is the text the pipe-into-shell patterns look at. Text inside single
+// quotes is an argument (an awk program, a grep or sed pattern), not a pipeline: in
+// getent passwd | awk -F: '$7 ~ /(bash|sh)$/' the "|sh" is part of a regular expression.
+// When the line also has a command that runs its string arguments as code, the quoted
+// text stays in (fail-closed, as before).
+func aiPipeCheckText(cmd, norm string) string {
+	var b strings.Builder
+	inSingle := false
+	for _, r := range cmd {
+		switch {
+		case r == '\'':
+			inSingle = !inSingle
+			b.WriteRune(' ')
+		case inSingle:
+			b.WriteRune(' ')
+		default:
+			b.WriteRune(r)
+		}
+	}
+	masked := b.String()
+	if inSingle || reRunsStrings.MatchString(masked) {
+		return norm
+	}
+	return strings.ReplaceAll(masked, `"`, "")
 }
 
 // aiDestructiveComposite catches constructs whose target or effect is only clear from the

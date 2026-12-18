@@ -1065,7 +1065,7 @@ func (s *aiSession) CallTool(ctx context.Context, call aiToolCall) aiToolResult 
 		if aiRuleIsDestructive(dec.Rule) || dec.Rule == "nested" {
 			s.audit(nil, "ai.destructive_blocked", map[string]interface{}{"tool": call.Name, "rule": dec.Rule,
 				"command": redactText(truncateStr(nonEmpty(pl.Act.Command, pl.Display), 500))})
-			aiBlastDestructiveBlock(s.UserID, s.Username, s.TokenID, dec.Rule)
+			aiBlastDestructiveBlock(s.UserID, s.Username, s.TokenID, dec.Rule, nonEmpty(pl.Act.Command, pl.Display))
 		}
 		return fail("Denied by WRM: " + dec.Reason + "." + aiDenyHint(dec) + " Do not try to work around this; explain to the user what you would need.")
 	case aiApprove:
@@ -1173,32 +1173,43 @@ var mcpAutoMu sync.Mutex
 
 // Cross-server blast-radius budget for blocked destructive actions. Repeated attempts in a
 // short window raise an administrator alert and throw the global AI kill switch.
+// The same command refused on several servers at once (an AI fanning one check out to many
+// connections) counts once: the budget counts distinct blocked commands per user.
+type aiBlastHit struct {
+	at  time.Time
+	key string
+}
+
 var aiBlast = struct {
 	sync.Mutex
-	hits    map[int][]time.Time
+	hits    map[int][]aiBlastHit
 	alerted map[int]time.Time
-}{hits: map[int][]time.Time{}, alerted: map[int]time.Time{}}
+}{hits: map[int][]aiBlastHit{}, alerted: map[int]time.Time{}}
 
 const aiBlastLimit = 5
 
 var aiBlastWindow = 2 * time.Minute
 
-func aiBlastDestructiveBlock(userID int, username string, tokenID int64, rule string) {
+func aiBlastDestructiveBlock(userID int, username string, tokenID int64, rule, command string) {
 	if userID <= 0 {
 		return
 	}
 	now := time.Now()
+	key := rule + "\x00" + strings.Join(strings.Fields(command), " ")
 	aiBlast.Lock()
 	cut := now.Add(-aiBlastWindow)
 	list := aiBlast.hits[userID][:0]
-	for _, t := range aiBlast.hits[userID] {
-		if t.After(cut) {
-			list = append(list, t)
+	distinct := map[string]bool{}
+	for _, h := range aiBlast.hits[userID] {
+		if h.at.After(cut) {
+			list = append(list, h)
+			distinct[h.key] = true
 		}
 	}
-	list = append(list, now)
+	list = append(list, aiBlastHit{at: now, key: key})
+	distinct[key] = true
 	aiBlast.hits[userID] = list
-	n := len(list)
+	n := len(distinct)
 	fire := n >= aiBlastLimit && now.Sub(aiBlast.alerted[userID]) > aiBlastWindow
 	if fire {
 		aiBlast.alerted[userID] = now
