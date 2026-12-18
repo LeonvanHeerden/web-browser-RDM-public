@@ -1,11 +1,24 @@
-## Web Remote Manager PRO v14.28.0 - Admin diagnostics and readiness
+## Web Remote Manager PRO v14.29.0 - Plan mode for the AI assistant
 
 ### Added
+
+- **Plan mode:** tick **Plan first** when starting the assistant (on by default) and the assistant first proposes a plan: a summary and numbered steps with target, expected effect and risk class. Approve, edit or deny the plan in the chat card; an approved plan is executed step by step through the normal tools, where changes still need approval and destructive rules stay in force.
+- **Plan API:** `POST /api/ai/sessions/{id}/plan`, events `plan_required` / `plan_resolved`, session view fields `plan_mode`, `plan_state` and `plan`; audited plan lifecycle.
+
+### Upgrade
+
+Use WRM's update action or replace the executable/container with the matching [v14.29.0](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.29.0) download. See [UPGRADING](docs/UPGRADING.md).
+
+[Full changelog](CHANGELOG.md)
+
+## Included from v14.28.0 - Admin diagnostics and readiness
+
+#### Added
 
 - **Admin panel → Diagnostics:** runs the read-only `wrm doctor` checks inside WRM (data directory, database quick_check, encryption key, web server, HTTPS, guacd) with status, details and a fix for every warning or failure, plus uptime, database size, data directory, Go version and goroutines. **Run checks again** and **Copy JSON**; secrets are never included.
 - **`/healthz` readiness:** reports `ready` and `checks` for database, encryption key and data directory next to `status` and `version`; a missing key or data directory answers 503 with `ready:false`.
 
-### Upgrade
+#### Upgrade
 
 Use WRM's update action or replace the executable/container with the matching [v14.28.0](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.28.0) download. See [UPGRADING](docs/UPGRADING.md).
 
