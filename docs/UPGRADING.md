@@ -2,6 +2,11 @@
 
 In general: replace the executable, AppImage or container image and keep the database and the encryption key. Database changes are additive, so the previous version still starts on the database after an upgrade. The notes below list what changes per version, newest first; see also the [changelog](../CHANGELOG.md).
 
+## Upgrading from v14.29.0
+
+- No database migrations or setting changes.
+- The command palette (`Ctrl/Cmd+K`) now also lists open windows and layout panels; choosing a window focuses it and choosing a panel shows or activates it. No new endpoint or permission is added (it uses the existing window focus and layout functions).
+
 ## Upgrading from v14.28.0
 
 - No database migrations or setting changes.
