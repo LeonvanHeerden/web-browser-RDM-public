@@ -1408,6 +1408,12 @@ details.help summary { cursor: pointer; color: var(--accent); font-weight: 600; 
 #modal-conn .modal { width: min(720px, calc(calc(100vw / var(--uiz, 1)) - 24px)); max-height: calc(calc(100vh / var(--uiz, 1)) - 24px); overflow-y: auto; }
 .conn-proto-badge.http, .conn-proto-badge.https { background: rgba(var(--purple-rgb),.14); color: var(--purple-t); }
 .conn-route { flex: none; font-size: 11px; color: var(--text3); cursor: help; }
+.conn-pin { flex: none; background: none; border: 0; padding: 0 2px; margin-left: auto; font-size: 11px; line-height: 1; color: var(--text3); cursor: pointer; opacity: 0; }
+.conn-item:hover .conn-pin, .conn-item:focus-within .conn-pin, .conn-pin.on { opacity: .9; }
+.conn-pin.on { color: var(--yellow, #f59e0b); }
+.conn-pin:hover { opacity: 1; }
+@media (pointer: coarse) { .conn-pin { opacity: .75; } }
+.tree-section-label .pin-count { margin-left: 4px; opacity: .7; }
 .conn-tun { flex: none; font-size: 10px; opacity: .55; cursor: pointer; filter: grayscale(1); }
 .conn-tun.on { opacity: 1; filter: none; }
 .tun-box { border: 1px solid var(--border2); border-radius: 10px; padding: 8px 12px; margin: 6px 0 10px; background: rgba(0,0,0,.12); }
@@ -7199,6 +7205,14 @@ Object.assign(LANGS.hr, {
   mr_remove: 'Ukloni pravilo', mr_add: 'Dodaj pravilo', mr_save: 'Spremi pravila', mr_need_mode: 'Odaberi barem jedan način rada za svako pravilo',
   mcp_approval_gone: 'Taj zahtjev za odobrenje više ne čeka (odgovoren je ili je istekao).',
 });
+Object.assign(LANGS.en, {
+  conn_pin: 'Pin to top', conn_unpin: 'Unpin', conn_pinned: 'Pinned', conn_recent: 'Recent',
+  conn_pin_t: 'Pin this connection to the top of the sidebar (only you see it, in this browser).',
+});
+Object.assign(LANGS.hr, {
+  conn_pin: 'Pričvrsti na vrh', conn_unpin: 'Otkvači', conn_pinned: 'Pričvršćeno', conn_recent: 'Nedavno',
+  conn_pin_t: 'Pričvrsti ovu vezu na vrh bočne trake (vidiš samo ti, u ovom pregledniku).',
+});
 function t(k) { return (LANGS[currentLang] && LANGS[currentLang][k]) || (LANGS.en && LANGS.en[k]) || k; }
 function applyLang() {
   document.documentElement.lang = currentLang === 'hr' ? 'hr' : 'en';
@@ -8199,6 +8213,23 @@ function renderTree() {
     wrap.appendChild(ql);
     quick.forEach(c => wrap.appendChild(makeConnItem(c)));
   }
+  const pinIds = pinnedConns();
+  const pinnedList = pinIds.map(id => conns.find(c => c.id === id && !c.temporary)).filter(c => c && visible(c));
+  if (pinnedList.length) {
+    const pl = document.createElement('div');
+    pl.className = 'tree-section-label';
+    pl.textContent = '📌 ' + t('conn_pinned') + ' (' + pinnedList.length + ')';
+    wrap.appendChild(pl);
+    pinnedList.forEach(c => wrap.appendChild(makeConnItem(c)));
+  }
+  const recentList = recentConnIds().map(id => conns.find(c => c.id === id && !c.temporary)).filter(c => c && !pinIds.includes(c.id) && visible(c)).slice(0, 5);
+  if (recentList.length) {
+    const rl = document.createElement('div');
+    rl.className = 'tree-section-label';
+    rl.textContent = '🕘 ' + t('conn_recent');
+    wrap.appendChild(rl);
+    recentList.forEach(c => wrap.appendChild(makeConnItem(c)));
+  }
   const myLabel = document.createElement('div');
   myLabel.className = 'tree-section-label';
   myLabel.textContent = t('my_connections');
@@ -8370,6 +8401,31 @@ function appendSharedFolderTree(container, folderList, connList, makeItem, folde
   connList.filter(c => !c.folder_id || !ids.has(c.folder_id)).forEach(c => container.appendChild(makeItem(c)));
 }
 
+// Pinned and recent connections (v14.31.0): remembered per user in this browser only.
+function connPrefsKey(prefix) { return prefix + ((typeof currentUser !== 'undefined' && currentUser && currentUser.id) || 0); }
+function connIdPrefs(prefix, max) {
+  try { const v = JSON.parse(localStorage.getItem(connPrefsKey(prefix)) || '[]'); return Array.isArray(v) ? v.filter(Number.isInteger).slice(0, max) : []; } catch (_) { return []; }
+}
+function pinnedConns() { return connIdPrefs('wrm_pin_conns_', 100); }
+function isConnPinned(id) { return pinnedConns().includes(id); }
+function togglePinConn(id) {
+  const list = pinnedConns(), i = list.indexOf(id);
+  const pinned = i < 0;
+  if (pinned) list.unshift(id); else list.splice(i, 1);
+  try { localStorage.setItem(connPrefsKey('wrm_pin_conns_'), JSON.stringify(list.slice(0, 100))); } catch (_) {}
+  renderTree();
+  if (typeof showToast === 'function') showToast(t(pinned ? 'conn_pinned' : 'conn_unpin'), 'success', 1600);
+}
+function recentConnIds() { return connIdPrefs('wrm_recent_conns_', 6); }
+function markConnRecent(id) {
+  if (!id) return;
+  const c = (typeof conns !== 'undefined' ? conns : []).find(x => x.id === id);
+  if (c && c.temporary) return;
+  const list = recentConnIds().filter(x => x !== id);
+  list.unshift(id);
+  try { localStorage.setItem(connPrefsKey('wrm_recent_conns_'), JSON.stringify(list.slice(0, 6))); } catch (_) {}
+}
+
 function makeConnItem(c) {
   const el = document.createElement('div');
   el.className = 'conn-item' + (selectedConns.has(c.id) ? ' selected' : '');
@@ -8383,7 +8439,7 @@ function makeConnItem(c) {
     (c.temporary ? `<span class="quick-act" title="${esc(t('quick_save'))}" onclick="event.stopPropagation(); openConnModal(${c.id})">💾</span><span class="quick-act" title="${esc(t('quick_remove'))}" onclick="event.stopPropagation(); removeQuick(${c.id})">✕</span>` : '') +
     (c.route ? `<span class="conn-route" title="${esc(t('via') + ' ' + c.route)}">⤳</span>` : '') +
     (c.tunnels ? `<span class="conn-tun ${tunRun ? 'on' : ''}" title="${esc(t('tun_count_title').replace('{n}', c.tunnels).replace('{r}', tunRun))}" onclick="event.stopPropagation(); openTunnelsPanel(${c.id})">🔀</span>` : '') +
-    `<span class="conn-host">${esc(c.host)}</span>`;
+    `<span class="conn-host">${esc(c.host)}</span>` + (c.temporary ? '' : `<button type="button" class="conn-pin${isConnPinned(c.id) ? ' on' : ''}" title="${esc(t(isConnPinned(c.id) ? 'conn_unpin' : 'conn_pin_t'))}" aria-label="${esc(t(isConnPinned(c.id) ? 'conn_unpin' : 'conn_pin'))}" onclick="event.stopPropagation(); togglePinConn(${c.id})">★</button>`);
   el.title = (c.username ? c.username + '@' : '') + c.host + (c.route ? '\n' + t('via') + ' ' + c.route : '') + ((c.tags || []).length ? '\n🏷 ' + c.tags.join(', ') : '') + (isWebConn(c) ? '\n' + t('web_dblclick') : '') + (st ? '\n' + statusTitle(st) : '');
   el.dataset.connId = c.id;
   const envTag = (c.tags || []).find(x => x.startsWith('env:'));
@@ -8406,6 +8462,7 @@ function makeConnItem(c) {
   const openConnItem = () => {
     selectedConns.clear();
     closeDrawers();
+    markConnRecent(c.id);
     if (isWebConn(c)) { openWebConn(c); return; }
     if (deskBlocked(c)) { showToast(t('ux_desk_off'), 'warning', 6000); return; }
     const wo = addWindow();
@@ -8587,6 +8644,7 @@ function buildWinOptions(mode) {
 function showConnCtx(x, y, conn) {
   const menu = document.getElementById('dyn-ctx-menu');
   const web = isWebConn(conn);
+  const pinNow = isConnPinned(conn.id);
   const tunRunning = tunnelState.tunnels.some(v => v.conn_id === conn.id && v.running && !v.ephemeral);
   const pol = (currentUser && currentUser.policy) || {};
   const netTools = pol.network_tools !== false;
@@ -8623,6 +8681,7 @@ function showConnCtx(x, y, conn) {
     <div class="ctx-item" onclick="closeAllCtx(); openNotes(${conn.id})">📝 ${esc(t('notes_title'))}</div>
     ${conn.protocol !== 'SERIAL' && netTools ? `<div class="ctx-item" onclick="closeAllCtx(); openTools({target: ${jsq(conn.host)}, tool: 'ports'})">🔍 ${esc(t('tools_check_ports'))}</div>` : ''}
     <div class="ctx-item" onclick="closeAllCtx(); checkStatusNow([${conn.id}])">🔄 ${esc(t('st_check_now'))}</div>
+    <div class="ctx-item" onclick="closeAllCtx(); togglePinConn(${conn.id})">📌 ${esc(t(pinNow ? 'conn_unpin' : 'conn_pin'))}</div>
     <div class="ctx-item" onclick="closeAllCtx(); window.wrmConnDiag && wrmConnDiag.diagnose(conns.find(x => x.id === ${conn.id}) || null)">🩺 ${esc(t('cd_menu'))}</div>
     <div class="ctx-item" onclick="closeAllCtx(); openConnModal(${conn.id})">${t('edit_connection')}</div>
     <div class="ctx-item" onclick="closeAllCtx(); openMoveModal('conn', ${conn.id})">${esc(t('move_to_folder'))}</div>

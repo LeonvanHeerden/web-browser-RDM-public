@@ -1,4 +1,4 @@
-## Web Remote Manager PRO v14.31.0 - AI profiles and simpler approvals
+## Web Remote Manager PRO v14.32.0 - AI profiles and simpler approvals
 
 ### Added
 
@@ -9,8 +9,22 @@
 
 - **No more typing lists:** allowed modes, scopes and provider kinds are checkboxes; mode rules are added row by row;
 - **Cleanup of files in /:** `find / -maxdepth 1 -type f -name '…' -delete` asks for an approval instead of being refused; recursive deletes of / and system trees stay refused, and the AI no longer suggests full access for them.
+- **No more false alarms on filters:** an `awk`/`grep` pattern such as `/(bash|sh)$/` is no longer taken for piping into a shell, and the same refused command on many servers counts once toward the AI kill switch.
 
 ### Upgrade
+
+Use WRM's update action or replace the executable/container with the matching [v14.32.0](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.32.0) download. See [UPGRADING](docs/UPGRADING.md).
+
+[Full changelog](CHANGELOG.md)
+
+## Included from v14.31.0 - Pinned and recent connections in the sidebar
+
+#### Added
+
+- **Pinned connections:** click the star on a connection or right-click → **Pin to top** / **Unpin**; pinned connections stay in a **Pinned** section at the top of the sidebar.
+- **Recent connections:** the **Recent** section lists the last connections you opened, including openings from the command palette. Both lists follow the active search/tag/status filters and are kept per user in this browser only (no secrets).
+
+#### Upgrade
 
 Use WRM's update action or replace the executable/container with the matching [v14.31.0](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.31.0) download. See [UPGRADING](docs/UPGRADING.md).
 

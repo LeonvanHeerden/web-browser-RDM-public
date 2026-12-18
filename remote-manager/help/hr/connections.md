@@ -26,6 +26,7 @@ Upišite `korisnik@host:port` (ili `rdp://…`, `vnc://…`, `https://…`) u **
 - Desni klik na vezu: otvori, uredi, dupliciraj, podijeli, mrežni alati, tuneli, bilješke, obriši.
 
 ## Pronalaženje servera
+- **Pričvršćeno i nedavno:** kliknite zvjezdicu na vezi (ili desni klik → **Pričvrsti na vrh**) da ostane u odjeljku **Pričvršćeno** na vrhu bočne trake; odjeljak **Nedavno** prikazuje posljednje veze koje ste otvorili. Oboje se pamti po korisniku samo u ovom pregledniku.
 - Okvir za **pretragu** filtrira po imenu, hostu, korisniku i oznakama (`#env:prod`).
 - **🏷 Traka oznaka** filtrira po oznakama; veze s `env:prod` dobivaju crvenu oznaku **PROD**.
 - Svjetlo pokraj svake veze: 🟢 radi, 🟡 sporo, 🔴 ne radi (zadržite miš za razlog). Crvena traka navodi samo servere koji ne rade.

@@ -1,4 +1,4 @@
-## [14.31.0] - 2026-12-18
+## [14.32.0] - 2026-12-18
 
 ### Added
 - **AI profiles (roles for AI access).** One choice per user instead of hand-written scope and mode lists: `policy` (By the AI policies, the default and the previous behaviour), `observer` (read-only; logs, read-only commands, storage reads, chains), `rookie` (read-only and ask; changes with an approval, deleting commands refused with rule `profile_no_delete`, no `storage_delete`), `operator` (read-only, ask and automatic; every scope except full access and addon management) and `god` (every scope including `full_access` and `addons.manage` for administrators; every change still asks). A profile replaces `ai_modes` / `ai_mcp_modes`, `ai_mcp_scopes`, `ai_mcp_elicitation` and the full access switches for its user; mode rules, the kill switch, the user's AI switch and the core destructive class still apply, and Business/Enterprise security levels cap profiles (no full access, automatic mode or approvals in the AI app).
@@ -13,9 +13,21 @@
 
 - The MCP janitor revokes AI connections that no longer fit their user's profile (for example after the default profile or the security level changed).
 
+- An `awk`, `grep` or `sed` pattern in single quotes (for example `/(bash|sh)$/`) is no longer read as piping into a shell (`pipe_shell`), unless the line also runs quoted text as code (`sh -c`, `eval`, `ssh host '…'`, `xargs` …).
+- The blast-radius kill switch counts distinct refused commands: the same command refused on many servers at once counts once.
+
 ### Tests
-- `remote-manager/v14310_ai_profiles_test.go` (policy profile unchanged, rookie modes/scopes/no-delete refusals and hints, grant revocation on a narrowed profile, god full access without the global switch, security level caps, bounded find asks while unbounded/system/log trees stay refused, approval links); `ai_policy_test.go` covers `delete_top_files`.
+- `remote-manager/v14320_ai_profiles_test.go` (policy profile unchanged, rookie modes/scopes/no-delete refusals and hints, grant revocation on a narrowed profile, god full access without the global switch, security level caps, bounded find asks while unbounded/system/log trees stay refused, approval links); `ai_policy_test.go` covers `delete_top_files`.
 - Help (en/hr) `ai-profiles`, README, CHANGELOG, RELEASE_NOTES, UPGRADING updated.
+
+## [14.31.0] - 2026-12-18
+
+### Added
+- **Pinned and recent connections in the sidebar (UX-06 continuation).** A star button on every saved connection (and **Pin to top** / **Unpin** in the connection context menu) keeps it in a **Pinned** section at the top of the sidebar; a **Recent** section lists the last few connections you opened (double-click, mobile tap or via the command palette). Both lists respect the active search, tag and down-only filters, stay per user in this browser only (`localStorage` keys `wrm_pin_conns_<user id>` and `wrm_recent_conns_<user id>`) and never store secrets; temporary quick connections are not added to Recent.
+- en/hr strings and help text for pinned/recent connections; the connection context menu shows the current pin state.
+
+### Tests
+- `node tools/check-ui.js` (syntax and en/hr keys) and the wiki/node test suites in CI; the feature reuses the existing `renderTree`, connection opening and palette code paths.
 
 ## [14.30.0] - 2026-12-18
 
