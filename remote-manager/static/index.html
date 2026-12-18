@@ -2410,6 +2410,10 @@ details.help summary { cursor: pointer; color: var(--accent); font-weight: 600; 
     </div>
     <div class="tab-intro" id="settings-intro"></div>
     <div class="tab-pane active" id="st-general">
+      <div class="setting-row" id="ui-mode-row">
+        <div><div class="setting-label" data-i18n="ui_mode_lbl">Interface mode</div><div class="setting-desc" id="ui-mode-desc" data-i18n="ui_mode_desc">Simple keeps daily work and hides advanced tabs, rare settings and raw audit filters; Advanced shows everything.</div></div>
+        <div class="setting-control"><select class="setting-select" id="setting-ui-mode" onchange="window.wrmSimpleMode&&wrmSimpleMode.setMode(this.value)"><option value="simple" data-i18n="ui_mode_simple">Simple</option><option value="advanced" data-i18n="ui_mode_advanced">Advanced</option></select></div>
+      </div>
       <div class="setting-row">
         <div><div class="setting-label">Language / Jezik</div><div class="setting-desc" data-i18n="language_desc">Interface language</div></div>
         <div class="setting-control"><select class="setting-select" id="setting-lang" onchange="changeLang(this.value)"><option value="en">English</option><option value="hr">Hrvatski</option></select></div>
@@ -8113,6 +8117,7 @@ function initApp() {
     badge.textContent = currentUser.is_admin ? 'ADMIN' : 'AUDITOR';
     document.getElementById('admin-settings-row').style.display = currentUser.is_admin || currentUser.is_auditor ? '' : 'none';
     applyPolicyToUI();
+    if (window.wrmSimpleMode) wrmSimpleMode.load();
   }
   if (window.wrmLayout) wrmLayout.init();
   if (window.wrmWorkboard) wrmWorkboard.init();
@@ -9650,6 +9655,10 @@ function openAdminPanel() {
 
 function showAdminTab(tab) {
   if (!adminTabAllowed(tab)) tab = 'audit';
+  if (window.wrmSimpleMode && !wrmSimpleMode.allowsAdminTab(tab)) {
+    tab = 'overview';
+    if (typeof showToast === 'function') showToast(t('ui_mode_need_adv'), 'info', 3500);
+  }
   adminTab = tab;
   document.querySelectorAll('#admin-tabs .tab-btn').forEach(b => b.classList.toggle('active', b.dataset.tab === tab));
   const body = document.getElementById('admin-body');
@@ -10668,7 +10677,7 @@ async function adminShareDelete(id) {
 const POLICY_GROUPS = {
   policies: [
     ['pg_accounts', ['registration', 'require_https', 'hsts', 'require_2fa', 'password_min_length', 'login_max_failures', 'session_idle_hours', 'session_max_days', 'require_step_up', 'step_up_minutes', 'break_glass_ips', 'cli_password_reset']],
-    ['pg_appearance', ['appearance_default_theme', 'appearance_lock', 'appearance_custom_css']],
+    ['pg_appearance', ['ui_mode_lock', 'appearance_default_theme', 'appearance_lock', 'appearance_custom_css']],
     ['pg_screen_lock', ['screen_lock_mode', 'screen_lock_max_minutes', 'screen_lock_pin', 'screen_lock_max_failures']],
     ['pg_sso', ['local_login', 'oidc_revalidate_minutes', 'oidc_unverified_hours']],
     ['pg_connections', ['host_key_policy', 'allow_server_keys', 'max_upload_mb', 'allow_secret_export', 'bitwarden', 'bitwarden_idle_minutes']],
@@ -18991,6 +19000,10 @@ function openSettings(tab) {
 }
 
 function showSettingsTab(id) {
+  if (window.wrmSimpleMode && !wrmSimpleMode.allowsSettingsTab(id)) {
+    id = 'st-general';
+    if (typeof showToast === 'function') showToast(t('ui_mode_need_adv'), 'info', 3500);
+  }
   document.querySelectorAll('#settings-tabs .tab-btn').forEach(b => b.classList.toggle('active', b.dataset.tab === id));
   document.querySelectorAll('#modal-settings .tab-pane').forEach(p => p.classList.toggle('active', p.id === id));
   setTabIntro('settings-intro', 'stin_' + id.slice(3));
@@ -20851,6 +20864,7 @@ function toggleUserMenu(ev) {
     add('🎨', t('tab_appearance'), () => openSettings('st-appearance'));
     if (window.wrmHelp) add('❓', t('help_lbl'), () => openHelp());
   }
+  if (window.wrmSimpleMode && !wrmSimpleMode.locked()) add('⇄', t(wrmSimpleMode.isSimple() ? 'ui_mode_switch_adv' : 'ui_mode_switch_simple'), () => wrmSimpleMode.toggle());
   const items = ['btn-shares', 'btn-lock', 'btn-logout'].map(id => document.getElementById(id)).filter(b => b && b.style.display !== 'none');
   if (items.length) {
     const sep = document.createElement('div'); sep.className = 'tbm-sep'; m.appendChild(sep);
@@ -20890,6 +20904,7 @@ document.addEventListener('keydown', e => {
 <script src="/static/ai_rail.js"></script>
 <script src="/static/activity_center.js"></script>
 <script src="/static/home.js"></script>
+<script src="/static/simple_mode.js"></script>
 <script src="/static/conn_diag.js"></script>
 <script src="/static/admin_diag.js"></script>
 <script src="/static/shareteam.js"></script>
