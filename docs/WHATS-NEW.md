@@ -2,6 +2,10 @@
 
 The [README](../README.md) shows the five latest versions. Earlier highlights are kept here, newest first; every change is in the [changelog](../CHANGELOG.md), and upgrade notes per version are in [UPGRADING.md](UPGRADING.md).
 
+## What's new in v14.30.0
+
+**Window switcher and panel launcher in the command palette.** `Ctrl/Cmd+K` now also lists every open window — terminal, files, remote desktop, web and addon windows — with its mode, connection state (connected, connecting, reconnecting, disconnected, error) and focus marker; Enter brings it to the front. The palette lists the layout panels with their place too and choosing one activates it or shows it when it was hidden. Recent items remember windows and panels just like actions and connections.
+
 ## What's new in v14.29.0
 
 **Plan mode for the AI assistant.** Tick **Plan first** in the assistant setup (on by default) and the assistant first proposes a structured plan — summary and numbered steps with target, expected effect and a risk class — without calling any tool. The plan appears as a card in the chat: **Approve plan**, **Deny** or **Edit plan** the summary and steps. After approval the assistant executes the plan step by step through the normal tools; every change still follows the session mode and asks for approval, and destructive rules and step-up stay in force. Plan approval never auto-approves a tool call. Plan mode works in the assistant panel, with `POST /api/ai/sessions/{id}/plan` and `plan_required` / `plan_resolved` events.
