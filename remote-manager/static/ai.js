@@ -351,6 +351,24 @@ Object.assign(LANGS.hr, {
   aip_apps_btn: 'AI veze', aip_apps_off: 'Administrator je isključio AI veze preko MCP-a.', aip_sessions: 'Moje AI sesije', aip_sessions_d: 'Sve tvoje AI sesije (asistent, asistenti za logove i datoteke, OpenCode, AI aplikacije) su u panelu 🧠 AI sesije pokraj Sesija: otvori, nastavi, spremi ili izvezi.',
   aip_sessions_btn: 'Prikaži AI sesije', ai_resumed_steps: '{n} ranijih koraka AI aplikacije', p_ai_keep_saved_sessions: 'Čuvaj spremljene AI sesije', p_ai_keep_saved_sessions_d: 'Sesije koje je korisnik spremio (☆ u AI sesijama) čuvaju se i nakon roka čuvanja transkripata. Isključi da se sve sesije brišu nakon roka.',
 });
+Object.assign(LANGS.en, {
+  ai_plan: 'Plan first', ai_plan_d: 'The assistant proposes a plan (steps, targets, expected effects) and waits for your approval or edit before it uses any tool. A destructive step in an approved plan still needs the normal approval and rules.',
+  ai_plan_chip: 'Plan', ai_plan_title: 'Plan', ai_plan_wait: 'Waiting for your approval',
+  ai_plan_approve: 'Approve plan', ai_plan_deny: 'Deny', ai_plan_edit: 'Edit plan', ai_plan_save: 'Save and approve', ai_plan_cancel: 'Cancel',
+  ai_plan_edit_note: 'Change the steps if needed; the changed plan is what the assistant will follow.',
+  ai_plan_need_step: 'The plan needs at least one step with a title.', ai_plan_summary: 'Plan summary', ai_plan_step: 'Step', ai_plan_target: 'Target or server', ai_plan_effect: 'Expected effect',
+  ai_risk_read: 'read', ai_risk_change: 'change', ai_risk_destructive: 'destructive', ai_risk_unknown: 'opaque',
+  ai_plan_o_approved: 'Plan approved', ai_plan_o_denied: 'Plan denied', ai_plan_o_timeout: 'Plan expired', ai_plan_o_cancelled: 'Plan cancelled',
+});
+Object.assign(LANGS.hr, {
+  ai_plan: 'Prvo plan', ai_plan_d: 'Asistent predlaže plan (koraci, ciljevi, očekivani učinci) i čeka tvoje odobrenje ili uređivanje prije nego što upotrijebi bilo koji alat. Razoran korak u odobrenom planu i dalje traži uobičajeno odobrenje i pravila.',
+  ai_plan_chip: 'Plan', ai_plan_title: 'Plan', ai_plan_wait: 'Čeka tvoje odobrenje',
+  ai_plan_approve: 'Odobri plan', ai_plan_deny: 'Odbij', ai_plan_edit: 'Uredi plan', ai_plan_save: 'Spremi i odobri', ai_plan_cancel: 'Odustani',
+  ai_plan_edit_note: 'Promijeni korake po potrebi; asistent će slijediti promijenjeni plan.',
+  ai_plan_need_step: 'Plan treba barem jedan korak s naslovom.', ai_plan_summary: 'Sažetak plana', ai_plan_step: 'Korak', ai_plan_target: 'Cilj ili server', ai_plan_effect: 'Očekivani učinak',
+  ai_risk_read: 'čitanje', ai_risk_change: 'promjena', ai_risk_destructive: 'razorno', ai_risk_unknown: 'neprozirno',
+  ai_plan_o_approved: 'Plan odobren', ai_plan_o_denied: 'Plan odbijen', ai_plan_o_timeout: 'Plan istekao', ai_plan_o_cancelled: 'Plan otkazan',
+});
 (function () {
   const $ = id => document.getElementById(id);
   const S = {}; // per window: {sid, es, seq, view, cfg, pol, busy}
@@ -407,6 +425,12 @@ Object.assign(LANGS.hr, {
 .ai-card textarea { font: 12px/1.4 var(--font-mono); min-height: 54px; width: 100%; }
 .ai-card .ai-acts { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
 .ai-card .ai-acts input { flex: 1; min-width: 120px; font-size: 11.5px; }
+.ai-plan-steps { margin: 4px 0 0; padding-left: 18px; display: flex; flex-direction: column; gap: 5px; font-size: 12px; }
+.ai-plan-steps li { line-height: 1.45; }
+.ai-plan-steps .ai-why { margin-top: 1px; }
+.ai-plan-edit { display: flex; flex-direction: column; gap: 4px; padding: 5px 0; border-top: 1px solid var(--border); }
+.ai-plan-in { width: 100%; box-sizing: border-box; font-size: 11.5px; padding: 4px 6px; background: var(--bg3); color: var(--text); border: 1px solid var(--border2); border-radius: 5px; }
+.ai-plan-summary { margin-bottom: 5px; font-weight: 600; }
 .ai-diff .a { color: var(--green-t); } .ai-diff .d { color: var(--red-t); } .ai-diff .h { color: var(--accent-t); }
 .ai-card details summary { cursor: pointer; font-size: 11px; color: var(--text2); }
 .ai-setup { display: flex; flex-direction: column; gap: 9px; font-size: 12px; }
@@ -720,6 +744,8 @@ Object.assign(LANGS.hr, {
         <div><label>${esc(t('ai_model'))}</label><select id="ai-model-${id}"></select></div></div>
       <div><label>${esc(t('ai_mode'))}</label><select id="ai-mode-${id}" onchange="wrmAI.modeHelp(${id})">${pol.allowed_modes.map(m => `<option value="${m}" ${m === pol.default_mode ? 'selected' : ''}>${esc(t('ai_mode_' + m))}</option>`).join('')}</select>
         <div class="ai-see" id="ai-mode-d-${id}" style="margin-top:4px;"></div></div>
+      <label class="ai-check" title="${esc(t('ai_plan_d'))}"><input type="checkbox" id="ai-plan-${id}" checked> 📋 ${esc(t('ai_plan'))}</label>
+      <div class="ai-see">${esc(t('ai_plan_d'))}</div>
       <div id="ai-auto-${id}" style="display:none;">${autoForm('ai-a-' + id)}</div>
       ${pol.has_notes && pol.share_notes_allowed && !shared ? `<label class="ai-check"><input type="checkbox" id="ai-notes-${id}"> ${esc(t('ai_share_notes'))}</label>` : ''}
       <details><summary class="ai-see">👁 ${esc(t('ai_see'))}</summary><div id="ai-see-${id}">${seeHTML(pol.sees, provs[0] && provs[0].name, false)}</div></details>
@@ -830,7 +856,10 @@ Object.assign(LANGS.hr, {
     const body = {conn_id: wo.connId, provider_id: Number($('ai-prov-' + id).value), model: $('ai-model-' + id).value, mode,
       share_notes: !!($('ai-notes-' + id) && $('ai-notes-' + id).checked)};
     const eng = $('ai-eng-' + id);
-    if (eng && eng.value === 'opencode') { body.engine = 'opencode'; body.agent = $('ai-agent-' + id).value; body.sandbox = !!($('ai-sb-' + id) && $('ai-sb-' + id).checked); showToast(t('ai_oc_starting'), 'info', 3000); }
+    const oc = eng && eng.value === 'opencode';
+    const planEl = $('ai-plan-' + id);
+    if (!oc && planEl && planEl.checked) body.plan = true;
+    if (oc) { body.engine = 'opencode'; body.agent = $('ai-agent-' + id).value; body.sandbox = !!($('ai-sb-' + id) && $('ai-sb-' + id).checked); showToast(t('ai_oc_starting'), 'info', 3000); }
     if (mode === 'auto') {
       const a = readAuto('ai-a-' + id);
       if (!a.ok) { showToast(t('ai_auto_need_confirm'), 'warning', 4000); return; }
@@ -848,7 +877,7 @@ Object.assign(LANGS.hr, {
     if (!wo) return;
     const old = S[id] || {};
     if (old.es) old.es.close();
-    S[id] = {pol: old.pol, sid, seq: 0, ended: false, busy: false, cards: {}, pending: {}, cur: null};
+    S[id] = {pol: old.pol, sid, seq: 0, ended: false, busy: false, cards: {}, pending: {}, cur: null, plan: null, planEditing: false, planDone: '', planDoneBy: ''};
     const body = $('aib-' + id);
     body.innerHTML = `<div class="ai-bar" id="ai-bar-${id}"></div><div class="ai-pend" id="ai-pend-${id}" style="display:none;"></div>`;
     $('aipk-' + id).style.display = '';
@@ -860,7 +889,7 @@ Object.assign(LANGS.hr, {
     if(wo.pendingAIContext){$('ai-in-'+id).value=wo.pendingAIContext;wo.pendingAIContext='';}
     const es = wrmAIEvents.open(sid);
     S[id].es = es;
-    ['session', 'user', 'assistant_start', 'thinking', 'text', 'assistant_done', 'tool_call', 'approval_required', 'approval_resolved', 'tool_result', 'mode', 'usage', 'busy', 'error', 'notice', 'ended', 'title', 'history']
+    ['session', 'user', 'assistant_start', 'thinking', 'text', 'assistant_done', 'tool_call', 'approval_required', 'approval_resolved', 'plan_required', 'plan_resolved', 'tool_result', 'mode', 'usage', 'busy', 'error', 'notice', 'ended', 'title', 'history']
       .forEach(ty => es.addEventListener(ty, ev => { try { onEvent(id, JSON.parse(ev.data)); } catch (e) { console.warn(e); } }));
     es.onerror = () => { if (S[id] && S[id].ended) es.close(); };
     indicators();
@@ -878,7 +907,7 @@ Object.assign(LANGS.hr, {
     const oc = v.transport === 'opencode';
     el.innerHTML = `<select onchange="wrmAI.setMode(${id}, this.value)" ${st.ended || oc ? 'disabled' : ''} ${oc ? `title="${esc(t('ai_oc_mode_fixed'))}"` : ''}>${MODES.filter(m => allowed.includes(m) || m === v.mode).map(m => `<option value="${m}" ${m === v.mode ? 'selected' : ''}>${esc(t('ai_mode_' + m))}</option>`).join('')}</select>
       ${v.title || st.title ? `<b class="ai-title" title="${esc(t('ai_rename'))}" style="cursor:pointer;max-width:16em;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" onclick="wrmAI.rename(${id})">${esc(v.title || st.title)}</b>` : ''}
-      <span>${oc ? `⬛ OpenCode · ${esc(v.agent || 'build')}${v.sandbox ? ' · 🐳 ' + esc(t('ai_oc_sb_on')) : ''} · ` : ''}${esc(v.provider)} · ${esc(v.model)}${auto}</span><span style="margin-left:auto;" id="ai-use-${id}"></span>`;
+      <span>${oc ? `⬛ OpenCode · ${esc(v.agent || 'build')}${v.sandbox ? ' · 🐳 ' + esc(t('ai_oc_sb_on')) : ''} · ` : ''}${v.plan_mode ? `<span class="pill info" title="${esc(t('ai_plan_d'))}">${esc(t('ai_plan_chip'))}</span> · ` : ''}${esc(v.provider)} · ${esc(v.model)}${auto}</span><span style="margin-left:auto;" id="ai-use-${id}"></span>`;
     usage(id);
     const pm = $('aipm-' + id);
     pm.style.display = ''; pm.textContent = t('ai_mode_' + v.mode);
@@ -960,7 +989,7 @@ Object.assign(LANGS.hr, {
     st.seq = ev.seq;
     const d = ev.data || {};
     switch (ev.type) {
-      case 'session': st.view = d; st.ended = d.ended; bar(id); (d.pending || []).forEach(a => approvalUI(id, a)); break;
+      case 'session': st.view = d; st.ended = d.ended; bar(id); (d.pending || []).forEach(a => approvalUI(id, a)); if (d.plan && d.plan_state === 'pending' && !$('aiplan-' + id)) planUI(id, d.plan); break;
       case 'user': workLogDone(id); add(id, `<div class="ai-msg user">${esc(d.text)}</div>`); break;
       case 'assistant_start': st.cur = null; st.think = null; workLog(id); break;
       case 'thinking': {
@@ -983,6 +1012,7 @@ Object.assign(LANGS.hr, {
         if (!st.cur) { st.cur = add(id, `<div class="ai-msg assistant"></div>`); st.curText = ''; }
         st.curText += d.delta; st.cur.textContent = st.curText; scrollEnd(id); break;
       case 'assistant_done':
+        if (d.plan_first) { if (st.cur) st.cur.remove(); st.cur = null; st.think = null; workLogDone(id); break; }
         if (d.text) { if (!st.cur) st.cur = add(id, `<div class="ai-msg assistant"></div>`); st.cur.innerHTML = md(d.text); }
         else if (st.cur && d.text === '') st.cur.remove(); // parsed tool JSON has no final assistant text
         if (d.text && d.stop === 'tool_use') workLogStep(id, '💬 ' + String(d.text).replace(/\s+/g, ' ').slice(0, 300));
@@ -1001,6 +1031,15 @@ Object.assign(LANGS.hr, {
         st.cards[d.call_id] = el; break;
       }
       case 'approval_required': approvalUI(id, d.session_id ? Object.assign({}, d.approval, {session_id: d.session_id}) : d.approval); break;
+      case 'plan_required': planUI(id, d.plan); break;
+      case 'plan_resolved': {
+        st.planDone = ['approved', 'denied', 'timeout', 'cancelled'].includes(d.outcome) ? d.outcome : 'denied';
+        st.planDoneBy = d.by || '';
+        st.planEditing = false;
+        if (d.plan) st.plan = d.plan;
+        if (st.plan) renderPlan(id);
+        indicators(); break;
+      }
       case 'approval_resolved': {
         if (d.approval_id && window.wrmAiAlertDone) wrmAiAlertDone('approval-' + d.approval_id);
         if (st.pending && d.approval_id) delete st.pending[d.approval_id];
@@ -1053,6 +1092,94 @@ Object.assign(LANGS.hr, {
         if (st.view) st.view.ended = true;
         bar(id); indicators(); break;
     }
+  }
+
+  // ── plan mode card (v14.29.0) ─────────────────────────────────────────────
+  function planBodyHTML(plan, editing) {
+    plan = plan || {};
+    const steps = Array.isArray(plan.steps) ? plan.steps : [];
+    const risks = ['read', 'change', 'destructive', 'unknown'];
+    if (editing) {
+      const rows = steps.map((s, i) => {
+        const r = s.risk || 'unknown';
+        return `<div class="ai-plan-edit" data-i="${i}">
+          <input class="ai-plan-in" data-f="title" value="${esc(s.title || '')}" placeholder="${esc(t('ai_plan_step'))}">
+          <input class="ai-plan-in" data-f="target" value="${esc(s.target || '')}" placeholder="${esc(t('ai_plan_target'))}">
+          <input class="ai-plan-in" data-f="effect" value="${esc(s.effect || '')}" placeholder="${esc(t('ai_plan_effect'))}">
+          <select class="ai-plan-in" data-f="risk">${risks.map(x => `<option value="${x}" ${r === x ? 'selected' : ''}>${esc(t('ai_risk_' + x))}</option>`).join('')}</select></div>`;
+      }).join('');
+      return `<input class="ai-plan-in ai-plan-summary" data-f="summary" value="${esc(plan.summary || '')}" placeholder="${esc(t('ai_plan_summary'))}">${rows}<div class="ai-why">${esc(t('ai_plan_edit_note'))}</div>`;
+    }
+    const rows = steps.map(s => {
+      const r = risks.includes(s.risk) ? s.risk : 'unknown';
+      const pill = r === 'destructive' ? 'bad' : r === 'change' ? 'warn' : r === 'read' ? 'ok' : '';
+      return `<li><span class="pill ${pill}">${esc(t('ai_risk_' + r))}</span> <b>${esc(s.title || '')}</b>${s.target ? ` <span class="ai-why mono">${esc(s.target)}</span>` : ''}${s.effect ? `<div class="ai-why">${esc(s.effect)}</div>` : ''}</li>`;
+    }).join('');
+    return `<div class="ai-why"><b>${esc(plan.summary || '')}</b></div>${rows ? `<ol class="ai-plan-steps">${rows}</ol>` : ''}`;
+  }
+  function renderPlan(id) {
+    const st = S[id];
+    if (!st || !st.plan) return;
+    let card = $('aiplan-' + id);
+    if (!card) {
+      card = add(id, `<div class="ai-card wait" id="aiplan-${id}">
+        <div class="ai-ch"><span class="ai-tool">📋 ${esc(t('ai_plan_title'))}</span><span class="pill warn" id="aiplan-p-${id}">${esc(t('ai_plan_wait'))}</span></div>
+        <div id="aiplan-b-${id}"></div><div class="ai-acts" id="aiplan-a-${id}"></div></div>`);
+    }
+    if (!card) return;
+    const pill = $('aiplan-p-' + id), box = $('aiplan-b-' + id), acts = $('aiplan-a-' + id);
+    if (!pill || !box || !acts) return;
+    if (st.planDone) {
+      card.classList.remove('wait');
+      pill.className = 'pill ' + (st.planDone === 'approved' ? 'ok' : 'bad');
+      pill.textContent = t('ai_plan_o_' + st.planDone);
+      box.innerHTML = planBodyHTML(st.plan, false);
+      acts.innerHTML = st.planDoneBy ? `<span class="ai-why">${esc(st.planDoneBy)}</span>` : '';
+      return;
+    }
+    card.classList.add('wait');
+    pill.className = 'pill warn';
+    pill.textContent = t('ai_plan_wait');
+    box.innerHTML = planBodyHTML(st.plan, !!st.planEditing);
+    acts.innerHTML = st.planEditing
+      ? `<button class="btn-sm" onclick="wrmAI.planSave(${id})">💾 ${esc(t('ai_plan_save'))}</button><button class="btn-sec btn-sm" onclick="wrmAI.planCancel(${id})">${esc(t('ai_plan_cancel'))}</button>`
+      : `<button class="btn-sm" onclick="wrmAI.planDecide(${id}, true)">✅ ${esc(t('ai_plan_approve'))}</button>
+         <button class="btn-sec btn-sm" onclick="wrmAI.planDecide(${id}, false)">✖ ${esc(t('ai_plan_deny'))}</button>
+         <button class="btn-sec btn-sm" onclick="wrmAI.planEdit(${id})">✏ ${esc(t('ai_plan_edit'))}</button>`;
+    scrollEnd(id);
+  }
+  function planUI(id, plan) {
+    const st = S[id];
+    if (!st) return;
+    st.plan = plan;
+    st.planEditing = false;
+    if (!st.planDone) st.planDone = '';
+    renderPlan(id);
+  }
+  async function planDecide(id, ok, editedPlan) {
+    const st = S[id], wo = winOf(id);
+    if (!st || !st.sid) return;
+    const body = {decision: ok ? 'approve' : 'deny'};
+    if (ok && editedPlan) body.plan = editedPlan;
+    try { await api('POST', `/api/ai/sessions/${st.sid}/plan${shareQ(wo)}`, body); }
+    catch (e) { showToast(e.message, 'error', 6000); return; }
+    st.planEditing = false;
+    renderPlan(id);
+  }
+  function planEdit(id) { const st = S[id]; if (!st || st.planDone) return; st.planEditing = true; renderPlan(id); }
+  function planCancel(id) { const st = S[id]; if (!st) return; st.planEditing = false; renderPlan(id); }
+  function planSave(id) {
+    const st = S[id], box = $('aiplan-b-' + id);
+    if (!st || !box) return;
+    const summary = (box.querySelector('.ai-plan-summary') || {}).value || '';
+    const steps = [...box.querySelectorAll('.ai-plan-edit')].map(el => ({
+      title: (el.querySelector('[data-f="title"]') || {}).value || '',
+      target: (el.querySelector('[data-f="target"]') || {}).value || '',
+      effect: (el.querySelector('[data-f="effect"]') || {}).value || '',
+      risk: (el.querySelector('[data-f="risk"]') || {}).value || 'unknown',
+    }));
+    if (!steps.some(s => s.title.trim())) { showToast(t('ai_plan_need_step'), 'warning', 4500); return; }
+    planDecide(id, true, {summary: summary.trim(), steps});
   }
 
   function approvalUI(id, a) {
@@ -1764,6 +1891,7 @@ Object.assign(LANGS.hr, {
   window.wrmAI = {
     md, diffHTML, reasonText, loadCfg,
     queueContext, toggle, dock, expand, start, attach, models, modeHelp, send, stop, end, decide, setMode, see, history, transcript, newSession, resume, rename, sound, pendingDetails,
+    planDecide, planEdit, planCancel, planSave,
     myKeys: id => providersDialog('user', () => { const wo = winOf(id); if (wo && !(S[id] && S[id].sid)) renderSetup(wo); else if (!wo) statusPane(); }),
     providers: scope => providersDialog(scope, provAfter), editProv, saveProv, testProv, delProv, formKind: () => formKind(),
     syncProv, awOpen, awPick, awGo, awTest, awFinish, awCopy, awOllAct, awOllUse, awOllRefresh, awPullModel, awLoadModels, awAddModel,
