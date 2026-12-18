@@ -1,3 +1,12 @@
+## [14.30.0] - 2026-12-18
+
+### Added
+- **Window switcher and panel launcher in the command palette (UX-13 start).** `Ctrl/Cmd+K` now also lists every open window (terminals, file managers, desktops, web and addon windows) with its mode, connection state (connected, connecting, reconnecting, disconnected, error) and a focus marker; Enter brings the chosen window to the front (and focuses its terminal or desktop). The palette also lists the built-in layout panels with their place, and choosing one activates it or shows it when it is hidden; no second window manager is introduced.
+- Palette groups `Open windows` and `Panels` with en/hr strings; window items get stable ids (`win:<id>`) and panel items `panel:<id>` so the recent-items list also works for them.
+
+### Tests
+- `tools/test-palette-windows.js` (open windows with mode/state/focus, addon title and reconnecting state, panel listing and show/activate action, no layout fallback, en/hr keys).
+
 ## [14.29.0] - 2026-12-18
 
 ### Added
