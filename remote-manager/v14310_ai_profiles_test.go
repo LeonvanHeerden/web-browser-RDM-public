@@ -7,11 +7,11 @@ import (
 	"time"
 )
 
-// v14.30.0: AI profiles (observer, rookie, operator, god) instead of hand-written scope and
+// v14.31.0: AI profiles (observer, rookie, operator, god) instead of hand-written scope and
 // mode lists, approvals in the AI app per profile, one-click approval links, and bounded
 // find -delete of named files directly in / asking instead of being refused.
 
-func TestV14300ProfileDefaultKeepsPolicies(t *testing.T) {
+func TestV14310ProfileDefaultKeepsPolicies(t *testing.T) {
 	e := newMCPEnv(t)
 	if got := aiProfileID(e.user.userID); got != aiProfilePolicy {
 		t.Fatalf("default profile = %q", got)
@@ -27,7 +27,7 @@ func TestV14300ProfileDefaultKeepsPolicies(t *testing.T) {
 	}
 }
 
-func TestV14300RookieNeverDeletes(t *testing.T) {
+func TestV14310RookieNeverDeletes(t *testing.T) {
 	e := newMCPEnv(t)
 	t.Setenv("WRM_AI_MCP_ELICITATION", "0")
 	code, v := e.admin.aiDo("PUT", fmt.Sprintf("/api/admin/ai/users/%d", e.user.userID), map[string]interface{}{"profile": "rookie"})
@@ -87,7 +87,7 @@ func TestV14300RookieNeverDeletes(t *testing.T) {
 	}
 }
 
-func TestV14300GodFullAccessAndLevelCaps(t *testing.T) {
+func TestV14310GodFullAccessAndLevelCaps(t *testing.T) {
 	e := newMCPEnv(t)
 	t.Setenv("WRM_AI_FULL_ACCESS", "0")
 	db.Exec(`UPDATE users SET ai_profile='god' WHERE id=?`, e.user.userID)
@@ -116,7 +116,7 @@ func TestV14300GodFullAccessAndLevelCaps(t *testing.T) {
 	}
 }
 
-func TestV14300BoundedFindDeleteAsks(t *testing.T) {
+func TestV14310BoundedFindDeleteAsks(t *testing.T) {
 	ok := []string{
 		`find / -maxdepth 1 -type f \( -name '*.m4s' -o -name '*_init.mp4' -o -name 'packager-tempfile-*' \) -delete`,
 		`find /mnt/media -maxdepth 1 -type f -name '*.tmp' -delete`,
@@ -159,7 +159,7 @@ func TestV14300BoundedFindDeleteAsks(t *testing.T) {
 	}
 }
 
-func TestV14300ApprovalLink(t *testing.T) {
+func TestV14310ApprovalLink(t *testing.T) {
 	s := &aiSession{LinkBase: "https://wrm.example.com"}
 	if l := s.approvalLink("ab_12"); l != "https://wrm.example.com/?approval=ab_12" {
 		t.Fatalf("link: %s", l)

@@ -1,4 +1,4 @@
-## Web Remote Manager PRO v14.30.0 - AI profiles and simpler approvals
+## Web Remote Manager PRO v14.31.0 - AI profiles and simpler approvals
 
 ### Added
 
@@ -11,6 +11,20 @@
 - **Cleanup of files in /:** `find / -maxdepth 1 -type f -name '…' -delete` asks for an approval instead of being refused; recursive deletes of / and system trees stay refused, and the AI no longer suggests full access for them.
 
 ### Upgrade
+
+Use WRM's update action or replace the executable/container with the matching [v14.31.0](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.31.0) download. See [UPGRADING](docs/UPGRADING.md).
+
+[Full changelog](CHANGELOG.md)
+
+## Included from v14.30.0 - Window switcher and panel launcher in the command palette
+
+#### Added
+
+- **Window switcher:** `Ctrl/Cmd+K` lists every open window (terminal, files, desktop, web, addon) with mode, connection state and focus marker; Enter focuses the chosen window.
+- **Panel launcher:** the palette lists the layout panels with their place and shows or activates the chosen panel, even when hidden.
+- Palette groups **Open windows** and **Panels** with en/hr strings.
+
+#### Upgrade
 
 Use WRM's update action or replace the executable/container with the matching [v14.30.0](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.30.0) download. See [UPGRADING](docs/UPGRADING.md).
 

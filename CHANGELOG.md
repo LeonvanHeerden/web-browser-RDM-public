@@ -1,4 +1,4 @@
-## [14.30.0] - 2026-12-18
+## [14.31.0] - 2026-12-18
 
 ### Added
 - **AI profiles (roles for AI access).** One choice per user instead of hand-written scope and mode lists: `policy` (By the AI policies, the default and the previous behaviour), `observer` (read-only; logs, read-only commands, storage reads, chains), `rookie` (read-only and ask; changes with an approval, deleting commands refused with rule `profile_no_delete`, no `storage_delete`), `operator` (read-only, ask and automatic; every scope except full access and addon management) and `god` (every scope including `full_access` and `addons.manage` for administrators; every change still asks). A profile replaces `ai_modes` / `ai_mcp_modes`, `ai_mcp_scopes`, `ai_mcp_elicitation` and the full access switches for its user; mode rules, the kill switch, the user's AI switch and the core destructive class still apply, and Business/Enterprise security levels cap profiles (no full access, automatic mode or approvals in the AI app).
@@ -11,9 +11,20 @@
 - A bounded `find DIR -maxdepth 0|1 -type f -name PATTERN … -delete` in a directory that is not a system tree (`/etc`, `/usr`, `/boot`, `/lib*` …) is no longer refused as `rm_root`: it is the new rule `delete_top_files`, which always asks for an approval (never automatic, refused in read-only) and may be approved in the AI app.
 - The AI's explanation of a refusal in the core destructive class no longer suggests turning on full access (which does not unlock that class); it suggests a bounded command or running it in a terminal.
 
+- The MCP janitor revokes AI connections that no longer fit their user's profile (for example after the default profile or the security level changed).
+
 ### Tests
-- `remote-manager/v14300_ai_profiles_test.go` (policy profile unchanged, rookie modes/scopes/no-delete refusals and hints, grant revocation on a narrowed profile, god full access without the global switch, security level caps, bounded find asks while unbounded/system/log trees stay refused, approval links); `ai_policy_test.go` covers `delete_top_files`.
+- `remote-manager/v14310_ai_profiles_test.go` (policy profile unchanged, rookie modes/scopes/no-delete refusals and hints, grant revocation on a narrowed profile, god full access without the global switch, security level caps, bounded find asks while unbounded/system/log trees stay refused, approval links); `ai_policy_test.go` covers `delete_top_files`.
 - Help (en/hr) `ai-profiles`, README, CHANGELOG, RELEASE_NOTES, UPGRADING updated.
+
+## [14.30.0] - 2026-12-18
+
+### Added
+- **Window switcher and panel launcher in the command palette (UX-13 start).** `Ctrl/Cmd+K` now also lists every open window (terminals, file managers, desktops, web and addon windows) with its mode, connection state (connected, connecting, reconnecting, disconnected, error) and a focus marker; Enter brings the chosen window to the front (and focuses its terminal or desktop). The palette also lists the built-in layout panels with their place, and choosing one activates it or shows it when it is hidden; no second window manager is introduced.
+- Palette groups `Open windows` and `Panels` with en/hr strings; window items get stable ids (`win:<id>`) and panel items `panel:<id>` so the recent-items list also works for them.
+
+### Tests
+- `tools/test-palette-windows.js` (open windows with mode/state/focus, addon title and reconnecting state, panel listing and show/activate action, no layout fallback, en/hr keys).
 
 ## [14.29.0] - 2026-12-18
 

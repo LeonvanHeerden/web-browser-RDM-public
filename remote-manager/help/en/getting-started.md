@@ -29,4 +29,4 @@ WRM PRO is one program with a web interface. It runs on a PC, a server or a Rasp
 - Error messages have a **?** too: it opens Help with the error already filled in.
 
 ## Command palette
-Press **Ctrl+K** (or **Cmd+K** on macOS), or click the search icon in the top bar. Type to find a connection, an action such as Settings or Tunnels, or a help article; use arrow keys and **Enter** to open, **Esc** to close. Recent items stay in this browser for your account. Actions keep their normal permissions and confirmations.
+Press **Ctrl+K** (or **Cmd+K** on macOS), or click the search icon in the top bar. Type to find an open window (terminal, files, desktop or addon), a panel, a connection, an action such as Settings or Tunnels, or a help article; use arrow keys and **Enter** to open, **Esc** to close. Choosing a window brings it to the front and choosing a panel shows it (even when hidden). Recent items stay in this browser for your account. Actions keep their normal permissions and confirmations.

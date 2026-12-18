@@ -29,4 +29,4 @@ WRM PRO je jedan program s web sučeljem. Radi na PC-u, serveru ili Raspberry Pi
 - Poruke o greškama imaju **?**: otvara Pomoć s već upisanom greškom.
 
 ## Paleta naredbi
-Pritisnite **Ctrl+K** (ili **Cmd+K** na macOS) ili kliknite ikonu pretrage u gornjoj traci. Upišite dio naziva veze, radnje (npr. Postavke ili Tuneli) ili članka pomoći; strelicama odaberite, **Enter** otvara, **Esc** zatvara. Nedavne stavke ostaju u ovom pregledniku za vaš račun. Radnje zadržavaju uobičajene dozvole i potvrde.
+Pritisnite **Ctrl+K** (ili **Cmd+K** na macOS) ili kliknite ikonu pretrage u gornjoj traci. Upišite dio naziva otvorenog prozora (terminal, datoteke, radna površina ili addon), panela, veze, radnje (npr. Postavke ili Tuneli) ili članka pomoći; strelicama odaberite, **Enter** otvara, **Esc** zatvara. Odabir prozora ga stavlja u prvi plan, a odabir panela ga prikazuje (i kad je skriven). Nedavne stavke ostaju u ovom pregledniku za vaš račun. Radnje zadržavaju uobičajene dozvole i potvrde.

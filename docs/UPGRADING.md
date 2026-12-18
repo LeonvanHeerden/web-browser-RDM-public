@@ -2,13 +2,18 @@
 
 In general: replace the executable, AppImage or container image and keep the database and the encryption key. Database changes are additive, so the previous version still starts on the database after an upgrade. The notes below list what changes per version, newest first; see also the [changelog](../CHANGELOG.md).
 
-## Upgrading from v14.29.0
+## Upgrading from v14.30.0
 
 - Database: new column `users.ai_profile` (text, default empty = the default profile). Additive; an older binary ignores it.
 - New setting `ai_profile_default` (`WRM_AI_PROFILE_DEFAULT`), default `policy`: every user keeps the current AI policies until an administrator picks a profile. Users with another profile get that profile's modes, scopes, approvals in the AI app and full access instead of `ai_modes` / `ai_mcp_modes` / `ai_mcp_scopes` / `ai_mcp_elicitation` / `ai_full_access*`; mode rules and the security level still narrow it.
 - Narrowing a user's profile revokes that user's AI connections whose mode or scopes the new profile does not allow; the AI app signs in again.
 - `find … -maxdepth 1 -type f -name … -delete` outside system trees now asks for an approval (rule `delete_top_files`) instead of being refused as `rm_root`. Administrators who want it refused add a pattern to `ai_blocked_commands`.
 - Approval questions and deferred results now contain a link `<WRM address>/?approval=<id>`; set `ai_mcp_public_url` if the address the AI app uses is not the one your browser uses.
+
+## Upgrading from v14.29.0
+
+- No database migrations or setting changes.
+- The command palette (`Ctrl/Cmd+K`) now also lists open windows and layout panels; choosing a window focuses it and choosing a panel shows or activates it. No new endpoint or permission is added (it uses the existing window focus and layout functions).
 
 ## Upgrading from v14.28.0
 
