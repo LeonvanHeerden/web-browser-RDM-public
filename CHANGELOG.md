@@ -1,3 +1,12 @@
+## [14.31.0] - 2026-12-18
+
+### Added
+- **Pinned and recent connections in the sidebar (UX-06 continuation).** A star button on every saved connection (and **Pin to top** / **Unpin** in the connection context menu) keeps it in a **Pinned** section at the top of the sidebar; a **Recent** section lists the last few connections you opened (double-click, mobile tap or via the command palette). Both lists respect the active search, tag and down-only filters, stay per user in this browser only (`localStorage` keys `wrm_pin_conns_<user id>` and `wrm_recent_conns_<user id>`) and never store secrets; temporary quick connections are not added to Recent.
+- en/hr strings and help text for pinned/recent connections; the connection context menu shows the current pin state.
+
+### Tests
+- `node tools/check-ui.js` (syntax and en/hr keys) and the wiki/node test suites in CI; the feature reuses the existing `renderTree`, connection opening and palette code paths.
+
 ## [14.30.0] - 2026-12-18
 
 ### Added

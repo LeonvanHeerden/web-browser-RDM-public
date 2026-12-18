@@ -13,12 +13,16 @@
 
 Manage **SSH terminals, SFTP / FTP / FTPS files and RDP / VNC desktops**, Git service comparison and deployment, jump hosts, proxies, tunnels, BMC and serial consoles, keys and credentials, inventory imports, server-to-server transfers, notifications and collaboration with voice. AI tools can inspect logs and services, diagnose problems, run permitted commands and propose file changes with read-only, approval or limited automatic modes. WRM also provides sharing roles, 2FA, audit logs and session recordings. Run WRM as one self-hosted binary, a Docker container or a Linux AppImage.
 
-**Current version: v14.30.0** · [Download](https://github.com/vedranius/web-browser-RDM-public/releases/latest) · [Release notes](RELEASE_NOTES.md) · [Changelog](CHANGELOG.md) · [Wiki](https://github.com/vedranius/web-browser-RDM-public/wiki) · [Security](SECURITY.md) · [Architecture](ARCHITECTURE.md)
+**Current version: v14.31.0** · [Download](https://github.com/vedranius/web-browser-RDM-public/releases/latest) · [Release notes](RELEASE_NOTES.md) · [Changelog](CHANGELOG.md) · [Wiki](https://github.com/vedranius/web-browser-RDM-public/wiki) · [Security](SECURITY.md) · [Architecture](ARCHITECTURE.md)
 
 <p align="center">
   <a href="docs/video/wrm-pro-overview.mp4"><img src="docs/video/wrm-pro-overview.jpg" alt="WRM PRO overview video (1:45): terminals, files, monitoring, logs, chains, security, keys and themes" width="720"></a>
   <br><sub>▶ <a href="docs/video/wrm-pro-overview.mp4">Watch the 1:45 overview</a>, recorded in a simulated demo installation with invented servers and data. Music is original and generated for this video.</sub>
 </p>
+
+## What's new in v14.31.0
+
+**Pinned and recent connections.** Click the star on a connection (or right-click → **Pin to top**) to keep it in a **Pinned** section at the top of the sidebar, and the **Recent** section lists the connections you opened last, including those opened from the command palette. Both follow the active search, tag and down-only filters and are remembered per user in this browser only.
 
 ## What's new in v14.30.0
 
@@ -36,9 +40,6 @@ Manage **SSH terminals, SFTP / FTP / FTPS files and RDP / VNC desktops**, Git se
 
 **Connection diagnostics that explain failures.** **Test connection** and the new **Diagnose connection** action (right-click a connection) show the route (direct, jump host, proxy or tunnel), where the login comes from (inline password/key, key file, key store or vault credential, with rotation and last use) and a timeline: Route → DNS → TCP → SSH handshake → Host key → Authentication → Session (shell/PTY or SFTP). Each stage shows OK, Failed, Warning or Skipped with latency, a safe error and a concrete fix; a pending host key offers **Trust this key**. Secrets are never shown.
 
-## What's new in v14.26.0
-
-**An AI activity rail and approval inbox.** A new layout panel keeps AI work in view: **Now** shows your running sessions and connected AI apps with mode, provider/model, elapsed time, tokens and cost, plus Stop and End; **Needs you** shows every waiting approval across all sessions as a risk card with the exact command or diff, the model's reason, why WRM asks and Approve once / Deny / Edit where allowed; **History** lists recent sessions with their last tool calls, decisions and results. The new top-bar activity button shows how many approvals wait and opens the inbox for all sessions, including bulk Deny and kept-for-later requests. Risk classes (read, change, destructive, opaque) are display-only; the permission engine still decides.
 
 ## 📜 License: free for personal use and as a work tool in companies
 
@@ -153,6 +154,7 @@ WRM is a **single executable** with a built-in web server and a built-in web app
 - **SSH terminals** in the browser (xterm.js, 256 colors, full-screen apps like `nano`, `vim`, `htop`, `mc`), with **snippets** (saved commands with variables, one click or Ctrl+Shift+Space), **run on connect** (`sudo -i`, `cd /srv/app`…) and **broadcast input** (type into many terminals at once, with a safety check for dangerous commands).
 - **Command palette:** `Ctrl/Cmd+K` (or the search icon in the top bar) searches open windows (with mode, connection state and focus marker), layout panels (activates or shows them), connections, common actions, help articles and recent items from the keyboard; it reuses the normal actions and permissions.
 - **`wrm doctor` and Admin panel → Diagnostics:** read-only installation checks for the database, encryption key, data directory, web server, HTTPS and guacd, with a concrete fix for each problem (`-doctor-json` for scripts; the Admin panel tab runs the same checks in the server). `/healthz` reports `ready` and `checks` for database, encryption key and data directory as well.
+- **Pinned and recent connections:** star a connection (or right-click → **Pin to top**) to keep it in the **Pinned** section of the sidebar; **Recent** lists the last connections you opened. Both follow the active filters and stay per user in this browser only (no secrets, nothing sent to the server).
 - **Live up/down status** of every saved connection in the sidebar, with latency, server banner and a notification when a server goes down.
 - **Quick connect** — type `root@10.0.0.5:22` (or `rdp://…`, `vnc://…`) and connect without saving; **notes & runbooks** per connection (procedures, contacts, links); **network tools** — port check, ping, traceroute, DNS and HTTP/TLS check from the WRM server or **from any of your servers** ("can app-01 reach the database on 5432?").
 - **Out-of-band management** — power on/off/restart, health and inventory through the server's **BMC** (iDRAC, iLO, XClarity, Supermicro, OpenBMC via **Redfish**, or **IPMI**), and its **serial console** (BMC SSH or IPMI Serial-over-LAN) in a terminal window; **serial ports** of the WRM machine for switch and router consoles; and **serial / USB devices on your own computer** (Arduino, ESP32, STM32, Pico, USB-serial adapters) from the browser through Web Serial.

@@ -26,6 +26,7 @@ Type `user@host:port` (or `rdp://…`, `vnc://…`, `https://…`) into **⚡ Qu
 - Right-click a connection: open, edit, duplicate, share, network tools, tunnels, notes, delete.
 
 ## Find a server
+- **Pinned and recent:** click the star on a connection (or right-click → **Pin to top**) to keep it in the **Pinned** section at the top of the sidebar; the **Recent** section shows the last few connections you opened. Both are remembered per user in this browser only.
 - The **search** box filters by name, host, user and tags (`#env:prod`).
 - The **🏷 tag bar** filters by tags; `env:prod` connections get a red **PROD** badge.
 - The light next to each connection: 🟢 up, 🟡 slow, 🔴 down (hover for why). A red bar lists only the servers that are down.

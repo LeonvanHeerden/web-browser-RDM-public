@@ -1,12 +1,25 @@
-## Web Remote Manager PRO v14.30.0 - Window switcher and panel launcher in the command palette
+## Web Remote Manager PRO v14.31.0 - Pinned and recent connections in the sidebar
 
 ### Added
+
+- **Pinned connections:** click the star on a connection or right-click → **Pin to top** / **Unpin**; pinned connections stay in a **Pinned** section at the top of the sidebar.
+- **Recent connections:** the **Recent** section lists the last connections you opened, including openings from the command palette. Both lists follow the active search/tag/status filters and are kept per user in this browser only (no secrets).
+
+### Upgrade
+
+Use WRM's update action or replace the executable/container with the matching [v14.31.0](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.31.0) download. See [UPGRADING](docs/UPGRADING.md).
+
+[Full changelog](CHANGELOG.md)
+
+## Included from v14.30.0 - Window switcher and panel launcher in the command palette
+
+#### Added
 
 - **Window switcher:** `Ctrl/Cmd+K` lists every open window (terminal, files, desktop, web, addon) with mode, connection state and focus marker; Enter focuses the chosen window.
 - **Panel launcher:** the palette lists the layout panels with their place and shows or activates the chosen panel, even when hidden.
 - Palette groups **Open windows** and **Panels** with en/hr strings.
 
-### Upgrade
+#### Upgrade
 
 Use WRM's update action or replace the executable/container with the matching [v14.30.0](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.30.0) download. See [UPGRADING](docs/UPGRADING.md).
 
