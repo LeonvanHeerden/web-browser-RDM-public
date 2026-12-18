@@ -15,6 +15,20 @@
       pal_none: 'No matches',
       pal_hint: '↑ ↓ select · Enter open · Esc close',
       pal_lock: 'Lock now',
+      pal_win: 'Open windows',
+      pal_panel: 'Panels',
+      pal_win_ssh: 'SSH',
+      pal_win_sftp: 'Files',
+      pal_win_desk: 'Desktop',
+      pal_win_web: 'Web',
+      pal_win_addon: 'Addon',
+      pal_win_connected: 'connected',
+      pal_win_connecting: 'connecting',
+      pal_win_reconnecting: 'reconnecting',
+      pal_win_disconnected: 'disconnected',
+      pal_win_error: 'error',
+      pal_win_focused: 'focused',
+      pal_win_blank: 'Empty window',
     });
     Object.assign(LANGS.hr, {
       pal_t: 'Pretraga i naredbe (Ctrl+K)',
@@ -27,6 +41,20 @@
       pal_none: 'Nema rezultata',
       pal_hint: '↑ ↓ odaberi · Enter otvori · Esc zatvori',
       pal_lock: 'Zaključaj sada',
+      pal_win: 'Otvoreni prozori',
+      pal_panel: 'Paneli',
+      pal_win_ssh: 'SSH',
+      pal_win_sftp: 'Datoteke',
+      pal_win_desk: 'Radna površina',
+      pal_win_web: 'Web',
+      pal_win_addon: 'Addon',
+      pal_win_connected: 'povezan',
+      pal_win_connecting: 'povezivanje',
+      pal_win_reconnecting: 'ponovno povezivanje',
+      pal_win_disconnected: 'odspojen',
+      pal_win_error: 'greška',
+      pal_win_focused: 'aktivan',
+      pal_win_blank: 'Prazan prozor',
     });
   }
 
@@ -140,7 +168,62 @@
     } catch (_) {} finally { helpLoading = false; }
   }
 
-  function allItems() { return actionItems().concat(connectionItems(), articleItems); }
+  function winModeLabel(wo) {
+    if (wo.mode === 'ssh') return wo.console ? 'BMC/SOL' : t('pal_win_ssh');
+    if (wo.mode === 'sftp') return t('pal_win_sftp');
+    if (wo.mode === 'desk') return t('pal_win_desk');
+    if (wo.mode === 'web') return t('pal_win_web');
+    if (wo.mode === 'addon') return t('pal_win_addon');
+    return String(wo.mode || '');
+  }
+  function winStateLabel(wo) {
+    let cls = String(wo.connState || '');
+    try {
+      if (!cls && wo.el && wo.el.classList) for (const c of wo.el.classList) if (String(c).startsWith('state-')) cls = String(c).slice(6);
+    } catch (_) {}
+    const key = {connected: 'pal_win_connected', connecting: 'pal_win_connecting', reconnecting: 'pal_win_reconnecting',
+      disconnected: 'pal_win_disconnected', error: 'pal_win_error'}[cls];
+    return key ? t(key) : '';
+  }
+  // Open windows (shortcut: Ctrl+K then the server or window name): jump to any terminal, file
+  // manager, desktop or addon window, with its connection state.
+  function windowItems() {
+    const list = (typeof winObjects !== 'undefined' && Array.isArray(winObjects)) ? winObjects : [];
+    return list.filter(wo => wo && wo.el).map(wo => {
+      const c = typeof winConn === 'function' ? winConn(wo) : null;
+      const titleEl = document.getElementById('wt-' + wo.id);
+      const title = c ? (typeof connLabel === 'function' ? connLabel(c) : c.name) : ((titleEl && titleEl.textContent.trim()) || t('pal_win_blank'));
+      const mode = winModeLabel(wo), st = winStateLabel(wo);
+      let focused = false;
+      try { focused = !!(wo.el.classList && wo.el.classList.contains('focused')); } catch (_) {}
+      return {
+        id: 'win:' + wo.id, group: 'pal_win', icon: '🪟', title,
+        sub: [mode, st, focused ? t('pal_win_focused') : ''].filter(Boolean).join(' · '),
+        keywords: [title, mode, 'window', 'prozor', '#' + wo.id].join(' '),
+        run: () => {
+          if (typeof closeDrawers === 'function') closeDrawers();
+          if (typeof winObjects === 'undefined' || !winObjects.some(x => x.id === wo.id)) return;
+          if (typeof focusWindow === 'function') focusWindow(wo.id);
+        },
+      };
+    });
+  }
+  // Panels of the page layout: jump to a panel or show it when it is hidden.
+  function panelItemsPalette() {
+    if (!window.wrmLayout || typeof wrmLayout.catalogPanels !== 'function' || !wrmLayout.ready || !wrmLayout.ready()) return [];
+    return (wrmLayout.catalogPanels() || []).map(p => ({
+      id: 'panel:' + p.id, group: 'pal_panel', icon: p.ico || '▦', title: p.name,
+      sub: t('dk_where_' + p.where),
+      keywords: ['panel', p.id, p.name].join(' '),
+      run: () => {
+        if (!window.wrmLayout) return;
+        if (wrmLayout.isHidden && wrmLayout.isHidden(p.id)) wrmLayout.show(p.id);
+        else wrmLayout.activate(p.id, {reveal: true});
+      },
+    }));
+  }
+
+  function allItems() { return actionItems().concat(windowItems(), connectionItems(), panelItemsPalette(), articleItems()); }
 
   function matchScore(it, terms) {
     const hay = (it.title + ' ' + (it.sub || '') + ' ' + (it.keywords || '')).toLowerCase();
@@ -159,7 +242,7 @@
       const byId = new Map(all.map(x => [x.id, x]));
       const rec = recent().map(id => byId.get(id)).filter(Boolean);
       const seen = new Set(rec.map(x => x.id));
-      const pools = actionItems().concat(connectionItems(), articleItems).filter(x => !seen.has(x.id));
+      const pools = actionItems().concat(windowItems(), connectionItems(), panelItemsPalette(), articleItems()).filter(x => !seen.has(x.id));
       return rec.concat(pools).slice(0, 40);
     }
     return all.map(it => ({ it, s: matchScore(it, terms) })).filter(x => x.s >= 0)
@@ -276,5 +359,5 @@
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', initButton); else initButton();
 
-  window.wrmPalette = { open, close };
+  window.wrmPalette = { open, close, _windowItems: windowItems, _panelItems: panelItemsPalette };
 })();

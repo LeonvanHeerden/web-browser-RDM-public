@@ -1,11 +1,25 @@
-## Web Remote Manager PRO v14.29.0 - Plan mode for the AI assistant
+## Web Remote Manager PRO v14.30.0 - Window switcher and panel launcher in the command palette
 
 ### Added
+
+- **Window switcher:** `Ctrl/Cmd+K` lists every open window (terminal, files, desktop, web, addon) with mode, connection state and focus marker; Enter focuses the chosen window.
+- **Panel launcher:** the palette lists the layout panels with their place and shows or activates the chosen panel, even when hidden.
+- Palette groups **Open windows** and **Panels** with en/hr strings.
+
+### Upgrade
+
+Use WRM's update action or replace the executable/container with the matching [v14.30.0](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.30.0) download. See [UPGRADING](docs/UPGRADING.md).
+
+[Full changelog](CHANGELOG.md)
+
+## Included from v14.29.0 - Plan mode for the AI assistant
+
+#### Added
 
 - **Plan mode:** tick **Plan first** when starting the assistant (on by default) and the assistant first proposes a plan: a summary and numbered steps with target, expected effect and risk class. Approve, edit or deny the plan in the chat card; an approved plan is executed step by step through the normal tools, where changes still need approval and destructive rules stay in force.
 - **Plan API:** `POST /api/ai/sessions/{id}/plan`, events `plan_required` / `plan_resolved`, session view fields `plan_mode`, `plan_state` and `plan`; audited plan lifecycle.
 
-### Upgrade
+#### Upgrade
 
 Use WRM's update action or replace the executable/container with the matching [v14.29.0](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.29.0) download. See [UPGRADING](docs/UPGRADING.md).
 
