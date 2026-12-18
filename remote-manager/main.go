@@ -39,7 +39,7 @@ import (
 var staticFiles embed.FS
 
 // AppVersion can be overridden at build time with -ldflags "-X main.AppVersion=..."
-var AppVersion = "v14.34.0"
+var AppVersion = "v14.35.0"
 
 const sessionCookieName = "wrm_session"
 
@@ -660,6 +660,7 @@ func serve(stop <-chan struct{}) int {
 	goSafeLoop("addon apps", addonAppJanitor)
 	goSafeLoop("addon server lists", addonServersPushLoop)
 	goSafeLoop("addon jobs", addonJobsLoop)
+	goSafeLoop("addon offers", addonOffersLoop)
 	heartbeatStop := make(chan struct{})
 	heartbeatDone := make(chan struct{})
 	go func() { runServerHeartbeat(heartbeatStop); close(heartbeatDone) }()
@@ -744,11 +745,13 @@ func serve(stop <-chan struct{}) int {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		srv.Shutdown(ctx)
+		unpublishLocalURL()
 		close(heartbeatStop)
 		<-heartbeatDone
 		close(shutdownDone)
 	}()
 
+	publishLocalURL(addr, tlsOn)
 	var err error
 	if tlsOn {
 		log.Printf("Listening on %s (HTTPS, certificate %s) — open %s in your browser", addr, certFile, browserURL(addr, true))

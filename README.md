@@ -13,12 +13,16 @@
 
 Manage **SSH terminals, SFTP / FTP / FTPS files and RDP / VNC desktops**, Git service comparison and deployment, jump hosts, proxies, tunnels, BMC and serial consoles, keys and credentials, inventory imports, server-to-server transfers, notifications and collaboration with voice. AI tools can inspect logs and services, diagnose problems, run permitted commands and propose file changes with read-only, approval or limited automatic modes. WRM also provides sharing roles, 2FA, audit logs and session recordings. Run WRM as one self-hosted binary, a Docker container or a Linux AppImage.
 
-**Current version: v14.34.0** · [Download](https://github.com/vedranius/web-browser-RDM-public/releases/latest) · [Release notes](RELEASE_NOTES.md) · [Changelog](CHANGELOG.md) · [Wiki](https://github.com/vedranius/web-browser-RDM-public/wiki) · [Security](SECURITY.md) · [Architecture](ARCHITECTURE.md)
+**Current version: v14.35.0** · [Download](https://github.com/vedranius/web-browser-RDM-public/releases/latest) · [Release notes](RELEASE_NOTES.md) · [Changelog](CHANGELOG.md) · [Wiki](https://github.com/vedranius/web-browser-RDM-public/wiki) · [Security](SECURITY.md) · [Architecture](ARCHITECTURE.md)
 
 <p align="center">
   <a href="docs/video/wrm-pro-overview.mp4"><img src="docs/video/wrm-pro-overview.jpg" alt="WRM PRO overview video (1:45): terminals, files, monitoring, logs, chains, security, keys and themes" width="720"></a>
   <br><sub>▶ <a href="docs/video/wrm-pro-overview.mp4">Watch the 1:45 overview</a>, recorded in a simulated demo installation with invented servers and data. Music is original and generated for this video.</sub>
 </p>
+
+## What's new in v14.35.0
+
+**Apps installed on the WRM computer add themselves.** A program that an administrator installs on the WRM computer can offer its own addon (Windows: `HKLM\SOFTWARE\WRM PRO\AddonOffers\<id>`; Linux: `/etc/wrm/addon-offers.d/<id>.json`). Administrators see it on top of **Settings → Addons** and in a banner: **Add to WRM** shows the permission sheet, installs and enables the addon and creates the shared instance *This computer* — no OpenSSH, no SSH connection, no manual instance. WRM refuses offers whose folder, files, program or parent folders others than administrators can change, that lie outside Program Files (`/opt`, `/usr`), whose version does not match, or that have a link or junction on the way. The new target *This computer (WRM, 127.0.0.1)* sends nothing until it has checked that the port is held only by the offered program, run by the OS user recorded at the first connection. Same-permission updates install by themselves on the Home level, uninstalling leaves the addon offline with a *Remove addon* button, and WRM records its address for local installers (`Url` in the registry, `/etc/wrm/url`); `…/#addons` opens the page. See [Addons](remote-manager/help/en/addons.md).
 
 ## What's new in v14.34.0
 
@@ -35,10 +39,6 @@ Manage **SSH terminals, SFTP / FTP / FTPS files and RDP / VNC desktops**, Git se
 ## What's new in v14.31.0
 
 **Pinned and recent connections.** Click the star on a connection (or right-click → **Pin to top**) to keep it in a **Pinned** section at the top of the sidebar, and the **Recent** section lists the connections you opened last, including those opened from the command palette. Both follow the active search, tag and down-only filters and are remembered per user in this browser only.
-
-## What's new in v14.30.0
-
-**Window switcher and panel launcher in the command palette.** `Ctrl/Cmd+K` now also lists every open window — terminal, files, remote desktop, web and addon windows — with its mode, connection state (connected, connecting, reconnecting, disconnected, error) and focus marker; Enter brings it to the front. The palette lists the layout panels with their place too and choosing one activates it or shows it when it was hidden. Recent items remember windows and panels just like actions and connections.
 
 ## 📜 License: free for personal use and as a work tool in companies
 
@@ -2097,6 +2097,8 @@ Medium runtime settings (introduced in v12.4.3b):
 | `addon_personal` | `all` | who may install personal addons that only they see (`off`, `admins`, `all`); personal addons cannot carry server code |
 | `addon_app_ports` | `18780-18879` | ports for internal web apps (`app.proxy`), one per instance on WRM's host; empty turns port mode off |
 | `addon_app_domain` | (empty) | serve each app at `app-<instance>.<domain>` instead of a port (wildcard DNS and certificate) |
+| `addon_app_local` | `admins` | `admins`: administrators may point a shared instance of an addon installed from a local offer at this computer (127.0.0.1, owner-checked); `off`: never |
+| `addon_local_offers` | `ask` | addon offers from programs installed on the WRM computer: `ask` (one click), `auto` (Home level only), `off` |
 | `addon_app_idle_minutes` | `30` | the SSH transport of an app closes after this long without requests (an open WebSocket keeps it) |
 | `addon_servers` | `all` | who may use addons that list connections (`servers.read`: `off`, `admins`, `all`) |
 | `addon_http` | `all` | who may use addons that reach web sites through WRM (`off`, `admins`, `all`); the sites still need an administrator's approval |

@@ -4,7 +4,7 @@ title: Addons
 section: Personalise
 order: 120
 summary: Extend WRM with addons (panels, themes, server code), install from the community list or build your own with AI.
-keywords: addon, addons, app proxy, internal web app, plugin, extension, install, zip, community, theme, panel, wasm, build addon, develop, permissions, instance, servers.read, jobs, background checks, addon fields, notifications, mcp tools, ai tools
+keywords: addon, addons, app proxy, internal web app, plugin, extension, install, zip, community, theme, panel, wasm, build addon, develop, permissions, instance, servers.read, jobs, background checks, addon fields, notifications, mcp tools, ai tools, this computer, local offer, offer, installed program
 ui: #st-addons, #addons-pane
 open: addons
 ---
@@ -21,6 +21,9 @@ An addon is a ZIP with `addon.json`: a panel (window), colour themes and, for or
 
 ## Internal web apps
 An addon with **app.proxy** shows a web app that runs on one of your servers at `127.0.0.1` (for example a monitoring console). An administrator adds an instance and picks the server with **⚙ Server**, sets who is *app administrator* or *operator* (everybody else only reads) and, if wanted, a fresh confirmation for changes. The app opens on its own port or host name (administrator settings *App ports* or *App domain*), only with your WRM sign-in, and every change is in the audit log.
+
+## Apps installed on this computer
+A program installed on the WRM computer by its administrator can **offer its own addon** (Windows: `HKLM\SOFTWARE\WRM PRO\AddonOffers\<id>`; Linux: `/etc/wrm/addon-offers.d/<id>.json`). Administrators see it on top of **Settings → Addons** and in a banner: **Add to WRM** shows the permission sheet, installs and enables the addon and creates the shared instance *This computer*, with no SSH connection. WRM refuses an offer whose folder, files or program others than administrators can change, that lies outside Program Files (Linux: `/opt`, `/usr`), whose version does not match, or that has a link on its path. Before it sends anything to `127.0.0.1:<port>` it checks that the port is held only by the offered program, run by the user recorded at the first connection (shown in **⚙ Server**, where an administrator can reset it). Same-permission updates install by themselves on the Home level; uninstalling the program leaves the addon with a *Remove addon* button. Policies: *Addon offers from installed programs* (ask, automatic, off) and *Apps on this computer*. WRM also records its address for local installers (Windows: `Url` under `SOFTWARE\WRM PRO`; Linux: `/etc/wrm/url` or `~/.config/wrm/url`); `…/#addons` opens this page.
 
 ## Server lists and background checks
 An addon with **servers.read** lists your connections that carry the tags it names; it never sees passwords or keys. Give connections extra values for addons in the connection menu → **Addon fields…** (`name=value` lines and named secrets; secrets go only to the addon's app on the server). An addon with **jobs** lets WRM check its app in the background, also with no window open: it keeps 24 hours of history and state changes, and pauses a check after 10 failures in a row; resume it in **⚙ Server**.

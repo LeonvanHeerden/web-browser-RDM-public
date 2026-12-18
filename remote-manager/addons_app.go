@@ -79,6 +79,15 @@ type addonAppConf struct {
 	PausedJobs []string `json:"paused_jobs,omitempty"`
 	// Notify: where addon notifications go (addons_notify.go).
 	Notify *addonNotifyConf `json:"notify,omitempty"`
+	// Local: the app runs on the WRM host itself (addons_local.go). Exe is the program the
+	// accepted offer named, Offer its addon id, LocalPort the app.port an administrator
+	// approved, Owner the OS user (SID or uid) recorded at the first checked connection.
+	Local     bool   `json:"local,omitempty"`
+	Exe       string `json:"exe,omitempty"`
+	Offer     string `json:"offer,omitempty"`
+	LocalPort int    `json:"local_port,omitempty"`
+	Owner     string `json:"owner,omitempty"`
+	OwnerName string `json:"owner_name,omitempty"`
 }
 
 var (
@@ -318,6 +327,8 @@ type addonAppRuntime struct {
 	mu        sync.Mutex
 	client    *ssh.Client
 	connID    int
+	target    string // transport target the cached proxy dials (addonAppTargetKey)
+	ownerMu   sync.Mutex
 	proxy     *httputil.ReverseProxy
 	listener  *http.Server
 	port      atomic.Int64
@@ -405,7 +416,13 @@ func (rt *addonAppRuntime) sshClient(connID int, fresh bool) (*ssh.Client, error
 	return rt.client, nil
 }
 
-func (rt *addonAppRuntime) dial(ctx context.Context, connID, port int) (net.Conn, error) {
+// dial reaches 127.0.0.1:port of the instance's target: through the SSH connection, or on
+// this computer with the owner check of a local instance.
+func (rt *addonAppRuntime) dial(ctx context.Context, conf addonAppConf, port int) (net.Conn, error) {
+	if conf.Local {
+		return rt.addonLocalDial(ctx, conf, port)
+	}
+	connID := conf.ConnID
 	addr := net.JoinHostPort("127.0.0.1", strconv.Itoa(port))
 	for attempt := 0; attempt < 2; attempt++ {
 		cl, err := rt.sshClient(connID, attempt > 0)
@@ -629,7 +646,7 @@ func addonAppCheck(uid, iid, sid int) (addonAppAccess, bool) {
 		return a, false
 	}
 	conf := addonAppLoadConf(iid)
-	if conf.ConnID <= 0 {
+	if !conf.Configured() {
 		return a, false
 	}
 	a = addonAppAccess{rec: rec, conf: conf, role: addonAppRole(conf, uid), username: usernameOf(uid), at: time.Now()}
@@ -765,7 +782,7 @@ func addonAppServe(w http.ResponseWriter, r *http.Request, iid int) {
 		rt.active.Add(-1)
 		rt.lastUse.Store(time.Now().Unix())
 	}()
-	proxy := addonAppProxy(rt, acc.conf.ConnID, app.Port)
+	proxy := addonAppProxy(rt, acc.conf, app.Port)
 	req := &addonAppReq{acc: acc, uid: uid, iid: iid, origin: origin, key: addonAppKey(iid), wsHost: r.Host}
 	sw := &addonAppStatusWriter{ResponseWriter: w, code: 200}
 	start := time.Now()
@@ -823,15 +840,17 @@ func (s *addonAppStatusWriter) Flush() {
 	}
 }
 
-func addonAppProxy(rt *addonAppRuntime, connID, port int) *httputil.ReverseProxy {
+func addonAppProxy(rt *addonAppRuntime, conf addonAppConf, port int) *httputil.ReverseProxy {
 	rt.mu.Lock()
 	defer rt.mu.Unlock()
-	if rt.proxy != nil && rt.connID == connID {
+	key := addonAppTargetKey(conf)
+	if rt.proxy != nil && rt.target == key {
 		return rt.proxy
 	}
+	rt.target = key
 	target := &url.URL{Scheme: "http", Host: net.JoinHostPort("127.0.0.1", strconv.Itoa(port))}
 	tr := &http.Transport{
-		DialContext:         func(ctx context.Context, _, _ string) (net.Conn, error) { return rt.dial(ctx, connID, port) },
+		DialContext:         func(ctx context.Context, _, _ string) (net.Conn, error) { return rt.dial(ctx, conf, port) },
 		MaxIdleConnsPerHost: 16, IdleConnTimeout: 90 * time.Second, TLSHandshakeTimeout: 10 * time.Second,
 		DisableCompression: true,
 	}
@@ -859,7 +878,6 @@ func addonAppProxy(rt *addonAppRuntime, connID, port int) *httputil.ReverseProxy
 			addonAppDeny(w, origin, 502, "The app cannot be reached: "+truncateStr(err.Error(), 300), map[string]interface{}{"code": "E_APP_TUNNEL"})
 		},
 	}
-	rt.connID = connID
 	return rt.proxy
 }
 
@@ -991,7 +1009,7 @@ func addonAppHandler(w http.ResponseWriter, r *http.Request, userID int, admin, 
 	}
 	switch {
 	case action == "" && r.Method == http.MethodGet:
-		out := map[string]interface{}{"configured": conf.ConnID > 0, "role": addonAppRole(conf, userID), "step_up_hours": conf.StepUpHours,
+		out := map[string]interface{}{"configured": conf.Configured(), "local": conf.Local, "role": addonAppRole(conf, userID), "step_up_hours": conf.StepUpHours,
 			"websocket": rec.App.WebSocket, "identity": rec.App.Identity, "port": rec.App.Port, "manage": manage}
 		if conf.ConnID > 0 {
 			if c, err := loadConnectionRaw(conf.ConnID); err == nil {
@@ -1001,6 +1019,10 @@ func addonAppHandler(w http.ResponseWriter, r *http.Request, userID int, admin, 
 		if manage {
 			out["conn_id"], out["admins"], out["operators"] = conf.ConnID, conf.Admins, conf.Operators
 			out["rate_per_min"], out["concurrent"], out["key_set"] = conf.RatePerMin, conf.Concurrent, addonAppKey(in.ID) != ""
+			out["local_allowed"] = addonLocalAllowed(rec, in, admin)
+			if conf.Local {
+				out["local_port"], out["owner_name"] = conf.LocalPort, conf.OwnerName
+			}
 			if ps, ok := addonPushStateOf(in.ID); ok {
 				out["push"] = map[string]interface{}{"at": ps.At.UTC().Format(time.RFC3339), "status": ps.Status, "servers": ps.Count}
 			}
@@ -1014,19 +1036,50 @@ func addonAppHandler(w http.ResponseWriter, r *http.Request, userID int, admin, 
 			jsonError(w, "Only the owner or an administrator configures this instance", 403)
 			return
 		}
-		var req addonAppConf
-		if json.NewDecoder(io.LimitReader(r.Body, 16<<10)).Decode(&req) != nil {
+		var body struct {
+			addonAppConf
+			ResetOwner bool `json:"reset_owner"`
+		}
+		if json.NewDecoder(io.LimitReader(r.Body, 16<<10)).Decode(&body) != nil {
 			jsonError(w, "Invalid request", 400)
 			return
 		}
-		c, err := loadConnectionRaw(req.ConnID)
-		if err != nil || !userOwnsConnection(req.ConnID, userID) {
-			jsonError(w, "Pick one of your SSH connections", 400)
-			return
-		}
-		if !isSSHProtocol(c) {
-			addonFail(w, addonErrf("E_APP_TUNNEL", "The app is reached over SSH: pick an SSH connection"), 400)
-			return
+		req := body.addonAppConf
+		var c Connection
+		target := "ssh"
+		if req.Local {
+			// Never from the request: the program and port come from the checked offer.
+			if !addonLocalAllowed(rec, in, admin) {
+				addonFail(w, addonErrf("E_APP_TUNNEL", "Only an administrator picks this computer, for a shared instance of an addon installed from a local offer, while addon_app_local allows it"), 403)
+				return
+			}
+			o, ok := addonOfferValid(rec.ID)
+			if !ok {
+				addonFail(w, addonErrf("E_APP_TUNNEL", "The offer of this addon is missing or refused on this computer"), 409)
+				return
+			}
+			if err := addonLocalPortRefused(rec.App.Port); err != nil {
+				addonFail(w, err, 400)
+				return
+			}
+			req.ConnID, req.Exe, req.Offer, req.LocalPort = 0, o.Exe, o.ID, rec.App.Port
+			req.Owner, req.OwnerName = conf.Owner, conf.OwnerName
+			if body.ResetOwner || !conf.Local || conf.Exe != o.Exe {
+				req.Owner, req.OwnerName = "", ""
+			}
+			target = "local"
+		} else {
+			var err error
+			c, err = loadConnectionRaw(req.ConnID)
+			if err != nil || !userOwnsConnection(req.ConnID, userID) {
+				jsonError(w, "Pick one of your SSH connections", 400)
+				return
+			}
+			if !isSSHProtocol(c) {
+				addonFail(w, addonErrf("E_APP_TUNNEL", "The app is reached over SSH: pick an SSH connection"), 400)
+				return
+			}
+			req.Exe, req.Offer, req.LocalPort, req.Owner, req.OwnerName = "", "", 0, "", ""
 		}
 		for _, list := range [][]string{req.Admins, req.Operators} {
 			if len(list) > 50 {
@@ -1071,15 +1124,24 @@ func addonAppHandler(w http.ResponseWriter, r *http.Request, userID int, admin, 
 		if addonAppKey(in.ID) == "" {
 			addonAppNewKey(in.ID, usernameOf(userID))
 		}
-		if conf.ConnID != req.ConnID {
-			addonAppStop(in.ID, "connection changed")
+		if addonAppTargetKey(conf) != addonAppTargetKey(req) || conf.Exe != req.Exe || conf.Owner != req.Owner {
+			addonAppStop(in.ID, "target changed")
 		}
 		addonAppForgetAccess()
-		auditLogRef(r, userID, usernameOf(userID), "addon.app_configured", rec.ID, map[string]interface{}{"instance": in.ID, "conn": c.Name,
-			"admins": strings.Join(req.Admins, ","), "operators": strings.Join(req.Operators, ","), "step_up_hours": req.StepUpHours}, auditRef{ConnID: c.ID})
+		det := map[string]interface{}{"instance": in.ID, "target": target,
+			"admins": strings.Join(req.Admins, ","), "operators": strings.Join(req.Operators, ","), "step_up_hours": req.StepUpHours}
+		if req.Local {
+			det["port"] = req.LocalPort
+			if body.ResetOwner {
+				det["owner_reset"] = true
+			}
+		} else {
+			det["conn"] = c.Name
+		}
+		auditLogRef(r, userID, usernameOf(userID), "addon.app_configured", rec.ID, det, auditRef{ConnID: c.ID})
 		jsonOK(w, map[string]bool{"ok": true})
 	case action == "open" && r.Method == http.MethodPost:
-		if conf.ConnID <= 0 {
+		if !conf.Configured() {
 			addonFail(w, addonErrf("E_APP_TUNNEL", "An administrator has not picked the server of this instance yet"), 409)
 			return
 		}
@@ -1092,7 +1154,12 @@ func addonAppHandler(w http.ResponseWriter, r *http.Request, userID int, admin, 
 			addonAppNewKey(in.ID, "wrm")
 		}
 		rt := addonAppRT(in.ID)
-		if _, err := rt.sshClient(conf.ConnID, false); err != nil {
+		if conf.Local {
+			if !rt.transportUp(conf) {
+				addonFail(w, addonErrf("E_APP_TUNNEL", "The program of this instance is no longer installed on this computer, or the local target is off"), 502)
+				return
+			}
+		} else if _, err := rt.sshClient(conf.ConnID, false); err != nil {
 			addonFail(w, err, 502)
 			return
 		}
@@ -1129,11 +1196,11 @@ func addonAppHandler(w http.ResponseWriter, r *http.Request, userID int, admin, 
 		rt.mu.Lock()
 		ask := rt.stepUpAsk[userID]
 		delete(rt.stepUpAsk, userID)
-		up := rt.client != nil
 		rt.mu.Unlock()
+		up := rt.transportUp(conf)
 		out := map[string]interface{}{"tunnel": up, "step_up_wanted": !ask.IsZero() && time.Since(ask) < 2*time.Minute}
-		if conf.ConnID > 0 && rec.App.HealthPath != "" && up {
-			out["online"] = addonAppHealth(rt, conf.ConnID, rec.App, in.ID)
+		if conf.Configured() && rec.App.HealthPath != "" && up {
+			out["online"] = addonAppHealth(rt, conf, rec.App, in.ID)
 		}
 		jsonOK(w, out)
 	case action == "rotate" && r.Method == http.MethodPost:
@@ -1153,7 +1220,7 @@ func addonAppHandler(w http.ResponseWriter, r *http.Request, userID int, admin, 
 }
 
 // addonAppHealth asks the app's healthPath (cached for 10 seconds).
-func addonAppHealth(rt *addonAppRuntime, connID int, app *addonApp, iid int) bool {
+func addonAppHealth(rt *addonAppRuntime, conf addonAppConf, app *addonApp, iid int) bool {
 	rt.mu.Lock()
 	if time.Since(rt.healthAt) < 10*time.Second {
 		h := rt.health
@@ -1164,7 +1231,7 @@ func addonAppHealth(rt *addonAppRuntime, connID int, app *addonApp, iid int) boo
 	ok := false
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	tr := &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) { return rt.dial(ctx, connID, app.Port) }, DisableKeepAlives: true}
+	tr := &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) { return rt.dial(ctx, conf, app.Port) }, DisableKeepAlives: true}
 	req, _ := http.NewRequestWithContext(ctx, "GET", "http://"+net.JoinHostPort("127.0.0.1", strconv.Itoa(app.Port))+app.HealthPath, nil)
 	if k := addonAppKey(iid); k != "" && app.Identity {
 		req.Header.Set("Authorization", "Bearer "+k)

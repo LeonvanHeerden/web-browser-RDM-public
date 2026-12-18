@@ -2,6 +2,13 @@
 
 In general: replace the executable, AppImage or container image and keep the database and the encryption key. Database changes are additive, so the previous version still starts on the database after an upgrade. The notes below list what changes per version, newest first; see also the [changelog](../CHANGELOG.md).
 
+## Upgrading from v14.34.0
+
+- No database migrations. Local instance data is stored in the existing `addon_instances.app_conf` JSON (`local`, `exe`, `offer`, `local_port`, `owner`, `owner_name`); an older binary ignores these fields and sees such an instance as not configured.
+- New settings `addon_local_offers` (default `ask`; Business and Enterprise force `ask`) and `addon_app_local` (default `admins`). Nothing changes until a program publishes an offer; set `addon_local_offers=off` to ignore offers.
+- New endpoints `GET /api/addons/offers` and `POST /api/addons/offers/<id>/accept` (administrators); `offers` is now a reserved addon id.
+- WRM now writes its local address on start: Windows `Url` under `HKLM\SOFTWARE\WRM PRO` (service) or `HKCU\Software\WRM PRO`, Linux `/etc/wrm/url` (service or root) or `~/.config/wrm/url`. It is skipped (and a stale value removed) when WRM listens on one non-loopback address only.
+
 ## Upgrading from v14.33.0
 
 - Database: new column `users.ai_profile` (text, default empty = the default profile). Additive; an older binary ignores it.

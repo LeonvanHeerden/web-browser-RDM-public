@@ -4,7 +4,7 @@ title: Dodaci
 section: Prilagodba
 order: 120
 summary: Proširite WRM dodacima (paneli, teme, kod na serveru), instalirajte s popisa zajednice ili izradite svoj s AI-jem.
-keywords: interna aplikacija, app proxy, dodatak, dodaci, plugin, proširenje, instaliraj, zip, zajednica, tema, panel, wasm, izradi dodatak, razvoj, dozvole, instanca, popis servera, provjere u pozadini, polja za dodatke, obavijesti, ai alati, addon, extension, install, community, theme, develop, permissions, instance
+keywords: interna aplikacija, app proxy, dodatak, dodaci, plugin, proširenje, instaliraj, zip, zajednica, tema, panel, wasm, izradi dodatak, razvoj, dozvole, instanca, popis servera, provjere u pozadini, polja za dodatke, obavijesti, ai alati, addon, extension, install, community, theme, develop, permissions, instance, ovo računalo, lokalna ponuda, ponuda, instalirani program
 ui: #st-addons, #addons-pane
 open: addons
 ---
@@ -21,6 +21,9 @@ Dodatak je ZIP s `addon.json`: panel (prozor), teme boja i, za dodatke organizac
 
 ## Interne web aplikacije
 Dodatak s **app.proxy** prikazuje web aplikaciju koja radi na nekom vašem serveru na `127.0.0.1` (npr. konzolu za nadzor). Administrator dodaje instancu i bira server tipkom **⚙ Server**, određuje tko je *administrator* ili *operater aplikacije* (svi ostali samo čitaju) i po želji traži novu potvrdu za promjene. Aplikacija se otvara na vlastitom portu ili imenu (administratorske postavke *Portovi aplikacija* ili *Domena aplikacija*), samo s vašom WRM prijavom, a svaka promjena je u zapisniku.
+
+## Aplikacije instalirane na ovom računalu
+Program koji je administrator instalirao na računalo s WRM-om može **ponuditi svoj dodatak** (Windows: `HKLM\SOFTWARE\WRM PRO\AddonOffers\<id>`; Linux: `/etc/wrm/addon-offers.d/<id>.json`). Administratori ga vide na vrhu **Postavke → Dodaci** i u obavijesti na vrhu: **Dodaj u WRM** prikazuje popis dozvola, instalira i uključuje dodatak te stvara zajedničku instancu *Ovo računalo*, bez SSH veze. WRM odbija ponudu čiju mapu, datoteke ili program mogu mijenjati i drugi osim administratora, koja je izvan Program Files (Linux: `/opt`, `/usr`), čija se verzija ne slaže ili na čijem je putu poveznica. Prije nego išta pošalje na `127.0.0.1:<port>` provjerava da port drži samo ponuđeni program, pokrenut kao korisnik zapisan pri prvom spajanju (vidi se u **⚙ Server**, gdje ga administrator može poništiti). Ažuriranja s istim dozvolama na razini Kućna instaliraju se sama; nakon deinstalacije programa dodatak ostaje s tipkom *Ukloni dodatak*. Pravila: *Ponude dodataka iz instaliranih programa* (pitaj, automatski, isključeno) i *Aplikacije na ovom računalu*. WRM zapisuje i svoju adresu za lokalne instalacije (Windows: `Url` pod `SOFTWARE\WRM PRO`; Linux: `/etc/wrm/url` ili `~/.config/wrm/url`); `…/#addons` otvara ovu stranicu.
 
 ## Popisi servera i provjere u pozadini
 Dodatak s **servers.read** vidi vaše veze s oznakama koje navodi; nikad ne vidi lozinke ni ključeve. Vezama dodajte vrijednosti za dodatke u izborniku veze → **Polja za dodatke…** (retci `ime=vrijednost` i imenovane tajne; tajne idu samo aplikaciji dodatka na serveru). Dodatak s **jobs** traži od WRM-a da provjerava njegovu aplikaciju u pozadini, i bez otvorenog prozora: čuva 24 sata povijesti i promjena stanja, a provjeru pauzira nakon 10 neuspjeha zaredom; nastavite je u **⚙ Server**.

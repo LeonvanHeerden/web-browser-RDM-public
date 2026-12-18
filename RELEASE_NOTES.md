@@ -1,17 +1,32 @@
-## Web Remote Manager PRO v14.34.0 - AI profiles and simpler approvals
+## Web Remote Manager PRO v14.35.0 - Apps on the WRM computer add themselves
 
 ### Added
+
+- **Addon offers from installed programs:** a program installed by an administrator of the WRM computer offers its own addon; administrators see it in **Settings → Addons** and in a banner and add it with one click (**Add to WRM**): the addon is installed and enabled with the shown permission sheet and the shared instance *This computer* is created and paired, with no SSH. Offers that others than administrators can change, outside Program Files (`/opt`, `/usr`), with a wrong version or a link on the way are refused with the reason.
+- **Target "This computer (WRM, 127.0.0.1)":** WRM sends nothing to the app until it has checked that the port is held only by the offered program, run by the recorded OS user; reserved ports (WRM, App ports, tunnels, TURN, guacd, below 1024) are refused.
+- Policies *Addon offers from installed programs* (`addon_local_offers`: ask / automatic / off; Business and Enterprise force ask) and *Apps on this computer* (`addon_app_local`). Home-level updates with the same permissions install by themselves; uninstalling leaves the addon offline with *Remove addon*.
+- WRM records its local address for installers (registry `Url` or `/etc/wrm/url`); `…/#addons` opens Settings → Addons.
+
+### Upgrade
+
+Use WRM's update action or replace the executable/container with the matching [v14.35.0](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.35.0) download. See [UPGRADING](docs/UPGRADING.md).
+
+[Full changelog](CHANGELOG.md)
+
+## Included from v14.34.0 - AI profiles and simpler approvals
+
+#### Added
 
 - **AI profiles:** give each user AI observer, AI rookie, AI operator or AI god (or keep "By the AI policies", the unchanged default) in *Admin → AI assistant*; the profile sets modes, scopes, deletes, full access and whether approvals can be answered in the AI app;
 - **One-click approval links:** the AI shows a link that opens exactly the waiting request in WRM, for the destructive and addon changes that only WRM may decide;
 
-### Changed
+#### Changed
 
 - **No more typing lists:** allowed modes, scopes and provider kinds are checkboxes; mode rules are added row by row;
 - **Cleanup of files in /:** `find / -maxdepth 1 -type f -name '…' -delete` asks for an approval instead of being refused; recursive deletes of / and system trees stay refused, and the AI no longer suggests full access for them.
 - **No more false alarms on filters:** an `awk`/`grep` pattern such as `/(bash|sh)$/` is no longer taken for piping into a shell, and the same refused command on many servers counts once toward the AI kill switch.
 
-### Upgrade
+#### Upgrade
 
 Use WRM's update action or replace the executable/container with the matching [v14.34.0](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.34.0) download. See [UPGRADING](docs/UPGRADING.md).
 

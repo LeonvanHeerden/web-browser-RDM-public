@@ -207,7 +207,7 @@ func addonJobTargets() []addonJobTarget {
 		}
 		rows.Close()
 		for _, id := range ids {
-			if c := addonAppLoadConf(id); c.ConnID > 0 {
+			if c := addonAppLoadConf(id); c.Configured() {
 				out = append(out, addonJobTarget{iid: id, rec: rec, conf: c})
 			}
 		}
@@ -273,7 +273,7 @@ func addonAppDo(iid int, conf addonAppConf, app *addonApp, method, path string, 
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	tr := &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-		return rt.dial(ctx, conf.ConnID, app.Port)
+		return rt.dial(ctx, conf, app.Port)
 	}, DisableKeepAlives: true}
 	var rd io.Reader
 	if body != nil {
@@ -546,7 +546,7 @@ func addonAppInstancesHandler(w http.ResponseWriter, r *http.Request, userID int
 	out := []map[string]interface{}{}
 	for _, in := range addonInstanceList(ref, userID, false) {
 		conf := addonAppLoadConf(in.ID)
-		item := map[string]interface{}{"id": in.ID, "name": in.Name, "configured": conf.ConnID > 0}
+		item := map[string]interface{}{"id": in.ID, "name": in.Name, "configured": conf.Configured(), "local": conf.Local}
 		if conf.ConnID > 0 {
 			if c, err := loadConnectionRaw(conf.ConnID); err == nil {
 				item["connection"] = c.Name
@@ -610,7 +610,7 @@ func addonAppHTTPHandler(w http.ResponseWriter, r *http.Request, userID int, rec
 		return
 	}
 	conf := addonAppLoadConf(in.ID)
-	if conf.ConnID <= 0 {
+	if !conf.Configured() {
 		addonFail(w, addonErrf("E_APP_TUNNEL", "An administrator has not picked the server of this instance yet"), 409)
 		return
 	}

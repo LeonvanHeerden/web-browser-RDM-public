@@ -278,6 +278,12 @@
   "G710 addons_app.go http.Redirect(w, r, next, http.StatusSeeOther)",
   "G706 addons_app.go log.Printf(\"Addon app instance %d: transport closed (%s)\", iid, why)",
   "G706 addons_servers.go log.Printf(\"Addon app instance %d: server list not delivered (%s): %s\", id, why, msg)",
-  "G704 addons_jobs.go req, err := http.NewRequestWithContext(ctx, method, \"http://\"+net.JoinHostPort(\"127.0.0.1\", strconv.Itoa(app.Port))+path, rd)"
+  "G704 addons_jobs.go req, err := http.NewRequestWithContext(ctx, method, \"http://\"+net.JoinHostPort(\"127.0.0.1\", strconv.Itoa(app.Port))+path, rd)",
+  "G703 addons_local_linux.go if err := os.WriteFile(tmp, []byte(u+\"\\n\"), 0o644); err != nil {",
+  "G703 addons_local_linux.go fi, err := os.Lstat(p)",
+  "G304 addons_local_linux.go fh, err := os.Open(f)",
+  "G304 addons_local_linux.go f, ferr := os.Open(p)",
+  "G301 addons_local_linux.go if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {",
+  "G306 addons_local_linux.go if err := os.WriteFile(tmp, []byte(u+\"\\n\"), 0o644); err != nil {"
  ]
 }
