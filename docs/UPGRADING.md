@@ -2,6 +2,11 @@
 
 In general: replace the executable, AppImage or container image and keep the database and the encryption key. Database changes are additive, so the previous version still starts on the database after an upgrade. The notes below list what changes per version, newest first; see also the [changelog](../CHANGELOG.md).
 
+## Upgrading from v14.30.0
+
+- No database migrations or setting changes.
+- Pinned and recent connections are stored per user only in this browser (`localStorage` keys `wrm_pin_conns_<user id>` and `wrm_recent_conns_<user id>`); nothing is sent to the server and no secrets are stored. The star button and **Pin to top** in the context menu toggle a pin; opening a connection (including from the command palette) adds it to Recent.
+
 ## Upgrading from v14.29.0
 
 - No database migrations or setting changes.

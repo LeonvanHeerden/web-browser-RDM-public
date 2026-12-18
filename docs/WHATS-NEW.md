@@ -2,6 +2,10 @@
 
 The [README](../README.md) shows the five latest versions. Earlier highlights are kept here, newest first; every change is in the [changelog](../CHANGELOG.md), and upgrade notes per version are in [UPGRADING.md](UPGRADING.md).
 
+## What's new in v14.26.0
+
+**An AI activity rail and approval inbox.** A new layout panel keeps AI work in view: **Now** shows your running sessions and connected AI apps with mode, provider/model, elapsed time, tokens and cost, plus Stop and End; **Needs you** shows every waiting approval across all sessions as a risk card with the exact command or diff, the model's reason, why WRM asks and Approve once / Deny / Edit where allowed; **History** lists recent sessions with their last tool calls, decisions and results. The new top-bar activity button shows how many approvals wait and opens the inbox for all sessions, including bulk Deny and kept-for-later requests. Risk classes (read, change, destructive, opaque) are display-only; the permission engine still decides.
+
 ## What's new in v14.25.0
 
 **Faster navigation and easier diagnostics.** `Ctrl/Cmd+K` or the search icon in the top bar opens a command palette for connections, common actions, help articles and recent items, with keyboard navigation and the usual permissions. `wrm doctor` (or `wrm -doctor`, `-doctor-json`) checks the database, encryption key, data directory, web server, HTTPS and guacd read-only and gives a concrete fix for each problem without printing secrets.
