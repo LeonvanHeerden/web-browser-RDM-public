@@ -3267,7 +3267,7 @@ Object.assign(LANGS.hr, {
   }
   // Global Simple / Advanced interface mode (v14.34.0): Simple shows the guided Git cards,
   // Advanced brings back the internal Simple / Medium / Advanced choice.
-  document.addEventListener('wrm:uimode', () => {
+  if (typeof document.addEventListener === 'function') document.addEventListener('wrm:uimode', () => {
     G.mode = uiSimple() ? 'simple' : savedGitMode();
     const ws = $('git-ws');
     if (ws && ws.style.display !== 'none' && G.state) render();
