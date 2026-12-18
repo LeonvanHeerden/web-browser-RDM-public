@@ -373,6 +373,7 @@ func mePayload(userID int, restricted string) map[string]interface{} {
 		"password_min_length": settingInt("password_min_length"),
 		"screen_lock":         screenLockPolicy(u.ID),
 		"appearance":          appearancePolicy(),
+		"ai_profile":          aiProfileID(u.ID),
 		"policy": map[string]interface{}{
 			"server_keys":      u.IsAdmin || settingBool("allow_server_keys"),
 			"link_shares":      u.IsAdmin || settingBool("allow_link_shares"),

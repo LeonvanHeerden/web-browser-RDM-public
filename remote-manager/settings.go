@@ -182,6 +182,7 @@ var settingSpecs = []settingSpec{
 	{Key: "ai_help", Default: "assistant", Kind: "enum", Enum: []string{"off", "assistant", "admins", "all"}},
 	{Key: "ai_kill_switch", Default: "0", Kind: "bool"},
 	{Key: "ai_modes", Default: "read_only,ask", Kind: "string"},
+	{Key: "ai_profile_default", Default: "policy", Kind: "enum", Enum: aiProfileOrder},
 	{Key: "ai_default_mode", Default: "read_only", Kind: "enum", Enum: []string{"read_only", "ask"}},
 	{Key: "ai_mode_rules", Default: "[]", Kind: "json"},
 	{Key: "ai_personal_keys", Default: "off", Kind: "enum", Enum: []string{"off", "admins", "all"}},

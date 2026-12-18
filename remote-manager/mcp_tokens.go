@@ -384,7 +384,7 @@ func (q *mcpGrantRequest) validate(userID int) error {
 	}
 	sort.Ints(ids)
 	q.ConnIDs = ids
-	modes := mcpAllowedModes()
+	modes := mcpAllowedModesFor(userID)
 	if q.Mode == "" {
 		q.Mode = aiDefaultMode(modes)
 	}
@@ -414,7 +414,7 @@ func (q *mcpGrantRequest) validate(userID int) error {
 	if len(q.Scopes) == 0 {
 		return fmt.Errorf("choose at least one scope")
 	}
-	allowed := mcpAllowedScopes()
+	allowed := mcpAllowedScopesFor(userID)
 	for _, s := range q.Scopes {
 		if !oneOf(s, allowed...) {
 			return fmt.Errorf("the scope %s is not allowed by the policy", s)
@@ -587,6 +587,7 @@ func mcpJanitorTick(now time.Time) {
 			s.Kill(0, why)
 		}
 	}
+	mcpRevokeOutsideProfiles()
 	mcpDropConns(func(c *mcpConn) bool {
 		c.mu.Lock()
 		idle := now.Sub(time.Unix(0, c.lastSeenNs.Load())) > mcpConnIdle
@@ -694,21 +695,21 @@ func mcpConfigHandler(w http.ResponseWriter, r *http.Request, userID int) {
 			var id int
 			var name, host, tags, proto string
 			if rows.Scan(&id, &name, &host, &tags, &proto) == nil {
-				conns = append(conns, map[string]interface{}{"id": id, "name": name, "host": host, "tags": parseTags(tags), "modes": aiModesFor("mcp", id), "windows": strings.EqualFold(proto, "RDP")})
+				conns = append(conns, map[string]interface{}{"id": id, "name": name, "host": host, "tags": parseTags(tags), "modes": aiModesFor("mcp", userID, id), "windows": strings.EqualFold(proto, "RDP")})
 			}
 		}
 		rows.Close()
 	}
 	base := mcpBaseURL(r)
-	scopes := mcpAllowedScopes()
+	scopes := mcpAllowedScopesFor(userID)
 	if !isAdminUser(userID) {
 		// addons.manage changes WRM itself; only an administrator can grant it.
 		scopes = removeOne(scopes, "addons.manage")
 	}
 	jsonOK(w, map[string]interface{}{
-		"enabled": ok, "reason": why, "connections": conns, "modes": mcpAllowedModes(), "scopes": scopes, "all_scopes": mcpScopeOrder,
+		"enabled": ok, "reason": why, "connections": conns, "modes": mcpAllowedModesFor(userID), "scopes": scopes, "profile": aiProfileID(userID), "approve_in_app": mcpElicitFor(userID), "all_scopes": mcpScopeOrder,
 		"default_hours": min(settingInt("ai_mcp_token_hours"), settingInt("ai_mcp_max_token_hours")), "max_hours": settingInt("ai_mcp_max_token_hours"),
-		"url": base + "/mcp", "base_url": base, "instructions": mcpInstructions, "description": mcpServerDescription, "version": AppVersion, "oauth": settingBool("ai_mcp_oauth"), "elicitation": settingBool("ai_mcp_elicitation"),
+		"url": base + "/mcp", "base_url": base, "instructions": mcpInstructions, "description": mcpServerDescription, "version": AppVersion, "oauth": settingBool("ai_mcp_oauth"), "elicitation": mcpElicitFor(userID),
 		"auto_max_minutes": settingInt("ai_auto_max_minutes"), "auto_max_actions": settingInt("ai_auto_max_actions"), "auto_until_grant": settingBool("ai_auto_until_grant"),
 		"full_access": map[string]interface{}{"on": settingBool("ai_full_access"), "mode": getSetting("ai_full_access_mode"), "mine": aiUserFullAccess(userID)},
 	})

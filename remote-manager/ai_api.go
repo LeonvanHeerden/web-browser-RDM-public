@@ -69,6 +69,8 @@ func apiAIHandler(w http.ResponseWriter, r *http.Request) {
 		apiOllamaHandler(w, r, userID, parts[1:])
 	case "sessions":
 		aiSessionsHandler(w, r, userID, parts[1:])
+	case "profiles":
+		aiProfilesHandler(w, r, userID)
 	case "events":
 		aiEventsMuxHandler(w, r, userID)
 	case "kill-all":
@@ -421,7 +423,7 @@ func aiStartHandler(w http.ResponseWriter, r *http.Request, userID int) {
 		if in.Model == "" && prev.Transport != "mcp" && in.ProviderID == prev.ProviderID {
 			in.Model = prev.Model
 		}
-		if in.Mode == "" && prev.Mode != aiModeAuto && oneOf(prev.Mode, aiModesFor("panel", in.ConnID)...) {
+		if in.Mode == "" && prev.Mode != aiModeAuto && oneOf(prev.Mode, aiModesFor("panel", userID, in.ConnID)...) {
 			in.Mode = prev.Mode
 		}
 		// an OpenCode or MCP session continues in the WRM assistant: what it did is the earlier context
@@ -660,10 +662,28 @@ func apiAdminAIHandler(w http.ResponseWriter, r *http.Request) {
 		}
 		if len(parts) == 2 && r.Method == http.MethodPut {
 			var in struct {
-				Blocked bool `json:"blocked"`
+				Blocked bool    `json:"blocked"`
+				Profile *string `json:"profile"`
 			}
 			if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
 				jsonError(w, "Bad JSON", 400)
+				return
+			}
+			if in.Profile != nil {
+				// "" = the default profile (ai_profile_default)
+				p := strings.TrimSpace(*in.Profile)
+				if p != "" && !validAIProfile(p) {
+					jsonError(w, "Unknown AI profile", 400)
+					return
+				}
+				var prev string
+				db.QueryRow(`SELECT COALESCE(ai_profile,'') FROM users WHERE id=?`, uid).Scan(&prev)
+				db.Exec(`UPDATE users SET ai_profile=? WHERE id=?`, p, uid)
+				revoked := mcpRevokeOutsideProfile(r, uid, adminID)
+				// running sessions pick up the new modes at their next step (recheckMode)
+				hub.sendTo(uid, []byte(`{"type":"ai_policy_changed"}`))
+				auditLog(r, adminID, "ai.user_profile", usernameOf(uid), map[string]interface{}{"user_id": uid, "from": prev, "profile": p, "effective": aiProfileID(uid), "revoked": revoked})
+				jsonOK(w, map[string]interface{}{"ok": true, "profile": p, "effective": aiProfileID(uid), "revoked": revoked})
 				return
 			}
 			db.Exec(`UPDATE users SET ai_blocked=? WHERE id=?`, boolInt(in.Blocked), uid)
@@ -692,15 +712,15 @@ func apiAdminAIHandler(w http.ResponseWriter, r *http.Request) {
 
 func aiAdminSummary(w http.ResponseWriter) {
 	usage := []map[string]interface{}{}
-	rows, err := db.Query(`SELECT u.id, u.username, u.ai_blocked, COUNT(s.id), COALESCE(SUM(s.tokens_in),0), COALESCE(SUM(s.tokens_out),0),
+	rows, err := db.Query(`SELECT u.id, u.username, u.ai_blocked, COALESCE(u.ai_profile,''), COUNT(s.id), COALESCE(SUM(s.tokens_in),0), COALESCE(SUM(s.tokens_out),0),
 		COALESCE(SUM(s.cost_usd),0), COALESCE(MAX(s.started_at),'') FROM users u LEFT JOIN ai_sessions s ON s.user_id=u.id GROUP BY u.id ORDER BY u.username`)
 	if err == nil {
 		for rows.Next() {
 			var id, blocked, n, ti, to int64
-			var name, last string
+			var name, last, profile string
 			var cost float64
-			if rows.Scan(&id, &name, &blocked, &n, &ti, &to, &cost, &last) == nil {
-				usage = append(usage, map[string]interface{}{"user_id": id, "user": name, "blocked": blocked == 1, "sessions": n,
+			if rows.Scan(&id, &name, &blocked, &profile, &n, &ti, &to, &cost, &last) == nil {
+				usage = append(usage, map[string]interface{}{"user_id": id, "user": name, "blocked": blocked == 1, "profile": profile, "effective_profile": aiProfileID(int(id)), "sessions": n,
 					"tokens_in": ti, "tokens_out": to, "cost_usd": cost, "last": last,
 					"active": len(aiActiveSessions(func(s *aiSession) bool { return s.UserID == int(id) }))})
 			}
@@ -715,5 +735,5 @@ func aiAdminSummary(w http.ResponseWriter) {
 	for _, r := range aiDestructiveRules {
 		rules = append(rules, map[string]string{"id": r.ID, "what": r.What})
 	}
-	jsonOK(w, map[string]interface{}{"usage": usage, "active": active, "destructive_rules": rules, "kill_switch": settingBool("ai_kill_switch")})
+	jsonOK(w, map[string]interface{}{"usage": usage, "active": active, "destructive_rules": rules, "profiles": aiProfilesView(), "profile_default": getSetting("ai_profile_default"), "kill_switch": settingBool("ai_kill_switch")})
 }

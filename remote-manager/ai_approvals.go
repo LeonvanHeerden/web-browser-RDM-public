@@ -56,7 +56,7 @@ func (s *aiSession) runLater(a *aiApproval, by string) {
 		dec := aiEvaluate(mode, auto, pl.Act, home, time.Now())
 		spec, known := aiToolSpecFor(a.Tool)
 		if known {
-			dec = s.finalizeDecision(spec, mode, dec)
+			dec = aiProfileDecision(s.UserID, pl.Act, s.finalizeDecision(spec, mode, dec))
 		} else {
 			dec = aiDecision{Action: aiDeny, Rule: "unknown", Reason: "the tool is no longer available"}
 		}

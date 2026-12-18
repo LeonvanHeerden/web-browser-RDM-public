@@ -6,6 +6,33 @@
 'use strict';
 
 Object.assign(LANGS.en, {
+  aip_h: 'AI profiles (roles)', aip_help: 'Give each user one AI profile instead of writing scope and mode lists. A profile sets what the AI may do on that user\'s connections (built-in assistant and AI connections such as Claude). Mode rules per tag or folder, the kill switch and the security level still apply on top. The core destructive commands (rm -rf /, mkfs …) are never run by any profile; risky approvals that only WRM may decide open with one click from the link the AI shows.',
+  aip_policy: 'By the AI policies (as before)', aip_policy_d: 'Uses the policies below: allowed modes and scopes of AI connections, approvals in the AI app, full access.',
+  aip_observer: 'AI observer', aip_observer_d: 'Reads only: logs, files, services, read-only commands, storages and chains. Never changes anything.',
+  aip_rookie: 'AI rookie', aip_rookie_d: 'Reads and changes (commands, file edits, uploads), every change with an approval. Never deletes: deleting commands and storage deletes are refused.',
+  aip_operator: 'AI operator', aip_operator_d: 'Everything except full access and addon management, deletes with an approval, automatic mode within limits allowed.',
+  aip_god: 'AI god', aip_god_d: 'Every permission including full access (on AI connections that choose it) and addon management. Every change still asks; approvals in the AI app (Claude …).',
+  aip_col_profile: 'Profile', aip_col_modes: 'Modes', aip_col_app: 'Approve in the AI app', aip_col_delete: 'Deletes', aip_col_full: 'Full access',
+  aip_yes: 'yes', aip_no: 'no', aip_ask: 'with approval', aip_never: 'never',
+  aip_default_opt: 'Default ({p})', aip_saved: 'AI profile of {u}: {p}', aip_revoked: '{n} AI connections no longer fit the profile and were revoked; the user connects again.',
+  p_ai_profile_default: 'Default AI profile', p_ai_profile_default_d: 'For users without their own profile. "By the AI policies" keeps the settings below.',
+  po_ai_profile_default_policy: 'By the AI policies (as before)', po_ai_profile_default_observer: 'AI observer', po_ai_profile_default_rookie: 'AI rookie', po_ai_profile_default_operator: 'AI operator', po_ai_profile_default_god: 'AI god',
+});
+Object.assign(LANGS.hr, {
+  aip_h: 'AI profili (uloge)', aip_help: 'Svakom korisniku dodijeli jedan AI profil umjesto upisivanja popisa opsega i načina rada. Profil određuje što AI smije na vezama tog korisnika (ugrađeni asistent i AI veze poput Claudea). Pravila načina rada po oznaci ili mapi, prekidač za gašenje i sigurnosna razina i dalje vrijede. Osnovne razorne naredbe (rm -rf /, mkfs …) ne pokreće nijedan profil; rizična odobrenja koja smije dati samo WRM otvaraju se jednim klikom na poveznicu koju AI pokaže.',
+  aip_policy: 'Po AI pravilima (kao do sada)', aip_policy_d: 'Koristi pravila ispod: dopuštene načine rada i opsege AI veza, odobravanje u AI aplikaciji, puni pristup.',
+  aip_observer: 'AI promatrač', aip_observer_d: 'Samo čita: zapise, datoteke, servise, naredbe samo za čitanje, spremišta i lance. Nikad ništa ne mijenja.',
+  aip_rookie: 'AI rookie', aip_rookie_d: 'Čita i mijenja (naredbe, uređivanje datoteka, prijenosi), svaku promjenu uz odobrenje. Nikad ne briše: naredbe za brisanje i brisanje u spremištima se odbijaju.',
+  aip_operator: 'AI operater', aip_operator_d: 'Sve osim punog pristupa i upravljanja dodacima, brisanje uz odobrenje, dopušten automatski način u granicama.',
+  aip_god: 'AI god', aip_god_d: 'Sve ovlasti, uključujući puni pristup (na AI vezama koje ga odaberu) i upravljanje dodacima. Svaka promjena i dalje traži odobrenje; odobravanje u AI aplikaciji (Claude …).',
+  aip_col_profile: 'Profil', aip_col_modes: 'Načini rada', aip_col_app: 'Odobravanje u AI aplikaciji', aip_col_delete: 'Brisanje', aip_col_full: 'Puni pristup',
+  aip_yes: 'da', aip_no: 'ne', aip_ask: 'uz odobrenje', aip_never: 'nikad',
+  aip_default_opt: 'Zadano ({p})', aip_saved: 'AI profil korisnika {u}: {p}', aip_revoked: '{n} AI veza više ne odgovara profilu pa su opozvane; korisnik se ponovno spaja.',
+  p_ai_profile_default: 'Zadani AI profil', p_ai_profile_default_d: 'Za korisnike bez vlastitog profila. „Po AI pravilima” zadržava postavke ispod.',
+  po_ai_profile_default_policy: 'Po AI pravilima (kao do sada)', po_ai_profile_default_observer: 'AI promatrač', po_ai_profile_default_rookie: 'AI rookie', po_ai_profile_default_operator: 'AI operater', po_ai_profile_default_god: 'AI god',
+});
+
+Object.assign(LANGS.en, {
   ai_dock_left: 'Dock left', ai_dock_right: 'Dock right', ai_dock_top: 'Dock to the top', ai_dock_bottom: 'Dock to the bottom',
   ai_float: 'Float (drag the title bar to move, drag the corner to resize)', ai_expand: 'Expand over the whole terminal window', ai_restore: 'Restore size',
   ai_title: 'AI assistant', ai_start: 'Start', ai_provider: 'Provider', ai_model: 'Model', ai_mode: 'Mode',
@@ -99,7 +126,7 @@ Object.assign(LANGS.en, {
   ai_kill_switch_on: 'The kill switch is ON: nobody can use the AI assistant.', ai_kill_switch_off: 'The kill switch is off.',
   ai_policies: 'Policies', ai_providers_org: 'Organisation providers', ai_sessions: 'AI sessions', ai_usage_users: 'Usage per user', ai_destructive: 'Always blocked (destructive patterns)',
   ai_transcript: 'Transcript', ai_replay: 'Replay', ai_kill: 'Kill', ai_block: 'Turn off for this user', ai_unblock: 'Turn on again', ai_blocked: 'off',
-  ai_live: 'live', ai_cost: 'Cost', ai_tokens: 'Tokens', ai_requests: 'Requests', ai_tool_calls: 'Tool calls', ai_mode_rules_help: 'Mode rules (most restrictive wins): JSON, e.g. [{"match":"tag","value":"prod","modes":["read_only"]}, {"match":"folder","value":"Production","modes":["read_only","ask"]}]. match: tag, folder, connection (id), host (wildcards).',
+  ai_live: 'live', ai_cost: 'Cost', ai_tokens: 'Tokens', ai_requests: 'Requests', ai_tool_calls: 'Tool calls', ai_mode_rules_help: 'These policies apply to users with the profile "By the AI policies". Mode rules narrow every profile per tag, folder, connection or host (wildcards such as *.example.com): add a rule, tick the modes allowed there and save. The most restrictive matching rule wins.',
   // policies (Admin panel → AI assistant)
   p_ai_assistant: 'AI assistant', p_ai_assistant_d: 'Who may use the built-in AI assistant.', po_ai_assistant_off: 'Off', po_ai_assistant_admins: 'Administrators', po_ai_assistant_all: 'Everybody',
   p_ai_kill_switch: 'Kill switch', p_ai_kill_switch_d: 'Ends every AI session at once and blocks new ones until it is turned off.',
@@ -221,7 +248,7 @@ Object.assign(LANGS.hr, {
   ai_kill_switch_on: 'Prekidač je UKLJUČEN: nitko ne može koristiti AI asistenta.', ai_kill_switch_off: 'Prekidač je isključen.',
   ai_policies: 'Politike', ai_providers_org: 'Pružatelji organizacije', ai_sessions: 'AI sesije', ai_usage_users: 'Potrošnja po korisniku', ai_destructive: 'Uvijek blokirano (destruktivni uzorci)',
   ai_transcript: 'Transkript', ai_replay: 'Reprodukcija', ai_kill: 'Prekini', ai_block: 'Isključi za ovog korisnika', ai_unblock: 'Ponovno uključi', ai_blocked: 'isključen',
-  ai_live: 'aktivna', ai_cost: 'Trošak', ai_tokens: 'Tokeni', ai_requests: 'Zahtjevi', ai_tool_calls: 'Pozivi alata', ai_mode_rules_help: 'Pravila načina rada (najstroža pobjeđuju): JSON, npr. [{"match":"tag","value":"prod","modes":["read_only"]}, {"match":"folder","value":"Production","modes":["read_only","ask"]}]. match: tag, folder, connection (id), host (zamjenski znakovi).',
+  ai_live: 'aktivna', ai_cost: 'Trošak', ai_tokens: 'Tokeni', ai_requests: 'Zahtjevi', ai_tool_calls: 'Pozivi alata', ai_mode_rules_help: 'Ova pravila vrijede za korisnike s profilom „Po AI pravilima”. Pravila načina rada sužavaju svaki profil po oznaci, mapi, vezi ili hostu (zamjenski znakovi poput *.example.com): dodaj pravilo, označi načine rada dopuštene ondje i spremi. Pobjeđuje najstrože pravilo koje odgovara.',
   p_ai_assistant: 'AI asistent', p_ai_assistant_d: 'Tko smije koristiti ugrađenog AI asistenta.', po_ai_assistant_off: 'Isključen', po_ai_assistant_admins: 'Administratori', po_ai_assistant_all: 'Svi',
   p_ai_kill_switch: 'Prekidač za hitno zaustavljanje', p_ai_kill_switch_d: 'Odmah završava sve AI sesije i blokira nove dok se ne isključi.',
   p_ai_modes: 'Dopušteni načini rada', p_ai_modes_d: 'Globalna zadana vrijednost, odvojeno zarezom: read_only, ask, auto. Pravila je mogu samo suziti.', p_ai_modes_ph: 'read_only,ask',
@@ -1770,9 +1797,10 @@ Object.assign(LANGS.hr, {
       <div class="adm-h">⬛ ${esc(t('ai_oc_h'))}</div><div class="hint-box">${esc(t('ai_oc_help'))}</div><div id="ai-oc-box">${ocBoxHTML(ocs)}</div>
       <div class="policy-group">${OC_KEYS.map(k => settingRowHTML(adminSettingsCache.find(x => x.key === k))).join('')}</div>
       <div class="adm-h">✦ ${esc(t('ai_sessions'))}</div>${sessionsTable(sessions, true)}
+      ${profilesHTML(sum)}
       <div class="adm-h">📊 ${esc(t('ai_usage_users'))}</div>
-      <div class="tbl-scroll"><table class="admin-table"><thead><tr><th>${esc(t('user'))}</th><th>${esc(t('ai_sessions'))}</th><th>${esc(t('ai_tokens'))}</th><th>${esc(t('ai_cost'))}</th><th></th></tr></thead><tbody>` +
-      sum.usage.map(u => `<tr><td>${esc(u.user)}${u.blocked ? ` <span class="pill bad">${esc(t('ai_blocked'))}</span>` : ''}</td><td>${u.sessions}${u.active ? ` · <span class="pill ok">${u.active} ${esc(t('ai_live'))}</span>` : ''}</td>
+      <div class="tbl-scroll"><table class="admin-table"><thead><tr><th>${esc(t('user'))}</th><th>${esc(t('aip_col_profile'))}</th><th>${esc(t('ai_sessions'))}</th><th>${esc(t('ai_tokens'))}</th><th>${esc(t('ai_cost'))}</th><th></th></tr></thead><tbody>` +
+      sum.usage.map(u => `<tr><td>${esc(u.user)}${u.blocked ? ` <span class="pill bad">${esc(t('ai_blocked'))}</span>` : ''}</td><td>${profileSelect(u, sum)}</td><td>${u.sessions}${u.active ? ` · <span class="pill ok">${u.active} ${esc(t('ai_live'))}</span>` : ''}</td>
         <td class="mono">${u.tokens_in}/${u.tokens_out}</td><td class="mono">$${Number(u.cost_usd).toFixed(4)}</td>
         <td><div style="display:flex;gap:4px;flex-wrap:wrap;">${u.active ? `<button class="btn-sm danger" onclick="wrmAI.killUser(${u.user_id})">${esc(t('ai_kill'))}</button>` : ''}
           <button class="btn-sec btn-sm" onclick="wrmAI.blockUser(${u.user_id}, ${!u.blocked})">${esc(t(u.blocked ? 'ai_unblock' : 'ai_block'))}</button></div></td></tr>`).join('') + `</tbody></table></div>
@@ -1879,6 +1907,38 @@ Object.assign(LANGS.hr, {
     try { const r = await api('POST', `/api/admin/ai/users/${uid}/kill`); showToast(tf('ai_killed_n', {n: r.ended}), 'success'); } catch (e) { showToast(e.message, 'error'); }
     adminAI();
   }
+  // AI profiles: one choice per user instead of scope and mode lists
+  function profilesHTML(sum) {
+    const ps = sum.profiles || [];
+    if (!ps.length) return '';
+    const modeName = m => t('ai_mode_' + m);
+    const chip = (ok, label) => `<span class="pill ${ok ? 'ok' : ''}">${esc(label)}</span>`;
+    return `<div class="adm-h">🎭 ${esc(t('aip_h'))}</div><div class="hint-box">${esc(t('aip_help'))}</div>
+      <div class="ai-prof-grid" id="ai-profiles">` + ps.map(p => {
+        const readOnly = (p.modes || []).every(m => m === 'read_only');
+        const del = readOnly || p.no_delete ? t('aip_never') : t('aip_ask');
+        return `<div class="ai-prof"><b>${esc(t('aip_' + p.id))}</b><div class="ai-see">${esc(t('aip_' + p.id + '_d'))}</div><div class="chips">
+          ${chip(true, t('aip_col_modes') + ': ' + ((p.modes || []).map(modeName).join(', ') || '—'))}
+          ${chip(p.approve_in_app, t('aip_col_app') + ': ' + t(p.approve_in_app ? 'aip_yes' : 'aip_no'))}
+          ${chip(!(readOnly || p.no_delete), t('aip_col_delete') + ': ' + del)}
+          ${chip(p.full_access, t('aip_col_full') + ': ' + t(p.full_access ? 'aip_yes' : 'aip_no'))}</div></div>`;
+      }).join('') + `</div><div class="policy-group">${settingRowHTML(adminSettingsCache.find(x => x.key === 'ai_profile_default'))}</div>`;
+  }
+  function profileSelect(u, sum) {
+    const ids = (sum.profiles || []).map(p => p.id);
+    const def = sum.profile_default || 'policy';
+    return `<select class="setting-select" data-ai-profile="${u.user_id}" data-user="${esc(u.user)}" onchange="wrmAI.setProfile(${u.user_id}, this.value, this.dataset.user)">
+      <option value="" ${u.profile ? '' : 'selected'}>${esc(tf('aip_default_opt', {p: t('aip_' + def)}))}</option>` +
+      ids.map(id => `<option value="${esc(id)}" ${u.profile === id ? 'selected' : ''}>${esc(t('aip_' + id))}</option>`).join('') + `</select>`;
+  }
+  async function setProfile(uid, profile, name) {
+    try {
+      const d = await api('PUT', `/api/admin/ai/users/${uid}`, {profile});
+      showToast(tf('aip_saved', {u: name, p: t('aip_' + (d.effective || 'policy'))}), 'success');
+      if (d.revoked) showToast(tf('aip_revoked', {n: d.revoked}), 'warning', 8000);
+    } catch (e) { showToast(e.message, 'error'); }
+    adminAI();
+  }
   async function blockUser(uid, blocked) {
     try { await api('PUT', `/api/admin/ai/users/${uid}`, {blocked}); } catch (e) { showToast(e.message, 'error'); }
     adminAI();
@@ -1897,6 +1957,6 @@ Object.assign(LANGS.hr, {
     syncProv, awOpen, awPick, awGo, awTest, awFinish, awCopy, awOllAct, awOllUse, awOllRefresh, awPullModel, awLoadModels, awAddModel,
     myWizard: id => { provAfter = () => { const wo = winOf(id); if (wo && !(S[id] && S[id].sid)) loadCfg().then(() => renderSetup(wo)); else if (!wo) statusPane(); }; awOpen('user'); },
     openPanel, busyIn, focusSession, focusApproval, prefsProv, savePrefs,
-    statusPane, policyChanged, closeModal: closeAIModal, adminTab: adminAI, engine, ocInstall, ocRefresh, delegProv, delegLoad, delegAdd, delegTraining, killAll, killUser, blockUser, adminKill, onWinClose, refresh, indicators,
+    statusPane, policyChanged, closeModal: closeAIModal, adminTab: adminAI, engine, ocInstall, ocRefresh, delegProv, delegLoad, delegAdd, delegTraining, killAll, killUser, blockUser, setProfile, adminKill, onWinClose, refresh, indicators,
   };
 })();
