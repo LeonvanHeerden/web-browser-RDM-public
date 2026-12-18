@@ -227,7 +227,7 @@ func mcpAddonTools(g *mcpGrant, sid map[string]interface{}) []map[string]interfa
 func addonMCPInstances(rec addonRecord, userID int) []addonInstance {
 	var out []addonInstance
 	for _, in := range addonInstanceList(addonRef{ID: rec.ID}, userID, false) {
-		if addonAppLoadConf(in.ID).ConnID > 0 {
+		if addonAppLoadConf(in.ID).Configured() {
 			out = append(out, in)
 		}
 	}

@@ -555,6 +555,82 @@ Object.assign(LANGS.hr, {
   p_addon_app_idle_minutes: 'Gašenje tunela aplikacije (minuta)',
   p_addon_app_idle_minutes_d: 'SSH tunel aplikacije zatvara se nakon ovoliko vremena bez zahtjeva. Otvoren prikaz uživo (WebSocket) drži ga otvorenim.'
 });
+Object.assign(LANGS.en, {
+  offer_h: 'Installed on this computer',
+  offer_d: 'Programs installed on the WRM computer offer their own addon. Adding one installs it for the organisation, enables it with the permissions below and creates the shared instance "This computer", with no SSH connection.',
+  offer_new: '{name} {version} is installed on this computer.',
+  offer_update: '{name} {version} is installed on this computer (WRM has {installed}).',
+  offer_installed: '{name} {version} is added to WRM.',
+  offer_removed: '{name} is no longer installed on this computer.',
+  offer_refused: '{name} {version} cannot be added: {reason}',
+  offer_add: 'Add to WRM',
+  offer_update_go: 'Update in WRM',
+  offer_remove: 'Remove addon',
+  offer_open: 'Open',
+  offer_refresh: 'Check again',
+  offer_none: 'No program on this computer offers an addon.',
+  offer_off: 'Local addon offers are turned off (Settings → Policies: addon_local_offers).',
+  offer_unsupported: 'Local addon offers work when WRM runs on Windows or Linux.',
+  offer_no_origin: 'Addons with an app need their own origin: set App ports or App domain first (Policies → Addon apps).',
+  offer_changed: 'The offer changed since the sheet was shown. Review the new sheet.',
+  offer_added: '{name} was added to WRM.',
+  offer_inst_name: 'This computer',
+  offer_r_local_off: 'the local target is turned off (addon_app_local)',
+  offer_r_writable: 'its files are writable by others than administrators',
+  offer_r_outside: 'its folder or program is outside Program Files (Linux: /opt or /usr)',
+  offer_r_version: 'its version does not match addon.json',
+  offer_r_link: 'a link or junction is on its path',
+  app_cfg_local: 'This computer (WRM, 127.0.0.1)',
+  app_cfg_conn_any: 'Where the app runs: this computer or an SSH connection',
+  app_cfg_d_local: 'WRM opens 127.0.0.1:{port} of this computer, without SSH, and sends nothing until it has checked that the port is held by the offered program of the recorded user. The app is shown on its own origin; only users who may open this instance get in, with their WRM sign-in.',
+  app_cfg_owner: 'Program of user {name}',
+  app_cfg_owner_none: 'The user of the program is recorded at the first connection.',
+  app_cfg_owner_reset: 'Reset the recorded user',
+  p_addon_app_local: 'Apps on this computer',
+  p_addon_app_local_d: 'Administrators may point a shared instance of an addon installed from a local offer at this computer (127.0.0.1 of the WRM host), without SSH. WRM checks on every connection that the port is held by the offered program of the recorded user. Off: never.',
+  po_addon_app_local_off: 'Off', po_addon_app_local_admins: 'Administrators',
+  p_addon_local_offers: 'Addon offers from installed programs',
+  p_addon_local_offers_d: 'Programs installed by an administrator of this computer may offer their addon (Windows: HKLM\\SOFTWARE\\WRM PRO\\AddonOffers; Linux: /etc/wrm/addon-offers.d). Ask: administrators add it with one click. Automatic: added without a click (Home level only). Off: offers are ignored.',
+  po_addon_local_offers_off: 'Off', po_addon_local_offers_ask: 'Ask an administrator', po_addon_local_offers_auto: 'Automatic',
+});
+Object.assign(LANGS.hr, {
+  offer_h: 'Instalirano na ovom računalu',
+  offer_d: 'Programi instalirani na računalu s WRM-om nude svoj dodatak. Dodavanje ga instalira za organizaciju, uključuje s dozvolama ispod i stvara zajedničku instancu „Ovo računalo”, bez SSH veze.',
+  offer_new: '{name} {version} je instaliran na ovom računalu.',
+  offer_update: '{name} {version} je instaliran na ovom računalu (WRM ima {installed}).',
+  offer_installed: '{name} {version} je dodan u WRM.',
+  offer_removed: '{name} više nije instaliran na ovom računalu.',
+  offer_refused: '{name} {version} se ne može dodati: {reason}',
+  offer_add: 'Dodaj u WRM',
+  offer_update_go: 'Ažuriraj u WRM-u',
+  offer_remove: 'Ukloni dodatak',
+  offer_open: 'Otvori',
+  offer_refresh: 'Provjeri ponovno',
+  offer_none: 'Nijedan program na ovom računalu ne nudi dodatak.',
+  offer_off: 'Lokalne ponude dodataka su isključene (Postavke → Pravila: addon_local_offers).',
+  offer_unsupported: 'Lokalne ponude dodataka rade kad WRM radi na Windowsima ili Linuxu.',
+  offer_no_origin: 'Dodaci s aplikacijom trebaju zasebno ishodište: prvo postavite App ports ili App domain (Pravila → Addon aplikacije).',
+  offer_changed: 'Ponuda se promijenila otkad je prikazan popis dozvola. Pregledajte novi popis.',
+  offer_added: '{name} je dodan u WRM.',
+  offer_inst_name: 'Ovo računalo',
+  offer_r_local_off: 'lokalni cilj je isključen (addon_app_local)',
+  offer_r_writable: 'njegove datoteke mogu mijenjati i drugi osim administratora',
+  offer_r_outside: 'mapa ili program nisu u Program Files (Linux: /opt ili /usr)',
+  offer_r_version: 'verzija se ne slaže s addon.json',
+  offer_r_link: 'na putu je poveznica ili junction',
+  app_cfg_local: 'Ovo računalo (WRM, 127.0.0.1)',
+  app_cfg_conn_any: 'Gdje aplikacija radi: ovo računalo ili SSH veza',
+  app_cfg_d_local: 'WRM otvara 127.0.0.1:{port} ovog računala, bez SSH-a, i ne šalje ništa dok ne provjeri da port drži ponuđeni program zapisanog korisnika. Aplikacija se prikazuje na zasebnom originu; ulaze samo korisnici koji smiju otvoriti ovu instancu, svojom WRM prijavom.',
+  app_cfg_owner: 'Program korisnika {name}',
+  app_cfg_owner_none: 'Korisnik programa zapisuje se pri prvom spajanju.',
+  app_cfg_owner_reset: 'Poništi zapisanog korisnika',
+  p_addon_app_local: 'Aplikacije na ovom računalu',
+  p_addon_app_local_d: 'Administratori smiju zajedničku instancu dodatka instaliranog iz lokalne ponude usmjeriti na ovo računalo (127.0.0.1 WRM računala), bez SSH-a. WRM pri svakom spajanju provjerava da port drži ponuđeni program zapisanog korisnika. Isključeno: nikad.',
+  po_addon_app_local_off: 'Isključeno', po_addon_app_local_admins: 'Administratori',
+  p_addon_local_offers: 'Ponude dodataka iz instaliranih programa',
+  p_addon_local_offers_d: 'Programi koje je instalirao administrator ovog računala mogu ponuditi svoj dodatak (Windows: HKLM\\SOFTWARE\\WRM PRO\\AddonOffers; Linux: /etc/wrm/addon-offers.d). Pitaj: administrator ga dodaje jednim klikom. Automatski: dodaje se bez klika (samo razina Kućna). Isključeno: ponude se zanemaruju.',
+  po_addon_local_offers_off: 'Isključeno', po_addon_local_offers_ask: 'Pitaj administratora', po_addon_local_offers_auto: 'Automatski',
+});
 
 (function () {
   const $ = id => document.getElementById(id);
@@ -1581,6 +1657,7 @@ Object.assign(LANGS.hr, {
       </div></div>` : '';
     el.innerHTML = `<div class="hint-box">${esc(t('add_intro'))}</div>
       <div class="hint-box warn">${esc(t('add_disclaimer'))}</div>
+      <div id="addon-offers-box">${offersHTML()}</div>
       ${install}
       ${devBox}
       ${aiBox}
@@ -1599,6 +1676,7 @@ Object.assign(LANGS.hr, {
     await Promise.all(list.filter(a => a.enabled && (a.apiVersion || 1) >= 2 && a.ui && a.ui.panel).map(a => loadInstances(a).catch(() => {})));
     await loadCommunity();
     await loadDrafts();
+    await loadOffers(true);
     render();
   }
 
@@ -1832,15 +1910,18 @@ wrm -addon-dev ./my-addon</pre></div>
       document.body.appendChild(m);
     }
     const ssh = (typeof conns !== 'undefined' ? conns : []).filter(c => String(c.protocol || '').toUpperCase() === 'SSH');
-    const opts = `<option value="0">—</option>` + ssh.map(c => `<option value="${c.id}" ${c.id === d.conn_id ? 'selected' : ''}>${esc(c.name)} (${esc(c.host || '')})</option>`).join('');
+    const localOpt = d.local_allowed || d.local ? `<option value="local" ${d.local ? 'selected' : ''}>${esc(t('app_cfg_local'))}</option>` : '';
+    const ownerBox = d.local ? `<div class="setting-desc" style="margin-top:4px;">${esc(d.owner_name ? tf('app_cfg_owner', {name: d.owner_name}) : t('app_cfg_owner_none'))}
+      ${d.owner_name ? `<label class="mcp-check" style="display:inline-flex;gap:6px;align-items:center;margin-left:8px;"><input type="checkbox" id="app-cfg-owner-reset"><span>${esc(t('app_cfg_owner_reset'))}</span></label>` : ''}</div>` : '';
+    const opts = `<option value="0">—</option>` + localOpt + ssh.map(c => `<option value="${c.id}" ${c.id === d.conn_id ? 'selected' : ''}>${esc(c.name)} (${esc(c.host || '')})</option>`).join('');
     const fld = 'width:100%;background:var(--bg3);color:var(--text);border:1px solid var(--border);border-radius:6px;font-size:12px;padding:5px 7px;box-sizing:border-box;';
     const lab = s => `<label style="display:block;font-size:11.5px;color:var(--text2);margin:8px 0 3px;">${esc(s)}</label>`;
     m.innerHTML = `<div class="modal" style="width:560px;max-width:calc(calc(100vw / var(--uiz, 1)) - 32px);max-height:calc(calc(100vh / var(--uiz, 1)) - 32px);overflow:auto;">
       <h3>⚙ ${esc(tf('app_cfg_t', {name: a.name, instance: inst ? inst.name : '#' + iid}))}</h3>
-      <div class="hint-box">${esc(tf('app_cfg_d', {port: d.port}))}</div>
+      <div class="hint-box">${esc(tf(d.local ? 'app_cfg_d_local' : 'app_cfg_d', {port: d.port}))}</div>
       <div id="app-cfg-jobs"></div>
       ${d.push ? `<div class="setting-desc" style="margin-top:6px;">${esc(tf('app_push', {status: d.push.status, n: d.push.servers, at: fmtTime(d.push.at)}))}</div>` : ''}
-      ${lab(t('app_cfg_conn'))}<select id="app-cfg-conn" style="${fld}">${opts}</select>
+      ${lab(t(localOpt ? 'app_cfg_conn_any' : 'app_cfg_conn'))}<select id="app-cfg-conn" style="${fld}">${opts}</select>${ownerBox}
       ${lab(t('app_cfg_admins'))}<textarea id="app-cfg-admins" rows="2" style="${fld}">${esc((d.admins || []).join('\n'))}</textarea>
       ${lab(t('app_cfg_ops'))}<textarea id="app-cfg-ops" rows="2" style="${fld}">${esc((d.operators || []).join('\n'))}</textarea>
       <div class="setting-desc">${esc(t('app_cfg_roles_d'))}</div>
@@ -1988,7 +2069,8 @@ wrm -addon-dev ./my-addon</pre></div>
     const a = byKey(key);
     if (!a) return;
     const lines = id => ($(id).value || '').split(/\n/).map(s => s.trim()).filter(Boolean);
-    const body = {conn_id: parseInt($('app-cfg-conn').value, 10) || 0, admins: lines('app-cfg-admins'), operators: lines('app-cfg-ops'),
+    const local = $('app-cfg-conn').value === 'local';
+    const body = {conn_id: local ? 0 : parseInt($('app-cfg-conn').value, 10) || 0, local, reset_owner: !!($('app-cfg-owner-reset') && $('app-cfg-owner-reset').checked), admins: lines('app-cfg-admins'), operators: lines('app-cfg-ops'),
       step_up_hours: parseInt($('app-cfg-su').value, 10) || 0, rate_per_min: parseInt($('app-cfg-rate').value, 10) || 0, concurrent: parseInt($('app-cfg-conc').value, 10) || 0};
     try {
       await api('PUT', apiBase(a) + '/instances/' + iid + '/app', body);
@@ -2263,16 +2345,122 @@ wrm -addon-dev ./my-addon</pre></div>
 
   // Themes are applied once the app is signed in: initApp is wrapped here
   // because this script loads after the main one.
+  // ── local addon offers (programs installed on the WRM computer) ──────
+  let offers = null, offerTimer = null;
+
+  async function loadOffers(fresh) {
+    if (!isAdmin()) { offers = null; return null; }
+    try { offers = await api('GET', '/api/addons/offers' + (fresh ? '?refresh=1' : '')); } catch (_) { offers = null; }
+    offerBanner();
+    return offers;
+  }
+
+  function offerReason(o) {
+    const k = 'offer_r_' + (o.code || '');
+    return LANGS.en[k] ? t(k) + (o.error ? ' (' + o.error + ')' : '') : (o.error || '');
+  }
+
+  function offerText(o) {
+    const v = {name: o.name, version: o.version, installed: o.installed_version || '', reason: offerReason(o)};
+    return tf({new: 'offer_new', update: 'offer_update', installed: 'offer_installed', removed: 'offer_removed', refused: 'offer_refused'}[o.state] || 'offer_new', v);
+  }
+
+  function offerButtons(o, small) {
+    const cls = small ? 'btn-sm' : '';
+    const id = esc(o.id);
+    if (o.state === 'new') return `<button class="${cls}" onclick="wrmAddons.offerAccept('${id}')">${esc(t('offer_add'))}</button>`;
+    if (o.state === 'update') return `<button class="${cls}" onclick="wrmAddons.offerAccept('${id}')">${esc(t('offer_update_go'))}</button>`;
+    if (o.state === 'removed') return `<button class="btn-sec ${cls}" onclick="wrmAddons.remove('${id}')">${esc(t('offer_remove'))}</button>`;
+    if (o.state === 'installed' && o.instance) return `<button class="btn-sec ${cls}" onclick="wrmAddons.openPanel('${id}', ${o.instance})">${esc(t('offer_open'))}</button>`;
+    return '';
+  }
+
+  function offersHTML() {
+    if (!offers || !isAdmin()) return '';
+    const items = offers.offers || [];
+    let note = '';
+    if (!offers.supported) note = t('offer_unsupported');
+    else if (offers.mode === 'off') note = t('offer_off');
+    else if (!items.length) note = t('offer_none');
+    const origin = items.some(o => o.state === 'new') && !offers.origin ? `<div class="hint-box warn">${esc(t('offer_no_origin'))}</div>` : '';
+    return `<div class="adm-h">🖥 ${esc(t('offer_h'))}</div>
+      <div class="setting-desc">${esc(t('offer_d'))}</div>${origin}
+      ${items.map(o => `<div class="setting-row"><div><div class="setting-label">${esc(o.name)} <span class="pill">${esc(o.version || '')}</span></div>
+        <div class="setting-desc">${esc(offerText(o))}</div></div>
+        <div class="setting-control" style="display:flex;gap:6px;flex-wrap:wrap;">${offerButtons(o, true)}</div></div>`).join('')}
+      ${note ? `<div class="sub" style="color:var(--text3);font-size:11.5px;">${esc(note)}</div>` : ''}
+      ${offers.supported && offers.mode !== 'off' ? `<button class="btn-sec btn-sm" style="margin-top:4px;" onclick="wrmAddons.offersRefresh()">${esc(t('offer_refresh'))}</button>` : ''}`;
+  }
+
+  async function offersRefresh() {
+    await loadOffers(true);
+    const box = $('addon-offers-box');
+    if (box) box.innerHTML = offersHTML();
+  }
+
+  // The banner under the top bar: one line per offer that waits for an administrator.
+  function offerBanner() {
+    let b = $('addon-offer-banner');
+    const wait = (offers && offers.offers || []).filter(o => o.needs_click && o.state !== 'refused');
+    const hidden = sessionStorage.getItem('wrm_offer_banner_hide') || '';
+    const sig = wait.map(o => o.id + '@' + o.version + ':' + o.state).join(',');
+    if (!wait.length || hidden === sig) { if (b) b.remove(); return; }
+    if (!b) {
+      b = document.createElement('div');
+      b.id = 'addon-offer-banner';
+      b.setAttribute('role', 'status');
+      b.style.cssText = 'position:fixed;top:calc(52px / var(--uiz, 1));left:50%;transform:translateX(-50%);z-index:9500;max-width:calc(calc(100vw / var(--uiz, 1)) - 24px);background:var(--bg2);color:var(--text);border:1px solid var(--accent);border-radius:8px;padding:8px 10px;box-shadow:0 4px 18px rgba(0,0,0,.35);font-size:12.5px;display:flex;gap:8px;align-items:flex-start;';
+      document.body.appendChild(b);
+    }
+    b.innerHTML = `<div style="display:flex;flex-direction:column;gap:6px;">` + wait.map(o => `<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;"><span>🖥 ${esc(offerText(o))}</span>${offerButtons(o, true)}</div>`).join('') + '</div>' +
+      `<button class="btn-sec btn-sm" aria-label="${esc(t('add_ai_close'))}" onclick="sessionStorage.setItem('wrm_offer_banner_hide', '${esc(sig)}');this.parentNode.remove()">×</button>`;
+  }
+
+  async function offerAccept(id, retried) {
+    const o = (offers && offers.offers || []).find(x => x.id === id);
+    if (!o) return;
+    if (!offers.origin) { showToast(t('offer_no_origin'), 'error', 9000); return; }
+    const ok = await approveSheet({name: o.name, permissions: o.permissions || [], permissions_added: o.permissions_added || []});
+    if (!ok) return;
+    const res = await fetch('/api/addons/offers/' + encodeURIComponent(id) + '/accept', {method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({version: o.version, hash: o.hash, instance_name: t('offer_inst_name')})});
+    const d = await res.json().catch(() => ({}));
+    if (res.status === 409 && d.code === 'E_OFFER_CHANGED') {
+      showToast(t('offer_changed'), 'info', 6000);
+      await loadOffers(true);
+      if (!retried) return offerAccept(id, true);
+      return;
+    }
+    if (!res.ok) { showToast(d.error || ('HTTP ' + res.status), 'error', 9000); await loadOffers(false); return; }
+    await after(tf('offer_added', {name: o.name}));
+    await loadOffers(false);
+    const box = $('addon-offers-box');
+    if (box) box.innerHTML = offersHTML();
+    if (d.instance) openPanel(id, d.instance);
+  }
+
+  // #addons opens Settings → Addons with the offers on top (local installers link here).
+  function offersRoute() {
+    if (location.hash !== '#addons' || !isAdmin() || typeof openSettings !== 'function') return;
+    history.replaceState(null, '', location.pathname + location.search);
+    openSettings('st-addons');
+  }
+
   async function boot() {
     try { await refresh(); applyThemes(); } catch (_) {}
     try { await restoreWindows(); } catch (_) {}
+    if (isAdmin()) {
+      loadOffers(false);
+      if (!offerTimer) offerTimer = setInterval(() => { if (!document.hidden) loadOffers(false); }, 60000);
+      offersRoute();
+    }
     if ($('addons-pane') && $('st-addons') && $('st-addons').classList.contains('active')) render();
   }
 
   window.wrmAddons = {notifyRoutes, notifyRoutesSave, jobResume, connFields, connFieldsSave, appConfig, appSave, appRotate, boot, pane, install, toggle, remove, openPanel, run, aiPrompt, closeAIPrompt, copyPrompt, openAssistant, communityInstall, applyThemes, reload: after,
     draftInstall, draftDiff, draftDiscard, closeDraftDiff, windowChanged, windowGone, list: () => list.slice(),
     instNew, instRename, instDelete, instExport, instImport, otherDisable, otherRemove, netApprove, netRevoke, secrets, secretSave, secretClear,
-    lintCheck, lintCopy, templates};
+    lintCheck, lintCopy, templates, offerAccept, offersRefresh};
 
   if (typeof window.initApp === 'function' && !window.initApp.__addons) {
     const orig = window.initApp;

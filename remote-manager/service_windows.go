@@ -190,6 +190,7 @@ func uninstallService(o serviceOptions) error {
 	if err := ws.Delete(); err != nil {
 		return fmt.Errorf("delete: %v", err)
 	}
+	localURLDelete(true)
 	fmt.Printf("Removed the Windows service %q. The data, the database and the environment file stay where they are.\n", o.Name)
 	return nil
 }

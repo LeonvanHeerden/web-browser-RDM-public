@@ -140,6 +140,10 @@ var settingSpecs = []settingSpec{
 	{Key: "addon_app_ports", Default: "18780-18879", Kind: "string"},
 	{Key: "addon_app_domain", Default: "", Kind: "string"},
 	{Key: "addon_app_idle_minutes", Default: "30", Kind: "int", Min: 1, Max: 1440},
+	// Local app addons: who may point an instance at this computer (127.0.0.1 of the WRM host),
+	// and what WRM does with addon offers that installed software publishes here.
+	{Key: "addon_app_local", Default: "admins", Kind: "enum", Enum: []string{"off", "admins"}},
+	{Key: "addon_local_offers", Default: "ask", Kind: "enum", Enum: []string{"off", "ask", "auto"}},
 	// Notifications (e-mail, chat and push channels)
 	{Key: "notifications_enabled", Default: "1", Kind: "bool", Alias: "NOTIFICATIONS_ENABLED"},
 	{Key: "notify_min_interval_seconds", Default: "60", Kind: "int", Min: 0, Max: 86400},

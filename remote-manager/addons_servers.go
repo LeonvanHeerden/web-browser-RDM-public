@@ -408,7 +408,7 @@ func addonServersPush(iid int, force bool) error {
 		return nil
 	}
 	conf := acc.conf
-	if conf.ConnID <= 0 || conf.ServersOwner <= 0 || userRole(conf.ServersOwner) == "" || !addonServersAllowed(conf.ServersOwner) {
+	if !conf.Configured() || conf.ServersOwner <= 0 || userRole(conf.ServersOwner) == "" || !addonServersAllowed(conf.ServersOwner) {
 		return nil
 	}
 	list := addonServerList(conf.ServersOwner, acc.rec.Servers, acc.rec.Servers.Tags, true)
@@ -422,7 +422,7 @@ func addonServersPush(iid int, force bool) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	tr := &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-		return rt.dial(ctx, conf.ConnID, acc.rec.App.Port)
+		return rt.dial(ctx, conf, acc.rec.App.Port)
 	}, DisableKeepAlives: true}
 	req, _ := http.NewRequestWithContext(ctx, http.MethodPut, "http://"+net.JoinHostPort("127.0.0.1", strconv.Itoa(acc.rec.App.Port))+acc.rec.Servers.Push, bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
@@ -460,11 +460,7 @@ func addonServersPushAll(why string) {
 	}
 	addonApps.Unlock()
 	for _, id := range ids {
-		rt := addonAppRT(id)
-		rt.mu.Lock()
-		up := rt.client != nil
-		rt.mu.Unlock()
-		if up {
+		if addonAppRT(id).transportUp(addonAppLoadConf(id)) {
 			if err := addonServersPush(id, false); err != nil {
 				msg := strings.NewReplacer("\n", " ", "\r", " ").Replace(err.Error())
 				log.Printf("Addon app instance %d: server list not delivered (%s): %s", id, why, msg)

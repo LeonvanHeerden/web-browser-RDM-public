@@ -52,6 +52,8 @@ type levelRule struct {
 }
 
 var levelRules = []levelRule{
+	// Business and Enterprise: an addon offer is never installed without an administrator's click.
+	{Key: "addon_local_offers", Order: []string{"auto", "ask", "off"}, Need: [3]string{"", "ask", "ask"}},
 	{Key: "require_https", Order: []string{"0", "1"}, Need: [3]string{"", "1", "1"}},
 	{Key: "hsts", Order: []string{"0", "1"}, Need: [3]string{"", "", "1"}, Rec: "1"},
 	{Key: "require_2fa", Order: []string{"off", "admins", "all"}, Need: [3]string{"", "all", "all"}, Rec: "admins"},

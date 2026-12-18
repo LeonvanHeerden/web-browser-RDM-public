@@ -61,7 +61,7 @@ var (
 	addonExportPattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,63}$`)
 	// addonReservedIDs are path words of /api/addons/ that an addon id would
 	// shadow.
-	addonReservedIDs = map[string]bool{"dev": true, "install": true, "drafts": true, "community": true, "users": true}
+	addonReservedIDs = map[string]bool{"dev": true, "install": true, "drafts": true, "community": true, "users": true, "offers": true}
 )
 
 type addonUI struct {
@@ -1006,6 +1006,10 @@ func apiAddonsHandler(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		addonDraftsHandler(w, r, userID, parts[1:])
+		return
+	}
+	if parts[0] == "offers" {
+		addonOffersHandler(w, r, userID, admin, parts[1:])
 		return
 	}
 	if parts[0] == "community" {
