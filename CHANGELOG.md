@@ -1,3 +1,14 @@
+## [14.29.0] - 2026-12-18
+
+### Added
+- **Plan mode for the AI assistant (UX-02).** A new per-session **Plan first** option (enabled by default in the assistant setup, `"plan": true` on session start) makes the assistant first return a structured plan instead of calling tools: a summary and numbered steps with target, expected effect and a display-only risk class (`read`, `change`, `destructive`, `unknown`). The plan is shown as a card in the chat; the user can **Approve plan**, **Deny** or **Edit plan** (summary and steps). Approving turns the plan into the working instruction and the assistant executes it step by step through the normal tool loop; every changing tool call still follows the session mode and asks for approval, and destructive rules and step-up are never relaxed by an approved plan.
+- **Plan API and events.** `POST /api/ai/sessions/{id}/plan` with `{decision: approve|deny, plan?, note?}` decides the waiting plan (only the session's user; editing validates and normalizes the plan); new SSE events `plan_required` and `plan_resolved` (outcome, plan, who, optional note) and session view fields `plan_mode`, `plan_state`, `plan`. Audited as `ai.plan_requested`, `ai.plan_approved`, `ai.plan_denied`, `ai.plan_timeout`, `ai.plan_cancelled` and `ai.plan_invalid`; plan decisions are written to the transcript.
+- Plan mode is available in the assistant panel (not for the log/file assistants, AI apps over MCP or OpenCode agents); a denied, cancelled or expired plan runs nothing.
+
+### Tests
+- `remote-manager/v1429_plan_mode_test.go` (plan JSON parsing and normalization, first plan request without tools, approve→edit/approve flow, change approval still required after an approved plan, deny/edited plan/timeout/invalid plan and audit events, log assistant refusal).
+- Help (en/hr), README, CHANGELOG, RELEASE_NOTES, UPGRADING updated.
+
 ## [14.28.0] - 2026-12-17
 
 ### Added

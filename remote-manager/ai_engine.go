@@ -155,6 +155,10 @@ type aiSession struct {
 	ctx           context.Context
 	cancel        context.CancelFunc
 	pending       map[string]*aiApproval
+	PlanMode      bool            // ask for a plan before the first tool call (v14.29.0)
+	PlanState     string          // "" | pending | approved | denied
+	Plan          *aiProposedPlan // the plan shown to the user (or the approved one)
+	planCh        chan aiPlanDecision
 	approvedLater map[string]time.Time   // aiApprovalKey → until when a later approval is valid
 	laterRuns     map[string]*aiLaterRun // aiApprovalKey → a call run when the user approved it later
 	ended         bool
@@ -246,6 +250,8 @@ type aiStartParams struct {
 	Purpose    string
 	FilePath   string
 	ResumeFrom int64
+	// v14.29.0 plan mode (assistant panel only)
+	Plan bool
 }
 
 // aiStart opens a session after every policy check.
@@ -385,12 +391,15 @@ func aiStart(p aiStartParams) (*aiSession, error) {
 	if transport == "" {
 		transport = "panel"
 	}
+	if p.Plan && (transport != "panel" || p.Purpose != "") {
+		return nil, fmt.Errorf("plan mode is only available in the assistant panel")
+	}
 	s := &aiSession{
 		UID: randomToken(12), UserID: p.UserID, Username: p.Username, ConnID: c.ID, ConnName: c.Name, Host: c.Host,
 		ShareID: p.ShareID, Transport: transport, AuthSessionID: p.AuthSessionID, provider: prov, Model: model, Mode: mode, Auto: auto,
 		ShareNotes: p.ShareNotes && settingBool("ai_share_notes"), Started: time.Now(), lastActive: time.Now(),
 		conn: c, win: win, pending: map[string]*aiApproval{}, notify: make(chan struct{}), TokenID: p.TokenID, Scopes: p.Scopes,
-		Purpose: p.Purpose, FilePath: p.FilePath, ResumedFrom: p.ResumeFrom, Title: prevTitle, titled: prevTitle != "",
+		Purpose: p.Purpose, FilePath: p.FilePath, ResumedFrom: p.ResumeFrom, Title: prevTitle, titled: prevTitle != "", PlanMode: p.Plan,
 	}
 	s.history = prevHistory
 	if s.TokenID > 0 {
@@ -570,6 +579,7 @@ func (s *aiSession) view() map[string]interface{} {
 		"tokens_out": s.tokensOut, "cost_usd": s.cost, "pending": pend, "user": s.Username, "seq": s.seq,
 		"mcp_grant": s.TokenID, "scopes": s.Scopes, "agent": s.ocAgent(), "sandbox": s.oc != nil && s.oc.sandbox,
 		"purpose": s.Purpose, "title": s.Title, "file_path": s.FilePath, "resumed_from": s.ResumedFrom,
+		"plan_mode": s.PlanMode, "plan_state": s.PlanState, "plan": cloneAIPlan(s.Plan),
 	}
 }
 
@@ -1964,11 +1974,21 @@ func (s *aiSession) runTurn(ctx context.Context, cancel context.CancelFunc) {
 			return
 		}
 		s.mu.Lock()
-		req := aiLLMRequest{System: s.systemPrompt(), Messages: append([]aiMsg{}, s.history...), Tools: s.toolDefs(), Model: s.Model, SessionID: s.UID}
+		planFirst := s.PlanMode && s.PlanState != "approved"
+		sys := s.systemPrompt()
+		if planFirst {
+			sys += aiPlanSystemPrompt
+		}
+		req := aiLLMRequest{System: sys, Messages: append([]aiMsg{}, s.history...), Model: s.Model, SessionID: s.UID}
+		if !planFirst {
+			req.Tools = s.toolDefs()
+		}
 		prov := s.provider
 		s.mu.Unlock()
-		if d := s.delegateDef(); d != nil {
-			req.Tools = append(req.Tools, *d)
+		if !planFirst {
+			if d := s.delegateDef(); d != nil {
+				req.Tools = append(req.Tools, *d)
+			}
 		}
 		s.emit("assistant_start", nil)
 		s.mu.Lock()
@@ -2014,11 +2034,27 @@ func (s *aiSession) runTurn(ctx context.Context, cancel context.CancelFunc) {
 		if resp.Text != "" {
 			s.transcript("assistant", s.Model, resp.Text, map[string]interface{}{"stop": resp.Stop})
 		}
-		s.emit("assistant_done", map[string]interface{}{"text": resp.Text, "stop": resp.Stop})
+		s.emit("assistant_done", map[string]interface{}{"text": resp.Text, "stop": resp.Stop, "plan_first": planFirst})
 		if resp.Refusal {
 			s.emit("notice", map[string]interface{}{"text": "refusal"})
 			s.transcript("system", "WRM", "the model declined the request", nil)
 			return
+		}
+		if planFirst {
+			plan, perr := parseAIPlan(resp.Text)
+			if perr != nil {
+				s.mu.Lock()
+				s.PlanState = ""
+				s.mu.Unlock()
+				s.emit("error", map[string]interface{}{"error": perr.Error()})
+				s.transcript("error", "WRM", perr.Error(), nil)
+				s.audit(nil, "ai.plan_invalid", map[string]interface{}{"error": truncateStr(perr.Error(), 200)})
+				return
+			}
+			if !s.requestPlanApproval(ctx, plan) {
+				return
+			}
+			continue
 		}
 		if len(resp.Calls) == 0 {
 			s.mu.Lock()

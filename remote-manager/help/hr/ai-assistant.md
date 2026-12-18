@@ -20,6 +20,9 @@ Uređivati se mogu samo naredba, PowerShell skripta ili novi sadržaj datoteke; 
 Naredba koju WRM ne može pouzdano pročitati (npr. navodnici `$'…'`, proširenje vitičastim zagradama kao `file{a,b}` ili ulaz preusmjeren iz osjetljive datoteke) nikad se ne smatra samo čitanjem i uvijek pita.
 Destruktivne naredbe se odbijaju osim ako ih administrator ne dopusti, a tajne u ispisu se maskiraju. Destruktivne naredbe i promjene addona uvijek se odobravaju u samom WRM-u, uz dodatnu potvrdu kad je administrator propisuje.
 
+## Način s planom
+Označite **Prvo plan** u postavkama asistenta (uključeno po defaultu) da asistent predloži plan prije nego što upotrijebi bilo koji alat: sažetak i numerirane korake s ciljem i očekivanim učinkom, svaki označen kao `čitanje`, `promjena`, `razorno` ili `neprozirno`. Kartica plana čeka u chatu dok ne odaberete **Odobri plan**, **Odbij** ili **Uredi plan** (sažetak i korake). Nakon odobrenja asistent radi korak po korak kroz uobičajene alate; svaka promjena i dalje slijedi način sesije i može tražiti odobrenje, a destruktivna pravila i dodatna potvrda ostaju na snazi. Odbijen ili istekao plan ne izvršava ništa. Način s planom dostupan je u panelu asistenta (ne za AI aplikacije preko MCP-a ni OpenCode agente).
+
 ## Drugi asistenti
 - **Asistent za logove** u pregledniku logova (samo čita), **asistent za datoteke** u uređivaču (predlaže diffove), **Lanci** (izrađuje nacrt lanca), **AI pomoć** (objašnjava WRM).
 - **OpenCode agenti** mogu raditi na serveru u sandboxu, sa svakom radnjom kao WRM odobrenjem.

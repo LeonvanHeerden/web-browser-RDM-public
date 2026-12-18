@@ -20,6 +20,9 @@ Only a command, a PowerShell script or a file's new content can be edited; reads
 A command WRM cannot read with certainty (for example `$'…'` quoting, brace expansion such as `file{a,b}`, or input redirection from a sensitive file) is never treated as read-only and always asks.
 Destructive commands are refused unless an administrator allows them, and secrets in output are masked. Destructive commands and addon changes are always approved in WRM itself, with step-up when the administrator requires it.
 
+## Plan mode
+Tick **Plan first** in the assistant setup (on by default) to make the assistant propose a plan before it uses any tool: a summary and numbered steps with a target and expected effect, each marked `read`, `change`, `destructive` or `opaque`. The plan card waits in the chat until you **Approve plan**, **Deny** or **Edit plan** the summary and steps. After approval the assistant works step by step through the normal tools; every change still follows the session's mode and may need approval, and destructive rules and step-up stay in force. A denied or expired plan runs nothing. Plan mode is available in the assistant panel (not for AI apps over MCP or OpenCode agents).
+
 ## Other assistants
 - **Log assistant** in the log viewer (only reads), **file assistant** in the editor (proposes diffs), **Chains** (drafts a chain), **Help AI** (explains WRM).
 - **OpenCode agents** can work on a server in a sandbox, with every action as a WRM approval.

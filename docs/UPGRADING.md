@@ -2,6 +2,12 @@
 
 In general: replace the executable, AppImage or container image and keep the database and the encryption key. Database changes are additive, so the previous version still starts on the database after an upgrade. The notes below list what changes per version, newest first; see also the [changelog](../CHANGELOG.md).
 
+## Upgrading from v14.28.0
+
+- No database migrations or setting changes.
+- New optional `plan: true` on `POST /api/ai/sessions` (assistant panel only) starts plan mode; the UI checkbox **Plan first** is on by default for new sessions. Existing clients that do not send `plan` keep the previous behaviour.
+- New `POST /api/ai/sessions/{id}/plan` with `{decision: "approve"|"deny", plan?, note?}` decides a waiting plan; the session's own user only. New SSE events `plan_required` and `plan_resolved`; session views include `plan_mode`, `plan_state` and `plan`. Plan approval never changes permissions or auto-approves tool calls.
+
 ## Upgrading from v14.27.0
 
 - No database migrations or setting changes.

@@ -346,6 +346,25 @@ func aiSessionsHandler(w http.ResponseWriter, r *http.Request, userID int, parts
 			return
 		}
 		jsonOK(w, map[string]bool{"ok": true})
+	case "plan":
+		var in struct {
+			Decision string          `json:"decision"`
+			Plan     *aiProposedPlan `json:"plan"`
+			Note     string          `json:"note"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+			jsonError(w, "Bad JSON", 400)
+			return
+		}
+		if in.Decision != "approve" && in.Decision != "deny" {
+			jsonError(w, "decision must be approve or deny", 400)
+			return
+		}
+		if err := s.ResolvePlan(userID, in.Decision == "approve", in.Plan, in.Note); err != nil {
+			jsonError(w, err.Error(), 409)
+			return
+		}
+		jsonOK(w, map[string]bool{"ok": true})
 	case "stop":
 		s.Stop(userID)
 		jsonOK(w, map[string]bool{"ok": true})
@@ -372,6 +391,7 @@ func aiStartHandler(w http.ResponseWriter, r *http.Request, userID int) {
 		Purpose     string        `json:"purpose"` // "" | logs | file (ai_chats.go)
 		FilePath    string        `json:"file_path"`
 		ResumeFrom  int64         `json:"resume_from"`
+		Plan        bool          `json:"plan"` // plan mode: the user approves the plan before tools run
 	}
 	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
 		jsonError(w, "Bad JSON", 400)
@@ -427,7 +447,7 @@ func aiStartHandler(w http.ResponseWriter, r *http.Request, userID int) {
 	}
 	s, err := aiStart(aiStartParams{UserID: userID, Username: usernameOf(userID), ConnID: in.ConnID, ShareID: shareID, ProviderID: in.ProviderID,
 		Model: in.Model, Mode: in.Mode, Auto: in.Auto, ConfirmAut: in.ConfirmAuto, ShareNotes: in.ShareNotes, Transport: transport, Request: r, AuthSessionID: authSessionID, Agent: in.Agent,
-		Purpose: in.Purpose, FilePath: in.FilePath, ResumeFrom: in.ResumeFrom})
+		Purpose: in.Purpose, FilePath: in.FilePath, ResumeFrom: in.ResumeFrom, Plan: in.Plan})
 	if err != nil {
 		auditLog(r, userID, "ai.session_refused", "", map[string]interface{}{"conn_id": in.ConnID, "reason": err.Error()})
 		jsonError(w, err.Error(), 403)
