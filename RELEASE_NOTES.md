@@ -1,4 +1,4 @@
-## Web Remote Manager PRO v14.32.0 - AI profiles and simpler approvals
+## Web Remote Manager PRO v14.33.0 - AI profiles and simpler approvals
 
 ### Added
 
@@ -12,6 +12,19 @@
 - **No more false alarms on filters:** an `awk`/`grep` pattern such as `/(bash|sh)$/` is no longer taken for piping into a shell, and the same refused command on many servers counts once toward the AI kill switch.
 
 ### Upgrade
+
+Use WRM's update action or replace the executable/container with the matching [v14.33.0](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.33.0) download. See [UPGRADING](docs/UPGRADING.md).
+
+[Full changelog](CHANGELOG.md)
+
+## Included from v14.32.0 - Activity Center
+
+#### Added
+
+- **Activity Center:** new **Activity** panel and top-bar 🗂 button with badge: **Running now** (AI sessions, connected AI apps, running Git check, file transfer), **Needs attention** (waiting approvals, failed AI sessions, Git checks with errors) and **History** (recent AI sessions, Git checks and transfers with kind filter). **Open** goes to the normal session, transcript, approval inbox, Git workspace or AI live view.
+- The Activity Center never starts, cancels or retries background work by itself; Git check and transfer history stay per user in this browser only.
+
+#### Upgrade
 
 Use WRM's update action or replace the executable/container with the matching [v14.32.0](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.32.0) download. See [UPGRADING](docs/UPGRADING.md).
 

@@ -2,13 +2,18 @@
 
 In general: replace the executable, AppImage or container image and keep the database and the encryption key. Database changes are additive, so the previous version still starts on the database after an upgrade. The notes below list what changes per version, newest first; see also the [changelog](../CHANGELOG.md).
 
-## Upgrading from v14.31.0
+## Upgrading from v14.32.0
 
 - Database: new column `users.ai_profile` (text, default empty = the default profile). Additive; an older binary ignores it.
 - New setting `ai_profile_default` (`WRM_AI_PROFILE_DEFAULT`), default `policy`: every user keeps the current AI policies until an administrator picks a profile. Users with another profile get that profile's modes, scopes, approvals in the AI app and full access instead of `ai_modes` / `ai_mcp_modes` / `ai_mcp_scopes` / `ai_mcp_elicitation` / `ai_full_access*`; mode rules and the security level still narrow it.
 - Narrowing a user's profile revokes that user's AI connections whose mode or scopes the new profile does not allow; the AI app signs in again.
 - `find … -maxdepth 1 -type f -name … -delete` outside system trees now asks for an approval (rule `delete_top_files`) instead of being refused as `rm_root`. Administrators who want it refused add a pattern to `ai_blocked_commands`.
 - Approval questions and deferred results now contain a link `<WRM address>/?approval=<id>`; set `ai_mcp_public_url` if the address the AI app uses is not the one your browser uses.
+
+## Upgrading from v14.31.0
+
+- No database migrations or setting changes.
+- New **Activity** panel (`activity` in the layout; existing layouts get the new tab in the right zone) and top-bar 🗂 button. It reads existing endpoints (`/api/mcp/active`, `/api/ai/config`, `/api/ai/sessions`, `/api/git/check/jobs/current`) and watches the browser's own file-transfer state; Git check and transfer history are stored only in this browser per user (`localStorage` keys `wrm_activity_git_<user id>` and `wrm_activity_local_<user id>`), without secrets. No new server endpoint or permission.
 
 ## Upgrading from v14.30.0
 

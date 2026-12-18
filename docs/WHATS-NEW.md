@@ -2,6 +2,10 @@
 
 The [README](../README.md) shows the five latest versions. Earlier highlights are kept here, newest first; every change is in the [changelog](../CHANGELOG.md), and upgrade notes per version are in [UPGRADING.md](UPGRADING.md).
 
+## What's new in v14.28.0
+
+**Installation diagnostics in the Admin panel and readiness checks.** **Admin panel → Diagnostics** runs the same read-only checks as `wrm doctor` inside the running server — data directory, database `quick_check`, encryption key, web server, HTTPS and guacd — with status, details and a concrete **Fix** for every warning or failure, plus uptime, database size, data directory, Go version and goroutines. **Copy JSON** copies the report without secrets. `/healthz` also reports readiness (`ready` plus `checks` for database, encryption key and data directory) and answers 503 when the key or data directory is missing.
+
 ## What's new in v14.27.0
 
 **Connection diagnostics that explain failures.** **Test connection** and the new **Diagnose connection** action (right-click a connection) show the route (direct, jump host, proxy or tunnel), where the login comes from (inline password/key, key file, key store or vault credential, with rotation and last use) and a timeline: Route → DNS → TCP → SSH handshake → Host key → Authentication → Session (shell/PTY or SFTP). Each stage shows OK, Failed, Warning or Skipped with latency, a safe error and a concrete fix; a pending host key offers **Trust this key**. Secrets are never shown.

@@ -1,4 +1,4 @@
-## [14.32.0] - 2026-12-18
+## [14.33.0] - 2026-12-18
 
 ### Added
 - **AI profiles (roles for AI access).** One choice per user instead of hand-written scope and mode lists: `policy` (By the AI policies, the default and the previous behaviour), `observer` (read-only; logs, read-only commands, storage reads, chains), `rookie` (read-only and ask; changes with an approval, deleting commands refused with rule `profile_no_delete`, no `storage_delete`), `operator` (read-only, ask and automatic; every scope except full access and addon management) and `god` (every scope including `full_access` and `addons.manage` for administrators; every change still asks). A profile replaces `ai_modes` / `ai_mcp_modes`, `ai_mcp_scopes`, `ai_mcp_elicitation` and the full access switches for its user; mode rules, the kill switch, the user's AI switch and the core destructive class still apply, and Business/Enterprise security levels cap profiles (no full access, automatic mode or approvals in the AI app).
@@ -17,8 +17,21 @@
 - The blast-radius kill switch counts distinct refused commands: the same command refused on many servers at once counts once.
 
 ### Tests
-- `remote-manager/v14320_ai_profiles_test.go` (policy profile unchanged, rookie modes/scopes/no-delete refusals and hints, grant revocation on a narrowed profile, god full access without the global switch, security level caps, bounded find asks while unbounded/system/log trees stay refused, approval links); `ai_policy_test.go` covers `delete_top_files`.
+- `remote-manager/v14330_ai_profiles_test.go` (policy profile unchanged, rookie modes/scopes/no-delete refusals and hints, grant revocation on a narrowed profile, god full access without the global switch, security level caps, bounded find asks while unbounded/system/log trees stay refused, approval links); `ai_policy_test.go` covers `delete_top_files`.
 - Help (en/hr) `ai-profiles`, README, CHANGELOG, RELEASE_NOTES, UPGRADING updated.
+
+## [14.32.0] - 2026-12-18
+
+### Added
+- **Activity Center MVP (UX-03).** New layout panel **Activity** (`static/activity_center.js`, tab next to Sessions/AI activity on the right, also in the top bar as 🗂 with a badge and in the command palette) with three views:
+  - **Running now:** active AI assistant sessions (mode, provider/model, working or waiting for approval), connected AI apps, a running Git check with progress/phase, and a file transfer in progress.
+  - **Needs attention:** waiting approvals across AI sessions, failed AI sessions and Git checks that finished with errors; the top-bar badge shows attention count (or running count when none need attention).
+  - **History:** recent ended AI sessions, finished Git checks (remembered per user in this browser, max 15) and completed file transfers (per user in this browser, max 10), newest first, with a filter by kind.
+- **Open** jumps to the existing place: live AI session or transcript, the approval inbox, the Git workspace or the AI live view. Nothing in the Activity Center starts, cancels or retries work on its own; permissions and confirmations stay with the normal windows.
+- New help article `activity-center` (en/hr); `README`, `CHANGELOG`, `RELEASE_NOTES`, `UPGRADING` updated; version 14.32.0.
+
+### Tests
+- `tools/test-activity-center.js` (AI live/ended/failed/idle classification, Git job running/done/cancelled/attention items, open actions, en/hr translations).
 
 ## [14.31.0] - 2026-12-18
 

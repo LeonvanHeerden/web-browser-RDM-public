@@ -7,11 +7,11 @@ import (
 	"time"
 )
 
-// v14.32.0: AI profiles (observer, rookie, operator, god) instead of hand-written scope and
+// v14.33.0: AI profiles (observer, rookie, operator, god) instead of hand-written scope and
 // mode lists, approvals in the AI app per profile, one-click approval links, and bounded
 // find -delete of named files directly in / asking instead of being refused.
 
-func TestV14320ProfileDefaultKeepsPolicies(t *testing.T) {
+func TestV14330ProfileDefaultKeepsPolicies(t *testing.T) {
 	e := newMCPEnv(t)
 	if got := aiProfileID(e.user.userID); got != aiProfilePolicy {
 		t.Fatalf("default profile = %q", got)
@@ -27,7 +27,7 @@ func TestV14320ProfileDefaultKeepsPolicies(t *testing.T) {
 	}
 }
 
-func TestV14320RookieNeverDeletes(t *testing.T) {
+func TestV14330RookieNeverDeletes(t *testing.T) {
 	e := newMCPEnv(t)
 	t.Setenv("WRM_AI_MCP_ELICITATION", "0")
 	code, v := e.admin.aiDo("PUT", fmt.Sprintf("/api/admin/ai/users/%d", e.user.userID), map[string]interface{}{"profile": "rookie"})
@@ -87,7 +87,7 @@ func TestV14320RookieNeverDeletes(t *testing.T) {
 	}
 }
 
-func TestV14320GodFullAccessAndLevelCaps(t *testing.T) {
+func TestV14330GodFullAccessAndLevelCaps(t *testing.T) {
 	e := newMCPEnv(t)
 	t.Setenv("WRM_AI_FULL_ACCESS", "0")
 	db.Exec(`UPDATE users SET ai_profile='god' WHERE id=?`, e.user.userID)
@@ -116,7 +116,7 @@ func TestV14320GodFullAccessAndLevelCaps(t *testing.T) {
 	}
 }
 
-func TestV14320BoundedFindDeleteAsks(t *testing.T) {
+func TestV14330BoundedFindDeleteAsks(t *testing.T) {
 	ok := []string{
 		`find / -maxdepth 1 -type f \( -name '*.m4s' -o -name '*_init.mp4' -o -name 'packager-tempfile-*' \) -delete`,
 		`find /mnt/media -maxdepth 1 -type f -name '*.tmp' -delete`,
@@ -159,7 +159,7 @@ func TestV14320BoundedFindDeleteAsks(t *testing.T) {
 	}
 }
 
-func TestV14320ApprovalLink(t *testing.T) {
+func TestV14330ApprovalLink(t *testing.T) {
 	s := &aiSession{LinkBase: "https://wrm.example.com"}
 	if l := s.approvalLink("ab_12"); l != "https://wrm.example.com/?approval=ab_12" {
 		t.Fatalf("link: %s", l)
@@ -173,7 +173,7 @@ func TestV14320ApprovalLink(t *testing.T) {
 	}
 }
 
-func TestV14320AwkFilterIsNotPipeShell(t *testing.T) {
+func TestV14330AwkFilterIsNotPipeShell(t *testing.T) {
 	read := []string{
 		`getent passwd | awk -F: '$3==0 || ($3>=1000 && $3<65534) || $7 ~ /(bash|sh|zsh)$/ {print $1" uid="$3" shell="$7}'`,
 		`cat /etc/passwd | grep -E '/(ba|z)?sh$'`,
@@ -196,7 +196,7 @@ func TestV14320AwkFilterIsNotPipeShell(t *testing.T) {
 	}
 }
 
-func TestV14320BlastCountsDistinctCommands(t *testing.T) {
+func TestV14330BlastCountsDistinctCommands(t *testing.T) {
 	aiBlast.Lock()
 	aiBlast.hits = map[int][]aiBlastHit{}
 	aiBlast.alerted = map[int]time.Time{}
