@@ -1,12 +1,26 @@
-## Web Remote Manager PRO v14.33.0 - Home dashboard and setup checklist
+## Web Remote Manager PRO v14.34.0 - Simple and Advanced interface mode
 
 ### Added
+
+- **Simple / Advanced interface mode:** Simple (default) keeps daily work — terminals, files, deploys, logs, monitoring, Home and Activity — and hides advanced Settings and Admin tabs, raw audit filters and the Git workspace mode switcher; Advanced shows everything. Switch in **Settings → General → Interface mode**, the account menu or the command palette. Nothing is removed: hidden screens are only progressively disclosed.
+- **Per-user preference:** stored on the server (`/api/me/ui/prefs`, key `prefs`) and cached in this browser; no secrets.
+- **Administrator lock:** **Admin → Policies → Appearance → Lock Simple interface mode** (`ui_mode_lock`) forces Simple for everyone and disables the switch; it is a user-experience control, not a security boundary.
+
+### Upgrade
+
+Use WRM's update action or replace the executable/container with the matching [v14.34.0](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.34.0) download. See [UPGRADING](docs/UPGRADING.md).
+
+[Full changelog](CHANGELOG.md)
+
+## Included from v14.33.0 - Home dashboard and setup checklist
+
+#### Added
 
 - **Home dashboard:** new **Home** panel (first tab in the right panel and in the command palette): saved servers and up/down counts, pending approvals, running work (AI sessions, connected AI apps, Git check), security posture for administrators, pinned connections with one-click opening and quick actions (new connection, quick connect, monitoring, logs, Git workspace, Activity Center).
 - **Setup checklist for administrators:** six steps with a one-sentence risk and a direct link to the right screen or help article; HTTPS, extra accounts and a connected AI app are detected automatically, other steps can be ticked manually. State stays per user in this browser only, with no secrets; hiding the list never disables anything.
 - No new server endpoint, database migration or permission.
 
-### Upgrade
+#### Upgrade
 
 Use WRM's update action or replace the executable/container with the matching [v14.33.0](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.33.0) download. See [UPGRADING](docs/UPGRADING.md).
 
