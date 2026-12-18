@@ -206,11 +206,6 @@ func mcpAllowedScopes() []string {
 	return out
 }
 
-func mcpAllowedModes() []string {
-	l, _ := normalizeModeList(getSetting("ai_mcp_modes"))
-	return l
-}
-
 // validateRedirectPatterns checks the ai_mcp_redirect_uris policy.
 func validateRedirectPatterns(v string) (string, error) {
 	var out []string
