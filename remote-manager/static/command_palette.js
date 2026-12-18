@@ -72,6 +72,7 @@
 
   function openConn(c) {
     if (!c) return;
+    if (typeof markConnRecent === 'function') markConnRecent(c.id);
     try { if (typeof closeDrawers === 'function') closeDrawers(); } catch (_) {}
     if (typeof isWebConn === 'function' && isWebConn(c)) { openWebConn(c); return; }
     if (typeof isDeskConn === 'function' && isDeskConn(c) && typeof deskBlocked === 'function' && deskBlocked(c)) {
