@@ -480,7 +480,7 @@ func aiDenyHint(dec aiDecision) string {
 	case dec.Rule == "profile_no_delete":
 		return " The user's AI profile (AI rookie) never deletes. An administrator can give the account a stronger AI profile in WRM (Admin panel → AI assistant → Users → AI profile), or the user runs the command in a terminal."
 	case strings.HasPrefix(dec.Reason, "blocked: ") && aiCoreDestructive(dec.Rule):
-		return " This command is in WRM's core destructive class (rule " + dec.Rule + "), which no setting, AI profile, full access or approval unlocks. Do not suggest turning on full access for it. Either the user runs it themselves in a terminal, or you rewrite it as a bounded command WRM can ask the user to approve: name the exact files (rm -f /path/file1 /path/file2, without -r), or use find with -maxdepth 1 -type f and explicit -name patterns."
+		return " This command is in WRM's core destructive class (rule " + dec.Rule + "), which is blocked in every mode: no setting, AI profile, full access or approval unlocks it. Do not suggest turning on full access for it. Either the user runs it themselves in a terminal, or you rewrite it as a bounded command WRM can ask the user to approve: name the exact files (rm -f /path/file1 /path/file2, without -r), or use find with -maxdepth 1 -type f and explicit -name patterns."
 	case strings.HasPrefix(dec.Reason, "blocked: "):
 		return " This command is on WRM's list of destructive or forbidden commands, which is blocked in every mode; an approval cannot run it. If it is really needed, the user runs it themselves in a terminal, or the administrator turns on full access in WRM (Admin panel → AI connections → Full access, ai_full_access): WRM then asks the user before such commands instead of refusing them."
 	}
