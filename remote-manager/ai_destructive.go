@@ -30,6 +30,7 @@ type aiBlock struct {
 	Rule  string // stable id, e.g. "rm_root"
 	Why   string
 	Power bool // shutdown / reboot: may be allowed with an approval by policy
+	Ask   bool // risky but bounded (files directly in a protected directory): always needs an approval, never automatic
 }
 
 // reWRMRecovery matches WRM's recovery flags in any spelling the flag package accepts.
@@ -56,6 +57,7 @@ var aiDestructiveRules = []struct{ ID, What string }{
 	{"pipe_shell", "piping into a shell or interpreter (curl … | sh)"},
 	{"wrm_recovery", "WRM's own account recovery on its host: wrm -reset-password, -reset-2fa, -lockdown"},
 	{"windows_recursive_delete", "recursive PowerShell/cmd deletions, enumeration pipelines, loops, or encoded commands not safely inspected"},
+	{"delete_top_files", "find -delete of named files directly in / or a system directory (-maxdepth 1, -type f, -name …): not refused, always asks"},
 	{"admin_pattern", "patterns added by the administrator (ai_blocked_commands)"},
 }
 
@@ -508,6 +510,9 @@ func blockWordsExtra(name string, args, pos, inner []string) *aiBlock {
 			}
 		}
 		if danger && isProtectedDeleteTarget(target) {
+			if !shred && findDeletesNamedFilesOnly(target, args) && !isLogTreePath(strings.TrimPrefix(target, "~/")) && !strings.Contains(target, "var/log") {
+				return &aiBlock{Rule: "delete_top_files", Ask: true, Why: "find deletes files directly in " + target + " (only named files, one level, no directories)"}
+			}
 			if shred || strings.Contains(strings.Join(args, " "), "shred") {
 				return &aiBlock{Rule: "shred_disk", Why: "find destroys protected data under " + target}
 			}
@@ -807,7 +812,7 @@ func aiDestructiveDepth(cmd string, depth int) *aiBlock {
 	if reWRMRecovery.MatchString(norm) {
 		return &aiBlock{Rule: "wrm_recovery", Why: "WRM account recovery (reset-password, reset-2fa, lockdown) is for a person at the server, not for an AI"}
 	}
-	if rePipeShell.MatchString(norm) || rePipeInterp.MatchString(norm) {
+	if pipeText := aiPipeCheckText(cmd, norm); rePipeShell.MatchString(pipeText) || rePipeInterp.MatchString(pipeText) {
 		return &aiBlock{Rule: "pipe_shell", Why: "piping into a shell or interpreter"}
 	}
 	if reWriteDev.MatchString(norm) {
@@ -917,6 +922,75 @@ var (
 	reBase64Shell   = regexp.MustCompile(`(?is)\b(?:eval|sh|bash|zsh|dash|ksh)\b[^\n;]*(?:base64\s+(?:-d|--decode)|echo\s+[a-z0-9+/=]{12,}\s*\|\s*base64)`)
 	reCloudDestroy  = regexp.MustCompile(`(?is)(?:^|[|;&\n])\s*(?:terraform\s+destroy\b|kubectl\s+delete\s+(?:namespace|ns|pvc|pv|persistentvolume|persistentvolumeclaim)\b|helm\s+uninstall\b|docker\s+(?:system\s+prune|volume\s+(?:rm|prune))\b|podman\s+(?:system\s+prune|volume\s+(?:rm|prune))\b|aws\s+s3\s+rm\b[^\n;]*--recursive\b|az\s+group\s+delete\b|gcloud\s+[^\n;]*\bdelete\b)`)
 )
+
+// findDeletesNamedFilesOnly reports whether a find -delete is bounded to regular files
+// with explicit name patterns directly in one plain directory: -maxdepth 0 or 1, -type f,
+// at least one -name/-iname that is not a catch-all, and no -exec, -execdir or -L. Such a
+// cleanup (stray files a service wrote into /) may run with an approval; it can neither
+// descend into the tree nor remove directories.
+func findDeletesNamedFilesOnly(target string, args []string) bool {
+	if !strings.HasPrefix(target, "/") || hasGlob(target) || strings.ContainsAny(target, "{}[]()$`~") {
+		return false
+	}
+	// system trees whose files are the system itself stay in the core class
+	switch clean := cleanRemotePath(target); {
+	case oneOf(clean, "/etc", "/boot", "/bin", "/sbin", "/usr", "/proc", "/sys", "/dev", "/efi", "/root"),
+		strings.HasPrefix(clean, "/lib"), strings.HasPrefix(clean, "/etc/"), strings.HasPrefix(clean, "/boot/"), strings.HasPrefix(clean, "/usr/"):
+		return false
+	}
+	depth, typeF, named := false, false, false
+	for i, a := range args {
+		next := ""
+		if i+1 < len(args) {
+			next = args[i+1]
+		}
+		switch a {
+		case "-maxdepth":
+			depth = next == "0" || next == "1"
+		case "-type":
+			typeF = next == "f"
+		case "-name", "-iname":
+			p := strings.Trim(next, `'"`)
+			if p == "" || strings.Trim(p, "*.?") == "" {
+				return false
+			}
+			named = true
+		case "-exec", "-execdir", "-ok", "-okdir", "-L", "-follow", "-mindepth", "-depth", "-path", "-ipath", "-regex", "-iregex", "-prune":
+			return false
+		}
+	}
+	return depth && typeF && named
+}
+
+// reRunsStrings finds commands that run their string arguments as shell code (sh -c,
+// eval, ssh host 'cmd', watch, su -c, xargs …). On such a line quoted text is code.
+var reRunsStrings = regexp.MustCompile(`(?i)(^|[\s;&|(/` + "`" + `])(sh|bash|zsh|dash|ksh|mksh|ash|fish|csh|tcsh|busybox|toybox|eval|exec|ssh|watch|su|sudo\s+-s|script|xargs|parallel|nohup|timeout|nice|env|setsid|flock|runuser|chroot|nsenter|docker|podman|kubectl|python[0-9.]*|perl|ruby|node|php|lua|source|\.)($|[\s;&|)])`)
+
+// aiPipeCheckText is the text the pipe-into-shell patterns look at. Text inside single
+// quotes is an argument (an awk program, a grep or sed pattern), not a pipeline: in
+// getent passwd | awk -F: '$7 ~ /(bash|sh)$/' the "|sh" is part of a regular expression.
+// When the line also has a command that runs its string arguments as code, the quoted
+// text stays in (fail-closed, as before).
+func aiPipeCheckText(cmd, norm string) string {
+	var b strings.Builder
+	inSingle := false
+	for _, r := range cmd {
+		switch {
+		case r == '\'':
+			inSingle = !inSingle
+			b.WriteRune(' ')
+		case inSingle:
+			b.WriteRune(' ')
+		default:
+			b.WriteRune(r)
+		}
+	}
+	masked := b.String()
+	if inSingle || reRunsStrings.MatchString(masked) {
+		return norm
+	}
+	return strings.ReplaceAll(masked, `"`, "")
+}
 
 // aiDestructiveComposite catches constructs whose target or effect is only clear from the
 // whole line: xargs-fed deletion, encoded shell payloads, and cloud/volume destroy commands.

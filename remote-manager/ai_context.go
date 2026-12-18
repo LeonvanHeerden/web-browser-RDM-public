@@ -21,7 +21,7 @@ func aiContextHandler(w http.ResponseWriter, r *http.Request, uid int) {
 		jsonError(w, why, code)
 		return
 	}
-	if len(aiModesFor("panel", id)) == 0 {
+	if len(aiModesFor("panel", uid, id)) == 0 {
 		jsonError(w, "The AI policy does not allow this connection", 403)
 		return
 	}
@@ -136,7 +136,7 @@ func aiServerPickerHandler(w http.ResponseWriter, r *http.Request, uid int) {
 		if _, code, _ := aiConnAccess(r, uid, id); code != 0 {
 			continue
 		}
-		if len(aiModesFor("panel", id)) == 0 {
+		if len(aiModesFor("panel", uid, id)) == 0 {
 			continue
 		}
 		c, err := loadConnectionRaw(id)

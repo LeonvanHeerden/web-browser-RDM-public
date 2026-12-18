@@ -603,6 +603,15 @@ button:hover { background: var(--accent-h); }
 .setting-label { font-size: 12px; font-weight: 600; color: var(--text); }
 .setting-desc { font-size: 10px; color: var(--text3); margin-top: 2px; }
 .setting-control { flex-shrink: 0; }
+.setting-checks { display: flex; flex-wrap: wrap; gap: 4px 14px; justify-content: flex-end; max-width: 560px; }
+.set-check { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; color: var(--text2); cursor: pointer; white-space: nowrap; }
+.set-check input { margin: 0; }
+.ai-prof-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 8px; margin: 6px 0 10px; }
+.ai-prof { border: 1px solid var(--border); border-radius: 8px; padding: 10px; background: var(--bg2); }
+.ai-prof .ai-see { margin: 4px 0 6px; }
+.ai-prof .chips { display: flex; flex-wrap: wrap; gap: 4px; }
+.ai-prof .pill { white-space: normal; max-width: 100%; }
+@media (max-width: 600px) { .setting-checks { justify-content: flex-start; } .setting-row:has(.setting-checks) { flex-wrap: wrap; } }
 select.setting-select { background: var(--bg3); border: 1px solid var(--border2); color: var(--text); padding: 4px 8px; border-radius: 5px; font-size: 12px; outline: none; cursor: pointer; }
 
 /* Admin table */
@@ -7190,6 +7199,16 @@ Object.assign(LANGS.hr, {
   desk_clipboard_blocked: 'Međuspremnik udaljene radne površine onemogućen je politikom.',
 });
 Object.assign(LANGS.en, {
+  mr_tag: 'Tag', mr_folder: 'Folder', mr_connection: 'Connection ID', mr_host: 'Host', mr_value_ph: 'prod, Production, 12, *.example.com',
+  mr_remove: 'Remove rule', mr_add: 'Add rule', mr_save: 'Save rules', mr_need_mode: 'Choose at least one mode for every rule',
+  mcp_approval_gone: 'That approval request is no longer waiting (it was answered or expired).',
+});
+Object.assign(LANGS.hr, {
+  mr_tag: 'Oznaka', mr_folder: 'Mapa', mr_connection: 'ID veze', mr_host: 'Host', mr_value_ph: 'prod, Production, 12, *.example.com',
+  mr_remove: 'Ukloni pravilo', mr_add: 'Dodaj pravilo', mr_save: 'Spremi pravila', mr_need_mode: 'Odaberi barem jedan način rada za svako pravilo',
+  mcp_approval_gone: 'Taj zahtjev za odobrenje više ne čeka (odgovoren je ili je istekao).',
+});
+Object.assign(LANGS.en, {
   conn_pin: 'Pin to top', conn_unpin: 'Unpin', conn_pinned: 'Pinned', conn_recent: 'Recent',
   conn_pin_t: 'Pin this connection to the top of the sidebar (only you see it, in this browser).',
 });
@@ -10729,17 +10748,79 @@ function settingRowHTML(st) {
     ctl = `<select class="setting-select" ${dis} onchange="whoPolicyChange('${k}', this)">${opts}</select>`;
   }
   else if (st.kind === 'enum') ctl = `<select class="setting-select" ${dis} onchange="saveSetting('${k}', this.value, this)">${st.enum.map(v => `<option value="${esc(v)}" ${v === st.value ? 'selected' : ''}>${esc(t('po_' + k + '_' + v))}</option>`).join('')}</select>`;
+  else if (SETTING_CHECKLISTS[k]) ctl = settingChecksHTML(st);
   else if (st.kind === 'int') ctl = `<input type="number" style="width:110px;" min="${st.min}" max="${st.max}" value="${esc(st.value)}" ${dis} onchange="saveSetting('${k}', this.value, this)">`;
   else if (st.kind === 'json') ctl = '';
   else ctl = `<input type="text" style="width:200px;" value="${esc(st.value)}" placeholder="${esc(t('p_' + k + '_ph'))}" ${dis} onchange="saveSetting('${k}', this.value, this)">`;
   const lock = (st.locked ? `<div class="locked-note">🔒 ${esc(t('set_by_env'))} ${esc(st.env)}</div>` : '') +
     (st.required ? `<div class="sec-req">🛡 ${esc(t('sec_row_required').replace('{v}', secValueText(k, st.required)))}</div>` : '') +
     (st.deviation ? `<div class="sec-dev">⚠ ${esc(t('sec_row_deviation'))}: „${esc(st.deviation.note)}” (${esc(st.deviation.username)})</div>` : '');
+  if (k === 'ai_mode_rules') {
+    return `<div class="setting-row" style="display:block;"><div class="setting-label">${esc(t('p_' + k))}</div><div class="setting-desc" style="margin-bottom:6px;">${esc(t('p_' + k + '_d'))}</div>
+      ${modeRulesHTML(st)}${lock}</div>`;
+  }
   if (st.kind === 'json') {
     return `<div class="setting-row" style="display:block;"><div class="setting-label">${esc(t('p_' + k))}</div><div class="setting-desc" style="margin-bottom:6px;">${esc(t('p_' + k + '_d'))}</div>
       <textarea spellcheck="false" ${dis} onchange="saveSetting('${k}', this.value, this)">${esc(st.value)}</textarea>${lock}</div>`;
   }
   return `<div class="setting-row"><div><div class="setting-label">${esc(t('p_' + k))}</div><div class="setting-desc">${esc(t('p_' + k + '_d'))}</div>${lock}</div><div class="setting-control">${ctl}</div></div>`;
+}
+
+// Comma-separated list settings are picked with checkboxes instead of typed. Each entry:
+// [translation prefix for the option labels, the options].
+const SETTING_CHECKLISTS = {
+  ai_modes: ['ai_mode_', ['read_only', 'ask', 'auto']],
+  ai_mcp_modes: ['ai_mode_', ['read_only', 'ask', 'auto']],
+  ai_mcp_scopes: ['mcp_sc_', ['read_logs', 'run_readonly', 'run_with_approval', 'edit_file_with_approval', 'transfer', 'addons.manage', 'storage_read', 'storage_write', 'storage_delete', 'chains', 'addon_tools']],
+  ai_provider_kinds: ['', ['anthropic', 'openai', 'azure', 'bedrock', 'vertex', 'openai_compatible', 'opencode', 'opencode_go']],
+};
+function settingOptLabel(prefix, o) {
+  for (const p of prefix === 'ai_mode_' ? ['ai_mode_', 'mcp_mode_'] : [prefix]) {
+    const k = p + o, v = p ? t(k) : '';
+    if (v && v !== k) return v;
+  }
+  return o;
+}
+function settingChecksHTML(st) {
+  const [prefix, opts] = SETTING_CHECKLISTS[st.key];
+  const cur = String(st.value || '').split(/[\s,]+/).filter(Boolean);
+  return `<div class="setting-checks" data-key="${esc(st.key)}">` + opts.map(o => `<label class="set-check" title="${esc(o)}"><input type="checkbox" value="${esc(o)}" ${cur.includes(o) ? 'checked' : ''} ${st.locked ? 'disabled' : ''}
+    onchange="saveSettingChecks(this)"><span>${esc(settingOptLabel(prefix, o))}</span></label>`).join('') + `</div>`;
+}
+function saveSettingChecks(el) {
+  const box = el.closest('.setting-checks');
+  const v = Array.from(box.querySelectorAll('input:checked')).map(x => x.value).join(',');
+  return saveSetting(box.dataset.key, v, el);
+}
+// ai_mode_rules: rows of "where" + "allowed modes" instead of hand-written JSON.
+function modeRulesHTML(st) {
+  let rules = [];
+  try { rules = JSON.parse(st.value || '[]') || []; } catch (_) {}
+  const dis = st.locked ? 'disabled' : '';
+  const row = r => `<div class="mode-rule" style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin:4px 0;">
+    <select class="setting-select mr-match" ${dis}>${['tag', 'folder', 'connection', 'host'].map(m => `<option value="${m}" ${r.match === m ? 'selected' : ''}>${esc(t('mr_' + m))}</option>`).join('')}</select>
+    <input type="text" class="mr-value" style="width:180px;" value="${esc(r.value || '')}" placeholder="${esc(t('mr_value_ph'))}" ${dis}>
+    ${['read_only', 'ask', 'auto'].map(m => `<label class="set-check"><input type="checkbox" class="mr-mode" value="${m}" ${(r.modes || []).includes(m) ? 'checked' : ''} ${dis}><span>${esc(settingOptLabel('ai_mode_', m))}</span></label>`).join('')}
+    <button type="button" class="btn-sec btn-sm" ${dis} onclick="this.closest('.mode-rule').remove()" title="${esc(t('mr_remove'))}">✕</button></div>`;
+  return `<div id="mode-rules">${rules.map(row).join('')}</div>
+    <template id="mode-rule-tpl">${row({match: 'tag', modes: ['read_only']})}</template>
+    <div style="display:flex;gap:6px;margin-top:6px;"><button type="button" class="btn-sec btn-sm" ${dis} onclick="modeRuleAdd()">＋ ${esc(t('mr_add'))}</button>
+    <button type="button" class="btn-sm" ${dis} onclick="modeRulesSave(this)">💾 ${esc(t('mr_save'))}</button></div>`;
+}
+function modeRuleAdd() {
+  const tpl = document.getElementById('mode-rule-tpl');
+  document.getElementById('mode-rules').appendChild(tpl.content.firstElementChild.cloneNode(true));
+}
+function modeRulesSave(el) {
+  const rules = [];
+  for (const r of document.querySelectorAll('#mode-rules .mode-rule')) {
+    const value = r.querySelector('.mr-value').value.trim();
+    if (!value) continue;
+    const modes = Array.from(r.querySelectorAll('.mr-mode:checked')).map(x => x.value);
+    if (!modes.length) { showToast(t('mr_need_mode'), 'error'); return; }
+    rules.push({match: r.querySelector('.mr-match').value, value, modes});
+  }
+  return saveSetting('ai_mode_rules', JSON.stringify(rules), el);
 }
 
 async function whoPolicyChange(key, el) {
@@ -12377,6 +12458,18 @@ async function mcpRefresh() {
 function mcpStart() {
   const id = new URLSearchParams(location.search).get('mcp_authorize');
   if (id) loadMCP().then(() => wrmMCP.consent(id), () => showToast(t('mcp_load_failed'), 'error'));
+  // ?approval=<id>: the one-click link an AI app shows for a request only WRM may decide
+  const ap = new URLSearchParams(location.search).get('approval');
+  if (ap && /^[A-Za-z0-9_-]{1,80}$/.test(ap)) {
+    history.replaceState(null, '', location.pathname + location.hash);
+    let tries = 0;
+    const tryFocus = () => {
+      if (window.wrmMCP && window.wrmMCP.focusApproval && window.wrmMCP.focusApproval(ap)) return;
+      if (++tries < 20) setTimeout(tryFocus, 500);
+      else showToast(t('mcp_approval_gone'), 'warning', 8000);
+    };
+    loadMCP().then(tryFocus, () => showToast(t('mcp_load_failed'), 'error'));
+  }
   mcpRefresh();
   if (!mcpPoll) mcpPoll = setInterval(mcpRefresh, document.hidden ? 15000 : 5000);
   if (!window.__wrmMcpVis) {

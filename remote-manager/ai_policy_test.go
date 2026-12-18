@@ -199,7 +199,8 @@ func TestAIReadOnlyClassifier(t *testing.T) {
 
 func TestAIDestructivePatterns(t *testing.T) {
 	blocked := map[string]string{
-		"rm -rf /":                                "rm_root",
+		"rm -rf /": "rm_root",
+		"find / -maxdepth 1 -type f -name '*.m4s' -delete": "delete_top_files",
 		"rm -rf /*":                               "rm_root",
 		"rm -fr / ":                               "rm_root",
 		"rm -r -f /etc":                           "rm_root",

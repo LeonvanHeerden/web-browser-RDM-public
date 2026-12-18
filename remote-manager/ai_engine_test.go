@@ -372,7 +372,7 @@ func TestAIDestructiveBlockedInEveryMode(t *testing.T) {
 	})
 	for _, mode := range []string{"read_only", "ask", "auto"} {
 		aiBlast.Lock()
-		aiBlast.hits = map[int][]time.Time{}
+		aiBlast.hits = map[int][]aiBlastHit{}
 		aiBlast.alerted = map[int]time.Time{}
 		aiBlast.Unlock()
 		var auto map[string]interface{}

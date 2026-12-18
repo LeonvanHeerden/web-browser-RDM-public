@@ -200,12 +200,8 @@ func aiAllowedModes(f aiConnFacts) ([]string, []string) {
 
 // aiModesFor returns the modes allowed for a connection to a transport: the panel uses
 // ai_modes, MCP clients ai_mcp_modes; the mode rules narrow both.
-func aiModesFor(transport string, connID int) []string {
-	base := getSetting("ai_modes")
-	if transport == "mcp" {
-		base = getSetting("ai_mcp_modes")
-	}
-	out, _ := aiAllowedModesFrom(base, aiFactsOf(connID))
+func aiModesFor(transport string, userID, connID int) []string {
+	out, _ := aiAllowedModesFrom(aiModesBase(transport, userID), aiFactsOf(connID))
 	return out
 }
 
@@ -323,6 +319,10 @@ type aiAutoLimits struct {
 // says for whom: every AI session (all, the default), AI connections with the full_access
 // scope (connection), or users who turned it on for themselves (user).
 func (s *aiSession) fullAccess() bool {
+	if p, ok := aiProfileFor(s.UserID); ok {
+		// a profile decides: only profiles with full access, and only where the user chose it
+		return p.Full && (aiProfileFullAccess(s) || s.Transport != "mcp" && aiUserFullAccess(s.UserID))
+	}
 	if !settingBool("ai_full_access") {
 		return false
 	}
@@ -381,7 +381,7 @@ func aiCoreDestructive(rule string) bool {
 // MCP client answering its own elicitation question.
 func aiRuleIsDestructive(rule string) bool {
 	for _, r := range aiDestructiveRules {
-		if r.ID == rule && rule != "admin_pattern" {
+		if r.ID == rule && rule != "admin_pattern" && rule != "delete_top_files" {
 			return true
 		}
 	}
@@ -595,6 +595,9 @@ func aiEvaluate(mode string, auto *aiAutoLimits, act aiAction, home string, now 
 	// a command
 	cmd := act.Command
 	if b := aiDestructive(cmd); b != nil {
+		if b.Ask && mode != aiModeReadOnly {
+			return aiDecision{Action: aiApprove, Rule: b.Rule, Reason: "⚠ " + b.Why + ": always needs the user's approval, never runs automatically"}
+		}
 		if b.Power && getSetting("ai_allow_power") == "ask" && mode != aiModeReadOnly {
 			return aiDecision{Action: aiApprove, Rule: "power", Reason: "power command (" + b.Why + "): always needs an approval"}
 		}

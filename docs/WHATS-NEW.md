@@ -2,6 +2,10 @@
 
 The [README](../README.md) shows the five latest versions. Earlier highlights are kept here, newest first; every change is in the [changelog](../CHANGELOG.md), and upgrade notes per version are in [UPGRADING.md](UPGRADING.md).
 
+## What's new in v14.29.0
+
+**Plan mode for the AI assistant.** Tick **Plan first** in the assistant setup (on by default) and the assistant first proposes a structured plan — summary and numbered steps with target, expected effect and a risk class — without calling any tool. The plan appears as a card in the chat: **Approve plan**, **Deny** or **Edit plan** the summary and steps. After approval the assistant executes the plan step by step through the normal tools; every change still follows the session mode and asks for approval, and destructive rules and step-up stay in force. Plan approval never auto-approves a tool call. Plan mode works in the assistant panel, with `POST /api/ai/sessions/{id}/plan` and `plan_required` / `plan_resolved` events.
+
 ## What's new in v14.28.0
 
 **Installation diagnostics in the Admin panel and readiness checks.** **Admin panel → Diagnostics** runs the same read-only checks as `wrm doctor` inside the running server — data directory, database `quick_check`, encryption key, web server, HTTPS and guacd — with status, details and a concrete **Fix** for every warning or failure, plus uptime, database size, data directory, Go version and goroutines. **Copy JSON** copies the report without secrets. `/healthz` also reports readiness (`ready` plus `checks` for database, encryption key and data directory) and answers 503 when the key or data directory is missing.

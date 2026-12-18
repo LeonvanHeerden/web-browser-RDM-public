@@ -7,6 +7,20 @@
 'use strict';
 
 Object.assign(LANGS.en, {
+  mcp_profile_policy: 'Your AI profile: by the administrator\'s AI policies', mcp_profile_observer: 'Your AI profile: AI observer (reads only)',
+  mcp_profile_rookie: 'Your AI profile: AI rookie (changes with approval, never deletes)', mcp_profile_operator: 'Your AI profile: AI operator (everything except full access, deletes with approval)',
+  mcp_profile_god: 'Your AI profile: AI god (every permission, every change still asks)',
+  mcp_profile_app_on: 'you approve ordinary requests right in the AI app (Claude …) when it supports it; destructive ones open in WRM with one click from the link the AI shows',
+  mcp_profile_app_off: 'approvals are answered in WRM (the AI shows a link that opens the request)',
+});
+Object.assign(LANGS.hr, {
+  mcp_profile_policy: 'Tvoj AI profil: po administratorovim AI pravilima', mcp_profile_observer: 'Tvoj AI profil: AI promatrač (samo čita)',
+  mcp_profile_rookie: 'Tvoj AI profil: AI rookie (promjene uz odobrenje, nikad ne briše)', mcp_profile_operator: 'Tvoj AI profil: AI operater (sve osim punog pristupa, brisanje uz odobrenje)',
+  mcp_profile_god: 'Tvoj AI profil: AI god (sve ovlasti, svaka promjena i dalje traži odobrenje)',
+  mcp_profile_app_on: 'obična odobrenja daješ izravno u AI aplikaciji (Claude …) ako ih podržava; razorna se otvaraju u WRM-u jednim klikom na poveznicu koju AI pokaže',
+  mcp_profile_app_off: 'odobrenja se daju u WRM-u (AI pokaže poveznicu koja otvara zahtjev)',
+});
+Object.assign(LANGS.en, {
   'mcp_sc_addons.manage': 'Manage WRM addons (administrators; every change needs approval)', mcp_quick_all: 'All AI apps at once', mcpw_c_all_apps: 'All AI apps on this computer', mcpw_via_all: 'one script: Claude, Codex, Gemini, VS Code, Cursor, OpenCode…',
   mcpw_all_h: 'Download the script for the computer where your AI apps run and start it there. It signs in to this WRM in the browser (you choose the servers and approve), saves the connection once in ~/.wrm/mcp.json and adds WRM to every AI app it finds: Claude Code (as the WRM PRO plugin), the Claude app, Codex CLI, Gemini CLI, VS Code, Cursor, Windsurf and OpenCode. Files it changes are backed up first. The script holds no token. It needs Node.js 18 or later.',
   mcpw_all_win: 'Windows (.ps1)', mcpw_all_unix: 'Linux / macOS (.sh)',
@@ -85,7 +99,7 @@ Object.assign(LANGS.en, {
   mcp_adm_help: 'MCP clients reach WRM at {url}. The kill switch of the AI assistant also stops every AI connection.',
   p_ai_mcp_enabled: 'AI connections (MCP)', p_ai_mcp_enabled_d: 'Serve the MCP endpoint /mcp and the OAuth endpoints for AI apps.',
   p_ai_mcp: 'Who may use AI connections', p_ai_mcp_d: 'Who may create tokens and approve AI apps.', po_ai_mcp_off: 'Nobody', po_ai_mcp_admins: 'Administrators', po_ai_mcp_all: 'Everybody',
-  p_ai_mcp_scopes: 'Allowed scopes', p_ai_mcp_scopes_d: 'Default: read_logs,run_readonly. Allowed: read_logs, run_readonly, run_with_approval, edit_file_with_approval, transfer, addons.manage, storage_read, storage_write, storage_delete, chains, addon_tools (administrators)', p_ai_mcp_scopes_ph: 'read_logs,run_readonly',
+  p_ai_mcp_scopes: 'Allowed scopes', p_ai_mcp_scopes_d: 'What AI connections may do for users with the profile "By the AI policies" (default: reading and read-only commands). Users with another AI profile get the scopes of their profile.', p_ai_mcp_scopes_ph: 'read_logs,run_readonly',
   p_ai_mcp_modes: 'Allowed modes', p_ai_mcp_modes_d: 'read_only, ask, auto. The AI assistant\'s mode rules narrow them per connection.', p_ai_mcp_modes_ph: 'read_only,ask',
   p_ai_mcp_token_hours: 'Default lifetime (hours)', p_ai_mcp_token_hours_d: 'Lifetime of a new token or OAuth approval when the user does not choose one.',
   p_ai_mcp_max_token_hours: 'Maximum lifetime (hours)', p_ai_mcp_max_token_hours_d: 'The longest lifetime a user may choose.',
@@ -203,8 +217,8 @@ Object.assign(LANGS.hr, {
   mcp_adm_help: 'MCP klijenti pristupaju WRM-u na {url}. Prekidač za zaustavljanje AI asistenta zaustavlja i sve AI veze.',
   p_ai_mcp_enabled: 'AI veze (MCP)', p_ai_mcp_enabled_d: 'Posluži MCP krajnju točku /mcp i OAuth krajnje točke za AI aplikacije.',
   p_ai_mcp: 'Tko smije koristiti AI veze', p_ai_mcp_d: 'Tko smije stvarati tokene i odobravati AI aplikacije.', po_ai_mcp_off: 'Nitko', po_ai_mcp_admins: 'Administratori', po_ai_mcp_all: 'Svi',
-  p_ai_mcp_scopes: 'Dopušteni opsezi', p_ai_mcp_scopes_d: 'Zadano: read_logs,run_readonly. Dopu��teno: read_logs, run_readonly, run_with_approval, edit_file_with_approval, transfer, addons.manage, storage_read, storage_write, storage_delete, chains, addon_tools (administratori)', p_ai_mcp_scopes_ph: 'read_logs,run_readonly',
-  p_ai_mcp_modes: 'Dopušteni načini rada', p_ai_mcp_modes_d: 'read_only, ask, auto. Pravila načina rada AI asistenta ih sužavaju po vezi.', p_ai_mcp_modes_ph: 'read_only,ask',
+  p_ai_mcp_scopes: 'Dopušteni opsezi', p_ai_mcp_scopes_d: 'Što AI veze smiju za korisnike s profilom „Po AI pravilima” (zadano: čitanje i naredbe samo za čitanje). Korisnici s drugim AI profilom dobivaju opsege svog profila.', p_ai_mcp_scopes_ph: 'read_logs,run_readonly',
+  p_ai_mcp_modes: 'Dopušteni načini rada', p_ai_mcp_modes_d: 'Za profil „Po AI pravilima”. Pravila načina rada AI asistenta ih sužavaju po vezi.', p_ai_mcp_modes_ph: 'read_only,ask',
   p_ai_mcp_token_hours: 'Zadano trajanje (sati)', p_ai_mcp_token_hours_d: 'Trajanje novog tokena ili OAuth odobrenja kad ga korisnik ne odabere.',
   p_ai_mcp_max_token_hours: 'Najdulje trajanje (sati)', p_ai_mcp_max_token_hours_d: 'Najdulje trajanje koje korisnik smije odabrati.',
   p_ai_mcp_oauth: 'OAuth za AI aplikacije', p_ai_mcp_oauth_d: 'Dinamička registracija klijenata i OAuth 2.1 s PKCE-om (konektori za Claude, ChatGPT). Isključeno: samo tokeni.',
@@ -668,6 +682,7 @@ Object.assign(LANGS.hr, {
     catch (e) { pane.innerHTML = `<div class="fm-error">${esc(e.message)}</div>`; return; }
     if (!cfg.enabled) { pane.innerHTML = `<div class="hint-box warn">${esc(t('mcp_off'))}: ${esc(cfg.reason)}</div>${fullAccessHTML(cfg.full_access)}`; return; }
     pane.innerHTML = `<div class="hint-box">${esc(t('mcp_intro'))}</div>
+      <div class="hint-box" id="mcp-my-profile" style="margin:8px 0;">🎭 ${esc(t('mcp_profile_' + (cfg.profile || 'policy')))} · ${esc(t(cfg.approve_in_app ? 'mcp_profile_app_on' : 'mcp_profile_app_off'))}</div>
       <div class="hint-box" style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:8px 0;"><span style="flex:1;min-width:220px;">🔔 ${esc(t('mcp_notify_help'))}</span><button class="btn-sec btn-sm" onclick="wrmEnableAINotifications()">${esc(t('mcp_notify_enable'))}</button></div>
       <div class="hint-box" style="margin:8px 0;">
         <b>🔌 ${esc(t('mcp_quick_title'))}</b>

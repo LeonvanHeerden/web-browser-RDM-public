@@ -1,3 +1,25 @@
+## [14.34.0] - 2026-12-18
+
+### Added
+- **AI profiles (roles for AI access).** One choice per user instead of hand-written scope and mode lists: `policy` (By the AI policies, the default and the previous behaviour), `observer` (read-only; logs, read-only commands, storage reads, chains), `rookie` (read-only and ask; changes with an approval, deleting commands refused with rule `profile_no_delete`, no `storage_delete`), `operator` (read-only, ask and automatic; every scope except full access and addon management) and `god` (every scope including `full_access` and `addons.manage` for administrators; every change still asks). A profile replaces `ai_modes` / `ai_mcp_modes`, `ai_mcp_scopes`, `ai_mcp_elicitation` and the full access switches for its user; mode rules, the kill switch, the user's AI switch and the core destructive class still apply, and Business/Enterprise security levels cap profiles (no full access, automatic mode or approvals in the AI app).
+- New column `users.ai_profile`, setting `ai_profile_default` (`WRM_AI_PROFILE_DEFAULT`), `GET /api/ai/profiles`, `profile` in `PUT /api/admin/ai/users/{id}` (audited as `ai.user_profile`; AI connections beyond a narrowed profile are revoked), `profiles`/`profile_default` in the admin AI summary, `ai_profile` in `/api/auth/me` and `profile`/`approve_in_app` in `GET /api/mcp/config`.
+- **Admin → AI assistant:** profile cards and a profile picker per user; **Settings → AI connections** shows the user's own profile.
+- **One-click approval links.** MCP approval questions, the bridge notification data (`url`) and deferred tool results carry `<WRM>/?approval=<id>`, which opens only that request in WRM; requests that may only be decided in WRM (destructive and addon changes) no longer need a search.
+
+### Changed
+- Allowed modes, allowed scopes and allowed provider kinds are picked with checkboxes, and **Mode rules** are edited row by row (match, value, allowed modes) instead of JSON.
+- A bounded `find DIR -maxdepth 0|1 -type f -name PATTERN … -delete` in a directory that is not a system tree (`/etc`, `/usr`, `/boot`, `/lib*` …) is no longer refused as `rm_root`: it is the new rule `delete_top_files`, which always asks for an approval (never automatic, refused in read-only) and may be approved in the AI app.
+- The AI's explanation of a refusal in the core destructive class no longer suggests turning on full access (which does not unlock that class); it suggests a bounded command or running it in a terminal.
+
+- The MCP janitor revokes AI connections that no longer fit their user's profile (for example after the default profile or the security level changed).
+
+- An `awk`, `grep` or `sed` pattern in single quotes (for example `/(bash|sh)$/`) is no longer read as piping into a shell (`pipe_shell`), unless the line also runs quoted text as code (`sh -c`, `eval`, `ssh host '…'`, `xargs` …).
+- The blast-radius kill switch counts distinct refused commands: the same command refused on many servers at once counts once.
+
+### Tests
+- `remote-manager/v14340_ai_profiles_test.go` (policy profile unchanged, rookie modes/scopes/no-delete refusals and hints, grant revocation on a narrowed profile, god full access without the global switch, security level caps, bounded find asks while unbounded/system/log trees stay refused, approval links); `ai_policy_test.go` covers `delete_top_files`.
+- Help (en/hr) `ai-profiles`, README, CHANGELOG, RELEASE_NOTES, UPGRADING updated.
+
 ## [14.33.0] - 2026-12-18
 
 ### Added

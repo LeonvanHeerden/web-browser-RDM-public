@@ -70,6 +70,7 @@ const aiProviderCols = `id, scope, COALESCE(user_id,0), name, kind, base_url, re
 
 func initAISchema() {
 	db.Exec(`ALTER TABLE users ADD COLUMN ai_blocked INTEGER NOT NULL DEFAULT 0`)
+	db.Exec(`ALTER TABLE users ADD COLUMN ai_profile TEXT NOT NULL DEFAULT ''`)
 	db.Exec(`ALTER TABLE users ADD COLUMN ai_delegate_training INTEGER NOT NULL DEFAULT 0`)
 	initOllamaSchema()
 	ensureTable("ai_providers", `CREATE TABLE IF NOT EXISTS ai_providers (

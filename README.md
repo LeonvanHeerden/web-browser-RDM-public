@@ -13,12 +13,16 @@
 
 Manage **SSH terminals, SFTP / FTP / FTPS files and RDP / VNC desktops**, Git service comparison and deployment, jump hosts, proxies, tunnels, BMC and serial consoles, keys and credentials, inventory imports, server-to-server transfers, notifications and collaboration with voice. AI tools can inspect logs and services, diagnose problems, run permitted commands and propose file changes with read-only, approval or limited automatic modes. WRM also provides sharing roles, 2FA, audit logs and session recordings. Run WRM as one self-hosted binary, a Docker container or a Linux AppImage.
 
-**Current version: v14.33.0** · [Download](https://github.com/vedranius/web-browser-RDM-public/releases/latest) · [Release notes](RELEASE_NOTES.md) · [Changelog](CHANGELOG.md) · [Wiki](https://github.com/vedranius/web-browser-RDM-public/wiki) · [Security](SECURITY.md) · [Architecture](ARCHITECTURE.md)
+**Current version: v14.34.0** · [Download](https://github.com/vedranius/web-browser-RDM-public/releases/latest) · [Release notes](RELEASE_NOTES.md) · [Changelog](CHANGELOG.md) · [Wiki](https://github.com/vedranius/web-browser-RDM-public/wiki) · [Security](SECURITY.md) · [Architecture](ARCHITECTURE.md)
 
 <p align="center">
   <a href="docs/video/wrm-pro-overview.mp4"><img src="docs/video/wrm-pro-overview.jpg" alt="WRM PRO overview video (1:45): terminals, files, monitoring, logs, chains, security, keys and themes" width="720"></a>
   <br><sub>▶ <a href="docs/video/wrm-pro-overview.mp4">Watch the 1:45 overview</a>, recorded in a simulated demo installation with invented servers and data. Music is original and generated for this video.</sub>
 </p>
+
+## What's new in v14.34.0
+
+**AI profiles instead of hand-typed permissions.** Administrators give each user one AI profile — **AI observer** (reads only), **AI rookie** (changes with approval, never deletes), **AI operator** (everything but full access, automatic mode allowed) or **AI god** (every permission including full access, every change still asks) — or keep **By the AI policies**, the default that changes nothing on upgrade. Ordinary approvals can be answered right in the AI app (Claude …) per profile; destructive ones stay in WRM but open with one click from a link the AI shows. Allowed modes, scopes and provider kinds are ticked from a list, mode rules are added row by row, and a bounded `find / -maxdepth 1 -type f -name … -delete` cleanup now asks for an approval instead of being refused. See [AI profiles and approvals](remote-manager/help/en/ai-profiles.md).
 
 ## What's new in v14.33.0
 
@@ -35,11 +39,6 @@ Manage **SSH terminals, SFTP / FTP / FTPS files and RDP / VNC desktops**, Git se
 ## What's new in v14.30.0
 
 **Window switcher and panel launcher in the command palette.** `Ctrl/Cmd+K` now also lists every open window — terminal, files, remote desktop, web and addon windows — with its mode, connection state (connected, connecting, reconnecting, disconnected, error) and focus marker; Enter brings it to the front. The palette lists the layout panels with their place too and choosing one activates it or shows it when it was hidden. Recent items remember windows and panels just like actions and connections.
-
-## What's new in v14.29.0
-
-**Plan mode for the AI assistant.** Tick **Plan first** in the assistant setup (on by default) and the assistant first proposes a structured plan — summary and numbered steps with target, expected effect and a risk class — without calling any tool. The plan appears as a card in the chat: **Approve plan**, **Deny** or **Edit plan** the summary and steps. After approval the assistant executes the plan step by step through the normal tools; every change still follows the session mode and asks for approval, and destructive rules and step-up stay in force. Plan approval never auto-approves a tool call. Plan mode works in the assistant panel, with `POST /api/ai/sessions/{id}/plan` and `plan_required` / `plan_resolved` events.
-
 
 ## 📜 License: free for personal use and as a work tool in companies
 
@@ -1402,6 +1401,8 @@ The wizard also offers an `AGENTS.md` / `CLAUDE.md` / `GEMINI.md` text that expl
    ```
    e.g. `claude mcp add --transport http wrm https://wrm.example.com/mcp --header "Authorization: Bearer wrm_pat_…"`. Clients that support OAuth discovery (the `WWW-Authenticate` answer with `resource_metadata`) can use OAuth instead of a token.
 
+**AI profiles:** instead of these lists an administrator can give a user one AI profile (*Admin → AI assistant*): AI observer, AI rookie (never deletes), AI operator or AI god (see [AI profiles and approvals](remote-manager/help/en/ai-profiles.md)); approval questions and deferred results include a link that opens only that request in WRM.
+
 **Admin** (*Admin panel → AI connections*): every active AI connection (user, app, servers, mode, scopes, expiry, last use and address) with **Revoke** and **Revoke all**, the registered OAuth apps (remove one to revoke its connections), and the policies: MCP on/off (`ai_mcp_enabled`, default off), who may use AI connections (`ai_mcp`: off / admins / all, default admins), allowed scopes (`ai_mcp_scopes`, default `read_logs,run_readonly`) and modes (`ai_mcp_modes`), default and maximum lifetime (`ai_mcp_token_hours`, `ai_mcp_max_token_hours`), OAuth on/off (`ai_mcp_oauth`), the **redirect URI allowlist** (`ai_mcp_redirect_uris`: by default the callbacks of claude.ai / claude.com and ChatGPT, plus `http://localhost:*` for desktop clients), browser origins allowed to call `/mcp` (`ai_mcp_allowed_origins`, CORS), the public address (`ai_mcp_public_url`), approvals in the app (`ai_mcp_elicitation`, default off; destructive and addon changes are always approved in WRM), the transfer size limit (`ai_mcp_transfer_max_mb`) and how many servers one AI connection may include (`ai_mcp_max_connections`, default 1000). MCP storage writes and deletes need an active automatic-mode window whose allow/path list matches the action and consume its shared action budget; chain tools only reach the connection's granted servers. The AI assistant's kill switch, mode rules, blocked commands, unreadable paths, approval timeout, redaction and limits apply to MCP sessions too.
 
 ### Network tools
@@ -2188,6 +2189,7 @@ Medium runtime settings (introduced in v12.4.3b):
 | `ai_mcp_redirect_uris` | claude.ai, claude.com, ChatGPT, `http://localhost:*` | OAuth redirect URI allowlist (`*` = any text; https, or http on loopback) |
 | `ai_mcp_allowed_origins` | – | browser origins (besides WRM) allowed to call `/mcp` (CORS) |
 | `ai_mcp_public_url` | – | the public address of WRM for AI apps (reverse proxy) |
+| `ai_profile_default` | `policy` | AI profile of users without their own: `policy` (the AI policies in this table), `observer`, `rookie`, `operator`, `god`; a user's profile is chosen in *Admin → AI assistant* and replaces the mode, scope, elicitation and full access policies for that user |
 | `ai_mcp_elicitation` | `0` | also ask ordinary approvals in the AI app (MCP elicitation); destructive rules, full-access refusals of them and addon/host changes are always approved only in WRM |
 | `ai_mcp_transfer_max_mb` | `100` | the largest file of the `transfer` scope |
 | `ai_mcp_max_connections` | `1000` | servers one AI connection (token or approved app) may include, 1 to 10000 |
@@ -2911,7 +2913,8 @@ Connections also have `monitor` (live status on/off). The terminal WebSocket acc
 | GET | `/api/ai/ollama/runs[/{id}]` | Last runs with output (administrators) |
 | GET | `/api/admin/ai/sessions?user&conn&status&limit`, `/api/admin/ai/sessions/{id}` | Every AI session; a transcript (viewing is audited) |
 | POST | `/api/admin/ai/sessions/{id}/kill`, `/api/admin/ai/users/{id}/kill`, `/api/admin/ai/kill-all` | Kill switch per session, per user, for everyone |
-| PUT | `/api/admin/ai/users/{id}` | `{blocked}`: turn the assistant off (and end the sessions) for a user |
+| PUT | `/api/admin/ai/users/{id}` | `{blocked}`: turn the assistant off (and end the sessions) for a user; `{profile}`: set the user's AI profile (`""` = default; AI connections beyond a narrowed profile are revoked) |
+| GET | `/api/ai/profiles` | The AI profiles with what each allows, the caller's own and the default |
 | GET | `/api/admin/ai/summary` | Usage per user, active sessions, the destructive rules |
 
 **Terminal sessions & recordings** (administrators: all; users: own sessions and sessions on their connections)
