@@ -17,7 +17,7 @@ func mcpSelectServer(w http.ResponseWriter, r *http.Request, c *mcpConn, g *mcpG
 	can := c.elicitation
 	c.mu.Unlock()
 	fl, ok := w.(http.Flusher)
-	if !can || !ok || !settingBool("ai_mcp_elicitation") || !strings.Contains(r.Header.Get("Accept"), "text/event-stream") {
+	if !can || !ok || !mcpElicitFor(g.UserID) || !strings.Contains(r.Header.Get("Accept"), "text/event-stream") {
 		writeRPC(w, 200, rpcResult(m.ID, mcpListConnections(g)))
 		return
 	}

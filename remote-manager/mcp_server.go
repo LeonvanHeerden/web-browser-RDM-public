@@ -884,7 +884,7 @@ func mcpToolsCall(w http.ResponseWriter, r *http.Request, c *mcpConn, g *mcpGran
 				c.mu.Lock()
 				canElicit := c.elicitation
 				c.mu.Unlock()
-				if canElicit && settingBool("ai_mcp_elicitation") {
+				if canElicit && mcpElicitFor(s.UserID) {
 					eid := "wrm-approval-" + randomToken(8)
 					c.mu.Lock()
 					c.elicits[eid] = mcpElicit{sessionID: s.ID, approvalID: a.ID}
@@ -901,7 +901,7 @@ func mcpToolsCall(w http.ResponseWriter, r *http.Request, c *mcpConn, g *mcpGran
 				// a log message the WRM bridge on the user's computer turns into an operating-system
 				// notification, so the request is seen also when no WRM tab is open or in front
 				send(map[string]interface{}{"jsonrpc": "2.0", "method": "notifications/message", "params": map[string]interface{}{
-					"level": "warning", "logger": "wrm.approval", "data": map[string]interface{}{"type": "approval_required", "approval_id": a.ID,
+					"level": "warning", "logger": "wrm.approval", "data": map[string]interface{}{"type": "approval_required", "approval_id": a.ID, "url": s.approvalLink(a.ID),
 						"server": s.ConnName, "message": truncateStr(nonEmpty(a.Command, nonEmpty(a.Transfer, nonEmpty(a.Path, a.Tool))), 300)}}})
 			}
 		case <-ping.C:
@@ -944,6 +944,9 @@ func mcpApprovalMessage(s *aiSession, a *aiApproval) string {
 	if a.Reason != "" {
 		b.WriteString("Reason given by the assistant: " + a.Reason + "\n")
 	}
+	if l := s.approvalLink(a.ID); l != "" {
+		b.WriteString("\nOpen only this request in WRM: " + l + "\n")
+	}
 	fmt.Fprintf(&b, "\nIf nobody answers within %d seconds the AI stops waiting; the request then stays open in WRM, where you can still approve it. You can also decide in WRM now.", int(time.Until(a.Expires).Seconds()))
 	return b.String()
 }
@@ -980,7 +983,7 @@ func mcpListConnections(g *mcpGrant) map[string]interface{} {
 // mcpModeFor is the mode a session on the connection gets: the AI connection's mode when
 // the policy allows it there, else the next more restrictive allowed mode.
 func mcpModeFor(g *mcpGrant, connID int) (string, string) {
-	allowed := aiModesFor("mcp", connID)
+	allowed := aiModesFor("mcp", g.UserID, connID)
 	best := ""
 	for _, m := range allowed {
 		if aiModeRank(m) <= aiModeRank(g.Mode) {

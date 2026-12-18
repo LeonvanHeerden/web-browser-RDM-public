@@ -124,7 +124,8 @@ type aiSession struct {
 	Host          string
 	ShareID       int
 	Transport     string
-	AuthSessionID int // WRM sign-in session (panel AI); 0 for MCP connections
+	LinkBase      string // WRM address the MCP client used, for one-click approval links (set once at start)
+	AuthSessionID int    // WRM sign-in session (panel AI); 0 for MCP connections
 	provider      aiProvider
 	Model         string
 	Mode          string
@@ -351,7 +352,7 @@ func aiStart(p aiStartParams) (*aiSession, error) {
 	} else {
 		p.FilePath = ""
 	}
-	allowed := aiModesFor(p.Transport, p.ConnID)
+	allowed := aiModesFor(p.Transport, p.UserID, p.ConnID)
 	if p.Purpose == aiPurposeLogs && oneOf(aiModeReadOnly, allowed...) {
 		// the log assistant only reads
 		allowed, p.Mode = []string{aiModeReadOnly}, aiModeReadOnly
@@ -394,8 +395,12 @@ func aiStart(p aiStartParams) (*aiSession, error) {
 	if p.Plan && (transport != "panel" || p.Purpose != "") {
 		return nil, fmt.Errorf("plan mode is only available in the assistant panel")
 	}
+	linkBase := ""
+	if transport == "mcp" && p.Request != nil {
+		linkBase = mcpBaseURL(p.Request)
+	}
 	s := &aiSession{
-		UID: randomToken(12), UserID: p.UserID, Username: p.Username, ConnID: c.ID, ConnName: c.Name, Host: c.Host,
+		LinkBase: linkBase, UID: randomToken(12), UserID: p.UserID, Username: p.Username, ConnID: c.ID, ConnName: c.Name, Host: c.Host,
 		ShareID: p.ShareID, Transport: transport, AuthSessionID: p.AuthSessionID, provider: prov, Model: model, Mode: mode, Auto: auto,
 		ShareNotes: p.ShareNotes && settingBool("ai_share_notes"), Started: time.Now(), lastActive: time.Now(),
 		conn: c, win: win, pending: map[string]*aiApproval{}, notify: make(chan struct{}), TokenID: p.TokenID, Scopes: p.Scopes,
@@ -472,6 +477,10 @@ func aiDenyHint(dec aiDecision) string {
 		return " The administrator's policy (ai_sensitive_reads) blocks reading such files; an approval cannot change that."
 	case dec.Rule == "admin_pattern" && aiBlockedStaysDenied():
 		return " The administrator blocked this command (ai_blocked_commands) and keeps that list blocked even with full access (ai_full_access_blocked = deny); an approval cannot run it. If it is really needed, the user runs it themselves in a terminal, or the administrator changes the list or that setting in WRM (Admin panel → AI connections)."
+	case dec.Rule == "profile_no_delete":
+		return " The user's AI profile (AI rookie) never deletes. An administrator can give the account a stronger AI profile in WRM (Admin panel → AI assistant → Users → AI profile), or the user runs the command in a terminal."
+	case strings.HasPrefix(dec.Reason, "blocked: ") && aiCoreDestructive(dec.Rule):
+		return " This command is in WRM's core destructive class (rule " + dec.Rule + "), which is blocked in every mode: no setting, AI profile, full access or approval unlocks it. Do not suggest turning on full access for it. Either the user runs it themselves in a terminal, or you rewrite it as a bounded command WRM can ask the user to approve: name the exact files (rm -f /path/file1 /path/file2, without -r), or use find with -maxdepth 1 -type f and explicit -name patterns."
 	case strings.HasPrefix(dec.Reason, "blocked: "):
 		return " This command is on WRM's list of destructive or forbidden commands, which is blocked in every mode; an approval cannot run it. If it is really needed, the user runs it themselves in a terminal, or the administrator turns on full access in WRM (Admin panel → AI connections → Full access, ai_full_access): WRM then asks the user before such commands instead of refusing them."
 	}
@@ -1006,7 +1015,7 @@ func (s *aiSession) CallTool(ctx context.Context, call aiToolCall) aiToolResult 
 	dec := aiEvaluate(mode, auto, pl.Act, home, time.Now())
 	// Addon changes always ask, even in automatic mode and with full access: the
 	// addon tools act on WRM itself, and a draft must never enable itself.
-	dec = s.finalizeDecision(spec, mode, dec)
+	dec = aiProfileDecision(s.UserID, pl.Act, s.finalizeDecision(spec, mode, dec))
 	callMeta := map[string]interface{}{"call_id": call.ID, "tool": call.Name, "decision": dec.Action, "rule": dec.Rule}
 	if pl.Act.Command != "" {
 		callMeta["command"] = redactText(truncateStr(pl.Act.Command, 2000))
@@ -1056,7 +1065,7 @@ func (s *aiSession) CallTool(ctx context.Context, call aiToolCall) aiToolResult 
 		if aiRuleIsDestructive(dec.Rule) || dec.Rule == "nested" {
 			s.audit(nil, "ai.destructive_blocked", map[string]interface{}{"tool": call.Name, "rule": dec.Rule,
 				"command": redactText(truncateStr(nonEmpty(pl.Act.Command, pl.Display), 500))})
-			aiBlastDestructiveBlock(s.UserID, s.Username, s.TokenID, dec.Rule)
+			aiBlastDestructiveBlock(s.UserID, s.Username, s.TokenID, dec.Rule, nonEmpty(pl.Act.Command, pl.Display))
 		}
 		return fail("Denied by WRM: " + dec.Reason + "." + aiDenyHint(dec) + " Do not try to work around this; explain to the user what you would need.")
 	case aiApprove:
@@ -1092,7 +1101,7 @@ func (s *aiSession) CallTool(ctx context.Context, call aiToolCall) aiToolResult 
 					then = "WRM runs it as soon as they approve it, and calling the tool again then returns that output (it does not run twice)"
 				}
 				return fail("Not run yet: " + what + ". WRM keeps the request open in the user's WRM (the live panel and the 🤖 menu show the full " +
-					"command with Approve / Deny) for " + aiLaterTTL.String() + "." + " " + aiApprovalWhy(dec, true) +
+					"command with Approve / Deny) for " + aiLaterTTL.String() + "." + s.approvalLinkText(r.ID) + " " + aiApprovalWhy(dec, true) +
 					" WAIT for the user's decision: call the wait_for_approval tool with approval_id \"" + r.ID + "\" (and this session_id), again and again while it says " +
 					"the request is still waiting. Do not continue with other steps, do not skip this step and do not assume an answer in the meantime. " +
 					"Tell the user once what you want to run, why, and that it waits for their approval in WRM. When wait_for_approval reports the approval, call this tool again " +
@@ -1143,7 +1152,7 @@ func (s *aiSession) CallTool(ctx context.Context, call aiToolCall) aiToolResult 
 		home = s.home
 		s.mu.Unlock()
 		again := aiEvaluate(mode, auto, pl.Act, home, time.Now())
-		again = s.finalizeDecision(spec, mode, again)
+		again = aiProfileDecision(s.UserID, pl.Act, s.finalizeDecision(spec, mode, again))
 		if again.Action == aiDeny {
 			s.mu.Lock()
 			s.denials++
@@ -1164,32 +1173,43 @@ var mcpAutoMu sync.Mutex
 
 // Cross-server blast-radius budget for blocked destructive actions. Repeated attempts in a
 // short window raise an administrator alert and throw the global AI kill switch.
+// The same command refused on several servers at once (an AI fanning one check out to many
+// connections) counts once: the budget counts distinct blocked commands per user.
+type aiBlastHit struct {
+	at  time.Time
+	key string
+}
+
 var aiBlast = struct {
 	sync.Mutex
-	hits    map[int][]time.Time
+	hits    map[int][]aiBlastHit
 	alerted map[int]time.Time
-}{hits: map[int][]time.Time{}, alerted: map[int]time.Time{}}
+}{hits: map[int][]aiBlastHit{}, alerted: map[int]time.Time{}}
 
 const aiBlastLimit = 5
 
 var aiBlastWindow = 2 * time.Minute
 
-func aiBlastDestructiveBlock(userID int, username string, tokenID int64, rule string) {
+func aiBlastDestructiveBlock(userID int, username string, tokenID int64, rule, command string) {
 	if userID <= 0 {
 		return
 	}
 	now := time.Now()
+	key := rule + "\x00" + strings.Join(strings.Fields(command), " ")
 	aiBlast.Lock()
 	cut := now.Add(-aiBlastWindow)
 	list := aiBlast.hits[userID][:0]
-	for _, t := range aiBlast.hits[userID] {
-		if t.After(cut) {
-			list = append(list, t)
+	distinct := map[string]bool{}
+	for _, h := range aiBlast.hits[userID] {
+		if h.at.After(cut) {
+			list = append(list, h)
+			distinct[h.key] = true
 		}
 	}
-	list = append(list, now)
+	list = append(list, aiBlastHit{at: now, key: key})
+	distinct[key] = true
 	aiBlast.hits[userID] = list
-	n := len(list)
+	n := len(distinct)
 	fire := n >= aiBlastLimit && now.Sub(aiBlast.alerted[userID]) > aiBlastWindow
 	if fire {
 		aiBlast.alerted[userID] = now
@@ -1615,7 +1635,7 @@ func aiPlanEditable(pl *aiPlanned) bool {
 // recheckMode applies policy changes made while the session runs: a mode that is no
 // longer allowed falls back to the most restrictive allowed one (or ends the session).
 func (s *aiSession) recheckMode() {
-	allowed := aiModesFor(s.Transport, s.ConnID)
+	allowed := aiModesFor(s.Transport, s.UserID, s.ConnID)
 	s.mu.Lock()
 	mode := s.Mode
 	s.mu.Unlock()
@@ -1640,7 +1660,7 @@ func (s *aiSession) SetMode(r *http.Request, userID int, mode string, auto *aiAu
 	if s.Transport == "opencode" {
 		return fmt.Errorf("the mode of an OpenCode agent is chosen when it starts; start a new AI session for another mode")
 	}
-	allowed := aiModesFor(s.Transport, s.ConnID)
+	allowed := aiModesFor(s.Transport, s.UserID, s.ConnID)
 	if !oneOf(mode, allowed...) {
 		return fmt.Errorf("the mode %s is not allowed on this connection (allowed: %s)", mode, strings.Join(allowed, ", "))
 	}
@@ -2139,7 +2159,7 @@ func aiJanitorTick(now time.Time) {
 		}
 		if expired {
 			s.setModeInternal(aiModeAsk, nil, "WRM", "the automatic mode time limit is over")
-			if allowed := aiModesFor(s.Transport, s.ConnID); !oneOf(aiModeAsk, allowed...) {
+			if allowed := aiModesFor(s.Transport, s.UserID, s.ConnID); !oneOf(aiModeAsk, allowed...) {
 				s.recheckMode()
 			}
 		}

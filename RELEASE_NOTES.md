@@ -1,12 +1,31 @@
-## Web Remote Manager PRO v14.33.0 - Home dashboard and setup checklist
+## Web Remote Manager PRO v14.34.0 - AI profiles and simpler approvals
 
 ### Added
+
+- **AI profiles:** give each user AI observer, AI rookie, AI operator or AI god (or keep "By the AI policies", the unchanged default) in *Admin → AI assistant*; the profile sets modes, scopes, deletes, full access and whether approvals can be answered in the AI app;
+- **One-click approval links:** the AI shows a link that opens exactly the waiting request in WRM, for the destructive and addon changes that only WRM may decide;
+
+### Changed
+
+- **No more typing lists:** allowed modes, scopes and provider kinds are checkboxes; mode rules are added row by row;
+- **Cleanup of files in /:** `find / -maxdepth 1 -type f -name '…' -delete` asks for an approval instead of being refused; recursive deletes of / and system trees stay refused, and the AI no longer suggests full access for them.
+- **No more false alarms on filters:** an `awk`/`grep` pattern such as `/(bash|sh)$/` is no longer taken for piping into a shell, and the same refused command on many servers counts once toward the AI kill switch.
+
+### Upgrade
+
+Use WRM's update action or replace the executable/container with the matching [v14.34.0](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.34.0) download. See [UPGRADING](docs/UPGRADING.md).
+
+[Full changelog](CHANGELOG.md)
+
+## Included from v14.33.0 - Home dashboard and setup checklist
+
+#### Added
 
 - **Home dashboard:** new **Home** panel (first tab in the right panel and in the command palette): saved servers and up/down counts, pending approvals, running work (AI sessions, connected AI apps, Git check), security posture for administrators, pinned connections with one-click opening and quick actions (new connection, quick connect, monitoring, logs, Git workspace, Activity Center).
 - **Setup checklist for administrators:** six steps with a one-sentence risk and a direct link to the right screen or help article; HTTPS, extra accounts and a connected AI app are detected automatically, other steps can be ticked manually. State stays per user in this browser only, with no secrets; hiding the list never disables anything.
 - No new server endpoint, database migration or permission.
 
-### Upgrade
+#### Upgrade
 
 Use WRM's update action or replace the executable/container with the matching [v14.33.0](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.33.0) download. See [UPGRADING](docs/UPGRADING.md).
 
