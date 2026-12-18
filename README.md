@@ -13,12 +13,16 @@
 
 Manage **SSH terminals, SFTP / FTP / FTPS files and RDP / VNC desktops**, Git service comparison and deployment, jump hosts, proxies, tunnels, BMC and serial consoles, keys and credentials, inventory imports, server-to-server transfers, notifications and collaboration with voice. AI tools can inspect logs and services, diagnose problems, run permitted commands and propose file changes with read-only, approval or limited automatic modes. WRM also provides sharing roles, 2FA, audit logs and session recordings. Run WRM as one self-hosted binary, a Docker container or a Linux AppImage.
 
-**Current version: v14.32.0** · [Download](https://github.com/vedranius/web-browser-RDM-public/releases/latest) · [Release notes](RELEASE_NOTES.md) · [Changelog](CHANGELOG.md) · [Wiki](https://github.com/vedranius/web-browser-RDM-public/wiki) · [Security](SECURITY.md) · [Architecture](ARCHITECTURE.md)
+**Current version: v14.33.0** · [Download](https://github.com/vedranius/web-browser-RDM-public/releases/latest) · [Release notes](RELEASE_NOTES.md) · [Changelog](CHANGELOG.md) · [Wiki](https://github.com/vedranius/web-browser-RDM-public/wiki) · [Security](SECURITY.md) · [Architecture](ARCHITECTURE.md)
 
 <p align="center">
   <a href="docs/video/wrm-pro-overview.mp4"><img src="docs/video/wrm-pro-overview.jpg" alt="WRM PRO overview video (1:45): terminals, files, monitoring, logs, chains, security, keys and themes" width="720"></a>
   <br><sub>▶ <a href="docs/video/wrm-pro-overview.mp4">Watch the 1:45 overview</a>, recorded in a simulated demo installation with invented servers and data. Music is original and generated for this video.</sub>
 </p>
+
+## What's new in v14.33.0
+
+**Home dashboard and setup checklist.** A new **Home** panel (first tab in the right panel and in the command palette) gives the daily overview: saved servers and up/down counts, pending approvals, running work (AI sessions, connected AI apps and a Git check), security posture for administrators, pinned connections that open like the sidebar and quick actions (new connection, quick connect, monitoring, logs, Git workspace and Activity Center). Administrators also get a six-step setup checklist with a one-sentence risk and a direct link to the right screen or help article; manual ticks and the hide/show choice stay per user in this browser only, with no secrets.
 
 ## What's new in v14.32.0
 
@@ -35,14 +39,6 @@ Manage **SSH terminals, SFTP / FTP / FTPS files and RDP / VNC desktops**, Git se
 ## What's new in v14.29.0
 
 **Plan mode for the AI assistant.** Tick **Plan first** in the assistant setup (on by default) and the assistant first proposes a structured plan — summary and numbered steps with target, expected effect and a risk class — without calling any tool. The plan appears as a card in the chat: **Approve plan**, **Deny** or **Edit plan** the summary and steps. After approval the assistant executes the plan step by step through the normal tools; every change still follows the session mode and asks for approval, and destructive rules and step-up stay in force. Plan approval never auto-approves a tool call. Plan mode works in the assistant panel, with `POST /api/ai/sessions/{id}/plan` and `plan_required` / `plan_resolved` events.
-
-## What's new in v14.28.0
-
-**Installation diagnostics in the Admin panel and readiness checks.** **Admin panel → Diagnostics** runs the same read-only checks as `wrm doctor` inside the running server — data directory, database `quick_check`, encryption key, web server, HTTPS and guacd — with status, details and a concrete **Fix** for every warning or failure, plus uptime, database size, data directory, Go version and goroutines. **Copy JSON** copies the report without secrets. `/healthz` also reports readiness (`ready` plus `checks` for database, encryption key and data directory) and answers 503 when the key or data directory is missing.
-
-## What's new in v14.27.0
-
-**Connection diagnostics that explain failures.** **Test connection** and the new **Diagnose connection** action (right-click a connection) show the route (direct, jump host, proxy or tunnel), where the login comes from (inline password/key, key file, key store or vault credential, with rotation and last use) and a timeline: Route → DNS → TCP → SSH handshake → Host key → Authentication → Session (shell/PTY or SFTP). Each stage shows OK, Failed, Warning or Skipped with latency, a safe error and a concrete fix; a pending host key offers **Trust this key**. Secrets are never shown.
 
 
 ## 📜 License: free for personal use and as a work tool in companies
@@ -159,6 +155,7 @@ WRM is a **single executable** with a built-in web server and a built-in web app
 - **Command palette:** `Ctrl/Cmd+K` (or the search icon in the top bar) searches open windows (with mode, connection state and focus marker), layout panels (activates or shows them), connections, common actions, help articles and recent items from the keyboard; it reuses the normal actions and permissions.
 - **`wrm doctor` and Admin panel → Diagnostics:** read-only installation checks for the database, encryption key, data directory, web server, HTTPS and guacd, with a concrete fix for each problem (`-doctor-json` for scripts; the Admin panel tab runs the same checks in the server). `/healthz` reports `ready` and `checks` for database, encryption key and data directory as well.
 - **Pinned and recent connections:** star a connection (or right-click → **Pin to top**) to keep it in the **Pinned** section of the sidebar; **Recent** lists the last connections you opened. Both follow the active filters and stay per user in this browser only (no secrets, nothing sent to the server).
+- **Home dashboard and setup checklist (v14.33.0):** the **Home** panel (first tab in the right panel, also in the command palette) shows saved servers with up/down counts, pending approvals, running work, security posture for administrators, pinned connections and quick actions; administrators get a six-step setup checklist with direct links to the right screen or help article. Checklist ticks and hide/show stay per user in this browser only.
 - **Activity Center (v14.32.0):** the **🗂 Activity** panel (and the top-bar 🗂 button with badge, or the command palette) collects background work: **Running now** (AI sessions, connected AI apps, running Git check, file transfer), **Needs attention** (waiting approvals, failed AI sessions, Git checks with errors) and **History** (recent AI sessions, Git checks and transfers with kind filter). **Open** jumps to the normal session, transcript, approval inbox, Git workspace or AI live view; nothing is started, cancelled or retried by the Activity Center itself, and transfer/Git history is per user in this browser only.
 - **Live up/down status** of every saved connection in the sidebar, with latency, server banner and a notification when a server goes down.
 - **Quick connect** — type `root@10.0.0.5:22` (or `rdp://…`, `vnc://…`) and connect without saving; **notes & runbooks** per connection (procedures, contacts, links); **network tools** — port check, ping, traceroute, DNS and HTTP/TLS check from the WRM server or **from any of your servers** ("can app-01 reach the database on 5432?").

@@ -2,6 +2,11 @@
 
 In general: replace the executable, AppImage or container image and keep the database and the encryption key. Database changes are additive, so the previous version still starts on the database after an upgrade. The notes below list what changes per version, newest first; see also the [changelog](../CHANGELOG.md).
 
+## Upgrading from v14.32.0
+
+- No database migrations or setting changes.
+- New **Home** panel (`home` in the layout; existing layouts get the tab in the right zone) with dashboard cards, pinned connections, quick actions and the administrator setup checklist. It reads existing endpoints (`/api/connections`, `/api/status`, `/api/mcp/active`, `/api/ai/config`, `/api/git/check/jobs/current`; administrators also `/api/admin/security` and `/api/admin/users`) and stores checklist ticks and the hide/show choice only in this browser per user (`localStorage` keys `wrm_onboarding_<user id>` and `wrm_onboarding_hidden_<user id>`), without secrets. No new server endpoint or permission.
+
 ## Upgrading from v14.31.0
 
 - No database migrations or setting changes.

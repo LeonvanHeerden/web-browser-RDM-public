@@ -1,3 +1,16 @@
+## [14.33.0] - 2026-12-18
+
+### Added
+- **Home dashboard and setup checklist MVP (UX-05).** New layout panel **Home** (`static/home.js`, first tab in the right panel and in the command palette under Panels) gives a daily overview:
+  - **Cards:** saved servers with up/down counts (when status checks are on), pending approvals, running work (active AI sessions, connected AI apps and a running Git check) and, for administrators, the security posture with a link to **Admin → Security**.
+  - **Pinned connections:** connections starred in the sidebar; clicking opens them like the sidebar does (same permissions and confirmations).
+  - **Quick actions:** new connection, quick connect, monitoring, logs, Git workspace (when allowed for the account) and the Activity Center.
+  - **Setup checklist for administrators:** six steps — add and test a server, HTTPS/reverse proxy, backups, invite a user or team, set the AI policy, connect an AI app. Each step explains the risk in one sentence and opens the exact screen or help article; HTTPS, existing accounts and a connected AI app are detected automatically, other steps can be ticked manually. Manual ticks and the hide/show choice stay per user in this browser (`localStorage` keys `wrm_onboarding_<user id>` and `wrm_onboarding_hidden_<user id>`), never sent to the server and without secrets.
+- New help article `home-dashboard` (en/hr) and `docs/HELP.md` index row; `README`, `CHANGELOG`, `RELEASE_NOTES`, `UPGRADING` updated; version 14.33.0. No new server endpoint, database migration or permission.
+
+### Tests
+- `tools/test-home.js` (onboarding automatic/manual checks, health summary with up/down servers, approvals, running work and security posture, greeting, step actions, pinned connection opening, panel/layout/translation wiring).
+
 ## [14.32.0] - 2026-12-18
 
 ### Added
