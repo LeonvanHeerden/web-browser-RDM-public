@@ -2043,6 +2043,7 @@ details.help summary { cursor: pointer; color: var(--accent); font-weight: 600; 
     <button class="collapse-btn" id="sess-toggle-btn" onclick="toggleSessPanel()" title="Collapse panel" data-i18n-title="ux_panel_collapse">▶</button>
   </div>
   <div class="sess-panel-inner" id="dz-right">
+    <div id="pnl-home"></div>
     <div id="pnl-sess">
       <div class="pnl-pad"><button class="btn-save-sess" id="rp-sess-save" onclick="saveCurrentSession()" data-i18n="save_session">+ Save Session</button></div>
       <div id="sess-list"></div>
@@ -7213,6 +7214,7 @@ function applyLang() {
   if (window.wrmAISessions) wrmAISessions.langChanged();
   if (window.wrmAIRail) wrmAIRail.langChanged();
   if (window.wrmActivityCenter) wrmActivityCenter.langChanged();
+  if (window.wrmHome) wrmHome.langChanged();
   if (window.wrmLock && wrmLock.langChanged) wrmLock.langChanged();
 }
 function changeLang(l) {
@@ -20887,6 +20889,7 @@ document.addEventListener('keydown', e => {
 <script src="/static/aisessions.js"></script>
 <script src="/static/ai_rail.js"></script>
 <script src="/static/activity_center.js"></script>
+<script src="/static/home.js"></script>
 <script src="/static/conn_diag.js"></script>
 <script src="/static/admin_diag.js"></script>
 <script src="/static/shareteam.js"></script>

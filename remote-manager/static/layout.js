@@ -53,6 +53,8 @@
     aisess: {ico: '🧠', key: 'aiss_panel', el: 'pnl-aisess', avail: () => typeof currentUser !== 'undefined' && !!currentUser, shown: () => { if (window.wrmAISessions) wrmAISessions.shown(); }},
     // v14.26.0: AI activity rail — Now / Needs you / History across sessions (static/ai_rail.js)
     airail: {ico: '📡', key: 'rail_tab', el: 'pnl-airail', avail: () => typeof currentUser !== 'undefined' && !!currentUser, shown: () => { if (window.wrmAIRail) wrmAIRail.shown(); }},
+    // v14.33.0: Home dashboard and setup checklist (static/home.js)
+    home: {ico: '🏠', key: 'home_title', el: 'pnl-home', avail: () => typeof currentUser !== 'undefined' && !!currentUser, shown: () => { if (window.wrmHome) wrmHome.shown(); }},
     // v14.32.0: unified Activity Center — Running / Needs attention / History (static/activity_center.js)
     activity: {ico: '🗂', key: 'act_title', el: 'pnl-activity', avail: () => typeof currentUser !== 'undefined' && !!currentUser, shown: () => { if (window.wrmActivityCenter) wrmActivityCenter.shown(); }},
     snip: {ico: '⚡', key: 'snippets', el: 'pnl-snip', avail: () => typeof currentUser !== 'undefined' && !!currentUser, shown: () => { if (typeof renderSnippets === 'function') renderSnippets(); }},
@@ -60,7 +62,7 @@
     clip: {ico: '📋', key: 'clipboard', el: 'clip-panel'},
   };
   const IDS = Object.keys(P);
-  const HOME = {conn: 'left', sess: 'right', aisess: 'right', airail: 'right', activity: 'right', snip: 'right', ai: 'right', clip: 'right'};
+  const HOME = {conn: 'left', sess: 'right', aisess: 'right', airail: 'right', home: 'right', activity: 'right', snip: 'right', ai: 'right', clip: 'right'};
   // Dynamic panels: a stored layout keeps their place even before the Workboard has registered
   // them (they are just not shown until then).
   const DYN = /^wb:[a-z0-9]{1,16}$/;
@@ -71,7 +73,7 @@
   function def() {
     return {v: 1, locked: false, t: 0,
       zones: {left: {groups: [{p: ['conn'], a: 'conn', s: 1}], w: 240, wa: 400},
-        right: {groups: [{p: ['sess', 'aisess', 'airail', 'activity', 'snip', 'ai'], a: 'sess', s: 3}, {p: ['clip'], a: 'clip', s: 1}], w: 210, wa: 400},
+        right: {groups: [{p: ['home', 'sess', 'aisess', 'airail', 'activity', 'snip', 'ai'], a: 'sess', s: 3}, {p: ['clip'], a: 'clip', s: 1}], w: 210, wa: 400},
         bottom: {groups: [], h: 240}},
       floats: [], hidden: [], last: {}};
   }
