@@ -1,11 +1,24 @@
-## Web Remote Manager PRO v14.31.0 - Pinned and recent connections in the sidebar
+## Web Remote Manager PRO v14.32.0 - Activity Center
 
 ### Added
+
+- **Activity Center:** new **Activity** panel and top-bar 🗂 button with badge: **Running now** (AI sessions, connected AI apps, running Git check, file transfer), **Needs attention** (waiting approvals, failed AI sessions, Git checks with errors) and **History** (recent AI sessions, Git checks and transfers with kind filter). **Open** goes to the normal session, transcript, approval inbox, Git workspace or AI live view.
+- The Activity Center never starts, cancels or retries background work by itself; Git check and transfer history stay per user in this browser only.
+
+### Upgrade
+
+Use WRM's update action or replace the executable/container with the matching [v14.32.0](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.32.0) download. See [UPGRADING](docs/UPGRADING.md).
+
+[Full changelog](CHANGELOG.md)
+
+## Included from v14.31.0 - Pinned and recent connections in the sidebar
+
+#### Added
 
 - **Pinned connections:** click the star on a connection or right-click → **Pin to top** / **Unpin**; pinned connections stay in a **Pinned** section at the top of the sidebar.
 - **Recent connections:** the **Recent** section lists the last connections you opened, including openings from the command palette. Both lists follow the active search/tag/status filters and are kept per user in this browser only (no secrets).
 
-### Upgrade
+#### Upgrade
 
 Use WRM's update action or replace the executable/container with the matching [v14.31.0](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.31.0) download. See [UPGRADING](docs/UPGRADING.md).
 

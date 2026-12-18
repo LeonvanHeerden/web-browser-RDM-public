@@ -2,6 +2,10 @@
 
 The [README](../README.md) shows the five latest versions. Earlier highlights are kept here, newest first; every change is in the [changelog](../CHANGELOG.md), and upgrade notes per version are in [UPGRADING.md](UPGRADING.md).
 
+## What's new in v14.27.0
+
+**Connection diagnostics that explain failures.** **Test connection** and the new **Diagnose connection** action (right-click a connection) show the route (direct, jump host, proxy or tunnel), where the login comes from (inline password/key, key file, key store or vault credential, with rotation and last use) and a timeline: Route → DNS → TCP → SSH handshake → Host key → Authentication → Session (shell/PTY or SFTP). Each stage shows OK, Failed, Warning or Skipped with latency, a safe error and a concrete fix; a pending host key offers **Trust this key**. Secrets are never shown.
+
 ## What's new in v14.26.0
 
 **An AI activity rail and approval inbox.** A new layout panel keeps AI work in view: **Now** shows your running sessions and connected AI apps with mode, provider/model, elapsed time, tokens and cost, plus Stop and End; **Needs you** shows every waiting approval across all sessions as a risk card with the exact command or diff, the model's reason, why WRM asks and Approve once / Deny / Edit where allowed; **History** lists recent sessions with their last tool calls, decisions and results. The new top-bar activity button shows how many approvals wait and opens the inbox for all sessions, including bulk Deny and kept-for-later requests. Risk classes (read, change, destructive, opaque) are display-only; the permission engine still decides.
