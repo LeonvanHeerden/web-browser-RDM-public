@@ -837,7 +837,9 @@ Object.assign(LANGS.hr, {
   const G = {state: null, tab: 'overview', f: {state: '', env: '', folder: '', dir: '', tag: '', q: '', app: '', conn: ''}, onlyChanges: true, busy: false, sel: new Set(),
     checkVMD: (() => { try { return localStorage.getItem('wrm_git_check_vmd') === '1'; } catch (_) { return false; } })()};
   const modeKey = () => 'wrm_git_mode:' + ((typeof currentUser !== 'undefined' && currentUser && (currentUser.id || currentUser.username)) || '');
-  G.mode = (() => { try { return ['simple', 'medium'].includes(localStorage.getItem(modeKey())) ? localStorage.getItem(modeKey()) : 'advanced'; } catch (_) { return 'advanced'; } })();
+  const uiSimple = () => !!(document.documentElement && document.documentElement.getAttribute('data-ui-mode') === 'simple');
+  const savedGitMode = () => { try { const m = localStorage.getItem(modeKey()); return ['simple', 'medium'].includes(m) ? m : 'advanced'; } catch (_) { return 'advanced'; } };
+  G.mode = uiSimple() ? 'simple' : savedGitMode();
   const $ = id => document.getElementById(id);
   const tf = (k, vars) => { let s = t(k); for (const [a, b] of Object.entries(vars || {})) s = s.split('{' + a + '}').join(b); return s; };
   const lines = s => String(s || '').split(/[\n,]/).map(x => x.trim()).filter(Boolean);
@@ -3257,11 +3259,19 @@ Object.assign(LANGS.hr, {
   const sh10 = c => String(c || '').slice(0, 10);
 
   function setGitMode(m) {
+    if (uiSimple()) { G.mode = 'simple'; return; }
     G.mode = ['simple', 'medium'].includes(m) ? m : 'advanced';
     try { localStorage.setItem(modeKey(), G.mode); } catch (_) {}
     closeModal();
     if (G.mode === 'advanced') setTab(G.tab); else render();
   }
+  // Global Simple / Advanced interface mode (v14.34.0): Simple shows the guided Git cards,
+  // Advanced brings back the internal Simple / Medium / Advanced choice.
+  if (typeof document.addEventListener === 'function') document.addEventListener('wrm:uimode', () => {
+    G.mode = uiSimple() ? 'simple' : savedGitMode();
+    const ws = $('git-ws');
+    if (ws && ws.style.display !== 'none' && G.state) render();
+  });
 
 
   // Medium (v12.6.5): a step-by-step guide for the original deploy tool with a status light

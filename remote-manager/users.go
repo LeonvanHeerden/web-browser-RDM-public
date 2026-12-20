@@ -369,6 +369,7 @@ func mePayload(userID int, restricted string) map[string]interface{} {
 		"role": u.Role, "is_auditor": u.Role == userRoleAuditor, "break_glass": u.BreakGlass, "teams": userTeams(u.ID),
 		"sso_only": userSSOOnly(u.ID), "sso": userSSOProviders(u.ID), "directory_password": userLDAPIdentity(u.ID) != nil,
 		"step_up":             map[string]interface{}{"required": settingBool("require_step_up"), "minutes": settingInt("step_up_minutes"), "totp": u.TOTPEnabled},
+		"ui_mode_lock":        settingBool("ui_mode_lock"),
 		"recovery_codes_left": recoveryCodesLeft(u.Recovery),
 		"password_min_length": settingInt("password_min_length"),
 		"screen_lock":         screenLockPolicy(u.ID),
