@@ -13,12 +13,16 @@
 
 Manage **SSH terminals, SFTP / FTP / FTPS files and RDP / VNC desktops**, Git service comparison and deployment, jump hosts, proxies, tunnels, BMC and serial consoles, keys and credentials, inventory imports, server-to-server transfers, notifications and collaboration with voice. AI tools can inspect logs and services, diagnose problems, run permitted commands and propose file changes with read-only, approval or limited automatic modes. WRM also provides sharing roles, 2FA, audit logs and session recordings. Run WRM as one self-hosted binary, a Docker container or a Linux AppImage.
 
-**Current version: v14.35.0** · [Download](https://github.com/vedranius/web-browser-RDM-public/releases/latest) · [Release notes](RELEASE_NOTES.md) · [Changelog](CHANGELOG.md) · [Wiki](https://github.com/vedranius/web-browser-RDM-public/wiki) · [Security](SECURITY.md) · [Architecture](ARCHITECTURE.md)
+**Current version: v14.36.0** · [Download](https://github.com/vedranius/web-browser-RDM-public/releases/latest) · [Release notes](RELEASE_NOTES.md) · [Changelog](CHANGELOG.md) · [Wiki](https://github.com/vedranius/web-browser-RDM-public/wiki) · [Security](SECURITY.md) · [Architecture](ARCHITECTURE.md)
 
 <p align="center">
   <a href="docs/video/wrm-pro-overview.mp4"><img src="docs/video/wrm-pro-overview.jpg" alt="WRM PRO overview video (1:45): terminals, files, monitoring, logs, chains, security, keys and themes" width="720"></a>
   <br><sub>▶ <a href="docs/video/wrm-pro-overview.mp4">Watch the 1:45 overview</a>, recorded in a simulated demo installation with invented servers and data. Music is original and generated for this video.</sub>
 </p>
+
+## What's new in v14.36.0
+
+**Simple and Advanced interface mode.** Simple (default) keeps daily work — terminals, files, deploys, logs, monitoring, Home and Activity — and hides advanced Settings and Admin tabs, raw audit filters and the Git workspace mode switcher; Advanced shows everything again. Switch in **Settings → General → Interface mode**, the account menu or the command palette; nothing is removed, only progressively disclosed. The choice follows your user on the server (`prefs`, cached in this browser), and administrators can lock Simple with `ui_mode_lock` in **Admin → Policies → Appearance** (a user-experience control, not a security boundary).
 
 ## What's new in v14.35.0
 
@@ -35,10 +39,6 @@ Manage **SSH terminals, SFTP / FTP / FTPS files and RDP / VNC desktops**, Git se
 ## What's new in v14.32.0
 
 **Activity Center.** A new **Activity** panel and top-bar 🗂 button collect background work in one view: **Running now** (active AI sessions, connected AI apps, a running Git check, a file transfer), **Needs attention** (waiting approvals, failed AI sessions, Git checks that finished with errors) and **History** (recent AI sessions, Git checks and transfers with a kind filter). **Open** jumps to the normal session, transcript, approval inbox, Git workspace or AI live view; the Activity Center never starts, cancels or retries work on its own, and Git check/transfer history stays per user in this browser.
-
-## What's new in v14.31.0
-
-**Pinned and recent connections.** Click the star on a connection (or right-click → **Pin to top**) to keep it in a **Pinned** section at the top of the sidebar, and the **Recent** section lists the connections you opened last, including those opened from the command palette. Both follow the active search, tag and down-only filters and are remembered per user in this browser only.
 
 ## 📜 License: free for personal use and as a work tool in companies
 
@@ -154,6 +154,7 @@ WRM is a **single executable** with a built-in web server and a built-in web app
 - **Command palette:** `Ctrl/Cmd+K` (or the search icon in the top bar) searches open windows (with mode, connection state and focus marker), layout panels (activates or shows them), connections, common actions, help articles and recent items from the keyboard; it reuses the normal actions and permissions.
 - **`wrm doctor` and Admin panel → Diagnostics:** read-only installation checks for the database, encryption key, data directory, web server, HTTPS and guacd, with a concrete fix for each problem (`-doctor-json` for scripts; the Admin panel tab runs the same checks in the server). `/healthz` reports `ready` and `checks` for database, encryption key and data directory as well.
 - **Pinned and recent connections:** star a connection (or right-click → **Pin to top**) to keep it in the **Pinned** section of the sidebar; **Recent** lists the last connections you opened. Both follow the active filters and stay per user in this browser only (no secrets, nothing sent to the server).
+- **Simple and Advanced interface mode (v14.36.0):** Simple is the default and keeps daily work (terminals, files, deploys, logs, monitoring, Home, Activity) while hiding advanced Settings/Admin tabs, raw audit filters and the Git workspace mode switcher; Advanced shows everything. Switch in **Settings → General → Interface mode**, the account menu or the command palette; the per-user choice follows you on the server and is cached in this browser, and administrators can lock Simple with `ui_mode_lock` (not a security boundary).
 - **Home dashboard and setup checklist (v14.33.0):** the **Home** panel (first tab in the right panel, also in the command palette) shows saved servers with up/down counts, pending approvals, running work, security posture for administrators, pinned connections and quick actions; administrators get a six-step setup checklist with direct links to the right screen or help article. Checklist ticks and hide/show stay per user in this browser only.
 - **Activity Center (v14.32.0):** the **🗂 Activity** panel (and the top-bar 🗂 button with badge, or the command palette) collects background work: **Running now** (AI sessions, connected AI apps, running Git check, file transfer), **Needs attention** (waiting approvals, failed AI sessions, Git checks with errors) and **History** (recent AI sessions, Git checks and transfers with kind filter). **Open** jumps to the normal session, transcript, approval inbox, Git workspace or AI live view; nothing is started, cancelled or retried by the Activity Center itself, and transfer/Git history is per user in this browser only.
 - **Live up/down status** of every saved connection in the sidebar, with latency, server banner and a notification when a server goes down.

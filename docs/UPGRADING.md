@@ -2,6 +2,11 @@
 
 In general: replace the executable, AppImage or container image and keep the database and the encryption key. Database changes are additive, so the previous version still starts on the database after an upgrade. The notes below list what changes per version, newest first; see also the [changelog](../CHANGELOG.md).
 
+## Upgrading from v14.35.0
+
+- New setting `ui_mode_lock` (bool, default off): **Admin → Policies → Appearance → Lock Simple interface mode** forces Simple for everyone and disables the switch.
+- New whitelisted key `prefs` on the existing per-user UI endpoint `/api/me/ui/prefs`: holds `{"mode":"simple"|"advanced"}`; no database migration (the `user_ui` table already exists) and no new permission. The browser also caches the choice in `localStorage` (`wrm_ui_mode_<user id>`). Existing users start in Simple by default and can switch to Advanced in **Settings → General**, the account menu or the command palette.
+
 ## Upgrading from v14.34.0
 
 - No database migrations. Local instance data is stored in the existing `addon_instances.app_conf` JSON (`local`, `exe`, `offer`, `local_port`, `owner`, `owner_name`); an older binary ignores these fields and sees such an instance as not configured.

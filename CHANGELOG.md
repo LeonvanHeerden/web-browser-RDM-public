@@ -1,3 +1,16 @@
+## [14.36.0] - 2026-12-20
+
+### Added
+- **Simple / Advanced interface mode (UX-05).** A per-user global mode (`static/simple_mode.js`), **Simple** by default:
+  - **Simple** keeps daily operations (terminals, files, deploys, logs, monitoring, Home, Activity) and hides advanced Settings tabs (AI assistant, AI connections, Addons, Session history, Data), advanced Admin tabs (Policies, Voice, Hosts, Mail, Notifications, Transfers, File edits), raw audit filters and the Git workspace Simple/Medium/Advanced switcher; Git uses the guided Simple cards. Opening a hidden settings/admin tab directly switches to the first tab and explains that Advanced is needed.
+  - **Advanced** shows every tab, setting, filter and the Git workspace mode switcher again. Nothing is removed or disabled in Simple; everything is reachable by switching.
+  - Switch in **Settings → General → Interface mode**, in the account menu or from the command palette. The choice is stored per user on the server in the existing generic `user_ui` table (`/api/me/ui/prefs`, key `prefs`, `{"mode":"simple"|"advanced"}`) and cached in this browser (`localStorage` `wrm_ui_mode_<user id>`); no secrets are stored.
+  - Administrators can lock Simple with the new setting `ui_mode_lock` (**Admin → Policies → Appearance → Lock Simple interface mode**); the switch is then disabled and explains the lock. The lock is a user-experience control, not a security boundary.
+- New help articles `interface-mode` (en/hr) and `docs/HELP.md` row; `README`, `CHANGELOG`, `RELEASE_NOTES`, `UPGRADING` updated; version 14.36.0.
+
+### Tests
+- `tools/test-simple-mode.js` (default Simple, lock forces Simple, attribute/event apply, server save and local cache, save failure warning, server load and cache fallback, settings/admin tab redirects, hidden selectors, Git/index/palette wiring).
+
 ## [14.35.0] - 2026-12-18
 
 ### Added
