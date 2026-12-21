@@ -13,12 +13,15 @@
 
 Manage **SSH terminals, SFTP / FTP / FTPS files and RDP / VNC desktops**, Git service comparison and deployment, jump hosts, proxies, tunnels, BMC and serial consoles, keys and credentials, inventory imports, server-to-server transfers, notifications and collaboration with voice. AI tools can inspect logs and services, diagnose problems, run permitted commands and propose file changes with read-only, approval or limited automatic modes. WRM also provides sharing roles, 2FA, audit logs and session recordings. Run WRM as one self-hosted binary, a Docker container or a Linux AppImage.
 
-**Current version: v14.40.1** · [Download](https://github.com/vedranius/web-browser-RDM-public/releases/latest) · [Release notes](RELEASE_NOTES.md) · [Changelog](CHANGELOG.md) · [Wiki](https://github.com/vedranius/web-browser-RDM-public/wiki) · [Security](SECURITY.md) · [Architecture](ARCHITECTURE.md)
+**Current version: v14.41.0** · [Download](https://github.com/vedranius/web-browser-RDM-public/releases/latest) · [Release notes](RELEASE_NOTES.md) · [Changelog](CHANGELOG.md) · [Wiki](https://github.com/vedranius/web-browser-RDM-public/wiki) · [Security](SECURITY.md) · [Architecture](ARCHITECTURE.md)
 
 <p align="center">
   <a href="docs/video/wrm-pro-overview.mp4"><img src="docs/video/wrm-pro-overview.jpg" alt="WRM PRO overview video (1:45): terminals, files, monitoring, logs, chains, security, keys and themes" width="720"></a>
   <br><sub>▶ <a href="docs/video/wrm-pro-overview.mp4">Watch the 1:45 overview</a>, recorded in a simulated demo installation with invented servers and data. Music is original and generated for this video.</sub>
 </p>
+
+## What's new in v14.41.0
+Hardening from the security plan: **`WRM_TRUSTED_PROXIES`** limits reverse-proxy headers to your proxy's address, a **self-update without a trusted release key is refused** (unless an administrator allows unsigned updates, never on Business/Enterprise), **Zabbix monitoring** connects only through the egress guard and asks for the API token again when its host changes, and **shared terminals** no longer run auto-run snippets.
 
 ## What's new in v14.40.1
 
@@ -35,10 +38,6 @@ Manage **SSH terminals, SFTP / FTP / FTPS files and RDP / VNC desktops**, Git se
 ## What's new in v14.38.0
 
 **Addon health, trust and permissions.** **Settings → Addons** shows administrators an **Addon health and trust** summary: counts by state (OK, warning, error, disabled, awaiting approval), addons needing attention with a short reason (last background-check error, paused checks, update asking for more permissions), and per addon a source badge (Local program offer, Community library or Uploaded archive), health pill, plain-language capability tooltips, a collapsible **Permissions** list in words and background-check health (passing jobs, last run, last error). Read-only over existing endpoints; install, enable and approval rules stay unchanged.
-
-## What's new in v14.37.0
-
-**Git deployment confidence.** The Git workspace Simple mode opens with a **Deployment confidence** card: summary chips for environments by state (up to date, update available, needs review or drift, missing, error, unknown, locked), the last check time and a **What runs where** matrix with service, environment, status, deployed version(s), target version/commit, lock owner and drift; **Show** scrolls to the environment card. Each deploy review now starts with a live **Risk summary** (files added, changed and removed on the selected destinations, exclusions, warnings, typed confirmation and enabled options). All existing compare, confirmation, lock, backup and rollback rules stay in force; no new endpoint or permission.
 
 ## 📜 License: free for personal use and as a work tool in companies
 
@@ -2023,7 +2022,8 @@ Medium runtime settings (introduced in v12.4.3b):
 | `HTTPS_SELF_SIGNED` | – | `1` = create and use a self-signed certificate (`wrm-selfsigned.crt/.key` next to the database). Browsers warn once; good for LANs and voice calls without a CA. |
 | `HTTPS_SELF_SIGNED_HOSTS` | – | Extra host names/IPs for the self-signed certificate, comma-separated. |
 | `WRM_RECORDINGS_DIR` | `<DB dir>/recordings` | Where session recordings are stored |
-| `WRM_TRUST_PROXY` | – | `1` = trust `X-Real-IP` / `X-Forwarded-For` / `X-Forwarded-Proto` / `X-Forwarded-Host` from your reverse proxy (client IPs in rate limits and audit, secure cookies). Only when WRM is reachable **only** through that proxy. |
+| `WRM_TRUSTED_PROXIES` | – | Addresses or CIDRs of your reverse proxy (comma-separated, e.g. `127.0.0.1` or `10.0.0.5/32`). `X-Real-IP` / `X-Forwarded-For` / `X-Forwarded-Proto` / `X-Forwarded-Host` are trusted only on connections from them (client IPs in rate limits and audit, secure cookies). |
+| `WRM_TRUST_PROXY` | – | `1` = old mode that trusts those headers from **every** client. Prefer `WRM_TRUSTED_PROXIES`; without a list WRM warns, and Business/Enterprise level ignores the headers. |
 | `WRM_ALLOWED_ORIGINS` | – | Extra hostnames allowed as `Origin` (comma-separated), e.g. when a proxy rewrites the `Host` header |
 | `WRM_ALLOW_ANY_ORIGIN` | – | `1` disables the origin check (not recommended) |
 | `WRM_LOCKDOWN` | – | `1` forces a lockdown at start: only break-glass administrators can sign in, AI off, shares paused; it cannot be ended in the UI |
@@ -2258,7 +2258,7 @@ WRM_TURN_PUBLIC_IP=203.0.113.10 docker compose up -d   # with voice relay: the I
 Images of releases are also published to the GitHub Container Registry: `docker run -d -p 8080:8080 -v wrm-data:/data ghcr.io/vedranius/wrm-pro:latest`.
 
 - `/data` holds the database, the encryption key (`remote_manager.db.key`), recordings and the self-signed certificate. Back up the volume and keep a **separate** copy of the key — or provide your own key as a Docker secret (`ENCRYPTION_KEY_FILE=/run/secrets/…`, see the comments in `docker-compose.yml`).
-- The compose file enables `HTTPS_SELF_SIGNED=1`. Behind a TLS reverse proxy remove it and set `WRM_TRUST_PROXY=1`.
+- The compose file enables `HTTPS_SELF_SIGNED=1`. Behind a TLS reverse proxy remove it and set `WRM_TRUSTED_PROXIES` to the proxy's address.
 - Voice relay from a container needs `WRM_TURN_PUBLIC_IP` and the published relay ports (`49160-49200/udp`, matching `WRM_TURN_RELAY_PORTS`).
 - `127.0.0.1` inside the container is the container. The compose file adds `extra_hosts: ["host.docker.internal:host-gateway"]`, so a [proxy](#proxies-socks--http) on the Docker host is `host.docker.internal:<port>` (it must listen on an address the container reaches, e.g. the Docker bridge). With `docker run` add `--add-host=host.docker.internal:host-gateway`.
 
@@ -2305,7 +2305,7 @@ StartLimitBurst=5
 User=wrm
 WorkingDirectory=/opt/wrm
 Environment=LISTEN_ADDR=127.0.0.1:8080
-Environment=WRM_TRUST_PROXY=1
+Environment=WRM_TRUSTED_PROXIES=127.0.0.1
 Environment=ENCRYPTION_KEY_FILE=/etc/wrm/encryption.key
 ExecStart=/opt/wrm/wrm-pro-v12.6.6-linux-amd64 -service=systemd
 Restart=on-failure
@@ -2340,7 +2340,7 @@ server {
         proxy_set_header Upgrade $http_upgrade;
         proxy_set_header Connection "upgrade";
         proxy_set_header Host $host;                # required: origin check
-        proxy_set_header X-Real-IP $remote_addr;    # with WRM_TRUST_PROXY=1
+        proxy_set_header X-Real-IP $remote_addr;    # with WRM_TRUSTED_PROXIES=127.0.0.1
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $scheme;
         proxy_read_timeout 3600s;                   # long-lived terminals
@@ -2354,7 +2354,7 @@ server {
 
 ### HTTPS with Caddy
 
-[Caddy](https://caddyserver.com/) gets and renews a certificate by itself and proxies WebSockets without extra settings — the shortest way to HTTPS, which browsers need to **install WRM as an app**, for the microphone and for secure cookies. WRM listens on `127.0.0.1:8080` with `WRM_TRUST_PROXY=1` (as in the service above). `/etc/caddy/Caddyfile`:
+[Caddy](https://caddyserver.com/) gets and renews a certificate by itself and proxies WebSockets without extra settings — the shortest way to HTTPS, which browsers need to **install WRM as an app**, for the microphone and for secure cookies. WRM listens on `127.0.0.1:8080` with `WRM_TRUSTED_PROXIES=127.0.0.1` (as in the service above). `/etc/caddy/Caddyfile`:
 
 ```caddyfile
 # A public DNS name pointing to this server (ports 80 and 443 open): a Let's Encrypt certificate.

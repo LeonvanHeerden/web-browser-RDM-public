@@ -10,7 +10,7 @@ open: updates
 admin: true
 ---
 ## Ažuriranje
-Kliknite verziju u gornjoj traci. WRM pokazuje što je novo; administratori pritisnu **Ažuriraj**: izdanje se preuzima, provjerava mu se **potpis** i WRM se ponovno pokreće s njim. Docker instalacija se ažurira povlačenjem nove slike.
+Kliknite verziju u gornjoj traci. WRM pokazuje što je novo; administratori pritisnu **Ažuriraj**: izdanje se preuzima, provjerava mu se **potpis** i WRM se ponovno pokreće s njim. Bez pouzdanog ključa izdanja (npr. vlastiti fork u *Repozitorij izdanja* bez *Ključeva za potpis izdanja*) ažuriranje se odbija, osim ako administrator ne uključi **Dopusti nepotpisana ažuriranja** (samo razina Home; svako takvo ažuriranje se bilježi u reviziji). Docker instalacija se ažurira povlačenjem nove slike.
 
 ## Sigurnosna kopija
 Čuvajte kopije obje datoteke jednu uz drugu:
@@ -21,7 +21,7 @@ Kopirajte ih dok je WRM zaustavljen ili koristite SQLite sigurnosnu kopiju po iz
 ## Pokretanje
 - **Kao servis:** `wrm -install-service` (systemd, launchd, rc.d ili Windows servis).
 - **Docker:** `docker compose up -d` s datotekom iz repozitorija (uključuje guacd).
-- **Reverse proxy:** propustite WebSockete; postavite `ai_mcp_public_url` kad se vanjska adresa razlikuje.
+- **Reverse proxy:** propustite WebSockete; postavite `WRM_TRUSTED_PROXIES` na adresu proxyja (npr. `127.0.0.1`) da WRM vidi stvarnu adresu klijenta i HTTPS; postavite `ai_mcp_public_url` kad se vanjska adresa razlikuje.
 README na GitHubu ima svaku opciju (`PORT`, `DB_PATH`, TLS, varijable okruženja).
 
 ## Dijagnostika s wrm doctor

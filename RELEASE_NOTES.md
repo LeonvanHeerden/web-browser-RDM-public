@@ -1,17 +1,40 @@
-## Web Remote Manager PRO v14.40.1 - Review fixes
+## Web Remote Manager PRO v14.41.0 - Hardening: proxies, updates, Zabbix, shares
+
+### Added
+
+- **Trusted proxy list:** `WRM_TRUSTED_PROXIES` names your reverse proxy (for example `127.0.0.1` or `10.0.0.5/32`). WRM believes `X-Forwarded-For`, `X-Real-IP` and `X-Forwarded-Proto` only from those addresses, so a client cannot fake its IP or pretend to use HTTPS.
+- **Allow unsigned updates** (Policies → Updates, `update_allow_unsigned`): only for your own fork without a signing key. Off by default and always off on Business and Enterprise.
+
+### Changed
+
+- **Self-update without a release key is refused.** An update from a repository with no trusted key used to check only the SHA-256; now it stops unless an administrator allows unsigned updates, and each such update is audited.
+- **`WRM_TRUST_PROXY=1` without a list** still works on Home but warns at start and on the security posture page; on Business and Enterprise the headers are ignored until the list is set.
+- **Zabbix monitoring** connects directly (agent or API) only through the egress guard: cloud metadata and link-local are refused, private targets follow the egress policy. A changed Zabbix API host needs the API token again, and changing the address or token asks for your password when step-up is on.
 
 ### Fixed
+
+- **Shared terminals** no longer run the owner's (or the member's) auto-run snippets and start directory.
+
+### Upgrade
+
+Use WRM's update action or replace the executable/container with the matching [v14.41.0](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.41.0) download. See [UPGRADING](docs/UPGRADING.md): behind a reverse proxy add `WRM_TRUSTED_PROXIES`; with your own `update_repo` add its key or allow unsigned updates.
+
+[Full changelog](CHANGELOG.md)
+
+## Included from v14.40.1 - Review fixes
+
+#### Fixed
 
 - **Bitwarden runtime progress:** the progress and error card in **Keys & credentials → Bitwarden** showed `ReferenceError: tf is not defined` instead of the steps and log; it now renders.
 - **Settings → Addons with an installed addon:** the page stayed on `…` instead of listing addons because `static/addon_health.js` called a global `tf()` that does not exist; it now renders.
 - **Phone top bar:** at phone width the search, Activity and AI activity buttons now move into the **⋯** menu as a last resort, so **🔒 Lock** and **＋ New window** stay on screen and no longer overlap (since v14.32.0 Lock was pushed off a 390 px screen).
 
-### Changed
+#### Changed
 
 - **Advanced is the default interface mode:** a user who never chose a mode gets Advanced, so upgrading hides no tabs. Simple stays one click away (Settings → General, account menu, command palette), and the administrator lock still forces it.
 - **Activity icon:** the Activity panel and top-bar button use 🧾 instead of 🗂, which stays the Sessions icon.
 
-### Upgrade
+#### Upgrade
 
 Use WRM's update action or replace the executable/container with the matching [v14.40.1](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.40.1) download. See [UPGRADING](docs/UPGRADING.md). No database or setting changes.
 

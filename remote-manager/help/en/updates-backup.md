@@ -10,7 +10,7 @@ open: updates
 admin: true
 ---
 ## Update
-Click the version in the top bar. WRM shows what is new; administrators press **Update**: the release is downloaded, its **signature** checked, and WRM restarts with it. A Docker install is updated by pulling the new image.
+Click the version in the top bar. WRM shows what is new; administrators press **Update**: the release is downloaded, its **signature** checked, and WRM restarts with it. Without a trusted release key (for example your own fork in *Release repository* without *Release signing keys*) the update is refused, unless an administrator turns on **Allow unsigned updates** (Home level only; each such update is audited). A Docker install is updated by pulling the new image.
 
 ## Back up
 Keep copies of both files next to each other:
@@ -21,7 +21,7 @@ Copy them while WRM is stopped, or use the SQLite backup of your choice. A previ
 ## Run it
 - **As a service:** `wrm -install-service` (systemd, launchd, rc.d or a Windows service).
 - **Docker:** `docker compose up -d` with the file from the repository (includes guacd).
-- **Reverse proxy:** pass WebSockets through; set `ai_mcp_public_url` when the outside address differs.
+- **Reverse proxy:** pass WebSockets through; set `WRM_TRUSTED_PROXIES` to the proxy's address (for example `127.0.0.1`) so WRM sees the real client address and HTTPS; set `ai_mcp_public_url` when the outside address differs.
 The README on GitHub has every option (`PORT`, `DB_PATH`, TLS, environment variables).
 
 ## Diagnose with wrm doctor

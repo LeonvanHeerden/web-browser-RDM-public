@@ -20,4 +20,6 @@ Recipients use shared connections **with your stored login without ever seeing i
 ## Live room
 Everybody who opens the same link joins its room: the bar at the top shows who is online. **💬 Chat** (with history and files), **🎙 Join voice** (push-to-talk, noise suppression), **📡 share a terminal** so others watch, and *request control* to let someone type. Moderators can mute, remove or ban.
 
+A terminal opened through a share never runs auto-run snippets or the start directory, neither yours nor the member's own.
+
 Everything people do through a share is in the audit log of the owner and the administrators.
