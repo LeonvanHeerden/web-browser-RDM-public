@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -19,6 +20,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"golang.org/x/crypto/ssh"
@@ -455,9 +457,13 @@ func (rt *addonAppRuntime) allow(perMin int) bool {
 
 // addonAppEnsureListener starts the listener of an instance in port mode and returns its port.
 func addonAppEnsureListener(iid int, conf *addonAppConf) (int, error) {
-	lo, hi, err := parsePortRange(getSetting("addon_app_ports"))
-	if strings.TrimSpace(getSetting("addon_app_ports")) == "" || err != nil {
+	v := strings.TrimSpace(getSetting("addon_app_ports"))
+	lo, hi, err := parseAddonAppPorts(v)
+	if v == "" || err != nil {
 		return 0, addonErrf("E_APP_TUNNEL", "Apps need a separate origin: set Settings → Addons → App ports or App domain")
+	}
+	if own := wrmOwnPort(); own > 0 && own >= int(lo) && own <= int(hi) {
+		return 0, addonErrf("E_APP_TUNNEL", "App ports (%s) include WRM's own listener port %d; choose ports without it", v, own)
 	}
 	rt := addonAppRT(iid)
 	rt.mu.Lock()
@@ -482,6 +488,7 @@ func addonAppEnsureListener(iid int, conf *addonAppConf) (int, error) {
 			try = append(try, p)
 		}
 	}
+	failures := map[int]error{}
 	bind := addonAppBindHost()
 	for _, p := range try {
 		if used[p] {
@@ -489,6 +496,7 @@ func addonAppEnsureListener(iid int, conf *addonAppConf) (int, error) {
 		}
 		ln, err := net.Listen("tcp", net.JoinHostPort(bind, strconv.Itoa(p)))
 		if err != nil {
+			failures[p] = err
 			continue
 		}
 		srv := &http.Server{
@@ -514,7 +522,37 @@ func addonAppEnsureListener(iid int, conf *addonAppConf) (int, error) {
 		}
 		return p, nil
 	}
-	return 0, addonErrf("E_APP_TUNNEL", "No free port in App ports (%s)", getSetting("addon_app_ports"))
+	// Name the port and the reason: a single port reports that port; a range reports
+	// its preferred (or first) port so the instance window can say what failed.
+	port := try[0]
+	reason := addonAppBindReason(failures[port], port, used[port])
+	if lo == hi {
+		return 0, addonErrf("E_APP_TUNNEL", "Port %d is not available: %s", port, reason)
+	}
+	return 0, addonErrf("E_APP_TUNNEL", "No free port in App ports (%s): port %d is not available: %s", v, port, reason)
+}
+
+// addonAppBindReason turns a listener bind failure into a short explanation shown
+// on the instance. It never changes privileges: a low port without CAP_NET_BIND_SERVICE
+// fails with a permission error, and WRM keeps running.
+func addonAppBindReason(err error, port int, used bool) string {
+	if used {
+		return "already in use by another app instance"
+	}
+	if err == nil {
+		return "already in use"
+	}
+	if errors.Is(err, syscall.EACCES) || errors.Is(err, syscall.EPERM) || os.IsPermission(err) {
+		if port < 1024 {
+			return "WRM does not have permission to use ports below 1024 (CAP_NET_BIND_SERVICE)"
+		}
+		return "permission denied"
+	}
+	ls := strings.ToLower(err.Error())
+	if errors.Is(err, syscall.EADDRINUSE) || strings.Contains(ls, "address already in use") || strings.Contains(ls, "only one usage of each socket address") {
+		return "already in use"
+	}
+	return truncateStr(err.Error(), 160)
 }
 
 // addonAppBindHost is the address an addon app listener binds to. It is loopback by

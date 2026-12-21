@@ -139,7 +139,7 @@ func addonLocalPortRefused(port int) error {
 		return addonErrf("E_APP_TUNNEL", "port %d is WRM's own port", port)
 	}
 	if v := strings.TrimSpace(getSetting("addon_app_ports")); v != "" {
-		if lo, hi, err := parsePortRange(v); err == nil && port >= int(lo) && port <= int(hi) {
+		if lo, hi, err := parseAddonAppPorts(v); err == nil && port >= int(lo) && port <= int(hi) {
 			return addonErrf("E_APP_TUNNEL", "port %d is in App ports (%s)", port, v)
 		}
 	}
