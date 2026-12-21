@@ -15,7 +15,6 @@ function fixture() {
   const ctx = {LANGS: {en: {}, hr: {}}, currentLang: 'en'};
   ctx.window = ctx;
   ctx.t = k => ctx.LANGS.en[k] || k;
-  ctx.tf = (k, v) => { let s = ctx.t(k); for (const n in (v || {})) s = s.split('{' + n + '}').join(String(v[n])); return s; };
   ctx.esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
   ctx.fmtTime = v => String(v);
   vm.createContext(ctx);
@@ -41,7 +40,7 @@ test('capabilities have plain-language text in both languages', () => {
   assert.match(h.capText('jobs'), /background/);
   assert.equal(h.capText('unknown.cap'), 'unknown.cap');
   const hr = {LANGS: {en: {}, hr: f.LANGS.hr}, currentLang: 'hr'};
-  hr.window = hr; hr.t = k => hr.LANGS.hr[k] || k; hr.tf = f.tf; hr.esc = f.esc; hr.fmtTime = f.fmtTime;
+  hr.window = hr; hr.t = k => hr.LANGS.hr[k] || k; hr.esc = f.esc; hr.fmtTime = f.fmtTime;
   vm.createContext(hr);
   vm.runInContext(source, hr);
   for (const c of ['app.proxy', 'http', 'jobs', 'ui.panel']) {

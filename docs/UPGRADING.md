@@ -5,6 +5,7 @@ In general: replace the executable, AppImage or container image and keep the dat
 ## Upgrading from v14.40.0
 
 - No database migrations, setting changes or new endpoints.
+- **Settings → Addons** no longer stays on `…` when an addon is installed; the Bitwarden runtime progress card renders again.
 - Users who never chose an interface mode now start in **Advanced** (was Simple since v14.36.0). A saved choice and the `ui_mode_lock` setting are unchanged.
 - The Activity panel and button use the 🧾 icon instead of 🗂.
 

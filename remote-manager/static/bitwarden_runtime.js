@@ -4,6 +4,7 @@
 // an always-visible log until the runtime is ready or an error is shown.
 (function () {
   'use strict';
+  const tf = (k, vars) => { let s = t(k); for (const [a, b] of Object.entries(vars || {})) s = s.split('{' + a + '}').join(String(b)); return s; };
   if (typeof LANGS !== 'undefined') {
     Object.assign(LANGS.en, {
       bw_rt_consent_title: 'Prepare the Bitwarden runtime?',
@@ -82,9 +83,6 @@
   }
 
   const PHASES = ['download', 'verify', 'extract', 'npm', 'verify_cli'];
-  // index.html has no global tf(); without this the progress and failed cards threw a
-  // ReferenceError (v14.39.0-v14.40.0). Same helper as the other static/*.js files.
-  const tf = (k, v) => { let s = t(k); for (const n in (v || {})) s = s.split('{' + n + '}').join(String(v[n])); return s; };
   function phaseLabel(p) { return t('bw_phase_' + (p || 'starting')); }
   function elapsedText(rt) {
     if (!rt || !rt.started_at) return '';
