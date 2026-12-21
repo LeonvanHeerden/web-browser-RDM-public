@@ -44,7 +44,7 @@ func TestWinrmTLSPin(t *testing.T) {
 	// A self-signed certificate is not trusted by the system roots.
 	tg := fakeWinrmTarget(f.port, true)
 	tg.Verify = true
-	if err := run(tg); err == nil || !strings.Contains(err.Error(), "not trusted") {
+	if err := run(tg); err == nil || !strings.Contains(err.Error(), "not trusted") || !strings.Contains(err.Error(), "pin it") {
 		t.Fatalf("verify against system roots should fail: %v", err)
 	}
 	// The right pin is accepted, also together with Verify.

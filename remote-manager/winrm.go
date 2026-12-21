@@ -132,6 +132,9 @@ func winrmOpen(ctx context.Context, t winrmTarget) (*winrmConn, error) {
 			if strings.Contains(msg, "protocol version") {
 				msg += " (the server offers only TLS 1.0/1.1; enable TLS 1.2 on it)"
 			}
+			if strings.Contains(msg, "failed to verify certificate") {
+				msg += " (the certificate is not trusted: fetch and pin it in the connection's PowerShell remoting settings, or install a certificate from a trusted CA)"
+			}
 			return nil, fmt.Errorf("TLS with %s failed: %s", t.addr(), msg)
 		}
 		tc.SetDeadline(time.Time{})
@@ -236,10 +239,13 @@ func winrmVerifyPeer(t winrmTarget, rawCerts [][]byte) error {
 // winrmTLSConfig checks the certificate itself (VerifyConnection), so the standard
 // verification is switched off in favour of winrmVerifyPeer: system roots or the pin.
 func winrmTLSConfig(t winrmTarget) *tls.Config {
+	// The standard check stays on when only the system roots count; with a pin (or with
+	// nothing, which winrmTransportAllowed governs) winrmVerifyPeer decides.
+	insecureSkipVerify := !t.Verify || t.Pin != ""
 	return &tls.Config{
 		ServerName:         t.Host,
 		MinVersion:         tls.VersionTLS12,
-		InsecureSkipVerify: true, // #nosec G402 -- verified in VerifyConnection (system roots or the pinned key)
+		InsecureSkipVerify: insecureSkipVerify, // #nosec G402 -- verified in VerifyConnection (system roots or the pinned key)
 		// VerifyConnection also runs on resumed sessions (VerifyPeerCertificate would not).
 		VerifyConnection: func(cs tls.ConnectionState) error {
 			raw := make([][]byte, 0, len(cs.PeerCertificates))

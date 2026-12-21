@@ -35,7 +35,8 @@ func winrmFetchCert(ctx context.Context, t winrmTarget) (winrmCertInfo, error) {
 	}
 	defer raw.Close()
 	// Only reads the certificate; nothing is sent after the handshake.
-	tc := tls.Client(raw, &tls.Config{ServerName: t.Host, MinVersion: tls.VersionTLS12, InsecureSkipVerify: true}) // #nosec G402 -- only shows the certificate to the user, no credentials follow
+	// No verification and no pin: any certificate is read, and nothing follows the handshake.
+	tc := tls.Client(raw, winrmTLSConfig(winrmTarget{Host: t.Host}))
 	tc.SetDeadline(time.Now().Add(15 * time.Second))
 	if err := tc.HandshakeContext(dctx); err != nil {
 		msg := err.Error()
