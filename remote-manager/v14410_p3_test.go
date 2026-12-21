@@ -88,6 +88,12 @@ func TestV14410TrustedProxies(t *testing.T) {
 	if ip := clientIP(req("10.0.0.5:5000", chain)); ip != "198.51.100.7" {
 		t.Fatalf("chain: %s", ip)
 	}
+	two := req("10.0.0.5:5000", nil)
+	two.Header.Add("X-Forwarded-For", "6.6.6.6")
+	two.Header.Add("X-Forwarded-For", "198.51.100.8")
+	if ip := clientIP(two); ip != "198.51.100.8" {
+		t.Fatalf("second header line: %s", ip)
+	}
 	// Old mode: WRM_TRUST_PROXY=1 without a list trusts everyone on Home, nobody on Business.
 	withTrustedProxies(t, "", true)
 	if ip := clientIP(req("203.0.113.9:5000", spoof)); ip != "1.2.3.4" {

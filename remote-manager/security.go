@@ -354,7 +354,7 @@ func logTrustedProxyMode() {
 	case len(trustedProxyNets) > 0:
 		log.Printf("Reverse proxy: forwarding headers trusted only from WRM_TRUSTED_PROXIES (%d range(s))", len(trustedProxyNets))
 	case trustProxy && levelIndex(securityLevel()) > 0:
-		log.Printf("WARNING: WRM_TRUST_PROXY=1 without WRM_TRUSTED_PROXIES is refused at the %s security level; forwarding headers are ignored. Set WRM_TRUSTED_PROXIES to the proxy's address", securityLevel())
+		log.Printf("WARNING: WRM_TRUST_PROXY=1 without WRM_TRUSTED_PROXIES is refused at the %s security level; forwarding headers are ignored. Set WRM_TRUSTED_PROXIES to the proxy's address", securityLevels[levelIndex(securityLevel())])
 	case trustProxy:
 		log.Printf("WARNING: WRM_TRUST_PROXY=1 trusts X-Forwarded-For / X-Real-IP / X-Forwarded-Proto from every client. Set WRM_TRUSTED_PROXIES to the reverse proxy's address (for example 127.0.0.1 or 10.0.0.5/32)")
 	}
@@ -376,21 +376,20 @@ func clientIP(r *http.Request) string {
 	}
 	// With a list: walk X-Forwarded-For from the right and take the first address that is
 	// not itself a trusted proxy; a client can only prepend to the header, never append.
-	var hops []string
-	for _, h := range r.Header.Values("X-Forwarded-For") {
-		hops = append(hops, strings.Split(h, ",")...)
-	}
+	// Only a parsed address leaves this function, never header text.
+	// Every X-Forwarded-For line counts: some proxies add a new line instead of appending.
+	hops := strings.Split(strings.Join(r.Header.Values("X-Forwarded-For"), ","), ",")
 	for i := len(hops) - 1; i >= 0; i-- {
-		h := hostOnly(strings.TrimSpace(hops[i]))
-		if net.ParseIP(h) == nil {
+		ip := net.ParseIP(hostOnly(strings.TrimSpace(hops[i])))
+		if ip == nil {
 			break
 		}
-		if !isTrustedProxyAddr(h) {
-			return h
+		if !isTrustedProxyAddr(ip.String()) {
+			return ip.String()
 		}
 	}
-	if ip := hostOnly(strings.TrimSpace(r.Header.Get("X-Real-IP"))); net.ParseIP(ip) != nil {
-		return ip
+	if ip := net.ParseIP(hostOnly(strings.TrimSpace(r.Header.Get("X-Real-IP")))); ip != nil {
+		return ip.String()
 	}
 	return hostOnly(r.RemoteAddr)
 }
