@@ -1,13 +1,27 @@
-## Web Remote Manager PRO v14.35.0 - Apps on the WRM computer add themselves
+## Web Remote Manager PRO v14.36.0 - Simple and Advanced interface mode
 
 ### Added
+
+- **Simple / Advanced interface mode:** Simple (default) keeps daily work — terminals, files, deploys, logs, monitoring, Home and Activity — and hides advanced Settings and Admin tabs, raw audit filters and the Git workspace mode switcher; Advanced shows everything. Switch in **Settings → General → Interface mode**, the account menu or the command palette. Nothing is removed: hidden screens are only progressively disclosed.
+- **Per-user preference:** stored on the server (`/api/me/ui/prefs`, key `prefs`) and cached in this browser; no secrets.
+- **Administrator lock:** **Admin → Policies → Appearance → Lock Simple interface mode** (`ui_mode_lock`) forces Simple for everyone and disables the switch; it is a user-experience control, not a security boundary.
+
+### Upgrade
+
+Use WRM's update action or replace the executable/container with the matching [v14.36.0](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.36.0) download. See [UPGRADING](docs/UPGRADING.md).
+
+[Full changelog](CHANGELOG.md)
+
+## Included from v14.35.0 - Apps on the WRM computer add themselves
+
+#### Added
 
 - **Addon offers from installed programs:** a program installed by an administrator of the WRM computer offers its own addon; administrators see it in **Settings → Addons** and in a banner and add it with one click (**Add to WRM**): the addon is installed and enabled with the shown permission sheet and the shared instance *This computer* is created and paired, with no SSH. Offers that others than administrators can change, outside Program Files (`/opt`, `/usr`), with a wrong version or a link on the way are refused with the reason.
 - **Target "This computer (WRM, 127.0.0.1)":** WRM sends nothing to the app until it has checked that the port is held only by the offered program, run by the recorded OS user; reserved ports (WRM, App ports, tunnels, TURN, guacd, below 1024) are refused.
 - Policies *Addon offers from installed programs* (`addon_local_offers`: ask / automatic / off; Business and Enterprise force ask) and *Apps on this computer* (`addon_app_local`). Home-level updates with the same permissions install by themselves; uninstalling leaves the addon offline with *Remove addon*.
 - WRM records its local address for installers (registry `Url` or `/etc/wrm/url`); `…/#addons` opens Settings → Addons.
 
-### Upgrade
+#### Upgrade
 
 Use WRM's update action or replace the executable/container with the matching [v14.35.0](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.35.0) download. See [UPGRADING](docs/UPGRADING.md).
 

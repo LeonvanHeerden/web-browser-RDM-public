@@ -55,6 +55,7 @@ var settingSpecs = []settingSpec{
 	// v14.11.8 (appearance_themes.go): one colour theme for everyone, and themes the
 	// administrator publishes from Settings → Appearance.
 	{Key: "appearance_lock", Default: "0", Kind: "bool"},
+	{Key: "ui_mode_lock", Default: "0", Kind: "bool"},
 	{Key: "appearance_shared_themes", Default: "[]", Kind: "json"},
 	{Key: "break_glass_ips", Default: "", Kind: "string"},
 	{Key: "local_login", Default: "all", Kind: "enum", Enum: []string{"all", "break_glass"}},

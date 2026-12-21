@@ -2,6 +2,10 @@
 
 The [README](../README.md) shows the five latest versions. Earlier highlights are kept here, newest first; every change is in the [changelog](../CHANGELOG.md), and upgrade notes per version are in [UPGRADING.md](UPGRADING.md).
 
+## What's new in v14.31.0
+
+**Pinned and recent connections.** Click the star on a connection (or right-click → **Pin to top**) to keep it in a **Pinned** section at the top of the sidebar, and the **Recent** section lists the connections you opened last, including those opened from the command palette. Both follow the active search, tag and down-only filters and are remembered per user in this browser only.
+
 ## What's new in v14.30.0
 
 **Window switcher and panel launcher in the command palette.** `Ctrl/Cmd+K` now also lists every open window — terminal, files, remote desktop, web and addon windows — with its mode, connection state (connected, connecting, reconnecting, disconnected, error) and focus marker; Enter brings it to the front. The palette lists the layout panels with their place too and choosing one activates it or shows it when it was hidden. Recent items remember windows and panels just like actions and connections.
