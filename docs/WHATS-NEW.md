@@ -2,6 +2,10 @@
 
 The [README](../README.md) shows the five latest versions. Earlier highlights are kept here, newest first; every change is in the [changelog](../CHANGELOG.md), and upgrade notes per version are in [UPGRADING.md](UPGRADING.md).
 
+## What's new in v14.37.0
+
+**Git deployment confidence.** The Git workspace Simple mode opens with a **Deployment confidence** card: summary chips for environments by state (up to date, update available, needs review or drift, missing, error, unknown, locked), the last check time and a **What runs where** matrix with service, environment, status, deployed version(s), target version/commit, lock owner and drift; **Show** scrolls to the environment card. Each deploy review now starts with a live **Risk summary** (files added, changed and removed on the selected destinations, exclusions, warnings, typed confirmation and enabled options). All existing compare, confirmation, lock, backup and rollback rules stay in force; no new endpoint or permission.
+
 ## What's new in v14.36.0
 
 **Simple and Advanced interface mode.** Simple (default) keeps daily work — terminals, files, deploys, logs, monitoring, Home and Activity — and hides advanced Settings and Admin tabs, raw audit filters and the Git workspace mode switcher; Advanced shows everything again. Switch in **Settings → General → Interface mode**, the account menu or the command palette; nothing is removed, only progressively disclosed. The choice follows your user on the server (`prefs`, cached in this browser), and administrators can lock Simple with `ui_mode_lock` in **Admin → Policies → Appearance** (a user-experience control, not a security boundary).

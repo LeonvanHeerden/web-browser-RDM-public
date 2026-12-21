@@ -1,17 +1,32 @@
-## Web Remote Manager PRO v14.40.1 - Review fixes
+## Web Remote Manager PRO v14.41.0 - Addon App ports below 1024 and a single port
 
-### Fixed
+### Added
+
+- **One port or a range from 1 to 65535:** `addon_app_ports` and `WRM_ADDON_APP_PORTS` now accept a single port (for example `84`, the same as `84-84`) or a range (`84-85`). The default `18780-18879` and empty (port mode off) are unchanged; other port-range settings still accept only 1024-65535.
+- **Clear answers when a port cannot be used:** a range or single port containing WRM's own listener port is refused with that port named. If a port cannot be opened, the app instance shows which port and why (for example `Port 84 is not available: WRM does not have permission to use ports below 1024 (CAP_NET_BIND_SERVICE)` or `... already in use`), and WRM keeps running. A range still tries its other ports.
+- Each open app instance uses one port; local app instances never dial target ports below 1024. On Linux, a service that uses ports below 1024 needs `AmbientCapabilities=CAP_NET_BIND_SERVICE`; browsers block some low ports (for example 87 and 95).
+- No database migration or setting change; UI text, help and documentation updated.
+
+### Upgrade
+
+Use WRM's update action or replace the executable/container with the matching [v14.41.0](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.41.0) download. See [UPGRADING](docs/UPGRADING.md).
+
+[Full changelog](CHANGELOG.md)
+
+## Included from v14.40.1 - Review fixes
+
+#### Fixed
 
 - **Bitwarden runtime progress:** the progress and error card in **Keys & credentials → Bitwarden** showed `ReferenceError: tf is not defined` instead of the steps and log; it now renders.
 - **Settings → Addons with an installed addon:** the page stayed on `…` instead of listing addons because `static/addon_health.js` called a global `tf()` that does not exist; it now renders.
 - **Phone top bar:** at phone width the search, Activity and AI activity buttons now move into the **⋯** menu as a last resort, so **🔒 Lock** and **＋ New window** stay on screen and no longer overlap (since v14.32.0 Lock was pushed off a 390 px screen).
 
-### Changed
+#### Changed
 
 - **Advanced is the default interface mode:** a user who never chose a mode gets Advanced, so upgrading hides no tabs. Simple stays one click away (Settings → General, account menu, command palette), and the administrator lock still forces it.
 - **Activity icon:** the Activity panel and top-bar button use 🧾 instead of 🗂, which stays the Sessions icon.
 
-### Upgrade
+#### Upgrade
 
 Use WRM's update action or replace the executable/container with the matching [v14.40.1](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.40.1) download. See [UPGRADING](docs/UPGRADING.md). No database or setting changes.
 
