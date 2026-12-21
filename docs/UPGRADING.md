@@ -2,6 +2,11 @@
 
 In general: replace the executable, AppImage or container image and keep the database and the encryption key. Database changes are additive, so the previous version still starts on the database after an upgrade. The notes below list what changes per version, newest first; see also the [changelog](../CHANGELOG.md).
 
+## Upgrading from v14.37.0
+
+- No database migrations, setting changes or new endpoints.
+- **Settings → Addons** now shows an administrator **Addon health and trust** summary and per-addon source, status, capability explanations, permissions list and background-check health; it reads the existing addon list and `instances/{id}/jobs` endpoint only. No addon permission or approval rule changed.
+
 ## Upgrading from v14.36.0
 
 - No database migrations, setting changes or new endpoints.

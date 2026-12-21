@@ -1,12 +1,26 @@
-## Web Remote Manager PRO v14.37.0 - Git deployment confidence
+## Web Remote Manager PRO v14.38.0 - Addon health, trust and permissions
 
 ### Added
+
+- **Addon health and trust summary:** **Settings → Addons** for administrators shows counts of OK, disabled, awaiting approval, warning and error addons, plus addons that need attention with a short reason (last background-check error, paused checks or an update asking for more permissions).
+- **Per addon card:** install source badge (Local program offer, Community library or Uploaded archive), status pill (OK, Disabled, Needs approval, Warning, Error), plain-language capability tooltips, a collapsible **Permissions** list in words, and background-check health (passing jobs, last run, last error) where the addon declares jobs.
+- Read-only over the existing addon list and `instances/{id}/jobs` endpoint; no new endpoint, permission, migration or secret. Install, enable, disable, remove, approval sheets and job controls are unchanged.
+
+### Upgrade
+
+Use WRM's update action or replace the executable/container with the matching [v14.38.0](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.38.0) download. See [UPGRADING](docs/UPGRADING.md).
+
+[Full changelog](CHANGELOG.md)
+
+## Included from v14.37.0 - Git deployment confidence
+
+#### Added
 
 - **Deployment confidence:** the Git workspace Simple mode opens with summary chips (up to date, update available, needs review/drift, missing, error, unknown, locked), the last check time and a **What runs where** matrix (service, environment, status, deployed version(s), target version/commit, lock owner, drift; **Show** scrolls to the environment card).
 - **Risk summary before a deploy or rollback:** the review modal sums added, changed and removed files across the selected destinations, files excluded by you, warnings/errors, typed confirmation and enabled options (post-deploy command, service restart) live as you change them.
 - Read-only views over the existing environment, plan and history endpoints: no new permission, endpoint or secret; every existing confirmation, lock, backup and rollback rule stays in force.
 
-### Upgrade
+#### Upgrade
 
 Use WRM's update action or replace the executable/container with the matching [v14.37.0](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.37.0) download. See [UPGRADING](docs/UPGRADING.md).
 

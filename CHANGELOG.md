@@ -1,3 +1,15 @@
+## [14.38.0] - 2026-12-21
+
+### Added
+- **Addon trust, permissions and health summary MVP (UX-09).** **Settings → Addons** for administrators now shows an **Addon health and trust** summary above the installed addons (`static/addon_health.js` + `static/addons.js`):
+  - **Summary and issues:** counts of OK, disabled, awaiting approval, warning and error addons, plus a short list of addons needing attention with the reason (last background-check error, paused checks or an update asking for more permissions).
+  - **Per addon card:** install source badge (Local program offer, Community library or Uploaded archive), health status pill (OK, Disabled, Needs approval, Warning, Error), capability tooltips with plain-language explanations, a collapsible **Permissions** list in words, and background-check health (how many jobs pass, last run and last error) where the addon declares jobs.
+  - Health is read only for administrators from the existing addon list and each addon's existing `instances/{id}/jobs` endpoint; no new endpoint, permission, database migration or secret. Installing, enabling, disabling, removing, approval sheets and job controls are unchanged.
+- New help article `addon-trust` (en/hr) and `docs/HELP.md` row; `README`, `CHANGELOG`, `RELEASE_NOTES`, `UPGRADING` updated; version 14.38.0.
+
+### Tests
+- `tools/test-addon-health.js` (source classification and labels, en/hr capability explanations, job summary with failures/paused/last run, status precedence, summary counts/issues, UI wiring).
+
 ## [14.37.0] - 2026-12-21
 
 ### Added

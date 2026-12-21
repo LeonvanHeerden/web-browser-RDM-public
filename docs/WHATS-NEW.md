@@ -2,6 +2,10 @@
 
 The [README](../README.md) shows the five latest versions. Earlier highlights are kept here, newest first; every change is in the [changelog](../CHANGELOG.md), and upgrade notes per version are in [UPGRADING.md](UPGRADING.md).
 
+## What's new in v14.33.0
+
+**Home dashboard and setup checklist.** A new **Home** panel (first tab in the right panel and in the command palette) gives the daily overview: saved servers and up/down counts, pending approvals, running work (AI sessions, connected AI apps and a Git check), security posture for administrators, pinned connections that open like the sidebar and quick actions (new connection, quick connect, monitoring, logs, Git workspace and Activity Center). Administrators also get a six-step setup checklist with a one-sentence risk and a direct link to the right screen or help article; manual ticks and the hide/show choice stay per user in this browser only, with no secrets.
+
 ## What's new in v14.32.0
 
 **Activity Center.** A new **Activity** panel and top-bar button collect background work in one view: **Running now** (active AI sessions, connected AI apps, a running Git check, a file transfer), **Needs attention** (waiting approvals, failed AI sessions, Git checks that finished with errors) and **History** (recent AI sessions, Git checks and transfers with a kind filter). **Open** jumps to the normal session, transcript, approval inbox, Git workspace or AI live view; the Activity Center never starts, cancels or retries work on its own, and Git check/transfer history stays per user in this browser.

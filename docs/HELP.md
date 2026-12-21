@@ -40,6 +40,7 @@ Ova ista pomoć prikazuje se u aplikaciji (gumb **?** u gornjoj traci ili F1). S
 | [Using Help and the help AI](../remote-manager/help/en/help-and-ai-help.md) | [Korištenje Pomoći i AI pomoći](../remote-manager/help/hr/help-and-ai-help.md) | Search the help, pick any part of the screen to ask about it, and let the help AI explain or do it for you. |
 | **Personalise** | | |
 | [Addons](../remote-manager/help/en/addons.md) | [Dodaci](../remote-manager/help/hr/addons.md) | Extend WRM with addons (panels, themes, server code), install from the community list or build your own with AI. |
+| [Addon health, trust and permissions](../remote-manager/help/en/addon-trust.md) | [Zdravlje, pouzdanost i dozvole dodataka](../remote-manager/help/hr/addon-trust.md) | See where each addon was installed from, what its capabilities mean in plain language, what it may do, and whether its background checks are healthy. |
 | [Appearance, themes and language](../remote-manager/help/en/appearance.md) | [Izgled, teme i jezik](../remote-manager/help/hr/appearance.md) | Themes, your own colours, fonts, interface size, spacing, colour-vision aids and the language. |
 | [Screen lock](../remote-manager/help/en/screen-lock.md) | [Zaključavanje zaslona](../remote-manager/help/hr/screen-lock.md) | Lock WRM now or automatically while terminals, transfers and AI keep running. |
 | [Notifications](../remote-manager/help/en/notifications.md) | [Obavijesti](../remote-manager/help/hr/notifications.md) | In-app messages and alerts by e-mail, chat, push or webhook, and how to keep them tidy. |
