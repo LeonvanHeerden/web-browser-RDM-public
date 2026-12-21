@@ -101,7 +101,7 @@ func parseReleaseKeyList(v string) ([]ed25519.PublicKey, error) {
 // the built-in keys for this project's repository, plus the administrator's update_signing_keys.
 func releaseTrustedKeys() []ed25519.PublicKey {
 	var out []ed25519.PublicKey
-	if updateRepo() == defaultUpdateRepo {
+	if strings.EqualFold(updateRepo(), defaultUpdateRepo) {
 		for _, s := range builtinReleaseKeys {
 			if k, err := parseReleasePublicKey(s); err == nil {
 				out = append(out, k)

@@ -64,6 +64,7 @@ var levelRules = []levelRule{
 	{Key: "registration", Order: []string{"open", "closed"}, Need: [3]string{"", "closed", "closed"}, Rec: "closed"},
 	{Key: "host_key_policy", Order: []string{"off", "tofu", "strict"}, Need: [3]string{"", "tofu", "strict"}, Rec: "tofu"},
 	{Key: "allow_server_keys", Order: []string{"1", "0"}, Need: [3]string{"", "0", "0"}},
+	{Key: "update_allow_unsigned", Order: []string{"1", "0"}, Need: [3]string{"", "0", "0"}},
 	{Key: "allow_secret_export", Order: []string{"1", "0"}, Need: [3]string{"", "0", "0"}},
 	{Key: "allow_link_shares", Order: []string{"1", "0"}, Need: [3]string{"", "", "0"}},
 	{Key: "link_share_max_days", Less: true, ZeroOff: true, Need: [3]string{"", "30", "7"}},
@@ -257,7 +258,7 @@ func secureTransport(r *http.Request) bool { return isHTTPS(r) || requestFromLoo
 // signInTransportError refuses passwords over plain HTTP when the level requires HTTPS.
 func signInTransportError(r *http.Request) string {
 	if settingBool("require_https") && !secureTransport(r) {
-		return "Signing in over plain HTTP is turned off on this server (security level). Open WRM with https://. An administrator sets up HTTPS with HTTPS_CERT_FILE and HTTPS_KEY_FILE, HTTPS_SELF_SIGNED=1 or a reverse proxy (WRM_TRUST_PROXY=1), or signs in on the WRM host itself (localhost)."
+		return "Signing in over plain HTTP is turned off on this server (security level). Open WRM with https://. An administrator sets up HTTPS with HTTPS_CERT_FILE and HTTPS_KEY_FILE, HTTPS_SELF_SIGNED=1 or a reverse proxy (WRM_TRUSTED_PROXIES), or signs in on the WRM host itself (localhost)."
 	}
 	return ""
 }

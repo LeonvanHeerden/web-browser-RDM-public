@@ -1,3 +1,23 @@
+## [14.41.0] - 2026-12-21
+
+P3 of `docs/SECURITY-PLAN-2026-12.md`: four small hardening fixes.
+
+### Added
+- **`WRM_TRUSTED_PROXIES`** (comma-separated addresses or CIDRs). `X-Real-IP`, `X-Forwarded-For`, `X-Forwarded-Proto` and `X-Forwarded-Host` are used only on connections from a listed proxy (`proxyTrusted` in `security.go`; also `collab.go`, `mcp_oauth.go`, `turn.go`). With a list the client address is the right-most `X-Forwarded-For` entry that is not itself a trusted proxy. A posture check `trusted_proxies` reports the mode.
+- **Setting `update_allow_unsigned`** (default `0`, forced `0` on Business and Enterprise through `levelRules`). Policies → Updates.
+
+### Changed
+- **Self-update fails closed without a release key.** When no trusted key exists for `update_repo` (`releaseTrustedKeys()` empty), `checkReleaseSignature` refuses the update unless `update_allow_unsigned=1`; such an update is audited as `system.update_unsigned`. `update_repo` is compared with the default repository case-insensitively, so `Vedranius/Web-Browser-RDM-Public` keeps the built-in key.
+- **`WRM_TRUST_PROXY=1` without a list** keeps the old behaviour on Home but logs a start warning and shows a posture warning; on Business and Enterprise the forwarding headers are ignored until `WRM_TRUSTED_PROXIES` is set.
+- **Zabbix monitoring egress.** The direct agent dial and the Zabbix API client go through the egress guard (`dialEgressContext`, `egressHTTPTransport`): cloud metadata and link-local are always refused, private targets follow `egress_policy`. Dials through the connection's SSH client or route are unchanged. The config PUT refuses such targets with 400.
+- **Zabbix API token** is kept on save only when the API URL keeps its scheme and host (`monitorSameAPIOrigin`); otherwise it must be entered again (400). Changing mode, address, API URL or token asks for step-up (`monitor.configure`) when `require_step_up` is on.
+
+### Fixed
+- **Share sessions no longer run auto-run snippets or the start bookmark** (old findings 043/051, `ssh_ws.go`): neither the owner's nor the member's own snippets are typed into a shared terminal.
+
+### Tests
+- `v14410_p3_test.go`: update refused without a key, allowed and audited with `update_allow_unsigned`, mixed-case default repository; spoofed headers from an untrusted address ignored, trusted proxy used, chain handling, old mode per level; Zabbix direct/API to `169.254.169.254` refused, API host change without a token 400, same host keeps the token; share terminal without auto-run.
+
 ## [14.40.1] - 2026-12-21
 
 ### Fixed

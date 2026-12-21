@@ -179,6 +179,8 @@ var settingSpecs = []settingSpec{
 	{Key: "update_repo", Default: defaultUpdateRepo, Kind: "string"},
 	{Key: "update_proxy", Default: "", Kind: "string"},
 	{Key: "update_signing_keys", Default: "", Kind: "string"},
+	// Without a trusted release key a self-update is refused unless this is on (audited when used).
+	{Key: "update_allow_unsigned", Default: "0", Kind: "bool"},
 	{Key: "self_update", Default: "admins", Kind: "enum", Enum: []string{"off", "admins"}},
 	{Key: "bitwarden", Default: "all", Kind: "enum", Enum: []string{"off", "admins", "all"}},
 	{Key: "bitwarden_idle_minutes", Default: "15", Kind: "int", Min: 1, Max: 240},

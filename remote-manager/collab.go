@@ -442,7 +442,7 @@ func exactShareWSOrigin(r *http.Request) bool {
 		return false
 	}
 	hosts := []string{r.Host}
-	if trustProxy {
+	if proxyTrusted(r) {
 		hosts = append(hosts, r.Header.Get("X-Forwarded-Host"))
 	}
 	for _, raw := range hosts {

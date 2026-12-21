@@ -20,4 +20,6 @@ Primatelji koriste dijeljene veze **s vašom spremljenom prijavom, a da je nikad
 ## Soba uživo
 Svi koji otvore istu poveznicu ulaze u njezinu sobu: traka na vrhu pokazuje tko je online. **💬 Chat** (s poviješću i datotekama), **🎙 Uđi u glasovni razgovor** (push-to-talk, suzbijanje šuma), **📡 podijeli terminal** da ga drugi gledaju i *zatraži kontrolu* da netko drugi tipka. Moderatori mogu utišati, ukloniti ili zabraniti.
 
+Terminal otvoren kroz dijeljenje nikad ne pokreće snippete za automatsko pokretanje ni početnu mapu, ni vaše ni članove vlastite.
+
 Sve što ljudi rade kroz dijeljenje nalazi se u revizijskom zapisu vlasnika i administratora.

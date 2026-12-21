@@ -9,8 +9,8 @@ services:
     build:
       context: .
       args:
-        VERSION: v14.40.1
-    image: wrm-pro:v14.40.1
+        VERSION: v14.41.0
+    image: wrm-pro:v14.41.0
     restart: unless-stopped
     ports:
       - "8080:8080"              # web UI (HTTPS with the self-signed certificate below)
@@ -18,7 +18,7 @@ services:
       - "3478:3478/udp"
       - "49160-49200:49160-49200/udp"   # TURN relay ports (must match WRM_TURN_RELAY_PORTS)
     environment:
-      HTTPS_SELF_SIGNED: "1"     # remove when a TLS reverse proxy is in front (then set WRM_TRUST_PROXY: "1")
+      HTTPS_SELF_SIGNED: "1"     # remove when a TLS reverse proxy is in front (then set WRM_TRUSTED_PROXIES to the proxy address)
       WRM_TURN_RELAY_PORTS: "49160-49200"
       WRM_TURN_BIND: "0.0.0.0"   # the container publishes TURN 3478 to other computers
       # Voice relay from a container needs the IPv4 address browsers reach this host at:

@@ -209,7 +209,10 @@ func collectMonitor(ctx context.Context, c Connection, cfg monitorConfig) monito
 			} else if route != nil {
 				conn, e = route.Dial("tcp", cfg.Address)
 			} else {
-				conn, e = (&net.Dialer{Timeout: 5 * time.Second}).DialContext(qctx, "tcp", cfg.Address)
+				// Direct from the WRM server: the egress guard refuses cloud metadata and
+				// link-local, and private targets follow egress_policy.
+				d := &net.Dialer{Timeout: 5 * time.Second}
+				conn, e = dialEgressContext(qctx, "tcp", cfg.Address, net.DefaultResolver.LookupIPAddr, d.DialContext)
 			}
 			if e != nil {
 				return nil, e
@@ -432,12 +435,18 @@ func monitorAPI(ctx context.Context, cfg monitorConfig, s *monitorSample) error 
 	}
 	u, _ := url.Parse(cfg.APIURL)
 	t.ServerName = u.Hostname()
-	tr := http.DefaultTransport.(*http.Transport).Clone()
+	if err := guardEgressURL(cfg.APIURL); err != nil {
+		return fmt.Errorf("Zabbix API URL refused: %v", err)
+	}
+	tr := egressHTTPTransport()
 	tr.TLSClientConfig = t
 	defer tr.CloseIdleConnections()
 	client := &http.Client{Timeout: 30 * time.Second, Transport: tr, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	resp, err := client.Do(req)
 	if err != nil {
+		if strings.Contains(err.Error(), "metadata") || strings.Contains(err.Error(), "link-local") || strings.Contains(err.Error(), "private address") {
+			return fmt.Errorf("Zabbix API refused by the egress policy: %v", err)
+		}
 		return fmt.Errorf("Zabbix API unavailable or TLS verification failed")
 	}
 	defer resp.Body.Close()

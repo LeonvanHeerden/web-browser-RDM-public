@@ -2,6 +2,14 @@
 
 In general: replace the executable, AppImage or container image and keep the database and the encryption key. Database changes are additive, so the previous version still starts on the database after an upgrade. The notes below list what changes per version, newest first; see also the [changelog](../CHANGELOG.md).
 
+## Upgrading from v14.40.1
+
+- No database migrations. New setting `update_allow_unsigned` (default `0`, forced `0` on Business and Enterprise) and new environment variable `WRM_TRUSTED_PROXIES`.
+- **Behind a reverse proxy:** set `WRM_TRUSTED_PROXIES` to the proxy's address or range (for example `127.0.0.1` when the proxy runs on the same host). `WRM_TRUST_PROXY=1` alone still works on Home but logs a warning and shows one on the security posture page; on **Business and Enterprise** the forwarding headers are ignored until the list is set, so IP limits, audit addresses and the HTTPS check would see the proxy's address.
+- **Own release repository (`update_repo`) without a signing key:** the self-update is now refused. Add the publisher's key in Policies → Updates (`update_signing_keys`) or, on Home, turn on **Allow unsigned updates**; such updates are audited (`system.update_unsigned`). The default repository is unchanged, in any letter case.
+- **Zabbix monitoring:** direct agent and API targets on cloud metadata or link-local addresses are refused, and with `egress_policy=public_only` private ones too, unless listed in `egress_allow_hosts`. Saving a different Zabbix API host needs the API token again; changing the address, API URL or token asks for step-up when `require_step_up` is on.
+- **Shared terminals** no longer run auto-run snippets or the start-directory bookmark.
+
 ## Upgrading from v14.40.0
 
 - No database migrations, setting changes or new endpoints.

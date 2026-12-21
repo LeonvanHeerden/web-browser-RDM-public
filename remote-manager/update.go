@@ -542,13 +542,23 @@ func (c *countingWriter) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
+// unsignedUpdate is the signature result of an update without a trusted key, allowed by
+// update_allow_unsigned.
+const unsignedUpdate = "not checked (no release key, unsigned updates allowed)"
+
 // checkReleaseSignature verifies the release's SHA256SUMS.txt.sig. With a trusted release
-// key a missing or wrong signature refuses the update; without one it returns
-// "not checked" and the update relies on the SHA-256 alone.
+// key a missing or wrong signature refuses the update. Having no trusted key at all
+// refuses the update too, unless the administrator set update_allow_unsigned=1 (forced off on
+// Business and Enterprise); then it returns unsignedUpdate and the update relies on the SHA-256
+// alone, which applyUpdate audits.
+
 func checkReleaseSignature(ctx context.Context, rel *releaseInfo, sumsData []byte) (string, error) {
 	keys := releaseTrustedKeys()
 	if len(keys) == 0 {
-		return "not checked (no release key)", nil
+		if settingBool("update_allow_unsigned") {
+			return unsignedUpdate, nil
+		}
+		return "", fmt.Errorf("no release signing key is trusted for %s, so release %s cannot be verified; update refused. Add the publisher's key in Admin → Updates (update_signing_keys), or allow unsigned updates (update_allow_unsigned)", updateRepo(), rel.Tag)
 	}
 	var sig *releaseAsset
 	for i := range rel.Assets {
@@ -621,6 +631,9 @@ func applyUpdate(ctx context.Context, r *http.Request, userID int, version strin
 	signedBy, err := checkReleaseSignature(ctx, rel, sumsData)
 	if err != nil {
 		return fail("signature", err)
+	}
+	if signedBy == unsignedUpdate {
+		audit("system.update_unsigned", map[string]string{"repo": updateRepo(), "setting": "update_allow_unsigned"})
 	}
 	want := parseChecksums(bytes.NewReader(sumsData))[asset.Name]
 	if want == "" {

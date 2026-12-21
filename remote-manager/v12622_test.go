@@ -209,8 +209,7 @@ func TestSecurityLevelChange(t *testing.T) {
 // the change is refused unless that setting is kept as a deviation, and sign-in is refused.
 func TestSecurityLevelHTTPS(t *testing.T) {
 	keepSecuritySettings(t)
-	trustProxy = true
-	t.Cleanup(func() { trustProxy = false })
+	withTrustedProxies(t, "127.0.0.1, 192.0.2.0/24", false)
 	srv := newTestServer(t)
 	admin := newTestUser(t, srv, "sl-https-admin", true)
 	remote := func(method, path string, body interface{}, out interface{}) int {
@@ -326,8 +325,7 @@ func TestFirstRunSecurityLevel(t *testing.T) {
 	delete(settingsStore.values, "security_level")
 	settingsStore.Unlock()
 	db.Exec(`DELETE FROM app_settings WHERE key='security_level'`)
-	trustProxy = true
-	t.Cleanup(func() { trustProxy = false })
+	withTrustedProxies(t, "127.0.0.1, 192.0.2.0/24", false)
 	req := httptest.NewRequest("POST", "/api/auth/register", nil)
 	req.Header.Set("X-Real-IP", "192.0.2.60")
 	h, _ := hashPassword("pw-first-run-admin-12345")
