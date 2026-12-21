@@ -93,19 +93,63 @@ func bitwardenRun(ctx context.Context, uid int, session string, extra []string, 
 	cmd.Env = append(cmd.Env, extra...)
 	var out boundedCLIOutput
 	out.max = 32 << 20
+	var errOut boundedCLIOutput
+	errOut.max = 8 << 10
 	cmd.Stdout = &out
-	cmd.Stderr = io.Discard
+	cmd.Stderr = &errOut
 	runErr := cmd.Run()
 	if e := protectBitwardenCache(dir); e != nil {
 		return nil, e
 	}
-	if e := runErr; e != nil {
-		if ctx.Err() != nil {
-			return nil, fmt.Errorf("Bitwarden request timed out or was canceled")
-		}
-		return nil, fmt.Errorf("Bitwarden %s failed; check account, vault lock, token/password, MFA and CLI version", args[0])
+	if runErr != nil {
+		return nil, bitwardenRunError(args, errOut.String(), runErr, ctx)
 	}
 	return out.Bytes(), nil
+}
+
+// bitwardenRunError turns CLI failures into short, safe messages the login form can show.
+// Secrets are never echoed: known errors map to fixed text, unknown output is only used
+// when it does not look like a secret-bearing line.
+func bitwardenRunError(args []string, stderr string, runErr error, ctx context.Context) error {
+	if ctx.Err() != nil {
+		return fmt.Errorf("Bitwarden request timed out or was canceled")
+	}
+	op := "request"
+	if len(args) > 0 && args[0] != "" {
+		op = args[0]
+	}
+	raw := strings.ToLower(stderr + " " + runErr.Error())
+	switch {
+	case strings.Contains(raw, "two factor") || strings.Contains(raw, "two-factor") || strings.Contains(raw, "two step") || strings.Contains(raw, "two-step") || strings.Contains(raw, "2fa") || strings.Contains(raw, "authentication code"):
+		return fmt.Errorf("Bitwarden requires two-step login: enter the current code from your authenticator app and try again")
+	case strings.Contains(raw, "invalid master password") || strings.Contains(raw, "master password is incorrect") || strings.Contains(raw, "incorrect master password") || strings.Contains(raw, "username or password is incorrect") || strings.Contains(raw, "invalid password"):
+		return fmt.Errorf("Bitwarden rejected the master password (or email)")
+	case strings.Contains(raw, "client_id") || strings.Contains(raw, "client id") || strings.Contains(raw, "client secret") || strings.Contains(raw, "invalid client"):
+		return fmt.Errorf("Bitwarden rejected the personal API credentials")
+	case strings.Contains(raw, "x509") || strings.Contains(raw, "certificate") || strings.Contains(raw, "self-signed") || strings.Contains(raw, "self signed") || strings.Contains(raw, "tls"):
+		return fmt.Errorf("Could not verify the Bitwarden server HTTPS certificate; check the server URL or NODE_EXTRA_CA_CERTS on the WRM host")
+	case strings.Contains(raw, "econnrefused") || strings.Contains(raw, "enotfound") || strings.Contains(raw, "fetch failed") || strings.Contains(raw, "network") || strings.Contains(raw, "getaddrinfo"):
+		return fmt.Errorf("Could not reach the Bitwarden server; check the server URL and network")
+	case strings.Contains(raw, "vault is locked"):
+		return fmt.Errorf("The Bitwarden vault is locked; unlock it first")
+	}
+	for _, line := range strings.Split(stderr, "\n") {
+		line = strings.TrimSpace(strings.Map(func(r rune) rune {
+			if r < 32 || r == 127 {
+				return ' '
+			}
+			return r
+		}, line))
+		if line == "" {
+			continue
+		}
+		ls := strings.ToLower(line)
+		if strings.Contains(ls, "password") || strings.Contains(ls, "token") || strings.Contains(ls, "secret") || strings.Contains(ls, "session") || strings.Contains(ls, "authorization") {
+			break
+		}
+		return fmt.Errorf("Bitwarden %s failed: %s", op, truncateStr(line, 180))
+	}
+	return fmt.Errorf("Bitwarden %s failed; check account, vault lock, token/password, MFA and CLI version", op)
 }
 func bitwardenValidServer(s string) (string, error) {
 	if s == "" {
@@ -201,12 +245,14 @@ func apiBitwardenHandler(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	bitwardenExpire(uid, s)
+	reqCtx, cancel := context.WithTimeout(r.Context(), 100*time.Second)
+	defer cancel()
 	if r.Method == "GET" && rest == "" {
 		_, _, source, cliErr := bitwardenCommand(nil)
 		status := map[string]interface{}{"available": cliErr == nil, "managed": source == "managed", "runtime": bitwardenRuntimeStatus(),
 			"status": "unauthenticated", "unlocked": s.key != "", "idle_minutes": settingInt("bitwarden_idle_minutes")}
 		if cliErr == nil {
-			b, e := bitwardenRun(r.Context(), uid, s.key, nil, "status")
+			b, e := bitwardenRun(reqCtx, uid, s.key, nil, "status")
 			if e == nil {
 				var raw map[string]interface{}
 				if json.Unmarshal(b, &raw) == nil {
@@ -241,7 +287,7 @@ func apiBitwardenHandler(w http.ResponseWriter, r *http.Request) {
 			jsonError(w, e.Error(), 409)
 			return
 		}
-		b, e := bitwardenRun(r.Context(), uid, s.key, nil, "list", "items")
+		b, e := bitwardenRun(reqCtx, uid, s.key, nil, "list", "items")
 		if e != nil {
 			jsonError(w, e.Error(), 400)
 			return
@@ -270,7 +316,7 @@ func apiBitwardenHandler(w http.ResponseWriter, r *http.Request) {
 	if rest == "/lock" || rest == "/logout" {
 		s.key = ""
 		action := strings.TrimPrefix(rest, "/")
-		_, e := bitwardenRun(r.Context(), uid, "", nil, action)
+		_, e := bitwardenRun(reqCtx, uid, "", nil, action)
 		auditLog(r, uid, "bitwarden."+action, "", nil)
 		if e != nil {
 			jsonError(w, e.Error(), 400)
@@ -284,7 +330,7 @@ func apiBitwardenHandler(w http.ResponseWriter, r *http.Request) {
 			jsonError(w, e.Error(), 409)
 			return
 		}
-		_, e := bitwardenRun(r.Context(), uid, s.key, nil, "sync")
+		_, e := bitwardenRun(reqCtx, uid, s.key, nil, "sync")
 		if e != nil {
 			jsonError(w, e.Error(), 400)
 		} else {
@@ -324,14 +370,18 @@ func apiBitwardenHandler(w http.ResponseWriter, r *http.Request) {
 			jsonError(w, "Invalid email", 400)
 			return
 		}
+		if (in.ClientID != "") != (in.ClientSecret != "") {
+			jsonError(w, "Enter both Client ID and Client secret, or leave both empty", 400)
+			return
+		}
 		s.key = ""
-		_, _ = bitwardenRun(r.Context(), uid, "", nil, "logout")
-		if _, e = bitwardenRun(r.Context(), uid, "", nil, "config", "server", server); e == nil {
+		_, _ = bitwardenRun(reqCtx, uid, "", nil, "logout")
+		if _, e = bitwardenRun(reqCtx, uid, "", nil, "config", "server", server); e == nil {
 			if in.ClientID != "" && in.ClientSecret != "" {
 				env = append(env, "BW_CLIENTID="+in.ClientID, "BW_CLIENTSECRET="+in.ClientSecret)
-				_, e = bitwardenRun(r.Context(), uid, "", env, "login", "--apikey")
+				_, e = bitwardenRun(reqCtx, uid, "", env, "login", "--apikey")
 				if e == nil {
-					result, e = bitwardenRun(r.Context(), uid, "", env, "unlock", "--passwordenv", "WRM_BW_PASSWORD", "--raw")
+					result, e = bitwardenRun(reqCtx, uid, "", env, "unlock", "--passwordenv", "WRM_BW_PASSWORD", "--raw")
 				}
 			} else {
 				if in.Email == "" {
@@ -346,11 +396,11 @@ func apiBitwardenHandler(w http.ResponseWriter, r *http.Request) {
 					}
 					args = append(args, "--method", in.Method, "--code", in.Code)
 				}
-				result, e = bitwardenRun(r.Context(), uid, "", env, args...)
+				result, e = bitwardenRun(reqCtx, uid, "", env, args...)
 			}
 		}
 	} else {
-		result, e = bitwardenRun(r.Context(), uid, "", env, "unlock", "--passwordenv", "WRM_BW_PASSWORD", "--raw")
+		result, e = bitwardenRun(reqCtx, uid, "", env, "unlock", "--passwordenv", "WRM_BW_PASSWORD", "--raw")
 	}
 	if e != nil {
 		auditLog(r, uid, "bitwarden.login_failed", "", nil)

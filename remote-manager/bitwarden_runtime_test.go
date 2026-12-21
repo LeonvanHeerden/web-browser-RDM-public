@@ -4,6 +4,8 @@ import (
 	"archive/tar"
 	"archive/zip"
 	"compress/gzip"
+	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -139,5 +141,36 @@ func TestBitwardenCommandOverrideWins(t *testing.T) {
 	exe, args, src, err := bitwardenCommand([]string{"status"})
 	if err != nil || exe != "/custom/bw" || src != "env" || len(args) != 1 || args[0] != "status" {
 		t.Fatalf("override: exe=%q args=%v src=%q err=%v", exe, args, src, err)
+	}
+}
+
+func TestBitwardenLoginErrorsAreActionableAndSafe(t *testing.T) {
+	ctx := context.Background()
+	runErr := errors.New("exit status 1")
+	cases := []struct {
+		stderr string
+		want   string
+	}{
+		{"Two factor authentication is required.", "two-step login"},
+		{"error: invalid master password", "master password"},
+		{"Username or password is incorrect. Try again.", "master password"},
+		{"invalid client_id or client_secret", "personal API credentials"},
+		{"unable to verify the first certificate (x509)", "HTTPS certificate"},
+		{"FetchError: request failed, reason: connect ECONNREFUSED", "Bitwarden server"},
+		{"Something odd happened: value=hidden-password-123", "Bitwarden login failed; check account"},
+	}
+	for _, tc := range cases {
+		err := bitwardenRunError([]string{"login"}, tc.stderr, runErr, ctx)
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("stderr %q: got %v, want %q", tc.stderr, err, tc.want)
+		}
+		if strings.Contains(err.Error(), "hidden-password-123") {
+			t.Errorf("error leaked secret-bearing line: %v", err)
+		}
+	}
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	if err := bitwardenRunError([]string{"login"}, "", runErr, canceled); err == nil || !strings.Contains(err.Error(), "timed out") {
+		t.Errorf("canceled: %v", err)
 	}
 }

@@ -1,3 +1,16 @@
+## [14.40.0] - 2026-12-21
+
+### Changed
+- **Bitwarden runtime preparation now needs an explicit click and shows clear live progress** (`static/bitwarden_runtime.js`, `static/index.html`, `bitwarden_runtime.go`):
+  - Opening **Keys & credentials → Bitwarden** no longer starts a download by itself. Administrators see a consent card explaining what will be downloaded (official Node.js runtime and Bitwarden CLI, several tens of MB, typically 1–3 minutes), where it is kept and that nothing happens until they click **Prepare runtime**.
+  - While preparing, the panel stays in place (no collapsing progress section) and shows the current phase with steps (**Downloading Node.js → Verifying archive → Extracting Node.js and npm → Installing Bitwarden CLI → Verifying Bitwarden CLI**), the start time, elapsed time, download progress in MB when known, and an always-visible scrolling log. Failed runs show the error and **Try again**.
+  - `GET /api/bitwarden` runtime status now also reports `phase`, `started_at`, `finished_at`, `done_bytes` and `total_bytes`; the existing admin-only install endpoint and all runtime pinning/checksum/security rules are unchanged.
+
+### Fixed
+- **Bitwarden sign-in is no longer silent when a step is missing:** Bitwarden CLI errors (two-step login required, wrong email/master password, personal API key rejected, server HTTPS certificate, unreachable server, timeout) are captured and shown as a clear inline error with a toast instead of disappearing; a two-step-login response focuses the **Two-step code** field. The sign-in request is capped at 100 seconds server-side and 105 seconds in the browser, with a busy button state, Enter-to-submit on fields and validation of a partly filled personal API key (both Client ID and secret, or neither). Server/email can be prefilled from this browser (`localStorage` `wrm_bw_login`, no secrets).
+- **Clearer sign-in form for authenticator apps:** the **Two-step code (authenticator app)** field and method are visible in the main form with a short instruction (code only when two-step login is on; optional personal API key stays in a collapsed section), alongside the master password. Existing lock/unlock flow is unchanged.
+- Tests: `bitwarden_runtime_test.go` covers CLI error mapping/redaction and timeout; `tools/test-bitwarden-runtime.js` checks consent, progress, sign-in form/error hooks and translations.
+
 ## [14.39.0] - 2026-12-21
 
 ### Added
