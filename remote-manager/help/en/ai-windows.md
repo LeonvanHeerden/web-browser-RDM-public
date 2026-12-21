@@ -4,7 +4,7 @@ title: AI and MCP on Windows servers (WinRM)
 section: AI
 order: 107
 summary: Let the AI assistant and your AI connections work on Windows servers through PowerShell remoting, using your existing RDP connections.
-keywords: windows, winrm, powershell, remoting, rdp, event log, services, hotfix, patch, updates, vulnerability, security check, ntlm, 5985, 5986, c:\ir, logs, mcp
+keywords: windows, winrm, powershell, remoting, rdp, event log, services, hotfix, patch, updates, vulnerability, security check, ntlm, 5985, 5986, https, certificate, pin, fingerprint, c:\ir, logs, mcp
 ui: #m-desk-fields
 open: new_connection
 ---
@@ -12,8 +12,8 @@ An RDP connection can also be used by the **AI assistant** and by your **AI conn
 
 ## Switch it on
 1. Edit the RDP connection. Under the remote desktop options, set **PowerShell remoting for AI (WinRM)**:
-   - **HTTP 5985 (NTLM, messages encrypted)**: the default WinRM listener. WRM logs in with NTLM and encrypts every message with the NTLM session key, as Windows requires by default. Fine for servers that are not in a domain.
-   - **HTTPS 5986 (TLS)**: for a WinRM HTTPS listener. Tick **verify the certificate** when it is signed by a CA WRM trusts.
+   - **HTTPS 5986 (TLS, recommended)**: for a WinRM HTTPS listener. Either tick **verify the certificate** (the certificate must come from a CA the WRM server trusts and name the host), or save the connection and press **🔐 Fetch certificate**: WRM shows the listener's certificate and its SHA-256 fingerprint without logging in; compare it with the server and press **Pin this certificate**, then save. From then on WRM talks only to a server that presents this key (changes are audited as `winrm.pin_set`).
+   - **HTTP 5985 (lab / local account only)**: the default WinRM listener. Messages are encrypted with the NTLM session key, but the server itself is not verified: a spoofed host on the network would receive the account's NTLM answer and could crack it offline or relay it. The dialog shows a red warning for domain accounts.
    - **WinRM port**: only when the listener uses another port.
 2. Save. The **AI** button now appears on the RDP window, and the connection can be added to AI connections (it is marked 🪟 Windows).
 
@@ -34,9 +34,24 @@ The session mode, the approvals and the audit are exactly those of the SSH assis
 - Destructive scripts are always refused: formatting or clearing disks, clearing event logs, deleting shadow copies or backups, changing the boot configuration, deleting a drive root or the Windows folder, switching off PowerShell remoting. Restart and shutdown always ask.
 - Files that may hold secrets (registry hives, the AD database, setup answer files, key and certificate stores, web.config) need your approval and secret-looking values are masked.
 
+## HTTPS on the Windows server
+In an administrator PowerShell on the server (with a certificate for the server's name in `Cert:\LocalMachine\My`, from your CA or self-signed):
+
+```powershell
+$cert = New-SelfSignedCertificate -DnsName $env:COMPUTERNAME -CertStoreLocation Cert:\LocalMachine\My   # only without a CA certificate
+New-Item -Path WSMan:\localhost\Listener -Transport HTTPS -Address * -CertificateThumbPrint $cert.Thumbprint -Force
+New-NetFirewallRule -DisplayName "Windows Remote Management (HTTPS-In)" -Direction Inbound -Protocol TCP -LocalPort 5986 -Action Allow
+```
+
+On Windows Server 2012 R2 the self-signed command above works; a certificate from your CA works everywhere. When the certificate is renewed with a new key, fetch and pin it again.
+
+Administrators can make it mandatory: **Admin panel → AI → WinRM only over verified HTTPS** (`winrm_require_tls`, always on at Business and Enterprise) refuses plain HTTP and HTTPS without a verified or pinned certificate. **Admin → Security** lists how many connections still use an unverified transport, and how many of them with a domain account.
+
 Administrators can switch the whole feature off in **Admin panel → AI → AI and MCP on Windows servers** (`WRM_AI_WINDOWS=0`).
 
 ## If it does not connect
 - *cannot reach WinRM*: the port is closed; check the Windows firewall rule "Windows Remote Management (HTTP-In)".
 - *login refused*: wrong user or password, or the account is not an administrator or in Remote Management Users. Use `DOMAIN\user` or set the domain on the connection.
-- *TLS … failed*: the HTTPS listener offers only old TLS; enable TLS 1.2, or use HTTP 5985.
+- *TLS … failed*: the HTTPS listener offers only old TLS; enable TLS 1.2.
+- *not trusted* / *does not match the pinned key*: the certificate is not from a trusted CA, or the server now presents another key. Check why on the server, then **Fetch certificate** and pin it again.
+- *not allowed here (setting winrm_require_tls)*: switch the connection to HTTPS 5986 and verify or pin the certificate.

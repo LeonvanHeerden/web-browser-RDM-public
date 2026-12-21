@@ -214,6 +214,8 @@ var settingSpecs = []settingSpec{
 	{Key: "ai_keep_saved_sessions", Default: "1", Kind: "bool"},
 	{Key: "ai_share_notes", Default: "1", Kind: "bool"},
 	{Key: "ai_windows", Default: "1", Kind: "bool"}, // AI and MCP on RDP connections with PowerShell remoting (WinRM)
+	// WinRM only over HTTPS with a verified or pinned certificate (winrm.go); forced on Business and Enterprise
+	{Key: "winrm_require_tls", Default: "0", Kind: "bool"},
 	{Key: "ai_transcript_retention_days", Default: "90", Kind: "int", Min: 1, Max: 3650},
 	{Key: "ai_approval_timeout_seconds", Default: "300", Kind: "int", Min: 30, Max: 3600},
 	{Key: "ai_auto_max_minutes", Default: "60", Kind: "int", Min: 1, Max: 1440},

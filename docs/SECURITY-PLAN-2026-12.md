@@ -8,7 +8,7 @@ Status legend: `todo`, `wip`, `done` (give the PR number and version).
 |----|----------|------|--------|
 | P0 | Decision | RDP/VNC clipboard switch in the connection sandbox (follow-up to v14.24.0) | todo |
 | P1 | Critical | Service data directory: ACLs, migration, key location | todo |
-| P2 | High | WinRM: no NTLM over plain HTTP or unverified TLS for domain accounts | todo |
+| P2 | High | WinRM: no NTLM over plain HTTP or unverified TLS for domain accounts | done (v14.42.0) |
 | P3 | Medium | Zabbix egress and token, trusted proxy list, share auto-run, self-update fail-closed | done (v14.41.0) |
 | P4 | Medium | HTTPS posture and enforcement | todo |
 | P5 | Decision | Access model: personal installs local-only with sharing, server installs with a chosen access mode | todo |
@@ -63,7 +63,7 @@ The same applies on Linux and BSD when a system service keeps its data in a user
 - **Tests:** `service_test.go`: the system scope default data dir per OS; spec writes the env file into the data dir; migration copies database and key and leaves the note; it refuses while the old database is locked. Windows-only test file (`//go:build windows`) for the DACL builder (parse the resulting SDDL: only SY and BA). Linux test for the permission check (0o640 and 0o660 flagged, 0o600 passes). The CI Windows job runs the Windows tests.
 - **Docs:** README install section, docs/UPGRADING.md ("the service now keeps its data in ..., run `-install-service` again to move it"), SECURITY.md, help `updates-backup.md` and `security.md` en/hr, ARCHITECTURE service section.
 
-## P2. WinRM transport for domain accounts (High)
+## P2. WinRM transport for domain accounts (High) - done in v14.42.0
 
 **Problem.** `ai_winrm.go` builds `winrmTarget{HTTPS: mode == "https", Verify: opts["winrm_verify"] == "true"}`. With `winrm=http`, or `https` without verification, WRM sends the NTLMv2 answer of the (often domain) account to whatever answers on host:5985/5986. In a LAN with ARP or DNS spoofing this hash can be cracked offline or relayed to other servers.
 

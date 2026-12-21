@@ -292,8 +292,15 @@ func (f *fakeWinRM) all() []string {
 }
 
 func startFakeWinRM(t *testing.T) *fakeWinRM {
+	f, _ := startFakeWinRMServer(t, false)
+	return f
+}
+
+// startFakeWinRMServer starts the fake WS-Management server over HTTP or, with useTLS,
+// over HTTPS with a self-signed certificate.
+func startFakeWinRMServer(t *testing.T, useTLS bool) (*fakeWinRM, *httptest.Server) {
 	f := &fakeWinRM{}
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		s := string(body)
 		w.Header().Set("Content-Type", "application/soap+xml;charset=UTF-8")
@@ -326,9 +333,14 @@ func startFakeWinRM(t *testing.T) *fakeWinRM {
 			io.WriteString(w, env+`</s:Body></s:Envelope>`)
 		}
 	}))
+	if useTLS {
+		srv.StartTLS()
+	} else {
+		srv.Start()
+	}
 	t.Cleanup(srv.Close)
-	_, f.port, _ = net.SplitHostPort(strings.TrimPrefix(srv.URL, "http://"))
-	return f
+	_, f.port, _ = net.SplitHostPort(srv.Listener.Addr().String())
+	return f, srv
 }
 
 // MCP on a Windows server: the RDP connection with WinRM is offered, the Windows tools run,

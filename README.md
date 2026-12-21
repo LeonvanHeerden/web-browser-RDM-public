@@ -13,12 +13,16 @@
 
 Manage **SSH terminals, SFTP / FTP / FTPS files and RDP / VNC desktops**, Git service comparison and deployment, jump hosts, proxies, tunnels, BMC and serial consoles, keys and credentials, inventory imports, server-to-server transfers, notifications and collaboration with voice. AI tools can inspect logs and services, diagnose problems, run permitted commands and propose file changes with read-only, approval or limited automatic modes. WRM also provides sharing roles, 2FA, audit logs and session recordings. Run WRM as one self-hosted binary, a Docker container or a Linux AppImage.
 
-**Current version: v14.41.0** · [Download](https://github.com/vedranius/web-browser-RDM-public/releases/latest) · [Release notes](RELEASE_NOTES.md) · [Changelog](CHANGELOG.md) · [Wiki](https://github.com/vedranius/web-browser-RDM-public/wiki) · [Security](SECURITY.md) · [Architecture](ARCHITECTURE.md)
+**Current version: v14.42.0** · [Download](https://github.com/vedranius/web-browser-RDM-public/releases/latest) · [Release notes](RELEASE_NOTES.md) · [Changelog](CHANGELOG.md) · [Wiki](https://github.com/vedranius/web-browser-RDM-public/wiki) · [Security](SECURITY.md) · [Architecture](ARCHITECTURE.md)
 
 <p align="center">
   <a href="docs/video/wrm-pro-overview.mp4"><img src="docs/video/wrm-pro-overview.jpg" alt="WRM PRO overview video (1:45): terminals, files, monitoring, logs, chains, security, keys and themes" width="720"></a>
   <br><sub>▶ <a href="docs/video/wrm-pro-overview.mp4">Watch the 1:45 overview</a>, recorded in a simulated demo installation with invented servers and data. Music is original and generated for this video.</sub>
 </p>
+
+## What's new in v14.42.0
+
+**WinRM only to a verified server.** PowerShell remoting for AI and MCP on Windows now recommends **HTTPS 5986**: verify the certificate against a trusted CA, or press **🔐 Fetch certificate** in the RDP connection and pin its SHA-256 key (trust on first use, audited). Plain HTTP and unverified HTTPS still work for existing connections, with a red warning for domain accounts, and **WinRM only over verified HTTPS** (`winrm_require_tls`, forced at Business and Enterprise) refuses them so an NTLM answer never goes to an impostor. The security posture page counts the connections that still use an unverified transport.
 
 ## What's new in v14.41.0
 Hardening from the security plan: **`WRM_TRUSTED_PROXIES`** limits reverse-proxy headers to your proxy's address, a **self-update without a trusted release key is refused** (unless an administrator allows unsigned updates, never on Business/Enterprise), **Zabbix monitoring** connects only through the egress guard and asks for the API token again when its host changes, and **shared terminals** no longer run auto-run snippets.
@@ -34,10 +38,6 @@ Hardening from the security plan: **`WRM_TRUSTED_PROXIES`** limits reverse-proxy
 ## What's new in v14.39.0
 
 **Seamless Bitwarden runtime.** Native builds no longer ask you to install the Bitwarden CLI: when an administrator opens **Keys & credentials → Bitwarden**, WRM automatically downloads the pinned official Node.js runtime and `@bitwarden/cli`, verifies the archive checksum, installs with scripts disabled, and shows the normal vault login — no terminal, SSH or manual installation. Docker images already include the CLI; `WRM_BITWARDEN_CLI` and a system `bw` still take precedence. The SSH key stays only in Bitwarden and is fetched on demand for connections.
-
-## What's new in v14.38.0
-
-**Addon health, trust and permissions.** **Settings → Addons** shows administrators an **Addon health and trust** summary: counts by state (OK, warning, error, disabled, awaiting approval), addons needing attention with a short reason (last background-check error, paused checks, update asking for more permissions), and per addon a source badge (Local program offer, Community library or Uploaded archive), health pill, plain-language capability tooltips, a collapsible **Permissions** list in words and background-check health (passing jobs, last run, last error). Read-only over existing endpoints; install, enable and approval rules stay unchanged.
 
 ## 📜 License: free for personal use and as a work tool in companies
 
@@ -2156,6 +2156,7 @@ Medium runtime settings (introduced in v12.4.3b):
 | `ai_auto_titles` | `1` | give each AI chat a short title after its first answer (one small extra request without tools) |
 | `ai_share_notes` | `1` | users may opt in to send their connection notes |
 | `ai_windows` | `1` | AI and AI connections (MCP) on RDP connections with PowerShell remoting (WinRM) switched on |
+| `winrm_require_tls` | `0` | WinRM only over HTTPS with a verified or pinned certificate; refuses plain HTTP and unverified HTTPS (forced `1` on Business and Enterprise) |
 | `ai_transcript_retention_days` | `90` | AI transcripts are deleted after this time (1–3650) |
 | `ai_approval_timeout_seconds` | `300` | an unanswered approval is denied (30–3600) |
 | `ai_mcp_later_approval` | `run` | MCP: an approval given in WRM after the AI app stopped waiting runs the call at once (`run`) or only lets the AI repeat it (`repeat`) |
@@ -2571,6 +2572,7 @@ All endpoints (except sign-in, `/api/auth/config`, version and share pages) need
 | POST | `/api/connections/{id}/duplicate` | Copy on the server |
 | POST | `/api/connections/{id}/secret` | `{password, purpose: "show"\|"copy"}` → `{username, password, private_key, key_path, source: connection\|vault\|key_store\|bitwarden\|server_key, source_name}` (owner; the WRM or directory password, or a fresh step-up for SSO-only accounts; `allow_secret_export`; audited) |
 | POST | `/api/connections/{id}/name-from-hostname` | Reads the server's hostname (SSH) or DNS name and renames the connection → `{name, hostname}`; an unknown host key answers `409` with `hostkey` |
+| POST | `/api/connections/{id}/winrm-cert` | `{port?}` → `{pin, subject, issuer, not_after, names, trusted, trust_error, pinned, address}`: the RDP connection's WinRM HTTPS certificate, read without credentials, to pin as option `winrm_pin` |
 | POST | `/api/connections/bulk` | `{action: "move"\|"delete", ids, folder_id}` |
 | POST | `/api/connections/test` | Test a connection (reports host key problems) |
 | POST | `/api/hostkeys/accept` | `{host, fingerprint}` accept a new/changed host key |

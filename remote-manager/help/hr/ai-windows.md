@@ -4,7 +4,7 @@ title: AI i MCP na Windows serverima (WinRM)
 section: AI
 order: 107
 summary: Neka AI asistent i tvoje AI veze rade na Windows serverima preko PowerShell remotinga, uz postojeće RDP veze.
-keywords: windows, winrm, powershell, remoting, rdp, event log, dnevnik događaja, servisi, zakrpe, ažuriranja, ranjivosti, sigurnosna provjera, ntlm, 5985, 5986, c:\ir, logovi, mcp
+keywords: windows, winrm, powershell, remoting, rdp, event log, dnevnik događaja, servisi, zakrpe, ažuriranja, ranjivosti, sigurnosna provjera, ntlm, 5985, 5986, https, certifikat, pin, otisak, c:\ir, logovi, mcp
 ui: #m-desk-fields
 open: new_connection
 ---
@@ -12,8 +12,8 @@ RDP vezu mogu koristiti i **AI asistent** i tvoje **AI veze (MCP)**. WRM tada sa
 
 ## Uključivanje
 1. Uredi RDP vezu. U opcijama udaljene radne površine postavi **PowerShell remoting za AI (WinRM)**:
-   - **HTTP 5985 (NTLM, poruke šifrirane)**: zadani WinRM listener. WRM se prijavljuje NTLM-om i šifrira svaku poruku NTLM ključem sesije, kako Windows zadano traži. Prikladno i za servere koji nisu u domeni.
-   - **HTTPS 5986 (TLS)**: za WinRM HTTPS listener. Označi **provjeri certifikat** ako ga je potpisao CA kojem WRM vjeruje.
+   - **HTTPS 5986 (TLS, preporučeno)**: za WinRM HTTPS listener. Ili označi **provjeri certifikat** (certifikat mora biti od CA kojem WRM server vjeruje i glasiti na host), ili spremi vezu i pritisni **🔐 Dohvati certifikat**: WRM bez prijave pokaže certifikat listenera i njegov SHA-256 otisak; usporedi ga sa serverom, pritisni **Pinaj ovaj certifikat** i spremi. Od tada WRM razgovara samo sa serverom koji pokaže taj ključ (promjene se bilježe kao `winrm.pin_set`).
+   - **HTTP 5985 (samo lab / lokalni račun)**: zadani WinRM listener. Poruke su šifrirane NTLM ključem sesije, ali sam server nije provjeren: lažni host u mreži dobio bi NTLM odgovor računa i mogao ga probiti offline ili proslijediti dalje. Za domenske račune dijalog pokazuje crveno upozorenje.
    - **WinRM port**: samo ako listener radi na drugom portu.
 2. Spremi. Na RDP prozoru sada je gumb **AI**, a vezu možeš dodati u AI veze (označena je s 🪟 Windows).
 
@@ -34,9 +34,24 @@ Način rada sesije, odobrenja i revizija potpuno su isti kao kod SSH asistenta:
 - Destruktivne skripte uvijek se odbijaju: formatiranje ili brisanje diskova, brisanje dnevnika događaja, brisanje shadow kopija ili backupa, mijenjanje boot konfiguracije, brisanje korijena diska ili mape Windows, gašenje PowerShell remotinga. Restart i gašenje uvijek traže odobrenje.
 - Datoteke koje mogu sadržavati tajne (registry hiveovi, AD baza, datoteke odgovora instalacije, spremišta ključeva i certifikata, web.config) traže tvoje odobrenje, a vrijednosti nalik tajnama se maskiraju.
 
+## HTTPS na Windows serveru
+U administratorskom PowerShellu na serveru (s certifikatom za ime servera u `Cert:\LocalMachine\My`, od tvog CA ili samopotpisanim):
+
+```powershell
+$cert = New-SelfSignedCertificate -DnsName $env:COMPUTERNAME -CertStoreLocation Cert:\LocalMachine\My   # samo bez certifikata od CA
+New-Item -Path WSMan:\localhost\Listener -Transport HTTPS -Address * -CertificateThumbPrint $cert.Thumbprint -Force
+New-NetFirewallRule -DisplayName "Windows Remote Management (HTTPS-In)" -Direction Inbound -Protocol TCP -LocalPort 5986 -Action Allow
+```
+
+Na Windows Serveru 2012 R2 gornja naredba za samopotpisani certifikat radi; certifikat od tvog CA radi svugdje. Kad se certifikat obnovi s novim ključem, ponovno ga dohvati i pinaj.
+
+Administrator to može učiniti obaveznim: **Administracija → AI → WinRM samo preko provjerenog HTTPS-a** (`winrm_require_tls`, na razinama Business i Enterprise uvijek uključeno) odbija obični HTTP i HTTPS bez provjerenog ili pinanog certifikata. **Admin → Sigurnost** pokazuje koliko veza još koristi neprovjeren prijenos i koliko od njih domenski račun.
+
 Administrator može cijelu funkciju isključiti u **Administracija → AI → AI i MCP na Windows serverima** (`WRM_AI_WINDOWS=0`).
 
 ## Ako se ne spaja
 - *cannot reach WinRM*: port je zatvoren; provjeri pravilo vatrozida "Windows Remote Management (HTTP-In)".
 - *login refused*: kriv korisnik ili lozinka, ili račun nije administrator ni u Remote Management Users. Koristi `DOMENA\korisnik` ili postavi domenu na vezi.
-- *TLS … failed*: HTTPS listener nudi samo stari TLS; uključi TLS 1.2 ili koristi HTTP 5985.
+- *TLS … failed*: HTTPS listener nudi samo stari TLS; uključi TLS 1.2.
+- *not trusted* / *does not match the pinned key*: certifikat nije od pouzdanog CA ili server sada pokazuje drugi ključ. Na serveru provjeri zašto, pa **Dohvati certifikat** i ponovno ga pinaj.
+- *not allowed here (setting winrm_require_tls)*: prebaci vezu na HTTPS 5986 i provjeri ili pinaj certifikat.

@@ -1,25 +1,42 @@
-## Web Remote Manager PRO v14.41.0 - Hardening: proxies, updates, Zabbix, shares
+## Web Remote Manager PRO v14.42.0 - WinRM only to a verified server
 
 ### Added
+
+- **Pin the WinRM certificate:** in an RDP connection with PowerShell remoting, choose **HTTPS 5986**, save, and press **🔐 Fetch certificate**. WRM shows the listener's certificate and SHA-256 fingerprint without logging in; **Pin this certificate** and save. WRM then talks only to a server that presents this key. Pin changes are audited.
+- **WinRM only over verified HTTPS** (Admin → AI, `winrm_require_tls`): refuses plain HTTP and HTTPS whose certificate is neither verified nor pinned. Off by default on Home, always on at Business and Enterprise.
+- **Security posture:** counts WinRM connections without a verified server, and how many use a domain account.
+
+### Changed
+
+- **HTTPS is the recommended WinRM transport.** Choosing HTTPS turns on certificate verification; HTTP is marked for labs and local accounts, with a red warning when a domain account would use it. Existing connections keep working unchanged while `winrm_require_tls` is off.
+
+### Upgrade
+
+Use WRM's update action or replace the executable/container with the matching [v14.42.0](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.42.0) download. See [UPGRADING](docs/UPGRADING.md): on Business or Enterprise, WinRM connections over HTTP or unverified HTTPS stop until they are switched to HTTPS and verified or pinned.
+
+[Full changelog](CHANGELOG.md)
+
+## Included from v14.41.0 - Hardening: proxies, updates, Zabbix, shares
+
+#### Added
 
 - **Trusted proxy list:** `WRM_TRUSTED_PROXIES` names your reverse proxy (for example `127.0.0.1` or `10.0.0.5/32`). WRM believes `X-Forwarded-For`, `X-Real-IP` and `X-Forwarded-Proto` only from those addresses, so a client cannot fake its IP or pretend to use HTTPS.
 - **Allow unsigned updates** (Policies → Updates, `update_allow_unsigned`): only for your own fork without a signing key. Off by default and always off on Business and Enterprise.
 
-### Changed
+#### Changed
 
 - **Self-update without a release key is refused.** An update from a repository with no trusted key used to check only the SHA-256; now it stops unless an administrator allows unsigned updates, and each such update is audited.
 - **`WRM_TRUST_PROXY=1` without a list** still works on Home but warns at start and on the security posture page; on Business and Enterprise the headers are ignored until the list is set.
 - **Zabbix monitoring** connects directly (agent or API) only through the egress guard: cloud metadata and link-local are refused, private targets follow the egress policy. A changed Zabbix API host needs the API token again, and changing the address or token asks for your password when step-up is on.
 
-### Fixed
+#### Fixed
 
 - **Shared terminals** no longer run the owner's (or the member's) auto-run snippets and start directory.
 
-### Upgrade
+#### Upgrade
 
 Use WRM's update action or replace the executable/container with the matching [v14.41.0](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.41.0) download. See [UPGRADING](docs/UPGRADING.md): behind a reverse proxy add `WRM_TRUSTED_PROXIES`; with your own `update_repo` add its key or allow unsigned updates.
 
-[Full changelog](CHANGELOG.md)
 
 ## Included from v14.40.1 - Review fixes
 

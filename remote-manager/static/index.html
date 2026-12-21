@@ -1594,6 +1594,12 @@ details.help summary { cursor: pointer; color: var(--accent); font-weight: 600; 
 #m-desk-box .desk-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 8px 12px; margin: 6px 0; }
 #m-desk-box .desk-grid .field { margin: 0; }
 #m-desk-box .desk-checks { display: flex; flex-wrap: wrap; gap: 4px 16px; margin: 6px 0; }
+#m-desk-box .winrm-sec { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin: 4px 0 8px; }
+#m-desk-box .winrm-warn { font-size: 12px; padding: 4px 8px; border-radius: 6px; flex: 1 1 260px; }
+#m-desk-box .winrm-warn:empty { display: none; }
+#m-desk-box .winrm-warn.bad { background: rgba(220, 53, 69, .14); color: var(--danger, #dc3545); border: 1px solid rgba(220, 53, 69, .45); }
+#m-desk-box .winrm-warn.warn { background: rgba(255, 193, 7, .14); border: 1px solid rgba(255, 193, 7, .5); }
+#m-desk-box .winrm-warn.ok { color: var(--success, #2e9e5b); }
 #m-desk-box .desk-checks label { display: flex; align-items: center; gap: 6px; font-size: 12px; text-transform: none; letter-spacing: 0; font-weight: 500; color: var(--text2); cursor: pointer; }
 #m-desk-box .desk-checks input { width: auto; }
 .rp-screen .guac-holder { display: flex; justify-content: center; align-items: flex-start; overflow: hidden; }
@@ -6870,13 +6876,13 @@ Object.assign(LANGS.hr, { auth_setup_code: 'Kod za postavljanje', auth_setup_cod
 Object.assign(LANGS.en, { clip_search: 'Filter…', clip_clear_t: 'Clear the list (pinned entries stay; click again to clear them too)', clip_now: 'just now', clip_min_ago: '{n} min ago', clip_h_ago: '{n} h ago', clip_lines: '{n} lines', clip_lines_few: '{n} lines', clip_click_help: 'Click: copy · Paste: type into the focused terminal · 📌 pin · ⚡ save as snippet', clip_paste_t: 'Type into the focused (or last used) terminal', clip_pin: 'Pin (stays on top and is not pushed out)', clip_unpin: 'Unpin', clip_to_snippet: 'Save as snippet (kept on the server)', clip_snip_group: 'From clipboard', clip_no_terminal: 'No open terminal: copied to the system clipboard instead.', clip_multi_confirm: 'Paste {n} lines into {name}? This shell does not support bracketed paste, so every line runs as it arrives.', snip_recent: 'Recently used', snip_recent_t: 'The last snippets you ran or inserted (remembered in this browser)', clip_kept_hint: 'Text you select in a terminal lands here. It stays only in this browser, for your account, and is erased after an hour without use. Use ⚡ to keep a command as a snippet.' });
 Object.assign(LANGS.hr, { clip_search: 'Filtriraj…', clip_clear_t: 'Očisti popis (prikvačeni ostaju; ponovni klik briše i njih)', clip_now: 'upravo', clip_min_ago: 'prije {n} min', clip_h_ago: 'prije {n} h', clip_lines: '{n} redaka', clip_lines_few: '{n} retka', clip_click_help: 'Klik: kopiraj · Zalijepi: upiši u aktivni terminal · 📌 prikvači · ⚡ spremi kao snippet', clip_paste_t: 'Upiši u aktivni (ili zadnji korišteni) terminal', clip_pin: 'Prikvači (ostaje na vrhu i ne ispada s popisa)', clip_unpin: 'Otkvači', clip_to_snippet: 'Spremi kao snippet (čuva se na poslužitelju)', clip_snip_group: 'Iz međuspremnika', clip_no_terminal: 'Nema otvorenog terminala: kopirano u sistemski međuspremnik.', clip_multi_confirm: 'Zalijepiti {n} redaka u {name}? Ova ljuska ne podržava bracketed paste pa se svaki redak izvrši čim stigne.', snip_recent: 'Nedavno korišteni', snip_recent_t: 'Zadnji snippeti koje ste pokrenuli ili upisali (pamti ovaj preglednik)', clip_kept_hint: 'Ovdje dolazi tekst koji označite u terminalu. Ostaje samo u ovom pregledniku, za vaš račun, i briše se nakon sat vremena bez korištenja. Gumbom ⚡ naredbu trajno spremate kao snippet.' });
 Object.assign(LANGS.en, {
-  desk_winrm: 'PowerShell remoting for AI (WinRM)', desk_winrm_off: 'Off', desk_winrm_http: 'HTTP 5985 (NTLM, encrypted)', desk_winrm_https: 'HTTPS 5986 (TLS)',
-  mcp_conn_windows: 'Windows, PowerShell remoting', desk_winrm_port: 'WinRM port (empty = 5985 / 5986)', desk_winrm_verify: 'WinRM HTTPS: verify the certificate',
+  desk_winrm: 'PowerShell remoting for AI (WinRM)', desk_winrm_off: 'Off', desk_winrm_http: 'HTTP 5985 (lab / local account only)', desk_winrm_https: 'HTTPS 5986 (TLS, recommended)',
+  mcp_conn_windows: 'Windows, PowerShell remoting', desk_winrm_port: 'WinRM port (empty = 5985 / 5986)', desk_winrm_verify: 'WinRM HTTPS: verify the certificate (trusted CA)',
   desk_winrm_help: 'With PowerShell remoting on, the AI assistant (AI button on this window) and your AI connections (MCP) can work on this Windows server: Event Log, services, disks, processes, network, log folders such as C:\\IR, a security and patch review, and PowerShell. They log in with this connection\'s user, password and domain. Read-only tools run directly; anything that changes the server is shown to you first and runs only after your approval. The server needs WinRM enabled (Enable-PSRemoting) and the account must be an administrator or in Remote Management Users.',
 });
 Object.assign(LANGS.hr, {
-  desk_winrm: 'PowerShell remoting za AI (WinRM)', desk_winrm_off: 'Isključeno', desk_winrm_http: 'HTTP 5985 (NTLM, šifrirano)', desk_winrm_https: 'HTTPS 5986 (TLS)',
-  mcp_conn_windows: 'Windows, PowerShell remoting', desk_winrm_port: 'WinRM port (prazno = 5985 / 5986)', desk_winrm_verify: 'WinRM HTTPS: provjeri certifikat',
+  desk_winrm: 'PowerShell remoting za AI (WinRM)', desk_winrm_off: 'Isključeno', desk_winrm_http: 'HTTP 5985 (samo lab / lokalni račun)', desk_winrm_https: 'HTTPS 5986 (TLS, preporučeno)',
+  mcp_conn_windows: 'Windows, PowerShell remoting', desk_winrm_port: 'WinRM port (prazno = 5985 / 5986)', desk_winrm_verify: 'WinRM HTTPS: provjeri certifikat (pouzdani CA)',
   desk_winrm_help: 'Kad je PowerShell remoting uključen, AI asistent (gumb AI na ovom prozoru) i tvoje AI veze (MCP) mogu raditi na ovom Windows serveru: Event Log, servisi, diskovi, procesi, mreža, mape s logovima poput C:\\IR, sigurnosna provjera i zakrpe te PowerShell. Prijavljuju se korisnikom, lozinkom i domenom ove veze. Alati koji samo čitaju rade odmah; sve što mijenja server najprije ti se prikaže i izvršava se tek nakon tvog odobrenja. Na serveru mora biti uključen WinRM (Enable-PSRemoting), a račun mora biti administrator ili u grupi Remote Management Users.',
 });
 Object.assign(LANGS.en, {
@@ -7234,6 +7240,47 @@ Object.assign(LANGS.hr, {
   sp_trusted_proxies_why: 'X-Forwarded-For, X-Real-IP i X-Forwarded-Proto određuju adresu klijenta i HTTPS. Uz WRM_TRUST_PROXY=1 bez popisa svaki ih klijent može lažirati i zaobići IP ograničenja i obavezni HTTPS.',
   sp_trusted_proxies_fix: 'Postavi WRM_TRUSTED_PROXIES na adresu reverse proxyja (npr. 127.0.0.1 ili 10.0.0.5/32) i ponovno pokreni WRM. Na razinama Business i Enterprise zaglavlja se zanemaruju dok popis nije postavljen.',
 });
+Object.assign(LANGS.en, {
+  desk_winrm_pin: 'WinRM certificate pin (SHA-256)', desk_winrm_fetch: 'Fetch certificate',
+  desk_winrm_http_warn: 'Plain HTTP: the server is not authenticated, so a spoofed host on the network can capture the NTLM answer of this account. Use only in a lab or with a local account; HTTPS with a pinned certificate is safer.',
+  desk_winrm_http_domain: 'Domain account over plain HTTP: a spoofed host on the network can capture this account\'s NTLM answer, crack it offline or relay it to other servers. Switch to HTTPS 5986 and pin the certificate.',
+  desk_winrm_unverified: 'HTTPS without a verified or pinned certificate: any server that answers gets the NTLM answer. Fetch the certificate and pin it, or turn on verification.',
+  desk_winrm_verified: 'HTTPS: the certificate must chain to a trusted CA and name this host.',
+  desk_winrm_pinned: 'HTTPS: the server must present the pinned key (or a certificate from a trusted CA when verification is on).',
+  desk_winrm_save_first: 'Save the connection first, then fetch the certificate.',
+  desk_winrm_cert_title: 'WinRM certificate', desk_winrm_cert_addr: 'Address', desk_winrm_cert_subject: 'Subject', desk_winrm_cert_issuer: 'Issuer',
+  desk_winrm_cert_valid: 'Valid until', desk_winrm_cert_names: 'Names',
+  desk_winrm_cert_trusted: 'Trusted: chains to a CA this WRM server trusts.', desk_winrm_cert_untrusted: 'Not trusted by a CA (self-signed or internal CA)',
+  desk_winrm_cert_compare: 'Compare the fingerprint with the server (PowerShell: Get-ChildItem WSMan:\\localhost\\Listener, then the certificate\'s thumbprint in Cert:\\LocalMachine\\My) before pinning it.',
+  desk_winrm_cert_same: 'This is the key already pinned on the connection.',
+  desk_winrm_pin_it: 'Pin this certificate', desk_winrm_pin_saved_hint: 'Pin filled in. Save the connection to keep it.',
+  p_winrm_require_tls: 'WinRM only over verified HTTPS', p_winrm_require_tls_d: 'PowerShell remoting (AI and MCP on Windows) refuses plain HTTP and HTTPS whose certificate is neither verified nor pinned, so an NTLM answer never goes to an unverified server. Always on at Business and Enterprise.',
+  slr_winrm_require_tls: 'WinRM sends an NTLM answer only to a server whose HTTPS certificate is verified or pinned.',
+  sp_winrm_insecure: 'WinRM connections without a verified server', sp_winrm_insecure_val: '{n} (domain accounts: {d})',
+  sp_winrm_insecure_why: 'Over plain HTTP or unverified HTTPS, a spoofed host on the network receives the account\'s NTLM answer; for a domain account it can be cracked offline or relayed to other servers.',
+  sp_winrm_insecure_fix: 'Open each RDP connection with PowerShell remoting, choose HTTPS 5986 and pin the certificate (Fetch certificate), then turn on "WinRM only over verified HTTPS".',
+});
+Object.assign(LANGS.hr, {
+  desk_winrm_pin: 'Pin WinRM certifikata (SHA-256)', desk_winrm_fetch: 'Dohvati certifikat',
+  desk_winrm_http_warn: 'Obični HTTP: server nije provjeren, pa lažni host u mreži može uhvatiti NTLM odgovor ovog računa. Koristi samo u labu ili s lokalnim računom; HTTPS s pinanim certifikatom je sigurniji.',
+  desk_winrm_http_domain: 'Domenski račun preko običnog HTTP-a: lažni host u mreži može uhvatiti NTLM odgovor ovog računa, probiti ga offline ili ga proslijediti drugim serverima. Prebaci na HTTPS 5986 i pinaj certifikat.',
+  desk_winrm_unverified: 'HTTPS bez provjerenog ili pinanog certifikata: NTLM odgovor dobiva bilo koji server koji se javi. Dohvati certifikat i pinaj ga ili uključi provjeru.',
+  desk_winrm_verified: 'HTTPS: certifikat mora biti od pouzdanog CA i glasiti na ovaj host.',
+  desk_winrm_pinned: 'HTTPS: server mora pokazati pinani ključ (ili certifikat pouzdanog CA kad je provjera uključena).',
+  desk_winrm_save_first: 'Najprije spremi vezu, pa dohvati certifikat.',
+  desk_winrm_cert_title: 'WinRM certifikat', desk_winrm_cert_addr: 'Adresa', desk_winrm_cert_subject: 'Subjekt', desk_winrm_cert_issuer: 'Izdavatelj',
+  desk_winrm_cert_valid: 'Vrijedi do', desk_winrm_cert_names: 'Imena',
+  desk_winrm_cert_trusted: 'Pouzdan: potpisao ga je CA kojem ovaj WRM server vjeruje.', desk_winrm_cert_untrusted: 'Nije od pouzdanog CA (samopotpisan ili interni CA)',
+  desk_winrm_cert_compare: 'Prije pinanja usporedi otisak sa serverom (PowerShell: Get-ChildItem WSMan:\\localhost\\Listener, zatim thumbprint certifikata u Cert:\\LocalMachine\\My).',
+  desk_winrm_cert_same: 'Ovo je ključ koji je već pinan na vezi.',
+  desk_winrm_pin_it: 'Pinaj ovaj certifikat', desk_winrm_pin_saved_hint: 'Pin je upisan. Spremi vezu da ostane.',
+  p_winrm_require_tls: 'WinRM samo preko provjerenog HTTPS-a', p_winrm_require_tls_d: 'PowerShell remoting (AI i MCP na Windowsima) odbija obični HTTP i HTTPS čiji certifikat nije provjeren ni pinan, pa NTLM odgovor nikad ne ide neprovjerenom serveru. Na razinama Business i Enterprise uvijek uključeno.',
+  slr_winrm_require_tls: 'WinRM šalje NTLM odgovor samo serveru čiji je HTTPS certifikat provjeren ili pinan.',
+  sp_winrm_insecure: 'WinRM veze bez provjerenog servera', sp_winrm_insecure_val: '{n} (domenski računi: {d})',
+  sp_winrm_insecure_why: 'Preko običnog HTTP-a ili neprovjerenog HTTPS-a lažni host u mreži dobiva NTLM odgovor računa; domenski se može probiti offline ili proslijediti drugim serverima.',
+  sp_winrm_insecure_fix: 'Otvori svaku RDP vezu s PowerShell remotingom, odaberi HTTPS 5986 i pinaj certifikat (Dohvati certifikat), pa uključi "WinRM samo preko provjerenog HTTPS-a".',
+});
+
 function t(k) { return (LANGS[currentLang] && LANGS[currentLang][k]) || (LANGS.en && LANGS.en[k]) || k; }
 function applyLang() {
   document.documentElement.lang = currentLang === 'hr' ? 'hr' : 'en';
@@ -10928,6 +10975,7 @@ function secCheckInfo(c) {
     case 'version': value = c.value + (c.required ? ' → ' + c.required : ''); break;
     case 'audit_chain': value = c.status === 'ok' ? t('sp_audit_ok').replace('{n}', c.count || 0) : t('sp_audit_broken').replace('{id}', c.value); break;
     case 'any_origin': value = c.status === 'ok' ? t('off') : t('on'); break;
+    case 'winrm_insecure': value = t('sp_winrm_insecure_val').replace('{n}', c.count || 0).replace('{d}', c.value || 0); break;
     case 'exposed_tunnels': value = t('sp_exposed_tunnels_val').replace('{n}', c.count || 0).replace('{s}', c.value || 0); break;
     default: value = String(c.count || 0);
   }
@@ -13705,8 +13753,9 @@ const DESK_OPTION_FIELDS = {
     ['clipboard', 'check', 'desk_clipboard', false], ['wallpaper', 'check', 'desk_wallpaper', false],
     ['gateway_host', 'text', 'desk_gw_host', 'rdgw.example.com'], ['gateway_port', 'text', 'desk_gw_port', '443'],
     ['gateway_user', 'text', 'desk_gw_user', ''], ['gateway_domain', 'text', 'desk_gw_domain', ''],
-    ['winrm', 'select', 'desk_winrm', [['', 'desk_winrm_off'], ['http', 'desk_winrm_http'], ['https', 'desk_winrm_https']]], ['winrm_port', 'text', 'desk_winrm_port', '5985 / 5986'],
-    ['winrm_verify', 'check', 'desk_winrm_verify', false],
+    ['winrm', 'select', 'desk_winrm', [['', 'desk_winrm_off'], ['https', 'desk_winrm_https'], ['http', 'desk_winrm_http']]], ['winrm_port', 'text', 'desk_winrm_port', '5985 / 5986'],
+    ['winrm_pin', 'text', 'desk_winrm_pin', 'SHA-256'],
+    ['winrm_verify', 'check', 'desk_winrm_verify', true],
   ],
   VNC: [
     ['color_depth', 'select', 'desk_colors', [['', 'desk_auto'], ['8', '256'], ['16', 'High color (16 bit)'], ['24', 'True color (24 bit)'], ['32', 'True color (32 bit)']]],
@@ -13734,7 +13783,75 @@ function renderDeskOptions(proto, values) {
     const on = v[k] === undefined ? def : v[k] === 'true';
     return `<label><input type="checkbox" data-o="${k}" data-def="${def}" ${on ? 'checked' : ''}> ${esc(lbl(label))}</label>`;
   }).join('');
-  box.innerHTML = `<div class="desk-grid">${inputs}</div><div class="desk-checks">${checks}</div>` + (proto === 'RDP' ? `<div class="muted-text">${esc(t('desk_gw_help'))}</div><div class="muted-text">✦ ${esc(t('desk_winrm_help'))}</div>` : '');
+  box.innerHTML = `<div class="desk-grid">${inputs}</div><div class="desk-checks">${checks}</div>` + (proto === 'RDP' ? `<div class="winrm-sec" id="m-winrm-sec"><button type="button" class="btn-sec btn-sm" id="m-winrm-fetch" onclick="winrmFetchCert()">🔐 ${esc(t('desk_winrm_fetch'))}</button><div id="m-winrm-warn"></div></div><div class="muted-text">${esc(t('desk_gw_help'))}</div><div class="muted-text">✦ ${esc(t('desk_winrm_help'))}</div>` : '');
+  if (proto === 'RDP') winrmSecInit();
+}
+
+// ── PowerShell remoting transport (WinRM): HTTPS with a verified or pinned certificate ──
+function winrmDomainAccount() {
+  const dom = ((document.querySelector('#m-desk-fields [data-o="domain"]') || {}).value || '').trim();
+  const user = ((document.getElementById('m-user') || {}).value || '').trim();
+  if (dom && dom !== '.') return true;
+  const i = user.indexOf('\\');
+  if (i > 0) return user.slice(0, i) !== '.';
+  return user.includes('@');
+}
+
+function winrmSecUpdate() {
+  const q = k => document.querySelector(`#m-desk-fields [data-o="${k}"]`);
+  const mode = (q('winrm') || {}).value || '', box = document.getElementById('m-winrm-warn');
+  const sec = document.getElementById('m-winrm-sec');
+  if (!box || !sec) return;
+  sec.style.display = mode ? '' : 'none';
+  const https = mode === 'https', verify = q('winrm_verify') && q('winrm_verify').checked, pin = ((q('winrm_pin') || {}).value || '').trim();
+  document.getElementById('m-winrm-fetch').style.display = https ? '' : 'none';
+  let cls = '', msg = '';
+  if (mode === 'http') { cls = winrmDomainAccount() ? 'bad' : 'warn'; msg = t(cls === 'bad' ? 'desk_winrm_http_domain' : 'desk_winrm_http_warn'); }
+  else if (https && !verify && !pin) { cls = winrmDomainAccount() ? 'bad' : 'warn'; msg = t('desk_winrm_unverified'); }
+  else if (https && pin) { cls = 'ok'; msg = t('desk_winrm_pinned'); }
+  else if (https) { cls = 'ok'; msg = t('desk_winrm_verified'); }
+  box.className = 'winrm-warn ' + cls;
+  box.textContent = msg ? (cls === 'ok' ? '🔒 ' : '⚠ ') + msg : '';
+}
+
+function winrmSecInit() {
+  const q = k => document.querySelector(`#m-desk-fields [data-o="${k}"]`);
+  const sel = q('winrm');
+  if (!sel) return;
+  let prev = sel.value;
+  sel.addEventListener('change', () => {
+    // Switching to HTTPS starts with certificate verification on (the safe default).
+    if (sel.value === 'https' && prev !== 'https' && !(q('winrm_pin').value || '').trim()) q('winrm_verify').checked = true;
+    prev = sel.value;
+    winrmSecUpdate();
+  });
+  ['winrm_verify', 'winrm_pin', 'domain'].forEach(k => { const el = q(k); if (el) el.addEventListener(el.type === 'checkbox' ? 'change' : 'input', winrmSecUpdate); });
+  const user = document.getElementById('m-user');
+  if (user && !user.dataset.winrmHook) { user.dataset.winrmHook = '1'; user.addEventListener('input', winrmSecUpdate); }
+  winrmSecUpdate();
+}
+
+async function winrmFetchCert() {
+  const id = document.getElementById('m-id').value;
+  if (!id) { showToast(t('desk_winrm_save_first'), 'warning'); return; }
+  const q = k => document.querySelector(`#m-desk-fields [data-o="${k}"]`);
+  const btn = document.getElementById('m-winrm-fetch');
+  btn.disabled = true;
+  try {
+    const r = await fetch('/api/connections/' + id + '/winrm-cert', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({port: (q('winrm_port').value || '').trim()})});
+    if (!r.ok) { showToast(await apiError(r), 'error'); return; }
+    const c = await r.json();
+    const hx = c.pin.toUpperCase().match(/../g), fp = '\n' + hx.slice(0, 16).join(':') + '\n' + hx.slice(16).join(':');
+    const lines = [t('desk_winrm_cert_addr') + ': ' + c.address, t('desk_winrm_cert_subject') + ': ' + c.subject, t('desk_winrm_cert_issuer') + ': ' + c.issuer,
+      t('desk_winrm_cert_valid') + ': ' + fmtTime(c.not_after), (c.names && c.names.length ? t('desk_winrm_cert_names') + ': ' + c.names.join(', ') : ''),
+      'SHA-256: ' + fp, '', c.trusted ? t('desk_winrm_cert_trusted') : t('desk_winrm_cert_untrusted') + (c.trust_error ? ' (' + c.trust_error + ')' : ''),
+      c.pinned ? t('desk_winrm_cert_same') : t('desk_winrm_cert_compare')].filter((x, i) => x || i === 6);
+    const ok = await uiConfirm(lines.join('\n'), {title: t('desk_winrm_cert_title'), okText: t('desk_winrm_pin_it')});
+    if (!ok) return;
+    q('winrm_pin').value = c.pin;
+    winrmSecUpdate();
+    showToast(t('desk_winrm_pin_saved_hint'), 'info');
+  } finally { btn.disabled = false; }
 }
 
 function readDeskOptions() {

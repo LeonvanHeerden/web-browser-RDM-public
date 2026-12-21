@@ -39,7 +39,7 @@ import (
 var staticFiles embed.FS
 
 // AppVersion can be overridden at build time with -ldflags "-X main.AppVersion=..."
-var AppVersion = "v14.41.0"
+var AppVersion = "v14.42.0"
 
 const sessionCookieName = "wrm_session"
 
@@ -2098,7 +2098,11 @@ func apiConnectionsHandler(w http.ResponseWriter, r *http.Request) {
 			db.Exec(`UPDATE connections SET monitor=0 WHERE id=?`, id)
 		}
 		if c.Options != nil {
+			oldPin := ""
 			db.Exec(`UPDATE connections SET options=? WHERE id=?`, string(jsonMarshal(c.Options)), id)
+			if newPin := c.Options["winrm_pin"]; newPin != oldPin {
+				auditWinrmPin(r, userID, c.Name, plain.ID, oldPin, newPin)
+			}
 		}
 		if c.BMC != nil {
 			if err := saveBMC(plain, c.BMC, userID); err != nil {
@@ -2263,7 +2267,11 @@ func apiConnectionByIDHandler(w http.ResponseWriter, r *http.Request) {
 			db.Exec(`UPDATE connections SET monitor=? WHERE id=?`, boolInt(*c.Monitor), id)
 		}
 		if c.Options != nil {
+			oldPin := loadDesktopOptions(id)["winrm_pin"]
 			db.Exec(`UPDATE connections SET options=? WHERE id=?`, string(jsonMarshal(c.Options)), id)
+			if newPin := c.Options["winrm_pin"]; newPin != oldPin {
+				auditWinrmPin(r, userID, c.Name, id, oldPin, newPin)
+			}
 		}
 		if c.Tags != nil {
 			db.Exec(`UPDATE connections SET tags=? WHERE id=?`, tagsString(c.Tags), id)
@@ -2327,6 +2335,8 @@ func apiConnectionByIDHandler(w http.ResponseWriter, r *http.Request) {
 		authorizedKeysHandler(w, r, userID, id)
 	case action == "bmc":
 		bmcHandler(w, r, userID, cur)
+	case action == "winrm-cert":
+		winrmCertHandler(w, r, userID, id)
 	case action == "secret":
 		connectionSecretHandler(w, r, userID, cur)
 	case action == "name-from-hostname":

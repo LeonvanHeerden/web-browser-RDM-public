@@ -2,6 +2,13 @@
 
 In general: replace the executable, AppImage or container image and keep the database and the encryption key. Database changes are additive, so the previous version still starts on the database after an upgrade. The notes below list what changes per version, newest first; see also the [changelog](../CHANGELOG.md).
 
+## Upgrading from v14.41.0
+
+- No database migrations. New RDP connection option `winrm_pin` and new setting `winrm_require_tls` (default `0`, forced `1` on Business and Enterprise). New endpoint `POST /api/connections/{id}/winrm-cert`.
+- **Home level:** WinRM connections over HTTP or HTTPS without verification keep working. The RDP dialog warns (in red for domain accounts) and the security posture page counts them; switch them to HTTPS 5986 and pin the certificate (**🔐 Fetch certificate**) when you can.
+- **Business and Enterprise:** `winrm_require_tls` is forced on, so the AI and MCP refuse WinRM over plain HTTP and HTTPS without a verified or pinned certificate, with an error that says what to change. Check **Admin → Security → WinRM connections without a verified server** before upgrading, and enable an HTTPS listener on those servers (see the help article *AI and MCP on Windows servers*).
+- A certificate pin follows the key: a renewed certificate with a new key must be fetched and pinned again.
+
 ## Upgrading from v14.40.1
 
 - No database migrations. New setting `update_allow_unsigned` (default `0`, forced `0` on Business and Enterprise) and new environment variable `WRM_TRUSTED_PROXIES`.
