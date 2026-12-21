@@ -1,3 +1,19 @@
+## [14.42.0] - 2026-12-21
+
+P2 of `docs/SECURITY-PLAN-2026-12.md`: WinRM no longer has to send an NTLM answer to an unverified server.
+
+### Added
+- **WinRM certificate pin** (RDP option `winrm_pin`, SHA-256 of the certificate's SubjectPublicKeyInfo, normalised to 64 hex digits). `winrmOpen` checks the HTTPS certificate itself (`winrmVerifyPeer`): accepted when it chains to the system roots for the host (`winrm_verify`) or matches the pin; a wrong pin or an untrusted certificate is refused before any WS-Management message.
+- **`POST /api/connections/{id}/winrm-cert`** (owner): reads the listener's certificate without credentials (`winrmFetchCert`) and returns subject, issuer, validity, names, pin and whether it is trusted. The RDP dialog's **🔐 Fetch certificate** shows it and fills the pin; saving a changed pin is audited as `winrm.pin_set` / `winrm.pin_removed` with `conn_id`.
+- **Setting `winrm_require_tls`** (default `0`, forced `1` on Business and Enterprise through `levelRules`, Admin → AI): refuses plain HTTP and HTTPS without verification or pin (`winrmTransportAllowed`).
+- **Posture check `winrm_insecure`**: RDP connections with WinRM over HTTP or unverified HTTPS, and how many log in with a domain account (critical when any does).
+
+### Changed
+- **RDP dialog:** HTTPS 5986 is listed first and marked recommended; choosing HTTPS turns on certificate verification unless a pin is set, and new connections start with verification on. HTTP is labelled "lab / local account only". A live note explains the chosen transport, in red for a domain account over HTTP or unverified HTTPS. Existing connections keep their stored choice and keep working while `winrm_require_tls` is off.
+
+### Tests
+- `winrm_tls_test.go`: fake WS-Management server over TLS with a self-signed certificate: unverified accepted with the setting off, refused by system-root verification, accepted with the right pin (with and without verify), refused with a wrong pin; `winrm_require_tls=1` refuses HTTP and unverified HTTPS and accepts the pin; Business/Enterprise force the setting; pin option normalisation; domain account detection; posture count.
+
 ## [14.41.0] - 2026-12-21
 
 P3 of `docs/SECURITY-PLAN-2026-12.md`: four small hardening fixes.

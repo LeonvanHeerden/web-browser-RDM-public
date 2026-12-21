@@ -2,6 +2,10 @@
 
 The [README](../README.md) shows the five latest versions. Earlier highlights are kept here, newest first; every change is in the [changelog](../CHANGELOG.md), and upgrade notes per version are in [UPGRADING.md](UPGRADING.md).
 
+## What's new in v14.38.0
+
+**Addon health, trust and permissions.** **Settings → Addons** shows administrators an **Addon health and trust** summary: counts by state (OK, warning, error, disabled, awaiting approval), addons needing attention with a short reason (last background-check error, paused checks, update asking for more permissions), and per addon a source badge (Local program offer, Community library or Uploaded archive), health pill, plain-language capability tooltips, a collapsible **Permissions** list in words and background-check health (passing jobs, last run, last error). Read-only over existing endpoints; install, enable and approval rules stay unchanged.
+
 ## What's new in v14.37.0
 
 **Git deployment confidence.** The Git workspace Simple mode opens with a **Deployment confidence** card: summary chips for environments by state (up to date, update available, needs review or drift, missing, error, unknown, locked), the last check time and a **What runs where** matrix with service, environment, status, deployed version(s), target version/commit, lock owner and drift; **Show** scrolls to the environment card. Each deploy review now starts with a live **Risk summary** (files added, changed and removed on the selected destinations, exclusions, warnings, typed confirmation and enabled options). All existing compare, confirmation, lock, backup and rollback rules stay in force; no new endpoint or permission.
