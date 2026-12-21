@@ -24,4 +24,4 @@ Vjerodajnica je jedna prijava (korisnik + lozinka ili ključ) koju koristi više
 
 ## Certifikati i Bitwarden
 - OpenSSH korisnički certifikat (i iz `opkssh login`) može se spremiti uz ključ: **📜 Certifikat**.
-- **Bitwarden:** prijavite se u svoj trezor u **Ključevi → Bitwarden**, otključajte ga i u vezi odaberite *Bitwarden SSH ključ*; ključ se dohvaća na serveru samo pri prijavi.
+- **Bitwarden:** prijavite se u svoj trezor u **Ključevi → Bitwarden**, otključajte ga i u vezi odaberite *Bitwarden SSH ključ*; ključ se dohvaća na serveru samo pri prijavi. Native buildovi automatski pripreme službeni runtime (pinani Node.js i Bitwarden CLI) kad administrator prvi put otvori karticu; nije potreban terminal ni ručna instalacija. Docker već sadrži CLI, a `WRM_BITWARDEN_CLI` ili sistemski `bw` i dalje imaju prednost.

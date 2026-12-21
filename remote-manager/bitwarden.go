@@ -53,13 +53,6 @@ func bitwardenState(uid int) *bitwardenSession {
 func bitwardenAllowed(uid int) bool {
 	return policyWhoAllows(uid, "bitwarden")
 }
-func bitwardenCLI() string {
-	if p := os.Getenv("WRM_BITWARDEN_CLI"); p != "" {
-		return p
-	}
-	p, _ := exec.LookPath("bw")
-	return p
-}
 
 type boundedCLIOutput struct {
 	bytes.Buffer
@@ -73,9 +66,9 @@ func (b *boundedCLIOutput) Write(p []byte) (int, error) {
 	return b.Buffer.Write(p)
 }
 func bitwardenRun(ctx context.Context, uid int, session string, extra []string, args ...string) ([]byte, error) {
-	cli := bitwardenCLI()
-	if cli == "" {
-		return nil, fmt.Errorf("Install the official Bitwarden CLI (bw) on the WRM server or set WRM_BITWARDEN_CLI")
+	exe, argv, _, err := bitwardenCommand(append(append([]string{}, args...), "--nointeraction"))
+	if err != nil {
+		return nil, fmt.Errorf("Bitwarden runtime is not available: %v", err)
 	}
 	dir := bitwardenDir(uid)
 	if e := os.MkdirAll(dir, 0700); e != nil {
@@ -89,7 +82,7 @@ func bitwardenRun(ctx context.Context, uid int, session string, extra []string, 
 	}
 	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, cli, append(args, "--nointeraction")...)
+	cmd := exec.CommandContext(ctx, exe, argv...)
 	// Pass runtime paths and certificate configuration, never another account's credentials.
 	for _, n := range []string{"PATH", "HOME", "USERPROFILE", "SYSTEMROOT", "WINDIR", "TMP", "TEMP", "LANG", "LD_LIBRARY_PATH", "NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "SSL_CERT_DIR"} {
 		if v := os.Getenv(n); v != "" {
@@ -209,8 +202,10 @@ func apiBitwardenHandler(w http.ResponseWriter, r *http.Request) {
 	defer s.mu.Unlock()
 	bitwardenExpire(uid, s)
 	if r.Method == "GET" && rest == "" {
-		status := map[string]interface{}{"available": bitwardenCLI() != "", "status": "unauthenticated", "unlocked": s.key != "", "idle_minutes": settingInt("bitwarden_idle_minutes")}
-		if bitwardenCLI() != "" {
+		_, _, source, cliErr := bitwardenCommand(nil)
+		status := map[string]interface{}{"available": cliErr == nil, "managed": source == "managed", "runtime": bitwardenRuntimeStatus(),
+			"status": "unauthenticated", "unlocked": s.key != "", "idle_minutes": settingInt("bitwarden_idle_minutes")}
+		if cliErr == nil {
 			b, e := bitwardenRun(r.Context(), uid, s.key, nil, "status")
 			if e == nil {
 				var raw map[string]interface{}
@@ -222,6 +217,23 @@ func apiBitwardenHandler(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		jsonOK(w, status)
+		return
+	}
+	if rest == "/runtime/install" {
+		if r.Method != "POST" {
+			jsonError(w, "Method not allowed", 405)
+			return
+		}
+		if !isAdminUser(uid) {
+			jsonError(w, "Only an administrator can prepare the Bitwarden runtime", 403)
+			return
+		}
+		if err := bitwardenRuntimeStart(uid); err != nil {
+			jsonError(w, err.Error(), 400)
+			return
+		}
+		auditLog(r, uid, "bitwarden.runtime_install_requested", "", map[string]string{"cli_version": bitwardenCLIVersion})
+		jsonOK(w, map[string]interface{}{"ok": true, "runtime": bitwardenRuntimeStatus()})
 		return
 	}
 	if r.Method == "GET" && rest == "/keys" {

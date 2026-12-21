@@ -13005,12 +13005,31 @@ function fillBitwardenSelect(selected) {
 async function loadBitwardenKeys() {
   try { const r=await fetch('/api/bitwarden/keys'); if (!r.ok) throw new Error(await apiError(r)); bitwardenKeys=await r.json(); fillBitwardenSelect(); return true; } catch(e) { showToast(String(e),'error'); return false; }
 }
+let bwRuntimeTimer = null;
+function bwRuntimePoll() {
+  if (bwRuntimeTimer) clearTimeout(bwRuntimeTimer);
+  bwRuntimeTimer = setTimeout(() => { const m = document.getElementById('modal-vault'); if (m && m.classList.contains('open')) bitwardenRefresh(); }, 1500);
+}
+async function bitwardenRuntimeRetry() {
+  try { const r = await fetch('/api/bitwarden/runtime/install', {method: 'POST'}); if (!r.ok) throw new Error(await apiError(r)); } catch (e) { showToast(String(e), 'error'); }
+  await bitwardenRefresh();
+}
 async function bitwardenRefresh() {
   const body=document.getElementById('bw-body'); if (!body) return;
   body.textContent=t('loading');
   try {
     const r=await fetch('/api/bitwarden'); if (!r.ok) throw new Error(await apiError(r)); const s=await r.json();
-    if (!s.available) { body.innerHTML=`<p>${esc(t('bw_cli_missing'))}</p><a href="https://bitwarden.com/help/cli/" target="_blank" rel="noopener">${esc(t('bw_docs'))}</a>`; return; }
+    if (!s.available) {
+      const rt=s.runtime || {}, admin=!!(typeof currentUser!=='undefined' && currentUser && currentUser.is_admin);
+      if (rt.installing) { body.innerHTML=window.wrmBwRuntimeHTML ? wrmBwRuntimeHTML(s, admin) : esc(t('bw_rt_preparing')); bwRuntimePoll(); return; }
+      if (rt.supported && admin && !rt.error) {
+        body.innerHTML=window.wrmBwRuntimeHTML ? wrmBwRuntimeHTML({runtime:Object.assign({}, rt, {installing:true})}, admin) : esc(t('bw_rt_starting'));
+        try { await fetch('/api/bitwarden/runtime/install', {method:'POST'}); } catch(_) {}
+        bwRuntimePoll(); return;
+      }
+      body.innerHTML=window.wrmBwRuntimeHTML ? wrmBwRuntimeHTML(s, admin) : `<p>${esc(t('bw_cli_missing'))}</p>`;
+      return;
+    }
     body.innerHTML=`<p>${esc(t('bw_help'))}</p><div class="hint-box" role="status">${esc(s.unlocked ? t('bw_unlocked') : s.status==='locked' ? t('bw_locked') : t('bw_signed_out'))}${s.userEmail ? ' · '+esc(s.userEmail) : ''}${s.serverUrl ? ' · '+esc(s.serverUrl) : ''}</div>`;
     if (!s.unlocked) {
       const locked=s.status==='locked';
@@ -20992,6 +21011,7 @@ document.addEventListener('keydown', e => {
 <script src="/static/workboard.js"></script>
 <script src="/static/addons.js"></script>
 <script src="/static/addon_health.js"></script>
+<script src="/static/bitwarden_runtime.js"></script>
 <script src="/static/appearance.js"></script>
 <script src="/static/lock.js"></script>
 <script src="/static/aisessions.js"></script>
