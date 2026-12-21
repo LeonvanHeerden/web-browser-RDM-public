@@ -2,6 +2,7 @@
 // Pure helpers used by static/addons.js; no secrets and no new server endpoint.
 (function () {
   'use strict';
+  const tf = (k, vars) => { let s = t(k); for (const [a, b] of Object.entries(vars || {})) s = s.split('{' + a + '}').join(String(b)); return s; };
   if (typeof LANGS !== 'undefined') {
     Object.assign(LANGS.en, {
       ah_title: 'Addon health and trust',
