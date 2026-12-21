@@ -6,7 +6,7 @@
 
 ### Changed
 
-- **Administrators start in Advanced:** a user who never chose an interface mode gets Advanced when they are an administrator, so the upgrade to v14.36+ does not hide the AI, Policies and Addons tabs they use. Others still start in Simple; a saved choice and the Simple lock win.
+- **Advanced is the default interface mode:** a user who never chose a mode gets Advanced, so upgrading hides no tabs. Simple stays one click away (Settings → General, account menu, command palette), and the administrator lock still forces it.
 - **Activity icon:** the Activity panel and top-bar button use 🧾 instead of 🗂, which stays the Sessions icon.
 
 ### Upgrade

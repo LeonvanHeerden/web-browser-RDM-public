@@ -63,19 +63,16 @@ function fixture(opts) {
   return {ctx, attrs, classes, store, events, fetches, getServerValue: () => serverValue};
 }
 
-test('resolveMode defaults to simple and an administrator lock forces simple', () => {
+test('resolveMode defaults to advanced (v14.39.1) and an administrator lock forces simple', () => {
   const f = fixture();
   const r = f.ctx.wrmSimpleMode._resolveMode;
-  assert.equal(r('', false), 'simple');
-  assert.equal(r(null, false), 'simple');
+  assert.equal(r('', false), 'advanced');
+  assert.equal(r(null, false), 'advanced');
   assert.equal(r('advanced', false), 'advanced');
   assert.equal(r('simple', false), 'simple');
   assert.equal(r('advanced', true), 'simple');
-  assert.equal(r('weird', false), 'simple');
-  // v14.39.1: administrators without a saved choice start in Advanced; a saved choice or the lock wins.
-  assert.equal(r('', false, true), 'advanced');
-  assert.equal(r('simple', false, true), 'simple');
-  assert.equal(r('', true, true), 'simple');
+  assert.equal(r('', true), 'simple');
+  assert.equal(r('weird', false), 'advanced');
 });
 
 test('applyMode sets the attribute, body class and dispatches the mode event', () => {

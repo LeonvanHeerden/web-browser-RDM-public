@@ -4,11 +4,11 @@
 - **Phone top bar.** `fitTopBar` moves `btn-palette`, `btn-activity` and `btn-ai-act` into the ⋯ menu as a last resort (`TB_OVERFLOW_LAST`, after every label level), so Lock and New window stay on a 390 px screen instead of overlapping or leaving it. Wider screens are unchanged.
 
 ### Changed
-- **Interface mode default.** Without a saved choice, administrators start in Advanced (`resolveMode(pref, locked, isAdmin)`); other users still start in Simple. A saved choice and `ui_mode_lock` win.
+- **Interface mode default.** Without a saved choice every user starts in Advanced (`resolveMode`), so an upgrade hides nothing. Simple is a user's own choice or forced by `ui_mode_lock`.
 - **Activity icon** is 🧾 (top bar, panel tab, panel header, command palette); 🗂 stays Sessions.
 
 ### Tests
-- `tools/test-simple-mode.js` (administrators default to Advanced).
+- `tools/test-simple-mode.js` (default Advanced, lock forces Simple).
 
 ## [14.39.0] - 2026-12-21
 

@@ -5,7 +5,7 @@ In general: replace the executable, AppImage or container image and keep the dat
 ## Upgrading from v14.39.0
 
 - No database migrations, setting changes or new endpoints.
-- Administrators who never chose an interface mode now start in **Advanced**; other users keep Simple. A saved choice and the `ui_mode_lock` setting are unchanged.
+- Users who never chose an interface mode now start in **Advanced** (was Simple since v14.36.0). A saved choice and the `ui_mode_lock` setting are unchanged.
 - The Activity panel and button use the 🧾 icon instead of 🗂.
 
 ## Upgrading from v14.38.0
