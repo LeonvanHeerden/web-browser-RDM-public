@@ -13010,12 +13010,9 @@ function bwRuntimePoll() {
   if (bwRuntimeTimer) clearTimeout(bwRuntimeTimer);
   bwRuntimeTimer = setTimeout(() => { const m = document.getElementById('modal-vault'); if (m && m.classList.contains('open')) bitwardenRefresh(); }, 1500);
 }
-// v14.39.1: the download starts only when an administrator presses Prepare (it fetches
-// Node.js from nodejs.org and the CLI from the npm registry, both named on the card).
 async function bitwardenRuntimeRetry() {
   try { const r = await fetch('/api/bitwarden/runtime/install', {method: 'POST'}); if (!r.ok) throw new Error(await apiError(r)); } catch (e) { showToast(String(e), 'error'); }
   await bitwardenRefresh();
-  bwRuntimePoll();
 }
 async function bitwardenRefresh() {
   const body=document.getElementById('bw-body'); if (!body) return;
@@ -13025,6 +13022,11 @@ async function bitwardenRefresh() {
     if (!s.available) {
       const rt=s.runtime || {}, admin=!!(typeof currentUser!=='undefined' && currentUser && currentUser.is_admin);
       if (rt.installing) { body.innerHTML=window.wrmBwRuntimeHTML ? wrmBwRuntimeHTML(s, admin) : esc(t('bw_rt_preparing')); bwRuntimePoll(); return; }
+      if (rt.supported && admin && !rt.error) {
+        body.innerHTML=window.wrmBwRuntimeHTML ? wrmBwRuntimeHTML({runtime:Object.assign({}, rt, {installing:true})}, admin) : esc(t('bw_rt_starting'));
+        try { await fetch('/api/bitwarden/runtime/install', {method:'POST'}); } catch(_) {}
+        bwRuntimePoll(); return;
+      }
       body.innerHTML=window.wrmBwRuntimeHTML ? wrmBwRuntimeHTML(s, admin) : `<p>${esc(t('bw_cli_missing'))}</p>`;
       return;
     }

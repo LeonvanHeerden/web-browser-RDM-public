@@ -3,7 +3,6 @@
 ### Fixed
 
 - **Phone top bar:** at phone width the search, Activity and AI activity buttons now move into the **⋯** menu as a last resort, so **🔒 Lock** and **＋ New window** stay on screen and no longer overlap (since v14.32.0 Lock was pushed off a 390 px screen).
-- **Bitwarden runtime only on request:** opening **Keys & credentials → Bitwarden** no longer starts a download. Administrators see what will be fetched (Node.js from nodejs.org, `@bitwarden/cli` from registry.npmjs.org) and press **Prepare Bitwarden runtime**. The failed state no longer shows `ReferenceError: tf is not defined`.
 
 ### Changed
 
