@@ -2,6 +2,10 @@
 
 In general: replace the executable, AppImage or container image and keep the database and the encryption key. Database changes are additive, so the previous version still starts on the database after an upgrade. The notes below list what changes per version, newest first; see also the [changelog](../CHANGELOG.md).
 
+## Upgrading from v14.39.0
+
+- No database migrations or setting changes. **Bitwarden runtime is no longer prepared automatically when opening the Bitwarden tab**: an administrator clicks **Prepare runtime** after reading what will be downloaded. The progress panel now shows the current step, start/elapsed time, download bytes and an always-visible log, and `GET /api/bitwarden` adds `phase`, `started_at`, `finished_at`, `done_bytes` and `total_bytes`. Existing installed runtimes need nothing.
+
 ## Upgrading from v14.38.0
 
 - No database migrations, setting changes or new required permissions. The new admin-only `POST /api/bitwarden/runtime/install` endpoint starts the runtime preparation.

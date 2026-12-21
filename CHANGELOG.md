@@ -1,3 +1,11 @@
+## [14.40.0] - 2026-12-21
+
+### Changed
+- **Bitwarden runtime preparation now needs an explicit click and shows clear live progress** (`static/bitwarden_runtime.js`, `static/index.html`, `bitwarden_runtime.go`):
+  - Opening **Keys & credentials → Bitwarden** no longer starts a download by itself. Administrators see a consent card explaining what will be downloaded (official Node.js runtime and Bitwarden CLI, several tens of MB, typically 1–3 minutes), where it is kept and that nothing happens until they click **Prepare runtime**.
+  - While preparing, the panel stays in place (no collapsing progress section) and shows the current phase with steps (**Downloading Node.js → Verifying archive → Extracting Node.js and npm → Installing Bitwarden CLI → Verifying Bitwarden CLI**), the start time, elapsed time, download progress in MB when known, and an always-visible scrolling log. Failed runs show the error and **Try again**.
+  - `GET /api/bitwarden` runtime status now also reports `phase`, `started_at`, `finished_at`, `done_bytes` and `total_bytes`; the existing admin-only install endpoint and all runtime pinning/checksum/security rules are unchanged.
+
 ## [14.39.0] - 2026-12-21
 
 ### Added
