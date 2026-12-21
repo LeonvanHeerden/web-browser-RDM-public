@@ -82,7 +82,7 @@ func bitwardenRun(ctx context.Context, uid int, session string, extra []string, 
 	}
 	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, exe, argv...)
+	cmd := exec.CommandContext(ctx, exe, argv...) // #nosec G204 G702 -- exe and argv come from WRM_BITWARDEN_CLI, a system bw, or the verified managed runtime; args are fixed CLI arguments
 	// Pass runtime paths and certificate configuration, never another account's credentials.
 	for _, n := range []string{"PATH", "HOME", "USERPROFILE", "SYSTEMROOT", "WINDIR", "TMP", "TEMP", "LANG", "LD_LIBRARY_PATH", "NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "SSL_CERT_DIR"} {
 		if v := os.Getenv(n); v != "" {

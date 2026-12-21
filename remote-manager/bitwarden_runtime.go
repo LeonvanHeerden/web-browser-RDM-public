@@ -131,7 +131,7 @@ func bitwardenRTLogf(format string, a ...interface{}) {
 func bitwardenRuntimeLoad() (bitwardenRuntimeState, bool) {
 	var st bitwardenRuntimeState
 	root := bitwardenRuntimeRoot()
-	b, err := os.ReadFile(filepath.Join(root, "installed.json"))
+	b, err := os.ReadFile(filepath.Join(root, "installed.json")) // #nosec G304 -- fixed state file under the private runtime folder
 	if err != nil || json.Unmarshal(b, &st) != nil {
 		return st, false
 	}
@@ -254,7 +254,7 @@ func bitwardenRuntimeInstall(ctx context.Context, by string) error {
 	}
 	nodeExe, npmCLI := filepath.Join(nodeDir, filepath.FromSlash(asset.exeRel)), filepath.Join(nodeDir, filepath.FromSlash(asset.npmRel))
 	if runtime.GOOS != "windows" {
-		_ = os.Chmod(nodeExe, 0o755)
+		_ = os.Chmod(nodeExe, 0o755) // #nosec G302 -- extracted Node executable in the owner-only runtime folder must be executable
 	}
 	bitwardenRTLogf("Node.js extracted; installing @bitwarden/cli@%s", bitwardenCLIVersion)
 	bwDir := filepath.Join(root, "bw-"+bitwardenCLIVersion+"-"+runtime.GOOS+"-"+runtime.GOARCH)
@@ -321,7 +321,7 @@ func bitwardenRuntimeDownload(ctx context.Context, asset bitwardenNodeAsset, dst
 	if resp.StatusCode/100 != 2 {
 		return fmt.Errorf("Node.js download answered HTTP %d", resp.StatusCode)
 	}
-	f, err := os.OpenFile(dst, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
+	f, err := os.OpenFile(dst, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600) // #nosec G304 -- fixed download path in the private runtime folder
 	if err != nil {
 		return fmt.Errorf("cannot save Node.js download: %v", err)
 	}
@@ -396,7 +396,7 @@ func bitwardenWriteFile(dst, rel string, r io.Reader, mode os.FileMode) error {
 	} else {
 		mode = 0o644
 	}
-	f, err := os.OpenFile(target, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, mode)
+	f, err := os.OpenFile(target, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, mode) // #nosec G304 -- target is cleaned with filepath.IsLocal and kept under the private runtime folder
 	if err != nil {
 		return err
 	}
@@ -408,7 +408,7 @@ func bitwardenWriteFile(dst, rel string, r io.Reader, mode os.FileMode) error {
 }
 
 func bitwardenExtractTarGz(archive string, asset bitwardenNodeAsset, dst string) error {
-	f, err := os.Open(archive)
+	f, err := os.Open(archive) // #nosec G304 -- verified download in the private runtime folder, path built by WRM
 	if err != nil {
 		return err
 	}
@@ -506,7 +506,7 @@ func bitwardenRuntimeNPM(ctx context.Context, nodeDir, nodeExe, npmCLI, prefix s
 		extra = append(extra, "NPM_CONFIG_REGISTRY="+reg)
 	}
 	args := []string{npmCLI, "install", "--prefix", prefix, "--omit=dev", "--no-audit", "--no-fund", "--ignore-scripts", "--loglevel=error", "@bitwarden/cli@" + bitwardenCLIVersion}
-	cmd := exec.CommandContext(ctx, nodeExe, args...)
+	cmd := exec.CommandContext(ctx, nodeExe, args...) // #nosec G204 -- nodeExe and npmCLI are fixed files inside the verified managed runtime; args are constants
 	cmd.Env = bitwardenRuntimeEnv(nodeDir, extra...)
 	var out boundedCLIOutput
 	out.max = 1 << 20
@@ -530,7 +530,7 @@ func bitwardenRuntimeNPM(ctx context.Context, nodeDir, nodeExe, npmCLI, prefix s
 func bitwardenRuntimeCheckCLI(ctx context.Context, nodeExe, bwJS string) error {
 	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, nodeExe, bwJS, "--version")
+	cmd := exec.CommandContext(ctx, nodeExe, bwJS, "--version") // #nosec G204 -- nodeExe and bwJS are fixed files inside the verified managed runtime; fixed --version arg
 	cmd.Env = bitwardenRuntimeEnv(filepath.Dir(nodeExe))
 	var out boundedCLIOutput
 	out.max = 1 << 20
