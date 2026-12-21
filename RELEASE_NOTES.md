@@ -1,12 +1,30 @@
-## Web Remote Manager PRO v14.39.0 - Seamless Bitwarden runtime
+## Web Remote Manager PRO v14.39.1 - Review fixes
 
-### Added
+### Fixed
+
+- **Phone top bar:** at phone width the search, Activity and AI activity buttons now move into the **⋯** menu as a last resort, so **🔒 Lock** and **＋ New window** stay on screen and no longer overlap (since v14.32.0 Lock was pushed off a 390 px screen).
+- **Bitwarden runtime only on request:** opening **Keys & credentials → Bitwarden** no longer starts a download. Administrators see what will be fetched (Node.js from nodejs.org, `@bitwarden/cli` from registry.npmjs.org) and press **Prepare Bitwarden runtime**. The failed state no longer shows `ReferenceError: tf is not defined`.
+
+### Changed
+
+- **Administrators start in Advanced:** a user who never chose an interface mode gets Advanced when they are an administrator, so the upgrade to v14.36+ does not hide the AI, Policies and Addons tabs they use. Others still start in Simple; a saved choice and the Simple lock win.
+- **Activity icon:** the Activity panel and top-bar button use 🧾 instead of 🗂, which stays the Sessions icon.
+
+### Upgrade
+
+Use WRM's update action or replace the executable/container with the matching [v14.39.1](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.39.1) download. See [UPGRADING](docs/UPGRADING.md). No database or setting changes.
+
+[Full changelog](CHANGELOG.md)
+
+## Included from v14.39.0 - Seamless Bitwarden runtime
+
+#### Added
 
 - **Automatic managed Bitwarden runtime:** on native builds the first administrator who opens **Keys & credentials → Bitwarden** no longer installs anything manually: WRM downloads the pinned official Node.js archive (SHA-256 verified), extracts only node and npm, installs `@bitwarden/cli@2026.9.1` with lifecycle scripts disabled, verifies the CLI starts and keeps the private runtime in `<DB>.bitwarden/runtime`; the tab shows progress and then the normal vault login.
 - **Status and API:** `GET /api/bitwarden` includes `runtime` (supported, installed, installing, error, log); admin-only `POST /api/bitwarden/runtime/install` starts preparation once and is audited. `WRM_BITWARDEN_CLI` and a system `bw` still win; Docker images already include the CLI; `WRM_BITWARDEN_NPM_REGISTRY` selects an npm mirror.
 - SSH keys remain only in Bitwarden and are fetched on demand for connections; the cache stays sealed with the WRM key and unlock sessions stay in memory.
 
-### Upgrade
+#### Upgrade
 
 Use WRM's update action or replace the executable/container with the matching [v14.39.0](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.39.0) download. See [UPGRADING](docs/UPGRADING.md).
 

@@ -2,6 +2,13 @@
 
 In general: replace the executable, AppImage or container image and keep the database and the encryption key. Database changes are additive, so the previous version still starts on the database after an upgrade. The notes below list what changes per version, newest first; see also the [changelog](../CHANGELOG.md).
 
+## Upgrading from v14.39.0
+
+- No database migrations, setting changes or new endpoints.
+- Opening **Keys & credentials → Bitwarden** no longer downloads anything. On native builds without a system `bw` or `WRM_BITWARDEN_CLI`, an administrator presses **Prepare Bitwarden runtime** once; a runtime prepared by v14.39.0 keeps working.
+- Administrators who never chose an interface mode now start in **Advanced**; other users keep Simple. A saved choice and the `ui_mode_lock` setting are unchanged.
+- The Activity panel and button use the 🧾 icon instead of 🗂.
+
 ## Upgrading from v14.38.0
 
 - No database migrations, setting changes or new required permissions. The new admin-only `POST /api/bitwarden/runtime/install` endpoint starts the runtime preparation.

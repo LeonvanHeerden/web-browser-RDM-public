@@ -13,12 +13,16 @@
 
 Manage **SSH terminals, SFTP / FTP / FTPS files and RDP / VNC desktops**, Git service comparison and deployment, jump hosts, proxies, tunnels, BMC and serial consoles, keys and credentials, inventory imports, server-to-server transfers, notifications and collaboration with voice. AI tools can inspect logs and services, diagnose problems, run permitted commands and propose file changes with read-only, approval or limited automatic modes. WRM also provides sharing roles, 2FA, audit logs and session recordings. Run WRM as one self-hosted binary, a Docker container or a Linux AppImage.
 
-**Current version: v14.39.0** · [Download](https://github.com/vedranius/web-browser-RDM-public/releases/latest) · [Release notes](RELEASE_NOTES.md) · [Changelog](CHANGELOG.md) · [Wiki](https://github.com/vedranius/web-browser-RDM-public/wiki) · [Security](SECURITY.md) · [Architecture](ARCHITECTURE.md)
+**Current version: v14.39.1** · [Download](https://github.com/vedranius/web-browser-RDM-public/releases/latest) · [Release notes](RELEASE_NOTES.md) · [Changelog](CHANGELOG.md) · [Wiki](https://github.com/vedranius/web-browser-RDM-public/wiki) · [Security](SECURITY.md) · [Architecture](ARCHITECTURE.md)
 
 <p align="center">
   <a href="docs/video/wrm-pro-overview.mp4"><img src="docs/video/wrm-pro-overview.jpg" alt="WRM PRO overview video (1:45): terminals, files, monitoring, logs, chains, security, keys and themes" width="720"></a>
   <br><sub>▶ <a href="docs/video/wrm-pro-overview.mp4">Watch the 1:45 overview</a>, recorded in a simulated demo installation with invented servers and data. Music is original and generated for this video.</sub>
 </p>
+
+## What's new in v14.39.1
+
+**Review fixes.** On phones 🔒 Lock and ＋ New window stay on screen again (search, Activity and AI activity move into ⋯). The Bitwarden runtime is downloaded only after an administrator presses **Prepare Bitwarden runtime**, which names what is fetched. Administrators who never picked an interface mode start in Advanced. Activity has its own 🧾 icon.
 
 ## What's new in v14.39.0
 
@@ -35,10 +39,6 @@ Manage **SSH terminals, SFTP / FTP / FTPS files and RDP / VNC desktops**, Git se
 ## What's new in v14.36.0
 
 **Simple and Advanced interface mode.** Simple (default) keeps daily work — terminals, files, deploys, logs, monitoring, Home and Activity — and hides advanced Settings and Admin tabs, raw audit filters and the Git workspace mode switcher; Advanced shows everything again. Switch in **Settings → General → Interface mode**, the account menu or the command palette; nothing is removed, only progressively disclosed. The choice follows your user on the server (`prefs`, cached in this browser), and administrators can lock Simple with `ui_mode_lock` in **Admin → Policies → Appearance** (a user-experience control, not a security boundary).
-
-## What's new in v14.35.0
-
-**Apps installed on the WRM computer add themselves.** A program that an administrator installs on the WRM computer can offer its own addon (Windows: `HKLM\SOFTWARE\WRM PRO\AddonOffers\<id>`; Linux: `/etc/wrm/addon-offers.d/<id>.json`). Administrators see it on top of **Settings → Addons** and in a banner: **Add to WRM** shows the permission sheet, installs and enables the addon and creates the shared instance *This computer* — no OpenSSH, no SSH connection, no manual instance. WRM refuses offers whose folder, files, program or parent folders others than administrators can change, that lie outside Program Files (`/opt`, `/usr`), whose version does not match, or that have a link or junction on the way. The new target *This computer (WRM, 127.0.0.1)* sends nothing until it has checked that the port is held only by the offered program, run by the OS user recorded at the first connection. Same-permission updates install by themselves on the Home level, uninstalling leaves the addon offline with a *Remove addon* button, and WRM records its address for local installers (`Url` in the registry, `/etc/wrm/url`); `…/#addons` opens the page. See [Addons](remote-manager/help/en/addons.md).
 
 ## 📜 License: free for personal use and as a work tool in companies
 

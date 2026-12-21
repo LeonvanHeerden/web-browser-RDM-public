@@ -1,3 +1,16 @@
+## [14.39.1] - 2026-12-21
+
+### Fixed
+- **Phone top bar.** `fitTopBar` moves `btn-palette`, `btn-activity` and `btn-ai-act` into the ⋯ menu as a last resort (`TB_OVERFLOW_LAST`, after every label level), so Lock and New window stay on a 390 px screen instead of overlapping or leaving it. Wider screens are unchanged.
+- **Bitwarden runtime only on request.** Opening the Bitwarden tab no longer posts `/api/bitwarden/runtime/install`; administrators see the download sources (nodejs.org, registry.npmjs.org) and press **Prepare Bitwarden runtime**. `static/bitwarden_runtime.js` defines its own `tf`, whose absence broke the failed state with a `ReferenceError`.
+
+### Changed
+- **Interface mode default.** Without a saved choice, administrators start in Advanced (`resolveMode(pref, locked, isAdmin)`); other users still start in Simple. A saved choice and `ui_mode_lock` win.
+- **Activity icon** is 🧾 (top bar, panel tab, panel header, command palette); 🗂 stays Sessions.
+
+### Tests
+- `tools/test-simple-mode.js` (admin default), `tools/test-bitwarden-runtime.js` (no automatic install, Prepare card, no global `tf`).
+
 ## [14.39.0] - 2026-12-21
 
 ### Added
