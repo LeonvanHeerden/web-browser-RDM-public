@@ -444,12 +444,15 @@ func validateSetting(s settingSpec, v string) (string, error) {
 		}
 	case "addon_app_ports":
 		if v != "" {
-			lo, hi, err := parsePortRange(v)
+			lo, hi, err := parseAddonAppPorts(v)
 			if err != nil {
 				return "", err
 			}
-			if lo < 1024 || int(hi)-int(lo) > 1000 {
-				return "", fmt.Errorf("use a range of at most 1000 ports above 1023, such as 18780-18879")
+			if int(hi)-int(lo) > 1000 {
+				return "", fmt.Errorf("use a range of at most 1000 ports, such as 18780-18879")
+			}
+			if own := wrmOwnPort(); own > 0 && own >= int(lo) && own <= int(hi) {
+				return "", fmt.Errorf("port %d is WRM's own listener port; choose ports that do not include it", own)
 			}
 		}
 	case "addon_app_domain":
@@ -564,6 +567,28 @@ func parsePortRange(v string) (uint16, uint16, error) {
 	hi, err2 := strconv.Atoi(strings.TrimSpace(parts[1]))
 	if err1 != nil || err2 != nil || lo < 1024 || hi > 65535 || lo > hi {
 		return 0, 0, fmt.Errorf("invalid port range (1024-65535, low-high)")
+	}
+	return uint16(lo), uint16(hi), nil
+}
+
+// parseAddonAppPorts parses App ports: one port (84, same as 84-84) or a range
+// (84-85), 1-65535. Other port-range settings keep parsePortRange (1024-65535).
+func parseAddonAppPorts(v string) (uint16, uint16, error) {
+	v = strings.TrimSpace(v)
+	parts := strings.Split(v, "-")
+	if len(parts) > 2 {
+		return 0, 0, fmt.Errorf("use one port (84) or a range (84-85), 1-65535")
+	}
+	lo, err := strconv.Atoi(strings.TrimSpace(parts[0]))
+	if err != nil || lo < 1 || lo > 65535 {
+		return 0, 0, fmt.Errorf("invalid port (1-65535): use one port (84) or a range (84-85)")
+	}
+	hi := lo
+	if len(parts) == 2 {
+		hi, err = strconv.Atoi(strings.TrimSpace(parts[1]))
+		if err != nil || hi < 1 || hi > 65535 || lo > hi {
+			return 0, 0, fmt.Errorf("invalid port range (1-65535, low-high): use one port (84) or a range (84-85)")
+		}
 	}
 	return uint16(lo), uint16(hi), nil
 }
