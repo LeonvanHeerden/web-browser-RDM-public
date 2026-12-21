@@ -1568,7 +1568,11 @@ Object.assign(LANGS.hr, {
   }
 
   function rowHTML(a) {
-    const admin = isAdmin(), k = esc(keyOf(a));
+    const admin = isAdmin(), rawKey = keyOf(a), k = esc(rawKey), ah = window.wrmAddonHealth;
+    const h = addonHealth[rawKey] || null;
+    const hst = ah ? ah.addonStatus(a, h) : '';
+    const hcls = hst === 'ok' ? 'ok' : hst === 'error' ? 'bad' : hst ? 'warn' : '';
+    const jh = ah ? ah.jobSummary(h) : null;
     const panel = (a.ui && a.ui.panel) || hasCap(a, 'app.proxy');
     const btns = [];
     if (panel && a.enabled) btns.push(`<button class="btn-sec btn-sm" onclick="wrmAddons.openPanel('${k}')">${esc(t('add_open'))}</button>`);
@@ -1592,11 +1596,14 @@ Object.assign(LANGS.hr, {
     return `<div style="border:1px solid var(--border);border-radius:8px;padding:10px;margin:8px 0;${a.enabled ? '' : 'opacity:.75;'}">
       <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
         <b>${esc(a.name)}</b> ${pill(a.version)} ${a.personal ? `<span class="pill ok">${esc(t('add_personal'))}</span>` : ''} ${(a.apiVersion || 1) >= 2 ? pill('v2') : ''}
-        ${(a.capabilities || []).map(c => pill(c)).join(' ')}
+        ${ah ? `<span class="pill" title="${esc(t('ah_source'))}">${esc(ah.sourceLabel(a))}</span>` : ''}${hst ? ` <span class="pill ${hcls}">${esc(t('ah_status_' + hst))}</span>` : ''}
+        ${(a.capabilities || []).map(c => `<span title="${esc(ah ? ah.capText(c) : '')}">${pill(c)}</span>`).join(' ')}
         <span style="flex:1;"></span>${btns.join(' ')}
       </div>
       ${a.description ? `<div class="sub" style="font-size:11.5px;color:var(--text2);margin-top:4px;">${esc(a.description)}</div>` : ''}
       ${meta ? `<div class="sub" style="font-size:11px;color:var(--text3);margin-top:2px;">${meta}</div>` : ''}
+      ${ah ? `<details style="margin-top:5px;"><summary style="cursor:pointer;font-size:11.5px;color:var(--text2);">${esc(t('ah_permissions'))} (${(a.permissions || []).length})</summary><div style="font-size:11.5px;color:var(--text2);margin:4px 0 0;line-height:1.55;">${(a.permissions || []).map(p => esc(permText(p, a))).join('<br>') || '—'}</div></details>` : ''}
+      ${jh && jh.jobs ? `<div class="sub" style="font-size:11px;color:var(--text3);margin-top:3px;">${esc(tf('ah_jobs_ok', {ok: jh.ok, n: jh.jobs}))}${jh.lastAt ? ' · ' + esc(tf('ah_jobs_last', {t: fmtTime(new Date(jh.lastAt).toISOString())})) : ''}${(h && h.error) || jh.lastError ? ' · ' + esc(tf('ah_issue_last_error', {e: (h && h.error) || jh.lastError})) : ''}</div>` : ''}
       <div class="sub" style="font-size:10.5px;color:var(--text3);margin-top:2px;">${esc(a.id)} · ${esc(a.checksum || '')}${a.installed_at ? ' · ' + esc(fmtTime(a.installed_at)) : ''}</div>
       ${wait}
       ${netHTML(a)}
@@ -1658,6 +1665,7 @@ Object.assign(LANGS.hr, {
     el.innerHTML = `<div class="hint-box">${esc(t('add_intro'))}</div>
       <div class="hint-box warn">${esc(t('add_disclaimer'))}</div>
       <div id="addon-offers-box">${offersHTML()}</div>
+      <div id="addon-health-box">${isAdmin() && window.wrmAddonHealth ? wrmAddonHealth.renderSummary(list, addonHealth) : ''}</div>
       ${install}
       ${devBox}
       ${aiBox}
@@ -1666,6 +1674,29 @@ Object.assign(LANGS.hr, {
       ${list.length ? list.map(rowHTML).join('') : `<div class="sub" style="color:var(--text3);font-size:11.5px;">${esc(t('add_none'))}</div>`}
       ${othersHTML()}
       ${communityHTML()}`;
+  }
+
+  let addonHealth = {};
+
+  async function loadAddonHealth() {
+    addonHealth = {};
+    if (!isAdmin() || !list.length) return;
+    await Promise.all(list.filter(a => a.enabled && hasCap(a, 'jobs') && hasCap(a, 'app.proxy') && a.app).map(async a => {
+      const key = keyOf(a);
+      try {
+        const insts = await loadInstances(a);
+        const jobs = [];
+        for (const inst of (insts || []).slice(0, 12)) {
+          try {
+            const d = await api('GET', apiBase(a) + '/instances/' + inst.id + '/jobs');
+            jobs.push(...(d.jobs || []));
+          } catch (_) {}
+        }
+        addonHealth[key] = {jobs};
+      } catch (e) {
+        addonHealth[key] = {jobs: [], error: (e && e.message) || String(e)};
+      }
+    }));
   }
 
   async function pane() {
@@ -1677,6 +1708,7 @@ Object.assign(LANGS.hr, {
     await loadCommunity();
     await loadDrafts();
     await loadOffers(true);
+    await loadAddonHealth();
     render();
   }
 
@@ -1685,6 +1717,7 @@ Object.assign(LANGS.hr, {
     try { await refresh(); } catch (_) {}
     await Promise.all(list.filter(a => a.enabled && (a.apiVersion || 1) >= 2 && a.ui && a.ui.panel).map(a => loadInstances(a).catch(() => {})));
     await loadDrafts();
+    await loadAddonHealth();
     applyThemes();
     if ($('addons-pane') && $('st-addons') && $('st-addons').classList.contains('active')) render();
   }
