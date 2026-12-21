@@ -8,7 +8,7 @@ keywords: activity, tasks, background, running, failed, history, ai, approval, g
 ui: #btn-activity, #pnl-activity
 ---
 ## Activity Center
-The **🗂 Activity** panel (tabs next to Sessions and AI activity) and the **🗂** top-bar button collect background work from several places in one view:
+The **🧾 Activity** panel (tabs next to Sessions and AI activity) and the **🧾** top-bar button collect background work from several places in one view:
 
 - **Running now:** active AI assistant sessions (mode, provider/model, working or waiting for approval), connected AI apps, a running Git check and a file transfer in progress.
 - **Needs attention:** waiting approvals, failed AI sessions and Git checks that finished with errors. A badge on the top-bar button shows how many items need attention (or how many are running when nothing needs attention).

@@ -72,6 +72,10 @@ test('resolveMode defaults to simple and an administrator lock forces simple', (
   assert.equal(r('simple', false), 'simple');
   assert.equal(r('advanced', true), 'simple');
   assert.equal(r('weird', false), 'simple');
+  // v14.39.1: administrators without a saved choice start in Advanced; a saved choice or the lock wins.
+  assert.equal(r('', false, true), 'advanced');
+  assert.equal(r('simple', false, true), 'simple');
+  assert.equal(r('', true, true), 'simple');
 });
 
 test('applyMode sets the attribute, body class and dispatches the mode event', () => {

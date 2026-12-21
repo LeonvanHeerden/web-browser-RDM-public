@@ -147,7 +147,7 @@
       add('ai-activity', '📡', t('rail_tab'), t('pal_act'), () => wrmAIRail.openRail());
       add('ai-approvals', '⚠', t('rail_inbox_title'), t('pal_act'), () => wrmAIRail.openInbox());
     }
-    if (window.wrmActivityCenter) add('activity', '🗂', t('act_title'), t('pal_act'), () => wrmActivityCenter.open());
+    if (window.wrmActivityCenter) add('activity', '🧾', t('act_title'), t('pal_act'), () => wrmActivityCenter.open());
     if (window.wrmSimpleMode && !wrmSimpleMode.locked()) add('ui-mode', '⇄', t(wrmSimpleMode.isSimple() ? 'ui_mode_switch_adv' : 'ui_mode_switch_simple'), t('pal_act'), () => wrmSimpleMode.toggle());
     if (window.wrmLock && wrmLock.lock) add('lock', '🔒', t('pal_lock'), t('pal_act'), () => wrmLock.lock());
     return a;

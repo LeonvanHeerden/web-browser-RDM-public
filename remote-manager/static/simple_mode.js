@@ -41,10 +41,14 @@
   function allowsAdminTab(tab) { return !isSimple() || !HIDDEN_ADMIN.includes(tab); }
 
   // ── pure helpers (also used by tests) ────────────────────────────────────
-  function resolveMode(pref, isLocked) {
+  // Without a saved choice administrators start in Advanced (v14.39.1), so an upgrade does
+  // not hide the AI, Policies or Addons tabs they already use; everyone else starts Simple.
+  function resolveMode(pref, isLocked, isAdmin) {
     if (isLocked) return 'simple';
-    return pref === 'advanced' ? 'advanced' : 'simple';
+    if (pref === 'advanced' || pref === 'simple') return pref;
+    return isAdmin ? 'advanced' : 'simple';
   }
+  function admin() { return !!(typeof currentUser !== 'undefined' && currentUser && currentUser.is_admin); }
   function applyMode(mode) {
     const m = mode === 'advanced' ? 'advanced' : 'simple';
     if (typeof document !== 'undefined' && document.documentElement) document.documentElement.setAttribute('data-ui-mode', m);
@@ -78,7 +82,7 @@
     // Apply the cached choice at once so the page does not flash the wrong mode.
     if (loadedFor !== id) {
       const cached = readCache();
-      applyMode(resolveMode(cached, locked()));
+      applyMode(resolveMode(cached, locked(), admin()));
       loadedFor = id;
     }
     if (locked()) { applyMode('simple'); return; }
@@ -89,7 +93,7 @@
       const pref = j && j.value && typeof j.value.mode === 'string' ? j.value.mode : '';
       if (pref === 'advanced' || pref === 'simple') writeCache(pref);
       if (!signedIn() || uid() !== id) return;
-      applyMode(resolveMode(pref || readCache(), locked()));
+      applyMode(resolveMode(pref || readCache(), locked(), admin()));
     } catch (_) {}
   }
 
