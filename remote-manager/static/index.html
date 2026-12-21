@@ -13018,6 +13018,9 @@ async function bitwardenRuntimeInstall() {
   await bitwardenRefresh();
 }
 async function bitwardenRuntimeRetry() { return bitwardenRuntimeInstall(); }
+function bwLoginPrefill() {
+  try { const v = JSON.parse(localStorage.getItem('wrm_bw_login') || '{}'); return v && typeof v === 'object' ? v : {}; } catch (_) { return {}; }
+}
 async function bitwardenRefresh() {
   const body=document.getElementById('bw-body'); if (!body) return;
   body.textContent=t('loading');
@@ -13029,24 +13032,67 @@ async function bitwardenRefresh() {
       if (rt.installing) bwRuntimePoll();
       return;
     }
+    const saved = bwLoginPrefill();
     body.innerHTML=`<p>${esc(t('bw_help'))}</p><div class="hint-box" role="status">${esc(s.unlocked ? t('bw_unlocked') : s.status==='locked' ? t('bw_locked') : t('bw_signed_out'))}${s.userEmail ? ' · '+esc(s.userEmail) : ''}${s.serverUrl ? ' · '+esc(s.serverUrl) : ''}</div>`;
     if (!s.unlocked) {
       const locked=s.status==='locked';
-      body.insertAdjacentHTML('beforeend',`<div class="field-row"><div class="field"><label data-i18n="bw_server" for="bw-server">${esc(t('bw_server'))}</label><input id="bw-server" type="url" value="${esc(s.serverUrl || 'https://vault.bitwarden.com')}" ${locked?'disabled':''}></div><div class="field"><label for="bw-email">${esc(t('bw_email'))}</label><input id="bw-email" type="email" autocomplete="username" value="${esc(s.userEmail || '')}" ${locked?'disabled':''}></div></div><div class="field"><label for="bw-password">${esc(t('bw_master'))}</label><input id="bw-password" type="password" autocomplete="off"></div>
-      ${locked?'':`<details><summary>${esc(t('bw_api_mfa'))}</summary><div class="field-row"><div class="field"><label for="bw-client-id">Client ID</label><input id="bw-client-id" autocomplete="off"></div><div class="field"><label for="bw-client-secret">Client secret</label><input id="bw-client-secret" type="password" autocomplete="off"></div></div><p class="muted-text">${esc(t('bw_api_hint'))}</p><div class="field-row"><div class="field"><label for="bw-method">${esc(t('bw_mfa_method'))}</label><select id="bw-method"><option value="0">Authenticator</option><option value="1">Email</option><option value="3">YubiKey</option></select></div><div class="field"><label for="bw-code">${esc(t('bw_mfa_code'))}</label><input id="bw-code" autocomplete="one-time-code"></div></div></details>`}
-      <div class="vault-tools"><button id="bw-login" class="btn-sm" onclick="bitwardenLogin(${locked})">${esc(locked?t('bw_unlock'):t('bw_login'))}</button>${locked?`<button class="btn-sec btn-sm" onclick="bitwardenAction('logout')">${esc(t('bw_logout'))}</button>`:''}</div>`);
+      const enter = fn => `onkeydown="if(event.key==='Enter'){event.preventDefault();bitwardenLogin(${fn})}"`;
+      const errBox = `<div id="bw-login-error" class="hint-box bad" role="alert" style="display:none;margin-top:8px;"></div>`;
+      if (locked) {
+        body.insertAdjacentHTML('beforeend', `<div class="field"><label for="bw-password">${esc(t('bw_master'))}</label><input id="bw-password" type="password" autocomplete="current-password" ${enter('true')}></div>${errBox}
+          <div class="vault-tools"><button id="bw-login" class="btn-sm" onclick="bitwardenLogin(true)">${esc(t('bw_unlock'))}</button><button class="btn-sec btn-sm" onclick="bitwardenAction('logout')">${esc(t('bw_logout'))}</button></div>`);
+      } else {
+        body.insertAdjacentHTML('beforeend', `<p class="muted-text" style="line-height:1.5;">${esc(t('bw_login_how'))}</p>
+          <div class="field-row"><div class="field"><label for="bw-server">${esc(t('bw_server'))}</label><input id="bw-server" type="url" value="${esc(s.serverUrl || saved.server || 'https://vault.bitwarden.com')}" ${enter('false')}></div>
+            <div class="field"><label for="bw-email">${esc(t('bw_email'))}</label><input id="bw-email" type="email" autocomplete="username" value="${esc(s.userEmail || saved.email || '')}" ${enter('false')}></div></div>
+          <div class="field-row"><div class="field"><label for="bw-password">${esc(t('bw_master'))}</label><input id="bw-password" type="password" autocomplete="current-password" ${enter('false')}></div>
+            <div class="field"><label for="bw-code">${esc(t('bw_code_lbl'))}</label><input id="bw-code" inputmode="numeric" autocomplete="one-time-code" placeholder="${esc(t('bw_code_ph'))}" ${enter('false')}></div></div>
+          <p class="muted-text" style="margin-top:-4px;">${esc(t('bw_code_hint'))}</p>
+          <details style="margin-top:8px;"><summary>${esc(t('bw_api_summary'))}</summary>
+            <div class="field-row"><div class="field"><label for="bw-client-id">Client ID</label><input id="bw-client-id" autocomplete="off"></div>
+              <div class="field"><label for="bw-client-secret">Client secret</label><input id="bw-client-secret" type="password" autocomplete="off"></div></div>
+            <p class="muted-text">${esc(t('bw_api_hint'))}</p>
+            <div class="field"><label for="bw-method">${esc(t('bw_mfa_method'))}</label><select id="bw-method"><option value="0">Authenticator</option><option value="1">Email</option><option value="3">YubiKey</option></select></div>
+          </details>
+          ${errBox}
+          <div class="vault-tools"><button id="bw-login" class="btn-sm" onclick="bitwardenLogin(false)">${esc(t('bw_login'))}</button></div>`);
+      }
     } else {
-      body.insertAdjacentHTML('beforeend',`<div class="vault-tools"><button class="btn-sm" onclick="bitwardenAction('sync')">↻ ${esc(t('bw_sync'))}</button><button class="btn-sec btn-sm" onclick="bitwardenAction('lock')">🔒 ${esc(t('bw_lock'))}</button><button class="btn-sec btn-sm" onclick="bitwardenAction('logout')">${esc(t('bw_logout'))}</button></div><div id="bw-keys"></div>`);
+      body.insertAdjacentHTML('beforeend',`<div class="vault-tools"><button class="btn-sm" onclick="bitwardenAction('sync')">🔄 ${esc(t('bw_sync'))}</button><button class="btn-sec btn-sm" onclick="bitwardenAction('lock')">🔒 ${esc(t('bw_lock'))}</button><button class="btn-sec btn-sm" onclick="bitwardenAction('logout')">${esc(t('bw_logout'))}</button></div><div id="bw-keys"></div>`);
       if (await loadBitwardenKeys()) { const host=document.getElementById('bw-keys'); if (host) host.innerHTML=bitwardenKeys.map(k=>`<div class="share-card"><b>${esc(k.name)}</b><div class="vk-fp">${esc(k.fingerprint || '')}</div><div class="muted-text">${esc(k.id)}</div></div>`).join('') || `<p>${esc(t('bw_no_keys'))}</p>`; }
     }
   } catch(e) { body.textContent=String(e); }
 }
 async function bitwardenLogin(unlock) {
   const value=id=>document.getElementById(id)?.value || '';
-  const data={server:value('bw-server'),email:value('bw-email'),master_password:value('bw-password'),client_id:value('bw-client-id'),client_secret:value('bw-client-secret'),method:value('bw-method'),code:value('bw-code')};
-  const button=document.getElementById('bw-login'); button.disabled=true;
-  try { const r=await fetch('/api/bitwarden/'+(unlock?'unlock':'login'),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)}); if (!r.ok) throw new Error(await apiError(r)); await bitwardenRefresh(); } catch(e) { showToast(String(e),'error',8000); }
-  finally { ['bw-password','bw-client-secret','bw-code'].forEach(id=>{const e=document.getElementById(id);if(e)e.value='';}); if (button.isConnected) button.disabled=false; }
+  const button=document.getElementById('bw-login'), errBox=document.getElementById('bw-login-error');
+  const showErr=msg=>{ if (errBox) { errBox.textContent=msg; errBox.style.display='block'; } if (typeof showToast==='function') showToast(msg,'error',9000); };
+  if (button && button.disabled) return;
+  const data={server:value('bw-server'),email:value('bw-email').trim(),master_password:value('bw-password'),client_id:value('bw-client-id').trim(),client_secret:value('bw-client-secret'),method:value('bw-method') || '0',code:value('bw-code').trim()};
+  if (!data.master_password) { showErr(t('bw_master_required')); const el=document.getElementById('bw-password'); if (el) el.focus(); return; }
+  if (!unlock && !data.email && !(data.client_id && data.client_secret)) { showErr(t('bw_login_missing')); const el=document.getElementById('bw-email'); if (el) el.focus(); return; }
+  if (!unlock) { try { localStorage.setItem('wrm_bw_login', JSON.stringify({server:data.server,email:data.email})); } catch(_) {} }
+  const label = button ? button.textContent : '';
+  if (button) { button.disabled=true; button.textContent=t(unlock?'bw_working_unlock':'bw_working_login'); }
+  if (errBox) { errBox.style.display='none'; errBox.textContent=''; }
+  const ctrl = typeof AbortController==='function' ? new AbortController() : null;
+  const timer = setTimeout(()=>{ if (ctrl) ctrl.abort(); }, 105000);
+  try {
+    const r=await fetch('/api/bitwarden/'+(unlock?'unlock':'login'),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data),signal:ctrl?ctrl.signal:undefined});
+    if (!r.ok) throw new Error(await apiError(r));
+    await bitwardenRefresh();
+  } catch(e) {
+    let msg = e && e.name==='AbortError' ? t('bw_login_timeout') : String((e && e.message) || e);
+    if (/two.factor|two.step|authenticator|2fa|authentication code/i.test(msg)) {
+      msg = t('bw_login_code_required');
+      const code = document.getElementById('bw-code'); if (code) { code.focus(); if (code.select) code.select(); }
+    }
+    showErr(msg);
+  } finally {
+    clearTimeout(timer);
+    ['bw-password','bw-client-secret','bw-code'].forEach(id=>{const e=document.getElementById(id);if(e)e.value='';});
+    if (button && button.isConnected) { button.disabled=false; button.textContent=label; }
+  }
 }
 async function bitwardenAction(action) {
   try { const r=await fetch('/api/bitwarden/'+action,{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'}); if (!r.ok) throw new Error(await apiError(r)); if (action!=='sync') {bitwardenKeys=[];fillBitwardenSelect();} await bitwardenRefresh(); } catch(e) { showToast(String(e),'error'); }

@@ -86,8 +86,24 @@ test('opening the tab never starts an install without a user click', () => {
   assert.match(seg, /if \(rt\.installing\) bwRuntimePoll\(\)/);
 });
 
+test('sign-in form explains the authenticator field and shows inline errors', () => {
+  const idx = html.indexOf('async function bitwardenRefresh()');
+  const seg = html.slice(idx, idx + 5200);
+  assert.match(seg, /id="bw-code"/);
+  assert.match(seg, /bw_code_lbl/);
+  assert.match(seg, /bw_login_how/);
+  assert.match(seg, /id="bw-login-error"/);
+  const login = html.slice(idx, idx + 10000);
+  assert.match(login, /bitwardenLogin\(false\)/);
+  assert.match(login, /bw_login_code_required/);
+  assert.match(login, /bw_login_timeout/);
+  assert.match(login, /bw-login-error/);
+  assert.match(login, /AbortController/);
+  assert.match(login, /wrm_bw_login/);
+});
+
 test('managed runtime pins Node and CLI, exposes phases and tracks download progress', () => {
-  for (const s of ['26.15.1', '2026.9.1', 'https://nodejs.org/dist', 'sha256', 'archive/tar', 'archive/zip', '--ignore-scripts', '"/runtime/install"', 'bitwarden.runtime_installed', 'started_at', 'finished_at', 'phase', 'done_bytes', 'total_bytes', 'bwProgressWriter']) {
+  for (const s of ['26.15.1', '2026.9.1', 'https://nodejs.org/dist', 'sha256', 'archive/tar', 'archive/zip', '--ignore-scripts', '"/runtime/install"', 'bitwarden.runtime_installed', 'started_at', 'finished_at', 'phase', 'done_bytes', 'total_bytes', 'bwProgressWriter', 'bitwardenRunError', 'two-step login']) {
     assert.ok(go.includes(s), `missing ${s}`);
   }
 });
@@ -95,7 +111,7 @@ test('managed runtime pins Node and CLI, exposes phases and tracks download prog
 test('translations exist in both languages', () => {
   const f = fixture();
   for (const lang of ['en', 'hr']) {
-    for (const k of ['bw_rt_consent_title', 'bw_rt_consent_body', 'bw_rt_start', 'bw_rt_preparing', 'bw_rt_failed', 'bw_rt_retry', 'bw_rt_admin', 'bw_rt_unsupported', 'bw_rt_started', 'bw_rt_elapsed', 'bw_phase_download', 'bw_phase_npm']) {
+    for (const k of ['bw_rt_consent_title', 'bw_rt_consent_body', 'bw_rt_start', 'bw_rt_preparing', 'bw_rt_failed', 'bw_rt_retry', 'bw_rt_admin', 'bw_rt_unsupported', 'bw_rt_started', 'bw_rt_elapsed', 'bw_phase_download', 'bw_phase_npm', 'bw_login_how', 'bw_code_lbl', 'bw_code_hint', 'bw_login_code_required', 'bw_login_timeout', 'bw_master_required']) {
       assert.ok(f.LANGS[lang][k], `missing ${lang}.${k}`);
     }
   }

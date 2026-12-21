@@ -29,6 +29,18 @@
       bw_phase_npm: 'Installing Bitwarden CLI',
       bw_phase_verify_cli: 'Verifying Bitwarden CLI',
       bw_phase_done: 'Runtime ready',
+      bw_login_how: 'How to sign in: enter your Bitwarden server, email and master password. If your account uses an authenticator app (two-step login), also enter its current 6-digit code; otherwise leave the code empty. Personal API credentials are optional.',
+      bw_code_lbl: 'Two-step code (authenticator app)',
+      bw_code_ph: '6-digit code if 2FA is on',
+      bw_code_hint: 'Leave the code empty when two-step login is off. With an authenticator app, enter its current code here.',
+      bw_api_summary: 'Personal API key instead of a two-step code (optional)',
+      bw_working_login: 'Signing in…',
+      bw_working_unlock: 'Unlocking…',
+      bw_login_failed: 'Sign-in failed: {e}',
+      bw_login_timeout: 'Bitwarden did not answer in time. Check the server URL and network, then try again.',
+      bw_login_code_required: 'Two-step login is required. Enter the current 6-digit code from your authenticator app in “Two-step code” and click Sign in and unlock again.',
+      bw_master_required: 'Enter the master password.',
+      bw_login_missing: 'Enter the Bitwarden server URL and email.',
     });
     Object.assign(LANGS.hr, {
       bw_rt_consent_title: 'Pripremiti Bitwarden runtime?',
@@ -54,6 +66,18 @@
       bw_phase_npm: 'Instaliram Bitwarden CLI',
       bw_phase_verify_cli: 'Provjeravam Bitwarden CLI',
       bw_phase_done: 'Runtime je spreman',
+      bw_login_how: 'Kako se prijaviti: upiši adresu Bitwarden poslužitelja, email i master lozinku. Ako račun koristi auth aplikaciju (dvostruka prijava), upiši i njezin trenutni 6-znamenkasti kod; inače ostavi kod prazan. Osobni API ključ je neobavezan.',
+      bw_code_lbl: 'Kod za dvostruku prijavu (auth aplikacija)',
+      bw_code_ph: '6-znamenkasti kod ako je 2FA uključen',
+      bw_code_hint: 'Ostavi kod prazno kad dvostruka prijava nije uključena. Uz auth aplikaciju ovdje upiši njezin trenutni kod.',
+      bw_api_summary: 'Osobni API ključ umjesto koda za dvostruku prijavu (neobavezno)',
+      bw_working_login: 'Prijavljujem se…',
+      bw_working_unlock: 'Otključavam…',
+      bw_login_failed: 'Prijava nije uspjela: {e}',
+      bw_login_timeout: 'Bitwarden nije odgovorio na vrijeme. Provjeri adresu poslužitelja i mrežu, pa pokušaj ponovno.',
+      bw_login_code_required: 'Potrebna je dvostruka prijava. Upiši trenutni 6-znamenkasti kod iz svoje auth aplikacije u polje „Kod za dvostruku prijavu” i ponovno klikni Prijavi se i otključaj.',
+      bw_master_required: 'Upiši master lozinku.',
+      bw_login_missing: 'Upiši adresu Bitwarden poslužitelja i email.',
     });
   }
 
