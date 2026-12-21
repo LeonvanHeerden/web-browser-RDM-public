@@ -6,10 +6,13 @@ import (
 	"context"
 	"crypto"
 	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/binary"
+	"encoding/hex"
 	"encoding/xml"
 	"errors"
 	"fmt"
@@ -55,7 +58,8 @@ type winrmTarget struct {
 	Host     string // host name or address, without the port
 	Port     int
 	HTTPS    bool
-	Verify   bool // HTTPS: check the certificate against the system's trusted roots
+	Verify   bool   // HTTPS: check the certificate against the system's trusted roots
+	Pin      string // HTTPS: SHA-256 of the certificate's public key (SPKI), hex; accepted instead of Verify
 	User     string
 	Domain   string
 	Password string
@@ -108,6 +112,9 @@ func winrmOpen(ctx context.Context, t winrmTarget) (*winrmConn, error) {
 	if t.Password == "" || t.User == "" {
 		return nil, fmt.Errorf("WinRM needs the user name and password of the connection")
 	}
+	if err := winrmTransportAllowed(t); err != nil {
+		return nil, err
+	}
 	dctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	raw, err := t.Dial(dctx, t.addr())
@@ -117,7 +124,7 @@ func winrmOpen(ctx context.Context, t winrmTarget) (*winrmConn, error) {
 	c := &winrmConn{t: t, conn: raw}
 	var cbt *ntlmssp.ChannelBindings
 	if t.HTTPS {
-		tc := tls.Client(raw, &tls.Config{ServerName: t.Host, InsecureSkipVerify: !t.Verify, MinVersion: tls.VersionTLS12}) // #nosec G402 -- the administrator chose not to verify (self-signed WinRM certificate)
+		tc := tls.Client(raw, winrmTLSConfig(t))
 		tc.SetDeadline(time.Now().Add(15 * time.Second))
 		if err := tc.HandshakeContext(dctx); err != nil {
 			raw.Close()
@@ -147,6 +154,123 @@ func winrmOpen(ctx context.Context, t winrmTarget) (*winrmConn, error) {
 }
 
 func (c *winrmConn) Close() { c.conn.Close() }
+
+// ─── transport security ───────────────────────────────
+//
+// NTLM answers with a response derived from the account's password hash. Whoever answers
+// on host:5985/5986 (ARP or DNS spoofing in the LAN) receives it and can crack it offline
+// or relay it, so the server's identity matters before WRM authenticates. HTTPS is
+// trusted when the certificate chains to the system's roots for the host name (Verify) or
+// when its public key matches the pin stored on the connection (Pin, trust on first use).
+// Plain HTTP and unverified HTTPS stay possible for labs and local accounts unless the
+// setting winrm_require_tls is on (forced on Business and Enterprise).
+
+// winrmPinNormalize turns a SHA-256 fingerprint (hex, any case, with or without colons or
+// spaces, optionally prefixed sha256:) into 64 lowercase hex digits; "" when invalid.
+func winrmPinNormalize(s string) string {
+	s = strings.ToLower(strings.TrimSpace(s))
+	s = strings.TrimPrefix(s, "sha256:")
+	s = strings.NewReplacer(":", "", " ", "", "-", "").Replace(s)
+	if len(s) != 64 {
+		return ""
+	}
+	if _, err := hex.DecodeString(s); err != nil {
+		return ""
+	}
+	return s
+}
+
+// winrmCertPin is the pin of a certificate: SHA-256 of its SubjectPublicKeyInfo, so a
+// certificate renewed with the same key keeps its pin.
+func winrmCertPin(cert *x509.Certificate) string {
+	sum := sha256.Sum256(cert.RawSubjectPublicKeyInfo)
+	return hex.EncodeToString(sum[:])
+}
+
+// winrmCertTrusted reports whether certs chain to the system roots for host.
+func winrmCertTrusted(host string, certs []*x509.Certificate) error {
+	if len(certs) == 0 {
+		return fmt.Errorf("the server sent no certificate")
+	}
+	inter := x509.NewCertPool()
+	for _, c := range certs[1:] {
+		inter.AddCert(c)
+	}
+	_, err := certs[0].Verify(x509.VerifyOptions{DNSName: host, Intermediates: inter})
+	return err
+}
+
+// winrmVerifyPeer accepts the server's certificate when it is trusted by the system roots
+// (t.Verify) or matches the pin; with neither it accepts any certificate, which
+// winrmTransportAllowed only lets through while winrm_require_tls is off.
+func winrmVerifyPeer(t winrmTarget, rawCerts [][]byte) error {
+	certs := make([]*x509.Certificate, 0, len(rawCerts))
+	for _, raw := range rawCerts {
+		c, err := x509.ParseCertificate(raw)
+		if err != nil {
+			return fmt.Errorf("unreadable certificate: %v", err)
+		}
+		certs = append(certs, c)
+	}
+	if len(certs) == 0 {
+		return fmt.Errorf("the server sent no certificate")
+	}
+	if !t.Verify && t.Pin == "" {
+		return nil
+	}
+	if t.Pin != "" && subtle.ConstantTimeCompare([]byte(winrmCertPin(certs[0])), []byte(t.Pin)) == 1 {
+		return nil
+	}
+	if t.Verify {
+		err := winrmCertTrusted(t.Host, certs)
+		if err == nil {
+			return nil
+		}
+		if t.Pin == "" {
+			return fmt.Errorf("the WinRM certificate of %s is not trusted (%v); fetch and pin it in the connection's PowerShell remoting settings, or install a certificate from a trusted CA", t.Host, err)
+		}
+	}
+	return fmt.Errorf("the WinRM certificate of %s (key sha256:%s) does not match the pinned key; if the server got a new certificate, fetch and pin it again in the connection's settings", t.Host, winrmCertPin(certs[0]))
+}
+
+// winrmTLSConfig checks the certificate itself (VerifyPeerCertificate), so the standard
+// verification is switched off in favour of winrmVerifyPeer: system roots or the pin.
+func winrmTLSConfig(t winrmTarget) *tls.Config {
+	return &tls.Config{
+		ServerName:         t.Host,
+		MinVersion:         tls.VersionTLS12,
+		InsecureSkipVerify: true, // #nosec G402 -- verified in VerifyPeerCertificate (system roots or the pinned key)
+		VerifyPeerCertificate: func(rawCerts [][]byte, _ [][]*x509.Certificate) error {
+			return winrmVerifyPeer(t, rawCerts)
+		},
+	}
+}
+
+// winrmInsecure names what is unprotected about a target's transport ("" when it is HTTPS
+// with a verified or pinned certificate).
+func winrmInsecure(t winrmTarget) string {
+	switch {
+	case !t.HTTPS:
+		return "http"
+	case !t.Verify && t.Pin == "":
+		return "unverified"
+	}
+	return ""
+}
+
+// winrmTransportAllowed refuses plain HTTP and unverified HTTPS while winrm_require_tls is on.
+func winrmTransportAllowed(t winrmTarget) error {
+	if !settingBool("winrm_require_tls") {
+		return nil
+	}
+	switch winrmInsecure(t) {
+	case "http":
+		return fmt.Errorf("WinRM over plain HTTP is not allowed here (setting winrm_require_tls): switch the connection to HTTPS 5986 with a verified or pinned certificate")
+	case "unverified":
+		return fmt.Errorf("WinRM over HTTPS without a verified or pinned certificate is not allowed here (setting winrm_require_tls): fetch and pin the certificate in the connection's settings")
+	}
+	return nil
+}
 
 func winrmChannelBindings(cert *x509.Certificate) *ntlmssp.ChannelBindings {
 	h := crypto.SHA256

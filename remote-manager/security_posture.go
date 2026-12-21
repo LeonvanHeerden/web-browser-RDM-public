@@ -89,6 +89,19 @@ func securityPosture(r *http.Request) map[string]interface{} {
 		checks = append(checks, postureCheck{ID: "users_2fa", Kind: "check", Status: st, Count: usersNo2FA})
 	}
 
+	// WinRM connections that would send an NTLM answer to an unverified server.
+	if settingBool("ai_windows") {
+		n, domain := winrmInsecureConnections()
+		st := "ok"
+		if n > 0 {
+			st = "warn"
+		}
+		if domain > 0 {
+			st = "bad"
+		}
+		checks = append(checks, postureCheck{ID: "winrm_insecure", Kind: "check", Status: st, Count: n, Value: strconv.Itoa(domain)})
+	}
+
 	// The key that encrypts stored secrets.
 	keyCheck := postureCheck{ID: "encryption_key", Kind: "check", Status: "ok", Value: "separate"}
 	if os.Getenv("ENCRYPTION_KEY") == "" && os.Getenv("ENCRYPTION_KEY_FILE") == "" {

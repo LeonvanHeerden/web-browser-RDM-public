@@ -74,6 +74,8 @@ var levelRules = []levelRule{
 	{Key: "ai_allow_power", Order: []string{"ask", "off"}, Need: [3]string{"", "off", "off"}},
 	{Key: "ai_auto_until_grant", Order: []string{"1", "0"}, Need: [3]string{"", "0", "0"}},
 	{Key: "ai_mcp_modes", Order: []string{"read_only,ask,auto", "read_only,ask", "read_only"}, Need: [3]string{"", "read_only,ask", "read_only,ask"}},
+	// WinRM never sends an NTLM answer to a server whose certificate was not verified or pinned.
+	{Key: "winrm_require_tls", Order: []string{"0", "1"}, Need: [3]string{"", "1", "1"}},
 	{Key: "ai_mcp_elicitation", Order: []string{"1", "0"}, Need: [3]string{"", "0", "0"}},
 	{Key: "require_step_up", Order: []string{"0", "1"}, Need: [3]string{"", "1", "1"}},
 	{Key: "screen_lock_mode", Order: []string{"browser", "remember", "server"}, Need: [3]string{"", "server", "server"}, Rec: "server"},

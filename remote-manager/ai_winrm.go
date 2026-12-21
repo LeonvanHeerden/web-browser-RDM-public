@@ -61,6 +61,11 @@ func winrmTargetFor(c Connection) (winrmTarget, error) {
 	if mode == "" {
 		return winrmTarget{}, fmt.Errorf("PowerShell remoting (WinRM) is not enabled on this connection")
 	}
+	return winrmTargetForMode(c, mode)
+}
+
+// winrmTargetForMode builds the target of c for mode (http or https) from its saved options.
+func winrmTargetForMode(c Connection, mode string) (winrmTarget, error) {
 	if c.authErr != "" {
 		return winrmTarget{}, fmt.Errorf("%s", c.authErr)
 	}
@@ -69,7 +74,7 @@ func winrmTargetFor(c Connection) (winrmTarget, error) {
 	if err != nil {
 		return winrmTarget{}, fmt.Errorf("invalid host in the connection")
 	}
-	t := winrmTarget{Host: host, HTTPS: mode == "https", Verify: opts["winrm_verify"] == "true", User: c.Username, Password: c.Password, Domain: opts["domain"]}
+	t := winrmTarget{Host: host, HTTPS: mode == "https", Verify: opts["winrm_verify"] == "true", Pin: winrmPinNormalize(opts["winrm_pin"]), User: c.Username, Password: c.Password, Domain: opts["domain"]}
 	t.Port = 5985
 	if t.HTTPS {
 		t.Port = 5986
