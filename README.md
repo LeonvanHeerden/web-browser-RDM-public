@@ -22,7 +22,7 @@ Manage **SSH terminals, SFTP / FTP / FTPS files and RDP / VNC desktops**, Git se
 
 ## What's new in v14.40.1
 
-**Review fixes.** On phones 🔒 Lock and ＋ New window stay on screen again (search, Activity and AI activity move into ⋯). Users who never picked an interface mode start in Advanced, so nothing is hidden after an upgrade. Activity has its own 🧾 icon.
+**Review fixes.** On phones 🔒 Lock and ＋ New window stay on screen again (search, Activity and AI activity move into ⋯). Users who never picked an interface mode start in Advanced, so nothing is hidden after an upgrade. Activity has its own 🧾 icon, and the Bitwarden runtime progress card renders instead of an error.
 
 ## What's new in v14.40.0
 

@@ -2,6 +2,7 @@
 
 ### Fixed
 
+- **Bitwarden runtime progress:** the progress and error card in **Keys & credentials → Bitwarden** showed `ReferenceError: tf is not defined` instead of the steps and log; it now renders.
 - **Phone top bar:** at phone width the search, Activity and AI activity buttons now move into the **⋯** menu as a last resort, so **🔒 Lock** and **＋ New window** stay on screen and no longer overlap (since v14.32.0 Lock was pushed off a 390 px screen).
 
 ### Changed
