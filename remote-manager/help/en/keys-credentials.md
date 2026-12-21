@@ -24,4 +24,4 @@ A credential is one login (user + password or key) used by many connections, for
 
 ## Certificates and Bitwarden
 - An OpenSSH user certificate (also from `opkssh login`) can be saved with a key: **📜 Certificate**.
-- **Bitwarden:** sign in to your vault in **Keys → Bitwarden**, unlock it and choose *Bitwarden SSH key* in a connection; the key is fetched on the server only when logging in.
+- **Bitwarden:** sign in to your vault in **Keys → Bitwarden**, unlock it and choose *Bitwarden SSH key* in a connection; the key is fetched on the server only when logging in. Native builds prepare the official runtime (pinned Node.js and Bitwarden CLI) automatically when an administrator first opens the tab; no terminal or manual installation is needed. Docker already includes the CLI, and `WRM_BITWARDEN_CLI` or a system `bw` still takes precedence.

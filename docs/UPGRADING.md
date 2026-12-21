@@ -2,6 +2,11 @@
 
 In general: replace the executable, AppImage or container image and keep the database and the encryption key. Database changes are additive, so the previous version still starts on the database after an upgrade. The notes below list what changes per version, newest first; see also the [changelog](../CHANGELOG.md).
 
+## Upgrading from v14.38.0
+
+- No database migrations, setting changes or new required permissions. The new admin-only `POST /api/bitwarden/runtime/install` endpoint starts the runtime preparation.
+- On native builds, the first administrator who opens **Keys & credentials → Bitwarden** triggers a one-time automatic download of the pinned Node.js v26.15.1 archive (official nodejs.org, SHA-256 verified) and `@bitwarden/cli@2026.9.1` (npm, install scripts disabled), stored privately in `<DB>.bitwarden/runtime/`. If `WRM_BITWARDEN_CLI` or a system `bw` exists it is still used instead; Docker images already include the CLI and need no download. Set `WRM_BITWARDEN_NPM_REGISTRY` to use an npm mirror.
+
 ## Upgrading from v14.37.0
 
 - No database migrations, setting changes or new endpoints.
