@@ -1,12 +1,26 @@
-## Web Remote Manager PRO v14.36.0 - Simple and Advanced interface mode
+## Web Remote Manager PRO v14.37.0 - Git deployment confidence
 
 ### Added
+
+- **Deployment confidence:** the Git workspace Simple mode opens with summary chips (up to date, update available, needs review/drift, missing, error, unknown, locked), the last check time and a **What runs where** matrix (service, environment, status, deployed version(s), target version/commit, lock owner, drift; **Show** scrolls to the environment card).
+- **Risk summary before a deploy or rollback:** the review modal sums added, changed and removed files across the selected destinations, files excluded by you, warnings/errors, typed confirmation and enabled options (post-deploy command, service restart) live as you change them.
+- Read-only views over the existing environment, plan and history endpoints: no new permission, endpoint or secret; every existing confirmation, lock, backup and rollback rule stays in force.
+
+### Upgrade
+
+Use WRM's update action or replace the executable/container with the matching [v14.37.0](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.37.0) download. See [UPGRADING](docs/UPGRADING.md).
+
+[Full changelog](CHANGELOG.md)
+
+## Included from v14.36.0 - Simple and Advanced interface mode
+
+#### Added
 
 - **Simple / Advanced interface mode:** Simple (default) keeps daily work — terminals, files, deploys, logs, monitoring, Home and Activity — and hides advanced Settings and Admin tabs, raw audit filters and the Git workspace mode switcher; Advanced shows everything. Switch in **Settings → General → Interface mode**, the account menu or the command palette. Nothing is removed: hidden screens are only progressively disclosed.
 - **Per-user preference:** stored on the server (`/api/me/ui/prefs`, key `prefs`) and cached in this browser; no secrets.
 - **Administrator lock:** **Admin → Policies → Appearance → Lock Simple interface mode** (`ui_mode_lock`) forces Simple for everyone and disables the switch; it is a user-experience control, not a security boundary.
 
-### Upgrade
+#### Upgrade
 
 Use WRM's update action or replace the executable/container with the matching [v14.36.0](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.36.0) download. See [UPGRADING](docs/UPGRADING.md).
 
