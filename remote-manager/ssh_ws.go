@@ -417,9 +417,11 @@ func sshHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// ── Run on connect: the start directory bookmark (a cd) and the snippets of the
-	// connection's owner, typed once the prompt is quiet ──
+	// connection's owner, typed once the prompt is quiet. Never in a share session: the
+	// owner's snippets are the owner's, and a member's own snippets do not belong to this
+	// connection either ──
 	autos := []Snippet{}
-	if console == "" && !serial {
+	if console == "" && !serial && acc.Share == nil {
 		if sb, ok := startBookmark(c); ok {
 			autos = append(autos, Snippet{Name: "★ " + sb.Name, Command: sb.Cd, literal: true})
 		}

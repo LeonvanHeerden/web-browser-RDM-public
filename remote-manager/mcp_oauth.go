@@ -81,7 +81,7 @@ func mcpBaseURL(r *http.Request) string {
 		scheme = "https"
 	}
 	host := r.Host
-	if trustProxy {
+	if proxyTrusted(r) {
 		if h := strings.TrimSpace(strings.Split(r.Header.Get("X-Forwarded-Host"), ",")[0]); h != "" {
 			host = h
 		}

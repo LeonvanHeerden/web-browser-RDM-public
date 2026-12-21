@@ -268,11 +268,26 @@ func apiMonitoringHandler(w http.ResponseWriter, r *http.Request) {
 		if cfg.PrivateKey == "" {
 			cfg.PrivateKey = old.PrivateKey
 		}
-		if cfg.APIToken == "" {
+		// The stored API token goes only to the address it was entered for: a changed API
+		// host or scheme needs the token again, so nobody can send it to a server of theirs.
+		if cfg.APIToken == "" && monitorSameAPIOrigin(old.APIURL, cfg.APIURL) {
 			cfg.APIToken = old.APIToken
 		}
 		if err := cfg.normalize(); err != nil {
 			jsonError(w, err.Error(), 400)
+			return
+		}
+		if cfg.Mode == "api" && cfg.APIToken == "" {
+			jsonError(w, "Enter the Zabbix API token again: the API address changed", 400)
+			return
+		}
+		if err := monitorEgressCheck(c, cfg); err != nil {
+			jsonError(w, err.Error(), 400)
+			return
+		}
+		// Changing where WRM connects to, or the token, is a sensitive change.
+		if (cfg.Mode != old.Mode || cfg.Address != old.Address || cfg.APIURL != old.APIURL || cfg.APIToken != old.APIToken) &&
+			!requireStepUp(w, r, "monitor.configure") {
 			return
 		}
 		if _, err := db.Exec(`INSERT INTO monitor_profiles(conn_id,user_id,config,updated_at) VALUES(?,?,?,?) ON CONFLICT(conn_id) DO UPDATE SET config=excluded.config,updated_at=excluded.updated_at`, c.ID, uid, encryptValue(string(jsonMarshal(cfg))), nowRFC()); err != nil {
@@ -467,4 +482,29 @@ func metricNumber(raw string, at string) monitorMetric {
 		return monitorMetric{Error: "not a finite number", At: at}
 	}
 	return monitorMetric{Value: &v, At: at}
+}
+
+// monitorSameAPIOrigin reports whether two Zabbix API URLs have the same scheme and host.
+func monitorSameAPIOrigin(a, b string) bool {
+	ua, ea := url.Parse(strings.TrimSpace(a))
+	ub, eb := url.Parse(strings.TrimSpace(b))
+	return ea == nil && eb == nil && ua.Host != "" && strings.EqualFold(ua.Scheme, ub.Scheme) && strings.EqualFold(ua.Host, ub.Host)
+}
+
+// monitorEgressCheck applies the egress guard to the targets WRM itself connects to: the API
+// URL and a direct agent address without a route. Dials through the connection's SSH client
+// or route run on the target side and stay as they are.
+func monitorEgressCheck(c Connection, cfg monitorConfig) error {
+	switch {
+	case cfg.Mode == "api":
+		if err := guardEgressURL(cfg.APIURL); err != nil {
+			return fmt.Errorf("Zabbix API URL refused: %v", err)
+		}
+	case cfg.Mode == "direct" && !needsRoute(c):
+		h, _, _ := net.SplitHostPort(cfg.Address)
+		if err := guardEgressHost(strings.TrimSuffix(strings.ToLower(h), ".")); err != nil {
+			return fmt.Errorf("agent address refused: %v", err)
+		}
+	}
+	return nil
 }

@@ -39,7 +39,7 @@ import (
 var staticFiles embed.FS
 
 // AppVersion can be overridden at build time with -ldflags "-X main.AppVersion=..."
-var AppVersion = "v14.40.1"
+var AppVersion = "v14.41.0"
 
 const sessionCookieName = "wrm_session"
 
@@ -628,6 +628,7 @@ func serve(stop <-chan struct{}) int {
 	}
 	cleanupReplacedBinary()
 	initDB()
+	logTrustedProxyMode()
 	mdCleanupBuildDirs()
 	loadAppSettings()
 	initServerSecret()

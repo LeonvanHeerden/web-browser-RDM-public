@@ -283,12 +283,88 @@ func migrateStoredSecrets() {
 
 // ─── HTTP HARDENING MIDDLEWARE ───────────────────────
 
-// trustProxy makes WRM use X-Forwarded-For / X-Real-IP / X-Forwarded-Proto from a reverse
-// proxy. Only enable it when WRM is reachable exclusively through that proxy.
-var trustProxy = os.Getenv("WRM_TRUST_PROXY") == "1"
+// trustProxy makes WRM use X-Forwarded-For / X-Real-IP / X-Forwarded-Proto /
+// X-Forwarded-Host from a reverse proxy. WRM_TRUSTED_PROXIES lists the proxies' addresses
+// (comma-separated CIDRs or IPs); the headers are then used only on connections from them.
+// WRM_TRUST_PROXY=1 without a list is the old mode that trusts the headers from anyone: it
+// logs a warning, shows a posture warning, and is refused on Business and Enterprise level.
+var (
+	trustedProxyNets, trustedProxyErr = parseTrustedProxies(os.Getenv("WRM_TRUSTED_PROXIES"))
+	trustProxy                        = os.Getenv("WRM_TRUST_PROXY") == "1" || len(trustedProxyNets) > 0
+)
+
+// parseTrustedProxies reads a comma- or space-separated list of CIDRs or single addresses.
+func parseTrustedProxies(v string) ([]*net.IPNet, error) {
+	var out []*net.IPNet
+	for _, f := range strings.FieldsFunc(v, func(r rune) bool { return r == ',' || r == ' ' || r == ';' }) {
+		if !strings.Contains(f, "/") {
+			ip := net.ParseIP(f)
+			if ip == nil {
+				return nil, fmt.Errorf("WRM_TRUSTED_PROXIES: %q is not an address or CIDR", f)
+			}
+			bits := 128
+			if ip.To4() != nil {
+				ip, bits = ip.To4(), 32
+			}
+			out = append(out, &net.IPNet{IP: ip, Mask: net.CIDRMask(bits, bits)})
+			continue
+		}
+		_, n, err := net.ParseCIDR(f)
+		if err != nil {
+			return nil, fmt.Errorf("WRM_TRUSTED_PROXIES: %q is not an address or CIDR", f)
+		}
+		out = append(out, n)
+	}
+	return out, nil
+}
+
+// trustAnyProxy reports the old WRM_TRUST_PROXY=1 mode without a proxy list.
+func trustAnyProxy() bool { return trustProxy && len(trustedProxyNets) == 0 }
+
+func isTrustedProxyAddr(addr string) bool {
+	ip := net.ParseIP(hostOnly(strings.TrimSpace(addr)))
+	if ip == nil {
+		return false
+	}
+	for _, n := range trustedProxyNets {
+		if n.Contains(ip) {
+			return true
+		}
+	}
+	return false
+}
+
+// proxyTrusted reports whether the forwarding headers of r may be believed: r came from a
+// listed proxy, or WRM_TRUST_PROXY=1 without a list on Home level.
+func proxyTrusted(r *http.Request) bool {
+	if !trustProxy {
+		return false
+	}
+	if len(trustedProxyNets) == 0 {
+		return levelIndex(securityLevel()) == 0
+	}
+	return isTrustedProxyAddr(r.RemoteAddr)
+}
+
+// logTrustedProxyMode explains the proxy mode at start.
+func logTrustedProxyMode() {
+	switch {
+	case trustedProxyErr != nil:
+		log.Printf("WARNING: %v; forwarding headers are not trusted from anyone", trustedProxyErr)
+	case len(trustedProxyNets) > 0:
+		log.Printf("Reverse proxy: forwarding headers trusted only from WRM_TRUSTED_PROXIES (%d range(s))", len(trustedProxyNets))
+	case trustProxy && levelIndex(securityLevel()) > 0:
+		log.Printf("WARNING: WRM_TRUST_PROXY=1 without WRM_TRUSTED_PROXIES is refused at the %s security level; forwarding headers are ignored. Set WRM_TRUSTED_PROXIES to the proxy's address", securityLevel())
+	case trustProxy:
+		log.Printf("WARNING: WRM_TRUST_PROXY=1 trusts X-Forwarded-For / X-Real-IP / X-Forwarded-Proto from every client. Set WRM_TRUSTED_PROXIES to the reverse proxy's address (for example 127.0.0.1 or 10.0.0.5/32)")
+	}
+}
 
 func clientIP(r *http.Request) string {
-	if trustProxy {
+	if !proxyTrusted(r) {
+		return hostOnly(r.RemoteAddr)
+	}
+	if len(trustedProxyNets) == 0 { // old mode: the proxy's own header wins
 		if ip := strings.TrimSpace(r.Header.Get("X-Real-IP")); ip != "" {
 			return hostOnly(ip)
 		}
@@ -296,12 +372,31 @@ func clientIP(r *http.Request) string {
 			parts := strings.Split(xff, ",")
 			return hostOnly(strings.TrimSpace(parts[len(parts)-1]))
 		}
+		return hostOnly(r.RemoteAddr)
+	}
+	// With a list: walk X-Forwarded-For from the right and take the first address that is
+	// not itself a trusted proxy; a client can only prepend to the header, never append.
+	var hops []string
+	for _, h := range r.Header.Values("X-Forwarded-For") {
+		hops = append(hops, strings.Split(h, ",")...)
+	}
+	for i := len(hops) - 1; i >= 0; i-- {
+		h := hostOnly(strings.TrimSpace(hops[i]))
+		if net.ParseIP(h) == nil {
+			break
+		}
+		if !isTrustedProxyAddr(h) {
+			return h
+		}
+	}
+	if ip := hostOnly(strings.TrimSpace(r.Header.Get("X-Real-IP"))); net.ParseIP(ip) != nil {
+		return ip
 	}
 	return hostOnly(r.RemoteAddr)
 }
 
 func isHTTPS(r *http.Request) bool {
-	return r.TLS != nil || (trustProxy && strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https"))
+	return r.TLS != nil || (proxyTrusted(r) && strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https"))
 }
 
 // isPrivateHost reports whether h is a loopback, private (RFC 1918 / ULA) or link-local

@@ -213,7 +213,7 @@ func iceServersFor(r *http.Request, pid string) []map[string]interface{} {
 		host := strings.TrimSpace(getSetting("turn_host"))
 		if host == "" {
 			host = hostOnly(r.Host)
-			if trustProxy && r.Header.Get("X-Forwarded-Host") != "" {
+			if proxyTrusted(r) && r.Header.Get("X-Forwarded-Host") != "" {
 				host = hostOnly(strings.TrimSpace(strings.Split(r.Header.Get("X-Forwarded-Host"), ",")[0]))
 			}
 		}

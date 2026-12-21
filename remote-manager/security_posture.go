@@ -134,6 +134,17 @@ func securityPosture(r *http.Request) map[string]interface{} {
 	}
 	checks = append(checks, postureCheck{ID: "exposed_tunnels", Kind: "check", Status: tunSt, Count: exposedTun, Value: strconv.Itoa(exposedSocks)})
 
+	// Reverse proxy headers: only from listed proxies (WRM_TRUSTED_PROXIES).
+	if trustProxy || trustedProxyErr != nil {
+		st := "ok"
+		if trustedProxyErr != nil {
+			st = "warn"
+		} else if trustAnyProxy() {
+			st = bad(false)
+		}
+		checks = append(checks, postureCheck{ID: "trusted_proxies", Kind: "check", Status: st, Count: len(trustedProxyNets)})
+	}
+
 	// Signed updates and the current version.
 	checks = append(checks, postureCheck{ID: "update_signature", Kind: "check", Status: map[bool]string{true: "ok", false: "warn"}[len(releaseTrustedKeys()) > 0], Count: len(releaseTrustedKeys())})
 	ver := postureCheck{ID: "version", Kind: "check", Status: "ok", Value: AppVersion}

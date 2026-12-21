@@ -5439,11 +5439,11 @@ Object.assign(LANGS.hr, {
   cv_ontop: 'Uvijek na vrhu', cv_hint_add: 'Dodaj addon', cv_hint_add_t: 'Stavi addone poput stanja poslužitelja, opterećenja, sata ili bilješki na canvas pored terminala',
 });
 Object.assign(LANGS.en, {
-  upd_sig: 'Signature', upd_sig_on: 'required ({n} release key(s)): an unsigned or wrongly signed release is refused', upd_sig_off: 'not checked: no release key is known for this repository, only the SHA-256 is verified',
+  upd_sig: 'Signature', upd_sig_on: 'required ({n} release key(s)): an unsigned or wrongly signed release is refused', upd_sig_off: 'no release key is known for this repository: updates are refused unless the administrator allows unsigned updates',
   p_update_signing_keys: 'Release signing keys', p_update_signing_keys_d: 'Extra public keys (wrm-ed25519:…, comma-separated) whose signature of SHA256SUMS.txt a release must carry, for example for your own fork in "Release repository". This project\'s key is built in.', p_update_signing_keys_ph: 'wrm-ed25519:…',
 });
 Object.assign(LANGS.hr, {
-  upd_sig: 'Potpis', upd_sig_on: 'obavezan ({n} ključ(eva) izdanja): nepotpisano ili krivo potpisano izdanje se odbija', upd_sig_off: 'ne provjerava se: za ovaj repozitorij nije poznat ključ izdanja, provjerava se samo SHA-256',
+  upd_sig: 'Potpis', upd_sig_on: 'obavezan ({n} ključ(eva) izdanja): nepotpisano ili krivo potpisano izdanje se odbija', upd_sig_off: 'za ovaj repozitorij nije poznat ključ izdanja: ažuriranje se odbija osim ako administrator ne dopusti nepotpisana ažuriranja',
   p_update_signing_keys: 'Ključevi za potpis izdanja', p_update_signing_keys_d: 'Dodatni javni ključevi (wrm-ed25519:…, odvojeni zarezom) čiji potpis datoteke SHA256SUMS.txt izdanje mora imati, npr. za vlastiti fork u "Repozitorij izdanja". Ključ ovog projekta je ugrađen.', p_update_signing_keys_ph: 'wrm-ed25519:…',
 });
 // v12.6.22: security level and security posture
@@ -5571,7 +5571,7 @@ Object.assign(LANGS.en, {
  "sp_exposed_tunnels_fix": "Let tunnels listen on 127.0.0.1 and use them from the WRM host, or limit the WRM host with a firewall. Turn off \"Users may listen on all interfaces\" (tunnel_bind_any) when nobody needs it.",
  "sp_update_signature": "Signed updates",
  "sp_keys": "{n} release keys",
- "sp_update_signature_why": "With a release key the self-update installs only releases signed by the project; without one it checks the SHA-256 only.",
+ "sp_update_signature_why": "With a release key the self-update installs only releases signed by the project; without one it refuses to update unless unsigned updates are allowed.",
  "sp_update_signature_fix": "Add the project's public release key in Policies → Updates (update_signing_keys), or update to a version that has it built in.",
  "sp_version": "WRM version",
  "sp_version_why": "Newer versions fix security issues.",
@@ -5706,7 +5706,7 @@ Object.assign(LANGS.hr, {
  "sp_exposed_tunnels_fix": "Neka tuneli slušaju na 127.0.0.1 i koristi ih s WRM hosta ili ograniči WRM host vatrozidom. Isključi \"Korisnici smiju slušati na svim sučeljima\" (tunnel_bind_any) kad to nikome ne treba.",
  "sp_update_signature": "Potpisana ažuriranja",
  "sp_keys": "{n} ključeva izdanja",
- "sp_update_signature_why": "S ključem izdanja samoažuriranje instalira samo izdanja koja je potpisao projekt; bez njega provjerava samo SHA-256.",
+ "sp_update_signature_why": "S ključem izdanja samoažuriranje instalira samo izdanja koja je potpisao projekt; bez njega odbija ažuriranje osim ako su nepotpisana ažuriranja dopuštena.",
  "sp_update_signature_fix": "Dodaj javni ključ izdanja projekta u Pravila → Nadogradnje (update_signing_keys) ili ažuriraj na verziju koja ga ima ugrađenog.",
  "sp_version": "Verzija WRM-a",
  "sp_version_why": "Novije verzije popravljaju sigurnosne probleme.",
@@ -7219,6 +7219,20 @@ Object.assign(LANGS.en, {
 Object.assign(LANGS.hr, {
   conn_pin: 'Pričvrsti na vrh', conn_unpin: 'Otkvači', conn_pinned: 'Pričvršćeno', conn_recent: 'Nedavno',
   conn_pin_t: 'Pričvrsti ovu vezu na vrh bočne trake (vidiš samo ti, u ovom pregledniku).',
+});
+Object.assign(LANGS.en, {
+  p_update_allow_unsigned: 'Allow unsigned updates', p_update_allow_unsigned_d: 'Without a trusted release key for the release repository, the self-update is refused. Turn this on only for your own fork without a signing key: the update then checks the SHA-256 alone, and every such update is audited. Always off on Business and Enterprise.',
+  slr_update_allow_unsigned: 'A self-update must be signed with a trusted release key; unsigned updates are not allowed.',
+  sp_trusted_proxies: 'Reverse proxy headers',
+  sp_trusted_proxies_why: 'X-Forwarded-For, X-Real-IP and X-Forwarded-Proto decide the client address and HTTPS. With WRM_TRUST_PROXY=1 and no list, any client can fake them and slip past IP limits and the HTTPS requirement.',
+  sp_trusted_proxies_fix: 'Set WRM_TRUSTED_PROXIES to the reverse proxy address (for example 127.0.0.1 or 10.0.0.5/32) and restart WRM. On Business and Enterprise the headers are ignored until the list is set.',
+});
+Object.assign(LANGS.hr, {
+  p_update_allow_unsigned: 'Dopusti nepotpisana ažuriranja', p_update_allow_unsigned_d: 'Bez pouzdanog ključa izdanja za repozitorij izdanja samoažuriranje se odbija. Uključi ovo samo za vlastiti fork bez ključa za potpis: ažuriranje tada provjerava samo SHA-256, a svako takvo ažuriranje se bilježi u reviziji. Na razinama Business i Enterprise uvijek isključeno.',
+  slr_update_allow_unsigned: 'Samoažuriranje mora biti potpisano pouzdanim ključem izdanja; nepotpisana ažuriranja nisu dopuštena.',
+  sp_trusted_proxies: 'Zaglavlja reverse proxyja',
+  sp_trusted_proxies_why: 'X-Forwarded-For, X-Real-IP i X-Forwarded-Proto određuju adresu klijenta i HTTPS. Uz WRM_TRUST_PROXY=1 bez popisa svaki ih klijent može lažirati i zaobići IP ograničenja i obavezni HTTPS.',
+  sp_trusted_proxies_fix: 'Postavi WRM_TRUSTED_PROXIES na adresu reverse proxyja (npr. 127.0.0.1 ili 10.0.0.5/32) i ponovno pokreni WRM. Na razinama Business i Enterprise zaglavlja se zanemaruju dok popis nije postavljen.',
 });
 function t(k) { return (LANGS[currentLang] && LANGS[currentLang][k]) || (LANGS.en && LANGS.en[k]) || k; }
 function applyLang() {
@@ -10710,7 +10724,7 @@ const POLICY_GROUPS = {
     ['pg_proxies', ['proxies']],
     ['pg_git', ['git_enabled', 'git_checks', 'git_check_interval_minutes', 'git_backup_words', 'git_check_parallel', 'git_check_per_server', 'git_update', 'git_upgrade', 'git_rollback', 'git_restart', 'git_install', 'git_medium', 'medium_docker_install', 'medium_host_ca', 'medium_ca_file', 'medium_log_output', 'medium_native', 'medium_default_engine', 'medium_build_user', 'medium_command_timeout', 'medium_transfer_timeout', 'git_transfer', 'git_gitignore_mr', 'git_schedule_grace_minutes']],
     ['pg_tunnels', ['tunnels_enabled', 'tunnel_users', 'tunnel_bind_any', 'tunnel_remote_forward', 'tunnel_idle_minutes']],
-    ['pg_updates', ['update_check', 'update_repo', 'update_signing_keys', 'update_proxy', 'self_update']],
+    ['pg_updates', ['update_check', 'update_repo', 'update_signing_keys', 'update_allow_unsigned', 'update_proxy', 'self_update']],
     ['pg_audit', ['audit_enabled', 'audit_retention_days', 'file_edit_history', 'file_edit_max_kb']],
     ['pg_mail', ['mail_security_notices', 'user_email_self', 'password_reset_mail', 'registration_verify_email']],
     ['pg_alerts', ['alert_failed_signins', 'alert_failed_signins_minutes', 'alert_break_glass', 'alert_new_admin', 'alert_secret_reveal', 'alert_ai_full_access', 'alert_audit_off', 'alert_cli_reset']],

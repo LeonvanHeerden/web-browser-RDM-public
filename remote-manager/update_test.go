@@ -102,7 +102,9 @@ func newUpdateEnv(t *testing.T) *updateEnv {
 	restartHook = func(target string) { e.restarts <- target }
 	inContainer = func() bool { return false }
 	setSetting("update_repo", "demo/wrm")
+	setSetting("update_allow_unsigned", "1") // demo/wrm has no release key
 	t.Cleanup(func() {
+		setSetting("update_allow_unsigned", "0")
 		githubAPIBase, AppVersion, selfExecutable, restartHook, inContainer = oldBase, oldVersion, oldExe, oldHook, oldContainer
 		setSetting("update_repo", defaultUpdateRepo)
 		setSetting("self_update", "admins")
@@ -270,6 +272,9 @@ func TestSelfUpdateFromFakeGitHub(t *testing.T) {
 	}
 	if updateAuditCount("system.update_rollback", "v11.7.0") == 0 {
 		t.Fatal("rollback not audited")
+	}
+	if updateAuditCount("system.update_unsigned", "v11.8.0") == 0 {
+		t.Fatal("unsigned update not audited")
 	}
 	e.noLeftovers()
 }
