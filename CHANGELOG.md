@@ -1,3 +1,15 @@
+## [14.39.0] - 2026-12-21
+
+### Added
+- **Seamless managed Bitwarden runtime (no manual CLI installation).** Native builds now prepare the official Bitwarden CLI automatically on first use instead of asking the user to install `bw` on the server (`remote-manager/bitwarden_runtime.go`, `static/bitwarden_runtime.js`, `static/index.html`):
+  - When an administrator opens **Keys & credentials → Bitwarden** and neither `WRM_BITWARDEN_CLI` nor a `bw` on PATH is present, WRM downloads the pinned official Node.js archive (v26.15.1, per OS/arch, verified against its pinned SHA-256), extracts only node and npm, installs the pinned `@bitwarden/cli@2026.9.1` with lifecycle scripts disabled, verifies the CLI starts, and stores the private runtime under `<DB>.bitwarden/runtime`. The panel shows preparation progress and then the normal vault login; no terminal, SSH or manual installation is needed.
+  - `GET /api/bitwarden` now includes `runtime` status (supported, installed, installing, error, log); new admin-only `POST /api/bitwarden/runtime/install` starts preparation once and is audited (`bitwarden.runtime_install_requested`, `bitwarden.runtime_installed` / `bitwarden.runtime_failed`). `WRM_BITWARDEN_CLI` and a system `bw` still take precedence (Docker images already include the CLI). `WRM_BITWARDEN_NPM_REGISTRY` overrides the npm registry for mirrors.
+  - The SSH key still stays only in Bitwarden and is fetched on demand for connections; the vault cache remains encrypted with the WRM key and unlock session keys stay in memory. Existing Bitwarden policy, idle timeout, cache sealing and permission checks are unchanged.
+- Help `keys-credentials` (en/hr), `README`, `CHANGELOG`, `RELEASE_NOTES`, `UPGRADING` updated; version 14.39.0.
+
+### Tests
+- `remote-manager/bitwarden_runtime_test.go` (platform asset table and pins, traversal rejection, tar.gz and zip extraction whitelists, override precedence); `tools/test-bitwarden-runtime.js` (preparing/failed/unsupported states, admin hint, automatic install trigger and polling, translations and wiring).
+
 ## [14.38.0] - 2026-12-21
 
 ### Added

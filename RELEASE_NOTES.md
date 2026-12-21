@@ -1,12 +1,26 @@
-## Web Remote Manager PRO v14.38.0 - Addon health, trust and permissions
+## Web Remote Manager PRO v14.39.0 - Seamless Bitwarden runtime
 
 ### Added
+
+- **Automatic managed Bitwarden runtime:** on native builds the first administrator who opens **Keys & credentials → Bitwarden** no longer installs anything manually: WRM downloads the pinned official Node.js archive (SHA-256 verified), extracts only node and npm, installs `@bitwarden/cli@2026.9.1` with lifecycle scripts disabled, verifies the CLI starts and keeps the private runtime in `<DB>.bitwarden/runtime`; the tab shows progress and then the normal vault login.
+- **Status and API:** `GET /api/bitwarden` includes `runtime` (supported, installed, installing, error, log); admin-only `POST /api/bitwarden/runtime/install` starts preparation once and is audited. `WRM_BITWARDEN_CLI` and a system `bw` still win; Docker images already include the CLI; `WRM_BITWARDEN_NPM_REGISTRY` selects an npm mirror.
+- SSH keys remain only in Bitwarden and are fetched on demand for connections; the cache stays sealed with the WRM key and unlock sessions stay in memory.
+
+### Upgrade
+
+Use WRM's update action or replace the executable/container with the matching [v14.39.0](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.39.0) download. See [UPGRADING](docs/UPGRADING.md).
+
+[Full changelog](CHANGELOG.md)
+
+## Included from v14.38.0 - Addon health, trust and permissions
+
+#### Added
 
 - **Addon health and trust summary:** **Settings → Addons** for administrators shows counts of OK, disabled, awaiting approval, warning and error addons, plus addons that need attention with a short reason (last background-check error, paused checks or an update asking for more permissions).
 - **Per addon card:** install source badge (Local program offer, Community library or Uploaded archive), status pill (OK, Disabled, Needs approval, Warning, Error), plain-language capability tooltips, a collapsible **Permissions** list in words, and background-check health (passing jobs, last run, last error) where the addon declares jobs.
 - Read-only over the existing addon list and `instances/{id}/jobs` endpoint; no new endpoint, permission, migration or secret. Install, enable, disable, remove, approval sheets and job controls are unchanged.
 
-### Upgrade
+#### Upgrade
 
 Use WRM's update action or replace the executable/container with the matching [v14.38.0](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.38.0) download. See [UPGRADING](docs/UPGRADING.md).
 
