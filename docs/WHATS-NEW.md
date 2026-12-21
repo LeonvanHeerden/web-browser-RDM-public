@@ -2,6 +2,10 @@
 
 The [README](../README.md) shows the five latest versions. Earlier highlights are kept here, newest first; every change is in the [changelog](../CHANGELOG.md), and upgrade notes per version are in [UPGRADING.md](UPGRADING.md).
 
+## What's new in v14.32.0
+
+**Activity Center.** A new **Activity** panel and top-bar button collect background work in one view: **Running now** (active AI sessions, connected AI apps, a running Git check, a file transfer), **Needs attention** (waiting approvals, failed AI sessions, Git checks that finished with errors) and **History** (recent AI sessions, Git checks and transfers with a kind filter). **Open** jumps to the normal session, transcript, approval inbox, Git workspace or AI live view; the Activity Center never starts, cancels or retries work on its own, and Git check/transfer history stays per user in this browser.
+
 ## What's new in v14.31.0
 
 **Pinned and recent connections.** Click the star on a connection (or right-click → **Pin to top**) to keep it in a **Pinned** section at the top of the sidebar, and the **Recent** section lists the connections you opened last, including those opened from the command palette. Both follow the active search, tag and down-only filters and are remembered per user in this browser only.

@@ -2,6 +2,11 @@
 
 In general: replace the executable, AppImage or container image and keep the database and the encryption key. Database changes are additive, so the previous version still starts on the database after an upgrade. The notes below list what changes per version, newest first; see also the [changelog](../CHANGELOG.md).
 
+## Upgrading from v14.36.0
+
+- No database migrations, setting changes or new endpoints.
+- The Git workspace Simple mode now shows the **Deployment confidence** card (summary chips, what-runs-where matrix, Show link) and the deploy review shows a live **Risk summary**. They only read the existing environment, plan and history endpoints; permissions, confirmations, locks, backups and rollback rules are unchanged.
+
 ## Upgrading from v14.35.0
 
 - New setting `ui_mode_lock` (bool, default off): **Admin → Policies → Appearance → Lock Simple interface mode** forces Simple for everyone and disables the switch.

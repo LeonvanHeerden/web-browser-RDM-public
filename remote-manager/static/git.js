@@ -833,6 +833,32 @@ Object.assign(LANGS.hr, {
   mc_git_stop_confirm: 'Prestati koristiti Git kopiju? WRM briše svoju kopiju i vraća se na uvezeni deploy-config.', mc_git_stop_confirm_changes: 'Prestati koristiti Git kopiju? Njezine lokalne izmjene se gube: WRM briše kopiju i vraća se na uvezeni deploy-config.', mc_git_stopped: 'WRM opet koristi uvezeni deploy-config.',
   gm_op_config_pull: 'povlačenje deploy-configa', gm_op_config_push: 'push deploy-configa',
 });
+// Deployment confidence (v14.37.0, UX-08): one-screen summary and matrix of what runs where,
+// plus a risk summary in the deploy review.
+Object.assign(LANGS.en, {
+  gc_title: 'Deployment confidence', gc_summary: '{n} environments · {s} services',
+  gc_ok: 'Up to date', gc_update: 'Update available', gc_review: 'Needs review', gc_missing: 'Not installed',
+  gc_unknown: 'Unknown', gc_error: 'Error', gc_locked: 'Locked', gc_locked_dest: 'Locked by {u}',
+  gc_last_check: 'Last check: {t}', gc_reading: 'Reading servers…',
+  gc_matrix_title: 'What runs where', gc_col_service: 'Service', gc_col_env: 'Environment', gc_col_status: 'Status',
+  gc_col_deployed: 'Deployed', gc_col_target: 'Target', gc_col_lock: 'Lock / drift', gc_show: 'Show', gc_drift: 'Servers differ',
+  gc_risk_title: 'Risk summary', gc_risk_files: '{a} added · {c} changed · {r} removed across {n} destination(s)',
+  gc_risk_excluded: '{n} excluded by you', gc_risk_confirm: 'Typed confirmation required',
+  gc_risk_options: 'Options: {x}', gc_risk_none: 'No file changes on the selected destinations',
+  gc_risk_opt_post: 'post-deploy command', gc_risk_opt_restart: 'service restart', gc_risk_block: '{n} warning(s) or error(s)',
+});
+Object.assign(LANGS.hr, {
+  gc_title: 'Pouzdanost isporuke', gc_summary: '{n} okruženja · {s} servisa',
+  gc_ok: 'Ažurno', gc_update: 'Dostupno ažuriranje', gc_review: 'Treba pregled', gc_missing: 'Nije instalirano',
+  gc_unknown: 'Nepoznato', gc_error: 'Greška', gc_locked: 'Zaključano', gc_locked_dest: 'Zaključao {u}',
+  gc_last_check: 'Zadnja provjera: {t}', gc_reading: 'Čitam poslužitelje…',
+  gc_matrix_title: 'Što radi gdje', gc_col_service: 'Servis', gc_col_env: 'Okruženje', gc_col_status: 'Stanje',
+  gc_col_deployed: 'Isporučeno', gc_col_target: 'Cilj', gc_col_lock: 'Zaključavanje / razlika', gc_show: 'Prikaži', gc_drift: 'Poslužitelji se razlikuju',
+  gc_risk_title: 'Sažetak rizika', gc_risk_files: '{a} novo · {c} izmijenjeno · {r} uklonjeno na {n} odredišta',
+  gc_risk_excluded: '{n} isključeno od tebe', gc_risk_confirm: 'Potrebna je upisana potvrda',
+  gc_risk_options: 'Opcije: {x}', gc_risk_none: 'Nema promjena datoteka na odabranim odredištima',
+  gc_risk_opt_post: 'naredba nakon isporuke', gc_risk_opt_restart: 'ponovno pokretanje servisa', gc_risk_block: '{n} upozorenja ili greške',
+});
 (function () {
   const G = {state: null, tab: 'overview', f: {state: '', env: '', folder: '', dir: '', tag: '', q: '', app: '', conn: ''}, onlyChanges: true, busy: false, sel: new Set(),
     checkVMD: (() => { try { return localStorage.getItem('wrm_git_check_vmd') === '1'; } catch (_) { return false; } })()};
@@ -4102,7 +4128,7 @@ Object.assign(LANGS.hr, {
     let html = `<div class="gs-wrap"><div class="hint-box">${esc(t('gs_intro'))}</div>
       <div class="g-bar" style="margin-bottom:10px"><button class="btn-sec btn-sm" onclick="gitWorkspace.simpleRefresh()">↻ ${esc(t('gs_refresh'))}</button><button class="btn-sec btn-sm" onclick="gitWorkspace.showFunctionality()">${esc(t('git_tab_functionality'))}</button>${vmdBox()}</div>`;
     if (!ov) return html + `<div class="hint-box">⏳</div></div>`;
-    if (ov.services.length) html += simpleFilterHTML();
+    if (ov.services.length) html += simpleFilterHTML() + `<div id="gs-confidence">${simpleConfidenceHTML()}</div>`;
     const cards = ov.services.flatMap(s => s.envs.map(e => `<div class="g-card gs-card" id="${sKey(s.app, e.name)}">${simpleCardHTML(s.app, e)}</div>`));
     if ((ov.auto || 0) > 0) html += `<div class="hint-box"><div>${esc(tf('gs_auto_n', {n: ov.auto}))} ${esc(t('gs_auto_h'))}</div>${can('update') ? `<div class="g-btns" style="margin-top:6px"><button class="btn-sec btn-sm" onclick="gitWorkspace.simpleAdopt()">${esc(t('gs_auto_save'))}</button></div>` : ''}</div>`;
     const empty = `<div class="hint-box">${esc(t('gs_none'))}${(G.state || {}).can_check ? `<div class="g-btns" style="margin-top:6px"><button class="btn-sec btn-sm" onclick="gitWorkspace.check()">${esc(t('gs_find'))}</button></div>` : ''}</div>`;
@@ -4184,6 +4210,116 @@ Object.assign(LANGS.hr, {
     return known.every(same) ? 'ok' : 'update';
   }
 
+  // Deployment confidence (v14.37.0): counts, matrix rows and plan risk summary, kept pure
+  // so the node tests can check them without a browser.
+  function confidenceSummary(ov, cells) {
+    const c = {ok: 0, update: 0, review: 0, missing: 0, unknown: 0, error: 0, total: 0, locked: 0, checked: 0};
+    for (const s of ((ov && ov.services) || [])) for (const e of (s.envs || [])) {
+      c.total++;
+      const cell = cells && cells[envKey(s.app, e.name)];
+      const st = !cell ? 'unknown' : cell.error ? 'error' : cell.data ? simpleStatus(cell.data) : 'unknown';
+      c[st]++;
+      if (cell && cell.checkedAt) c.checked++;
+      const dests = (cell && cell.data && cell.data.dests) || [];
+      if (dests.some(x => x && x.lock)) c.locked++;
+    }
+    return c;
+  }
+  function confidenceRows(ov, cells) {
+    const rows = [];
+    for (const s of ((ov && ov.services) || [])) for (const e of (s.envs || [])) {
+      const cell = cells && cells[envKey(s.app, e.name)];
+      const d = cell && cell.data;
+      const st = !cell ? 'unknown' : cell.error ? 'error' : d ? simpleStatus(d) : 'unknown';
+      const dests = (d && d.dests) || [];
+      const deployed = [...new Set(dests.map(x => (x.detected && x.detected.version) || (x.current && x.current.version) || x.version_md || '').filter(Boolean))];
+      const tg = (d && d.target) || {};
+      const target = tg.version ? (tg.version + (tg.commit ? ' ' + sh10(tg.commit) : '')) : '';
+      const lock = dests.find(x => x && x.lock);
+      rows.push({app: s.app, env: e.name, status: st, deployed, target, lock: lock ? (lock.lock.user || '?') : '',
+        lockFrom: lock ? (lock.lock.from || '') : '', drift: !!(d && d.drift), checked: (cell && cell.checkedAt) || 0});
+    }
+    return rows;
+  }
+  function simplePlanRisk(plan, selected, opts, excludedCount) {
+    const r = {added: 0, changed: 0, removed: 0, destinations: (selected || []).length, excluded: excludedCount || 0, warnings: 0, errors: 0, confirm: !!(plan && plan.confirm), options: []};
+    for (const d of (selected || [])) {
+      const c = (d && d.counts) || {};
+      r.added += Number(c.new || c.added || 0);
+      r.changed += Number(c.changed || 0) + Number(c.eol || 0);
+      r.removed += Number(c.removed || 0);
+      r.warnings += (d.warnings || []).length;
+      r.errors += (d.errors || []).length;
+    }
+    r.errors += (plan && plan.errors || []).length;
+    if (opts && opts.post && plan && plan.post_deploy) r.options.push('post');
+    if (opts && opts.restart) r.options.push('restart');
+    return r;
+  }
+  function simpleConfidenceHTML() {
+    const ov = E.ov;
+    if (!ov || !ov.services || !ov.services.length) return '';
+    const sum = confidenceSummary(ov, E.cells), rows = confidenceRows(ov, E.cells);
+    const chip = (key, n, cls) => n ? `<span class="g-st s-${cls}" style="font-size:11px;padding:3px 7px">${esc(t('gc_' + key))}: ${n}</span>` : '';
+    const chips = [chip('ok', sum.ok, 'ok'), chip('update', sum.update, 'update'), chip('review', sum.review, 'review'),
+      chip('missing', sum.missing, 'review'), chip('error', sum.error, 'error'), chip('unknown', sum.unknown, 'unknown'),
+      sum.locked ? `<span class="g-st s-review" style="font-size:11px;padding:3px 7px">${esc(t('gc_locked'))}: ${sum.locked}</span>` : ''].filter(Boolean).join('');
+    const last = rows.map(r => r.checked).filter(Boolean).sort((a, b) => b - a)[0];
+    const body = rows.map(r => {
+      const cls = {ok: 'ok', update: 'update', review: 'review', missing: 'review', unknown: 'unknown', error: 'error'}[r.status] || 'unknown';
+      const key = sKey(r.app, r.env);
+      const lock = r.lock ? `<span class="g-q">${esc(tf('gc_locked_dest', {u: r.lock}))}</span>` : '';
+      const drift = r.drift ? `<span class="g-st s-review">${esc(t('gc_drift'))}</span>` : '';
+      return `<tr><td><b>${esc(r.app)}</b></td><td><span class="g-env">${esc(r.env)}</span></td>
+        <td><span class="g-st s-${cls}">${esc(t('gc_' + r.status))}</span></td>
+        <td class="g-mono">${esc(r.deployed.join(', ') || '—')}</td><td class="g-mono g-mut">${esc(r.target || '—')}</td>
+        <td>${lock} ${drift}</td><td><button class="btn-sec btn-sm" data-gs-jump="${esc(key)}">${esc(t('gc_show'))}</button></td></tr>`;
+    }).join('');
+    return `<div class="g-card" style="margin-bottom:10px">
+      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap"><h3 style="margin:0">${esc(t('gc_title'))}</h3>
+        <span class="g-mut">${esc(tf('gc_summary', {n: sum.total, s: ov.services.length}))}</span><span class="g-sp" style="flex:1"></span>
+        <span class="g-mut">${last ? esc(tf('gc_last_check', {t: fmtTime(new Date(last).toISOString())})) : esc(t('gc_reading'))}</span></div>
+      <div style="display:flex;flex-wrap:wrap;gap:6px;margin:8px 0">${chips}</div>
+      <details open><summary><b>${esc(t('gc_matrix_title'))}</b></summary>
+        <div class="g-scroll"><table class="g-where"><thead><tr><th>${esc(t('gc_col_service'))}</th><th>${esc(t('gc_col_env'))}</th>
+        <th>${esc(t('gc_col_status'))}</th><th>${esc(t('gc_col_deployed'))}</th><th>${esc(t('gc_col_target'))}</th>
+        <th>${esc(t('gc_col_lock'))}</th><th></th></tr></thead><tbody>${body}</tbody></table></div></details></div>`;
+  }
+  function simplePaintConfidence() {
+    const el = $('gs-confidence');
+    if (!el || G.mode !== 'simple') return;
+    el.innerHTML = E.ov && E.ov.services && E.ov.services.length ? simpleConfidenceHTML() : '';
+    if (!el.querySelectorAll) return;
+    el.querySelectorAll('[data-gs-jump]').forEach(b => { b.onclick = () => {
+      const card = $(b.dataset.gsJump);
+      if (!card) return;
+      card.scrollIntoView({behavior: 'smooth', block: 'start'});
+      const old = card.style.outline; card.style.outline = '2px solid var(--accent)';
+      setTimeout(() => { card.style.outline = old; }, 1200);
+    }; });
+  }
+  function simpleCurrentOpts() {
+    return {post: !!($('gs-post') || {}).checked, restart: !!($('gs-restart') || {}).checked};
+  }
+  function simpleRiskHTML(plan, selected, opts, excludedCount) {
+    const r = simplePlanRisk(plan, selected, opts, excludedCount), parts = [];
+    if (r.added || r.changed || r.removed) parts.push(esc(tf('gc_risk_files', {a: r.added, c: r.changed, r: r.removed, n: r.destinations})));
+    else if (r.destinations) parts.push(esc(t('gc_risk_none')));
+    if (r.excluded) parts.push(esc(tf('gc_risk_excluded', {n: r.excluded})));
+    if (r.warnings || r.errors) parts.push(esc(tf('gc_risk_block', {n: r.warnings + r.errors})));
+    if (r.confirm) parts.push(esc(t('gc_risk_confirm')));
+    const optLabel = r.options.map(x => t('gc_risk_opt_' + x)).join(', ');
+    if (optLabel) parts.push(esc(tf('gc_risk_options', {x: optLabel})));
+    return `<div class="hint-box" style="margin:6px 0"><b>${esc(t('gc_risk_title'))}</b>: ${parts.join(' · ') || '—'}</div>`;
+  }
+  function simplePaintRisk() {
+    const el = $('gs-risk');
+    if (!el || !S.plan) return;
+    const selected = S.plan.dests.filter(d => S.destinations.has(d.index));
+    el.innerHTML = simpleRiskHTML(S.plan, selected, simpleCurrentOpts(), S.excluded.size);
+  }
+  function simpleRiskUpdate() { simplePaintRisk(); }
+
   function simpleCardHTML(app, e) {
     const c = E.cells[envKey(app, e.name)];
     const a = `'${esc(app)}','${esc(e.name)}'`;
@@ -4242,7 +4378,7 @@ Object.assign(LANGS.hr, {
       S.pending.delete(k);
       const el = G.mode === 'simple' && $(sKey(app, env)), e = envOf(app, env);
       if (el && e) el.innerHTML = simpleCardHTML(app, e);
-      if (G.mode === 'simple') simpleApplyFilters();
+      if (G.mode === 'simple') { simplePaintConfidence(); simpleApplyFilters(); }
       return next();
     };
     for (let n = 0; n < 3; n++) next();
@@ -4290,6 +4426,7 @@ Object.assign(LANGS.hr, {
     const o = S.opts || {};
     modal(`<h3>${esc(tf('gs_title_' + kind, {app, env}))}</h3>
       <div class="gs-from-to">${esc(tf('gs_from_to', {from: fromV, to: tg.version || p.ref_name || '—'}))} <span class="g-mono g-mut">${esc(sh10(tg.commit))}</span></div>
+      <div id="gs-risk"></div>
       ${(p.errors || []).map(x => `<div class="hint-box bad">${esc(x)}</div>`).join('')}
       <div id="gs-dest-count" class="g-mut">${esc(tf('gs_destinations_selected', {n: selectedDests.length, total: p.dests.length}))}</div>
       <div class="gs-destinations"><b>${esc(t('gs_deploy_destinations'))}</b>${p.dests.map(d => `<label class="g-opt"><input type="checkbox" data-index="${d.index}" ${S.destinations.has(d.index) ? 'checked' : ''} ${(d.errors || []).length ? 'disabled' : ''} onchange="gitWorkspace.simpleDestination(${d.index},this.checked)"><span>${esc(hn(d.server))} <span class="g-mono g-mut">${esc(d.path)}</span>${(d.errors || []).length ? ` · ${esc(t('gs_status_error'))}` : ''}</span></label>`).join('')}</div>
@@ -4302,14 +4439,15 @@ Object.assign(LANGS.hr, {
         <div class="g-bar" style="margin-top:6px"><input id="gs-ref" value="${esc(p.ref || '')}" placeholder="${esc(t('genv_ref_ph'))}" style="flex:1 1 200px"><button class="btn-sec btn-sm" onclick="gitWorkspace.simpleRecompare()">↻ ${esc(t('gs_compare'))}</button></div>
         <div class="g-mut">${esc(t('gs_other_h'))}</div></details>
       ${p.post_deploy || can('restart') ? `<div class="g-card"><h3>${esc(t('gs_options'))}</h3>
-        ${p.post_deploy ? `<label class="g-opt"><input type="checkbox" id="gs-post" ${o.post ? 'checked' : ''}><span>${esc(t('genv_run_post'))} <code class="g-mono">${esc(p.post_deploy)}</code></span></label>` : ''}
-        ${can('restart') ? `<label class="g-opt"><input type="checkbox" id="gs-restart" ${o.restart ? 'checked' : ''}><span>${esc(t('genv_restart'))}</span></label>` : ''}</div>` : ''}
+        ${p.post_deploy ? `<label class="g-opt"><input type="checkbox" id="gs-post" ${o.post ? 'checked' : ''} onchange="gitWorkspace.simpleRiskUpdate()"><span>${esc(t('genv_run_post'))} <code class="g-mono">${esc(p.post_deploy)}</code></span></label>` : ''}
+        ${can('restart') ? `<label class="g-opt"><input type="checkbox" id="gs-restart" ${o.restart ? 'checked' : ''} onchange="gitWorkspace.simpleRiskUpdate()"><span>${esc(t('genv_restart'))}</span></label>` : ''}</div>` : ''}
       <div id="gs-blocked" class="hint-box bad" style="${blocked ? '' : 'display:none'}">${esc(t('gs_blocked'))}</div>
       ${p.confirm ? `<div class="g-conf"><label>${esc(tf('genv_type_env', {env}))}</label><input id="gs-conf" autocomplete="off"></div>` : ''}
       <div class="g-btns"><button class="btn-sec" onclick="gitWorkspace.closeModal()">${esc(t('git_cancel'))}</button>
         <button id="gs-start" class="btn-danger gs-go" ${blocked || p.confirm ? 'disabled' : ''}>${esc(t('gs_start_' + kind))}</button></div>`);
     if (p.confirm) $('gs-conf').oninput = simpleUpdateStartButton;
     $('gs-start').onclick = () => simpleStart(kind);
+    simplePaintRisk();
   }
   function simpleFilesHTML(p) {
     const byPath = new Map();
@@ -4331,6 +4469,7 @@ Object.assign(LANGS.hr, {
     if (!path || S.submitting) return;
     if (include) S.excluded.delete(path); else S.excluded.add(path);
     const count = $('gs-excluded-count'); if (count) count.textContent = tf('genv_n_excluded', {n: S.excluded.size});
+    simplePaintRisk();
   }
   function simpleDestination(index, selected) {
     index = Number(index);
@@ -4338,6 +4477,7 @@ Object.assign(LANGS.hr, {
     if (selected) S.destinations.add(index); else S.destinations.delete(index);
     const p = S.plan, count = $('gs-dest-count');
     if (p && count) count.textContent = tf('gs_destinations_selected', {n: S.destinations.size, total: p.dests.length});
+    simplePaintRisk();
     simpleUpdateStartButton();
   }
   function simpleUpdateStartButton() {
@@ -4498,7 +4638,7 @@ Object.assign(LANGS.hr, {
 
   let qTimer = null;
   window.gitWorkspace = { monitoringMount, functionalityFilter, functionalityReset, functionalityToggle, functionalityExpand,
-    open, close, configProfiles, configProfileCheck, configProfileDelete, configProfileNew, configProfileSave, configProfileFilter, mediumQuickSetup, mediumUpload, mediumAction, mediumDockerInstall, mediumActivity, mediumRow, mediumToggleLog, nativeLoad, nativeProject, nativeBuild, nativeBuildDraft, nativeBuildSave, nativeEnv, nativeLink, nativePlan, nativeEngine, nativeReplan, nativeDeploy, nativeCancel, nativeHistory, nativeRollback, nativeLockRelease, nativeDiff, nativeConfig, mcOpen, mcNew, mcSave, mcDelete, mcClose, mcGitPull, mcGitPush, mcGitStop, mediumRefresh, mediumSettings, mediumSaveSettings, showFunctionality, configuration, tab: setTab, setGitMode, setCheckVMD, simpleRefresh, simpleAdopt, simplePlan, simpleRecompare, simpleRollback, simpleFilter, simpleClearFilters, simpleExclude, simpleDestination, simpleRollbackDestination, check, refresh, details, diff, forget, sel, clearSel, setStale, checkIds, checkSel, checkVisible, checkStale, cancelCheck,
+    open, close, configProfiles, configProfileCheck, configProfileDelete, configProfileNew, configProfileSave, configProfileFilter, mediumQuickSetup, mediumUpload, mediumAction, mediumDockerInstall, mediumActivity, mediumRow, mediumToggleLog, nativeLoad, nativeProject, nativeBuild, nativeBuildDraft, nativeBuildSave, nativeEnv, nativeLink, nativePlan, nativeEngine, nativeReplan, nativeDeploy, nativeCancel, nativeHistory, nativeRollback, nativeLockRelease, nativeDiff, nativeConfig, mcOpen, mcNew, mcSave, mcDelete, mcClose, mcGitPull, mcGitPush, mcGitStop, mediumRefresh, mediumSettings, mediumSaveSettings, showFunctionality, configuration, tab: setTab, setGitMode, setCheckVMD, simpleRefresh, simpleAdopt, simplePlan, simpleRecompare, simpleRollback, simpleFilter, simpleClearFilters, simpleExclude, simpleDestination, simpleRollbackDestination, simpleRiskUpdate, _confidenceSummary: confidenceSummary, _confidenceRows: confidenceRows, _planRisk: simplePlanRisk, check, refresh, details, diff, forget, sel, clearSel, setStale, checkIds, checkSel, checkVisible, checkStale, cancelCheck,
     viewFile, fileFilter, fileDir, fileSearch, diffMode: setMode, addInstall, editApp, delApp, suggest, importCatalog, exportCatalog, exportBundle,
     update, upgrade, rollback, restart, stamp, install, transfer,
     actView, actLoad, actFilter, actCSV, histLoad, histFilter, histCSV, whereLoad, whereFilter, whereCSV,

@@ -1,3 +1,15 @@
+## [14.37.0] - 2026-12-21
+
+### Added
+- **Git deployment confidence MVP (UX-08).** The Git workspace Simple mode (`static/git.js`) now opens with a **Deployment confidence** card above the environment cards:
+  - **Summary chips** count environments by state (up to date, update available, needs review including drift/mixed files, not installed, error, unknown, locked), services and the last check time.
+  - **What runs where** matrix with one row per service environment: status badge, deployed version(s), target version and commit, lock owner and drift, and a **Show** button that scrolls to the environment card and highlights it. Chips and matrix update as each environment is read and on **Refresh**.
+  - **Risk summary** in the deploy review modal: added / changed / removed files across the selected destinations, excluded files, warnings or errors, typed confirmation requirement and enabled options (post-deploy command, service restart) update live as destinations, exclusions and options change. All existing server-side checks, confirmations, locks, backups and rollback rules remain in force; no new endpoint or permission and no secrets in the views.
+- New help articles `git-confidence` (en/hr) and `docs/HELP.md` row; `README`, `CHANGELOG`, `RELEASE_NOTES`, `UPGRADING` updated; version 14.37.0.
+
+### Tests
+- `tools/test-git-confidence.js` (status/lock/check summary counts, matrix rows with deployed/target/lock/drift, plan risk aggregation with selected destinations and options, en/hr translations and UI hooks).
+
 ## [14.36.0] - 2026-12-20
 
 ### Added
