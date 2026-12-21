@@ -1,3 +1,17 @@
+## [14.40.1] - 2026-12-21
+
+### Fixed
+- **Bitwarden runtime card.** `static/bitwarden_runtime.js` called a global `tf()` that `index.html` does not define, so the progress and failed cards showed `ReferenceError: tf is not defined` instead of the progress; the file now has its own helper and the test no longer provides one.
+- **Settings → Addons with an installed addon.** `static/addon_health.js` called a global `tf()` that `index.html` does not define, so the page stayed on `…` as soon as an addon was installed; the file now has its own helper and the test no longer provides one.
+- **Phone top bar.** `fitTopBar` moves `btn-palette`, `btn-activity` and `btn-ai-act` into the ⋯ menu as a last resort (`TB_OVERFLOW_LAST`, after every label level), so Lock and New window stay on a 390 px screen instead of overlapping or leaving it. Wider screens are unchanged.
+
+### Changed
+- **Interface mode default.** Without a saved choice every user starts in Advanced (`resolveMode`), so an upgrade hides nothing. Simple is a user's own choice or forced by `ui_mode_lock`.
+- **Activity icon** is 🧾 (top bar, panel tab, panel header, command palette); 🗂 stays Sessions.
+
+### Tests
+- `tools/test-simple-mode.js` (default Advanced, lock forces Simple), `tools/test-bitwarden-runtime.js` and `tools/test-addon-health.js` (no global `tf`).
+
 ## [14.40.0] - 2026-12-21
 
 ### Changed

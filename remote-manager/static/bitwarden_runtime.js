@@ -4,6 +4,7 @@
 // an always-visible log until the runtime is ready or an error is shown.
 (function () {
   'use strict';
+  const tf = (k, vars) => { let s = t(k); for (const [a, b] of Object.entries(vars || {})) s = s.split('{' + a + '}').join(String(b)); return s; };
   if (typeof LANGS !== 'undefined') {
     Object.assign(LANGS.en, {
       bw_rt_consent_title: 'Prepare the Bitwarden runtime?',

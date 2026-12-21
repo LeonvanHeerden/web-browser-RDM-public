@@ -1982,7 +1982,7 @@ details.help summary { cursor: pointer; color: var(--accent); font-weight: 600; 
       <span id="admin-badge" class="admin-badge" style="display:none;">ADMIN</span>
       <button class="btn-top" id="btn-ai" onclick="openAIHome()" data-i18n-title="ai_btn_t" title="AI assistant">✦ AI</button>
       <button class="btn-top icon-only" id="btn-ai-act" style="display:none;" onclick="window.wrmAIRail&&wrmAIRail.openInbox()" title="AI activity" aria-label="AI activity"><span>&#128225;</span><span class="tun-badge" id="ai-act-badge" style="display:none;"></span></button>
-      <button class="btn-top icon-only" id="btn-activity" style="display:none;" onclick="window.wrmActivityCenter&&wrmActivityCenter.open()" title="Activity" aria-label="Activity"><span>&#128450;</span><span class="tun-badge" id="activity-badge" style="display:none;"></span></button>
+      <button class="btn-top icon-only" id="btn-activity" style="display:none;" onclick="window.wrmActivityCenter&&wrmActivityCenter.open()" title="Activity" aria-label="Activity"><span>&#129534;</span><span class="tun-badge" id="activity-badge" style="display:none;"></span></button>
       <button class="btn-top" id="btn-mcp" style="display:none;" onclick="openMCPPop()" title="AI apps connected through MCP"><span>🤖</span><span class="lbl" data-i18n="mcp_connected_lbl">AI connected</span><span class="tun-badge" id="mcp-badge"></span></button>
       <button class="btn-top" id="btn-tunnels" onclick="openTunnelsPanel()" title="Tunnels" data-i18n-title="tunnels_lbl"><span>🔀</span><span class="lbl" data-i18n="tunnels_lbl">Tunnels</span><span class="tun-badge" id="tun-badge" style="display:none;"></span></button>
       <button class="btn-top" id="btn-tools" onclick="openToolsMenu(this)" data-i18n-title="tools_menu_t" title="Tools: network tools and broadcast input" aria-haspopup="menu"><span>🧰</span><span class="lbl" data-i18n="tools_lbl">Tools</span><span class="tools-bc" id="tools-bc" style="display:none;">📣</span></button>
@@ -20922,6 +20922,9 @@ window.addEventListener('load', async () => {
 // badge or administrator button fits. Shares, Lock and Sign out live in the account menu.
 const TB_LEVELS = 6;
 const TB_OVERFLOW = ['btn-panels', 'btn-workboard', 'btn-vault', 'btn-storages', 'btn-chains', 'btn-tunnels', 'btn-tools', 'btn-git', 'btn-monitoring', 'btn-settings'];
+// v14.40.1: last resort, after every label is gone (phones): the newer icon buttons move too,
+// so Lock and New window stay on screen.
+const TB_OVERFLOW_LAST = ['btn-palette', 'btn-activity', 'btn-ai-act'];
 let _tbObserver = null, _tbPending = 0;
 function topBarOverflows() {
   const tb = document.getElementById('top-bar'), a = document.getElementById('auth-info');
@@ -20933,7 +20936,7 @@ function fitTopBar() {
   if (!tb || !more || !tb.offsetParent) return;
   if (_tbObserver) _tbObserver.disconnect();
   for (let i = 1; i <= TB_LEVELS; i++) tb.classList.remove('tb' + i);
-  TB_OVERFLOW.forEach(id => { const b = document.getElementById(id); if (b) b.classList.remove('tb-moved'); });
+  TB_OVERFLOW.concat(TB_OVERFLOW_LAST).forEach(id => { const b = document.getElementById(id); if (b) b.classList.remove('tb-moved'); });
   const grp0 = document.getElementById('tb-canvas-grp');
   const grpEmpty = () => { if (grp0) grp0.classList.toggle('tb-empty', ![...grp0.children].some(b => getComputedStyle(b).display !== 'none')); };
   grpEmpty();
@@ -20950,6 +20953,15 @@ function fitTopBar() {
     }
   }
   for (let i = 3; i <= TB_LEVELS && topBarOverflows(); i++) tb.classList.add('tb' + i);
+  if (topBarOverflows()) {
+    more.style.display = '';
+    for (const id of TB_OVERFLOW_LAST) {
+      const b = document.getElementById(id);
+      if (!b || getComputedStyle(b).display === 'none') continue;
+      b.classList.add('tb-moved');
+      if (!topBarOverflows()) break;
+    }
+  }
   const moved = [...tb.querySelectorAll('.tb-moved')];
   if (!moved.length) more.style.display = 'none';
   more.classList.toggle('has-badge', moved.some(b => { const g = b.querySelector('.tun-badge'); return g && g.style.display !== 'none' && g.textContent.trim(); }));

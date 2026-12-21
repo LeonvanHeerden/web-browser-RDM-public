@@ -2,6 +2,10 @@
 
 The [README](../README.md) shows the five latest versions. Earlier highlights are kept here, newest first; every change is in the [changelog](../CHANGELOG.md), and upgrade notes per version are in [UPGRADING.md](UPGRADING.md).
 
+## What's new in v14.36.0
+
+**Simple and Advanced interface mode.** Simple (default) keeps daily work — terminals, files, deploys, logs, monitoring, Home and Activity — and hides advanced Settings and Admin tabs, raw audit filters and the Git workspace mode switcher; Advanced shows everything again. Switch in **Settings → General → Interface mode**, the account menu or the command palette; nothing is removed, only progressively disclosed. The choice follows your user on the server (`prefs`, cached in this browser), and administrators can lock Simple with `ui_mode_lock` in **Admin → Policies → Appearance** (a user-experience control, not a security boundary).
+
 ## What's new in v14.35.0
 
 **Apps installed on the WRM computer add themselves.** A program that an administrator installs on the WRM computer can offer its own addon (Windows: `HKLM\SOFTWARE\WRM PRO\AddonOffers\<id>`; Linux: `/etc/wrm/addon-offers.d/<id>.json`). Administrators see it on top of **Settings → Addons** and in a banner: **Add to WRM** shows the permission sheet, installs and enables the addon and creates the shared instance *This computer* — no OpenSSH, no SSH connection, no manual instance. WRM refuses offers whose folder, files, program or parent folders others than administrators can change, that lie outside Program Files (`/opt`, `/usr`), whose version does not match, or that have a link or junction on the way. The new target *This computer (WRM, 127.0.0.1)* sends nothing until it has checked that the port is held only by the offered program, run by the OS user recorded at the first connection. Same-permission updates install by themselves on the Home level, uninstalling leaves the addon offline with a *Remove addon* button, and WRM records its address for local installers (`Url` in the registry, `/etc/wrm/url`); `…/#addons` opens the page. See [Addons](remote-manager/help/en/addons.md).

@@ -13,12 +13,16 @@
 
 Manage **SSH terminals, SFTP / FTP / FTPS files and RDP / VNC desktops**, Git service comparison and deployment, jump hosts, proxies, tunnels, BMC and serial consoles, keys and credentials, inventory imports, server-to-server transfers, notifications and collaboration with voice. AI tools can inspect logs and services, diagnose problems, run permitted commands and propose file changes with read-only, approval or limited automatic modes. WRM also provides sharing roles, 2FA, audit logs and session recordings. Run WRM as one self-hosted binary, a Docker container or a Linux AppImage.
 
-**Current version: v14.40.0** · [Download](https://github.com/vedranius/web-browser-RDM-public/releases/latest) · [Release notes](RELEASE_NOTES.md) · [Changelog](CHANGELOG.md) · [Wiki](https://github.com/vedranius/web-browser-RDM-public/wiki) · [Security](SECURITY.md) · [Architecture](ARCHITECTURE.md)
+**Current version: v14.40.1** · [Download](https://github.com/vedranius/web-browser-RDM-public/releases/latest) · [Release notes](RELEASE_NOTES.md) · [Changelog](CHANGELOG.md) · [Wiki](https://github.com/vedranius/web-browser-RDM-public/wiki) · [Security](SECURITY.md) · [Architecture](ARCHITECTURE.md)
 
 <p align="center">
   <a href="docs/video/wrm-pro-overview.mp4"><img src="docs/video/wrm-pro-overview.jpg" alt="WRM PRO overview video (1:45): terminals, files, monitoring, logs, chains, security, keys and themes" width="720"></a>
   <br><sub>▶ <a href="docs/video/wrm-pro-overview.mp4">Watch the 1:45 overview</a>, recorded in a simulated demo installation with invented servers and data. Music is original and generated for this video.</sub>
 </p>
+
+## What's new in v14.40.1
+
+**Review fixes.** On phones 🔒 Lock and ＋ New window stay on screen again (search, Activity and AI activity move into ⋯). Users who never picked an interface mode start in Advanced, so nothing is hidden after an upgrade. Activity has its own 🧾 icon, the Bitwarden runtime progress card renders instead of an error, and **Settings → Addons** no longer stays empty when an addon is installed.
 
 ## What's new in v14.40.0
 
@@ -35,10 +39,6 @@ Manage **SSH terminals, SFTP / FTP / FTPS files and RDP / VNC desktops**, Git se
 ## What's new in v14.37.0
 
 **Git deployment confidence.** The Git workspace Simple mode opens with a **Deployment confidence** card: summary chips for environments by state (up to date, update available, needs review or drift, missing, error, unknown, locked), the last check time and a **What runs where** matrix with service, environment, status, deployed version(s), target version/commit, lock owner and drift; **Show** scrolls to the environment card. Each deploy review now starts with a live **Risk summary** (files added, changed and removed on the selected destinations, exclusions, warnings, typed confirmation and enabled options). All existing compare, confirmation, lock, backup and rollback rules stay in force; no new endpoint or permission.
-
-## What's new in v14.36.0
-
-**Simple and Advanced interface mode.** Simple (default) keeps daily work — terminals, files, deploys, logs, monitoring, Home and Activity — and hides advanced Settings and Admin tabs, raw audit filters and the Git workspace mode switcher; Advanced shows everything again. Switch in **Settings → General → Interface mode**, the account menu or the command palette; nothing is removed, only progressively disclosed. The choice follows your user on the server (`prefs`, cached in this browser), and administrators can lock Simple with `ui_mode_lock` in **Admin → Policies → Appearance** (a user-experience control, not a security boundary).
 
 ## 📜 License: free for personal use and as a work tool in companies
 
@@ -158,7 +158,7 @@ WRM is a **single executable** with a built-in web server and a built-in web app
 - **Seamless Bitwarden runtime (v14.39.0):** native builds prepare the official Bitwarden CLI automatically once (pinned Node.js + `@bitwarden/cli`, checksum verified, install scripts disabled, private runtime in `<DB>.bitwarden/runtime`); no terminal or manual installation, Docker already includes it, and `WRM_BITWARDEN_CLI`/system `bw` still take precedence.
 - **Addon health, trust and permissions (v14.38.0):** **Settings → Addons** shows administrators an **Addon health and trust** summary (counts and addons needing attention), per addon an install-source badge (Local program offer, Community library, Uploaded archive), health pill, plain-language capability tooltips, a **Permissions** list in words and background-check health (passing jobs, last run, last error); read-only, existing permissions and approvals unchanged.
 - **Git deployment confidence (v14.37.0):** the Git workspace Simple mode opens with a **Deployment confidence** card (chips by state, last check time and a *What runs where* matrix of service, environment, status, deployed and target versions, lock and drift, with **Show** to jump to the card) and each deploy review shows a live **Risk summary** of added/changed/removed files, exclusions, warnings, typed confirmation and options; existing checks and confirmations stay in force.
-- **Simple and Advanced interface mode (v14.36.0):** Simple is the default and keeps daily work (terminals, files, deploys, logs, monitoring, Home, Activity) while hiding advanced Settings/Admin tabs, raw audit filters and the Git workspace mode switcher; Advanced shows everything. Switch in **Settings → General → Interface mode**, the account menu or the command palette; the per-user choice follows you on the server and is cached in this browser, and administrators can lock Simple with `ui_mode_lock` (not a security boundary).
+- **Simple and Advanced interface mode (v14.36.0):** Advanced is the default until a user chooses (since v14.40.1); Simple keeps daily work (terminals, files, deploys, logs, monitoring, Home, Activity) while hiding advanced Settings/Admin tabs, raw audit filters and the Git workspace mode switcher; Advanced shows everything. Switch in **Settings → General → Interface mode**, the account menu or the command palette; the per-user choice follows you on the server and is cached in this browser, and administrators can lock Simple with `ui_mode_lock` (not a security boundary).
 - **Home dashboard and setup checklist (v14.33.0):** the **Home** panel (first tab in the right panel, also in the command palette) shows saved servers with up/down counts, pending approvals, running work, security posture for administrators, pinned connections and quick actions; administrators get a six-step setup checklist with direct links to the right screen or help article. Checklist ticks and hide/show stay per user in this browser only.
 - **Activity Center (v14.32.0):** the **🗂 Activity** panel (and the top-bar 🗂 button with badge, or the command palette) collects background work: **Running now** (AI sessions, connected AI apps, running Git check, file transfer), **Needs attention** (waiting approvals, failed AI sessions, Git checks with errors) and **History** (recent AI sessions, Git checks and transfers with kind filter). **Open** jumps to the normal session, transcript, approval inbox, Git workspace or AI live view; nothing is started, cancelled or retried by the Activity Center itself, and transfer/Git history is per user in this browser only.
 - **Live up/down status** of every saved connection in the sidebar, with latency, server banner and a notification when a server goes down.

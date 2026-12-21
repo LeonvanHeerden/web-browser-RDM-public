@@ -145,7 +145,7 @@
     if (state.tab === 'attention') body = listHTML(state.attention, 'act_none_attention');
     else if (state.tab === 'history') body = historyHTML();
     else body = listHTML(state.running, 'act_none_running');
-    box.innerHTML = `<div class="act-head"><b>🗂 ${esc(t('act_title'))}</b><span class="act-sp"></span>
+    box.innerHTML = `<div class="act-head"><b>🧾 ${esc(t('act_title'))}</b><span class="act-sp"></span>
         <button type="button" class="icon-btn" data-act="refresh" title="${esc(t('act_refresh'))}" aria-label="${esc(t('act_refresh'))}">↻</button></div>
       <div class="act-tabs" role="tablist">${tabs.map(([id, n, key, cls]) => `<button type="button" role="tab" aria-selected="${state.tab === id}" class="act-tab${state.tab === id ? ' on' : ''}" data-tab="${id}">${esc(t(key))} <span class="pill ${cls}">${n}</span></button>`).join('')}</div>
       <div class="act-body">${body}</div>`;

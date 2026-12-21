@@ -8,7 +8,7 @@ keywords: aktivnost, zadaci, pozadina, radi, greška, povijest, ai, odobrenje, g
 ui: #btn-activity, #pnl-activity
 ---
 ## Centar aktivnosti
-Panel **🗂 Aktivnost** (kartice pokraj Sesija i AI aktivnosti) i gumb **🗂** u gornjoj traci skupljaju pozadinski rad s više mjesta u jedan prikaz:
+Panel **🧾 Aktivnost** (kartice pokraj Sesija i AI aktivnosti) i gumb **🧾** u gornjoj traci skupljaju pozadinski rad s više mjesta u jedan prikaz:
 
 - **Sada radi:** aktivne sesije AI asistenta (način, pružatelj/model, radi ili čeka odobrenje), povezane AI aplikacije, Git provjera u tijeku i prijenos datoteka u tijeku.
 - **Treba pažnju:** odobrenja koja čekaju, neuspjele AI sesije i Git provjere završene s greškama. Značka na gumbu u gornjoj traci pokazuje koliko stavki treba pažnju (ili koliko ih radi kad ništa ne treba pažnju).

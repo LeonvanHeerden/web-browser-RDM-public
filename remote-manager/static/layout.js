@@ -56,7 +56,7 @@
     // v14.33.0: Home dashboard and setup checklist (static/home.js)
     home: {ico: '🏠', key: 'home_title', el: 'pnl-home', avail: () => typeof currentUser !== 'undefined' && !!currentUser, shown: () => { if (window.wrmHome) wrmHome.shown(); }},
     // v14.32.0: unified Activity Center — Running / Needs attention / History (static/activity_center.js)
-    activity: {ico: '🗂', key: 'act_title', el: 'pnl-activity', avail: () => typeof currentUser !== 'undefined' && !!currentUser, shown: () => { if (window.wrmActivityCenter) wrmActivityCenter.shown(); }},
+    activity: {ico: '🧾', key: 'act_title', el: 'pnl-activity', avail: () => typeof currentUser !== 'undefined' && !!currentUser, shown: () => { if (window.wrmActivityCenter) wrmActivityCenter.shown(); }},
     snip: {ico: '⚡', key: 'snippets', el: 'pnl-snip', avail: () => typeof currentUser !== 'undefined' && !!currentUser, shown: () => { if (typeof renderSnippets === 'function') renderSnippets(); }},
     ai: {ico: '🤖', key: 'rp_ai', el: 'rp-ai', avail: () => !!(window.wrmMCP && wrmMCP.dockAvailable && wrmMCP.dockAvailable()), badge: 'rp-ai-badge', auto: true},
     clip: {ico: '📋', key: 'clipboard', el: 'clip-panel'},

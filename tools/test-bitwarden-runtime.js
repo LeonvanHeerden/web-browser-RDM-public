@@ -15,7 +15,6 @@ function fixture() {
   const ctx = {LANGS: {en: {}, hr: {}}, currentLang: 'en'};
   ctx.window = ctx;
   ctx.t = k => ctx.LANGS.en[k] || k;
-  ctx.tf = (k, v) => { let s = ctx.t(k); for (const n in (v || {})) s = s.split('{' + n + '}').join(String(v[n])); return s; };
   ctx.esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
   ctx.fmtTime = v => 'T(' + v + ')';
   vm.createContext(ctx);
