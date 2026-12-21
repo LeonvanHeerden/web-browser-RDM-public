@@ -63,7 +63,7 @@ function fixture(opts) {
   return {ctx, attrs, classes, store, events, fetches, getServerValue: () => serverValue};
 }
 
-test('resolveMode defaults to advanced (v14.39.1) and an administrator lock forces simple', () => {
+test('resolveMode defaults to advanced (v14.40.1) and an administrator lock forces simple', () => {
   const f = fixture();
   const r = f.ctx.wrmSimpleMode._resolveMode;
   assert.equal(r('', false), 'advanced');

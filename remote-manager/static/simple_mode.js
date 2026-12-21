@@ -41,7 +41,7 @@
   function allowsAdminTab(tab) { return !isSimple() || !HIDDEN_ADMIN.includes(tab); }
 
   // ── pure helpers (also used by tests) ────────────────────────────────────
-  // Without a saved choice everyone starts in Advanced (v14.39.1, owner's decision), so an
+  // Without a saved choice everyone starts in Advanced (v14.40.1, owner's decision), so an
   // upgrade hides nothing; Simple is chosen by the user or forced by the administrator lock.
   function resolveMode(pref, isLocked) {
     if (isLocked) return 'simple';

@@ -1,4 +1,4 @@
-## Web Remote Manager PRO v14.39.1 - Review fixes
+## Web Remote Manager PRO v14.40.1 - Review fixes
 
 ### Fixed
 
@@ -11,7 +11,22 @@
 
 ### Upgrade
 
-Use WRM's update action or replace the executable/container with the matching [v14.39.1](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.39.1) download. See [UPGRADING](docs/UPGRADING.md). No database or setting changes.
+Use WRM's update action or replace the executable/container with the matching [v14.40.1](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.40.1) download. See [UPGRADING](docs/UPGRADING.md). No database or setting changes.
+
+[Full changelog](CHANGELOG.md)
+
+## Included from v14.40.0 - Bitwarden runtime consent and clear progress
+
+#### Changed
+
+- **Explicit consent:** opening **Keys & credentials → Bitwarden** no longer starts an install by itself. Administrators see a consent card explaining the one-time official Node.js + Bitwarden CLI download (several tens of MB, typically 1–3 minutes) and click **Prepare runtime**; nothing happens before that click.
+- **Always-visible progress:** while preparing, the panel shows the current phase with steps (download → verify checksum → extract → install CLI → verify CLI), start and elapsed time, download progress in MB when known, and an always-visible log; the progress block no longer collapses between polls. Failures show the reason and **Try again**.
+- No database migration or setting change; `GET /api/bitwarden` adds runtime `phase`, `started_at`, `finished_at`, `done_bytes` and `total_bytes`; the existing admin-only install endpoint, pinned versions, checksum verification and key handling are unchanged.
+- **Sign-in feedback:** Bitwarden CLI errors (including “two-step login required”) are now shown inline in the panel instead of failing silently; the **Two-step code (authenticator app)** field is in the main form with instructions, personal API credentials are optional and collapsed, Enter submits, the request times out cleanly after ~100 s, and server/email are remembered in this browser (`localStorage` `wrm_bw_login`, no secrets).
+
+#### Upgrade
+
+Use WRM's update action or replace the executable/container with the matching [v14.40.0](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.40.0) download. See [UPGRADING](docs/UPGRADING.md).
 
 [Full changelog](CHANGELOG.md)
 

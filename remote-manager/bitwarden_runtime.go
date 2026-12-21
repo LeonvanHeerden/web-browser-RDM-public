@@ -112,13 +112,29 @@ type bitwardenRuntimeState struct {
 
 type bitwardenRuntimeProgress struct {
 	sync.Mutex
-	running bool
-	err     string
-	log     []string
-	started time.Time
+	running  bool
+	err      string
+	log      []string
+	started  time.Time
+	finished time.Time
+	phase    string
+	done     int64
+	total    int64
 }
 
 var bitwardenRT bitwardenRuntimeProgress
+
+func bitwardenRTPhase(phase string) {
+	bitwardenRT.Lock()
+	bitwardenRT.phase = phase
+	bitwardenRT.Unlock()
+}
+
+func bitwardenRTProgress(done, total int64) {
+	bitwardenRT.Lock()
+	bitwardenRT.done, bitwardenRT.total = done, total
+	bitwardenRT.Unlock()
+}
 
 func bitwardenRTLogf(format string, a ...interface{}) {
 	line := time.Now().Format("15:04:05") + "  " + fmt.Sprintf(format, a...)
@@ -189,6 +205,13 @@ func bitwardenRuntimeStatus() map[string]interface{} {
 	}
 	bitwardenRT.Lock()
 	out["installing"], out["error"] = bitwardenRT.running, bitwardenRT.err
+	out["phase"], out["done_bytes"], out["total_bytes"] = bitwardenRT.phase, bitwardenRT.done, bitwardenRT.total
+	if !bitwardenRT.started.IsZero() {
+		out["started_at"] = bitwardenRT.started.UTC().Format(time.RFC3339)
+	}
+	if !bitwardenRT.finished.IsZero() {
+		out["finished_at"] = bitwardenRT.finished.UTC().Format(time.RFC3339)
+	}
 	out["log"] = append([]string{}, bitwardenRT.log...)
 	bitwardenRT.Unlock()
 	return out
@@ -205,14 +228,19 @@ func bitwardenRuntimeStart(by int) error {
 		bitwardenRT.Unlock()
 		return nil
 	}
-	bitwardenRT.running, bitwardenRT.err, bitwardenRT.log, bitwardenRT.started = true, "", nil, time.Now()
+	bitwardenRT.running, bitwardenRT.err, bitwardenRT.log = true, "", nil
+	bitwardenRT.started, bitwardenRT.finished, bitwardenRT.phase = time.Now(), time.Time{}, "starting"
+	bitwardenRT.done, bitwardenRT.total = 0, 0
 	bitwardenRT.Unlock()
 	go func() {
 		err := bitwardenRuntimeInstall(context.Background(), usernameOf(by))
 		bitwardenRT.Lock()
 		bitwardenRT.running = false
+		bitwardenRT.finished = time.Now()
 		if err != nil {
 			bitwardenRT.err = err.Error()
+		} else {
+			bitwardenRT.phase = "done"
 		}
 		bitwardenRT.Unlock()
 		if err != nil {
@@ -237,10 +265,14 @@ func bitwardenRuntimeInstall(ctx context.Context, by string) error {
 	bitwardenRTLogf("Preparing Bitwarden runtime %s (Node.js %s, %s/%s)", bitwardenCLIVersion, bitwardenNodeVersion, runtime.GOOS, runtime.GOARCH)
 	tmpArchive := filepath.Join(root, asset.name+".download")
 	defer os.Remove(tmpArchive)
+	bitwardenRTPhase("download")
+	bitwardenRTProgress(0, 0)
 	if err := bitwardenRuntimeDownload(ctx, asset, tmpArchive); err != nil {
 		return err
 	}
+	bitwardenRTPhase("verify")
 	bitwardenRTLogf("Official Node.js archive verified (SHA-256)")
+	bitwardenRTPhase("extract")
 
 	nodeDir := filepath.Join(root, "node-v"+bitwardenNodeVersion+"-"+runtime.GOOS+"-"+runtime.GOARCH)
 	partNode := nodeDir + ".part"
@@ -261,6 +293,7 @@ func bitwardenRuntimeInstall(ctx context.Context, by string) error {
 		_ = os.Chmod(nodeExe, 0o755) // #nosec G302 -- extracted Node executable in the owner-only runtime folder must be executable
 	}
 	bitwardenRTLogf("Node.js extracted; installing @bitwarden/cli@%s", bitwardenCLIVersion)
+	bitwardenRTPhase("npm")
 	bwDir := filepath.Join(root, "bw-"+bitwardenCLIVersion+"-"+runtime.GOOS+"-"+runtime.GOARCH)
 	partBW := bwDir + ".part"
 	_ = os.RemoveAll(partBW)
@@ -276,6 +309,7 @@ func bitwardenRuntimeInstall(ctx context.Context, by string) error {
 		_ = os.RemoveAll(partBW)
 		return fmt.Errorf("npm finished but @bitwarden/cli/build/bw.js is missing")
 	}
+	bitwardenRTPhase("verify_cli")
 	if err := bitwardenRuntimeCheckCLI(ctx, nodeExe, bwJS); err != nil {
 		_ = os.RemoveAll(partBW)
 		return err
@@ -329,8 +363,14 @@ func bitwardenRuntimeDownload(ctx context.Context, asset bitwardenNodeAsset, dst
 	if err != nil {
 		return fmt.Errorf("cannot save Node.js download: %v", err)
 	}
+	total := resp.ContentLength
+	if total < 0 {
+		total = 0
+	}
+	bitwardenRTProgress(0, total)
 	h := sha256.New()
-	n, err := io.Copy(io.MultiWriter(f, h), io.LimitReader(resp.Body, 250<<20))
+	pw := &bwProgressWriter{total: total}
+	n, err := io.Copy(io.MultiWriter(f, h, pw), io.LimitReader(resp.Body, 250<<20))
 	if cerr := f.Close(); err == nil {
 		err = cerr
 	}
@@ -338,12 +378,28 @@ func bitwardenRuntimeDownload(ctx context.Context, asset bitwardenNodeAsset, dst
 		_ = os.Remove(dst)
 		return fmt.Errorf("Node.js download failed: %v", err)
 	}
+	bitwardenRTProgress(n, total)
 	bitwardenRTLogf("Downloaded Node.js archive (%d MB)", n>>20)
 	if got := hex.EncodeToString(h.Sum(nil)); got != asset.sha256 {
 		_ = os.Remove(dst)
 		return fmt.Errorf("Node.js archive checksum mismatch; nothing was installed")
 	}
 	return nil
+}
+
+type bwProgressWriter struct {
+	done  int64
+	total int64
+	last  int64
+}
+
+func (w *bwProgressWriter) Write(p []byte) (int, error) {
+	w.done += int64(len(p))
+	if w.done-w.last >= 64<<10 || (w.total > 0 && w.done >= w.total) {
+		w.last = w.done
+		bitwardenRTProgress(w.done, w.total)
+	}
+	return len(p), nil
 }
 
 func bitwardenSafeRedirect(req *http.Request, via []*http.Request) error {
