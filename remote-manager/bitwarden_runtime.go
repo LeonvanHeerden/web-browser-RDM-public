@@ -53,9 +53,13 @@ func bitwardenNodeAssetFor(goos, goarch string) (bitwardenNodeAsset, bool) {
 	if goarch != "amd64" && goarch != "arm64" {
 		return bitwardenNodeAsset{}, false
 	}
-	plat := goos + "-" + goarch
+	arch := goarch
+	if arch == "amd64" {
+		arch = "x64"
+	}
+	plat := goos + "-" + arch
 	if goos == "windows" {
-		plat = "win-" + goarch
+		plat = "win-" + arch
 	}
 	asset := bitwardenNodeAsset{prefix: "node-v" + bitwardenNodeVersion + "-" + plat + "/"}
 	switch plat {
