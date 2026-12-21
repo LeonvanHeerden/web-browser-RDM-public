@@ -233,15 +233,20 @@ func winrmVerifyPeer(t winrmTarget, rawCerts [][]byte) error {
 	return fmt.Errorf("the WinRM certificate of %s (key sha256:%s) does not match the pinned key; if the server got a new certificate, fetch and pin it again in the connection's settings", t.Host, winrmCertPin(certs[0]))
 }
 
-// winrmTLSConfig checks the certificate itself (VerifyPeerCertificate), so the standard
+// winrmTLSConfig checks the certificate itself (VerifyConnection), so the standard
 // verification is switched off in favour of winrmVerifyPeer: system roots or the pin.
 func winrmTLSConfig(t winrmTarget) *tls.Config {
 	return &tls.Config{
 		ServerName:         t.Host,
 		MinVersion:         tls.VersionTLS12,
-		InsecureSkipVerify: true, // #nosec G402 -- verified in VerifyPeerCertificate (system roots or the pinned key)
-		VerifyPeerCertificate: func(rawCerts [][]byte, _ [][]*x509.Certificate) error {
-			return winrmVerifyPeer(t, rawCerts)
+		InsecureSkipVerify: true, // #nosec G402 -- verified in VerifyConnection (system roots or the pinned key)
+		// VerifyConnection also runs on resumed sessions (VerifyPeerCertificate would not).
+		VerifyConnection: func(cs tls.ConnectionState) error {
+			raw := make([][]byte, 0, len(cs.PeerCertificates))
+			for _, c := range cs.PeerCertificates {
+				raw = append(raw, c.Raw)
+			}
+			return winrmVerifyPeer(t, raw)
 		},
 	}
 }
