@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 'use strict';
-// Unit tests for the terminal clipboard history (pins, limit, old format, paste safety).
+// Unit tests for the terminal clipboard history (pins, limit, old format, paste safety) and
+// the clipboard and file transfer switches of the remote desktop toolbar.
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -87,4 +88,122 @@ test('paste without a terminal copies instead; save as snippet prefills the dial
   ctx.clipToSnippet('global', 0);
   assert.equal(ctx.opened.command, 'systemctl status nginx');
   assert.equal(ctx.opened.group, 'clip_snip_group');
+});
+
+// ── remote desktop toolbar ──
+const htmlLang = (() => {
+  const ctx = vm.createContext({LANGS: {en: {}, hr: {}}, Object});
+  const from = html.lastIndexOf('Object.assign(LANGS.en, {', html.indexOf("desk_sw_policy: '"));
+  vm.runInContext(html.slice(from, html.indexOf('\nfunction t(k) {')), ctx);
+  return ctx.LANGS;
+})();
+
+function makeDesk(o) {
+  const calls = [], toasts = [], slots = {};
+  const conn = {id: 5, protocol: (o && o.protocol) || 'RDP', options: o && 'options' in o ? o.options : {domain: 'CORP'}};
+  const wo = {id: 1, connId: 5, mode: 'desk', shareToken: (o && o.shareToken) || null, desk: {connected: true, sandbox: o && o.live}};
+  const ctx = vm.createContext({
+    currentUser: o && 'user' in o ? o.user : {policy: {desktop_clipboard: true, desktop_file_transfer: true}}, isCollabMode: !!(o && o.collab),
+    winObjects: [wo], winConn: w => (w ? conn : null), t: k => k, esc: x => String(x).replace(/"/g, '&quot;'), calls, toasts, conn, wo,
+    showToast: m => { toasts.push(m); }, apiError: async () => 'refused',
+    document: {getElementById: id => (slots[id] = slots[id] || {innerHTML: '', hidden: true, scrollIntoView() {}})}, slots,
+    fetch: async (url, init) => {
+      calls.push([url, init.method, JSON.parse(init.body)]);
+      if (o && o.fail) return {ok: false};
+      const options = Object.assign({}, conn.options);
+      for (const [k, v] of Object.entries(JSON.parse(init.body))) options[k] = String(v);
+      return {ok: true, json: async () => ({ok: true, options})};
+    },
+  });
+  vm.runInContext(slice('const DESK_SWITCHES = {', '// Files go through the "WRM" drive'), ctx);
+  ctx.state = k => JSON.parse(vm.runInContext(`JSON.stringify(deskSwitchState(wo, '${k}'))`, ctx));
+  ctx.html = () => vm.runInContext('deskSwitchesHTML(wo)', ctx);
+  return ctx;
+}
+const sw = (markup, key) => markup.match(new RegExp('<button type="button" class="desk-sw[^>]*data-sw="' + key + '"[^>]*>'))[0];
+
+test('desktop switches: defaults, stored choice and what the running session got', () => {
+  const ctx = makeDesk({live: {clipboard: 'on', file_transfer: 'off'}});
+  assert.deepEqual(ctx.state('clipboard'), {on: true, live: true, locked: '', next: false});
+  assert.deepEqual(ctx.state('file_transfer'), {on: false, live: false, locked: '', next: false});
+  const h = ctx.html();
+  assert.match(sw(h, 'clipboard'), /aria-checked="true"/);
+  assert.match(sw(h, 'file_transfer'), /aria-checked="false"/);
+  assert.match(sw(h, 'clipboard'), /desk_sw_next_t/);
+  ctx.renderDeskSwitches(ctx.wo);
+  assert.equal(ctx.slots['dnext-1'].hidden, true);
+});
+
+test('desktop switch: a change is saved in the connection and applies on the next connect', async () => {
+  const ctx = makeDesk({live: {clipboard: 'on', file_transfer: 'off'}});
+  await ctx.deskToggleSwitch(1, 'clipboard');
+  assert.deepEqual(ctx.calls, [['/api/connections/5/desktop-sandbox', 'PUT', {clipboard: false}]]);
+  assert.deepEqual(ctx.conn.options, {domain: 'CORP', clipboard: 'false'});
+  // The running session keeps what it has; the toolbar says when the change applies.
+  assert.deepEqual(ctx.state('clipboard'), {on: false, live: true, locked: '', next: true});
+  assert.equal(ctx.slots['dnext-1'].hidden, false);
+  assert.match(sw(ctx.slots['dsw-1'].innerHTML, 'clipboard'), /aria-checked="false"/);
+  assert.match(ctx.toasts[0], /desk_sw_off.*desk_sw_next_t/);
+  ctx.wo.desk.sandbox = {clipboard: 'off', file_transfer: 'off'}; // after the reconnect
+  assert.deepEqual(ctx.state('clipboard'), {on: false, live: false, locked: '', next: false});
+  ctx.renderDeskSwitches(ctx.wo);
+  assert.equal(ctx.slots['dnext-1'].hidden, true);
+});
+
+test('the desktop toolbar has the switches and the note about the next connect', () => {
+  const ctx = vm.createContext({t: k => k, esc: x => String(x)});
+  vm.runInContext(slice('function deskHTML(id) {', 'function deskOverlay('), ctx);
+  const h = ctx.deskHTML(7);
+  assert.match(h, /id="dsw-7"/);
+  assert.match(h, /id="dnext-7" onclick="deskReconnect\(7\)"[^>]*hidden>[^<]*desk_sw_next</);
+});
+
+test('desktop switch: a failed save changes nothing', async () => {
+  const ctx = makeDesk({live: {clipboard: 'on', file_transfer: 'off'}, fail: true});
+  await ctx.deskToggleSwitch(1, 'file_transfer');
+  assert.equal(ctx.calls.length, 1);
+  assert.deepEqual(ctx.conn.options, {domain: 'CORP'});
+  assert.deepEqual(ctx.toasts, ['refused']);
+});
+
+test('desktop switch: turned off by the administrator is grey, says why and sends nothing', async () => {
+  for (const o of [
+    {live: {clipboard: 'policy', file_transfer: 'policy'}, options: {clipboard: 'true', file_transfer: 'true'}},
+    {live: undefined, user: {policy: {desktop_clipboard: false, desktop_file_transfer: false}}, options: {clipboard: 'true'}}, // not connected yet
+  ]) {
+    const ctx = makeDesk(o);
+    for (const key of ['clipboard', 'file_transfer']) {
+      assert.deepEqual(ctx.state(key), {on: false, live: false, locked: 'desk_sw_policy', next: false});
+      const b = sw(ctx.html(), key);
+      assert.match(b, /aria-disabled="true"/);
+      assert.match(b, /title="[^"]*desk_sw_policy/);
+      await ctx.deskToggleSwitch(1, key);
+    }
+    assert.equal(ctx.calls.length, 0);
+    assert.match(ctx.toasts[0], /desk_sw_policy/);
+  }
+});
+
+test('desktop switch: a team member and a share guest see the state but cannot change it', async () => {
+  for (const o of [{shareToken: 'tok'}, {collab: true, user: null}, {collab: true}]) {
+    const ctx = makeDesk(Object.assign({live: {clipboard: 'on', file_transfer: 'off'}, options: undefined}, o));
+    assert.deepEqual(ctx.state('clipboard'), {on: true, live: true, locked: 'desk_sw_owner', next: false});
+    assert.deepEqual(ctx.state('file_transfer'), {on: false, live: false, locked: 'desk_sw_owner', next: false});
+    await ctx.deskToggleSwitch(1, 'clipboard');
+    assert.equal(ctx.calls.length, 0);
+  }
+});
+
+test('desktop switches: VNC and Telnet have the clipboard only', () => {
+  for (const protocol of ['VNC', 'TELNET']) {
+    const h = makeDesk({protocol, live: {clipboard: 'on', file_transfer: 'off'}}).html();
+    assert.match(h, /data-sw="clipboard"/);
+    assert.doesNotMatch(h, /file_transfer/);
+  }
+});
+
+test('desktop switches: every text exists in English and Croatian', () => {
+  for (const k of ['desk_files', 'desk_sw_on', 'desk_sw_off', 'desk_sw_next', 'desk_sw_next_t', 'desk_sw_policy', 'desk_sw_owner', 'desk_sw_turn_on', 'desk_file_send_t']) {
+    assert.ok(htmlLang.en[k] && htmlLang.hr[k] && htmlLang.en[k] !== htmlLang.hr[k], k);
+  }
 });
