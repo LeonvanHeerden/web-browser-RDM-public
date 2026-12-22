@@ -2,7 +2,10 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"compress/gzip"
+	"crypto/sha256"
+	"encoding/hex"
 	"io"
 	"net"
 	"net/http"
@@ -118,6 +121,13 @@ func (f *fakeGuacd) serve(c net.Conn, dialTarget bool) {
 		}
 		return
 	}
+	if params["password"] == "stream" { // the screen changes all the time
+		for i := 0; ; i++ {
+			if _, err := c.Write(guacEncode("sync", strconv.Itoa(i))); err != nil {
+				return
+			}
+		}
+	}
 	c.Write(append(guacEncode("size", "0", "1024", "768"), guacEncode("sync", "1000")...))
 	if dialTarget {
 		tc, err := net.DialTimeout("tcp", net.JoinHostPort(params["hostname"], params["port"]), 5*time.Second)
@@ -176,6 +186,7 @@ func (c *testClient) openDesktop(connID int) *desktopClient {
 	if resp.Header.Get("Sec-WebSocket-Protocol") != "guacamole" {
 		c.t.Fatalf("subprotocol not accepted: %q", resp.Header.Get("Sec-WebSocket-Protocol"))
 	}
+	c.t.Cleanup(func() { ws.Close() })
 	dc := &desktopClient{ws: ws, end: make(chan struct{})}
 	go func() {
 		defer close(dc.end)
@@ -361,6 +372,79 @@ func TestDesktopSession(t *testing.T) {
 	setSetting("desktop_enabled", "1")
 	if !strings.Contains(dc3.text(), "turned off") {
 		t.Fatalf("policy not applied: %q", dc3.text())
+	}
+}
+
+// The browser leaves while guacd is still sending: the recording is closed after the last
+// instruction was written to it, so the file is complete and matches its stored checksum.
+func TestDesktopEndWhileStreaming(t *testing.T) {
+	g := startFakeGuacd(t, false)
+	setSetting("guacd_address", g.addr)
+	defer setSetting("guacd_address", "127.0.0.1:4822")
+	srv := newTestServer(t)
+	u := newTestUser(t, srv, "rdp-stream", false)
+	for i := 0; i < 5; i++ {
+		var cv connView
+		if code := u.jsonDo("POST", "/api/connections", map[string]interface{}{"name": "win-stream-" + strconv.Itoa(i), "protocol": "RDP", "host": "10.9.8.7",
+			"username": "administrator", "auth_method": "PASSWORD", "password": "stream"}, &cv); code != 201 {
+			t.Fatalf("create RDP connection: %d", code)
+		}
+		dc := u.openDesktop(cv.ID)
+		waitUntil(t, "running stream", func() bool { return strings.Contains(dc.text(), "4.sync,3.100;") })
+		dc.ws.Close()
+		var rel, sum string
+		var size, dataBytes int64
+		waitUntil(t, "recording stored", func() bool {
+			return db.QueryRow(`SELECT r.path, r.sha256, r.size_bytes, r.data_bytes FROM session_recordings r JOIN terminal_sessions s ON s.id=r.session_id WHERE s.conn_id=?`,
+				cv.ID).Scan(&rel, &sum, &size, &dataBytes) == nil
+		})
+		raw, err := os.ReadFile(filepath.Join(recordingsDir(), filepath.FromSlash(rel)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if h := sha256.Sum256(raw); int64(len(raw)) != size || hex.EncodeToString(h[:]) != sum {
+			t.Fatalf("recording file: %d bytes, sha256 %x; stored %d bytes, %s", len(raw), h, size, sum)
+		}
+		zr, err := gzip.NewReader(bytes.NewReader(raw))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if data, err := io.ReadAll(zr); err != nil || int64(len(data)) != dataBytes {
+			t.Fatalf("recording content: %d of %d bytes, %v", len(data), dataBytes, err)
+		}
+	}
+}
+
+// Shutdown: killTerminals only cuts the connections, waitTerminalsEnded returns when every
+// session and recording is written, so the database can close.
+func TestSessionsFinishedBeforeDatabaseCloses(t *testing.T) {
+	g := startFakeGuacd(t, false)
+	setSetting("guacd_address", g.addr)
+	defer setSetting("guacd_address", "127.0.0.1:4822")
+	srv := newTestServer(t)
+	u := newTestUser(t, srv, "stop-user", false)
+	var cv connView
+	if code := u.jsonDo("POST", "/api/connections", map[string]interface{}{"name": "win-stop", "protocol": "RDP", "host": "10.9.8.7",
+		"username": "administrator", "auth_method": "PASSWORD", "password": "x"}, &cv); code != 201 {
+		t.Fatalf("create RDP connection: %d", code)
+	}
+	sshID := u.addConnection("ssh-stop", startTestSSHServer(t))
+	for i := 0; i < 3; i++ {
+		dc := u.openDesktop(cv.ID)
+		waitUntil(t, "desktop open", func() bool { return strings.Contains(dc.text(), "4.sync,4.1000;") })
+		u.openTerminal(sshID).waitFor("$ ")
+	}
+	if n := killTerminals(func(s *termSession) bool { return s.UserID == u.userID }, "WRM is stopping"); n != 6 {
+		t.Fatalf("ended %d sessions, want 6", n)
+	}
+	if !waitTerminalsEnded(10 * time.Second) {
+		t.Fatal("sessions did not end")
+	}
+	var killed, recorded int
+	db.QueryRow(`SELECT COUNT(*), COUNT(r.session_id) FROM terminal_sessions s LEFT JOIN session_recordings r ON r.session_id=s.id WHERE s.user_id=? AND s.status='killed'`,
+		u.userID).Scan(&killed, &recorded)
+	if killed != 6 || recorded != 6 {
+		t.Fatalf("after the wait: %d sessions and %d recordings written, want 6 and 6", killed, recorded)
 	}
 }
 
