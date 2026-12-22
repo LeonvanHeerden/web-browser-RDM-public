@@ -101,6 +101,16 @@ func dialSSH(c Connection, onNewKey func(host, fp string)) (*ssh.Client, error) 
 		return nil, err
 	}
 	hops := append(chain, c)
+	// The acting WRM user (human, AI or the connection owner for background jobs)
+	// is used for every WRM_CA hop of the route.
+	for i := range hops {
+		if c.caActor != nil {
+			hops[i].caActor = c.caActor
+		}
+		if hops[i].caActor == nil {
+			hops[i].caActor = sshCAActorForUser(hops[i].UserID, "job")
+		}
+	}
 	var opened []*ssh.Client
 	closeAll := func() {
 		for i := len(opened) - 1; i >= 0; i-- {

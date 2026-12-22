@@ -126,6 +126,7 @@ func sshHandler(w http.ResponseWriter, r *http.Request) {
 	route := jumpPath(c)
 	touchQuick(c.ID)
 	ta = startTerminalSession(r, acc, c)
+	c = acc.withConnection(c, "t"+strconv.FormatInt(ta.ID, 10))
 	if route != "" {
 		db.Exec(`UPDATE terminal_sessions SET jump_path=? WHERE id=?`, route, ta.ID)
 	}
