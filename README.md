@@ -13,12 +13,16 @@
 
 Manage **SSH terminals, SFTP / FTP / FTPS files and RDP / VNC desktops**, Git service comparison and deployment, jump hosts, proxies, tunnels, BMC and serial consoles, keys and credentials, inventory imports, server-to-server transfers, notifications and collaboration with voice. AI tools can inspect logs and services, diagnose problems, run permitted commands and propose file changes with read-only, approval or limited automatic modes. WRM also provides sharing roles, 2FA, audit logs and session recordings. Run WRM as one self-hosted binary, a Docker container or a Linux AppImage.
 
-**Current version: v14.48.0** · [Download](https://github.com/vedranius/web-browser-RDM-public/releases/latest) · [Release notes](RELEASE_NOTES.md) · [Changelog](CHANGELOG.md) · [Wiki](https://github.com/vedranius/web-browser-RDM-public/wiki) · [Security](SECURITY.md) · [Architecture](ARCHITECTURE.md) · [For organisations](docs/WRM-FOR-ORGANISATIONS.md)
+**Current version: v14.49.0** · [Download](https://github.com/vedranius/web-browser-RDM-public/releases/latest) · [Release notes](RELEASE_NOTES.md) · [Changelog](CHANGELOG.md) · [Wiki](https://github.com/vedranius/web-browser-RDM-public/wiki) · [Security](SECURITY.md) · [Architecture](ARCHITECTURE.md) · [For organisations](docs/WRM-FOR-ORGANISATIONS.md)
 
 <p align="center">
   <a href="docs/video/wrm-pro-overview.mp4"><img src="docs/video/wrm-pro-overview.jpg" alt="WRM PRO overview video (1:45): terminals, files, monitoring, logs, chains, security, keys and themes" width="720"></a>
   <br><sub>▶ <a href="docs/video/wrm-pro-overview.mp4">Watch the 1:45 overview</a>, recorded in a simulated demo installation with invented servers and data. Music is original and generated for this video.</sub>
 </p>
+
+## What's new in v14.49.0
+
+**Protected backups (access platform plan A3a).** **Admin panel → Backups** copies the WRM database to an S3-compatible bucket every 15 minutes and once a day. Each copy is encrypted with [age](https://github.com/FiloSottile/age) for your public key, and the private key never touches WRM, so somebody who takes over the server cannot read old backups. S3 Object Lock in compliance mode keeps anyone from deleting them before their date. WRM regularly tries to delete a probe object, so you see whether its storage key is really write-only. `wrm -restore` and `wrm -restore-test` check the checksum, the database and the audit log before anything is replaced. Off until you set it up; the steps are in [Disaster recovery](docs/DISASTER-RECOVERY.md). This version also fixes desktop recordings that could end up corrupt and sessions that stayed "active" after WRM was stopped.
 
 ## What's new in v14.48.0
 
@@ -35,10 +39,6 @@ Manage **SSH terminals, SFTP / FTP / FTPS files and RDP / VNC desktops**, Git se
 ## What's new in v14.45.0
 
 **Private service data directory.** System services now keep the database, encryption key, environment file and logs in a directory only they can access: `%ProgramData%\WRM` on Windows, `/var/lib/wrm` on Linux/BSD and `/Library/Application Support/WRM` on macOS (override with `-data-dir DIR`). Running `-install-service` again moves an existing installation safely: consistent SQLite copy, key to `keys/wrm.key`, `ENCRYPTION_KEY_FILE` copied too, new environment file and a `MOVED-TO-<dir>.txt` note in the old folder; it refuses while WRM is still running. Windows uses a protected DACL (SYSTEM and Administrators only), Unix `0700`/`0600` owned by the service account. Insecure data is audited, shown as a critical posture item and refused at startup on Business and Enterprise. Windows `ENCRYPTION_KEY_DPAPI=1` protects the generated key file with DPAPI. See [Upgrading](docs/UPGRADING.md).
-
-## What's new in v14.44.0
-
-**HTTPS posture and enforcement.** **Admin → Security** now marks plain HTTP on a non-loopback listener as critical at every level, with a one-click **Use a self-signed certificate** fix that writes `HTTPS_SELF_SIGNED=1` and the current host to the service environment file and asks for a restart. The first-run screen offers the same when WRM is first opened over plain HTTP on a non-loopback address. With `require_https` on (forced at Business and Enterprise), plain HTTP from other computers gets a redirect page for browser pages and a JSON 403 for API, MCP, OAuth and WebSocket calls, while health checks and localhost stay available. Addon app dialogs warn when an app runs on its own port over plain HTTP and recommend HTTPS or App domain.
 
 ## 📜 License: free for personal use and as a work tool in companies
 
@@ -130,6 +130,7 @@ WRM is built in my spare time. If it saves you time, you can buy me a coffee:
    - [File edit history](#file-edit-history)
    - [Admin panel](#admin-panel)
    - [Security levels and posture](#security-levels-and-posture)
+   - [Protected backups](#protected-backups)
    - [Roles, teams, step-up and break-glass](#roles-teams-step-up-and-break-glass)
    - [Directory sign-in (OIDC)](#directory-sign-in-oidc)
    - [LDAP / Active Directory and SCIM](#ldap--active-directory-and-scim)
@@ -1844,6 +1845,16 @@ An administrator can require an approved, time-limited request before a person m
 - **Security posture:** `jit_production` on Business and Enterprise warns when connections tagged `env:prod` or `env:production` are not covered by any rule (shows the count).
 - **Audit actions:** `access.rule_set`, `access.rule_delete`, `access.request`, `access.approve`, `access.deny`, `access.cancel`, `access.revoke`, `access.expire`, `access.use`, `access.break_glass` (neutral keys only, e.g. `grant_id`, `conn_id`). Notifications: `access.requested`, `access.decided`, `access.expiring`.
 
+### Protected backups
+
+Encrypted, immutable copies of the WRM database that a taken-over server can neither read nor delete. Off by default. The full guide, with bucket setup, policies and restore steps, is [Disaster recovery](docs/DISASTER-RECOVERY.md).
+
+- **Set up** in *Admin panel → Backups*: choose an S3 storage of an administrator, paste one or more age public keys (`age1…`), turn backups on. WRM refuses a private key and never creates one.
+- **What is stored:** the database and a manifest (version, time, SHA-256, end of the audit chain), compressed and encrypted. Stored passwords stay encrypted with WRM's own key, which is included only with `backup_include_key=1`. Recordings, addon files and certificates are not part of it.
+- **How it is protected:** S3 Object Lock in compliance mode for `backup_lock_days`; the storage key should only be able to write. WRM checks both when you save and once a day.
+- **Restore:** `wrm -restore FILE -age-identity FILE -data-dir DIR` with WRM stopped. **Test it regularly** on another computer with `wrm -restore-test`; that computer can report the result to WRM with a token of its own.
+- **Limits:** one backup can be at most 5 GB. An attacker who controls the server can stop new backups or write false ones, but the locked older ones stay.
+
 ### Roles, teams, step-up and break-glass
 
 **Roles.** Every account has one role, set when it is created or later in *Admin panel → Users → ⋯*:
@@ -2104,6 +2115,13 @@ Medium runtime settings (introduced in v12.4.3b):
 | `ssh_ca_ttl_seconds` | `300` | lifetime of a WRM-signed SSH user certificate (60-3600 s); ValidAfter is now minus 60 s, ValidBefore now plus this value |
 | `ssh_ca_principals` | `{conn_user}` | comma-separated certificate principal templates: `{conn_user}`, `{wrm_user}`, `{team:<name>}` (only when the acting WRM user is in that team) and literal text such as `wrm-{wrm_user}` |
 | `ssh_ca_source_address` | - | comma-separated WRM egress addresses or CIDRs written as the `source-address` critical option; empty = no restriction |
+| `backup_enabled` | `0` | protected backups of the WRM database, see [Protected backups](#protected-backups); the `backup_*` settings are changed in *Admin panel → Backups* |
+| `backup_storage_id` | `0` | ID of the S3 storage for backups; it must belong to an active administrator |
+| `backup_prefix` | `wrm-backups` | folder in the bucket |
+| `backup_interval_minutes` | `15` | time between backups (5–1440); one daily copy is made as well |
+| `backup_lock_days` | `30` | how long nobody can delete a backup (S3 Object Lock, compliance mode; 1–3650) |
+| `backup_recipients` | – | age public keys (`age1…`, comma-separated) the backups are encrypted for |
+| `backup_include_key` | `0` | also store WRM's encryption key inside the encrypted backup |
 | `break_glass_ips` | – | IP addresses or networks (comma-separated) a break-glass administrator may sign in from; empty = anywhere |
 | `local_login` | `all` | `all` / `break_glass`: who may still sign in with a password while a directory sign-in is enabled, see [Directory sign-in (OIDC)](#directory-sign-in-oidc); required `break_glass` by the Enterprise level |
 | `oidc_revalidate_minutes` | `60` | how often WRM checks with the identity provider that signed-in directory users may still sign in (5–1440) |
@@ -2278,6 +2296,11 @@ wrm -reset-password USER           set a new temporary password (must be changed
 wrm -reset-password USER -reset-2fa  … and turn off two-factor authentication
 wrm -lockdown on|off|status        lockdown: only break-glass administrators can sign in (a running WRM applies it within 5 s)
     -lockdown-reason TEXT          the reason shown on the sign-in page (with -lockdown on)
+wrm -restore FILE                  restore a protected backup (WRM stopped; see docs/DISASTER-RECOVERY.md)
+    -age-identity FILE             the age private key that opens the backup
+    -data-dir DIR                  directory of the database to restore
+    -force                         replace an existing database (the old one is kept next to it)
+wrm -restore-test FILE             check a backup in a temporary directory and print a JSON report (with -age-identity)
 wrm -healthcheck                   check /healthz of the local server (exit code 0 = healthy; for containers)
 wrm -install-service               install WRM as a service that starts at boot, start it (see Service)
     -data-dir DIR                  data directory of a system service (default: %ProgramData%\WRM, /var/lib/wrm or /Library/Application Support/WRM)
@@ -2503,6 +2526,17 @@ Ideas and pull requests for any of these are welcome. See [CONTRIBUTING.md](CONT
 ---
 
 ## API reference
+
+### v14.49.0 endpoints
+
+| Endpoint | Behavior |
+|---|---|
+| `GET /api/admin/backups` | Administrators: settings, storages to choose from, last runs, restore tests, target check and posture. |
+| `PUT /api/admin/backups` | Change `backup_*` settings and check the target. Target, public keys and the switch always need a fresh confirmation; audited `backup.config`. |
+| `POST /api/admin/backups/check` | Check Object Lock and whether the storage key can delete; audited `backup.target_checked`. |
+| `POST /api/admin/backups/run` | Start one backup now (202; 409 while one is running). |
+| `POST` / `DELETE /api/admin/backups/report-token` | Create (shown once) or revoke the token for restore reports. |
+| `POST /api/admin/backups/restore-report` | The JSON of `wrm -restore-test`, with `Authorization: Bearer <report token>`; the token is accepted nowhere else. |
 
 ### v14.48.0 endpoints
 
@@ -3090,6 +3124,7 @@ remote-manager/
   ldap_proto.go   LDAPv3 client: BER, LDAPS and StartTLS, bind, paged search, filter compiler
   scim.go         SCIM 2.0 provisioning: Users, Groups, tokens, groups as teams, admin API
   directory.go    endUserAccess: what ends when an account is stopped by any route
+  backup.go       protected backups: snapshot, age encryption, Object Lock upload, delete probe, schedule, posture (backup_api.go: admin API and restore reports; backup_restore.go: wrm -restore and -restore-test)
   siem.go         SIEM export: destinations, event format, syslog / file / Splunk / Elastic / Sentinel / HTTPS delivery, status, admin API
   alerts.go       security alert rules on the audit log
   lockdown.go     lockdown (UI, wrm -lockdown, WRM_LOCKDOWN) and Stop user
@@ -3178,6 +3213,7 @@ remote-manager/
   credentials.go  credentials vault: sharing, host lists, password rotation
   guac.go         remote desktop: guacd handshake, relay, recording (RDP / VNC / Telnet)
   helpers.go      origin check, login rate limiting, shared helpers
+  v1449_backup_test.go    protected backups: snapshot under writes, encryption round trip, tampered file and wrong identity, database in use, audit chain, Object Lock headers, delete probe, posture, schedule, report token
   v1448_ssh_ca_test.go    WRM SSH CA: certificate signing and parsing, in-process CertChecker (WRM_CA succeeds, expired/wrong principal/retired CA fail, trusted overlap works), key IDs for people and AI, serial allocation and audit, private key never in API/logs, jump hosts with WRM_CA, install helper (files written, sshd -t failure restores), settings/migration, step-up/permissions and posture
   security_test.go  unit tests (TOTP, roles, share access, CSRF, encryption migration, settings)
   upgrade_test.go   unit tests (upgrading databases from earlier builds, old URLs, restarts that keep every table, restored addon instances)
@@ -3370,6 +3406,8 @@ For v12.4.4, **AI missing/unavailable** is diagnosed in Settings → AI assistan
 | A self-registered user cannot sign in: *Confirm your e-mail address first* | The user opens the link mailed at registration (valid 24 hours). If it expired, an administrator enables the account in *Admin → Users*, or the user registers again after a week, when the unconfirmed account is removed |
 | Locked out as administrator | `wrm -reset-password <user>` (add `-reset-2fa` if needed). It says *WRM is running*: the level asks for a stopped service, stop it first. It says a request was filed: another administrator approves it in Admin → Security, or add `-reset-code` with the user's 2FA code, or run it again after one hour |
 | *Connection failed: unable to authenticate* | Check user/password/key with **Test connection**; for *Key file*/*Auto* the key must exist on the **WRM server** and the account must be an administrator (or the policy allows it) |
+| Backups: *the address, bucket or prefix of the backup storage was changed* | Somebody edited the storage after it was confirmed as the backup target. Check it and save again in *Admin panel → Backups* |
+| Backups: *upload: … Access Denied* | The storage key needs `s3:PutObject` and `s3:PutObjectRetention`, and the bucket needs Object Lock, see [Disaster recovery](docs/DISASTER-RECOVERY.md) |
 | WRM CA: *there is no active WRM SSH CA key* or *the WRM SSH certificate authority is turned off* | Create a CA key in *Admin panel → SSH CA* and turn on `ssh_ca_enabled`; then install the helper on the server and test the WRM CA login before switching the connection |
 | WRM CA: *certificate signed by unrecognized authority* / login refused after installing the helper | Run **Install helper** again (or compare `/api/admin/ssh-ca/trusted` with `TrustedUserCAKeys` on the server): during a rotation the server may still list only the old trusted key while the new active key signs certificates |
 | WRM CA: install helper fails with *WRM_CA_NEED_ROOT* | The SSH login of the connection needs root or passwordless `sudo -n` on the server; use such a login (or run the shown commands by hand) |

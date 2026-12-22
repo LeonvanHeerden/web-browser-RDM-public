@@ -2,6 +2,15 @@
 
 In general: replace the executable, AppImage or container image and keep the database and the encryption key. Database changes are additive, so the previous version still starts on the database after an upgrade. The notes below list what changes per version, newest first; see also the [changelog](../CHANGELOG.md).
 
+## Upgrading from v14.48.0
+
+- **Database:** additive tables `backup_runs` and `backup_restore_tests`; the previous binary still starts on the upgraded database.
+- **Nothing changes until you turn it on:** `backup_enabled=0`. To set backups up, follow [Disaster recovery](DISASTER-RECOVERY.md): an age key pair made on another computer, a bucket with versioning and Object Lock, and a storage key that may only write.
+- **New settings:** `backup_enabled` (`0`), `backup_storage_id` (`0`), `backup_prefix` (`wrm-backups`), `backup_interval_minutes` (`15`, 5–1440), `backup_lock_days` (`30`, 1–3650), `backup_recipients` (empty), `backup_include_key` (`0`). They are changed only in *Admin panel → Backups*, not through the general settings API, and can be forced with `WRM_<KEY>`.
+- **Compliance mode is final:** a locked backup cannot be deleted before its date, not even by the account owner. Start with a few lock days and raise them once you know the size.
+- **Posture:** on Business and Enterprise, *Admin → Security* now reports missing backups and a missing restore test as errors.
+- **Storages:** a storage key that may only write is accepted when it can read the bucket's Object Lock configuration.
+
 ## Upgrading from v14.47.0
 
 - **Database:** additive tables `ssh_ca_keys` and `ssh_ca_revocations`; the previous binary starts on the new database and ignores them. No existing table changes.

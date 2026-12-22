@@ -1,3 +1,29 @@
+## [14.49.0] - 2026-12-22
+
+Plan A3a of `docs/ACCESS-PLATFORM-PLAN-2026-12.md`: protected backups.
+
+### Added
+- **Protected backups (`backup_enabled=0` by default):** WRM stores a consistent copy of its database (`VACUUM INTO`), compressed and encrypted with [age](https://github.com/FiloSottile/age) for one or more public keys, in an S3-compatible storage. Every copy is written with S3 Object Lock in `COMPLIANCE` mode (`x-amz-object-lock-*`, `Content-MD5` and `x-amz-checksum-sha256`) under `<prefix>/<install id>/<yyyy>/<mm>/<dd>/<time>.wrmbak.age`. WRM never holds the private key and never deletes a backup. A run every `backup_interval_minutes`, and one daily copy.
+- **Write-only check:** when the target is saved and once a day WRM reads the bucket's Object Lock configuration and tries to delete a probe object it just wrote. A delete that succeeds, also one that only adds a delete marker, is reported.
+- **Restore on the command line:** `wrm -restore FILE -age-identity FILE -data-dir DIR [-force]` checks the SHA-256, the SQLite file and the audit hash chain before it touches anything, refuses while WRM uses the database, and keeps the replaced database next to the new one. `wrm -restore-test FILE -age-identity FILE` does the same in a temporary directory and prints a JSON report. Without the encryption key the report says that the content of keyed audit entries was not checked.
+- **Restore test reports:** `POST /api/admin/backups/restore-report` accepts the report from an isolated computer with a token that is good for nothing else (stored hashed, shown once).
+- **Admin panel → Backups** (`static/backups.js`, English and Croatian): target, public keys, interval, lock days, last runs, restore tests and checks. Changing the target, the keys or the switch always needs a fresh confirmation.
+- **Settings:** `backup_enabled`, `backup_storage_id`, `backup_prefix`, `backup_interval_minutes`, `backup_lock_days`, `backup_recipients`, `backup_include_key`. **Tables:** `backup_runs`, `backup_restore_tests`.
+- **Posture, notifications, audit:** checks `backup_missing`, `backup_deletable`, `backup_no_lock`, `restore_test_stale`; notification `backup.failed` and a security alert after two failures in a row; audit `backup.config`, `backup.run`, `backup.run_failed`, `backup.target_checked`, `backup.restore_report`.
+- Help article *Protected backups and restore* (en/hr) and [docs/DISASTER-RECOVERY.md](docs/DISASTER-RECOVERY.md) with bucket setup, policies, restore and restore test.
+
+### Changed
+- **Storages** accept a key that may only write, when it can read the bucket's Object Lock configuration; such a storage is no longer reported as down.
+
+### Fixed
+- Desktop recordings could end up corrupt, because the session closed the recording while it was still being written.
+- Sessions that were open when WRM stopped could stay "active", because the database closed before their end was written. WRM now waits up to 5 seconds for them.
+- A terminal ended by an administrator could be stored as "lost" instead of "killed".
+
+### Tests
+- `remote-manager/v1449_backup_test.go`: snapshot under concurrent writes, age round trip, tampered file, wrong identity, database in use, bundled key, changed audit entries, fake S3 that checks Object Lock headers and checksums, delete probe, posture, schedule, failures, leftovers and the report token.
+- Flaky tests fixed at their cause: a desktop left open by one test wrote to the database another test had replaced; `tools/test-mcpb-restart.js` could hit the bridge's 1 ms reconnect window.
+
 ## [14.48.0] - 2026-12-22
 
 ### Added
