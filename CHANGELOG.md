@@ -1,6 +1,6 @@
-## [Unreleased]
+## [14.46.0] - 2026-12-22
 
-P5 of `docs/SECURITY-PLAN-2026-12.md`: access model for personal and server installations (draft; version bump and release notes are finalized with v14.46.0).
+P5 of `docs/SECURITY-PLAN-2026-12.md`: access model for personal and server installations.
 
 ### Added
 - **Installation profile (`install_profile`):** first-run wizard asks **personal** or **server**; existing installations infer **server** when `LISTEN_ADDR` is not loopback, otherwise **personal**. Shown on the security posture page and in *Settings → Policies → Access model*.
@@ -8,7 +8,7 @@ P5 of `docs/SECURITY-PLAN-2026-12.md`: access model for personal and server inst
 - **Server access modes (`access_mode`):** `any` (as before), `allowlist` (`access_allow_cidrs`, checked in the listener `Accept` before TLS/HTTP, loopback always allowed for recovery) and `proxy` (only `WRM_TRUSTED_PROXIES`, never trust-any). Changing the allowlist/mode requires step-up and a list that excludes the current administrator's address is refused.
 - **Cloudflare Access verification (`cf_access_team_domain`, `cf_access_aud`):** in proxy mode, verifies `Cf-Access-Jwt-Assertion` on every request with the team JWKS (`https://<team>/cdn-cgi/access/certs`), reusing the OIDC JWT primitives (`aud`, `iss`, `exp`, `nbf`, RSA/EC signatures; tokens never logged or echoed). Optional `cf_access_email_login` maps a verified assertion e-mail to a user only through an explicitly verified linked OIDC identity (`user_identities.email_verified`, additive column), never an unverified e-mail. Local loopback health checks stay exempt.
 - **Security posture:** new checks `install_profile`, `share_listener`, `access_mode` (Business/Enterprise require allowlist or proxy; an unconfigured path becomes an automatic deviation instead of a lockout), `access_allowlist`, `proxy_access` and `cf_access`.
-- UI translations (en/hr), help `security`, `sharing` and `getting-started` (en/hr), README, `SECURITY.md` threat model per mode, `ARCHITECTURE.md` and `docs/UPGRADING.md` (draft).
+- UI translations (en/hr), help `security`, `sharing` and `getting-started` (en/hr), README, `SECURITY.md` threat model per mode, `ARCHITECTURE.md`, `docs/UPGRADING.md` and the security plan status updated; version 14.46.0.
 
 ### Tests
 - `remote-manager/v1446_access_test.go`: profile inference and loopback enforcement, address validation, allowlist helper and `Accept` wrapper, HTTP allowlist gate, settings API step-up/lockout refusal/proxy guard, Cloudflare Access JWT (RS256/ES256 valid, bad aud/iss/exp/nbf/signature, missing token, untrusted source, loopback health, generic proxy, trust-any/empty refusal, no token leak), verified linked-identity e-mail mapping, share listener 404 for non-share routes and share flow with share-context cookie, posture checks and access info, level plan.

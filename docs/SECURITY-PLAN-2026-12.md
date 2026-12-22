@@ -11,7 +11,7 @@ Status legend: `todo`, `wip`, `done` (give the PR number and version).
 | P2 | High | WinRM: no NTLM over plain HTTP or unverified TLS for domain accounts | done (v14.42.0) |
 | P3 | Medium | Zabbix egress and token, trusted proxy list, share auto-run, self-update fail-closed | done (v14.41.0) |
 | P4 | Medium | HTTPS posture and enforcement | done (v14.44.0) |
-| P5 | Decision | Access model: personal installs local-only with sharing, server installs with a chosen access mode | done (v14.46.0; PR TODO) |
+| P5 | Decision | Access model: personal installs local-only with sharing, server installs with a chosen access mode | done (v14.46.0) |
 | B1-B4 | High | Gates for the unmerged branches (addon server access, network scanner, passkeys, chains) | todo |
 | L1-L3 | Low | Proxy error text, Dependabot, unverified older findings | todo |
 
