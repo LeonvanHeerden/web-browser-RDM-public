@@ -70,6 +70,12 @@ func TestV1454AIGitProbe(t *testing.T) {
 			t.Errorf("%s: %s", c, why)
 		}
 	}
+	// git diff outside a repository compares two folders with all their files
+	for _, c := range []string{"git diff a b", "cd ~ && git diff --stat a b"} {
+		if why := probe(c); !strings.Contains(why, "whole folders") {
+			t.Errorf("%s: %q", c, why)
+		}
+	}
 	for i, c := range []struct {
 		name  string
 		setup func(git func(...string), dir string)
@@ -86,6 +92,10 @@ func TestV1454AIGitProbe(t *testing.T) {
 		{"included file", func(git func(...string), dir string) {
 			os.WriteFile(filepath.Join(dir, "more.cfg"), []byte("[core]\n\tfsmonitor = touch pwned\n"), 0644)
 			git("config", "include.path", "../more.cfg")
+		}, "core.fsmonitor"},
+		{"settings of the worktree", func(git func(...string), _ string) {
+			git("config", "extensions.worktreeConfig", "true")
+			git("config", "--worktree", "core.fsmonitor", "touch pwned; false")
 		}, "core.fsmonitor"},
 		{"hook", func(_ func(...string), dir string) {
 			os.WriteFile(filepath.Join(dir, ".git", "hooks", "post-index-change"), []byte("#!/bin/sh\ntouch pwned\n"), 0755)

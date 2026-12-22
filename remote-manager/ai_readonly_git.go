@@ -110,6 +110,15 @@ func roGit() *roSpec {
 		if why := in.run(s, c.Pos[1:]); why != "" {
 			return why
 		}
+		if a := call.Args; c.pos(0) == "diff" && len(call.Pos) == 2 && a[len(a)-2].Text != "--" {
+			// with a name outside the repository git diff compares two files or folders, like diff -r
+			// (not when -- separates a revision from a path)
+			for _, p := range call.Pos {
+				if w := p.Text; strings.HasPrefix(w, "/") || strings.HasPrefix(w, "~") || oneOf("..", strings.Split(w, "/")...) {
+					return "outside the repository git diff compares whole folders: use diff"
+				}
+			}
+		}
 		words := append([]string{}, call.vals("-L")...)
 		for _, p := range call.Pos {
 			words = append(words, p.Text)
@@ -133,6 +142,9 @@ const roGitProgramKeys = `^(core\.(fsmonitor|sshcommand|askpass|gitproxy|alterna
 // roGitChecked is the last line of a probe that ran to its end. A login shell that does not
 // understand the script (fish, csh) does not print it, and then git asks.
 const roGitChecked = "wrm-git-checked"
+
+// roGitNoRepo is what a probe reports when git diff would run outside a repository.
+const roGitNoRepo = "wrm.no-repository"
 
 // aiGitProbe returns the script that asks the server about the repositories a command line
 // reads ("" when it does not use git). It repeats the leading cd commands and the -C options
@@ -188,17 +200,23 @@ func aiGitProbe(segs []shSegment) (string, string) {
 				return "", "git: write -C and the folder as two words"
 			}
 		}
+		if c.pos(0) == "diff" {
+			body += "wrm_repo; "
+		}
 		body += "wrm_git ); "
 	}
 	if body == "" {
 		return "", ""
 	}
-	return `wrm_one() { git config --local --includes --get-regexp '` + roGitProgramKeys + `' 2>/dev/null; ` +
+	// --worktree also reads .git/config.worktree, where a repository can keep settings too
+	return `wrm_one() { for f in --local --worktree; do git config $f --includes --get-regexp '` + roGitProgramKeys + `' 2>/dev/null; done; ` +
 		`h=$(git rev-parse --git-path hooks/post-index-change 2>/dev/null) && [ -n "$h" ] && [ -x "$h" ] && echo "hooks.post-index-change $h"; }; ` +
 		// submodules have a configuration of their own, and git status looks into them
 		`wrm_git() { wrm_one; t=$(git rev-parse --show-toplevel 2>/dev/null) && [ -n "$t" ] && cd "$t" || return 0; ` +
 		`git ls-files -s 2>/dev/null | grep '^160000 ' | cut -f2- | while IFS= read -r p; do [ -e "$p/.git" ] || continue; ` +
 		`( cd "$p" 2>/dev/null || exit 0; wrm_one; git ls-files -s 2>/dev/null | grep -q '^160000 ' && echo "submodule.nested $p" ); done; return 0; }; ` +
+		// without a repository git diff compares two folders
+		`wrm_repo() { git rev-parse --git-dir >/dev/null 2>&1 || echo "` + roGitNoRepo + ` ."; }; ` +
 		prefix + `{ ` + body + `}; echo ` + roGitChecked, ""
 }
 
@@ -245,6 +263,8 @@ func gitProbeAnswer(out string) string {
 		switch {
 		case key == "" || !strings.Contains(key, "."):
 			continue
+		case key == roGitNoRepo:
+			return "outside a repository git diff compares whole folders: use diff"
 		case key == "core.fsmonitor" && oneOf(strings.ToLower(val), "", "true", "false", "0", "1", "yes", "no", "on", "off"):
 			continue // the built-in one
 		case strings.HasSuffix(key, ".helper") && !strings.ContainsAny(val, "!/"):

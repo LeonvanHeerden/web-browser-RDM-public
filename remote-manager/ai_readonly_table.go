@@ -1,6 +1,7 @@
 package main
 
 import (
+	"path"
 	"regexp"
 	"strconv"
 	"strings"
@@ -111,7 +112,8 @@ func init() {
 	add("uniq", "+writes -cdDuiz -f: -s: -w: --count --repeated --unique --ignore-case --all-repeated=? --group=? --skip-fields= --skip-chars= --check-chars= --zero-terminated", roFiles, roMax(1, "uniq with two files writes the second"))
 	add("sort", "+writes -bcCdfgimMnhrRsuVz -k: -t: -S: --key= --field-separator= --numeric-sort --general-numeric-sort --human-numeric-sort --version-sort --month-sort --random-sort "+
 		"--reverse --unique --stable --ignore-case --ignore-leading-blanks --ignore-nonprinting --dictionary-order --zero-terminated --check=? --sort= --parallel= --buffer-size= --merge", roFiles, nil)
-	add("xxd", "+writes -abeEipu -c: -g: -l: -s: -o: -n:", roFiles, roMax(1, "xxd with two files writes the second"))
+	// xxd does not bundle options: -ps is -p, -as is -a
+	add("xxd", "+writes @a @b @e @E @i @p @ps @u @c= @g= @l= @s= @o= @n=", roFiles, roMax(1, "xxd with two files writes the second"))
 	add("sed", "+writes -nErsuz -e: -l: --quiet --silent --regexp-extended --separate --unbuffered --null-data --expression= --line-length= --posix --sandbox", roNames, roSed)
 	add("awk gawk mawk nawk", "+writes +first -F: -v: --field-separator= --assign= --version --posix --traditional --re-interval --sandbox", roNames, roAwk)
 	add("jq", "+inert -acCejMnrRsS --compact-output --raw-output --raw-output0 --join-output --ascii-output --null-input --raw-input --slurp --sort-keys --exit-status --tab --color-output --monochrome-output --stream --seq --unbuffered --indent= --arg== --argjson== --args --jsonargs", roNames, roJQ)
@@ -465,6 +467,7 @@ var (
 	reNftWord     = regexp.MustCompile(`^[A-Za-z0-9_.@-]+$`)
 	reAwkIndirect = regexp.MustCompile(`@\s*([A-Za-z_][A-Za-z0-9_:]*\s*\(|include\b|load\b|namespace\b)`)
 	reJQModule    = regexp.MustCompile(`\b(import|include)\b`)
+	reYQEval      = regexp.MustCompile(`\b(eval|system)\s*\(`)
 )
 
 func roNewerXY() string {
@@ -488,13 +491,27 @@ func roNoOptionFile(_ *roState, c *roCall) string {
 }
 
 // roLsof: options with a plus are words of their own; +r repeats for ever.
+// An option without the value it expects reads the rest of the word as more options (-Sr1 is
+// -S -r1), so values must look like values.
 func roLsof(_ *roState, c *roCall) string {
+	for o, vals := range c.Vals {
+		for _, v := range vals {
+			if re := roLsofValues[o]; strings.HasPrefix(v, "-") || strings.HasPrefix(v, "+") || re != nil && !re.MatchString(v) {
+				return "unexpected value " + v + " of " + o
+			}
+		}
+	}
 	for _, p := range c.Pos {
 		if strings.HasPrefix(p.Text, "+") && !oneOf(p.Text[:min(2, len(p.Text))], "+D", "+d", "+L", "+c", "+f", "+w", "+E") {
 			return "the option " + p.Text + " is not on the list of reading options"
 		}
 	}
 	return ""
+}
+
+var roLsofValues = map[string]*regexp.Regexp{
+	"-S": regexp.MustCompile(`^[0-9]*$`), "-L": regexp.MustCompile(`^[0-9]*$`), "-g": regexp.MustCompile(`^[0-9,^]*$`), "-K": regexp.MustCompile(`^i?$`),
+	"-T": regexp.MustCompile(`^[fqsw]*$`), "-A": regexp.MustCompile(`^$`), "-F": regexp.MustCompile(`^[A-Za-z0]*$`), "-s": regexp.MustCompile(`^([0-9]+|[A-Za-z]+:[A-Za-z0-9^,_-]+)?$`),
 }
 
 func roNeedsName(_ *roState, c *roCall) string {
@@ -504,15 +521,36 @@ func roNeedsName(_ *roState, c *roCall) string {
 	return ""
 }
 
+// roDiff: diff compares all files of two folders, and a file with the one of the same name in
+// a folder (diff ~/.docker config.json). WRM cannot see what is a folder; one name that is
+// surely a file is enough to know that no whole folder is read.
 func roDiff(st *roState, c *roCall) string {
-	if c.has("-r", "--recursive") {
+	whole := c.has("-r", "--recursive")
+	if !whole {
+		whole = true
 		for _, p := range c.Pos {
+			whole = whole && !roSurelyFile(p.Text)
+		}
+	}
+	for i, p := range c.Pos {
+		if whole {
 			if why := st.deniedTree(p.Text, nil); why != "" {
 				return why
 			}
 		}
+		for j, q := range c.Pos {
+			f := strings.TrimSuffix(p.Text, "/") + "/" + path.Base(q.Text)
+			if why := st.denied(f); i != j && why != "" {
+				return f + ": " + why
+			}
+		}
 	}
 	return ""
+}
+
+func roSurelyFile(name string) bool {
+	return name == "-" || roPlainName(name) || oneOf(path.Ext(name), ".yml", ".yaml", ".json", ".pem", ".crt", ".gz", ".zip", ".patch", ".diff") ||
+		oneOf(path.Base(name), "Dockerfile", "Makefile", "README", "LICENSE", "Jenkinsfile", "Vagrantfile", "crontab")
 }
 
 func roGrep(st *roState, c *roCall) string {
@@ -563,8 +601,14 @@ func roAwk(st *roState, c *roCall) string {
 	if len(c.Pos) == 0 {
 		return "a program is required"
 	}
-	// || and >= are comparisons; a single | or > runs a command or writes a file
+	// || and >= are comparisons; a single | or > runs a command or writes a file. Only print and
+	// printf write, so a > before the first of them compares ($5 > 80 {print}).
 	prog := strings.NewReplacer("||", " ", ">=", " ").Replace(c.pos(0))
+	first := strings.Index(prog, "print")
+	if first < 0 {
+		first = len(prog)
+	}
+	prog = strings.ReplaceAll(prog[:first], ">", " ") + prog[first:]
 	for _, bad := range []string{"system", "getline", "|", ">", "close", "fflush", "ARGV", "ARGC"} {
 		if strings.Contains(prog, bad) {
 			return "the program may write files, read others or run commands"
@@ -588,7 +632,7 @@ func roJQ(st *roState, c *roCall) string {
 
 func roYQ(st *roState, c *roCall) string {
 	for _, p := range c.Pos {
-		if strings.Contains(p.Text, "load") || reJQModule.MatchString(p.Text) {
+		if strings.Contains(p.Text, "load") || reJQModule.MatchString(p.Text) || reYQEval.MatchString(p.Text) {
 			return "the expression may load another file"
 		}
 	}
@@ -721,6 +765,11 @@ func roRPM(_ *roState, c *roCall) string {
 		return "only rpm -q and -V are read-only"
 	}
 	verify = verify || c.has("-V", "--verify")
+	for _, f := range c.vals("--qf", "--queryformat") {
+		if strings.Contains(strings.ToLower(f), "expand") {
+			return "the format expands macros, which can run programs"
+		}
+	}
 	if c.has("-p", "--package") {
 		if verify {
 			return "verifying a package file runs its scripts"

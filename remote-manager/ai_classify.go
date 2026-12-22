@@ -90,6 +90,24 @@ func oneOf(s string, list ...string) bool {
 // the printing / flow commands; w, W, e, r, R (files and commands) are refused.
 func sedScriptReadOnly(s string) bool {
 	rs := []rune(s)
+	// part moves behind the delimiter that ends a regex or a replacement. In brackets the
+	// delimiter is an ordinary character: s/[/]/x/ has the regex [/].
+	part := func(i int, d rune, regex bool) int {
+		for ; i < len(rs) && rs[i] != d; i++ {
+			switch {
+			case rs[i] == '\\':
+				i++
+			case regex && rs[i] == '[':
+				if i = sedBracketEnd(rs, i); i < 0 {
+					return -1
+				}
+			}
+		}
+		if i >= len(rs) {
+			return -1
+		}
+		return i + 1
+	}
 	allowed := "0123456789,$!pPdDqQnNgGhHxlz=;{}~+ \t\n"
 	for i := 0; i < len(rs); i++ {
 		c := rs[i]
@@ -104,14 +122,10 @@ func sedScriptReadOnly(s string) bool {
 				i++
 				d = rs[i]
 			}
-			i++
-			for i < len(rs) && rs[i] != d {
-				if rs[i] == '\\' {
-					i++
-				}
-				i++
+			if strings.ContainsRune("[]\\\n", d) {
+				return false
 			}
-			if i >= len(rs) {
+			if i = part(i+1, d, true) - 1; i < 0 {
 				return false
 			}
 			if i+1 < len(rs) && (rs[i+1] == 'I' || rs[i+1] == 'M') {
@@ -122,18 +136,14 @@ func sedScriptReadOnly(s string) bool {
 				return false
 			}
 			d := rs[i+1]
-			i += 2
-			for part := 0; part < 2; part++ {
-				for i < len(rs) && rs[i] != d {
-					if rs[i] == '\\' {
-						i++
-					}
-					i++
-				}
-				if i >= len(rs) {
-					return false
-				}
-				i++
+			if strings.ContainsRune("[]\\\n", d) {
+				return false
+			}
+			if i = part(i+2, d, c == 's'); i < 0 {
+				return false
+			}
+			if i = part(i, d, false); i < 0 {
+				return false
 			}
 			for i < len(rs) && strings.ContainsRune("gpiIm0123456789", rs[i]) {
 				i++
@@ -145,6 +155,33 @@ func sedScriptReadOnly(s string) bool {
 		}
 	}
 	return true
+}
+
+// sedBracketEnd returns the place of the ] that closes the bracket expression at i, -1 when
+// there is none or when programs disagree about it ([\] is closed for some, open for others).
+func sedBracketEnd(rs []rune, i int) int {
+	i++
+	if i < len(rs) && rs[i] == '^' {
+		i++
+	}
+	if i < len(rs) && rs[i] == ']' {
+		i++
+	}
+	for ; i < len(rs); i++ {
+		switch {
+		case rs[i] == ']':
+			return i
+		case rs[i] == '\\' && i+1 < len(rs) && rs[i+1] == ']':
+			return -1
+		case rs[i] == '[' && i+1 < len(rs) && strings.ContainsRune(":.=", rs[i+1]):
+			end := strings.Index(string(rs[i+2:]), string(rs[i+1])+"]")
+			if end < 0 {
+				return -1
+			}
+			i += 2 + len([]rune(string(rs[i+2:])[:end])) + 1
+		}
+	}
+	return -1
 }
 
 // ─── sensitive files ─────────────────────────────────
@@ -162,6 +199,7 @@ var aiReadDenyDefaults = []pathRule{
 	{"/etc/shadow*", false, "password hashes"},
 	{"/etc/gshadow*", false, "password hashes"},
 	{"/etc/security/opasswd", false, "password hashes"},
+	{"/var/backups/*shadow*", false, "password hashes"},
 	{"shadow", true, "password hashes"},
 	{"gshadow", true, "password hashes"},
 	{"id_rsa*", true, "SSH private key"},
@@ -221,8 +259,21 @@ func aiReadRules() []pathRule {
 	return rules
 }
 
-// reProcRoot is another way to write a path of the server: /proc/self/root/etc/shadow.
-var reProcRoot = regexp.MustCompile(`^/proc/[^/]+/(?:task/[^/]+/)?root(/.*)?$`)
+// aiProcRoots returns other names of a path below /proc: /proc/self/root/etc/shadow is
+// /etc/shadow, and /proc/self/r*/etc/shadow may be.
+func aiProcRoots(p string) []string {
+	parts := strings.Split(p, "/")[1:]
+	if len(parts) < 3 || !globMatch(parts[0], "proc", false) && !(hasGlob(parts[0]) && globsOverlap(parts[0], "proc", false)) {
+		return nil
+	}
+	var out []string
+	for i := 2; i < len(parts); i++ {
+		if parts[i] == "root" || hasGlob(parts[i]) && globsOverlap(parts[i], "root", false) {
+			out = append(out, "/"+strings.Join(parts[i+1:], "/"))
+		}
+	}
+	return out
+}
 
 // aiPathForms returns the paths a word may stand for, without "." and "..". WRM does not know
 // how deep a home folder is, so ~/../../etc/x and ~bin/x are also looked up from the root.
@@ -230,10 +281,7 @@ func aiPathForms(p string) []string {
 	switch {
 	case strings.HasPrefix(p, "/"):
 		p = cleanRemotePath(p)
-		if m := reProcRoot.FindStringSubmatch(p); m != nil {
-			return []string{p, cleanRemotePath("/" + m[1])}
-		}
-		return []string{p}
+		return append([]string{p}, aiProcRoots(p)...)
 	case strings.HasPrefix(p, "~"):
 		user, rest, _ := strings.Cut(p, "/")
 		var out []string
@@ -262,7 +310,8 @@ func aiPathForms(p string) []string {
 }
 
 // aiReadDenied returns why a path must not be read ("" when it may be read). A path with
-// wildcards is refused when it could expand to a sensitive file.
+// wildcards is refused when it could expand to a sensitive file. Upper and lower case count as
+// the same, as they do on a Mac.
 func aiReadDenied(p string) string {
 	if p == "" {
 		return ""
@@ -274,7 +323,10 @@ func aiReadDenied(p string) string {
 		return ""
 	}
 	rules := aiReadRules()
-	for _, clean := range aiPathForms(p) {
+	for i := range rules {
+		rules[i].Pattern = strings.ToLower(rules[i].Pattern)
+	}
+	for _, clean := range aiPathForms(strings.ToLower(p)) {
 		if why := aiReadDeniedForm(rules, clean); why != "" {
 			return why
 		}
@@ -539,7 +591,8 @@ func (st *roState) segment(seg shSegment) roVerdict {
 	}
 	// LC_ALL=C cmd: harmless locale settings only
 	for len(words) > 0 && strings.Contains(words[0].Text, "=") && !strings.HasPrefix(words[0].Text, "=") {
-		if v := words[0].Text; !reLocaleVar.MatchString(v) && !rePagerVar.MatchString(v) {
+		// ".." leads the lookup of translations out of its folder
+		if v := words[0].Text; !rePagerVar.MatchString(v) && (!reLocaleVar.MatchString(v) || strings.Contains(v, "..")) {
 			return roVerdict{Reason: "setting " + v[:strings.Index(v, "=")] + " may change what runs"}
 		}
 		words = words[1:]

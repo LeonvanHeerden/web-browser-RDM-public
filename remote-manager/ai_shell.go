@@ -414,6 +414,21 @@ func globsOverlap(a, b string, pathMode bool) bool {
 				for j < len(rs) && rs[j] != ']' {
 					j++
 				}
+				if in := string(rs[i+1 : min(j, len(rs))]); in == "" || in == "!" || in == "^" || strings.Contains(in, "[") {
+					// []x] and [[:alpha:]]: a ] that does not end it. Anything up to the last ] may
+					// belong to it.
+					last := j
+					for k := j; k < len(rs) && rs[k] != '/'; k++ {
+						if rs[k] == ']' {
+							last = k
+						}
+					}
+					if last < len(rs) {
+						out = append(out, '*')
+						i = last
+						continue
+					}
+				}
 				if j < len(rs) {
 					out = append(out, '?')
 					i = j

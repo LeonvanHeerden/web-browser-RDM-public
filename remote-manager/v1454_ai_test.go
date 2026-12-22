@@ -153,6 +153,10 @@ sed -n '100,200p' /var/log/syslog
 sed -ne '/BEGIN/,/END/p' /etc/hosts
 sed -E 's/[0-9]+/N/g' /var/log/app.log | sort | uniq -c
 sed 's/a/b/;s/c/d/' /etc/hosts
+sed 's/[^/]*$//' /tmp/list
+sed -n 's/^[[:space:]]*//;s/[\/]//p' /tmp/list
+awk '$5 > 80 {print $1}' /tmp/list
+df -h | awk '$5+0 > 80'
 awk '{print $1, $9}' /var/log/nginx/access.log | sort | uniq -c
 awk -F: '$3 >= 1000 {print $1}' /etc/passwd
 awk -F '[ ,]' -v n=3 'NR%n==0 || /err/' /var/log/app.log
@@ -162,6 +166,8 @@ sort -u -k1,1 /tmp/list
 wc -l /var/log/*.log
 diff -u /etc/hosts /etc/hosts.bak
 diff -r /etc/nginx /etc/nginx.bak
+diff /srv/app/config.yml /srv/app/config.yml.bak
+diff -u old.conf new.conf
 cmp /tmp/a /tmp/b
 md5sum /usr/bin/ls
 sha256sum -c SHA256SUMS
@@ -282,6 +288,7 @@ dnf history info 12
 dnf repolist -v
 dnf provides '*/bin/dig'
 yum list updates
+yq '.services' /srv/app/compose.yml
 apk info -vv
 apk list --installed
 pacman -Q
@@ -338,6 +345,8 @@ git log --since='2 days ago' --pretty=format:'%h %an %s'
 git log -p -2 -- src/main.go
 git diff
 git diff --stat HEAD~1
+git diff main origin/dev
+git diff main..dev -- ../lib
 git diff --name-only origin/main...HEAD
 git show HEAD
 git show --stat HEAD~2
@@ -809,6 +818,43 @@ GIT_PAGER=id git log
 PAGER='sh -c id' git log
 GIT_EXTERNAL_DIFF=id git diff
 KUBECONFIG=/tmp/x kubectl get pods
+sed 's/[/]/g;s/gw /tmp/x' f
+sed 's/[\]/]/w x/' f
+xxd -ps /etc/shadow
+xxd -as /etc/shadow
+xxd -ps ~/.pgpass
+xxd -r x
+yq 'eval("lo" + "ad_str(\"/etc/shadow\")")' f
+yq -n 'system("id")'
+rpm -qp --qf '%{SUMMARY:expand}' /tmp/x.rpm
+rpm -qp --queryformat='%{SUMMARY:EXPAND}' /tmp/x.rpm
+diff -N ~ /tmp/empty
+diff /srv/app /srv/app2
+diff ~/.docker /tmp/config.json
+diff /tmp/config.json ~/.docker
+git diff /root /tmp/empty
+git diff ~ /tmp/empty
+git diff -- a/../../root /tmp/empty
+lsof -S5Db/tmp/x
+lsof -Sr1
+lsof -Kr
+lsof -i-Db/tmp/x
+awk '{print $1 > "/tmp/x"}' f
+awk '$1 > 5 {printf "x" >"/tmp/x"}' f
+awk '{print}; $1 > 5' f
+cat /proc/self/ro?t/etc/ssl/private/site.pem
+cat /proc/self/r*/etc/ssl/private/site.pem
+cat /pro[c]/1/task/1/root/etc/ssl/private/site.pem
+cat ~/.[p]gpass
+cat ~/.[[:alpha:]]gpass
+cat ~/.[]p]gpass
+cat ~/.[!]x]gpass
+cat ~/.PGPASS
+cat ~/.AWS/credentials
+cat /var/backups/shadow.bak
+sudo -n grep -r . /etc/ssh
+sudo -n grep -rh . /etc/letsencrypt/archive
+LANGUAGE=de/../../../../tmp/x ls /nope
 ls --help-me
 ls -la --unknown=1
 `), "\n") {

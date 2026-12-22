@@ -382,6 +382,10 @@ func (st *roState) chdir(to string, sure bool) string {
 // roPlainTrees are folders that hold no secrets of WRM's list, whatever is searched in them.
 var roPlainTrees = []string{"/var/log", "/usr/share", "/usr/lib", "/usr/lib64", "/usr/include", "/usr/src", "/lib", "/lib64", "/sys", "/run/systemd", "/run/log"}
 
+// roKeyTrees are folders of /etc that hold private keys next to their settings. Of those that
+// end in a slash every subfolder counts too.
+var roKeyTrees = []string{"/etc/ssh", "/etc/letsencrypt/", "/etc/openvpn/", "/etc/ipsec.d/", "/etc/swanctl/"}
+
 // deniedTree says why a folder must not be read as a whole (grep -r, diff -r). A direct
 // "cat .env" is refused, so a recursive search that prints the same lines is too: it needs a
 // folder without secrets, or --include patterns that cannot match one.
@@ -432,6 +436,11 @@ func roPlainTree(p string) bool {
 		known, _, _ := strings.Cut(r.Pattern, "*")
 		if !r.Base && strings.HasPrefix(known, "/") && strings.HasPrefix(known[:strings.LastIndex(known, "/")+1], fixed+"/") {
 			return false
+		}
+	}
+	for _, t := range roKeyTrees {
+		if fixed == strings.TrimSuffix(t, "/") || strings.HasSuffix(t, "/") && strings.HasPrefix(fixed, t) {
+			return roPlainName(fixed)
 		}
 	}
 	for _, t := range roPlainTrees {
