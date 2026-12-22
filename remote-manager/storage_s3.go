@@ -371,6 +371,28 @@ func (c *s3Client) headBucket(ctx context.Context) error {
 	return nil
 }
 
+// checkAccess proves that the bucket answers this key, optionally including a listing. A key
+// for protected backups may only write, so it can neither HEAD nor list the bucket; being
+// allowed to read the bucket's Object Lock configuration proves the same for it.
+func (c *s3Client) checkAccess(ctx context.Context, list bool) (writeOnly bool, err error) {
+	if err = c.headBucket(ctx); err == nil && list {
+		_, err = c.list(ctx, "", "", 1)
+	}
+	var e *s3Error
+	if err == nil || !errors.As(err, &e) || e.Code != "AccessDenied" {
+		return false, err
+	}
+	_, lockErr := c.objectLock(ctx)
+	if lockErr == nil {
+		return true, nil
+	}
+	// A HEAD answer has no body. The second one may name the real reason, such as a wrong key.
+	if errors.As(lockErr, &e) && e.Code != "AccessDenied" {
+		return false, lockErr
+	}
+	return false, err
+}
+
 type listBucketResult struct {
 	IsTruncated           bool   `xml:"IsTruncated"`
 	NextContinuationToken string `xml:"NextContinuationToken"`
@@ -514,4 +536,126 @@ func (c *s3Client) delete(ctx context.Context, key string) error {
 	}
 	resp.Body.Close()
 	return nil
+}
+
+// putFile streams one file as a single PutObject, so a large upload is never held in memory.
+// open is called again for each retry. shaHex is the SHA-256 of the content (the signature
+// covers it). It returns the answer's headers (x-amz-version-id).
+func (c *s3Client) putFile(ctx context.Context, key string, open func() (io.ReadCloser, error), size int64, shaHex string, hdr http.Header) (http.Header, error) {
+	var lastErr error
+	for attempt := 0; attempt < 3; attempt++ {
+		if attempt > 0 {
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-time.After(time.Duration(attempt) * time.Second):
+			}
+		}
+		h, retry, err := c.putFileOnce(ctx, key, open, size, shaHex, hdr)
+		if err == nil {
+			return h, nil
+		}
+		lastErr = err
+		if !retry || ctx.Err() != nil {
+			break
+		}
+	}
+	return nil, lastErr
+}
+
+func (c *s3Client) putFileOnce(ctx context.Context, key string, open func() (io.ReadCloser, error), size int64, shaHex string, hdr http.Header) (http.Header, bool, error) {
+	body, err := open()
+	if err != nil {
+		return nil, false, err
+	}
+	defer body.Close()
+	u := *c.base
+	u.Path, u.RawPath = c.objectPath(key)
+	u.RawQuery = ""
+	target := u.String()
+	if !s3RequestURL.MatchString(target) {
+		return nil, false, errors.New("the storage endpoint is not a valid http(s) address")
+	}
+	// #nosec G704 -- the endpoint is entered by an administrator and checked by guardEgressURL (metadata, link-local, egress policy)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPut, target, body)
+	if err != nil {
+		return nil, false, err
+	}
+	req.ContentLength = size
+	for k, vs := range hdr {
+		req.Header[http.CanonicalHeaderKey(k)] = append([]string(nil), vs...)
+	}
+	c.sign(req, nil, shaHex)
+	start := time.Now()
+	// #nosec G704 -- same endpoint, already validated when the storage was saved
+	resp, err := c.http.Do(req)
+	op := storageOp{At: start.UTC().Format(time.RFC3339Nano), Op: "PutObject", Method: http.MethodPut,
+		Key: storageOpKey(c.cfg, key), Ms: time.Since(start).Milliseconds(), Bytes: size, Source: storageSourceOf(ctx)}
+	if err != nil {
+		op.Error = storageOpError(err)
+	} else {
+		op.Status = resp.StatusCode
+	}
+	recordStorageOp(c.cfg, op)
+	if err != nil {
+		return nil, true, fmt.Errorf("cannot reach the storage: %w", err)
+	}
+	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+		resp.Body.Close()
+		return resp.Header, false, nil
+	}
+	e := readS3Error(resp)
+	return nil, resp.StatusCode >= 500 && resp.StatusCode != http.StatusNotImplemented, e
+}
+
+// deleteVersion deletes one object version, or without a version the object itself (on a
+// versioned bucket that only adds a delete marker). Unlike delete, every refusal is an error.
+func (c *s3Client) deleteVersion(ctx context.Context, key, version string) error {
+	var q url.Values
+	if version != "" {
+		q = url.Values{"versionId": []string{version}}
+	}
+	resp, err := c.do(ctx, http.MethodDelete, key, q, nil, nil)
+	if err != nil {
+		return err
+	}
+	resp.Body.Close()
+	return nil
+}
+
+// s3ObjectLock is a bucket's Object Lock configuration.
+type s3ObjectLock struct {
+	Enabled bool
+	Mode    string // default retention, "" when the bucket has none
+	Days    int
+}
+
+var errNoObjectLock = errors.New("the storage does not support Object Lock")
+
+// objectLock reads the bucket's Object Lock configuration.
+func (c *s3Client) objectLock(ctx context.Context) (s3ObjectLock, error) {
+	resp, err := c.do(ctx, http.MethodGet, "", url.Values{"object-lock": []string{""}}, nil, nil)
+	if err != nil {
+		var e *s3Error
+		if errors.As(err, &e) && e.Code == "ObjectLockConfigurationNotFoundError" {
+			return s3ObjectLock{}, nil
+		}
+		if errors.As(err, &e) && (e.Code == "NotImplemented" || e.Status == http.StatusNotImplemented) {
+			return s3ObjectLock{}, errNoObjectLock
+		}
+		return s3ObjectLock{}, err
+	}
+	defer resp.Body.Close()
+	var parsed struct {
+		XMLName xml.Name
+		Enabled string `xml:"ObjectLockEnabled"`
+		Mode    string `xml:"Rule>DefaultRetention>Mode"`
+		Days    int    `xml:"Rule>DefaultRetention>Days"`
+		Years   int    `xml:"Rule>DefaultRetention>Years"`
+	}
+	// Storages that do not know the query answer with something else, such as an object listing.
+	if err := xml.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&parsed); err != nil || parsed.XMLName.Local != "ObjectLockConfiguration" {
+		return s3ObjectLock{}, errNoObjectLock
+	}
+	return s3ObjectLock{Enabled: parsed.Enabled == "Enabled", Mode: parsed.Mode, Days: parsed.Days + 365*parsed.Years}, nil
 }

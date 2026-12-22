@@ -53,6 +53,7 @@ Ova ista pomoć prikazuje se u aplikaciji (gumb **?** u gornjoj traci ili F1). S
 | [Directory sign-in (Entra ID, AD, LDAP, SCIM)](../remote-manager/help/en/directory-sign-in.md) | [Prijava preko imenika (Entra ID, AD, LDAP, SCIM)](../remote-manager/help/hr/directory-sign-in.md) | Let people sign in with Microsoft Entra ID, Okta, Google or any OpenID Connect provider, or LDAP/Active Directory, and provision with SCIM. |
 | [Audit log, recordings, SIEM and lockdown](../remote-manager/help/en/audit-siem.md) | [Revizijski zapis, snimke, SIEM i lockdown](../remote-manager/help/hr/audit-siem.md) | Who did what and when, session recordings, file edits, export to a SIEM, security alerts and the emergency lockdown. |
 | [Updates, backups and installation](../remote-manager/help/en/updates-backup.md) | [Ažuriranja, sigurnosne kopije i instalacija](../remote-manager/help/hr/updates-backup.md) | One-click signed updates, what to back up, running WRM as a service, in Docker and behind a reverse proxy. |
+| [Protected backups and restore](../remote-manager/help/en/backups.md) | [Zaštićeni backupovi i vraćanje](../remote-manager/help/hr/backups.md) | Encrypted copies of the WRM database that a taken-over server can neither read nor delete, and how to restore them. |
 | **Personalise** | | |
 | [Phones and tablets](../remote-manager/help/en/mobile.md) | [Mobiteli i tableti](../remote-manager/help/hr/mobile.md) | Use WRM on a phone or tablet; drawers, touch gestures and installing it on the home screen. |
 | **Help** | | |

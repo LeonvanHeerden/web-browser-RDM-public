@@ -23,6 +23,13 @@ admin: true
 - `ssh_ca_ttl_seconds` (default 300, 60-3600): certificate lifetime. Valid after is now minus 60 seconds, valid before is now plus this value. OpenSSH checks the certificate only at login, so an open session continues after it expires.
 - `ssh_ca_principals` (default `{conn_user}`): comma-separated principal templates. `{conn_user}` is the connection user name, `{wrm_user}` the acting WRM account, `{team:<name>}` the team name only when that WRM user is a member of the team. Literal text works too, for example `wrm-{wrm_user}`.
 - `ssh_ca_source_address` (default empty): comma-separated WRM egress addresses or CIDRs written as the `source-address` critical option. Leave empty for no address restriction.
+- `ssh_ca_users` (default administrators): whose connections get certificates.
+- `ssh_ca_user_principals` (default empty): the server accounts that connections of users who are not administrators may log in to.
+
+## Who may log in as whom
+Every server that trusts the CA accepts the user name written in the certificate, and that name comes from the connection. Whoever owns a connection therefore decides which account it opens. That is why only connections of administrators get certificates by default.
+
+To let others use them, choose who in **Whose connections may use WRM certificates** and list the allowed accounts, for example `deploy, app-*`. Everything else is refused, and a pattern never includes `root`. With other templates in `ssh_ca_principals`, list those names too, for example `wrm-*`. People a connection is shared with use the owner's connection as it is and need neither setting; when one of them changes its user name, it becomes a password connection. Refusals are in the audit log as `ssh_ca.refused`.
 
 The certificate always has `permit-pty`. `permit-port-forwarding` is added only when tunnels are allowed for that WRM user. `permit-agent-forwarding`, `permit-X11-forwarding` and `permit-user-rc` are never added.
 

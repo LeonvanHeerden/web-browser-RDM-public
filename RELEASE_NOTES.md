@@ -1,6 +1,32 @@
-## Web Remote Manager PRO v14.48.0 - WRM as SSH certificate authority (WRM CA)
+## Web Remote Manager PRO v14.49.0 - Protected backups
 
 ### Added
+
+- **Encrypted, immutable copies of the WRM database (access platform A3a):** **Admin panel → Backups** stores a copy every 15 minutes (5–1440) and once a day in an S3-compatible bucket. Copies are encrypted with [age](https://github.com/FiloSottile/age) for a public key you enter; the private key never touches WRM, so whoever takes over the WRM server cannot read old backups. They are written with S3 Object Lock in compliance mode, so nobody can delete them before their date.
+- **WRM checks its own limits:** it tries to delete a probe object when you save and once a day, and reads the bucket's Object Lock configuration. A storage key that can delete or hide backups shows up on the Security page.
+- **Restore and restore test on the command line:** `wrm -restore` and `wrm -restore-test` verify the checksum, the database and the audit log. There is no restore over the web. An isolated computer can report its restore tests back with a token that can do nothing else.
+- **Security posture:** missing backups, deletable backups, a bucket without Object Lock and no successful restore test for 35 days. Two failed backups in a row raise a security alert.
+- **Guide:** [Disaster recovery](docs/DISASTER-RECOVERY.md) with bucket setup, ready-made policies and restore steps; help article *Protected backups and restore* in English and Croatian.
+
+### Security
+
+- **Install this update before you use WRM SSH certificates.** With `ssh_ca_enabled=1` (off by default, new in v14.48.0) any user who may create a connection could get a certificate for any account, `root` included, on servers that trust the WRM CA. Certificates are now limited to connections of administrators; **Admin panel → SSH CA** can open them to other users (`ssh_ca_users`) for a list of server accounts (`ssh_ca_user_principals`).
+
+### Fixed
+
+- The audit log no longer reports tampering after `wrm -lockdown` or `wrm -reset-password` ran next to a running WRM.
+- Desktop recordings no longer end up corrupt when a session ends while guacd is still sending.
+- Sessions open at shutdown are stored as ended instead of staying "active"; a terminal ended by an administrator is stored as "killed", not "lost".
+
+### Upgrade
+
+Use WRM's update action or replace the executable/container with the matching [v14.49.0](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.49.0) download. See [UPGRADING](docs/UPGRADING.md): additive tables `backup_runs` and `backup_restore_tests`; `backup_enabled=0`, so nothing is copied anywhere until you set it up.
+
+[Full changelog](CHANGELOG.md)
+
+## Included from v14.48.0 - WRM as SSH certificate authority (WRM CA)
+
+#### Added
 
 - **WRM as SSH certificate authority (access platform A2):** **Admin panel → SSH CA** creates an ed25519 CA key on the server (private key encrypted at rest with the WRM key, never returned by an API or written to logs), rotates it with overlap (new active key, previous one stays trusted), retires old trusted keys, and returns the `TrustedUserCAKeys` text for active and trusted keys and an OpenSSH KRL that revokes every serial issued by retired keys plus explicitly revoked serials. Create, rotate, retire, revoke, install and test login require an administrator and step-up.
 - **Short-lived SSH certificates (`WRM_CA`):** connections and jump hosts using login **WRM SSH certificate (WRM CA)** keep no static password or key. At dial time WRM generates an ed25519 key pair in memory and signs an OpenSSH user certificate with the active CA key: KeyId `wrm:<username>:<session or job id>` for people and `wrm-ai:<username>:<session id>` for AI/MCP, principals expanded from `ssh_ca_principals`, `permit-pty` always, `permit-port-forwarding` only when tunnels are allowed for that user, never agent/X11/user-rc forwarding, optional `source-address` critical option. Existing password, key, external certificate and opkssh logins keep working unchanged.
@@ -8,7 +34,7 @@
 - **Install helper and test login:** previews the exact commands, writes `/etc/ssh/wrm_user_ca.pub` and the `/etc/ssh/sshd_config.d/50-wrm-ca.conf` drop-in (or a marked block in `/etc/ssh/sshd_config` when there is no `Include`), runs `sshd -t` and only then reloads sshd; on failure it restores the previous files. **Test login with WRM CA** connects once with `WRM_CA` before the connection is switched.
 - **Audit, posture and help:** audit actions `ssh_ca.create`, `ssh_ca.rotate`, `ssh_ca.retire`, `ssh_ca.issue` (serial, key ID, principals, connection, validity, CA fingerprint), `ssh_ca.install`/`_failed`, `ssh_ca.test_login`/`_failed`, `ssh_ca.revoke`. Posture `ssh_static_secrets` counts SSH/SFTP connections that still use a static login when the CA is enabled (Business and Enterprise). Admin → SSH CA tab and connection dialog option in English and Croatian; help article *SSH certificate authority (WRM CA)* (en/hr), README, SECURITY.md, ARCHITECTURE.md and docs/UPGRADING.md.
 
-### Upgrade
+#### Upgrade
 
 Use WRM's update action or replace the executable/container with the matching [v14.48.0](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.48.0) download. See [UPGRADING](docs/UPGRADING.md): additive tables `ssh_ca_keys` and `ssh_ca_revocations`; `ssh_ca_enabled=0` and no CA key exists after upgrade, so all existing logins keep working until a CA key is created and a connection is switched to `WRM_CA`.
 

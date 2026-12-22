@@ -249,7 +249,7 @@ func shareTeamUpdateConn(w http.ResponseWriter, r *http.Request, sa *ShareAccess
 	// The member cannot choose the owner's stored secrets: these stay as they are.
 	c.AuthMethod, c.KeyID, c.CredentialID, c.KeyPath = cur.AuthMethod, cur.KeyID, cur.CredentialID, cur.KeyPath
 	changed := []string{}
-	if !strings.EqualFold(c.Host, cur.Host) || c.Protocol != cur.Protocol {
+	if !strings.EqualFold(c.Host, cur.Host) || c.Protocol != cur.Protocol || (cur.AuthMethod == "WRM_CA" && c.Username != cur.Username) {
 		// A new target never receives the owner's saved password or key.
 		c.Password, c.PrivateKey = "", ""
 		if c.AuthMethod != "PASSWORD" && c.AuthMethod != "KEY" {

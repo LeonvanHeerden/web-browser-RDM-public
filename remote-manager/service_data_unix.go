@@ -74,3 +74,20 @@ func dataPermissionIssue(paths []string) string {
 	}
 	return strings.Join(issues, "; ")
 }
+
+// matchOwner gives a restored file to the owner of the data directory, so that a restore run
+// as root leaves a database the service account can open.
+func matchOwner(path, dir string) {
+	if os.Geteuid() != 0 {
+		return
+	}
+	fi, err := os.Stat(dir) // #nosec G703 -- data directory from the command line
+	if err != nil {
+		return
+	}
+	if st, ok := fi.Sys().(*syscall.Stat_t); ok {
+		if err := os.Chown(path, int(st.Uid), int(st.Gid)); err != nil { // #nosec G703 -- a file WRM just wrote into the operator's data directory
+			fmt.Fprintf(os.Stderr, "WARNING: %s could not be given to the owner of %s: %v\n", path, dir, err)
+		}
+	}
+}
