@@ -542,8 +542,11 @@ func parseMFAToken(tok string) (int, string, bool) {
 }
 
 func apiAuthConfigHandler(w http.ResponseWriter, r *http.Request) {
-	var n int
-	db.QueryRow(`SELECT COUNT(*) FROM users`).Scan(&n)
+	n, err := accountCount()
+	if err != nil {
+		accountsUnreadable(w, err)
+		return
+	}
 	out := map[string]interface{}{
 		"version":           AppVersion,
 		"first_run":         n == 0,
@@ -613,8 +616,11 @@ func apiAuthRegisterHandler(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, fmt.Sprintf("Too many attempts. Try again in %d s.", int(wait.Seconds())+1), 429)
 		return
 	}
-	var existing int
-	db.QueryRow("SELECT COUNT(*) FROM users").Scan(&existing)
+	existing, err := accountCount()
+	if err != nil {
+		accountsUnreadable(w, err)
+		return
+	}
 	first := existing == 0
 	if first && setupCodeRequired(r) && !setupCodeMatches(payload.SetupCode) {
 		recordLoginResult(ip, false)
@@ -729,21 +735,23 @@ func apiAuthRegisterHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	now := time.Now().UTC().Format(time.RFC3339)
+	insert := `INSERT INTO users (username, password_hash, is_admin, created_at, password_changed_at) VALUES (?,?,0,?,?)`
 	if first {
-		// Re-check under the lock: a concurrent first registration may have won.
-		firstUserMu.Lock()
-		defer firstUserMu.Unlock()
-		db.QueryRow("SELECT COUNT(*) FROM users").Scan(&existing)
-		if existing > 0 {
-			jsonError(w, "The administrator account was just created. Sign in, or ask the administrator for an account.", 409)
-			return
-		}
+		// The database decides: of several first registrations at once, one becomes administrator.
+		insert = `INSERT INTO users (username, password_hash, is_admin, created_at, password_changed_at) SELECT ?,?,1,?,? WHERE NOT EXISTS (SELECT 1 FROM users)`
 	}
-	res, err := db.Exec(`INSERT INTO users (username, password_hash, is_admin, created_at, password_changed_at) VALUES (?,?,?,?,?)`,
-		payload.Username, hash, boolToInt(first), now, now)
+	res, err := db.Exec(insert, payload.Username, hash, now, now)
+	if err != nil && !strings.Contains(err.Error(), "UNIQUE") {
+		accountsUnreadable(w, err)
+		return
+	}
 	if err != nil {
 		recordLoginResult(ip, false)
 		jsonError(w, "Username already exists", 400)
+		return
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		jsonError(w, "The administrator account was just created. Sign in, or ask the administrator for an account.", 409)
 		return
 	}
 	id, _ := res.LastInsertId()
