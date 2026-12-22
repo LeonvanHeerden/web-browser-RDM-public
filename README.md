@@ -1445,7 +1445,7 @@ The wizard also offers an `AGENTS.md` / `CLAUDE.md` / `GEMINI.md` text that expl
 
 **From** chooses where the check runs: the **WRM server**, or **one of your SSH connections** — through its jump hosts. That answers "can *app-01* reach the database on 5432?" or "does the firewall between *dmz-web* and the API let 443 through?". From a server, port and HTTP checks go through SSH channels (nothing to install there); ping, traceroute and DNS run the commands of the server (`ping`, `traceroute`/`tracepath`, `getent`/`dig`/`nslookup`).
 
-Only your own connections can be used as a source; one check per user at a time; targets are host names or addresses only (no options or shell characters), pass the egress guard (cloud metadata and link-local targets are always refused; with `egress_policy=public_only` also private hosts unless allowlisted); every check is audited (`nettool.run`). Policy `network_tools`: administrators only (default), all users, or off.
+Only your own connections can be used as a source; one check per user at a time; targets are host names or addresses only (no options or shell characters), pass the egress guard (cloud metadata and link-local targets are always refused; with `egress_policy=public_only` also private, carrier-grade NAT and reserved addresses unless allowlisted); every check is audited (`nettool.run`). Policy `network_tools`: administrators only (default), all users, or off.
 
 ### Addons
 
@@ -1501,10 +1501,10 @@ In a terminal, select a single file path with the pointer and right-click for **
 - **Upload:**
   - **⬆ Upload** (many files at once), **🗂 Folder** (a whole folder with subfolders), or **drag & drop** files or folders from your computer onto the list
   - progress bar with speed, cancel button
-  - existing files are detected, and you are asked whether to **overwrite** them
+  - existing files are detected, and you are asked whether to **overwrite** them; over SFTP the old file stays until the new one is complete
   - optional per-file size limit (Settings; administrators can enforce a limit on the server)
 - **Download:** single files, or **folders as ZIP** (SFTP). **⬇ Download** downloads all selected items.
-- **📁 New Folder**, **✏️ Rename** (F2), **🗑 Delete** (selected files and folders; folders recursively, with confirmation).
+- **📁 New Folder**, **✏️ Rename** (F2), **🗑 Delete** (selected files and folders; folders recursively, with confirmation). Deleting a symbolic link removes only the link, never the folder or file it points to.
 - **⚡ Transfer** sends the selection to another server (see [Server-to-server transfer](#server-to-server-transfer)).
 - **⌨ Terminal** opens a terminal in the current folder (SSH/SFTP only).
 - **Right-click menu:** Open, Edit, Download / Download as ZIP, Transfer to server, Open terminal here, Copy path, Rename, Delete. It works on multiple selected items.
@@ -1646,6 +1646,7 @@ Copy files and folders **directly from one SSH/SFTP server to another**. The dat
 - Open with **⚡ Transfer** in a file manager or from the context menu. The dual-panel dialog shows the source (with your selection) on the left and the destination connection and folder on the right.
 - **If a file exists:** *Ask each time* (checks for conflicts first and asks once for all), *Overwrite all*, *Skip existing*, *Overwrite if newer*.
 - Folders are copied recursively with their structure. File modification times are preserved. Up to **4 files are copied in parallel**.
+- An existing file is replaced only when its copy is complete, so an interrupted transfer leaves the old one in place. A folder never replaces a file of the same name: it is reported as failed.
 - Live progress: per-file progress, total bytes, speed (sliding window), **ETA**, results list with errors.
 - **Minimize** the dialog to a small floating progress bar (draggable, always kept on screen) and keep working. **Cancel** stops the transfer on the server too.
 - A sound plays when the transfer finishes (success or error).
