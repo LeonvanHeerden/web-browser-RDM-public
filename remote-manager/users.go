@@ -388,6 +388,7 @@ func mePayload(r *http.Request, userID int, restricted string) map[string]interf
 		"ai_profile":          aiProfileID(u.ID),
 		"policy": map[string]interface{}{
 			"server_keys":      u.IsAdmin || settingBool("allow_server_keys"),
+			"ssh_ca":           sshCAMayUse(u.ID) == nil,
 			"link_shares":      u.IsAdmin || settingBool("allow_link_shares"),
 			"secret_export":    u.IsAdmin || settingBool("allow_secret_export"),
 			"voice":            settingBool("voice_enabled"),

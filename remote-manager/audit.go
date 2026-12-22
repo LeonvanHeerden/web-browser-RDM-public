@@ -7,6 +7,7 @@ import (
 	"encoding/csv"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -126,30 +127,7 @@ func auditWrite(r *http.Request, userID int, username, action, target string, de
 		det = det[:4000]
 	}
 	ts := time.Now().UTC().Format(time.RFC3339)
-	var uid, connID, sessID interface{}
-	if userID > 0 {
-		uid = userID
-	}
-	if ref.ConnID > 0 {
-		connID = ref.ConnID
-	}
-	if ref.SessionID > 0 {
-		sessID = ref.SessionID
-	}
-
-	auditChain.Lock()
-	if !auditChain.loaded {
-		auditChain.last = lastAuditHash()
-		auditChain.loaded = true
-	}
-	prev := auditChain.last
-	h := auditHashKeyed(prev, ts, userID, username, ip, action, target, det, ref.ConnID, ref.SessionID)
-	_, err := db.Exec(`INSERT INTO audit_log (ts, user_id, username, ip, action, target, details, conn_id, session_id, prev_hash, hash)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?)`, ts, uid, username, ip, action, target, det, connID, sessID, prev, h)
-	if err == nil {
-		auditChain.last = h
-	}
-	auditChain.Unlock()
+	err := auditAppend(ts, userID, username, ip, action, target, det, ref)
 	if err == nil {
 		alertObserve(action, username, ip, target, det)
 		siemNotify()
@@ -171,10 +149,58 @@ func auditWrite(r *http.Request, userID int, username, action, target string, de
 	log.Print(line)
 }
 
-func lastAuditHash() string {
+// auditAppend adds one entry to the hash chain. Another process may write to the same database:
+// wrm -lockdown and wrm -reset-password are made for a running WRM. The insert therefore only
+// happens while the entry it links to is still the last one; otherwise the link is made again.
+func auditAppend(ts string, userID int, username, ip, action, target, det string, ref auditRef) error {
+	null := func(n int) interface{} {
+		if n > 0 {
+			return n
+		}
+		return nil
+	}
+	const cols = `INSERT INTO audit_log (ts, user_id, username, ip, action, target, details, conn_id, session_id, prev_hash, hash) `
+	args := []interface{}{ts, null(userID), username, ip, action, target, det, null(ref.ConnID), null(ref.SessionID)}
+	if len(encryptionKey) == 0 {
+		// Never sign with a key anybody can derive: the check reports the entry as unsigned.
+		_, err := db.Exec(cols+`VALUES (?,?,?,?,?,?,?,?,?,'','')`, args...)
+		return err
+	}
+	auditChain.Lock()
+	defer auditChain.Unlock()
+	for try := 0; try < 100; try++ {
+		if !auditChain.loaded {
+			last, err := lastAuditHash()
+			if err != nil {
+				return err
+			}
+			auditChain.last, auditChain.loaded = last, true
+		}
+		prev := auditChain.last
+		h := auditHashKeyed(prev, ts, userID, username, ip, action, target, det, ref.ConnID, ref.SessionID)
+		res, err := db.Exec(cols+`SELECT ?,?,?,?,?,?,?,?,?,?,?
+			WHERE COALESCE((SELECT hash FROM audit_log WHERE hash != '' ORDER BY id DESC LIMIT 1), '') = ?`, append(args[:len(args):len(args)], prev, h, prev)...)
+		if err != nil {
+			return err
+		}
+		if n, err := res.RowsAffected(); err != nil {
+			return err
+		} else if n == 1 {
+			auditChain.last = h
+			return nil
+		}
+		auditChain.loaded = false
+	}
+	return errors.New("other processes keep writing to the audit log")
+}
+
+func lastAuditHash() (string, error) {
 	var h string
-	db.QueryRow(`SELECT hash FROM audit_log WHERE hash != '' ORDER BY id DESC LIMIT 1`).Scan(&h)
-	return h
+	err := db.QueryRow(`SELECT hash FROM audit_log WHERE hash != '' ORDER BY id DESC LIMIT 1`).Scan(&h)
+	if errors.Is(err, sql.ErrNoRows) {
+		err = nil
+	}
+	return h, err
 }
 
 // auditHash is the chain hash of one entry: SHA-256 over the previous hash and the fields.
