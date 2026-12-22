@@ -1800,7 +1800,7 @@ A **security level** sets minimums for the settings that matter. Pick it on the 
 - **Home** is WRM's previous behaviour; existing installations start there with nothing changed.
 - A higher level **raises** weaker settings and leaves stronger ones as they are. Before applying, *Preview* lists every change, settings an environment variable keeps, what blocks the change (HTTPS while this browser uses plain HTTP) and whom it affects: users who must set up 2FA at their next sign-in, sessions that end, guest links that are too long or blocked, passwords checked at the next change. *Apply* can also sign out every other session.
 - **Deviations:** a setting may stay below the level only with a written reason (in the preview, or when you change a policy). The *Security* tab lists each deviation with who recorded it and when; it is audited (`security.deviation`, `security.deviation_removed`) and removed once the setting meets the level again. Choosing a level over plain HTTP on the first-run screen records the HTTPS deviation by itself, so you can turn HTTPS on afterwards.
-- **Security posture:** the same tab grades the installation item by item (✅ / ⚠ / ⛔): HTTPS for this browser, installation profile and access mode (personal share listener, allowlist, access proxy and Cloudflare Access verification), every rule of the level, administrators and users without 2FA, where the encryption key lives (next to the database or separate), `WRM_ALLOW_ANY_ORIGIN`, guest links without expiry, signed updates, the current version and the audit hash chain. Every item says why it matters and how to fix it. Plain HTTP on a non-loopback listener is critical at every level, with **Use a self-signed certificate** writing `HTTPS_SELF_SIGNED=1` to the service environment file; with `require_https` on, non-loopback plain HTTP pages redirect to HTTPS, API calls are refused (health checks stay open), and addon app dialogs warn about plain HTTP ports. *Export JSON* and *Print / PDF* produce a report for auditors.
+- **Security posture:** the same tab grades the installation item by item (✅ / ⚠ / ⛔): HTTPS for this browser, installation profile and access mode (personal share listener, allowlist, access proxy and Cloudflare Access verification), every rule of the level, administrators and users without 2FA, where the encryption key lives (next to the database or separate), `WRM_ALLOW_ANY_ORIGIN`, guest links without expiry, signed updates, the current version, the audit hash chain and, on Business and Enterprise, JIT coverage of production-tagged connections (`jit_production`). Every item says why it matters and how to fix it. Plain HTTP on a non-loopback listener is critical at every level, with **Use a self-signed certificate** writing `HTTPS_SELF_SIGNED=1` to the service environment file; with `require_https` on, non-loopback plain HTTP pages redirect to HTTPS, API calls are refused (health checks stay open), and addon app dialogs warn about plain HTTP ports. *Export JSON* and *Print / PDF* produce a report for auditors.
 
 ### Installation profile and access model
 
@@ -1817,6 +1817,21 @@ WRM asks on the first start whether it runs as a **personal** installation (on y
 
 - **Business and Enterprise** require `allowlist` or `proxy`; without a configured path WRM records an automatic deviation instead of locking administrators out.
 - The share listener always uses HTTPS (configured certificate or self-signed) and is started at boot; restart WRM after changing `share_listen_addr`.
+
+### Just-in-time access for people (plan A1)
+
+An administrator can require an approved, time-limited request before a person may use certain connections. It is **off by default** (`jit_enabled=0`), so an upgrade changes nothing until it is turned on. Full guide: help article [Just-in-time access](remote-manager/help/en/access-requests.md) (also in Croatian).
+
+- **Rules** (*Admin panel → Just-in-time access*): a rule covers a connection directly, a folder subtree or a tag (`env:prod`); it chooses approvers (`operators`, `admins`, `teams:<names>`), maximum/default minutes, whether a reason is required and whether the connection owner is covered too (`applies_to_owner`). The rule editor previews every connection it covers. No matching rule means the old behaviour; folder and tag rules match recursively / by tag.
+- **Requests and grants:** a protected connection shows a 🔒 badge in the tree. Opening it asks for the duration, reason and optional ticket (`POST /api/access/requests`). The requester cannot approve their own request (also not administrators); approvers see waiting requests in the 🔐 inbox (top bar badge, `/?access=<id>` link, `GET /api/access/pending`) with reason, ticket, duration, scope and the requester's recent requests.
+- **Approve / deny / revoke / cancel:** approve sets `starts_at`/`expires_at`; deny closes the request; cancel withdraws an own pending request; revoke ends an active grant early. Approval and revocation use `requireStepUp` when step-up is on. Active grants show in the account menu with a countdown (`GET /api/access/grants`).
+- **Expiry and revoke end live sessions:** a 30 s loop marks expired grants (`access.expire`) and sends a 10-minute warning notification (`access.expiring`) before expiry. Expiry and revocation close only the terminals, desktops, file sessions, tunnels and AI sessions recorded with that grant's `grant_id`; unrelated sessions stay open. The first use of a grant per connection is audited (`access.use`).
+- **Break-glass:** a break-glass administrator may open a protected connection without a grant after confirming a reason; the bypass is audited (`access.break_glass`), raises a `security.alert` (`access_break_glass`) and notifies administrators. The client sends the reason with `X-WRM-BreakGlass-Reason` or `breakglass_reason`.
+- **Lockdown:** refuses new requests and approvals.
+- **Gate locations:** `authorizeConnection` (terminals, desktops, files, bookmarks, AI API, server-to-server transfer) plus interactive uses that load a connection directly (tunnels and web open, proxy test, BMC, show saved login and hostname, WinRM certificate, network tools, addon apps, Git files/runs/provision and Medium deploys, SSH key deploy/revoke). Background monitoring, live status, chain checks and Git checks are not gated.
+- **New settings:** `jit_enabled` (`0`), `jit_max_minutes` (`480`, 15–1440), `jit_default_minutes` (`60`), `jit_require_reason` (`1`). Forced with `WRM_JIT_ENABLED` etc.
+- **Security posture:** `jit_production` on Business and Enterprise warns when connections tagged `env:prod` or `env:production` are not covered by any rule (shows the count).
+- **Audit actions:** `access.rule_set`, `access.rule_delete`, `access.request`, `access.approve`, `access.deny`, `access.cancel`, `access.revoke`, `access.expire`, `access.use`, `access.break_glass` (neutral keys only, e.g. `grant_id`, `conn_id`). Notifications: `access.requested`, `access.decided`, `access.expiring`.
 
 ### Roles, teams, step-up and break-glass
 
@@ -2070,6 +2085,10 @@ Medium runtime settings (introduced in v12.4.3b):
 | `cf_access_email_login` | `0` | sign in by the verified assertion e-mail only through an explicitly verified linked OIDC identity of an enabled provider |
 | `require_step_up` | `0` | dangerous actions need a fresh password (and 2FA) confirmation, see [Roles, teams, step-up and break-glass](#roles-teams-step-up-and-break-glass); required by the Business and Enterprise levels |
 | `step_up_minutes` | `10` | how long a step-up confirmation lasts (1–240) |
+| `jit_enabled` | `0` | just-in-time access for protected connections; off keeps the old behaviour, see [Just-in-time access for people](#just-in-time-access-for-people-plan-a1) |
+| `jit_max_minutes` | `480` | longest JIT grant (15–1440) |
+| `jit_default_minutes` | `60` | default/suggested JIT request duration (1–1440) |
+| `jit_require_reason` | `1` | every JIT request needs a written reason |
 | `break_glass_ips` | – | IP addresses or networks (comma-separated) a break-glass administrator may sign in from; empty = anywhere |
 | `local_login` | `all` | `all` / `break_glass`: who may still sign in with a password while a directory sign-in is enabled, see [Directory sign-in (OIDC)](#directory-sign-in-oidc); required `break_glass` by the Enterprise level |
 | `oidc_revalidate_minutes` | `60` | how often WRM checks with the identity provider that signed-in directory users may still sign in (5–1440) |
@@ -2893,6 +2912,20 @@ Connections also have `monitor` (live status on/off). The terminal WebSocket acc
 | GET | `/api/version` | Server version `{version}`, with `update` when a newer release is known |
 | GET | `/healthz` | Health check (no sign-in) |
 
+**Just-in-time access** (plan A1; `jit_enabled=1`; user endpoints need a signed-in user, admin rule endpoints need an administrator; approve/revoke/rules call `requireStepUp`; lockdown refuses requests and approvals)
+
+| Method | Endpoint | Description |
+|---|---|---|
+| GET / POST / PUT / DELETE | `/api/admin/access-rules` | List rules (with `covered` counts) / create `{scope_kind: connection\|folder\|tag, scope_value, owner_id, approvers, max_minutes, default_minutes, require_reason, applies_to_owner}` (step-up) / update (with `id`, also `PUT …/{id}`) / delete `DELETE …?id=` or `DELETE …/{id}` (step-up) |
+| GET / POST | `/api/admin/access-rules/preview` | Connections a rule scope covers (`?scope_kind=&scope_value=&owner_id=` or the same JSON) → `{connections: [{id, name, host, owner_id, owner, tags}], count}` |
+| GET / POST | `/api/access/requests` | Own requests with enriched connection and decision fields (`{requests, jit_enabled}`) / create `{conn_id, minutes, reason, ticket}` (or scope-wide `{scope_kind, scope_value, ...}`) → pending request, notifies approvers |
+| GET | `/api/access/pending` | Requests waiting for this approver, with the requester's recent requests (`{pending, jit_enabled}`) |
+| GET | `/api/access/grants` | Own active approved grants with `remaining_seconds` (`{grants, jit_enabled}`) |
+| POST | `/api/access/requests/{id}/approve` | `{minutes?, note?}` approve (not own request, even as admin; step-up; refused in lockdown) |
+| POST | `/api/access/requests/{id}/deny` | `{note?}` deny a pending request |
+| POST | `/api/access/requests/{id}/cancel` | Requester cancels own pending request |
+| POST | `/api/access/requests/{id}/revoke` | Requester or approver revokes an active grant (step-up); closes sessions opened under it |
+
 **Updates** (status for everyone; actions for administrators, policy `self_update`; never in a container)
 
 | Method | Endpoint | Description |
@@ -3159,6 +3192,8 @@ remote-manager/
   importers_test.go    mRemoteNG (encryption formats, inheritance, master password) and OpenSSH config import
   putty_test.go        PuTTY .reg import (UTF-16 / UTF-8, defaults, proxies and their reuse, SSH proxy → jump host), link with mRemoteNG in both orders
   proxy_test.go        proxies (in-process SOCKS5 / HTTP CONNECT, with and without auth): terminal, SFTP, status, jump host + proxy, web interface, desktop relay, WRM tunnel proxy, errors, sharing, folder defaults
+  v1447_jit_test.go      just-in-time access: settings defaults and migration on an old database, rules by connection/folder/tag/owner, request/approve/deny/cancel/revoke/step-up lifecycle, no self-approval, expiry and revoke closing only sessions opened under the grant, break-glass audit/alert, lockdown refusal, 10-minute warning notification and production posture check
+  ../tools/test-access-requests.js  JIT UI helpers (request dialog, approvals inbox, countdown, break-glass reason scoping) in Node
   review_fixes_test.go  FTP with EPSV through a proxy (fake FTP server), another user's tunnel refused as a proxy, folder defaults (own WRM tunnel, loops refused, PUT keeps choices), per-user status keys, notification fixes (recipient injection, mentions, reminders, AUTH LOGIN)
   notify_test.go       notification channels against fake HTTP endpoints and a fake SMTP server, digests, rate limit, quiet hours, status and rotation events
   import_limits_test.go  import size limits through the real middleware: multi-MB confCons.xml and CSV, HTTP 413 above the limit
@@ -3278,6 +3313,8 @@ For v12.4.4, **AI missing/unavailable** is diagnosed in Settings → AI assistan
 | MCP: "already approved / denied" when deciding | Somebody (you in the AI app, or in another WRM tab) decided it first; the message says who and where. "The AI stopped waiting": ask the AI to repeat the call |
 | MCP stdio bridge: *certificate signed by unknown authority* | Start the bridge with `-ca-file` pointing to the WRM certificate or your CA (PEM) |
 | *HOST KEY VERIFICATION FAILED* | The server's SSH key changed. If you know why (reinstall), click *Trust this key* in the terminal (connection owner/admin) or forget the host in *Admin → Host keys* |
+| Just-in-time access: 🔒 on a connection or *Just-in-time access is required* | The connection is covered by an access rule. Request access (duration, reason, optional ticket), then open it after an approver approves it; if you are a break-glass administrator, confirm a reason in the break-glass dialog. Active grants and their countdown are in the account menu |
+| Just-in-time access: no approval inbox / *nobody can approve* | Put a team or role in the rule's *Approvers* that has active members; approvers see waiting requests via the 🔐 top-bar badge, *Access approvals*, or `/?access=<id>`. Nobody can approve their own request, also not an administrator |
 | *Microphone requires HTTPS* / no microphone | Use HTTPS (certificate, reverse proxy or `HTTPS_SELF_SIGNED=1`) and allow the microphone in the browser; you can also join as a listener |
 | Voice: *Connecting…* forever or *Connection problem* | Open UDP+TCP 3478 and the relay port range on the WRM server; behind NAT set `turn_public_ip` and forward the ports; in very strict networks add a TURN server on 443/TLS (*Admin → Voice & network*) |
 | Environment deploy: *the server or the repository changed since the plan was reviewed* | Something changed between the compare and the deploy (a file on the server, another deploy, a new target). Compare again, review the new plan and deploy it |

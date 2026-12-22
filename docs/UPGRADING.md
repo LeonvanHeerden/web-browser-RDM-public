@@ -2,6 +2,13 @@
 
 In general: replace the executable, AppImage or container image and keep the database and the encryption key. Database changes are additive, so the previous version still starts on the database after an upgrade. The notes below list what changes per version, newest first; see also the [changelog](../CHANGELOG.md).
 
+## Upgrading from v14.46.0
+
+- **Database:** additive tables `access_rules` and `access_requests`, additive column `terminal_sessions.grant_id` (default 0) and indexes; the previous binary still starts on the upgraded database (it ignores the new tables and column).
+- **Defaults unchanged on upgrade:** `jit_enabled=0`, `jit_max_minutes=480`, `jit_default_minutes=60`, `jit_require_reason=1`; rules can be created while JIT is off, but nothing is gated until `jit_enabled=1` (or `WRM_JIT_ENABLED=1`) and a rule covers a connection. Background monitoring, live status, chain checks and Git checks are never gated.
+- **New settings:** the four JIT settings live in *Settings → Policies → Just-in-time access (JIT)* and can be forced with `WRM_JIT_ENABLED`, `WRM_JIT_MAX_MINUTES`, `WRM_JIT_DEFAULT_MINUTES`, `WRM_JIT_REQUIRE_REASON`.
+- **Behaviour when enabled:** protected connections show a lock and require an approved request (duration, reason, optional ticket); approval and revocation use `requireStepUp` when enabled; nobody can approve their own request, also not administrators; active grants expire by themselves and revocation/expiry close only sessions opened under that grant; break-glass administrators may bypass with a reason (audited, alerted and notified); lockdown refuses new requests and approvals. Business and Enterprise posture adds `jit_production` (production-tagged connections not covered by a rule). New audit actions `access.*`, notifications `access.requested` / `access.decided` / `access.expiring`, user/API endpoints under `/api/access/` and `/api/admin/access-rules`. Help article `access-requests` (English and Croatian).
+
 ## Upgrading from v14.45.0
 
 - **Database:** additive column `user_identities.email_verified` (integer, default `0`); an older binary ignores it. Existing linked identities keep `0` until they sign in again with an ID token that carries `email_verified=true`, so `cf_access_email_login` never trusts an unverified e-mail.
