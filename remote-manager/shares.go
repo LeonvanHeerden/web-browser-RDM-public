@@ -496,8 +496,9 @@ func shareHasConnection(share ShareLink, connID int) bool {
 }
 
 type connAccess struct {
-	UserID int          // signed-in user (0 for guests)
-	Share  *ShareAccess // nil when the user owns the connection
+	UserID  int          // signed-in user (0 for guests)
+	Share   *ShareAccess // nil when the user owns the connection
+	GrantID int          // approved just-in-time grant used for this access (0 = none/not protected)
 }
 
 func (a *connAccess) actor() (int, string) {
@@ -528,7 +529,15 @@ func authorizeConnection(r *http.Request, connID int, perm string) (*connAccess,
 			return nil, 403, "Security auditors cannot open connections"
 		}
 		if userOwnsConnection(connID, userID) {
-			return &connAccess{UserID: userID}, 0, ""
+			grantID, jerr := jitCheckReq(r, userID, connID, perm)
+			if jerr != nil {
+				code := 403
+				if je, ok := jerr.(*jitError); ok && je.code > 0 {
+					code = je.code
+				}
+				return nil, code, jerr.Error()
+			}
+			return &connAccess{UserID: userID, GrantID: grantID}, 0, ""
 		}
 	}
 	shareID := strings.TrimSpace(r.URL.Query().Get("share_id"))
@@ -547,7 +556,15 @@ func authorizeConnection(r *http.Request, connID int, perm string) (*connAccess,
 		if !roleCan(sa.Role, perm) {
 			return nil, 403, fmt.Sprintf("Your role in this share (%s) does not allow this action", sa.Role)
 		}
-		return &connAccess{UserID: sa.UserID, Share: sa}, 0, ""
+		grantID, jerr := jitCheckReq(r, sa.UserID, connID, perm)
+		if jerr != nil {
+			code := 403
+			if je, ok := jerr.(*jitError); ok && je.code > 0 {
+				code = je.code
+			}
+			return nil, code, jerr.Error()
+		}
+		return &connAccess{UserID: sa.UserID, Share: sa, GrantID: grantID}, 0, ""
 	}
 	token := strings.TrimSpace(r.URL.Query().Get("share_token"))
 	if token == "" {
@@ -563,7 +580,15 @@ func authorizeConnection(r *http.Request, connID int, perm string) (*connAccess,
 	if !roleCan(sa.Role, perm) {
 		return nil, 403, fmt.Sprintf("Your role in this share (%s) does not allow this action", sa.Role)
 	}
-	return &connAccess{UserID: sa.UserID, Share: sa}, 0, ""
+	grantID, jerr := jitCheckReq(r, sa.UserID, connID, perm)
+	if jerr != nil {
+		code := 403
+		if je, ok := jerr.(*jitError); ok && je.code > 0 {
+			code = je.code
+		}
+		return nil, code, jerr.Error()
+	}
+	return &connAccess{UserID: sa.UserID, Share: sa, GrantID: grantID}, 0, ""
 }
 
 // ─── PARTICIPANT RECORDS ─────────────────────────────

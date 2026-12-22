@@ -774,6 +774,16 @@ func addonAppServe(w http.ResponseWriter, r *http.Request, iid int) {
 		addonAppDeny(w, origin, 401, "Your WRM sign-in or access to this app has ended; open it from WRM again", nil)
 		return
 	}
+	if !acc.conf.Local && acc.conf.ConnID > 0 {
+		if _, jerr := jitCheckReq(r, uid, acc.conf.ConnID, "addon_app"); jerr != nil {
+			code := 403
+			if je, ok := jerr.(*jitError); ok && je.code > 0 {
+				code = je.code
+			}
+			addonAppDeny(w, origin, code, jerr.Error(), map[string]interface{}{"jit": true})
+			return
+		}
+	}
 	app := acc.rec.App
 	rt := addonAppRT(iid)
 	rt.lastUse.Store(time.Now().Unix())

@@ -190,7 +190,7 @@ var siemHostname = func() string {
 
 func siemOutcome(action string) string {
 	switch {
-	case strings.HasSuffix(action, "_failed") || strings.HasSuffix(action, "_refused") || strings.HasSuffix(action, "_denied") || strings.HasSuffix(action, ".denied"):
+	case strings.HasSuffix(action, "_failed") || strings.HasSuffix(action, "_refused") || strings.HasSuffix(action, "_denied") || strings.HasSuffix(action, ".denied") || action == "access.deny":
 		return "failure"
 	}
 	return "success"

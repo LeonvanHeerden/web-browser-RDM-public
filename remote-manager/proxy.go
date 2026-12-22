@@ -840,6 +840,15 @@ func apiProxiesHandler(w http.ResponseWriter, r *http.Request) {
 		notifyProxiesChanged(p, nil)
 		jsonOK(w, map[string]bool{"ok": true})
 	case action == "test" && r.Method == http.MethodPost:
+		if p.Kind == "wrm_tunnel" && p.TunnelID != nil {
+			if def, derr := loadTunnelDef(*p.TunnelID); derr == nil {
+				if tc, cerr := loadConnection(def.ConnID); cerr == nil {
+					if _, ok := jitRequire(w, r, userID, tc.ID, "proxy"); !ok {
+						return
+					}
+				}
+			}
+		}
 		var in struct {
 			Target string `json:"target"`
 		}

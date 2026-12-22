@@ -699,6 +699,9 @@ func bmcHandler(w http.ResponseWriter, r *http.Request, userID int, c Connection
 		jsonError(w, "Not found", 404)
 		return
 	}
+	if _, ok := jitRequire(w, r, userID, c.ID, "bmc"); !ok {
+		return
+	}
 	switch r.Method {
 	case http.MethodGet:
 		var st *bmcStatus

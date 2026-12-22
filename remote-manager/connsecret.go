@@ -93,6 +93,9 @@ func connectionSecretHandler(w http.ResponseWriter, r *http.Request, userID int,
 		jsonError(w, "Method not allowed", 405)
 		return
 	}
+	if _, ok := jitRequire(w, r, userID, cur.ID, "secret"); !ok {
+		return
+	}
 	var in struct {
 		Password string `json:"password"`
 		Purpose  string `json:"purpose"`
@@ -192,6 +195,9 @@ func connectionNameFromHostnameHandler(w http.ResponseWriter, r *http.Request, u
 	c, err := loadConnection(id)
 	if err != nil || c.UserID != userID {
 		jsonError(w, "Not found", 404)
+		return
+	}
+	if _, ok := jitRequire(w, r, userID, c.ID, "hostname"); !ok {
 		return
 	}
 	h, err := serverHostname(c)

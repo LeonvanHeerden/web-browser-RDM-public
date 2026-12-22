@@ -200,7 +200,7 @@ func sshHandler(w http.ResponseWriter, r *http.Request) {
 
 	// Register the terminal so administrators can see/end it and access can be revoked.
 	actorID, actorName := acc.actor()
-	ts := &termSession{ID: randomToken(9), UserID: actorID, User: actorName, ConnID: c.ID, ConnName: c.Name, Host: c.Host, IP: clientIP(r), Started: time.Now()}
+	ts := &termSession{ID: randomToken(9), UserID: actorID, User: actorName, GrantID: acc.GrantID, ConnID: c.ID, ConnName: c.Name, Host: c.Host, IP: clientIP(r), Started: time.Now()}
 	if acc.Share != nil {
 		ts.ShareID, ts.Share, ts.PKey, ts.Ctx = acc.Share.Share.ID, acc.Share.Share.Name, acc.Share.PKey, acc.Share.Ctx
 	}

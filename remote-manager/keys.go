@@ -568,6 +568,10 @@ func deployKey(r *http.Request, userID int, k sshKey, id int, useKey bool) keyHo
 		res.Error = err.Error()
 		return res
 	}
+	if _, err := jitAllows(userID, id, "ssh_key"); err != nil {
+		res.Error = err.Error()
+		return res
+	}
 	res.Name = c.Name
 	if !isSSHProtocol(c) {
 		res.Error = "not an SSH connection"
@@ -640,6 +644,10 @@ func revokeKey(r *http.Request, userID int, k sshKey, id int) keyHostResult {
 	}
 	c, err := loadConnection(id)
 	if err != nil {
+		res.Error = err.Error()
+		return res
+	}
+	if _, err := jitAllows(userID, id, "ssh_key"); err != nil {
 		res.Error = err.Error()
 		return res
 	}
@@ -949,6 +957,9 @@ func authorizedKeysHandler(w http.ResponseWriter, r *http.Request, userID int, c
 	c, err := loadConnection(connID)
 	if err != nil {
 		jsonError(w, "Not found", 404)
+		return
+	}
+	if _, ok := jitRequire(w, r, userID, c.ID, "ssh_key"); !ok {
 		return
 	}
 	if !isSSHProtocol(c) {

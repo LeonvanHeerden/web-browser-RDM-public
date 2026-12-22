@@ -76,6 +76,11 @@ func apiConnectionTestHandler(w http.ResponseWriter, r *http.Request) {
 	if c.ID > 0 && userOwnsConnection(c.ID, userID) {
 		ownID = c.ID
 	}
+	if ownID > 0 {
+		if _, ok := jitRequire(w, r, userID, ownID, "test"); !ok {
+			return
+		}
+	}
 	rc := c
 	rc.ID, rc.UserID = ownID, userID
 	applyFolderDefaults(&rc)

@@ -41,6 +41,7 @@ func fileRequest(w http.ResponseWriter, r *http.Request, perm string) (Connectio
 		jsonError(w, "Connection not found", 404)
 		return Connection{}, nil, false
 	}
+	c.grantID = acc.GrantID
 	if isWeb(c) {
 		jsonError(w, "This is a web interface connection; it has no file manager", 400)
 		return Connection{}, nil, false

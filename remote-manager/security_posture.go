@@ -164,6 +164,17 @@ func securityPosture(r *http.Request) map[string]interface{} {
 		checks = append(checks, postureCheck{ID: "winrm_insecure", Kind: "check", Status: st, Count: n, Value: strconv.Itoa(domain)})
 	}
 
+	// Just-in-time access: on Business and Enterprise production-tagged connections should
+	// be covered by an access rule (plan A1).
+	if strict {
+		n := jitProductionUncovered()
+		st := "ok"
+		if n > 0 {
+			st = "warn"
+		}
+		checks = append(checks, postureCheck{ID: "jit_production", Kind: "check", Status: st, Count: n})
+	}
+
 	// The key that encrypts stored secrets.
 	keyCheck := postureCheck{ID: "encryption_key", Kind: "check", Status: "ok", Value: "separate"}
 	if os.Getenv("ENCRYPTION_KEY") == "" && os.Getenv("ENCRYPTION_KEY_FILE") == "" {

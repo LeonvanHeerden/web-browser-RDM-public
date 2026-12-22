@@ -120,6 +120,7 @@ type aiSession struct {
 	UserID        int
 	Username      string
 	ConnID        int
+	GrantID       int
 	ConnName      string
 	Host          string
 	ShareID       int
@@ -273,6 +274,10 @@ func aiStart(p aiStartParams) (*aiSession, error) {
 	if err != nil {
 		return nil, fmt.Errorf("connection not found")
 	}
+	if _, jerr := jitCheckReq(p.Request, p.UserID, c.ID, "ai"); jerr != nil {
+		return nil, jerr
+	}
+	aiGrantID := jitActiveGrantID(p.UserID, c.ID)
 	win, targetOK := aiTargetOK(c)
 	if !targetOK {
 		return nil, fmt.Errorf("the AI assistant works with SSH connections, and with RDP connections that have PowerShell remoting (WinRM) switched on")
@@ -400,7 +405,7 @@ func aiStart(p aiStartParams) (*aiSession, error) {
 		linkBase = mcpBaseURL(p.Request)
 	}
 	s := &aiSession{
-		LinkBase: linkBase, UID: randomToken(12), UserID: p.UserID, Username: p.Username, ConnID: c.ID, ConnName: c.Name, Host: c.Host,
+		LinkBase: linkBase, UID: randomToken(12), UserID: p.UserID, Username: p.Username, ConnID: c.ID, GrantID: aiGrantID, ConnName: c.Name, Host: c.Host,
 		ShareID: p.ShareID, Transport: transport, AuthSessionID: p.AuthSessionID, provider: prov, Model: model, Mode: mode, Auto: auto,
 		ShareNotes: p.ShareNotes && settingBool("ai_share_notes"), Started: time.Now(), lastActive: time.Now(),
 		conn: c, win: win, pending: map[string]*aiApproval{}, notify: make(chan struct{}), TokenID: p.TokenID, Scopes: p.Scopes,
