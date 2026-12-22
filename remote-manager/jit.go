@@ -153,7 +153,7 @@ func initJITSchema() {
 }
 
 func logJIT(msg string) {
-	log.Printf("jit: %s", msg)
+	log.Printf("jit: %s", msg) // #nosec G706 -- only fixed prefixes and SQLite index error text
 }
 
 func scanAccessRule(sc interface{ Scan(...interface{}) error }) (accessRule, error) {
