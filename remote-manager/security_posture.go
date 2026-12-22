@@ -182,6 +182,9 @@ func securityPosture(r *http.Request) map[string]interface{} {
 		checks = append(checks, sc)
 	}
 
+	// Protected backups: fresh, not deletable, immutable, and proven to restore.
+	checks = append(checks, backupPosture(strict, time.Now())...)
+
 	// Cross-origin requests.
 	checks = append(checks, postureCheck{ID: "any_origin", Kind: "check", Status: map[bool]string{true: "bad", false: "ok"}[os.Getenv("WRM_ALLOW_ANY_ORIGIN") == "1"]})
 

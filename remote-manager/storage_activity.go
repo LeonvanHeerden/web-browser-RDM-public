@@ -79,6 +79,9 @@ func s3OpName(method, key string, q url.Values, hdr http.Header) string {
 		}
 		return "HeadObject"
 	case http.MethodGet:
+		if key == "" && q.Has("object-lock") {
+			return "GetObjectLockConfiguration"
+		}
 		if key == "" && q.Get("list-type") == "2" {
 			return "ListObjectsV2"
 		}
