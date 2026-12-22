@@ -401,6 +401,12 @@ func TestV1448SSHCALifecycleAPIAndStepUp(t *testing.T) {
 	if _, err := ssh.ParsePrivateKey([]byte(decryptValue(encPriv))); err != nil {
 		t.Fatalf("stored private key does not decrypt/parse: %v", err)
 	}
+	// Issue one certificate with the first CA key, so retiring it has a serial to revoke in the KRL.
+	mustSetSetting(t, "ssh_ca_enabled", "1")
+	lifeConn := Connection{ID: 424242, Name: "ca-lifecycle-1448", Username: "ca-lifecycle-remote-1448"}
+	if cs, cert, err := sshCAIssueCert(lifeConn, sshCAActorForUser(admin.userID, "lifecycle")); err != nil || cs == nil || cert == nil || cert.Serial != 1 {
+		t.Fatalf("issue with the first CA key: %v %+v", err, cert)
+	}
 
 	// Second create refused; rotate needs step-up and produces overlap.
 	if code := admin.jsonDo("POST", "/api/admin/ssh-ca", nil, nil); code != 409 {
