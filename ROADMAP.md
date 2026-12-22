@@ -1,6 +1,6 @@
 # Roadmap
 
-Accepted work through **v12.8.1** is delivered in [CHANGELOG.md](CHANGELOG.md); the current release is **v14.50.0** and later work is tracked there.
+Accepted work through **v12.8.1** is delivered in [CHANGELOG.md](CHANGELOG.md); the current release is **v14.51.0** and later work is tracked there.
 
 ## Next: security fix plan (accepted 2026-12-17)
 

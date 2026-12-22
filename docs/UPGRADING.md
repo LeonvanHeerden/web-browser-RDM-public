@@ -2,6 +2,12 @@
 
 In general: replace the executable, AppImage or container image and keep the database and the encryption key. Database changes are additive, so the previous version still starts on the database after an upgrade. The notes below list what changes per version, newest first; see also the [changelog](../CHANGELOG.md).
 
+## Upgrading from v14.50.0
+
+- **Database:** additive column `oidc_providers.require_context` (default 0); an older binary ignores it and then accepts a second factor again.
+- **If you use an authentication context to limit devices:** turn on **Accept only these values** in *Admin panel → Directory sign-in* for that provider, then test with **Test sign-in** before you close the window. Without it WRM also accepts a sign-in that shows only a second factor, when the provider reports one (`amr`; Microsoft Entra v2.0 tokens normally do not). Existing providers are not changed by the upgrade.
+- **Posture:** with an OpenID Connect provider enabled, *Admin → Security* shows `device_trust` (a warning on Enterprise until every enabled provider requires its context or the access mode is `proxy`).
+
 ## Upgrading from v14.49.0
 
 - **Remote desktop clipboard:** since v14.24.0 the clipboard of RDP and VNC desktops was off unless an administrator turned it on. The first start of this version turns it on once (`desktop_clipboard=1`) when the database already has connections and no administrator stored a value. The change is in the audit log as `security.setting_migrated`. Nothing changes when a value was stored, when `WRM_DESKTOP_CLIPBOARD` is set, or on the Business and Enterprise levels. New installations start with it off. To keep it off, set `WRM_DESKTOP_CLIPBOARD=0` before the upgrade, or turn it off in *Security policies → Remote desktop* afterwards.
