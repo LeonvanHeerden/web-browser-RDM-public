@@ -13,7 +13,7 @@
 
 Manage **SSH terminals, SFTP / FTP / FTPS files and RDP / VNC desktops**, Git service comparison and deployment, jump hosts, proxies, tunnels, BMC and serial consoles, keys and credentials, inventory imports, server-to-server transfers, notifications and collaboration with voice. AI tools can inspect logs and services, diagnose problems, run permitted commands and propose file changes with read-only, approval or limited automatic modes. WRM also provides sharing roles, 2FA, audit logs and session recordings. Run WRM as one self-hosted binary, a Docker container or a Linux AppImage.
 
-**Current version: v14.45.0** · [Download](https://github.com/vedranius/web-browser-RDM-public/releases/latest) · [Release notes](RELEASE_NOTES.md) · [Changelog](CHANGELOG.md) · [Wiki](https://github.com/vedranius/web-browser-RDM-public/wiki) · [Security](SECURITY.md) · [Architecture](ARCHITECTURE.md)
+**Current version: v14.45.0** · [Download](https://github.com/vedranius/web-browser-RDM-public/releases/latest) · [Release notes](RELEASE_NOTES.md) · [Changelog](CHANGELOG.md) · [Wiki](https://github.com/vedranius/web-browser-RDM-public/wiki) · [Security](SECURITY.md) · [Architecture](ARCHITECTURE.md) · [For organisations](docs/WRM-FOR-ORGANISATIONS.md)
 
 <p align="center">
   <a href="docs/video/wrm-pro-overview.mp4"><img src="docs/video/wrm-pro-overview.jpg" alt="WRM PRO overview video (1:45): terminals, files, monitoring, logs, chains, security, keys and themes" width="720"></a>
@@ -51,6 +51,8 @@ WRM is **source-available**. You may use it under the **[PolyForm Noncommercial 
 | 🤝 **Contributions welcome** | Ideas, bug reports, translations and pull requests. See **[CONTRIBUTING.md](CONTRIBUTING.md)**. |
 
 Copyright © 2026 vedranius. Third-party libraries keep their own licenses.
+
+**No warranty.** WRM is provided as is, without any warranty, and its author is not liable for any damage arising from its use or from a flaw in it, as far as the law allows (see the *No Liability* section of the [LICENSE](LICENSE)). Each organisation is responsible for its own installation, configuration, audits and the security layers around WRM. See [WRM Pro for organisations](docs/WRM-FOR-ORGANISATIONS.md#responsibility-no-warranty-shared-security).
 
 ## ☕ Support the project
 
@@ -3345,6 +3347,8 @@ For v12.4.4, **AI missing/unavailable** is diagnosed in Settings → AI assistan
 ## Contributing
 
 Bug reports, ideas, translations and pull requests are welcome! Please read **[CONTRIBUTING.md](CONTRIBUTING.md)**. It explains how to build, test and submit changes, and the contributor terms.
+
+Security researchers, auditors and companies that use WRM are especially welcome: see **[WRM Pro for organisations](docs/WRM-FOR-ORGANISATIONS.md#help-wanted-contributors-auditors-and-companies)** for how audits, findings and real-world requirements help make WRM secure and reliable for everyone.
 
 If WRM is useful to you, consider supporting it on **[Ko-fi](https://ko-fi.com/vedranius)** ☕.
 
