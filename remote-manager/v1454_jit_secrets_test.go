@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/http"
 	"strings"
 	"sync"
 	"testing"
@@ -713,5 +714,21 @@ func TestV1454HostKeyOfAnOwnRoute(t *testing.T) {
 	}
 	if !found {
 		t.Errorf("known hosts do not name the user of the key: %+v", list)
+	}
+}
+
+// /api/sessions takes connection ids from the browser: names of other people's connections stay hidden.
+func TestV1454SessionNames(t *testing.T) {
+	srv := newTestServer(t)
+	victim, u := newTestUser(t, srv, "jit54s-names-victim", false), newTestUser(t, srv, "jit54s-names-user", false)
+	secret, mine := victim.addConnection("j54 secret project", "j54n-1.example.com:22"), u.addConnection("j54 my server", "j54n-2.example.com:22")
+	if code := u.jsonDo("POST", "/api/sessions", map[string]interface{}{"name": "j54", "layout_mode": "split", "pane1_conn_id": mine, "pane2_conn_id": secret}, nil); code != 201 {
+		t.Fatalf("session: %d", code)
+	}
+	resp := u.do("GET", "/api/sessions", nil, "")
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(body), "j54 my server") || strings.Contains(string(body), "secret project") {
+		t.Errorf("sessions: %d %s", resp.StatusCode, body)
 	}
 }

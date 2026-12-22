@@ -2798,7 +2798,9 @@ func apiFolderByIDHandler(w http.ResponseWriter, r *http.Request) {
 
 // ─── SESSIONS ─────────────────────────────────────────
 
-func loadSessionRows(rows *sql.Rows) []Session {
+// loadSessionRows reads the saved sessions of a user. The ids of their windows come from the
+// browser, so a connection's name is only shown when the user owns it or a share names them.
+func loadSessionRows(rows *sql.Rows, userID int) []Session {
 	sessions := make([]Session, 0)
 	for rows.Next() {
 		var s Session
@@ -2817,6 +2819,25 @@ func loadSessionRows(rows *sql.Rows) []Session {
 			s.Pane2ConnName = *p2name
 		}
 		sessions = append(sessions, s)
+	}
+	rows.Close()
+	known := map[int]bool{}
+	name := func(id *int, name string) string {
+		if id == nil || name == "" {
+			return ""
+		}
+		if _, ok := known[*id]; !ok {
+			m, err := loadJitConnMeta(*id)
+			known[*id] = err == nil && userReachesConn(userID, m, false)
+		}
+		if known[*id] {
+			return name
+		}
+		return ""
+	}
+	for i := range sessions {
+		s := &sessions[i]
+		s.Pane1ConnName, s.Pane2ConnName = name(s.Pane1ConnID, s.Pane1ConnName), name(s.Pane2ConnID, s.Pane2ConnName)
 	}
 	return sessions
 }
@@ -2841,7 +2862,7 @@ func apiSessionsHandler(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		defer rows.Close()
-		jsonOK(w, loadSessionRows(rows))
+		jsonOK(w, loadSessionRows(rows, userID))
 	case http.MethodPost:
 		var s Session
 		json.NewDecoder(r.Body).Decode(&s)
