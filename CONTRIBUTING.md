@@ -9,6 +9,9 @@ are all welcome.
   (`/api/version` or the top bar), OS, browser and steps to reproduce.
 - **Report a security problem** — privately, as described in [SECURITY.md](SECURITY.md). Please
   do not open a public issue for it.
+- **Audit WRM** — security reviews, penetration tests and compliance mappings by researchers and
+  companies are very welcome; see [WRM Pro for organisations](docs/WRM-FOR-ORGANISATIONS.md#help-wanted-contributors-auditors-and-companies).
+  Report vulnerabilities privately first.
 - **Suggest an idea / feature** — open an issue using the *Feature request* template and describe
   the problem it solves.
 - **Improve translations** — the UI strings live in the `LANGS` object in
