@@ -3,6 +3,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -92,7 +93,7 @@ func systemServiceInstalled(name string) bool {
 }
 
 func run(name string, args ...string) (string, error) {
-	out, err := exec.Command(name, args...).CombinedOutput()
+	out, err := childCommand(context.Background(), name, args...).CombinedOutput()
 	s := strings.TrimSpace(string(out))
 	if err != nil {
 		if s == "" {
@@ -338,7 +339,7 @@ func installElevated(o serviceOptions) error {
 		args = append(args, "-service-user", o.User)
 	}
 	fmt.Printf("Installing the service needs root; running: %s %s\n", tool, shJoin(args))
-	cmd := exec.Command(tool, args...)
+	cmd := childCommand(context.Background(), tool, args...)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 	if err := cmd.Run(); err != nil {
 		return fmt.Errorf("%s: %v", tool, err)

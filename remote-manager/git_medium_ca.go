@@ -2,12 +2,12 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/pem"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -132,7 +132,9 @@ func mediumHostRootsUnix() ([]*x509.Certificate, error) {
 			if !mediumFileExists(k) {
 				continue
 			}
-			out, e := exec.Command("/usr/bin/security", "find-certificate", "-a", "-p", k).Output()
+			ctx, stop := context.WithTimeout(context.Background(), 30*time.Second)
+			out, e := childCommand(ctx, "/usr/bin/security", "find-certificate", "-a", "-p", k).Output()
+			stop()
 			if e == nil {
 				all = append(all, mediumParsePEM(out)...)
 			}

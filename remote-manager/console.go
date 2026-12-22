@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"os/exec"
 	"regexp"
 	"strconv"
@@ -241,12 +240,12 @@ exec ipmitool ` + strings.Join(q, " ")
 		}
 		// an unreachable BMC makes ipmitool retry for a long time: do not hold the terminal
 		dctx, dcancel := context.WithTimeout(context.Background(), 15*time.Second)
-		deact := exec.CommandContext(dctx, path, append(ipmiArgs(b, user), "sol", "deactivate")...)
-		deact.Env = append(os.Environ(), "IPMI_PASSWORD="+pass)
+		deact := childCommand(dctx, path, append(ipmiArgs(b, user), "sol", "deactivate")...)
+		deact.Env = childEnv("IPMI_PASSWORD=" + pass)
 		_ = deact.Run()
 		dcancel()
-		cmd := exec.Command(path, append(ipmiArgs(b, user), "sol", "activate")...)
-		cmd.Env = append(os.Environ(), "IPMI_PASSWORD="+pass, "TERM="+term)
+		cmd := childCommand(context.Background(), path, append(ipmiArgs(b, user), "sol", "activate")...)
+		cmd.Env = childEnv("IPMI_PASSWORD="+pass, "TERM="+term)
 		tio, err := ptyTerm(cmd, cols, rows)
 		if err != nil {
 			return nil, err

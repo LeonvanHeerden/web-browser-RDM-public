@@ -628,8 +628,8 @@ exec ipmitool ` + strings.Join(q, " ")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, path, append(ipmiArgs(b, user), args...)...)
-	cmd.Env = append(cmd.Environ(), "IPMI_PASSWORD="+pass)
+	cmd := childCommand(ctx, path, append(ipmiArgs(b, user), args...)...)
+	cmd.Env = childEnv("IPMI_PASSWORD=" + pass)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	if err := cmd.Run(); err != nil {

@@ -12,7 +12,6 @@ import (
 	"io"
 	"log"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -583,8 +582,8 @@ func releaseAssetName(version, label string) string {
 var probeBinaryVersion = func(path string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, path, "-version")
-	cmd.Env = append(os.Environ(), "WRM_VERSION_PROBE=1")
+	cmd := childCommand(ctx, path, "-version")
+	cmd.Env = childEnv("WRM_VERSION_PROBE=1")
 	out, err := cmd.Output()
 	if err != nil {
 		return "", err

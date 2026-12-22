@@ -159,7 +159,7 @@ func localCommand(timeout time.Duration, name string, args ...string) (string, e
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, path, args...).CombinedOutput()
+	out, err := childCommand(ctx, path, args...).CombinedOutput()
 	if ctx.Err() == context.DeadlineExceeded {
 		return string(out), fmt.Errorf("stopped after %s", timeout)
 	}

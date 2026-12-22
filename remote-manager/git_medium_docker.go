@@ -161,7 +161,7 @@ func mediumDockerInfoNow(ctx context.Context) mediumDockerInfo {
 
 // mediumConsoleUser: the user signed in on the Mac's screen ("" when nobody or root).
 func mediumConsoleUser(ctx context.Context) string {
-	b, err := exec.CommandContext(ctx, "stat", "-f", "%Su", "/dev/console").Output()
+	b, err := childCommand(ctx, "stat", "-f", "%Su", "/dev/console").Output()
 	if u := strings.TrimSpace(string(b)); err == nil && u != "root" {
 		return u
 	}
@@ -210,7 +210,7 @@ func mediumPrivilege(ctx context.Context) string {
 	defer mediumSudo.Unlock()
 	if !mediumSudo.known {
 		cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-		mediumSudo.ok = exec.CommandContext(cctx, "sudo", "-n", "true").Run() == nil
+		mediumSudo.ok = childCommand(cctx, "sudo", "-n", "true").Run() == nil
 		cancel()
 		mediumSudo.known = true
 	}
@@ -471,10 +471,10 @@ func mediumInstallMac(ctx context.Context, step func(string)) error {
 	if err := mediumCommand(ctx, dir, "hdiutil", "attach", "-nobrowse", "-readonly", "-noautoopen", "-mountpoint", mnt, dmg); err != nil {
 		return fmt.Errorf("Cannot open the downloaded Docker.dmg (hdiutil); the output shows why. Press Prepare again; your ZIPs are kept")
 	}
-	defer exec.Command("hdiutil", "detach", "-force", mnt).Run()
+	defer childCommand(context.Background(), "hdiutil", "detach", "-force", mnt).Run()
 	app := filepath.Join(mnt, "Docker.app")
 	step("docker_verify")
-	sig, verr := exec.CommandContext(ctx, "codesign", "-dv", "--verbose=2", app).CombinedOutput()
+	sig, verr := childCommand(ctx, "codesign", "-dv", "--verbose=2", app).CombinedOutput()
 	if out := mediumOpOutput(); out != nil {
 		out.Write(sig)
 	}
@@ -620,7 +620,7 @@ func runSetupDocker(account, svcName string, stdout io.Writer) int {
 	}
 	run := func(argv ...string) error {
 		fmt.Fprintln(stdout, "$ "+strings.Join(argv, " "))
-		cmd := exec.Command(argv[0], argv[1:]...)
+		cmd := childCommand(context.Background(), argv[0], argv[1:]...)
 		cmd.Stdout, cmd.Stderr = stdout, stdout
 		return cmd.Run()
 	}

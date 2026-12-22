@@ -47,12 +47,12 @@ func TestSystemdUnitParser(t *testing.T) {
 func TestSystemdServiceStartAndDiagnostics(t *testing.T) {
 	dir := t.TempDir()
 	logFile := filepath.Join(dir, "commands.log")
-	t.Setenv("WRM_TEST_SERVICE_LOG", logFile)
+	failFile := filepath.Join(dir, "start-fails") // the script gets no WRM_* variables
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	script := `#!/bin/sh
-printf '%s\n' "$*" >> "$WRM_TEST_SERVICE_LOG"
+printf '%s\n' "$*" >> '` + logFile + `'
 case "$1" in
-restart) [ "$WRM_TEST_START_FAIL" != 1 ] || { echo 'start failed'; exit 1; };;
+restart) [ ! -e '` + failFile + `' ] || { echo 'start failed'; exit 1; };;
 status) echo 'Active: failed'; exit 3;;
 esac
 `
@@ -63,7 +63,6 @@ esac
 		t.Fatal(err)
 	}
 	s := serviceSpec{Name: "wrm_test", EnvFile: "/data/wrm_test.env", User: "service-test"}
-	t.Setenv("WRM_TEST_START_FAIL", "0")
 	if err := startSystemdService(s); err != nil {
 		t.Fatal(err)
 	}
@@ -71,7 +70,9 @@ esac
 	if err != nil || string(calls) != "enable wrm_test.service\nreset-failed wrm_test.service\nrestart wrm_test.service\n" {
 		t.Fatalf("installation must enable, clear old failures and restart the new unit: %q (%v)", calls, err)
 	}
-	t.Setenv("WRM_TEST_START_FAIL", "1")
+	if err := os.WriteFile(failFile, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	err = startSystemdService(s)
 	if err == nil {
 		t.Fatal("failed start was reported as successful")
@@ -91,18 +92,23 @@ func TestSystemdDatabaseAccessPreflight(t *testing.T) {
 	}
 	// Exercise the real subprocess boundary without root or changing system services.
 	// The shim checks the requested account, then runs test as the test runner's account.
+	logFile, deniedFile := filepath.Join(dir, "access.log"), filepath.Join(dir, "denied") // the shim gets no WRM_* variables
 	script := `#!/bin/sh
 [ "$1" = "-u" ] && [ "$2" = "service-test" ] && [ "$3" = "--" ] || exit 2
 shift 3
-printf '%s\n' "$*" >> "$WRM_TEST_ACCESS_LOG"
-[ "$2" = "$WRM_TEST_DENIED_ACCESS" ] && [ "$3" = "$WRM_TEST_DENIED_PATH" ] && exit 1
+printf '%s\n' "$*" >> '` + logFile + `'
+[ "$2 $3" = "$(cat '` + deniedFile + `')" ] && exit 1
 exec "$@"
 `
 	if err := os.WriteFile(filepath.Join(bin, "runuser"), []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-	t.Setenv("WRM_TEST_ACCESS_LOG", filepath.Join(dir, "access.log"))
+	deny := func(what string) {
+		if err := os.WriteFile(deniedFile, []byte(what), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
 	data := filepath.Join(dir, "data with spaces")
 	if err := os.Mkdir(data, 0o700); err != nil {
 		t.Fatal(err)
@@ -128,8 +134,7 @@ exec "$@"
 		{"directory-search", data, "-x", "database directory"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			t.Setenv("WRM_TEST_DENIED_PATH", tc.path)
-			t.Setenv("WRM_TEST_DENIED_ACCESS", tc.access)
+			deny(tc.access + " " + tc.path)
 			s, err := collectServiceSpec(serviceOptions{Name: "wrm_test", User: "service-test", DataDir: data})
 			if err != nil || s.DBPath != dbPath {
 				t.Fatalf("service spec: %+v %v", s, err)
@@ -150,8 +155,7 @@ exec "$@"
 			t.Fatal(err)
 		}
 	}
-	t.Setenv("WRM_TEST_DENIED_ACCESS", "")
-	t.Setenv("WRM_TEST_DENIED_PATH", "")
+	deny("")
 	s, err := collectServiceSpec(serviceOptions{Name: "wrm_test", User: "service-test", DataDir: data})
 	if err != nil {
 		t.Fatal(err)
@@ -159,7 +163,7 @@ exec "$@"
 	if err := checkSystemdDatabaseAccess(s); err != nil {
 		t.Fatal(err)
 	}
-	if calls, _ := os.ReadFile(os.Getenv("WRM_TEST_ACCESS_LOG")); !strings.Contains(string(calls), "test -x "+data) {
+	if calls, _ := os.ReadFile(logFile); !strings.Contains(string(calls), "test -x "+data) {
 		t.Fatal("directory traversal permissions were not checked")
 	}
 }
