@@ -339,6 +339,19 @@ Folder parents must belong to the same user; hierarchy mutations are serialized 
 - AI connections need the opt-in scopes `storage_read`, `storage_write`, `storage_delete`; a server approval never grants storage access, and writes and deletes need the automatic mode because a storage has no session in which a single change could be approved. Each write or delete must match the active automatic window's allow list (`storage_write <storage> <key>` or `storage_delete <storage> <key>`, or a matching path pattern), must not match a deny list, and consumes one action from the connection's server-persisted automatic budget under a lock shared with server calls. Audit records `mcp.storage_write` / `mcp.storage_delete` with the grant and key, and refusals as `mcp.storage_denied`.
 - `storages_enabled=0` closes the section, its API and its MCP tools at once.
 
+## Protected backups (v14.49.0)
+
+The design assumes that the WRM server itself is taken over; setup and restore are in [docs/DISASTER-RECOVERY.md](docs/DISASTER-RECOVERY.md).
+
+- **WRM cannot read its backups.** Each one is encrypted with age for public keys only. The private key never touches WRM: the settings refuse it without repeating it, and there is no button that creates a pair.
+- **WRM cannot delete them.** Objects are written with S3 Object Lock in compliance mode, WRM has no code that deletes a backup, and the storage key should only be allowed to write. WRM tests that by trying to delete a probe object, by its version, when the target is saved and once a day. A successful delete, or a delete marker, is a failed check on the Security page; a network error counts as *unknown*, never as good.
+- **The target cannot be redirected silently.** It must be a storage of an active administrator. When the storage's address, bucket or prefix changes, backups stop until an administrator saves the target again. Turning backups on or off, the target, the folder, the public keys, including the encryption key, and creating a report token always need a fresh confirmation, also when step-up is off. The general settings API refuses these keys.
+- **Plaintext copies** exist only in a `0700` directory next to the database while a backup is made; it is removed afterwards and, after a crash, at the next start.
+- **The encryption key** is not in the backup unless an administrator includes it. With it, the age private key alone opens every stored secret.
+- **Restoring is a command on the server**, without a web endpoint. It accepts only the three known file names from an archive, checks everything before it changes anything, and refuses while a WRM uses the database. It reports the content of keyed audit entries as *not checked* when the encryption key is not available.
+- **The restore report endpoint** (`POST /api/admin/backups/restore-report`) takes only its own token (stored hashed, compared in constant time, 64 KB, 20 requests a minute per address) and can only add a test result.
+- **Not covered:** an attacker with full control of the server can stop new backups, write false ones and hide that from the Security page. Copies from before the takeover stay safe until their date. Watch the bucket from outside as well.
+
 ## AI assistant: threat model
 
 The built-in assistant (v12.0.0) lets a language model act on a server. WRM treats the model as an **untrusted, possibly manipulated actor** and puts the decisions on the server:

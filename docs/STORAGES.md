@@ -25,6 +25,8 @@ Released in v14.0.0; the changes are in [CHANGELOG.md](../CHANGELOG.md).
   secret with the installation key; it is never returned to the browser, written to the audit log
   or included in a configuration export (unless you explicitly export secrets).
 - **Test connection** checks the endpoint, the bucket and the key permissions before saving.
+  A key that may only write (for [protected backups](DISASTER-RECOVERY.md)) is accepted too when it
+  may read the bucket's Object Lock configuration; its files then cannot be listed in WRM.
 - A self-signed endpoint (MinIO) needs its **SHA-256 certificate fingerprint** in the dialog; there
   is no global "ignore certificate" switch.
 - A LAN endpoint must pass the egress policy: it is allowed by default (`egress_policy=allow_private`);
