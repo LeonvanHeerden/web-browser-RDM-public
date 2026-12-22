@@ -55,7 +55,7 @@ func securityPosture(r *http.Request) map[string]interface{} {
 	tlsVal, tlsStatus := "https", "ok"
 	if !tlsConfigured() {
 		tlsVal = "http"
-		if !listenerIsLoopback() {
+		if listenerNeedsHTTPS() {
 			tlsStatus = "bad"
 		}
 	}

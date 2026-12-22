@@ -151,12 +151,9 @@ func httpsRequiredExempt(p string) bool {
 
 // httpsRedirectTarget builds the same URL over https for the browser redirect page.
 func httpsRedirectTarget(r *http.Request) string {
-	host := strings.TrimSpace(r.Host)
+	host := strings.TrimSuffix(strings.TrimSpace(r.Host), ":80")
 	if host == "" {
 		host = "localhost"
-	}
-	if strings.HasSuffix(host, ":80") {
-		host = strings.TrimSuffix(host, ":80")
 	}
 	return "https://" + host + r.URL.RequestURI()
 }
