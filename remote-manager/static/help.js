@@ -114,7 +114,7 @@ body.help-open #help-panel { display: flex; }
     appearance: () => openSettings('st-appearance'), lock: () => window.wrmLock && wrmLock.lock(), updates: () => openUpdateModal(),
   };
   const SETTINGS_TABS = ['st-general', 'st-appearance', 'st-terminal', 'st-security', 'st-notify', 'st-audio', 'st-history', 'st-ai', 'st-mcp', 'st-addons', 'st-data'];
-  const ADMIN_TABS = ['overview', 'security', 'users', 'teams', 'sso', 'shares', 'policies', 'ai', 'mcp', 'voice', 'notify', 'mail', 'hosts', 'sshca', 'audit', 'sessions', 'transfers', 'edits'];
+  const ADMIN_TABS = ['overview', 'security', 'backups', 'filestorage', 'users', 'teams', 'sso', 'shares', 'policies', 'ai', 'mcp', 'voice', 'notify', 'mail', 'hosts', 'sshca', 'audit', 'sessions', 'transfers', 'edits'];
 
   // openTarget runs one "open" target from the whitelist; anything else is refused.
   function openTarget(target) {

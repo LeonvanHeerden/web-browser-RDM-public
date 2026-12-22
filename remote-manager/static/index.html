@@ -1233,6 +1233,10 @@ kbd { font-family: var(--font-mono); font-size: 10px; background: var(--bg4); bo
 .bk-cmd { display: flex; align-items: center; gap: 8px; margin: 6px 0 12px; }
 .bk-cmd code { flex: 1; min-width: 0; overflow-x: auto; white-space: nowrap; font-family: var(--font-mono); font-size: 11.5px; padding: 7px 9px; background: var(--bg); border: 1px solid var(--border2); border-radius: 7px; user-select: all; }
 .bk-wrap { overflow-wrap: anywhere; }
+.fs-bar { display: block; width: 100%; height: 8px; margin: 8px 0 0; appearance: none; border: 0; border-radius: 4px; overflow: hidden; background: var(--border); }
+.fs-bar::-webkit-progress-bar { background: var(--border); }
+.fs-bar::-webkit-progress-value { background: var(--accent); }
+.fs-bar::-moz-progress-bar { background: var(--accent); }
 .bk-nowrap { white-space: nowrap; }
 .bk-object { font-size: 10.5px; min-width: 220px; overflow-wrap: anywhere; }
 .sec-checks { display: flex; flex-direction: column; gap: 6px; margin-bottom: 12px; }
@@ -3062,6 +3066,7 @@ details.help summary { cursor: pointer; color: var(--accent); font-weight: 600; 
       <button class="tab-btn" data-tab="security" onclick="showAdminTab('security')" data-i18n="adm_security">Security</button>
       <button class="tab-btn" data-tab="access" onclick="showAdminTab('access')" data-i18n="adm_access">Just-in-time access</button>
       <button class="tab-btn" data-tab="backups" onclick="showAdminTab('backups')" data-i18n="adm_backups">Backups</button>
+      <button class="tab-btn" data-tab="filestorage" onclick="showAdminTab('filestorage')" data-i18n="adm_filestorage">File storage</button>
       <button class="tab-btn" data-tab="users" onclick="showAdminTab('users')" data-i18n="adm_users">Users</button>
       <button class="tab-btn" data-tab="teams" onclick="showAdminTab('teams')" data-i18n="adm_teams">Teams</button>
       <button class="tab-btn" data-tab="sso" onclick="showAdminTab('sso')" data-i18n="adm_sso">Directory sign-in</button>
@@ -10598,7 +10603,7 @@ function showAdminTab(tab) {
   const body = document.getElementById('admin-body');
   setTabIntro('admin-intro', 'adin_' + (document.querySelector(`#admin-tabs [data-tab="${tab}"]`) ? tab : 'overview'));
   body.innerHTML = `<div class="fm-loading">${esc(t('loading'))}</div>`;
-  ({overview: adminOverview, security: adminSecurity, access: adminAccess, backups: () => adminBackups(), users: adminUsers, teams: adminTeams, sso: adminSSO, shares: adminShares, policies: () => adminPolicies('policies'),
+  ({overview: adminOverview, security: adminSecurity, access: adminAccess, backups: () => adminBackups(), filestorage: () => adminFileStorage(), users: adminUsers, teams: adminTeams, sso: adminSSO, shares: adminShares, policies: () => adminPolicies('policies'),
     voice: () => adminPolicies('voice'), hosts: adminHosts, sshca: adminSSHCA, diagnostics: () => adminDiagnostics(), audit: adminAudit, notify: adminNotify, mail: adminMail,
     sessions: () => { document.getElementById('admin-body').innerHTML = `<div class="hint-box">${esc(t('sessions_help'))}</div><div id="adm-sessions"></div>`; renderTermSessions('adm-sessions', false); },
     transfers: adminTransfers,
@@ -12002,6 +12007,7 @@ function secCheckInfo(c) {
     case 'device_trust': value = t('sp_device_trust_' + c.value).replace('{n}', c.count || 0); break;
     case 'encryption_key': value = t('sp_key_' + c.value); break;
     case 'backup_missing': case 'backup_deletable': case 'backup_no_lock': case 'restore_test_stale': value = wrmBackups.checkValue(c); break;
+    case 'file_storage': value = wrmFileStorage.checkValue(c); break;
     case 'update_signature': value = t('sp_keys').replace('{n}', c.count || 0); break;
     case 'version': value = c.value + (c.required ? ' → ' + c.required : ''); break;
     case 'audit_chain': value = c.status === 'ok' ? t('sp_audit_ok').replace('{n}', c.count || 0) : t('sp_audit_broken').replace('{id}', c.value); break;
@@ -22536,6 +22542,7 @@ document.addEventListener('keydown', e => {
 <script src="/static/conn_diag.js"></script>
 <script src="/static/admin_diag.js"></script>
 <script src="/static/backups.js"></script>
+<script src="/static/filestorage.js"></script>
 <script src="/static/shareteam.js"></script>
 <script src="/static/importer.js"></script>
 <script src="/static/help.js"></script>

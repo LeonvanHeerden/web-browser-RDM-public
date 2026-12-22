@@ -54,7 +54,7 @@ Provjeri i poslužitelje: prijave s adrese WRM-a kojih nema u njegovu audit logu
 ## Pričuvni poslužitelj
 Drugi poslužitelj, na kojem je WRM instaliran ali **zaustavljen**, skraćuje prekid na minute: na njemu vrati najnoviji backup, pokreni WRM i preusmjeri DNS ime.
 - **Nikad ne smiju raditi oba istovremeno.** Prvi ugasi prije nego pokreneš drugi.
-- Backup ne sadrži datoteku okoline, TLS certifikat, snimke i datoteke addona. Kopiraj ih unaprijed.
+- Backup ne sadrži datoteku okoline, TLS certifikat, snimke i datoteke addona. Kopiraj ih unaprijed ili snimke i addone drži u *Spremištu datoteka*, koje tada koristi i pričuvni poslužitelj. Dok ga samo isprobavaš, pokreni ga s `WRM_FILE_STORAGE=local`.
 - Gubiš promjene od zadnjeg backupa, najviše jedan interval.
 - Pričuvni ažuriraj prvi: starija verzija ne može vratiti noviji backup.
 - Jednom isprobaj prebacivanje i zapiši koliko je trajalo.

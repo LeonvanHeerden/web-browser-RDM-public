@@ -61,5 +61,5 @@ Naredba odbija raditi dok je WRM pokrenut i ne mijenja ništa kad neka provjera 
 
 ## Dobro je znati
 - Svaka je kopija potpuna, pa je zauzeće otprilike: veličina × kopija dnevno × dana zaključavanja. Stranica pokazuje procjenu. Najviše pomaže duži interval.
-- Snimke i datoteke addona nisu u backupu, samo baza.
+- Snimke i datoteke addona nisu u backupu, samo baza. Kad su u *Spremištu datoteka*, backup sadrži ključeve koji ih otvaraju, pa se vraćaju zajedno s bazom.
 - Nakon preuzimanja poslužitelja vjerujte samo kopijama od prije toga: napadač i dalje može pisati nove, ali stare ne može dirati. Svi su koraci u članku *Nakon incidenta*.
