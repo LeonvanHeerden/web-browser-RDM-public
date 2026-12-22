@@ -109,6 +109,7 @@ test('Claude bridge reinitializes after WRM restart without reauth or server res
 test('Claude bridge keeps a valid saved access while WRM is unreachable', async t => {
   const fs = require('node:fs');
   const os = require('node:os');
+  const RECONNECT_MS = 1;
   let tokenOK = true;
   const server = http.createServer(async (req, res) => {
     const chunks = [];
@@ -137,7 +138,7 @@ test('Claude bridge keeps a valid saved access while WRM is unreachable', async 
   t.after(() => fs.rmSync(dir, {recursive: true, force: true}));
   const cfg = path.join(dir, 'mcp.json');
   fs.writeFileSync(cfg, JSON.stringify({url: `http://127.0.0.1:${port}/mcp`, token: 'wrm_oat_saved', expires_at: new Date(Date.now() + 7 * 864e5).toISOString()}));
-  const env = {...process.env, WRM_MCP_CONFIG: cfg, WRM_MCP_RECONNECT_MS: '1', WRM_MCP_NO_BROWSER: '1', WRM_MCP_CONNECT_WAIT_MS: '200'};
+  const env = {...process.env, WRM_MCP_CONFIG: cfg, WRM_MCP_RECONNECT_MS: String(RECONNECT_MS), WRM_MCP_NO_BROWSER: '1', WRM_MCP_CONNECT_WAIT_MS: '200'};
   delete env.WRM_MCP_URL;
   delete env.WRM_MCP_TOKEN;
   const child = spawn(process.execPath, [bridge], {env, stdio: ['pipe', 'pipe', 'pipe']});
@@ -164,9 +165,13 @@ test('Claude bridge keeps a valid saved access while WRM is unreachable', async 
   const connect = await send({jsonrpc: '2.0', id: 3, method: 'tools/call', params: {name: 'wrm_connect', arguments: {}}});
   assert.match(connect.result.content[0].text, /do NOT call wrm_connect/, 'no new sign-in while the saved access is valid');
 
-  // WRM is back: the next request reconnects with the saved token
+  // WRM is back: the next request reconnects with the saved token. The bridge tries a list request
+  // at most once per WRM_MCP_RECONNECT_MS, counted from before it gave the answer above; on a fast
+  // machine the next request can still fall into that window, so let the window pass first.
+  const answered = Date.now();
   server.listen(port, '127.0.0.1');
   await new Promise(resolve => server.once('listening', resolve));
+  while (Date.now() - answered < RECONNECT_MS) await new Promise(resolve => setImmediate(resolve));
   t.after(() => new Promise(resolve => server.close(resolve)));
   const tools = await send({jsonrpc: '2.0', id: 4, method: 'tools/list'});
   assert.ok(tools.result.tools.some(x => x.name === 'list_connections'));

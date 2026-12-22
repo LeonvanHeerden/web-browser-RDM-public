@@ -82,6 +82,24 @@ func killTerminals(filter func(*termSession) bool, reason string) int {
 	return len(list)
 }
 
+// waitTerminalsEnded waits until no session is registered any more, and reports whether that
+// happened within limit. killTerminals only cuts the connections; each session's own handler then
+// closes the recording, writes the end of the session and leaves the registry. The database must
+// stay open until then.
+func waitTerminalsEnded(limit time.Duration) bool {
+	for deadline := time.Now().Add(limit); ; time.Sleep(10 * time.Millisecond) {
+		terms.Lock()
+		n := len(terms.m)
+		terms.Unlock()
+		if n == 0 {
+			return true
+		}
+		if time.Now().After(deadline) {
+			return false
+		}
+	}
+}
+
 // wsCloseRevoked tells the browser not to reconnect automatically.
 const wsCloseRevoked = 4003
 
