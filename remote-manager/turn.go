@@ -166,11 +166,6 @@ func startTURN() {
 	log.Printf("TURN relay for voice calls on UDP/TCP %d (relay address %s, ports %d-%d)", port, relayIP, minPort, maxPort)
 }
 
-func isCGNAT(ip net.IP) bool {
-	v4 := ip.To4()
-	return v4 != nil && v4[0] == 100 && v4[1]&0xc0 == 64
-}
-
 func stopTURN() {
 	turnSrv.mu.Lock()
 	defer turnSrv.mu.Unlock()

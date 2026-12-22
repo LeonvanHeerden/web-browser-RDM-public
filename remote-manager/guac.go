@@ -627,6 +627,14 @@ func desktopWSHandler(w http.ResponseWriter, r *http.Request) {
 		port, _ = strconv.Atoi(lp)
 	}
 
+	opts := loadDesktopOptions(c.ID)
+	target, err := desktopTarget(r.Context(), c, opts, host, port, tunnelKey != "")
+	if err != nil {
+		ta.failed(err.Error())
+		fail("Connection refused: "+err.Error()+".", 519)
+		return
+	}
+
 	gconn, err := net.DialTimeout("tcp", getSetting("guacd_address"), 5*time.Second)
 	if err != nil {
 		// On Windows and macOS WRM can start the official guacd container itself.
@@ -647,8 +655,7 @@ func desktopWSHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	defer gconn.Close()
 	gr := newGuacReader(gconn)
-	opts := loadDesktopOptions(c.ID)
-	params := guacParams(c, opts, host, port, tz)
+	params := guacParams(c, opts, target, port, tz)
 	sandbox := newDesktopSandbox(c.Protocol, opts)
 	sandbox.maxUpload = int64(settingInt("max_upload_mb")) << 20
 	sandbox.onFile = func(f *desktopFile) { logDesktopFile(r, acc, c, f) }

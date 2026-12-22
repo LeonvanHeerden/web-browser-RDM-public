@@ -181,6 +181,10 @@ func pingArgs(host string) []string {
 
 func runPing(cl *ssh.Client, host string) (string, error) {
 	if cl == nil {
+		host, err := checkedToolAddress(context.Background(), host)
+		if err != nil {
+			return "", err
+		}
 		return localCommand(25*time.Second, "ping", pingArgs(host)...)
 	}
 	q := shellQuote(host)
@@ -191,6 +195,10 @@ ping -c 4 -W 2 `+q+` 2>&1 || ping -c 4 `+q+` 2>&1; exit 0`, "", 30*time.Second)
 
 func runTraceroute(cl *ssh.Client, host string) (string, error) {
 	if cl == nil {
+		host, err := checkedToolAddress(context.Background(), host)
+		if err != nil {
+			return "", err
+		}
 		if runtime.GOOS == "windows" {
 			return localCommand(90*time.Second, "tracert", "-d", "-w", "2000", "-h", "20", host)
 		}

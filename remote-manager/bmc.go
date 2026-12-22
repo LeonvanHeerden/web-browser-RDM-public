@@ -570,17 +570,35 @@ func ipmiArgs(b bmcConfig, user string) []string {
 	return []string{"-I", "lanplus", "-H", host, "-p", port, "-U", user, "-E", "-N", "3", "-R", "2"}
 }
 
+func guardIPMIHost(b bmcConfig) error {
+	host, _ := ipmiHostPort(b)
+	if err := guardEgressHost(strings.ToLower(strings.TrimSuffix(host, "."))); err != nil {
+		return fmt.Errorf("BMC address refused: %v", err)
+	}
+	return nil
+}
+
+// ipmiDirect returns b with the checked address in place of the BMC's name, for an ipmitool
+// that runs on the WRM server.
+func ipmiDirect(b bmcConfig) (bmcConfig, error) {
+	host, port := ipmiHostPort(b)
+	addr, err := checkedToolAddress(context.Background(), host)
+	if err != nil {
+		return b, fmt.Errorf("BMC address refused: %v", err)
+	}
+	b.Host = net.JoinHostPort(addr, port)
+	return b, nil
+}
+
 // runIPMI runs ipmitool with args on the WRM server, or on the last jump host.
 func runIPMI(c Connection, b bmcConfig, args ...string) (string, error) {
-	bmcHost, _ := ipmiHostPort(b)
-	if err := guardEgressHost(strings.ToLower(strings.TrimSuffix(bmcHost, "."))); err != nil {
-		return "", fmt.Errorf("BMC address refused: %v", err)
+	if err := guardIPMIHost(b); err != nil {
+		return "", err
 	}
 	user, pass, err := bmcLogin(c, b)
 	if err != nil {
 		return "", err
 	}
-	full := append(ipmiArgs(b, user), args...)
 	if err := ipmiProxyRefused(c, b); err != nil {
 		return "", err
 	}
@@ -590,6 +608,7 @@ func runIPMI(c Connection, b bmcConfig, args ...string) (string, error) {
 	}
 	if hop != nil {
 		defer hop.Close()
+		full := append(ipmiArgs(b, user), args...)
 		q := make([]string, len(full))
 		for i, a := range full {
 			q[i] = shellQuote(a)
@@ -604,9 +623,12 @@ exec ipmitool ` + strings.Join(q, " ")
 	if lerr != nil {
 		return "", fmt.Errorf("ipmitool is not installed on the WRM server (apt install ipmitool), or reach the BMC through a jump host that has it")
 	}
+	if b, err = ipmiDirect(b); err != nil {
+		return "", err
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, path, full...)
+	cmd := exec.CommandContext(ctx, path, append(ipmiArgs(b, user), args...)...)
 	cmd.Env = append(cmd.Environ(), "IPMI_PASSWORD="+pass)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr

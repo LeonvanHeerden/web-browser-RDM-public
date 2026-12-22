@@ -447,15 +447,13 @@ func guardEgressIP(host string, ip net.IP) error {
 	if ip.To16() == nil {
 		return fmt.Errorf("%s did not resolve to a valid IP address", host)
 	}
-	switch ip.String() {
-	case "169.254.169.254", "100.100.100.200", "fd00:ec2::254":
+	if isMetadataIP(ip) {
 		return fmt.Errorf("%s resolves to a cloud metadata endpoint", host)
 	}
-	if ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() {
+	if e := embeddedIPv4(ip); e.IsLinkLocalUnicast() || e.IsLinkLocalMulticast() {
 		return fmt.Errorf("%s resolves to a link-local address", host)
 	}
-	if getSetting("egress_policy") == "public_only" &&
-		(ip.IsLoopback() || ip.IsPrivate() || ip.IsUnspecified() || ip.IsMulticast()) &&
+	if getSetting("egress_policy") == "public_only" && nonPublicIP(ip) &&
 		!egressPrivateAllowed(host) && !egressPrivateAllowed(ip.String()) {
 		return fmt.Errorf("%s resolves to a private address; list it in egress_allow_hosts or choose the allow_private egress policy", host)
 	}

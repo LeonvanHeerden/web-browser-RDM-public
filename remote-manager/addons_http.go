@@ -728,37 +728,6 @@ func (e *addonBlockedError) Error() string {
 	return "the address " + e.addr + " is in a private, local or reserved range"
 }
 
-func addonIPBlocked(ip net.IP) bool {
-	// IPv6 forms that carry an IPv4 address (NAT64 64:ff9b::/96, 6to4 2002::/16)
-	// are judged by that address.
-	if len(ip) == net.IPv6len && ip.To4() == nil {
-		if ip[0] == 0x00 && ip[1] == 0x64 && ip[2] == 0xff && ip[3] == 0x9b && addonAllZero(ip[4:12]) {
-			return addonIPBlocked(net.IPv4(ip[12], ip[13], ip[14], ip[15]))
-		}
-		if ip[0] == 0x20 && ip[1] == 0x02 {
-			return addonIPBlocked(net.IPv4(ip[2], ip[3], ip[4], ip[5]))
-		}
-	}
-	return ip.IsLoopback() || ip.IsUnspecified() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() ||
-		ip.IsMulticast() || ip.IsInterfaceLocalMulticast() || ip.IsPrivate() || addonIsCGNAT(ip) ||
-		ip.Equal(net.IPv4bcast) || (ip.To4() != nil && ip.To4()[0] == 0) || (ip.To4() != nil && ip.To4()[0] >= 240)
-}
-
-// addonIsCGNAT reports 100.64.0.0/10 (turn.go's isCGNAT is not built on Android).
-func addonIsCGNAT(ip net.IP) bool {
-	v4 := ip.To4()
-	return v4 != nil && v4[0] == 100 && v4[1]&0xc0 == 64
-}
-
-func addonAllZero(b []byte) bool {
-	for _, c := range b {
-		if c != 0 {
-			return false
-		}
-	}
-	return true
-}
-
 func (d *addonHTTPDialer) DialContext(ctx context.Context, network, addr string) (net.Conn, error) {
 	host, port, err := net.SplitHostPort(addr)
 	if err != nil {
@@ -772,7 +741,7 @@ func (d *addonHTTPDialer) DialContext(ctx context.Context, network, addr string)
 	var dialer net.Dialer
 	var lastErr error = fmt.Errorf("no address for %s", host)
 	for _, ia := range ips {
-		if !private && addonIPBlocked(ia.IP) {
+		if !private && nonPublicIP(ia.IP) {
 			lastErr = &addonBlockedError{addr: ia.IP.String()}
 			continue
 		}
