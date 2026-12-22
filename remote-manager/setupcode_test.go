@@ -14,12 +14,11 @@ import (
 // On a fresh install the first registration from the network needs the one-time setup code;
 // a direct loopback request does not; concurrent first registrations yield one admin only.
 func TestV1471FirstRegisterNeedsSetupCode(t *testing.T) {
-	old := db
+	replaceDB(t)
+	t.Cleanup(clearSetupCode)
 	dir := t.TempDir()
 	t.Setenv("DB_PATH", filepath.Join(dir, "fresh.db"))
 	initDB()
-	fresh := db
-	t.Cleanup(func() { fresh.Close(); db = old; clearSetupCode() })
 
 	initSetupCode(filepath.Join(dir, "fresh.db"))
 	file := filepath.Join(dir, setupCodeFile)

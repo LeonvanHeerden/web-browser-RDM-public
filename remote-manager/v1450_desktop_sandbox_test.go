@@ -25,19 +25,16 @@ type upgradeDB struct{ t *testing.T }
 
 func newUpgradeDB(t *testing.T) *upgradeDB {
 	t.Helper()
-	savedDB, savedValues := db, map[string]string{}
+	savedValues := map[string]string{}
 	settingsStore.Lock()
 	for k, v := range settingsStore.values {
 		savedValues[k] = v
 	}
 	settingsStore.Unlock()
 	t.Setenv("DB_PATH", filepath.Join(t.TempDir(), "upgrade.db"))
+	replaceDB(t)
 	db = nil
 	t.Cleanup(func() {
-		if db != nil {
-			db.Close()
-		}
-		db = savedDB
 		settingsStore.Lock()
 		settingsStore.values = savedValues
 		settingsStore.Unlock()
