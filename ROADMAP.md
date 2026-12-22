@@ -1,10 +1,26 @@
 # Roadmap
 
-Accepted work through **v12.8.1** is delivered in [CHANGELOG.md](CHANGELOG.md); the current release is **v14.25.0** and later work is tracked there.
+Accepted work through **v12.8.1** is delivered in [CHANGELOG.md](CHANGELOG.md); the current release is **v14.43.0** and later work is tracked there.
 
 ## Next: security fix plan (accepted 2026-12-17)
 
 The next versions after v14.24.0 (connection sandbox, PR #243) follow [docs/SECURITY-PLAN-2026-12.md](docs/SECURITY-PLAN-2026-12.md), item by item: P0 clipboard switch in the sandbox, P1 service data directory with ACLs, P2 WinRM transport, P3 hardening bundle, P4 HTTPS, P5 access model (personal local-only with sharing, server access modes), then the gates for the unmerged branches (B1-B4). That file has the files, tests and release steps for each item and is removed when every item is done.
+
+## After the security plan: access platform parity (accepted 2026-12-22)
+
+Goal: WRM reaches the level of dedicated access platforms (Teleport, JumpServer, Boundary, StrongDM) where a company's security team looks first, without giving up the single binary. These versions start after P1 (service data directory) and P4 (HTTPS) of the security plan, one version per step, in this order. The design, files, settings, tests and status of every step are in [docs/ACCESS-PLATFORM-PLAN-2026-12.md](docs/ACCESS-PLATFORM-PLAN-2026-12.md), which is removed when every item is done.
+
+1. **Just-in-time access for people.** A user without standing access to a server or folder requests it for a limited time with a reason; an approver (team lead or security role) approves or denies in WRM; access ends by itself at expiry and can be revoked early. Builds on the AI approval flow, teams, policies, step-up and audit. Settings: which servers and folders need a request, who approves, maximum duration, no self-approval. Approvers are notified (channels, SIEM). Posture check: Enterprise level without just-in-time access on production.
+2. **WRM as SSH certificate authority.** For each SSH session WRM signs a short-lived OpenSSH user certificate (minutes) with the WRM user in the key ID and principals mapped from the user and team; servers trust the WRM CA (`TrustedUserCAKeys`) and need no static keys. The CA key is encrypted at rest like other secrets, rotates with an overlap, every issued certificate is audited, and a helper installs the CA public key on servers. Existing keys, external CAs and opkssh keep working.
+3. **Protected backups, external key store and warm standby.** Database, encryption key and backups never share a place or a credential:
+   - **Key:** the encryption key can come from an external key store (HashiCorp Vault Transit, Azure Key Vault, AWS KMS) instead of a file, with rotation; revoking WRM's access to the key makes the stored secrets unreadable on that server.
+   - **Backups:** encrypted database snapshots every 15 minutes by default plus daily snapshots to S3-compatible storage (the existing storages), encrypted with a public key before upload so that WRM cannot read old backups and the restore key stays offline; write-only credentials, immutable retention (S3 Object Lock) in a separate account, point-in-time restore over the retention window.
+   - **Restore:** a restore command and runbook that bring a clean second server up in minutes with a new key, an automated restore test that also verifies the audit hash chain, a posture check for missing or stale backups, and a list of the stored credentials to rotate after a compromise.
+   This also delivers the "encryption key in an external key store with key rotation" and "encrypted backups" items of the security section below.
+4. **Device trust through the identity provider.** No device check inside WRM: WRM can already require an Entra authentication context at sign-in, and a Conditional Access policy on that context can require a compliant device. This step adds the help article, a hint in the OIDC form and a posture check, and covers device posture in a zero-trust proxy in front of WRM.
+5. **Several WRM nodes (high availability).** An optional PostgreSQL backend (for example a managed database from a cloud provider) next to SQLite, shared session and approval state, several WRM nodes behind a load balancer, and recordings on shared storage. The database is reachable only from the WRM nodes over a private network, with verified TLS and a database user without administrative rights. SQLite stays the default for single-server installs, and migrations stay additive on both backends.
+
+Later, when needed: Kubernetes and database access with per-query audit (native PostgreSQL and MySQL protocols, a `kubectl` proxy).
 
 ## v13 (delivered through v13.5.0)
 
