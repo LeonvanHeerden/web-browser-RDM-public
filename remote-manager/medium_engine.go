@@ -444,7 +444,7 @@ type mdSFTP struct {
 }
 
 func (m mdSFTP) Stat(p string) (os.FileInfo, error)      { return m.cl.Stat(p) }
-func (m mdSFTP) ReadDir(p string) ([]os.FileInfo, error) { return m.cl.ReadDir(p) }
+func (m mdSFTP) ReadDir(p string) ([]os.FileInfo, error) { return readRemoteDir(m.cl, p) }
 func (m mdSFTP) ReadLink(p string) (string, error)       { return m.cl.ReadLink(p) }
 func (m mdSFTP) ReadFile(p string, max int64) ([]byte, error) {
 	f, err := m.cl.Open(p)

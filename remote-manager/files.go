@@ -2,6 +2,7 @@ package main
 
 import (
 	"archive/zip"
+	"bytes"
 	"crypto/sha256"
 	"crypto/tls"
 	"encoding/hex"
@@ -215,7 +216,7 @@ func listRemoteFilesHandler(w http.ResponseWriter, r *http.Request) {
 		if rp, err := sc.RealPath(p); err == nil {
 			p = rp // resolves "..", "." and duplicate slashes
 		}
-		files, err := sc.ReadDir(p)
+		files, err := readRemoteDir(sc, p)
 		if err != nil {
 			return fmt.Errorf("cannot read %s: %v", p, err)
 		}
@@ -299,7 +300,7 @@ func listRemoteRecursiveHandler(w http.ResponseWriter, r *http.Request) {
 		}
 		var walk func(dir string) error
 		walk = func(dir string) error {
-			entries, err := sc.ReadDir(dir)
+			entries, err := readRemoteDir(sc, dir)
 			if err != nil {
 				if isConnLostErr(err) {
 					return err
@@ -476,7 +477,7 @@ type zipStats struct {
 }
 
 func zipRemoteDir(r *http.Request, sc *sftp.Client, zw *zip.Writer, remotePath, baseName string, st *zipStats) error {
-	entries, err := sc.ReadDir(remotePath)
+	entries, err := readRemoteDir(sc, remotePath)
 	if err != nil {
 		return err
 	}
@@ -488,7 +489,8 @@ func zipRemoteDir(r *http.Request, sc *sftp.Client, zw *zip.Writer, remotePath, 
 			return err
 		}
 		fullRemote := joinRemote(remotePath, entry.Name())
-		zipPath := baseName + "/" + entry.Name()
+		// Some Windows tools take a backslash in a ZIP name for a folder separator.
+		zipPath := baseName + "/" + strings.ReplaceAll(entry.Name(), "\\", "_")
 		if entry.IsDir() {
 			if err := zipRemoteDir(r, sc, zw, fullRemote, zipPath, st); err != nil {
 				if r.Context().Err() != nil || isConnLostErr(err) {
@@ -690,18 +692,22 @@ func uploadRemoteFileHandler(w http.ResponseWriter, r *http.Request) {
 					f.Close()
 				}
 			}
-			dst, err := sc.OpenFile(fullPath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC)
-			if err != nil {
-				return err
-			}
-			if _, err := dst.ReadFrom(cr); err != nil {
-				dst.Close()
-				if errors.Is(err, errTooLarge) {
-					sc.Remove(fullPath)
+			if q.Get("edit") == "1" {
+				// The editor keeps the file itself (a file mounted into a container must stay the
+				// same one). Its text is received completely before the file is touched.
+				head, err := io.ReadAll(io.LimitReader(cr, editBufferMax))
+				if err != nil {
+					return err
 				}
-				return err
+				return overwriteRemoteFile(sc, fullPath, func(dst *sftp.File) error {
+					_, err := dst.ReadFrom(io.MultiReader(bytes.NewReader(head), cr))
+					return err
+				})
 			}
-			return dst.Close()
+			return replaceRemoteFile(sc, fullPath, func(dst *sftp.File) error {
+				_, err := dst.ReadFrom(cr)
+				return err
+			})
 		}, func(fc *ftp.ServerConn) error {
 			if targetDir != baseDir {
 				ftpMkdirAll(fc, targetDir)
@@ -795,6 +801,10 @@ func uploadRemoteFileHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Write(jsonMarshal(body))
 }
+
+// editBufferMax is how much of a file saved in the editor is received before the old file
+// is overwritten (the editor opens files up to a few MB).
+const editBufferMax = 16 << 20
 
 var errConflict = errors.New("file exists")
 var errTooLarge = errors.New("file exceeds the maximum upload size set by the administrator")
@@ -995,13 +1005,15 @@ func deleteRemoteHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	remotePath := r.URL.Query().Get("path")
 	isDir := r.URL.Query().Get("dir") == "1"
-	if p := strings.TrimRight(remotePath, "/"); p == "" || p == "." || p == ".." {
+	if remotePathToDelete(remotePath) == "" {
 		jsonError(w, "Refusing to delete this path", 400)
 		return
 	}
-	err := fileOp(c, true, func(sc *sftp.Client) error {
+	link := false
+	err := fileOp(c, true, func(sc *sftp.Client) (err error) {
 		if isDir {
-			return removeRemoteDirSFTP(sc, remotePath)
+			link, err = removeRemotePath(sc, remotePath)
+			return err
 		}
 		return sc.Remove(remotePath)
 	}, func(fc *ftp.ServerConn) error {
@@ -1014,7 +1026,11 @@ func deleteRemoteHandler(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, err.Error(), 500)
 		return
 	}
-	auditFileOp(r, acc, c, "file.delete", remotePath, map[string]interface{}{"dir": isDir})
+	detail := map[string]interface{}{"dir": isDir}
+	if link {
+		detail["link"] = true // only the link was removed, not the folder it points to
+	}
+	auditFileOp(r, acc, c, "file.delete", remotePath, detail)
 	jsonOK(w, map[string]interface{}{"ok": true, "status": "ok"})
 }
 
@@ -1049,22 +1065,4 @@ func renameRemoteHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	auditFileOp(r, acc, c, "file.rename", oldPath, map[string]interface{}{"to": newPath})
 	jsonOK(w, map[string]interface{}{"ok": true, "status": "ok"})
-}
-
-func removeRemoteDirSFTP(sc *sftp.Client, p string) error {
-	entries, err := sc.ReadDir(p)
-	if err != nil {
-		return err
-	}
-	for _, e := range entries {
-		full := joinRemote(p, e.Name())
-		if e.IsDir() {
-			if err := removeRemoteDirSFTP(sc, full); err != nil {
-				return err
-			}
-		} else if err := sc.Remove(full); err != nil {
-			return err
-		}
-	}
-	return sc.RemoveDirectory(p)
 }

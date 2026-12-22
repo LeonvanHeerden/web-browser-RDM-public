@@ -34,6 +34,7 @@ const (
 	searchDefaultMax = 500
 	searchHardMax    = 5000
 	searchMaxScanned = 1000000
+	searchMaxOutput  = 16 << 20 // file names of a content search
 	searchTimeout    = 3 * time.Minute
 )
 
@@ -175,7 +176,7 @@ func searchNamesSFTP(ctx context.Context, sc *sftp.Client, root string, match fu
 		}
 		dir := queue[0]
 		queue = queue[1:]
-		entries, err := sc.ReadDir(dir)
+		entries, err := readRemoteDir(sc, dir)
 		if err != nil {
 			if isConnLostErr(err) {
 				return err
@@ -281,7 +282,7 @@ func searchContent(ctx context.Context, c Connection, root, query string, max in
 			sess.Close()
 		}()
 		var lines []string
-		base := ""
+		base, size := "", 0
 		sc := bufio.NewScanner(stdout)
 		sc.Buffer(make([]byte, 64*1024), 1024*1024)
 		for sc.Scan() {
@@ -291,6 +292,11 @@ func searchContent(ctx context.Context, c Connection, root, query string, max in
 				continue
 			}
 			lines = append(lines, line)
+			// The command ends by itself after max+1 names; a server need not keep to that.
+			if size += len(line); len(lines) > max+1 || size > searchMaxOutput {
+				sess.Close()
+				break
+			}
 		}
 		sess.Wait()
 		if base == "" && len(lines) == 0 && ctx.Err() == nil {

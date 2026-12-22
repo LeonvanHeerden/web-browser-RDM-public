@@ -7838,6 +7838,15 @@ Object.assign(LANGS.hr, {
   sp_ssh_static_secrets_why: 'Kad je WRM SSH CA uključen, svaka SSH veza koja se još prijavljuje spremljenom lozinkom ili ključem drži dugotrajnu tajnu na serveru. Prebaci veze na WRM CA za kratkotrajne certifikate.',
   sp_ssh_static_secrets_fix: 'Instaliraj WRM CA pomoćnik na servere, testiraj WRM CA prijavu, pa promijeni prijavu veze na WRM SSH certifikat u Administracija → SSH CA i dijalogu veze.',
 });
+// v14.54.0: files and remote desktops
+Object.assign(LANGS.en, {
+  fm_del_link_q: 'Delete the link "{name}"? What it points to stays.',
+  fm_del_n_dirs: '{n} folder(s) with ALL contents', fm_del_n_files: '{n} file(s)', fm_del_n_links: '{n} link(s); what they point to stays',
+});
+Object.assign(LANGS.hr, {
+  fm_del_link_q: 'Obrisati poveznicu „{name}”? Ono na što pokazuje ostaje.',
+  fm_del_n_dirs: 'Mape sa SVIM sadržajem: {n}', fm_del_n_files: 'Datoteke: {n}', fm_del_n_links: 'Poveznice: {n} (ono na što pokazuju ostaje)',
+});
 Object.assign(LANGS.en, { ev_ssh_ca: 'SSH CA' });
 Object.assign(LANGS.hr, { ev_ssh_ca: 'SSH CA' });
 
@@ -19454,10 +19463,12 @@ async function deleteSelected(winId) {
   if (!wo || !wo.connId || !guardWin(wo, 'files_write')) return;
   const items = fmSelectedItems(wo);
   if (!items.length) { showToast(t('fm_select_first') || 'Select files or folders first', 'warning'); return; }
-  const dirCount = items.filter(x => x.is_dir).length;
-  const fileCount = items.length - dirCount;
-  const names = items.slice(0, 6).map(i => (i.is_dir ? '📁 ' : '📄 ') + i.name).join('\n') + (items.length > 6 ? `\n… +${items.length - 6}` : '');
-  const msg = (dirCount ? dirCount + ' folder(s) with ALL contents\n' : '') + (fileCount ? fileCount + ' file(s)\n' : '') + '\n' + names;
+  const linkCount = items.filter(x => x.is_link).length;
+  const dirCount = items.filter(x => x.is_dir && !x.is_link).length;
+  const fileCount = items.length - dirCount - linkCount;
+  const names = items.slice(0, 6).map(i => (i.is_link ? '↪ ' : i.is_dir ? '📁 ' : '📄 ') + i.name).join('\n') + (items.length > 6 ? `\n… +${items.length - 6}` : '');
+  const msg = [['fm_del_n_dirs', dirCount], ['fm_del_n_files', fileCount], ['fm_del_n_links', linkCount]]
+    .filter(x => x[1]).map(x => t(x[0]).replace('{n}', x[1]) + '\n').join('') + '\n' + names;
   if (!(await uiConfirm(msg, {title: `${t('delete')} ${items.length}?`, okText: t('delete'), danger: true}))) return;
   let ok = 0; const errs = [];
   const st = document.getElementById('fst-' + winId);
@@ -19493,7 +19504,8 @@ async function deleteRemoteItem(winId, path, isDir, name) {
   const wo = winObjects.find(w => w.id === winId);
   if (!wo || !wo.connId || !guardWin(wo, 'files_write')) return;
   const label = name || path.split('/').pop();
-  const msg = (isDir ? t('ux_del_folder_q') : t('ux_del_file_q')).replace('{name}', label);
+  const item = [...(wo._visible || []), ...(wo._searchResults || [])].find(f => f.path === path);
+  const msg = t(item && item.is_link ? 'fm_del_link_q' : isDir ? 'ux_del_folder_q' : 'ux_del_file_q').replace('{name}', label);
   if (!(await uiConfirm(msg, {title: t('delete'), okText: t('delete'), danger: true}))) return;
   try {
     const res = await fetch(`/api/remote/delete?${connQS(wo)}&path=${encodeURIComponent(path)}&dir=${isDir ? 1 : 0}`, {method: 'DELETE'});

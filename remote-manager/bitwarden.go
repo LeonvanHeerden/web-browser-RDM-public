@@ -65,6 +65,11 @@ func (b *boundedCLIOutput) Write(p []byte) (int, error) {
 	}
 	return b.Buffer.Write(p)
 }
+
+// ReadFrom keeps io.Copy from filling the embedded buffer without the limit (see capBuffer).
+func (b *boundedCLIOutput) ReadFrom(r io.Reader) (int64, error) {
+	return io.Copy(struct{ io.Writer }{b}, r)
+}
 func bitwardenRun(ctx context.Context, uid int, session string, extra []string, args ...string) ([]byte, error) {
 	exe, argv, _, err := bitwardenCommand(append(append([]string{}, args...), "--nointeraction"))
 	if err != nil {

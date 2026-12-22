@@ -58,7 +58,7 @@ func logReadDir(ctx context.Context, fs *sftp.Client, dir string) ([]os.FileInfo
 	}
 	ch := make(chan res, 1)
 	go func() {
-		e, err := fs.ReadDir(dir)
+		e, err := readRemoteDir(fs, dir)
 		ch <- res{e, err}
 	}()
 	t := time.NewTimer(logReadDirTimeout)
