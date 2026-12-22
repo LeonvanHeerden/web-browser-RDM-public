@@ -1,16 +1,31 @@
-## Web Remote Manager PRO v14.42.0 - WinRM only to a verified server
+## Web Remote Manager PRO v14.43.0 - Addon App ports below 1024 and a single port
 
 ### Added
+
+- **One port or a range from 1 to 65535:** `addon_app_ports` and `WRM_ADDON_APP_PORTS` now accept a single port (for example `84`, the same as `84-84`) or a range (`84-85`). The default `18780-18879` and empty (port mode off) are unchanged; other port-range settings still accept only 1024-65535.
+- **Clear answers when a port cannot be used:** a range or single port containing WRM's own listener port is refused with that port named. If a port cannot be opened, the app instance shows which port and why (for example `Port 84 is not available: WRM does not have permission to use ports below 1024 (CAP_NET_BIND_SERVICE)` or `... already in use`), and WRM keeps running. A range still tries its other ports.
+- Each open app instance uses one port; local app instances never dial target ports below 1024. On Linux, a service that uses ports below 1024 needs `AmbientCapabilities=CAP_NET_BIND_SERVICE`; browsers block some low ports (for example 87 and 95).
+- No database migration or setting change; UI text, help and documentation updated.
+
+### Upgrade
+
+Use WRM's update action or replace the executable/container with the matching [v14.43.0](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.43.0) download. See [UPGRADING](docs/UPGRADING.md).
+
+[Full changelog](CHANGELOG.md)
+
+## Included from v14.42.0 - WinRM only to a verified server
+
+#### Added
 
 - **Pin the WinRM certificate:** in an RDP connection with PowerShell remoting, choose **HTTPS 5986**, save, and press **🔐 Fetch certificate**. WRM shows the listener's certificate and SHA-256 fingerprint without logging in; **Pin this certificate** and save. WRM then talks only to a server that presents this key. Pin changes are audited.
 - **WinRM only over verified HTTPS** (Admin → AI, `winrm_require_tls`): refuses plain HTTP and HTTPS whose certificate is neither verified nor pinned. Off by default on Home, always on at Business and Enterprise.
 - **Security posture:** counts WinRM connections without a verified server, and how many use a domain account.
 
-### Changed
+#### Changed
 
 - **HTTPS is the recommended WinRM transport.** Choosing HTTPS turns on certificate verification; HTTP is marked for labs and local accounts, with a red warning when a domain account would use it. Existing connections keep working unchanged while `winrm_require_tls` is off.
 
-### Upgrade
+#### Upgrade
 
 Use WRM's update action or replace the executable/container with the matching [v14.42.0](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.42.0) download. See [UPGRADING](docs/UPGRADING.md): on Business or Enterprise, WinRM connections over HTTP or unverified HTTPS stop until they are switched to HTTPS and verified or pinned.
 

@@ -2,6 +2,11 @@
 
 In general: replace the executable, AppImage or container image and keep the database and the encryption key. Database changes are additive, so the previous version still starts on the database after an upgrade. The notes below list what changes per version, newest first; see also the [changelog](../CHANGELOG.md).
 
+## Upgrading from v14.42.0
+
+- No database migrations, new endpoints or permissions. `addon_app_ports` / `WRM_ADDON_APP_PORTS` now also accept one port (`84`) or a range starting at 1 (`84-85`) up to 65535; a value containing WRM's own listener port is refused with that port named. The default `18780-18879` and empty behavior are unchanged; other port-range settings still require 1024-65535.
+- On Linux, a service that listens on ports below 1024 (including addon App ports) needs `AmbientCapabilities=CAP_NET_BIND_SERVICE`; without it, opening an instance shows that the port is not permitted and WRM keeps running. Each open app instance uses one port; browsers block some low ports (for example 87 and 95). Local app instances still never dial target ports below 1024.
+
 ## Upgrading from v14.41.0
 
 - No database migrations. New RDP connection option `winrm_pin` and new setting `winrm_require_tls` (default `0`, forced `1` on Business and Enterprise). New endpoint `POST /api/connections/{id}/winrm-cert`.

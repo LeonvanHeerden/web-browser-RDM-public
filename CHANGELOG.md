@@ -1,3 +1,16 @@
+## [14.43.0] - 2026-12-22
+
+### Added
+- **Addon App ports accept ports 1-65535 as one port or a range** (`settings.go`, `addons_app.go`, `addons_local.go`):
+  - `addon_app_ports` and `WRM_ADDON_APP_PORTS` accept one port (`84`, the same as `84-84`) or a range (`84-85`) in `1-65535`; the default stays `18780-18879` and an empty value still turns port mode off. Other port-range settings keep the 1024-65535 range-only rules.
+  - A range or single port that contains WRM's own listener port is refused with a message naming that port, both when the setting is saved and when a listener is opened.
+  - If a port cannot be opened, the instance window shows the port and the reason - for example `Port 84 is not available: WRM does not have permission to use ports below 1024 (CAP_NET_BIND_SERVICE)` or `... already in use` - and WRM keeps running. A range still tries the other ports.
+  - Local app instances still never dial target ports below 1024, and the denylist now also covers a single-port App ports setting.
+- Updated UI setting description (en/hr), help `addons` (en/hr) and `docs/ADDONS.md` (Linux `AmbientCapabilities=CAP_NET_BIND_SERVICE`, one port per open instance, browser-blocked low ports such as 87 and 95); README, CHANGELOG, RELEASE_NOTES and UPGRADING updated; version 14.43.0.
+
+### Tests
+- `remote-manager/v1443_addon_app_ports_test.go`: low/single-port parsing and validation, own-port rejection naming the port, unchanged range rules for other settings, bind error classification, occupied single-port error naming the port and reason, local denylist with a single App port.
+
 ## [14.42.0] - 2026-12-21
 
 P2 of `docs/SECURITY-PLAN-2026-12.md`: WinRM no longer has to send an NTLM answer to an unverified server.

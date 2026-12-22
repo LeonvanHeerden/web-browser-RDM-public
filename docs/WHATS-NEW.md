@@ -2,6 +2,10 @@
 
 The [README](../README.md) shows the five latest versions. Earlier highlights are kept here, newest first; every change is in the [changelog](../CHANGELOG.md), and upgrade notes per version are in [UPGRADING.md](UPGRADING.md).
 
+## What's new in v14.39.0
+
+**Seamless Bitwarden runtime.** Native builds no longer ask you to install the Bitwarden CLI: when an administrator opens **Keys & credentials → Bitwarden**, WRM automatically downloads the pinned official Node.js runtime and `@bitwarden/cli`, verifies the archive checksum, installs with scripts disabled, and shows the normal vault login — no terminal, SSH or manual installation. Docker images already include the CLI; `WRM_BITWARDEN_CLI` and a system `bw` still take precedence. The SSH key stays only in Bitwarden and is fetched on demand for connections.
+
 ## What's new in v14.38.0
 
 **Addon health, trust and permissions.** **Settings → Addons** shows administrators an **Addon health and trust** summary: counts by state (OK, warning, error, disabled, awaiting approval), addons needing attention with a short reason (last background-check error, paused checks, update asking for more permissions), and per addon a source badge (Local program offer, Community library or Uploaded archive), health pill, plain-language capability tooltips, a collapsible **Permissions** list in words and background-check health (passing jobs, last run, last error). Read-only over existing endpoints; install, enable and approval rules stay unchanged.
