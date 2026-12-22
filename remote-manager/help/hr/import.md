@@ -21,6 +21,6 @@ Ako se nešto ne uveze kako očekujete, pregled navodi svaki preskočeni unos i 
 - **NetBox:** adresa API-ja i token samo za čitanje. Lokacije, rackovi, uloge i tenanti postaju oznake; ponovni uvoz ažurira ono što je prije uvezeno.
 
 ## Izvoz i sigurnosna kopija
-- **Izvezi veze** zapisuje veze, mape, jump hostove i tunele u datoteku bez tajni. **Izvoz s lozinkama i ključevima** ih uključuje; traži vašu lozinku i pravilo to mora dopuštati.
+- **Izvezi veze** zapisuje veze, mape, jump hostove i tunele u datoteku bez tajni. **Izvoz s lozinkama i ključevima** ih uključuje; traži vašu lozinku i pravilo to mora dopuštati. Lozinke veza koje trebaju just-in-time pristup izostavljene su dok nemate pristup; WRM navede te veze.
 - **Uvoz** WRM izvoza vraća ga na drugom WRM-u ili nakon ponovne instalacije.
 - Administratori rade sigurnosnu kopiju cijelog WRM-a: datoteku baze i njezin ključ za šifriranje (vidi *Ažuriranja i sigurnosne kopije*).

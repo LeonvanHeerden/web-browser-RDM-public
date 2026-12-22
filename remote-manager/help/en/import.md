@@ -21,6 +21,6 @@ If something is not imported as you expect, the preview names each skipped entry
 - **NetBox:** the API address and a read-only token. Sites, racks, roles and tenants become tags; importing again updates what was imported before.
 
 ## Export and backup
-- **Export connections** writes your connections, folders, jump hosts and tunnels as a file without secrets. **Export with passwords & keys** includes them; it asks for your password and the policy must allow it.
+- **Export connections** writes your connections, folders, jump hosts and tunnels as a file without secrets. **Export with passwords & keys** includes them; it asks for your password and the policy must allow it. Passwords of connections that need just-in-time access are left out until you have access; WRM names them.
 - **Import** of a WRM export restores it on another WRM or after a reinstall.
 - Administrators back up the whole WRM: the database file and its encryption key (see *Updates and backups*).

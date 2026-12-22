@@ -19,7 +19,8 @@ open: vault
 ## Vjerodajnice
 Vjerodajnica je jedna prijava (korisnik + lozinka ili ključ) koju koristi više veza, npr. `root@dc1`. Promijenite je jednom i sve veze koriste novu.
 - **Podijelite** je s kolegama: mogu je koristiti, ali je nikad ne vide.
-- **Dopušteni hostovi** (`*.dc1.example.com`, `10.0.0.0/8`) sprječavaju slanje dijeljene lozinke na tuđi server.
+- **Samo za hostove** (`*.dc1.example.com`, `10.0.0.0/8`, po želji s portom: `bastion.example.com:22`) sprječava slanje dijeljene lozinke na tuđi server. Osobama s kojima je dijelite popisu moraju odgovarati i svaki jump host, proxy i RD Gateway na putu. Vaši i administratorovi proxyji uvijek su dopušteni.
+- **Spremljena lozinka ostaje uz svoju adresu.** Kad vezi, proxyju ili BMC-u sa spremljenom lozinkom date drugu adresu, port ili put, ili promijenite popis hostova, WRM traži potvrdu vašom lozinkom (ili ponovni upis spremljene lozinke). Promjena samo imena ili oznaka nikad ne pita, kao ni vjerodajnica čiji popis hostova sadrži novu adresu i sve na putu do nje.
 - **Rotacija:** *Provjeri* se prijavljuje svugdje bez ikakve promjene; *Rotiraj* postavlja novu lozinku na svim njezinim SSH serverima i vraća staru ako jedan ne uspije.
 
 ## Certifikati i Bitwarden

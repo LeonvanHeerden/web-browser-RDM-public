@@ -19,6 +19,10 @@ For networks reached through a SOCKS5/4 or HTTP CONNECT proxy:
 2. Address, port, optional login (or a credential), *DNS at the proxy*.
 3. Choose it in a connection. A proxy can also be a SOCKS tunnel (-D) of one of your connections; WRM starts it when needed.
 
+A credential that somebody shared with you for certain hosts also checks the way there: your jump hosts and proxies must be on its host list. Otherwise use a proxy an administrator shares, or ask the owner to add yours.
+
+A server's host key that WRM first sees through your own jump host or proxy is remembered for your connections only. Keys seen directly, or through an administrator's proxy, count for everybody.
+
 ## Folder defaults
 Edit a folder and set its default jump host and proxy: every connection in it (also new ones) uses them unless it chooses its own.
 
