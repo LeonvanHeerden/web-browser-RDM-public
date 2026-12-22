@@ -240,7 +240,7 @@ func apiHostKeyAcceptHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	json.NewDecoder(r.Body).Decode(&p)
 	host := strings.ToLower(strings.TrimSpace(p.Host))
-	if !isAdminUser(userID) && !userOwnsConnectionToHost(userID, strings.TrimPrefix(host, "ftps://")) && !(strings.HasPrefix(host, "bmc://") && userOwnsBMC(userID, strings.TrimPrefix(host, "bmc://"))) {
+	if !isAdminUser(userID) && !userOwnsConnectionToHost(userID, strings.TrimPrefix(strings.TrimPrefix(host, "ftps://"), "rdp://")) && !(strings.HasPrefix(host, "bmc://") && userOwnsBMC(userID, strings.TrimPrefix(host, "bmc://"))) {
 		jsonError(w, "Only the owner of the connection or an administrator can accept a host key", 403)
 		return
 	}

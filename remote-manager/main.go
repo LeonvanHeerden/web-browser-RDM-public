@@ -2194,6 +2194,7 @@ func apiConnectionsHandler(w http.ResponseWriter, r *http.Request) {
 		if usesStoredSecretRef(c.AuthMethod) {
 			c.Password, c.PrivateKey = "", ""
 		}
+		newConnectionCertCheck(&c)
 		plain := c
 		plain.UserID = userID
 		applyFolderDefaults(&plain)
@@ -2325,6 +2326,7 @@ func apiConnectionByIDHandler(w http.ResponseWriter, r *http.Request) {
 			jsonError(w, err.Error(), 400)
 			return
 		}
+		changedConnectionCertCheck(&c, cur.Protocol, cur.Options)
 		if c.AuthMethod == "WRM_CA" && c.AuthMethod != cur.AuthMethod {
 			if err := sshCAMayUse(userID); err != nil {
 				jsonError(w, err.Error(), 403)
@@ -3092,6 +3094,7 @@ func apiImportHandler(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		}
+		newConnectionCertCheck(&c)
 		encryptConnectionSecrets(&c)
 		if res, err := tx.Exec(`INSERT INTO connections (name,protocol,host,username,auth_method,password,private_key,key_path,folder_id,user_id,web_path,key_id,credential_id,tags) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 			c.Name, c.Protocol, c.Host, c.Username, c.AuthMethod, c.Password, c.PrivateKey, c.KeyPath, folderID, userID, c.WebPath, c.KeyID, c.CredentialID, tagsString(c.Tags)); err == nil {

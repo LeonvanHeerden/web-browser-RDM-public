@@ -12,10 +12,12 @@ import (
 	"hash"
 	"io"
 	"log"
+	"maps"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -387,6 +389,11 @@ func guacHandshake(conn net.Conn, gr *guacReader, protocol string, params map[st
 	if el[0] != "args" {
 		return "", "", fmt.Errorf("guacd: unexpected %q", el[0])
 	}
+	if params["cert-fingerprints"] != "" && params["gateway-hostname"] == "" && !slices.Contains(el, "cert-fingerprints") {
+		// guacd before 1.6.0 cannot compare fingerprints and would refuse every self-signed
+		// certificate: WRM's own check a moment ago has to do.
+		params["ignore-cert"] = "true"
+	}
 	version := ""
 	values := make([]string, len(el)-1)
 	for i, name := range el[1:] {
@@ -656,6 +663,16 @@ func desktopWSHandler(w http.ResponseWriter, r *http.Request) {
 		fail("Connection refused: "+err.Error()+".", 519)
 		return
 	}
+	cert, err := desktopCertParams(c, opts, target, port)
+	if err != nil {
+		ta.failed(err.Error())
+		if hk := asHostKeyError(err); hk != nil { // WRM's own instruction: the page offers to trust it
+			send(guacEncode("", "wrm"))
+			send(guacEncode("wrm-hostkey", hk.Kind, hk.Host, hk.KeyType, hk.Expected, hk.Got, strconv.FormatBool(acc.Share == nil)))
+		}
+		fail(err.Error(), 519)
+		return
+	}
 
 	gconn, err := net.DialTimeout("tcp", getSetting("guacd_address"), 5*time.Second)
 	if err != nil {
@@ -680,6 +697,7 @@ func desktopWSHandler(w http.ResponseWriter, r *http.Request) {
 	defer gconn.Close()
 	gr := newGuacReader(gconn)
 	params := guacParams(c, opts, target, port, tz)
+	maps.Copy(params, cert)
 	if drive := params["drive-path"]; drive != "" {
 		desktopDrives.Store(drive, true)
 		defer func() {

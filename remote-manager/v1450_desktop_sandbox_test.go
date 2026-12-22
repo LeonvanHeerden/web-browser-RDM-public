@@ -456,7 +456,7 @@ func TestV1450DesktopSessionSandbox(t *testing.T) {
 	member := newTestUser(t, srv, "sandbox-member", false)
 	var cv connView
 	if code := owner.jsonDo("POST", "/api/connections", map[string]interface{}{"name": "win-sandbox", "protocol": "RDP", "host": "10.9.8.7",
-		"username": "administrator", "auth_method": "PASSWORD", "password": "Secret!"}, &cv); code != 201 {
+		"username": "administrator", "auth_method": "PASSWORD", "password": "Secret!", "options": map[string]string{"ignore_cert": "true"}}, &cv); code != 201 {
 		t.Fatalf("create: %d", code)
 	}
 	members := mustShare(t, owner.userID, "members", RoleViewer, "")

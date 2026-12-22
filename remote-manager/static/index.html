@@ -4209,7 +4209,7 @@ Object.assign(LANGS.en, {
 "p_session_max_days": "Maximum session length (days)",
 "p_session_max_days_d": "Users must sign in again after this time.",
 "p_host_key_policy": "SSH host key verification",
-"p_host_key_policy_d": "Trust on first use: remember new servers, refuse changed keys. Strict: new servers must be approved. Off: no verification (not recommended).",
+"p_host_key_policy_d": "Trust on first use: remember new servers, refuse changed keys. Strict: new servers must be approved. Off: no verification (not recommended). The same rule covers the certificates of RDP, FTPS and BMC servers.",
 "po_host_key_policy_tofu": "Trust on first use",
 "po_host_key_policy_strict": "Strict",
 "po_host_key_policy_off": "Off",
@@ -4728,7 +4728,7 @@ Object.assign(LANGS.hr, {
 "p_session_max_days": "Maksimalno trajanje prijave (dana)",
 "p_session_max_days_d": "Korisnici se moraju ponovno prijaviti nakon ovog vremena.",
 "p_host_key_policy": "Provjera SSH ključeva hostova",
-"p_host_key_policy_d": "Povjerenje kod prvog spajanja: pamti nove servere, odbija promijenjene ključeve. Strogo: novi serveri moraju biti odobreni. Isključeno: bez provjere (ne preporučuje se).",
+"p_host_key_policy_d": "Povjerenje kod prvog spajanja: pamti nove servere, odbija promijenjene ključeve. Strogo: novi serveri moraju biti odobreni. Isključeno: bez provjere (ne preporučuje se). Isto pravilo vrijedi za certifikate RDP, FTPS i BMC servera.",
 "po_host_key_policy_tofu": "Povjerenje kod prvog spajanja",
 "po_host_key_policy_strict": "Strogo",
 "po_host_key_policy_off": "Isključeno",
@@ -4863,7 +4863,7 @@ Object.assign(LANGS.en, {
   desk_domain:'Domain', desk_security:'Security', desk_sec_any:'Automatic', desk_sec_nla:'NLA (Network Level Authentication)', desk_sec_nlaext:'NLA, extended', desk_sec_tls:'TLS',
   desk_sec_rdp:'RDP (legacy)', desk_sec_vmconnect:'Hyper-V console (VMConnect)', desk_layout:'Keyboard layout', desk_auto:'Automatic', desk_layout_unicode:'Unicode (any layout)',
   desk_resize:'When the window is resized', desk_resize_update:'Adapt the desktop size', desk_resize_reconnect:'Reconnect with the new size', desk_resize_none:'Keep the size (scale)',
-  desk_colors:'Colors', desk_program:'Start program (optional)', desk_ignore_cert:'Accept the server certificate', desk_console:'Console session (admin)', desk_audio:'Sound',
+  desk_colors:'Colors', desk_program:'Start program (optional)', desk_ignore_cert:'Accept any certificate (no check)', desk_console:'Console session (admin)', desk_audio:'Sound',
   desk_clipboard:'Clipboard', desk_wallpaper:'Wallpaper', desk_gw_host:'RD Gateway (optional)', desk_gw_port:'Gateway port', desk_gw_user:'Gateway user', desk_gw_domain:'Gateway domain',
   desk_gw_help:'The RD Gateway logs in with the password of this connection.', desk_cursor:'Mouse pointer', desk_cursor_local:'Drawn by the browser (faster)', desk_cursor_remote:'Drawn by the server',
   desk_read_only:'View only', desk_font_size:'Font size', desk_color_scheme:'Colors', desk_user_regex:'Login prompt (regex)', desk_pass_regex:'Password prompt (regex)',
@@ -4873,6 +4873,12 @@ Object.assign(LANGS.en, {
   desk_guacd_hint:'Remote desktop needs guacd next to WRM. Windows and macOS: WRM starts it automatically in Docker Desktop when guacd_address is local (127.0.0.1:4822); install Docker Desktop if it is missing. Linux: apt install guacd or the guacd service in docker-compose.yml. Administrators set the address in Security policies → Remote desktop.',
   desk_setup:'Start guacd', desk_setup_started:'guacd is starting (the first start can take a minute)', desk_setup_starting:'guacd is starting automatically…',
   desk_login_hint:'Check the user name, password and domain of the connection.', desk_no_answer:'No answer from WRM or guacd. If guacd runs in Docker Desktop, check that Docker is running and not paused.', desk_closed_early:'The connection to WRM closed before the remote desktop appeared.', desk_refused_hint:'guacd could not open the RDP session. Check the address, the firewall and that Remote Desktop is enabled on the target. If guacd reaches the port, try another Security mode in the connection\'s remote desktop options (NLA, TLS or RDP).', desk_required:'The server asks for: {name}', desk_clip_sent:'Sent to the remote clipboard',
+  desk_cert_hint:'WRM checks the certificate of this server before guacd connects. If only guacd can reach the server, or several servers answer under this name, turn on "Accept any certificate" in the connection\'s remote desktop options.',
+  desk_cert_changed_title:'Server certificate changed', desk_cert_unknown_title:'Unknown server certificate', desk_cert_accept_btn:'Trust this certificate', desk_cert_saved:'Certificate saved',
+  desk_cert_changed_msg:'The server shows another certificate than before. Windows makes a new one when its own expires, and so does a reinstalled server, but it can also be a man-in-the-middle attack. Only continue if you know why it changed.',
+  desk_cert_unknown_msg:'The certificate of this server is not known yet and the policy requires approval before the first connection.',
+  desk_cert_verify_hint:'Compare the fingerprint with the server. The PowerShell command for it is in Help → Remote desktop.',
+  desk_proxy_old:'old version with a known security hole: update to guacd 1.6.0',
   desk_open:'Open remote desktop', jump_host_help_desk:'WRM opens a temporary tunnel through this SSH connection for the remote desktop (guacd must run on the WRM machine).',
   desk_proxy:'Remote desktop (guacd)', desk_proxy_down:'not reachable', desk_tunnel:'Remote desktop',
   pg_desktop:'Remote desktop (RDP / VNC / Telnet)', p_desktop_enabled:'Remote desktop', p_desktop_enabled_d:'RDP, VNC and Telnet connections in the browser, through guacd (Apache Guacamole proxy).',
@@ -4886,7 +4892,7 @@ Object.assign(LANGS.hr, {
   desk_domain:'Domena', desk_security:'Sigurnost', desk_sec_any:'Automatski', desk_sec_nla:'NLA (Network Level Authentication)', desk_sec_nlaext:'NLA, prošireno', desk_sec_tls:'TLS',
   desk_sec_rdp:'RDP (staro)', desk_sec_vmconnect:'Hyper-V konzola (VMConnect)', desk_layout:'Raspored tipkovnice', desk_auto:'Automatski', desk_layout_unicode:'Unicode (bilo koji raspored)',
   desk_resize:'Kad se prozor promijeni', desk_resize_update:'Prilagodi veličinu radne površine', desk_resize_reconnect:'Ponovno spajanje s novom veličinom', desk_resize_none:'Zadrži veličinu (skaliraj)',
-  desk_colors:'Boje', desk_program:'Pokreni program (neobavezno)', desk_ignore_cert:'Prihvati certifikat servera', desk_console:'Konzolna sesija (admin)', desk_audio:'Zvuk',
+  desk_colors:'Boje', desk_program:'Pokreni program (neobavezno)', desk_ignore_cert:'Prihvati svaki certifikat (bez provjere)', desk_console:'Konzolna sesija (admin)', desk_audio:'Zvuk',
   desk_clipboard:'Međuspremnik', desk_wallpaper:'Pozadina', desk_gw_host:'RD Gateway (neobavezno)', desk_gw_port:'Port gatewaya', desk_gw_user:'Korisnik gatewaya', desk_gw_domain:'Domena gatewaya',
   desk_gw_help:'RD Gateway se prijavljuje lozinkom ove veze.', desk_cursor:'Pokazivač miša', desk_cursor_local:'Crta ga preglednik (brže)', desk_cursor_remote:'Crta ga server',
   desk_read_only:'Samo pregled', desk_font_size:'Veličina fonta', desk_color_scheme:'Boje', desk_user_regex:'Upit za prijavu (regex)', desk_pass_regex:'Upit za lozinku (regex)',
@@ -4896,6 +4902,12 @@ Object.assign(LANGS.hr, {
   desk_guacd_hint:'Udaljena radna površina treba guacd uz WRM. Windows i macOS: WRM ga automatski pokreće u Docker Desktopu kad je guacd_address lokalna adresa (127.0.0.1:4822); instaliraj Docker Desktop ako nedostaje. Linux: apt install guacd ili servis guacd u docker-compose.yml. Administrator postavlja adresu u Sigurnosne politike → Udaljena radna površina.',
   desk_setup:'Pokreni guacd', desk_setup_started:'guacd se pokreće (prvo pokretanje može potrajati minutu)', desk_setup_starting:'guacd se automatski pokreće…',
   desk_login_hint:'Provjeri korisničko ime, lozinku i domenu veze.', desk_no_answer:'Nema odgovora od WRM-a ili guacd-a. Ako guacd radi u Docker Desktopu, provjeri da je Docker pokrenut i nije pauziran.', desk_closed_early:'Veza prema WRM-u zatvorila se prije nego se pojavila udaljena radna površina.', desk_refused_hint:'guacd nije uspio otvoriti RDP sesiju. Provjeri adresu, vatrozid i je li Remote Desktop uključen na cilju. Ako guacd dohvaća port, probaj drugi Security način u opcijama udaljene radne površine veze (NLA, TLS ili RDP).', desk_required:'Server traži: {name}', desk_clip_sent:'Poslano u udaljeni međuspremnik',
+  desk_cert_hint:'WRM provjerava certifikat ovog servera prije nego se guacd spoji. Ako server može dosegnuti samo guacd ili se pod ovim imenom javlja više servera, uključi "Prihvati svaki certifikat" u opcijama udaljene radne površine te veze.',
+  desk_cert_changed_title:'Certifikat servera se promijenio', desk_cert_unknown_title:'Nepoznat certifikat servera', desk_cert_accept_btn:'Vjeruj ovom certifikatu', desk_cert_saved:'Certifikat spremljen',
+  desk_cert_changed_msg:'Server je pokazao drugačiji certifikat nego prije. Windows napravi novi kad njegov istekne, a novi ima i ponovno instaliran server, ali to može biti i napad „čovjek u sredini”. Nastavi samo ako znaš zašto se promijenio.',
+  desk_cert_unknown_msg:'Certifikat ovog servera još nije poznat, a pravilo traži odobrenje prije prvog spajanja.',
+  desk_cert_verify_hint:'Usporedi otisak sa serverom. PowerShell naredba za to je u Pomoći → Udaljena radna površina.',
+  desk_proxy_old:'stara verzija s poznatom sigurnosnom rupom: nadogradi na guacd 1.6.0',
   desk_open:'Otvori udaljenu radnu površinu', jump_host_help_desk:'WRM otvara privremeni tunel kroz ovu SSH vezu za udaljenu radnu površinu (guacd mora raditi na WRM računalu).',
   desk_proxy:'Udaljena radna površina (guacd)', desk_proxy_down:'nedostupan', desk_tunnel:'Udaljena radna površina',
   pg_desktop:'Udaljena radna površina (RDP / VNC / Telnet)', p_desktop_enabled:'Udaljena radna površina', p_desktop_enabled_d:'RDP, VNC i Telnet veze u pregledniku, preko guacd-a (Apache Guacamole proxy).',
@@ -9763,7 +9775,10 @@ function openConnModal(id, focusTunnels, folderId) {
     if (c.name.startsWith('⚡ ')) document.getElementById('m-name').value = c.name.slice(2);
   }
   renderTagSuggestions();
-  deskOptsInit = (c && c.options) || {};
+  deskOptsInit = {...(c && c.options)};
+  // RDP connections from before v14.54.0 without a stored choice do not check the certificate.
+  if (c && c.protocol === 'RDP' && !deskOptsInit.ignore_cert) deskOptsInit.ignore_cert = 'true';
+  document.getElementById('m-desk-box').dataset.proto = ''; // or the fields keep the options of the connection opened before
   fillJumpSelect(c);
   fillProxySelect(c);
   loadConnTunnels(id, focusTunnels);
@@ -10075,16 +10090,19 @@ async function testConn() {
   btn.disabled = false;
 }
 
+// Text about a host key, or about the certificate of a remote desktop server.
+function hostKeyText(hk, k) { return t((/^rd(p|gw):/.test(hk.host) ? 'desk_cert_' : 'hostkey_') + k); }
+
 // Shows the new/changed host key and stores it after the user confirms.
 async function acceptHostKey(hk) {
   const changed = hk.kind === 'mismatch';
-  const msg = (changed ? t('hostkey_changed_msg') : t('hostkey_unknown_msg')) + '\n\n'
+  const msg = hostKeyText(hk, changed ? 'changed_msg' : 'unknown_msg') + '\n\n'
     + t('host') + ': ' + hk.host + '\n' + (hk.expected ? t('hostkey_expected') + ': ' + hk.expected + '\n' : '')
-    + t('hostkey_new') + ': ' + hk.fingerprint + ' (' + hk.key_type + ')\n\n' + t('hostkey_verify_hint');
-  if (!(await uiConfirm(msg, {title: changed ? '⚠ ' + t('hostkey_changed_title') : t('hostkey_unknown_title'), okText: t('hostkey_accept_btn'), danger: changed}))) return false;
+    + t('hostkey_new') + ': ' + hk.fingerprint + ' (' + hk.key_type + ')\n\n' + hostKeyText(hk, 'verify_hint');
+  if (!(await uiConfirm(msg, {title: changed ? '⚠ ' + hostKeyText(hk, 'changed_title') : hostKeyText(hk, 'unknown_title'), okText: hostKeyText(hk, 'accept_btn'), danger: changed}))) return false;
   const res = await fetch('/api/hostkeys/accept', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({host: hk.host, fingerprint: hk.fingerprint})});
   if (!res.ok) { showToast(await apiError(res), 'error'); return false; }
-  showToast(t('hostkey_saved'), 'success');
+  showToast(hostKeyText(hk, 'saved'), 'success');
   return true;
 }
 
@@ -10750,7 +10768,7 @@ async function adminOverview() {
       ${st.vault ? `<div class="kv"><div class="k">${esc(t('vault_title'))}</div><div class="v small">🔑 ${st.vault.keys} ${esc(t('vault_keys_lc'))} · 🚀 ${st.vault.deployments} ${esc(t('vault_deployments_lc'))} · 🗝 ${st.vault.credentials} ${esc(t('vault_creds_lc'))}${st.vault.rotation_due ? ' · ⏰ ' + st.vault.rotation_due + ' ' + esc(t('vc_due')) : ''}${st.vault.rotation_incomplete ? ' · ⚠ ' + st.vault.rotation_incomplete + ' ' + esc(t('vc_incomplete')) : ''}</div></div>` : ''}
       ${st.notify ? `<div class="kv"><div class="k">${esc(t('adm_notify'))}</div><div class="v small">${st.notify.enabled} / ${st.notify.channels} ${esc(t('nf_channels_lc'))} · ${st.notify.subscribers} ${esc(t('nf_subscribers_lc'))}${st.notify.pending ? ' · ⏳ ' + st.notify.pending : ''}</div></div>` : ''}
       <div class="kv"><div class="k">ipmitool</div><div class="v small">${st.ipmitool ? '✅ ' + esc(st.ipmitool) : esc(t('bmc_no_ipmitool'))}</div></div>
-      ${st.guacd ? `<div class="kv"><div class="k">${esc(t('desk_proxy'))}</div><div class="v small">${!st.guacd.enabled ? esc(t('off')) : st.guacd.ok ? '✅ guacd ' + esc(st.guacd.version || '') + ' · ' + esc(st.guacd.address) : (st.guacd.starting ? esc(t('desk_setup_starting')) : '❌ ' + esc(st.guacd.address) + ' — ' + esc(t('desk_proxy_down'))) + (st.guacd.auto && !st.guacd.ok ? ' <button class="btn-sm" onclick="adminSetupGuacd()">' + esc(t('desk_setup')) + '</button>' : '')}</div></div>` : ''}
+      ${st.guacd ? `<div class="kv"><div class="k">${esc(t('desk_proxy'))}</div><div class="v small">${!st.guacd.enabled ? esc(t('off')) : st.guacd.ok ? (st.guacd.outdated ? '⚠ guacd ' : '✅ guacd ') + esc(st.guacd.version || '') + ' · ' + esc(st.guacd.address) + (st.guacd.outdated ? ' — ' + esc(t('desk_proxy_old')) : '') : (st.guacd.starting ? esc(t('desk_setup_starting')) : '❌ ' + esc(st.guacd.address) + ' — ' + esc(t('desk_proxy_down'))) + (st.guacd.auto && !st.guacd.ok ? ' <button class="btn-sm" onclick="adminSetupGuacd()">' + esc(t('desk_setup')) + '</button>' : '')}</div></div>` : ''}
     </div>
     <div class="adm-h">${esc(t('active_terminals'))} (${(st.terminals || []).length})</div>
     ${(st.terminals || []).length ? `<table class="admin-table"><thead><tr><th>${esc(t('user'))}</th><th>${esc(t('connection'))}</th><th>${esc(t('share'))}</th><th>${esc(t('since'))}</th><th>IP</th><th></th></tr></thead><tbody>` +
@@ -14969,7 +14987,7 @@ const DESK_OPTION_FIELDS = {
     ['resize', 'select', 'desk_resize', [['display-update', 'desk_resize_update'], ['reconnect', 'desk_resize_reconnect'], ['none', 'desk_resize_none']]],
     ['color_depth', 'select', 'desk_colors', [['', 'desk_auto'], ['8', '256'], ['16', 'High color (16 bit)'], ['24', 'True color (24 bit)'], ['32', 'True color (32 bit)']]],
     ['initial_program', 'text', 'desk_program', ''],
-    ['ignore_cert', 'check', 'desk_ignore_cert', true], ['console', 'check', 'desk_console', false], ['audio', 'check', 'desk_audio', false],
+    ['ignore_cert', 'check', 'desk_ignore_cert', false], ['console', 'check', 'desk_console', false], ['audio', 'check', 'desk_audio', false],
     ['clipboard', 'check', 'desk_clipboard', true], ['file_transfer', 'check', 'desk_files', false], ['wallpaper', 'check', 'desk_wallpaper', false],
     ['gateway_host', 'text', 'desk_gw_host', 'rdgw.example.com'], ['gateway_port', 'text', 'desk_gw_port', '443'],
     ['gateway_user', 'text', 'desk_gw_user', ''], ['gateway_domain', 'text', 'desk_gw_domain', ''],
@@ -15250,6 +15268,10 @@ async function startDesktop(wo) {
   renderDeskSwitches(wo);
   const orig = tunnel.oninstruction;
   tunnel.oninstruction = (op, args) => {
+    if (op === 'wrm-hostkey') {
+      desk.hostKey = {kind: args[0], host: args[1], key_type: args[2], expected: args[3], fingerprint: args[4], can_accept: args[5] === 'true'};
+      return;
+    }
     if (op === 'wrm-session') {
       desk.sessionId = Number(args[0]); showRecBadge(wo, args[1] === 'true'); if (args[2]) desk.route = args[2];
       desk.sandbox = {clipboard: args[3], file_transfer: args[4]};
@@ -15280,11 +15302,17 @@ async function startDesktop(wo) {
     if (desk !== wo.desk || desk.error) return;
     desk.error = status;
     setTermState(wo, 'disconnected');
+    if (desk.hostKey) {
+      wo.hostKey = desk.hostKey;
+      deskOverlay(wo, hostKeyBox(wo, desk.hostKey, `<button class="btn-sec btn-sm" onclick="deskReconnect(${wo.id})">↻ ${esc(t('reconnect'))}</button> <button class="btn-danger btn-sm" onclick="handleCloseWindow(${wo.id})">✕ ${esc(t('close_window'))}</button>`));
+      return;
+    }
     let msg = (status && status.message) || t('desk_failed');
     // guacamole-common-js reports a silent server as "Server timeout." (code 516)
     if (status && status.code === 516 && /^server timeout/i.test(msg)) msg = t('desk_no_answer');
     const hint = /guacd/i.test(msg) ? t('desk_guacd_hint') : (status && status.code === 769 ? t('desk_login_hint')
-      : (c && c.protocol === 'RDP' && /refused|unreachable/i.test(msg) ? t('desk_refused_hint') : ''));
+      : (c && c.protocol === 'RDP' && /refused|unreachable/i.test(msg) ? t('desk_refused_hint')
+      : (c && c.protocol === 'RDP' && /certificate/i.test(msg) ? t('desk_cert_hint') : '')));
     deskOverlay(wo, `<div class="big">⚠ ${esc(msg)}</div>${hint ? `<div class="hint">${esc(hint)}</div>` : ''}<button class="btn-sm" onclick="deskReconnect(${wo.id})">↻ ${esc(t('reconnect'))}</button> <button class="btn-danger btn-sm" onclick="handleCloseWindow(${wo.id})">✕ ${esc(t('close_window'))}</button>`);
   };
   // Guacamole.Client 1.5 does not watch the tunnel itself: a WebSocket that fails, times
@@ -17714,21 +17742,25 @@ function handleTermClose(wo, ws, ev) {
 function showHostKeyOverlay(wo, hk) {
   const ov = document.getElementById('to-' + wo.id);
   if (!ov) return;
+  ov.innerHTML = hostKeyBox(wo, hk, `<button class="icon-btn" style="margin-left:6px;" onclick="cancelAutoReconnect(${wo.id})">✕</button>`);
+  ov.hidden = false;
+}
+
+function hostKeyBox(wo, hk, buttons) {
   const changed = hk.kind === 'mismatch';
-  ov.innerHTML = `<div class="hostkey-box" style="max-width:560px;">
-    <b style="color:${changed ? 'var(--red-t)' : 'var(--yellow-t)'};">${changed ? '⚠ ' + esc(t('hostkey_changed_title')) : '🔑 ' + esc(t('hostkey_unknown_title'))}</b>
-    <div class="muted-text" style="margin:4px 0 6px;">${esc(changed ? t('hostkey_changed_msg') : t('hostkey_unknown_msg'))}</div>
+  return `<div class="hostkey-box" style="max-width:560px;">
+    <b style="color:${changed ? 'var(--red-t)' : 'var(--yellow-t)'};">${changed ? '⚠ ' + esc(hostKeyText(hk, 'changed_title')) : '🔑 ' + esc(hostKeyText(hk, 'unknown_title'))}</b>
+    <div class="muted-text" style="margin:4px 0 6px;">${esc(hostKeyText(hk, changed ? 'changed_msg' : 'unknown_msg'))}</div>
     ${hk.expected ? `${esc(t('hostkey_expected'))}:<span class="fp">${esc(hk.expected)}</span>` : ''}
     ${esc(t('hostkey_new'))} (${esc(hk.key_type)}):<span class="fp">${esc(hk.fingerprint)}</span>
-    ${hk.can_accept ? `<button class="${changed ? 'btn-danger' : ''} btn-sm" onclick="acceptHostKeyFor(${wo.id})">${esc(t('hostkey_accept_btn'))}</button>` : `<div class="muted-text">${esc(t('hostkey_ask_owner'))}</div>`}
-    <button class="icon-btn" style="margin-left:6px;" onclick="cancelAutoReconnect(${wo.id})">✕</button></div>`;
-  ov.hidden = false;
+    ${hk.can_accept ? `<button class="${changed ? 'btn-danger' : ''} btn-sm" onclick="acceptHostKeyFor(${wo.id})">${esc(hostKeyText(hk, 'accept_btn'))}</button>` : `<div class="muted-text">${esc(t('hostkey_ask_owner'))}</div>`}
+    ${buttons}</div>`;
 }
 
 async function acceptHostKeyFor(id) {
   const wo = winObjects.find(w => w.id === id);
   if (!wo || !wo.hostKey) return;
-  if (await acceptHostKey(wo.hostKey)) { wo.hostKey = null; reconnectTerm(wo); }
+  if (await acceptHostKey(wo.hostKey)) { wo.hostKey = null; wo.mode === 'desk' ? deskReconnect(id) : reconnectTerm(wo); }
 }
 
 function reconnectTerm(wo, automatic) {

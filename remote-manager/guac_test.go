@@ -250,7 +250,7 @@ func TestDesktopSession(t *testing.T) {
 
 	var cv connView
 	if code := u.jsonDo("POST", "/api/connections", map[string]interface{}{"name": "win-01", "protocol": "RDP", "host": "10.9.8.7:3390",
-		"username": "administrator", "auth_method": "PASSWORD", "password": "Secret!", "options": map[string]string{"domain": "CORP", "security": "nla", "bogus": "x"}}, &cv); code != 201 {
+		"username": "administrator", "auth_method": "PASSWORD", "password": "Secret!", "options": map[string]string{"domain": "CORP", "security": "nla", "ignore_cert": "true", "bogus": "x"}}, &cv); code != 201 {
 		t.Fatalf("create RDP connection: %d", code)
 	}
 	if cv.Options["domain"] != "CORP" || cv.Options["bogus"] != "" {
@@ -401,7 +401,7 @@ func TestDesktopEndWhileStreaming(t *testing.T) {
 	for i := 0; i < 5; i++ {
 		var cv connView
 		if code := u.jsonDo("POST", "/api/connections", map[string]interface{}{"name": "win-stream-" + strconv.Itoa(i), "protocol": "RDP", "host": "10.9.8.7",
-			"username": "administrator", "auth_method": "PASSWORD", "password": "stream"}, &cv); code != 201 {
+			"username": "administrator", "auth_method": "PASSWORD", "password": "stream", "options": map[string]string{"ignore_cert": "true"}}, &cv); code != 201 {
 			t.Fatalf("create RDP connection: %d", code)
 		}
 		dc := u.openDesktop(cv.ID)
@@ -440,7 +440,7 @@ func TestSessionsFinishedBeforeDatabaseCloses(t *testing.T) {
 	u := newTestUser(t, srv, "ends-with-db", false)
 	var cv connView
 	if code := u.jsonDo("POST", "/api/connections", map[string]interface{}{"name": "win-stop", "protocol": "RDP", "host": "10.9.8.7",
-		"username": "administrator", "auth_method": "PASSWORD", "password": "x"}, &cv); code != 201 {
+		"username": "administrator", "auth_method": "PASSWORD", "password": "x", "options": map[string]string{"ignore_cert": "true"}}, &cv); code != 201 {
 		t.Fatalf("create RDP connection: %d", code)
 	}
 	sshID := u.addConnection("ssh-stop", startTestSSHServer(t))
@@ -564,7 +564,7 @@ func TestDesktopGuacdSilent(t *testing.T) {
 	u := newTestUser(t, srv, "rdp-silent", false)
 	var cv connView
 	if code := u.jsonDo("POST", "/api/connections", map[string]interface{}{"name": "win-02", "protocol": "RDP", "host": "10.9.8.7",
-		"username": "administrator", "auth_method": "PASSWORD", "password": "x"}, &cv); code != 201 {
+		"username": "administrator", "auth_method": "PASSWORD", "password": "x", "options": map[string]string{"ignore_cert": "true"}}, &cv); code != 201 {
 		t.Fatalf("create RDP connection: %d", code)
 	}
 	dc := u.openDesktop(cv.ID)
