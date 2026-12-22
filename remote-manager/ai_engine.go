@@ -1177,8 +1177,11 @@ func (s *aiSession) CallTool(ctx context.Context, call aiToolCall) aiToolResult 
 // mcpAutoMu serialises changes to an AI connection's automatic-mode budget and window.
 var mcpAutoMu sync.Mutex
 
-// Cross-server blast-radius budget for blocked destructive actions. Repeated attempts in a
-// short window raise an administrator alert and throw the global AI kill switch.
+// Blast-radius budget for blocked destructive actions. Repeated attempts of one user in a short
+// window turn AI off for that user, on every server, and alert the administrators. Only when
+// that happens to several users in aiBlastUsersWindow is something wrong with AI itself (a
+// provider, a shared prompt): then the global kill switch is thrown. One account alone must
+// not be able to switch AI off for everybody.
 // The same command refused on several servers at once (an AI fanning one check out to many
 // connections) counts once: the budget counts distinct blocked commands per user.
 type aiBlastHit struct {
@@ -1192,9 +1195,27 @@ var aiBlast = struct {
 	alerted map[int]time.Time
 }{hits: map[int][]aiBlastHit{}, alerted: map[int]time.Time{}}
 
-const aiBlastLimit = 5
+const (
+	aiBlastLimit = 5
+	aiBlastUsers = 3 // so many users: the kill switch for everybody
+)
 
-var aiBlastWindow = 2 * time.Minute
+var (
+	aiBlastWindow      = 2 * time.Minute
+	aiBlastUsersWindow = 10 * time.Minute
+)
+
+const aiBlockedText = "AI is turned off for your account (by an administrator, or by WRM after repeated blocked commands); an administrator can turn it on again"
+
+// aiEndForUser ends every AI session of a user who may no longer use AI, also those of AI apps,
+// and forgets the approvals kept for later. Every further call of an app is refused.
+func aiEndForUser(userID, by int, reason string) int {
+	mine := func(uid int) bool { return uid == userID }
+	aiLaterForget(mine)
+	n := aiKillWhere(func(s *aiSession) bool { return mine(s.UserID) }, by, reason)
+	hub.sendTo(userID, []byte(`{"type":"ai_policy_changed"}`))
+	return n
+}
 
 func aiBlastDestructiveBlock(userID int, username string, tokenID int64, rule, command string) {
 	if userID <= 0 {
@@ -1220,18 +1241,31 @@ func aiBlastDestructiveBlock(userID int, username string, tokenID int64, rule, c
 	if fire {
 		aiBlast.alerted[userID] = now
 	}
+	users := 0
+	for _, at := range aiBlast.alerted {
+		if now.Sub(at) <= aiBlastUsersWindow {
+			users++
+		}
+	}
 	aiBlast.Unlock()
 	if !fire {
 		return
 	}
-	if _, err := setSetting("ai_kill_switch", "1"); err == nil {
-		aiKillAll(0, "kill switch: repeated blocked destructive AI attempts")
+	db.Exec(`UPDATE users SET ai_blocked=1 WHERE id=?`, userID)
+	ended := aiEndForUser(userID, 0, "WRM turned AI off for the user: repeated blocked commands")
+	auditLogAs(nil, 0, "system", "ai.user_blocked", nonEmpty(username, usernameOf(userID)), map[string]interface{}{"user_id": userID, "blocked": true, "ended": ended, "rule": "destructive_burst"})
+	done, doneHR := "AI was turned off for this user; turn it on again in Admin panel → AI assistant", "AI je isključen za tog korisnika; ponovno ga uključi u Admin panel → AI asistent"
+	if users >= aiBlastUsers {
+		if _, err := setSetting("ai_kill_switch", "1"); err == nil {
+			aiKillAll(0, "kill switch: repeated blocked destructive AI attempts")
+		}
+		done, doneHR = fmt.Sprintf("the %d. user in a short time, so the AI kill switch was turned on for everybody", users), fmt.Sprintf("%d. korisnik u kratkom vremenu, pa je AI prekidač uključen za sve", users)
 	}
 	in := alertInput{Action: "ai.destructive_blocked", Username: nonEmpty(username, usernameOf(userID)), Target: rule,
 		Details: map[string]interface{}{"rule": rule, "attempts": n, "mcp_grant": tokenID}}
 	raiseAlert("ai_destructive_burst", in,
-		"Repeated blocked destructive AI attempts by "+in.Username+" ("+strconv.Itoa(n)+" in "+aiBlastWindow.String()+"): the AI kill switch was turned on",
-		"Ponovljeni blokirani destruktivni AI pokušaji korisnika "+in.Username+" ("+strconv.Itoa(n)+" u "+aiBlastWindow.String()+"): AI prekidač je uključen", true)
+		"Repeated blocked destructive AI attempts by "+in.Username+" ("+strconv.Itoa(n)+" in "+aiBlastWindow.String()+"): "+done,
+		"Ponovljeni blokirani destruktivni AI pokušaji korisnika "+in.Username+" ("+strconv.Itoa(n)+" u "+aiBlastWindow.String()+"): "+doneHR, true)
 }
 
 // persistAutoLimits writes the session's automatic-mode counters back to its AI
@@ -1816,7 +1850,7 @@ func aiKillWhere(pred func(*aiSession) bool, by int, reason string) int {
 }
 
 func aiKillAll(by int, reason string) int {
-	aiLaterForgetAll()
+	aiLaterForget(nil)
 	return aiKillWhere(nil, by, reason)
 }
 

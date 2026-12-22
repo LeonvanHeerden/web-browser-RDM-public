@@ -98,23 +98,31 @@ func mcpOAuthAvailable() bool {
 type rateWindow struct {
 	n     int
 	start time.Time
+	per   time.Duration
 }
 
 var mcpRate = struct {
 	sync.Mutex
-	m map[string]*rateWindow
+	m     map[string]*rateWindow
+	swept time.Time
 }{m: map[string]*rateWindow{}}
 
 func mcpRateOK(key string, max int, per time.Duration) bool {
 	mcpRate.Lock()
 	defer mcpRate.Unlock()
 	now := time.Now()
-	if len(mcpRate.m) > 10000 {
-		mcpRate.m = map[string]*rateWindow{}
+	if len(mcpRate.m) > 10000 && now.Sub(mcpRate.swept) > 5*time.Second {
+		// only windows that are over: dropping the others would reset everybody's limits
+		mcpRate.swept = now
+		for k, w := range mcpRate.m {
+			if now.Sub(w.start) > w.per {
+				delete(mcpRate.m, k)
+			}
+		}
 	}
 	w := mcpRate.m[key]
 	if w == nil || now.Sub(w.start) > per {
-		w = &rateWindow{start: now}
+		w = &rateWindow{start: now, per: per}
 		mcpRate.m[key] = w
 	}
 	w.n++

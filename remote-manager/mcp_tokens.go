@@ -135,7 +135,7 @@ func mcpUserAllowed(userID int) (bool, string) {
 		return false, "AI connections are limited to " + policyLimitText(v)
 	}
 	if blocked == 1 {
-		return false, "an administrator turned the AI assistant off for your account"
+		return false, aiBlockedText
 	}
 	return true, ""
 }
@@ -569,7 +569,7 @@ func mcpShutdown(byID int, reason string, pred func(userID int) bool) int {
 	n := aiKillWhere(func(s *aiSession) bool {
 		return s.Transport == "mcp" && !ocIsChild(s) && (pred == nil || pred(s.UserID))
 	}, byID, reason)
-	aiLaterForgetAll()
+	aiLaterForget(pred)
 	mcpDropConns(func(c *mcpConn) bool { return !ocGrantLive(c.grantID) && (pred == nil || pred(c.userID)) })
 	return n
 }

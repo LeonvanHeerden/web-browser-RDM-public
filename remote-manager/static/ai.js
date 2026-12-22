@@ -65,7 +65,7 @@ Object.assign(LANGS.en, {
   ai_n_stopped: 'Stopped.', ai_n_retry: 'The provider is busy; trying again shortly…', ai_n_shrunk: 'The request was too large for the provider; long command output was shortened and the request is retried.', ai_n_refusal: 'The model declined this request.', ai_n_step_limit: 'The assistant stopped after the maximum number of steps.',
   ai_ended: 'The AI session has ended', ai_mode_changed: 'Mode: {mode}', ai_by: 'by {who}', ai_usage: '{in} in · {out} out tokens',
   ai_r_user: 'ended by you', ai_r_admin: 'stopped by an administrator', ai_r_killall: 'every AI session was stopped by an administrator',
-  ai_r_switch: 'the kill switch was turned on', ai_r_off: 'the AI assistant was turned off', ai_r_blocked: 'an administrator turned the assistant off for you',
+  ai_r_switch: 'the kill switch was turned on', ai_r_off: 'the AI assistant was turned off', ai_r_blocked: 'an administrator turned the assistant off for you', ai_r_burst: 'WRM turned AI off for you after repeated blocked commands; an administrator can turn it on again',
   ai_r_idle: 'ended after inactivity', ai_r_policy: 'the policy no longer allows the assistant on this connection',
   ai_fm_ctx: 'Directory open in the file manager', ai_active_on: 'AI active ({mode})',
   ai_auto_until: 'until {time} · {used}/{max} actions', ai_mode_auto_setup: 'Automatic mode limits',
@@ -189,7 +189,7 @@ Object.assign(LANGS.hr, {
   ai_n_stopped: 'Zaustavljeno.', ai_n_retry: 'Pružatelj je zauzet; pokušavam ponovno za koji trenutak…', ai_n_shrunk: 'Zahtjev je bio prevelik za pružatelja; dugi ispis naredbi je skraćen i zahtjev se ponavlja.', ai_n_refusal: 'Model je odbio ovaj zahtjev.', ai_n_step_limit: 'Asistent je stao nakon najvećeg broja koraka.',
   ai_ended: 'AI sesija je završena', ai_mode_changed: 'Način rada: {mode}', ai_by: 'promijenio: {who}', ai_usage: '{in} ulaznih · {out} izlaznih tokena',
   ai_r_user: 'završio si je', ai_r_admin: 'zaustavio ju je administrator', ai_r_killall: 'administrator je zaustavio sve AI sesije',
-  ai_r_switch: 'uključen je prekidač za hitno zaustavljanje', ai_r_off: 'AI asistent je isključen', ai_r_blocked: 'administrator ti je isključio asistenta',
+  ai_r_switch: 'uključen je prekidač za hitno zaustavljanje', ai_r_off: 'AI asistent je isključen', ai_r_blocked: 'administrator ti je isključio asistenta', ai_r_burst: 'WRM ti je isključio AI nakon ponovljenih blokiranih naredbi; administrator ga može ponovno uključiti',
   ai_r_idle: 'završena zbog neaktivnosti', ai_r_policy: 'politika više ne dopušta asistenta na ovoj vezi',
   ai_fm_ctx: 'Direktorij otvoren u pregledniku datoteka', ai_active_on: 'AI aktivan ({mode})',
   ai_auto_until: 'do {time} · {used}/{max} akcija', ai_mode_auto_setup: 'Granice automatskog načina',
@@ -950,7 +950,7 @@ Object.assign(LANGS.hr, {
     const map = {'ended by the user': 'ai_r_user', 'all sessions ended by the user': 'ai_r_user', 'killed by an administrator': 'ai_r_admin',
       'killed by an administrator (all sessions of the user)': 'ai_r_admin', 'kill switch: every AI session ended by an administrator': 'ai_r_killall',
       'kill switch turned on by an administrator': 'ai_r_switch', 'the AI assistant was turned off': 'ai_r_off',
-      'the AI assistant was turned off for the user (kill switch)': 'ai_r_blocked', 'the policy no longer allows the AI assistant on this connection': 'ai_r_policy'};
+      'the AI assistant was turned off for the user (kill switch)': 'ai_r_blocked', 'WRM turned AI off for the user: repeated blocked commands': 'ai_r_burst', 'the policy no longer allows the AI assistant on this connection': 'ai_r_policy'};
     if (map[r]) return t(map[r]);
     if (r.startsWith('idle')) return t('ai_r_idle');
     return r;

@@ -270,7 +270,7 @@ func aiUserAllowed(userID int) (bool, string) {
 	var blocked int
 	db.QueryRow(`SELECT COALESCE(ai_blocked,0) FROM users WHERE id=?`, userID).Scan(&blocked)
 	if blocked == 1 {
-		return false, "an administrator turned the AI assistant off for your account"
+		return false, aiBlockedText
 	}
 	return true, ""
 }

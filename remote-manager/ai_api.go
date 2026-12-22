@@ -690,7 +690,7 @@ func apiAdminAIHandler(w http.ResponseWriter, r *http.Request) {
 			hub.sendTo(uid, []byte(`{"type":"ai_policy_changed"}`))
 			n := 0
 			if in.Blocked {
-				n = aiKillWhere(func(s *aiSession) bool { return s.UserID == uid }, adminID, "the AI assistant was turned off for the user (kill switch)")
+				n = aiEndForUser(uid, adminID, "the AI assistant was turned off for the user (kill switch)")
 			}
 			auditLog(r, adminID, "ai.user_blocked", usernameOf(uid), map[string]interface{}{"user_id": uid, "blocked": in.Blocked, "ended": n})
 			jsonOK(w, map[string]interface{}{"ok": true, "ended": n})
