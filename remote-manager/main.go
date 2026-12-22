@@ -784,6 +784,9 @@ func serve(stop <-chan struct{}) int {
 		// End terminals and desktops before the database closes, so their sessions and
 		// recordings are finalised instead of staying "active" until the next start.
 		killTerminals(func(*termSession) bool { return true }, "WRM is stopping")
+		if !waitTerminalsEnded(5 * time.Second) {
+			log.Printf("Some sessions did not end in time; the next start marks them as interrupted")
+		}
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		srv.Shutdown(ctx)

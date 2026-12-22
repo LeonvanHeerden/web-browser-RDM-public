@@ -654,7 +654,11 @@ func desktopWSHandler(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 	registerTerminal(ts)
+	// Leaving the registry is the last step: a shutdown waits for it before the database closes.
 	defer unregisterTerminal(ts.ID)
+	if tunnelKey != "" {
+		defer tunnelMgr.stop(tunnelKey, 0, "desktop session ended")
+	}
 	recorded := ta.desktopConnected(c.Protocol, route)
 	defer func() { ta.desktopEnd(endStatus.Load().(string)) }()
 
@@ -668,13 +672,16 @@ func desktopWSHandler(w http.ResponseWriter, r *http.Request) {
 	done := make(chan struct{})
 	var doneOnce sync.Once
 	finish := func() { doneOnce.Do(func() { close(done) }) }
+	// pumps are the goroutines below. The handler waits for them before it closes the recording
+	// and writes the end of the session: they use both.
+	var pumps sync.WaitGroup
 
 	// guacd answers "ready" before it reaches the remote desktop. If the target never
 	// answers (firewall drops the packets, NLA or the security mode hangs), guacd sends
 	// nothing but keep-alives and the browser would show "Connecting" for ever. Without
 	// a first frame in time WRM ends the session with a message that says where it hangs.
 	var firstFrame atomic.Bool
-	go func() {
+	pumps.Go(func() {
 		defer recoverGo("desktop session")
 		wait := time.Duration(desktopFirstFrameTimeout.Load())
 		tm := time.NewTimer(wait)
@@ -693,10 +700,10 @@ func desktopWSHandler(w http.ResponseWriter, r *http.Request) {
 		send(guacEncode("error", msg, "516"))
 		time.Sleep(200 * time.Millisecond)
 		finish()
-	}()
+	})
 
 	// guacd → browser: complete instructions, batched into WebSocket messages.
-	go func() {
+	pumps.Go(func() {
 		defer recoverGo("desktop session")
 		defer finish()
 		var batch bytes.Buffer
@@ -734,10 +741,10 @@ func desktopWSHandler(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
-	}()
+	})
 
 	// browser → guacd: allowed instructions only; internal pings are answered here.
-	go func() {
+	pumps.Go(func() {
 		defer recoverGo("desktop session")
 		defer finish()
 		for {
@@ -769,10 +776,11 @@ func desktopWSHandler(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		}
-	}()
+	})
 	<-done
 	gconn.Close()
 	ws.Close()
+	pumps.Wait()
 }
 
 func desktopRouteNote(route string) string {

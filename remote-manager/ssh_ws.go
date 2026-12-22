@@ -506,7 +506,7 @@ func sshHandler(w http.ResponseWriter, r *http.Request) {
 			sshLost.Store(true)
 		}
 		if sshLost.Load() {
-			endStatus.Store("lost")
+			endStatus.CompareAndSwap("closed", "lost") // ending the session cuts the connection too: it stays "killed"
 			if serial {
 				printTerm("\r\n\x1b[31mThe serial port was closed.\x1b[0m\r\n")
 			} else {
