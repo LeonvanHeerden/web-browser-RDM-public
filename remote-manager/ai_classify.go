@@ -70,13 +70,6 @@ func positionals(args []string, takesValue ...string) []string {
 	return out
 }
 
-func firstPos(args []string, takesValue ...string) string {
-	if p := positionals(args, takesValue...); len(p) > 0 {
-		return p[0]
-	}
-	return ""
-}
-
 func oneOf(s string, list ...string) bool {
 	for _, l := range list {
 		if s == l {
