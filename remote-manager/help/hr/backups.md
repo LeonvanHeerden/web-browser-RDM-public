@@ -40,6 +40,8 @@ Spremljene lozinke i ključevi u bazi šifrirani su WRM-ovim vlastitim ključem 
 - **Isključeno (zadano):** backup ga ne sadrži. Kopiju ključa čuvajte na drugom mjestu; za vraćanje trebaju oba.
 - **Uključeno:** sam age privatni ključ vraća sve, pa onaj tko dođe do njega može pročitati svaku spremljenu lozinku.
 
+Uz **spremište ključeva** (vidi *Spremište ključeva i ključ za šifriranje*) backup uvijek nosi *omotani* ključ. Kad je ova opcija isključena, za vraćanje trebaju age privatni ključ **i** spremište ključeva: ako se ključ u spremištu obriše, spremljene lozinke su izgubljene, i u svakom backupu. Uključite je, ili čuvajte kopiju otvorenog ključa izvan mreže, ako je to prevelik rizik.
+
 ## Isprobajte vraćanje
 Na zasebnom računalu koje ima `identity.txt` i preuzeti backup:
 `wrm -restore-test BACKUP.wrmbak.age -age-identity identity.txt > report.json`
@@ -52,7 +54,7 @@ Vraća u privremenu mapu, provjerava SHA-256, SQLite datoteku i revizijski zapis
 1. Instalirajte istu ili noviju verziju WRM-a i **zaustavite ga**.
 2. Preuzmite željeni backup. Za to koristite vlastiti račun, a ne WRM-ov ključ koji smije samo pisati.
 3. `wrm -restore BACKUP.wrmbak.age -age-identity identity.txt -data-dir DIR`, gdje je `DIR` mapa s podacima WRM-a. Ako ondje već postoji baza, dodajte `-force`; stara ostaje sačuvana pokraj nove.
-4. Ako ključ za šifriranje nije bio u backupu, stavite svoju kopiju onamo gdje naredba kaže.
+4. Ako ključ za šifriranje nije bio u backupu, stavite svoju kopiju onamo gdje naredba kaže. Uz spremište ključeva prije 3. koraka postavite varijable `WRM_KEYSTORE…`; spremište tada otvara omotani ključ iz backupa.
 5. Pokrenite WRM, prijavite se i pogledajte stranicu Sigurnost.
 
 Naredba odbija raditi dok je WRM pokrenut i ne mijenja ništa kad neka provjera ne prođe.

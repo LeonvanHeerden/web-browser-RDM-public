@@ -2,6 +2,14 @@
 
 In general: replace the executable, AppImage or container image and keep the database and the encryption key. Database changes are additive, so the previous version still starts on the database after an upgrade. The notes below list what changes per version, newest first; see also the [changelog](../CHANGELOG.md).
 
+## Upgrading from v14.51.0
+
+- **Nothing changes by itself.** The key stays where it is until you set `WRM_KEYSTORE` and run `wrm -keystore-wrap`, or run `wrm -rotate-encryption-key`.
+- **Database:** no schema change. A wrap or a rotation stores internal values in `app_settings` (a check value of the key, and after a rotation the earlier audit signing keys, encrypted).
+- **Going back to an older version** works as before while you use neither. After `-keystore-wrap` an older version does not know the key store: put the plain key back first, otherwise it creates a new key and cannot read the stored secrets. After a rotation an older version works with the new key file, but its integrity check reports the audit entries from before the rotation as changed. With `ENCRYPTION_KEY` in the environment, remove that variable after a rotation.
+- **Posture:** on the Enterprise level `encryption_key` is a warning while the key is on the server in plain, also in `ENCRYPTION_KEY_FILE`.
+- **Protected backups made with a key store** can be opened by v14.49.0 and newer, but only this version uses the wrapped key inside them.
+
 ## Upgrading from v14.50.0
 
 - **Database:** additive column `oidc_providers.require_context` (default 0); an older binary ignores it and then accepts a second factor again.
