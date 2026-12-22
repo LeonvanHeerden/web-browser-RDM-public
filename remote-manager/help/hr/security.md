@@ -26,6 +26,9 @@ Stranica navodi svaku postavku slabiju od onoga što razina traži (**odstupanje
 - Pri prvom pokretanju preko običnog HTTP-a na ne-loopback listeneru prvi ekran nudi samopotpisani HTTPS (nakon postavljanja jednom ponovno pokreni WRM). Instance aplikacija na vlastitom portu preko običnog HTTP-a prikazuju upozorenje u dijalogu aplikacije: uključi HTTPS ili koristi **Domena aplikacija** iza HTTPS reverse proxyja.
 
 
+## Mapa podataka servisa
+Sistemski servis drži bazu, ključ za šifriranje, datoteku okruženja i zapise u privatnoj mapi: `%ProgramData%\WRM` na Windowsu, `/var/lib/wrm` na Linuxu/BSDu i `/Library/Application Support/WRM` na macOS-u (`-data-dir DIR` je mijenja). Windows primjenjuje zaštićeni DACL samo za SYSTEM i Administratore; Unix koristi `0700`/`0600` vlasnika servisnog računa. Ako drugi računi mogu čitati ili mijenjati podatke, sigurnosno stanje prikazuje kritičnu stavku **Mapa podataka servisa**; Business i Enterprise odbijaju pokretanje. Ponovno pokreni `-install-service` uz zaustavljen WRM za premještanje starije instalacije; stara mapa dobiva bilješku `MOVED-TO-<dir>.txt`. Novi ključevi sistemskog servisa spremaju se u `keys/wrm.key`; Windows `ENCRYPTION_KEY_DPAPI=1` štiti datoteku ključa strojno-vezanim DPAPI-jem.
+
 ## Dobra praksa
 - Pokrenite WRM iza HTTPS-a (ugrađeni certifikat ili reverse proxy).
 - Radite sigurnosnu kopiju baze **i** `remote_manager.db.key` odvojeno.

@@ -130,7 +130,7 @@ exec "$@"
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("WRM_TEST_DENIED_PATH", tc.path)
 			t.Setenv("WRM_TEST_DENIED_ACCESS", tc.access)
-			s, err := collectServiceSpec(serviceOptions{Name: "wrm_test", User: "service-test"})
+			s, err := collectServiceSpec(serviceOptions{Name: "wrm_test", User: "service-test", DataDir: data})
 			if err != nil || s.DBPath != dbPath {
 				t.Fatalf("service spec: %+v %v", s, err)
 			}
@@ -152,7 +152,7 @@ exec "$@"
 	}
 	t.Setenv("WRM_TEST_DENIED_ACCESS", "")
 	t.Setenv("WRM_TEST_DENIED_PATH", "")
-	s, err := collectServiceSpec(serviceOptions{Name: "wrm_test", User: "service-test"})
+	s, err := collectServiceSpec(serviceOptions{Name: "wrm_test", User: "service-test", DataDir: data})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -161,5 +161,40 @@ exec "$@"
 	}
 	if calls, _ := os.ReadFile(os.Getenv("WRM_TEST_ACCESS_LOG")); !strings.Contains(string(calls), "test -x "+data) {
 		t.Fatal("directory traversal permissions were not checked")
+	}
+}
+
+func TestServiceDataPermissionCheck(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	db := filepath.Join(dir, "remote_manager.db")
+	if err := os.WriteFile(db, []byte("fixture"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := dataPermissionIssue([]string{dir, db}); got != "" {
+		t.Fatalf("private data flagged: %q", got)
+	}
+	for _, mode := range []os.FileMode{0o640, 0o660} {
+		if err := os.Chmod(db, mode); err != nil {
+			t.Fatal(err)
+		}
+		got := dataPermissionIssue([]string{dir, db})
+		if !strings.Contains(got, db) {
+			t.Fatalf("mode %04o not flagged: %q", mode, got)
+		}
+	}
+	if err := os.Chmod(db, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := dataPermissionIssue([]string{dir, db}); got != "" {
+		t.Fatalf("0600 file flagged: %q", got)
+	}
+	if err := os.Chmod(dir, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if got := dataPermissionIssue([]string{dir, db}); !strings.Contains(got, dir) {
+		t.Fatalf("group-accessible data directory not flagged: %q", got)
 	}
 }

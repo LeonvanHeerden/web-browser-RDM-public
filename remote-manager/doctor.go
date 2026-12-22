@@ -179,18 +179,28 @@ func doctorEncryptionKey(dbPath string, dbExists bool) doctorCheck {
 			return doctorKeyFileCheck(p, "from ENCRYPTION_KEY_FILE")
 		}
 	}
-	p := dbPath + ".key"
-	st, err := os.Stat(p)
-	if err != nil {
+	primary, legacy := serviceEncryptionKeyPath(dbPath), dbPath+".key"
+	var p string
+	source := "from file"
+	for _, c := range []string{primary, legacy} {
+		if st, err := os.Stat(c); err == nil { // #nosec G703 -- key paths next to the operator-supplied DB_PATH
+			if st.IsDir() {
+				return check("encryption key", "fail", c+" is a directory", "Point the key file to a file, or set ENCRYPTION_KEY")
+			}
+			p = c
+			break
+		}
+	}
+	if p == "" {
 		if dbExists {
-			return check("encryption key", "fail", "no key found ("+p+" missing and ENCRYPTION_KEY not set)", "Restore the encryption key file from backup; stored passwords and keys cannot be decrypted without it")
+			return check("encryption key", "fail", "no key found ("+primary+" and "+legacy+" missing and ENCRYPTION_KEY not set)", "Restore the encryption key file from backup; stored passwords and keys cannot be decrypted without it")
 		}
 		return check("encryption key", "warn", "no key yet; one is generated on first start", "Back up the generated key apart from database backups")
 	}
-	if st.IsDir() {
-		return check("encryption key", "fail", p+" is a directory", "Point the key file to a file, or set ENCRYPTION_KEY")
+	if p == primary {
+		source = "from file (" + filepath.Join("keys", "wrm.key") + ")"
 	}
-	return doctorKeyFileCheck(p, "from file")
+	return doctorKeyFileCheck(p, source)
 }
 
 func doctorKeyFileCheck(path, source string) doctorCheck {
@@ -198,7 +208,11 @@ func doctorKeyFileCheck(path, source string) doctorCheck {
 	if err != nil {
 		return check("encryption key", "fail", "key file "+path+" is not readable", "Check permissions of the key file")
 	}
-	raw := strings.TrimSpace(string(b))
+	dec, err := decodeEncryptionKeyFile(b)
+	if err != nil {
+		return check("encryption key", "fail", "key file "+path+" cannot be decrypted on this machine", "Restore the original key file from this machine or use ENCRYPTION_KEY")
+	}
+	raw := strings.TrimSpace(string(dec))
 	valid := false
 	if dec, err := hex.DecodeString(raw); err == nil && len(dec) == 32 {
 		valid = true

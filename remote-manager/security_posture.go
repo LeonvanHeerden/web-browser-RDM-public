@@ -119,6 +119,16 @@ func securityPosture(r *http.Request) map[string]interface{} {
 	}
 	checks = append(checks, keyCheck)
 
+	// The service data directory: writable by accounts other than the service and
+	// administrators is a critical finding (plan P1).
+	if systemServiceActive() {
+		sc := postureCheck{ID: "service_data_dir", Kind: "check", Status: "ok"}
+		if issue := serviceDataPermissionIssue(); issue != "" {
+			sc.Status, sc.Value = "bad", issue
+		}
+		checks = append(checks, sc)
+	}
+
 	// Cross-origin requests.
 	checks = append(checks, postureCheck{ID: "any_origin", Kind: "check", Status: map[bool]string{true: "bad", false: "ok"}[os.Getenv("WRM_ALLOW_ANY_ORIGIN") == "1"]})
 
