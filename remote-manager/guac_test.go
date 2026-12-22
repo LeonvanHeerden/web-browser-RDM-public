@@ -46,6 +46,7 @@ type fakeGuacd struct {
 	params   map[string]string
 	received []string
 	sizes    []string
+	answer   func(el []string) []byte // extra output for an instruction from the browser
 }
 
 func startFakeGuacd(t *testing.T, dialTarget bool) *fakeGuacd {
@@ -75,7 +76,8 @@ func (f *fakeGuacd) serve(c net.Conn, dialTarget bool) {
 	if err != nil || el[0] != "select" {
 		return
 	}
-	names := []string{"VERSION_1_3_0", "hostname", "port", "username", "password", "domain", "security", "ignore-cert", "read-only"}
+	names := []string{"VERSION_1_3_0", "hostname", "port", "username", "password", "domain", "security", "ignore-cert", "read-only",
+		"disable-copy", "disable-paste", "enable-drive", "enable-printing", "enable-sftp", "drive-path", "create-drive-path"}
 	c.Write(guacEncode("args", names...))
 	params := map[string]string{}
 	for {
@@ -137,7 +139,11 @@ func (f *fakeGuacd) serve(c net.Conn, dialTarget bool) {
 		}
 		f.mu.Lock()
 		f.received = append(f.received, strings.Join(el, " "))
+		answer := f.answer
 		f.mu.Unlock()
+		if answer != nil {
+			c.Write(answer(el))
+		}
 		if el[0] == "key" {
 			c.Write(guacEncode("sync", "2000"))
 		}
