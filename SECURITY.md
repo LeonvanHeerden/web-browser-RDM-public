@@ -1,5 +1,7 @@
 # Security policy
 
+WRM is provided **as is, without any warranty**; as far as the law allows, its author is not liable for any damage arising from its use or from a flaw in it (see the *No Liability* section of the [LICENSE](LICENSE)). Each organisation is responsible for its own installation, configuration, audits and the security layers around WRM. Why and how organisations use WRM, and how they can help: [WRM Pro for organisations](docs/WRM-FOR-ORGANISATIONS.md).
+
 ## Supported versions
 
 Security fixes go into the **latest release** only. Please upgrade before you report a problem, and include the version you use (`wrm -version`, `/api/version`, or the top bar).
