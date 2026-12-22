@@ -165,12 +165,7 @@ func securityPosture(r *http.Request) map[string]interface{} {
 	}
 
 	// The key that encrypts stored secrets.
-	keyCheck := postureCheck{ID: "encryption_key", Kind: "check", Status: "ok", Value: "separate"}
-	if os.Getenv("ENCRYPTION_KEY") == "" && os.Getenv("ENCRYPTION_KEY_FILE") == "" {
-		keyCheck.Value = "next_to_database"
-		keyCheck.Status = map[bool]string{true: "warn", false: "info"}[strict]
-	}
-	checks = append(checks, keyCheck)
+	checks = append(checks, encryptionKeyPosture(li))
 
 	// The service data directory: writable by accounts other than the service and
 	// administrators is a critical finding (plan P1).
@@ -265,4 +260,35 @@ func securityPosture(r *http.Request) map[string]interface{} {
 		"rules": rules, "deviations": devList, "checks": checks, "summary": sum,
 		"version": AppVersion, "host": strings.TrimSpace(host), "generated_at": time.Now().UTC().Format(time.RFC3339),
 	}
+}
+
+// encryptionKeyPosture grades where the data key is stored. Enterprise expects a key store:
+// there a plain key on the server is a warning wherever the file lies.
+func encryptionKeyPosture(li int) postureCheck {
+	c := postureCheck{ID: "encryption_key", Kind: "check", Status: "ok"}
+	k := currentDataKey
+	if k == nil {
+		return c
+	}
+	onServer := map[bool]string{true: "warn", false: "ok"}[li == len(securityLevels)-1]
+	switch {
+	case k.Kind == keyKindKeystore:
+		c.Value = "keystore"
+		if left := plainKeyLeftovers(k.Key); len(left) > 0 {
+			c.Value, c.Count = "keystore_plain_left", len(left)
+			c.Status = map[bool]string{true: "warn", false: "info"}[li > 0]
+		}
+	case k.Kind == keyKindEnvironment:
+		// An installed service reads its environment from a file in the data directory.
+		c.Value = "environment"
+		if systemServiceActive() {
+			c.Value, c.Status = "environment_file", onServer
+		}
+	case os.Getenv("ENCRYPTION_KEY_FILE") != "" && k.Path == os.Getenv("ENCRYPTION_KEY_FILE"):
+		c.Value, c.Status = "separate", onServer
+	default:
+		c.Value = "next_to_database"
+		c.Status = map[bool]string{true: "warn", false: "info"}[li > 0]
+	}
+	return c
 }

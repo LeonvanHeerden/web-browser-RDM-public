@@ -42,6 +42,6 @@ Sistemski servis drži bazu, ključ za šifriranje, datoteku okruženja i zapise
 
 ## Dobra praksa
 - Pokrenite WRM iza HTTPS-a (ugrađeni certifikat ili reverse proxy).
-- Radite sigurnosnu kopiju baze **i** `remote_manager.db.key` odvojeno.
+- Radite sigurnosnu kopiju baze **i** `remote_manager.db.key` odvojeno ili držite ključ u spremištu ključeva: vidi *Spremište ključeva i ključ za šifriranje*.
 - Ostavite provjeru ključeva hosta uključenom i koristite vjerodajnice s dopuštenim hostovima.
 - Koristite uloge, timove i dijeljenja umjesto dijeljenja lozinki.

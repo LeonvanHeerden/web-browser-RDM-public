@@ -511,6 +511,8 @@ func main() {
 	releasePublicKey := flag.String("release-public-key", "", "with -release-verify: also trust this public `KEY` (wrm-ed25519:…)")
 	lockdownMode := flag.String("lockdown", "", "`on`, off or status: turn the lockdown on or off (only break-glass administrators can sign in, AI stopped, shares paused) and exit; a running WRM applies it within seconds")
 	lockdownReason := flag.String("lockdown-reason", "", "with -lockdown on: the `REASON` shown to everyone")
+	keystoreWrap := flag.Bool("keystore-wrap", false, "wrap the encryption key for stored secrets with the key store named by WRM_KEYSTORE (vault-transit, azure-keyvault, aws-kms), check that it can be unwrapped and exit; use -env-file with the environment of the service")
+	rotateKey := flag.Bool("rotate-encryption-key", false, "with WRM stopped: encrypt every stored secret with a new key, write the new key (or its wrapped copy) and exit; use -env-file with the environment of the service")
 	flag.StringVar(&initialSecurityLevel, "security-level", "", "`LEVEL` home, business or enterprise: the security level to start with while none was chosen yet (also with -install-service)")
 	addonLint := flag.String("addon-lint", "", "check the addon in `DIR` (or a .zip) as an install would, list what its sandbox refuses, and exit (status 1 on errors)")
 	addonLintJSON := flag.Bool("addon-lint-json", false, "with -addon-lint: print the report as JSON")
@@ -602,6 +604,12 @@ func main() {
 			log.Fatal(err)
 		}
 		return
+	}
+	if *keystoreWrap {
+		os.Exit(runKeyCommand("-keystore-wrap", keystoreWrapCLI))
+	}
+	if *rotateKey {
+		os.Exit(runKeyCommand("-rotate-encryption-key", rotateEncryptionKeyCLI))
 	}
 	if *lockdownMode != "" {
 		initDB()

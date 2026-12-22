@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"database/sql"
 	"fmt"
 	"log"
@@ -80,19 +81,29 @@ func prepareServiceData(s serviceSpec, env map[string]string) error {
 	}
 	moving := s.SourceDBPath != "" && !sameCleanPath(filepath.Dir(s.SourceDBPath), s.DataDir)
 	migrated := false
+	keystore := strings.TrimSpace(env["WRM_KEYSTORE"]) != ""
+	if keystore { // before the database is copied: a missing wrapped key stops the installation
+		copied, err := migrateServiceWrappedKey(s, env, moving)
+		if err != nil {
+			return err
+		}
+		migrated = copied
+	}
 	if moving {
 		copied, err := migrateServiceDatabase(s.SourceDBPath, s.DBPath, s.User)
 		if err != nil {
 			return err
 		}
 		migrated = migrated || copied
-		keyCopied, err := migrateServiceKey(s, moving)
-		if err != nil {
-			return err
+		if !keystore { // a leftover plain key is not copied into the new directory
+			keyCopied, err := migrateServiceKey(s, moving)
+			if err != nil {
+				return err
+			}
+			migrated = migrated || keyCopied
 		}
-		migrated = migrated || keyCopied
 	}
-	if p := strings.TrimSpace(env["ENCRYPTION_KEY_FILE"]); p != "" && (moving || s.Scope != "user") {
+	if p := strings.TrimSpace(env["ENCRYPTION_KEY_FILE"]); p != "" && !keystore && (moving || s.Scope != "user") {
 		abs, err := filepath.Abs(p)
 		if err != nil {
 			return fmt.Errorf("ENCRYPTION_KEY_FILE %s: %v", p, err)
@@ -130,6 +141,10 @@ func secureExistingServiceData(s serviceSpec, env map[string]string) error {
 	if p := strings.TrimSpace(env["ENCRYPTION_KEY_FILE"]); p != "" && pathWithinDir(p, s.DataDir) {
 		paths = append(paths, p)
 	}
+	if p := strings.TrimSpace(env["WRM_KEYSTORE_WRAPPED_FILE"]); p != "" && pathWithinDir(p, s.DataDir) {
+		paths = append(paths, p)
+	}
+	paths = append(paths, defaultWrappedKeyPath(s.DBPath))
 	for _, p := range paths {
 		fi, err := os.Stat(p) // #nosec G703 -- service data path from the service spec
 		if err != nil || fi.IsDir() {
@@ -236,6 +251,50 @@ func migrateServiceKey(s serviceSpec, moving bool) (bool, error) {
 	return true, nil
 }
 
+// migrateServiceWrappedKey copies the wrapped key file (keystore.go) into the data directory,
+// where the service can also replace it. The files with the key store login stay where they
+// are: an agent may renew them there.
+func migrateServiceWrappedKey(s serviceSpec, env map[string]string, moving bool) (bool, error) {
+	explicit := strings.TrimSpace(env["WRM_KEYSTORE_WRAPPED_FILE"])
+	src := explicit
+	if src == "" {
+		src = defaultWrappedKeyPath(s.DBPath)
+		if moving {
+			src = defaultWrappedKeyPath(s.SourceDBPath)
+		}
+	}
+	src, err := filepath.Abs(src)
+	if err != nil {
+		return false, fmt.Errorf("WRM_KEYSTORE_WRAPPED_FILE: %v", err)
+	}
+	dst := src
+	if !pathWithinDir(src, s.DataDir) && (moving || s.Scope != "user") {
+		dst = filepath.Join(s.DataDir, filepath.Base(src))
+	}
+	_, srcErr := os.Stat(src) // #nosec G703 -- wrapped key file from the service environment
+	_, dstErr := os.Stat(dst) // #nosec G703 -- destination in the service data directory
+	if srcErr != nil && dstErr != nil {
+		return false, fmt.Errorf("WRM_KEYSTORE is set, but there is no wrapped key at %s; run wrm -keystore-wrap first", src)
+	}
+	copied := false
+	if srcErr == nil && !sameCleanPath(src, dst) && !sameFileContent(src, dst) { // the same: an earlier, unfinished installation
+		if err := copyServiceFile(src, dst, s.User); err != nil {
+			return false, fmt.Errorf("copy the wrapped encryption key %s: %v", src, err)
+		}
+		copied = true
+	}
+	if explicit != "" {
+		env["WRM_KEYSTORE_WRAPPED_FILE"] = dst
+	}
+	return copied, nil
+}
+
+func sameFileContent(a, b string) bool {
+	x, errX := os.ReadFile(a) // #nosec G304 G703 -- data files of the service
+	y, errY := os.ReadFile(b) // #nosec G304 G703 -- data files of the service
+	return errX == nil && errY == nil && bytes.Equal(x, y)
+}
+
 // copyServiceFile copies one data file into the private data directory. An existing
 // destination is never overwritten.
 func copyServiceFile(src, dst, user string) error {
@@ -291,6 +350,9 @@ func serviceDataPaths() []string {
 	paths := []string{filepath.Dir(dbPath), dbPath}
 	paths = append(paths, serviceEncryptionKeyPaths(dbPath, systemServiceActive())...)
 	if p := strings.TrimSpace(os.Getenv("ENCRYPTION_KEY_FILE")); p != "" {
+		paths = append(paths, p)
+	}
+	if p := wrappedKeyPath(); keystoreEnabled() && pathWithinDir(p, filepath.Dir(dbPath)) {
 		paths = append(paths, p)
 	}
 	paths = append(paths, serviceEnvFilePath())

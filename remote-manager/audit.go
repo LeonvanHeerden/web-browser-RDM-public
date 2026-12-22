@@ -1,12 +1,14 @@
 package main
 
 import (
+	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/csv"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -188,12 +190,98 @@ func auditHash(prev, ts string, userID int, username, ip, action, target, detail
 // installation's encryption key. A copied database (or SQL write access) can no longer
 // recompute the chain without the key. The "h2:" prefix keeps old chains verifiable.
 func auditHashKeyed(prev, ts string, userID int, username, ip, action, target, details string, connID, sessionID int) string {
-	material := append(append([]byte{}, encryptionKey...), []byte("wrm-audit-chain")...)
+	return auditHashWith(auditChainKeyOf(encryptionKey), prev, ts, userID, username, ip, action, target, details, connID, sessionID)
+}
+
+// auditChainKeyOf derives the signing key of the audit chain from a data key.
+func auditChainKeyOf(dataKey []byte) []byte {
+	material := append(append([]byte{}, dataKey...), []byte("wrm-audit-chain")...)
 	key := sha256.Sum256(material)
-	mac := hmac.New(sha256.New, key[:])
+	return key[:]
+}
+
+func auditHashWith(key []byte, prev, ts string, userID int, username, ip, action, target, details string, connID, sessionID int) string {
+	mac := hmac.New(sha256.New, key)
 	b, _ := json.Marshal([]interface{}{prev, ts, userID, username, ip, action, target, details, connID, sessionID})
 	mac.Write(b)
 	return "h2:" + hex.EncodeToString(mac.Sum(nil))
+}
+
+// ─── signing keys of earlier entries ─────────────────
+//
+// A rotation of the encryption key (keyrotation.go) changes the signing key, but audit rows
+// are never rewritten. The earlier signing keys are therefore kept, each with the last entry
+// it signed and that entry's hash. An entry is checked only with the key of its own range,
+// so whoever knows an old key cannot sign new entries with it, and changing an old entry
+// with that key breaks the recorded hash. The list is one value encrypted (and thereby
+// authenticated) with the current data key: without that key the ranges cannot be changed.
+// It holds only the derived signing keys, which decrypt nothing.
+
+const auditChainKeysSetting = "audit_chain_keys"
+
+type auditChainKey struct {
+	UntilID int    `json:"until_id"` // the last audit entry this key signed
+	Head    string `json:"head"`     // the hash of the last signed entry at that time
+	Key     string `json:"key"`      // hex
+	key     []byte
+}
+
+func loadAuditChainKeys(ctx context.Context, d dbHandle, dataKey []byte) ([]auditChainKey, error) {
+	enc, err := readInternalSetting(ctx, d, auditChainKeysSetting)
+	if err != nil || enc == "" {
+		return nil, err
+	}
+	if !strings.HasPrefix(enc, encPrefix) {
+		return nil, errors.New("the record is not encrypted")
+	}
+	plain, err := decryptWith(dataKey, enc)
+	if err != nil {
+		return nil, err
+	}
+	var list []auditChainKey
+	if err := json.Unmarshal([]byte(plain), &list); err != nil {
+		return nil, err
+	}
+	for i := range list {
+		if list[i].key, err = hex.DecodeString(list[i].Key); err != nil || len(list[i].key) != sha256.Size || i > 0 && list[i].UntilID <= list[i-1].UntilID {
+			return nil, errors.New("the record is not valid")
+		}
+	}
+	return list, nil
+}
+
+// auditKeyRotated belongs to the transaction of a key rotation, after the encrypted values
+// were converted: it keeps the previous signing key for the entries so far and adds the entry
+// security.key_rotated, the first one signed with the new key. That entry carries the hash of
+// the last old one, which ties the two parts of the chain together.
+func auditKeyRotated(ctx context.Context, d dbHandle, oldKey, newKey []byte, details map[string]interface{}) error {
+	list, err := loadAuditChainKeys(ctx, d, newKey)
+	if err != nil {
+		return fmt.Errorf("the record of the earlier audit keys: %w", err)
+	}
+	var last int
+	var head string
+	if err := d.QueryRowContext(ctx, `SELECT COALESCE(MAX(id),0) FROM audit_log`).Scan(&last); err != nil {
+		return err
+	}
+	if err := d.QueryRowContext(ctx, `SELECT hash FROM audit_log WHERE hash != '' ORDER BY id DESC LIMIT 1`).Scan(&head); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	if last > 0 {
+		list = append(list, auditChainKey{UntilID: last, Head: head, Key: hex.EncodeToString(auditChainKeyOf(oldKey))})
+		enc, err := encryptWith(newKey, string(jsonMarshal(list)))
+		if err != nil {
+			return err
+		}
+		if err := writeInternalSetting(ctx, d, auditChainKeysSetting, enc); err != nil {
+			return err
+		}
+	}
+	const user, action = "cli", "security.key_rotated"
+	ts, det := time.Now().UTC().Format(time.RFC3339), string(jsonMarshal(redactDetails(details)))
+	h := auditHashWith(auditChainKeyOf(newKey), head, ts, 0, user, "", action, "", det, 0, 0)
+	_, err = d.ExecContext(ctx, `INSERT INTO audit_log (ts, username, action, details, prev_hash, hash) VALUES (?,?,?,?,?,?)`, ts, user, action, det, head, h)
+	return err
 }
 
 // createAppendOnlyTriggers makes the audit tables append-only at the database level.
@@ -407,8 +495,18 @@ type auditVerifyResult struct {
 // verifyAuditChain recomputes every hash. The oldest remaining entry is accepted as the
 // start of the chain (older entries may have been removed by the retention job).
 func verifyAuditChain() auditVerifyResult {
+	return verifyAuditChainIn(context.Background(), db, encryptionKey)
+}
+
+func verifyAuditChainIn(ctx context.Context, d dbHandle, dataKey []byte) auditVerifyResult {
 	res := auditVerifyResult{OK: true}
-	rows, err := db.Query(`SELECT id, ts, user_id, username, ip, action, target, details, conn_id, session_id, prev_hash, hash
+	// Read before the rows: the ranges of the signing keys used before a key rotation.
+	earlier, err := loadAuditChainKeys(ctx, d, dataKey)
+	if err != nil {
+		return auditVerifyResult{Reason: "the signing keys of the entries before a key rotation cannot be read: " + err.Error()}
+	}
+	current := auditChainKeyOf(dataKey)
+	rows, err := d.QueryContext(ctx, `SELECT id, ts, user_id, username, ip, action, target, details, conn_id, session_id, prev_hash, hash
 		FROM audit_log ORDER BY id`)
 	if err != nil {
 		return auditVerifyResult{Reason: err.Error()}
@@ -416,6 +514,7 @@ func verifyAuditChain() auditVerifyResult {
 	defer rows.Close()
 	prevHash := ""
 	started := false
+	part := 0 // earlier[part] is the key of the current range; len(earlier) = the current key
 	for rows.Next() {
 		var id int
 		var ts, username, ip, action, target, details, prev, h string
@@ -432,14 +531,28 @@ func verifyAuditChain() auditVerifyResult {
 		if res.FirstID == 0 {
 			res.FirstID = id
 		}
+		for ; part < len(earlier) && id > earlier[part].UntilID; part++ {
+			if started && prevHash != earlier[part].Head {
+				res.OK, res.BrokenAt, res.Reason = false, id, "the entries before the key rotation are not the ones that were there then"
+				return res
+			}
+		}
 		if started && prev != prevHash {
 			res.OK, res.BrokenAt, res.Reason = false, id, "an entry before this one was removed or changed"
 			break
 		}
-		want := auditHash(prev, ts, int(uid.Int64), username, ip, action, target, details, int(cid.Int64), int(sid.Int64))
-		if strings.HasPrefix(h, "h2:") {
-			want = auditHashKeyed(prev, ts, int(uid.Int64), username, ip, action, target, details, int(cid.Int64), int(sid.Int64))
+		want := ""
+		switch {
+		case strings.HasPrefix(h, "h2:"):
+			key := current
+			if part < len(earlier) {
+				key = earlier[part].key
+			}
+			want = auditHashWith(key, prev, ts, int(uid.Int64), username, ip, action, target, details, int(cid.Int64), int(sid.Int64))
+		case part == 0:
+			want = auditHash(prev, ts, int(uid.Int64), username, ip, action, target, details, int(cid.Int64), int(sid.Int64))
 		}
+		// After a key rotation every entry is signed: an unsigned hash (want "") is not accepted.
 		if want != h {
 			res.OK, res.BrokenAt, res.Reason = false, id, "this entry was changed"
 			break
@@ -448,6 +561,13 @@ func verifyAuditChain() auditVerifyResult {
 		prevHash = h
 		res.Checked++
 		res.LastID = id
+	}
+	if err := rows.Err(); err != nil {
+		return auditVerifyResult{Reason: err.Error()}
+	}
+	// A rotation always writes an entry of its own, so older entries are never the last ones.
+	if res.OK && started && part < len(earlier) {
+		res.OK, res.BrokenAt, res.Reason = false, res.LastID, "the entries after the key rotation were removed"
 	}
 	if res.OK && res.Unsigned > 0 {
 		res.Reason = "entries without a hash were added after the chain started (written by an older WRM version?)"

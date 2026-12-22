@@ -365,7 +365,7 @@ var serviceEnvNames = []string{"PORT", "LISTEN_ADDR", "DB_PATH", "ENCRYPTION_KEY
 
 func serviceEnvironment(dbPath string) map[string]string {
 	env := map[string]string{}
-	names := append([]string{}, serviceEnvNames...)
+	names := append(append([]string{}, serviceEnvNames...), keystoreServiceEnvNames()...)
 	for _, s := range settingSpecs {
 		if s.Alias != "" {
 			names = append(names, s.Alias)
