@@ -379,7 +379,7 @@ Left sidebar ("PRO MANAGER"):
   - **🔌 Test connection** logs in once and shows the result, latency and — for a new server — its host key fingerprint.
 - **Secrets stay on the server unless the owner asks for them.** Passwords and private keys are write-only in the form: the edit dialog shows “saved and encrypted — leave empty to keep it”, with an option to remove the saved secret. *Duplicate* copies the connection on the server.
 - **👁 Show saved login** (in *Edit connection*, or the 👁 in an empty password field) shows what the connection logs in with: its password or private key, the vault credential's user name and password (only for credentials you own), the key store key or the Bitwarden SSH key, or the path of a key file on the WRM server. You confirm with your WRM password; a domain (LDAP / Active Directory) account confirms with its directory password, and an account that only signs in through an identity provider confirms there (step-up). With *Confirm dangerous actions (step-up)* on, the 2FA code is asked as well. Every reveal is in the audit log (`connection.secret_revealed`, failed attempts `connection.secret_denied`), raises the *secret revealed* alert when it is on, counts towards the sign-in rate limit, and follows the *Allow export of passwords & keys* policy (`allow_secret_export`; administrators always can).
-- **Host key verification:** the first connection to a server remembers its SSH host key (and, for FTPS, the certificate if it is not signed by a public CA). A **changed key is refused** with a clear warning and both fingerprints; the owner of the connection (or an administrator) can accept the new key after checking it. Policy: *trust on first use* (default), *strict* (new hosts must be approved) or *off*.
+- **Host key verification:** the first connection to a server remembers its SSH host key (and, for FTPS and RDP, the certificate if it is not signed by a CA that the WRM machine trusts). A **changed key is refused** with a clear warning and both fingerprints; the owner of the connection (or an administrator) can accept the new key after checking it. Policy: *trust on first use* (default), *strict* (new hosts must be approved) or *off*.
 - **Double-click** a connection to open it: SSH opens a terminal; SFTP/FTP/FTPS open the file manager. On touch devices a single tap opens it.
 - **Right-click** a connection: *Open as Terminal / File Manager* (in a new or an existing window), *Tunnels*, *Start / Stop all tunnels*, *Add tunnel…*, *Network tools from this server…*, *Who has access (authorized_keys)…*, *Deploy SSH key…*, *Notes & runbook*, *Check ports of this host*, *Edit*, *Duplicate*, *Rename to the server's hostname*, *Share*, **Copy username**, **Copy password** (after the same confirmation as *Show saved login*; the password is never shown in the notification), **Copy IP address** (or host name), *Delete*. Web interface connections: *Open web interface*.
 - **📁 Folder** creates folders. **Drag** connections onto a folder to move them, or onto *"↓ Drop here"* to move them back to the root. Right-click a folder to *Share* or *Delete* it (its connections move to the root), or **Folder settings…** to rename it and give it a **default jump host** and a **default proxy**: its connections — also new ones and the ones moved into it — use them unless they choose their own (⤳ after the folder name). Export and import keep the defaults.
@@ -744,25 +744,35 @@ Windows servers (RDP), Linux desktops and KVM/IPMI consoles (VNC) and old networ
 
 | Where WRM runs | Install guacd |
 |---|---|
-| Debian / Ubuntu | `sudo apt install guacd` (listens on 127.0.0.1:4822) |
+| Debian / Ubuntu | `sudo apt install guacd` (listens on 127.0.0.1:4822). The package can be older than 1.6.0; the Docker image is the safer choice |
 | Docker | `docker compose up -d` — `docker-compose.yml` contains a `guacd` service that shares WRM's network |
-| Any Linux with Docker | `docker run -d --name guacd --network host --restart unless-stopped guacamole/guacd` |
-| Windows / macOS | **nothing by hand:** WRM starts the official guacd container in Docker Desktop when `guacd_address` is local (`127.0.0.1:4822`). Docker Desktop must use **Linux containers**. Install/start it; otherwise run guacd on a Linux machine and set `guacd_address`. |
+| Any Linux with Docker | `docker run -d --name guacd --network host --restart unless-stopped --cap-drop=ALL --security-opt=no-new-privileges:true guacamole/guacd:1.6.0 -b 127.0.0.1` (without `-b 127.0.0.1` it would listen on every address of the machine) |
+| Windows / macOS | **nothing by hand:** WRM starts the official guacd container in Docker Desktop when `guacd_address` is local (`127.0.0.1:4822`). Docker Desktop must use **Linux containers**. Install/start it; otherwise run guacd on a Linux machine and set `guacd_address`. WRM also replaces its container when a new WRM needs a newer guacd, once no desktop is open |
 
-*Admin panel → Overview* shows whether guacd answers (and its version); *Test connection* on an RDP/VNC connection checks the server's port **and** guacd.
+**Use guacd 1.6.0 or later.** Versions up to 1.5.5 have a known security hole ([CVE-2024-35164](https://www.openwall.com/lists/oss-security/2025/07/01/2): a Telnet server can run code in guacd), and WRM cannot tell them which RDP certificate to accept. The compose file and WRM's own container use 1.6.0, pinned by digest. A container `wrm-guacd` that `-setup-guacd` made on Linux is updated by running `-setup-guacd` again.
+
+*Admin panel → Overview* shows whether guacd answers and warns about an old version (so do *Diagnostics* and `wrm doctor`); *Test connection* on an RDP/VNC connection checks the server's port, the RDP certificate **and** guacd.
 
 **Connections:** choose protocol **RDP**, **VNC** or **Telnet**, host (default ports 3389, 5900, 23), user, password and optionally a jump host. **🖥 Remote desktop options**:
 
-- **RDP:** domain, security (automatic, NLA, TLS, RDP, Hyper-V console), keyboard layout of the server, what happens when the window is resized (adapt the desktop size, reconnect, or keep and scale), colors, start program, accept the server certificate, console (admin) session, sound, clipboard, wallpaper, **RD Gateway** (host, port, user, domain).
+- **RDP:** domain, security (automatic, NLA, TLS, RDP, Hyper-V console), keyboard layout of the server, what happens when the window is resized (adapt the desktop size, reconnect, or keep and scale), colors, start program, accept any certificate, console (admin) session, sound, clipboard, wallpaper, **RD Gateway** (host, port, user, domain).
 - **VNC:** colors, local or remote mouse pointer, view only, clipboard.
 - **Telnet:** font size, colors, login and password prompt patterns (for automatic login).
+
+**Certificate of an RDP server:** WRM checks it before guacd connects, like an SSH host key. A certificate that is valid for the name passes; another one, which is what Windows makes for itself, is remembered at the first connection, and guacd may then accept only this one. When it changes, the window shows both fingerprints: an administrator can accept the new one, for example after Windows renewed it. The policy `host_key_policy` applies (*strict*: also the first one needs approval).
+
+- New connections check the certificate. Connections made before v14.54.0 keep their choice, which was **Accept any certificate**: turn it off in *Remote desktop options* to check them too.
+- With the check on, *Security: Automatic* uses what the server offers, NLA or TLS, and never the old RDP security, which has no certificate. *Security: RDP* connects without a check.
+- WRM must reach the server itself. If only guacd can, or several servers answer under one name (a farm, a connection broker), turn on *Accept any certificate*.
+- Behind an **RD Gateway** WRM checks the certificate of the gateway. guacd remembers the one of the server in its own container until that is replaced; *Security: Automatic* means NLA there. The certificate of a Hyper-V console is also remembered by guacd, not by WRM.
+- guacd before 1.6.0 cannot compare certificates: WRM still checks before it connects, but not the connection of guacd itself. Behind a gateway such a guacd refuses self-signed certificates.
 
 **Working in a desktop window:**
 
 - **Double-click** the connection (or right-click → *Open remote desktop*). The window shows the remote screen, scaled to fit; **⤢ Fit** switches to 1:1 with scroll bars, **⛶** to full screen. With RDP the remote desktop adapts its size to the window.
 - **Keyboard and mouse** go to the remote computer while the window has the focus (click it). **Ctrl+Alt+Del** has its own button.
 - **Clipboard:** when the policy `desktop_clipboard` **and** the connection's **Clipboard** switch (dialog or desktop toolbar; on by default, applies on the next connect) are on, text copied on the remote computer appears in WRM's clipboard panel and in your clipboard; **Clipboard** sends text to the remote clipboard. **Type** types text as keystrokes — for login screens, BIOS/iDRAC consoles and other places without a clipboard.
-- **File transfer (RDP):** with the policy `desktop_file_transfer` and the connection's **File transfer** switch (off by default) on, the remote computer shows a drive for files and a PDF printer. Transfers are logged with size and SHA-256. The files stay in `/tmp/wrm-drive-*` on the guacd machine until you delete them.
+- **File transfer (RDP):** with the policy `desktop_file_transfer` and the connection's **File transfer** switch (off by default) on, the remote computer shows a drive for files and a PDF printer. Transfers are logged with size and SHA-256. On the guacd machine the files lie in `/tmp/wrm-drive-*`. WRM deletes the folder when the session ends, if guacd runs on the same computer as a user whose files WRM may delete, or in WRM's own container; the compose service deletes folders that are older than a day. For any other guacd add a rule for systemd-tmpfiles on its machine: `echo 'e /tmp/wrm-drive-* - - - 1d' | sudo tee /etc/tmpfiles.d/wrm-drive.conf` (with `PrivateTmp=yes` in its service the files go when guacd restarts).
 - **Sound** from RDP plays in the browser only when the connection opts in (`audio=true`); it is off by default.
 - If the server asks for credentials that are not stored (e.g. an empty password), WRM asks for them.
 - **↻** reconnects; the tab and the window show the connection state.
@@ -1782,7 +1792,7 @@ Personal preferences are stored per browser; everything security-related is stor
 - **Security policies:** registration, required 2FA, password length, lockout, session idle/maximum time, host-key policy, server key files, server-side upload limit, secret export, guest links, chat file size, audit log on/off and retention, session recording (on/off, keystrokes, retention, size limit), **broadcast input**, **live status** (on/off, interval, checks through jump hosts), **SSH tunnels** (on/off, who may use them, listening on network addresses, remote forwarding, idle stop), **proxies** (who may define them).
 - **Notifications:** notification channels (e-mail, Telegram, Slack / Mattermost / Rocket.Chat, Teams, Discord, ntfy, Gotify, Pushover, webhook) with *Send test*, last delivery and error; notifications on/off and the minimum interval.
 - **Voice & network:** voice on/off, participants per call, built-in TURN relay (port, public IP, host name, relay ports, private networks), additional STUN/TURN servers.
-- **Host keys:** remembered SSH host keys and FTPS certificates; forget an entry after a server was reinstalled.
+- **Host keys:** remembered SSH host keys and certificates (FTPS, RDP as `rdp://`, RD Gateway as `rdgw://`, BMC); forget an entry after a server was reinstalled.
 - **Audit log:** searchable and filterable (event type, user, date range), linked to sessions, **CSV export**, **Verify integrity** (hash chain).
 - **AI assistant:** organisation providers, AI sessions with transcripts, replay and *Kill*, usage per user (turn the assistant off for a user), the kill switch and the AI policies.
 - **AI connections:** AI apps connected over MCP (revoke one or all), registered OAuth apps and the MCP policies.
@@ -2170,7 +2180,7 @@ Medium runtime settings (introduced in v12.4.3b):
 | `login_max_failures` | `10` | account lock (15 min) after this many wrong passwords |
 | `session_idle_hours` | `168` | sign out after inactivity |
 | `session_max_days` | `30` | maximum session age |
-| `host_key_policy` | `tofu` | `tofu` / `strict` / `off` |
+| `host_key_policy` | `tofu` | `tofu` / `strict` / `off`: SSH host keys, and the certificates of FTPS, BMC and RDP servers |
 | `allow_server_keys` | `0` | allow *Key file* / *Auto* for non-admins |
 | `max_upload_mb` | `0` | server-side upload limit per file (0 = unlimited) |
 | `allow_secret_export` | `1` | allow users to export their secrets, export private keys of the key store and show vault passwords (after re-entering the password) |
@@ -2514,7 +2524,7 @@ See also **[SECURITY.md](SECURITY.md)** (how to report vulnerabilities, hardenin
 - **Sessions:** 256-bit random tokens in HttpOnly/SameSite cookies (`Secure` over HTTPS), stored hashed; idle and absolute expiry; device list and remote sign-out.
 - **Secrets at rest:** AES-256-GCM with a random per-installation key (or your own) — connection passwords and keys, the SSH key store and the credentials vault. Secrets are **never sent to the browser** — not to share recipients, not to users a credential is shared with — except when their owner explicitly exports or shows them after entering the account password again (policy `allow_secret_export`, audited). The database and key files are created with mode `0600`.
 - **Web security:** CSRF protection (custom request header + Origin check on every state-changing API call), WebSocket origin check, strict **Content-Security-Policy** (no external scripts, `frame-ancestors 'none'`), `X-Frame-Options`, `nosniff`, `Referrer-Policy: no-referrer` (share tokens never leak via Referer), `Permissions-Policy`, HSTS on HTTPS, request-size limits, no directory listings, all assets served locally (no CDN / supply-chain dependency at runtime).
-- **SSH & FTPS:** host keys verified (TOFU/strict); FTPS certificates validated against public CAs or pinned. Server-side key files are admin-only by default.
+- **SSH & FTPS:** host keys verified (TOFU/strict); FTPS and RDP certificates validated against public CAs or pinned. Server-side key files are admin-only by default.
 - **WRM SSH CA:** the CA private key is generated on the server, encrypted at rest with the same key as other secrets and never returned by an API or written to the audit log or server log. Certificates are signed for an in-memory ed25519 key only, with `permit-pty` always, `permit-port-forwarding` only when tunnels are allowed for that user, and never agent/X11/user-rc forwarding. Create, rotate, retire and install need an administrator and step-up; audit records carry serial, key ID, principals, connection and validity only. The install helper verifies `sshd -t` before reloading and restores previous files on failure.
 - **Sharing:** four roles enforced server-side on every file operation, terminal and room action; members-only / signed-in / guest modes; signed password cookies (invalidated when the password changes); expiry, pause and link rotation; bans; immediate revocation of open terminals and room connections.
 - **Collaboration:** server-assigned identities, per-client send queues (a slow client cannot stall a room), message rate limits and size limits, terminal data only to watchers, keystrokes only to the granting sharer, file downloads never rendered inline.
@@ -2526,7 +2536,7 @@ See also **[SECURITY.md](SECURITY.md)** (how to report vulnerabilities, hardenin
 - **Out-of-band management:** BMC passwords are encrypted (or come from the vault, with its host rules); Redfish certificates are pinned on first use, ipmitool gets the password in its environment (`-E`) — on a jump host through stdin, never on a command line; power actions and consoles are audited and limited to the connection's owner; serial ports are an administrator feature by default.
 - **Inventory import:** files are parsed in memory (CSV, or `.xlsx` read with size limits) and never stored. NetBox is called from the WRM server over HTTP(S) with your token; redirects and pagination links to another server are refused, responses are size-limited, and a remembered token is stored encrypted and never returned to the browser.
 - **SSH keys & vault:** private keys and vault passwords are encrypted at rest and used only on the server. Keys go to servers on stdin of a POSIX `sh` script (never on a command line); `authorized_keys` is changed in place, keeping other lines, permissions and SELinux contexts; WRM refuses to remove the key it logs in with. Shared credentials are usable but never readable by the people they are shared with; a host list limits where they can be sent (target and, for them, jump hosts). Rotation is all-or-nothing with a pre-flight check, verification of every new login and rollback; passwords are scrubbed from `passwd` output and never logged.
-- **Remote desktop:** WRM does the guacd handshake with the stored credentials (never sent to the browser) and forwards only display and allow-listed input instructions; jump-host tunnels for guacd listen on loopback and live only as long as the session; sessions are audited and recorded.
+- **Remote desktop:** WRM does the guacd handshake with the stored credentials (never sent to the browser) and forwards only display and allow-listed input instructions; jump-host tunnels for guacd listen on loopback and live only as long as the session; the certificate of an RDP server is checked; sessions are audited and recorded.
 - **Live status:** checks are plain TCP connections from the WRM server (no credentials, except optional checks through jump hosts with the jump host's own saved login); users only see the states of their own connections.
 - **Tunnels & jump hosts:** every hop is authenticated and host-key-verified; tunnels belong to the owner of the connection (only the owner starts them; administrators can stop any); listen on `127.0.0.1` by default; ports below 1024 refused; network addresses and remote forwards only for administrators (policies); a tunnel can be turned off globally or limited to administrators; every start/stop/error is audited with the traffic. A tunnel port on a network address is **not** protected by WRM sign-in — treat it like an open port of that machine.
 - **Proxies:** proxy passwords are encrypted, never sent to the browser and not shown to grantees; a proxy shared with a password is never reached through the grantee's own jump hosts; WRM tunnel proxies cannot be shared; IPMI / SOL never bypass a proxy silently (refused). Creation, changes, grants and tests are audited (`proxy.*`) and every session records its route.
@@ -2544,7 +2554,7 @@ See also **[SECURITY.md](SECURITY.md)** (how to report vulnerabilities, hardenin
 - IPMI needs `ipmitool` (on the WRM server or the jump host); Serial-over-LAN on the WRM server and serial ports need WRM on Linux. Power actions go to one server at a time.
 - Inventory import reads `.xlsx` and CSV, not old `.xls`; NetBox sync updates and reports, but never deletes connections.
 - Password rotation works for SSH logins that may run `passwd` (Linux, BSD, macOS) — not for Windows/RDP, network devices or IPMI. *Who has access* shows `~/.ssh/authorized_keys` of the login user only.
-- RDP, VNC and Telnet need **guacd** next to WRM (see [Remote desktop](#remote-desktop-rdp-vnc-telnet)); file transfer and printer redirection of RDP are not offered.
+- RDP, VNC and Telnet need **guacd** next to WRM (see [Remote desktop](#remote-desktop-rdp-vnc-telnet)); file transfer and the PDF printer of RDP are off by default.
 - The AI assistant works with SSH and SSH-backed SFTP connections (not RDP / VNC / Telnet or BMC consoles), runs non-interactive commands only (no editors, pagers or password prompts), and its read-only classifier is deliberately strict: a harmless command it does not know needs an approval. Consumer chat subscriptions (Claude.ai, ChatGPT) cannot be used; desktop AI apps over MCP come with v12.1.0.
 - AI connections (MCP) work with the user's **own** SSH connections (not connections shared with them); OAuth access is not refreshed — when it expires the user approves the app again. `/mcp` offers no standalone event stream (GET) and no resumption of an interrupted stream; a call interrupted while it waits for an approval is cancelled.
 - No **SAML 2.0, Kerberos/SPNEGO or passkeys/WebAuthn** yet. Directory sign-in supports OpenID Connect (Microsoft Entra ID, Okta, Keycloak, Google and other OIDC providers), LDAP / Active Directory and SCIM provisioning; local accounts support 2FA.
@@ -2747,7 +2757,7 @@ Connections have `jump_id` (jump host connection id or `null`) and `web_path`; l
 
 | Endpoint | Description |
 |---|---|
-| `/ws/desktop?id&width&height&dpi&tz[&share_token]` | WebSocket (subprotocol `guacamole`) for an RDP/VNC/Telnet connection. WRM does the guacd handshake; the browser then exchanges Guacamole instructions (display ← / input →). First message: the tunnel id; then `wrm-session` (session id, recorded, route) |
+| `/ws/desktop?id&width&height&dpi&tz[&share_token]` | WebSocket (subprotocol `guacamole`) for an RDP/VNC/Telnet connection. WRM does the guacd handshake; the browser then exchanges Guacamole instructions (display ← / input →). First message: the tunnel id; then `wrm-session` (session id, recorded, route). `wrm-hostkey` (kind, host, type, expected, fingerprint, may accept) before an error: the certificate of the RDP server is unknown or changed, see `POST /api/hostkeys/accept` |
 | `GET /api/recordings/{id}/guac[?download=1]` | Recording of a remote desktop session (Guacamole protocol stream) |
 
 Connections of type RDP/VNC/TELNET have `options` (see [Remote desktop](#remote-desktop-rdp-vnc-telnet)); sessions in `/api/recordings` have `protocol` and `recording.format` (`asciicast-v2+gzip` or `guacamole+gzip`).
@@ -3141,6 +3151,7 @@ remote-manager/
   audit.go        audit log (hash chain, append-only triggers), CSV export, integrity check, retention
   recording.go    terminal sessions, asciicast recorder, file transfer log, recordings & transfers API
   hostkeys.go     SSH host key verification (TOFU/strict), FTPS certificate pinning
+  desktop_cert.go  certificate check of RDP servers: negotiation, pin, parameters for guacd
   shares.go       sharing model: access modes, roles, members, participants, authorization
   share_team.go   team management of shares: members edit connections/folders, start/stop and edit tunnels
   collab.go       collaboration rooms: presence, chat, terminal sharing, control, voice signalling, moderation
@@ -3251,11 +3262,18 @@ remote-manager/
   credentials.go  credentials vault: sharing, host lists, password rotation
   guac.go         remote desktop: guacd handshake, relay, recording (RDP / VNC / Telnet)
   desktop_sandbox.go  clipboard and file transfer of remote desktops: effective switches, instruction filter, upgrade rule
+  desktop_drive.go  deletes the files of RDP sessions on guacd's machine
   helpers.go      origin check, login rate limiting, shared helpers
   v1451_device_trust_test.go    device trust: posture states, authorization request for Entra and other providers, sign-in without the required context refused
   v1452_keystore_test.go         key store (fake Vault, Azure, AWS), fail closed, key rotation with interruptions, audit chain across rotations
   v1452_keystore_backup_test.go  protected backups with a key store and after a rotation
   v1453_rotation_list_test.go    the rotation list names every kind of secret and never a value; audit entries of wrm commands
+  v1454_files_test.go, v1454_files_limits_test.go  deleting links, copying onto the same file, listings and requests without an end
+  v1454_files_net_test.go, v1454_files_turn_test.go  targets of desktops and network tools, public_only addresses, TURN relay
+  v1454_files_child_test.go      environment and time limits of the programs WRM starts
+  v1454_files_desktop_test.go    RDP certificates against a fake server
+  v1454_files_guacd_test.go      update of the guacd container, old versions, files of RDP sessions
+  db_swap_test.go                helper: a test with a database of its own waits for the work of earlier tests
   v1450_desktop_sandbox_test.go  desktop clipboard and file transfer: upgrade rule, guacd parameters, refused streams, owner, member and guest sessions
   v1449_backup_test.go    protected backups: snapshot under writes, encryption round trip, tampered file and wrong identity, database in use, audit chain, Object Lock headers, delete probe, posture, schedule, report token
   v1449_ssh_ca_policy_test.go  WRM SSH CA: who gets a certificate for which server account, shared connections
@@ -3514,7 +3532,8 @@ For v12.4.4, **AI missing/unavailable** is diagnosed in Settings → AI assistan
 | *rotation incomplete* | Some servers have the new password and could not be changed back: *Show* reveals both; set the servers to one of them, then save it with *Edit* |
 | *credential … is shared for hosts matching …: the jump host … does not match* | The credential's owner limited it to some hosts: the jump hosts of your connection must match the list too (ask the owner to add the bastion) |
 | Remote desktop: *guacd … is not reachable* | Install and start guacd on the WRM machine (`apt install guacd` or the Docker image) or set `guacd_address`. *Admin panel → Overview* shows its state |
-| RDP: *login failed* / black screen and disconnect | Check user, password and **domain**; try *Security: NLA* or *TLS*; older servers need *RDP*. Accept the server certificate (option) for self-signed certificates |
+| RDP: *login failed* / black screen and disconnect | Check user, password and **domain**; try *Security: NLA* or *TLS*; older servers need *RDP* |
+| RDP: *Server certificate changed* / *cannot read the certificate* / *cannot reach … to check its certificate* | Windows makes a new certificate when its own expires: compare the fingerprint (the command is in Help → *Remote desktop*) and let an administrator accept it. If only guacd reaches the server, or several servers share the name, turn on *Accept any certificate* in the remote desktop options |
 | RDP: wrong characters when typing | Set the **keyboard layout** to the server's layout (or *Unicode*) |
 | Remote desktop stays on "Connecting…" or says guacd does not answer | guacd must be running: with Docker Desktop, check that Docker is running and **not paused**. If guacd answers but the target does not, check from where guacd runs: `docker run --rm busybox nc -zv -w 3 <host> 3389`; a host name that only Windows resolves (hosts file, NetBIOS) is unknown inside the container, use the IP |
 | RDP: "Server refused connection" / "server unreachable" | guacd could not open the RDP session: check address and firewall, that Remote Desktop is on, and try another *Security* mode (NLA, TLS, RDP) in the connection's remote desktop options |

@@ -4,7 +4,7 @@ title: Remote desktop, consoles and BMC
 section: Basics
 order: 40
 summary: RDP, VNC and Telnet in the browser, out-of-band management (iDRAC, iLO, IPMI) and serial consoles.
-keywords: rdp, vnc, telnet, remote desktop, windows, guacd, guacamole, clipboard, copy, paste, file transfer, drive, print, bmc, idrac, ilo, ipmi, redfish, power, serial, console, kvm
+keywords: rdp, vnc, telnet, remote desktop, windows, guacd, guacamole, clipboard, copy, paste, file transfer, drive, print, certificate, fingerprint, nla, bmc, idrac, ilo, ipmi, redfish, power, serial, console, kvm
 ui: .guac-wrap, #modal-bmc
 open: new_connection
 ---
@@ -14,7 +14,20 @@ Create a connection with protocol RDP, VNC or Telnet and double-click it. The sc
 These protocols need **guacd** (the Apache Guacamole proxy) next to WRM:
 - Docker/compose: it is already included.
 - Linux: install the `guacd` package or run its container; Windows and macOS: `wrm -setup-guacd` starts it in Docker Desktop.
+Use guacd 1.6.0 or later: older versions have a known security hole. **Admin → Overview** warns about an old one, and WRM replaces its own container by itself.
+
 If a desktop does not open, the window says whether guacd is missing or the server refused the login.
+
+## Certificate of an RDP server
+A new RDP connection checks that it reaches the right server. WRM remembers the server's certificate at the first connection and refuses another one later. A certificate from an authority that the WRM machine trusts passes without that.
+- **Server certificate changed:** Windows makes a new certificate when its own expires, and so does a reinstalled server. Compare the fingerprint, then an administrator chooses **Trust this certificate**. This PowerShell command shows it on the server:
+```
+Get-ChildItem 'Cert:\LocalMachine\Remote Desktop' | % { 'SHA256:' + [Convert]::ToBase64String([Security.Cryptography.SHA256]::Create().ComputeHash($_.RawData)).TrimEnd('=') }
+```
+- **Accept any certificate** in the connection's **Remote desktop options** turns the check off. Connections from before v14.54.0 have it on; turn it off there so that they are checked too.
+- Turn it on when only guacd can reach the server, or when several servers answer under one name.
+- With **Security: Automatic** WRM uses NLA or TLS. The old **RDP** security has no certificate, so nothing can be checked with it.
+- Behind an RD Gateway WRM checks the gateway, and guacd remembers the server's certificate by itself.
 
 ## Out-of-band management (BMC)
 In a connection: **Edit → ⚡ Out-of-band management**. Choose **Redfish** (iDRAC, iLO, XClarity, Supermicro, OpenBMC) or **IPMI**, the BMC address and a login (or a shared credential). Then right-click the connection → **Management**: power on, off and restart, health, inventory and the **serial console**, also when the operating system does not answer. WRM reaches the BMC through the connection's jump host when needed.
@@ -36,7 +49,7 @@ Files need the administrator's rule **Remote desktop file transfer** (`desktop_f
 - The remote desktop then has a drive named **WRM**. **📤 File** in the toolbar puts files on it.
 - Copy a file to the drive's **Download** folder on the remote desktop and the browser downloads it. The printer **WRM PDF** sends a document to the browser as a PDF.
 - Files up to `max_upload_mb` can be sent. Every transfer is listed under **Admin → File transfers** with its size and SHA-256.
-- Each session gets its own empty drive, in `/tmp` on the machine that runs guacd. WRM does not delete these folders; clean them there when the content is sensitive.
+- Each session gets its own empty drive, in `/tmp` on the machine that runs guacd. WRM deletes it when the session ends if guacd runs on the same computer or in WRM's container; with Docker Compose it goes after a day. When guacd runs elsewhere, the administrator has to clean it there (README, *File transfer*).
 - VNC and Telnet have no file transfer. For an SSH server use the file manager.
 
 ## Sound
