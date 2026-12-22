@@ -9251,7 +9251,7 @@ function renderTree() {
       groupLabel.innerHTML = `<span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${esc(sh.name)}">🤝 ${esc(sh.name || 'Share')} <span style="color:var(--text3);font-weight:500;">· ${esc(sh.owner_username || '')}</span></span>`
         + (sh.locked ? '<span class="pill warn" title="' + esc(t('share_locked_hint')) + '">🔒</span>' : roleBadge(sh.role))
         + (!sh.locked && typeof shareTeamGroupButtons === 'function' ? shareTeamGroupButtons(sh) : '')
-        + `<button class="icon-btn" style="padding:2px 5px;font-size:11px;" title="${esc(t('open_room'))}" onclick="openShareRoom('/share#${encodeURIComponent(sh.token)}')">↗</button>`;
+        + `<button class="icon-btn" style="padding:2px 5px;font-size:11px;" title="${esc(t('open_room'))}" onclick="openShareRoom(${jsq('/share#' + encodeURIComponent(sh.token))})">↗</button>`;
       wrap.appendChild(groupLabel);
       if (sh.locked) {
         const hint = document.createElement('div');
@@ -12149,7 +12149,7 @@ function renderAdminMail() {
   document.getElementById('admin-body').innerHTML = `
     <div class="hint-box">${esc(t('mail_intro'))}</div>
     <div class="adm-h">${esc(t('mail_provider'))}</div>
-    <div style="display:flex;gap:6px;flex-wrap:wrap;">${(d.presets || []).map(p => `<button type="button" class="btn-sec btn-sm mail-preset ${p.id === m.preset ? 'active' : ''}" data-p="${esc(p.id)}" onclick="mailPresetPick('${esc(p.id)}')">${esc(t('mail_p_' + p.id))}</button>`).join('')}</div>
+    <div style="display:flex;gap:6px;flex-wrap:wrap;">${(d.presets || []).map(p => `<button type="button" class="btn-sec btn-sm mail-preset ${p.id === m.preset ? 'active' : ''}" data-p="${esc(p.id)}" onclick="mailPresetPick(${jsq(p.id)})">${esc(t('mail_p_' + p.id))}</button>`).join('')}</div>
     <div class="setting-desc" id="mail-preset-help" style="margin:6px 0 10px;">${esc(t('mail_help_' + (m.preset || 'custom')))}</div>
     <input type="hidden" id="mail-preset" value="${esc(m.preset || 'custom')}">
     <label class="check-row"><input type="checkbox" id="mail-enabled" ${m.enabled ? 'checked' : ''}> <span>${esc(t('mail_enabled'))}</span></label>
@@ -14487,7 +14487,7 @@ function renderVault() {
         <button class="btn-sm" onclick="openKeyDeploy(${k.id}, 'deploy')">🚀 ${esc(t('vk_deploy'))}</button>
         <button class="btn-sec btn-sm" onclick="openKeyDeploy(${k.id}, 'revoke')">✂ ${esc(t('vk_revoke'))}</button>
         <button class="btn-sec btn-sm" onclick="copyText(${jsq(k.public_key)})">📋 ${esc(t('vk_copy_pub'))}</button>
-        <button class="btn-sec btn-sm" onclick="location.href='/api/keys/${k.id}/public'">⬇ .pub</button>
+        <button class="btn-sec btn-sm" onclick="location.href=${jsq('/api/keys/' + k.id + '/public')}">⬇ .pub</button>
         ${k.has_private && pol.secret_export ? `<button class="btn-sec btn-sm" onclick="exportKey(${k.id})">🔓 ${esc(t('vk_export'))}</button>` : ''}
         <button class="btn-sec btn-sm" onclick="setKeyCert(${k.id})" title="${esc(t('vk_cert_h'))}">📜 ${esc(t('vk_cert'))}</button>
         <button class="btn-sec btn-sm" onclick="renameKey(${k.id})" title="${esc(t('rename_plain'))}">✏</button>

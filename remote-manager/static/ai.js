@@ -1233,8 +1233,8 @@ Object.assign(LANGS.hr, {
         : isWrite ? diffHTML(a.diff) + `<details><summary>✏️ ${esc(t('ai_edit'))}</summary><textarea id="ai-ed-${id}-${esc(a.id)}">${esc(a.content)}</textarea></details>`
         : `<textarea id="ai-ed-${id}-${esc(a.id)}" spellcheck="false">${esc(a.command)}</textarea>`}
       <div class="ai-acts"><input type="text" id="ai-nt-${id}-${esc(a.id)}" placeholder="${esc(t('ai_note_ph'))}">
-        <button class="btn-sm" onclick="wrmAI.decide(${id}, '${esc(a.id)}', true, ${isWrite})">✓ ${esc(t('ai_approve'))}</button>
-        <button class="btn-sec btn-sm" onclick="wrmAI.decide(${id}, '${esc(a.id)}', false, ${isWrite})">✕ ${esc(t('ai_deny'))}</button></div>`;
+        <button class="btn-sm" onclick="wrmAI.decide(${id}, ${jsq(a.id)}, true, ${isWrite})">✓ ${esc(t('ai_approve'))}</button>
+        <button class="btn-sec btn-sm" onclick="wrmAI.decide(${id}, ${jsq(a.id)}, false, ${isWrite})">✕ ${esc(t('ai_deny'))}</button></div>`;
     tick(id); scrollEnd(id); pendingBar(id); indicators();
     if (window.wrmAiAlert) wrmAiAlert('approval', (a.tool || '') + ' · ' + (a.command || a.path || a.transfer || ''), 'approval-' + a.id);
   }
@@ -1252,9 +1252,9 @@ Object.assign(LANGS.hr, {
     el.innerHTML = `<b>⏳ ${esc(t('ai_pending'))}</b>
       <span class="ai-pend-w" title="${esc(what)}">${esc(a.tool || '')} · ${esc(what)}</span>
       ${list.length > 1 ? `<span class="pill">${esc(tf('ai_pending_more', {n: list.length - 1}))}</span>` : ''}
-      <button class="btn-sm" onclick="wrmAI.decide(${id}, '${esc(a.id)}', true, ${isWrite})">✓ ${esc(t('ai_approve'))}</button>
-      <button class="btn-sec btn-sm" onclick="wrmAI.decide(${id}, '${esc(a.id)}', false, ${isWrite})">✕ ${esc(t('ai_deny'))}</button>
-      <button class="btn-sec btn-sm" onclick="wrmAI.pendingDetails(${id}, '${esc(a.id)}')">${esc(t('ai_pending_details'))}</button>`;
+      <button class="btn-sm" onclick="wrmAI.decide(${id}, ${jsq(a.id)}, true, ${isWrite})">✓ ${esc(t('ai_approve'))}</button>
+      <button class="btn-sec btn-sm" onclick="wrmAI.decide(${id}, ${jsq(a.id)}, false, ${isWrite})">✕ ${esc(t('ai_deny'))}</button>
+      <button class="btn-sec btn-sm" onclick="wrmAI.pendingDetails(${id}, ${jsq(a.id)})">${esc(t('ai_pending_details'))}</button>`;
   }
 
   function pendingDetails(id, aid) {
@@ -1603,7 +1603,7 @@ Object.assign(LANGS.hr, {
     const run = AW.run;
     const can = o.can_manage && !(run && run.status === 'running');
     const stepRow = (i, st) => {
-      const act = o.can_manage ? `<button class="btn-sm" ${can ? '' : 'disabled'} onclick="wrmAI.awOllAct('${st.id}')">${esc(t('aiw_o_do_' + st.id))}</button>` : '';
+      const act = o.can_manage ? `<button class="btn-sm" ${can ? '' : 'disabled'} onclick="wrmAI.awOllAct(${jsq(st.id)})">${esc(t('aiw_o_do_' + st.id))}</button>` : '';
       const pull = st.id === 'pull' ? `<input type="text" id="aiw-ollmodel" value="${esc(AW.pullModel != null ? AW.pullModel : 'qwen2.5-coder:7b')}" placeholder="${esc(t('aiw_o_model_ph'))}" oninput="wrmAI.awPullModel(this.value)" autocomplete="off" style="max-width:260px;">` : '';
       return `<div style="margin:8px 0;"><div><b>${esc(t('aiw_o_s_' + st.id))}</b></div>
         <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;"><code class="mono" style="flex:1;min-width:200px;overflow-x:auto;white-space:nowrap;">${esc(st.command)}</code>
@@ -1669,8 +1669,8 @@ Object.assign(LANGS.hr, {
     if (stage === 'aiw_s_pick') {
       const kinds = AW.scope === 'user' && cfg ? (cfg.provider_kinds || KINDS) : KINDS;
       const list = AIW_PRESETS.filter(x => kinds.includes(x.kind));
-      body = `<div class="ai-see">${esc(t('aiw_pick'))}</div><div class="ai-wgrid">${list.map(x => `<button class="btn-sec" onclick="wrmAI.awPick('${x.id}')">${esc(t('aiw_p_' + x.id))}</button>`).join('')}
-        <button class="btn-sec" onclick="wrmAI.editProv('${AW.scope}', 0)">${esc(t('aiw_p_advanced'))}</button></div>`;
+      body = `<div class="ai-see">${esc(t('aiw_pick'))}</div><div class="ai-wgrid">${list.map(x => `<button class="btn-sec" onclick="wrmAI.awPick(${jsq(x.id)})">${esc(t('aiw_p_' + x.id))}</button>`).join('')}
+        <button class="btn-sec" onclick="wrmAI.editProv(${jsq(AW.scope)}, 0)">${esc(t('aiw_p_advanced'))}</button></div>`;
     } else if (stage === 'aiw_s_ollama') {
       if (!AW.oll) awOllLoad();
       body = `<div class="ai-see">${esc(t('aiw_o_intro'))}</div>${awOllamaBody()}`;

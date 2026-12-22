@@ -703,9 +703,9 @@ Object.assign(LANGS.hr, {
           <b>${esc(d.name || d.id)}</b> ${d.version ? pill(d.version) : ''}
           ${(d.capabilities || []).map(c => pill(c)).join(' ')}
           <span style="flex:1;"></span>
-          <button class="btn-sec btn-sm" onclick="wrmAddons.draftDiff('${esc(d.id)}')">${esc(t('add_draft_diff'))}</button>
-          <button class="btn-sec btn-sm" ${d.valid ? '' : 'disabled'} onclick="wrmAddons.draftInstall('${esc(d.id)}')">${esc(t('add_draft_install'))}</button>
-          <button class="btn-danger btn-sm" onclick="wrmAddons.draftDiscard('${esc(d.id)}')">${esc(t('add_draft_discard'))}</button>
+          <button class="btn-sec btn-sm" onclick="wrmAddons.draftDiff(${jsq(d.id)})">${esc(t('add_draft_diff'))}</button>
+          <button class="btn-sec btn-sm" ${d.valid ? '' : 'disabled'} onclick="wrmAddons.draftInstall(${jsq(d.id)})">${esc(t('add_draft_install'))}</button>
+          <button class="btn-danger btn-sm" onclick="wrmAddons.draftDiscard(${jsq(d.id)})">${esc(t('add_draft_discard'))}</button>
         </div>
         ${d.description ? `<div class="sub" style="font-size:11.5px;color:var(--text2);margin-top:4px;">${esc(d.description)}</div>` : ''}
         <div class="sub" style="font-size:10.5px;color:var(--text3);margin-top:2px;">${esc(d.id)} · ${esc(tf('add_draft_files', {n: (d.files || []).length}))} · ${esc(installed)}${d.updated_at ? ' · ' + esc(fmtTime(d.updated_at)) : ''}</div>
@@ -780,7 +780,7 @@ Object.assign(LANGS.hr, {
           <span class="pill ${a.trust === 'official' ? 'ok' : a.trust === 'unverified' ? 'warn' : ''}">${esc(t('add_trust_' + a.trust))}</span>
           ${(a.capabilities || []).map(c => pill(c)).join(' ')}
           <span style="flex:1;"></span>
-          ${admin ? `<button class="btn-sec btn-sm" onclick="wrmAddons.communityInstall('${esc(a.id)}')">${esc(t('add_community_install'))}</button>` : ''}
+          ${admin ? `<button class="btn-sec btn-sm" onclick="wrmAddons.communityInstall(${jsq(a.id)})">${esc(t('add_community_install'))}</button>` : ''}
         </div>
         ${a.description ? `<div class="sub" style="font-size:11.5px;color:var(--text2);margin-top:4px;">${esc(a.description)}</div>` : ''}
         <div class="sub" style="font-size:10.5px;color:var(--text3);margin-top:2px;">${esc(a.id)} · ${esc(a.license || '')} · ${esc(trust[a.trust] || '')}</div>
@@ -1548,24 +1548,24 @@ Object.assign(LANGS.hr, {
   function instancesHTML(a) {
     const app = hasCap(a, 'app.proxy');
     if (!a.enabled || (a.apiVersion || 1) < 2 || ((!a.ui || !a.ui.panel) && !app)) return '';
-    const k = esc(keyOf(a)), insts = instCache[keyOf(a)] || [];
+    const k = jsq(keyOf(a)), insts = instCache[keyOf(a)] || [];
     const rows = insts.map(i => `<div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin:4px 0;">
         <b style="font-size:12px;">${esc(i.name)}</b> ${pill(i.shared ? t('add_inst_shared') : i.mine ? t('add_inst_mine') : (i.owner || ''))}
         <span style="flex:1;"></span>
-        <button class="btn-sec btn-sm" onclick="wrmAddons.openPanel('${k}', ${i.id})">${esc(t('add_open'))}</button>
-        ${i.mine || (i.shared && isAdmin()) ? `<button class="btn-sec btn-sm" onclick="wrmAddons.instRename('${k}', ${i.id})">${esc(t('add_inst_rename'))}</button>` : ''}
-        ${app && (i.mine || (i.shared && isAdmin())) ? `<button class="btn-sec btn-sm" onclick="wrmAddons.appConfig('${k}', ${i.id})">⚙ ${esc(t('app_srv'))}</button>` : ''}
-        ${isAdmin() && (hasCap(a, 'notify') || hasCap(a, 'jobs')) ? `<button class="btn-sec btn-sm" onclick="wrmAddons.notifyRoutes('${k}', ${i.id})">🔔 ${esc(t('anr_btn'))}</button>` : ''}
-        ${(a.secrets || []).length ? `<button class="btn-sec btn-sm" onclick="wrmAddons.secrets('${k}', ${i.id})">🔑 ${esc(t('add_sec'))}</button>` : ''}
-        ${hasCap(a, 'store') ? `<button class="btn-sec btn-sm" onclick="wrmAddons.instExport('${k}', ${i.id})">${esc(t('add_inst_export'))}</button>
-        <button class="btn-sec btn-sm" onclick="wrmAddons.instImport('${k}', ${i.id})">${esc(t('add_inst_import'))}</button>` : ''}
-        ${i.mine || isAdmin() ? `<button class="btn-danger btn-sm" onclick="wrmAddons.instDelete('${k}', ${i.id})">${esc(t('add_remove'))}</button>` : ''}
+        <button class="btn-sec btn-sm" onclick="wrmAddons.openPanel(${k}, ${i.id})">${esc(t('add_open'))}</button>
+        ${i.mine || (i.shared && isAdmin()) ? `<button class="btn-sec btn-sm" onclick="wrmAddons.instRename(${k}, ${i.id})">${esc(t('add_inst_rename'))}</button>` : ''}
+        ${app && (i.mine || (i.shared && isAdmin())) ? `<button class="btn-sec btn-sm" onclick="wrmAddons.appConfig(${k}, ${i.id})">⚙ ${esc(t('app_srv'))}</button>` : ''}
+        ${isAdmin() && (hasCap(a, 'notify') || hasCap(a, 'jobs')) ? `<button class="btn-sec btn-sm" onclick="wrmAddons.notifyRoutes(${k}, ${i.id})">🔔 ${esc(t('anr_btn'))}</button>` : ''}
+        ${(a.secrets || []).length ? `<button class="btn-sec btn-sm" onclick="wrmAddons.secrets(${k}, ${i.id})">🔑 ${esc(t('add_sec'))}</button>` : ''}
+        ${hasCap(a, 'store') ? `<button class="btn-sec btn-sm" onclick="wrmAddons.instExport(${k}, ${i.id})">${esc(t('add_inst_export'))}</button>
+        <button class="btn-sec btn-sm" onclick="wrmAddons.instImport(${k}, ${i.id})">${esc(t('add_inst_import'))}</button>` : ''}
+        ${i.mine || isAdmin() ? `<button class="btn-danger btn-sm" onclick="wrmAddons.instDelete(${k}, ${i.id})">${esc(t('add_remove'))}</button>` : ''}
       </div>`).join('');
     return `<details style="margin-top:6px;" ${insts.length > 1 ? 'open' : ''}>
       <summary style="cursor:pointer;font-size:11.5px;color:var(--text2);">${esc(t('add_inst'))} (${insts.length})</summary>
       <div class="setting-desc" style="margin:4px 0;">${esc(t('add_inst_d'))}</div>
       ${rows || `<div class="sub" style="color:var(--text3);font-size:11.5px;">${esc(t('add_inst_none'))}</div>`}
-      <button class="btn-sec btn-sm" style="margin-top:4px;" onclick="wrmAddons.instNew('${k}')">＋ ${esc(t('add_inst_new'))}</button>
+      <button class="btn-sec btn-sm" style="margin-top:4px;" onclick="wrmAddons.instNew(${k})">＋ ${esc(t('add_inst_new'))}</button>
     </details>`;
   }
 
@@ -1577,10 +1577,10 @@ Object.assign(LANGS.hr, {
     const jh = ah ? ah.jobSummary(h) : null;
     const panel = (a.ui && a.ui.panel) || hasCap(a, 'app.proxy');
     const btns = [];
-    if (panel && a.enabled) btns.push(`<button class="btn-sec btn-sm" onclick="wrmAddons.openPanel('${k}')">${esc(t('add_open'))}</button>`);
+    if (panel && a.enabled) btns.push(`<button class="btn-sec btn-sm" onclick="wrmAddons.openPanel(${jsq(rawKey)})">${esc(t('add_open'))}</button>`);
     if (canManage(a)) {
-      btns.push(`<label class="mcp-check" style="margin:0;display:flex;align-items:center;gap:6px;"><input type="checkbox" ${a.enabled ? 'checked' : ''} onchange="wrmAddons.toggle('${k}', this.checked)"><span>${esc(a.enabled ? t('add_disable') : t('add_enable'))}</span></label>`);
-      btns.push(`<button class="btn-danger btn-sm" onclick="wrmAddons.remove('${k}')">${esc(t('add_remove'))}</button>`);
+      btns.push(`<label class="mcp-check" style="margin:0;display:flex;align-items:center;gap:6px;"><input type="checkbox" ${a.enabled ? 'checked' : ''} onchange="wrmAddons.toggle(${jsq(rawKey)}, this.checked)"><span>${esc(a.enabled ? t('add_disable') : t('add_enable'))}</span></label>`);
+      btns.push(`<button class="btn-danger btn-sm" onclick="wrmAddons.remove(${jsq(rawKey)})">${esc(t('add_remove'))}</button>`);
     }
     const meta = [a.author ? tf('add_by', {author: a.author}) : '', a.license || '', a.homepage || ''].filter(Boolean).map(esc).join(' · ');
     const exports = (a.server && a.server.exports) || [];
@@ -1590,7 +1590,7 @@ Object.assign(LANGS.hr, {
         <div style="display:flex;gap:6px;align-items:flex-start;flex-wrap:wrap;">
           <select id="addon-export-${esc(a.id)}" style="background:var(--bg3);color:var(--text);border:1px solid var(--border);border-radius:6px;font-size:11.5px;padding:4px 6px;">${exports.map(x => `<option value="${esc(x)}">${esc(x)}</option>`).join('')}</select>
           <textarea id="addon-in-${esc(a.id)}" placeholder="${esc(t('add_run_in'))}" style="flex:1;min-width:180px;min-height:44px;background:var(--bg3);color:var(--text);border:1px solid var(--border);border-radius:6px;font:11.5px var(--font-mono);padding:5px 7px;"></textarea>
-          <button class="btn-sec btn-sm" onclick="wrmAddons.run('${esc(a.id)}')">${esc(t('add_run'))}</button>
+          <button class="btn-sec btn-sm" onclick="wrmAddons.run(${jsq(a.id)})">${esc(t('add_run'))}</button>
         </div>
         <pre id="addon-out-${esc(a.id)}" style="margin:6px 0 0;padding:6px 8px;background:var(--bg2);border:1px solid var(--border);border-radius:6px;font:11.5px var(--font-mono);white-space:pre-wrap;max-height:180px;overflow:auto;color:var(--text2);">${esc(t('add_run_out'))}</pre>
       </details>` : '';
@@ -1634,8 +1634,8 @@ Object.assign(LANGS.hr, {
         <b>${esc(a.name)}</b> ${pill(a.version)} <span class="pill">${esc(tf('add_personal_of', {user: a.owner || ('#' + a.owner_id)}))}</span>
         ${(a.capabilities || []).map(c => pill(c)).join(' ')}
         <span style="flex:1;"></span>
-        ${a.enabled ? `<button class="btn-sec btn-sm" onclick="wrmAddons.otherDisable(${a.owner_id}, '${esc(a.id)}')">${esc(t('add_disable'))}</button>` : ''}
-        <button class="btn-danger btn-sm" onclick="wrmAddons.otherRemove(${a.owner_id}, '${esc(a.id)}')">${esc(t('add_remove'))}</button>
+        ${a.enabled ? `<button class="btn-sec btn-sm" onclick="wrmAddons.otherDisable(${a.owner_id}, ${jsq(a.id)})">${esc(t('add_disable'))}</button>` : ''}
+        <button class="btn-danger btn-sm" onclick="wrmAddons.otherRemove(${a.owner_id}, ${jsq(a.id)})">${esc(t('add_remove'))}</button>
       </div>${netHTML(a, a.owner_id)}</div>`).join('');
     return `<div class="adm-h">${esc(t('add_personal_others'))}</div>
       <div class="setting-desc">${esc(t('add_personal_others_d'))}</div>
@@ -1965,9 +1965,9 @@ wrm -addon-dev ./my-addon</pre></div>
       <div style="display:flex;gap:8px;"><div style="flex:1;">${lab(t('app_cfg_rate'))}<input id="app-cfg-rate" type="number" min="10" value="${d.rate_per_min || 3000}" style="${fld}"></div>
       <div style="flex:1;">${lab(t('app_cfg_conc'))}<input id="app-cfg-conc" type="number" min="1" value="${d.concurrent || 64}" style="${fld}"></div></div>
       <div style="display:flex;gap:6px;justify-content:flex-end;flex-wrap:wrap;margin-top:12px;">
-        ${d.key_set ? `<button class="btn-sec" onclick="wrmAddons.appRotate('${esc(key)}', ${iid})">${esc(t('app_cfg_rotate'))}</button>` : ''}
+        ${d.key_set ? `<button class="btn-sec" onclick="wrmAddons.appRotate(${jsq(key)}, ${iid})">${esc(t('app_cfg_rotate'))}</button>` : ''}
         <button class="btn-sec" onclick="document.getElementById('addon-app-modal').classList.remove('open')">${esc(t('add_ai_close'))}</button>
-        <button onclick="wrmAddons.appSave('${esc(key)}', ${iid})">${esc(t('app_cfg_save'))}</button>
+        <button onclick="wrmAddons.appSave(${jsq(key)}, ${iid})">${esc(t('app_cfg_save'))}</button>
       </div></div>`;
     m.classList.add('open');
     if (hasCap(a, 'jobs')) {
@@ -1976,7 +1976,7 @@ wrm -addon-dev ./my-addon</pre></div>
         const box = $('app-cfg-jobs');
         if (box && (jj.jobs || []).length) box.innerHTML = `<div class="setting-desc" style="margin-top:6px;"><b>${esc(t('app_jobs'))}</b><br>` + jj.jobs.map(j => {
           const state = j.paused ? t('app_job_paused') : j.failures ? tf('app_job_fail', {n: j.failures, err: j.last_error || ''}) : j.last_ok ? t('app_job_ok') : '—';
-          return esc(tf('app_job_line', {id: j.id, n: j.interval_sec, state})) + (j.paused && d.manage ? ` <button class="btn-sec btn-sm" onclick="wrmAddons.jobResume('${esc(key)}', ${iid}, '${esc(j.id)}')">${esc(t('app_job_resume'))}</button>` : '');
+          return esc(tf('app_job_line', {id: j.id, n: j.interval_sec, state})) + (j.paused && d.manage ? ` <button class="btn-sec btn-sm" onclick="wrmAddons.jobResume(${jsq(key)}, ${iid}, ${jsq(j.id)})">${esc(t('app_job_resume'))}</button>` : '');
         }).join('<br>') + '</div>';
       } catch (_) {}
     }
@@ -2061,7 +2061,7 @@ wrm -addon-dev ./my-addon</pre></div>
       </div>
       <div style="display:flex;gap:6px;justify-content:flex-end;margin-top:12px;">
         <button class="btn-sec" onclick="document.getElementById('addon-nr-modal').classList.remove('open')">${esc(t('add_ai_close'))}</button>
-        <button onclick="wrmAddons.notifyRoutesSave('${esc(key)}', ${Number(iid)})">${esc(t('app_cfg_save'))}</button>
+        <button onclick="wrmAddons.notifyRoutesSave(${jsq(key)}, ${Number(iid)})">${esc(t('app_cfg_save'))}</button>
       </div></div>`;
     m.classList.add('open');
   }
@@ -2137,7 +2137,7 @@ wrm -addon-dev ./my-addon</pre></div>
       m.style.zIndex = 9665;
       document.body.appendChild(m);
     }
-    const k = esc(key);
+    const k = jsq(key);
     const kind = x => x.kind === 'basic' ? t('add_sec_kind_basic') : x.kind === 'header' ? tf('add_sec_kind_header', {header: x.header}) : t('add_sec_kind_bearer');
     const rows = (d.secrets || []).map(x => `<div style="border:1px solid var(--border);border-radius:8px;padding:8px 10px;margin:6px 0;">
         <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;"><b style="font-family:var(--font-mono);font-size:12px;">${esc(x.name)}</b>
@@ -2146,12 +2146,12 @@ wrm -addon-dev ./my-addon</pre></div>
           ${x.own_set ? '<br>✓ ' + esc(t('add_sec_own_set')) : ''}</div>
         <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
           <input type="password" id="addon-sec-${esc(x.name)}" autocomplete="new-password" placeholder="${esc(t('add_sec_value'))}" style="flex:1;min-width:160px;background:var(--bg3);color:var(--text);border:1px solid var(--border);border-radius:6px;font-size:12px;padding:5px 7px;">
-          ${x.can_set_instance ? `<button class="btn-sec btn-sm" onclick="wrmAddons.secretSave('${k}', ${iid}, '${esc(x.name)}', 'instance')">${esc(t('add_sec_save'))}</button>` : ''}
-          ${x.can_set_own ? `<button class="btn-sec btn-sm" onclick="wrmAddons.secretSave('${k}', ${iid}, '${esc(x.name)}', 'own')">${esc(t('add_sec_save_own'))}</button>` : ''}
+          ${x.can_set_instance ? `<button class="btn-sec btn-sm" onclick="wrmAddons.secretSave(${k}, ${iid}, ${jsq(x.name)}, 'instance')">${esc(t('add_sec_save'))}</button>` : ''}
+          ${x.can_set_own ? `<button class="btn-sec btn-sm" onclick="wrmAddons.secretSave(${k}, ${iid}, ${jsq(x.name)}, 'own')">${esc(t('add_sec_save_own'))}</button>` : ''}
         </div>
         <div style="display:flex;gap:6px;justify-content:flex-end;flex-wrap:wrap;margin-top:4px;">
-          ${x.can_set_instance && x.instance_set ? `<button class="btn-danger btn-sm" onclick="wrmAddons.secretClear('${k}', ${iid}, '${esc(x.name)}', 'instance')">${esc(t('add_sec_clear'))}</button>` : ''}
-          ${x.own_set ? `<button class="btn-danger btn-sm" onclick="wrmAddons.secretClear('${k}', ${iid}, '${esc(x.name)}', 'own')">${esc(t('add_sec_clear_own'))}</button>` : ''}
+          ${x.can_set_instance && x.instance_set ? `<button class="btn-danger btn-sm" onclick="wrmAddons.secretClear(${k}, ${iid}, ${jsq(x.name)}, 'instance')">${esc(t('add_sec_clear'))}</button>` : ''}
+          ${x.own_set ? `<button class="btn-danger btn-sm" onclick="wrmAddons.secretClear(${k}, ${iid}, ${jsq(x.name)}, 'own')">${esc(t('add_sec_clear_own'))}</button>` : ''}
         </div></div>`).join('');
     m.innerHTML = `<div class="modal" style="width:600px;max-width:calc(calc(100vw / var(--uiz, 1)) - 32px);max-height:calc(calc(100vh / var(--uiz, 1)) - 32px);overflow:auto;">
       <h3>🔑 ${esc(tf('add_sec_t', {name: a.name, instance: inst ? inst.name : '#' + iid}))}</h3>
@@ -2403,11 +2403,11 @@ wrm -addon-dev ./my-addon</pre></div>
 
   function offerButtons(o, small) {
     const cls = small ? 'btn-sm' : '';
-    const id = esc(o.id);
-    if (o.state === 'new') return `<button class="${cls}" onclick="wrmAddons.offerAccept('${id}')">${esc(t('offer_add'))}</button>`;
-    if (o.state === 'update') return `<button class="${cls}" onclick="wrmAddons.offerAccept('${id}')">${esc(t('offer_update_go'))}</button>`;
-    if (o.state === 'removed') return `<button class="btn-sec ${cls}" onclick="wrmAddons.remove('${id}')">${esc(t('offer_remove'))}</button>`;
-    if (o.state === 'installed' && o.instance) return `<button class="btn-sec ${cls}" onclick="wrmAddons.openPanel('${id}', ${o.instance})">${esc(t('offer_open'))}</button>`;
+    const id = jsq(o.id);
+    if (o.state === 'new') return `<button class="${cls}" onclick="wrmAddons.offerAccept(${id})">${esc(t('offer_add'))}</button>`;
+    if (o.state === 'update') return `<button class="${cls}" onclick="wrmAddons.offerAccept(${id})">${esc(t('offer_update_go'))}</button>`;
+    if (o.state === 'removed') return `<button class="btn-sec ${cls}" onclick="wrmAddons.remove(${id})">${esc(t('offer_remove'))}</button>`;
+    if (o.state === 'installed' && o.instance) return `<button class="btn-sec ${cls}" onclick="wrmAddons.openPanel(${id}, ${o.instance})">${esc(t('offer_open'))}</button>`;
     return '';
   }
 
@@ -2449,7 +2449,7 @@ wrm -addon-dev ./my-addon</pre></div>
       document.body.appendChild(b);
     }
     b.innerHTML = `<div style="display:flex;flex-direction:column;gap:6px;">` + wait.map(o => `<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;"><span>🖥 ${esc(offerText(o))}</span>${offerButtons(o, true)}</div>`).join('') + '</div>' +
-      `<button class="btn-sec btn-sm" aria-label="${esc(t('add_ai_close'))}" onclick="sessionStorage.setItem('wrm_offer_banner_hide', '${esc(sig)}');this.parentNode.remove()">×</button>`;
+      `<button class="btn-sec btn-sm" aria-label="${esc(t('add_ai_close'))}" onclick="sessionStorage.setItem('wrm_offer_banner_hide', ${jsq(sig)});this.parentNode.remove()">×</button>`;
   }
 
   async function offerAccept(id, retried) {

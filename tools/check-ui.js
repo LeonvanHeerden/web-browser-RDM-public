@@ -4,6 +4,7 @@
 //   - every translation key used by t('…') and data-i18n* exists in English and Croatian
 //   - both languages have the same keys
 //   - every setting on a policy page and every rule of a security level has its texts (keys from the Go files)
+//   - no value from outside is put into an inline handler (onclick="…") in a way that lets it end the string
 // Usage: node tools/check-ui.js [path/to/index.html]     (exit code 1 on problems)
 const fs = require('fs');
 const path = require('path');
@@ -17,6 +18,7 @@ let js = scripts.reduce((a, b) => (b.length > a.length ? b : a));
 
 let problems = 0;
 function fail(msg) { problems++; console.error(msg); }
+const sources = [['index.html', html]];
 try { new vm.Script(js, { filename: 'index.html <script>' }); }
 catch (e) { console.error('JavaScript syntax error:', e.message); process.exit(1); }
 // Scripts loaded on demand (static/git.js, static/ai.js, static/mcp.js): syntax, and their translations and keys are checked with the page.
@@ -27,6 +29,7 @@ for (const extra of ['git.js', 'ai.js', 'mcp.js', 'monitoring.js', 'git_client.j
   try { new vm.Script(src, { filename: extra }); }
   catch (e) { console.error(`JavaScript syntax error in ${extra}:`, e.message); process.exit(1); }
   js += '\n' + src;
+  sources.push([extra, src]);
 }
 
 // Evaluate only the translation tables: the LANGS literal and the later Object.assign(LANGS.xx, {…}) blocks.
@@ -100,6 +103,46 @@ function checkSettingTexts() {
   if (missing.length) fail('settings without a text: ' + missing.join(' '));
 }
 
+// Inline handlers (onclick="f('${…}')"): the browser decodes the attribute before it reads the
+// script, so esc() does not protect a value inside a JavaScript string: &#39; ends it like '.
+// Values go through jsq(), which writes the whole argument with its quotes: f(${jsq(name)}).
+function checkInlineHandlers() {
+  for (const [name, src] of sources) {
+    const at = i => `${name}:${src.slice(0, i).split('\n').length}`;
+    for (const m of src.matchAll(/\.replace\(\/"\/g, *['"]&quot;['"]\)/g)) {
+      const line = src.slice(src.lastIndexOf('\n', m.index) + 1, m.index);
+      if (!line.includes('&amp;')) fail(`${at(m.index)}: escapes only the double quote, use esc() or jsq()`);
+    }
+    for (const m of src.matchAll(/\bon[a-z]+=\\?(["'])/g)) {
+      let inString = false;
+      for (let i = m.index + m[0].length; i < src.length && src[i] !== m[1]; i++) {
+        if (src[i] === "'" || src[i] === '`') { inString = !inString; continue; }
+        if (!src.startsWith('${', i)) continue;
+        const end = closing(src, i + 1), expr = src.slice(i + 2, end).trim();
+        if (inString) {
+          // a plain name is one of the page's own words ('git', 'left'); data has to use jsq()
+          const escaped = new RegExp('\\b' + expr + ' = (esc|enc|encodeURIComponent)\\(');
+          if (!/^\w+$/.test(expr) || escaped.test(src)) fail(`${at(i)}: '\${${expr}}' in an inline handler, use \${jsq(…)} without the quotes`);
+        } else if (/^(JSON\.stringify|encodeURIComponent)\(|^esc\((?!JSON\.stringify\()/.test(expr)) {
+          fail(`${at(i)}: \${${expr}} in an inline handler, use \${jsq(…)}`);
+        }
+        i = end;
+      }
+    }
+  }
+}
+
+// closing returns the place of the } that belongs to the { at i.
+function closing(src, i) {
+  for (let depth = 0; i < src.length; i++) {
+    const c = src[i];
+    if (c === '{') depth++;
+    else if (c === '}' && --depth === 0) return i;
+    else if (c === "'" || c === '"' || c === '`') for (i++; i < src.length && src[i] !== c; i++) if (src[i] === '\\') i++;
+  }
+  return i;
+}
+
 const used = new Set();
 for (const mm of js.matchAll(/\b(?:t|tf)\(\s*(['"])([a-zA-Z0-9_]+)\1\s*[,)]/g)) used.add(mm[2]);
 for (const mm of html.matchAll(/data-i18n(?:-[a-z]+)?="([a-zA-Z0-9_]+)"/g)) used.add(mm[1]);
@@ -108,6 +151,7 @@ for (const lang of ['en', 'hr']) {
   if (missing.length) { problems++; console.error(`missing in ${lang}: ${missing.join(' ')}`); }
 }
 checkSettingTexts();
+checkInlineHandlers();
 const onlyEn = Object.keys(L.en).filter(k => !(k in L.hr));
 const onlyHr = Object.keys(L.hr).filter(k => !(k in L.en));
 if (onlyEn.length) { problems++; console.error('only in en: ' + onlyEn.join(' ')); }

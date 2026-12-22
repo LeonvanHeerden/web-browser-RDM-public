@@ -556,8 +556,8 @@ ${(meta.warnings || []).length ? `<details class="hint-box warn"><summary>${esc(
   function fileRow(f, depth) {
     const open = S.tabs.find(x => x.file.path === f.path);
     const sel = S.selected.has(f.path);
-    return `<div class="lv-file${open && S.active === open.id ? ' on' : ''}"${depth ? ` style="padding-left:${8 + depth * 14}px"` : ''} onclick="if(event.target.tagName!=='INPUT')wrmLogViewer.openFile(${JSON.stringify(f.path).replace(/"/g, '&quot;')})">
-<input type="checkbox" aria-label="${esc(f.path)}" ${sel ? 'checked' : ''} onchange="wrmLogViewer.select(${JSON.stringify(f.path).replace(/"/g, '&quot;')},this.checked)">
+    return `<div class="lv-file${open && S.active === open.id ? ' on' : ''}"${depth ? ` style="padding-left:${8 + depth * 14}px"` : ''} onclick="if(event.target.tagName!=='INPUT')wrmLogViewer.openFile(${jsq(f.path)})">
+<input type="checkbox" aria-label="${esc(f.path)}" ${sel ? 'checked' : ''} onchange="wrmLogViewer.select(${jsq(f.path)},this.checked)">
 <div style="min-width:0;flex:1"><div class="lv-fn">${esc(fileName(f))}</div>
 <div>${f.service ? `<span class="lv-pill">${esc(f.service)}</span>` : ''}${f.operator ? `<span class="lv-pill op${f.op_guess ? ' guess' : ''}"${f.op_guess ? ` title="${esc(t('lv_op_guess'))}"` : ''}>👤 ${f.op_guess ? '≈ ' : ''}${esc(f.operator)}</span>` : ''}${f.place === 'logs' || f.place === 'app' ? `<span class="lv-pill pl-${f.place}" title="${esc(t('lv_place_' + f.place + '_d'))}">${f.place === 'logs' ? '🗒' : '📜'} ${esc(t('lv_place_' + f.place))}</span>` : ''}</div>
 <div class="lv-fp">${esc(isJournal(f) ? t('mon_journal') : dir(f.path))}</div>
@@ -630,7 +630,6 @@ ${isJournal(f) ? '' : `<div class="lv-fp">${esc(fmtBytes(f.size || 0))} · ${esc
   function treeOpen(n, depth) { const v = S.tree[treeKey(n)]; return v != null ? v : depth === 0 || !!S.filter; }
   function treeHtml(files) {
     let rows = 0;
-    const q = v => JSON.stringify(v).replace(/"/g, '&quot;');
     const walk = (n, depth) => {
       if (rows > 3000) return '';
       rows++;
@@ -638,8 +637,8 @@ ${isJournal(f) ? '' : `<div class="lv-fp">${esc(fmtBytes(f.size || 0))} · ${esc
       const inNode = [], gather = x => { inNode.push(...x.files); x.dirs.forEach(gather); };
       gather(n);
       const all = inNode.length > 0 && inNode.every(f => S.selected.has(f.path));
-      let h = `<div class="lv-tdir${depth ? '' : ' main'}" style="padding-left:${8 + depth * 14}px" role="button" aria-expanded="${open}" onclick="if(event.target.tagName!=='INPUT')wrmLogViewer.toggleDir(${q(n.main)},${q(n.path)},${depth})">
-<span class="tw">${open ? '▾' : '▸'}</span><input type="checkbox" aria-label="${esc(t('lv_select_folder'))}" title="${esc(t('lv_select_folder'))}" ${all ? 'checked' : ''} onchange="wrmLogViewer.selectDir(${q(n.main)},${q(n.path)},this.checked)">
+      let h = `<div class="lv-tdir${depth ? '' : ' main'}" style="padding-left:${8 + depth * 14}px" role="button" aria-expanded="${open}" onclick="if(event.target.tagName!=='INPUT')wrmLogViewer.toggleDir(${jsq(n.main)},${jsq(n.path)},${depth})">
+<span class="tw">${open ? '▾' : '▸'}</span><input type="checkbox" aria-label="${esc(t('lv_select_folder'))}" title="${esc(t('lv_select_folder'))}" ${all ? 'checked' : ''} onchange="wrmLogViewer.selectDir(${jsq(n.main)},${jsq(n.path)},this.checked)">
 <span class="tn">${depth ? '📁' : '🗂'} ${esc(n.name)}</span><span class="tc">${n.count}</span></div>`;
       if (!open) return h;
       [...n.dirs.values()].sort(byName).forEach(c => { h += walk(c, depth + 1); });
@@ -736,7 +735,7 @@ ${s.truncated ? `<div class="hint-box warn" style="margin:6px">${esc(t('lv_hits_
 <div class="lv-text lv-hits ${lsGet('wrm_lv_wrap', '') ? 'wrap' : ''}">${s.running ? `<div class="lv-empty">⏳ ${esc(t('mon_searching'))}</div>` : !s.hits ? `<div class="lv-empty">${esc(t('lv_search_intro'))}<br><br>${esc(t('lv_keys'))}</div>` : !rows.length ? `<div class="lv-empty">${esc(t('lv_no_hits'))}</div>` :
       rows.map(h => {
         const f = byPath[h.path] || {path: h.path};
-        return `<div class="lv-ln l-${h.level}${h.context ? ' ctx' : ' hit'}" onclick="wrmLogViewer.openHit(${JSON.stringify(h.path).replace(/"/g, '&quot;')},${h.line})"><span class="n">${esc(h.time ? fmt(h.time) : t('lv_no_time'))}</span><span class="lv-hit-file" title="${esc(h.path)}:${h.line}">${esc(fileName(f))}:${h.line}</span><span class="c">${highlight(h.text, h.context ? null : re)}</span></div>`;
+        return `<div class="lv-ln l-${h.level}${h.context ? ' ctx' : ' hit'}" onclick="wrmLogViewer.openHit(${jsq(h.path)},${h.line})"><span class="n">${esc(h.time ? fmt(h.time) : t('lv_no_time'))}</span><span class="lv-hit-file" title="${esc(h.path)}:${h.line}">${esc(fileName(f))}:${h.line}</span><span class="c">${highlight(h.text, h.context ? null : re)}</span></div>`;
       }).join('')}</div>`;
   }
   function timeline(timed) {
