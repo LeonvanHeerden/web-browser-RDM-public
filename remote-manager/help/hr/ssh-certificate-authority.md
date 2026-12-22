@@ -23,6 +23,13 @@ admin: true
 - `ssh_ca_ttl_seconds` (zadano 300, 60-3600): vrijeme valjanosti certifikata. Vrijedi od je sada minus 60 sekundi, vrijedi do je sada plus ova vrijednost. OpenSSH provjerava certifikat samo pri prijavi, pa otvorena sesija traje i nakon isteka.
 - `ssh_ca_principals` (zadano `{conn_user}`): predlošci principalnih imena odvojeni zarezom. `{conn_user}` je korisnik veze, `{wrm_user}` WRM račun koji djeluje, `{team:<name>}` ime tima samo kad je taj WRM korisnik član tima. Radi i doslovni tekst, npr. `wrm-{wrm_user}`.
 - `ssh_ca_source_address` (zadano prazno): adrese ili CIDR-ovi izlaza WRM-a odvojeni zarezom, zapisani kao obavezna opcija `source-address`. Ostavi prazno za bez ograničenja adrese.
+- `ssh_ca_users` (zadano administratori): čije veze dobivaju certifikate.
+- `ssh_ca_user_principals` (zadano prazno): računi na serverima na koje se smiju prijaviti veze korisnika koji nisu administratori.
+
+## Tko se smije prijaviti kao tko
+Svaki server koji vjeruje CA-u prihvaća korisničko ime zapisano u certifikatu, a to ime dolazi iz veze. Zato vlasnik veze odlučuje koji račun ona otvara. Iz tog razloga certifikate prema zadanim postavkama dobivaju samo veze administratora.
+
+Da ih koriste i drugi, u **Čije veze smiju koristiti WRM certifikate** odaberi tko i navedi dopuštene račune, na primjer `deploy, app-*`. Sve ostalo se odbija, a uzorak nikad ne uključuje `root`. Ako u `ssh_ca_principals` imaš druge predloške, navedi i ta imena, na primjer `wrm-*`. Osobe s kojima je veza podijeljena koriste vezu vlasnika takvu kakva jest i ne trebaju nijednu od tih postavki; kad netko od njih promijeni korisničko ime, veza postaje veza s lozinkom. Odbijanja su u revizijskom zapisu kao `ssh_ca.refused`.
 
 Certifikat uvijek ima `permit-pty`. `permit-port-forwarding` dodaje se samo kad su tuneli dopušteni za tog WRM korisnika. `permit-agent-forwarding`, `permit-X11-forwarding` i `permit-user-rc` nikad se ne dodaju.
 

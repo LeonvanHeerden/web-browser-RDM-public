@@ -2161,6 +2161,12 @@ func apiConnectionsHandler(w http.ResponseWriter, r *http.Request) {
 			jsonError(w, err.Error(), 400)
 			return
 		}
+		if c.AuthMethod == "WRM_CA" {
+			if err := sshCAMayUse(userID); err != nil {
+				jsonError(w, err.Error(), 403)
+				return
+			}
+		}
 		if usesServerKeys(c.AuthMethod) && !serverKeysAllowed(userID) {
 			jsonError(w, "Key files on the WRM server can only be used by administrators", 403)
 			return
@@ -2317,6 +2323,12 @@ func apiConnectionByIDHandler(w http.ResponseWriter, r *http.Request) {
 		if err := normalizeConnection(&c); err != nil {
 			jsonError(w, err.Error(), 400)
 			return
+		}
+		if c.AuthMethod == "WRM_CA" && c.AuthMethod != cur.AuthMethod {
+			if err := sshCAMayUse(userID); err != nil {
+				jsonError(w, err.Error(), 403)
+				return
+			}
 		}
 		if usesServerKeys(c.AuthMethod) && c.AuthMethod != cur.AuthMethod && !serverKeysAllowed(userID) {
 			jsonError(w, "Key files on the WRM server can only be used by administrators", 403)

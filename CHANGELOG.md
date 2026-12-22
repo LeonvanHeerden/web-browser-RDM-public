@@ -83,13 +83,18 @@ Plan A3a of `docs/ACCESS-PLATFORM-PLAN-2026-12.md`: protected backups.
 ### Changed
 - **Storages** accept a key that may only write, when it can read the bucket's Object Lock configuration; such a storage is no longer reported as down.
 
+### Security
+- **WRM SSH certificates (only with `ssh_ca_enabled=1`, off by default):** in v14.48.0 every user who may create a connection could choose the server account the certificate is issued for, `root` included, on every server that trusts the CA. A certificate is now issued only for connections owned by an administrator, or by a user the new policy `ssh_ca_users` (default `admins`) covers and only for the accounts in `ssh_ca_user_principals` (default empty; names and patterns, a pattern never covers `root`). The check runs before every certificate, is audited as `ssh_ca.refused`, and also refuses saving such a connection. A share member who changes the user name of a certificate connection turns it into a password connection.
+
 ### Fixed
+- **Audit log:** when another process (`wrm -lockdown`, `wrm -reset-password`) wrote to the audit log of a running WRM, the next entry linked past it and *Verify integrity* reported tampering that never happened. Entries are now written only behind the real last entry.
 - Desktop recordings could end up corrupt, because the session closed the recording while it was still being written.
 - Sessions that were open when WRM stopped could stay "active", because the database closed before their end was written. WRM now waits up to 5 seconds for them.
 - A terminal ended by an administrator could be stored as "lost" instead of "killed".
 
 ### Tests
 - `remote-manager/v1449_backup_test.go`: snapshot under concurrent writes, age round trip, tampered file, wrong identity, database in use, bundled key, changed audit entries, fake S3 that checks Object Lock headers and checksums, delete probe, posture, schedule, failures, leftovers and the report token.
+- `remote-manager/v1449_ssh_ca_policy_test.go`: who may get a certificate for which account, shared connections, the setting's validation, and an audit entry written by a second process.
 - Flaky tests fixed at their cause: a desktop left open by one test wrote to the database another test had replaced; `tools/test-mcpb-restart.js` could hit the bridge's 1 ms reconnect window.
 
 ## [14.48.0] - 2026-12-22
