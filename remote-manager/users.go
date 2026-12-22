@@ -1560,7 +1560,11 @@ func apiAdminUserByIDHandler(w http.ResponseWriter, r *http.Request) {
 			details["transferred_to"], details["moved"] = usernameOf(to), moved
 			auditLog(r, adminID, "admin.user_handover", target.Username, details)
 		}
-		deleteUserCompletely(id)
+		if err := deleteUserCompletely(id); err != nil {
+			log.Printf("delete user %d: %v", id, err)
+			jsonError(w, "The account could not be deleted and is unchanged. Try again; if it stays, the server log names the reason.", 500)
+			return
+		}
 		auditLog(r, adminID, "admin.user_deleted", target.Username, details)
 		jsonOK(w, map[string]interface{}{"ok": true, "moved": details["moved"]})
 	case action == "reset-password" && r.Method == http.MethodPost:
@@ -1612,8 +1616,9 @@ func apiAdminUserByIDHandler(w http.ResponseWriter, r *http.Request) {
 }
 
 // deleteUserCompletely removes an account with everything it owns (connections with their
-// encrypted secrets, folders, sessions, shares) and disconnects it everywhere.
-func deleteUserCompletely(id int) {
+// encrypted secrets, folders, sessions, shares) and disconnects it everywhere. On an error
+// the account and what it owns stay as they were.
+func deleteUserCompletely(id int) error {
 	disconnectUserEverywhere(id, "Your account was deleted")
 	aiKillWhere(func(s *aiSession) bool { return s.UserID == id }, 0, "the account was deleted")
 	var shareIDs []int
@@ -1628,11 +1633,12 @@ func deleteUserCompletely(id int) {
 	for _, sid := range shareIDs {
 		closeShareEverywhere(sid, "The share was removed")
 	}
-	tx, err := db.Begin()
+	begun, err := db.Begin()
 	if err != nil {
-		return
+		return err
 	}
-	defer tx.Rollback()
+	defer begun.Rollback()
+	tx := &allOrNothing{Tx: begun}
 	tx.Exec(`DELETE FROM share_teams WHERE share_id IN (SELECT id FROM share_links WHERE owner_id=?)`, id)
 	tx.Exec(`DELETE FROM team_members WHERE user_id=?`, id)
 	tx.Exec(`DELETE FROM share_links WHERE owner_id=?`, id)
@@ -1669,7 +1675,22 @@ func deleteUserCompletely(id int) {
 	tx.Exec(`DELETE FROM auth_sessions WHERE user_id=?`, id)
 	tx.Exec(`DELETE FROM user_identities WHERE user_id=?`, id)
 	tx.Exec(`DELETE FROM users WHERE id=?`, id)
-	tx.Commit()
+	if tx.err != nil {
+		return tx.err
+	}
+	return tx.Commit()
+}
+
+// allOrNothing is a transaction that keeps its first error and runs nothing after it.
+type allOrNothing struct {
+	*sql.Tx
+	err error
+}
+
+func (t *allOrNothing) Exec(query string, args ...interface{}) {
+	if t.err == nil {
+		_, t.err = t.Tx.Exec(query, args...)
+	}
 }
 
 // disconnectUserEverywhere closes the user's terminals and collaboration connections.
