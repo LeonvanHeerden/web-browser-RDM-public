@@ -428,7 +428,7 @@ func TestSessionsFinishedBeforeDatabaseCloses(t *testing.T) {
 	setSetting("guacd_address", g.addr)
 	defer setSetting("guacd_address", "127.0.0.1:4822")
 	srv := newTestServer(t)
-	u := newTestUser(t, srv, "stop-user", false)
+	u := newTestUser(t, srv, "ends-with-db", false)
 	var cv connView
 	if code := u.jsonDo("POST", "/api/connections", map[string]interface{}{"name": "win-stop", "protocol": "RDP", "host": "10.9.8.7",
 		"username": "administrator", "auth_method": "PASSWORD", "password": "x"}, &cv); code != 201 {
