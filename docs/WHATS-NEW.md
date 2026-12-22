@@ -2,6 +2,10 @@
 
 The [README](../README.md) shows the five latest versions. Earlier highlights are kept here, newest first; every change is in the [changelog](../CHANGELOG.md), and upgrade notes per version are in [UPGRADING.md](UPGRADING.md).
 
+## What's new in v14.40.0
+
+**Bitwarden runtime: explicit consent, clear progress and sign-in feedback.** Opening **Keys & credentials → Bitwarden** no longer starts an installation by itself: an administrator clicks **Prepare runtime** after a short consent card explains the one-time download. While preparing, the panel stays open and shows each step (download, checksum, extract, install CLI, verify CLI), the start and elapsed time, download progress in MB and an always-visible log until the runtime is ready or an error with **Try again** appears. Sign-in now shows real errors inline (for example two-step login required, wrong master password, invalid API key or unreachable server), keeps the **Two-step code (authenticator app)** field visible in the main form with instructions, collapses the optional personal API key, submits on Enter and times out cleanly instead of staying silent.
+
 ## What's new in v14.39.0
 
 **Seamless Bitwarden runtime.** Native builds no longer ask you to install the Bitwarden CLI: when an administrator opens **Keys & credentials → Bitwarden**, WRM automatically downloads the pinned official Node.js runtime and `@bitwarden/cli`, verifies the archive checksum, installs with scripts disabled, and shows the normal vault login — no terminal, SSH or manual installation. Docker images already include the CLI; `WRM_BITWARDEN_CLI` and a system `bw` still take precedence. The SSH key stays only in Bitwarden and is fetched on demand for connections.

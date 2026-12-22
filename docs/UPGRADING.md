@@ -2,6 +2,13 @@
 
 In general: replace the executable, AppImage or container image and keep the database and the encryption key. Database changes are additive, so the previous version still starts on the database after an upgrade. The notes below list what changes per version, newest first; see also the [changelog](../CHANGELOG.md).
 
+## Upgrading from v14.43.0
+
+- No database migrations, new settings or endpoints.
+- **HTTPS posture:** when WRM listens on a non-loopback address without TLS, **Admin → Security** shows a critical item with **Use a self-signed certificate**. It writes `HTTPS_SELF_SIGNED=1` and `HTTPS_SELF_SIGNED_HOSTS` into the service environment file (existing variables kept) and asks for a restart; or configure `HTTPS_CERT_FILE` / `HTTPS_KEY_FILE` or an HTTPS reverse proxy with `WRM_TRUSTED_PROXIES`.
+- **`require_https`:** for non-loopback plain HTTP requests, API/MCP/OAuth/WebSocket calls are refused with a JSON 403 and browser pages redirect to `https://`; health checks (`/api/health`, `/healthz`) and loopback stay available. Business and Enterprise still force `require_https=1`.
+- First-run setup over plain HTTP on a non-loopback listener offers self-signed HTTPS; addon app dialogs warn when an app runs on its own port over plain HTTP and recommend HTTPS or App domain.
+
 ## Upgrading from v14.42.0
 
 - No database migrations, new endpoints or permissions. `addon_app_ports` / `WRM_ADDON_APP_PORTS` now also accept one port (`84`) or a range starting at 1 (`84-85`) up to 65535; a value containing WRM's own listener port is refused with that port named. The default `18780-18879` and empty behavior are unchanged; other port-range settings still require 1024-65535.

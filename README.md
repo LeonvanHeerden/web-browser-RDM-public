@@ -13,12 +13,16 @@
 
 Manage **SSH terminals, SFTP / FTP / FTPS files and RDP / VNC desktops**, Git service comparison and deployment, jump hosts, proxies, tunnels, BMC and serial consoles, keys and credentials, inventory imports, server-to-server transfers, notifications and collaboration with voice. AI tools can inspect logs and services, diagnose problems, run permitted commands and propose file changes with read-only, approval or limited automatic modes. WRM also provides sharing roles, 2FA, audit logs and session recordings. Run WRM as one self-hosted binary, a Docker container or a Linux AppImage.
 
-**Current version: v14.43.0** · [Download](https://github.com/vedranius/web-browser-RDM-public/releases/latest) · [Release notes](RELEASE_NOTES.md) · [Changelog](CHANGELOG.md) · [Wiki](https://github.com/vedranius/web-browser-RDM-public/wiki) · [Security](SECURITY.md) · [Architecture](ARCHITECTURE.md)
+**Current version: v14.44.0** · [Download](https://github.com/vedranius/web-browser-RDM-public/releases/latest) · [Release notes](RELEASE_NOTES.md) · [Changelog](CHANGELOG.md) · [Wiki](https://github.com/vedranius/web-browser-RDM-public/wiki) · [Security](SECURITY.md) · [Architecture](ARCHITECTURE.md)
 
 <p align="center">
   <a href="docs/video/wrm-pro-overview.mp4"><img src="docs/video/wrm-pro-overview.jpg" alt="WRM PRO overview video (1:45): terminals, files, monitoring, logs, chains, security, keys and themes" width="720"></a>
   <br><sub>▶ <a href="docs/video/wrm-pro-overview.mp4">Watch the 1:45 overview</a>, recorded in a simulated demo installation with invented servers and data. Music is original and generated for this video.</sub>
 </p>
+
+## What's new in v14.44.0
+
+**HTTPS posture and enforcement.** **Admin → Security** now marks plain HTTP on a non-loopback listener as critical at every level, with a one-click **Use a self-signed certificate** fix that writes `HTTPS_SELF_SIGNED=1` and the current host to the service environment file and asks for a restart. The first-run screen offers the same when WRM is first opened over plain HTTP on a non-loopback address. With `require_https` on (forced at Business and Enterprise), plain HTTP from other computers gets a redirect page for browser pages and a JSON 403 for API, MCP, OAuth and WebSocket calls, while health checks and localhost stay available. Addon app dialogs warn when an app runs on its own port over plain HTTP and recommend HTTPS or App domain.
 
 ## What's new in v14.43.0
 
@@ -34,10 +38,6 @@ Hardening from the security plan: **`WRM_TRUSTED_PROXIES`** limits reverse-proxy
 ## What's new in v14.40.1
 
 **Review fixes.** On phones 🔒 Lock and ＋ New window stay on screen again (search, Activity and AI activity move into ⋯). Users who never picked an interface mode start in Advanced, so nothing is hidden after an upgrade. Activity has its own 🧾 icon, the Bitwarden runtime progress card renders instead of an error, and **Settings → Addons** no longer stays empty when an addon is installed.
-
-## What's new in v14.40.0
-
-**Bitwarden runtime: explicit consent, clear progress and sign-in feedback.** Opening **Keys & credentials → Bitwarden** no longer starts an installation by itself: an administrator clicks **Prepare runtime** after a short consent card explains the one-time download. While preparing, the panel stays open and shows each step (download, checksum, extract, install CLI, verify CLI), the start and elapsed time, download progress in MB and an always-visible log until the runtime is ready or an error with **Try again** appears. Sign-in now shows real errors inline (for example two-step login required, wrong master password, invalid API key or unreachable server), keeps the **Two-step code (authenticator app)** field visible in the main form with instructions, collapses the optional personal API key, submits on Enter and times out cleanly instead of staying silent.
 
 ## 📜 License: free for personal use and as a work tool in companies
 
@@ -245,7 +245,7 @@ A short, fair comparison with tools sysadmins often use for the same job. It is 
    docker compose up -d          # https://<host>:8080 (self-signed certificate)
    ```
    See [Docker](#docker) for details.
-3. Open **http://localhost:8080** (or `http://<server-ip>:8080`). For voice calls from other computers use HTTPS — the quickest way is `HTTPS_SELF_SIGNED=1` (see [Configuration](#configuration)).
+3. Open **http://localhost:8080** (or `http://<server-ip>:8080`; on a non-loopback address the first-run screen offers self-signed HTTPS). For voice calls from other computers use HTTPS — the quickest way is `HTTPS_SELF_SIGNED=1` (see [Configuration](#configuration)).
 4. **Create the administrator account** (the first account). After that, self-registration is **closed**: the administrator creates accounts in *Admin panel → Users* (or opens registration in *Security policies*).
 5. Click **+ Connection**, enter host, user and password or key, then double-click the connection to open it.
 
@@ -1792,7 +1792,7 @@ A **security level** sets minimums for the settings that matter. Pick it on the 
 - **Home** is WRM's previous behaviour; existing installations start there with nothing changed.
 - A higher level **raises** weaker settings and leaves stronger ones as they are. Before applying, *Preview* lists every change, settings an environment variable keeps, what blocks the change (HTTPS while this browser uses plain HTTP) and whom it affects: users who must set up 2FA at their next sign-in, sessions that end, guest links that are too long or blocked, passwords checked at the next change. *Apply* can also sign out every other session.
 - **Deviations:** a setting may stay below the level only with a written reason (in the preview, or when you change a policy). The *Security* tab lists each deviation with who recorded it and when; it is audited (`security.deviation`, `security.deviation_removed`) and removed once the setting meets the level again. Choosing a level over plain HTTP on the first-run screen records the HTTPS deviation by itself, so you can turn HTTPS on afterwards.
-- **Security posture:** the same tab grades the installation item by item (✅ / ⚠ / ⛔): HTTPS for this browser, every rule of the level, administrators and users without 2FA, where the encryption key lives (next to the database or separate), `WRM_ALLOW_ANY_ORIGIN`, guest links without expiry, signed updates, the current version and the audit hash chain. Every item says why it matters and how to fix it. *Export JSON* and *Print / PDF* produce a report for auditors.
+- **Security posture:** the same tab grades the installation item by item (✅ / ⚠ / ⛔): HTTPS for this browser, every rule of the level, administrators and users without 2FA, where the encryption key lives (next to the database or separate), `WRM_ALLOW_ANY_ORIGIN`, guest links without expiry, signed updates, the current version and the audit hash chain. Every item says why it matters and how to fix it. Plain HTTP on a non-loopback listener is critical at every level, with **Use a self-signed certificate** writing `HTTPS_SELF_SIGNED=1` to the service environment file; with `require_https` on, non-loopback plain HTTP pages redirect to HTTPS, API calls are refused (health checks stay open), and addon app dialogs warn about plain HTTP ports. *Export JSON* and *Print / PDF* produce a report for auditors.
 
 ### Roles, teams, step-up and break-glass
 
@@ -2019,7 +2019,7 @@ Medium runtime settings (introduced in v12.4.3b):
 | `ENCRYPTION_KEY_FILE` | – | Read the key from a file (64 hex characters = raw 256-bit key, anything else is hashed). |
 | *(neither set)* | `<DB_PATH>.key` | A random key is generated there on first start (mode `0600`). |
 | `HTTPS_CERT_FILE` + `HTTPS_KEY_FILE` | – | Serve HTTPS with this certificate and key (HSTS is sent). |
-| `HTTPS_SELF_SIGNED` | – | `1` = create and use a self-signed certificate (`wrm-selfsigned.crt/.key` next to the database). Browsers warn once; good for LANs and voice calls without a CA. |
+| `HTTPS_SELF_SIGNED` | – | `1` = create and use a self-signed certificate (`wrm-selfsigned.crt/.key` next to the database); the Security posture page can set this in the service environment file with one click and asks for a restart. Browsers warn once; good for LANs and voice calls without a CA. |
 | `HTTPS_SELF_SIGNED_HOSTS` | – | Extra host names/IPs for the self-signed certificate, comma-separated. |
 | `WRM_RECORDINGS_DIR` | `<DB dir>/recordings` | Where session recordings are stored |
 | `WRM_TRUSTED_PROXIES` | – | Addresses or CIDRs of your reverse proxy (comma-separated, e.g. `127.0.0.1` or `10.0.0.5/32`). `X-Real-IP` / `X-Forwarded-For` / `X-Forwarded-Proto` / `X-Forwarded-Host` are trusted only on connections from them (client IPs in rate limits and audit, secure cookies). |
@@ -2035,7 +2035,7 @@ Medium runtime settings (introduced in v12.4.3b):
 | Key | Default | Meaning |
 |---|---|---|
 | `security_level` | `home` | `home` / `business` / `enterprise`, see [Security levels and posture](#security-levels-and-posture); changed in *Admin panel → Security*, not here |
-| `require_https` | `0` | sign-in, registration and 2FA only over HTTPS (or from localhost) |
+| `require_https` | `0` | accept requests from non-loopback addresses only over HTTPS: API/MCP/WebSocket calls get 403 (except `/api/health`), browser pages redirect to `https://`, sign-in/registration/2FA are refused on plain HTTP (localhost stays available) |
 | `require_step_up` | `0` | dangerous actions need a fresh password (and 2FA) confirmation, see [Roles, teams, step-up and break-glass](#roles-teams-step-up-and-break-glass); required by the Business and Enterprise levels |
 | `step_up_minutes` | `10` | how long a step-up confirmation lasts (1–240) |
 | `break_glass_ips` | – | IP addresses or networks (comma-separated) a break-glass administrator may sign in from; empty = anywhere |
