@@ -2202,6 +2202,7 @@ details.help summary { cursor: pointer; color: var(--accent); font-weight: 600; 
         <option value="KEY_REF" id="opt-key-ref" data-i18n="ux_auth_keyref">🔑 SSH key from the key store</option>
         <option value="CREDENTIAL" id="opt-cred" data-i18n="ux_auth_cred">🗝 Credential from the vault</option>
         <option value="BITWARDEN" id="opt-bitwarden" data-i18n="ux_auth_bw">🔐 Bitwarden SSH key</option>
+        <option value="WRM_CA" id="opt-wrm-ca" data-i18n="ux_auth_wrmca">🎫 WRM SSH certificate (WRM CA)</option>
       </select>
     </div>
     <div class="field" id="field-keyref" style="display:none;"><label data-i18n="vk_key" for="m-keyref">SSH key</label><select id="m-keyref"></select>
@@ -2209,6 +2210,7 @@ details.help summary { cursor: pointer; color: var(--accent); font-weight: 600; 
     <div class="field" id="field-cred" style="display:none;"><label data-i18n="vc_cred" for="m-cred">Credential</label><select id="m-cred" onchange="onCredPick()"></select>
       <div class="muted-text" id="m-cred-info" style="margin-top:5px;line-height:1.5;"></div></div>
     <div class="field" id="field-bitwarden" style="display:none;"><label data-i18n="bw_key" for="m-bitwarden">Bitwarden SSH key</label><select id="m-bitwarden"></select><div class="muted-text"><a href="#" onclick="openVault('bitwarden');return false;" data-i18n="bw_manage">Sign in / unlock Bitwarden</a> · <a href="#" onclick="loadBitwardenKeys();return false;" data-i18n="bw_refresh">Refresh</a></div></div>
+    <div class="field" id="field-wrmca" style="display:none;"><div class="muted-text" style="line-height:1.5;" data-i18n="ux_wrmca_note">WRM signs a short-lived certificate for a key that exists only in memory. The server must trust the WRM CA (Admin → SSH CA → Install helper). The certificate key ID shows the WRM user and session; the connection user name is the default principal.</div></div>
     <div class="field" id="m-reveal-row" style="display:none;"><button type="button" class="btn-sec btn-sm" id="m-reveal" onclick="revealConnLogin()" data-i18n-title="cs_show_t" title="Show saved login">👁 <span data-i18n="cs_show_login">Show saved login</span></button></div>
     <div class="field" id="field-pass"><label data-i18n="password">Password</label><div class="pw-wrap"><input type="password" id="m-pass" autocomplete="new-password"><button type="button" class="pw-eye" id="m-pass-eye" onclick="toggleConnPass()" data-i18n-title="cs_show_t" title="Show">👁</button></div>
       <div class="muted-text" id="m-pass-note" style="display:none;margin-top:5px;">🔒 <span data-i18n="secret_stored">Saved and encrypted — leave empty to keep it.</span> <label style="display:inline-flex;align-items:center;gap:4px;margin-left:6px;text-transform:none;letter-spacing:0;font-size:11px;font-weight:400;"><input type="checkbox" id="m-pass-clear" style="width:auto;"> <span data-i18n="remove_saved">remove saved</span></label></div></div>
@@ -3045,6 +3047,7 @@ details.help summary { cursor: pointer; color: var(--accent); font-weight: 600; 
       <button class="tab-btn" data-tab="notify" onclick="showAdminTab('notify')" data-i18n="adm_notify">Notifications</button>
       <button class="tab-btn" data-tab="mail" onclick="showAdminTab('mail')" data-i18n="adm_mail">E-mail</button>
       <button class="tab-btn" data-tab="hosts" onclick="showAdminTab('hosts')" data-i18n="adm_hosts">Host keys</button>
+      <button class="tab-btn" data-tab="sshca" onclick="showAdminTab('sshca')" data-i18n="adm_sshca">SSH CA</button>
       <button class="tab-btn" data-tab="diagnostics" onclick="showAdminTab('diagnostics')" data-i18n="adm_diag">Diagnostics</button>
       <button class="tab-btn" data-tab="audit" onclick="showAdminTab('audit')" data-i18n="adm_audit">Audit log</button>
       <button class="tab-btn" data-tab="sessions" onclick="showAdminTab('sessions')" data-i18n="adm_sessions">Sessions &amp; recordings</button>
@@ -3087,6 +3090,18 @@ details.help summary { cursor: pointer; color: var(--accent); font-weight: 600; 
     <p class="muted-text" style="margin-bottom:12px;" data-i18n="guest_name_desc">How should the others in this shared workspace see you?</p>
     <div class="field"><input type="text" id="guest-name-input" maxlength="40" onkeydown="if(event.key==='Enter') submitGuestName()"></div>
     <div class="modal-footer"><button onclick="submitGuestName()" data-i18n="continue">Continue</button></div>
+  </div>
+</div>
+
+<!-- Admin: WRM SSH CA install helper preview -->
+<div class="modal-overlay" id="modal-ssh-ca-install" style="z-index:9150;">
+  <div class="modal" style="width:min(680px, calc(calc(100vw / var(--uiz, 1)) - 24px)); max-height: calc(calc(100vh / var(--uiz, 1)) - 24px); overflow-y:auto;">
+    <h3 id="ssh-ca-install-title">🛡 SSH CA</h3>
+    <div id="ssh-ca-install-body"></div>
+    <div class="modal-footer">
+      <button class="btn-sec" onclick="closeModal('modal-ssh-ca-install')" data-i18n="cancel">Cancel</button>
+      <button class="btn-primary" id="sshca-install-run" onclick="sshcaInstallRun()" data-i18n="sshca_install_confirm" disabled>Install on server</button>
+    </div>
   </div>
 </div>
 
@@ -7590,6 +7605,133 @@ Object.assign(LANGS.hr, {
   sp_jit_production_why: 'Na Business i Enterprise razinama veze s oznakom env:prod ili env:production trebaju biti pokrivene pravilom just-in-time pristupa.',
   sp_jit_production_fix: 'Napravi pravilo pristupa za te veze, njihovu mapu ili oznaku u Administracija → Just-in-time pristup.',
 });
+// v14.48.0: WRM as SSH certificate authority (access platform A2)
+Object.assign(LANGS.en, {
+  adm_sshca: 'SSH CA',
+  adin_sshca: 'WRM as an SSH certificate authority: create and rotate the CA key, hand trusted public keys and the KRL to servers, and install the CA with the helper on each connection.',
+  p_ssh_ca_enabled: 'Use WRM as SSH certificate authority',
+  p_ssh_ca_enabled_d: 'Connections whose login is WRM SSH certificate receive a short-lived certificate signed by the active CA key for a key that exists only in memory. Password, key, external certificate and opkssh logins keep working unchanged.',
+  p_ssh_ca_ttl_seconds: 'Certificate lifetime (seconds)',
+  p_ssh_ca_ttl_seconds_d: 'Valid before is now plus this value (60-3600). OpenSSH checks the certificate at login only, so an open session continues after it expires.',
+  p_ssh_ca_principals: 'Certificate principals',
+  p_ssh_ca_principals_d: 'Comma-separated templates: {conn_user} = the connection user name, {wrm_user} = the acting WRM account, {team:<name>} = the team name only when that WRM user is in the team. Example: {conn_user},wrm-{wrm_user},{team:ops}',
+  p_ssh_ca_principals_ph: '{conn_user}, wrm-{wrm_user}',
+  p_ssh_ca_source_address: 'Source address restriction (optional)',
+  p_ssh_ca_source_address_d: 'Comma-separated WRM egress addresses or CIDRs written into the certificate as the source-address critical option. Empty means no address restriction.',
+  p_ssh_ca_source_address_ph: '192.0.2.10, 198.51.100.0/24',
+  ux_auth_wrmca: '🎫 WRM SSH certificate (WRM CA)',
+  ux_wrmca_note: 'WRM signs a short-lived certificate for a key that exists only in memory. The server must trust the WRM CA (Admin → SSH CA → Install helper). The certificate key ID shows the WRM user and session; the connection user name is the default certificate principal.',
+  sshca_intro: 'WRM can sign short-lived OpenSSH user certificates for SSH logins. The CA private key is generated and kept encrypted on the server and is never sent to the browser. Servers trust the public CA keys from TrustedUserCAKeys; the key ID on the server shows the WRM user and session.',
+  sshca_state: 'CA key state',
+  sshca_active: 'Active',
+  sshca_trusted: 'Trusted (overlap)',
+  sshca_retired: 'Retired',
+  sshca_no_key: 'No CA key yet. Create one to start issuing certificates.',
+  sshca_fingerprint: 'Fingerprint and public key',
+  sshca_issued: 'Certificates issued',
+  sshca_created: 'Created',
+  sshca_retired_at: 'Retired',
+  sshca_settings: 'Certificate authority settings',
+  sshca_download_trusted: 'Download trusted keys',
+  sshca_download_krl: 'Download KRL',
+  sshca_trusted_note: 'TrustedUserCAKeys content contains the active and trusted public keys.',
+  sshca_krl_note: 'The KRL revokes serials of retired CA keys and explicitly revoked serials (sshd RevokedKeys).',
+  sshca_connections: 'Connections',
+  sshca_connections_help: 'The install helper logs in with the connection current login, writes the trusted CA keys and an sshd configuration, tests it with sshd -t and only then reloads sshd; on failure it restores the previous files. Test login connects with the WRM CA before you switch the connection login.',
+  sshca_col_conn: 'Connection',
+  sshca_col_login: 'Current login',
+  sshca_col_owner: 'Owner',
+  sshca_install_btn: 'Install helper',
+  sshca_test_btn: 'Test login with WRM CA',
+  sshca_no_connections: 'No SSH or SFTP connections.',
+  sshca_create: 'Create CA key',
+  sshca_create_q: 'Create the WRM SSH CA key? It is generated on the server and its private key never leaves WRM.',
+  sshca_created_ok: 'CA key created',
+  sshca_rotate: 'Rotate key',
+  sshca_rotate_q: 'Create a new active CA key? The old key stays trusted until you retire it, so servers that still trust it keep working during the overlap.',
+  sshca_rotated_ok: 'CA key rotated; the old key stays trusted during the overlap',
+  sshca_retire: 'Retire',
+  sshca_retire_q: 'Retire this old CA key? Certificates it signed stop working on servers that no longer list it; the KRL also revokes its serials.',
+  sshca_retired_ok: 'CA key retired',
+  sshca_test_q: 'Connect once to {name} using the WRM SSH CA certificate?',
+  sshca_test_ok: 'WRM CA login succeeded',
+  sshca_test_failed: 'WRM CA login failed',
+  sshca_install_title: 'Install WRM SSH CA on {name}',
+  sshca_install_steps: 'WRM will run these steps on the server:',
+  sshca_install_confirm: 'Install on server',
+  sshca_installing: 'Installing…',
+  sshca_install_ok: 'WRM SSH CA installed on {name}',
+  sshca_install_failed: 'Install failed',
+  sshca_plan_failed: 'Could not prepare the install plan',
+  sp_ssh_static_secrets: 'SSH connections with static logins',
+  sp_ssh_static_secrets_val: '{n} SSH connections still log in with a stored password or key (WRM CA is on)',
+  sp_ssh_static_secrets_why: 'With the WRM SSH CA enabled, every SSH connection that still logs in with a stored password or key keeps a long-lived secret on the server. Switch connections to WRM CA to use short-lived certificates.',
+  sp_ssh_static_secrets_fix: 'Install the WRM CA helper on servers, test the WRM CA login, then change the connection login to WRM SSH certificate in Admin → SSH CA and the connection dialog.',
+});
+Object.assign(LANGS.hr, {
+  adm_sshca: 'SSH CA',
+  adin_sshca: 'WRM kao SSH certifikacijsko tijelo: izradi i rotiraj CA ključ, preuzmi javne ključeve i KRL za servere te instaliraj CA pomoćnikom na svakoj vezi.',
+  p_ssh_ca_enabled: 'Koristi WRM kao SSH certifikacijsko tijelo',
+  p_ssh_ca_enabled_d: 'Veze s prijavom WRM SSH certifikat dobivaju kratkotrajni certifikat koji potpisuje aktivni CA ključ, za ključ koji postoji samo u memoriji. Prijave lozinkom, ključem, vanjskim certifikatom i opkssh rade nepromijenjeno.',
+  p_ssh_ca_ttl_seconds: 'Vrijeme valjanosti certifikata (sekunde)',
+  p_ssh_ca_ttl_seconds_d: 'Vrijedi do je sada plus ova vrijednost (60-3600). OpenSSH provjerava certifikat samo pri prijavi, pa otvorena sesija traje i nakon isteka.',
+  p_ssh_ca_principals: 'Principali certifikata',
+  p_ssh_ca_principals_d: 'Predlošci odvojeni zarezom: {conn_user} = korisnik veze, {wrm_user} = WRM račun koji djeluje, {team:<name>} = ime tima samo kad je taj WRM korisnik član tima. Primjer: {conn_user},wrm-{wrm_user},{team:ops}',
+  p_ssh_ca_principals_ph: '{conn_user}, wrm-{wrm_user}',
+  p_ssh_ca_source_address: 'Ograničenje izvorišne adrese (neobavezno)',
+  p_ssh_ca_source_address_d: 'Adrese ili CIDR-ovi izlaza WRM-a odvojeni zarezom, zapisani u certifikat kao obavezna opcija source-address. Prazno znači bez ograničenja adrese.',
+  p_ssh_ca_source_address_ph: '192.0.2.10, 198.51.100.0/24',
+  ux_auth_wrmca: '🎫 WRM SSH certifikat (WRM CA)',
+  ux_wrmca_note: 'WRM potpisuje kratkotrajni certifikat za ključ koji postoji samo u memoriji. Server mora vjerovati WRM CA-u (Administracija → SSH CA → Pomoćnik za instalaciju). Key ID certifikata pokazuje WRM korisnika i sesiju; korisnik veze je zadani principal certifikata.',
+  sshca_intro: 'WRM može potpisivati kratkotrajne OpenSSH korisničke certifikate za SSH prijave. Privatni CA ključ stvara se i čuva šifriran na serveru i nikad se ne šalje u preglednik. Serveri vjeruju javnim CA ključevima iz TrustedUserCAKeys; key ID na serveru pokazuje WRM korisnika i sesiju.',
+  sshca_state: 'Stanje CA ključa',
+  sshca_active: 'Aktivan',
+  sshca_trusted: 'Pouzdan (preklapanje)',
+  sshca_retired: 'Umirovljen',
+  sshca_no_key: 'Još nema CA ključa. Izradi ga za početak izdavanja certifikata.',
+  sshca_fingerprint: 'Otisak i javni ključ',
+  sshca_issued: 'Izdani certifikati',
+  sshca_created: 'Stvoren',
+  sshca_retired_at: 'Umirovljen',
+  sshca_settings: 'Postavke certifikacijskog tijela',
+  sshca_download_trusted: 'Preuzmi pouzdane ključeve',
+  sshca_download_krl: 'Preuzmi KRL',
+  sshca_trusted_note: 'Sadržaj TrustedUserCAKeys ima aktivne i pouzdane javne ključeve.',
+  sshca_krl_note: 'KRL opoziva serijske brojeve umirovljenih CA ključeva i zasebno opozvane serijske brojeve (sshd RevokedKeys).',
+  sshca_connections: 'Veze',
+  sshca_connections_help: 'Pomoćnik za instalaciju prijavi se trenutačnom prijavom veze, zapiše pouzdane CA ključeve i sshd konfiguraciju, provjeri je s sshd -t i tek onda ponovno učita sshd; kod pogreške vraća prethodne datoteke. Testna prijava spaja se s WRM CA-om prije nego promijeniš prijavu veze.',
+  sshca_col_conn: 'Veza',
+  sshca_col_login: 'Trenutačna prijava',
+  sshca_col_owner: 'Vlasnik',
+  sshca_install_btn: 'Pomoćnik za instalaciju',
+  sshca_test_btn: 'Testna prijava s WRM CA',
+  sshca_no_connections: 'Nema SSH ili SFTP veza.',
+  sshca_create: 'Izradi CA ključ',
+  sshca_create_q: 'Izraditi WRM SSH CA ključ? Stvara se na serveru i njegov privatni ključ nikad ne napušta WRM.',
+  sshca_created_ok: 'CA ključ izrađen',
+  sshca_rotate: 'Rotiraj ključ',
+  sshca_rotate_q: 'Izraditi novi aktivni CA ključ? Stari ključ ostaje pouzdan dok ga ne umiroviš, pa serveri koji mu još vjeruju rade tijekom preklapanja.',
+  sshca_rotated_ok: 'CA ključ rotiran; stari ključ ostaje pouzdan tijekom preklapanja',
+  sshca_retire: 'Umirovi',
+  sshca_retire_q: 'Umiroviti ovaj stari CA ključ? Certifikati koje je potpisao prestaju raditi na serverima koji ga više ne navode; KRL opoziva i njegove serijske brojeve.',
+  sshca_retired_ok: 'CA ključ umirovljen',
+  sshca_test_q: 'Spojiti se jednom na {name} koristeći WRM SSH CA certifikat?',
+  sshca_test_ok: 'WRM CA prijava uspjela',
+  sshca_test_failed: 'WRM CA prijava nije uspjela',
+  sshca_install_title: 'Instaliraj WRM SSH CA na {name}',
+  sshca_install_steps: 'WRM će pokrenuti ove korake na serveru:',
+  sshca_install_confirm: 'Instaliraj na server',
+  sshca_installing: 'Instaliram…',
+  sshca_install_ok: 'WRM SSH CA instaliran na {name}',
+  sshca_install_failed: 'Instalacija nije uspjela',
+  sshca_plan_failed: 'Nije moguće pripremiti plan instalacije',
+  sp_ssh_static_secrets: 'SSH veze sa statičnim prijavama',
+  sp_ssh_static_secrets_val: '{n} SSH veza još se prijavljuje spremljenom lozinkom ili ključem (WRM CA je uključen)',
+  sp_ssh_static_secrets_why: 'Kad je WRM SSH CA uključen, svaka SSH veza koja se još prijavljuje spremljenom lozinkom ili ključem drži dugotrajnu tajnu na serveru. Prebaci veze na WRM CA za kratkotrajne certifikate.',
+  sp_ssh_static_secrets_fix: 'Instaliraj WRM CA pomoćnik na servere, testiraj WRM CA prijavu, pa promijeni prijavu veze na WRM SSH certifikat u Administracija → SSH CA i dijalogu veze.',
+});
+Object.assign(LANGS.en, { ev_ssh_ca: 'SSH CA' });
+Object.assign(LANGS.hr, { ev_ssh_ca: 'SSH CA' });
 
 function t(k) { return (LANGS[currentLang] && LANGS[currentLang][k]) || (LANGS.en && LANGS.en[k]) || k; }
 function applyLang() {
@@ -9545,6 +9687,7 @@ function onAuthMethodChange() {
   document.getElementById('field-keyref').style.display = v === 'KEY_REF' ? 'block' : 'none';
   document.getElementById('field-cred').style.display = v === 'CREDENTIAL' ? 'block' : 'none';
   document.getElementById('field-bitwarden').style.display = v === 'BITWARDEN' ? 'block' : 'none';
+  document.getElementById('field-wrmca').style.display = v === 'WRM_CA' ? 'block' : 'none';
   updateRevealButton();
   onCredPick();
 }
@@ -10359,7 +10502,7 @@ function showAdminTab(tab) {
   setTabIntro('admin-intro', 'adin_' + (document.querySelector(`#admin-tabs [data-tab="${tab}"]`) ? tab : 'overview'));
   body.innerHTML = `<div class="fm-loading">${esc(t('loading'))}</div>`;
   ({overview: adminOverview, security: adminSecurity, access: adminAccess, users: adminUsers, teams: adminTeams, sso: adminSSO, shares: adminShares, policies: () => adminPolicies('policies'),
-    voice: () => adminPolicies('voice'), hosts: adminHosts, diagnostics: () => adminDiagnostics(), audit: adminAudit, notify: adminNotify, mail: adminMail,
+    voice: () => adminPolicies('voice'), hosts: adminHosts, sshca: adminSSHCA, diagnostics: () => adminDiagnostics(), audit: adminAudit, notify: adminNotify, mail: adminMail,
     sessions: () => { document.getElementById('admin-body').innerHTML = `<div class="hint-box">${esc(t('sessions_help'))}</div><div id="adm-sessions"></div>`; renderTermSessions('adm-sessions', false); },
     transfers: adminTransfers,
     edits: adminFileEdits,
@@ -11764,6 +11907,7 @@ function secCheckInfo(c) {
     case 'audit_chain': value = c.status === 'ok' ? t('sp_audit_ok').replace('{n}', c.count || 0) : t('sp_audit_broken').replace('{id}', c.value); break;
     case 'any_origin': value = c.status === 'ok' ? t('off') : t('on'); break;
     case 'winrm_insecure': value = t('sp_winrm_insecure_val').replace('{n}', c.count || 0).replace('{d}', c.value || 0); break;
+    case 'ssh_static_secrets': value = c.value === 'off' ? t('off') : t('sp_ssh_static_secrets_val').replace('{n}', c.count || 0); break;
     case 'exposed_tunnels': value = t('sp_exposed_tunnels_val').replace('{n}', c.count || 0).replace('{s}', c.value || 0); break;
     case 'jit_production': value = t('sp_jit_production_val').replace('{n}', c.count || 0); break;
     default: value = String(c.count || 0);
@@ -12245,13 +12389,149 @@ async function adminDeleteHost(id) {
   adminHosts();
 }
 
+// ══ WRM SSH CERTIFICATE AUTHORITY (v14.48.0) ═══════════════════
+
+let sshcaCache = null;
+
+async function adminSSHCA() {
+  const body = document.getElementById('admin-body');
+  const [r, sr] = await Promise.all([fetch('/api/admin/ssh-ca'), fetch('/api/admin/settings')]);
+  if (!r.ok) { body.innerHTML = `<div class="fm-error">${esc(await apiError(r))}</div>`; return; }
+  sshcaCache = await r.json().catch(() => ({}));
+  if (sr.ok) adminSettingsCache = await sr.json().catch(() => adminSettingsCache);
+  renderAdminSSHCA();
+}
+
+function renderAdminSSHCA() {
+  const d = sshcaCache || {keys: [], connections: []};
+  const body = document.getElementById('admin-body');
+  if (!body) return;
+  const keys = d.keys || [];
+  const active = keys.find(k => k.state === 'active');
+  const stateText = active ? `<span class="pill ok">${esc(t('sshca_active'))}</span> <span class="mono">${esc(active.fingerprint)}</span>`
+    : `<span class="pill warn">${esc(t('sshca_no_key'))}</span>`;
+  const keyRows = keys.map(k => {
+    const st = k.state === 'active' ? 'ok' : k.state === 'trusted' ? 'warn' : '';
+    const btn = k.state === 'trusted'
+      ? `<button class="btn-danger btn-sm" onclick="sshcaRetire(${k.id}, ${jsq(k.fingerprint)})">${esc(t('sshca_retire'))}</button>`
+      : k.state === 'active'
+        ? `<button class="btn-sec btn-sm" onclick="sshcaRotate()">↻ ${esc(t('sshca_rotate'))}</button>` : '';
+    return `<tr><td><span class="pill ${st}">${esc(t('sshca_' + k.state))}</span></td>
+      <td class="mono" style="word-break:break-all;">${esc(k.fingerprint)}<div class="sub" style="word-break:break-all;">${esc(k.public_key || '')}</div></td>
+      <td>${Number(k.issued || 0)}</td><td style="white-space:nowrap;">${esc(fmtTime(k.created_at))}</td><td style="white-space:nowrap;">${k.retired_at ? esc(fmtTime(k.retired_at)) : '—'}</td>
+      <td style="white-space:nowrap;">${btn}</td></tr>`;
+  }).join('');
+  const settingKeys = ['ssh_ca_enabled', 'ssh_ca_ttl_seconds', 'ssh_ca_principals', 'ssh_ca_source_address'];
+  const settingsHTML = settingKeys.map(k => settingRowHTML((adminSettingsCache || []).find(x => x.key === k))).join('');
+  const conns = d.connections || [];
+  const connRows = conns.map(c => `<tr>
+    <td><b>${esc(c.name)}</b><div class="sub mono">${esc(c.host)}</div></td>
+    <td>${esc(c.username || '—')}<div class="sub">${esc(c.auth_method || '')}${c.uses_ca ? ' · <span class="pill ok">WRM CA</span>' : ''}</div></td>
+    <td>${esc(c.owner || '—')}</td>
+    <td style="white-space:nowrap;"><button class="btn-sec btn-sm" onclick="sshcaOpenInstall(${c.id})">🛠 ${esc(t('sshca_install_btn'))}</button>
+      <button class="btn-sec btn-sm" onclick="sshcaTestLogin(${c.id}, ${jsq(c.name)})">${esc(t('sshca_test_btn'))}</button></td></tr>`).join('');
+  body.innerHTML = `
+    <div class="hint-box">${esc(t('sshca_intro'))}</div>
+    <div class="adm-h">${esc(t('sshca_state'))}</div>
+    <div class="adm-toolbar"><span class="grow">${stateText}</span>
+      ${active ? `<button class="btn-sec btn-sm" onclick="sshcaRotate()">↻ ${esc(t('sshca_rotate'))}</button>`
+        : `<button class="btn-sm" onclick="sshcaCreate()">+ ${esc(t('sshca_create'))}</button>`}
+      <button class="btn-sec btn-sm" onclick="adminSSHCA()">↻ ${esc(t('reload'))}</button></div>
+    ${keys.length ? `<table class="admin-table"><thead><tr><th>${esc(t('status'))}</th><th>${esc(t('sshca_fingerprint'))}</th><th>${esc(t('sshca_issued'))}</th><th>${esc(t('sshca_created'))}</th><th>${esc(t('sshca_retired_at'))}</th><th></th></tr></thead><tbody>${keyRows}</tbody></table>`
+      : `<div class="chat-empty">${esc(t('sshca_no_key'))}</div>`}
+    <div class="adm-toolbar" style="margin-top:8px;flex-wrap:wrap;">
+      <a class="btn-sec btn-sm" href="/api/admin/ssh-ca/trusted" target="_blank" rel="noopener">⬇ ${esc(t('sshca_download_trusted'))}</a>
+      <a class="btn-sec btn-sm" href="/api/admin/ssh-ca/krl" download>⬇ ${esc(t('sshca_download_krl'))}</a>
+      <span class="muted-text grow">${esc(t('sshca_trusted_note'))} ${esc(t('sshca_krl_note'))}</span>
+    </div>
+    <div class="adm-h">${esc(t('sshca_settings'))}</div>
+    <div class="policy-group">${settingsHTML}</div>
+    <div class="adm-h">${esc(t('sshca_connections'))} (${conns.length})</div>
+    <div class="setting-desc" style="margin-bottom:6px;">${esc(t('sshca_connections_help'))}</div>
+    ${conns.length ? `<div style="overflow-x:auto;"><table class="admin-table"><thead><tr><th>${esc(t('sshca_col_conn'))}</th><th>${esc(t('sshca_col_login'))}</th><th>${esc(t('sshca_col_owner'))}</th><th></th></tr></thead><tbody>${connRows}</tbody></table></div>`
+      : `<div class="chat-empty">${esc(t('sshca_no_connections'))}</div>`}`;
+}
+
+async function sshcaCreate() {
+  if (!(await uiConfirm(t('sshca_create_q'), {okText: t('sshca_create')}))) return;
+  const res = await fetch('/api/admin/ssh-ca', {method: 'POST'});
+  if (!res.ok) { showToast(await apiError(res), 'error'); return; }
+  showToast(t('sshca_created_ok'), 'success');
+  adminSSHCA();
+}
+
+async function sshcaRotate() {
+  if (!(await uiConfirm(t('sshca_rotate_q'), {okText: t('sshca_rotate')}))) return;
+  const res = await fetch('/api/admin/ssh-ca/rotate', {method: 'POST'});
+  if (!res.ok) { showToast(await apiError(res), 'error'); return; }
+  showToast(t('sshca_rotated_ok'), 'success');
+  adminSSHCA();
+}
+
+async function sshcaRetire(id, fp) {
+  if (!(await uiConfirm(t('sshca_retire_q'), {okText: t('sshca_retire'), danger: true, message: fp}))) return;
+  const res = await fetch('/api/admin/ssh-ca/retire', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({id})});
+  if (!res.ok) { showToast(await apiError(res), 'error'); return; }
+  showToast(t('sshca_retired_ok'), 'success');
+  adminSSHCA();
+}
+
+async function sshcaTestLogin(id, name) {
+  if (!(await uiConfirm(t('sshca_test_q').replace('{name}', name), {okText: t('sshca_test_btn')}))) return;
+  const res = await fetch('/api/admin/ssh-ca/test-login', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({conn_id: id})});
+  if (!res.ok) { showToast(t('sshca_test_failed') + ': ' + await apiError(res), 'error', 9000); return; }
+  showToast(t('sshca_test_ok'), 'success', 4500);
+}
+
+async function sshcaOpenInstall(id) {
+  const m = document.getElementById('modal-ssh-ca-install');
+  const body = document.getElementById('ssh-ca-install-body');
+  const run = document.getElementById('sshca-install-run');
+  const conn = ((sshcaCache && sshcaCache.connections) || []).find(x => x.id === id) || {name: ''};
+  document.getElementById('ssh-ca-install-title').textContent = '🛠 ' + t('sshca_install_title').replace('{name}', conn.name || '');
+  body.innerHTML = `<div class="fm-loading">${esc(t('loading'))}</div>`;
+  run.disabled = true;
+  run.dataset.conn = String(id);
+  m.classList.add('open');
+  const r = await fetch('/api/admin/ssh-ca/install?conn_id=' + id);
+  if (!r.ok) { body.innerHTML = `<div class="hint-box bad">${esc(t('sshca_plan_failed') + ': ' + await apiError(r))}</div>`; return; }
+  const p = await r.json().catch(() => ({}));
+  document.getElementById('ssh-ca-install-title').textContent = '🛠 ' + t('sshca_install_title').replace('{name}', p.conn || conn.name || '');
+  body.innerHTML = `<div class="hint-box">${esc(p.message || '')}</div>
+    <div class="adm-h">${esc(t('sshca_install_steps'))}</div>
+    <pre class="mono" style="white-space:pre-wrap;word-break:break-word;font-size:11px;background:var(--bg);border:1px solid var(--border);border-radius:6px;padding:8px;max-height:260px;overflow:auto;">${esc((p.commands || []).join('\n\n'))}</pre>`;
+  run.disabled = false;
+}
+
+async function sshcaInstallRun() {
+  const run = document.getElementById('sshca-install-run');
+  const id = Number(run.dataset.conn);
+  const body = document.getElementById('ssh-ca-install-body');
+  if (!id) return;
+  const done = busyButton(run, t('sshca_installing'));
+  if (!done) return;
+  try {
+    const res = await fetch('/api/admin/ssh-ca/install', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({conn_id: id})});
+    if (!res.ok) {
+      const msg = await apiError(res);
+      body.insertAdjacentHTML('beforeend', `<div class="hint-box bad">${esc(t('sshca_install_failed') + ': ' + msg)}</div>`);
+      showToast(t('sshca_install_failed') + ': ' + msg, 'error', 9000);
+      return;
+    }
+    const d = await res.json().catch(() => ({}));
+    closeModal('modal-ssh-ca-install');
+    showToast(t('sshca_install_ok').replace('{name}', d.conn || ''), 'success', 5000);
+    adminSSHCA();
+  } finally { done(); }
+}
+
 let auditLastId = 0;
 async function adminAudit(more) {
   const body = document.getElementById('admin-body');
   if (!more) {
     body.innerHTML = `<div class="adm-toolbar">
       <input type="text" id="aud-q" class="grow" placeholder="🔍 ${esc(t('search'))}" onkeydown="if(event.key==='Enter') adminAudit()">
-      <select id="aud-action" onchange="adminAudit()"><option value="">${esc(t('all_events'))}</option>${['auth.', 'admin.', 'connection.', 'share.', 'collab.', 'terminal.', 'file.', 'tunnel.', 'web.', 'desktop.', 'bmc.', 'nettool.', 'snippet.', 'bookmark.', 'ssh_key.', 'credential.', 'proxy.', 'folder.', 'notify.', 'inventory.', 'recording.', 'hostkey.', 'config.'].map(a => `<option value="${a}">${esc(t('ev_' + a.slice(0, -1)))}</option>`).join('')}</select>
+      <select id="aud-action" onchange="adminAudit()"><option value="">${esc(t('all_events'))}</option>${['auth.', 'admin.', 'connection.', 'share.', 'collab.', 'terminal.', 'file.', 'tunnel.', 'web.', 'desktop.', 'bmc.', 'nettool.', 'snippet.', 'bookmark.', 'ssh_key.', 'credential.', 'proxy.', 'folder.', 'notify.', 'inventory.', 'recording.', 'hostkey.', 'ssh_ca.', 'config.'].map(a => `<option value="${a}">${esc(t('ev_' + a.slice(0, -1)))}</option>`).join('')}</select>
       <input type="text" id="aud-user" placeholder="${esc(t('user'))}" style="width:130px;" onkeydown="if(event.key==='Enter') adminAudit()">
       <input type="date" id="aud-from" title="${esc(t('date_from'))}" onchange="adminAudit()">
       <input type="date" id="aud-to" title="${esc(t('date_to'))}" onchange="adminAudit()">

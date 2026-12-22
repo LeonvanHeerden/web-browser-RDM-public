@@ -69,6 +69,7 @@ func apiConnectionTestHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	c.UserID = userID
+	c.caActor = sshCAActorForUser(userID, sshCAAuthSessionID(r))
 	if c.FolderID != nil && !userOwnsFolder(*c.FolderID, userID) {
 		c.FolderID = nil
 	}

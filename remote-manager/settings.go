@@ -58,6 +58,12 @@ var settingSpecs = []settingSpec{
 	{Key: "jit_max_minutes", Default: "480", Kind: "int", Min: 15, Max: 1440},
 	{Key: "jit_default_minutes", Default: "60", Kind: "int", Min: 1, Max: 1440},
 	{Key: "jit_require_reason", Default: "1", Kind: "bool"},
+	// WRM as SSH certificate authority (v14.48.0, ssh_ca.go). Off by default: no
+	// existing login changes until a CA key is created and a connection chooses WRM_CA.
+	{Key: "ssh_ca_enabled", Default: "0", Kind: "bool"},
+	{Key: "ssh_ca_ttl_seconds", Default: "300", Kind: "int", Min: 60, Max: 3600},
+	{Key: "ssh_ca_principals", Default: "{conn_user}", Kind: "string"},
+	{Key: "ssh_ca_source_address", Default: "", Kind: "string"},
 	// Screen lock (lock.go, v13.7)
 	{Key: "screen_lock_mode", Default: "server", Kind: "enum", Enum: []string{"browser", "remember", "server"}},
 	{Key: "screen_lock_max_minutes", Default: "0", Kind: "int", Min: 0, Max: 1440},
@@ -588,6 +594,10 @@ func validateSetting(s settingSpec, v string) (string, error) {
 				return "", fmt.Errorf("use a proxy URL such as http://proxy.example.com:3128")
 			}
 		}
+	case "ssh_ca_principals":
+		return validateSSHCAPrincipals(v)
+	case "ssh_ca_source_address":
+		return validateSSHCASourceAddress(v)
 	}
 	return v, nil
 }

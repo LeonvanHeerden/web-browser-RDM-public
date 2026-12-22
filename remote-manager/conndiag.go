@@ -140,6 +140,8 @@ func connectionCredentialView(c Connection, userID int) map[string]interface{} {
 		}
 	case "BITWARDEN":
 		out["source"], out["label"] = "bitwarden", "Bitwarden"
+	case "WRM_CA":
+		out["source"], out["label"] = "wrm_ca", "WRM SSH certificate (CA)"
 	}
 	return out
 }

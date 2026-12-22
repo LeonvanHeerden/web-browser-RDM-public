@@ -42,6 +42,7 @@ func fileRequest(w http.ResponseWriter, r *http.Request, perm string) (Connectio
 		return Connection{}, nil, false
 	}
 	c.grantID = acc.GrantID
+	c = acc.withConnection(c, "")
 	if isWeb(c) {
 		jsonError(w, "This is a web interface connection; it has no file manager", 400)
 		return Connection{}, nil, false
@@ -601,6 +602,7 @@ func uploadRemoteFileHandler(w http.ResponseWriter, r *http.Request) {
 			jsonError(w, "Connection not found", 404)
 			return false
 		}
+		c = acc.withConnection(c, "")
 		haveConn = true
 		return true
 	}

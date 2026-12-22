@@ -126,6 +126,7 @@ func sshHandler(w http.ResponseWriter, r *http.Request) {
 	route := jumpPath(c)
 	touchQuick(c.ID)
 	ta = startTerminalSession(r, acc, c)
+	c = acc.withConnection(c, "t"+strconv.FormatInt(ta.ID, 10))
 	if route != "" {
 		db.Exec(`UPDATE terminal_sessions SET jump_path=? WHERE id=?`, route, ta.ID)
 	}
@@ -488,7 +489,7 @@ func sshHandler(w http.ResponseWriter, r *http.Request) {
 				}
 				misses++
 				if misses >= 3 {
-					log.Printf("SSH keepalive failed: %s@%s", c.Username, c.Host)
+					log.Printf("SSH keepalive failed: %s@%s", c.Username, c.Host) // #nosec G706 -- stored connection fields, local diagnostics only
 					sshLost.Store(true)
 					tio.close()
 					return

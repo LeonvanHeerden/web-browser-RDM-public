@@ -553,6 +553,7 @@ func desktopWSHandler(w http.ResponseWriter, r *http.Request) {
 		fail("This is not a remote desktop connection.", 768)
 		return
 	}
+	c = acc.withConnection(c, "")
 	if c.authErr != "" {
 		fail(c.authErr, 769)
 		return

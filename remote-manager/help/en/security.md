@@ -40,6 +40,9 @@ The first-run screen asks where WRM runs: **personal** (your own computer) or **
 ## Service data directory
 A system service keeps its database, encryption key, environment file and logs in a private directory: `%ProgramData%\WRM` on Windows, `/var/lib/wrm` on Linux/BSD and `/Library/Application Support/WRM` on macOS (`-data-dir DIR` overrides it). Windows applies a protected DACL for SYSTEM and Administrators only; Unix uses `0700`/`0600` owned by the service account. If other accounts can read or change the data, the posture shows the critical item **Service data directory**; Business and Enterprise refuse to start. Run `-install-service` again with WRM stopped to move an older installation; the old folder gets a `MOVED-TO-<dir>.txt` note. New keys of a system service are stored in `keys/wrm.key`; Windows `ENCRYPTION_KEY_DPAPI=1` protects the key file with machine-scope DPAPI.
 
+## SSH certificate authority
+**Admin panel → SSH CA** lets WRM sign short-lived SSH user certificates for logins that choose **WRM SSH certificate (WRM CA)** (see the help article *SSH certificate authority (WRM CA)*). The CA private key is generated on the server, encrypted at rest, never sent to the browser or written to the audit log. Rotation keeps the old key trusted until an administrator retires it; trusted public keys and the OpenSSH KRL are served to administrators, and the install helper writes `TrustedUserCAKeys`, checks `sshd -t` and restores the previous files on failure. Every create, rotate, retire, install and issued certificate is audited. When `ssh_ca_enabled` is on, the posture check **SSH connections with static logins** counts SSH connections that still log in with a stored password or key (a finding on Business and Enterprise).
+
 ## Good practice
 - Run WRM behind HTTPS (built-in certificate or a reverse proxy).
 - Back up the database **and** `remote_manager.db.key` separately.

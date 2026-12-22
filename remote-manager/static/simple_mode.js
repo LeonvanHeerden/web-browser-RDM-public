@@ -36,7 +36,7 @@
   function currentAttr() { return (typeof document !== 'undefined' && document.documentElement && document.documentElement.getAttribute('data-ui-mode')) || ''; }
   function isSimple() { return currentAttr() === 'simple'; }
   const HIDDEN_SETTINGS = ['st-history', 'st-addons', 'st-data', 'st-ai', 'st-mcp'];
-  const HIDDEN_ADMIN = ['policies', 'voice', 'hosts', 'mail', 'notify', 'transfers', 'edits'];
+  const HIDDEN_ADMIN = ['policies', 'voice', 'hosts', 'sshca', 'mail', 'notify', 'transfers', 'edits'];
   function allowsSettingsTab(id) { return !isSimple() || !HIDDEN_SETTINGS.includes(id); }
   function allowsAdminTab(tab) { return !isSimple() || !HIDDEN_ADMIN.includes(tab); }
 
@@ -123,7 +123,7 @@
   html[data-ui-mode="simple"] #st-data-btn, html[data-ui-mode="simple"] #st-ai-btn,
   html[data-ui-mode="simple"] #st-mcp-btn,
   html[data-ui-mode="simple"] #admin-tabs [data-tab="policies"], html[data-ui-mode="simple"] #admin-tabs [data-tab="voice"],
-  html[data-ui-mode="simple"] #admin-tabs [data-tab="hosts"], html[data-ui-mode="simple"] #admin-tabs [data-tab="mail"],
+  html[data-ui-mode="simple"] #admin-tabs [data-tab="hosts"], html[data-ui-mode="simple"] #admin-tabs [data-tab="sshca"], html[data-ui-mode="simple"] #admin-tabs [data-tab="mail"],
   html[data-ui-mode="simple"] #admin-tabs [data-tab="notify"], html[data-ui-mode="simple"] #admin-tabs [data-tab="transfers"],
   html[data-ui-mode="simple"] #admin-tabs [data-tab="edits"],
   html[data-ui-mode="simple"] #aud-user, html[data-ui-mode="simple"] #aud-from, html[data-ui-mode="simple"] #aud-to,

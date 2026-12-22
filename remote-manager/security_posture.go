@@ -175,6 +175,22 @@ func securityPosture(r *http.Request) map[string]interface{} {
 		checks = append(checks, postureCheck{ID: "jit_production", Kind: "check", Status: st, Count: n})
 	}
 
+	// WRM SSH certificate authority: with it enabled, SSH connections that still
+	// log in with a static password or key are counted (a finding on Business and
+	// Enterprise, a warning on Home).
+	caCheck := postureCheck{ID: "ssh_static_secrets", Kind: "check", Status: "info", Value: "off"}
+	if settingBool("ssh_ca_enabled") {
+		var staticSSH int
+		db.QueryRow(`SELECT COUNT(*) FROM connections WHERE UPPER(protocol) IN ('SSH','SFTP') AND UPPER(COALESCE(auth_method,'')) <> 'WRM_CA'`).Scan(&staticSSH)
+		caCheck.Count = staticSSH
+		caCheck.Value = strconv.Itoa(staticSSH)
+		caCheck.Status = "ok"
+		if staticSSH > 0 {
+			caCheck.Status = bad(false)
+		}
+	}
+	checks = append(checks, caCheck)
+
 	// The key that encrypts stored secrets.
 	keyCheck := postureCheck{ID: "encryption_key", Kind: "check", Status: "ok", Value: "separate"}
 	if os.Getenv("ENCRYPTION_KEY") == "" && os.Getenv("ENCRYPTION_KEY_FILE") == "" {

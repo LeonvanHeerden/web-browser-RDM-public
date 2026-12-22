@@ -391,6 +391,9 @@ func (m *tunnelManager) start(key string, def tunnelDef, c Connection, startedBy
 		m.mu.Unlock()
 		return old, nil // already running
 	}
+	if c.caActor == nil {
+		c.caActor = sshCAActorForUser(startedByID, "tunnel"+strconv.Itoa(def.ID))
+	}
 	t := &tunnelRun{key: key, def: def, conn: c, route: jumpPath(c), ownerID: c.UserID, grantID: jitActiveGrantID(c.UserID, c.ID), startedByID: startedByID,
 		startedBy: usernameOf(startedByID), reason: reason, startedAt: time.Now(), state: "starting", stopCh: make(chan struct{})}
 	if r != nil {

@@ -39,7 +39,7 @@ import (
 var staticFiles embed.FS
 
 // AppVersion can be overridden at build time with -ldflags "-X main.AppVersion=..."
-var AppVersion = "v14.47.0"
+var AppVersion = "v14.48.0"
 
 const sessionCookieName = "wrm_session"
 
@@ -84,19 +84,20 @@ type Connection struct {
 	Options    map[string]string `json:"options,omitempty"` // RDP/VNC/Telnet options (nil = unchanged)
 	UserID     int               `json:"-"`
 	// KEY_REF logs in with a key of the key store, CREDENTIAL with a vault credential.
-	KeyID         *int       `json:"key_id,omitempty"`
-	CredentialID  *int       `json:"credential_id,omitempty"`
-	Tags          []string   `json:"tags,omitempty"`           // nil = unchanged (PUT)
-	BMC           *bmcConfig `json:"bmc,omitempty"`            // out-of-band management; nil = unchanged (PUT)
-	Notes         *string    `json:"notes,omitempty"`          // runbook; nil = unchanged (PUT)
-	Temporary     *bool      `json:"temporary,omitempty"`      // quick connection; PUT false saves it
-	KeyRef        string     `json:"key_ref,omitempty"`        // export / import: name of the key
-	CredentialRef string     `json:"credential_ref,omitempty"` // export / import: name of the credential
-	ProxyRef      string     `json:"proxy_ref,omitempty"`      // export / import: name of the proxy
-	authErr       string     // why the key or credential cannot be used (set by resolveConnectionAuth)
-	keyCert       string     // SSH user certificate of a stored key (after resolving, ssh_cert.go)
-	usedKeyID     int        // stored key the connection logs in with (after resolving)
-	usedCredID    int        // vault credential it logs in with (after resolving)
+	KeyID         *int        `json:"key_id,omitempty"`
+	CredentialID  *int        `json:"credential_id,omitempty"`
+	Tags          []string    `json:"tags,omitempty"`           // nil = unchanged (PUT)
+	BMC           *bmcConfig  `json:"bmc,omitempty"`            // out-of-band management; nil = unchanged (PUT)
+	Notes         *string     `json:"notes,omitempty"`          // runbook; nil = unchanged (PUT)
+	Temporary     *bool       `json:"temporary,omitempty"`      // quick connection; PUT false saves it
+	KeyRef        string      `json:"key_ref,omitempty"`        // export / import: name of the key
+	CredentialRef string      `json:"credential_ref,omitempty"` // export / import: name of the credential
+	ProxyRef      string      `json:"proxy_ref,omitempty"`      // export / import: name of the proxy
+	authErr       string      // why the key or credential cannot be used (set by resolveConnectionAuth)
+	keyCert       string      // SSH user certificate of a stored key (after resolving, ssh_cert.go)
+	usedKeyID     int         // stored key the connection logs in with (after resolving)
+	usedCredID    int         // vault credential it logs in with (after resolving)
+	caActor       *sshCAActor // acting WRM user for WRM_CA certificates (ssh_ca.go)
 	// JumpID / ProxyID hold the effective route (folder defaults applied). The stored
 	// choice: nil = as the folder, -1 = none, > 0 = this one (see applyFolderDefaults).
 	jumpRaw, proxyRaw           *int
@@ -457,6 +458,8 @@ func newRouter() http.Handler {
 	mux.HandleFunc("/api/recordings/", apiRecordingsHandler)
 	mux.HandleFunc("/api/admin/known-hosts", apiAdminKnownHostsHandler)
 	mux.HandleFunc("/api/admin/known-hosts/", apiAdminKnownHostsHandler)
+	mux.HandleFunc("/api/admin/ssh-ca", apiAdminSSHCAHandler)
+	mux.HandleFunc("/api/admin/ssh-ca/", apiAdminSSHCAHandler)
 	mux.HandleFunc("/api/admin/guacd", apiAdminGuacdHandler)
 	mux.HandleFunc("/api/admin/status", apiAdminStatusHandler)
 	mux.HandleFunc("/api/admin/diagnostics", apiAdminDiagnosticsHandler)
@@ -1752,6 +1755,8 @@ func initDB() {
 
 	// v13.0: addons (a folder under <DB>.addons plus its manifest)
 	initAddonSchema()
+	// v14.48.0: WRM SSH certificate authority keys and revocations (additive)
+	initSSHCASchema()
 
 	var nC, nF, nS int
 	db.QueryRow("SELECT COUNT(*) FROM connections").Scan(&nC)
@@ -1953,7 +1958,7 @@ func userOwnsSession(sessionID, userID int) bool {
 // ─── CONNECTIONS ─────────────────────────────────────
 
 var validProtocols = map[string]bool{"SSH": true, "SFTP": true, "FTP": true, "FTPS": true, "HTTP": true, "HTTPS": true, "RDP": true, "VNC": true, "TELNET": true, "SERIAL": true}
-var validAuthMethods = map[string]bool{"PASSWORD": true, "KEY": true, "KEY_FILE": true, "KEY_AUTO": true, "KEY_REF": true, "CREDENTIAL": true, "BITWARDEN": true}
+var validAuthMethods = map[string]bool{"PASSWORD": true, "KEY": true, "KEY_FILE": true, "KEY_AUTO": true, "KEY_REF": true, "CREDENTIAL": true, "BITWARDEN": true, "WRM_CA": true}
 
 // serverKeysAllowed: "Key file" and "Auto (~/.ssh)" read private keys of the WRM server
 // itself, so only administrators may use them unless the policy allows it.
@@ -1997,6 +2002,14 @@ func normalizeConnection(c *Connection) error {
 	}
 	if !validAuthMethods[c.AuthMethod] {
 		return fmt.Errorf("Invalid authentication method")
+	}
+	if c.AuthMethod == "WRM_CA" {
+		if !isSSHProtocol(*c) {
+			return fmt.Errorf("WRM SSH certificates require an SSH or SFTP connection")
+		}
+		// The certificate key exists only in memory at dial time: no static secret is kept.
+		c.Password, c.PrivateKey, c.KeyPath = "", "", ""
+		c.KeyID, c.CredentialID = nil, nil
 	}
 	// nil = use the folder's default, -1 = none (also when the folder has one)
 	for _, p := range []**int{&c.JumpID, &c.ProxyID} {
@@ -2303,6 +2316,11 @@ func apiConnectionByIDHandler(w http.ResponseWriter, r *http.Request) {
 		if usesStoredSecretRef(c.AuthMethod) {
 			// The key store / vault holds the secret: the connection keeps none of its own.
 			c.Password, c.PrivateKey = "", ""
+		}
+		if c.AuthMethod == "WRM_CA" {
+			// The certificate key exists only in memory at dial time: drop any old static secret.
+			c.Password, c.PrivateKey, c.KeyPath = "", "", ""
+			c.KeyID, c.CredentialID = nil, nil
 		}
 		for f, same := range map[string]bool{"name": c.Name == cur.Name, "host": c.Host == cur.Host, "username": c.Username == cur.Username,
 			"protocol": c.Protocol == cur.Protocol, "auth_method": c.AuthMethod == cur.AuthMethod, "key_path": c.KeyPath == cur.KeyPath,
@@ -3313,6 +3331,16 @@ func buildAuthMethods(c Connection) ([]ssh.AuthMethod, error) {
 	if c.usedKeyID > 0 {
 		touchKeyUsed(c.usedKeyID)
 	}
+	if c.AuthMethod == "WRM_CA" {
+		if !isSSHProtocol(c) {
+			return nil, fmt.Errorf("WRM SSH certificates require an SSH or SFTP connection")
+		}
+		cs, _, err := sshCAIssueCert(c, c.caActor)
+		if err != nil {
+			return nil, err
+		}
+		return []ssh.AuthMethod{ssh.PublicKeys(cs)}, nil
+	}
 	if c.AuthMethod == "PASSWORD" || c.AuthMethod == "" {
 		pw := c.Password
 		// Many servers only offer keyboard-interactive; answer password prompts with it.
@@ -3421,6 +3449,8 @@ func transferRemoteHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	dstConn.grantID = dstAccess.GrantID
 	actorID, actorName := srcAccess.actor()
+	srcConn = srcAccess.withConnection(srcConn, sshCAAuthSessionID(r))
+	dstConn = dstAccess.withConnection(dstConn, sshCAAuthSessionID(r))
 	auditLogRef(r, actorID, actorName, "file.transfer", srcConn.Name+" → "+dstConn.Name,
 		map[string]interface{}{"files": len(req.SourceFiles), "dest_path": req.DestPath, "to_conn_id": dstConn.ID}, auditRef{ConnID: srcConn.ID})
 
@@ -3663,7 +3693,7 @@ func transferRemoteHandler(w http.ResponseWriter, r *http.Request) {
 			dstSFTP.Chtimes(dstPath, srcInfo.ModTime(), srcInfo.ModTime())
 		}
 
-		log.Printf("Transfer OK: %s -> %s (%d bytes)", srcPath, dstPath, written)
+		log.Printf("Transfer OK: %s -> %s (%d bytes)", srcPath, dstPath, written) // #nosec G706 -- file transfer paths, local diagnostics only
 		return result
 	}
 

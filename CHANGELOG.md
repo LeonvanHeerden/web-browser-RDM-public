@@ -1,3 +1,11 @@
+## [14.48.0] - 2026-12-22
+
+### Added
+- WRM as SSH certificate authority (access platform A2, v14.48.0): additive tables `ssh_ca_keys` and `ssh_ca_revocations`; CA key create, rotate with overlap, retire (`POST /api/admin/ssh-ca`, `/rotate`, `/retire`), `TrustedUserCAKeys` (`GET /api/admin/ssh-ca/trusted`) and OpenSSH KRL (`GET /api/admin/ssh-ca/krl`) for administrators with step-up; auth method `WRM_CA` signs an in-memory ed25519 key pair per dial with an OpenSSH user certificate (KeyId `wrm:<username>:<session or job id>`, AI/MCP `wrm-ai:<username>:<session id>`, principals from `ssh_ca_principals`, `permit-pty`, `permit-port-forwarding` only when tunnels are allowed, never agent/X11/user-rc, optional `source-address`); jump hosts with `WRM_CA`; install helper (`GET/POST /api/admin/ssh-ca/install`) writes `/etc/ssh/wrm_user_ca.pub` and the sshd drop-in or marked `sshd_config` block, runs `sshd -t` and restores previous files on failure; test login with `WRM_CA`; audit `ssh_ca.create`, `ssh_ca.rotate`, `ssh_ca.retire`, `ssh_ca.issue`, `ssh_ca.install`; settings `ssh_ca_enabled` (0), `ssh_ca_ttl_seconds` (300), `ssh_ca_principals` (`{conn_user}`), `ssh_ca_source_address`; posture check `ssh_static_secrets` on Business and Enterprise; Admin → SSH CA tab (en/hr) and connection dialog note; help article *SSH certificate authority (WRM CA)* (en/hr).
+
+### Tests
+- `v1448_ssh_ca_test.go`: certificate signing/parsing, in-process SSH server with `CertChecker` (success, expired, wrong principal, retired CA, trusted overlap), KeyId for people and AI, serial allocation and audit, private CA key never in APIs or logs, jump hosts with `WRM_CA`, install helper (files written, `sshd -t` failure restores previous files), settings/migration, step-up/permissions and posture.
+
 ## [14.47.0] - 2026-12-22
 
 Plan A1 of `docs/ACCESS-PLATFORM-PLAN-2026-12.md`: just-in-time access for people (request, approval, expiry, revoke).
