@@ -13,12 +13,16 @@
 
 Manage **SSH terminals, SFTP / FTP / FTPS files and RDP / VNC desktops**, Git service comparison and deployment, jump hosts, proxies, tunnels, BMC and serial consoles, keys and credentials, inventory imports, server-to-server transfers, notifications and collaboration with voice. AI tools can inspect logs and services, diagnose problems, run permitted commands and propose file changes with read-only, approval or limited automatic modes. WRM also provides sharing roles, 2FA, audit logs and session recordings. Run WRM as one self-hosted binary, a Docker container or a Linux AppImage.
 
-**Current version: v14.47.0** · [Download](https://github.com/vedranius/web-browser-RDM-public/releases/latest) · [Release notes](RELEASE_NOTES.md) · [Changelog](CHANGELOG.md) · [Wiki](https://github.com/vedranius/web-browser-RDM-public/wiki) · [Security](SECURITY.md) · [Architecture](ARCHITECTURE.md) · [For organisations](docs/WRM-FOR-ORGANISATIONS.md)
+**Current version: v14.48.0** · [Download](https://github.com/vedranius/web-browser-RDM-public/releases/latest) · [Release notes](RELEASE_NOTES.md) · [Changelog](CHANGELOG.md) · [Wiki](https://github.com/vedranius/web-browser-RDM-public/wiki) · [Security](SECURITY.md) · [Architecture](ARCHITECTURE.md) · [For organisations](docs/WRM-FOR-ORGANISATIONS.md)
 
 <p align="center">
   <a href="docs/video/wrm-pro-overview.mp4"><img src="docs/video/wrm-pro-overview.jpg" alt="WRM PRO overview video (1:45): terminals, files, monitoring, logs, chains, security, keys and themes" width="720"></a>
   <br><sub>▶ <a href="docs/video/wrm-pro-overview.mp4">Watch the 1:45 overview</a>, recorded in a simulated demo installation with invented servers and data. Music is original and generated for this video.</sub>
 </p>
+
+## What's new in v14.48.0
+
+**WRM as SSH certificate authority (access platform plan A2).** **Admin panel → SSH CA** creates an ed25519 CA key on the server (private key encrypted at rest, never returned by an API or logs), rotates it with overlap, retires old trusted keys, and hands out the `TrustedUserCAKeys` text and an OpenSSH KRL. A connection or jump host with login **WRM SSH certificate (WRM CA)** no longer stores a static secret: at dial time WRM generates a fresh ed25519 key pair in memory and signs a short-lived OpenSSH user certificate whose key ID names the acting WRM user and session (AI/MCP certificates use `wrm-ai:<username>:<session>`) and whose principals expand `ssh_ca_principals` (`{conn_user}`, `{wrm_user}`, `{team:<name>}`). Certificates always allow a PTY, allow port forwarding only when tunnels are allowed for that user, never allow agent/X11/user-rc forwarding, and can carry a `source-address` critical option. An install helper previews the exact commands, writes `/etc/ssh/wrm_user_ca.pub` and the sshd drop-in (or a marked `sshd_config` block), checks `sshd -t` before reloading and restores previous files on failure; **Test login with WRM CA** tries the new login first. Off by default (`ssh_ca_enabled=0`), so existing password, key, external certificate and opkssh logins keep working; Business and Enterprise posture adds `ssh_static_secrets` (SSH connections that still use a static login when the CA is enabled).
 
 ## What's new in v14.47.0
 
@@ -35,10 +39,6 @@ Manage **SSH terminals, SFTP / FTP / FTPS files and RDP / VNC desktops**, Git se
 ## What's new in v14.44.0
 
 **HTTPS posture and enforcement.** **Admin → Security** now marks plain HTTP on a non-loopback listener as critical at every level, with a one-click **Use a self-signed certificate** fix that writes `HTTPS_SELF_SIGNED=1` and the current host to the service environment file and asks for a restart. The first-run screen offers the same when WRM is first opened over plain HTTP on a non-loopback address. With `require_https` on (forced at Business and Enterprise), plain HTTP from other computers gets a redirect page for browser pages and a JSON 403 for API, MCP, OAuth and WebSocket calls, while health checks and localhost stay available. Addon app dialogs warn when an app runs on its own port over plain HTTP and recommend HTTPS or App domain.
-
-## What's new in v14.43.0
-
-**Addon App ports below 1024 and a single port.** `addon_app_ports` and `WRM_ADDON_APP_PORTS` now accept a single port (for example `84`, the same as `84-84`) or a range (`84-85`) from 1 to 65535; the default and empty behavior are unchanged. A range containing WRM's own listener port is refused with that port named. If a port cannot be opened, the app instance shows which port and why (for example no permission below 1024 on Linux or already in use) while WRM keeps running; Linux services need `AmbientCapabilities=CAP_NET_BIND_SERVICE` for ports below 1024, each open instance uses one port, and browsers block some low ports (such as 87 and 95). Local addons still never dial target ports below 1024.
 
 ## 📜 License: free for personal use and as a work tool in companies
 

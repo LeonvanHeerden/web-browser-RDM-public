@@ -1,6 +1,22 @@
-## Web Remote Manager PRO v14.47.0 - Just-in-time access for people
+## Web Remote Manager PRO v14.48.0 - WRM as SSH certificate authority (WRM CA)
 
 ### Added
+
+- **WRM as SSH certificate authority (access platform A2):** **Admin panel → SSH CA** creates an ed25519 CA key on the server (private key encrypted at rest with the WRM key, never returned by an API or written to logs), rotates it with overlap (new active key, previous one stays trusted), retires old trusted keys, and returns the `TrustedUserCAKeys` text for active and trusted keys and an OpenSSH KRL that revokes every serial issued by retired keys plus explicitly revoked serials. Create, rotate, retire, revoke, install and test login require an administrator and step-up.
+- **Short-lived SSH certificates (`WRM_CA`):** connections and jump hosts using login **WRM SSH certificate (WRM CA)** keep no static password or key. At dial time WRM generates an ed25519 key pair in memory and signs an OpenSSH user certificate with the active CA key: KeyId `wrm:<username>:<session or job id>` for people and `wrm-ai:<username>:<session id>` for AI/MCP, principals expanded from `ssh_ca_principals`, `permit-pty` always, `permit-port-forwarding` only when tunnels are allowed for that user, never agent/X11/user-rc forwarding, optional `source-address` critical option. Existing password, key, external certificate and opkssh logins keep working unchanged.
+- **Settings (safe defaults):** `ssh_ca_enabled` (`0`), `ssh_ca_ttl_seconds` (`300`, 60–3600), `ssh_ca_principals` (`{conn_user}`; templates `{conn_user}`, `{wrm_user}`, `{team:<name>}` and literal text), `ssh_ca_source_address` (empty). Forced with `WRM_<KEY>`.
+- **Install helper and test login:** previews the exact commands, writes `/etc/ssh/wrm_user_ca.pub` and the `/etc/ssh/sshd_config.d/50-wrm-ca.conf` drop-in (or a marked block in `/etc/ssh/sshd_config` when there is no `Include`), runs `sshd -t` and only then reloads sshd; on failure it restores the previous files. **Test login with WRM CA** connects once with `WRM_CA` before the connection is switched.
+- **Audit, posture and help:** audit actions `ssh_ca.create`, `ssh_ca.rotate`, `ssh_ca.retire`, `ssh_ca.issue` (serial, key ID, principals, connection, validity, CA fingerprint), `ssh_ca.install`/`_failed`, `ssh_ca.test_login`/`_failed`, `ssh_ca.revoke`. Posture `ssh_static_secrets` counts SSH/SFTP connections that still use a static login when the CA is enabled (Business and Enterprise). Admin → SSH CA tab and connection dialog option in English and Croatian; help article *SSH certificate authority (WRM CA)* (en/hr), README, SECURITY.md, ARCHITECTURE.md and docs/UPGRADING.md.
+
+### Upgrade
+
+Use WRM's update action or replace the executable/container with the matching [v14.48.0](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.48.0) download. See [UPGRADING](docs/UPGRADING.md): additive tables `ssh_ca_keys` and `ssh_ca_revocations`; `ssh_ca_enabled=0` and no CA key exists after upgrade, so all existing logins keep working until a CA key is created and a connection is switched to `WRM_CA`.
+
+[Full changelog](CHANGELOG.md)
+
+## Included from v14.47.0 - Just-in-time access for people
+
+#### Added
 
 - **Access rules (`jit_enabled=0` by default):** an administrator defines rules on a connection, a folder subtree or a tag (`env:prod`). A rule chooses approvers (`operators`, `admins` or `teams:<names>`), maximum/default minutes (15–1440 / 1–1440), whether a reason is required and whether the connection owner is covered too (`applies_to_owner`). **Admin panel → Just-in-time access** edits rules and previews every covered connection. Off by default, so an upgrade changes nothing.
 - **Requests, grants and approvals:** protected connections show a lock in the tree. A person requests access with duration, reason and an optional ticket; approvers see waiting requests in the inbox (top-bar badge, `/?access=<id>`, `GET /api/access/pending`) with the requester's recent requests and approve, deny or revoke. Requesters can cancel a pending request or revoke their active grant. Nobody can approve their own request, also not an administrator. Approval, revocation and rule changes require step-up when it is on. Active grants show in the account menu with a countdown.
@@ -8,7 +24,7 @@
 - **Break-glass and lockdown:** a break-glass administrator may open a protected connection only after confirming a reason; the bypass is audited (`access.break_glass`), raises a `security.alert` (`access_break_glass`) and notifies administrators. Lockdown refuses new requests and approvals.
 - **Posture, notifications and help:** on Business and Enterprise the posture check `jit_production` counts connections tagged `env:prod` or `env:production` not covered by a rule. Notifications `access.requested`, `access.decided`, `access.expiring`; audit actions `access.rule_set`, `access.rule_delete`, `access.request`, `access.approve`, `access.deny`, `access.cancel`, `access.revoke`, `access.expire`, `access.use`, `access.break_glass`. Help article `access-requests` (English and Croatian).
 
-### Upgrade
+#### Upgrade
 
 Use WRM's update action or replace the executable/container with the matching [v14.47.0](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.47.0) download. See [UPGRADING](docs/UPGRADING.md): additive tables `access_rules` and `access_requests`, additive column `terminal_sessions.grant_id` (default 0); `jit_enabled` defaults to `0`, so nothing changes until an administrator turns JIT on and adds rules.
 
