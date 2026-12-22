@@ -303,13 +303,14 @@ func securityPosture(r *http.Request) map[string]interface{} {
 }
 
 // deviceTrustCheck reports whether directory sign-in can limit WRM to managed devices.
-// WRM does not check devices itself: an OpenID Connect provider that must prove an
-// authentication context (require MFA with acr / Entra auth context values) lets the
-// provider's Conditional Access demand a compliant device, and a zero-trust proxy listed
-// in WRM_TRUSTED_PROXIES can apply device posture rules before requests reach WRM.
-// The check is left out while no OIDC provider is enabled. Missing device trust is a
-// hint on Home and Business and a warning on Enterprise; Count is the number of enabled
-// providers that do not require an authentication context.
+// WRM does not check devices itself. A provider counts when its token must carry one of the
+// listed authentication context values (RequireContext): its policy for that context can then
+// demand a compliant device. Asking for the context is not enough, because the request goes
+// through the user's browser. An access proxy counts when WRM accepts requests from it only
+// (access_mode=proxy); whether that proxy checks devices is outside WRM's sight.
+// The check is left out while no OIDC provider is enabled. Missing device trust is a hint on
+// Home and Business and a warning on Enterprise; Count is the number of enabled providers
+// without the requirement.
 func deviceTrustCheck(li int) (postureCheck, bool) {
 	enabled := oidcProviders(true)
 	if len(enabled) == 0 {
@@ -317,14 +318,14 @@ func deviceTrustCheck(li int) (postureCheck, bool) {
 	}
 	without := 0
 	for _, p := range enabled {
-		if !p.RequireMFA || len(splitList(p.MFAValues)) == 0 {
+		if !p.RequireMFA || !p.RequireContext || len(splitList(p.MFAValues)) == 0 {
 			without++
 		}
 	}
 	c := postureCheck{ID: "device_trust", Kind: "check", Status: "ok", Value: "idp", Count: without}
 	switch {
 	case without == 0:
-	case trustedProxyErr == nil && len(trustedProxyNets) > 0:
+	case accessMode() == accessModeProxy && trustedProxyErr == nil && len(trustedProxyNets) > 0:
 		c.Value = "proxy"
 	default:
 		c.Value = "missing"

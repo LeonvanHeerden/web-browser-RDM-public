@@ -75,6 +75,11 @@ func TestV1451DeviceTrustPosture(t *testing.T) {
 
 	// Every enabled provider requires an authentication context: ok.
 	db.Exec(`UPDATE oidc_providers SET require_mfa=1, mfa_values='c1' WHERE id=?`, plain)
+	// Requested, but a second factor alone would still be accepted: not device trust.
+	if c, _ := deviceTrustCheck(levelIndex("enterprise")); c.Status != "warn" || c.Value != "missing" {
+		t.Fatalf("context requested but not required: %+v", c)
+	}
+	db.Exec(`UPDATE oidc_providers SET require_context=1 WHERE id=?`, plain)
 	if c, _ := deviceTrustCheck(levelIndex("enterprise")); c.Status != "ok" || c.Value != "idp" || c.Count != 0 {
 		t.Fatalf("all providers with context: %+v", c)
 	}
@@ -86,6 +91,11 @@ func TestV1451DeviceTrustPosture(t *testing.T) {
 
 	// A trusted zero-trust proxy in front of WRM: ok.
 	withTrustedProxies(t, "127.0.0.1", false)
+	// A plain reverse proxy that WRM can also be reached without: no device trust.
+	if c, _ := deviceTrustCheck(levelIndex("enterprise")); c.Status != "warn" {
+		t.Fatalf("trusted proxy without access_mode=proxy: %+v", c)
+	}
+	setSetting("access_mode", accessModeProxy)
 	if c, _ := deviceTrustCheck(levelIndex("enterprise")); c.Status != "ok" || c.Value != "proxy" {
 		t.Fatalf("trusted proxy: %+v", c)
 	}
@@ -147,6 +157,31 @@ func TestV1451DeviceTrustAuthorizationRequest(t *testing.T) {
 	if code := b.jsonDo("GET", "/api/auth/me", nil, nil); code != 200 {
 		t.Fatalf("sign-in with the requested acr: %d", code)
 	}
+	// The context itself required: a sign-in from which the request was taken out ends with a
+	// second factor only, and is refused.
+	put := func(body map[string]interface{}) int {
+		return admin.jsonDo("PUT", fmt.Sprintf("/api/admin/oidc/%d", pid), body, nil)
+	}
+	if code := put(map[string]interface{}{"require_context": true, "mfa_values": ""}); code != 400 {
+		t.Fatalf("require_context without values: %d", code)
+	}
+	if code := put(map[string]interface{}{"require_context": true}); code != 200 {
+		t.Fatalf("require_context: %d", code)
+	}
+	for _, c := range []struct {
+		acr  string
+		want int
+	}{{"", 401}, {"c1", 200}} {
+		f.next(map[string]interface{}{"sub": "dt-v1451-user", "groups": []string{"g-ops"}, "amr": []string{"pwd", "mfa"}, "acr": c.acr})
+		b := newBrowser(t, srv, f)
+		b.get(fmt.Sprintf("%s/api/auth/oidc/start?provider=%d", srv.URL, pid))
+		if code := b.jsonDo("GET", "/api/auth/me", nil, nil); code != c.want {
+			t.Fatalf("second factor with acr %q: %d, want %d", c.acr, code, c.want)
+		}
+	}
+	if code := put(map[string]interface{}{"require_context": false}); code != 200 {
+		t.Fatal("turn off require_context")
+	}
 	// Without MFA nothing is requested.
 	if code := admin.jsonDo("PUT", fmt.Sprintf("/api/admin/oidc/%d", pid), map[string]interface{}{"require_mfa": false}, nil); code != 200 {
 		t.Fatal("turn off require_mfa")
@@ -197,5 +232,18 @@ func TestV1451DeviceTrustAuthorizationRequest(t *testing.T) {
 	}
 	if !oidcMFAProven(p, oidcClaims{"acrs": []interface{}{"c3"}}) {
 		t.Fatal("token with the context refused")
+	}
+	// The browser can take the request for the context out of the address. The token then shows
+	// a second factor but no context: enough by default, refused when the context is required.
+	stripped := oidcClaims{"amr": []interface{}{"pwd", "mfa"}}
+	if !oidcMFAProven(p, stripped) {
+		t.Fatal("a second factor must be enough without require_context")
+	}
+	p.RequireContext = true
+	if oidcMFAProven(p, stripped) {
+		t.Fatal("token without the required context accepted because of its second factor")
+	}
+	if !oidcMFAProven(p, oidcClaims{"amr": []interface{}{"mfa"}, "acrs": []interface{}{"c1"}}) {
+		t.Fatal("token with the required context refused")
 	}
 }

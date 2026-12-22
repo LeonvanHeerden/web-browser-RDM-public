@@ -16,22 +16,24 @@ In **Admin panel → Directory sign-in**, a provider with **Require MFA proven b
 - ask for those values at every sign-in: for Microsoft Entra ID as an **authentication context** in the `claims` request (`acrs`, essential), for other providers as `acr_values`;
 - refuse an ID token that shows neither a second factor (`amr`) nor one of the values (`acr` or `acrs`).
 
-Because Entra adds an authentication context to the token only after its Conditional Access policy for that context is satisfied, a policy that requires a **compliant device** limits WRM sign-in to managed devices.
+**Accept only these values** makes the check strict: one of the values must be in the token, and a second factor alone is not enough. **Device trust needs this option.** The request goes through the user's browser, so somebody could take the values out of it and sign in from any device. If the provider then reports a second factor in the token, WRM would accept it without this option. (Microsoft Entra v2.0 tokens normally report none, but do not rely on that.)
+
+Entra adds an authentication context to the token only after its Conditional Access policy for that context is satisfied. A policy that requires a **compliant device** therefore limits WRM sign-in to managed devices.
 
 ## Microsoft Entra: step by step
 Needs Entra ID P1 (Conditional Access) and devices managed by Intune with a compliance policy.
-1. **Entra admin center → Conditional Access → Authentication contexts → New authentication context.** Name it (for example "Managed device for WRM"), pick an ID such as `c1`, tick **Publish to apps** and save.
+1. **Entra admin center → Entra ID → Conditional Access → Authentication context → New authentication context.** Name it (for example "Managed device for WRM"), tick **Publish to apps**, note its ID (`c1` to `c99`) and save.
 2. **Conditional Access → Policies → New policy.**
    - *Users:* the users or groups who use WRM. Exclude your emergency (break-glass) accounts.
-   - *Target resources:* choose **Authentication context** and select `c1`.
+   - *Target resources:* under *Select what this policy applies to* choose **Authentication context**, then the one you made.
    - *Grant:* **Grant access** with **Require device to be marked as compliant** (and, if you want, **Require multifactor authentication**, with **Require all the selected controls**).
    - Start in **Report-only**, check the sign-in logs, then switch the policy **On**.
-3. In WRM, edit the Entra provider: tick **Require MFA proven by the provider** and enter `c1` (several contexts: comma separated). Save and use **Test connection**.
+3. In WRM, edit the Entra provider: tick **Require MFA proven by the provider**, enter `c1` and tick **Accept only these values**. With several contexts (comma separated) one of them is enough. Save and use **Test connection**.
 4. Sign in from a managed and an unmanaged device: the unmanaged one is stopped by Entra, or refused by WRM if the token lacks `c1`.
 
 Tips:
 - The browser must pass the device identity to Entra: Microsoft Edge signed in with the work profile, or Chrome with Microsoft's single sign-on extension on Windows and the Company Portal on macOS.
-- A Conditional Access policy that targets the WRM app registration directly also works; the authentication context adds a check in WRM itself, so a token from a sign-in that skipped the policy is refused.
+- A Conditional Access policy that targets the WRM app registration directly also works and cannot be skipped from the browser. The authentication context adds a check in WRM itself. You can use both.
 - Step-up re-authentication in WRM asks for the same context again.
 - Every enabled provider needs the setting: a user could otherwise sign in through a provider without it. Local password sign-in stays possible for accounts that are allowed it; limit it with `local_login` (break-glass only).
 
@@ -44,4 +46,4 @@ Put WRM behind an access proxy that checks device posture before any request rea
 - for Cloudflare Access also set `cf_access_team_domain` and `cf_access_aud`, so WRM verifies the `Cf-Access-Jwt-Assertion` on every request.
 
 ## Security posture
-**Admin panel → Security** shows **Device trust at directory sign-in** while an OpenID Connect provider is enabled. It is OK when every enabled provider requires an authentication context or a trusted proxy is configured; otherwise it is a hint on Home and Business and a warning on Enterprise.
+**Admin panel → Security** shows **Device trust at directory sign-in** while an OpenID Connect provider is enabled. It is OK when every enabled provider has **Accept only these values** on, or when the access mode is `proxy` with a list of trusted proxies. WRM cannot see whether that proxy checks devices, so verify it there. Otherwise it is a hint on Home and Business and a warning on Enterprise.
