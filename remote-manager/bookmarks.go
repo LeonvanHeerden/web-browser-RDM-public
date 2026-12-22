@@ -539,8 +539,10 @@ func winscpUnescape(s string) string {
 	return s
 }
 
+const winscpMaxFile = 4 << 20
+
 func importWinSCPHandler(w http.ResponseWriter, r *http.Request, userID int) {
-	r.Body = http.MaxBytesReader(w, r.Body, 4<<20)
+	r.Body = http.MaxBytesReader(w, r.Body, winscpMaxFile)
 	var sb strings.Builder
 	if _, err := bufio.NewReader(r.Body).WriteTo(&sb); err != nil {
 		jsonError(w, "The file is too large (4 MB at most)", 400)
