@@ -30,6 +30,8 @@ func (r shRedir) writes() bool {
 
 type shSegment struct {
 	Words  []string
+	Raw    []string // the words as written, with their quotes (same length as Words)
+	Wild   []bool   // the word starts with an unquoted wildcard: it may expand to an option
 	Redirs []shRedir
 	Op     string // operator after this segment: "|" "&&" "||" ";" "&" or ""
 }
@@ -67,24 +69,27 @@ func shParse(cmd string) shParsed {
 	var p shParsed
 	var seg shSegment
 	var word strings.Builder
-	inWord, quotedWord := false, false
+	inWord, quotedWord, wild := false, false, false
 	pendingRedir := "" // operator waiting for its target
 	rs := []rune(cmd)
 	n := len(rs)
+	pos, start := 0, 0 // the character being read, and where the current word began
 
 	endWord := func() {
 		if !inWord {
 			return
 		}
-		w := word.String()
+		w, isWild := word.String(), wild
 		word.Reset()
-		inWord, quotedWord = false, false
+		inWord, quotedWord, wild = false, false, false
 		if pendingRedir != "" {
 			seg.Redirs = append(seg.Redirs, shRedir{Op: pendingRedir, Target: w})
 			pendingRedir = ""
 			return
 		}
 		seg.Words = append(seg.Words, w)
+		seg.Raw = append(seg.Raw, string(rs[start:pos]))
+		seg.Wild = append(seg.Wild, isWild)
 	}
 	endSeg := func(op string) {
 		endWord()
@@ -136,6 +141,10 @@ func shParse(cmd string) shParsed {
 
 	for i := 0; i < n; i++ {
 		c := rs[i]
+		pos = i
+		if !inWord {
+			start = i
+		}
 		switch {
 		case c == '\\':
 			if i+1 < n {
@@ -280,6 +289,7 @@ func shParse(cmd string) shParsed {
 			}
 			if c == '*' || c == '?' || c == '[' {
 				p.Glob = true
+				wild = wild || word.Len() == 0
 			}
 			if c == '{' && braceExpansion(rs[i+1:]) {
 				p.Brace = true
@@ -288,6 +298,7 @@ func shParse(cmd string) shParsed {
 			inWord = true
 		}
 	}
+	pos = n
 	endSeg("")
 	if len(p.Segs) == 0 && p.Err == "" {
 		p.Err = "empty command"
