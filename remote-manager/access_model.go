@@ -481,7 +481,8 @@ func cfAccessEmailSession(w http.ResponseWriter, r *http.Request, claims oidcCla
 	if err != nil {
 		return
 	}
-	r.AddCookie(&http.Cookie{Name: sessionCookieFor(r), Value: raw})
+	r.AddCookie(&http.Cookie{Name: sessionCookieFor(r), Value: raw, Path: "/",
+		HttpOnly: true, Secure: isHTTPS(r), SameSite: http.SameSiteLaxMode})
 	db.Exec(`UPDATE users SET last_login_at=?, last_login_ip=?, failed_logins=0, locked_until='' WHERE id=?`, nowRFC(), clientIP(r), uid)
 	auditLogAs(r, uid, u.Username, "auth.login", "", map[string]string{"method": "cf_access", "provider": "cloudflare_access", "user_agent": truncateStr(r.UserAgent(), 160)})
 }

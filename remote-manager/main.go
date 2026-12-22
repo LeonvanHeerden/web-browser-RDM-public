@@ -742,7 +742,7 @@ func serve(stop <-chan struct{}) int {
 					Addr: shareAddr, Handler: shareListenerRouter(),
 					ReadHeaderTimeout: 30 * time.Second, IdleTimeout: 120 * time.Second, MaxHeaderBytes: 64 << 10,
 				}
-				log.Printf("Share listener on %s (HTTPS, certificate %s): share pages are served only there and on the main listener", shareAddr, shareCert)
+				log.Printf("Share listener on %s (HTTPS, certificate %s): share pages are served only there and on the main listener", shareAddr, shareCert) // #nosec G706 -- shareAddr is a validated host:port setting and shareCert is an operator-configured path, never request data
 			}
 		}
 	}
