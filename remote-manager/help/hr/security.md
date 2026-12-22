@@ -18,7 +18,7 @@ admin: true
 Odaberite je pri prvom pokretanju, s `wrm -security-level …` ili ovdje (WRM pokaže plan prije nego išta promijeni). `WRM_SECURITY_LEVEL` je nameće.
 
 ## Stanje
-Stranica navodi svaku postavku slabiju od onoga što razina traži (**odstupanje**) s gumbom *Popravi*. Odstupanje koje namjerno zadržite traži bilješku, koja se bilježi u revizijski zapis. Kartica Pregled također pokazuje sigurnosna upozorenja (nema HTTPS-a, otvorena registracija, administratori bez 2FA…). Na Business i Enterprise razinama stranica uključuje i **JIT pokrivenost produkcijskih veza** (`jit_production`), koja broji veze s oznakom `env:prod` ili `env:production` koje ne pokriva nijedno pravilo just-in-time pristupa — vidi [Just-in-time pristup](access-requests.md).
+Stranica navodi svaku postavku slabiju od onoga što razina traži (**odstupanje**) s gumbom *Popravi*. Odstupanje koje namjerno zadržite traži bilješku, koja se bilježi u revizijski zapis. Kartica Pregled također pokazuje sigurnosna upozorenja (nema HTTPS-a, otvorena registracija, administratori bez 2FA…). Na Business i Enterprise razinama stranica uključuje i **JIT pokrivenost produkcijskih veza** (`jit_production`), koja broji veze s oznakom `env:prod` ili `env:production` koje ne pokriva nijedno pravilo just-in-time pristupa — vidi **Just-in-time pristup**.
 
 ## HTTPS i obični HTTP
 - Kad WRM sluša na ne-loopback adresi bez TLS-a, stranica stanja prikazuje **kritičnu** stavku s gumbom **Koristi samopotpisani certifikat**: upisuje `HTTPS_SELF_SIGNED=1` i `HTTPS_SELF_SIGNED_HOSTS` u datoteku okruženja servisa i traži ponovno pokretanje. Postavi `HTTPS_CERT_FILE` i `HTTPS_KEY_FILE` ili stavi WRM iza HTTPS reverse proxyja s `WRM_TRUSTED_PROXIES`.
