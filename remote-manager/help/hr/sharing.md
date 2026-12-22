@@ -21,7 +21,7 @@ Primatelji koriste dijeljene veze **s vašom spremljenom prijavom, a da je nikad
 Osobna instalacija drži glavno WRM sučelje na localhostu. Dijalog dijeljenja tada nudi **Uključi share listener** (`share_listen_addr`, npr. `0.0.0.0:8443`). Share listener uvijek koristi HTTPS (konfigurirani certifikat ili samopotpisani) i poslužuje samo stranicu dijeljenja, prijavu gosta, share WebSockete, share rute za datoteke i statičke datoteke koje trebaju; svaka druga putanja vraća 404, a kolačić administratora ondje ne daje ništa osim samog dijeljenja. Poveznice dijeljenja tada koriste adresu tog listenera. Nakon promjene adrese ponovno pokreni WRM. Iza tunela ili pristupnog proxyja listener slijedi način pristupa poslužitelju (vidi *Razine sigurnosti i stanje*).
 
 ## Soba uživo
-Svi koji otvore istu poveznicu ulaze u njezinu sobu: traka na vrhu pokazuje tko je online. **💬 Chat** (s poviješću i datotekama), **🎙 Uđi u glasovni razgovor** (push-to-talk, suzbijanje šuma), **📡 podijeli terminal** da ga drugi gledaju i *zatraži kontrolu* da netko drugi tipka. Moderatori mogu utišati, ukloniti ili zabraniti.
+Svi koji otvore istu poveznicu ulaze u njezinu sobu: traka na vrhu pokazuje tko je online. **💬 Chat** (s poviješću i datotekama), **🎙 Uđi u glasovni razgovor** (push-to-talk, suzbijanje šuma), **📡 podijeli terminal** da ga drugi gledaju i *zatraži kontrolu* da netko drugi tipka. Moderatori mogu utišati, ukloniti ili zabraniti. Koga moderator utiša, ostaje utišan i nakon ponovnog ulaska, dok mu moderator opet ne dopusti govoriti.
 
 Terminal otvoren kroz dijeljenje nikad ne pokreće snippete za automatsko pokretanje ni početnu mapu, ni vaše ni članove vlastite.
 

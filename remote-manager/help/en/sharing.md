@@ -21,7 +21,7 @@ Recipients use shared connections **with your stored login without ever seeing i
 A personal installation keeps the main WRM interface on localhost. The share dialog then offers **Turn on share listener** (`share_listen_addr`, for example `0.0.0.0:8443`). The share listener always uses HTTPS (the configured certificate or a self-signed one) and serves only the share page, guest sign-in, share WebSockets, share file routes and the static assets they need; every other path answers 404, and an administrator session cookie grants nothing there beyond the share. Share links then use that listener's address. Restart WRM after changing the address. Behind a tunnel or access proxy the listener follows the server access mode (see *Security levels and posture*).
 
 ## Live room
-Everybody who opens the same link joins its room: the bar at the top shows who is online. **💬 Chat** (with history and files), **🎙 Join voice** (push-to-talk, noise suppression), **📡 share a terminal** so others watch, and *request control* to let someone type. Moderators can mute, remove or ban.
+Everybody who opens the same link joins its room: the bar at the top shows who is online. **💬 Chat** (with history and files), **🎙 Join voice** (push-to-talk, noise suppression), **📡 share a terminal** so others watch, and *request control* to let someone type. Moderators can mute, remove or ban. Someone a moderator muted stays muted, also after rejoining, until a moderator lets them speak again.
 
 A terminal opened through a share never runs auto-run snippets or the start directory, neither yours nor the member's own.
 
