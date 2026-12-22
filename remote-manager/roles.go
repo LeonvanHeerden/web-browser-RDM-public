@@ -98,6 +98,7 @@ var whoPolicies = map[string]bool{
 	"git_checks": true, "git_update": true, "git_upgrade": true, "git_rollback": true, "git_restart": true, "git_install": true,
 	"git_medium": true, "medium_native": true, "git_transfer": true, "git_gitignore_mr": true, "bitwarden": true,
 	"ai_assistant": true, "ai_personal_keys": true, "ai_opencode": true, "ai_opencode_sandbox": true, "ai_mcp": true,
+	"ssh_ca_users": true,
 }
 
 var teamNameRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9 _.-]{0,39}$`)

@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"path"
 	"strconv"
 	"strings"
 	"time"
@@ -521,6 +522,73 @@ func sshCAPrincipalsFor(c Connection, actor *sshCAActor) []string {
 	return out
 }
 
+// ─── who may get which certificate ───────────────────
+//
+// Every server that trusts the CA accepts any principal the CA signs, so the user name of a
+// connection decides who somebody is there. The owner of a connection chooses that name. A
+// certificate is therefore only signed when an administrator owns the connection, or when the
+// policy ssh_ca_users covers its owner and ssh_ca_user_principals lists every principal.
+// Members of a share use the owner's connection; they cannot change its user name and keep
+// the certificate login (share_team.go).
+
+// validateSSHCAUserPrincipals normalises the list of names and patterns ("deploy, app-*").
+func validateSSHCAUserPrincipals(v string) (string, error) {
+	out := []string{}
+	for _, p := range strings.FieldsFunc(v, func(r rune) bool { return r == ',' || r == '\n' }) {
+		if p = strings.TrimSpace(p); p == "" {
+			continue
+		}
+		if _, err := path.Match(p, ""); err != nil || len(p) > 256 || strings.ContainsAny(p, " \t\r\x00") {
+			return "", fmt.Errorf("%q is not a user name or a pattern such as app-*", p)
+		}
+		out = append(out, p)
+	}
+	if len(out) > 100 {
+		return "", fmt.Errorf("use at most 100 names")
+	}
+	return strings.Join(out, ","), nil
+}
+
+// sshCAUserPrincipalAllowed: a pattern never covers root, it must be listed by name.
+func sshCAUserPrincipalAllowed(principal string) bool {
+	for _, p := range strings.Split(getSetting("ssh_ca_user_principals"), ",") {
+		if p == "" {
+			continue
+		}
+		if p == principal {
+			return true
+		}
+		if ok, err := path.Match(p, principal); err == nil && ok && !strings.EqualFold(principal, "root") {
+			return true
+		}
+	}
+	return false
+}
+
+// sshCAMayUse reports why the owner of a connection may not use certificates at all.
+func sshCAMayUse(ownerID int) error {
+	if ownerID <= 0 || !policyWhoAllows(ownerID, "ssh_ca_users") {
+		return errors.New("the owner of this connection may not log in with WRM SSH certificates (policy ssh_ca_users in Admin → SSH CA)")
+	}
+	return nil
+}
+
+// sshCAMayIssue is the check before every certificate.
+func sshCAMayIssue(ownerID int, principals []string) error {
+	if err := sshCAMayUse(ownerID); err != nil {
+		return err
+	}
+	if isAdminUser(ownerID) {
+		return nil
+	}
+	for _, p := range principals {
+		if !sshCAUserPrincipalAllowed(p) {
+			return fmt.Errorf("WRM may not issue a certificate for %q to connections of users who are not administrators; an administrator can add the name in Admin → SSH CA (ssh_ca_user_principals)", p)
+		}
+	}
+	return nil
+}
+
 // ─── issuing certificates ────────────────────────────
 
 // sshCAIssueCert creates an in-memory key pair and signs a short-lived user
@@ -532,6 +600,18 @@ func sshCAIssueCert(c Connection, actor *sshCAActor) (ssh.Signer, *ssh.Certifica
 	}
 	if actor == nil {
 		actor = sshCAActorForConnection(c)
+	}
+	principals := sshCAPrincipalsFor(c, actor)
+	if len(principals) == 0 {
+		return nil, nil, errors.New("no SSH certificate principal matches this connection and user; check ssh_ca_principals")
+	}
+	owner := c.UserID
+	if owner == 0 {
+		owner = actor.UserID
+	}
+	if err := sshCAMayIssue(owner, principals); err != nil {
+		auditLogRef(nil, actor.UserID, actor.Username, "ssh_ca.refused", c.Name, map[string]interface{}{"principals": principals, "conn_id": c.ID, "owner_id": owner, "reason": err.Error()}, auditRef{ConnID: c.ID})
+		return nil, nil, err
 	}
 	var keyID int
 	var serial int64
@@ -569,10 +649,6 @@ func sshCAIssueCert(c Connection, actor *sshCAActor) (ssh.Signer, *ssh.Certifica
 	userSigner, err := ssh.NewSignerFromKey(userPriv)
 	if err != nil {
 		return nil, nil, err
-	}
-	principals := sshCAPrincipalsFor(c, actor)
-	if len(principals) == 0 {
-		return nil, nil, errors.New("no SSH certificate principal matches this connection and user; check ssh_ca_principals")
 	}
 	ttl := settingInt("ssh_ca_ttl_seconds")
 	if ttl < 60 {
