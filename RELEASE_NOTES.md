@@ -40,8 +40,13 @@ Use WRM's update action or replace the executable/container with the matching [v
 - **Security posture:** missing backups, deletable backups, a bucket without Object Lock and no successful restore test for 35 days. Two failed backups in a row raise a security alert.
 - **Guide:** [Disaster recovery](docs/DISASTER-RECOVERY.md) with bucket setup, ready-made policies and restore steps; help article *Protected backups and restore* in English and Croatian.
 
+#### Security
+
+- **Install this update before you use WRM SSH certificates.** With `ssh_ca_enabled=1` (off by default, new in v14.48.0) any user who may create a connection could get a certificate for any account, `root` included, on servers that trust the WRM CA. Certificates are now limited to connections of administrators; **Admin panel → SSH CA** can open them to other users (`ssh_ca_users`) for a list of server accounts (`ssh_ca_user_principals`).
+
 #### Fixed
 
+- The audit log no longer reports tampering after `wrm -lockdown` or `wrm -reset-password` ran next to a running WRM.
 - Desktop recordings no longer end up corrupt when a session ends while guacd is still sending.
 - Sessions open at shutdown are stored as ended instead of staying "active"; a terminal ended by an administrator is stored as "killed", not "lost".
 

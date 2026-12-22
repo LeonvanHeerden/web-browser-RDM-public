@@ -26,7 +26,7 @@ import (
 func keepSSHCASettings(t *testing.T) {
 	t.Helper()
 	keys := []string{"ssh_ca_enabled", "ssh_ca_ttl_seconds", "ssh_ca_principals", "ssh_ca_source_address",
-		"require_step_up", "step_up_minutes", "security_level", "tunnels_enabled", "tunnel_users"}
+		"ssh_ca_users", "ssh_ca_user_principals", "require_step_up", "step_up_minutes", "security_level", "tunnels_enabled", "tunnel_users"}
 	vals := map[string]string{}
 	had := map[string]bool{}
 	for _, k := range keys {
@@ -48,6 +48,9 @@ func keepSSHCASettings(t *testing.T) {
 			db.Exec(`DELETE FROM app_settings WHERE key=?`, k)
 		}
 	})
+	// The connections of these tests belong to ordinary users.
+	mustSetSetting(t, "ssh_ca_users", "all")
+	mustSetSetting(t, "ssh_ca_user_principals", "ca-*")
 }
 
 func resetSSHCATables(t *testing.T) {
@@ -632,6 +635,7 @@ func TestV1448SSHCACertificateAuthAndKeyIDs(t *testing.T) {
 		t.Fatal("certificate with wrong principal was accepted")
 	}
 	mustSetSetting(t, "ssh_ca_principals", "{conn_user},{wrm_user},wrm-{wrm_user}")
+	mustSetSetting(t, "ssh_ca_user_principals", "ca-*,wrm-ca-*")
 	cl, err = dialSSH(c, nil)
 	if err != nil {
 		t.Fatalf("dial with extra principals: %v", err)
@@ -1081,7 +1085,7 @@ func TestV1448SSHCATestLoginAndPosture(t *testing.T) {
 	user := newTestUser(t, httpSrv, "ca-posture-user-1448", false)
 	dyn := strconv.FormatInt(time.Now().UnixNano(), 10)
 	caConnID := insertTestCAConnection(t, user.userID, "ca-posture-ca-1448-"+dyn, srv.addr, "ca-posture-remote-1448", "WRM_CA")
-	staticID := insertTestCAConnection(t, user.userID, "ca-posture-static-1448-"+dyn, "127.0.0.1:2200", "root", "PASSWORD")
+	staticID := insertTestCAConnection(t, admin.userID, "ca-posture-static-1448-"+dyn, "127.0.0.1:2200", "root", "PASSWORD")
 	db.Exec(`UPDATE connections SET password=? WHERE id=?`, encryptValue("pw-ca-posture-1448"), staticID)
 
 	// Test login connects once with WRM_CA although the connection login is PASSWORD.
