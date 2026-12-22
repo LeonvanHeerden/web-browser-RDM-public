@@ -88,7 +88,7 @@ func serviceEnvFilePath() string {
 func configureSelfSignedHTTPS(r *http.Request, userID int) (string, []string, error) {
 	path := serviceEnvFilePath()
 	env := map[string]string{}
-	if data, err := os.ReadFile(path); err == nil {
+	if data, err := os.ReadFile(path); err == nil { // #nosec G304 -- operator/service env file path from -env-file or the service data directory
 		env = parseEnvFile(string(data))
 	} else if !os.IsNotExist(err) {
 		return "", nil, fmt.Errorf("read the service environment file: %v", err)
