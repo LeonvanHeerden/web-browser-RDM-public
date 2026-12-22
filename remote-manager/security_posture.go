@@ -230,6 +230,11 @@ func securityPosture(r *http.Request) map[string]interface{} {
 		checks = append(checks, postureCheck{ID: "trusted_proxies", Kind: "check", Status: st, Count: len(trustedProxyNets)})
 	}
 
+	// Device trust through the identity provider (plan A4): see deviceTrustCheck.
+	if c, ok := deviceTrustCheck(li); ok {
+		checks = append(checks, c)
+	}
+
 	// Signed updates and the current version.
 	checks = append(checks, postureCheck{ID: "update_signature", Kind: "check", Status: map[bool]string{true: "ok", false: "warn"}[len(releaseTrustedKeys()) > 0], Count: len(releaseTrustedKeys())})
 	ver := postureCheck{ID: "version", Kind: "check", Status: "ok", Value: AppVersion}
@@ -265,4 +270,38 @@ func securityPosture(r *http.Request) map[string]interface{} {
 		"rules": rules, "deviations": devList, "checks": checks, "summary": sum,
 		"version": AppVersion, "host": strings.TrimSpace(host), "generated_at": time.Now().UTC().Format(time.RFC3339),
 	}
+}
+
+// deviceTrustCheck reports whether directory sign-in can limit WRM to managed devices.
+// WRM does not check devices itself: an OpenID Connect provider that must prove an
+// authentication context (require MFA with acr / Entra auth context values) lets the
+// provider's Conditional Access demand a compliant device, and a zero-trust proxy listed
+// in WRM_TRUSTED_PROXIES can apply device posture rules before requests reach WRM.
+// The check is left out while no OIDC provider is enabled. Missing device trust is a
+// hint on Home and Business and a warning on Enterprise; Count is the number of enabled
+// providers that do not require an authentication context.
+func deviceTrustCheck(li int) (postureCheck, bool) {
+	enabled := oidcProviders(true)
+	if len(enabled) == 0 {
+		return postureCheck{}, false
+	}
+	without := 0
+	for _, p := range enabled {
+		if !p.RequireMFA || len(splitList(p.MFAValues)) == 0 {
+			without++
+		}
+	}
+	c := postureCheck{ID: "device_trust", Kind: "check", Status: "ok", Value: "idp", Count: without}
+	switch {
+	case without == 0:
+	case trustedProxyErr == nil && len(trustedProxyNets) > 0:
+		c.Value = "proxy"
+	default:
+		c.Value = "missing"
+		c.Status = "info"
+		if li >= levelIndex("enterprise") {
+			c.Status = "warn"
+		}
+	}
+	return c, true
 }
