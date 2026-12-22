@@ -7326,29 +7326,61 @@ Object.assign(LANGS.hr, {
   ux_sp_minsize: "Minimalna veličina",
 });
 Object.assign(LANGS.en, {
-  terminal_clipboard_write: 'Terminal clipboard write (OSC 52)',
-  terminal_clipboard_write_d: 'Remote programs may set your browser clipboard with OSC 52. Off by default; when on, a remote program can overwrite the clipboard without asking.',
-  terminal_links: 'Terminal links',
-  terminal_links_d: 'How links printed in a terminal open: ask first (default), open directly, or refuse them. Only http and https links are ever opened.',
-  terminal_inline_images: 'Terminal inline images',
-  terminal_inline_images_d: 'Allow inline images (iTerm2/kitty/sixel) in terminal output. Off by default; keep off for untrusted servers.',
+  p_terminal_clipboard_write: 'Terminal clipboard write (OSC 52)',
+  p_terminal_clipboard_write_d: 'Remote programs may set your browser clipboard with OSC 52. Off by default; when on, a remote program can overwrite the clipboard without asking.',
+  p_terminal_links: 'Terminal links',
+  p_terminal_links_d: 'How links printed in a terminal open: ask first (default), open directly, or refuse them. Only http and https links are ever opened.',
+  p_terminal_inline_images: 'Terminal inline images',
+  p_terminal_inline_images_d: 'Allow inline images (iTerm2/kitty/sixel) in terminal output. Off by default; keep off for untrusted servers.',
   po_terminal_links_off: 'Refuse links',
   po_terminal_links_confirm: 'Ask before opening',
   po_terminal_links_open: 'Open directly',
+  po_addon_servers_off: 'Nobody', po_addon_servers_admins: 'Administrators', po_addon_servers_all: 'Everyone',
+  po_medium_native_off: 'Nobody', po_medium_native_admins: 'Administrators', po_medium_native_all: 'All accounts',
+  po_medium_default_engine_native: 'WRM native', po_medium_default_engine_original: 'Original tool',
+  slr_terminal_clipboard_write: 'A program on a server cannot put a command into the clipboard for you to paste somewhere else.',
+  slr_terminal_links: 'A link printed by a server opens only after you have seen its address.',
+  slr_terminal_inline_images: 'Output of a server is not handed to the image decoders of the browser.',
+  slr_screen_lock_mode: 'While the screen is locked, the server refuses the data too; a reload or the developer tools do not get around the lock.',
+  slr_screen_lock_max_minutes: 'An unattended browser locks itself.',
+  slr_screen_lock_pin: 'The screen is unlocked with the password or a passkey, not with a short PIN.',
+  slr_addon_local_offers: 'No program on this computer adds an addon to WRM without an administrator.',
+  slr_ai_full_access_blocked: 'Commands you blocked stay blocked, also for an AI with full access.',
+  slr_ai_sensitive_reads: 'Keys and passwords on servers are never read into an AI conversation.',
+  slr_ai_allow_power: 'An AI cannot shut down or restart a server.',
+  slr_ai_auto_until_grant: 'Automatic mode of an AI connection always ends after a time or a number of actions.',
+  slr_ai_mcp_modes: 'AI connections from outside read or ask; none of them changes servers without an approval.',
+  slr_ai_mcp_elicitation: 'Approvals are given in WRM, where you see the exact command, not in the AI app that asks for them.',
   term_clipboard_blocked: 'The terminal program tried to set your clipboard (OSC 52); blocked by policy.',
   term_link_blocked: 'Only http and https links are allowed, and links are disabled by policy.',
   term_link_open_q: 'Open this link printed by the remote terminal?\n{url}',
 });
 Object.assign(LANGS.hr, {
-  terminal_clipboard_write: 'Pisanje u međuspremnik iz terminala (OSC 52)',
-  terminal_clipboard_write_d: 'Udaljeni programi smiju postaviti međuspremnik preglednika preko OSC 52. Isključeno je standardno; kad je uključeno, udaljeni program može prepisati međuspremnik bez pitanja.',
-  terminal_links: 'Poveznice u terminalu',
-  terminal_links_d: 'Kako se otvaraju poveznice ispisane u terminalu: pitaj prije (standardno), otvori odmah ili odbij. Otvaraju se samo http i https poveznice.',
-  terminal_inline_images: 'Inline slike u terminalu',
-  terminal_inline_images_d: 'Dopusti inline slike (iTerm2/kitty/sixel) u ispisu terminala. Isključeno standardno; ostavi isključeno za nepouzdane poslužitelje.',
+  p_terminal_clipboard_write: 'Pisanje u međuspremnik iz terminala (OSC 52)',
+  p_terminal_clipboard_write_d: 'Udaljeni programi smiju postaviti međuspremnik preglednika preko OSC 52. Isključeno je standardno; kad je uključeno, udaljeni program može prepisati međuspremnik bez pitanja.',
+  p_terminal_links: 'Poveznice u terminalu',
+  p_terminal_links_d: 'Kako se otvaraju poveznice ispisane u terminalu: pitaj prije (standardno), otvori odmah ili odbij. Otvaraju se samo http i https poveznice.',
+  p_terminal_inline_images: 'Inline slike u terminalu',
+  p_terminal_inline_images_d: 'Dopusti inline slike (iTerm2/kitty/sixel) u ispisu terminala. Isključeno standardno; ostavi isključeno za nepouzdane poslužitelje.',
   po_terminal_links_off: 'Odbij poveznice',
   po_terminal_links_confirm: 'Pitaj prije otvaranja',
   po_terminal_links_open: 'Otvori odmah',
+  po_addon_servers_off: 'Nitko', po_addon_servers_admins: 'Administratori', po_addon_servers_all: 'Svi',
+  po_medium_native_off: 'Nitko', po_medium_native_admins: 'Administratori', po_medium_native_all: 'Svi računi',
+  po_medium_default_engine_native: 'WRM nativni', po_medium_default_engine_original: 'Izvorni alat',
+  slr_terminal_clipboard_write: 'Program na serveru ne može u međuspremnik staviti naredbu koju bi zatim zalijepio negdje drugdje.',
+  slr_terminal_links: 'Poveznica koju ispiše server otvara se tek kad vidiš njezinu adresu.',
+  slr_terminal_inline_images: 'Ispis servera ne prosljeđuje se dekoderima slika u pregledniku.',
+  slr_screen_lock_mode: 'Dok je zaslon zaključan, i server odbija podatke; osvježavanje stranice ni razvojni alati ne zaobilaze zaključavanje.',
+  slr_screen_lock_max_minutes: 'Preglednik ostavljen bez nadzora sam se zaključa.',
+  slr_screen_lock_pin: 'Zaslon se otključava lozinkom ili pristupnim ključem, ne kratkim PIN-om.',
+  slr_addon_local_offers: 'Nijedan program na ovom računalu ne dodaje dodatak u WRM bez administratora.',
+  slr_ai_full_access_blocked: 'Naredbe koje si blokirao ostaju blokirane i za AI s potpunim pristupom.',
+  slr_ai_sensitive_reads: 'Ključevi i lozinke na serverima nikad se ne čitaju u AI razgovor.',
+  slr_ai_allow_power: 'AI ne može ugasiti ni ponovno pokrenuti server.',
+  slr_ai_auto_until_grant: 'Automatski način AI veze uvijek završava nakon određenog vremena ili broja radnji.',
+  slr_ai_mcp_modes: 'Vanjske AI veze čitaju ili pitaju; nijedna ne mijenja servere bez odobrenja.',
+  slr_ai_mcp_elicitation: 'Odobrenja se daju u WRM-u, gdje se vidi točna naredba, a ne u AI aplikaciji koja ih traži.',
   term_clipboard_blocked: 'Program u terminalu pokušao je postaviti međuspremnik (OSC 52); blokirano politikom.',
   term_link_blocked: 'Dopuštene su samo http i https poveznice, a poveznice su onemogućene politikom.',
   term_link_open_q: 'Otvori ovu poveznicu koju je ispisao udaljeni terminal?\n{url}',
@@ -7842,6 +7874,8 @@ Object.assign(LANGS.en, { ev_ssh_ca: 'SSH CA' });
 Object.assign(LANGS.hr, { ev_ssh_ca: 'SSH CA' });
 
 function t(k) { return (LANGS[currentLang] && LANGS[currentLang][k]) || (LANGS.en && LANGS.en[k]) || k; }
+// textOr returns the text of a key that not everything has, or something else.
+function textOr(k, other) { const v = t(k); return v === k ? other : v; }
 function applyLang() {
   document.documentElement.lang = currentLang === 'hr' ? 'hr' : 'en';
   document.querySelectorAll('[data-i18n]').forEach(el => { el.textContent = t(el.dataset.i18n); });
@@ -11852,7 +11886,7 @@ function settingRowHTML(st) {
   else if (SETTING_CHECKLISTS[k]) ctl = settingChecksHTML(st);
   else if (st.kind === 'int') ctl = `<input type="number" style="width:110px;" min="${st.min}" max="${st.max}" value="${esc(st.value)}" ${dis} onchange="saveSetting('${k}', this.value, this)">`;
   else if (st.kind === 'json') ctl = '';
-  else ctl = `<input type="text" style="width:200px;" value="${esc(st.value)}" placeholder="${esc(t('p_' + k + '_ph'))}" ${dis} onchange="saveSetting('${k}', this.value, this)">`;
+  else ctl = `<input type="text" style="width:200px;" value="${esc(st.value)}" placeholder="${esc(textOr('p_' + k + '_ph', ''))}" ${dis} onchange="saveSetting('${k}', this.value, this)">`;
   const lock = (st.locked ? `<div class="locked-note">🔒 ${esc(t('set_by_env'))} ${esc(st.env)}</div>` : '') +
     (st.required ? `<div class="sec-req">🛡 ${esc(t('sec_row_required').replace('{v}', secValueText(k, st.required)))}</div>` : '') +
     (st.deviation ? `<div class="sec-dev">⚠ ${esc(t('sec_row_deviation'))}: „${esc(st.deviation.note)}” (${esc(st.deviation.username)})</div>` : '');
@@ -11972,6 +12006,7 @@ function secValueText(key, v) {
   const st = (adminSettingsCache || []).find(x => x.key === key);
   if (key === 'link_share_max_days' && String(v) === '0') return t('sec_no_limit');
   if (st && st.kind === 'bool') return v === '1' ? t('on') : t('off');
+  if (SETTING_CHECKLISTS[key]) return String(v).split(',').map(o => settingOptLabel(SETTING_CHECKLISTS[key][0], o)).join(', ');
   if (st && st.kind === 'enum') return t('po_' + key + '_' + v);
   return String(v);
 }
