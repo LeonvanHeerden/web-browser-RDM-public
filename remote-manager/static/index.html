@@ -10954,6 +10954,7 @@ async function submitDeleteUser() {
 // ── Teams (Admin → Teams) ──
 let adminTeamsCache = [], teamDraft = null;
 async function adminTeams() {
+  await loadAIPolicyTexts();
   const body = document.getElementById('admin-body');
   const [tr, ur] = await Promise.all([fetch('/api/admin/teams'), fetch('/api/admin/users')]);
   if (!tr.ok) { body.innerHTML = `<div class="fm-error">${esc(await apiError(tr))}</div>`; return; }
@@ -12013,7 +12014,7 @@ function secValueText(key, v) {
 
 async function adminSecurity() {
   const body = document.getElementById('admin-body');
-  const [pr, sr] = await Promise.all([fetch('/api/admin/security'), fetch('/api/admin/settings')]);
+  const [pr, sr] = await Promise.all([fetch('/api/admin/security'), fetch('/api/admin/settings'), loadAIPolicyTexts()]);
   if (!pr.ok) { body.innerHTML = `<div class="fm-error">${esc(await apiError(pr))}</div>`; return; }
   secPosture = await pr.json();
   if (sr.ok) adminSettingsCache = await sr.json();
@@ -13712,6 +13713,8 @@ function loadAI() {
   });
   return aiLoading;
 }
+// The names of the AI settings come with these scripts; other pages show some of them too.
+function loadAIPolicyTexts() { return Promise.allSettled([loadAI(), loadMCP()]); }
 function aiEligible(wo, mode) {
   const c = winConn(wo);
   // RDP connections with PowerShell remoting (WinRM) switched on: the AI works on the Windows server

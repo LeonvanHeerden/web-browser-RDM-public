@@ -92,13 +92,24 @@ function checkSettingTexts() {
   }
   if (!rows || shown.size < 100) fail('no settings found on the pages');
 
+  // Texts of a script that loads later are not there yet on the security page, unless it asks for them.
+  const loaded = new Set(['index.html', ...[...html.matchAll(/<script src="\/static\/(\w+\.js)"/g)].map(m => m[1])]);
+  if (/async function adminSecurity\(\) \{[^}]*\bloadAIPolicyTexts\(\)/.test(js)) loaded.add('ai.js').add('mcp.js');
+  const early = sources.filter(([name]) => loaded.has(name)).map(([, src]) => src).join('\n');
+
   const missing = [];
-  const need = k => { for (const lang of ['en', 'hr']) if (!(k in L[lang])) missing.push(lang + ':' + k); };
+  let ofRule = false;
+  const need = k => {
+    for (const lang of ['en', 'hr']) if (!(k in L[lang])) missing.push(lang + ':' + k);
+    if (ofRule && !new RegExp('\\b' + k + '["\']? *:').test(early)) missing.push('loaded too late:' + k);
+  };
   for (const k of shown) {
+    ofRule = rules.includes(k);
     need('p_' + k);
     need('p_' + k + '_d');
     for (const v of specs[k] || []) need('po_' + k + '_' + v);
   }
+  ofRule = true;
   for (const k of rules) need('slr_' + k);
   if (missing.length) fail('settings without a text: ' + missing.join(' '));
 }
