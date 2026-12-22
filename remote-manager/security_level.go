@@ -45,6 +45,7 @@ func securityLevel() string { return getSetting("security_level") }
 type levelRule struct {
 	Key     string
 	Order   []string  // bool/enum: values from the loosest to the strictest
+	AnyOf   []string  // enum: any of these values meets the requirement (Need names one for display/validation)
 	Less    bool      // int: a smaller value is stricter (lifetimes, failures)
 	ZeroOff bool      // int: 0 means "no limit", the loosest value
 	Need    [3]string // home, business, enterprise; "" = no requirement
@@ -55,6 +56,9 @@ var levelRules = []levelRule{
 	// Business and Enterprise: an addon offer is never installed without an administrator's click.
 	{Key: "addon_local_offers", Order: []string{"auto", "ask", "off"}, Need: [3]string{"", "ask", "ask"}},
 	{Key: "require_https", Order: []string{"0", "1"}, Need: [3]string{"", "1", "1"}},
+	// Server installations on Business and Enterprise are reached only from an
+	// address allowlist or through an access proxy.
+	{Key: "access_mode", Order: []string{"any", "allowlist", "proxy"}, AnyOf: []string{"allowlist", "proxy"}, Need: [3]string{"", "allowlist", "allowlist"}},
 	{Key: "hsts", Order: []string{"0", "1"}, Need: [3]string{"", "", "1"}, Rec: "1"},
 	{Key: "require_2fa", Order: []string{"off", "admins", "all"}, Need: [3]string{"", "all", "all"}, Rec: "admins"},
 	{Key: "password_min_length", Need: [3]string{"", "12", "14"}},
@@ -120,6 +124,17 @@ func levelMeets(key, value, need string) bool {
 	r, ok := levelRuleFor(key)
 	if !ok || need == "" {
 		return true
+	}
+	if key == "access_mode" && !accessModeRuleApplies() {
+		return true
+	}
+	if len(r.AnyOf) > 0 {
+		for _, a := range r.AnyOf {
+			if value == a {
+				return true
+			}
+		}
+		return false
 	}
 	if r.Order != nil {
 		pos := func(v string) int {
@@ -278,6 +293,14 @@ func planLevelChange(level string, r *http.Request, sessionID int) levelPlan {
 			continue
 		}
 		it := levelPlanItem{Key: rule.Key, Old: cur, New: need}
+		if rule.Key == "access_mode" {
+			if !accessModeConfigured() {
+				it.Note = "No address allowlist or access proxy is configured yet; WRM records a deviation when the level is applied. Configure access_allow_cidrs or WRM_TRUSTED_PROXIES, set the access mode, then remove the deviation."
+				p.Kept = append(p.Kept, it)
+				continue
+			}
+			it.New = preferredAccessMode()
+		}
 		switch {
 		case settingLocked(rule.Key):
 			_, it.Env = settingEnv(rule.Key)
@@ -353,6 +376,18 @@ func enforceSecurityLevel(r *http.Request, userID int, why string) map[string]st
 			continue
 		}
 		if settingLocked(rule.Key) || devs[rule.Key].Note != "" {
+			continue
+		}
+		if rule.Key == "access_mode" {
+			if accessModeConfigured() {
+				if v, err := setSetting(rule.Key, preferredAccessMode()); err == nil {
+					changed[rule.Key] = v
+				} else {
+					log.Printf("security level: %v", err)
+				}
+			} else {
+				recordDeviation(r, userID, rule.Key, "No address allowlist or access proxy is configured yet. Configure access_allow_cidrs or WRM_TRUSTED_PROXIES, set the access mode, then remove this deviation.")
+			}
 			continue
 		}
 		if v, err := setSetting(rule.Key, need); err == nil {

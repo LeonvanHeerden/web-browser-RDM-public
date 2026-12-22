@@ -39,7 +39,7 @@ import (
 var staticFiles embed.FS
 
 // AppVersion can be overridden at build time with -ldflags "-X main.AppVersion=..."
-var AppVersion = "v14.45.0"
+var AppVersion = "v14.46.0"
 
 const sessionCookieName = "wrm_session"
 
@@ -470,7 +470,7 @@ func newRouter() http.Handler {
 	mux.HandleFunc("/ws/desktop", desktopWSHandler)
 	mux.HandleFunc("/ws/share/", shareWSHandler)
 	mux.HandleFunc("/ws/events", eventsHandler)
-	return httpsRequiredMiddleware(addonAppHostRouter(securityMiddleware(authGate(mux))))
+	return personalProfileGate(httpsRequiredMiddleware(addonAppHostRouter(accessControlMiddleware(securityMiddleware(authGate(mux))))))
 }
 
 func main() {
@@ -675,13 +675,9 @@ func serve(stop <-chan struct{}) int {
 		log.Printf("Session recording is on (recordings in %s)", dir)
 	}
 
-	addr := os.Getenv("LISTEN_ADDR")
-	if addr == "" {
-		port := os.Getenv("PORT")
-		if port == "" {
-			port = "8080"
-		}
-		addr = "127.0.0.1:" + port
+	addr := effectiveMainListenAddr()
+	if configured := configuredListenAddr(); configured != addr {
+		log.Printf("WARNING: personal installation profile keeps the main listener on loopback (%s instead of %s); enable the share listener to share connections", addr, configured)
 	}
 	if os.Getenv("WRM_ALLOW_ANY_ORIGIN") == "1" {
 		log.Printf("WARNING: WRM_ALLOW_ANY_ORIGIN=1 disables the Origin check for API requests; WebSocket origin checks remain active. Remove it unless a proxy setup requires it.")
@@ -725,6 +721,31 @@ func serve(stop <-chan struct{}) int {
 	if getSetting("registration") == "open" {
 		log.Printf("NOTE: self-registration is open — anyone who can reach this server can create an account.")
 	}
+	// Personal installations can open an HTTPS-only share listener that serves
+	// only share routes; the main listener stays on loopback.
+	var shareSrv *http.Server
+	var shareCert, shareKey string
+	if shareAddr := shareListenAddr(); shareAddr != "" {
+		if err := validateListenAddr(shareAddr); err != nil {
+			log.Printf("WARNING: share listener %q is not valid: %v", shareAddr, err)
+		} else {
+			shareCert, shareKey = certFile, keyFile
+			if shareCert == "" || shareKey == "" {
+				var err error
+				if shareCert, shareKey, err = ensureSelfSignedCert(); err != nil {
+					log.Printf("ERROR: share listener needs HTTPS but no certificate is available: %v", err)
+					shareCert, shareKey = "", ""
+				}
+			}
+			if shareCert != "" && shareKey != "" {
+				shareSrv = &http.Server{
+					Addr: shareAddr, Handler: shareListenerRouter(),
+					ReadHeaderTimeout: 30 * time.Second, IdleTimeout: 120 * time.Second, MaxHeaderBytes: 64 << 10,
+				}
+				log.Printf("Share listener on %s (HTTPS, certificate %s): share pages are served only there and on the main listener", shareAddr, shareCert) // #nosec G706 -- shareAddr is a validated host:port setting and shareCert is an operator-configured path, never request data
+			}
+		}
+	}
 
 	shutdownDone := make(chan struct{})
 	go func() {
@@ -750,6 +771,9 @@ func serve(stop <-chan struct{}) int {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		srv.Shutdown(ctx)
+		if shareSrv != nil {
+			shareSrv.Shutdown(ctx)
+		}
 		unpublishLocalURL()
 		close(heartbeatStop)
 		<-heartbeatDone
@@ -757,13 +781,27 @@ func serve(stop <-chan struct{}) int {
 	}()
 
 	publishLocalURL(addr, tlsOn)
+	if shareSrv != nil {
+		go func() {
+			if err := shareSrv.ListenAndServeTLS(shareCert, shareKey); err != nil && err != http.ErrServerClosed {
+				log.Printf("ERROR: share listener on %s stopped: %v", shareSrv.Addr, err)
+			}
+		}()
+	}
 	var err error
 	if tlsOn {
 		log.Printf("Listening on %s (HTTPS, certificate %s) — open %s in your browser", addr, certFile, browserURL(addr, true))
-		err = srv.ListenAndServeTLS(certFile, keyFile)
 	} else {
 		log.Printf("Listening on %s — open %s in your browser", addr, browserURL(addr, false))
-		err = srv.ListenAndServe()
+	}
+	ln, err := net.Listen("tcp", addr)
+	if err == nil {
+		ln = wrapAccessListener(ln)
+		if tlsOn {
+			err = srv.ServeTLS(ln, certFile, keyFile)
+		} else {
+			err = srv.Serve(ln)
+		}
 	}
 	if err != nil && err != http.ErrServerClosed {
 		log.Fatal(err)
@@ -913,14 +951,7 @@ func healthHandler(w http.ResponseWriter, r *http.Request) {
 // localHealthURL returns the loopback /healthz URL of the server on this machine and a
 // client for it (ok is false when the listen address cannot be parsed).
 func localHealthURL(timeout time.Duration) (string, *http.Client, bool) {
-	addr := os.Getenv("LISTEN_ADDR")
-	if addr == "" {
-		port := os.Getenv("PORT")
-		if port == "" {
-			port = "8080"
-		}
-		addr = ":" + port
-	}
+	addr := effectiveMainListenAddr()
 	host, port, err := net.SplitHostPort(addr)
 	if err != nil {
 		return "", nil, false
@@ -1410,8 +1441,11 @@ func initDB() {
 		last_ok_at TEXT NOT NULL DEFAULT '',
 		last_error TEXT NOT NULL DEFAULT '',
 		revoked INTEGER NOT NULL DEFAULT 0,
+		email_verified INTEGER NOT NULL DEFAULT 0,
 		UNIQUE (provider_id, subject))`,
 		"id", "user_id", "provider_id", "subject", "email", "display", "refresh_token", "created_at", "last_login_at", "last_check_at", "last_ok_at", "last_error", "revoked")
+	// v14.46.0: e-mail was explicitly verified by the OIDC provider (for safe Cloudflare Access e-mail mapping).
+	db.Exec(`ALTER TABLE user_identities ADD COLUMN email_verified INTEGER NOT NULL DEFAULT 0`)
 	db.Exec(`CREATE TABLE IF NOT EXISTS oidc_issuer_checks (issuer TEXT PRIMARY KEY, checked_at TEXT NOT NULL DEFAULT '')`)
 	db.Exec(`ALTER TABLE users ADD COLUMN sso_only INTEGER NOT NULL DEFAULT 0`)
 	db.Exec(`ALTER TABLE auth_sessions ADD COLUMN identity_id INTEGER NOT NULL DEFAULT 0`)

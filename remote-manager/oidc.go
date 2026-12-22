@@ -940,16 +940,27 @@ func oidcSaveIdentity(userID, providerID int, subject string, c oidcClaims, refr
 	if email == "" {
 		email = c.str("upn")
 	}
+	emailVerified := 0
+	switch v := c["email_verified"].(type) {
+	case bool:
+		if v {
+			emailVerified = 1
+		}
+	case string:
+		if strings.EqualFold(v, "true") || v == "1" {
+			emailVerified = 1
+		}
+	}
 	enc := ""
 	if refresh != "" {
 		enc = encryptValue(refresh)
 	}
-	db.Exec(`INSERT INTO user_identities (user_id, provider_id, subject, email, display, refresh_token, created_at, last_login_at, last_check_at, last_ok_at, last_error, revoked)
-		VALUES (?,?,?,?,?,?,?,?,?,?,'',0)
-		ON CONFLICT(provider_id, subject) DO UPDATE SET email=excluded.email, display=excluded.display,
+	db.Exec(`INSERT INTO user_identities (user_id, provider_id, subject, email, email_verified, display, refresh_token, created_at, last_login_at, last_check_at, last_ok_at, last_error, revoked)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,'',0)
+		ON CONFLICT(provider_id, subject) DO UPDATE SET email=excluded.email, email_verified=excluded.email_verified, display=excluded.display,
 		refresh_token=CASE WHEN excluded.refresh_token != '' THEN excluded.refresh_token ELSE user_identities.refresh_token END,
 		last_login_at=excluded.last_login_at, last_check_at=excluded.last_check_at, last_ok_at=excluded.last_ok_at, last_error='', revoked=0`,
-		userID, providerID, subject, truncateStr(email, 200), truncateStr(c.str("name"), 100), enc, now, now, now, now)
+		userID, providerID, subject, truncateStr(email, 200), emailVerified, truncateStr(c.str("name"), 100), enc, now, now, now, now)
 	var id int
 	db.QueryRow(`SELECT id FROM user_identities WHERE provider_id=? AND subject=?`, providerID, subject).Scan(&id)
 	return id

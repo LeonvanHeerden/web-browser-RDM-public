@@ -13,12 +13,16 @@
 
 Manage **SSH terminals, SFTP / FTP / FTPS files and RDP / VNC desktops**, Git service comparison and deployment, jump hosts, proxies, tunnels, BMC and serial consoles, keys and credentials, inventory imports, server-to-server transfers, notifications and collaboration with voice. AI tools can inspect logs and services, diagnose problems, run permitted commands and propose file changes with read-only, approval or limited automatic modes. WRM also provides sharing roles, 2FA, audit logs and session recordings. Run WRM as one self-hosted binary, a Docker container or a Linux AppImage.
 
-**Current version: v14.45.0** · [Download](https://github.com/vedranius/web-browser-RDM-public/releases/latest) · [Release notes](RELEASE_NOTES.md) · [Changelog](CHANGELOG.md) · [Wiki](https://github.com/vedranius/web-browser-RDM-public/wiki) · [Security](SECURITY.md) · [Architecture](ARCHITECTURE.md) · [For organisations](docs/WRM-FOR-ORGANISATIONS.md)
+**Current version: v14.46.0** · [Download](https://github.com/vedranius/web-browser-RDM-public/releases/latest) · [Release notes](RELEASE_NOTES.md) · [Changelog](CHANGELOG.md) · [Wiki](https://github.com/vedranius/web-browser-RDM-public/wiki) · [Security](SECURITY.md) · [Architecture](ARCHITECTURE.md) · [For organisations](docs/WRM-FOR-ORGANISATIONS.md)
 
 <p align="center">
   <a href="docs/video/wrm-pro-overview.mp4"><img src="docs/video/wrm-pro-overview.jpg" alt="WRM PRO overview video (1:45): terminals, files, monitoring, logs, chains, security, keys and themes" width="720"></a>
   <br><sub>▶ <a href="docs/video/wrm-pro-overview.mp4">Watch the 1:45 overview</a>, recorded in a simulated demo installation with invented servers and data. Music is original and generated for this video.</sub>
 </p>
+
+## What's new in v14.46.0
+
+**Access model: personal installs and server access modes.** The first-run wizard now asks whether WRM runs on **your computer** (personal) or as a **server**. Personal keeps the main interface on localhost and can open an optional HTTPS-only **share listener** that serves only share links (all other paths answer 404, even with an administrator cookie); the share dialog shows its address and offers to turn it on. Servers choose how they are reached: **from any address**, only from an **address allowlist** (connections from other addresses are closed before TLS/HTTP; localhost stays reachable), or only through an **access proxy** (`WRM_TRUSTED_PROXIES`). With Cloudflare Access, setting `cf_access_team_domain` and `cf_access_aud` verifies the `Cf-Access-Jwt-Assertion` JWT on every request, and optional `cf_access_email_login` signs in only through explicitly verified linked OIDC identities. Business and Enterprise require allowlist or proxy for server installs.
 
 ## What's new in v14.45.0
 
@@ -35,9 +39,6 @@ Manage **SSH terminals, SFTP / FTP / FTPS files and RDP / VNC desktops**, Git se
 ## What's new in v14.42.0
 
 **WinRM only to a verified server.** PowerShell remoting for AI and MCP on Windows now recommends **HTTPS 5986**: verify the certificate against a trusted CA, or press **🔐 Fetch certificate** in the RDP connection and pin its SHA-256 key (trust on first use, audited). Plain HTTP and unverified HTTPS still work for existing connections, with a red warning for domain accounts, and **WinRM only over verified HTTPS** (`winrm_require_tls`, forced at Business and Enterprise) refuses them so an NTLM answer never goes to an impostor. The security posture page counts the connections that still use an unverified transport.
-
-## What's new in v14.41.0
-Hardening from the security plan: **`WRM_TRUSTED_PROXIES`** limits reverse-proxy headers to your proxy's address, a **self-update without a trusted release key is refused** (unless an administrator allows unsigned updates, never on Business/Enterprise), **Zabbix monitoring** connects only through the egress guard and asks for the API token again when its host changes, and **shared terminals** no longer run auto-run snippets.
 
 ## 📜 License: free for personal use and as a work tool in companies
 
@@ -248,7 +249,7 @@ A short, fair comparison with tools sysadmins often use for the same job. It is 
    ```
    See [Docker](#docker) for details.
 3. Open **http://localhost:8080** (or `http://<server-ip>:8080`; on a non-loopback address the first-run screen offers self-signed HTTPS). For voice calls from other computers use HTTPS — the quickest way is `HTTPS_SELF_SIGNED=1` (see [Configuration](#configuration)).
-4. **Create the administrator account** (the first account). After that, self-registration is **closed**: the administrator creates accounts in *Admin panel → Users* (or opens registration in *Security policies*).
+4. **Create the administrator account** (the first account). The wizard also asks whether WRM runs on **your computer** (personal: main interface on localhost, optional HTTPS share listener) or on a **server** (choose how it is reached: from any address, only from an address allowlist, or only through an access proxy; Business and Enterprise require allowlist or proxy). After that, self-registration is **closed**: the administrator creates accounts in *Admin panel → Users* (or opens registration in *Security policies*).
 5. Click **+ Connection**, enter host, user and password or key, then double-click the connection to open it.
 
 On the first start WRM creates, next to the database:
@@ -1689,6 +1690,7 @@ Right-click a connection → **🤝 Share**, a folder → **Share Folder**, sele
   - Every change is audited under the member's name with `share_id` and `owner`.
 - **🤝 Shares** (top bar) lists your shares with mode, members, expiry and **how many people are online**. Actions: **Open room**, **Copy link**, **Edit** (everything above), **People** (everyone who ever opened the share, with last seen and IP — change a person's role or **ban** them), **New link** (the old link stops working immediately), **Pause/Resume**, **Delete**.
 - **Revocation is immediate:** deleting, pausing or rotating a share, removing a member, lowering a role, banning, or disabling a user closes the affected terminals and room connections at once.
+- **Share listener (personal installs, v14.46.0):** when `share_listen_addr` is set, share links use `https://<share listener>/share#<token>` and the share dialog offers **Turn on share listener** when it is off (restart required). The listener is HTTPS-only and serves only share routes; the main interface stays on localhost, and an administrator cookie has no effect there beyond the share.
 
 ### Real-time collaboration
 
@@ -1779,6 +1781,7 @@ A **security level** sets minimums for the settings that matter. Pick it on the 
 | Setting | Home | Business | Enterprise |
 |---|---|---|---|
 | `require_https` (sign-in only over HTTPS or from localhost) | – | on | on |
+| `access_mode` (server installs) | – | `allowlist` or `proxy` | `allowlist` or `proxy` |
 | `require_2fa` | (recommended: admins) | all | all |
 | `password_min_length` | – | 12 | 14 |
 | `session_idle_hours` / `session_max_days` | – | 12 / 7 | 8 / 1 |
@@ -1797,7 +1800,23 @@ A **security level** sets minimums for the settings that matter. Pick it on the 
 - **Home** is WRM's previous behaviour; existing installations start there with nothing changed.
 - A higher level **raises** weaker settings and leaves stronger ones as they are. Before applying, *Preview* lists every change, settings an environment variable keeps, what blocks the change (HTTPS while this browser uses plain HTTP) and whom it affects: users who must set up 2FA at their next sign-in, sessions that end, guest links that are too long or blocked, passwords checked at the next change. *Apply* can also sign out every other session.
 - **Deviations:** a setting may stay below the level only with a written reason (in the preview, or when you change a policy). The *Security* tab lists each deviation with who recorded it and when; it is audited (`security.deviation`, `security.deviation_removed`) and removed once the setting meets the level again. Choosing a level over plain HTTP on the first-run screen records the HTTPS deviation by itself, so you can turn HTTPS on afterwards.
-- **Security posture:** the same tab grades the installation item by item (✅ / ⚠ / ⛔): HTTPS for this browser, every rule of the level, administrators and users without 2FA, where the encryption key lives (next to the database or separate), `WRM_ALLOW_ANY_ORIGIN`, guest links without expiry, signed updates, the current version and the audit hash chain. Every item says why it matters and how to fix it. Plain HTTP on a non-loopback listener is critical at every level, with **Use a self-signed certificate** writing `HTTPS_SELF_SIGNED=1` to the service environment file; with `require_https` on, non-loopback plain HTTP pages redirect to HTTPS, API calls are refused (health checks stay open), and addon app dialogs warn about plain HTTP ports. *Export JSON* and *Print / PDF* produce a report for auditors.
+- **Security posture:** the same tab grades the installation item by item (✅ / ⚠ / ⛔): HTTPS for this browser, installation profile and access mode (personal share listener, allowlist, access proxy and Cloudflare Access verification), every rule of the level, administrators and users without 2FA, where the encryption key lives (next to the database or separate), `WRM_ALLOW_ANY_ORIGIN`, guest links without expiry, signed updates, the current version and the audit hash chain. Every item says why it matters and how to fix it. Plain HTTP on a non-loopback listener is critical at every level, with **Use a self-signed certificate** writing `HTTPS_SELF_SIGNED=1` to the service environment file; with `require_https` on, non-loopback plain HTTP pages redirect to HTTPS, API calls are refused (health checks stay open), and addon app dialogs warn about plain HTTP ports. *Export JSON* and *Print / PDF* produce a report for auditors.
+
+### Installation profile and access model
+
+WRM asks on the first start whether it runs as a **personal** installation (on your own computer) or on a **server** (multi-user). Existing installations infer the profile from `LISTEN_ADDR`: **server** when it is not loopback, otherwise **personal**. The profile, the optional share listener and the server access mode are in *Settings → Policies → Access model* and on the security posture page.
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `install_profile` | inferred | `personal` keeps the main interface on localhost (the first-run wizard asks); `server` exposes the main listener on the chosen network |
+| `share_listen_addr` | – | Personal installations: optional HTTPS-only share listener (e.g. `0.0.0.0:8443`). It serves only `/share`, guest sign-in, share WebSockets, the share file routes and the static assets they need; everything else answers 404, even with an administrator session cookie. The share dialog shows its address and offers to turn it on |
+| `access_mode` | `any` | Server installations: `any` (as before), `allowlist` (only `access_allow_cidrs`; loopback always allowed; connections closed before TLS/HTTP) or `proxy` (only `WRM_TRUSTED_PROXIES`, optionally with Cloudflare Access verification) |
+| `access_allow_cidrs` | – | comma-separated CIDRs/addresses for `allowlist`; changing the list asks for step-up and a list that excludes the current administrator's address is refused |
+| `cf_access_team_domain` + `cf_access_aud` | – | With `access_mode=proxy`: every request must carry a valid `Cf-Access-Jwt-Assertion` JWT from the team's JWKS (`https://<team>/cdn-cgi/access/certs`), matching audience, issuer, expiry and not-before. Generic reverse proxies need neither |
+| `cf_access_email_login` | `0` | Optional: a verified assertion e-mail signs in a user only when it matches an explicitly verified linked OIDC identity of an enabled provider; unverified e-mails never match |
+
+- **Business and Enterprise** require `allowlist` or `proxy`; without a configured path WRM records an automatic deviation instead of locking administrators out.
+- The share listener always uses HTTPS (configured certificate or self-signed) and is started at boot; restart WRM after changing `share_listen_addr`.
 
 ### Roles, teams, step-up and break-glass
 
@@ -2018,7 +2037,7 @@ Medium runtime settings (introduced in v12.4.3b):
 | Variable | Default | Description |
 |---|---|---|
 | `PORT` | `8080` | Listening port |
-| `LISTEN_ADDR` | `127.0.0.1:PORT` | Full listen address, e.g. `127.0.0.1:8080` or `0.0.0.0:8080` (overrides `PORT`); set a non-loopback address to accept remote connections |
+| `LISTEN_ADDR` | `127.0.0.1:PORT` | Full listen address, e.g. `127.0.0.1:8080` or `0.0.0.0:8080` (overrides `PORT`); set a non-loopback address to accept remote connections. In the personal installation profile the main listener is kept on loopback (same port); use the share listener for sharing |
 | `DB_PATH` | `./remote_manager.db` | SQLite database file |
 | `ENCRYPTION_KEY` | – | Your own key for stored secrets (first 32 bytes are used; same derivation as v9). |
 | `ENCRYPTION_KEY_FILE` | – | Read the key from a file (64 hex characters = raw 256-bit key, anything else is hashed). |
@@ -2042,6 +2061,13 @@ Medium runtime settings (introduced in v12.4.3b):
 |---|---|---|
 | `security_level` | `home` | `home` / `business` / `enterprise`, see [Security levels and posture](#security-levels-and-posture); changed in *Admin panel → Security*, not here |
 | `require_https` | `0` | accept requests from non-loopback addresses only over HTTPS: API/MCP/WebSocket calls get 403 (except `/api/health`), browser pages redirect to `https://`, sign-in/registration/2FA are refused on plain HTTP (localhost stays available) |
+| `install_profile` | inferred | `personal` (main interface on localhost, optional share listener) or `server`; inferred from `LISTEN_ADDR` until chosen in the first-run wizard or here |
+| `share_listen_addr` | – | optional HTTPS-only share listener for personal installations (e.g. `0.0.0.0:8443`); serves only share routes, restart after changing |
+| `access_mode` | `any` | `any`, `allowlist` (only `access_allow_cidrs`, loopback always allowed, closed before TLS/HTTP) or `proxy` (only `WRM_TRUSTED_PROXIES`, optional Cloudflare Access); Business and Enterprise require `allowlist` or `proxy` |
+| `access_allow_cidrs` | – | comma-separated CIDRs/addresses for `allowlist`; changing it asks for step-up and a list that excludes the current administrator's address is refused |
+| `cf_access_team_domain` | – | Cloudflare Access team domain (e.g. `team.example.test`) for `access_mode=proxy`; keys are read from `https://<team>/cdn-cgi/access/certs` |
+| `cf_access_aud` | – | Cloudflare Access application audience tag; required together with the team domain to verify `Cf-Access-Jwt-Assertion` on every request |
+| `cf_access_email_login` | `0` | sign in by the verified assertion e-mail only through an explicitly verified linked OIDC identity of an enabled provider |
 | `require_step_up` | `0` | dangerous actions need a fresh password (and 2FA) confirmation, see [Roles, teams, step-up and break-glass](#roles-teams-step-up-and-break-glass); required by the Business and Enterprise levels |
 | `step_up_minutes` | `10` | how long a step-up confirmation lasts (1–240) |
 | `break_glass_ips` | – | IP addresses or networks (comma-separated) a break-glass administrator may sign in from; empty = anywhere |

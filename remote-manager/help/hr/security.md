@@ -4,7 +4,7 @@ title: Razine sigurnosti i stanje
 section: Administracija
 order: 155
 summary: Odaberite sigurnost Home, Business ili Enterprise, pogledajte odstupanja i jednim klikom popravite slabe postavke.
-keywords: sigurnost, razina, home, business, enterprise, stanje, https, učvršćivanje, odstupanje, upozorenja, obavezni 2fa, pravila lozinki, ključevi hosta, csp, security, level, posture, hardening, deviation, warnings, 2fa required, password policy, host keys
+keywords: sigurnost, razina, home, business, enterprise, stanje, https, učvršćivanje, odstupanje, upozorenja, obavezni 2fa, pravila lozinki, ključevi hosta, csp, security, level, posture, hardening, deviation, warnings, 2fa required, password policy, host keys, model pristupa, profil instalacije, osobno, poslužitelj, share listener, allowlist, pristupni proxy, cloudflare access, oidc
 ui: #modal-admin
 open: admin:security
 admin: true
@@ -25,6 +25,17 @@ Stranica navodi svaku postavku slabiju od onoga što razina traži (**odstupanje
 - Uz uključen `require_https` (Tvrtka i Enterprise ga nameću), obični HTTP zahtjevi s drugih računala dobivaju stranicu preusmjeravanja na `https://`, a API, MCP, OAuth i WebSocket pozivi JSON 403; `/api/health` i `/healthz` ostaju dostupni za provjeru zdravlja, kao i localhost.
 - Pri prvom pokretanju preko običnog HTTP-a na ne-loopback listeneru prvi ekran nudi samopotpisani HTTPS (nakon postavljanja jednom ponovno pokreni WRM). Instance aplikacija na vlastitom portu preko običnog HTTP-a prikazuju upozorenje u dijalogu aplikacije: uključi HTTPS ili koristi **Domena aplikacija** iza HTTPS reverse proxyja.
 
+
+## Profil instalacije i model pristupa
+Prvi ekran pita gdje WRM radi: **osobno** (vlastito računalo) ili **poslužitelj** (više korisnika). Starije instalacije izvode profil iz `LISTEN_ADDR`: **poslužitelj** kad nije loopback, inače **osobno**. Profil se prikazuje u sigurnosnom stanju i mijenja u **Postavke → Politike → Model pristupa**.
+
+- **Osobno:** glavno sučelje ostaje na localhostu. Za dijeljenje veza s drugima postavi `share_listen_addr` (**share listener**). Uvijek radi preko HTTPS-a (tvoj certifikat ili samopotpisani) i poslužuje samo share rute: stranicu dijeljenja, prijavu gosta, share WebSockete, share rute za datoteke i statičke datoteke koje trebaju; svaka druga putanja, uključujući cijelo sučelje, API-je, postavke, MCP, OAuth i `/.well-known`, vraća 404. Čak i kolačić administratora ondje ne daje ništa osim samog dijeljenja. Dijalog dijeljenja pokazuje poveznice s adresom share listenera i nudi njegovo uključivanje kad je isključen (nakon spremanja ponovno pokreni WRM).
+- **Načini pristupa poslužitelju** (`access_mode`):
+  - **any:** kao dosad; HTTPS je jako preporučen (i obavezan na Business i Enterprise).
+  - **allowlist** (`access_allow_cidrs`): veze s adresa izvan CIDR-ova/adresa odvojenih zarezom zatvaraju se u listeneru prije TLS-a/HTTP-a. Loopback je uvijek dopušten za oporavak. Promjena popisa traži step-up, a popis koji bi isključio trenutnu adresu administratora se odbija.
+  - **proxy:** WRM prihvaća zahtjeve samo od `WRM_TRUSTED_PROXIES` (prazan popis, neispravan popis ili `WRM_TRUST_PROXY=1` trust-any način se odbijaju). Kad su `cf_access_team_domain` i `cf_access_aud` postavljeni, svaki zahtjev mora nositi i valjan `Cf-Access-Jwt-Assertion` JWT koji potpisuje Cloudflare Access (ključevi s `https://<team>/cdn-cgi/access/certs`, podudaranje `aud`, `iss`, `exp` i `nbf`). Lokalni loopback `/healthz` i `/api/health` ostaju dostupni za dijagnostiku i izuzeti su od assertion-a. Neobavezno, provjereni e-mail iz assertion-a može prijaviti korisnika, ali samo preko izričito provjerenog povezanog OIDC identiteta uključenog davatelja; neprovjereni e-mailovi se nikad ne poklapaju.
+- **Business i Enterprise** traže `allowlist` ili `proxy`. Bez konfigurirane putanje razina bilježi odstupanje umjesto da zaključa administratore.
+- Stanje prikazuje provjere **Profil instalacije**, **Share listener**, **Address allowlist**, **Izvori pristupnog proxyja** i **Cloudflare Access provjera** te označava manjkave ili nesigurne konfiguracije.
 
 ## Mapa podataka servisa
 Sistemski servis drži bazu, ključ za šifriranje, datoteku okruženja i zapise u privatnoj mapi: `%ProgramData%\WRM` na Windowsu, `/var/lib/wrm` na Linuxu/BSDu i `/Library/Application Support/WRM` na macOS-u (`-data-dir DIR` je mijenja). Windows primjenjuje zaštićeni DACL samo za SYSTEM i Administratore; Unix koristi `0700`/`0600` vlasnika servisnog računa. Ako drugi računi mogu čitati ili mijenjati podatke, sigurnosno stanje prikazuje kritičnu stavku **Mapa podataka servisa**; Business i Enterprise odbijaju pokretanje. Ponovno pokreni `-install-service` uz zaustavljen WRM za premještanje starije instalacije; stara mapa dobiva bilješku `MOVED-TO-<dir>.txt`. Novi ključevi sistemskog servisa spremaju se u `keys/wrm.key`; Windows `ENCRYPTION_KEY_DPAPI=1` štiti datoteku ključa strojno-vezanim DPAPI-jem.

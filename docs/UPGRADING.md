@@ -2,6 +2,16 @@
 
 In general: replace the executable, AppImage or container image and keep the database and the encryption key. Database changes are additive, so the previous version still starts on the database after an upgrade. The notes below list what changes per version, newest first; see also the [changelog](../CHANGELOG.md).
 
+## Upgrading from v14.45.0
+
+- **Database:** additive column `user_identities.email_verified` (integer, default `0`); an older binary ignores it. Existing linked identities keep `0` until they sign in again with an ID token that carries `email_verified=true`, so `cf_access_email_login` never trusts an unverified e-mail.
+- **Defaults unchanged on upgrade:** `access_mode` stays `any`, `share_listen_addr` stays empty and existing addresses keep working. `install_profile` is inferred from `LISTEN_ADDR` (server when it is not loopback, otherwise personal); the first-run wizard asks new installations. `install_profile=personal` with a non-loopback `LISTEN_ADDR` keeps the main listener on loopback (same port) and logs a warning; turn on `share_listen_addr` to share.
+- **New settings:** `install_profile`, `share_listen_addr` (HTTPS-only share listener, serves only share routes, restart required), `access_mode` (`any`/`allowlist`/`proxy`), `access_allow_cidrs`, `cf_access_team_domain`, `cf_access_aud`, `cf_access_email_login` (default off). All are in *Settings → Policies → Access model* and forced with `WRM_<KEY>`.
+- **Allowlist:** connections outside `access_allow_cidrs` are closed before TLS/HTTP; loopback is always allowed. Changing the list or mode asks for step-up and a list that excludes your current address is refused (`WRM_TRUSTED_PROXIES` must be set before `access_mode=proxy`).
+- **Proxy mode:** requires a non-empty `WRM_TRUSTED_PROXIES` list (not `WRM_TRUST_PROXY=1` alone). Add Cloudflare Access settings to verify `Cf-Access-Jwt-Assertion` on every request; local loopback `/healthz` and `/api/health` stay exempt. Optional e-mail sign-in uses only verified linked OIDC identities.
+- **Security levels:** Business and Enterprise require `allowlist` or `proxy`. If neither is configured, upgrading/applying the level records an `access_mode` deviation instead of locking administrators out; configure the allowlist or proxy, switch the mode, then remove the deviation.
+- Share links now show the share listener address when configured; existing links keep working on the main listener. No existing behaviour changes until you turn on a profile, share listener or access mode.
+
 ## Upgrading from v14.44.0
 
 - No database migrations or new settings. The database keeps its format; an older binary can still read it.

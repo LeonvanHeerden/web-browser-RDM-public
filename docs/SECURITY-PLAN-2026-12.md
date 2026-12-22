@@ -11,7 +11,7 @@ Status legend: `todo`, `wip`, `done` (give the PR number and version).
 | P2 | High | WinRM: no NTLM over plain HTTP or unverified TLS for domain accounts | done (v14.42.0) |
 | P3 | Medium | Zabbix egress and token, trusted proxy list, share auto-run, self-update fail-closed | done (v14.41.0) |
 | P4 | Medium | HTTPS posture and enforcement | done (v14.44.0) |
-| P5 | Decision | Access model: personal installs local-only with sharing, server installs with a chosen access mode | todo |
+| P5 | Decision | Access model: personal installs local-only with sharing, server installs with a chosen access mode | done (v14.46.0) |
 | B1-B4 | High | Gates for the unmerged branches (addon server access, network scanner, passkeys, chains) | todo |
 | L1-L3 | Low | Proxy error text, Dependabot, unverified older findings | todo |
 
@@ -159,7 +159,7 @@ For an existing Windows installation that runs from a user folder. Run in an **e
    (S-1-5-18 = SYSTEM, S-1-5-32-544 = Administrators, S-1-5-32-545 = Users read and execute only.)
 4. **Move the data:** copy the database file, the key file (`<db>.key`) and, if present, `-wal`/`-shm` (only while WRM is stopped) into `%ProgramData%\WRM`. Copy `wrm-pro-vX.Y.Z-windows-amd64.exe` to `%ProgramFiles%\WRM\wrm-pro.exe`. Delete the old copies only after step 7 works.
 5. **Choose the listener and HTTPS.**
-   - Personal computer (recommended): `LISTEN_ADDR=127.0.0.1:8780`. Until P5 ships, sharing with other people needs the LAN option below; after P5, turn on the share listener instead.
+   - Personal computer (recommended): `LISTEN_ADDR=127.0.0.1:8780`. For sharing with other people, keep the personal profile and turn on the HTTPS share listener (`share_listen_addr`, for example `0.0.0.0:8443`) instead of exposing the main listener.
    - Reach it from the LAN: `LISTEN_ADDR=<this PC's LAN address>:8780` (one interface, never `0.0.0.0`), plus `HTTPS_SELF_SIGNED=1` and `HTTPS_SELF_SIGNED_HOSTS=<host name>,<LAN address>`, or `HTTPS_CERT_FILE`/`HTTPS_KEY_FILE` from the internal CA. Allow the port in Windows Firewall only for the LAN profile and the needed subnet:
      `New-NetFirewallRule -DisplayName "WRM" -Direction Inbound -Protocol TCP -LocalPort 8780 -RemoteAddress <subnet> -Profile Domain,Private -Action Allow`.
    - TURN stays on `127.0.0.1` unless remote desktop must work from other computers.

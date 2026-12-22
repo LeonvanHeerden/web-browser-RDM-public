@@ -4,7 +4,7 @@ title: Dijeljenje i suradnja
 section: Pristup
 order: 65
 summary: Dijelite veze ili mape s ulogama i poveznicama, radite zajedno u sobi uživo s chatom, glasom i dijeljenim terminalima.
-keywords: dijeli, dijeljenje, poveznica, link, gost, uloga, promatrač, čitatelj, operater, moderator, suradnja, soba, chat, glas, poziv, ljudi, digni ruku, zajedno, share, guest, role, observer, viewer, operator, collaboration, room, voice
+keywords: dijeli, dijeljenje, poveznica, link, gost, uloga, promatrač, čitatelj, operater, moderator, suradnja, soba, chat, glas, poziv, ljudi, digni ruku, zajedno, share, guest, role, observer, viewer, operator, collaboration, room, voice, share listener, osobno, https
 ui: #modal-share, #modal-manage-shares, #collab-bar, #btn-shares
 open: shares
 ---
@@ -16,6 +16,9 @@ Primatelji koriste dijeljene veze **s vašom spremljenom prijavom, a da je nikad
 3. Odaberite tko smije otvoriti poveznicu: odabrani WRM korisnici ili timovi, ili bilo tko s poveznicom (gosti), s neobaveznom lozinkom i istekom.
 4. Odaberite **ulogu**: *Promatrač* (gleda), *Čitatelj* (čita datoteke), *Operater* (terminali i datoteke), *Moderator* (upravlja i sobom).
 5. Napravite, pa kopirajte poveznicu. **🤝** u gornjoj traci navodi vaša dijeljenja: pauziraj, uredi, vidi tko ih je koristio, obriši.
+
+## Share listener na osobnom računalu
+Osobna instalacija drži glavno WRM sučelje na localhostu. Dijalog dijeljenja tada nudi **Uključi share listener** (`share_listen_addr`, npr. `0.0.0.0:8443`). Share listener uvijek koristi HTTPS (konfigurirani certifikat ili samopotpisani) i poslužuje samo stranicu dijeljenja, prijavu gosta, share WebSockete, share rute za datoteke i statičke datoteke koje trebaju; svaka druga putanja vraća 404, a kolačić administratora ondje ne daje ništa osim samog dijeljenja. Poveznice dijeljenja tada koriste adresu tog listenera. Nakon promjene adrese ponovno pokreni WRM. Iza tunela ili pristupnog proxyja listener slijedi način pristupa poslužitelju (vidi *Razine sigurnosti i stanje*).
 
 ## Soba uživo
 Svi koji otvore istu poveznicu ulaze u njezinu sobu: traka na vrhu pokazuje tko je online. **💬 Chat** (s poviješću i datotekama), **🎙 Uđi u glasovni razgovor** (push-to-talk, suzbijanje šuma), **📡 podijeli terminal** da ga drugi gledaju i *zatraži kontrolu* da netko drugi tipka. Moderatori mogu utišati, ukloniti ili zabraniti.

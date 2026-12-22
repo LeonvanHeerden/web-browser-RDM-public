@@ -2,6 +2,9 @@
 
 The [README](../README.md) shows the five latest versions. Earlier highlights are kept here, newest first; every change is in the [changelog](../CHANGELOG.md), and upgrade notes per version are in [UPGRADING.md](UPGRADING.md).
 
+## What's new in v14.41.0
+Hardening from the security plan: **`WRM_TRUSTED_PROXIES`** limits reverse-proxy headers to your proxy's address, a **self-update without a trusted release key is refused** (unless an administrator allows unsigned updates, never on Business/Enterprise), **Zabbix monitoring** connects only through the egress guard and asks for the API token again when its host changes, and **shared terminals** no longer run auto-run snippets.
+
 ## What's new in v14.40.1
 
 **Review fixes.** On phones 🔒 Lock and ＋ New window stay on screen again (search, Activity and AI activity move into ⋯). Users who never picked an interface mode start in Advanced, so nothing is hidden after an upgrade. Activity has its own 🧾 icon, the Bitwarden runtime progress card renders instead of an error, and **Settings → Addons** no longer stays empty when an addon is installed.

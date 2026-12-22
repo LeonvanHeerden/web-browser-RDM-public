@@ -4,7 +4,7 @@ title: Security levels and posture
 section: Administration
 order: 155
 summary: Choose Home, Business or Enterprise security, see deviations and fix weak settings with one click.
-keywords: security, level, home, business, enterprise, posture, https, hardening, deviation, warnings, 2fa required, password policy, host keys, csp
+keywords: security, level, home, business, enterprise, posture, https, hardening, deviation, warnings, 2fa required, password policy, host keys, csp, access model, install profile, personal, server, share listener, allowlist, access proxy, cloudflare access, oidc
 ui: #modal-admin
 open: admin:security
 admin: true
@@ -25,6 +25,17 @@ The page lists every setting that is weaker than the level asks (a **deviation**
 - With `require_https` on (Business and Enterprise force it), plain HTTP requests from other computers get a redirect page to `https://`, and API, MCP, OAuth and WebSocket calls get a JSON 403; `/api/health` and `/healthz` stay reachable for health checks, and localhost stays available.
 - On first start over plain HTTP on a non-loopback listener, the first-run screen offers self-signed HTTPS (restart WRM once after setup). App instances on their own port over plain HTTP show a warning in the app dialog: enable HTTPS or use **App domain** behind an HTTPS reverse proxy.
 
+
+## Installation profile and access model
+The first-run screen asks where WRM runs: **personal** (your own computer) or **server** (multi-user). Existing installations infer the profile from `LISTEN_ADDR`: **server** when it is not loopback, otherwise **personal**. The profile is shown on the security posture page and can be changed in **Settings → Policies → Access model**.
+
+- **Personal:** the main interface stays on localhost. To share connections with other people, set `share_listen_addr` (the **share listener**). It always serves HTTPS (your configured certificate or a self-signed one) and only share routes: the share page, guest sign-in, share WebSockets, the share file routes and the static assets they need; every other path, including the full UI, APIs, settings, MCP, OAuth and `/.well-known`, answers 404. Even an administrator session cookie grants nothing there beyond the share. The share dialog shows links with the share listener address and offers to turn it on when it is off (restart WRM after saving).
+- **Server access modes** (`access_mode`):
+  - **any:** as before; HTTPS is strongly recommended (and required on Business and Enterprise).
+  - **allowlist** (`access_allow_cidrs`): connections from addresses outside the comma-separated CIDRs/addresses are closed in the listener before TLS/HTTP. Loopback is always allowed for recovery. Changing the list requires step-up and a list that would lock out the current administrator's address is refused.
+  - **proxy:** WRM accepts requests only from `WRM_TRUSTED_PROXIES` (an empty list, an invalid list or `WRM_TRUST_PROXY=1` trust-any mode is refused). When `cf_access_team_domain` and `cf_access_aud` are set, every request must also carry a valid `Cf-Access-Jwt-Assertion` JWT signed by Cloudflare Access (keys from `https://<team>/cdn-cgi/access/certs`, matching `aud`, `iss`, `exp` and `nbf`). Local loopback `/healthz` and `/api/health` stay reachable for diagnostics and are exempt from the assertion. Optionally, a verified assertion e-mail can sign in a user, but only through an explicitly verified linked OIDC identity of an enabled provider; unverified e-mail addresses never match.
+- **Business and Enterprise** require `allowlist` or `proxy`. Without a configured path the level records a deviation instead of locking administrators out.
+- The posture page shows **Installation profile**, **Share listener**, **Address allowlist**, **Access proxy sources** and **Cloudflare Access verification** checks and flags missing or unsafe configurations.
 
 ## Service data directory
 A system service keeps its database, encryption key, environment file and logs in a private directory: `%ProgramData%\WRM` on Windows, `/var/lib/wrm` on Linux/BSD and `/Library/Application Support/WRM` on macOS (`-data-dir DIR` overrides it). Windows applies a protected DACL for SYSTEM and Administrators only; Unix uses `0700`/`0600` owned by the service account. If other accounts can read or change the data, the posture shows the critical item **Service data directory**; Business and Enterprise refuse to start. Run `-install-service` again with WRM stopped to move an older installation; the old folder gets a `MOVED-TO-<dir>.txt` note. New keys of a system service are stored in `keys/wrm.key`; Windows `ENCRYPTION_KEY_DPAPI=1` protects the key file with machine-scope DPAPI.

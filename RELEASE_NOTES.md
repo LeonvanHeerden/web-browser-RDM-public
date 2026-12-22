@@ -1,13 +1,29 @@
-## Web Remote Manager PRO v14.45.0 - Private service data directory
+## Web Remote Manager PRO v14.46.0 - Access model: personal installs and server access modes
 
 ### Added
+
+- **Installation profile (`install_profile`):** the first-run wizard asks **personal** or **server**; existing installations infer server when `LISTEN_ADDR` is not loopback, otherwise personal. A personal profile keeps the main interface on localhost (same port).
+- **Personal share listener (`share_listen_addr`):** optional HTTPS-only listener that serves only share routes (share page, guest sign-in, share WebSockets, share file routes and the static files they need) and answers 404 for everything else, even with an administrator session cookie. The share dialog shows its address and offers to turn it on.
+- **Server access modes (`access_mode`):** `any` (as before), `allowlist` (`access_allow_cidrs`; connections from other addresses are closed before TLS/HTTP, loopback always allowed) or `proxy` (only `WRM_TRUSTED_PROXIES`, never trust-any). Changing the list or mode always asks for step-up and refuses a list that excludes your current address.
+- **Cloudflare Access verification:** in proxy mode with `cf_access_team_domain` and `cf_access_aud`, every request must carry a valid `Cf-Access-Jwt-Assertion` signed by the team's JWKS (`https://<team>/cdn-cgi/access/certs`) with matching audience, issuer, expiry and not-before; tokens are never logged or echoed. Optional `cf_access_email_login` signs in only through an explicitly verified linked OIDC identity, never an unverified e-mail.
+- **Security posture:** new checks for installation profile, share listener, access mode, allowlist, proxy access and Cloudflare Access verification. Business and Enterprise require allowlist or proxy for server installs; an unconfigured path is recorded as a deviation instead of locking administrators out.
+
+### Upgrade
+
+Use WRM's update action or replace the executable/container with the matching [v14.46.0](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.46.0) download. See [UPGRADING](docs/UPGRADING.md): defaults are unchanged; existing installations infer their profile and keep `access_mode=any` until you choose a mode. Additive database column `user_identities.email_verified`.
+
+[Full changelog](CHANGELOG.md)
+
+## Included from v14.45.0 - Private service data directory
+
+#### Added
 
 - **System services keep their data in a private directory:** Windows `%ProgramData%\WRM`, Linux/BSD `/var/lib/wrm`, macOS `/Library/Application Support/WRM`; new `-data-dir DIR` overrides it.
 - **Migration with `-install-service`:** copies the database (`VACUUM INTO`), the encryption key to `<data dir>/keys/wrm.key` and `ENCRYPTION_KEY_FILE`, writes the environment file into the new directory and leaves a `MOVED-TO-<dir>.txt` note; refuses while WRM is still running on the old database.
 - **Permissions and posture:** Windows protected DACL (`SYSTEM` + Administrators only), Unix `0700`/`0600` owned by the service account; insecure service data is audited and shown as a critical posture item, and refused at startup on Business and Enterprise.
 - **Key protection:** new system-service keys live in `keys/wrm.key`; Windows `ENCRYPTION_KEY_DPAPI=1` protects the key file with machine-scope DPAPI. Existing keys and `ENCRYPTION_KEY` / `ENCRYPTION_KEY_FILE` keep working.
 
-### Upgrade
+#### Upgrade
 
 Use WRM's update action or replace the executable/container with the matching [v14.45.0](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.45.0) download. See [UPGRADING](docs/UPGRADING.md): **system services** whose data is still in an older folder should be moved with `-install-service` (stop WRM first); on Business and Enterprise the new version refuses to start until the data is private.
 

@@ -40,6 +40,16 @@ var settingSpecs = []settingSpec{
 	{Key: "registration", Default: "closed", Kind: "enum", Enum: []string{"closed", "open"}},
 	{Key: "require_https", Default: "0", Kind: "bool"},
 	{Key: "hsts", Default: "1", Kind: "bool"},
+	// Access model (v14.46.0, security plan P5). Empty install_profile means
+	// "infer from LISTEN_ADDR" for existing installations; access_mode=any keeps
+	// the previous behaviour.
+	{Key: "install_profile", Default: "", Kind: "enum", Enum: []string{"personal", "server"}},
+	{Key: "share_listen_addr", Default: "", Kind: "string", Restart: true},
+	{Key: "access_mode", Default: "any", Kind: "enum", Enum: []string{"any", "allowlist", "proxy"}},
+	{Key: "access_allow_cidrs", Default: "", Kind: "string"},
+	{Key: "cf_access_team_domain", Default: "", Kind: "string"},
+	{Key: "cf_access_aud", Default: "", Kind: "string"},
+	{Key: "cf_access_email_login", Default: "0", Kind: "bool"},
 	{Key: "require_2fa", Default: "off", Kind: "enum", Enum: []string{"off", "admins", "all"}},
 	{Key: "require_step_up", Default: "0", Kind: "bool"},
 	{Key: "step_up_minutes", Default: "10", Kind: "int", Min: 1, Max: 240},
@@ -435,6 +445,23 @@ func validateSetting(s settingSpec, v string) (string, error) {
 	switch s.Key {
 	case "break_glass_ips":
 		return validateIPList(v)
+	case "share_listen_addr":
+		if err := validateListenAddr(v); err != nil {
+			return "", err
+		}
+	case "access_allow_cidrs":
+		if _, err := parseAccessAllowlist(v); err != nil {
+			return "", err
+		}
+	case "cf_access_team_domain":
+		if _, err := normalizeCfAccessTeamDomain(v); err != nil {
+			return "", err
+		}
+		return strings.ToLower(v), nil
+	case "cf_access_aud":
+		if len(v) > 512 || strings.ContainsAny(v, "\r\n\t") {
+			return "", fmt.Errorf("not a valid audience")
+		}
 	case "medium_build_user":
 		if v != "" && !regexp.MustCompile(`^[a-z_][a-z0-9_.-]{0,31}$`).MatchString(v) {
 			return "", fmt.Errorf("use an OS account name such as wrm-build")
@@ -648,8 +675,14 @@ func apiAdminSettingsHandler(w http.ResponseWriter, r *http.Request) {
 			if _, name := settingEnv(s.Key); name != "" {
 				envName = name
 			}
+			val := getSetting(s.Key)
+			// An existing installation that never chose a profile shows the
+			// inferred one (server for a non-loopback listener, else personal).
+			if s.Key == "install_profile" && val == "" {
+				val = installProfile()
+			}
 			item := map[string]interface{}{
-				"key": s.Key, "value": getSetting(s.Key), "default": s.Default, "kind": s.Kind,
+				"key": s.Key, "value": val, "default": s.Default, "kind": s.Kind,
 				"enum": s.Enum, "min": s.Min, "max": s.Max, "locked": settingLocked(s.Key),
 				"env": envName, "restart": s.Restart,
 			}
@@ -725,6 +758,62 @@ func apiAdminSettingsHandler(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			values[k] = v
+		}
+		// Cloudflare Access settings only make sense as a pair. Clearing one
+		// side also clears the other, so a half-cleared configuration cannot
+		// keep an old audience or team domain around.
+		if v, ok := values["cf_access_team_domain"]; ok && v == "" {
+			if _, audIn := values["cf_access_aud"]; !audIn {
+				values["cf_access_aud"] = ""
+			}
+		}
+		if v, ok := values["cf_access_aud"]; ok && v == "" {
+			if _, teamIn := values["cf_access_team_domain"]; !teamIn {
+				values["cf_access_team_domain"] = ""
+			}
+		}
+		// Access model changes are sensitive: always fresh confirmation, and a
+		// list or mode that would lock the current administrator out is refused.
+		newList, listChanged := values["access_allow_cidrs"]
+		newMode, modeChanged := values["access_mode"]
+		if listChanged || modeChanged {
+			if !requireStepUpAlways(w, r, "access_allowlist") {
+				return
+			}
+			effList := getSetting("access_allow_cidrs")
+			if listChanged {
+				effList = newList
+			}
+			effMode := accessMode()
+			if modeChanged {
+				if m, ok := validAccessMode(newMode); ok {
+					effMode = m
+				}
+			}
+			if listChanged || effMode == accessModeAllowlist {
+				if err := accessAllowlistCoversPeer(effList, r.RemoteAddr); err != nil {
+					jsonError(w, err.Error(), 400)
+					return
+				}
+			}
+			if modeChanged && effMode == accessModeProxy {
+				if !proxiedTrustReady() {
+					jsonError(w, "Proxy access mode needs a non-empty WRM_TRUSTED_PROXIES list without WRM_TRUST_PROXY=1 trust-any mode; set it and restart WRM first.", 400)
+					return
+				}
+				if !isTrustedProxyAddr(r.RemoteAddr) && !isLoopbackPeer(r.RemoteAddr) {
+					jsonError(w, "Your current address is not in WRM_TRUSTED_PROXIES; add it first so proxy mode does not lock you out.", 400)
+					return
+				}
+				if isLoopbackPeer(r.RemoteAddr) && !isTrustedProxyAddr(r.RemoteAddr) {
+					jsonError(w, "Localhost is not in WRM_TRUSTED_PROXIES; add it first if you administer WRM on this host, otherwise continue through the proxy.", 400)
+					return
+				}
+			}
+		}
+		if v, ok := values["install_profile"]; ok && v == installProfilePersonal && !isLoopbackPeer(r.RemoteAddr) {
+			jsonError(w, "The personal profile keeps the main interface on localhost; open WRM on this computer to choose it, or choose the server profile.", 400)
+			return
 		}
 		changed := map[string]string{}
 		for k, v := range values {
