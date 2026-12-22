@@ -37,7 +37,8 @@ Released in v14.0.0; the changes are in [CHANGELOG.md](../CHANGELOG.md).
 A storage in the left list has a pencil and a trash button; the selected storage also shows
 *Edit* in the toolbar. The dialog changes the endpoint, prefix, key or permissions (a changed
 endpoint needs the secret again). **Remove storage** deletes only the WRM entry; the bucket,
-its objects and any share of the provider stay where they are.
+its objects and any share of the provider stay where they are. A storage that holds recordings or
+addon files of WRM ([File storage](FILE-STORAGE.md)) cannot be removed until they are moved.
 
 ## Permissions inside a storage
 
@@ -102,6 +103,7 @@ WRM never polls a folder or an object. Apart from the two background checks belo
 |---|---|
 | Background status check | `HEAD` bucket, once per storage every `storage_check_minutes` |
 | A chain's `storage` check (Chains) | `HEAD` bucket, or one `LIST` for a `prefix` check, at most every `chain_storage_check_s` (default 300 s), whatever the chain interval |
+| Recordings and addon files ([File storage](FILE-STORAGE.md), off by default) | per new file one `PUT` and one `GET` (check of the copy); `GET` when somebody plays it; `DELETE` when its time is up; once a day a small test object; `LIST` only for *Unknown objects* |
 | Add a storage, *Test connection*, edit the endpoint/region/bucket/prefix/keys | `HEAD` bucket + one `LIST` with `max-keys=1` |
 | Edit only the name or the permissions, remove a storage | none |
 | Open a folder | one `LIST` (`ListObjectsV2`, 1000 keys) per page, at most 100 pages before *Load more* |
@@ -180,7 +182,7 @@ file browser. Each line gives:
 - the time, the S3 operation and the key (inside the storage prefix);
 - the HTTP answer or the error, and how long the request took;
 - what caused it: *you* (the file window), *background check*, *chain*, *AI connection* or
-  *connection check*; a retry is marked ↻.
+  *connection check*, or *WRM files* ([File storage](FILE-STORAGE.md)); a retry is marked ↻.
 
 Above the list, each operation is counted for today and since WRM started (or the first request).
 For the storage's provider each count is marked free or billed, and the panel estimates the cost
