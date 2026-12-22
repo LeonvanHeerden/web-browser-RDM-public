@@ -349,6 +349,33 @@ func TestV1454FilesRDPGatewayCertificate(t *testing.T) {
 	}
 }
 
+// Behind a jump host the certificate is read through the tunnel that guacd uses, and remembered
+// under the address of the server, not of the tunnel.
+func TestV1454FilesRDPCertificateBehindJumpHost(t *testing.T) {
+	v1454Policy(t, "tofu")
+	g, rdp := v1454Guacd(t), v1454StartRDP(t)
+	fp := rdp.newCert(t)
+	u := newTestUser(t, newTestServer(t), "f54-rdp-jump", false)
+	jump := u.addConnection("f54 bastion", startTestSSHServer(t))
+	id := v1454RDPConn(t, u, rdp.addr, nil)
+	db.Exec(`UPDATE connections SET jump_conn_id=? WHERE id=?`, jump, id)
+	for range 2 { // the second time through another tunnel
+		p, out := v1454Open(t, u, g, id)
+		if p == nil || p["cert-fingerprints"] != fp || net.JoinHostPort(p["hostname"], p["port"]) == rdp.addr {
+			t.Fatalf("guacd got %v; output %q", p, out)
+		}
+	}
+	rdp.newCert(t)
+	if p, out := v1454Open(t, u, g, id); p != nil || !strings.Contains(out, "rdp://"+rdp.addr) {
+		t.Fatalf("changed certificate: %v %q", p, out)
+	}
+	var steps map[string]interface{}
+	if code := u.jsonDo("POST", "/api/connections/test", map[string]interface{}{"name": "x", "protocol": "RDP", "host": rdp.addr, "jump_id": jump,
+		"auth_method": "PASSWORD", "password": "x", "options": map[string]string{"ignore_cert": "false"}}, &steps); code != 200 || steps["hostkey"] == nil {
+		t.Fatalf("connection test: %d %v", code, steps)
+	}
+}
+
 // The connection test shows the certificate and offers to trust a new one.
 func TestV1454FilesRDPCertificateInConnectionTest(t *testing.T) {
 	v1454Policy(t, "strict")
