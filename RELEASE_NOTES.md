@@ -1,6 +1,22 @@
-## Web Remote Manager PRO v14.46.0 - Access model: personal installs and server access modes
+## Web Remote Manager PRO v14.47.0 - Just-in-time access for people
 
 ### Added
+
+- **Access rules (`jit_enabled=0` by default):** an administrator defines rules on a connection, a folder subtree or a tag (`env:prod`). A rule chooses approvers (`operators`, `admins` or `teams:<names>`), maximum/default minutes (15–1440 / 1–1440), whether a reason is required and whether the connection owner is covered too (`applies_to_owner`). **Admin panel → Just-in-time access** edits rules and previews every covered connection. Off by default, so an upgrade changes nothing.
+- **Requests, grants and approvals:** protected connections show a lock in the tree. A person requests access with duration, reason and an optional ticket; approvers see waiting requests in the inbox (top-bar badge, `/?access=<id>`, `GET /api/access/pending`) with the requester's recent requests and approve, deny or revoke. Requesters can cancel a pending request or revoke their active grant. Nobody can approve their own request, also not an administrator. Approval, revocation and rule changes require step-up when it is on. Active grants show in the account menu with a countdown.
+- **Expiry and revoke end live sessions:** a 30-second loop marks expired grants (`access.expire`), sends a 10-minute warning (`access.expiring`) and closes only the terminals, desktops, file pools, tunnels and AI sessions recorded with that grant's `grant_id`; revocation closes them immediately. The first use of a grant per connection is audited (`access.use`). Unrelated sessions of the same connection stay open.
+- **Break-glass and lockdown:** a break-glass administrator may open a protected connection only after confirming a reason; the bypass is audited (`access.break_glass`), raises a `security.alert` (`access_break_glass`) and notifies administrators. Lockdown refuses new requests and approvals.
+- **Posture, notifications and help:** on Business and Enterprise the posture check `jit_production` counts connections tagged `env:prod` or `env:production` not covered by a rule. Notifications `access.requested`, `access.decided`, `access.expiring`; audit actions `access.rule_set`, `access.rule_delete`, `access.request`, `access.approve`, `access.deny`, `access.cancel`, `access.revoke`, `access.expire`, `access.use`, `access.break_glass`. Help article `access-requests` (English and Croatian).
+
+### Upgrade
+
+Use WRM's update action or replace the executable/container with the matching [v14.47.0](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.47.0) download. See [UPGRADING](docs/UPGRADING.md): additive tables `access_rules` and `access_requests`, additive column `terminal_sessions.grant_id` (default 0); `jit_enabled` defaults to `0`, so nothing changes until an administrator turns JIT on and adds rules.
+
+[Full changelog](CHANGELOG.md)
+
+## Included from v14.46.0 - Access model: personal installs and server access modes
+
+#### Added
 
 - **Installation profile (`install_profile`):** the first-run wizard asks **personal** or **server**; existing installations infer server when `LISTEN_ADDR` is not loopback, otherwise personal. A personal profile keeps the main interface on localhost (same port).
 - **Personal share listener (`share_listen_addr`):** optional HTTPS-only listener that serves only share routes (share page, guest sign-in, share WebSockets, share file routes and the static files they need) and answers 404 for everything else, even with an administrator session cookie. The share dialog shows its address and offers to turn it on.
@@ -8,7 +24,7 @@
 - **Cloudflare Access verification:** in proxy mode with `cf_access_team_domain` and `cf_access_aud`, every request must carry a valid `Cf-Access-Jwt-Assertion` signed by the team's JWKS (`https://<team>/cdn-cgi/access/certs`) with matching audience, issuer, expiry and not-before; tokens are never logged or echoed. Optional `cf_access_email_login` signs in only through an explicitly verified linked OIDC identity, never an unverified e-mail.
 - **Security posture:** new checks for installation profile, share listener, access mode, allowlist, proxy access and Cloudflare Access verification. Business and Enterprise require allowlist or proxy for server installs; an unconfigured path is recorded as a deviation instead of locking administrators out.
 
-### Upgrade
+#### Upgrade
 
 Use WRM's update action or replace the executable/container with the matching [v14.46.0](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.46.0) download. See [UPGRADING](docs/UPGRADING.md): defaults are unchanged; existing installations infer their profile and keep `access_mode=any` until you choose a mode. Additive database column `user_identities.email_verified`.
 

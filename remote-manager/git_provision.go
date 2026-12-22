@@ -502,6 +502,9 @@ func readInstallFile(userID, installID int, rel string, clients map[int]*ssh.Cli
 		if err != nil || conn.UserID != userID || !isSSHProtocol(conn) {
 			return nil, fmt.Errorf("connection not found")
 		}
+		if _, err := jitAllows(userID, conn.ID, "git"); err != nil {
+			return nil, err
+		}
 		if cl, err = dialSSH(conn, nil); err != nil {
 			return nil, fmt.Errorf("cannot log in to %s: %v", conn.Name, err)
 		}
@@ -762,6 +765,9 @@ func (c itemCtx) dial(connID int, step string) (Connection, *ssh.Client, error) 
 	conn, err := loadConnection(connID)
 	if err != nil || conn.UserID != c.run.UserID || !isSSHProtocol(conn) {
 		return conn, nil, fmt.Errorf("connection not found")
+	}
+	if _, err := jitAllows(c.run.UserID, conn.ID, "git"); err != nil {
+		return conn, nil, err
 	}
 	c.step(step)
 	cl, err := dialSSH(conn, nil)
@@ -1348,6 +1354,9 @@ func createProvisionRun(r *http.Request, userID int, p gitRunParams) (int, int, 
 	if err != nil || conn.UserID != userID || !isSSHProtocol(conn) {
 		return 0, 404, fmt.Errorf("choose an SSH connection of yours as the target")
 	}
+	if _, err := jitAllows(userID, conn.ID, "git"); err != nil {
+		return 0, 403, err
+	}
 	envs := []string{}
 	p.Items, p.Targets = nil, map[string]gitTarget{}
 	switch p.Kind {
@@ -1518,6 +1527,9 @@ func gitPrepare(userID int, in gitPrepareReq) (map[string]interface{}, int, erro
 	if err != nil || conn.UserID != userID || !isSSHProtocol(conn) {
 		return nil, 404, fmt.Errorf("choose an SSH connection of yours as the target")
 	}
+	if _, err := jitAllows(userID, conn.ID, "git"); err != nil {
+		return nil, 403, err
+	}
 	cat := loadGitCatalog(userID)
 	res := map[string]interface{}{"conn_id": conn.ID, "conn_name": conn.Name, "prod": isProdInstall(gitInstall{Tags: connTags(conn.ID)})}
 	dirs := append([]string{}, cat.ServerRoots...)
@@ -1566,6 +1578,9 @@ func gitPrepare(userID int, in gitPrepareReq) (map[string]interface{}, int, erro
 		sconn, err := loadConnection(src.ConnID)
 		if err != nil {
 			return nil, 404, fmt.Errorf("connection not found")
+		}
+		if _, err := jitAllows(userID, sconn.ID, "git"); err != nil {
+			return nil, 403, err
 		}
 		scl, err := dialSSH(sconn, nil)
 		if err != nil {

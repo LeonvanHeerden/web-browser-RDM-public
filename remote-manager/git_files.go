@@ -306,6 +306,9 @@ func listInstallFiles(userID int, in gitInstall) (*gitListing, error) {
 	if err != nil || c.UserID != userID {
 		return nil, fmt.Errorf("connection not found")
 	}
+	if _, err := jitAllows(userID, in.ConnID, "git"); err != nil {
+		return nil, err
+	}
 	cat := loadGitCatalog(userID)
 	t, haveTarget := loadGitTarget(userID, in.App)
 	if haveTarget && (t.Error != "" || len(t.Files) == 0) {
@@ -512,6 +515,9 @@ func dialInstall(userID int, in gitInstall) (*ssh.Client, error) {
 	c, err := loadConnection(in.ConnID)
 	if err != nil || c.UserID != userID {
 		return nil, fmt.Errorf("connection not found")
+	}
+	if _, err := jitAllows(userID, in.ConnID, "git"); err != nil {
+		return nil, err
 	}
 	cl, err := dialSSH(c, nil)
 	if err != nil {

@@ -24,6 +24,7 @@ type pooledSFTP struct {
 	lastUsed time.Time
 	broken   bool
 	closed   bool
+	grants   map[int]bool // grant ids (0 = no grant) that have used this pooled connection
 }
 
 func (p *pooledSFTP) close() {
@@ -72,6 +73,10 @@ func acquireSFTP(c Connection) (*pooledSFTP, error) {
 	sftpPool.Lock()
 	if p, ok := sftpPool.m[c.ID]; ok && p.key == key && !p.broken {
 		p.users++
+		if p.grants == nil {
+			p.grants = map[int]bool{}
+		}
+		p.grants[c.grantID] = true
 		idle := time.Since(p.lastUsed)
 		p.lastUsed = time.Now()
 		sftpPool.Unlock()
@@ -94,7 +99,7 @@ func acquireSFTP(c Connection) (*pooledSFTP, error) {
 		client.Close()
 		return nil, err
 	}
-	p := &pooledSFTP{connID: c.ID, key: key, ssh: client, sftp: sc, users: 1, lastUsed: time.Now()}
+	p := &pooledSFTP{connID: c.ID, key: key, ssh: client, sftp: sc, users: 1, lastUsed: time.Now(), grants: map[int]bool{c.grantID: true}}
 	// Mark the entry broken as soon as the underlying SSH connection dies.
 	go func() {
 		client.Wait()
@@ -135,6 +140,43 @@ func releaseSFTP(p *pooledSFTP, err error) {
 			delete(sftpPool.m, p.connID)
 		}
 	}
+}
+
+// sftpPoolDropGrant closes pooled SFTP/SSH sessions that were opened only under grantID.
+// A pooled connection also used by another grant (or outside JIT) is left alone so an
+// expiry or revocation never closes unrelated sessions of the same connection.
+func sftpPoolDropGrant(grantID int) int {
+	if grantID <= 0 {
+		return 0
+	}
+	var drop []*pooledSFTP
+	sftpPool.Lock()
+	for id, p := range sftpPool.m {
+		if p.grants == nil || !p.grants[grantID] {
+			continue
+		}
+		exclusive := true
+		for g := range p.grants {
+			if g != grantID {
+				exclusive = false
+				break
+			}
+		}
+		if !exclusive {
+			continue
+		}
+		p.broken = true
+		if p.users == 0 {
+			drop = append(drop, p)
+			delete(sftpPool.m, id)
+		}
+		// active requests keep the client until releaseSFTP closes it because p.broken is set
+	}
+	sftpPool.Unlock()
+	for _, p := range drop {
+		p.close()
+	}
+	return len(drop)
 }
 
 // withSFTP runs fn with a pooled SFTP client. When retry is true and fn fails because the

@@ -22,6 +22,7 @@ type termSession struct {
 	ID       string    `json:"id"`
 	UserID   int       `json:"user_id"`
 	User     string    `json:"user"`
+	GrantID  int       `json:"grant_id,omitempty"`
 	ShareID  int       `json:"share_id,omitempty"`
 	Share    string    `json:"share,omitempty"`
 	PKey     string    `json:"-"`

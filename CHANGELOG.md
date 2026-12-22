@@ -1,3 +1,19 @@
+## [14.47.0] - 2026-12-22
+
+Plan A1 of `docs/ACCESS-PLATFORM-PLAN-2026-12.md`: just-in-time access for people (request, approval, expiry, revoke).
+
+### Added
+- **Just-in-time access rules:** additive tables `access_rules` and `access_requests` plus additive column `terminal_sessions.grant_id`. Rules cover a connection, a folder subtree or a tag, with approvers (`operators`, `admins`, `teams:<names>`), maximum/default minutes, reason requirement and optional coverage of the connection owner. **Admin panel → Just-in-time access** lists rules, edits them and previews covered connections (`GET/POST/PUT/DELETE /api/admin/access-rules`, `/preview`).
+- **Requests, approvals and grants:** users request time-limited access to a protected connection; approvers see pending requests in the 🔐 inbox (top-bar badge, `/?access=<id>`, `GET /api/access/pending`) and approve, deny or revoke; requesters can cancel. Nobody can approve their own request, also not administrators. Approval and revocation use `requireStepUp`. Active grants appear in the account menu with a countdown (`GET /api/access/grants`).
+- **Gate and live sessions:** `authorizeConnection` plus interactive connection uses (tunnels, web open, proxy test, BMC, saved login/hostname, WinRM certificate, network tools, addon apps, Git files/runs/provision, Medium deploys, SSH keys, connection test) require an approved grant when `jit_enabled=1`; background monitoring/status/chains/Git checks stay ungated. The 30 s expiry loop marks expiry, sends a 10-minute warning and closes only terminals/desktops/file pools/tunnels/AI sessions tagged with that `grant_id`; revocation closes them immediately.
+- **Break-glass and lockdown:** break-glass administrators may bypass a protected connection after confirming a reason; audited (`access.break_glass`) with `security.alert` (`access_break_glass`) and administrator notification. Lockdown refuses new requests and approvals.
+- **Settings (defaults change nothing on upgrade):** `jit_enabled` (`0`), `jit_max_minutes` (`480`), `jit_default_minutes` (`60`), `jit_require_reason` (`1`); forced with `WRM_JIT_*`. `mePayload` carries `jit_enabled`, `pending_approvals`, `active_grants` and connection views carry protected/grant state.
+- **Posture, notifications, UI and help:** posture check `jit_production` on Business and Enterprise counts production-tagged connections not covered by a rule. Notifications `access.requested`, `access.decided`, `access.expiring`; audit actions `access.rule_set`, `access.rule_delete`, `access.request`, `access.approve`, `access.deny`, `access.cancel`, `access.revoke`, `access.expire`, `access.use`, `access.break_glass`. UI in English and Croatian: lock/grant badge, request and break-glass dialog, approvals inbox, active grants countdown, admin rules page with preview. Help article `access-requests` (en/hr), README, SECURITY.md, ARCHITECTURE.md, docs/UPGRADING.md and the access platform plan status updated.
+
+### Tests
+- `remote-manager/v1447_jit_test.go`: settings defaults and additive schema migration on an old/epeated start, rules by connection/folder subtree/tag and owner filter, no-rule pass-through, pending/denied/cancelled/expired/revoked refusal at `authorizeConnection` and `jitAllows`, first-use audit once, no self-approval (admin included), step-up for approve and revoke, revoke and expiry closing only sessions opened under the grant (terminal), break-glass reason/audit/alert/notification, lockdown refusal, 10-minute expiring notification, production posture check and the full admin/user API lifecycle.
+- `tools/test-access-requests.js`: request dialog defaults and payload, approvals inbox rendering/decision, grant countdown and break-glass reason scoping in the UI helpers.
+
 ## [14.46.0] - 2026-12-22
 
 P5 of `docs/SECURITY-PLAN-2026-12.md`: access model for personal and server installations.

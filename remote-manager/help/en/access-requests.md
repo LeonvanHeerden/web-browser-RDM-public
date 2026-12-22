@@ -1,0 +1,58 @@
+---
+id: access-requests
+title: Just-in-time access (requests and approvals)
+section: Access
+order: 52
+summary: Request time-limited access to protected connections, approve or deny requests, see active grants and break-glass use.
+keywords: jit, just-in-time, access request, approval, approver, grant, expiry, revoke, break-glass, protected connection, rule, folder, tag, env:prod
+---
+**Just-in-time access** (JIT) lets an administrator require an approved, time-limited request before a person may use certain connections. JIT is **off by default** (`jit_enabled=0`), so an upgrade changes nothing until an administrator turns it on.
+
+## How access is decided
+A connection is protected when an **access rule** matches it directly, through its folder subtree or through a tag (for example `env:prod`). Each rule chooses:
+- **Approvers:** operators (`operators`, default), administrators (`admins`) or teams (`teams:netops,secops`).
+- **Maximum and default duration** in minutes.
+- **Require a reason** and whether the rule also applies to the connection's owner (`Applies to the owner`).
+
+Without a matching rule nothing changes: the owner and share members keep their usual access.
+
+## Requesting access
+1. A lock badge appears on protected connections in your tree.
+2. Open the connection and choose **Request access**.
+3. Enter the duration, why you need access and, optionally, a ticket or change number.
+4. Your request appears in the approvers' inbox. When one of them approves it, the grant is active for the chosen time and the lock opens (a green key badge with the expiry).
+5. The grant ends by itself at expiry. An approver (or you) can revoke it earlier. In both cases terminals, desktops, file sessions, tunnels and AI sessions that were opened under that grant are closed; unrelated sessions stay open.
+
+If a rule requires a reason, a request without one is refused. The maximum duration is limited by both the rule and the administrator's server-wide maximum.
+
+## Approving, denying and revoking
+Approvers see waiting requests with a badge on the top bar and the **🔐 Access approvals** inbox, or through the one-click link `/?access=<id>` (the same pattern as `/?approval=<id>` for AI approvals). Each card shows the requester, reason, ticket, duration, scope, the rule's approvers and the requester's recent requests.
+
+- **Approve** creates the grant for the chosen duration (the duration can be shortened).
+- **Deny** rejects the request and tells the requester.
+- **Revoke** ends an active grant at once and closes the sessions opened under it.
+- **Cancel** lets the requester withdraw a pending request.
+
+**Nobody can approve their own request**, also not when they are an administrator. Approving and revoking use the administrator's step-up policy when `require_step_up` is on (password and 2FA confirmation). Every rule change, request, decision, first use, expiry, revocation and break-glass use is written to the audit log (`access.*`).
+
+Open **Settings → Account** left menu or the account menu to see **active grants** with a countdown and a revoke button. A link `/?access=<id>` opens the approvals inbox; if the request is already decided, WRM says so.
+
+## Break-glass access
+A **break-glass administrator** (`break_glass=1`) may open a protected connection without a grant after giving a reason. The reason is required, the use is audited as `access.break_glass`, raises a security alert and notifies administrators. If the policy is off, an administrator can still open the connection this way, but it never happens silently.
+
+## Lockdown and access rules
+While WRM is in **lockdown**, new access requests and approvals are refused. Existing grants stay until expiry but only break-glass administrators can sign in.
+
+## For administrators
+Open **Admin panel → Just-in-time access** to manage access rules. The rule form previews which connections the chosen connection, folder subtree or tag covers. The **Security policies → Just-in-time access (JIT)** group holds the settings:
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `jit_enabled` | `0` | Turn just-in-time access on. Off leaves the previous behaviour unchanged. |
+| `jit_max_minutes` | `480` | Longest grant any rule or request may use (15–1440). |
+| `jit_default_minutes` | `60` | Suggested duration of a new request (1–1440). |
+| `jit_require_reason` | `1` | Require a written reason on every request. |
+
+Every setting can be forced with `WRM_JIT_ENABLED`, `WRM_JIT_MAX_MINUTES`, `WRM_JIT_DEFAULT_MINUTES` and `WRM_JIT_REQUIRE_REASON`.
+
+On **Business** and **Enterprise**, the security posture page checks that connections tagged `env:prod` or `env:production` are covered by a rule (**JIT coverage of production connections**). A connection covered by a rule shows a lock badge to its users; background monitoring, status checks, chains and Git checks are not blocked by JIT.

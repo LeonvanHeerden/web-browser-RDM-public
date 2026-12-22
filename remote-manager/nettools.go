@@ -413,6 +413,9 @@ func apiNetToolsHandler(w http.ResponseWriter, r *http.Request) {
 			jsonError(w, "The source must be an SSH connection", 400)
 			return
 		}
+		if _, ok := jitRequire(w, r, userID, c.ID, "nettools"); !ok {
+			return
+		}
 		if cl, err = dialSSH(c, nil); err != nil {
 			jsonError(w, "Cannot log in to "+c.Name+": "+err.Error(), 502)
 			return

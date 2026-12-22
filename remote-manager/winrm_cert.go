@@ -86,6 +86,9 @@ func winrmCertHandler(w http.ResponseWriter, r *http.Request, userID int, connID
 		jsonError(w, "Not found", 404)
 		return
 	}
+	if _, ok := jitRequire(w, r, userID, c.ID, "winrm_cert"); !ok {
+		return
+	}
 	if !strings.EqualFold(c.Protocol, "RDP") {
 		jsonError(w, "PowerShell remoting is available on RDP connections only", 400)
 		return

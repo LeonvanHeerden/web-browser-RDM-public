@@ -53,6 +53,11 @@ var settingSpecs = []settingSpec{
 	{Key: "require_2fa", Default: "off", Kind: "enum", Enum: []string{"off", "admins", "all"}},
 	{Key: "require_step_up", Default: "0", Kind: "bool"},
 	{Key: "step_up_minutes", Default: "10", Kind: "int", Min: 1, Max: 240},
+	// Just-in-time access for people (v14.47.0, plan A1): off by default, so an upgrade changes nothing.
+	{Key: "jit_enabled", Default: "0", Kind: "bool"},
+	{Key: "jit_max_minutes", Default: "480", Kind: "int", Min: 15, Max: 1440},
+	{Key: "jit_default_minutes", Default: "60", Kind: "int", Min: 1, Max: 1440},
+	{Key: "jit_require_reason", Default: "1", Kind: "bool"},
 	// Screen lock (lock.go, v13.7)
 	{Key: "screen_lock_mode", Default: "server", Kind: "enum", Enum: []string{"browser", "remember", "server"}},
 	{Key: "screen_lock_max_minutes", Default: "0", Kind: "int", Min: 0, Max: 1440},

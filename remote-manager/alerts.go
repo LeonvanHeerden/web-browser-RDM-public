@@ -136,6 +136,12 @@ func alertCheck(in alertInput) {
 			raiseAlert("break_glass", in, "Break-glass administrator "+in.Username+" signed in from "+in.IP,
 				"Break-glass administrator "+in.Username+" prijavio se s adrese "+in.IP, false)
 		}
+	case in.Action == "access.break_glass":
+		if settingBool("alert_break_glass") {
+			reason := detStr(d, "reason")
+			raiseAlert("access_break_glass", in, "Break-glass access to "+in.Target+" by "+in.Username+": "+reason,
+				"Break-glass pristup vezi "+in.Target+" korisnika "+in.Username+": "+reason, true)
+		}
 	case alertMakesAdmin(in):
 		if settingBool("alert_new_admin") {
 			raiseAlert("new_admin", in, "Account "+in.Target+" became an administrator ("+in.Action+")",

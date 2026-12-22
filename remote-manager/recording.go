@@ -346,6 +346,7 @@ type termAudit struct {
 	userID  int
 	user    string
 	conn    Connection
+	grantID int
 	shareID int
 	rec     atomic.Pointer[recorder]
 	start   time.Time
@@ -364,7 +365,7 @@ func nullableInt(n int) interface{} {
 // startTerminalSession records the start of a connection attempt.
 func startTerminalSession(r *http.Request, acc *connAccess, c Connection) *termAudit {
 	uid, name := acc.actor()
-	t := &termAudit{UID: randomToken(12), r: r, userID: uid, user: name, conn: c, start: time.Now()}
+	t := &termAudit{UID: randomToken(12), r: r, userID: uid, user: name, conn: c, grantID: acc.GrantID, start: time.Now()}
 	pkey, shareName := "", ""
 	if acc.Share != nil {
 		t.shareID, shareName, pkey = acc.Share.Share.ID, acc.Share.Share.Name, acc.Share.PKey
@@ -374,9 +375,9 @@ func startTerminalSession(r *http.Request, acc *connAccess, c Connection) *termA
 		ua = ua[:300]
 	}
 	res, err := db.Exec(`INSERT INTO terminal_sessions (uid, user_id, username, pkey, share_id, share_name, conn_id, conn_name, conn_owner_id,
-		host, remote_user, protocol, client_ip, user_agent, started_at, status) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'connecting')`,
+		host, remote_user, protocol, client_ip, user_agent, started_at, status, grant_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'connecting',?)`,
 		t.UID, nullableInt(uid), name, pkey, nullableInt(t.shareID), shareName, c.ID, c.Name, nullableInt(c.UserID),
-		c.Host, c.Username, "ssh", clientIP(r), ua, t.start.UTC().Format(time.RFC3339))
+		c.Host, c.Username, "ssh", clientIP(r), ua, t.start.UTC().Format(time.RFC3339), t.grantID)
 	if err != nil {
 		log.Printf("terminal session: %v", err)
 	} else {

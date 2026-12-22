@@ -39,7 +39,7 @@ import (
 var staticFiles embed.FS
 
 // AppVersion can be overridden at build time with -ldflags "-X main.AppVersion=..."
-var AppVersion = "v14.46.0"
+var AppVersion = "v14.47.0"
 
 const sessionCookieName = "wrm_session"
 
@@ -101,6 +101,7 @@ type Connection struct {
 	// choice: nil = as the folder, -1 = none, > 0 = this one (see applyFolderDefaults).
 	jumpRaw, proxyRaw           *int
 	jumpInherited, proxyInherit bool
+	grantID                     int // just-in-time grant that authorised this request/session (0 = none/not needed)
 }
 
 type connView struct {
@@ -140,6 +141,13 @@ type connView struct {
 	Temporary   bool              `json:"temporary,omitempty"` // quick connection (deleted when unused)
 	HasNotes    bool              `json:"has_notes,omitempty"`
 	Notes       string            `json:"notes,omitempty"` // only in GET /api/connections/{id}
+	// Just-in-time access state for the signed-in owner (plan A1).
+	JITProtected      bool   `json:"jit_protected,omitempty"`
+	JITGrantExpires   string `json:"jit_grant_expires,omitempty"`
+	JITBreakGlass     bool   `json:"jit_break_glass,omitempty"`
+	JITMaxMinutes     int    `json:"jit_max_minutes,omitempty"`
+	JITDefaultMinutes int    `json:"jit_default_minutes,omitempty"`
+	JITRequireReason  bool   `json:"jit_require_reason,omitempty"`
 }
 
 func (c Connection) view() connView {
@@ -347,6 +355,10 @@ func newRouter() http.Handler {
 	mux.HandleFunc("/api/admin/users", apiAdminUsersHandler)
 	mux.HandleFunc("/api/admin/users/", apiAdminUserByIDHandler)
 	mux.HandleFunc("/api/admin/settings", apiAdminSettingsHandler)
+	mux.HandleFunc("/api/admin/access-rules", apiAdminAccessRulesHandler)
+	mux.HandleFunc("/api/admin/access-rules/", apiAdminAccessRulesHandler)
+	mux.HandleFunc("/api/access", apiAccessHandler)
+	mux.HandleFunc("/api/access/", apiAccessHandler)
 	mux.HandleFunc("/api/admin/cli-resets", apiAdminCLIResetsHandler)
 	mux.HandleFunc("/api/admin/mail", apiAdminMailHandler)
 	mux.HandleFunc("/api/admin/mail/", apiAdminMailHandler)
@@ -666,6 +678,7 @@ func serve(stop <-chan struct{}) int {
 	goSafeLoop("addon server lists", addonServersPushLoop)
 	goSafeLoop("addon jobs", addonJobsLoop)
 	goSafeLoop("addon offers", addonOffersLoop)
+	goSafeLoop("jit expiry", jitLoop)
 	heartbeatStop := make(chan struct{})
 	heartbeatDone := make(chan struct{})
 	go func() { runServerHeartbeat(heartbeatStop); close(heartbeatDone) }()
@@ -1677,6 +1690,8 @@ func initDB() {
 		`ALTER TABLE connections ADD COLUMN putty_session TEXT NOT NULL DEFAULT ''`,
 		// v13.1: recording level per user ('' follows the server settings)
 		`ALTER TABLE users ADD COLUMN recording_level TEXT NOT NULL DEFAULT ''`,
+		// v14.47.0: just-in-time access — the grant a terminal/desktop session opened under
+		`ALTER TABLE terminal_sessions ADD COLUMN grant_id INTEGER NOT NULL DEFAULT 0`,
 	} {
 		if _, err := db.Exec(m); err != nil && !strings.Contains(err.Error(), "duplicate column") {
 			log.Printf("Migration warning: %v", err)
@@ -1727,6 +1742,7 @@ func initDB() {
 	initVisualLabels()
 	initGitSchema()
 	initGitConfigProfiles()
+	initJITSchema()
 
 	// v12.0: AI assistant (providers, sessions, transcripts)
 	initAISchema()
@@ -2079,6 +2095,7 @@ func apiConnectionsHandler(w http.ResponseWriter, r *http.Request) {
 		for _, c := range loadUserConnections(userID) {
 			v := c.view()
 			v.SortOrder = order[c.ID]
+			jitConnViewInfo(&v, userID, c)
 			views = append(views, v)
 		}
 		sortConnViews(views)
@@ -2217,6 +2234,7 @@ func apiConnectionByIDHandler(w http.ResponseWriter, r *http.Request) {
 	case action == "" && r.Method == http.MethodGet:
 		v := cur.view()
 		v.Notes = loadNotes(id)
+		jitConnViewInfo(&v, userID, cur)
 		jsonOK(w, v)
 	case action == "" && r.Method == http.MethodPut:
 		var in struct {
@@ -3395,11 +3413,13 @@ func transferRemoteHandler(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, "Source connection not found", 404)
 		return
 	}
+	srcConn.grantID = srcAccess.GrantID
 	dstConn, err := loadConnection(req.DestConnID)
 	if err != nil {
 		jsonError(w, "Destination connection not found", 404)
 		return
 	}
+	dstConn.grantID = dstAccess.GrantID
 	actorID, actorName := srcAccess.actor()
 	auditLogRef(r, actorID, actorName, "file.transfer", srcConn.Name+" → "+dstConn.Name,
 		map[string]interface{}{"files": len(req.SourceFiles), "dest_path": req.DestPath, "to_conn_id": dstConn.ID}, auditRef{ConnID: srcConn.ID})
