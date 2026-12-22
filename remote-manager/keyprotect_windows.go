@@ -10,6 +10,10 @@ import (
 	"golang.org/x/sys/windows"
 )
 
+// keyFileDPAPIPrefix marks an encryption key file protected with Windows DPAPI in
+// machine scope (ENCRYPTION_KEY_DPAPI=1).
+const keyFileDPAPIPrefix = "WRMDPAPI1\n"
+
 var keyFileDPAPIEntropy = []byte("wrm-pro-encryption-key-v1")
 
 // encodeEncryptionKeyFile protects the generated key file content with Windows DPAPI in
