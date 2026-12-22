@@ -8,7 +8,7 @@
 
 ### Fixed
 
-- **False tampering alarm:** after `wrm -lockdown` or `wrm -reset-password` on the server, *Verify integrity* of the audit log could say that an entry was changed or removed. Nobody had changed anything. New entries fit into the chain, and the ones from older versions are recognised.
+- **False tampering alarm:** `wrm -lockdown` on the server now signs its audit entry with the key of the installation, and the entries older versions wrote wrongly are recognised, so *Verify integrity* no longer reports a change nobody made.
 
 ### Upgrade
 

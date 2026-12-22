@@ -11,7 +11,7 @@ Plan A3c of `docs/ACCESS-PLATFORM-PLAN-2026-12.md`: disaster recovery and the ro
 - `wrm -rotate-encryption-key` also renews the secret that signs short-lived tokens. The next start makes a new one.
 
 ### Fixed
-- **False tampering alarm in the audit log.** *Verify integrity* (and the Security page) reported *this entry was changed* after `wrm -lockdown on|off`, because the command signed its entry without the key of the installation, and *an entry before this one was removed or changed* when `wrm -lockdown` or `wrm -reset-password` wrote an entry while WRM was running. The command now signs with the key of the installation, and an entry always links to the last one in the database. Entries that older versions wrote this way are recognised, accepted and counted (`weak`); anything else that does not fit is still reported.
+- **False tampering alarm in the audit log, second part.** `wrm -lockdown on|off` signed its audit entry without the key of the installation, so *Verify integrity* (and the Security page) reported *this entry was changed*. The command now signs with that key. Entries that versions before v14.49.0 linked or signed wrongly are recognised, accepted and counted (`weak`); anything else that does not fit is still reported.
 - The dialogs after a lockdown and after *Stop user* showed the internal name of one line (Medium deploys).
 - `wrm -lockdown` still works when the encryption key cannot be read, for example while the key store is out of reach. The entry then has no signature, and the integrity check says so.
 
