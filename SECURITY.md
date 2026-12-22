@@ -77,6 +77,7 @@ Since v12.6.22 an administrator chooses a **security level**: *Home* (WRM's earl
 - **Deviations need a reason:** a setting may stay below the level only with a written reason. Who recorded it and when is stored in `security_deviations` and audited (`security.deviation`, `security.deviation_removed`, `security.level_changed`, `security.level_enforced`).
 - **HTTPS for sign-in** (`require_https`): password sign-in, registration and the 2FA step are refused over plain HTTP, except from localhost, so a password never travels unencrypted. Behind a reverse proxy, set `TRUST_PROXY` so WRM sees the original scheme.
 - **Security posture:** *Admin panel → Security* checks the installation against the level (transport, every rule, 2FA set up, where the encryption key lives, `WRM_ALLOW_ANY_ORIGIN`, guest links without expiry, signed updates, current version, audit hash chain) and exports the result as JSON or a printable report. It contains no secrets.
+- **Service data directory (v14.45.0):** a system service keeps the database, encryption key (`keys/wrm.key`), environment file and logs in a directory writable only by the service account and administrators (`%ProgramData%\WRM` on Windows with a protected DACL for SYSTEM and Administrators; `/var/lib/wrm` on Linux/BSD with 0700/0600; `/Library/Application Support/WRM` on macOS). `-install-service` moves existing files with a consistent SQLite copy and refuses while WRM is still running on the old database. Permissions are checked at startup and on the posture page (`service_data_dir`, audit `system.insecure_service_data`); Business and Enterprise refuse to start when other accounts can read or change the data. `ENCRYPTION_KEY_DPAPI=1` protects a generated Windows key file with machine-scope DPAPI.
 
 ## Roles, step-up and break-glass
 
@@ -141,8 +142,8 @@ WRM is secure by default in most respects. For production and company use, also 
 
 **Keys and data**
 
-- [ ] **Back up the encryption key** (`<DB_PATH>.key`, or your `ENCRYPTION_KEY` / `ENCRYPTION_KEY_FILE`) **separately** from database backups. Someone who has both can decrypt the stored secrets.
-- [ ] Keep the database, the key file and the self-signed certificate readable only by the WRM service user. WRM creates them with mode `0600`.
+- [ ] **Back up the encryption key** (`<DB_PATH>.key` for interactive/user runs, `<data dir>/keys/wrm.key` for a system service, or your `ENCRYPTION_KEY` / `ENCRYPTION_KEY_FILE`) **separately** from database backups. Someone who has both can decrypt the stored secrets.
+- [ ] Keep the service data directory, database, key file and environment file readable only by the WRM service user and administrators. System services use a private directory (`%ProgramData%\WRM`, `/var/lib/wrm`, `/Library/Application Support/WRM`; `-data-dir` overrides it) with 0700/0600 on Unix or a protected DACL on Windows; run `-install-service` again after upgrading an older installation.
 - [ ] Run WRM as an unprivileged user. `-install-service` writes a systemd unit with `User=`, `NoNewPrivileges`, `ProtectSystem=strict` (the data and binary folders writable), `ProtectHome=read-only` and `PrivateTmp`; the service's settings file `<data dir>/wrm.env` is mode `0600` (it may hold `ENCRYPTION_KEY`). The Docker image runs as an unprivileged user; provide the encryption key as a Docker secret (`ENCRYPTION_KEY_FILE`) instead of keeping it only in the data volume.
 
 **Updates**

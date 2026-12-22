@@ -26,6 +26,9 @@ The page lists every setting that is weaker than the level asks (a **deviation**
 - On first start over plain HTTP on a non-loopback listener, the first-run screen offers self-signed HTTPS (restart WRM once after setup). App instances on their own port over plain HTTP show a warning in the app dialog: enable HTTPS or use **App domain** behind an HTTPS reverse proxy.
 
 
+## Service data directory
+A system service keeps its database, encryption key, environment file and logs in a private directory: `%ProgramData%\WRM` on Windows, `/var/lib/wrm` on Linux/BSD and `/Library/Application Support/WRM` on macOS (`-data-dir DIR` overrides it). Windows applies a protected DACL for SYSTEM and Administrators only; Unix uses `0700`/`0600` owned by the service account. If other accounts can read or change the data, the posture shows the critical item **Service data directory**; Business and Enterprise refuse to start. Run `-install-service` again with WRM stopped to move an older installation; the old folder gets a `MOVED-TO-<dir>.txt` note. New keys of a system service are stored in `keys/wrm.key`; Windows `ENCRYPTION_KEY_DPAPI=1` protects the key file with machine-scope DPAPI.
+
 ## Good practice
 - Run WRM behind HTTPS (built-in certificate or a reverse proxy).
 - Back up the database **and** `remote_manager.db.key` separately.

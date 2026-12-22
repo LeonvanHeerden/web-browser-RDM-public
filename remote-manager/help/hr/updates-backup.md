@@ -15,11 +15,11 @@ Kliknite verziju u gornjoj traci. WRM pokazuje što je novo; administratori prit
 ## Sigurnosna kopija
 Čuvajte kopije obje datoteke jednu uz drugu:
 - `remote_manager.db` (sve: veze, korisnici, postavke, povijest),
-- `remote_manager.db.key` (ključ koji dešifrira spremljene lozinke i ključeve). **Bez njega su spremljene tajne izgubljene.**
+- `remote_manager.db.key` za interaktivni rad ili korisnički servis, odnosno `<data dir>/keys/wrm.key` za sistemski servis (ključ koji dešifrira spremljene lozinke i ključeve). **Bez njega su spremljene tajne izgubljene.** Na Windowsu `ENCRYPTION_KEY_DPAPI=1` štiti generiranu datoteku ključa strojno-vezanim DPAPI-jem.
 Kopirajte ih dok je WRM zaustavljen ili koristite SQLite sigurnosnu kopiju po izboru. Prethodna verzija i dalje se pokreće na novijoj bazi.
 
 ## Pokretanje
-- **Kao servis:** `wrm -install-service` (systemd, launchd, rc.d ili Windows servis).
+- **Kao servis:** `wrm -install-service` (systemd, launchd, rc.d ili Windows servis). Sistemski servis drži podatke u privatnoj mapi (`%ProgramData%\WRM` na Windowsu, `/var/lib/wrm` na Linuxu/BSDu, `/Library/Application Support/WRM` na macOS-u; `-data-dir DIR` je mijenja). Ponovno pokretanje `-install-service` kopira bazu kroz `VACUUM INTO`, premješta ključ u `keys/wrm.key` i `ENCRYPTION_KEY_FILE`, upisuje novu datoteku okruženja u novu mapu i ostavlja `MOVED-TO-<dir>.txt` u staroj mapi; prethodno zaustavi WRM. Windows mapu štiti zaštićenim DACL-om (SYSTEM i Administratori), Unix koristi `0700`/`0600` vlasnika servisnog računa. Nesigurne ovlasti prikazuju se na stranici sigurnosnog stanja; Business i Enterprise odbijaju pokretanje dok se ne poprave.
 - **Docker:** `docker compose up -d` s datotekom iz repozitorija (uključuje guacd).
 - **Reverse proxy:** propustite WebSockete; postavite `WRM_TRUSTED_PROXIES` na adresu proxyja (npr. `127.0.0.1`) da WRM vidi stvarnu adresu klijenta i HTTPS; postavite `ai_mcp_public_url` kad se vanjska adresa razlikuje.
 README na GitHubu ima svaku opciju (`PORT`, `DB_PATH`, TLS, varijable okruženja).

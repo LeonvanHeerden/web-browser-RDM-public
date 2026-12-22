@@ -1,3 +1,17 @@
+## [14.45.0] - 2026-12-22
+
+P1 of `docs/SECURITY-PLAN-2026-12.md`: private service data directory, ACLs, migration and key location.
+
+### Added
+- **Private system-service data directory:** system services keep the database, encryption key, environment file and logs in `%ProgramData%\WRM` (Windows), `/var/lib/wrm` (Linux/BSD) or `/Library/Application Support/WRM` (macOS) instead of the folder WRM was started from. New flag `-data-dir DIR`; a macOS user service keeps the interactive database folder.
+- **One-step migration in `-install-service`:** creates the private directory, copies the SQLite database with `VACUUM INTO` a temporary file and rename, copies the generated key to `<data dir>/keys/wrm.key`, moves `ENCRYPTION_KEY_FILE` into the data directory, merges the old service environment file and writes the new one there; the old files stay with a `MOVED-TO-<dir>.txt` note. Refuses while WRM still holds the old database ("stop WRM first").
+- **OS permissions:** Windows protected DACL with full control only for `SYSTEM` and `BUILTIN\Administrators` on the data directory, database, key and environment file; Unix `0700` directories and `0600` files owned by the service account. Startup permission check audits `system.insecure_service_data`, records the issue as critical posture check `service_data_dir`, continues with a warning at Home and refuses to start on Business and Enterprise.
+- **Key handling:** system services generate new keys at `<data dir>/keys/wrm.key` (encrypted at rest), still read the legacy `<DB>.key`; Windows `ENCRYPTION_KEY_DPAPI=1` protects the generated key file with machine-scope DPAPI while plain key files remain readable. `-uninstall-service` still never deletes data.
+- Docs/help (en/hr), README, `SECURITY.md`, `ARCHITECTURE.md`, `docs/UPGRADING.md` and security plan status updated; version 14.45.0.
+
+### Tests
+- Service tests for data-dir defaults and `-data-dir`, database/key/key-file migration and `MOVED-TO` note, refusal on a locked old database, env merge, Unix permission checks, and Windows-only DACL/DPAPI tests; CI Windows job runs the Windows service data tests.
+
 ## [14.44.0] - 2026-12-22
 
 P4 of `docs/SECURITY-PLAN-2026-12.md`: HTTPS posture and enforcement.

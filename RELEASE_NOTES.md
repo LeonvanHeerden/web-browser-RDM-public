@@ -1,6 +1,21 @@
-## Web Remote Manager PRO v14.44.0 - HTTPS posture and enforcement
+## Web Remote Manager PRO v14.45.0 - Private service data directory
 
 ### Added
+
+- **System services keep their data in a private directory:** Windows `%ProgramData%\WRM`, Linux/BSD `/var/lib/wrm`, macOS `/Library/Application Support/WRM`; new `-data-dir DIR` overrides it.
+- **Migration with `-install-service`:** copies the database (`VACUUM INTO`), the encryption key to `<data dir>/keys/wrm.key` and `ENCRYPTION_KEY_FILE`, writes the environment file into the new directory and leaves a `MOVED-TO-<dir>.txt` note; refuses while WRM is still running on the old database.
+- **Permissions and posture:** Windows protected DACL (`SYSTEM` + Administrators only), Unix `0700`/`0600` owned by the service account; insecure service data is audited and shown as a critical posture item, and refused at startup on Business and Enterprise.
+- **Key protection:** new system-service keys live in `keys/wrm.key`; Windows `ENCRYPTION_KEY_DPAPI=1` protects the key file with machine-scope DPAPI. Existing keys and `ENCRYPTION_KEY` / `ENCRYPTION_KEY_FILE` keep working.
+
+### Upgrade
+
+Use WRM's update action or replace the executable/container with the matching [v14.45.0](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.45.0) download. See [UPGRADING](docs/UPGRADING.md): **system services** whose data is still in an older folder should be moved with `-install-service` (stop WRM first); on Business and Enterprise the new version refuses to start until the data is private.
+
+[Full changelog](CHANGELOG.md)
+
+## Included from v14.44.0 - HTTPS posture and enforcement
+
+#### Added
 
 - **One-click self-signed HTTPS:** **Admin → Security → Security posture** now marks plain HTTP on a non-loopback listener as critical at every level. **Use a self-signed certificate** writes `HTTPS_SELF_SIGNED=1` and the current host into the service environment file, audits it and asks for a restart; existing service variables are kept.
 - **First-run HTTPS offer:** when WRM is first opened over plain HTTP on a non-loopback listener, the first-run screen offers to serve HTTPS with a self-signed certificate.
@@ -8,7 +23,7 @@
 - **Addon apps:** the app dialog warns when an app runs on its own port over plain HTTP and recommends HTTPS or App domain behind an HTTPS reverse proxy.
 - No database migration or new setting; existing `HTTPS_CERT_FILE` / `HTTPS_KEY_FILE` setups are unchanged.
 
-### Upgrade
+#### Upgrade
 
 Use WRM's update action or replace the executable/container with the matching [v14.44.0](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.44.0) download. See [UPGRADING](docs/UPGRADING.md): if WRM listens on a non-loopback address over plain HTTP, the posture page shows a critical item with a one-click self-signed fix (restart required).
 
