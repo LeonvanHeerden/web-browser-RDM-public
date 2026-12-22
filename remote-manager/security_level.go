@@ -424,7 +424,7 @@ func applyFirstRunLevel(r *http.Request, userID int, level string) {
 	}
 	auditLog(r, userID, "security.level_changed", l, map[string]string{"from": "home", "to": l, "by": "first-run screen"})
 	// Choosing Business over plain HTTP must not lock the administrator out of the next sign-in.
-	if levelNeed(l, "require_https") == "1" && !secureTransport(r) && !settingBool("require_https") && !settingLocked("require_https") {
+	if levelNeed(l, "require_https") == "1" && !secureTransport(r) && !settingBool("require_https") && !settingLocked("require_https") && !tlsConfigured() {
 		recordDeviation(r, userID, "require_https", "Chosen on the first-run screen over plain HTTP. Turn on HTTPS, then remove this deviation.")
 	}
 	settingsChanged(userID, enforceSecurityLevel(r, userID, "first-run screen"))
@@ -472,6 +472,20 @@ func apiAdminSecurityHandler(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case r.URL.Path == "/api/admin/security" && r.Method == http.MethodGet:
 		jsonOK(w, securityPosture(r))
+	case r.URL.Path == "/api/admin/security/https-self-signed" && r.Method == http.MethodPost:
+		if !isAdminUser(adminID) {
+			jsonError(w, "Admin access required", 403)
+			return
+		}
+		if !requireStepUp(w, r, "security_https") {
+			return
+		}
+		path, hosts, err := configureSelfSignedHTTPS(r, adminID)
+		if err != nil {
+			jsonError(w, err.Error(), 500)
+			return
+		}
+		jsonOK(w, map[string]interface{}{"ok": true, "restart_required": true, "env_file": path, "hosts": hosts})
 	case r.URL.Path == "/api/admin/security/level" && r.Method == http.MethodPost:
 		var in struct {
 			Level    string            `json:"level"`

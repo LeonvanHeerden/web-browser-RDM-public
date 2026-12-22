@@ -1878,6 +1878,10 @@ details.help summary { cursor: pointer; color: var(--accent); font-weight: 600; 
       <div id="auth-level" style="display:none;">
         <label class="auth-lvl-title" data-i18n="sec_first_title">Where will WRM run?</label>
         <div class="auth-levels" id="auth-levels"></div>
+        <label class="auth-level" id="auth-https-option" style="display:none;margin:0 0 10px;">
+          <input type="checkbox" id="auth-https-check">
+          <span data-i18n="sec_first_https">Also serve WRM over HTTPS with a self-signed certificate (recommended; restart WRM once after setup).</span>
+        </label>
         <div class="hint-box warn" id="auth-level-http" style="display:none;" data-i18n="sec_first_http"></div>
         <div class="muted-text" id="auth-level-note" style="margin-bottom:10px;font-size:11px;"></div>
       </div>
@@ -5523,6 +5527,9 @@ Object.assign(LANGS.en, {
  "sec_first_hint": "You can change this later in Admin → Security.",
  "sec_first_http": "This page is open over plain HTTP. Business and Enterprise require HTTPS for sign-in; until HTTPS is on, WRM records that as a deviation so you are not locked out.",
  "sec_first_fixed": "Chosen at installation (-security-level or WRM_SECURITY_LEVEL).",
+ "sec_first_https": "Also serve WRM over HTTPS with a self-signed certificate (recommended; restart WRM once after setup).",
+ "sec_https_btn": "Use a self-signed certificate",
+ "sec_https_restart": "Saved HTTPS_SELF_SIGNED=1 in the service environment file. Restart WRM, then open it with https://.",
  "https_required_note": "This server allows signing in only over HTTPS. Open WRM with https:// (or on the WRM host itself).",
  "p_require_https": "Require HTTPS for sign-in",
  "p_require_https_d": "Passwords and 2FA codes are accepted only over HTTPS (or on the WRM host itself, localhost). Plain HTTP shows how to switch.",
@@ -5554,6 +5561,11 @@ Object.assign(LANGS.en, {
  "sp_transport_http": "plain HTTP",
  "sp_transport_why": "Over plain HTTP anyone on the network path can read passwords, session cookies and terminal output.",
  "sp_transport_fix": "Set HTTPS_CERT_FILE and HTTPS_KEY_FILE (or HTTPS_SELF_SIGNED=1), or put WRM behind a reverse proxy with HTTPS and WRM_TRUST_PROXY=1.",
+ "sp_https_listener": "HTTPS on the WRM listener",
+ "sp_https_listener_https": "HTTPS",
+ "sp_https_listener_http": "plain HTTP on a non-loopback listener",
+ "sp_https_listener_why": "On a non-loopback listener, plain HTTP lets anyone on the network path read passwords, session cookies and terminal output.",
+ "sp_https_listener_fix": "Use a self-signed certificate on this server (one click below), or configure HTTPS_CERT_FILE and HTTPS_KEY_FILE / an HTTPS reverse proxy, then restart.",
  "sp_admins_2fa": "Administrators without 2FA",
  "sp_admins_2fa_why": "An administrator account opens every server; a password alone should not be enough.",
  "sp_admins_2fa_fix": "Each administrator sets up 2FA in Settings → Account, or set \"Require two-factor authentication\" so it is asked at the next sign-in.",
@@ -5658,6 +5670,9 @@ Object.assign(LANGS.hr, {
  "sec_first_hint": "Ovo možeš kasnije promijeniti u Admin → Sigurnost.",
  "sec_first_http": "Ova stranica je otvorena preko običnog HTTP-a. Tvrtka i Enterprise traže HTTPS za prijavu; dok HTTPS ne uključiš, WRM to bilježi kao odstupanje da se ne zaključaš.",
  "sec_first_fixed": "Odabrano pri instalaciji (-security-level ili WRM_SECURITY_LEVEL).",
+ "sec_first_https": "Posluži WRM i preko HTTPS-a sa samopotpisanim certifikatom (preporučeno; nakon postavljanja jednom ponovno pokreni WRM).",
+ "sec_https_btn": "Koristi samopotpisani certifikat",
+ "sec_https_restart": "Spremljeno HTTPS_SELF_SIGNED=1 u datoteku okruženja servisa. Ponovno pokreni WRM pa ga otvori preko https://.",
  "https_required_note": "Ovaj server dopušta prijavu samo preko HTTPS-a. Otvori WRM s https:// (ili na samom WRM hostu).",
  "p_require_https": "Prijava samo preko HTTPS-a",
  "p_require_https_d": "Lozinke i 2FA kodovi primaju se samo preko HTTPS-a (ili na samom WRM hostu, localhost). Na običnom HTTP-u WRM objasni kako prijeći.",
@@ -5689,6 +5704,11 @@ Object.assign(LANGS.hr, {
  "sp_transport_http": "obični HTTP",
  "sp_transport_why": "Preko običnog HTTP-a svatko na putu mreže može pročitati lozinke, kolačiće sesije i ispis terminala.",
  "sp_transport_fix": "Postavi HTTPS_CERT_FILE i HTTPS_KEY_FILE (ili HTTPS_SELF_SIGNED=1) ili stavi WRM iza reverse proxyja s HTTPS-om i WRM_TRUST_PROXY=1.",
+ "sp_https_listener": "HTTPS na WRM listeneru",
+ "sp_https_listener_https": "HTTPS",
+ "sp_https_listener_http": "obični HTTP na ne-loopback listeneru",
+ "sp_https_listener_why": "Na ne-loopback listeneru obični HTTP omogućuje svakome na putu mreže čitanje lozinki, kolačića sesije i ispisa terminala.",
+ "sp_https_listener_fix": "Koristi samopotpisani certifikat na ovom serveru (jedan klik ispod) ili postavi HTTPS_CERT_FILE i HTTPS_KEY_FILE / HTTPS reverse proxy pa ponovno pokreni.",
  "sp_admins_2fa": "Administratori bez 2FA",
  "sp_admins_2fa_why": "Administratorski račun otvara svaki server; sama lozinka ne bi smjela biti dovoljna.",
  "sp_admins_2fa_fix": "Svaki administrator postavi 2FA u Postavke → Račun, ili uključi \"Obavezna dvofaktorska autentifikacija\" pa se traži pri sljedećoj prijavi.",
@@ -7863,6 +7883,11 @@ function renderAuthLevels() {
     <span><b>${esc(t('sec_lvl_' + l))}</b> · ${esc(t('sec_lvl_' + l + '_d'))}</span></label>`).join('');
   document.getElementById('auth-level-http').style.display = authConfig.secure_transport ? 'none' : '';
   document.getElementById('auth-level-note').textContent = fixed ? t('sec_first_fixed') : t('sec_first_hint');
+  const httpsOpt = document.getElementById('auth-https-option');
+  if (httpsOpt) {
+    httpsOpt.style.display = authConfig.https_self_signed_offer ? '' : 'none';
+    if (!authConfig.https_self_signed_offer) document.getElementById('auth-https-check').checked = false;
+  }
 }
 
 function showAuthScreen(noteText) {
@@ -7916,6 +7941,10 @@ async function doAuth() {
     const body = {username: user, password: pass};
     const lvl = document.querySelector('input[name="auth-level"]:checked');
     if (authMode !== 'login' && authConfig.first_run && lvl && !lvl.disabled) body.security_level = lvl.value;
+    if (authMode !== 'login' && authConfig.first_run && authConfig.https_self_signed_offer) {
+      const hs = document.getElementById('auth-https-check');
+      if (hs && hs.checked) body.https_self_signed = true;
+    }
     if (authMode !== 'login' && authConfig.first_run && authConfig.setup_code_required) body.setup_code = document.getElementById('auth-setup-code').value.trim();
     if (authMode !== 'login' && authConfig.registration_email) body.email = document.getElementById('auth-email').value.trim();
     const res = await fetch('/api/auth/' + (authMode === 'login' ? 'login' : 'register'), {
@@ -7924,6 +7953,7 @@ async function doAuth() {
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) { authErr('auth-error', data.error || t('auth_failed')); return; }
+    if (res.headers.get('X-WRM-Restart-Required') === '1') setTimeout(() => { if (typeof showToast === 'function') showToast(t('sec_https_restart'), 'info', 12000); }, 900);
     if (data.mfa_required) { showMFAStep(data.mfa_token); return; }
     document.getElementById('auth-pass').value = '';
     if (data.pending_confirmation) {
@@ -10970,6 +11000,7 @@ function secCheckInfo(c) {
   let value = '';
   switch (c.id) {
     case 'transport': value = t('sp_transport_' + c.value); break;
+    case 'https_listener': value = t('sp_https_listener_' + c.value); break;
     case 'encryption_key': value = t('sp_key_' + c.value); break;
     case 'update_signature': value = t('sp_keys').replace('{n}', c.count || 0); break;
     case 'version': value = c.value + (c.required ? ' → ' + c.required : ''); break;
@@ -10979,7 +11010,8 @@ function secCheckInfo(c) {
     case 'exposed_tunnels': value = t('sp_exposed_tunnels_val').replace('{n}', c.count || 0).replace('{s}', c.value || 0); break;
     default: value = String(c.count || 0);
   }
-  return {title: t('sp_' + c.id), value, required: '', why: t('sp_' + c.id + '_why'), fix: open ? t('sp_' + c.id + '_fix') : '', canFix: false};
+  return {title: t('sp_' + c.id), value, required: '', why: t('sp_' + c.id + '_why'), fix: open ? t('sp_' + c.id + '_fix') : '', canFix: false,
+    selfSign: open && (c.id === 'https_listener' || (c.id === 'transport' && c.value === 'http'))};
 }
 
 function secSortedChecks() {
@@ -10997,7 +11029,7 @@ function renderAdminSecurity() {
     return `<div class="sec-check ${c.status}"><div class="sec-ic" title="${esc(t('sec_st_' + c.status))}">${SEC_ICON[c.status]}</div><div class="grow">
       <div class="sec-ttl">${esc(i.title)} <span class="sec-val">${esc(i.value)}</span>${i.required ? ` <span class="muted-text">· ${esc(i.required)}</span>` : ''}</div>
       <div class="setting-desc">${esc(i.why)}</div>${i.fix ? `<div class="sec-fix">${esc(i.fix)}</div>` : ''}</div>
-      ${i.canFix && !ro ? `<div><button class="btn-sec btn-sm" onclick="secFixRule(${jsq(c.id)}, ${jsq(c.required)})">${esc(t('sec_fix_btn'))}</button></div>` : ''}</div>`;
+      ${i.canFix && !ro ? `<div><button class="btn-sec btn-sm" onclick="secFixRule(${jsq(c.id)}, ${jsq(c.required)})">${esc(t('sec_fix_btn'))}</button></div>` : ''}${i.selfSign && !ro ? `<div><button class="btn-sec btn-sm" onclick="secUseSelfSigned()">${esc(t('sec_https_btn'))}</button></div>` : ''}</div>`;
   }).join('');
   const devs = p.deviations || [];
   const devTable = devs.length ? `<table class="admin-table"><thead><tr><th>${esc(t('sec_setting'))}</th><th>${esc(t('sec_value'))}</th><th>${esc(t('sec_required'))}</th><th>${esc(t('sec_note'))}</th><th>${esc(t('sec_by'))}</th><th>${esc(t('sec_when'))}</th></tr></thead><tbody>` +
@@ -11328,6 +11360,15 @@ async function adminStopUser(id) {
   document.getElementById('sso-test-body').innerHTML = `<div class="hint-box">${esc(t('stop_user_done').replace('{u}', d.user || ''))}</div>${endedList(d.ended)}`;
   document.getElementById('modal-sso-test').classList.add('open');
   adminUsers();
+}
+
+async function secUseSelfSigned() {
+  try {
+    const res = await fetch('/api/admin/security/https-self-signed', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: '{}'});
+    if (!res.ok) { showToast(await apiError(res), 'error', 8000); return; }
+    showToast(t('sec_https_restart'), 'info', 12000);
+    adminSecurity();
+  } catch (e) { showToast(String(e), 'error', 8000); }
 }
 
 async function secFixRule(key, value) {

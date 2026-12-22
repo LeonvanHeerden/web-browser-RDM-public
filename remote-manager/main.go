@@ -39,7 +39,7 @@ import (
 var staticFiles embed.FS
 
 // AppVersion can be overridden at build time with -ldflags "-X main.AppVersion=..."
-var AppVersion = "v14.43.0"
+var AppVersion = "v14.44.0"
 
 const sessionCookieName = "wrm_session"
 
@@ -294,6 +294,7 @@ func newRouter() http.Handler {
 	mux.HandleFunc("/favicon.ico", faviconHandler)
 	mux.HandleFunc("/healthz", healthHandler)
 	mux.HandleFunc("/", rootHandler)
+	mux.HandleFunc("/api/health", healthHandler)
 	mux.HandleFunc("/share", sharePageHandler)
 	mux.HandleFunc("/share/", sharePageHandler)
 	mux.HandleFunc("/api/version", versionHandler)
@@ -469,7 +470,7 @@ func newRouter() http.Handler {
 	mux.HandleFunc("/ws/desktop", desktopWSHandler)
 	mux.HandleFunc("/ws/share/", shareWSHandler)
 	mux.HandleFunc("/ws/events", eventsHandler)
-	return addonAppHostRouter(securityMiddleware(authGate(mux)))
+	return httpsRequiredMiddleware(addonAppHostRouter(securityMiddleware(authGate(mux))))
 }
 
 func main() {
@@ -552,6 +553,7 @@ func main() {
 		}
 	}
 	if *envFile != "" {
+		runtimeEnvFile = *envFile
 		if err := loadEnvFile(*envFile); err != nil {
 			log.Fatalf("-env-file: %v", err)
 		}

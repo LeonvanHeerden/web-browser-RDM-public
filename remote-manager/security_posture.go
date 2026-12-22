@@ -43,14 +43,23 @@ func securityPosture(r *http.Request) map[string]interface{} {
 	devs := securityDeviations()
 	checks := []postureCheck{}
 
-	// HTTPS for this browser.
+	// HTTPS for this browser. Plain HTTP is a critical finding at every level.
 	tr := "http"
 	if isHTTPS(r) {
 		tr = "https"
 	} else if requestFromLoopback(r) {
 		tr = "localhost"
 	}
-	checks = append(checks, postureCheck{ID: "transport", Kind: "check", Status: bad(tr != "http"), Value: tr})
+	checks = append(checks, postureCheck{ID: "transport", Kind: "check", Status: map[bool]string{true: "ok", false: "bad"}[tr != "http"], Value: tr})
+	// Plain HTTP on a non-loopback listener, with a one-click self-signed HTTPS fix.
+	tlsVal, tlsStatus := "https", "ok"
+	if !tlsConfigured() {
+		tlsVal = "http"
+		if !listenerIsLoopback() {
+			tlsStatus = "bad"
+		}
+	}
+	checks = append(checks, postureCheck{ID: "https_listener", Kind: "check", Status: tlsStatus, Value: tlsVal})
 
 	// The level's settings.
 	for _, rule := range levelRules {
