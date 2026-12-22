@@ -64,6 +64,8 @@ var settingSpecs = []settingSpec{
 	{Key: "ssh_ca_ttl_seconds", Default: "300", Kind: "int", Min: 60, Max: 3600},
 	{Key: "ssh_ca_principals", Default: "{conn_user}", Kind: "string"},
 	{Key: "ssh_ca_source_address", Default: "", Kind: "string"},
+	{Key: "ssh_ca_users", Default: "admins", Kind: "enum", Enum: []string{"admins", "all"}},
+	{Key: "ssh_ca_user_principals", Default: "", Kind: "string"},
 	// Screen lock (lock.go, v13.7)
 	{Key: "screen_lock_mode", Default: "server", Kind: "enum", Enum: []string{"browser", "remember", "server"}},
 	{Key: "screen_lock_max_minutes", Default: "0", Kind: "int", Min: 0, Max: 1440},
@@ -616,6 +618,8 @@ func validateSetting(s settingSpec, v string) (string, error) {
 		return validateSSHCAPrincipals(v)
 	case "ssh_ca_source_address":
 		return validateSSHCASourceAddress(v)
+	case "ssh_ca_user_principals":
+		return validateSSHCAUserPrincipals(v)
 	}
 	return v, nil
 }

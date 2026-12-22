@@ -7630,6 +7630,12 @@ Object.assign(LANGS.en, {
   p_ssh_ca_source_address: 'Source address restriction (optional)',
   p_ssh_ca_source_address_d: 'Comma-separated WRM egress addresses or CIDRs written into the certificate as the source-address critical option. Empty means no address restriction.',
   p_ssh_ca_source_address_ph: '192.0.2.10, 198.51.100.0/24',
+  p_ssh_ca_users: 'Whose connections may use WRM certificates',
+  p_ssh_ca_users_d: 'A certificate logs in with the user name of the connection on every server that trusts the CA. People a connection is shared with use it as it is and do not need this.',
+  po_ssh_ca_users_admins: 'Administrators', po_ssh_ca_users_all: 'Everyone',
+  p_ssh_ca_user_principals: 'Server accounts allowed for users who are not administrators',
+  p_ssh_ca_user_principals_d: 'Comma-separated user names or patterns, for example: deploy, app-*. Everything else is refused. A pattern never includes root; list root by name if you really want it. Empty: only connections of administrators get certificates.',
+  p_ssh_ca_user_principals_ph: 'deploy, app-*',
   ux_auth_wrmca: '🎫 WRM SSH certificate (WRM CA)',
   ux_wrmca_note: 'WRM signs a short-lived certificate for a key that exists only in memory. The server must trust the WRM CA (Admin → SSH CA → Install helper). The certificate key ID shows the WRM user and session; the connection user name is the default certificate principal.',
   sshca_intro: 'WRM can sign short-lived OpenSSH user certificates for SSH logins. The CA private key is generated and kept encrypted on the server and is never sent to the browser. Servers trust the public CA keys from TrustedUserCAKeys; the key ID on the server shows the WRM user and session.',
@@ -7692,6 +7698,12 @@ Object.assign(LANGS.hr, {
   p_ssh_ca_source_address: 'Ograničenje izvorišne adrese (neobavezno)',
   p_ssh_ca_source_address_d: 'Adrese ili CIDR-ovi izlaza WRM-a odvojeni zarezom, zapisani u certifikat kao obavezna opcija source-address. Prazno znači bez ograničenja adrese.',
   p_ssh_ca_source_address_ph: '192.0.2.10, 198.51.100.0/24',
+  p_ssh_ca_users: 'Čije veze smiju koristiti WRM certifikate',
+  p_ssh_ca_users_d: 'Certifikat se prijavljuje korisničkim imenom iz veze na svaki poslužitelj koji vjeruje CA-u. Osobe s kojima je veza podijeljena koriste je takvu kakva jest i ovo im ne treba.',
+  po_ssh_ca_users_admins: 'Administratori', po_ssh_ca_users_all: 'Svi',
+  p_ssh_ca_user_principals: 'Računi na poslužiteljima dopušteni korisnicima koji nisu administratori',
+  p_ssh_ca_user_principals_d: 'Korisnička imena ili uzorci odvojeni zarezom, na primjer: deploy, app-*. Sve ostalo se odbija. Uzorak nikad ne uključuje root; ako ga stvarno želiš, navedi ga imenom. Prazno: certifikate dobivaju samo veze administratora.',
+  p_ssh_ca_user_principals_ph: 'deploy, app-*',
   ux_auth_wrmca: '🎫 WRM SSH certifikat (WRM CA)',
   ux_wrmca_note: 'WRM potpisuje kratkotrajni certifikat za ključ koji postoji samo u memoriji. Server mora vjerovati WRM CA-u (Administracija → SSH CA → Pomoćnik za instalaciju). Key ID certifikata pokazuje WRM korisnika i sesiju; korisnik veze je zadani principal certifikata.',
   sshca_intro: 'WRM može potpisivati kratkotrajne OpenSSH korisničke certifikate za SSH prijave. Privatni CA ključ stvara se i čuva šifriran na serveru i nikad se ne šalje u preglednik. Serveri vjeruju javnim CA ključevima iz TrustedUserCAKeys; key ID na serveru pokazuje WRM korisnika i sesiju.',
@@ -9675,12 +9687,12 @@ function openConnModal(id, focusTunnels, folderId) {
   document.getElementById('m-reveal').dataset.conn = c && !c.temporary ? c.id : '';
   document.getElementById('m-reveal').dataset.auth = c ? c.auth_method : '';
   document.getElementById('m-key').placeholder = c && c.has_private_key ? '•••••••• (' + t('secret_stored') + ')' : t('paste_private_key');
-  // Keep an existing server-key method selectable when editing, even if the policy changed.
+  // Keep the current login method selectable when editing, even if the policy changed.
   const pol = (currentUser && currentUser.policy) || {};
-  ['opt-key-file', 'opt-key-auto'].forEach(oid => {
+  [['opt-key-file', pol.server_keys], ['opt-key-auto', pol.server_keys], ['opt-wrm-ca', pol.ssh_ca]].forEach(([oid, allowed]) => {
     const o = document.getElementById(oid);
-    const keep = c && o && c.auth_method === o.value;
-    if (o) { o.hidden = !pol.server_keys && !keep; o.disabled = !pol.server_keys && !keep; o.dataset.polHidden = !pol.server_keys && !keep ? '1' : '0'; }
+    const hide = !allowed && !(c && o && c.auth_method === o.value);
+    if (o) { o.hidden = hide; o.disabled = hide; o.dataset.polHidden = hide ? '1' : '0'; }
   });
   fillAuthRefSelects(c);
   onAuthMethodChange();
@@ -12433,7 +12445,7 @@ function renderAdminSSHCA() {
       <td>${Number(k.issued || 0)}</td><td style="white-space:nowrap;">${esc(fmtTime(k.created_at))}</td><td style="white-space:nowrap;">${k.retired_at ? esc(fmtTime(k.retired_at)) : '—'}</td>
       <td style="white-space:nowrap;">${btn}</td></tr>`;
   }).join('');
-  const settingKeys = ['ssh_ca_enabled', 'ssh_ca_ttl_seconds', 'ssh_ca_principals', 'ssh_ca_source_address'];
+  const settingKeys = ['ssh_ca_enabled', 'ssh_ca_users', 'ssh_ca_user_principals', 'ssh_ca_ttl_seconds', 'ssh_ca_principals', 'ssh_ca_source_address'];
   const settingsHTML = settingKeys.map(k => settingRowHTML((adminSettingsCache || []).find(x => x.key === k))).join('');
   const conns = d.connections || [];
   const connRows = conns.map(c => `<tr>
