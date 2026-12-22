@@ -77,6 +77,7 @@ WRM is built in my spare time. If it saves you time, you can buy me a coffee:
    - [Quick connect & connection notes](#quick-connect--connection-notes)
    - [SSH keys & credentials vault](#ssh-keys--credentials-vault)
    - [SSH user certificates and opkssh](#ssh-user-certificates-and-opkssh)
+   - [SSH certificate authority (WRM CA)](#ssh-certificate-authority-wrm-ca)
    - [Jump hosts (bastions)](#jump-hosts-bastions)
    - [Proxies (SOCKS / HTTP)](#proxies-socks--http)
    - [SSH tunnels (port forwarding)](#ssh-tunnels-port-forwarding)
@@ -443,6 +444,16 @@ A key can log in with an **OpenSSH user certificate** issued for it, by an SSH c
 - **A key pasted into a connection**: paste the certificate line after the private key (what `cat id_ecdsa id_ecdsa-cert.pub` prints).
 
 A certificate must be a user certificate for the same public key, or it is refused. An expired certificate is skipped (the plain key is still offered), and a refused login says that the certificate expired and how to renew it. The server side needs `TrustedUserCAKeys` (or opkssh's `AuthorizedKeysCommand`); WRM does not change it.
+
+### SSH certificate authority (WRM CA)
+
+WRM can be the SSH certificate authority itself: **Admin panel → SSH CA** creates an ed25519 CA key on the server (private key encrypted at rest, never returned by an API or written to logs), rotates it with overlap and installs the trusted CA on servers. A connection whose login is **WRM SSH certificate (WRM CA)** gets a fresh ed25519 key pair in memory at dial time and a short-lived OpenSSH user certificate signed by the active CA key; nothing static is stored on the server. The certificate key ID names the WRM user and session (`wrm:<username>:<session>` for people, `wrm-ai:<username>:<session>` for the AI assistant and MCP), so the server's log shows who logged in. This works for direct SSH/SFTP connections and jump hosts; password, key, external certificate and opkssh logins are unchanged.
+
+- **Rotation and KRL:** *Rotate key* makes a new key active and keeps the old one **trusted** until an administrator retires it. **Download trusted keys** returns the `TrustedUserCAKeys` content for active and trusted keys; **Download KRL** returns an OpenSSH KRL that revokes all serials of retired CA keys and explicitly revoked serials (`RevokedKeys`).
+- **Settings:** `ssh_ca_enabled` (default off), `ssh_ca_ttl_seconds` (default 300, 60–3600; ValidAfter is now minus 60 s, ValidBefore is now plus the TTL), `ssh_ca_principals` (default `{conn_user}`; templates `{conn_user}`, `{wrm_user}`, `{team:<name>}` and literal text such as `wrm-{wrm_user}`) and `ssh_ca_source_address` (comma-separated egress addresses/CIDRs written as the `source-address` critical option). Certificates always carry `permit-pty`; `permit-port-forwarding` is added only when tunnels are allowed for that WRM user, and `permit-agent-forwarding`, `permit-X11-forwarding` and `permit-user-rc` are never added.
+- **Install helper:** in *Admin panel → SSH CA → Connections* choose a connection. WRM first shows the exact commands, then (with the connection's current login) writes `/etc/ssh/wrm_user_ca.pub`, the drop-in `/etc/ssh/sshd_config.d/50-wrm-ca.conf` with `TrustedUserCAKeys /etc/ssh/wrm_user_ca.pub` (or appends a marked block to `/etc/ssh/sshd_config` when there is no `Include`), runs `sshd -t` and only then reloads sshd; on failure it restores the previous files. **Test login with WRM CA** connects once with WRM CA before the connection is switched.
+- **Audit and posture:** `ssh_ca.create`, `ssh_ca.rotate`, `ssh_ca.retire`, `ssh_ca.install` and `ssh_ca.issue` (serial, key ID, principals, connection and validity) are audited. With the CA enabled, Business and Enterprise show the posture check **SSH connections with static logins** (`ssh_static_secrets`), counting SSH connections that still log in with a stored password or key.
+- **Help:** see the article *SSH certificate authority (WRM CA)* in the app help.
 
 ### Bitwarden SSH keys
 
@@ -2089,6 +2100,10 @@ Medium runtime settings (introduced in v12.4.3b):
 | `jit_max_minutes` | `480` | longest JIT grant (15–1440) |
 | `jit_default_minutes` | `60` | default/suggested JIT request duration (1–1440) |
 | `jit_require_reason` | `1` | every JIT request needs a written reason |
+| `ssh_ca_enabled` | `0` | use WRM as SSH certificate authority for connections with login `WRM_CA`; existing logins are unchanged |
+| `ssh_ca_ttl_seconds` | `300` | lifetime of a WRM-signed SSH user certificate (60-3600 s); ValidAfter is now minus 60 s, ValidBefore now plus this value |
+| `ssh_ca_principals` | `{conn_user}` | comma-separated certificate principal templates: `{conn_user}`, `{wrm_user}`, `{team:<name>}` (only when the acting WRM user is in that team) and literal text such as `wrm-{wrm_user}` |
+| `ssh_ca_source_address` | - | comma-separated WRM egress addresses or CIDRs written as the `source-address` critical option; empty = no restriction |
 | `break_glass_ips` | – | IP addresses or networks (comma-separated) a break-glass administrator may sign in from; empty = anywhere |
 | `local_login` | `all` | `all` / `break_glass`: who may still sign in with a password while a directory sign-in is enabled, see [Directory sign-in (OIDC)](#directory-sign-in-oidc); required `break_glass` by the Enterprise level |
 | `oidc_revalidate_minutes` | `60` | how often WRM checks with the identity provider that signed-in directory users may still sign in (5–1440) |
@@ -2444,6 +2459,7 @@ See also **[SECURITY.md](SECURITY.md)** (how to report vulnerabilities, hardenin
 - **Secrets at rest:** AES-256-GCM with a random per-installation key (or your own) — connection passwords and keys, the SSH key store and the credentials vault. Secrets are **never sent to the browser** — not to share recipients, not to users a credential is shared with — except when their owner explicitly exports or shows them after entering the account password again (policy `allow_secret_export`, audited). The database and key files are created with mode `0600`.
 - **Web security:** CSRF protection (custom request header + Origin check on every state-changing API call), WebSocket origin check, strict **Content-Security-Policy** (no external scripts, `frame-ancestors 'none'`), `X-Frame-Options`, `nosniff`, `Referrer-Policy: no-referrer` (share tokens never leak via Referer), `Permissions-Policy`, HSTS on HTTPS, request-size limits, no directory listings, all assets served locally (no CDN / supply-chain dependency at runtime).
 - **SSH & FTPS:** host keys verified (TOFU/strict); FTPS certificates validated against public CAs or pinned. Server-side key files are admin-only by default.
+- **WRM SSH CA:** the CA private key is generated on the server, encrypted at rest with the same key as other secrets and never returned by an API or written to the audit log or server log. Certificates are signed for an in-memory ed25519 key only, with `permit-pty` always, `permit-port-forwarding` only when tunnels are allowed for that user, and never agent/X11/user-rc forwarding. Create, rotate, retire and install need an administrator and step-up; audit records carry serial, key ID, principals, connection and validity only. The install helper verifies `sshd -t` before reloading and restores previous files on failure.
 - **Sharing:** four roles enforced server-side on every file operation, terminal and room action; members-only / signed-in / guest modes; signed password cookies (invalidated when the password changes); expiry, pause and link rotation; bans; immediate revocation of open terminals and room connections.
 - **Collaboration:** server-assigned identities, per-client send queues (a slow client cannot stall a room), message rate limits and size limits, terminal data only to watchers, keystrokes only to the granting sharer, file downloads never rendered inline.
 - **Voice:** WebRTC with DTLS-SRTP; the built-in TURN relay accepts only short-lived HMAC credentials issued to room participants, limits allocations, and refuses private/loopback/link-local peers by default (no pivoting into internal networks).
@@ -2487,6 +2503,23 @@ Ideas and pull requests for any of these are welcome. See [CONTRIBUTING.md](CONT
 ---
 
 ## API reference
+
+### v14.48.0 endpoints
+
+| Endpoint | Behavior |
+|---|---|
+| `GET /api/admin/ssh-ca` | Administrators: CA settings, keys (`id`, `fingerprint`, `public_key`, `state` active/trusted/retired, `created_at`, `retired_at`, `issued`) and SSH/SFTP connections for the install helper. Never returns the private key. |
+| `POST /api/admin/ssh-ca` | Create a new ed25519 CA key (active); refuses while an active key exists. Administrator + step-up; audited `ssh_ca.create`. |
+| `POST /api/admin/ssh-ca/rotate` | New active key, previous active key becomes `trusted` for the overlap. Administrator + step-up; audited `ssh_ca.rotate`. |
+| `POST /api/admin/ssh-ca/retire` | `{id}`: retire a `trusted` old CA key (its serials are revoked in the KRL). Administrator + step-up; audited `ssh_ca.retire`. |
+| `GET /api/admin/ssh-ca/trusted` | `TrustedUserCAKeys` text with the public keys of active and trusted keys. |
+| `GET /api/admin/ssh-ca/krl` | OpenSSH KRL (PROTOCOL.krl) revoking all serials issued by retired keys and explicitly revoked serials. |
+| `GET /api/admin/ssh-ca/install?conn_id=` | Preview the exact commands and trusted keys for installing the CA on one connection (with the connection's current login). |
+| `POST /api/admin/ssh-ca/install` | `{conn_id}`: write `/etc/ssh/wrm_user_ca.pub` and the sshd drop-in (or marked `sshd_config` block), run `sshd -t`, reload sshd only on success and restore previous files on failure. Administrator + step-up; audited `ssh_ca.install` / `ssh_ca.install_failed`. |
+| `POST /api/admin/ssh-ca/test-login` | `{conn_id}`: connect once with auth method `WRM_CA` before the connection is switched. Administrator + step-up; audited `ssh_ca.test_login`. |
+| `POST /api/admin/ssh-ca/revoke` | `{ca_id, serial}`: add a serial to the KRL. Administrator + step-up; audited `ssh_ca.revoke`. |
+
+Connections may use `auth_method: "WRM_CA"` (SSH/SFTP and jump hosts). At dial time WRM generates an in-memory key pair and signs the certificate with the active CA key; the issued certificate is audited as `ssh_ca.issue` with `serial`, `key_id`, `principals`, `conn_id`, `conn`, `valid_after`, `valid_before`, `ca` and `user`.
 
 ### v13.14.0 endpoints
 
@@ -3145,6 +3178,7 @@ remote-manager/
   credentials.go  credentials vault: sharing, host lists, password rotation
   guac.go         remote desktop: guacd handshake, relay, recording (RDP / VNC / Telnet)
   helpers.go      origin check, login rate limiting, shared helpers
+  v1448_ssh_ca_test.go    WRM SSH CA: certificate signing and parsing, in-process CertChecker (WRM_CA succeeds, expired/wrong principal/retired CA fail, trusted overlap works), key IDs for people and AI, serial allocation and audit, private key never in API/logs, jump hosts with WRM_CA, install helper (files written, sshd -t failure restores), settings/migration, step-up/permissions and posture
   security_test.go  unit tests (TOTP, roles, share access, CSRF, encryption migration, settings)
   upgrade_test.go   unit tests (upgrading databases from earlier builds, old URLs, restarts that keep every table, restored addon instances)
   diag_dump_test.go unit tests (freeze diagnostics written and pruned)
@@ -3336,6 +3370,10 @@ For v12.4.4, **AI missing/unavailable** is diagnosed in Settings → AI assistan
 | A self-registered user cannot sign in: *Confirm your e-mail address first* | The user opens the link mailed at registration (valid 24 hours). If it expired, an administrator enables the account in *Admin → Users*, or the user registers again after a week, when the unconfirmed account is removed |
 | Locked out as administrator | `wrm -reset-password <user>` (add `-reset-2fa` if needed). It says *WRM is running*: the level asks for a stopped service, stop it first. It says a request was filed: another administrator approves it in Admin → Security, or add `-reset-code` with the user's 2FA code, or run it again after one hour |
 | *Connection failed: unable to authenticate* | Check user/password/key with **Test connection**; for *Key file*/*Auto* the key must exist on the **WRM server** and the account must be an administrator (or the policy allows it) |
+| WRM CA: *there is no active WRM SSH CA key* or *the WRM SSH certificate authority is turned off* | Create a CA key in *Admin panel → SSH CA* and turn on `ssh_ca_enabled`; then install the helper on the server and test the WRM CA login before switching the connection |
+| WRM CA: *certificate signed by unrecognized authority* / login refused after installing the helper | Run **Install helper** again (or compare `/api/admin/ssh-ca/trusted` with `TrustedUserCAKeys` on the server): during a rotation the server may still list only the old trusted key while the new active key signs certificates |
+| WRM CA: install helper fails with *WRM_CA_NEED_ROOT* | The SSH login of the connection needs root or passwordless `sudo -n` on the server; use such a login (or run the shown commands by hand) |
+| WRM CA: *sshd -t* fails in the install helper | The server rejected the sshd configuration; the helper restored the previous files. Fix the server's `sshd_config` (or its `Include` of `sshd_config.d`) and install again |
 | No *● REC* badge / no recordings | *Admin panel → Security policies → Session recording* is off, or forced off by `WRM_SESSION_RECORDING` / `SESSION_RECORDING_ENABLED`. Check the server log for `recording:` errors (e.g. the recordings folder is not writable) |
 | Recordings take too much disk space | Lower `recording_retention_days` or `recording_max_mb`, or move them with `WRM_RECORDINGS_DIR` |
 | *Verify integrity* reports a broken chain | An audit entry was changed or removed outside WRM (directly in the database). Restore the database from a backup and investigate who had access to the server |

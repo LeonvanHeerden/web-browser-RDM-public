@@ -2,6 +2,16 @@
 
 In general: replace the executable, AppImage or container image and keep the database and the encryption key. Database changes are additive, so the previous version still starts on the database after an upgrade. The notes below list what changes per version, newest first; see also the [changelog](../CHANGELOG.md).
 
+## Upgrading from v14.47.0
+
+- **Database:** additive tables `ssh_ca_keys` and `ssh_ca_revocations`; the previous binary starts on the new database and ignores them. No existing table changes.
+- **Defaults unchanged on upgrade:** `ssh_ca_enabled=0`, no CA key exists, and existing password, key, external certificate and opkssh logins keep working unchanged. Nothing changes until an administrator creates a CA key, installs it on a server and switches a connection to `WRM_CA`.
+- **New settings:** `ssh_ca_enabled` (default `0`), `ssh_ca_ttl_seconds` (default `300`, 60–3600), `ssh_ca_principals` (default `{conn_user}`; templates `{conn_user}`, `{wrm_user}`, `{team:<name>}` and literal text) and `ssh_ca_source_address` (default empty). All are in *Admin panel → SSH CA* and forced with `WRM_<KEY>`.
+- **New admin API (administrator + step-up):** `GET/POST /api/admin/ssh-ca`, `POST /api/admin/ssh-ca/rotate`, `POST /api/admin/ssh-ca/retire`, `GET /api/admin/ssh-ca/trusted`, `GET /api/admin/ssh-ca/krl`, `GET/POST /api/admin/ssh-ca/install`, `POST /api/admin/ssh-ca/test-login`, `POST /api/admin/ssh-ca/revoke`; new connection auth method `WRM_CA`. The CA private key is encrypted at rest and never returned or logged.
+- **Install helper:** writes `/etc/ssh/wrm_user_ca.pub` and `/etc/ssh/sshd_config.d/50-wrm-ca.conf` (or a marked block in `/etc/ssh/sshd_config` when there is no `Include`), runs `sshd -t` before reloading and restores previous files on failure. The SSH login of the connection needs root or passwordless `sudo -n`.
+- **Posture:** with `ssh_ca_enabled=1`, Business and Enterprise report `ssh_static_secrets` (the count of SSH connections that still log in with a stored password or key). Existing connections keep working; switch them gradually after installing the helper and testing the WRM CA login.
+- **Audit:** `ssh_ca.create`, `ssh_ca.rotate`, `ssh_ca.retire`, `ssh_ca.issue`, `ssh_ca.install`/`_failed`, `ssh_ca.test_login`/`_failed`, `ssh_ca.revoke`; details carry neutral keys only.
+
 ## Upgrading from v14.46.0
 
 - **Database:** additive tables `access_rules` and `access_requests`, additive column `terminal_sessions.grant_id` (default 0) and indexes; the previous binary still starts on the upgraded database (it ignores the new tables and column).
