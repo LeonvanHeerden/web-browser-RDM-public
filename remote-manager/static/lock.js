@@ -21,6 +21,7 @@ Object.assign(LANGS.en, {
   lock_wrong: 'The password is not correct',
   lock_wrong_pin: 'The PIN is not correct',
   lock_throttled: 'Too many attempts; wait a minute',
+  lock_wait_minutes: 'Too many wrong attempts. Try again in {n} min, or sign out.',
   lock_signed_out: 'Too many wrong attempts: you were signed out.',
   lock_note: 'This is a screen lock, not a new sign-in: the browser session stays valid.',
   lock_running: '{n} open windows keep running',
@@ -117,6 +118,7 @@ Object.assign(LANGS.hr, {
   lock_wrong: 'Lozinka nije ispravna',
   lock_wrong_pin: 'PIN nije ispravan',
   lock_throttled: 'Previše pokušaja; pričekajte minutu',
+  lock_wait_minutes: 'Previše pogrešnih pokušaja. Pokušaj ponovno za {n} min ili se odjavi.',
   lock_signed_out: 'Previše pogrešnih pokušaja: odjavljeni ste.',
   lock_note: 'Ovo je zaključavanje zaslona, ne nova prijava: sesija preglednika ostaje valjana.',
   lock_running: 'Otvorenih prozora koji rade dalje: {n}',
@@ -383,7 +385,8 @@ Object.assign(LANGS.hr, {
         const d = await res.json().catch(() => ({}));
         if (d.signed_out) { if (err) err.textContent = t('lock_signed_out'); setTimeout(() => location.reload(), 1800); return; }
       }
-      if (!res.ok) throw new Error(res.status === 429 ? t('lock_throttled') : pin ? t('lock_wrong_pin') : t('lock_wrong'));
+      const wait = res.status === 429 ? (await res.json().catch(() => ({}))).wait_minutes : 0;
+      if (!res.ok) throw new Error(wait ? tf('lock_wait_minutes', {n: wait}) : res.status === 429 ? t('lock_throttled') : pin ? t('lock_wrong_pin') : t('lock_wrong'));
       hide();
       if (chan) chan.postMessage({t: 'unlock'});
       arm();

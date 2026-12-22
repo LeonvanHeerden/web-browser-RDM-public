@@ -153,9 +153,7 @@ func requireAuth(w http.ResponseWriter, r *http.Request) (int, bool) {
 		return 0, false
 	}
 	if screenLockRefuses(s, r) {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusLocked)
-		json.NewEncoder(w).Encode(map[string]interface{}{"error": "WRM is locked; unlock it first", "screen_locked": true})
+		writeScreenLocked(w)
 		return 0, false
 	}
 	return s.UserID, true
@@ -1074,6 +1072,11 @@ func apiAuth2FAHandler(w http.ResponseWriter, r *http.Request) {
 	case "setup":
 		if u.TOTPEnabled {
 			jsonError(w, "Two-factor authentication is already enabled", 400)
+			return
+		}
+		// An authenticator is a key to the account: nobody binds theirs at an unattended browser.
+		// A session that must set up 2FA first (restricted) comes straight from the sign-in.
+		if s.Restricted == "" && !requireStepUpAlways(w, r, "2fa_setup") {
 			return
 		}
 		secret := newTOTPSecret()

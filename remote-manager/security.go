@@ -715,13 +715,20 @@ func validShareCookieRequest(r *http.Request) bool {
 
 // authGate is the deny-by-default authorization layer. A request to /api or /ws without a
 // valid session is refused before any handler runs, unless its path is listed above or is
-// an exact connection route with a valid per-share cookie for its share_id.
+// an exact connection route with a valid per-share cookie for its share_id. A session with a
+// locked screen reaches only screenLockAllowedPaths, on the public paths too: a share or an MCP
+// page knows the signed-in user.
 func authGate(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p := r.URL.Path
-		if (strings.HasPrefix(p, "/api/") || strings.HasPrefix(p, "/ws/")) && !isPublicAPIPath(p) {
-			if _, err := lookupSession(r); err != nil && !(shareCookieGatePath(p) && validShareCookieRequest(r)) {
+		if strings.HasPrefix(p, "/api/") || strings.HasPrefix(p, "/ws/") {
+			s, err := lookupSession(r)
+			if err != nil && !isPublicAPIPath(p) && !(shareCookieGatePath(p) && validShareCookieRequest(r)) {
 				jsonError(w, "Unauthorized", http.StatusUnauthorized)
+				return
+			}
+			if err == nil && screenLockRefuses(s, r) {
+				writeScreenLocked(w)
 				return
 			}
 		}
