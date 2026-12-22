@@ -5566,6 +5566,10 @@ Object.assign(LANGS.en, {
  "sp_https_listener_http": "plain HTTP on a non-loopback listener",
  "sp_https_listener_why": "On a non-loopback listener, plain HTTP lets anyone on the network path read passwords, session cookies and terminal output.",
  "sp_https_listener_fix": "Use a self-signed certificate on this server (one click below), or configure HTTPS_CERT_FILE and HTTPS_KEY_FILE / an HTTPS reverse proxy, then restart.",
+ "sp_service_data_dir": "Service data directory",
+ "sp_service_data_dir_ok": "private to the service account and administrators",
+ "sp_service_data_dir_why": "Other accounts can read or change the database, the encryption key or the service environment file.",
+ "sp_service_data_dir_fix": "Run -install-service again to move the data into the private service data directory, or restrict its permissions to the service account and administrators.",
  "sp_admins_2fa": "Administrators without 2FA",
  "sp_admins_2fa_why": "An administrator account opens every server; a password alone should not be enough.",
  "sp_admins_2fa_fix": "Each administrator sets up 2FA in Settings → Account, or set \"Require two-factor authentication\" so it is asked at the next sign-in.",
@@ -5709,6 +5713,10 @@ Object.assign(LANGS.hr, {
  "sp_https_listener_http": "obični HTTP na ne-loopback listeneru",
  "sp_https_listener_why": "Na ne-loopback listeneru obični HTTP omogućuje svakome na putu mreže čitanje lozinki, kolačića sesije i ispisa terminala.",
  "sp_https_listener_fix": "Koristi samopotpisani certifikat na ovom serveru (jedan klik ispod) ili postavi HTTPS_CERT_FILE i HTTPS_KEY_FILE / HTTPS reverse proxy pa ponovno pokreni.",
+ "sp_service_data_dir": "Mapa podataka servisa",
+ "sp_service_data_dir_ok": "privatna korisniku servisa i administratorima",
+ "sp_service_data_dir_why": "Drugi računi mogu čitati ili mijenjati bazu, ključ za šifriranje ili datoteku okruženja servisa.",
+ "sp_service_data_dir_fix": "Ponovno pokreni -install-service da premjesti podatke u privatnu mapu podataka servisa ili ograniči ovlasti na korisnika servisa i administratore.",
  "sp_admins_2fa": "Administratori bez 2FA",
  "sp_admins_2fa_why": "Administratorski račun otvara svaki server; sama lozinka ne bi smjela biti dovoljna.",
  "sp_admins_2fa_fix": "Svaki administrator postavi 2FA u Postavke → Račun, ili uključi \"Obavezna dvofaktorska autentifikacija\" pa se traži pri sljedećoj prijavi.",
@@ -11001,6 +11009,7 @@ function secCheckInfo(c) {
   switch (c.id) {
     case 'transport': value = t('sp_transport_' + c.value); break;
     case 'https_listener': value = t('sp_https_listener_' + c.value); break;
+    case 'service_data_dir': value = c.status === 'ok' ? t('sp_service_data_dir_ok') : (c.value || ''); break;
     case 'encryption_key': value = t('sp_key_' + c.value); break;
     case 'update_signature': value = t('sp_keys').replace('{n}', c.count || 0); break;
     case 'version': value = c.value + (c.required ? ' → ' + c.required : ''); break;
