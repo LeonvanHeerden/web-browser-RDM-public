@@ -2197,6 +2197,9 @@ func apiConnectionsHandler(w http.ResponseWriter, r *http.Request) {
 		plain := c
 		plain.UserID = userID
 		applyFolderDefaults(&plain)
+		if !confirmVaultUse(w, r, Connection{}, plain) {
+			return
+		}
 		encryptConnectionSecrets(&c)
 		res, err := db.Exec(`INSERT INTO connections (name,protocol,host,username,auth_method,password,private_key,key_path,folder_id,user_id,jump_conn_id,web_path,key_id,credential_id,tags,proxy_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 			c.Name, c.Protocol, c.Host, c.Username, c.AuthMethod, c.Password, c.PrivateKey, c.KeyPath, c.FolderID, userID, c.JumpID, c.WebPath, c.KeyID, c.CredentialID, tagsString(c.Tags), c.ProxyID)
@@ -2379,6 +2382,12 @@ func apiConnectionByIDHandler(w http.ResponseWriter, r *http.Request) {
 		next.ID, next.UserID = id, userID
 		applyFolderDefaults(&next)
 		if !jitGuarded(w, r, userID, func(ix *jitIndex) { ix.setConn(next) }) {
+			return
+		}
+		if savedSecretsMove(cur, next, in.Password != "") && !(confirmVaultMove(w, r, next) && confirmSavedSecretMove(w, r)) {
+			return
+		}
+		if !confirmVaultUse(w, r, cur, next) {
 			return
 		}
 		details := map[string]interface{}{"id": id}
@@ -2599,6 +2608,9 @@ func apiConnectionsBulkHandler(w http.ResponseWriter, r *http.Request) {
 				ix.conns[id] = m
 			}
 		}) {
+			return
+		}
+		if movedPasswords(userID, moved, func(c *Connection) { c.FolderID = payload.FolderID; applyFolderDefaults(c) }) && !confirmSavedSecretMove(w, r) {
 			return
 		}
 		db.Exec("UPDATE connections SET folder_id=? WHERE id IN ("+ph+") AND user_id=?", append([]interface{}{payload.FolderID}, append(args, userID)...)...)
@@ -3063,6 +3075,20 @@ func apiImportHandler(w http.ResponseWriter, r *http.Request) {
 	if !decodeImportJSON(w, r, &payload) {
 		return
 	}
+	refs := map[string]bool{} // vault credentials: like new connections with them (secret_moves.go)
+	for _, c := range payload.Connections {
+		if c.CredentialRef != "" {
+			refs[c.CredentialRef] = true
+		}
+	}
+	if len(refs) > 0 && !requireStepUp(w, r, "saved_secret_address") {
+		return
+	}
+	for _, cr := range credentialsForUser(userID) {
+		if refs[cr.Name] && !jitRequireForCredential(w, r, userID, "secret", cr.ID) {
+			return
+		}
+	}
 	folderHierarchyMu.Lock()
 	defer folderHierarchyMu.Unlock()
 	order, err := folderImportOrder(payload.Folders)
@@ -3099,6 +3125,8 @@ func apiImportHandler(w http.ResponseWriter, r *http.Request) {
 			}
 			n, _ := res.LastInsertId()
 			id = int(n)
+		} else if folderReroutes(userID, id, f.JumpID != nil, f.ProxyRef != "") && !confirmSavedSecretMove(w, r) {
+			return
 		}
 		if err := saveVisualLabel(tx, "folder", id, userID, f.Label); err != nil {
 			tx.Rollback()
@@ -3136,7 +3164,7 @@ func apiImportHandler(w http.ResponseWriter, r *http.Request) {
 		case "CREDENTIAL":
 			c.AuthMethod = "PASSWORD"
 			for _, cr := range credentialsForUser(userID) {
-				if cr.Name == c.CredentialRef && c.CredentialRef != "" && hostAllowed(cr.Hosts, c.Host) {
+				if cr.Name == c.CredentialRef && c.CredentialRef != "" && hostAllowed(cr.Hosts, ensurePort(c.Host, c.Protocol)) {
 					cid := cr.ID
 					c.AuthMethod, c.CredentialID = "CREDENTIAL", &cid
 					break

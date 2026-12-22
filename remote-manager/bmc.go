@@ -92,8 +92,7 @@ func saveBMC(c Connection, in *bmcConfig, userID int) error {
 	if in.Type != "redfish" && in.Type != "ipmi" {
 		return fmt.Errorf("BMC type must be redfish or ipmi")
 	}
-	in.Host = strings.TrimSpace(in.Host)
-	in.Host = strings.TrimSuffix(strings.TrimPrefix(strings.TrimPrefix(in.Host, "https://"), "http://"), "/")
+	in.Host = trimBMCHost(in.Host)
 	if !bmcHostRe.MatchString(in.Host) {
 		return fmt.Errorf("invalid BMC address (host or host:port)")
 	}
@@ -118,7 +117,8 @@ func saveBMC(c Connection, in *bmcConfig, userID int) error {
 		in.CredentialID = nil
 	}
 	if in.CredentialID != nil {
-		if _, err := credentialFor(Connection{UserID: userID, Host: in.Host, CredentialID: in.CredentialID, JumpID: bmcJump(c, *in)}); err != nil {
+		c.UserID = userID
+		if _, err := credentialFor(bmcVaultLogin(c, *in)); err != nil {
 			return fmt.Errorf("BMC: %v", err)
 		}
 	}
@@ -140,6 +140,10 @@ func saveBMC(c Connection, in *bmcConfig, userID int) error {
 	store.Password, store.ClearPass, store.HasPassword, store.CredName = encryptValue(pw), false, false, ""
 	_, err := db.Exec(`UPDATE connections SET bmc=? WHERE id=?`, string(jsonMarshal(store)), c.ID)
 	return err
+}
+
+func trimBMCHost(host string) string {
+	return strings.TrimSuffix(strings.TrimPrefix(strings.TrimPrefix(strings.TrimSpace(host), "https://"), "http://"), "/")
 }
 
 // ipmiProxyRefused: IPMI and Serial-over-LAN use UDP, which a SOCKS / HTTP proxy cannot carry.
@@ -174,7 +178,7 @@ func bmcLogin(c Connection, b bmcConfig) (string, string, error) {
 		}
 		return b.Username, b.Password, nil
 	}
-	cr, err := credentialFor(Connection{UserID: c.UserID, Host: b.Host, CredentialID: b.CredentialID, JumpID: bmcJump(c, b)})
+	cr, err := credentialFor(bmcVaultLogin(c, b))
 	if err != nil {
 		return "", "", err
 	}

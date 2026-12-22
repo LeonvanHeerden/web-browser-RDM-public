@@ -1059,6 +1059,9 @@ func apiGitCI(w http.ResponseWriter, r *http.Request, userID int, rest string, p
 		if in.Name == "" {
 			in.Name = gitHostOf(in.URL)
 		}
+		if cur.headerValue != "" && in.HeaderValue == nil && !sameOrigin(in.URL, cur.URL) && !confirmSavedSecretMove(w, r) {
+			return true // the saved header would go to another server
+		}
 		hv := cur.headerValue
 		if in.HeaderValue != nil {
 			hv = ""
@@ -1179,6 +1182,9 @@ func apiGitCI(w http.ResponseWriter, r *http.Request, userID int, rest string, p
 		if _, _, err := ciClient(in.URL); err != nil {
 			jsonError(w, err.Error(), 400)
 			return true
+		}
+		if have && cur.token != "" && in.Token == nil && !sameOrigin(in.URL, cur.URL) && !confirmSavedSecretMove(w, r) {
+			return true // the saved token would go to another server
 		}
 		if len(in.Username) > 100 || len(in.Project) > 300 {
 			jsonError(w, "Invalid request", 400)

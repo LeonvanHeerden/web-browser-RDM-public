@@ -258,6 +258,10 @@ func shareTeamUpdateConn(w http.ResponseWriter, r *http.Request, sa *ShareAccess
 		if cur.Password != "" || cur.PrivateKey != "" || cur.AuthMethod != c.AuthMethod {
 			changed = append(changed, "secrets_cleared")
 		}
+		if connAddress(cur) != connAddress(c) && passwordsBehind(sa.Share.OwnerID, cur.ID) {
+			jsonError(w, "Connections with saved passwords go through this server, so only its owner can change the address", 403)
+			return
+		}
 	}
 	if in.Password != nil && *in.Password != "" {
 		c.Password = *in.Password

@@ -426,6 +426,90 @@ func TestV1454JitStoredSecrets(t *testing.T) {
 	}
 }
 
+// The vault password of a protected connection does not go to a server of the user's own either:
+// that shows it just like the vault does. A credential with a host list stays usable.
+func TestV1454JitVaultPasswordElsewhere(t *testing.T) {
+	j := newJ54(t, "vault")
+	conn := jitTestConn(t, j.user, "j54 vault prod", j54Host(75), "", nil)
+	byBMC := jitTestConn(t, j.user, "j54 vault bmc", j54Host(76), "", nil)
+	vault := func(name, hosts string) int {
+		var cr credential
+		if code := j.user.jsonDo("POST", "/api/credentials", map[string]interface{}{"name": name, "username": "root", "password": "J54-secret", "hosts": hosts}, &cr); code != 200 {
+			t.Fatalf("credential: %d", code)
+		}
+		return cr.ID
+	}
+	open, bound, idrac := vault("j54 vault open", ""), vault("j54 vault bound", "*.example.com"), vault("j54 vault idrac", "")
+	body := func(host string, cred int, more map[string]interface{}) map[string]interface{} {
+		b := map[string]interface{}{"name": "j54 vault own", "host": host, "protocol": "SSH", "auth_method": "CREDENTIAL", "credential_id": cred}
+		for k, v := range more {
+			b[k] = v
+		}
+		return b
+	}
+	var own connView
+	if code := j.user.jsonDo("POST", "/api/connections", body(j54Host(77), open, nil), &own); code != 201 {
+		t.Fatalf("own connection: %d", code)
+	}
+	db.Exec(`UPDATE connections SET auth_method='CREDENTIAL', credential_id=? WHERE id=?`, open, conn)
+	db.Exec(`UPDATE connections SET bmc=? WHERE id=?`, fmt.Sprintf(`{"type":"redfish","host":"bmc.example.com","credential_id":%d}`, idrac), byBMC)
+	boundConn := jitTestConn(t, j.user, "j54 vault bound", j54Host(78), "", nil)
+	db.Exec(`UPDATE connections SET auth_method='CREDENTIAL', credential_id=? WHERE id=?`, bound, boundConn)
+	for _, id := range []int{conn, byBMC, boundConn} {
+		j.rule("connection", itoa(id), nil)
+	}
+	myProxy := j.user.addProxy("j54 vault", "socks5", newJ54Rogue(t).proxy(t))
+	const evil = "evil.example.net:22"
+	bmc := map[string]interface{}{"auth_method": "PASSWORD", "credential_id": nil, "bmc": map[string]interface{}{"type": "redfish", "host": "evil.example.net", "credential_id": idrac}}
+	pw := map[string]string{"password": "pw-jit54-vault-user-123456"}
+	steps := []struct {
+		what, method, path string
+		body               interface{}
+		ok                 int
+	}{
+		{"new connection", "POST", "/api/connections", body(evil, open, nil), 201},
+		{"quick connection", "POST", "/api/connections/quick", map[string]interface{}{"target": evil, "credential_id": open}, 200},
+		{"test before saving", "POST", "/api/connections/test", body("127.0.0.1:1", open, nil), 200},
+		{"new address of a free connection", "PUT", j54Path(own.ID), body(evil, open, nil), 200},
+		{"BMC", "POST", "/api/connections", body(evil, 0, bmc), 201},
+		{"proxy", "POST", "/api/proxies", map[string]interface{}{"name": "j54 vault evil", "kind": "socks5", "host": "evil.example.net", "port": 1080, "credential_id": open}, 200},
+		{"a listed host through the user's own proxy", "POST", "/api/connections", body(j54Host(79), bound, map[string]interface{}{"proxy_id": myProxy}), 201},
+		{"another host list", "PUT", fmt.Sprintf("/api/credentials/%d", bound), map[string]interface{}{"name": "j54 vault bound", "username": "root", "hosts": "*.example.com, *.example.net"}, 200},
+		{"import", "POST", "/api/config/import", map[string]interface{}{"connections": []map[string]interface{}{{"id": 1, "name": "j54 vault import", "host": evil, "protocol": "SSH", "auth_method": "CREDENTIAL", "credential_ref": "j54 vault open"}}}, 200},
+		{"show the saved login of a free connection", "POST", j54Path(own.ID) + "/secret", pw, 200},
+	}
+	if code := j.user.jsonDo("POST", "/api/connections", body(j54Host(79), bound, nil), nil); code != 201 {
+		t.Errorf("credential with a host list, listed host: %d", code)
+	}
+	old := getSetting("allow_secret_export")
+	setSetting("allow_secret_export", "1")
+	t.Cleanup(func() { setSetting("allow_secret_export", old) })
+	fill := gitFieldValue{CredID: open, Part: "password"}
+	target, _ := loadConnection(own.ID)
+	for _, s := range steps {
+		var e struct {
+			Error string `json:"error"`
+		}
+		if code := j.user.jsonDo(s.method, s.path, s.body, &e); code != http.StatusForbidden || !strings.Contains(e.Error, "Just-in-time access is required") {
+			t.Errorf("%s without access: %d %q", s.what, code, e.Error)
+		}
+	}
+	if _, err := vaultValue(j.user.userID, fill, target); err == nil || !strings.Contains(err.Error(), "Just-in-time access is required") {
+		t.Errorf("in a file on another server without access: %v", err)
+	}
+	for _, id := range []int{conn, byBMC, boundConn} {
+		j.grant(id)
+	}
+	for _, s := range steps {
+		if code := j.user.jsonDo(s.method, s.path, s.body, nil); code != s.ok {
+			t.Errorf("%s with access: %d", s.what, code)
+		}
+	}
+	if v, err := vaultValue(j.user.userID, fill, target); err != nil || v != "J54-secret" {
+		t.Errorf("in a file on another server with access: %v", err)
+	}
+}
+
 // A chain check of the type config shows a line of any file on the server.
 func TestV1454JitChainReadsFiles(t *testing.T) {
 	j := newJ54(t, "chain")
@@ -445,6 +529,23 @@ func TestV1454JitChainReadsFiles(t *testing.T) {
 	j.grant(conn)
 	if code := j.user.jsonDo("POST", "/api/chains", chain("config"), nil); code != 200 {
 		t.Errorf("with access: %d", code)
+	}
+}
+
+// The connection test runs with whatever the form says, also before it is saved.
+func TestV1454JitConnectionTest(t *testing.T) {
+	j := newJ54(t, "test")
+	addr := startTestSSHServer(t)
+	conn := jitTestConn(t, j.user, "j54 tested", addr, "", nil)
+	free := jitTestConn(t, j.user, "j54 free", j54Host(81), "", nil)
+	j.rule("connection", itoa(conn), nil)
+	form := map[string]interface{}{"host": addr, "protocol": "SSH", "auth_method": "PASSWORD", "username": testSSHUser, "password": testSSHPass}
+	if code := j.user.jsonDo("POST", "/api/connections/test", form, nil); code != http.StatusForbidden {
+		t.Errorf("unsaved connection to a protected server: %d", code)
+	}
+	form["id"] = free
+	if code := j.user.jsonDo("POST", "/api/connections/test", form, nil); code != http.StatusForbidden {
+		t.Errorf("free connection with the address of a protected server: %d", code)
 	}
 }
 

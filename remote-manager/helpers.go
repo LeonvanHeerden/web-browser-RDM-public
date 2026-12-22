@@ -500,6 +500,9 @@ func updateFolder(w http.ResponseWriter, r *http.Request, userID, id int) {
 	if !jitGuarded(w, r, userID, func(ix *jitIndex) { ix.moveFolder(id, f.ParentID) }) {
 		return
 	}
+	if movedPasswords(userID, inheriting, func(c *Connection) { resolveRouteDefaults(c, f.JumpID, f.ProxyID) }) && !confirmSavedSecretMove(w, r) {
+		return
+	}
 	if _, err := db.Exec(`UPDATE folders SET name=?, parent_id=?, jump_conn_id=?, proxy_id=? WHERE id=? AND user_id=?`, f.Name, f.ParentID, f.JumpID, f.ProxyID, id, userID); err != nil {
 		jsonError(w, err.Error(), 500)
 		return
