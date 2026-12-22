@@ -20,5 +20,5 @@ admin: true
 
 ## Kad nešto nije u redu
 - **Zaustavi korisnika:** odjavljuje osobu svugdje, završava njezine terminale, tunele i AI sesije i onemogućava račun.
-- **Lockdown:** prijaviti se mogu samo break-glass administratori, AI staje, a dijeljenja se pauziraju (`wrm -lockdown on` radi i sa servera).
+- **Lockdown:** prijaviti se mogu samo break-glass administratori, AI staje, a dijeljenja se pauziraju (`wrm -lockdown on` radi i sa servera). Što napraviti nakon toga i popis svih spremljenih tajni: *Nakon incidenta*.
 - **AI prekidač za isključivanje:** *Admin → AI asistent*.

@@ -12,7 +12,7 @@ Status legend: `todo`, `wip`, `done` (give the PR number and version).
 | A2 | WRM as SSH certificate authority (short-lived user certificates) | done (v14.48.0) |
 | A3a | Protected backups: encrypted, write-only, immutable, restore and restore test | done (v14.49.0) |
 | A3b | Encryption key from an external key store (Vault Transit, Azure Key Vault, AWS KMS), key rotation | done (v14.52.0) |
-| A3c | Disaster recovery: warm standby runbook and the after-compromise rotation list | todo |
+| A3c | Disaster recovery: warm standby runbook and the after-compromise rotation list | done (v14.53.0) |
 | A4 | Device trust through the identity provider (docs, posture) | done (v14.51.0) |
 | A5a | Optional PostgreSQL backend, single node | todo |
 | A5b | Several WRM nodes: shared state, cross-node events, one runner for background jobs | todo |

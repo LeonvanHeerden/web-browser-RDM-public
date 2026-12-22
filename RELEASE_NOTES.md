@@ -1,19 +1,37 @@
-## Web Remote Manager PRO v14.52.0 - the encryption key in Vault, Azure Key Vault or AWS KMS, and key rotation
+## Web Remote Manager PRO v14.53.0 - what to do after an incident, and the list of every stored secret
 
 ### Added
+
+- **Rotation list:** when the WRM server may be compromised, every secret it stored has to be replaced. The list names each one, its owner, where it is valid, which connections use it and how to replace it. It never contains the values. Download it as CSV or JSON under **Admin → Security → Lockdown**, or run `wrm -rotation-list` on the server.
+- **After an incident:** a step-by-step guide in the app (English and Croatian), linked from the lockdown. The complete runbook with commands is in [Disaster recovery](docs/DISASTER-RECOVERY.md).
+- **Warm standby:** the same document explains how to keep a second server ready and how to switch to it.
+
+### Fixed
+
+- **False tampering alarm:** after `wrm -lockdown` or `wrm -reset-password` on the server, *Verify integrity* of the audit log could say that an entry was changed or removed. Nobody had changed anything. New entries fit into the chain, and the ones from older versions are recognised.
+
+### Upgrade
+
+Use WRM's update action or replace the executable/container with the matching [v14.53.0](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.53.0) download. No settings or database changes. See [UPGRADING](docs/UPGRADING.md).
+
+[Full changelog](CHANGELOG.md)
+
+## Included from v14.52.0 - the encryption key in Vault, Azure Key Vault or AWS KMS, and key rotation
+
+#### Added
 
 - **Key store:** the key that encrypts stored passwords and private keys no longer has to be on the server. HashiCorp Vault (transit), Azure Key Vault or AWS KMS wraps it, and WRM asks for it when it starts. A stolen disk, virtual machine image or backup is then useless without access to the key store. Move an installation with `wrm -keystore-wrap`; nothing is encrypted again.
 - **Key rotation:** `wrm -rotate-encryption-key` replaces the key and encrypts every stored secret with the new one, completely or not at all. It works with and without a key store. The audit log stays verifiable.
 - **Backups:** protected backups carry the wrapped key, and a restore opens it with the key store.
 - **Help:** *Key store and encryption key* in English and Croatian, with ready-made policies.
 
-### Good to know
+#### Good to know
 
 - With a key store WRM does **not** start when the key store cannot be reached or refuses. A running WRM is not affected.
 - Never delete the key in the key store while WRM or a backup needs it.
 - A running WRM has the key in memory. A key store protects copies of the disk and backups, not a server that somebody already controls.
 
-### Upgrade
+#### Upgrade
 
 Use WRM's update action or replace the executable/container with the matching [v14.52.0](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.52.0) download. See [UPGRADING](docs/UPGRADING.md): nothing changes until you set `WRM_KEYSTORE` or rotate the key. On the Enterprise level the Security page now shows a warning while the key is stored on the server.
 

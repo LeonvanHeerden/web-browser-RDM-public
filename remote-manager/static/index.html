@@ -6462,6 +6462,7 @@ Object.assign(LANGS.en, {
  "ld_e_ai_sessions_ended": "AI sessions",
  "ld_e_ai_connections_ended": "AI connections (MCP)",
  "ld_e_ai_connections_revoked": "AI connections (MCP)",
+ "ld_e_medium_jobs_stopped": "Medium deploys",
  "stop_user": "Stop user",
  "stop_user_q": "Stop {u} now? The account is disabled and every session, terminal, tunnel, shared session and AI connection of it ends at once. Enable the account again later if needed.",
  "stop_user_done": "{u} is stopped and disabled. This was ended:",
@@ -6713,6 +6714,7 @@ Object.assign(LANGS.hr, {
  "ld_e_ai_sessions_ended": "AI sesije",
  "ld_e_ai_connections_ended": "AI veze (MCP)",
  "ld_e_ai_connections_revoked": "AI veze (MCP)",
+ "ld_e_medium_jobs_stopped": "Medium deployevi",
  "stop_user": "Zaustavi korisnika",
  "stop_user_q": "Zaustaviti {u} sada? Račun se gasi, a sve njegove sesije, terminali, tuneli, zajedničke sesije i AI veze odmah završavaju. Račun kasnije po potrebi ponovno uključi.",
  "stop_user_done": "{u} je zaustavljen i račun je ugašen. Završeno je:",
@@ -12217,7 +12219,7 @@ async function cliResetDecide(id, action, user) {
 }
 
 function endedList(ended) {
-  const order = ['sessions_ended', 'terminals_ended', 'rooms_left', 'tunnels_stopped', 'ai_sessions_ended', 'ai_connections_ended', 'ai_connections_revoked'];
+  const order = ['sessions_ended', 'terminals_ended', 'rooms_left', 'tunnels_stopped', 'ai_sessions_ended', 'ai_connections_ended', 'ai_connections_revoked', 'medium_jobs_stopped'];
   const rows = Object.keys(ended || {}).filter(k => k !== 'disabled').sort((a, b) => order.indexOf(a) - order.indexOf(b)).map(k => `<li>${esc(t('ld_e_' + k))}: <b>${Number(ended[k]) || 0}</b></li>`).join('');
   return rows ? `<ul style="margin:6px 0 0 18px;">${rows}</ul>` : '';
 }

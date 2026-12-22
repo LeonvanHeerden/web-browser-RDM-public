@@ -2,6 +2,12 @@
 
 In general: replace the executable, AppImage or container image and keep the database and the encryption key. Database changes are additive, so the previous version still starts on the database after an upgrade. The notes below list what changes per version, newest first; see also the [changelog](../CHANGELOG.md).
 
+## Upgrading from v14.52.0
+
+- **No settings and no database changes.** The rotation list and the guide are there after the update.
+- **Audit log:** if *Verify integrity* reported a changed or removed entry after `wrm -lockdown` or `wrm -reset-password`, run it again. Entries of these commands from older versions are accepted now, and their number is shown. If it still reports a problem, that has another reason: investigate it.
+- **Going back to an older version** works as before. Its integrity check reports the entries of those commands again.
+
 ## Upgrading from v14.51.0
 
 - **Nothing changes by itself.** The key stays where it is until you set `WRM_KEYSTORE` and run `wrm -keystore-wrap`, or run `wrm -rotate-encryption-key`.
