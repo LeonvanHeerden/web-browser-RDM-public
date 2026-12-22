@@ -624,39 +624,37 @@ func ldapSignIn(r *http.Request, typed, password string, linked *userRow) (*ldap
 	return nil, false
 }
 
-// ldapFinishLogin answers a directory password sign-in.
-func ldapFinishLogin(w http.ResponseWriter, r *http.Request, ip, typed string, linked *userRow, res *ldapAuthResult) {
+// ldapFinishLogin answers a directory password sign-in. g counts the attempt for the WRM account
+// of the name, or for the typed name when WRM does not know it.
+func ldapFinishLogin(w http.ResponseWriter, r *http.Request, g *guess, typed string, res *ldapAuthResult) {
 	if res.User == nil {
 		uid, name := 0, typed
-		if linked != nil {
-			uid, name = linked.ID, linked.Username
-			if res.Status == 401 {
-				fails, locked := linked.FailedLogins+1, ""
-				if fails >= settingInt("login_max_failures") {
-					locked, fails = time.Now().Add(15*time.Minute).UTC().Format(time.RFC3339), 0
-					auditLogAs(r, linked.ID, linked.Username, "auth.account_locked", "", map[string]string{"minutes": "15"})
-				}
-				db.Exec(`UPDATE users SET failed_logins=?, locked_until=? WHERE id=?`, fails, locked, linked.ID)
-			}
+		if g.u != nil {
+			uid, name = g.u.ID, g.u.Username
 		}
 		if res.Status == 401 {
-			recordLoginResult(ip, false)
+			g.wrong("wrong directory password")
 		}
 		auditLogAs(r, uid, name, "auth.login_failed", "", map[string]string{"method": "ldap", "reason": res.Reason})
 		jsonError(w, res.Message, res.Status)
 		return
 	}
 	u := res.User
+	if t, ok := parseTS(u.LockedUntil); ok && g.u == nil && time.Now().Before(t) {
+		// The directory knows the account by another name than WRM, so the lock is seen only now.
+		jsonError(w, fmt.Sprintf("Account temporarily locked after repeated failed sign-ins. Try again in %d min or ask an administrator.", int(time.Until(t).Minutes())+1), 429)
+		return
+	}
 	if u.Disabled {
 		auditLogAs(r, u.ID, u.Username, "auth.login_failed", "", map[string]string{"method": "ldap", "reason": "account disabled"})
 		jsonError(w, "This account is disabled. Contact an administrator.", 403)
 		return
 	}
-	recordLoginResult(ip, true)
 	if u.TOTPEnabled {
 		jsonOK(w, map[string]interface{}{"mfa_required": true, "mfa_token": newMFAToken(u.ID)})
 		return
 	}
+	g.right()
 	finishLogin(w, r, u, "ldap")
 }
 
@@ -1363,15 +1361,16 @@ func apiMeLDAPHandler(w http.ResponseWriter, r *http.Request) {
 		if !requireStepUpAlways(w, r, "ldap.link") {
 			return
 		}
-		ip := clientIP(r)
-		if blocked, wait := loginBlocked(ip); blocked {
-			jsonError(w, fmt.Sprintf("Too many failed attempts. Try again in %d s.", int(wait.Seconds())+1), 429)
+		g, refused := startGuess(r, in.Username, nil)
+		if refused != "" {
+			jsonError(w, refused, 429)
 			return
 		}
+		defer g.end()
 		e, key, _, err := ldapVerify(d, in.Username, in.Password, "")
 		if err != nil {
-			recordLoginResult(ip, false)
 			if ldapInvalidCredentials(err) || errors.Is(err, errLDAPNoUser) {
+				g.wrong("directory link")
 				jsonError(w, "The directory did not accept this name and password", 403)
 				return
 			}
@@ -1386,7 +1385,7 @@ func apiMeLDAPHandler(w http.ResponseWriter, r *http.Request) {
 			jsonError(w, "This directory account is already linked to another WRM account ("+usernameOf(other.UserID)+")", 409)
 			return
 		}
-		recordLoginResult(ip, true)
+		g.right()
 		ldapSaveIdentity(userID, d, key, e)
 		// From now on the account signs in with its directory password.
 		db.Exec(`UPDATE users SET password_hash='!sso', sso_only=1 WHERE id=?`, userID)

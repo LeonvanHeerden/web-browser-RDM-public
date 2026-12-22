@@ -366,8 +366,14 @@ func apiAuthResetHandler(w http.ResponseWriter, r *http.Request) {
 				jsonError(w, "Enter a code from your authenticator app or a recovery code.", 400)
 				return
 			}
+			g, refused := startGuess(r, u.Username, u)
+			if refused != "" {
+				jsonError(w, refused, 429)
+				return
+			}
+			defer g.end()
 			if method, _, err := consumeUserSecondFactor(u, code); err != nil || method == "" {
-				recordLoginResult(ip, false)
+				g.wrong("2fa")
 				auditLogAs(r, u.ID, u.Username, "auth.reset_link_refused", "", map[string]string{"reason": "wrong second factor"})
 				jsonError(w, "The code is not valid.", 400)
 				return
@@ -390,7 +396,7 @@ func apiAuthResetHandler(w http.ResponseWriter, r *http.Request) {
 		}
 		n := revokeUserSessions(u.ID, 0)
 		mcpRevokeWhere(r, "user_id=?", []interface{}{u.ID}, u.ID, "password reset")
-		recordLoginResult(ip, true)
+		attemptBack(ip, strings.ToLower(u.Username), addressLimit(), true)
 		auditLogAs(r, u.ID, u.Username, "auth.reset_link_used", "", map[string]interface{}{"kind": l.Kind, "sessions_revoked": n})
 		if l.Kind == authLinkReset {
 			mailSecurityNotice(u.ID, "password_changed", "Your WRM password was changed with a link sent by e-mail", "Tvoja WRM lozinka promijenjena je poveznicom poslanom e-poštom", ip)

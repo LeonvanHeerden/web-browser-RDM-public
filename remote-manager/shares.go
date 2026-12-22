@@ -1289,11 +1289,6 @@ func apiShareByTokenHandler(w http.ResponseWriter, r *http.Request) {
 			jsonError(w, "Method not allowed", 405)
 			return
 		}
-		ip := clientIP(r)
-		if blocked, wait := loginBlocked("share:" + ip); blocked {
-			jsonError(w, fmt.Sprintf("Too many wrong passwords. Try again in %d s.", int(wait.Seconds())+1), 429)
-			return
-		}
 		var p struct {
 			Password string `json:"password"`
 		}
@@ -1302,13 +1297,17 @@ func apiShareByTokenHandler(w http.ResponseWriter, r *http.Request) {
 			jsonOK(w, map[string]bool{"ok": true})
 			return
 		}
+		key, id := "share:"+clientIP(r), strconv.Itoa(share.ID)
+		if wait := attemptStart(key, id, addressLimit()); wait > 0 {
+			jsonError(w, fmt.Sprintf("Too many wrong passwords. Try again in %d s.", int(wait.Seconds())+1), 429)
+			return
+		}
 		if !checkPassword(share.PasswordHash, p.Password) {
-			recordLoginResult("share:"+ip, false)
 			auditLogAs(r, 0, "", "share.unlock_failed", share.Name, map[string]int{"share_id": share.ID})
 			jsonError(w, "Invalid password", 401)
 			return
 		}
-		recordLoginResult("share:"+ip, true)
+		attemptBack(key, id, addressLimit(), true)
 		setCookie(w, r, sharePwCookieName(share.ID), sharePwCookieValue(share), 7*86400)
 		jsonOK(w, map[string]bool{"ok": true})
 	case "profile":

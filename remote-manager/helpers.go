@@ -318,10 +318,24 @@ func browserURL(addr string, tls bool) string {
 
 // ─── LOGIN RATE LIMITING ─────────────────────────────
 
+//
+// A password or code is counted before it is checked and taken back when it was right.
+// Requests that run at the same time therefore cannot overtake the counter while the slow
+// password hash is computed.
+
+// loginAttempt counts the failures of one address, by the account they were for: a right
+// password takes back only its own, so an account of the attacker cannot clear the others.
 type loginAttempt struct {
-	fails       int
+	fails       map[string]int
 	first       time.Time
 	lockedUntil time.Time
+}
+
+func (a *loginAttempt) total() (n int) {
+	for _, f := range a.fails {
+		n += f
+	}
+	return n
 }
 
 var (
@@ -334,9 +348,23 @@ const (
 	loginMaxFails   = 20
 	loginFailWindow = 10 * time.Minute
 	loginLockout    = 5 * time.Minute
+
+	accountLockout = 15 * time.Minute
 )
 
-// loginBlocked reports whether the IP is temporarily locked out and for how long.
+// attemptLimit is the limit of one key: an address, or a name that belongs to no account.
+type attemptLimit struct {
+	max             int
+	window, lockout time.Duration
+}
+
+func addressLimit() attemptLimit { return attemptLimit{loginMaxFails, loginFailWindow, loginLockout} }
+
+func nameLimit() attemptLimit {
+	return attemptLimit{settingInt("login_max_failures"), accountLockout, accountLockout}
+}
+
+// loginBlocked reports whether the IP (or another key) is temporarily locked out and for how long.
 func loginBlocked(ip string) (bool, time.Duration) {
 	loginAttemptsMu.Lock()
 	defer loginAttemptsMu.Unlock()
@@ -350,32 +378,171 @@ func loginBlocked(ip string) (bool, time.Duration) {
 	return false, 0
 }
 
-func recordLoginResult(ip string, success bool) {
+// attemptStart counts one attempt of account under key; a wait above 0 refuses it.
+func attemptStart(key, account string, l attemptLimit) (wait time.Duration) {
 	loginAttemptsMu.Lock()
 	defer loginAttemptsMu.Unlock()
-	if success {
-		delete(loginAttempts, ip)
-		return
-	}
 	now := time.Now()
+	over := func(a *loginAttempt) bool {
+		if a.lockedUntil.IsZero() {
+			return now.Sub(a.first) > l.window
+		}
+		return !now.Before(a.lockedUntil)
+	}
 	if len(loginAttempts) > 20000 { // bound memory under a distributed attack
-		for k, v := range loginAttempts {
-			if now.Sub(v.first) > loginFailWindow && now.After(v.lockedUntil) {
+		for k, a := range loginAttempts {
+			if over(a) {
 				delete(loginAttempts, k)
 			}
 		}
 	}
-	a := loginAttempts[ip]
-	if a == nil || now.Sub(a.first) > loginFailWindow {
-		a = &loginAttempt{first: now}
-		loginAttempts[ip] = a
+	a := loginAttempts[key]
+	if a == nil || over(a) {
+		a = &loginAttempt{fails: map[string]int{}, first: now}
+		loginAttempts[key] = a
 	}
-	a.fails++
-	if a.fails >= loginMaxFails {
-		a.lockedUntil = now.Add(loginLockout)
-		a.fails = 0
-		a.first = now
-		log.Printf("Login locked for %s for %s after repeated failures", ip, loginLockout)
+	if d := a.lockedUntil.Sub(now); d > 0 {
+		return d
+	}
+	a.fails[account]++
+	if a.total() >= l.max {
+		a.lockedUntil = now.Add(l.lockout)
+	}
+	return 0
+}
+
+// attemptBack takes attempts of account back: one that was no guess, or all when it was right.
+func attemptBack(key, account string, l attemptLimit, all bool) {
+	loginAttemptsMu.Lock()
+	defer loginAttemptsMu.Unlock()
+	a := loginAttempts[key]
+	if a == nil {
+		return
+	}
+	if a.fails[account]--; all || a.fails[account] <= 0 {
+		delete(a.fails, account)
+	}
+	if n := a.total(); n == 0 {
+		delete(loginAttempts, key)
+	} else if n < l.max {
+		a.lockedUntil = time.Time{}
+	}
+}
+
+// recordLoginResult counts a failure that belongs to no account, or clears an address.
+func recordLoginResult(ip string, success bool) {
+	if !success {
+		attemptStart(ip, "", addressLimit())
+		return
+	}
+	loginAttemptsMu.Lock()
+	delete(loginAttempts, ip)
+	loginAttemptsMu.Unlock()
+}
+
+// guess is one password or code that somebody enters, counted for the address and for the
+// account (for a name without an account: for the name). Use it like this:
+//
+//	g, refused := startGuess(r, name, u)
+//	if refused != "" { 429 }
+//	defer g.end()            // without right or wrong it was no guess and is taken back
+//	... g.wrong(reason) or g.right()
+type guess struct {
+	r       *http.Request
+	u       *userRow
+	ip      string
+	account string
+	lock    string // the lock this attempt put on the account
+	settled bool
+}
+
+func startGuess(r *http.Request, name string, u *userRow) (*guess, string) {
+	g := &guess{r: r, u: u, ip: clientIP(r), account: strings.ToLower(truncateStr(ldapLoginName(name), 200))}
+	if wait := attemptStart(g.ip, g.account, addressLimit()); wait > 0 {
+		return nil, fmt.Sprintf("Too many failed attempts. Try again in %d s.", int(wait.Seconds())+1)
+	}
+	wait := time.Duration(0)
+	if u == nil {
+		wait = attemptStart(nameKey(g.account), g.account, nameLimit())
+	} else {
+		var err error
+		if wait, g.lock, err = accountAttempt(u.ID); err != nil {
+			log.Printf("sign-in limit: %v", err)
+			return nil, "The database cannot be read. Try again."
+		}
+	}
+	if wait > 0 {
+		return nil, fmt.Sprintf("Account temporarily locked after repeated failed sign-ins. Try again in %d min or ask an administrator.", int(wait.Minutes())+1)
+	}
+	return g, ""
+}
+
+func nameKey(name string) string { return "name:" + name }
+
+// accountAttempt counts one attempt on an account in a single statement. With the last allowed
+// one it locks the account; the caller lifts that lock again when the password was right.
+func accountAttempt(userID int) (wait time.Duration, lock string, err error) {
+	now := time.Now().UTC()
+	lock = now.Add(accountLockout).Format(time.RFC3339)
+	limit := settingInt("login_max_failures")
+	res, err := db.Exec(`UPDATE users SET locked_until=CASE WHEN failed_logins+1>=? THEN ? ELSE '' END, failed_logins=CASE WHEN failed_logins+1>=? THEN 0 ELSE failed_logins+1 END
+		WHERE id=? AND COALESCE(locked_until,'')<=?`, limit, lock, limit, userID, now.Format(time.RFC3339))
+	if err != nil {
+		return 0, "", err
+	}
+	var until string
+	if err := db.QueryRow(`SELECT COALESCE(locked_until,'') FROM users WHERE id=?`, userID).Scan(&until); err != nil {
+		return 0, "", err
+	}
+	if n, err := res.RowsAffected(); err != nil || n == 1 {
+		if until != lock {
+			lock = ""
+		}
+		return 0, lock, err
+	}
+	t, _ := parseTS(until)
+	return max(time.Until(t), time.Second), "", nil
+}
+
+func (g *guess) wrong(reason string) {
+	g.settled = true
+	if blocked, _ := loginBlocked(g.ip); blocked {
+		log.Printf("Login locked for %s for %s after repeated failures", g.ip, loginLockout)
+	}
+	uid, name, locked := 0, g.account, g.lock != ""
+	if g.u != nil {
+		uid, name = g.u.ID, g.u.Username
+	} else {
+		locked, _ = loginBlocked(nameKey(g.account))
+	}
+	if locked {
+		auditLogAs(g.r, uid, name, "auth.account_locked", "", map[string]string{"minutes": "15", "reason": reason})
+	}
+}
+
+func (g *guess) right() {
+	g.settled = true
+	attemptBack(g.ip, g.account, addressLimit(), true)
+	if g.u == nil {
+		attemptBack(nameKey(g.account), g.account, nameLimit(), true)
+		return
+	}
+	db.Exec(`UPDATE users SET failed_logins=0, locked_until='' WHERE id=?`, g.u.ID)
+}
+
+func (g *guess) end() {
+	if g.settled {
+		return
+	}
+	g.settled = true
+	attemptBack(g.ip, g.account, addressLimit(), false)
+	switch {
+	case g.u == nil:
+		attemptBack(nameKey(g.account), g.account, nameLimit(), false)
+	case g.lock != "":
+		db.Exec(`UPDATE users SET failed_logins=?, locked_until='' WHERE id=? AND locked_until=?`, settingInt("login_max_failures")-1, g.u.ID, g.lock)
+	default:
+		db.Exec(`UPDATE users SET failed_logins=failed_logins-1 WHERE id=? AND failed_logins>0`, g.u.ID)
 	}
 }
 

@@ -235,17 +235,16 @@ func apiAuthLockPinHandler(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if userHasPassword(u.ID) {
-			if lockThrottled(u.ID) {
-				jsonError(w, "Too many attempts; wait a minute", 429)
+			switch checkPasswordLimited(r, u, p.Password) {
+			case pwLocked:
+				jsonError(w, "Too many attempts. Try again later.", 429)
 				return
-			}
-			if !userCheckPassword(u, p.Password) {
+			case pwWrong:
 				auditLog(r, u.ID, "auth.lock_pin_failed", "", nil)
 				jsonError(w, "The password is not correct", 403)
 				return
 			}
-		} else if !stepUpFresh(s.ID) {
-			jsonError(w, "Sign in again, then set the PIN within a few minutes", 403)
+		} else if !requireStepUpAlways(w, r, "auth.lock_pin") {
 			return
 		}
 		h, err := hashPassword(p.PIN)

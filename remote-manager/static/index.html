@@ -6121,6 +6121,7 @@ Object.assign(LANGS.en, {
  "sso_test_refresh_yes": "refresh token received",
  "sso_test_id": "Directory ID",
  "sso_test_overage": "This user is in too many groups for the token to list them (groups overage). Map Entra app roles instead of groups, or send only groups assigned to the application.",
+"sso_test_no_auth_time": "The token does not say when the user signed in (no auth_time claim). WRM then cannot confirm sensitive actions with this directory. Turn the claim on there (Microsoft Entra: App registrations → Token configuration → Add optional claim → ID → auth_time), or give the account a WRM password.",
  "sso_test_claims": "What the provider sent",
  "sso_my_title": "Organisation accounts",
  "sso_connect": "Connect {p}",
@@ -6245,6 +6246,7 @@ Object.assign(LANGS.hr, {
  "sso_test_refresh_yes": "refresh token primljen",
  "sso_test_id": "ID u direktoriju",
  "sso_test_overage": "Korisnik je u previše grupa da bi ih token naveo (groups overage). Mapiraj Entra app role umjesto grupa ili šalji samo grupe dodijeljene aplikaciji.",
+"sso_test_no_auth_time": "Token ne navodi kad se korisnik prijavio (nema tvrdnje auth_time). WRM tada ne može potvrditi osjetljive radnje preko ovog imenika. Uključi tvrdnju u imeniku (Microsoft Entra: App registrations → Token configuration → Add optional claim → ID → auth_time) ili računu dodijeli WRM lozinku.",
  "sso_test_claims": "Što je provider poslao",
  "sso_my_title": "Računi organizacije",
  "sso_connect": "Poveži: {p}",
@@ -11456,6 +11458,7 @@ async function ssoTest(id) {
         <div class="kv"><div class="k">${esc(t('sso_test_id'))}</div><div class="v small mono" style="word-break:break-all;">${esc(r.subject || '')}</div></div>
       </div>
       ${r.groups_overage ? `<div class="hint-box warn">⚠ ${esc(t('sso_test_overage'))}</div>` : ''}
+      ${(r.claims || {}).auth_time ? '' : `<div class="hint-box warn">⚠ ${esc(t('sso_test_no_auth_time'))}</div>`}
       <div class="adm-h">${esc(t('sso_test_claims'))}</div><pre class="sso-pre">${esc(JSON.stringify(r.claims || {}, null, 2))}</pre>`;
   }
   document.getElementById('modal-sso-test').classList.add('open');
