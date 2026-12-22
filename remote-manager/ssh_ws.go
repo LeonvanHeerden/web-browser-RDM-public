@@ -489,7 +489,7 @@ func sshHandler(w http.ResponseWriter, r *http.Request) {
 				}
 				misses++
 				if misses >= 3 {
-					log.Printf("SSH keepalive failed: %s@%s", c.Username, c.Host)
+					log.Printf("SSH keepalive failed: %s@%s", c.Username, c.Host) // #nosec G706 -- stored connection fields, local diagnostics only
 					sshLost.Store(true)
 					tio.close()
 					return

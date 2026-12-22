@@ -3693,7 +3693,7 @@ func transferRemoteHandler(w http.ResponseWriter, r *http.Request) {
 			dstSFTP.Chtimes(dstPath, srcInfo.ModTime(), srcInfo.ModTime())
 		}
 
-		log.Printf("Transfer OK: %s -> %s (%d bytes)", srcPath, dstPath, written)
+		log.Printf("Transfer OK: %s -> %s (%d bytes)", srcPath, dstPath, written) // #nosec G706 -- file transfer paths, local diagnostics only
 		return result
 	}
 
