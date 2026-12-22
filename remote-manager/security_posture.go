@@ -334,12 +334,14 @@ func encryptionKeyPosture(li int) postureCheck {
 // demand a compliant device. Asking for the context is not enough, because the request goes
 // through the user's browser. An access proxy counts when WRM accepts requests from it only
 // (access_mode=proxy); whether that proxy checks devices is outside WRM's sight.
-// The check is left out while no OIDC provider is enabled. Missing device trust is a hint on
+// A provider covers only its own sign-ins: passwords of WRM accounts and of LDAP directories
+// work from any device, so with one of them open the check says "bypass".
+// The check is left out on Home without directory sign-in. Missing device trust is a hint on
 // Home and Business and a warning on Enterprise; Count is the number of enabled providers
 // without the requirement.
 func deviceTrustCheck(li int) (postureCheck, bool) {
-	enabled := oidcProviders(true)
-	if len(enabled) == 0 {
+	enabled, passwords := oidcProviders(true), ldapAnyEnabled() || !localLoginLimited()
+	if len(enabled) == 0 && !ldapAnyEnabled() && li < levelIndex("business") {
 		return postureCheck{}, false
 	}
 	without := 0
@@ -348,13 +350,20 @@ func deviceTrustCheck(li int) (postureCheck, bool) {
 			without++
 		}
 	}
-	c := postureCheck{ID: "device_trust", Kind: "check", Status: "ok", Value: "idp", Count: without}
+	c := postureCheck{ID: "device_trust", Kind: "check", Status: "ok", Count: without}
 	switch {
-	case without == 0:
 	case accessMode() == accessModeProxy && trustedProxyErr == nil && len(trustedProxyNets) > 0:
-		c.Value = "proxy"
-	default:
+		c.Value = "proxy" // covers every way to sign in
+	case len(enabled) == 0:
+		c.Value = "none"
+	case without > 0:
 		c.Value = "missing"
+	case passwords:
+		c.Value = "bypass"
+	default:
+		c.Value = "idp"
+	}
+	if c.Value != "proxy" && c.Value != "idp" {
 		c.Status = "info"
 		if li >= levelIndex("enterprise") {
 			c.Status = "warn"

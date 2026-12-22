@@ -380,6 +380,9 @@ func apiAdminOpencodeHandler(w http.ResponseWriter, r *http.Request) {
 	case rest == "" && r.Method == http.MethodGet:
 		jsonOK(w, opencodeStatus())
 	case rest == "install" && r.Method == http.MethodPost:
+		if !requireStepUp(w, r, "opencode.install") {
+			return
+		}
 		var in struct {
 			Confirm bool `json:"confirm"`
 		}

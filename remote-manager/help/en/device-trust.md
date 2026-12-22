@@ -35,7 +35,7 @@ Tips:
 - The browser must pass the device identity to Entra: Microsoft Edge signed in with the work profile, or Chrome with Microsoft's single sign-on extension on Windows and the Company Portal on macOS.
 - A Conditional Access policy that targets the WRM app registration directly also works and cannot be skipped from the browser. The authentication context adds a check in WRM itself. You can use both.
 - Step-up re-authentication in WRM asks for the same context again.
-- Every enabled provider needs the setting: a user could otherwise sign in through a provider without it. Local password sign-in stays possible for accounts that are allowed it; limit it with `local_login` (break-glass only).
+- Every enabled provider needs the setting: a user could otherwise sign in through a provider without it. WRM passwords and LDAP passwords go around the provider and work from any device: set **Password sign-in** (`local_login`) to **Only break-glass administrators**, and put LDAP users behind a zero-trust proxy.
 
 ## Other identity providers
 Okta, Keycloak, ADFS and others receive the values as `acr_values`. Configure the provider so that the requested `acr` is issued only after its device check (for example an authentication policy that needs a managed device) and enter that `acr` value in WRM.
@@ -46,4 +46,8 @@ Put WRM behind an access proxy that checks device posture before any request rea
 - for Cloudflare Access also set `cf_access_team_domain` and `cf_access_aud`, so WRM verifies the `Cf-Access-Jwt-Assertion` on every request.
 
 ## Security posture
-**Admin panel → Security** shows **Device trust at directory sign-in** while an OpenID Connect provider is enabled. It is OK when every enabled provider has **Accept only these values** on, or when the access mode is `proxy` with a list of trusted proxies. WRM cannot see whether that proxy checks devices, so verify it there. Otherwise it is a hint on Home and Business and a warning on Enterprise.
+**Admin panel → Security** shows **Device trust at directory sign-in** on the Business and Enterprise levels, and on Home while a directory is enabled. It is OK in two cases:
+- every enabled provider has **Accept only these values** on, password sign-in is limited to break-glass administrators and no LDAP directory is enabled;
+- the access mode is `proxy` with a list of trusted proxies. WRM cannot see whether that proxy checks devices, so verify it there.
+
+Otherwise it is a hint on Home and Business and a warning on Enterprise. *The directory sign-in is covered, but WRM or LDAP passwords work from any device* means that the providers are set correctly and only the passwords are left.

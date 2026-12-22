@@ -669,6 +669,10 @@ func apiAdminAIHandler(w http.ResponseWriter, r *http.Request) {
 				jsonError(w, "Bad JSON", 400)
 				return
 			}
+			// Turning the AI off for a user is never held up.
+			if (in.Profile != nil || !in.Blocked) && !requireStepUp(w, r, "ai_user") {
+				return
+			}
 			if in.Profile != nil {
 				// "" = the default profile (ai_profile_default)
 				p := strings.TrimSpace(*in.Profile)

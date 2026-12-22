@@ -48,14 +48,15 @@ func keepDeviceTrustState(t *testing.T) {
 func TestV1451DeviceTrustPosture(t *testing.T) {
 	keepDeviceTrustState(t)
 
-	// No directory sign-in: the check is left out.
+	// No directory sign-in: the check is left out on Home (v14.54.0: not on Business and Enterprise).
 	setSetting("security_level", "enterprise")
-	if _, ok := deviceTrustCheck(levelIndex("enterprise")); ok {
+	setSetting("local_login", "break_glass") // passwords have their own test (v1454_signin_admin_test.go)
+	if _, ok := deviceTrustCheck(levelIndex("home")); ok {
 		t.Fatal("device_trust reported without an OIDC provider")
 	}
 	// A disabled provider does not count either.
 	deviceTrustProvider(t, "dt-disabled", false, "", false)
-	if _, ok := deviceTrustCheck(levelIndex("enterprise")); ok {
+	if _, ok := deviceTrustCheck(levelIndex("home")); ok {
 		t.Fatal("device_trust reported for a disabled provider")
 	}
 
