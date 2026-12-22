@@ -223,7 +223,7 @@ func guacdStatus() map[string]interface{} {
 	if v, err := guacdCheck(); err != nil {
 		st["ok"], st["error"] = false, truncateStr(err.Error(), 200)
 	} else {
-		st["ok"], st["version"] = true, v
+		st["ok"], st["version"], st["outdated"] = true, v, guacdOutdated(v)
 	}
 	return st
 }

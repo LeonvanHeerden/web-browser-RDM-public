@@ -323,7 +323,7 @@ func guacParams(c Connection, opts map[string]string, host string, port int, tz 
 			// The drive is a new folder on guacd's machine for this session only. guacd must
 			// never get an empty drive-path: it would share its whole file system.
 			p["drive-name"] = "WRM"
-			p["drive-path"] = "/tmp/wrm-drive-" + randomToken(12)
+			p["drive-path"] = desktopDrivePrefix + randomToken(12)
 			p["create-drive-path"] = "true"
 			p["printer-name"] = "WRM PDF"
 		}
@@ -454,8 +454,9 @@ func guacErrorText(el []string) string {
 }
 
 // guacdCheck tells whether guacd answers (for the admin overview and error messages).
-func guacdCheck() (string, error) {
-	addr := getSetting("guacd_address")
+func guacdCheck() (string, error) { return guacdCheckAt(getSetting("guacd_address")) }
+
+func guacdCheckAt(addr string) (string, error) {
 	conn, err := net.DialTimeout("tcp", addr, 3*time.Second)
 	if err != nil {
 		return "", err
@@ -470,11 +471,32 @@ func guacdCheck() (string, error) {
 	if el[0] != "args" {
 		return "", fmt.Errorf("unexpected answer %q", el[0])
 	}
-	if len(el) > 1 && strings.HasPrefix(el[1], "VERSION_") {
-		return strings.ReplaceAll(strings.TrimPrefix(el[1], "VERSION_"), "_", "."), nil
-	}
-	return "1.0", nil
+	return guacdVersion(el[1:]), nil
 }
+
+// guacdCurrent is what guacdVersion says about guacd 1.6.0 and later.
+const guacdCurrent = "1.6+"
+
+// guacdVersion names the version of guacd by the parameters it accepts for RDP. guacd does
+// not tell its version: the protocol version it sends first is 1.5.0 in 1.5.x and 1.6.0.
+func guacdVersion(args []string) string {
+	v := "1.0"
+	for i, a := range args {
+		if a == "cert-fingerprints" { // new in 1.6.0
+			return guacdCurrent
+		}
+		if p, ok := strings.CutPrefix(a, "VERSION_"); ok && i == 0 {
+			if n := strings.Split(p, "_"); len(n) >= 2 {
+				v = n[0] + "." + n[1]
+			}
+		}
+	}
+	return v
+}
+
+func guacdOutdated(version string) bool { return version != guacdCurrent }
+
+const guacdOldText = "guacd is older than 1.6.0. Versions up to 1.5.5 have a known security hole (CVE-2024-35164: a Telnet server can run code in guacd), and they cannot be told which RDP certificate to accept. Update guacd: with Docker use the image guacamole/guacd:1.6.0; for the container wrm-guacd run the WRM program with -setup-guacd"
 
 // ─── recording ────────────────────────────────────────
 
@@ -653,9 +675,18 @@ func desktopWSHandler(w http.ResponseWriter, r *http.Request) {
 		fail(guacdFailureMessage(err), 512)
 		return
 	}
+	guacdSessions.Add(1)
+	defer guacdSessions.Add(-1)
 	defer gconn.Close()
 	gr := newGuacReader(gconn)
 	params := guacParams(c, opts, target, port, tz)
+	if drive := params["drive-path"]; drive != "" {
+		desktopDrives.Store(drive, true)
+		defer func() {
+			gconn.Close()
+			removeDesktopDrive(drive)
+		}()
+	}
 	sandbox := newDesktopSandbox(c.Protocol, opts)
 	sandbox.maxUpload = int64(settingInt("max_upload_mb")) << 20
 	sandbox.onFile = func(f *desktopFile) { logDesktopFile(r, acc, c, f) }

@@ -733,6 +733,7 @@ func serve(stop <-chan struct{}) int {
 			cleanupAuthSessions()
 			authLinksCleanup()
 			if i%24 == 0 {
+				sweepDesktopDrives()
 				cleanupAuditLog()
 			}
 			time.Sleep(time.Hour)

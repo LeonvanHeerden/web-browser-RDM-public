@@ -50,6 +50,8 @@ type fakeGuacd struct {
 	received []string
 	sizes    []string
 	answer   func(el []string) []byte // extra output for an instruction from the browser
+	newer    []string                 // more parameters it accepts, as a newer guacd does
+	onStart  func(params map[string]string)
 }
 
 func startFakeGuacd(t *testing.T, dialTarget bool) *fakeGuacd {
@@ -79,8 +81,12 @@ func (f *fakeGuacd) serve(c net.Conn, dialTarget bool) {
 	if err != nil || el[0] != "select" {
 		return
 	}
+	f.mu.Lock()
+	newer, onStart := f.newer, f.onStart
+	f.mu.Unlock()
 	names := []string{"VERSION_1_3_0", "hostname", "port", "username", "password", "domain", "security", "ignore-cert", "read-only",
 		"disable-copy", "disable-paste", "enable-drive", "enable-printing", "enable-sftp", "drive-path", "create-drive-path"}
+	names = append(names, newer...)
 	c.Write(guacEncode("args", names...))
 	params := map[string]string{}
 	for {
@@ -105,6 +111,9 @@ func (f *fakeGuacd) serve(c net.Conn, dialTarget bool) {
 	f.mu.Lock()
 	f.params = params
 	f.mu.Unlock()
+	if onStart != nil {
+		onStart(params)
+	}
 	if params["password"] == "wrong" {
 		c.Write(guacEncode("error", "Authentication failure", "769"))
 		return

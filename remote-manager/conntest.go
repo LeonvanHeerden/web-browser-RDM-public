@@ -158,6 +158,9 @@ func apiConnectionTestHandler(w http.ResponseWriter, r *http.Request) {
 				if v, gerr := guacdCheck(); gerr != nil {
 					detail += " · ⚠ guacd (remote desktop proxy) is not reachable at " + getSetting("guacd_address")
 					steps = append(steps, diagStep("guacd", "warn", 0, "guacd is not reachable at "+getSetting("guacd_address"), "Install or start guacd, or fix guacd_address in the settings."))
+				} else if guacdOutdated(v) {
+					detail += " · guacd " + v + " ready"
+					steps = append(steps, diagStep("guacd", "warn", 0, "guacd "+v+" ready", guacdOldText+"."))
 				} else {
 					detail += " · guacd " + v + " ready"
 					steps = append(steps, diagStep("guacd", "ok", 0, "guacd "+v+" ready", ""))
