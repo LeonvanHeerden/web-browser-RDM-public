@@ -21708,7 +21708,7 @@ function voiceToggleDeafen() {
   voice.deafened = !voice.deafened;
   if (voice.deafened) { voice.mutedBeforeDeafen = voice.muted; }
   else voice.muted = voice.mutedBeforeDeafen;
-  voice.peers.forEach(peer => { if (peer.audio) peer.audio.muted = voice.deafened; });
+  voice.peers.forEach(peer => { if (peer.audio) peer.audio.muted = voicePeerSilent(peer.pid); });
   applyMicState(); voiceSendState(); voicePlaySound(voice.deafened ? 'mute' : 'unmute');
   updateVoiceUI();
 }
@@ -21716,7 +21716,7 @@ function voiceToggleDeafen() {
 function voiceForceMute(m) {
   voice.serverMuted = !!m.muted;
   applyMicState(); voiceSendState();
-  showToast(m.muted ? '🔇 ' + t('you_were_muted').replace('{n}', m.by || '') : '🎙 ' + t('you_may_speak'), m.muted ? 'warning' : 'success', 5000);
+  showToast(m.muted ? '🔇 ' + t(m.by ? 'you_were_muted' : 'muted_by_mod').replace('{n}', m.by || '') : '🎙 ' + t('you_may_speak'), m.muted ? 'warning' : 'success', 5000);
   updateVoiceUI();
 }
 
@@ -21763,7 +21763,13 @@ function voiceSyncPeers() {
   if (!voice.active) return;
   const inCall = new Set(collab.participants.filter(p => p.voice).map(p => p.pid));
   [...voice.peers.keys()].forEach(pid => { if (!inCall.has(pid)) voiceClosePeer(pid); });
-  voice.peers.forEach(peer => { if (peer.audio) peer.audio.muted = voice.deafened; });
+  voice.peers.forEach(peer => { if (peer.audio) peer.audio.muted = voicePeerSilent(peer.pid); });
+}
+
+// A participant muted by a moderator is not played, also when their browser goes on sending.
+function voicePeerSilent(pid) {
+  const p = pById(pid);
+  return voice.deafened || !!(p && p.server_muted);
 }
 
 function voiceSendSignal(to, signal) { collabSend({type: 'voice-signal', to, signal}); }
@@ -21821,7 +21827,7 @@ function voiceAttachAudio(peer, stream) {
     peer.audio = a;
   }
   peer.audio.srcObject = stream;
-  peer.audio.muted = voice.deafened;
+  peer.audio.muted = voicePeerSilent(peer.pid);
   const p = pById(peer.pid);
   peer.audio.volume = voiceVolumeFor(p ? p.name : '');
   if (voice.prefs.outputId && typeof peer.audio.setSinkId === 'function') peer.audio.setSinkId(voice.prefs.outputId).catch(() => {});
@@ -21916,7 +21922,7 @@ function startVoiceLoops() {
   voice.levelT = setInterval(() => {
     const speaking = new Set();
     if (voice.localAnalyser && voice.track && voice.track.enabled && rmsOf(voice.localAnalyser) > 0.035) speaking.add(collab.pid);
-    voice.peers.forEach(peer => { if (peer.analyser && !voice.deafened && rmsOf(peer.analyser) > 0.025) speaking.add(peer.pid); });
+    voice.peers.forEach(peer => { if (peer.analyser && !voicePeerSilent(peer.pid) && rmsOf(peer.analyser) > 0.025) speaking.add(peer.pid); });
     const changed = speaking.size !== voice.speaking.size || [...speaking].some(x => !voice.speaking.has(x));
     voice.speaking = speaking;
     if (changed) document.querySelectorAll('.cb-avatar[data-pid], .pp-avatar[data-pid]').forEach(el => el.classList.toggle('speaking', speaking.has(el.dataset.pid)));
