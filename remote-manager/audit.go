@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
@@ -12,6 +13,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -72,39 +74,77 @@ func auditLogRef(r *http.Request, userID int, username, action, target string, d
 // secretKeys are never written to the audit log, whatever a caller passes in.
 var secretKeys = []string{"password", "passwd", "secret", "private_key", "passphrase", "token", "credential", "totp"}
 
+func secretKey(k string) bool {
+	k = strings.ToLower(k)
+	for _, s := range secretKeys {
+		if k == s || strings.HasSuffix(k, "_"+s) || strings.HasPrefix(k, s+"_") {
+			return true
+		}
+	}
+	return false
+}
+
+// urlUser finds the user part of an address: for the web it can be a token by itself.
+var urlUser = regexp.MustCompile(`(?i)\b((?:https?|socks[45]?h?|wss?|ftps?)://)[^/?#\s"'\\]*@|\b([a-z][a-z0-9+.-]*://[^:/?#\s"'\\@]*:)[^/?#\s"'\\]*@`)
+
+// redactDetails returns the details of an entry as plain JSON values without secrets, at any
+// depth: values under a key of secretKeys, passwords in addresses, and both of these in a text
+// that is itself JSON (a setting such as ice_servers).
 func redactDetails(details interface{}) interface{} {
-	redact := func(k string) bool {
-		k = strings.ToLower(k)
-		for _, s := range secretKeys {
-			if k == s || strings.HasSuffix(k, "_"+s) || strings.HasPrefix(k, s+"_") {
-				return true
-			}
-		}
-		return false
+	b, err := json.Marshal(details)
+	if err != nil {
+		return nil
 	}
-	switch d := details.(type) {
+	v, _ := redactJSON(b)
+	return v
+}
+
+func redactJSON(b []byte) (v interface{}, changed bool) {
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.UseNumber()
+	if dec.Decode(&v) != nil {
+		return nil, false
+	}
+	return redactValue(v)
+}
+
+func redactValue(v interface{}) (interface{}, bool) {
+	changed := false
+	switch d := v.(type) {
 	case map[string]interface{}:
-		out := make(map[string]interface{}, len(d))
-		for k, v := range d {
-			if redact(k) {
-				out[k] = "[redacted]"
-			} else {
-				out[k] = v
+		for k, e := range d {
+			_, flag := e.(bool) // true or false is no secret
+			if secretKey(k) && !flag && e != nil {
+				d[k], changed = "[redacted]", true
+			} else if n, c := redactValue(e); c {
+				d[k], changed = n, true
 			}
 		}
-		return out
-	case map[string]string:
-		out := make(map[string]string, len(d))
-		for k, v := range d {
-			if redact(k) {
-				out[k] = "[redacted]"
-			} else {
-				out[k] = v
+	case []interface{}:
+		for i, e := range d {
+			if n, c := redactValue(e); c {
+				d[i], changed = n, true
 			}
 		}
-		return out
+	case string:
+		if t := strings.TrimSpace(d); (strings.HasPrefix(t, "{") || strings.HasPrefix(t, "[")) && json.Valid([]byte(t)) {
+			if n, c := redactJSON([]byte(t)); c {
+				return string(jsonMarshal(n)), true
+			}
+		}
+		if n := redactURLs(d); n != d {
+			return n, true
+		}
 	}
-	return details
+	return v, changed
+}
+
+// redactURLs is narrow on purpose: an audit entry keeps the rest of the text.
+func redactURLs(s string) string {
+	if !strings.Contains(s, "://") {
+		return s
+	}
+	return urlUser.ReplaceAllString(s, "$1$2***@")
 }
 
 func auditEnabled(action string) bool {
@@ -122,7 +162,7 @@ func auditWrite(r *http.Request, userID int, username, action, target string, de
 	det := ""
 	if details != nil {
 		if s, ok := details.(string); ok {
-			det = s
+			det = redactURLs(s)
 		} else if b, err := json.Marshal(redactDetails(details)); err == nil && string(b) != "null" && string(b) != "{}" {
 			det = string(b)
 		}

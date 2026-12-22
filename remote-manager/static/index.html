@@ -5685,13 +5685,15 @@ Object.assign(LANGS.en, {
  "sp_key_separate": "key file (ENCRYPTION_KEY_FILE)",
  "sp_key_next_to_database": "file next to the database",
  "sp_key_environment": "environment variable (ENCRYPTION_KEY)",
+"sp_key_weak": "ENCRYPTION_KEY is shorter than 32 characters or publicly known",
  "sp_key_environment_file": "ENCRYPTION_KEY in the environment file of the service",
  "sp_key_keystore": "wrapped by a key store",
  "sp_key_keystore_plain_left": "key store, but the plain key is still on this server",
  "sp_encryption_key_why": "This key encrypts stored passwords and private keys. Whoever copies the database and a plain key from this server can read them all. With a key store only a wrapped key is on the disk, and the key store logs every use.",
  "sp_encryption_key_fix": "Use a key store (WRM_KEYSTORE, then wrm -keystore-wrap; see the help article \"Key store and encryption key\"), or at least move the key to ENCRYPTION_KEY_FILE outside the data folder, and back it up apart from database backups.",
  "sp_encryption_key_fix_ks": "Use a key store: set WRM_KEYSTORE and run wrm -keystore-wrap (see the help article \"Key store and encryption key\"). Then remove the plain key from this server.",
- "sp_encryption_key_fix_left": "Keep a copy of the plain key offline and remove it from this server; wrm doctor shows where it is.",
+ "sp_encryption_key_fix_weak": "Whoever copies the database can guess this key and read every stored secret. Stop WRM and run wrm -rotate-encryption-key: it creates a random key file and re-encrypts the stored secrets. Then remove ENCRYPTION_KEY from the environment.",
+"sp_encryption_key_fix_left": "Keep a copy of the plain key offline and remove it from this server; wrm doctor shows where it is.",
  "sp_any_origin": "Requests from any website",
  "sp_any_origin_why": "WRM_ALLOW_ANY_ORIGIN=1 turns off the protection against requests from other websites.",
  "sp_any_origin_fix": "Remove WRM_ALLOW_ANY_ORIGIN and restart WRM.",
@@ -5838,13 +5840,15 @@ Object.assign(LANGS.hr, {
  "sp_key_separate": "datoteka s ključem (ENCRYPTION_KEY_FILE)",
  "sp_key_next_to_database": "datoteka pokraj baze",
  "sp_key_environment": "varijabla okruženja (ENCRYPTION_KEY)",
+"sp_key_weak": "ENCRYPTION_KEY je kraći od 32 znaka ili javno poznat",
  "sp_key_environment_file": "ENCRYPTION_KEY u datoteci okruženja servisa",
  "sp_key_keystore": "omotan u spremištu ključeva",
  "sp_key_keystore_plain_left": "spremište ključeva, ali je otvoreni ključ još na ovom serveru",
  "sp_encryption_key_why": "Ovaj ključ šifrira spremljene lozinke i privatne ključeve. Tko s ovog servera kopira bazu i otvoreni ključ, može ih sve pročitati. Uz spremište ključeva na disku je samo omotani ključ, a spremište bilježi svaku upotrebu.",
  "sp_encryption_key_fix": "Koristi spremište ključeva (WRM_KEYSTORE pa wrm -keystore-wrap; vidi članak pomoći „Spremište ključeva i ključ za šifriranje”) ili barem premjesti ključ u ENCRYPTION_KEY_FILE izvan mape s podacima i čuvaj ga odvojeno od backupa baze.",
  "sp_encryption_key_fix_ks": "Koristi spremište ključeva: postavi WRM_KEYSTORE i pokreni wrm -keystore-wrap (vidi članak pomoći „Spremište ključeva i ključ za šifriranje”). Zatim ukloni otvoreni ključ s ovog servera.",
- "sp_encryption_key_fix_left": "Kopiju otvorenog ključa čuvaj izvan mreže i ukloni ga s ovog servera; wrm doctor pokazuje gdje je.",
+ "sp_encryption_key_fix_weak": "Tko kopira bazu može pogoditi ovaj ključ i pročitati sve spremljene tajne. Zaustavi WRM i pokreni wrm -rotate-encryption-key: izradit će datoteku s nasumičnim ključem i ponovno šifrirati spremljene tajne. Zatim ukloni ENCRYPTION_KEY iz okruženja.",
+"sp_encryption_key_fix_left": "Kopiju otvorenog ključa čuvaj izvan mreže i ukloni ga s ovog servera; wrm doctor pokazuje gdje je.",
  "sp_any_origin": "Zahtjevi s bilo koje stranice",
  "sp_any_origin_why": "WRM_ALLOW_ANY_ORIGIN=1 isključuje zaštitu od zahtjeva s drugih web stranica.",
  "sp_any_origin_fix": "Ukloni WRM_ALLOW_ANY_ORIGIN i ponovno pokreni WRM.",
@@ -12033,6 +12037,7 @@ function secCheckInfo(c) {
   }
   let fix = open ? t('sp_' + c.id + '_fix') : '';
   if (c.id === 'encryption_key' && c.value === 'keystore_plain_left') fix = t('sp_encryption_key_fix_left');
+  else if (c.id === 'encryption_key' && c.value === 'weak') fix = t('sp_encryption_key_fix_weak');
   else if (open && c.id === 'encryption_key' && c.value !== 'next_to_database') fix = t('sp_encryption_key_fix_ks');
   return {title: t('sp_' + c.id), value, required: '', why: t('sp_' + c.id + '_why'), fix, canFix: false,
     selfSign: open && (c.id === 'https_listener' || (c.id === 'transport' && c.value === 'http'))};

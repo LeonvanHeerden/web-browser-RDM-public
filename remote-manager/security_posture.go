@@ -319,6 +319,9 @@ func encryptionKeyPosture(li int) postureCheck {
 		if systemServiceActive() {
 			c.Value, c.Status = "environment_file", onServer
 		}
+		if weakEnvironmentKey(k) {
+			c.Value, c.Status = "weak", "warn"
+		}
 	case os.Getenv("ENCRYPTION_KEY_FILE") != "" && k.Path == os.Getenv("ENCRYPTION_KEY_FILE"):
 		c.Value, c.Status = "separate", onServer
 	default:

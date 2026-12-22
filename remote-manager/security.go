@@ -104,6 +104,17 @@ func legacyDeriveKey(key string) []byte {
 	return []byte(key)[:32]
 }
 
+// weakEnvironmentKey: the key comes from an ENCRYPTION_KEY that can be guessed. It is used as it
+// is (no key stretching), a short one is filled up with zeros, and the default of old versions is
+// public. Changing how the key is derived would make existing databases unreadable, so WRM only
+// warns; wrm -rotate-encryption-key replaces the key with a random one.
+func weakEnvironmentKey(k *dataKey) bool {
+	v := os.Getenv("ENCRYPTION_KEY")
+	return k != nil && k.Kind == keyKindEnvironment && v != "" && (len(v) < 32 || v == legacyDefaultEncryptionKey)
+}
+
+const weakKeyFix = "Run wrm -rotate-encryption-key while WRM is stopped: it creates a random key file and re-encrypts the stored secrets. Then remove ENCRYPTION_KEY from the environment"
+
 func keyFromFileContent(b []byte) []byte {
 	s := strings.TrimSpace(string(b))
 	if k, err := hex.DecodeString(s); err == nil && len(k) == 32 {
@@ -118,6 +129,9 @@ func keyFromFileContent(b []byte) []byte {
 func initEncryptionKey() {
 	if err := startEncryptionKey(); err != nil {
 		log.Fatalf("Refusing to start without the encryption key for stored secrets: %v", err)
+	}
+	if weakEnvironmentKey(currentDataKey) {
+		log.Printf("WARNING: ENCRYPTION_KEY is shorter than 32 characters or publicly known: whoever copies the database can guess it and read every stored secret. %s.", weakKeyFix)
 	}
 	finishEncryptedFiles()
 	migrateStoredSecrets()
