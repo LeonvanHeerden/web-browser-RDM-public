@@ -629,61 +629,64 @@ func apiAuthRegisterHandler(w http.ResponseWriter, r *http.Request) {
 	// before creating the account so a bad value never leaves a half-done setup.
 	firstProfile, firstMode, firstCIDRs := "", "", ""
 	if first {
-		profile := strings.TrimSpace(payload.InstallProfile)
-		if profile == "" {
-			profile = inferredInstallProfile()
-		}
-		p, ok := validInstallProfile(profile)
-		if !ok {
-			jsonError(w, "Choose personal or server for the installation profile", 400)
-			return
-		}
-		firstProfile = p
-		if p == installProfilePersonal && !isLoopbackPeer(r.RemoteAddr) {
-			jsonError(w, "The personal profile keeps the main interface on localhost. Open WRM on this computer (localhost) to choose it, or choose the server profile.", 400)
-			return
-		}
-		if p == installProfileServer {
-			mode := strings.TrimSpace(payload.AccessMode)
-			if mode == "" {
-				mode = accessModeAny
+		requested := strings.TrimSpace(payload.InstallProfile)
+		if requested != "" || strings.TrimSpace(payload.AccessMode) != "" || strings.TrimSpace(payload.AccessAllowCIDRs) != "" {
+			profile := requested
+			if profile == "" {
+				profile = inferredInstallProfile()
 			}
-			m, ok := validAccessMode(mode)
+			p, ok := validInstallProfile(profile)
 			if !ok {
-				jsonError(w, "Choose any, allowlist or proxy for the access mode", 400)
+				jsonError(w, "Choose personal or server for the installation profile", 400)
 				return
 			}
-			firstMode = m
-			switch m {
-			case accessModeAllowlist:
-				cidrs := strings.TrimSpace(payload.AccessAllowCIDRs)
-				if cidrs == "" {
-					// Default to the administrator's own address so the first
-					// save cannot lock them out.
-					ip := net.ParseIP(hostOnly(r.RemoteAddr))
-					if ip == nil {
-						jsonError(w, "Enter at least one address or CIDR for the allowlist", 400)
+			firstProfile = p
+			if p == installProfilePersonal && !isLoopbackPeer(r.RemoteAddr) {
+				jsonError(w, "The personal profile keeps the main interface on localhost. Open WRM on this computer (localhost) to choose it, or choose the server profile.", 400)
+				return
+			}
+			if p == installProfileServer {
+				mode := strings.TrimSpace(payload.AccessMode)
+				if mode == "" {
+					mode = accessModeAny
+				}
+				m, ok := validAccessMode(mode)
+				if !ok {
+					jsonError(w, "Choose any, allowlist or proxy for the access mode", 400)
+					return
+				}
+				firstMode = m
+				switch m {
+				case accessModeAllowlist:
+					cidrs := strings.TrimSpace(payload.AccessAllowCIDRs)
+					if cidrs == "" {
+						// Default to the administrator's own address so the first
+						// save cannot lock them out.
+						ip := net.ParseIP(hostOnly(r.RemoteAddr))
+						if ip == nil {
+							jsonError(w, "Enter at least one address or CIDR for the allowlist", 400)
+							return
+						}
+						if ip.To4() != nil {
+							cidrs = ip.To4().String() + "/32"
+						} else {
+							cidrs = ip.String() + "/128"
+						}
+					}
+					if err := accessAllowlistCoversPeer(cidrs, r.RemoteAddr); err != nil {
+						jsonError(w, err.Error(), 400)
 						return
 					}
-					if ip.To4() != nil {
-						cidrs = ip.To4().String() + "/32"
-					} else {
-						cidrs = ip.String() + "/128"
+					firstCIDRs = cidrs
+				case accessModeProxy:
+					if !proxiedTrustReady() {
+						jsonError(w, "Proxy access mode needs a non-empty WRM_TRUSTED_PROXIES list (not WRM_TRUST_PROXY=1 trust-any); set it and restart WRM first.", 400)
+						return
 					}
-				}
-				if err := accessAllowlistCoversPeer(cidrs, r.RemoteAddr); err != nil {
-					jsonError(w, err.Error(), 400)
-					return
-				}
-				firstCIDRs = cidrs
-			case accessModeProxy:
-				if !proxiedTrustReady() {
-					jsonError(w, "Proxy access mode needs a non-empty WRM_TRUSTED_PROXIES list (not WRM_TRUST_PROXY=1 trust-any); set it and restart WRM first.", 400)
-					return
-				}
-				if !isTrustedProxyAddr(r.RemoteAddr) {
-					jsonError(w, "This connection does not come from WRM_TRUSTED_PROXIES; proxy mode would lock you out", 400)
-					return
+					if !isTrustedProxyAddr(r.RemoteAddr) {
+						jsonError(w, "This connection does not come from WRM_TRUSTED_PROXIES; proxy mode would lock you out", 400)
+						return
+					}
 				}
 			}
 		}

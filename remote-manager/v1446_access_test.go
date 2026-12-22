@@ -788,6 +788,7 @@ func TestV1446LevelPlanAccessMode(t *testing.T) {
 	keepSecuritySettings(t)
 	withTrustedProxies(t, "", false)
 	setSetting("security_level", "home")
+	setSetting("install_profile", "server")
 	setSetting("access_mode", "any")
 	setSetting("access_allow_cidrs", "")
 	plan := planLevelChange("business", httptest.NewRequest("GET", "/", nil), 0)
