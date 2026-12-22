@@ -958,6 +958,9 @@ func (c itemCtx) openInstall() (gitInstall, *deploySession, error) {
 	if err != nil || conn.UserID != c.run.UserID || !isSSHProtocol(conn) {
 		return in, nil, fmt.Errorf("connection not found")
 	}
+	if _, err := jitAllows(c.run.UserID, conn.ID, "git_run"); err != nil {
+		return in, nil, err
+	}
 	c.step("connect")
 	cl, err := dialSSH(conn, nil)
 	if err != nil {
@@ -1454,6 +1457,9 @@ func (run *gitRun) restartItem(it *gitRunItem) error {
 	if err != nil || conn.UserID != run.UserID || !isSSHProtocol(conn) {
 		return fmt.Errorf("connection not found")
 	}
+	if _, err := jitAllows(run.UserID, conn.ID, "git_run"); err != nil {
+		return err
+	}
 	units := it.Units
 	if len(units) == 0 {
 		return fmt.Errorf("no units to restart")
@@ -1766,6 +1772,9 @@ func apiGitDeploy(w http.ResponseWriter, r *http.Request, userID int, rest strin
 		conn, err := loadConnection(list[0].ConnID)
 		if err != nil || conn.UserID != userID {
 			jsonError(w, "Connection not found", 404)
+			return true
+		}
+		if _, ok := jitRequire(w, r, userID, conn.ID, "git"); !ok {
 			return true
 		}
 		cl, err := dialSSH(conn, nil)

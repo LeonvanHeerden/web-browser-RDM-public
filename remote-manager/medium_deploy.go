@@ -1421,6 +1421,9 @@ var mdOpenHost = func(uid int, cfg *mdConfig, server string, fn func(mdHost, str
 	if err != nil || conn.UserID != uid || !isSSHProtocol(conn) {
 		return fmt.Errorf("the connection linked to %s is not available", server)
 	}
+	if _, err := jitAllows(uid, conn.ID, "medium"); err != nil {
+		return err
+	}
 	p, err := acquireSFTP(conn)
 	if err != nil {
 		return fmt.Errorf("cannot log in to %s: %v", conn.Name, err)

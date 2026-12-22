@@ -63,13 +63,13 @@ func TestV1424DesktopClipboardAndFileDefaults(t *testing.T) {
 	if !desktopClientOpAllowed("clipboard") {
 		t.Fatal("desktop clipboard still blocked after administrator opt-in")
 	}
-	p = guacParams(c, nil, "10.0.0.1", 3389, "UTC")
+	p = guacParams(c, map[string]string{"clipboard": "false"}, "10.0.0.1", 3389, "UTC")
 	if p["disable-copy"] != "true" || p["disable-paste"] != "true" {
-		t.Fatal("connection without its own clipboard opt-in got clipboard access")
+		t.Fatal("connection with its clipboard switch off got clipboard access")
 	}
 	p = guacParams(c, map[string]string{"clipboard": "true"}, "10.0.0.1", 3389, "UTC")
 	if p["disable-copy"] != "" || p["disable-paste"] != "" {
-		t.Fatalf("double opt-in did not enable clipboard: %v", p)
+		t.Fatalf("setting and connection switch did not enable clipboard: %v", p)
 	}
 	p = guacParams(Connection{Protocol: "VNC"}, map[string]string{"clipboard": "true"}, "10.0.0.1", 5900, "UTC")
 	if p["disable-copy"] != "" || p["disable-paste"] != "" {

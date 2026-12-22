@@ -480,6 +480,16 @@ func decodePreviousKeys(key []byte, enc string) ([][]byte, error) {
 
 // writeKeyFile creates path (replacing a leftover) with the access of like, and syncs it.
 func writeKeyFile(path string, data []byte, like string) error {
+	return writeSyncedFile(path, data, like, copyFileAccess)
+}
+
+// writeNewKeyFile is writeKeyFile for a key that replaces no file: readable only by the
+// account that owns the database.
+func writeNewKeyFile(path string, data []byte, dbPath string) error {
+	return writeSyncedFile(path, data, dbPath, copyFileOwner)
+}
+
+func writeSyncedFile(path string, data []byte, like string, copyAccess func(src, dst string) error) error {
 	if err := os.Remove(path); err != nil && !os.IsNotExist(err) { // #nosec G703 -- leftover of an earlier run next to the key file
 		return err
 	}
@@ -496,7 +506,7 @@ func writeKeyFile(path string, data []byte, like string) error {
 	}
 	if err == nil {
 		if _, serr := os.Stat(like); serr == nil { // #nosec G703 -- key or database file of this installation
-			err = copyFileAccess(like, path)
+			err = copyAccess(like, path)
 		}
 	}
 	if err == nil {
@@ -671,16 +681,16 @@ func rotateEncryptionKeyCLI(out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	like := target
+	like, write := target, writeKeyFile
 	if _, err := os.Stat(target); err == nil { // #nosec G703 -- key file of this installation
 		if err := checkReplaceable(target); err != nil {
 			return fmt.Errorf("the key file %s cannot be replaced, nothing was changed: %w. Mount its folder writable for this command, or move the key to a file WRM can write", target, err)
 		}
 	} else {
-		like = dbPath
+		like, write = dbPath, writeNewKeyFile
 	}
 	next := target + keyFileNextSuffix
-	if err := writeKeyFile(next, data, like); err != nil {
+	if err := write(next, data, like); err != nil {
 		return fmt.Errorf("the new key could not be written to %s, nothing was changed: %w", next, err)
 	}
 	drop := func() { os.Remove(next) } // #nosec G703 -- file written above, not used by the database

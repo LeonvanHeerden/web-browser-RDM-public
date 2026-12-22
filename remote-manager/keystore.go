@@ -552,6 +552,8 @@ func plainKeyLeftovers(key []byte) []string {
 // currentDataKey is the key loaded at start (kind and place, for the posture page).
 var currentDataKey *dataKey
 
+func keystoreInUse() bool { return currentDataKey != nil && currentDataKey.Kind == keyKindKeystore }
+
 // startEncryptionKey loads or creates the data key at start. Every error means "do not start".
 func startEncryptionKey() error {
 	check, err := readInternalSetting(context.Background(), db, keyCheckSetting)
@@ -651,13 +653,13 @@ func keystoreWrapCLI(out io.Writer) error {
 	if err != nil {
 		return fmt.Errorf("the key store did not wrap the key: %w", err)
 	}
-	like := c.Wrapped
+	like, write := c.Wrapped, writeKeyFile
 	if _, err := os.Stat(like); err != nil { // #nosec G703 -- wrapped key file path
-		like = dbPath
+		like, write = dbPath, writeNewKeyFile
 	}
 	target := followLink(c.Wrapped)
 	next := target + ".new"
-	if err := writeKeyFile(next, data, like); err != nil {
+	if err := write(next, data, like); err != nil {
 		return err
 	}
 	// The round trip uses what is on the disk now, so a truncated or changed file is found

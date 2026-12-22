@@ -496,8 +496,10 @@ func shareHasConnection(share ShareLink, connID int) bool {
 }
 
 type connAccess struct {
-	UserID int          // signed-in user (0 for guests)
-	Share  *ShareAccess // nil when the user owns the connection
+	UserID    int          // signed-in user (0 for guests)
+	Share     *ShareAccess // nil when the user owns the connection
+	GrantID   int          // approved just-in-time grant used for this access (0 = none/not protected)
+	SessionID int          // sign-in session id, when known (for the SSH certificate key id)
 }
 
 func (a *connAccess) actor() (int, string) {
@@ -510,13 +512,39 @@ func (a *connAccess) actor() (int, string) {
 	return a.UserID, usernameOf(a.UserID)
 }
 
+// caActor returns the WRM user and session the SSH certificate (WRM_CA) is issued for.
+func (a *connAccess) caActor(sessionID string) *sshCAActor {
+	uid, name := a.actor()
+	if sessionID == "" {
+		if a.SessionID > 0 {
+			sessionID = "s" + strconv.Itoa(a.SessionID)
+		} else {
+			sessionID = "session"
+		}
+	}
+	// Shared sessions never get port forwarding in the certificate: tunnels stay with the owner.
+	act := &sshCAActor{UserID: uid, Username: name, SessionID: sessionID}
+	if a.Share != nil {
+		act.Tunnels, act.TunnelsSet = false, true
+	}
+	return act
+}
+
+// withConnection attaches the acting user to a connection loaded after authorizeConnection.
+func (a *connAccess) withConnection(c Connection, sessionID string) Connection {
+	c.caActor = a.caActor(sessionID)
+	return c
+}
+
 // authorizeConnection checks that the request may use the connection for perm. Owners of
 // the connection may do everything; others need a share_token whose role allows perm.
 func authorizeConnection(r *http.Request, connID int, perm string) (*connAccess, int, string) {
 	if connID <= 0 {
 		return nil, 404, "Connection not found"
 	}
+	sessionID := 0
 	if session, err := lookupSession(r); err == nil {
+		sessionID = session.ID
 		if session.Restricted != "" {
 			return nil, 403, restrictedMessage(session.Restricted)
 		}
@@ -528,7 +556,15 @@ func authorizeConnection(r *http.Request, connID int, perm string) (*connAccess,
 			return nil, 403, "Security auditors cannot open connections"
 		}
 		if userOwnsConnection(connID, userID) {
-			return &connAccess{UserID: userID}, 0, ""
+			grantID, jerr := jitCheckReq(r, userID, connID, perm)
+			if jerr != nil {
+				code := 403
+				if je, ok := jerr.(*jitError); ok && je.code > 0 {
+					code = je.code
+				}
+				return nil, code, jerr.Error()
+			}
+			return &connAccess{UserID: userID, GrantID: grantID, SessionID: sessionID}, 0, ""
 		}
 	}
 	shareID := strings.TrimSpace(r.URL.Query().Get("share_id"))
@@ -547,7 +583,15 @@ func authorizeConnection(r *http.Request, connID int, perm string) (*connAccess,
 		if !roleCan(sa.Role, perm) {
 			return nil, 403, fmt.Sprintf("Your role in this share (%s) does not allow this action", sa.Role)
 		}
-		return &connAccess{UserID: sa.UserID, Share: sa}, 0, ""
+		grantID, jerr := jitCheckReq(r, sa.UserID, connID, perm)
+		if jerr != nil {
+			code := 403
+			if je, ok := jerr.(*jitError); ok && je.code > 0 {
+				code = je.code
+			}
+			return nil, code, jerr.Error()
+		}
+		return &connAccess{UserID: sa.UserID, Share: sa, GrantID: grantID, SessionID: sessionID}, 0, ""
 	}
 	token := strings.TrimSpace(r.URL.Query().Get("share_token"))
 	if token == "" {
@@ -563,7 +607,15 @@ func authorizeConnection(r *http.Request, connID int, perm string) (*connAccess,
 	if !roleCan(sa.Role, perm) {
 		return nil, 403, fmt.Sprintf("Your role in this share (%s) does not allow this action", sa.Role)
 	}
-	return &connAccess{UserID: sa.UserID, Share: sa}, 0, ""
+	grantID, jerr := jitCheckReq(r, sa.UserID, connID, perm)
+	if jerr != nil {
+		code := 403
+		if je, ok := jerr.(*jitError); ok && je.code > 0 {
+			code = je.code
+		}
+		return nil, code, jerr.Error()
+	}
+	return &connAccess{UserID: sa.UserID, Share: sa, GrantID: grantID, SessionID: sessionID}, 0, ""
 }
 
 // ─── PARTICIPANT RECORDS ─────────────────────────────

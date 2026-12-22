@@ -1,0 +1,63 @@
+---
+id: backups
+title: Zaštićeni backupovi i vraćanje
+section: Administracija
+order: 171
+summary: Šifrirane kopije WRM baze koje preuzeti poslužitelj ne može ni pročitati ni obrisati, i kako ih vratiti.
+keywords: backup, sigurnosna kopija, vraćanje, probno vraćanje, oporavak od katastrofe, ransomware, s3, object lock, nepromjenjivo, compliance, age, age-keygen, šifriranje, privatni ključ, zadržavanje, raspored, baza, restore, restore test, disaster recovery, immutable, retention, snapshot
+ui: #modal-admin
+open: admin:backups
+admin: true
+---
+**Administracija → Backupovi**.
+
+WRM može svakih nekoliko minuta kopirati svoju bazu u S3 storage. Kopije prežive i kad netko preuzme WRM poslužitelj:
+- **šifrirane** su za ključ koji WRM nema, pa WRM može pisati backupove, ali ne može čitati stare,
+- **zaključane** su kroz S3 Object Lock u načinu compliance, pa ih nitko ne može obrisati prije zadanog datuma.
+
+Isključeno je dok to ne postavite.
+
+## Postavljanje
+1. **Napravite par ključeva na drugom računalu** (ne na WRM poslužitelju) alatom [age](https://github.com/FiloSottile/age): `age-keygen -o identity.txt`. Ispisuje javni ključ, `age1…` (kod novijih verzija alata age dugačak je oko 2.000 znakova; kopirajte ga cijelog). Datoteku `identity.txt` čuvajte offline na dva mjesta. **Bez nje se nijedan backup više ne može otvoriti.** Za drugu osobu napravite drugi par; za vraćanje je dovoljan bilo koji od ključeva.
+2. **Napravite bucket** s uključenim *verzioniranjem* i *Object Lockom*. Većina pružatelja Object Lock dopušta samo pri izradi bucketa. Dodajte lifecycle pravilo koje briše stare verzije nakon isteka zaključavanja, jer WRM nikad ne briše backup.
+3. **Napravite ključ storagea koji smije samo pisati** u taj bucket: `s3:PutObject`, `s3:PutObjectRetention` i `s3:GetBucketObjectLockConfiguration`, bez ičega što briše.
+4. U WRM-u kao administrator dodajte bucket pod **Storages**.
+5. Otvorite **Administracija → Backupovi**, odaberite storage, zalijepite javni ključ, uključite **Zaštićeni backupovi** i pritisnite **Spremi i provjeri storage**. WRM traži potvrdu da ste to vi, provjeri bucket i pokrene prvi backup.
+
+Gotova pravila za bucket i ključ su u docs/DISASTER-RECOVERY.md na GitHubu.
+
+## Što znače provjere
+Iste četiri provjere su i na stranici Sigurnost:
+- **Backup WRM-a:** kad je spremljena zadnja kopija. Upozorava kad je starija od dva intervala.
+- **Backupovi se odavde ne mogu obrisati:** WRM pri spremanju i jednom dnevno zapiše mali probni objekt i pokuša ga obrisati. Dobar odgovor je odbijanje. *Može sakriti backupove* znači da ključ može staviti oznaku brisanja preko backupa: zaključana verzija je i dalje ondje, ali izgleda obrisano.
+- **Backupovi su nepromjenjivi:** bucket ima Object Lock.
+- **Probno vraćanje:** zadnja uspješna proba koja je ovdje prijavljena.
+
+Kad dva backupa zaredom ne uspiju, administratori dobiju sigurnosno upozorenje.
+
+## Ključ za šifriranje
+Spremljene lozinke i ključevi u bazi šifrirani su WRM-ovim vlastitim ključem (`remote_manager.db.key`, `keys/wrm.key` ili `ENCRYPTION_KEY`). **Uključi ključ za šifriranje** određuje tko ih može pročitati nakon vraćanja:
+- **Isključeno (zadano):** backup ga ne sadrži. Kopiju ključa čuvajte na drugom mjestu; za vraćanje trebaju oba.
+- **Uključeno:** sam age privatni ključ vraća sve, pa onaj tko dođe do njega može pročitati svaku spremljenu lozinku.
+
+## Isprobajte vraćanje
+Na zasebnom računalu koje ima `identity.txt` i preuzeti backup:
+`wrm -restore-test BACKUP.wrmbak.age -age-identity identity.txt > report.json`
+
+Vraća u privremenu mapu, provjerava SHA-256, SQLite datoteku i revizijski zapis, briše kopiju i piše izvještaj. Za provjeru sadržaja novijih zapisa revizije treba i ključ za šifriranje (iz backupa ili `ENCRYPTION_KEY_FILE`). Bez njega izvještaj kaže da oni **nisu provjereni**.
+
+**Napravi token za izvještaje** tom računalu omogućuje slanje izvještaja u WRM. Token se prikazuje jednom i ne služi ni za što drugo.
+
+## Vraćanje
+1. Instalirajte istu ili noviju verziju WRM-a i **zaustavite ga**.
+2. Preuzmite željeni backup. Za to koristite vlastiti račun, a ne WRM-ov ključ koji smije samo pisati.
+3. `wrm -restore BACKUP.wrmbak.age -age-identity identity.txt -data-dir DIR`, gdje je `DIR` mapa s podacima WRM-a. Ako ondje već postoji baza, dodajte `-force`; stara ostaje sačuvana pokraj nove.
+4. Ako ključ za šifriranje nije bio u backupu, stavite svoju kopiju onamo gdje naredba kaže.
+5. Pokrenite WRM, prijavite se i pogledajte stranicu Sigurnost.
+
+Naredba odbija raditi dok je WRM pokrenut i ne mijenja ništa kad neka provjera ne prođe.
+
+## Dobro je znati
+- Svaka je kopija potpuna, pa je zauzeće otprilike: veličina × kopija dnevno × dana zaključavanja. Stranica pokazuje procjenu. Najviše pomaže duži interval.
+- Snimke i datoteke addona nisu u backupu, samo baza.
+- Nakon preuzimanja poslužitelja vjerujte samo kopijama od prije toga: napadač i dalje može pisati nove, ali stare ne može dirati.

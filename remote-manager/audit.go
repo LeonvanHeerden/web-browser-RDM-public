@@ -488,6 +488,8 @@ type auditVerifyResult struct {
 	FirstID  int    `json:"first_id"`
 	LastID   int    `json:"last_id"`
 	Unsigned int    `json:"unsigned"` // entries written without a hash (before v10.1)
+	Keyed    int    `json:"-"`        // entries whose hash needs the installation's encryption key
+	Head     string `json:"-"`        // hash of the last entry
 	BrokenAt int    `json:"broken_at,omitempty"`
 	Reason   string `json:"reason,omitempty"`
 }
@@ -498,12 +500,19 @@ func verifyAuditChain() auditVerifyResult {
 	return verifyAuditChainIn(context.Background(), db, encryptionKey)
 }
 
+// verifyAuditChainIn checks the chain of any database (a restored backup). Without a key the
+// links between all entries and the older, unkeyed hashes are still checked; the caller must
+// say that the Keyed entries themselves were not.
 func verifyAuditChainIn(ctx context.Context, d dbHandle, dataKey []byte) auditVerifyResult {
 	res := auditVerifyResult{OK: true}
-	// Read before the rows: the ranges of the signing keys used before a key rotation.
-	earlier, err := loadAuditChainKeys(ctx, d, dataKey)
-	if err != nil {
-		return auditVerifyResult{Reason: "the signing keys of the entries before a key rotation cannot be read: " + err.Error()}
+	haveKey := len(dataKey) > 0
+	var earlier []auditChainKey
+	if haveKey {
+		// Read before the rows: the ranges of the signing keys used before a key rotation.
+		var err error
+		if earlier, err = loadAuditChainKeys(ctx, d, dataKey); err != nil {
+			return auditVerifyResult{Reason: "the signing keys of the entries before a key rotation cannot be read: " + err.Error()}
+		}
 	}
 	current := auditChainKeyOf(dataKey)
 	rows, err := d.QueryContext(ctx, `SELECT id, ts, user_id, username, ip, action, target, details, conn_id, session_id, prev_hash, hash
@@ -544,6 +553,11 @@ func verifyAuditChainIn(ctx context.Context, d dbHandle, dataKey []byte) auditVe
 		want := ""
 		switch {
 		case strings.HasPrefix(h, "h2:"):
+			res.Keyed++
+			if !haveKey {
+				want = h
+				break
+			}
 			key := current
 			if part < len(earlier) {
 				key = earlier[part].key
@@ -560,7 +574,7 @@ func verifyAuditChainIn(ctx context.Context, d dbHandle, dataKey []byte) auditVe
 		started = true
 		prevHash = h
 		res.Checked++
-		res.LastID = id
+		res.LastID, res.Head = id, h
 	}
 	if err := rows.Err(); err != nil {
 		return auditVerifyResult{Reason: err.Error()}

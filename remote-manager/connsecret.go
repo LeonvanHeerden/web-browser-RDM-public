@@ -74,6 +74,9 @@ func connectionSecretOf(c Connection, userID int) (connSecret, error) {
 		// The key is a file of the WRM server: name it, never read it for the browser.
 		out.KeyPath, out.Source = c.KeyPath, "server_key"
 		out.Password = c.Password
+	case "WRM_CA":
+		// The key pair and certificate exist only in memory at dial time.
+		out.Source = "wrm_ca"
 	default:
 		out.Password, out.PrivateKey = c.Password, c.PrivateKey
 	}
@@ -91,6 +94,9 @@ func derefInt(p *int) int {
 func connectionSecretHandler(w http.ResponseWriter, r *http.Request, userID int, cur Connection) {
 	if r.Method != http.MethodPost {
 		jsonError(w, "Method not allowed", 405)
+		return
+	}
+	if _, ok := jitRequire(w, r, userID, cur.ID, "secret"); !ok {
 		return
 	}
 	var in struct {
@@ -192,6 +198,9 @@ func connectionNameFromHostnameHandler(w http.ResponseWriter, r *http.Request, u
 	c, err := loadConnection(id)
 	if err != nil || c.UserID != userID {
 		jsonError(w, "Not found", 404)
+		return
+	}
+	if _, ok := jitRequire(w, r, userID, c.ID, "hostname"); !ok {
 		return
 	}
 	h, err := serverHostname(c)

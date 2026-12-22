@@ -1,6 +1,91 @@
-## Web Remote Manager PRO v14.46.0 - Access model: personal installs and server access modes
+## Web Remote Manager PRO v14.51.0 - Device trust: only managed devices may sign in
 
 ### Added
+
+- **Accept only these values:** an OpenID Connect provider can now require its authentication context instead of accepting any second factor. With Microsoft Entra, a Conditional Access policy on that context can demand a compliant device, so that only managed devices sign in to WRM. If you already list an authentication context to limit devices, **turn this option on**. Without it WRM also accepts a second factor in place of the context, when the provider reports one (Microsoft Entra v2.0 tokens normally do not).
+- **Security posture `device_trust`:** shows whether directory sign-in is limited this way or WRM is reachable only through its access proxy. A hint on Home and Business, a warning on Enterprise.
+- **Help:** *Device trust (managed devices only)* in English and Croatian, with the Microsoft Entra steps and the zero-trust proxy alternative.
+
+### Upgrade
+
+Use WRM's update action or replace the executable/container with the matching [v14.51.0](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.51.0) download. See [UPGRADING](docs/UPGRADING.md): additive column `oidc_providers.require_context` (default 0), so existing providers accept the same sign-ins as before until you turn the option on.
+
+[Full changelog](CHANGELOG.md)
+
+## Included from v14.50.0 - Clipboard and file transfer switches for remote desktops
+
+#### Added
+
+- **Clipboard switch per connection:** RDP, VNC and Telnet connections have a Clipboard switch in the connection dialog and in the desktop toolbar. The clipboard works when both the administrator's setting and the connection's switch are on.
+- **File transfer over RDP:** with `desktop_file_transfer` and the connection's *File transfer* option on, the session gets a drive for files and a PDF printer. Transfers are logged with size and SHA-256.
+
+#### Changed
+
+- **Upgraded installations get their clipboard back.** Since v14.24.0 the desktop clipboard was off unless an administrator turned it on. The first start of this version turns it on once when the database already has connections and nobody stored a value. Business and Enterprise levels, a stored value and `WRM_DESKTOP_CLIPBOARD` are respected. New installations start with it off.
+- **The server enforces both switches** in both directions, for owners, team members and share guests, also when a modified browser sends the data anyway.
+
+#### Upgrade
+
+Use WRM's update action or replace the executable/container with the matching [v14.50.0](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.50.0) download. See [UPGRADING](docs/UPGRADING.md) for who keeps the clipboard. To keep it off, set `WRM_DESKTOP_CLIPBOARD=0` before the upgrade or turn it off in Security policies afterwards. No schema change.
+
+[Full changelog](CHANGELOG.md)
+
+## Included from v14.49.0 - Protected backups
+
+#### Added
+
+- **Encrypted, immutable copies of the WRM database (access platform A3a):** **Admin panel → Backups** stores a copy every 15 minutes (5–1440) and once a day in an S3-compatible bucket. Copies are encrypted with [age](https://github.com/FiloSottile/age) for a public key you enter; the private key never touches WRM, so whoever takes over the WRM server cannot read old backups. They are written with S3 Object Lock in compliance mode, so nobody can delete them before their date.
+- **WRM checks its own limits:** it tries to delete a probe object when you save and once a day, and reads the bucket's Object Lock configuration. A storage key that can delete or hide backups shows up on the Security page.
+- **Restore and restore test on the command line:** `wrm -restore` and `wrm -restore-test` verify the checksum, the database and the audit log. There is no restore over the web. An isolated computer can report its restore tests back with a token that can do nothing else.
+- **Security posture:** missing backups, deletable backups, a bucket without Object Lock and no successful restore test for 35 days. Two failed backups in a row raise a security alert.
+- **Guide:** [Disaster recovery](docs/DISASTER-RECOVERY.md) with bucket setup, ready-made policies and restore steps; help article *Protected backups and restore* in English and Croatian.
+
+#### Fixed
+
+- Desktop recordings no longer end up corrupt when a session ends while guacd is still sending.
+- Sessions open at shutdown are stored as ended instead of staying "active"; a terminal ended by an administrator is stored as "killed", not "lost".
+
+#### Upgrade
+
+Use WRM's update action or replace the executable/container with the matching [v14.49.0](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.49.0) download. See [UPGRADING](docs/UPGRADING.md): additive tables `backup_runs` and `backup_restore_tests`; `backup_enabled=0`, so nothing is copied anywhere until you set it up.
+
+[Full changelog](CHANGELOG.md)
+
+## Included from v14.48.0 - WRM as SSH certificate authority (WRM CA)
+
+#### Added
+
+- **WRM as SSH certificate authority (access platform A2):** **Admin panel → SSH CA** creates an ed25519 CA key on the server (private key encrypted at rest with the WRM key, never returned by an API or written to logs), rotates it with overlap (new active key, previous one stays trusted), retires old trusted keys, and returns the `TrustedUserCAKeys` text for active and trusted keys and an OpenSSH KRL that revokes every serial issued by retired keys plus explicitly revoked serials. Create, rotate, retire, revoke, install and test login require an administrator and step-up.
+- **Short-lived SSH certificates (`WRM_CA`):** connections and jump hosts using login **WRM SSH certificate (WRM CA)** keep no static password or key. At dial time WRM generates an ed25519 key pair in memory and signs an OpenSSH user certificate with the active CA key: KeyId `wrm:<username>:<session or job id>` for people and `wrm-ai:<username>:<session id>` for AI/MCP, principals expanded from `ssh_ca_principals`, `permit-pty` always, `permit-port-forwarding` only when tunnels are allowed for that user, never agent/X11/user-rc forwarding, optional `source-address` critical option. Existing password, key, external certificate and opkssh logins keep working unchanged.
+- **Settings (safe defaults):** `ssh_ca_enabled` (`0`), `ssh_ca_ttl_seconds` (`300`, 60–3600), `ssh_ca_principals` (`{conn_user}`; templates `{conn_user}`, `{wrm_user}`, `{team:<name>}` and literal text), `ssh_ca_source_address` (empty). Forced with `WRM_<KEY>`.
+- **Install helper and test login:** previews the exact commands, writes `/etc/ssh/wrm_user_ca.pub` and the `/etc/ssh/sshd_config.d/50-wrm-ca.conf` drop-in (or a marked block in `/etc/ssh/sshd_config` when there is no `Include`), runs `sshd -t` and only then reloads sshd; on failure it restores the previous files. **Test login with WRM CA** connects once with `WRM_CA` before the connection is switched.
+- **Audit, posture and help:** audit actions `ssh_ca.create`, `ssh_ca.rotate`, `ssh_ca.retire`, `ssh_ca.issue` (serial, key ID, principals, connection, validity, CA fingerprint), `ssh_ca.install`/`_failed`, `ssh_ca.test_login`/`_failed`, `ssh_ca.revoke`. Posture `ssh_static_secrets` counts SSH/SFTP connections that still use a static login when the CA is enabled (Business and Enterprise). Admin → SSH CA tab and connection dialog option in English and Croatian; help article *SSH certificate authority (WRM CA)* (en/hr), README, SECURITY.md, ARCHITECTURE.md and docs/UPGRADING.md.
+
+#### Upgrade
+
+Use WRM's update action or replace the executable/container with the matching [v14.48.0](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.48.0) download. See [UPGRADING](docs/UPGRADING.md): additive tables `ssh_ca_keys` and `ssh_ca_revocations`; `ssh_ca_enabled=0` and no CA key exists after upgrade, so all existing logins keep working until a CA key is created and a connection is switched to `WRM_CA`.
+
+[Full changelog](CHANGELOG.md)
+
+## Included from v14.47.0 - Just-in-time access for people
+
+#### Added
+
+- **Access rules (`jit_enabled=0` by default):** an administrator defines rules on a connection, a folder subtree or a tag (`env:prod`). A rule chooses approvers (`operators`, `admins` or `teams:<names>`), maximum/default minutes (15–1440 / 1–1440), whether a reason is required and whether the connection owner is covered too (`applies_to_owner`). **Admin panel → Just-in-time access** edits rules and previews every covered connection. Off by default, so an upgrade changes nothing.
+- **Requests, grants and approvals:** protected connections show a lock in the tree. A person requests access with duration, reason and an optional ticket; approvers see waiting requests in the inbox (top-bar badge, `/?access=<id>`, `GET /api/access/pending`) with the requester's recent requests and approve, deny or revoke. Requesters can cancel a pending request or revoke their active grant. Nobody can approve their own request, also not an administrator. Approval, revocation and rule changes require step-up when it is on. Active grants show in the account menu with a countdown.
+- **Expiry and revoke end live sessions:** a 30-second loop marks expired grants (`access.expire`), sends a 10-minute warning (`access.expiring`) and closes only the terminals, desktops, file pools, tunnels and AI sessions recorded with that grant's `grant_id`; revocation closes them immediately. The first use of a grant per connection is audited (`access.use`). Unrelated sessions of the same connection stay open.
+- **Break-glass and lockdown:** a break-glass administrator may open a protected connection only after confirming a reason; the bypass is audited (`access.break_glass`), raises a `security.alert` (`access_break_glass`) and notifies administrators. Lockdown refuses new requests and approvals.
+- **Posture, notifications and help:** on Business and Enterprise the posture check `jit_production` counts connections tagged `env:prod` or `env:production` not covered by a rule. Notifications `access.requested`, `access.decided`, `access.expiring`; audit actions `access.rule_set`, `access.rule_delete`, `access.request`, `access.approve`, `access.deny`, `access.cancel`, `access.revoke`, `access.expire`, `access.use`, `access.break_glass`. Help article `access-requests` (English and Croatian).
+
+#### Upgrade
+
+Use WRM's update action or replace the executable/container with the matching [v14.47.0](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.47.0) download. See [UPGRADING](docs/UPGRADING.md): additive tables `access_rules` and `access_requests`, additive column `terminal_sessions.grant_id` (default 0); `jit_enabled` defaults to `0`, so nothing changes until an administrator turns JIT on and adds rules.
+
+[Full changelog](CHANGELOG.md)
+
+## Included from v14.46.0 - Access model: personal installs and server access modes
+
+#### Added
 
 - **Installation profile (`install_profile`):** the first-run wizard asks **personal** or **server**; existing installations infer server when `LISTEN_ADDR` is not loopback, otherwise personal. A personal profile keeps the main interface on localhost (same port).
 - **Personal share listener (`share_listen_addr`):** optional HTTPS-only listener that serves only share routes (share page, guest sign-in, share WebSockets, share file routes and the static files they need) and answers 404 for everything else, even with an administrator session cookie. The share dialog shows its address and offers to turn it on.
@@ -8,7 +93,7 @@
 - **Cloudflare Access verification:** in proxy mode with `cf_access_team_domain` and `cf_access_aud`, every request must carry a valid `Cf-Access-Jwt-Assertion` signed by the team's JWKS (`https://<team>/cdn-cgi/access/certs`) with matching audience, issuer, expiry and not-before; tokens are never logged or echoed. Optional `cf_access_email_login` signs in only through an explicitly verified linked OIDC identity, never an unverified e-mail.
 - **Security posture:** new checks for installation profile, share listener, access mode, allowlist, proxy access and Cloudflare Access verification. Business and Enterprise require allowlist or proxy for server installs; an unconfigured path is recorded as a deviation instead of locking administrators out.
 
-### Upgrade
+#### Upgrade
 
 Use WRM's update action or replace the executable/container with the matching [v14.46.0](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.46.0) download. See [UPGRADING](docs/UPGRADING.md): defaults are unchanged; existing installations infer their profile and keep `access_mode=any` until you choose a mode. Additive database column `user_identities.email_verified`.
 

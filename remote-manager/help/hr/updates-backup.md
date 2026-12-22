@@ -13,6 +13,8 @@ admin: true
 Kliknite verziju u gornjoj traci. WRM pokazuje što je novo; administratori pritisnu **Ažuriraj**: izdanje se preuzima, provjerava mu se **potpis** i WRM se ponovno pokreće s njim. Bez pouzdanog ključa izdanja (npr. vlastiti fork u *Repozitorij izdanja* bez *Ključeva za potpis izdanja*) ažuriranje se odbija, osim ako administrator ne uključi **Dopusti nepotpisana ažuriranja** (samo razina Home; svako takvo ažuriranje se bilježi u reviziji). Docker instalacija se ažurira povlačenjem nove slike.
 
 ## Sigurnosna kopija
+WRM to može raditi umjesto vas, šifrirano i zaključano u S3 storageu: vidi **Zaštićeni backupovi i vraćanje**. Ručno:
+
 Čuvajte kopije obje datoteke jednu uz drugu:
 - `remote_manager.db` (sve: veze, korisnici, postavke, povijest),
 - `remote_manager.db.key` za interaktivni rad ili korisnički servis, odnosno `<data dir>/keys/wrm.key` za sistemski servis (ključ koji dešifrira spremljene lozinke i ključeve). **Bez njega su spremljene tajne izgubljene.** Na Windowsu `ENCRYPTION_KEY_DPAPI=1` štiti generiranu datoteku ključa strojno-vezanim DPAPI-jem.

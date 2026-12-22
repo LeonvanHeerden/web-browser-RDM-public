@@ -1,3 +1,81 @@
+## [14.51.0] - 2026-12-22
+
+Plan A4 of `docs/ACCESS-PLATFORM-PLAN-2026-12.md`: device trust through the identity provider.
+
+### Added
+- **Accept only these values (`require_context`) for an OpenID Connect provider:** the ID token must carry one of the listed `acr` / `acrs` values; a second factor (`amr`) alone is not enough. With a Microsoft Entra authentication context whose Conditional Access policy requires a compliant device, only managed devices can sign in to WRM. Without the option a second factor counts in place of the context. With a provider that reports it (`amr`; Microsoft Entra v2.0 tokens normally do not), somebody could take the request for the context out of the sign-in address and still sign in from any device. Off by default, so existing providers keep working. Additive column `oidc_providers.require_context`.
+- **Posture check `device_trust`** while an OpenID Connect provider is enabled: OK when every enabled provider requires its context, or when WRM accepts requests only from its access proxy (`access_mode=proxy` with `WRM_TRUSTED_PROXIES`). Otherwise a hint on Home and Business and a warning on Enterprise.
+- Hint in the provider form and help article *Device trust (managed devices only)* (en/hr) with the Microsoft Entra steps and the zero-trust proxy alternative.
+
+### Tests
+- `remote-manager/v1451_device_trust_test.go`: posture in every state, the authorization request for Entra (`claims`) and other providers (`acr_values`), and a sign-in with a second factor but without the required context, which is refused.
+
+## [14.50.0] - 2026-12-22
+
+P0 of `docs/SECURITY-PLAN-2026-12.md`: the clipboard and file transfer switch in the connection sandbox.
+
+### Added
+- **Clipboard switch per connection (RDP, VNC, Telnet):** in the connection dialog and in the desktop toolbar. The clipboard works only when the administrator's setting `desktop_clipboard` **and** the connection's option are on. A change applies on the next connect; when the administrator turned the clipboard off, the switch is grey and says why.
+- **File transfer per connection (RDP):** the option *File transfer* (off by default) together with `desktop_file_transfer` gives the session a drive for files and a PDF printer. Transfers are logged with size and SHA-256; their content stays out of the session recording. `max_upload_mb` applies.
+- `PUT /api/connections/{id}/desktop-sandbox` changes the two options (owner only, audited).
+
+### Changed
+- **The connection's clipboard option is on by default**, so the administrator's setting decides. **An upgraded installation keeps its clipboard:** the first start stores `desktop_clipboard=1` once when the database already has connections and nobody stored a value. A stored value, `WRM_DESKTOP_CLIPBOARD` and the Business and Enterprise levels are never changed. New installations start with it off. Audited as `security.setting_migrated`.
+- **Enforced on the server in both directions:** guacd gets `disable-copy`, `disable-paste`, `enable-drive` and `enable-printing` from the effective value, and WRM checks every instruction of the owner, team members and share guests. Turning a setting off also stops running sessions from using it. SFTP inside guacd is never turned on, because it would log in without a host key check.
+
+### Tests
+- `remote-manager/v1450_desktop_sandbox_test.go`: the upgrade rule for every kind of database, stricter levels, environment variables, guacd parameters for every combination, refused streams, and owner, team member and guest over a real WebSocket with a fake guacd. `tools/test-clipboard.js` covers the toolbar switch.
+
+## [14.49.0] - 2026-12-22
+
+Plan A3a of `docs/ACCESS-PLATFORM-PLAN-2026-12.md`: protected backups.
+
+### Added
+- **Protected backups (`backup_enabled=0` by default):** WRM stores a consistent copy of its database (`VACUUM INTO`), compressed and encrypted with [age](https://github.com/FiloSottile/age) for one or more public keys, in an S3-compatible storage. Every copy is written with S3 Object Lock in `COMPLIANCE` mode (`x-amz-object-lock-*`, `Content-MD5` and `x-amz-checksum-sha256`) under `<prefix>/<install id>/<yyyy>/<mm>/<dd>/<time>.wrmbak.age`. WRM never holds the private key and never deletes a backup. A run every `backup_interval_minutes`, and one daily copy.
+- **Write-only check:** when the target is saved and once a day WRM reads the bucket's Object Lock configuration and tries to delete a probe object it just wrote. A delete that succeeds, also one that only adds a delete marker, is reported.
+- **Restore on the command line:** `wrm -restore FILE -age-identity FILE -data-dir DIR [-force]` checks the SHA-256, the SQLite file and the audit hash chain before it touches anything, refuses while WRM uses the database, and keeps the replaced database next to the new one. `wrm -restore-test FILE -age-identity FILE` does the same in a temporary directory and prints a JSON report. Without the encryption key the report says that the content of keyed audit entries was not checked.
+- **Restore test reports:** `POST /api/admin/backups/restore-report` accepts the report from an isolated computer with a token that is good for nothing else (stored hashed, shown once).
+- **Admin panel → Backups** (`static/backups.js`, English and Croatian): target, public keys, interval, lock days, last runs, restore tests and checks. Changing the target, the keys or the switch always needs a fresh confirmation.
+- **Settings:** `backup_enabled`, `backup_storage_id`, `backup_prefix`, `backup_interval_minutes`, `backup_lock_days`, `backup_recipients`, `backup_include_key`. **Tables:** `backup_runs`, `backup_restore_tests`.
+- **Posture, notifications, audit:** checks `backup_missing`, `backup_deletable`, `backup_no_lock`, `restore_test_stale`; notification `backup.failed` and a security alert after two failures in a row; audit `backup.config`, `backup.run`, `backup.run_failed`, `backup.target_checked`, `backup.restore_report`.
+- Help article *Protected backups and restore* (en/hr) and [docs/DISASTER-RECOVERY.md](docs/DISASTER-RECOVERY.md) with bucket setup, policies, restore and restore test.
+
+### Changed
+- **Storages** accept a key that may only write, when it can read the bucket's Object Lock configuration; such a storage is no longer reported as down.
+
+### Fixed
+- Desktop recordings could end up corrupt, because the session closed the recording while it was still being written.
+- Sessions that were open when WRM stopped could stay "active", because the database closed before their end was written. WRM now waits up to 5 seconds for them.
+- A terminal ended by an administrator could be stored as "lost" instead of "killed".
+
+### Tests
+- `remote-manager/v1449_backup_test.go`: snapshot under concurrent writes, age round trip, tampered file, wrong identity, database in use, bundled key, changed audit entries, fake S3 that checks Object Lock headers and checksums, delete probe, posture, schedule, failures, leftovers and the report token.
+- Flaky tests fixed at their cause: a desktop left open by one test wrote to the database another test had replaced; `tools/test-mcpb-restart.js` could hit the bridge's 1 ms reconnect window.
+
+## [14.48.0] - 2026-12-22
+
+### Added
+- WRM as SSH certificate authority (access platform A2, v14.48.0): additive tables `ssh_ca_keys` and `ssh_ca_revocations`; CA key create, rotate with overlap, retire (`POST /api/admin/ssh-ca`, `/rotate`, `/retire`), `TrustedUserCAKeys` (`GET /api/admin/ssh-ca/trusted`) and OpenSSH KRL (`GET /api/admin/ssh-ca/krl`) for administrators with step-up; auth method `WRM_CA` signs an in-memory ed25519 key pair per dial with an OpenSSH user certificate (KeyId `wrm:<username>:<session or job id>`, AI/MCP `wrm-ai:<username>:<session id>`, principals from `ssh_ca_principals`, `permit-pty`, `permit-port-forwarding` only when tunnels are allowed, never agent/X11/user-rc, optional `source-address`); jump hosts with `WRM_CA`; install helper (`GET/POST /api/admin/ssh-ca/install`) writes `/etc/ssh/wrm_user_ca.pub` and the sshd drop-in or marked `sshd_config` block, runs `sshd -t` and restores previous files on failure; test login with `WRM_CA`; audit `ssh_ca.create`, `ssh_ca.rotate`, `ssh_ca.retire`, `ssh_ca.issue`, `ssh_ca.install`; settings `ssh_ca_enabled` (0), `ssh_ca_ttl_seconds` (300), `ssh_ca_principals` (`{conn_user}`), `ssh_ca_source_address`; posture check `ssh_static_secrets` on Business and Enterprise; Admin → SSH CA tab (en/hr) and connection dialog note; help article *SSH certificate authority (WRM CA)* (en/hr).
+
+### Tests
+- `v1448_ssh_ca_test.go`: certificate signing/parsing, in-process SSH server with `CertChecker` (success, expired, wrong principal, retired CA, trusted overlap), KeyId for people and AI, serial allocation and audit, private CA key never in APIs or logs, jump hosts with `WRM_CA`, install helper (files written, `sshd -t` failure restores previous files), settings/migration, step-up/permissions and posture.
+
+## [14.47.0] - 2026-12-22
+
+Plan A1 of `docs/ACCESS-PLATFORM-PLAN-2026-12.md`: just-in-time access for people (request, approval, expiry, revoke).
+
+### Added
+- **Just-in-time access rules:** additive tables `access_rules` and `access_requests` plus additive column `terminal_sessions.grant_id`. Rules cover a connection, a folder subtree or a tag, with approvers (`operators`, `admins`, `teams:<names>`), maximum/default minutes, reason requirement and optional coverage of the connection owner. **Admin panel → Just-in-time access** lists rules, edits them and previews covered connections (`GET/POST/PUT/DELETE /api/admin/access-rules`, `/preview`).
+- **Requests, approvals and grants:** users request time-limited access to a protected connection; approvers see pending requests in the 🔐 inbox (top-bar badge, `/?access=<id>`, `GET /api/access/pending`) and approve, deny or revoke; requesters can cancel. Nobody can approve their own request, also not administrators. Approval and revocation use `requireStepUp`. Active grants appear in the account menu with a countdown (`GET /api/access/grants`).
+- **Gate and live sessions:** `authorizeConnection` plus interactive connection uses (tunnels, web open, proxy test, BMC, saved login/hostname, WinRM certificate, network tools, addon apps, Git files/runs/provision, Medium deploys, SSH keys, connection test) require an approved grant when `jit_enabled=1`; background monitoring/status/chains/Git checks stay ungated. The 30 s expiry loop marks expiry, sends a 10-minute warning and closes only terminals/desktops/file pools/tunnels/AI sessions tagged with that `grant_id`; revocation closes them immediately.
+- **Break-glass and lockdown:** break-glass administrators may bypass a protected connection after confirming a reason; audited (`access.break_glass`) with `security.alert` (`access_break_glass`) and administrator notification. Lockdown refuses new requests and approvals.
+- **Settings (defaults change nothing on upgrade):** `jit_enabled` (`0`), `jit_max_minutes` (`480`), `jit_default_minutes` (`60`), `jit_require_reason` (`1`); forced with `WRM_JIT_*`. `mePayload` carries `jit_enabled`, `pending_approvals`, `active_grants` and connection views carry protected/grant state.
+- **Posture, notifications, UI and help:** posture check `jit_production` on Business and Enterprise counts production-tagged connections not covered by a rule. Notifications `access.requested`, `access.decided`, `access.expiring`; audit actions `access.rule_set`, `access.rule_delete`, `access.request`, `access.approve`, `access.deny`, `access.cancel`, `access.revoke`, `access.expire`, `access.use`, `access.break_glass`. UI in English and Croatian: lock/grant badge, request and break-glass dialog, approvals inbox, active grants countdown, admin rules page with preview. Help article `access-requests` (en/hr), README, SECURITY.md, ARCHITECTURE.md, docs/UPGRADING.md and the access platform plan status updated.
+
+### Tests
+- `remote-manager/v1447_jit_test.go`: settings defaults and additive schema migration on an old/epeated start, rules by connection/folder subtree/tag and owner filter, no-rule pass-through, pending/denied/cancelled/expired/revoked refusal at `authorizeConnection` and `jitAllows`, first-use audit once, no self-approval (admin included), step-up for approve and revoke, revoke and expiry closing only sessions opened under the grant (terminal), break-glass reason/audit/alert/notification, lockdown refusal, 10-minute expiring notification, production posture check and the full admin/user API lifecycle.
+- `tools/test-access-requests.js`: request dialog defaults and payload, approvals inbox rendering/decision, grant countdown and break-glass reason scoping in the UI helpers.
+
 ## [14.46.0] - 2026-12-22
 
 P5 of `docs/SECURITY-PLAN-2026-12.md`: access model for personal and server installations.

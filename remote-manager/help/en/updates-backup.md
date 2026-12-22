@@ -13,6 +13,8 @@ admin: true
 Click the version in the top bar. WRM shows what is new; administrators press **Update**: the release is downloaded, its **signature** checked, and WRM restarts with it. Without a trusted release key (for example your own fork in *Release repository* without *Release signing keys*) the update is refused, unless an administrator turns on **Allow unsigned updates** (Home level only; each such update is audited). A Docker install is updated by pulling the new image.
 
 ## Back up
+WRM can do this for you, encrypted and locked in an S3 storage: see **Protected backups and restore**. By hand:
+
 Keep copies of both files next to each other:
 - `remote_manager.db` (everything: connections, users, settings, history),
 - `remote_manager.db.key` for an interactive run or user service, or `<data dir>/keys/wrm.key` for a system service (the key that decrypts stored passwords and keys). **Without it stored secrets are lost.** On Windows `ENCRYPTION_KEY_DPAPI=1` protects the generated key file with machine-scope DPAPI.

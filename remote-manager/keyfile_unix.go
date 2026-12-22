@@ -18,6 +18,16 @@ func copyFileAccess(src, dst string) error {
 	if err := os.Chmod(dst, fi.Mode().Perm()); err != nil { // #nosec G302 G703 -- the same mode as the file it replaces
 		return err
 	}
+	return copyFileOwner(src, dst)
+}
+
+// copyFileOwner gives dst only the owner of src. A new key file takes it from the database,
+// whose mode may be wider than a key may have.
+func copyFileOwner(src, dst string) error {
+	fi, err := os.Stat(src) // #nosec G703 -- key or database file of this installation
+	if err != nil {
+		return err
+	}
 	want, ok := fi.Sys().(*syscall.Stat_t)
 	if !ok {
 		return nil

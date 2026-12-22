@@ -2,6 +2,45 @@
 
 In general: replace the executable, AppImage or container image and keep the database and the encryption key. Database changes are additive, so the previous version still starts on the database after an upgrade. The notes below list what changes per version, newest first; see also the [changelog](../CHANGELOG.md).
 
+## Upgrading from v14.50.0
+
+- **Database:** additive column `oidc_providers.require_context` (default 0); an older binary ignores it and then accepts a second factor again.
+- **If you use an authentication context to limit devices:** turn on **Accept only these values** in *Admin panel → Directory sign-in* for that provider, then test with **Test sign-in** before you close the window. Without it WRM also accepts a sign-in that shows only a second factor, when the provider reports one (`amr`; Microsoft Entra v2.0 tokens normally do not). Existing providers are not changed by the upgrade.
+- **Posture:** with an OpenID Connect provider enabled, *Admin → Security* shows `device_trust` (a warning on Enterprise until every enabled provider requires its context or the access mode is `proxy`).
+
+## Upgrading from v14.49.0
+
+- **Remote desktop clipboard:** since v14.24.0 the clipboard of RDP and VNC desktops was off unless an administrator turned it on. The first start of this version turns it on once (`desktop_clipboard=1`) when the database already has connections and no administrator stored a value. The change is in the audit log as `security.setting_migrated`. Nothing changes when a value was stored, when `WRM_DESKTOP_CLIPBOARD` is set, or on the Business and Enterprise levels. New installations start with it off. To keep it off, set `WRM_DESKTOP_CLIPBOARD=0` before the upgrade, or turn it off in *Security policies → Remote desktop* afterwards.
+- **Per connection:** every RDP, VNC and Telnet connection has its own Clipboard switch, on by default, and both switches must be on. If the administrator setting was already on, connections that never stored the option now have the clipboard. Connections saved in the dialog since v14.24.0 with Clipboard unticked stay off; turn them on in the dialog or in the desktop toolbar.
+- **File transfer (RDP):** `desktop_file_transfer` stays off. When it is on, each connection must also turn on *File transfer*. The files of a session stay in `/tmp/wrm-drive-*` on the guacd machine until you delete them.
+- **Database:** no schema change. An earlier version still starts on the upgraded database.
+
+## Upgrading from v14.48.0
+
+- **Database:** additive tables `backup_runs` and `backup_restore_tests`; the previous binary still starts on the upgraded database.
+- **Nothing changes until you turn it on:** `backup_enabled=0`. To set backups up, follow [Disaster recovery](DISASTER-RECOVERY.md): an age key pair made on another computer, a bucket with versioning and Object Lock, and a storage key that may only write.
+- **New settings:** `backup_enabled` (`0`), `backup_storage_id` (`0`), `backup_prefix` (`wrm-backups`), `backup_interval_minutes` (`15`, 5–1440), `backup_lock_days` (`30`, 1–3650), `backup_recipients` (empty), `backup_include_key` (`0`). They are changed only in *Admin panel → Backups*, not through the general settings API, and can be forced with `WRM_<KEY>`.
+- **Compliance mode is final:** a locked backup cannot be deleted before its date, not even by the account owner. Start with a few lock days and raise them once you know the size.
+- **Posture:** on Business and Enterprise, *Admin → Security* now reports missing backups and a missing restore test as errors.
+- **Storages:** a storage key that may only write is accepted when it can read the bucket's Object Lock configuration.
+
+## Upgrading from v14.47.0
+
+- **Database:** additive tables `ssh_ca_keys` and `ssh_ca_revocations`; the previous binary starts on the new database and ignores them. No existing table changes.
+- **Defaults unchanged on upgrade:** `ssh_ca_enabled=0`, no CA key exists, and existing password, key, external certificate and opkssh logins keep working unchanged. Nothing changes until an administrator creates a CA key, installs it on a server and switches a connection to `WRM_CA`.
+- **New settings:** `ssh_ca_enabled` (default `0`), `ssh_ca_ttl_seconds` (default `300`, 60–3600), `ssh_ca_principals` (default `{conn_user}`; templates `{conn_user}`, `{wrm_user}`, `{team:<name>}` and literal text) and `ssh_ca_source_address` (default empty). All are in *Admin panel → SSH CA* and forced with `WRM_<KEY>`.
+- **New admin API (administrator + step-up):** `GET/POST /api/admin/ssh-ca`, `POST /api/admin/ssh-ca/rotate`, `POST /api/admin/ssh-ca/retire`, `GET /api/admin/ssh-ca/trusted`, `GET /api/admin/ssh-ca/krl`, `GET/POST /api/admin/ssh-ca/install`, `POST /api/admin/ssh-ca/test-login`, `POST /api/admin/ssh-ca/revoke`; new connection auth method `WRM_CA`. The CA private key is encrypted at rest and never returned or logged.
+- **Install helper:** writes `/etc/ssh/wrm_user_ca.pub` and `/etc/ssh/sshd_config.d/50-wrm-ca.conf` (or a marked block in `/etc/ssh/sshd_config` when there is no `Include`), runs `sshd -t` before reloading and restores previous files on failure. The SSH login of the connection needs root or passwordless `sudo -n`.
+- **Posture:** with `ssh_ca_enabled=1`, Business and Enterprise report `ssh_static_secrets` (the count of SSH connections that still log in with a stored password or key). Existing connections keep working; switch them gradually after installing the helper and testing the WRM CA login.
+- **Audit:** `ssh_ca.create`, `ssh_ca.rotate`, `ssh_ca.retire`, `ssh_ca.issue`, `ssh_ca.install`/`_failed`, `ssh_ca.test_login`/`_failed`, `ssh_ca.revoke`; details carry neutral keys only.
+
+## Upgrading from v14.46.0
+
+- **Database:** additive tables `access_rules` and `access_requests`, additive column `terminal_sessions.grant_id` (default 0) and indexes; the previous binary still starts on the upgraded database (it ignores the new tables and column).
+- **Defaults unchanged on upgrade:** `jit_enabled=0`, `jit_max_minutes=480`, `jit_default_minutes=60`, `jit_require_reason=1`; rules can be created while JIT is off, but nothing is gated until `jit_enabled=1` (or `WRM_JIT_ENABLED=1`) and a rule covers a connection. Background monitoring, live status, chain checks and Git checks are never gated.
+- **New settings:** the four JIT settings live in *Settings → Policies → Just-in-time access (JIT)* and can be forced with `WRM_JIT_ENABLED`, `WRM_JIT_MAX_MINUTES`, `WRM_JIT_DEFAULT_MINUTES`, `WRM_JIT_REQUIRE_REASON`.
+- **Behaviour when enabled:** protected connections show a lock and require an approved request (duration, reason, optional ticket); approval and revocation use `requireStepUp` when enabled; nobody can approve their own request, also not administrators; active grants expire by themselves and revocation/expiry close only sessions opened under that grant; break-glass administrators may bypass with a reason (audited, alerted and notified); lockdown refuses new requests and approvals. Business and Enterprise posture adds `jit_production` (production-tagged connections not covered by a rule). New audit actions `access.*`, notifications `access.requested` / `access.decided` / `access.expiring`, user/API endpoints under `/api/access/` and `/api/admin/access-rules`. Help article `access-requests` (English and Croatian).
+
 ## Upgrading from v14.45.0
 
 - **Database:** additive column `user_identities.email_verified` (integer, default `0`); an older binary ignores it. Existing linked identities keep `0` until they sign in again with an ID token that carries `email_verified=true`, so `cf_access_email_login` never trusts an unverified e-mail.

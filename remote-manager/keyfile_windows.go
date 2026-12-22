@@ -32,5 +32,8 @@ func copyFileAccess(src, dst string) error {
 	return err
 }
 
+// copyFileOwner: on Windows a new key file gets the access list of the database next to it.
+func copyFileOwner(src, dst string) error { return copyFileAccess(src, dst) }
+
 // syncDir: Windows has no directory sync; NTFS journals the rename.
 func syncDir(string) error { return nil }

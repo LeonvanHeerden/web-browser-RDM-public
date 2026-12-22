@@ -18,7 +18,7 @@ admin: true
 Odaberite je pri prvom pokretanju, s `wrm -security-level …` ili ovdje (WRM pokaže plan prije nego išta promijeni). `WRM_SECURITY_LEVEL` je nameće.
 
 ## Stanje
-Stranica navodi svaku postavku slabiju od onoga što razina traži (**odstupanje**) s gumbom *Popravi*. Odstupanje koje namjerno zadržite traži bilješku, koja se bilježi u revizijski zapis. Kartica Pregled također pokazuje sigurnosna upozorenja (nema HTTPS-a, otvorena registracija, administratori bez 2FA…).
+Stranica navodi svaku postavku slabiju od onoga što razina traži (**odstupanje**) s gumbom *Popravi*. Odstupanje koje namjerno zadržite traži bilješku, koja se bilježi u revizijski zapis. Kartica Pregled također pokazuje sigurnosna upozorenja (nema HTTPS-a, otvorena registracija, administratori bez 2FA…). Na Business i Enterprise razinama stranica uključuje i **JIT pokrivenost produkcijskih veza** (`jit_production`), koja broji veze s oznakom `env:prod` ili `env:production` koje ne pokriva nijedno pravilo just-in-time pristupa — vidi **Just-in-time pristup**.
 
 ## HTTPS i obični HTTP
 - Kad WRM sluša na ne-loopback adresi bez TLS-a, stranica stanja prikazuje **kritičnu** stavku s gumbom **Koristi samopotpisani certifikat**: upisuje `HTTPS_SELF_SIGNED=1` i `HTTPS_SELF_SIGNED_HOSTS` u datoteku okruženja servisa i traži ponovno pokretanje. Postavi `HTTPS_CERT_FILE` i `HTTPS_KEY_FILE` ili stavi WRM iza HTTPS reverse proxyja s `WRM_TRUSTED_PROXIES`.
@@ -39,6 +39,9 @@ Prvi ekran pita gdje WRM radi: **osobno** (vlastito računalo) ili **poslužitel
 
 ## Mapa podataka servisa
 Sistemski servis drži bazu, ključ za šifriranje, datoteku okruženja i zapise u privatnoj mapi: `%ProgramData%\WRM` na Windowsu, `/var/lib/wrm` na Linuxu/BSDu i `/Library/Application Support/WRM` na macOS-u (`-data-dir DIR` je mijenja). Windows primjenjuje zaštićeni DACL samo za SYSTEM i Administratore; Unix koristi `0700`/`0600` vlasnika servisnog računa. Ako drugi računi mogu čitati ili mijenjati podatke, sigurnosno stanje prikazuje kritičnu stavku **Mapa podataka servisa**; Business i Enterprise odbijaju pokretanje. Ponovno pokreni `-install-service` uz zaustavljen WRM za premještanje starije instalacije; stara mapa dobiva bilješku `MOVED-TO-<dir>.txt`. Novi ključevi sistemskog servisa spremaju se u `keys/wrm.key`; Windows `ENCRYPTION_KEY_DPAPI=1` štiti datoteku ključa strojno-vezanim DPAPI-jem.
+
+## SSH certifikacijsko tijelo
+**Administracija → SSH CA** omogućuje WRM-u potpisivanje kratkotrajnih SSH korisničkih certifikata za prijave koje odaberu **WRM SSH certifikat (WRM CA)** (vidi članak pomoći *SSH certifikacijsko tijelo (WRM CA)*). Privatni CA ključ stvara se na serveru, šifrira se u bazi i nikad se ne šalje u preglednik ni u revizijski zapis. Rotacija drži stari ključ pouzdanim dok ga administrator ne umirovi; pouzdani javni ključevi i OpenSSH KRL dostupni su administratorima, a pomoćnik za instalaciju zapisuje `TrustedUserCAKeys`, provjerava `sshd -t` i kod pogreške vraća prethodne datoteke. Svako stvaranje, rotacija, umirovljenje, instalacija i izdani certifikat bilježe se u revizijski zapis. Kad je `ssh_ca_enabled` uključen, provjera stanja **SSH veze sa statičnim prijavama** broji SSH veze koje se još prijavljuju spremljenom lozinkom ili ključem (nalaz na Business i Enterprise).
 
 ## Dobra praksa
 - Pokrenite WRM iza HTTPS-a (ugrađeni certifikat ili reverse proxy).

@@ -2,6 +2,26 @@
 
 The [README](../README.md) shows the five latest versions. Earlier highlights are kept here, newest first; every change is in the [changelog](../CHANGELOG.md), and upgrade notes per version are in [UPGRADING.md](UPGRADING.md).
 
+## What's new in v14.46.0
+
+**Access model: personal installs and server access modes.** The first-run wizard now asks whether WRM runs on **your computer** (personal) or as a **server**. Personal keeps the main interface on localhost and can open an optional HTTPS-only **share listener** that serves only share links (all other paths answer 404, even with an administrator cookie); the share dialog shows its address and offers to turn it on. Servers choose how they are reached: **from any address**, only from an **address allowlist** (connections from other addresses are closed before TLS/HTTP; localhost stays reachable), or only through an **access proxy** (`WRM_TRUSTED_PROXIES`). With Cloudflare Access, setting `cf_access_team_domain` and `cf_access_aud` verifies the `Cf-Access-Jwt-Assertion` JWT on every request, and optional `cf_access_email_login` signs in only through explicitly verified linked OIDC identities. Business and Enterprise require allowlist or proxy for server installs.
+
+## What's new in v14.45.0
+
+**Private service data directory.** System services now keep the database, encryption key, environment file and logs in a directory only they can access: `%ProgramData%\WRM` on Windows, `/var/lib/wrm` on Linux/BSD and `/Library/Application Support/WRM` on macOS (override with `-data-dir DIR`). Running `-install-service` again moves an existing installation safely: consistent SQLite copy, key to `keys/wrm.key`, `ENCRYPTION_KEY_FILE` copied too, new environment file and a `MOVED-TO-<dir>.txt` note in the old folder; it refuses while WRM is still running. Windows uses a protected DACL (SYSTEM and Administrators only), Unix `0700`/`0600` owned by the service account. Insecure data is audited, shown as a critical posture item and refused at startup on Business and Enterprise. Windows `ENCRYPTION_KEY_DPAPI=1` protects the generated key file with DPAPI. See [Upgrading](UPGRADING.md).
+
+## What's new in v14.44.0
+
+**HTTPS posture and enforcement.** **Admin → Security** now marks plain HTTP on a non-loopback listener as critical at every level, with a one-click **Use a self-signed certificate** fix that writes `HTTPS_SELF_SIGNED=1` and the current host to the service environment file and asks for a restart. The first-run screen offers the same when WRM is first opened over plain HTTP on a non-loopback address. With `require_https` on (forced at Business and Enterprise), plain HTTP from other computers gets a redirect page for browser pages and a JSON 403 for API, MCP, OAuth and WebSocket calls, while health checks and localhost stay available. Addon app dialogs warn when an app runs on its own port over plain HTTP and recommend HTTPS or App domain.
+
+## What's new in v14.43.0
+
+**Addon App ports below 1024 and a single port.** `addon_app_ports` and `WRM_ADDON_APP_PORTS` now accept a single port (for example `84`, the same as `84-84`) or a range (`84-85`) from 1 to 65535; the default and empty behavior are unchanged. A range containing WRM's own listener port is refused with that port named. If a port cannot be opened, the app instance shows which port and why (for example no permission below 1024 on Linux or already in use) while WRM keeps running; Linux services need `AmbientCapabilities=CAP_NET_BIND_SERVICE` for ports below 1024, each open instance uses one port, and browsers block some low ports (such as 87 and 95). Local addons still never dial target ports below 1024.
+
+## What's new in v14.42.0
+
+**WinRM only to a verified server.** PowerShell remoting for AI and MCP on Windows now recommends **HTTPS 5986**: verify the certificate against a trusted CA, or press **🔐 Fetch certificate** in the RDP connection and pin its SHA-256 key (trust on first use, audited). Plain HTTP and unverified HTTPS still work for existing connections, with a red warning for domain accounts, and **WinRM only over verified HTTPS** (`winrm_require_tls`, forced at Business and Enterprise) refuses them so an NTLM answer never goes to an impostor. The security posture page counts the connections that still use an unverified transport.
+
 ## What's new in v14.41.0
 Hardening from the security plan: **`WRM_TRUSTED_PROXIES`** limits reverse-proxy headers to your proxy's address, a **self-update without a trusted release key is refused** (unless an administrator allows unsigned updates, never on Business/Enterprise), **Zabbix monitoring** connects only through the egress guard and asks for the API token again when its host changes, and **shared terminals** no longer run auto-run snippets.
 

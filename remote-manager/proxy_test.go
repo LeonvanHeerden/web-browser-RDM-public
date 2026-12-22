@@ -450,6 +450,7 @@ func TestProxyJumpHostWebDesktopAndTunnel(t *testing.T) {
 	if code := u.jsonDo("POST", "/api/connections/"+strconv.Itoa(wc.ID)+"/open-web", nil, &open); code != 200 || open["direct"] != false {
 		t.Fatalf("open web through the proxy: %d %v", code, open)
 	}
+	defer tunnelMgr.stopConn(wc.ID, "test")
 	if body := httpGetBody(t, fmt.Sprint(open["url"])); body != "hello from the web ui" {
 		t.Fatalf("web interface through the proxy: %q", body)
 	}

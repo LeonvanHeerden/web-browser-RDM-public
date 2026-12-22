@@ -215,6 +215,7 @@ type tunnelRun struct {
 	conn        Connection
 	route       string
 	ownerID     int
+	grantID     int // just-in-time grant this tunnel was opened under (0 = none)
 	startedByID int
 	startedBy   string
 	reason      string // manual | connect | always | web
@@ -390,7 +391,10 @@ func (m *tunnelManager) start(key string, def tunnelDef, c Connection, startedBy
 		m.mu.Unlock()
 		return old, nil // already running
 	}
-	t := &tunnelRun{key: key, def: def, conn: c, route: jumpPath(c), ownerID: c.UserID, startedByID: startedByID,
+	if c.caActor == nil {
+		c.caActor = sshCAActorForUser(startedByID, "tunnel"+strconv.Itoa(def.ID))
+	}
+	t := &tunnelRun{key: key, def: def, conn: c, route: jumpPath(c), ownerID: c.UserID, grantID: jitActiveGrantID(c.UserID, c.ID), startedByID: startedByID,
 		startedBy: usernameOf(startedByID), reason: reason, startedAt: time.Now(), state: "starting", stopCh: make(chan struct{})}
 	if r != nil {
 		t.ip = clientIP(r)
@@ -1098,6 +1102,9 @@ func apiTunnelsHandler(w http.ResponseWriter, r *http.Request) {
 			jsonError(w, "Not found", 404)
 			return
 		}
+		if _, ok := jitRequire(w, r, userID, c.ID, "tunnel"); !ok {
+			return
+		}
 		t, err := tunnelMgr.start(key, def, c, userID, "manual", r)
 		if err != nil {
 			jsonError(w, err.Error(), 502)
@@ -1250,6 +1257,9 @@ func openWebHandler(w http.ResponseWriter, r *http.Request, userID int, c Connec
 		jsonError(w, "Not a web interface connection", 400)
 		return
 	}
+	if _, ok := jitRequire(w, r, userID, c.ID, "web"); !ok {
+		return
+	}
 	scheme := strings.ToLower(c.Protocol)
 	host, port, err := net.SplitHostPort(ensurePort(c.Host, c.Protocol))
 	if err != nil {
@@ -1297,7 +1307,7 @@ func (m *tunnelManager) startEphemeral(key string, def tunnelDef, c Connection, 
 		m.mu.Unlock()
 		return old, nil
 	}
-	t := &tunnelRun{key: key, def: def, conn: via, route: jumpPath(c), ownerID: userID, startedByID: userID, startedBy: usernameOf(userID),
+	t := &tunnelRun{key: key, def: def, conn: via, route: jumpPath(c), ownerID: userID, grantID: jitActiveGrantID(userID, c.ID), startedByID: userID, startedBy: usernameOf(userID),
 		reason: reason, ephemeral: true, useRoute: true, forConn: c.ID, shown: c, idleLimit: 30 * time.Minute, startedAt: time.Now(), state: "starting", stopCh: make(chan struct{}), ip: clientIP(r)}
 	t.def.Name = c.Name
 	t.touch()

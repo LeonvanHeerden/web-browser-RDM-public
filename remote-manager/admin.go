@@ -22,6 +22,7 @@ type termSession struct {
 	ID       string    `json:"id"`
 	UserID   int       `json:"user_id"`
 	User     string    `json:"user"`
+	GrantID  int       `json:"grant_id,omitempty"`
 	ShareID  int       `json:"share_id,omitempty"`
 	Share    string    `json:"share,omitempty"`
 	PKey     string    `json:"-"`
@@ -79,6 +80,24 @@ func killTerminals(filter func(*termSession) bool, reason string) int {
 	case <-time.After(10 * time.Second):
 	}
 	return len(list)
+}
+
+// waitTerminalsEnded waits until no session is registered any more, and reports whether that
+// happened within limit. killTerminals only cuts the connections; each session's own handler then
+// closes the recording, writes the end of the session and leaves the registry. The database must
+// stay open until then.
+func waitTerminalsEnded(limit time.Duration) bool {
+	for deadline := time.Now().Add(limit); ; time.Sleep(10 * time.Millisecond) {
+		terms.Lock()
+		n := len(terms.m)
+		terms.Unlock()
+		if n == 0 {
+			return true
+		}
+		if time.Now().After(deadline) {
+			return false
+		}
+	}
 }
 
 // wsCloseRevoked tells the browser not to reconnect automatically.

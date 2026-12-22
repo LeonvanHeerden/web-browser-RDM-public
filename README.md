@@ -13,32 +13,32 @@
 
 Manage **SSH terminals, SFTP / FTP / FTPS files and RDP / VNC desktops**, Git service comparison and deployment, jump hosts, proxies, tunnels, BMC and serial consoles, keys and credentials, inventory imports, server-to-server transfers, notifications and collaboration with voice. AI tools can inspect logs and services, diagnose problems, run permitted commands and propose file changes with read-only, approval or limited automatic modes. WRM also provides sharing roles, 2FA, audit logs and session recordings. Run WRM as one self-hosted binary, a Docker container or a Linux AppImage.
 
-**Current version: v14.46.0** · [Download](https://github.com/vedranius/web-browser-RDM-public/releases/latest) · [Release notes](RELEASE_NOTES.md) · [Changelog](CHANGELOG.md) · [Wiki](https://github.com/vedranius/web-browser-RDM-public/wiki) · [Security](SECURITY.md) · [Architecture](ARCHITECTURE.md) · [For organisations](docs/WRM-FOR-ORGANISATIONS.md)
+**Current version: v14.51.0** · [Download](https://github.com/vedranius/web-browser-RDM-public/releases/latest) · [Release notes](RELEASE_NOTES.md) · [Changelog](CHANGELOG.md) · [Wiki](https://github.com/vedranius/web-browser-RDM-public/wiki) · [Security](SECURITY.md) · [Architecture](ARCHITECTURE.md) · [For organisations](docs/WRM-FOR-ORGANISATIONS.md)
 
 <p align="center">
   <a href="docs/video/wrm-pro-overview.mp4"><img src="docs/video/wrm-pro-overview.jpg" alt="WRM PRO overview video (1:45): terminals, files, monitoring, logs, chains, security, keys and themes" width="720"></a>
   <br><sub>▶ <a href="docs/video/wrm-pro-overview.mp4">Watch the 1:45 overview</a>, recorded in a simulated demo installation with invented servers and data. Music is original and generated for this video.</sub>
 </p>
 
-## What's new in v14.46.0
+## What's new in v14.51.0
 
-**Access model: personal installs and server access modes.** The first-run wizard now asks whether WRM runs on **your computer** (personal) or as a **server**. Personal keeps the main interface on localhost and can open an optional HTTPS-only **share listener** that serves only share links (all other paths answer 404, even with an administrator cookie); the share dialog shows its address and offers to turn it on. Servers choose how they are reached: **from any address**, only from an **address allowlist** (connections from other addresses are closed before TLS/HTTP; localhost stays reachable), or only through an **access proxy** (`WRM_TRUSTED_PROXIES`). With Cloudflare Access, setting `cf_access_team_domain` and `cf_access_aud` verifies the `Cf-Access-Jwt-Assertion` JWT on every request, and optional `cf_access_email_login` signs in only through explicitly verified linked OIDC identities. Business and Enterprise require allowlist or proxy for server installs.
+**Device trust (access platform plan A4).** An OpenID Connect provider has a new option **Accept only these values**: the token must carry one of the listed authentication contexts, and a second factor alone is no longer enough. With Microsoft Entra, a Conditional Access policy on that context can require a compliant device, so only managed devices sign in to WRM. If you already use an authentication context for this, turn the option on. The security posture page shows `device_trust` (a hint on Home and Business, a warning on Enterprise), and the help article *Device trust* has the Entra steps and the alternative with a zero-trust proxy.
 
-## What's new in v14.45.0
+## What's new in v14.50.0
 
-**Private service data directory.** System services now keep the database, encryption key, environment file and logs in a directory only they can access: `%ProgramData%\WRM` on Windows, `/var/lib/wrm` on Linux/BSD and `/Library/Application Support/WRM` on macOS (override with `-data-dir DIR`). Running `-install-service` again moves an existing installation safely: consistent SQLite copy, key to `keys/wrm.key`, `ENCRYPTION_KEY_FILE` copied too, new environment file and a `MOVED-TO-<dir>.txt` note in the old folder; it refuses while WRM is still running. Windows uses a protected DACL (SYSTEM and Administrators only), Unix `0700`/`0600` owned by the service account. Insecure data is audited, shown as a critical posture item and refused at startup on Business and Enterprise. Windows `ENCRYPTION_KEY_DPAPI=1` protects the generated key file with DPAPI. See [Upgrading](docs/UPGRADING.md).
+**Clipboard and file transfer switches for remote desktops.** Every RDP, VNC and Telnet connection has its own **Clipboard** switch, in the connection dialog and in the desktop toolbar; it works together with the administrator's setting, and both must be on. Installations that already have connections and never stored a choice get the desktop clipboard back with this upgrade (it was turned off for everyone in v14.24.0), except on the Business and Enterprise levels; new installations start with it off. RDP connections can also turn on **File transfer**, a drive for files and a PDF printer, when the administrator allows it; transfers are logged with size and SHA-256. The server enforces both switches in both directions, for owners, team members and share guests. See [Upgrading](docs/UPGRADING.md).
 
-## What's new in v14.44.0
+## What's new in v14.49.0
 
-**HTTPS posture and enforcement.** **Admin → Security** now marks plain HTTP on a non-loopback listener as critical at every level, with a one-click **Use a self-signed certificate** fix that writes `HTTPS_SELF_SIGNED=1` and the current host to the service environment file and asks for a restart. The first-run screen offers the same when WRM is first opened over plain HTTP on a non-loopback address. With `require_https` on (forced at Business and Enterprise), plain HTTP from other computers gets a redirect page for browser pages and a JSON 403 for API, MCP, OAuth and WebSocket calls, while health checks and localhost stay available. Addon app dialogs warn when an app runs on its own port over plain HTTP and recommend HTTPS or App domain.
+**Protected backups (access platform plan A3a).** **Admin panel → Backups** copies the WRM database to an S3-compatible bucket every 15 minutes and once a day. Each copy is encrypted with [age](https://github.com/FiloSottile/age) for your public key, and the private key never touches WRM, so somebody who takes over the server cannot read old backups. S3 Object Lock in compliance mode keeps anyone from deleting them before their date. WRM regularly tries to delete a probe object, so you see whether its storage key is really write-only. `wrm -restore` and `wrm -restore-test` check the checksum, the database and the audit log before anything is replaced. Off until you set it up; the steps are in [Disaster recovery](docs/DISASTER-RECOVERY.md). This version also fixes desktop recordings that could end up corrupt and sessions that stayed "active" after WRM was stopped.
 
-## What's new in v14.43.0
+## What's new in v14.48.0
 
-**Addon App ports below 1024 and a single port.** `addon_app_ports` and `WRM_ADDON_APP_PORTS` now accept a single port (for example `84`, the same as `84-84`) or a range (`84-85`) from 1 to 65535; the default and empty behavior are unchanged. A range containing WRM's own listener port is refused with that port named. If a port cannot be opened, the app instance shows which port and why (for example no permission below 1024 on Linux or already in use) while WRM keeps running; Linux services need `AmbientCapabilities=CAP_NET_BIND_SERVICE` for ports below 1024, each open instance uses one port, and browsers block some low ports (such as 87 and 95). Local addons still never dial target ports below 1024.
+**WRM as SSH certificate authority (access platform plan A2).** **Admin panel → SSH CA** creates an ed25519 CA key on the server (private key encrypted at rest, never returned by an API or logs), rotates it with overlap, retires old trusted keys, and hands out the `TrustedUserCAKeys` text and an OpenSSH KRL. A connection or jump host with login **WRM SSH certificate (WRM CA)** no longer stores a static secret: at dial time WRM generates a fresh ed25519 key pair in memory and signs a short-lived OpenSSH user certificate whose key ID names the acting WRM user and session (AI/MCP certificates use `wrm-ai:<username>:<session>`) and whose principals expand `ssh_ca_principals` (`{conn_user}`, `{wrm_user}`, `{team:<name>}`). Certificates always allow a PTY, allow port forwarding only when tunnels are allowed for that user, never allow agent/X11/user-rc forwarding, and can carry a `source-address` critical option. An install helper previews the exact commands, writes `/etc/ssh/wrm_user_ca.pub` and the sshd drop-in (or a marked `sshd_config` block), checks `sshd -t` before reloading and restores previous files on failure; **Test login with WRM CA** tries the new login first. Off by default (`ssh_ca_enabled=0`), so existing password, key, external certificate and opkssh logins keep working; Business and Enterprise posture adds `ssh_static_secrets` (SSH connections that still use a static login when the CA is enabled).
 
-## What's new in v14.42.0
+## What's new in v14.47.0
 
-**WinRM only to a verified server.** PowerShell remoting for AI and MCP on Windows now recommends **HTTPS 5986**: verify the certificate against a trusted CA, or press **🔐 Fetch certificate** in the RDP connection and pin its SHA-256 key (trust on first use, audited). Plain HTTP and unverified HTTPS still work for existing connections, with a red warning for domain accounts, and **WinRM only over verified HTTPS** (`winrm_require_tls`, forced at Business and Enterprise) refuses them so an NTLM answer never goes to an impostor. The security posture page counts the connections that still use an unverified transport.
+**Just-in-time access for people (access platform plan A1).** An administrator can require an approved, time-limited request before a person uses chosen connections: rules cover a connection, a folder subtree or a tag (such as `env:prod`), choose approvers (operators, administrators or teams), maximum and default minutes, whether a reason is required and whether the connection owner is covered too. **Off by default** (`jit_enabled=0`), so an upgrade changes nothing until it is turned on. Protected connections show a lock in the tree; requesting access asks for duration, reason and an optional ticket. Approvers see waiting requests in the approvals inbox (`/?access=<id>`), with the requester's recent requests; nobody can approve their own request, also not an administrator, and approval, revocation and rule changes use step-up when it is enabled. Active grants show a countdown in the account menu. A 30-second loop expires grants, warns 10 minutes before and closes only the terminals, desktops, file sessions, tunnels and AI sessions opened under that grant; revocation closes them at once. A break-glass administrator may bypass a protected connection only with a reason, audited as `access.break_glass` with a security alert and administrator notification. Lockdown refuses new requests and approvals. Business and Enterprise posture adds `jit_production` (production-tagged connections not covered by a rule).
 
 ## 📜 License: free for personal use and as a work tool in companies
 
@@ -77,6 +77,7 @@ WRM is built in my spare time. If it saves you time, you can buy me a coffee:
    - [Quick connect & connection notes](#quick-connect--connection-notes)
    - [SSH keys & credentials vault](#ssh-keys--credentials-vault)
    - [SSH user certificates and opkssh](#ssh-user-certificates-and-opkssh)
+   - [SSH certificate authority (WRM CA)](#ssh-certificate-authority-wrm-ca)
    - [Jump hosts (bastions)](#jump-hosts-bastions)
    - [Proxies (SOCKS / HTTP)](#proxies-socks--http)
    - [SSH tunnels (port forwarding)](#ssh-tunnels-port-forwarding)
@@ -129,6 +130,7 @@ WRM is built in my spare time. If it saves you time, you can buy me a coffee:
    - [File edit history](#file-edit-history)
    - [Admin panel](#admin-panel)
    - [Security levels and posture](#security-levels-and-posture)
+   - [Protected backups](#protected-backups)
    - [Roles, teams, step-up and break-glass](#roles-teams-step-up-and-break-glass)
    - [Directory sign-in (OIDC)](#directory-sign-in-oidc)
    - [LDAP / Active Directory and SCIM](#ldap--active-directory-and-scim)
@@ -444,6 +446,16 @@ A key can log in with an **OpenSSH user certificate** issued for it, by an SSH c
 
 A certificate must be a user certificate for the same public key, or it is refused. An expired certificate is skipped (the plain key is still offered), and a refused login says that the certificate expired and how to renew it. The server side needs `TrustedUserCAKeys` (or opkssh's `AuthorizedKeysCommand`); WRM does not change it.
 
+### SSH certificate authority (WRM CA)
+
+WRM can be the SSH certificate authority itself: **Admin panel → SSH CA** creates an ed25519 CA key on the server (private key encrypted at rest, never returned by an API or written to logs), rotates it with overlap and installs the trusted CA on servers. A connection whose login is **WRM SSH certificate (WRM CA)** gets a fresh ed25519 key pair in memory at dial time and a short-lived OpenSSH user certificate signed by the active CA key; nothing static is stored on the server. The certificate key ID names the WRM user and session (`wrm:<username>:<session>` for people, `wrm-ai:<username>:<session>` for the AI assistant and MCP), so the server's log shows who logged in. This works for direct SSH/SFTP connections and jump hosts; password, key, external certificate and opkssh logins are unchanged.
+
+- **Rotation and KRL:** *Rotate key* makes a new key active and keeps the old one **trusted** until an administrator retires it. **Download trusted keys** returns the `TrustedUserCAKeys` content for active and trusted keys; **Download KRL** returns an OpenSSH KRL that revokes all serials of retired CA keys and explicitly revoked serials (`RevokedKeys`).
+- **Settings:** `ssh_ca_enabled` (default off), `ssh_ca_ttl_seconds` (default 300, 60–3600; ValidAfter is now minus 60 s, ValidBefore is now plus the TTL), `ssh_ca_principals` (default `{conn_user}`; templates `{conn_user}`, `{wrm_user}`, `{team:<name>}` and literal text such as `wrm-{wrm_user}`) and `ssh_ca_source_address` (comma-separated egress addresses/CIDRs written as the `source-address` critical option). Certificates always carry `permit-pty`; `permit-port-forwarding` is added only when tunnels are allowed for that WRM user, and `permit-agent-forwarding`, `permit-X11-forwarding` and `permit-user-rc` are never added.
+- **Install helper:** in *Admin panel → SSH CA → Connections* choose a connection. WRM first shows the exact commands, then (with the connection's current login) writes `/etc/ssh/wrm_user_ca.pub`, the drop-in `/etc/ssh/sshd_config.d/50-wrm-ca.conf` with `TrustedUserCAKeys /etc/ssh/wrm_user_ca.pub` (or appends a marked block to `/etc/ssh/sshd_config` when there is no `Include`), runs `sshd -t` and only then reloads sshd; on failure it restores the previous files. **Test login with WRM CA** connects once with WRM CA before the connection is switched.
+- **Audit and posture:** `ssh_ca.create`, `ssh_ca.rotate`, `ssh_ca.retire`, `ssh_ca.install` and `ssh_ca.issue` (serial, key ID, principals, connection and validity) are audited. With the CA enabled, Business and Enterprise show the posture check **SSH connections with static logins** (`ssh_static_secrets`), counting SSH connections that still log in with a stored password or key.
+- **Help:** see the article *SSH certificate authority (WRM CA)* in the app help.
+
 ### Bitwarden SSH keys
 
 Open **Keys & credentials → Bitwarden**, choose the cloud/EU/self-hosted HTTPS server, and sign in with email, master password and supported two-step code. Personal API credentials plus a master password are also supported when email login requires a bot challenge or another MFA flow. Unlock the vault, sync if needed, then choose **Bitwarden SSH key** in an SSH/SFTP connection and select a native SSH key item. Secure-note attachments and arbitrary text fields are not SSH key items.
@@ -746,7 +758,8 @@ Windows servers (RDP), Linux desktops and KVM/IPMI consoles (VNC) and old networ
 
 - **Double-click** the connection (or right-click → *Open remote desktop*). The window shows the remote screen, scaled to fit; **⤢ Fit** switches to 1:1 with scroll bars, **⛶** to full screen. With RDP the remote desktop adapts its size to the window.
 - **Keyboard and mouse** go to the remote computer while the window has the focus (click it). **Ctrl+Alt+Del** has its own button.
-- **Clipboard:** when `desktop_clipboard` is on and the connection opts in (`clipboard=true`), text copied on the remote computer appears in WRM's clipboard panel and in your clipboard; **Clipboard** sends text to the remote clipboard. **Type** types text as keystrokes — for login screens, BIOS/iDRAC consoles and other places without a clipboard.
+- **Clipboard:** when the policy `desktop_clipboard` **and** the connection's **Clipboard** switch (dialog or desktop toolbar; on by default, applies on the next connect) are on, text copied on the remote computer appears in WRM's clipboard panel and in your clipboard; **Clipboard** sends text to the remote clipboard. **Type** types text as keystrokes — for login screens, BIOS/iDRAC consoles and other places without a clipboard.
+- **File transfer (RDP):** with the policy `desktop_file_transfer` and the connection's **File transfer** switch (off by default) on, the remote computer shows a drive for files and a PDF printer. Transfers are logged with size and SHA-256. The files stay in `/tmp/wrm-drive-*` on the guacd machine until you delete them.
 - **Sound** from RDP plays in the browser only when the connection opts in (`audio=true`); it is off by default.
 - If the server asks for credentials that are not stored (e.g. an empty password), WRM asks for them.
 - **↻** reconnects; the tab and the window show the connection state.
@@ -755,7 +768,7 @@ Windows servers (RDP), Linux desktops and KVM/IPMI consoles (VNC) and old networ
 
 **Audit and recording:** every desktop session appears in *Sessions & recordings* and the audit log (`desktop.open`, `desktop.close`, `desktop.error`). With session recording on, WRM records the screen stream (no passwords: they are sent to guacd during the handshake and never appear on screen) and **▶ Replay** plays it in the browser with play/pause and seek; *⬇ .guac* downloads it (playable with Guacamole's tools).
 
-**Security:** the browser never picks the target: WRM performs the handshake with the stored host, user, password and options, and afterwards forwards only display data and input instructions from an allow-list. Clipboard copy/paste needs `desktop_clipboard` on and the connection's `clipboard=true`; audio defaults off and needs the connection option; file streams need `desktop_file_transfer`. Access follows the same rules as terminals (owner; share members with the *Operator* role or higher). Policies: `desktop_enabled` (`REMOTE_DESKTOP_ENABLED`), `desktop_clipboard`, `desktop_file_transfer`, `guacd_address` (`GUACD_ADDRESS`, default `127.0.0.1:4822`), `guacd_auto` (Windows/macOS: start the local guacd container in Docker Desktop; default on), `desktop_tunnel_bind` (address of jump-host tunnels for guacd, default `127.0.0.1`). The managed guacd container and the compose service drop all capabilities, set `no-new-privileges` and limit processes.
+**Security:** the browser never picks the target: WRM performs the handshake with the stored host, user, password and options, and afterwards forwards only display data and input instructions from an allow-list. Clipboard and file transfer need the policy and the connection's own switch; the server tells guacd to leave out what is off and refuses such data in both directions. Audio defaults off and needs the connection option. Access follows the same rules as terminals (owner; share members with the *Operator* role or higher). Policies: `desktop_enabled` (`REMOTE_DESKTOP_ENABLED`), `desktop_clipboard`, `desktop_file_transfer`, `guacd_address` (`GUACD_ADDRESS`, default `127.0.0.1:4822`), `guacd_auto` (Windows/macOS: start the local guacd container in Docker Desktop; default on), `desktop_tunnel_bind` (address of jump-host tunnels for guacd, default `127.0.0.1`). The managed guacd container and the compose service drop all capabilities, set `no-new-privileges` and limit processes.
 
 ### Out-of-band management, consoles & serial ports
 
@@ -1800,7 +1813,7 @@ A **security level** sets minimums for the settings that matter. Pick it on the 
 - **Home** is WRM's previous behaviour; existing installations start there with nothing changed.
 - A higher level **raises** weaker settings and leaves stronger ones as they are. Before applying, *Preview* lists every change, settings an environment variable keeps, what blocks the change (HTTPS while this browser uses plain HTTP) and whom it affects: users who must set up 2FA at their next sign-in, sessions that end, guest links that are too long or blocked, passwords checked at the next change. *Apply* can also sign out every other session.
 - **Deviations:** a setting may stay below the level only with a written reason (in the preview, or when you change a policy). The *Security* tab lists each deviation with who recorded it and when; it is audited (`security.deviation`, `security.deviation_removed`) and removed once the setting meets the level again. Choosing a level over plain HTTP on the first-run screen records the HTTPS deviation by itself, so you can turn HTTPS on afterwards.
-- **Security posture:** the same tab grades the installation item by item (✅ / ⚠ / ⛔): HTTPS for this browser, installation profile and access mode (personal share listener, allowlist, access proxy and Cloudflare Access verification), every rule of the level, administrators and users without 2FA, where the encryption key lives (next to the database or separate), `WRM_ALLOW_ANY_ORIGIN`, guest links without expiry, signed updates, the current version and the audit hash chain. Every item says why it matters and how to fix it. Plain HTTP on a non-loopback listener is critical at every level, with **Use a self-signed certificate** writing `HTTPS_SELF_SIGNED=1` to the service environment file; with `require_https` on, non-loopback plain HTTP pages redirect to HTTPS, API calls are refused (health checks stay open), and addon app dialogs warn about plain HTTP ports. *Export JSON* and *Print / PDF* produce a report for auditors.
+- **Security posture:** the same tab grades the installation item by item (✅ / ⚠ / ⛔): HTTPS for this browser, installation profile and access mode (personal share listener, allowlist, access proxy and Cloudflare Access verification), every rule of the level, administrators and users without 2FA, where the encryption key lives (next to the database or separate), `WRM_ALLOW_ANY_ORIGIN`, guest links without expiry, signed updates, the current version, the audit hash chain and, on Business and Enterprise, JIT coverage of production-tagged connections (`jit_production`). Every item says why it matters and how to fix it. Plain HTTP on a non-loopback listener is critical at every level, with **Use a self-signed certificate** writing `HTTPS_SELF_SIGNED=1` to the service environment file; with `require_https` on, non-loopback plain HTTP pages redirect to HTTPS, API calls are refused (health checks stay open), and addon app dialogs warn about plain HTTP ports. *Export JSON* and *Print / PDF* produce a report for auditors.
 
 ### Installation profile and access model
 
@@ -1817,6 +1830,31 @@ WRM asks on the first start whether it runs as a **personal** installation (on y
 
 - **Business and Enterprise** require `allowlist` or `proxy`; without a configured path WRM records an automatic deviation instead of locking administrators out.
 - The share listener always uses HTTPS (configured certificate or self-signed) and is started at boot; restart WRM after changing `share_listen_addr`.
+
+### Just-in-time access for people (plan A1)
+
+An administrator can require an approved, time-limited request before a person may use certain connections. It is **off by default** (`jit_enabled=0`), so an upgrade changes nothing until it is turned on. Full guide: help article [Just-in-time access](remote-manager/help/en/access-requests.md) (also in Croatian).
+
+- **Rules** (*Admin panel → Just-in-time access*): a rule covers a connection directly, a folder subtree or a tag (`env:prod`); it chooses approvers (`operators`, `admins`, `teams:<names>`), maximum/default minutes, whether a reason is required and whether the connection owner is covered too (`applies_to_owner`). The rule editor previews every connection it covers. No matching rule means the old behaviour; folder and tag rules match recursively / by tag.
+- **Requests and grants:** a protected connection shows a 🔒 badge in the tree. Opening it asks for the duration, reason and optional ticket (`POST /api/access/requests`). The requester cannot approve their own request (also not administrators); approvers see waiting requests in the 🔐 inbox (top bar badge, `/?access=<id>` link, `GET /api/access/pending`) with reason, ticket, duration, scope and the requester's recent requests.
+- **Approve / deny / revoke / cancel:** approve sets `starts_at`/`expires_at`; deny closes the request; cancel withdraws an own pending request; revoke ends an active grant early. Approval and revocation use `requireStepUp` when step-up is on. Active grants show in the account menu with a countdown (`GET /api/access/grants`).
+- **Expiry and revoke end live sessions:** a 30 s loop marks expired grants (`access.expire`) and sends a 10-minute warning notification (`access.expiring`) before expiry. Expiry and revocation close only the terminals, desktops, file sessions, tunnels and AI sessions recorded with that grant's `grant_id`; unrelated sessions stay open. The first use of a grant per connection is audited (`access.use`).
+- **Break-glass:** a break-glass administrator may open a protected connection without a grant after confirming a reason; the bypass is audited (`access.break_glass`), raises a `security.alert` (`access_break_glass`) and notifies administrators. The client sends the reason with `X-WRM-BreakGlass-Reason` or `breakglass_reason`.
+- **Lockdown:** refuses new requests and approvals.
+- **Gate locations:** `authorizeConnection` (terminals, desktops, files, bookmarks, AI API, server-to-server transfer) plus interactive uses that load a connection directly (tunnels and web open, proxy test, BMC, show saved login and hostname, WinRM certificate, network tools, addon apps, Git files/runs/provision and Medium deploys, SSH key deploy/revoke). Background monitoring, live status, chain checks and Git checks are not gated.
+- **New settings:** `jit_enabled` (`0`), `jit_max_minutes` (`480`, 15–1440), `jit_default_minutes` (`60`), `jit_require_reason` (`1`). Forced with `WRM_JIT_ENABLED` etc.
+- **Security posture:** `jit_production` on Business and Enterprise warns when connections tagged `env:prod` or `env:production` are not covered by any rule (shows the count).
+- **Audit actions:** `access.rule_set`, `access.rule_delete`, `access.request`, `access.approve`, `access.deny`, `access.cancel`, `access.revoke`, `access.expire`, `access.use`, `access.break_glass` (neutral keys only, e.g. `grant_id`, `conn_id`). Notifications: `access.requested`, `access.decided`, `access.expiring`.
+
+### Protected backups
+
+Encrypted, immutable copies of the WRM database that a taken-over server can neither read nor delete. Off by default. The full guide, with bucket setup, policies and restore steps, is [Disaster recovery](docs/DISASTER-RECOVERY.md).
+
+- **Set up** in *Admin panel → Backups*: choose an S3 storage of an administrator, paste one or more age public keys (`age1…`), turn backups on. WRM refuses a private key and never creates one.
+- **What is stored:** the database and a manifest (version, time, SHA-256, end of the audit chain), compressed and encrypted. Stored passwords stay encrypted with WRM's own key, which is included only with `backup_include_key=1`. Recordings, addon files and certificates are not part of it.
+- **How it is protected:** S3 Object Lock in compliance mode for `backup_lock_days`; the storage key should only be able to write. WRM checks both when you save and once a day.
+- **Restore:** `wrm -restore FILE -age-identity FILE -data-dir DIR` with WRM stopped. **Test it regularly** on another computer with `wrm -restore-test`; that computer can report the result to WRM with a token of its own.
+- **Limits:** one backup can be at most 5 GB. An attacker who controls the server can stop new backups or write false ones, but the locked older ones stay.
 
 ### Roles, teams, step-up and break-glass
 
@@ -1854,7 +1892,7 @@ Companies sign in with their directory instead of WRM passwords. *Admin panel �
 How it behaves:
 - **Identity:** a person is the directory's immutable ID: Entra's tenant and object ID (`tid` + `oid`), otherwise issuer + subject (`iss` + `sub`). E-mail addresses and names are never used to find an account, so renaming someone or re-using a name in the directory does not give anyone else's account.
 - **Every sign-in follows the directory:** the role and the teams added by rules (`team_members.source = 'oidc'`) are updated; teams an administrator added by hand stay. A person no rule matches any more is refused and their open sessions end. The last active administrator is never demoted by a sign-in (audited `oidc.role_kept`). Break-glass accounts stay local and cannot be linked.
-- **MFA:** with *Require MFA proven by the provider* the ID token must show a second factor (`amr` such as `mfa`, `otp`, `hwk`) or one of the listed values in `acr` or Entra's `acrs` (authentication context, requested through the `claims` parameter; for other providers through `acr_values`). Microsoft Entra v2 tokens carry no `amr`: enforce MFA there with Conditional Access and an authentication context (for example `c1`). A provider that proves MFA satisfies `require_2fa`; otherwise an account that uses WRM's own 2FA enters its code after the directory sign-in, and `require_2fa` asks other accounts to set it up.
+- **MFA:** with *Require MFA proven by the provider* the ID token must show a second factor (`amr` such as `mfa`, `otp`, `hwk`) or one of the listed values in `acr` or Entra's `acrs` (authentication context, requested through the `claims` parameter; for other providers through `acr_values`). With **Accept only these values** (`require_context`) one of the listed values must be there and a second factor alone is refused; use it to limit WRM to managed devices, see the help article *Device trust*. Microsoft Entra v2 tokens carry no `amr`: enforce MFA there with Conditional Access and an authentication context (for example `c1`). A provider that proves MFA satisfies `require_2fa`; otherwise an account that uses WRM's own 2FA enters its code after the directory sign-in, and `require_2fa` asks other accounts to set it up.
 - **Regular check:** every `oidc_revalidate_minutes` WRM uses the refresh token to ask the provider whether each signed-in person may still sign in. A refused refresh (account disabled or deleted, password reset, consent revoked) or a refreshed token that no longer matches a rule ends the person's sessions, terminals, tunnels, rooms and AI sessions (audited `oidc.access_ended`). Without a refresh token, or while the provider cannot be reached, directory sessions end after `oidc_unverified_hours` without a successful check. The list of linked accounts shows the last check and its error.
 - **Step-up:** accounts without a password confirm dangerous actions through the provider (it is asked to sign the person in again); accounts with a password can use either.
 - **Linking existing accounts:** in *Settings → Security → Organisation accounts* a signed-in user connects their directory account (the provider window must confirm the same person); afterwards they can sign in either way. An administrator can unlink accounts in the list; unlinking ends the directory sessions.
@@ -2070,6 +2108,21 @@ Medium runtime settings (introduced in v12.4.3b):
 | `cf_access_email_login` | `0` | sign in by the verified assertion e-mail only through an explicitly verified linked OIDC identity of an enabled provider |
 | `require_step_up` | `0` | dangerous actions need a fresh password (and 2FA) confirmation, see [Roles, teams, step-up and break-glass](#roles-teams-step-up-and-break-glass); required by the Business and Enterprise levels |
 | `step_up_minutes` | `10` | how long a step-up confirmation lasts (1–240) |
+| `jit_enabled` | `0` | just-in-time access for protected connections; off keeps the old behaviour, see [Just-in-time access for people](#just-in-time-access-for-people-plan-a1) |
+| `jit_max_minutes` | `480` | longest JIT grant (15–1440) |
+| `jit_default_minutes` | `60` | default/suggested JIT request duration (1–1440) |
+| `jit_require_reason` | `1` | every JIT request needs a written reason |
+| `ssh_ca_enabled` | `0` | use WRM as SSH certificate authority for connections with login `WRM_CA`; existing logins are unchanged |
+| `ssh_ca_ttl_seconds` | `300` | lifetime of a WRM-signed SSH user certificate (60-3600 s); ValidAfter is now minus 60 s, ValidBefore now plus this value |
+| `ssh_ca_principals` | `{conn_user}` | comma-separated certificate principal templates: `{conn_user}`, `{wrm_user}`, `{team:<name>}` (only when the acting WRM user is in that team) and literal text such as `wrm-{wrm_user}` |
+| `ssh_ca_source_address` | - | comma-separated WRM egress addresses or CIDRs written as the `source-address` critical option; empty = no restriction |
+| `backup_enabled` | `0` | protected backups of the WRM database, see [Protected backups](#protected-backups); the `backup_*` settings are changed in *Admin panel → Backups* |
+| `backup_storage_id` | `0` | ID of the S3 storage for backups; it must belong to an active administrator |
+| `backup_prefix` | `wrm-backups` | folder in the bucket |
+| `backup_interval_minutes` | `15` | time between backups (5–1440); one daily copy is made as well |
+| `backup_lock_days` | `30` | how long nobody can delete a backup (S3 Object Lock, compliance mode; 1–3650) |
+| `backup_recipients` | – | age public keys (`age1…`, comma-separated) the backups are encrypted for |
+| `backup_include_key` | `0` | also store WRM's encryption key inside the encrypted backup |
 | `break_glass_ips` | – | IP addresses or networks (comma-separated) a break-glass administrator may sign in from; empty = anywhere |
 | `local_login` | `all` | `all` / `break_glass`: who may still sign in with a password while a directory sign-in is enabled, see [Directory sign-in (OIDC)](#directory-sign-in-oidc); required `break_glass` by the Enterprise level |
 | `oidc_revalidate_minutes` | `60` | how often WRM checks with the identity provider that signed-in directory users may still sign in (5–1440) |
@@ -2142,8 +2195,8 @@ Medium runtime settings (introduced in v12.4.3b):
 | `addon_http` | `all` | who may use addons that reach web sites through WRM (`off`, `admins`, `all`); the sites still need an administrator's approval |
 | `workboard_ssh_metrics` | `1` | the Workboard's *Server load* addon may read CPU, RAM, load and disks over SSH (Linux) for servers without Monitoring |
 | `desktop_enabled` | `1` | RDP / VNC / Telnet in the browser. Also `REMOTE_DESKTOP_ENABLED` |
-| `desktop_clipboard` | `0` | allow remote desktop clipboard copy/paste; the connection must also set `clipboard=true` |
-| `desktop_file_transfer` | `0` | allow browser <-> remote desktop file streams (off by default) |
+| `desktop_clipboard` | `0` | allow the remote desktop clipboard; the connection's Clipboard switch (on by default) must be on too. An upgraded installation without a stored value gets `1` once |
+| `desktop_file_transfer` | `0` | allow files and PDF printing in RDP sessions; the connection's File transfer switch must be on too |
 | `guacd_address` | `127.0.0.1:4822` | host:port of guacd. Also `GUACD_ADDRESS` |
 | `bmc_enabled` | `1` | out-of-band management (BMC power, status, consoles). Also `BMC_ENABLED` |
 | `serial_ports` | `admins` | who may use serial ports of the WRM server: `off`, `admins`, `all` |
@@ -2244,6 +2297,11 @@ wrm -reset-password USER           set a new temporary password (must be changed
 wrm -reset-password USER -reset-2fa  … and turn off two-factor authentication
 wrm -lockdown on|off|status        lockdown: only break-glass administrators can sign in (a running WRM applies it within 5 s)
     -lockdown-reason TEXT          the reason shown on the sign-in page (with -lockdown on)
+wrm -restore FILE                  restore a protected backup (WRM stopped; see docs/DISASTER-RECOVERY.md)
+    -age-identity FILE             the age private key that opens the backup
+    -data-dir DIR                  directory of the database to restore
+    -force                         replace an existing database (the old one is kept next to it)
+wrm -restore-test FILE             check a backup in a temporary directory and print a JSON report (with -age-identity)
 wrm -healthcheck                   check /healthz of the local server (exit code 0 = healthy; for containers)
 wrm -install-service               install WRM as a service that starts at boot, start it (see Service)
     -data-dir DIR                  data directory of a system service (default: %ProgramData%\WRM, /var/lib/wrm or /Library/Application Support/WRM)
@@ -2425,6 +2483,7 @@ See also **[SECURITY.md](SECURITY.md)** (how to report vulnerabilities, hardenin
 - **Secrets at rest:** AES-256-GCM with a random per-installation key (or your own) — connection passwords and keys, the SSH key store and the credentials vault. Secrets are **never sent to the browser** — not to share recipients, not to users a credential is shared with — except when their owner explicitly exports or shows them after entering the account password again (policy `allow_secret_export`, audited). The database and key files are created with mode `0600`.
 - **Web security:** CSRF protection (custom request header + Origin check on every state-changing API call), WebSocket origin check, strict **Content-Security-Policy** (no external scripts, `frame-ancestors 'none'`), `X-Frame-Options`, `nosniff`, `Referrer-Policy: no-referrer` (share tokens never leak via Referer), `Permissions-Policy`, HSTS on HTTPS, request-size limits, no directory listings, all assets served locally (no CDN / supply-chain dependency at runtime).
 - **SSH & FTPS:** host keys verified (TOFU/strict); FTPS certificates validated against public CAs or pinned. Server-side key files are admin-only by default.
+- **WRM SSH CA:** the CA private key is generated on the server, encrypted at rest with the same key as other secrets and never returned by an API or written to the audit log or server log. Certificates are signed for an in-memory ed25519 key only, with `permit-pty` always, `permit-port-forwarding` only when tunnels are allowed for that user, and never agent/X11/user-rc forwarding. Create, rotate, retire and install need an administrator and step-up; audit records carry serial, key ID, principals, connection and validity only. The install helper verifies `sshd -t` before reloading and restores previous files on failure.
 - **Sharing:** four roles enforced server-side on every file operation, terminal and room action; members-only / signed-in / guest modes; signed password cookies (invalidated when the password changes); expiry, pause and link rotation; bans; immediate revocation of open terminals and room connections.
 - **Collaboration:** server-assigned identities, per-client send queues (a slow client cannot stall a room), message rate limits and size limits, terminal data only to watchers, keystrokes only to the granting sharer, file downloads never rendered inline.
 - **Voice:** WebRTC with DTLS-SRTP; the built-in TURN relay accepts only short-lived HMAC credentials issued to room participants, limits allocations, and refuses private/loopback/link-local peers by default (no pivoting into internal networks).
@@ -2468,6 +2527,34 @@ Ideas and pull requests for any of these are welcome. See [CONTRIBUTING.md](CONT
 ---
 
 ## API reference
+
+### v14.49.0 endpoints
+
+| Endpoint | Behavior |
+|---|---|
+| `GET /api/admin/backups` | Administrators: settings, storages to choose from, last runs, restore tests, target check and posture. |
+| `PUT /api/admin/backups` | Change `backup_*` settings and check the target. Target, public keys and the switch always need a fresh confirmation; audited `backup.config`. |
+| `POST /api/admin/backups/check` | Check Object Lock and whether the storage key can delete; audited `backup.target_checked`. |
+| `POST /api/admin/backups/run` | Start one backup now (202; 409 while one is running). |
+| `POST` / `DELETE /api/admin/backups/report-token` | Create (shown once) or revoke the token for restore reports. |
+| `POST /api/admin/backups/restore-report` | The JSON of `wrm -restore-test`, with `Authorization: Bearer <report token>`; the token is accepted nowhere else. |
+
+### v14.48.0 endpoints
+
+| Endpoint | Behavior |
+|---|---|
+| `GET /api/admin/ssh-ca` | Administrators: CA settings, keys (`id`, `fingerprint`, `public_key`, `state` active/trusted/retired, `created_at`, `retired_at`, `issued`) and SSH/SFTP connections for the install helper. Never returns the private key. |
+| `POST /api/admin/ssh-ca` | Create a new ed25519 CA key (active); refuses while an active key exists. Administrator + step-up; audited `ssh_ca.create`. |
+| `POST /api/admin/ssh-ca/rotate` | New active key, previous active key becomes `trusted` for the overlap. Administrator + step-up; audited `ssh_ca.rotate`. |
+| `POST /api/admin/ssh-ca/retire` | `{id}`: retire a `trusted` old CA key (its serials are revoked in the KRL). Administrator + step-up; audited `ssh_ca.retire`. |
+| `GET /api/admin/ssh-ca/trusted` | `TrustedUserCAKeys` text with the public keys of active and trusted keys. |
+| `GET /api/admin/ssh-ca/krl` | OpenSSH KRL (PROTOCOL.krl) revoking all serials issued by retired keys and explicitly revoked serials. |
+| `GET /api/admin/ssh-ca/install?conn_id=` | Preview the exact commands and trusted keys for installing the CA on one connection (with the connection's current login). |
+| `POST /api/admin/ssh-ca/install` | `{conn_id}`: write `/etc/ssh/wrm_user_ca.pub` and the sshd drop-in (or marked `sshd_config` block), run `sshd -t`, reload sshd only on success and restore previous files on failure. Administrator + step-up; audited `ssh_ca.install` / `ssh_ca.install_failed`. |
+| `POST /api/admin/ssh-ca/test-login` | `{conn_id}`: connect once with auth method `WRM_CA` before the connection is switched. Administrator + step-up; audited `ssh_ca.test_login`. |
+| `POST /api/admin/ssh-ca/revoke` | `{ca_id, serial}`: add a serial to the KRL. Administrator + step-up; audited `ssh_ca.revoke`. |
+
+Connections may use `auth_method: "WRM_CA"` (SSH/SFTP and jump hosts). At dial time WRM generates an in-memory key pair and signs the certificate with the active CA key; the issued certificate is audited as `ssh_ca.issue` with `serial`, `key_id`, `principals`, `conn_id`, `conn`, `valid_after`, `valid_before`, `ca` and `user`.
 
 ### v13.14.0 endpoints
 
@@ -2807,6 +2894,7 @@ Connections also have `monitor` (live status on/off). The terminal WebSocket acc
 
 | Method | Endpoint | Description |
 |---|---|---|
+| PUT | `/api/connections/{id}/desktop-sandbox` | `{clipboard?, file_transfer?}`: the two sandbox switches of an RDP, VNC or Telnet connection (owner only, audited; the next session uses them) |
 | GET / PUT | `/api/connections/{id}/tunnels` | Tunnels of a connection / replace them: `[{id?, name, kind: "local"\|"remote"\|"dynamic", bind_host, bind_port, target_host, target_port, open_scheme, open_path, start_mode: "manual"\|"connect"\|"always"}]` |
 | GET | `/api/tunnels[?all=1]` | `{tunnels: [...], policy}` my tunnels with state (`running`, `state`, `listen`, `active`, `total`, `bytes_up`, `bytes_down`, `started_by`, …); administrators: `all=1` → every running tunnel |
 | POST | `/api/tunnels/{key}/start` · `…/stop` | Start (owner) / stop (owner or administrator) |
@@ -2852,7 +2940,7 @@ Connections also have `monitor` (live status on/off). The terminal WebSocket acc
 | GET / POST | `/api/admin/users` | Users (with `role`, `break_glass`, `teams`, `email`, `activation_pending`) / create `{username, password, role, email, invite, …}` (`invite` mails a link to choose the password; the answer then has `invited`) |
 | PUT / DELETE | `/api/admin/users/{id}` | `{role, is_admin, break_glass, disabled, display_name}` / delete; `?transfer_to=<id>` hands what the user owns to that account first |
 | GET | `/api/admin/users/{id}/handover` | What the user owns `{owned, suggested_user_id, suggested_username, suggested_reason, teams}` |
-| GET / POST | `/api/admin/oidc` | Identity providers (never the client secret), linked accounts and the redirect address / create a provider `{name, issuer, client_id, client_secret, scopes, redirect_uri, username_claim, require_mfa, mfa_values, jit, rules: [{claim, value, role, teams}], enabled}` (step-up) |
+| GET / POST | `/api/admin/oidc` | Identity providers (never the client secret), linked accounts and the redirect address / create a provider `{name, issuer, client_id, client_secret, scopes, redirect_uri, username_claim, require_mfa, mfa_values, require_context, jit, rules: [{claim, value, role, teams}], enabled}` (step-up) |
 | PUT / DELETE | `/api/admin/oidc/{id}` | Change a provider (fields optional; an empty `client_secret` keeps the stored one, `clear_secret` removes it) / remove it with its links (step-up) |
 | POST | `/api/admin/oidc/check` | `{issuer}` step-by-step connection test |
 | POST | `/api/admin/oidc/{id}/preview` | `{claims, rules?}` the role and teams WRM would give |
@@ -2892,6 +2980,20 @@ Connections also have `monitor` (live status on/off). The terminal WebSocket acc
 | GET | `/api/admin/transfers?q&user&conn&direction&from&to&before_id&limit[&format=csv]` | File transfers |
 | GET | `/api/version` | Server version `{version}`, with `update` when a newer release is known |
 | GET | `/healthz` | Health check (no sign-in) |
+
+**Just-in-time access** (plan A1; `jit_enabled=1`; user endpoints need a signed-in user, admin rule endpoints need an administrator; approve/revoke/rules call `requireStepUp`; lockdown refuses requests and approvals)
+
+| Method | Endpoint | Description |
+|---|---|---|
+| GET / POST / PUT / DELETE | `/api/admin/access-rules` | List rules (with `covered` counts) / create `{scope_kind: connection\|folder\|tag, scope_value, owner_id, approvers, max_minutes, default_minutes, require_reason, applies_to_owner}` (step-up) / update (with `id`, also `PUT …/{id}`) / delete `DELETE …?id=` or `DELETE …/{id}` (step-up) |
+| GET / POST | `/api/admin/access-rules/preview` | Connections a rule scope covers (`?scope_kind=&scope_value=&owner_id=` or the same JSON) → `{connections: [{id, name, host, owner_id, owner, tags}], count}` |
+| GET / POST | `/api/access/requests` | Own requests with enriched connection and decision fields (`{requests, jit_enabled}`) / create `{conn_id, minutes, reason, ticket}` (or scope-wide `{scope_kind, scope_value, ...}`) → pending request, notifies approvers |
+| GET | `/api/access/pending` | Requests waiting for this approver, with the requester's recent requests (`{pending, jit_enabled}`) |
+| GET | `/api/access/grants` | Own active approved grants with `remaining_seconds` (`{grants, jit_enabled}`) |
+| POST | `/api/access/requests/{id}/approve` | `{minutes?, note?}` approve (not own request, even as admin; step-up; refused in lockdown) |
+| POST | `/api/access/requests/{id}/deny` | `{note?}` deny a pending request |
+| POST | `/api/access/requests/{id}/cancel` | Requester cancels own pending request |
+| POST | `/api/access/requests/{id}/revoke` | Requester or approver revokes an active grant (step-up); closes sessions opened under it |
 
 **Updates** (status for everyone; actions for administrators, policy `self_update`; never in a container)
 
@@ -3024,6 +3126,7 @@ remote-manager/
   ldap_proto.go   LDAPv3 client: BER, LDAPS and StartTLS, bind, paged search, filter compiler
   scim.go         SCIM 2.0 provisioning: Users, Groups, tokens, groups as teams, admin API
   directory.go    endUserAccess: what ends when an account is stopped by any route
+  backup.go       protected backups: snapshot, age encryption, Object Lock upload, delete probe, schedule, posture (backup_api.go: admin API and restore reports; backup_restore.go: wrm -restore and -restore-test)
   siem.go         SIEM export: destinations, event format, syslog / file / Splunk / Elastic / Sentinel / HTTPS delivery, status, admin API
   alerts.go       security alert rules on the audit log
   lockdown.go     lockdown (UI, wrm -lockdown, WRM_LOCKDOWN) and Stop user
@@ -3111,7 +3214,12 @@ remote-manager/
   keys.go         SSH key store: generate/import, deploy/revoke (authorized_keys), who has access
   credentials.go  credentials vault: sharing, host lists, password rotation
   guac.go         remote desktop: guacd handshake, relay, recording (RDP / VNC / Telnet)
+  desktop_sandbox.go  clipboard and file transfer of remote desktops: effective switches, instruction filter, upgrade rule
   helpers.go      origin check, login rate limiting, shared helpers
+  v1451_device_trust_test.go    device trust: posture states, authorization request for Entra and other providers, sign-in without the required context refused
+  v1450_desktop_sandbox_test.go  desktop clipboard and file transfer: upgrade rule, guacd parameters, refused streams, owner, member and guest sessions
+  v1449_backup_test.go    protected backups: snapshot under writes, encryption round trip, tampered file and wrong identity, database in use, audit chain, Object Lock headers, delete probe, posture, schedule, report token
+  v1448_ssh_ca_test.go    WRM SSH CA: certificate signing and parsing, in-process CertChecker (WRM_CA succeeds, expired/wrong principal/retired CA fail, trusted overlap works), key IDs for people and AI, serial allocation and audit, private key never in API/logs, jump hosts with WRM_CA, install helper (files written, sshd -t failure restores), settings/migration, step-up/permissions and posture
   security_test.go  unit tests (TOTP, roles, share access, CSRF, encryption migration, settings)
   upgrade_test.go   unit tests (upgrading databases from earlier builds, old URLs, restarts that keep every table, restored addon instances)
   diag_dump_test.go unit tests (freeze diagnostics written and pruned)
@@ -3159,6 +3267,8 @@ remote-manager/
   importers_test.go    mRemoteNG (encryption formats, inheritance, master password) and OpenSSH config import
   putty_test.go        PuTTY .reg import (UTF-16 / UTF-8, defaults, proxies and their reuse, SSH proxy → jump host), link with mRemoteNG in both orders
   proxy_test.go        proxies (in-process SOCKS5 / HTTP CONNECT, with and without auth): terminal, SFTP, status, jump host + proxy, web interface, desktop relay, WRM tunnel proxy, errors, sharing, folder defaults
+  v1447_jit_test.go      just-in-time access: settings defaults and migration on an old database, rules by connection/folder/tag/owner, request/approve/deny/cancel/revoke/step-up lifecycle, no self-approval, expiry and revoke closing only sessions opened under the grant, break-glass audit/alert, lockdown refusal, 10-minute warning notification and production posture check
+  ../tools/test-access-requests.js  JIT UI helpers (request dialog, approvals inbox, countdown, break-glass reason scoping) in Node
   review_fixes_test.go  FTP with EPSV through a proxy (fake FTP server), another user's tunnel refused as a proxy, folder defaults (own WRM tunnel, loops refused, PUT keeps choices), per-user status keys, notification fixes (recipient injection, mentions, reminders, AUTH LOGIN)
   notify_test.go       notification channels against fake HTTP endpoints and a fake SMTP server, digests, rate limit, quiet hours, status and rotation events
   import_limits_test.go  import size limits through the real middleware: multi-MB confCons.xml and CSV, HTTP 413 above the limit
@@ -3278,6 +3388,8 @@ For v12.4.4, **AI missing/unavailable** is diagnosed in Settings → AI assistan
 | MCP: "already approved / denied" when deciding | Somebody (you in the AI app, or in another WRM tab) decided it first; the message says who and where. "The AI stopped waiting": ask the AI to repeat the call |
 | MCP stdio bridge: *certificate signed by unknown authority* | Start the bridge with `-ca-file` pointing to the WRM certificate or your CA (PEM) |
 | *HOST KEY VERIFICATION FAILED* | The server's SSH key changed. If you know why (reinstall), click *Trust this key* in the terminal (connection owner/admin) or forget the host in *Admin → Host keys* |
+| Just-in-time access: 🔒 on a connection or *Just-in-time access is required* | The connection is covered by an access rule. Request access (duration, reason, optional ticket), then open it after an approver approves it; if you are a break-glass administrator, confirm a reason in the break-glass dialog. Active grants and their countdown are in the account menu |
+| Just-in-time access: no approval inbox / *nobody can approve* | Put a team or role in the rule's *Approvers* that has active members; approvers see waiting requests via the 🔐 top-bar badge, *Access approvals*, or `/?access=<id>`. Nobody can approve their own request, also not an administrator |
 | *Microphone requires HTTPS* / no microphone | Use HTTPS (certificate, reverse proxy or `HTTPS_SELF_SIGNED=1`) and allow the microphone in the browser; you can also join as a listener |
 | Voice: *Connecting…* forever or *Connection problem* | Open UDP+TCP 3478 and the relay port range on the WRM server; behind NAT set `turn_public_ip` and forward the ports; in very strict networks add a TURN server on 443/TLS (*Admin → Voice & network*) |
 | Environment deploy: *the server or the repository changed since the plan was reviewed* | Something changed between the compare and the deploy (a file on the server, another deploy, a new target). Compare again, review the new plan and deploy it |
@@ -3299,6 +3411,12 @@ For v12.4.4, **AI missing/unavailable** is diagnosed in Settings → AI assistan
 | A self-registered user cannot sign in: *Confirm your e-mail address first* | The user opens the link mailed at registration (valid 24 hours). If it expired, an administrator enables the account in *Admin → Users*, or the user registers again after a week, when the unconfirmed account is removed |
 | Locked out as administrator | `wrm -reset-password <user>` (add `-reset-2fa` if needed). It says *WRM is running*: the level asks for a stopped service, stop it first. It says a request was filed: another administrator approves it in Admin → Security, or add `-reset-code` with the user's 2FA code, or run it again after one hour |
 | *Connection failed: unable to authenticate* | Check user/password/key with **Test connection**; for *Key file*/*Auto* the key must exist on the **WRM server** and the account must be an administrator (or the policy allows it) |
+| Backups: *the address, bucket or prefix of the backup storage was changed* | Somebody edited the storage after it was confirmed as the backup target. Check it and save again in *Admin panel → Backups* |
+| Backups: *upload: … Access Denied* | The storage key needs `s3:PutObject` and `s3:PutObjectRetention`, and the bucket needs Object Lock, see [Disaster recovery](docs/DISASTER-RECOVERY.md) |
+| WRM CA: *there is no active WRM SSH CA key* or *the WRM SSH certificate authority is turned off* | Create a CA key in *Admin panel → SSH CA* and turn on `ssh_ca_enabled`; then install the helper on the server and test the WRM CA login before switching the connection |
+| WRM CA: *certificate signed by unrecognized authority* / login refused after installing the helper | Run **Install helper** again (or compare `/api/admin/ssh-ca/trusted` with `TrustedUserCAKeys` on the server): during a rotation the server may still list only the old trusted key while the new active key signs certificates |
+| WRM CA: install helper fails with *WRM_CA_NEED_ROOT* | The SSH login of the connection needs root or passwordless `sudo -n` on the server; use such a login (or run the shown commands by hand) |
+| WRM CA: *sshd -t* fails in the install helper | The server rejected the sshd configuration; the helper restored the previous files. Fix the server's `sshd_config` (or its `Include` of `sshd_config.d`) and install again |
 | No *● REC* badge / no recordings | *Admin panel → Security policies → Session recording* is off, or forced off by `WRM_SESSION_RECORDING` / `SESSION_RECORDING_ENABLED`. Check the server log for `recording:` errors (e.g. the recordings folder is not writable) |
 | Recordings take too much disk space | Lower `recording_retention_days` or `recording_max_mb`, or move them with `WRM_RECORDINGS_DIR` |
 | *Verify integrity* reports a broken chain | An audit entry was changed or removed outside WRM (directly in the database). Restore the database from a backup and investigate who had access to the server |

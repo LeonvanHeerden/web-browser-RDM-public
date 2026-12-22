@@ -93,6 +93,7 @@ func winrmTargetForMode(c Connection, mode string) (winrmTarget, error) {
 			if err != nil {
 				return nil, fmt.Errorf("jump host not found")
 			}
+			j.caActor = c.caActor
 			cl, err := dialSSH(j, nil)
 			if err != nil {
 				return nil, fmt.Errorf("jump host %s: %v", j.Name, err)
@@ -136,6 +137,7 @@ func (s *aiSession) execWindows(ctx context.Context, script string, timeout time
 	if err != nil {
 		return "", -1, fmt.Errorf("the connection is gone")
 	}
+	c.caActor = sshCAActorForAI(s)
 	t, err := winrmTargetFor(c)
 	if err != nil {
 		return "", -1, err

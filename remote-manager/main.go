@@ -39,7 +39,7 @@ import (
 var staticFiles embed.FS
 
 // AppVersion can be overridden at build time with -ldflags "-X main.AppVersion=..."
-var AppVersion = "v14.46.0"
+var AppVersion = "v14.51.0"
 
 const sessionCookieName = "wrm_session"
 
@@ -84,23 +84,25 @@ type Connection struct {
 	Options    map[string]string `json:"options,omitempty"` // RDP/VNC/Telnet options (nil = unchanged)
 	UserID     int               `json:"-"`
 	// KEY_REF logs in with a key of the key store, CREDENTIAL with a vault credential.
-	KeyID         *int       `json:"key_id,omitempty"`
-	CredentialID  *int       `json:"credential_id,omitempty"`
-	Tags          []string   `json:"tags,omitempty"`           // nil = unchanged (PUT)
-	BMC           *bmcConfig `json:"bmc,omitempty"`            // out-of-band management; nil = unchanged (PUT)
-	Notes         *string    `json:"notes,omitempty"`          // runbook; nil = unchanged (PUT)
-	Temporary     *bool      `json:"temporary,omitempty"`      // quick connection; PUT false saves it
-	KeyRef        string     `json:"key_ref,omitempty"`        // export / import: name of the key
-	CredentialRef string     `json:"credential_ref,omitempty"` // export / import: name of the credential
-	ProxyRef      string     `json:"proxy_ref,omitempty"`      // export / import: name of the proxy
-	authErr       string     // why the key or credential cannot be used (set by resolveConnectionAuth)
-	keyCert       string     // SSH user certificate of a stored key (after resolving, ssh_cert.go)
-	usedKeyID     int        // stored key the connection logs in with (after resolving)
-	usedCredID    int        // vault credential it logs in with (after resolving)
+	KeyID         *int        `json:"key_id,omitempty"`
+	CredentialID  *int        `json:"credential_id,omitempty"`
+	Tags          []string    `json:"tags,omitempty"`           // nil = unchanged (PUT)
+	BMC           *bmcConfig  `json:"bmc,omitempty"`            // out-of-band management; nil = unchanged (PUT)
+	Notes         *string     `json:"notes,omitempty"`          // runbook; nil = unchanged (PUT)
+	Temporary     *bool       `json:"temporary,omitempty"`      // quick connection; PUT false saves it
+	KeyRef        string      `json:"key_ref,omitempty"`        // export / import: name of the key
+	CredentialRef string      `json:"credential_ref,omitempty"` // export / import: name of the credential
+	ProxyRef      string      `json:"proxy_ref,omitempty"`      // export / import: name of the proxy
+	authErr       string      // why the key or credential cannot be used (set by resolveConnectionAuth)
+	keyCert       string      // SSH user certificate of a stored key (after resolving, ssh_cert.go)
+	usedKeyID     int         // stored key the connection logs in with (after resolving)
+	usedCredID    int         // vault credential it logs in with (after resolving)
+	caActor       *sshCAActor // acting WRM user for WRM_CA certificates (ssh_ca.go)
 	// JumpID / ProxyID hold the effective route (folder defaults applied). The stored
 	// choice: nil = as the folder, -1 = none, > 0 = this one (see applyFolderDefaults).
 	jumpRaw, proxyRaw           *int
 	jumpInherited, proxyInherit bool
+	grantID                     int // just-in-time grant that authorised this request/session (0 = none/not needed)
 }
 
 type connView struct {
@@ -140,6 +142,13 @@ type connView struct {
 	Temporary   bool              `json:"temporary,omitempty"` // quick connection (deleted when unused)
 	HasNotes    bool              `json:"has_notes,omitempty"`
 	Notes       string            `json:"notes,omitempty"` // only in GET /api/connections/{id}
+	// Just-in-time access state for the signed-in owner (plan A1).
+	JITProtected      bool   `json:"jit_protected,omitempty"`
+	JITGrantExpires   string `json:"jit_grant_expires,omitempty"`
+	JITBreakGlass     bool   `json:"jit_break_glass,omitempty"`
+	JITMaxMinutes     int    `json:"jit_max_minutes,omitempty"`
+	JITDefaultMinutes int    `json:"jit_default_minutes,omitempty"`
+	JITRequireReason  bool   `json:"jit_require_reason,omitempty"`
 }
 
 func (c Connection) view() connView {
@@ -347,6 +356,10 @@ func newRouter() http.Handler {
 	mux.HandleFunc("/api/admin/users", apiAdminUsersHandler)
 	mux.HandleFunc("/api/admin/users/", apiAdminUserByIDHandler)
 	mux.HandleFunc("/api/admin/settings", apiAdminSettingsHandler)
+	mux.HandleFunc("/api/admin/access-rules", apiAdminAccessRulesHandler)
+	mux.HandleFunc("/api/admin/access-rules/", apiAdminAccessRulesHandler)
+	mux.HandleFunc("/api/access", apiAccessHandler)
+	mux.HandleFunc("/api/access/", apiAccessHandler)
 	mux.HandleFunc("/api/admin/cli-resets", apiAdminCLIResetsHandler)
 	mux.HandleFunc("/api/admin/mail", apiAdminMailHandler)
 	mux.HandleFunc("/api/admin/mail/", apiAdminMailHandler)
@@ -366,6 +379,9 @@ func newRouter() http.Handler {
 	mux.HandleFunc("/api/admin/lockdown", apiAdminLockdownHandler)
 	mux.HandleFunc("/api/admin/siem", apiAdminSIEMHandler)
 	mux.HandleFunc("/api/admin/siem/", apiAdminSIEMHandler)
+	mux.HandleFunc("/api/admin/backups", apiAdminBackupsHandler)
+	mux.HandleFunc("/api/admin/backups/", apiAdminBackupsHandler)
+	mux.HandleFunc(backupReportPath, apiBackupRestoreReportHandler)
 	mux.HandleFunc("/api/admin/ldap", apiAdminLDAPHandler)
 	mux.HandleFunc("/api/admin/ldap/", apiAdminLDAPHandler)
 	mux.HandleFunc("/api/me/ldap", apiMeLDAPHandler)
@@ -445,6 +461,8 @@ func newRouter() http.Handler {
 	mux.HandleFunc("/api/recordings/", apiRecordingsHandler)
 	mux.HandleFunc("/api/admin/known-hosts", apiAdminKnownHostsHandler)
 	mux.HandleFunc("/api/admin/known-hosts/", apiAdminKnownHostsHandler)
+	mux.HandleFunc("/api/admin/ssh-ca", apiAdminSSHCAHandler)
+	mux.HandleFunc("/api/admin/ssh-ca/", apiAdminSSHCAHandler)
 	mux.HandleFunc("/api/admin/guacd", apiAdminGuacdHandler)
 	mux.HandleFunc("/api/admin/status", apiAdminStatusHandler)
 	mux.HandleFunc("/api/admin/diagnostics", apiAdminDiagnosticsHandler)
@@ -488,7 +506,11 @@ func main() {
 	svcName := flag.String("service-name", "wrm", "`NAME` of the service for -install-service, -uninstall-service and -service-status")
 	svcScope := flag.String("service-scope", "", "macOS: `system` (LaunchDaemon, starts at boot) or user (LaunchAgent, starts at login)")
 	svcUser := flag.String("service-user", "", "Unix `ACCOUNT` the service runs as (default: the user who runs the installer, or SUDO_USER)")
-	dataDir := flag.String("data-dir", "", "`DIR` of the service data (database, key, environment file and logs); default: the system service data directory, or the database folder for a user service")
+	dataDir := flag.String("data-dir", "", "`DIR` of the service data (database, key, environment file and logs); default: the system service data directory, or the database folder for a user service. With -restore: the directory the database is restored into")
+	restoreFile := flag.String("restore", "", "restore the encrypted backup `FILE` (.wrmbak.age) into -data-dir with -age-identity, after checking it, and exit; stop WRM first")
+	restoreTest := flag.String("restore-test", "", "check that the encrypted backup `FILE` can be restored, in a temporary directory that is deleted afterwards, print a JSON report and exit")
+	ageIdentity := flag.String("age-identity", "", "with -restore or -restore-test: the `FILE` with the age private key made by age-keygen")
+	restoreForce := flag.Bool("force", false, "with -restore: replace an existing database (it is kept next to the new one)")
 	flag.StringVar(&serviceMode, "service", "", "set by the service definition: systemd, launchd, rcd, rcd-openbsd or windows (not for interactive use)")
 	envFile := flag.String("env-file", "", "read environment variables (KEY=value lines) from `FILE` before starting; variables already set win")
 	workDir := flag.String("workdir", "", "change to `DIR` before starting")
@@ -566,6 +588,12 @@ func main() {
 	}
 	if *healthcheck {
 		os.Exit(runHealthcheck())
+	}
+	switch {
+	case *restoreFile != "":
+		os.Exit(runRestoreCLI(*restoreFile, *ageIdentity, *dataDir, *restoreForce, os.Stdout, os.Stderr))
+	case *restoreTest != "":
+		os.Exit(runRestoreTestCLI(*restoreTest, *ageIdentity, *dataDir, os.Stdout, os.Stderr))
 	}
 	currentServiceName = *svcName
 	if *setupDocker {
@@ -647,6 +675,7 @@ func serve(stop <-chan struct{}) int {
 	migrateSessionTokens()
 	ensureAdminExists()
 	initSetupCode(resolveDBPath())
+	auditDesktopClipboardUpgrade()
 	applySecurityLevelAtStart(initialSecurityLevel)
 	enforceServiceDataPermissions()
 	mdMigrateDefaultEngine()
@@ -674,6 +703,7 @@ func serve(stop <-chan struct{}) int {
 	goSafeLoop("addon server lists", addonServersPushLoop)
 	goSafeLoop("addon jobs", addonJobsLoop)
 	goSafeLoop("addon offers", addonOffersLoop)
+	goSafeLoop("jit expiry", jitLoop)
 	heartbeatStop := make(chan struct{})
 	heartbeatDone := make(chan struct{})
 	go func() { runServerHeartbeat(heartbeatStop); close(heartbeatDone) }()
@@ -706,6 +736,8 @@ func serve(stop <-chan struct{}) int {
 	goSafeLoop("LDAP sync", ldapSyncLoop)
 	goSafeLoop("lockdown watch", lockdownWatchLoop)
 	goSafeLoop("SIEM export", siemLoop)
+	cleanBackupLeftovers(backupDBFile())
+	goSafeLoop("backups", backupLoop)
 	go hangWatchdog()
 
 	srv := &http.Server{
@@ -776,6 +808,9 @@ func serve(stop <-chan struct{}) int {
 		// End terminals and desktops before the database closes, so their sessions and
 		// recordings are finalised instead of staying "active" until the next start.
 		killTerminals(func(*termSession) bool { return true }, "WRM is stopping")
+		if !waitTerminalsEnded(5 * time.Second) {
+			log.Printf("Some sessions did not end in time; the next start marks them as interrupted")
+		}
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		srv.Shutdown(ctx)
@@ -1241,6 +1276,7 @@ func initDB() {
 		"access_key", "secret", "ca_fingerprint", "sse", "allow_write", "allow_delete", "allow_upload",
 		"max_object_mb", "created_at", "updated_at")
 	db.Exec(`ALTER TABLE storages ADD COLUMN provider TEXT NOT NULL DEFAULT ''`) // v14.4.0
+	initBackupSchema()
 	initCLIResetSchema()
 	initMailSchema()
 	initAuthMailSchema()
@@ -1429,12 +1465,14 @@ func initDB() {
 		username_claim TEXT NOT NULL DEFAULT '',
 		require_mfa INTEGER NOT NULL DEFAULT 0,
 		mfa_values TEXT NOT NULL DEFAULT '',
+		require_context INTEGER NOT NULL DEFAULT 0,
 		jit INTEGER NOT NULL DEFAULT 1,
 		rules TEXT NOT NULL DEFAULT '[]',
 		enabled INTEGER NOT NULL DEFAULT 0,
 		created_at TEXT NOT NULL DEFAULT '',
 		updated_at TEXT NOT NULL DEFAULT '')`,
 		"id", "name", "issuer", "client_id", "client_secret", "scopes", "redirect_uri", "username_claim", "require_mfa", "mfa_values", "jit", "rules", "enabled", "created_at", "updated_at")
+	db.Exec(`ALTER TABLE oidc_providers ADD COLUMN require_context INTEGER NOT NULL DEFAULT 0`) // v14.51.0
 	ensureTable("user_identities", `CREATE TABLE IF NOT EXISTS user_identities (
 		id INTEGER PRIMARY KEY AUTOINCREMENT,
 		user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -1685,6 +1723,8 @@ func initDB() {
 		`ALTER TABLE connections ADD COLUMN putty_session TEXT NOT NULL DEFAULT ''`,
 		// v13.1: recording level per user ('' follows the server settings)
 		`ALTER TABLE users ADD COLUMN recording_level TEXT NOT NULL DEFAULT ''`,
+		// v14.47.0: just-in-time access — the grant a terminal/desktop session opened under
+		`ALTER TABLE terminal_sessions ADD COLUMN grant_id INTEGER NOT NULL DEFAULT 0`,
 	} {
 		if _, err := db.Exec(m); err != nil && !strings.Contains(err.Error(), "duplicate column") {
 			log.Printf("Migration warning: %v", err)
@@ -1735,6 +1775,7 @@ func initDB() {
 	initVisualLabels()
 	initGitSchema()
 	initGitConfigProfiles()
+	initJITSchema()
 
 	// v12.0: AI assistant (providers, sessions, transcripts)
 	initAISchema()
@@ -1744,6 +1785,10 @@ func initDB() {
 
 	// v13.0: addons (a folder under <DB>.addons plus its manifest)
 	initAddonSchema()
+	// v14.48.0: WRM SSH certificate authority keys and revocations (additive)
+	initSSHCASchema()
+
+	migrateDesktopClipboard()
 
 	var nC, nF, nS int
 	db.QueryRow("SELECT COUNT(*) FROM connections").Scan(&nC)
@@ -1945,7 +1990,7 @@ func userOwnsSession(sessionID, userID int) bool {
 // ─── CONNECTIONS ─────────────────────────────────────
 
 var validProtocols = map[string]bool{"SSH": true, "SFTP": true, "FTP": true, "FTPS": true, "HTTP": true, "HTTPS": true, "RDP": true, "VNC": true, "TELNET": true, "SERIAL": true}
-var validAuthMethods = map[string]bool{"PASSWORD": true, "KEY": true, "KEY_FILE": true, "KEY_AUTO": true, "KEY_REF": true, "CREDENTIAL": true, "BITWARDEN": true}
+var validAuthMethods = map[string]bool{"PASSWORD": true, "KEY": true, "KEY_FILE": true, "KEY_AUTO": true, "KEY_REF": true, "CREDENTIAL": true, "BITWARDEN": true, "WRM_CA": true}
 
 // serverKeysAllowed: "Key file" and "Auto (~/.ssh)" read private keys of the WRM server
 // itself, so only administrators may use them unless the policy allows it.
@@ -1989,6 +2034,14 @@ func normalizeConnection(c *Connection) error {
 	}
 	if !validAuthMethods[c.AuthMethod] {
 		return fmt.Errorf("Invalid authentication method")
+	}
+	if c.AuthMethod == "WRM_CA" {
+		if !isSSHProtocol(*c) {
+			return fmt.Errorf("WRM SSH certificates require an SSH or SFTP connection")
+		}
+		// The certificate key exists only in memory at dial time: no static secret is kept.
+		c.Password, c.PrivateKey, c.KeyPath = "", "", ""
+		c.KeyID, c.CredentialID = nil, nil
 	}
 	// nil = use the folder's default, -1 = none (also when the folder has one)
 	for _, p := range []**int{&c.JumpID, &c.ProxyID} {
@@ -2087,6 +2140,7 @@ func apiConnectionsHandler(w http.ResponseWriter, r *http.Request) {
 		for _, c := range loadUserConnections(userID) {
 			v := c.view()
 			v.SortOrder = order[c.ID]
+			jitConnViewInfo(&v, userID, c)
 			views = append(views, v)
 		}
 		sortConnViews(views)
@@ -2164,6 +2218,7 @@ func apiConnectionsHandler(w http.ResponseWriter, r *http.Request) {
 		}
 		statusMon.poke()
 		auditLogRef(r, userID, usernameOf(userID), "connection.created", c.Name, map[string]string{"host": c.Host, "protocol": c.Protocol, "auth": c.AuthMethod, "route": jumpPath(plain)}, auditRef{ConnID: plain.ID})
+		auditDesktopSandbox(r, userID, c.Name, plain.ID, c.Protocol, nil, c.Options)
 		w.WriteHeader(http.StatusCreated)
 		if saved, err := loadConnectionRaw(plain.ID); err == nil {
 			jsonOK(w, saved.view())
@@ -2179,6 +2234,7 @@ func apiConnectionsHandler(w http.ResponseWriter, r *http.Request) {
 // /api/connections/{id}/duplicate  POST
 // /api/connections/{id}/secret     POST (owner, re-authentication; connsecret.go)
 // /api/connections/{id}/name-from-hostname  POST
+// /api/connections/{id}/desktop-sandbox  PUT (owner; desktop_sandbox.go)
 // deleteConnectionRows removes the per-connection rows that are not covered by a
 // foreign key. The connection row itself is deleted by the caller after the owner check.
 func deleteConnectionRows(connID int) {
@@ -2225,6 +2281,7 @@ func apiConnectionByIDHandler(w http.ResponseWriter, r *http.Request) {
 	case action == "" && r.Method == http.MethodGet:
 		v := cur.view()
 		v.Notes = loadNotes(id)
+		jitConnViewInfo(&v, userID, cur)
 		jsonOK(w, v)
 	case action == "" && r.Method == http.MethodPut:
 		var in struct {
@@ -2294,6 +2351,11 @@ func apiConnectionByIDHandler(w http.ResponseWriter, r *http.Request) {
 			// The key store / vault holds the secret: the connection keeps none of its own.
 			c.Password, c.PrivateKey = "", ""
 		}
+		if c.AuthMethod == "WRM_CA" {
+			// The certificate key exists only in memory at dial time: drop any old static secret.
+			c.Password, c.PrivateKey, c.KeyPath = "", "", ""
+			c.KeyID, c.CredentialID = nil, nil
+		}
 		for f, same := range map[string]bool{"name": c.Name == cur.Name, "host": c.Host == cur.Host, "username": c.Username == cur.Username,
 			"protocol": c.Protocol == cur.Protocol, "auth_method": c.AuthMethod == cur.AuthMethod, "key_path": c.KeyPath == cur.KeyPath,
 			"jump_host": intPtrEq(c.JumpID, cur.jumpRaw), "web_path": c.WebPath == cur.WebPath, "ssh_key": intPtrEq(c.KeyID, cur.KeyID),
@@ -2313,11 +2375,13 @@ func apiConnectionByIDHandler(w http.ResponseWriter, r *http.Request) {
 			db.Exec(`UPDATE connections SET monitor=? WHERE id=?`, boolInt(*c.Monitor), id)
 		}
 		if c.Options != nil {
-			oldPin := loadDesktopOptions(id)["winrm_pin"]
+			oldOpts := loadDesktopOptions(id)
+			oldPin := oldOpts["winrm_pin"]
 			db.Exec(`UPDATE connections SET options=? WHERE id=?`, string(jsonMarshal(c.Options)), id)
 			if newPin := c.Options["winrm_pin"]; newPin != oldPin {
 				auditWinrmPin(r, userID, c.Name, id, oldPin, newPin)
 			}
+			auditDesktopSandbox(r, userID, c.Name, id, c.Protocol, oldOpts, c.Options)
 		}
 		if c.Tags != nil {
 			db.Exec(`UPDATE connections SET tags=? WHERE id=?`, tagsString(c.Tags), id)
@@ -2381,6 +2445,8 @@ func apiConnectionByIDHandler(w http.ResponseWriter, r *http.Request) {
 		authorizedKeysHandler(w, r, userID, id)
 	case action == "bmc":
 		bmcHandler(w, r, userID, cur)
+	case action == "desktop-sandbox":
+		desktopSandboxHandler(w, r, userID, cur)
 	case action == "winrm-cert":
 		winrmCertHandler(w, r, userID, id)
 	case action == "secret":
@@ -3303,6 +3369,16 @@ func buildAuthMethods(c Connection) ([]ssh.AuthMethod, error) {
 	if c.usedKeyID > 0 {
 		touchKeyUsed(c.usedKeyID)
 	}
+	if c.AuthMethod == "WRM_CA" {
+		if !isSSHProtocol(c) {
+			return nil, fmt.Errorf("WRM SSH certificates require an SSH or SFTP connection")
+		}
+		cs, _, err := sshCAIssueCert(c, c.caActor)
+		if err != nil {
+			return nil, err
+		}
+		return []ssh.AuthMethod{ssh.PublicKeys(cs)}, nil
+	}
 	if c.AuthMethod == "PASSWORD" || c.AuthMethod == "" {
 		pw := c.Password
 		// Many servers only offer keyboard-interactive; answer password prompts with it.
@@ -3403,12 +3479,16 @@ func transferRemoteHandler(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, "Source connection not found", 404)
 		return
 	}
+	srcConn.grantID = srcAccess.GrantID
 	dstConn, err := loadConnection(req.DestConnID)
 	if err != nil {
 		jsonError(w, "Destination connection not found", 404)
 		return
 	}
+	dstConn.grantID = dstAccess.GrantID
 	actorID, actorName := srcAccess.actor()
+	srcConn = srcAccess.withConnection(srcConn, sshCAAuthSessionID(r))
+	dstConn = dstAccess.withConnection(dstConn, sshCAAuthSessionID(r))
 	auditLogRef(r, actorID, actorName, "file.transfer", srcConn.Name+" → "+dstConn.Name,
 		map[string]interface{}{"files": len(req.SourceFiles), "dest_path": req.DestPath, "to_conn_id": dstConn.ID}, auditRef{ConnID: srcConn.ID})
 
@@ -3651,7 +3731,7 @@ func transferRemoteHandler(w http.ResponseWriter, r *http.Request) {
 			dstSFTP.Chtimes(dstPath, srcInfo.ModTime(), srcInfo.ModTime())
 		}
 
-		log.Printf("Transfer OK: %s -> %s (%d bytes)", srcPath, dstPath, written)
+		log.Printf("Transfer OK: %s -> %s (%d bytes)", srcPath, dstPath, written) // #nosec G706 -- file transfer paths, local diagnostics only
 		return result
 	}
 

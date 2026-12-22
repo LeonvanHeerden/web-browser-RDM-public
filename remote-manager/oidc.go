@@ -45,40 +45,42 @@ type oidcRule struct {
 }
 
 type oidcProvider struct {
-	ID            int        `json:"id"`
-	Name          string     `json:"name"`
-	Issuer        string     `json:"issuer"`
-	ClientID      string     `json:"client_id"`
-	secret        string     // decrypted client secret ("" for a public client)
-	HasSecret     bool       `json:"has_secret"`
-	Scopes        string     `json:"scopes"`
-	RedirectURI   string     `json:"redirect_uri"`
-	UsernameClaim string     `json:"username_claim"`
-	RequireMFA    bool       `json:"require_mfa"`
-	MFAValues     string     `json:"mfa_values"` // accepted acr / acrs values, comma separated
-	JIT           bool       `json:"jit"`
-	Rules         []oidcRule `json:"rules"`
-	Enabled       bool       `json:"enabled"`
-	CreatedAt     string     `json:"created_at"`
-	UpdatedAt     string     `json:"updated_at"`
+	ID            int    `json:"id"`
+	Name          string `json:"name"`
+	Issuer        string `json:"issuer"`
+	ClientID      string `json:"client_id"`
+	secret        string // decrypted client secret ("" for a public client)
+	HasSecret     bool   `json:"has_secret"`
+	Scopes        string `json:"scopes"`
+	RedirectURI   string `json:"redirect_uri"`
+	UsernameClaim string `json:"username_claim"`
+	RequireMFA    bool   `json:"require_mfa"`
+	MFAValues     string `json:"mfa_values"` // accepted acr / acrs values, comma separated
+	// RequireContext: only those values count, a second factor (amr) is not enough.
+	RequireContext bool       `json:"require_context"`
+	JIT            bool       `json:"jit"`
+	Rules          []oidcRule `json:"rules"`
+	Enabled        bool       `json:"enabled"`
+	CreatedAt      string     `json:"created_at"`
+	UpdatedAt      string     `json:"updated_at"`
 }
 
 const oidcDefaultScopes = "openid profile email offline_access"
 
-const oidcProviderCols = `id, name, issuer, client_id, client_secret, scopes, redirect_uri, username_claim, require_mfa, mfa_values, jit, rules, enabled, created_at, updated_at`
+const oidcProviderCols = `id, name, issuer, client_id, client_secret, scopes, redirect_uri, username_claim, require_mfa, mfa_values, require_context, jit, rules, enabled, created_at, updated_at`
 
 func scanOIDCProvider(sc interface{ Scan(...interface{}) error }) (*oidcProvider, error) {
 	var p oidcProvider
 	var secret, rules string
-	var mfa, jit, enabled int
-	if err := sc.Scan(&p.ID, &p.Name, &p.Issuer, &p.ClientID, &secret, &p.Scopes, &p.RedirectURI, &p.UsernameClaim, &mfa, &p.MFAValues, &jit, &rules, &enabled, &p.CreatedAt, &p.UpdatedAt); err != nil {
+	var mfa, reqCtx, jit, enabled int
+	if err := sc.Scan(&p.ID, &p.Name, &p.Issuer, &p.ClientID, &secret, &p.Scopes, &p.RedirectURI, &p.UsernameClaim, &mfa, &p.MFAValues, &reqCtx, &jit, &rules, &enabled, &p.CreatedAt, &p.UpdatedAt); err != nil {
 		return nil, err
 	}
 	if secret != "" {
 		p.secret = decryptValue(secret)
 		p.HasSecret = true
 	}
-	p.RequireMFA, p.JIT, p.Enabled = mfa == 1, jit == 1, enabled == 1
+	p.RequireMFA, p.RequireContext, p.JIT, p.Enabled = mfa == 1, reqCtx == 1, jit == 1, enabled == 1
 	json.Unmarshal([]byte(rules), &p.Rules)
 	if p.Rules == nil {
 		p.Rules = []oidcRule{}
@@ -220,12 +222,17 @@ func validateOIDCRules(rules []oidcRule) ([]oidcRule, error) {
 	return out, nil
 }
 
-// oidcMFAProven reports whether the token shows a multi-factor sign-in.
+// oidcMFAProven reports whether the token shows what the provider must prove: a multi-factor
+// sign-in, or with RequireContext one of the listed acr / acrs values and nothing less. The
+// request for those values travels through the user's browser, where it can be taken out, so
+// only their presence in the signed token proves that the provider's policy was applied.
 func oidcMFAProven(p *oidcProvider, c oidcClaims) bool {
-	for _, v := range c.list("amr") {
-		switch strings.ToLower(v) {
-		case "mfa", "otp", "hwk", "swk", "fpt", "face", "iris", "retina", "vbm", "sc", "pop":
-			return true
+	if !p.RequireContext {
+		for _, v := range c.list("amr") {
+			switch strings.ToLower(v) {
+			case "mfa", "otp", "hwk", "swk", "fpt", "face", "iris", "retina", "vbm", "sc", "pop":
+				return true
+			}
 		}
 	}
 	accepted := splitList(p.MFAValues)
@@ -1081,25 +1088,26 @@ func oidcProviderJSON(p *oidcProvider, r *http.Request) map[string]interface{} {
 	return map[string]interface{}{
 		"id": p.ID, "name": p.Name, "issuer": p.Issuer, "client_id": p.ClientID, "has_secret": p.HasSecret, "scopes": p.Scopes,
 		"redirect_uri": p.RedirectURI, "redirect_uri_effective": oidcRedirectURI(p, r), "username_claim": p.UsernameClaim,
-		"require_mfa": p.RequireMFA, "mfa_values": p.MFAValues, "jit": p.JIT, "rules": p.Rules, "enabled": p.Enabled,
+		"require_mfa": p.RequireMFA, "mfa_values": p.MFAValues, "require_context": p.RequireContext, "jit": p.JIT, "rules": p.Rules, "enabled": p.Enabled,
 		"entra": oidcIsEntra(p.Issuer), "linked_users": linked, "sessions": sessions, "created_at": p.CreatedAt, "updated_at": p.UpdatedAt,
 	}
 }
 
 type oidcProviderInput struct {
-	Name          *string     `json:"name"`
-	Issuer        *string     `json:"issuer"`
-	ClientID      *string     `json:"client_id"`
-	ClientSecret  *string     `json:"client_secret"` // "" keeps the stored secret; use clear_secret to remove it
-	ClearSecret   bool        `json:"clear_secret"`
-	Scopes        *string     `json:"scopes"`
-	RedirectURI   *string     `json:"redirect_uri"`
-	UsernameClaim *string     `json:"username_claim"`
-	RequireMFA    *bool       `json:"require_mfa"`
-	MFAValues     *string     `json:"mfa_values"`
-	JIT           *bool       `json:"jit"`
-	Rules         *[]oidcRule `json:"rules"`
-	Enabled       *bool       `json:"enabled"`
+	Name           *string     `json:"name"`
+	Issuer         *string     `json:"issuer"`
+	ClientID       *string     `json:"client_id"`
+	ClientSecret   *string     `json:"client_secret"` // "" keeps the stored secret; use clear_secret to remove it
+	ClearSecret    bool        `json:"clear_secret"`
+	Scopes         *string     `json:"scopes"`
+	RedirectURI    *string     `json:"redirect_uri"`
+	UsernameClaim  *string     `json:"username_claim"`
+	RequireMFA     *bool       `json:"require_mfa"`
+	MFAValues      *string     `json:"mfa_values"`
+	RequireContext *bool       `json:"require_context"`
+	JIT            *bool       `json:"jit"`
+	Rules          *[]oidcRule `json:"rules"`
+	Enabled        *bool       `json:"enabled"`
 }
 
 // GET    /api/admin/oidc                providers, linked identities, the default redirect address
@@ -1283,6 +1291,13 @@ func saveOIDCProvider(w http.ResponseWriter, r *http.Request, adminID, id int) {
 	if in.RequireMFA != nil {
 		p.RequireMFA = *in.RequireMFA
 	}
+	if in.RequireContext != nil {
+		p.RequireContext = *in.RequireContext
+	}
+	if p.RequireContext && (!p.RequireMFA || len(splitList(p.MFAValues)) == 0) {
+		jsonError(w, "To accept only these values, turn on Require MFA and enter at least one value, for example c1", 400)
+		return
+	}
 	if in.JIT != nil {
 		p.JIT = *in.JIT
 	}
@@ -1348,16 +1363,16 @@ func saveOIDCProvider(w http.ResponseWriter, r *http.Request, adminID, id int) {
 	var err error
 	if id == 0 {
 		var res sql.Result
-		res, err = db.Exec(`INSERT INTO oidc_providers (name, issuer, client_id, client_secret, scopes, redirect_uri, username_claim, require_mfa, mfa_values, jit, rules, enabled, created_at, updated_at)
-			VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, p.Name, p.Issuer, p.ClientID, secret, p.Scopes, p.RedirectURI, p.UsernameClaim,
-			boolToInt(p.RequireMFA), p.MFAValues, boolToInt(p.JIT), string(rules), boolToInt(p.Enabled), now, now)
+		res, err = db.Exec(`INSERT INTO oidc_providers (name, issuer, client_id, client_secret, scopes, redirect_uri, username_claim, require_mfa, mfa_values, require_context, jit, rules, enabled, created_at, updated_at)
+			VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, p.Name, p.Issuer, p.ClientID, secret, p.Scopes, p.RedirectURI, p.UsernameClaim,
+			boolToInt(p.RequireMFA), p.MFAValues, boolToInt(p.RequireContext), boolToInt(p.JIT), string(rules), boolToInt(p.Enabled), now, now)
 		if err == nil {
 			nid, _ := res.LastInsertId()
 			id = int(nid)
 		}
 	} else {
-		_, err = db.Exec(`UPDATE oidc_providers SET name=?, issuer=?, client_id=?, client_secret=?, scopes=?, redirect_uri=?, username_claim=?, require_mfa=?, mfa_values=?, jit=?, rules=?, enabled=?, updated_at=? WHERE id=?`,
-			p.Name, p.Issuer, p.ClientID, secret, p.Scopes, p.RedirectURI, p.UsernameClaim, boolToInt(p.RequireMFA), p.MFAValues, boolToInt(p.JIT), string(rules), boolToInt(p.Enabled), now, id)
+		_, err = db.Exec(`UPDATE oidc_providers SET name=?, issuer=?, client_id=?, client_secret=?, scopes=?, redirect_uri=?, username_claim=?, require_mfa=?, mfa_values=?, require_context=?, jit=?, rules=?, enabled=?, updated_at=? WHERE id=?`,
+			p.Name, p.Issuer, p.ClientID, secret, p.Scopes, p.RedirectURI, p.UsernameClaim, boolToInt(p.RequireMFA), p.MFAValues, boolToInt(p.RequireContext), boolToInt(p.JIT), string(rules), boolToInt(p.Enabled), now, id)
 	}
 	if err != nil {
 		if strings.Contains(err.Error(), "UNIQUE") {
@@ -1367,7 +1382,7 @@ func saveOIDCProvider(w http.ResponseWriter, r *http.Request, adminID, id int) {
 		jsonError(w, "Server error", 500)
 		return
 	}
-	auditLog(r, adminID, "oidc.provider_saved", p.Name, map[string]interface{}{"issuer": p.Issuer, "enabled": p.Enabled, "rules": len(p.Rules), "jit": p.JIT, "require_mfa": p.RequireMFA, "cred_changed": secretChanged})
+	auditLog(r, adminID, "oidc.provider_saved", p.Name, map[string]interface{}{"issuer": p.Issuer, "enabled": p.Enabled, "rules": len(p.Rules), "jit": p.JIT, "require_mfa": p.RequireMFA, "require_context": p.RequireContext, "cred_changed": secretChanged})
 	saved, _ := loadOIDCProvider(id)
 	jsonOK(w, oidcProviderJSON(saved, r))
 }

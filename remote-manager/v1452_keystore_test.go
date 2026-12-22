@@ -54,41 +54,41 @@ import (
 
 // ─── the child process ───────────────────────────────
 
-const v1450HelperEnv = "WRM_V1450_HELPER"
+const v1452HelperEnv = "WRM_V1452_HELPER"
 
 func init() {
-	mode := os.Getenv(v1450HelperEnv)
+	mode := os.Getenv(v1452HelperEnv)
 	if mode == "" {
 		return
 	}
 	keystoreBackoff = 5 * time.Millisecond
 	keystoreProxy = nil
 	if mode == "worker" {
-		v1450Worker()
+		v1452Worker()
 	} else { // the arguments of main
-		keystoreDial = v1450Dial(os.Getenv("WRM_V1450_TLS"), os.Getenv("WRM_V1450_HTTP"))
+		keystoreDial = v1452Dial(os.Getenv("WRM_V1452_TLS"), os.Getenv("WRM_V1452_HTTP"))
 		os.Args = append(os.Args[:1], strings.Fields(mode)...)
 		main()
 	}
 	os.Exit(0)
 }
 
-type v1450Request struct {
+type v1452Request struct {
 	Mode  string
 	Env   []string
 	Steps bool // stop at every rotationStep until the test answers
 }
 
-type v1450Reply struct {
+type v1452Reply struct {
 	Step string // set: the rotation is at this step and waits
 	Code int
 	Out  string
 }
 
-func v1450Worker() {
+func v1452Worker() {
 	in, out := json.NewDecoder(os.Stdin), json.NewEncoder(os.Stdout)
 	for {
-		var req v1450Request
+		var req v1452Request
 		if in.Decode(&req) != nil {
 			return
 		}
@@ -96,11 +96,11 @@ func v1450Worker() {
 			k, v, _ := strings.Cut(kv, "=")
 			os.Setenv(k, v)
 		}
-		keystoreDial = v1450Dial(os.Getenv("WRM_V1450_TLS"), os.Getenv("WRM_V1450_HTTP"))
+		keystoreDial = v1452Dial(os.Getenv("WRM_V1452_TLS"), os.Getenv("WRM_V1452_HTTP"))
 		rotationStep = func(step string) {
 			if req.Steps {
 				var ack string
-				out.Encode(v1450Reply{Step: step})
+				out.Encode(v1452Reply{Step: step})
 				in.Decode(&ack)
 			}
 		}
@@ -119,7 +119,7 @@ func v1450Worker() {
 			initDB()
 			db.Close()
 		case "start":
-			code = run(v1450Start)
+			code = run(v1452Start)
 		case "wrap":
 			code = run(keystoreWrapCLI)
 		case "rotate":
@@ -134,12 +134,12 @@ func v1450Worker() {
 			k, _, _ := strings.Cut(kv, "=")
 			os.Unsetenv(k)
 		}
-		out.Encode(v1450Reply{Code: code, Out: b.String()})
+		out.Encode(v1452Reply{Code: code, Out: b.String()})
 	}
 }
 
-// v1450Dial sends every connection to the fakes: port 80 to the plain HTTP one.
-func v1450Dial(tlsAddr, httpAddr string) func(context.Context, string, string) (net.Conn, error) {
+// v1452Dial sends every connection to the fakes: port 80 to the plain HTTP one.
+func v1452Dial(tlsAddr, httpAddr string) func(context.Context, string, string) (net.Conn, error) {
 	return func(ctx context.Context, network, addr string) (net.Conn, error) {
 		_, port, _ := net.SplitHostPort(addr)
 		target := tlsAddr
@@ -153,7 +153,7 @@ func v1450Dial(tlsAddr, httpAddr string) func(context.Context, string, string) (
 	}
 }
 
-type v1450Report struct {
+type v1452Report struct {
 	Source   string            `json:"source"`
 	Kind     string            `json:"kind"`
 	Check    string            `json:"check"`
@@ -164,9 +164,9 @@ type v1450Report struct {
 	Posture  postureCheck      `json:"posture"`
 }
 
-// v1450Start does what serve() does up to the key and prints what can be read then. serve()
-// ends with the same error text; TestV1450ServeRefusesToStart runs the real one.
-func v1450Start(w io.Writer) error {
+// v1452Start does what serve() does up to the key and prints what can be read then. serve()
+// ends with the same error text; TestV1452ServeRefusesToStart runs the real one.
+func v1452Start(w io.Writer) error {
 	encryptionKey, encryptionKeySource, currentDataKey = nil, "", nil
 	auditChain.loaded = false
 	initDB()
@@ -178,16 +178,16 @@ func v1450Start(w io.Writer) error {
 	}
 	encryptionKey, encryptionKeySource, currentDataKey = nil, "", nil
 	initEncryptionKey()
-	auditLogAs(nil, 0, "v1450", "admin.v1450_start", "", nil)
-	r := v1450Report{Source: encryptionKeySource, Kind: currentDataKey.Kind, Check: keyCheckValue(encryptionKey), Values: map[string]string{}, Files: map[string]string{},
+	auditLogAs(nil, 0, "v1452", "admin.v1452_start", "", nil)
+	r := v1452Report{Source: encryptionKeySource, Kind: currentDataKey.Kind, Check: keyCheckValue(encryptionKey), Values: map[string]string{}, Files: map[string]string{},
 		Audit: verifyAuditChain(), Previous: getInternal(previousKeysSetting), Posture: encryptionKeyPosture(2)}
-	for name, q := range v1450Canaries {
+	for name, q := range v1452Canaries {
 		var v string
 		db.QueryRow(q).Scan(&v)
 		r.Values[name] = decryptValue(v)
 	}
 	var options string
-	db.QueryRow(`SELECT options FROM connections WHERE name='v1450-json'`).Scan(&options)
+	db.QueryRow(`SELECT options FROM connections WHERE name='v1452-json'`).Scan(&options)
 	var o struct{ BMC struct{ Password string } }
 	json.Unmarshal([]byte(options), &o)
 	r.Values["json"] = decryptValue(o.BMC.Password)
@@ -201,56 +201,56 @@ func v1450Start(w io.Writer) error {
 	return nil
 }
 
-var v1450Canaries = map[string]string{
-	"password":    `SELECT password FROM connections WHERE name='v1450-plain'`,
-	"private_key": `SELECT private_key FROM connections WHERE name='v1450-plain'`,
-	"diff":        `SELECT diff FROM file_edits WHERE username='v1450'`,
-	"setting":     `SELECT value FROM app_settings WHERE key='v1450'`,
+var v1452Canaries = map[string]string{
+	"password":    `SELECT password FROM connections WHERE name='v1452-plain'`,
+	"private_key": `SELECT private_key FROM connections WHERE name='v1452-plain'`,
+	"diff":        `SELECT diff FROM file_edits WHERE username='v1452'`,
+	"setting":     `SELECT value FROM app_settings WHERE key='v1452'`,
 	"outer":       `SELECT config FROM monitor_profiles WHERE conn_id=7450`,
 }
 
-// v1450Expected is what every start must be able to read.
-var v1450Expected = map[string]string{"password": "pw-canary", "private_key": "key-canary", "diff": "diff-canary", "setting": "setting-canary",
+// v1452Expected is what every start must be able to read.
+var v1452Expected = map[string]string{"password": "pw-canary", "private_key": "key-canary", "diff": "diff-canary", "setting": "setting-canary",
 	"json": "bmc-canary", "nested": "nested-canary", "data.json.enc": "bitwarden-canary", "preferences.enc": "medium-canary"}
 
-// v1450Env is an installation in its own directory.
-type v1450Env struct {
+// v1452Env is an installation in its own directory.
+type v1452Env struct {
 	t   *testing.T
 	dir string
 	db  string
 	env []string
 }
 
-func newV1450Env(t *testing.T, env ...string) *v1450Env {
+func newV1452Env(t *testing.T, env ...string) *v1452Env {
 	t.Helper()
 	dir := t.TempDir()
-	e := &v1450Env{t: t, dir: dir, db: filepath.Join(dir, "wrm.db"), env: env}
-	v1450Schema.Do(func() { // an empty database, created once and copied: the schema takes seconds
+	e := &v1452Env{t: t, dir: dir, db: filepath.Join(dir, "wrm.db"), env: env}
+	v1452Schema.Do(func() { // an empty database, created once and copied: the schema takes seconds
 		if code, out := e.run("schema"); code != 0 {
 			t.Fatal(out)
 		}
-		v1450SchemaDB, _ = os.ReadFile(e.db)
+		v1452SchemaDB, _ = os.ReadFile(e.db)
 	})
-	if err := os.WriteFile(e.db, v1450SchemaDB, 0o600); err != nil {
+	if err := os.WriteFile(e.db, v1452SchemaDB, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	return e
 }
 
 var (
-	v1450Schema   sync.Once
-	v1450SchemaDB []byte
+	v1452Schema   sync.Once
+	v1452SchemaDB []byte
 )
 
-// v1450Proc is the running worker of the tests.
-var v1450Proc struct {
+// v1452Proc is the running worker of the tests.
+var v1452Proc struct {
 	sync.Mutex
 	cmd *exec.Cmd
 	in  *json.Encoder
 	out *json.Decoder
 }
 
-func v1450Environ(extra ...string) []string {
+func v1452Environ(extra ...string) []string {
 	var env []string
 	for _, kv := range os.Environ() {
 		k, _, _ := strings.Cut(kv, "=")
@@ -262,16 +262,16 @@ func v1450Environ(extra ...string) []string {
 }
 
 // run sends one request to the worker: start, wrap, rotate or doctor.
-func (e *v1450Env) run(mode string, extra ...string) (code int, out string) {
+func (e *v1452Env) run(mode string, extra ...string) (code int, out string) {
 	e.t.Helper()
 	return e.request(mode, nil, extra...)
 }
 
 // request runs a mode; atStep is called at every step of a rotation, while it waits. When it
 // returns false the worker is killed there.
-func (e *v1450Env) request(mode string, atStep func(step string) bool, extra ...string) (code int, out string) {
+func (e *v1452Env) request(mode string, atStep func(step string) bool, extra ...string) (code int, out string) {
 	e.t.Helper()
-	p := &v1450Proc
+	p := &v1452Proc
 	p.Lock()
 	defer p.Unlock()
 	end := func() {
@@ -281,7 +281,7 @@ func (e *v1450Env) request(mode string, atStep func(step string) bool, extra ...
 	}
 	if p.cmd == nil {
 		cmd := exec.Command(os.Args[0])
-		cmd.Env, cmd.Stderr = v1450Environ(v1450HelperEnv+"=worker"), os.Stderr
+		cmd.Env, cmd.Stderr = v1452Environ(v1452HelperEnv+"=worker"), os.Stderr
 		in, _ := cmd.StdinPipe() // closed when the tests end; the worker ends then
 		o, _ := cmd.StdoutPipe()
 		if err := cmd.Start(); err != nil {
@@ -289,13 +289,13 @@ func (e *v1450Env) request(mode string, atStep func(step string) bool, extra ...
 		}
 		p.cmd, p.in, p.out = cmd, json.NewEncoder(in), json.NewDecoder(o)
 	}
-	req := v1450Request{Mode: mode, Env: append(append([]string{"DB_PATH=" + e.db}, e.env...), extra...), Steps: atStep != nil}
+	req := v1452Request{Mode: mode, Env: append(append([]string{"DB_PATH=" + e.db}, e.env...), extra...), Steps: atStep != nil}
 	if err := p.in.Encode(req); err != nil {
 		end()
 		e.t.Fatal(err)
 	}
 	for {
-		var r v1450Reply
+		var r v1452Reply
 		if err := p.out.Decode(&r); err != nil {
 			end()
 			e.t.Fatalf("%s: the worker ended: %v", mode, err)
@@ -312,7 +312,7 @@ func (e *v1450Env) request(mode string, atStep func(step string) bool, extra ...
 }
 
 // main runs the program in its own process with these arguments.
-func (e *v1450Env) main(args string, extra ...string) (code int, out string) {
+func (e *v1452Env) main(args string, extra ...string) (code int, out string) {
 	e.t.Helper()
 	cmd := e.command(args, extra...)
 	b, err := cmd.CombinedOutput()
@@ -324,26 +324,26 @@ func (e *v1450Env) main(args string, extra ...string) (code int, out string) {
 	return 0, string(b)
 }
 
-func (e *v1450Env) command(args string, extra ...string) *exec.Cmd {
+func (e *v1452Env) command(args string, extra ...string) *exec.Cmd {
 	cmd := exec.Command(os.Args[0])
 	cmd.Dir = e.dir
-	cmd.Env = append(append(v1450Environ("DB_PATH="+e.db, v1450HelperEnv+"="+args), e.env...), extra...)
+	cmd.Env = append(append(v1452Environ("DB_PATH="+e.db, v1452HelperEnv+"="+args), e.env...), extra...)
 	return cmd
 }
 
 // start runs the start sequence and returns its report; it fails the test when WRM refuses.
-func (e *v1450Env) start(extra ...string) v1450Report {
+func (e *v1452Env) start(extra ...string) v1452Report {
 	e.t.Helper()
 	code, out := e.run("start", extra...)
 	_, js, ok := strings.Cut(out, "REPORT ")
-	var r v1450Report
+	var r v1452Report
 	if code != 0 || !ok || json.Unmarshal([]byte(strings.SplitN(js, "\n", 2)[0]), &r) != nil {
 		e.t.Fatalf("start: exit %d\n%s", code, out)
 	}
 	return r
 }
 
-func (e *v1450Env) refuses(what, want string, extra ...string) string {
+func (e *v1452Env) refuses(what, want string, extra ...string) string {
 	e.t.Helper()
 	code, out := e.run("start", extra...)
 	if code == 0 || strings.Contains(out, "REPORT ") || !strings.Contains(out, want) {
@@ -352,7 +352,7 @@ func (e *v1450Env) refuses(what, want string, extra ...string) string {
 	return out
 }
 
-func (e *v1450Env) open() *sql.DB {
+func (e *v1452Env) open() *sql.DB {
 	e.t.Helper()
 	d, err := sql.Open("sqlite", e.db)
 	if err != nil {
@@ -362,14 +362,14 @@ func (e *v1450Env) open() *sql.DB {
 	return d
 }
 
-func v1450Exec(t *testing.T, d *sql.DB, q string, args ...interface{}) {
+func v1452Exec(t *testing.T, d *sql.DB, q string, args ...interface{}) {
 	t.Helper()
 	if _, err := d.Exec(q, args...); err != nil {
 		t.Fatalf("%s: %v", truncateStr(q, 100), err)
 	}
 }
 
-func v1450Encrypt(t *testing.T, key []byte, v string) string {
+func v1452Encrypt(t *testing.T, key []byte, v string) string {
 	t.Helper()
 	enc, err := encryptWith(key, v)
 	if err != nil {
@@ -379,16 +379,16 @@ func v1450Encrypt(t *testing.T, key []byte, v string) string {
 }
 
 // seed creates the database with a first start and writes one secret of every shape.
-func (e *v1450Env) seed(key []byte) {
+func (e *v1452Env) seed(key []byte) {
 	t := e.t
 	t.Helper()
 	d := e.open()
-	enc := func(v string) string { return v1450Encrypt(t, key, v) }
-	v1450Exec(t, d, `INSERT INTO connections (name, host, password, private_key) VALUES ('v1450-plain','192.0.2.1',?,?)`, enc("pw-canary"), enc("key-canary"))
-	v1450Exec(t, d, `INSERT INTO connections (name, host, options) VALUES ('v1450-json','192.0.2.2',?)`, `{"bmc":{"type":"redfish","password":"`+enc("bmc-canary")+`"},"domain":"DEMO"}`)
-	v1450Exec(t, d, `INSERT INTO app_settings (key, value) VALUES ('v1450', ?)`, enc("setting-canary"))
-	v1450Exec(t, d, `INSERT INTO monitor_profiles (conn_id, user_id, config, updated_at) VALUES (7450, 0, ?, '')`, enc("inner="+enc("nested-canary")))
-	v1450Exec(t, d, `INSERT INTO file_edits (ts, username, source, conn_id, conn_name, host, path, diff) VALUES (?, 'v1450', 'editor', 1, '', '', '/etc/demo', ?)`, nowRFC(), enc("diff-canary"))
+	enc := func(v string) string { return v1452Encrypt(t, key, v) }
+	v1452Exec(t, d, `INSERT INTO connections (name, host, password, private_key) VALUES ('v1452-plain','192.0.2.1',?,?)`, enc("pw-canary"), enc("key-canary"))
+	v1452Exec(t, d, `INSERT INTO connections (name, host, options) VALUES ('v1452-json','192.0.2.2',?)`, `{"bmc":{"type":"redfish","password":"`+enc("bmc-canary")+`"},"domain":"DEMO"}`)
+	v1452Exec(t, d, `INSERT INTO app_settings (key, value) VALUES ('v1452', ?)`, enc("setting-canary"))
+	v1452Exec(t, d, `INSERT INTO monitor_profiles (conn_id, user_id, config, updated_at) VALUES (7450, 0, ?, '')`, enc("inner="+enc("nested-canary")))
+	v1452Exec(t, d, `INSERT INTO file_edits (ts, username, source, conn_id, conn_name, host, path, diff) VALUES (?, 'v1452', 'editor', 1, '', '', '/etc/demo', ?)`, nowRFC(), enc("diff-canary"))
 	d.Close()
 	for f, v := range map[string]string{"wrm.db.bitwarden/7/data.json.enc": "bitwarden-canary", "wrm.db.medium/users/7/preferences.enc": "medium-canary"} {
 		p := filepath.Join(e.dir, filepath.FromSlash(f))
@@ -401,7 +401,7 @@ func (e *v1450Env) seed(key []byte) {
 	}
 }
 
-func v1450FileKey(t *testing.T, path string) []byte {
+func v1452FileKey(t *testing.T, path string) []byte {
 	t.Helper()
 	k, err := readPlainKey(path, true)
 	if err != nil || k == nil {
@@ -411,7 +411,7 @@ func v1450FileKey(t *testing.T, path string) []byte {
 }
 
 // wantReadable checks that a start read every secret and the audit chain.
-func (e *v1450Env) wantReadable(what string, r v1450Report) {
+func (e *v1452Env) wantReadable(what string, r v1452Report) {
 	e.t.Helper()
 	got := map[string]string{}
 	for k, v := range r.Values {
@@ -420,7 +420,7 @@ func (e *v1450Env) wantReadable(what string, r v1450Report) {
 	for k, v := range r.Files {
 		got[k] = v
 	}
-	for k, v := range v1450Expected {
+	for k, v := range v1452Expected {
 		if got[k] != v {
 			e.t.Errorf("%s: %s = %q, want %q", what, k, got[k], v)
 		}
@@ -500,12 +500,12 @@ func newFakeCloud(t *testing.T) *fakeCloud {
 func (c *fakeCloud) use() {
 	dial, proxy, backoff := keystoreDial, keystoreProxy, keystoreBackoff
 	c.t.Cleanup(func() { keystoreDial, keystoreProxy, keystoreBackoff = dial, proxy, backoff })
-	keystoreDial, keystoreProxy, keystoreBackoff = v1450Dial(c.tlsSrv.Listener.Addr().String(), c.httpSrv.Listener.Addr().String()), nil, time.Millisecond
+	keystoreDial, keystoreProxy, keystoreBackoff = v1452Dial(c.tlsSrv.Listener.Addr().String(), c.httpSrv.Listener.Addr().String()), nil, time.Millisecond
 }
 
 // env is what a child process needs to talk to the fakes.
 func (c *fakeCloud) env() []string {
-	return []string{"WRM_V1450_TLS=" + c.tlsSrv.Listener.Addr().String(), "WRM_V1450_HTTP=" + c.httpSrv.Listener.Addr().String(), "WRM_KEYSTORE_CA_FILE=" + c.ca}
+	return []string{"WRM_V1452_TLS=" + c.tlsSrv.Listener.Addr().String(), "WRM_V1452_HTTP=" + c.httpSrv.Listener.Addr().String(), "WRM_KEYSTORE_CA_FILE=" + c.ca}
 }
 
 func (c *fakeCloud) handle(origin string, h http.HandlerFunc) {
@@ -529,7 +529,7 @@ func (c *fakeCloud) requests() []string {
 	return l
 }
 
-func v1450JSON(w http.ResponseWriter, code int, v interface{}) {
+func v1452JSON(w http.ResponseWriter, code int, v interface{}) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(code)
 	json.NewEncoder(w).Encode(v)
@@ -551,21 +551,21 @@ func setenvs(t *testing.T, kv ...string) {
 	}
 }
 
-func v1450Random(n int) []byte {
+func v1452Random(n int) []byte {
 	b := make([]byte, n)
 	rand.Read(b)
 	return b
 }
 
-// v1450Seal / v1450Open are the cipher of the fake Vault and KMS.
-func v1450Seal(key, plain, aad []byte) []byte {
+// v1452Seal / v1452Open are the cipher of the fake Vault and KMS.
+func v1452Seal(key, plain, aad []byte) []byte {
 	block, _ := aes.NewCipher(key)
 	g, _ := cipher.NewGCM(block)
-	nonce := v1450Random(g.NonceSize())
+	nonce := v1452Random(g.NonceSize())
 	return g.Seal(nonce, nonce, plain, aad)
 }
 
-func v1450Open(key, data, aad []byte) ([]byte, error) {
+func v1452Open(key, data, aad []byte) ([]byte, error) {
 	block, _ := aes.NewCipher(key)
 	g, _ := cipher.NewGCM(block)
 	if len(data) < g.NonceSize() {
@@ -575,13 +575,13 @@ func v1450Open(key, data, aad []byte) ([]byte, error) {
 }
 
 // roundTrip wraps and unwraps a key with the configured provider.
-func v1450RoundTrip(t *testing.T) *wrappedKey {
+func v1452RoundTrip(t *testing.T) *wrappedKey {
 	t.Helper()
 	c, err := keystoreFromEnv()
 	if err != nil {
 		t.Fatal(err)
 	}
-	key := v1450Random(32)
+	key := v1452Random(32)
 	data, err := c.wrap(key)
 	if err != nil {
 		t.Fatalf("wrap: %v", err)
@@ -602,11 +602,11 @@ func v1450RoundTrip(t *testing.T) *wrappedKey {
 	return &w
 }
 
-func v1450WrapError(t *testing.T) string {
+func v1452WrapError(t *testing.T) string {
 	t.Helper()
 	c, err := keystoreFromEnv()
 	if err == nil {
-		_, err = c.wrap(v1450Random(32))
+		_, err = c.wrap(v1452Random(32))
 	}
 	if err == nil {
 		t.Fatal("wrap must fail")
@@ -632,7 +632,7 @@ type fakeVault struct {
 }
 
 func newFakeVault(c *fakeCloud, origin string) *fakeVault {
-	v := &fakeVault{key: v1450Random(32), tokens: map[string]bool{fakeVaultToken: true}, mount: "transit"}
+	v := &fakeVault{key: v1452Random(32), tokens: map[string]bool{fakeVaultToken: true}, mount: "transit"}
 	c.handle(origin, v.serve)
 	return v
 }
@@ -640,7 +640,7 @@ func newFakeVault(c *fakeCloud, origin string) *fakeVault {
 func (v *fakeVault) serve(w http.ResponseWriter, r *http.Request) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
-	fail := func(code int, msg string) { v1450JSON(w, code, map[string]interface{}{"errors": []string{msg}}) }
+	fail := func(code int, msg string) { v1452JSON(w, code, map[string]interface{}{"errors": []string{msg}}) }
 	if r.Method != http.MethodPost {
 		fail(405, "unsupported operation")
 		return
@@ -661,9 +661,9 @@ func (v *fakeVault) serve(w http.ResponseWriter, r *http.Request) {
 			fail(400, "invalid role or secret ID: "+in["secret_id"]) // echoes the secret on purpose
 			return
 		}
-		tok := "hvb." + hex.EncodeToString(v1450Random(8))
+		tok := "hvb." + hex.EncodeToString(v1452Random(8))
 		v.tokens[tok] = true
-		v1450JSON(w, 200, map[string]interface{}{"auth": map[string]interface{}{"client_token": tok, "lease_duration": 1200, "renewable": true}, "data": nil})
+		v1452JSON(w, 200, map[string]interface{}{"auth": map[string]interface{}{"client_token": tok, "lease_duration": 1200, "renewable": true}, "data": nil})
 		return
 	}
 	tok := r.Header.Get("X-Vault-Token")
@@ -682,14 +682,14 @@ func (v *fakeVault) serve(w http.ResponseWriter, r *http.Request) {
 			fail(400, "plaintext is not base64")
 			return
 		}
-		v1450JSON(w, 200, map[string]interface{}{"data": map[string]interface{}{"ciphertext": "vault:v1:" + base64.StdEncoding.EncodeToString(v1450Seal(v.key, plain, nil)), "key_version": 1}})
+		v1452JSON(w, 200, map[string]interface{}{"data": map[string]interface{}{"ciphertext": "vault:v1:" + base64.StdEncoding.EncodeToString(v1452Seal(v.key, plain, nil)), "key_version": 1}})
 	case "/v1/" + v.mount + "/decrypt/wrm":
 		raw, ok := strings.CutPrefix(in["ciphertext"], "vault:v1:")
 		data, err := base64.StdEncoding.DecodeString(raw)
 		if ok && err == nil {
 			var plain []byte
-			if plain, err = v1450Open(v.key, data, nil); err == nil {
-				v1450JSON(w, 200, map[string]interface{}{"data": map[string]string{"plaintext": base64.StdEncoding.EncodeToString(plain)}})
+			if plain, err = v1452Open(v.key, data, nil); err == nil {
+				v1452JSON(w, 200, map[string]interface{}{"data": map[string]string{"plaintext": base64.StdEncoding.EncodeToString(plain)}})
 				return
 			}
 		}
@@ -707,14 +707,14 @@ func vaultEnv(dir string, extra ...string) []string {
 	return append([]string{"WRM_KEYSTORE=vault-transit", "WRM_KEYSTORE_URL=" + fakeVaultOrigin + "/", "WRM_KEYSTORE_KEY=wrm", "WRM_KEYSTORE_TOKEN_FILE=" + tok}, extra...)
 }
 
-func TestV1450VaultTransit(t *testing.T) {
+func TestV1452VaultTransit(t *testing.T) {
 	clearKeystoreEnv(t)
 	c := newFakeCloud(t)
 	c.use()
 	v := newFakeVault(c, fakeVaultOrigin)
 	setenvs(t, vaultEnv(t.TempDir(), "WRM_KEYSTORE_CA_FILE="+c.ca)...)
 
-	w := v1450RoundTrip(t)
+	w := v1452RoundTrip(t)
 	if !strings.HasPrefix(w.Ciphertext, "vault:v1:") || w.Provider != "vault-transit" || w.Key != "wrm" {
 		t.Fatalf("wrapped: %+v", w)
 	}
@@ -727,26 +727,26 @@ func TestV1450VaultTransit(t *testing.T) {
 	secretFile := filepath.Join(t.TempDir(), "secret-id")
 	os.WriteFile(secretFile, []byte(fakeVaultSecretID), 0o600)
 	setenvs(t, "WRM_KEYSTORE_TOKEN_FILE=", "WRM_KEYSTORE_ROLE_ID="+fakeVaultRoleID, "WRM_KEYSTORE_SECRET_ID_FILE="+secretFile, "WRM_KEYSTORE_MOUNT=team/transit", "WRM_KEYSTORE_NAMESPACE=admin")
-	v1450RoundTrip(t)
+	v1452RoundTrip(t)
 	if len(v.tokens) != 1 || v.revoked != 2 {
 		t.Fatalf("AppRole tokens left: %d, revoked: %d", len(v.tokens), v.revoked)
 	}
 
 	// Secrets never appear in errors, also when the server repeats them.
 	os.WriteFile(secretFile, []byte("wrong-secret-id-9"), 0o600)
-	if e := v1450WrapError(t); strings.Contains(e, "wrong-secret-id-9") || !strings.Contains(e, "invalid role or secret ID") || !strings.Contains(e, "HTTP 400") {
+	if e := v1452WrapError(t); strings.Contains(e, "wrong-secret-id-9") || !strings.Contains(e, "invalid role or secret ID") || !strings.Contains(e, "HTTP 400") {
 		t.Fatalf("AppRole error: %s", e)
 	}
 	setenvs(t, "WRM_KEYSTORE_ROLE_ID=", "WRM_KEYSTORE_SECRET_ID_FILE=", "WRM_KEYSTORE_TOKEN=hvs.wrong-token-9")
 	c.requests()
-	if e := v1450WrapError(t); strings.Contains(e, "hvs.wrong-token-9") || !strings.Contains(e, "permission denied") {
+	if e := v1452WrapError(t); strings.Contains(e, "hvs.wrong-token-9") || !strings.Contains(e, "permission denied") {
 		t.Fatalf("token error: %s", e)
 	}
 	if n := len(c.requests()); n != 1 {
 		t.Fatalf("a refusal was sent %d times", n)
 	}
 	setenvs(t, "WRM_KEYSTORE_TOKEN=hvs.two\nlines")
-	if e := v1450WrapError(t); strings.Contains(e, "hvs.two") {
+	if e := v1452WrapError(t); strings.Contains(e, "hvs.two") {
 		t.Fatalf("malformed token: %s", e)
 	}
 	setenvs(t, "WRM_KEYSTORE_TOKEN="+fakeVaultToken)
@@ -754,7 +754,7 @@ func TestV1450VaultTransit(t *testing.T) {
 	// A busy or starting key store is tried again, then given up.
 	c.setDown(true)
 	c.requests()
-	if e := v1450WrapError(t); !strings.Contains(e, "503") || len(c.requests()) != keystoreAttempts {
+	if e := v1452WrapError(t); !strings.Contains(e, "503") || len(c.requests()) != keystoreAttempts {
 		t.Fatalf("unavailable: %s", e)
 	}
 	c.setDown(false)
@@ -764,18 +764,18 @@ func TestV1450VaultTransit(t *testing.T) {
 		http.Redirect(w, r, "https://other.example.com/", http.StatusTemporaryRedirect)
 	})
 	c.requests()
-	if e := v1450WrapError(t); !strings.Contains(e, "redirect") || len(c.requests()) != 1 {
+	if e := v1452WrapError(t); !strings.Contains(e, "redirect") || len(c.requests()) != 1 {
 		t.Fatalf("redirect: %s", e)
 	}
 	// TLS is verified: without the CA the server is not trusted, and nothing was sent.
 	setenvs(t, "WRM_KEYSTORE_CA_FILE=")
 	c.requests()
-	if e := v1450WrapError(t); !strings.Contains(e, "certificate") || len(c.requests()) != 0 {
+	if e := v1452WrapError(t); !strings.Contains(e, "certificate") || len(c.requests()) != 0 {
 		t.Fatalf("unknown CA: %s", e)
 	}
 }
 
-func TestV1450KeystoreConfigurationErrors(t *testing.T) {
+func TestV1452KeystoreConfigurationErrors(t *testing.T) {
 	base := map[string][]string{
 		"vault": {"WRM_KEYSTORE=vault-transit", "WRM_KEYSTORE_URL=https://vault.example.com", "WRM_KEYSTORE_KEY=wrm"},
 		"azure": {"WRM_KEYSTORE=azure-keyvault", "WRM_KEYSTORE_URL=https://demo.vault.azure.net", "WRM_KEYSTORE_KEY=wrm"},
@@ -847,17 +847,17 @@ func newFakeAzure(t *testing.T, c *fakeCloud) {
 		f := r.PostForm
 		if r.Method != "POST" || r.URL.Path != "/"+fakeAzureTenant+"/oauth2/v2.0/token" || r.Header.Get("Content-Type") != "application/x-www-form-urlencoded" ||
 			f.Get("grant_type") != "client_credentials" || f.Get("scope") != "https://vault.azure.net/.default" || f.Get("client_id") != fakeAzureClient || f.Get("client_secret") != fakeAzureSecret {
-			v1450JSON(w, 401, map[string]interface{}{"error": "invalid_client", "error_description": "AADSTS7000215: Invalid client secret provided: " + f.Get("client_secret")})
+			v1452JSON(w, 401, map[string]interface{}{"error": "invalid_client", "error_description": "AADSTS7000215: Invalid client secret provided: " + f.Get("client_secret")})
 			return
 		}
-		v1450JSON(w, 200, token)
+		v1452JSON(w, 200, token)
 	})
 	identity := func(r *http.Request, w http.ResponseWriter, ok bool) {
 		if !ok || r.Method != "GET" || r.URL.Query().Get("resource") != "https://vault.azure.net" {
-			v1450JSON(w, 400, map[string]string{"error": "invalid_request", "error_description": "bad identity request"})
+			v1452JSON(w, 400, map[string]string{"error": "invalid_request", "error_description": "bad identity request"})
 			return
 		}
-		v1450JSON(w, 200, map[string]string{"access_token": fakeAzureToken, "expires_in": "3599", "resource": "https://vault.azure.net", "token_type": "Bearer"})
+		v1452JSON(w, 200, map[string]string{"access_token": fakeAzureToken, "expires_in": "3599", "resource": "https://vault.azure.net", "token_type": "Bearer"})
 	}
 	c.handle("http://169.254.169.254", func(w http.ResponseWriter, r *http.Request) {
 		identity(r, w, r.URL.Path == "/metadata/identity/oauth2/token" && r.Header.Get("Metadata") == "true" && r.URL.Query().Get("api-version") == "2018-02-01")
@@ -867,7 +867,7 @@ func newFakeAzure(t *testing.T, c *fakeCloud) {
 	})
 	c.handle(origin, func(w http.ResponseWriter, r *http.Request) {
 		fail := func(code int, id, msg string) {
-			v1450JSON(w, code, map[string]interface{}{"error": map[string]string{"code": id, "message": msg}})
+			v1452JSON(w, code, map[string]interface{}{"error": map[string]string{"code": id, "message": msg}})
 		}
 		if r.Header.Get("Authorization") != "Bearer "+fakeAzureToken {
 			fail(401, "Unauthorized", "AKV10000: Request is missing a Bearer or PoP token.")
@@ -882,7 +882,7 @@ func newFakeAzure(t *testing.T, c *fakeCloud) {
 		b, _ := io.ReadAll(r.Body)
 		switch r.Method + " " + r.URL.Path {
 		case "GET /keys/wrm":
-			v1450JSON(w, 200, map[string]interface{}{"key": map[string]interface{}{"kid": kid, "kty": "RSA"}, "attributes": map[string]interface{}{"enabled": true}})
+			v1452JSON(w, 200, map[string]interface{}{"key": map[string]interface{}{"kid": kid, "kty": "RSA"}, "attributes": map[string]interface{}{"enabled": true}})
 		case "POST /keys/wrm/" + fakeAzureVersion + "/wrapkey", "POST /keys/wrm/" + fakeAzureVersion + "/unwrapkey":
 			raw, err := []byte(nil), json.Unmarshal(b, &in)
 			if err == nil {
@@ -902,14 +902,14 @@ func newFakeAzure(t *testing.T, c *fakeCloud) {
 				fail(400, "BadParameter", err.Error())
 				return
 			}
-			v1450JSON(w, 200, map[string]string{"kid": kid, "value": base64.RawURLEncoding.EncodeToString(out)})
+			v1452JSON(w, 200, map[string]string{"kid": kid, "value": base64.RawURLEncoding.EncodeToString(out)})
 		default:
 			fail(403, "Forbidden", "Caller is not authorized to perform action on resource.")
 		}
 	})
 }
 
-func TestV1450AzureKeyVault(t *testing.T) {
+func TestV1452AzureKeyVault(t *testing.T) {
 	clearKeystoreEnv(t)
 	c := newFakeCloud(t)
 	c.use()
@@ -920,7 +920,7 @@ func TestV1450AzureKeyVault(t *testing.T) {
 		"WRM_KEYSTORE_TENANT_ID="+fakeAzureTenant, "WRM_KEYSTORE_CLIENT_ID="+fakeAzureClient, "WRM_KEYSTORE_CLIENT_SECRET_FILE="+secret)
 
 	// Without a version the newest one is looked up and stored with the wrapped key.
-	if w := v1450RoundTrip(t); w.KeyVersion != fakeAzureVersion {
+	if w := v1452RoundTrip(t); w.KeyVersion != fakeAzureVersion {
 		t.Fatalf("key version: %+v", w)
 	}
 	if got := strings.Join(c.requests(), "\n"); strings.Count(got, "GET https://demo.vault.azure.net/keys/wrm") != 1 || strings.Count(got, "/wrapkey") != 1 || strings.Count(got, "/unwrapkey") != 1 {
@@ -928,27 +928,27 @@ func TestV1450AzureKeyVault(t *testing.T) {
 	}
 	// A pinned version needs no right to read the key.
 	setenvs(t, "WRM_KEYSTORE_KEY=wrm/"+fakeAzureVersion)
-	v1450RoundTrip(t)
+	v1452RoundTrip(t)
 	if got := strings.Join(c.requests(), "\n"); strings.Contains(got, "GET https://demo.vault") {
 		t.Fatalf("requests with a pinned version:\n%s", got)
 	}
 
 	// Managed identity: the instance metadata service, then App Service / Container Apps.
 	setenvs(t, "WRM_KEYSTORE_CLIENT_SECRET_FILE=", "WRM_KEYSTORE_CLIENT_ID=")
-	v1450RoundTrip(t)
+	v1452RoundTrip(t)
 	if got := strings.Join(c.requests(), "\n"); !strings.Contains(got, "GET http://169.254.169.254/metadata/identity/oauth2/token") || strings.Contains(got, "login.microsoftonline.com") {
 		t.Fatalf("managed identity requests:\n%s", got)
 	}
 	setenvs(t, "WRM_KEYSTORE_CLIENT_ID="+fakeAzureClient, "IDENTITY_ENDPOINT=http://127.0.0.1/MSI/token", "IDENTITY_HEADER=demo-identity-header")
-	v1450RoundTrip(t)
+	v1452RoundTrip(t)
 	setenvs(t, "IDENTITY_ENDPOINT=http://collector.example.com/MSI/token")
-	if e := v1450WrapError(t); !strings.Contains(e, "IDENTITY_ENDPOINT") {
+	if e := v1452WrapError(t); !strings.Contains(e, "IDENTITY_ENDPOINT") {
 		t.Fatalf("foreign identity endpoint: %s", e)
 	}
 
 	// A wrong secret: refused, and not repeated in the error although Entra sends it back.
 	setenvs(t, "IDENTITY_ENDPOINT=", "IDENTITY_HEADER=", "WRM_KEYSTORE_CLIENT_SECRET=wrong+wrong/wrong")
-	if e := v1450WrapError(t); strings.Contains(e, "wrong+wrong/wrong") || !strings.Contains(e, "invalid_client") {
+	if e := v1452WrapError(t); strings.Contains(e, "wrong+wrong/wrong") || !strings.Contains(e, "invalid_client") {
 		t.Fatalf("wrong secret: %s", e)
 	}
 
@@ -975,9 +975,9 @@ const (
 	fakeKMSOrigin = "https://kms.eu-central-1.amazonaws.com"
 )
 
-// v1450CheckSigV4 recomputes the signature from the request as it arrived, with its own
+// v1452CheckSigV4 recomputes the signature from the request as it arrived, with its own
 // canonicalisation, and requires the headers AWS wants signed.
-func v1450CheckSigV4(r *http.Request, body []byte, secrets map[string]string, region string) (accessKey string, err error) {
+func v1452CheckSigV4(r *http.Request, body []byte, secrets map[string]string, region string) (accessKey string, err error) {
 	m := regexp.MustCompile(`^AWS4-HMAC-SHA256 Credential=([^/]+)/(\d{8})/([^/]+)/([^/]+)/aws4_request, SignedHeaders=([a-z0-9;-]+), Signature=([0-9a-f]{64})$`).FindStringSubmatch(r.Header.Get("Authorization"))
 	if m == nil {
 		return "", fmt.Errorf("authorization header")
@@ -1025,12 +1025,12 @@ func v1450CheckSigV4(r *http.Request, body []byte, secrets map[string]string, re
 // newFakeKMS knows a static key and the temporary credentials of a role, which need their
 // session token.
 func newFakeKMS(c *fakeCloud) {
-	master := v1450Random(32)
+	master := v1452Random(32)
 	secrets := map[string]string{fakeAWSKeyID: fakeAWSSecret, "ASIAIOSFODNN7EXAMPLE": "temporary/secret+key"}
 	c.handle(fakeKMSOrigin, func(w http.ResponseWriter, r *http.Request) {
-		fail := func(code int, typ, msg string) { v1450JSON(w, code, map[string]string{"__type": typ, "message": msg}) }
+		fail := func(code int, typ, msg string) { v1452JSON(w, code, map[string]string{"__type": typ, "message": msg}) }
 		body, _ := io.ReadAll(r.Body)
-		id, err := v1450CheckSigV4(r, body, secrets, "eu-central-1")
+		id, err := v1452CheckSigV4(r, body, secrets, "eu-central-1")
 		if err != nil {
 			fail(400, "InvalidSignatureException", "The request signature we calculated does not match the signature you provided: "+err.Error())
 			return
@@ -1059,14 +1059,14 @@ func newFakeKMS(c *fakeCloud) {
 		}
 		switch r.Header.Get("X-Amz-Target") {
 		case "TrentService.Encrypt":
-			v1450JSON(w, 200, map[string]interface{}{"CiphertextBlob": v1450Seal(master, in.Plaintext, aad), "KeyId": fakeAWSARN, "EncryptionAlgorithm": "SYMMETRIC_DEFAULT"})
+			v1452JSON(w, 200, map[string]interface{}{"CiphertextBlob": v1452Seal(master, in.Plaintext, aad), "KeyId": fakeAWSARN, "EncryptionAlgorithm": "SYMMETRIC_DEFAULT"})
 		case "TrentService.Decrypt":
-			plain, err := v1450Open(master, in.CiphertextBlob, aad)
+			plain, err := v1452Open(master, in.CiphertextBlob, aad)
 			if err != nil {
 				fail(400, "InvalidCiphertextException", "")
 				return
 			}
-			v1450JSON(w, 200, map[string]interface{}{"Plaintext": plain, "KeyId": fakeAWSARN, "EncryptionAlgorithm": "SYMMETRIC_DEFAULT"})
+			v1452JSON(w, 200, map[string]interface{}{"Plaintext": plain, "KeyId": fakeAWSARN, "EncryptionAlgorithm": "SYMMETRIC_DEFAULT"})
 		default:
 			fail(400, "UnknownOperationException", "")
 		}
@@ -1078,7 +1078,7 @@ func newFakeKMS(c *fakeCloud) {
 				http.Error(w, "forbidden "+r.Header.Get("Authorization"), 403)
 				return
 			}
-			v1450JSON(w, 200, role)
+			v1452JSON(w, 200, role)
 		}
 	}
 	c.handle("http://169.254.170.2", container("/v2/credentials/demo?a=1", ""))
@@ -1095,7 +1095,7 @@ func newFakeKMS(c *fakeCloud) {
 				if strings.HasSuffix(r.URL.Path, "/") {
 					io.WriteString(w, "wrm-role")
 				} else {
-					v1450JSON(w, 200, role)
+					v1452JSON(w, 200, role)
 				}
 				return
 			}
@@ -1104,7 +1104,7 @@ func newFakeKMS(c *fakeCloud) {
 	})
 }
 
-func TestV1450AWSKMS(t *testing.T) {
+func TestV1452AWSKMS(t *testing.T) {
 	clearKeystoreEnv(t)
 	c := newFakeCloud(t)
 	c.use()
@@ -1119,7 +1119,7 @@ func TestV1450AWSKMS(t *testing.T) {
 		}
 		setenvs(t, env...)
 		c.requests()
-		v1450RoundTrip(t)
+		v1452RoundTrip(t)
 		if got := strings.Join(c.requests(), "\n"); !strings.Contains(got, wantRequest) || strings.Count(got, "POST "+fakeKMSOrigin+"/") != 2 {
 			t.Errorf("%s: requests\n%s", name, got)
 		}
@@ -1148,7 +1148,7 @@ func TestV1450AWSKMS(t *testing.T) {
 		{"web identity", "Pod Identity", "", []string{"AWS_WEB_IDENTITY_TOKEN_FILE=/var/run/token"}},
 	} {
 		setenvs(t, tc.env...)
-		if e := v1450WrapError(t); !strings.Contains(e, tc.want) || tc.never != "" && strings.Contains(e, tc.never) {
+		if e := v1452WrapError(t); !strings.Contains(e, tc.want) || tc.never != "" && strings.Contains(e, tc.never) {
 			t.Errorf("%s: %s", tc.name, e)
 		}
 		for _, e := range tc.env {
@@ -1161,7 +1161,7 @@ func TestV1450AWSKMS(t *testing.T) {
 	setenvs(t, "AWS_ACCESS_KEY_ID="+fakeAWSKeyID, "AWS_SECRET_ACCESS_KEY="+fakeAWSSecret)
 	saved := awsKMSContext
 	awsKMSContext = map[string]string{"wrm": "other"}
-	if e := v1450WrapError(t); !strings.Contains(e, "encryption context") {
+	if e := v1452WrapError(t); !strings.Contains(e, "encryption context") {
 		t.Errorf("context: %s", e)
 	}
 	awsKMSContext = saved
@@ -1169,15 +1169,15 @@ func TestV1450AWSKMS(t *testing.T) {
 
 // ─── moving to a key store, fail closed ──────────────
 
-func TestV1450WrapAndFailClosed(t *testing.T) {
+func TestV1452WrapAndFailClosed(t *testing.T) {
 	c := newFakeCloud(t)
 	v := newFakeVault(c, fakeVaultOrigin)
-	e := newV1450Env(t)
+	e := newV1452Env(t)
 	keyFile := e.db + ".key"
 	if r := e.start(); r.Kind != keyKindFile || r.Posture.Value != "next_to_database" || r.Posture.Status != "warn" {
 		t.Fatalf("first start: %+v", r)
 	}
-	key := v1450FileKey(t, keyFile)
+	key := v1452FileKey(t, keyFile)
 	e.seed(key)
 
 	// Configured but not wrapped yet: no start, although the plain key is right there.
@@ -1249,9 +1249,9 @@ func TestV1450WrapAndFailClosed(t *testing.T) {
 	os.WriteFile(wrapped, good, 0o600)
 
 	// Someone with the right to encrypt swaps in a wrapped key of their own.
-	other := v1450Random(32)
+	other := v1452Random(32)
 	forged := *w
-	forged.Ciphertext, forged.KeyCheck = "vault:v1:"+base64.StdEncoding.EncodeToString(v1450Seal(v.key, other, nil)), keyCheckValue(other)
+	forged.Ciphertext, forged.KeyCheck = "vault:v1:"+base64.StdEncoding.EncodeToString(v1452Seal(v.key, other, nil)), keyCheckValue(other)
 	os.WriteFile(wrapped, jsonMarshal(forged), 0o600)
 	e.refuses("another wrapped key", "is not the key this database is encrypted with")
 	forged.KeyCheck = w.KeyCheck
@@ -1298,10 +1298,10 @@ func TestV1450WrapAndFailClosed(t *testing.T) {
 }
 
 // A new installation never has its key on the disk; a wrap in the wrong environment is refused.
-func TestV1450WrapNewInstallation(t *testing.T) {
+func TestV1452WrapNewInstallation(t *testing.T) {
 	c := newFakeCloud(t)
 	newFakeVault(c, fakeVaultOrigin)
-	e := newV1450Env(t, c.env()...)
+	e := newV1452Env(t, c.env()...)
 	e.env = append(e.env, vaultEnv(e.dir)...)
 	if code, out := e.run("wrap"); code != 0 || !strings.Contains(out, "generated in memory") {
 		t.Fatalf("wrap: %d\n%s", code, out)
@@ -1314,9 +1314,9 @@ func TestV1450WrapNewInstallation(t *testing.T) {
 		t.Fatalf("plain key files: %v", m)
 	}
 
-	other := newV1450Env(t)
+	other := newV1452Env(t)
 	other.start()
-	other.seed(v1450FileKey(t, other.db+".key"))
+	other.seed(v1452FileKey(t, other.db+".key"))
 	other.env = append(c.env(), vaultEnv(other.dir)...)
 	os.Remove(other.db + ".key")
 	if code, out := other.run("wrap"); code == 0 || !strings.Contains(out, "encryption key was not found") {
@@ -1332,9 +1332,9 @@ func TestV1450WrapNewInstallation(t *testing.T) {
 
 // ─── rotation ────────────────────────────────────────
 
-// v1450Tokens returns every encrypted value in the raw bytes of the database file, so values
+// v1452Tokens returns every encrypted value in the raw bytes of the database file, so values
 // in free pages count as well.
-func v1450Tokens(t *testing.T, path string) []string {
+func v1452Tokens(t *testing.T, path string) []string {
 	t.Helper()
 	b, err := os.ReadFile(path)
 	if err != nil {
@@ -1343,16 +1343,16 @@ func v1450Tokens(t *testing.T, path string) []string {
 	return regexp.MustCompile(`ENC:[A-Za-z0-9+/]{38,}={0,2}`).FindAllString(string(b), -1)
 }
 
-// TestV1450RotationCoversEveryColumn puts an encrypted value into every column of every table
+// TestV1452RotationCoversEveryColumn puts an encrypted value into every column of every table
 // of the current schema and rotates. It fails when a table or column is left out, so a new
 // feature cannot be forgotten.
-func TestV1450RotationCoversEveryColumn(t *testing.T) {
-	e := newV1450Env(t)
+func TestV1452RotationCoversEveryColumn(t *testing.T) {
+	e := newV1452Env(t)
 	e.start()
-	oldKey := v1450FileKey(t, e.db+".key")
+	oldKey := v1452FileKey(t, e.db+".key")
 	d := e.open()
-	v1450Exec(t, d, `CREATE TABLE v1450_future (id INTEGER PRIMARY KEY, anything, bytes BLOB)`)
-	v1450Exec(t, d, `INSERT INTO v1450_future (anything, bytes) VALUES (?, ?)`, `[{"a":"`+v1450Encrypt(t, oldKey, "future")+`"}]`, []byte(v1450Encrypt(t, oldKey, "blob")))
+	v1452Exec(t, d, `CREATE TABLE v1452_future (id INTEGER PRIMARY KEY, anything, bytes BLOB)`)
+	v1452Exec(t, d, `INSERT INTO v1452_future (anything, bytes) VALUES (?, ?)`, `[{"a":"`+v1452Encrypt(t, oldKey, "future")+`"}]`, []byte(v1452Encrypt(t, oldKey, "blob")))
 	conn, err := d.Conn(context.Background())
 	if err != nil {
 		t.Fatal(err)
@@ -1363,7 +1363,7 @@ func TestV1450RotationCoversEveryColumn(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	tables, err := queryStrings(ctx, conn, `SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite\_%' ESCAPE '\' AND name NOT IN ('audit_log','v1450_future')`)
+	tables, err := queryStrings(ctx, conn, `SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite\_%' ESCAPE '\' AND name NOT IN ('audit_log','v1452_future')`)
 	if err != nil || len(tables) < 80 {
 		t.Fatalf("tables: %d %v", len(tables), err)
 	}
@@ -1377,7 +1377,7 @@ func TestV1450RotationCoversEveryColumn(t *testing.T) {
 		var args []interface{}
 		for _, c := range cols {
 			names, marks = append(names, quoteIdent(c)), append(marks, "?")
-			args = append(args, v1450Encrypt(t, oldKey, tbl+"."+c))
+			args = append(args, v1452Encrypt(t, oldKey, tbl+"."+c))
 			filled[tbl+"."+c] = tbl + "." + c
 		}
 		if _, err := conn.ExecContext(ctx, `INSERT INTO `+quoteIdent(tbl)+` (`+strings.Join(names, ",")+`) VALUES (`+strings.Join(marks, ",")+`)`, args...); err != nil {
@@ -1392,11 +1392,11 @@ func TestV1450RotationCoversEveryColumn(t *testing.T) {
 	if code != 0 || strings.Contains(out, "WARNING") {
 		t.Fatalf("rotate: %d\n%s", code, out)
 	}
-	newKey := v1450FileKey(t, e.db+".key")
+	newKey := v1452FileKey(t, e.db+".key")
 	if bytes.Equal(newKey, oldKey) || strings.Contains(out, hex.EncodeToString(newKey)) || strings.Contains(out, hex.EncodeToString(oldKey)) {
 		t.Fatal("the key did not change, or it was printed")
 	}
-	for _, tok := range v1450Tokens(t, e.db) {
+	for _, tok := range v1452Tokens(t, e.db) {
 		if v, err := decryptWith(oldKey, tok); err == nil {
 			t.Errorf("still encrypted with the old key: %q", v)
 		}
@@ -1418,7 +1418,7 @@ func TestV1450RotationCoversEveryColumn(t *testing.T) {
 		}
 	}
 	var js, blob, typ string
-	d.QueryRow(`SELECT anything, bytes, typeof(bytes) FROM v1450_future`).Scan(&js, &blob, &typ)
+	d.QueryRow(`SELECT anything, bytes, typeof(bytes) FROM v1452_future`).Scan(&js, &blob, &typ)
 	var list []map[string]string
 	json.Unmarshal([]byte(js), &list)
 	if a, _ := decryptWith(newKey, list[0]["a"]); a != "future" || typ != "blob" {
@@ -1435,10 +1435,10 @@ func TestV1450RotationCoversEveryColumn(t *testing.T) {
 	}
 }
 
-// TestV1450EncryptionKeyUsers finds, in the source, every function that uses the data key
+// TestV1452EncryptionKeyUsers finds, in the source, every function that uses the data key
 // directly or writes a file in a function that encrypts. A new one must be added to the
 // rotation (encryptedFileKinds, auditKeyRotated) and then to this list.
-func TestV1450EncryptionKeyUsers(t *testing.T) {
+func TestV1452EncryptionKeyUsers(t *testing.T) {
 	keyUsers := map[string]bool{}
 	fileWriters := map[string]bool{}
 	fset := token.NewFileSet()
@@ -1493,13 +1493,14 @@ func TestV1450EncryptionKeyUsers(t *testing.T) {
 		"getEncryptionKey", "encryptValue", "decryptValue", "migrateStoredSecrets", // values in the database
 		"protectBitwardenCache", "restoreBitwardenCache", "finishEncryptedFiles", // files
 		"auditHashKeyed", "verifyAuditChain", // audit signatures
-		"startEncryptionKey", "encryptionKeyPosture", "healthHandler")
+		"makeBackup", "makeSnapshot", "backupWrappedKey", // the key ID, the key or its wrapped copy in a backup
+		"startEncryptionKey", "keystoreInUse", "encryptionKeyPosture", "healthHandler")
 	compare("functions that encrypt and write files", fileWriters,
 		"protectBitwardenCache",                  // data.json.enc
 		"apiMediumHandler", "mediumApplyPending") // preferences.enc
 }
 
-func TestV1450RotationKeySources(t *testing.T) {
+func TestV1452RotationKeySources(t *testing.T) {
 	c := newFakeCloud(t)
 	newFakeVault(c, fakeVaultOrigin)
 	const envKey = "an-operator-chosen-key-from-the-environment"
@@ -1511,16 +1512,16 @@ func TestV1450RotationKeySources(t *testing.T) {
 	for _, tc := range []struct {
 		name, target string
 		env          []string
-		key          func(e *v1450Env) []byte
+		key          func(e *v1452Env) []byte
 	}{
-		{"generated file", "", nil, func(e *v1450Env) []byte { return v1450FileKey(t, e.db+".key") }},
+		{"generated file", "", nil, func(e *v1452Env) []byte { return v1452FileKey(t, e.db+".key") }},
 		{"service data directory", "keys/wrm.key", nil, nil},
-		{"operator file", opFile, []string{"ENCRYPTION_KEY_FILE=" + opFile}, func(*v1450Env) []byte { return v1450FileKey(t, opFile) }},
-		{"environment", "", []string{"ENCRYPTION_KEY=" + envKey}, func(*v1450Env) []byte { return legacyDeriveKey(envKey) }},
+		{"operator file", opFile, []string{"ENCRYPTION_KEY_FILE=" + opFile}, func(*v1452Env) []byte { return v1452FileKey(t, opFile) }},
+		{"environment", "", []string{"ENCRYPTION_KEY=" + envKey}, func(*v1452Env) []byte { return legacyDeriveKey(envKey) }},
 		{"key store", "encryption.key.wrapped", append(c.env(), vaultEnv(keyDir)...), nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			e := newV1450Env(t)
+			e := newV1452Env(t)
 			target := e.db + ".key"
 			switch {
 			case filepath.IsAbs(tc.target):
@@ -1536,7 +1537,7 @@ func TestV1450RotationKeySources(t *testing.T) {
 			if tc.key != nil {
 				oldKey = tc.key(e)
 			} else {
-				oldKey = v1450FileKey(t, e.db+".key")
+				oldKey = v1452FileKey(t, e.db+".key")
 			}
 			e.seed(oldKey)
 			switch tc.name {
@@ -1590,7 +1591,7 @@ func TestV1450RotationKeySources(t *testing.T) {
 					t.Errorf("%s was left behind", target+s)
 				}
 			}
-			for _, tok := range v1450Tokens(t, e.db) {
+			for _, tok := range v1452Tokens(t, e.db) {
 				if _, err := decryptWith(oldKey, tok); err == nil {
 					t.Fatal("a value still opens with the old key")
 				}
@@ -1610,26 +1611,26 @@ func TestV1450RotationKeySources(t *testing.T) {
 	}
 }
 
-// copyV1450Dir copies the files of an installation as they are on the disk at this moment.
-func copyV1450Dir(t *testing.T, from, to string) {
+// copyV1452Dir copies the files of an installation as they are on the disk at this moment.
+func copyV1452Dir(t *testing.T, from, to string) {
 	t.Helper()
 	if err := os.CopyFS(to, os.DirFS(from)); err != nil {
 		t.Fatal(err)
 	}
 }
 
-// TestV1450RotationInterrupted takes the files on the disk at every step of a rotation, which
+// TestV1452RotationInterrupted takes the files on the disk at every step of a rotation, which
 // is what a killed process or a crashed machine leaves behind, and starts WRM on each of
 // them. Whatever the step, the next start reads every secret, the audit chain is intact, and
 // a repeated command works.
-func TestV1450RotationInterrupted(t *testing.T) {
+func TestV1452RotationInterrupted(t *testing.T) {
 	c := newFakeCloud(t)
 	newFakeVault(c, fakeVaultOrigin)
 	const envKey = "an-operator-chosen-key-from-the-environment"
 	committed := map[string]bool{"key-written": false, "before-commit": false, "committed": true, "old-kept": true, "promoted": true, "file": true}
 	for _, source := range []string{keyKindFile, keyKindEnvironment, keyKindKeystore} {
 		t.Run(source, func(t *testing.T) {
-			e := newV1450Env(t)
+			e := newV1452Env(t)
 			target := "wrm.db.key"
 			if source == keyKindEnvironment {
 				e.env = []string{"ENCRYPTION_KEY=" + envKey}
@@ -1637,7 +1638,7 @@ func TestV1450RotationInterrupted(t *testing.T) {
 			e.start()
 			oldKey := legacyDeriveKey(envKey)
 			if source != keyKindEnvironment {
-				oldKey = v1450FileKey(t, e.db+".key")
+				oldKey = v1452FileKey(t, e.db+".key")
 			}
 			e.seed(oldKey)
 			if source == keyKindKeystore {
@@ -1653,7 +1654,7 @@ func TestV1450RotationInterrupted(t *testing.T) {
 			var snapshots []snapshot
 			code, out := e.request("rotate", func(step string) bool {
 				s := snapshot{step, t.TempDir()}
-				copyV1450Dir(t, e.dir, s.dir)
+				copyV1452Dir(t, e.dir, s.dir)
 				snapshots = append(snapshots, s)
 				// The database is locked from the first step to the last.
 				d, err := sql.Open("sqlite", e.db)
@@ -1677,7 +1678,7 @@ func TestV1450RotationInterrupted(t *testing.T) {
 				if !known {
 					t.Fatalf("unknown step %s", s.step)
 				}
-				i := &v1450Env{t: t, dir: s.dir, db: filepath.Join(s.dir, "wrm.db"), env: e.env}
+				i := &v1452Env{t: t, dir: s.dir, db: filepath.Join(s.dir, "wrm.db"), env: e.env}
 				if source == keyKindKeystore {
 					i.env = append(append([]string{}, e.env...), "WRM_KEYSTORE_WRAPPED_FILE="+filepath.Join(s.dir, target))
 				}
@@ -1685,10 +1686,10 @@ func TestV1450RotationInterrupted(t *testing.T) {
 				if source == keyKindFile {
 					keys, opens := append(filesStartingWith(filepath.Join(s.dir, target+keyFileOldInfix)), filepath.Join(s.dir, target), filepath.Join(s.dir, target+keyFileNextSuffix)), false
 					copyDir := t.TempDir()
-					copyV1450Dir(t, s.dir, copyDir)
+					copyV1452Dir(t, s.dir, copyDir)
 					d, _ := sql.Open("sqlite", filepath.Join(copyDir, "wrm.db"))
 					var v string
-					if err := d.QueryRow(v1450Canaries["password"]).Scan(&v); err != nil {
+					if err := d.QueryRow(v1452Canaries["password"]).Scan(&v); err != nil {
 						t.Fatalf("%s: %v", s.step, err)
 					}
 					d.Close()
@@ -1701,7 +1702,7 @@ func TestV1450RotationInterrupted(t *testing.T) {
 					if !opens {
 						t.Errorf("%s: no key on the disk opens the database", s.step)
 					}
-					again := &v1450Env{t: t, dir: copyDir, db: filepath.Join(copyDir, "wrm.db")}
+					again := &v1452Env{t: t, dir: copyDir, db: filepath.Join(copyDir, "wrm.db")}
 					if code, out := again.run("rotate"); code != 0 {
 						t.Errorf("%s: rotate again: %s", s.step, out)
 					}
@@ -1733,9 +1734,9 @@ func TestV1450RotationInterrupted(t *testing.T) {
 
 	// The same with a process that is really killed, in the middle of the transaction.
 	t.Run("killed", func(t *testing.T) {
-		e := newV1450Env(t)
+		e := newV1452Env(t)
 		e.start()
-		key := v1450FileKey(t, e.db+".key")
+		key := v1452FileKey(t, e.db+".key")
 		e.seed(key)
 		if code, _ := e.request("rotate", func(step string) bool { return step != "before-commit" }); code != -1 {
 			t.Fatal("not killed")
@@ -1752,9 +1753,9 @@ func TestV1450RotationInterrupted(t *testing.T) {
 	})
 }
 
-// TestV1450RotationRefusals: nothing changes when the rotation cannot be done safely.
-func TestV1450RotationRefusals(t *testing.T) {
-	e := newV1450Env(t)
+// TestV1452RotationRefusals: nothing changes when the rotation cannot be done safely.
+func TestV1452RotationRefusals(t *testing.T) {
+	e := newV1452Env(t)
 	if code, out := e.run("rotate"); code == 0 || !strings.Contains(out, "no encryption key was found") {
 		t.Fatalf("without a key: %d\n%s", code, out)
 	}
@@ -1766,11 +1767,11 @@ func TestV1450RotationRefusals(t *testing.T) {
 	}
 	e.start()
 	keyFile := e.db + ".key"
-	key := v1450FileKey(t, keyFile)
+	key := v1452FileKey(t, keyFile)
 	e.seed(key)
 	unchanged := func(what string) {
 		t.Helper()
-		if !bytes.Equal(v1450FileKey(t, keyFile), key) {
+		if !bytes.Equal(v1452FileKey(t, keyFile), key) {
 			t.Fatalf("%s: the key file changed", what)
 		}
 		if _, err := os.Stat(keyFile + keyFileNextSuffix); err == nil {
@@ -1822,7 +1823,7 @@ func TestV1450RotationRefusals(t *testing.T) {
 		t.Fatalf("rotation right after a crash: %d\n%s", code, out)
 	}
 	d := e.open()
-	v1450Exec(t, d, `DELETE FROM server_heartbeat`)
+	v1452Exec(t, d, `DELETE FROM server_heartbeat`)
 	unchanged("WRM running")
 
 	// The database is locked by another program without a heartbeat.
@@ -1855,8 +1856,8 @@ func TestV1450RotationRefusals(t *testing.T) {
 
 	// Values that were lost earlier are reported and left alone; the rest is rotated.
 	d = e.open()
-	lost := v1450Encrypt(t, v1450Random(32), "lost long ago")
-	v1450Exec(t, d, `INSERT INTO connections (name, host, password) VALUES ('v1450-lost','192.0.2.9',?)`, lost)
+	lost := v1452Encrypt(t, v1452Random(32), "lost long ago")
+	v1452Exec(t, d, `INSERT INTO connections (name, host, password) VALUES ('v1452-lost','192.0.2.9',?)`, lost)
 	d.Close()
 	code, out := e.run("rotate")
 	if code != 0 || !strings.Contains(out, "1 value(s) could not be opened") || !strings.Contains(out, "connections.password (1)") {
@@ -1864,7 +1865,7 @@ func TestV1450RotationRefusals(t *testing.T) {
 	}
 	e.wantReadable("with a lost value", e.start())
 	var v string
-	e.open().QueryRow(`SELECT password FROM connections WHERE name='v1450-lost'`).Scan(&v)
+	e.open().QueryRow(`SELECT password FROM connections WHERE name='v1452-lost'`).Scan(&v)
 	if v != lost {
 		t.Fatal("the lost value was changed")
 	}
@@ -1872,10 +1873,10 @@ func TestV1450RotationRefusals(t *testing.T) {
 
 // A backup from before the rotation, restored with the current key file: WRM says which kept
 // key opens it instead of starting with the wrong one.
-func TestV1450RestoredBackupNamesKeptKey(t *testing.T) {
-	e := newV1450Env(t)
+func TestV1452RestoredBackupNamesKeptKey(t *testing.T) {
+	e := newV1452Env(t)
 	e.start()
-	e.seed(v1450FileKey(t, e.db+".key"))
+	e.seed(v1452FileKey(t, e.db+".key"))
 	if code, out := e.run("rotate"); code != 0 {
 		t.Fatal(out)
 	}
@@ -1904,22 +1905,22 @@ func TestV1450RestoredBackupNamesKeptKey(t *testing.T) {
 
 // ─── audit chain across rotations ────────────────────
 
-func TestV1450AuditChainAcrossRotation(t *testing.T) {
+func TestV1452AuditChainAcrossRotation(t *testing.T) {
 	ctx := context.Background()
-	e := newV1450Env(t)
+	e := newV1452Env(t)
 	e.start()
 	e.start()
-	firstKey := v1450FileKey(t, e.db+".key")
+	firstKey := v1452FileKey(t, e.db+".key")
 	if code, out := e.run("rotate"); code != 0 {
 		t.Fatal(out)
 	}
 	e.start()
-	secondKey := v1450FileKey(t, e.db+".key")
+	secondKey := v1452FileKey(t, e.db+".key")
 	if code, out := e.run("rotate"); code != 0 {
 		t.Fatal(out)
 	}
 	e.start()
-	key := v1450FileKey(t, e.db+".key")
+	key := v1452FileKey(t, e.db+".key")
 	pristine, err := os.ReadFile(e.db)
 	if err != nil {
 		t.Fatal(err)
@@ -1939,8 +1940,8 @@ func TestV1450AuditChainAcrossRotation(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer d.Close()
-		v1450Exec(t, d, `DROP TRIGGER audit_log_no_update`)
-		v1450Exec(t, d, `DROP TRIGGER audit_log_no_delete`)
+		v1452Exec(t, d, `DROP TRIGGER audit_log_no_update`)
+		v1452Exec(t, d, `DROP TRIGGER audit_log_no_delete`)
 		var list []row
 		rs, err := d.Query(`SELECT id, ts, username, action, details, prev_hash, hash FROM audit_log ORDER BY id`)
 		if err != nil {
@@ -1965,7 +1966,7 @@ func TestV1450AuditChainAcrossRotation(t *testing.T) {
 		for i := from; i < to; i++ {
 			r := rows[i]
 			h := auditHashWith(auditChainKeyOf(k), prev, r.ts, 0, r.user, "", r.action, "", r.details, 0, 0)
-			v1450Exec(t, d, `UPDATE audit_log SET details=?, prev_hash=?, hash=? WHERE id=?`, r.details, prev, h, r.id)
+			v1452Exec(t, d, `UPDATE audit_log SET details=?, prev_hash=?, hash=? WHERE id=?`, r.details, prev, h, r.id)
 			prev = h
 		}
 	}
@@ -1989,13 +1990,13 @@ func TestV1450AuditChainAcrossRotation(t *testing.T) {
 		sign(d, rows, at[1], len(rows), key)
 	})
 	tamper("retention removed the oldest entries", true, func(d *sql.DB, rows []row) {
-		v1450Exec(t, d, `DELETE FROM audit_log WHERE id<=?`, rows[1].id)
+		v1452Exec(t, d, `DELETE FROM audit_log WHERE id<=?`, rows[1].id)
 	})
 	tamper("retention removed everything before the last rotation", true, func(d *sql.DB, rows []row) {
-		v1450Exec(t, d, `DELETE FROM audit_log WHERE id<?`, rows[rotations(rows)[1]].id)
+		v1452Exec(t, d, `DELETE FROM audit_log WHERE id<?`, rows[rotations(rows)[1]].id)
 	})
 	tamper("an old entry changed", false, func(d *sql.DB, rows []row) {
-		v1450Exec(t, d, `UPDATE audit_log SET details='x' WHERE id=?`, rows[1].id)
+		v1452Exec(t, d, `UPDATE audit_log SET details='x' WHERE id=?`, rows[1].id)
 	})
 	if reason := tamper("an old entry changed and signed with the old key", false, func(d *sql.DB, rows []row) {
 		rows[1].details = "x"
@@ -2011,49 +2012,49 @@ func TestV1450AuditChainAcrossRotation(t *testing.T) {
 	tamper("a new entry added with an old key", false, func(d *sql.DB, rows []row) {
 		prev := rows[len(rows)-1].hash
 		h := auditHashWith(auditChainKeyOf(firstKey), prev, "2026-01-01T00:00:00Z", 0, "x", "", "admin.x", "", "", 0, 0)
-		v1450Exec(t, d, `INSERT INTO audit_log (ts, username, action, prev_hash, hash) VALUES ('2026-01-01T00:00:00Z','x','admin.x',?,?)`, prev, h)
+		v1452Exec(t, d, `INSERT INTO audit_log (ts, username, action, prev_hash, hash) VALUES ('2026-01-01T00:00:00Z','x','admin.x',?,?)`, prev, h)
 	})
 	tamper("a new entry with an unsigned hash", false, func(d *sql.DB, rows []row) {
 		prev := rows[len(rows)-1].hash
 		h := auditHash(prev, "2026-01-01T00:00:00Z", 0, "x", "", "admin.x", "", "", 0, 0)
-		v1450Exec(t, d, `INSERT INTO audit_log (ts, username, action, prev_hash, hash) VALUES ('2026-01-01T00:00:00Z','x','admin.x',?,?)`, prev, h)
+		v1452Exec(t, d, `INSERT INTO audit_log (ts, username, action, prev_hash, hash) VALUES ('2026-01-01T00:00:00Z','x','admin.x',?,?)`, prev, h)
 	})
 	tamper("everything rewritten with the first key", false, func(d *sql.DB, rows []row) { sign(d, rows, 0, len(rows), firstKey) })
 	tamper("everything after the rotation removed, the rest rewritten", false, func(d *sql.DB, rows []row) {
 		at := rotations(rows)
-		v1450Exec(t, d, `DELETE FROM audit_log WHERE id>=?`, rows[at[0]].id)
+		v1452Exec(t, d, `DELETE FROM audit_log WHERE id>=?`, rows[at[0]].id)
 		rows[1].details = "x"
 		sign(d, rows, 1, at[0], firstKey)
 	})
 	tamper("everything after the rotation removed", false, func(d *sql.DB, rows []row) {
-		v1450Exec(t, d, `DELETE FROM audit_log WHERE id>=?`, rows[rotations(rows)[1]].id)
+		v1452Exec(t, d, `DELETE FROM audit_log WHERE id>=?`, rows[rotations(rows)[1]].id)
 	})
 	tamper("the record of the keys removed", false, func(d *sql.DB, _ []row) {
-		v1450Exec(t, d, `DELETE FROM app_settings WHERE key='_audit_chain_keys'`)
+		v1452Exec(t, d, `DELETE FROM app_settings WHERE key='_audit_chain_keys'`)
 	})
 	tamper("the record of the keys replaced with a wider range", false, func(d *sql.DB, rows []row) {
 		// Someone with the old key cannot encrypt with the new one; the record is refused.
 		forged := []auditChainKey{{UntilID: 1 << 30, Head: "x", Key: hex.EncodeToString(auditChainKeyOf(firstKey))}}
-		enc := v1450Encrypt(t, firstKey, string(jsonMarshal(forged)))
-		v1450Exec(t, d, `UPDATE app_settings SET value=? WHERE key='_audit_chain_keys'`, enc)
+		enc := v1452Encrypt(t, firstKey, string(jsonMarshal(forged)))
+		v1452Exec(t, d, `UPDATE app_settings SET value=? WHERE key='_audit_chain_keys'`, enc)
 		sign(d, rows, 0, len(rows), firstKey)
 	})
 	tamper("the record of the keys in plain text", false, func(d *sql.DB, rows []row) {
 		forged := []auditChainKey{{UntilID: 1 << 30, Head: "x", Key: hex.EncodeToString(auditChainKeyOf(firstKey))}}
-		v1450Exec(t, d, `UPDATE app_settings SET value=? WHERE key='_audit_chain_keys'`, string(jsonMarshal(forged)))
+		v1452Exec(t, d, `UPDATE app_settings SET value=? WHERE key='_audit_chain_keys'`, string(jsonMarshal(forged)))
 		sign(d, rows, 0, len(rows), firstKey)
 	})
 }
 
 // ─── posture, doctor, service ────────────────────────
 
-func TestV1450KeyPosture(t *testing.T) {
+func TestV1452KeyPosture(t *testing.T) {
 	clearKeystoreEnv(t)
 	saved, savedService := currentDataKey, systemServiceActive
 	t.Cleanup(func() { currentDataKey, systemServiceActive = saved, savedService })
 	t.Setenv("DB_PATH", filepath.Join(t.TempDir(), "wrm.db"))
 	file := filepath.Join(t.TempDir(), "key")
-	key := v1450Random(32)
+	key := v1452Random(32)
 	const home, business, enterprise = 0, 1, 2
 	if securityLevels[enterprise] != "enterprise" {
 		t.Fatal(securityLevels)
@@ -2076,7 +2077,7 @@ func TestV1450KeyPosture(t *testing.T) {
 	check("key store", &dataKey{Key: key, Kind: keyKindKeystore}, false, "keystore", "ok", "ok", "ok")
 	os.WriteFile(file, []byte(hex.EncodeToString(key)), 0o600)
 	check("key store and plain key", &dataKey{Key: key, Kind: keyKindKeystore}, false, "keystore_plain_left", "info", "warn", "warn")
-	os.WriteFile(file, []byte(hex.EncodeToString(v1450Random(32))), 0o600)
+	os.WriteFile(file, []byte(hex.EncodeToString(v1452Random(32))), 0o600)
 	check("key store and an unrelated key", &dataKey{Key: key, Kind: keyKindKeystore}, false, "keystore", "ok", "ok", "ok")
 
 	// The page has a text for every value, in both languages.
@@ -2098,10 +2099,10 @@ func TestV1450KeyPosture(t *testing.T) {
 	}
 }
 
-func TestV1450DoctorKeystore(t *testing.T) {
+func TestV1452DoctorKeystore(t *testing.T) {
 	c := newFakeCloud(t)
 	v := newFakeVault(c, fakeVaultOrigin)
-	e := newV1450Env(t)
+	e := newV1452Env(t)
 	e.start()
 	doctor := func(want ...string) doctorCheck {
 		t.Helper()
@@ -2137,13 +2138,13 @@ func TestV1450DoctorKeystore(t *testing.T) {
 	// Without the key store variables, and with a key of another database.
 	e.env = nil
 	doctor("fail", "WRM_KEYSTORE is not set")
-	os.WriteFile(e.db+".key", []byte(hex.EncodeToString(v1450Random(32))), 0o600)
+	os.WriteFile(e.db+".key", []byte(hex.EncodeToString(v1452Random(32))), 0o600)
 	doctor("fail", "is not the key this database is encrypted with")
 	os.Rename(e.db+".saved", e.db+".key")
 	doctor("ok", "from file")
 }
 
-func TestV1450ServiceGetsKeystore(t *testing.T) {
+func TestV1452ServiceGetsKeystore(t *testing.T) {
 	clearKeystoreEnv(t)
 	src, dst := t.TempDir(), t.TempDir()
 	t.Cleanup(func() { restoreTestDataPermissions(dst) })
@@ -2163,12 +2164,12 @@ func TestV1450ServiceGetsKeystore(t *testing.T) {
 	}
 
 	spec := serviceSpec{Name: "wrm", Scope: "system", DataDir: dst, DBPath: filepath.Join(dst, "wrm.db"), SourceDBPath: filepath.Join(src, "wrm.db"), EnvFile: filepath.Join(dst, "wrm.env")}
-	os.WriteFile(filepath.Join(src, "wrm.db.key"), []byte(hex.EncodeToString(v1450Random(32))), 0o600)
+	os.WriteFile(filepath.Join(src, "wrm.db.key"), []byte(hex.EncodeToString(v1452Random(32))), 0o600)
 	d, err := sql.Open("sqlite", spec.SourceDBPath)
 	if err != nil {
 		t.Fatal(err)
 	}
-	v1450Exec(t, d, `CREATE TABLE demo (a)`)
+	v1452Exec(t, d, `CREATE TABLE demo (a)`)
 	d.Close()
 	if err := prepareServiceData(spec, env); err == nil || !strings.Contains(err.Error(), "-keystore-wrap") {
 		t.Fatalf("installation without a wrapped key: %v", err)

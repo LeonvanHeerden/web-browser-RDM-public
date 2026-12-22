@@ -31,7 +31,7 @@ Object.assign(LANGS.en, {
   stg_pathstyle: 'Path-style addressing (Hetzner, DigitalOcean, MinIO)', stg_sse: 'Server-side encryption', stg_sse_none: 'None',
   stg_ca: 'TLS certificate fingerprint (only for a self-signed endpoint)', stg_write: 'Allow editing files', stg_allow_upload: 'Allow adding new files',
   stg_delete: 'Allow deleting files', stg_delete_hint: 'Deleting is permanent and asks for a confirmation.',
-  stg_test: 'Test connection', stg_testing: 'Testing…', stg_test_ok: 'The bucket answered.', stg_save: 'Save', stg_cancel: 'Cancel', stg_edit: 'Edit',
+  stg_test: 'Test connection', stg_testing: 'Testing…', stg_test_ok: 'The bucket answered.', stg_test_writeonly: 'The bucket answered. This key may only write, which is right for backups; the files cannot be listed here.', stg_save: 'Save', stg_cancel: 'Cancel', stg_edit: 'Edit',
   stg_delete_storage: 'Remove storage', stg_storage_removed: 'Storage removed. The files in the bucket stay.', stg_delete_storage_q: 'Remove the storage {name}? The files in the bucket stay where they are.',
   stg_empty_bucket: 'This folder is empty.', stg_upload: 'Upload', stg_new_folder: 'New folder', stg_folder_name: 'Folder name',
   stg_new_name: 'New name', stg_rename: 'Rename', stg_download: 'Download', stg_delete_file: 'Delete', stg_delete_file_q: 'Delete {key}? This cannot be undone.',
@@ -71,7 +71,7 @@ Object.assign(LANGS.hr, {
   stg_pathstyle: 'Path-style adresiranje (Hetzner, DigitalOcean, MinIO)', stg_sse: 'Šifriranje na strani poslužitelja', stg_sse_none: 'Bez',
   stg_ca: 'Fingerprint TLS certifikata (samo za self-signed endpoint)', stg_write: 'Dopusti uređivanje datoteka', stg_allow_upload: 'Dopusti dodavanje novih datoteka',
   stg_delete: 'Dopusti brisanje datoteka', stg_delete_hint: 'Brisanje je trajno i traži potvrdu.',
-  stg_test: 'Testiraj vezu', stg_testing: 'Testiram…', stg_test_ok: 'Bucket je odgovorio.', stg_save: 'Spremi', stg_cancel: 'Odustani', stg_edit: 'Uredi',
+  stg_test: 'Testiraj vezu', stg_testing: 'Testiram…', stg_test_ok: 'Bucket je odgovorio.', stg_test_writeonly: 'Bucket je odgovorio. Ovaj ključ smije samo pisati, što je ispravno za backupove; datoteke se ovdje ne mogu ispisati.', stg_save: 'Spremi', stg_cancel: 'Odustani', stg_edit: 'Uredi',
   stg_delete_storage: 'Ukloni storage', stg_storage_removed: 'Storage je uklonjen. Datoteke u bucketu ostaju.', stg_delete_storage_q: 'Ukloniti storage {name}? Datoteke u bucketu ostaju gdje jesu.',
   stg_empty_bucket: 'Ova mapa je prazna.', stg_upload: 'Pošalji', stg_new_folder: 'Nova mapa', stg_folder_name: 'Naziv mape',
   stg_new_name: 'Novi naziv', stg_rename: 'Preimenuj', stg_download: 'Preuzmi', stg_delete_file: 'Obriši', stg_delete_file_q: 'Obrisati {key}? To se ne može poništiti.',
@@ -464,7 +464,7 @@ Object.assign(LANGS.hr, {
 
   // A live request from the server (WebSocket): added to the list and the counts.
   // Operation names WRM records (storage_activity.go s3OpName); anything else is not counted.
-  const S3_OPS = ['HeadBucket', 'ListObjects', 'ListObjectsV2', 'GetObject', 'HeadObject', 'PutObject', 'CopyObject', 'DeleteObject'];
+  const S3_OPS = ['HeadBucket', 'ListObjects', 'ListObjectsV2', 'GetObject', 'HeadObject', 'PutObject', 'CopyObject', 'DeleteObject', 'GetObjectLockConfiguration'];
   function bumpCount(counts, op) {
     const k = S3_OPS.find((x) => x === op);
     if (!k) return;
@@ -1201,7 +1201,7 @@ Object.assign(LANGS.hr, {
       const btn = ev.currentTarget;
       btn.disabled = true; btn.textContent = t('stg_testing');
       const req = isNew ? api('POST', '/api/storages/test', body()) : api('POST', `/api/storages/${src.id}/test`);
-      req.then(() => showToast(t('stg_test_ok'), 'success'))
+      req.then((r) => showToast(t(r && r.write_only ? 'stg_test_writeonly' : 'stg_test_ok'), 'success'))
         .catch((e) => showToast(e.message, 'error'))
         .finally(() => { btn.disabled = false; btn.textContent = t('stg_test'); });
     };

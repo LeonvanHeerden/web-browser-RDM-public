@@ -301,6 +301,21 @@ func newTestUser(t *testing.T, srv *httptest.Server, name string, admin bool) *t
 			ck = c
 		}
 	}
+	// No session outlives its test: openTerminalQ and openDesktop close theirs, and here WRM has
+	// finished with them. One left open ends later (a desktop after guacReadIdle) and then uses
+	// the database of whatever test runs at that moment.
+	t.Cleanup(func() {
+		waitUntil(t, "sessions of "+name+" to end", func() bool {
+			terms.Lock()
+			defer terms.Unlock()
+			for _, s := range terms.m {
+				if s.UserID == int(id) {
+					return false
+				}
+			}
+			return true
+		})
+	})
 	return &testClient{t: t, srv: srv, cookie: ck, userID: int(id)}
 }
 
@@ -357,6 +372,7 @@ func (c *testClient) openTerminalQ(connID int, extra string) *termConn {
 	if err != nil {
 		c.t.Fatal(err)
 	}
+	c.t.Cleanup(func() { ws.Close() })
 	tc := &termConn{t: c.t, ws: ws, closed: make(chan struct{})}
 	go func() {
 		defer close(tc.closed)

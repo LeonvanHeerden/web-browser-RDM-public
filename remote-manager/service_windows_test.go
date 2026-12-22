@@ -230,13 +230,13 @@ func TestWindowsDPAPIKeyFile(t *testing.T) {
 func TestWindowsKeyRotation(t *testing.T) {
 	for _, dpapi := range []bool{false, true} {
 		t.Run(fmt.Sprintf("dpapi=%v", dpapi), func(t *testing.T) {
-			e := newV1450Env(t)
+			e := newV1452Env(t)
 			if dpapi {
 				e.env = []string{"ENCRYPTION_KEY_DPAPI=1"}
 			}
 			e.start()
 			keyFile := e.db + ".key"
-			oldKey := v1450FileKey(t, keyFile)
+			oldKey := v1452FileKey(t, keyFile)
 			e.seed(oldKey)
 			if err := secureServiceFile(keyFile, ""); err != nil {
 				t.Fatal(err)

@@ -126,6 +126,7 @@ func sshHandler(w http.ResponseWriter, r *http.Request) {
 	route := jumpPath(c)
 	touchQuick(c.ID)
 	ta = startTerminalSession(r, acc, c)
+	c = acc.withConnection(c, "t"+strconv.FormatInt(ta.ID, 10))
 	if route != "" {
 		db.Exec(`UPDATE terminal_sessions SET jump_path=? WHERE id=?`, route, ta.ID)
 	}
@@ -200,7 +201,7 @@ func sshHandler(w http.ResponseWriter, r *http.Request) {
 
 	// Register the terminal so administrators can see/end it and access can be revoked.
 	actorID, actorName := acc.actor()
-	ts := &termSession{ID: randomToken(9), UserID: actorID, User: actorName, ConnID: c.ID, ConnName: c.Name, Host: c.Host, IP: clientIP(r), Started: time.Now()}
+	ts := &termSession{ID: randomToken(9), UserID: actorID, User: actorName, GrantID: acc.GrantID, ConnID: c.ID, ConnName: c.Name, Host: c.Host, IP: clientIP(r), Started: time.Now()}
 	if acc.Share != nil {
 		ts.ShareID, ts.Share, ts.PKey, ts.Ctx = acc.Share.Share.ID, acc.Share.Share.Name, acc.Share.PKey, acc.Share.Ctx
 	}
@@ -488,7 +489,7 @@ func sshHandler(w http.ResponseWriter, r *http.Request) {
 				}
 				misses++
 				if misses >= 3 {
-					log.Printf("SSH keepalive failed: %s@%s", c.Username, c.Host)
+					log.Printf("SSH keepalive failed: %s@%s", c.Username, c.Host) // #nosec G706 -- stored connection fields, local diagnostics only
 					sshLost.Store(true)
 					tio.close()
 					return
@@ -505,7 +506,7 @@ func sshHandler(w http.ResponseWriter, r *http.Request) {
 			sshLost.Store(true)
 		}
 		if sshLost.Load() {
-			endStatus.Store("lost")
+			endStatus.CompareAndSwap("closed", "lost") // ending the session cuts the connection too: it stays "killed"
 			if serial {
 				printTerm("\r\n\x1b[31mThe serial port was closed.\x1b[0m\r\n")
 			} else {

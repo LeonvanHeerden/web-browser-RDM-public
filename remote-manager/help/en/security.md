@@ -18,7 +18,7 @@ admin: true
 Pick it at the first start, with `wrm -security-level …`, or here (WRM shows the plan before it changes anything). `WRM_SECURITY_LEVEL` forces it.
 
 ## Posture
-The page lists every setting that is weaker than the level asks (a **deviation**) with *Fix*. A deviation you keep on purpose needs a note, which is audited. The Overview tab shows security warnings too (no HTTPS, open registration, administrators without 2FA…).
+The page lists every setting that is weaker than the level asks (a **deviation**) with *Fix*. A deviation you keep on purpose needs a note, which is audited. The Overview tab shows security warnings too (no HTTPS, open registration, administrators without 2FA…). On Business and Enterprise the page also includes **JIT coverage of production connections** (`jit_production`), which counts connections tagged `env:prod` or `env:production` that no just-in-time access rule covers — see **Just-in-time access**.
 
 ## HTTPS and plain HTTP
 - When WRM listens on a non-loopback address without TLS, the posture page shows a **critical** item with **Use a self-signed certificate**: it writes `HTTPS_SELF_SIGNED=1` and `HTTPS_SELF_SIGNED_HOSTS` to the service environment file and asks for a restart. Configure `HTTPS_CERT_FILE` and `HTTPS_KEY_FILE`, or put WRM behind an HTTPS reverse proxy with `WRM_TRUSTED_PROXIES`.
@@ -39,6 +39,9 @@ The first-run screen asks where WRM runs: **personal** (your own computer) or **
 
 ## Service data directory
 A system service keeps its database, encryption key, environment file and logs in a private directory: `%ProgramData%\WRM` on Windows, `/var/lib/wrm` on Linux/BSD and `/Library/Application Support/WRM` on macOS (`-data-dir DIR` overrides it). Windows applies a protected DACL for SYSTEM and Administrators only; Unix uses `0700`/`0600` owned by the service account. If other accounts can read or change the data, the posture shows the critical item **Service data directory**; Business and Enterprise refuse to start. Run `-install-service` again with WRM stopped to move an older installation; the old folder gets a `MOVED-TO-<dir>.txt` note. New keys of a system service are stored in `keys/wrm.key`; Windows `ENCRYPTION_KEY_DPAPI=1` protects the key file with machine-scope DPAPI.
+
+## SSH certificate authority
+**Admin panel → SSH CA** lets WRM sign short-lived SSH user certificates for logins that choose **WRM SSH certificate (WRM CA)** (see the help article *SSH certificate authority (WRM CA)*). The CA private key is generated on the server, encrypted at rest, never sent to the browser or written to the audit log. Rotation keeps the old key trusted until an administrator retires it; trusted public keys and the OpenSSH KRL are served to administrators, and the install helper writes `TrustedUserCAKeys`, checks `sshd -t` and restores the previous files on failure. Every create, rotate, retire, install and issued certificate is audited. When `ssh_ca_enabled` is on, the posture check **SSH connections with static logins** counts SSH connections that still log in with a stored password or key (a finding on Business and Enterprise).
 
 ## Good practice
 - Run WRM behind HTTPS (built-in certificate or a reverse proxy).

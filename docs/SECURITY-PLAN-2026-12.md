@@ -6,7 +6,7 @@ Status legend: `todo`, `wip`, `done` (give the PR number and version).
 
 | ID | Severity | Item | Status |
 |----|----------|------|--------|
-| P0 | Decision | RDP/VNC clipboard switch in the connection sandbox (follow-up to v14.24.0) | todo |
+| P0 | Decision | RDP/VNC clipboard switch in the connection sandbox (follow-up to v14.24.0) | done (v14.50.0) |
 | P1 | Critical | Service data directory: ACLs, migration, key location | done (v14.45.0) |
 | P2 | High | WinRM: no NTLM over plain HTTP or unverified TLS for domain accounts | done (v14.42.0) |
 | P3 | Medium | Zabbix egress and token, trusted proxy list, share auto-run, self-update fail-closed | done (v14.41.0) |

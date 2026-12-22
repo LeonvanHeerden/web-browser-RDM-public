@@ -1,0 +1,63 @@
+---
+id: backups
+title: Protected backups and restore
+section: Administration
+order: 171
+summary: Encrypted copies of the WRM database that a taken-over server can neither read nor delete, and how to restore them.
+keywords: backup, restore, restore test, disaster recovery, ransomware, s3, object lock, immutable, compliance, age, age-keygen, encryption, private key, retention, schedule, database, snapshot, write-only
+ui: #modal-admin
+open: admin:backups
+admin: true
+---
+**Admin panel → Backups**.
+
+WRM can copy its own database to an S3 storage every few minutes. The copies survive even when someone takes over the WRM server:
+- they are **encrypted** for a key that WRM does not have, so WRM can write backups but cannot read old ones,
+- they are **locked** with S3 Object Lock in compliance mode, so nobody can delete them before their date.
+
+It is off until you set it up.
+
+## Set it up
+1. **Make a key pair on another computer** (not on the WRM server) with [age](https://github.com/FiloSottile/age): `age-keygen -o identity.txt`. It prints the public key, `age1…` (about 2,000 characters with newer versions of age; copy all of it). Keep `identity.txt` offline in two places. **Without it no backup can ever be opened.** For a second person, make a second pair; any one of the keys can restore.
+2. **Make a bucket** with *versioning* and *Object Lock* turned on. Most providers allow Object Lock only when the bucket is created. Add a lifecycle rule that removes old versions after the lock ends, because WRM never deletes a backup.
+3. **Make a storage key that may only write** to that bucket: `s3:PutObject`, `s3:PutObjectRetention` and `s3:GetBucketObjectLockConfiguration`, nothing that deletes.
+4. In WRM add the bucket under **Storages** as an administrator.
+5. Open **Admin panel → Backups**, choose the storage, paste the public key, turn on **Protected backups** and press **Save and check the storage**. WRM asks you to confirm it is you, checks the bucket and starts the first backup.
+
+docs/DISASTER-RECOVERY.md on GitHub has ready-made policies for the bucket and the key.
+
+## What the checks mean
+The same four checks are on the Security page:
+- **Backup of WRM:** when the last copy was stored. It warns when the last one is older than two intervals.
+- **Backups cannot be deleted from here:** WRM writes a small probe object and tries to delete it, when you save and once a day. The good answer is a refusal. *Can hide backups* means the key can put a delete marker over a backup: the locked version is still there, but looks deleted.
+- **Backups are immutable:** the bucket has Object Lock.
+- **Restore test:** the last successful test that was reported here.
+
+When two backups in a row fail, administrators get a security alert.
+
+## The encryption key
+Stored passwords and keys in the database are encrypted with WRM's own key (`remote_manager.db.key`, `keys/wrm.key` or `ENCRYPTION_KEY`). **Include the encryption key** decides who can read them after a restore:
+- **Off (default):** the backup does not contain it. Keep a copy of the key somewhere else; a restore needs both.
+- **On:** the age private key alone restores everything, so whoever gets it can read every stored password.
+
+## Test a restore
+On a separate computer that has `identity.txt` and a downloaded backup:
+`wrm -restore-test BACKUP.wrmbak.age -age-identity identity.txt > report.json`
+
+It restores into a temporary folder, checks the SHA-256, the SQLite file and the audit log, deletes the copy and writes a report. To check the content of the newer audit entries too, it needs the encryption key (in the backup, or `ENCRYPTION_KEY_FILE`). Without it the report says that they were **not checked**.
+
+**Create a report token** lets that computer send its report to WRM. The token is shown once and can do nothing else.
+
+## Restore
+1. Install the same or a newer WRM version and **stop it**.
+2. Download the backup you want. Use an account of your own for that, not WRM's write-only key.
+3. `wrm -restore BACKUP.wrmbak.age -age-identity identity.txt -data-dir DIR`, where `DIR` is the data directory of WRM. If a database is already there, add `-force`; the old one is kept next to it.
+4. If the encryption key was not in the backup, put your copy where the command says.
+5. Start WRM, sign in, and check the Security page.
+
+The command refuses to work while WRM is running, and changes nothing when a check fails.
+
+## Good to know
+- Every copy is a full one, so the space used is about: size × copies per day × days locked. The page shows an estimate. A longer interval makes the biggest difference.
+- Recordings and addon files are not in the backup, only the database.
+- After a takeover, trust only copies from before it: the attacker can still write new ones, but cannot touch the old ones.

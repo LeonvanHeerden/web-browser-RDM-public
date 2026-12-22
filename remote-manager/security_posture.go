@@ -164,6 +164,33 @@ func securityPosture(r *http.Request) map[string]interface{} {
 		checks = append(checks, postureCheck{ID: "winrm_insecure", Kind: "check", Status: st, Count: n, Value: strconv.Itoa(domain)})
 	}
 
+	// Just-in-time access: on Business and Enterprise production-tagged connections should
+	// be covered by an access rule (plan A1).
+	if strict {
+		n := jitProductionUncovered()
+		st := "ok"
+		if n > 0 {
+			st = "warn"
+		}
+		checks = append(checks, postureCheck{ID: "jit_production", Kind: "check", Status: st, Count: n})
+	}
+
+	// WRM SSH certificate authority: with it enabled, SSH connections that still
+	// log in with a static password or key are counted (a finding on Business and
+	// Enterprise, a warning on Home).
+	caCheck := postureCheck{ID: "ssh_static_secrets", Kind: "check", Status: "info", Value: "off"}
+	if settingBool("ssh_ca_enabled") {
+		var staticSSH int
+		db.QueryRow(`SELECT COUNT(*) FROM connections WHERE UPPER(protocol) IN ('SSH','SFTP') AND UPPER(COALESCE(auth_method,'')) <> 'WRM_CA'`).Scan(&staticSSH)
+		caCheck.Count = staticSSH
+		caCheck.Value = strconv.Itoa(staticSSH)
+		caCheck.Status = "ok"
+		if staticSSH > 0 {
+			caCheck.Status = bad(false)
+		}
+	}
+	checks = append(checks, caCheck)
+
 	// The key that encrypts stored secrets.
 	checks = append(checks, encryptionKeyPosture(li))
 
@@ -176,6 +203,9 @@ func securityPosture(r *http.Request) map[string]interface{} {
 		}
 		checks = append(checks, sc)
 	}
+
+	// Protected backups: fresh, not deletable, immutable, and proven to restore.
+	checks = append(checks, backupPosture(strict, time.Now())...)
 
 	// Cross-origin requests.
 	checks = append(checks, postureCheck{ID: "any_origin", Kind: "check", Status: map[bool]string{true: "bad", false: "ok"}[os.Getenv("WRM_ALLOW_ANY_ORIGIN") == "1"]})
@@ -223,6 +253,11 @@ func securityPosture(r *http.Request) map[string]interface{} {
 			st = bad(false)
 		}
 		checks = append(checks, postureCheck{ID: "trusted_proxies", Kind: "check", Status: st, Count: len(trustedProxyNets)})
+	}
+
+	// Device trust through the identity provider (plan A4): see deviceTrustCheck.
+	if c, ok := deviceTrustCheck(li); ok {
+		checks = append(checks, c)
 	}
 
 	// Signed updates and the current version.
@@ -291,4 +326,39 @@ func encryptionKeyPosture(li int) postureCheck {
 		c.Status = map[bool]string{true: "warn", false: "info"}[li > 0]
 	}
 	return c
+}
+
+// deviceTrustCheck reports whether directory sign-in can limit WRM to managed devices.
+// WRM does not check devices itself. A provider counts when its token must carry one of the
+// listed authentication context values (RequireContext): its policy for that context can then
+// demand a compliant device. Asking for the context is not enough, because the request goes
+// through the user's browser. An access proxy counts when WRM accepts requests from it only
+// (access_mode=proxy); whether that proxy checks devices is outside WRM's sight.
+// The check is left out while no OIDC provider is enabled. Missing device trust is a hint on
+// Home and Business and a warning on Enterprise; Count is the number of enabled providers
+// without the requirement.
+func deviceTrustCheck(li int) (postureCheck, bool) {
+	enabled := oidcProviders(true)
+	if len(enabled) == 0 {
+		return postureCheck{}, false
+	}
+	without := 0
+	for _, p := range enabled {
+		if !p.RequireMFA || !p.RequireContext || len(splitList(p.MFAValues)) == 0 {
+			without++
+		}
+	}
+	c := postureCheck{ID: "device_trust", Kind: "check", Status: "ok", Value: "idp", Count: without}
+	switch {
+	case without == 0:
+	case accessMode() == accessModeProxy && trustedProxyErr == nil && len(trustedProxyNets) > 0:
+		c.Value = "proxy"
+	default:
+		c.Value = "missing"
+		c.Status = "info"
+		if li >= levelIndex("enterprise") {
+			c.Status = "warn"
+		}
+	}
+	return c, true
 }

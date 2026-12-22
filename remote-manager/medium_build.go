@@ -439,6 +439,9 @@ var mdOpenConnHost = func(uid int, connID int, fn func(mdHost, string) error) er
 	if err != nil || conn.UserID != uid || !isSSHProtocol(conn) {
 		return fmt.Errorf("the build server connection is not available")
 	}
+	if _, err := jitAllows(uid, conn.ID, "medium"); err != nil {
+		return err
+	}
 	p, err := acquireSFTP(conn)
 	if err != nil {
 		return fmt.Errorf("cannot log in to %s: %v", conn.Name, err)

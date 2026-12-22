@@ -69,12 +69,18 @@ func apiConnectionTestHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	c.UserID = userID
+	c.caActor = sshCAActorForUser(userID, sshCAAuthSessionID(r))
 	if c.FolderID != nil && !userOwnsFolder(*c.FolderID, userID) {
 		c.FolderID = nil
 	}
 	ownID := 0
 	if c.ID > 0 && userOwnsConnection(c.ID, userID) {
 		ownID = c.ID
+	}
+	if ownID > 0 {
+		if _, ok := jitRequire(w, r, userID, ownID, "test"); !ok {
+			return
+		}
 	}
 	rc := c
 	rc.ID, rc.UserID = ownID, userID
