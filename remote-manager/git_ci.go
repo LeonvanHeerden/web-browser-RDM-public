@@ -91,7 +91,7 @@ func ciClient(raw string) (*http.Client, *url.URL, error) {
 	}
 	tr := egressHTTPTransport()
 	if u.Scheme == "https" {
-		tr.TLSClientConfig = pinnedTLSConfig("ci://", u.Host)
+		tr.TLSClientConfig = pinnedTLSConfig("ci://", u.Host, Connection{})
 	}
 	return &http.Client{Timeout: 5 * time.Minute, Transport: tr, CheckRedirect: guardEgressRedirect}, u, nil
 }

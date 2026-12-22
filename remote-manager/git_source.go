@@ -173,7 +173,7 @@ func newGitProvider(s gitSource) (*gitProvider, error) {
 	u, _ := url.Parse(api)
 	tr := egressHTTPTransport()
 	if u.Scheme == "https" {
-		tr.TLSClientConfig = pinnedTLSConfig("git://", u.Host)
+		tr.TLSClientConfig = pinnedTLSConfig("git://", u.Host, Connection{})
 	}
 	return &gitProvider{kind: s.Kind, api: api, token: decryptValue(s.token),
 		client: &http.Client{Timeout: 60 * time.Second, Transport: tr, CheckRedirect: func(req *http.Request, via []*http.Request) error {

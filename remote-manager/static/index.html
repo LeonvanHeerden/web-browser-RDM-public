@@ -3924,7 +3924,7 @@ Object.assign(LANGS.en, {
 "hostkey_unknown_msg": "This server is not known yet and the policy requires approval before the first connection.",
 "hostkey_unknown_title": "Unknown host",
 "hostkey_verify_hint": "Compare the fingerprint with the server (ssh-keygen -lf /etc/ssh/ssh_host_*_key.pub).",
-"hosts_help": "SSH host keys and FTPS certificates remembered on first connection (like known_hosts). A connection to a server with a different key is refused. Forget an entry after a server was reinstalled.",
+"hosts_help": "SSH host keys and FTPS certificates remembered on first connection (like known_hosts). A connection to a server with a different key is refused. Forget an entry after a server was reinstalled. A key seen through a jump host or proxy of an ordinary user counts only for the connections of that user.",
 "import_done": "Imported {n} connections",
 "import_skipped": "{n} skipped",
 "in_voice": "In voice",
@@ -4443,7 +4443,7 @@ Object.assign(LANGS.hr, {
 "hostkey_unknown_msg": "Ovaj server još nije poznat, a pravilo traži odobrenje prije prvog spajanja.",
 "hostkey_unknown_title": "Nepoznat host",
 "hostkey_verify_hint": "Usporedi otisak na serveru (ssh-keygen -lf /etc/ssh/ssh_host_*_key.pub).",
-"hosts_help": "SSH ključevi hostova i FTPS certifikati zapamćeni kod prvog spajanja (kao known_hosts). Spajanje na server s drugačijim ključem se odbija. Zaboravi zapis nakon reinstalacije servera.",
+"hosts_help": "SSH ključevi hostova i FTPS certifikati zapamćeni kod prvog spajanja (kao known_hosts). Spajanje na server s drugačijim ključem se odbija. Zaboravi zapis nakon reinstalacije servera. Ključ viđen kroz jump host ili proxy običnog korisnika vrijedi samo za veze tog korisnika.",
 "import_done": "Uvezeno veza: {n}",
 "import_skipped": "preskočeno: {n}",
 "in_voice": "U pozivu",
@@ -7840,6 +7840,13 @@ Object.assign(LANGS.hr, {
 });
 Object.assign(LANGS.en, { ev_ssh_ca: 'SSH CA' });
 Object.assign(LANGS.hr, { ev_ssh_ca: 'SSH CA' });
+
+Object.assign(LANGS.en, {
+  hosts_only_for: 'only for connections of {u}',
+});
+Object.assign(LANGS.hr, {
+  hosts_only_for: 'samo za veze korisnika {u}',
+});
 
 function t(k) { return (LANGS[currentLang] && LANGS[currentLang][k]) || (LANGS.en && LANGS.en[k]) || k; }
 function applyLang() {
@@ -12511,7 +12518,7 @@ async function adminHosts() {
   if (!res.ok) { body.innerHTML = `<div class="fm-error">${esc(await apiError(res))}</div>`; return; }
   const list = await res.json();
   body.innerHTML = `<div class="hint-box">${esc(t('hosts_help'))}</div>` + (list.length ? `<table class="admin-table"><thead><tr><th>${esc(t('host'))}</th><th>${esc(t('fingerprint'))}</th><th>${esc(t('first_seen'))}</th><th>${esc(t('last_seen'))}</th><th></th></tr></thead><tbody>` +
-    list.map(h => `<tr><td class="mono">${esc(h.host)}<div class="sub">${esc(h.key_type)} · ${esc(h.added_by)}</div></td><td class="mono" style="word-break:break-all;">${esc(h.fingerprint)}</td><td>${esc(fmtTime(h.first_seen))}</td><td>${esc(fmtTime(h.last_seen))}</td>
+    list.map(h => `<tr><td class="mono">${esc(h.host)}<div class="sub">${esc(h.key_type)} · ${esc(h.added_by)}${h.only_for ? ' · ' + esc(t('hosts_only_for').replace('{u}', () => h.only_for)) : ''}</div></td><td class="mono" style="word-break:break-all;">${esc(h.fingerprint)}</td><td>${esc(fmtTime(h.first_seen))}</td><td>${esc(fmtTime(h.last_seen))}</td>
       <td><button class="btn-danger btn-sm" onclick="adminDeleteHost(${h.id})">${esc(t('forget'))}</button></td></tr>`).join('') + '</tbody></table>' : `<div class="chat-empty">${esc(t('none'))}</div>`);
 }
 
