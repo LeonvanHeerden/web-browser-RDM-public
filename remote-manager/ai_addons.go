@@ -24,6 +24,7 @@ func aiAddonID(v string) (string, error) {
 	if !addonIDPattern.MatchString(v) {
 		return "", fmt.Errorf("the addon id must be 2-64 characters: lowercase letters, digits, dot, dash or underscore")
 	}
+	refreshAddonFiles(v) // the tools read the folders themselves
 	return v, nil
 }
 

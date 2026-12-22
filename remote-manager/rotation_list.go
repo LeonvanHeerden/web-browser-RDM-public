@@ -178,6 +178,7 @@ func rotationSources() []rotationSource {
 // rotationContent are encrypted texts that are not credentials but may contain some.
 var rotationContent = map[string]string{
 	"file_edits.diff":           "history of edited files",
+	"file_objects.file_key":     "keys of the encrypted recordings and addons in the file storage",
 	"medium_activity.steps":     "output of Medium deploys",
 	"medium_activity.output":    "output of Medium deploys",
 	"git_relay_cache.response":  "answers of the Git server kept for the relay",

@@ -60,7 +60,7 @@ var notifyDebounce = 3 * time.Second
 
 // Event types users can subscribe to.
 var notifyEvents = []string{"monitor.problem", "monitor.recovered", "status.down", "status.up", "credential.rotation_due", "credential.rotation_incomplete", "git.new_version", "git.drift", "git.unreachable", "git.functionality_problem", "git.functionality_recovered", "git.server_problem", "git.server_recovered",
-	"git.deploy_started", "git.deploy_done", "git.deploy_failed", "git.restart_scheduled", "git.restart_done", "git.job_upcoming", "security.break_glass_login", "security.alert", "ai.approval", "storage.down", "storage.up", "backup.failed",
+	"git.deploy_started", "git.deploy_done", "git.deploy_failed", "git.restart_scheduled", "git.restart_done", "git.job_upcoming", "security.break_glass_login", "security.alert", "ai.approval", "storage.down", "storage.up", "backup.failed", "file_storage.failed",
 	"chain.scenario_changed", "chain.check_changed", "chain.node_down", "chain.node_up", "access.requested", "access.decided", "access.expiring"}
 
 func validNotifyEvent(e string) bool {

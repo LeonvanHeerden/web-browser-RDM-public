@@ -912,6 +912,7 @@ func (t *termAudit) desktopEnd(status string) {
 			input_recorded, truncated, created_at) VALUES (?,?,?,?,?,?,?,0,?,?)`,
 			t.ID, guacRecordingFormat, info.RelPath, info.Size, info.DataBytes, info.SHA256, info.DurationMs,
 			boolInt(info.Truncated), time.Now().UTC().Format(time.RFC3339))
+		fileStorageWake()
 		d["recording_sha256"] = info.SHA256
 		d["recording_bytes"] = info.Size
 	}

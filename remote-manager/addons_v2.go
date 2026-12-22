@@ -110,6 +110,7 @@ var addonErrorHints = map[string]string{
 	"E_CAPABILITY":      "Declare the capability in addon.json (and apiVersion 2).",
 	"E_DISABLED":        "Enable the addon in Settings → Addons.",
 	"E_INTEGRITY":       "Install the addon again from its ZIP.",
+	"E_FILE_STORAGE":    "Try again later; an administrator sees the reason in Admin → File storage.",
 	"E_DOWNGRADE":       "Install with allow_downgrade=1 if the older version is intended.",
 	"E_PERSONAL_OFF":    "Ask an administrator to allow personal addons (addon_personal).",
 	"E_PERSONAL_SERVER": "Remove the server block, or ask an administrator to install the addon for the organisation.",

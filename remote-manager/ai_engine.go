@@ -1796,6 +1796,7 @@ func (s *aiSession) finishRecording(status string) {
 				input_recorded, truncated, created_at) VALUES (?,?,?,?,?,?,?,?,?,?)`,
 				s.termID, recordingFormat, info.RelPath, info.Size, info.DataBytes, info.SHA256, info.DurationMs,
 				0, boolInt(info.Truncated), nowRFC())
+			fileStorageWake()
 		}
 	}
 	// the recordings list knows closed / killed

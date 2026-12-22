@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"os"
 	"path"
@@ -457,31 +458,9 @@ func addonReadArchive(body []byte) (*addonManifest, string, error) {
 	if err != nil {
 		return nil, "", fmt.Errorf("not a ZIP archive")
 	}
-	if len(zr.File) == 0 || len(zr.File) > addonMaxFiles {
-		return nil, "", fmt.Errorf("an addon must contain 1-%d files", addonMaxFiles)
-	}
-	names := map[string]bool{}
-	var total uint64
-	for _, f := range zr.File {
-		n := strings.TrimSuffix(f.Name, "/")
-		if !addonSafeRel(n) {
-			return nil, "", fmt.Errorf("unsafe path in the archive: %q", f.Name)
-		}
-		key := strings.ToLower(n)
-		if names[key] {
-			return nil, "", fmt.Errorf("duplicate file in the archive: %q", f.Name)
-		}
-		names[key] = true
-		if f.FileInfo().IsDir() {
-			continue
-		}
-		if f.UncompressedSize64 > addonMaxFile {
-			return nil, "", fmt.Errorf("%s is larger than 8 MB", n)
-		}
-		total += f.UncompressedSize64
-		if total > addonMaxTotal {
-			return nil, "", fmt.Errorf("the addon is larger than %d MB uncompressed", addonMaxTotal>>20)
-		}
+	names, err := addonCheckArchive(zr)
+	if err != nil {
+		return nil, "", err
 	}
 	// The manifest sits at the root, or one folder down (a ZIP made from a
 	// folder). No other layout is guessed.
@@ -557,6 +536,38 @@ func addonReadArchive(body []byte) (*addonManifest, string, error) {
 		}
 	}
 	return m, prefix, nil
+}
+
+// addonCheckArchive checks the names and sizes of all entries before anything is written. It
+// returns the names in lower case.
+func addonCheckArchive(zr *zip.Reader) (map[string]bool, error) {
+	if len(zr.File) == 0 || len(zr.File) > addonMaxFiles {
+		return nil, fmt.Errorf("an addon must contain 1-%d files", addonMaxFiles)
+	}
+	names := map[string]bool{}
+	var total uint64
+	for _, f := range zr.File {
+		n := strings.TrimSuffix(f.Name, "/")
+		if !addonSafeRel(n) {
+			return nil, fmt.Errorf("unsafe path in the archive: %q", f.Name)
+		}
+		key := strings.ToLower(n)
+		if names[key] {
+			return nil, fmt.Errorf("duplicate file in the archive: %q", f.Name)
+		}
+		names[key] = true
+		if f.FileInfo().IsDir() {
+			continue
+		}
+		if f.UncompressedSize64 > addonMaxFile {
+			return nil, fmt.Errorf("%s is larger than 8 MB", n)
+		}
+		total += f.UncompressedSize64
+		if total > addonMaxTotal {
+			return nil, fmt.Errorf("the addon is larger than %d MB uncompressed", addonMaxTotal>>20)
+		}
+	}
+	return names, nil
 }
 
 func addonWriteFiles(body []byte, prefix, dst string) error {
@@ -663,6 +674,8 @@ func addonInstallArchiveAs(ctx context.Context, r *http.Request, userID, owner i
 		return out, 400, addonErrf("E_PERSONAL_SERVER", "Server code (server.wasm) is only allowed in an addon an administrator installs for the organisation")
 	}
 	ref := addonRef{Owner: owner, ID: m.ID}
+	defer addonFilesChanged(ref)
+	defer lockAddonFiles(fileKindAddon, addonFileRef(ref))()
 	previous, hadPrevious := addonGetRef(ref)
 	if hadPrevious && addonVersionLess(m.Version, previous.Version) && (r == nil || r.URL.Query().Get("allow_downgrade") != "1") {
 		return out, 409, addonErrf("E_DOWNGRADE", "Version %s is older than the installed %s; confirm the downgrade to install it", m.Version, previous.Version)
@@ -785,6 +798,10 @@ func addonSetEnabledRef(userID int, ref addonRef, on bool) (addonRecord, int, er
 		return rec, 404, fmt.Errorf("addon not found")
 	}
 	if on {
+		if err := addonFilesReady(rctx(), ref); err != nil {
+			status, err := addonStorageError(err)
+			return rec, status, err
+		}
 		// The folder comes from the stored record, not from the request.
 		if _, err := os.Stat(filepath.Join(addonRefDir(addonRef{Owner: rec.OwnerID, ID: rec.ID}), "addon.json")); err != nil {
 			return rec, 409, fmt.Errorf("the addon files are missing; install the archive again")
@@ -877,6 +894,9 @@ func addonRemoveRef(userID int, ref addonRef) (addonRecord, int, error) {
 		return rec, 500, fmt.Errorf("the addon cannot be removed")
 	}
 	os.RemoveAll(addonRefDir(addonRef{Owner: rec.OwnerID, ID: rec.ID}))
+	if err := fileObjectsForget(fileKindAddon, addonFileRef(ref)); err != nil {
+		log.Printf("addon: %v", err) // the hourly housekeeping gives the object up
+	}
 	addonForgetInstances(ref)
 	db.Exec(`DELETE FROM addon_http_grants WHERE addon_owner=? AND addon_id=?`, rec.OwnerID, rec.ID)
 	details := map[string]interface{}{"version": rec.Version}
@@ -914,6 +934,11 @@ func addonAssetHandler(w http.ResponseWriter, r *http.Request, ref addonRef, rel
 		jsonError(w, "Invalid file", 400)
 		return
 	}
+	if err := addonFilesReady(r.Context(), ref); err != nil {
+		status, err := addonStorageError(err)
+		addonFail(w, err, status)
+		return
+	}
 	// os.Root keeps every lookup inside the addon folder, symlinks included.
 	root, err := os.OpenRoot(addonRefDir(ref))
 	if err != nil {
@@ -942,6 +967,7 @@ func addonAssetHandler(w http.ResponseWriter, r *http.Request, ref addonRef, rel
 		want, known := rec.files[rel]
 		sum := sha256.Sum256(data)
 		if !known || want != hex.EncodeToString(sum[:]) {
+			addonFilesChanged(ref) // with a shared storage, the next request fetches the folder again
 			addonFail(w, addonErrf("E_INTEGRITY", "%s changed after the addon was installed; install the addon again", rel), 409)
 			return
 		}
