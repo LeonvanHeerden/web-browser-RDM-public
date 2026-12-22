@@ -3301,6 +3301,7 @@ details.help summary { cursor: pointer; color: var(--accent); font-weight: 600; 
     <label class="check-row" style="margin-top:10px;"><input type="checkbox" id="sso-jit"> <span><b data-i18n="sso_f_jit">Create accounts on first sign-in</b> — <span data-i18n="sso_f_jit_d">only for users a rule matches; everyone else is refused with a clear message.</span></span></label>
     <label class="check-row"><input type="checkbox" id="sso-mfa"> <span><b data-i18n="sso_f_mfa">Require MFA proven by the provider</b> — <span data-i18n="sso_f_mfa_d">the token must show a second factor (amr) or one of the values below (acr, Entra authentication context in acrs).</span></span></label>
     <div class="field"><input type="text" id="sso-mfa-values" maxlength="300" spellcheck="false" placeholder="c1"></div>
+    <div class="muted-text" style="margin:-4px 0 8px;" data-i18n="sso_f_mfa_device">With Microsoft Entra, enter an authentication context ID (for example c1): a Conditional Access policy on that context can also require a compliant device, so only managed devices can sign in to WRM. See Help → Device trust.</div>
     <label class="check-row"><input type="checkbox" id="sso-enabled"> <span><b data-i18n="sso_f_enabled">Enabled</b> — <span data-i18n="sso_f_enabled_d">shows the button on the sign-in page.</span></span></label>
     <details style="margin-top:10px;"><summary class="muted-text" style="cursor:pointer;" data-i18n="sso_preview">Preview: what would WRM do for these claims?</summary>
       <textarea id="sso-preview-claims" rows="4" spellcheck="false" style="width:100%;box-sizing:border-box;margin-top:6px;font-family:monospace;font-size:12px;" placeholder='{"roles": ["WRM.Admin"], "groups": ["…"]}'></textarea>
@@ -7466,6 +7467,13 @@ Object.assign(LANGS.en, {
   sp_cf_access_incomplete: 'incomplete (team domain and audience are both required)',
   sp_cf_access_why: 'With Cloudflare Access settings, every request must carry a valid Cf-Access-Jwt-Assertion token signed by the team and addressed to the application audience.',
   sp_cf_access_fix: 'Set both cf_access_team_domain and cf_access_aud, or clear both to use a generic reverse proxy.',
+  sso_f_mfa_device: 'With Microsoft Entra, enter an authentication context ID (for example c1): a Conditional Access policy on that context can also require a compliant device, so only managed devices can sign in to WRM. See Help → Device trust.',
+  sp_device_trust: 'Device trust at directory sign-in',
+  sp_device_trust_idp: 'every enabled provider requires an authentication context',
+  sp_device_trust_proxy: 'a trusted zero-trust proxy is in front of WRM',
+  sp_device_trust_missing: 'not required ({n} provider(s) without an authentication context)',
+  sp_device_trust_why: 'WRM does not check devices itself. When the identity provider must prove an authentication context, its Conditional Access policy can require a compliant (managed) device; a zero-trust proxy in front of WRM can apply device posture rules instead. Without either, a stolen password and second factor work from any device.',
+  sp_device_trust_fix: 'In Admin -> Directory sign-in, turn on "Require MFA proven by the provider" and enter the Entra authentication context (for example c1) on every enabled provider, then require a compliant device for that context in Conditional Access. Or put WRM behind a zero-trust proxy with device posture rules and list it in WRM_TRUSTED_PROXIES. See Help -> Device trust.',
   share_listener_off_personal: 'The share listener is off. Links only work on this computer; turn on the HTTPS share listener to share with other people.',
   share_listener_enable: 'Turn on share listener',
   share_listener_addr_hint: 'Address and port for the HTTPS share listener (restart WRM after saving). It serves only share links and answers 404 for everything else.',
@@ -7537,6 +7545,13 @@ Object.assign(LANGS.hr, {
   sp_cf_access_incomplete: 'nepotpuna (potrebni su i team domena i publika)',
   sp_cf_access_why: 'Uz Cloudflare Access postavke svaki zahtjev mora nositi valjan Cf-Access-Jwt-Assertion token potpisan ključem tima i namijenjen publici aplikacije.',
   sp_cf_access_fix: 'Postavi i cf_access_team_domain i cf_access_aud ili obriši oboje za općeniti reverse proxy.',
+  sso_f_mfa_device: 'Za Microsoft Entru upiši ID konteksta autentifikacije (npr. c1): pravilo uvjetnog pristupa (Conditional Access) na tom kontekstu može tražiti i usklađen uređaj, pa se u WRM mogu prijaviti samo upravljani uređaji. Vidi Pomoć → Povjerenje u uređaje.',
+  sp_device_trust: 'Povjerenje u uređaje pri prijavi preko direktorija',
+  sp_device_trust_idp: 'svaki uključeni pružatelj traži kontekst autentifikacije',
+  sp_device_trust_proxy: 'ispred WRM-a je pouzdani zero-trust proxy',
+  sp_device_trust_missing: 'nije traženo (pružatelja bez konteksta autentifikacije: {n})',
+  sp_device_trust_why: 'WRM sam ne provjerava uređaje. Kad pružatelj identiteta mora dokazati kontekst autentifikacije, njegovo pravilo uvjetnog pristupa može tražiti usklađen (upravljani) uređaj; umjesto toga i zero-trust proxy ispred WRM-a može primijeniti pravila o stanju uređaja. Bez ijednog od toga ukradena lozinka i drugi faktor rade s bilo kojeg uređaja.',
+  sp_device_trust_fix: 'U Administracija -> Prijava preko direktorija na svakom uključenom pružatelju uključi "Traži MFA koji potvrđuje provider" i upiši Entra kontekst autentifikacije (npr. c1), zatim u Conditional Accessu za taj kontekst traži usklađen uređaj. Ili stavi WRM iza zero-trust proxyja s pravilima o stanju uređaja i navedi ga u WRM_TRUSTED_PROXIES. Vidi Pomoć -> Povjerenje u uređaje.',
   share_listener_off_personal: 'Share listener je isključen. Poveznice rade samo na ovom računalu; uključi HTTPS share listener za dijeljenje s drugima.',
   share_listener_enable: 'Uključi share listener',
   share_listener_addr_hint: 'Adresa i port HTTPS share listenera (nakon spremanja ponovno pokreni WRM). Poslužuje samo poveznice dijeljenja, a sve ostalo vraća 404.',
@@ -11954,6 +11969,7 @@ function secCheckInfo(c) {
     case 'access_allowlist': value = c.status === 'ok' ? t('sp_access_allowlist_ok').replace('{n}', c.count || 0) : (c.value === 'empty' ? t('sp_access_allowlist_empty') : t('sp_access_allowlist_invalid')); break;
     case 'proxy_access': value = t('sp_proxy_access_' + c.value).replace('{n}', c.count || 0); break;
     case 'cf_access': value = t('sp_cf_access_' + c.value); break;
+    case 'device_trust': value = t('sp_device_trust_' + c.value).replace('{n}', c.count || 0); break;
     case 'encryption_key': value = t('sp_key_' + c.value); break;
     case 'backup_missing': case 'backup_deletable': case 'backup_no_lock': case 'restore_test_stale': value = wrmBackups.checkValue(c); break;
     case 'update_signature': value = t('sp_keys').replace('{n}', c.count || 0); break;
