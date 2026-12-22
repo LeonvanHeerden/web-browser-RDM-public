@@ -516,9 +516,8 @@ func sshCAPrincipalsFor(c Connection, actor *sshCAActor) []string {
 			add(p)
 		}
 	}
-	if len(out) == 0 && strings.TrimSpace(c.Username) != "" {
-		add(strings.TrimSpace(c.Username))
-	}
+	// No fallback to the connection user here: an administrator may restrict logins
+	// to an explicit team principal, and a non-member must not silently get in.
 	return out
 }
 
@@ -573,7 +572,7 @@ func sshCAIssueCert(c Connection, actor *sshCAActor) (ssh.Signer, *ssh.Certifica
 	}
 	principals := sshCAPrincipalsFor(c, actor)
 	if len(principals) == 0 {
-		return nil, nil, errors.New("the connection has no user name for the SSH certificate principal")
+		return nil, nil, errors.New("no SSH certificate principal matches this connection and user; check ssh_ca_principals")
 	}
 	ttl := settingInt("ssh_ca_ttl_seconds")
 	if ttl < 60 {
@@ -585,12 +584,12 @@ func sshCAIssueCert(c Connection, actor *sshCAActor) (ssh.Signer, *ssh.Certifica
 	now := sshCATimeNow()
 	cert := &ssh.Certificate{
 		Key:             userSigner.PublicKey(),
-		Serial:          uint64(serial),
+		Serial:          uint64(serial), // #nosec G115 -- serial comes from next_serial, allocated at 1 and only incremented
 		CertType:        ssh.UserCert,
 		KeyId:           sshCAKeyID(actor),
 		ValidPrincipals: principals,
-		ValidAfter:      uint64(now.Add(-60 * time.Second).Unix()),
-		ValidBefore:     uint64(now.Add(time.Duration(ttl) * time.Second).Unix()),
+		ValidAfter:      uint64(now.Add(-60 * time.Second).Unix()),                // #nosec G115 -- Unix time is positive for any current clock
+		ValidBefore:     uint64(now.Add(time.Duration(ttl) * time.Second).Unix()), // #nosec G115 -- ttl is bounded to 60-3600 s
 		Permissions: ssh.Permissions{
 			Extensions: map[string]string{"permit-pty": ""},
 		},
@@ -664,7 +663,7 @@ func sshCARevokeSerial(caID int, serial int64) (sshCAKey, error) {
 
 func krlPutString(b *bytes.Buffer, s []byte) {
 	var l [4]byte
-	binary.BigEndian.PutUint32(l[:], uint32(len(s)))
+	binary.BigEndian.PutUint32(l[:], uint32(len(s))) // #nosec G115 -- KRL sections are small in-memory buffers, never over 4 GiB
 	b.Write(l[:])
 	b.Write(s)
 }
@@ -701,12 +700,12 @@ func buildSSHCAKRL() ([]byte, error) {
 	var u64 [8]byte
 	putU32 := func(n uint32) { binary.BigEndian.PutUint32(u32[:], n); b.Write(u32[:]) }
 	putU64 := func(n uint64) { binary.BigEndian.PutUint64(u64[:], n); b.Write(u64[:]) }
-	now := uint64(time.Now().Unix())
-	putU32(1)             // KRL_FORMAT_VERSION
-	putU64(now)           // krl_version
-	putU64(now)           // generated_date
-	putU64(0)             // flags
-	krlPutString(&b, nil) // reserved
+	now := uint64(time.Now().Unix()) // #nosec G115 -- Unix time is positive for any current clock
+	putU32(1)                        // KRL_FORMAT_VERSION
+	putU64(now)                      // krl_version
+	putU64(now)                      // generated_date
+	putU64(0)                        // flags
+	krlPutString(&b, nil)            // reserved
 	krlPutString(&b, []byte("WRM SSH certificate authority revocation list"))
 
 	addCertSection := func(caBlob []byte, rangeLo, rangeHi uint64, serials []int64) {

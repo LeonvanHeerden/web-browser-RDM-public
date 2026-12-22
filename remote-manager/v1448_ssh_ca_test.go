@@ -635,6 +635,12 @@ func TestV1448SSHCACertificateAuthAndKeyIDs(t *testing.T) {
 	if len(gotPrincipals) != 3 || gotPrincipals[1] != "ca-login-user-1448" || gotPrincipals[2] != "wrm-ca-login-user-1448" {
 		t.Fatalf("expanded principals: %v", gotPrincipals)
 	}
+	// A template naming only a team the user is not in must issue no certificate
+	// (no silent fallback to the connection user).
+	mustSetSetting(t, "ssh_ca_principals", "{team:ca-missing-team-1448}")
+	if _, err := dialSSH(c, nil); err == nil {
+		t.Fatal("team-restricted principal template fell back to the connection user")
+	}
 	mustSetSetting(t, "ssh_ca_principals", "{conn_user}")
 
 	// Expired certificate: issue with the clock two hours in the past.
