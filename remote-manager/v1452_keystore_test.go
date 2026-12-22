@@ -1495,7 +1495,8 @@ func TestV1452EncryptionKeyUsers(t *testing.T) {
 		"auditAppend", "auditUpdate", "cleanupAuditLog", "verifyAuditChain", "lockdownAuditKey", // audit signatures
 		"apiAdminRotationListHandler",                    // only tells whether monitoring settings hold a token
 		"makeBackup", "makeSnapshot", "backupWrappedKey", // the key ID, the key or its wrapped copy in a backup
-		"startEncryptionKey", "keystoreInUse", "encryptionKeyPosture", "healthHandler")
+		"startEncryptionKey", "keystoreInUse", "encryptionKeyPosture", "healthHandler",
+		"initEncryptionKey") // warns about a weak one
 	compare("functions that encrypt and write files", fileWriters,
 		"protectBitwardenCache",                  // data.json.enc
 		"apiMediumHandler", "mediumApplyPending") // preferences.enc
