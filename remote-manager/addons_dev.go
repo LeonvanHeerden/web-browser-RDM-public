@@ -165,6 +165,8 @@ func (d *addonDevServer) serveAsset(w http.ResponseWriter, r *http.Request, rel 
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	if strings.HasPrefix(ctype, "text/html") {
 		w.Header().Set("Content-Security-Policy", addonPanelCSP(b))
+	} else {
+		w.Header().Set("Content-Security-Policy", addonFileCSP)
 	}
 	w.Write(b)
 }

@@ -895,6 +895,11 @@ func addonRemove(w http.ResponseWriter, r *http.Request, userID int, ref addonRe
 	jsonOK(w, map[string]bool{"ok": true})
 }
 
+// addonFileCSP is the policy of every asset that is not a panel. Opened as a page of its own,
+// an SVG image would otherwise run its script in WRM's origin; as an image, script or style of
+// the panel it is not affected.
+const addonFileCSP = "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:"
+
 // addonAssetHandler serves a file from an addon folder. Only an enabled addon
 // is served, only known asset types, only from inside its own folder, and only
 // a file whose SHA-256 still matches the one pinned at install.
@@ -962,6 +967,8 @@ func addonAssetHandler(w http.ResponseWriter, r *http.Request, ref addonRef, rel
 			// Belt and braces: the panel already runs in a sandboxed iframe.
 			h.Set("Content-Security-Policy", "sandbox allow-scripts")
 		}
+	} else {
+		h.Set("Content-Security-Policy", addonFileCSP)
 	}
 	http.ServeContent(w, r, rel, st.ModTime(), bytes.NewReader(data))
 }
