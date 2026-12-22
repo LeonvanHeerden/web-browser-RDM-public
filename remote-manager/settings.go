@@ -672,10 +672,15 @@ func setSetting(key, value string) (string, error) {
 	if _, err := db.Exec(`INSERT INTO app_settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`, key, v); err != nil {
 		return "", err
 	}
+	// Memory holds what the database has, exactly as after the next start.
+	var stored string
+	if err := db.QueryRow(`SELECT value FROM app_settings WHERE key=?`, key).Scan(&stored); err != nil {
+		return "", err
+	}
 	settingsStore.Lock()
-	settingsStore.values[key] = v
+	settingsStore.values[key] = stored
 	settingsStore.Unlock()
-	return v, nil
+	return stored, nil
 }
 
 // Internal (non-admin-editable) values such as the server secret share the table.
