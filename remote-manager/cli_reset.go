@@ -208,7 +208,7 @@ func cliDoReset(u *userRow, reset2FA bool) error {
 	if err != nil {
 		return err
 	}
-	if _, err := db.Exec(`UPDATE users SET password_hash=?, must_change_password=1, failed_logins=0, locked_until='' WHERE id=?`, hash, u.ID); err != nil {
+	if _, err := db.Exec(`UPDATE users SET password_hash=?, must_change_password=1, failed_logins=0, locked_until='', password_changed_at=? WHERE id=?`, hash, nowRFC(), u.ID); err != nil {
 		return err
 	}
 	// A disabled account stays disabled: somebody may have stopped this user. Only an
@@ -228,6 +228,7 @@ func cliDoReset(u *userRow, reset2FA bool) error {
 		db.Exec(`UPDATE users SET totp_secret='', totp_enabled=0, totp_pending='', recovery_codes='' WHERE id=?`, u.ID)
 	}
 	revokeUserSessions(u.ID, 0)
+	mailDropPending(u.ID)
 	db.Exec(`UPDATE mcp_tokens SET revoked_at=?, revoked_by='WRM', revoke_reason=? WHERE user_id=? AND revoked_at=''`, nowRFC(), "password reset on the server", u.ID)
 	auditLogAs(nil, 0, "cli", "admin.user_password_reset", u.Username, map[string]interface{}{"cli": true, "reset_2fa": reset2FA, "mode": cliResetMode(), "disabled": u.Disabled})
 	alerted := cliResetAlert(u.Username, reset2FA)

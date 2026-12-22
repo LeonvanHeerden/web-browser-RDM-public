@@ -359,6 +359,12 @@ func mailStartVerify(userID int, addr string) error {
 	return nil
 }
 
+// mailDropPending forgets an address that waits for its confirmation. A new password ends what
+// somebody who knew the old one started: that address could otherwise ask for a reset later.
+func mailDropPending(userID int) {
+	db.Exec(`UPDATE users SET email_pending='', email_token='', email_token_at='' WHERE id=? AND activation_pending=0`, userID)
+}
+
 // GET /api/auth/verify-email?t=TOKEN — the link in the verification mail.
 func apiVerifyEmailHandler(w http.ResponseWriter, r *http.Request) {
 	tok := r.URL.Query().Get("t")

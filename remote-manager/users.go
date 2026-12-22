@@ -1030,6 +1030,9 @@ func apiAuthPasswordHandler(w http.ResponseWriter, r *http.Request) {
 	db.Exec(`UPDATE users SET password_hash=?, must_change_password=0, password_changed_at=? WHERE id=?`, hash, time.Now().UTC().Format(time.RFC3339), u.ID)
 	n := revokeUserSessions(u.ID, s.ID)
 	mcpRevokeWhere(r, "user_id=?", []interface{}{u.ID}, u.ID, "password changed")
+	if !u.MustChange { // the first password of a new account: the administrator may just have set the address
+		mailDropPending(u.ID)
+	}
 	u.MustChange = false
 	restricted := restrictionFor(u)
 	db.Exec(`UPDATE auth_sessions SET restricted=? WHERE id=?`, restricted, s.ID)
@@ -1590,6 +1593,7 @@ func apiAdminUserByIDHandler(w http.ResponseWriter, r *http.Request) {
 			hash, boolToInt(mustChange), time.Now().UTC().Format(time.RFC3339), id)
 		revokeUserSessions(id, 0)
 		mcpRevokeWhere(r, "user_id=?", []interface{}{id}, adminID, "password reset by an administrator")
+		mailDropPending(id)
 		auditLog(r, adminID, "admin.user_password_reset", target.Username, map[string]bool{"must_change_password": mustChange})
 		jsonOK(w, map[string]interface{}{"ok": true, "generated_password": generated})
 	case action == "reset-2fa" && r.Method == http.MethodPost:

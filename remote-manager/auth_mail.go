@@ -75,15 +75,19 @@ func authLinkCreate(userID int, kind, email string, ttl time.Duration, ip string
 	return tok
 }
 
-// authLinkLookup finds an unused link: status is "ok", "expired" or "invalid".
+// authLinkLookup finds an unused link: status is "ok", "expired" or "invalid". A link stops
+// working when the account no longer has the address it was sent to, and a link that sets a
+// password also when the password was changed another way in the meantime.
 func authLinkLookup(tok string, kinds ...string) (*authLink, string) {
 	if len(tok) != 48 {
 		return nil, "invalid"
 	}
 	var l authLink
-	var created, expires, used string
-	if db.QueryRow(`SELECT id, user_id, kind, email, created_at, expires_at, used_at FROM auth_links WHERE token_hash=?`, authLinkHash(tok)).
-		Scan(&l.ID, &l.UserID, &l.Kind, &l.Email, &created, &expires, &used) != nil {
+	var created, expires, used, passwordAt, confirmed, pending string
+	if db.QueryRow(`SELECT l.id, l.user_id, l.kind, l.email, l.created_at, l.expires_at, l.used_at,
+			COALESCE(u.password_changed_at,''), CASE WHEN u.email_verified=1 THEN COALESCE(u.email,'') ELSE '' END, COALESCE(u.email_pending,'')
+		FROM auth_links l JOIN users u ON u.id=l.user_id WHERE l.token_hash=?`, authLinkHash(tok)).
+		Scan(&l.ID, &l.UserID, &l.Kind, &l.Email, &created, &expires, &used, &passwordAt, &confirmed, &pending) != nil {
 		return nil, "invalid"
 	}
 	known := false
@@ -100,6 +104,13 @@ func authLinkLookup(tok string, kinds ...string) (*authLink, string) {
 		return nil, "expired"
 	}
 	l.Created, _ = parseTS(created)
+	// An invitation and a registration confirm the address that is still pending.
+	if !strings.EqualFold(l.Email, confirmed) && (l.Kind == authLinkReset || !strings.EqualFold(l.Email, pending)) {
+		return nil, "expired"
+	}
+	if t, ok := parseTS(passwordAt); ok && l.Kind != authLinkRegister && l.Created.Before(t) {
+		return nil, "expired"
+	}
 	return &l, "ok"
 }
 
@@ -390,7 +401,9 @@ func apiAuthResetHandler(w http.ResponseWriter, r *http.Request) {
 		}
 		db.Exec(`UPDATE users SET password_hash=?, must_change_password=0, failed_logins=0, locked_until='', password_changed_at=? WHERE id=?`, hash, nowRFC(), u.ID)
 		db.Exec(`UPDATE auth_links SET used_at=? WHERE user_id=? AND kind IN (?,?) AND used_at=''`, "replaced", u.ID, authLinkReset, authLinkActivate)
-		if l.Kind == authLinkActivate && l.Email != "" {
+		if l.Kind == authLinkReset {
+			mailDropPending(u.ID)
+		} else if l.Email != "" {
 			// opening the invitation proves the address
 			db.Exec(`UPDATE users SET email=?, email_verified=1, email_pending='', email_token='', email_token_at='' WHERE id=? AND lower(email_pending)=lower(?)`, l.Email, u.ID, l.Email)
 		}
