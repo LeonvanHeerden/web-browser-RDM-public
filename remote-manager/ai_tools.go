@@ -273,6 +273,8 @@ type aiToolInput struct {
 	// chain tools (host, built-in assistant)
 	Definition json.RawMessage `json:"definition"`
 	ChainID    int             `json:"chain_id"`
+	// ContactsApproved: the plan showed the addresses a chain test contacts (planChainTool)
+	ContactsApproved bool `json:"-"`
 	// addon tools (addons_mcp.go)
 	Instance interface{}            `json:"instance"`
 	Params   map[string]interface{} `json:"params"`

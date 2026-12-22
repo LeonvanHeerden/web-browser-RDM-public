@@ -79,6 +79,8 @@ type chainCheck struct {
 	MaxAgeS  int        `json:"max_age_s,omitempty"`
 	WarnDays int        `json:"warn_days,omitempty"`
 	Expect   *chainCond `json:"expect,omitempty"`
+
+	forAI bool // an assistant asked for this check and no saved chain has it (chainAIReview)
 }
 
 type chainLink struct {

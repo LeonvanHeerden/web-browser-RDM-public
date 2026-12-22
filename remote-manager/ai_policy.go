@@ -544,6 +544,9 @@ type aiAction struct {
 	// Git says why the git commands of the line are not read-only although they are written
 	// like it: WRM found on the server that the repository names programs for git to run.
 	Git string
+	// Contacts says which addresses WRM itself would contact for a read (a chain test): that
+	// needs the user, and a read-only session refuses it.
+	Contacts string
 }
 
 type aiDecision struct {
@@ -565,6 +568,12 @@ func aiEvaluate(mode string, auto *aiAutoLimits, act aiAction, home string, now 
 				return aiDecision{Action: aiApprove, Rule: "sensitive_read", Reason: act.Path + " may hold secrets (" + why + "): reading it needs the user's approval, and secret-looking values are redacted"}
 			}
 			return aiDecision{Action: aiDeny, Rule: "sensitive_path", Reason: act.Path + " is not readable by the assistant (" + why + ")"}
+		}
+		if act.Contacts != "" {
+			if mode == aiModeReadOnly {
+				return aiDecision{Action: aiDeny, Rule: "mode", Reason: "the session is read-only, and " + act.Contacts}
+			}
+			return aiDecision{Action: aiApprove, Rule: "ask", Reason: act.Contacts}
 		}
 		return aiDecision{Action: aiAllow, Rule: "readonly", ReadOnly: true}
 	case "write":
