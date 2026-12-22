@@ -1884,6 +1884,24 @@ details.help summary { cursor: pointer; color: var(--accent); font-weight: 600; 
         </label>
         <div class="hint-box warn" id="auth-level-http" style="display:none;" data-i18n="sec_first_http"></div>
         <div class="muted-text" id="auth-level-note" style="margin-bottom:10px;font-size:11px;"></div>
+        <div id="auth-profile-box" style="margin-bottom:10px;">
+          <label class="auth-lvl-title" data-i18n="access_first_title">Where will WRM run?</label>
+          <div class="auth-levels" id="auth-profiles"></div>
+          <div id="auth-server-box" style="display:none;">
+            <label class="auth-lvl-title" for="auth-access-mode" data-i18n="access_first_mode">How will this server be reached?</label>
+            <select id="auth-access-mode" onchange="renderAuthAccessFields()" style="width:100%;margin:4px 0 8px;">
+              <option value="any" data-i18n="po_access_mode_any">From any address</option>
+              <option value="allowlist" data-i18n="po_access_mode_allowlist">Only from chosen networks or hosts</option>
+              <option value="proxy" data-i18n="po_access_mode_proxy">Only through an access proxy</option>
+            </select>
+            <div id="auth-access-cidrs-wrap" style="display:none;">
+              <label class="auth-lvl-title" for="auth-access-cidrs" data-i18n="access_first_cidrs">Allowed addresses or networks</label>
+              <input type="text" id="auth-access-cidrs" autocomplete="off" spellcheck="false" placeholder="192.0.2.0/24, 192.0.2.10" onkeydown="if(event.key==='Enter') doAuth()">
+              <div class="muted-text" style="margin:4px 0 6px;font-size:11px;" data-i18n="access_first_cidrs_hint">Comma-separated CIDRs and addresses. Localhost is always allowed for recovery. Your current address is filled in.</div>
+            </div>
+            <div class="hint-box warn" id="auth-access-proxy-hint" style="display:none;" data-i18n="access_first_proxy">Proxy mode requires WRM_TRUSTED_PROXIES to list the proxy address (set it in the service environment and restart). Generic reverse proxies work without additional WRM settings; Cloudflare Access verification can be configured later in Settings.</div>
+          </div>
+        </div>
       </div>
       <button class="auth-btn" id="auth-submit-btn" onclick="doAuth()">Sign In</button>
       <a href="#" class="auth-local-link" id="auth-forgot-link" style="display:none;" onclick="event.preventDefault();showForgotStep()" data-i18n="auth_forgot_link">Forgot password?</a>
@@ -2340,6 +2358,7 @@ details.help summary { cursor: pointer; color: var(--accent); font-weight: 600; 
       <div class="field" id="share-expiry-custom-wrap" style="display:none;"><label data-i18n="expires_at" for="share-expiry-custom">Expires at</label><input type="datetime-local" id="share-expiry-custom"></div>
     </div>
     <details class="help"><summary data-i18n="roles_help">What can each role do?</summary><div id="role-matrix-box"></div></details>
+    <div id="share-listener-info"></div>
     <div class="modal-footer">
       <button class="btn-sec" onclick="closeModal('modal-share')" data-i18n="cancel">Cancel</button>
       <button id="share-submit-btn" onclick="submitShare()" data-i18n="create_share">Create share</button>
@@ -2369,6 +2388,7 @@ details.help summary { cursor: pointer; color: var(--accent); font-weight: 600; 
       <h3 style="margin:0;flex:1;" data-i18n="manage_shares">🤝 My shares</h3>
       <button class="btn-sm" onclick="openShareModal({})" data-i18n="new_share">+ New share</button>
     </div>
+    <div id="manage-shares-notice"></div>
     <div id="manage-shares-list" style="max-height:calc(62vh / var(--uiz, 1));overflow-y:auto;"></div>
     <div class="modal-footer">
       <button class="btn-sec" onclick="closeModal('modal-manage-shares')" data-i18n="close">Close</button>
@@ -7309,6 +7329,149 @@ Object.assign(LANGS.hr, {
   sp_winrm_insecure_fix: 'Otvori svaku RDP vezu s PowerShell remotingom, odaberi HTTPS 5986 i pinaj certifikat (Dohvati certifikat), pa uključi "WinRM samo preko provjerenog HTTPS-a".',
 });
 
+Object.assign(LANGS.en, {
+  access_first_title: 'Where will WRM run?',
+  access_first_mode: 'How will this server be reached?',
+  access_first_cidrs: 'Allowed addresses or networks',
+  access_first_cidrs_hint: 'Comma-separated CIDRs and addresses. Localhost is always allowed for recovery. Your current address is filled in.',
+  access_first_proxy: 'Proxy mode requires WRM_TRUSTED_PROXIES to list the proxy address (set it in the service environment and restart). Generic reverse proxies work without additional WRM settings; Cloudflare Access verification can be configured later in Settings.',
+  access_profile_personal: 'On my computer (personal)',
+  access_profile_personal_d: 'The main interface listens only on localhost. Sharing with other people works through an optional HTTPS share listener that serves only share links.',
+  access_profile_server: 'On a server (multi-user)',
+  access_profile_server_d: 'WRM is reachable on the network; choose below how it may be reached.',
+  pg_access: 'Access model',
+  p_install_profile: 'Installation profile',
+  p_install_profile_d: 'Personal keeps the main interface on localhost and offers an HTTPS share listener for share links. Server exposes the main interface on the chosen network and uses the access mode below.',
+  p_share_listen_addr: 'Share listener address (personal)',
+  p_share_listen_addr_d: 'Optional HTTPS listener for share links only (share page, guest sign-in, share WebSockets and the static files they need; all other paths answer 404). Empty = off. Restart WRM after changing it.',
+  p_share_listen_addr_ph: '0.0.0.0:8443',
+  p_access_mode: 'Server access mode',
+  p_access_mode_d: 'Any: as before. Allowlist: close connections from other addresses before TLS/HTTP (localhost always allowed). Proxy: accept only WRM_TRUSTED_PROXIES and optionally verify Cloudflare Access.',
+  p_access_allow_cidrs: 'Allowed addresses and networks',
+  p_access_allow_cidrs_d: 'Comma-separated CIDRs and addresses for allowlist mode. Localhost is always allowed for recovery; saving a list that excludes your current address is refused.',
+  p_access_allow_cidrs_ph: '192.0.2.0/24, 192.0.2.10',
+  p_cf_access_team_domain: 'Cloudflare Access team domain',
+  p_cf_access_team_domain_d: 'Optional, proxy mode only. Team domain such as team.example.test; signing keys are read from https://<team>/cdn-cgi/access/certs and the Cf-Access-Jwt-Assertion token is verified on every request.',
+  p_cf_access_team_domain_ph: 'team.example.test',
+  p_cf_access_aud: 'Cloudflare Access audience (AUD tag)',
+  p_cf_access_aud_d: 'Application audience tag from the Cloudflare Access application. Required together with the team domain to turn verification on.',
+  p_cf_access_aud_ph: 'application audience tag',
+  p_cf_access_email_login: 'Sign in by verified Cloudflare Access e-mail',
+  p_cf_access_email_login_d: 'When the verified assertion e-mail matches an explicitly verified linked OIDC identity of an enabled provider, WRM creates a session for that account. Unverified e-mail addresses never match.',
+  po_install_profile_personal: 'Personal (on my computer)',
+  po_install_profile_server: 'Server (multi-user)',
+  po_access_mode_any: 'From any address',
+  po_access_mode_allowlist: 'Only from chosen networks or hosts',
+  po_access_mode_proxy: 'Only through an access proxy',
+  sec_access_required: 'address allowlist or access proxy',
+  slr_access_mode: 'Only chosen networks or an access proxy can reach the sign-in page and APIs.',
+  sp_access_mode_fix: 'Configure an address allowlist or WRM_TRUSTED_PROXIES (and optional Cloudflare Access settings), choose the access mode in Settings -> Policies, then remove this deviation.',
+  sp_install_profile: 'Installation profile',
+  sp_install_profile_personal: 'personal (main interface on localhost)',
+  sp_install_profile_server: 'server',
+  sp_install_profile_why: 'The profile decides whether the main interface is local-only with an optional share listener, or a server with a chosen access mode.',
+  sp_install_profile_fix: 'Choose the installation profile in Settings -> Policies.',
+  sp_share_listener: 'Share listener',
+  sp_share_listener_off: 'off (links work only on this computer)',
+  sp_share_listener_invalid: 'invalid address (listener not started)',
+  sp_share_listener_why: 'A personal installation keeps the main interface on localhost; other people open shares through the HTTPS-only share listener, which serves nothing but share routes.',
+  sp_share_listener_fix: 'Set a valid host:port address in Settings -> Policies -> Access model and restart WRM.',
+  sp_access_allowlist: 'Address allowlist',
+  sp_access_allowlist_ok: '{n} network(s) or address(es) allowed',
+  sp_access_allowlist_empty: 'empty (only localhost is allowed)',
+  sp_access_allowlist_invalid: 'invalid list (other addresses are refused)',
+  sp_access_allowlist_why: 'Allowlist mode closes connections from addresses outside access_allow_cidrs before TLS and HTTP; localhost stays available for recovery.',
+  sp_access_allowlist_fix: 'Add your addresses or networks to access_allow_cidrs in Settings -> Policies.',
+  sp_proxy_access: 'Access proxy sources',
+  sp_proxy_access_ready: '{n} trusted proxy range(s)',
+  sp_proxy_access_missing: 'WRM_TRUSTED_PROXIES is not set',
+  sp_proxy_access_invalid: 'WRM_TRUSTED_PROXIES is invalid',
+  sp_proxy_access_trust_any: 'WRM_TRUST_PROXY=1 trusts every client',
+  sp_proxy_access_why: 'Proxy mode accepts requests only from the listed reverse proxies; an empty list, an invalid list or trust-any mode is refused.',
+  sp_proxy_access_fix: 'Set WRM_TRUSTED_PROXIES to the proxy address or range (for example 127.0.0.1), remove WRM_TRUST_PROXY=1, and restart WRM.',
+  sp_cf_access: 'Cloudflare Access verification',
+  sp_cf_access_on: 'on (JWT checked on every request)',
+  sp_cf_access_off: 'off (generic reverse proxy)',
+  sp_cf_access_incomplete: 'incomplete (team domain and audience are both required)',
+  sp_cf_access_why: 'With Cloudflare Access settings, every request must carry a valid Cf-Access-Jwt-Assertion token signed by the team and addressed to the application audience.',
+  sp_cf_access_fix: 'Set both cf_access_team_domain and cf_access_aud, or clear both to use a generic reverse proxy.',
+  share_listener_off_personal: 'The share listener is off. Links only work on this computer; turn on the HTTPS share listener to share with other people.',
+  share_listener_enable: 'Turn on share listener',
+  share_listener_addr_hint: 'Address and port for the HTTPS share listener (restart WRM after saving). It serves only share links and answers 404 for everything else.',
+  share_listener_restart: 'Share listener address saved. Restart WRM to start the listener; share links use https:// with that address.',
+});
+Object.assign(LANGS.hr, {
+  access_first_title: 'Gdje će WRM raditi?',
+  access_first_mode: 'Kako će ovaj poslužitelj biti dostupan?',
+  access_first_cidrs: 'Dopuštene adrese ili mreže',
+  access_first_cidrs_hint: 'CIDR-ovi i adrese odvojeni zarezom. Localhost je uvijek dopušten za oporavak. Tvoja trenutna adresa je upisana.',
+  access_first_proxy: 'Proxy način traži da WRM_TRUSTED_PROXIES navede adresu proxyja (postavi u okruženju servisa i ponovno pokreni). Općeniti reverse proxy radi bez dodatnih WRM postavki; Cloudflare Access provjera se kasnije konfigurira u Postavkama.',
+  access_profile_personal: 'Na mom računalu (osobno)',
+  access_profile_personal_d: 'Glavno sučelje sluša samo na localhostu. Dijeljenje s drugima radi kroz opcionalni HTTPS share listener koji poslužuje samo poveznice za dijeljenje.',
+  access_profile_server: 'Na poslužitelju (više korisnika)',
+  access_profile_server_d: 'WRM je dostupan na mreži; dolje odaberi kako mu se smije pristupati.',
+  pg_access: 'Model pristupa',
+  p_install_profile: 'Profil instalacije',
+  p_install_profile_d: 'Osobno drži glavno sučelje na localhostu i nudi HTTPS share listener za poveznice dijeljenja. Poslužitelj izlaže glavno sučelje na odabranoj mreži i koristi dolje odabrani način pristupa.',
+  p_share_listen_addr: 'Adresa share listenera (osobno)',
+  p_share_listen_addr_d: 'Neobavezni HTTPS listener samo za poveznice dijeljenja (stranica dijeljenja, prijava gosta, share WebSockets i statičke datoteke koje trebaju; sve ostalo vraća 404). Prazno = isključeno. Nakon promjene ponovno pokreni WRM.',
+  p_share_listen_addr_ph: '0.0.0.0:8443',
+  p_access_mode: 'Način pristupa poslužitelju',
+  p_access_mode_d: 'Any: kao dosad. Allowlist: veze s drugih adresa se zatvaraju prije TLS-a/HTTP-a (localhost je uvijek dopušten). Proxy: prihvaća samo WRM_TRUSTED_PROXIES i neobavezno provjerava Cloudflare Access.',
+  p_access_allow_cidrs: 'Dopuštene adrese i mreže',
+  p_access_allow_cidrs_d: 'CIDR-ovi i adrese odvojeni zarezom za allowlist način. Localhost je uvijek dopušten za oporavak; spremanje popisa koji izostavlja tvoju trenutnu adresu se odbija.',
+  p_access_allow_cidrs_ph: '192.0.2.0/24, 192.0.2.10',
+  p_cf_access_team_domain: 'Cloudflare Access team domena',
+  p_cf_access_team_domain_d: 'Neobavezno, samo u proxy načinu. Team domena poput team.example.test; ključevi potpisa se čitaju s https://<team>/cdn-cgi/access/certs i token Cf-Access-Jwt-Assertion se provjerava na svakom zahtjevu.',
+  p_cf_access_team_domain_ph: 'team.example.test',
+  p_cf_access_aud: 'Cloudflare Access publika (AUD oznaka)',
+  p_cf_access_aud_d: 'Oznaka publike aplikacije iz Cloudflare Access aplikacije. Potrebna zajedno s team domenom da se uključi provjera.',
+  p_cf_access_aud_ph: 'oznaka publike aplikacije',
+  p_cf_access_email_login: 'Prijava prema provjerenom Cloudflare Access e-mailu',
+  p_cf_access_email_login_d: 'Kad se provjereni e-mail iz assertion-a poklapa s izričito provjerenim povezanim OIDC identitetom uključenog davatelja, WRM stvara sesiju za taj račun. Neprovjereni e-mailovi se nikad ne poklapaju.',
+  po_install_profile_personal: 'Osobno (na mom računalu)',
+  po_install_profile_server: 'Poslužitelj (više korisnika)',
+  po_access_mode_any: 'S bilo koje adrese',
+  po_access_mode_allowlist: 'Samo s odabranih mreža ili hostova',
+  po_access_mode_proxy: 'Samo kroz pristupni proxy',
+  sec_access_required: 'address allowlist ili pristupni proxy',
+  slr_access_mode: 'Do stranice prijave i API-ja mogu doći samo odabrane mreže ili pristupni proxy.',
+  sp_access_mode_fix: 'Konfiguriraj address allowlist ili WRM_TRUSTED_PROXIES (i neobavezno Cloudflare Access postavke), odaberi način pristupa u Postavkama -> Politikama, pa ukloni ovo odstupanje.',
+  sp_install_profile: 'Profil instalacije',
+  sp_install_profile_personal: 'osobno (glavno sučelje na localhostu)',
+  sp_install_profile_server: 'poslužitelj',
+  sp_install_profile_why: 'Profil odlučuje je li glavno sučelje samo lokalno s neobaveznim share listenerom ili poslužitelj s odabranim načinom pristupa.',
+  sp_install_profile_fix: 'Odaberi profil instalacije u Postavkama -> Politikama.',
+  sp_share_listener: 'Share listener',
+  sp_share_listener_off: 'isključen (poveznice rade samo na ovom računalu)',
+  sp_share_listener_invalid: 'neispravna adresa (listener nije pokrenut)',
+  sp_share_listener_why: 'Osobna instalacija drži glavno sučelje na localhostu; drugi otvaraju dijeljenja kroz HTTPS-only share listener koji poslužuje samo share rute.',
+  sp_share_listener_fix: 'Postavi ispravnu host:port adresu u Postavkama -> Politikama -> Model pristupa i ponovno pokreni WRM.',
+  sp_access_allowlist: 'Address allowlist',
+  sp_access_allowlist_ok: 'dopušteno mreža ili adresa: {n}',
+  sp_access_allowlist_empty: 'prazno (dopušten je samo localhost)',
+  sp_access_allowlist_invalid: 'neispravan popis (druge adrese se odbijaju)',
+  sp_access_allowlist_why: 'Allowlist način zatvara veze s adresa izvan access_allow_cidrs prije TLS-a i HTTP-a; localhost ostaje dostupan za oporavak.',
+  sp_access_allowlist_fix: 'Dodaj svoje adrese ili mreže u access_allow_cidrs u Postavkama -> Politikama.',
+  sp_proxy_access: 'Izvori pristupnog proxyja',
+  sp_proxy_access_ready: 'pouzdanih proxy raspona: {n}',
+  sp_proxy_access_missing: 'WRM_TRUSTED_PROXIES nije postavljen',
+  sp_proxy_access_invalid: 'WRM_TRUSTED_PROXIES je neispravan',
+  sp_proxy_access_trust_any: 'WRM_TRUST_PROXY=1 vjeruje svakom klijentu',
+  sp_proxy_access_why: 'Proxy način prihvaća zahtjeve samo od navedenih reverse proxyja; prazan popis, neispravan popis ili trust-any način se odbijaju.',
+  sp_proxy_access_fix: 'Postavi WRM_TRUSTED_PROXIES na adresu ili raspon proxyja (npr. 127.0.0.1), ukloni WRM_TRUST_PROXY=1 i ponovno pokreni WRM.',
+  sp_cf_access: 'Cloudflare Access provjera',
+  sp_cf_access_on: 'uključena (JWT se provjerava na svakom zahtjevu)',
+  sp_cf_access_off: 'isključena (općeniti reverse proxy)',
+  sp_cf_access_incomplete: 'nepotpuna (potrebni su i team domena i publika)',
+  sp_cf_access_why: 'Uz Cloudflare Access postavke svaki zahtjev mora nositi valjan Cf-Access-Jwt-Assertion token potpisan ključem tima i namijenjen publici aplikacije.',
+  sp_cf_access_fix: 'Postavi i cf_access_team_domain i cf_access_aud ili obriši oboje za općeniti reverse proxy.',
+  share_listener_off_personal: 'Share listener je isključen. Poveznice rade samo na ovom računalu; uključi HTTPS share listener za dijeljenje s drugima.',
+  share_listener_enable: 'Uključi share listener',
+  share_listener_addr_hint: 'Adresa i port HTTPS share listenera (nakon spremanja ponovno pokreni WRM). Poslužuje samo poveznice dijeljenja, a sve ostalo vraća 404.',
+  share_listener_restart: 'Adresa share listenera je spremljena. Ponovno pokreni WRM da se listener pokrene; poveznice dijeljenja koriste https:// s tom adresom.',
+});
+
 function t(k) { return (LANGS[currentLang] && LANGS[currentLang][k]) || (LANGS.en && LANGS.en[k]) || k; }
 function applyLang() {
   document.documentElement.lang = currentLang === 'hr' ? 'hr' : 'en';
@@ -7896,6 +8059,35 @@ function renderAuthLevels() {
     httpsOpt.style.display = authConfig.https_self_signed_offer ? '' : 'none';
     if (!authConfig.https_self_signed_offer) document.getElementById('auth-https-check').checked = false;
   }
+  const prof = document.getElementById('auth-profiles');
+  if (prof) {
+    const cur = authConfig.install_profile || 'personal';
+    prof.innerHTML = ['personal', 'server'].map(p => `<label class="auth-level"><input type="radio" name="auth-profile" value="${p}" ${p === cur ? 'checked' : ''} onchange="renderAuthAccessFields()">
+      <span><b>${esc(t('access_profile_' + p))}</b> · ${esc(t('access_profile_' + p + '_d'))}</span></label>`).join('');
+    const modeSel = document.getElementById('auth-access-mode');
+    if (modeSel && authConfig.access_mode) modeSel.value = authConfig.access_mode;
+    renderAuthAccessFields();
+  }
+}
+
+// First-run wizard: the access mode is asked only for a server installation.
+function renderAuthAccessFields() {
+  if (!authConfig.first_run) return;
+  const p = document.querySelector('input[name="auth-profile"]:checked');
+  const profile = p ? p.value : (authConfig.install_profile || 'personal');
+  const srv = document.getElementById('auth-server-box');
+  if (srv) srv.style.display = profile === 'server' ? '' : 'none';
+  const modeSel = document.getElementById('auth-access-mode');
+  const mode = modeSel ? modeSel.value : 'any';
+  const cw = document.getElementById('auth-access-cidrs-wrap');
+  if (cw) cw.style.display = mode === 'allowlist' ? '' : 'none';
+  const ph = document.getElementById('auth-access-proxy-hint');
+  if (ph) ph.style.display = mode === 'proxy' ? '' : 'none';
+  const ci = document.getElementById('auth-access-cidrs');
+  if (mode === 'allowlist' && ci && !ci.value) {
+    const ip = authConfig.client_ip || '';
+    if (ip) ci.value = ip.indexOf(':') >= 0 ? ip + '/128' : ip + '/32';
+  }
 }
 
 function showAuthScreen(noteText) {
@@ -7949,6 +8141,17 @@ async function doAuth() {
     const body = {username: user, password: pass};
     const lvl = document.querySelector('input[name="auth-level"]:checked');
     if (authMode !== 'login' && authConfig.first_run && lvl && !lvl.disabled) body.security_level = lvl.value;
+    if (authMode !== 'login' && authConfig.first_run) {
+      const pf = document.querySelector('input[name="auth-profile"]:checked');
+      if (pf) {
+        body.install_profile = pf.value;
+        if (pf.value === 'server') {
+          const modeSel = document.getElementById('auth-access-mode');
+          body.access_mode = modeSel ? (modeSel.value || 'any') : 'any';
+          if (body.access_mode === 'allowlist') body.access_allow_cidrs = document.getElementById('auth-access-cidrs').value.trim();
+        }
+      }
+    }
     if (authMode !== 'login' && authConfig.first_run && authConfig.https_self_signed_offer) {
       const hs = document.getElementById('auth-https-check');
       if (hs && hs.checked) body.https_self_signed = true;
@@ -9437,6 +9640,38 @@ async function loadUserDirectory() {
 }
 
 function shareFolderCovers(id) { return id && [...shareDraft.folderIds].some(f => folderDescendants(f).has(id)); }
+// Share links use the personal share listener address when one is configured,
+// otherwise the current origin (works on the WRM host only).
+function shareBaseUrl() {
+  const a = (currentUser && currentUser.access) || {};
+  return String(a.share_base_url || location.origin).replace(/\/+$/, '');
+}
+function shareLinkFor(token) { return shareBaseUrl() + '/share#' + token; }
+function shareListenerNoticeHTML() {
+  const a = (currentUser && currentUser.access) || {};
+  if (a.share_listener_on) return '';
+  if (a.install_profile !== 'personal') return '';
+  const text = t('share_listener_off_personal');
+  const btn = (currentUser && currentUser.is_admin)
+    ? ` <button class="btn-sec btn-sm" onclick="enableShareListener()">${esc(t('share_listener_enable'))}</button>` : '';
+  return `<div class="hint-box warn" style="margin-top:8px;">${esc(text)}${btn}</div>`;
+}
+async function enableShareListener() {
+  const a = (currentUser && currentUser.access) || {};
+  const v = await uiPrompt(t('share_listener_enable'), a.share_listen_addr || '0.0.0.0:8443',
+    {message: t('share_listener_addr_hint'), placeholder: '0.0.0.0:8443', okText: t('save')});
+  if (v === null || v === false || !String(v).trim()) return;
+  const res = await fetch('/api/admin/settings', {method: 'PUT', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({share_listen_addr: String(v).trim()})});
+  if (!res.ok) { showToast(await apiError(res), 'error', 7000); return; }
+  showToast(t('share_listener_restart'), 'info', 12000);
+  try {
+    const r = await fetch('/api/auth/me');
+    if (r.ok) { const me = await r.json(); if (me && me.access) currentUser.access = me.access; }
+  } catch (_) {}
+  const info = document.getElementById('share-listener-info');
+  if (info) info.innerHTML = shareListenerNoticeHTML();
+  if (document.getElementById('modal-manage-shares').classList.contains('open')) openManageShares();
+}
 function openShareModal(opts) {
   opts = opts || {};
   const edit = opts.share || null;
@@ -9472,6 +9707,8 @@ function openShareModal(opts) {
   } else { keep.hidden = true; exp.value = ''; }
   document.getElementById('share-expiry-custom').value = '';
   onShareExpiryChange();
+  const sinfo = document.getElementById('share-listener-info');
+  if (sinfo) sinfo.innerHTML = shareListenerNoticeHTML();
   document.getElementById('role-matrix-box').innerHTML = roleMatrixHTML();
   renderShareConnList();
   renderShareMembers();
@@ -9621,9 +9858,10 @@ async function submitShare() {
   closeModal('modal-share');
   if (data.unknown_users && data.unknown_users.length) showToast(t('user_not_found') + ': ' + data.unknown_users.join(', '), 'warning', 6000);
   if (!editId) {
-    document.getElementById('share-url-display').textContent = location.origin + '/share#' + data.token;
-    document.getElementById('share-created-warn').innerHTML = pl.access_mode === 'link' && !pw
+    document.getElementById('share-url-display').textContent = shareLinkFor(data.token);
+    const baseWarn = pl.access_mode === 'link' && !pw
       ? `<div class="hint-box warn">${esc(t('share_link_nopw_warn'))}</div>` : '';
+    document.getElementById('share-created-warn').innerHTML = baseWarn + shareListenerNoticeHTML();
     document.getElementById('modal-share-created').classList.add('open');
   } else {
     showToast(t('share_saved'), 'success');
@@ -9657,12 +9895,14 @@ async function openManageShares() {
   const res = await fetch('/api/shares');
   if (!res.ok) { showToast(await apiError(res), 'error'); return; }
   manageSharesCache = await res.json();
+  const notice = document.getElementById('manage-shares-notice');
+  if (notice) notice.innerHTML = shareListenerNoticeHTML();
   const c = document.getElementById('manage-shares-list');
   if (!manageSharesCache.length) {
     c.innerHTML = `<div style="text-align:center;color:var(--text3);padding:30px;font-size:12.5px;">${esc(t('no_shares'))}</div>`;
   } else {
     c.innerHTML = manageSharesCache.map(s => {
-      const url = location.origin + '/share#' + s.token;
+      const url = shareLinkFor(s.token);
       const mode = {members: '👥 ' + t('mode_members'), users: '🏢 ' + t('mode_users'), link: '🌐 ' + t('mode_link')}[s.access_mode] || s.access_mode;
       const exp = s.expires_at ? (s.expired ? `<span class="pill bad">${esc(t('expired'))}</span>` : `<span class="pill warn">⏱ ${esc(new Date(s.expires_at).toLocaleString())}</span>`) : '';
       return `<div class="share-card ${s.active ? '' : 'paused'}">
@@ -9706,7 +9946,7 @@ async function rotateShare(id) {
   const res = await fetch('/api/shares/' + id + '/rotate', {method: 'POST'});
   if (!res.ok) { showToast(await apiError(res), 'error'); return; }
   const d = await res.json();
-  copyText(location.origin + '/share#' + d.token, true);
+  copyText(shareLinkFor(d.token), true);
   showToast(t('rotated_copied'), 'success', 4000);
   openManageShares();
 }
@@ -10794,6 +11034,7 @@ async function adminShareDelete(id) {
 
 const POLICY_GROUPS = {
   policies: [
+    ['pg_access', ['install_profile', 'share_listen_addr', 'access_mode', 'access_allow_cidrs', 'cf_access_team_domain', 'cf_access_aud', 'cf_access_email_login']],
     ['pg_accounts', ['registration', 'require_https', 'hsts', 'require_2fa', 'password_min_length', 'login_max_failures', 'session_idle_hours', 'session_max_days', 'require_step_up', 'step_up_minutes', 'break_glass_ips', 'cli_password_reset']],
     ['pg_appearance', ['ui_mode_lock', 'appearance_default_theme', 'appearance_lock', 'appearance_custom_css']],
     ['pg_screen_lock', ['screen_lock_mode', 'screen_lock_max_minutes', 'screen_lock_pin', 'screen_lock_max_failures']],
@@ -10998,18 +11239,26 @@ function secCheckInfo(c) {
   const open = c.status === 'bad' || c.status === 'warn';
   if (c.kind === 'rule') {
     let fix = '';
+    const isAccessMode = c.id === 'access_mode';
     if (open && c.env) fix = t('sec_fix_env').replace('{env}', c.env).replace('{v}', secValueText(c.id, c.required));
     else if (open && c.deviation) fix = t('sec_fix_dev') + ' „' + c.deviation.note + '” (' + c.deviation.username + ', ' + fmtTime(c.deviation.created_at) + ')';
+    else if (open && isAccessMode) fix = t('sp_access_mode_fix');
     else if (open) fix = t('sec_fix_set').replace('{v}', secValueText(c.id, c.required));
     const req = c.recommended ? t('sec_recommended') : t('sec_required');
-    return {title: t('p_' + c.id), value: secValueText(c.id, c.value), required: c.required ? req + ': ' + secValueText(c.id, c.required) : '',
-      why: t('slr_' + c.id), fix, canFix: open && !c.env && !c.deviation};
+    const reqText = isAccessMode ? t('sec_access_required') : secValueText(c.id, c.required);
+    return {title: t('p_' + c.id), value: secValueText(c.id, c.value), required: c.required ? req + ': ' + reqText : '',
+      why: t('slr_' + c.id), fix, canFix: open && !c.env && !c.deviation && !isAccessMode};
   }
   let value = '';
   switch (c.id) {
     case 'transport': value = t('sp_transport_' + c.value); break;
     case 'https_listener': value = t('sp_https_listener_' + c.value); break;
     case 'service_data_dir': value = c.status === 'ok' ? t('sp_service_data_dir_ok') : (c.value || ''); break;
+    case 'install_profile': value = t('sp_install_profile_' + c.value); break;
+    case 'share_listener': value = c.value === 'off' || !c.value ? t('sp_share_listener_off') : (c.value === 'invalid' ? t('sp_share_listener_invalid') : c.value); break;
+    case 'access_allowlist': value = c.status === 'ok' ? t('sp_access_allowlist_ok').replace('{n}', c.count || 0) : (c.value === 'empty' ? t('sp_access_allowlist_empty') : t('sp_access_allowlist_invalid')); break;
+    case 'proxy_access': value = t('sp_proxy_access_' + c.value).replace('{n}', c.count || 0); break;
+    case 'cf_access': value = t('sp_cf_access_' + c.value); break;
     case 'encryption_key': value = t('sp_key_' + c.value); break;
     case 'update_signature': value = t('sp_keys').replace('{n}', c.count || 0); break;
     case 'version': value = c.value + (c.required ? ' → ' + c.required : ''); break;

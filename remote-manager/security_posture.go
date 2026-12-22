@@ -61,9 +61,62 @@ func securityPosture(r *http.Request) map[string]interface{} {
 	}
 	checks = append(checks, postureCheck{ID: "https_listener", Kind: "check", Status: tlsStatus, Value: tlsVal})
 
+	// Access model (v14.46.0): installation profile, optional personal share
+	// listener and server access mode. access_mode is also a level rule below.
+	profile := installProfile()
+	checks = append(checks, postureCheck{ID: "install_profile", Kind: "check", Status: "ok", Value: profile})
+	if profile == installProfilePersonal {
+		sl := postureCheck{ID: "share_listener", Kind: "check", Status: "ok", Value: "off"}
+		if a := shareListenAddr(); a != "" {
+			if err := validateListenAddr(a); err != nil {
+				sl.Status, sl.Value = "bad", "invalid"
+			} else {
+				sl.Value = a
+			}
+		}
+		checks = append(checks, sl)
+	}
+	switch accessMode() {
+	case accessModeAllowlist:
+		ac := postureCheck{ID: "access_allowlist", Kind: "check", Status: "ok", Value: "ok"}
+		nets, err := accessAllowlistNets()
+		if err != nil {
+			ac.Status, ac.Value = "bad", "invalid"
+		} else if len(nets) == 0 {
+			ac.Status, ac.Value = bad(false), "empty"
+		}
+		ac.Count = len(nets)
+		checks = append(checks, ac)
+	case accessModeProxy:
+		pc := postureCheck{ID: "proxy_access", Kind: "check", Status: "ok", Value: "ready", Count: len(trustedProxyNets)}
+		switch {
+		case trustedProxyErr != nil:
+			pc.Status, pc.Value = "bad", "invalid"
+		case trustAnyProxy():
+			pc.Status, pc.Value = "bad", "trust_any"
+		case len(trustedProxyNets) == 0:
+			pc.Status, pc.Value = "bad", "missing"
+		}
+		checks = append(checks, pc)
+		cf := postureCheck{ID: "cf_access", Kind: "check", Status: "info", Value: "off"}
+		cfg, err := cfAccessConfiguration()
+		switch {
+		case err != nil || cfg.incomplete:
+			cf.Status, cf.Value = "bad", "incomplete"
+		case cfg.enabled:
+			cf.Status, cf.Value = "ok", "on"
+		}
+		checks = append(checks, cf)
+	}
+
 	// The level's settings.
 	for _, rule := range levelRules {
 		c := postureCheck{ID: rule.Key, Kind: "rule", Value: getSetting(rule.Key), Required: rule.Need[li]}
+		if rule.Key == "access_mode" && !accessModeRuleApplies() {
+			c.Required, c.Status = "", "info"
+			checks = append(checks, c)
+			continue
+		}
 		switch {
 		case c.Required == "" && rule.Rec != "":
 			c.Required, c.Recommend = rule.Rec, true

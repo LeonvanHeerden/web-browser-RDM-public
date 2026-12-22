@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"strconv"
 	"strings"
@@ -40,6 +41,12 @@ type authSession struct {
 func tokenHash(raw string) string { return "h:" + sha256Hex(raw) }
 
 func createAuthSession(w http.ResponseWriter, r *http.Request, userID int, restricted string) error {
+	_, err := createAuthSessionToken(w, r, userID, restricted)
+	return err
+}
+
+// createAuthSessionToken creates the session, sets the cookie and returns the raw token.
+func createAuthSessionToken(w http.ResponseWriter, r *http.Request, userID int, restricted string) (string, error) {
 	raw := randomToken(32)
 	now := time.Now().UTC()
 	exp := now.AddDate(0, 0, settingInt("session_max_days"))
@@ -47,10 +54,10 @@ func createAuthSession(w http.ResponseWriter, r *http.Request, userID int, restr
 	_, err := db.Exec(`INSERT INTO auth_sessions (user_id, token, expires_at, last_active_at, created_at, ip, user_agent, restricted, step_up_at) VALUES (?,?,?,?,?,?,?,?,?)`,
 		userID, tokenHash(raw), exp.Format(time.RFC3339), now.Format(time.RFC3339), now.Format(time.RFC3339), clientIP(r), truncateStr(r.UserAgent(), 300), restricted, now.Format(time.RFC3339))
 	if err != nil {
-		return err
+		return "", err
 	}
 	setCookie(w, r, sessionCookieFor(r), raw, settingInt("session_max_days")*86400)
-	return nil
+	return raw, nil
 }
 
 func clearAuthCookie(w http.ResponseWriter, r *http.Request) {
@@ -357,7 +364,7 @@ func restrictionFor(u *userRow) string {
 	return ""
 }
 
-func mePayload(userID int, restricted string) map[string]interface{} {
+func mePayload(r *http.Request, userID int, restricted string) map[string]interface{} {
 	u, err := loadUser("id=?", userID)
 	if err != nil {
 		return nil
@@ -369,6 +376,7 @@ func mePayload(userID int, restricted string) map[string]interface{} {
 		"role": u.Role, "is_auditor": u.Role == userRoleAuditor, "break_glass": u.BreakGlass, "teams": userTeams(u.ID),
 		"sso_only": userSSOOnly(u.ID), "sso": userSSOProviders(u.ID), "directory_password": userLDAPIdentity(u.ID) != nil,
 		"step_up":             map[string]interface{}{"required": settingBool("require_step_up"), "minutes": settingInt("step_up_minutes"), "totp": u.TOTPEnabled},
+		"access":              accessInfo(r),
 		"ui_mode_lock":        settingBool("ui_mode_lock"),
 		"recovery_codes_left": recoveryCodesLeft(u.Recovery),
 		"password_min_length": settingInt("password_min_length"),
@@ -433,7 +441,7 @@ func finishLogin(w http.ResponseWriter, r *http.Request, u *userRow, method stri
 	if u.BreakGlass {
 		breakGlassSignedIn(r, u)
 	}
-	jsonOK(w, mePayload(u.ID, restricted))
+	jsonOK(w, mePayload(r, u.ID, restricted))
 }
 
 // noteSecondFactorFailure counts a wrong TOTP or recovery code against the account as well
@@ -543,6 +551,16 @@ func apiAuthConfigHandler(w http.ResponseWriter, r *http.Request) {
 		out["secure_transport"] = secureTransport(r)
 		out["https_self_signed_offer"] = httpsSelfSignedOffer(r, true)
 		out["setup_code_required"] = setupCodeRequired(r)
+		// Access model wizard (v14.46.0): personal or server, and how a server is reached.
+		profile := storedInstallProfile()
+		if profile == "" {
+			profile = inferredInstallProfile()
+		}
+		out["install_profile"] = profile
+		out["access_mode"] = accessMode()
+		out["access_allow_cidrs"] = getSetting("access_allow_cidrs")
+		out["proxy_ready"] = proxiedTrustReady()
+		out["client_ip"] = hostOnly(r.RemoteAddr)
 	}
 	if msg := signInTransportError(r); msg != "" {
 		out["https_required"] = msg
@@ -568,12 +586,15 @@ func apiAuthRegisterHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var payload struct {
-		Username      string `json:"username"`
-		Password      string `json:"password"`
-		SecurityLevel string `json:"security_level"`
-		Email         string `json:"email"`
-		SetupCode     string `json:"setup_code"`
-		SelfSignedTLS bool   `json:"https_self_signed"`
+		Username         string `json:"username"`
+		Password         string `json:"password"`
+		SecurityLevel    string `json:"security_level"`
+		Email            string `json:"email"`
+		SetupCode        string `json:"setup_code"`
+		SelfSignedTLS    bool   `json:"https_self_signed"`
+		InstallProfile   string `json:"install_profile"`
+		AccessMode       string `json:"access_mode"`
+		AccessAllowCIDRs string `json:"access_allow_cidrs"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
 		jsonError(w, "Bad JSON", 400)
@@ -603,6 +624,69 @@ func apiAuthRegisterHandler(w http.ResponseWriter, r *http.Request) {
 	if !first && localLoginLimited() {
 		jsonError(w, "Accounts come from your organisation's directory: sign in with its button.", 403)
 		return
+	}
+	// Access model choices from the first-run screen (v14.46.0). Validate
+	// before creating the account so a bad value never leaves a half-done setup.
+	firstProfile, firstMode, firstCIDRs := "", "", ""
+	if first {
+		profile := strings.TrimSpace(payload.InstallProfile)
+		if profile == "" {
+			profile = inferredInstallProfile()
+		}
+		p, ok := validInstallProfile(profile)
+		if !ok {
+			jsonError(w, "Choose personal or server for the installation profile", 400)
+			return
+		}
+		firstProfile = p
+		if p == installProfilePersonal && !isLoopbackPeer(r.RemoteAddr) {
+			jsonError(w, "The personal profile keeps the main interface on localhost. Open WRM on this computer (localhost) to choose it, or choose the server profile.", 400)
+			return
+		}
+		if p == installProfileServer {
+			mode := strings.TrimSpace(payload.AccessMode)
+			if mode == "" {
+				mode = accessModeAny
+			}
+			m, ok := validAccessMode(mode)
+			if !ok {
+				jsonError(w, "Choose any, allowlist or proxy for the access mode", 400)
+				return
+			}
+			firstMode = m
+			switch m {
+			case accessModeAllowlist:
+				cidrs := strings.TrimSpace(payload.AccessAllowCIDRs)
+				if cidrs == "" {
+					// Default to the administrator's own address so the first
+					// save cannot lock them out.
+					ip := net.ParseIP(hostOnly(r.RemoteAddr))
+					if ip == nil {
+						jsonError(w, "Enter at least one address or CIDR for the allowlist", 400)
+						return
+					}
+					if ip.To4() != nil {
+						cidrs = ip.To4().String() + "/32"
+					} else {
+						cidrs = ip.String() + "/128"
+					}
+				}
+				if err := accessAllowlistCoversPeer(cidrs, r.RemoteAddr); err != nil {
+					jsonError(w, err.Error(), 400)
+					return
+				}
+				firstCIDRs = cidrs
+			case accessModeProxy:
+				if !proxiedTrustReady() {
+					jsonError(w, "Proxy access mode needs a non-empty WRM_TRUSTED_PROXIES list (not WRM_TRUST_PROXY=1 trust-any); set it and restart WRM first.", 400)
+					return
+				}
+				if !isTrustedProxyAddr(r.RemoteAddr) {
+					jsonError(w, "This connection does not come from WRM_TRUSTED_PROXIES; proxy mode would lock you out", 400)
+					return
+				}
+			}
+		}
 	}
 	payload.Username = strings.TrimSpace(payload.Username)
 	if err := validUsername(payload.Username); err != nil {
@@ -660,6 +744,19 @@ func apiAuthRegisterHandler(w http.ResponseWriter, r *http.Request) {
 		clearSetupCode()
 	}
 	auditLogAs(r, int(id), payload.Username, "auth.register", "", map[string]bool{"admin": first})
+	if first {
+		if firstProfile != "" {
+			if _, err := setSetting("install_profile", firstProfile); err == nil {
+				auditLogAs(r, int(id), payload.Username, "access.install_profile_set", firstProfile, map[string]string{"profile": firstProfile, "access_mode": firstMode})
+			}
+		}
+		if firstCIDRs != "" {
+			setSetting("access_allow_cidrs", firstCIDRs)
+		}
+		if firstMode != "" {
+			setSetting("access_mode", firstMode)
+		}
+	}
 	if first && payload.SecurityLevel != "" {
 		applyFirstRunLevel(r, int(id), payload.SecurityLevel)
 	}
@@ -865,7 +962,7 @@ func apiAuthMeHandler(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, "Unauthorized", 401)
 		return
 	}
-	me := mePayload(s.UserID, s.Restricted)
+	me := mePayload(r, s.UserID, s.Restricted)
 	if me == nil {
 		jsonError(w, "Unauthorized", 401)
 		return
@@ -940,7 +1037,7 @@ func apiAuthPasswordHandler(w http.ResponseWriter, r *http.Request) {
 	restricted := restrictionFor(u)
 	db.Exec(`UPDATE auth_sessions SET restricted=? WHERE id=?`, restricted, s.ID)
 	auditLogAs(r, u.ID, u.Username, "auth.password_changed", "", map[string]int64{"other_sessions_revoked": n})
-	jsonOK(w, mePayload(u.ID, restricted))
+	jsonOK(w, mePayload(r, u.ID, restricted))
 }
 
 // ─── TWO-FACTOR MANAGEMENT ───────────────────────────
