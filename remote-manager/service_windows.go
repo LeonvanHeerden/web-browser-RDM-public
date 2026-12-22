@@ -50,6 +50,8 @@ func serviceInstalled(name string) bool {
 	return ok
 }
 
+func systemServiceInstalled(name string) bool { return serviceInstalled(name) }
+
 func adminHint(flag string) error {
 	return errNeedsAdmin{hint: "this needs administrator rights: open PowerShell with \"Run as administrator\" and run  .\\" +
 		filepath.Base(os.Args[0]) + " " + flag}
@@ -85,13 +87,6 @@ func installService(o serviceOptions) error {
 	if !isElevated() {
 		return adminHint("-install-service")
 	}
-	s, err := buildServiceSpec(o)
-	if err != nil {
-		return err
-	}
-	if s.Exe, err = programFilesServiceExe(s.Exe); err != nil {
-		return err
-	}
 	m, err := mgr.Connect()
 	if err != nil {
 		return fmt.Errorf("service manager: %v", err)
@@ -100,6 +95,16 @@ func installService(o serviceOptions) error {
 	if old, err := m.OpenService(o.Name); err == nil {
 		old.Close()
 		return fmt.Errorf("the service %q is already installed (remove it first with -uninstall-service)", o.Name)
+	}
+	s, err := collectServiceSpec(o)
+	if err != nil {
+		return err
+	}
+	if s.Exe, err = programFilesServiceExe(s.Exe); err != nil {
+		return err
+	}
+	if err := prepareServiceInstall(s); err != nil {
+		return err
 	}
 	ws, err := m.CreateService(o.Name, s.Exe, mgr.Config{
 		DisplayName: serviceDisplayName, Description: serviceDescription,
@@ -138,11 +143,16 @@ func indent(s string) string {
 // installElevated asks for administrator rights (UAC) and runs the installer in a new window,
 // then waits for the service to appear.
 func installElevated(o serviceOptions) error {
-	s, err := buildServiceSpec(o)
+	s, err := collectServiceSpec(o)
 	if err != nil {
 		return err
 	}
-	params := windowsCommandLine("x", []string{"-install-service", "-no-service-prompt", "-service-name", o.Name, "-env-file", s.EnvFile, "-workdir", s.WorkDir})
+	envFile, err := writeInstallEnvFile(s)
+	if err != nil {
+		return fmt.Errorf("prepare the service environment: %v", err)
+	}
+	defer os.Remove(envFile)
+	params := windowsCommandLine("x", []string{"-install-service", "-no-service-prompt", "-service-name", o.Name, "-env-file", envFile, "-workdir", s.WorkDir, "-data-dir", s.DataDir})
 	params = strings.TrimPrefix(params, "x ")
 	verb, _ := windows.UTF16PtrFromString("runas")
 	exe, _ := windows.UTF16PtrFromString(s.Exe)
@@ -276,10 +286,15 @@ func (w *winService) Execute(args []string, req <-chan svc.ChangeRequest, status
 	}
 }
 
+// isWindowsService reports whether this process was started by the Service Control Manager.
+func isWindowsService() bool {
+	ok, err := svc.IsWindowsService()
+	return err == nil && ok
+}
+
 // runAsWindowsService runs serve under the SCM when this process was started as a service.
 func runAsWindowsService(name string, serve func(stop <-chan struct{}) int) (bool, int) {
-	isSvc, err := svc.IsWindowsService()
-	if err != nil || !isSvc {
+	if !isWindowsService() {
 		return false, 0
 	}
 	currentServiceName = name

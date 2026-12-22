@@ -80,6 +80,17 @@ func serviceInstalled(name string) bool {
 	return false
 }
 
+// systemServiceInstalled reports whether a system-scope service definition exists
+// (a user LaunchAgent is not a system service).
+func systemServiceInstalled(name string) bool {
+	p := serviceFilePath(serviceOptions{Name: name, Scope: "system"})
+	if p == "" {
+		return false
+	}
+	_, err := os.Stat(p)
+	return err == nil
+}
+
 func run(name string, args ...string) (string, error) {
 	out, err := exec.Command(name, args...).CombinedOutput()
 	s := strings.TrimSpace(string(out))
@@ -218,7 +229,7 @@ func installService(o serviceOptions) error {
 	if err := needRoot(o); err != nil {
 		return err
 	}
-	s, err := collectServiceSpec(o)
+	s, err := buildServiceSpec(o)
 	if err != nil {
 		return err
 	}
@@ -226,9 +237,6 @@ func installService(o serviceOptions) error {
 		if err := checkSystemdDatabaseAccess(s); err != nil {
 			return err
 		}
-	}
-	if err := writeEnvFile(s, serviceEnvironment(s.DBPath)); err != nil {
-		return err
 	}
 	chownToUser(s.EnvFile, s.User)
 	path := serviceFilePath(o)
@@ -295,7 +303,7 @@ func launchdDomain(scope string) string {
 }
 
 // installElevated runs the installer again with sudo (or doas); the environment goes through
-// the environment file, since sudo resets it.
+// a temporary environment file, since sudo resets it.
 func installElevated(o serviceOptions) error {
 	if runtime.GOOS == "darwin" && o.Scope == "" {
 		o.Scope = "system"
@@ -303,10 +311,15 @@ func installElevated(o serviceOptions) error {
 	if o.User == "" && !(runtime.GOOS == "darwin" && o.Scope == "user") {
 		o.User = defaultServiceUser()
 	}
-	s, err := buildServiceSpec(o)
+	s, err := collectServiceSpec(o)
 	if err != nil {
 		return err
 	}
+	envFile, err := writeInstallEnvFile(s)
+	if err != nil {
+		return fmt.Errorf("prepare the service environment: %v", err)
+	}
+	defer os.Remove(envFile)
 	tool := ""
 	for _, t := range []string{"sudo", "doas"} {
 		if _, err := exec.LookPath(t); err == nil {
@@ -317,7 +330,7 @@ func installElevated(o serviceOptions) error {
 	if tool == "" {
 		return fmt.Errorf("installing a system service needs root, and neither sudo nor doas was found: run as root  %s -install-service", s.Exe)
 	}
-	args := []string{s.Exe, "-install-service", "-no-service-prompt", "-service-name", o.Name, "-env-file", s.EnvFile, "-workdir", s.WorkDir}
+	args := []string{s.Exe, "-install-service", "-no-service-prompt", "-service-name", o.Name, "-env-file", envFile, "-workdir", s.WorkDir, "-data-dir", s.DataDir}
 	if o.Scope != "" {
 		args = append(args, "-service-scope", o.Scope)
 	}

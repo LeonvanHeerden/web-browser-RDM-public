@@ -66,8 +66,10 @@ func httpsSelfSignedOffer(r *http.Request, firstRun bool) bool {
 }
 
 // serviceEnvFilePath is the environment file of the installed WRM service. Windows
-// services pass -env-file; systemd/launchd/rc.d keep <data dir>/<name>.env next to the
-// database (matching -install-service).
+// services pass -env-file; systemd/launchd/rc.d keep <data dir>/<name>.env in the service
+// data directory (matching -install-service). An interactive run on a machine with a
+// system service installed writes the system service data directory; a portable run
+// without a service keeps <database folder>/<name>.env.
 func serviceEnvFilePath() string {
 	if runtimeEnvFile != "" {
 		return runtimeEnvFile
@@ -78,6 +80,9 @@ func serviceEnvFilePath() string {
 	name := currentServiceName
 	if name == "" {
 		name = "wrm"
+	}
+	if !systemServiceActive() && systemServiceInstalled(name) {
+		return filepath.Join(systemServiceDataDir(), name+".env")
 	}
 	return filepath.Join(filepath.Dir(resolveDBPath()), name+".env")
 }

@@ -71,17 +71,18 @@ func serviceSupervised(mode string) bool {
 
 // serviceSpec describes one installation of the service.
 type serviceSpec struct {
-	Name    string   // service / unit name, e.g. "wrm"
-	Exe     string   // absolute path of the binary
-	WorkDir string   // working directory of the interactive start (relative paths resolve the same)
-	DBPath  string   // database file used by this installation
-	DataDir string   // directory of the database
-	EnvFile string   // KEY=value lines: PORT, DB_PATH, key files, WRM_* settings
-	User    string   // Unix account of the service ("" = root / LocalSystem)
-	Scope   string   // "system" or "user" (macOS LaunchAgent)
-	RWPaths []string // writable paths under systemd's ProtectSystem=strict
-	LogFile string   // launchd / rc.d / Windows service log
-	LowPort bool     // listens on a port below 1024 (systemd gets CAP_NET_BIND_SERVICE)
+	Name         string   // service / unit name, e.g. "wrm"
+	Exe          string   // absolute path of the binary
+	WorkDir      string   // working directory of the interactive start (relative paths resolve the same)
+	DBPath       string   // database file used by this installation (inside DataDir)
+	SourceDBPath string   // database path of the interactive start; moved into DataDir by -install-service
+	DataDir      string   // directory of the database, key, environment file and logs
+	EnvFile      string   // KEY=value lines: PORT, DB_PATH, key files, WRM_* settings
+	User         string   // Unix account of the service ("" = root / LocalSystem)
+	Scope        string   // "system" or "user" (macOS LaunchAgent)
+	RWPaths      []string // writable paths under systemd's ProtectSystem=strict
+	LogFile      string   // launchd / rc.d / Windows service log
+	LowPort      bool     // listens on a port below 1024 (systemd gets CAP_NET_BIND_SERVICE)
 }
 
 func (s serviceSpec) launchdLabel() string { return "local." + s.Name }
@@ -358,7 +359,7 @@ func windowsServiceConfig(s serviceSpec) string {
 // ─── environment file ────────────────────────────────
 
 // serviceEnvNames are the variables WRM reads; every WRM_* variable is copied as well.
-var serviceEnvNames = []string{"PORT", "LISTEN_ADDR", "DB_PATH", "ENCRYPTION_KEY", "ENCRYPTION_KEY_FILE",
+var serviceEnvNames = []string{"PORT", "LISTEN_ADDR", "DB_PATH", "ENCRYPTION_KEY", "ENCRYPTION_KEY_FILE", "ENCRYPTION_KEY_DPAPI",
 	"HTTPS_CERT_FILE", "HTTPS_KEY_FILE", "HTTPS_SELF_SIGNED", "HTTPS_SELF_SIGNED_HOSTS",
 	"HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy", "TZ"}
 
@@ -834,9 +835,10 @@ func switchToNewerBinary() bool {
 // ─── install / uninstall / status (shared part) ──────
 
 type serviceOptions struct {
-	Name  string
-	Scope string // macOS: system | user
-	User  string // Unix account
+	Name    string
+	Scope   string // macOS: system | user
+	User    string // Unix account
+	DataDir string // -data-dir; empty = system service data directory, or the database folder for a user service
 }
 
 // errNeedsAdmin: the installer needs root / administrator rights.
@@ -844,13 +846,43 @@ type errNeedsAdmin struct{ hint string }
 
 func (e errNeedsAdmin) Error() string { return e.hint }
 
-// buildServiceSpec collects the paths and writes the environment file of the service.
+// buildServiceSpec collects the paths, prepares the data directory and writes the
+// environment file of the service.
 func buildServiceSpec(o serviceOptions) (serviceSpec, error) {
 	s, err := collectServiceSpec(o)
 	if err != nil {
 		return serviceSpec{}, err
 	}
-	return s, writeEnvFile(s, serviceEnvironment(s.DBPath))
+	if err := prepareServiceInstall(s); err != nil {
+		return serviceSpec{}, err
+	}
+	return s, nil
+}
+
+// prepareServiceInstall creates the private data directory, migrates the database and
+// keys of an earlier interactive start into it, and writes the environment file.
+func prepareServiceInstall(s serviceSpec) error {
+	env := serviceEnvironment(s.DBPath)
+	if s.SourceDBPath != "" && !sameCleanPath(filepath.Dir(s.SourceDBPath), s.DataDir) {
+		// Keep the settings of an existing service: values of the old environment file
+		// fill in what the installer's own environment does not set.
+		oldEnvFile := filepath.Join(filepath.Dir(s.SourceDBPath), s.Name+".env")
+		if data, err := os.ReadFile(oldEnvFile); err == nil { // #nosec G304 G703 -- environment file of the old service data directory being migrated
+			for k, v := range parseEnvFile(string(data)) {
+				if k == "DB_PATH" || v == "" {
+					continue
+				}
+				if v, set := os.LookupEnv(k); set && v != "" {
+					continue
+				}
+				env[k] = v
+			}
+		}
+	}
+	if err := prepareServiceData(s, env); err != nil {
+		return err
+	}
+	return writeEnvFile(s, env)
 }
 
 // collectServiceSpec leaves existing service settings intact until preflight checks pass.
@@ -872,19 +904,34 @@ func collectServiceSpec(o serviceOptions) (serviceSpec, error) {
 	if err != nil {
 		return serviceSpec{}, err
 	}
-	dbPath, err := filepath.Abs(resolveDBPath())
+	sourceDB, err := filepath.Abs(resolveDBPath())
 	if err != nil {
 		return serviceSpec{}, err
 	}
-	dataDir := filepath.Dir(dbPath)
+	dataDir := ""
+	if o.DataDir != "" {
+		dataDir, err = filepath.Abs(o.DataDir)
+		if err != nil {
+			return serviceSpec{}, fmt.Errorf("-data-dir: %v", err)
+		}
+	} else if o.Scope == "user" {
+		// A user service keeps the interactive layout: data next to the database.
+		dataDir = filepath.Dir(sourceDB)
+	} else {
+		dataDir = systemServiceDataDir()
+	}
+	dbPath := filepath.Join(dataDir, filepath.Base(sourceDB))
+	if sameCleanPath(filepath.Dir(sourceDB), dataDir) {
+		dbPath = sourceDB
+	}
 	if runtime.GOOS == "linux" {
-		for _, p := range []string{wd, dbPath, exe} {
+		for _, p := range []string{wd, dbPath, exe, dataDir} {
 			if strings.ContainsAny(p, "\n\r") || strings.TrimSpace(p) != p || strings.HasSuffix(p, `\`) {
 				return serviceSpec{}, fmt.Errorf("service path %q contains a line break, trailing whitespace or a trailing backslash that systemd cannot represent safely", p)
 			}
 		}
 	}
-	s := serviceSpec{Name: o.Name, Exe: exe, WorkDir: wd, DBPath: dbPath, DataDir: dataDir, User: o.User, Scope: o.Scope,
+	s := serviceSpec{Name: o.Name, Exe: exe, WorkDir: wd, DBPath: dbPath, SourceDBPath: sourceDB, DataDir: dataDir, User: o.User, Scope: o.Scope,
 		EnvFile: filepath.Join(dataDir, o.Name+".env"), LogFile: filepath.Join(dataDir, o.Name+"-service.log")}
 	for _, p := range []string{wd, dataDir, filepath.Dir(exe)} {
 		if !slices.Contains(s.RWPaths, p) {
@@ -913,11 +960,40 @@ func splitListen(addr string) (string, int, error) {
 	return addr[:i], p, err
 }
 
+// writeInstallEnvFile passes the operator's environment to the elevated installer
+// process through a temporary 0600 file (sudo resets the environment, and the final
+// service data directory is not writable before elevation).
+func writeInstallEnvFile(s serviceSpec) (string, error) {
+	f, err := os.CreateTemp("", "wrm-install-*.env")
+	if err != nil {
+		return "", err
+	}
+	p := f.Name()
+	env := serviceEnvironment(s.SourceDBPath)
+	if _, err := f.WriteString(formatEnvFile(s.Name, env)); err != nil {
+		f.Close()
+		os.Remove(p)
+		return "", err
+	}
+	if err := f.Close(); err != nil {
+		os.Remove(p)
+		return "", err
+	}
+	if err := os.Chmod(p, 0o600); err != nil {
+		os.Remove(p)
+		return "", err
+	}
+	return p, nil
+}
+
 func writeEnvFile(s serviceSpec, env map[string]string) error {
 	if err := os.WriteFile(s.EnvFile, []byte(formatEnvFile(s.Name, env)), 0o600); err != nil {
 		return fmt.Errorf("environment file: %v", err)
 	}
-	return os.Chmod(s.EnvFile, 0o600)
+	if err := secureServiceFile(s.EnvFile, s.User); err != nil {
+		return fmt.Errorf("environment file %s: %v", s.EnvFile, err)
+	}
+	return nil
 }
 
 // ─── the console prompt ──────────────────────────────

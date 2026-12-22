@@ -94,6 +94,10 @@ jobs:
         working-directory: remote-manager
         run: go vet ./...
 
+      - name: Windows service data tests
+        working-directory: remote-manager
+        run: go test -count=1 -run '^TestWindows' .
+
       - name: go build
         working-directory: remote-manager
         run: go build -trimpath -o wrm.exe .

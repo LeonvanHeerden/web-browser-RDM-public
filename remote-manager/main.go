@@ -488,6 +488,7 @@ func main() {
 	svcName := flag.String("service-name", "wrm", "`NAME` of the service for -install-service, -uninstall-service and -service-status")
 	svcScope := flag.String("service-scope", "", "macOS: `system` (LaunchDaemon, starts at boot) or user (LaunchAgent, starts at login)")
 	svcUser := flag.String("service-user", "", "Unix `ACCOUNT` the service runs as (default: the user who runs the installer, or SUDO_USER)")
+	dataDir := flag.String("data-dir", "", "`DIR` of the service data (database, key, environment file and logs); default: the system service data directory, or the database folder for a user service")
 	flag.StringVar(&serviceMode, "service", "", "set by the service definition: systemd, launchd, rcd, rcd-openbsd or windows (not for interactive use)")
 	envFile := flag.String("env-file", "", "read environment variables (KEY=value lines) from `FILE` before starting; variables already set win")
 	workDir := flag.String("workdir", "", "change to `DIR` before starting")
@@ -571,7 +572,7 @@ func main() {
 	if *setupGuacd {
 		os.Exit(runSetupGuacd(os.Stdout))
 	}
-	opts := serviceOptions{Name: *svcName, Scope: *svcScope, User: *svcUser}
+	opts := serviceOptions{Name: *svcName, Scope: *svcScope, User: *svcUser, DataDir: *dataDir}
 	if *installSvc && os.Getenv("WRM_APPIMAGE") == "1" {
 		fmt.Fprintln(os.Stderr, "For boot services, download the standalone Linux binary and run -install-service from its permanent location.")
 		os.Exit(1)
@@ -639,6 +640,7 @@ func serve(stop <-chan struct{}) int {
 	ensureAdminExists()
 	initSetupCode(resolveDBPath())
 	applySecurityLevelAtStart(initialSecurityLevel)
+	enforceServiceDataPermissions()
 	mdMigrateDefaultEngine()
 	log.Printf("Web Remote Manager %s starting%s", AppVersion, map[bool]string{true: " (service: " + serviceMode + ")"}[serviceMode != ""])
 	log.Printf("Encryption key for stored secrets: %s", encryptionKeySource)

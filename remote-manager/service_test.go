@@ -2,6 +2,7 @@ package main
 
 import (
 	"crypto/sha256"
+	"database/sql"
 	"flag"
 	"fmt"
 	"os"
@@ -106,8 +107,9 @@ func TestServiceEnvironmentAndSpec(t *testing.T) {
 	}
 
 	dir := t.TempDir()
+	t.Cleanup(func() { restoreTestDataPermissions(dir) })
 	t.Setenv("DB_PATH", filepath.Join(dir, "remote_manager.db"))
-	s, err := buildServiceSpec(serviceOptions{Name: "wrm_test"})
+	s, err := buildServiceSpec(serviceOptions{Name: "wrm_test", DataDir: dir})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -126,11 +128,11 @@ func TestServiceEnvironmentAndSpec(t *testing.T) {
 		t.Fatalf("env file: %s", data)
 	}
 	for _, bad := range []string{"", "1wrm", "wrm-pro", "wrm service", strings.Repeat("a", 41)} {
-		if _, err := buildServiceSpec(serviceOptions{Name: bad}); err == nil {
+		if _, err := buildServiceSpec(serviceOptions{Name: bad, DataDir: dir}); err == nil {
 			t.Fatalf("service name %q accepted", bad)
 		}
 	}
-	if _, err := buildServiceSpec(serviceOptions{Name: "wrm", Scope: "galaxy"}); err == nil {
+	if _, err := buildServiceSpec(serviceOptions{Name: "wrm", Scope: "galaxy", DataDir: dir}); err == nil {
 		t.Fatal("bad scope accepted")
 	}
 
@@ -272,5 +274,215 @@ func TestNewestBinaryInFolder(t *testing.T) {
 	writeFakeBinary(t, filepath.Join(unsigned, "wrm-pro-v99.0.0-linux-amd64"), "v99.0.0", 0o755)
 	if nb := findNewerBinary(unsigned, "v11.7.0", self, labels); nb != nil {
 		t.Fatalf("unsigned local binary was accepted: %+v", nb)
+	}
+}
+
+func TestServiceDataDirDefaults(t *testing.T) {
+	if got := defaultServiceDataDir("windows", func(k string) string {
+		if k == "ProgramData" {
+			return `C:\ProgramData`
+		}
+		return ""
+	}); got != `C:\ProgramData\WRM` {
+		t.Fatalf("windows data dir: %q", got)
+	}
+	if got := defaultServiceDataDir("windows", func(string) string { return "" }); got != `C:\ProgramData\WRM` {
+		t.Fatalf("windows data dir fallback: %q", got)
+	}
+	for _, goos := range []string{"linux", "freebsd", "openbsd"} {
+		if got := defaultServiceDataDir(goos, func(string) string { return "" }); got != "/var/lib/wrm" {
+			t.Fatalf("%s data dir: %q", goos, got)
+		}
+	}
+	if got := defaultServiceDataDir("darwin", func(string) string { return "" }); got != "/Library/Application Support/WRM" {
+		t.Fatalf("darwin data dir: %q", got)
+	}
+
+	dir := t.TempDir()
+	oldDB := filepath.Join(dir, "remote_manager.db")
+	t.Setenv("DB_PATH", oldDB)
+	userSpec, err := collectServiceSpec(serviceOptions{Name: "wrm_test", Scope: "user"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if userSpec.DataDir != dir || userSpec.DBPath != oldDB || userSpec.EnvFile != filepath.Join(dir, "wrm_test.env") {
+		t.Fatalf("user service must keep the database folder: %+v", userSpec)
+	}
+	sysSpec, err := collectServiceSpec(serviceOptions{Name: "wrm_test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantDir := systemServiceDataDir()
+	if sysSpec.DataDir != wantDir || sysSpec.DBPath != filepath.Join(wantDir, "remote_manager.db") ||
+		sysSpec.EnvFile != filepath.Join(wantDir, "wrm_test.env") || sysSpec.SourceDBPath != oldDB {
+		t.Fatalf("system service spec: %+v (want data dir %s)", sysSpec, wantDir)
+	}
+	custom := t.TempDir()
+	customSpec, err := collectServiceSpec(serviceOptions{Name: "wrm_test", DataDir: custom})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if customSpec.DataDir != custom || customSpec.DBPath != filepath.Join(custom, "remote_manager.db") {
+		t.Fatalf("-data-dir ignored: %+v", customSpec)
+	}
+}
+
+func TestServiceInstallMigratesDatabaseKeyAndEnv(t *testing.T) {
+	base := t.TempDir()
+	t.Cleanup(func() { restoreTestDataPermissions(base) })
+	oldDir := filepath.Join(base, "old")
+	newDir := filepath.Join(base, "new")
+	secretDir := filepath.Join(base, "secrets")
+	for _, d := range []string{oldDir, secretDir} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	oldDB := filepath.Join(oldDir, "remote_manager.db")
+	seed, err := sql.Open("sqlite", oldDB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := seed.Exec(`CREATE TABLE note (v TEXT); INSERT INTO note VALUES ('migrated-row')`); err != nil {
+		t.Fatal(err)
+	}
+	if err := seed.Close(); err != nil {
+		t.Fatal(err)
+	}
+	keyData := []byte(strings.Repeat("ab", 32) + "\n")
+	if err := os.WriteFile(oldDB+".key", keyData, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	envKey := filepath.Join(secretDir, "wrm-env.key")
+	envKeyData := []byte(strings.Repeat("cd", 32) + "\n")
+	if err := os.WriteFile(envKey, envKeyData, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// The old service's environment file keeps settings the installer shell does not set.
+	if err := os.WriteFile(filepath.Join(oldDir, "wrm_test.env"),
+		[]byte("PORT=9999\nENCRYPTION_KEY_FILE="+envKey+"\nWRM_TEST_OLD_SETTING=from-old-env\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("DB_PATH", oldDB)
+	t.Setenv("PORT", "8443")
+
+	s, err := buildServiceSpec(serviceOptions{Name: "wrm_test", DataDir: newDir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.DataDir != newDir || s.DBPath != filepath.Join(newDir, "remote_manager.db") || s.SourceDBPath != oldDB {
+		t.Fatalf("spec: %+v", s)
+	}
+	copied, err := sql.Open("sqlite", s.DBPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var row string
+	if err := copied.QueryRow(`SELECT v FROM note`).Scan(&row); err != nil || row != "migrated-row" {
+		copied.Close()
+		t.Fatalf("copied database row %q: %v", row, err)
+	}
+	copied.Close()
+	if _, err := os.Stat(oldDB); err != nil {
+		t.Fatalf("old database must stay: %v", err)
+	}
+	newKey := filepath.Join(newDir, "keys", "wrm.key")
+	if got, err := os.ReadFile(newKey); err != nil || string(got) != string(keyData) {
+		t.Fatalf("copied key file: %q %v", got, err)
+	}
+	if _, err := os.Stat(oldDB + ".key"); err != nil {
+		t.Fatalf("old key file must stay: %v", err)
+	}
+	newEnvKey := filepath.Join(newDir, "wrm-env.key")
+	if got, err := os.ReadFile(newEnvKey); err != nil || string(got) != string(envKeyData) {
+		t.Fatalf("copied ENCRYPTION_KEY_FILE: %q %v", got, err)
+	}
+	if _, err := os.Stat(envKey); err != nil {
+		t.Fatalf("old ENCRYPTION_KEY_FILE must stay: %v", err)
+	}
+	envData, err := os.ReadFile(s.EnvFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	env := parseEnvFile(string(envData))
+	if env["DB_PATH"] != s.DBPath || env["ENCRYPTION_KEY_FILE"] != newEnvKey || env["PORT"] != "8443" || env["WRM_TEST_OLD_SETTING"] != "from-old-env" {
+		t.Fatalf("service env file: %v", env)
+	}
+	notes, err := os.ReadDir(oldDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	foundNote := false
+	for _, e := range notes {
+		if strings.HasPrefix(e.Name(), "MOVED-TO-") && strings.HasSuffix(e.Name(), ".txt") {
+			foundNote = true
+			body, err := os.ReadFile(filepath.Join(oldDir, e.Name()))
+			if err != nil || !strings.Contains(string(body), newDir) {
+				t.Fatalf("MOVED-TO note %s: %q %v", e.Name(), body, err)
+			}
+		}
+	}
+	if !foundNote {
+		t.Fatal("MOVED-TO-<dir>.txt note was not written in the old data folder")
+	}
+	if runtime.GOOS != "windows" {
+		for _, tc := range []struct {
+			path string
+			mode os.FileMode
+		}{{newDir, 0o700}, {s.DBPath, 0o600}, {newKey, 0o600}, {newEnvKey, 0o600}, {s.EnvFile, 0o600}} {
+			fi, err := os.Stat(tc.path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if fi.Mode().Perm() != tc.mode {
+				t.Fatalf("%s mode %04o, want %04o", tc.path, fi.Mode().Perm(), tc.mode)
+			}
+		}
+	}
+	// A second install over the same destination refuses to overwrite the database.
+	if _, err := buildServiceSpec(serviceOptions{Name: "wrm_test", DataDir: newDir}); err == nil || !strings.Contains(err.Error(), "already contains a database") {
+		t.Fatalf("existing destination database not refused: %v", err)
+	}
+}
+
+func TestServiceInstallRefusesRunningOldDatabase(t *testing.T) {
+	base := t.TempDir()
+	t.Cleanup(func() { restoreTestDataPermissions(base) })
+	oldDir := filepath.Join(base, "old")
+	newDir := filepath.Join(base, "new")
+	if err := os.MkdirAll(oldDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	oldDB := filepath.Join(oldDir, "remote_manager.db")
+	holder, err := sql.Open("sqlite", oldDB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer holder.Close()
+	if _, err := holder.Exec(`CREATE TABLE IF NOT EXISTS note (v TEXT)`); err != nil {
+		t.Fatal(err)
+	}
+	// An open write transaction is what a running WRM (or its WAL writer) holds.
+	tx, err := holder.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(`INSERT INTO note VALUES ('running')`); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("DB_PATH", oldDB)
+	_, err = buildServiceSpec(serviceOptions{Name: "wrm_test", DataDir: newDir})
+	if err == nil || !strings.Contains(err.Error(), "stop WRM first") || !strings.Contains(err.Error(), oldDB) {
+		t.Fatalf("locked old database was not refused with instructions: %v", err)
+	}
+	if _, statErr := os.Stat(filepath.Join(newDir, "remote_manager.db")); !os.IsNotExist(statErr) {
+		t.Fatalf("database copied while the old one was locked: %v", statErr)
+	}
+	if err := tx.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	holder.Close()
+	if _, err := buildServiceSpec(serviceOptions{Name: "wrm_test", DataDir: newDir}); err != nil {
+		t.Fatalf("install after stopping WRM: %v", err)
 	}
 }
