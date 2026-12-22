@@ -280,6 +280,15 @@ var settingSpecs = []settingSpec{
 	// Minutes between the background HeadBucket checks behind the list's status dots and the
 	// storage.down/up alerts; 0 turns the background check off.
 	{Key: "storage_check_minutes", Default: "15", Kind: "int", Min: 0, Max: 1440},
+	// Protected backups (backup.go, v14.49.0): encrypted, immutable copies of the database in an
+	// S3-compatible storage. Off by default; changed only in Admin → Backups.
+	{Key: "backup_enabled", Default: "0", Kind: "bool"},
+	{Key: "backup_storage_id", Default: "0", Kind: "int", Min: 0, Max: 2147483647},
+	{Key: "backup_prefix", Default: "wrm-backups", Kind: "string"},
+	{Key: "backup_interval_minutes", Default: "15", Kind: "int", Min: 5, Max: 1440},
+	{Key: "backup_lock_days", Default: "30", Kind: "int", Min: 1, Max: 3650},
+	{Key: "backup_recipients", Default: "", Kind: "string"},
+	{Key: "backup_include_key", Default: "0", Kind: "bool"},
 	// Chains: live monitoring of a service chain; the interval is the default for a chain without one.
 	{Key: "chains_enabled", Default: "1", Kind: "bool"},
 	{Key: "chain_interval_s", Default: "30", Kind: "int", Min: 15, Max: 3600},
@@ -450,10 +459,19 @@ func validateSetting(s settingSpec, v string) (string, error) {
 		}
 		return v, nil
 	}
-	if len(v) > 4096 {
+	limit := 4096
+	if s.Key == "backup_recipients" {
+		limit = 2048 * backupMaxRecipients // a post-quantum public key has almost 2,000 characters
+	}
+	if len(v) > limit {
 		return "", fmt.Errorf("value too long")
 	}
 	switch s.Key {
+	case "backup_prefix":
+		return validateBackupPrefix(v)
+	case "backup_recipients":
+		_, canonical, err := parseBackupRecipients(v)
+		return canonical, err
 	case "break_glass_ips":
 		return validateIPList(v)
 	case "share_listen_addr":
@@ -735,6 +753,12 @@ func apiAdminSettingsHandler(w http.ResponseWriter, r *http.Request) {
 		if _, ok := payload["security_level"]; ok {
 			jsonError(w, "Change the security level in Admin → Security, which first shows what changes", 400)
 			return
+		}
+		for _, k := range backupSettings {
+			if _, ok := payload[k]; ok {
+				jsonError(w, "Change the backup settings in Admin → Backups, which checks the target", 400)
+				return
+			}
 		}
 		values := map[string]string{}
 		for k, raw := range payload {

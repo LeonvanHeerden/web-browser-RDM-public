@@ -379,6 +379,9 @@ func newRouter() http.Handler {
 	mux.HandleFunc("/api/admin/lockdown", apiAdminLockdownHandler)
 	mux.HandleFunc("/api/admin/siem", apiAdminSIEMHandler)
 	mux.HandleFunc("/api/admin/siem/", apiAdminSIEMHandler)
+	mux.HandleFunc("/api/admin/backups", apiAdminBackupsHandler)
+	mux.HandleFunc("/api/admin/backups/", apiAdminBackupsHandler)
+	mux.HandleFunc(backupReportPath, apiBackupRestoreReportHandler)
 	mux.HandleFunc("/api/admin/ldap", apiAdminLDAPHandler)
 	mux.HandleFunc("/api/admin/ldap/", apiAdminLDAPHandler)
 	mux.HandleFunc("/api/me/ldap", apiMeLDAPHandler)
@@ -503,7 +506,11 @@ func main() {
 	svcName := flag.String("service-name", "wrm", "`NAME` of the service for -install-service, -uninstall-service and -service-status")
 	svcScope := flag.String("service-scope", "", "macOS: `system` (LaunchDaemon, starts at boot) or user (LaunchAgent, starts at login)")
 	svcUser := flag.String("service-user", "", "Unix `ACCOUNT` the service runs as (default: the user who runs the installer, or SUDO_USER)")
-	dataDir := flag.String("data-dir", "", "`DIR` of the service data (database, key, environment file and logs); default: the system service data directory, or the database folder for a user service")
+	dataDir := flag.String("data-dir", "", "`DIR` of the service data (database, key, environment file and logs); default: the system service data directory, or the database folder for a user service. With -restore: the directory the database is restored into")
+	restoreFile := flag.String("restore", "", "restore the encrypted backup `FILE` (.wrmbak.age) into -data-dir with -age-identity, after checking it, and exit; stop WRM first")
+	restoreTest := flag.String("restore-test", "", "check that the encrypted backup `FILE` can be restored, in a temporary directory that is deleted afterwards, print a JSON report and exit")
+	ageIdentity := flag.String("age-identity", "", "with -restore or -restore-test: the `FILE` with the age private key made by age-keygen")
+	restoreForce := flag.Bool("force", false, "with -restore: replace an existing database (it is kept next to the new one)")
 	flag.StringVar(&serviceMode, "service", "", "set by the service definition: systemd, launchd, rcd, rcd-openbsd or windows (not for interactive use)")
 	envFile := flag.String("env-file", "", "read environment variables (KEY=value lines) from `FILE` before starting; variables already set win")
 	workDir := flag.String("workdir", "", "change to `DIR` before starting")
@@ -579,6 +586,12 @@ func main() {
 	}
 	if *healthcheck {
 		os.Exit(runHealthcheck())
+	}
+	switch {
+	case *restoreFile != "":
+		os.Exit(runRestoreCLI(*restoreFile, *ageIdentity, *dataDir, *restoreForce, os.Stdout, os.Stderr))
+	case *restoreTest != "":
+		os.Exit(runRestoreTestCLI(*restoreTest, *ageIdentity, *dataDir, os.Stdout, os.Stderr))
 	}
 	currentServiceName = *svcName
 	if *setupDocker {
@@ -714,6 +727,8 @@ func serve(stop <-chan struct{}) int {
 	goSafeLoop("LDAP sync", ldapSyncLoop)
 	goSafeLoop("lockdown watch", lockdownWatchLoop)
 	goSafeLoop("SIEM export", siemLoop)
+	cleanBackupLeftovers(backupDBFile())
+	goSafeLoop("backups", backupLoop)
 	go hangWatchdog()
 
 	srv := &http.Server{
@@ -1252,6 +1267,7 @@ func initDB() {
 		"access_key", "secret", "ca_fingerprint", "sse", "allow_write", "allow_delete", "allow_upload",
 		"max_object_mb", "created_at", "updated_at")
 	db.Exec(`ALTER TABLE storages ADD COLUMN provider TEXT NOT NULL DEFAULT ''`) // v14.4.0
+	initBackupSchema()
 	initCLIResetSchema()
 	initMailSchema()
 	initAuthMailSchema()

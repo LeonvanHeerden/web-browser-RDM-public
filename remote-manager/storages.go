@@ -208,7 +208,7 @@ func refreshStorageStatus() {
 			continue
 		}
 		ctx, cancel := context.WithTimeout(withStorageSource(context.Background(), "background"), 8*time.Second)
-		err = c.headBucket(ctx)
+		_, err = c.checkAccess(ctx, false)
 		cancel()
 		prevOK, _, prevAt := storageStatusFor(s.ID)
 		setStorageStatus(s.ID, err)
@@ -659,7 +659,7 @@ func apiStoragesRoot(w http.ResponseWriter, r *http.Request) {
 			jsonError(w, "enter the secret key", http.StatusBadRequest)
 			return
 		}
-		if err := storagePreflight(s, s.Secret); err != nil {
+		if _, err := storagePreflight(s, s.Secret); err != nil {
 			jsonError(w, err.Error(), http.StatusBadRequest)
 			return
 		}
@@ -736,7 +736,7 @@ func apiStorageByID(w http.ResponseWriter, r *http.Request) {
 		// a storage or changing its permissions sends no request, so it also works while the
 		// endpoint is unreachable.
 		if in.Secret != "" || storageConnChanged(s, upd) {
-			if err := storagePreflight(upd, plain); err != nil {
+			if _, err := storagePreflight(upd, plain); err != nil {
 				jsonError(w, err.Error(), http.StatusBadRequest)
 				return
 			}
@@ -763,6 +763,10 @@ func apiStorageByID(w http.ResponseWriter, r *http.Request) {
 	case http.MethodDelete:
 		if s.UserID != userID && !isAdminUser(userID) {
 			jsonError(w, "Not found", http.StatusNotFound)
+			return
+		}
+		if settingBool("backup_enabled") && settingInt("backup_storage_id") == s.ID {
+			jsonError(w, "WRM's protected backups use this storage. Choose another one or turn them off in Admin → Backups first.", http.StatusConflict)
 			return
 		}
 		if _, err := db.Exec(`DELETE FROM storages WHERE id=?`, s.ID); err != nil {
@@ -806,13 +810,14 @@ func apiStorageTestDraft(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	if err := storagePreflight(s, s.Secret); err != nil {
+	writeOnly, err := storagePreflight(s, s.Secret)
+	if err != nil {
 		auditLog(r, userID, "storage.test_failed", s.Name, map[string]interface{}{"error": err.Error(), "draft": true})
 		jsonError(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 	auditLog(r, userID, "storage.tested", s.Name, map[string]interface{}{"draft": true, "bucket": s.Bucket})
-	jsonOK(w, map[string]interface{}{"ok": true})
+	jsonOK(w, map[string]interface{}{"ok": true, "write_only": writeOnly})
 }
 
 func apiStorageTest(w http.ResponseWriter, r *http.Request) {
@@ -824,13 +829,15 @@ func apiStorageTest(w http.ResponseWriter, r *http.Request) {
 	if s.CAFingerprint != "" {
 		out["tls_fingerprint"] = s.CAFingerprint
 	}
-	if err := storagePreflight(s, decryptValue(s.Secret)); err != nil {
+	writeOnly, err := storagePreflight(s, decryptValue(s.Secret))
+	if err != nil {
 		setStorageStatus(s.ID, err)
 		auditLog(r, userID, "storage.test_failed", s.Name, map[string]interface{}{"error": err.Error()})
 		jsonError(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 	setStorageStatus(s.ID, nil)
+	out["write_only"] = writeOnly
 	jsonOK(w, out)
 }
 
@@ -843,18 +850,12 @@ func storageConnChanged(old, upd Storage) bool {
 }
 
 // storagePreflight proves the endpoint, the bucket and the keys before anything is stored: a
-// storage that cannot list its bucket would only fail later, inside the file window.
-func storagePreflight(s Storage, secret string) error {
+// storage that cannot list its bucket would only fail later, inside the file window. The
+// exception is a key that may only write (see checkAccess), which is reported to the user.
+func storagePreflight(s Storage, secret string) (writeOnly bool, err error) {
 	c, err := s.clientForSecret(secret)
 	if err != nil {
-		return err
+		return false, err
 	}
-	ctx := withStorageSource(rctx(), "check")
-	if err := c.headBucket(ctx); err != nil {
-		return err
-	}
-	if _, err := c.list(ctx, "", "", 1); err != nil {
-		return err
-	}
-	return nil
+	return c.checkAccess(withStorageSource(rctx(), "check"), true)
 }

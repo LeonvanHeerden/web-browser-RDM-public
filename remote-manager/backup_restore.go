@@ -1,0 +1,616 @@
+package main
+
+// Restoring a protected backup (backup.go) from the command line:
+//
+//   wrm -restore FILE -age-identity FILE -data-dir DIR [-force]
+//   wrm -restore-test FILE -age-identity FILE [-data-dir DIR]
+//
+// Both decrypt into a private temporary directory, compare the database with the manifest,
+// run SQLite's integrity check and verify the audit log. Only then does -restore put the
+// database in place. -restore-test deletes everything again and prints a JSON report, which an
+// isolated host may post to Admin → Backups.
+//
+// The audit log's current hashes are keyed with the installation's encryption key. Without
+// that key only the links between the entries, the older unkeyed hashes, the number of entries
+// and the last hash can be compared; the report says so instead of claiming a full check.
+
+import (
+	"archive/tar"
+	"compress/gzip"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"syscall"
+	"time"
+
+	"filippo.io/age"
+	"modernc.org/sqlite"
+)
+
+// Check results in a report.
+const (
+	checkOK         = "ok"
+	checkFailed     = "failed"
+	checkNotChecked = "not_checked"
+)
+
+// restoreReport is the JSON of -restore-test. Checks: decrypt, manifest, sha256, integrity,
+// audit_links (every entry points to the one before), audit_head (row count and last hash
+// match the manifest) and audit_entries (the content of every entry; needs the key).
+type restoreReport struct {
+	OK             bool              `json:"ok"`
+	TestedAt       string            `json:"tested_at"`
+	WRMVersion     string            `json:"wrm_version"` // of the program that ran the test
+	File           string            `json:"file"`
+	ManifestSHA256 string            `json:"manifest_sha256"`
+	Backup         *backupManifest   `json:"backup,omitempty"`
+	Checks         map[string]string `json:"checks"`
+	EncryptionKey  string            `json:"encryption_key"` // bundled, environment, data_dir, not_available, mismatch
+	KeyedEntries   int               `json:"keyed_audit_entries"`
+	Note           string            `json:"note,omitempty"`
+	Error          string            `json:"error,omitempty"`
+	DurationMS     int64             `json:"duration_ms"`
+}
+
+// trim bounds a report that came over the network before it is stored.
+func (r *restoreReport) trim() {
+	r.File, r.Error, r.Note = truncateStr(r.File, 300), truncateStr(r.Error, 500), truncateStr(r.Note, 500)
+	r.EncryptionKey, r.WRMVersion = truncateStr(r.EncryptionKey, 30), truncateStr(r.WRMVersion, 30)
+	checks := map[string]string{}
+	for _, k := range []string{"decrypt", "manifest", "sha256", "integrity", "audit_links", "audit_head", "audit_entries"} {
+		if v := r.Checks[k]; v == checkOK || v == checkFailed || v == checkNotChecked {
+			checks[k] = v
+		}
+	}
+	r.Checks = checks
+}
+
+func readAgeIdentities(path string) ([]age.Identity, error) {
+	if path == "" {
+		return nil, errors.New("-age-identity FILE is required: the private key made by age-keygen")
+	}
+	f, err := os.Open(path) // #nosec G304 -- the operator's identity file from the command line
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	ids, err := age.ParseIdentities(io.LimitReader(f, 1<<20))
+	if err != nil {
+		return nil, fmt.Errorf("%s holds no usable age private key (a key protected with a passphrase must be decrypted with age first)", path)
+	}
+	return ids, nil
+}
+
+// extracted is what unpackBackup found.
+type extracted struct {
+	Manifest     backupManifest
+	ManifestRaw  []byte
+	DBPath       string
+	DBSHA256     string
+	Key          []byte
+	FailedCheck  string // the check during which unpacking stopped
+	manifestSeen bool
+}
+
+// unpackBackup decrypts file into dir. It accepts exactly the three known names, so an
+// archive can never write anywhere else.
+func unpackBackup(file string, ids []age.Identity, dir string) (extracted, error) {
+	x := extracted{FailedCheck: "decrypt"}
+	f, err := os.Open(file) // #nosec G304 -- the backup file named by the operator
+	if err != nil {
+		return x, err
+	}
+	defer f.Close()
+	plain, err := age.Decrypt(f, ids...)
+	if err != nil {
+		var no *age.NoIdentityMatchError
+		if errors.As(err, &no) {
+			return x, errors.New("this age identity does not open the backup; it was encrypted for other recipients")
+		}
+		return x, fmt.Errorf("the file is not a readable age backup: %w", err)
+	}
+	gz, err := gzip.NewReader(plain)
+	if err != nil {
+		return x, damaged(err)
+	}
+	tr := tar.NewReader(gz)
+	for {
+		h, err := tr.Next()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return x, damaged(err)
+		}
+		switch {
+		case h.Typeflag != tar.TypeReg:
+			return x, fmt.Errorf("unexpected entry %q in the backup", h.Name)
+		case h.Name == backupManifestName && !x.manifestSeen:
+			if x.ManifestRaw, err = io.ReadAll(io.LimitReader(tr, 1<<20)); err != nil {
+				return x, damaged(err)
+			}
+			x.FailedCheck = "manifest"
+			if err := json.Unmarshal(x.ManifestRaw, &x.Manifest); err != nil {
+				return x, fmt.Errorf("the manifest is unreadable: %w", err)
+			}
+			if x.Manifest.Format != backupFormat {
+				return x, fmt.Errorf("unknown backup format %q; use the WRM version that wrote it or a newer one", truncateStr(x.Manifest.Format, 40))
+			}
+			x.manifestSeen, x.FailedCheck = true, "decrypt"
+		case h.Name == backupDBName && x.manifestSeen && x.DBPath == "":
+			if h.Size != x.Manifest.DBBytes {
+				x.FailedCheck = "sha256"
+				return x, errors.New("the database in the backup does not have the size its manifest states")
+			}
+			p := filepath.Join(dir, backupDBName)
+			out, err := os.OpenFile(p, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600) // #nosec G304 -- fixed name in the private temporary directory
+			if err != nil {
+				return x, err
+			}
+			sum := sha256.New()
+			_, err = io.Copy(io.MultiWriter(out, sum), tr) // #nosec G110 -- bounded by the tar entry's size, which equals the manifest's
+			if serr := out.Sync(); err == nil {
+				err = serr
+			}
+			if cerr := out.Close(); err == nil {
+				err = cerr
+			}
+			if err != nil {
+				return x, damaged(err)
+			}
+			x.DBPath, x.DBSHA256 = p, hex.EncodeToString(sum.Sum(nil))
+		case h.Name == backupKeyName && x.manifestSeen && x.Key == nil:
+			b, err := io.ReadAll(io.LimitReader(tr, 4096))
+			if err != nil {
+				return x, damaged(err)
+			}
+			x.Key = keyFromFileContent(b)
+		default:
+			return x, fmt.Errorf("unexpected entry %q in the backup", truncateStr(h.Name, 80))
+		}
+	}
+	// Read to the very end: only then has age authenticated the last block, so a file that was
+	// cut off is noticed.
+	if _, err := io.Copy(io.Discard, gz); err != nil { // #nosec G110 -- discarded
+		return x, damaged(err)
+	}
+	if n, err := io.Copy(io.Discard, plain); err != nil {
+		return x, damaged(err)
+	} else if n > 0 {
+		return x, errors.New("unexpected data after the end of the backup")
+	}
+	if !x.manifestSeen || x.DBPath == "" {
+		return x, errors.New("the backup has no manifest or no database")
+	}
+	x.FailedCheck = ""
+	return x, nil
+}
+
+func damaged(err error) error {
+	return fmt.Errorf("the backup is damaged or was changed: %w", err)
+}
+
+// restoreKeyCandidate is an encryption key the operator has at hand.
+type restoreKeyCandidate struct {
+	source, name string
+	key          []byte
+}
+
+// operatorKey reads ENCRYPTION_KEY or ENCRYPTION_KEY_FILE, or the key file already in the
+// data directory.
+func operatorKey(dbPath string) (*restoreKeyCandidate, error) {
+	if v := os.Getenv("ENCRYPTION_KEY"); v != "" {
+		return &restoreKeyCandidate{"environment", "ENCRYPTION_KEY", legacyDeriveKey(v)}, nil
+	}
+	paths := []string{}
+	if p := os.Getenv("ENCRYPTION_KEY_FILE"); p != "" {
+		b, err := os.ReadFile(p) // #nosec G304 G703 -- operator-supplied ENCRYPTION_KEY_FILE
+		if err != nil {
+			return nil, fmt.Errorf("ENCRYPTION_KEY_FILE: %w", err)
+		}
+		return &restoreKeyCandidate{"environment", "ENCRYPTION_KEY_FILE", keyFromFileContent(b)}, nil
+	}
+	if dbPath != "" {
+		paths = append(paths, serviceEncryptionKeyPath(dbPath), dbPath+".key")
+	}
+	for _, p := range paths {
+		b, err := os.ReadFile(p) // #nosec G304 -- key file in the data directory being restored
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		dec, err := decodeEncryptionKeyFile(b)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", p, err)
+		}
+		return &restoreKeyCandidate{"data_dir", p, keyFromFileContent(dec)}, nil
+	}
+	return nil, nil
+}
+
+// checkBackup unpacks and verifies a backup in dir. rep is filled in as far as it got.
+func checkBackup(file string, ids []age.Identity, dir string, own *restoreKeyCandidate, rep *restoreReport) (extracted, error) {
+	for _, k := range []string{"decrypt", "manifest", "sha256", "integrity", "audit_links", "audit_head", "audit_entries"} {
+		rep.Checks[k] = checkNotChecked
+	}
+	fail := func(check string, err error) error {
+		if check != "" {
+			rep.Checks[check] = checkFailed
+		}
+		return err
+	}
+	x, err := unpackBackup(file, ids, dir)
+	if len(x.ManifestRaw) > 0 {
+		rep.ManifestSHA256 = sha256Hex(string(x.ManifestRaw))
+	}
+	if x.manifestSeen {
+		m := x.Manifest
+		rep.Backup, rep.Checks["manifest"] = &m, checkOK
+	}
+	if err != nil {
+		return x, fail(x.FailedCheck, err)
+	}
+	rep.Checks["decrypt"] = checkOK
+	if x.DBSHA256 != x.Manifest.DBSHA256 {
+		return x, fail("sha256", errors.New("the database does not match the SHA-256 in its manifest"))
+	}
+	rep.Checks["sha256"] = checkOK
+
+	// The key: the one in the backup, or the operator's own. A key that belongs to another
+	// installation must be found now, not after the disaster.
+	key := x.Key
+	rep.EncryptionKey = "not_available"
+	if len(key) > 0 {
+		rep.EncryptionKey = "bundled"
+		if encryptionKeyID(key) != x.Manifest.KeyID {
+			rep.EncryptionKey = "mismatch"
+			return x, errors.New("the encryption key inside the backup is not the one its secrets were encrypted with")
+		}
+	}
+	if own != nil {
+		switch match := encryptionKeyID(own.key) == x.Manifest.KeyID; {
+		case match && len(key) == 0:
+			key, rep.EncryptionKey = own.key, own.source
+		case !match && own.source == "environment":
+			rep.EncryptionKey = "mismatch"
+			return x, fmt.Errorf("the key in %s does not belong to this backup: the stored passwords and keys could not be decrypted with it", own.name)
+		}
+	}
+
+	d, err := sql.Open("sqlite", x.DBPath)
+	if err != nil {
+		return x, fail("integrity", err)
+	}
+	defer d.Close()
+	d.SetMaxOpenConns(1)
+	var res string
+	if err := d.QueryRow(`PRAGMA integrity_check(1)`).Scan(&res); err != nil {
+		return x, fail("integrity", err)
+	}
+	if res != "ok" {
+		return x, fail("integrity", fmt.Errorf("SQLite reports a damaged database: %s", truncateStr(res, 200)))
+	}
+	rep.Checks["integrity"] = checkOK
+
+	head, err := auditHeadOf(d)
+	if err != nil {
+		return x, fail("audit_head", err)
+	}
+	if head != x.Manifest.Audit {
+		return x, fail("audit_head", errors.New("the audit log does not end where the manifest says"))
+	}
+	rep.Checks["audit_head"] = checkOK
+	// Links and unkeyed hashes first, so a failure is attributed to the right check.
+	links := verifyAuditChainIn(d, nil)
+	if !links.OK {
+		return x, fail("audit_links", fmt.Errorf("the audit log is broken at entry %d: %s", links.BrokenAt, links.Reason))
+	}
+	rep.Checks["audit_links"], rep.KeyedEntries = checkOK, links.Keyed
+	if len(key) == 0 {
+		if links.Keyed == 0 {
+			rep.Checks["audit_entries"] = checkOK // only unkeyed hashes, all checked above
+		} else {
+			rep.Note = fmt.Sprintf("The content of %d audit entries was not checked, because the encryption key is not available here. Set ENCRYPTION_KEY or ENCRYPTION_KEY_FILE to check it, and to prove that the key you keep belongs to this backup.", links.Keyed)
+		}
+		return x, d.Close()
+	}
+	if full := verifyAuditChainIn(d, key); !full.OK {
+		return x, fail("audit_entries", fmt.Errorf("the audit log is broken at entry %d: %s", full.BrokenAt, full.Reason))
+	}
+	rep.Checks["audit_entries"] = checkOK
+	return x, d.Close()
+}
+
+func newRestoreReport(file string) *restoreReport {
+	return &restoreReport{TestedAt: nowRFC(), WRMVersion: AppVersion, File: filepath.Base(file), Checks: map[string]string{}, EncryptionKey: "not_available"}
+}
+
+// removeOnInterrupt deletes the plaintext work directory when the operator stops the command.
+func removeOnInterrupt(dir string) (stop func()) {
+	ch := make(chan os.Signal, 1)
+	done := make(chan struct{})
+	signal.Notify(ch, os.Interrupt, syscall.SIGTERM)
+	go func() {
+		select {
+		case <-ch:
+			os.RemoveAll(dir)
+			os.Exit(130)
+		case <-done:
+		}
+	}()
+	return func() { signal.Stop(ch); close(done) }
+}
+
+// runRestoreTestCLI checks a backup in a temporary directory and prints the report. The exit
+// code is 0 only when every check that could be made passed.
+func runRestoreTestCLI(file, identity, workDir string, stdout, stderr io.Writer) int {
+	start := time.Now()
+	rep := newRestoreReport(file)
+	err := func() error {
+		ids, err := readAgeIdentities(identity)
+		if err != nil {
+			return err
+		}
+		own, err := operatorKey("")
+		if err != nil {
+			return err
+		}
+		dir, err := newPrivateTempDir(workDir, ".wrm-restore-test-") // "" = the system's temporary directory
+		if err != nil {
+			return err
+		}
+		defer removeOnInterrupt(dir)()
+		defer func() {
+			if rerr := os.RemoveAll(dir); rerr != nil {
+				fmt.Fprintf(stderr, "WARNING: delete %s yourself, it holds a readable copy of the database: %v\n", dir, rerr)
+			}
+		}()
+		_, err = checkBackup(file, ids, dir, own, rep)
+		return err
+	}()
+	rep.OK = err == nil
+	if err != nil {
+		rep.Error = err.Error()
+	}
+	rep.DurationMS = time.Since(start).Milliseconds()
+	enc := json.NewEncoder(stdout)
+	enc.SetIndent("", "  ")
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(rep); err != nil {
+		fmt.Fprintln(stderr, err)
+		return 1
+	}
+	if !rep.OK {
+		fmt.Fprintln(stderr, "restore test FAILED: "+rep.Error)
+		return 1
+	}
+	return 0
+}
+
+// databaseInUse reports whether a WRM (or anything else) works with the database: a fresh
+// server heartbeat, which also covers another host or container on shared storage, or an open
+// connection. Leaving WAL mode needs the file exclusively, so it fails while any process
+// has it open, even an idle one; when it succeeds it also folds the write-ahead log into the
+// file, so the old copy that -force keeps is complete.
+func databaseInUse(path string) (string, error) {
+	if _, err := os.Stat(path); err != nil {
+		if os.IsNotExist(err) {
+			return "", nil
+		}
+		return "", err
+	}
+	d, err := sql.Open("sqlite", migrationDSN(path))
+	if err != nil {
+		return "", err
+	}
+	defer d.Close()
+	d.SetMaxOpenConns(1)
+	classify := func(err error) (string, error) {
+		var se *sqlite.Error
+		if errors.As(err, &se) {
+			switch se.Code() & 0xff {
+			case 5, 6: // SQLITE_BUSY, SQLITE_LOCKED
+				return "another process has it open", nil
+			case 11, 26: // SQLITE_CORRUPT, SQLITE_NOTADB: a damaged file is a reason to restore
+				return "", nil
+			}
+		}
+		return "", err
+	}
+	var mode string
+	if err := d.QueryRow(`PRAGMA journal_mode`).Scan(&mode); err != nil {
+		return classify(err)
+	}
+	var at, host string
+	var pid int
+	switch err := d.QueryRow(`SELECT at, host, pid FROM server_heartbeat WHERE id=1`).Scan(&at, &host, &pid); {
+	case err == nil:
+		if ts, ok := parseTS(at); ok && time.Since(ts) < time.Minute && time.Since(ts) > -time.Minute {
+			return fmt.Sprintf("WRM on %s, process %d, was active less than a minute ago", host, pid), nil
+		}
+	case errors.Is(err, sql.ErrNoRows) || strings.Contains(err.Error(), "no such table"):
+	default:
+		return classify(err)
+	}
+	if strings.EqualFold(mode, "wal") {
+		if err := d.QueryRow(`PRAGMA journal_mode=DELETE`).Scan(&mode); err != nil {
+			return classify(err)
+		}
+		if strings.EqualFold(mode, "wal") {
+			return "another process has it open", nil
+		}
+		return "", nil
+	}
+	if _, err := d.Exec(`BEGIN EXCLUSIVE`); err != nil {
+		return classify(err)
+	}
+	_, err = d.Exec(`ROLLBACK`)
+	return "", err
+}
+
+// restoreTargetDB is the database file inside the data directory.
+func restoreTargetDB(dataDir string) string {
+	if p := os.Getenv("DB_PATH"); p != "" && !strings.ContainsAny(p, "?#") && sameCleanPath(filepath.Dir(p), dataDir) {
+		return p
+	}
+	return filepath.Join(dataDir, backupDBName)
+}
+
+func runRestoreCLI(file, identity, dataDir string, force bool, stdout, stderr io.Writer) int {
+	if err := restoreDatabase(file, identity, dataDir, force, stdout); err != nil {
+		fmt.Fprintln(stderr, "restore failed: "+err.Error())
+		fmt.Fprintln(stderr, "The existing data was not changed.")
+		return 1
+	}
+	return 0
+}
+
+func restoreDatabase(file, identity, dataDir string, force bool, stdout io.Writer) error {
+	if dataDir == "" {
+		return errors.New("-data-dir DIR is required: the directory WRM keeps its database in")
+	}
+	dataDir, err := filepath.Abs(dataDir)
+	if err != nil {
+		return err
+	}
+	ids, err := readAgeIdentities(identity)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(dataDir, 0o700); err != nil { // #nosec G703 -- files of the data directory the operator named with -data-dir
+		return err
+	}
+	target := restoreTargetDB(dataDir)
+	exists := false
+	if _, err := os.Lstat(target); err == nil {
+		exists = true
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+	if exists && !force {
+		return fmt.Errorf("%s already exists; add -force to replace it (the old one is kept next to it)", target)
+	}
+	inUse := func() error {
+		by, err := databaseInUse(target)
+		if err != nil {
+			return fmt.Errorf("cannot tell whether %s is in use: %w", target, err)
+		}
+		if by != "" {
+			return fmt.Errorf("%s is in use (%s); stop WRM, wait a minute and try again", target, by)
+		}
+		return nil
+	}
+	if err := inUse(); err != nil {
+		return err
+	}
+	own, err := operatorKey(target)
+	if err != nil {
+		return err
+	}
+	dir, err := newPrivateTempDir(dataDir, backupTempPrefix("restore", target))
+	if err != nil {
+		return err
+	}
+	stopWatching := removeOnInterrupt(dir)
+	defer func() { stopWatching() }()
+	defer os.RemoveAll(dir)
+
+	rep := newRestoreReport(file)
+	x, err := checkBackup(file, ids, dir, own, rep)
+	if err != nil {
+		return err
+	}
+	foreignKeyFile := own != nil && own.source == "data_dir" && encryptionKeyID(own.key) != x.Manifest.KeyID
+	if foreignKeyFile && !force {
+		return fmt.Errorf("the key file %s belongs to another installation, so the restored passwords and keys could not be decrypted with it; put the right key there, or add -force", own.name)
+	}
+
+	// Everything is checked. Swap the files; the old ones stay with a suffix.
+	if err := inUse(); err != nil { // WRM may have been started meanwhile
+		return err
+	}
+	stopWatching() // from here an interrupt must not leave the directory without a database
+	stopWatching = func() {}
+	signal.Ignore(os.Interrupt, syscall.SIGTERM)
+	defer signal.Reset(os.Interrupt, syscall.SIGTERM)
+	stamp := ".before-restore-" + time.Now().UTC().Format("20060102T150405Z")
+	var undo []func()
+	rollback := func(err error) error {
+		for i := len(undo) - 1; i >= 0; i-- {
+			undo[i]()
+		}
+		return err
+	}
+	setAside := func(p string) error {
+		if err := os.Rename(p, p+stamp); err != nil { // #nosec G703 -- files of the data directory the operator named with -data-dir
+			if os.IsNotExist(err) {
+				return nil
+			}
+			return err
+		}
+		undo = append(undo, func() { os.Rename(p+stamp, p) }) // #nosec G703 -- files of the data directory the operator named with -data-dir
+		return nil
+	}
+	// A write-ahead log of the old database must never be applied to the new one.
+	for _, p := range []string{target, target + "-wal", target + "-shm", target + "-journal"} {
+		if err := setAside(p); err != nil {
+			return rollback(err)
+		}
+	}
+	keyPath := ""
+	if len(x.Key) > 0 && (own == nil || encryptionKeyID(own.key) != x.Manifest.KeyID) {
+		keyPath = target + ".key"
+		if own != nil && own.source == "data_dir" {
+			keyPath = own.name
+			if err := setAside(keyPath); err != nil {
+				return rollback(err)
+			}
+		}
+		data, err := encodeEncryptionKeyFile([]byte(hex.EncodeToString(x.Key)+"\n"), runtime.GOOS == "windows" && os.Getenv("ENCRYPTION_KEY_DPAPI") == "1")
+		if err != nil {
+			return rollback(err)
+		}
+		tmp := filepath.Join(dir, backupKeyName)
+		if err := os.WriteFile(tmp, data, 0o600); err != nil { // #nosec G703 -- files of the data directory the operator named with -data-dir
+			return rollback(err)
+		}
+		matchOwner(tmp, dataDir)
+		if err := os.Rename(tmp, keyPath); err != nil { // #nosec G703 -- files of the data directory the operator named with -data-dir
+			return rollback(err)
+		}
+		undo = append(undo, func() { os.Remove(keyPath) }) // #nosec G703 -- files of the data directory the operator named with -data-dir
+	}
+	matchOwner(x.DBPath, dataDir)
+	if err := os.Rename(x.DBPath, target); err != nil { // #nosec G703 -- files of the data directory the operator named with -data-dir
+		return rollback(err)
+	}
+
+	fmt.Fprintf(stdout, "Restored %s\n  backup made:  %s by WRM %s\n  database:     SHA-256 and SQLite integrity ok\n", target, x.Manifest.CreatedAt, x.Manifest.WRMVersion)
+	if rep.Checks["audit_entries"] == checkOK {
+		fmt.Fprintf(stdout, "  audit log:    complete, %d entries checked\n", x.Manifest.Audit.Rows)
+	} else {
+		fmt.Fprintf(stdout, "  audit log:    links, entry count and last hash ok; the content of %d entries was NOT checked (no encryption key)\n", rep.KeyedEntries)
+	}
+	if exists {
+		fmt.Fprintf(stdout, "  old database: kept as %s; delete it when you no longer need it\n", target+stamp)
+	}
+	switch {
+	case keyPath != "":
+		fmt.Fprintf(stdout, "  key:          written to %s\n", keyPath)
+	case foreignKeyFile || rep.EncryptionKey == "not_available":
+		fmt.Fprintf(stdout, "\nIMPORTANT: the encryption key of this backup is not here. Before you start WRM, put your copy of the key in\n%s (or set ENCRYPTION_KEY / ENCRYPTION_KEY_FILE). Without it the stored passwords and keys stay unreadable.\n", target+".key")
+	}
+	fmt.Fprintln(stdout, "\nStart WRM, sign in and check Admin → Security.")
+	return nil
+}

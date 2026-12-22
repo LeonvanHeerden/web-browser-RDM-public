@@ -188,7 +188,11 @@ func auditHash(prev, ts string, userID int, username, ip, action, target, detail
 // installation's encryption key. A copied database (or SQL write access) can no longer
 // recompute the chain without the key. The "h2:" prefix keeps old chains verifiable.
 func auditHashKeyed(prev, ts string, userID int, username, ip, action, target, details string, connID, sessionID int) string {
-	material := append(append([]byte{}, encryptionKey...), []byte("wrm-audit-chain")...)
+	return auditHashKeyedWith(encryptionKey, prev, ts, userID, username, ip, action, target, details, connID, sessionID)
+}
+
+func auditHashKeyedWith(encKey []byte, prev, ts string, userID int, username, ip, action, target, details string, connID, sessionID int) string {
+	material := append(append([]byte{}, encKey...), []byte("wrm-audit-chain")...)
 	key := sha256.Sum256(material)
 	mac := hmac.New(sha256.New, key[:])
 	b, _ := json.Marshal([]interface{}{prev, ts, userID, username, ip, action, target, details, connID, sessionID})
@@ -400,15 +404,22 @@ type auditVerifyResult struct {
 	FirstID  int    `json:"first_id"`
 	LastID   int    `json:"last_id"`
 	Unsigned int    `json:"unsigned"` // entries written without a hash (before v10.1)
+	Keyed    int    `json:"-"`        // entries whose hash needs the installation's encryption key
+	Head     string `json:"-"`        // hash of the last entry
 	BrokenAt int    `json:"broken_at,omitempty"`
 	Reason   string `json:"reason,omitempty"`
 }
 
 // verifyAuditChain recomputes every hash. The oldest remaining entry is accepted as the
 // start of the chain (older entries may have been removed by the retention job).
-func verifyAuditChain() auditVerifyResult {
+func verifyAuditChain() auditVerifyResult { return verifyAuditChainIn(db, encryptionKey) }
+
+// verifyAuditChainIn checks the chain of any database (a restored backup). Without a key the
+// links between all entries and the older, unkeyed hashes are still checked; the caller must
+// say that the Keyed entries themselves were not.
+func verifyAuditChainIn(d *sql.DB, encKey []byte) auditVerifyResult {
 	res := auditVerifyResult{OK: true}
-	rows, err := db.Query(`SELECT id, ts, user_id, username, ip, action, target, details, conn_id, session_id, prev_hash, hash
+	rows, err := d.Query(`SELECT id, ts, user_id, username, ip, action, target, details, conn_id, session_id, prev_hash, hash
 		FROM audit_log ORDER BY id`)
 	if err != nil {
 		return auditVerifyResult{Reason: err.Error()}
@@ -438,7 +449,11 @@ func verifyAuditChain() auditVerifyResult {
 		}
 		want := auditHash(prev, ts, int(uid.Int64), username, ip, action, target, details, int(cid.Int64), int(sid.Int64))
 		if strings.HasPrefix(h, "h2:") {
-			want = auditHashKeyed(prev, ts, int(uid.Int64), username, ip, action, target, details, int(cid.Int64), int(sid.Int64))
+			res.Keyed++
+			want = h
+			if len(encKey) > 0 {
+				want = auditHashKeyedWith(encKey, prev, ts, int(uid.Int64), username, ip, action, target, details, int(cid.Int64), int(sid.Int64))
+			}
 		}
 		if want != h {
 			res.OK, res.BrokenAt, res.Reason = false, id, "this entry was changed"
@@ -447,7 +462,10 @@ func verifyAuditChain() auditVerifyResult {
 		started = true
 		prevHash = h
 		res.Checked++
-		res.LastID = id
+		res.LastID, res.Head = id, h
+	}
+	if err := rows.Err(); err != nil {
+		return auditVerifyResult{Reason: err.Error()}
 	}
 	if res.OK && res.Unsigned > 0 {
 		res.Reason = "entries without a hash were added after the chain started (written by an older WRM version?)"

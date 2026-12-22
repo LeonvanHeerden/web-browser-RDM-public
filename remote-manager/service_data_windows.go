@@ -169,3 +169,7 @@ func dataPermissionIssue(paths []string) string {
 	}
 	return strings.Join(issues, "; ")
 }
+
+// matchOwner does nothing on Windows: files made inside the data directory inherit its
+// access list.
+func matchOwner(path, dir string) {}
