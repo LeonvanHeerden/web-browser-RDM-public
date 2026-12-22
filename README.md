@@ -13,12 +13,16 @@
 
 Manage **SSH terminals, SFTP / FTP / FTPS files and RDP / VNC desktops**, Git service comparison and deployment, jump hosts, proxies, tunnels, BMC and serial consoles, keys and credentials, inventory imports, server-to-server transfers, notifications and collaboration with voice. AI tools can inspect logs and services, diagnose problems, run permitted commands and propose file changes with read-only, approval or limited automatic modes. WRM also provides sharing roles, 2FA, audit logs and session recordings. Run WRM as one self-hosted binary, a Docker container or a Linux AppImage.
 
-**Current version: v14.46.0** · [Download](https://github.com/vedranius/web-browser-RDM-public/releases/latest) · [Release notes](RELEASE_NOTES.md) · [Changelog](CHANGELOG.md) · [Wiki](https://github.com/vedranius/web-browser-RDM-public/wiki) · [Security](SECURITY.md) · [Architecture](ARCHITECTURE.md) · [For organisations](docs/WRM-FOR-ORGANISATIONS.md)
+**Current version: v14.47.0** · [Download](https://github.com/vedranius/web-browser-RDM-public/releases/latest) · [Release notes](RELEASE_NOTES.md) · [Changelog](CHANGELOG.md) · [Wiki](https://github.com/vedranius/web-browser-RDM-public/wiki) · [Security](SECURITY.md) · [Architecture](ARCHITECTURE.md) · [For organisations](docs/WRM-FOR-ORGANISATIONS.md)
 
 <p align="center">
   <a href="docs/video/wrm-pro-overview.mp4"><img src="docs/video/wrm-pro-overview.jpg" alt="WRM PRO overview video (1:45): terminals, files, monitoring, logs, chains, security, keys and themes" width="720"></a>
   <br><sub>▶ <a href="docs/video/wrm-pro-overview.mp4">Watch the 1:45 overview</a>, recorded in a simulated demo installation with invented servers and data. Music is original and generated for this video.</sub>
 </p>
+
+## What's new in v14.47.0
+
+**Just-in-time access for people (access platform plan A1).** An administrator can require an approved, time-limited request before a person uses chosen connections: rules cover a connection, a folder subtree or a tag (such as `env:prod`), choose approvers (operators, administrators or teams), maximum and default minutes, whether a reason is required and whether the connection owner is covered too. **Off by default** (`jit_enabled=0`), so an upgrade changes nothing until it is turned on. Protected connections show a lock in the tree; requesting access asks for duration, reason and an optional ticket. Approvers see waiting requests in the approvals inbox (`/?access=<id>`), with the requester's recent requests; nobody can approve their own request, also not an administrator, and approval, revocation and rule changes use step-up when it is enabled. Active grants show a countdown in the account menu. A 30-second loop expires grants, warns 10 minutes before and closes only the terminals, desktops, file sessions, tunnels and AI sessions opened under that grant; revocation closes them at once. A break-glass administrator may bypass a protected connection only with a reason, audited as `access.break_glass` with a security alert and administrator notification. Lockdown refuses new requests and approvals. Business and Enterprise posture adds `jit_production` (production-tagged connections not covered by a rule).
 
 ## What's new in v14.46.0
 
@@ -35,10 +39,6 @@ Manage **SSH terminals, SFTP / FTP / FTPS files and RDP / VNC desktops**, Git se
 ## What's new in v14.43.0
 
 **Addon App ports below 1024 and a single port.** `addon_app_ports` and `WRM_ADDON_APP_PORTS` now accept a single port (for example `84`, the same as `84-84`) or a range (`84-85`) from 1 to 65535; the default and empty behavior are unchanged. A range containing WRM's own listener port is refused with that port named. If a port cannot be opened, the app instance shows which port and why (for example no permission below 1024 on Linux or already in use) while WRM keeps running; Linux services need `AmbientCapabilities=CAP_NET_BIND_SERVICE` for ports below 1024, each open instance uses one port, and browsers block some low ports (such as 87 and 95). Local addons still never dial target ports below 1024.
-
-## What's new in v14.42.0
-
-**WinRM only to a verified server.** PowerShell remoting for AI and MCP on Windows now recommends **HTTPS 5986**: verify the certificate against a trusted CA, or press **🔐 Fetch certificate** in the RDP connection and pin its SHA-256 key (trust on first use, audited). Plain HTTP and unverified HTTPS still work for existing connections, with a red warning for domain accounts, and **WinRM only over verified HTTPS** (`winrm_require_tls`, forced at Business and Enterprise) refuses them so an NTLM answer never goes to an impostor. The security posture page counts the connections that still use an unverified transport.
 
 ## 📜 License: free for personal use and as a work tool in companies
 

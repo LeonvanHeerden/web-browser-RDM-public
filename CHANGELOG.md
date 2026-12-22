@@ -1,4 +1,4 @@
-## [Unreleased]
+## [14.47.0] - 2026-12-22
 
 Plan A1 of `docs/ACCESS-PLATFORM-PLAN-2026-12.md`: just-in-time access for people (request, approval, expiry, revoke).
 
