@@ -20,6 +20,12 @@ Pick it at the first start, with `wrm -security-level …`, or here (WRM shows t
 ## Posture
 The page lists every setting that is weaker than the level asks (a **deviation**) with *Fix*. A deviation you keep on purpose needs a note, which is audited. The Overview tab shows security warnings too (no HTTPS, open registration, administrators without 2FA…).
 
+## HTTPS and plain HTTP
+- When WRM listens on a non-loopback address without TLS, the posture page shows a **critical** item with **Use a self-signed certificate**: it writes `HTTPS_SELF_SIGNED=1` and `HTTPS_SELF_SIGNED_HOSTS` to the service environment file and asks for a restart. Configure `HTTPS_CERT_FILE` and `HTTPS_KEY_FILE`, or put WRM behind an HTTPS reverse proxy with `WRM_TRUSTED_PROXIES`.
+- With `require_https` on (Business and Enterprise force it), plain HTTP requests from other computers get a redirect page to `https://`, and API, MCP, OAuth and WebSocket calls get a JSON 403; `/api/health` and `/healthz` stay reachable for health checks, and localhost stays available.
+- On first start over plain HTTP on a non-loopback listener, the first-run screen offers self-signed HTTPS (restart WRM once after setup). App instances on their own port over plain HTTP show a warning in the app dialog: enable HTTPS or use **App domain** behind an HTTPS reverse proxy.
+
+
 ## Good practice
 - Run WRM behind HTTPS (built-in certificate or a reverse proxy).
 - Back up the database **and** `remote_manager.db.key` separately.

@@ -1,13 +1,29 @@
-## Web Remote Manager PRO v14.43.0 - Addon App ports below 1024 and a single port
+## Web Remote Manager PRO v14.44.0 - HTTPS posture and enforcement
 
 ### Added
+
+- **One-click self-signed HTTPS:** **Admin → Security → Security posture** now marks plain HTTP on a non-loopback listener as critical at every level. **Use a self-signed certificate** writes `HTTPS_SELF_SIGNED=1` and the current host into the service environment file, audits it and asks for a restart; existing service variables are kept.
+- **First-run HTTPS offer:** when WRM is first opened over plain HTTP on a non-loopback listener, the first-run screen offers to serve HTTPS with a self-signed certificate.
+- **`require_https` covers every request:** plain HTTP from non-loopback addresses gets a redirect page to HTTPS for browser pages and a JSON 403 for API, MCP, OAuth and WebSocket calls; `/api/health` and `/healthz` remain available. Loopback and trusted HTTPS proxies keep working.
+- **Addon apps:** the app dialog warns when an app runs on its own port over plain HTTP and recommends HTTPS or App domain behind an HTTPS reverse proxy.
+- No database migration or new setting; existing `HTTPS_CERT_FILE` / `HTTPS_KEY_FILE` setups are unchanged.
+
+### Upgrade
+
+Use WRM's update action or replace the executable/container with the matching [v14.44.0](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.44.0) download. See [UPGRADING](docs/UPGRADING.md): if WRM listens on a non-loopback address over plain HTTP, the posture page shows a critical item with a one-click self-signed fix (restart required).
+
+[Full changelog](CHANGELOG.md)
+
+## Included from v14.43.0 - Addon App ports below 1024 and a single port
+
+#### Added
 
 - **One port or a range from 1 to 65535:** `addon_app_ports` and `WRM_ADDON_APP_PORTS` now accept a single port (for example `84`, the same as `84-84`) or a range (`84-85`). The default `18780-18879` and empty (port mode off) are unchanged; other port-range settings still accept only 1024-65535.
 - **Clear answers when a port cannot be used:** a range or single port containing WRM's own listener port is refused with that port named. If a port cannot be opened, the app instance shows which port and why (for example `Port 84 is not available: WRM does not have permission to use ports below 1024 (CAP_NET_BIND_SERVICE)` or `... already in use`), and WRM keeps running. A range still tries its other ports.
 - Each open app instance uses one port; local app instances never dial target ports below 1024. On Linux, a service that uses ports below 1024 needs `AmbientCapabilities=CAP_NET_BIND_SERVICE`; browsers block some low ports (for example 87 and 95).
 - No database migration or setting change; UI text, help and documentation updated.
 
-### Upgrade
+#### Upgrade
 
 Use WRM's update action or replace the executable/container with the matching [v14.43.0](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.43.0) download. See [UPGRADING](docs/UPGRADING.md).
 

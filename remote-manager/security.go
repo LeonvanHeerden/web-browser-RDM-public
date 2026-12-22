@@ -671,6 +671,7 @@ func bodyLimitFor(path string) int64 {
 // that present a bearer token. Everything else under /api/ and /ws/ needs a signed-in
 // session, so a handler that forgets requireAuth is refused instead of exposed.
 var publicAPIPaths = []string{
+	"/api/health",
 	"/api/version",
 	"/api/auth/config",
 	"/api/auth/register",

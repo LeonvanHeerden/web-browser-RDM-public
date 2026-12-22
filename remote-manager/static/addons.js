@@ -432,6 +432,7 @@ Object.assign(LANGS.en, {
   app_cfg_rotate_q: 'Rotate the key WRM sends to this app? The app must accept the new key.',
   app_cfg_rotated: 'The instance key was rotated',
   app_cfg_saved: 'Saved',
+  app_cfg_https_warn: 'This app opens on its own port over plain HTTP. Anyone on the network path can read its cookies and data: enable HTTPS (HTTPS_SELF_SIGNED=1 or a certificate), or use App domain behind an HTTPS reverse proxy.',
   app_no_conf: 'An administrator has not picked the server of this app yet (Settings → Addons → Instances → Server).',
   app_no_inst: 'There is no instance of this app yet. An administrator adds one in Settings → Addons.',
   app_stepup: 'This change needs a fresh confirmation in WRM.',
@@ -517,6 +518,7 @@ Object.assign(LANGS.hr, {
   app_cfg_rotate_q: 'Zamijeniti ključ koji WRM šalje ovoj aplikaciji? Aplikacija mora prihvatiti novi ključ.',
   app_cfg_rotated: 'Ključ instance je zamijenjen',
   app_cfg_saved: 'Spremljeno',
+  app_cfg_https_warn: 'Ova aplikacija otvara se na vlastitom portu preko obi\u010dnog HTTP-a. Svatko na putu mre\u017ee mo\u017ee \u010ditati njezine kola\u010di\u0107e i podatke: uklju\u010di HTTPS (HTTPS_SELF_SIGNED=1 ili certifikat) ili koristi Domena aplikacija iza HTTPS reverse proxyja.',
   app_no_conf: 'Administrator još nije odabrao server ove aplikacije (Postavke → Dodaci → Instance → Server).',
   app_no_inst: 'Ova aplikacija još nema instancu. Administrator je dodaje u Postavke → Dodaci.',
   app_stepup: 'Ova promjena traži novu potvrdu u WRM-u.',
@@ -1952,6 +1954,7 @@ wrm -addon-dev ./my-addon</pre></div>
     m.innerHTML = `<div class="modal" style="width:560px;max-width:calc(calc(100vw / var(--uiz, 1)) - 32px);max-height:calc(calc(100vh / var(--uiz, 1)) - 32px);overflow:auto;">
       <h3>⚙ ${esc(tf('app_cfg_t', {name: a.name, instance: inst ? inst.name : '#' + iid}))}</h3>
       <div class="hint-box">${esc(tf(d.local ? 'app_cfg_d_local' : 'app_cfg_d', {port: d.port}))}</div>
+      ${d.port_plain_http ? `<div class="hint-box warn" style="margin-top:6px;">${esc(t('app_cfg_https_warn'))}</div>` : ''}
       <div id="app-cfg-jobs"></div>
       ${d.push ? `<div class="setting-desc" style="margin-top:6px;">${esc(tf('app_push', {status: d.push.status, n: d.push.servers, at: fmtTime(d.push.at)}))}</div>` : ''}
       ${lab(t(localOpt ? 'app_cfg_conn_any' : 'app_cfg_conn'))}<select id="app-cfg-conn" style="${fld}">${opts}</select>${ownerBox}

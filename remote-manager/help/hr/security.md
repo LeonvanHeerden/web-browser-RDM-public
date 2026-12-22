@@ -20,6 +20,12 @@ Odaberite je pri prvom pokretanju, s `wrm -security-level …` ili ovdje (WRM po
 ## Stanje
 Stranica navodi svaku postavku slabiju od onoga što razina traži (**odstupanje**) s gumbom *Popravi*. Odstupanje koje namjerno zadržite traži bilješku, koja se bilježi u revizijski zapis. Kartica Pregled također pokazuje sigurnosna upozorenja (nema HTTPS-a, otvorena registracija, administratori bez 2FA…).
 
+## HTTPS i obični HTTP
+- Kad WRM sluša na ne-loopback adresi bez TLS-a, stranica stanja prikazuje **kritičnu** stavku s gumbom **Koristi samopotpisani certifikat**: upisuje `HTTPS_SELF_SIGNED=1` i `HTTPS_SELF_SIGNED_HOSTS` u datoteku okruženja servisa i traži ponovno pokretanje. Postavi `HTTPS_CERT_FILE` i `HTTPS_KEY_FILE` ili stavi WRM iza HTTPS reverse proxyja s `WRM_TRUSTED_PROXIES`.
+- Uz uključen `require_https` (Tvrtka i Enterprise ga nameću), obični HTTP zahtjevi s drugih računala dobivaju stranicu preusmjeravanja na `https://`, a API, MCP, OAuth i WebSocket pozivi JSON 403; `/api/health` i `/healthz` ostaju dostupni za provjeru zdravlja, kao i localhost.
+- Pri prvom pokretanju preko običnog HTTP-a na ne-loopback listeneru prvi ekran nudi samopotpisani HTTPS (nakon postavljanja jednom ponovno pokreni WRM). Instance aplikacija na vlastitom portu preko običnog HTTP-a prikazuju upozorenje u dijalogu aplikacije: uključi HTTPS ili koristi **Domena aplikacija** iza HTTPS reverse proxyja.
+
+
 ## Dobra praksa
 - Pokrenite WRM iza HTTPS-a (ugrađeni certifikat ili reverse proxy).
 - Radite sigurnosnu kopiju baze **i** `remote_manager.db.key` odvojeno.

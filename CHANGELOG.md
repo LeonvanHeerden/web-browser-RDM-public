@@ -1,3 +1,17 @@
+## [14.44.0] - 2026-12-22
+
+P4 of `docs/SECURITY-PLAN-2026-12.md`: HTTPS posture and enforcement.
+
+### Added
+- **HTTPS posture and one-click self-signed fix:** Admin → Security posture now grades plain HTTP on the WRM listener as critical when the listener is not loopback and no certificate is configured. **Use a self-signed certificate** writes `HTTPS_SELF_SIGNED=1` and `HTTPS_SELF_SIGNED_HOSTS` (current request host and host name) into the service environment file (`-env-file` on Windows; `<data dir>/<service>.env` on Unix), removes stale `HTTPS_CERT_FILE` / `HTTPS_KEY_FILE` entries, audits `system.https_self_signed_configured`, and asks for a WRM restart. No privilege is raised and existing service variables are preserved.
+- **First-run HTTPS offer:** when the first administrator opens a non-loopback plain HTTP listener without TLS, the first-run screen offers to enable self-signed HTTPS; the registration request writes the same service environment variables and the browser shows a restart note.
+- **Full `require_https` enforcement:** plain HTTP from non-loopback addresses is refused at the router boundary on every path when `require_https` is on (forced by Business and Enterprise): API and MCP/OAuth/WebSocket calls get a JSON 403, browser pages get a 308 redirect page explaining the fix and linking to `https://`, while `/api/health` and `/healthz` stay available for monitoring. Loopback and HTTPS through trusted proxies are unchanged.
+- **Addon app warning:** the app instance dialog shows a warning when an app uses its own port over plain HTTP and recommends HTTPS or App domain behind an HTTPS reverse proxy.
+- Help `security` (en/hr), README, `SECURITY.md`, `docs/UPGRADING.md` and the security plan status updated; version 14.44.0.
+
+### Tests
+- `remote-manager/v1444_https_test.go`: plain HTTP browser redirect and API refusal for non-loopback `require_https`, health exceptions and loopback allowance, posture `https_listener` critical finding with `LISTEN_ADDR=0.0.0.0`, one-click self-signed environment update preserving existing entries, first-run HTTPS offer and listener detection.
+
 ## [14.43.0] - 2026-12-22
 
 ### Added

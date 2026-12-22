@@ -1048,7 +1048,8 @@ func addonAppHandler(w http.ResponseWriter, r *http.Request, userID int, admin, 
 	switch {
 	case action == "" && r.Method == http.MethodGet:
 		out := map[string]interface{}{"configured": conf.Configured(), "local": conf.Local, "role": addonAppRole(conf, userID), "step_up_hours": conf.StepUpHours,
-			"websocket": rec.App.WebSocket, "identity": rec.App.Identity, "port": rec.App.Port, "manage": manage}
+			"websocket": rec.App.WebSocket, "identity": rec.App.Identity, "port": rec.App.Port, "manage": manage,
+			"port_plain_http": addonAppDomain() == "" && appTLSCertFile == ""}
 		if conf.ConnID > 0 {
 			if c, err := loadConnectionRaw(conf.ConnID); err == nil {
 				out["conn_name"] = c.Name

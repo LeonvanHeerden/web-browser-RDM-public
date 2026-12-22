@@ -541,6 +541,7 @@ func apiAuthConfigHandler(w http.ResponseWriter, r *http.Request) {
 		// The first-run screen offers the security level (preselected when -security-level chose one).
 		out["security_level"], out["security_level_fixed"] = securityLevel(), levelChosen() || settingLocked("security_level")
 		out["secure_transport"] = secureTransport(r)
+		out["https_self_signed_offer"] = httpsSelfSignedOffer(r, true)
 		out["setup_code_required"] = setupCodeRequired(r)
 	}
 	if msg := signInTransportError(r); msg != "" {
@@ -572,6 +573,7 @@ func apiAuthRegisterHandler(w http.ResponseWriter, r *http.Request) {
 		SecurityLevel string `json:"security_level"`
 		Email         string `json:"email"`
 		SetupCode     string `json:"setup_code"`
+		SelfSignedTLS bool   `json:"https_self_signed"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
 		jsonError(w, "Bad JSON", 400)
@@ -660,6 +662,15 @@ func apiAuthRegisterHandler(w http.ResponseWriter, r *http.Request) {
 	auditLogAs(r, int(id), payload.Username, "auth.register", "", map[string]bool{"admin": first})
 	if first && payload.SecurityLevel != "" {
 		applyFirstRunLevel(r, int(id), payload.SecurityLevel)
+	}
+	if first && payload.SelfSignedTLS && !tlsConfigured() {
+		if _, _, err := configureSelfSignedHTTPS(r, int(id)); err == nil {
+			removeDeviation(r, int(id), "require_https", "self-signed HTTPS will be on after the restart")
+			w.Header().Set("X-WRM-Restart-Required", "1")
+		} else {
+			log.Printf("self-signed HTTPS at first run: %v", err)
+			auditLogAs(r, int(id), payload.Username, "system.https_self_signed_failed", "", map[string]string{"error": truncateStr(err.Error(), 200)})
+		}
 	}
 	u, err := loadUser("id=?", id)
 	if err != nil {
