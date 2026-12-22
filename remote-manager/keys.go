@@ -780,6 +780,9 @@ func apiKeysHandler(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Disposition", attachmentHeader(keyFileName(k.Name)+".pub"))
 		w.Write([]byte(k.PublicKey + "\n"))
 	case action == "export" && r.Method == http.MethodPost:
+		if !jitRequireForSecret(w, r, userID, "secret", jitWhereKey, id) {
+			return
+		}
 		var in struct {
 			Password   string `json:"password"`
 			Passphrase string `json:"passphrase"`

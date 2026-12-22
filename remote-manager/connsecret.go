@@ -96,7 +96,7 @@ func connectionSecretHandler(w http.ResponseWriter, r *http.Request, userID int,
 		jsonError(w, "Method not allowed", 405)
 		return
 	}
-	if _, ok := jitRequire(w, r, userID, cur.ID, "secret"); !ok {
+	if _, ok := jitRequire(w, r, userID, cur.ID, "secret"); !ok || !jitRequireForLogin(w, r, userID, cur) {
 		return
 	}
 	var in struct {

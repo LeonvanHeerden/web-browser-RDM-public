@@ -278,6 +278,13 @@ func shareTeamUpdateConn(w http.ResponseWriter, r *http.Request, sa *ShareAccess
 			return
 		}
 	}
+	edited := c
+	if in.Tags == nil {
+		edited.Tags = nil
+	}
+	if !jitGuarded(w, r, sa.UserID, func(ix *jitIndex) { ix.setConn(edited) }) {
+		return
+	}
 	encryptConnectionSecrets(&c)
 	if _, err := db.Exec(`UPDATE connections SET name=?,protocol=?,host=?,username=?,auth_method=?,password=?,private_key=?,key_path=?,key_id=?,credential_id=?,folder_id=?,web_path=? WHERE id=? AND user_id=?`,
 		c.Name, c.Protocol, c.Host, c.Username, c.AuthMethod, c.Password, c.PrivateKey, c.KeyPath, c.KeyID, c.CredentialID, c.FolderID, c.WebPath, cur.ID, sa.Share.OwnerID); err != nil {

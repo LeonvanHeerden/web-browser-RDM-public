@@ -1160,6 +1160,9 @@ func envDestPlanOver(userID int, x *envPlanCtx, i int, d gitEnvDest) *gitEnvDest
 	if err != nil {
 		return fail(err)
 	}
+	if _, err := jitAllows(userID, conn.ID, "git"); err != nil {
+		return fail(err)
+	}
 	cl, err := dialSSH(conn, nil)
 	if err != nil {
 		return fail(fmt.Errorf("cannot log in to %s: %v", conn.Name, err))
@@ -1789,6 +1792,9 @@ func apiGitEnv(w http.ResponseWriter, r *http.Request, userID int, rest string) 
 		conn, err := envConn(userID, d.Server)
 		if err != nil {
 			jsonError(w, err.Error(), 400)
+			return true
+		}
+		if _, ok := jitRequire(w, r, userID, conn.ID, "git"); !ok {
 			return true
 		}
 		cl, err := dialSSH(conn, nil)

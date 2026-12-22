@@ -7626,7 +7626,7 @@ Object.assign(LANGS.hr, {
 });
 
 Object.assign(LANGS.en, {
-  adm_access: 'Just-in-time access', adin_access: 'Access rules decide which connections need an approved, time-limited request. Set the JIT settings in Security policies → Just-in-time access.',
+  adm_access: 'Just-in-time access', adin_access: 'Access rules decide which connections need an approved, time-limited request. A rule covers the server: other connections to the same address, and connections that go through it, need the request too. When several rules match, all of them must be satisfied. Set the JIT settings in Security policies → Just-in-time access.',
   adm_access_rules: 'Access rules', adm_access_new: 'New rule', adm_access_edit: 'Edit rule', adm_access_id: 'Rule ID',
   adm_access_scope: 'Scope', adm_access_scope_value: 'Scope value', adm_access_owner: 'Connection owner', adm_access_owner_any: 'Any owner',
   adm_access_approvers: 'Approvers', adm_access_approvers_ph: 'operators or teams:netops,secops', adm_access_max: 'Max minutes', adm_access_default: 'Default minutes',
@@ -7664,7 +7664,7 @@ Object.assign(LANGS.en, {
   sp_jit_production_fix: 'Create an access rule for those connections, their folder or tag in Admin panel → Just-in-time access.',
 });
 Object.assign(LANGS.hr, {
-  adm_access: 'Just-in-time pristup', adin_access: 'Pravila pristupa određuju koje veze traže odobren, vremenski ograničen zahtjev. JIT postavke su u Sigurnosna pravila → Just-in-time pristup.',
+  adm_access: 'Just-in-time pristup', adin_access: 'Pravila pristupa određuju koje veze traže odobren, vremenski ograničen zahtjev. Pravilo štiti server: zahtjev trebaju i druge veze na istu adresu te veze koje idu kroz njega. Kad odgovara više pravila, moraju biti zadovoljena sva. JIT postavke su u Sigurnosna pravila → Just-in-time pristup.',
   adm_access_rules: 'Pravila pristupa', adm_access_new: 'Novo pravilo', adm_access_edit: 'Uredi pravilo', adm_access_id: 'ID pravila',
   adm_access_scope: 'Opseg', adm_access_scope_value: 'Vrijednost opsega', adm_access_owner: 'Vlasnik veze', adm_access_owner_any: 'Bilo koji vlasnik',
   adm_access_approvers: 'Odobritelji', adm_access_approvers_ph: 'operators ili teams:netops,secops', adm_access_max: 'Najviše minuta', adm_access_default: 'Zadane minute',
@@ -7843,9 +7843,11 @@ Object.assign(LANGS.hr, { ev_ssh_ca: 'SSH CA' });
 
 Object.assign(LANGS.en, {
   hosts_only_for: 'only for connections of {u}',
+  export_left_out: 'Without the secrets of {n} connection(s) that need approved access first: {names}',
 });
 Object.assign(LANGS.hr, {
   hosts_only_for: 'samo za veze korisnika {u}',
+  export_left_out: 'Bez tajni veza koje prvo trebaju odobren pristup ({n}): {names}',
 });
 
 function t(k) { return (LANGS[currentLang] && LANGS[currentLang][k]) || (LANGS.en && LANGS.en[k]) || k; }
@@ -10036,7 +10038,7 @@ async function saveConn() {
     await loadData();
     if (fromHost && cid) nameFromHostname(cid);
   } else {
-    showToast(await apiError(res), 'error');
+    showToast(await apiError(res), 'error', 8000);
   }
   } finally { done(); }
 }
@@ -20830,6 +20832,8 @@ async function exportConfig(withSecrets) {
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob); a.download = 'wrm-config-with-secrets.json'; document.body.appendChild(a); a.click(); a.remove();
   setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+  const left = (await blob.text().then(JSON.parse).catch(() => ({}))).secrets_left_out || [];
+  if (left.length) showToast(t('export_left_out').replace('{n}', left.length).replace('{names}', () => left.slice(0, 10).join(', ') + (left.length > 10 ? ' …' : '')), 'warning', 12000);
 }
 
 async function importConfig(input) {

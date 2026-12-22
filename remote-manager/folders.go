@@ -332,6 +332,9 @@ func apiFolderReorderHandler(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, e.Error(), 400)
 		return
 	}
+	if !jitGuarded(w, r, uid, func(ix *jitIndex) { ix.moveFolder(in.ID, moved.ParentID) }) {
+		return
+	}
 	siblings := []int{}
 	for _, f := range list {
 		if f.ID != in.ID && intPtrEq(f.ParentID, moved.ParentID) {

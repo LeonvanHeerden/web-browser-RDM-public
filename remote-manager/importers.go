@@ -260,6 +260,17 @@ func (im *importer) commit() error {
 			if err != nil {
 				return err
 			}
+			if err := jitGuardChange(nil, im.userID, func(ix *jitIndex) {
+				m := ix.conns[e.id]
+				m.Host, m.Tags = c.Host, parseTags(tags)
+				if fid != nil {
+					m.FolderID = fid
+				}
+				ix.conns[e.id] = m
+			}); err != nil {
+				im.skip(c.Name, err.Error())
+				continue
+			}
 			db.Exec(`UPDATE connections SET host=?, tags=?, ext_tags=?, folder_id=COALESCE(?, folder_id) WHERE id=? AND user_id=?`,
 				c.Host, tags, tagsString(it.extTags), fid, e.id, im.userID)
 			im.res.Updated++

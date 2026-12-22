@@ -482,6 +482,13 @@ func vaultValue(userID int, v gitFieldValue, conn Connection) (string, error) {
 	if v.Part == "username" {
 		return cr.Username, nil
 	}
+	// The file can be read on the server, so this shows the password like the vault does.
+	if locked, err := jitLockedBy(userID, jitWhereCredential, cr.ID); err != nil {
+		return "", err
+	} else if len(locked) > 0 {
+		_, err := jitAllows(userID, locked[0], "git")
+		return "", fmt.Errorf("the credential %s: %v", cr.Name, err)
+	}
 	pw := decryptValue(cr.password)
 	if pw == "" {
 		return "", fmt.Errorf("the credential %s has no password", cr.Name)

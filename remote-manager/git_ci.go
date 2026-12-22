@@ -914,6 +914,9 @@ func (run *gitRun) pipelineItem(it *gitRunItem) error {
 	if err != nil || conn.UserID != run.UserID {
 		return fmt.Errorf("connection not found")
 	}
+	if _, err := jitAllows(run.UserID, conn.ID, "git_run"); err != nil {
+		return err
+	}
 	from := in.VersionMD.Version
 	if from == "" {
 		from = "-"

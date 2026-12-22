@@ -867,6 +867,9 @@ func apiCredentialsHandler(w http.ResponseWriter, r *http.Request) {
 		}
 		jsonOK(w, out)
 	case action == "reveal" && r.Method == http.MethodPost:
+		if !jitRequireForCredential(w, r, userID, "secret", id) {
+			return
+		}
 		var in struct {
 			Password string `json:"password"`
 		}
@@ -915,6 +918,18 @@ func apiCredentialsHandler(w http.ResponseWriter, r *http.Request) {
 		if cr.Incomplete && in.Mode == "rotate" {
 			jsonError(w, "The last rotation is incomplete: some servers have the pending password. Fix them first (Reveal shows both passwords), then save the right password with Edit", 409)
 			return
+		}
+		if !jitRequireForCredential(w, r, userID, "rotation", id) {
+			return
+		}
+		if in.Mode == "rotate" {
+			confirm := requireStepUp
+			if in.NewPassword != "" { // who chooses the password knows it afterwards, like after a reveal
+				confirm = requireStepUpAlways
+			}
+			if !confirm(w, r, "credential_rotation") {
+				return
+			}
 		}
 		j, err := startRotation(r, userID, cr, in.Mode, in.NewPassword)
 		if err != nil {
