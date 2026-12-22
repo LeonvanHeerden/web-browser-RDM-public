@@ -128,30 +128,7 @@ func auditWrite(r *http.Request, userID int, username, action, target string, de
 		det = det[:4000]
 	}
 	ts := time.Now().UTC().Format(time.RFC3339)
-	var uid, connID, sessID interface{}
-	if userID > 0 {
-		uid = userID
-	}
-	if ref.ConnID > 0 {
-		connID = ref.ConnID
-	}
-	if ref.SessionID > 0 {
-		sessID = ref.SessionID
-	}
-
-	auditChain.Lock()
-	if !auditChain.loaded {
-		auditChain.last = lastAuditHash()
-		auditChain.loaded = true
-	}
-	prev := auditChain.last
-	h := auditHashKeyed(prev, ts, userID, username, ip, action, target, det, ref.ConnID, ref.SessionID)
-	_, err := db.Exec(`INSERT INTO audit_log (ts, user_id, username, ip, action, target, details, conn_id, session_id, prev_hash, hash)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?)`, ts, uid, username, ip, action, target, det, connID, sessID, prev, h)
-	if err == nil {
-		auditChain.last = h
-	}
-	auditChain.Unlock()
+	err := auditAppend(ts, userID, username, ip, action, target, det, ref)
 	if err == nil {
 		alertObserve(action, username, ip, target, det)
 		siemNotify()
@@ -173,10 +150,58 @@ func auditWrite(r *http.Request, userID int, username, action, target string, de
 	log.Print(line)
 }
 
-func lastAuditHash() string {
+// auditAppend adds one entry to the hash chain. Another process may write to the same database:
+// wrm -lockdown and wrm -reset-password are made for a running WRM. The insert therefore only
+// happens while the entry it links to is still the last one; otherwise the link is made again.
+func auditAppend(ts string, userID int, username, ip, action, target, det string, ref auditRef) error {
+	null := func(n int) interface{} {
+		if n > 0 {
+			return n
+		}
+		return nil
+	}
+	const cols = `INSERT INTO audit_log (ts, user_id, username, ip, action, target, details, conn_id, session_id, prev_hash, hash) `
+	args := []interface{}{ts, null(userID), username, ip, action, target, det, null(ref.ConnID), null(ref.SessionID)}
+	if len(encryptionKey) == 0 {
+		// Never sign with a key anybody can derive: the check reports the entry as unsigned.
+		_, err := db.Exec(cols+`VALUES (?,?,?,?,?,?,?,?,?,'','')`, args...)
+		return err
+	}
+	auditChain.Lock()
+	defer auditChain.Unlock()
+	for try := 0; try < 100; try++ {
+		if !auditChain.loaded {
+			last, err := lastAuditHash()
+			if err != nil {
+				return err
+			}
+			auditChain.last, auditChain.loaded = last, true
+		}
+		prev := auditChain.last
+		h := auditHashKeyed(prev, ts, userID, username, ip, action, target, det, ref.ConnID, ref.SessionID)
+		res, err := db.Exec(cols+`SELECT ?,?,?,?,?,?,?,?,?,?,?
+			WHERE COALESCE((SELECT hash FROM audit_log WHERE hash != '' ORDER BY id DESC LIMIT 1), '') = ?`, append(args[:len(args):len(args)], prev, h, prev)...)
+		if err != nil {
+			return err
+		}
+		if n, err := res.RowsAffected(); err != nil {
+			return err
+		} else if n == 1 {
+			auditChain.last = h
+			return nil
+		}
+		auditChain.loaded = false
+	}
+	return errors.New("other processes keep writing to the audit log")
+}
+
+func lastAuditHash() (string, error) {
 	var h string
-	db.QueryRow(`SELECT hash FROM audit_log WHERE hash != '' ORDER BY id DESC LIMIT 1`).Scan(&h)
-	return h
+	err := db.QueryRow(`SELECT hash FROM audit_log WHERE hash != '' ORDER BY id DESC LIMIT 1`).Scan(&h)
+	if errors.Is(err, sql.ErrNoRows) {
+		err = nil
+	}
+	return h, err
 }
 
 // auditHash is the chain hash of one entry: SHA-256 over the previous hash and the fields.
@@ -487,7 +512,8 @@ type auditVerifyResult struct {
 	Checked  int    `json:"checked"`
 	FirstID  int    `json:"first_id"`
 	LastID   int    `json:"last_id"`
-	Unsigned int    `json:"unsigned"` // entries written without a hash (before v10.1)
+	Unsigned int    `json:"unsigned"` // entries written without a hash (before v10.1, or without the key)
+	Weak     int    `json:"weak"`     // command line entries of a version before v14.53.0, see auditCLIRun
 	Keyed    int    `json:"-"`        // entries whose hash needs the installation's encryption key
 	Head     string `json:"-"`        // hash of the last entry
 	BrokenAt int    `json:"broken_at,omitempty"`
@@ -523,6 +549,7 @@ func verifyAuditChainIn(ctx context.Context, d dbHandle, dataKey []byte) auditVe
 	defer rows.Close()
 	prevHash := ""
 	started := false
+	var cli auditCLIRun
 	part := 0 // earlier[part] is the key of the current range; len(earlier) = the current key
 	for rows.Next() {
 		var id int
@@ -547,10 +574,14 @@ func verifyAuditChainIn(ctx context.Context, d dbHandle, dataKey []byte) auditVe
 			}
 		}
 		if started && prev != prevHash {
-			res.OK, res.BrokenAt, res.Reason = false, id, "an entry before this one was removed or changed"
-			break
+			if cli.n == 0 || prev != cli.before {
+				res.OK, res.BrokenAt, res.Reason = false, id, "an entry before this one was removed or changed"
+				break
+			}
+			res.Weak += cli.n - cli.weak
+			cli.weak = cli.n
 		}
-		want := ""
+		want, unkeyed := "", false
 		switch {
 		case strings.HasPrefix(h, "h2:"):
 			res.Keyed++
@@ -563,6 +594,10 @@ func verifyAuditChainIn(ctx context.Context, d dbHandle, dataKey []byte) auditVe
 				key = earlier[part].key
 			}
 			want = auditHashWith(key, prev, ts, int(uid.Int64), username, ip, action, target, details, int(cid.Int64), int(sid.Int64))
+			if want != h && username == "cli" && strings.HasPrefix(action, "security.lockdown_o") &&
+				h == auditHashWith(auditChainKeyOf(nil), prev, ts, int(uid.Int64), username, ip, action, target, details, int(cid.Int64), int(sid.Int64)) {
+				want, unkeyed = h, true
+			}
 		case part == 0:
 			want = auditHash(prev, ts, int(uid.Int64), username, ip, action, target, details, int(cid.Int64), int(sid.Int64))
 		}
@@ -570,6 +605,10 @@ func verifyAuditChainIn(ctx context.Context, d dbHandle, dataKey []byte) auditVe
 		if want != h {
 			res.OK, res.BrokenAt, res.Reason = false, id, "this entry was changed"
 			break
+		}
+		cli.add(username, prevHash, unkeyed)
+		if unkeyed {
+			res.Weak++
 		}
 		started = true
 		prevHash = h
@@ -584,9 +623,35 @@ func verifyAuditChainIn(ctx context.Context, d dbHandle, dataKey []byte) auditVe
 		res.OK, res.BrokenAt, res.Reason = false, res.LastID, "the entries after the key rotation were removed"
 	}
 	if res.OK && res.Unsigned > 0 {
-		res.Reason = "entries without a hash were added after the chain started (written by an older WRM version?)"
+		res.Reason = "entries without a hash were added after the chain started (written by an older WRM version, or by wrm -lockdown while the encryption key could not be read)"
+	} else if res.OK && res.Weak > 0 {
+		res.Reason = "wrm commands of a version before v14.53.0 wrote entries the chain does not fully protect"
 	}
 	return res
+}
+
+// auditCLIRun follows the entries of wrm commands (user "cli"), which versions before v14.53.0
+// did not fit into the chain in two ways. wrm -lockdown signed its entry without the key of the
+// installation, and a running WRM linked its next entry to the last one it had written itself,
+// past the entries of the command. Neither is tampering: the check accepts exactly these two
+// shapes and counts the entries in Weak. Entries of this version have neither.
+type auditCLIRun struct {
+	before  string // hash of the entry before the run
+	n, weak int
+}
+
+func (c *auditCLIRun) add(username, prevHash string, unkeyed bool) {
+	if username != "cli" {
+		*c = auditCLIRun{}
+		return
+	}
+	if c.n == 0 {
+		c.before = prevHash
+	}
+	c.n++
+	if unkeyed {
+		c.weak++
+	}
 }
 
 // csvSafe neutralises values that spreadsheet programs would interpret as formulas.

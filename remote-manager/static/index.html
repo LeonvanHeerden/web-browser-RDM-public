@@ -3799,7 +3799,7 @@ Object.assign(LANGS.en, {
   skip_idle:'Skip idle time', session_events:'Session events', replay_failed:'The recording could not be loaded',
   rp_wall:'Wall-clock time at the playhead', rp_ended:'Ended',
   date_from:'From date', date_to:'To date', verify_integrity:'Verify integrity',
-  audit_ok:'Audit log intact: {n} entries verified (#{first} – #{last}).', audit_unsigned:'{n} newer entries have no hash (written by an older version).',
+  audit_ok:'Audit log intact: {n} entries verified (#{first} – #{last}).', audit_unsigned:'{n} newer entries have no hash (written by an older version, or by a wrm command that could not read the encryption key).', audit_weak:'{n} entries were written by wrm commands of a version before v14.53.0, which did not sign them fully.',
   audit_broken:'Audit log integrity check FAILED at entry #{id}: {reason}',
   ev_recording:'Recordings', all_directions:'All directions', dir_upload:'Upload', dir_download:'Download', dir_s2s:'Server → server',
   source:'Source', destination:'Destination', rs_size:'Size',
@@ -4318,7 +4318,7 @@ Object.assign(LANGS.hr, {
   skip_idle:'Preskoči neaktivnost', session_events:'Događaji sesije', replay_failed:'Snimku nije moguće učitati',
   rp_wall:'Stvarno vrijeme na poziciji reprodukcije', rp_ended:'Završeno',
   date_from:'Od datuma', date_to:'Do datuma', verify_integrity:'Provjeri integritet',
-  audit_ok:'Audit log je netaknut: provjereno {n} zapisa (#{first} – #{last}).', audit_unsigned:'{n} novijih zapisa nema hash (zapisala ih je starija verzija).',
+  audit_ok:'Audit log je netaknut: provjereno {n} zapisa (#{first} – #{last}).', audit_unsigned:'{n} novijih zapisa nema hash (zapisala ih je starija verzija ili wrm naredba koja nije mogla pročitati ključ za šifriranje).', audit_weak:'{n} zapisa zapisale su wrm naredbe verzije starije od v14.53.0, koja ih nije potpuno potpisala.',
   audit_broken:'Provjera integriteta audit loga NIJE USPJELA kod zapisa #{id}: {reason}',
   ev_recording:'Snimke', all_directions:'Svi smjerovi', dir_upload:'Slanje', dir_download:'Preuzimanje', dir_s2s:'Server → server',
   source:'Izvor', destination:'Odredište', rs_size:'Veličina',
@@ -12658,7 +12658,7 @@ async function adminAuditVerify() {
   if (!res.ok) { box.innerHTML = `<div class="hint-box warn">${esc(await apiError(res))}</div>`; return; }
   const r = await res.json();
   if (r.ok) {
-    box.innerHTML = `<div class="hint-box ok">✅ ${esc(t('audit_ok').replace('{n}', r.checked).replace('{first}', r.first_id || '—').replace('{last}', r.last_id || '—'))}${r.unsigned ? ' ' + esc(t('audit_unsigned').replace('{n}', r.unsigned)) : ''}</div>`;
+    box.innerHTML = `<div class="hint-box ok">✅ ${esc(t('audit_ok').replace('{n}', r.checked).replace('{first}', r.first_id || '—').replace('{last}', r.last_id || '—'))}${r.unsigned ? ' ' + esc(t('audit_unsigned').replace('{n}', r.unsigned)) : ''}${r.weak ? ' ' + esc(t('audit_weak').replace('{n}', r.weak)) : ''}</div>`;
   } else {
     box.innerHTML = `<div class="hint-box warn">⛔ ${esc(t('audit_broken').replace('{id}', r.broken_at || '?').replace('{reason}', r.reason || ''))}</div>`;
   }

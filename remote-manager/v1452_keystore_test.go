@@ -1492,7 +1492,8 @@ func TestV1452EncryptionKeyUsers(t *testing.T) {
 	compare("functions that use the data key", keyUsers,
 		"getEncryptionKey", "encryptValue", "decryptValue", "migrateStoredSecrets", // values in the database
 		"protectBitwardenCache", "restoreBitwardenCache", "finishEncryptedFiles", // files
-		"auditHashKeyed", "verifyAuditChain", // audit signatures
+		"auditHashKeyed", "auditAppend", "verifyAuditChain", "lockdownAuditKey", // audit signatures
+		"apiAdminRotationListHandler",                    // only tells whether monitoring settings hold a token
 		"makeBackup", "makeSnapshot", "backupWrappedKey", // the key ID, the key or its wrapped copy in a backup
 		"startEncryptionKey", "keystoreInUse", "encryptionKeyPosture", "healthHandler")
 	compare("functions that encrypt and write files", fileWriters,
