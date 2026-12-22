@@ -1247,6 +1247,8 @@ kbd { font-family: var(--font-mono); font-size: 10px; background: var(--bg4); bo
 .mail-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 0 12px; margin-top: 8px; }
 .mail-preset.active { border-color: var(--accent); color: var(--accent); }
 .ld-card { border: 1px solid var(--border2); border-radius: 10px; padding: 11px 13px; background: var(--bg); margin-bottom: 12px; }
+.ld-after { margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--border); }
+.ld-after-btns { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 6px; }
 .ld-card.on { border-color: rgba(var(--red-rgb),.55); background: rgba(var(--red-rgb),.08); }
 .ld-card .ld-ttl { font-weight: 600; margin-bottom: 4px; }
 .siem-dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 6px; background: #6b7280; vertical-align: middle; }
@@ -6449,6 +6451,10 @@ Object.assign(LANGS.en, {
  "ld_start_q": "Lock down WRM now? Everyone except break-glass administrators is signed out at once and cannot sign in until the lockdown ends. Write the reason everyone will see.",
  "ld_you_out": "You are not a break-glass administrator, so you are signed out too.",
  "ld_done": "WRM is in lockdown. This was ended:",
+ "rl_title": "After an incident.",
+ "rl_d": "The guide says what to do step by step. The rotation list names every secret WRM stores, who owns it, where it is used and how to replace it. It never contains the values.",
+ "rl_guide": "What to do now",
+ "rl_csv": "Rotation list (CSV)",
  "ld_e_sessions_ended": "Sign-in sessions",
  "ld_e_terminals_ended": "Terminals",
  "ld_e_rooms_left": "Shared sessions left",
@@ -6696,6 +6702,10 @@ Object.assign(LANGS.hr, {
  "ld_start_q": "Zaključati WRM sada? Svi osim break-glass administratora odmah se odjavljuju i ne mogu se prijaviti dok zaključavanje ne završi. Napiši razlog koji će svi vidjeti.",
  "ld_you_out": "Nisi break-glass administrator, pa si i ti odjavljen.",
  "ld_done": "WRM je zaključan. Završeno je:",
+ "rl_title": "Nakon incidenta.",
+ "rl_d": "Vodič kaže što napraviti, korak po korak. Popis za rotaciju navodi svaku tajnu koju WRM čuva, čija je, gdje se koristi i kako je zamijeniti. Same vrijednosti nikad ne sadrži.",
+ "rl_guide": "Što sad napraviti",
+ "rl_csv": "Popis za rotaciju (CSV)",
  "ld_e_sessions_ended": "Sesije prijave",
  "ld_e_terminals_ended": "Terminali",
  "ld_e_rooms_left": "Napuštene zajedničke sesije",
@@ -12222,14 +12232,31 @@ function renderLockdownCard() {
       <div>${esc(t('ld_reason'))}: <b>${esc(l.reason || '—')}</b></div>
       <div class="muted-text">${esc(t('ld_since').replace('{at}', l.at ? fmtTime(l.at) : '—').replace('{by}', l.by || 'system').replace('{src}', t('ld_src_' + (l.source || 'ui'))))}</div>
       <div class="setting-desc">${esc(t('ld_on_d'))}</div>
-      ${l.env ? `<div class="locked-note">🔒 ${esc(t('ld_env'))}</div>` : iAmBG ? `<div style="margin-top:8px;"><button class="btn-sec btn-sm" onclick="lockdownSet(false)">🔓 ${esc(t('ld_end'))}</button></div>` : `<div class="setting-desc">${esc(t('ld_end_bg_only'))}</div>`}</div>`;
+      ${l.env ? `<div class="locked-note">🔒 ${esc(t('ld_env'))}</div>` : iAmBG ? `<div style="margin-top:8px;"><button class="btn-sec btn-sm" onclick="lockdownSet(false)">🔓 ${esc(t('ld_end'))}</button></div>` : `<div class="setting-desc">${esc(t('ld_end_bg_only'))}</div>`}${rotationListRow()}</div>`;
     return;
   }
   const none = !l.break_glass_admins;
   box.innerHTML = `<div class="ld-card"><div class="ld-ttl">🔓 ${esc(t('ld_off_title'))}</div>
     <div class="setting-desc">${esc(t('ld_off_d'))}</div>
     <div class="muted-text">${esc(t('ld_bg_count').replace('{n}', l.break_glass_admins || 0))}${none ? ' · ' + esc(t('ld_need_bg')) : ''}</div>
-    <div style="margin-top:8px;display:flex;gap:6px;flex-wrap:wrap;"><button class="btn-danger btn-sm" ${none ? 'disabled' : ''} onclick="lockdownSet(true)">🚨 ${esc(t('ld_start'))}</button></div></div>`;
+    <div style="margin-top:8px;display:flex;gap:6px;flex-wrap:wrap;"><button class="btn-danger btn-sm" ${none ? 'disabled' : ''} onclick="lockdownSet(true)">🚨 ${esc(t('ld_start'))}</button></div>${rotationListRow()}</div>`;
+}
+
+// What to do after an incident: the guide, and the list of every stored secret (never a value).
+function rotationListRow() {
+  return `<div class="ld-after"><div class="setting-desc"><b>${esc(t('rl_title'))}</b> ${esc(t('rl_d'))}</div>
+    <div class="ld-after-btns"><button class="btn-sec btn-sm" onclick="openHelp('after-an-incident')">🧭 ${esc(t('rl_guide'))}</button><button class="btn-sec btn-sm" onclick="rotationListDownload('csv')">⬇ ${esc(t('rl_csv'))}</button><button class="btn-sec btn-sm" onclick="rotationListDownload('json')">⬇ JSON</button></div></div>`;
+}
+
+async function rotationListDownload(format) {
+  const res = await fetch('/api/admin/rotation-list?format=' + format);
+  if (!res.ok) { showToast(await apiError(res), 'error', 8000); return; }
+  const name = /filename="?([^";]+)/.exec(res.headers.get('Content-Disposition') || '');
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(await res.blob());
+  a.download = name ? name[1] : 'wrm-rotation-list.' + format;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 }
 
 async function lockdownSet(on) {
@@ -12246,7 +12273,7 @@ async function lockdownSet(on) {
   lockdownCache = d;
   if (on) {
     document.getElementById('sso-test-title').textContent = '🚨 ' + t('ld_on_title');
-    document.getElementById('sso-test-body').innerHTML = `<div class="hint-box bad">${esc(t('ld_done'))}</div>${endedList(d.ended)}${d.you_signed_out ? `<div class="hint-box warn" style="margin-top:8px;">${esc(t('ld_you_out'))}</div>` : ''}`;
+    document.getElementById('sso-test-body').innerHTML = `<div class="hint-box bad">${esc(t('ld_done'))}</div>${endedList(d.ended)}${d.you_signed_out ? `<div class="hint-box warn" style="margin-top:8px;">${esc(t('ld_you_out'))}</div>` : rotationListRow()}`;
     document.getElementById('modal-sso-test').classList.add('open');
     if (d.you_signed_out) { setTimeout(() => location.reload(), 4000); return; }
   } else showToast(t('ld_ended'), 'success', 3000);

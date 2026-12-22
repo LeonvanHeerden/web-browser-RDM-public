@@ -149,7 +149,7 @@ With Azure use the REST operation *unwrapkey* with `RSA-OAEP-256`. Then remove t
 ## If the server is compromised
 1. Withdraw WRM's access in the key store (disable the role, the AppRole or the identity) and stop WRM. A running WRM keeps the key until it ends.
 2. Read the log of the key store: every use of the key outside a start of WRM needs an explanation.
-3. Build a clean server, give it new access, rotate the data key, and change the passwords that WRM stored.
+3. Build a clean server, give it new access, rotate the data key, and change the passwords that WRM stored. All the steps are in the article *After an incident*.
 
 ## When WRM does not start
 The log and `wrm doctor` give the reason, never the secrets.
