@@ -29,8 +29,9 @@ import (
 //   - database triggers refuse UPDATE of audit_log, file_transfers, file_edits and session_recordings,
 //     and DELETE of entries younger than the minimum retention (7 days);
 //   - only the retention job removes old entries;
-//   - every entry carries the SHA-256 of the previous one (hash chain), so a changed or
-//     removed entry is detected by Admin → Audit log → Verify integrity.
+//   - every entry carries the keyed hash of the previous one (hash chain) and a signed mark
+//     records where the log starts and ends, so a changed or removed entry is detected by
+//     Admin → Audit log → Verify integrity.
 //
 // audit_enabled = 0 stops recording normal events; administrator actions (admin.*) and
 // security events (security.*: alerts, lockdown) are
@@ -38,10 +39,12 @@ import (
 
 const auditMinRetentionDays = 7
 
+// auditChain.last is the newest mark this process wrote: a copy of the end of the log outside
+// the database file.
 var auditChain = struct {
 	sync.Mutex
 	loaded bool
-	last   string
+	last   auditMark
 }{}
 
 // auditRef links an audit entry to a connection and/or a terminal session.
@@ -150,58 +153,46 @@ func auditWrite(r *http.Request, userID int, username, action, target string, de
 	log.Print(line)
 }
 
-// auditAppend adds one entry to the hash chain. Another process may write to the same database:
-// wrm -lockdown and wrm -reset-password are made for a running WRM. The insert therefore only
-// happens while the entry it links to is still the last one; otherwise the link is made again.
-func auditAppend(ts string, userID int, username, ip, action, target, det string, ref auditRef) error {
+// auditRow is one entry to write.
+type auditRow struct {
+	ts                                    string
+	userID                                int
+	username, ip, action, target, details string
+	ref                                   auditRef
+}
+
+func (e auditRow) hash(key []byte, prev string) string {
+	return auditHashWith(key, prev, e.ts, e.userID, e.username, e.ip, e.action, e.target, e.details, e.ref.ConnID, e.ref.SessionID)
+}
+
+func (e auditRow) insert(ctx context.Context, d dbHandle, prev, hash string) (int, error) {
 	null := func(n int) interface{} {
 		if n > 0 {
 			return n
 		}
 		return nil
 	}
-	const cols = `INSERT INTO audit_log (ts, user_id, username, ip, action, target, details, conn_id, session_id, prev_hash, hash) `
-	args := []interface{}{ts, null(userID), username, ip, action, target, det, null(ref.ConnID), null(ref.SessionID)}
-	if len(encryptionKey) == 0 {
-		// Never sign with a key anybody can derive: the check reports the entry as unsigned.
-		_, err := db.Exec(cols+`VALUES (?,?,?,?,?,?,?,?,?,'','')`, args...)
-		return err
+	res, err := d.ExecContext(ctx, `INSERT INTO audit_log (ts, user_id, username, ip, action, target, details, conn_id, session_id, prev_hash, hash) VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
+		e.ts, null(e.userID), e.username, e.ip, e.action, e.target, e.details, null(e.ref.ConnID), null(e.ref.SessionID), prev, hash)
+	if err != nil {
+		return 0, err
 	}
-	auditChain.Lock()
-	defer auditChain.Unlock()
-	for try := 0; try < 100; try++ {
-		if !auditChain.loaded {
-			last, err := lastAuditHash()
-			if err != nil {
-				return err
-			}
-			auditChain.last, auditChain.loaded = last, true
-		}
-		prev := auditChain.last
-		h := auditHashKeyed(prev, ts, userID, username, ip, action, target, det, ref.ConnID, ref.SessionID)
-		res, err := db.Exec(cols+`SELECT ?,?,?,?,?,?,?,?,?,?,?
-			WHERE COALESCE((SELECT hash FROM audit_log WHERE hash != '' ORDER BY id DESC LIMIT 1), '') = ?`, append(args[:len(args):len(args)], prev, h, prev)...)
-		if err != nil {
-			return err
-		}
-		if n, err := res.RowsAffected(); err != nil {
-			return err
-		} else if n == 1 {
-			auditChain.last = h
-			return nil
-		}
-		auditChain.loaded = false
-	}
-	return errors.New("other processes keep writing to the audit log")
+	id, err := res.LastInsertId()
+	return int(id), err
 }
 
-func lastAuditHash() (string, error) {
-	var h string
-	err := db.QueryRow(`SELECT hash FROM audit_log WHERE hash != '' ORDER BY id DESC LIMIT 1`).Scan(&h)
-	if errors.Is(err, sql.ErrNoRows) {
-		err = nil
+// auditAppend adds one entry to the hash chain and moves the mark at its end, in one
+// transaction. Another process may write to the same database: wrm -lockdown and
+// wrm -reset-password are made for a running WRM. The end is therefore read from the database
+// each time, under the write lock.
+func auditAppend(ts string, userID int, username, ip, action, target, det string, ref auditRef) error {
+	e := auditRow{ts, userID, username, ip, action, target, det, ref}
+	if len(encryptionKey) == 0 {
+		// Never sign with a key anybody can derive: the check reports the entry as unsigned.
+		_, err := e.insert(context.Background(), db, "", "")
+		return err
 	}
-	return h, err
+	return auditUpdate(e)
 }
 
 // auditHash is the chain hash of one entry: SHA-256 over the previous hash and the fields.
@@ -211,13 +202,6 @@ func auditHash(prev, ts string, userID int, username, ip, action, target, detail
 	return hex.EncodeToString(sum[:])
 }
 
-// auditHashKeyed is the current chain hash: HMAC-SHA256 with a key derived from the
-// installation's encryption key. A copied database (or SQL write access) can no longer
-// recompute the chain without the key. The "h2:" prefix keeps old chains verifiable.
-func auditHashKeyed(prev, ts string, userID int, username, ip, action, target, details string, connID, sessionID int) string {
-	return auditHashWith(auditChainKeyOf(encryptionKey), prev, ts, userID, username, ip, action, target, details, connID, sessionID)
-}
-
 // auditChainKeyOf derives the signing key of the audit chain from a data key.
 func auditChainKeyOf(dataKey []byte) []byte {
 	material := append(append([]byte{}, dataKey...), []byte("wrm-audit-chain")...)
@@ -225,6 +209,10 @@ func auditChainKeyOf(dataKey []byte) []byte {
 	return key[:]
 }
 
+// auditHashWith is the current chain hash: HMAC-SHA256 with a key derived from the
+// installation's encryption key. A copied database (or SQL write access) can no longer
+// recompute the chain without the key. The "h2:" prefix keeps old chains verifiable; from
+// where on it is required says the mark (audit_mark.go).
 func auditHashWith(key []byte, prev, ts string, userID int, username, ip, action, target, details string, connID, sessionID int) string {
 	mac := hmac.New(sha256.New, key)
 	b, _ := json.Marshal([]interface{}{prev, ts, userID, username, ip, action, target, details, connID, sessionID})
@@ -284,6 +272,11 @@ func auditKeyRotated(ctx context.Context, d dbHandle, oldKey, newKey []byte, det
 	if err != nil {
 		return fmt.Errorf("the record of the earlier audit keys: %w", err)
 	}
+	// Checked before the range of the old key is closed: a log that was cut off stays noticeable.
+	mark, state, err := auditMarkNow(ctx, d, auditChainKeyOf(oldKey), func() ([]auditChainKey, error) { return list, nil }, auditMark{})
+	if err != nil {
+		return err
+	}
 	var last int
 	var head string
 	if err := d.QueryRowContext(ctx, `SELECT COALESCE(MAX(id),0) FROM audit_log`).Scan(&last); err != nil {
@@ -302,10 +295,8 @@ func auditKeyRotated(ctx context.Context, d dbHandle, oldKey, newKey []byte, det
 			return err
 		}
 	}
-	const user, action = "cli", "security.key_rotated"
-	ts, det := time.Now().UTC().Format(time.RFC3339), string(jsonMarshal(redactDetails(details)))
-	h := auditHashWith(auditChainKeyOf(newKey), head, ts, 0, user, "", action, "", det, 0, 0)
-	_, err = d.ExecContext(ctx, `INSERT INTO audit_log (ts, username, action, details, prev_hash, hash) VALUES (?,?,?,?,?,?)`, ts, user, action, det, head, h)
+	_, _, err = auditExtend(ctx, d, auditChainKeyOf(newKey), mark, state,
+		auditRow{ts: nowRFC(), username: "cli", action: "security.key_rotated", details: string(jsonMarshal(redactDetails(details)))})
 	return err
 }
 
@@ -338,7 +329,9 @@ func cleanupAuditLog() {
 		days = auditMinRetentionDays
 	}
 	cutoff := time.Now().UTC().AddDate(0, 0, -days).Format(time.RFC3339)
-	db.Exec(`DELETE FROM audit_log WHERE ts < ?`, cutoff)
+	if err := auditTrim(context.Background(), db, encryptionKey, cutoff); err != nil {
+		log.Printf("audit retention: %v", err)
+	}
 	db.Exec(`DELETE FROM collab_messages WHERE ts < ?`, cutoff)
 	db.Exec(`DELETE FROM file_transfers WHERE ts < ?`, cutoff)
 	db.Exec(`DELETE FROM file_edits WHERE ts < ?`, cutoff)
@@ -523,13 +516,21 @@ type auditVerifyResult struct {
 // verifyAuditChain recomputes every hash. The oldest remaining entry is accepted as the
 // start of the chain (older entries may have been removed by the retention job).
 func verifyAuditChain() auditVerifyResult {
-	return verifyAuditChainIn(context.Background(), db, encryptionKey)
+	auditChain.Lock()
+	known := auditKnown() // before the mark in the database is read, which can only be newer
+	auditChain.Unlock()
+	return verifyAuditChainFrom(context.Background(), db, encryptionKey, known)
 }
 
 // verifyAuditChainIn checks the chain of any database (a restored backup). Without a key the
 // links between all entries and the older, unkeyed hashes are still checked; the caller must
 // say that the Keyed entries themselves were not.
 func verifyAuditChainIn(ctx context.Context, d dbHandle, dataKey []byte) auditVerifyResult {
+	return verifyAuditChainFrom(ctx, d, dataKey, auditMark{})
+}
+
+// verifyAuditChainFrom also compares the log with the mark this process remembers (audit_mark.go).
+func verifyAuditChainFrom(ctx context.Context, d dbHandle, dataKey []byte, known auditMark) auditVerifyResult {
 	res := auditVerifyResult{OK: true}
 	haveKey := len(dataKey) > 0
 	var earlier []auditChainKey
@@ -541,6 +542,12 @@ func verifyAuditChainIn(ctx context.Context, d dbHandle, dataKey []byte) auditVe
 		}
 	}
 	current := auditChainKeyOf(dataKey)
+	mark, err := readAuditMark(ctx, d) // read before the rows, so the log can only be longer
+	if err != nil {
+		return auditVerifyResult{Reason: err.Error()}
+	}
+	markSigned := mark != nil && (!haveKey || mark.signedBy(current, earlier))
+	expiry := auditExpiry(ctx, d)
 	rows, err := d.QueryContext(ctx, `SELECT id, ts, user_id, username, ip, action, target, details, conn_id, session_id, prev_hash, hash
 		FROM audit_log ORDER BY id`)
 	if err != nil {
@@ -551,12 +558,19 @@ func verifyAuditChainIn(ctx context.Context, d dbHandle, dataKey []byte) auditVe
 	started := false
 	var cli auditCLIRun
 	part := 0 // earlier[part] is the key of the current range; len(earlier) = the current key
+	firstRow, endFound, endHash := 0, false, ""
 	for rows.Next() {
 		var id int
 		var ts, username, ip, action, target, details, prev, h string
 		var uid, cid, sid sql.NullInt64
 		if err := rows.Scan(&id, &ts, &uid, &username, &ip, &action, &target, &details, &cid, &sid, &prev, &h); err != nil {
 			return auditVerifyResult{Reason: err.Error()}
+		}
+		if firstRow == 0 {
+			firstRow = id
+		}
+		if mark != nil && id == mark.LastID {
+			endFound, endHash = true, h
 		}
 		if h == "" {
 			if started {
@@ -598,10 +612,11 @@ func verifyAuditChainIn(ctx context.Context, d dbHandle, dataKey []byte) auditVe
 				h == auditHashWith(auditChainKeyOf(nil), prev, ts, int(uid.Int64), username, ip, action, target, details, int(cid.Int64), int(sid.Int64)) {
 				want, unkeyed = h, true
 			}
-		case part == 0:
+		case part == 0 && (!markSigned || id < mark.KeyedFrom):
 			want = auditHash(prev, ts, int(uid.Int64), username, ip, action, target, details, int(cid.Int64), int(sid.Int64))
 		}
-		// After a key rotation every entry is signed: an unsigned hash (want "") is not accepted.
+		// Where every entry must be keyed, after a key rotation and from mark.KeyedFrom on, a hash
+		// without the key (want "") is not accepted.
 		if want != h {
 			res.OK, res.BrokenAt, res.Reason = false, id, "this entry was changed"
 			break
@@ -621,6 +636,11 @@ func verifyAuditChainIn(ctx context.Context, d dbHandle, dataKey []byte) auditVe
 	// A rotation always writes an entry of its own, so older entries are never the last ones.
 	if res.OK && started && part < len(earlier) {
 		res.OK, res.BrokenAt, res.Reason = false, res.LastID, "the entries after the key rotation were removed"
+	}
+	if res.OK {
+		if reason := mark.check(markSigned, known, firstRow, endFound, endHash, expiry); reason != "" {
+			res.OK, res.BrokenAt, res.Reason = false, res.LastID, reason
+		}
 	}
 	if res.OK && res.Unsigned > 0 {
 		res.Reason = "entries without a hash were added after the chain started (written by an older WRM version, or by wrm -lockdown while the encryption key could not be read)"
