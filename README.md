@@ -2184,7 +2184,7 @@ Medium runtime settings (introduced in v12.4.3b):
 | `turn_public_ip` | auto | public IPv4 of the server when behind NAT |
 | `turn_host` | WRM host | host name browsers use to reach the relay |
 | `turn_relay_ports` | `49152-65535` | UDP port range for relayed audio |
-| `turn_allow_private` | `0` | allow relaying to private/loopback networks |
+| `turn_allow_private` | `0` | allow relaying to private networks (never to other services of the WRM server itself) |
 | `ice_servers` | Google + Cloudflare STUN | additional STUN/TURN servers (JSON) |
 | `audit_enabled` | `1` | record security events (administrator actions are always recorded). Also `AUDIT_ENABLED` |
 | `storages_enabled` | `1` | the Storages section and its API (kill switch) |
@@ -2517,7 +2517,7 @@ See also **[SECURITY.md](SECURITY.md)** (how to report vulnerabilities, hardenin
 - **WRM SSH CA:** the CA private key is generated on the server, encrypted at rest with the same key as other secrets and never returned by an API or written to the audit log or server log. Certificates are signed for an in-memory ed25519 key only, with `permit-pty` always, `permit-port-forwarding` only when tunnels are allowed for that user, and never agent/X11/user-rc forwarding. Create, rotate, retire and install need an administrator and step-up; audit records carry serial, key ID, principals, connection and validity only. The install helper verifies `sshd -t` before reloading and restores previous files on failure.
 - **Sharing:** four roles enforced server-side on every file operation, terminal and room action; members-only / signed-in / guest modes; signed password cookies (invalidated when the password changes); expiry, pause and link rotation; bans; immediate revocation of open terminals and room connections.
 - **Collaboration:** server-assigned identities, per-client send queues (a slow client cannot stall a room), message rate limits and size limits, terminal data only to watchers, keystrokes only to the granting sharer, file downloads never rendered inline.
-- **Voice:** WebRTC with DTLS-SRTP; the built-in TURN relay accepts only short-lived HMAC credentials issued to room participants, limits allocations, and refuses private/loopback/link-local peers by default (no pivoting into internal networks).
+- **Voice:** WebRTC with DTLS-SRTP; the built-in TURN relay accepts only short-lived HMAC credentials issued to room participants, limits allocations, and refuses private/loopback/link-local peers by default (no pivoting into internal networks); on the WRM server it reaches only its own relay ports.
 - **Audit:** sign-ins (also failed), account and policy changes, connections, shares, room joins and moderation, terminal sessions, file transfers (with SHA-256) and changes, host keys, exports, viewing of recordings — stored **append-only** and **hash-chained** in the database (verifiable) and written as `AUDIT …` lines to the server log (journald/syslog → SIEM). Secrets in audit details are redacted.
 - **Session recording:** terminal output in asciicast v2, gzip, mode `0600`, SHA-256 in the database; no keystrokes unless enabled (then masked at password prompts); visible to administrators, the session's user and the connection's owner; every view is audited.
 - **Folder bookmarks:** per user; the server fills in the variables and builds the shell-quoted `cd`, so a path cannot inject commands. Share participants see only the owner's bookmarks marked as shared (global, read-only), and only for connections of the share.

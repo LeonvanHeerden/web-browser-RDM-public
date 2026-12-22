@@ -78,12 +78,6 @@ func nonPublicIP(ip net.IP) bool {
 	return false
 }
 
-// isCGNAT reports 100.64.0.0/10.
-func isCGNAT(ip net.IP) bool {
-	v4 := ip.To4()
-	return v4 != nil && v4[0] == 100 && v4[1]&0xc0 == 64
-}
-
 // isMetadataIP reports the address of a cloud metadata service.
 func isMetadataIP(ip net.IP) bool {
 	switch embeddedIPv4(ip).String() {
