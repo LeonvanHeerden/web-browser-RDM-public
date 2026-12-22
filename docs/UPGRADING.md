@@ -2,6 +2,13 @@
 
 In general: replace the executable, AppImage or container image and keep the database and the encryption key. Database changes are additive, so the previous version still starts on the database after an upgrade. The notes below list what changes per version, newest first; see also the [changelog](../CHANGELOG.md).
 
+## Upgrading from v14.49.0
+
+- **Remote desktop clipboard:** since v14.24.0 the clipboard of RDP and VNC desktops was off unless an administrator turned it on. The first start of this version turns it on once (`desktop_clipboard=1`) when the database already has connections and no administrator stored a value. The change is in the audit log as `security.setting_migrated`. Nothing changes when a value was stored, when `WRM_DESKTOP_CLIPBOARD` is set, or on the Business and Enterprise levels. New installations start with it off. To keep it off, set `WRM_DESKTOP_CLIPBOARD=0` before the upgrade, or turn it off in *Security policies → Remote desktop* afterwards.
+- **Per connection:** every RDP, VNC and Telnet connection has its own Clipboard switch, on by default, and both switches must be on. If the administrator setting was already on, connections that never stored the option now have the clipboard. Connections saved in the dialog since v14.24.0 with Clipboard unticked stay off; turn them on in the dialog or in the desktop toolbar.
+- **File transfer (RDP):** `desktop_file_transfer` stays off. When it is on, each connection must also turn on *File transfer*. The files of a session stay in `/tmp/wrm-drive-*` on the guacd machine until you delete them.
+- **Database:** no schema change. An earlier version still starts on the upgraded database.
+
 ## Upgrading from v14.48.0
 
 - **Database:** additive tables `backup_runs` and `backup_restore_tests`; the previous binary still starts on the upgraded database.

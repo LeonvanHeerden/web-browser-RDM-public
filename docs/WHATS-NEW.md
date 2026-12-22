@@ -2,6 +2,10 @@
 
 The [README](../README.md) shows the five latest versions. Earlier highlights are kept here, newest first; every change is in the [changelog](../CHANGELOG.md), and upgrade notes per version are in [UPGRADING.md](UPGRADING.md).
 
+## What's new in v14.45.0
+
+**Private service data directory.** System services now keep the database, encryption key, environment file and logs in a directory only they can access: `%ProgramData%\WRM` on Windows, `/var/lib/wrm` on Linux/BSD and `/Library/Application Support/WRM` on macOS (override with `-data-dir DIR`). Running `-install-service` again moves an existing installation safely: consistent SQLite copy, key to `keys/wrm.key`, `ENCRYPTION_KEY_FILE` copied too, new environment file and a `MOVED-TO-<dir>.txt` note in the old folder; it refuses while WRM is still running. Windows uses a protected DACL (SYSTEM and Administrators only), Unix `0700`/`0600` owned by the service account. Insecure data is audited, shown as a critical posture item and refused at startup on Business and Enterprise. Windows `ENCRYPTION_KEY_DPAPI=1` protects the generated key file with DPAPI. See [Upgrading](UPGRADING.md).
+
 ## What's new in v14.44.0
 
 **HTTPS posture and enforcement.** **Admin → Security** now marks plain HTTP on a non-loopback listener as critical at every level, with a one-click **Use a self-signed certificate** fix that writes `HTTPS_SELF_SIGNED=1` and the current host to the service environment file and asks for a restart. The first-run screen offers the same when WRM is first opened over plain HTTP on a non-loopback address. With `require_https` on (forced at Business and Enterprise), plain HTTP from other computers gets a redirect page for browser pages and a JSON 403 for API, MCP, OAuth and WebSocket calls, while health checks and localhost stay available. Addon app dialogs warn when an app runs on its own port over plain HTTP and recommend HTTPS or App domain.

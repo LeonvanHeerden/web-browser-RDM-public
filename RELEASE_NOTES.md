@@ -1,6 +1,24 @@
-## Web Remote Manager PRO v14.49.0 - Protected backups
+## Web Remote Manager PRO v14.50.0 - Clipboard and file transfer switches for remote desktops
 
 ### Added
+
+- **Clipboard switch per connection:** RDP, VNC and Telnet connections have a Clipboard switch in the connection dialog and in the desktop toolbar. The clipboard works when both the administrator's setting and the connection's switch are on.
+- **File transfer over RDP:** with `desktop_file_transfer` and the connection's *File transfer* option on, the session gets a drive for files and a PDF printer. Transfers are logged with size and SHA-256.
+
+### Changed
+
+- **Upgraded installations get their clipboard back.** Since v14.24.0 the desktop clipboard was off unless an administrator turned it on. The first start of this version turns it on once when the database already has connections and nobody stored a value. Business and Enterprise levels, a stored value and `WRM_DESKTOP_CLIPBOARD` are respected. New installations start with it off.
+- **The server enforces both switches** in both directions, for owners, team members and share guests, also when a modified browser sends the data anyway.
+
+### Upgrade
+
+Use WRM's update action or replace the executable/container with the matching [v14.50.0](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.50.0) download. See [UPGRADING](docs/UPGRADING.md) for who keeps the clipboard. To keep it off, set `WRM_DESKTOP_CLIPBOARD=0` before the upgrade or turn it off in Security policies afterwards. No schema change.
+
+[Full changelog](CHANGELOG.md)
+
+## Included from v14.49.0 - Protected backups
+
+#### Added
 
 - **Encrypted, immutable copies of the WRM database (access platform A3a):** **Admin panel → Backups** stores a copy every 15 minutes (5–1440) and once a day in an S3-compatible bucket. Copies are encrypted with [age](https://github.com/FiloSottile/age) for a public key you enter; the private key never touches WRM, so whoever takes over the WRM server cannot read old backups. They are written with S3 Object Lock in compliance mode, so nobody can delete them before their date.
 - **WRM checks its own limits:** it tries to delete a probe object when you save and once a day, and reads the bucket's Object Lock configuration. A storage key that can delete or hide backups shows up on the Security page.
@@ -8,12 +26,12 @@
 - **Security posture:** missing backups, deletable backups, a bucket without Object Lock and no successful restore test for 35 days. Two failed backups in a row raise a security alert.
 - **Guide:** [Disaster recovery](docs/DISASTER-RECOVERY.md) with bucket setup, ready-made policies and restore steps; help article *Protected backups and restore* in English and Croatian.
 
-### Fixed
+#### Fixed
 
 - Desktop recordings no longer end up corrupt when a session ends while guacd is still sending.
 - Sessions open at shutdown are stored as ended instead of staying "active"; a terminal ended by an administrator is stored as "killed", not "lost".
 
-### Upgrade
+#### Upgrade
 
 Use WRM's update action or replace the executable/container with the matching [v14.49.0](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.49.0) download. See [UPGRADING](docs/UPGRADING.md): additive tables `backup_runs` and `backup_restore_tests`; `backup_enabled=0`, so nothing is copied anywhere until you set it up.
 

@@ -1,3 +1,19 @@
+## [14.50.0] - 2026-12-22
+
+P0 of `docs/SECURITY-PLAN-2026-12.md`: the clipboard and file transfer switch in the connection sandbox.
+
+### Added
+- **Clipboard switch per connection (RDP, VNC, Telnet):** in the connection dialog and in the desktop toolbar. The clipboard works only when the administrator's setting `desktop_clipboard` **and** the connection's option are on. A change applies on the next connect; when the administrator turned the clipboard off, the switch is grey and says why.
+- **File transfer per connection (RDP):** the option *File transfer* (off by default) together with `desktop_file_transfer` gives the session a drive for files and a PDF printer. Transfers are logged with size and SHA-256; their content stays out of the session recording. `max_upload_mb` applies.
+- `PUT /api/connections/{id}/desktop-sandbox` changes the two options (owner only, audited).
+
+### Changed
+- **The connection's clipboard option is on by default**, so the administrator's setting decides. **An upgraded installation keeps its clipboard:** the first start stores `desktop_clipboard=1` once when the database already has connections and nobody stored a value. A stored value, `WRM_DESKTOP_CLIPBOARD` and the Business and Enterprise levels are never changed. New installations start with it off. Audited as `security.setting_migrated`.
+- **Enforced on the server in both directions:** guacd gets `disable-copy`, `disable-paste`, `enable-drive` and `enable-printing` from the effective value, and WRM checks every instruction of the owner, team members and share guests. Turning a setting off also stops running sessions from using it. SFTP inside guacd is never turned on, because it would log in without a host key check.
+
+### Tests
+- `remote-manager/v1450_desktop_sandbox_test.go`: the upgrade rule for every kind of database, stricter levels, environment variables, guacd parameters for every combination, refused streams, and owner, team member and guest over a real WebSocket with a fake guacd. `tools/test-clipboard.js` covers the toolbar switch.
+
 ## [14.49.0] - 2026-12-22
 
 Plan A3a of `docs/ACCESS-PLATFORM-PLAN-2026-12.md`: protected backups.
