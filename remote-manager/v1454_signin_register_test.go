@@ -71,15 +71,14 @@ func (c v1454Conn) ExecContext(ctx context.Context, q string, a []driver.NamedVa
 
 func newV1454DB(t *testing.T) *v1454DB {
 	t.Helper()
-	old := db
 	path := filepath.Join(t.TempDir(), "fresh.db")
 	t.Setenv("DB_PATH", path)
-	t.Cleanup(func() { db = old; clearSetupCode() })
+	replaceDB(t)
+	t.Cleanup(clearSetupCode)
 	initDB()
 	d := &v1454DB{base: db.Driver(), dsn: sqliteDSN(path, "busy_timeout(10000)&_pragma=foreign_keys(1)")}
 	db.Close()
 	db = sql.OpenDB(d)
-	t.Cleanup(func() { db.Close() })
 	return d
 }
 
