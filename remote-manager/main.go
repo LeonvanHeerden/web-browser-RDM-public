@@ -728,10 +728,16 @@ func serve(stop <-chan struct{}) int {
 	if err != nil {
 		log.Fatalf("Open DB: %v", err)
 	}
-	defer release()
+	loadAppSettings()
+	warnUnknownEnv()
+	addr := effectiveMainListenAddr()
+	ln, err := listenMain(addr)
+	if err != nil {
+		log.Fatal(err)
+	}
+	endInterruptedWork()
 	logTrustedProxyMode()
 	mdCleanupBuildDirs()
-	loadAppSettings()
 	initServerSecret()
 	initEncryptionKey()
 	auditMarkAtStart()
@@ -784,7 +790,6 @@ func serve(stop <-chan struct{}) int {
 		log.Printf("Session recording is on (recordings in %s)", dir)
 	}
 
-	addr := effectiveMainListenAddr()
 	if configured := configuredListenAddr(); configured != addr {
 		log.Printf("WARNING: personal installation profile keeps the main listener on loopback (%s instead of %s); enable the share listener to share connections", addr, configured)
 	}
@@ -905,14 +910,11 @@ func serve(stop <-chan struct{}) int {
 	} else {
 		log.Printf("Listening on %s — open %s in your browser", addr, browserURL(addr, false))
 	}
-	ln, err := net.Listen("tcp", addr)
-	if err == nil {
-		ln = wrapAccessListener(ln)
-		if tlsOn {
-			err = srv.ServeTLS(ln, certFile, keyFile)
-		} else {
-			err = srv.Serve(ln)
-		}
+	ln = wrapAccessListener(ln)
+	if tlsOn {
+		err = srv.ServeTLS(ln, certFile, keyFile)
+	} else {
+		err = srv.Serve(ln)
 	}
 	if err != nil && err != http.ErrServerClosed {
 		log.Fatal(err)
@@ -922,14 +924,15 @@ func serve(stop <-chan struct{}) int {
 	leaveNodes()
 	endNodesHeartbeat()
 	db.Close()
+	release() // before a new process of this WRM starts
 	if ok, target := restartRequested(); ok {
 		return finishRestart(target)
 	}
 	return 0
 }
 
-// openServerDB opens the database for the server. With PostgreSQL another server may be using it,
-// so nothing is read or changed before this one holds the lock.
+// openServerDB opens the database for the server. Another server may be using it, so nothing is
+// read or changed before this one holds the lock.
 func openServerDB(wait time.Duration) (release func(), err error) {
 	release = func() {}
 	raw := databaseURL()
@@ -938,12 +941,13 @@ func openServerDB(wait time.Duration) (release func(), err error) {
 		err = cluster.prepare(wait)
 	case raw != "":
 		release, err = holdInstance(raw, wait)
+	default:
+		release, err = holdDatabaseFile(backupDBFile(), min(wait, databaseLockWait))
 	}
 	if err != nil {
 		return nil, err
 	}
 	initDB()
-	endInterruptedWork()
 	return release, nil
 }
 

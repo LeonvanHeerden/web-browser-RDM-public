@@ -348,3 +348,25 @@ func TestWindowsServiceFolderOwner(t *testing.T) {
 		t.Errorf("readable folder not flagged: %q", issue)
 	}
 }
+
+// TestWindowsDatabaseLock: a second WRM on the same database is refused, and can read which
+// process has it.
+func TestWindowsDatabaseLock(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "wrm.db")
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	release, err := holdDatabaseFile(file, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := holdDatabaseFile(file, 0); err == nil || !strings.Contains(err.Error(), fmt.Sprintf("(process %d)", os.Getpid())) {
+		t.Errorf("second lock: %v", err)
+	}
+	release()
+	again, err := holdDatabaseFile(file, 0)
+	if err != nil {
+		t.Fatalf("after the first one ended: %v", err)
+	}
+	again()
+}
