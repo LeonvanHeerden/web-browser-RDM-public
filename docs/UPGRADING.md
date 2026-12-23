@@ -8,7 +8,9 @@ In general: replace the executable, AppImage or container image and keep the dat
 - **Moving to PostgreSQL:** make a backup, stop WRM, run `wrm -migrate-to-postgres`, add `DB_URL` and `DB_PASSWORD_FILE` to the environment of the service and leave `DB_PATH` as it is: the encryption key, addons and recordings stay next to it. All steps are in [WRM on PostgreSQL](POSTGRESQL.md).
 - **`DB_URL` was already set for another program?** WRM did not read this variable before. If the environment of WRM's service holds one that is not meant for WRM, remove it there; WRM would try to use that database.
 - **Going back to an older version:** with SQLite as usual. With PostgreSQL go back to SQLite first (`wrm -export-db`), because an older version ignores `DB_URL` and would start on the old SQLite file.
-- **API clients:** while the database cannot be read, requests with a sign-in get `503` instead of `401`. Try again later instead of signing in again.
+- **While the database cannot be read** (with SQLite for example on a failing disk), WRM refuses new terminals, desktops, AI sessions, connections to new hosts and exports instead of going on with default values. Running sessions stay. WRM does not start when it cannot read its settings, its server secret or the columns of its tables; it tries for about 30 seconds.
+- **API clients:** while the database cannot be read, requests with a sign-in get `503` instead of `401`. Try again later instead of signing in again. Calls that take away access answer `503` when the change was not stored (SCIM `500`, so the provider repeats it), where they used to answer `200`.
+- **New audit action** `security.audit_lost`: the program had to give up audit entries that the database did not take. The entries are in the program log.
 
 ## Upgrading from v14.54.0
 

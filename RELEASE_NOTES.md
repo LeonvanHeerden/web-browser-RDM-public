@@ -10,6 +10,8 @@
 ### Changed
 
 - A database that does not answer for a moment no longer signs people out. The page says that WRM is trying again.
+- While the database is away, WRM keeps what runs, opens nothing that it could not check or record, and stores the missed audit entries afterwards. This also helps with SQLite, for example when a disk is full.
+- If taking away access could not be stored, WRM now says so, and you can repeat it. Open sessions end either way.
 
 ### Upgrade
 

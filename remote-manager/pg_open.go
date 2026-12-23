@@ -265,6 +265,10 @@ func pgRefuseTransactionPool(ctx context.Context, pool *pgxpool.Pool) error {
 	}
 	defer b.Release()
 	for range 3 {
+		// right before the second connection asks: a pooler hands out the last used side first
+		if first, err = pgBackend(ctx, one, ``); err != nil {
+			return err
+		}
 		if _, err := pgBackend(ctx, b.Conn().PgConn(), `BEGIN;`); err != nil {
 			return err
 		}

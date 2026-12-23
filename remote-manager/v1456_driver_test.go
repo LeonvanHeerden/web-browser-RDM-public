@@ -994,14 +994,16 @@ func v1456Pooler(t *testing.T, mode string) (address string) {
 				if err != nil {
 					return
 				}
+				// as in PgBouncer the server is free again before the client can send more
+				done := m[0] == 'Z'
+				if done && m[5] == 'I' && mode == "transaction" {
+					mu.Lock()
+					free = append(free, server)
+					mu.Unlock()
+					server = nil
+				}
 				client.Write(m)
-				if m[0] == 'Z' {
-					if m[5] == 'I' && mode == "transaction" {
-						mu.Lock()
-						free = append(free, server)
-						mu.Unlock()
-						server = nil
-					}
+				if done {
 					break
 				}
 			}
