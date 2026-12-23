@@ -1831,7 +1831,7 @@ func deleteUserCompletely(id int) error {
 	tx.Exec(`DELETE FROM notify_subscriptions WHERE user_id=?`, id)
 	tx.Exec(`DELETE FROM notify_prefs WHERE user_id=?`, id)
 	tx.Exec(`DELETE FROM notify_pending WHERE user_id=?`, id)
-	for _, t := range []string{"git_workspace", "git_targets", "git_installs", "git_runs", "git_pending_restarts", "git_feeds", "git_pipelines", "visual_labels", "monitor_profiles", "monitor_samples", "git_review_tickets", "git_review_manifests"} {
+	for _, t := range []string{"git_workspace", "git_targets", "git_installs", "git_runs", "git_pending_restarts", "git_feeds", "git_pipelines", "visual_labels", "monitor_profiles", "monitor_samples", "git_review_tickets", "git_review_manifests", "cluster_homes", "cluster_files"} {
 		tx.Exec(`DELETE FROM `+t+` WHERE user_id=?`, id)
 	}
 	tx.Exec(`DELETE FROM git_blobs WHERE source_id IN (SELECT id FROM git_sources WHERE user_id=?)`, id)

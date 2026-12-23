@@ -246,6 +246,7 @@ func initClusterSchema() {
 		node TEXT NOT NULL DEFAULT '',
 		since TEXT NOT NULL DEFAULT ''
 	)`, "user_id", "node", "since")
+	initClusterFilesSchema()
 }
 
 // ── the connection of this node ──

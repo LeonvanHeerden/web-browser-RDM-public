@@ -89,6 +89,7 @@ func (c *clusterState) homeOr(user int, want string) (string, error) {
 		if want == "" {
 			return "", nil
 		}
+		want = c.preferred(user, want)
 		if node, err = c.takeHome(user, node, want); err != nil {
 			return "", err
 		}

@@ -440,6 +440,15 @@ func runBitwardenJanitor() {
 		}
 	}
 }
+
+// forgetBitwardenKey drops the key of the unlocked vault without a word to the CLI.
+func forgetBitwardenKey(uid int) {
+	s := bitwardenState(uid)
+	s.mu.Lock()
+	s.key = ""
+	s.mu.Unlock()
+}
+
 func lockBitwardenUser(uid int) {
 	s := bitwardenState(uid)
 	s.mu.Lock()

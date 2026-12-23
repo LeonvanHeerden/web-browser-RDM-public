@@ -347,6 +347,7 @@ func (c *clusterState) start() (stop func(), err error) {
 		srv.Close()
 		return nil, err
 	}
+	c.claimUserFiles()
 	c.ended.Add(1)
 	go c.heartbeatLoop()
 	go func() {
