@@ -719,7 +719,6 @@ func TestV1456PoliciesShortLists(t *testing.T) {
 		user                    int
 	}{
 		{"FROM share_members WHERE", "share_members", "/api/shares/" + strconv.Itoa(share), fmt.Sprintf(`{"members":[{"user_id":%d,"role":"viewer"}]}`, boss), apiSharesByIDHandler, ana},
-		{"FROM share_items WHERE", "share_items", "/api/shares/" + strconv.Itoa(share), fmt.Sprintf(`{"folder_ids":[%d]}`, folder), apiSharesByIDHandler, ana},
 		{"FROM team_members WHERE", "team_members", "/api/admin/teams/" + strconv.Itoa(team), fmt.Sprintf(`{"members":[{"user_id":%d}]}`, boss), apiAdminTeamsHandler, boss},
 		{"FROM credential_grants WHERE credential_id=? RETURNING", "credential_grants", "/api/credentials/" + strconv.Itoa(cred), fmt.Sprintf(`{"name":"c","username":"root","grants":[%d]}`, boss), apiCredentialsHandler, ana},
 	} {
@@ -732,6 +731,13 @@ func TestV1456PoliciesShortLists(t *testing.T) {
 		if n := in(`SELECT COUNT(*) FROM ` + c.table); n != before {
 			t.Errorf("%s: %d rows, before %d", c.table, n, before)
 		}
+	}
+	// Changing the folders of a share must not take out its connections.
+	polCut(t, d, "FROM share_items WHERE", func() {
+		polDo(t, apiSharesByIDHandler, ana, "PUT", "/api/shares/"+strconv.Itoa(share), fmt.Sprintf(`{"folder_ids":[%d]}`, folder))
+	})
+	if n := in(`SELECT COUNT(*) FROM share_items WHERE connection_id IS NOT NULL`); n != 2 {
+		t.Errorf("the share has %d of 2 connections", n)
 	}
 	if code, body := polDo(t, apiCredentialsHandler, ana, "PUT", "/api/credentials/"+strconv.Itoa(cred), fmt.Sprintf(`{"name":"c","username":"root","grants":[%d]}`, boss)); code != 200 || in(`SELECT COUNT(*) FROM credential_grants`) != 1 {
 		t.Errorf("healthy: %d %s", code, body)
