@@ -204,9 +204,20 @@ func saveFileStorage(w http.ResponseWriter, r *http.Request, adminID int) {
 		}
 	}
 	// The pin first and the mode last: at no moment may files go to an unconfirmed address.
+	var taken []int
+	if on {
+		if taken, err = takeOverFileObjects(target); err != nil {
+			logLine("file storage: %v", err)
+			jsonError(w, "Server error", 500)
+			return
+		}
+	}
 	if _, err := updateFileState(func(st *fileStorageState) {
 		if on {
-			pinFileStorage(st, target)
+			for _, old := range taken {
+				delete(st.Pins, old)
+			}
+			st.pin(target.ID, backupTargetPrint(target))
 			if st.EnabledAt == "" {
 				st.EnabledAt = nowRFC()
 			}
@@ -236,22 +247,25 @@ func saveFileStorage(w http.ResponseWriter, r *http.Request, adminID int) {
 	writeFileStorageView(w)
 }
 
-// pinFileStorage confirms the address of a storage. When files are recorded under another
-// storage entry with the same address (its owner left, and a new administrator entered it
-// again), they are taken over.
-func pinFileStorage(st *fileStorageState, s Storage) {
+// takeOverFileObjects: when files are recorded under another storage entry with the same address
+// (its owner left, and a new administrator entered it again), s takes them over. It returns the
+// entries that are not needed any more.
+func takeOverFileObjects(s Storage) (taken []int, err error) {
+	st, err := readFileState()
+	if err != nil {
+		return nil, err
+	}
 	fp := backupTargetPrint(s)
 	for old, print := range st.Pins {
 		if old == s.ID || print != fp {
 			continue
 		}
 		if _, err := db.Exec(`UPDATE file_objects SET storage_id=? WHERE storage_id=?`, s.ID, old); err != nil {
-			log.Printf("file storage: %v", err)
-			continue
+			return taken, err
 		}
-		delete(st.Pins, old)
+		taken = append(taken, old)
 	}
-	st.pin(s.ID, fp)
+	return taken, nil
 }
 
 // changedFileStorages lists the storages with files of WRM whose address is not the confirmed one.
@@ -323,13 +337,13 @@ func startFileMove(r *http.Request, adminID int) error {
 	} else if err := db.QueryRow(`SELECT COUNT(*) FROM file_objects WHERE state=?`, fileStored).Scan(&total); err != nil {
 		return err
 	}
-	busy := false
+	busy, by := false, usernameOf(adminID)
 	if _, err := updateFileState(func(st *fileStorageState) {
 		if busy = st.Move != nil && st.Move.Status == "running"; busy {
 			return
 		}
 		st.NextTry = ""
-		st.Move = &fileMoveRun{ID: newFileObjectID(), Direction: in.Direction, Status: "running", StartedAt: nowRFC(), UserID: adminID, By: usernameOf(adminID), Total: total}
+		st.Move = &fileMoveRun{ID: newFileObjectID(), Direction: in.Direction, Status: "running", StartedAt: nowRFC(), UserID: adminID, By: by, Total: total}
 	}); err != nil {
 		return err
 	}

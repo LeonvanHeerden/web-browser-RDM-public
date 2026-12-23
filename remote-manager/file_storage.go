@@ -170,32 +170,37 @@ var fileStateMu sync.Mutex
 // readFileState: an error means that the state is not known. That is not an empty state, which
 // has no confirmed addresses and no running move.
 func readFileState() (fileStorageState, error) {
-	var st fileStorageState
 	v, err := readInternalSetting(context.Background(), db, "file_storage_state")
 	if err != nil {
-		return st, fmt.Errorf("the state of the file storage could not be read: %w", err)
+		return fileStorageState{}, fmt.Errorf("the state of the file storage could not be read: %w", err)
 	}
+	return parseFileState(v), nil
+}
+
+func parseFileState(v string) (st fileStorageState) {
 	if v != "" {
 		if err := json.Unmarshal([]byte(v), &st); err != nil {
 			log.Printf("file storage: stored state is unreadable: %v", err)
 		}
 	}
-	return st, nil
+	return st
 }
 
-func updateFileState(change func(*fileStorageState)) (fileStorageState, error) {
+// updateFileState changes the state; change must not use db (changeInternal). Nothing is written
+// over a state that could not be read.
+func updateFileState(change func(*fileStorageState)) (st fileStorageState, err error) {
 	fileStateMu.Lock()
 	defer fileStateMu.Unlock()
-	st, err := readFileState()
+	err = changeInternal("file_storage_state", func(old string) (string, error) {
+		st = parseFileState(old)
+		change(&st)
+		b, err := json.Marshal(st)
+		return string(b), err
+	})
 	if err != nil {
-		return st, err // nothing is written over a state that could not be read
+		return st, fmt.Errorf("the state of the file storage could not be changed: %w", err)
 	}
-	change(&st)
-	b, err := json.Marshal(st)
-	if err != nil {
-		return st, err
-	}
-	return st, setInternal("file_storage_state", string(b))
+	return st, nil
 }
 
 // ─── TARGET ──────────────────────────────────────────
