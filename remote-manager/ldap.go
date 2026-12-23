@@ -585,6 +585,7 @@ func ldapSignIn(r *http.Request, typed, password string, linked *userRow) (*ldap
 		existing, idErr := loadLDAPIdentity(`directory_id=? AND object_key=?`, d.ID, key)
 		if hasRules && !m.Matched {
 			if idErr == nil {
+				db.Exec(`UPDATE ldap_identities SET revoked=1, last_check_at=?, last_error='no mapping rule matched' WHERE id=?`, nowRFC(), existing.ID)
 				endUserAccess(r, existing.UserID, 0, "the directory account is no longer in a group that may use WRM")
 			}
 			return refuse(403, "no mapping rule matched", "Your directory account is not in a group that may use WRM. Ask your administrator.")
@@ -740,8 +741,8 @@ func ldapSync(r *http.Request, d *ldapDirectory) ldapSyncReport {
 	}
 	end := func(id *ldapIdentity, reason string) {
 		username := usernameOf(id.UserID)
-		endUserAccess(r, id.UserID, 0, "your directory account may no longer use WRM ("+reason+")")
 		db.Exec(`UPDATE ldap_identities SET revoked=1, last_check_at=?, last_error=? WHERE id=?`, now, truncateStr(reason, 300), id.ID)
+		endUserAccess(r, id.UserID, 0, "your directory account may no longer use WRM ("+reason+")")
 		auditLogAs(r, id.UserID, username, "ldap.access_ended", username, map[string]string{"directory": d.Name, "reason": reason})
 		rep.Ended = append(rep.Ended, username)
 	}
@@ -1138,10 +1139,10 @@ func saveLDAPDirectory(w http.ResponseWriter, r *http.Request, adminID int, d *l
 
 // ldapUnlink removes a directory link and ends the account's access through it.
 func ldapUnlink(r *http.Request, adminID int, id *ldapIdentity) {
+	db.Exec(`DELETE FROM ldap_identities WHERE id=?`, id.ID)
 	if userSSOOnly(id.UserID) {
 		endUserAccess(r, id.UserID, adminID, "your directory sign-in was removed")
 	}
-	db.Exec(`DELETE FROM ldap_identities WHERE id=?`, id.ID)
 	auditLog(r, adminID, "ldap.identity_unlinked", usernameOf(id.UserID), map[string]string{"dn": id.DN})
 }
 

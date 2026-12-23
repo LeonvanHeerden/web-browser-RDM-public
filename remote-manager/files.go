@@ -41,7 +41,6 @@ func fileRequest(w http.ResponseWriter, r *http.Request, perm string) (Connectio
 		jsonError(w, "Connection not found", 404)
 		return Connection{}, nil, false
 	}
-	c.grantID = acc.GrantID
 	c = acc.withConnection(c, "")
 	if isWeb(c) {
 		jsonError(w, "This is a web interface connection; it has no file manager", 400)
@@ -49,6 +48,9 @@ func fileRequest(w http.ResponseWriter, r *http.Request, perm string) (Connectio
 	}
 	if isDesktopProtocol(c.Protocol) || c.Protocol == "SERIAL" {
 		jsonError(w, "This is a remote desktop or serial connection; it has no file manager", 400)
+		return Connection{}, nil, false
+	}
+	if !guardRequest(w, r, &c, acc.live(c.ID, perm)) {
 		return Connection{}, nil, false
 	}
 	return c, acc, true
@@ -124,6 +126,11 @@ func dialFTP(c Connection) (*ftp.ServerConn, func(), error) {
 		fc.Quit()
 		closeVia()
 		return nil, nil, fmt.Errorf("FTP login: %v", err)
+	}
+	if err := c.withdrawn(); err != nil {
+		fc.Quit()
+		closeVia()
+		return nil, nil, err
 	}
 	return fc, func() { fc.Quit(); closeVia() }, nil
 }
@@ -603,6 +610,9 @@ func uploadRemoteFileHandler(w http.ResponseWriter, r *http.Request) {
 			return false
 		}
 		c = acc.withConnection(c, "")
+		if !guardRequest(w, r, &c, acc.live(c.ID, PermFilesWrite)) {
+			return false
+		}
 		haveConn = true
 		return true
 	}

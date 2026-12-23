@@ -766,8 +766,8 @@ func (c itemCtx) dial(connID int, step string) (Connection, *ssh.Client, error) 
 	if err != nil || conn.UserID != c.run.UserID || !isSSHProtocol(conn) {
 		return conn, nil, fmt.Errorf("connection not found")
 	}
-	if _, err := jitAllows(c.run.UserID, conn.ID, "git"); err != nil {
-		return conn, nil, err
+	if why := ownLive(c.run.UserID, conn.ID).refusedNow(); why != "" {
+		return conn, nil, errors.New(why)
 	}
 	c.step(step)
 	cl, err := dialSSH(conn, nil)

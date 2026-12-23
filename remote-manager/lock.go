@@ -163,7 +163,7 @@ func apiAuthLockVerifyHandler(w http.ResponseWriter, r *http.Request) {
 		db.QueryRow(`SELECT lock_failures FROM auth_sessions WHERE id=?`, s.ID).Scan(&fails)
 		auditLog(r, userID, "auth.unlock_failed", "", map[string]string{"method": method})
 		if max := settingInt("screen_lock_max_failures"); max > 0 && fails >= max {
-			db.Exec(`DELETE FROM auth_sessions WHERE id=?`, s.ID)
+			endSignIns("Too many wrong attempts to unlock WRM", `DELETE FROM auth_sessions WHERE id=? RETURNING id`, s.ID)
 			clearAuthCookie(w, r)
 			auditLog(r, userID, "auth.lock_signed_out", "", map[string]int{"failures": fails})
 			w.Header().Set("Content-Type", "application/json")

@@ -201,7 +201,7 @@ async function shareTeamTunnels(token) {
   try { data = await stFetch(token, '/tunnels'); } catch (e) { showToast(e.message, 'error'); return; }
   const tok = esc(JSON.stringify(token));
   const rows = (data.tunnels || []).map(x => {
-    const on = x.state && x.state !== 'stopped';
+    const on = x.state && !['stopped', 'waiting'].includes(x.state);
     const bind = x.kind === 'remote' ? '' : esc((x.bind_host || '127.0.0.1') + ':' + (x.bind_port || ''));
     return `<tr><td>${esc(x.name || x.key)}<div class="sub">${esc(x.conn_name || '')}</div></td>
       <td>${bind} → ${esc((x.target_host || '') + ':' + (x.target_port || ''))}</td>

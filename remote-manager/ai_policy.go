@@ -710,8 +710,12 @@ func expandAll(pats []string, home string) []string {
 	return out
 }
 
-// userAllowed checks the session's user against the policy of its transport.
+// userAllowed checks that the session's access is still given (live_access.go) and the user
+// against the policy of its transport.
 func (s *aiSession) userAllowed() (bool, string) {
+	if why, _ := s.access.refused(); why != "" {
+		return false, why
+	}
 	if s.Transport == "mcp" {
 		kind := ""
 		if ocIsChild(s) {

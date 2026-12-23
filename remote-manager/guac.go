@@ -612,7 +612,7 @@ func desktopWSHandler(w http.ResponseWriter, r *http.Request) {
 		tunnelKey = "g" + ta.UID
 		def := tunnelDef{ConnID: c.ID, UserID: c.UserID, Name: c.Name, Kind: "local", BindHost: firstNonEmpty(getSetting("desktop_tunnel_bind"), "127.0.0.1"),
 			TargetHost: host, TargetPort: port, StartMode: "manual"}
-		t, err := tunnelMgr.startEphemeral(tunnelKey, def, c, c.UserID, "desktop", r)
+		t, err := tunnelMgr.startEphemeral(tunnelKey, def, c, acc.live(c.ID, PermTerminal), "desktop", r)
 		if err != nil {
 			ta.failed(err.Error())
 			fail("Route "+route+": "+err.Error(), 519)
@@ -660,10 +660,7 @@ func desktopWSHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Register like a terminal: administrators see it and can end it; revocation applies.
-	ts := &termSession{ID: randomToken(9), UserID: actorID, User: actorName, GrantID: acc.GrantID, ConnID: c.ID, ConnName: c.Name, Host: c.Host, IP: clientIP(r), Started: time.Now()}
-	if acc.Share != nil {
-		ts.ShareID, ts.Share, ts.PKey, ts.Ctx = acc.Share.Share.ID, acc.Share.Share.Name, acc.Share.PKey, acc.Share.Ctx
-	}
+	ts := newTermSession(r, acc, c)
 	var endStatus atomic.Value
 	endStatus.Store("closed")
 	var once sync.Once
@@ -683,6 +680,10 @@ func desktopWSHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	recorded := ta.desktopConnected(c.Protocol, route)
 	defer func() { ta.desktopEnd(endStatus.Load().(string)) }()
+	// The handshake can take long: the access may be gone by now.
+	if !liveAdmit(ts.access, ts.kill) {
+		return
+	}
 
 	// The first message tells guacamole-common-js the tunnel is open (internal opcode + id).
 	if send(guacEncode("", ta.UID)) != nil {

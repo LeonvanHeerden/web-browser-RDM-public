@@ -25,14 +25,24 @@ type termSession struct {
 	GrantID  int       `json:"grant_id,omitempty"`
 	ShareID  int       `json:"share_id,omitempty"`
 	Share    string    `json:"share,omitempty"`
-	PKey     string    `json:"-"`
-	Ctx      accessCtx `json:"-"`
 	ConnID   int       `json:"conn_id"`
 	ConnName string    `json:"connection"`
 	Host     string    `json:"host"`
 	IP       string    `json:"ip"`
 	Started  time.Time `json:"started"`
+	access   liveAccess
 	kill     func(reason string)
+}
+
+// newTermSession describes a terminal or desktop for the registry; the caller sets kill.
+func newTermSession(r *http.Request, acc *connAccess, c Connection) *termSession {
+	uid, name := acc.actor()
+	ts := &termSession{ID: randomToken(9), UserID: uid, User: name, GrantID: acc.GrantID, ConnID: c.ID, ConnName: c.Name, Host: c.Host,
+		IP: clientIP(r), Started: time.Now(), access: acc.live(c.ID, PermTerminal)}
+	if acc.Share != nil {
+		ts.ShareID, ts.Share = acc.Share.Share.ID, acc.Share.Share.Name
+	}
+	return ts
 }
 
 var terms = struct {
@@ -55,31 +65,15 @@ func unregisterTerminal(id string) {
 // killTerminals ends every terminal matching filter and returns how many were ended.
 func killTerminals(filter func(*termSession) bool, reason string) int {
 	terms.Lock()
-	var list []*termSession
+	var ends []func()
 	for _, t := range terms.m {
 		if filter(t) {
-			list = append(list, t)
+			ends = append(ends, func() { t.kill(reason) })
 		}
 	}
 	terms.Unlock()
-	// In parallel: a kill tells the browser why under a write deadline, so one stalled client
-	// must not hold up a lockdown or revocation of every other session.
-	var wg sync.WaitGroup
-	for _, t := range list {
-		wg.Add(1)
-		go func(t *termSession) {
-			defer wg.Done()
-			defer recoverGo("session kill")
-			t.kill(reason)
-		}(t)
-	}
-	done := make(chan struct{})
-	go func() { wg.Wait(); close(done) }()
-	select {
-	case <-done:
-	case <-time.After(10 * time.Second):
-	}
-	return len(list)
+	runEnds(ends)
+	return len(ends)
 }
 
 // waitTerminalsEnded waits until no session is registered any more, and reports whether that

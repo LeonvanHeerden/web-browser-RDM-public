@@ -1,7 +1,9 @@
 package main
 
 import (
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -58,6 +60,7 @@ type participant struct {
 	closeOnce sync.Once
 
 	sa     *ShareAccess
+	access liveAccess
 	name   string
 	ip     string
 	joined time.Time
@@ -351,6 +354,7 @@ func shareWSHandler(w http.ResponseWriter, r *http.Request) {
 	p := &participant{
 		pid: randomToken(9), ws: ws, send: make(chan outMsg, participantQueue), done: make(chan struct{}),
 		sa: sa, ip: clientIP(r), joined: time.Now(), streams: map[string]*screenStream{},
+		access: liveAccess{SessionID: signInID(r)}.through(sa),
 	}
 	base := sa.Name
 	if sa.Guest {
@@ -398,6 +402,7 @@ func shareWSHandler(w http.ResponseWriter, r *http.Request) {
 	rm.systemLocked(p.name+" joined", p)
 	rm.mu.Unlock()
 	auditLogAs(r, sa.UserID, participantAuditName(sa), "collab.join", sa.Share.Name, map[string]interface{}{"share_id": sa.Share.ID, "role": sa.Role, "as": p.name})
+	liveAdmit(p.access, func(reason string) { rm.endSeat(p, reason) })
 
 	ws.SetReadDeadline(time.Now().Add(75 * time.Second))
 	ws.SetPongHandler(func(string) error { ws.SetReadDeadline(time.Now().Add(75 * time.Second)); return nil })
@@ -900,8 +905,7 @@ func (rm *room) moderateLocked(p *participant, m *inMsg, r *http.Request, errorT
 		}
 		if m.Action == "ban" {
 			setParticipantBanned(rm.shareID, target.sa.PKey, true)
-			shareID, pkey := rm.shareID, target.sa.PKey
-			go killTerminals(func(t *termSession) bool { return t.ShareID == shareID && t.PKey == pkey }, "You were removed from this share")
+			go revalidateShare(rm.shareID)
 		}
 		verb := map[string]string{"kick": "removed", "ban": "banned"}[m.Action]
 		target.closeWith(map[string]interface{}{"type": "kicked", "by": p.name, "ban": m.Action == "ban",
@@ -922,16 +926,35 @@ func (rm *room) moderateLocked(p *participant, m *inMsg, r *http.Request, errorT
 
 // ─── REVOCATION & ADMIN HELPERS ──────────────────────
 
-func revalidateRoom(shareID int, check func(accessCtx) (*ShareAccess, *shareDenied)) {
+func allRooms() []*room {
+	rooms.Lock()
+	defer rooms.Unlock()
+	list := make([]*room, 0, len(rooms.m))
+	for _, rm := range rooms.m {
+		list = append(list, rm)
+	}
+	return list
+}
+
+// revalidateRoom gives everyone in the room of a share the role they have now and lets those
+// leave who lost their access.
+func revalidateRoom(shareID int) {
 	rm := findRoom(shareID)
 	if rm == nil {
+		return
+	}
+	share, err := getShareByID(shareID)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			closeRoom(shareID, "The share was removed")
+		}
 		return
 	}
 	rm.mu.Lock()
 	defer rm.mu.Unlock()
 	changed := false
 	for _, p := range rm.parts {
-		sa, d := check(p.sa.Ctx)
+		sa, d := resolveShareAccessCtx(share, p.sa.Ctx)
 		if d != nil {
 			p.closeWith(map[string]interface{}{"type": "kicked", "message": d.Message, "reason": d.Reason}, 4011, d.Reason)
 			rm.leaveLocked(p)
@@ -971,26 +994,26 @@ func closeRoom(shareID int, reason string) {
 	dropRoomIfEmpty(rm)
 }
 
-func kickUserFromRooms(userID int, reason string) int {
-	n := 0
-	rooms.Lock()
-	list := make([]*room, 0, len(rooms.m))
-	for _, rm := range rooms.m {
-		list = append(list, rm)
+func (rm *room) endSeat(p *participant, reason string) {
+	rm.mu.Lock()
+	defer rm.mu.Unlock()
+	if rm.parts[p.pid] == p {
+		p.closeWith(map[string]interface{}{"type": "kicked", "message": reason}, 4011, "revoked")
+		rm.leaveLocked(p)
 	}
-	rooms.Unlock()
-	for _, rm := range list {
+}
+
+// liveSeats lists everyone in a room (live_access.go).
+func liveSeats() []liveThing {
+	var out []liveThing
+	for _, rm := range allRooms() {
 		rm.mu.Lock()
 		for _, p := range rm.parts {
-			if p.sa.UserID == userID {
-				p.closeWith(map[string]interface{}{"type": "kicked", "message": reason}, 4011, "revoked")
-				rm.leaveLocked(p)
-				n++
-			}
+			out = append(out, liveThing{liveRooms, p.access, func(_ int, reason string) { rm.endSeat(p, reason) }})
 		}
 		rm.mu.Unlock()
 	}
-	return n
+	return out
 }
 
 func roomOnlineCount(shareID int) int {

@@ -102,7 +102,8 @@ type Connection struct {
 	// choice: nil = as the folder, -1 = none, > 0 = this one (see applyFolderDefaults).
 	jumpRaw, proxyRaw           *int
 	jumpInherited, proxyInherit bool
-	grantID                     int // just-in-time grant that authorised this request/session (0 = none/not needed)
+	grantID                     int           // just-in-time grant that authorised this request/session (0 = none/not needed)
+	guard                       *requestGuard // the file request it was loaded for (live_access.go)
 }
 
 type connView struct {
@@ -2442,14 +2443,13 @@ func apiConnectionByIDHandler(w http.ResponseWriter, r *http.Request) {
 		}
 		jsonOK(w, map[string]bool{"ok": true})
 	case action == "" && r.Method == http.MethodDelete:
-		killTerminals(func(t *termSession) bool { return t.ConnID == id }, "The connection was deleted")
-		tunnelMgr.stopConn(id, "the connection was deleted")
 		deleteConnectionRows(id)
 		deleteSnippetsForScope("connection", id)
 		deleteBookmarksForScope("connection", id)
 		db.Exec("UPDATE connections SET jump_conn_id=NULL WHERE jump_conn_id=? AND user_id=?", id, userID)
 		db.Exec("UPDATE folders SET jump_conn_id=NULL WHERE jump_conn_id=? AND user_id=?", id, userID)
 		db.Exec("DELETE FROM connections WHERE id=? AND user_id=?", id, userID)
+		endConnections(map[int]bool{id: true}, "The connection was deleted")
 		deleteGitInstallsOf(userID, id)
 		auditLog(r, userID, "connection.deleted", cur.Name, map[string]interface{}{"id": id, "host": cur.Host})
 		jsonOK(w, map[string]bool{"ok": true})
@@ -2528,9 +2528,7 @@ func apiConnectionsBulkHandler(w http.ResponseWriter, r *http.Request) {
 				ids[id] = true
 			}
 		}
-		killTerminals(func(t *termSession) bool { return ids[t.ConnID] }, "The connection was deleted")
 		for id := range ids {
-			tunnelMgr.stopConn(id, "the connection was deleted")
 			deleteConnectionRows(id)
 			deleteSnippetsForScope("connection", id)
 			deleteBookmarksForScope("connection", id)
@@ -2539,6 +2537,7 @@ func apiConnectionsBulkHandler(w http.ResponseWriter, r *http.Request) {
 			deleteGitInstallsOf(userID, id)
 		}
 		db.Exec("DELETE FROM connections WHERE id IN ("+ph+") AND user_id=?", append(args, userID)...)
+		endConnections(ids, "The connection was deleted")
 		auditLog(r, userID, "connection.deleted", "", map[string]interface{}{"ids": payload.IDs})
 	case "move":
 		if payload.FolderID != nil && !userOwnsFolder(*payload.FolderID, userID) {
@@ -2719,9 +2718,8 @@ func apiFolderByIDHandler(w http.ResponseWriter, r *http.Request) {
 		set := make(map[int]bool, len(connIDs))
 		for _, cid := range connIDs {
 			set[cid] = true
-			tunnelMgr.stopConn(cid, "the connection was deleted with its folder")
 		}
-		killTerminals(func(t *termSession) bool { return set[t.ConnID] }, "The connection was deleted with its folder")
+		endConnections(set, "The connection was deleted with its folder")
 	}
 	revalidateFolderShares(userID)
 	auditLog(r, userID, "folder.deleted", folderName, map[string]interface{}{"folder_id": id, "folders": len(folderIDs), "connections": len(connIDs), "recursive": true})
@@ -3238,6 +3236,8 @@ func eventsHandler(w http.ResponseWriter, r *http.Request) {
 	ws.SetReadLimit(4096)
 	ch := hub.subscribe(userID)
 	defer hub.unsubscribe(ch)
+	r, done := signInStream(r, userID)
+	defer done()
 	// Reader: detects closed/dead clients.
 	gone := make(chan struct{})
 	ws.SetReadDeadline(time.Now().Add(90 * time.Second))
@@ -3255,6 +3255,8 @@ func eventsHandler(w http.ResponseWriter, r *http.Request) {
 	for {
 		select {
 		case <-gone:
+			return
+		case <-r.Context().Done():
 			return
 		case <-t.C:
 			if ws.WriteControl(websocket.PingMessage, []byte{}, time.Now().Add(5*time.Second)) != nil {
@@ -3497,13 +3499,14 @@ func transferRemoteHandler(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, "Source connection not found", 404)
 		return
 	}
-	srcConn.grantID = srcAccess.GrantID
 	dstConn, err := loadConnection(req.DestConnID)
 	if err != nil {
 		jsonError(w, "Destination connection not found", 404)
 		return
 	}
-	dstConn.grantID = dstAccess.GrantID
+	if !guardRequest(w, r, &srcConn, srcAccess.live(srcConn.ID, PermFilesRead)) || !guardRequest(w, r, &dstConn, dstAccess.live(dstConn.ID, PermFilesWrite)) {
+		return
+	}
 	actorID, actorName := srcAccess.actor()
 	srcConn = srcAccess.withConnection(srcConn, sshCAAuthSessionID(r))
 	dstConn = dstAccess.withConnection(dstConn, sshCAAuthSessionID(r))
@@ -3562,6 +3565,9 @@ func transferRemoteHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer dstSFTP.Close()
+	if ctx.Err() != nil { // the browser left, or the access was withdrawn during the logins
+		return
+	}
 	sendInitial(map[string]interface{}{"type": "status", "message": "Both servers connected. Starting transfer..."})
 
 	if req.DestPath != "" && req.DestPath != "." {

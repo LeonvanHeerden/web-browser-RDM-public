@@ -377,7 +377,7 @@ func shareTeamTunnels(w http.ResponseWriter, r *http.Request, sa *ShareAccess, r
 				out = append(out, t.view())
 				continue
 			}
-			out = append(out, tunnelView{Key: key, tunnelDef: d, ConnName: c.Name, ConnHost: c.Host, State: "stopped"})
+			out = append(out, tunnelMgr.stoppedView(d, c.Name, c.Host, ""))
 		}
 		allowed := tunnelsAllowedFor(sa.UserID) == nil && tunnelsAllowedFor(owner) == nil
 		jsonOK(w, map[string]interface{}{"tunnels": out, "allowed": allowed})
@@ -424,12 +424,15 @@ func shareTeamTunnels(w http.ResponseWriter, r *http.Request, sa *ShareAccess, r
 			jsonError(w, "Not found", 404)
 			return
 		}
-		t, err := tunnelMgr.start(key, def, c, sa.UserID, "manual", r)
+		grantID, ok := jitRequire(w, r, sa.UserID, c.ID, "tunnel")
+		if !ok {
+			return
+		}
+		t, err := tunnelMgr.startAs(key, def, c, shareLive(r, sa, c.ID, PermManageTunnels, grantID), "manual", r)
 		if err != nil {
 			jsonError(w, err.Error(), 502)
 			return
 		}
-		tunnelMgr.notify(sa.UserID)
 		jsonOK(w, t.view())
 	default:
 		jsonError(w, "Not found", 404)
@@ -458,7 +461,11 @@ func shareTeamConnTunnels(w http.ResponseWriter, r *http.Request, ident, connIde
 	case http.MethodGet:
 		jsonOK(w, loadTunnelDefs("conn_id=?", c.ID))
 	case http.MethodPut:
-		putConnectionTunnels(w, r, c, sa.Share.OwnerID, sa.UserID, map[string]interface{}{
+		grantID, ok := jitRequire(w, r, sa.UserID, c.ID, "tunnel")
+		if !ok {
+			return
+		}
+		putConnectionTunnels(w, r, c, shareLive(r, sa, c.ID, PermEditTunnels, grantID), map[string]interface{}{
 			"share_id": sa.Share.ID, "owner": usernameOf(sa.Share.OwnerID)})
 	default:
 		jsonError(w, "Method not allowed", 405)

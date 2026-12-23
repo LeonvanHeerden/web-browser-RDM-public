@@ -17,6 +17,8 @@ Primatelji koriste dijeljene veze **s vašom spremljenom prijavom, a da je nikad
 4. Odaberite **ulogu**: *Promatrač* (gleda), *Čitatelj* (čita datoteke), *Operater* (terminali i datoteke), *Moderator* (upravlja i sobom).
 5. Napravite, pa kopirajte poveznicu. **🤝** u gornjoj traci navodi vaša dijeljenja: pauziraj, uredi, vidi tko ih je koristio, obriši.
 
+Kad pauzirate ili obrišete dijeljenje, uklonite osobu ili joj smanjite ulogu, sve što kroz njega ima otvoreno odmah završava: terminali, radne površine, prijenosi, tuneli i AI sesije. Kad dijeljenje istekne, završava u roku od pola minute. Dok je vaš račun onemogućen, vaša su dijeljenja pauzirana za sve.
+
 ## Share listener na osobnom računalu
 Osobna instalacija drži glavno WRM sučelje na localhostu. Dijalog dijeljenja tada nudi **Uključi share listener** (`share_listen_addr`, npr. `0.0.0.0:8443`). Share listener uvijek koristi HTTPS (konfigurirani certifikat ili samopotpisani) i poslužuje samo stranicu dijeljenja, prijavu gosta, share WebSockete, share rute za datoteke i statičke datoteke koje trebaju; svaka druga putanja vraća 404, a kolačić administratora ondje ne daje ništa osim samog dijeljenja. Poveznice dijeljenja tada koriste adresu tog listenera. Nakon promjene adrese ponovno pokreni WRM. Iza tunela ili pristupnog proxyja listener slijedi način pristupa poslužitelju (vidi *Razine sigurnosti i stanje*).
 

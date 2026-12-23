@@ -668,15 +668,27 @@ func addonAppCheck(uid, iid, sid int) (addonAppAccess, bool) {
 	if lockedAt != "" && screenLockMode() == "server" {
 		return a, false
 	}
-	if userRole(uid) == "" {
-		return a, false
-	}
 	if la, ok := parseTS(lastActive); !ok || now.Sub(la) > time.Minute {
 		db.Exec(`UPDATE auth_sessions SET last_active_at=? WHERE id=?`, now.UTC().Format(time.RFC3339), sid)
 	}
+	if a, ok = addonAppAccessOf(uid, iid); !ok {
+		return a, false
+	}
+	addonAppAccessCache.Lock()
+	if len(addonAppAccessCache.m) > 2000 {
+		addonAppAccessCache.m = map[string]addonAppAccess{}
+	}
+	addonAppAccessCache.m[key] = a
+	addonAppAccessCache.Unlock()
+	return a, true
+}
+
+// addonAppAccessOf is what the user may do in the app now, whatever the sign-in session.
+func addonAppAccessOf(uid, iid int) (addonAppAccess, bool) {
+	var a addonAppAccess
 	var addonOwner, owner int
 	var addonID string
-	if db.QueryRow(`SELECT addon_owner, addon_id, owner_id FROM addon_instances WHERE id=?`, iid).Scan(&addonOwner, &addonID, &owner) != nil {
+	if userRole(uid) == "" || db.QueryRow(`SELECT addon_owner, addon_id, owner_id FROM addon_instances WHERE id=?`, iid).Scan(&addonOwner, &addonID, &owner) != nil {
 		return a, false
 	}
 	rec, found := addonGetRef(addonRef{Owner: addonOwner, ID: addonID})
@@ -687,14 +699,7 @@ func addonAppCheck(uid, iid, sid int) (addonAppAccess, bool) {
 	if !conf.Configured() {
 		return a, false
 	}
-	a = addonAppAccess{rec: rec, conf: conf, role: addonAppRole(conf, uid), username: usernameOf(uid), at: time.Now()}
-	addonAppAccessCache.Lock()
-	if len(addonAppAccessCache.m) > 2000 {
-		addonAppAccessCache.m = map[string]addonAppAccess{}
-	}
-	addonAppAccessCache.m[key] = a
-	addonAppAccessCache.Unlock()
-	return a, true
+	return addonAppAccess{rec: rec, conf: conf, role: addonAppRole(conf, uid), username: usernameOf(uid), at: time.Now()}, true
 }
 
 func addonAppForgetAccess() {
@@ -774,8 +779,11 @@ func addonAppServe(w http.ResponseWriter, r *http.Request, iid int) {
 		addonAppDeny(w, origin, 401, "Your WRM sign-in or access to this app has ended; open it from WRM again", nil)
 		return
 	}
+	live := liveAccess{UserID: uid, SessionID: sid, app: iid, perm: acc.role}
 	if !acc.conf.Local && acc.conf.ConnID > 0 {
-		if _, jerr := jitCheckReq(r, uid, acc.conf.ConnID, "addon_app"); jerr != nil {
+		live.ConnID = acc.conf.ConnID
+		var jerr error
+		if live.GrantID, jerr = jitCheckReq(r, uid, live.ConnID, "addon_app"); jerr != nil {
 			code := 403
 			if je, ok := jerr.(*jitError); ok && je.code > 0 {
 				code = je.code
@@ -804,6 +812,12 @@ func addonAppServe(w http.ResponseWriter, r *http.Request, iid int) {
 		addonAppDeny(w, origin, 403, "Cross-origin request refused", nil)
 		return
 	}
+	// WRM reads the method, not the messages: over a WebSocket only the app can hold a viewer to
+	// reading, and it learns the role from the identity headers.
+	if isWS && acc.role == "viewer" && !app.Identity {
+		addonAppDeny(w, origin, 403, "Your role in this app is viewer (read only), and this app does not learn roles from WRM, so WRM opens no WebSocket for it. Ask an administrator to make you an operator of the app", map[string]interface{}{"role": "viewer"})
+		return
+	}
 	if !safe && acc.role == "viewer" {
 		addonAppDeny(w, origin, 403, "Your role in this app is viewer (read only)", map[string]interface{}{"role": "viewer"})
 		return
@@ -830,11 +844,22 @@ func addonAppServe(w http.ResponseWriter, r *http.Request, iid int) {
 		rt.active.Add(-1)
 		rt.lastUse.Store(time.Now().Unix())
 	}()
+	// A WebSocket or a stream outlives this check: it ends with the access (live_access.go).
+	ctx, cancel := context.WithCancel(r.Context())
+	defer cancel()
+	live = live.withBreakGlass()
+	defer trackLive(liveApps, live, func(string) { cancel() })()
+	if isWS {
+		if why := live.refusedNow(); why != "" {
+			addonAppDeny(w, origin, 401, why, nil)
+			return
+		}
+	}
 	proxy := addonAppProxy(rt, acc.conf, app.Port)
 	req := &addonAppReq{acc: acc, uid: uid, iid: iid, origin: origin, key: addonAppKey(iid), wsHost: r.Host}
 	sw := &addonAppStatusWriter{ResponseWriter: w, code: 200}
 	start := time.Now()
-	proxy.ServeHTTP(sw, r.WithContext(context.WithValue(r.Context(), addonAppCtxKey{}, req)))
+	proxy.ServeHTTP(sw, r.WithContext(context.WithValue(ctx, addonAppCtxKey{}, req)))
 	if !safe {
 		auditLogAs(r, uid, acc.username, "addon.app_request", acc.rec.ID, map[string]interface{}{
 			"instance": iid, "method": r.Method, "path": truncateStr(r.URL.Path, 200), "status": sw.code,

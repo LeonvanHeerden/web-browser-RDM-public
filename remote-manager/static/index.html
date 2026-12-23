@@ -1465,7 +1465,7 @@ details.help summary { cursor: pointer; color: var(--accent); font-weight: 600; 
 .tun-item { display: grid; grid-template-columns: 14px minmax(140px, 1.2fr) minmax(200px, 2fr) minmax(120px, 1fr) auto; gap: 10px; align-items: center; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg2); margin-bottom: 6px; }
 .tun-dot { width: 10px; height: 10px; border-radius: 50%; background: var(--text3); }
 .tun-dot.up { background: var(--green); box-shadow: 0 0 8px rgba(var(--green-rgb),.6); }
-.tun-dot.reconnecting, .tun-dot.starting { background: var(--yellow); }
+.tun-dot.reconnecting, .tun-dot.starting, .tun-dot.waiting { background: var(--yellow); }
 .tun-dot.error { background: var(--red); }
 .tun-item .t-name { font-weight: 600; color: var(--text); font-size: 12.5px; }
 .tun-item .t-kind { font-size: 10.5px; color: var(--text3); }
@@ -3773,7 +3773,7 @@ Object.assign(LANGS.en, {
   tun_save_failed:'The connection was saved, but the tunnels were not', tun_none:'No tunnels yet. Add them in a connection (right-click → Add tunnel…).',
   tun_disabled:'SSH tunnels are turned off or not allowed for your account (Admin panel → Security policies).',
   tun_conns:'connections', tun_temporary:'temporary', tun_started:'Tunnel running on {addr}', tun_on_server:'on server',
-  tun_state_up:'Running', tun_state_starting:'Starting', tun_state_reconnecting:'Reconnecting', tun_state_error:'Error', tun_state_stopped:'Stopped',
+  tun_state_up:'Running', tun_state_starting:'Starting', tun_state_reconnecting:'Reconnecting', tun_state_error:'Error', tun_state_stopped:'Stopped', tun_state_waiting:'Waiting for access',
   tun_open_ip_title:'Open through this address of the WRM host. Use it when the browser refuses the certificate of the web interface because of HSTS on WRM\'s host name.',
   tun_loopback_remote:'This tunnel listens on 127.0.0.1 of the WRM machine. Open {url} on the computer where WRM runs, or set the listen address of the tunnel to 0.0.0.0 (administrators) to reach it over the network.',
   tun_all_users:'All users', tun_traffic:'Traffic', active_tunnels:'Active SSH tunnels', open:'Open', start:'Start', copy_address:'Copy address', copied:'Copied', remove:'Remove',
@@ -4292,7 +4292,7 @@ Object.assign(LANGS.hr, {
   tun_save_failed:'Veza je spremljena, ali tuneli nisu', tun_none:'Još nema tunela. Dodaj ih u vezi (desni klik → Dodaj tunel…).',
   tun_disabled:'SSH tuneli su isključeni ili nisu dopušteni za tvoj račun (Administracija → Sigurnosna pravila).',
   tun_conns:'veza', tun_temporary:'privremeni', tun_started:'Tunel radi na {addr}', tun_on_server:'na serveru',
-  tun_state_up:'Radi', tun_state_starting:'Pokreće se', tun_state_reconnecting:'Ponovno spajanje', tun_state_error:'Greška', tun_state_stopped:'Zaustavljen',
+  tun_state_up:'Radi', tun_state_starting:'Pokreće se', tun_state_reconnecting:'Ponovno spajanje', tun_state_error:'Greška', tun_state_stopped:'Zaustavljen', tun_state_waiting:'Čeka pristup',
   tun_open_ip_title:'Otvori preko ove adrese WRM hosta. Koristi kad preglednik odbije certifikat web sučelja zbog HSTS-a na nazivu WRM hosta.',
   tun_loopback_remote:'Ovaj tunel sluša na 127.0.0.1 WRM računala. Otvori {url} na računalu gdje radi WRM, ili postavi adresu slušanja tunela na 0.0.0.0 (administratori) da bi bio dostupan preko mreže.',
   tun_all_users:'Svi korisnici', tun_traffic:'Promet', active_tunnels:'Aktivni SSH tuneli', open:'Otvori', start:'Pokreni', copy_address:'Kopiraj adresu', copied:'Kopirano', remove:'Ukloni',
@@ -6459,6 +6459,9 @@ Object.assign(LANGS.en, {
  "ld_e_terminals_ended": "Terminals",
  "ld_e_rooms_left": "Shared sessions left",
  "ld_e_tunnels_stopped": "Tunnels",
+ "ld_e_transfers_ended": "File transfers",
+ "ld_e_apps_closed": "Addon app connections",
+ "ld_e_shares_paused": "Shares paused",
  "ld_e_ai_sessions_ended": "AI sessions",
  "ld_e_ai_connections_ended": "AI connections (MCP)",
  "ld_e_ai_connections_revoked": "AI connections (MCP)",
@@ -6711,6 +6714,9 @@ Object.assign(LANGS.hr, {
  "ld_e_terminals_ended": "Terminali",
  "ld_e_rooms_left": "Napuštene zajedničke sesije",
  "ld_e_tunnels_stopped": "Tuneli",
+ "ld_e_transfers_ended": "Prijenosi datoteka",
+ "ld_e_apps_closed": "Veze addon aplikacija",
+ "ld_e_shares_paused": "Pauzirana dijeljenja",
  "ld_e_ai_sessions_ended": "AI sesije",
  "ld_e_ai_connections_ended": "AI veze (MCP)",
  "ld_e_ai_connections_revoked": "AI veze (MCP)",
@@ -12231,7 +12237,7 @@ async function cliResetDecide(id, action, user) {
 }
 
 function endedList(ended) {
-  const order = ['sessions_ended', 'terminals_ended', 'rooms_left', 'tunnels_stopped', 'ai_sessions_ended', 'ai_connections_ended', 'ai_connections_revoked', 'medium_jobs_stopped'];
+  const order = ['sessions_ended', 'terminals_ended', 'rooms_left', 'tunnels_stopped', 'transfers_ended', 'apps_closed', 'shares_paused', 'ai_sessions_ended', 'ai_connections_ended', 'ai_connections_revoked', 'medium_jobs_stopped'];
   const rows = Object.keys(ended || {}).filter(k => k !== 'disabled').sort((a, b) => order.indexOf(a) - order.indexOf(b)).map(k => `<li>${esc(t('ld_e_' + k))}: <b>${Number(ended[k]) || 0}</b></li>`).join('');
   return rows ? `<ul style="margin:6px 0 0 18px;">${rows}</ul>` : '';
 }
@@ -13387,7 +13393,7 @@ async function renderTunnelsPanel() {
       ${!all && tunnelPanelConn === null && first.conn_id && !first.ephemeral ? `<button class="btn-sec btn-sm" style="margin-left:auto;" onclick="openInsteadOf('modal-tunnels', () => openConnModal(${Number(first.conn_id)}, true), () => openTunnelsPanel())">✏ ${esc(t('edit'))}</button>` : ''}</div>` +
       groups[g].map(v => {
         const url = tunnelURL(v);
-        const state = v.running ? v.state : 'stopped';
+        const state = v.running || v.state === 'waiting' ? v.state : 'stopped';
         const stats = v.running ? `<div>${esc(t('tun_conns'))}: ${Number(v.active)} / ${Number(v.total)} · ↑${esc(fmtBytes(v.bytes_up))} ↓${esc(fmtBytes(v.bytes_down))}</div><div>${esc(t('since'))} ${esc(fmtTime(v.started_at))}${v.started_by ? ' · ' + esc(v.started_by) : ''}</div>` : esc(t('tun_mode_' + (v.start_mode || 'manual')));
         return `<div class="tun-item">
           <span class="tun-dot ${esc(state)}" title="${esc(t('tun_state_' + state))}"></span>
