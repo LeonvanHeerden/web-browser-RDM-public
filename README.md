@@ -1882,7 +1882,7 @@ Session recordings and addon files can live encrypted in an S3 storage instead o
 - **Nothing is lost on the way:** a local file is removed only after the uploaded copy was read back and compared. While the storage does not answer, sessions go on and recordings wait on the server.
 - **Damaged or exchanged files are refused**, for replay as for addons, with an audit entry and an alert.
 - **Before you install an older version of WRM**, move the files back; it cannot read the storage.
-- It is a base for running WRM on several servers later. For now WRM runs on one.
+- [Several WRM servers](#several-nodes) need it, so that every one of them can play every recording.
 
 ### PostgreSQL
 
@@ -1892,7 +1892,18 @@ WRM can keep its data in a PostgreSQL database (14 or newer) instead of a SQLite
 - **Move an existing installation** with WRM stopped: `wrm -migrate-to-postgres`. It copies everything in one transaction and compares a checksum of every table and the audit log; the SQLite file is not changed. `wrm -export-db FILE` goes the other way.
 - **[Protected backups](#protected-backups)** work the same: WRM writes a copy of the PostgreSQL database into a SQLite file, encrypts it and stores it with Object Lock.
 - **The Security page** checks the connection and warns when WRM's database account has more rights than it needs.
-- **One WRM server at a time**, as before: a second one on the same database waits and then ends with a message.
+- **One WRM server at a time**, as before: a second one on the same database waits and then ends with a message. When several servers should work together, start each one as a [node](#several-nodes).
+
+### Several nodes
+
+Two or more WRM servers, called nodes, can work on one PostgreSQL database behind a load balancer, so that people can go on when one of them fails or is being maintained. Off by default. The full guide, with tested examples for HAProxy, nginx and Docker Compose, is [Several WRM nodes](docs/NODES.md).
+
+- **When a node fails**, its users stay signed in and go on at another node, usually within half a minute. What ran on it ends, as after a restart of WRM: terminals, desktops, AI sessions, transfers, tunnels.
+- **Turn it on** with `WRM_NODE` and `WRM_NODE_LISTEN` on every server. All of them need the same encryption key (key store or `ENCRYPTION_KEY_FILE`), the same version and the same environment, and [file storage](#file-storage) for recordings.
+- **Any load balancer** that passes on WebSockets works. Sticky sessions are not required, they only save a hop between the nodes.
+- **Admin panel → Nodes** shows which nodes run, what runs on each, which one leads and which variables differ. *Overview* lists the open terminals and desktops of all nodes and can end them on any of them.
+- **Lockdown, disabled accounts and withdrawn access** take effect on all nodes at once.
+- **Updates** need all nodes stopped: different versions do not work together.
 
 ### Encryption key and key store
 
@@ -2132,6 +2143,9 @@ Medium runtime settings (introduced in v12.4.3b):
 | `DB_PATH` | `./remote_manager.db` | SQLite database file. Also with PostgreSQL the encryption key, addons and recordings are kept next to this path. |
 | `DB_URL` | – | `postgres://user@host:5432/database`: use this [PostgreSQL](#postgresql) database instead of the SQLite file. TLS with a checked certificate (`sslmode=verify-full`) is required; `sslrootcert`, `sslcert`, `sslkey` and `pool_max_conns` can be added as parameters. A replica or a connection pool in transaction mode is refused. |
 | `DB_PASSWORD_FILE` | – | File with the password for `DB_URL`; read again for each new connection. |
+| `WRM_NODE` | – | Run as one of [several nodes](#several-nodes) on the PostgreSQL database: a name such as `node-1` (small letters, digits, hyphens), different on every server. |
+| `WRM_NODE_LISTEN` | – | Address on which this node listens for the other nodes, e.g. `10.0.0.11:8444`. Only they may reach it. |
+| `WRM_NODE_ADDRESS` | `WRM_NODE_LISTEN` | Where the others reach this node, when that is another address (it listens on `0.0.0.0`, or in a container). |
 | `WRM_DB_INSECURE` | – | `1` = accept a database connection without a checked certificate (a serious finding on the Security page). |
 | `ENCRYPTION_KEY` | – | Your own key for stored secrets (first 32 bytes are used; same derivation as v9). |
 | `ENCRYPTION_KEY_FILE` | – | Read the key from a file (64 hex characters = raw 256-bit key, anything else is hashed). |
@@ -2602,6 +2616,13 @@ Ideas and pull requests for any of these are welcome. See [CONTRIBUTING.md](CONT
 
 ## API reference
 
+### Node endpoints
+
+| Endpoint | Behavior |
+|---|---|
+| `GET /api/admin/nodes` | Administrators and auditors: `{enabled, postgres, node, leader, nodes}`. Each node has `name`, `address`, `version`, `state` (`running`, `silent`, `stopped`, `gone`, `foreign`), `age_s`, `started_at`, `host`, `os`, `key`, `users`, `live` (counts of what runs there) and `differs` (variables that are not the same as at the leader, without their values). One server answers `enabled: false`. |
+| `DELETE /api/admin/nodes/{name}` | Administrators: remove the entry of a node that does not run (409 while it does). Needs a fresh confirmation when `require_step_up` is on; audited `cluster.node_removed`. |
+
 ### File storage endpoints
 
 Administrators only.
@@ -3062,8 +3083,8 @@ Connections also have `monitor` (live status on/off). The terminal WebSocket acc
 | POST | `/api/admin/siem/{id}/test` | Send a test event `{ok, error}` |
 | GET | `/api/admin/security` | Security posture: `{level, level_locked, level_env, levels, rules, deviations, checks: [{id, kind, status: ok\|warn\|bad\|info, value, required, recommended, env, count, deviation}], summary, version, host, generated_at}` |
 | POST | `/api/admin/security/level` | `{level, preview, keep: {key: reason}, apply_now}` → the plan `{from, to, changes, forced, kept, blockers, removed, affected}`; 409 when the level is forced or a blocker is not kept |
-| GET | `/api/admin/status` | Status, open terminals, rooms, relay |
-| POST | `/api/admin/terminals/{id}/kill` | End a terminal |
+| GET | `/api/admin/status` | Status, open terminals, rooms, relay. With several nodes: of all of them, each entry with its `node`, and `nodes_silent` names those that did not answer |
+| POST | `/api/admin/terminals/{id}/kill` | End a terminal, on whichever node it runs |
 | GET | `/api/admin/shares` | All shares |
 | GET / DELETE | `/api/admin/known-hosts[/{id}]` | Host keys |
 | GET | `/api/admin/audit?q&action&user&conn&session&from&to&before_id&limit[&format=csv]` | Audit log |
@@ -3226,6 +3247,7 @@ remote-manager/
   directory.go    endUserAccess: what ends when an account is stopped by any route
   db_unknown.go   transactions and answers for when the database does not answer
   pg_*.go         optional PostgreSQL: opening and TLS rules, SQL translation, driver, move/export, instance lock and checks
+  cluster.go      several nodes on one PostgreSQL database: nodes, heartbeat, leader (cluster_home.go: home node of a user; cluster_route.go: handing requests on; cluster_calls.go: calls between nodes over mutual TLS; cluster_orders.go: what every node does in its memory; cluster_admin.go: Admin → Nodes, lists of all nodes)
   keystore.go, keystore_providers.go  the encryption key wrapped by Vault, Azure Key Vault or AWS KMS
   keyrotation.go  a new encryption key for every stored secret; interrupted rotations
   rotation_list.go  the list of every stored secret for the time after an incident, without values
@@ -3336,6 +3358,7 @@ remote-manager/
   v1454_review_access_test.go    access rules for the BMC, other spellings and new names of a server, tunnel proxies by whoever connects, "always" tunnels, grants for one tag or folder, rules read once per round and import
   v1454_review_access_secrets_test.go  a proven host key before a saved password takes another route, confirmations counted per session, status checks through a proxy, directory confirmations without a sign-in time, vault passwords in installed files, failed deletions
   v1451_device_trust_test.go    device trust: posture states, authorization request for Entra and other providers, sign-in without the required context refused
+  v1457_nodes_test.go            several nodes: the list and its states, configuration compared without values, overview and ending terminals on all nodes, removing an entry, another encryption key, a frozen leader, a database outage, a restart after a crash, back to one server
   v1456_driver_test.go           PostgreSQL driver and start: large results and nested queries, a server that falls silent or resets, own old instance lock, a start during a backup, export that only reads, pooler modes, replica, long index texts
   v1457_loops_test.go            background work of several nodes: one place for each loop, mail, notifications and sign-in checks once, status, quick connections and storages at the home of the user
   v1457_loops_files_test.go      files of several nodes: uploads and moves per node, one backup, retention, sessions of a node that stopped
@@ -3416,6 +3439,7 @@ remote-manager/
   v1454_jit_test.go      just-in-time access protects the server for everybody a rule covers: copies, quick connections, jump hosts, tunnels, known host keys, edits by owners and share members, exports, vault, keys, rotation, vault passwords sent elsewhere, chains, Git environments, inventory updates; the strictest rule wins; closed when the rules cannot be read
   v1454_jit_secrets_test.go  where secrets may go: a shared password on every proxy, jump host, folder default, tunnel, BMC and RD Gateway of the route, saved passwords and tokens after a change of address (also by an import or a share member), host keys seen on a user's own route, names in saved sessions
   v1456_policies_test.go  a database that does not answer: backup target, file storage, server secret, security level, Git catalog, AI policy, route and options, access rules and lists are never guessed; sessions that cannot be recorded are refused; audit entries wait in order
+  ../tools/test-nodes.js  Admin → Nodes: one server, state and notes of every node, warnings, escaping, nodes in the overview, both languages, in Node
   ../tools/test-access-requests.js  JIT UI helpers (request dialog, approvals inbox, countdown, break-glass reason scoping) in Node
   review_fixes_test.go  FTP with EPSV through a proxy (fake FTP server), another user's tunnel refused as a proxy, folder defaults (own WRM tunnel, loops refused, PUT keeps choices), per-user status keys, notification fixes (recipient injection, mentions, reminders, AUTH LOGIN)
   notify_test.go       notification channels against fake HTTP endpoints and a fake SMTP server, digests, rate limit, quiet hours, status and rotation events
@@ -3464,6 +3488,7 @@ remote-manager/
   static/layout.js           panel layout: dock zones, tab groups, splitters, floating windows, lock, Panels menu, per-user storage
   static/addons.js           Settings → Addons, addon panels and the v2 bridge (instances, store, watchdog, permission sheet, web requests, secrets)
   static/workboard.js        the Workboard: addon windows on the canvas, addon catalog, settings, docking addons as panels, canvas menu (grid, arrange, saved layouts, export/import)
+  static/nodes.js            Admin → Nodes, and the node of each entry in the overview
   static/brand/              logo, favicon and app icons
   static/vendor/             xterm.js + addons and fonts (served locally, see THIRD-PARTY-LICENSES.txt)
   mcpb/server/index.js       the Node.js bridge of the Claude Desktop extension, the Claude plugin and the setup script for all AI apps (embedded; mcp_bundle.go): forwarding, wrm_connect sign-in, --setup
@@ -3561,6 +3586,7 @@ For v12.4.4, **AI missing/unavailable** is diagnosed in Settings → AI assistan
 | A self-registered user cannot sign in: *Confirm your e-mail address first* | The user opens the link mailed at registration (valid 24 hours). If it expired, an administrator enables the account in *Admin → Users*, or the user registers again after a week, when the unconfirmed account is removed |
 | Locked out as administrator | `wrm -reset-password <user>` (add `-reset-2fa` if needed). It says *WRM is running*: the level asks for a stopped service, stop it first. It says a request was filed: another administrator approves it in Admin → Security, or add `-reset-code` with the user's 2FA code, or run it again after one hour |
 | *Connection failed: unable to authenticate* | Check user/password/key with **Test connection**; for *Key file*/*Auto* the key must exist on the **WRM server** and the account must be an administrator (or the policy allows it) |
+| *The WRM node for this request does not answer* | One of [several nodes](#several-nodes) has just failed; another one takes over in less than a minute. If it lasts, look at *Admin panel → Nodes* and at [the messages in the log](docs/NODES.md#messages-in-the-log) |
 | Backups: *the address, bucket or prefix of the backup storage was changed* | Somebody edited the storage after it was confirmed as the backup target. Check it and save again in *Admin panel → Backups* |
 | Backups: *upload: … Access Denied* | The storage key needs `s3:PutObject` and `s3:PutObjectRetention`, and the bucket needs Object Lock, see [Disaster recovery](docs/DISASTER-RECOVERY.md) |
 | WRM CA: *there is no active WRM SSH CA key* or *the WRM SSH certificate authority is turned off* | Create a CA key in *Admin panel → SSH CA* and turn on `ssh_ca_enabled`; then install the helper on the server and test the WRM CA login before switching the connection |

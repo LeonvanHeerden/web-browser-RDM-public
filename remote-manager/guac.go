@@ -715,6 +715,7 @@ func desktopWSHandler(w http.ResponseWriter, r *http.Request) {
 
 	// Register like a terminal: administrators see it and can end it; revocation applies.
 	ts := newTermSession(r, acc, c)
+	ts.Desktop = true
 	var endStatus atomic.Value
 	endStatus.Store("closed")
 	var once sync.Once

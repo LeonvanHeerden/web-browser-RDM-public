@@ -2,7 +2,7 @@
 id: mobile
 title: Phones and tablets
 section: Personalise
-order: 175
+order: 180
 summary: Use WRM on a phone or tablet; drawers, touch gestures and installing it on the home screen.
 keywords: mobile, phone, tablet, ipad, android, iphone, touch, small screen, drawer, responsive, home screen
 ui: .btn-menu

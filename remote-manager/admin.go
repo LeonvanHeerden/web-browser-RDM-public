@@ -30,6 +30,8 @@ type termSession struct {
 	Host     string    `json:"host"`
 	IP       string    `json:"ip"`
 	Started  time.Time `json:"started"`
+	Node     string    `json:"node,omitempty"` // where it runs, with several nodes
+	Desktop  bool      `json:"desktop,omitempty"`
 	access   liveAccess
 	kill     func(reason string)
 }
@@ -38,7 +40,7 @@ type termSession struct {
 func newTermSession(r *http.Request, acc *connAccess, c Connection) *termSession {
 	uid, name := acc.actor()
 	ts := &termSession{ID: randomToken(9), UserID: uid, User: name, GrantID: acc.GrantID, ConnID: c.ID, ConnName: c.Name, Host: c.Host,
-		IP: clientIP(r), Started: time.Now(), access: acc.live(c.ID, PermTerminal)}
+		IP: clientIP(r), Started: time.Now(), Node: clusterNodeName(), access: acc.live(c.ID, PermTerminal)}
 	if acc.Share != nil {
 		ts.ShareID, ts.Share = acc.Share.Share.ID, acc.Share.Share.Name
 	}
@@ -118,12 +120,7 @@ func apiAdminStatusHandler(w http.ResponseWriter, r *http.Request) {
 	if _, ok := requireAdmin(w, r); !ok {
 		return
 	}
-	terms.Lock()
-	tl := []*termSession{}
-	for _, t := range terms.m {
-		tl = append(tl, t)
-	}
-	terms.Unlock()
+	live, silent := liveEverywhere()
 	var users, admins, with2FA, shares, conns int
 	db.QueryRow(`SELECT COUNT(*), COALESCE(SUM(is_admin),0), COALESCE(SUM(totp_enabled),0) FROM users WHERE disabled=0`).Scan(&users, &admins, &with2FA)
 	db.QueryRow(`SELECT COUNT(*) FROM share_links`).Scan(&shares)
@@ -152,13 +149,13 @@ func apiAdminStatusHandler(w http.ResponseWriter, r *http.Request) {
 	if vault["rotation_due"] > 0 {
 		warnings = append(warnings, "credential_rotation_due")
 	}
-	jsonOK(w, map[string]interface{}{
+	out := map[string]interface{}{
 		"version": AppVersion, "go": runtime.Version(), "os": runtime.GOOS + "/" + runtime.GOARCH,
 		"uptime_s": int(time.Since(startedAt).Seconds()), "db_path": databaseName(), "db_size": dbSize,
 		"encryption_key": encryptionKeySource, "https": isHTTPS(r), "trust_proxy": trustProxy, "trusted_proxies": len(trustedProxyNets),
 		"users": users, "admins": admins, "users_2fa": with2FA, "shares": shares, "connections": conns,
-		"terminals": tl, "rooms": roomsSummary(), "turn": turnStatus(), "warnings": warnings, "security_level": securityLevel(),
-		"tunnels": tunnelMgr.runsWhere(func(*tunnelRun) bool { return true }),
+		"terminals": live.Terminals, "rooms": live.Rooms, "turn": turnStatus(), "warnings": warnings, "security_level": securityLevel(),
+		"tunnels": live.Tunnels,
 		"guacd":   guacdStatus(),
 		"vault":   vault,
 		"notify":  notifySummary(),
@@ -168,7 +165,11 @@ func apiAdminStatusHandler(w http.ResponseWriter, r *http.Request) {
 			}
 			return ""
 		}(),
-	})
+	}
+	if c := cluster; c != nil {
+		out["node"], out["nodes_running"], out["nodes_silent"] = c.name, len(c.others())+1, silent
+	}
+	jsonOK(w, out)
 }
 
 // POST /api/admin/terminals/{id}/kill
@@ -182,17 +183,43 @@ func apiAdminTerminalsHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := strings.TrimSuffix(strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/admin/terminals/"), "/"), "/kill")
-	var target *termSession
-	terms.Lock()
-	target = terms.m[id]
-	terms.Unlock()
+	target, silent := findTerminal(id)
 	if target == nil {
-		jsonError(w, "Terminal not found", 404)
+		msg := "Terminal not found"
+		if len(silent) > 0 {
+			msg += ". These nodes did not answer: " + strings.Join(silent, ", ")
+		}
+		jsonError(w, msg, 404)
 		return
 	}
-	target.kill("The session was ended by an administrator")
-	auditLog(r, adminID, "admin.terminal_killed", target.ConnName, map[string]interface{}{"user": target.User, "host": target.Host})
+	n := everyNode(nodeOrder{Do: orderTerminal, Key: id, By: adminID, Reason: "The session was ended by an administrator"})[endedCount]
+	det := map[string]interface{}{"user": target.User, "host": target.Host}
+	if target.Node != "" {
+		det["node"] = target.Node
+	}
+	auditLog(r, adminID, "admin.terminal_killed", target.ConnName, det)
+	if n == 0 {
+		jsonError(w, "The session ended by itself a moment ago, or its node did not answer. Look at the list again.", http.StatusConflict)
+		return
+	}
 	jsonOK(w, map[string]bool{"ok": true})
+}
+
+// findTerminal looks for an open terminal here and at the other nodes.
+func findTerminal(id string) (t *termSession, silent []string) {
+	terms.Lock()
+	t = terms.m[id]
+	terms.Unlock()
+	if t != nil || cluster == nil {
+		return t, nil
+	}
+	all, silent := liveEverywhere()
+	for _, x := range all.Terminals {
+		if x.ID == id {
+			return x, silent
+		}
+	}
+	return nil, silent
 }
 
 // guacdStatus reports the remote desktop proxy for the admin overview.

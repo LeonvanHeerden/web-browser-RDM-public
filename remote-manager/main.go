@@ -484,6 +484,8 @@ func newRouter() http.Handler {
 	mux.HandleFunc("/api/admin/ssh-ca/", apiAdminSSHCAHandler)
 	mux.HandleFunc("/api/admin/guacd", apiAdminGuacdHandler)
 	mux.HandleFunc("/api/admin/status", apiAdminStatusHandler)
+	mux.HandleFunc("/api/admin/nodes", apiAdminNodesHandler)
+	mux.HandleFunc("/api/admin/nodes/", apiAdminNodesHandler)
 	mux.HandleFunc("/api/admin/diagnostics", apiAdminDiagnosticsHandler)
 	mux.HandleFunc("/api/update", apiUpdateHandler)
 	mux.HandleFunc("/api/update/", apiUpdateHandler)
@@ -949,6 +951,9 @@ func endInterruptedWork() {
 			}
 		}
 		return
+	}
+	if err := closeWorkOfAllNodes(); err != nil {
+		logLine("close the work of the nodes that ran here before: %v", err)
 	}
 	mediumActivityRunningFix()
 	aiSessionsRestartFix()

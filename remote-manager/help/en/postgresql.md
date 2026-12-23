@@ -11,7 +11,7 @@ admin: true
 ---
 WRM keeps its data in one SQLite file. That is the default, needs no setup and is right for most installations. If your company already runs PostgreSQL, or you want the recovery and replicas of a managed database, WRM can use that instead.
 
-It does not make WRM faster, and WRM still runs on **one** server at a time. Stored passwords are encrypted with WRM's own key in both cases, and that key is never in the database.
+It does not make WRM faster. It is what several WRM servers need to work together, see *Several WRM servers*. Stored passwords are encrypted with WRM's own key in both cases, and that key is never in the database.
 
 ## Before you start
 - PostgreSQL **14 or newer**, in the same region as WRM and reachable only from the WRM server (private network, firewall).
@@ -45,7 +45,7 @@ Keep the recovery of your provider **and** turn on *Protected backups*: they als
 - **"too long for an index of PostgreSQL":** the message names the rows. Shorten or delete them in the old installation and run the command again.
 - **"connection pool in transaction mode":** use the direct port of the database, or a pool in session mode.
 - **"names only a replica":** put the address of the primary server into `DB_URL`.
-- **"another WRM server uses this database":** an older WRM process, or a WRM on another server, is still running. Stop it. Two servers at once are not possible yet.
+- **"another WRM server uses this database":** an older WRM process, or a WRM on another server, is still running. Stop it. If several servers should work together, each one needs `WRM_NODE`, see *Several WRM servers*.
 - **"would not be encrypted with a checked certificate":** see above.
 - **"already holds data of WRM":** the target of a move must be empty.
 - **Before you install a version older than v14.56.0,** go back to SQLite. An older version does not know `DB_URL` and would start on the old file.

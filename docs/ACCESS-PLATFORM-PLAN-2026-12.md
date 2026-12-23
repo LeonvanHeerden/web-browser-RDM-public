@@ -15,7 +15,7 @@ Status legend: `todo`, `wip`, `done` (give the PR number and version).
 | A3c | Disaster recovery: warm standby runbook and the after-compromise rotation list | done (v14.53.0) |
 | A4 | Device trust through the identity provider (docs, posture) | done (v14.51.0) |
 | A5a | Optional PostgreSQL backend, single node | done (v14.56.0) |
-| A5b | Several WRM nodes: shared state, cross-node events, one runner for background jobs | todo |
+| A5b | Several WRM nodes: shared state, cross-node events, one runner for background jobs | done (v14.57.0) |
 | A5c | Recordings and other files on shared storage | done (v14.55.0) |
 | A6 | Later, only when the owner asks: Kubernetes and database access with per-query audit | not planned |
 

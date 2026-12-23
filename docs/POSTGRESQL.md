@@ -11,7 +11,7 @@ The same steps, shorter, are in the app: **?** → *WRM on a PostgreSQL database
 | One server, no extra parts to run | **yes** | |
 | Point-in-time recovery and a replica run by your provider or database team | | **yes** |
 | The database on another machine than WRM | | **yes** |
-| Several WRM servers at once | no | not yet: WRM still runs on **one** server, a second one waits and then refuses to start |
+| [Several WRM servers](NODES.md) that work together | | **yes** |
 
 PostgreSQL does not make WRM faster. It also does not protect the stored passwords by itself: they are encrypted with WRM's own [encryption key](../remote-manager/help/en/key-store.md) in both cases, and that key stays outside the database.
 
@@ -25,9 +25,9 @@ CREATE DATABASE wrm OWNER wrm ENCODING 'UTF8' TEMPLATE template0;
 REVOKE ALL ON DATABASE wrm FROM PUBLIC;
 ```
 
-- **Network:** the database must only be reachable from the WRM server: a private network (VPC) and a firewall rule for that one address. Never give it a public address.
+- **Network:** the database must only be reachable from the WRM server (with several, from each of them): a private network (VPC) and a firewall rule for that address. Never give it a public address.
 - **Distance:** put it in the same region as WRM. Every click needs several queries, so a database 30 ms away makes the whole interface slow.
-- **Connections:** WRM uses up to 10 connections and one more that marks the running server. Change the number with `pool_max_conns` in `DB_URL` (at least 4).
+- **Connections:** WRM uses up to 10 connections and one more that marks the running server. Change the number with `pool_max_conns` in `DB_URL` (at least 4). With several servers each one has its own.
 - **PgBouncer** and similar: use the direct port or a pool in *session* mode. *Transaction* mode does not work, because WRM holds a lock for as long as it runs; WRM recognises such a pool and does not start.
 - **Several servers** in `DB_URL` (`db1.example.com,db2.example.com`) are allowed: WRM uses the one that can be written. An address that leads only to a replica is refused.
 - **Extensions** are not needed. WRM creates its tables, a few functions named `wrm_…` and the triggers that keep the audit log append-only in the first schema of the account's `search_path`.
@@ -99,7 +99,7 @@ A version before v14.56.0 does not know `DB_URL`: it would silently start on the
 - **When the database does not answer,** WRM answers `503` and tries again; nobody is signed out, and open terminals and desktops go on. A statement without an answer ends after a minute, for example when a firewall drops the connection without a word; a broken connection is usually noticed within 30 seconds.
 - **Start and backups:** a start or a `wrm` command that has nothing to change in the schema does not wait for a running `pg_dump` and does not block it. When an update needs a new column while another program holds the table, WRM stops with *Schema error … Another program uses this table*: start it again when the backup has finished.
 - **One writer at a time.** WRM was written for SQLite, where only one change happens at a time, and it keeps that rule on PostgreSQL with a lock. Do not change WRM's tables with other programs while it runs; reading is fine.
-- **One server at a time.** The running server holds a lock in the database. A second one waits a minute for the first to stop and then ends with a message, before it has read or changed anything. When the running server loses its connection, it takes the lock again; it stops only when another server has it by then.
+- **One server at a time,** unless every one of them is a [node](NODES.md). The running server holds a lock in the database. A second one waits a minute for the first to stop and then ends with a message, before it has read or changed anything. When the running server loses its connection, it takes the lock again; it stops only when another server has it by then.
 - **Rotating the encryption key** (`wrm -rotate-encryption-key`) works the same way. PostgreSQL keeps the old encrypted values in its files until `VACUUM` ran, in its write-ahead log, and in backups. If the old key is known to somebody, change the stored passwords too, as after any leak.
 - **New sessions during an outage** are refused, because WRM could not record them. Audit entries and the end of sessions stay in memory and are stored afterwards; they are also in the program log (`AUDIT` lines) at once. Do not kill WRM while the database is away: what waits would only be in that log.
 - **A superuser of the database** can switch off the append-only triggers of the audit log. The signatures still show a change (*Verify integrity*), and entries sent to a SIEM cannot be taken back.

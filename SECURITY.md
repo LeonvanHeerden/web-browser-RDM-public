@@ -385,6 +385,19 @@ Folder parents must belong to the same user; hierarchy mutations are serialized 
 - AI connections need the opt-in scopes `storage_read`, `storage_write`, `storage_delete`; a server approval never grants storage access, and writes and deletes need the automatic mode because a storage has no session in which a single change could be approved. Each write or delete must match the active automatic window's allow list (`storage_write <storage> <key>` or `storage_delete <storage> <key>`, or a matching path pattern), must not match a deny list, and consumes one action from the connection's server-persisted automatic budget under a lock shared with server calls. Audit records `mcp.storage_write` / `mcp.storage_delete` with the grant and key, and refusals as `mcp.storage_denied`.
 - `storages_enabled=0` closes the section, its API and its MCP tools at once.
 
+## Several nodes (v14.57.0, plan A5b)
+
+Optional: several WRM servers on one PostgreSQL database. Setup is in [docs/NODES.md](docs/NODES.md).
+
+- **Traffic between nodes** is encrypted with TLS 1.3, and both sides show a certificate. Every node makes its key and certificate at each start; the private key never leaves its memory. A node accepts only the certificates of the nodes that run now.
+- **Who counts as a node** is decided by the encryption key, not by the database. A node writes its name, address and certificate into the table `cluster_nodes` and signs them with a key derived from the data key. An entry without a valid signature is ignored and shown as *not trusted* under *Admin → Nodes*. So somebody who can only write to the database cannot add a server that requests, passwords and cookies are handed to, and cannot redirect the address of a node.
+- **What write access to the database can still do** is what it can do with one server (see PostgreSQL below), and also disturb: mark nodes as stopped or move users to another node, which ends what they have open.
+- **A request that is handed on is checked where it is served.** The first node checks where the request comes from (access mode, HTTPS) and passes on only the address of the browser. The home node checks the sign-in, the rights and the origin itself, as for its own requests. The headers nodes use are removed from requests of browsers.
+- **Guessing is limited in one place:** sign-in, password resets and everything with a token of nobody are served by the leader, so more nodes do not give more attempts.
+- **What ends, ends everywhere:** lockdown, disabled accounts, withdrawn shares and changed policies go to all nodes at once, and each node checks everything that is open against the database every 30 seconds. A node that cannot reach the database refuses new work, like a single server.
+- **A node that comes back** after others took it for dead ends what its former users have open there, so nobody works in two places with different rights.
+- **Not covered:** every node has the encryption key. Whoever controls one node controls the installation, so protect all of them alike. The port for the other nodes (`WRM_NODE_LISTEN`) should be reachable only from them; what reaches it without a valid certificate is refused before any request is read. Between the load balancer and the nodes use HTTPS too, unless that network belongs to these machines alone.
+
 ## PostgreSQL (v14.56.0, plan A5a)
 
 Optional; SQLite is the default. Setup is in [docs/POSTGRESQL.md](docs/POSTGRESQL.md).
@@ -394,7 +407,7 @@ Optional; SQLite is the default. Setup is in [docs/POSTGRESQL.md](docs/POSTGRESQ
 - **The password** belongs into `DB_PASSWORD_FILE`. WRM never logs or shows the password. Its own log names the server, the database and the account, also in errors; answers to browsers do not. Programs it starts see neither `DB_URL` nor any `PG…` variable. A changed password file is read for the next connection. The rotation list names it.
 - **Stored secrets** are encrypted with WRM's key as in SQLite, so the database team and the provider see only encrypted values. They do see names, addresses and the audit log.
 - **The audit log** is append-only through triggers, also against `TRUNCATE`; their function does not follow the `search_path` of whoever deletes. The owner of the tables can remove triggers; the signed chain and a SIEM show that.
-- **Not covered:** whoever can write to the database can change permissions in it, for example make a user an administrator, as with write access to the SQLite file. Keep the database reachable only from the WRM server.
+- **Not covered:** whoever can write to the database can change permissions in it, for example make a user an administrator, as with write access to the SQLite file. Keep the database reachable only from the WRM servers.
 - **An answer the database does not give is not a yes.** While WRM cannot read a rule, a role, a route, the options of a connection or the confirmed address of a backup, it refuses the action (`503`) and keeps what it knew. It never continues with defaults. The same holds for SQLite.
 
 ## File storage (v14.55.0, plan A5c)

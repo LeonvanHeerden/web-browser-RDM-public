@@ -130,6 +130,7 @@ docker compose up -d
 - **Prekinuto** (nestanak struje, ubijen proces)? Pokreni WRM ili ponovi naredbu. Novi je ključ na disku prije promjene baze, a baza se mijenja cijela ili nikako; WRM sam utvrdi koji je od dva ključa pravi.
 - Revizijski zapis ostaje provjerljiv: zapisi od prije rotacije provjeravaju se ključem svojeg vremena, a taj se ključ prihvaća samo za njih.
 - Vrijednosti koje ne otvara ni stari ključ naredba navede i ostavi kakve jesu.
+- **Više WRM poslužitelja:** zaustavi ih sve, naredbu pokreni na jednom i prije pokretanja ostalih na njih kopiraj novu datoteku ključa (ili omotanu datoteku).
 - Nakon toga napravi novi backup. Backup od prije rotacije treba svoj stari ključ.
 
 Procurjeli podatkovni ključ znači i procurjele lozinke za svakoga tko ima kopiju baze. **Rotacija ih ne poništava:** promijeni lozinke i ključeve i na serverima.

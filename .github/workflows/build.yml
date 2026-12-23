@@ -73,7 +73,7 @@ jobs:
         run: |
           python3 tools/test-medium-wrapper.py
           node tools/check-ui.js
-          node --test tools/test-git-simple.js tools/test-ai-events.js tools/test-ai-rail.js tools/test-activity-center.js tools/test-home.js tools/test-simple-mode.js tools/test-git-confidence.js tools/test-addon-health.js tools/test-bitwarden-runtime.js tools/test-conn-diag.js tools/test-admin-diag.js tools/test-palette-windows.js tools/test-appimage.js tools/test-workspace-context.js tools/test-git-client.js tools/test-monitoring.js tools/test-addon-bridge.js tools/test-addon-host-bridge.js tools/test-mcp-server-select.js tools/test-ui-actions.js tools/test-mcpb-restart.js tools/test-clipboard.js tools/test-serial.js tools/test-wiki.js
+          node --test tools/test-git-simple.js tools/test-ai-events.js tools/test-ai-rail.js tools/test-activity-center.js tools/test-home.js tools/test-simple-mode.js tools/test-git-confidence.js tools/test-addon-health.js tools/test-bitwarden-runtime.js tools/test-conn-diag.js tools/test-admin-diag.js tools/test-nodes.js tools/test-palette-windows.js tools/test-appimage.js tools/test-workspace-context.js tools/test-git-client.js tools/test-monitoring.js tools/test-addon-bridge.js tools/test-addon-host-bridge.js tools/test-mcp-server-select.js tools/test-ui-actions.js tools/test-mcpb-restart.js tools/test-clipboard.js tools/test-serial.js tools/test-wiki.js
 
   # The same Go tests on PostgreSQL (DB_URL): the oldest supported and the newest major version.
   # The tests reach the server through its Unix socket, as an account without special rights that

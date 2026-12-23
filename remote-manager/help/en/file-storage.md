@@ -14,7 +14,7 @@ admin: true
 WRM keeps session recordings and addon files on the disk of its own server. That is the default and needs no setup. You can also let WRM keep them in an S3 storage:
 - the disk of the server does not fill up with recordings,
 - recordings survive when that server is lost (together with a backup of the database, see below),
-- it prepares WRM for running on several servers, which all need the same files.
+- several WRM servers can work together, because all of them reach the same files, see *Several WRM servers*.
 
 ## What goes there
 - **Session recordings**, terminal and desktop.

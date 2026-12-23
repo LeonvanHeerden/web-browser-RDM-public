@@ -56,6 +56,7 @@ const (
 	clusterBeat       = 10 * time.Second
 	clusterDeadAfter  = 45 * time.Second
 	clusterQuietAfter = 18 * time.Second // without a connection to the database
+	clusterPatience   = 25 * time.Second // after an outage of the database: until all nodes had time to report again
 
 	clusterShareLock  = `SELECT pg_try_advisory_lock_shared(1465011458)` // the instance lock, held by every node
 	clusterLeaderLock = `SELECT pg_try_advisory_lock(1465011459)`
@@ -92,7 +93,12 @@ func (n clusterNode) alive() bool {
 }
 
 func (n clusterNode) sign(key []byte) string {
-	return clusterMAC(key, "node", n.Name, n.Address, n.Cert, n.Boot, n.Version)
+	return clusterMAC(key, "node", n.Name, n.Address, n.Cert, n.Boot, n.Version, n.Info)
+}
+
+// trusted: the entry was made with the key of this installation.
+func (n clusterNode) trusted() bool {
+	return hmac.Equal([]byte(n.mac), []byte(n.sign(encryptionKey)))
 }
 
 // clusterMAC signs what one node tells the others, with a key made from the data key.
@@ -115,10 +121,13 @@ type clusterState struct {
 
 	mu       sync.RWMutex
 	nodes    map[string]clusterNode
+	foreign  map[string]clusterNode // entries that were not made with the key of this installation
 	nodesAt  time.Time
 	leader   bool
 	joined   bool              // the row of this node is in the table
 	lastBeat time.Time         // when the database last took a heartbeat of this node
+	back     time.Time         // when this node had to connect to the database again
+	away     time.Duration     // since its last heartbeat before that
 	tidied   map[string]string // nodes that are gone, by name: the start whose work was closed
 
 	homes clusterHomes
@@ -307,7 +316,7 @@ var errClusterTaken = errors.New("a WRM server without " + clusterNodeEnv + " us
 const clusterApp = "wrm node " // application_name of the connections of the nodes
 
 const clusterNodeColumns = `name, address, cert, boot, version, started_at, ` + clusterNow + ` - beat_at, leader, stopped, info, mac,
-	EXISTS (SELECT 1 FROM pg_stat_activity a WHERE a.datname = current_database() AND a.application_name = '` + clusterApp + `' || name)`
+	EXISTS (SELECT 1 FROM pg_stat_activity a WHERE a.datname = current_database() AND a.application_name = '` + clusterApp + `' || name AND a.pid <> pg_backend_pid())`
 
 func clusterReadNodes(ctx context.Context, conn *pgconn.PgConn) ([]clusterNode, error) {
 	rows, err := clusterQuery(ctx, conn, `SELECT `+clusterNodeColumns+` FROM cluster_nodes ORDER BY name`)
@@ -415,6 +424,9 @@ func (c *clusterState) join() error {
 	defer cancel()
 	c.connMu.Lock()
 	defer c.connMu.Unlock()
+	if err := c.sameKey(ctx); err != nil {
+		return err
+	}
 	if err := c.register(ctx); err != nil {
 		return err
 	}
@@ -422,14 +434,29 @@ func (c *clusterState) join() error {
 	return err
 }
 
+// sameKey refuses a node whose key is not the one of the nodes that run. They would not trust each
+// other's entries, and each would take the users of the other.
+func (c *clusterState) sameKey(ctx context.Context) error {
+	nodes, err := clusterReadNodes(ctx, c.inst.conn)
+	if err != nil {
+		return err
+	}
+	for _, n := range nodes {
+		if n.Name != c.name && n.alive() && !n.trusted() {
+			return fmt.Errorf("node %q runs with another encryption key. Give all nodes the same key (key store, ENCRYPTION_KEY_FILE or ENCRYPTION_KEY)", n.Name)
+		}
+	}
+	return nil
+}
+
 // register writes the row anew; the caller holds connMu.
 func (c *clusterState) register(ctx context.Context) error {
-	me := clusterNode{Name: c.name, Address: c.address, Cert: c.certText, Boot: c.boot, Version: AppVersion}
+	me := clusterNode{Name: c.name, Address: c.address, Cert: c.certText, Boot: c.boot, Version: AppVersion, Info: c.info()}
 	_, err := clusterQuery(ctx, c.inst.conn, `INSERT INTO cluster_nodes (name, address, cert, boot, version, started_at, beat_at, leader, stopped, info, mac)
 		VALUES ($1,$2,$3,$4,$5,`+clusterNow+`,`+clusterNow+`,0,0,$6,$7)
 		ON CONFLICT (name) DO UPDATE SET address=excluded.address, cert=excluded.cert, boot=excluded.boot, version=excluded.version,
 			started_at=excluded.started_at, beat_at=excluded.beat_at, leader=0, stopped=0, info=excluded.info, mac=excluded.mac`,
-		me.Name, me.Address, me.Cert, me.Boot, me.Version, c.info(), me.sign(encryptionKey))
+		me.Name, me.Address, me.Cert, me.Boot, me.Version, me.Info, me.sign(encryptionKey))
 	if err != nil {
 		return err
 	}
@@ -452,17 +479,31 @@ func (c *clusterState) refreshNodes(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	nodes := map[string]clusterNode{}
+	nodes, foreign := map[string]clusterNode{}, map[string]clusterNode{}
 	for _, n := range list {
-		if hmac.Equal([]byte(n.mac), []byte(n.sign(encryptionKey))) {
+		if n.trusted() {
 			nodes[n.Name] = n
-		} else if !n.Stopped {
-			logLine("The entry of node %q in the database is not signed with the key of this installation; it is ignored", n.Name)
+		} else {
+			foreign[n.Name] = n
 		}
 	}
 	c.mu.Lock()
-	c.nodes, c.nodesAt = nodes, time.Now()
+	if time.Since(c.back) < clusterPatience {
+		// Maybe the database was away for all nodes. What they have open goes on, and they have to
+		// connect again too, so their heartbeats count as if the outage had not been.
+		for name, n := range nodes {
+			n.Age, n.session = max(0, n.Age-int64(c.away/time.Second)), true
+			nodes[name] = n
+		}
+	}
+	known := c.foreign
+	c.nodes, c.foreign, c.nodesAt = nodes, foreign, time.Now()
 	c.mu.Unlock()
+	for name, n := range foreign {
+		if !n.Stopped && known[name].mac != n.mac {
+			logLine("The entry of node %q in the database is not signed with the key of this installation; it is ignored", name)
+		}
+	}
 	return nil
 }
 
@@ -519,6 +560,9 @@ func (c *clusterState) beat() {
 		c.inst.close()
 		if inst, e := c.connect(ctx); e == nil {
 			c.inst = inst
+			c.mu.Lock()
+			c.back, c.away = time.Now(), time.Since(c.lastBeat)
+			c.mu.Unlock()
 			err = c.beatOn(ctx)
 		} else if errors.Is(e, errClusterTaken) {
 			err = e
@@ -551,10 +595,12 @@ func (c *clusterState) beat() {
 	c.tell(msgNodes, 0, nil)
 }
 
+// leads is false as soon as the last heartbeat is too old: a node that was frozen for a while may
+// have lost the lock without knowing it.
 func (c *clusterState) leads() bool {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
-	return c.leader
+	return c.leader && (c.lastBeat.IsZero() || time.Since(c.lastBeat) < clusterDeadAfter)
 }
 
 func (c *clusterState) setLeader(on bool) {
@@ -564,6 +610,11 @@ func (c *clusterState) setLeader(on bool) {
 }
 
 var errNodeReplaced = errors.New("another server has started with the name of this node")
+
+// clusterLetGo ends the connection of a node that sends nothing for clusterDeadAfter. A server that
+// is down loses it anyway; a process that hangs, or that somebody paused, would keep the lock of the
+// leader for as long as it hangs.
+var clusterLetGo = fmt.Sprintf(`set_config('idle_session_timeout', '%ds', false)`, clusterDeadAfter/time.Second)
 
 // beatOn does one round on the present connection; the caller holds connMu.
 func (c *clusterState) beatOn(ctx context.Context) error {
@@ -575,7 +626,7 @@ func (c *clusterState) beatOn(ctx context.Context) error {
 		}
 		leader = got == "t"
 	}
-	rows, err := clusterQuery(ctx, conn, `UPDATE cluster_nodes SET beat_at=`+clusterNow+`, leader=$3, stopped=0 WHERE name=$1 AND boot=$2 RETURNING name`,
+	rows, err := clusterQuery(ctx, conn, `UPDATE cluster_nodes SET beat_at=`+clusterNow+`, leader=$3, stopped=0 WHERE name=$1 AND boot=$2 RETURNING `+clusterLetGo,
 		c.name, c.boot, strconv.Itoa(boolToInt(leader)))
 	if err != nil {
 		return err
@@ -681,7 +732,8 @@ func clusterConfigEnv() map[string]string {
 }
 
 // clusterOwnSettings name an address of the node itself, so each node may set its own.
-var clusterOwnSettings = map[string]bool{"turn_bind": true, "turn_public_ip": true, "turn_host": true, "guacd_address": true, "desktop_tunnel_bind": true}
+var clusterOwnSettings = map[string]bool{"turn_bind": true, "turn_public_ip": true, "turn_host": true, "guacd_address": true, "desktop_tunnel_bind": true,
+	"turn_port": true, "turn_relay_ports": true, "share_listen_addr": true, "serial_ports": true, "ai_opencode_path": true, "medium_ca_file": true}
 
 // clusterConfigPrint is one fingerprint of all of them.
 func clusterConfigPrint() string {

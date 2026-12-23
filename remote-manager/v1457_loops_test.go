@@ -210,7 +210,7 @@ func TestV1457LoopsNotifyOnce(t *testing.T) {
 	// The other node became the leader while the first one is still sending.
 	c.boot = "boot-of-node-2"
 	c.name = "node-2"
-	c.nodes["node-1"] = clusterNode{Name: "node-1", Boot: "boot-of-node-1"}
+	loopStart(c, "node-1", &clusterNode{Name: "node-1", Boot: "boot-of-node-1"})
 	if n := newDispatcher().dispatch(time.Now(), true); n != 0 {
 		t.Errorf("the new leader sent %d messages the old one was sending", n)
 	}

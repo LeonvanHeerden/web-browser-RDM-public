@@ -227,6 +227,9 @@ func (c *clusterState) giveBackHomes() {
 	}
 	c.homes.Unlock()
 	for _, id := range idle {
+		if c.preferred(id, "") == c.name { // the user's files are here
+			continue
+		}
 		if _, err := db.Exec(`DELETE FROM cluster_homes WHERE user_id=? AND node=?`, id, c.name); err != nil {
 			return
 		}
@@ -250,7 +253,7 @@ var clusterBusyUsers = func() map[int]bool {
 // ── work a node left behind ──
 
 // clusterWork are the tables of work that ends with the process that does it. Their column node
-// names the node (” = a server that was no node).
+// names the node ('' = a server that was no node).
 var clusterWork = []struct{ table, open, close string }{
 	{"terminal_sessions", `status IN ('connecting','active')`, `status='interrupted', ended_at=?`},
 	{"ai_sessions", `status='active'`, `status='ended', end_reason='the WRM node stopped', ended_at=?`},
@@ -264,38 +267,50 @@ func addNodeColumn(table string) {
 }
 
 // closeWorkOf marks the work of a node that is gone as interrupted.
-func closeWorkOf(node string) error {
+func closeWorkOf(node string) error { return closeWork(`node=?`, node) }
+
+// closeWorkOfAllNodes is for a server without nodes: none can run next to it.
+func closeWorkOfAllNodes() error { return closeWork(`node<>''`) }
+
+func closeWork(where string, args ...interface{}) error {
 	for _, w := range clusterWork {
-		args := []interface{}{node}
+		all := args
 		if w.table != "medium_activity" {
-			args = []interface{}{nowRFC(), node}
+			all = append([]interface{}{nowRFC()}, args...)
 		}
-		if _, err := db.Exec(`UPDATE `+w.table+` SET `+w.close+` WHERE node=? AND `+w.open, args...); err != nil { // #nosec G202 -- fixed texts
+		if _, err := db.Exec(`UPDATE `+w.table+` SET `+w.close+` WHERE `+where+` AND `+w.open, all...); err != nil { // #nosec G202 -- fixed texts
 			return err
 		}
 	}
 	return nil
 }
 
+// freeNode closes what a node that is gone had open, and its users get another home.
+func freeNode(name string) error {
+	if err := closeWorkOf(name); err != nil {
+		return err
+	}
+	_, err := db.Exec(`DELETE FROM cluster_homes WHERE node=?`, name)
+	return err
+}
+
 // tidy is done by the leader at every heartbeat: it frees the users of nodes that are gone and
 // closes what they had open.
 func (c *clusterState) tidy() {
-	c.mu.RLock()
+	c.mu.Lock()
 	var gone []clusterNode
 	for _, n := range c.nodes {
-		if n.Name != c.name && !n.alive() && c.tidied[n.Name] != n.Boot {
+		if n.alive() {
+			delete(c.tidied, n.Name) // it was away, came back, and can be lost again
+		} else if n.Name != c.name && c.tidied[n.Name] != n.Boot {
 			gone = append(gone, n)
 		}
 	}
-	c.mu.RUnlock()
+	c.mu.Unlock()
 	for _, n := range gone {
 		name := n.Name
-		if err := closeWorkOf(name); err != nil {
-			logLine("close the work of node %q: %v", name, err)
-			continue
-		}
-		if _, err := db.Exec(`DELETE FROM cluster_homes WHERE node=?`, name); err != nil {
-			logLine("free the users of node %q: %v", name, err)
+		if err := freeNode(name); err != nil {
+			logLine("take over from node %q: %v", name, err)
 			continue
 		}
 		c.mu.Lock()

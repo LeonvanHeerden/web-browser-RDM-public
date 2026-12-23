@@ -310,13 +310,13 @@ func TestV1457LoopsBackupOnce(t *testing.T) {
 		t.Fatal("nobody has the claim")
 	}
 	runs := func() string { return loopText(t, `SELECT COUNT(*) FROM backup_runs`) }
-	c.nodes["node-1"] = clusterNode{Name: "node-1", Boot: "boot-of-node-1"}
+	loopStart(c, "node-1", &clusterNode{Name: "node-1", Boot: "boot-of-node-1"})
 	c.name, c.boot = "node-2", "boot-of-node-2"
 	backupTick(context.Background(), time.Now())
 	if _, err := runBackup(context.Background(), "manual", 0); !errors.Is(err, errBackupBusy) || runs() != "0" {
 		t.Errorf("a second backup: %v, %s runs", err, runs())
 	}
-	delete(c.nodes, "node-1") // it was killed
+	loopStart(c, "node-1", nil) // it was killed
 	backupTick(context.Background(), time.Now())
 	if runs() != "1" || len(e.stub.backups()) != 1 {
 		t.Errorf("%s runs, %d backups; want one by the new leader", runs(), len(e.stub.backups()))
