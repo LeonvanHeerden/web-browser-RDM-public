@@ -183,14 +183,17 @@ func dialSSH(c Connection, onNewKey func(host, fp string)) (*ssh.Client, error) 
 	}
 	target := opened[len(opened)-1]
 	if len(opened) > 1 {
-		go func() {
-			target.Wait() // the target connection ended: close the hops it went through
-			for i := len(opened) - 2; i >= 0; i-- {
-				opened[i].Close()
-			}
-		}()
+		go closeHopsAfter(target, opened[:len(opened)-1])
 	}
 	return target, nil
+}
+
+// closeHopsAfter closes the hops a connection went through once it has ended.
+func closeHopsAfter(target *ssh.Client, hops []*ssh.Client) {
+	target.Wait()
+	for i := len(hops) - 1; i >= 0; i-- {
+		hops[i].Close()
+	}
 }
 
 func hopError(hop Connection, isJump bool, err error) error {
