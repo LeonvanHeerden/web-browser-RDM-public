@@ -501,7 +501,7 @@ func apiAdminSecurityHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	sess, err := lookupSession(r)
 	if err != nil {
-		jsonError(w, "Unauthorized", 401)
+		notSignedIn(w, err)
 		return
 	}
 	switch {

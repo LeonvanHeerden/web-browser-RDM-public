@@ -113,10 +113,15 @@ func connectionSecretHandler(w http.ResponseWriter, r *http.Request, userID int,
 	}
 	u, err := loadUser("id=?", userID)
 	if err != nil {
-		jsonError(w, "Unauthorized", 401)
+		databaseDown(w, "read the signed-in account", err)
 		return
 	}
-	if userHasPassword(u.ID) {
+	hasPassword, err := userHasPassword(u)
+	if err != nil {
+		databaseDown(w, "read how an account signs in", err)
+		return
+	}
+	if hasPassword {
 		switch checkPasswordLimited(r, u, in.Password) {
 		case pwLocked:
 			jsonError(w, "Too many attempts. Try again later.", 429)

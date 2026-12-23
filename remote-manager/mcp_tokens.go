@@ -1,9 +1,12 @@
 package main
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"net/url"
 	"sort"
@@ -122,14 +125,19 @@ func mcpUserAllowed(userID int) (bool, string) {
 	if !settingBool("ai_mcp_enabled") {
 		return false, "AI connections (MCP) are turned off"
 	}
-	var disabled, blocked int
-	if err := db.QueryRow(`SELECT disabled, COALESCE(ai_blocked,0) FROM users WHERE id=?`, userID).Scan(&disabled, &blocked); err != nil || disabled == 1 {
+	var disabled, blocked, isAdmin int
+	var role string
+	err := db.QueryRow(`SELECT disabled, COALESCE(ai_blocked,0), is_admin, COALESCE(role,'') FROM users WHERE id=?`, userID).Scan(&disabled, &blocked, &isAdmin, &role)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return false, databaseDownMessage
+	}
+	if err != nil || disabled == 1 {
 		return false, "the account is disabled"
 	}
 	switch v := getSetting("ai_mcp"); {
 	case v == "off":
 		return false, "AI connections are not allowed (policy ai_mcp)"
-	case isAuditorUser(userID):
+	case roleOf(isAdmin == 1, role) == userRoleAuditor:
 		return false, "security auditors cannot use AI connections"
 	case !policyAllows(userID, v):
 		return false, "AI connections are limited to " + policyLimitText(v)
@@ -300,10 +308,11 @@ func (g *mcpGrant) hasConn(id int) bool {
 	return false
 }
 
-// mcpGrantActive reports whether an AI connection may still be used.
-func mcpGrantActive(id int64) bool {
+// mcpGrantOver reports whether an AI connection may not be used any more. One that cannot be read
+// is not over: every request checks its token anyway.
+func mcpGrantOver(id int64) bool {
 	g, err := loadGrant(id)
-	return err == nil && g.active(time.Now())
+	return errors.Is(err, sql.ErrNoRows) || err == nil && !g.active(time.Now())
 }
 
 // view is an AI connection as the browser sees it (never the token).
@@ -486,15 +495,19 @@ func mcpCreateGrant(r *http.Request, userID int, q mcpGrantRequest, kind, client
 	return g, tok, nil
 }
 
-// mcpLookupBearer finds the AI connection of a bearer token.
+// mcpLookupBearer finds the AI connection of a bearer token. Without one it says why;
+// databaseDownMessage means that WRM could not check the token, so it may well be good.
 func mcpLookupBearer(tok string) (*mcpGrant, string) {
 	tok = strings.TrimSpace(tok)
 	if !strings.HasPrefix(tok, mcpPATPrefix) && !strings.HasPrefix(tok, mcpOAuthPrefix) || len(tok) > 200 {
 		return nil, "invalid token"
 	}
 	g, err := scanGrant(db.QueryRow(`SELECT `+mcpGrantCols+` FROM mcp_tokens WHERE token_hash=?`, sha256Hex(tok)))
-	if err != nil {
+	if errors.Is(err, sql.ErrNoRows) {
 		return nil, "invalid token"
+	} else if err != nil {
+		log.Printf("read the AI connection of a token: %v", err)
+		return nil, databaseDownMessage
 	}
 	switch g.state(time.Now()) {
 	case "revoked":
@@ -514,48 +527,73 @@ func (g *mcpGrant) touch(r *http.Request) {
 	db.Exec(`UPDATE mcp_tokens SET last_used_at=?, last_ip=? WHERE id=?`, nowRFC(), clientIP(r), g.ID)
 }
 
-// mcpRevoke revokes an AI connection, ends its AI sessions and drops its MCP sessions.
-func mcpRevoke(r *http.Request, id int64, byID int, reason string) bool {
-	g, err := loadGrant(id)
-	if err != nil || g.RevokedAt != "" {
-		return false
+// mcpRevoke revokes an AI connection, ends its AI sessions and drops its MCP sessions. false: it
+// was revoked before, or does not exist. With an error the token still works, but what it had open
+// has ended.
+func mcpRevoke(r *http.Request, id int64, byID int, reason string) (bool, error) {
+	n, err := mcpRevokeWhere(r, "id=?", []interface{}{id}, byID, reason)
+	if err != nil {
+		mcpEndGrant(id, byID, reason)
 	}
-	by := "WRM"
+	return n > 0, err
+}
+
+// mcpRevokeWhere revokes all of these AI connections or, with an error, none.
+func mcpRevokeWhere(r *http.Request, where string, args []interface{}, byID int, reason string) (int, error) {
+	list, err := mcpStoreRevoked(db, mcpRevoker(byID), reason, where, args...)
+	if err != nil {
+		log.Printf("revoke AI connections: %v", err)
+		return 0, err
+	}
+	mcpRevoked(r, list, byID, reason)
+	return len(list), nil
+}
+
+func mcpRevoker(byID int) string {
 	if byID > 0 {
-		by = usernameOf(byID)
+		return usernameOf(byID)
 	}
-	db.Exec(`UPDATE mcp_tokens SET revoked_at=?, revoked_by=?, revoke_reason=? WHERE id=? AND revoked_at=''`, nowRFC(), by, truncateStr(reason, 200), id)
+	return "WRM"
+}
+
+// mcpStoreRevoked stores the revocation of AI connections, for example in the transaction that
+// disables their owner, and returns them for mcpRevoked, which follows after the commit.
+func mcpStoreRevoked(d dbHandle, by, reason, where string, args ...interface{}) ([]*mcpGrant, error) {
+	rows, err := d.QueryContext(context.Background(), `UPDATE mcp_tokens SET revoked_at=?, revoked_by=?, revoke_reason=? WHERE revoked_at='' AND (`+where+`) RETURNING `+mcpGrantCols,
+		append([]interface{}{nowRFC(), by, truncateStr(reason, 200)}, args...)...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var list []*mcpGrant
+	for rows.Next() {
+		g, err := scanGrant(rows)
+		if err != nil {
+			return nil, err
+		}
+		list = append(list, g)
+	}
+	return list, rows.Err()
+}
+
+// mcpRevoked ends what revoked AI connections have open and records them.
+func mcpRevoked(r *http.Request, list []*mcpGrant, byID int, reason string) {
+	for _, g := range list {
+		n := mcpEndGrant(g.ID, byID, reason)
+		actor := byID
+		if actor <= 0 {
+			actor = g.UserID
+		}
+		auditLog(r, actor, "mcp.grant_revoked", g.Name, map[string]interface{}{"mcp_grant": g.ID, "owner": usernameOf(g.UserID), "by": g.RevokedBy, "reason": reason, "ended": n})
+		mcpNotifyUser(g.UserID)
+	}
+}
+
+// mcpEndGrant ends the AI sessions of an AI connection and drops its MCP sessions.
+func mcpEndGrant(id int64, byID int, reason string) int {
 	n := aiKillWhere(func(s *aiSession) bool { return s.TokenID == id }, byID, "the AI connection was revoked: "+reason)
 	aiLaterForgetToken(id)
 	mcpDropConns(func(c *mcpConn) bool { return c.grantID == id })
-	actor := byID
-	if actor <= 0 {
-		actor = g.UserID
-	}
-	auditLog(r, actor, "mcp.grant_revoked", g.Name, map[string]interface{}{"mcp_grant": id, "owner": usernameOf(g.UserID), "by": by, "reason": reason, "ended": n})
-	mcpNotifyUser(g.UserID)
-	return true
-}
-
-func mcpRevokeWhere(r *http.Request, where string, args []interface{}, byID int, reason string) int {
-	rows, err := db.Query(`SELECT id FROM mcp_tokens WHERE revoked_at='' AND `+where, args...)
-	if err != nil {
-		return 0
-	}
-	var ids []int64
-	for rows.Next() {
-		var id int64
-		if rows.Scan(&id) == nil {
-			ids = append(ids, id)
-		}
-	}
-	rows.Close()
-	n := 0
-	for _, id := range ids {
-		if mcpRevoke(r, id, byID, reason) {
-			n++
-		}
-	}
 	return n
 }
 
@@ -587,7 +625,7 @@ func mcpJanitorTick(now time.Time) {
 		c.mu.Lock()
 		idle := now.Sub(time.Unix(0, c.lastSeenNs.Load())) > mcpConnIdle
 		c.mu.Unlock()
-		return idle || !mcpGrantActive(c.grantID)
+		return idle || mcpGrantOver(c.grantID)
 	})
 	mcpCodes.Lock()
 	for k, c := range mcpCodes.m {
@@ -617,6 +655,8 @@ func runMCPJanitor() {
 
 // ─── user API ────────────────────────────────────────
 
+const mcpNotRevoked = "What the AI apps had open has ended, but they can connect again: nothing was revoked."
+
 func apiMCPHandler(w http.ResponseWriter, r *http.Request) {
 	userID, ok := requireAuth(w, r)
 	if !ok {
@@ -645,22 +685,30 @@ func apiMCPHandler(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		var owner int
-		if db.QueryRow(`SELECT user_id FROM mcp_tokens WHERE id=?`, id).Scan(&owner) != nil || owner != userID {
-			jsonError(w, "AI connection not found", 404)
+		if err := db.QueryRow(`SELECT user_id FROM mcp_tokens WHERE id=?`, id).Scan(&owner); err != nil || owner != userID {
+			answerNotFound(w, "AI connection not found", err)
 			return
 		}
 		if r.Method == http.MethodPut {
 			mcpEditGrant(w, r, id, userID)
 			return
 		}
-		mcpRevoke(r, id, userID, "revoked by the user")
+		if _, err := mcpRevoke(r, id, userID, "revoked by the user"); err != nil {
+			notStored(w, "revoke an AI connection", mcpNotRevoked, err)
+			return
+		}
 		jsonOK(w, map[string]bool{"ok": true})
 	case "revoke-all":
 		if r.Method != http.MethodPost {
 			jsonError(w, "Method not allowed", 405)
 			return
 		}
-		n := mcpRevokeWhere(r, `user_id=?`, []interface{}{userID}, userID, "revoked by the user (all)")
+		n, err := mcpRevokeWhere(r, `user_id=?`, []interface{}{userID}, userID, "revoked by the user (all)")
+		if err != nil {
+			mcpShutdown(userID, "revoked by the user (all)", func(uid int) bool { return uid == userID })
+			notStored(w, "revoke AI connections", mcpNotRevoked, err)
+			return
+		}
 		jsonOK(w, map[string]int{"revoked": n})
 	case "active":
 		mcpActiveHandler(w, userID)
@@ -798,7 +846,12 @@ func apiAdminMCPHandler(w http.ResponseWriter, r *http.Request) {
 		}
 		if len(parts) == 2 && r.Method == http.MethodDelete {
 			id, _ := strconv.ParseInt(parts[1], 10, 64)
-			if !mcpRevoke(r, id, adminID, "revoked by an administrator") {
+			done, err := mcpRevoke(r, id, adminID, "revoked by an administrator")
+			if err != nil {
+				notStored(w, "revoke an AI connection", mcpNotRevoked, err)
+				return
+			}
+			if !done {
 				jsonError(w, "AI connection not found or already revoked", 404)
 				return
 			}
@@ -811,7 +864,12 @@ func apiAdminMCPHandler(w http.ResponseWriter, r *http.Request) {
 			jsonError(w, "Method not allowed", 405)
 			return
 		}
-		n := mcpRevokeWhere(r, `1=1`, nil, adminID, "revoked by an administrator (all)")
+		n, err := mcpRevokeWhere(r, `1=1`, nil, adminID, "revoked by an administrator (all)")
+		if err != nil {
+			mcpShutdown(adminID, "revoked by an administrator (all)", nil)
+			notStored(w, "revoke AI connections", mcpNotRevoked, err)
+			return
+		}
 		auditLog(r, adminID, "mcp.revoke_all", "", map[string]interface{}{"revoked": n})
 		jsonOK(w, map[string]int{"revoked": n})
 	case "clients":
@@ -838,12 +896,18 @@ func apiAdminMCPHandler(w http.ResponseWriter, r *http.Request) {
 		if len(parts) == 2 && r.Method == http.MethodDelete {
 			id, _ := strconv.Atoi(parts[1])
 			var cid, name string
-			if db.QueryRow(`SELECT client_id, client_name FROM mcp_clients WHERE id=?`, id).Scan(&cid, &name) != nil {
-				jsonError(w, "Client not found", 404)
+			if err := db.QueryRow(`SELECT client_id, client_name FROM mcp_clients WHERE id=?`, id).Scan(&cid, &name); err != nil {
+				answerNotFound(w, "Client not found", err)
 				return
 			}
-			n := mcpRevokeWhere(r, `client_id=?`, []interface{}{cid}, adminID, "the OAuth client was removed")
-			db.Exec(`DELETE FROM mcp_clients WHERE id=?`, id)
+			n, err := mcpRevokeWhere(r, `client_id=?`, []interface{}{cid}, adminID, "the OAuth client was removed")
+			if err == nil {
+				_, err = db.Exec(`DELETE FROM mcp_clients WHERE id=?`, id)
+			}
+			if err != nil {
+				notStored(w, "remove an OAuth client", "The client was not removed.", err)
+				return
+			}
 			auditLog(r, adminID, "mcp.client_removed", name, map[string]interface{}{"client_id": cid, "revoked": n})
 			jsonOK(w, map[string]bool{"ok": true})
 			return
@@ -876,7 +940,10 @@ func mcpFullAccessHandler(w http.ResponseWriter, r *http.Request, userID int) {
 	if in.On && !requireStepUp(w, r, "ai_full_access") {
 		return
 	}
-	db.Exec(`UPDATE users SET ai_full_access=? WHERE id=?`, boolInt(in.On), userID)
+	if _, err := db.Exec(`UPDATE users SET ai_full_access=? WHERE id=?`, boolInt(in.On), userID); err != nil {
+		notStored(w, "full access of a user", "Full access was not changed.", err)
+		return
+	}
 	auditLog(r, userID, "mcp.full_access", "", map[string]interface{}{"on": in.On})
 	jsonOK(w, map[string]bool{"on": in.On})
 }

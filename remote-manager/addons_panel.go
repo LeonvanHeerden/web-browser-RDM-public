@@ -30,7 +30,7 @@ func addonPanelSignature(userID, sessionID int, key string) string {
 func addonPanelRedirect(w http.ResponseWriter, r *http.Request, userID int, key, rel string) {
 	s, err := lookupSession(r)
 	if err != nil {
-		jsonError(w, "Unauthorized", http.StatusUnauthorized)
+		notSignedIn(w, err)
 		return
 	}
 	token := strconv.Itoa(userID) + "." + strconv.Itoa(s.ID) + "." + addonPanelSignature(userID, s.ID, key)

@@ -246,7 +246,7 @@ func mcpRevokeOutsideProfile(r *http.Request, userID, byID int) int {
 	rows.Close()
 	n := 0
 	for _, id := range ids {
-		if mcpRevoke(r, id, byID, "the AI profile of the account changed") {
+		if done, _ := mcpRevoke(r, id, byID, "the AI profile of the account changed"); done { // else the janitor tries again
 			n++
 		}
 	}

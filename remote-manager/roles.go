@@ -203,7 +203,7 @@ func requireStepUp(w http.ResponseWriter, r *http.Request, action string) bool {
 func requireStepUpAlways(w http.ResponseWriter, r *http.Request, action string) bool {
 	s, err := lookupSession(r)
 	if err != nil {
-		jsonError(w, "Unauthorized", 401)
+		notSignedIn(w, err)
 		return false
 	}
 	if screenLockRefuses(s, r) {
@@ -213,20 +213,23 @@ func requireStepUpAlways(w http.ResponseWriter, r *http.Request, action string) 
 	if stepUpFresh(s.ID) {
 		return true
 	}
+	hasPassword := false
+	u, err := loadUser("id=?", s.UserID)
+	if err == nil {
+		hasPassword, err = userHasPassword(u)
+	}
+	if err != nil {
+		databaseDown(w, "read how an account signs in", err)
+		return false
+	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(403)
 	json.NewEncoder(w).Encode(map[string]interface{}{
 		"error":   "Confirm with your password (and 2FA code) to continue",
-		"step_up": true, "action": action, "totp": userHasTOTP(s.UserID),
-		"password": userHasPassword(s.UserID), "sso": userSSOProviders(s.UserID),
+		"step_up": true, "action": action, "totp": u.TOTPEnabled,
+		"password": hasPassword, "sso": userSSOProviders(s.UserID),
 	})
 	return false
-}
-
-func userHasTOTP(userID int) bool {
-	var on int
-	db.QueryRow(`SELECT totp_enabled FROM users WHERE id=?`, userID).Scan(&on)
-	return on == 1
 }
 
 // POST /api/auth/step-up {password, code}
@@ -237,7 +240,7 @@ func apiAuthStepUpHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	s, err := lookupSession(r)
 	if err != nil || s.Restricted != "" {
-		jsonError(w, "Unauthorized", 401)
+		notSignedIn(w, err)
 		return
 	}
 	var in struct {
@@ -251,7 +254,7 @@ func apiAuthStepUpHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	u, err := loadUser("id=?", s.UserID)
 	if err != nil {
-		jsonError(w, "Unauthorized", 401)
+		databaseDown(w, "read the signed-in account", err)
 		return
 	}
 	action := truncateStr(strings.TrimSpace(in.Action), 60)
@@ -273,7 +276,10 @@ func apiAuthStepUpHandler(w http.ResponseWriter, r *http.Request) {
 		}
 		jsonError(w, msg, 403)
 	}
-	if !userCheckPassword(u, in.Password) {
+	if ok, err := userCheckPassword(u, in.Password); err != nil {
+		databaseDown(w, "read how an account signs in", err)
+		return
+	} else if !ok {
 		fail("wrong password", "Wrong password")
 		return
 	}
@@ -292,7 +298,10 @@ func apiAuthStepUpHandler(w http.ResponseWriter, r *http.Request) {
 		method = "password+" + factor
 	}
 	g.right()
-	db.Exec(`UPDATE auth_sessions SET step_up_at=? WHERE id=?`, nowRFC(), s.ID)
+	if _, err := db.Exec(`UPDATE auth_sessions SET step_up_at=? WHERE id=?`, nowRFC(), s.ID); err != nil {
+		unchanged(w, "store a confirmation", err)
+		return
+	}
 	auditLogAs(r, u.ID, u.Username, "auth.step_up", action, map[string]string{"method": method})
 	jsonOK(w, map[string]interface{}{"ok": true, "minutes": settingInt("step_up_minutes")})
 }
