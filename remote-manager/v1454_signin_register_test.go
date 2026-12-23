@@ -26,6 +26,7 @@ type sqliteConn interface {
 
 // v1454DB is a new WRM database as `db`, whose statements can be made to fail.
 type v1454DB struct {
+	pg   *pgDB // on PostgreSQL
 	base driver.Driver
 	dsn  string
 	fail atomic.Pointer[func(query string) bool]
@@ -38,8 +39,14 @@ type v1454Conn struct {
 
 func (d *v1454DB) Driver() driver.Driver { return d.base }
 
-func (d *v1454DB) Connect(context.Context) (driver.Conn, error) {
-	c, err := d.base.Open(d.dsn)
+func (d *v1454DB) Connect(ctx context.Context) (driver.Conn, error) {
+	var c driver.Conn
+	var err error
+	if d.pg != nil {
+		c, err = d.pg.Connect(ctx)
+	} else {
+		c, err = d.base.Open(d.dsn)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -48,6 +55,9 @@ func (d *v1454DB) Connect(context.Context) (driver.Conn, error) {
 
 func (d *v1454DB) failing(q string) error {
 	if f := d.fail.Load(); f != nil && (*f)(q) {
+		if d.pg != nil {
+			return errors.New(pgConnectionFailed + ": failed to connect to `user=wrm database=wrm`: connection refused")
+		}
 		return errors.New("unable to open database file (14)")
 	}
 	return nil
@@ -71,14 +81,19 @@ func (c v1454Conn) ExecContext(ctx context.Context, q string, a []driver.NamedVa
 
 func newV1454DB(t *testing.T) *v1454DB {
 	t.Helper()
-	sqliteOnly(t)
 	old := db
 	path := filepath.Join(t.TempDir(), "fresh.db")
 	t.Setenv("DB_PATH", path)
 	t.Cleanup(func() { db = old; clearSetupCode() })
 	initDB()
 	d := &v1454DB{base: db.Driver(), dsn: sqliteDSN(path, "busy_timeout(10000)&_pragma=foreign_keys(1)")}
-	db.Close()
+	if dbPostgres {
+		open := db // its connections go on below the new handle
+		d.pg = v1456DriverOf(t, open)
+		t.Cleanup(func() { open.Close() })
+	} else {
+		db.Close()
+	}
 	db = sql.OpenDB(d)
 	t.Cleanup(func() { db.Close() })
 	return d

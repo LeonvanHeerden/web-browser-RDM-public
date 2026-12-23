@@ -126,7 +126,7 @@ func v1456NamelessSubquery(q string) string {
 				if depth--; depth == 0 {
 					rest := strings.TrimSpace(q[i+1:])
 					if word := regexp.MustCompile(`^\w*`).FindString(rest); word == "" || regexp.MustCompile(`(?i)^(WHERE|ORDER|GROUP|LIMIT|ON|JOIN|LEFT|UNION)$`).MatchString(word) {
-						return truncateStr(rest, 40)
+						return truncateStr(rest+" (end)", 40)
 					}
 					break
 				}
@@ -169,16 +169,16 @@ func TestV1456EveryStatementPrepares(t *testing.T) {
 					continue next
 				}
 			}
-			// PostgreSQL 14 and 15 want a name for each subquery in FROM.
-			if aliasless := v1456NamelessSubquery(q); aliasless != "" {
-				t.Errorf("%s: a subquery in FROM needs a name: …%s", at, aliasless)
-			}
 			list, err := translateSQL(q)
 			if err != nil {
 				t.Errorf("%s: %v\n\t%s", at, err, truncateStr(q, 400))
 				continue
 			}
 			for _, st := range list {
+				// PostgreSQL 14 and 15 want a name for each subquery in FROM.
+				if aliasless := v1456NamelessSubquery(st.sql); aliasless != "" {
+					t.Errorf("%s: a subquery in FROM needs a name: …%s", at, aliasless)
+				}
 				if _, err := p.conn.Prepare(ctx, "", st.sql, nil); err != nil {
 					t.Errorf("%s: %v\n\t%s", at, err, truncateStr(strings.Join(strings.Fields(q), " "), 400))
 				}
