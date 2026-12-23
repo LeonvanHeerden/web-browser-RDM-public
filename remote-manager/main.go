@@ -510,8 +510,8 @@ func newRouter() http.Handler {
 	mux.HandleFunc("/ws/share/", shareWSHandler)
 	mux.HandleFunc("/ws/events", eventsHandler)
 	inner := securityMiddleware(authGate(mux))
-	clusterInner = addonAppHostRouter(inner)
-	return personalProfileGate(httpsRequiredMiddleware(addonAppHostRouter(accessControlMiddleware(clusterRoute(inner)))))
+	clusterInner = addonAppHostRouter(inner, addonAppEntry)
+	return personalProfileGate(httpsRequiredMiddleware(addonAppHostRouter(accessControlMiddleware(clusterRoute(inner)), addonAppFromNetwork)))
 }
 
 func main() {
@@ -1900,6 +1900,7 @@ func createSchema() {
 		// v14.47.0: just-in-time access — the grant a terminal/desktop session opened under
 		`ALTER TABLE terminal_sessions ADD COLUMN grant_id INTEGER NOT NULL DEFAULT 0`,
 		`ALTER TABLE terminal_sessions ADD COLUMN node TEXT NOT NULL DEFAULT ''`, // v14.57.0: the node it runs on
+		`ALTER TABLE scim_clients ADD COLUMN provider_id INTEGER DEFAULT NULL`,   // v14.58.0: the provider its accounts sign in at (scimBindProviders)
 	} {
 		if _, err := db.Exec(m); err != nil && !strings.Contains(err.Error(), "duplicate column") {
 			log.Printf("Migration warning: %v", err)
@@ -1967,6 +1968,7 @@ func createSchema() {
 	initSSHCASchema()
 
 	migrateDesktopClipboard()
+	scimBindProviders()
 }
 
 func mustExec(q string) {

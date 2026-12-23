@@ -503,57 +503,65 @@ func personalProfileGate(next http.Handler) http.Handler {
 	})
 }
 
-// accessControlMiddleware enforces allowlist mode at the HTTP layer (defense in
-// depth for tests and non-wrapped handlers) and proxy mode with the optional
-// Cloudflare Access assertion on every request.
+// accessControlMiddleware enforces the access mode for WRM itself; a person the access proxy
+// named may be signed in with it.
 func accessControlMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch accessMode() {
-		case accessModeAllowlist:
-			if !accessAllowsRemoteAddr(r.RemoteAddr) {
-				jsonError(w, "Access from this address is not allowed on this server", http.StatusForbidden)
-				return
-			}
-		case accessModeProxy:
-			if !accessProxySourceAllowed(r) {
-				jsonError(w, "Access is allowed only through the configured access proxy", http.StatusForbidden)
-				return
-			}
-			if accessHealthPath(r.URL.Path) && isLoopbackPeer(r.RemoteAddr) {
-				next.ServeHTTP(w, r)
-				return
-			}
-			cfg, err := cfAccessConfiguration()
-			if err != nil {
-				// Both fields are required for verification; posture reports an
-				// incomplete pair as a problem, while the trusted proxy source
-				// check above still applies (no lockout from saving one field).
-				if !cfg.incomplete {
-					log.Printf("Cloudflare Access configuration: %v", err)
-					jsonError(w, "Access through the access proxy could not be verified", http.StatusForbidden)
-					return
-				}
-			} else if cfg.enabled {
-				raw := strings.TrimSpace(r.Header.Get("Cf-Access-Jwt-Assertion"))
-				if raw == "" {
-					jsonError(w, "Access through the access proxy could not be verified", http.StatusForbidden)
-					return
-				}
-				if len(raw) > 16<<10 {
-					jsonError(w, "Access through the access proxy could not be verified", http.StatusForbidden)
-					return
-				}
-				claims, verr := verifyCfAccessJWT(raw, cfg)
-				if verr != nil {
-					log.Printf("Cloudflare Access verification failed: %v", verr)
-					jsonError(w, "Access through the access proxy could not be verified", http.StatusForbidden)
-					return
-				}
-				cfAccessEmailSession(w, r, claims)
-			}
+		claims, ok := accessControl(w, r)
+		if !ok {
+			return
+		}
+		if claims != nil {
+			cfAccessEmailSession(w, r, claims)
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// accessControl enforces allowlist mode at the HTTP layer (defense in depth for tests and
+// non-wrapped handlers) and proxy mode with the optional Cloudflare Access assertion on every
+// request. It answers a refused request; claims are those of a verified assertion.
+func accessControl(w http.ResponseWriter, r *http.Request) (claims oidcClaims, ok bool) {
+	refuse := func(msg string) (oidcClaims, bool) {
+		jsonError(w, msg, http.StatusForbidden)
+		return nil, false
+	}
+	const unverified = "Access through the access proxy could not be verified"
+	switch accessMode() {
+	case accessModeAllowlist:
+		if !accessAllowsRemoteAddr(r.RemoteAddr) {
+			return refuse("Access from this address is not allowed on this server")
+		}
+	case accessModeProxy:
+		if !accessProxySourceAllowed(r) {
+			return refuse("Access is allowed only through the configured access proxy")
+		}
+		if accessHealthPath(r.URL.Path) && isLoopbackPeer(r.RemoteAddr) {
+			return nil, true
+		}
+		cfg, err := cfAccessConfiguration()
+		if err != nil {
+			// Both fields are required for verification; posture reports an
+			// incomplete pair as a problem, while the trusted proxy source
+			// check above still applies (no lockout from saving one field).
+			if !cfg.incomplete {
+				log.Printf("Cloudflare Access configuration: %v", err)
+				return refuse(unverified)
+			}
+		} else if cfg.enabled {
+			raw := strings.TrimSpace(r.Header.Get("Cf-Access-Jwt-Assertion"))
+			if raw == "" || len(raw) > 16<<10 {
+				return refuse(unverified)
+			}
+			claims, err := verifyCfAccessJWT(raw, cfg)
+			if err != nil {
+				log.Printf("Cloudflare Access verification failed: %v", err)
+				return refuse(unverified)
+			}
+			return claims, true
+		}
+	}
+	return nil, true
 }
 
 // ─── share listener ──────────────────────────────────

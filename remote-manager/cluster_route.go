@@ -73,7 +73,7 @@ const (
 // are counted in one place, and a sign-in that takes several requests finds its state there.
 var clusterLeaderPaths = []string{
 	"/api/auth/login", "/api/auth/mfa", "/api/auth/register", "/api/auth/forgot", "/api/auth/reset", "/api/auth/activate",
-	"/api/auth/verify-email", "/api/auth/webauthn/login/", "/api/auth/oidc/", "/api/auth/saml/", "/saml/", "/scim/", "/oauth/",
+	"/api/auth/verify-email", "/api/auth/oidc/", "/scim/", "/oauth/",
 	"/api/mcp/authorize/", // the page where a user allows what /oauth/authorize started
 	"/api/admin/backups", backupReportPath, "/api/admin/file-storage", "/api/admin/siem", "/api/admin/ldap", "/api/admin/mail",
 }

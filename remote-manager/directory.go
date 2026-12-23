@@ -22,6 +22,7 @@ func endUserAccess(r *http.Request, userID, byID int, reason string, store func(
 	endSessions(sessions, signInEnded)
 	out["sessions_ended"] = int64(len(sessions))
 	mcpShutdown(byID, reason, userID)
+	dropStarted(userID)
 	mcpRevoked(r, grants, byID, reason)
 	out["ai_connections_revoked"] = len(grants)
 	out["medium_jobs_stopped"] = mdCancelUserJobs(userID, "access ended: "+reason)

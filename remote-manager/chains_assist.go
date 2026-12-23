@@ -130,7 +130,7 @@ func apiChainAssist(w http.ResponseWriter, r *http.Request, userID int) {
 		return
 	}
 	dctx, dcancel := context.WithTimeout(r.Context(), 90*time.Second)
-	facts := discoverChainServers(dctx, conns)
+	facts := discoverChainServers(dctx, r, userID, conns)
 	dcancel()
 
 	fallback := func(reason string) {

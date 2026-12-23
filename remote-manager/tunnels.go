@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"net"
 	"net/http"
 	"slices"
@@ -421,6 +422,7 @@ func (m *tunnelManager) startAs(key string, def tunnelDef, c Connection, by live
 	if c.caActor == nil {
 		c.caActor = sshCAActorForUser(actor, "tunnel"+strconv.Itoa(def.ID))
 	}
+	by.forward = &def
 	c.by = &by
 	t := &tunnelRun{key: key, def: def, conn: c, route: jumpPath(c), ownerID: c.UserID, access: by, startedByID: by.UserID,
 		startedBy: by.name(), reason: reason, startedAt: time.Now(), state: "starting", stopCh: make(chan struct{})}
@@ -443,6 +445,9 @@ func (m *tunnelManager) startAs(key string, def tunnelDef, c Connection, by live
 // withdrawal finds it there and stops it, also while it still connects.
 func (m *tunnelManager) launch(t *tunnelRun, r *http.Request) (*tunnelRun, error) {
 	t.access.GrantID = jitActiveGrantID(t.access.UserID, t.access.ConnID)
+	if t.access.GrantID == 0 && t.access.forward != nil {
+		t.access.GrantID, _ = (&jitRound{}).allowsForward(t.access.UserID, *t.access.forward)
+	}
 	t.touch()
 	m.mu.Lock()
 	if old := m.runs[t.key]; old != nil {
@@ -974,7 +979,12 @@ func (m *tunnelManager) comeBack(t *tunnelRun, by int) {
 }
 
 func (m *tunnelManager) waitIfRefused(d tunnelDef) bool {
-	why, _ := ownLive(d.UserID, d.ConnID).refused()
+	by := ownLive(d.UserID, d.ConnID)
+	by.forward = &d
+	why, _ := by.refused()
+	if why == "" {
+		why, _ = surely(d.refusedByPolicy)
+	}
 	if why != "" {
 		m.wait(d, why)
 	}
@@ -1070,15 +1080,18 @@ func (m *tunnelManager) restartConn(connID int) {
 	}
 }
 
-// applyPolicy stops tunnels that the current policies no longer allow.
+// applyPolicy stops tunnels that the current policies no longer allow. Always-on ones wait
+// until they do.
 func (m *tunnelManager) applyPolicy() {
-	m.stopWhere(func(t *tunnelRun) bool {
-		if tunnelsAllowedFor(t.ownerID) != nil || (t.startedByID > 0 && t.reason != "proxy" && tunnelsAllowedFor(t.startedByID) != nil) {
-			return true
+	m.mu.Lock()
+	runs := slices.Collect(maps.Values(m.runs))
+	m.mu.Unlock()
+	for _, t := range runs {
+		if why, _ := surely(t.refusedByPolicy); why != "" {
+			m.stopRun(t, 0, "not allowed by the policies any more: "+why)
+			m.comeBack(t, 0)
 		}
-		d := t.def
-		return validateTunnelDef(&d, t.ownerID) != nil
-	}, "not allowed by the policies any more")
+	}
 }
 
 // holdConn is called when a terminal of the connection opens: tunnels with start mode
@@ -1139,7 +1152,7 @@ func (m *tunnelManager) startAlways() {
 }
 
 // startOneAlways starts a tunnel with start mode "always", or lets it wait until its owner may
-// use the connection again (just-in-time access, a disabled account, a lockdown).
+// use it again (just-in-time access, a disabled account, a lockdown, the tunnel policies).
 func (m *tunnelManager) startOneAlways(d tunnelDef) {
 	if !runsHere(d.UserID) { // the owner has another home now
 		m.stopWaiting(d.ID)
@@ -1350,7 +1363,7 @@ func apiTunnelsHandler(w http.ResponseWriter, r *http.Request) {
 			jsonError(w, "Not found", 404)
 			return
 		}
-		grantID, ok := jitRequire(w, r, userID, c.ID, "tunnel")
+		grantID, ok := requireTunnel(w, r, userID, c, def)
 		if !ok {
 			return
 		}

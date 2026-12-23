@@ -303,6 +303,17 @@ const oidcPendingTTL = 10 * time.Minute
 
 func oidcCookieName(state string) string { return "wrm_oidc_" + state[:10] }
 
+// oidcDropPending withdraws the links and confirmations that userID started at a provider.
+func oidcDropPending(userID int) {
+	oidcState.Lock()
+	defer oidcState.Unlock()
+	for k, v := range oidcState.pending {
+		if v.UserID > 0 && (userID == 0 || v.UserID == userID) {
+			delete(oidcState.pending, k)
+		}
+	}
+}
+
 func oidcPrune() {
 	for k, v := range oidcState.pending {
 		if time.Since(v.Created) > oidcPendingTTL {
@@ -537,6 +548,7 @@ func directoryStoreMapping(tx *allOrNothing, r *http.Request, userID int, m oidc
 			tx.Exec(`UPDATE users SET is_admin=?, role=? WHERE id=?`, boolToInt(m.Role == userRoleAdmin), storedRole(m.Role), userID)
 			tx.then(func() {
 				auditLogAs(r, u.ID, u.Username, source+".role_synced", u.Username, map[string]string{"from": u.Role, "to": m.Role})
+				rolesChanged()
 			})
 		}
 	}
@@ -556,7 +568,7 @@ func directoryStoreMapping(tx *allOrNothing, r *http.Request, userID int, m oidc
 			continue
 		}
 		tx.Exec(`DELETE FROM team_members WHERE team_id=? AND user_id=? AND source=?`, id, userID, source)
-		tx.then(func() { revalidateTeamShares(sharesOfTeam(id)) })
+		tx.then(func() { revalidateTeamShares(sharesOfTeam(id)); rolesChanged() })
 	}
 }
 
@@ -767,6 +779,16 @@ func apiOIDCCallbackHandler(w http.ResponseWriter, r *http.Request) {
 		}
 		oidcDatabaseDown(w, err)
 	}
+	if popup { // a link, a confirmation or a test belongs to the sign-in that started it
+		if live, err := signInExists(pend.UserID, pend.SessionID); err != nil {
+			unknown(err)
+			return
+		} else if !live {
+			auditLogAs(r, pend.UserID, "", "auth.oidc_refused", "", map[string]string{"reason": "the sign-in session has ended", "mode": pend.Mode})
+			finishPopup(false, "Not confirmed", "You are no longer signed in to WRM. Sign in and start again.", nil)
+			return
+		}
+	}
 	p, err := loadOIDCProvider(pend.ProviderID)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		unknown(err)
@@ -943,7 +965,7 @@ func apiOIDCCallbackHandler(w http.ResponseWriter, r *http.Request) {
 	userID, identityID := 0, 0
 	if idErr == nil {
 		userID = id.UserID
-	} else if uid, err := scimUserForOIDC(c); err != nil {
+	} else if uid, err := scimUserForOIDC(p, c); err != nil {
 		unknown(err)
 		return
 	} else if uid > 0 {
@@ -1549,6 +1571,9 @@ func saveOIDCProvider(w http.ResponseWriter, r *http.Request, adminID, id int) {
 	secret := ""
 	if p.secret != "" {
 		secret = encryptValue(p.secret)
+	}
+	if p.Enabled {
+		scimKeepProvider()
 	}
 	now := nowRFC()
 	var err error

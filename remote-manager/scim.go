@@ -1225,34 +1225,84 @@ func scimPatchGroup(r *http.Request, c *scimClient, g *scimGroup, ops []scimOp) 
 
 // ─── OIDC link ───────────────────────────────────────
 
-// scimUserForOIDC finds a provisioned account whose externalId is the directory ID in an
-// ID token (Entra oid, or sub), so its first directory sign-in links to it.
-func scimUserForOIDC(c oidcClaims) (int, error) {
-	var ids []string
-	if oid := c.str("oid"); oid != "" {
-		ids = append(ids, oid)
+// scimUserForOIDC finds a provisioned account whose externalId is the directory ID in an ID token
+// of provider p, so its first directory sign-in links to it. Another provider can write any ID into
+// its tokens, so only the provider that belongs to the SCIM client counts: the chosen one or, when
+// none is chosen, the only one that is on.
+func scimUserForOIDC(p *oidcProvider, c oidcClaims) (int, error) {
+	id := c.str("sub")
+	if c.str("tid") != "" && c.str("oid") != "" { // Entra ID, as in oidcSubject
+		id = c.str("oid")
 	}
-	if sub := c.str("sub"); sub != "" {
-		ids = append(ids, sub)
+	if id == "" {
+		return 0, nil
 	}
-	for _, v := range ids {
-		var uid int
-		err := db.QueryRow(`SELECT user_id FROM scim_users WHERE external_id=? COLLATE NOCASE AND deleted=0 AND active=1
-			AND user_id NOT IN (SELECT user_id FROM user_identities) ORDER BY user_id LIMIT 1`, v).Scan(&uid)
-		if err == nil {
-			return uid, nil
-		} else if !errors.Is(err, sql.ErrNoRows) {
-			return 0, err
+	var uid int
+	err := db.QueryRow(`SELECT s.user_id FROM scim_users s JOIN scim_clients k ON k.id=s.client_id
+		WHERE s.external_id=? COLLATE NOCASE AND s.deleted=0 AND s.active=1 AND s.user_id NOT IN (SELECT user_id FROM user_identities)
+		AND (k.provider_id=? OR COALESCE(k.provider_id,0)=0 AND (SELECT COUNT(*) FROM oidc_providers WHERE enabled=1 AND id<>?)=0)
+		ORDER BY s.user_id LIMIT 1`, id, p.ID, p.ID).Scan(&uid)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, nil
+	}
+	return uid, err
+}
+
+// scimBindProviders gives the SCIM clients of older versions the provider at which all of their
+// linked accounts sign in. 0 = none or several: an administrator chooses.
+func scimBindProviders() {
+	if _, err := db.Exec(`UPDATE scim_clients SET provider_id=(SELECT CASE WHEN COUNT(DISTINCT i.provider_id)=1 THEN MIN(i.provider_id) ELSE 0 END
+		FROM user_identities i JOIN scim_users s ON s.user_id=i.user_id WHERE s.client_id=scim_clients.id) WHERE provider_id IS NULL`); err != nil {
+		log.Printf("Migration warning: SCIM clients and providers: %v", err)
+	}
+}
+
+// scimKeepProvider comes before another sign-in provider is added or turned on: SCIM clients for
+// which none is chosen keep the only one there was.
+func scimKeepProvider() {
+	if _, err := db.Exec(`UPDATE scim_clients SET provider_id=(SELECT MIN(id) FROM oidc_providers WHERE enabled=1)
+		WHERE COALESCE(provider_id,0)=0 AND (SELECT COUNT(*) FROM oidc_providers WHERE enabled=1)=1`); err != nil {
+		logLine("keep the sign-in provider of the SCIM clients: %v", err)
+	}
+}
+
+// scimProviders are the providers an administrator can choose for a SCIM client.
+func scimProviders() []map[string]interface{} {
+	out := []map[string]interface{}{}
+	rows, err := db.Query(`SELECT id, name, enabled FROM oidc_providers ORDER BY name COLLATE NOCASE`)
+	if err != nil {
+		return out
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id, on int
+		var name string
+		if rows.Scan(&id, &name, &on) == nil {
+			out = append(out, map[string]interface{}{"id": id, "name": name, "enabled": on == 1})
 		}
 	}
-	return 0, nil
+	return out
+}
+
+// scimProviderOK: 0 (not chosen) or a provider that exists.
+func scimProviderOK(w http.ResponseWriter, id int) bool {
+	var n int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM oidc_providers WHERE id=?`, id).Scan(&n); err != nil {
+		databaseDown(w, "read a sign-in provider", err)
+		return false
+	}
+	if id != 0 && n == 0 {
+		jsonError(w, "This sign-in provider no longer exists", 400)
+		return false
+	}
+	return true
 }
 
 // ─── admin API ───────────────────────────────────────
 
 // GET    /api/admin/scim               clients, provisioned accounts, the endpoint address
-// POST   /api/admin/scim               {name, rules} create a client; answers the token once
-// PUT    /api/admin/scim/{id}          {name, rules}
+// POST   /api/admin/scim               {name, rules, provider_id} create a client; answers the token once
+// PUT    /api/admin/scim/{id}          {name, rules, provider_id}
 // POST   /api/admin/scim/{id}/rotate   new token (the old one stops working)
 // DELETE /api/admin/scim/{id}          revoke the client (its accounts stay)
 func apiAdminSCIMHandler(w http.ResponseWriter, r *http.Request) {
@@ -1263,8 +1313,9 @@ func apiAdminSCIMHandler(w http.ResponseWriter, r *http.Request) {
 	rest := strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/admin/scim"), "/")
 	parts := strings.Split(rest, "/")
 	var in struct {
-		Name  string      `json:"name"`
-		Rules *[]oidcRule `json:"rules"`
+		Name     string      `json:"name"`
+		Rules    *[]oidcRule `json:"rules"`
+		Provider *int        `json:"provider_id"`
 	}
 	decode := func() bool {
 		if r.Body == nil {
@@ -1282,7 +1333,7 @@ func apiAdminSCIMHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	switch {
 	case rest == "" && r.Method == http.MethodGet:
-		jsonOK(w, map[string]interface{}{"clients": scimClientList(), "users": scimUserList(), "endpoint": mcpBaseURL(r) + "/scim/v2"})
+		jsonOK(w, map[string]interface{}{"clients": scimClientList(), "users": scimUserList(), "providers": scimProviders(), "endpoint": mcpBaseURL(r) + "/scim/v2"})
 	case rest == "" && r.Method == http.MethodPost:
 		if !requireStepUp(w, r, "scim.client") || !decode() {
 			return
@@ -1300,15 +1351,19 @@ func apiAdminSCIMHandler(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
+		provider := derefInt(in.Provider)
+		if !scimProviderOK(w, provider) {
+			return
+		}
 		rj, _ := json.Marshal(rules)
 		tok, hash := newToken()
-		res, err := db.Exec(`INSERT INTO scim_clients (name, token_hash, rules, created_by, created_at) VALUES (?,?,?,?,?)`, name, hash, string(rj), adminID, nowRFC())
+		res, err := db.Exec(`INSERT INTO scim_clients (name, token_hash, rules, provider_id, created_by, created_at) VALUES (?,?,?,?,?,?)`, name, hash, string(rj), provider, adminID, nowRFC())
 		if err != nil {
 			jsonError(w, "A SCIM client with this name already exists", 400)
 			return
 		}
 		id, _ := res.LastInsertId()
-		auditLog(r, adminID, "scim.client_created", name, map[string]interface{}{"scim_client": id, "rules": len(rules)})
+		auditLog(r, adminID, "scim.client_created", name, map[string]interface{}{"scim_client": id, "rules": len(rules), "provider": provider})
 		jsonOK(w, map[string]interface{}{"id": id, "token": tok, "endpoint": mcpBaseURL(r) + "/scim/v2"})
 	case len(parts) == 2 && parts[1] == "rotate" && r.Method == http.MethodPost:
 		if !requireStepUp(w, r, "scim.client") {
@@ -1343,6 +1398,17 @@ func apiAdminSCIMHandler(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
+		details := map[string]int{"scim_client": id}
+		if in.Provider != nil {
+			if !scimProviderOK(w, *in.Provider) {
+				return
+			}
+			if _, err := db.Exec(`UPDATE scim_clients SET provider_id=? WHERE id=?`, *in.Provider, id); err != nil {
+				notStored(w, "change the provider of a SCIM client", "", err)
+				return
+			}
+			details["provider"] = *in.Provider
+		}
 		if in.Rules != nil {
 			rules, err := validateOIDCRules(*in.Rules)
 			if err != nil {
@@ -1363,7 +1429,7 @@ func apiAdminSCIMHandler(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
-		auditLog(r, adminID, "scim.client_updated", scimClientName(id), map[string]int{"scim_client": id})
+		auditLog(r, adminID, "scim.client_updated", scimClientName(id), details)
 		jsonOK(w, map[string]bool{"ok": true})
 	case len(parts) == 1 && rest != "" && r.Method == http.MethodDelete:
 		if !requireStepUp(w, r, "scim.client") {
@@ -1395,7 +1461,7 @@ func scimClientName(id int) string {
 
 func scimClientList() []map[string]interface{} {
 	out := []map[string]interface{}{}
-	rows, err := db.Query(`SELECT c.id, c.name, c.rules, c.created_at, c.last_used_at, c.last_ip, c.revoked_at,
+	rows, err := db.Query(`SELECT c.id, c.name, c.rules, COALESCE(c.provider_id,0), c.created_at, c.last_used_at, c.last_ip, c.revoked_at,
 		(SELECT COUNT(*) FROM scim_users u WHERE u.client_id=c.id AND u.deleted=0), (SELECT COUNT(*) FROM scim_groups g WHERE g.client_id=c.id)
 		FROM scim_clients c ORDER BY c.name COLLATE NOCASE`)
 	if err != nil {
@@ -1403,9 +1469,9 @@ func scimClientList() []map[string]interface{} {
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var id, users, groups int
+		var id, provider, users, groups int
 		var name, rules, created, lastUsed, lastIP, revoked string
-		if rows.Scan(&id, &name, &rules, &created, &lastUsed, &lastIP, &revoked, &users, &groups) != nil {
+		if rows.Scan(&id, &name, &rules, &provider, &created, &lastUsed, &lastIP, &revoked, &users, &groups) != nil {
 			continue
 		}
 		var rl []oidcRule
@@ -1413,7 +1479,7 @@ func scimClientList() []map[string]interface{} {
 		if rl == nil {
 			rl = []oidcRule{}
 		}
-		out = append(out, map[string]interface{}{"id": id, "name": name, "rules": rl, "created_at": created, "last_used_at": lastUsed, "last_ip": lastIP,
+		out = append(out, map[string]interface{}{"id": id, "name": name, "rules": rl, "provider_id": provider, "created_at": created, "last_used_at": lastUsed, "last_ip": lastIP,
 			"revoked": revoked != "", "users": users, "groups": groups})
 	}
 	return out

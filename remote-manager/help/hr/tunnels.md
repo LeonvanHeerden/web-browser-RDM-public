@@ -18,7 +18,7 @@ open: tunnels
 2. Pokrećite ih i zaustavljajte u **🔀 Tuneli** u gornjoj traci. Pokrenuti tuneli se sami ponovno spajaju.
 3. **Otvori** otvara web tunel u novoj kartici preglednika; gumb za kopiranje kopira adresu.
 
-**Pokretanje** određuje koliko dugo tunel radi: *Ručno* dok ga ne zaustavite ili se ne odjavite, *S terminalom* dok je otvoren terminal te veze, *Uvijek* od pokretanja WRM-a, i kad ste odjavljeni. *Čeka pristup* znači da veza traži just-in-time pristup: tunel se sam pokreće ubrzo nakon odobrenja (vidi *Just-in-time pristup*).
+**Pokretanje** određuje koliko dugo tunel radi: *Ručno* dok ga ne zaustavite ili se ne odjavite, *S terminalom* dok je otvoren terminal te veze, *Uvijek* od pokretanja WRM-a, i kad ste odjavljeni. *Čeka pristup* znači da veza, ili server do kojeg tunel vodi, traži just-in-time pristup: tunel se sam pokreće ubrzo nakon odobrenja (vidi *Just-in-time pristup*). Čeka i dok administratorsko pravilo za tunele ne dopušta tunele vašoj ulozi ili timovima; pokrenuti tuneli se tada zaustavljaju.
 
 Adresa slušanja `127.0.0.1` (zadano) drži tunel na WRM računalu. Mrežna adresa (`0.0.0.0`, LAN IP) dopušta drugim računalima da ga koriste; postaviti je smiju samo administratori, osim ako pravilo `tunnel_bind_any` to dopušta. Ostavite port prazan da dobijete slobodan.
 

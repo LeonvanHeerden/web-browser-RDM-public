@@ -403,8 +403,15 @@ func (st *roState) deniedTree(dir string, include, exclude []string, advice stri
 	if why := st.denied(dir); why != "" {
 		return dir + ": " + why
 	}
+	full := []string{dir}
+	if !strings.HasPrefix(dir, "/") && !strings.HasPrefix(dir, "~") {
+		full = nil
+		for _, d := range st.dirs {
+			full = append(full, strings.TrimSuffix(d, "/")+"/"+dir)
+		}
+	}
 	for _, inc := range include {
-		if names, why := aiIncludeDenied(inc, exclude); len(names) > 0 {
+		if names, why := aiIncludeDenied(inc, exclude, roMayHoldHome(full)); len(names) > 0 {
 			hint := ""
 			for _, n := range names {
 				hint += " --exclude=" + shellQuote(n)
@@ -415,13 +422,6 @@ func (st *roState) deniedTree(dir string, include, exclude []string, advice stri
 	if len(include) > 0 {
 		return ""
 	}
-	full := []string{dir}
-	if !strings.HasPrefix(dir, "/") && !strings.HasPrefix(dir, "~") {
-		full = nil
-		for _, d := range st.dirs {
-			full = append(full, strings.TrimSuffix(d, "/")+"/"+dir)
-		}
-	}
 	for _, f := range full {
 		for _, p := range aiPathForms(f) {
 			if !roPlainTree(p) {
@@ -430,6 +430,20 @@ func (st *roState) deniedTree(dir string, include, exclude []string, advice stri
 		}
 	}
 	return ""
+}
+
+// roMayHoldHome reports whether one of the folders can hold somebody's ~/.config: everything but
+// the folders of the system.
+func roMayHoldHome(dirs []string) bool {
+	for _, d := range dirs {
+		for _, p := range aiPathForms(d) {
+			if !oneOf(p, "/etc", "/usr", "/var/log") && !strings.HasPrefix(p, "/etc/") && !strings.HasPrefix(p, "/var/log/") &&
+				(!strings.HasPrefix(p, "/usr/") || strings.HasPrefix(p, "/usr/home")) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func roPlainTree(p string) bool {
@@ -484,13 +498,17 @@ func init() {
 func roPlainName(name string) bool { return roPlainExt[path.Ext(strings.TrimRight(name, "*"))] }
 
 // aiIncludeDenied returns the sensitive file names a pattern (grep --include, find -name) can
-// match and that no pattern of exclude leaves out, and why the first of them is sensitive.
-func aiIncludeDenied(pattern string, exclude []string) (names []string, why string) {
+// match and that no pattern of exclude leaves out, and why the first of them is sensitive. home
+// tells whether the search can come to a home folder.
+func aiIncludeDenied(pattern string, exclude []string, home bool) (names []string, why string) {
 	// *.conf is not id_rsa.conf
 	plain := roPlainName(pattern) || oneOf(path.Ext(pattern), ".yml", ".yaml", ".json")
 	for _, r := range aiReadRules() {
 		if !r.Base && strings.HasPrefix(r.Pattern, "/") {
 			continue // a fixed place such as /etc/ssl/private/**
+		}
+		if !home && strings.HasPrefix(r.Pattern, "**/.config/") {
+			continue
 		}
 		name := r.Pattern[strings.LastIndex(r.Pattern, "/")+1:]
 		base := name

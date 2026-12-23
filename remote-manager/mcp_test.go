@@ -741,6 +741,7 @@ func TestMCPOAuthFlow(t *testing.T) {
 			t.Fatal(err)
 		}
 		r.Body.Close()
+		e.user.more = r.Cookies()
 		return r
 	}
 	// PKCE is required

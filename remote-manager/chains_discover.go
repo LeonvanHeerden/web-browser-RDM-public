@@ -139,12 +139,20 @@ func parseChainDiscovery(out string, connID int, name string) chainServerFacts {
 }
 
 // discoverChainServers runs the fixed script on the selected connections, at most four at
-// once, sharing the monitoring slots so a wizard cannot flood the servers.
-func discoverChainServers(ctx context.Context, conns []Connection) []chainServerFacts {
+// once, sharing the monitoring slots so a wizard cannot flood the servers. A person asks for it
+// (the checks of a chain run without one), so each server needs that person's access right now,
+// and each login is in the audit log.
+func discoverChainServers(ctx context.Context, r *http.Request, userID int, conns []Connection) []chainServerFacts {
 	out := make([]chainServerFacts, len(conns))
 	sem := make(chan struct{}, 4)
 	var wg sync.WaitGroup
 	for i, c := range conns {
+		grantID, err := jitCheckReq(r, userID, c.ID, "chain")
+		if err != nil {
+			out[i] = chainServerFacts{ConnID: c.ID, Name: c.Name, Error: err.Error()}
+			continue
+		}
+		c.by = requestLive(r, userID, c.ID, grantID)
 		wg.Add(1)
 		go func(i int, c Connection) {
 			defer wg.Done()
@@ -159,7 +167,8 @@ func discoverChainServers(ctx context.Context, conns []Connection) []chainServer
 			}
 			runCtx, cancel := context.WithTimeout(ctx, 25*time.Second)
 			defer cancel()
-			cl, err := dialSSH(c.background(), nil)
+			cl, err := dialSSH(c, nil)
+			auditLogRef(r, userID, usernameOf(userID), "chain.discover", c.Name, map[string]interface{}{"ok": err == nil}, auditRef{ConnID: c.ID})
 			if err != nil {
 				out[i] = chainServerFacts{ConnID: c.ID, Name: c.Name, Error: chainShortErr(err)}
 				return
@@ -215,5 +224,5 @@ func apiChainDiscover(w http.ResponseWriter, r *http.Request, userID int) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 90*time.Second)
 	defer cancel()
-	jsonOK(w, map[string]interface{}{"servers": discoverChainServers(ctx, conns)})
+	jsonOK(w, map[string]interface{}{"servers": discoverChainServers(ctx, r, userID, conns)})
 }

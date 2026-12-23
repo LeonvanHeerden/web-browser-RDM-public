@@ -279,6 +279,7 @@ type testClient struct {
 	t      *testing.T
 	srv    *httptest.Server
 	cookie *http.Cookie
+	more   []*http.Cookie // other cookies of this browser
 	userID int
 }
 
@@ -336,6 +337,9 @@ func (c *testClient) do(method, path string, body io.Reader, contentType string)
 	c.t.Helper()
 	req, _ := http.NewRequest(method, c.srv.URL+path, body)
 	req.AddCookie(c.cookie)
+	for _, ck := range c.more {
+		req.AddCookie(ck)
+	}
 	req.Header.Set("Origin", c.srv.URL)
 	req.Header.Set("X-WRM-Request", "1")
 	if contentType != "" {

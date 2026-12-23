@@ -136,6 +136,7 @@ type gitHookEvent struct {
 	Provider string   // gitlab | github | generic
 	Event    string   // push | tag | release | ping | other
 	Delivery string   // delivery ID for replay protection
+	Signed   string   // signature that does not cover the delivery ID: remembered as well
 	Project  string   // path_with_namespace / full_name
 	Ref      string   // refs/heads/main, refs/tags/v1, v1
 	Services []string // generic: services named by the caller
@@ -176,8 +177,14 @@ func hookAllowed(key string, now time.Time) bool {
 	return w.n <= gitHookRatePerMin
 }
 
-// hookSeen records a delivery and tells whether it was seen before.
-func hookSeen(key string, now time.Time) bool {
+// hookSeen records a delivery by its ID and its signature, and tells whether it was seen before.
+func hookSeen(srcID int, ev gitHookEvent, now time.Time) bool {
+	var keys []string
+	for _, k := range []string{ev.Delivery, ev.Signed} {
+		if k != "" {
+			keys = append(keys, fmt.Sprintf("%d|%s", srcID, k))
+		}
+	}
 	gitHookState.Lock()
 	defer gitHookState.Unlock()
 	if len(gitHookState.seen) > 20000 {
@@ -187,10 +194,14 @@ func hookSeen(key string, now time.Time) bool {
 			}
 		}
 	}
-	if at, ok := gitHookState.seen[key]; ok && now.Sub(at) < gitHookReplayTTL {
-		return true
+	for _, k := range keys {
+		if at, ok := gitHookState.seen[k]; ok && now.Sub(at) < gitHookReplayTTL {
+			return true
+		}
 	}
-	gitHookState.seen[key] = now
+	for _, k := range keys {
+		gitHookState.seen[k] = now
+	}
 	return false
 }
 
@@ -216,7 +227,11 @@ func verifyGitHook(h http.Header, body []byte, secret string, now time.Time) (gi
 		if !secretEqual(sig, hmacHex(secret, body)) {
 			return ev, fmt.Errorf("bad signature")
 		}
-		ev.Delivery = h.Get("X-GitHub-Delivery")
+		// GitHub signs only the body: another ID makes no new delivery out of it.
+		ev.Delivery, ev.Signed = h.Get("X-GitHub-Delivery"), "sig:"+sig
+		if ev.Delivery == "" {
+			return ev, fmt.Errorf("missing delivery ID")
+		}
 		switch h.Get("X-GitHub-Event") {
 		case "push":
 			ev.Event = "push"
@@ -404,7 +419,7 @@ func gitHookHandler(w http.ResponseWriter, r *http.Request) {
 		reject(403, "checks are not allowed for the owner of this source", ev)
 		return
 	}
-	if ev.Delivery != "" && hookSeen(fmt.Sprintf("%d|%s", srcID, ev.Delivery), now) {
+	if ev.Event != "ping" && hookSeen(srcID, ev, now) {
 		reject(409, "delivery already received (replay)", ev)
 		return
 	}

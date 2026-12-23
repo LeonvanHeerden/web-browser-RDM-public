@@ -317,6 +317,9 @@ func sshCAInstallAPI(w http.ResponseWriter, r *http.Request, adminID int) {
 			jsonError(w, "Connection not found", 404)
 			return
 		}
+		if _, ok := jitRequire(w, r, adminID, c.ID, "ssh_ca"); !ok {
+			return
+		}
 		actor := sshCAActorForUser(adminID, sshCAAuthSessionID(r))
 		res, err := sshCAInstallOnConnection(in.ConnID, actor)
 		if err != nil {

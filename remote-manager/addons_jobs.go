@@ -619,6 +619,10 @@ func addonAppHTTPHandler(w http.ResponseWriter, r *http.Request, userID int, rec
 		addonFail(w, addonErrf("E_APP_TUNNEL", "An administrator has not picked the server of this instance yet"), 409)
 		return
 	}
+	if _, err := addonAppMayReach(r, userID, conf); err != nil {
+		jitWriteError(w, err)
+		return
+	}
 	rt := addonAppRT(in.ID)
 	if !rt.allow(conf.RatePerMin) {
 		addonFail(w, addonErrf("E_LIMIT_RATE", "Too many requests for this app instance"), 429)
@@ -631,7 +635,7 @@ func addonAppHTTPHandler(w http.ResponseWriter, r *http.Request, userID int, rec
 	ident := map[string]string{"X-WRM-User": usernameOf(userID), "X-WRM-User-Id": strconv.Itoa(userID), "X-WRM-Role": addonAppRole(conf, userID)}
 	status, body, _, err := addonJobGet(in.ID, conf, rec.App, target, ident, addonJobBodyMax)
 	if err != nil {
-		addonFail(w, addonErrf("E_APP_TUNNEL", "%s", truncateStr(err.Error(), 300)), 502)
+		addonFail(w, rt.unreachable(userID, conf, err), 502)
 		return
 	}
 	out := map[string]interface{}{"status": status}

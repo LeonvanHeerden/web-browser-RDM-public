@@ -329,16 +329,20 @@ func (c *addonMCPCall) display() string {
 	return fmt.Sprintf("addon %s on %s: %s %s", c.rec.Name, c.inst.Name, c.tool.method(), c.target)
 }
 
-// checkAccess re-applies the browser proxy's role and step-up gates to an MCP call.
+// checkAccess re-applies the browser proxy's just-in-time, role and step-up gates to an MCP call.
 func (c *addonMCPCall) checkAccess(s *aiSession) error {
+	if _, err := addonAppMayReach(nil, s.UserID, c.conf); err != nil {
+		return err
+	}
 	role := addonAppRole(c.conf, s.UserID)
 	if role == "viewer" && c.tool.method() != "GET" {
 		return fmt.Errorf("Your role in this app is viewer (read only)")
 	}
 	if c.conf.StepUpHours > 0 && role != "viewer" && c.rec.App != nil {
 		safe := c.tool.method() == "GET"
-		path, _, _ := strings.Cut(c.target, "?")
-		if addonAppNeedsStepUp(c.rec.App, c.tool.method(), path, safe) &&
+		raw, _, _ := strings.Cut(c.target, "?")
+		path, ok := addonAppDecodeRequestPath(raw)
+		if (!ok || addonAppNeedsStepUp(c.rec.App, path, safe)) &&
 			!(s.AuthSessionID > 0 && addonAppStepUpFresh(s.AuthSessionID, c.conf.StepUpHours)) {
 			return fmt.Errorf("Confirm in WRM (password and 2FA code) to continue: step_up required")
 		}
@@ -361,7 +365,7 @@ func (c *addonMCPCall) run(s *aiSession) (string, int, error) {
 	s.audit(nil, "addon.mcp_tool", map[string]interface{}{"addon": c.rec.ID, "instance": c.inst.ID, "tool": c.tool.Name,
 		"method": c.tool.method(), "path": truncateStr(c.target, 300), "status": status, "mcp_grant": s.TokenID})
 	if err != nil {
-		return "", 2, fmt.Errorf("the app did not answer: %s", truncateStr(err.Error(), 300))
+		return "", 2, rt.unreachable(s.UserID, c.conf, err)
 	}
 	code := 0
 	if status >= 400 {

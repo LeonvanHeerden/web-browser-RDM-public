@@ -1108,6 +1108,9 @@ func apiAdminSSHCAHandler(w http.ResponseWriter, r *http.Request) {
 			jsonError(w, "The WRM SSH CA works with SSH and SFTP connections", 400)
 			return
 		}
+		if _, ok := jitRequire(w, r, adminID, c.ID, "ssh_ca"); !ok {
+			return
+		}
 		actor := sshCAActorForUser(adminID, sshCAAuthSessionID(r))
 		oldKey := false // the server took the certificate of an old key: it does not know the active one
 		actor.signedBy = func(state string) { oldKey = state == sshCAStateTrusted }
