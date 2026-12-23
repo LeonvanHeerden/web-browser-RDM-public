@@ -902,7 +902,7 @@ Replace the binary. The database gets a new table `bookmarks`; the previous bina
 
 Replace the binary. The database gets a new table `putty_sessions` and a column `connections.putty_session`; the previous binary still starts on it and ignores them.
 
-- **Import from PuTTY:** *Settings → Data → Import from PuTTY* reads a `.reg` export of your saved PuTTY sessions, with their proxies. See [Import from mRemoteNG, PuTTY and OpenSSH](../README.md#import-from-mremoteng-putty-and-openssh).
+- **Import from PuTTY:** *Settings → Data → Import from PuTTY* reads a `.reg` export of your saved PuTTY sessions, with their proxies. See [Import from mRemoteNG, PuTTY and OpenSSH](../README.md#import-from-other-tools).
 - mRemoteNG connections imported **before** v10.9.1 do not remember their *PuttySession*, and importing the file again skips them as existing: give them the proxy by hand (or through their folder's default proxy).
 
 ## Upgrading from v10.8.1
@@ -975,7 +975,7 @@ Replace the binary. The database gets a new table (`snippets`) and one new colum
 
 Replace the binary. The database gets a new table (`connection_tunnels`) and two new columns on `connections` (`jump_conn_id`, `web_path`); nothing else changes. To go back, run the v10.1 binary on the same database; it does not know these features (connections behind a jump host then try to connect directly, web interface connections cannot be opened, tunnels do not run).
 
-- New: [jump hosts](../README.md#jump-hosts-bastions), [SSH tunnels](../README.md#ssh-tunnels-port-forwarding), [web interface connections](../README.md#web-interfaces-http--https-connections) and [import from mRemoteNG / OpenSSH](../README.md#import-from-mremoteng-putty-and-openssh).
+- New: [jump hosts](../README.md#jump-hosts-bastions), [SSH tunnels](../README.md#ssh-tunnels-port-forwarding), [web interface connections](../README.md#web-interfaces-http--https-connections) and [import from mRemoteNG / OpenSSH](../README.md#import-from-other-tools).
 - **Tunnels are on by default for all users**, listening on `127.0.0.1` of the WRM machine only. Remote forwards (`-R`) and listening on network addresses are limited to administrators. Review *Admin panel → Security policies → SSH tunnels* — e.g. turn tunnels off (`WRM_TUNNELS_ENABLED=0`) or limit them to administrators if WRM runs on a shared server.
 - Jump hosts need `AllowTcpForwarding yes` on the bastion (the OpenSSH default), exactly like `ssh -J`.
 

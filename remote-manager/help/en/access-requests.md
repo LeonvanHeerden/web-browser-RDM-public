@@ -52,7 +52,7 @@ Approvers see waiting requests with a badge on the top bar and the **🔐 Access
 Open **Settings → Account** left menu or the account menu to see **active grants** with a countdown and a revoke button. A link `/?access=<id>` opens the approvals inbox; if the request is already decided, WRM says so.
 
 ## Break-glass access
-A **break-glass administrator** (`break_glass=1`) may open a protected connection without a grant after giving a reason. The reason is required, the use is audited as `access.break_glass`, raises a security alert and notifies administrators. If the policy is off, an administrator can still open the connection this way, but it never happens silently.
+A **break-glass administrator** (`break_glass=1`) may open a protected connection without a grant after giving a reason. The reason is required, the use is audited as `access.break_glass`, raises a security alert and notifies administrators. An administrator who is not marked as break-glass needs an approved request like everybody else.
 
 ## Lockdown and access rules
 While WRM is in **lockdown**, new access requests and approvals are refused. Existing grants stay until expiry but only break-glass administrators can sign in.

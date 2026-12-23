@@ -106,3 +106,81 @@ test('dialogs minimise to a chip and toasts are grouped', {skip: !url && 'WRM_UR
     await browser.close();
   }
 });
+
+async function signedIn(browser, opts) {
+  const ctx = await browser.newContext(opts);
+  const page = await ctx.newPage();
+  page.errors = [];
+  page.on('pageerror', e => page.errors.push(e.message));
+  await page.goto(url);
+  await page.evaluate(async ([u, p]) => {
+    localStorage.setItem('wrm_ui_mode', 'advanced');
+    await fetch('/api/auth/login', {method: 'POST', headers: {'Content-Type': 'application/json', 'X-WRM-Request': '1'}, body: JSON.stringify({username: u, password: p})});
+  }, [process.env.WRM_USER || 'admin', process.env.WRM_PASS || '']);
+  await page.goto(url);
+  await page.waitForSelector('#top-bar', {state: 'visible'});
+  await page.waitForTimeout(600);
+  return page;
+}
+
+test('admin pages fit a phone', {skip: !url && 'WRM_URL not set'}, async () => {
+  const {chromium} = require('playwright');
+  const browser = await chromium.launch();
+  try {
+    const page = await signedIn(browser, {viewport: {width: 390, height: 844}, isMobile: true, hasTouch: true});
+    await page.evaluate(() => openAdminPanel());
+    // the keys of the SSH CA page come from here, so the test needs none on the server
+    await page.route('**/api/admin/ssh-ca', r => r.fulfill({json: {
+      keys: ['active', 'trusted'].map((state, i) => ({id: i + 1, state, fingerprint: 'SHA256:' + 'x'.repeat(43), public_key: 'ssh-ed25519 ' + 'A'.repeat(68) + ' wrm-ca', created_at: '2026-01-02T03:04:05Z', issued: 7})),
+      connections: [{id: 1, name: 'db-1', host: 'server-with-a-long-name.example.com', username: 'root', auth_method: 'PASSWORD', owner: 'admin'}],
+    }}));
+    for (const tab of ['policies', 'sshca']) {
+      await page.evaluate(x => showAdminTab(x), tab);
+      await page.waitForFunction(() => document.querySelectorAll('#admin-body .setting-row').length > 3);
+      const wide = await page.evaluate(() => {
+        const body = document.getElementById('admin-body'), right = body.getBoundingClientRect().right + 1;
+        const out = [...body.querySelectorAll('input, select, button, td')].filter(e => e.offsetParent && e.getBoundingClientRect().right > right).map(e => e.className + ' ' + e.textContent.trim().slice(0, 30));
+        return body.scrollWidth > body.clientWidth + 1 ? [...out, `scrolls ${body.scrollWidth} > ${body.clientWidth}`] : out;
+      });
+      assert.deepEqual(wide, [], `${tab}: beyond the right edge`);
+    }
+    assert.equal(await page.locator('#admin-body .stack-table tbody tr').count(), 3, 'two keys and a connection');
+    assert.deepEqual(page.errors, []);
+  } finally {
+    await browser.close();
+  }
+});
+
+test('the name of a connection wins over its address, and the window bar over no field', {skip: !url && 'WRM_URL not set'}, async () => {
+  const {chromium} = require('playwright');
+  const browser = await chromium.launch();
+  try {
+    const page = await signedIn(browser, {viewport: {width: 1440, height: 900}});
+    const tree = await page.evaluate(() => {
+      const box = document.createElement('div');
+      box.style.width = '227px';
+      const row = more => {
+        const c = Object.assign({id: 1, name: 'web-front-01', host: '192.0.2.10', protocol: 'SSH', username: 'root', tags: ['env:prod'], jit_protected: true}, more);
+        box.replaceChildren(makeConnItem(c));
+        return ['.conn-name', '.conn-host'].map(s => { const e = box.querySelector(s); return {cut: e.scrollWidth - e.clientWidth, width: e.clientWidth}; });
+      };
+      document.body.appendChild(box);
+      const r = [{}, {has_notes: true}, {has_notes: true, route: 'x'}, {has_notes: true, route: 'x', tunnels: 1, name: 'db-1'}].map(row);
+      box.remove();
+      return r;
+    });
+    for (const [i, [name, host]] of tree.entries()) assert.ok(name.cut <= 1 || host.width === 0, `row ${i}: the name is cut while the address has room: ${JSON.stringify([name, host])}`);
+    assert.ok(tree[0][0].cut <= 1 && tree[3][0].cut <= 1, `room for the name: ${JSON.stringify(tree)}`);
+
+    await page.evaluate(() => openConnModal(null));
+    for (const height of [900, 640]) {
+      await page.setViewportSize({width: 1440, height});
+      await page.waitForTimeout(500);
+      const r = await page.evaluate(() => ({dialog: document.querySelector('#modal-conn .modal').getBoundingClientRect().top, bar: document.querySelector('.wm-bar').getBoundingClientRect().bottom}));
+      assert.ok(r.bar <= r.dialog, `${height} px high: the window bar lies over the dialog: ${JSON.stringify(r)}`);
+    }
+    assert.deepEqual(page.errors, []);
+  } finally {
+    await browser.close();
+  }
+});

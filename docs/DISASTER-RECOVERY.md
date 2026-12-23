@@ -285,7 +285,7 @@ You need: `identity.txt`, a key that can read the backup bucket, a clean server,
 4. **Withdraw what the server could use on its own**, from another computer:
    - its access in the **key store** (disable the AppRole, identity or role). A copied wrapped key cannot be opened from then on;
    - its key for the **backup bucket**. The locked copies are safe, but the key could still write;
-   - the **SSH CA**: somebody with the CA key can sign a login for every server that trusts it. Remove `/etc/ssh/wrm_user_ca.pub` from `TrustedUserCAKeys` on the servers (the installer put it into `/etc/ssh/sshd_config.d/50-wrm-ca.conf`) and reload sshd;
+   - the **SSH CA**: somebody with the CA key can sign a login for every server that trusts it. Remove `/etc/ssh/wrm_user_ca.pub` from `TrustedUserCAKeys` on the servers (the installer put it into `/etc/ssh/sshd_config.d/50-wrm-ca.conf`, or into a marked block at the top of `/etc/ssh/sshd_config`) and reload sshd;
    - its **client secret** at the identity provider, and the sessions it holds there.
 
 ### B. Find the time

@@ -23,7 +23,7 @@ WRM PRO je jedan program s web sučeljem. Radi na PC-u, serveru ili Raspberry Pi
 4. Uključite prijavu u dva koraka: **Postavke → Sigurnost**.
 5. Želite AI? Otvorite **✦ AI → 🧭 Postavi AI**: jedna stranica ga uključuje i dodaje AI servis.
 
-Pri prvom pokretanju čarobnjak pita gdje WRM radi: **osobno** (glavno sučelje na localhostu, neobavezni HTTPS share listener) ili **poslužitelj**, a za poslužitelj kako mu se pristupa (**any**, **allowlist** ili **pristupni proxy**). Obje postavke mijenjate u **Postavke → Politike → Model pristupa**.
+Pri prvom pokretanju čarobnjak pita gdje WRM radi: **osobno** (glavno sučelje na localhostu, neobavezni HTTPS share listener) ili **poslužitelj**, a za poslužitelj kako mu se pristupa (**any**, **allowlist** ili **pristupni proxy**). Obje postavke mijenjate u **Administracija → Sigurnosna pravila → Model pristupa**.
 
 ## Pomoć
 - **?** u gornjoj traci (ili **F1**) otvara ovu pomoć. Pretražite je ili pitajte AI pomoć svojim riječima.
