@@ -391,7 +391,7 @@ func addonAppStopHere(iid int, why string) {
 		rt.listener = nil
 	}
 	if why != "" {
-		log.Printf("Addon app instance %d: transport closed (%s)", iid, why)
+		log.Printf("Addon app instance %d: transport closed (%s)", iid, logSafe(why)) // #nosec G706 -- logSafe removes line breaks
 	}
 }
 

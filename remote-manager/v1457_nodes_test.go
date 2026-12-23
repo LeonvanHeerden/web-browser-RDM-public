@@ -226,7 +226,16 @@ func TestV1457AdminListsCoverAllNodes(t *testing.T) {
 	if order != "v1457t1@there v1457mine@here v1457d1@there " {
 		t.Errorf("terminals of all nodes, the oldest first: %s", order)
 	}
-	if len(st.Tunnels) != 1 || st.Tunnels[0].Node != "there" || len(st.Rooms) != 1 || st.Rooms[0].Node != "there" {
+	// Tests that ran before can have left a room at this node.
+	there := func(list []entry) (n int) {
+		for _, x := range list {
+			if x.Node == "there" {
+				n++
+			}
+		}
+		return n
+	}
+	if there(st.Tunnels) != 1 || there(st.Rooms) != 1 {
 		t.Errorf("tunnels %+v, rooms %+v", st.Tunnels, st.Rooms)
 	}
 

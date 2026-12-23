@@ -311,6 +311,28 @@ func TestV1457ReviewWhoChoosesTheNode(t *testing.T) {
 	if user, _ := belongs("/ws/share/"+share.Token, false); user != owner.userID {
 		t.Errorf("a guest with the link goes to user %d", user)
 	}
+	// A guest exchanges the link for a cookie; the page then uses the number of the share. It must
+	// lead to the same room.
+	guest := func(cookie *http.Cookie, path string) (int, ownerKind) {
+		t.Helper()
+		r := httptest.NewRequest("GET", path, nil)
+		r.AddCookie(cookie)
+		user, where, err := clusterOwner(r)
+		if err != nil {
+			t.Fatalf("%s: %v", path, err)
+		}
+		return user, where
+	}
+	until := time.Now().Add(time.Hour).Unix()
+	number := strconv.Itoa(share.ID)
+	for _, path := range []string{"/ws/share/" + number, "/api/share/" + number, "/api/remote/list" + id} {
+		if user, _ := guest(&http.Cookie{Name: shareAccessCookieName(share.ID), Value: shareAccessCookieValue(share, until)}, path); user != owner.userID {
+			t.Errorf("a guest who opened the link: %s goes to user %d", path, user)
+		}
+		if user, where := guest(&http.Cookie{Name: shareAccessCookieName(share.ID), Value: strconv.FormatInt(until, 10) + ".x"}, path); user != 0 || where != ownerNone {
+			t.Errorf("a made-up cookie: %s goes to user %d (%d)", path, user, where)
+		}
+	}
 }
 
 // ── a node that stops ──

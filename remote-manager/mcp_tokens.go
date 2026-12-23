@@ -589,7 +589,7 @@ func mcpRevoked(r *http.Request, list []*mcpGrant, byID int, reason string) {
 
 // mcpEndGrant ends the AI sessions of an AI connection and drops its MCP sessions.
 func mcpEndGrant(id int64, byID int, reason string) int {
-	return everyNode(nodeOrder{Do: orderMCPGrant, IDs: []int{int(id)}, By: byID, Reason: reason})[endedCount]
+	return everyNode(nodeOrder{Do: orderMCPGrant, Key: strconv.FormatInt(id, 10), By: byID, Reason: reason})[endedCount]
 }
 
 func mcpEndGrantHere(id int64, byID int, reason string) int {

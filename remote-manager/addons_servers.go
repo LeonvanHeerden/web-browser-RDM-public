@@ -462,8 +462,7 @@ func addonServersPushAll(why string) {
 	for _, id := range ids {
 		if addonAppRT(id).transportUp(addonAppLoadConf(id)) {
 			if err := addonServersPush(id, false); err != nil {
-				msg := strings.NewReplacer("\n", " ", "\r", " ").Replace(err.Error())
-				log.Printf("Addon app instance %d: server list not delivered (%s): %s", id, why, msg)
+				log.Printf("Addon app instance %d: server list not delivered (%s): %s", id, logSafe(why), logSafe(err.Error())) // #nosec G706 -- logSafe removes line breaks
 			}
 		}
 	}

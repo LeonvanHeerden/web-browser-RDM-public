@@ -216,11 +216,16 @@ func clusterShareOwner(r *http.Request) (owner int, found bool, err error) {
 		return 0, false, nil
 	}
 	if id, e := strconv.Atoi(name); e == nil && id > 0 {
-		if _, err := lookupSession(r); err != nil { // a number is no secret; only members use it
+		// A number is no secret: only members use it, and guests who opened the link (its cookie).
+		if _, err := lookupSession(r); err != nil {
 			if errors.Is(err, errSessionUnknown) {
 				return 0, false, err
 			}
-			return 0, false, nil
+			if len(r.Cookies()) == 0 {
+				return 0, false, nil
+			}
+			share, err := shareFromRequest(r, name)
+			return share.OwnerID, share.OwnerID > 0, noRow(err)
 		}
 		owner, err = clusterOneID(`SELECT owner_id FROM share_links WHERE id=?`, id)
 	} else {

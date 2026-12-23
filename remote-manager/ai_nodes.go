@@ -16,7 +16,7 @@ const (
 	orderAIUserOff  = "ai_user_off" // User may not use AI any more
 	orderAIProvider = "ai_provider" // the AI provider IDs[0] was deleted
 
-	viewAI  = "ai"  // []map: AI sessions that run (IDs[0] = one of them)
+	viewAI  = "ai"  // []map: AI sessions that run (Key = one of them)
 	viewMCP = "mcp" // []mcpUse: what the AI connections have open
 
 	msgAIBlast = "ai_blast" // the AI of User was turned off after repeated blocked commands
@@ -45,7 +45,7 @@ func init() {
 	})
 	nodeViews[viewAI] = func(o nodeOrder) interface{} {
 		out := []map[string]interface{}{}
-		for _, s := range aiActiveSessions(func(s *aiSession) bool { return len(o.IDs) == 0 || s.ID == int64(o.IDs[0]) }) {
+		for _, s := range aiActiveSessions(func(s *aiSession) bool { return o.Key == "" || strconv.FormatInt(s.ID, 10) == o.Key }) {
 			out = append(out, s.view())
 		}
 		return out
@@ -64,7 +64,7 @@ func aiSessionEverywhere(id int64) map[string]interface{} {
 		return s.view()
 	}
 	if clusterOn() {
-		if list := fromEveryNode[map[string]interface{}](nodeOrder{Do: viewAI, IDs: []int{int(id)}}); len(list) > 0 {
+		if list := fromEveryNode[map[string]interface{}](nodeOrder{Do: viewAI, Key: strconv.FormatInt(id, 10)}); len(list) > 0 {
 			return list[0]
 		}
 	}

@@ -1,5 +1,7 @@
 package main
 
+import "strconv"
+
 // ─── WHAT EVERY NODE DOES IN ITS OWN MEMORY (see everyNode) ─
 
 const (
@@ -13,7 +15,7 @@ const (
 	orderLockdown    = "lockdown"     // WRM is in lockdown
 	orderAIOff       = "ai_off"       // every AI session ends
 	orderMCPUser     = "mcp_user"     // the AI connections of User end (0 = all)
-	orderMCPGrant    = "mcp_grant"    // the AI connection IDs[0] was revoked
+	orderMCPGrant    = "mcp_grant"    // the AI connection Key was revoked
 	orderMediumStop  = "medium_stop"  // the Medium jobs of User stop (0 = all)
 	orderTerminal    = "terminal_end" // the terminal Key ends
 )
@@ -50,7 +52,13 @@ func init() {
 			}
 			return mcpShutdownHere(o.By, o.Reason, func(uid int) bool { return uid == o.User })
 		}),
-		orderMCPGrant:   one(func(o nodeOrder) int { return mcpEndGrantHere(int64(o.IDs[0]), o.By, o.Reason) }),
+		orderMCPGrant: one(func(o nodeOrder) int {
+			id, err := strconv.ParseInt(o.Key, 10, 64)
+			if err != nil {
+				return 0
+			}
+			return mcpEndGrantHere(id, o.By, o.Reason)
+		}),
 		orderMediumStop: one(func(o nodeOrder) int { return mdCancelUserJobsHere(o.User, o.Reason) }),
 		orderTerminal: one(func(o nodeOrder) int {
 			return killTerminals(func(t *termSession) bool { return t.ID == o.Key }, o.Reason)
