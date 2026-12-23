@@ -13,12 +13,16 @@
 
 Manage **SSH terminals, SFTP / FTP / FTPS files and RDP / VNC desktops**, Git service comparison and deployment, jump hosts, proxies, tunnels, BMC and serial consoles, keys and credentials, inventory imports, server-to-server transfers, notifications and collaboration with voice. AI tools can inspect logs and services, diagnose problems, run permitted commands and propose file changes with read-only, approval or limited automatic modes. WRM also provides sharing roles, 2FA, audit logs and session recordings. Run WRM as one self-hosted binary, a Docker container or a Linux AppImage.
 
-**Current version: v14.54.0** · [Download](https://github.com/vedranius/web-browser-RDM-public/releases/latest) · [Release notes](RELEASE_NOTES.md) · [Changelog](CHANGELOG.md) · [Wiki](https://github.com/vedranius/web-browser-RDM-public/wiki) · [Security](SECURITY.md) · [Architecture](ARCHITECTURE.md) · [For organisations](docs/WRM-FOR-ORGANISATIONS.md)
+**Current version: v14.55.0** · [Download](https://github.com/vedranius/web-browser-RDM-public/releases/latest) · [Release notes](RELEASE_NOTES.md) · [Changelog](CHANGELOG.md) · [Wiki](https://github.com/vedranius/web-browser-RDM-public/wiki) · [Security](SECURITY.md) · [Architecture](ARCHITECTURE.md) · [For organisations](docs/WRM-FOR-ORGANISATIONS.md)
 
 <p align="center">
   <a href="docs/video/wrm-pro-overview.mp4"><img src="docs/video/wrm-pro-overview.jpg" alt="WRM PRO overview video (1:45): terminals, files, monitoring, logs, chains, security, keys and themes" width="720"></a>
   <br><sub>▶ <a href="docs/video/wrm-pro-overview.mp4">Watch the 1:45 overview</a>, recorded in a simulated demo installation with invented servers and data. Music is original and generated for this video.</sub>
 </p>
+
+## What's new in v14.55.0
+
+**File storage (access platform plan A5c).** Session recordings, addons and addon drafts can live in an S3-compatible storage instead of on the disk of the WRM server (*Admin → File storage*, off by default). WRM encrypts every file with a key of its own before the upload, removes the local file only after the copy was read back and compared, and refuses and reports a file that was changed in the storage. Sessions never wait for the storage. Existing files move there and back with progress. Read the help article *File storage* and [docs/FILE-STORAGE.md](docs/FILE-STORAGE.md) first.
 
 ## What's new in v14.54.0
 
@@ -35,10 +39,6 @@ Manage **SSH terminals, SFTP / FTP / FTPS files and RDP / VNC desktops**, Git se
 ## What's new in v14.51.0
 
 **Device trust (access platform plan A4).** An OpenID Connect provider has a new option **Accept only these values**: the token must carry one of the listed authentication contexts, and a second factor alone is no longer enough. With Microsoft Entra, a Conditional Access policy on that context can require a compliant device, so only managed devices sign in to WRM. If you already use an authentication context for this, turn the option on. The security posture page shows `device_trust` (a hint on Home and Business, a warning on Enterprise), and the help article *Device trust* has the Entra steps and the alternative with a zero-trust proxy.
-
-## What's new in v14.50.0
-
-**Clipboard and file transfer switches for remote desktops.** Every RDP, VNC and Telnet connection has its own **Clipboard** switch, in the connection dialog and in the desktop toolbar; it works together with the administrator's setting, and both must be on. Installations that already have connections and never stored a choice get the desktop clipboard back with this upgrade (it was turned off for everyone in v14.24.0), except on the Business and Enterprise levels; new installations start with it off. RDP connections can also turn on **File transfer**, a drive for files and a PDF printer, when the administrator allows it; transfers are logged with size and SHA-256. The server enforces both switches in both directions, for owners, team members and share guests. See [Upgrading](docs/UPGRADING.md).
 
 ## 📜 License: free for personal use and as a work tool in companies
 
@@ -3317,7 +3317,7 @@ remote-manager/
   v1454_review_access_test.go    access rules for the BMC, other spellings and new names of a server, tunnel proxies by whoever connects, "always" tunnels, grants for one tag or folder, rules read once per round and import
   v1454_review_access_secrets_test.go  a proven host key before a saved password takes another route, confirmations counted per session, status checks through a proxy, directory confirmations without a sign-in time, vault passwords in installed files, failed deletions
   v1451_device_trust_test.go    device trust: posture states, authorization request for Entra and other providers, sign-in without the required context refused
-  v1456_file_storage_test.go     file storage: encryption against every kind of change, large files with little memory, crash at every step, outage, key rotation, addons on a second server, moves both ways, access
+  v1455_file_storage_test.go     file storage: encryption against every kind of change, large files with little memory, crash at every step, outage, key rotation, addons on a second server, moves both ways, access
   v1452_keystore_test.go         key store (fake Vault, Azure, AWS), fail closed, key rotation with interruptions, audit chain across rotations
   v1452_keystore_backup_test.go  protected backups with a key store and after a rotation
   v1453_rotation_list_test.go    the rotation list names every kind of secret and never a value; audit entries of wrm commands

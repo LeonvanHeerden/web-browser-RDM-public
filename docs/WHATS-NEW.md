@@ -2,6 +2,10 @@
 
 The [README](../README.md) shows the five latest versions. Earlier highlights are kept here, newest first; every change is in the [changelog](../CHANGELOG.md), and upgrade notes per version are in [UPGRADING.md](UPGRADING.md).
 
+## What's new in v14.50.0
+
+**Clipboard and file transfer switches for remote desktops.** Every RDP, VNC and Telnet connection has its own **Clipboard** switch, in the connection dialog and in the desktop toolbar; it works together with the administrator's setting, and both must be on. Installations that already have connections and never stored a choice get the desktop clipboard back with this upgrade (it was turned off for everyone in v14.24.0), except on the Business and Enterprise levels; new installations start with it off. RDP connections can also turn on **File transfer**, a drive for files and a PDF printer, when the administrator allows it; transfers are logged with size and SHA-256. The server enforces both switches in both directions, for owners, team members and share guests. See [Upgrading](UPGRADING.md).
+
 ## What's new in v14.49.0
 
 **Protected backups (access platform plan A3a).** **Admin panel → Backups** copies the WRM database to an S3-compatible bucket every 15 minutes and once a day. Each copy is encrypted with [age](https://github.com/FiloSottile/age) for your public key, and the private key never touches WRM, so somebody who takes over the server cannot read old backups. S3 Object Lock in compliance mode keeps anyone from deleting them before their date. WRM regularly tries to delete a probe object, so you see whether its storage key is really write-only. `wrm -restore` and `wrm -restore-test` check the checksum, the database and the audit log before anything is replaced. Off until you set it up; the steps are in [Disaster recovery](DISASTER-RECOVERY.md). This version also fixes desktop recordings that could end up corrupt and sessions that stayed "active" after WRM was stopped.

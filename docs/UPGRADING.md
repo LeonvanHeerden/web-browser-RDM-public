@@ -2,6 +2,15 @@
 
 In general: replace the executable, AppImage or container image and keep the database and the encryption key. Database changes are additive, so the previous version still starts on the database after an upgrade. The notes below list what changes per version, newest first; see also the [changelog](../CHANGELOG.md).
 
+## Upgrading from v14.54.0
+
+- **Nothing changes until you turn file storage on.** The database gets one new table (`file_objects`); there are three new settings (`file_storage`, `file_storage_id`, `file_storage_prefix`).
+- **Before you turn it on:** set up protected backups (*Admin → Backups*) and keep the encryption key apart from them. The keys of the files are in the database, so files in the storage without the database are unreadable.
+- **The access key of the storage** needs write, read, list and delete. Do not use the write-only key of the backups, and no Object Lock on this bucket.
+- **Test copies and standby servers:** start a WRM with a copy of the database with `WRM_FILE_STORAGE=local`. It reads the files and never uploads or deletes in the storage of the real installation.
+- **Going back to an older version:** first move the files back (*Admin → File storage → Move back to this server*). An older version does not know the storage and shows such recordings as missing.
+- **Addon API:** calls that need files of an addon can answer `503` with `E_FILE_STORAGE` while the storage does not answer.
+
 ## Upgrading from v14.53.0
 
 - **Database:** four additive columns (`access_requests.target`, `known_hosts.route`, `oidc_providers.accept_no_auth_time`, `oidc_providers.auth_time_seen`). Host key entries with another spelling of an address are renamed at the first start. A previous version starts on the database; it learns some host keys again. No settings change their value.
