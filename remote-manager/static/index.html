@@ -3374,6 +3374,8 @@ details.help summary { cursor: pointer; color: var(--accent); font-weight: 600; 
     <h3>🔄 <span id="scim-title"></span></h3>
     <input type="hidden" id="scim-id">
     <div class="field"><label data-i18n="ldap_f_name" for="scim-name">Name</label><input type="text" id="scim-name" maxlength="60" placeholder="Entra ID provisioning"></div>
+    <div class="field"><label data-i18n="scim_provider" for="scim-provider">Sign-in provider</label><select id="scim-provider"></select>
+      <div class="setting-desc" data-i18n="scim_provider_d">The first sign-in of a provisioned account at this provider links it. Another provider cannot take it over.</div></div>
     <div class="adm-h" data-i18n="scim_rules">Roles from groups</div>
     <div class="muted-text" style="margin-bottom:8px;" data-i18n="scim_rules_d">Provisioned groups become WRM teams. A rule turns a group name into a role (the strongest wins); without a matching rule an account has the user role.</div>
     <div id="scim-rules"></div>
@@ -8026,6 +8028,20 @@ Object.assign(LANGS.hr, {
 
 Object.assign(LANGS.en, { tun_node: 'on node {node}', tun_node_note: 'WRM runs on several nodes: the ports of your tunnels are opened on node {node}.' });
 Object.assign(LANGS.hr, { tun_node: 'na čvoru {node}', tun_node_note: 'WRM radi na više čvorova: portovi tvojih tunela otvaraju se na čvoru {node}.' });
+// ── v14.58.0: who may do what (auditors, SCIM and its provider, just-in-time access) ──
+Object.assign(LANGS.en, {
+  auditor_read_only: 'Security auditors only read: they cannot change anything, open connections or use tools.',
+  scim_provider: 'Sign-in provider', scim_provider_d: 'The first sign-in of a provisioned account at this provider links it. Another provider cannot take it over.',
+  scim_provider_none: 'Not chosen: no sign-in is linked', scim_provider_only: 'The only provider that is on',
+  scim_provider_missing: 'Choose the sign-in provider', scim_provider_missing_t: 'Several sign-in providers are on. Until you choose the one that belongs to this provisioning, first sign-ins are not linked to its accounts.',
+});
+Object.assign(LANGS.hr, {
+  auditor_read_only: 'Sigurnosni revizor samo čita: ne može ništa mijenjati, otvarati veze ni koristiti alate.',
+  scim_provider: 'Pružatelj prijave', scim_provider_d: 'Prva prijava dodijeljenog računa kod ovog pružatelja povezuje ga. Drugi pružatelj ne može ga preuzeti.',
+  scim_provider_none: 'Nije odabran: prijave se ne povezuju', scim_provider_only: 'Jedini uključeni pružatelj',
+  scim_provider_missing: 'Odaberi pružatelja prijave', scim_provider_missing_t: 'Uključeno je više pružatelja prijave. Dok ne odabereš onoga koji pripada ovoj sinkronizaciji, prve prijave ne povezuju se s njezinim računima.',
+});
+
 function t(k) { return (LANGS[currentLang] && LANGS[currentLang][k]) || (LANGS.en && LANGS.en[k]) || k; }
 // textOr returns the text of a key that not everything has, or something else.
 function textOr(k, other) { const v = t(k); return v === k ? other : v; }
@@ -11499,12 +11515,18 @@ async function adminSCIM() {
   const r = await fetch('/api/admin/scim');
   if (!r.ok) { box.innerHTML = `<div class="fm-error">${esc(await apiError(r))}</div>`; return; }
   const d = scimAdminCache = await r.json();
-  const clients = d.clients || [], users = d.users || [];
+  const clients = d.clients || [], users = d.users || [], provs = d.providers || [];
+  const provOf = c => { // whose first sign-in links the accounts of this client
+    const p = provs.find(x => x.id === c.provider_id);
+    if (p) return `<span>🏢 ${esc(p.name)}</span>`;
+    if (!c.provider_id && provs.filter(x => x.enabled).length < 2) return '';
+    return `<span class="pill warn" title="${esc(t('scim_provider_missing_t'))}">⚠ ${esc(t('scim_provider_missing'))}</span>`;
+  };
   box.innerHTML = `
     <div class="adm-h" style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">🔄 ${esc(t('scim_title'))}<span style="flex:1"></span><button class="btn-sm" onclick="scimOpen(0)">＋ ${esc(t('scim_add'))}</button></div>
     <div class="hint-box">${esc(t('scim_intro'))}<div style="display:flex;gap:6px;margin-top:6px;align-items:center;flex-wrap:wrap;"><code class="mono" style="user-select:text;word-break:break-all;">${esc(d.endpoint)}</code><button class="btn-sec btn-sm" onclick="copyText(${jsq(d.endpoint)})">${esc(t('copy'))}</button></div></div>
     ${clients.length ? clients.map(c => `<div class="share-card"><div class="sc-top"><span class="sc-name">🔄 ${esc(c.name)}</span>${c.revoked ? `<span class="pill bad">${esc(t('scim_revoked'))}</span>` : `<span class="pill ok">${esc(t('on'))}</span>`}</div>
-      <div class="sc-meta"><span>👤 ${Number(c.users)} · 👥 ${Number(c.groups)}</span><span>${esc(t('sso_rules_n').replace('{n}', (c.rules || []).length))}</span><span>${esc(t('scim_last_used'))}: ${c.last_used_at ? esc(fmtTime(c.last_used_at)) + (c.last_ip ? ' · ' + esc(c.last_ip) : '') : esc(t('never'))}</span></div>
+      <div class="sc-meta"><span>👤 ${Number(c.users)} · 👥 ${Number(c.groups)}</span><span>${esc(t('sso_rules_n').replace('{n}', (c.rules || []).length))}</span>${provOf(c)}<span>${esc(t('scim_last_used'))}: ${c.last_used_at ? esc(fmtTime(c.last_used_at)) + (c.last_ip ? ' · ' + esc(c.last_ip) : '') : esc(t('never'))}</span></div>
       <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px;"><button class="btn-sec btn-sm" onclick="scimOpen(${Number(c.id)})">${esc(t('edit'))}</button><button class="btn-sec btn-sm" onclick="scimRotate(${Number(c.id)})">🔑 ${esc(t(c.revoked ? 'scim_new_token' : 'scim_rotate'))}</button>${c.revoked ? '' : `<button class="btn-danger btn-sm" onclick="scimRevoke(${Number(c.id)})">${esc(t('scim_revoke'))}</button>`}</div></div>`).join('')
       : `<div class="muted-text">${esc(t('scim_none'))}</div>`}
     ${users.length ? `<div class="adm-h">${esc(t('scim_users'))} (${users.length})</div><div class="sso-ids"><table class="admin-table"><thead><tr><th>${esc(t('user'))}</th><th>${esc(t('scim_user_name'))}</th><th>${esc(t('status'))}</th><th>${esc(t('scim_updated'))}</th></tr></thead><tbody>` + users.map(u => `<tr>
@@ -11519,6 +11541,11 @@ function scimOpen(id) {
   document.getElementById('scim-id').value = c ? c.id : '';
   document.getElementById('scim-title').textContent = c ? c.name : t('scim_add');
   document.getElementById('scim-name').value = c ? c.name : '';
+  const provs = (scimAdminCache || {}).providers || [], sel = document.getElementById('scim-provider');
+  const gone = c && c.provider_id && !provs.some(p => p.id === c.provider_id);
+  sel.innerHTML = `<option value="0">${esc(t(provs.filter(p => p.enabled).length > 1 ? 'scim_provider_none' : 'scim_provider_only'))}</option>`
+    + provs.map(p => `<option value="${Number(p.id)}">${esc(p.name)}${p.enabled ? '' : ' (' + esc(t('off')) + ')'}</option>`).join('');
+  sel.value = String(c && !gone ? c.provider_id || 0 : 0);
   scimRulesDraft = c ? (c.rules || []).map(r => Object.assign({}, r, {teams: (r.teams || []).join(', ')})) : [];
   renderRules('scimRulesDraft');
   document.getElementById('modal-scim').classList.add('open');
@@ -11527,7 +11554,7 @@ function scimOpen(id) {
 
 async function scimSave() {
   const id = Number(document.getElementById('scim-id').value || 0);
-  const body = {name: document.getElementById('scim-name').value.trim(), rules: rulesOut(scimRulesDraft)};
+  const body = {name: document.getElementById('scim-name').value.trim(), provider_id: Number(document.getElementById('scim-provider').value) || 0, rules: rulesOut(scimRulesDraft)};
   const res = await fetch('/api/admin/scim' + (id ? '/' + id : ''), {method: id ? 'PUT' : 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)});
   const r = await res.json().catch(() => ({}));
   if (!res.ok) { showToast(r.error || t('failed'), 'error', 8000); return; }
@@ -18169,7 +18196,7 @@ function isFtpConn(c) { return c && (c.protocol === 'FTP' || c.protocol === 'FTP
 
 async function apiError(res) {
   const txt = await res.text().catch(() => '');
-  try { const j = JSON.parse(txt); if (j && j.error) return j.error; } catch(_) {}
+  try { const j = JSON.parse(txt); if (j && j.read_only) return t('auditor_read_only'); if (j && j.error) return j.error; } catch(_) {}
   return (txt || res.statusText || ('HTTP ' + res.status)).trim();
 }
 

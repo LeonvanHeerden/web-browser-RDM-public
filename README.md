@@ -1988,13 +1988,13 @@ How it behaves:
 
 **SCIM provisioning.** With SCIM 2.0 an identity provider (Microsoft Entra ID, Okta, …) creates, changes, disables and deletes WRM accounts and groups at once. *Admin panel → Directory sign-in → SCIM provisioning → Add provisioning client*:
 
-1. Name the client and optionally add rules that turn group names into roles (`group` = `WRM Admins` → Administrator).
+1. Name the client, pick the **sign-in provider** (OIDC) at which its accounts sign in, and optionally add rules that turn group names into roles (`group` = `WRM Admins` → Administrator).
 2. Copy the **token** (`wrm_scim_…`); it is shown only once and stored only as a hash. *New token* replaces it, *Revoke* stops the client.
 3. In the identity provider set the **tenant URL** to the endpoint shown (`https://<WRM address>/scim/v2`) and the **secret token** to the copied token. In Entra ID: *Enterprise application → Provisioning → Automatic*. Map `externalId` to `objectId` so the person's first sign-in through [directory sign-in (OIDC)](#directory-sign-in-oidc) uses the provisioned account.
 
 How it behaves:
 - A client sees only the accounts and groups it created; local accounts and other clients' accounts are invisible to it, and names never link accounts.
-- Provisioned accounts have no password; they sign in through the directory. The first OIDC sign-in links the account when its `externalId` equals the token's `oid` (Entra) or `sub`, and the account has no directory link yet.
+- Provisioned accounts have no password; they sign in through the directory. The first OIDC sign-in links the account when it comes from the client's sign-in provider, its `externalId` equals the token's `oid` (Entra ID, tokens with `tid`) or `sub` (every other provider), and the account has no directory link yet. A client without a chosen provider uses the only one that is on; with several, nothing is linked until an administrator picks one, so another provider cannot take over an account that never signed in.
 - `active: false` or deleting the user disables the account and ends its sessions, terminals, tunnels, rooms, AI sessions and AI connections; WRM keeps the account so an administrator can hand its work over. The last active administrator is never disabled or demoted (`scim.disable_refused`).
 - Groups become WRM teams named `<group> (SCIM)`; membership follows the group. A team made by hand is never taken over.
 - The identity provider is the source of truth for the accounts it provisions: `active: true` re-enables such an account even when an administrator disabled it in WRM. To keep someone out, disable or unassign them in the identity provider.
@@ -3062,8 +3062,8 @@ Connections also have `monitor` (live status on/off). The terminal WebSocket acc
 | POST | `/api/admin/ldap/{id}/test` | `{username, password}` test sign-in: account, groups, attributes and the mapping, nothing is created |
 | POST | `/api/admin/ldap/{id}/sync` | Check the directory's linked accounts now: `{checked, ended, updated, error}` |
 | DELETE | `/api/admin/ldap/identities/{id}` | Unlink a directory account (step-up) |
-| GET / POST | `/api/admin/scim` | SCIM clients, provisioned accounts and the endpoint / create a client `{name, rules}`: `{id, token, endpoint}`, the token is shown once (step-up) |
-| PUT / DELETE | `/api/admin/scim/{id}` | Change a client's name or rules / revoke it (step-up) |
+| GET / POST | `/api/admin/scim` | SCIM clients, provisioned accounts and the endpoint / create a client `{name, rules, provider_id}`: `{id, token, endpoint}`, the token is shown once (step-up) |
+| PUT / DELETE | `/api/admin/scim/{id}` | Change a client's name, rules or sign-in provider / revoke it (step-up) |
 | POST | `/api/admin/scim/{id}/rotate` | New token for a client (step-up) |
 | GET / POST | `/api/admin/teams` | Teams with members and the policies that name them / create `{name, description, members: [{user_id, lead}]}` |
 | PUT / DELETE | `/api/admin/teams/{id}` | Change (same fields, each optional) / delete; 409 while a policy names the team |

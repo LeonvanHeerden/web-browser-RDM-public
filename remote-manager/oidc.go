@@ -964,7 +964,7 @@ func apiOIDCCallbackHandler(w http.ResponseWriter, r *http.Request) {
 	userID, identityID := 0, 0
 	if idErr == nil {
 		userID = id.UserID
-	} else if uid, err := scimUserForOIDC(c); err != nil {
+	} else if uid, err := scimUserForOIDC(p, c); err != nil {
 		unknown(err)
 		return
 	} else if uid > 0 {
@@ -1570,6 +1570,9 @@ func saveOIDCProvider(w http.ResponseWriter, r *http.Request, adminID, id int) {
 	secret := ""
 	if p.secret != "" {
 		secret = encryptValue(p.secret)
+	}
+	if p.Enabled {
+		scimKeepProvider()
 	}
 	now := nowRFC()
 	var err error
