@@ -1241,6 +1241,18 @@ kbd { font-family: var(--font-mono); font-size: 10px; background: var(--bg4); bo
 .bk-form .field-row .field { min-width: 0; }
 .bk-form textarea { width: 100%; resize: vertical; font-family: var(--font-mono); font-size: 11.5px; }
 .bk-form select { width: 100%; }
+.sf-modal { max-width: 600px; }
+.sf-body { overflow-y: auto; }
+.sf-item { display: flex; gap: 10px; padding: 12px 0; border-top: 1px solid var(--border); }
+.sf-item:first-child { border-top: 0; }
+.sf-item > .grow { min-width: 0; flex: 1; }
+.sf-path { display: block; margin: 4px 0; font-family: var(--font-mono); font-size: 11.5px; overflow-wrap: anywhere; }
+.sf-where { margin: 8px 0; font-size: 12px; }
+.sf-where dd { margin: 0 0 6px; }
+.sf-item .setting-desc, .sf-modal .setting-desc, .check-row b ~ .setting-desc { font-size: 12px; line-height: 1.45; color: var(--text2); }
+.sf-act { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+.sf-pw { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: 12px 0; }
+.sf-pw code { font-family: var(--font-mono); font-size: 15px; overflow-wrap: anywhere; user-select: all; }
 .bk-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0; }
 .bk-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
 .bk-cmd { display: flex; align-items: center; gap: 8px; margin: 6px 0 12px; }
@@ -8910,7 +8922,7 @@ function enforceRestrictions() {
 // update with one click: the server downloads the file for its platform, verifies the
 // SHA-256 against the release checksums, replaces its binary and restarts; the page then
 // reconnects by itself. In Docker the badge shows the image commands instead.
-let updState = null, updPollTimer = null;
+let updState = null, updPollTimer = null, updMove = true;
 
 async function refreshUpdateBadge() {
   try {
@@ -8977,6 +8989,10 @@ function renderUpdateModal() {
       h += `<div class="upd-h">${esc(t('upd_state_' + p.state).replace('{v}', p.version || ''))}${p.state === 'downloading' && p.total > 0 ? ` · ${pct}%` : ''}</div>
         <div class="upd-progress"><div style="width:${pct}%;"></div></div>`;
     } else if (p.state === 'failed') h += `<div class="hint-box warn">⚠ ${esc(t('upd_failed'))}: ${esc(p.error || '')}</div>`;
+    if (s.can_update && s.available && !busy) {
+      h += `<div class="setting-desc">${esc(t('upd_copy'))}</div>`;
+      if (s.move) h += `<label class="check-row"><input type="checkbox" id="upd-move" ${updMove ? 'checked' : ''} onchange="updMove=this.checked"><span><b>${esc(t('upd_move'))}</b><br><span class="setting-desc">${esc(t('upd_move_d').replace('{p}', s.move.exe_to).replace('{d}', s.move.data_to))}</span></span></label>`;
+    }
     h += '<div class="upd-actions">';
     if (s.can_update && s.available && !busy) h += `<button onclick="updApply()">⬆ ${esc(t('upd_apply').replace('{v}', s.latest))}</button>`;
     if (s.can_update && s.local && !busy) h += `<button class="btn-sec" title="${esc(s.local.file)}" onclick="updRestartLocal()">↻ ${esc(t('upd_restart_local').replace('{v}', s.local.version))}</button>`;
@@ -9016,7 +9032,7 @@ async function updPost(path, body) {
 async function updApply() {
   const s = updState || {};
   if (!(await uiConfirm(t('upd_apply_q').replace('{v}', s.latest).replace('{cur}', s.current), {okText: t('upd_apply').replace('{v}', s.latest)}))) return;
-  if (await updPost('apply', {version: s.latest})) startUpdatePoll();
+  if (await updPost('apply', {version: s.latest, move: !!s.move && updMove})) startUpdatePoll();
 }
 
 async function updRollback() {
@@ -9124,6 +9140,7 @@ function initApp() {
   startSessionKeepalive();
   mcpStart();
   accessStart();
+  wrmSafety.start();
 }
 
 async function loadData() {
@@ -12484,6 +12501,7 @@ function secCheckInfo(c) {
     case 'node_config': value = c.status === 'ok' ? t('sp_node_config_ok') : (c.value || ''); break;
     case 'node_recordings': value = t('sp_node_recordings_' + (c.value || 'ok')); break;
     case 'backup_missing': case 'backup_deletable': case 'backup_no_lock': case 'backup_overwrite': case 'restore_test_stale': value = wrmBackups.checkValue(c); break;
+    case 'recovery_file': value = wrmSafety.checkValue(c); break;
     case 'file_storage': value = wrmFileStorage.checkValue(c); break;
     case 'update_signature': value = t('sp_keys').replace('{n}', c.count || 0); break;
     case 'version': value = c.value + (c.required ? ' → ' + c.required : ''); break;
@@ -23060,6 +23078,7 @@ document.addEventListener('keydown', e => {
 <script src="/static/conn_diag.js"></script>
 <script src="/static/admin_diag.js"></script>
 <script src="/static/backups.js"></script>
+<script src="/static/safety.js"></script>
 <script src="/static/filestorage.js"></script>
 <script src="/static/nodes.js"></script>
 <script src="/static/shareteam.js"></script>

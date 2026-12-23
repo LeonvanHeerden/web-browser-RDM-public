@@ -1495,8 +1495,10 @@ func TestV1452EncryptionKeyUsers(t *testing.T) {
 		"getEncryptionKey", "encryptValue", "decryptValue", "migrateStoredSecrets", // values in the database
 		"protectBitwardenCache", "restoreBitwardenCache", "finishEncryptedFiles", // files
 		"auditAppend", "auditUpdate", "cleanupAuditLog", "verifyAuditChain", "lockdownAuditKey", // audit signatures
-		"apiAdminRotationListHandler",                    // only tells whether monitoring settings hold a token
-		"makeBackup", "makeSnapshot", "backupWrappedKey", // the key ID, the key or its wrapped copy in a backup
+		"apiAdminRotationListHandler",                        // only tells whether monitoring settings hold a token
+		"makeBackup", "describeSnapshot", "backupWrappedKey", // the key ID, the key or its wrapped copy in a backup
+		"makeRecoveryFile", "apiRecoveryFile", "complete", // the key goes with the database that it opens (complete: upgrade_copy.go)
+		"recoveryPosture", "safetyView", // the key ID: does the last recovery file hold the present key?
 		"startEncryptionKey", "keystoreInUse", "encryptionKeyPosture", "healthHandler",
 		"join", "register", "trusted", "stillFits", "clusterConfigEnv", "clusterConfigPrint", // written again when a node starts
 		"initEncryptionKey") // warns about a weak one

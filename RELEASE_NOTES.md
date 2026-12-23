@@ -1,13 +1,31 @@
-## Web Remote Manager PRO v14.58.0 - fixes from the final independent audit
+## Web Remote Manager PRO v14.59.0 - WRM makes its own copies
 
-### Fixed
+### Added
+
+- **A copy before every upgrade, by itself:** before a new version changes anything, WRM copies its database and encryption key. The last three copies stay next to the database. This upgrade already does it.
+- **A copy outside the computer with one button:** *Admin → Backups → Save the recovery file…* downloads the database and the key in one file, locked with a password that is shown once. `wrm -restore FILE` brings everything back.
+- **Windows: WRM moves to a safe place.** When it runs from a folder such as *Downloads*, it tells you where it will be installed and does it after your confirmation: the program in `C:\Program Files\WRM`, the data in `C:\ProgramData\WRM`, which only Windows and administrators can open. If something fails, WRM goes on in the old place.
+
+### Changed
+
+- `-install-service` also takes addons and session recordings along to the new data folder.
+
+### Upgrade
+
+Use WRM's update action or replace the executable/container with the matching [v14.59.0](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.59.0) download. The copy needs free space of about the size of the database. See [UPGRADING](docs/UPGRADING.md).
+
+[Full changelog](CHANGELOG.md)
+
+## Included from v14.58.0 - fixes from the final independent audit
+
+#### Fixed
 
 - **Stability:** many requests at the same moment could stop the whole WRM for good (SQLite). Fixed at every place, and a test now finds such code in the source.
 - **SSH CA:** after *Rotate key*, logins with WRM certificates stopped working on servers that knew only the old key. WRM offers both until the old key is retired. The install helper now asks sshd whether the setting is really used.
 - **Restore:** after a restore onto an installed service WRM could start with the wrong encryption key. WRM now knows which key its database needs and does not start with another one.
 - Files that were being moved between storages could be lost when the connection to PostgreSQL broke at the wrong moment. A second WRM on the same SQLite database does not start any more.
 
-### Security
+#### Security
 
 - **Auditors can only read**, on every API path. Their own account settings stay open to them.
 - **Business and Enterprise refuse sessions that cannot be recorded.** A break-glass administrator gets in, with an alert.
@@ -15,12 +33,12 @@
 - Accounts made by provisioning belong to one sign-in provider, and running tunnels end when their user loses the right to them.
 - Backups are only written as new objects, and self-update installs only the release that was asked for.
 
-### Added
+#### Added
 
 - **Just-in-time access:** approvers see and end the active access of others, approve for a shorter time and add a note. Rules are made by choosing connections, folders and tags by name.
 - `wrm -new-encryption-key` for an installation whose key is lost for good.
 
-### Upgrade
+#### Upgrade
 
 Use WRM's update action or replace the executable/container with the matching [v14.58.0](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.58.0) download. Read [UPGRADING](docs/UPGRADING.md) first if you use the SSH CA, session recording at Business or Enterprise, provisioning (SCIM) or auditors.
 

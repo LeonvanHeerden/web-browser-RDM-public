@@ -2,6 +2,16 @@
 
 In general: replace the executable, AppImage or container image and keep the database and the encryption key. Database changes are additive, so the previous version still starts on the database after an upgrade. The notes below list what changes per version, newest first; see also the [changelog](../CHANGELOG.md).
 
+## Upgrading from v14.58.0
+
+- **Database:** no schema change, no new settings. The previous version still starts on the database.
+- **The first start makes a copy** of the SQLite database, and of the key when it lies in the data folder, in `<database>.copies/`. It needs free space of about the size of the database and takes a moment with a large one. If it fails, WRM starts anyway and shows the reason in *Admin → Backups*.
+- **Going back:** the previous version ignores the folder with the copies. To return to a copy, stop WRM and run `wrm -restore FOLDER -data-dir DIR -force`.
+- **After replacing the encryption key** (`wrm -rotate-encryption-key`) the older copies still hold the old key. When you replaced it because of a leak, delete those folders and save a new recovery file.
+- **Windows:** administrators see an offer to install WRM in `C:\Program Files\WRM` and `C:\ProgramData\WRM` when it runs from a folder that others can write to. Nothing moves without a confirmation. A WRM that was started by hand becomes a Windows service; Windows then asks for administrator rights on the screen of that computer, so open WRM there. Shortcuts and scripts that name the old program must be changed. WRM copies its firewall rules, other rules that name the old path are yours to change.
+- **`-install-service`** also copies addons and recordings to the data folder now; make sure there is room for them.
+- **API clients:** new `/api/admin/safety` and `POST /api/admin/backups/recovery`. The answer of `GET /api/update` can have `move`.
+
 ## Upgrading from v14.57.0
 
 - **Database:** one new column (`scim_clients.provider_id`), no new settings. The previous version still starts on the new database.

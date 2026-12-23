@@ -3,7 +3,6 @@
 package main
 
 import (
-	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -73,12 +72,15 @@ func programFilesServiceExe(exe string) (string, error) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return "", fmt.Errorf("cannot create %s: %v", dir, err)
 	}
-	data, err := os.ReadFile(exe)
-	if err != nil {
-		return "", fmt.Errorf("cannot read %s: %v", exe, err)
-	}
 	dst := filepath.Join(dir, "wrm-pro.exe")
-	if err := os.WriteFile(dst, data, 0o755); err != nil {
+	tmp := filepath.Join(dir, ".wrm-install.exe")
+	os.Remove(tmp)
+	if err := copyFile(exe, tmp); err != nil {
+		os.Remove(tmp)
+		return "", fmt.Errorf("cannot install %s: %v", dst, err)
+	}
+	if err := renameRetry("windows", tmp, dst); err != nil {
+		os.Remove(tmp)
 		return "", fmt.Errorf("cannot install %s: %v", dst, err)
 	}
 	return dst, nil
@@ -101,11 +103,22 @@ func installService(o serviceOptions) error {
 	if err != nil {
 		return err
 	}
+	oldExe := s.Exe
 	if s.Exe, err = programFilesServiceExe(s.Exe); err != nil {
 		return err
 	}
-	if err := prepareServiceInstall(s); err != nil {
+	undo, err := prepareServiceMove(s)
+	if err != nil {
 		return err
+	}
+	started := false
+	defer func() {
+		if !started {
+			undo()
+		}
+	}()
+	if !sameCleanPath(filepath.Dir(s.SourceDBPath), s.DataDir) {
+		s.WorkDir = s.DataDir // not a folder in which others can put files
 	}
 	ws, err := m.CreateService(o.Name, s.Exe, mgr.Config{
 		DisplayName: serviceDisplayName, Description: serviceDescription,
@@ -115,6 +128,15 @@ func installService(o serviceOptions) error {
 		return fmt.Errorf("create service: %v", err)
 	}
 	defer ws.Close()
+	defer func() {
+		if !started { // it would start with Windows, next to the WRM that goes on in the old place
+			ws.Delete()
+		}
+	}()
+	if err := verifyInstalled(s); err != nil {
+		return err
+	}
+	copyFirewallRules(oldExe, s.Exe)
 	actions := make([]mgr.RecoveryAction, windowsRecovery.Actions)
 	for i := range actions {
 		actions[i] = mgr.RecoveryAction{Type: mgr.ServiceRestart, Delay: windowsRecovery.Delay}
@@ -128,6 +150,7 @@ func installService(o serviceOptions) error {
 	if err := ws.Start(); err != nil {
 		return fmt.Errorf("start: %v", err)
 	}
+	started = true
 	fmt.Printf("Installed and started the Windows service %q.\n%s  Settings: %s\nStatus: %s -service-status   Remove: %s -uninstall-service\n",
 		o.Name, indent(windowsServiceConfig(s)), s.EnvFile, filepath.Base(s.Exe), filepath.Base(s.Exe))
 	fmt.Print(serviceCommandsText(s, runtime.GOOS))
@@ -156,21 +179,23 @@ func installElevated(o serviceOptions) error {
 	defer os.Remove(envFile)
 	params := windowsCommandLine("x", []string{"-install-service", "-no-service-prompt", "-service-name", o.Name, "-env-file", envFile, "-workdir", s.WorkDir, "-data-dir", s.DataDir})
 	params = strings.TrimPrefix(params, "x ")
-	verb, _ := windows.UTF16PtrFromString("runas")
-	exe, _ := windows.UTF16PtrFromString(s.Exe)
-	args, _ := windows.UTF16PtrFromString(params)
-	dir, _ := windows.UTF16PtrFromString(s.WorkDir)
 	fmt.Println("Windows asks for administrator rights to install the service…")
-	if err := windows.ShellExecute(0, verb, exe, args, dir, windows.SW_SHOWNORMAL); err != nil {
+	code, err := runElevated(s.Exe, params, s.WorkDir)
+	if err != nil {
 		return fmt.Errorf("administrator rights were not granted (%v); run  .\\%s -install-service  in PowerShell opened with \"Run as administrator\"", err, filepath.Base(s.Exe))
 	}
-	for i := 0; i < 120; i++ {
+	if code != 0 {
+		return fmt.Errorf("the installer ended with an error; run  .\\%s -install-service  in PowerShell opened with \"Run as administrator\" to see it", filepath.Base(s.Exe))
+	}
+	for i := 0; i < 60; i++ {
 		if st, ok := queryService(o.Name); ok && st == svc.Running {
 			return nil
 		}
 		time.Sleep(time.Second)
 	}
-	return errors.New("the service did not start within two minutes; check  -service-status")
+	// It is installed and has the data: this program must not go on with the old copy.
+	fmt.Fprintf(os.Stderr, "The service %q is installed but does not run yet; check  -service-status\n", o.Name)
+	return nil
 }
 
 func uninstallService(o serviceOptions) error {

@@ -104,6 +104,9 @@ func prepareServiceData(s serviceSpec, env map[string]string) error {
 			}
 			migrated = migrated || keyCopied
 		}
+		if err := copyServiceSiblings(s, env); err != nil {
+			return err
+		}
 	}
 	if p := strings.TrimSpace(env["ENCRYPTION_KEY_FILE"]); p != "" && !keystore && (moving || s.Scope != "user") {
 		abs, err := filepath.Abs(p)
