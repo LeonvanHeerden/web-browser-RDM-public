@@ -695,14 +695,11 @@ func serve(stop <-chan struct{}) int {
 		}
 	}
 	cleanupReplacedBinary()
-	initDB()
-	if dbPostgres {
-		stopOther, err := holdInstance(databaseURL(), instanceWait)
-		if err != nil {
-			log.Fatalf("Open DB: %v", err)
-		}
-		defer stopOther()
+	release, err := openServerDB(instanceWait)
+	if err != nil {
+		log.Fatalf("Open DB: %v", err)
 	}
+	defer release()
 	logTrustedProxyMode()
 	mdCleanupBuildDirs()
 	loadAppSettings()
@@ -871,7 +868,6 @@ func serve(stop <-chan struct{}) int {
 			}
 		}()
 	}
-	var err error
 	if tlsOn {
 		log.Printf("Listening on %s (HTTPS, certificate %s) — open %s in your browser", addr, certFile, browserURL(addr, true))
 	} else {
@@ -895,6 +891,29 @@ func serve(stop <-chan struct{}) int {
 		return finishRestart(target)
 	}
 	return 0
+}
+
+// openServerDB opens the database for the server. With PostgreSQL another server may be using it,
+// so nothing is read or changed before this one holds the lock.
+func openServerDB(wait time.Duration) (release func(), err error) {
+	release = func() {}
+	if raw := databaseURL(); raw != "" {
+		if release, err = holdInstance(raw, wait); err != nil {
+			return nil, err
+		}
+	}
+	initDB()
+	endInterruptedWork()
+	return release, nil
+}
+
+// endInterruptedWork closes what a stopped or crashed WRM left open in the database. Only the
+// server does this at its start: a command such as wrm -lockdown also calls initDB, while the
+// work of the running server goes on.
+func endInterruptedWork() {
+	mediumActivityRunningFix()
+	aiSessionsRestartFix()
+	ollamaRunsRestartFix()
 }
 
 // serveIndex serves the single-page app with a validator and (when the browser accepts
@@ -1149,7 +1168,21 @@ func initDB() {
 	} else {
 		openLiveSQLite()
 	}
+	createSchema()
+	if dbPostgres {
+		if err := schemaFailure(db); err != nil {
+			log.Fatalf("Schema error: %v", err)
+		}
+	}
+	var nC, nF, nS int
+	db.QueryRow("SELECT COUNT(*) FROM connections").Scan(&nC)
+	db.QueryRow("SELECT COUNT(*) FROM folders").Scan(&nF)
+	db.QueryRow("SELECT COUNT(*) FROM sessions").Scan(&nS)
+	log.Printf("DB ready (%s): %d connections, %d folders, %d sessions", databaseName(), nC, nF, nS)
+}
 
+// createSchema creates what is missing in db: a new database, or one of an earlier version.
+func createSchema() {
 	mustExec(`CREATE TABLE IF NOT EXISTS users (
 		id INTEGER PRIMARY KEY AUTOINCREMENT,
 		username TEXT NOT NULL UNIQUE,
@@ -1855,12 +1888,6 @@ func initDB() {
 	initSSHCASchema()
 
 	migrateDesktopClipboard()
-
-	var nC, nF, nS int
-	db.QueryRow("SELECT COUNT(*) FROM connections").Scan(&nC)
-	db.QueryRow("SELECT COUNT(*) FROM folders").Scan(&nF)
-	db.QueryRow("SELECT COUNT(*) FROM sessions").Scan(&nS)
-	log.Printf("DB ready (%s): %d connections, %d folders, %d sessions", databaseName(), nC, nF, nS)
 }
 
 func mustExec(q string) {
@@ -1905,6 +1932,9 @@ func ensureTable(name, create string, cols ...string) {
 		}
 	}
 	rows.Close()
+	if err := rows.Err(); err != nil { // a short list would set the table aside
+		log.Fatalf("Schema check %s: %v", name, err)
+	}
 	for _, c := range cols {
 		if !have[c] {
 			missing = append(missing, c)
@@ -1993,16 +2023,22 @@ const databaseDownMessage = "The database is not reachable, try again"
 // publicDBError keeps raw SQLite errors (table and column names, internal codes) out of
 // API answers: they are logged, a unique-constraint conflict becomes 409 and a busy
 // database 503, everything else a plain 500 message.
+// A handler that answers a database error with a status below 500 keeps its status, except that
+// a database that is busy or away is never the caller's fault.
 func publicDBError(msg string, code int) (string, int) {
-	if code < 500 {
+	low := strings.ToLower(msg)
+	if code < 500 && !strings.Contains(low, pgConnectionFailed) && !strings.Contains(low, "database is locked") &&
+		!strings.Contains(low, "(sqlstate ") && !strings.Contains(low, "(sqlite_") && !strings.Contains(low, "constraint failed: ") {
 		return msg, code
 	}
-	low := strings.ToLower(msg)
 	// one log line per error: line breaks in the error text are flattened
 	logged := strings.ReplaceAll(strings.ReplaceAll(msg, "\n", " "), "\r", " ")
 	switch {
 	case strings.Contains(low, "unique constraint failed"):
 		log.Printf("database conflict: %s", logged)
+		if code < 500 {
+			return "An entry with this name already exists", code
+		}
 		return "An entry with this name already exists", http.StatusConflict
 	case strings.Contains(low, "database is locked") || strings.Contains(low, "sqlite_busy"):
 		log.Printf("database busy: %s", logged)
@@ -2173,14 +2209,23 @@ func isWeb(c Connection) bool {
 }
 
 func loadUserConnections(userID int) []Connection {
+	conns, err := readUserConnections(userID)
+	if err != nil {
+		log.Printf("connections of user %d: %v", userID, err)
+	}
+	return conns
+}
+
+func readUserConnections(userID int) ([]Connection, error) {
+	// Before the rows: a large list holds a database connection while it is read (pg_driver.go).
+	defaults := folderDefaultsOf(userID)
+	labels := visualLabelsFor("connection")
 	rows, err := db.Query(`SELECT id,name,protocol,host,username,auth_method,password,private_key,key_path,folder_id,jump_conn_id,web_path,key_id,credential_id,COALESCE(tags,''),proxy_id FROM connections WHERE user_id=? ORDER BY name COLLATE NOCASE, name, id`, userID)
 	conns := []Connection{}
 	if err != nil {
-		return conns
+		return conns, err
 	}
 	defer rows.Close()
-	defaults := folderDefaultsOf(userID)
-	labels := visualLabelsFor("connection")
 	for rows.Next() {
 		var c Connection
 		var tags string
@@ -2196,7 +2241,7 @@ func loadUserConnections(userID int) []Connection {
 		resolveRouteDefaults(&c, fd.JumpID, fd.ProxyID)
 		conns = append(conns, c)
 	}
-	return conns
+	return conns, rows.Err()
 }
 
 func apiConnectionsHandler(w http.ResponseWriter, r *http.Request) {
@@ -2208,7 +2253,12 @@ func apiConnectionsHandler(w http.ResponseWriter, r *http.Request) {
 	case http.MethodGet:
 		views := []connView{}
 		order := connOrderOf(userID)
-		for _, c := range loadUserConnections(userID) {
+		conns, err := readUserConnections(userID)
+		if err != nil { // an empty list would look as if everything was deleted
+			jsonError(w, err.Error(), 500)
+			return
+		}
+		for _, c := range conns {
 			v := c.view()
 			v.SortOrder = order[c.ID]
 			views = append(views, v)

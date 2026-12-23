@@ -16,6 +16,7 @@ package main
 //     group names into WRM roles (the strongest wins).
 
 import (
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -542,20 +543,28 @@ func scimUsers(w http.ResponseWriter, r *http.Request, c *scimClient, id string)
 func scimListUsers(w http.ResponseWriter, r *http.Request, q string, args []interface{}) {
 	start, count := scimPaging(r)
 	var total int
-	db.QueryRow(`SELECT COUNT(*) FROM (`+q+`)`, args...).Scan(&total)
-	rows, err := db.Query(q+` ORDER BY u.created_at, u.user_id LIMIT ? OFFSET ?`, append(args, count, start-1)...)
-	items := []interface{}{}
+	err := db.QueryRow(`SELECT COUNT(*) FROM (`+q+`) AS q`, args...).Scan(&total)
+	var list []*scimUser
 	if err == nil {
-		var list []*scimUser
-		for rows.Next() {
-			if s, err := scanSCIMUser(rows); err == nil {
-				list = append(list, s)
+		var rows *sql.Rows
+		if rows, err = db.Query(q+` ORDER BY u.created_at, u.user_id LIMIT ? OFFSET ?`, append(args, count, start-1)...); err == nil {
+			for rows.Next() {
+				if s, err := scanSCIMUser(rows); err == nil {
+					list = append(list, s)
+				}
 			}
+			err = rows.Err()
+			rows.Close()
 		}
-		rows.Close()
-		for _, s := range list {
-			items = append(items, s.resource(r))
-		}
+	}
+	if err != nil { // a short list would make the directory create its users again
+		log.Printf("SCIM: list users: %v", err)
+		scimError(w, http.StatusServiceUnavailable, "", databaseDownMessage)
+		return
+	}
+	items := []interface{}{}
+	for _, s := range list {
+		items = append(items, s.resource(r))
 	}
 	scimJSON(w, 200, map[string]interface{}{"schemas": []string{scimSchemaList}, "totalResults": total, "startIndex": start, "itemsPerPage": len(items), "Resources": items})
 }
@@ -788,21 +797,29 @@ func scimGroups(w http.ResponseWriter, r *http.Request, c *scimClient, id string
 		}
 		start, count := scimPaging(r)
 		var total int
-		db.QueryRow(`SELECT COUNT(*) FROM (`+q+`)`, args...).Scan(&total)
+		err = db.QueryRow(`SELECT COUNT(*) FROM (`+q+`) AS q`, args...).Scan(&total)
 		withMembers := !strings.Contains(r.URL.Query().Get("excludedAttributes"), "members")
-		rows, err := db.Query(q+` ORDER BY created_at, id LIMIT ? OFFSET ?`, append(args, count, start-1)...)
-		items := []interface{}{}
+		var list []*scimGroup
 		if err == nil {
-			var list []*scimGroup
-			for rows.Next() {
-				if g, err := scanSCIMGroup(rows); err == nil {
-					list = append(list, g)
+			var rows *sql.Rows
+			if rows, err = db.Query(q+` ORDER BY created_at, id LIMIT ? OFFSET ?`, append(args, count, start-1)...); err == nil {
+				for rows.Next() {
+					if g, err := scanSCIMGroup(rows); err == nil {
+						list = append(list, g)
+					}
 				}
+				err = rows.Err()
+				rows.Close()
 			}
-			rows.Close()
-			for _, g := range list {
-				items = append(items, g.resource(r, withMembers))
-			}
+		}
+		if err != nil {
+			log.Printf("SCIM: list groups: %v", err)
+			scimError(w, http.StatusServiceUnavailable, "", databaseDownMessage)
+			return
+		}
+		items := []interface{}{}
+		for _, g := range list {
+			items = append(items, g.resource(r, withMembers))
 		}
 		scimJSON(w, 200, map[string]interface{}{"schemas": []string{scimSchemaList}, "totalResults": total, "startIndex": start, "itemsPerPage": len(items), "Resources": items})
 	case id == "" && r.Method == http.MethodPost:

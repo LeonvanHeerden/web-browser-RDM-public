@@ -384,14 +384,15 @@ func cleanupAuditLog() {
 		days = auditMinRetentionDays
 	}
 	cutoff := time.Now().UTC().AddDate(0, 0, -days).Format(time.RFC3339)
-	if err := auditTrim(context.Background(), db, encryptionKey, cutoff); err != nil {
+	ctx := pgLong(context.Background())
+	if err := auditTrim(ctx, db, encryptionKey, cutoff); err != nil {
 		log.Printf("audit retention: %v", err)
 	}
-	db.Exec(`DELETE FROM collab_messages WHERE ts < ?`, cutoff)
-	db.Exec(`DELETE FROM file_transfers WHERE ts < ?`, cutoff)
-	db.Exec(`DELETE FROM file_edits WHERE ts < ?`, cutoff)
+	db.ExecContext(ctx, `DELETE FROM collab_messages WHERE ts < ?`, cutoff)
+	db.ExecContext(ctx, `DELETE FROM file_transfers WHERE ts < ?`, cutoff)
+	db.ExecContext(ctx, `DELETE FROM file_edits WHERE ts < ?`, cutoff)
 	// Session metadata is kept as long as the audit log, but never while it still has a recording.
-	db.Exec(`DELETE FROM terminal_sessions WHERE started_at < ? AND ended_at != ''
+	db.ExecContext(ctx, `DELETE FROM terminal_sessions WHERE started_at < ? AND ended_at != ''
 		AND id NOT IN (SELECT session_id FROM session_recordings)`, cutoff)
 	cleanupRecordings()
 }
@@ -715,15 +716,43 @@ func verifyAuditChainFrom(ctx context.Context, d dbHandle, dataKey []byte, known
 // withoutNUL returns the hash of an entry. Versions before v14.56.0 could store a NUL character,
 // for example from the name of a failed sign-in. PostgreSQL cannot hold it, so a database moved
 // there has ␀ in its place (pgText), and the entry must still match its hash.
+//
+// An entry can also hold a ␀ that somebody typed next to one that was a NUL. Which of them were
+// is tried out, as long as there are few.
 func withoutNUL(stored string, hash func(text func(string) string) string) string {
-	h := hash(func(s string) string { return s })
-	if h != stored {
-		if old := hash(func(s string) string { return strings.ReplaceAll(s, "␀", "\x00") }); old == stored {
-			return old
+	marks := 0
+	h := hash(func(s string) string { marks += strings.Count(s, "␀"); return s })
+	if h == stored || marks == 0 {
+		return h
+	}
+	matches := func(wasNUL func(mark int) bool) bool {
+		i := 0
+		return stored == hash(func(s string) string {
+			var b strings.Builder
+			for n, part := range strings.Split(s, "␀") {
+				if n > 0 {
+					b.WriteString(map[bool]string{true: "\x00", false: "␀"}[wasNUL(i)])
+					i++
+				}
+				b.WriteString(part)
+			}
+			return b.String()
+		})
+	}
+	if matches(func(int) bool { return true }) {
+		return stored
+	}
+	if marks <= maxNULMarks {
+		for set := 1; set < 1<<marks-1; set++ {
+			if matches(func(i int) bool { return set>>i&1 == 1 }) {
+				return stored
+			}
 		}
 	}
 	return h
 }
+
+const maxNULMarks = 12 // 4096 hashes for one entry
 
 // auditCLIRun follows the entries of wrm commands (user "cli"), which versions before v14.53.0
 // did not fit into the chain in two ways. wrm -lockdown signed its entry without the key of the

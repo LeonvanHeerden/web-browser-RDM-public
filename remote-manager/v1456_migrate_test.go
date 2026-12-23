@@ -121,7 +121,7 @@ func TestV1456MigrateRotateExport(t *testing.T) {
 	if code, out := e.run("rotate", pg); code == 0 || !strings.Contains(out, "another WRM server") {
 		t.Errorf("rotation while a server runs: %d\n%s", code, out)
 	}
-	inst.Close(context.Background())
+	inst.close()
 	if code, out := e.run("rotate", pg); code != 0 || strings.Contains(out, "WARNING") {
 		t.Fatalf("rotate: %d\n%s", code, out)
 	}

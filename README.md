@@ -2130,8 +2130,8 @@ Medium runtime settings (introduced in v12.4.3b):
 | `PORT` | `8080` | Listening port |
 | `LISTEN_ADDR` | `127.0.0.1:PORT` | Full listen address, e.g. `127.0.0.1:8080` or `0.0.0.0:8080` (overrides `PORT`); set a non-loopback address to accept remote connections. In the personal installation profile the main listener is kept on loopback (same port); use the share listener for sharing |
 | `DB_PATH` | `./remote_manager.db` | SQLite database file. Also with PostgreSQL the encryption key, addons and recordings are kept next to this path. |
-| `DB_URL` | – | `postgres://user@host:5432/database`: use this [PostgreSQL](#postgresql) database instead of the SQLite file. TLS with a checked certificate (`sslmode=verify-full`) is required; `sslrootcert`, `sslcert`, `sslkey` and `pool_max_conns` can be added as parameters. |
-| `DB_PASSWORD_FILE` | – | File with the password for `DB_URL`. |
+| `DB_URL` | – | `postgres://user@host:5432/database`: use this [PostgreSQL](#postgresql) database instead of the SQLite file. TLS with a checked certificate (`sslmode=verify-full`) is required; `sslrootcert`, `sslcert`, `sslkey` and `pool_max_conns` can be added as parameters. A replica or a connection pool in transaction mode is refused. |
+| `DB_PASSWORD_FILE` | – | File with the password for `DB_URL`; read again for each new connection. |
 | `WRM_DB_INSECURE` | – | `1` = accept a database connection without a checked certificate (a serious finding on the Security page). |
 | `ENCRYPTION_KEY` | – | Your own key for stored secrets (first 32 bytes are used; same derivation as v9). |
 | `ENCRYPTION_KEY_FILE` | – | Read the key from a file (64 hex characters = raw 256-bit key, anything else is hashed). |
@@ -3333,6 +3333,7 @@ remote-manager/
   v1454_review_access_test.go    access rules for the BMC, other spellings and new names of a server, tunnel proxies by whoever connects, "always" tunnels, grants for one tag or folder, rules read once per round and import
   v1454_review_access_secrets_test.go  a proven host key before a saved password takes another route, confirmations counted per session, status checks through a proxy, directory confirmations without a sign-in time, vault passwords in installed files, failed deletions
   v1451_device_trust_test.go    device trust: posture states, authorization request for Entra and other providers, sign-in without the required context refused
+  v1456_driver_test.go           PostgreSQL driver and start: large results and nested queries, a server that falls silent or resets, own old instance lock, a start during a backup, export that only reads, pooler modes, replica, long index texts
   v1455_file_storage_test.go     file storage: encryption against every kind of change, large files with little memory, crash at every step, outage, key rotation, addons on a second server, moves both ways, access
   v1452_keystore_test.go         key store (fake Vault, Azure, AWS), fail closed, key rotation with interruptions, audit chain across rotations
   v1452_keystore_backup_test.go  protected backups with a key store and after a rotation

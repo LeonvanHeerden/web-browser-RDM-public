@@ -1294,7 +1294,7 @@ func oidcIdentityList(userID int) []map[string]interface{} {
 		q += ` WHERE i.user_id=?`
 		args = append(args, userID)
 	}
-	rows, err := db.Query(q+` ORDER BY u.username`, args...)
+	rows, err := db.Query(q+` ORDER BY COALESCE(u.username,'')`, args...)
 	out := []map[string]interface{}{}
 	if err != nil {
 		return out

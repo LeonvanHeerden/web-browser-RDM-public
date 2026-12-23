@@ -37,10 +37,14 @@ WRM connects only when the certificate of the database is valid for its name. If
 ## Backups
 Keep the recovery of your provider **and** turn on *Protected backups*: they also survive somebody who takes over the provider account. WRM writes a copy of the PostgreSQL database into a SQLite file and encrypts it, so a restore test works without PostgreSQL. To restore into PostgreSQL, restore the file first and then move it with `wrm -migrate-to-postgres -db FILE`.
 
-`wrm -export-db FILE` writes such a copy for you, for example to go back to SQLite.
+`wrm -export-db FILE` writes such a copy for you, for example to go back to SQLite. It only reads the database.
 
 ## When something is wrong
 - **"WRM cannot reach its database":** nobody is signed out and open terminals go on. WRM tries again by itself. `wrm doctor` shows the reason.
+- **"Another program uses this table":** an update needs a new column while a backup such as `pg_dump` reads the table. Start WRM again when it has finished.
+- **"too long for an index of PostgreSQL":** the message names the rows. Shorten or delete them in the old installation and run the command again.
+- **"connection pool in transaction mode":** use the direct port of the database, or a pool in session mode.
+- **"names only a replica":** put the address of the primary server into `DB_URL`.
 - **"another WRM server uses this database":** an older WRM process, or a WRM on another server, is still running. Stop it. Two servers at once are not possible yet.
 - **"would not be encrypted with a checked certificate":** see above.
 - **"already holds data of WRM":** the target of a move must be empty.

@@ -505,7 +505,7 @@ func backupWrappedKey(keyIncluded bool) (*wrappedKey, error) {
 func makeSnapshot(ctx context.Context, path, kind string, at time.Time) (backupManifest, error) {
 	var m backupManifest
 	if dbPostgres { // the backup holds a SQLite file as well, so the same commands check and restore it
-		if _, err := exportToSQLite(ctx, db, path); err != nil {
+		if _, err := exportToSQLite(ctx, db, path, nil); err != nil {
 			return m, fmt.Errorf("copy the database: %w", err)
 		}
 	} else if _, err := db.ExecContext(ctx, `VACUUM INTO ?`, path); err != nil {
