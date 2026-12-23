@@ -705,6 +705,9 @@ func pollChain(ctx context.Context, id int) (chainRow, error) {
 		return c, err
 	}
 	observed := observeChain(ctx, c)
+	if !runsHere(c.UserID) {
+		return c, errMovedHome
+	}
 	chainRuns.Lock()
 	changes := chainApply(&c.Confirmed, observed, pending, c.Def.confirmN())
 	chainRuns.Unlock()
@@ -817,24 +820,29 @@ func chainsLoop() {
 }
 
 func dueChains() []int {
-	rows, err := db.Query(`SELECT c.id, c.definition, c.last_at FROM chains c JOIN users u ON u.id=c.user_id AND u.disabled=0 WHERE c.enabled=1`)
+	rows, err := db.Query(`SELECT c.id, c.user_id, c.definition, c.last_at FROM chains c JOIN users u ON u.id=c.user_id AND u.disabled=0 WHERE c.enabled=1`)
 	if err != nil {
 		return nil
 	}
-	defer rows.Close()
-	var ids []int
+	type chain struct{ id, user int }
+	var due []chain
 	for rows.Next() {
-		var id int
+		var c chain
 		var def, last string
-		if rows.Scan(&id, &def, &last) != nil {
+		if rows.Scan(&c.id, &c.user, &def, &last) != nil {
 			continue
 		}
 		var d chainDef
 		json.Unmarshal([]byte(def), &d)
 		at, _ := time.Parse(time.RFC3339, last)
 		if time.Since(at) >= d.interval() {
-			ids = append(ids, id)
+			due = append(due, c)
 		}
+	}
+	rows.Close()
+	var ids []int
+	for _, c := range keepHere(due, func(c chain) int { return c.user }) {
+		ids = append(ids, c.id)
 	}
 	return ids
 }

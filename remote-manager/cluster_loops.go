@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -165,5 +166,109 @@ func primeHomes(users []int) {
 		if c.usable(node) {
 			c.homes.set(id, node)
 		}
+	}
+}
+
+// errMovedHome ends a check whose user has another home by now: that node does it again.
+var errMovedHome = errors.New("this is done by another WRM node now")
+
+// keepHere removes from list what belongs to users whose background work runs at another node.
+func keepHere[T any](list []T, user func(T) int) []T {
+	if !clusterOn() {
+		return list
+	}
+	here := map[int]bool{}
+	var users []int
+	for _, x := range list {
+		if id := user(x); !here[id] {
+			here[id] = true
+			users = append(users, id)
+		}
+	}
+	primeHomes(users)
+	for _, id := range users {
+		here[id] = runsHere(id)
+	}
+	out := list[:0:0]
+	for _, x := range list {
+		if here[user(x)] {
+			out = append(out, x)
+		}
+	}
+	return out
+}
+
+// What a node saw last (a server is down, a storage does not answer) is kept in the database, so
+// that the next home of the user neither repeats an alarm nor misses the end of one. A server
+// without other nodes starts anew after a restart, as before.
+const (
+	keptConn    = "conn_state:"    // <state>|<since>
+	keptStorage = "storage_state:" // up or down
+)
+
+func keepState(kind string, id int, value string) {
+	if clusterOn() {
+		setNotifyState(kind+strconv.Itoa(id), value)
+	}
+}
+
+func keptState(kind string, id int) string {
+	if !clusterOn() {
+		return ""
+	}
+	return getNotifyState(kind + strconv.Itoa(id))
+}
+
+// keptStates reads all of one kind.
+func keptStates(kind string) map[int]string {
+	out := map[int]string{}
+	if clusterOn() {
+		eachRow(`SELECT key, value FROM notify_state WHERE key LIKE ?`, func(row rowScanner) error {
+			var k, v string
+			err := row.Scan(&k, &v)
+			if id, e := strconv.Atoi(strings.TrimPrefix(k, kind)); e == nil {
+				out[id] = v
+			}
+			return err
+		}, kind+"%")
+	}
+	return out
+}
+
+func forgetKeptStates() {
+	for kind, table := range map[string]string{keptConn: "connections", keptStorage: "storages"} {
+		have, err := deletedIDs(db, `SELECT id FROM `+table) // #nosec G202 -- fixed names
+		if err != nil {
+			return
+		}
+		for id := range keptStates(kind) {
+			if !have[id] {
+				db.Exec(`DELETE FROM notify_state WHERE key=?`, kind+strconv.Itoa(id))
+			}
+		}
+	}
+}
+
+// maintenanceLoop removes expired sign-in sessions every hour and what is older than its
+// retention once a day.
+func maintenanceLoop() {
+	var trimmed, swept time.Time
+	for {
+		now := time.Now()
+		if isLeader() {
+			cleanupAuthSessions()
+			authLinksCleanup()
+			if now.Sub(trimmed) >= 24*time.Hour {
+				cleanupAuditLog()
+				forgetKeptStates()
+				trimmed = now
+			}
+		}
+		if now.Sub(swept) >= 24*time.Hour { // files of this server
+			sweepDesktopDrives()
+			cleanupRecordings()
+			swept = now
+		}
+		time.Sleep(time.Hour)
 	}
 }

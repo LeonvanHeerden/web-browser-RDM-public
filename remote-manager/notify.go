@@ -564,6 +564,10 @@ func (d *notifyDispatcher) run() {
 		case <-d.trigger:
 			time.Sleep(notifyDebounce / 2)
 		}
+		if !isLeader() {
+			d.forget()
+			continue
+		}
 		if !settingBool("notifications_enabled") {
 			// Turned off: nothing more is sent, also not what was waiting or being retried.
 			db.Exec(`DELETE FROM notify_pending`)
@@ -573,10 +577,50 @@ func (d *notifyDispatcher) run() {
 	}
 }
 
+// forget drops what this node knows about earlier deliveries: another one does them now.
+func (d *notifyDispatcher) forget() {
+	d.stateMu.Lock()
+	defer d.stateMu.Unlock()
+	clear(d.lastSent)
+	clear(d.retryAt)
+	clear(d.attempts)
+}
+
 type pendingRow struct {
 	id      int
 	msg     notifyMessage
 	created time.Time
+	holder  string // the process that is sending it (workHolder)
+}
+
+// claimPending marks messages as being sent by this node and returns those it got. Without other
+// nodes nobody else sends them.
+func claimPending(list []pendingRow) []pendingRow {
+	if !clusterOn() {
+		return list
+	}
+	ids, args := make([]string, len(list)), []interface{}{workHolder()}
+	seen := map[string]bool{}
+	for i, p := range list {
+		ids[i] = strconv.Itoa(p.id)
+		if !seen[p.holder] {
+			seen[p.holder] = true
+			args = append(args, p.holder)
+		}
+	}
+	got, err := deletedIDs(db, `UPDATE notify_pending SET holder=? WHERE id IN (`+strings.Join(ids, ",")+`)
+		AND holder IN (`+strings.TrimSuffix(strings.Repeat("?,", len(seen)), ",")+`) RETURNING id`, args...)
+	if err != nil {
+		logLine("notifications: %v", err)
+		return nil
+	}
+	mine := list[:0:0]
+	for _, p := range list {
+		if got[p.id] {
+			mine = append(mine, p)
+		}
+	}
+	return mine
 }
 
 // dispatch sends the groups that are ready. force ignores the debounce and the rate limit
@@ -584,7 +628,7 @@ type pendingRow struct {
 func (d *notifyDispatcher) dispatch(now time.Time, force bool) int {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	rows, err := db.Query(`SELECT id, user_id, channel_id, address, event, title, body, created_at FROM notify_pending ORDER BY id`)
+	rows, err := db.Query(`SELECT id, user_id, channel_id, address, event, title, body, created_at, holder FROM notify_pending ORDER BY id`)
 	if err != nil {
 		return 0
 	}
@@ -594,7 +638,7 @@ func (d *notifyDispatcher) dispatch(now time.Time, force bool) int {
 		var p pendingRow
 		var k notifyGroupKey
 		var created string
-		if rows.Scan(&p.id, &k.user, &k.channel, &k.addr, &p.msg.Event, &p.msg.Title, &p.msg.Body, &created) != nil {
+		if rows.Scan(&p.id, &k.user, &k.channel, &k.addr, &p.msg.Event, &p.msg.Title, &p.msg.Body, &created, &p.holder) != nil || heldElsewhere(p.holder) {
 			continue
 		}
 		p.created, _ = time.Parse(time.RFC3339Nano, created)
@@ -638,6 +682,9 @@ func (d *notifyDispatcher) dispatch(now time.Time, force bool) int {
 			defer wg.Done()
 			sem <- struct{}{}
 			defer func() { <-sem }()
+			if list = claimPending(list); len(list) == 0 {
+				return
+			}
 			msgs := make([]notifyMessage, len(list))
 			for i, p := range list {
 				msgs[i] = p.msg
@@ -678,6 +725,9 @@ func (d *notifyDispatcher) dispatch(now time.Time, force bool) int {
 				backoff = 30 * time.Minute
 			}
 			d.retryAt[k] = time.Now().Add(backoff)
+			if clusterOn() {
+				db.Exec(`UPDATE notify_pending SET holder='' WHERE id IN (` + idList + `)`)
+			}
 			log.Printf("Notifications: channel %q failed (attempt %d, retry in %s): %v", ch.Name, n, backoff, err)
 		}(k, list, ch, p.Lang)
 	}
@@ -1038,16 +1088,26 @@ func checkCredentialReminders() {
 	now := time.Now().UTC()
 	// state: "<marker>|<last reminder>"; a new marker (a new rotation) starts over. The state
 	// is written only when a reminder was queued, so subscribing later still gets one.
-	due := func(key, marker string, every time.Duration) bool {
-		st := getNotifyState(key)
-		if i := strings.LastIndexByte(st, '|'); i >= 0 && st[:i] == marker {
-			if t, err := time.Parse(time.RFC3339, st[i+1:]); err == nil && now.Sub(t) < every {
-				return false
+	//
+	// Two nodes may be here at the same time: the leader, and the home of somebody whose rotation
+	// has just failed. The one that changes the state sends the reminder.
+	remind := func(key, marker string, every time.Duration, send func() bool) {
+		was, is := getNotifyState(key), marker+"|"+now.Format(time.RFC3339)
+		if i := strings.LastIndexByte(was, '|'); i >= 0 && was[:i] == marker {
+			if t, err := time.Parse(time.RFC3339, was[i+1:]); err == nil && now.Sub(t) < every {
+				return
 			}
 		}
-		return true
+		if clusterOn() && !claimed(`INSERT INTO notify_state (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE notify_state.value=?`, key, is, was) {
+			return
+		}
+		switch {
+		case send():
+			setNotifyState(key, is)
+		case clusterOn():
+			db.Exec(`UPDATE notify_state SET value=? WHERE key=? AND value=?`, was, key, is)
+		}
 	}
-	sent := func(key, marker string) { setNotifyState(key, marker+"|"+now.Format(time.RFC3339)) }
 	for _, c := range list {
 		dueKey, incKey := "cred_due:"+strconv.Itoa(c.ID), "cred_incomplete:"+strconv.Itoa(c.ID)
 		vars := func(lang string) map[string]string {
@@ -1065,22 +1125,22 @@ func checkCredentialReminders() {
 			return map[string]string{"name": c.Name, "user": c.Username, "date": last, "days": strconv.Itoa(c.RotateDays), "status": truncateStr(st, 300)}
 		}
 		if c.RotationDue && !c.Incomplete {
-			if due(dueKey, c.RotatedAt, credDueRemindEvery) && notifyUser(c.OwnerID, "credential.rotation_due", func(lang string) (string, string) {
-				v := vars(lang)
-				return notifyText(lang, "credential.rotation_due", v), notifyText(lang, "credential.rotation_due.body", v)
-			}) {
-				sent(dueKey, c.RotatedAt)
-			}
+			remind(dueKey, c.RotatedAt, credDueRemindEvery, func() bool {
+				return notifyUser(c.OwnerID, "credential.rotation_due", func(lang string) (string, string) {
+					v := vars(lang)
+					return notifyText(lang, "credential.rotation_due", v), notifyText(lang, "credential.rotation_due.body", v)
+				})
+			})
 		} else {
 			db.Exec(`DELETE FROM notify_state WHERE key=?`, dueKey)
 		}
 		if c.Incomplete {
-			if due(incKey, c.RotationStatus, credIncRemindEvery) && notifyUser(c.OwnerID, "credential.rotation_incomplete", func(lang string) (string, string) {
-				v := vars(lang)
-				return notifyText(lang, "credential.rotation_incomplete", v), notifyText(lang, "credential.rotation_incomplete.body", v)
-			}) {
-				sent(incKey, c.RotationStatus)
-			}
+			remind(incKey, c.RotationStatus, credIncRemindEvery, func() bool {
+				return notifyUser(c.OwnerID, "credential.rotation_incomplete", func(lang string) (string, string) {
+					v := vars(lang)
+					return notifyText(lang, "credential.rotation_incomplete", v), notifyText(lang, "credential.rotation_incomplete.body", v)
+				})
+			})
 		} else {
 			db.Exec(`DELETE FROM notify_state WHERE key=?`, incKey)
 		}
@@ -1090,7 +1150,7 @@ func checkCredentialReminders() {
 func runCredentialReminders() {
 	time.Sleep(30 * time.Second)
 	for {
-		if settingBool("notifications_enabled") {
+		if isLeader() && settingBool("notifications_enabled") {
 			checkCredentialReminders()
 		}
 		time.Sleep(time.Hour)

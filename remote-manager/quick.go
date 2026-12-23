@@ -133,19 +133,22 @@ func touchQuick(connID int) {
 
 // cleanupQuickConnections deletes expired quick connections that nothing uses.
 func cleanupQuickConnections() {
-	rows, err := db.Query(`SELECT id FROM connections WHERE temp_until<>'' AND temp_until<?`, time.Now().UTC().Format(time.RFC3339))
+	rows, err := db.Query(`SELECT id, COALESCE(user_id,0) FROM connections WHERE temp_until<>'' AND temp_until<?`, time.Now().UTC().Format(time.RFC3339))
 	if err != nil {
 		return
 	}
-	var ids []int
+	type quick struct{ id, user int }
+	var ids []quick
 	for rows.Next() {
-		var id int
-		rows.Scan(&id)
-		ids = append(ids, id)
+		var q quick
+		rows.Scan(&q.id, &q.user)
+		ids = append(ids, q)
 	}
 	rows.Close()
+	ids = keepHere(ids, func(q quick) int { return q.user }) // only the home knows whether it is used
 	used := liveConns()
-	for _, id := range ids {
+	for _, q := range ids {
+		id := q.id
 		if used[id] {
 			touchQuick(id)
 			continue

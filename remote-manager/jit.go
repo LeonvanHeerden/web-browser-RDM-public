@@ -463,7 +463,9 @@ func jitEndGrantHere(grantID int, reason string) map[string]int {
 
 func jitLoop() {
 	for {
-		jitExpireDue(time.Now())
+		if isLeader() {
+			jitExpireDue(time.Now())
+		}
 		liveRecheck()
 		time.Sleep(30 * time.Second)
 	}

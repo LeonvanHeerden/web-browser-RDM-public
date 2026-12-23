@@ -398,7 +398,6 @@ func cleanupAuditLog() {
 	// Session metadata is kept as long as the audit log, but never while it still has a recording.
 	db.ExecContext(ctx, `DELETE FROM terminal_sessions WHERE started_at < ? AND ended_at != ''
 		AND id NOT IN (SELECT session_id FROM session_recordings)`, cutoff)
-	cleanupRecordings()
 }
 
 // ─── QUERY & EXPORT ──────────────────────────────────

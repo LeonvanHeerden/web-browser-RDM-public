@@ -107,7 +107,7 @@ func updateRepo() string {
 func lastUpdateInfo() updateInfo {
 	updateMu.Lock()
 	defer updateMu.Unlock()
-	if !updateMu.loaded {
+	if !updateMu.loaded || clusterOn() { // the leader looks for updates
 		json.Unmarshal([]byte(getInternal("update_state")), &updateMu.info)
 		updateMu.loaded = true
 	}
@@ -213,7 +213,7 @@ func checkForUpdate(ctx context.Context) updateInfo {
 func runUpdateChecker() {
 	time.Sleep(30 * time.Second)
 	for {
-		if settingBool("update_check") {
+		if isLeader() && settingBool("update_check") {
 			last, _ := time.Parse(time.RFC3339, lastUpdateInfo().CheckedAt)
 			if time.Since(last) >= updateEvery || lastUpdateInfo().Repo != updateRepo() {
 				ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)

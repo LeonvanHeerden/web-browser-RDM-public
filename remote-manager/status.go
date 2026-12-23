@@ -141,7 +141,7 @@ func (m *statusMonitor) round() {
 	m.running.Lock()
 	defer m.running.Unlock()
 	through := settingBool("status_jump_checks")
-	conns := loadMonitoredConns()
+	conns := keepHere(loadMonitoredConns(), func(c monConn) int { return c.userID }) // a jump host has the same owner
 	targets := map[string]statusTarget{}
 	connKeys, jumpOf, owners, names, hosts := map[int]string{}, map[int]int{}, map[int]int{}, map[int]string{}, map[int]string{}
 	for _, c := range conns {
@@ -155,7 +155,12 @@ func (m *statusMonitor) round() {
 			jumpOf[c.id] = c.jump
 		}
 	}
+	kept := map[int]string{}
+	if m.hasNew(owners) {
+		kept = keptStates(keptConn)
+	}
 	results := m.probeAll(targets)
+	keep := map[int]string{}
 	m.mu.Lock()
 	now := time.Now().UTC().Format(time.RFC3339)
 	for key, r := range results {
@@ -192,6 +197,12 @@ func (m *statusMonitor) round() {
 		cs := m.connStatusLocked(id, 0)
 		st := cs.State
 		prev, seen := m.lastConn[id]
+		if state, since, ok := strings.Cut(kept[id], "|"); ok && !seen { // seen by the last home of the user
+			prev, seen = state, true
+			if t, ok := parseTS(since); ok {
+				m.downAt[id] = t
+			}
+		}
 		if prev != st {
 			if seen {
 				changedUsers[uid] = true
@@ -208,8 +219,13 @@ func (m *statusMonitor) round() {
 					transitions = append(transitions, transition{uid: uid, id: id, state: "up", downFor: d})
 				}
 			}
-			m.lastConn[id] = st
+			since := ""
+			if at, ok := m.downAt[id]; ok {
+				since = at.UTC().Format(time.RFC3339)
+			}
+			keep[id] = st + "|" + since
 		}
+		m.lastConn[id] = st
 	}
 	for id := range m.lastConn {
 		if _, ok := owners[id]; !ok {
@@ -218,12 +234,27 @@ func (m *statusMonitor) round() {
 		}
 	}
 	m.mu.Unlock()
+	for id, v := range keep {
+		keepState(keptConn, id, v)
+	}
 	for uid := range changedUsers {
 		hub.sendTo(uid, []byte(`{"type":"status_changed"}`))
 	}
 	for _, tr := range transitions {
 		notifyStatusChange(tr.uid, names[tr.id], hosts[tr.id], tr.state, tr.errText, tr.downFor)
 	}
+}
+
+// hasNew: is there a connection that this process has not checked yet?
+func (m *statusMonitor) hasNew(owners map[int]int) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for id := range owners {
+		if _, seen := m.lastConn[id]; !seen {
+			return true
+		}
+	}
+	return false
 }
 
 // probeAll checks targets with a bounded number of workers; targets behind the same jump

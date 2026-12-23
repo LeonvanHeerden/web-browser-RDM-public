@@ -1144,7 +1144,9 @@ func oidcMFAIdentity(nonce string) int {
 func oidcRevalidateLoop() {
 	for {
 		time.Sleep(5 * time.Minute)
-		oidcRevalidateOnce()
+		if isLeader() {
+			oidcRevalidateOnce()
+		}
 	}
 }
 
@@ -1167,15 +1169,25 @@ func oidcRevalidateOnce() {
 		if t, ok := parseTS(lastCheck); ok && time.Since(t) < every {
 			continue
 		}
-		oidcRevalidate(id, grace)
+		// A provider can end an account whose refresh token is used twice: only one node asks.
+		now := nowRFC()
+		if clusterOn() && !claimed(`UPDATE user_identities SET last_check_at=? WHERE id=? AND last_check_at=?`, now, iid, lastCheck) {
+			continue
+		}
+		if !oidcRevalidate(id, grace) && clusterOn() {
+			db.Exec(`UPDATE user_identities SET last_check_at=? WHERE id=? AND last_check_at=?`, lastCheck, iid, now)
+		}
 	}
 }
 
-func oidcRevalidate(id *oidcIdentity, grace time.Duration) {
+// oidcRevalidate checks one account. false: nothing was found out, the next round asks again.
+func oidcRevalidate(id *oidcIdentity, grace time.Duration) (done bool) {
+	done = true
 	username := usernameOf(id.UserID)
 	end := func(reason string) {
 		if oidcEndIdentity(id.ID, id.UserID, "Your directory account may no longer use WRM") != nil {
-			return // the next round ends it
+			done = false // the next round ends it
+			return
 		}
 		auditLogAs(nil, id.UserID, username, "oidc.access_ended", username, map[string]string{"reason": reason})
 	}
@@ -1188,36 +1200,36 @@ func oidcRevalidate(id *oidcIdentity, grace time.Duration) {
 	p, err := loadOIDCProvider(id.ProviderID)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		logLine("revalidate a directory account: %v", err) // the provider said nothing about the account
-		return
+		return false
 	}
 	if err != nil || !p.Enabled {
 		end("identity provider removed or turned off")
-		return
+		return done
 	}
 	if id.Refresh == "" {
 		stale("no refresh token (add offline_access to the scopes)")
-		return
+		return done
 	}
 	d, err := oidcDiscover(p.Issuer, false)
 	if err != nil {
 		stale(err.Error())
-		return
+		return done
 	}
 	tr, err := oidcTokenRequest(p, d, url.Values{"grant_type": {"refresh_token"}, "refresh_token": {id.Refresh}})
 	if errors.Is(err, errOIDCRefused) {
 		end("refresh refused: " + err.Error())
-		return
+		return done
 	}
 	if err != nil {
 		stale(err.Error())
-		return
+		return done
 	}
 	if tr.IDToken != "" && len(p.Rules) > 0 {
 		if c, err := oidcVerifyIDToken(tr.IDToken, d, p.ClientID, ""); err == nil && oidcSubject(c) == id.Subject {
 			m := oidcMap(p, c)
 			if !m.Matched {
 				end("no longer assigned to WRM in the directory")
-				return
+				return done
 			}
 			if err := directoryApplyMapping(nil, id.UserID, m, "oidc"); err != nil {
 				logLine("map a directory account: %v", err) // the next round maps it again
@@ -1229,6 +1241,7 @@ func oidcRevalidate(id *oidcIdentity, grace time.Duration) {
 		enc = encryptValue(tr.RefreshToken)
 	}
 	db.Exec(`UPDATE user_identities SET refresh_token=?, last_check_at=?, last_ok_at=?, last_error='' WHERE id=?`, enc, nowRFC(), nowRFC(), id.ID)
+	return done
 }
 
 // ─── HTTP: administration ────────────────────────────

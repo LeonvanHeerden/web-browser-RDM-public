@@ -138,6 +138,9 @@ func runsHere(user int) bool {
 	if c == nil {
 		return true
 	}
+	if user <= 0 { // left behind by a deleted user
+		return c.leads()
+	}
 	want := ""
 	if c.leads() {
 		want = c.choose(user)
