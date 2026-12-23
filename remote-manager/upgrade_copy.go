@@ -219,8 +219,8 @@ func pruneUpgradeCopies(root string) {
 	}
 	sort.Strings(names) // they begin with the time
 	for i := 0; i < len(names)-upgradeCopiesKept; i++ {
-		if err := os.RemoveAll(filepath.Join(root, names[i])); err != nil {
-			log.Printf("The old copy %s could not be deleted: %v", names[i], err)
+		if err := os.RemoveAll(filepath.Join(root, names[i])); err != nil { // #nosec G703 -- a name that WRM gave (upgradeCopyRe) in its own folder
+			logLine("an old copy could not be deleted: %v", err)
 		}
 	}
 }
