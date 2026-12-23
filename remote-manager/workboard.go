@@ -278,7 +278,7 @@ func parseWBMetrics(out string) (wbMetrics, error) {
 }
 
 func wbCollect(ctx context.Context, c Connection) wbMetrics {
-	cl, err := dialSSH(c, nil)
+	cl, err := dialSSH(c.background(), nil) // a read like those of monitoring
 	if err != nil {
 		return wbMetrics{ConnID: c.ID, At: nowRFC(), Source: "ssh", Disks: []wbDisk{}, Error: "SSH: " + truncateStr(err.Error(), 300)}
 	}

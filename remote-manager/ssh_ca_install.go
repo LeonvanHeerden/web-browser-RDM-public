@@ -215,7 +215,7 @@ func sshCAInstallOnConnection(connID int, actor *sshCAActor) (sshCAInstallResult
 	if strings.TrimSpace(trusted) == "" {
 		return sshCAInstallResult{}, errors.New("create a WRM SSH CA key first")
 	}
-	c.caActor = actor
+	c.caActor, c.by = actor, &liveAccess{UserID: actor.UserID} // an administrator, also on connections of others
 	cl, err := dialSSH(c, nil)
 	if err != nil {
 		return sshCAInstallResult{}, err
@@ -252,7 +252,7 @@ func sshCATestLogin(connID int, actor *sshCAActor) error {
 	c.Password, c.PrivateKey, c.KeyPath = "", "", ""
 	c.KeyID, c.CredentialID = nil, nil
 	c.authErr, c.keyCert, c.usedKeyID, c.usedCredID = "", "", 0, 0
-	c.caActor = actor
+	c.caActor, c.by = actor, &liveAccess{UserID: actor.UserID} // an administrator, also on connections of others
 	cl, err := dialSSH(c, nil)
 	if err != nil {
 		return err

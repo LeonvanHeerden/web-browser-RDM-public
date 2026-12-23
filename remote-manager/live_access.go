@@ -30,14 +30,46 @@ type liveAccess struct {
 	ShareID    int // share it goes through (0 = the account's own connection)
 	ShareOwner int
 	app        int    // addon app instance: opening it needs no right to the connection behind it
+	background bool   // work WRM does by itself for the owner of the connection (background)
 	perm       string // what the share must allow; for an app: the role in it
 	breakGlass bool   // opened without a grant by a break-glass administrator, who gave the reason then
+	loginOwner int    // proxy tunnel: the account whose connection it logs in with
 	shareToken string // link of the share at that time; members do not depend on it
 	shareCtx   accessCtx
 }
 
 // ownLive is the access of an account to its own connection, outside any sign-in session.
 func ownLive(userID, connID int) liveAccess { return liveAccess{UserID: userID, ConnID: connID} }
+
+// background marks c as loaded for work that no person started (monitoring, status and chain
+// checks, Git checks): access rules do not hold for it. Every login without this mark is
+// checked against the rules, see acting.
+func (c Connection) background() Connection {
+	c.by = &liveAccess{UserID: c.UserID, ConnID: c.ID, background: true}
+	return c
+}
+
+// acting is the access a login on c is for. Code that opens connections for somebody else than
+// their owner (a share member, an AI session, a tunnel) sets c.by.
+func (c Connection) acting() liveAccess {
+	if c.by != nil {
+		return *c.by
+	}
+	return ownLive(c.UserID, c.ID)
+}
+
+// hop is a connection that c is reached through, opened for whoever opens c.
+func (c Connection) hop(via Connection) Connection {
+	by := c.acting()
+	via.by = &by
+	return via
+}
+
+// requestLive is the access of a request to the user's own connection.
+func requestLive(r *http.Request, userID, connID, grantID int) *liveAccess {
+	l := liveAccess{UserID: userID, SessionID: signInID(r), ConnID: connID, GrantID: grantID}.withBreakGlass()
+	return &l
+}
 
 // live is the access authorizeConnection gave a request, for what it opens on connID.
 func (a *connAccess) live(connID int, perm string) liveAccess {
@@ -85,8 +117,10 @@ func signInID(r *http.Request) int {
 
 // refused says why this access is no longer given; "" means that it still is. With an error WRM
 // could not check: what runs is kept and checked again in the next round.
-func (l liveAccess) refused() (string, error) {
-	if l.whyRefused() == "" {
+func (l liveAccess) refused() (string, error) { return l.refusedIn(&jitRound{}) }
+
+func (l liveAccess) refusedIn(round *jitRound) (string, error) {
+	if l.whyRefused(round) == "" {
 		return "", nil
 	}
 	// The checks read "not allowed" when a query fails. That must not end anybody's work: only a
@@ -95,7 +129,7 @@ func (l liveAccess) refused() (string, error) {
 	if err := db.QueryRow(`SELECT COUNT(*) FROM users`).Scan(&n); err != nil {
 		return "", err
 	}
-	return l.whyRefused(), nil
+	return l.whyRefused(round), nil
 }
 
 // refusedNow is refused for something that opens: when WRM cannot check, it does not open.
@@ -107,12 +141,15 @@ func (l liveAccess) refusedNow() string {
 	return why
 }
 
-func (l liveAccess) whyRefused() string {
-	if lockdownRefuses(l.UserID) {
+func (l liveAccess) whyRefused(round *jitRound) string {
+	if lockdownRefuses(l.UserID) && !l.background {
 		return "WRM is in lockdown"
 	}
 	if l.UserID > 0 && accountStopped(l.UserID) {
 		return "This account may no longer use WRM"
+	}
+	if l.loginOwner > 0 && accountStopped(l.loginOwner) {
+		return "The account that owns this proxy may no longer use WRM"
 	}
 	if l.SessionID > 0 {
 		var lockedAt string
@@ -140,8 +177,8 @@ func (l liveAccess) whyRefused() string {
 	case l.ConnID > 0 && !userOwnsConnection(l.ConnID, l.UserID):
 		return "The connection was deleted or belongs to someone else now"
 	}
-	if l.ConnID > 0 {
-		if _, err := jitAllows(l.UserID, l.ConnID, "live"); err != nil && !(l.breakGlass && userIsBreakGlass(l.UserID)) {
+	if !l.background {
+		if _, err := round.allows(l.UserID, l.ConnID); err != nil && !(l.breakGlass && userIsBreakGlass(l.UserID)) {
 			return err.Error()
 		}
 	}
@@ -244,6 +281,7 @@ func liveConns() map[int]bool {
 	for _, t := range liveThings() {
 		out[t.access.ConnID] = true
 	}
+	tunnelMgr.keys(func(t *tunnelRun) bool { out[t.conn.ID] = true; return false })
 	return out
 }
 
@@ -358,8 +396,9 @@ func liveRecheck() {
 	for _, rm := range allRooms() {
 		revalidateRoom(rm.shareID)
 	}
+	round := &jitRound{}
 	endLive(0, func(l liveAccess) string {
-		why, _ := l.refused()
+		why, _ := l.refusedIn(round)
 		return why
 	})
 	tunnelMgr.startWaiting()
@@ -394,7 +433,7 @@ func guardRequest(w http.ResponseWriter, r *http.Request, c *Connection, l liveA
 	// The server ends the request's context when the handler has returned.
 	context.AfterFunc(parent, func() { done(); cancel(nil) })
 	*r = *r.WithContext(ctx)
-	c.guard, c.grantID = &requestGuard{ctx, l}, l.GrantID
+	c.guard, c.grantID, c.by = &requestGuard{ctx, l}, l.GrantID, &l
 	if why := l.refusedNow(); why != "" {
 		jsonError(w, why, 403)
 		return false

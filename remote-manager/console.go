@@ -101,13 +101,18 @@ func bmcSSHConn(c Connection, b bmcConfig) (Connection, error) {
 	if err != nil {
 		return Connection{}, err
 	}
-	host, port := hostOnly(b.Host), "22"
-	if b.SSHPort > 0 {
-		port = strconv.Itoa(b.SSHPort)
-	}
-	bc := Connection{ID: 0, Name: c.Name + " (BMC)", Protocol: "SSH", Host: joinHostPortSafe(host, port), Username: user, Password: pass,
+	bc := Connection{ID: 0, Name: c.Name + " (BMC)", Protocol: "SSH", Host: bmcSSHAddr(b), Username: user, Password: pass,
 		AuthMethod: "PASSWORD", UserID: c.UserID, JumpID: bmcJump(c, b), ProxyID: bmcProxy(c, b)}
-	return bc, nil
+	return c.hop(bc), nil
+}
+
+// bmcSSHAddr is host:port of the BMC's SSH.
+func bmcSSHAddr(b bmcConfig) string {
+	port := 22
+	if b.SSHPort > 0 {
+		port = b.SSHPort
+	}
+	return joinHostPortSafe(hostOnly(b.Host), strconv.Itoa(port))
 }
 
 func joinHostPortSafe(host, port string) string {

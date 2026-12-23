@@ -197,9 +197,11 @@ func connectionNameFromHostnameHandler(w http.ResponseWriter, r *http.Request, u
 		jsonError(w, "Not found", 404)
 		return
 	}
-	if _, ok := jitRequire(w, r, userID, c.ID, "hostname"); !ok {
+	grantID, ok := jitRequire(w, r, userID, c.ID, "hostname")
+	if !ok {
 		return
 	}
+	c.by = requestLive(r, userID, c.ID, grantID)
 	h, err := serverHostname(c)
 	if err != nil {
 		if hk := asHostKeyError(err); hk != nil {

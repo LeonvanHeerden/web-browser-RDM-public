@@ -110,6 +110,7 @@ func dialSSH(c Connection, onNewKey func(host, fp string)) (*ssh.Client, error) 
 		if hops[i].caActor == nil {
 			hops[i].caActor = sshCAActorForUser(hops[i].UserID, "job")
 		}
+		hops[i] = c.hop(hops[i])
 	}
 	var opened []*ssh.Client
 	closeAll := func() {
@@ -138,7 +139,7 @@ func dialSSH(c Connection, onNewKey func(host, fp string)) (*ssh.Client, error) 
 		cfg.HostKeyCallback = func(hostname string, remote net.Addr, key ssh.PublicKey) error {
 			err := verify(hostname, remote, key)
 			if err == nil && newKey {
-				err = jitCheckNewHostKey(c) // a new name may lead to a server an access rule protects
+				err = jitCheckNewHostKey(c, normalizeHostKeyHost(host)) // a new name may lead to a server an access rule protects
 			}
 			return err
 		}

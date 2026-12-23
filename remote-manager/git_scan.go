@@ -876,7 +876,7 @@ func checkServer(userID, connID int, cat *gitCatalog, apps []gitCatalogApp, disc
 			setNotifyState(fmt.Sprintf("git:unreach:%d:%d", userID, connID), now)
 		}
 	}
-	cl, err := dialSSH(c, nil)
+	cl, err := dialSSH(c.background(), nil)
 	if err != nil {
 		markUnreachable(err.Error())
 		return sr, changes

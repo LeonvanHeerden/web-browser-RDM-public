@@ -654,6 +654,9 @@ func rotationTargets(cr credential) ([]*rotationHost, []string, error) {
 			h.Conns = append(h.Conns, c.Name+owner)
 			continue
 		}
+		if c.UserID != cr.OwnerID {
+			c = c.background() // the owner of the credential changes its password; nobody opens this connection
+		}
 		h := &rotationHost{Key: key, Conns: []string{c.Name + owner}, State: "pending", conn: c, connID: id}
 		byKey[key] = h
 		hosts = append(hosts, h)

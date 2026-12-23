@@ -197,7 +197,7 @@ func bmcHop(c Connection, b bmcConfig) (*ssh.Client, error) {
 	if len(chain) == 0 {
 		return nil, nil
 	}
-	cl, err := dialSSH(chain[len(chain)-1], nil)
+	cl, err := dialSSH(c.hop(chain[len(chain)-1]), nil)
 	if err != nil {
 		return nil, fmt.Errorf("jump host %s: %v", chain[len(chain)-1].Name, err)
 	}
@@ -295,15 +295,20 @@ type redfishClient struct {
 	hop  *targetRoute
 }
 
+// redfishAddr is host:port of the BMC's web server.
+func redfishAddr(b bmcConfig) string {
+	if _, _, err := net.SplitHostPort(b.Host); err == nil {
+		return b.Host
+	}
+	return net.JoinHostPort(strings.Trim(b.Host, "[]"), "443")
+}
+
 func newRedfish(c Connection, b bmcConfig) (*redfishClient, error) {
 	user, pass, err := bmcLogin(c, b)
 	if err != nil {
 		return nil, err
 	}
-	hostport := b.Host
-	if _, _, err := net.SplitHostPort(hostport); err != nil {
-		hostport = net.JoinHostPort(strings.Trim(hostport, "[]"), "443")
-	}
+	hostport := redfishAddr(b)
 	bmcHost := hostOnly(hostport)
 	if err := guardEgressHost(strings.ToLower(strings.TrimSuffix(bmcHost, "."))); err != nil {
 		return nil, fmt.Errorf("BMC address refused: %v", err)
@@ -786,11 +791,7 @@ func userOwnsBMC(userID int, hostport string) bool {
 	rows.Close()
 	for _, id := range ids {
 		if b, ok := loadBMC(id); ok {
-			hp := b.Host
-			if _, _, err := net.SplitHostPort(hp); err != nil {
-				hp = net.JoinHostPort(strings.Trim(hp, "[]"), "443")
-			}
-			if normalizeHostKeyHost(hp) == hostport {
+			if normalizeHostKeyHost(redfishAddr(b)) == hostport {
 				return true
 			}
 		}

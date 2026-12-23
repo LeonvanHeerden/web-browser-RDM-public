@@ -147,16 +147,13 @@ func TestV1454LifetimeAppSockets(t *testing.T) {
 			t.Fatalf("%s: no WebSocket", tc.name)
 		}
 		tc.end(c)
-		// The proxy closes the socket right after the access has ended, not in the same moment.
-		open := true
-		for end := time.Now().Add(10 * time.Second); open && time.Now().Before(end); {
-			open = ltEcho(ws, "after")
-		}
-		if open {
-			t.Errorf("%s: the WebSocket still answers", tc.name)
-		}
-		if ltEcho(stays, "after") == tc.all {
-			t.Errorf("%s: WebSocket of somebody else open=%v", tc.name, !tc.all)
+		// The proxy closes the socket after the end was asked for, so an echo can still come back.
+		ended := func(ws *websocket.Conn) func() bool { return func() bool { return !ltEcho(ws, "after") } }
+		waitUntil(t, tc.name+": the end of the WebSocket", ended(ws))
+		if tc.all {
+			waitUntil(t, tc.name+": the end of the WebSocket of somebody else", ended(stays))
+		} else if !ltEcho(stays, "after") {
+			t.Errorf("%s: the WebSocket of somebody else ended too", tc.name)
 		}
 	}
 

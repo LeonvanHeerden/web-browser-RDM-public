@@ -17,6 +17,13 @@ admin: true
 3. Upišite issuer, client ID i tajnu; **Testiraj vezu** provjerava svaki korak.
 4. **Pravila** povezuju claim (`roles`, `groups`, `hd`…) s WRM ulogom i timovima. Bez pravila se mogu prijaviti samo povezani računi.
 
+### Potvrda osjetljivih radnji
+Prije osjetljive radnje (npr. prikaza spremljene lozinke) korisnik bez WRM lozinke ponovno se prijavljuje u imenik. WRM to prihvaća samo kad token kaže kad se korisnik prijavio: to je claim `auth_time`. *Probna prijava* pokazuje šalje li ga vaš pružatelj.
+
+**Microsoft Entra ID šalje ga samo ako ga uključite:** u Entra admin centru otvorite **App registrations → vaša aplikacija → Token configuration → Add optional claim → ID → auth_time → Add**. Zatim ponovite *Probnu prijavu*.
+
+Ako pružatelj ne može slati taj claim, za njega uključite **Prihvati potvrdu bez vremena prijave**. WRM tada ne može znati je li se korisnik ponovno prijavio, pa potvrditi može svatko tko sjedi za otvorenim preglednikom. Prekidač je uključen za pružatelje dodane prije WRM-a 14.54, da nitko ne ostane bez pristupa: uključite claim, provjerite ga pa isključite prekidač. **Administracija → Sigurnost** pokazuje što je još otvoreno.
+
 ## LDAP / Active Directory
 **Dodaj imenik:** vrsta (Active Directory ili drugi LDAP), `ldaps://` server (ili `ldap://` sa StartTLS-om), servisni račun koji smije čitati korisnike i grupe, baza korisnika i grupa te pravila od grupa do uloga. *Testiraj* prijavljuje korisnika po vašem izboru.
 

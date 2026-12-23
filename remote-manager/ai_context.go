@@ -17,7 +17,8 @@ func aiContextHandler(w http.ResponseWriter, r *http.Request, uid int) {
 		return
 	}
 	id, _ := strconv.Atoi(r.URL.Query().Get("id"))
-	if _, code, why := aiConnAccess(r, uid, id); code != 0 {
+	by, code, why := aiConnAccess(r, uid, id)
+	if code != 0 {
 		jsonError(w, why, code)
 		return
 	}
@@ -42,6 +43,7 @@ func aiContextHandler(w http.ResponseWriter, r *http.Request, uid int) {
 		jsonError(w, "Connection not found", 404)
 		return
 	}
+	c.by = &by
 	text := in.Text
 	truncated := false
 	if in.Path != "" {

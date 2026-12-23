@@ -255,7 +255,7 @@ func apiAuthStepUpHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	action := truncateStr(strings.TrimSpace(in.Action), 60)
-	g, refused := startGuess(r, u.Username, u)
+	g, refused := startConfirm(r, u)
 	if refused != "" {
 		jsonError(w, refused, 429)
 		return
@@ -264,6 +264,13 @@ func apiAuthStepUpHandler(w http.ResponseWriter, r *http.Request) {
 	fail := func(reason, msg string) {
 		g.wrong("step-up: " + reason)
 		auditLogAs(r, u.ID, u.Username, "auth.step_up_failed", action, map[string]string{"reason": reason})
+		if g.ended {
+			clearAuthCookie(w, r)
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(401)
+			json.NewEncoder(w).Encode(map[string]interface{}{"error": "Too many wrong attempts; you were signed out", "signed_out": true})
+			return
+		}
 		jsonError(w, msg, 403)
 	}
 	if !userCheckPassword(u, in.Password) {

@@ -328,7 +328,7 @@ func TestV1454SavedPasswordAddress(t *testing.T) {
 	withKey["clear_password"] = true
 	want("host and a key instead of the password", put(keyed, withKey), 200)
 	// another way to a server WRM knows by its host key is safe
-	storeHostKey("j54m-1.example.com:22", "ssh-ed25519", "SHA256:j54m", []byte("j54m-key"), "test")
+	storeHostKey("j54m-1.example.com:22", "ssh-ed25519", "SHA256:j54m", []byte("j54m-key"), "test", "")
 	want("jump host to a known server", put(conn, map[string]interface{}{"jump_id": hop}), 200)
 	db.Exec(`DELETE FROM known_hosts WHERE host='j54m-1.example.com:22'`)
 	// the jump host decides where the password behind it goes

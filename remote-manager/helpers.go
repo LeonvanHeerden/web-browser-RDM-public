@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -454,6 +455,10 @@ type guess struct {
 	account string
 	lock    string // the lock this attempt put on the account
 	settled bool
+	// a confirmation in a sign-in session (startConfirm):
+	session int
+	counted bool // it is in the count of the account's confirmations
+	ended   bool // it was wrong and the last one allowed: the session was ended
 }
 
 func startGuess(r *http.Request, name string, u *userRow) (*guess, string) {
@@ -475,6 +480,47 @@ func startGuess(r *http.Request, name string, u *userRow) (*guess, string) {
 		return nil, fmt.Sprintf("Account temporarily locked after repeated failed sign-ins. Try again in %d min or ask an administrator.", int(wait.Minutes())+1)
 	}
 	return g, ""
+}
+
+// startConfirm is startGuess for somebody who is signed in and enters the password or a code to
+// confirm an action. It counts for this sign-in session and not for the sign-in page: somebody
+// who guesses there must not keep an administrator from a lockdown, and a session that guesses
+// here ends after login_max_failures wrong tries (wrong). When an account had that many in all of
+// its sessions together, sessions that are newer than the lockout time wait: a way to sign in
+// without the password (a directory) does not give new tries.
+func startConfirm(r *http.Request, u *userRow) (*guess, string) {
+	s, err := lookupSession(r)
+	if err != nil || s.UserID != u.ID {
+		return startGuess(r, u.Username, u)
+	}
+	g := &guess{r: r, u: u, ip: clientIP(r), session: s.ID}
+	refused := func(wait time.Duration) (*guess, string) {
+		return nil, fmt.Sprintf("Too many wrong confirmations. Try again in %d min.", int(wait.Minutes())+1)
+	}
+	if wait := attemptStart(confirmKey(s.ID), "", nameLimit()); wait > 0 {
+		return refused(wait)
+	}
+	wait := attemptStart(confirmUserKey(u.ID), "", nameLimit())
+	if g.counted = wait == 0; !g.counted {
+		var created string
+		db.QueryRow(`SELECT created_at FROM auth_sessions WHERE id=?`, s.ID).Scan(&created)
+		if at, ok := parseTS(created); !ok || time.Since(at) < accountLockout {
+			attemptBack(confirmKey(s.ID), "", nameLimit(), false)
+			return refused(wait)
+		}
+	}
+	return g, ""
+}
+
+func confirmKey(sessionID int) string  { return "confirm:" + strconv.Itoa(sessionID) }
+func confirmUserKey(userID int) string { return "confirm-user:" + strconv.Itoa(userID) }
+
+// confirmBack takes the attempt back; a right one clears the counts.
+func (g *guess) confirmBack(right bool) {
+	attemptBack(confirmKey(g.session), "", nameLimit(), right)
+	if g.counted {
+		attemptBack(confirmUserKey(g.u.ID), "", nameLimit(), right)
+	}
 }
 
 func nameKey(name string) string { return "name:" + name }
@@ -506,6 +552,14 @@ func accountAttempt(userID int) (wait time.Duration, lock string, err error) {
 
 func (g *guess) wrong(reason string) {
 	g.settled = true
+	if g.session > 0 {
+		if last, _ := loginBlocked(confirmKey(g.session)); last {
+			g.ended = true
+			endSignIns("Too many wrong confirmations", `DELETE FROM auth_sessions WHERE id=? RETURNING id`, g.session)
+			auditLogAs(g.r, g.u.ID, g.u.Username, "auth.confirm_signed_out", "", map[string]string{"reason": reason})
+		}
+		return
+	}
 	if blocked, _ := loginBlocked(g.ip); blocked {
 		log.Printf("Login locked for %s for %s after repeated failures", g.ip, loginLockout)
 	}
@@ -522,6 +576,10 @@ func (g *guess) wrong(reason string) {
 
 func (g *guess) right() {
 	g.settled = true
+	if g.session > 0 {
+		g.confirmBack(true)
+		return
+	}
 	attemptBack(g.ip, g.account, addressLimit(), true)
 	if g.u == nil {
 		attemptBack(nameKey(g.account), g.account, nameLimit(), true)
@@ -535,6 +593,10 @@ func (g *guess) end() {
 		return
 	}
 	g.settled = true
+	if g.session > 0 {
+		g.confirmBack(false)
+		return
+	}
 	attemptBack(g.ip, g.account, addressLimit(), false)
 	switch {
 	case g.u == nil:

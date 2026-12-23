@@ -38,8 +38,8 @@ func v1454StepUpAge(t *testing.T, userID int) time.Duration {
 	return time.Since(ts)
 }
 
-// Guessing the password at a confirmation locks the account like guessing it at the sign-in,
-// and a second account at the same address does not clear the count.
+// Guessing the password at a confirmation ends the sign-in session, and a second account at the
+// same address does not clear the count.
 func TestV1454StepUpGuessesCount(t *testing.T) {
 	v1454FreshLimits(t)
 	v1454Setting(t, "login_max_failures", "5")
@@ -50,50 +50,39 @@ func TestV1454StepUpGuessesCount(t *testing.T) {
 		return c.jsonDo("POST", "/api/auth/step-up", map[string]string{"password": pw}, nil)
 	}
 	for i := 1; i <= 5; i++ {
-		if code := confirm(victim, fmt.Sprint("guess-", i)); code != 403 {
+		want := 403
+		if i == 5 {
+			want = 401 // the last one allowed
+		}
+		if code := confirm(victim, fmt.Sprint("guess-", i)); code != want {
 			t.Fatalf("guess %d: %d", i, code)
 		}
 		if code := confirm(helper, "pw-v1454-helper-123456"); code != 200 {
 			t.Fatalf("the other account after guess %d: %d", i, code)
 		}
 	}
-	if _, locked := v1454Lock(t, victim.userID); !locked {
-		t.Fatal("five wrong passwords did not lock the account")
+	if code := victim.jsonDo("GET", "/api/me", nil, nil); code != 401 {
+		t.Fatalf("the session after five wrong passwords: %d", code)
 	}
-	if code := confirm(victim, "pw-v1454-victim-123456"); code != 429 {
-		t.Fatalf("right password on the locked account: %d", code)
-	}
-
-	// The same through the address limit: only the helper's own failures are cleared.
-	setSetting("login_max_failures", "100")
-	db.Exec(`UPDATE users SET locked_until='', failed_logins=0 WHERE id=?`, victim.userID)
-	resetLoginLimiter()
-	refused := 0
-	for i := 0; i < 30; i++ {
-		if confirm(victim, fmt.Sprint("more-", i)) == 429 {
-			refused++
-		}
-		confirm(helper, "pw-v1454-helper-123456")
-	}
-	if refused != 30-loginMaxFails {
-		t.Fatalf("%d of 30 guesses refused by the address limit, want %d", refused, 30-loginMaxFails)
+	if fails, locked := v1454Lock(t, victim.userID); locked || fails != 0 {
+		t.Fatalf("confirmations counted for the sign-in page: %d %v", fails, locked)
 	}
 }
 
-// Wrong codes at the confirmation count on the account as well.
+// Wrong codes at the confirmation count as well.
 func TestV1454StepUpCodeGuessesCount(t *testing.T) {
 	v1454FreshLimits(t)
 	v1454Setting(t, "login_max_failures", "3")
 	srv := newTestServer(t)
 	c := newTestUser(t, srv, "v1454-codes", false)
 	db.Exec(`UPDATE users SET totp_enabled=1, totp_secret=? WHERE id=?`, encryptValue("JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP"), c.userID)
-	for i := 0; i < 3; i++ {
-		if code := c.jsonDo("POST", "/api/auth/step-up", map[string]string{"password": "pw-v1454-codes-123456", "code": "nonsense"}, nil); code != 403 {
+	for i, want := range []int{403, 403, 401} {
+		if code := c.jsonDo("POST", "/api/auth/step-up", map[string]string{"password": "pw-v1454-codes-123456", "code": "nonsense"}, nil); code != want {
 			t.Fatalf("code guess %d: %d", i+1, code)
 		}
 	}
-	if _, locked := v1454Lock(t, c.userID); !locked {
-		t.Fatal("three wrong codes did not lock the account")
+	if code := c.jsonDo("GET", "/api/me", nil, nil); code != 401 {
+		t.Fatalf("the session after three wrong codes: %d", code)
 	}
 }
 
