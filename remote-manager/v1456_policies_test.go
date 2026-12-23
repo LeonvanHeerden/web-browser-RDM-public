@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -62,18 +63,17 @@ func polSettings(t *testing.T, m map[string]string) {
 // polWhile runs f while every statement that contains one of the parts fails.
 func polWhile(t *testing.T, d *v1454DB, f func(), parts ...string) {
 	t.Helper()
-	hit := false
-	var mu sync.Mutex
+	var hit atomic.Bool
 	d.failOn(func(q string) bool {
-		mu.Lock()
-		defer mu.Unlock()
 		match := slices.ContainsFunc(parts, func(p string) bool { return strings.Contains(q, p) })
-		hit = hit || match
+		if match {
+			hit.Store(true)
+		}
 		return match
 	})
 	f()
 	d.fail.Store(nil)
-	if !hit {
+	if !hit.Load() {
 		t.Errorf("no statement with %q was run", parts)
 	}
 }
@@ -81,11 +81,17 @@ func polWhile(t *testing.T, d *v1454DB, f func(), parts ...string) {
 // polCut runs f while the connection breaks after the first row of such a query.
 func polCut(t *testing.T, d *v1454DB, part string, f func()) {
 	t.Helper()
-	hit := false
-	d.cutOn(func(q string) bool { m := strings.Contains(q, part); hit = hit || m; return m })
+	var hit atomic.Bool
+	d.cutOn(func(q string) bool {
+		match := strings.Contains(q, part)
+		if match {
+			hit.Store(true)
+		}
+		return match
+	})
 	f()
 	d.cut.Store(nil)
-	if !hit {
+	if !hit.Load() {
 		t.Errorf("no query with %q was run", part)
 	}
 }
@@ -489,7 +495,7 @@ func TestV1456PoliciesAuditLimits(t *testing.T) {
 			keepWrite("record "+strconv.Itoa(i), func() error { stored++; return nil })
 		}
 		finishPendingWrites(50 * time.Millisecond)
-	}, "INTO audit_log")
+	}, "INTO audit_log", "SET value=value")
 	out := logged()
 	if !strings.Contains(out, "record "+strconv.Itoa(pendingWritesMax-1)+" is lost") || !strings.Contains(out, "record "+strconv.Itoa(pendingWritesMax)+" is lost") {
 		t.Error("what did not fit is not in the program log")
