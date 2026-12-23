@@ -33,7 +33,7 @@ Change them in *Admin panel → File storage*. Each change needs a fresh confirm
 | Setting | Variable | Default | |
 |---|---|---|---|
 | `file_storage` | `WRM_FILE_STORAGE` | `local` | `local` or `s3` |
-| `file_storage_id` | `WRM_FILE_STORAGE_ID` | `0` | The storage: number of an entry under *Storages* that belongs to an active administrator |
+| `file_storage_id` | `WRM_FILE_STORAGE_ID` | `0` | The storage: number of an entry under *Storages* (an administrator sees it there as `#3`) that belongs to an active administrator |
 | `file_storage_prefix` | `WRM_FILE_STORAGE_PREFIX` | `wrm-files` | Folder in the bucket. WRM adds a folder of its own for this installation. |
 
 `WRM_FILE_STORAGE=local` means more than the default: WRM then reads files that are already in a storage, but uploads and deletes nothing there. Use it for a test copy and for a standby.

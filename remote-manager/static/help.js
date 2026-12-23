@@ -149,7 +149,7 @@ body.help-open #help-panel { display: flex; }
         let m;
         if ((m = line.match(/^(#{1,4})\s+(.*)/))) { close(); out.push(`<h${Math.min(m[1].length + 2, 6)}>${inline(m[2])}</h${Math.min(m[1].length + 2, 6)}>`); }
         else if ((m = line.match(/^\s*[-*]\s+(.*)/))) { if (list !== 'ul') { close(); out.push('<ul>'); list = 'ul'; } out.push(`<li>${inline(m[1])}</li>`); }
-        else if ((m = line.match(/^\s*\d+[.)]\s+(.*)/))) { if (list !== 'ol') { close(); out.push('<ol>'); list = 'ol'; } out.push(`<li>${inline(m[1])}</li>`); }
+        else if ((m = line.match(/^\s*(\d{1,4})[.)]\s+(.*)/))) { if (list !== 'ol') { close(); out.push(`<ol start="${Number(m[1])}">`); list = 'ol'; } out.push(`<li>${inline(m[2])}</li>`); } // sub-points and code end a list: the next step goes on counting
         else if (!line.trim()) close();
         else { close(); out.push(`<p>${inline(line)}</p>`); }
       }

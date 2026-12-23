@@ -227,15 +227,21 @@ func storageStoreObject(w http.ResponseWriter, r *http.Request) {
 	}
 	// The HEAD decides between the upload and write permissions and tells the audit log whether
 	// the object was created or replaced (one Tier-2 request on AWS).
-	_, headErr := c.head(r.Context(), key)
-	exists := headErr == nil
+	look, err := storageLook(r.Context(), c, key)
+	if err != nil {
+		jsonError(w, err.Error(), http.StatusBadGateway)
+		return
+	}
+	denied := func(capability string) {
+		auditLog(r, userID, "storage.denied", s.Name, map[string]interface{}{"capability": capability, "key": key})
+		jsonError(w, capabilityMessage(capability), http.StatusForbidden)
+	}
 	capability := "upload"
-	if exists {
+	if look == objectThere {
 		capability = "write"
 	}
 	if !s.capabilities()[capability] {
-		auditLog(r, userID, "storage.denied", s.Name, map[string]interface{}{"capability": capability, "key": key})
-		jsonError(w, capabilityMessage(capability), http.StatusForbidden)
+		denied(capability)
 		return
 	}
 	limit := storageObjectBytes(s)
@@ -255,13 +261,54 @@ func storageStoreObject(w http.ResponseWriter, r *http.Request) {
 	if ct == "" {
 		ct = "application/octet-stream"
 	}
-	etag, err := c.put(r.Context(), key, body, ct, r.Header.Get("If-Match"))
+	exists, ifMatch := look == objectThere, r.Header.Get("If-Match")
+	var etag string
+	if exists || ifMatch != "" {
+		etag, err = c.put(r.Context(), key, body, ct, ifMatch)
+	} else {
+		etag, err = c.putNew(r.Context(), key, body, ct)
+		if look == objectUnknown && (nameTaken(err) || conditionUnknown(err)) {
+			// It is there after all, or nobody can tell: this is a change of an existing object.
+			if !s.AllowWrite {
+				denied("write")
+				return
+			}
+			exists = nameTaken(err)
+			etag, err = c.put(r.Context(), key, body, ct, "")
+		} else if conditionUnknown(err) {
+			etag, err = c.put(r.Context(), key, body, ct, "")
+		}
+	}
 	if err != nil {
 		jsonError(w, err.Error(), s3ErrorStatus(err))
 		return
 	}
 	s.auditFile(r, userID, "storage.file_written", key, int64(len(body)), map[string]interface{}{"created": !exists})
 	jsonOK(w, map[string]interface{}{"key": key, "etag": etag, "size": len(body)})
+}
+
+// What a storage says about a key.
+const (
+	objectMissing = iota
+	objectThere
+	objectUnknown // the key of the storage may not list the bucket: 403 also for a missing object
+)
+
+// storageLook asks whether an object is there. An error that says neither (throttling, a
+// timeout) stops the request: taken for "missing", it would let WRM replace an object that this
+// storage or this user does not want replaced.
+func storageLook(ctx context.Context, c *s3Client, key string) (int, error) {
+	_, err := c.head(ctx, key)
+	var e *s3Error
+	switch {
+	case err == nil:
+		return objectThere, nil
+	case errors.As(err, &e) && e.Status == http.StatusNotFound:
+		return objectMissing, nil
+	case errors.As(err, &e) && e.Status == http.StatusForbidden:
+		return objectUnknown, nil
+	}
+	return objectUnknown, fmt.Errorf("nothing was changed, because the storage did not say whether the object is there: %w", err)
 }
 
 func storageDeleteObject(w http.ResponseWriter, r *http.Request) {
@@ -363,17 +410,35 @@ func apiStorageMove(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	if _, err := c.head(r.Context(), in.From); err != nil {
+	switch look, err := storageLook(r.Context(), c, in.From); {
+	case err != nil:
+		jsonError(w, err.Error(), http.StatusBadGateway)
+		return
+	case look != objectThere:
 		jsonError(w, "The source object does not exist", http.StatusNotFound)
 		return
 	}
-	if in.Overwrite {
-		// no existence check: the copy replaces the target anyway
-	} else if _, err := c.head(r.Context(), in.To); err == nil {
-		jsonError(w, "An object with that name already exists", http.StatusConflict)
+	const taken = "An object with that name already exists"
+	if !in.Overwrite { // otherwise the copy replaces the target anyway
+		look, err := storageLook(r.Context(), c, in.To)
+		if err != nil {
+			jsonError(w, err.Error(), http.StatusBadGateway)
+			return
+		}
+		if look == objectThere {
+			jsonError(w, taken, http.StatusConflict)
+			return
+		}
+	}
+	err = c.copy(r.Context(), in.From, in.To, !in.Overwrite)
+	if !in.Overwrite && conditionUnknown(err) {
+		err = c.copy(r.Context(), in.From, in.To, false)
+	}
+	if !in.Overwrite && nameTaken(err) {
+		jsonError(w, taken, http.StatusConflict)
 		return
 	}
-	if err := c.copy(r.Context(), in.From, in.To); err != nil {
+	if err != nil {
 		jsonError(w, err.Error(), http.StatusBadGateway)
 		return
 	}
@@ -498,10 +563,11 @@ func storageNewObjectAllowed(ctx context.Context, c *s3Client, s Storage, key, e
 	if etag != "" || s.AllowUpload {
 		return nil
 	}
-	if _, err := c.head(ctx, key); err != nil {
-		return fmt.Errorf("%s", capabilityMessage("upload"))
+	look, err := storageLook(ctx, c, key)
+	if err == nil && look != objectThere {
+		err = errors.New(capabilityMessage("upload"))
 	}
-	return nil
+	return err
 }
 
 // contentDisposition quotes the object's file name, so a key with quotes or semicolons cannot

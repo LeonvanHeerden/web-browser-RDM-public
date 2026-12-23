@@ -293,6 +293,7 @@ func installService(o serviceOptions) error {
 		fmt.Printf("  Runs as:     %s\n", s.User)
 	}
 	fmt.Printf("Status: %s -service-status   Remove: %s -uninstall-service\n", filepath.Base(s.Exe), filepath.Base(s.Exe))
+	fmt.Print(serviceCommandsText(s, runtime.GOOS))
 	return nil
 }
 

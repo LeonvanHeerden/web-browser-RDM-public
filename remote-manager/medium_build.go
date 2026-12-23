@@ -717,8 +717,10 @@ func mdExtractTarGz(name, root string) error {
 	if err := os.MkdirAll(root, 0o750); err != nil {
 		return err
 	}
-	// os.Root confines every operation below root, including symlinks. A build
-	// result may not write through a link or point a link outside the result.
+	// os.Root confines every write below root, also when the path goes through a link of the
+	// result. It does not look at the target of a link that it creates: a result may hold one that
+	// points outside. WRM never follows those (it reads the tree with Lstat and opens files below
+	// a root), and whatever reads the result later must not either.
 	rootFS, err := os.OpenRoot(root)
 	if err != nil {
 		return err

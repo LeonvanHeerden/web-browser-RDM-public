@@ -42,7 +42,7 @@ Okta, Keycloak, ADFS and others receive the values as `acr_values`. Configure th
 
 ## Zero-trust proxy instead
 Put WRM behind an access proxy that checks device posture before any request reaches WRM (for example Cloudflare Access with device posture rules, or another identity-aware proxy):
-- set **access mode** to `proxy` in **Settings → Policies** and list the proxy's addresses in `WRM_TRUSTED_PROXIES`, so WRM accepts requests only from it;
+- set **access mode** to `proxy` in **Admin panel → Security policies** and list the proxy's addresses in `WRM_TRUSTED_PROXIES`, so WRM accepts requests only from it;
 - for Cloudflare Access also set `cf_access_team_domain` and `cf_access_aud`, so WRM verifies the `Cf-Access-Jwt-Assertion` on every request.
 
 ## Security posture

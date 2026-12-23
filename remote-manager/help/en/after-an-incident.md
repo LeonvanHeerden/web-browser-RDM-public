@@ -23,7 +23,7 @@ Stay calm and go in order. The complete guide, with commands and policies, is do
 
 ## 2. Build a clean server
 1. Find out when it began. Trust the **SIEM** copy of the audit log and the log of the key store, not the log on the old server.
-2. Install WRM on a fresh machine, stop it, and restore the newest backup from **before** that time (see *Protected backups and restore*).
+2. Install WRM on a fresh machine, stop it, and restore the newest backup from **before** that time (see *Protected backups and restore*). The date in its path proves nothing, because the attacker could write a backup under any date: go by the time at which the **storage** wrote the object, take the oldest version of its path, and compare its `manifest_sha256` with the entry `backup.run` in the SIEM.
 3. Before the first start, in this order (as a service with `-env-file /var/lib/wrm/wrm.env`):
 ```
 wrm -lockdown on -lockdown-reason "rebuilt after an incident"

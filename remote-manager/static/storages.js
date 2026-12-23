@@ -401,7 +401,10 @@ Object.assign(LANGS.hr, {
       const dot = el('span', 'stg-dot' + (s.status_ok === true ? ' ok' : s.status_ok === false ? ' bad' : ''));
       dot.title = s.status_ok === false ? (s.status_err || t('stg_failed')) : (s.status_at || '');
       n.appendChild(dot); n.appendChild(document.createTextNode(s.name));
-      const m = el('div', 'm', `${s.bucket}${s.prefix ? '/' + s.prefix : ''}`);
+      // WRM_FILE_STORAGE_ID and WRM_BACKUP_STORAGE_ID name an administrator's storage by its number.
+      const no = currentUser && currentUser.is_admin ? `#${s.id} · ` : '';
+      const m = el('div', 'm', `${no}${s.bucket}${s.prefix ? '/' + s.prefix : ''}`);
+      if (no) m.title = t('stg_number_t').replace('{n}', s.id);
       item.appendChild(n); item.appendChild(m);
       item.onclick = () => selectStorage(s.id);
       const ed = el('button', 'stg-edit', '✎');

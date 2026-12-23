@@ -1,7 +1,7 @@
 package main
 
 import (
-	"crypto/sha256"
+	"crypto/md5"
 	"encoding/hex"
 	"encoding/xml"
 	"fmt"
@@ -43,8 +43,8 @@ func newS3Stub(t *testing.T, bucket, accessKey, secret string) *s3Stub {
 }
 
 func (s *s3Stub) put(key string, body []byte) string {
-	sum := sha256.Sum256(body)
-	etag := hex.EncodeToString(sum[:8])
+	sum := md5.Sum(body) // as S3 does for an object that was written in one piece
+	etag := hex.EncodeToString(sum[:])
 	s.mu.Lock()
 	s.objects[key] = append([]byte(nil), body...)
 	s.etags[key] = etag
@@ -227,8 +227,8 @@ func (s *s3Stub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *s3Stub) putLocked(key string, body []byte) string {
-	sum := sha256.Sum256(body)
-	etag := hex.EncodeToString(sum[:8])
+	sum := md5.Sum(body) // as S3 does for an object that was written in one piece
+	etag := hex.EncodeToString(sum[:])
 	s.objects[key] = append([]byte(nil), body...)
 	s.etags[key] = etag
 	return etag

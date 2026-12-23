@@ -45,9 +45,10 @@ func secureServiceFile(path, user string) error {
 	return nil
 }
 
-// dataPermissionIssue checks Unix permissions of the service data paths: a group/other
-// permission bit or an owner other than the service account or root is reported.
-func dataPermissionIssue(paths []string) string {
+// dataPermissionIssues checks Unix permissions of the service data paths: a group/other
+// permission bit or an owner other than the service account or root is reported and stops the
+// service at Business and Enterprise.
+func dataPermissionIssues(paths []string) (issue string, stops bool) {
 	var issues []string
 	seen := map[string]bool{}
 	for _, p := range paths {
@@ -72,7 +73,20 @@ func dataPermissionIssue(paths []string) string {
 			}
 		}
 	}
-	return strings.Join(issues, "; ")
+	return strings.Join(issues, "; "), len(issues) > 0
+}
+
+// dirOwner returns the account that owns a directory.
+func dirOwner(dir string) (uid, gid uint32, ok bool) {
+	fi, err := os.Stat(dir) // #nosec G703 -- data directory from the command line
+	if err != nil {
+		return 0, 0, false
+	}
+	st, ok := fi.Sys().(*syscall.Stat_t)
+	if !ok {
+		return 0, 0, false
+	}
+	return st.Uid, st.Gid, true
 }
 
 // matchOwner gives a restored file to the owner of the data directory, so that a restore run

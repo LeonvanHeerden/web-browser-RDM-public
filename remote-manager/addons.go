@@ -232,9 +232,6 @@ func addonRecordFrom(owner int, id string, enabled int, manifest, source, checks
 		Key: ref.Key(), AssetBase: "/api/addons/" + ref.Key() + "/asset/", Personal: owner > 0, OwnerID: owner,
 		Permissions: addonPermissions(&m),
 	}
-	if owner > 0 {
-		rec.Owner = usernameOf(owner)
-	}
 	if files != "" {
 		json.Unmarshal([]byte(files), &rec.files)
 	}
@@ -247,8 +244,18 @@ func addonRecordFrom(owner int, id string, enabled int, manifest, source, checks
 	if approved != "" {
 		json.Unmarshal([]byte(approved), &rec.approved)
 	}
-	addonHTTPStatus(&rec)
 	return rec, true
+}
+
+// lookUpAddons completes the records of a list, after its rows.
+func lookUpAddons(list []addonRecord) []addonRecord {
+	for i := range list {
+		if list[i].OwnerID > 0 {
+			list[i].Owner = usernameOf(list[i].OwnerID)
+		}
+		addonHTTPStatus(&list[i])
+	}
+	return list
 }
 
 func addonRecords(enabledOnly bool) []addonRecord {
@@ -281,7 +288,7 @@ func loadAddonRecords(enabledOnly bool) ([]addonRecord, error) {
 			out = append(out, rec)
 		}
 	}
-	return out, rows.Err()
+	return lookUpAddons(out), rows.Err()
 }
 
 // addonPersonalRecords lists the personal addons of one user, or of every
@@ -315,7 +322,7 @@ func loadPersonalAddonRecords(owner int, enabledOnly bool) ([]addonRecord, error
 			out = append(out, rec)
 		}
 	}
-	return out, rows.Err()
+	return lookUpAddons(out), rows.Err()
 }
 
 func addonGet(id string) (addonRecord, bool) {

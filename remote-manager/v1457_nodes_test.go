@@ -219,14 +219,15 @@ func TestV1457AdminListsCoverAllNodes(t *testing.T) {
 	if code := admin.jsonDo("GET", "/api/admin/status", nil, &st); code != 200 || st.Node != "here" || st.Running != 2 || len(st.Silent) != 0 {
 		t.Fatalf("overview: %d %+v", code, st)
 	}
-	order := ""
+	order := "" // tests that ran before can have left something at this node
 	for _, x := range st.Terminals {
-		order += x.ID + "@" + x.Node + " "
+		if strings.HasPrefix(x.ID, "v1457") {
+			order += x.ID + "@" + x.Node + " "
+		}
 	}
 	if order != "v1457t1@there v1457mine@here v1457d1@there " {
 		t.Errorf("terminals of all nodes, the oldest first: %s", order)
 	}
-	// Tests that ran before can have left a room at this node.
 	there := func(list []entry) (n int) {
 		for _, x := range list {
 			if x.Node == "there" {

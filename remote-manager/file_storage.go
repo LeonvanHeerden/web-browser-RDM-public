@@ -524,13 +524,33 @@ func storeFile(ctx context.Context, s Storage, u fileUpload) (fileObject, error)
 	fileStep("recorded")
 	o, err := finishUpload(ctx, c, id, path, sealed)
 	if err != nil {
-		if ferr := forgetFileObject(id); ferr != nil {
-			log.Printf("file storage: %v", ferr)
+		if kept, stored := settleUpload(id); stored {
+			o, err = kept, nil
 		}
+	}
+	if err != nil {
 		return o, err
 	}
 	fileStep("stored")
 	return o, nil
+}
+
+// settleUpload is called after an error of finishUpload. An error does not say that the object was
+// not stored: the answer to the COMMIT can get lost after the database did it, and then this
+// object is the only one left, because the same transaction gave up the one before. So only an
+// object that is still "uploading" is given up, and the row says how it ended. When the database
+// cannot be asked, nothing is given up; the housekeeping removes uploads that never ended.
+func settleUpload(id string) (o fileObject, stored bool) {
+	if err := forgetFileObjects(`id=? AND state=?`, id, fileUploading); err != nil {
+		logLine("file storage: %v", err)
+		return o, false
+	}
+	o, err := fileObjectByID(id)
+	if err != nil {
+		logLine("file storage: %v", err)
+		return o, false
+	}
+	return o, o.State == fileStored
 }
 
 // putSealed uploads the encrypted object. The storage checks the checksum as well.

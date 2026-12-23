@@ -239,6 +239,7 @@ func apiAdminTeamsHandler(w http.ResponseWriter, r *http.Request) {
 		db.Exec(`DELETE FROM teams WHERE id=?`, id)
 		auditLog(r, adminID, "admin.team_deleted", name, map[string]int{"team_id": id, "members": members, "shares": len(shares)})
 		revalidateTeamShares(shares)
+		rolesChanged()
 		jsonOK(w, map[string]bool{"ok": true})
 	default:
 		jsonError(w, "Method not allowed", 405)
@@ -347,6 +348,7 @@ func saveTeam(w http.ResponseWriter, r *http.Request, adminID, id int) {
 	auditLog(r, adminID, action, name, changes)
 	if removed || (name != oldName && oldName != "") {
 		revalidateTeamShares(sharesOfTeam(id))
+		rolesChanged()
 	}
 	if in.Members != nil {
 		hub.sendAll([]byte(`{"type":"ai_policy_changed"}`)) // policy flags in /api/auth/me may differ now

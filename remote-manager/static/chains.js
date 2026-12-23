@@ -2805,7 +2805,7 @@ Object.assign(LANGS.hr, {
           line(t('chn_ai_found_services'), f.services);
           line(t('chn_ai_found_ports'), f.ports);
           line(t('chn_ai_found_mounts'), (f.mounts || []).map((m) => m.target + (m.source ? ' ← ' + m.source : '')));
-          if (!f.services?.length && !f.ports?.length && !f.mounts?.length) card.appendChild(el('div', 'note', t('chn_ai_no_facts')));
+          if (!f.error && !f.services?.length && !f.ports?.length && !f.mounts?.length) card.appendChild(el('div', 'note', t('chn_ai_no_facts')));
           factsBox.appendChild(card);
         });
       }).catch((e) => { factsBox.textContent = e.message; })

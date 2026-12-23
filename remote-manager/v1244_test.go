@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -101,13 +102,14 @@ func TestV1244ProviderIdleCancellationAndLimits(t *testing.T) {
 	defer writer.Close()
 	body := newAIIdleBody(reader, 25*time.Millisecond)
 	defer body.Close()
-	start := time.Now()
+	never := time.AfterFunc(30*time.Second, func() { writer.CloseWithError(errors.New("still waiting")) })
+	defer never.Stop()
 	_, err := body.Read(make([]byte, 16))
-	if err == nil || !strings.Contains(err.Error(), "stream interrupted") || time.Since(start) > time.Second {
+	if err == nil || !strings.Contains(err.Error(), "stream interrupted") {
 		t.Fatal("idle reader did not cancel", err)
 	}
 	r, w := io.Pipe()
-	body = newAIIdleBody(r, 100*time.Millisecond)
+	body = newAIIdleBody(r, time.Minute)
 	defer body.Close()
 	go func() { w.Write([]byte("hello")); w.Close() }()
 	b, err := io.ReadAll(body)

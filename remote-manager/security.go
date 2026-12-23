@@ -481,8 +481,10 @@ func guardEgressIP(host string, ip net.IP) error {
 	if isMetadataIP(ip) {
 		return fmt.Errorf("%s resolves to a cloud metadata endpoint", host)
 	}
-	if e := embeddedIPv4(ip); e.IsLinkLocalUnicast() || e.IsLinkLocalMulticast() {
-		return fmt.Errorf("%s resolves to a link-local address", host)
+	for _, e := range addressForms(ip) {
+		if e.IsLinkLocalUnicast() || e.IsLinkLocalMulticast() {
+			return fmt.Errorf("%s resolves to a link-local address", host)
+		}
 	}
 	if getSetting("egress_policy") == "public_only" && nonPublicIP(ip) &&
 		!egressPrivateAllowed(host) && !egressPrivateAllowed(ip.String()) {
@@ -688,7 +690,9 @@ func bodyLimitFor(path string) int64 {
 // publicAPIPaths are the /api and /ws routes that do not rely on a session cookie: sign-in
 // and its helpers, token-based shares, hook secrets, and the SCIM, OAuth and MCP endpoints
 // that present a bearer token. Everything else under /api/ and /ws/ needs a signed-in
-// session, so a handler that forgets requireAuth is refused instead of exposed.
+// session, so a handler that forgets requireAuth is refused instead of exposed. An entry that
+// ends in / covers what is below it, any other one only itself: a path joins the list
+// together with its handler.
 var publicAPIPaths = []string{
 	"/api/health",
 	"/api/version",
@@ -698,7 +702,6 @@ var publicAPIPaths = []string{
 	"/api/auth/login",
 	"/api/auth/logout",
 	"/api/auth/mfa",
-	"/api/auth/webauthn/login/",
 	"/api/auth/oidc/start",
 	"/api/auth/oidc/callback",
 	"/api/auth/oidc/result",
@@ -706,22 +709,20 @@ var publicAPIPaths = []string{
 	"/api/auth/forgot",
 	"/api/auth/reset",
 	"/api/auth/activate",
-	"/api/auth/saml/start",
 	"/api/share/",
 	"/api/hooks/",
 	addonPanelPath, // files of an open addon panel: authorized by the token in their path (addons_panel.go)
 	"/api/mcp/",
 	"/ws/share/",
 	"/scim/v2/",
-	"/saml/",
 	"/mcp",
 	"/oauth/",
 	"/.well-known/",
 }
 
 func isPublicAPIPath(p string) bool {
-	for _, prefix := range publicAPIPaths {
-		if p == prefix || strings.HasPrefix(p, prefix) {
+	for _, x := range publicAPIPaths {
+		if p == x || strings.HasSuffix(x, "/") && strings.HasPrefix(p, x) {
 			return true
 		}
 	}
@@ -759,7 +760,7 @@ func validShareCookieRequest(r *http.Request) bool {
 // valid session is refused before any handler runs, unless its path is listed above or is
 // an exact connection route with a valid per-share cookie for its share_id. A session with a
 // locked screen reaches only screenLockAllowedPaths, on the public paths too: a share or an MCP
-// page knows the signed-in user.
+// page knows the signed-in user. A security auditor only reads (auditor.go).
 func authGate(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p := r.URL.Path
@@ -776,6 +777,10 @@ func authGate(next http.Handler) http.Handler {
 			}
 			if err == nil && screenLockRefuses(s, r) {
 				writeScreenLocked(w)
+				return
+			}
+			if err == nil && auditorRefuses(s, r) {
+				writeAuditorRefused(w)
 				return
 			}
 		}

@@ -20,7 +20,7 @@ admin: true
 - **Administrator:** sve.
 - **Operater:** funkcije koje pravila ograničavaju na operatere (npr. deployevi).
 - **Korisnik:** vlastite veze i ono što je s njim podijeljeno.
-- **Sigurnosni revizor:** čita revizijski zapis, sesije i izmjene datoteka; ne koristi funkcije.
+- **Sigurnosni revizor:** čita revizijski zapis, sesije i izmjene datoteka; mijenja samo vlastiti račun (lozinka, 2FA, izgled), ne otvara veze i ne koristi funkcije.
 
 ## Timovi
 **Timovi** grupiraju ljude; pravila mogu navesti `teams:<ime>`, a dijeljenja se mogu dati timu.

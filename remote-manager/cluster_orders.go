@@ -18,6 +18,8 @@ const (
 	orderMCPGrant    = "mcp_grant"    // the AI connection Key was revoked
 	orderMediumStop  = "medium_stop"  // the Medium jobs of User stop (0 = all)
 	orderTerminal    = "terminal_end" // the terminal Key ends
+	orderStarted     = "started"      // what User (0 = everybody) started in a browser is withdrawn (dropStarted)
+	orderRecheck     = "recheck"      // roles or teams changed (rolesChanged)
 )
 
 const endedCount = "ended" // the only count of orders that end one kind of thing
@@ -59,6 +61,11 @@ func init() {
 			}
 			return mcpEndGrantHere(id, o.By, o.Reason)
 		}),
+		orderStarted: none(func(o nodeOrder) {
+			mcpDropCodes(o.User)
+			oidcDropPending(o.User)
+		}),
+		orderRecheck:    none(func(nodeOrder) { rolesChangedHere() }),
 		orderMediumStop: one(func(o nodeOrder) int { return mdCancelUserJobsHere(o.User, o.Reason) }),
 		orderTerminal: one(func(o nodeOrder) int {
 			return killTerminals(func(t *termSession) bool { return t.ID == o.Key }, o.Reason)

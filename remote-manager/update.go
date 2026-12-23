@@ -187,6 +187,11 @@ func fetchRelease(ctx context.Context, repo, tag string) (*releaseInfo, error) {
 	if _, ok := parseVersion(rel.Tag); !ok {
 		return nil, fmt.Errorf("the release tag %q is not a version", rel.Tag)
 	}
+	// Everything after this (file names, checksums, signature, -version) goes by the tag of the
+	// answer, and an old release has a valid signature of its own.
+	if tag != "" && rel.Tag != tag {
+		return nil, fmt.Errorf("GitHub answered with the release %s; update refused", rel.Tag)
+	}
 	return &rel, nil
 }
 

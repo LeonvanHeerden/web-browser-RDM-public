@@ -85,6 +85,7 @@ Before sending a PR please make sure that:
 - the page has no JavaScript errors (the CI extracts the inline script and runs `node --check`),
 - new UI text has both `en` and `hr` entries in `LANGS`,
 - `node tools/check-ui.js` passes; it also refuses a setting without its texts, and a value in an inline handler that does not go through `jsq()` (written without quotes around it; `esc()` is for HTML only),
+- `node tools/check-links.js` passes: every link between the Markdown files leads to a file and a heading that exist (a section moved to `docs/` needs `../` in its links),
 - every new API endpoint or WebSocket message checks **who** may use it (signed-in user, share role
   / permission, admin) on the server. The UI hiding a button is not access control,
 - secrets (passwords, keys, tokens) are never returned to the browser or written to the log,

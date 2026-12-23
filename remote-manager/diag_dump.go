@@ -105,7 +105,7 @@ var hangCheck = func() string {
 		return "web server: " + err.Error()
 	}
 	resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
+	if resp.StatusCode != http.StatusOK && !databaseIsFull() { // a full disk is no freeze, and a dump needs room
 		return "web server: " + resp.Status
 	}
 	return ""

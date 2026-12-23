@@ -38,6 +38,7 @@ type authSession struct {
 	UserID     int
 	Restricted string
 	LockedAt   string // screen lock (v13.7): set while this sign-in session is locked
+	Role       string // of the account now (roleOf)
 }
 
 func tokenHash(raw string) string { return "h:" + sha256Hex(raw) }
@@ -98,11 +99,11 @@ func lookupSession(r *http.Request) (*authSession, error) {
 	}
 	h := tokenHash(cookie.Value)
 	var s authSession
-	var expiresAt, lastActive string
+	var expiresAt, lastActive, role string
 	var disabled, breakGlass, isAdmin int
-	err = db.QueryRow(`SELECT a.id, a.user_id, COALESCE(a.restricted,''), a.expires_at, COALESCE(a.last_active_at,''), u.disabled, COALESCE(a.locked_at,''), COALESCE(u.break_glass,0), u.is_admin
+	err = db.QueryRow(`SELECT a.id, a.user_id, COALESCE(a.restricted,''), a.expires_at, COALESCE(a.last_active_at,''), u.disabled, COALESCE(a.locked_at,''), COALESCE(u.break_glass,0), u.is_admin, COALESCE(u.role,'')
 		FROM auth_sessions a JOIN users u ON u.id=a.user_id WHERE a.token=?`, h).
-		Scan(&s.ID, &s.UserID, &s.Restricted, &expiresAt, &lastActive, &disabled, &s.LockedAt, &breakGlass, &isAdmin)
+		Scan(&s.ID, &s.UserID, &s.Restricted, &expiresAt, &lastActive, &disabled, &s.LockedAt, &breakGlass, &isAdmin, &role)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, errUnauthenticated
 	} else if err != nil {
@@ -128,6 +129,7 @@ func lookupSession(r *http.Request) (*authSession, error) {
 	if !laOK || now.Sub(la) > time.Minute {
 		db.Exec(`UPDATE auth_sessions SET last_active_at=? WHERE id=?`, now.UTC().Format(time.RFC3339), s.ID)
 	}
+	s.Role = roleOf(isAdmin == 1, role)
 	return &s, nil
 }
 
@@ -162,6 +164,10 @@ func requireAuth(w http.ResponseWriter, r *http.Request) (int, bool) {
 	}
 	if screenLockRefuses(s, r) {
 		writeScreenLocked(w)
+		return 0, false
+	}
+	if auditorRefuses(s, r) {
+		writeAuditorRefused(w)
 		return 0, false
 	}
 	return s.UserID, true
@@ -229,8 +235,21 @@ func changeSignIn(r *http.Request, userID, exceptSessionID, byID int, reason str
 	if err != nil {
 		return 0, err
 	}
+	dropStarted(userID)
 	mcpRevoked(r, grants, byID, reason)
 	return endSessions(sessions, signInEnded), nil
+}
+
+// dropStarted withdraws what userID (0 = everybody) started in a browser and has not finished: the
+// approval of an AI connection whose token was not collected yet, and links to a directory account.
+// Finished after a new password, they would give back what it took away.
+func dropStarted(userID int) { everyNode(nodeOrder{Do: orderStarted, User: userID}) }
+
+// signInExists reports whether the sign-in session was not ended (a locked screen does not end it).
+func signInExists(userID, sessionID int) (bool, error) {
+	var n int
+	err := db.QueryRow(`SELECT COUNT(*) FROM auth_sessions WHERE id=? AND user_id=?`, sessionID, userID).Scan(&n)
+	return n > 0, err
 }
 
 // signInUnchanged answers when changeSignIn failed.
@@ -239,12 +258,12 @@ func signInUnchanged(w http.ResponseWriter, userID int, err error) {
 }
 
 func cleanupAuthSessions() {
+	idle := time.Duration(settingInt("session_idle_hours")) * time.Hour
 	rows, err := db.Query(`SELECT a.id, a.expires_at, COALESCE(a.last_active_at,'') FROM auth_sessions a`)
 	if err != nil {
 		return
 	}
 	var dead []int
-	idle := time.Duration(settingInt("session_idle_hours")) * time.Hour
 	now := time.Now()
 	for rows.Next() {
 		var id int
@@ -1410,8 +1429,8 @@ func apiAdminUsersHandler(w http.ResponseWriter, r *http.Request) {
 				"id": id, "username": username, "display_name": dn, "is_admin": isAdmin == 1, "disabled": disabled == 1,
 				"totp_enabled": totp == 1, "created_at": created, "last_login_at": lastLogin, "last_login_ip": lastIP,
 				"locked": locked, "must_change_password": mustChange == 1, "connections": nConn, "shares": nShares,
-				"sessions": nSess, "online": userOnline(id, connected),
-				"role": roleOf(isAdmin == 1, role), "break_glass": breakGlass == 1 && isAdmin == 1,
+				"sessions": nSess,
+				"role":     roleOf(isAdmin == 1, role), "break_glass": breakGlass == 1 && isAdmin == 1,
 				"email": email, "email_verified": emailOK == 1, "email_pending": emailPending,
 				"activation_pending": actPending == 1 && disabled == 1,
 			})
@@ -1419,6 +1438,7 @@ func apiAdminUsersHandler(w http.ResponseWriter, r *http.Request) {
 		rows.Close()
 		for _, u := range users {
 			id := u["id"].(int)
+			u["online"] = userOnline(id, connected)
 			u["teams"] = userTeams(id)
 			sso := []string{}
 			for _, p := range userSSOProviders(id) {
@@ -1667,6 +1687,7 @@ func apiAdminUserByIDHandler(w http.ResponseWriter, r *http.Request) {
 				disconnectUserEverywhere(id, adminID, "Your role changed to security auditor")
 			}
 			hub.sendAll([]byte(`{"type":"ai_policy_changed"}`))
+			rolesChanged()
 		}
 		if p.Email != nil {
 			if err := adminSetUserEmail(r, adminID, id, *p.Email); err != nil {

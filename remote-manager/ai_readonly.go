@@ -399,21 +399,9 @@ var roKeyTrees = []string{"/etc/ssh", "/etc/letsencrypt/", "/etc/openvpn/", "/et
 // "cat .env" is refused, so a recursive search that prints the same lines is too: it needs a
 // folder without secrets, or --include patterns that cannot match one. advice says what else the
 // command could do.
-func (st *roState) deniedTree(dir string, include, exclude []string, advice string) string {
+func (st *roState) deniedTree(dir string, include, exclude, excludeDirs []string, advice string) string {
 	if why := st.denied(dir); why != "" {
 		return dir + ": " + why
-	}
-	for _, inc := range include {
-		if names, why := aiIncludeDenied(inc, exclude); len(names) > 0 {
-			hint := ""
-			for _, n := range names {
-				hint += " --exclude=" + shellQuote(n)
-			}
-			return "the pattern " + inc + " also matches " + strings.Join(names, ", ") + " (" + why + "): use grep -r --include=" + shellQuote(inc) + hint
-		}
-	}
-	if len(include) > 0 {
-		return ""
 	}
 	full := []string{dir}
 	if !strings.HasPrefix(dir, "/") && !strings.HasPrefix(dir, "~") {
@@ -421,6 +409,27 @@ func (st *roState) deniedTree(dir string, include, exclude []string, advice stri
 		for _, d := range st.dirs {
 			full = append(full, strings.TrimSuffix(d, "/")+"/"+dir)
 		}
+	}
+	home := roMayHoldHome(full) && !roConfigLeftOut(full, excludeDirs)
+	for _, inc := range include {
+		if names, why := aiIncludeDenied(inc, exclude, full, home); len(names) > 0 {
+			hint := ""
+			// config.yml is a secret in ~/.config only: leaving out that folder keeps the others
+			others, _ := aiIncludeDenied(inc, exclude, full, false)
+			for _, n := range others {
+				if strings.HasPrefix(n, "*") && globMatch(n, inc, false) { // --exclude would leave nothing
+					return dir + ": " + why
+				}
+				hint += " --exclude=" + shellQuote(n)
+			}
+			if len(others) < len(names) {
+				hint += " --exclude-dir=.config"
+			}
+			return "the pattern " + inc + " also matches " + strings.Join(names, ", ") + " (" + why + "): use grep -r --include=" + shellQuote(inc) + hint
+		}
+	}
+	if len(include) > 0 {
+		return ""
 	}
 	for _, f := range full {
 		for _, p := range aiPathForms(f) {
@@ -430,6 +439,31 @@ func (st *roState) deniedTree(dir string, include, exclude []string, advice stri
 		}
 	}
 	return ""
+}
+
+// roMayHoldHome reports whether one of the folders can hold somebody's ~/.config: everything but
+// the folders of the system.
+func roMayHoldHome(dirs []string) bool {
+	for _, d := range dirs {
+		for _, p := range aiPathForms(d) {
+			if !oneOf(p, "/etc", "/usr", "/var/log") && !strings.HasPrefix(p, "/etc/") && !strings.HasPrefix(p, "/var/log/") &&
+				(!strings.HasPrefix(p, "/usr/") || strings.HasPrefix(p, "/usr/home")) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// roConfigLeftOut reports whether grep --exclude-dir keeps a search in dirs out of every ~/.config.
+// It does not when the search starts in one: grep only compares the last name of that folder.
+func roConfigLeftOut(dirs, excludeDirs []string) bool {
+	for _, d := range dirs {
+		if hasGlob(d) || strings.Contains(strings.ToLower(d)+"/", "/.config/") {
+			return false
+		}
+	}
+	return oneOf(".config", excludeDirs...)
 }
 
 func roPlainTree(p string) bool {
@@ -483,16 +517,61 @@ func init() {
 // access.log*, not server.* or *key.
 func roPlainName(name string) bool { return roPlainExt[path.Ext(strings.TrimRight(name, "*"))] }
 
+const (
+	roElsewhere = iota
+	roAbove     // the search starts above the folder and comes to it
+	roInside    // it starts in the folder
+)
+
+// roReach says where a search in dirs stands towards the folder in which the names of a rule
+// start to vary: /var/lib/cloud for /var/lib/cloud/**/part-*.
+func roReach(dirs []string, rule string) int {
+	known, _, _ := strings.Cut(rule, "*")
+	split := func(p string) []string { return strings.FieldsFunc(p, func(c rune) bool { return c == '/' }) }
+	folder := split(known[:strings.LastIndex(known, "/")+1])
+	reach := roElsewhere
+	for _, d := range dirs {
+		for _, p := range aiPathForms(d) {
+			if !strings.HasPrefix(p, "/") {
+				continue
+			}
+			parts := split(p)
+			same := true
+			for i := range min(len(parts), len(folder)) {
+				same = same && globsOverlap(folder[i], parts[i], false)
+			}
+			switch {
+			case same && len(parts) >= len(folder):
+				return roInside
+			case same:
+				reach = roAbove
+			}
+		}
+	}
+	return reach
+}
+
 // aiIncludeDenied returns the sensitive file names a pattern (grep --include, find -name) can
-// match and that no pattern of exclude leaves out, and why the first of them is sensitive.
-func aiIncludeDenied(pattern string, exclude []string) (names []string, why string) {
+// match and that no pattern of exclude leaves out, and why the first of them is sensitive. dirs
+// are the folders of the search; home tells whether it can come to a home folder.
+func aiIncludeDenied(pattern string, exclude, dirs []string, home bool) (names []string, why string) {
 	// *.conf is not id_rsa.conf
 	plain := roPlainName(pattern) || oneOf(path.Ext(pattern), ".yml", ".yaml", ".json")
 	for _, r := range aiReadRules() {
-		if !r.Base && strings.HasPrefix(r.Pattern, "/") {
-			continue // a fixed place such as /etc/ssl/private/**
+		if !home && strings.HasPrefix(r.Pattern, "**/.config/") {
+			continue
 		}
 		name := r.Pattern[strings.LastIndex(r.Pattern, "/")+1:]
+		if !r.Base && strings.HasPrefix(r.Pattern, "/") { // a fixed place such as /etc/mysql/debian.cnf
+			switch reach := roReach(dirs, r.Pattern); {
+			case reach == roElsewhere, reach == roAbove && strings.HasPrefix(name, "*"):
+				// *.conf in all of /etc is asked for its many harmless files
+				continue
+			case name == "**": // everything in it
+				names, why = append(names, "*"), nonEmpty(why, r.Why)
+				continue
+			}
+		}
 		base := name
 		if plain {
 			base = strings.TrimRight(base, "*")
@@ -593,7 +672,7 @@ func (st *roState) fedByXargs(name string, spec *roSpec, xargs *roCall, args []r
 		if strings.HasPrefix(r, "-") {
 			return "the names " + r + " begins may count as options"
 		}
-		if why := st.deniedTree(r, names, nil, "name a subfolder of /var/log or /etc, or add -name '*.log' (or another pattern) to find"); why != "" {
+		if why := st.deniedTree(r, names, nil, nil, "name a subfolder of /var/log or /etc, or add -name '*.log' (or another pattern) to find"); why != "" {
 			return why
 		}
 	}

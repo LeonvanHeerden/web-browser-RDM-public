@@ -28,6 +28,6 @@ If the provider cannot send the claim, turn on **Accept a confirmation without a
 **Add directory:** kind (Active Directory or other LDAP), `ldaps://` server (or `ldap://` with StartTLS), a service account that may read users and groups, the user and group base, and rules from groups to roles. *Test* signs in a user of your choice.
 
 ## SCIM
-Entra ID or Okta can create, change and disable WRM accounts automatically: **SCIM → New token**, then give the address and token to the directory.
+Entra ID or Okta can create, change and disable WRM accounts automatically: **SCIM → Add provisioning client**, pick the sign-in provider its people use, then give the address and token to the directory. The first sign-in at that provider links the account; at another one WRM refuses it instead of making a second account. When you change to another provider, choose the new one here.
 
 Directory users cannot sign in with a local password unless you allow it; the break-glass administrator always can.

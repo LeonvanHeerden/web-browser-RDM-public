@@ -20,7 +20,7 @@ admin: true
 - **Administrator:** everything.
 - **Operator:** features limited to operators by policies (for example deploys).
 - **User:** own connections and what is shared with them.
-- **Security auditor:** reads the audit log, sessions and file edits; uses no features.
+- **Security auditor:** reads the audit log, sessions and file edits; changes only the own account (password, 2FA, appearance), opens no connections and uses no features.
 
 ## Teams
 **Teams** groups people; policies can name `teams:<name>` and shares can be given to a team.

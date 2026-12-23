@@ -76,15 +76,6 @@ func loadGitSources(userID int) []gitSource {
 		s.token = tok
 		s.Owned = owner == userID
 		s.ViewerID = userID
-		meta := loadGitRelayMeta(s.ID)
-		if meta.Enabled {
-			meta.Live = liveGitRelay(s.ID, meta.Published) != nil
-			s.Relay = &meta
-			s.token = ""
-			s.writeToken = ""
-			s.HasToken = false
-			s.HasWriteToken = false
-		}
 		if s.Kind == "bundle" {
 			var m gitBundleManifest
 			if json.Unmarshal([]byte(info), &m) == nil {
@@ -96,6 +87,15 @@ func loadGitSources(userID int) []gitSource {
 			}
 		}
 		out = append(out, s)
+	}
+	for i := range out {
+		s := &out[i]
+		if meta := loadGitRelayMeta(s.ID); meta.Enabled {
+			meta.Live = liveGitRelay(s.ID, meta.Published) != nil
+			s.Relay = &meta
+			s.token, s.writeToken = "", ""
+			s.HasToken, s.HasWriteToken = false, false
+		}
 	}
 	return out
 }

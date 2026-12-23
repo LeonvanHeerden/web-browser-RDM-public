@@ -364,14 +364,20 @@ func loadGitServerHealth(userID int) []gitServerHealth {
 		return out
 	}
 	defer rows.Close()
+	var in []*int
 	for rows.Next() {
 		var h gitServerHealth
 		var data string
 		var folder *int
 		if rows.Scan(&h.ConnID, &h.Name, &data, &h.Hostname, &folder) == nil {
-			h.Folder = folderPathOf(userID, folder)
 			json.Unmarshal([]byte(data), &h.gitFunctionality)
-			out = append(out, h)
+			out, in = append(out, h), append(in, folder)
+		}
+	}
+	folders := loadFolders(userID)
+	for i, id := range in {
+		if id != nil {
+			out[i].Folder = folderPath(folders, *id)
 		}
 	}
 	return out

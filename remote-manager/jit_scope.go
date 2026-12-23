@@ -491,6 +491,9 @@ func jitMissingError(m jitConnMeta, needs []jitNeed) error {
 // jitAllowsConn is jitAllows for a connection as it is about to be used: also one that is not
 // saved, or whose address the caller changed.
 func jitAllowsConn(userID int, c Connection) (int, error) {
+	if err := auditorMayOpen(userID); err != nil {
+		return 0, err
+	}
 	if !settingBool("jit_enabled") {
 		return 0, nil
 	}
@@ -754,12 +757,15 @@ func jitGuarded(w http.ResponseWriter, r *http.Request, userID int, change func(
 }
 
 func jitWriteError(w http.ResponseWriter, err error) {
-	code := http.StatusForbidden
+	jsonError(w, err.Error(), jitErrorCode(err))
+}
+
+func jitErrorCode(err error) int {
 	var je *jitError
 	if errors.As(err, &je) && je.code > 0 {
-		code = je.code
+		return je.code
 	}
-	jsonError(w, err.Error(), code)
+	return http.StatusForbidden
 }
 
 // ─── WHO MAY DECIDE ──────────────────────────────────

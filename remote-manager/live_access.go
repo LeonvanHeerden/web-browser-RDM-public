@@ -21,8 +21,9 @@ import (
 //     a withdrawal in the meantime found nothing to end yet.
 //   - endHere ends at once what a withdrawal covers: an account, a sign-in session, a share, a grant.
 //   - liveRecheck asks again every 30 seconds, for everything that ends without an event: an expired
-//     share or sign-in, a new just-in-time rule, a change made by another process
-//     (wrm -reset-password) on the same database.
+//     share or sign-in, a new just-in-time rule, a feature the person's role or teams no longer
+//     allow, a change made by another process (wrm -reset-password) on the same database.
+//     rolesChanged lets it ask at once.
 
 type liveAccess struct {
 	UserID     int // acting account (0 = guest of a share link)
@@ -38,7 +39,9 @@ type liveAccess struct {
 	loginOwner int    // proxy tunnel: the account whose connection it logs in with
 	shareToken string // link of the share at that time; members do not depend on it
 	shareCtx   accessCtx
-	ownHome    bool // with several nodes: it runs at the home of UserID, not of ShareOwner (AI sessions)
+	ownHome    bool       // with several nodes: it runs at the home of UserID, not of ShareOwner (AI sessions)
+	policy     string     // who-policy that must still allow the account ("" = none)
+	forward    *tunnelDef // tunnel: the server it leads to needs access too
 }
 
 // ownLive is the access of an account to its own connection, outside any sign-in session.
@@ -123,16 +126,20 @@ func signInID(r *http.Request) int {
 func (l liveAccess) refused() (string, error) { return l.refusedIn(&jitRound{}) }
 
 func (l liveAccess) refusedIn(round *jitRound) (string, error) {
-	if l.whyRefused(round) == "" {
+	return surely(func() string { return l.whyRefused(round) })
+}
+
+// surely asks why something is refused. The checks read "not allowed" when a query fails. That
+// must not end anybody's work: only a second answer from a database that can be read counts.
+func surely(why func() string) (string, error) {
+	if why() == "" {
 		return "", nil
 	}
-	// The checks read "not allowed" when a query fails. That must not end anybody's work: only a
-	// second answer from a database that can be read counts.
 	var n int
 	if err := db.QueryRow(`SELECT COUNT(*) FROM users`).Scan(&n); err != nil {
 		return "", err
 	}
-	return l.whyRefused(round), nil
+	return why(), nil
 }
 
 // refusedNow is refused for something that opens: when WRM cannot check, it does not open.
@@ -184,6 +191,14 @@ func (l liveAccess) whyRefused(round *jitRound) string {
 		if _, err := round.allows(l.UserID, l.ConnID); err != nil && !(l.breakGlass && userIsBreakGlass(l.UserID)) {
 			return err.Error()
 		}
+		if l.forward != nil {
+			if _, err := round.allowsForward(l.UserID, *l.forward); err != nil && !(l.breakGlass && userIsBreakGlass(l.UserID)) {
+				return err.Error()
+			}
+		}
+	}
+	if l.policy != "" && !policyWhoAllows(l.UserID, l.policy) {
+		return "The policy " + l.policy + " no longer allows this for your account"
 	}
 	return ""
 }
@@ -422,8 +437,23 @@ func liveRecheck() {
 		return why
 	})
 	mdRecheckJobs()
+	tunnelMgr.applyPolicy()
 	tunnelMgr.startWaiting()
 	tunnelMgr.followHomes(time.Now())
+}
+
+// recheckWanted wakes the loop of liveRecheck (jitLoop).
+var recheckWanted = make(chan struct{}, 1)
+
+// rolesChanged lets every node ask at once who may still do what: the role or the teams of
+// somebody are different now. Many changes in a row (a directory) become one round.
+func rolesChanged() { everyNode(nodeOrder{Do: orderRecheck}) }
+
+func rolesChangedHere() {
+	select {
+	case recheckWanted <- struct{}{}:
+	default:
+	}
 }
 
 // ── running requests ──
@@ -482,5 +512,9 @@ func (c Connection) withdrawn() error {
 func signInStream(r *http.Request, userID int) (*http.Request, func()) {
 	ctx, cancel := context.WithCancel(r.Context())
 	done := trackLive(liveEvents, liveAccess{UserID: userID, SessionID: signInID(r)}, func(string) { cancel() })
+	// A sign-out while the stream was opening did not find it yet.
+	if _, err := currentUserID(r); err != nil {
+		cancel()
+	}
 	return r.WithContext(ctx), func() { done(); cancel() }
 }

@@ -84,7 +84,7 @@ A new installation: start the **first node alone**, create the administrator wit
 Any load balancer works that passes on WebSockets. What it should do:
 
 - **Send a browser to the same node each time** (sticky sessions). This is not required, because nodes hand requests on, but it saves that extra hop.
-- **Check `/healthz`** on every node. It answers `200` when the node works and `503` when it cannot reach its database.
+- **Check `/healthz`** on every node. It answers `200` when the node works and `503` when it cannot reach its database. When the disk of the database is full, all nodes answer `200` with `"status":"degraded"` and `"disk":"full"`: they share that database, so taking them out would help nobody. Let your monitoring look at the status.
 - **Leave long connections alone:** terminals and desktops are WebSockets that stay open for hours. Set the limit for silent ones to an hour or more.
 - **Tell WRM the address of the browser** in `X-Forwarded-For`, with the address of the load balancer in `WRM_TRUSTED_PROXIES` on **every** node. Without it all people seem to come from the load balancer, in the audit log and for the limits on wrong passwords.
 - **Send nothing to the ports 3478 and 8444.** The voice relay (3478) is reached directly at each node, see [What each node has for itself](#what-each-node-has-for-itself).

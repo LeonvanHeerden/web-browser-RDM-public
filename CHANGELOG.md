@@ -1,3 +1,62 @@
+## [14.58.0] - 2026-12-23
+
+Fixes from the final independent audit of the whole code (access, data and operation, robustness and page): nothing critical, 3 high, 13 medium and 25 low findings.
+
+### Added
+
+- Just-in-time access: approvers see the active access of others in *Access approvals* and can end it, approve for a shorter time, and add a note that the requester receives. Requesters see and cancel their waiting requests in the account menu.
+- Just-in-time access rules: choose the connection, folder, tag and owner by name. The preview also shows other connections that a rule protects because they lead to the same servers.
+- A provisioning client (SCIM) belongs to a sign-in provider.
+- Alerts when a session could not be recorded, and when the SIEM never takes an entry.
+- `wrm -new-encryption-key` for an installation whose key is lost for good. `-install-service` prints the commands for the guides. WRM names unknown `WRM_…` variables at the start.
+- The *Storages* window shows administrators the number of a storage, for `WRM_FILE_STORAGE_ID` and `WRM_BACKUP_STORAGE_ID`.
+
+### Changed
+
+- **Auditors can only read.** Their own account settings stay open to them.
+- **WRM does not start without the encryption key of its database**, or with another one, instead of making a new key. It names the file it expects.
+- **Business and Enterprise refuse sessions that cannot be recorded.** A break-glass administrator gets in, with an alert.
+- A tunnel to a protected server needs just-in-time access, also when it runs over another server.
+- Requests for just-in-time access that nobody decides expire after 7 days.
+- A second WRM on the same SQLite database does not start (lock file `<database>.lock`).
+- `/healthz` and the page say when the disk of the database is full.
+- When the server of an addon app cannot be reached, users see a general text; administrators and the owner of the connection see the cause.
+
+### Fixed
+
+- **Many requests at the same moment could stop the whole WRM for good (SQLite):** lists that ask the database again while reading waited for each other. WRM also ends within 45 seconds when it is stopped and something does not answer.
+- **SSH CA: after *Rotate key*, logins with WRM certificates stopped working** on servers that knew only the old key. WRM now offers a certificate of the old key too, until it is retired, and *Test login* says when a server still needs it.
+- **After a restore onto an installed service WRM started with the wrong encryption key.** The restore sets a foreign key file aside, names the path that counts, and the database knows which key it needs.
+- Files that were being moved between storages could be lost when the connection to PostgreSQL broke at the wrong moment.
+- SSH CA: the install helper reported success although sshd did not use the setting. It now asks sshd, leaves a server alone that already trusts another CA, and never writes a configuration that did not fit into the temporary folder.
+- Starting WRM a second time on the same SQLite database disturbed the sessions, recordings and backups of the running one.
+- SIEM over syslog with TLS: entries were skipped when the server refused the client certificate. Elastic: one entry that is never accepted no longer stops the export.
+- S3 file manager: an object could be replaced when the storage did not answer whether it exists. Many files share connections to the storage. A write whose answer was lost no longer ends with "already exists".
+- Just-in-time access: the question before a decision was hidden behind the approvals window, and active access was missing in the account menu.
+- Phone: *Just-in-time access*, *SSH CA* and *Security policies* fit the screen. Connection tree: the name is shown before the address. Help: numbered steps keep their numbers.
+- `stepUpPaths` of an addon with a final `*` had no effect.
+- Documentation: commands and paths that did not exist, and dead links; a link check runs with every build (`tools/check-links.js`).
+
+### Security
+
+- Auditors could change things over some API paths, among them power commands and logins on their own servers; one gate now refuses everything that is not reading or their own account.
+- Windows, panels and assistant tools of addon apps, chain discovery and the logins of the SSH CA could reach a server protected by just-in-time access without access.
+- Backups are only written as new objects (`If-None-Match`), and the guide no longer trusts the date in their path.
+- An account made by provisioning could be taken over by the first sign-in at a second provider. WRM refuses that sign-in now, and does not make a second account that provisioning would not end.
+- Sign-ins of assistants (OAuth) belong to the browser that started them and end with a password or 2FA reset.
+- Running tunnels and serial consoles end when their user loses the right to them.
+- Addon apps on their own address obey the access mode; headers with underscores and unusual spellings of a path no longer get around checks.
+- SSH CA: the KRL revokes a retired CA key itself.
+- Windows service: the data folder belongs to the administrators, also when somebody else made it first. The start also warns when others may read the data.
+- Self-update installs only the release that was asked for.
+- A release that is published late no longer takes the place of a newer one as the latest version.
+- GitHub webhook deliveries cannot be replayed under a new delivery ID; more cloud metadata addresses are blocked; more files that usually hold secrets need an approval before an assistant may read them, also in a recursive search through their folder.
+
+### Database
+
+- Additive: `scim_clients.provider_id`. No new settings.
+- Tests: `v1458_*_test.go`, `tools/test-access-requests.js`, `tools/test-help-lists.js`.
+
 ## [14.57.0] - 2026-12-23
 
 ### Added

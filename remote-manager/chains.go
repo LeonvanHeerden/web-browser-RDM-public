@@ -824,22 +824,26 @@ func dueChains() []int {
 	if err != nil {
 		return nil
 	}
-	type chain struct{ id, user int }
-	var due []chain
+	type chain struct {
+		id, user  int
+		def, last string
+	}
+	var all, due []chain
 	for rows.Next() {
 		var c chain
-		var def, last string
-		if rows.Scan(&c.id, &c.user, &def, &last) != nil {
-			continue
+		if rows.Scan(&c.id, &c.user, &c.def, &c.last) == nil {
+			all = append(all, c)
 		}
+	}
+	rows.Close()
+	for _, c := range all {
 		var d chainDef
-		json.Unmarshal([]byte(def), &d)
-		at, _ := time.Parse(time.RFC3339, last)
+		json.Unmarshal([]byte(c.def), &d)
+		at, _ := time.Parse(time.RFC3339, c.last)
 		if time.Since(at) >= d.interval() {
 			due = append(due, c)
 		}
 	}
-	rows.Close()
 	var ids []int
 	for _, c := range keepHere(due, func(c chain) int { return c.user }) {
 		ids = append(ids, c.id)

@@ -25,7 +25,7 @@ import (
 // errDatabaseDown is the text of a failed read for people; the cause stays in the chain.
 type errDatabaseDown struct{ cause error }
 
-func (e errDatabaseDown) Error() string { return databaseDownMessage }
+func (e errDatabaseDown) Error() string { return databaseDownText(e.cause) }
 func (e errDatabaseDown) Unwrap() error { return e.cause }
 
 // ─── LISTS ───────────────────────────────────────────
@@ -562,7 +562,7 @@ func startGuess(r *http.Request, name string, u *userRow) (*guess, string) {
 		var err error
 		if wait, g.lock, err = accountAttempt(u.ID); err != nil {
 			log.Printf("sign-in limit: %v", err)
-			return nil, "The database cannot be read. Try again."
+			return nil, databaseDownText(err) // jsonError answers 503
 		}
 	}
 	if wait > 0 {

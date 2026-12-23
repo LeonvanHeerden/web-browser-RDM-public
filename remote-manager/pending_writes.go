@@ -59,6 +59,7 @@ func keepWrite(what string, write func() error) {
 		}
 		logLine("%s cannot be stored now. WRM keeps it in memory and tries again: %s", what, err)
 		p.since, p.stored, p.lost = time.Now(), 0, 0
+		noteDatabaseFull(err)
 	}
 	if len(p.list) >= pendingWritesMax {
 		p.lost++

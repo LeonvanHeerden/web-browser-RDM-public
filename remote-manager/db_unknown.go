@@ -28,19 +28,27 @@ func noRow(err error) error {
 // databaseDown answers a request that WRM can neither decide nor carry out now.
 func databaseDown(w http.ResponseWriter, what string, err error) {
 	logLine("%s: %s", what, err)
-	jsonError(w, databaseDownMessage, http.StatusServiceUnavailable)
+	jsonError(w, databaseDownText(err), http.StatusServiceUnavailable)
 }
 
 // notStored answers a revocation that the database did not take. msg says what ended anyway.
 func notStored(w http.ResponseWriter, what, msg string, err error) {
 	logLine("%s: %v", what, err)
-	jsonError(w, msg+" The database did not store the change. Try again.", http.StatusServiceUnavailable)
+	why := "The database did not store the change. Try again."
+	if noteDatabaseFull(err) {
+		why = databaseFullMessage() + "."
+	}
+	jsonError(w, msg+" "+why, http.StatusServiceUnavailable)
 }
 
 // unchanged answers a change that was not stored; nothing of it took effect.
 func unchanged(w http.ResponseWriter, what string, err error) {
 	logLine("%s: %v", what, err)
-	jsonError(w, "The database is busy; nothing was changed. Try again.", http.StatusServiceUnavailable)
+	msg := "The database is busy; nothing was changed. Try again."
+	if noteDatabaseFull(err) {
+		msg = "Nothing was changed. " + databaseFullMessage() + "."
+	}
+	jsonError(w, msg, http.StatusServiceUnavailable)
 }
 
 // answerNotFound answers a request for something that does not exist (404 and msg), or of which the

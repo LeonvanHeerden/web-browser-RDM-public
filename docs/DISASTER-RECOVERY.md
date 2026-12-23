@@ -4,6 +4,8 @@ How to keep copies of WRM PRO that survive a broken disk, ransomware or a comple
 
 **Something happened just now?** Go straight to [8. After a compromise](#8-after-a-compromise).
 
+**The commands on this page** call the program `wrm` and use the paths of a Linux service (`/var/lib/wrm`). `-install-service` does not make a command of that name. Give it one once: `sudo ln -sfn /path/to/wrm-pro-vX.Y.Z-linux-amd64 /usr/local/bin/wrm`. The installer prints this line with the right path, and the account the service runs as; `wrm -service-status` shows the service. In Docker Compose use `docker compose run --rm wrm …`.
+
 ## What protects what
 
 | Situation | What helps |
@@ -94,6 +96,13 @@ IAM policy of that user:
       "Resource": "arn:aws:s3:::example-wrm-backups/wrm-backups/*"
     },
     {
+      "Sid": "OnlyNewObjects",
+      "Effect": "Deny",
+      "Action": "s3:PutObject",
+      "Resource": "arn:aws:s3:::example-wrm-backups/wrm-backups/*",
+      "Condition": { "Null": { "s3:if-none-match": "true" } }
+    },
+    {
       "Sid": "ReadLockConfiguration",
       "Effect": "Allow",
       "Action": "s3:GetBucketObjectLockConfiguration",
@@ -102,6 +111,8 @@ IAM policy of that user:
   ]
 }
 ```
+
+**`OnlyNewObjects`** refuses every write that does not carry the header `If-None-Match`. WRM sends it with every backup, and the storage then refuses to write to a path that exists. Without this statement whoever takes the key could put a file of their own on the path of a backup from last week. Object Lock keeps the real one, but only as an older version behind the new one. If your provider does not know this condition, leave the statement out; WRM then stores its backups without the header, says so in the log, and *Admin → Security* shows it under *Old backups cannot get a newer version*. [Choosing a backup by its versions](#which-backup) protects you in both cases.
 
 **Providers whose access keys can do everything by default** need a bucket policy that denies the rest to WRM's key. How the key is named in `Principal` differs, so look it up in your provider's documentation:
 
@@ -140,17 +151,17 @@ Notes:
 
 1. **Storages** → add the bucket, signed in as an administrator. The target must belong to an administrator, because the owner of a storage decides where it points.
 2. **Admin → Backups** → choose the storage, paste the public key, turn on *Protected backups*, **Save and check the storage**. WRM asks for a fresh confirmation that it is you.
-3. Look at the four checks. All of them should be green, except *Restore test*, which comes next.
+3. Look at the checks. All of them should be green, except *Restore test*, which comes next. *Old backups cannot get a newer version* is green only with the statement `OnlyNewObjects` from section 3, and is not a warning without it.
 
 If somebody later changes the storage's address, bucket or prefix, backups stop with an error until an administrator saves the target again. An edited storage can therefore not redirect them silently.
 
-The settings can also come from the environment, which locks them on the page: `WRM_BACKUP_ENABLED`, `WRM_BACKUP_STORAGE_ID`, `WRM_BACKUP_PREFIX`, `WRM_BACKUP_INTERVAL_MINUTES`, `WRM_BACKUP_LOCK_DAYS`, `WRM_BACKUP_RECIPIENTS` (comma-separated) and `WRM_BACKUP_INCLUDE_KEY`.
+The settings can also come from the environment, which locks them on the page: `WRM_BACKUP_ENABLED`, `WRM_BACKUP_STORAGE_ID` (the number an administrator sees in the *Storages* window, for example `#3`), `WRM_BACKUP_PREFIX`, `WRM_BACKUP_INTERVAL_MINUTES`, `WRM_BACKUP_LOCK_DAYS`, `WRM_BACKUP_RECIPIENTS` (comma-separated) and `WRM_BACKUP_INCLUDE_KEY`.
 
 ### Include the encryption key?
 
 Stored passwords and private keys in the database are encrypted with WRM's encryption key (`remote_manager.db.key`, `<data dir>/keys/wrm.key`, `ENCRYPTION_KEY_FILE` or `ENCRYPTION_KEY`).
 
-- **Off (default).** Two things are needed for a full restore: the age private key **and** your own copy of the encryption key. Make that copy now and keep it apart from the backups. Without it everything comes back except the stored secrets.
+- **Off (default).** Two things are needed for a full restore: the age private key **and** your own copy of the encryption key. Make that copy now and keep it apart from the backups. Without it everything comes back except the stored secrets, and WRM only starts after `wrm -new-encryption-key` (see [Without the key](#without-the-key)).
 - **On.** The age private key alone restores everything. That is simpler, and it makes `identity.txt` as valuable as every password in WRM.
 
 **With a key store** (`WRM_KEYSTORE`, see the help article *Key store and encryption key*) every backup carries the **wrapped** key in its manifest. Only the key store can open it, so with the setting off a restore needs `identity.txt` **and** the key store. A key that is deleted in the key store takes the stored secrets of every backup with it: turn on deletion protection there, and either keep an offline copy of the plain key or turn this setting on.
@@ -177,6 +188,8 @@ The command restores into a private temporary directory, checks everything, dele
 | `audit_links` | every audit entry points to the one before it; entries with older, unkeyed hashes are recomputed |
 | `audit_entries` | the content of every audit entry matches its hash. Newer hashes are keyed with the encryption key, so without that key this is `not_checked`, and `note` says so |
 
+**What these checks do not prove** is when the backup was made. `created_at` is what the file says about itself. Somebody who took over WRM has the public age key, a copy of the database and the key of the storage, so they can make a complete backup that names any date. After an incident choose the backup as in [Which backup](#which-backup).
+
 **Send the report to WRM** (optional). *Admin → Backups → Create a report token* gives a token that is good for this one thing:
 
 ```
@@ -187,7 +200,7 @@ WRM accepts a success only for a backup it made itself in the last 90 days, and 
 
 ## 6. Restore
 
-1. **Choose the backup.** After a takeover take one from *before* it. The attacker could still write new backups, but could not change the old ones. The path contains the date: `<prefix>/<installation>/yyyy/mm/dd/<time>.wrmbak.age`. If objects seem to be missing, list the versions: `aws s3api list-object-versions --bucket example-wrm-backups --prefix wrm-backups/`.
+1. **Choose the backup.** After a lost disk or server take the newest one. The path contains the date: `<prefix>/<installation>/yyyy/mm/dd/<time>.wrmbak.age`. After a takeover take one from *before* it, and do not trust the date in the path: see [Which backup](#which-backup).
 2. **Prepare a clean server** with the same WRM version as the backup or a newer one, and make sure WRM is **stopped** (`systemctl stop …`, or stop the Windows service).
 3. **Restore:**
 
@@ -195,14 +208,36 @@ WRM accepts a success only for a backup it made itself in the last 90 days, and 
    wrm -restore 20261222T000012Z-daily.wrmbak.age -age-identity identity.txt -data-dir /var/lib/wrm
    ```
 
-   `-data-dir` is the directory with `remote_manager.db`. The command runs all the checks above first. It refuses when a WRM is using the database, or when a database is already there and `-force` is missing. With `-force` the old database is renamed to `….before-restore-<time>`, not deleted.
+   `-data-dir` is the directory with `remote_manager.db`. The command runs all the checks above first. It refuses when a WRM is using the database, or when a database is already there and `-force` is missing. With `-force` the old database is renamed to `….before-restore-<time>`, not deleted. The same happens to a key file that does not belong to the backup, for example the one that a freshly installed service made for itself (`keys/wrm.key`).
    **With a PostgreSQL database** the result is still a SQLite file: move it into an empty database with `wrm -migrate-to-postgres`, see [WRM on PostgreSQL](POSTGRESQL.md#4-backups).
    With a key store, set the `WRM_KEYSTORE…` variables of the installation for this command. It lets the key store open the wrapped key from the backup, checks that it belongs to the database, and puts the wrapped file in place; the plain key never reaches the disk. If the key store is gone and the key is in the backup, the command writes a plain key file and says so.
-4. **Put the encryption key in place** if it was not in the backup. The command prints where.
+4. **Put the encryption key in place** if it was not in the backup. The command prints the exact path, and on Linux, BSD and macOS a command that copies it there with the right owner: a file that you copy with `sudo cp` belongs to root, and the service cannot read it. WRM remembers which key the backup needs and does not start with a missing or another one, so a mistake here does no harm.
 5. **Remove `identity.txt`** from the server again.
 6. **Start WRM**, sign in and look at *Admin → Security* and *Admin → Audit log → Verify integrity*.
 
 The restored WRM keeps the settings of the old one, so it goes on writing backups to the same place, and with an S3 [file storage](FILE-STORAGE.md) it goes on storing and deleting files there. To only try a restore out, start that copy with `WRM_FILE_STORAGE=local` and `WRM_BACKUP_ENABLED=0`. After a takeover do not start it yet: follow [8. After a compromise](#8-after-a-compromise), where the restore is one of the steps.
+
+### Without the key
+
+If no copy of the encryption key exists any more, the stored passwords, private keys, tokens and 2FA secrets in the backup are lost; users, connections, settings and history are not. With WRM stopped, `wrm -env-file FILE -new-encryption-key` goes on with a new key and says what is lost. Then give an administrator a way in with `wrm -reset-password USER -reset-2fa`, and enter the secrets again. *Verify integrity* reports the audit log as changed from that point on, because its older entries were signed with the lost key; the SIEM has their copy.
+
+### Which backup
+
+After a takeover the date in the path, and the one inside the file, prove nothing: whoever had the key of the storage could write a backup of their own under any date, also on the path of a real one. What they could not choose is the time at which the **storage** wrote an object, and they could not remove the version that was there first. So list the versions with the time of the storage:
+
+```
+aws s3api list-object-versions --bucket example-wrm-backups --prefix wrm-backups/<installation>/2026/12/22/ \
+  --query 'Versions[].[LastModified,Key,VersionId,Size]' --output text | sort
+```
+
+- Take an object whose `LastModified` is **before** the takeover and fits the date in its path. The upload follows the start of the backup by seconds or minutes. A path of last week with a `LastModified` of today is false.
+- When a path has **more than one version**, take the **oldest**. WRM never writes to the same path twice, so a second version is somebody else's work, and so is a delete marker. Fetch the version by its id, because a plain download gives the newest one:
+
+  ```
+  aws s3api get-object --bucket example-wrm-backups --key KEY --version-id VERSION BACKUP.wrmbak.age
+  ```
+
+- Compare with the **SIEM**: every scheduled and manual backup writes an entry `backup.run` with `object` and `manifest_sha256`. `wrm -restore-test` prints the `manifest_sha256` of the file you have. If the SIEM received an entry with the same value at that time, the file is the one WRM made then.
 
 ## 7. Warm standby
 
@@ -285,13 +320,13 @@ You need: `identity.txt`, a key that can read the backup bucket, a clean server,
 4. **Withdraw what the server could use on its own**, from another computer:
    - its access in the **key store** (disable the AppRole, identity or role). A copied wrapped key cannot be opened from then on;
    - its key for the **backup bucket**. The locked copies are safe, but the key could still write;
-   - the **SSH CA**: somebody with the CA key can sign a login for every server that trusts it. Remove `/etc/ssh/wrm_user_ca.pub` from `TrustedUserCAKeys` on the servers (the installer put it into `/etc/ssh/sshd_config.d/50-wrm-ca.conf`) and reload sshd;
+   - the **SSH CA**: somebody with the CA key can sign a login for every server that trusts it. Remove `/etc/ssh/wrm_user_ca.pub` from `TrustedUserCAKeys` on the servers (the installer put it into `/etc/ssh/sshd_config.d/50-wrm-ca.conf`, or into a marked block at the top of `/etc/ssh/sshd_config`) and reload sshd;
    - its **client secret** at the identity provider, and the sessions it holds there.
 
 ### B. Find the time
 
 5. Look for the first sign in places the attacker could not change: the **SIEM** copy of the audit log, the log of the key store (every use of the key outside a start of WRM needs an explanation), the access log of the bucket, the firewall.
-6. Choose the newest backup from **before** that time. Locked backups cannot be changed later, but the attacker could write new ones, so a newer one is not trustworthy. When in doubt, go back further.
+6. Choose the newest backup that **the storage wrote** before that time, as described in [Which backup](#which-backup): by `LastModified` and not by the date in the path, the oldest version of its path, and with the `manifest_sha256` that the SIEM received. Locked backups cannot be changed later, but the attacker could write new ones with an old date. When in doubt, go back further.
 
 ### C. Build a clean server
 
@@ -303,7 +338,7 @@ You need: `identity.txt`, a key that can read the backup bucket, a clean server,
    sudo wrm -env-file /var/lib/wrm/wrm.env -restore BACKUP.wrmbak.age -age-identity identity.txt -data-dir /var/lib/wrm -force
    ```
 
-   Put the encryption key in place when the command asks for it, and remove `identity.txt` again.
+   Put the encryption key in place when the command asks for it (at the path and with the owner it prints), and remove `identity.txt` again.
 9. **Before the first start**, in this order:
 
    ```
@@ -344,5 +379,5 @@ It does not know secrets inside notes, snippets, recordings and terminal history
 ## Limits
 
 - One backup may have at most 5 GB (one S3 upload). WRM reports an error above that.
-- Whoever controls the WRM server can stop new backups or write false ones, and can read the live database. The protection is about the copies that already exist. That backups stopped shows on the Security page, and administrators are notified after a failure; an attacker with full control of the server can suppress both, so also watch the bucket from outside.
+- Whoever controls the WRM server can stop new backups or write false ones, also with an old date in the path, and can read the live database. The protection is about the copies that already exist. That backups stopped shows on the Security page, and administrators are notified after a failure; an attacker with full control of the server can suppress both, so also watch the bucket from outside.
 - Object Lock is enforced by the storage provider. WRM checks that the bucket reports it, not how the provider implements it.

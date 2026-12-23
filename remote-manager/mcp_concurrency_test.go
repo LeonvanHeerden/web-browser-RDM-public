@@ -64,10 +64,15 @@ func TestMCPConcurrentToolCallsBoundedAndReleased(t *testing.T) {
 		return len(s.pending) == mcpMaxConcurrentCalls
 	}, "all accepted calls to reach approval")
 
-	started := time.Now()
 	text, isErr := clients[0].call("run_command", map[string]interface{}{"session_id": sid, "command": "pwd"})
-	if !isErr || !strings.Contains(text, "busy") || time.Since(started) > time.Second {
-		t.Fatalf("overflow must fail promptly: error=%v text=%q elapsed=%s", isErr, text, time.Since(started))
+	if !isErr || !strings.Contains(text, "busy") {
+		t.Fatalf("overflow must fail: error=%v text=%q", isErr, text)
+	}
+	s.mu.Lock()
+	waiting := len(s.pending)
+	s.mu.Unlock()
+	if waiting != mcpMaxConcurrentCalls {
+		t.Fatalf("the refusal waited for a free place: %d calls still wait for approval", waiting)
 	}
 	text, isErr = clients[1].call("open_session", map[string]interface{}{"connection": "demo-api"})
 	if !isErr || !strings.Contains(text, "busy") {

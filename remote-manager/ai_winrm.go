@@ -183,7 +183,10 @@ var aiWinReadDeny = []winReadRule{
 }
 
 func aiWinReadDenied(p string) string {
-	if len(p) < 2 || p[1] != ':' && p[0] != '\\' {
+	if len(p) > 1 && p[1] == ':' && !reWinPath.MatchString(p) {
+		p = p[2:] // C:name is a file of the folder that is open on C:
+	}
+	if !strings.HasPrefix(p, `\`) && !reWinPath.MatchString(p) {
 		p = `\` + p // a relative name
 	}
 	if strings.HasSuffix(strings.ToLower(p), ".pub") {

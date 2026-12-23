@@ -7,7 +7,7 @@ package main
 //   syslog    RFC 5424 messages over TLS (RFC 5425 octet-counted framing), optional client certificate
 //   jsonl     JSON lines appended to a file on the WRM host (rotated at 100 MB, 3 old files kept)
 //   splunk    Splunk HTTP Event Collector
-//   elastic   Elasticsearch / OpenSearch _bulk API
+//   elastic   Elasticsearch / OpenSearch _bulk API (siem_elastic.go: documents it does not take)
 //   sentinel  Microsoft Sentinel through the Azure Monitor Logs Ingestion API (Entra app)
 //   http      any HTTPS endpoint: a JSON array per batch, optional bearer token and HMAC signature
 //
@@ -352,20 +352,32 @@ func siemDeliverBatch(d *siemDest) (int, error) {
 	if n == 0 {
 		return 0, nil
 	}
+	parts := siemPartsOf(d)
+	batch = parts.open(batch)
+	var skipped []siemRow
 	if len(batch) > 0 {
 		evs := make([]map[string]interface{}, len(batch))
 		for i, r := range batch {
 			evs[i] = siemEvent(r)
 		}
-		if err := siemSend(d, batch, evs); err != nil {
+		err := siemSend(d, batch, evs)
+		var some *siemRefused
+		if errors.As(err, &some) {
+			skipped, err = parts.settle(batch, some)
+		}
+		if err != nil {
 			msg := truncateStr(redactText(err.Error()), 400)
 			db.Exec(`UPDATE siem_destinations SET failed=failed+1, last_error=?, last_error_at=? WHERE id=?`, msg, nowRFC(), d.ID)
 			d.LastError = msg
 			return 0, err
 		}
 	}
-	db.Exec(`UPDATE siem_destinations SET cursor=?, sent=sent+?, last_ok_at=?, last_error='' WHERE id=? AND cursor < ?`, last, len(batch), nowRFC(), d.ID, last)
+	if _, err := db.Exec(`UPDATE siem_destinations SET cursor=?, sent=sent+?, last_ok_at=?, last_error='' WHERE id=? AND cursor < ?`, last, parts.sent+len(batch)-len(skipped), nowRFC(), d.ID, last); err != nil {
+		return 0, err // the same entries come again
+	}
 	d.Cursor = last
+	siemForgetParts(d.ID)
+	siemReportSkipped(d, skipped, parts)
 	return n, nil
 }
 
@@ -497,17 +509,16 @@ func siemPost(d *siemDest, raw, ctype string, body []byte, headers map[string]st
 		return err
 	}
 	defer resp.Body.Close()
-	rb, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+	limit := int64(64 << 10)
+	if d.Kind == "elastic" {
+		limit = 8 << 20 // it has an answer for every document
+	}
+	rb, _ := io.ReadAll(io.LimitReader(resp.Body, limit))
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
 		return fmt.Errorf("HTTP %d: %s", resp.StatusCode, truncateStr(strings.TrimSpace(string(rb)), 200))
 	}
 	if d.Kind == "elastic" {
-		var res struct {
-			Errors bool `json:"errors"`
-		}
-		if json.Unmarshal(rb, &res) == nil && res.Errors {
-			return errors.New("Elasticsearch refused some documents (check the index and its mapping)")
-		}
+		return siemElasticAnswer(rb)
 	}
 	return nil
 }
@@ -604,19 +615,11 @@ func siemSendSyslog(d *siemDest, rows []siemRow, evs []map[string]interface{}) e
 	if err != nil {
 		return err
 	}
-	dialer := &net.Dialer{Timeout: 10 * time.Second}
-	ctx, cancel := context.WithTimeout(context.Background(), siemHTTPTimeout)
-	defer cancel()
-	raw, err := dialer.DialContext(ctx, "tcp", d.URL)
+	conn, err := siemSyslogDial(d.URL, tc)
 	if err != nil {
 		return err
 	}
-	conn := tls.Client(raw, tc)
 	defer conn.Close()
-	conn.SetDeadline(time.Now().Add(siemHTTPTimeout))
-	if err := conn.HandshakeContext(ctx); err != nil {
-		return err
-	}
 	var b bytes.Buffer
 	for i, r := range rows {
 		line := siemSyslogLine(d, r, evs[i])
@@ -625,7 +628,78 @@ func siemSendSyslog(d *siemDest, rows []siemRow, evs []map[string]interface{}) e
 		b.WriteString(line)
 	}
 	_, err = conn.Write(b.Bytes())
+	reset, err := siemSyslogTaken(conn, err)
+	if reset && siemSyslogWelcome(d.URL, tc) {
+		return nil // it only closes its connections with a reset, or this batch would be sent for ever
+	}
 	return err
+}
+
+func siemSyslogDial(addr string, tc *tls.Config) (*tls.Conn, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), siemHTTPTimeout)
+	defer cancel()
+	raw, err := (&net.Dialer{Timeout: 10 * time.Second}).DialContext(ctx, "tcp", addr)
+	if err != nil {
+		return nil, err
+	}
+	conn := tls.Client(raw, tc)
+	conn.SetDeadline(time.Now().Add(siemHTTPTimeout))
+	if err := conn.HandshakeContext(ctx); err != nil {
+		raw.Close()
+		return nil, err
+	}
+	return conn, nil
+}
+
+// siemSyslogWelcome reports whether the server keeps a connection that sends nothing. One that
+// refuses the client certificate ends it at once.
+func siemSyslogWelcome(addr string, tc *tls.Config) bool {
+	conn, err := siemSyslogDial(addr, tc)
+	if err != nil {
+		return false
+	}
+	defer conn.Close()
+	conn.SetReadDeadline(time.Now().Add(siemSyslogWait))
+	_, err = io.Copy(io.Discard, io.LimitReader(conn, 1<<20))
+	var ne net.Error
+	return errors.As(err, &ne) && ne.Timeout()
+}
+
+// siemSyslogWait is how long a server that says nothing is waited for (a variable for the tests).
+var siemSyslogWait = 3 * time.Second
+
+// siemSyslogTaken finds out whether the server refused what was just written. With TLS 1.3 the
+// handshake is over for WRM before the server has judged the client certificate, so the first
+// writes to a server that refuses it succeed; only reading shows its alert. Syslog has no answer
+// for a message that was taken: a server that closes the connection in order after WRM did, or
+// that says nothing, has it as far as anybody can know. reset: everything was sent and the server
+// then reset the connection. Either it refused the certificate and its alert was lost with the
+// data it left unread, or it always closes like that (siemSyslogWelcome tells).
+func siemSyslogTaken(conn *tls.Conn, err error) (reset bool, _ error) {
+	refused := func(err error) error {
+		return fmt.Errorf("the syslog server refused the connection or ended it too early; check the client certificate that it asks for: %w", err)
+	}
+	if err == nil {
+		err = conn.CloseWrite()
+	}
+	if err != nil {
+		return false, refused(err)
+	}
+	conn.SetReadDeadline(time.Now().Add(siemSyslogWait))
+	quiet := func(err error) bool {
+		var ne net.Error
+		return err == nil || err == io.EOF || errors.As(err, &ne) && ne.Timeout()
+	}
+	if _, err := io.Copy(io.Discard, io.LimitReader(conn, 1<<20)); !quiet(err) {
+		var oe *net.OpError
+		alert := errors.As(err, &oe) && oe.Op == "remote error"
+		return !alert, refused(err)
+	}
+	// Its end of the connection below TLS: a reset says that it left something unread.
+	if _, err := io.Copy(io.Discard, io.LimitReader(conn.NetConn(), 1<<20)); !quiet(err) {
+		return true, refused(err)
+	}
+	return false, nil
 }
 
 // ─── JSON lines file ─────────────────────────────────

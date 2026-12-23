@@ -114,7 +114,7 @@ func checkBackupTarget(r *http.Request, adminID int, s Storage) error {
 	if err != nil {
 		return err
 	}
-	auditLog(r, adminID, "backup.target_checked", s.Name, map[string]interface{}{"storage_id": s.ID, "deletable": st.Deletable, "object_lock": st.Lock})
+	auditLog(r, adminID, "backup.target_checked", s.Name, map[string]interface{}{"storage_id": s.ID, "deletable": st.Deletable, "object_lock": st.Lock, "overwrite": st.Overwrite})
 	return nil
 }
 
@@ -220,6 +220,7 @@ func saveBackupSettings(w http.ResponseWriter, r *http.Request, adminID int) {
 			fp := backupTargetPrint(target)
 			if b.TargetID != target.ID || b.Target != fp {
 				b.ProbeAt, b.Deletable, b.DeleteErr, b.Lock, b.LockMode, b.LockDays, b.LockErr = "", "", "", "", "", 0, ""
+				b.Overwrite, b.NoCondition = "", false
 			}
 			b.TargetID, b.Target = target.ID, fp
 		}
@@ -343,7 +344,7 @@ func backupAdminView() (map[string]interface{}, error) {
 		"estimate_bytes": lastSize * perDay * int64(settingInt("backup_lock_days")),
 		"checks":         backupPosture(levelIndex(securityLevel()) > 0, time.Now()),
 		"target": map[string]interface{}{"checked_at": st.ProbeAt, "deletable": st.Deletable, "delete_error": st.DeleteErr,
-			"lock": st.Lock, "lock_mode": st.LockMode, "lock_days": st.LockDays, "lock_error": st.LockErr},
+			"lock": st.Lock, "lock_mode": st.LockMode, "lock_days": st.LockDays, "lock_error": st.LockErr, "overwrite": st.Overwrite},
 		"report": map[string]interface{}{"set": st.ReportHash != "", "created_at": st.ReportAt, "created_by": st.ReportBy},
 	}
 	return view, nil

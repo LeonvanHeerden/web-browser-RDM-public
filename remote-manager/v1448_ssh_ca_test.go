@@ -732,10 +732,12 @@ func TestV1448SSHCARotationOverlapAndRetiredKey(t *testing.T) {
 		t.Fatalf("old key not trusted: %+v", k)
 	}
 	pub2, _ := testCARowKey(t, ca2.ID)
-	// A server that only knows CA1 refuses the new active CA2.
-	if _, err := dialSSH(c, nil); err == nil {
-		t.Fatal("CA2 certificate was accepted by a server trusting only CA1")
+	// A server that only knows CA1 refuses the certificate of CA2 and takes that of CA1.
+	cl, err = dialSSH(c, nil)
+	if err != nil {
+		t.Fatalf("server that knows only the old key: %v", err)
 	}
+	cl.Close()
 	// During the overlap, TrustedUserCAKeys has both keys and both work.
 	srv.setAuthorities(pub1, pub2)
 	cl, err = dialSSH(c, nil)
@@ -780,7 +782,8 @@ func TestV1448SSHCARotationOverlapAndRetiredKey(t *testing.T) {
 	}
 	cl.Close()
 
-	// KRL revokes CA1's issued serial range (serial 1 was issued by CA1).
+	// KRL revokes CA1's issued serial range (serial 1 before the rotation, 2 for the server that
+	// did not know CA2).
 	krl, err := buildSSHCAKRL()
 	if err != nil {
 		t.Fatal(err)
@@ -791,11 +794,10 @@ func TestV1448SSHCARotationOverlapAndRetiredKey(t *testing.T) {
 	if bytes.Contains(krl, pub2.Marshal()) {
 		t.Fatal("KRL revokes the active CA2 without any revoked serial")
 	}
-	// The KRL serial range is 1..1 (CA1 issued serial 1 before rotation):
-	// sub-section 0x21, string length 16, uint64 1, uint64 1.
-	rangeSub := []byte{0x21, 0, 0, 0, 16, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1}
+	// Sub-section 0x21, string length 16, uint64 1, uint64 2.
+	rangeSub := []byte{0x21, 0, 0, 0, 16, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 2}
 	if !bytes.Contains(krl, rangeSub) {
-		t.Fatal("KRL lacks the retired CA's 1..1 certificate serial range")
+		t.Fatal("KRL lacks the retired CA's 1..2 certificate serial range")
 	}
 }
 
@@ -937,22 +939,18 @@ func TestV1448SSHCAInstallHelper(t *testing.T) {
 	dropinPath := filepath.Join(root, "sshd_config.d", "50-wrm-ca.conf")
 	failFlag := filepath.Join(root, "sshd-fail")
 	reloadLog := filepath.Join(root, "reload.log")
-	sshdScript := filepath.Join(root, "fake-sshd.sh")
-	if err := os.WriteFile(sshdScript, []byte("#!/bin/sh\nif [ -f '"+failFlag+"' ]; then echo 'fake sshd: bad configuration' >&2; exit 1; fi\necho 'fake sshd -t ok'\n"), 0o700); err != nil {
-		t.Fatal(err)
-	}
 	reloadScript := filepath.Join(root, "fake-reload.sh")
 	if err := os.WriteFile(reloadScript, []byte("#!/bin/sh\necho reload >> '"+reloadLog+"'\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 
-	oldDir, oldPriv, oldTest, oldReload := sshCAInstallDir, sshCAInstallPrivilege, sshCAInstallSSHDTest, sshCAInstallSSHDReload
+	oldDir, oldPriv, oldSSHD, oldReload := sshCAInstallDir, sshCAInstallPrivilege, sshCAInstallSSHD, sshCAInstallSSHDReload
 	sshCAInstallDir = root
 	sshCAInstallPrivilege = "SU="
-	sshCAInstallSSHDTest = "sh " + sshdScript + " -t"
+	sshCAInstallSSHD = "sh " + fakeSSHD(t, root)
 	sshCAInstallSSHDReload = "sh " + reloadScript
 	t.Cleanup(func() {
-		sshCAInstallDir, sshCAInstallPrivilege, sshCAInstallSSHDTest, sshCAInstallSSHDReload = oldDir, oldPriv, oldTest, oldReload
+		sshCAInstallDir, sshCAInstallPrivilege, sshCAInstallSSHD, sshCAInstallSSHDReload = oldDir, oldPriv, oldSSHD, oldReload
 	})
 
 	// Preview shows the commands and changes nothing.
@@ -1033,18 +1031,12 @@ func TestV1448SSHCAInstallHelper(t *testing.T) {
 		t.Fatal(err)
 	}
 	sshCAInstallDir = root2
-	sshCAInstallSSHDTest = "sh " + sshdScript + " -t"
-	// Point the fake script at root2's fail flag through a second script.
-	sshdScript2 := filepath.Join(root2, "fake-sshd.sh")
-	if err := os.WriteFile(sshdScript2, []byte("#!/bin/sh\nif [ -f '"+failFlag2+"' ]; then echo 'fake sshd: bad configuration' >&2; exit 1; fi\necho ok\n"), 0o700); err != nil {
-		t.Fatal(err)
-	}
 	reloadLog2 := filepath.Join(root2, "reload.log")
 	reloadScript2 := filepath.Join(root2, "fake-reload.sh")
 	if err := os.WriteFile(reloadScript2, []byte("#!/bin/sh\necho reload >> '"+reloadLog2+"'\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	sshCAInstallSSHDTest = "sh " + sshdScript2 + " -t"
+	sshCAInstallSSHD = "sh " + fakeSSHD(t, root2)
 	sshCAInstallSSHDReload = "sh " + reloadScript2
 	if code := admin.jsonDo("POST", "/api/admin/ssh-ca/install", map[string]int{"conn_id": connID}, nil); code < 500 {
 		t.Fatalf("block mode failed install status: %d", code)
@@ -1060,7 +1052,7 @@ func TestV1448SSHCAInstallHelper(t *testing.T) {
 	}
 	cfgText, _ := os.ReadFile(cfg2)
 	if !strings.Contains(string(cfgText), "# BEGIN WRM SSH CA") || !strings.Contains(string(cfgText), "TrustedUserCAKeys "+filepath.Join(root2, "wrm_user_ca.pub")) ||
-		!strings.HasSuffix(string(cfgText), "# END WRM SSH CA\n") {
+		!strings.HasSuffix(string(cfgText), "# END WRM SSH CA\n"+origCfg2+"\n") {
 		t.Fatalf("sshd_config marked block:\n%s", cfgText)
 	}
 	if _, err := os.ReadFile(reloadLog2); err != nil {

@@ -512,6 +512,7 @@ func aiEventsSSE(w http.ResponseWriter, r *http.Request, s *aiSession) {
 
 func aiListSessions(where string, args []interface{}, limit int) []map[string]interface{} {
 	out := []map[string]interface{}{}
+	nodes := []string{}
 	rows, err := db.Query(`SELECT s.id, COALESCE(s.user_id,0), s.username, COALESCE(s.conn_id,0), s.conn_name, s.host, s.transport, s.provider_name, s.provider_kind,
 		s.model, s.mode, s.status, s.end_reason, s.started_at, s.ended_at, s.last_activity, s.requests, s.tool_calls, s.approvals, s.denials,
 		s.tokens_in, s.tokens_out, s.cost_usd, COALESCE(s.term_session_id,0), s.title, s.purpose, s.resumed_from, s.file_path, s.node
@@ -529,15 +530,18 @@ func aiListSessions(where string, args []interface{}, limit int) []map[string]in
 		if rows.Scan(&id, &uid, &user, &cid, &conn, &host, &tr, &pn, &pk, &model, &mode, &status, &reason, &st, &en, &la, &req, &tc, &ap, &dn, &ti, &to, &cost, &tid, &title, &purpose, &resumed, &filePath, &node) != nil {
 			continue
 		}
-		live := aiGet(id) != nil || status == "active" && runsAtNode(node)
-		if status == "active" && !live {
-			status = "ended"
-		}
+		nodes = append(nodes, node)
 		out = append(out, map[string]interface{}{"id": id, "user_id": uid, "user": user, "conn_id": cid, "connection": conn, "host": host,
 			"transport": tr, "provider": pn, "provider_kind": pk, "model": model, "mode": mode, "status": status, "end_reason": reason,
 			"started_at": st, "ended_at": en, "last_activity": la, "requests": req, "tool_calls": tc, "approvals": ap, "denials": dn,
-			"tokens_in": ti, "tokens_out": to, "cost_usd": cost, "recording_session": tid, "live": live,
+			"tokens_in": ti, "tokens_out": to, "cost_usd": cost, "recording_session": tid,
 			"title": title, "purpose": purpose, "resumed_from": resumed, "file_path": filePath})
+	}
+	for i, s := range out {
+		live := aiGet(s["id"].(int64)) != nil || s["status"] == "active" && runsAtNode(nodes[i])
+		if s["live"] = live; s["status"] == "active" && !live {
+			s["status"] = "ended"
+		}
 	}
 	return out
 }
@@ -742,12 +746,15 @@ func aiAdminSummary(w http.ResponseWriter) {
 			var name, last, profile string
 			var cost float64
 			if rows.Scan(&id, &name, &blocked, &profile, &n, &ti, &to, &cost, &last) == nil {
-				usage = append(usage, map[string]interface{}{"user_id": id, "user": name, "blocked": blocked == 1, "profile": profile, "effective_profile": aiProfileID(int(id)), "sessions": n,
+				usage = append(usage, map[string]interface{}{"user_id": id, "user": name, "blocked": blocked == 1, "profile": profile, "sessions": n,
 					"tokens_in": ti, "tokens_out": to, "cost_usd": cost, "last": last,
 					"active": ofUser[name]})
 			}
 		}
 		rows.Close()
+	}
+	for _, u := range usage {
+		u["effective_profile"] = aiProfileID(int(u["user_id"].(int64)))
 	}
 	rules := []map[string]string{}
 	for _, r := range aiDestructiveRules {

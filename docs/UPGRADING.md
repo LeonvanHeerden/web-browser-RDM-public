@@ -2,6 +2,23 @@
 
 In general: replace the executable, AppImage or container image and keep the database and the encryption key. Database changes are additive, so the previous version still starts on the database after an upgrade. The notes below list what changes per version, newest first; see also the [changelog](../CHANGELOG.md).
 
+## Upgrading from v14.57.0
+
+- **Database:** one new column (`scim_clients.provider_id`), no new settings. The previous version still starts on the new database.
+- **Encryption key:** WRM does not start without the key of its database, or with another one. It names the file it expects. If the key is lost for good, `wrm -new-encryption-key` starts over without the stored secrets. An `ENCRYPTION_KEY` that you set later, while the generated key file is still there, is ignored with a line in the log.
+- **One server per SQLite database:** the running WRM holds `<database>.lock`. A second one does not start.
+- **Session recording at Business and Enterprise:** a terminal, desktop or AI session whose recording cannot be written is refused. Watch the free space of the recordings folder or storage. A break-glass administrator gets in, with an alert.
+- **Auditors** only read; everything except their own account (sign-in, password, second factor, sessions, appearance, own requests and assistants) answers 403. Give people who need more another role.
+- **Just-in-time access:** requests that nobody decides expire after 7 days (older ones at the first check after the update). Addon apps, tunnels, chain discovery and the SSH CA now need access to a protected server too.
+- **SSH CA:** run the install helper again on servers where *Test login with WRM CA* fails: a block at the end of `sshd_config` below a `Match` line was never used. If your servers use `RevokedKeys`, download the KRL again; it now holds the retired CA keys. A server that knows none of several old keys sees up to six logins instead of one, which count towards `MaxAuthTries`.
+- **Provisioning (SCIM):** with several sign-in providers, choose once to which one a client belongs (*Directory sign-in*). Until then WRM refuses the first sign-in of its new accounts. The same holds when the chosen provider is off or removed.
+- **Backups to S3:** add the statement `OnlyNewObjects` from [the guide](DISASTER-RECOVERY.md) to the policy of the bucket. WRM itself no longer replaces an object.
+- **Assistants (MCP, AI):** more files that usually hold secrets need an approval. A recursive `grep` for `*.yml` runs without a question with `--exclude-dir=.config`; the refusal says what to add.
+- **Monitoring:** `/healthz` answers 503 while the disk of the database is full (new entry `disk`); `wrm -healthcheck` does not, so a container is not started again for it. Sign-in and saving answer 503 instead of 429, 400 or 500 while the database cannot be used.
+- **API clients:** unknown paths under `/api/auth/` answer 401 without a sign-in. The audit entry `ssh_ca.issue` has the new detail `ca_state`.
+- **Windows service:** `-install-service` refuses a data folder that belongs to another account. At the start WRM also warns when another account may read the data or owns it; only write access stops it (Business and Enterprise), as before.
+- **Rolling updates of a container with SQLite:** stop the old one first (Kubernetes: `strategy: Recreate`). The new one waits 10 seconds for the lock and then ends.
+
 ## Upgrading from v14.56.0
 
 - **Nothing changes for one server.** The new tables stay empty until `WRM_NODE` is set, and there are no new settings.
@@ -902,7 +919,7 @@ Replace the binary. The database gets a new table `bookmarks`; the previous bina
 
 Replace the binary. The database gets a new table `putty_sessions` and a column `connections.putty_session`; the previous binary still starts on it and ignores them.
 
-- **Import from PuTTY:** *Settings → Data → Import from PuTTY* reads a `.reg` export of your saved PuTTY sessions, with their proxies. See [Import from mRemoteNG, PuTTY and OpenSSH](../README.md#import-from-mremoteng-putty-and-openssh).
+- **Import from PuTTY:** *Settings → Data → Import from PuTTY* reads a `.reg` export of your saved PuTTY sessions, with their proxies. See [Import from mRemoteNG, PuTTY and OpenSSH](../README.md#import-from-other-tools).
 - mRemoteNG connections imported **before** v10.9.1 do not remember their *PuttySession*, and importing the file again skips them as existing: give them the proxy by hand (or through their folder's default proxy).
 
 ## Upgrading from v10.8.1
@@ -975,7 +992,7 @@ Replace the binary. The database gets a new table (`snippets`) and one new colum
 
 Replace the binary. The database gets a new table (`connection_tunnels`) and two new columns on `connections` (`jump_conn_id`, `web_path`); nothing else changes. To go back, run the v10.1 binary on the same database; it does not know these features (connections behind a jump host then try to connect directly, web interface connections cannot be opened, tunnels do not run).
 
-- New: [jump hosts](../README.md#jump-hosts-bastions), [SSH tunnels](../README.md#ssh-tunnels-port-forwarding), [web interface connections](../README.md#web-interfaces-http--https-connections) and [import from mRemoteNG / OpenSSH](../README.md#import-from-mremoteng-putty-and-openssh).
+- New: [jump hosts](../README.md#jump-hosts-bastions), [SSH tunnels](../README.md#ssh-tunnels-port-forwarding), [web interface connections](../README.md#web-interfaces-http--https-connections) and [import from mRemoteNG / OpenSSH](../README.md#import-from-other-tools).
 - **Tunnels are on by default for all users**, listening on `127.0.0.1` of the WRM machine only. Remote forwards (`-R`) and listening on network addresses are limited to administrators. Review *Admin panel → Security policies → SSH tunnels* — e.g. turn tunnels off (`WRM_TUNNELS_ENABLED=0`) or limit them to administrators if WRM runs on a shared server.
 - Jump hosts need `AllowTcpForwarding yes` on the bastion (the OpenSSH default), exactly like `ssh -J`.
 

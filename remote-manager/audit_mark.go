@@ -93,8 +93,8 @@ func auditExpiry(ctx context.Context, d dbHandle) string {
 	}
 	env, _ := settingEnv(key)
 	for _, v := range []string{stored, env} {
-		if v, err := validateSetting(spec, v); err == nil {
-			days, _ = strconv.Atoi(v)
+		if n, err := spec.number(v); err == nil {
+			days = n
 		}
 	}
 	return time.Now().UTC().AddDate(0, 0, -max(days, auditMinRetentionDays)).Format(time.RFC3339)

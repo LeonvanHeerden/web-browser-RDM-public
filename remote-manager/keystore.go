@@ -50,10 +50,38 @@ const (
 	wrappedKeyFormat = "wrm-wrapped-key-1"
 
 	// keyCheckSetting is the internal setting with the check value of the data key this
-	// database is encrypted with. It is written by -keystore-wrap, -rotate-encryption-key and
-	// a start with a key store; older installations have none and keep their old behaviour.
+	// database is encrypted with. Every start writes it as soon as the key opens all stored
+	// values (rememberDataKey); from then on a missing or another key stops the start.
 	keyCheckSetting = "encryption_key_check"
+	// keyIDSetting is written by a restore that does not have the key: the id of the key
+	// (encryptionKeyID) from the manifest of the backup. The first start with that key replaces
+	// it with the check value.
+	keyIDSetting  = "encryption_key_id"
+	keyCheckIsID  = "id:"
+	minKeyContent = 16 // characters in a key file
 )
+
+// storedKeyCheck returns what the database says about its key: the check value, "id:" and the
+// id of the key, or "" when it says nothing.
+func storedKeyCheck(ctx context.Context, d dbHandle) (string, error) {
+	check, err := readInternalSetting(ctx, d, keyCheckSetting)
+	if err != nil || check != "" {
+		return check, err
+	}
+	id, err := readInternalSetting(ctx, d, keyIDSetting)
+	if err != nil || id == "" {
+		return "", err
+	}
+	return keyCheckIsID + id, nil
+}
+
+// keyFits: key is the one that check names. Without a check every key does.
+func keyFits(check string, key []byte) bool {
+	if id, ok := strings.CutPrefix(check, keyCheckIsID); ok {
+		return id == encryptionKeyID(key)
+	}
+	return check == "" || check == keyCheckValue(key)
+}
 
 // keystoreEnvNames are the variables of the key store (all copied into a service, service.go).
 var keystoreEnvNames = []string{"WRM_KEYSTORE", "WRM_KEYSTORE_URL", "WRM_KEYSTORE_KEY", "WRM_KEYSTORE_WRAPPED_FILE", "WRM_KEYSTORE_CA_FILE",
@@ -350,7 +378,7 @@ func loadKeystoreKey(check string, o keyLoadOptions) (*dataKey, error) {
 		return nil, err
 	}
 	path := c.Wrapped
-	if check != "" && (w == nil || w.KeyCheck != check) {
+	if check != "" && !strings.HasPrefix(check, keyCheckIsID) && (w == nil || w.KeyCheck != check) {
 		pending := followLink(c.Wrapped) + keyFileNextSuffix
 		if next, nerr := readWrappedKey(pending); nerr == nil && next.KeyCheck == check {
 			w, path = next, pending
@@ -364,6 +392,9 @@ func loadKeystoreKey(check string, o keyLoadOptions) (*dataKey, error) {
 	key, err := c.unwrap(w, max(o.attempts, 1))
 	if err != nil {
 		return nil, fmt.Errorf("the key store did not unwrap %s: %w", path, err)
+	}
+	if !keyFits(check, key) {
+		return nil, keyMismatchError(path, check)
 	}
 	k := &dataKey{Key: key, Kind: keyKindKeystore, Path: c.Wrapped, Source: c.describe()}
 	if path != c.Wrapped && !o.readOnly {
@@ -380,7 +411,11 @@ func readPlainKey(path string, decode bool) (*dataKey, error) {
 		if os.IsNotExist(err) {
 			return nil, nil
 		}
-		return nil, fmt.Errorf("cannot read encryption key file %s: %v", path, err)
+		hint := ""
+		if errors.Is(err, os.ErrPermission) {
+			hint = " (it must belong to the account WRM runs as)"
+		}
+		return nil, fmt.Errorf("cannot read encryption key file %s: %v%s", path, err, hint)
 	}
 	content := raw
 	if decode {
@@ -388,7 +423,7 @@ func readPlainKey(path string, decode bool) (*dataKey, error) {
 			return nil, fmt.Errorf("cannot decrypt encryption key file %s: %v (a key protected with ENCRYPTION_KEY_DPAPI=1 can only be read on the machine that created it)", path, err)
 		}
 	}
-	if len(strings.TrimSpace(string(content))) < 16 {
+	if len(strings.TrimSpace(string(content))) < minKeyContent {
 		return nil, nil
 	}
 	return &dataKey{Key: keyFromFileContent(content), Kind: keyKindFile, Path: path, Source: "file " + path, protected: !slices.Equal(content, raw)}, nil
@@ -423,7 +458,7 @@ func findGeneratedKey(check string, o keyLoadOptions) (*dataKey, error) {
 			if firstErr == nil {
 				firstErr = err
 			}
-		case k != nil && (check == "" || keyCheckValue(k.Key) == check):
+		case k != nil && keyFits(check, k.Key):
 			return k, nil
 		case k != nil && mismatch == "":
 			mismatch = p
@@ -450,7 +485,7 @@ func findGeneratedKey(check string, o keyLoadOptions) (*dataKey, error) {
 // yet moved to its place, and moves it there.
 func pendingPlainKey(path string, decode bool, check string, o keyLoadOptions) *dataKey {
 	k, err := readPlainKey(followLink(path)+keyFileNextSuffix, decode)
-	if err != nil || k == nil || keyCheckValue(k.Key) != check {
+	if err != nil || k == nil || !keyFits(check, k.Key) {
 		return nil
 	}
 	k.Path, k.Source = path, "file "+path
@@ -463,14 +498,14 @@ func pendingPlainKey(path string, decode bool, check string, o keyLoadOptions) *
 func loadPlainKey(check string, o keyLoadOptions) (*dataKey, error) {
 	if v := os.Getenv("ENCRYPTION_KEY"); v != "" {
 		k := &dataKey{Key: legacyDeriveKey(v), Kind: keyKindEnvironment, Source: "environment (ENCRYPTION_KEY)"}
-		if check == "" || keyCheckValue(k.Key) == check {
+		if keyFits(check, k.Key) {
 			return k, nil
 		}
 		// After a rotation the key is a file: WRM cannot change its own environment.
 		rotated, err := findGeneratedKey(check, o)
 		if err == nil && rotated != nil {
 			if !o.readOnly {
-				log.Printf("WARNING: ENCRYPTION_KEY holds an earlier key of this database and is ignored; the current key is in %s. Remove ENCRYPTION_KEY from the environment.", rotated.Path)
+				log.Printf("WARNING: ENCRYPTION_KEY is not the key of this database (an earlier one, or one that was set later) and is ignored; the key is in %s. Remove ENCRYPTION_KEY from the environment.", rotated.Path)
 			}
 			return rotated, nil
 		}
@@ -478,7 +513,7 @@ func loadPlainKey(check string, o keyLoadOptions) (*dataKey, error) {
 	}
 	if p := os.Getenv("ENCRYPTION_KEY_FILE"); p != "" {
 		k, err := readPlainKey(p, false)
-		if k != nil && (check == "" || keyCheckValue(k.Key) == check) {
+		if k != nil && keyFits(check, k.Key) {
 			return k, nil
 		}
 		if check != "" {
@@ -498,7 +533,7 @@ func loadPlainKey(check string, o keyLoadOptions) (*dataKey, error) {
 	if k != nil || err != nil {
 		return k, err
 	}
-	// No key anywhere. A new one is right only for a database without encrypted values.
+	// No key anywhere. The caller decides whether a new one is right (missingKeyError).
 	if _, err := os.Stat(wrappedKeyPath()); err == nil {
 		return nil, fmt.Errorf("the encryption key is wrapped by a key store (%s), but WRM_KEYSTORE is not set; set the WRM_KEYSTORE variables again", wrappedKeyPath())
 	}
@@ -512,7 +547,7 @@ func loadPlainKey(check string, o keyLoadOptions) (*dataKey, error) {
 func keyMismatchError(where, check string) error {
 	msg := "the key in " + where + " is not the key this database is encrypted with"
 	if where == "" {
-		msg = "the key this database is encrypted with was not found"
+		msg = "the key this database is encrypted with was not found; " + keyPlacesText()
 	}
 	if !keystoreEnabled() {
 		if _, err := os.Stat(wrappedKeyPath()); err == nil {
@@ -521,8 +556,92 @@ func keyMismatchError(where, check string) error {
 	}
 	if p := keptKeyFile(check); p != "" {
 		msg += "; the matching key is the earlier key kept in " + p + " (a restored backup from before a rotation needs it)"
+	} else {
+		msg += ". " + lostKeyText
 	}
 	return errors.New(msg)
+}
+
+// lostKeyText names the only way on when there is no copy of the key any more.
+const lostKeyText = "If that key is lost for good, wrm -new-encryption-key starts over with another key; the stored passwords and keys are lost then"
+
+// keyPlacesText says where WRM expects the key file of this database.
+func keyPlacesText() string {
+	paths := generatedKeyCandidates(resolveDBPath())
+	where := paths[0]
+	if !systemServiceActive() {
+		where = restoreKeyPath(resolveDBPath()) // of a service, when the command runs on its data
+	}
+	text := "put your copy of it in " + where + " (owned by the account WRM runs as), or name it with ENCRYPTION_KEY_FILE or ENCRYPTION_KEY"
+	for _, p := range paths {
+		if fi, err := os.Stat(p); err == nil && !fi.IsDir() { // #nosec G703 -- key places of this installation
+			if k, err := readPlainKey(p, true); err == nil && k == nil {
+				text += fmt.Sprintf("; the file %s is there but holds no key (%d bytes), WRM does not overwrite it", p, fi.Size())
+			}
+		}
+	}
+	return text
+}
+
+// missingKeyError: no key was found. A new one is right only for a database that holds nothing
+// encrypted with another. The public default key of old versions is known (migrateStoredSecrets).
+func missingKeyError(ctx context.Context, d dbHandle) error {
+	nobody := make([]byte, 32)
+	if _, err := rand.Read(nobody); err != nil {
+		return err
+	}
+	walk := newSecretWalk(nobody, nil)
+	if err := walk.database(ctx, d); err != nil {
+		return err
+	}
+	if n := walk.unreadableCount(); n > 0 {
+		return fmt.Errorf("the database holds %d encrypted value(s), but their key was not found; %s. %s", n, keyPlacesText(), lostKeyText)
+	}
+	return nil
+}
+
+// rememberDataKey stores the check value of the key once it is certain that it belongs to this
+// database, so that a missing or another key stops a later start instead of mixing the values
+// of two keys. A key that opens only some of the values has a history nobody can clear up here:
+// WRM starts and warns, as before.
+func rememberDataKey(ctx context.Context, d dbHandle, check string, k *dataKey) error {
+	if check != "" && !strings.HasPrefix(check, keyCheckIsID) {
+		return nil
+	}
+	if check == "" {
+		walk := newSecretWalk(k.Key, nil)
+		strict := k.Kind == keyKindKeystore || clusterOn()
+		walk.firstOnly = strict
+		if err := walk.database(ctx, d); err != nil {
+			if strict {
+				return err
+			}
+			// A damaged table must not stop a WRM that ran with it: the next start tries again.
+			log.Printf("WARNING: WRM could not check whether the encryption key belongs to this database: %v", err)
+			return nil
+		}
+		lost := walk.unreadableCount()
+		if walk.readable == 0 && lost > 0 {
+			// Not one value: another key, unless the audit log says that it was in use here.
+			used := false
+			if m, err := readAuditMark(ctx, d); err != nil {
+				return err
+			} else if !strict {
+				used = m == nil || m.signedBy(auditChainKeyOf(k.Key), nil)
+			}
+			if !used {
+				return fmt.Errorf("the key from %s does not open any of the %d encrypted value(s) of this database: it is the key of another one. Put the right key there. %s", k.Source, lost, lostKeyText)
+			}
+		}
+		if lost > 0 && !strict {
+			return nil
+		}
+	}
+	if err := writeInternalSetting(ctx, d, keyCheckSetting, keyCheckValue(k.Key)); err != nil {
+		return err
+	}
+	_, err := d.ExecContext(ctx, `DELETE FROM app_settings WHERE key=?`, "_"+keyIDSetting)
+	return err
 }
 
 // plainKeyLeftovers lists the places that still hold key unwrapped although a key store is used.
@@ -556,7 +675,8 @@ func keystoreInUse() bool { return currentDataKey != nil && currentDataKey.Kind 
 
 // startEncryptionKey loads or creates the data key at start. Every error means "do not start".
 func startEncryptionKey() error {
-	check, err := readInternalSetting(context.Background(), db, keyCheckSetting)
+	ctx := context.Background()
+	check, err := storedKeyCheck(ctx, db)
 	if err != nil {
 		return err
 	}
@@ -565,21 +685,15 @@ func startEncryptionKey() error {
 		return err
 	}
 	if k == nil {
+		if err := missingKeyError(ctx, db); err != nil {
+			return err
+		}
 		if k, err = generateDataKeyFile(); err != nil {
 			return err
 		}
 	}
-	if k.Kind == keyKindKeystore || clusterOn() {
-		if check == "" {
-			// First start with the key store, or with other nodes: the key must open this database.
-			// From then on a node with another key does not start.
-			if err := keyOpensDatabase(context.Background(), db, k.Key); err != nil {
-				return fmt.Errorf("the key in %s: %w", k.Path, err)
-			}
-			if err := setInternal(keyCheckSetting, keyCheckValue(k.Key)); err != nil {
-				return err
-			}
-		}
+	if err := rememberDataKey(ctx, db, check, k); err != nil {
+		return err
 	}
 	if k.Kind == keyKindKeystore {
 		if left := plainKeyLeftovers(k.Key); len(left) > 0 {
@@ -608,7 +722,20 @@ func generateDataKeyFile() (*dataKey, error) {
 			return nil, fmt.Errorf("cannot create the encryption key directory %s: %v", filepath.Dir(keyPath), err)
 		}
 	}
-	if err := os.WriteFile(keyPath, data, 0o600); err != nil { // #nosec G703 -- key next to the database or in the service data directory
+	if _, err := os.Lstat(keyPath); err == nil { // #nosec G703 -- key next to the database or in the service data directory
+		return nil, fmt.Errorf("the encryption key file %s is there but holds no key, and WRM does not overwrite it. Put your copy of the key there. If there never was one (nothing in this database is encrypted), delete the file and start WRM again", keyPath)
+	}
+	// Complete and durable before it gets its name: an empty key file would stop the next start.
+	like := resolveDBPath()
+	if runtime.GOOS == "windows" {
+		like = "" // the access list comes from the directory
+	}
+	next := keyPath + ".tmp"
+	if err = writeNewKeyFile(next, data, like); err == nil {
+		err = replaceFile(next, keyPath)
+	}
+	if err != nil {
+		os.Remove(next) // #nosec G703 -- file written above
 		return nil, fmt.Errorf("cannot write encryption key file %s: %v (set ENCRYPTION_KEY instead)", keyPath, err)
 	}
 	if systemService {
@@ -639,7 +766,7 @@ func keystoreWrapCLI(out io.Writer) error {
 	check := ""
 	if d, err = openToolDB(context.Background(), false); err == nil {
 		defer d.Close()
-		if check, err = readInternalSetting(context.Background(), d, keyCheckSetting); err != nil {
+		if check, err = storedKeyCheck(context.Background(), d); err != nil {
 			return err
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
@@ -679,7 +806,7 @@ func keystoreWrapCLI(out io.Writer) error {
 		os.Remove(next) // #nosec G703 -- file written above
 		return err
 	}
-	if d != nil && check == "" {
+	if d != nil && (check == "" || strings.HasPrefix(check, keyCheckIsID)) {
 		// From now on a start without the key store finds out that a key is missing instead of
 		// creating a new one.
 		if err := writeInternalSetting(context.Background(), d, keyCheckSetting, keyCheckValue(key)); err != nil {

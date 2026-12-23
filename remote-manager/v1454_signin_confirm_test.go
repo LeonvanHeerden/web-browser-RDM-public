@@ -61,7 +61,7 @@ func TestV1454StepUpGuessesCount(t *testing.T) {
 			t.Fatalf("the other account after guess %d: %d", i, code)
 		}
 	}
-	if code := victim.jsonDo("GET", "/api/me", nil, nil); code != 401 {
+	if code := victim.jsonDo("GET", "/api/auth/me", nil, nil); code != 401 {
 		t.Fatalf("the session after five wrong passwords: %d", code)
 	}
 	if fails, locked := v1454Lock(t, victim.userID); locked || fails != 0 {
@@ -81,7 +81,7 @@ func TestV1454StepUpCodeGuessesCount(t *testing.T) {
 			t.Fatalf("code guess %d: %d", i+1, code)
 		}
 	}
-	if code := c.jsonDo("GET", "/api/me", nil, nil); code != 401 {
+	if code := c.jsonDo("GET", "/api/auth/me", nil, nil); code != 401 {
 		t.Fatalf("the session after three wrong codes: %d", code)
 	}
 }

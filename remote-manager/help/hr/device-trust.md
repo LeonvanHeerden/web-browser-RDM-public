@@ -42,7 +42,7 @@ Okta, Keycloak, ADFS i drugi dobivaju vrijednosti kao `acr_values`. Podesi pruž
 
 ## Umjesto toga zero-trust proxy
 Stavi WRM iza pristupnog proxyja koji provjerava stanje uređaja prije nego što ijedan zahtjev stigne do WRM-a (npr. Cloudflare Access s pravilima o stanju uređaja ili drugi proxy svjestan identiteta):
-- postavi **način pristupa** na `proxy` u **Postavke → Politike** i navedi adrese proxyja u `WRM_TRUSTED_PROXIES`, tako da WRM prihvaća zahtjeve samo od njega;
+- postavi **način pristupa** na `proxy` u **Administracija → Sigurnosna pravila** i navedi adrese proxyja u `WRM_TRUSTED_PROXIES`, tako da WRM prihvaća zahtjeve samo od njega;
 - za Cloudflare Access postavi i `cf_access_team_domain` i `cf_access_aud`, tako da WRM na svakom zahtjevu provjerava `Cf-Access-Jwt-Assertion`.
 
 ## Stanje sigurnosti

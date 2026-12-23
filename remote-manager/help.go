@@ -371,7 +371,9 @@ func helpAIAllowed(userID int) (bool, string) {
 	case "assistant":
 		return aiUserAllowed(userID)
 	default:
-		if userRole(userID) == "" || !(v == "all" || (v == "admins" && isAdminUser(userID))) {
+		if role := userRole(userID); role == userRoleAuditor {
+			return false, "security auditors cannot use the AI assistant"
+		} else if role == "" || !(v == "all" || (v == "admins" && isAdminUser(userID))) {
 			return false, "the help AI is limited to administrators"
 		}
 	}

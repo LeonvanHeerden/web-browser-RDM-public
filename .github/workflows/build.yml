@@ -18,7 +18,7 @@ permissions:
 
 env:
   # Version for branch builds. Tag builds use the tag name (e.g. v10.10.0) as version and in file names.
-  APP_VERSION: v14.57.0
+  APP_VERSION: v14.58.0
   GH_TOKEN: ${{ github.token }}
 
 jobs:
@@ -69,11 +69,12 @@ jobs:
         working-directory: remote-manager
         run: go test -race -count=1 -timeout 45m ./...
 
-      - name: Web UI syntax, translations and Git Simple / AI regressions
+      - name: Web UI syntax, translations, links of the documents and Git Simple / AI regressions
         run: |
           python3 tools/test-medium-wrapper.py
           node tools/check-ui.js
-          node --test tools/test-git-simple.js tools/test-ai-events.js tools/test-ai-rail.js tools/test-activity-center.js tools/test-home.js tools/test-simple-mode.js tools/test-git-confidence.js tools/test-addon-health.js tools/test-bitwarden-runtime.js tools/test-conn-diag.js tools/test-admin-diag.js tools/test-nodes.js tools/test-palette-windows.js tools/test-appimage.js tools/test-workspace-context.js tools/test-git-client.js tools/test-monitoring.js tools/test-addon-bridge.js tools/test-addon-host-bridge.js tools/test-mcp-server-select.js tools/test-ui-actions.js tools/test-mcpb-restart.js tools/test-clipboard.js tools/test-serial.js tools/test-wiki.js
+          node tools/check-links.js
+          node --test tools/test-git-simple.js tools/test-ai-events.js tools/test-ai-rail.js tools/test-activity-center.js tools/test-home.js tools/test-simple-mode.js tools/test-git-confidence.js tools/test-addon-health.js tools/test-bitwarden-runtime.js tools/test-conn-diag.js tools/test-admin-diag.js tools/test-nodes.js tools/test-palette-windows.js tools/test-appimage.js tools/test-workspace-context.js tools/test-git-client.js tools/test-monitoring.js tools/test-addon-bridge.js tools/test-addon-host-bridge.js tools/test-mcp-server-select.js tools/test-ui-actions.js tools/test-mcpb-restart.js tools/test-clipboard.js tools/test-serial.js tools/test-wiki.js tools/test-help-lists.js
 
   # The same Go tests on PostgreSQL (DB_URL): the oldest supported and the newest major version.
   # The tests reach the server through its Unix socket, as an account without special rights that
@@ -380,10 +381,16 @@ jobs:
           echo "image=${IMAGE}" >> "$GITHUB_OUTPUT"
           echo "${GH_TOKEN}" | docker login ghcr.io -u "${GITHUB_ACTOR}" --password-stdin
           docker buildx create --use --name wrm-builder >/dev/null 2>&1 || docker buildx use wrm-builder
+          # Not over the image of a newer version, when this run was repeated later (see publish).
+          tags=(-t "${IMAGE}:${GITHUB_REF_NAME}")
+          current=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name) || current=""
+          if [ "$(printf '%s\n' "$current" "$GITHUB_REF_NAME" | sort -V | tail -n 1)" = "$GITHUB_REF_NAME" ]; then
+            tags+=(-t "${IMAGE}:latest")
+          fi
           docker buildx build --push --sbom=true \
             --build-arg BASE_REGISTRY=mirror.gcr.io/library \
             --build-arg VERSION="${GITHUB_REF_NAME}" \
-            -t "${IMAGE}:${GITHUB_REF_NAME}" -t "${IMAGE}:latest" .
+            "${tags[@]}" .
           DIGEST=$(docker buildx imagetools inspect "${IMAGE}:${GITHUB_REF_NAME}" --format '{{.Manifest.Digest}}')
           if [[ ! "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]; then
             echo "::error::Unexpected image digest: ${DIGEST}"; exit 1
@@ -605,7 +612,13 @@ jobs:
           if ! grep -qx 'container-digest.txt' <<<"$assets"; then
             echo "::error::The release has no container-digest.txt; refusing to publish"; exit 1
           fi
-          gh release edit "${GITHUB_REF_NAME}" --repo "$GITHUB_REPOSITORY" --draft=false --latest
+          # A run that was repeated can finish after the one of a newer version. "Latest" is what
+          # self-update offers, so it must not go back.
+          current=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name) || current=""
+          newest=$(printf '%s\n' "$current" "$GITHUB_REF_NAME" | sort -V | tail -n 1)
+          latest=true
+          [ "$newest" = "$GITHUB_REF_NAME" ] || latest=false
+          gh release edit "${GITHUB_REF_NAME}" --repo "$GITHUB_REPOSITORY" --draft=false --latest="$latest"
 
   # ─────────────────────────────────────────────
   #  MCP Registry: start mcp-registry.yml for the new release (GitHub OIDC, no stored secret)

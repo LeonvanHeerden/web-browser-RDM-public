@@ -94,6 +94,7 @@ func TestV1454FilesChildCommandEverywhere(t *testing.T) {
 		"service_unix.go os.Environ":       "execBinary",
 		"service.go os.Environ":            "reads WRM_* for the service file, starts nothing",
 		"rotation_list.go os.Environ":      "lists the names of secrets, starts nothing",
+		"env_names.go os.Environ":          "lists unknown names, starts nothing",
 	}
 	files, err := filepath.Glob("*.go")
 	if err != nil || len(files) < 100 {
