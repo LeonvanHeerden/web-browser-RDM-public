@@ -10,6 +10,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"os/exec"
@@ -588,5 +589,176 @@ func TestV1454ReviewComposeGuacd(t *testing.T) {
 	out, err := exec.Command(sh, "-c", script).CombinedOutput()
 	if got := strings.TrimSpace(string(out)); err != nil || got != filepath.Join(tmp, "wrm-drive-left") {
 		t.Errorf("folders to remove: %s (%v)", got, err)
+	}
+}
+
+// The page of an addon panel is sandboxed: the browser asks for its style sheets, scripts and
+// pictures without the cookie and as another site. They come from an address with a token.
+func TestV1454ReviewAddonPanelFiles(t *testing.T) {
+	srv := newTestServer(t)
+	admin := newTestUser(t, srv, "f54r-panel", true)
+	files := map[string]string{"panel.html": `<link rel="stylesheet" href="css/a.css"><script src="a.mjs" type="module"></script>`,
+		"css/a.css": "p{}", "a.mjs": "1", "a.svg": "<svg/>", "theme.css": ":root{}"}
+	for _, id := range []string{"f54r.one", "f54r.two"} {
+		files["addon.json"] = addonDemoManifest(id)
+		if r := addonPost(admin, "/api/addons/install", addonZip(t, files)); r.Code != 200 {
+			t.Fatal(r.Raw)
+		}
+		defer addonRemoveCore(admin.userID, id)
+		addonReq(admin, "POST", "/api/addons/"+id+"/enable", "")
+	}
+	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	get := func(u, origin string, cookies []*http.Cookie) *http.Response {
+		t.Helper()
+		req, err := http.NewRequest("GET", u, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, c := range cookies {
+			req.AddCookie(c)
+		}
+		if origin != "" {
+			req.Header.Set("Origin", origin)
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		return resp
+	}
+	cookies := []*http.Cookie{admin.cookie}
+	r := get(srv.URL+"/api/addons/f54r.one/asset/panel.html?instance=7", "", cookies)
+	page, err := r.Location()
+	if r.StatusCode != http.StatusFound || err != nil || !strings.HasPrefix(page.Path, addonPanelPath) || page.RawQuery != "instance=7" {
+		t.Fatalf("panel: %d %v", r.StatusCode, page)
+	}
+	page.RawQuery = ""
+	at := func(rel string) string { u, _ := page.Parse(rel); return u.String() }
+	head := func(r *http.Response, k string) string { return r.Header.Get(k) }
+	if r = get(page.String(), "", nil); r.StatusCode != 200 || !strings.HasPrefix(head(r, "Content-Security-Policy"), "sandbox") || head(r, "X-Frame-Options") != "SAMEORIGIN" {
+		t.Errorf("page: %d %v", r.StatusCode, r.Header)
+	}
+	for _, rel := range []string{"css/a.css", "a.mjs", "a.svg"} {
+		r = get(at(rel), "null", nil)
+		if r.StatusCode != 200 || head(r, "Cross-Origin-Resource-Policy") != "cross-origin" || head(r, "Access-Control-Allow-Origin") != "null" || !strings.HasPrefix(head(r, "Content-Security-Policy"), "sandbox") {
+			t.Errorf("%s: %d %v", rel, r.StatusCode, r.Header)
+		}
+	}
+	// Other sites get no permission to read, even with the address.
+	if r = get(at("a.mjs"), "https://example.com", nil); head(r, "Access-Control-Allow-Origin") != "" || head(r, "Access-Control-Allow-Credentials") != "" {
+		t.Errorf("another site may read: %v", r.Header)
+	}
+	// Without the token nothing changes: the cookie is needed, and only WRM's pages may load it.
+	if r = get(srv.URL+"/api/addons/f54r.one/asset/a.mjs", "null", nil); r.StatusCode != 401 {
+		t.Errorf("without a cookie: %d", r.StatusCode)
+	}
+	if r = get(srv.URL+"/api/addons/f54r.one/asset/a.mjs", "", cookies); r.StatusCode != 200 || head(r, "Cross-Origin-Resource-Policy") != "same-origin" {
+		t.Errorf("for WRM's own pages: %d %v", r.StatusCode, r.Header)
+	}
+	// The token is for one addon, user and session.
+	p := page.String()
+	token := strings.Split(strings.TrimPrefix(page.Path, addonPanelPath), "/")[0]
+	part := strings.SplitN(token, ".", 3)
+	for name, u := range map[string]string{
+		"another addon":    strings.Replace(p, "/f54r.one/", "/f54r.two/", 1),
+		"a personal addon": strings.Replace(p, "/f54r.one/", "/~f54r.one/", 1),
+		"another user":     strings.Replace(p, "/"+part[0]+".", "/1"+part[0]+".", 1),
+		"another session":  strings.Replace(p, "."+part[1]+".", ".1"+part[1]+".", 1),
+		"no signature":     strings.Replace(p, "."+part[2], ".", 1),
+		"no token":         srv.URL + addonPanelPath,
+		"no file":          strings.Split(p, "/panel.html")[0],
+	} {
+		if r = get(u, "", nil); r.StatusCode == 200 {
+			t.Errorf("%s: %d", name, r.StatusCode)
+		}
+	}
+	lock := getSetting("screen_lock_mode")
+	setSetting("screen_lock_mode", "server")
+	t.Cleanup(func() { setSetting("screen_lock_mode", lock) })
+	db.Exec(`UPDATE auth_sessions SET locked_at=? WHERE id=?`, nowRFC(), part[1])
+	if r = get(at("a.mjs"), "", nil); screenLockMode() == "server" && r.StatusCode != 401 {
+		t.Errorf("locked screen: %d", r.StatusCode)
+	}
+	db.Exec(`UPDATE auth_sessions SET locked_at='' WHERE id=?`, part[1])
+	addonReq(admin, "POST", "/api/addons/f54r.one/disable", "")
+	if r = get(at("a.mjs"), "", nil); r.StatusCode != 404 {
+		t.Errorf("disabled addon: %d", r.StatusCode)
+	}
+	addonReq(admin, "POST", "/api/addons/f54r.one/enable", "")
+	if r = get(at("a.mjs"), "", nil); r.StatusCode != 200 {
+		t.Errorf("enabled again: %d", r.StatusCode)
+	}
+	addonReq(admin, "POST", "/api/auth/logout", "")
+	if r = get(at("a.mjs"), "", nil); r.StatusCode != 401 {
+		t.Errorf("after signing out: %d", r.StatusCode)
+	}
+}
+
+// "<id>.old" is the id of another addon, not a place for temporary files.
+func TestV1454ReviewAddonNamedOld(t *testing.T) {
+	admin := newTestUser(t, newTestServer(t), "f54r-old", true)
+	install := func(id string) {
+		t.Helper()
+		if r := addonPost(admin, "/api/addons/install", addonV2Zip(t, id, "1.0.0", "")); r.Code != 200 {
+			t.Fatal(r.Raw)
+		}
+	}
+	draft := func(id string) {
+		t.Helper()
+		if _, err := addonDraftSave(context.Background(), id, map[string]string{"addon.json": addonV2Manifest(id, "1.0.0", ""), "panel.html": addonV2Panel, "ocean.css": ":root{}"}, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, id := range []string{"f54r.x.old", "f54r.x", "f54r.x"} { // the last one is an update
+		install(id)
+		draft(id)
+	}
+	for _, id := range []string{"f54r.x.old", "f54r.x"} {
+		defer addonRemoveCore(admin.userID, id)
+		defer addonDraftRemove(id)
+		for _, dir := range []string{addonDir(id), addonDraftDir(id)} {
+			if _, err := os.Stat(filepath.Join(dir, "addon.json")); err != nil {
+				t.Errorf("the files of %s are gone: %v", id, err)
+			}
+			if _, err := os.Stat(addonScratchDir(dir)); err == nil || addonIDPattern.MatchString(filepath.Base(addonScratchDir(dir))) {
+				t.Errorf("scratch folder %s", addonScratchDir(dir))
+			}
+		}
+	}
+}
+
+func TestV1454ReviewPostureRDPCertificates(t *testing.T) {
+	u := newTestUser(t, newTestServer(t), "f54r-posture", true)
+	level := getSetting("security_level")
+	t.Cleanup(func() { setSetting("security_level", level) })
+	check := func(l string) postureCheck {
+		t.Helper()
+		setSetting("security_level", l)
+		req := httptest.NewRequest("GET", "/api/admin/security", nil)
+		for _, c := range securityPosture(req)["checks"].([]postureCheck) {
+			if c.ID == "rdp_any_cert" {
+				return c
+			}
+		}
+		t.Fatalf("no item at %s", l)
+		return postureCheck{}
+	}
+	before := check("business").Count
+	id := v1454RDPConn(t, u, "rdp.example.com", map[string]string{"ignore_cert": "false"})
+	if n := check("business").Count; n != before {
+		t.Errorf("a checked connection counts: %d, before %d", n, before)
+	}
+	for i, opts := range []string{"", `{"ignore_cert":"true"}`, `{"ignore_cert":"false","security":"rdp"}`} {
+		db.Exec(`UPDATE connections SET options=? WHERE id=?`, opts, id)
+		for l, want := range map[string]string{"home": "info", "business": "warn", "enterprise": "warn"} {
+			if c := check(l); c.Count != before+1 || c.Status != want {
+				t.Errorf("options %d at %s: %+v, want %d and %s", i, l, c, before+1, want)
+			}
+		}
+	}
+	db.Exec(`UPDATE connections SET options='{"ignore_cert":"false"}' WHERE id=?`, id)
+	if c := check("business"); before == 0 && c.Status != "ok" {
+		t.Errorf("nothing to report: %+v", c)
 	}
 }

@@ -164,6 +164,13 @@ func securityPosture(r *http.Request) map[string]interface{} {
 		checks = append(checks, postureCheck{ID: "winrm_insecure", Kind: "check", Status: st, Count: n, Value: strconv.Itoa(domain)})
 	}
 
+	// RDP connections that send the password to whoever answers.
+	rdp := postureCheck{ID: "rdp_any_cert", Kind: "check", Status: "ok", Count: rdpConnectionsUnchecked()}
+	if rdp.Count > 0 {
+		rdp.Status = map[bool]string{true: "warn", false: "info"}[li >= levelIndex("business")]
+	}
+	checks = append(checks, rdp)
+
 	// Just-in-time access: on Business and Enterprise production-tagged connections should
 	// be covered by an access rule (plan A1).
 	if strict {

@@ -415,6 +415,7 @@ func newRouter() http.Handler {
 	mux.HandleFunc("/api/monitoring/", apiMonitoringHandler)
 	mux.HandleFunc("/api/addons", apiAddonsHandler)
 	mux.HandleFunc("/api/addons/", apiAddonsHandler)
+	mux.HandleFunc(addonPanelPath, addonPanelFileHandler)
 	mux.HandleFunc("/api/git", apiGitHandler)
 	mux.HandleFunc("/api/git/", apiGitHandler)
 	mux.HandleFunc("/api/git/medium", apiMediumHandler)

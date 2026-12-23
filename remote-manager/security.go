@@ -692,6 +692,7 @@ var publicAPIPaths = []string{
 	"/api/auth/saml/start",
 	"/api/share/",
 	"/api/hooks/",
+	addonPanelPath, // files of an open addon panel: authorized by the token in their path (addons_panel.go)
 	"/api/mcp/",
 	"/ws/share/",
 	"/scim/v2/",

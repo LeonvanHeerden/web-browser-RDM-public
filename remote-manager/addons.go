@@ -192,6 +192,12 @@ func (r addonRef) Key() string {
 	return r.ID
 }
 
+// addonScratchDir is where the previous files of an addon or draft wait while the new ones take
+// their place. No addon can have this name: an id starts with a letter or a digit.
+func addonScratchDir(dir string) string {
+	return filepath.Join(filepath.Dir(dir), ".old-"+filepath.Base(dir))
+}
+
 func addonRefDir(r addonRef) string {
 	if r.Owner <= 0 {
 		return addonDir(r.ID)
@@ -696,7 +702,7 @@ func addonInstallArchiveAs(ctx context.Context, r *http.Request, userID, owner i
 	if err != nil {
 		return out, 500, fmt.Errorf("the addon files cannot be read back")
 	}
-	old := final + ".old"
+	old := addonScratchDir(final)
 	os.RemoveAll(old)
 	if _, err := os.Stat(final); err == nil {
 		if err := os.Rename(final, old); err != nil {
@@ -954,7 +960,7 @@ func addonAssetHandler(w http.ResponseWriter, r *http.Request, ref addonRef, rel
 	h := w.Header()
 	h.Set("Content-Type", typ)
 	h.Set("X-Content-Type-Options", "nosniff")
-	h.Set("Cache-Control", "no-cache")
+	h.Set("Cache-Control", "private, no-cache")
 	// The global middleware sends X-Frame-Options: DENY. A panel is the one
 	// document WRM frames itself, and only from the same origin.
 	h.Set("X-Frame-Options", "SAMEORIGIN")
@@ -964,7 +970,7 @@ func addonAssetHandler(w http.ResponseWriter, r *http.Request, ref addonRef, rel
 			// host), inline scripts only by hash, nothing that leaves the frame.
 			h.Set("Content-Security-Policy", addonPanelCSP(data))
 		} else {
-			// Belt and braces: the panel already runs in a sandboxed iframe.
+			// The panel already runs in a sandboxed iframe; this holds when the page is opened by itself.
 			h.Set("Content-Security-Policy", "sandbox allow-scripts")
 		}
 	} else {
@@ -1096,7 +1102,12 @@ func apiAddonsHandler(w http.ResponseWriter, r *http.Request) {
 			jsonError(w, "Method not allowed", 405)
 			return
 		}
-		addonAssetHandler(w, r, ref, strings.Join(parts[2:], "/"))
+		rel := strings.Join(parts[2:], "/")
+		if typ, _ := addonAssetType(rel); strings.HasPrefix(typ, "text/html") {
+			addonPanelRedirect(w, r, userID, parts[0], rel)
+			return
+		}
+		addonAssetHandler(w, r, ref, rel)
 		return
 	}
 	if len(parts) >= 2 && parts[1] == "instances" {

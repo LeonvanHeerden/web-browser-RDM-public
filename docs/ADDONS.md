@@ -83,6 +83,7 @@ What that means for your code:
 
 - **No network of its own**: `fetch`, XHR and WebSocket are blocked. To reach a web site, declare it in `http` and ask WRM with `wrm:http` (see [Web sites and secrets](#web-sites-and-secrets)).
 - Scripts are files of the ZIP or inline `<script>` blocks (WRM allows each inline block by its hash). **Inline event handlers** (`onclick="…"`), `eval` and remote scripts or fonts do not run: use `addEventListener`.
+- Link the files of the ZIP with **relative addresses** (`style.css`, `img/logo.png`, `import './chart.mjs'`), in apiVersion 1 and 2. WRM serves the page under an address with a token that relative links keep; an address starting with `/` does not reach your files. A proxy with its own sign-in in front of WRM can stop these requests, because a sandboxed page sends no cookies: put everything into `panel.html` when your addon must work there.
 - Use a `ResizeObserver` to redraw charts when the window changes size.
 
 Every file is pinned by SHA-256 when the addon is installed. A file that changes on disk afterwards, or a file added later, is refused (`E_INTEGRITY`) until the addon is installed again.

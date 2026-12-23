@@ -640,6 +640,30 @@ var addonAppAccessCache = struct {
 	m map[string]addonAppAccess
 }{m: map[string]addonAppAccess{}}
 
+// signInSessionLive reports whether the sign-in session sid of user uid may be used now, for
+// requests that carry something bound to it instead of its cookie.
+func signInSessionLive(uid, sid int) (lastActive string, ok bool) {
+	var restricted, expiresAt, lockedAt string
+	var disabled int
+	err := db.QueryRow(`SELECT COALESCE(a.restricted,''), a.expires_at, COALESCE(a.last_active_at,''), COALESCE(a.locked_at,''), u.disabled
+		FROM auth_sessions a JOIN users u ON u.id=a.user_id WHERE a.id=? AND a.user_id=?`, sid, uid).
+		Scan(&restricted, &expiresAt, &lastActive, &lockedAt, &disabled)
+	if err != nil || restricted != "" || disabled == 1 || lockdownRefuses(uid) {
+		return "", false
+	}
+	now := time.Now()
+	exp, hasExp := parseTS(expiresAt)
+	la, hasLA := parseTS(lastActive)
+	if hasExp && now.After(exp) || hasLA && now.Sub(la) > time.Duration(settingInt("session_idle_hours"))*time.Hour {
+		db.Exec(`DELETE FROM auth_sessions WHERE id=?`, sid)
+		return "", false
+	}
+	if lockedAt != "" && screenLockMode() == "server" {
+		return "", false
+	}
+	return lastActive, true
+}
+
 func addonAppCheck(uid, iid, sid int) (addonAppAccess, bool) {
 	key := fmt.Sprintf("%d.%d.%d", uid, iid, sid)
 	addonAppAccessCache.Lock()
@@ -648,28 +672,12 @@ func addonAppCheck(uid, iid, sid int) (addonAppAccess, bool) {
 	if ok && time.Since(a.at) < 15*time.Second {
 		return a, true
 	}
-	var restricted, expiresAt, lastActive, lockedAt string
-	var disabled int
-	err := db.QueryRow(`SELECT COALESCE(a.restricted,''), a.expires_at, COALESCE(a.last_active_at,''), COALESCE(a.locked_at,''), u.disabled
-		FROM auth_sessions a JOIN users u ON u.id=a.user_id WHERE a.id=? AND a.user_id=?`, sid, uid).
-		Scan(&restricted, &expiresAt, &lastActive, &lockedAt, &disabled)
-	if err != nil || restricted != "" || disabled == 1 || lockdownRefuses(uid) {
+	lastActive, ok := signInSessionLive(uid, sid)
+	if !ok {
 		return a, false
 	}
-	now := time.Now()
-	if exp, ok := parseTS(expiresAt); ok && now.After(exp) {
-		db.Exec(`DELETE FROM auth_sessions WHERE id=?`, sid)
-		return a, false
-	}
-	if la, ok := parseTS(lastActive); ok && now.Sub(la) > time.Duration(settingInt("session_idle_hours"))*time.Hour {
-		db.Exec(`DELETE FROM auth_sessions WHERE id=?`, sid)
-		return a, false
-	}
-	if lockedAt != "" && screenLockMode() == "server" {
-		return a, false
-	}
-	if la, ok := parseTS(lastActive); !ok || now.Sub(la) > time.Minute {
-		db.Exec(`UPDATE auth_sessions SET last_active_at=? WHERE id=?`, now.UTC().Format(time.RFC3339), sid)
+	if la, ok := parseTS(lastActive); !ok || time.Since(la) > time.Minute {
+		db.Exec(`UPDATE auth_sessions SET last_active_at=? WHERE id=?`, time.Now().UTC().Format(time.RFC3339), sid)
 	}
 	if a, ok = addonAppAccessOf(uid, iid); !ok {
 		return a, false
