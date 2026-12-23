@@ -123,6 +123,10 @@ func TestV1457LoopsFilesMove(t *testing.T) {
 	if _, err := updateFileState(func(st *fileStorageState) { st.EnabledAt = nowRFC() }); err != nil { // only the move takes older ones
 		t.Fatal(err)
 	}
+	left, err := filesNotIn(settingInt("file_storage_id")) // of other tests: their files are gone
+	if err != nil {
+		t.Fatal(err)
+	}
 	ra, rb, lost := f.recordAt("node-a", "at a"), f.recordAt("node-b", "at b"), f.recordAt("node-b", "lost")
 	if err := os.Remove(lost.local()); err != nil {
 		t.Fatal(err)
@@ -147,7 +151,7 @@ func TestV1457LoopsFilesMove(t *testing.T) {
 	}
 	f.at("node-a")
 	f.tick()
-	if m := f.state().Move; m.Status != "done" || m.Done != 2 || m.Missing != 1 || m.Failed != 0 {
+	if m := f.state().Move; m.Status != "done" || m.Done != 2 || m.Missing != left+1 || m.Failed != 0 {
 		t.Errorf("the end of the move: %+v", m)
 	}
 	if n := fileAudits("file_storage.moved") - before; n != 1 {
