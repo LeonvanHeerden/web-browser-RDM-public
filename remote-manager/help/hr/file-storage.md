@@ -14,7 +14,7 @@ admin: true
 WRM snimke sesija i datoteke addona drži na disku svog poslužitelja. To je zadano i ne treba ništa postavljati. Možeš mu reći i da ih drži u S3 storageu:
 - disk poslužitelja ne puni se snimkama,
 - snimke preživljavaju i kad taj poslužitelj nestane (uz backup baze, vidi niže),
-- to je priprema za rad WRM-a na više poslužitelja, kojima svima trebaju iste datoteke.
+- više WRM poslužitelja može raditi zajedno jer svi dolaze do istih datoteka, vidi *Više WRM poslužitelja*.
 
 ## Što ide onamo
 - **Snimke sesija**, terminalske i desktop.

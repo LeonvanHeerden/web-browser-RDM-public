@@ -2,7 +2,7 @@
 id: mobile
 title: Mobiteli i tableti
 section: Prilagodba
-order: 175
+order: 180
 summary: Koristite WRM na mobitelu ili tabletu; ladice, geste dodirom i instalacija na početni zaslon.
 keywords: mobitel, telefon, tablet, ipad, android, iphone, dodir, mali zaslon, ladica, prilagodljivo, početni zaslon, mobile, phone, touch, small screen, drawer, responsive, home screen
 ui: .btn-menu

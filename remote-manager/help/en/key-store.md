@@ -130,6 +130,7 @@ docker compose up -d
 - **Interrupted** (power loss, killed process)? Start WRM or run the command again. The new key is on the disk before the database changes, and the database changes completely or not at all; WRM finds out which of the two keys is right.
 - The audit log stays verifiable: entries from before the rotation are checked with the key of their time, and that key is accepted for those entries only.
 - Values that the old key does not open either are listed and left unchanged.
+- **Several WRM servers:** stop all of them, run the command on one, and copy the new key file (or wrapped file) to the others before you start them.
 - Make a new backup afterwards. A backup from before the rotation needs its old key.
 
 A leaked data key also means leaked passwords for everybody who has a copy of the database. **Rotation does not call them back:** change the passwords and keys on the servers too.
