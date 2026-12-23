@@ -504,10 +504,10 @@ const (
 )
 
 // checkPasswordLimited verifies the signed-in account's password for a sensitive action
-// with the sign-in limits (per address and per account), so it cannot be guessed after the
-// session was stolen. Callers keep their own messages and audit entries.
+// with the limits of startConfirm, so it cannot be guessed after the session was stolen.
+// Callers keep their own messages and audit entries.
 func checkPasswordLimited(r *http.Request, u *userRow, password string) passwordCheck {
-	g, refused := startGuess(r, u.Username, u)
+	g, refused := startConfirm(r, u)
 	if refused != "" {
 		return pwLocked
 	}
@@ -1152,7 +1152,7 @@ func apiAuth2FAHandler(w http.ResponseWriter, r *http.Request) {
 		if !confirmAccount(w, r, u, p.Password, "2fa_disable") {
 			return
 		}
-		g, refused := startGuess(r, u.Username, u)
+		g, refused := startConfirm(r, u)
 		if refused != "" {
 			jsonError(w, refused, 429)
 			return
@@ -1749,13 +1749,13 @@ func (t *allOrNothing) Exec(query string, args ...interface{}) {
 }
 
 // disconnectUserEverywhere ends everything the user has open and says how much. What others have
-// open through the user's shares ends too when these shares no longer give access.
+// open through the user's shares and proxies ends too when these no longer give access.
 func disconnectUserEverywhere(userID, byID int, reason string) map[string]int {
 	return endLive(byID, func(l liveAccess) string {
 		if l.UserID == userID {
 			return reason
 		}
-		if l.ShareOwner == userID {
+		if l.ShareOwner == userID || l.loginOwner == userID {
 			why, _ := l.refused()
 			return why
 		}

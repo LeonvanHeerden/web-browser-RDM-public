@@ -11108,6 +11108,12 @@ async function stepUpSubmit() {
     body: JSON.stringify({password: document.getElementById('su-password').value, code: document.getElementById('su-code').value.trim(), action: _stepUp.action})});
   if (!res.ok) {
     const e = document.getElementById('su-error');
+    if (res.status === 401 && (await res.clone().json().catch(() => ({}))).signed_out) {
+      e.textContent = t('lock_signed_out');
+      e.style.display = '';
+      setTimeout(() => location.reload(), 1800);
+      return;
+    }
     const msg = await apiError(res);
     e.textContent = msg === 'Wrong password' ? t('su_err_password') : msg === 'Invalid verification code' ? t('su_err_code') : msg;
     e.style.display = '';
