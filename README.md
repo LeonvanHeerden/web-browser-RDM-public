@@ -13,12 +13,16 @@
 
 Manage **SSH terminals, SFTP / FTP / FTPS files and RDP / VNC desktops**, Git service comparison and deployment, jump hosts, proxies, tunnels, BMC and serial consoles, keys and credentials, inventory imports, server-to-server transfers, notifications and collaboration with voice. AI tools can inspect logs and services, diagnose problems, run permitted commands and propose file changes with read-only, approval or limited automatic modes. WRM also provides sharing roles, 2FA, audit logs and session recordings. Run WRM as one self-hosted binary, a Docker container or a Linux AppImage.
 
-**Current version: v14.53.0** · [Download](https://github.com/vedranius/web-browser-RDM-public/releases/latest) · [Release notes](RELEASE_NOTES.md) · [Changelog](CHANGELOG.md) · [Wiki](https://github.com/vedranius/web-browser-RDM-public/wiki) · [Security](SECURITY.md) · [Architecture](ARCHITECTURE.md) · [For organisations](docs/WRM-FOR-ORGANISATIONS.md)
+**Current version: v14.54.0** · [Download](https://github.com/vedranius/web-browser-RDM-public/releases/latest) · [Release notes](RELEASE_NOTES.md) · [Changelog](CHANGELOG.md) · [Wiki](https://github.com/vedranius/web-browser-RDM-public/wiki) · [Security](SECURITY.md) · [Architecture](ARCHITECTURE.md) · [For organisations](docs/WRM-FOR-ORGANISATIONS.md)
 
 <p align="center">
   <a href="docs/video/wrm-pro-overview.mp4"><img src="docs/video/wrm-pro-overview.jpg" alt="WRM PRO overview video (1:45): terminals, files, monitoring, logs, chains, security, keys and themes" width="720"></a>
   <br><sub>▶ <a href="docs/video/wrm-pro-overview.mp4">Watch the 1:45 overview</a>, recorded in a simulated demo installation with invented servers and data. Music is original and generated for this video.</sub>
 </p>
+
+## What's new in v14.54.0
+
+**Fixes from two security audits of the whole code.** Withdrawn access (stop user, password reset, sign-out, an ended share or grant) ends every terminal, desktop, transfer, tunnel and AI session it opened. Just-in-time access rules protect the server itself, also through copies, other names, its BMC and jump hosts. Saved passwords follow a changed address or route only after a confirmation, and shared credentials reach only the hosts on their list. Read-only AI runs only commands and options known to be reading, in PowerShell too. New RDP connections check the server's certificate, and guacd is 1.6.0. The audit log notices removed entries at its end. Uploads over a file keep the file, interrupted copies keep the old one, and deleting a link leaves its target alone. Read [Upgrading](docs/UPGRADING.md) for the changes in behaviour.
 
 ## What's new in v14.53.0
 
@@ -35,10 +39,6 @@ Manage **SSH terminals, SFTP / FTP / FTPS files and RDP / VNC desktops**, Git se
 ## What's new in v14.50.0
 
 **Clipboard and file transfer switches for remote desktops.** Every RDP, VNC and Telnet connection has its own **Clipboard** switch, in the connection dialog and in the desktop toolbar; it works together with the administrator's setting, and both must be on. Installations that already have connections and never stored a choice get the desktop clipboard back with this upgrade (it was turned off for everyone in v14.24.0), except on the Business and Enterprise levels; new installations start with it off. RDP connections can also turn on **File transfer**, a drive for files and a PDF printer, when the administrator allows it; transfers are logged with size and SHA-256. The server enforces both switches in both directions, for owners, team members and share guests. See [Upgrading](docs/UPGRADING.md).
-
-## What's new in v14.49.0
-
-**Protected backups (access platform plan A3a).** **Admin panel → Backups** copies the WRM database to an S3-compatible bucket every 15 minutes and once a day. Each copy is encrypted with [age](https://github.com/FiloSottile/age) for your public key, and the private key never touches WRM, so somebody who takes over the server cannot read old backups. S3 Object Lock in compliance mode keeps anyone from deleting them before their date. WRM regularly tries to delete a probe object, so you see whether its storage key is really write-only. `wrm -restore` and `wrm -restore-test` check the checksum, the database and the audit log before anything is replaced. Off until you set it up; the steps are in [Disaster recovery](docs/DISASTER-RECOVERY.md). This version also fixes desktop recordings that could end up corrupt and sessions that stayed "active" after WRM was stopped.
 
 ## 📜 License: free for personal use and as a work tool in companies
 
@@ -3153,6 +3153,11 @@ remote-manager/
   settings.go     admin policies (database + WRM_<KEY> environment overrides)
   addons.go       addons: install, enable, assets; addons_panel.go: the files of a sandboxed panel; addons_v2.go: manifest v2, personal addons, instances, store, windows, CSP, integrity, permission sheets; addons_http.go: web requests for addons (allowlist, SSRF guard, secrets, approvals, log); addons_lint.go: addon lint and diagnostics; addons_dev.go: wrm -addon-dev and /api/addons/dev; addons_templates.go + addon_templates/: starter templates, wrm-bridge.js, schema, llms.txt
   audit.go        audit log (hash chain, append-only triggers), CSV export, integrity check, retention
+  audit_mark.go   signed start and end of the audit log
+  live_access.go  what is open (terminals, desktops, transfers, tunnels, AI sessions) ends when its access ends
+  netguard.go     which addresses remote desktops, network tools and addons may reach
+  remote_files.go  deleting, replacing and listing files on servers safely
+  child_env.go    environment and time limit of the programs WRM starts
   recording.go    terminal sessions, asciicast recorder, file transfer log, recordings & transfers API
   hostkeys.go     SSH host key verification (TOFU/strict), FTPS certificate pinning
   desktop_cert.go  certificate check of RDP servers: negotiation, pin, parameters for guacd
