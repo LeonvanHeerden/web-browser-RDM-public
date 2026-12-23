@@ -258,7 +258,7 @@ func TestV1456DriverCommandsEndNothing(t *testing.T) {
 		t.Errorf("a command changed the work of the server: %s", s)
 	}
 	db.Close()
-	release, err := openServerDB(0)
+	release, _, err := openServerDB(0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -788,14 +788,14 @@ func TestV1456DriverSecondServerChangesNothing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := openServerDB(0); err == nil || !strings.Contains(err.Error(), "another WRM server") {
+	if _, _, err := openServerDB(0); err == nil || !strings.Contains(err.Error(), "another WRM server") {
 		t.Fatalf("%v", err)
 	}
 	if ok, err := hasTable(context.Background(), v1456Open(t, raw), "users"); ok || err != nil {
 		t.Errorf("the refused server created its schema: %v", err)
 	}
 	first.close()
-	release, err := openServerDB(0)
+	release, _, err := openServerDB(0)
 	if err != nil {
 		t.Fatal(err)
 	}

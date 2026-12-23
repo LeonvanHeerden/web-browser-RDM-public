@@ -18,7 +18,7 @@ permissions:
 
 env:
   # Version for branch builds. Tag builds use the tag name (e.g. v10.10.0) as version and in file names.
-  APP_VERSION: v14.58.0
+  APP_VERSION: v14.59.0
   GH_TOKEN: ${{ github.token }}
 
 jobs:
@@ -160,6 +160,8 @@ jobs:
 
       - name: Windows service data tests
         working-directory: remote-manager
+        env:
+          WRM_TEST_INSTALL: "1" # this computer is thrown away: the test may install a service
         run: go test -count=1 -run '^TestWindows' .
 
       - name: go build

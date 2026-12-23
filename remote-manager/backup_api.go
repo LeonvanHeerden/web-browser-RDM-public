@@ -26,6 +26,7 @@ const (
 // PUT    /api/admin/backups                → change settings, then check the target
 // POST   /api/admin/backups/check          → check the target again
 // POST   /api/admin/backups/run            → start one backup now
+// POST   /api/admin/backups/recovery       → the recovery file as a download (recovery_file.go)
 // POST   /api/admin/backups/report-token   → create (replace) the report token, shown once
 // DELETE /api/admin/backups/report-token   → revoke it
 func apiAdminBackupsHandler(w http.ResponseWriter, r *http.Request) {
@@ -58,6 +59,8 @@ func apiAdminBackupsHandler(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		jsonStatus(w, http.StatusAccepted, map[string]bool{"started": true})
+	case rest == "recovery" && r.Method == http.MethodPost:
+		apiRecoveryFile(w, r, adminID)
 	case rest == "report-token" && r.Method == http.MethodPost:
 		if !requireStepUpAlways(w, r, "backup.report_key") {
 			return

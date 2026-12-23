@@ -3,6 +3,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -105,3 +106,12 @@ func matchOwner(path, dir string) {
 		}
 	}
 }
+
+// giveToServiceUser gives a file copied into the service data directory to its account.
+func giveToServiceUser(path, user string) { chownToUser(path, user) }
+
+// platformMovePlan: only Windows has an installation that people start from Downloads and that
+// WRM can move by itself. Elsewhere -install-service does it.
+func platformMovePlan() *movePlan { return nil }
+
+func platformMove() (int, error) { return 0, errors.New("not supported on this system") }

@@ -352,7 +352,7 @@ func updateBlocked() string {
 	return ""
 }
 
-func updateStatus(userID int) map[string]interface{} {
+func updateStatus(r *http.Request, userID int) map[string]interface{} {
 	info := lastUpdateInfo()
 	out := map[string]interface{}{
 		"current": AppVersion, "latest": info.Latest, "available": updateAvailable(info), "name": info.Name,
@@ -371,6 +371,9 @@ func updateStatus(userID int) map[string]interface{} {
 	out["can_update"] = selfUpdateAllowed(userID) && blocked == ""
 	out["policy"] = getSetting("self_update")
 	out["blocked"] = blocked
+	if p := movePlanFor(r); p != nil && p.Blocked == "" {
+		out["move"] = p
+	}
 	out["nodes"] = otherNodesRun()
 	out["docker_image"] = dockerImage()
 	out["signature_keys"] = len(releaseTrustedKeys())
@@ -401,7 +404,7 @@ func apiUpdateHandler(w http.ResponseWriter, r *http.Request) {
 			jsonError(w, "Method not allowed", 405)
 			return
 		}
-		jsonOK(w, updateStatus(userID))
+		jsonOK(w, updateStatus(r, userID))
 		return
 	}
 	if r.Method != http.MethodPost {
@@ -418,7 +421,7 @@ func apiUpdateHandler(w http.ResponseWriter, r *http.Request) {
 		info := checkForUpdate(ctx)
 		cancel()
 		auditLog(r, userID, "system.update_check", info.Repo, map[string]string{"latest": info.Latest, "current": AppVersion, "error": info.Error})
-		jsonOK(w, updateStatus(userID))
+		jsonOK(w, updateStatus(r, userID))
 		return
 	}
 	if !selfUpdateAllowed(userID) {
@@ -444,6 +447,7 @@ func apiUpdateHandler(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Version string `json:"version"`
 		Local   bool   `json:"local"`
+		Move    bool   `json:"move"` // also install WRM in its safe folders (service_move.go)
 	}
 	json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&body)
 	// The background steps keep the client address and headers for the audit log.
@@ -458,7 +462,20 @@ func apiUpdateHandler(w http.ResponseWriter, r *http.Request) {
 			jsonError(w, "That version is not newer than "+AppVersion+".", 400)
 			return
 		}
-		if !startUpdateJob(func(ctx context.Context) error { return applyUpdate(ctx, ar, userID, body.Version) }) {
+		if p := movePlanFor(r); body.Move && (p == nil || p.Blocked != "") {
+			jsonError(w, "WRM cannot be moved from here; update without it", 409)
+			return
+		} else if body.Move && !requireStepUpAlways(w, r, "system.move") {
+			return
+		}
+		if !startUpdateJob(func(ctx context.Context) error {
+			moveRequested.Store(body.Move) // read when the server has stopped for the restart
+			err := applyUpdate(ctx, ar, userID, body.Version)
+			if err != nil {
+				moveRequested.Store(false)
+			}
+			return err
+		}) {
 			jsonError(w, "An update is already running.", 409)
 			return
 		}

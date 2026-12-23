@@ -882,8 +882,17 @@ func buildServiceSpec(o serviceOptions) (serviceSpec, error) {
 // prepareServiceInstall creates the private data directory, migrates the database and
 // keys of an earlier interactive start into it, and writes the environment file.
 func prepareServiceInstall(s serviceSpec) error {
+	_, err := prepareServiceMove(s)
+	return err
+}
+
+// prepareServiceMove is prepareServiceInstall for a caller that may still fail afterwards: undo
+// removes what was copied. The old files are never touched.
+func prepareServiceMove(s serviceSpec) (undo func(), err error) {
+	undo = func() {}
 	env := serviceEnvironment(s.DBPath)
-	if s.SourceDBPath != "" && !sameCleanPath(filepath.Dir(s.SourceDBPath), s.DataDir) {
+	moving := s.SourceDBPath != "" && !sameCleanPath(filepath.Dir(s.SourceDBPath), s.DataDir)
+	if moving {
 		// Keep the settings of an existing service: values of the old environment file
 		// fill in what the installer's own environment does not set.
 		oldEnvFile := filepath.Join(filepath.Dir(s.SourceDBPath), s.Name+".env")
@@ -898,11 +907,34 @@ func prepareServiceInstall(s serviceSpec) error {
 				env[k] = v
 			}
 		}
+		absoluteEnvPaths(env)
+		if undo, err = beginMove(s, env); err != nil {
+			return func() {}, err
+		}
+		defer func() {
+			if err != nil {
+				undo()
+			}
+		}()
 	}
 	if err := prepareServiceData(s, env); err != nil {
-		return err
+		return undo, err
 	}
-	return writeEnvFile(s, env)
+	if err := writeEnvFile(s, env); err != nil {
+		return undo, err
+	}
+	if moving {
+		if err := noteMovedData(s, env); err != nil {
+			return undo, fmt.Errorf("note the old place of the data: %w", err)
+		}
+		if err := secureExistingServiceData(s, env); err != nil {
+			return undo, err
+		}
+		if err := endMove(s); err != nil {
+			return undo, err
+		}
+	}
+	return undo, nil
 }
 
 // collectServiceSpec leaves existing service settings intact until preflight checks pass.

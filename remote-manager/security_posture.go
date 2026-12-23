@@ -216,6 +216,7 @@ func securityPosture(r *http.Request) map[string]interface{} {
 
 	// Protected backups: fresh, not deletable, immutable, and proven to restore.
 	checks = append(checks, backupPosture(strict, time.Now())...)
+	checks = append(checks, recoveryPosture()...)
 	checks = append(checks, fileStoragePosture(strict, time.Now())...)
 
 	// Cross-origin requests.

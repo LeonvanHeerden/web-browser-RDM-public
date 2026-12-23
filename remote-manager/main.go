@@ -40,7 +40,7 @@ import (
 var staticFiles embed.FS
 
 // AppVersion can be overridden at build time with -ldflags "-X main.AppVersion=..."
-var AppVersion = "v14.58.0"
+var AppVersion = "v14.59.0"
 
 const sessionCookieName = "wrm_session"
 
@@ -397,6 +397,8 @@ func newRouter() http.Handler {
 	mux.HandleFunc("/api/admin/rotation-list", apiAdminRotationListHandler)
 	mux.HandleFunc("/api/admin/backups", apiAdminBackupsHandler)
 	mux.HandleFunc("/api/admin/backups/", apiAdminBackupsHandler)
+	mux.HandleFunc("/api/admin/safety", apiAdminSafetyHandler)
+	mux.HandleFunc("/api/admin/safety/", apiAdminSafetyHandler)
 	mux.HandleFunc(backupReportPath, apiBackupRestoreReportHandler)
 	mux.HandleFunc("/api/admin/file-storage", apiAdminFileStorageHandler)
 	mux.HandleFunc("/api/admin/file-storage/", apiAdminFileStorageHandler)
@@ -530,7 +532,7 @@ func main() {
 	svcScope := flag.String("service-scope", "", "macOS: `system` (LaunchDaemon, starts at boot) or user (LaunchAgent, starts at login)")
 	svcUser := flag.String("service-user", "", "Unix `ACCOUNT` the service runs as (default: the user who runs the installer, or SUDO_USER)")
 	dataDir := flag.String("data-dir", "", "`DIR` of the service data (database, key, environment file and logs); default: the system service data directory, or the database folder for a user service. With -restore: the directory the database is restored into")
-	restoreFile := flag.String("restore", "", "restore the encrypted backup `FILE` (.wrmbak.age) into -data-dir with -age-identity, after checking it, and exit; stop WRM first")
+	restoreFile := flag.String("restore", "", "restore `FILE` into -data-dir, after checking it, and exit; stop WRM first. FILE is a recovery file (asks for its password), an encrypted backup (.wrmbak.age, with -age-identity) or a folder with a copy from before an upgrade")
 	restoreTest := flag.String("restore-test", "", "check that the encrypted backup `FILE` can be restored, in a temporary directory that is deleted afterwards, print a JSON report and exit")
 	ageIdentity := flag.String("age-identity", "", "with -restore or -restore-test: the `FILE` with the age private key made by age-keygen")
 	restoreForce := flag.Bool("force", false, "with -restore: replace an existing database (it is kept next to the new one). With -setup-guacd: update the container also when remote desktops are open in it")
@@ -724,7 +726,7 @@ func serve(stop <-chan struct{}) int {
 		log.Fatalf("%v", err)
 	}
 	cluster = node
-	release, err := openServerDB(instanceWait)
+	release, beforeUpgrade, err := openServerDB(instanceWait)
 	if err != nil {
 		log.Fatalf("Open DB: %v", err)
 	}
@@ -741,6 +743,8 @@ func serve(stop <-chan struct{}) int {
 	initServerSecret()
 	initEncryptionKey()
 	auditMarkAtStart()
+	finishUpgradeCopy(beforeUpgrade)
+	auditMove()
 	migrateSessionTokens()
 	ensureAdminExists()
 	initSetupCode(resolveDBPath())
@@ -936,6 +940,11 @@ func serve(stop <-chan struct{}) int {
 	}
 	release() // before a new process of this WRM starts
 	if ok, target := restartRequested(); ok {
+		if moveRequested.Load() {
+			if code, done := moveNow(); done {
+				return code
+			}
+		}
 		return finishRestart(target)
 	}
 	return 0
@@ -960,7 +969,7 @@ func endedBy(limit time.Time, f func()) bool {
 
 // openServerDB opens the database for the server. Another server may be using it, so nothing is
 // read or changed before this one holds the lock.
-func openServerDB(wait time.Duration) (release func(), err error) {
+func openServerDB(wait time.Duration) (release func(), before *upgradeCopy, err error) {
 	release = func() {}
 	raw := databaseURL()
 	switch {
@@ -972,10 +981,13 @@ func openServerDB(wait time.Duration) (release func(), err error) {
 		release, err = holdDatabaseFile(backupDBFile(), min(wait, databaseLockWait))
 	}
 	if err != nil {
-		return nil, err
+		return nil, nil, err
+	}
+	if raw == "" && cluster == nil {
+		before = copyBeforeUpgrade(backupDBFile())
 	}
 	initDB()
-	return release, nil
+	return release, before, nil
 }
 
 // endInterruptedWork closes what a stopped or crashed WRM left open in the database. Only the

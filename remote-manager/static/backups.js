@@ -191,13 +191,14 @@
   function render() {
     const body = document.getElementById('admin-body');
     if (!body || !shown()) return;
-    body.innerHTML = `<div class="bk-page">
+    body.innerHTML = `<div class="bk-page"><div id="bk-safety"></div>
       <div class="adm-h bk-head">${esc(t('bk_state'))} <button type="button" class="btn-sec btn-sm" data-bk="help">${esc(t('bk_setup'))}</button></div>
       <div class="sec-checks" id="bk-checks">${checksHTML()}</div>
       <div class="adm-h">${esc(t('bk_settings'))}</div>${formHTML()}
       <div id="bk-runs">${runsHTML()}</div><div id="bk-test">${testHTML()}</div></div>`;
     const page = body.firstElementChild;
     page.addEventListener('click', onClick);
+    wrmSafety.mount(document.getElementById('bk-safety'));
     document.getElementById('bk-form').addEventListener('submit', save);
     document.getElementById('backup-include-key').addEventListener('change', e => {
       document.getElementById('bk-key-note').textContent = keyNote(e.target.checked);

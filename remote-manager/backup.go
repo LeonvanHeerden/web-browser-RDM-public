@@ -590,7 +590,7 @@ func backupWrappedKey(keyIncluded bool) (*wrappedKey, error) {
 }
 
 // makeSnapshot writes a consistent copy of the live database to path and describes it.
-func makeSnapshot(ctx context.Context, path, kind string, at time.Time) (backupManifest, error) {
+func makeSnapshot(ctx context.Context, path, kind string, at time.Time, withKey bool) (backupManifest, error) {
 	var m backupManifest
 	if dbPostgres { // the backup holds a SQLite file as well, so the same commands check and restore it
 		if _, err := exportToSQLite(ctx, db, path, nil); err != nil {
@@ -602,6 +602,12 @@ func makeSnapshot(ctx context.Context, path, kind string, at time.Time) (backupM
 	if err := os.Chmod(path, 0o600); err != nil {
 		return m, err
 	}
+	return describeSnapshot(path, kind, at, withKey)
+}
+
+// describeSnapshot makes the manifest of a copy of this database.
+func describeSnapshot(path, kind string, at time.Time, withKey bool) (backupManifest, error) {
+	var m backupManifest
 	d, err := sql.Open("sqlite", path)
 	if err != nil {
 		return m, err
@@ -613,7 +619,7 @@ func makeSnapshot(ctx context.Context, path, kind string, at time.Time) (backupM
 		return m, err
 	}
 	m = backupManifest{Format: backupFormat, InstallID: install, WRMVersion: AppVersion, CreatedAt: at.UTC().Format(time.RFC3339),
-		Kind: kind, KeyIncluded: settingBool("backup_include_key"), KeyID: encryptionKeyID(encryptionKey)}
+		Kind: kind, KeyIncluded: withKey, KeyID: encryptionKeyID(encryptionKey)}
 	if m.WrappedKey, err = backupWrappedKey(m.KeyIncluded); err != nil {
 		return m, err
 	}
@@ -771,7 +777,7 @@ func makeBackup(ctx context.Context, run *backupRun, at time.Time) error {
 	defer os.RemoveAll(dir)
 
 	snap := filepath.Join(dir, backupDBName)
-	m, err := makeSnapshot(ctx, snap, run.Kind, at)
+	m, err := makeSnapshot(ctx, snap, run.Kind, at, settingBool("backup_include_key"))
 	if err != nil {
 		return err
 	}

@@ -274,7 +274,7 @@ func TestV1457LoopsSelfUpdateRefused(t *testing.T) {
 	node := loopNode(t, "node-1", true, "node-2")
 	loopHome(t, id, "node-1")
 	t.Cleanup(func() { db.Exec(`DELETE FROM cluster_homes`) })
-	if st := updateStatus(id); st["blocked"] != "nodes" || st["nodes"] != true || st["can_update"] != false || st["rollback"] != nil {
+	if st := updateStatus(nil, id); st["blocked"] != "nodes" || st["nodes"] != true || st["can_update"] != false || st["rollback"] != nil {
 		t.Errorf("%v", st)
 	}
 	for _, path := range []string{"apply", "rollback", "restart"} {

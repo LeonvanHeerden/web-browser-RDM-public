@@ -326,7 +326,7 @@ func TestV1449RestoreDetectsChangedAudit(t *testing.T) {
 	forge := func(change string, adjust func(*backupManifest)) string {
 		dir := t.TempDir()
 		snap := filepath.Join(dir, "s.db")
-		m, err := makeSnapshot(context.Background(), snap, "manual", time.Now())
+		m, err := makeSnapshot(context.Background(), snap, "manual", time.Now(), settingBool("backup_include_key"))
 		if err != nil {
 			t.Fatal(err)
 		}

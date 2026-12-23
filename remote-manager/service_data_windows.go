@@ -167,3 +167,6 @@ func dirOwner(string) (uid, gid uint32, ok bool) { return 0, 0, false }
 // matchOwner does nothing on Windows: files made inside the data directory inherit its
 // access list.
 func matchOwner(path, dir string) {}
+
+// giveToServiceUser: a new file inherits the private access list of the data directory.
+func giveToServiceUser(path, user string) {}

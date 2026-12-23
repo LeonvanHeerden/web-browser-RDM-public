@@ -125,7 +125,7 @@ func unpackBackup(file string, ids []age.Identity, dir string) (extracted, error
 	if err != nil {
 		var no *age.NoIdentityMatchError
 		if errors.As(err, &no) {
-			return x, errors.New("this age identity does not open the backup; it was encrypted for other recipients")
+			return x, errNoIdentity(ids)
 		}
 		return x, fmt.Errorf("the file is not a readable age backup: %w", err)
 	}
@@ -350,7 +350,11 @@ func checkBackup(ctx context.Context, file string, ids []age.Identity, dir strin
 		}
 		return err
 	}
-	x, err := unpackBackup(file, ids, dir)
+	unpack := func() (extracted, error) { return unpackBackup(file, ids, dir) }
+	if isDir(file) {
+		unpack = func() (extracted, error) { return unpackCopy(file, dir) }
+	}
+	x, err := unpack()
 	if len(x.ManifestRaw) > 0 {
 		rep.ManifestSHA256 = sha256Hex(string(x.ManifestRaw))
 	}
@@ -486,7 +490,7 @@ func runRestoreTestCLI(file, identity, workDir string, stdout, stderr io.Writer)
 	start := time.Now()
 	rep := newRestoreReport(file)
 	err := func() error {
-		ids, err := readAgeIdentities(identity)
+		ids, err := restoreIdentities(file, identity)
 		if err != nil {
 			return err
 		}
@@ -633,7 +637,7 @@ func restoreDatabase(file, identity, dataDir string, force bool, stdout io.Write
 	if err != nil {
 		return err
 	}
-	ids, err := readAgeIdentities(identity)
+	ids, err := restoreIdentities(file, identity)
 	if err != nil {
 		return err
 	}
