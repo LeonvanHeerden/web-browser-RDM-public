@@ -55,7 +55,7 @@ Code layout:
 | `putty.go` | Import of PuTTY sessions (`.reg`) with their proxies; links mRemoteNG `PuttySession` |
 | `snippets.go`, `status.go` | Snippets and run on connect; live up/down status monitor |
 | `bookmarks.go` | Folder bookmarks: scopes, path variables, shell-quoted `cd`, start directory, WinSCP.ini import |
-| `guac.go` | Remote desktop (RDP / VNC / Telnet) through guacd: handshake, relay, recording |
+| `guac.go`, `desktop_cert.go`, `desktop_drive.go` | Remote desktop (RDP / VNC / Telnet) through guacd: handshake, relay, recording; RDP certificates; files of RDP sessions |
 | `bmc.go`, `console.go`, `tty_linux.go` | Out-of-band management (Redfish, IPMI), terminal backends (BMC console, Serial-over-LAN, serial ports), pseudo terminals and termios |
 | `inventory.go` | Tags, CSV / XLSX inventory import with column mapping, NetBox import and sync |
 | `quick.go`, `nettools.go`, `pwa.go` | Quick connect (temporary connections) and notes, network tools (port check, ping, traceroute, DNS, HTTP/TLS), web app manifest and service worker |

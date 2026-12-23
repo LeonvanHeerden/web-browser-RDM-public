@@ -46,6 +46,7 @@
       cd_step_ftp: 'FTP login',
       cd_step_serial: 'Serial device',
       cd_step_guacd: 'Remote desktop proxy (guacd)',
+      cd_step_certificate: 'Server certificate',
       cd_status_ok: 'OK',
       cd_status_fail: 'Failed',
       cd_status_skip: 'Skipped',
@@ -94,6 +95,7 @@
       cd_step_ftp: 'FTP prijava',
       cd_step_serial: 'Serijski uređaj',
       cd_step_guacd: 'Proxy za udaljene radne površine (guacd)',
+      cd_step_certificate: 'Certifikat servera',
       cd_status_ok: 'OK',
       cd_status_fail: 'Neuspješno',
       cd_status_skip: 'Preskočeno',
@@ -106,7 +108,7 @@
   const $ = id => document.getElementById(id);
   const tf = (k, v) => { let s = t(k); for (const n in (v || {})) s = s.split('{' + n + '}').join(String(v[n])); return s; };
   const STEP_KEYS = {route: 'cd_step_route', dns: 'cd_step_dns', tcp: 'cd_step_tcp', ssh: 'cd_step_ssh', hostkey: 'cd_step_hostkey',
-    auth: 'cd_step_auth', session: 'cd_step_session', ftp: 'cd_step_ftp', serial: 'cd_step_serial', guacd: 'cd_step_guacd'};
+    auth: 'cd_step_auth', session: 'cd_step_session', ftp: 'cd_step_ftp', serial: 'cd_step_serial', guacd: 'cd_step_guacd', certificate: 'cd_step_certificate'};
   const KIND_KEYS = {direct: 'cd_direct', jump: 'cd_jump', proxy: 'cd_proxy', tunnel: 'cd_tunnel', 'jump+proxy': 'cd_proxy'};
 
   function stepLabel(id) { return STEP_KEYS[id] ? t(STEP_KEYS[id]) : String(id || ''); }

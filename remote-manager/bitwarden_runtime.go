@@ -544,11 +544,7 @@ func bitwardenRuntimeEnv(nodeDir string, extra ...string) []string {
 	} else {
 		env = append(env, "PATH="+nodeDir+string(os.PathListSeparator)+path)
 	}
-	for _, kv := range os.Environ() {
-		if k, _, ok := strings.Cut(kv, "="); ok && keep[k] {
-			env = append(env, kv)
-		}
-	}
+	env = append(env, inheritEnv(func(n string) bool { return keep[n] })...)
 	return append(env, extra...)
 }
 
@@ -566,7 +562,7 @@ func bitwardenRuntimeNPM(ctx context.Context, nodeDir, nodeExe, npmCLI, prefix s
 		extra = append(extra, "NPM_CONFIG_REGISTRY="+reg)
 	}
 	args := []string{npmCLI, "install", "--prefix", prefix, "--omit=dev", "--no-audit", "--no-fund", "--ignore-scripts", "--loglevel=error", "@bitwarden/cli@" + bitwardenCLIVersion}
-	cmd := exec.CommandContext(ctx, nodeExe, args...) // #nosec G204 -- nodeExe and npmCLI are fixed files inside the verified managed runtime; args are constants
+	cmd := childCommand(ctx, nodeExe, args...) // nodeExe and npmCLI are fixed files inside the verified managed runtime; args are constants
 	cmd.Env = bitwardenRuntimeEnv(nodeDir, extra...)
 	var out boundedCLIOutput
 	out.max = 1 << 20
@@ -590,7 +586,7 @@ func bitwardenRuntimeNPM(ctx context.Context, nodeDir, nodeExe, npmCLI, prefix s
 func bitwardenRuntimeCheckCLI(ctx context.Context, nodeExe, bwJS string) error {
 	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, nodeExe, bwJS, "--version") // #nosec G204 -- nodeExe and bwJS are fixed files inside the verified managed runtime; fixed --version arg
+	cmd := childCommand(ctx, nodeExe, bwJS, "--version") // nodeExe and bwJS are fixed files inside the verified managed runtime; fixed --version arg
 	cmd.Env = bitwardenRuntimeEnv(filepath.Dir(nodeExe))
 	var out boundedCLIOutput
 	out.max = 1 << 20

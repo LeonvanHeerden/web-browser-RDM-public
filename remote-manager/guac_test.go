@@ -50,6 +50,8 @@ type fakeGuacd struct {
 	received []string
 	sizes    []string
 	answer   func(el []string) []byte // extra output for an instruction from the browser
+	newer    []string                 // more parameters it accepts, as a newer guacd does
+	onStart  func(params map[string]string)
 }
 
 func startFakeGuacd(t *testing.T, dialTarget bool) *fakeGuacd {
@@ -79,8 +81,12 @@ func (f *fakeGuacd) serve(c net.Conn, dialTarget bool) {
 	if err != nil || el[0] != "select" {
 		return
 	}
+	f.mu.Lock()
+	newer, onStart := f.newer, f.onStart
+	f.mu.Unlock()
 	names := []string{"VERSION_1_3_0", "hostname", "port", "username", "password", "domain", "security", "ignore-cert", "read-only",
 		"disable-copy", "disable-paste", "enable-drive", "enable-printing", "enable-sftp", "drive-path", "create-drive-path"}
+	names = append(names, newer...)
 	c.Write(guacEncode("args", names...))
 	params := map[string]string{}
 	for {
@@ -105,6 +111,9 @@ func (f *fakeGuacd) serve(c net.Conn, dialTarget bool) {
 	f.mu.Lock()
 	f.params = params
 	f.mu.Unlock()
+	if onStart != nil {
+		onStart(params)
+	}
 	if params["password"] == "wrong" {
 		c.Write(guacEncode("error", "Authentication failure", "769"))
 		return
@@ -241,7 +250,7 @@ func TestDesktopSession(t *testing.T) {
 
 	var cv connView
 	if code := u.jsonDo("POST", "/api/connections", map[string]interface{}{"name": "win-01", "protocol": "RDP", "host": "10.9.8.7:3390",
-		"username": "administrator", "auth_method": "PASSWORD", "password": "Secret!", "options": map[string]string{"domain": "CORP", "security": "nla", "bogus": "x"}}, &cv); code != 201 {
+		"username": "administrator", "auth_method": "PASSWORD", "password": "Secret!", "options": map[string]string{"domain": "CORP", "security": "nla", "ignore_cert": "true", "bogus": "x"}}, &cv); code != 201 {
 		t.Fatalf("create RDP connection: %d", code)
 	}
 	if cv.Options["domain"] != "CORP" || cv.Options["bogus"] != "" {
@@ -392,7 +401,7 @@ func TestDesktopEndWhileStreaming(t *testing.T) {
 	for i := 0; i < 5; i++ {
 		var cv connView
 		if code := u.jsonDo("POST", "/api/connections", map[string]interface{}{"name": "win-stream-" + strconv.Itoa(i), "protocol": "RDP", "host": "10.9.8.7",
-			"username": "administrator", "auth_method": "PASSWORD", "password": "stream"}, &cv); code != 201 {
+			"username": "administrator", "auth_method": "PASSWORD", "password": "stream", "options": map[string]string{"ignore_cert": "true"}}, &cv); code != 201 {
 			t.Fatalf("create RDP connection: %d", code)
 		}
 		dc := u.openDesktop(cv.ID)
@@ -431,7 +440,7 @@ func TestSessionsFinishedBeforeDatabaseCloses(t *testing.T) {
 	u := newTestUser(t, srv, "ends-with-db", false)
 	var cv connView
 	if code := u.jsonDo("POST", "/api/connections", map[string]interface{}{"name": "win-stop", "protocol": "RDP", "host": "10.9.8.7",
-		"username": "administrator", "auth_method": "PASSWORD", "password": "x"}, &cv); code != 201 {
+		"username": "administrator", "auth_method": "PASSWORD", "password": "x", "options": map[string]string{"ignore_cert": "true"}}, &cv); code != 201 {
 		t.Fatalf("create RDP connection: %d", code)
 	}
 	sshID := u.addConnection("ssh-stop", startTestSSHServer(t))
@@ -555,7 +564,7 @@ func TestDesktopGuacdSilent(t *testing.T) {
 	u := newTestUser(t, srv, "rdp-silent", false)
 	var cv connView
 	if code := u.jsonDo("POST", "/api/connections", map[string]interface{}{"name": "win-02", "protocol": "RDP", "host": "10.9.8.7",
-		"username": "administrator", "auth_method": "PASSWORD", "password": "x"}, &cv); code != 201 {
+		"username": "administrator", "auth_method": "PASSWORD", "password": "x", "options": map[string]string{"ignore_cert": "true"}}, &cv); code != 201 {
 		t.Fatalf("create RDP connection: %d", code)
 	}
 	dc := u.openDesktop(cv.ID)

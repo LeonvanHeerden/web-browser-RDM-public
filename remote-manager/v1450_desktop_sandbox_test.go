@@ -25,19 +25,16 @@ type upgradeDB struct{ t *testing.T }
 
 func newUpgradeDB(t *testing.T) *upgradeDB {
 	t.Helper()
-	savedDB, savedValues := db, map[string]string{}
+	savedValues := map[string]string{}
 	settingsStore.Lock()
 	for k, v := range settingsStore.values {
 		savedValues[k] = v
 	}
 	settingsStore.Unlock()
 	t.Setenv("DB_PATH", filepath.Join(t.TempDir(), "upgrade.db"))
+	replaceDB(t)
 	db = nil
 	t.Cleanup(func() {
-		if db != nil {
-			db.Close()
-		}
-		db = savedDB
 		settingsStore.Lock()
 		settingsStore.values = savedValues
 		settingsStore.Unlock()
@@ -456,7 +453,7 @@ func TestV1450DesktopSessionSandbox(t *testing.T) {
 	member := newTestUser(t, srv, "sandbox-member", false)
 	var cv connView
 	if code := owner.jsonDo("POST", "/api/connections", map[string]interface{}{"name": "win-sandbox", "protocol": "RDP", "host": "10.9.8.7",
-		"username": "administrator", "auth_method": "PASSWORD", "password": "Secret!"}, &cv); code != 201 {
+		"username": "administrator", "auth_method": "PASSWORD", "password": "Secret!", "options": map[string]string{"ignore_cert": "true"}}, &cv); code != 201 {
 		t.Fatalf("create: %d", code)
 	}
 	members := mustShare(t, owner.userID, "members", RoleViewer, "")

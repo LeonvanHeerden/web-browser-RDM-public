@@ -12,6 +12,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"regexp"
 	"strconv"
@@ -361,13 +362,19 @@ func (b *capBuffer) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// runRemoteScript runs a POSIX sh script on an SSH client, feeding stdin, and returns stdout.
-func runRemoteScript(cl *ssh.Client, script, stdin string, timeout time.Duration) (string, error) {
-	return runRemoteScriptLimit(cl, script, stdin, timeout, 2<<20)
+// ReadFrom hides the embedded buffer's own ReadFrom: io.Copy, which the ssh and exec packages
+// use for the output of a command, would call that one and read without the limit.
+func (b *capBuffer) ReadFrom(r io.Reader) (int64, error) {
+	return io.Copy(struct{ io.Writer }{b}, r)
 }
 
-// runRemoteScriptLimit is runRemoteScript with an explicit stdout cap. Scans that walk
-// every installation of a server need more than the default.
+// runRemoteScript runs a POSIX sh script on an SSH client, feeding stdin, and returns stdout
+// (at most 32 MB: file lists of large installations are a few MB).
+func runRemoteScript(cl *ssh.Client, script, stdin string, timeout time.Duration) (string, error) {
+	return runRemoteScriptLimit(cl, script, stdin, timeout, 32<<20)
+}
+
+// runRemoteScriptLimit is runRemoteScript with an explicit stdout cap.
 func runRemoteScriptLimit(cl *ssh.Client, script, stdin string, timeout time.Duration, outMax int) (string, error) {
 	s, err := cl.NewSession()
 	if err != nil {

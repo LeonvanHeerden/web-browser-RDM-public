@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -317,10 +316,12 @@ func doctorGuacdCheck(db *sql.DB) doctorCheck {
 	if enabled == "0" {
 		return check("guacd", "ok", "remote desktop is turned off (desktop_enabled=0)", "")
 	}
-	conn, err := net.DialTimeout("tcp", addr, 1500*time.Millisecond)
+	v, err := guacdCheckAt(addr)
 	if err != nil {
 		return check("guacd", "warn", "not reachable at "+addr+" (needed only for RDP/VNC/Telnet)", "Install/start guacd or set guacd_address in Security policies")
 	}
-	conn.Close()
-	return check("guacd", "ok", "reachable at "+addr, "")
+	if guacdOutdated(v) {
+		return check("guacd", "warn", "version "+v+" at "+addr, guacdOldText)
+	}
+	return check("guacd", "ok", "version "+v+" reachable at "+addr, "")
 }

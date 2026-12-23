@@ -225,14 +225,13 @@ func mediumSetStage(uid int, stage string, busy bool, err error) {
 // mediumCommand runs a runtime command. Its output goes to the running operation's log
 // (redacted when shown; who may read it is the policy medium_log_output).
 func mediumCommand(ctx context.Context, dir, binary string, args ...string) error {
-	cmd := exec.CommandContext(ctx, binary, args...)
+	cmd := childCommand(ctx, binary, args...)
 	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), "PIP_DISABLE_PIP_VERSION_CHECK=1")
+	cmd.Env = childEnv("PIP_DISABLE_PIP_VERSION_CHECK=1")
 	if strings.HasPrefix(filepath.Base(binary), "docker") && filepath.IsAbs(binary) {
 		// Docker Desktop's credential helper sits next to its docker command
-		cmd.Env = append(cmd.Env, "PATH="+filepath.Dir(binary)+string(os.PathListSeparator)+os.Getenv("PATH"))
+		cmd.Env = append(cmd.Env, dockerPathEnv(binary))
 	}
-	cmd.WaitDelay = 5 * time.Second
 	if out := mediumOpOutput(); out != nil {
 		out.Note("$ %s %s", filepath.Base(binary), truncateStr(strings.Join(args, " "), 400))
 		cmd.Stdout, cmd.Stderr = out, out
@@ -450,7 +449,7 @@ func mediumStartForSetup(uid int, setup bool) error {
 	mediumSetStage(uid, "start_process", true, nil)
 	ctx, cancel := context.WithCancel(context.Background())
 	p := &mediumProcess{cancel: cancel, base: fmt.Sprintf("http://127.0.0.1:%d", port), secret: randomToken(32), done: make(chan struct{}), log: &mediumRing{}, started: time.Now()}
-	cmd := exec.CommandContext(ctx, mediumVenvPython(), "-m", "uvicorn", "medium_wrapper:app", "--host", "127.0.0.1", "--port", strconv.Itoa(port), "--no-proxy-headers", "--no-access-log")
+	cmd := childCommand(ctx, mediumVenvPython(), "-m", "uvicorn", "medium_wrapper:app", "--host", "127.0.0.1", "--port", strconv.Itoa(port), "--no-proxy-headers", "--no-access-log")
 	cmd.Dir = dir
 	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + filepath.Join(dir, "home"), "USERPROFILE=" + filepath.Join(dir, "home"), "LANG=C.UTF-8", "PYTHONUNBUFFERED=1", "WRM_MEDIUM_TOOL=" + mediumToolDir(), "WRM_MEDIUM_KEY=" + p.secret, "DEPLOY_DATA_DIR=" + filepath.Join(dir, "data"), "DEPLOY_CONFIG_DIR=" + mediumConfigDir(uid), "DEPLOY_BIND=127.0.0.1", "DEPLOY_PORT=" + strconv.Itoa(port), "DEPLOY_USER=" + usernameOf(uid), "DEPLOY_ALLOWED_HOSTS=127.0.0.1,localhost", "DEPLOY_SSH_OPTIONS=" + mediumSSHCommand(uid), "GIT_SSH_COMMAND=ssh " + mediumSSHCommand(uid)}
 	for _, n := range []string{"SYSTEMROOT", "WINDIR", "TMP", "TEMP", "LD_LIBRARY_PATH", "SSL_CERT_FILE", "SSL_CERT_DIR"} {
@@ -497,8 +496,8 @@ func mediumStartForSetup(uid int, setup bool) error {
 			keys = append(keys, key)
 		}
 		name := "wrm-medium-" + strconv.Itoa(uid) + "-" + randomToken(8)
-		cmd = exec.CommandContext(ctx, mediumDockerCLI(), mediumDockerStartArgs(uid, port, name, keys)...)
-		cmd.Env = append(append(os.Environ(), env...), "PATH="+filepath.Dir(mediumDockerCLI())+string(os.PathListSeparator)+os.Getenv("PATH"))
+		cmd = childCommand(ctx, mediumDockerCLI(), mediumDockerStartArgs(uid, port, name, keys)...)
+		cmd.Env = childEnv(append(env, dockerPathEnv(mediumDockerCLI()))...)
 		var stop sync.Once
 		p.cancel = func() { stop.Do(func() { mediumDockerStop(name); cancel() }) }
 	}

@@ -31,9 +31,8 @@ func TestLegacyTablesUpgraded(t *testing.T) {
 		}
 	}
 
-	saved := db
+	replaceDB(t)
 	db = legacy
-	defer func() { db = saved }()
 
 	ensureTable("collab_messages", `CREATE TABLE IF NOT EXISTS collab_messages (
 		id INTEGER PRIMARY KEY AUTOINCREMENT, share_id INTEGER NOT NULL, ts TEXT NOT NULL,
@@ -123,8 +122,7 @@ func TestBrowserURL(t *testing.T) {
 // A table whose CREATE statement has a NOT NULL column without a default that the caller
 // did not list (addon_instances.addon_id) must not be set aside again on every start.
 func TestInitDBIsIdempotent(t *testing.T) {
-	saved := db
-	defer func() { db = saved }()
+	replaceDB(t)
 	t.Setenv("DB_PATH", filepath.Join(t.TempDir(), "restart.db"))
 	initDB()
 	if _, err := db.Exec(`INSERT INTO addon_instances (addon_owner, addon_id, owner_id, name) VALUES (0, 'demo.panel', 0, 'kept')`); err != nil {
@@ -175,8 +173,7 @@ func TestCreateColumns(t *testing.T) {
 // Instances set aside by the earlier start-up bug come back with their ids, so the
 // addon_store and addon_windows rows that point at them work again.
 func TestAddonInstancesRestored(t *testing.T) {
-	saved := db
-	defer func() { db = saved }()
+	replaceDB(t)
 	t.Setenv("DB_PATH", filepath.Join(t.TempDir(), "restore.db"))
 	initDB()
 	defer db.Close()

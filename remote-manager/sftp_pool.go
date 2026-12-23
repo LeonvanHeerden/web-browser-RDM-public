@@ -94,7 +94,7 @@ func acquireSFTP(c Connection) (*pooledSFTP, error) {
 	if err != nil {
 		return nil, err
 	}
-	sc, err := sftp.NewClient(client)
+	sc, err := newSFTPClient(client)
 	if err != nil {
 		client.Close()
 		return nil, err

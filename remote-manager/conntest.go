@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
 	"strings"
 	"time"
@@ -147,17 +148,26 @@ func apiConnectionTestHandler(w http.ResponseWriter, r *http.Request) {
 		// Web interfaces and remote desktops: check that the port answers (through the jump hosts, if any).
 		steps = append(steps, diagStep("route", "ok", 0, routeLabel(routeView), ""))
 		t0 := time.Now()
-		err = testWebReachable(c)
+		var conn net.Conn
+		conn, err = dialConnectionTarget(c)
 		if err == nil {
+			defer conn.Close()
 			steps = append(steps, diagStep("tcp", "ok", time.Since(t0).Milliseconds(), "Port "+c.Host+" is reachable", ""))
 			detail = "Port " + c.Host + " is reachable"
 			if route := jumpPath(c); route != "" {
 				detail += " via " + route
 			}
+			var step map[string]interface{}
+			if step, err = testRDPCertificate(conn, c); step != nil {
+				steps = append(steps, step)
+			}
 			if isDesktopProtocol(c.Protocol) {
 				if v, gerr := guacdCheck(); gerr != nil {
 					detail += " · ⚠ guacd (remote desktop proxy) is not reachable at " + getSetting("guacd_address")
 					steps = append(steps, diagStep("guacd", "warn", 0, "guacd is not reachable at "+getSetting("guacd_address"), "Install or start guacd, or fix guacd_address in the settings."))
+				} else if guacdOutdated(v) {
+					detail += " · guacd " + v + " ready"
+					steps = append(steps, diagStep("guacd", "warn", 0, "guacd "+v+" ready", guacdOldText+"."))
 				} else {
 					detail += " · guacd " + v + " ready"
 					steps = append(steps, diagStep("guacd", "ok", 0, "guacd "+v+" ready", ""))

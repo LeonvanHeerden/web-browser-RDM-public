@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"mime"
@@ -21,6 +22,10 @@ import (
 // storage prefix: a key can never address anything outside it.
 
 func storageObjectBytes(s Storage) int64 { return int64(s.MaxObjectMB) << 20 }
+
+// storageTextBody is the largest request that carries limit bytes of text: JSON writes each
+// line break, quote and backslash as two characters.
+func storageTextBody(limit int64) int64 { return 2*limit + 64<<10 }
 
 func storageEditBytes() int64 {
 	kb := settingInt("storage_edit_kb")
@@ -423,11 +428,13 @@ func apiStorageText(w http.ResponseWriter, r *http.Request) {
 			BOM     bool   `json:"bom"`
 			CRLF    bool   `json:"crlf"`
 		}
-		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, limit+16<<10)).Decode(&in); err != nil {
+		err := json.NewDecoder(http.MaxBytesReader(w, r.Body, storageTextBody(limit))).Decode(&in)
+		var tooBig *http.MaxBytesError
+		if err != nil && !errors.As(err, &tooBig) {
 			jsonError(w, "Invalid request", http.StatusBadRequest)
 			return
 		}
-		if int64(len(in.Content)) > limit {
+		if tooBig != nil || int64(len(in.Content)) > limit {
 			jsonError(w, fmt.Sprintf("The text is larger than %d KB", limit>>10), http.StatusRequestEntityTooLarge)
 			return
 		}

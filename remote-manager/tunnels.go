@@ -1455,27 +1455,43 @@ func (m *tunnelManager) startEphemeral(key string, def tunnelDef, c Connection, 
 // testWebReachable checks that the port of a web connection accepts TCP connections
 // (through the jump hosts when configured).
 func testWebReachable(c Connection) error {
-	addr := ensurePort(c.Host, c.Protocol)
-	if !needsRoute(c) {
-		conn, err := dialLocalForUser(c.UserID, "tcp", addr, 10*time.Second)
-		if err != nil {
-			return err
-		}
-		return conn.Close()
-	}
-	rt, err := openTargetRoute(c)
+	conn, err := dialConnectionTarget(c)
 	if err != nil {
 		return err
 	}
-	defer rt.Close()
+	return conn.Close()
+}
+
+// dialConnectionTarget opens a TCP connection to the server of c, over its jump hosts and proxy.
+func dialConnectionTarget(c Connection) (net.Conn, error) {
+	addr := ensurePort(c.Host, c.Protocol)
+	if !needsRoute(c) {
+		return dialLocalForUser(c.UserID, "tcp", addr, 10*time.Second)
+	}
+	rt, err := openTargetRoute(c)
+	if err != nil {
+		return nil, err
+	}
 	conn, err := rt.Dial("tcp", addr)
 	if err != nil {
+		rt.Close()
 		if _, ok := err.(*proxyError); ok {
-			return err
+			return nil, err
 		}
-		return fmt.Errorf("%s cannot reach %s: %v", jumpPath(c), addr, err)
+		return nil, fmt.Errorf("%s cannot reach %s: %v", jumpPath(c), addr, err)
 	}
-	return conn.Close()
+	return &routedConn{conn, rt}, nil
+}
+
+// routedConn closes its route together with the connection.
+type routedConn struct {
+	net.Conn
+	route *targetRoute
+}
+
+func (c *routedConn) Close() error {
+	defer c.route.Close()
+	return c.Conn.Close()
 }
 
 var hostIPsCache struct {

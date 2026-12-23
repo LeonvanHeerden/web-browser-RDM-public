@@ -311,6 +311,7 @@ func (im *importer) commit() error {
 			return err
 		}
 		c.FolderID = fid
+		newConnectionCertCheck(&c)
 		encryptConnectionSecrets(&c)
 		opts := ""
 		if len(c.Options) > 0 {
@@ -619,7 +620,7 @@ func (im *importer) mrConnection(mc mrCrypto, name string, a attrMap, eff map[st
 		}
 	case "RDP":
 		c.Protocol = "RDP"
-		c.Options = map[string]string{"ignore_cert": "true"}
+		c.Options = map[string]string{}
 		if d := strings.TrimSpace(eff["Domain"]); d != "" {
 			c.Options["domain"] = d
 		}

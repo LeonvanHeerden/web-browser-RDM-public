@@ -344,8 +344,10 @@ func mediumEnsureDocker(ctx context.Context, step func(string)) error {
 			for _, base := range []string{filepath.Join(os.Getenv("ProgramFiles"), "Docker", "Docker"), filepath.Join(os.Getenv("LOCALAPPDATA"), "Programs", "DockerDesktop")} {
 				p := filepath.Join(base, "Docker Desktop.exe")
 				if mediumFileExists(p) {
-					cmd := exec.Command("powershell.exe", "-NoProfile", "-NonInteractive", "-Command", "Start-Process -FilePath '"+strings.ReplaceAll(p, "'", "''")+"'")
+					pctx, stop := context.WithTimeout(ctx, 60*time.Second)
+					cmd := childCommand(pctx, "powershell.exe", "-NoProfile", "-NonInteractive", "-Command", "Start-Process -FilePath '"+strings.ReplaceAll(p, "'", "''")+"'")
 					_ = cmd.Run()
+					stop()
 					break
 				}
 			}
@@ -353,7 +355,7 @@ func mediumEnsureDocker(ctx context.Context, step func(string)) error {
 			if mediumEUID() == 0 {
 				// a root daemon has no screen session: open Docker Desktop in the signed-in user's
 				if who := mediumConsoleUser(ctx); who != "" {
-					if b, err := exec.CommandContext(ctx, "id", "-u", who).Output(); err == nil {
+					if b, err := childCommand(ctx, "id", "-u", who).Output(); err == nil {
 						_ = mediumCommand(ctx, mediumRoot(), "launchctl", "asuser", strings.TrimSpace(string(b)), "sudo", "-u", who, "open", "-a", "Docker")
 					}
 				}
@@ -375,7 +377,7 @@ func mediumEnsureDocker(ctx context.Context, step func(string)) error {
 	// Do not switch a host with running Windows containers or change the global
 	// Docker context; those can belong to other applications.
 	versionCtx, stop := context.WithTimeout(ctx, 5*time.Second)
-	b, _ := exec.CommandContext(versionCtx, cli, "version", "--format", "{{.Server.Os}}").Output()
+	b, _ := childCommand(versionCtx, cli, "version", "--format", "{{.Server.Os}}").Output()
 	stop()
 	if strings.TrimSpace(string(b)) == "windows" {
 		return fmt.Errorf("Docker is using Windows containers. Switch to Linux containers in Docker Desktop, then resume; no existing containers were stopped")
@@ -411,7 +413,7 @@ var mediumDockerWait = 3 * time.Minute
 func mediumDockerAccess(ctx context.Context) error {
 	cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	b, _ := exec.CommandContext(cctx, mediumDockerCLI(), "version", "--format", "{{.Server.Os}}").CombinedOutput()
+	b, _ := childCommand(cctx, mediumDockerCLI(), "version", "--format", "{{.Server.Os}}").CombinedOutput()
 	if !strings.Contains(strings.ToLower(string(b)), "permission denied") {
 		return nil
 	}

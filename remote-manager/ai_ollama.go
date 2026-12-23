@@ -45,14 +45,16 @@ var ollamaModelRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:/-]{0,120}$`)
 var (
 	ollamaOS  = runtime.GOOS
 	ollamaRun = func(ctx context.Context, name string, args ...string) (string, error) {
-		cmd := exec.CommandContext(ctx, name, args...)
+		cmd := childCommand(ctx, name, args...)
+		cmd.Env = childEnv(ollamaEnv()...)
 		var buf bytes.Buffer
 		cmd.Stdout, cmd.Stderr = &buf, &buf
 		err := cmd.Run()
 		return buf.String(), err
 	}
 	ollamaStartDetached = func(bin string) error {
-		cmd := exec.Command(bin, "serve")
+		cmd := childCommand(context.Background(), bin, "serve")
+		cmd.Env = childEnv(ollamaEnv()...)
 		if err := cmd.Start(); err != nil {
 			return err
 		}
@@ -63,6 +65,13 @@ var (
 	ollamaStat      = os.Stat
 	ollamaStartWait = 20 * time.Second
 )
+
+// ollamaEnv: Ollama is configured with variables, its GPU drivers too.
+func ollamaEnv() []string {
+	return inheritEnv(func(n string) bool {
+		return hasAnyPrefix(n, []string{"OLLAMA_", "CUDA_", "NVIDIA_", "HSA_", "ROCR_", "HIP_", "GPU_", "GGML_", "OMP_"})
+	})
+}
 
 var ollamaBusy sync.Mutex
 

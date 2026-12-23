@@ -398,12 +398,12 @@ func (s *aiSession) ocStart(r *http.Request, agent string, sandbox bool) error {
 			names = append(names, k)
 		}
 		o.container = fmt.Sprintf("wrm-opencode-%d-%s", s.ID, strings.ToLower(randomToken(4)))
-		o.cmd = exec.Command(mediumDockerCLI(), opencodeSandboxArgs(o.container, o.dir, bin, port, names, opencodeSandboxCA(o.dir))...)
-		o.cmd.Env = append(os.Environ(), inner...) // the docker CLI hands only the named variables to the container
+		o.cmd = childCommand(context.Background(), mediumDockerCLI(), opencodeSandboxArgs(o.container, o.dir, bin, port, names, opencodeSandboxCA(o.dir))...)
+		o.cmd.Env = childEnv(inner...) // the docker CLI hands only the named variables to the container
 	} else {
 		env := append(opencodeBaseEnv(o.dir), keyEnv...)
 		env = append(env, "OPENCODE_SERVER_PASSWORD="+o.pass, "OPENCODE_CONFIG_CONTENT="+string(cfg))
-		o.cmd = exec.Command(bin, "serve", "--port", strconv.Itoa(port), "--hostname", "127.0.0.1")
+		o.cmd = childCommand(context.Background(), bin, "serve", "--port", strconv.Itoa(port), "--hostname", "127.0.0.1")
 		o.cmd.Env = env
 	}
 	o.cmd.Dir = work

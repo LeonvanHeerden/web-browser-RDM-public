@@ -202,6 +202,7 @@ func shareTeamCreateConn(w http.ResponseWriter, r *http.Request, sa *ShareAccess
 	plain := c
 	plain.UserID = owner
 	encryptConnectionSecrets(&c)
+	newConnectionCertCheck(&c)
 	res, err := db.Exec(`INSERT INTO connections (name,protocol,host,username,auth_method,password,private_key,key_path,folder_id,user_id,web_path,tags) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
 		c.Name, c.Protocol, c.Host, c.Username, c.AuthMethod, c.Password, "", "", c.FolderID, owner, c.WebPath, tagsString(c.Tags))
 	if err != nil {
@@ -210,6 +211,9 @@ func shareTeamCreateConn(w http.ResponseWriter, r *http.Request, sa *ShareAccess
 	}
 	id64, _ := res.LastInsertId()
 	id := int(id64)
+	if len(c.Options) > 0 {
+		db.Exec(`UPDATE connections SET options=? WHERE id=?`, string(jsonMarshal(c.Options)), id)
+	}
 	if in.Notes != nil {
 		db.Exec(`UPDATE connections SET notes=? WHERE id=?`, *in.Notes, id)
 	}
@@ -283,6 +287,12 @@ func shareTeamUpdateConn(w http.ResponseWriter, r *http.Request, sa *ShareAccess
 		c.Name, c.Protocol, c.Host, c.Username, c.AuthMethod, c.Password, c.PrivateKey, c.KeyPath, c.KeyID, c.CredentialID, c.FolderID, c.WebPath, cur.ID, sa.Share.OwnerID); err != nil {
 		jsonError(w, err.Error(), 500)
 		return
+	}
+	if c.Protocol != cur.Protocol {
+		changedConnectionCertCheck(&c, cur.Protocol, nil)
+		if c.Options != nil {
+			db.Exec(`UPDATE connections SET options=? WHERE id=?`, string(jsonMarshal(c.Options)), cur.ID)
+		}
 	}
 	if in.Tags != nil {
 		db.Exec(`UPDATE connections SET tags=? WHERE id=?`, tagsString(c.Tags), cur.ID)

@@ -125,8 +125,7 @@ func TestV1447JitSettingsDefaultsAndOldDatabase(t *testing.T) {
 
 	// Migration: initDB on a fresh database (and again after restart) creates the
 	// additive tables and column without setting any table aside.
-	saved := db
-	defer func() { db = saved }()
+	replaceDB(t)
 	dir := t.TempDir()
 	t.Setenv("DB_PATH", dir+"/jit-restart.db")
 	initDB()

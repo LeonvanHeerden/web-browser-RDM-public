@@ -87,7 +87,7 @@ func mediumDockerCheck(ctx context.Context) error {
 	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, mediumDockerCLI(), "version", "--format", "{{.Server.Os}}")
+	cmd := childCommand(ctx, mediumDockerCLI(), "version", "--format", "{{.Server.Os}}")
 	b, e := cmd.Output()
 	if e != nil {
 		return fmt.Errorf("Start Docker on the WRM host and allow the WRM process to access it, then click Prepare runtime")
@@ -234,7 +234,7 @@ func mediumDockerSync(ctx context.Context, uid int) error {
 	defer func() {
 		cleanup, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		_ = exec.CommandContext(cleanup, mediumDockerCLI(), "rm", "-f", name).Run()
+		_ = childCommand(cleanup, mediumDockerCLI(), "rm", "-f", name).Run()
 	}()
 	copyIn := func(host, destination string) error {
 		return mediumCommand(ctx, dir, mediumDockerCLI(), "cp", host, name+":"+destination)
@@ -273,5 +273,5 @@ func mediumDockerSync(ctx context.Context, uid int) error {
 func mediumDockerStop(name string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
-	_ = exec.CommandContext(ctx, mediumDockerCLI(), "stop", "--time", "2", name).Run()
+	_ = childCommand(ctx, mediumDockerCLI(), "stop", "--time", "2", name).Run()
 }

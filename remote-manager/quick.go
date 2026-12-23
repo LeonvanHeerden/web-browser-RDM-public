@@ -104,9 +104,14 @@ func apiQuickConnectHandler(w http.ResponseWriter, r *http.Request) {
 	plain := c
 	plain.UserID = userID
 	encryptConnectionSecrets(&c)
-	res, err := db.Exec(`INSERT INTO connections (name,protocol,host,username,auth_method,password,private_key,key_path,folder_id,user_id,jump_conn_id,web_path,key_id,credential_id,monitor,temp_until)
-		VALUES (?,?,?,?,?,?,'','',NULL,?,?,?,?,?,0,?)`,
-		c.Name, c.Protocol, c.Host, c.Username, c.AuthMethod, c.Password, userID, c.JumpID, c.WebPath, c.KeyID, c.CredentialID, quickUntil())
+	newConnectionCertCheck(&c)
+	opts := ""
+	if len(c.Options) > 0 {
+		opts = string(jsonMarshal(c.Options))
+	}
+	res, err := db.Exec(`INSERT INTO connections (name,protocol,host,username,auth_method,password,private_key,key_path,folder_id,user_id,jump_conn_id,web_path,options,key_id,credential_id,monitor,temp_until)
+		VALUES (?,?,?,?,?,?,'','',NULL,?,?,?,?,?,?,0,?)`,
+		c.Name, c.Protocol, c.Host, c.Username, c.AuthMethod, c.Password, userID, c.JumpID, c.WebPath, opts, c.KeyID, c.CredentialID, quickUntil())
 	if err != nil {
 		jsonError(w, err.Error(), 500)
 		return

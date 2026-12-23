@@ -461,15 +461,13 @@ func guardEgressIP(host string, ip net.IP) error {
 	if ip.To16() == nil {
 		return fmt.Errorf("%s did not resolve to a valid IP address", host)
 	}
-	switch ip.String() {
-	case "169.254.169.254", "100.100.100.200", "fd00:ec2::254":
+	if isMetadataIP(ip) {
 		return fmt.Errorf("%s resolves to a cloud metadata endpoint", host)
 	}
-	if ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() {
+	if e := embeddedIPv4(ip); e.IsLinkLocalUnicast() || e.IsLinkLocalMulticast() {
 		return fmt.Errorf("%s resolves to a link-local address", host)
 	}
-	if getSetting("egress_policy") == "public_only" &&
-		(ip.IsLoopback() || ip.IsPrivate() || ip.IsUnspecified() || ip.IsMulticast()) &&
+	if getSetting("egress_policy") == "public_only" && nonPublicIP(ip) &&
 		!egressPrivateAllowed(host) && !egressPrivateAllowed(ip.String()) {
 		return fmt.Errorf("%s resolves to a private address; list it in egress_allow_hosts or choose the allow_private egress policy", host)
 	}
@@ -634,10 +632,22 @@ func isImportPath(path string) bool {
 		path == "/api/inventory" || strings.HasPrefix(path, "/api/inventory/")
 }
 
+// bodyLimitFor is the largest body middleware lets through to path. A handler that accepts
+// more than the default 1 MB needs a case here: its own limit never gets to apply otherwise.
 func bodyLimitFor(path string) int64 {
 	switch {
-	case path == "/api/addons/install":
+	case path == "/api/addons/install", path == "/api/addons/dev/lint":
 		return addonMaxArchive + (64 << 10)
+	case strings.HasPrefix(path, "/api/addons/") && strings.HasSuffix(path, "/import"):
+		return 2 * addonStoreMaxKB << 10 // the values of one instance
+	case strings.HasPrefix(path, "/api/storages/") && strings.HasSuffix(path, "/object"):
+		return -1 // limited by the storage's own maximum object size
+	case strings.HasPrefix(path, "/api/storages/") && strings.HasSuffix(path, "/text"):
+		return storageTextBody(storageEditBytes())
+	case path == "/api/bookmarks/import-winscp":
+		return winscpMaxFile
+	case path == "/api/git/runs":
+		return 8 << 20 // typed files of new installations, up to 1 MB each
 	case path == "/api/git/medium/setup":
 		return 3*mediumArchiveLimit + (1 << 20)
 	case strings.HasPrefix(path, "/api/git/medium/"):

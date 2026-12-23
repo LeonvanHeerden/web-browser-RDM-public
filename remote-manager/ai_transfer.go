@@ -7,8 +7,6 @@ import (
 	"io"
 	"os"
 	"path"
-
-	"github.com/pkg/sftp"
 )
 
 // ─── AI: FILE TRANSFERS (MCP scope "transfer") ───────
@@ -46,12 +44,12 @@ func (s *aiSession) transferRun(ctx context.Context, pl *aiPlanned) (string, int
 	if err != nil {
 		return fail(fmt.Errorf("destination: %v", err))
 	}
-	sf, err := sftp.NewClient(srcCl)
+	sf, err := newSFTPClient(srcCl)
 	if err != nil {
 		return fail(fmt.Errorf("source SFTP: %v", err))
 	}
 	defer sf.Close()
-	df, err := sftp.NewClient(dstCl)
+	df, err := newSFTPClient(dstCl)
 	if err != nil {
 		return fail(fmt.Errorf("destination SFTP: %v", err))
 	}

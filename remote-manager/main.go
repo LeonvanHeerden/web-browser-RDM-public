@@ -735,6 +735,7 @@ func serve(stop <-chan struct{}) int {
 			cleanupAuthSessions()
 			authLinksCleanup()
 			if i%24 == 0 {
+				sweepDesktopDrives()
 				cleanupAuditLog()
 			}
 			time.Sleep(time.Hour)
@@ -2195,6 +2196,7 @@ func apiConnectionsHandler(w http.ResponseWriter, r *http.Request) {
 		if usesStoredSecretRef(c.AuthMethod) {
 			c.Password, c.PrivateKey = "", ""
 		}
+		newConnectionCertCheck(&c)
 		plain := c
 		plain.UserID = userID
 		applyFolderDefaults(&plain)
@@ -2326,6 +2328,7 @@ func apiConnectionByIDHandler(w http.ResponseWriter, r *http.Request) {
 			jsonError(w, err.Error(), 400)
 			return
 		}
+		changedConnectionCertCheck(&c, cur.Protocol, cur.Options)
 		if c.AuthMethod == "WRM_CA" && c.AuthMethod != cur.AuthMethod {
 			if err := sshCAMayUse(userID); err != nil {
 				jsonError(w, err.Error(), 403)
@@ -3090,6 +3093,7 @@ func apiImportHandler(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		}
+		newConnectionCertCheck(&c)
 		encryptConnectionSecrets(&c)
 		if res, err := tx.Exec(`INSERT INTO connections (name,protocol,host,username,auth_method,password,private_key,key_path,folder_id,user_id,web_path,key_id,credential_id,tags) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 			c.Name, c.Protocol, c.Host, c.Username, c.AuthMethod, c.Password, c.PrivateKey, c.KeyPath, folderID, userID, c.WebPath, c.KeyID, c.CredentialID, tagsString(c.Tags)); err == nil {
@@ -3544,7 +3548,7 @@ func transferRemoteHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	defer srcSSHClient.Close()
 	sendInitial(map[string]interface{}{"type": "status", "message": "Source SSH connected. Opening SFTP..."})
-	srcSFTP, err := sftp.NewClient(srcSSHClient)
+	srcSFTP, err := newSFTPClient(srcSSHClient)
 	if err != nil {
 		sendInitial(map[string]interface{}{"type": "error", "error": "Source SFTP failed: " + err.Error()})
 		return
@@ -3560,7 +3564,7 @@ func transferRemoteHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	defer dstSSHClient.Close()
 	sendInitial(map[string]interface{}{"type": "status", "message": "Destination SSH connected. Opening SFTP..."})
-	dstSFTP, err := sftp.NewClient(dstSSHClient)
+	dstSFTP, err := newSFTPClient(dstSSHClient)
 	if err != nil {
 		sendInitial(map[string]interface{}{"type": "error", "error": "Destination SFTP failed: " + err.Error()})
 		return
@@ -3610,7 +3614,7 @@ func transferRemoteHandler(w http.ResponseWriter, r *http.Request) {
 			if info.IsDir() {
 				return nil
 			}
-			dstSFTP.Remove(dirPath)
+			return fmt.Errorf("a file with the name of the folder %s exists; rename or delete it first", dirPath)
 		}
 		if err := dstSFTP.MkdirAll(dirPath); err != nil {
 			return fmt.Errorf("mkdir %s: %v", dirPath, err)
@@ -3680,15 +3684,6 @@ func transferRemoteHandler(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 
-		dstFileObj, err := dstSFTP.Create(dstPath)
-		if err != nil {
-			srcFileObj.Close()
-			result.Status = "failed"
-			result.Error = "Cannot create destination: " + err.Error()
-			return result
-		}
-
-		buf := make([]byte, 1024*1024)
 		var written int64
 		sum := sha256.New()
 		logResult := func() {
@@ -3700,55 +3695,50 @@ func transferRemoteHandler(w http.ResponseWriter, r *http.Request) {
 				Size: written, SHA256: hex.EncodeToString(sum.Sum(nil)), Status: st, Error: result.Error})
 		}
 		defer logResult()
+		buf := make([]byte, 1024*1024)
 		lastProgress := time.Now()
-		for {
-			select {
-			case <-clientGone:
-				srcFileObj.Close()
-				dstFileObj.Close()
-				result.Status = "failed"
-				result.Error = "Client disconnected"
-				return result
-			default:
-			}
-			n, readErr := srcFileObj.Read(buf)
-			if n > 0 {
-				nw, writeErr := dstFileObj.Write(buf[:n])
-				if writeErr != nil {
-					srcFileObj.Close()
-					dstFileObj.Close()
-					result.Status = "failed"
-					result.Error = "Write error: " + writeErr.Error()
-					return result
+		err = replaceRemoteFile(dstSFTP, dstPath, func(dstFileObj *sftp.File) error {
+			for {
+				select {
+				case <-clientGone:
+					return errors.New("Client disconnected")
+				default:
 				}
-				written += int64(nw)
-				sum.Write(buf[:nw])
-				// Send progress every 500ms
-				if time.Since(lastProgress) >= 500*time.Millisecond {
-					sendMsg(map[string]interface{}{
-						"type":    "file_progress",
-						"file":    srcPath,
-						"written": written,
-						"total":   srcInfo.Size(),
-					})
-					lastProgress = time.Now()
+				n, readErr := srcFileObj.Read(buf)
+				if n > 0 {
+					nw, writeErr := dstFileObj.Write(buf[:n])
+					written += int64(nw)
+					sum.Write(buf[:nw])
+					if writeErr != nil {
+						return fmt.Errorf("Write error: %v", writeErr)
+					}
+					// Send progress every 500ms
+					if time.Since(lastProgress) >= 500*time.Millisecond {
+						sendMsg(map[string]interface{}{
+							"type":    "file_progress",
+							"file":    srcPath,
+							"written": written,
+							"total":   srcInfo.Size(),
+						})
+						lastProgress = time.Now()
+					}
+				}
+				if readErr == io.EOF {
+					break
+				}
+				if readErr != nil {
+					return fmt.Errorf("Read error: %v", readErr)
 				}
 			}
-			if readErr != nil {
-				if readErr != io.EOF {
-					srcFileObj.Close()
-					dstFileObj.Close()
-					result.Status = "failed"
-					result.Error = "Read error: " + readErr.Error()
-					return result
-				}
-				break
+			if written < srcInfo.Size() { // a file that grows meanwhile (a log) is fine
+				return fmt.Errorf("Read error: the source ended after %d of %d bytes", written, srcInfo.Size())
 			}
-		}
+			return nil
+		})
 		srcFileObj.Close()
-		if err := dstFileObj.Close(); err != nil {
+		if err != nil {
 			result.Status = "failed"
-			result.Error = "Write error: " + err.Error()
+			result.Error = err.Error()
 			return result
 		}
 
@@ -3766,6 +3756,13 @@ func transferRemoteHandler(w http.ResponseWriter, r *http.Request) {
 		dstPath string
 	}
 	var jobs []fileJob
+	okCount, failCount, skipCount := 0, 0, 0
+	var errorList []string
+	collectFailed := func(file, msg string) {
+		failCount++
+		errorList = append(errorList, file+": "+msg)
+		sendMsg(map[string]interface{}{"type": "file", "result": transferResult{File: file, Status: "failed", Error: msg}})
+	}
 
 	for _, srcFile := range req.SourceFiles {
 		fileName := path.Base(strings.TrimSuffix(srcFile, "/"))
@@ -3773,19 +3770,20 @@ func transferRemoteHandler(w http.ResponseWriter, r *http.Request) {
 
 		srcInfo, err := srcSFTP.Stat(srcFile)
 		if err != nil {
-			r := transferResult{File: srcFile, Status: "failed", Error: "Source not found: " + err.Error()}
-			sendMsg(map[string]interface{}{"type": "file", "result": r})
+			collectFailed(srcFile, "Source not found: "+err.Error())
 			continue
 		}
 
 		if srcInfo.IsDir() {
-			ensureDir(dstFullPath)
+			if err := ensureDir(dstFullPath); err != nil {
+				collectFailed(srcFile, "Cannot create directory: "+err.Error())
+				continue
+			}
 			var collectFiles func(string)
 			collectFiles = func(dir string) {
-				entries, err := srcSFTP.ReadDir(dir)
+				entries, err := readRemoteDir(srcSFTP, dir)
 				if err != nil {
-					r := transferResult{File: dir, Status: "failed", Error: "Cannot list: " + err.Error()}
-					sendMsg(map[string]interface{}{"type": "file", "result": r})
+					collectFailed(dir, "Cannot list: "+err.Error())
 					return
 				}
 				for _, entry := range entries {
@@ -3825,8 +3823,6 @@ func transferRemoteHandler(w http.ResponseWriter, r *http.Request) {
 	// Transfer files with worker pool (4 concurrent workers)
 	const numWorkers = 4
 	var mu sync.Mutex
-	okCount, failCount, skipCount := 0, 0, 0
-	var errorList []string
 	var clientDisconnected atomic.Bool
 	jobCh := make(chan fileJob, len(jobs))
 	for _, j := range jobs {

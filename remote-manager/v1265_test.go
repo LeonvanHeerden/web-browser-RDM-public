@@ -42,7 +42,7 @@ case "$1" in
  run)
    case "$*" in
      *"pip install"*) echo "Collecting demo-package"; echo "token=zzSECRETzz99"; echo "Successfully installed demo-package"; exit 0;;
-     *load_config*) if [ -n "$WRM_TEST_REJECT" ]; then echo "ValueError: servers.yaml: bad"; exit 1; fi; echo "config OK"; exit 0;;
+     *load_config*) if [ -n "$DOCKER_TEST_REJECT" ]; then echo "ValueError: servers.yaml: bad"; exit 1; fi; echo "config OK"; exit 0;;
      *uvicorn*) echo "Traceback (most recent call last):"; echo "ModuleNotFoundError: No module named 'app.deploy'"; exit 1;;
    esac;;
 esac
@@ -217,7 +217,7 @@ func TestV1265RejectedConfigAndKeptZip(t *testing.T) {
 	if code, v := mediumUploadZip(t, admin, "config", mediumGoodConfig); code != 200 {
 		t.Fatalf("config with a ready runtime: %d %v", code, v)
 	}
-	t.Setenv("WRM_TEST_REJECT", "1")
+	t.Setenv("DOCKER_TEST_REJECT", "1")
 	code, v := mediumUploadZip(t, admin, "config", mediumGoodConfig)
 	if code != 400 || !strings.Contains(v["error"].(string), "previous deploy-config stays in use") {
 		t.Fatalf("rejected config: %d %v", code, v)
@@ -226,7 +226,7 @@ func TestV1265RejectedConfigAndKeptZip(t *testing.T) {
 		t.Fatalf("a rejected config must be discarded, the applied one kept: %+v", s)
 	}
 	// Docker unavailable: the check cannot run, the ZIP is kept for a retry
-	t.Setenv("WRM_TEST_REJECT", "")
+	t.Setenv("DOCKER_TEST_REJECT", "")
 	t.Setenv("WRM_MEDIUM_DOCKER", filepath.Join(t.TempDir(), "missing-docker"))
 	code, v = mediumUploadZip(t, admin, "config", mediumGoodConfig)
 	if code != 400 || strings.Contains(v["error"].(string), "rejected") {
