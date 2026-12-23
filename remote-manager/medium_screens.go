@@ -262,7 +262,7 @@ func mdAPIDiff(w http.ResponseWriter, r *http.Request, uid int, runID string) {
 			view.New = mdDiffSide{State: e.Type}
 		}
 	}
-	cfg, err := mdLoadConfig(mdConfigDir(uid))
+	cfg, err := mdUserConfig(uid)
 	if err != nil {
 		jsonError(w, err.Error(), 400)
 		return
@@ -444,6 +444,14 @@ type mdConfigEdit struct {
 
 // mdAPIConfigFiles serves GET/POST /config/files and GET /config/file.
 func mdAPIConfigFiles(w http.ResponseWriter, r *http.Request, uid int, action string) {
+	if away := userFilesAway(uid); away != "" {
+		if action == "/config/files" && r.Method == "GET" {
+			jsonOK(w, map[string]interface{}{"files": []mdConfigFile{}, "valid": false, "can_edit": false, "error": away})
+			return
+		}
+		jsonError(w, away, 409)
+		return
+	}
 	dir := mdConfigDir(uid)
 	root, err := os.OpenRoot(dir)
 	if err != nil {
@@ -534,12 +542,12 @@ func mdAPIConfigFiles(w http.ResponseWriter, r *http.Request, uid int, action st
 			jsonOK(w, map[string]interface{}{"ok": true, "checked": true, "summary": summary})
 			return
 		}
-		if in.Delete {
-			err = root.Remove(in.Name)
-		} else {
-			err = mdWriteConfigFile(root, in.Name, text)
-		}
-		if err != nil {
+		if err := mediumWrite(uid, func() error {
+			if in.Delete {
+				return root.Remove(in.Name)
+			}
+			return mdWriteConfigFile(root, in.Name, text)
+		}); err != nil {
 			jsonError(w, "cannot save: "+err.Error(), 500)
 			return
 		}

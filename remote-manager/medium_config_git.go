@@ -210,6 +210,10 @@ type mdGitConfigView struct {
 
 func mdGitConfigStatus(uid int) mdGitConfigView {
 	v := mdGitConfigView{Changes: []mdGitChange{}}
+	if away := userFilesAway(uid); away != "" {
+		v.Error = away
+		return v
+	}
 	m, repo, err := mdConfigRepoSource(uid)
 	v.Repo = redactURLText(repo)
 	st, active := mdLoadGitConfigState(uid)
@@ -297,7 +301,7 @@ func mdGitConfigPull(uid int, discard bool) (*mdGitConfigState, int, error) {
 		hashes[name] = mdHashBytes(b)
 	}
 	ns := &mdGitConfigState{SourceID: m.src.ID, Repo: redactURLText(repo), Project: m.project, Branch: branch, Commit: head, Files: ids, Hashes: hashes, PulledAt: nowStamp()}
-	if err := mdReplaceGitConfig(uid, files, ns); err != nil {
+	if err := mediumWrite(uid, func() error { return mdReplaceGitConfig(uid, files, ns) }); err != nil {
 		return nil, 500, err
 	}
 	return ns, 200, nil
@@ -500,6 +504,10 @@ func mdAPIConfigGit(w http.ResponseWriter, r *http.Request, uid int, action stri
 	}
 	if json.NewDecoder(io.LimitReader(r.Body, 16<<10)).Decode(&in) != nil && r.ContentLength > 0 {
 		jsonError(w, "invalid request", 400)
+		return
+	}
+	if away := userFilesAway(uid); away != "" {
+		jsonError(w, away, 409)
 		return
 	}
 	mdGitConfigMu.Lock()

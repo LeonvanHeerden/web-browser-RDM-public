@@ -8,6 +8,7 @@ import (
 	_ "embed"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -71,6 +72,11 @@ type mediumStatus struct {
 	// tool's Git section; HostName is what DEPLOY_HOSTNAME defaults to
 	ConfigGit bool   `json:"config_git"`
 	HostName  string `json:"host_name,omitempty"`
+	// v14.57.0, several nodes: the user's files are on the disk of this other node, which runs or
+	// does not (cluster_users.go). What is here from an earlier time is not used then.
+	FilesNode     string `json:"files_node,omitempty"`
+	FilesNodeRuns bool   `json:"files_node_runs,omitempty"`
+	FilesMinutes  int    `json:"files_minutes,omitempty"` // until the user goes back to it
 }
 
 // mediumExit is how the original tool's process last ended.
@@ -141,6 +147,7 @@ func mediumVenvPython() string {
 func mediumFileExists(p string) bool { s, e := os.Stat(p); return e == nil && !s.IsDir() }
 func mediumAllowed(uid int) bool     { return gitActionAllowed(uid, "git_medium") }
 func mediumState(uid int) mediumStatus {
+	here := userFilesAway(uid) == ""
 	mediumMgr.mu.Lock()
 	defer mediumMgr.mu.Unlock()
 	s := mediumMgr.statuses[mediumUserDir(uid)]
@@ -148,8 +155,14 @@ func mediumState(uid int) mediumStatus {
 	s.Backend = mediumBackend()
 	s.Imported = mediumFileExists(filepath.Join(mediumToolDir(), "app", "main.py"))
 	s.Tool = s.Imported && mediumRuntimeReady()
-	s.ConfigGit = mediumPreferences(uid)["DEPLOY_CONFIG_REPO"] != ""
-	s.Config = s.ConfigGit || mediumFileExists(filepath.Join(mediumConfigDir(uid), "servers.yaml"))
+	if here {
+		s.ConfigGit = mediumPreferences(uid)["DEPLOY_CONFIG_REPO"] != ""
+		s.Config = s.ConfigGit || mediumFileExists(filepath.Join(mediumConfigDir(uid), "servers.yaml"))
+		s.PendingConfig = mediumPendingConfig(uid)
+		if st, e := os.Stat(filepath.Join(mediumUserDir(uid), "pending-ssh")); e == nil && st.IsDir() {
+			s.PendingSSH = true
+		}
+	}
 	if p := mediumMgr.processes[mediumUserDir(uid)]; p != nil {
 		select {
 		case <-p.done:
@@ -173,13 +186,13 @@ func mediumState(uid int) mediumStatus {
 	if b, e := os.ReadFile(filepath.Join(mediumRoot(), "tool.sha256")); e == nil {
 		s.Digest = strings.TrimSpace(string(b))
 	}
-	s.PendingConfig = mediumFileExists(filepath.Join(mediumUserDir(uid), "pending-config", "servers.yaml")) || mediumFileExists(filepath.Join(mediumUserDir(uid), "pending-config.applying", "servers.yaml"))
-	if st, e := os.Stat(filepath.Join(mediumUserDir(uid), "pending-ssh")); e == nil && st.IsDir() {
-		s.PendingSSH = true
-	}
 	s.OutputPolicy = getSetting("medium_log_output")
 	s.DefaultEngine = mdDefaultEngine(uid)
 	return s
+}
+
+func mediumPendingConfig(uid int) bool {
+	return mediumFileExists(filepath.Join(mediumUserDir(uid), "pending-config", "servers.yaml")) || mediumFileExists(filepath.Join(mediumUserDir(uid), "pending-config.applying", "servers.yaml"))
 }
 
 // mediumStateFull adds the operation that holds the shared lock (any user's).
@@ -187,8 +200,8 @@ func mediumStateFull(uid int) mediumStatus {
 	s := mediumState(uid)
 	s.Operation = mediumHolder(uid)
 	s.HostName = mediumHostName()
-	if s.Error == "" && !s.Config {
-		s.Error = userFilesAway(uid)
+	if node, err := mediumFilesAt(uid); err == nil && node != "" {
+		s.FilesNode, s.FilesNodeRuns, s.FilesMinutes = node, cluster.usable(node), int(clusterHomeIdle/time.Minute)
 	}
 	// outside mediumMgr.mu: finding out the privileges can run sudo
 	if s.Backend == "docker" && (!s.Dependencies["docker"] || mediumDockerConsentGet() != nil) {
@@ -384,6 +397,9 @@ func mediumStartForSetup(uid int, setup bool) error {
 	}
 	if !s.Tool {
 		return fmt.Errorf("The deploy tool's runtime is not prepared yet: an administrator runs \"Prepare runtime\" (step 2)")
+	}
+	if away := userFilesAway(uid); away != "" {
+		return errors.New(away)
 	}
 	if !s.Config {
 		return fmt.Errorf("No deploy-config yet: import your deploy-config ZIP (step 3)")
@@ -684,6 +700,12 @@ func apiMediumHandler(w http.ResponseWriter, r *http.Request) {
 			jsonError(w, mediumBusyError().Error(), 409)
 			return
 		}
+		// The settings of files that are at another node are not here. Only a configuration
+		// repository can take their place; one setting alone would replace them by nothing.
+		if away := userFilesAway(uid); away != "" && (values["DEPLOY_CONFIG_REPO"] == "" || values["DEPLOY_CONFIG_REPO"] == "[REDACTED]") {
+			jsonError(w, away, 409)
+			return
+		}
 		saved := mediumPreferences(uid)
 		for k, v := range values {
 			if !mediumPreferenceKeys[k] || len(v) > 8192 || strings.ContainsAny(v, "\x00\r\n") {
@@ -700,11 +722,12 @@ func apiMediumHandler(w http.ResponseWriter, r *http.Request) {
 			jsonError(w, e.Error(), 400)
 			return
 		}
-		if e := os.MkdirAll(mediumUserDir(uid), 0700); e != nil {
-			jsonError(w, "Cannot save runtime settings", 500)
-			return
-		}
-		if e := os.WriteFile(filepath.Join(mediumUserDir(uid), "preferences.enc"), []byte(encryptValue(string(jsonMarshal(saved)))), 0600); e != nil {
+		if e := mediumWrite(uid, func() error {
+			if e := os.MkdirAll(mediumUserDir(uid), 0700); e != nil {
+				return e
+			}
+			return os.WriteFile(filepath.Join(mediumUserDir(uid), "preferences.enc"), []byte(encryptValue(string(jsonMarshal(saved)))), 0600)
+		}); e != nil {
 			jsonError(w, "Cannot save runtime settings", 500)
 			return
 		}
@@ -715,6 +738,10 @@ func apiMediumHandler(w http.ResponseWriter, r *http.Request) {
 	case "/start":
 		if mediumState(uid).Running {
 			jsonOK(w, mediumStateFull(uid))
+			return
+		}
+		if away := userFilesAway(uid); away != "" {
+			jsonError(w, away, 409)
 			return
 		}
 		h, e := mediumBeginOp(uid, "start", "")
@@ -764,6 +791,10 @@ func apiMediumHandler(w http.ResponseWriter, r *http.Request) {
 	data, e := mediumUploadedZip(r)
 	if e != nil {
 		jsonError(w, e.Error(), 400)
+		return
+	}
+	if away := userFilesAway(uid); away != "" && kind != "config" { // an SSH profile alone does not replace them
+		jsonError(w, away, 409)
 		return
 	}
 	if e = os.MkdirAll(mediumUserDir(uid), 0700); e != nil {
@@ -1090,7 +1121,14 @@ var mediumPreferenceKeys = map[string]bool{
 	"DEPLOY_BUILD_USER": true, "GIT_SSH_COMMAND": true,
 }
 
+// mediumPreferences are the user's settings; none when the files are at another node.
 func mediumPreferences(uid int) map[string]string {
+	if userFilesAway(uid) != "" {
+		return map[string]string{}
+	}
+	return mediumPreferencesHere(uid)
+}
+func mediumPreferencesHere(uid int) map[string]string {
 	values := map[string]string{}
 	if b, e := os.ReadFile(filepath.Join(mediumUserDir(uid), "preferences.enc")); e == nil {
 		json.Unmarshal([]byte(decryptValue(string(b))), &values)
