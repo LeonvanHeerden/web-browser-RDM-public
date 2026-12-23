@@ -49,6 +49,7 @@ Fixes from the final independent audit of the whole code (access, data and opera
 - SSH CA: the KRL revokes a retired CA key itself.
 - Windows service: the data folder belongs to the administrators, also when somebody else made it first. The start also warns when others may read the data.
 - Self-update installs only the release that was asked for.
+- A release that is published late no longer takes the place of a newer one as the latest version.
 - GitHub webhook deliveries cannot be replayed under a new delivery ID; more cloud metadata addresses are blocked; more files that usually hold secrets need an approval before an assistant may read them, also in a recursive search through their folder.
 
 ### Database

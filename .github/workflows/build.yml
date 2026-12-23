@@ -381,10 +381,16 @@ jobs:
           echo "image=${IMAGE}" >> "$GITHUB_OUTPUT"
           echo "${GH_TOKEN}" | docker login ghcr.io -u "${GITHUB_ACTOR}" --password-stdin
           docker buildx create --use --name wrm-builder >/dev/null 2>&1 || docker buildx use wrm-builder
+          # Not over the image of a newer version, when this run was repeated later (see publish).
+          tags=(-t "${IMAGE}:${GITHUB_REF_NAME}")
+          current=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name) || current=""
+          if [ "$(printf '%s\n' "$current" "$GITHUB_REF_NAME" | sort -V | tail -n 1)" = "$GITHUB_REF_NAME" ]; then
+            tags+=(-t "${IMAGE}:latest")
+          fi
           docker buildx build --push --sbom=true \
             --build-arg BASE_REGISTRY=mirror.gcr.io/library \
             --build-arg VERSION="${GITHUB_REF_NAME}" \
-            -t "${IMAGE}:${GITHUB_REF_NAME}" -t "${IMAGE}:latest" .
+            "${tags[@]}" .
           DIGEST=$(docker buildx imagetools inspect "${IMAGE}:${GITHUB_REF_NAME}" --format '{{.Manifest.Digest}}')
           if [[ ! "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]; then
             echo "::error::Unexpected image digest: ${DIGEST}"; exit 1
@@ -606,7 +612,13 @@ jobs:
           if ! grep -qx 'container-digest.txt' <<<"$assets"; then
             echo "::error::The release has no container-digest.txt; refusing to publish"; exit 1
           fi
-          gh release edit "${GITHUB_REF_NAME}" --repo "$GITHUB_REPOSITORY" --draft=false --latest
+          # A run that was repeated can finish after the one of a newer version. "Latest" is what
+          # self-update offers, so it must not go back.
+          current=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name) || current=""
+          newest=$(printf '%s\n' "$current" "$GITHUB_REF_NAME" | sort -V | tail -n 1)
+          latest=true
+          [ "$newest" = "$GITHUB_REF_NAME" ] || latest=false
+          gh release edit "${GITHUB_REF_NAME}" --repo "$GITHUB_REPOSITORY" --draft=false --latest="$latest"
 
   # ─────────────────────────────────────────────
   #  MCP Registry: start mcp-registry.yml for the new release (GitHub OIDC, no stored secret)
