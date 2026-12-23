@@ -355,7 +355,7 @@ func connAddonFieldsHandler(w http.ResponseWriter, r *http.Request, userID int, 
 			det["fields"] = strings.Join(keys, ",")
 		}
 		auditLogRef(r, userID, usernameOf(userID), "connection.addon_fields", c.Name, det, auditRef{ConnID: c.ID})
-		go addonServersPushAll("connection fields changed")
+		everyNode(nodeOrder{Do: orderAppServers, Reason: "connection fields changed"})
 		jsonOK(w, map[string]bool{"ok": true})
 	default:
 		jsonError(w, "Method not allowed", 405)

@@ -149,6 +149,11 @@ func fetchAddon(ctx context.Context, o fileObject, final string) error {
 	if err != nil {
 		return err
 	}
+	return unpackAddon(body, o.Content, final)
+}
+
+// unpackAddon replaces the folder final with the files of an archive, if they are the wanted ones.
+func unpackAddon(body []byte, want, final string) error {
 	zr, err := zip.NewReader(bytes.NewReader(body), int64(len(body)))
 	if err != nil {
 		return &fileDamagedError{"it is not a ZIP archive"}
@@ -168,7 +173,7 @@ func fetchAddon(ctx context.Context, o fileObject, final string) error {
 	if err := addonWriteFiles(body, "", tmp); err != nil {
 		return err
 	}
-	if localTree(tmp) != o.Content {
+	if localTree(tmp) != want {
 		return &fileDamagedError{"the unpacked files are not the ones that were stored"}
 	}
 	fileStep("unpacked")
@@ -188,10 +193,10 @@ func fetchAddon(ctx context.Context, o fileObject, final string) error {
 // ─── INSTALLED ADDONS ────────────────────────────────
 
 // addonFilesReady makes sure that the folder of an installed addon holds the installed files,
-// and fetches them from the storage if not. While the files are only on this server, it does
-// nothing: then each file is checked when it is served, as before.
+// and fetches them from the storage or from another node if not. While the files are only on this
+// server, it does nothing: then each file is checked when it is served, as before.
 func addonFilesReady(ctx context.Context, ref addonRef) error {
-	if !fileStorageInUse() {
+	if !fileStorageInUse() && !clusterOn() {
 		return nil
 	}
 	rec, ok, err := loadAddonRef(ref)
@@ -215,6 +220,10 @@ func addonFilesReady(ctx context.Context, ref addonRef) error {
 			return err
 		}
 		if !found || o.Content != want {
+			if addonFromNode(ctx, ref, want, dir) {
+				addonReady.Store(ref, want)
+				return nil
+			}
 			if !fileStorageOn() {
 				return nil
 			}
@@ -248,7 +257,7 @@ func addonStorageError(err error) (int, error) {
 // addonModuleIntact: does the server module still have the checksum it was installed with? Only
 // asked while a shared storage is used, where the folder is a copy.
 func addonModuleIntact(rec addonRecord, bin []byte) bool {
-	if len(rec.files) == 0 || !fileStorageInUse() {
+	if len(rec.files) == 0 || !fileStorageInUse() && !clusterOn() {
 		return true
 	}
 	sum := sha256.Sum256(bin)

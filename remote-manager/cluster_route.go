@@ -27,6 +27,7 @@ type nodeRequest struct {
 	User   int    `json:"user"` // at whose home it is to be served; 0 = at the leader
 	Remote string `json:"remote"`
 	HTTPS  bool   `json:"https"`
+	App    int    `json:"app,omitempty"` // it is for the origin of this addon app instance
 }
 
 // handedOn: another node sent this request here.
@@ -328,6 +329,10 @@ func (c *clusterState) serveHandedOn(w http.ResponseWriter, r *http.Request, fro
 	r.TLS = nil
 	if about.HTTPS {
 		r.TLS = &tls.ConnectionState{HandshakeComplete: true, Version: tls.VersionTLS13}
+	}
+	if about.App > 0 {
+		addonAppServe(w, r, about.App)
+		return
 	}
 	clusterInner.ServeHTTP(w, r)
 }
