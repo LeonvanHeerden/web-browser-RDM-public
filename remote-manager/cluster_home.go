@@ -258,13 +258,18 @@ func addNodeColumn(table string) {
 }
 
 // closeWorkOf marks the work of a node that is gone as interrupted.
-func closeWorkOf(node string) error {
+func closeWorkOf(node string) error { return closeWork(`node=?`, node) }
+
+// closeWorkOfAllNodes is for a server without nodes: none can run next to it.
+func closeWorkOfAllNodes() error { return closeWork(`node<>''`) }
+
+func closeWork(where string, args ...interface{}) error {
 	for _, w := range clusterWork {
-		args := []interface{}{node}
+		all := args
 		if w.table != "medium_activity" {
-			args = []interface{}{nowRFC(), node}
+			all = append([]interface{}{nowRFC()}, args...)
 		}
-		if _, err := db.Exec(`UPDATE `+w.table+` SET `+w.close+` WHERE node=? AND `+w.open, args...); err != nil { // #nosec G202 -- fixed texts
+		if _, err := db.Exec(`UPDATE `+w.table+` SET `+w.close+` WHERE `+where+` AND `+w.open, all...); err != nil { // #nosec G202 -- fixed texts
 			return err
 		}
 	}

@@ -962,6 +962,9 @@ func endInterruptedWork() {
 		}
 		return
 	}
+	if err := closeWorkOfAllNodes(); err != nil {
+		logLine("close the work of the nodes that ran here before: %v", err)
+	}
 	mediumActivityRunningFix()
 	aiSessionsRestartFix()
 	ollamaRunsRestartFix()

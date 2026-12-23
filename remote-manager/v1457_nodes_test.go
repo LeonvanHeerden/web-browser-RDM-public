@@ -409,3 +409,25 @@ func TestV1457FrozenLeaderIsReplaced(t *testing.T) {
 		t.Errorf("after the pause: frozen leads %v, next leads %v", frozen.leads(), next.leads())
 	}
 }
+
+// Back to one server: what a killed node left open is closed at the start, also without that node.
+func TestV1457OneServerClosesTheWorkOfNodes(t *testing.T) {
+	for uid, node := range map[string]string{"v1457left": "gone-node", "v1457own": ""} {
+		if _, err := db.Exec(`INSERT INTO terminal_sessions (uid, username, conn_name, host, remote_user, protocol, client_ip, user_agent, started_at, status, node)
+			VALUES (?,'bea','demo-web','web.example.com','x','ssh','','',?,'active',?)`, uid, nowRFC(), node); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Cleanup(func() { db.Exec(`DELETE FROM terminal_sessions WHERE uid IN ('v1457left','v1457own')`) })
+	endInterruptedWork()
+	state := func(uid string) (status string) {
+		db.QueryRow(`SELECT status || CASE WHEN COALESCE(ended_at,'')='' THEN '' ELSE ' at a time' END FROM terminal_sessions WHERE uid=?`, uid).Scan(&status)
+		return status
+	}
+	if got := state("v1457left"); got != "interrupted at a time" {
+		t.Errorf("the session of the node: %q", got)
+	}
+	if got := state("v1457own"); got != "active" { // recoverTerminalSessions closes it, with its recording
+		t.Errorf("the session of this server: %q", got)
+	}
+}
