@@ -14,7 +14,7 @@ Napravite vezu s protokolom RDP, VNC ili Telnet i dvaput je kliknite. Zaslon se 
 Ovi protokoli trebaju **guacd** (Apache Guacamole proxy) uz WRM:
 - Docker/compose: već je uključen.
 - Linux: instalirajte paket `guacd` ili pokrenite njegov kontejner; Windows i macOS: `wrm -setup-guacd` ga pokreće u Docker Desktopu.
-Koristite guacd 1.6.0 ili noviji: starije verzije imaju poznatu sigurnosnu rupu. **Administracija → Pregled** upozorava na staru, a svoj kontejner WRM zamijeni sam.
+Koristite guacd 1.6.0 ili noviji: starije verzije imaju poznatu sigurnosnu rupu. **Administracija → Pregled** upozorava na staru, a svoj kontejner WRM zamijeni sam kad nijedna radna površina nije otvorena. `wrm -setup-guacd` to radi odmah; ako su radne površine otvorene, samo uz `-force`, koji ih zatvara.
 
 Ako se radna površina ne otvori, prozor kaže nedostaje li guacd ili je server odbio prijavu.
 
@@ -49,7 +49,7 @@ Za datoteke trebaju pravilo administratora **Prijenos datoteka s udaljenom radno
 - Udaljena radna površina tada ima disk **WRM**. **📤 Datoteka** na alatnoj traci stavlja datoteke na njega.
 - Kopirajte datoteku u mapu **Download** na tom disku i preglednik je preuzima. Pisač **WRM PDF** šalje dokument u preglednik kao PDF.
 - Mogu se slati datoteke do `max_upload_mb`. Svaki prijenos upisuje se u **Administracija → Prijenosi datoteka**, s veličinom i SHA-256.
-- Svaka sesija dobiva svoj prazan disk, u `/tmp` na računalu na kojem radi guacd. WRM ga briše kad sesija završi ako guacd radi na istom računalu ili u WRM-ovu kontejneru; uz Docker Compose nestaje nakon jednog dana. Kad guacd radi drugdje, administrator ga mora čistiti ondje (README, *File transfer*).
+- Svaka sesija dobiva svoj prazan disk, u `/tmp` na računalu na kojem radi guacd. WRM ga briše kad sesija završi ako guacd radi na istom računalu ili u WRM-ovu kontejneru; uz Docker Compose nestaje nakon 7 dana bez promjene u njemu. Kad guacd radi drugdje, administrator ga mora čistiti ondje (README, *File transfer*).
 - VNC i Telnet nemaju prijenos datoteka. Za SSH poslužitelj koristite upravitelj datoteka.
 
 ## Zvuk

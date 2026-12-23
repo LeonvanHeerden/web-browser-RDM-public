@@ -13,6 +13,7 @@ SFTP, FTP and FTPS connections open a file manager; on an SSH connection use **�
 ## Browse and manage
 - Click a part of the **path bar** to jump there, or click empty space and type a path. **↑** goes up, **⟳** (F5) refreshes.
 - Drag files from your computer into the window to **upload**; right-click → **Download** (folders as ZIP).
+- An upload or copy over a file of up to 16 MB changes its content and keeps the file itself: its owner, permissions, ACL and hard links, and a single file mounted into a container shows the new content there. A larger file is replaced by a new one with the same name, owner and permissions; restart a container that has it mounted.
 - Right-click for rename, delete, new folder or file, permissions, copy path, **Preview** (images, video, PDF, text) and **Edit**.
 - Deleting a symbolic link removes only the link, not what it points to.
 - **★** bookmarks deep folders per server, folder, tag or for all servers.

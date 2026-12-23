@@ -147,7 +147,12 @@ func TestV1454LifetimeAppSockets(t *testing.T) {
 			t.Fatalf("%s: no WebSocket", tc.name)
 		}
 		tc.end(c)
-		if ltEcho(ws, "after") {
+		// The proxy closes the socket right after the access has ended, not in the same moment.
+		open := true
+		for end := time.Now().Add(10 * time.Second); open && time.Now().Before(end); {
+			open = ltEcho(ws, "after")
+		}
+		if open {
 			t.Errorf("%s: the WebSocket still answers", tc.name)
 		}
 		if ltEcho(stays, "after") == tc.all {

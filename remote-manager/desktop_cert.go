@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"encoding/base64"
 	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -62,6 +63,27 @@ func changedConnectionCertCheck(c *Connection, oldProtocol string, old map[strin
 // desktopCertChecked reports whether WRM checks the certificate of this desktop's server.
 func desktopCertChecked(c Connection, opts map[string]string) bool {
 	return strings.EqualFold(c.Protocol, "RDP") && !desktopOption(opts, "ignore_cert", true) && opts["security"] != "rdp"
+}
+
+// rdpConnectionsUnchecked counts the RDP connections whose certificate nobody checks.
+func rdpConnectionsUnchecked() (n int) {
+	rows, err := db.Query(`SELECT COALESCE(options,'') FROM connections WHERE upper(protocol)='RDP'`)
+	if err != nil {
+		return 0
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var raw string
+		if rows.Scan(&raw) != nil {
+			continue
+		}
+		opts := map[string]string{}
+		json.Unmarshal([]byte(raw), &opts)
+		if !desktopCertChecked(Connection{Protocol: "RDP"}, opts) {
+			n++
+		}
+	}
+	return n
 }
 
 // desktopCertParams checks the certificate of the RDP server that guacd will reach at host and
