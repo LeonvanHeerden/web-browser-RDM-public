@@ -815,7 +815,11 @@ func TestV1449BackupSettingValidation(t *testing.T) {
 	if v := shortRecipients(ra + "," + many[0]); len(v) > 130 || !strings.HasPrefix(v, ra+", age1pq1") {
 		t.Fatalf("audit text: %q", v)
 	}
-	for _, v := range []string{"age1qqqq", "ssh-ed25519 AAAA", ra[:len(ra)-1] + "x", ra + "," + pq.Recipient().String()} {
+	wrongEnd := "x"
+	if strings.HasSuffix(ra, wrongEnd) {
+		wrongEnd = "q"
+	}
+	for _, v := range []string{"age1qqqq", "ssh-ed25519 AAAA", ra[:len(ra)-1] + wrongEnd, ra + "," + pq.Recipient().String()} {
 		if _, err := validateSetting(spec, v); err == nil {
 			t.Errorf("%q was accepted", v)
 		}
