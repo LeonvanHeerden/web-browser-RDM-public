@@ -45,8 +45,8 @@ func waitDBUnused(t *testing.T) {
 var wrmFrame = regexp.MustCompile(`(?m)^webremotemanager\..*\n\t\S+/([a-z0-9_]+)\.go:`)
 
 // wrmIdle are goroutines that live on and only wait: the worker for alerts, and the pool of
-// SFTP connections, which knows no database.
-var wrmIdle = regexp.MustCompile(`(?m)^goroutine .*\nwebremotemanager\.alertWorker|^webremotemanager\.(acquireSFTP\.func|newSFTPClient\.func|\(\*listMeter\)\.Read|\(\*bufferedConn\)\.Read|init\.\d+\.func)`)
+// SFTP connections and the hops of open connections, which know no database.
+var wrmIdle = regexp.MustCompile(`(?m)^goroutine .*\nwebremotemanager\.alertWorker|^webremotemanager\.(closeHopsAfter|acquireSFTP\.func|newSFTPClient\.func|\(\*listMeter\)\.Read|\(\*bufferedConn\)\.Read|init\.\d+\.func)`)
 
 // otherWRMGoroutines returns the stacks of the goroutines that run code of WRM, apart from the
 // tests themselves.
