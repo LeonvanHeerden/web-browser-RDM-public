@@ -84,53 +84,74 @@ func detStr(d map[string]interface{}, k string) string {
 	return ""
 }
 
+// msgFailedSignIn is a failed sign-in that another node saw. The leader counts them all: spread
+// over the nodes, the attempts would stay below the limit everywhere.
+const msgFailedSignIn = "failed_sign_in"
+
+func init() {
+	nodeMessages[msgFailedSignIn] = func(m nodeMessage) {
+		var in alertInput
+		if isLeader() && json.Unmarshal(m.Data, &in) == nil {
+			alertFailedSignIn(in)
+		}
+	}
+}
+
+func alertFailedSignIn(in alertInput) {
+	limit := settingInt("alert_failed_signins")
+	if limit <= 0 {
+		return
+	}
+	window := time.Duration(settingInt("alert_failed_signins_minutes")) * time.Minute
+	now := time.Now()
+	keys := []string{}
+	if in.IP != "" {
+		keys = append(keys, "ip:"+in.IP)
+	}
+	if in.Username != "" {
+		keys = append(keys, "user:"+strings.ToLower(in.Username))
+	}
+	for _, k := range keys {
+		alertFailures.Lock()
+		var keep []time.Time
+		for _, t := range alertFailures.hits[k] {
+			if now.Sub(t) < window {
+				keep = append(keep, t)
+			}
+		}
+		keep = append(keep, now)
+		alertFailures.hits[k] = keep
+		fire := len(keep) >= limit && now.Sub(alertFailures.fired[k]) >= window
+		if fire {
+			alertFailures.fired[k] = now
+		}
+		if len(alertFailures.hits) > 10000 { // forget old keys
+			for kk, v := range alertFailures.hits {
+				if len(v) == 0 || now.Sub(v[len(v)-1]) > window {
+					delete(alertFailures.hits, kk)
+				}
+			}
+		}
+		alertFailures.Unlock()
+		if fire {
+			what := strings.TrimPrefix(strings.TrimPrefix(k, "ip:"), "user:")
+			kind := map[bool]string{true: "address", false: "account"}[strings.HasPrefix(k, "ip:")]
+			raiseAlert("failed_signins", in, fmt.Sprintf("%d failed sign-ins within %d minutes for the %s %s", len(keep), int(window.Minutes()), kind, what),
+				fmt.Sprintf("%d neuspjelih prijava unutar %d minuta za %s %s", len(keep), int(window.Minutes()), map[string]string{"address": "adresu", "account": "račun"}[kind], what), true)
+		}
+	}
+}
+
 func alertCheck(in alertInput) {
 	mailObserve(in)
 	d := in.Details
 	switch {
 	case in.Action == "auth.login_failed" || in.Action == "auth.step_up_failed" || in.Action == "auth.mfa_failed" || in.Action == "mcp.auth_failed":
-		limit := settingInt("alert_failed_signins")
-		if limit <= 0 {
+		if c := cluster; c != nil && !c.leads() && c.leaderName() != "" {
+			tellNodes(msgFailedSignIn, 0, jsonMarshal(alertInput{Action: in.Action, Username: in.Username, IP: in.IP, Target: in.Target}))
 			return
 		}
-		window := time.Duration(settingInt("alert_failed_signins_minutes")) * time.Minute
-		now := time.Now()
-		keys := []string{}
-		if in.IP != "" {
-			keys = append(keys, "ip:"+in.IP)
-		}
-		if in.Username != "" {
-			keys = append(keys, "user:"+strings.ToLower(in.Username))
-		}
-		for _, k := range keys {
-			alertFailures.Lock()
-			var keep []time.Time
-			for _, t := range alertFailures.hits[k] {
-				if now.Sub(t) < window {
-					keep = append(keep, t)
-				}
-			}
-			keep = append(keep, now)
-			alertFailures.hits[k] = keep
-			fire := len(keep) >= limit && now.Sub(alertFailures.fired[k]) >= window
-			if fire {
-				alertFailures.fired[k] = now
-			}
-			if len(alertFailures.hits) > 10000 { // forget old keys
-				for kk, v := range alertFailures.hits {
-					if len(v) == 0 || now.Sub(v[len(v)-1]) > window {
-						delete(alertFailures.hits, kk)
-					}
-				}
-			}
-			alertFailures.Unlock()
-			if fire {
-				what := strings.TrimPrefix(strings.TrimPrefix(k, "ip:"), "user:")
-				kind := map[bool]string{true: "address", false: "account"}[strings.HasPrefix(k, "ip:")]
-				raiseAlert("failed_signins", in, fmt.Sprintf("%d failed sign-ins within %d minutes for the %s %s", len(keep), int(window.Minutes()), kind, what),
-					fmt.Sprintf("%d neuspjelih prijava unutar %d minuta za %s %s", len(keep), int(window.Minutes()), map[string]string{"address": "adresu", "account": "račun"}[kind], what), true)
-			}
-		}
+		alertFailedSignIn(in)
 	case in.Action == "auth.break_glass_login":
 		if settingBool("alert_break_glass") {
 			// administrators already get security.break_glass_login; the alert is for the SIEM

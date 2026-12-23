@@ -66,7 +66,9 @@ func runServerHeartbeat(stop <-chan struct{}) {
 		case <-t.C:
 			beat()
 		case <-stop:
-			db.Exec(`DELETE FROM server_heartbeat WHERE id=1 AND pid=?`, os.Getpid())
+			if c := cluster; c == nil || len(c.others()) == 0 { // the row speaks for every node
+				db.Exec(`DELETE FROM server_heartbeat WHERE id=1 AND pid=? AND host=?`, os.Getpid(), host)
+			}
 			return
 		}
 	}

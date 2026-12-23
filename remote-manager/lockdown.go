@@ -69,11 +69,29 @@ func setLockdownCache(st lockdownState) {
 	lockdownCache.Unlock()
 }
 
+// lockdownForced names the environment variable that forces the lockdown, "" when none does. Set for
+// one node, it counts for all of them: people sign in anywhere.
+func lockdownForced() string {
+	if lockdownFromEnv() {
+		return lockdownEnv
+	}
+	if c := cluster; c != nil {
+		for _, n := range c.others() {
+			if strings.Contains(n.Info, nodeInLockdown) {
+				return lockdownEnv + " of node " + n.Name
+			}
+		}
+	}
+	return ""
+}
+
+const nodeInLockdown = `"lockdown":true` // in clusterNode.Info
+
 // effectiveLockdown returns the effective state: the environment variable wins. The state that
 // was read last counts while the database is away; an error means that it was never read.
 func effectiveLockdown() (lockdownState, error) {
-	if lockdownFromEnv() {
-		return lockdownState{On: true, Reason: "set by the environment variable " + lockdownEnv, Source: "env"}, nil
+	if where := lockdownForced(); where != "" {
+		return lockdownState{On: true, Reason: "set by the environment variable " + where, Source: "env"}, nil
 	}
 	lockdownCache.RLock()
 	st, loaded := lockdownCache.st, lockdownCache.loaded
@@ -222,7 +240,7 @@ func lockdownJSON() map[string]interface{} {
 	st := lockdown()
 	exempt, _ := breakGlassAdminCount()
 	return map[string]interface{}{"on": st.On, "reason": st.Reason, "by": st.By, "at": st.At, "source": st.Source,
-		"env": lockdownFromEnv(), "break_glass_admins": exempt}
+		"env": lockdownForced() != "", "break_glass_admins": exempt}
 }
 
 // GET/POST /api/admin/lockdown {on, reason}
@@ -243,8 +261,8 @@ func apiAdminLockdownHandler(w http.ResponseWriter, r *http.Request) {
 			jsonError(w, "Bad JSON", 400)
 			return
 		}
-		if lockdownFromEnv() {
-			jsonError(w, "Lockdown is forced by the environment variable "+lockdownEnv+"; remove it and restart WRM to end it", 409)
+		if where := lockdownForced(); where != "" {
+			jsonError(w, "Lockdown is forced by the environment variable "+where+"; remove it and restart WRM to end it", 409)
 			return
 		}
 		if !requireStepUpAlways(w, r, "security.lockdown") {

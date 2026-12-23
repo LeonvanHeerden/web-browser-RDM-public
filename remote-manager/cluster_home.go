@@ -213,13 +213,14 @@ func (l liveAccess) homeUser() int {
 }
 
 // giveBackHomes frees the homes of users who have nothing here any more, so that a node that was
-// started later gets its share.
+// started later gets its share. Background work asks for the home all the time; it alone keeps a
+// home only where the leader would put it.
 func (c *clusterState) giveBackHomes() {
 	busy := clusterBusyUsers()
 	var idle []int
 	c.homes.Lock()
 	for id := range c.homes.mine {
-		if !busy[id] && time.Since(c.homes.seen[id]) > clusterHomeIdle && time.Since(c.homes.known[id].read) > clusterHomeIdle {
+		if !busy[id] && time.Since(c.homes.seen[id]) > clusterHomeIdle && (time.Since(c.homes.known[id].read) > clusterHomeIdle || c.choose(id) != c.name) {
 			idle = append(idle, id)
 		}
 	}

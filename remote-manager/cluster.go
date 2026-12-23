@@ -442,7 +442,7 @@ func (c *clusterState) register(ctx context.Context) error {
 func (c *clusterState) info() string {
 	host, _ := os.Hostname()
 	return string(jsonMarshal(map[string]interface{}{"host": host, "os": runtime.GOOS + "/" + runtime.GOARCH,
-		"config": clusterConfigPrint(), "key": encryptionKeySource}))
+		"config": clusterConfigPrint(), "env": clusterConfigEnv(), "key": encryptionKeySource, "lockdown": lockdownFromEnv()}))
 }
 
 // refreshNodes reads the list; the caller holds connMu.
@@ -659,20 +659,33 @@ func (c *clusterState) leaderName() string {
 	return ""
 }
 
-// clusterConfigPrint is a fingerprint of the environment that must be equal on every node.
-func clusterConfigPrint() string {
-	var b strings.Builder
-	for _, name := range clusterSameEnv {
-		v := os.Getenv(name)
-		b.WriteString(name + "=" + v + "\n")
-	}
-	for _, s := range settingSpecs {
-		if v, name := settingEnv(s.Key); name != "" {
-			b.WriteString(name + "=" + v + "\n")
+// clusterConfigEnv has a fingerprint of every variable that must be equal on all nodes and is set
+// here. The others see which one differs, and nobody sees its value.
+func clusterConfigEnv() map[string]string {
+	out := map[string]string{}
+	add := func(name, v string) {
+		if v != "" {
+			out[name] = clusterMAC(encryptionKey, "env", name, v)[:16]
 		}
 	}
-	return clusterMAC(encryptionKey, "config", b.String())[:16]
+	for _, name := range clusterSameEnv {
+		add(name, os.Getenv(name))
+	}
+	for _, s := range settingSpecs {
+		if v, name := settingEnv(s.Key); !clusterOwnSettings[s.Key] {
+			add(name, v)
+		}
+	}
+	return out
+}
+
+// clusterOwnSettings name an address of the node itself, so each node may set its own.
+var clusterOwnSettings = map[string]bool{"turn_bind": true, "turn_public_ip": true, "turn_host": true, "guacd_address": true, "desktop_tunnel_bind": true}
+
+// clusterConfigPrint is one fingerprint of all of them.
+func clusterConfigPrint() string {
+	return clusterMAC(encryptionKey, "config", string(jsonMarshal(clusterConfigEnv())))[:16]
 }
 
 // clusterSameEnv are variables outside the settings that decide about access.
-var clusterSameEnv = []string{"WRM_TRUSTED_PROXIES", "WRM_TRUST_PROXY", "WRM_ALLOW_ANY_ORIGIN", "WRM_LOCKDOWN", "WRM_FILE_STORAGE"}
+var clusterSameEnv = []string{"WRM_TRUSTED_PROXIES", "WRM_TRUST_PROXY", "WRM_ALLOW_ANY_ORIGIN", "WRM_ALLOWED_ORIGINS", "WRM_LOCKDOWN", "WRM_FILE_STORAGE"}

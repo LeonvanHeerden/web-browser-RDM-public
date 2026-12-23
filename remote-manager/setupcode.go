@@ -56,12 +56,44 @@ func initSetupCode(dbPath string) {
 		os.Remove(path)
 		return
 	}
-	setupCode.code = newSetupCode()
+	setupCode.code = sharedSetupCode(newSetupCode())
 	msg := "First-run setup code (needed to create the administrator account from another computer): " + setupCode.code
 	if err := os.WriteFile(path, []byte(setupCode.code+"\n"), 0o600); err == nil {
 		msg += " (also in " + path + ")"
 	}
 	log.Print(msg)
+}
+
+// setupCodeSetting holds the code, encrypted, while several nodes run: the first account is made at
+// the leader, whichever node printed the code.
+const setupCodeSetting = "setup_code"
+
+func sharedSetupCode(own string) string {
+	if !clusterOn() {
+		return own
+	}
+	enc, err := internalOnce(setupCodeSetting, encryptValue(own))
+	if err != nil {
+		log.Printf("The setup code could not be shared with the other nodes: %v", err)
+		return own
+	}
+	if code := decryptValue(enc); code != "" {
+		return code
+	}
+	return own
+}
+
+// followSetupCode retires the code when the first account was created at another node.
+func followSetupCode() {
+	setupCode.Lock()
+	active := setupCode.code != ""
+	setupCode.Unlock()
+	if !active {
+		return
+	}
+	if n, err := accountCount(); err == nil && n > 0 {
+		clearSetupCode()
+	}
 }
 
 // newSetupCode returns 12 characters in three groups, without look-alike characters.
@@ -149,5 +181,8 @@ func clearSetupCode() {
 	setupCode.code = ""
 	if setupCode.path != "" {
 		os.Remove(setupCode.path)
+	}
+	if clusterOn() {
+		db.Exec(`DELETE FROM app_settings WHERE key=?`, "_"+setupCodeSetting)
 	}
 }

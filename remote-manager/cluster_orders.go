@@ -36,8 +36,10 @@ func init() {
 		orderShareClose:  none(func(o nodeOrder) { closeShareHere(o.IDs[0], o.Reason) }),
 		orderShareLeave:  none(func(o nodeOrder) { endShareAccessHere(o.IDs[0], o.Key, o.Reason) }),
 		orderLockdown: func(o nodeOrder) map[string]int {
-			if st, err := readLockdownState(); err == nil { // turned on by another node
-				setLockdownCache(st)
+			if clusterOn() { // maybe another node turned it on
+				if st, err := readLockdownState(); err == nil {
+					setLockdownCache(st)
+				}
 			}
 			return lockdownHere(o.By, o.Reason)
 		},
@@ -59,7 +61,7 @@ func init() {
 }
 
 func init() {
-	nodeMessages[msgSettings] = func(nodeMessage) { followSettings() }
+	nodeMessages[msgSettings] = func(nodeMessage) { wakeSettings() } // one round for many changes (followNodes)
 }
 
 func idList(set map[int]bool) []int {

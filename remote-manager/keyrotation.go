@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -471,9 +472,55 @@ func finishEncryptedFiles() {
 	if n > 0 {
 		log.Printf("Encryption key rotation: converted %d file(s)", n)
 	}
-	if _, err := db.Exec(`DELETE FROM app_settings WHERE key=?`, "_"+previousKeysSetting); err != nil {
+	waits, err := nodesWithOldFiles(enc)
+	if err != nil {
+		log.Printf("Encryption key rotation: %v", err)
+		return
+	}
+	if len(waits) > 0 {
+		log.Printf("Encryption key rotation: the previous key is kept until these nodes have started once and converted their files: %s", strings.Join(waits, ", "))
+		return
+	}
+	if _, err := db.Exec(`DELETE FROM app_settings WHERE key IN (?,?)`, "_"+previousKeysSetting, "_"+previousDoneSetting); err != nil {
 		log.Printf("Encryption key rotation: %v", err)
 	}
+}
+
+// previousDoneSetting lists the nodes whose files are converted. The files are on the disk of each
+// node, and the first one that starts after a rotation must not forget the key the others need.
+const previousDoneSetting = "encryption_previous_done"
+
+// nodesWithOldFiles records that the files of this node are converted, and returns the nodes that
+// have not started since the rotation. enc is the record of the previous keys.
+func nodesWithOldFiles(enc string) (waits []string, err error) {
+	if !clusterOn() {
+		return nil, nil
+	}
+	var done struct {
+		For   string   `json:"for"` // the rotation
+		Nodes []string `json:"nodes"`
+	}
+	id := sha256Hex(enc)[:16]
+	if err := changeInternal(previousDoneSetting, func(old string) (string, error) {
+		if json.Unmarshal([]byte(old), &done); done.For != id {
+			done.For, done.Nodes = id, nil
+		}
+		if me := clusterNodeName(); !slices.Contains(done.Nodes, me) {
+			done.Nodes = append(done.Nodes, me)
+		}
+		return string(jsonMarshal(done)), nil
+	}); err != nil {
+		return nil, err
+	}
+	err = eachRow(`SELECT name FROM cluster_nodes ORDER BY name`, func(row rowScanner) error {
+		var name string
+		err := row.Scan(&name)
+		if !slices.Contains(done.Nodes, name) {
+			waits = append(waits, name)
+		}
+		return err
+	})
+	return waits, err
 }
 
 func decodePreviousKeys(key []byte, enc string) ([][]byte, error) {
