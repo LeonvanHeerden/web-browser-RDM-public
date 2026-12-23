@@ -35,7 +35,7 @@ I develop WRM Pro so that system administrators, and everyone else who has to re
 - **One network entry point.** Servers accept management traffic only from the WRM server, not from every workstation.
 - **Everything is recorded.** A hash-chained audit log, terminal and desktop session recording, export to a SIEM, a security auditor role and a one-click lockdown.
 - **AI under control.** The built-in assistant and external AI agents (over MCP) work only through WRM's policy engine, with approvals, redaction and audit. The AI can run on your own model servers so that nothing leaves your network.
-- **Open about its limits.** No independent penetration test or certification yet, no commercial SLA, a single node. Details below.
+- **Open about its limits.** No independent penetration test or certification yet, no commercial SLA. Details below.
 - **Free for companies** to use as a work tool, including work for their own customers (see [Licence](#licence-for-organisations)).
 
 ## The problem with remote access today
@@ -190,9 +190,8 @@ The full threat models are in [SECURITY.md](../SECURITY.md), and the architectur
 
 - **No independent penetration test and no certification** (for example ISO/IEC 27001 or Common Criteria) of WRM itself.
 - **No commercial support or SLA.** WRM is developed by one maintainer, with the community.
-- **A single node.** There is no built-in high availability yet. Plan backups and a restore procedure.
+- **High availability needs PostgreSQL.** [Several WRM nodes](NODES.md) can work on one PostgreSQL database behind a load balancer. When one fails, people go on at another, but the terminals and desktops on it end. An installation on SQLite is one server: plan backups and a restore procedure.
 - **Open items of the security plan** ([status table](SECURITY-PLAN-2026-12.md)), for example the data-directory permissions of the Windows service and the access model for personal and server installations.
-- **Planned** ([access platform plan](ACCESS-PLATFORM-PLAN-2026-12.md)): just-in-time access requests with approval and expiry for people, WRM as an SSH certificate authority with short-lived certificates, protected backups with an external key store, device trust through the identity provider, and several WRM nodes with optional PostgreSQL.
 - **WRM is source-available, not open source in the OSI sense** (see [Licence](#licence-for-organisations)). The code is public and can be audited by anyone.
 
 ## Standards and regulations

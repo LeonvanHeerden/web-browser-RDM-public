@@ -206,7 +206,7 @@ The restored WRM keeps the settings of the old one, so it goes on writing backup
 
 ## 7. Warm standby
 
-A second server on which WRM is installed but **stopped**. When the first one is lost, restore the newest backup there, start it and point the name to it. WRM cannot run on two servers with the same data: **never let both run at once.** Each would work from its own database: a password rotated in one is wrong in the other, and both send notifications and write backups.
+A second server on which WRM is installed but **stopped**. When the first one is lost, restore the newest backup there, start it and point the name to it. This is not the same as [several nodes](NODES.md), which work on one PostgreSQL database at the same time. A standby has a database of its own: **never let both run at once.** Each would work from its own database: a password rotated in one is wrong in the other, and both send notifications and write backups.
 
 ### Prepare it
 
