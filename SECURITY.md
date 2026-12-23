@@ -388,11 +388,11 @@ Folder parents must belong to the same user; hierarchy mutations are serialized 
 
 Optional; SQLite is the default. Setup is in [docs/POSTGRESQL.md](docs/POSTGRESQL.md).
 
-- **Encrypted connection:** WRM connects only with a certificate that is valid for the server's name, also for every further host in `DB_URL`, and never falls back to a plain connection. `PGSSLMODE` in the environment cannot weaken that. `WRM_DB_INSECURE=1` can, and is a serious finding (`db_tls`).
+- **Encrypted connection:** WRM connects only with a certificate that is valid for the server's name, also for every further host in `DB_URL`, and never falls back to a plain connection. Only a primary server is accepted, not a replica. `PGSSLMODE` in the environment cannot weaken that. `WRM_DB_INSECURE=1` can, and is a serious finding (`db_tls`).
 - **Least privilege:** `db_superuser` warns when WRM's account is a superuser or may create roles or databases.
-- **The password** belongs into `DB_PASSWORD_FILE`. WRM never logs the address, and programs it starts do not see `DB_URL`. The rotation list names it.
+- **The password** belongs into `DB_PASSWORD_FILE`. WRM never logs or shows the password. Its own log names the server, the database and the account, also in errors; answers to browsers do not. Programs it starts see neither `DB_URL` nor any `PG…` variable. A changed password file is read for the next connection. The rotation list names it.
 - **Stored secrets** are encrypted with WRM's key as in SQLite, so the database team and the provider see only encrypted values. They do see names, addresses and the audit log.
-- **The audit log** is append-only through triggers, also against `TRUNCATE`. The owner of the tables can remove triggers; the signed chain and a SIEM show that.
+- **The audit log** is append-only through triggers, also against `TRUNCATE`; their function does not follow the `search_path` of whoever deletes. The owner of the tables can remove triggers; the signed chain and a SIEM show that.
 - **Not covered:** whoever can write to the database can change permissions in it, for example make a user an administrator, as with write access to the SQLite file. Keep the database reachable only from the WRM server.
 
 ## File storage (v14.55.0, plan A5c)

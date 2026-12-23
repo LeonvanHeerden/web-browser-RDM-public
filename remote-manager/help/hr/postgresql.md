@@ -37,10 +37,14 @@ WRM se spaja samo kad je certifikat baze valjan za njezino ime. Ako tvoj pružat
 ## Backupovi
 Zadrži oporavak svog pružatelja **i** uključi *Zaštićene backupove*: oni prežive i nekoga tko preuzme račun kod pružatelja. WRM kopiju baze PostgreSQL zapiše u SQLite datoteku i šifrira je, pa probno vraćanje radi bez PostgreSQL-a. Za vraćanje u PostgreSQL prvo vrati datoteku, a zatim je premjesti naredbom `wrm -migrate-to-postgres -db DATOTEKA`.
 
-`wrm -export-db DATOTEKA` takvu kopiju zapiše za tebe, na primjer za povratak na SQLite.
+`wrm -export-db DATOTEKA` takvu kopiju zapiše za tebe, na primjer za povratak na SQLite. Bazu samo čita.
 
 ## Kad nešto ne radi
 - **„WRM ne može doći do svoje baze”:** nitko nije odjavljen i otvoreni terminali rade dalje. WRM sam pokušava ponovno. Razlog pokazuje `wrm doctor`.
+- **„Another program uses this table”:** nova verzija treba novi stupac dok backup kao `pg_dump` čita tablicu. Pokreni WRM ponovno kad završi.
+- **„too long for an index of PostgreSQL”:** poruka imenuje retke. Skrati ih ili obriši u staroj instalaciji i ponovi naredbu.
+- **„connection pool in transaction mode”:** koristi izravni port baze ili pool u načinu *session*.
+- **„names only a replica”:** u `DB_URL` upiši adresu primarnog poslužitelja.
 - **„another WRM server uses this database”:** još radi stari WRM proces ili WRM na drugom poslužitelju. Zaustavi ga. Dva poslužitelja odjednom zasad nisu moguća.
 - **„would not be encrypted with a checked certificate”:** vidi gore.
 - **„already holds data of WRM”:** baza u koju premještaš mora biti prazna.

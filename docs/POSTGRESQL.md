@@ -28,7 +28,8 @@ REVOKE ALL ON DATABASE wrm FROM PUBLIC;
 - **Network:** the database must only be reachable from the WRM server: a private network (VPC) and a firewall rule for that one address. Never give it a public address.
 - **Distance:** put it in the same region as WRM. Every click needs several queries, so a database 30 ms away makes the whole interface slow.
 - **Connections:** WRM uses up to 10 connections and one more that marks the running server. Change the number with `pool_max_conns` in `DB_URL` (at least 4).
-- **PgBouncer** and similar: use the direct port or a pool in *session* mode. *Transaction* mode does not work, because WRM holds a lock for as long as it runs.
+- **PgBouncer** and similar: use the direct port or a pool in *session* mode. *Transaction* mode does not work, because WRM holds a lock for as long as it runs; WRM recognises such a pool and does not start.
+- **Several servers** in `DB_URL` (`db1.example.com,db2.example.com`) are allowed: WRM uses the one that can be written. An address that leads only to a replica is refused.
 - **Extensions** are not needed. WRM creates its tables, a few functions named `wrm_…` and the triggers that keep the audit log append-only in the first schema of the account's `search_path`.
 
 ## 2. Tell WRM about it
@@ -36,12 +37,14 @@ REVOKE ALL ON DATABASE wrm FROM PUBLIC;
 | Variable | Meaning |
 |---|---|
 | `DB_URL` | `postgres://wrm@db.example.com:5432/wrm`. With it WRM uses PostgreSQL. |
-| `DB_PASSWORD_FILE` | File with the password (mode `0600`, readable by the WRM account). Better than a password inside `DB_URL`. |
+| `DB_PASSWORD_FILE` | File with the password (mode `0600`, readable by the WRM account). Better than a password inside `DB_URL`. WRM reads it for each new connection, so a changed password needs no restart. |
 | `WRM_DB_INSECURE` | `1` accepts a connection without a checked certificate. The Security page then shows a serious finding. |
 
 `DB_PATH` stays important: the encryption key, addons, recordings and other files are kept next to that path, also with PostgreSQL.
 
 **TLS is required.** WRM connects only with `sslmode=verify-full`, which is also what it uses when `DB_URL` says nothing: encrypted, with a certificate of a known authority for exactly that name. For a private authority add its certificate: `?sslrootcert=/etc/wrm/db-ca.pem`. Managed databases often have one to download. Client certificates work with `sslcert` and `sslkey`.
+
+Write a space in a parameter as `%20`, for example `?options=-c%20statement_timeout%3D30s`.
 
 A database on the same machine can be used through its Unix socket, without TLS: `postgres://wrm@localhost/wrm?host=/var/run/postgresql`.
 
@@ -60,7 +63,7 @@ Check it with `wrm doctor` in the environment of the service (`wrm -env-file /va
    ```
 
    Everything is copied in one transaction. WRM compares the number of rows and a checksum of every table, and checks the audit log on both sides. If anything differs, nothing is copied. The SQLite file is not changed.
-5. Read the notes it prints. SQLite accepts things PostgreSQL does not, so WRM names what it adjusted: an empty text in a number column, bytes that are not text, rows whose parent no longer exists.
+5. Read the notes it prints. SQLite accepts things PostgreSQL does not, so WRM names what it adjusted: an empty text in a number column, bytes that are not text, rows whose parent no longer exists. Texts of more than about 2700 bytes in a column with an index (names, addresses) do not fit into PostgreSQL: WRM names those rows before it copies anything.
 6. Add `DB_URL` and `DB_PASSWORD_FILE` to the environment file of the service, leave `DB_PATH` as it is, and start WRM.
 7. Look at *Admin → Security*: *Connection to the PostgreSQL database*, *Rights of WRM's database account* and *Audit log integrity* must be green.
 8. Keep the old file until you trust the new database, then delete it: it holds the same secrets.
@@ -74,7 +77,7 @@ Use both, because they protect against different things:
 - **Point-in-time recovery of the provider** for mistakes and broken hardware. Whoever takes over the provider account can usually delete it.
 - **[Protected backups](DISASTER-RECOVERY.md) of WRM** for a takeover. They work as with SQLite: WRM writes a consistent copy of the database **into a SQLite file**, encrypts it and stores it with Object Lock. So a restore test needs no PostgreSQL.
 
-`wrm -export-db FILE` writes the same kind of copy, not encrypted as a whole, for your own use. The stored secrets in it are encrypted with WRM's key.
+`wrm -export-db FILE` writes the same kind of copy, not encrypted as a whole, for your own use. It only reads the PostgreSQL database, so WRM may keep running. The stored secrets in it are encrypted with WRM's key.
 
 **Restore into PostgreSQL:** restore the backup into a file, then move that file into an empty database.
 
@@ -93,9 +96,10 @@ A version before v14.56.0 does not know `DB_URL`: it would silently start on the
 
 ## Good to know
 
-- **When the database does not answer,** WRM answers `503` and tries again; nobody is signed out, and open terminals and desktops go on.
+- **When the database does not answer,** WRM answers `503` and tries again; nobody is signed out, and open terminals and desktops go on. A statement without an answer ends after a minute, for example when a firewall drops the connection without a word; a broken connection is usually noticed within 30 seconds.
+- **Start and backups:** a start or a `wrm` command that has nothing to change in the schema does not wait for a running `pg_dump` and does not block it. When an update needs a new column while another program holds the table, WRM stops with *Schema error … Another program uses this table*: start it again when the backup has finished.
 - **One writer at a time.** WRM was written for SQLite, where only one change happens at a time, and it keeps that rule on PostgreSQL with a lock. Do not change WRM's tables with other programs while it runs; reading is fine.
-- **One server at a time.** The running server holds a lock in the database. A second one waits a minute for the first to stop and then ends with a message.
+- **One server at a time.** The running server holds a lock in the database. A second one waits a minute for the first to stop and then ends with a message, before it has read or changed anything. When the running server loses its connection, it takes the lock again; it stops only when another server has it by then.
 - **Rotating the encryption key** (`wrm -rotate-encryption-key`) works the same way. PostgreSQL keeps the old encrypted values in its files until `VACUUM` ran, in its write-ahead log, and in backups. If the old key is known to somebody, change the stored passwords too, as after any leak.
 - **A superuser of the database** can switch off the append-only triggers of the audit log. The signatures still show a change (*Verify integrity*), and entries sent to a SIEM cannot be taken back.
 - `NUL` characters cannot be stored in PostgreSQL. WRM writes `␀` instead.
