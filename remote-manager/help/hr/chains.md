@@ -22,4 +22,4 @@ Dijagram prikazuje svaki čvor i vezu u boji s vremenom zadnje provjere. Kliknit
 ## AI na lancu
 Iz prozora lanca pitajte AI da objasni stanje ili predloži promjenu; vraća nacrt koji sami primijenite.
 
-Kad asistent testira lanac, provjere koje ste već spremili pokreću se odmah. Nova provjera koja se spaja na neku adresu prvo pita vas; u sesijama samo za čitanje i za AI aplikacije se odbija, pa je testirajte ovdje u prozoru Lanci. Konfiguracijske datoteke u kojima mogu biti tajne ne čitaju se za asistenta.
+Kad asistent testira lanac, provjere koje ste već spremili pokreću se odmah. Nova provjera koja se spaja na neku adresu prvo pita vas; u sesijama samo za čitanje i za AI aplikacije se odbija, pa je testirajte ovdje u prozoru Lanci. Konfiguracijske datoteke u kojima mogu biti tajne ne čitaju se za asistenta. Ako spremljeni lanac provjerava vrijednost u takvoj datoteci, asistent vidi rezultat, ali ne i vrijednost; kad promijeni očekivanu vrijednost, skriven je i rezultat.

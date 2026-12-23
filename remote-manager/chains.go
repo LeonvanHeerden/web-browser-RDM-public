@@ -49,6 +49,8 @@ type chainDef struct {
 	Checks      []chainCheck    `json:"checks"`
 	Links       []chainLink     `json:"links,omitempty"`
 	Scenarios   []chainScenario `json:"scenarios,omitempty"`
+
+	newRules bool // an assistant asked for a test, and no saved chain has these checks and scenarios
 }
 
 // chainNode is a server (a saved SSH connection), a storage (from Storages) or an outside
@@ -80,7 +82,8 @@ type chainCheck struct {
 	WarnDays int        `json:"warn_days,omitempty"`
 	Expect   *chainCond `json:"expect,omitempty"`
 
-	forAI bool // an assistant asked for this check and no saved chain has it (chainAIReview)
+	forAI     bool // an assistant asked for this check and no saved chain has it (chainAIReview)
+	newExpect bool // a saved chain has this check, but with another expected value (chainAIReview)
 }
 
 type chainLink struct {

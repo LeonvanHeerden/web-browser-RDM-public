@@ -137,6 +137,8 @@ func chainResultList(d chainDef, s chainState) []map[string]interface{} {
 
 // chainResultsForAI is chainResultList for a model: secret-looking values are redacted, and the
 // value read from a file that may hold secrets stays hidden, also for a chain the user saved.
+// Whether it is "ok" is hidden too when the assistant chose what to compare it with: asking
+// "equal to …" again and again would find the value.
 func chainResultsForAI(d chainDef, s chainState) []map[string]interface{} {
 	out := chainResultList(d, s)
 	for i, ch := range d.Checks {
@@ -146,6 +148,11 @@ func chainResultsForAI(d chainDef, s chainState) []map[string]interface{} {
 		}
 		if why != "" {
 			out[i]["value"] = "hidden from the assistant: " + why
+			if ch.newExpect {
+				delete(out[i], "ok")
+				out[i]["detail"] = "the result is hidden, because the expected value differs from the user's saved chain"
+				delete(out[i], "error")
+			}
 		}
 		for _, k := range []string{"value", "detail", "error"} {
 			if v, ok := out[i][k].(string); ok {
@@ -154,6 +161,31 @@ func chainResultsForAI(d chainDef, s chainState) []map[string]interface{} {
 		}
 	}
 	return out
+}
+
+// chainReportForAI is the report of a test for a model (see chainResultsForAI): the counts and
+// the scenario do not say more about a hidden result than the list does.
+func chainReportForAI(report map[string]interface{}, d chainDef, s chainState) {
+	rows := chainResultsForAI(d, s)
+	ok, bad, hidden, secret := 0, 0, 0, false
+	for i, ch := range d.Checks {
+		switch v, known := rows[i]["ok"].(bool); {
+		case v:
+			ok++
+		case known || !ch.newExpect:
+			bad++
+		default:
+			hidden++
+		}
+		secret = secret || ch.Type == "config" && (s.Checks[ch.ID].Protected != "" || aiReadDenied(ch.Target) != "")
+	}
+	report["results"], report["checks_ok"], report["checks_failed"] = rows, ok, bad
+	if hidden > 0 {
+		report["checks_hidden"] = hidden
+	}
+	if secret && d.newRules {
+		report["scenario"] = "hidden from the assistant: it may depend on a value from a file with secrets"
+	}
 }
 
 func chainAIProtected(target, why string) error {
@@ -169,24 +201,35 @@ func chainAsks(d chainDef, c chainCheck) string {
 	return strings.Join([]string{c.Type, strconv.Itoa(conn), c.Target, c.Format, c.Key, c.Record, c.Resolver}, "\t")
 }
 
+// chainRules is what decides the results and the scenario of a chain.
+func chainRules(d chainDef) string {
+	return string(jsonMarshal([]interface{}{d.Checks, d.Scenarios}))
+}
+
 // chainAIReview looks at a definition an assistant wants to test. What a saved chain of the
 // user already checks was the user's own decision. Of the rest it refuses to read a
 // configuration file that may hold secrets, and returns the addresses WRM would contact: a
 // request to an address the assistant chose can carry out what it has read, so it needs the
 // user (chainContactsHint).
 func chainAIReview(userID int, def *chainDef) ([]string, error) {
-	saved := map[string]bool{}
+	saved := map[string]map[string]bool{} // what a check asks for → the expected values
 	rows, err := db.Query(`SELECT definition FROM chains WHERE user_id=?`, userID)
 	if err != nil {
 		return nil, fmt.Errorf("your chains could not be read; try again")
 	}
 	defer rows.Close()
+	def.newRules = true
 	for rows.Next() {
 		var raw string
 		var d chainDef
 		if rows.Scan(&raw) == nil && json.Unmarshal([]byte(raw), &d) == nil {
+			def.newRules = def.newRules && chainRules(d) != chainRules(*def)
 			for _, c := range d.Checks {
-				saved[chainAsks(d, c)] = true
+				asks := chainAsks(d, c)
+				if saved[asks] == nil {
+					saved[asks] = map[string]bool{}
+				}
+				saved[asks][string(jsonMarshal(c.Expect))] = true
 			}
 		}
 	}
@@ -204,7 +247,8 @@ func chainAIReview(userID int, def *chainDef) ([]string, error) {
 	var contacts []string
 	for i := range def.Checks {
 		c := &def.Checks[i]
-		if saved[chainAsks(*def, *c)] {
+		if known := saved[chainAsks(*def, *c)]; known != nil {
+			c.newExpect = !known[string(jsonMarshal(c.Expect))]
 			continue
 		}
 		c.forAI = true
@@ -573,7 +617,7 @@ func runChainAITool(ctx context.Context, userID int, sessionID, name string, in 
 		}
 		report, st, err := chainAITest(ctx, userID, def)
 		if err == nil {
-			report["results"] = chainResultsForAI(def, st)
+			chainReportForAI(report, def, st)
 			auditLog(nil, userID, "chain.tested", def.Name, map[string]interface{}{"chain": in.ChainID, "draft": in.DraftID, "checks": len(def.Checks), "via": via})
 		}
 		return report, err

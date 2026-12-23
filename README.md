@@ -3293,6 +3293,7 @@ remote-manager/
   v14118_themes_test.go  shared themes (value checks, ids, limits) and the appearance lock in /api/auth/me
   v1454_ai_test.go             read-only commands: allowed options per command, files that may hold secrets, usual administration commands that stay read-only
   v1454_review_ai_shell_test.go  read-only commands: xargs, awk and sed of the BSDs, secret files; protected files for every command of the table
+  v1454_review_ai_chains_test.go  chain_test: a guessed expected value does not give away a value from a protected file
   v1454_review_ai_login_test.go  checked commands run in /bin/sh for every login shell; servers without /bin/sh
   v1454_review_ai_ps_test.go   PowerShell: what runs in read-only mode, typographic quotes, shortened parameters, files with secrets
   v1454_ai_git_test.go         git counts as read-only only when the repository's configuration names no program
