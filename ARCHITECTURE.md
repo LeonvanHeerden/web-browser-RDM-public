@@ -62,6 +62,7 @@ Tables: `chains` (definition, latest state, confirmed state), `chain_samples` (t
 - **`pg_tools.go`**: `openToolDB` for commands, the instance lock (`holdInstance`: a session lock on a connection of its own), doctor, posture, `-migrate-to-postgres`, `-export-db`.
 - **Rules for new code:** no `PRAGMA`, `rowid`, `INSERT OR REPLACE` or `date()` in statements for the live database; `db.Exec` with one statement when it has parameters. `TestV1456EveryStatementPrepares` prepares every SQL text of the source on PostgreSQL, and CI runs the whole suite there (`WRM_TEST_DB_URL`, `pg_harness_test.go`; every `DB_PATH` of a test gets a database of its own).
 - **A lookup that failed is not "no":** `lookupSession` returns `errSessionUnknown` when the database cannot be read, and `authGate` answers 503, so an outage signs nobody out.
+- **Changes of access** (`db_unknown.go`): `inTx` stores everything or nothing and stops at the first error; its first statement must be a write (SQLite). `endUserAccess` and `changeSignIn` store an account change, its sign-in sessions and its AI connections in one such transaction. `databaseDown`, `unchanged` and `notStored` are the answers for "cannot decide", "nothing was changed" and "ended, but not stored"; audit entries follow the commit.
 
 ## Protected backups (v14.49.0)
 
