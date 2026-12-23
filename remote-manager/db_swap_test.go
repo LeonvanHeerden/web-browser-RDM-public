@@ -29,7 +29,7 @@ func waitDBUnused(t *testing.T) {
 	t.Helper()
 	var busy []string
 	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
-		if busy = otherWRMGoroutines(); len(busy) == 0 {
+		if busy = otherWRMGoroutines(); len(busy) == 0 && len(alertQueue) == 0 {
 			break
 		}
 	}

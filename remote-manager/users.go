@@ -277,8 +277,12 @@ func migrateSessionTokens() {
 
 // ─── PASSWORDS ───────────────────────────────────────
 
+// bcryptCost is the work factor of stored passwords. Only the tests lower it: with the race
+// detector one hash of this cost takes several seconds.
+var bcryptCost = 12
+
 func hashPassword(password string) (string, error) {
-	hash, err := bcrypt.GenerateFromPassword([]byte(password), 12)
+	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcryptCost)
 	return string(hash), err
 }
 
@@ -288,7 +292,7 @@ func checkPassword(hash, password string) bool {
 
 // dummyHash is compared against when a username does not exist, so a failed login takes
 // the same time whether or not the account exists (no username enumeration).
-var dummyHash, _ = bcrypt.GenerateFromPassword([]byte("wrm-dummy-password"), 12)
+var dummyHash, _ = bcrypt.GenerateFromPassword([]byte("wrm-dummy-password"), bcryptCost)
 
 func randomPassword() string {
 	const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789"
