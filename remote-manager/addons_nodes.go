@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -86,21 +88,40 @@ func addonAppEntry(w http.ResponseWriter, r *http.Request, iid int) {
 		addonAppServe(w, r, iid) // answers that the app is to be opened in WRM
 		return
 	}
-	rt := addonAppRT(iid) // the port stays open while it is in use
-	rt.active.Add(1)
-	rt.lastUse.Store(time.Now().Unix())
-	defer rt.active.Add(-1)
+	addonApps.Lock()
+	rt := addonApps.m[iid] // none is made for a request that nobody has checked yet
+	addonApps.Unlock()
+	if rt != nil { // the port stays open while it is in use
+		rt.active.Add(1)
+		rt.lastUse.Store(time.Now().Unix())
+		defer rt.active.Add(-1)
+	}
 	if !c.handOver(w, r, nodeRequest{User: uid, App: iid}) {
 		addonAppServe(w, r, iid)
 	}
 }
 
-// addonAppUserOf is the user the request says it is from: in the signed cookie of the app, or in
-// the ticket (<user>-<random>). 0 = none.
+// addonAppNewTicket makes a one-time ticket: <user>-<random>. With several nodes it is signed,
+// because the user in it names the node that has the ticket.
+func addonAppNewTicket(user int) string {
+	b := make([]byte, 24)
+	rand.Read(b)
+	tk := strconv.Itoa(user) + "-" + hex.EncodeToString(b)
+	if clusterOn() {
+		tk += "-" + signValue("addon-app-ticket-v1", tk)
+	}
+	return tk
+}
+
+// addonAppUserOf is the user the request is from: in the signed cookie of the app, or in the
+// signed ticket. 0 = none.
 func addonAppUserOf(r *http.Request, iid int) int {
 	if r.URL.Path == "/__wrm/enter" {
-		id, _, _ := strings.Cut(r.URL.Query().Get("t"), "-")
-		uid, _ := clusterUserID(id)
+		p := strings.SplitN(r.URL.Query().Get("t"), "-", 3)
+		if len(p) < 3 || !verifySigned(p[2], "addon-app-ticket-v1", p[0]+"-"+p[1]) {
+			return 0
+		}
+		uid, _ := clusterUserID(p[0])
 		return uid
 	}
 	ck, err := r.Cookie(addonAppCookieName + strconv.Itoa(iid))

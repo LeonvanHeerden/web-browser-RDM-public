@@ -7,9 +7,11 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"encoding/pem"
+	"fmt"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -679,5 +681,85 @@ func TestV1457ReviewStorageActivityOfAllNodes(t *testing.T) {
 	}
 	if !n.wasAsked(callDo + ` {"do":"` + orderStorageForgotten + `"`) {
 		t.Error("the other node keeps the activity of a deleted storage")
+	}
+}
+
+// Requests nobody has checked leave nothing in the memory, and do not choose a node.
+func TestV1457ReviewAppRequestsOfStrangers(t *testing.T) {
+	srv := newTestServer(t)
+	u := newTestUser(t, srv, "review-stranger", false)
+	n := newLiveNodes(t, true)
+	n.home(u.userID, "there")
+	liveSet(t, "addon_app_domain", "apps.example.com")
+	entries := func() int {
+		addonApps.Lock()
+		defer addonApps.Unlock()
+		return len(addonApps.m)
+	}
+	before := entries()
+	n.wasAsked("")
+	h := newRouter()
+	for i := 0; i < 200; i++ {
+		r := httptest.NewRequest("GET", fmt.Sprintf("https://app-%d.apps.example.com/__wrm/enter?t=%d-x", 570100+i, u.userID), nil)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != http.StatusUnauthorized {
+			t.Fatalf("a made-up ticket: %d %s", w.Code, w.Body)
+		}
+	}
+	if after := entries(); after != before {
+		t.Errorf("%d entries were made for requests without a sign-in", after-before)
+	}
+	if n.wasAsked("request") {
+		t.Error("a made-up ticket chose the node")
+	}
+	ticket := addonAppNewTicket(u.userID)
+	if uid := addonAppUserOf(httptest.NewRequest("GET", "/__wrm/enter?t="+url.QueryEscape(ticket), nil), 1); uid != u.userID {
+		t.Errorf("a ticket of WRM belongs to user %d", uid)
+	}
+	before = entries()
+	for i := 0; i < 20; i++ { // a ticket does not say for which app it is
+		h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", fmt.Sprintf("https://app-%d.apps.example.com/__wrm/enter?t=%s", 570400+i, url.QueryEscape(ticket)), nil))
+	}
+	if after := entries(); after != before {
+		t.Errorf("%d entries were made for apps that do not exist", after-before)
+	}
+
+	// What is not used any more goes, but a port stays open: requests can still arrive at it.
+	const idle, port, busy = 570001, 570002, 570003
+	for _, id := range []int{idle, port, busy} {
+		addonAppRT(id).lastUse.Store(1)
+		t.Cleanup(func() { addonAppStopHere(id, "") })
+	}
+	addonAppRT(port).listener = &http.Server{ReadHeaderTimeout: time.Second}
+	addonAppRT(busy).active.Add(1)
+	addonAppsTidy()
+	addonApps.Lock()
+	defer addonApps.Unlock()
+	if addonApps.m[idle] != nil || addonApps.m[port] == nil || addonApps.m[busy] == nil {
+		t.Errorf("after the idle time: %v", addonApps.m)
+	}
+}
+
+// The share-only listener does not reach the origin of an app, also when another node answers.
+func TestV1457ReviewShareListenerHasNoApps(t *testing.T) {
+	u := newTestUser(t, newTestServer(t), "review-share-listener", false)
+	share := mustShare(t, u.userID, "link", RoleViewer, "")
+	n := newLiveNodes(t, true)
+	n.home(u.userID, "there")
+	liveSet(t, "addon_app_domain", "apps.example.com")
+	h := shareListenerRouter()
+	get := func(host string) (int, string) {
+		r := httptest.NewRequest("GET", "https://"+host+"/api/share/"+share.Token, nil)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		return w.Code, w.Body.String()
+	}
+	n.wasAsked("")
+	if code, body := get("share.example.com"); strings.Contains(body, "Open this app") || !n.wasAsked("request") {
+		t.Fatalf("the share at the home of its owner: %d %s", code, body)
+	}
+	if code, body := get("app-5.apps.example.com"); code != http.StatusNotFound || n.wasAsked("request") {
+		t.Errorf("the origin of an app through the share listener: %d %s", code, body)
 	}
 }

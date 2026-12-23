@@ -597,27 +597,31 @@ func addonAppJanitor() {
 	for {
 		time.Sleep(time.Minute)
 		addonAppFollowPorts()
-		idle := time.Duration(settingInt("addon_app_idle_minutes")) * time.Minute
-		addonApps.Lock()
-		var stale []int
-		for id, rt := range addonApps.m {
-			if rt.active.Load() == 0 && time.Since(time.Unix(rt.lastUse.Load(), 0)) > idle {
-				stale = append(stale, id)
-			}
+		addonAppsTidy()
+	}
+}
+
+func addonAppsTidy() {
+	idle := time.Duration(settingInt("addon_app_idle_minutes")) * time.Minute
+	addonApps.Lock()
+	var stale []int
+	for id, rt := range addonApps.m {
+		if rt.active.Load() == 0 && time.Since(time.Unix(rt.lastUse.Load(), 0)) > idle {
+			stale = append(stale, id)
 		}
-		now := time.Now()
-		for k, t := range addonApps.tickets {
-			if now.After(t.exp) {
-				delete(addonApps.tickets, k)
-			}
+	}
+	now := time.Now()
+	for k, t := range addonApps.tickets {
+		if now.After(t.exp) {
+			delete(addonApps.tickets, k)
 		}
-		addonApps.Unlock()
-		for _, id := range stale {
-			if clusterOn() {
-				addonAppRT(id).rest()
-			} else {
-				addonAppStopHere(id, "idle")
-			}
+	}
+	addonApps.Unlock()
+	for _, id := range stale {
+		if clusterOn() && addonAppRT(id).listening() {
+			addonAppRT(id).rest()
+		} else {
+			addonAppStopHere(id, "idle")
 		}
 	}
 }
@@ -744,18 +748,27 @@ func addonAppForgetAccess() {
 // everything else to WRM.
 func addonAppHostRouter(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if d := addonAppDomain(); d != "" {
-			h := strings.ToLower(hostOnly(r.Host))
-			if strings.HasSuffix(h, "."+d) {
-				if m := addonAppHostPattern.FindStringSubmatch(h); m != nil && h == "app-"+m[1]+"."+d {
-					iid, _ := strconv.Atoi(m[1])
-					addonAppEntry(w, r, iid)
-					return
-				}
-			}
+		if iid, ok := addonAppHostInstance(r); ok {
+			addonAppEntry(w, r, iid)
+			return
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// addonAppHostInstance is the instance whose origin (app domain) the request is for.
+func addonAppHostInstance(r *http.Request) (iid int, ok bool) {
+	d := addonAppDomain()
+	if d == "" {
+		return 0, false
+	}
+	h := strings.ToLower(hostOnly(r.Host))
+	m := addonAppHostPattern.FindStringSubmatch(h)
+	if m == nil || h != "app-"+m[1]+"."+d {
+		return 0, false
+	}
+	iid, _ = strconv.Atoi(m[1])
+	return iid, true
 }
 
 type addonAppCtxKey struct{}
@@ -1282,9 +1295,7 @@ func addonAppHandler(w http.ResponseWriter, r *http.Request, userID int, admin, 
 			addonFail(w, err, 409)
 			return
 		}
-		b := make([]byte, 24)
-		rand.Read(b)
-		tk := strconv.Itoa(userID) + "-" + hex.EncodeToString(b) // the user names the node that has the ticket
+		tk := addonAppNewTicket(userID)
 		scheme := "http"
 		if isHTTPS(r) {
 			scheme = "https"
