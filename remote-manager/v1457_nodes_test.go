@@ -366,6 +366,28 @@ func v1457Start(t *testing.T, name string) (*clusterState, error) {
 	return c, err
 }
 
+// A node that was killed starts again at once: the connection of the new process is no sign that
+// the old one still runs. A second server with the same name is refused.
+func TestV1457NodeStartsAgainAfterACrash(t *testing.T) {
+	first, err := v1457Start(t, "again")
+	if err != nil {
+		t.Fatal(err)
+	}
+	first.beat()
+	next, err := newClusterState(databaseURL(), "again", "127.0.0.1:1", "127.0.0.1:1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := next.prepare(0); err == nil || !strings.Contains(err.Error(), "another server runs as node") {
+		t.Fatalf("a second server with the name of a node: %v", err)
+	}
+	first.inst.close()
+	if err := next.prepare(15 * time.Second); err != nil { // it wakes up every second
+		t.Fatalf("after the crash: %v", err)
+	}
+	next.inst.close()
+}
+
 func TestV1457NodeWithAnotherKeyIsRefused(t *testing.T) {
 	if _, err := v1457Start(t, "first"); err != nil {
 		t.Fatal(err)

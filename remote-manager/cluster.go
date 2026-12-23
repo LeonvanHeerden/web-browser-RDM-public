@@ -315,7 +315,7 @@ var errClusterTaken = errors.New("a WRM server without " + clusterNodeEnv + " us
 const clusterApp = "wrm node " // application_name of the connections of the nodes
 
 const clusterNodeColumns = `name, address, cert, boot, version, started_at, ` + clusterNow + ` - beat_at, leader, stopped, info, mac,
-	EXISTS (SELECT 1 FROM pg_stat_activity a WHERE a.datname = current_database() AND a.application_name = '` + clusterApp + `' || name)`
+	EXISTS (SELECT 1 FROM pg_stat_activity a WHERE a.datname = current_database() AND a.application_name = '` + clusterApp + `' || name AND a.pid <> pg_backend_pid())`
 
 func clusterReadNodes(ctx context.Context, conn *pgconn.PgConn) ([]clusterNode, error) {
 	rows, err := clusterQuery(ctx, conn, `SELECT `+clusterNodeColumns+` FROM cluster_nodes ORDER BY name`)
