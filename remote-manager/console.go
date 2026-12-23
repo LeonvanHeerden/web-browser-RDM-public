@@ -351,7 +351,11 @@ func openSerial(c Connection) (*termIO, error) {
 	if err != nil {
 		return nil, err
 	}
-	return openSerialPath(serialDevDir+name, serialOptionsFrom(opts))
+	port, err := openSerialPath(serialDevDir+name, serialOptionsFrom(opts))
+	if err != nil && cluster != nil {
+		return nil, fmt.Errorf("%w (looked for on node %s: a serial port belongs to the machine of one node)", err, clusterNodeName())
+	}
+	return port, err
 }
 
 func openSerialPath(path string, so serialOptions) (*termIO, error) {

@@ -71,6 +71,42 @@ func rememberPendingKey(host, fp string, key []byte, kind string, userID int, ow
 	pendingHostKeys.m[host+"|"+fp] = pendingHostKey{key: key, kind: kind, userID: userID, own: own, route: route, seen: time.Now()}
 }
 
+const viewHostKey = "host_key" // []pendingKeyThere: the pending key Key (host|fingerprint)
+
+// pendingKeyThere is a pendingHostKey on its way between nodes.
+type pendingKeyThere struct {
+	Key   []byte `json:"key"`
+	Kind  string `json:"kind"`
+	User  int    `json:"user"`
+	Own   bool   `json:"own"`
+	Route string `json:"route"`
+}
+
+func init() {
+	nodeViews[viewHostKey] = func(o nodeOrder) interface{} {
+		pendingHostKeys.Lock()
+		defer pendingHostKeys.Unlock()
+		if k, ok := pendingHostKeys.m[o.Key]; ok {
+			return []pendingKeyThere{{k.key, k.kind, k.userID, k.own, k.route}}
+		}
+		return []pendingKeyThere{}
+	}
+}
+
+// pendingKeyOf finds a key that waits to be accepted. With several nodes the connection was tried
+// where the owner of a share is at home; the member's or administrator's page can be elsewhere.
+func pendingKeyOf(name string) (pendingHostKey, bool) {
+	pendingHostKeys.Lock()
+	pk, found := pendingHostKeys.m[name]
+	pendingHostKeys.Unlock()
+	if !found && clusterOn() {
+		for _, k := range fromEveryNode[pendingKeyThere](nodeOrder{Do: viewHostKey, Key: name}) {
+			return pendingHostKey{key: k.Key, kind: k.Kind, userID: k.User, own: k.Own, route: k.Route}, true
+		}
+	}
+	return pk, found
+}
+
 // normalizeHostKeyHost is the normal form of host:port, the same for every spelling that reaches
 // the same address: lower case, no dot at the end, an IP in its shortest form (an IPv4 address
 // written as IPv6 is the IPv4 address), the port as a number.
@@ -468,9 +504,7 @@ func apiHostKeyAcceptHandler(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, "Only the owner of the connection or an administrator can accept a host key", 403)
 		return
 	}
-	pendingHostKeys.Lock()
-	pk, found := pendingHostKeys.m[host+"|"+p.Fingerprint]
-	pendingHostKeys.Unlock()
+	pk, found := pendingKeyOf(host + "|" + p.Fingerprint)
 	if !found {
 		jsonError(w, "This key is no longer pending — connect again and retry", 404)
 		return
