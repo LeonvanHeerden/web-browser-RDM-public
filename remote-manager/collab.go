@@ -316,9 +316,10 @@ func shareWSHandler(w http.ResponseWriter, r *http.Request) {
 	var sa *ShareAccess
 	var d *shareDenied
 	if id, err := strconv.Atoi(identifier); err == nil && id > 0 {
-		share, cookieAccess := shareFromRequest(r, identifier)
-		if !cookieAccess {
-			http.Error(w, "Share not found or deleted", 404)
+		share, err := shareFromRequest(r, identifier)
+		if err != nil {
+			d := shareNotFound("Share not found or deleted", err)
+			http.Error(w, d.Message, d.Code)
 			return
 		}
 		if !exactShareWSOrigin(r) {
@@ -927,8 +928,14 @@ func (rm *room) moderateLocked(p *participant, m *inMsg, r *http.Request, errorT
 			return
 		}
 		if m.Action == "ban" {
-			setParticipantBanned(rm.shareID, target.sa.PKey, true)
-			go revalidateShare(rm.shareID)
+			if err := setParticipantBanned(rm.shareID, target.sa.PKey, true); err != nil {
+				log.Printf("ban somebody from a share: %v", err)
+				errorTo(target.name + " was only removed: WRM could not store the ban. Try again.")
+				go endShareAccess(rm.shareID, target.sa.PKey, "You were removed from this share")
+				m.Action = "kick"
+			} else {
+				go revalidateShare(rm.shareID)
+			}
 		}
 		verb := map[string]string{"kick": "removed", "ban": "banned"}[m.Action]
 		target.closeWith(map[string]interface{}{"type": "kicked", "by": p.name, "ban": m.Action == "ban",
@@ -941,7 +948,11 @@ func (rm *room) moderateLocked(p *participant, m *inMsg, r *http.Request, errorT
 			errorTo("You cannot give that role")
 			return
 		}
-		setParticipantRole(rm.shareID, target.sa.PKey, m.Role)
+		if err := setParticipantRole(rm.shareID, target.sa.PKey, m.Role); err != nil {
+			log.Printf("change a role in a share: %v", err)
+			errorTo("WRM could not store the role. Try again.")
+			return
+		}
 		audit("set_role", map[string]interface{}{"role": m.Role, "previous": target.sa.Role})
 		go revalidateShare(rm.shareID)
 	}
@@ -978,6 +989,9 @@ func revalidateRoom(shareID int) {
 	changed := false
 	for _, p := range rm.parts {
 		sa, d := resolveShareAccessCtx(share, p.sa.Ctx)
+		if d != nil && d.Reason == shareUnknownReason {
+			continue // checked again with the next change and by liveRecheck
+		}
 		if d != nil {
 			p.closeWith(map[string]interface{}{"type": "kicked", "message": d.Message, "reason": d.Reason}, 4011, d.Reason)
 			rm.leaveLocked(p)

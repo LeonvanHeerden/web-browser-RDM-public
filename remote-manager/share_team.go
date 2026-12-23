@@ -45,9 +45,9 @@ type shareTeamConn struct {
 }
 
 func shareTeamAccess(w http.ResponseWriter, r *http.Request, ident, perm string) (*ShareAccess, bool) {
-	share, ok := shareFromRequest(r, ident)
-	if !ok {
-		jsonError(w, "Share not found", 404)
+	share, err := shareFromRequest(r, ident)
+	if err != nil {
+		answerNotFound(w, "Share not found", err)
 		return nil, false
 	}
 	sa, d := resolveShareAccess(r, share)
