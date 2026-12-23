@@ -333,3 +333,51 @@ func TestV1457RemoveNodeThatIsGone(t *testing.T) {
 		t.Errorf("remove an entry that is not trusted: %d", code)
 	}
 }
+
+func TestV1457OldHeartbeatIsNoLeader(t *testing.T) {
+	c := &clusterState{leader: true, lastBeat: time.Now().Add(-clusterDeadAfter - time.Second)}
+	if c.leads() {
+		t.Error("a node that was frozen still thinks that it leads")
+	}
+	c.lastBeat = time.Now()
+	if !c.leads() {
+		t.Error("the leader with a fresh heartbeat does not lead")
+	}
+}
+
+// A paused process keeps its connection, so the database must end it: otherwise nobody can sign in
+// for as long as the pause lasts.
+func TestV1457FrozenLeaderIsReplaced(t *testing.T) {
+	if testPG.base == "" {
+		t.Skip("nodes need PostgreSQL")
+	}
+	was := clusterLetGo
+	clusterLetGo = `set_config('idle_session_timeout', '300ms', false)`
+	t.Cleanup(func() { clusterLetGo = was; db.Exec(`DELETE FROM cluster_nodes`) })
+	start := func(name string) *clusterState {
+		c, err := newClusterState(databaseURL(), name, "127.0.0.1:1", "127.0.0.1:1")
+		if err == nil {
+			err = c.prepare(0)
+		}
+		if err == nil {
+			err = c.join()
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { close(c.stop); c.inst.close() })
+		return c
+	}
+	frozen := start("frozen")
+	frozen.beat()
+	if !frozen.leads() {
+		t.Fatal("the only node does not lead")
+	}
+	clusterLetGo = was
+	next := start("next")
+	waitUntil(t, "another node to lead", func() bool { next.beat(); return next.leads() })
+	frozen.beat() // it goes on, on a new connection
+	if frozen.leads() || !next.leads() {
+		t.Errorf("after the pause: frozen leads %v, next leads %v", frozen.leads(), next.leads())
+	}
+}

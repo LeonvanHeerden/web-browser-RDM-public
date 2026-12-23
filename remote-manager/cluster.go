@@ -557,10 +557,12 @@ func (c *clusterState) beat() {
 	c.tell(msgNodes, 0, nil)
 }
 
+// leads is false as soon as the last heartbeat is too old: a node that was frozen for a while may
+// have lost the lock without knowing it.
 func (c *clusterState) leads() bool {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
-	return c.leader
+	return c.leader && (c.lastBeat.IsZero() || time.Since(c.lastBeat) < clusterDeadAfter)
 }
 
 func (c *clusterState) setLeader(on bool) {
@@ -570,6 +572,11 @@ func (c *clusterState) setLeader(on bool) {
 }
 
 var errNodeReplaced = errors.New("another server has started with the name of this node")
+
+// clusterLetGo ends the connection of a node that sends nothing for clusterDeadAfter. A server that
+// is down loses it anyway; a process that hangs, or that somebody paused, would keep the lock of the
+// leader for as long as it hangs.
+var clusterLetGo = fmt.Sprintf(`set_config('idle_session_timeout', '%ds', false)`, clusterDeadAfter/time.Second)
 
 // beatOn does one round on the present connection; the caller holds connMu.
 func (c *clusterState) beatOn(ctx context.Context) error {
@@ -581,7 +588,7 @@ func (c *clusterState) beatOn(ctx context.Context) error {
 		}
 		leader = got == "t"
 	}
-	rows, err := clusterQuery(ctx, conn, `UPDATE cluster_nodes SET beat_at=`+clusterNow+`, leader=$3, stopped=0 WHERE name=$1 AND boot=$2 RETURNING name`,
+	rows, err := clusterQuery(ctx, conn, `UPDATE cluster_nodes SET beat_at=`+clusterNow+`, leader=$3, stopped=0 WHERE name=$1 AND boot=$2 RETURNING `+clusterLetGo,
 		c.name, c.boot, strconv.Itoa(boolToInt(leader)))
 	if err != nil {
 		return err
