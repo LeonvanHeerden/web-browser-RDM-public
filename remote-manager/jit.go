@@ -439,10 +439,14 @@ func jitEndGrantSessions(grantID int, reason string) map[string]int {
 	if grantID <= 0 {
 		return map[string]int{}
 	}
+	return everyNode(nodeOrder{Do: orderGrant, IDs: []int{grantID}, Reason: reason})
+}
+
+func jitEndGrantHere(grantID int, reason string) map[string]int {
 	var user int
 	db.QueryRow(`SELECT user_id FROM access_requests WHERE id=?`, grantID).Scan(&user)
 	round := &jitRound{}
-	out := endLive(0, func(l liveAccess) string {
+	out := endHere(0, func(l liveAccess) string {
 		if l.GrantID == grantID || l.GrantID > 0 && l.UserID == user {
 			why, err := l.refusedIn(round)
 			if why != "" || err != nil && l.GrantID == grantID {

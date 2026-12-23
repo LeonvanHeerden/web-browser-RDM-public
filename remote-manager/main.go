@@ -262,6 +262,13 @@ func (h *Hub) unsubscribe(ch chan []byte) {
 }
 
 func (h *Hub) sendTo(userID int, msg []byte) {
+	h.sendHere(userID, msg)
+	if c := cluster; c != nil && !c.homes.isMine(userID) {
+		c.tell(msgUser, userID, msg)
+	}
+}
+
+func (h *Hub) sendHere(userID int, msg []byte) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	for ch, uid := range h.clients {
@@ -277,6 +284,11 @@ func (h *Hub) sendTo(userID int, msg []byte) {
 
 // sendAll sends msg to every signed-in user (e.g. a shared snippet changed).
 func (h *Hub) sendAll(msg []byte) {
+	h.sendAllHere(msg)
+	tellNodes(msgAll, 0, msg)
+}
+
+func (h *Hub) sendAllHere(msg []byte) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	for ch, uid := range h.clients {
@@ -495,7 +507,9 @@ func newRouter() http.Handler {
 	mux.HandleFunc("/ws/desktop", desktopWSHandler)
 	mux.HandleFunc("/ws/share/", shareWSHandler)
 	mux.HandleFunc("/ws/events", eventsHandler)
-	return personalProfileGate(httpsRequiredMiddleware(addonAppHostRouter(accessControlMiddleware(securityMiddleware(authGate(mux))))))
+	inner := securityMiddleware(authGate(mux))
+	clusterInner = addonAppHostRouter(inner)
+	return personalProfileGate(httpsRequiredMiddleware(addonAppHostRouter(accessControlMiddleware(clusterRoute(inner)))))
 }
 
 func main() {
@@ -699,6 +713,11 @@ func serve(stop <-chan struct{}) int {
 		}
 	}
 	cleanupReplacedBinary()
+	node, err := clusterFromEnv()
+	if err != nil {
+		log.Fatalf("%v", err)
+	}
+	cluster = node
 	release, err := openServerDB(instanceWait)
 	if err != nil {
 		log.Fatalf("Open DB: %v", err)
@@ -717,6 +736,14 @@ func serve(stop <-chan struct{}) int {
 	applySecurityLevelAtStart(initialSecurityLevel)
 	enforceServiceDataPermissions()
 	mdMigrateDefaultEngine()
+	router := newRouter()
+	leaveNodes := func() {}
+	if node != nil {
+		if leaveNodes, err = node.start(); err != nil {
+			log.Fatalf("Start as node %s: %v", node.name, err)
+		}
+		log.Printf("This is node %s; the other nodes reach it at %s", node.name, node.address)
+	}
 	log.Printf("Web Remote Manager %s starting%s", AppVersion, map[bool]string{true: " (service: " + serviceMode + ")"}[serviceMode != ""])
 	log.Printf("Encryption key for stored secrets: %s", encryptionKeySource)
 	startTURN()
@@ -774,6 +801,9 @@ func serve(stop <-chan struct{}) int {
 	goSafeLoop("OIDC revalidation", oidcRevalidateLoop)
 	goSafeLoop("LDAP sync", ldapSyncLoop)
 	goSafeLoop("lockdown watch", lockdownWatchLoop)
+	if clusterOn() {
+		goSafeLoop("other nodes", followNodes)
+	}
 	goSafeLoop("SIEM export", siemLoop)
 	cleanBackupLeftovers(backupDBFile())
 	goSafeLoop("backups", backupLoop)
@@ -782,7 +812,7 @@ func serve(stop <-chan struct{}) int {
 	go hangWatchdog()
 
 	srv := &http.Server{
-		Addr: addr, Handler: newRouter(),
+		Addr: addr, Handler: router,
 		ReadHeaderTimeout: 30 * time.Second, IdleTimeout: 120 * time.Second, MaxHeaderBytes: 64 << 10,
 	}
 	certFile, keyFile := os.Getenv("HTTPS_CERT_FILE"), os.Getenv("HTTPS_KEY_FILE")
@@ -891,6 +921,7 @@ func serve(stop <-chan struct{}) int {
 	}
 	<-shutdownDone
 	finishPendingWrites(5 * time.Second)
+	leaveNodes()
 	db.Close()
 	if ok, target := restartRequested(); ok {
 		return finishRestart(target)
@@ -902,10 +933,15 @@ func serve(stop <-chan struct{}) int {
 // so nothing is read or changed before this one holds the lock.
 func openServerDB(wait time.Duration) (release func(), err error) {
 	release = func() {}
-	if raw := databaseURL(); raw != "" {
-		if release, err = holdInstance(raw, wait); err != nil {
-			return nil, err
-		}
+	raw := databaseURL()
+	switch {
+	case cluster != nil:
+		err = cluster.prepare(wait)
+	case raw != "":
+		release, err = holdInstance(raw, wait)
+	}
+	if err != nil {
+		return nil, err
 	}
 	initDB()
 	endInterruptedWork()
@@ -916,6 +952,14 @@ func openServerDB(wait time.Duration) (release func(), err error) {
 // server does this at its start: a command such as wrm -lockdown also calls initDB, while the
 // work of the running server goes on.
 func endInterruptedWork() {
+	if cluster != nil {
+		for _, node := range []string{cluster.name, ""} { // "": from the time before there were nodes
+			if err := closeWorkOf(node); err != nil {
+				logLine("close the work of the last start: %v", err)
+			}
+		}
+		return
+	}
 	mediumActivityRunningFix()
 	aiSessionsRestartFix()
 	ollamaRunsRestartFix()
@@ -1375,6 +1419,7 @@ func createSchema() {
 	db.Exec(`ALTER TABLE storages ADD COLUMN provider TEXT NOT NULL DEFAULT ''`) // v14.4.0
 	initBackupSchema()
 	initFileStorageSchema()
+	initClusterSchema()
 	initCLIResetSchema()
 	initMailSchema()
 	initAuthMailSchema()
@@ -1826,6 +1871,7 @@ func createSchema() {
 		`ALTER TABLE users ADD COLUMN recording_level TEXT NOT NULL DEFAULT ''`,
 		// v14.47.0: just-in-time access — the grant a terminal/desktop session opened under
 		`ALTER TABLE terminal_sessions ADD COLUMN grant_id INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE terminal_sessions ADD COLUMN node TEXT NOT NULL DEFAULT ''`, // v14.57.0: the node it runs on
 	} {
 		if _, err := db.Exec(m); err != nil && !strings.Contains(err.Error(), "duplicate column") {
 			log.Printf("Migration warning: %v", err)

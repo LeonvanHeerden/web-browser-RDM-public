@@ -1866,7 +1866,11 @@ func (t *allOrNothing) Exec(query string, args ...interface{}) {
 // disconnectUserEverywhere ends everything the user has open and says how much. What others have
 // open through the user's shares and proxies ends too when these no longer give access.
 func disconnectUserEverywhere(userID, byID int, reason string) map[string]int {
-	return endLive(byID, func(l liveAccess) string {
+	return everyNode(nodeOrder{Do: orderUserLeaves, User: userID, By: byID, Reason: reason})
+}
+
+func disconnectUserHere(userID, byID int, reason string) map[string]int {
+	return endHere(byID, func(l liveAccess) string {
 		if l.UserID == userID {
 			return reason
 		}

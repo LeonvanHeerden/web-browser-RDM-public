@@ -385,9 +385,9 @@ func startTerminalSession(r *http.Request, acc *connAccess, c Connection) (*term
 		t.level = level
 	}
 	res, err := db.Exec(`INSERT INTO terminal_sessions (uid, user_id, username, pkey, share_id, share_name, conn_id, conn_name, conn_owner_id,
-		host, remote_user, protocol, client_ip, user_agent, started_at, status, grant_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'connecting',?)`,
+		host, remote_user, protocol, client_ip, user_agent, started_at, status, grant_id, node) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'connecting',?,?)`,
 		t.UID, nullableInt(uid), name, pkey, nullableInt(t.shareID), shareName, c.ID, c.Name, nullableInt(c.UserID),
-		c.Host, c.Username, "ssh", clientIP(r), ua, t.start.UTC().Format(time.RFC3339), t.grantID)
+		c.Host, c.Username, "ssh", clientIP(r), ua, t.start.UTC().Format(time.RFC3339), t.grantID, clusterNodeName())
 	if err != nil {
 		return t, t.refused(err)
 	}
@@ -568,7 +568,9 @@ func boolInt(b bool) int {
 // recoverTerminalSessions closes sessions left open by a crash or restart and registers
 // their (partial) recordings, so nothing recorded is lost.
 func recoverTerminalSessions() {
-	rows, err := db.Query(`SELECT id, uid, started_at FROM terminal_sessions WHERE status IN ('connecting','active')`)
+	// Of a node the rows were closed by the time it is back (closeWorkOf), but only it has the files.
+	rows, err := db.Query(`SELECT id, uid, started_at FROM terminal_sessions s WHERE node=? AND (status IN ('connecting','active')
+		OR node<>'' AND status='interrupted' AND NOT EXISTS (SELECT 1 FROM session_recordings r WHERE r.session_id=s.id))`, clusterNodeName())
 	if err != nil {
 		logLine("interrupted sessions: %v", err)
 		return

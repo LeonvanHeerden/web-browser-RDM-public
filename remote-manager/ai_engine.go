@@ -436,9 +436,9 @@ func aiStart(p aiStartParams) (*aiSession, error) {
 		autoJSON = string(b)
 	}
 	res, err := db.Exec(`INSERT INTO ai_sessions (uid, user_id, username, conn_id, conn_name, host, share_id, transport, provider_id, provider_name,
-		provider_kind, model, mode, auto_limits, share_notes, status, client_ip, started_at, last_activity) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'active',?,?,?)`,
+		provider_kind, model, mode, auto_limits, share_notes, status, client_ip, started_at, last_activity, node) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'active',?,?,?,?)`,
 		s.UID, s.UserID, s.Username, s.ConnID, s.ConnName, s.Host, nullableInt(s.ShareID), s.Transport, prov.ID, prov.Name, prov.Kind,
-		s.Model, s.Mode, autoJSON, boolInt(s.ShareNotes), s.ClientIP, nowRFC(), nowRFC())
+		s.Model, s.Mode, autoJSON, boolInt(s.ShareNotes), s.ClientIP, nowRFC(), nowRFC(), clusterNodeName())
 	if err != nil {
 		return nil, fmt.Errorf("could not store the session")
 	}
@@ -695,9 +695,9 @@ func (s *aiSession) startRecording(r *http.Request) error {
 		ua = truncateStr(r.UserAgent(), 300)
 	}
 	res, err := db.Exec(`INSERT INTO terminal_sessions (uid, user_id, username, pkey, share_id, share_name, conn_id, conn_name, conn_owner_id,
-		host, remote_user, protocol, client_ip, user_agent, started_at, status) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'active')`,
+		host, remote_user, protocol, client_ip, user_agent, started_at, status, node) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'active',?)`,
 		"ai-"+s.UID, nullableInt(s.UserID), s.Username, "", nullableInt(s.ShareID), "", s.ConnID, s.ConnName, nullableInt(s.conn.UserID),
-		s.Host, s.conn.Username, "ai", s.ClientIP, ua, s.Started.UTC().Format(time.RFC3339))
+		s.Host, s.conn.Username, "ai", s.ClientIP, ua, s.Started.UTC().Format(time.RFC3339), clusterNodeName())
 	if err != nil {
 		return err
 	}
@@ -1934,6 +1934,10 @@ func aiKillWhere(pred func(*aiSession) bool, by int, reason string) int {
 }
 
 func aiKillAll(by int, reason string) int {
+	return everyNode(nodeOrder{Do: orderAIOff, By: by, Reason: reason})[endedCount]
+}
+
+func aiKillAllHere(by int, reason string) int {
 	aiLaterForget(nil)
 	return aiKillWhere(nil, by, reason)
 }

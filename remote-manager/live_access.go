@@ -19,7 +19,7 @@ import (
 //
 //   - liveAdmit asks right after the thing was registered. The login before that can take long, and
 //     a withdrawal in the meantime found nothing to end yet.
-//   - endLive ends at once what a withdrawal covers: an account, a sign-in session, a share, a grant.
+//   - endHere ends at once what a withdrawal covers: an account, a sign-in session, a share, a grant.
 //   - liveRecheck asks again every 30 seconds, for everything that ends without an event: an expired
 //     share or sign-in, a new just-in-time rule, a change made by another process
 //     (wrm -reset-password) on the same database.
@@ -297,9 +297,10 @@ func liveConns() map[int]bool {
 
 // ── ending ──
 
-// endLive ends every live thing for which why gives a reason and says how many of each kind. by is
-// the administrator who did it (0 = WRM).
-func endLive(by int, why func(liveAccess) string) map[string]int {
+// endHere ends every live thing of this server for which why gives a reason and says how many of
+// each kind. by is the administrator who did it (0 = WRM). With several nodes a withdrawal goes
+// through everyNode.
+func endHere(by int, why func(liveAccess) string) map[string]int {
 	addonAppForgetAccess()
 	n := map[string]int{liveTerminals: 0, liveRooms: 0, liveTunnels: 0, liveAI: 0, liveTransfers: 0, liveApps: 0}
 	var ends []func()
@@ -376,22 +377,30 @@ func deletedIDs(d dbHandle, del string, args ...interface{}) (map[int]bool, erro
 // endSessions ends what these sign-in sessions opened.
 func endSessions(ids map[int]bool, reason string) int64 {
 	if len(ids) > 0 {
-		endLive(0, func(l liveAccess) string {
-			if ids[l.SessionID] {
-				return reason
-			}
-			return ""
-		})
+		everyNode(nodeOrder{Do: orderSignIns, IDs: idList(ids), Reason: reason})
 	}
 	return int64(len(ids))
 }
 
+func endSessionsHere(ids map[int]bool, reason string) {
+	endHere(0, func(l liveAccess) string {
+		if ids[l.SessionID] {
+			return reason
+		}
+		return ""
+	})
+}
+
 // endConnections ends everything that uses connections which were just deleted.
 func endConnections(ids map[int]bool, reason string) {
+	everyNode(nodeOrder{Do: orderConnections, IDs: idList(ids), Reason: reason})
+}
+
+func endConnectionsHere(ids map[int]bool, reason string) {
 	for id := range ids {
 		tunnelMgr.stopConn(id, reason) // also tunnels that run over it as a jump host
 	}
-	endLive(0, func(l liveAccess) string {
+	endHere(0, func(l liveAccess) string {
 		if ids[l.ConnID] {
 			return reason
 		}
@@ -407,7 +416,7 @@ func liveRecheck() {
 		revalidateRoom(rm.shareID)
 	}
 	round := &jitRound{}
-	endLive(0, func(l liveAccess) string {
+	endHere(0, func(l liveAccess) string {
 		why, _ := l.refusedIn(round)
 		return why
 	})

@@ -88,6 +88,7 @@ func initOllamaSchema() {
 		ended_at TEXT NOT NULL DEFAULT '',
 		client_ip TEXT NOT NULL DEFAULT '')`,
 		"id", "user_id", "username", "action", "target", "status", "output", "started_at", "ended_at", "client_ip")
+	addNodeColumn("ai_ollama_runs")
 }
 
 // ollamaRunsRestartFix marks runs that a stopped WRM left unfinished as failed.
@@ -353,8 +354,8 @@ func ollamaActionHandler(w http.ResponseWriter, r *http.Request, userID int) {
 	if target == "" {
 		target = ollamaOS
 	}
-	res, err := db.Exec(`INSERT INTO ai_ollama_runs (user_id, username, action, target, status, started_at, client_ip) VALUES (?,?,?,?, 'running', ?, ?)`,
-		userID, usernameOf(userID), in.Action, target, time.Now().UTC().Format(time.RFC3339), clientIP(r))
+	res, err := db.Exec(`INSERT INTO ai_ollama_runs (user_id, username, action, target, status, started_at, client_ip, node) VALUES (?,?,?,?, 'running', ?, ?, ?)`,
+		userID, usernameOf(userID), in.Action, target, time.Now().UTC().Format(time.RFC3339), clientIP(r), clusterNodeName())
 	if err != nil {
 		ollamaBusy.Unlock()
 		jsonError(w, "Could not record the action", 500)

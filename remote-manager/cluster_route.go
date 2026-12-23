@@ -1,0 +1,340 @@
+package main
+
+import (
+	"context"
+	"crypto/tls"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httputil"
+	"net/url"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// ─── REQUESTS THAT BELONG TO ANOTHER NODE (see cluster.go) ─
+//
+// The node a browser reached checks where the request comes from (access mode, HTTPS) and then
+// hands it to the node it belongs to. That node runs the same handlers as for its own requests,
+// with the sign-in, rights, body limits and origin checks: it trusts the other node only for the
+// address the request came from. A request is handed on once.
+
+type nodeRequestKey struct{}
+
+// nodeRequest is what the first node says about a request.
+type nodeRequest struct {
+	User   int    `json:"user"` // at whose home it is to be served; 0 = at the leader
+	Remote string `json:"remote"`
+	HTTPS  bool   `json:"https"`
+}
+
+// handedOn: another node sent this request here.
+func handedOn(r *http.Request) bool { return r.Context().Value(nodeRequestKey{}) != nil }
+
+const (
+	nodeMovedHeader = "Wrm-Node-Moved" // the user has another home by now
+	nodeBusyMessage = "The WRM node for this request does not answer. Another one takes over in less than a minute; try again then."
+)
+
+// clusterRoute serves what belongs here and hands on the rest.
+func clusterRoute(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r.Header.Del(nodeForHeader)
+		r.Header.Del(nodeCallHeader)
+		c := cluster
+		if c == nil || handedOn(r) {
+			next.ServeHTTP(w, r)
+			return
+		}
+		user, where, err := clusterOwner(r)
+		switch {
+		case err != nil:
+			jsonError(w, databaseDownMessage, http.StatusServiceUnavailable)
+		case where == ownerNone:
+			next.ServeHTTP(w, r)
+		case !c.handOn(w, r, user):
+			next.ServeHTTP(w, r)
+		}
+	})
+}
+
+type ownerKind int
+
+const (
+	ownerNone   ownerKind = iota // any node can answer
+	ownerLeader                  // one place for everybody: limits and codes of a sign-in, the server's own work
+	ownerUser
+)
+
+// clusterLeaderPaths are served by the leader for everyone, signed in or not. Sign-in attempts
+// are counted in one place, and a sign-in that takes several requests finds its state there.
+var clusterLeaderPaths = []string{
+	"/api/auth/login", "/api/auth/mfa", "/api/auth/register", "/api/auth/forgot", "/api/auth/reset", "/api/auth/activate",
+	"/api/auth/verify-email", "/api/auth/webauthn/login/", "/api/auth/oidc/", "/api/auth/saml/", "/saml/", "/scim/", "/oauth/",
+	"/api/admin/backups", backupReportPath, "/api/admin/file-storage", "/api/admin/siem", "/api/admin/ldap", "/api/admin/mail",
+}
+
+// clusterAnyPaths need no state of a user.
+var clusterAnyPaths = []string{"/static/", "/healthz", "/api/health", "/api/version", "/favicon.ico", "/manifest.webmanifest", "/sw.js", "/.well-known/"}
+
+func clusterPathIn(p string, list []string) bool {
+	for _, x := range list {
+		if p == strings.TrimSuffix(x, "/") || strings.HasPrefix(p, x) && (strings.HasSuffix(x, "/") || p[len(x)] == '/') {
+			return true
+		}
+	}
+	return false
+}
+
+// clusterOwner says where a request belongs. An error means that the database did not answer.
+func clusterOwner(r *http.Request) (user int, where ownerKind, err error) {
+	p := r.URL.Path
+	switch {
+	case p == "/" || clusterPathIn(p, clusterAnyPaths):
+		return 0, ownerNone, nil
+	case clusterPathIn(p, clusterLeaderPaths):
+		return 0, ownerLeader, nil
+	}
+	if owner, found, err := clusterShareOwner(r); err != nil || found {
+		return owner, ownerUser, err
+	}
+	for prefix, find := range clusterOwners {
+		if strings.HasPrefix(p, prefix) {
+			if user, err = find(r); err != nil || user > 0 {
+				return user, ownerUser, err
+			}
+			return 0, ownerLeader, nil // nobody's: the limits for guessing are at the leader
+		}
+	}
+	s, err := lookupSession(r)
+	switch {
+	case err == nil:
+		return s.UserID, ownerUser, nil
+	case errors.Is(err, errSessionUnknown):
+		return 0, ownerNone, err
+	}
+	return 0, ownerNone, nil
+}
+
+// clusterOwners find the user of requests that do not carry a sign-in session. 0 = unknown.
+var clusterOwners = map[string]func(r *http.Request) (int, error){
+	"/mcp": func(r *http.Request) (int, error) {
+		scheme, tok, _ := strings.Cut(r.Header.Get("Authorization"), " ")
+		if tok = strings.TrimSpace(tok); !strings.EqualFold(scheme, "bearer") || tok == "" || len(tok) > 200 {
+			return 0, nil
+		}
+		return clusterOneID(`SELECT user_id FROM mcp_tokens WHERE token_hash=?`, sha256Hex(tok))
+	},
+	"/api/hooks/git/": func(r *http.Request) (int, error) {
+		id := strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/hooks/git/"), "/")
+		if id == "" || len(id) > 100 {
+			return 0, nil
+		}
+		return clusterOneID(`SELECT user_id FROM git_sources WHERE hook_id=? AND hook_id<>''`, id)
+	},
+	addonPanelPath: func(r *http.Request) (int, error) { // <user>.<session>.<signature>/…
+		id, _, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, addonPanelPath), ".")
+		return clusterUserID(id)
+	},
+	"/gitlab-relay": func(r *http.Request) (int, error) { // the job is <user>-<random>
+		id, _, _ := strings.Cut(r.URL.Query().Get("job"), "-")
+		return clusterUserID(id)
+	},
+}
+
+func clusterOneID(q string, args ...interface{}) (int, error) {
+	var id int
+	err := db.QueryRow(q, args...).Scan(&id)
+	return id, noRow(err)
+}
+
+// clusterUserID is the user a request names by number, if there is one.
+func clusterUserID(s string) (int, error) {
+	id, err := strconv.Atoi(s)
+	if err != nil || id <= 0 {
+		return 0, nil
+	}
+	return clusterOneID(`SELECT id FROM users WHERE id=?`, id)
+}
+
+// clusterShareOwner finds the owner of the share a request goes through: everything in a share
+// runs at the home of its owner.
+func clusterShareOwner(r *http.Request) (owner int, found bool, err error) {
+	q := r.URL.Query()
+	name := nonEmpty(strings.TrimSpace(q.Get("share_id")), strings.TrimSpace(q.Get("share_token")))
+	for _, prefix := range []string{"/ws/share/", "/api/share/", "/api/share-team/"} {
+		if rest, ok := strings.CutPrefix(r.URL.Path, prefix); ok {
+			name, _, _ = strings.Cut(rest, "/")
+		}
+	}
+	if name == "" || len(name) > 200 {
+		return 0, false, nil
+	}
+	if id, e := strconv.Atoi(name); e == nil && id > 0 {
+		owner, err = clusterOneID(`SELECT owner_id FROM share_links WHERE id=?`, id)
+	} else {
+		owner, err = clusterOneID(`SELECT owner_id FROM share_links WHERE token=?`, name)
+	}
+	return owner, owner > 0, err
+}
+
+// handOn gives the request to the home of user (0 = to the leader) and reports whether it was
+// answered. false: it belongs here.
+func (c *clusterState) handOn(w http.ResponseWriter, r *http.Request, user int) bool {
+	for try := 0; ; try++ {
+		node, err := c.nodeFor(user)
+		if err != nil {
+			nodeUnavailable(w, err)
+			return true
+		}
+		if node == c.name {
+			c.homes.touch(user)
+			return false
+		}
+		moved := c.proxy(w, r, node, user)
+		if !moved {
+			return true
+		}
+		c.homes.forget(user)
+		c.lookAgain()
+		if try > 0 || r.ContentLength != 0 { // its body is gone
+			nodeUnavailable(w, errNoHome)
+			return true
+		}
+	}
+}
+
+func (c *clusterState) nodeFor(user int) (string, error) {
+	if user > 0 {
+		return c.home(user)
+	}
+	if name := c.leaderName(); name != "" {
+		return name, nil
+	}
+	c.lookAgain()
+	if name := c.leaderName(); name != "" {
+		return name, nil
+	}
+	return "", errNoHome
+}
+
+func nodeUnavailable(w http.ResponseWriter, err error) {
+	if !errors.Is(err, errNoHome) {
+		logLine("find the node for a request: %v", err)
+	}
+	w.Header().Set("Retry-After", "5")
+	jsonError(w, nodeBusyMessage, http.StatusServiceUnavailable)
+}
+
+// proxy sends the request to node. It returns true, with nothing written, when that node says
+// that the request belongs elsewhere.
+func (c *clusterState) proxy(w http.ResponseWriter, r *http.Request, node string, user int) (moved bool) {
+	about, _ := json.Marshal(nodeRequest{User: user, Remote: r.RemoteAddr, HTTPS: r.TLS != nil})
+	p := &httputil.ReverseProxy{
+		Transport:     c.peers.transport,
+		FlushInterval: -1,
+		ErrorLog:      nil,
+		Rewrite: func(pr *httputil.ProxyRequest) {
+			pr.SetURL(&url.URL{Scheme: "https", Host: clusterHostName(node)})
+			pr.Out.URL.Path, pr.Out.URL.RawPath, pr.Out.URL.RawQuery = pr.In.URL.Path, pr.In.URL.RawPath, pr.In.URL.RawQuery
+			pr.Out.Host = pr.In.Host
+			for _, h := range []string{"Forwarded", "X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto"} {
+				if v, ok := pr.In.Header[h]; ok { // who may set them is decided from the address, at the other node
+					pr.Out.Header[h] = v
+				}
+			}
+			pr.Out.Header.Del(nodeCallHeader)
+			pr.Out.Header.Set(nodeForHeader, string(about))
+		},
+		ModifyResponse: func(resp *http.Response) error {
+			if resp.StatusCode == http.StatusMisdirectedRequest && resp.Header.Get(nodeMovedHeader) != "" {
+				return errNodeMoved
+			}
+			return nil
+		},
+		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
+			switch {
+			case errors.Is(err, errNodeMoved):
+				moved = true
+			case r.Context().Err() != nil: // the browser went away
+				w.WriteHeader(http.StatusBadGateway)
+			default:
+				logLine("hand a request to node %s: %v", node, err)
+				nodeUnavailable(w, errNoHome)
+			}
+		},
+	}
+	p.ServeHTTP(w, r)
+	return moved
+}
+
+var errNodeMoved = errors.New("the user has another home")
+
+// clusterInner are the handlers behind the checks of the first node; set by newRouter.
+var clusterInner http.Handler
+
+// serveHandedOn serves a request that another node sent.
+func (c *clusterState) serveHandedOn(w http.ResponseWriter, r *http.Request, from string) {
+	var about nodeRequest
+	if err := json.Unmarshal([]byte(r.Header.Get(nodeForHeader)), &about); err != nil || about.Remote == "" {
+		http.Error(w, "bad request", http.StatusBadRequest)
+		return
+	}
+	here := false
+	if about.User > 0 {
+		if node, err := c.home(about.User); err == nil && node == c.name {
+			here = true
+		} else if err != nil {
+			nodeUnavailable(w, err)
+			return
+		}
+	} else {
+		here = c.leads()
+	}
+	if !here {
+		c.homes.forget(about.User)
+		w.Header().Set(nodeMovedHeader, "1")
+		http.Error(w, "this node does not serve the request any more", http.StatusMisdirectedRequest)
+		return
+	}
+	c.homes.touch(about.User)
+	r = r.WithContext(context.WithValue(r.Context(), nodeRequestKey{}, from))
+	r.Header.Del(nodeForHeader)
+	r.RemoteAddr = about.Remote
+	r.TLS = nil
+	if about.HTTPS {
+		r.TLS = &tls.ConnectionState{HandshakeComplete: true, Version: tls.VersionTLS13}
+	}
+	clusterInner.ServeHTTP(w, r)
+}
+
+// clusterStart brings this node up; see serve.
+func (c *clusterState) start() (stop func(), err error) {
+	srv, err := c.listenNodes()
+	if err != nil {
+		return nil, err
+	}
+	if err := c.join(); err != nil {
+		srv.Close()
+		return nil, err
+	}
+	c.ended.Add(1)
+	go c.heartbeatLoop()
+	go func() {
+		t := time.NewTicker(5 * time.Minute)
+		defer t.Stop()
+		for {
+			select {
+			case <-c.stop:
+				return
+			case <-t.C:
+				c.giveBackHomes()
+			}
+		}
+	}()
+	return func() {
+		c.leave()
+		srv.Close()
+	}, nil
+}

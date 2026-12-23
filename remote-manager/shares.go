@@ -722,7 +722,11 @@ func storeParticipantBanned(tx *allOrNothing, shareID int, pkey string, banned b
 // endShareAccess ends what one person has open through a share, when WRM could not store that
 // the person was removed.
 func endShareAccess(shareID int, pkey, reason string) {
-	endLive(0, func(l liveAccess) string {
+	everyNode(nodeOrder{Do: orderShareLeave, IDs: []int{shareID}, Key: pkey, Reason: reason})
+}
+
+func endShareAccessHere(shareID int, pkey, reason string) {
+	endHere(0, func(l liveAccess) string {
 		who := l.shareCtx.GuestPKey
 		if l.UserID > 0 {
 			who = "u:" + strconv.Itoa(l.UserID)
@@ -1578,9 +1582,11 @@ func revalidateFolderShares(ownerID int) {
 // revalidateShare re-checks everyone who is currently connected through the share after its
 // settings, members or roles changed: the room gets the new roles, and everything that is no
 // longer allowed ends (terminals, desktops, tunnels, transfers, AI sessions).
-func revalidateShare(shareID int) {
+func revalidateShare(shareID int) { everyNode(nodeOrder{Do: orderShareCheck, IDs: []int{shareID}}) }
+
+func revalidateShareHere(shareID int) {
 	revalidateRoom(shareID)
-	endLive(0, func(l liveAccess) string {
+	endHere(0, func(l liveAccess) string {
 		if l.ShareID != shareID {
 			return ""
 		}
@@ -1591,8 +1597,12 @@ func revalidateShare(shareID int) {
 
 // closeShareEverywhere disconnects everyone using a share (deleted, rotated, owner removed).
 func closeShareEverywhere(shareID int, reason string) {
+	everyNode(nodeOrder{Do: orderShareClose, IDs: []int{shareID}, Reason: reason})
+}
+
+func closeShareHere(shareID int, reason string) {
 	closeRoom(shareID, reason)
-	endLive(0, func(l liveAccess) string {
+	endHere(0, func(l liveAccess) string {
 		if l.ShareID == shareID {
 			return reason
 		}

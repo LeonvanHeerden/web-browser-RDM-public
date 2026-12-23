@@ -106,6 +106,7 @@ func initMCPSchema() {
 		db.Exec(q)
 	}
 	db.Exec(`ALTER TABLE ai_sessions ADD COLUMN mcp_token_id INTEGER DEFAULT NULL`)
+	addNodeColumn("ai_sessions")
 }
 
 // ─── policies ────────────────────────────────────────
@@ -590,6 +591,10 @@ func mcpRevoked(r *http.Request, list []*mcpGrant, byID int, reason string) {
 
 // mcpEndGrant ends the AI sessions of an AI connection and drops its MCP sessions.
 func mcpEndGrant(id int64, byID int, reason string) int {
+	return everyNode(nodeOrder{Do: orderMCPGrant, IDs: []int{int(id)}, By: byID, Reason: reason})[endedCount]
+}
+
+func mcpEndGrantHere(id int64, byID int, reason string) int {
 	n := aiKillWhere(func(s *aiSession) bool { return s.TokenID == id }, byID, "the AI connection was revoked: "+reason)
 	aiLaterForgetToken(id)
 	mcpDropConns(func(c *mcpConn) bool { return c.grantID == id })
@@ -600,9 +605,14 @@ func mcpNotifyUser(userID int) {
 	hub.sendTo(userID, jsonMarshal(map[string]interface{}{"type": "mcp_changed"}))
 }
 
-// mcpShutdown ends every MCP session (MCP turned off, policy changes); the internal ones of
-// OpenCode agents follow their own policy.
-func mcpShutdown(byID int, reason string, pred func(userID int) bool) int {
+// mcpShutdown ends the MCP sessions of a user (0 = of everybody).
+func mcpShutdown(byID int, reason string, userID int) int {
+	return everyNode(nodeOrder{Do: orderMCPUser, User: userID, By: byID, Reason: reason})[endedCount]
+}
+
+// mcpShutdownHere ends MCP sessions of this server (MCP turned off, policy changes); the internal
+// ones of OpenCode agents follow their own policy.
+func mcpShutdownHere(byID int, reason string, pred func(userID int) bool) int {
 	n := aiKillWhere(func(s *aiSession) bool {
 		return s.Transport == "mcp" && !ocIsChild(s) && (pred == nil || pred(s.UserID))
 	}, byID, reason)
@@ -704,7 +714,7 @@ func apiMCPHandler(w http.ResponseWriter, r *http.Request) {
 		}
 		n, err := mcpRevokeWhere(r, `user_id=?`, []interface{}{userID}, userID, "revoked by the user (all)")
 		if err != nil {
-			mcpShutdown(userID, "revoked by the user (all)", func(uid int) bool { return uid == userID })
+			mcpShutdown(userID, "revoked by the user (all)", userID)
 			notStored(w, "revoke AI connections", mcpNotRevoked, err)
 			return
 		}
@@ -865,7 +875,7 @@ func apiAdminMCPHandler(w http.ResponseWriter, r *http.Request) {
 		}
 		n, err := mcpRevokeWhere(r, `1=1`, nil, adminID, "revoked by an administrator (all)")
 		if err != nil {
-			mcpShutdown(adminID, "revoked by an administrator (all)", nil)
+			mcpShutdown(adminID, "revoked by an administrator (all)", 0)
 			notStored(w, "revoke AI connections", mcpNotRevoked, err)
 			return
 		}

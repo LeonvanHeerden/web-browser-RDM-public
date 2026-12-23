@@ -139,15 +139,26 @@ func setLockdown(on bool, reason, by, source string) (lockdownState, error) {
 // connections end. It returns what was ended. With an error the sign-in sessions are still
 // stored, and WRM refuses them only while the lockdown lasts.
 func lockdownApply(r *http.Request, byID int, reason string) (map[string]int, error) {
-	out := map[string]int{"sessions_ended": 0}
+	return lockdownSignOut(everyNode(nodeOrder{Do: orderLockdown, By: byID, Reason: reason}))
+}
+
+// lockdownSignOut ends the sign-in sessions after everything that runs was ended.
+func lockdownSignOut(out map[string]int) (map[string]int, error) {
+	n, err := endSignIns(signInEnded, `DELETE FROM auth_sessions WHERE user_id NOT IN (SELECT id FROM users WHERE `+isBreakGlassSQL+`) RETURNING id`)
+	out["sessions_ended"] = int(n)
+	return out, err
+}
+
+func lockdownHere(byID int, reason string) map[string]int {
+	out := map[string]int{}
 	msg := "WRM is in lockdown"
 	if reason != "" {
 		msg += ": " + reason
 	}
-	out["medium_jobs_stopped"] = mdCancelUserJobs(0, msg)
-	ai := aiKillAll(byID, "lockdown")
+	out["medium_jobs_stopped"] = mdCancelUserJobsHere(0, msg)
+	ai := aiKillAllHere(byID, "lockdown")
 	exempt, exemptErr := deletedIDs(db, `SELECT id FROM users WHERE `+isBreakGlassSQL)
-	for k, n := range endLive(byID, func(l liveAccess) string {
+	for k, n := range endHere(byID, func(l liveAccess) string {
 		if exemptErr == nil && exempt[l.UserID] || exemptErr != nil && l.breakGlass {
 			return ""
 		}
@@ -156,10 +167,8 @@ func lockdownApply(r *http.Request, byID int, reason string) (map[string]int, er
 		out[k] = n
 	}
 	out["ai_sessions_ended"] += ai
-	n, err := endSignIns(signInEnded, `DELETE FROM auth_sessions WHERE user_id NOT IN (SELECT id FROM users WHERE `+isBreakGlassSQL+`) RETURNING id`)
-	out["sessions_ended"] = int(n)
-	out["ai_connections_ended"] = mcpShutdown(byID, "lockdown", nil)
-	return out, err
+	out["ai_connections_ended"] = mcpShutdownHere(byID, "lockdown", nil)
+	return out
 }
 
 // lockdownWatch notices a lockdown set by "wrm -lockdown" (or by another instance on the same
@@ -193,7 +202,7 @@ func (l *lockdownWatch) tick() {
 		l.applied = st.On
 		return
 	}
-	res, err := lockdownApply(nil, 0, st.Reason)
+	res, err := lockdownSignOut(lockdownHere(0, st.Reason)) // every node watches for itself
 	if err != nil {
 		logLine("apply the lockdown: %v (again in a moment)", err)
 		return
@@ -202,6 +211,9 @@ func (l *lockdownWatch) tick() {
 	d := map[string]interface{}{"source": st.Source, "ended": res}
 	if atStart {
 		d["at_start"] = true
+	}
+	if clusterOn() {
+		d["node"] = clusterNodeName()
 	}
 	auditLogAs(nil, 0, nonEmpty(st.By, "system"), "security.lockdown_enforced", "", d)
 }

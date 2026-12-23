@@ -305,7 +305,7 @@ func mdStartJob(uid int, j *mdJob, fn func(j *mdJob)) error {
 	if j.DryRun {
 		op += "_dry_run"
 	}
-	if res, err := db.Exec(`INSERT INTO medium_activity (at, user_id, op, status, detail, shared) VALUES (?,?,?,?,?,0)`, j.Started, uid, op, "running", truncateStr(mdJobSummary(j), 500)); err == nil {
+	if res, err := db.Exec(`INSERT INTO medium_activity (at, user_id, op, status, detail, shared, node) VALUES (?,?,?,?,?,0,?)`, j.Started, uid, op, "running", truncateStr(mdJobSummary(j), 500), clusterNodeName()); err == nil {
 		j.activity, _ = res.LastInsertId()
 	}
 	go func() {
@@ -379,6 +379,10 @@ func mdGetJob(uid int, id string) *mdJob {
 // destination (Stop user, lockdown). A destination already being changed is finished, so
 // it is never left half deployed.
 func mdCancelUserJobs(uid int, why string) int {
+	return everyNode(nodeOrder{Do: orderMediumStop, User: uid, Reason: why})[endedCount]
+}
+
+func mdCancelUserJobsHere(uid int, why string) int {
 	mdJobs.Lock()
 	var list []*mdJob
 	for u, j := range mdJobs.active {
