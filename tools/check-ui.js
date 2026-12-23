@@ -157,6 +157,8 @@ function closing(src, i) {
 const used = new Set();
 for (const mm of js.matchAll(/\b(?:t|tf)\(\s*(['"])([a-zA-Z0-9_]+)\1\s*[,)]/g)) used.add(mm[2]);
 for (const mm of html.matchAll(/data-i18n(?:-[a-z]+)?="([a-zA-Z0-9_]+)"/g)) used.add(mm[1]);
+// Every tab of the admin panel opens with its introduction (adin_<tab>).
+for (const mm of (html.split('id="admin-tabs"')[1] || '').split('</div>')[0].matchAll(/data-tab="([a-z]+)"/g)) used.add('adin_' + mm[1]);
 for (const lang of ['en', 'hr']) {
   const missing = [...used].filter(k => !(k in L[lang]));
   if (missing.length) { problems++; console.error(`missing in ${lang}: ${missing.join(' ')}`); }

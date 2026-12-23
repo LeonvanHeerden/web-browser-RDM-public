@@ -67,6 +67,9 @@ func TestV1454LockedScreenRefusesEveryRoute(t *testing.T) {
 			continue
 		}
 		path := pattern
+		if pattern == "addonPanelPath" {
+			path = addonPanelPath
+		}
 		if strings.HasSuffix(path, "/") {
 			path += "x"
 		}

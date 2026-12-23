@@ -54,9 +54,9 @@ func securityPosture(r *http.Request) map[string]interface{} {
 	// Plain HTTP on a non-loopback listener, with a one-click self-signed HTTPS fix.
 	tlsVal, tlsStatus := "https", "ok"
 	if !tlsConfigured() {
-		tlsVal = "http"
+		tlsVal = "loopback"
 		if listenerNeedsHTTPS() {
-			tlsStatus = "bad"
+			tlsVal, tlsStatus = "http", "bad"
 		}
 	}
 	checks = append(checks, postureCheck{ID: "https_listener", Kind: "check", Status: tlsStatus, Value: tlsVal})
