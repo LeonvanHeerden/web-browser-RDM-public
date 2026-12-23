@@ -35,7 +35,7 @@ func apiAdminBackupsHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	switch rest := strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/admin/backups"), "/"); {
 	case rest == "" && r.Method == http.MethodGet:
-		jsonOK(w, backupAdminView())
+		writeBackupView(w)
 	case rest == "" && r.Method == http.MethodPut:
 		saveBackupSettings(w, r, adminID)
 	case rest == "check" && r.Method == http.MethodPost:
@@ -47,7 +47,7 @@ func apiAdminBackupsHandler(w http.ResponseWriter, r *http.Request) {
 			jsonError(w, err.Error(), 400)
 			return
 		}
-		jsonOK(w, backupAdminView())
+		writeBackupView(w)
 	case rest == "run" && r.Method == http.MethodPost:
 		if !settingBool("backup_enabled") {
 			jsonError(w, "Turn the backups on first", 400)
@@ -164,7 +164,11 @@ func saveBackupSettings(w http.ResponseWriter, r *http.Request, adminID int) {
 	}
 	// Where the copies go, who can open them and whether they run at all are security
 	// changes and always need a fresh confirmation; the schedule follows the step-up policy.
-	st := readBackupState()
+	st, err := readBackupState()
+	if err != nil {
+		databaseDown(w, "read the backup settings", err)
+		return
+	}
 	sensitive := false
 	for _, k := range []string{"backup_enabled", "backup_storage_id", "backup_prefix", "backup_recipients", "backup_include_key"} {
 		if _, ok := values[k]; ok {
@@ -175,7 +179,6 @@ func saveBackupSettings(w http.ResponseWriter, r *http.Request, adminID int) {
 	id, _ := strconv.Atoi(effective("backup_storage_id"))
 	var target Storage
 	if on || id > 0 {
-		var err error
 		if target, err = backupStorage(id); err != nil {
 			jsonError(w, err.Error(), 400)
 			return
@@ -211,7 +214,7 @@ func saveBackupSettings(w http.ResponseWriter, r *http.Request, adminID int) {
 			changed[k] = shortRecipients(v)
 		}
 	}
-	if _, err := updateBackupState(func(b *backupState) {
+	st, err = updateBackupState(func(b *backupState) {
 		if target.ID > 0 {
 			fp := backupTargetPrint(target)
 			if b.TargetID != target.ID || b.Target != fp {
@@ -224,7 +227,8 @@ func saveBackupSettings(w http.ResponseWriter, r *http.Request, adminID int) {
 		} else if b.EnabledAt == "" {
 			b.EnabledAt = nowRFC()
 		}
-	}); err != nil {
+	})
+	if err != nil {
 		jsonError(w, "Server error", 500)
 		return
 	}
@@ -238,7 +242,7 @@ func saveBackupSettings(w http.ResponseWriter, r *http.Request, adminID int) {
 	if len(changed) > 0 {
 		auditLog(r, adminID, "backup.config", target.Name, changed)
 	}
-	if target.ID > 0 && (sensitive || readBackupState().ProbeAt == "") {
+	if target.ID > 0 && (sensitive || st.ProbeAt == "") {
 		if err := checkBackupTarget(r, adminID, target); err != nil {
 			log.Printf("backup: target check: %s", logSafe(err.Error())) // #nosec G706 -- logSafe removes line breaks
 		}
@@ -246,7 +250,16 @@ func saveBackupSettings(w http.ResponseWriter, r *http.Request, adminID int) {
 	if on && changed["backup_enabled"] == "1" {
 		startBackup("manual", adminID) // show at once whether it works
 	}
-	jsonOK(w, backupAdminView())
+	writeBackupView(w)
+}
+
+func writeBackupView(w http.ResponseWriter) {
+	view, err := backupAdminView()
+	if err != nil {
+		databaseDown(w, "read the backup settings", err)
+		return
+	}
+	jsonOK(w, view)
 }
 
 // shortRecipients keeps the audit entry readable: a post-quantum key has almost 2,000
@@ -261,7 +274,19 @@ func shortRecipients(v string) string {
 	return strings.Join(names, ", ")
 }
 
-func backupAdminView() map[string]interface{} {
+func backupAdminView() (map[string]interface{}, error) {
+	st, err := readBackupState()
+	if err != nil {
+		return nil, err
+	}
+	install, err := backupInstallID()
+	if err != nil {
+		return nil, err
+	}
+	folder, err := backupObjectBase()
+	if err != nil {
+		return nil, err
+	}
 	config := map[string]interface{}{}
 	for _, k := range backupSettings {
 		s, _ := settingSpecFor(k)
@@ -308,20 +333,19 @@ func backupAdminView() map[string]interface{} {
 		}
 		rows.Close()
 	}
-	st := readBackupState()
 	var lastSize int64
 	db.QueryRow(`SELECT size_bytes FROM backup_runs WHERE status='ok' ORDER BY id DESC LIMIT 1`).Scan(&lastSize)
 	perDay := int64(24 * time.Hour / backupInterval())
 	view := map[string]interface{}{
 		"key_store": keystoreInUse(), "config": config, "storages": storages, "runs": runs, "tests": tests, "running": backupActive.Load(),
-		"install_id": backupInstallID(), "folder": backupObjectBase(),
+		"install_id": install, "folder": folder,
 		"estimate_bytes": lastSize * perDay * int64(settingInt("backup_lock_days")),
 		"checks":         backupPosture(levelIndex(securityLevel()) > 0, time.Now()),
 		"target": map[string]interface{}{"checked_at": st.ProbeAt, "deletable": st.Deletable, "delete_error": st.DeleteErr,
 			"lock": st.Lock, "lock_mode": st.LockMode, "lock_days": st.LockDays, "lock_error": st.LockErr},
 		"report": map[string]interface{}{"set": st.ReportHash != "", "created_at": st.ReportAt, "created_by": st.ReportBy},
 	}
-	return view
+	return view, nil
 }
 
 // ─── RESTORE TEST REPORTS ────────────────────────────
@@ -340,7 +364,12 @@ func apiBackupRestoreReportHandler(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, "Too many requests", 429)
 		return
 	}
-	want := readBackupState().ReportHash
+	st, err := readBackupState()
+	if err != nil { // not 401: the test computer would take its token for revoked
+		databaseDown(w, "read the backup settings", err)
+		return
+	}
+	want := st.ReportHash
 	h := r.Header.Get("Authorization")
 	valid := false
 	if want != "" && len(h) > 7 && len(h) < 300 && strings.EqualFold(h[:7], "bearer ") {

@@ -159,7 +159,11 @@ func fileStorageTick(ctx context.Context, now time.Time) (more bool) {
 	if fileStorageHandsOff() || !fileStorageInUse() {
 		return false
 	}
-	st := readFileState()
+	st, err := readFileState()
+	if err != nil {
+		log.Printf("file storage: %v", err)
+		return false
+	}
 	on := fileStorageOn()
 	if on && st.EnabledAt == "" { // turned on through WRM_FILE_STORAGE
 		st, _ = updateFileState(func(s *fileStorageState) { s.EnabledAt = now.UTC().Format(time.RFC3339) })
@@ -174,7 +178,6 @@ func fileStorageTick(ctx context.Context, now time.Time) (more bool) {
 		return false
 	}
 	var target Storage
-	var err error
 	if on {
 		target, err = pinnedFileStorage(settingInt("file_storage_id"))
 	}
@@ -182,7 +185,7 @@ func fileStorageTick(ctx context.Context, now time.Time) (more bool) {
 		err = uploadNewFiles(ctx, target, st.EnabledAt, now)
 	}
 	if err == nil && moving {
-		more, err = moveFiles(ctx, target, now)
+		more, err = moveFiles(ctx, target, *st.Move, now)
 	}
 	if err == nil && on {
 		// After a failure only a complete check proves that the storage works again.
@@ -199,7 +202,14 @@ func fileStorageTick(ctx context.Context, now time.Time) (more bool) {
 func fileStorageOutcome(workErr error, now time.Time) {
 	tell := false
 	at := now.UTC().Format(time.RFC3339)
-	old := readFileState()
+	old, err := readFileState()
+	if err != nil { // the next pass tries again
+		if workErr != nil {
+			log.Printf("file storage: %s", logSafe(workErr.Error()))
+		}
+		log.Printf("file storage: %v", err)
+		return
+	}
 	if workErr == nil && old.Failures == 0 && old.LastOK != "" {
 		if t, ok := parseTS(old.LastOK); ok && now.Sub(t) < 10*time.Minute && !now.Before(t) {
 			return // nothing new; do not write to the database every half minute
@@ -209,7 +219,7 @@ func fileStorageOutcome(workErr error, now time.Time) {
 	if workErr != nil {
 		reason = truncateStr(workErr.Error(), 300)
 	}
-	_, err := updateFileState(func(st *fileStorageState) {
+	_, err = updateFileState(func(st *fileStorageState) {
 		if workErr == nil {
 			st.Failures, st.FailSince, st.NextTry, st.LastError, st.NotifiedAt, st.LastOK = 0, "", "", "", "", at
 			return
@@ -335,7 +345,11 @@ func uploadNewFiles(ctx context.Context, s Storage, since string, now time.Time)
 			break
 		}
 	}
-	for _, u := range addonsToStore(0) {
+	addons, err := addonsToStore(0)
+	if err != nil {
+		return err
+	}
+	for _, u := range addons {
 		if fileHasProblem(u.Kind, u.Ref, now) {
 			continue
 		}
@@ -373,8 +387,7 @@ var (
 var errMoveUnsuitable = errors.New("the setting was changed during the move")
 
 // moveFiles works on the running move for a while.
-func moveFiles(ctx context.Context, target Storage, now time.Time) (more bool, err error) {
-	run := *readFileState().Move
+func moveFiles(ctx context.Context, target Storage, run fileMoveRun, now time.Time) (more bool, err error) {
 	if (run.Direction == "up") != fileStorageOn() {
 		finishMove("stopped", errMoveUnsuitable.Error())
 		return false, nil
@@ -393,8 +406,11 @@ func moveFiles(ctx context.Context, target Storage, now time.Time) (more bool, e
 		if err != nil {
 			return false, err // the move goes on when the storage works again
 		}
+		st, err := readFileState()
+		if err != nil {
+			return false, err
+		}
 		if !did {
-			st := readFileState()
 			status := "done"
 			if st.Move != nil && st.Move.Failed > 0 {
 				status = "failed"
@@ -402,7 +418,7 @@ func moveFiles(ctx context.Context, target Storage, now time.Time) (more bool, e
 			finishMove(status, "")
 			return false, nil
 		}
-		if st := readFileState(); st.Move == nil || st.Move.Status != "running" { // stopped by an administrator
+		if st.Move == nil || st.Move.Status != "running" { // stopped by an administrator
 			return false, nil
 		}
 		if time.Since(started) >= fileMoveSlice {
@@ -494,7 +510,11 @@ func moveUpStep(ctx context.Context, target Storage, now time.Time) (bool, error
 			break
 		}
 	}
-	for _, u := range addonsToStore(target.ID) {
+	addons, err := addonsToStore(target.ID)
+	if err != nil {
+		return false, err
+	}
+	for _, u := range addons {
 		if fileMoveFailed[u.Kind+"\x00"+u.Ref] {
 			continue
 		}
@@ -755,7 +775,7 @@ func fileStoragePosture(strict bool, now time.Time) []postureCheck {
 		return nil
 	}
 	c := postureCheck{ID: "file_storage", Kind: "check", Status: "ok", Value: "ok"}
-	st := readFileState()
+	st, err := readFileState()
 	bad := func(value string, count int) []postureCheck {
 		c.Status, c.Value, c.Count = "warn", value, count
 		if strict && settingBool("session_recording") {
@@ -764,7 +784,13 @@ func fileStoragePosture(strict bool, now time.Time) []postureCheck {
 		return []postureCheck{c}
 	}
 	var damaged int
-	db.QueryRow(`SELECT COUNT(*) FROM file_objects WHERE state=? AND damaged_at != ''`, fileStored).Scan(&damaged)
+	if err == nil {
+		err = db.QueryRow(`SELECT COUNT(*) FROM file_objects WHERE state=? AND damaged_at != ''`, fileStored).Scan(&damaged)
+	}
+	if err != nil { // nothing is known: that must not look like a storage without problems
+		log.Printf("file storage: %v", err)
+		return bad("unknown", 0)
+	}
 	if damaged > 0 {
 		return bad("damaged", damaged)
 	}
@@ -827,7 +853,11 @@ func probeObject(ctx context.Context, c *s3Client, path string, got *fileStorage
 	if err != nil {
 		return err
 	}
-	o := fileObject{ID: id, Key: fileStorageFolder() + "/" + id, Size: sealed.Size, Stored: sealed.Stored, SHA256: sealed.SHA256}
+	folder, err := fileStorageFolder()
+	if err != nil {
+		return err
+	}
+	o := fileObject{ID: id, Key: folder + "/" + id, Size: sealed.Size, Stored: sealed.Stored, SHA256: sealed.SHA256}
 	hdr, err := putSealed(ctx, c, o.Key, path, sealed)
 	if err != nil {
 		return fmt.Errorf("a test object could not be written: %w", err)
