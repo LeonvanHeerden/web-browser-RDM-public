@@ -2425,7 +2425,7 @@ wrm -addon-dev ./my-addon</pre></div>
     else if (!items.length) note = t('offer_none');
     const origin = items.some(o => o.state === 'new') && !offers.origin ? `<div class="hint-box warn">${esc(t('offer_no_origin'))}</div>` : '';
     return `<div class="adm-h">🖥 ${esc(t('offer_h'))}</div>
-      <div class="setting-desc">${esc(t('offer_d'))}</div>${origin}
+      <div class="setting-desc">${esc(t('offer_d'))}</div>${wrmNodes.here(offers.node, 'nd_here_pc')}${origin}
       ${items.map(o => `<div class="setting-row"><div><div class="setting-label">${esc(o.name)} <span class="pill">${esc(o.version || '')}</span></div>
         <div class="setting-desc">${esc(offerText(o))}</div></div>
         <div class="setting-control" style="display:flex;gap:6px;flex-wrap:wrap;">${offerButtons(o, true)}</div></div>`).join('')}

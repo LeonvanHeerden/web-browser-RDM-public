@@ -3447,7 +3447,8 @@ Object.assign(LANGS.hr, {
   }
   // step 2 while Docker is missing: what WRM will do, what it needs, or what to run by hand
   function mDockerHow(dk) { return dk.method === 'desktop' ? t('gm_dk_how_desktop') : tf('gm_dk_how_pkg', {method: dk.method || '?'}); }
-  function mediumPaintDocker(dk, failedStep, set, admin) {
+  function mediumPaintDocker(dk, failedStep, setStep, admin) {
+    const set = (n, state, text, extra) => setStep(n, state, text, (extra || '') + wrmNodes.here(dk.node));
     const license = dk.needs_license ? `<div class="g-mut">${esc(t('gm_dk_license'))} <a href="${esc(dk.license_url)}" target="_blank" rel="noopener">${esc(t('gm_dk_license_link'))}</a></div>` : '';
     const note = dk.note ? `<div class="g-mut">${esc(dk.note)}</div>` : '';
     const failed = failedStep && /^docker/.test(failedStep.step) ? `<div class="gm-todo">${esc(mediumHint(failedStep.step, failedStep.error))}</div>` : '';

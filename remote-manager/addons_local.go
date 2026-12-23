@@ -765,7 +765,7 @@ func addonOffersHandler(w http.ResponseWriter, r *http.Request, userID int, admi
 			}
 			out["offers"] = addonOfferViews()
 		}
-		jsonOK(w, out)
+		jsonOK(w, onThisNode(out))
 	case len(parts) == 2 && parts[1] == "accept" && r.Method == http.MethodPost:
 		if mode == "off" || !localOffersSupported() {
 			addonFail(w, addonErrf("E_APP_TUNNEL", "Local addon offers are turned off (addon_local_offers)"), 409)

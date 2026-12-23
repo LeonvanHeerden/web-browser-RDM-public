@@ -214,7 +214,7 @@ func bitwardenRuntimeStatus() map[string]interface{} {
 	}
 	out["log"] = append([]string{}, bitwardenRT.log...)
 	bitwardenRT.Unlock()
-	return out
+	return onThisNode(out)
 }
 
 // bitwardenRuntimeStart begins automatic preparation in the background; repeated calls while

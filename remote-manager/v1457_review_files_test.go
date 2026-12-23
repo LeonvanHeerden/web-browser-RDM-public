@@ -592,3 +592,40 @@ esac
 		t.Errorf("a locked vault at the other node: %q", why)
 	}
 }
+
+// What is installed on one machine names the node next to its button, and only with several nodes.
+func TestV1457ReviewInstalledPerNode(t *testing.T) {
+	admin := newTestUser(t, newTestServer(t), "review-installed", true)
+	t.Setenv("PATH", t.TempDir()) // no Docker, no bw
+	t.Setenv("WRM_MEDIUM_RUNTIME", "docker")
+	nodeOf := func(path string, keys ...string) interface{} {
+		t.Helper()
+		var out interface{}
+		if code := admin.jsonDo("GET", path, nil, &out); code != 200 {
+			t.Fatalf("%s: %d", path, code)
+		}
+		for _, k := range keys {
+			m, _ := out.(map[string]interface{})
+			if m[k] == nil {
+				t.Fatalf("%s has no %s: %v", path, k, m)
+			}
+			out = m[k]
+		}
+		return out.(map[string]interface{})["node"]
+	}
+	check := func(want interface{}) {
+		t.Helper()
+		for _, tc := range [][]string{{"/api/admin/opencode"}, {"/api/admin/status", "guacd"}, {"/api/bitwarden", "runtime"}, {"/api/addons/offers"}, {"/api/git/medium", "docker"}} {
+			if got := nodeOf(tc[0], tc[1:]...); got != want {
+				t.Errorf("%s names the node %v, want %v", tc[0], got, want)
+			}
+		}
+	}
+	check(nil)
+	n := newReviewNodes(t)
+	n.at("node-2", admin)
+	check("node-2")
+	if _, _, err := opencodeBinary(); err == nil || !strings.Contains(err.Error(), "not installed yet on the node node-2") {
+		t.Errorf("OpenCode: %v", err)
+	}
+}

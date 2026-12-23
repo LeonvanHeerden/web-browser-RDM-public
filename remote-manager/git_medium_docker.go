@@ -41,6 +41,7 @@ var (
 
 // mediumDockerInfo is what Medium step 2 shows about Docker on the WRM host.
 type mediumDockerInfo struct {
+	Node         string               `json:"node,omitempty"` // with several nodes: the one this is about
 	OS           string               `json:"os"`
 	Installed    bool                 `json:"installed"`
 	Product      string               `json:"product"`          // Docker Engine or Docker Desktop

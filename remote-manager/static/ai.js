@@ -1821,7 +1821,7 @@ Object.assign(LANGS.hr, {
     const btn = s.supported === false ? '' : `<button class="btn-sm" ${busy ? 'disabled' : ''} onclick="wrmAI.ocInstall()">⬇ ${esc(busy ? t('ai_oc_installing') : s.installed ? t('ai_oc_reinstall') : t('ai_oc_install'))}</button>`;
     const log = (s.log || []).length ? `<details ${busy || s.error ? 'open' : ''}><summary class="ai-see">${esc(t('ai_oc_log'))}</summary><pre class="mono" style="max-height:220px;overflow:auto;white-space:pre-wrap;font-size:11px;">${esc(s.log.join('\n'))}</pre></details>` : '';
     return `<div class="hint-box ${ok ? '' : 'warn'}" style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;"><span style="flex:1;min-width:200px;">${ok ? '✅' : '⚪'} ${esc(state)}${ok ? ' · ' + esc(tf('ai_oc_sessions', {n: s.sessions || 0, max: s.max_sessions || 0})) : ''}</span>
-      ${btn}<button class="btn-sec btn-sm" onclick="wrmAI.ocRefresh()">↻ ${esc(t('ai_oc_refresh'))}</button></div>
+      ${btn}<button class="btn-sec btn-sm" onclick="wrmAI.ocRefresh()">↻ ${esc(t('ai_oc_refresh'))}</button></div>${wrmNodes.here(s.node)}
       ${s.sandbox ? `<div class="hint-box ${s.sandbox.error ? 'warn' : ''}">🐳 ${esc(s.sandbox.error ? tf('ai_oc_sb_err', {e: s.sandbox.error}) : tf('ai_oc_sb_ok', {docker: s.sandbox.docker || '', image: s.sandbox.image || ''}))}</div>` : ''}
       ${s.error ? `<div class="hint-box warn">⚠ ${esc(t('ai_oc_failed'))}: ${esc(s.error)}</div>` : ''}${log}`;
   }

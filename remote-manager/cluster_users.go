@@ -156,6 +156,24 @@ func leaveUsers(users map[int]bool) {
 	addonApps.Unlock()
 }
 
+// onThisNode adds the name of this node to the state of something that is installed on one machine.
+// The page shows it next to the button. Without nodes nothing is added.
+func onThisNode(state map[string]interface{}) map[string]interface{} {
+	if clusterOn() {
+		state["node"] = clusterNodeName()
+	}
+	return state
+}
+
+// notOnThisNode completes "is not installed", for people whose administrator sees it installed on
+// another node.
+func notOnThisNode() string {
+	if !clusterOn() {
+		return ""
+	}
+	return " on the node " + clusterNodeName()
+}
+
 // ── files on the disk of a node ──
 
 // usersWithFiles are the users whose files are at this node.

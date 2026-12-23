@@ -5914,7 +5914,7 @@ Object.assign(LANGS.hr, {
  "sp_node_recordings_why": "Snimka na disku jednog čvora može se gledati samo dok taj čvor radi, a gubi se zajedno s diskom.",
  "sp_node_recordings_fix": "Uključi S3 pod Administracija → Spremište datoteka: svaki čvor ondje sprema svoje snimke i čita snimke ostalih.",
  "sp_node_siem_file": "Izvoz audita u datoteku",
- "sp_node_siem_file_why": "Datoteku piše vodeći čvor na svojem disku. Kad vodstvo preuzme drugi čvor, zapisi se nastavljaju u datoteci ondje.",
+ "sp_node_siem_file_why": "Datoteku piše voditelj na svojem disku. Kad voditelj postane drugi čvor, zapisi se nastavljaju u datoteci ondje.",
  "sp_node_siem_file_fix": "Koristi odredište na mreži (syslog, HTTP) ili direktorij koji je montiran na svim čvorovima.",
  "sp_https_nodes_fix": "Postavi HTTPS na reverse proxyju ispred čvorova ili HTTPS_CERT_FILE i HTTPS_KEY_FILE na svakom čvoru, pa ih ponovno pokreni jedan po jedan.",
  "sec_node": "Odgovorio je čvor {n}: HTTPS, ključ i podatkovni direktorij provjereni su na njegovom računalu.",
@@ -10934,7 +10934,7 @@ async function adminOverview() {
       ${st.vault ? `<div class="kv"><div class="k">${esc(t('vault_title'))}</div><div class="v small">🔑 ${st.vault.keys} ${esc(t('vault_keys_lc'))} · 🚀 ${st.vault.deployments} ${esc(t('vault_deployments_lc'))} · 🗝 ${st.vault.credentials} ${esc(t('vault_creds_lc'))}${st.vault.rotation_due ? ' · ⏰ ' + st.vault.rotation_due + ' ' + esc(t('vc_due')) : ''}${st.vault.rotation_incomplete ? ' · ⚠ ' + st.vault.rotation_incomplete + ' ' + esc(t('vc_incomplete')) : ''}</div></div>` : ''}
       ${st.notify ? `<div class="kv"><div class="k">${esc(t('adm_notify'))}</div><div class="v small">${st.notify.enabled} / ${st.notify.channels} ${esc(t('nf_channels_lc'))} · ${st.notify.subscribers} ${esc(t('nf_subscribers_lc'))}${st.notify.pending ? ' · ⏳ ' + st.notify.pending : ''}</div></div>` : ''}
       <div class="kv"><div class="k">ipmitool</div><div class="v small">${st.ipmitool ? '✅ ' + esc(st.ipmitool) : esc(t('bmc_no_ipmitool'))}</div></div>
-      ${st.guacd ? `<div class="kv"><div class="k">${esc(t('desk_proxy'))}</div><div class="v small">${!st.guacd.enabled ? esc(t('off')) : st.guacd.ok ? (st.guacd.outdated ? '⚠ guacd ' : '✅ guacd ') + esc(st.guacd.version || '') + ' · ' + esc(st.guacd.address) + (st.guacd.outdated ? ' — ' + esc(t('desk_proxy_old')) : '') : (st.guacd.starting ? esc(t('desk_setup_starting')) : '❌ ' + esc(st.guacd.address) + ' — ' + esc(t('desk_proxy_down'))) + (st.guacd.auto && !st.guacd.ok ? ' <button class="btn-sm" onclick="adminSetupGuacd()">' + esc(t('desk_setup')) + '</button>' : '')}</div></div>` : ''}
+      ${st.guacd ? `<div class="kv"><div class="k">${esc(t('desk_proxy'))}</div><div class="v small">${!st.guacd.enabled ? esc(t('off')) : st.guacd.ok ? (st.guacd.outdated ? '⚠ guacd ' : '✅ guacd ') + esc(st.guacd.version || '') + ' · ' + esc(st.guacd.address) + (st.guacd.outdated ? ' — ' + esc(t('desk_proxy_old')) : '') : (st.guacd.starting ? esc(t('desk_setup_starting')) : '❌ ' + esc(st.guacd.address) + ' — ' + esc(t('desk_proxy_down'))) + (st.guacd.auto && !st.guacd.ok ? ' <button class="btn-sm" onclick="adminSetupGuacd()">' + esc(t('desk_setup')) + '</button>' + wrmNodes.here(st.guacd.node) : '')}</div></div>` : ''}
     </div>
     ${wrmNodes.silent(st)}
     <div class="adm-h">${esc(t('active_terminals'))} (${(st.terminals || []).length})</div>

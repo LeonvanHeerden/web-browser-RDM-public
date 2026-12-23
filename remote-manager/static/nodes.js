@@ -24,6 +24,8 @@
     nd_n_users: 'Users', nd_n_users_d: 'People whose terminals, files and jobs run on this node', nd_n_terminals: 'Terminals', nd_n_desktops: 'Desktops', nd_n_ai_sessions: 'AI sessions', nd_n_tunnels: 'Tunnels',
     nd_remove: 'Remove', nd_remove_q: 'Remove node {n} from this list? If WRM starts there again, the node comes back by itself.', nd_removed: 'Removed',
     nd_lists_silent: 'These nodes did not answer, so what runs there is missing below: {n}.',
+    nd_here: 'This is about the node {n}, which serves you now. Every node has its own installation.', nd_here_pc: 'This computer is the node {n}, which serves you now. Programs on the computers of the other nodes are offered there.', nd_here_how: 'On another node?',
+    nd_over_d: 'Uptime, HTTPS, voice relay, system, ipmitool and remote desktop are those of this node.',
   });
   Object.assign(LANGS.hr, {
     adm_nodes: 'Čvorovi',
@@ -44,6 +46,8 @@
     nd_n_users: 'Korisnici', nd_n_users_d: 'Ljudi čiji se terminali, datoteke i poslovi izvode na ovom čvoru', nd_n_terminals: 'Terminali', nd_n_desktops: 'Radne površine', nd_n_ai_sessions: 'AI sesije', nd_n_tunnels: 'Tuneli',
     nd_remove: 'Ukloni', nd_remove_q: 'Ukloniti čvor {n} s ovog popisa? Ako se WRM ondje opet pokrene, čvor se sam vraća.', nd_removed: 'Uklonjeno',
     nd_lists_silent: 'Ovi čvorovi nisu odgovorili, pa niže nedostaje ono što se na njima izvodi: {n}.',
+    nd_here: 'Odnosi se na čvor {n}, koji te sada poslužuje. Svaki čvor ima svoju instalaciju.', nd_here_pc: 'Ovo računalo je čvor {n}, koji te sada poslužuje. Programi na računalima drugih čvorova nude se ondje.', nd_here_how: 'Na drugom čvoru?',
+    nd_over_d: 'Vrijeme rada, HTTPS, glasovni relej, sustav, ipmitool i udaljena radna površina odnose se na ovaj čvor.',
   });
 
   let poll = null;
@@ -120,10 +124,14 @@
 
   // tag names the node of an entry in a list of all nodes.
   const tag = x => x.node ? `<div class="sub">${esc(t('nd_node'))}: ${esc(x.node)}</div>` : '';
-  const link = () => window.wrmSimpleMode && !wrmSimpleMode.allowsAdminTab('nodes') ? '' : ` <a href="#" onclick="showAdminTab('nodes');return false;">${esc(t('nd_open'))}</a>`;
-  const overview = st => st.node ? `<div class="kv"><div class="k">${esc(t('nd_node'))}</div><div class="v small">${esc(st.node)} · ${esc(fill('nd_running_n', {n: st.nodes_running}))}${link()}</div></div>` : '';
+  const link = () => window.wrmSimpleMode && !wrmSimpleMode.allowsAdminTab('nodes') ? '' : ` <a href="#" style="white-space:nowrap;" onclick="showAdminTab('nodes');return false;">${esc(t('nd_open'))}</a>`;
+  const overview = st => st.node ? `<div class="kv"><div class="k">${esc(t('nd_node'))}</div><div class="v small" style="word-break:normal;overflow-wrap:anywhere;">${esc(st.node)} · ${esc(fill('nd_running_n', {n: st.nodes_running}))}${link()}<div class="sub">${esc(t('nd_over_d'))}</div></div></div>` : '';
   const silent = st => (st.nodes_silent || []).length ? hint(fill('nd_lists_silent', {n: st.nodes_silent.join(', ')})) : '';
 
+  // here stands next to a button for something that is installed on one machine. node is empty with one server.
+  const here = (node, text) => node ? `<div class="nd-here" style="font:400 11.5px/1.5 var(--font);color:var(--text2);margin:4px 0;word-break:normal;overflow-wrap:anywhere;">${esc(fill(text || 'nd_here', {n: node}))}`
+    + (currentUser && currentUser.is_admin ? ` <a href="#" style="white-space:nowrap;" onclick="openHelp('nodes');return false;">${esc(t('nd_here_how'))}</a>` : '') + '</div>' : '';
+
   window.adminNodes = adminNodes;
-  window.wrmNodes = {pageHTML, tag, overview, silent};
+  window.wrmNodes = {pageHTML, tag, overview, silent, here};
 })();

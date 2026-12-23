@@ -206,6 +206,7 @@ func mediumStateFull(uid int) mediumStatus {
 	// outside mediumMgr.mu: finding out the privileges can run sudo
 	if s.Backend == "docker" && (!s.Dependencies["docker"] || mediumDockerConsentGet() != nil) {
 		d := mediumDockerInfoCached()
+		d.Node = clusterNodeName()
 		s.Docker = &d
 	}
 	return s

@@ -224,7 +224,7 @@ func findTerminal(id string) (t *termSession, silent []string) {
 
 // guacdStatus reports the remote desktop proxy for the admin overview.
 func guacdStatus() map[string]interface{} {
-	st := map[string]interface{}{"enabled": settingBool("desktop_enabled"), "address": getSetting("guacd_address")}
+	st := onThisNode(map[string]interface{}{"enabled": settingBool("desktop_enabled"), "address": getSetting("guacd_address")})
 	for k, v := range guacdManagedStatus() {
 		st[k] = v
 	}
