@@ -491,11 +491,21 @@ func (c *s3Client) head(ctx context.Context, key string) (s3ObjectMeta, error) {
 // put stores one object. ifMatch makes it a conditional write ("" = unconditional).
 func (c *s3Client) put(ctx context.Context, key string, body []byte, contentType, ifMatch string) (string, error) {
 	h := http.Header{}
-	if contentType != "" {
-		h.Set("Content-Type", contentType)
-	}
 	if ifMatch != "" {
 		h.Set("If-Match", `"`+strings.Trim(ifMatch, `"`)+`"`)
+	}
+	return c.putWith(ctx, key, body, contentType, h)
+}
+
+// putNew stores an object only when there is none with this key (nameTaken). A storage that does
+// not know the condition answers with an error (conditionUnknown).
+func (c *s3Client) putNew(ctx context.Context, key string, body []byte, contentType string) (string, error) {
+	return c.putWith(ctx, key, body, contentType, http.Header{"If-None-Match": {"*"}})
+}
+
+func (c *s3Client) putWith(ctx context.Context, key string, body []byte, contentType string, h http.Header) (string, error) {
+	if contentType != "" {
+		h.Set("Content-Type", contentType)
 	}
 	resp, err := c.do(ctx, http.MethodPut, key, nil, body, h)
 	if err != nil {
@@ -505,9 +515,12 @@ func (c *s3Client) put(ctx context.Context, key string, body []byte, contentType
 	return strings.Trim(resp.Header.Get("ETag"), `"`), nil
 }
 
-// copy copies one object inside the same bucket.
-func (c *s3Client) copy(ctx context.Context, from, to string) error {
+// copy copies one object inside the same bucket; onlyNew: not over an existing one, as in putNew.
+func (c *s3Client) copy(ctx context.Context, from, to string, onlyNew bool) error {
 	h := http.Header{}
+	if onlyNew {
+		h.Set("If-None-Match", "*")
+	}
 	h.Set("x-amz-copy-source", "/"+c.cfg.Bucket+"/"+s3EscapePath(c.fullKey(from)))
 	resp, err := c.do(ctx, http.MethodPut, to, nil, nil, h)
 	if err != nil {
