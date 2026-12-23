@@ -57,7 +57,7 @@ The test does not prove **when** the backup was made: the file says that itself.
 1. Install the same or a newer WRM version and **stop it**.
 2. Download the backup you want. Use an account of your own for that, not WRM's write-only key.
 3. `wrm -restore BACKUP.wrmbak.age -age-identity identity.txt -data-dir DIR`, where `DIR` is the data directory of WRM. If a database is already there, add `-force`; the old one is kept next to it.
-4. If the encryption key was not in the backup, put your copy where the command says. With a key store set the `WRM_KEYSTORE…` variables before step 3; the key store then opens the wrapped key from the backup.
+4. If the encryption key was not in the backup, put your copy where the command says, with the owner it names. WRM does not start with a missing or another key. With a key store set the `WRM_KEYSTORE…` variables before step 3; the key store then opens the wrapped key from the backup.
 5. Start WRM, sign in, and check the Security page.
 
 The command refuses to work while WRM is running, and changes nothing when a check fails.

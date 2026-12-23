@@ -159,7 +159,7 @@ The settings can also come from the environment, which locks them on the page: `
 
 Stored passwords and private keys in the database are encrypted with WRM's encryption key (`remote_manager.db.key`, `<data dir>/keys/wrm.key`, `ENCRYPTION_KEY_FILE` or `ENCRYPTION_KEY`).
 
-- **Off (default).** Two things are needed for a full restore: the age private key **and** your own copy of the encryption key. Make that copy now and keep it apart from the backups. Without it everything comes back except the stored secrets.
+- **Off (default).** Two things are needed for a full restore: the age private key **and** your own copy of the encryption key. Make that copy now and keep it apart from the backups. Without it everything comes back except the stored secrets, and WRM only starts after `wrm -new-encryption-key` (see [Without the key](#without-the-key)).
 - **On.** The age private key alone restores everything. That is simpler, and it makes `identity.txt` as valuable as every password in WRM.
 
 **With a key store** (`WRM_KEYSTORE`, see the help article *Key store and encryption key*) every backup carries the **wrapped** key in its manifest. Only the key store can open it, so with the setting off a restore needs `identity.txt` **and** the key store. A key that is deleted in the key store takes the stored secrets of every backup with it: turn on deletion protection there, and either keep an offline copy of the plain key or turn this setting on.
@@ -206,14 +206,18 @@ WRM accepts a success only for a backup it made itself in the last 90 days, and 
    wrm -restore 20261222T000012Z-daily.wrmbak.age -age-identity identity.txt -data-dir /var/lib/wrm
    ```
 
-   `-data-dir` is the directory with `remote_manager.db`. The command runs all the checks above first. It refuses when a WRM is using the database, or when a database is already there and `-force` is missing. With `-force` the old database is renamed to `….before-restore-<time>`, not deleted.
+   `-data-dir` is the directory with `remote_manager.db`. The command runs all the checks above first. It refuses when a WRM is using the database, or when a database is already there and `-force` is missing. With `-force` the old database is renamed to `….before-restore-<time>`, not deleted. The same happens to a key file that does not belong to the backup, for example the one that a freshly installed service made for itself (`keys/wrm.key`).
    **With a PostgreSQL database** the result is still a SQLite file: move it into an empty database with `wrm -migrate-to-postgres`, see [WRM on PostgreSQL](POSTGRESQL.md#4-backups).
    With a key store, set the `WRM_KEYSTORE…` variables of the installation for this command. It lets the key store open the wrapped key from the backup, checks that it belongs to the database, and puts the wrapped file in place; the plain key never reaches the disk. If the key store is gone and the key is in the backup, the command writes a plain key file and says so.
-4. **Put the encryption key in place** if it was not in the backup. The command prints where.
+4. **Put the encryption key in place** if it was not in the backup. The command prints the exact path, and on Linux, BSD and macOS a command that copies it there with the right owner: a file that you copy with `sudo cp` belongs to root, and the service cannot read it. WRM remembers which key the backup needs and does not start with a missing or another one, so a mistake here does no harm.
 5. **Remove `identity.txt`** from the server again.
 6. **Start WRM**, sign in and look at *Admin → Security* and *Admin → Audit log → Verify integrity*.
 
 The restored WRM keeps the settings of the old one, so it goes on writing backups to the same place, and with an S3 [file storage](FILE-STORAGE.md) it goes on storing and deleting files there. To only try a restore out, start that copy with `WRM_FILE_STORAGE=local` and `WRM_BACKUP_ENABLED=0`. After a takeover do not start it yet: follow [8. After a compromise](#8-after-a-compromise), where the restore is one of the steps.
+
+### Without the key
+
+If no copy of the encryption key exists any more, the stored passwords, private keys, tokens and 2FA secrets in the backup are lost; users, connections, settings and history are not. With WRM stopped, `wrm -env-file FILE -new-encryption-key` goes on with a new key and says what is lost. Then give an administrator a way in with `wrm -reset-password USER -reset-2fa`, and enter the secrets again. *Verify integrity* reports the audit log as changed from that point on, because its older entries were signed with the lost key; the SIEM has their copy.
 
 ### Which backup
 
@@ -332,7 +336,7 @@ You need: `identity.txt`, a key that can read the backup bucket, a clean server,
    sudo wrm -env-file /var/lib/wrm/wrm.env -restore BACKUP.wrmbak.age -age-identity identity.txt -data-dir /var/lib/wrm -force
    ```
 
-   Put the encryption key in place when the command asks for it, and remove `identity.txt` again.
+   Put the encryption key in place when the command asks for it (at the path and with the owner it prints), and remove `identity.txt` again.
 9. **Before the first start**, in this order:
 
    ```

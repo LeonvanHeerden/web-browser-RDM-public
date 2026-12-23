@@ -15,7 +15,7 @@ admin: true
 While the database takes no entries, WRM keeps them in memory and stores them later, in order and with their own time. They are also in the program log at once (lines with `AUDIT`). An alert says when entries could not be stored.
 
 ## Sessions and recordings
-**Admin → Sessions & recordings:** every terminal and desktop session, with replay. Users see their own in *Settings → Session history*. A session that WRM cannot record because the database does not answer does not open. **Admin → File edits** shows every changed file with its diff.
+**Admin → Sessions & recordings:** every terminal and desktop session, with replay. Users see their own in *Settings → Session history*. A session that WRM cannot record because the database does not answer does not open. When the recording file cannot be written (disk full, folder not writable), administrators get a security alert. At the levels Business and Enterprise the session does not open then, except for a break-glass administrator; at the level Home it goes on without a recording. When a recording fails in the middle, the alert comes and the session goes on. **Admin → File edits** shows every changed file with its diff.
 
 ## SIEM export and alerts
 **Admin → Security → SIEM export:** syslog, HTTP (Splunk HEC, Elastic and others) with *Test*. A syslog server that asks for a client certificate shows an error until the right one is entered; no entry is lost meanwhile. An entry that Elasticsearch refuses for good is left out after five tries, so that the others go on; the audit log (`siem.entries_skipped`) and an alert name it, and it stays in the audit log of WRM.

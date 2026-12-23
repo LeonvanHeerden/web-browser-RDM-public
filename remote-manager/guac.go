@@ -10,12 +10,10 @@ import (
 	"fmt"
 	"hash"
 	"io"
-	"log"
 	"maps"
 	"net"
 	"net/http"
 	"os"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -506,39 +504,39 @@ type guacRecorder struct {
 	max       int64
 	truncated bool
 	start     time.Time
+	err       error
+	failed    func(error) // told once when the file does not take the recording any more
 }
 
-func newGuacRecorder(uid string, maxBytes int64) (*guacRecorder, error) {
-	now := time.Now()
-	rel := filepath.ToSlash(filepath.Join(now.UTC().Format("2006"), now.UTC().Format("01"), uid+".guac.gz"))
-	abs := filepath.Join(recordingsDir(), filepath.FromSlash(rel))
-	if err := os.MkdirAll(filepath.Dir(abs), 0o700); err != nil {
-		return nil, err
+func (rf *recFile) guacRecorder(maxBytes int64, failed func(error)) *guacRecorder {
+	g := &guacRecorder{relPath: rf.rel, file: rf.f, sum: sha256.New(), max: maxBytes, start: time.Now(), failed: failed}
+	g.gz, _ = gzip.NewWriterLevel(countWriter{io.MultiWriter(rf.f, g.sum), &g.stored}, gzip.BestSpeed)
+	return g
+}
+
+func (g *guacRecorder) stop(err error) {
+	if g.err == nil && err != nil {
+		g.err = err
+		g.failed(err)
 	}
-	f, err := os.OpenFile(abs, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
-	if err != nil {
-		return nil, err
-	}
-	g := &guacRecorder{relPath: rel, file: f, sum: sha256.New(), max: maxBytes, start: now}
-	g.gz, _ = gzip.NewWriterLevel(countWriter{io.MultiWriter(f, g.sum), &g.stored}, gzip.BestSpeed)
-	return g, nil
 }
 
 func (g *guacRecorder) write(raw []byte) {
-	if g.truncated {
+	if g.truncated || g.err != nil {
 		return
 	}
 	if g.max > 0 && g.stored >= g.max {
 		g.truncated = true
 		return
 	}
-	n, _ := g.gz.Write(raw)
+	n, err := g.gz.Write(raw)
 	g.data += int64(n)
+	g.stop(err)
 }
 
 func (g *guacRecorder) close() recordingInfo {
-	g.gz.Close()
-	g.file.Close()
+	g.stop(g.gz.Close())
+	g.stop(g.file.Close())
 	return recordingInfo{RelPath: g.relPath, Size: g.stored, DataBytes: g.data, SHA256: hex.EncodeToString(g.sum.Sum(nil)),
 		DurationMs: time.Since(g.start).Milliseconds(), Truncated: g.truncated}
 }
@@ -935,16 +933,13 @@ func (t *termAudit) desktopConnected(protocol, route string) bool {
 	if t.shareID > 0 {
 		d["share_id"] = t.shareID
 	}
-	if level := t.level; level != "" {
-		rec, err := newGuacRecorder(t.UID, int64(settingInt("recording_max_mb"))<<20)
-		if err != nil {
-			log.Printf("recording: %v", err)
-			d["recording_error"] = err.Error()
-		} else {
-			desktopRecs.Store(t.UID, rec)
-			d["recorded"] = true
-			d["recording_level"] = level
-		}
+	if level := t.level; level != "" && t.file != nil {
+		desktopRecs.Store(t.UID, t.file.guacRecorder(int64(settingInt("recording_max_mb"))<<20, t.recordingStopped))
+		t.file = nil
+		d["recorded"] = true
+		d["recording_level"] = level
+	} else if level != "" {
+		d["recorded"] = false // session.recording_failed says why
 	}
 	auditLogRef(t.r, t.userID, t.user, "desktop.open", t.conn.Name, d, t.ref())
 	_, ok := desktopRecs.Load(t.UID)
@@ -965,7 +960,11 @@ func (t *termAudit) desktopEnd(status string) {
 	d := map[string]interface{}{"host": t.conn.Host, "status": status, "seconds": int(time.Since(t.start).Seconds()),
 		"bytes_out": t.BytesOu.Load(), "bytes_in": t.BytesIn.Load()}
 	if v, ok := desktopRecs.LoadAndDelete(t.UID); ok {
-		info := v.(*guacRecorder).close()
+		rec := v.(*guacRecorder)
+		info := rec.close()
+		if rec.err != nil {
+			d["recording_error"] = rec.err.Error()
+		}
 		keepRecordingRow(t.ID, guacRecordingFormat, info)
 		d["recording_sha256"] = info.SHA256
 		d["recording_bytes"] = info.Size

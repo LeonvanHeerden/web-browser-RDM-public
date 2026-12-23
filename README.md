@@ -1911,6 +1911,7 @@ Stored passwords, private keys and tokens are encrypted with one key. By default
 
 - **Key store:** set `WRM_KEYSTORE` and run `wrm -keystore-wrap`. HashiCorp Vault transit, Azure Key Vault or AWS KMS then holds the key that opens WRM's key; only a wrapped copy is on the disk, and every use is in the log of the key store. Remove the plain key afterwards (keep an offline copy).
 - **Fail closed:** without the key store WRM does not start. A running WRM is not affected.
+- **A missing or another key stops the start.** The database remembers which key it belongs to. When the key file is gone, empty or from another installation, WRM does not start, says where it expects the key, and never overwrites a key file. Only when the key is lost for good: `wrm -new-encryption-key` with WRM stopped goes on with another one; the stored passwords, keys and 2FA secrets are lost then.
 - **Rotation:** `wrm -rotate-encryption-key` with WRM stopped. All secrets are converted in one transaction; an interrupted run finishes at the next start. Older backups need the previous key.
 - **Limits:** a running WRM has the key in memory, so a key store protects copies of the disk and backups, not a server that is already taken over. Deleting the key in the key store makes the stored secrets unreadable for good.
 
@@ -2036,7 +2037,7 @@ How it behaves:
 | New administrator | `alert_new_admin` | an account was created as, changed to, or synced from a directory as an administrator |
 | Secret revealed | `alert_secret_reveal` | a stored password was shown, a private SSH key or connections with secrets were exported |
 | AI full access | `alert_ai_full_access` | someone approved an AI command that WRM refuses without full access |
-| Audit off | `alert_audit_off` | `audit_enabled` was turned off, or a SIEM destination was turned off or deleted; also when the database did not take audit entries (`security.audit_lost`) |
+| Audit off | `alert_audit_off` | `audit_enabled` was turned off, or a SIEM destination was turned off or deleted; also when the database did not take audit entries (`security.audit_lost`), a SIEM refused entries for good (`siem.entries_skipped`), or a session could not be recorded (`session.recording_failed`) |
 | Server password reset | `alert_cli_reset` | `wrm -reset-password` reset a password, was refused, filed a request or got a wrong 2FA code, see [Password reset on the server](#password-reset-on-the-server) |
 
 Security events (`security.*`) are recorded even with `audit_enabled` off.
@@ -2150,7 +2151,7 @@ Medium runtime settings (introduced in v12.4.3b):
 | `ENCRYPTION_KEY` | – | Your own key for stored secrets (first 32 bytes are used; same derivation as v9). |
 | `ENCRYPTION_KEY_FILE` | – | Read the key from a file (64 hex characters = raw 256-bit key, anything else is hashed). |
 | `ENCRYPTION_KEY_DPAPI` | - | `1` = protect the generated key file with Windows machine-scope DPAPI (only readable on the same computer); plain key files are still read. |
-| *(neither set)* | `<DB_PATH>.key` (system service: `<data dir>/keys/wrm.key`) | A random key is generated there on first start (mode `0600`; protected DACL on Windows). |
+| *(neither set)* | `<DB_PATH>.key` (system service: `<data dir>/keys/wrm.key`) | A random key is generated there on first start (mode `0600`; protected DACL on Windows). For a database that already holds encrypted values WRM never makes one: it stops and says which file is missing. |
 | `WRM_KEYSTORE` | – | `vault-transit`, `azure-keyvault` or `aws-kms`: this key store wraps the key for stored secrets, and WRM does not start without it (see [Encryption key and key store](#encryption-key-and-key-store)). |
 | `WRM_KEYSTORE_URL`, `WRM_KEYSTORE_KEY` | – | Address (`https://` only; not needed for AWS) and name of the key in the key store. |
 | `WRM_KEYSTORE_WRAPPED_FILE` | `<DB dir>/encryption.key.wrapped` | The wrapped key. |
@@ -2383,6 +2384,7 @@ wrm -keystore-wrap                 wrap the encryption key with the key store in
 wrm -migrate-to-postgres           with WRM stopped: copy the SQLite database into the empty PostgreSQL database of DB_URL
 wrm -export-db FILE                copy the PostgreSQL database of DB_URL into a new SQLite file
 wrm -rotate-encryption-key         with WRM stopped: a new encryption key for every stored secret (use -env-file of the service)
+wrm -new-encryption-key            with WRM stopped, when the key is lost for good: go on with another one; the stored secrets are lost
 wrm -rotation-list                 list every stored secret, its owner and how to replace it, never a value (also with WRM stopped)
     -format json|csv               format of the list (default json)
 wrm -restore FILE                  restore a protected backup (WRM stopped; see docs/DISASTER-RECOVERY.md)
@@ -2576,7 +2578,7 @@ See also **[SECURITY.md](SECURITY.md)** (how to report vulnerabilities, hardenin
 - **Collaboration:** server-assigned identities, per-client send queues (a slow client cannot stall a room), message rate limits and size limits, terminal data only to watchers, keystrokes only to the granting sharer, file downloads never rendered inline.
 - **Voice:** WebRTC with DTLS-SRTP; the built-in TURN relay accepts only short-lived HMAC credentials issued to room participants, limits allocations, and refuses private/loopback/link-local peers by default (no pivoting into internal networks); on the WRM server it reaches only its own relay ports.
 - **Audit:** sign-ins (also failed), account and policy changes, connections, shares, room joins and moderation, terminal sessions, file transfers (with SHA-256) and changes, host keys, exports, viewing of recordings — stored **append-only** and **hash-chained** in the database (verifiable) and written as `AUDIT …` lines to the server log (journald/syslog → SIEM). Secrets in audit details are redacted.
-- **Session recording:** terminal output in asciicast v2, gzip, mode `0600`, SHA-256 in the database; no keystrokes unless enabled (then masked at password prompts); visible to administrators, the session's user and the connection's owner; every view is audited.
+- **Session recording:** terminal output in asciicast v2, gzip, mode `0600`, SHA-256 in the database; no keystrokes unless enabled (then masked at password prompts); visible to administrators, the session's user and the connection's owner; every view is audited. A recording that cannot be written raises an alert, and at Business and Enterprise the session does not start.
 - **Folder bookmarks:** per user; the server fills in the variables and builds the shell-quoted `cd`, so a path cannot inject commands. Share participants see only the owner's bookmarks marked as shared (global, read-only), and only for connections of the share.
 - **Snippets & broadcast:** snippets are per user (shared snippets only by administrators, read-only for others, never auto-run); run-on-connect snippets come from the connection's owner and are recorded in the audit log; broadcast input is client-side typing into the user's own terminals, with confirmation of dangerous commands and an audit entry for every start and stop per terminal.
 - **Out-of-band management:** BMC passwords are encrypted (or come from the vault, with its host rules); Redfish certificates are pinned on first use, ipmitool gets the password in its environment (`-E`) — on a jump host through stdin, never on a command line; power actions and consoles are audited and limited to the connection's owner; serial ports are an administrator feature by default.
@@ -3250,6 +3252,7 @@ remote-manager/
   cluster.go      several nodes on one PostgreSQL database: nodes, heartbeat, leader (cluster_home.go: home node of a user; cluster_route.go: handing requests on; cluster_calls.go: calls between nodes over mutual TLS; cluster_orders.go: what every node does in its memory; cluster_admin.go: Admin → Nodes, lists of all nodes)
   keystore.go, keystore_providers.go  the encryption key wrapped by Vault, Azure Key Vault or AWS KMS
   keyrotation.go  a new encryption key for every stored secret; interrupted rotations
+  keylost.go      wrm -new-encryption-key: go on with another key when the old one is lost
   rotation_list.go  the list of every stored secret for the time after an incident, without values
   backup.go       protected backups: snapshot, age encryption, Object Lock upload, delete probe, schedule, posture (backup_api.go: admin API and restore reports; backup_restore.go: wrm -restore and -restore-test)
   file_storage.go  recordings and addon files in an S3 storage: list of all persisted files, table, upload with check, reading (file_storage_crypto.go: encryption; file_storage_worker.go: uploads, moves, retention, retries, posture; file_storage_addons.go: addons and drafts; file_storage_api.go: admin API)
@@ -3594,10 +3597,11 @@ For v12.4.4, **AI missing/unavailable** is diagnosed in Settings → AI assistan
 | WRM CA: install helper fails with *WRM_CA_NEED_ROOT* | The SSH login of the connection needs root or passwordless `sudo -n` on the server; use such a login (or run the shown commands by hand) |
 | WRM CA: *sshd -t* fails in the install helper | The server rejected the sshd configuration; the helper restored the previous files. Fix the server's `sshd_config` (or its `Include` of `sshd_config.d`) and install again |
 | No *● REC* badge / no recordings | *Admin panel → Security policies → Session recording* is off, or forced off by `WRM_SESSION_RECORDING` / `SESSION_RECORDING_ENABLED`. Check the server log for `recording:` errors (e.g. the recordings folder is not writable) |
+| *This session cannot be recorded* | The disk of the WRM server is full, or the account of WRM may not write to the recordings folder (`WRM_RECORDINGS_DIR`, by default `recordings` next to the database; after a restore or a copy with `sudo` it may belong to root). Free space or correct the owner. At Business and Enterprise nobody but a break-glass administrator gets a session until then |
 | Recordings take too much disk space | Lower `recording_retention_days` or `recording_max_mb`, move them with `WRM_RECORDINGS_DIR`, or keep them in an S3 storage (*Admin panel → File storage*) |
 | *Verify integrity* reports a broken chain | An audit entry was changed or removed outside WRM (directly in the database). Restore the database from a backup and investigate who had access to the server |
-| Stored passwords stopped working after a restart | The encryption key changed (`ENCRYPTION_KEY`, `ENCRYPTION_KEY_FILE` or the `.key` file next to the database (or `<data dir>/keys/wrm.key` for a system service)). Restore it, or re-enter the passwords |
-| WRM does not start: `Refusing to start without the encryption key` | With a key store: the address, the login or the permission is wrong, or the variables are missing in this environment; `wrm doctor` names the reason. After restoring a database: the key belongs to another time, and the message names the kept key that matches |
+| Some stored passwords do not work, and the log says `stored secret(s) cannot be decrypted with the current key` | They were saved with an earlier encryption key (before v14.58.0 WRM could start with another one). Put the earlier key back if you still have it, or enter those passwords again |
+| WRM does not start: `Refusing to start without the encryption key` | The key file is missing, empty, belongs to another account, or is the key of another installation; the message names the file. Put your copy there, owned by the account WRM runs as. After restoring a database the key may belong to another time, and the message names the kept key that matches. With a key store: the address, the login or the permission is wrong, or the variables are missing in this environment; `wrm doctor` names the reason. If the key is lost for good: `wrm -new-encryption-key` (the stored secrets are lost then) |
 | *bastion cannot reach 10.0.0.21:22* (or *jump host "…": …*) | The jump host cannot open a connection to the next hop: check the host:port as seen **from the jump host**, its firewall, and `AllowTcpForwarding yes` in its `sshd_config` |
 | Tunnel shows 🔴 *Error* / *administratively prohibited* | The SSH server refuses forwarding (`AllowTcpForwarding`, `PermitOpen`, `GatewayPorts` for remote listeners on other addresses than loopback), or the target is not reachable from the server |
 | *address already in use* when starting a tunnel | Another program (or tunnel) uses that port on the WRM machine. Choose another port or leave it empty (automatic) |

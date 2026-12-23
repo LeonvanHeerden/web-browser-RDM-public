@@ -13,8 +13,9 @@ package main
 //   alert_secret_reveal                a stored secret was revealed or exported
 //   alert_ai_full_access               a command WRM normally refuses was approved under AI full access
 //   alert_audit_off                    the audit log or a SIEM export was turned off or removed,
-//                                      the database did not take entries (pending_writes.go), or a
-//                                      SIEM refused entries for good (siem_elastic.go)
+//                                      the database did not take entries (pending_writes.go), a
+//                                      SIEM refused entries for good (siem_elastic.go), or a session
+//                                      could not be recorded (recording_failed.go)
 //   alert_cli_reset                    a password was reset on the server with wrm -reset-password
 //
 // The rules run on a separate goroutine fed by a buffered channel, so audit writes never
@@ -191,8 +192,12 @@ func alertCheck(in alertInput) {
 			raiseAlert("audit_lost", in, "The database did not take "+detStr(d, "records")+" records (audit entries, sessions, recordings or file transfers) since "+detStr(d, "since")+". They are only in the program log of WRM",
 				"Baza nije primila zapise (audit, sesije, snimke ili prijenosi datoteka) od "+detStr(d, "since")+", broj: "+detStr(d, "records")+". Nalaze se samo u programskom logu WRM-a", true)
 		}
+	case in.Action == recordingFailedAction:
+		if settingBool("alert_audit_off") {
+			alertRecordingFailed(in)
+		}
 	case in.Action == siemSkippedAction:
-		if settingBool("alert_audit_off") && alertSkippedDue(in.Target) {
+		if settingBool("alert_audit_off") && alertHourly(siemSkippedRule+":"+in.Target) {
 			raiseAlert(siemSkippedRule, in, "The SIEM destination "+in.Target+" refuses audit entries, and WRM left them out: "+detStr(d, "entry_ids")+". Reason: "+detStr(d, "reason"),
 				"SIEM odredište "+in.Target+" odbija zapise audita, pa ih je WRM preskočio: "+detStr(d, "entry_ids")+". Razlog: "+detStr(d, "reason"), true)
 		}
@@ -204,12 +209,11 @@ func alertCheck(in alertInput) {
 	}
 }
 
-// alertSkippedDue: one alert an hour for each destination. Every left out entry is in the audit log.
-func alertSkippedDue(dest string) bool {
+// alertHourly lets one alert an hour through for each key. The audit log has every single case.
+func alertHourly(k string) bool {
 	now := time.Now()
 	alertFailures.Lock()
 	defer alertFailures.Unlock()
-	k := siemSkippedRule + ":" + dest
 	if t, ok := alertFailures.fired[k]; ok && now.Sub(t) < time.Hour {
 		return false
 	}

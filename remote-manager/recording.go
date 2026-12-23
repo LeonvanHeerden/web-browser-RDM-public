@@ -91,6 +91,7 @@ type recorder struct {
 	truncated bool
 	lastAt    time.Duration
 	err       error
+	failed    func(error) // told once when the file does not take the recording any more; may be nil
 }
 
 type countWriter struct {
@@ -105,21 +106,21 @@ func (c countWriter) Write(p []byte) (int, error) {
 }
 
 func newRecorder(uid string, cols, rows int, title, term string, recordInput bool, maxBytes int64) (*recorder, error) {
-	now := time.Now()
-	rel := filepath.ToSlash(filepath.Join(now.UTC().Format("2006"), now.UTC().Format("01"), uid+".cast.gz"))
-	abs := filepath.Join(recordingsDir(), filepath.FromSlash(rel))
-	if err := os.MkdirAll(filepath.Dir(abs), 0o700); err != nil {
-		return nil, err
-	}
-	f, err := os.OpenFile(abs, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	rf, err := createRecordingFile(uid, ".cast.gz", time.Now())
 	if err != nil {
 		return nil, err
 	}
+	return rf.recorder(cols, rows, title, term, recordInput, maxBytes, nil), nil
+}
+
+// recorder writes a terminal into the file. failed is called when that stops working.
+func (rf *recFile) recorder(cols, rows int, title, term string, recordInput bool, maxBytes int64, failed func(error)) *recorder {
+	now := time.Now()
 	rec := &recorder{
-		start: now, ch: make(chan castEvent, 8192), done: make(chan struct{}),
-		recordInput: recordInput, maxBytes: maxBytes, relPath: rel, file: f, sum: sha256.New(),
+		start: now, ch: make(chan castEvent, 8192), done: make(chan struct{}), failed: failed,
+		recordInput: recordInput, maxBytes: maxBytes, relPath: rf.rel, file: rf.f, sum: sha256.New(),
 	}
-	rec.gz, _ = gzip.NewWriterLevel(countWriter{io.MultiWriter(f, rec.sum), &rec.stored}, gzip.BestSpeed)
+	rec.gz, _ = gzip.NewWriterLevel(countWriter{io.MultiWriter(rf.f, rec.sum), &rec.stored}, gzip.BestSpeed)
 	rec.bw = bufio.NewWriterSize(rec.gz, 64*1024)
 	if term == "" {
 		term = "xterm-256color"
@@ -134,7 +135,15 @@ func newRecorder(uid string, cols, rows int, title, term string, recordInput boo
 	}{2, cols, rows, now.Unix(), title, map[string]string{"TERM": term}})
 	rec.writeLine(hdr)
 	go rec.loop()
-	return rec, nil
+	return rec
+}
+
+// report tells once that the recording ended with an error.
+func (rec *recorder) report() {
+	if rec.err != nil && rec.failed != nil {
+		rec.failed(rec.err)
+		rec.failed = nil
+	}
 }
 
 func (rec *recorder) writeLine(b []byte) {
@@ -187,11 +196,12 @@ func (rec *recorder) loop() {
 		case <-flush.C:
 			// Keep the file readable up to the last few seconds if the server stops.
 			if rec.err == nil {
-				if err := rec.bw.Flush(); err == nil {
-					rec.gz.Flush()
+				if rec.err = rec.bw.Flush(); rec.err == nil {
+					rec.err = rec.gz.Flush()
 				}
 			}
 		}
+		rec.report()
 	}
 }
 
@@ -328,6 +338,7 @@ func (rec *recorder) Close() (recordingInfo, error) {
 	if err := rec.file.Close(); err != nil && rec.err == nil {
 		rec.err = err
 	}
+	rec.report()
 	info := recordingInfo{
 		RelPath: rec.relPath, Size: rec.stored, DataBytes: rec.dataBytes, SHA256: hex.EncodeToString(rec.sum.Sum(nil)),
 		DurationMs: rec.lastAt.Milliseconds(), Truncated: rec.truncated, Input: rec.recordInput, Dropped: rec.dropped.Load(),
@@ -349,7 +360,8 @@ type termAudit struct {
 	conn    Connection
 	grantID int
 	shareID int
-	level   string // of the recording, "" = the session is not recorded
+	level   string   // of the recording, "" = the session is not recorded
+	file    *recFile // made for the recording, until the session is connected
 	rec     atomic.Pointer[recorder]
 	start   time.Time
 	ended   atomic.Bool
@@ -392,8 +404,26 @@ func startTerminalSession(r *http.Request, acc *connAccess, c Connection) (*term
 		return t, t.refused(err)
 	}
 	t.ID, _ = res.LastInsertId()
+	if t.level != "" {
+		ext := ".cast.gz"
+		if isDesktopProtocol(c.Protocol) {
+			ext = ".guac.gz"
+		}
+		if t.file, err = createRecordingFile(t.UID, ext, t.start); err != nil {
+			if err := t.who().cannotRecord(err); err != nil {
+				t.failed(err.Error())
+				return t, err
+			}
+		}
+	}
 	return t, nil
 }
+
+func (t *termAudit) who() recordingWho {
+	return recordingWho{t.r, t.userID, t.user, t.conn.Name, map[bool]string{true: "desktop", false: "terminal"}[isDesktopProtocol(t.conn.Protocol)], t.ref()}
+}
+
+func (t *termAudit) recordingStopped(err error) { t.who().report("stopped", err) }
 
 // refused ends an attempt that could not be recorded.
 func (t *termAudit) refused(err error) error {
@@ -479,18 +509,15 @@ func (t *termAudit) connected(cols, rows int, term string) bool {
 	if t.shareID > 0 {
 		d["share_id"] = t.shareID
 	}
-	if level := t.level; level != "" {
+	if level := t.level; level != "" && t.file != nil {
 		maxBytes := int64(settingInt("recording_max_mb")) << 20
 		title := t.conn.Username + "@" + t.conn.Host + " (" + t.conn.Name + ") — " + t.user
-		rec, err := newRecorder(t.UID, cols, rows, title, term, level == "input", maxBytes)
-		if err != nil {
-			log.Printf("recording: %v", err)
-			d["recording_error"] = err.Error()
-		} else {
-			t.rec.Store(rec)
-			d["recorded"] = true
-			d["recording_level"] = level
-		}
+		t.rec.Store(t.file.recorder(cols, rows, title, term, level == "input", maxBytes, t.recordingStopped))
+		t.file = nil
+		d["recorded"] = true
+		d["recording_level"] = level
+	} else if level != "" {
+		d["recorded"] = false // session.recording_failed says why
 	}
 	auditLogRef(t.r, t.userID, t.user, "terminal.open", t.conn.Name, d, t.ref())
 	return t.rec.Load() != nil
@@ -522,6 +549,7 @@ func (t *termAudit) failed(reason string) {
 	if !t.ended.CompareAndSwap(false, true) {
 		return
 	}
+	t.file.discard()
 	t.setState(`status='failed', ended_at=?`, nowRFC())
 	auditLogRef(t.r, t.userID, t.user, "terminal.connect_failed", t.conn.Name, map[string]interface{}{"host": t.conn.Host, "error": truncateStr(reason, 300)}, t.ref())
 }
@@ -531,6 +559,7 @@ func (t *termAudit) end(status string, exitCode *int) {
 	if !t.ended.CompareAndSwap(false, true) {
 		return
 	}
+	t.file.discard() // ended before it was connected
 	d := map[string]interface{}{"host": t.conn.Host, "status": status, "seconds": int(time.Since(t.start).Seconds()),
 		"bytes_out": t.BytesOu.Load(), "bytes_in": t.BytesIn.Load()}
 	if rec := t.rec.Load(); rec != nil {

@@ -568,7 +568,11 @@ const lostKeyText = "If that key is lost for good, wrm -new-encryption-key start
 // keyPlacesText says where WRM expects the key file of this database.
 func keyPlacesText() string {
 	paths := generatedKeyCandidates(resolveDBPath())
-	text := "put your copy of it in " + paths[0] + " (owned by the account WRM runs as), or name it with ENCRYPTION_KEY_FILE or ENCRYPTION_KEY"
+	where := paths[0]
+	if !systemServiceActive() {
+		where = restoreKeyPath(resolveDBPath()) // of a service, when the command runs on its data
+	}
+	text := "put your copy of it in " + where + " (owned by the account WRM runs as), or name it with ENCRYPTION_KEY_FILE or ENCRYPTION_KEY"
 	for _, p := range paths {
 		if fi, err := os.Stat(p); err == nil && !fi.IsDir() { // #nosec G703 -- key places of this installation
 			if k, err := readPlainKey(p, true); err == nil && k == nil {

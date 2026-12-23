@@ -4,7 +4,7 @@ title: Key store and encryption key
 section: Administration
 order: 156
 summary: Keep the key for stored passwords in HashiCorp Vault, Azure Key Vault or AWS KMS instead of on the server, and replace that key with one command.
-keywords: encryption key, key store, kms, vault, transit, hashicorp, azure key vault, aws kms, envelope encryption, wrapped key, keystore-wrap, rotate, rotation, rotate-encryption-key, ENCRYPTION_KEY, WRM_KEYSTORE, managed identity, approle, secrets at rest
+keywords: encryption key, lost key, missing key, new-encryption-key, key store, kms, vault, transit, hashicorp, azure key vault, aws kms, envelope encryption, wrapped key, keystore-wrap, rotate, rotation, rotate-encryption-key, ENCRYPTION_KEY, WRM_KEYSTORE, managed identity, approle, secrets at rest
 ui: #modal-admin
 open: admin:security
 admin: true
@@ -158,5 +158,9 @@ The log and `wrm doctor` give the reason, never the secrets.
 - **WRM_KEYSTORE is not set**: a wrapped key exists, but the variables are missing in this environment. WRM does not create a new key then, because it could not read the stored secrets.
 - **permission denied**, **HTTP 403**: the policy or the credentials. **certificate**: `WRM_KEYSTORE_CA_FILE`.
 - **is not the key this database is encrypted with**: the database and the key are from different times, usually after restoring a backup. Use the key that belongs to that backup.
+- **the key … was not found**: the key file is missing or empty. The message names the file. Put your copy there; it must belong to the account WRM runs as. WRM never makes a new key for a database that already holds encrypted values, and it never overwrites a key file.
+- **permission denied** for a key file: it was copied as root. Give it to the account of the service.
+
+**The key is lost for good?** With WRM stopped, run `wrm -env-file /var/lib/wrm/wrm.env -new-encryption-key`. WRM goes on with a new key (or with the one `ENCRYPTION_KEY` or `ENCRYPTION_KEY_FILE` names) and lists what is lost: every stored password, private key, token and 2FA secret. Enter them again; `wrm -reset-password USER -reset-2fa` lets an administrator in. The check of the audit log fails from that point on, because its older entries were signed with the lost key.
 
 Do not start a WRM version older than this feature with a key store configured: it does not know the variables and would create a new key.

@@ -57,7 +57,7 @@ Proba ne dokazuje **kad** je backup napravljen: to datoteka tvrdi sama o sebi. I
 1. Instalirajte istu ili noviju verziju WRM-a i **zaustavite ga**.
 2. Preuzmite željeni backup. Za to koristite vlastiti račun, a ne WRM-ov ključ koji smije samo pisati.
 3. `wrm -restore BACKUP.wrmbak.age -age-identity identity.txt -data-dir DIR`, gdje je `DIR` mapa s podacima WRM-a. Ako ondje već postoji baza, dodajte `-force`; stara ostaje sačuvana pokraj nove.
-4. Ako ključ za šifriranje nije bio u backupu, stavite svoju kopiju onamo gdje naredba kaže. Uz spremište ključeva prije 3. koraka postavite varijable `WRM_KEYSTORE…`; spremište tada otvara omotani ključ iz backupa.
+4. Ako ključ za šifriranje nije bio u backupu, stavite svoju kopiju onamo gdje naredba kaže, s vlasnikom kojeg navede. WRM se ne pokreće bez ključa ni s tuđim ključem. Uz spremište ključeva prije 3. koraka postavite varijable `WRM_KEYSTORE…`; spremište tada otvara omotani ključ iz backupa.
 5. Pokrenite WRM, prijavite se i pogledajte stranicu Sigurnost.
 
 Naredba odbija raditi dok je WRM pokrenut i ne mijenja ništa kad neka provjera ne prođe.

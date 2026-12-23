@@ -34,6 +34,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -709,6 +710,9 @@ func restoreDatabase(file, identity, dataDir string, force bool, stdout io.Write
 	signal.Ignore(os.Interrupt, syscall.SIGTERM)
 	defer signal.Reset(os.Interrupt, syscall.SIGTERM)
 	stamp := ".before-restore-" + time.Now().UTC().Format("20060102T150405Z")
+	for n, first := 2, stamp; len(filesStartingWith(target+stamp)) > 0; n++ { // never over what an earlier restore kept
+		stamp = first + "-" + strconv.Itoa(n)
+	}
 	var undo []func()
 	rollback := func(err error) error {
 		for i := len(undo) - 1; i >= 0; i-- {
