@@ -246,7 +246,7 @@ func TestV1449BackupSnapshotDuringWrites(t *testing.T) {
 				select {
 				case <-stop:
 					return
-				default:
+				case <-time.After(3 * time.Millisecond): // without a pause nobody else gets SQLite's write lock
 					auditLogAs(nil, 0, "writer", "test.backup_write", fmt.Sprintf("%d-%d", i, n), nil)
 				}
 			}
