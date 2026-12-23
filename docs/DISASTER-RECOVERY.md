@@ -144,7 +144,7 @@ Notes:
 
 If somebody later changes the storage's address, bucket or prefix, backups stop with an error until an administrator saves the target again. An edited storage can therefore not redirect them silently.
 
-The settings can also come from the environment, which locks them on the page: `WRM_BACKUP_ENABLED`, `WRM_BACKUP_STORAGE_ID`, `WRM_BACKUP_PREFIX`, `WRM_BACKUP_INTERVAL_MINUTES`, `WRM_BACKUP_LOCK_DAYS`, `WRM_BACKUP_RECIPIENTS` (comma-separated) and `WRM_BACKUP_INCLUDE_KEY`.
+The settings can also come from the environment, which locks them on the page: `WRM_BACKUP_ENABLED`, `WRM_BACKUP_STORAGE_ID` (the number an administrator sees in the *Storages* window, for example `#3`), `WRM_BACKUP_PREFIX`, `WRM_BACKUP_INTERVAL_MINUTES`, `WRM_BACKUP_LOCK_DAYS`, `WRM_BACKUP_RECIPIENTS` (comma-separated) and `WRM_BACKUP_INCLUDE_KEY`.
 
 ### Include the encryption key?
 

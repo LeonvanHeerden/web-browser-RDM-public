@@ -487,7 +487,6 @@ func jitLoop() {
 	for {
 		if isLeader() {
 			jitExpireDue(time.Now())
-			jitExpirePending(time.Now())
 		}
 		liveRecheck()
 		select {
@@ -503,6 +502,7 @@ func jitExpireDue(now time.Time) int {
 	if !settingBool("jit_enabled") {
 		return 0
 	}
+	jitExpirePending(now)
 	now = now.UTC()
 	nowStr := now.Format(time.RFC3339)
 	rows, err := db.Query(`SELECT `+accessRequestCols+` FROM access_requests WHERE status='approved' AND expires_at != '' AND expires_at <= ? ORDER BY id`, nowStr)
@@ -725,6 +725,10 @@ func jitNotifyApprovers(approvers string, requesterID int, req accessRequest, ev
 func jitNotifyRequester(req accessRequest, title, body, titleHR, bodyHR string) {
 	if req.UserID <= 0 {
 		return
+	}
+	if req.DecisionNote != "" && (req.Status == jitStatusApproved || req.Status == jitStatusDenied) {
+		body += " Note: " + req.DecisionNote
+		bodyHR += " Napomena: " + req.DecisionNote
 	}
 	notifyUser(req.UserID, "access.decided", func(lang string) (string, string) {
 		if lang == "hr" {

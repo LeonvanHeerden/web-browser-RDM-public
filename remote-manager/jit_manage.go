@@ -62,17 +62,12 @@ func apiAccessOthersGrants(w http.ResponseWriter, userID int) {
 	jsonOK(w, map[string]interface{}{"grants": list, "jit_enabled": settingBool("jit_enabled")})
 }
 
-// jitExpirePending ends the requests that nobody decided for jitPendingDays. The leader calls it
-// every 30 seconds (jitLoop).
-func jitExpirePending(now time.Time) int {
-	if !settingBool("jit_enabled") {
-		return 0
-	}
+// jitExpirePending ends the requests that nobody decided for jitPendingDays (jitExpireDue).
+func jitExpirePending(now time.Time) {
 	old, err := readAccessRequests(`status=? AND requested_at<>'' AND requested_at <= ? ORDER BY id`, jitStatusPending, now.UTC().AddDate(0, 0, -jitPendingDays).Format(time.RFC3339))
 	if err != nil {
-		return 0
+		return
 	}
-	n := 0
 	for _, req := range old {
 		res, err := db.Exec(`UPDATE access_requests SET status=? WHERE id=? AND status=?`, jitStatusExpired, req.ID, jitStatusPending)
 		if err != nil {
@@ -81,7 +76,6 @@ func jitExpirePending(now time.Time) int {
 		if changed, _ := res.RowsAffected(); changed <= 0 {
 			continue
 		}
-		n++
 		target := jitRequestTarget(req)
 		auditLogRef(nil, req.UserID, usernameOf(req.UserID), "access.expire", target, map[string]interface{}{"request_id": req.ID, "conn_id": req.ConnID,
 			"scope_kind": req.ScopeKind, "scope_value": req.ScopeValue, "undecided_days": jitPendingDays}, auditRef{ConnID: req.ConnID})
@@ -89,7 +83,6 @@ func jitExpirePending(now time.Time) int {
 		jitNotifyRequester(req, "Access request expired", "Nobody decided your request for just-in-time access to "+target+" within "+days+" days. Ask again if you still need it.",
 			"Zahtjev za pristup je istekao", "Nitko u roku od "+days+" dana nije odlučio o tvom zahtjevu za just-in-time pristup za "+target+". Zatraži ponovno ako ga još trebaš.")
 	}
-	return n
 }
 
 // ── names for the rule form ──

@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -80,11 +81,11 @@ func TestV1458JitPendingRequestsExpire(t *testing.T) {
 	at(old.ID, -jitPendingDays*24*time.Hour-time.Minute)
 	at(young.ID, -jitPendingDays*24*time.Hour+time.Minute)
 	status := func(id int) string { r, _ := loadAccessRequest(id); return r.Status }
-	jitExpirePending(now)
+	jitExpireDue(now)
 	if status(old.ID) != jitStatusExpired || status(young.ID) != jitStatusPending {
 		t.Fatalf("old %s, young %s", status(old.ID), status(young.ID))
 	}
-	jitExpirePending(now)
+	jitExpireDue(now)
 	if n := a58AuditOf("access.expire", conn); n != 1 {
 		t.Errorf("audit entries: %d", n)
 	}
@@ -99,6 +100,31 @@ func TestV1458JitPendingRequestsExpire(t *testing.T) {
 		}
 	}
 	j.mustRefuse("expired request", conn)
+}
+
+// What the approver writes, and the shorter time, reach the requester.
+func TestV1458JitNoteToRequester(t *testing.T) {
+	j := newJ54(t, "a58note")
+	conn := jitTestConn(t, j.user, "a58 note prod", j54Host(5805), "", nil)
+	j.rule("connection", itoa(conn), nil)
+	for action, want := range map[string]string{
+		"approve": "active for 7 minutes. Note: only the restart",
+		"deny":    "was denied. Note: only the restart",
+	} {
+		req := jitRequestAccess(t, j.user, map[string]interface{}{"conn_id": conn, "minutes": 30, "reason": "maintenance"})
+		in := map[string]interface{}{"note": " only the restart "}
+		if action == "approve" {
+			in["minutes"] = 7
+		}
+		if code := j.admin.jsonDo("POST", fmt.Sprintf("/api/access/requests/%d/%s", req.ID, action), in, nil); code != 200 {
+			t.Fatalf("%s: %d", action, code)
+		}
+		var body string
+		db.QueryRow(`SELECT body FROM user_events WHERE user_id=? ORDER BY id DESC LIMIT 1`, j.user.userID).Scan(&body)
+		if !strings.HasSuffix(body, want) {
+			t.Errorf("%s: message %q", action, body)
+		}
+	}
 }
 
 // The rule form offers names, and says what a rule protects besides the connections it names.
@@ -117,12 +143,13 @@ func TestV1458JitRuleFormNames(t *testing.T) {
 	top := folder("a58 sites", nil)
 	sub := folder("a58 north", top)
 	prod := jitTestConn(t, j.user, "a58 names prod", j54Host(5803), "", &sub)
-	second := jitTestConn(t, j.user, "a58 names same server", j54Host(5803), "", nil)
+	second := jitTestConn(t, j.user, "a58 names same server", j54Host(5803), "a58-names-tag", nil)
 	behind := jitTestConn(t, j.user, "a58 names behind", j54Host(5804), "", nil)
 	db.Exec(`UPDATE connections SET jump_conn_id=? WHERE id=?`, prod, behind)
 
 	var choices struct {
 		Connections, Folders, Owners []jitChoice
+		Tags                         []string
 	}
 	if code := j.user.jsonDo("GET", "/api/admin/access-rules/choices", nil, nil); code != 403 {
 		t.Errorf("choices for a user: %d", code)
@@ -149,6 +176,10 @@ func TestV1458JitRuleFormNames(t *testing.T) {
 		t.Errorf("owners: %+v", choices.Owners)
 	}
 
+	if !slices.Contains(choices.Tags, "a58-names-tag") {
+		t.Errorf("tags: %v", choices.Tags)
+	}
+
 	rule := j.rule("folder", itoa(top), nil)
 	var preview struct {
 		Connections, Also []jitChoice
@@ -166,10 +197,9 @@ func TestV1458JitRuleFormNames(t *testing.T) {
 	j.mustRefuse("a connection behind it", behind)
 	var rules []accessRule
 	j.admin.jsonDo("GET", "/api/admin/access-rules", nil, &rules)
-	for _, r := range rules {
-		if r.ID == rule.ID && (r.ScopeName != "a58 sites" || r.Covered != 1 || r.CoveredAlso != 2) {
-			t.Errorf("rule in the list: %+v", r)
-		}
+	at := slices.IndexFunc(rules, func(r accessRule) bool { return r.ID == rule.ID })
+	if at < 0 || rules[at].ScopeName != "a58 sites" || rules[at].Covered != 1 || rules[at].CoveredAlso != 2 {
+		t.Errorf("rule in the list: %d of %+v", at, rules)
 	}
 	if got := jitRequestTarget(accessRequest{ScopeKind: jitScopeFolder, ScopeValue: itoa(top)}); !strings.Contains(got, "a58 sites") {
 		t.Errorf("name in messages: %q", got)
