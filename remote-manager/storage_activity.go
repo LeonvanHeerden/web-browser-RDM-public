@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -18,7 +19,9 @@ import (
 // the answer, the time it took, the bytes and what caused it (the user in the file window, the
 // background check, a chain, an AI connection). The file window shows the list live, with the
 // count per operation and what the provider bills for it (storage_pricing.go). Memory only: a
-// restart starts the counts again, and nothing here holds a secret or object content.
+// restart starts the counts again, and nothing here holds a secret or object content. With several
+// nodes each one records its own requests, and the view puts them together: backups are made by the
+// leader, recordings are stored by the node that made them.
 
 const storageActivityKept = 300
 
@@ -137,24 +140,68 @@ func recordStorageOp(cfg s3Config, op storageOp) {
 	}
 }
 
-// storageActivityView is the answer of GET /api/storages/{id}/activity.
-func storageActivityView(s Storage) map[string]interface{} {
+const (
+	viewStorageActivity   = "storage_activity" // []storageActivityHere of the storage IDs[0]: at most one
+	orderStorageForgotten = "storage_forgotten"
+)
+
+func init() {
+	nodeViews[viewStorageActivity] = func(o nodeOrder) interface{} { return storageActivityOf(o.IDs[0]) }
+	nodeWork[orderStorageForgotten] = func(o nodeOrder) map[string]int {
+		storageActivity.Lock()
+		delete(storageActivity.m, o.IDs[0])
+		storageActivity.Unlock()
+		return nil
+	}
+}
+
+// storageActivityHere are the requests of this process to one storage.
+type storageActivityHere struct {
+	Since  string                    `json:"since"`
+	Ops    []storageOp               `json:"ops"`
+	Counts map[string]storageOpCount `json:"counts"`
+}
+
+func storageActivityOf(id int) []storageActivityHere {
 	storageActivity.Lock()
 	defer storageActivity.Unlock()
+	log := storageActivity.m[id]
+	if log == nil {
+		return []storageActivityHere{}
+	}
+	here := storageActivityHere{Since: log.since, Ops: append([]storageOp(nil), log.ops...), Counts: map[string]storageOpCount{}}
+	today := time.Now().Format("2006-01-02")
+	for k, v := range log.counts {
+		c := *v
+		if log.day != today {
+			c.Today = 0
+		}
+		here.Counts[k] = c
+	}
+	return []storageActivityHere{here}
+}
+
+// storageActivityView is the answer of GET /api/storages/{id}/activity: the requests of all nodes.
+func storageActivityView(s Storage) map[string]interface{} {
 	ops := []storageOp{}
 	counts := map[string]storageOpCount{}
 	since := ""
-	if log := storageActivity.m[s.ID]; log != nil {
-		ops = append(ops, log.ops...)
-		today := time.Now().Format("2006-01-02")
-		for k, v := range log.counts {
-			c := *v
-			if log.day != today {
-				c.Today = 0
-			}
+	parts := fromEveryNode[storageActivityHere](nodeOrder{Do: viewStorageActivity, IDs: []int{s.ID}})
+	for _, part := range parts {
+		ops = append(ops, part.Ops...)
+		for k, v := range part.Counts {
+			c := counts[k]
+			c.Total, c.Today = c.Total+v.Total, c.Today+v.Today
 			counts[k] = c
 		}
-		since = log.since
+		if since == "" || part.Since < since {
+			since = part.Since
+		}
+	}
+	if len(parts) > 1 {
+		at := func(i int) string { return strings.TrimSuffix(ops[i].At, "Z") } // the fraction has as many digits as it needs
+		sort.SliceStable(ops, func(i, j int) bool { return at(i) < at(j) })
+		ops = ops[max(len(ops)-storageActivityKept, 0):]
 	}
 	p := storageProviderFor(s)
 	return map[string]interface{}{"storage_id": s.ID, "since": since, "ops": ops, "counts": counts,
@@ -162,9 +209,7 @@ func storageActivityView(s Storage) map[string]interface{} {
 }
 
 func forgetStorageActivity(id int) {
-	storageActivity.Lock()
-	delete(storageActivity.m, id)
-	storageActivity.Unlock()
+	everyNode(nodeOrder{Do: orderStorageForgotten, IDs: []int{id}})
 }
 
 // storageOpKey strips the storage prefix, so the list shows the key as the file window does.

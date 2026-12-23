@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -627,5 +628,56 @@ func TestV1457ReviewInstalledPerNode(t *testing.T) {
 	check("node-2")
 	if _, _, err := opencodeBinary(); err == nil || !strings.Contains(err.Error(), "not installed yet on the node node-2") {
 		t.Errorf("OpenCode: %v", err)
+	}
+}
+
+// The requests to a storage and what they cost are those of all nodes.
+func TestV1457ReviewStorageActivityOfAllNodes(t *testing.T) {
+	u, stub, id := storageTestEnv(t, "review-activity", nil)
+	stub.put("team-a/a.txt", []byte("abc"))
+	n := newLiveNodes(t, true)
+	n.home(u.userID, "here")
+	forgetStorageActivity(id)
+	base := "/api/storages/" + strconv.Itoa(id)
+	if code := u.jsonDo("GET", base+"/objects?prefix=", nil, nil); code != http.StatusOK {
+		t.Fatalf("list: %d", code)
+	}
+	type view struct {
+		Since    string                    `json:"since"`
+		Ops      []storageOp               `json:"ops"`
+		Counts   map[string]storageOpCount `json:"counts"`
+		Estimate map[string]interface{}    `json:"estimate"`
+	}
+	read := func() (v view) {
+		t.Helper()
+		if code := u.jsonDo("GET", base+"/activity", nil, &v); code != http.StatusOK {
+			t.Fatalf("activity: %d", code)
+		}
+		return v
+	}
+	n.says(map[string]interface{}{viewStorageActivity: []storageActivityHere{}})
+	if v := read(); len(v.Ops) != 1 || v.Counts["ListObjectsV2"].Total != 1 {
+		t.Fatalf("only this node: %+v", v)
+	}
+	before, after := time.Now().Add(-time.Hour).UTC(), time.Now().Add(time.Hour).UTC()
+	n.says(map[string]interface{}{viewStorageActivity: []storageActivityHere{{Since: before.Format(time.RFC3339),
+		Ops:    []storageOp{{Op: "PutObject", Key: "backup", At: before.Format(time.RFC3339Nano)}, {Op: "PutObject", Key: "recording", At: after.Format(time.RFC3339Nano)}},
+		Counts: map[string]storageOpCount{"PutObject": {Total: 40, Today: 2}, "ListObjectsV2": {Total: 5, Today: 1}}}}})
+	v := read()
+	if v.Since != before.Format(time.RFC3339) {
+		t.Errorf("since %s", v.Since)
+	}
+	if len(v.Ops) != 3 || v.Ops[0].Key != "backup" || v.Ops[1].Op != "ListObjectsV2" || v.Ops[2].Key != "recording" {
+		t.Errorf("the requests of both nodes by time: %+v", v.Ops)
+	}
+	if v.Counts["PutObject"] != (storageOpCount{40, 2}) || v.Counts["ListObjectsV2"] != (storageOpCount{6, 2}) {
+		t.Errorf("counts: %+v", v.Counts)
+	}
+	n.wasAsked("")
+	if code := u.jsonDo("DELETE", base, nil, nil); code != http.StatusOK {
+		t.Fatalf("delete: %d", code)
+	}
+	if !n.wasAsked(callDo + ` {"do":"` + orderStorageForgotten + `"`) {
+		t.Error("the other node keeps the activity of a deleted storage")
 	}
 }
