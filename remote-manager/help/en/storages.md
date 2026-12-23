@@ -16,7 +16,7 @@ open: storages
 3. Switches for write, upload and delete, and a size limit. *Test connection*.
 
 ## Work with files
-Folders load completely (with object count and total size); search, sort by name, size or date, select and bulk delete, upload, download, preview. **📡** shows the S3 requests WRM made, so you can see what each click cost.
+Folders load completely (with object count and total size); search, sort by name, size or date, select and bulk delete, upload, download, preview. A click opens pictures, video and text files (in the editor); other types, also SVG, are downloaded. **📡** shows the S3 requests WRM made, so you can see what each click cost.
 
 ## Costs
 Listing and reading are requests. Providers such as Hetzner and DigitalOcean include requests in their price; AWS S3 and others bill per request and for traffic. The provider picker shows the current rule and links to the price page.

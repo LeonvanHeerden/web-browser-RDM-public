@@ -273,6 +273,8 @@ type aiToolInput struct {
 	// chain tools (host, built-in assistant)
 	Definition json.RawMessage `json:"definition"`
 	ChainID    int             `json:"chain_id"`
+	// ContactsApproved: the plan showed the addresses a chain test contacts (planChainTool)
+	ContactsApproved bool `json:"-"`
 	// addon tools (addons_mcp.go)
 	Instance interface{}            `json:"instance"`
 	Params   map[string]interface{} `json:"params"`
@@ -541,7 +543,7 @@ func (s *aiSession) plan(ctx context.Context, name string, in aiToolInput) (*aiP
 		if len(cmd) > 8000 || strings.ContainsRune(cmd, 0) {
 			return nil, fmt.Errorf("the command is too long")
 		}
-		return &aiPlanned{Act: aiAction{Tool: name, Kind: "command", Command: cmd}, Display: cmd, Script: cmd}, nil
+		return &aiPlanned{Act: aiAction{Tool: name, Kind: "command", Command: cmd, Git: s.gitPrograms(ctx, cmd)}, Display: cmd, Script: cmd}, nil
 	case "write_file", "edit_file":
 		p, err := aiRequirePath(in.Path)
 		if err != nil {

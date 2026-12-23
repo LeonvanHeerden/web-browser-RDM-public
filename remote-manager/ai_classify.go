@@ -2,7 +2,7 @@ package main
 
 import (
 	"fmt"
-	"strconv"
+	"regexp"
 	"strings"
 )
 
@@ -10,16 +10,14 @@ import (
 //
 // classifyReadOnly decides whether a command line only reads. It is an allowlist: a
 // command is read-only when it parses cleanly (no substitution, here-document, group or
-// background job), every simple command in it is a known reading command with arguments
-// that keep it reading (systemctl status, not systemctl restart; sed without -i and
-// without w/e commands; find without -delete/-exec …), no redirection writes anywhere but
-// /dev/null, and no argument names a sensitive file (aiReadDenied). Anything else —
-// including everything the classifier does not know — is "not read-only".
+// background job), every simple command in it is a known reading command with options and
+// words from its own list (ai_readonly.go, ai_readonly_table.go), no redirection writes
+// anywhere but /dev/null, and no argument names a sensitive file (aiReadDenied). Anything
+// else, including everything the classifier does not know, is "not read-only".
 
-type roCheck func(args []string) (bool, string)
-
-// shortCluster reports whether args holds a short option cluster (-abc) containing any of
-// the letters, or one of the long options.
+// hasOpt reports whether args holds a short option cluster (-abc) containing any of the
+// letters, or one of the long options, also abbreviated (--recu for --recursive), as GNU
+// tools accept them. The guard of destructive commands uses it.
 func hasOpt(args []string, letters string, long ...string) bool {
 	for _, a := range args {
 		if a == "--" {
@@ -31,7 +29,7 @@ func hasOpt(args []string, letters string, long ...string) bool {
 				name = a[:i]
 			}
 			for _, l := range long {
-				if name == l {
+				if name == l || len(name) > 2 && strings.HasPrefix(l, name) {
 					return true
 				}
 			}
@@ -72,13 +70,6 @@ func positionals(args []string, takesValue ...string) []string {
 	return out
 }
 
-func firstPos(args []string, takesValue ...string) string {
-	if p := positionals(args, takesValue...); len(p) > 0 {
-		return p[0]
-	}
-	return ""
-}
-
 func oneOf(s string, list ...string) bool {
 	for _, l := range list {
 		if s == l {
@@ -88,428 +79,29 @@ func oneOf(s string, list ...string) bool {
 	return false
 }
 
-func okIf(ok bool, why string) (bool, string) {
-	if ok {
-		return true, ""
-	}
-	return false, why
-}
-
-// subcommand checks that the first positional argument is one of the read-only ones.
-func subcommand(allowEmpty bool, list ...string) roCheck {
-	return func(args []string) (bool, string) {
-		s := firstPos(args)
-		if s == "" {
-			return okIf(allowEmpty, "a subcommand is required")
-		}
-		return okIf(oneOf(s, list...), "subcommand "+s+" may change the system")
-	}
-}
-
-func always(args []string) (bool, string) { return true, "" }
-
-var roCommands map[string]roCheck
-
-func init() {
-	plain := []string{
-		"cat", "head", "grep", "egrep", "fgrep", "zgrep", "zcat", "bzcat", "xzcat", "ls", "stat", "file", "wc", "du", "df",
-		"ps", "pgrep", "pidof", "uptime", "free", "uname", "id", "whoami", "groups", "w", "who", "users", "last", "lastb",
-		"printenv", "lsblk", "blkid", "findmnt", "lscpu", "lspci", "lsusb", "lsmod", "lsof", "ss", "netstat", "vmstat",
-		"iostat", "mpstat", "pidstat", "nproc", "arch", "getconf", "pwd", "readlink", "realpath", "basename", "dirname",
-		"namei", "getfacl", "lsattr", "md5sum", "sha1sum", "sha224sum", "sha256sum", "sha384sum", "sha512sum", "cksum",
-		"b2sum", "sum", "strings", "hexdump", "od", "cut", "tr", "column", "nl", "tac", "rev", "diff", "cmp", "comm",
-		"test", "[", "true", "false", "echo", "printf", "which", "whereis", "type", "locate", "nslookup", "dig", "host",
-		"tracepath", "traceroute", "ping", "ping6", "seq", "expr", "jq", "fold", "fmt", "paste", "join", "numfmt",
-		"base64", "lsns", "lsipc", "lslocks", "lslogins", "dmidecode", "tty", "locale", "sestatus", "getenforce",
-		"aa-status", "apparmor_status", "zipinfo", "dpkg-query", "atq", "lvs", "vgs", "pvs", "lvdisplay", "vgdisplay",
-		"pvdisplay", "iptables-save", "ip6tables-save", "cd", "uptime", "nstat", "lsinitramfs", "lshw", "hwinfo",
-		"cal", "ncal", "id", "logname", "getcap", "ldd", "nm", "objdump", "readelf", "sleep",
-	}
-	roCommands = map[string]roCheck{}
-	for _, c := range plain {
-		roCommands[c] = always
-	}
-	roCommands["sleep"] = func(a []string) (bool, string) {
-		n, err := strconv.ParseFloat(strings.TrimRight(firstPos(a), "s"), 64)
-		return okIf(err == nil && n <= 30, "sleep longer than 30 seconds")
-	}
-	roCommands["ldd"] = func(a []string) (bool, string) { return false, "ldd may run the program" }
-	roCommands["tail"] = func(a []string) (bool, string) {
-		return okIf(!hasOpt(a, "fF", "--follow", "--retry"), "tail -f never ends")
-	}
-	roCommands["sort"] = func(a []string) (bool, string) {
-		return okIf(!hasOpt(a, "o", "--output", "--compress-program"), "sort -o writes a file")
-	}
-	roCommands["uniq"] = func(a []string) (bool, string) {
-		return okIf(len(positionals(a, "-f", "-s", "-w")) <= 1, "uniq with two files writes the second")
-	}
-	roCommands["tree"] = func(a []string) (bool, string) { return okIf(!hasOpt(a, "o"), "tree -o writes a file") }
-	roCommands["sar"] = func(a []string) (bool, string) { return okIf(!hasOpt(a, "o"), "sar -o writes a file") }
-	roCommands["lastlog"] = func(a []string) (bool, string) {
-		return okIf(!hasOpt(a, "CS", "--clear", "--set"), "lastlog -C / -S change the log")
-	}
-	roCommands["xxd"] = func(a []string) (bool, string) {
-		return okIf(!hasOpt(a, "r", "-revert") && len(positionals(a, "-s", "-l", "-c", "-g", "-o", "-n")) <= 1, "xxd -r or an output file writes")
-	}
-	roCommands["yq"] = func(a []string) (bool, string) { return okIf(!hasOpt(a, "i", "--inplace"), "yq -i writes the file") }
-	roCommands["getent"] = func(a []string) (bool, string) {
-		db := firstPos(a)
-		return okIf(db != "shadow" && db != "gshadow", "getent "+db+" returns password hashes")
-	}
-	roCommands["env"] = func(a []string) (bool, string) { return okIf(len(a) == 0, "env with arguments runs a program") }
-	roCommands["date"] = func(a []string) (bool, string) {
-		for i := 0; i < len(a); i++ {
-			x := a[i]
-			switch {
-			case strings.HasPrefix(x, "+"), x == "-u", x == "--utc", x == "-R", x == "--rfc-email", strings.HasPrefix(x, "-I"),
-				strings.HasPrefix(x, "--iso-8601"), strings.HasPrefix(x, "--rfc-3339"), strings.HasPrefix(x, "--date="):
-			case x == "-d" || x == "--date" || x == "-r" || x == "--reference":
-				i++
-			default:
-				return false, "date " + x + " may set the clock"
-			}
-		}
-		return true, ""
-	}
-	roCommands["hostname"] = func(a []string) (bool, string) {
-		for _, x := range a {
-			if !strings.HasPrefix(x, "-") || x == "-F" || strings.HasPrefix(x, "--file") || x == "-b" || x == "--boot" {
-				return false, "hostname with a name sets it"
-			}
-		}
-		return true, ""
-	}
-	roCommands["top"] = func(a []string) (bool, string) {
-		return okIf(hasOpt(a, "b", "--batch") && hasOpt(a, "n", "--iterations"), "top needs -b -n 1")
-	}
-	roCommands["dmesg"] = func(a []string) (bool, string) {
-		return okIf(!hasOpt(a, "cCDEnw", "--clear", "--read-clear", "--console-off", "--console-on", "--console-level", "--follow", "--follow-new"), "this dmesg option changes the kernel log")
-	}
-	roCommands["sysctl"] = func(a []string) (bool, string) {
-		if hasOpt(a, "wpf", "--write", "--load", "--system") {
-			return false, "sysctl -w / -p changes kernel settings"
-		}
-		for _, x := range a {
-			if strings.Contains(x, "=") {
-				return false, "sysctl key=value changes kernel settings"
-			}
-		}
-		return true, ""
-	}
-	roCommands["find"] = func(a []string) (bool, string) {
-		for _, x := range a {
-			if oneOf(x, "-delete", "-exec", "-execdir", "-ok", "-okdir", "-fprint", "-fprint0", "-fprintf", "-fls") {
-				return false, "find " + x + " changes files or runs programs"
-			}
-		}
-		return true, ""
-	}
-	roCommands["sed"] = func(a []string) (bool, string) {
-		if hasOpt(a, "i", "--in-place") {
-			return false, "sed -i edits the file"
-		}
-		var scripts []string
-		hasE := false
-		for i := 0; i < len(a); i++ {
-			switch {
-			case a[i] == "-e" || a[i] == "--expression":
-				if i+1 < len(a) {
-					scripts = append(scripts, a[i+1])
-				}
-				hasE = true
-				i++
-			case strings.HasPrefix(a[i], "--expression="):
-				scripts = append(scripts, strings.TrimPrefix(a[i], "--expression="))
-				hasE = true
-			case a[i] == "-f" || a[i] == "--file" || strings.HasPrefix(a[i], "--file="):
-				return false, "sed -f runs a script file"
-			}
-		}
-		if !hasE {
-			if p := positionals(a, "-l", "--line-length"); len(p) > 0 {
-				scripts = append(scripts, p[0])
-			}
-		}
-		for _, s := range scripts {
-			if !sedScriptReadOnly(s) {
-				return false, "the sed script writes files or runs commands"
-			}
-		}
-		return true, ""
-	}
-	awk := func(a []string) (bool, string) {
-		if hasOpt(a, "fi", "--file", "--include", "--load", "--exec") {
-			return false, "awk -f / -i runs other code"
-		}
-		prog := firstPos(a, "-F", "-v", "--field-separator", "--assign")
-		for _, bad := range []string{"system", "getline", "|", ">", "close", "fflush"} {
-			if strings.Contains(prog, bad) {
-				return false, "the awk program may write files or run commands"
-			}
-		}
-		return true, ""
-	}
-	roCommands["awk"], roCommands["gawk"], roCommands["mawk"], roCommands["nawk"] = awk, awk, awk, awk
-	roCommands["tar"] = func(a []string) (bool, string) {
-		if len(a) == 0 {
-			return false, "tar without a mode"
-		}
-		mode := a[0]
-		list := hasOpt(a, "", "--list") || (!strings.HasPrefix(mode, "--") && strings.Contains(mode, "t"))
-		bad := hasOpt(a, "", "--create", "--extract", "--get", "--append", "--update", "--concatenate", "--catenate", "--delete", "--to-command", "--use-compress-program", "--checkpoint-action", "--info-script", "--new-volume-script") ||
-			(!strings.HasPrefix(mode, "--") && strings.ContainsAny(mode, "cxruAI"))
-		return okIf(list && !bad, "only tar -t (list) is read-only")
-	}
-	roCommands["unzip"] = func(a []string) (bool, string) {
-		return okIf(hasOpt(a, "lvZtp") && !hasOpt(a, "d"), "only unzip -l / -v / -t / -p is read-only")
-	}
-	roCommands["command"] = func(a []string) (bool, string) {
-		return okIf(len(a) > 0 && (a[0] == "-v" || a[0] == "-V"), "command runs a program")
-	}
-	roCommands["ip"] = func(a []string) (bool, string) {
-		p := positionals(a, "-n", "-netns", "-f", "-family", "-c", "-color", "-rc", "-rcvbuf", "-l", "-loops")
-		if len(p) == 0 {
-			return false, "ip needs an object"
-		}
-		obj := p[0]
-		if !oneOf(obj, "a", "addr", "address", "l", "link", "r", "ro", "route", "rule", "n", "neigh", "neighbor", "neighbour", "maddr", "maddress", "mroute", "tunnel", "netconf", "ntable", "tcp_metrics", "token", "macsec", "-V") {
-			return false, "ip " + obj + " is not a read-only object"
-		}
-		if len(p) > 1 && !oneOf(p[1], "show", "sh", "s", "list", "lst", "ls", "l", "get", "dev") && !(obj == "route" || obj == "r" || obj == "ro") {
-			return false, "ip " + obj + " " + p[1] + " may change the network"
-		}
-		if len(p) > 1 && (obj == "route" || obj == "r" || obj == "ro") && !oneOf(p[1], "show", "sh", "s", "list", "lst", "ls", "l", "get", "table") {
-			return false, "ip route " + p[1] + " may change routes"
-		}
-		return true, ""
-	}
-	roCommands["systemctl"] = subcommand(true, "status", "show", "cat", "list-units", "list-unit-files", "list-timers", "list-sockets",
-		"list-dependencies", "list-jobs", "list-machines", "list-automounts", "list-paths", "is-active", "is-enabled", "is-failed", "is-system-running",
-		"get-default", "show-environment", "help")
-	roCommands["service"] = func(a []string) (bool, string) {
-		if len(a) == 1 && a[0] == "--status-all" {
-			return true, ""
-		}
-		return okIf(len(a) == 2 && a[1] == "status", "only service <name> status is read-only")
-	}
-	roCommands["journalctl"] = func(a []string) (bool, string) {
-		return okIf(!hasOpt(a, "f", "--follow", "--vacuum-size", "--vacuum-time", "--vacuum-files", "--rotate", "--flush", "--sync",
-			"--relinquish-var", "--smart-relinquish-var", "--setup-keys", "--update-catalog"), "this journalctl option changes the journal or never ends")
-	}
-	roCommands["dpkg"] = func(a []string) (bool, string) {
-		if len(a) == 0 {
-			return false, "dpkg needs an action"
-		}
-		return okIf(oneOf(a[0], "-l", "--list", "-L", "--listfiles", "-s", "--status", "-S", "--search", "-p", "--print-avail",
-			"--get-selections", "--print-architecture", "--print-foreign-architectures", "--audit", "-C", "--verify", "-V", "--compare-versions"),
-			"dpkg "+a[0]+" may change packages")
-	}
-	roCommands["rpm"] = func(a []string) (bool, string) {
-		if len(a) == 0 {
-			return false, "rpm needs a mode"
-		}
-		m := a[0]
-		ok := strings.HasPrefix(m, "-q") || m == "--query" || m == "-V" || m == "--verify" || strings.HasPrefix(m, "-V")
-		bad := hasOpt(a, "eiUF", "--erase", "--install", "--upgrade", "--freshen", "--import", "--rebuilddb", "--initdb", "--setperms", "--setugids", "--restore", "--delsign", "--addsign", "--resign")
-		if strings.HasPrefix(m, "-q") || strings.HasPrefix(m, "-V") {
-			bad = hasOpt(a[1:], "eiUF", "--erase", "--install", "--upgrade", "--freshen", "--import", "--rebuilddb", "--initdb", "--setperms", "--setugids", "--restore")
-		}
-		return okIf(ok && !bad, "only rpm -q / -V is read-only")
-	}
-	roCommands["apt"] = subcommand(false, "list", "show", "policy", "search", "depends", "rdepends", "showsrc", "changelog")
-	roCommands["apt-cache"] = subcommand(false, "policy", "show", "showpkg", "showsrc", "search", "depends", "rdepends", "madison", "stats", "pkgnames", "unmet", "dotty")
-	roCommands["apt-mark"] = subcommand(false, "showmanual", "showauto", "showhold")
-	dnf := subcommand(false, "list", "info", "search", "repolist", "repoinfo", "provides", "whatprovides", "deplist", "repoquery", "check-update", "updateinfo", "history")
-	roCommands["yum"] = func(a []string) (bool, string) {
-		p := positionals(a)
-		if len(p) > 1 && p[0] == "history" && !oneOf(p[1], "list", "info", "summary", "package-list") {
-			return false, "yum history " + p[1] + " changes packages"
-		}
-		return dnf(a)
-	}
-	roCommands["dnf"] = roCommands["yum"]
-	roCommands["apk"] = subcommand(false, "info", "list", "search", "policy", "version", "stats", "dot")
-	roCommands["pacman"] = func(a []string) (bool, string) {
-		if len(a) == 0 {
-			return false, "pacman needs an operation"
-		}
-		m := a[0]
-		return okIf(strings.HasPrefix(m, "-Q") || m == "--query" || oneOf(m, "-Ss", "-Si", "-Sl", "-Sii"), "only pacman -Q / -Ss / -Si is read-only")
-	}
-	roCommands["zypper"] = subcommand(false, "search", "se", "info", "if", "lr", "repos", "list-updates", "lu", "patches", "pch", "packages", "pa", "products", "pd", "patterns", "pt", "list-patches", "lp")
-	roCommands["snap"] = subcommand(false, "list", "info", "services", "version", "changes", "connections", "find")
-	roCommands["flatpak"] = subcommand(false, "list", "info", "remotes", "history", "remote-ls", "search")
-	container := func(a []string) (bool, string) {
-		if hasOpt(a, "", "--follow") || (hasOpt(a, "f") && oneOf(firstPos(a), "logs")) {
-			return false, "following logs never ends"
-		}
-		p := positionals(a, "-H", "--host", "--context", "-c", "--config", "--log-level", "-l", "--tail", "-n", "--since", "--until", "--format", "--filter", "-f")
-		if len(p) == 0 {
-			return false, "a subcommand is required"
-		}
-		sub := p[0]
-		switch sub {
-		case "ps", "images", "inspect", "logs", "version", "info", "top", "port", "diff", "history", "search":
-			return true, ""
-		case "stats":
-			return okIf(hasOpt(a, "", "--no-stream"), "stats needs --no-stream")
-		case "image", "network", "volume", "container", "system", "compose", "context", "node", "service", "stack", "plugin", "secret", "config":
-			if len(p) < 2 {
-				return false, "a subcommand is required"
-			}
-			if sub == "secret" {
-				return false, "secrets are not read by the assistant"
-			}
-			if sub == "compose" && oneOf(p[1], "ps", "logs", "config", "ls", "images", "top", "version", "port") {
-				return true, ""
-			}
-			if sub == "system" && oneOf(p[1], "df", "info", "events") {
-				return okIf(p[1] != "events", "events never ends")
-			}
-			return okIf(oneOf(p[1], "ls", "list", "inspect", "history", "ps", "logs", "top", "port", "diff"), sub+" "+p[1]+" may change containers")
-		}
-		return false, sub + " may change containers"
-	}
-	roCommands["docker"], roCommands["podman"], roCommands["nerdctl"] = container, container, container
-	roCommands["kubectl"] = func(a []string) (bool, string) {
-		if hasOpt(a, "f", "--follow", "--watch", "-w") && oneOf(firstPos(a), "logs", "get") {
-			return false, "following never ends"
-		}
-		p := positionals(a, "-n", "--namespace", "--context", "--kubeconfig", "-o", "--output", "-l", "--selector", "-c", "--container", "--tail", "--since", "--cluster", "--user")
-		if len(p) == 0 {
-			return false, "a subcommand is required"
-		}
-		for _, x := range p {
-			if strings.HasPrefix(strings.ToLower(x), "secret") {
-				return false, "secrets are not read by the assistant"
-			}
-		}
-		switch p[0] {
-		case "get", "describe", "logs", "top", "version", "cluster-info", "api-resources", "api-versions", "explain", "events":
-			return true, ""
-		case "auth":
-			return okIf(len(p) > 1 && p[1] == "can-i", "only kubectl auth can-i is read-only")
-		case "config":
-			return okIf(len(p) > 1 && oneOf(p[1], "get-contexts", "current-context", "get-clusters"), "kubectl config "+strings.Join(p[1:], " ")+" is not read-only")
-		}
-		return false, "kubectl " + p[0] + " may change the cluster"
-	}
-	roCommands["git"] = func(a []string) (bool, string) {
-		if hasOpt(a, "c", "--exec-path", "--config-env", "--output", "--ext-diff", "--upload-pack", "--receive-pack") {
-			return false, "this git option may run programs or write files"
-		}
-		p := positionals(a, "-C", "--git-dir", "--work-tree", "--namespace")
-		if len(p) == 0 {
-			return false, "a subcommand is required"
-		}
-		switch p[0] {
-		case "status", "log", "diff", "show", "rev-parse", "describe", "ls-files", "ls-tree", "blame", "shortlog", "cat-file", "rev-list", "grep", "whatchanged", "ls-remote":
-			return true, ""
-		case "branch":
-			return okIf(len(p) == 1 && !hasOpt(a, "dDmMcC", "--delete", "--move", "--copy", "--set-upstream-to", "--unset-upstream", "--edit-description"), "git branch with a name changes branches")
-		case "tag":
-			return okIf(len(p) == 1 || hasOpt(a, "l", "--list"), "git tag with a name creates a tag")
-		case "remote":
-			return okIf(len(p) == 1 || oneOf(p[1], "show", "get-url"), "git remote "+strings.Join(p[1:], " ")+" changes remotes")
-		case "reflog":
-			return okIf(len(p) == 1 || p[1] == "show", "git reflog "+p[1]+" changes the reflog")
-		case "config":
-			return okIf(hasOpt(a, "l", "--get", "--get-all", "--list", "--get-regexp"), "git config without --get changes settings")
-		case "stash":
-			return okIf(len(p) > 1 && oneOf(p[1], "list", "show"), "git stash changes the work tree")
-		}
-		return false, "git " + p[0] + " may change the repository"
-	}
-	roCommands["crontab"] = func(a []string) (bool, string) {
-		return okIf(hasOpt(a, "l") && !hasOpt(a, "re"), "only crontab -l is read-only")
-	}
-	ipt := func(a []string) (bool, string) {
-		if hasOpt(a, "ADIRFZNXPE", "--append", "--delete", "--insert", "--replace", "--flush", "--zero", "--new-chain", "--delete-chain", "--policy", "--rename-chain") {
-			return false, "this iptables option changes the firewall"
-		}
-		return okIf(hasOpt(a, "LS", "--list", "--list-rules"), "only iptables -L / -S is read-only")
-	}
-	roCommands["iptables"], roCommands["ip6tables"] = ipt, ipt
-	roCommands["iptables-save"] = func(a []string) (bool, string) {
-		return okIf(!hasOpt(a, "f", "--file"), "iptables-save -f writes a file")
-	}
-	roCommands["ip6tables-save"] = roCommands["iptables-save"]
-	roCommands["nft"] = func(a []string) (bool, string) {
-		return okIf(firstPos(a, "-f", "--file", "-I", "--includepath") == "list" && !hasOpt(a, "f", "--file"), "only nft list is read-only")
-	}
-	roCommands["firewall-cmd"] = func(a []string) (bool, string) {
-		if len(a) == 0 {
-			return false, "firewall-cmd needs an option"
-		}
-		for _, x := range a {
-			if !(strings.HasPrefix(x, "--list-") || strings.HasPrefix(x, "--get-") || strings.HasPrefix(x, "--query-") || strings.HasPrefix(x, "--info-") ||
-				x == "--state" || strings.HasPrefix(x, "--zone=") || x == "--permanent") {
-				return false, "firewall-cmd " + x + " may change the firewall"
-			}
-		}
-		return true, ""
-	}
-	roCommands["ufw"] = func(a []string) (bool, string) {
-		p := positionals(a)
-		return okIf(len(p) > 0 && (p[0] == "status" || p[0] == "show" || (p[0] == "app" && len(p) > 1 && oneOf(p[1], "list", "info"))), "only ufw status / show is read-only")
-	}
-	roCommands["hostnamectl"] = subcommand(true, "status")
-	roCommands["timedatectl"] = subcommand(true, "status", "show", "timesync-status", "show-timesync", "list-timezones")
-	roCommands["localectl"] = subcommand(true, "status", "list-locales", "list-keymaps", "list-x11-keymap-models", "list-x11-keymap-layouts")
-	roCommands["loginctl"] = subcommand(true, "list-sessions", "list-users", "list-seats", "show-session", "show-user", "show-seat", "session-status", "user-status", "seat-status")
-	roCommands["networkctl"] = subcommand(true, "list", "status", "lldp", "label")
-	roCommands["resolvectl"] = subcommand(true, "status", "query", "statistics", "show-cache", "show-server-state")
-	roCommands["systemd-analyze"] = subcommand(true, "time", "blame", "critical-chain", "security", "calendar", "timespan", "timestamp", "verify", "unit-paths")
-	roCommands["mount"] = func(a []string) (bool, string) {
-		return okIf(len(positionals(a, "-t")) == 0 && !hasOpt(a, "aoBMrwR", "--all", "--options", "--bind", "--move", "--rbind"), "mount with a device mounts it")
-	}
-	roCommands["curl"] = func(a []string) (bool, string) {
-		// Fetching a URL is network egress: the model can put file contents into the query
-		// string after reading them. It needs an approval (or an automatic-mode pattern).
-		return false, "network requests are a change, not a read"
-	}
-	roCommands["openssl"] = func(a []string) (bool, string) {
-		sub := ""
-		if len(a) > 0 {
-			sub = a[0]
-		}
-		if hasOpt(a, "", "-out", "-keyout", "-signkey", "-passout") || oneOf("-out", a...) || oneOf("-keyout", a...) {
-			return false, "openssl -out writes a file"
-		}
-		switch sub {
-		case "s_client", "x509", "version", "ciphers", "verify", "crl", "list", "s_time":
-			return true, ""
-		case "req":
-			return okIf(oneOf("-noout", a...) && !oneOf("-new", a...) && !oneOf("-newkey", a...), "only openssl req -noout is read-only")
-		}
-		return false, "openssl " + sub + " is not read-only (or prints private keys)"
-	}
-	roCommands["mdadm"] = func(a []string) (bool, string) {
-		for _, x := range a {
-			if strings.HasPrefix(x, "-") && !oneOf(x, "--detail", "-D", "--examine", "-E", "--query", "-Q", "--detail-platform", "--scan", "-s", "--brief", "-b", "--verbose", "-v") {
-				return false, "mdadm " + x + " may change arrays"
-			}
-		}
-		return okIf(hasOpt(a, "DEQ", "--detail", "--examine", "--query", "--detail-platform"), "only mdadm --detail / --examine is read-only")
-	}
-	roCommands["smartctl"] = func(a []string) (bool, string) {
-		return okIf(!hasOpt(a, "tsoXS", "--test", "--smart", "--offlineauto", "--saveauto", "--set", "--abort"), "this smartctl option changes the drive")
-	}
-	roCommands["nvme"] = subcommand(false, "list", "smart-log", "id-ctrl", "id-ns", "error-log", "list-subsys", "list-ns", "fw-log")
-	roCommands["zpool"] = subcommand(false, "status", "list", "iostat", "get", "history")
-	roCommands["zfs"] = subcommand(false, "list", "get")
-	partList := func(a []string) (bool, string) {
-		return okIf((hasOpt(a, "l", "--list", "--print", "--list-free", "--dump", "--show-size") || oneOf("print", a...)) &&
-			!hasOpt(a, "", "--delete", "--zap", "--zap-all", "--new", "--write") && !oneOf("rm", a...) && !oneOf("mkpart", a...), "only listing partitions is read-only")
-	}
-	roCommands["fdisk"], roCommands["sfdisk"], roCommands["parted"], roCommands["gdisk"], roCommands["sgdisk"] = partList, partList, partList, partList, partList
-}
-
 // sedScriptReadOnly accepts sed scripts made of addresses, s/// with harmless flags and
 // the printing / flow commands; w, W, e, r, R (files and commands) are refused.
 func sedScriptReadOnly(s string) bool {
 	rs := []rune(s)
-	allowed := "0123456789,$!pdqQnNgGhHxlz=;{}~+ \t\n"
+	// part moves behind the delimiter that ends a regex or a replacement. In brackets the
+	// delimiter is an ordinary character: s/[/]/x/ has the regex [/].
+	part := func(i int, d rune, regex bool) int {
+		for ; i < len(rs) && rs[i] != d; i++ {
+			switch {
+			case rs[i] == '\\':
+				i++
+			case regex && rs[i] == '[':
+				if i = sedBracketEnd(rs, i); i < 0 {
+					return -1
+				}
+			}
+		}
+		if i >= len(rs) {
+			return -1
+		}
+		return i + 1
+	}
+	allowed := "0123456789,$!pPdDqQnNgGhHxlz=;{}~+ \t\n"
 	for i := 0; i < len(rs); i++ {
 		c := rs[i]
 		switch {
@@ -523,14 +115,10 @@ func sedScriptReadOnly(s string) bool {
 				i++
 				d = rs[i]
 			}
-			i++
-			for i < len(rs) && rs[i] != d {
-				if rs[i] == '\\' {
-					i++
-				}
-				i++
+			if strings.ContainsRune("[]\\\n", d) {
+				return false
 			}
-			if i >= len(rs) {
+			if i = part(i+1, d, true) - 1; i < 0 {
 				return false
 			}
 			if i+1 < len(rs) && (rs[i+1] == 'I' || rs[i+1] == 'M') {
@@ -541,18 +129,14 @@ func sedScriptReadOnly(s string) bool {
 				return false
 			}
 			d := rs[i+1]
-			i += 2
-			for part := 0; part < 2; part++ {
-				for i < len(rs) && rs[i] != d {
-					if rs[i] == '\\' {
-						i++
-					}
-					i++
-				}
-				if i >= len(rs) {
-					return false
-				}
-				i++
+			if strings.ContainsRune("[]\\\n", d) {
+				return false
+			}
+			if i = part(i+2, d, c == 's'); i < 0 {
+				return false
+			}
+			if i = part(i, d, false); i < 0 {
+				return false
 			}
 			for i < len(rs) && strings.ContainsRune("gpiIm0123456789", rs[i]) {
 				i++
@@ -564,6 +148,33 @@ func sedScriptReadOnly(s string) bool {
 		}
 	}
 	return true
+}
+
+// sedBracketEnd returns the place of the ] that closes the bracket expression at i, -1 when
+// there is none or when programs disagree about it ([\] is closed for some, open for others).
+func sedBracketEnd(rs []rune, i int) int {
+	i++
+	if i < len(rs) && rs[i] == '^' {
+		i++
+	}
+	if i < len(rs) && rs[i] == ']' {
+		i++
+	}
+	for ; i < len(rs); i++ {
+		switch {
+		case rs[i] == ']':
+			return i
+		case rs[i] == '\\' && i+1 < len(rs) && rs[i+1] == ']':
+			return -1
+		case rs[i] == '[' && i+1 < len(rs) && strings.ContainsRune(":.=", rs[i+1]):
+			end := strings.Index(string(rs[i+2:]), string(rs[i+1])+"]")
+			if end < 0 {
+				return -1
+			}
+			i += 2 + len([]rune(string(rs[i+2:])[:end])) + 1
+		}
+	}
+	return -1
 }
 
 // ─── sensitive files ─────────────────────────────────
@@ -581,6 +192,7 @@ var aiReadDenyDefaults = []pathRule{
 	{"/etc/shadow*", false, "password hashes"},
 	{"/etc/gshadow*", false, "password hashes"},
 	{"/etc/security/opasswd", false, "password hashes"},
+	{"/var/backups/*shadow*", false, "password hashes"},
 	{"shadow", true, "password hashes"},
 	{"gshadow", true, "password hashes"},
 	{"id_rsa*", true, "SSH private key"},
@@ -592,7 +204,20 @@ var aiReadDenyDefaults = []pathRule{
 	{"/etc/ssl/private/**", false, "TLS private keys"},
 	{"/etc/pki/tls/private/**", false, "TLS private keys"},
 	{"*.key", true, "private key file"},
+	{"privkey*.pem", true, "TLS private key"},
+	{"*.keytab", true, "Kerberos keys"},
+	{"/etc/wireguard/**", false, "VPN keys"},
+	{"/etc/NetworkManager/system-connections/**", false, "network passwords"},
+	{"/etc/kubernetes/*.conf", false, "cluster credentials"},
+	{"/run/secrets/**", false, "container secrets"},
+	{"/var/run/secrets/**", false, "container secrets"},
 	{"/proc/*/environ", false, "process environment (may hold secrets)"},
+	{"/proc/*/mem", false, "process memory"},
+	{"/proc/*/map_files/*", false, "process memory"},
+	{"/proc/*/fd/*", false, "a link that hides which file is read"},
+	{"/proc/*/cwd/*", false, "a link that hides which file is read"},
+	{"/proc/kcore", false, "kernel memory"},
+	{"/dev/**", false, "a device, not a file"},
 	{"**/.aws/credentials", false, "cloud credentials"},
 	{".aws", true, "cloud credentials"},
 	{"**/.config/gcloud/**", false, "cloud credentials"},
@@ -618,8 +243,68 @@ var aiReadDenyDefaults = []pathRule{
 	{"**/config/database.yml", false, "database credentials"},
 }
 
+// aiReadRules are the built-in rules and the administrator's patterns.
+func aiReadRules() []pathRule {
+	rules := append([]pathRule{}, aiReadDenyDefaults...)
+	for _, x := range splitPatterns(getSetting("ai_read_deny_paths")) {
+		rules = append(rules, pathRule{x, !strings.Contains(x, "/"), "blocked by the administrator"})
+	}
+	return rules
+}
+
+// aiProcRoots returns other names of a path below /proc: /proc/self/root/etc/shadow is
+// /etc/shadow, and /proc/self/r*/etc/shadow may be.
+func aiProcRoots(p string) []string {
+	parts := strings.Split(p, "/")[1:]
+	if len(parts) < 3 || !globMatch(parts[0], "proc", false) && !(hasGlob(parts[0]) && globsOverlap(parts[0], "proc", false)) {
+		return nil
+	}
+	var out []string
+	for i := 2; i < len(parts); i++ {
+		if parts[i] == "root" || hasGlob(parts[i]) && globsOverlap(parts[i], "root", false) {
+			out = append(out, "/"+strings.Join(parts[i+1:], "/"))
+		}
+	}
+	return out
+}
+
+// aiPathForms returns the paths a word may stand for, without "." and "..". WRM does not know
+// how deep a home folder is, so ~/../../etc/x and ~bin/x are also looked up from the root.
+func aiPathForms(p string) []string {
+	switch {
+	case strings.HasPrefix(p, "/"):
+		p = cleanRemotePath(p)
+		return append([]string{p}, aiProcRoots(p)...)
+	case strings.HasPrefix(p, "~"):
+		user, rest, _ := strings.Cut(p, "/")
+		var out []string
+		climbs := false
+		for _, part := range strings.Split(rest, "/") {
+			switch part {
+			case "", ".":
+			case "..":
+				if len(out) > 0 {
+					out = out[:len(out)-1]
+				} else {
+					climbs = true
+				}
+			default:
+				out = append(out, part)
+			}
+		}
+		rest = strings.Join(out, "/")
+		forms := []string{strings.TrimSuffix(user+"/"+rest, "/")}
+		if climbs || user != "~" {
+			forms = append(forms, aiPathForms("/"+rest)...)
+		}
+		return forms
+	}
+	return []string{p}
+}
+
 // aiReadDenied returns why a path must not be read ("" when it may be read). A path with
-// wildcards is refused when it could expand to a sensitive file.
+// wildcards is refused when it could expand to a sensitive file. Upper and lower case count as
+// the same, as they do on a Mac.
 func aiReadDenied(p string) string {
 	if p == "" {
 		return ""
@@ -627,20 +312,28 @@ func aiReadDenied(p string) string {
 	if reWinPath.MatchString(p) {
 		return aiWinReadDenied(p)
 	}
-	if strings.HasSuffix(p, ".pub") && !hasGlob(p) {
+	if strings.HasSuffix(p, ".pub") && !hasGlob(p) && !strings.HasPrefix(p, "/dev/") {
 		return ""
 	}
-	clean := p
-	if !hasGlob(p) && strings.HasPrefix(p, "/") {
-		clean = cleanRemotePath(p)
+	rules := aiReadRules()
+	for i := range rules {
+		rules[i].Pattern = strings.ToLower(rules[i].Pattern)
+	}
+	for _, clean := range aiPathForms(strings.ToLower(p)) {
+		if why := aiReadDeniedForm(rules, clean); why != "" {
+			return why
+		}
+	}
+	return ""
+}
+
+func aiReadDeniedForm(rules []pathRule, clean string) string {
+	if oneOf(clean, "/dev/null", "/dev/stdin") || strings.HasPrefix(clean, "/dev/shm/") {
+		return ""
 	}
 	base := clean
 	if i := strings.LastIndex(strings.TrimSuffix(clean, "/"), "/"); i >= 0 {
 		base = strings.TrimSuffix(clean, "/")[i+1:]
-	}
-	rules := append([]pathRule{}, aiReadDenyDefaults...)
-	for _, x := range splitPatterns(getSetting("ai_read_deny_paths")) {
-		rules = append(rules, pathRule{x, !strings.Contains(x, "/"), "blocked by the administrator"})
 	}
 	dirGlob := hasGlob(clean[:len(clean)-len(base)])
 	for _, r := range rules {
@@ -712,17 +405,15 @@ func splitPatterns(s string) []string {
 
 // ─── the classifier ──────────────────────────────────
 
-// aiNoContentCommands look at names and metadata, not at file contents, so the
-// sensitive-file rules do not apply to their arguments.
-var aiNoContentCommands = map[string]bool{
-	"ls": true, "stat": true, "du": true, "find": true, "namei": true, "getfacl": true, "lsattr": true, "readlink": true,
-	"realpath": true, "basename": true, "dirname": true, "test": true, "[": true, "file": true, "echo": true, "printf": true,
-	"cd": true, "which": true, "whereis": true, "type": true, "locate": true, "df": true, "getcap": true,
-}
-
 type roVerdict struct {
 	ReadOnly bool
 	Reason   string
+	// Reads: the command cannot change a file it names, whatever its options are; only
+	// something it was called with is not on the list (ls --new-option /boot).
+	Reads bool
+	// Git says why the git commands of the line are not read-only although they are written
+	// like it: what the repository's own configuration would run (ai_readonly_git.go).
+	Git string
 }
 
 // innerCommand unwraps sudo -n, timeout, nice, ionice and xargs to the command they run.
@@ -793,61 +484,159 @@ func innerCommand(words []string) ([]string, string) {
 	return nil, "no command"
 }
 
-// classifySegment classifies one simple command.
-func classifySegment(seg shSegment) roVerdict {
-	for _, r := range seg.Redirs {
-		if r.writes() && r.Target != "/dev/null" {
-			return roVerdict{false, "writes to " + r.Target}
+// roWrappers are the commands that run another command. Only their listed options are
+// accepted here; innerCommand, for the guard of destructive commands, looks behind any.
+var roWrappers = map[string]*roSpec{
+	"sudo":    ro("+first -nH -u: -g: --non-interactive --set-home --user= --group=", roWords, nil),
+	"timeout": ro("+first -v -s: -k: --signal= --kill-after= --preserve-status --foreground --verbose", roWords, nil),
+	"nice":    ro("+first -n: -# --adjustment=", roWords, nil),
+	"ionice":  ro("+first -t -c: -n: --class= --classdata= --ignore", roWords, nil),
+	"xargs": ro("+first -0rtx -n: -L: -P: -s: -d: -I: -E: -a< --null --no-run-if-empty --verbose --exit --max-args= --max-lines=? --max-procs= --max-chars= --delimiter= --arg-file=<",
+		roWords, nil),
+}
+
+var reDuration = regexp.MustCompile(`^[0-9]+(\.[0-9]+)?[smhd]?$`)
+
+// unwrap returns the command behind the wrappers, their names, and the xargs call among them.
+func (st *roState) unwrap(words []roWord) (inner []roWord, wraps []string, xargs *roCall, why string) {
+	for len(words) > 0 {
+		name, trusted := cmdName(words[0].Text)
+		spec := roWrappers[name]
+		if !trusted || spec == nil {
+			return words, wraps, xargs, ""
 		}
-		if !r.writes() && strings.TrimLeft(r.Op, "0123456789") == "<" {
-			if why := aiReadDenied(r.Target); why != "" {
-				return roVerdict{false, r.Target + ": " + why}
+		wraps = append(wraps, name)
+		c, why := spec.parse(words[1:])
+		if why != "" {
+			return nil, nil, nil, name + ": " + why
+		}
+		words = c.Pos
+		switch name {
+		case "sudo":
+			if !c.has("-n", "--non-interactive") {
+				return nil, nil, nil, "use sudo -n (sudo must not wait for a password)"
+			}
+		case "timeout":
+			if len(words) == 0 || !reDuration.MatchString(words[0].Text) {
+				return nil, nil, nil, "timeout needs a duration and a command"
+			}
+			words = words[1:]
+		case "xargs":
+			if xargs != nil {
+				return nil, nil, nil, "xargs inside xargs"
+			}
+			for _, f := range c.Files {
+				if why := st.denied(f); why != "" {
+					return nil, nil, nil, f + ": " + why
+				}
+			}
+			for _, r := range c.vals("-I") {
+				if !oneOf(r, "{}", "%") {
+					return nil, nil, nil, "xargs -I: use {} or %"
+				}
+			}
+			xargs = c
+			if len(words) == 0 {
+				words = []roWord{{Text: "echo", Raw: "echo"}}
 			}
 		}
 	}
-	words := seg.Words
+	return nil, nil, nil, "no command"
+}
+
+// words returns the segment's words with what the parser noted about them. A segment built
+// from words alone (the guard of destructive commands) counts every wildcard as unquoted.
+func (s shSegment) words() []roWord {
+	out := make([]roWord, len(s.Words))
+	for i, w := range s.Words {
+		out[i] = roWord{Text: w, Raw: w, Wild: w != "" && strings.Contains("*?[", w[:1])}
+		if len(s.Raw) == len(s.Words) && len(s.Wild) == len(s.Words) {
+			out[i].Raw, out[i].Wild = s.Raw[i], s.Wild[i]
+		}
+	}
+	return out
+}
+
+// classifySegment classifies one simple command on its own.
+func classifySegment(seg shSegment) roVerdict { return newROState().segment(seg) }
+
+var (
+	reLocaleVar = regexp.MustCompile(`^(LC_[A-Z]+|LANG|LANGUAGE|TZ|COLUMNS|LINES|TERM|NO_COLOR|SYSTEMD_COLORS)=[A-Za-z0-9][A-Za-z0-9_.@:/+,-]*$`)
+	rePagerVar  = regexp.MustCompile(`^(PAGER|SYSTEMD_PAGER|GIT_PAGER)=(cat)?$`)
+)
+
+// segment classifies one simple command at its place in the command line.
+func (st *roState) segment(seg shSegment) roVerdict {
+	st.redirs = seg.Redirs
+	for _, r := range seg.Redirs {
+		if r.writes() && r.Target != "/dev/null" {
+			return roVerdict{Reason: "writes to " + r.Target}
+		}
+		if !r.writes() && strings.TrimLeft(r.Op, "0123456789") == "<" {
+			if why := st.denied(r.Target); why != "" {
+				return roVerdict{Reason: r.Target + ": " + why}
+			}
+		}
+	}
+	words := seg.words()
 	if len(words) == 0 {
-		return roVerdict{true, ""}
+		return roVerdict{ReadOnly: true}
 	}
 	// LC_ALL=C cmd: harmless locale settings only
-	for len(words) > 0 && strings.Contains(words[0], "=") && !strings.HasPrefix(words[0], "=") {
-		k := words[0][:strings.Index(words[0], "=")]
-		if !oneOf(k, "LC_ALL", "LANG", "LANGUAGE", "TZ", "COLUMNS", "SYSTEMD_PAGER", "PAGER", "SYSTEMD_COLORS") || (k == "PAGER" || k == "SYSTEMD_PAGER") && words[0] != k+"=" && words[0] != k+"=cat" {
-			return roVerdict{false, "setting " + k + " may change what runs"}
+	for len(words) > 0 && strings.Contains(words[0].Text, "=") && !strings.HasPrefix(words[0].Text, "=") {
+		// ".." leads the lookup of translations out of its folder
+		if v := words[0].Text; !rePagerVar.MatchString(v) && (!reLocaleVar.MatchString(v) || strings.Contains(v, "..")) {
+			return roVerdict{Reason: "setting " + v[:strings.Index(v, "=")] + " may change what runs"}
 		}
 		words = words[1:]
 	}
-	inner, why := innerCommand(words)
-	if inner == nil {
-		return roVerdict{false, why}
+	if len(words) == 0 {
+		return roVerdict{ReadOnly: true}
 	}
-	if len(inner) == 0 {
-		return roVerdict{true, ""}
+	inner, wraps, xargs, why := st.unwrap(words)
+	if why != "" {
+		return roVerdict{Reason: why}
 	}
-	name, trusted := cmdName(inner[0])
+	name, trusted := cmdName(inner[0].Text)
 	if !trusted {
-		return roVerdict{false, inner[0] + " is not a standard command"}
+		return roVerdict{Reason: inner[0].Text + " is not a standard command"}
 	}
-	check, ok := roCommands[name]
-	if !ok {
-		return roVerdict{false, name + " is not a known read-only command"}
+	spec := roCommands[name]
+	if spec == nil {
+		return roVerdict{Reason: name + " is not a known read-only command"}
 	}
-	if ok, why := check(inner[1:]); !ok {
-		return roVerdict{false, why}
+	args := inner[1:]
+	if xargs != nil {
+		why = st.fedByXargs(name, spec, xargs, args)
 	}
-	if aiNoContentCommands[name] {
-		return roVerdict{true, ""}
+	if why == "" {
+		why = st.run(spec, args)
 	}
-	for _, a := range aiPathOperands(name, inner[1:]) {
-		v := a
-		if i := strings.Index(a, "="); strings.HasPrefix(a, "-") && i > 0 {
-			v = a[i+1:]
+	switch {
+	case why != "":
+	case name == "git" && (oneOf("sudo", wraps...) || xargs != nil):
+		why = "a repository can name programs for git to run; behind sudo or xargs WRM cannot check that"
+	case name == "cd" && len(wraps) > 0:
+		why = "cd works only on its own"
+	case name == "cd":
+		to := ""
+		if c, _ := spec.parse(args); c != nil {
+			to = c.pos(0)
 		}
-		if why := aiReadDenied(v); why != "" {
-			return roVerdict{false, v + ": " + why}
-		}
+		why = st.chdir(to, st.sure)
 	}
-	return roVerdict{true, ""}
+	if why == "" {
+		return roVerdict{ReadOnly: true}
+	}
+	reads := !spec.writes
+	for _, a := range args {
+		v := a.Text
+		if i := strings.Index(v, "="); strings.HasPrefix(v, "-") && i > 0 {
+			v = v[i+1:]
+		}
+		reads = reads && st.denied(v) == ""
+	}
+	return roVerdict{Reason: name + ": " + why, Reads: reads}
 }
 
 // aiPathOperands drops the arguments that are patterns or programs, not files: grep's
@@ -1021,34 +810,39 @@ func aiWritePathOperands(name string, args []string) []string {
 // classifyReadOnly classifies a whole command line.
 func classifyReadOnly(cmd string) roVerdict {
 	if strings.TrimSpace(cmd) == "" {
-		return roVerdict{false, "empty command"}
+		return roVerdict{Reason: "empty command"}
 	}
 	if len(cmd) > 4000 {
-		return roVerdict{false, "command too long"}
+		return roVerdict{Reason: "command too long"}
 	}
 	p := shParse(cmd)
 	switch {
 	case p.Err != "":
-		return roVerdict{false, "cannot parse: " + p.Err}
+		return roVerdict{Reason: "cannot parse: " + p.Err}
 	case p.Subst:
-		return roVerdict{false, "command substitution hides what runs"}
+		return roVerdict{Reason: "command substitution hides what runs"}
 	case p.Heredoc:
-		return roVerdict{false, "here-documents are not read-only"}
+		return roVerdict{Reason: "here-documents are not read-only"}
 	case p.Group:
-		return roVerdict{false, "subshells and groups are not read-only"}
+		return roVerdict{Reason: "subshells and groups are not read-only"}
 	case p.Background:
-		return roVerdict{false, "background jobs are not allowed"}
+		return roVerdict{Reason: "background jobs are not allowed"}
 	case p.Vars:
-		return roVerdict{false, "variables hide which files are read"}
+		return roVerdict{Reason: "variables hide which files are read"}
 	case p.Brace:
-		return roVerdict{false, "brace expansion hides which files are read"}
+		return roVerdict{Reason: "brace expansion hides which files are read"}
 	}
-	for _, s := range p.Segs {
-		if v := classifySegment(s); !v.ReadOnly {
+	st := newROState()
+	for i, s := range p.Segs {
+		st.at(p.Segs, i)
+		if v := st.segment(s); !v.ReadOnly {
 			return v
 		}
 	}
-	return roVerdict{true, ""}
+	if _, why := aiGitProbe(p.Segs); why != "" {
+		return roVerdict{Reason: why}
+	}
+	return roVerdict{ReadOnly: true}
 }
 
 func (v roVerdict) String() string {

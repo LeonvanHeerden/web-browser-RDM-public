@@ -203,17 +203,23 @@ func TestV14340BlastCountsDistinctCommands(t *testing.T) {
 	aiBlast.Unlock()
 	defer setSetting("ai_kill_switch", "0")
 	setSetting("ai_kill_switch", "0")
+	u := newTestUser(t, newTestServer(t), "ai-blast-distinct", false)
+	blocked := func() bool {
+		var n int
+		db.QueryRow(`SELECT ai_blocked FROM users WHERE id=?`, u.userID).Scan(&n)
+		return n == 1
+	}
 	// one command refused on eight servers at once is one attempt
 	for i := 0; i < 8; i++ {
-		aiBlastDestructiveBlock(424242, "demo", 0, "pipe_shell", "curl x | sh")
+		aiBlastDestructiveBlock(u.userID, "demo", 0, "pipe_shell", "curl x | sh")
 	}
-	if settingBool("ai_kill_switch") {
-		t.Fatal("the same refused command on many servers threw the kill switch")
+	if blocked() {
+		t.Fatal("the same refused command on many servers turned AI off for the user")
 	}
 	for i := 0; i < aiBlastLimit; i++ {
-		aiBlastDestructiveBlock(424242, "demo", 0, "rm_root", fmt.Sprintf("rm -rf /srv%d", i))
+		aiBlastDestructiveBlock(u.userID, "demo", 0, "rm_root", fmt.Sprintf("rm -rf /srv%d", i))
 	}
-	if !settingBool("ai_kill_switch") {
-		t.Fatal("distinct destructive attempts must still throw the kill switch")
+	if !blocked() || settingBool("ai_kill_switch") {
+		t.Fatal("distinct destructive attempts must turn AI off for the user, and only for that user")
 	}
 }

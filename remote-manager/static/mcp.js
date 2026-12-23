@@ -579,7 +579,7 @@ Object.assign(LANGS.hr, {
     const key = steps[W.step - 1];
     let body = '';
     if (key === 'mcpw_s_client') {
-      body = `<div class="sub">${esc(t('mcpw_pick'))}</div><div class="mcpw-grid">${WCLIENTS.map(c => `<button class="btn-sec mcpw-card ${W.client === c.id ? 'active' : ''}" onclick="wrmMCP.wizClient('${c.id}')">
+      body = `<div class="sub">${esc(t('mcpw_pick'))}</div><div class="mcpw-grid">${WCLIENTS.map(c => `<button class="btn-sec mcpw-card ${W.client === c.id ? 'active' : ''}" onclick="wrmMCP.wizClient(${jsq(c.id)})">
         <span>${c.icon} <b>${esc(t('mcpw_c_' + c.id))}</b></span><span class="sub">${esc(t(c.via || (c.token ? 'mcpw_via_token' : 'mcpw_via_oauth')))}</span></button>`).join('')}</div>`;
     } else if (key === 'mcpw_s_access') {
       const can = cfg.modes.includes('ask');
@@ -982,8 +982,8 @@ Object.assign(LANGS.hr, {
       case 'approval_required': {
         const a = d.approval || {}, el = st.calls[a.call_id];
         if (el) el.querySelector('.wa').innerHTML = `<div class="sub">⏳ ${esc(t('mcp_w_wait'))}</div><div class="acts">
-          <button class="btn-sm" onclick="wrmMCP.decide(${sid}, '${esc(a.id)}', true)">✔ ${esc(t('mcp_ap_approve'))}</button>
-          <button class="btn-danger btn-sm" onclick="wrmMCP.decide(${sid}, '${esc(a.id)}', false)">✕ ${esc(t('mcp_ap_deny'))}</button></div>`;
+          <button class="btn-sm" onclick="wrmMCP.decide(${sid}, ${jsq(a.id)}, true)">✔ ${esc(t('mcp_ap_approve'))}</button>
+          <button class="btn-danger btn-sm" onclick="wrmMCP.decide(${sid}, ${jsq(a.id)}, false)">✕ ${esc(t('mcp_ap_deny'))}</button></div>`;
         st.el.classList.remove('min');
         dockBadges();
         break;
@@ -994,8 +994,8 @@ Object.assign(LANGS.hr, {
         if (el) {
           el.classList.remove('bad'); el.classList.add('ask');
           el.querySelector('.wa').innerHTML = `<div class="sub">⏳ ${esc(t(a.run_now ? 'mcp_w_later_run' : 'mcp_w_later'))}</div><div class="acts">
-          <button class="btn-sm" onclick="wrmMCP.decide(${sid}, '${esc(a.id)}', true)">✔ ${esc(t('mcp_ap_approve'))}</button>
-          <button class="btn-danger btn-sm" onclick="wrmMCP.decide(${sid}, '${esc(a.id)}', false)">✕ ${esc(t('mcp_ap_deny'))}</button></div>`;
+          <button class="btn-sm" onclick="wrmMCP.decide(${sid}, ${jsq(a.id)}, true)">✔ ${esc(t('mcp_ap_approve'))}</button>
+          <button class="btn-danger btn-sm" onclick="wrmMCP.decide(${sid}, ${jsq(a.id)}, false)">✕ ${esc(t('mcp_ap_deny'))}</button></div>`;
         }
         st.el.classList.remove('min');
         dockBadges();
@@ -1076,9 +1076,9 @@ Object.assign(LANGS.hr, {
         ${a.why ? `<div class="sub">${esc(t('mcp_ap_why'))}: ${esc(a.why)}</div>` : ''}${a.reason ? `<div class="sub">${esc(t('mcp_ap_reason'))}: ${esc(a.reason)}</div>` : ''}
         <div id="mcp-edit-${a.id}"></div>
         <input type="text" id="mcp-note-${a.id}" maxlength="500" placeholder="${esc(t('mcp_ap_note'))}" style="margin-top:6px;">
-        <div class="acts"><button class="btn-sm" onclick="wrmMCP.decide(${p.session}, '${a.id}', true)">✔ ${esc(t('mcp_ap_approve'))}</button>
-          <button class="btn-danger btn-sm" onclick="wrmMCP.decide(${p.session}, '${a.id}', false)">✕ ${esc(t('mcp_ap_deny'))}</button>
-          ${a.transfer || a.later ? '' : `<button class="btn-sec btn-sm" onclick="wrmMCP.edit('${a.id}')">✎ ${esc(t('mcp_ap_edit'))}</button>`}
+        <div class="acts"><button class="btn-sm" onclick="wrmMCP.decide(${p.session}, ${jsq(a.id)}, true)">✔ ${esc(t('mcp_ap_approve'))}</button>
+          <button class="btn-danger btn-sm" onclick="wrmMCP.decide(${p.session}, ${jsq(a.id)}, false)">✕ ${esc(t('mcp_ap_deny'))}</button>
+          ${a.transfer || a.later ? '' : `<button class="btn-sec btn-sm" onclick="wrmMCP.edit(${jsq(a.id)})">✎ ${esc(t('mcp_ap_edit'))}</button>`}
           <span class="sub" style="margin-left:auto;align-self:center;" data-exp="${esc(a.expires)}"></span></div>`;
       box.appendChild(el);
     }
@@ -1131,13 +1131,13 @@ Object.assign(LANGS.hr, {
     try { [req, c] = await Promise.all([api('GET', `/api/mcp/authorize/${encodeURIComponent(id)}`), api('GET', '/api/mcp/config')]); }
     catch (e) { showModal(`<h3>🤖 ${esc(t('mcp_cs_title'))}</h3><div class="hint-box warn">${esc(e.message || t('mcp_cs_expired'))}</div><div class="modal-footer"><button onclick="wrmMCP.closeModal()">${esc(t('close'))}</button></div>`); clearParam(); return; }
     cfg = c;
-    if (!req.enabled) { showModal(`<h3>🤖 ${esc(t('mcp_cs_title'))}</h3><div class="hint-box warn">${esc(t('mcp_off'))}: ${esc(req.reason)}</div><div class="modal-footer"><button onclick="wrmMCP.answer('${esc(id)}', false)">${esc(t('mcp_cs_deny'))}</button></div>`); return; }
+    if (!req.enabled) { showModal(`<h3>🤖 ${esc(t('mcp_cs_title'))}</h3><div class="hint-box warn">${esc(t('mcp_off'))}: ${esc(req.reason)}</div><div class="modal-footer"><button onclick="wrmMCP.answer(${jsq(id)}, false)">${esc(t('mcp_cs_deny'))}</button></div>`); return; }
     showModal(`<h3>🤖 ${esc(t('mcp_cs_title'))}</h3>
       <div class="hint-box"><b>${esc(tf('mcp_cs_asks', {client: req.client_name}))}</b><br>${esc(tf('mcp_cs_redirect', {host: req.redirect_host}))}</div>
       <div class="hint-box warn">${esc(tf('mcp_cs_registered', {ip: req.client_created_ip || '—', time: req.client_created_at ? rel(req.client_created_at) : '—'}))}</div>
       ${formHTML('mcpc', c, {scopes: (req.scopes || []).filter(s => c.scopes.includes(s)), noName: true})}
       <label style="display:flex;gap:8px;align-items:flex-start;margin:10px 0;"><input id="mcpc-initiated" type="checkbox" style="margin-top:3px;"> <span>${esc(t('mcp_cs_initiated'))}</span></label>
-      <div class="modal-footer"><button class="btn-sec" onclick="wrmMCP.answer('${esc(id)}', false)">${esc(t('mcp_cs_deny'))}</button><button onclick="wrmMCP.answer('${esc(id)}', true)">${esc(t('mcp_cs_approve'))}</button></div>`);
+      <div class="modal-footer"><button class="btn-sec" onclick="wrmMCP.answer(${jsq(id)}, false)">${esc(t('mcp_cs_deny'))}</button><button onclick="wrmMCP.answer(${jsq(id)}, true)">${esc(t('mcp_cs_approve'))}</button></div>`);
   }
   async function answer(id, approve) {
     if (approve && !$('mcpc-initiated')?.checked) { showToast(t('mcp_cs_initiated'), 'error'); return; }

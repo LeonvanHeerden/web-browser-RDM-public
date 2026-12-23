@@ -7350,29 +7350,61 @@ Object.assign(LANGS.hr, {
   ux_sp_minsize: "Minimalna veličina",
 });
 Object.assign(LANGS.en, {
-  terminal_clipboard_write: 'Terminal clipboard write (OSC 52)',
-  terminal_clipboard_write_d: 'Remote programs may set your browser clipboard with OSC 52. Off by default; when on, a remote program can overwrite the clipboard without asking.',
-  terminal_links: 'Terminal links',
-  terminal_links_d: 'How links printed in a terminal open: ask first (default), open directly, or refuse them. Only http and https links are ever opened.',
-  terminal_inline_images: 'Terminal inline images',
-  terminal_inline_images_d: 'Allow inline images (iTerm2/kitty/sixel) in terminal output. Off by default; keep off for untrusted servers.',
+  p_terminal_clipboard_write: 'Terminal clipboard write (OSC 52)',
+  p_terminal_clipboard_write_d: 'Remote programs may set your browser clipboard with OSC 52. Off by default; when on, a remote program can overwrite the clipboard without asking.',
+  p_terminal_links: 'Terminal links',
+  p_terminal_links_d: 'How links printed in a terminal open: ask first (default), open directly, or refuse them. Only http and https links are ever opened.',
+  p_terminal_inline_images: 'Terminal inline images',
+  p_terminal_inline_images_d: 'Allow inline images (iTerm2/kitty/sixel) in terminal output. Off by default; keep off for untrusted servers.',
   po_terminal_links_off: 'Refuse links',
   po_terminal_links_confirm: 'Ask before opening',
   po_terminal_links_open: 'Open directly',
+  po_addon_servers_off: 'Nobody', po_addon_servers_admins: 'Administrators', po_addon_servers_all: 'Everyone',
+  po_medium_native_off: 'Nobody', po_medium_native_admins: 'Administrators', po_medium_native_all: 'All accounts',
+  po_medium_default_engine_native: 'WRM native', po_medium_default_engine_original: 'Original tool',
+  slr_terminal_clipboard_write: 'A program on a server cannot put a command into the clipboard for you to paste somewhere else.',
+  slr_terminal_links: 'A link printed by a server opens only after you have seen its address.',
+  slr_terminal_inline_images: 'Output of a server is not handed to the image decoders of the browser.',
+  slr_screen_lock_mode: 'While the screen is locked, the server refuses the data too; a reload or the developer tools do not get around the lock.',
+  slr_screen_lock_max_minutes: 'An unattended browser locks itself.',
+  slr_screen_lock_pin: 'The screen is unlocked with the password or a passkey, not with a short PIN.',
+  slr_addon_local_offers: 'No program on this computer adds an addon to WRM without an administrator.',
+  slr_ai_full_access_blocked: 'Commands you blocked stay blocked, also for an AI with full access.',
+  slr_ai_sensitive_reads: 'Keys and passwords on servers are never read into an AI conversation.',
+  slr_ai_allow_power: 'An AI cannot shut down or restart a server.',
+  slr_ai_auto_until_grant: 'Automatic mode of an AI connection always ends after a time or a number of actions.',
+  slr_ai_mcp_modes: 'AI connections from outside read or ask; none of them changes servers without an approval.',
+  slr_ai_mcp_elicitation: 'Approvals are given in WRM, where you see the exact command, not in the AI app that asks for them.',
   term_clipboard_blocked: 'The terminal program tried to set your clipboard (OSC 52); blocked by policy.',
   term_link_blocked: 'Only http and https links are allowed, and links are disabled by policy.',
   term_link_open_q: 'Open this link printed by the remote terminal?\n{url}',
 });
 Object.assign(LANGS.hr, {
-  terminal_clipboard_write: 'Pisanje u međuspremnik iz terminala (OSC 52)',
-  terminal_clipboard_write_d: 'Udaljeni programi smiju postaviti međuspremnik preglednika preko OSC 52. Isključeno je standardno; kad je uključeno, udaljeni program može prepisati međuspremnik bez pitanja.',
-  terminal_links: 'Poveznice u terminalu',
-  terminal_links_d: 'Kako se otvaraju poveznice ispisane u terminalu: pitaj prije (standardno), otvori odmah ili odbij. Otvaraju se samo http i https poveznice.',
-  terminal_inline_images: 'Inline slike u terminalu',
-  terminal_inline_images_d: 'Dopusti inline slike (iTerm2/kitty/sixel) u ispisu terminala. Isključeno standardno; ostavi isključeno za nepouzdane poslužitelje.',
+  p_terminal_clipboard_write: 'Pisanje u međuspremnik iz terminala (OSC 52)',
+  p_terminal_clipboard_write_d: 'Udaljeni programi smiju postaviti međuspremnik preglednika preko OSC 52. Isključeno je standardno; kad je uključeno, udaljeni program može prepisati međuspremnik bez pitanja.',
+  p_terminal_links: 'Poveznice u terminalu',
+  p_terminal_links_d: 'Kako se otvaraju poveznice ispisane u terminalu: pitaj prije (standardno), otvori odmah ili odbij. Otvaraju se samo http i https poveznice.',
+  p_terminal_inline_images: 'Inline slike u terminalu',
+  p_terminal_inline_images_d: 'Dopusti inline slike (iTerm2/kitty/sixel) u ispisu terminala. Isključeno standardno; ostavi isključeno za nepouzdane poslužitelje.',
   po_terminal_links_off: 'Odbij poveznice',
   po_terminal_links_confirm: 'Pitaj prije otvaranja',
   po_terminal_links_open: 'Otvori odmah',
+  po_addon_servers_off: 'Nitko', po_addon_servers_admins: 'Administratori', po_addon_servers_all: 'Svi',
+  po_medium_native_off: 'Nitko', po_medium_native_admins: 'Administratori', po_medium_native_all: 'Svi računi',
+  po_medium_default_engine_native: 'WRM nativni', po_medium_default_engine_original: 'Izvorni alat',
+  slr_terminal_clipboard_write: 'Program na serveru ne može u međuspremnik staviti naredbu koju bi zatim zalijepio negdje drugdje.',
+  slr_terminal_links: 'Poveznica koju ispiše server otvara se tek kad vidiš njezinu adresu.',
+  slr_terminal_inline_images: 'Ispis servera ne prosljeđuje se dekoderima slika u pregledniku.',
+  slr_screen_lock_mode: 'Dok je zaslon zaključan, i server odbija podatke; osvježavanje stranice ni razvojni alati ne zaobilaze zaključavanje.',
+  slr_screen_lock_max_minutes: 'Preglednik ostavljen bez nadzora sam se zaključa.',
+  slr_screen_lock_pin: 'Zaslon se otključava lozinkom ili pristupnim ključem, ne kratkim PIN-om.',
+  slr_addon_local_offers: 'Nijedan program na ovom računalu ne dodaje dodatak u WRM bez administratora.',
+  slr_ai_full_access_blocked: 'Naredbe koje si blokirao ostaju blokirane i za AI s potpunim pristupom.',
+  slr_ai_sensitive_reads: 'Ključevi i lozinke na serverima nikad se ne čitaju u AI razgovor.',
+  slr_ai_allow_power: 'AI ne može ugasiti ni ponovno pokrenuti server.',
+  slr_ai_auto_until_grant: 'Automatski način AI veze uvijek završava nakon određenog vremena ili broja radnji.',
+  slr_ai_mcp_modes: 'Vanjske AI veze čitaju ili pitaju; nijedna ne mijenja servere bez odobrenja.',
+  slr_ai_mcp_elicitation: 'Odobrenja se daju u WRM-u, gdje se vidi točna naredba, a ne u AI aplikaciji koja ih traži.',
   term_clipboard_blocked: 'Program u terminalu pokušao je postaviti međuspremnik (OSC 52); blokirano politikom.',
   term_link_blocked: 'Dopuštene su samo http i https poveznice, a poveznice su onemogućene politikom.',
   term_link_open_q: 'Otvori ovu poveznicu koju je ispisao udaljeni terminal?\n{url}',
@@ -7879,6 +7911,8 @@ Object.assign(LANGS.en, { ev_ssh_ca: 'SSH CA' });
 Object.assign(LANGS.hr, { ev_ssh_ca: 'SSH CA' });
 
 function t(k) { return (LANGS[currentLang] && LANGS[currentLang][k]) || (LANGS.en && LANGS.en[k]) || k; }
+// textOr returns the text of a key that not everything has, or something else.
+function textOr(k, other) { const v = t(k); return v === k ? other : v; }
 function applyLang() {
   document.documentElement.lang = currentLang === 'hr' ? 'hr' : 'en';
   document.querySelectorAll('[data-i18n]').forEach(el => { el.textContent = t(el.dataset.i18n); });
@@ -9254,7 +9288,7 @@ function renderTree() {
       groupLabel.innerHTML = `<span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${esc(sh.name)}">🤝 ${esc(sh.name || 'Share')} <span style="color:var(--text3);font-weight:500;">· ${esc(sh.owner_username || '')}</span></span>`
         + (sh.locked ? '<span class="pill warn" title="' + esc(t('share_locked_hint')) + '">🔒</span>' : roleBadge(sh.role))
         + (!sh.locked && typeof shareTeamGroupButtons === 'function' ? shareTeamGroupButtons(sh) : '')
-        + `<button class="icon-btn" style="padding:2px 5px;font-size:11px;" title="${esc(t('open_room'))}" onclick="openShareRoom('/share#${encodeURIComponent(sh.token)}')">↗</button>`;
+        + `<button class="icon-btn" style="padding:2px 5px;font-size:11px;" title="${esc(t('open_room'))}" onclick="openShareRoom(${jsq('/share#' + encodeURIComponent(sh.token))})">↗</button>`;
       wrap.appendChild(groupLabel);
       if (sh.locked) {
         const hint = document.createElement('div');
@@ -10963,6 +10997,7 @@ async function submitDeleteUser() {
 // ── Teams (Admin → Teams) ──
 let adminTeamsCache = [], teamDraft = null;
 async function adminTeams() {
+  await loadAIPolicyTexts();
   const body = document.getElementById('admin-body');
   const [tr, ur] = await Promise.all([fetch('/api/admin/teams'), fetch('/api/admin/users')]);
   if (!tr.ok) { body.innerHTML = `<div class="fm-error">${esc(await apiError(tr))}</div>`; return; }
@@ -11896,7 +11931,7 @@ function settingRowHTML(st) {
   else if (SETTING_CHECKLISTS[k]) ctl = settingChecksHTML(st);
   else if (st.kind === 'int') ctl = `<input type="number" style="width:110px;" min="${st.min}" max="${st.max}" value="${esc(st.value)}" ${dis} onchange="saveSetting('${k}', this.value, this)">`;
   else if (st.kind === 'json') ctl = '';
-  else ctl = `<input type="text" style="width:200px;" value="${esc(st.value)}" placeholder="${esc(t('p_' + k + '_ph'))}" ${dis} onchange="saveSetting('${k}', this.value, this)">`;
+  else ctl = `<input type="text" style="width:200px;" value="${esc(st.value)}" placeholder="${esc(textOr('p_' + k + '_ph', ''))}" ${dis} onchange="saveSetting('${k}', this.value, this)">`;
   const lock = (st.locked ? `<div class="locked-note">🔒 ${esc(t('set_by_env'))} ${esc(st.env)}</div>` : '') +
     (st.required ? `<div class="sec-req">🛡 ${esc(t('sec_row_required').replace('{v}', secValueText(k, st.required)))}</div>` : '') +
     (st.deviation ? `<div class="sec-dev">⚠ ${esc(t('sec_row_deviation'))}: „${esc(st.deviation.note)}” (${esc(st.deviation.username)})</div>` : '');
@@ -12016,13 +12051,14 @@ function secValueText(key, v) {
   const st = (adminSettingsCache || []).find(x => x.key === key);
   if (key === 'link_share_max_days' && String(v) === '0') return t('sec_no_limit');
   if (st && st.kind === 'bool') return v === '1' ? t('on') : t('off');
+  if (SETTING_CHECKLISTS[key]) return String(v).split(',').map(o => settingOptLabel(SETTING_CHECKLISTS[key][0], o)).join(', ');
   if (st && st.kind === 'enum') return t('po_' + key + '_' + v);
   return String(v);
 }
 
 async function adminSecurity() {
   const body = document.getElementById('admin-body');
-  const [pr, sr] = await Promise.all([fetch('/api/admin/security'), fetch('/api/admin/settings')]);
+  const [pr, sr] = await Promise.all([fetch('/api/admin/security'), fetch('/api/admin/settings'), loadAIPolicyTexts()]);
   if (!pr.ok) { body.innerHTML = `<div class="fm-error">${esc(await apiError(pr))}</div>`; return; }
   secPosture = await pr.json();
   if (sr.ok) adminSettingsCache = await sr.json();
@@ -12159,7 +12195,7 @@ function renderAdminMail() {
   document.getElementById('admin-body').innerHTML = `
     <div class="hint-box">${esc(t('mail_intro'))}</div>
     <div class="adm-h">${esc(t('mail_provider'))}</div>
-    <div style="display:flex;gap:6px;flex-wrap:wrap;">${(d.presets || []).map(p => `<button type="button" class="btn-sec btn-sm mail-preset ${p.id === m.preset ? 'active' : ''}" data-p="${esc(p.id)}" onclick="mailPresetPick('${esc(p.id)}')">${esc(t('mail_p_' + p.id))}</button>`).join('')}</div>
+    <div style="display:flex;gap:6px;flex-wrap:wrap;">${(d.presets || []).map(p => `<button type="button" class="btn-sec btn-sm mail-preset ${p.id === m.preset ? 'active' : ''}" data-p="${esc(p.id)}" onclick="mailPresetPick(${jsq(p.id)})">${esc(t('mail_p_' + p.id))}</button>`).join('')}</div>
     <div class="setting-desc" id="mail-preset-help" style="margin:6px 0 10px;">${esc(t('mail_help_' + (m.preset || 'custom')))}</div>
     <input type="hidden" id="mail-preset" value="${esc(m.preset || 'custom')}">
     <label class="check-row"><input type="checkbox" id="mail-enabled" ${m.enabled ? 'checked' : ''}> <span>${esc(t('mail_enabled'))}</span></label>
@@ -13722,6 +13758,8 @@ function loadAI() {
   });
   return aiLoading;
 }
+// The names of the AI settings come with these scripts; other pages show some of them too.
+function loadAIPolicyTexts() { return Promise.allSettled([loadAI(), loadMCP()]); }
 function aiEligible(wo, mode) {
   const c = winConn(wo);
   // RDP connections with PowerShell remoting (WinRM) switched on: the AI works on the Windows server
@@ -14497,7 +14535,7 @@ function renderVault() {
         <button class="btn-sm" onclick="openKeyDeploy(${k.id}, 'deploy')">🚀 ${esc(t('vk_deploy'))}</button>
         <button class="btn-sec btn-sm" onclick="openKeyDeploy(${k.id}, 'revoke')">✂ ${esc(t('vk_revoke'))}</button>
         <button class="btn-sec btn-sm" onclick="copyText(${jsq(k.public_key)})">📋 ${esc(t('vk_copy_pub'))}</button>
-        <button class="btn-sec btn-sm" onclick="location.href='/api/keys/${k.id}/public'">⬇ .pub</button>
+        <button class="btn-sec btn-sm" onclick="location.href=${jsq('/api/keys/' + k.id + '/public')}">⬇ .pub</button>
         ${k.has_private && pol.secret_export ? `<button class="btn-sec btn-sm" onclick="exportKey(${k.id})">🔓 ${esc(t('vk_export'))}</button>` : ''}
         <button class="btn-sec btn-sm" onclick="setKeyCert(${k.id})" title="${esc(t('vk_cert_h'))}">📜 ${esc(t('vk_cert'))}</button>
         <button class="btn-sec btn-sm" onclick="renameKey(${k.id})" title="${esc(t('rename_plain'))}">✏</button>
@@ -21770,7 +21808,7 @@ function voiceToggleDeafen() {
   voice.deafened = !voice.deafened;
   if (voice.deafened) { voice.mutedBeforeDeafen = voice.muted; }
   else voice.muted = voice.mutedBeforeDeafen;
-  voice.peers.forEach(peer => { if (peer.audio) peer.audio.muted = voice.deafened; });
+  voice.peers.forEach(peer => { if (peer.audio) peer.audio.muted = voicePeerSilent(peer.pid); });
   applyMicState(); voiceSendState(); voicePlaySound(voice.deafened ? 'mute' : 'unmute');
   updateVoiceUI();
 }
@@ -21778,7 +21816,7 @@ function voiceToggleDeafen() {
 function voiceForceMute(m) {
   voice.serverMuted = !!m.muted;
   applyMicState(); voiceSendState();
-  showToast(m.muted ? '🔇 ' + t('you_were_muted').replace('{n}', m.by || '') : '🎙 ' + t('you_may_speak'), m.muted ? 'warning' : 'success', 5000);
+  showToast(m.muted ? '🔇 ' + t(m.by ? 'you_were_muted' : 'muted_by_mod').replace('{n}', m.by || '') : '🎙 ' + t('you_may_speak'), m.muted ? 'warning' : 'success', 5000);
   updateVoiceUI();
 }
 
@@ -21825,7 +21863,13 @@ function voiceSyncPeers() {
   if (!voice.active) return;
   const inCall = new Set(collab.participants.filter(p => p.voice).map(p => p.pid));
   [...voice.peers.keys()].forEach(pid => { if (!inCall.has(pid)) voiceClosePeer(pid); });
-  voice.peers.forEach(peer => { if (peer.audio) peer.audio.muted = voice.deafened; });
+  voice.peers.forEach(peer => { if (peer.audio) peer.audio.muted = voicePeerSilent(peer.pid); });
+}
+
+// A participant muted by a moderator is not played, also when their browser goes on sending.
+function voicePeerSilent(pid) {
+  const p = pById(pid);
+  return voice.deafened || !!(p && p.server_muted);
 }
 
 function voiceSendSignal(to, signal) { collabSend({type: 'voice-signal', to, signal}); }
@@ -21883,7 +21927,7 @@ function voiceAttachAudio(peer, stream) {
     peer.audio = a;
   }
   peer.audio.srcObject = stream;
-  peer.audio.muted = voice.deafened;
+  peer.audio.muted = voicePeerSilent(peer.pid);
   const p = pById(peer.pid);
   peer.audio.volume = voiceVolumeFor(p ? p.name : '');
   if (voice.prefs.outputId && typeof peer.audio.setSinkId === 'function') peer.audio.setSinkId(voice.prefs.outputId).catch(() => {});
@@ -21978,7 +22022,7 @@ function startVoiceLoops() {
   voice.levelT = setInterval(() => {
     const speaking = new Set();
     if (voice.localAnalyser && voice.track && voice.track.enabled && rmsOf(voice.localAnalyser) > 0.035) speaking.add(collab.pid);
-    voice.peers.forEach(peer => { if (peer.analyser && !voice.deafened && rmsOf(peer.analyser) > 0.025) speaking.add(peer.pid); });
+    voice.peers.forEach(peer => { if (peer.analyser && !voicePeerSilent(peer.pid) && rmsOf(peer.analyser) > 0.025) speaking.add(peer.pid); });
     const changed = speaking.size !== voice.speaking.size || [...speaking].some(x => !voice.speaking.has(x));
     voice.speaking = speaking;
     if (changed) document.querySelectorAll('.cb-avatar[data-pid], .pp-avatar[data-pid]').forEach(el => el.classList.toggle('speaking', speaking.has(el.dataset.pid)));

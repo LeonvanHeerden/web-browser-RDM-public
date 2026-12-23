@@ -65,12 +65,11 @@ type participant struct {
 	ip     string
 	joined time.Time
 
-	streams     map[string]*screenStream
-	voice       bool
-	muted       bool
-	deafened    bool
-	serverMuted bool
-	hand        bool
+	streams  map[string]*screenStream
+	voice    bool
+	muted    bool
+	deafened bool
+	hand     bool
 
 	rateWindow time.Time
 	rateCount  int
@@ -87,6 +86,7 @@ type room struct {
 	shareID   int
 	parts     map[string]*participant
 	control   map[string]controlGrant // controller pid → grant
+	muted     map[string]bool         // who a moderator muted, by share_participants.pkey: a second tab or a new connection stays muted
 	history   []map[string]interface{}
 	histBytes int
 	seq       int
@@ -102,7 +102,7 @@ func getRoom(shareID int) *room {
 	defer rooms.Unlock()
 	rm, ok := rooms.m[shareID]
 	if !ok {
-		rm = &room{shareID: shareID, parts: map[string]*participant{}, control: map[string]controlGrant{}}
+		rm = &room{shareID: shareID, parts: map[string]*participant{}, control: map[string]controlGrant{}, muted: map[string]bool{}}
 		rm.loadHistory()
 		rooms.m[shareID] = rm
 	}
@@ -244,8 +244,8 @@ func (p *participant) info(rm *room) map[string]interface{} {
 	}
 	return map[string]interface{}{
 		"pid": p.pid, "name": p.name, "guest": p.sa.Guest, "member": p.sa.Member, "owner": p.sa.IsOwner,
-		"role": p.sa.Role, "streams": streams, "voice": p.voice, "muted": p.muted || p.serverMuted,
-		"deafened": p.deafened, "server_muted": p.serverMuted, "hand": p.hand, "control": control,
+		"role": p.sa.Role, "streams": streams, "voice": p.voice, "muted": p.muted || rm.muted[p.sa.PKey],
+		"deafened": p.deafened, "server_muted": rm.muted[p.sa.PKey], "hand": p.hand, "control": control,
 		"joined_at": p.joined.UTC().Format(time.RFC3339),
 	}
 }
@@ -694,6 +694,9 @@ func (rm *room) handle(p *participant, m *inMsg, r *http.Request) {
 		p.muted = m.Muted != nil && *m.Muted
 		p.deafened = m.Deafened != nil && *m.Deafened
 		p.sendJSON(map[string]interface{}{"type": "voice-peers", "peers": peers})
+		if rm.muted[p.sa.PKey] {
+			p.sendJSON(map[string]interface{}{"type": "force-mute", "muted": true})
+		}
 		rm.broadcastLocked(map[string]interface{}{"type": "voice-joined", "pid": p.pid, "name": p.name}, p)
 		rm.presenceLocked()
 
@@ -856,6 +859,20 @@ func (rm *room) revokeControlLocked(controller, by string) {
 
 // ─── MODERATION ──────────────────────────────────────
 
+// muteLocked mutes a person, or lets them speak again, in all their connections to the room.
+func (rm *room) muteLocked(target *participant, muted bool, by string) {
+	if muted {
+		rm.muted[target.sa.PKey] = true
+	} else {
+		delete(rm.muted, target.sa.PKey)
+	}
+	for _, o := range rm.parts {
+		if o.sa.PKey == target.sa.PKey {
+			o.sendJSON(map[string]interface{}{"type": "force-mute", "muted": muted, "by": by})
+		}
+	}
+}
+
 func (rm *room) moderateLocked(p *participant, m *inMsg, r *http.Request, errorTo func(string)) {
 	target := rm.parts[m.PID]
 	if target == nil {
@@ -882,14 +899,20 @@ func (rm *room) moderateLocked(p *participant, m *inMsg, r *http.Request, errorT
 		if self {
 			return
 		}
-		target.serverMuted = true
-		target.sendJSON(map[string]interface{}{"type": "force-mute", "muted": true, "by": p.name})
+		// The voice goes straight from browser to browser, so the browsers of the others drop it
+		// (server_muted in the participant list), whatever the muted one does.
+		rm.muteLocked(target, true, p.name)
 		rm.presenceLocked()
 		rm.systemLocked("🔇 "+p.name+" muted "+target.name, nil)
 		audit("mute", nil)
 	case "unmute":
-		target.serverMuted = false
-		target.sendJSON(map[string]interface{}{"type": "force-mute", "muted": false, "by": p.name})
+		if self {
+			if rm.muted[p.sa.PKey] {
+				errorTo("A moderator muted you. Only a moderator can let you speak again")
+			}
+			return
+		}
+		rm.muteLocked(target, false, p.name)
 		rm.presenceLocked()
 		audit("unmute", nil)
 	case "stop-share":

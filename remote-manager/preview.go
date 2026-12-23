@@ -117,6 +117,9 @@ var remotePreviewLanguageByName = map[string]string{
 
 // The MIME allowlist is independent of OS MIME databases. Active documents are shown
 // as escaped text; SVG/HTML/JavaScript never execute in WRM's authenticated origin.
+// previewPDFCSP is the policy of a PDF shown in the browser's own viewer.
+const previewPDFCSP = "default-src 'none'; object-src 'none'; base-uri 'none'; frame-ancestors 'self'"
+
 func remotePreviewType(name string) (string, string) {
 	ext := strings.ToLower(path.Ext(name))
 	switch ext {
@@ -474,7 +477,7 @@ func previewRemoteFileHandler(w http.ResponseWriter, r *http.Request) {
 		pw.Header().Set("X-Content-Type-Options", "nosniff")
 		pw.Header().Set("Cache-Control", "private, no-store")
 		if kind == "pdf" {
-			pw.Header().Set("Content-Security-Policy", "default-src 'none'; object-src 'none'; base-uri 'none'; frame-ancestors 'self'")
+			pw.Header().Set("Content-Security-Policy", previewPDFCSP)
 		} else {
 			pw.Header().Set("Content-Security-Policy", "default-src 'none'; sandbox")
 		}

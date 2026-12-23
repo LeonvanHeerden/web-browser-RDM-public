@@ -62,7 +62,7 @@ Code layout:
 | `keys.go`, `credentials.go` | SSH key store (deploy, revoke, who has access) and credentials vault (sharing, host lists, password rotation) |
 | `static/index.html` | The whole web UI (embedded into the binary); `static/vendor/` holds xterm.js, guacamole-common-js and fonts, `static/brand/` the logo and icons |
 | `static/git.js` | The Git workspace, loaded when it is opened; its translations are `Object.assign(LANGS.en / LANGS.hr, …)` blocks at the top and `tools/check-ui.js` checks them with the page |
-| `ai_*.go` | AI assistant: permission engine (`ai_engine.go`, `ai_policy.go`), read-only classifier (`ai_classify.go`, `ai_shell.go`), destructive patterns (`ai_destructive.go` — every rule needs a test case in `ai_policy_test.go`), tools, redaction, providers (`ai_llm.go`, `ai_cloud.go`, `ai_provider.go`) and the API |
+| `ai_*.go` | AI assistant: permission engine (`ai_engine.go`, `ai_policy.go`), read-only classifier (`ai_classify.go`, `ai_shell.go`; the allowed options of each command are in `ai_readonly_table.go`), destructive patterns (`ai_destructive.go` — every rule needs a test case in `ai_policy_test.go`), tools, redaction, providers (`ai_llm.go`, `ai_cloud.go`, `ai_provider.go`) and the API |
 | `static/ai.js` | The AI assistant panel and the admin AI tab, loaded on demand; translations like `static/git.js` |
 | `mcp_bundle.go`, `mcpb/server/index.js` | The Claude Desktop extension (`wrm-pro.mcpb`) and its dependency-free Node.js bridge; keep the bridge in step with `mcp_stdio.go` and check a generated bundle with `npx @anthropic-ai/mcpb validate` |
 | `.claude-plugin/`, `packaging/claude-plugin/wrm-pro/` | The Claude plugin marketplace and plugin; check with `claude plugin validate .` and `claude plugin validate packaging/claude-plugin/wrm-pro`. After changing `mcpb/server/index.js` or the plugin bundle's manifest, rebuild `server/wrm.mcpb` with `WRM_WRITE_PLUGIN_MCPB=1 go test -run TestV13130PluginBundle` and raise `pluginMCPBVersion` together with the plugin's `version`. The plugin must not declare `userConfig` (the Claude app cannot ask for it) or have a top-level `bin/` |
@@ -78,6 +78,7 @@ Before sending a PR please make sure that:
 - `gofmt -l .` prints nothing, and `go vet ./...` and `go test -race ./...` pass,
 - the page has no JavaScript errors (the CI extracts the inline script and runs `node --check`),
 - new UI text has both `en` and `hr` entries in `LANGS`,
+- `node tools/check-ui.js` passes; it also refuses a setting without its texts, and a value in an inline handler that does not go through `jsq()` (written without quotes around it; `esc()` is for HTML only),
 - every new API endpoint or WebSocket message checks **who** may use it (signed-in user, share role
   / permission, admin) on the server. The UI hiding a button is not access control,
 - secrets (passwords, keys, tokens) are never returned to the browser or written to the log,

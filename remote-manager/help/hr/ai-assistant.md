@@ -15,9 +15,9 @@ Model nikad ne dobiva ljusku. Može samo pozivati WRM-ove alate (podaci o sustav
 - **Samo čitanje:** samo čita.
 - **Pitaj:** svaka promjena pokazuje točnu naredbu ili diff; vi **Odobravate**, **Uređujete** ili **Odbijate**.
 - **Automatski u granicama:** popis dopuštenog s ograničenjem vremena i broja radnji koje sami uključite (nove instalacije drže AI veze na samo čitanje i pitaj dok administrator ne dopusti automatski način).
-- **Potpuni pristup** nikad ne nadjačava osnovnu destruktivnu klasu: brisanje diskova ili zaštićenih podataka, gašenje audita ili SSH pristupa, brisanje sigurnosnih kopija i WRM-ov vlastiti oporavak ostaju odbijeni; ponovljeni blokirani destruktivni pokušaji zaustavljaju AI i upozoravaju administratore.
+- **Potpuni pristup** nikad ne nadjačava osnovnu destruktivnu klasu: brisanje diskova ili zaštićenih podataka, gašenje audita ili SSH pristupa, brisanje sigurnosnih kopija i WRM-ov vlastiti oporavak ostaju odbijeni; ponovljeni blokirani destruktivni pokušaji isključuju AI tom korisniku i upozoravaju administratore, koji ga mogu ponovno uključiti u *Admin → AI asistent*.
 Uređivati se mogu samo naredba, PowerShell skripta ili novi sadržaj datoteke; čitanja, prijenosi i pozivi addona odobravaju se kako su prikazani.
-Naredba koju WRM ne može pouzdano pročitati (npr. navodnici `$'…'`, proširenje vitičastim zagradama kao `file{a,b}` ili ulaz preusmjeren iz osjetljive datoteke) nikad se ne smatra samo čitanjem i uvijek pita.
+Naredba koju WRM ne može pouzdano pročitati (npr. navodnici `$'…'`, proširenje vitičastim zagradama kao `file{a,b}` ili ulaz preusmjeren iz osjetljive datoteke) nikad se ne smatra samo čitanjem i uvijek pita. Isto vrijedi za opciju koju WRM ne poznaje za tu naredbu i za rekurzivno pretraživanje (`grep -r`) mape u kojoj mogu biti ključevi ili lozinke; `/var/log` ili `--include='*.log'` je u redu.
 Destruktivne naredbe se odbijaju osim ako ih administrator ne dopusti, a tajne u ispisu se maskiraju. Destruktivne naredbe i promjene addona uvijek se odobravaju u samom WRM-u, uz dodatnu potvrdu kad je administrator propisuje.
 
 ## Način s planom
