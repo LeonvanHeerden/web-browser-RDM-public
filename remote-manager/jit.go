@@ -210,19 +210,25 @@ type jitConnMeta struct {
 	JumpID     int // effective jump host (folder defaults applied)
 	ProxyConn  int // connection behind the WRM tunnel proxy it uses
 	CredOwner  int // owner of the vault credential it logs in with
+	BMC        bmcConfig
+	BMCOwner   int // owner of the vault credential of the BMC
 }
 
 const jitConnMetaSQL = `SELECT c.id, COALESCE(c.name,''), COALESCE(c.host,''), COALESCE(c.protocol,''), COALESCE(c.user_id,0),
 	COALESCE((SELECT u.is_admin FROM users u WHERE u.id=c.user_id AND u.disabled=0),0), c.folder_id, COALESCE(c.tags,''), ` + effJumpSQL + `,
 	COALESCE((SELECT jt.conn_id FROM proxies jp JOIN connection_tunnels jt ON jt.id=jp.tunnel_id WHERE jp.kind='wrm_tunnel' AND jp.id=(` + effProxySQL + `)),0),
-	COALESCE((SELECT cr.owner_id FROM credentials cr WHERE cr.id=c.credential_id AND c.auth_method='CREDENTIAL'),0)
+	COALESCE((SELECT cr.owner_id FROM credentials cr WHERE cr.id=c.credential_id AND c.auth_method='CREDENTIAL'),0), COALESCE(c.bmc,''),
+	COALESCE((SELECT cr.owner_id FROM credentials cr WHERE cr.id=CASE WHEN json_valid(c.bmc) THEN json_extract(c.bmc, '$.credential_id') END),0)
 	FROM connections c ` + folderJoin
 
 func scanJitConnMeta(sc rowScanner) (jitConnMeta, error) {
 	var m jitConnMeta
-	var tags string
-	err := sc.Scan(&m.ID, &m.Name, &m.Host, &m.Protocol, &m.UserID, &m.OwnerAdmin, &m.FolderID, &tags, &m.JumpID, &m.ProxyConn, &m.CredOwner)
+	var tags, bmc string
+	err := sc.Scan(&m.ID, &m.Name, &m.Host, &m.Protocol, &m.UserID, &m.OwnerAdmin, &m.FolderID, &tags, &m.JumpID, &m.ProxyConn, &m.CredOwner, &bmc, &m.BMCOwner)
 	m.Tags = parseTags(tags)
+	if bmc != "" {
+		_ = json.Unmarshal([]byte(bmc), &m.BMC)
+	}
 	return m, err
 }
 
@@ -327,13 +333,25 @@ func jitBreakGlassReason(r *http.Request) string {
 // expires_at is in the future. It returns the grant that ends first. Break-glass bypass is
 // handled by jitCheckReq (which needs the request to read and audit the reason).
 func jitAllows(userID, connID int, purpose string) (int, error) {
+	return (&jitRound{}).allows(userID, connID)
+}
+
+// jitRound answers many questions with one reading of the rules, connections and grants
+// (liveRecheck). It belongs to one goroutine, for a moment.
+type jitRound struct{ ix *jitIndex }
+
+func (jr *jitRound) allows(userID, connID int) (int, error) {
 	if !settingBool("jit_enabled") || connID <= 0 {
 		return 0, nil
 	}
-	ix, err := loadJITIndex()
-	if err != nil {
-		return 0, err
+	if jr.ix == nil {
+		ix, err := loadJITIndex()
+		if err != nil {
+			return 0, err
+		}
+		jr.ix = ix
 	}
+	ix := jr.ix
 	if len(ix.rules) == 0 {
 		return 0, nil
 	}
@@ -416,13 +434,21 @@ func jitRequire(w http.ResponseWriter, r *http.Request, userID, connID int, purp
 
 // ─── ENDING LIVE SESSIONS ────────────────────────────
 
+// jitEndGrantSessions ends what lost its access with a grant. What another grant of the same
+// person answers for runs on.
 func jitEndGrantSessions(grantID int, reason string) map[string]int {
 	if grantID <= 0 {
 		return map[string]int{}
 	}
+	var user int
+	db.QueryRow(`SELECT user_id FROM access_requests WHERE id=?`, grantID).Scan(&user)
+	round := &jitRound{}
 	out := endLive(0, func(l liveAccess) string {
-		if l.GrantID == grantID {
-			return reason
+		if l.GrantID == grantID || l.GrantID > 0 && l.UserID == user {
+			why, err := l.refusedIn(round)
+			if why != "" || err != nil && l.GrantID == grantID {
+				return reason
+			}
 		}
 		return ""
 	})
@@ -1368,7 +1394,7 @@ func apiAccessDecision(w http.ResponseWriter, r *http.Request, userID, id int, a
 				return
 			}
 			// The rules may be stricter now than when the request was made.
-			eff, target, err := jitDecisionTerms(req)
+			eff, servers, err := jitDecisionTerms(req)
 			if err != nil {
 				jitWriteError(w, err)
 				return
@@ -1393,7 +1419,7 @@ func apiAccessDecision(w http.ResponseWriter, r *http.Request, userID, id int, a
 			starts := now.Format(time.RFC3339)
 			expires := now.Add(time.Duration(minutes) * time.Minute).Format(time.RFC3339)
 			res, err := db.Exec(`UPDATE access_requests SET status=?, decided_by=?, decided_at=?, decision_note=?, starts_at=?, expires_at=?, minutes=?, approvers=?, target=? WHERE id=? AND status=?`,
-				jitStatusApproved, nullableInt(userID), starts, truncateStr(strings.TrimSpace(in.Note), 300), starts, expires, minutes, eff.Approvers, target, id, jitStatusPending)
+				jitStatusApproved, nullableInt(userID), starts, truncateStr(strings.TrimSpace(in.Note), 300), starts, expires, minutes, eff.Approvers, servers, id, jitStatusPending)
 			if err != nil {
 				jsonError(w, "Server error", 500)
 				return

@@ -9,6 +9,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -216,7 +217,7 @@ type tunnelRun struct {
 	conn        Connection
 	route       string
 	ownerID     int
-	access      liveAccess // who started it and through what; the tunnel ends with it
+	access      liveAccess // who started it and through what; the tunnel ends with it (guarded by mu)
 	startedByID int
 	startedBy   string
 	reason      string // manual | connect | always | web
@@ -238,6 +239,7 @@ type tunnelRun struct {
 	stopCh    chan struct{}
 	stopped   bool
 	endReason string
+	others    []liveAccess // who else connected through a proxy tunnel (join)
 
 	active, total     atomic.Int64
 	bytesUp, bytesDwn atomic.Int64
@@ -274,9 +276,12 @@ func (m *tunnelManager) localListenerOwner(port int) int {
 			continue
 		}
 		t.mu.Lock()
-		a := t.boundAddr
+		a, by := t.boundAddr, t.access
 		t.mu.Unlock()
 		if _, p, err := net.SplitHostPort(a); err == nil && p == ps {
+			if t.reason == "proxy" && (by.background || by.UserID != t.ownerID) {
+				return -1 // it runs for connections that name the proxy; straight to its port nobody was checked
+			}
 			return t.ownerID
 		}
 	}
@@ -397,7 +402,11 @@ func (m *tunnelManager) start(key string, def tunnelDef, c Connection, startedBy
 // startAs is start for the access by, which may go through a share. The tunnel policies of the
 // owner and of who starts it must allow it, and it runs as long as by is given.
 func (m *tunnelManager) startAs(key string, def tunnelDef, c Connection, by liveAccess, reason string, r *http.Request) (*tunnelRun, error) {
-	for _, uid := range []int{c.UserID, by.UserID} {
+	actor := by.UserID
+	if reason == "proxy" {
+		actor = c.UserID // whoever connects through a proxy opens no tunnel of their own
+	}
+	for _, uid := range []int{c.UserID, actor} {
 		if err := tunnelsAllowedFor(uid); err != nil {
 			return nil, err
 		}
@@ -406,8 +415,9 @@ func (m *tunnelManager) startAs(key string, def tunnelDef, c Connection, by live
 		return nil, fmt.Errorf("tunnels need an SSH connection")
 	}
 	if c.caActor == nil {
-		c.caActor = sshCAActorForUser(by.UserID, "tunnel"+strconv.Itoa(def.ID))
+		c.caActor = sshCAActorForUser(actor, "tunnel"+strconv.Itoa(def.ID))
 	}
+	c.by = &by
 	t := &tunnelRun{key: key, def: def, conn: c, route: jumpPath(c), ownerID: c.UserID, access: by, startedByID: by.UserID,
 		startedBy: by.name(), reason: reason, startedAt: time.Now(), state: "starting", stopCh: make(chan struct{})}
 	if r != nil {
@@ -455,6 +465,9 @@ func (m *tunnelManager) launch(t *tunnelRun, r *http.Request) (*tunnelRun, error
 		t.close(err.Error())
 		m.remove(t)
 		t.setState("error", err.Error())
+		if t.def.StartMode == "always" && !t.ephemeral {
+			m.waitIfRefused(t.def)
+		}
 		auditLogRef(r, t.startedByID, t.startedBy, "tunnel.error", shown.Name, mergeMap(t.auditDetails(), map[string]interface{}{"error": truncateStr(err.Error(), 300)}), ref)
 		return nil, err
 	}
@@ -872,23 +885,93 @@ func (m *tunnelManager) stopRun(t *tunnelRun, byUserID int, reason string) {
 		"minutes": int(time.Since(t.startedAt).Minutes())}), t.auditRef())
 }
 
+// by is the access the tunnel runs under.
+func (t *tunnelRun) by() liveAccess {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.access
+}
+
+// join notes that somebody else connects through a tunnel that runs for a proxy, so that it does
+// not end with the access of the first one.
+func (t *tunnelRun) join(by liveAccess) {
+	if t.reason != "proxy" {
+		return
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	same := func(o liveAccess) bool {
+		return o.UserID == by.UserID && o.SessionID == by.SessionID && o.ConnID == by.ConnID && o.ShareID == by.ShareID && o.background == by.background
+	}
+	if same(t.access) {
+		return
+	}
+	t.others = append(slices.DeleteFunc(t.others, same), by)
+	if n := len(t.others); n > 100 {
+		t.others = slices.Delete(t.others, 0, n-100)
+	}
+}
+
+// handOver gives a proxy tunnel whose access ended to the last one who used it and still has access.
+func (t *tunnelRun) handOver() bool {
+	t.mu.Lock()
+	others := t.others
+	t.others = nil
+	t.mu.Unlock()
+	for i := len(others) - 1; i >= 0; i-- {
+		by := others[i]
+		if by.refusedNow() != "" {
+			continue
+		}
+		by.GrantID = jitActiveGrantID(by.UserID, by.ConnID)
+		t.mu.Lock()
+		t.access, t.others = by, append(others[:i:i], t.others...)
+		t.mu.Unlock()
+		return true
+	}
+	return false
+}
+
 // live lists the tunnels for live_access.go.
 func (m *tunnelManager) live() []liveThing {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	var out []liveThing
 	for _, t := range m.runs {
-		out = append(out, liveThing{liveTunnels, t.access, func(by int, reason string) {
-			m.stopRun(t, by, reason)
-			// The owner's "always" tunnel comes back with the access.
-			if t.def.StartMode == "always" && !t.ephemeral && t.access.ShareID == 0 {
-				if why, _ := t.access.refused(); why != "" {
-					m.wait(t.def, why)
-				}
+		out = append(out, liveThing{liveTunnels, t.by(), func(by int, reason string) {
+			if t.handOver() {
+				return
 			}
+			m.stopRun(t, by, reason)
+			m.comeBack(t, by)
 		}})
 	}
 	return out
+}
+
+// comeBack is for a tunnel with start mode "always" that ended although nobody stopped it: it
+// starts again for its owner, or waits until the owner has access. What an administrator (by)
+// ended only waits when the owner has no access.
+func (m *tunnelManager) comeBack(t *tunnelRun, by int) {
+	if t.def.StartMode != "always" || t.ephemeral || !settingBool("tunnels_enabled") {
+		return
+	}
+	d, err := loadTunnelDef(t.def.ID)
+	switch {
+	case err != nil || d.StartMode != "always":
+	case by > 0:
+		m.waitIfRefused(d)
+	default:
+		m.startOneAlways(d)
+	}
+}
+
+func (m *tunnelManager) waitIfRefused(d tunnelDef) bool {
+	why, _ := ownLive(d.UserID, d.ConnID).refused()
+	if why != "" {
+		m.wait(d, why)
+	}
+	return why != ""
 }
 
 func (m *tunnelManager) wait(d tunnelDef, why string) {
@@ -963,7 +1046,11 @@ func (m *tunnelManager) restartConn(connID int) {
 		}
 		if def, err := loadTunnelDef(t.def.ID); err == nil {
 			if c, err := loadConnection(def.ConnID); err == nil {
-				go m.startAs(t.key, def, c, t.access, t.reason, nil)
+				go func() {
+					if _, err := m.startAs(t.key, def, c, t.by(), t.reason, nil); err != nil {
+						m.comeBack(t, 0)
+					}
+				}()
 			}
 		}
 	}
@@ -972,7 +1059,7 @@ func (m *tunnelManager) restartConn(connID int) {
 // applyPolicy stops tunnels that the current policies no longer allow.
 func (m *tunnelManager) applyPolicy() {
 	m.stopWhere(func(t *tunnelRun) bool {
-		if tunnelsAllowedFor(t.ownerID) != nil || (t.startedByID > 0 && tunnelsAllowedFor(t.startedByID) != nil) {
+		if tunnelsAllowedFor(t.ownerID) != nil || (t.startedByID > 0 && t.reason != "proxy" && tunnelsAllowedFor(t.startedByID) != nil) {
 			return true
 		}
 		d := t.def
@@ -1042,8 +1129,7 @@ func (m *tunnelManager) startOneAlways(d tunnelDef) {
 		m.stopWaiting(d.ID)
 		return
 	}
-	if why, _ := ownLive(d.UserID, d.ConnID).refused(); why != "" {
-		m.wait(d, why)
+	if m.waitIfRefused(d) {
 		return
 	}
 	m.stopWaiting(d.ID)
@@ -1367,7 +1453,7 @@ func putConnectionTunnels(w http.ResponseWriter, r *http.Request, c Connection, 
 			}
 			// It keeps the access it runs under. Only a tunnel started by hand that a share member
 			// changed ends with the member's access from now on.
-			access := t.access
+			access := t.by()
 			if actorID != ownerID && t.reason == "manual" {
 				access = by
 			}
@@ -1440,6 +1526,7 @@ func openWebHandler(w http.ResponseWriter, r *http.Request, userID int, c Connec
 // startEphemeral starts a temporary local tunnel to c's host:port over c's route (jump
 // hosts and / or proxy), for web interfaces and remote desktops.
 func (m *tunnelManager) startEphemeral(key string, def tunnelDef, c Connection, by liveAccess, reason string, r *http.Request) (*tunnelRun, error) {
+	c.by = &by
 	via := c // shown as the connection it runs over: the last jump host, or c itself
 	if chain, err := jumpChain(c); err != nil {
 		return nil, err

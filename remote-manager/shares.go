@@ -537,6 +537,10 @@ func (a *connAccess) caActor(sessionID string) *sshCAActor {
 // withConnection attaches the acting user to a connection loaded after authorizeConnection.
 func (a *connAccess) withConnection(c Connection, sessionID string) Connection {
 	c.caActor = a.caActor(sessionID)
+	if c.by == nil {
+		by := a.live(c.ID, "")
+		c.by = &by
+	}
 	return c
 }
 

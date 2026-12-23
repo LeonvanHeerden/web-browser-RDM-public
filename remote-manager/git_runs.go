@@ -1775,9 +1775,11 @@ func apiGitDeploy(w http.ResponseWriter, r *http.Request, userID int, rest strin
 			jsonError(w, "Connection not found", 404)
 			return true
 		}
-		if _, ok := jitRequire(w, r, userID, conn.ID, "git"); !ok {
+		grantID, ok := jitRequire(w, r, userID, conn.ID, "git")
+		if !ok {
 			return true
 		}
+		conn.by = requestLive(r, userID, conn.ID, grantID)
 		cl, err := dialSSH(conn, nil)
 		if err != nil {
 			jsonError(w, fmt.Sprintf("cannot log in to %s: %v", conn.Name, err), 502)

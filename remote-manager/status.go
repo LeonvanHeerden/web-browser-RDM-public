@@ -281,7 +281,7 @@ func probeViaJump(jumpID int, list []statusTarget) map[string]*hostStatus {
 		}
 		return out
 	}
-	cl, err := dialSSH(jc, nil)
+	cl, err := dialSSH(jc.background(), nil)
 	if err != nil {
 		for _, t := range list {
 			out[t.key] = &hostStatus{State: "unknown", Via: jc.Name, ViaState: "down", Error: truncateStr("jump host "+jc.Name+": "+err.Error(), 200)}
@@ -305,7 +305,11 @@ func statusDialer(t statusTarget, base dialFunc, behindJump bool) dialFunc {
 		return base
 	}
 	px := t.proxy
-	rp, err := proxyOf(Connection{UserID: t.user, ProxyID: &px, Name: t.addr}, behindJump)
+	c := Connection{UserID: t.user, ProxyID: &px, Name: t.addr}.background()
+	if t.jump > 0 {
+		c.JumpID = &t.jump
+	}
+	rp, err := proxyOf(c, behindJump)
 	return func(network, addr string) (net.Conn, error) {
 		if err != nil {
 			return nil, statusUnknown{err.Error()} // the route cannot be used: not a "down" server
@@ -468,7 +472,7 @@ func (m *statusMonitor) checkNow(cs []Connection) map[string]hostStatus {
 			t := statusTarget{addr: addr, proto: c.Protocol}
 			var r *hostStatus
 			if needsRoute(c) {
-				if rt, err := openTargetRoute(c); err != nil {
+				if rt, err := openTargetRoute(c.background()); err != nil {
 					r = &hostStatus{State: "unknown", Via: jumpPath(c), ViaState: "down", Error: truncateStr(err.Error(), 200)}
 				} else {
 					r = probe(t, rt.Dial)

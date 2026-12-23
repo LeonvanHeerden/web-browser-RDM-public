@@ -755,7 +755,7 @@ func (s *aiSession) sshClient() (*ssh.Client, error) {
 	if err != nil {
 		return nil, fmt.Errorf("the connection is gone")
 	}
-	c.caActor = sshCAActorForAI(s)
+	c.caActor, c.by = sshCAActorForAI(s), &s.access
 	cl, err = dialSSH(c, nil)
 	if err != nil {
 		return nil, fmt.Errorf("SSH login failed: %v", err)

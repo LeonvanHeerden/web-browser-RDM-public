@@ -16,10 +16,11 @@ import (
 // A rule protects a server, not one row of the connection list. Opening a connection needs
 // a grant for every rule that covers
 //   - the connection itself,
-//   - a hop of its route: a jump host, or the connection behind a WRM tunnel proxy,
+//   - a hop of its route: a jump host, the connection behind a WRM tunnel proxy, or its BMC
+//     (console over SSH, Redfish, IPMI),
 //   - another saved connection to the same server as any of those (a copy, a quick
 //     connection, the same machine under another name). Same server means the same address
-//     and port, or the same trusted SSH host key.
+//     and port, the same trusted SSH host key, or a BMC at the same address.
 //
 // Each rule is checked on its own, so a grant under a weak rule never answers a stricter
 // one. The database is read once per check into a jitIndex; when it cannot be read, access
@@ -53,15 +54,7 @@ func loadJITIndex(extra ...accessRule) (*jitIndex, error) {
 	for _, m := range metas {
 		ix.conns[m.ID] = m
 	}
-	if err := eachRow(`SELECT id, COALESCE(user_id,0), COALESCE(parent_id,0) FROM folders`, func(sc rowScanner) error {
-		var id int
-		var f jitFolder
-		if err := sc.Scan(&id, &f.owner, &f.parent); err != nil {
-			return err
-		}
-		ix.folders[id] = f
-		return nil
-	}); err != nil {
+	if err := ix.loadFolders(); err != nil {
 		return nil, jitReadError(err)
 	}
 	err = eachRow(`SELECT host, public_key FROM known_hosts WHERE key_type NOT LIKE 'tls%'`, func(sc rowScanner) error {
@@ -73,6 +66,18 @@ func loadJITIndex(extra ...accessRule) (*jitIndex, error) {
 		return nil
 	})
 	return ix, jitReadError(err)
+}
+
+func (ix *jitIndex) loadFolders() error {
+	return eachRow(`SELECT id, COALESCE(user_id,0), COALESCE(parent_id,0) FROM folders`, func(sc rowScanner) error {
+		var id int
+		var f jitFolder
+		if err := sc.Scan(&id, &f.owner, &f.parent); err != nil {
+			return err
+		}
+		ix.folders[id] = f
+		return nil
+	})
 }
 
 func jitReadError(err error) error {
@@ -166,33 +171,49 @@ func (ix *jitIndex) covers(rule accessRule, m jitConnMeta) bool {
 	return (rule.OwnerID <= 0 || m.UserID == rule.OwnerID) && ix.inScope(rule.ScopeKind, rule.ScopeValue, m)
 }
 
-// server names what the connection reaches, the way the trusted host keys do: host:port. The
-// route does not matter, except for an address like localhost behind a jump host, which is a
-// port of that jump host.
+// server names what the connection reaches, the way the trusted host keys do: host:port in the
+// normal form of normalizeHostKeyHost. The route does not matter, except for an address like
+// localhost behind a jump host, which is a port of that jump host.
 func (ix *jitIndex) server(m jitConnMeta) string {
 	proto := strings.ToUpper(m.Protocol)
 	if proto == "SERIAL" {
 		return "serial:" + strings.TrimSpace(m.Host)
 	}
-	full := strings.ToLower(ensurePort(strings.TrimSpace(m.Host), proto))
+	full := normalizeHostKeyHost(ensurePort(strings.TrimSpace(m.Host), proto))
 	host, port, err := net.SplitHostPort(full)
-	if err != nil {
-		return full
-	}
-	host = strings.TrimSuffix(host, ".")
-	if m.JumpID > 0 && isLoopbackHost(host) {
+	if err == nil && m.JumpID > 0 && isLoopbackHost(host) {
 		if j, ok := ix.conns[m.JumpID]; ok {
-			host = strings.TrimSuffix(strings.ToLower(hostOnly(j.Host)), ".")
+			return net.JoinHostPort(normalizeHost(hostOnly(j.Host)), port)
 		}
 	}
-	return net.JoinHostPort(host, port)
+	return full
+}
+
+// bmcHops are the addresses of the connection's BMC, each as a connection of its own: the
+// console over SSH, and Redfish or IPMI.
+func (m jitConnMeta) bmcHops() []jitConnMeta {
+	b := m.BMC
+	if b.Host == "" || b.Type == "" || b.Type == "none" {
+		return nil
+	}
+	hop := jitConnMeta{Name: m.Name + " (BMC)", UserID: m.UserID, Protocol: "SSH", Host: bmcSSHAddr(b)}
+	if b.ViaJump {
+		hop.JumpID = m.JumpID
+	}
+	api := hop
+	api.Protocol, api.Host = "HTTPS", redfishAddr(b)
+	if b.Type == "ipmi" {
+		host, port := ipmiHostPort(b)
+		api.Protocol, api.Host = "IPMI", net.JoinHostPort(host, port)
+	}
+	return []jitConnMeta{hop, api}
 }
 
 // serverKeys returns the names under which the connection's server is known: its address and
 // the SSH host key WRM trusts for it.
 func (ix *jitIndex) serverKeys(m jitConnMeta) []string {
 	keys := []string{ix.server(m)}
-	if isSSHProtocol(Connection{Protocol: m.Protocol}) {
+	if isSSHProtocol(Connection{Protocol: m.Protocol}) && len(ix.hostKey) > 0 {
 		host := normalizeHostKeyHost(ensurePort(m.Host, m.Protocol))
 		for _, h := range []string{host, userHostKey(m.UserID, host)} {
 			if k := ix.hostKey[h]; k != "" {
@@ -208,8 +229,10 @@ func (ix *jitIndex) sameServer(m jitConnMeta) []jitConnMeta {
 	if ix.servers == nil {
 		ix.servers = map[string][]int{}
 		for id, c := range ix.conns {
-			for _, k := range ix.serverKeys(c) {
-				ix.servers[k] = append(ix.servers[k], id)
+			for _, hop := range append(c.bmcHops(), c) {
+				for _, k := range ix.serverKeys(hop) {
+					ix.servers[k] = append(ix.servers[k], id)
+				}
 			}
 		}
 	}
@@ -225,7 +248,7 @@ func (ix *jitIndex) sameServer(m jitConnMeta) []jitConnMeta {
 	return out
 }
 
-// route returns the connection and the connections it is reached through.
+// route returns the connection, the connections it is reached through, and its BMC.
 func (ix *jitIndex) route(m jitConnMeta) []jitConnMeta {
 	out, seen := []jitConnMeta{m}, map[int]bool{m.ID: true}
 	for i := 0; i < len(out); i++ {
@@ -236,7 +259,7 @@ func (ix *jitIndex) route(m jitConnMeta) []jitConnMeta {
 			}
 		}
 	}
-	return out
+	return append(out, m.bmcHops()...)
 }
 
 // routeServers is the text a request keeps, so that its grant ends with the address it was
@@ -299,7 +322,7 @@ func (ix *jitIndex) appliesTo(userID int, r accessRule, m jitConnMeta) bool {
 // the same person or with the same person's vault credential. A connection of an administrator,
 // or one an administrator named in the rule, protects its server for everybody.
 func (ix *jitIndex) bindsOthers(userID int, r accessRule, c, m jitConnMeta) bool {
-	return r.ScopeKind == jitScopeConnection || c.OwnerAdmin || c.UserID == userID || c.UserID == m.UserID || c.UserID == m.CredOwner
+	return r.ScopeKind == jitScopeConnection || c.OwnerAdmin || c.UserID == userID || c.UserID == m.UserID || c.UserID == m.CredOwner || c.UserID == m.BMCOwner
 }
 
 // grantsOf reads the person's active grants, the one that lasts longest first.
@@ -344,7 +367,9 @@ func (ix *jitIndex) answers(g accessRequest, n jitNeed, m jitConnMeta) bool {
 			return false
 		}
 	default:
-		if !ix.inScope(g.ScopeKind, g.ScopeValue, n.conn) {
+		// A grant for a tag or folder was asked for and approved under the rules of that tag or
+		// folder. Its owner can give a connection of another rule the same tag later.
+		if g.ScopeKind != n.rule.ScopeKind || !strings.EqualFold(g.ScopeValue, n.rule.ScopeValue) || !ix.inScope(g.ScopeKind, g.ScopeValue, n.conn) {
 			return false
 		}
 	}
@@ -398,7 +423,26 @@ func (ix *jitIndex) meta(c Connection) jitConnMeta {
 			}
 		}
 	}
+	cred := c.usedCredID
+	if c.AuthMethod == "CREDENTIAL" {
+		cred = derefInt(c.CredentialID)
+	}
+	m.CredOwner = credentialOwner(cred, m.CredOwner)
+	if c.BMC != nil { // nil = unchanged
+		m.BMC = *c.BMC
+		m.BMC.Host = trimBMCHost(m.BMC.Host)
+		m.BMCOwner = credentialOwner(derefInt(m.BMC.CredentialID), 0)
+	}
 	return m
+}
+
+func credentialOwner(id, none int) int {
+	if id > 0 {
+		if cr, err := loadCredential(id); err == nil {
+			return cr.OwnerID
+		}
+	}
+	return none
 }
 
 // setConn puts the connection as it is about to be saved into the index. Tags nil = unchanged.
@@ -447,15 +491,39 @@ func jitAllowsConn(userID int, c Connection) (int, error) {
 	return grant.ID, nil
 }
 
-// jitCheckNewHostKey runs the gate again when a connection just showed a host key that was
-// not known before: only now WRM can tell that a new name or address is a protected server.
-// It is called before the login is sent. Background jobs (no acting user) are not gated.
-func jitCheckNewHostKey(c Connection) error {
-	if c.caActor == nil || c.caActor.UserID <= 0 {
+// jitCheckNewHostKey runs the gate again when a login on c just showed a host key that was not
+// known before (host is its name in known_hosts): only now WRM can tell that a new name or
+// address is a protected server. It is called before the login is sent.
+func jitCheckNewHostKey(c Connection, host string) error {
+	by := c.acting()
+	if by.background || !settingBool("jit_enabled") {
 		return nil
 	}
-	_, err := jitAllowsConn(c.caActor.UserID, c)
-	return err
+	ix, err := loadJITIndex()
+	if err != nil {
+		return err
+	}
+	m := ix.meta(c)
+	if by.ConnID > 0 && by.ConnID != c.ID {
+		if opened, ok := ix.conns[by.ConnID]; ok {
+			m = opened // c is only a hop on the way to it
+		}
+	}
+	needs, _, missing, err := ix.check(by.UserID, m)
+	if err != nil || !missing {
+		return err
+	}
+	if by.breakGlass {
+		// The reason was already given when the server was protected without this key, too.
+		before := ix.clone()
+		before.hostKey = maps.Clone(ix.hostKey)
+		delete(before.hostKey, host)
+		delete(before.hostKey, userHostKey(c.UserID, host))
+		if _, _, was, err := before.check(by.UserID, m); err == nil && was {
+			return nil
+		}
+	}
+	return jitMissingError(m, needs)
 }
 
 // jitProtects reports which of the user's own connections they may not use right now.
@@ -562,28 +630,93 @@ func jitGuardChange(r *http.Request, userID int, change func(ix *jitIndex)) erro
 	after := ix.clone()
 	change(after)
 	for _, was := range ix.sorted() {
-		id := was.ID
-		is, exists := after.conns[id]
-		covered, lost := false, false
-		for _, rule := range ix.rules {
-			if ix.appliesTo(userID, rule, was) {
-				covered = true
-				lost = lost || !(exists && after.covers(rule, is))
+		if ix.losesRule(userID, was, after) {
+			if _, err := jitCheckReq(r, userID, was.ID, "edit"); err != nil {
+				return jitChangeError(err)
 			}
-		}
-		lost = lost || covered && ix.server(was) != after.server(is)
-		if !lost {
-			continue
-		}
-		if _, err := jitCheckReq(r, userID, id, "edit"); err != nil {
-			var je *jitError
-			if errors.As(err, &je) && je.code == http.StatusForbidden {
-				return &jitError{code: je.code, msg: je.msg + " An access rule covers this connection: its address, tags and folder can only be changed, and it can only be deleted, while you have access."}
-			}
-			return err
 		}
 	}
 	return nil
+}
+
+// losesRule: a rule that covers the connection was does not cover it any more in the index
+// after, or the connection got another address.
+func (ix *jitIndex) losesRule(userID int, was jitConnMeta, after *jitIndex) bool {
+	is, exists := after.conns[was.ID]
+	covered := false
+	for _, rule := range ix.rules {
+		if ix.appliesTo(userID, rule, was) {
+			covered = true
+			if !exists || !after.covers(rule, is) {
+				return true
+			}
+		}
+	}
+	return covered && (ix.server(was) != after.server(is) || !after.keepsBMC(is, ix, was))
+}
+
+func jitChangeError(err error) error {
+	var je *jitError
+	if errors.As(err, &je) && je.code == http.StatusForbidden {
+		return &jitError{code: je.code, msg: je.msg + " An access rule covers this connection: its address, tags and folder can only be changed, and it can only be deleted, while you have access."}
+	}
+	return err
+}
+
+// jitBulkGuard is jitGuardChange for an import that changes many connections one after the
+// other: it reads the rules and connections once.
+type jitBulkGuard struct {
+	userID     int
+	now, after *jitIndex // now = with the changes allowed so far
+}
+
+func (g *jitBulkGuard) change(id int, change func(m *jitConnMeta)) error {
+	if g.now == nil {
+		if !settingBool("jit_enabled") || isAdminUser(g.userID) {
+			return nil
+		}
+		ix, err := loadJITIndex()
+		if err != nil {
+			return err
+		}
+		g.now, g.after = ix, ix.clone()
+	}
+	m, ok := g.now.conns[id]
+	if !ok || len(g.now.rules) == 0 {
+		return nil
+	}
+	change(&m)
+	if _, ok := g.now.folders[derefInt(m.FolderID)]; m.FolderID != nil && !ok { // created by the import
+		if err := errors.Join(g.now.loadFolders(), g.after.loadFolders()); err != nil {
+			return jitReadError(err)
+		}
+	}
+	g.after.conns[id] = m
+	for _, was := range g.now.conns {
+		// Connections behind it can change with it: localhost there is a port of this one.
+		if (was.ID == id || was.JumpID == id) && g.now.losesRule(g.userID, was, g.after) {
+			needs, grant, missing, err := g.now.check(g.userID, was)
+			if err == nil && missing {
+				err = jitMissingError(was, needs)
+			}
+			if err != nil {
+				g.after.conns[id] = g.now.conns[id]
+				return jitChangeError(err)
+			}
+			jitRecordUse(nil, g.userID, grant.ID, was.ID, "edit")
+		}
+	}
+	g.now.conns[id], g.now.servers = m, nil
+	return nil
+}
+
+// keepsBMC: the BMC of was (in the index before) is still the one of is.
+func (ix *jitIndex) keepsBMC(is jitConnMeta, before *jitIndex, was jitConnMeta) bool {
+	now := map[string]bool{}
+	for _, hop := range is.bmcHops() {
+		now[ix.server(hop)] = true
+	}
+	return !slices.ContainsFunc(was.bmcHops(), func(hop jitConnMeta) bool { return !now[before.server(hop)] })
 }
 
 // jitGuarded is jitGuardChange for a handler: it writes the refusal and returns false.

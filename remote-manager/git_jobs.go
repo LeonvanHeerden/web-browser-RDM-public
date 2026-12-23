@@ -380,7 +380,7 @@ func (j *gitCheckJob) server(connID int, s *gitJobServer, cat *gitCatalog, apps 
 		return
 	}
 	overall <- struct{}{}
-	cl, err := dialSSH(c, nil)
+	cl, err := dialSSH(c.background(), nil)
 	<-overall
 	if err != nil {
 		failAll(err.Error())

@@ -103,8 +103,8 @@ func TestV1454JitRuleProtectsTheServer(t *testing.T) {
 	// the same machine under another name: the trusted host key tells
 	alias := jitTestConn(t, j.user, "j54 alias", j54Host(6), "", nil)
 	j.mustAllow("another name with an unknown key", alias)
-	storeHostKey("j54-1.example.com:22", "ssh-ed25519", "SHA256:j54", []byte("j54-key"), "test")
-	storeHostKey("j54-6.example.com:22", "ssh-ed25519", "SHA256:j54", []byte("j54-key"), "test")
+	storeHostKey("j54-1.example.com:22", "ssh-ed25519", "SHA256:j54", []byte("j54-key"), "test", "")
+	storeHostKey("j54-6.example.com:22", "ssh-ed25519", "SHA256:j54", []byte("j54-key"), "test", "")
 	t.Cleanup(func() { db.Exec(`DELETE FROM known_hosts WHERE host LIKE 'j54-%'`) })
 	j.mustRefuse("another name with the same host key", alias)
 
@@ -567,7 +567,6 @@ func TestV1454JitNewNameOfAProtectedServer(t *testing.T) {
 	t.Cleanup(func() { db.Exec(`DELETE FROM known_hosts WHERE host=?`, "localhost:"+port) })
 	db.Exec(`DELETE FROM known_hosts WHERE host=?`, "localhost:"+port)
 	c, _ = loadConnection(alias)
-	c.caActor = sshCAActorForUser(j.user.userID, "s1")
 	if cl, err = dialSSH(c, nil); err == nil {
 		cl.Close()
 		t.Fatal("logged in to a protected server under a new name")
@@ -578,8 +577,7 @@ func TestV1454JitNewNameOfAProtectedServer(t *testing.T) {
 	j.mustRefuse("the new name, now that its key is known", alias)
 	// background checks have no person behind them and stay ungated
 	db.Exec(`DELETE FROM known_hosts WHERE host=?`, "localhost:"+port)
-	c.caActor = nil
-	if cl, err = dialSSH(c, nil); err != nil {
+	if cl, err = dialSSH(c.background(), nil); err != nil {
 		t.Fatalf("background check: %v", err)
 	}
 	cl.Close()

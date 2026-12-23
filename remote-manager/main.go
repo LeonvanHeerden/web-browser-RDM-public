@@ -105,6 +105,7 @@ type Connection struct {
 	jumpInherited, proxyInherit bool
 	grantID                     int           // just-in-time grant that authorised this request/session (0 = none/not needed)
 	guard                       *requestGuard // the file request it was loaded for (live_access.go)
+	by                          *liveAccess   // whom a login on it is for (acting, live_access.go); nil = its owner
 }
 
 type connView struct {
@@ -1786,6 +1787,7 @@ func initDB() {
 	initGitSchema()
 	initGitConfigProfiles()
 	initJITSchema()
+	initHostKeySchema()
 
 	// v12.0: AI assistant (providers, sessions, transcripts)
 	initAISchema()
@@ -2389,7 +2391,7 @@ func apiConnectionByIDHandler(w http.ResponseWriter, r *http.Request) {
 		if !jitGuarded(w, r, userID, func(ix *jitIndex) { ix.setConn(next) }) {
 			return
 		}
-		if savedSecretsMove(cur, next, in.Password != "") && !(confirmVaultMove(w, r, next) && confirmSavedSecretMove(w, r)) {
+		if savedSecretsMove(cur, next, in.Password != "") && !(confirmVaultMove(w, r, cur, next) && confirmSavedSecretMove(w, r)) {
 			return
 		}
 		if !confirmVaultUse(w, r, cur, next) {

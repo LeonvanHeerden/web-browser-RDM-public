@@ -242,7 +242,7 @@ func (im *importer) confirmVaultLogins(w http.ResponseWriter, r *http.Request) b
 	for _, it := range im.items {
 		c := it.c
 		c.UserID = im.userID
-		if _, ok := vaultPassword(c); ok && (it.jumpName != "" || it.proxy != nil || looseVaultPassword(c)) {
+		if _, ok := vaultPassword(c); ok && (it.jumpName != "" || it.proxy != nil || looseVaultPassword(Connection{}, c)) {
 			return im.dry || confirmLooseVault(w, r, im.userID, *c.CredentialID)
 		}
 	}
@@ -263,7 +263,7 @@ func (im *importer) reroutesPasswords() bool {
 				return err
 			}
 			c, err := loadConnectionRaw(id)
-			moves = moves || err == nil && (sendsPassword(c) && !hostKeyKnown(c) || passwordsBehind(im.userID, id))
+			moves = moves || err == nil && (sendsPassword(c) && !hostKeyKnown(c, c) || passwordsBehind(im.userID, id))
 			return nil
 		}, im.userID, it.puttyOwn)
 	}
@@ -304,6 +304,7 @@ func (im *importer) commit() error {
 		rows.Close()
 	}
 	created := map[string]int{}
+	guard := &jitBulkGuard{userID: im.userID}
 	ids := make([]int, len(im.items))
 	for i, it := range im.items {
 		c := it.c
@@ -326,13 +327,11 @@ func (im *importer) commit() error {
 			if err != nil {
 				return err
 			}
-			if err := jitGuardChange(nil, im.userID, func(ix *jitIndex) {
-				m := ix.conns[e.id]
+			if err := guard.change(e.id, func(m *jitConnMeta) {
 				m.Host, m.Tags = c.Host, parseTags(tags)
 				if fid != nil {
 					m.FolderID = fid
 				}
-				ix.conns[e.id] = m
 			}); err != nil {
 				im.skip(c.Name, err.Error())
 				continue

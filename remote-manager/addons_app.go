@@ -409,7 +409,7 @@ func (rt *addonAppRuntime) sshClient(connID int, fresh bool) (*ssh.Client, error
 		if !isSSHProtocol(c) {
 			return nil, addonErrf("E_APP_TUNNEL", "The connection of this instance is not an SSH connection")
 		}
-		cl, err := dialSSH(c, nil)
+		cl, err := dialSSH(c.background(), nil) // people of the app need no right to the connection
 		if err != nil {
 			return nil, addonErrf("E_APP_TUNNEL", "Cannot reach %s over SSH: %v", c.Name, err)
 		}

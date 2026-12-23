@@ -159,7 +159,7 @@ func discoverChainServers(ctx context.Context, conns []Connection) []chainServer
 			}
 			runCtx, cancel := context.WithTimeout(ctx, 25*time.Second)
 			defer cancel()
-			cl, err := dialSSH(c, nil)
+			cl, err := dialSSH(c.background(), nil)
 			if err != nil {
 				out[i] = chainServerFacts{ConnID: c.ID, Name: c.Name, Error: chainShortErr(err)}
 				return

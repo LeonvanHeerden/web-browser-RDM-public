@@ -80,10 +80,13 @@ func apiConnectionTestHandler(w http.ResponseWriter, r *http.Request) {
 	if c.ID > 0 && userOwnsConnection(c.ID, userID) {
 		ownID = c.ID
 	}
+	c.ID = ownID
 	if ownID > 0 {
-		if _, ok := jitRequire(w, r, userID, ownID, "test"); !ok {
+		grantID, ok := jitRequire(w, r, userID, ownID, "test")
+		if !ok {
 			return
 		}
+		c.by = requestLive(r, userID, ownID, grantID)
 	}
 	rc := c
 	rc.ID, rc.UserID = ownID, userID

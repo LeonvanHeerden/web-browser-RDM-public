@@ -5,6 +5,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -18,7 +19,8 @@ import (
 // is off). What stays free: names, tags, logins and everything else that keeps the address,
 // a new address together with the password, private keys (they never leave WRM), vault
 // credentials whose host list names the new address and every hop to it (the list decides),
-// and another route to a server whose SSH host key WRM knows (nobody else can answer there).
+// and another route to a server whose SSH host key WRM knows for certain (nobody else can answer
+// there, see hostKeyKnown).
 
 // confirmSavedSecretMove asks for the confirmation. The browser UI shows it as the step-up
 // dialog and repeats the request.
@@ -40,10 +42,11 @@ func vaultPassword(c Connection) (credential, bool) {
 
 // looseVaultPassword: no host list decides where that password goes, because the credential
 // has none, or because a hop of the route is not on it. A proxy an administrator set up is
-// fine; one of the user's own could have been added a minute ago.
-func looseVaultPassword(c Connection) bool {
+// fine; one of the user's own could have been added a minute ago. was is the connection while
+// it used the same credential (empty when it did not).
+func looseVaultPassword(was, c Connection) bool {
 	cr, ok := vaultPassword(c)
-	return ok && (strings.TrimSpace(cr.Hosts) == "" || !hostKeyKnown(c) &&
+	return ok && (strings.TrimSpace(cr.Hosts) == "" || !hostKeyKnown(was, c) &&
 		foreignHop(cr, c, func(owner int) bool { return owner != c.UserID && isAdminUser(owner) }) != "")
 }
 
@@ -71,7 +74,7 @@ func confirmVaultUse(w http.ResponseWriter, r *http.Request, was, is Connection)
 		}
 	}
 	for _, c := range logins {
-		if looseVaultPassword(c) && !confirmLooseVault(w, r, c.UserID, *c.CredentialID) {
+		if looseVaultPassword(Connection{}, c) && !confirmLooseVault(w, r, c.UserID, *c.CredentialID) {
 			return false
 		}
 	}
@@ -84,8 +87,8 @@ func confirmLooseVault(w http.ResponseWriter, r *http.Request, userID, credID in
 
 // confirmVaultMove is the same question for a login that keeps its vault password and changes
 // its address: whoever needs access to see the password needs it here too.
-func confirmVaultMove(w http.ResponseWriter, r *http.Request, is Connection) bool {
-	return !looseVaultPassword(is) || jitRequireForCredential(w, r, is.UserID, "secret", *is.CredentialID)
+func confirmVaultMove(w http.ResponseWriter, r *http.Request, was, is Connection) bool {
+	return !looseVaultPassword(was, is) || jitRequireForCredential(w, r, is.UserID, "secret", *is.CredentialID)
 }
 
 // connAddress is where the password goes: protocol (SSH and SFTP are one), host and port.
@@ -102,7 +105,7 @@ func connAddress(c Connection) string {
 // that will be stored, typed tells that the request brought it.
 func passwordMoves(was, is Connection, typed bool) bool {
 	own := !typed && was.Password != "" && is.Password == was.Password
-	if !own && !(sameVaultLogin(was, is) && looseVaultPassword(is)) {
+	if !own && !(sameVaultLogin(was, is) && looseVaultPassword(was, is)) {
 		return false
 	}
 	if connAddress(was) != connAddress(is) {
@@ -115,7 +118,7 @@ func passwordMoves(was, is Connection, typed bool) bool {
 			}
 		}
 	}
-	return routeChanged(was, is) && !hostKeyKnown(is)
+	return routeChanged(was, is) && !hostKeyKnown(was, is)
 }
 
 // savedSecretsMove is passwordMoves for everything a changed connection carries: its own login,
@@ -133,7 +136,7 @@ func folderReroutes(userID, folderID int, jump, proxy bool) bool {
 		return false
 	}
 	for _, c := range loadUserConnections(userID) {
-		if derefInt(c.FolderID) == folderID && (sendsPassword(c) && !hostKeyKnown(c) || passwordsBehind(userID, c.ID)) {
+		if derefInt(c.FolderID) == folderID && (sendsPassword(c) && !hostKeyKnown(c, c) || passwordsBehind(userID, c.ID)) {
 			return true
 		}
 	}
@@ -153,7 +156,7 @@ func bmcPasswordMoves(was, is Connection) bool {
 		}
 		next.ViaJump = next.ViaJump && needsRoute(is) // as saveBMC stores it
 	}
-	if next.CredentialID == nil && cur.Password == "" || next.CredentialID != nil && !(intPtrEq(next.CredentialID, cur.CredentialID) && looseVaultPassword(bmcVaultLogin(is, next))) {
+	if next.CredentialID == nil && cur.Password == "" || next.CredentialID != nil && !(intPtrEq(next.CredentialID, cur.CredentialID) && looseVaultPassword(Connection{}, bmcVaultLogin(is, next))) {
 		return false
 	}
 	return !strings.EqualFold(trimBMCHost(next.Host), cur.Host) || !strings.EqualFold(next.Type, cur.Type) || next.SSHPort != cur.SSHPort ||
@@ -164,9 +167,25 @@ func routeChanged(was, is Connection) bool {
 	return !intPtrEq(was.JumpID, is.JumpID) || !intPtrEq(was.ProxyID, is.ProxyID)
 }
 
-// hostKeyKnown: a server that answers at the address of c must prove that it is the one WRM knows.
-func hostKeyKnown(c Connection) bool {
-	return isSSHProtocol(c) && getSetting("host_key_policy") != "off" && len(trustedHostKeys(c, normalizeHostKeyHost(ensurePort(c.Host, c.Protocol)))) > 0
+// hostKeyKnown: whatever answers at the address of is must prove that it is the server that was,
+// the connection before the change, reached there. Only keys that WRM saw at the server itself or
+// on the route of was count: whoever changes the connection could have shown WRM the key of
+// another server on a route of their own just before (keyRoute).
+func hostKeyKnown(was, is Connection) bool {
+	if !isSSHProtocol(is) || getSetting("host_key_policy") == "off" {
+		return false
+	}
+	host := normalizeHostKeyHost(ensurePort(is.Host, is.Protocol))
+	var accepted, proven []string
+	for _, name := range []string{host, userHostKey(is.UserID, host)} {
+		if k, ok := lookupHostKey(name); ok {
+			accepted = append(accepted, k.Key)
+			if k.Route == "" || slices.Contains(strings.Fields(k.Route), keyRoute(was)) {
+				proven = append(proven, k.Key)
+			}
+		}
+	}
+	return len(accepted) > 0 && !slices.ContainsFunc(accepted, func(key string) bool { return !slices.Contains(proven, key) })
 }
 
 func sendsPassword(c Connection) bool {
@@ -198,7 +217,7 @@ func passwordsBehind(userID int, ids ...int) bool {
 				continue
 			}
 			moved[c.ID], again = true, true
-			if sendsPassword(c) && !hostKeyKnown(c) {
+			if sendsPassword(c) && !hostKeyKnown(c, c) {
 				return true
 			}
 		}
@@ -241,11 +260,11 @@ func proxyPasswordMoves(cur proxyDef, in proxyInput) bool {
 	if cur.password != "" && in.Password == "" && !in.ClearPassword && in.CredentialID == nil && in.Kind != "socks4" && in.Kind != "wrm_tunnel" {
 		return true
 	}
-	if intPtrEq(in.CredentialID, cur.CredentialID) && looseVaultPassword(proxyVaultLogin(cur.OwnerID, in)) {
+	if intPtrEq(in.CredentialID, cur.CredentialID) && looseVaultPassword(Connection{}, proxyVaultLogin(cur.OwnerID, in)) {
 		return true
 	}
 	for _, c := range loadUserConnections(cur.OwnerID) {
-		if derefInt(c.ProxyID) == cur.ID && (sendsPassword(c) && !hostKeyKnown(c) || passwordsBehind(c.UserID, c.ID)) {
+		if derefInt(c.ProxyID) == cur.ID && (sendsPassword(c) && !hostKeyKnown(c, c) || passwordsBehind(c.UserID, c.ID)) {
 			return true
 		}
 	}

@@ -662,7 +662,7 @@ func observeChainServer(ctx context.Context, owner int, n chainNode, checks []ch
 	case <-ctx.Done():
 		return fail("timed out waiting for a free check slot")
 	}
-	cl, err := dialSSH(conn, nil)
+	cl, err := dialSSH(conn.background(), nil)
 	if err != nil {
 		return fail(chainShortErr(err))
 	}

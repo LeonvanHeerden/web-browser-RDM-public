@@ -8,6 +8,8 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/netip"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -47,6 +49,7 @@ type pendingHostKey struct {
 	kind   string
 	userID int  // requesting user (0 = internal/shared probe, e.g. pinned TLS)
 	own    bool // seen on a route of that user: accepted for their connections only
+	route  string
 	seen   time.Time
 }
 
@@ -55,7 +58,7 @@ var pendingHostKeys = struct {
 	m map[string]pendingHostKey // host|fingerprint → key
 }{m: map[string]pendingHostKey{}}
 
-func rememberPendingKey(host, fp string, key []byte, kind string, userID int, own bool) {
+func rememberPendingKey(host, fp string, key []byte, kind string, c Connection) {
 	pendingHostKeys.Lock()
 	defer pendingHostKeys.Unlock()
 	for k, v := range pendingHostKeys.m {
@@ -63,15 +66,77 @@ func rememberPendingKey(host, fp string, key []byte, kind string, userID int, ow
 			delete(pendingHostKeys.m, k)
 		}
 	}
-	pendingHostKeys.m[host+"|"+fp] = pendingHostKey{key: key, kind: kind, userID: userID, own: own, seen: time.Now()}
+	pendingHostKeys.m[host+"|"+fp] = pendingHostKey{key: key, kind: kind, userID: c.UserID, own: ownRoute(c), route: keyRoute(c), seen: time.Now()}
 }
 
+// normalizeHostKeyHost is the normal form of host:port, the same for every spelling that reaches
+// the same address: lower case, no dot at the end, an IP in its shortest form (an IPv4 address
+// written as IPv6 is the IPv4 address), the port as a number.
 func normalizeHostKeyHost(hostport string) string {
 	h, p, err := net.SplitHostPort(hostport)
 	if err != nil {
 		return strings.ToLower(hostport)
 	}
-	return strings.ToLower(net.JoinHostPort(h, p))
+	if n, err := net.LookupPort("tcp", p); err == nil { // "022", "+22" and "ssh" are 22
+		p = strconv.Itoa(n)
+	}
+	return net.JoinHostPort(normalizeHost(h), p)
+}
+
+func normalizeHost(h string) string {
+	h = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(h)), ".")
+	if ip, err := netip.ParseAddr(h); err == nil {
+		return ip.Unmap().String()
+	}
+	// The spellings of an IPv4 address that the C library accepts: 10.1, 0x0a000001, 012.0.0.1
+	parts, addr := strings.Split(h, "."), uint64(0)
+	for i, part := range parts {
+		n, err := strconv.ParseUint(part, 0, 32)
+		last := i == len(parts)-1
+		if err != nil || strings.HasPrefix(part, "0b") || strings.HasPrefix(part, "0o") || strings.Contains(part, "_") || len(parts) > 4 || !last && n > 255 || last && n >= 1<<(8*(5-len(parts))) {
+			return h
+		}
+		if last {
+			addr |= n
+		} else {
+			addr |= n << (8 * (3 - i))
+		}
+	}
+	return netip.AddrFrom4([4]byte{byte(addr >> 24), byte(addr >> 16), byte(addr >> 8), byte(addr)}).String()
+}
+
+// normalizeKnownHost is normalizeHostKeyHost for a name in known_hosts, which can have a kind
+// or a user in front ("rdp://…", "user-5://…").
+func normalizeKnownHost(name string) string {
+	i := strings.LastIndex(name, "://") + 1
+	if i > 0 {
+		i += len("//")
+	}
+	return strings.ToLower(name[:i]) + normalizeHostKeyHost(name[i:])
+}
+
+// initHostKeySchema (called from initDB) adds the column route and gives names stored before
+// v14.54.0 the normal form, so that they are still found. Where both spellings exist, the
+// normal one counts.
+func initHostKeySchema() {
+	db.Exec(`ALTER TABLE known_hosts ADD COLUMN route TEXT NOT NULL DEFAULT ''`) // fails when it exists
+	names := map[int]string{}
+	if err := eachRow(`SELECT id, host FROM known_hosts`, func(sc rowScanner) error {
+		var id int
+		var host string
+		err := sc.Scan(&id, &host)
+		if n := normalizeKnownHost(host); n != host {
+			names[id] = n
+		}
+		return err
+	}); err != nil {
+		log.Printf("read known hosts: %v", err)
+	}
+	for id, name := range names {
+		if _, err := db.Exec(`UPDATE OR IGNORE known_hosts SET host=? WHERE id=?`, name, id); err != nil {
+			log.Printf("rename known host: %v", err)
+		}
+	}
 }
 
 type storedHostKey struct {
@@ -79,20 +144,21 @@ type storedHostKey struct {
 	KeyType     string
 	Fingerprint string
 	Key         string
+	Route       string // "" = the server itself showed it; else the routes it was seen on (keyRoute)
 }
 
 func lookupHostKey(host string) (*storedHostKey, bool) {
 	var k storedHostKey
-	err := db.QueryRow(`SELECT id, key_type, fingerprint, public_key FROM known_hosts WHERE host=?`, host).Scan(&k.ID, &k.KeyType, &k.Fingerprint, &k.Key)
+	err := db.QueryRow(`SELECT id, key_type, fingerprint, public_key, route FROM known_hosts WHERE host=?`, host).Scan(&k.ID, &k.KeyType, &k.Fingerprint, &k.Key, &k.Route)
 	return &k, err == nil
 }
 
-func storeHostKey(host, keyType, fp string, key []byte, by string) error {
+func storeHostKey(host, keyType, fp string, key []byte, by, route string) error {
 	now := time.Now().UTC().Format(time.RFC3339)
-	_, err := db.Exec(`INSERT INTO known_hosts (host, key_type, fingerprint, public_key, first_seen, last_seen, added_by) VALUES (?,?,?,?,?,?,?)
+	_, err := db.Exec(`INSERT INTO known_hosts (host, key_type, fingerprint, public_key, first_seen, last_seen, added_by, route) VALUES (?,?,?,?,?,?,?,?)
 		ON CONFLICT(host) DO UPDATE SET key_type=excluded.key_type, fingerprint=excluded.fingerprint, public_key=excluded.public_key,
-		first_seen=excluded.first_seen, last_seen=excluded.last_seen, added_by=excluded.added_by`,
-		host, keyType, fp, base64.StdEncoding.EncodeToString(key), now, now, by)
+		first_seen=excluded.first_seen, last_seen=excluded.last_seen, added_by=excluded.added_by, route=excluded.route`,
+		host, keyType, fp, base64.StdEncoding.EncodeToString(key), now, now, by, route)
 	return err
 }
 
@@ -124,6 +190,29 @@ func ownRoute(c Connection) bool {
 	return err != nil || !isAdminUser(p.OwnerID)
 }
 
+// keyRoute names the route of c when the user of c chose who answers there: a jump host or proxy
+// of their own, for an administrator every one. A key that was only seen on such a route does not
+// prove that another route leads to the same server (hostKeyProves). "" = WRM reached the server
+// itself or through what an administrator set up.
+func keyRoute(c Connection) string {
+	if !ownRoute(c) && !(needsRoute(c) && c.UserID > 0 && isAdminUser(c.UserID)) {
+		return ""
+	}
+	return fmt.Sprintf("j%dp%d", derefInt(c.JumpID), derefInt(c.ProxyID))
+}
+
+// seen notes that the key was shown on a route.
+func (k storedHostKey) seen(route string) {
+	routes := strings.Fields(k.Route)
+	switch {
+	case len(routes) == 0 || slices.Contains(routes, route):
+		route = k.Route
+	case route != "":
+		route = strings.Join(append(routes, route), " ")
+	}
+	db.Exec(`UPDATE known_hosts SET last_seen=?, route=? WHERE id=?`, time.Now().UTC().Format(time.RFC3339), route, k.ID)
+}
+
 // trustedHostKeys returns the keys that count for connection c at host: the user's own one
 // (only on a route of their own) and the one for everybody.
 func trustedHostKeys(c Connection, host string) []storedHostKey {
@@ -147,25 +236,25 @@ func checkHostKey(c Connection, host, kind, fp string, key []byte, mayTrust bool
 	known := trustedHostKeys(c, host)
 	for _, k := range known {
 		if k.Fingerprint == fp && k.Key == base64.StdEncoding.EncodeToString(key) {
-			db.Exec(`UPDATE known_hosts SET last_seen=? WHERE id=?`, time.Now().UTC().Format(time.RFC3339), k.ID)
+			k.seen(keyRoute(c))
 			return nil
 		}
 	}
 	who := usernameOf(c.UserID)
 	if len(known) > 0 {
-		rememberPendingKey(host, fp, key, kind, c.UserID, own)
+		rememberPendingKey(host, fp, key, kind, c)
 		auditLogAs(nil, c.UserID, who, "hostkey.mismatch", host, map[string]string{"expected": known[0].Fingerprint, "got": fp})
 		return &hostKeyError{Kind: "mismatch", Host: host, KeyType: kind, Expected: known[0].Fingerprint, Got: fp}
 	}
 	if getSetting("host_key_policy") == "strict" || !mayTrust {
-		rememberPendingKey(host, fp, key, kind, c.UserID, own)
+		rememberPendingKey(host, fp, key, kind, c)
 		return &hostKeyError{Kind: "unknown", Host: host, KeyType: kind, Got: fp}
 	}
 	name, details := host, map[string]string{"fingerprint": fp, "type": kind, "how": "first use"}
 	if own {
 		name, details["only_for"] = userHostKey(c.UserID, host), who
 	}
-	if err := storeHostKey(name, kind, fp, key, "tofu"); err == nil {
+	if err := storeHostKey(name, kind, fp, key, "tofu", keyRoute(c)); err == nil {
 		auditLogAs(nil, c.UserID, who, "hostkey.trusted", host, details)
 		if onNew != nil {
 			onNew(fp)
@@ -214,11 +303,7 @@ func userOwnsBMCHost(userID int, host string) bool {
 		if json.Unmarshal([]byte(raw), &b) != nil || strings.TrimSpace(b.Host) == "" {
 			continue
 		}
-		port := 22
-		if b.SSHPort > 0 {
-			port = b.SSHPort
-		}
-		if normalizeHostKeyHost(joinHostPortSafe(hostOnly(b.Host), strconv.Itoa(port))) == host {
+		if normalizeHostKeyHost(bmcSSHAddr(b)) == host {
 			return true
 		}
 	}
@@ -294,7 +379,7 @@ func apiHostKeyAcceptHandler(w http.ResponseWriter, r *http.Request) {
 		Fingerprint string `json:"fingerprint"`
 	}
 	json.NewDecoder(r.Body).Decode(&p)
-	host := strings.ToLower(strings.TrimSpace(p.Host))
+	host := normalizeKnownHost(strings.TrimSpace(p.Host))
 	if !isAdminUser(userID) && !userOwnsConnectionToHost(userID, strings.TrimPrefix(strings.TrimPrefix(host, "ftps://"), "rdp://")) && !(strings.HasPrefix(host, "bmc://") && userOwnsBMC(userID, strings.TrimPrefix(host, "bmc://"))) {
 		jsonError(w, "Only the owner of the connection or an administrator can accept a host key", 403)
 		return
@@ -322,7 +407,14 @@ func apiHostKeyAcceptHandler(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, "This host already has a trusted key; only an administrator can replace it", 403)
 		return
 	}
-	if err := storeHostKey(name, pk.kind, p.Fingerprint, pk.key, usernameOf(userID)); err != nil {
+	if hadOld {
+		// Whoever replaces the key decides which server gets the saved passwords for this address.
+		if !requireStepUpAlways(w, r, "host_key_replace") {
+			return
+		}
+		pk.route = ""
+	}
+	if err := storeHostKey(name, pk.kind, p.Fingerprint, pk.key, usernameOf(userID), pk.route); err != nil {
 		jsonError(w, err.Error(), 500)
 		return
 	}
