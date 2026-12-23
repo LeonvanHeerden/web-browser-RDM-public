@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"mime"
 	"net"
 	"net/http"
@@ -2149,9 +2150,9 @@ func apiConnectionsHandler(w http.ResponseWriter, r *http.Request) {
 		for _, c := range loadUserConnections(userID) {
 			v := c.view()
 			v.SortOrder = order[c.ID]
-			jitConnViewInfo(&v, userID, c)
 			views = append(views, v)
 		}
+		jitMarkViews(userID, views)
 		sortConnViews(views)
 		jsonOK(w, views)
 	case http.MethodPost:
@@ -2200,6 +2201,9 @@ func apiConnectionsHandler(w http.ResponseWriter, r *http.Request) {
 		plain := c
 		plain.UserID = userID
 		applyFolderDefaults(&plain)
+		if !confirmVaultUse(w, r, Connection{}, plain) {
+			return
+		}
 		encryptConnectionSecrets(&c)
 		res, err := db.Exec(`INSERT INTO connections (name,protocol,host,username,auth_method,password,private_key,key_path,folder_id,user_id,jump_conn_id,web_path,key_id,credential_id,tags,proxy_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 			c.Name, c.Protocol, c.Host, c.Username, c.AuthMethod, c.Password, c.PrivateKey, c.KeyPath, c.FolderID, userID, c.JumpID, c.WebPath, c.KeyID, c.CredentialID, tagsString(c.Tags), c.ProxyID)
@@ -2295,10 +2299,10 @@ func apiConnectionByIDHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	switch {
 	case action == "" && r.Method == http.MethodGet:
-		v := cur.view()
-		v.Notes = loadNotes(id)
-		jitConnViewInfo(&v, userID, cur)
-		jsonOK(w, v)
+		v := []connView{cur.view()}
+		v[0].Notes = loadNotes(id)
+		jitMarkViews(userID, v)
+		jsonOK(w, v[0])
 	case action == "" && r.Method == http.MethodPut:
 		var in struct {
 			Connection
@@ -2379,6 +2383,28 @@ func apiConnectionByIDHandler(w http.ResponseWriter, r *http.Request) {
 			c.Password, c.PrivateKey, c.KeyPath = "", "", ""
 			c.KeyID, c.CredentialID = nil, nil
 		}
+		next := c
+		next.ID, next.UserID = id, userID
+		applyFolderDefaults(&next)
+		if !jitGuarded(w, r, userID, func(ix *jitIndex) { ix.setConn(next) }) {
+			return
+		}
+		if savedSecretsMove(cur, next, in.Password != "") && !(confirmVaultMove(w, r, next) && confirmSavedSecretMove(w, r)) {
+			return
+		}
+		if !confirmVaultUse(w, r, cur, next) {
+			return
+		}
+		details := map[string]interface{}{"id": id}
+		var oldTags string
+		db.QueryRow(`SELECT COALESCE(tags,'') FROM connections WHERE id=?`, id).Scan(&oldTags)
+		if c.Tags != nil && tagsString(c.Tags) != oldTags {
+			changed = append(changed, "tags")
+			details["tags_before"], details["tags"] = oldTags, tagsString(c.Tags)
+		}
+		if !intPtrEq(c.FolderID, cur.FolderID) {
+			details["folder_before"], details["folder_id"] = derefInt(cur.FolderID), derefInt(c.FolderID)
+		}
 		for f, same := range map[string]bool{"name": c.Name == cur.Name, "host": c.Host == cur.Host, "username": c.Username == cur.Username,
 			"protocol": c.Protocol == cur.Protocol, "auth_method": c.AuthMethod == cur.AuthMethod, "key_path": c.KeyPath == cur.KeyPath,
 			"jump_host": intPtrEq(c.JumpID, cur.jumpRaw), "web_path": c.WebPath == cur.WebPath, "ssh_key": intPtrEq(c.KeyID, cur.KeyID),
@@ -2441,12 +2467,16 @@ func apiConnectionByIDHandler(w http.ResponseWriter, r *http.Request) {
 			statusMon.poke()
 		}
 		if len(changed) > 0 {
-			auditLogRef(r, userID, usernameOf(userID), "connection.updated", c.Name, map[string]interface{}{"id": id, "changed": changed}, auditRef{ConnID: id})
+			details["changed"] = changed
+			auditLogRef(r, userID, usernameOf(userID), "connection.updated", c.Name, details, auditRef{ConnID: id})
 			// Running tunnels keep their SSH connection; restart them so they use the new settings.
 			tunnelMgr.restartConn(id)
 		}
 		jsonOK(w, map[string]bool{"ok": true})
 	case action == "" && r.Method == http.MethodDelete:
+		if !jitGuarded(w, r, userID, func(ix *jitIndex) { delete(ix.conns, id) }) {
+			return
+		}
 		deleteConnectionRows(id)
 		deleteSnippetsForScope("connection", id)
 		deleteBookmarksForScope("connection", id)
@@ -2476,6 +2506,9 @@ func apiConnectionByIDHandler(w http.ResponseWriter, r *http.Request) {
 	case action == "name-from-hostname":
 		connectionNameFromHostnameHandler(w, r, userID, id)
 	case action == "duplicate" && r.Method == http.MethodPost:
+		if _, ok := jitRequire(w, r, userID, id, "duplicate"); !ok { // the copy gets the saved login
+			return
+		}
 		res, err := db.Exec(`INSERT INTO connections (name,protocol,host,username,auth_method,password,private_key,key_path,folder_id,user_id,jump_conn_id,web_path,monitor,options,key_id,credential_id,tags,bmc,notes,proxy_id)
 			SELECT name || ' (copy)',protocol,host,username,auth_method,password,private_key,key_path,folder_id,user_id,jump_conn_id,web_path,monitor,options,key_id,credential_id,tags,bmc,notes,proxy_id FROM connections WHERE id=? AND user_id=?`, id, userID)
 		if err != nil {
@@ -2532,6 +2565,11 @@ func apiConnectionsBulkHandler(w http.ResponseWriter, r *http.Request) {
 				ids[id] = true
 			}
 		}
+		if !jitGuarded(w, r, userID, func(ix *jitIndex) {
+			maps.DeleteFunc(ix.conns, func(id int, _ jitConnMeta) bool { return ids[id] })
+		}) {
+			return
+		}
 		for id := range ids {
 			deleteConnectionRows(id)
 			deleteSnippetsForScope("connection", id)
@@ -2562,11 +2600,23 @@ func apiConnectionsBulkHandler(w http.ResponseWriter, r *http.Request) {
 			}
 			rows.Close()
 		}
-		db.Exec("UPDATE connections SET folder_id=? WHERE id IN ("+ph+") AND user_id=?", append([]interface{}{payload.FolderID}, append(args, userID)...)...)
 		moved := make([]int, 0, len(oldFolder))
 		for id := range oldFolder {
 			moved = append(moved, id)
 		}
+		if !jitGuarded(w, r, userID, func(ix *jitIndex) {
+			for _, id := range moved {
+				m := ix.conns[id]
+				m.FolderID = payload.FolderID
+				ix.conns[id] = m
+			}
+		}) {
+			return
+		}
+		if movedPasswords(userID, moved, func(c *Connection) { c.FolderID = payload.FolderID; applyFolderDefaults(c) }) && !confirmSavedSecretMove(w, r) {
+			return
+		}
+		db.Exec("UPDATE connections SET folder_id=? WHERE id IN ("+ph+") AND user_id=?", append([]interface{}{payload.FolderID}, append(args, userID)...)...)
 		if err := validateRoutesOf(userID, moved); err != nil {
 			for id, f := range oldFolder {
 				db.Exec("UPDATE connections SET folder_id=? WHERE id=? AND user_id=?", f, id, userID)
@@ -2579,8 +2629,21 @@ func apiConnectionsBulkHandler(w http.ResponseWriter, r *http.Request) {
 			// a moved connection joins the end of its new folder (by name) until it is placed
 			db.Exec(`DELETE FROM connection_order WHERE conn_id=? AND user_id=?`, id, userID)
 		}
+		if len(moved) > 0 {
+			auditLog(r, userID, "connection.moved", "", map[string]interface{}{"ids": moved, "folder_id": derefInt(payload.FolderID)})
+		}
 		statusMon.poke()
 	case "tag":
+		if !jitGuarded(w, r, userID, func(ix *jitIndex) {
+			for _, id := range payload.IDs {
+				if m, ok := ix.conns[id]; ok && m.UserID == userID {
+					m.Tags = mergeTags(m.Tags, normalizeTags(payload.Remove), normalizeTags(payload.Add))
+					ix.conns[id] = m
+				}
+			}
+		}) {
+			return
+		}
 		n := bulkTag(userID, payload.IDs, payload.Add, payload.Remove)
 		auditLog(r, userID, "connection.tagged", "", map[string]interface{}{"ids": payload.IDs, "add": normalizeTags(payload.Add), "remove": normalizeTags(payload.Remove), "changed": n})
 		jsonOK(w, map[string]interface{}{"ok": true, "changed": n})
@@ -2708,6 +2771,11 @@ func apiFolderByIDHandler(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 	}
+	if !jitGuarded(w, r, userID, func(ix *jitIndex) {
+		maps.DeleteFunc(ix.conns, func(_ int, m jitConnMeta) bool { return ix.inFolder(m, id) })
+	}) {
+		return
+	}
 	folderIDs, connIDs, err := deleteFolderTree(userID, id)
 	if err != nil {
 		if err.Error() == "folder not found" {
@@ -2732,7 +2800,9 @@ func apiFolderByIDHandler(w http.ResponseWriter, r *http.Request) {
 
 // ─── SESSIONS ─────────────────────────────────────────
 
-func loadSessionRows(rows *sql.Rows) []Session {
+// loadSessionRows reads the saved sessions of a user. The ids of their windows come from the
+// browser, so a connection's name is only shown when the user owns it or a share names them.
+func loadSessionRows(rows *sql.Rows, userID int) []Session {
 	sessions := make([]Session, 0)
 	for rows.Next() {
 		var s Session
@@ -2751,6 +2821,25 @@ func loadSessionRows(rows *sql.Rows) []Session {
 			s.Pane2ConnName = *p2name
 		}
 		sessions = append(sessions, s)
+	}
+	rows.Close()
+	known := map[int]bool{}
+	name := func(id *int, name string) string {
+		if id == nil || name == "" {
+			return ""
+		}
+		if _, ok := known[*id]; !ok {
+			m, err := loadJitConnMeta(*id)
+			known[*id] = err == nil && userReachesConn(userID, m, false)
+		}
+		if known[*id] {
+			return name
+		}
+		return ""
+	}
+	for i := range sessions {
+		s := &sessions[i]
+		s.Pane1ConnName, s.Pane2ConnName = name(s.Pane1ConnID, s.Pane1ConnName), name(s.Pane2ConnID, s.Pane2ConnName)
 	}
 	return sessions
 }
@@ -2775,7 +2864,7 @@ func apiSessionsHandler(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		defer rows.Close()
-		jsonOK(w, loadSessionRows(rows))
+		jsonOK(w, loadSessionRows(rows, userID))
 	case http.MethodPost:
 		var s Session
 		json.NewDecoder(r.Body).Decode(&s)
@@ -2922,6 +3011,15 @@ func apiExportHandler(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, "Method not allowed", 405)
 		return
 	}
+	// The secrets of connections the user needs just-in-time access for stay out of the file.
+	locked, leftOut := map[int]bool{}, []string{}
+	if withSecrets {
+		var err error
+		if locked, err = jitProtects(userID); err != nil {
+			jitWriteError(w, err)
+			return
+		}
+	}
 	folders := loadFolders(userID)
 	for i := range folders {
 		// The default proxy is referenced by name; the jump host by the exported connection id.
@@ -2940,8 +3038,11 @@ func apiExportHandler(w http.ResponseWriter, r *http.Request) {
 		if n := loadNotes(conns[i].ID); n != "" {
 			conns[i].Notes = &n
 		}
-		if !withSecrets {
+		if !withSecrets || locked[conns[i].ID] {
 			conns[i].Password, conns[i].PrivateKey = "", ""
+		}
+		if locked[conns[i].ID] {
+			leftOut = append(leftOut, conns[i].Name)
 		}
 		// Keys and credentials stay in the key store / vault; the export names them.
 		if conns[i].KeyID != nil {
@@ -2961,17 +3062,17 @@ func apiExportHandler(w http.ResponseWriter, r *http.Request) {
 			conns[i].Options = loadDesktopOptions(conns[i].ID)
 		}
 		if b, ok := loadBMC(conns[i].ID); ok {
-			if !withSecrets {
+			if !withSecrets || locked[conns[i].ID] {
 				b.Password = ""
 			}
 			b.HasPassword, b.CredentialID = false, nil // credentials stay in the vault
 			conns[i].BMC = &b
 		}
 	}
-	auditLog(r, userID, "config.exported", "", map[string]interface{}{"connections": len(conns), "with_secrets": withSecrets})
+	auditLog(r, userID, "config.exported", "", map[string]interface{}{"connections": len(conns), "with_secrets": withSecrets, "left_out": len(leftOut)})
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Content-Disposition", attachmentHeader("wrm-config-"+AppVersion+".json"))
-	json.NewEncoder(w).Encode(map[string]interface{}{"version": AppVersion, "with_secrets": withSecrets, "folders": folders, "connections": conns,
+	json.NewEncoder(w).Encode(map[string]interface{}{"version": AppVersion, "with_secrets": withSecrets, "secrets_left_out": leftOut, "folders": folders, "connections": conns,
 		"tunnels": loadTunnelDefs("user_id=?", userID), "snippets": loadSnippets("user_id=?", userID), "proxies": exportProxies(userID, withSecrets), "storages": exportStorages(userID, withSecrets),
 		"bookmarks": loadBookmarks("user_id=?", userID)})
 }
@@ -2996,6 +3097,20 @@ func apiImportHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	if !decodeImportJSON(w, r, &payload) {
 		return
+	}
+	refs := map[string]bool{} // vault credentials: like new connections with them (secret_moves.go)
+	for _, c := range payload.Connections {
+		if c.CredentialRef != "" {
+			refs[c.CredentialRef] = true
+		}
+	}
+	if len(refs) > 0 && !requireStepUp(w, r, "saved_secret_address") {
+		return
+	}
+	for _, cr := range credentialsForUser(userID) {
+		if refs[cr.Name] && !jitRequireForCredential(w, r, userID, "secret", cr.ID) {
+			return
+		}
 	}
 	folderHierarchyMu.Lock()
 	defer folderHierarchyMu.Unlock()
@@ -3033,6 +3148,8 @@ func apiImportHandler(w http.ResponseWriter, r *http.Request) {
 			}
 			n, _ := res.LastInsertId()
 			id = int(n)
+		} else if folderReroutes(userID, id, f.JumpID != nil, f.ProxyRef != "") && !confirmSavedSecretMove(w, r) {
+			return
 		}
 		if err := saveVisualLabel(tx, "folder", id, userID, f.Label); err != nil {
 			tx.Rollback()
@@ -3070,7 +3187,7 @@ func apiImportHandler(w http.ResponseWriter, r *http.Request) {
 		case "CREDENTIAL":
 			c.AuthMethod = "PASSWORD"
 			for _, cr := range credentialsForUser(userID) {
-				if cr.Name == c.CredentialRef && c.CredentialRef != "" && hostAllowed(cr.Hosts, c.Host) {
+				if cr.Name == c.CredentialRef && c.CredentialRef != "" && hostAllowed(cr.Hosts, ensurePort(c.Host, c.Protocol)) {
 					cid := cr.ID
 					c.AuthMethod, c.CredentialID = "CREDENTIAL", &cid
 					break

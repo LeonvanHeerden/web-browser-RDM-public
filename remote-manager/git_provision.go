@@ -476,11 +476,19 @@ func vaultValue(userID int, v gitFieldValue, conn Connection) (string, error) {
 	if err != nil || !credentialAccessible(cr, userID) {
 		return "", fmt.Errorf("credential not found")
 	}
-	if !hostAllowed(cr.Hosts, conn.Host) {
-		return "", fmt.Errorf("the credential %s is not allowed for %s", cr.Name, conn.Name)
+	conn.UserID, conn.CredentialID = userID, &v.CredID // with the route the server is reached through
+	if _, err := credentialFor(conn); err != nil {
+		return "", fmt.Errorf("the credential %s is not allowed for %s: %v", cr.Name, conn.Name, err)
 	}
 	if v.Part == "username" {
 		return cr.Username, nil
+	}
+	// The file can be read on the server, so this shows the password like the vault does.
+	if locked, err := jitLockedBy(userID, jitWhereCredential, cr.ID); err != nil {
+		return "", err
+	} else if len(locked) > 0 {
+		_, err := jitAllows(userID, locked[0], "git")
+		return "", fmt.Errorf("the credential %s: %v", cr.Name, err)
 	}
 	pw := decryptValue(cr.password)
 	if pw == "" {

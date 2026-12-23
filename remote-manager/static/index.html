@@ -2238,7 +2238,7 @@ details.help summary { cursor: pointer; color: var(--accent); font-weight: 600; 
     <div class="field" id="field-wrmca" style="display:none;"><div class="muted-text" style="line-height:1.5;" data-i18n="ux_wrmca_note">WRM signs a short-lived certificate for a key that exists only in memory. The server must trust the WRM CA (Admin → SSH CA → Install helper). The certificate key ID shows the WRM user and session; the connection user name is the default principal.</div></div>
     <div class="field" id="m-reveal-row" style="display:none;"><button type="button" class="btn-sec btn-sm" id="m-reveal" onclick="revealConnLogin()" data-i18n-title="cs_show_t" title="Show saved login">👁 <span data-i18n="cs_show_login">Show saved login</span></button></div>
     <div class="field" id="field-pass"><label data-i18n="password">Password</label><div class="pw-wrap"><input type="password" id="m-pass" autocomplete="new-password"><button type="button" class="pw-eye" id="m-pass-eye" onclick="toggleConnPass()" data-i18n-title="cs_show_t" title="Show">👁</button></div>
-      <div class="muted-text" id="m-pass-note" style="display:none;margin-top:5px;">🔒 <span data-i18n="secret_stored">Saved and encrypted — leave empty to keep it.</span> <label style="display:inline-flex;align-items:center;gap:4px;margin-left:6px;text-transform:none;letter-spacing:0;font-size:11px;font-weight:400;"><input type="checkbox" id="m-pass-clear" style="width:auto;"> <span data-i18n="remove_saved">remove saved</span></label></div></div>
+      <div class="muted-text" id="m-pass-note" style="display:none;margin-top:5px;">🔒 <span data-i18n="secret_stored">Saved and encrypted — leave empty to keep it.</span> <span data-i18n="secret_moves">After a change of address WRM asks you to confirm.</span> <label style="display:inline-flex;align-items:center;gap:4px;margin-left:6px;text-transform:none;letter-spacing:0;font-size:11px;font-weight:400;"><input type="checkbox" id="m-pass-clear" style="width:auto;"> <span data-i18n="remove_saved">remove saved</span></label></div></div>
     <div class="field" id="field-key" style="display:none;"><label data-i18n="private_key" for="m-key">Private Key</label><textarea id="m-key" rows="5" placeholder="Paste your private key here..." autocomplete="off" spellcheck="false"></textarea>
       <div class="muted-text" id="m-key-note" style="display:none;margin-top:5px;">🔒 <span data-i18n="secret_stored">Saved and encrypted — leave empty to keep it.</span> <label style="display:inline-flex;align-items:center;gap:4px;margin-left:6px;text-transform:none;letter-spacing:0;font-size:11px;font-weight:400;"><input type="checkbox" id="m-key-clear" style="width:auto;"> <span data-i18n="remove_saved">remove saved</span></label></div></div>
     <div class="field" id="field-key-file" style="display:none;"><label data-i18n="key_file_path" for="m-keypath">Key File Path</label><input type="text" id="m-keypath" placeholder="~/.ssh/id_rsa"></div>
@@ -2903,7 +2903,7 @@ details.help summary { cursor: pointer; color: var(--accent); font-weight: 600; 
     <div class="field"><label data-i18n="vc_key" for="cr-key">SSH key (optional)</label><select id="cr-key"></select>
       <div class="muted-text" style="margin-top:5px;line-height:1.5;" data-i18n="vc_key_help">With a key, connections log in with the key. A password stored as well can still be checked and rotated.</div></div>
     <div class="field"><label data-i18n="vc_hosts" for="cr-hosts">Only for hosts (optional)</label><input type="text" id="cr-hosts" maxlength="2000" placeholder="*.dc1.example.com, 10.1.0.0/16">
-      <div class="muted-text" style="margin-top:5px;line-height:1.5;" data-i18n="vc_hosts_help">Host names with * and ?, or CIDR ranges. The credential then works only for matching hosts. Recommended for shared credentials: a password is sent to the server when logging in, so it cannot be used to log in to a server somebody else controls.</div></div>
+      <div class="muted-text" style="margin-top:5px;line-height:1.5;" data-i18n="vc_hosts_help">Host names with * and ?, or CIDR ranges, with a port if you like (*.example.com:22). The credential then works only for matching hosts. Recommended for shared credentials: a password is sent to the server when logging in, so it cannot be used to log in to a server somebody else controls. For the people you share it with, jump hosts, proxies and RD Gateways on the way must match too; your own proxies and those of an administrator are always allowed.</div></div>
     <div class="field-row">
       <div class="field"><label data-i18n="vc_rotate_days" for="cr-rot">Rotation reminder (days)</label><input type="number" id="cr-rot" min="0" max="3650" placeholder="0"></div>
       <div class="field"><label data-i18n="vc_desc" for="cr-desc">Description</label><input type="text" id="cr-desc" maxlength="2000"></div>
@@ -2942,7 +2942,7 @@ details.help summary { cursor: pointer; color: var(--accent); font-weight: 600; 
       <div class="field-row" id="px-own">
         <div class="field"><label data-i18n="username" for="px-user">Username</label><input type="text" id="px-user" autocomplete="off"></div>
         <div class="field" id="px-pass-f"><label data-i18n="password" for="px-pass">Password</label><input type="password" id="px-pass" autocomplete="new-password">
-          <div class="muted-text" id="px-pass-note" style="display:none;margin-top:5px;">🔒 <span data-i18n="secret_stored">Saved and encrypted — leave empty to keep it.</span></div></div>
+          <div class="muted-text" id="px-pass-note" style="display:none;margin-top:5px;">🔒 <span data-i18n="secret_stored">Saved and encrypted — leave empty to keep it.</span> <span data-i18n="secret_moves">After a change of address WRM asks you to confirm.</span></div></div>
       </div>
       <label class="check-row"><input type="checkbox" id="px-dns" checked> <span><b data-i18n="vp_dns">DNS at the proxy</b> — <span data-i18n="vp_dns_d">the proxy resolves host names (SOCKS5 domain names, SOCKS4a). Off: WRM resolves them and sends the address.</span></span></label>
     </div>
@@ -3924,7 +3924,7 @@ Object.assign(LANGS.en, {
 "hostkey_unknown_msg": "This server is not known yet and the policy requires approval before the first connection.",
 "hostkey_unknown_title": "Unknown host",
 "hostkey_verify_hint": "Compare the fingerprint with the server (ssh-keygen -lf /etc/ssh/ssh_host_*_key.pub).",
-"hosts_help": "SSH host keys and FTPS certificates remembered on first connection (like known_hosts). A connection to a server with a different key is refused. Forget an entry after a server was reinstalled.",
+"hosts_help": "SSH host keys and FTPS certificates remembered on first connection (like known_hosts). A connection to a server with a different key is refused. Forget an entry after a server was reinstalled. A key seen through a jump host or proxy of an ordinary user counts only for the connections of that user.",
 "import_done": "Imported {n} connections",
 "import_skipped": "{n} skipped",
 "in_voice": "In voice",
@@ -4443,7 +4443,7 @@ Object.assign(LANGS.hr, {
 "hostkey_unknown_msg": "Ovaj server još nije poznat, a pravilo traži odobrenje prije prvog spajanja.",
 "hostkey_unknown_title": "Nepoznat host",
 "hostkey_verify_hint": "Usporedi otisak na serveru (ssh-keygen -lf /etc/ssh/ssh_host_*_key.pub).",
-"hosts_help": "SSH ključevi hostova i FTPS certifikati zapamćeni kod prvog spajanja (kao known_hosts). Spajanje na server s drugačijim ključem se odbija. Zaboravi zapis nakon reinstalacije servera.",
+"hosts_help": "SSH ključevi hostova i FTPS certifikati zapamćeni kod prvog spajanja (kao known_hosts). Spajanje na server s drugačijim ključem se odbija. Zaboravi zapis nakon reinstalacije servera. Ključ viđen kroz jump host ili proxy običnog korisnika vrijedi samo za veze tog korisnika.",
 "import_done": "Uvezeno veza: {n}",
 "import_skipped": "preskočeno: {n}",
 "in_voice": "U pozivu",
@@ -4945,7 +4945,7 @@ Object.assign(LANGS.en, {
   vc_help:'A credential is a user name with a password (or an SSH key) that many connections log in with, e.g. root@dc1. Change it once and every connection uses the new one. Share it with colleagues: they can use it but never see it. Rotation changes the password on all its SSH servers at once.',
   vc_new:'New credential', vc_cred:'Credential', vc_key:'SSH key (optional)', vc_no_key:'no key, password only',
   vc_key_help:'With a key, connections log in with the key. A password stored as well can still be checked and rotated.',
-  vc_hosts:'Only for hosts (optional)', vc_hosts_help:'Host names with * and ?, or CIDR ranges. The credential then works only for matching hosts. Recommended for shared credentials: a password is sent to the server when logging in, so it cannot be used to log in to a server somebody else controls.',
+  vc_hosts:'Only for hosts (optional)', vc_hosts_help:'Host names with * and ?, or CIDR ranges, with a port if you like (*.example.com:22). The credential then works only for matching hosts. Recommended for shared credentials: a password is sent to the server when logging in, so it cannot be used to log in to a server somebody else controls. For the people you share it with, jump hosts, proxies and RD Gateways on the way must match too; your own proxies and those of an administrator are always allowed.',
   vc_rotate_days:'Rotation reminder (days)', vc_desc:'Description', vc_grants:'Share with users', vc_grant_ph:'User name…', vc_grants_help:'They can use the credential in their own connections, but never see or change it.',
   vc_shared_all:'Share with all users', vc_shared_all_d:'everybody can use it in their connections (administrators only).', vc_user_unknown:'No such user',
   vc_share_nohosts_q:'This credential is shared but works for any host. A colleague could send the password to a server of their own. Restrict it to hosts (recommended), or save anyway?',
@@ -4997,7 +4997,7 @@ Object.assign(LANGS.hr, {
   vc_help:'Vjerodajnica je korisničko ime s lozinkom (ili SSH ključem) kojom se prijavljuje više veza, npr. root@dc1. Promijeniš je jednom i sve veze koriste novu. Podijeli je s kolegama: mogu je koristiti, ali je nikad ne vide. Rotacija mijenja lozinku na svim njezinim SSH serverima odjednom.',
   vc_new:'Nova vjerodajnica', vc_cred:'Vjerodajnica', vc_key:'SSH ključ (neobavezno)', vc_no_key:'bez ključa, samo lozinka',
   vc_key_help:'S ključem se veze prijavljuju ključem. Lozinka spremljena uz njega i dalje se može provjeriti i rotirati.',
-  vc_hosts:'Samo za hostove (neobavezno)', vc_hosts_help:'Imena hostova sa * i ?, ili CIDR rasponi. Vjerodajnica tada radi samo za odgovarajuće hostove. Preporučeno za dijeljene vjerodajnice: lozinka se pri prijavi šalje serveru, pa je se tako ne može poslati na server koji kontrolira netko drugi.',
+  vc_hosts:'Samo za hostove (neobavezno)', vc_hosts_help:'Imena hostova sa * i ?, ili CIDR rasponi, po želji s portom (*.example.com:22). Vjerodajnica tada radi samo za odgovarajuće hostove. Preporučeno za dijeljene vjerodajnice: lozinka se pri prijavi šalje serveru, pa je se tako ne može poslati na server koji kontrolira netko drugi. Osobama s kojima je dijeliš moraju odgovarati i jump hostovi, proxyji i RD Gatewayi na putu; tvoji i administratorovi proxyji uvijek su dopušteni.',
   vc_rotate_days:'Podsjetnik za rotaciju (dana)', vc_desc:'Opis', vc_grants:'Podijeli s korisnicima', vc_grant_ph:'Korisničko ime…', vc_grants_help:'Mogu je koristiti u svojim vezama, ali je nikad ne vide niti mijenjaju.',
   vc_shared_all:'Podijeli sa svim korisnicima', vc_shared_all_d:'svi je mogu koristiti u svojim vezama (samo administratori).', vc_user_unknown:'Nema takvog korisnika',
   vc_share_nohosts_q:'Ova je vjerodajnica podijeljena, a radi za bilo koji host. Kolega bi lozinku mogao poslati na svoj server. Ograniči je na hostove (preporučeno) ili ipak spremi?',
@@ -5945,7 +5945,7 @@ Object.assign(LANGS.en, {
  "po_who_no_teams": "There are no teams yet: create one in Admin → Teams.",
  "po_who_teams_msg": "Team names, comma-separated. Administrators are always allowed. Teams: {t}",
  "p_require_step_up": "Confirm dangerous actions (step-up)",
- "p_require_step_up_d": "Policies, the security level, roles, teams, disabling and deleting users, password and 2FA resets, the AI profile of a user, updating or restarting WRM, and showing or exporting stored secrets ask for the password (and the 2FA code) again.",
+ "p_require_step_up_d": "Policies, the security level, roles, teams, disabling and deleting users, password and 2FA resets, the AI profile of a user, updating or restarting WRM, and showing or exporting stored secrets ask for the password (and the 2FA code) again. Sending a saved password or token to a changed address asks for it always.",
  "p_step_up_minutes": "Step-up valid for (minutes)",
  "p_step_up_minutes_d": "How long one confirmation lasts in the same browser session (1–240).",
  "p_break_glass_ips": "Break-glass networks",
@@ -6014,7 +6014,7 @@ Object.assign(LANGS.hr, {
  "po_who_no_teams": "Još nema timova: napravi tim u Admin → Timovi.",
  "po_who_teams_msg": "Nazivi timova odvojeni zarezom. Administratori su uvijek dopušteni. Timovi: {t}",
  "p_require_step_up": "Potvrda opasnih radnji (step-up)",
- "p_require_step_up_d": "Politike, razina sigurnosti, uloge, timovi, gašenje i brisanje korisnika, reset lozinke i 2FA, AI profil korisnika, ažuriranje ili ponovno pokretanje WRM-a te prikaz ili izvoz spremljenih tajni ponovno traže lozinku (i 2FA kod).",
+ "p_require_step_up_d": "Politike, razina sigurnosti, uloge, timovi, gašenje i brisanje korisnika, reset lozinke i 2FA, AI profil korisnika, ažuriranje ili ponovno pokretanje WRM-a te prikaz ili izvoz spremljenih tajni ponovno traže lozinku (i 2FA kod). Slanje spremljene lozinke ili tokena na promijenjenu adresu traži je uvijek.",
  "p_step_up_minutes": "Step-up vrijedi (minuta)",
  "p_step_up_minutes_d": "Koliko jedna potvrda traje u istoj sesiji preglednika (1–240).",
  "p_break_glass_ips": "Break-glass mreže",
@@ -7686,7 +7686,7 @@ Object.assign(LANGS.hr, {
 });
 
 Object.assign(LANGS.en, {
-  adm_access: 'Just-in-time access', adin_access: 'Access rules decide which connections need an approved, time-limited request. Set the JIT settings in Security policies → Just-in-time access.',
+  adm_access: 'Just-in-time access', adin_access: 'Access rules decide which connections need an approved, time-limited request. A rule covers the server: other connections to the same address, and connections that go through it, need the request too. When several rules match, all of them must be satisfied. Set the JIT settings in Security policies → Just-in-time access.',
   adm_access_rules: 'Access rules', adm_access_new: 'New rule', adm_access_edit: 'Edit rule', adm_access_id: 'Rule ID',
   adm_access_scope: 'Scope', adm_access_scope_value: 'Scope value', adm_access_owner: 'Connection owner', adm_access_owner_any: 'Any owner',
   adm_access_approvers: 'Approvers', adm_access_approvers_ph: 'operators or teams:netops,secops', adm_access_max: 'Max minutes', adm_access_default: 'Default minutes',
@@ -7724,7 +7724,7 @@ Object.assign(LANGS.en, {
   sp_jit_production_fix: 'Create an access rule for those connections, their folder or tag in Admin panel → Just-in-time access.',
 });
 Object.assign(LANGS.hr, {
-  adm_access: 'Just-in-time pristup', adin_access: 'Pravila pristupa određuju koje veze traže odobren, vremenski ograničen zahtjev. JIT postavke su u Sigurnosna pravila → Just-in-time pristup.',
+  adm_access: 'Just-in-time pristup', adin_access: 'Pravila pristupa određuju koje veze traže odobren, vremenski ograničen zahtjev. Pravilo štiti server: zahtjev trebaju i druge veze na istu adresu te veze koje idu kroz njega. Kad odgovara više pravila, moraju biti zadovoljena sva. JIT postavke su u Sigurnosna pravila → Just-in-time pristup.',
   adm_access_rules: 'Pravila pristupa', adm_access_new: 'Novo pravilo', adm_access_edit: 'Uredi pravilo', adm_access_id: 'ID pravila',
   adm_access_scope: 'Opseg', adm_access_scope_value: 'Vrijednost opsega', adm_access_owner: 'Vlasnik veze', adm_access_owner_any: 'Bilo koji vlasnik',
   adm_access_approvers: 'Odobritelji', adm_access_approvers_ph: 'operators ili teams:netops,secops', adm_access_max: 'Najviše minuta', adm_access_default: 'Zadane minute',
@@ -7909,6 +7909,19 @@ Object.assign(LANGS.hr, {
 });
 Object.assign(LANGS.en, { ev_ssh_ca: 'SSH CA' });
 Object.assign(LANGS.hr, { ev_ssh_ca: 'SSH CA' });
+
+Object.assign(LANGS.en, {
+  su_msg_secret: 'This sends a saved password or token to another address. Confirm that it is you, or go back and enter the secret again.',
+  secret_moves: 'After a change of address WRM asks you to confirm.',
+  hosts_only_for: 'only for connections of {u}',
+  export_left_out: 'Without the secrets of {n} connection(s) that need approved access first: {names}',
+});
+Object.assign(LANGS.hr, {
+  su_msg_secret: 'Ovo šalje spremljenu lozinku ili token na drugu adresu. Potvrdi da si to ti, ili se vrati i ponovno upiši tajnu.',
+  secret_moves: 'Nakon promjene adrese WRM traži potvrdu.',
+  hosts_only_for: 'samo za veze korisnika {u}',
+  export_left_out: 'Bez tajni veza koje prvo trebaju odobren pristup ({n}): {names}',
+});
 
 function t(k) { return (LANGS[currentLang] && LANGS[currentLang][k]) || (LANGS.en && LANGS.en[k]) || k; }
 // textOr returns the text of a key that not everything has, or something else.
@@ -10103,7 +10116,7 @@ async function saveConn() {
     await loadData();
     if (fromHost && cid) nameFromHostname(cid);
   } else {
-    showToast(await apiError(res), 'error');
+    showToast(await apiError(res), 'error', 8000);
   }
   } finally { done(); }
 }
@@ -11062,7 +11075,7 @@ window.wrmStepUp = function (info) {
     if (_stepUp) _stepUp.resolve(false);
     _stepUp = {resolve, action: info.action || ''};
     const pw = info.password !== false, sso = info.sso || [];
-    document.getElementById('su-msg').textContent = t(pw ? 'su_msg' : 'su_msg_sso').replace('{m}', (currentUser && currentUser.step_up && currentUser.step_up.minutes) || 10);
+    document.getElementById('su-msg').textContent = (info.action === 'saved_secret_address' ? t('su_msg_secret') + ' ' : '') + t(pw ? 'su_msg' : 'su_msg_sso').replace('{m}', (currentUser && currentUser.step_up && currentUser.step_up.minutes) || 10);
     document.getElementById('su-code-wrap').style.display = info.totp && pw ? '' : 'none';
     document.getElementById('su-pw-wrap').style.display = pw ? '' : 'none';
     document.getElementById('su-submit').style.display = pw ? '' : 'none';
@@ -12592,7 +12605,7 @@ async function adminHosts() {
   if (!res.ok) { body.innerHTML = `<div class="fm-error">${esc(await apiError(res))}</div>`; return; }
   const list = await res.json();
   body.innerHTML = `<div class="hint-box">${esc(t('hosts_help'))}</div>` + (list.length ? `<table class="admin-table"><thead><tr><th>${esc(t('host'))}</th><th>${esc(t('fingerprint'))}</th><th>${esc(t('first_seen'))}</th><th>${esc(t('last_seen'))}</th><th></th></tr></thead><tbody>` +
-    list.map(h => `<tr><td class="mono">${esc(h.host)}<div class="sub">${esc(h.key_type)} · ${esc(h.added_by)}</div></td><td class="mono" style="word-break:break-all;">${esc(h.fingerprint)}</td><td>${esc(fmtTime(h.first_seen))}</td><td>${esc(fmtTime(h.last_seen))}</td>
+    list.map(h => `<tr><td class="mono">${esc(h.host)}<div class="sub">${esc(h.key_type)} · ${esc(h.added_by)}${h.only_for ? ' · ' + esc(t('hosts_only_for').replace('{u}', () => h.only_for)) : ''}</div></td><td class="mono" style="word-break:break-all;">${esc(h.fingerprint)}</td><td>${esc(fmtTime(h.first_seen))}</td><td>${esc(fmtTime(h.last_seen))}</td>
       <td><button class="btn-danger btn-sm" onclick="adminDeleteHost(${h.id})">${esc(t('forget'))}</button></td></tr>`).join('') + '</tbody></table>' : `<div class="chat-empty">${esc(t('none'))}</div>`);
 }
 
@@ -20923,6 +20936,8 @@ async function exportConfig(withSecrets) {
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob); a.download = 'wrm-config-with-secrets.json'; document.body.appendChild(a); a.click(); a.remove();
   setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+  const left = (await blob.text().then(JSON.parse).catch(() => ({}))).secrets_left_out || [];
+  if (left.length) showToast(t('export_left_out').replace('{n}', left.length).replace('{names}', () => left.slice(0, 10).join(', ') + (left.length > 10 ? ' …' : '')), 'warning', 12000);
 }
 
 async function importConfig(input) {

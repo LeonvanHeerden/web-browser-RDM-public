@@ -172,7 +172,7 @@ func TestV1447JitRulesGateAndLifecycle(t *testing.T) {
 	cDirect := jitTestConn(t, alice, "jit-direct", "127.0.0.1", "", nil)
 	cFolder := jitTestConn(t, alice, "jit-folder", "127.0.0.1", "", &child)
 	cTag := jitTestConn(t, alice, "jit-tag", "127.0.0.1", "Env:Prod,team:core", nil)
-	cFree := jitTestConn(t, alice, "jit-free", "127.0.0.1", "", nil)
+	cFree := jitTestConn(t, alice, "jit-free", "127.0.0.2", "", nil) // another server: a rule covers every connection to its server
 
 	// Non-administrators cannot manage rules.
 	if code := alice.jsonDo("GET", "/api/admin/access-rules", nil, nil); code != http.StatusForbidden {
@@ -478,7 +478,7 @@ func TestV1447JitExpiryClosesGrantSessionsOnly(t *testing.T) {
 	admin := newTestUser(t, srv, "jit-exp-admin", true)
 	alice := newTestUser(t, srv, "jit-exp-alice", false)
 	cGrant := jitTestConn(t, alice, "jit-exp-grant", sshAddr, "", nil)
-	cOther := jitTestConn(t, alice, "jit-exp-other", sshAddr, "", nil)
+	cOther := jitTestConn(t, alice, "jit-exp-other", startTestSSHServer(t), "", nil)
 	jitCreateRule(t, admin, map[string]interface{}{"scope_kind": "connection", "scope_value": strconvItoa(cGrant), "approvers": "operators"})
 	setSetting("jit_enabled", "1")
 	req := jitRequestAccess(t, alice, map[string]interface{}{"conn_id": cGrant, "reason": "maintenance"})

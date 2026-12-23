@@ -652,6 +652,24 @@ func updateFolder(w http.ResponseWriter, r *http.Request, userID, id int) {
 		jsonError(w, err.Error(), 400)
 		return
 	}
+	routeChanged := !intPtrEq(f.JumpID, cur.JumpID) || !intPtrEq(f.ProxyID, cur.ProxyID)
+	var inheriting []int
+	if routeChanged {
+		if rows, err := db.Query(`SELECT id FROM connections WHERE folder_id=? AND user_id=? AND (jump_conn_id IS NULL OR proxy_id IS NULL)`, id, userID); err == nil {
+			for rows.Next() {
+				var cid int
+				rows.Scan(&cid)
+				inheriting = append(inheriting, cid)
+			}
+			rows.Close()
+		}
+	}
+	if !jitGuarded(w, r, userID, func(ix *jitIndex) { ix.moveFolder(id, f.ParentID) }) {
+		return
+	}
+	if movedPasswords(userID, inheriting, func(c *Connection) { resolveRouteDefaults(c, f.JumpID, f.ProxyID) }) && !confirmSavedSecretMove(w, r) {
+		return
+	}
 	if _, err := db.Exec(`UPDATE folders SET name=?, parent_id=?, jump_conn_id=?, proxy_id=? WHERE id=? AND user_id=?`, f.Name, f.ParentID, f.JumpID, f.ProxyID, id, userID); err != nil {
 		jsonError(w, err.Error(), 500)
 		return
@@ -665,17 +683,7 @@ func updateFolder(w http.ResponseWriter, r *http.Request, userID, id int) {
 	if !intPtrEq(f.ParentID, cur.ParentID) {
 		changed = append(changed, "parent")
 	}
-	routeChanged := !intPtrEq(f.JumpID, cur.JumpID) || !intPtrEq(f.ProxyID, cur.ProxyID)
-	var inheriting []int
 	if routeChanged {
-		if rows, err := db.Query(`SELECT id FROM connections WHERE folder_id=? AND user_id=? AND (jump_conn_id IS NULL OR proxy_id IS NULL)`, id, userID); err == nil {
-			for rows.Next() {
-				var cid int
-				rows.Scan(&cid)
-				inheriting = append(inheriting, cid)
-			}
-			rows.Close()
-		}
 		// The connections that inherit the new defaults must still have a valid route.
 		if err := validateRoutesOf(userID, inheriting); err != nil {
 			db.Exec(`UPDATE folders SET name=?, parent_id=?, jump_conn_id=?, proxy_id=? WHERE id=? AND user_id=?`, cur.Name, cur.ParentID, cur.JumpID, cur.ProxyID, id, userID)

@@ -127,12 +127,21 @@ func dialSSH(c Connection, onNewKey func(host, fp string)) (*ssh.Client, error) 
 			closeAll()
 			return nil, hopError(hop, i < len(hops)-1, err)
 		}
-		host := hop.Host
+		host, newKey := hop.Host, false
 		cfg := sshClientConfig(hop, am, func(fp string) {
+			newKey = true
 			if onNewKey != nil {
 				onNewKey(host, fp)
 			}
 		})
+		verify := cfg.HostKeyCallback
+		cfg.HostKeyCallback = func(hostname string, remote net.Addr, key ssh.PublicKey) error {
+			err := verify(hostname, remote, key)
+			if err == nil && newKey {
+				err = jitCheckNewHostKey(c) // a new name may lead to a server an access rule protects
+			}
+			return err
+		}
 		var cl *ssh.Client
 		rp, perr := proxyOf(hop, i > 0)
 		if perr != nil {

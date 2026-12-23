@@ -92,8 +92,7 @@ func saveBMC(c Connection, in *bmcConfig, userID int) error {
 	if in.Type != "redfish" && in.Type != "ipmi" {
 		return fmt.Errorf("BMC type must be redfish or ipmi")
 	}
-	in.Host = strings.TrimSpace(in.Host)
-	in.Host = strings.TrimSuffix(strings.TrimPrefix(strings.TrimPrefix(in.Host, "https://"), "http://"), "/")
+	in.Host = trimBMCHost(in.Host)
 	if !bmcHostRe.MatchString(in.Host) {
 		return fmt.Errorf("invalid BMC address (host or host:port)")
 	}
@@ -118,7 +117,8 @@ func saveBMC(c Connection, in *bmcConfig, userID int) error {
 		in.CredentialID = nil
 	}
 	if in.CredentialID != nil {
-		if _, err := credentialFor(Connection{UserID: userID, Host: in.Host, CredentialID: in.CredentialID, JumpID: bmcJump(c, *in)}); err != nil {
+		c.UserID = userID
+		if _, err := credentialFor(bmcVaultLogin(c, *in)); err != nil {
 			return fmt.Errorf("BMC: %v", err)
 		}
 	}
@@ -140,6 +140,10 @@ func saveBMC(c Connection, in *bmcConfig, userID int) error {
 	store.Password, store.ClearPass, store.HasPassword, store.CredName = encryptValue(pw), false, false, ""
 	_, err := db.Exec(`UPDATE connections SET bmc=? WHERE id=?`, string(jsonMarshal(store)), c.ID)
 	return err
+}
+
+func trimBMCHost(host string) string {
+	return strings.TrimSuffix(strings.TrimPrefix(strings.TrimPrefix(strings.TrimSpace(host), "https://"), "http://"), "/")
 }
 
 // ipmiProxyRefused: IPMI and Serial-over-LAN use UDP, which a SOCKS / HTTP proxy cannot carry.
@@ -174,7 +178,7 @@ func bmcLogin(c Connection, b bmcConfig) (string, string, error) {
 		}
 		return b.Username, b.Password, nil
 	}
-	cr, err := credentialFor(Connection{UserID: c.UserID, Host: b.Host, CredentialID: b.CredentialID, JumpID: bmcJump(c, b)})
+	cr, err := credentialFor(bmcVaultLogin(c, b))
 	if err != nil {
 		return "", "", err
 	}
@@ -202,7 +206,8 @@ func bmcHop(c Connection, b bmcConfig) (*ssh.Client, error) {
 
 // pinnedTLSConfig accepts certificates from public CAs for the host name, and otherwise
 // pins the certificate on first use (BMCs and internal FTPS servers are self-signed).
-func pinnedTLSConfig(prefix, hostport string) *tls.Config {
+// c is the connection the server is reached for (its user and route decide whose key it is).
+func pinnedTLSConfig(prefix, hostport string, c Connection) *tls.Config {
 	serverName := hostOnly(hostport)
 	return &tls.Config{
 		ServerName:         serverName,
@@ -212,33 +217,18 @@ func pinnedTLSConfig(prefix, hostport string) *tls.Config {
 			if len(cs.PeerCertificates) == 0 {
 				return fmt.Errorf("server sent no certificate")
 			}
-			policy := getSetting("host_key_policy")
 			leaf := cs.PeerCertificates[0]
 			inter := x509.NewCertPool()
 			for _, ic := range cs.PeerCertificates[1:] {
 				inter.AddCert(ic)
 			}
-			if _, err := leaf.Verify(x509.VerifyOptions{DNSName: serverName, Intermediates: inter}); err == nil || policy == "off" {
+			if _, err := leaf.Verify(x509.VerifyOptions{DNSName: serverName, Intermediates: inter}); err == nil || getSetting("host_key_policy") == "off" {
 				return nil
 			}
 			host := prefix + normalizeHostKeyHost(hostport)
 			sum := sha256.Sum256(leaf.Raw)
 			fp := "SHA256:" + base64.RawStdEncoding.EncodeToString(sum[:])
-			stored, ok := lookupHostKey(host)
-			if !ok {
-				if policy == "strict" {
-					rememberPendingKey(host, fp, leaf.Raw, "tls-cert", 0)
-					return &hostKeyError{Kind: "unknown", Host: host, KeyType: "tls-cert", Got: fp}
-				}
-				storeHostKey(host, "tls-cert", fp, leaf.Raw, "tofu")
-				auditLogAs(nil, 0, "", "hostkey.trusted", host, map[string]string{"fingerprint": fp, "type": "tls-cert", "how": "first use"})
-				return nil
-			}
-			if stored.Fingerprint == fp {
-				return nil
-			}
-			rememberPendingKey(host, fp, leaf.Raw, "tls-cert", 0)
-			return &hostKeyError{Kind: "mismatch", Host: host, KeyType: "tls-cert", Expected: stored.Fingerprint, Got: fp}
+			return checkHostKey(c, host, "tls-cert", fp, leaf.Raw, true, nil)
 		},
 	}
 }
@@ -325,7 +315,7 @@ func newRedfish(c Connection, b bmcConfig) (*redfishClient, error) {
 			return nil, err
 		}
 	}
-	tr := &http.Transport{TLSClientConfig: pinnedTLSConfig("bmc://", hostport), TLSHandshakeTimeout: 15 * time.Second,
+	tr := &http.Transport{TLSClientConfig: pinnedTLSConfig("bmc://", hostport, Connection{UserID: c.UserID, JumpID: bmcJump(c, b), ProxyID: bmcProxy(c, b)}), TLSHandshakeTimeout: 15 * time.Second,
 		ResponseHeaderTimeout: 60 * time.Second, MaxIdleConns: 2, DisableCompression: false}
 	if hop != nil {
 		tr.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) { return hop.Dial("tcp", addr) }

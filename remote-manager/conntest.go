@@ -42,8 +42,10 @@ func apiConnectionTestHandler(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, err.Error(), 400)
 		return
 	}
+	var stored Connection
 	if c.ID > 0 && userOwnsConnection(c.ID, userID) {
-		if stored, err := loadConnectionRaw(c.ID); err == nil {
+		var err error
+		if stored, err = loadConnectionRaw(c.ID); err == nil {
 			tested := c
 			tested.UserID = userID
 			applyFolderDefaults(&tested)
@@ -86,6 +88,17 @@ func apiConnectionTestHandler(w http.ResponseWriter, r *http.Request) {
 	rc := c
 	rc.ID, rc.UserID = ownID, userID
 	applyFolderDefaults(&rc)
+	if ownID == 0 || connAddress(stored) != connAddress(rc) || routeChanged(stored, rc) {
+		// not saved like this: an access rule may still protect the server it reaches
+		if _, err := jitAllowsConn(userID, rc); err != nil {
+			jitWriteError(w, err)
+			return
+		}
+	}
+	rc.BMC = nil // not part of this test
+	if !confirmVaultUse(w, r, stored, rc) {
+		return
+	}
 	routeView := connectionRouteView(rc)
 	credView := connectionCredentialView(rc, userID)
 	// The proxy (own or folder default) must be one the user may use: "proxy not found"

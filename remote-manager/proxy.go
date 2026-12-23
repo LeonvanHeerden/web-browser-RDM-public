@@ -289,8 +289,12 @@ func proxyOf(c Connection, behindJump bool) (*resolvedProxy, error) {
 		if err != nil || !credentialAccessible(cr, p.OwnerID) {
 			return nil, fmt.Errorf("proxy %q: its vault credential is no longer available", p.Name)
 		}
-		if !hostAllowed(cr.Hosts, p.Host) {
-			return nil, fmt.Errorf("proxy %q: credential %q may only be used for hosts matching %q", p.Name, cr.Name, cr.Hosts)
+		login := Connection{UserID: p.OwnerID, Host: net.JoinHostPort(p.Host, strconv.Itoa(p.Port)), CredentialID: p.CredentialID}
+		if behindJump {
+			login.JumpID = c.JumpID // the jump hosts decide which server gets the proxy's password
+		}
+		if _, err := credentialFor(login); err != nil {
+			return nil, fmt.Errorf("proxy %q: %v", p.Name, err)
 		}
 		rp.user, rp.pass = cr.Username, decryptValue(cr.password)
 	} else {
@@ -983,7 +987,7 @@ func normalizeProxyInput(in *proxyInput, userID int) error {
 		if err != nil || !credentialAccessible(cr, userID) {
 			return fmt.Errorf("Credential not found")
 		}
-		if !hostAllowed(cr.Hosts, in.Host) {
+		if !hostAllowed(cr.Hosts, net.JoinHostPort(in.Host, strconv.Itoa(in.Port))) {
 			return fmt.Errorf("Credential %q may only be used for hosts matching %q", cr.Name, cr.Hosts)
 		}
 		in.Username, in.Password = "", ""
@@ -1034,6 +1038,16 @@ func saveProxy(w http.ResponseWriter, r *http.Request, userID int, cur *proxyDef
 	if in.Password != "" || in.ClearPassword || in.CredentialID != nil || in.Kind == "socks4" || in.Kind == "wrm_tunnel" {
 		pwChanged = in.Password != password
 		password = in.Password
+	}
+	login, was := proxyVaultLogin(userID, in), Connection{}
+	if cur != nil {
+		was = proxyVaultLogin(userID, proxyInput{CredentialID: cur.CredentialID})
+		if proxyPasswordMoves(*cur, in) && !(confirmVaultMove(w, r, login) && confirmSavedSecretMove(w, r)) {
+			return
+		}
+	}
+	if !confirmVaultUse(w, r, was, login) {
+		return
 	}
 	now := time.Now().UTC().Format(time.RFC3339)
 	var id int

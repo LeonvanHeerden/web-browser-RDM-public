@@ -95,6 +95,10 @@ func apiQuickConnectHandler(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, err.Error(), 400)
 		return
 	}
+	c.UserID = userID
+	if !confirmVaultUse(w, r, Connection{}, c) {
+		return
+	}
 	// Keep at most maxQuickPerUser quick connections: the oldest unused ones go first.
 	for id := range liveConns() {
 		touchQuick(id)

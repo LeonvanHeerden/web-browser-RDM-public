@@ -262,6 +262,10 @@ func shareTeamUpdateConn(w http.ResponseWriter, r *http.Request, sa *ShareAccess
 		if cur.Password != "" || cur.PrivateKey != "" || cur.AuthMethod != c.AuthMethod {
 			changed = append(changed, "secrets_cleared")
 		}
+		if connAddress(cur) != connAddress(c) && passwordsBehind(sa.Share.OwnerID, cur.ID) {
+			jsonError(w, "Connections with saved passwords go through this server, so only its owner can change the address", 403)
+			return
+		}
 	}
 	if in.Password != nil && *in.Password != "" {
 		c.Password = *in.Password
@@ -281,6 +285,13 @@ func shareTeamUpdateConn(w http.ResponseWriter, r *http.Request, sa *ShareAccess
 			jsonError(w, err.Error(), 400)
 			return
 		}
+	}
+	edited := c
+	if in.Tags == nil {
+		edited.Tags = nil
+	}
+	if !jitGuarded(w, r, sa.UserID, func(ix *jitIndex) { ix.setConn(edited) }) {
+		return
 	}
 	encryptConnectionSecrets(&c)
 	if _, err := db.Exec(`UPDATE connections SET name=?,protocol=?,host=?,username=?,auth_method=?,password=?,private_key=?,key_path=?,key_id=?,credential_id=?,folder_id=?,web_path=? WHERE id=? AND user_id=?`,

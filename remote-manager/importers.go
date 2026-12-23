@@ -100,6 +100,8 @@ type importer struct {
 	dry     bool            // preview: check everything, write nothing
 	dryNew  map[string]bool // preview: folder paths that would be created
 	base    string          // folder every imported connection goes under ("" = as in the source)
+
+	confirmed bool // the person confirmed with their password (secret_moves.go)
 }
 
 func newImporter(userID int) *importer {
@@ -204,6 +206,70 @@ func (im *importer) dryFolder(parts []string) error {
 	return nil
 }
 
+// movesPasswords reports whether refreshing imported connections gives one with a saved
+// password another address (see secret_moves.go).
+func (im *importer) movesPasswords() bool {
+	if !im.update || im.dry {
+		return false
+	}
+	hosts := map[string]string{}
+	for _, it := range im.items {
+		if it.extID != "" {
+			hosts[it.extID] = it.c.Host
+		}
+	}
+	moves := false
+	eachRow(`SELECT id, ext_id FROM connections WHERE user_id=? AND ext_id<>''`, func(sc rowScanner) error {
+		var id int
+		var ext string
+		if err := sc.Scan(&id, &ext); err != nil {
+			return err
+		}
+		if host, ok := hosts[ext]; ok && !moves {
+			if was, err := loadConnectionRaw(id); err == nil {
+				is := was
+				is.Host = host
+				moves = passwordMoves(was, is, false)
+			}
+		}
+		return nil
+	}, im.userID)
+	return moves
+}
+
+// confirmVaultLogins is confirmVaultUse for the vault credential the imported connections get.
+func (im *importer) confirmVaultLogins(w http.ResponseWriter, r *http.Request) bool {
+	for _, it := range im.items {
+		c := it.c
+		c.UserID = im.userID
+		if _, ok := vaultPassword(c); ok && (it.jumpName != "" || it.proxy != nil || looseVaultPassword(c)) {
+			return im.dry || confirmLooseVault(w, r, im.userID, *c.CredentialID)
+		}
+	}
+	return true
+}
+
+// reroutesPasswords reports whether the proxies of imported PuTTY sessions would lead saved
+// passwords of connections that are already there another way (see secret_moves.go).
+func (im *importer) reroutesPasswords() bool {
+	moves := false
+	for _, it := range im.items {
+		if im.dry || it.puttyOwn == "" || it.proxy == nil {
+			continue
+		}
+		eachRow(`SELECT id FROM connections WHERE user_id=? AND `+puttyLinkWhere, func(sc rowScanner) error {
+			var id int
+			if err := sc.Scan(&id); err != nil {
+				return err
+			}
+			c, err := loadConnectionRaw(id)
+			moves = moves || err == nil && (sendsPassword(c) && !hostKeyKnown(c) || passwordsBehind(im.userID, id))
+			return nil
+		}, im.userID, it.puttyOwn)
+	}
+	return moves
+}
+
 // commit creates the connections, links jump hosts by name and adds the tunnels.
 func (im *importer) commit() error {
 	existing := map[string]int{} // name → id of the user's connections
@@ -259,6 +325,17 @@ func (im *importer) commit() error {
 			fid, err := im.folderID(it.folder)
 			if err != nil {
 				return err
+			}
+			if err := jitGuardChange(nil, im.userID, func(ix *jitIndex) {
+				m := ix.conns[e.id]
+				m.Host, m.Tags = c.Host, parseTags(tags)
+				if fid != nil {
+					m.FolderID = fid
+				}
+				ix.conns[e.id] = m
+			}); err != nil {
+				im.skip(c.Name, err.Error())
+				continue
 			}
 			db.Exec(`UPDATE connections SET host=?, tags=?, ext_tags=?, folder_id=COALESCE(?, folder_id) WHERE id=? AND user_id=?`,
 				c.Host, tags, tagsString(it.extTags), fid, e.id, im.userID)
@@ -979,6 +1056,8 @@ func apiImportExternalHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	var res *importResult
 	var err error
+	session, serr := lookupSession(r)
+	confirmed := serr == nil && stepUpFresh(session.ID)
 	switch source {
 	case "auto":
 		raw, derr := base64.StdEncoding.DecodeString(in.Data)
@@ -992,7 +1071,7 @@ func apiImportExternalHandler(w http.ResponseWriter, r *http.Request) {
 		}
 		im := newImporter(userID)
 		im.dry = in.Preview
-		im.base = truncateStr(strings.TrimSpace(in.Folder), 200)
+		im.base, im.confirmed = truncateStr(strings.TrimSpace(in.Folder), 200), confirmed
 		res, err = importAuto(im, format, raw, in.Password, in.Name)
 		if err == errNeedPassword {
 			w.Header().Set("Content-Type", "application/json")
@@ -1020,9 +1099,14 @@ func apiImportExternalHandler(w http.ResponseWriter, r *http.Request) {
 		if derr != nil {
 			raw = []byte(in.Text)
 		}
-		res, err = importPuTTY(userID, raw, in.Folder)
+		im := newImporter(userID)
+		im.confirmed = confirmed
+		res, err = importPuTTYWith(im, raw, in.Folder)
 	default:
 		jsonError(w, "Not found", 404)
+		return
+	}
+	if err == errSavedSecretMove && !confirmSavedSecretMove(w, r) {
 		return
 	}
 	if err != nil {

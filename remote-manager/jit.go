@@ -6,6 +6,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -89,6 +90,7 @@ type accessRequest struct {
 	Approvers        string                   `json:"approvers,omitempty"`
 	MaxMinutes       int                      `json:"max_minutes,omitempty"`
 	UsedAt           string                   `json:"used_at,omitempty"`
+	Target           string                   `json:"-"` // servers of the connection's route when it was asked for
 	ExpiringNotified bool                     `json:"-"`
 	RemainingSeconds int                      `json:"remaining_seconds,omitempty"`
 	RecentGrants     []map[string]interface{} `json:"recent_grants,omitempty"`
@@ -97,7 +99,7 @@ type accessRequest struct {
 const accessRuleCols = `id, scope_kind, scope_value, owner_id, approvers, max_minutes, default_minutes, require_reason, applies_to_owner, created_by, created_at`
 const accessRequestCols = `id, user_id, COALESCE(conn_id,0), scope_kind, scope_value, reason, ticket, minutes, status, requested_at,
 	COALESCE(decided_by,0), decided_at, decision_note, starts_at, expires_at, COALESCE(revoked_by,0), revoked_at,
-	COALESCE(rule_id,0), approvers, max_minutes, used_at, expiring_notified`
+	COALESCE(rule_id,0), approvers, max_minutes, used_at, expiring_notified, target`
 
 // initJITSchema creates the additive tables of the JIT feature (called from initDB).
 func initJITSchema() {
@@ -141,6 +143,7 @@ func initJITSchema() {
 		"id", "user_id", "conn_id", "scope_kind", "scope_value", "reason", "ticket", "minutes", "status",
 		"requested_at", "decided_by", "decided_at", "decision_note", "starts_at", "expires_at", "revoked_by",
 		"revoked_at", "rule_id", "approvers", "max_minutes", "used_at", "expiring_notified")
+	db.Exec(`ALTER TABLE access_requests ADD COLUMN target TEXT NOT NULL DEFAULT ''`) // v14.54.0; fails when it exists
 	for _, q := range []string{
 		`CREATE INDEX IF NOT EXISTS ix_access_req_user_status_exp ON access_requests(user_id, status, expires_at)`,
 		`CREATE INDEX IF NOT EXISTS ix_access_req_conn ON access_requests(conn_id, status)`,
@@ -169,24 +172,19 @@ func scanAccessRequest(sc interface{ Scan(...interface{}) error }) (accessReques
 	var expNotif int
 	err := sc.Scan(&r.ID, &r.UserID, &r.ConnID, &r.ScopeKind, &r.ScopeValue, &r.Reason, &r.Ticket, &r.Minutes, &r.Status,
 		&r.RequestedAt, &r.DecidedBy, &r.DecidedAt, &r.DecisionNote, &r.StartsAt, &r.ExpiresAt, &r.RevokedBy, &r.RevokedAt,
-		&r.RuleID, &r.Approvers, &r.MaxMinutes, &r.UsedAt, &expNotif)
+		&r.RuleID, &r.Approvers, &r.MaxMinutes, &r.UsedAt, &expNotif, &r.Target)
 	r.ExpiringNotified = expNotif == 1
 	return r, err
 }
 
-func loadAccessRules() []accessRule {
+func loadAccessRules() ([]accessRule, error) {
 	out := []accessRule{}
-	rows, err := db.Query(`SELECT ` + accessRuleCols + ` FROM access_rules ORDER BY id`)
-	if err != nil {
-		return out
-	}
-	defer rows.Close()
-	for rows.Next() {
-		if r, err := scanAccessRule(rows); err == nil {
-			out = append(out, r)
-		}
-	}
-	return out
+	err := eachRow(`SELECT `+accessRuleCols+` FROM access_rules ORDER BY id`, func(sc rowScanner) error {
+		r, err := scanAccessRule(sc)
+		out = append(out, r)
+		return err
+	})
+	return out, err
 }
 
 func loadAccessRule(id int) (accessRule, error) {
@@ -198,62 +196,48 @@ func loadAccessRequest(id int) (accessRequest, error) {
 }
 
 // ─── MATCHING ────────────────────────────────────────
+// Which rules hold for a connection is decided in jit_scope.go.
 
 type jitConnMeta struct {
-	ID       int
-	Name     string
-	Host     string
-	UserID   int
-	FolderID *int
-	Tags     []string
+	ID         int
+	Name       string
+	Host       string
+	Protocol   string
+	UserID     int
+	OwnerAdmin bool
+	FolderID   *int
+	Tags       []string
+	JumpID     int // effective jump host (folder defaults applied)
+	ProxyConn  int // connection behind the WRM tunnel proxy it uses
+	CredOwner  int // owner of the vault credential it logs in with
+}
+
+const jitConnMetaSQL = `SELECT c.id, COALESCE(c.name,''), COALESCE(c.host,''), COALESCE(c.protocol,''), COALESCE(c.user_id,0),
+	COALESCE((SELECT u.is_admin FROM users u WHERE u.id=c.user_id AND u.disabled=0),0), c.folder_id, COALESCE(c.tags,''), ` + effJumpSQL + `,
+	COALESCE((SELECT jt.conn_id FROM proxies jp JOIN connection_tunnels jt ON jt.id=jp.tunnel_id WHERE jp.kind='wrm_tunnel' AND jp.id=(` + effProxySQL + `)),0),
+	COALESCE((SELECT cr.owner_id FROM credentials cr WHERE cr.id=c.credential_id AND c.auth_method='CREDENTIAL'),0)
+	FROM connections c ` + folderJoin
+
+func scanJitConnMeta(sc rowScanner) (jitConnMeta, error) {
+	var m jitConnMeta
+	var tags string
+	err := sc.Scan(&m.ID, &m.Name, &m.Host, &m.Protocol, &m.UserID, &m.OwnerAdmin, &m.FolderID, &tags, &m.JumpID, &m.ProxyConn, &m.CredOwner)
+	m.Tags = parseTags(tags)
+	return m, err
 }
 
 func loadJitConnMeta(id int) (jitConnMeta, error) {
-	var m jitConnMeta
-	var tags string
-	err := db.QueryRow(`SELECT id, COALESCE(name,''), COALESCE(host,''), COALESCE(user_id,0), folder_id, COALESCE(tags,'') FROM connections WHERE id=?`, id).
-		Scan(&m.ID, &m.Name, &m.Host, &m.UserID, &m.FolderID, &tags)
-	if err != nil {
-		return m, fmt.Errorf("connection not found")
-	}
-	m.Tags = parseTags(tags)
-	return m, nil
+	return scanJitConnMeta(db.QueryRow(jitConnMetaSQL+` WHERE c.id=?`, id))
 }
 
-func allJitConnMeta() []jitConnMeta {
+func allJitConnMeta() ([]jitConnMeta, error) {
 	out := []jitConnMeta{}
-	rows, err := db.Query(`SELECT id, COALESCE(name,''), COALESCE(host,''), COALESCE(user_id,0), folder_id, COALESCE(tags,'') FROM connections ORDER BY id`)
-	if err != nil {
-		return out
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var m jitConnMeta
-		var tags string
-		if rows.Scan(&m.ID, &m.Name, &m.Host, &m.UserID, &m.FolderID, &tags) == nil {
-			m.Tags = parseTags(tags)
-			out = append(out, m)
-		}
-	}
-	return out
-}
-
-func jitConnInFolder(meta jitConnMeta, folderID int) bool {
-	if folderID <= 0 || meta.FolderID == nil {
-		return false
-	}
-	cur := *meta.FolderID
-	for n := 0; n < 64 && cur > 0; n++ {
-		if cur == folderID {
-			return true
-		}
-		var parent *int
-		if db.QueryRow(`SELECT parent_id FROM folders WHERE id=? AND user_id=?`, cur, meta.UserID).Scan(&parent) != nil || parent == nil || *parent <= 0 {
-			return false
-		}
-		cur = *parent
-	}
-	return false
+	err := eachRow(jitConnMetaSQL+` ORDER BY c.id`, func(sc rowScanner) error {
+		m, err := scanJitConnMeta(sc)
+		out = append(out, m)
+		return err
+	})
+	return out, err
 }
 
 func jitTagMatch(tags []string, value string) bool {
@@ -269,38 +253,6 @@ func jitTagMatch(tags []string, value string) bool {
 	return false
 }
 
-func jitRuleCovers(rule accessRule, meta jitConnMeta) bool {
-	if rule.OwnerID > 0 && meta.UserID != rule.OwnerID {
-		return false
-	}
-	switch rule.ScopeKind {
-	case jitScopeConnection:
-		id, _ := strconv.Atoi(strings.TrimSpace(rule.ScopeValue))
-		return id > 0 && id == meta.ID
-	case jitScopeFolder:
-		id, _ := strconv.Atoi(strings.TrimSpace(rule.ScopeValue))
-		return id > 0 && jitConnInFolder(meta, id)
-	case jitScopeTag:
-		return jitTagMatch(meta.Tags, rule.ScopeValue)
-	}
-	return false
-}
-
-// jitRulesForConn returns the rules that apply to the connection for this actor. A rule
-// with applies_to_owner=0 lets the connection's own owner keep standing access.
-func jitRulesForConn(meta jitConnMeta, actorID int) []accessRule {
-	out := []accessRule{}
-	for _, r := range loadAccessRules() {
-		if meta.UserID == actorID && !r.AppliesToOwner {
-			continue
-		}
-		if jitRuleCovers(r, meta) {
-			out = append(out, r)
-		}
-	}
-	return out
-}
-
 type jitEffective struct {
 	MaxMinutes     int
 	DefaultMinutes int
@@ -309,6 +261,8 @@ type jitEffective struct {
 	Rule           accessRule
 }
 
+// jitEffectiveFor combines the rules that hold for one request: the shortest times, a reason
+// when any of them wants one, and approvers who satisfy every rule.
 func jitEffectiveFor(rules []accessRule) jitEffective {
 	e := jitEffective{MaxMinutes: settingInt("jit_max_minutes"), DefaultMinutes: settingInt("jit_default_minutes"),
 		RequireReason: settingBool("jit_require_reason"), Approvers: "operators"}
@@ -322,27 +276,20 @@ func jitEffectiveFor(rules []accessRule) jitEffective {
 		return e
 	}
 	e.Rule = rules[0]
-	e.Approvers = rules[0].Approvers
-	if e.Approvers == "" {
-		e.Approvers = "operators"
-	}
-	if rules[0].MaxMinutes > 0 && rules[0].MaxMinutes < e.MaxMinutes {
-		e.MaxMinutes = rules[0].MaxMinutes
-	}
-	if rules[0].DefaultMinutes > 0 {
-		e.DefaultMinutes = rules[0].DefaultMinutes
-	}
-	for _, r := range rules[1:] {
+	who := []string{}
+	for i, r := range rules {
 		if r.MaxMinutes > 0 && r.MaxMinutes < e.MaxMinutes {
 			e.MaxMinutes = r.MaxMinutes
 		}
-		if r.DefaultMinutes > 0 && r.DefaultMinutes < e.DefaultMinutes {
+		if r.DefaultMinutes > 0 && (i == 0 || r.DefaultMinutes < e.DefaultMinutes) {
 			e.DefaultMinutes = r.DefaultMinutes
 		}
-		if r.RequireReason {
-			e.RequireReason = true
+		e.RequireReason = e.RequireReason || r.RequireReason
+		if a := jitRuleApprovers(r); !slices.Contains(who, a) {
+			who = append(who, a)
 		}
 	}
+	e.Approvers = strings.Join(who, jitWhoAnd)
 	if e.DefaultMinutes > e.MaxMinutes {
 		e.DefaultMinutes = e.MaxMinutes
 	}
@@ -375,25 +322,33 @@ func jitBreakGlassReason(r *http.Request) string {
 	return v
 }
 
-// jitAllows is the gate described in the plan: no matching rule means allowed; a matching
-// rule needs an approved grant for that user whose expires_at is in the future. Break-glass
-// bypass is handled by jitCheck (which needs the request to read and audit the reason).
+// jitAllows is the gate described in the plan: no matching rule means allowed; otherwise
+// every rule that holds (jit_scope.go) needs an approved grant for that user whose
+// expires_at is in the future. It returns the grant that ends first. Break-glass bypass is
+// handled by jitCheckReq (which needs the request to read and audit the reason).
 func jitAllows(userID, connID int, purpose string) (int, error) {
 	if !settingBool("jit_enabled") || connID <= 0 {
 		return 0, nil
 	}
-	meta, err := loadJitConnMeta(connID)
+	ix, err := loadJITIndex()
 	if err != nil {
+		return 0, err
+	}
+	if len(ix.rules) == 0 {
 		return 0, nil
 	}
-	rules := jitRulesForConn(meta, userID)
-	if len(rules) == 0 {
-		return 0, nil
+	meta, ok := ix.conns[connID]
+	if !ok {
+		return 0, &jitError{code: http.StatusNotFound, msg: "Connection not found"}
 	}
-	if g, ok := jitFindActiveGrant(userID, meta); ok {
-		return g.ID, nil
+	needs, grant, missing, err := ix.check(userID, meta)
+	if err != nil {
+		return 0, err
 	}
-	return 0, &jitError{code: http.StatusForbidden, msg: "Just-in-time access is required for " + meta.Name + ". Request access and wait for approval."}
+	if missing {
+		return 0, jitMissingError(meta, needs)
+	}
+	return grant.ID, nil
 }
 
 // jitCheckReq applies jitAllows and handles the break-glass bypass for a request.
@@ -405,7 +360,7 @@ func jitCheckReq(r *http.Request, userID, connID int, purpose string) (int, erro
 		}
 		return grantID, nil
 	}
-	if userID > 0 && userIsBreakGlass(userID) {
+	if je, ok := err.(*jitError); ok && je.code == http.StatusForbidden && userID > 0 && userIsBreakGlass(userID) {
 		meta, merr := loadJitConnMeta(connID)
 		if merr != nil {
 			return 0, err
@@ -441,66 +396,11 @@ func jitAuditBreakGlass(r *http.Request, userID int, meta jitConnMeta, purpose, 
 	}, auditRef{ConnID: meta.ID})
 }
 
-// jitFindActiveGrant finds an approved, unexpired grant for the user that covers meta.
-func jitFindActiveGrant(userID int, meta jitConnMeta) (accessRequest, bool) {
-	if userID <= 0 {
-		return accessRequest{}, false
-	}
-	now := time.Now().UTC()
-	rows, err := db.Query(`SELECT `+accessRequestCols+` FROM access_requests WHERE user_id=? AND status='approved' AND expires_at > ? ORDER BY id DESC`, userID, now.Format(time.RFC3339))
-	if err != nil {
-		return accessRequest{}, false
-	}
-	defer rows.Close()
-	for rows.Next() {
-		req, err := scanAccessRequest(rows)
-		if err != nil {
-			continue
-		}
-		if st, ok := parseTS(req.StartsAt); ok && st.After(now) {
-			continue
-		}
-		if ex, ok := parseTS(req.ExpiresAt); !ok || !ex.After(now) {
-			continue
-		}
-		if req.ConnID > 0 {
-			if req.ConnID == meta.ID {
-				return req, true
-			}
-			continue
-		}
-		switch req.ScopeKind {
-		case jitScopeConnection:
-			if id, _ := strconv.Atoi(req.ScopeValue); id == meta.ID {
-				return req, true
-			}
-		case jitScopeFolder:
-			if id, _ := strconv.Atoi(req.ScopeValue); id > 0 && jitConnInFolder(meta, id) {
-				return req, true
-			}
-		case jitScopeTag:
-			if jitTagMatch(meta.Tags, req.ScopeValue) {
-				return req, true
-			}
-		}
-	}
-	return accessRequest{}, false
-}
-
 // jitActiveGrantID is used to tag sessions/tunnels opened under an approved grant so an
 // expiry or revocation ends only those sessions.
 func jitActiveGrantID(userID, connID int) int {
-	if !settingBool("jit_enabled") || userID <= 0 || connID <= 0 {
-		return 0
-	}
-	meta, err := loadJitConnMeta(connID)
-	if err != nil {
-		return 0
-	}
-	if g, ok := jitFindActiveGrant(userID, meta); ok {
-		return g.ID
-	}
-	return 0
+	grantID, _ := jitAllows(userID, connID, "")
+	return grantID
 }
 
 // jitRequire is the HTTP-handler form of the gate: it writes the JSON error and returns
@@ -508,11 +408,7 @@ func jitActiveGrantID(userID, connID int) int {
 func jitRequire(w http.ResponseWriter, r *http.Request, userID, connID int, purpose string) (int, bool) {
 	grantID, err := jitCheckReq(r, userID, connID, purpose)
 	if err != nil {
-		code := http.StatusForbidden
-		if je, ok := err.(*jitError); ok && je.code > 0 {
-			code = je.code
-		}
-		jsonError(w, err.Error(), code)
+		jitWriteError(w, err)
 		return 0, false
 	}
 	return grantID, true
@@ -714,7 +610,7 @@ func jitApproverAllowed(userID int, req accessRequest) bool {
 	if who == "" {
 		return isAdminUser(userID)
 	}
-	return policyAllows(userID, who)
+	return jitWhoAllows(userID, who)
 }
 
 func jitNotifyApprovers(approvers string, requesterID int, req accessRequest, event string) []int {
@@ -744,7 +640,7 @@ func jitNotifyApprovers(approvers string, requesterID int, req accessRequest, ev
 		if approvers == "" {
 			allowed = isAdminUser(id)
 		} else {
-			allowed = policyAllows(id, approvers)
+			allowed = jitWhoAllows(id, approvers)
 		}
 		if !allowed {
 			continue
@@ -927,9 +823,14 @@ func apiAdminAccessRulesHandler(w http.ResponseWriter, r *http.Request) {
 				probe.ScopeValue = tags[0]
 			}
 		}
+		ix, err := loadJITIndex(probe)
+		if err != nil {
+			jitWriteError(w, err)
+			return
+		}
 		list := []map[string]interface{}{}
-		for _, meta := range allJitConnMeta() {
-			if jitRuleCovers(probe, meta) {
+		for _, meta := range ix.sorted() {
+			if ix.covers(probe, meta) {
 				list = append(list, map[string]interface{}{"id": meta.ID, "name": meta.Name, "host": meta.Host, "owner_id": meta.UserID,
 					"owner": usernameOf(meta.UserID), "tags": meta.Tags})
 			}
@@ -940,18 +841,19 @@ func apiAdminAccessRulesHandler(w http.ResponseWriter, r *http.Request) {
 	if rest == "" {
 		switch r.Method {
 		case http.MethodGet:
-			rules := loadAccessRules()
-			metas := allJitConnMeta()
-			for i := range rules {
-				n := 0
-				for _, m := range metas {
-					if jitRuleCovers(rules[i], m) {
-						n++
+			ix, err := loadJITIndex()
+			if err != nil {
+				jitWriteError(w, err)
+				return
+			}
+			for i := range ix.rules {
+				for _, m := range ix.conns {
+					if ix.covers(ix.rules[i], m) {
+						ix.rules[i].Covered++
 					}
 				}
-				rules[i].Covered = n
 			}
-			jsonOK(w, rules)
+			jsonOK(w, ix.rules)
 		case http.MethodPost, http.MethodPut:
 			if !requireStepUp(w, r, "access.rule") {
 				return
@@ -1213,7 +1115,11 @@ func jitPendingForUser(userID int) ([]map[string]interface{}, error) {
 	return out, nil
 }
 
-func userReachableConn(userID int, meta jitConnMeta) bool {
+// userReachableConn: the user owns the connection or may open it through a share.
+func userReachableConn(userID int, meta jitConnMeta) bool { return userReachesConn(userID, meta, true) }
+
+// userReachesConn: public = also through shares that are open to every user or by link.
+func userReachesConn(userID int, meta jitConnMeta, public bool) bool {
 	if userID > 0 && meta.UserID == userID {
 		return true
 	}
@@ -1223,7 +1129,7 @@ func userReachableConn(userID int, meta jitConnMeta) bool {
 	rows, err := db.Query(`SELECT `+shareCols+` FROM share_links WHERE owner_id=? AND active=1 AND (
 		id IN (SELECT share_id FROM share_members WHERE user_id=?)
 		OR id IN (SELECT st.share_id FROM share_teams st JOIN team_members tm ON tm.team_id=st.team_id WHERE tm.user_id=?)
-		OR (public=1 AND access_mode IN ('users','link')))`, meta.UserID, userID, userID)
+		OR (? AND public=1 AND access_mode IN ('users','link')))`, meta.UserID, userID, userID, public)
 	if err != nil {
 		return false
 	}
@@ -1267,17 +1173,20 @@ func apiAccessCreateRequest(w http.ResponseWriter, r *http.Request, userID int) 
 		jsonError(w, "Bad JSON", 400)
 		return
 	}
+	ix, err := loadJITIndex()
+	if err != nil {
+		jitWriteError(w, err)
+		return
+	}
 	scopeKind, scopeValue := jitScopeConnection, ""
-	var meta jitConnMeta
 	if in.ConnID != nil && *in.ConnID > 0 {
-		var err error
-		meta, err = loadJitConnMeta(*in.ConnID)
+		meta, err := loadJitConnMeta(*in.ConnID)
 		if err != nil || !userReachableConn(userID, meta) {
 			jsonError(w, "Connection not found", 404)
 			return
 		}
 		scopeValue = strconv.Itoa(meta.ID)
-		rules := jitRulesForConn(meta, userID)
+		rules := jitNeedRules(ix.needs(userID, meta))
 		if len(rules) == 0 {
 			jsonError(w, "This connection does not require a just-in-time request", 400)
 			return
@@ -1298,8 +1207,8 @@ func apiAccessCreateRequest(w http.ResponseWriter, r *http.Request, userID int) 
 			return
 		}
 		now := nowRFC()
-		res, err := db.Exec(`INSERT INTO access_requests (user_id, conn_id, scope_kind, scope_value, reason, ticket, minutes, status, requested_at, rule_id, approvers, max_minutes)
-			VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`, userID, meta.ID, scopeKind, scopeValue, reason, ticket, minutes, jitStatusPending, now, eff.Rule.ID, eff.Approvers, eff.MaxMinutes)
+		res, err := db.Exec(`INSERT INTO access_requests (user_id, conn_id, scope_kind, scope_value, reason, ticket, minutes, status, requested_at, rule_id, approvers, max_minutes, target)
+			VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`, userID, meta.ID, scopeKind, scopeValue, reason, ticket, minutes, jitStatusPending, now, eff.Rule.ID, eff.Approvers, eff.MaxMinutes, ix.routeServers(meta))
 		if err != nil {
 			jsonError(w, "Server error", 500)
 			return
@@ -1327,12 +1236,7 @@ func apiAccessCreateRequest(w http.ResponseWriter, r *http.Request, userID int) 
 		jsonError(w, "conn_id or scope_kind and scope_value are required", 400)
 		return
 	}
-	var matched []accessRule
-	for _, rule := range loadAccessRules() {
-		if rule.OwnerID == 0 && rule.ScopeKind == scopeKind && strings.EqualFold(rule.ScopeValue, scopeValue) {
-			matched = append(matched, rule)
-		}
-	}
+	matched := ix.scopeRules(scopeKind, scopeValue)
 	if len(matched) == 0 {
 		jsonError(w, "No access rule covers that scope", 400)
 		return
@@ -1463,12 +1367,19 @@ func apiAccessDecision(w http.ResponseWriter, r *http.Request, userID, id int, a
 			if !requireStepUp(w, r, "access.approve") {
 				return
 			}
-			maxMin := req.MaxMinutes
-			if cap := settingInt("jit_max_minutes"); cap > 0 && (maxMin <= 0 || cap < maxMin) {
-				maxMin = cap
+			// The rules may be stricter now than when the request was made.
+			eff, target, err := jitDecisionTerms(req)
+			if err != nil {
+				jitWriteError(w, err)
+				return
 			}
-			if maxMin <= 0 {
-				maxMin = 480
+			if !jitWhoAllows(userID, eff.Approvers) {
+				jsonError(w, "The access rules changed after this request. It now needs an approver allowed by: "+eff.Approvers, 403)
+				return
+			}
+			maxMin := eff.MaxMinutes
+			if req.MaxMinutes > 0 && req.MaxMinutes < maxMin {
+				maxMin = req.MaxMinutes
 			}
 			minutes := req.Minutes
 			if in.Minutes > 0 {
@@ -1481,8 +1392,8 @@ func apiAccessDecision(w http.ResponseWriter, r *http.Request, userID, id int, a
 			now := time.Now().UTC()
 			starts := now.Format(time.RFC3339)
 			expires := now.Add(time.Duration(minutes) * time.Minute).Format(time.RFC3339)
-			res, err := db.Exec(`UPDATE access_requests SET status=?, decided_by=?, decided_at=?, decision_note=?, starts_at=?, expires_at=?, minutes=? WHERE id=? AND status=?`,
-				jitStatusApproved, nullableInt(userID), starts, truncateStr(strings.TrimSpace(in.Note), 300), starts, expires, minutes, id, jitStatusPending)
+			res, err := db.Exec(`UPDATE access_requests SET status=?, decided_by=?, decided_at=?, decision_note=?, starts_at=?, expires_at=?, minutes=?, approvers=?, target=? WHERE id=? AND status=?`,
+				jitStatusApproved, nullableInt(userID), starts, truncateStr(strings.TrimSpace(in.Note), 300), starts, expires, minutes, eff.Approvers, target, id, jitStatusPending)
 			if err != nil {
 				jsonError(w, "Server error", 500)
 				return
@@ -1543,36 +1454,46 @@ func jitActiveGrantCount(userID int) int {
 	return n
 }
 
-// jitConnViewInfo adds the protected/grant state of a connection for the signed-in owner.
-func jitConnViewInfo(v *connView, userID int, c Connection) {
-	if !settingBool("jit_enabled") || c.ID <= 0 {
+// jitMarkViews adds the protected/grant state to the connections of the signed-in user.
+func jitMarkViews(userID int, views []connView) {
+	if !settingBool("jit_enabled") {
 		return
 	}
-	meta, err := loadJitConnMeta(c.ID)
+	ix, err := loadJITIndex()
 	if err != nil {
-		return
+		return // the gate itself refuses until the rules can be read
 	}
-	rules := jitRulesForConn(meta, userID)
-	if len(rules) == 0 {
-		return
-	}
-	eff := jitEffectiveFor(rules)
-	v.JITProtected = true
-	v.JITMaxMinutes = eff.MaxMinutes
-	v.JITDefaultMinutes = eff.DefaultMinutes
-	v.JITRequireReason = eff.RequireReason
-	if g, ok := jitFindActiveGrant(userID, meta); ok {
-		v.JITGrantExpires = g.ExpiresAt
-	} else if userID > 0 && userIsBreakGlass(userID) {
-		v.JITBreakGlass = true
+	for i := range views {
+		v := &views[i]
+		meta, ok := ix.conns[v.ID]
+		if !ok {
+			continue
+		}
+		needs, grant, missing, err := ix.check(userID, meta)
+		if err != nil || len(needs) == 0 {
+			continue
+		}
+		eff := jitEffectiveFor(jitNeedRules(needs))
+		v.JITProtected = true
+		v.JITMaxMinutes = eff.MaxMinutes
+		v.JITDefaultMinutes = eff.DefaultMinutes
+		v.JITRequireReason = eff.RequireReason
+		if !missing {
+			v.JITGrantExpires = grant.ExpiresAt
+		} else if userID > 0 && userIsBreakGlass(userID) {
+			v.JITBreakGlass = true
+		}
 	}
 }
 
 // jitPostureCheck counts production-tagged connections that no rule covers.
 func jitProductionUncovered() int {
-	rules := loadAccessRules()
+	ix, err := loadJITIndex(accessRule{}) // also without rules: every production connection counts then
+	if err != nil {
+		return 0
+	}
 	n := 0
-	for _, meta := range allJitConnMeta() {
+	for _, meta := range ix.conns {
 		isProd := false
 		for _, t := range meta.Tags {
 			t = strings.ToLower(strings.TrimSpace(t))
@@ -1585,8 +1506,8 @@ func jitProductionUncovered() int {
 			continue
 		}
 		covered := false
-		for _, r := range rules {
-			if jitRuleCovers(r, meta) {
+		for _, r := range ix.rules {
+			if ix.covers(r, meta) {
 				covered = true
 				break
 			}

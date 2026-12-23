@@ -286,7 +286,7 @@ func validateChain(d *chainDef, userID int) []string {
 		}
 		nodes[n.ID] = *n
 	}
-	checks := map[string]bool{}
+	checks, reads := map[string]bool{}, map[int]bool{}
 	for i := range d.Checks {
 		c := &d.Checks[i]
 		p := fmt.Sprintf("checks[%d]", i)
@@ -309,6 +309,12 @@ func validateChain(d *chainDef, userID int) []string {
 		}
 		if err := validateChainCheck(c, n); err != nil {
 			errs = append(errs, p+": "+err.Error())
+		}
+		if c.Type == "config" && !reads[n.ConnID] { // shows a line of any file on the server
+			reads[n.ConnID] = true
+			if _, err := jitAllows(userID, n.ConnID, "chain"); err != nil {
+				errs = append(errs, p+": "+err.Error())
+			}
 		}
 		if c.Expect != nil {
 			if !c.Expect.empty() {

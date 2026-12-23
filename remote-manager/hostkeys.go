@@ -45,7 +45,8 @@ func (e *hostKeyError) Error() string {
 type pendingHostKey struct {
 	key    []byte // wire format for SSH, DER leaf certificate for TLS
 	kind   string
-	userID int // requesting user (0 = internal/shared probe, e.g. pinned TLS)
+	userID int  // requesting user (0 = internal/shared probe, e.g. pinned TLS)
+	own    bool // seen on a route of that user: accepted for their connections only
 	seen   time.Time
 }
 
@@ -54,7 +55,7 @@ var pendingHostKeys = struct {
 	m map[string]pendingHostKey // host|fingerprint → key
 }{m: map[string]pendingHostKey{}}
 
-func rememberPendingKey(host, fp string, key []byte, kind string, userID int) {
+func rememberPendingKey(host, fp string, key []byte, kind string, userID int, own bool) {
 	pendingHostKeys.Lock()
 	defer pendingHostKeys.Unlock()
 	for k, v := range pendingHostKeys.m {
@@ -62,7 +63,7 @@ func rememberPendingKey(host, fp string, key []byte, kind string, userID int) {
 			delete(pendingHostKeys.m, k)
 		}
 	}
-	pendingHostKeys.m[host+"|"+fp] = pendingHostKey{key: key, kind: kind, userID: userID, seen: time.Now()}
+	pendingHostKeys.m[host+"|"+fp] = pendingHostKey{key: key, kind: kind, userID: userID, own: own, seen: time.Now()}
 }
 
 func normalizeHostKeyHost(hostport string) string {
@@ -93,6 +94,84 @@ func storeHostKey(host, keyType, fp string, key []byte, by string) error {
 		first_seen=excluded.first_seen, last_seen=excluded.last_seen, added_by=excluded.added_by`,
 		host, keyType, fp, base64.StdEncoding.EncodeToString(key), now, now, by)
 	return err
+}
+
+// ─── WHOSE HOST KEY ──────────────────────────────────
+//
+// A trusted key counts for every WRM user, so the first key WRM sees for an address must come
+// from that address. That holds when WRM connects itself or through a proxy of an
+// administrator. A jump host or a proxy of an ordinary user can present any server under any
+// address: what is seen there is remembered as user-<id>://host:port and only counts for that
+// user's connections. (A binary before v14.54.0 does not find such rows and learns the key again.)
+
+// userHostKey is the name of a host key that only counts for one user's connections.
+func userHostKey(userID int, host string) string {
+	return "user-" + strconv.Itoa(userID) + "://" + host
+}
+
+// ownRoute: the connection goes through a jump host or proxy that an ordinary user chose.
+func ownRoute(c Connection) bool {
+	if c.UserID <= 0 || isAdminUser(c.UserID) {
+		return false
+	}
+	if c.JumpID != nil && *c.JumpID > 0 {
+		return true
+	}
+	if c.ProxyID == nil || *c.ProxyID <= 0 {
+		return false
+	}
+	p, err := loadProxy(*c.ProxyID)
+	return err != nil || !isAdminUser(p.OwnerID)
+}
+
+// trustedHostKeys returns the keys that count for connection c at host: the user's own one
+// (only on a route of their own) and the one for everybody.
+func trustedHostKeys(c Connection, host string) []storedHostKey {
+	names := []string{host}
+	if ownRoute(c) {
+		names = []string{userHostKey(c.UserID, host), host}
+	}
+	out := []storedHostKey{}
+	for _, n := range names {
+		if k, ok := lookupHostKey(n); ok {
+			out = append(out, *k)
+		}
+	}
+	return out
+}
+
+// checkHostKey compares the key (or certificate) a server showed with the trusted ones, and
+// trusts a first one when the policy and mayTrust allow it. onNew is called when it did.
+func checkHostKey(c Connection, host, kind, fp string, key []byte, mayTrust bool, onNew func(string)) error {
+	own := ownRoute(c)
+	known := trustedHostKeys(c, host)
+	for _, k := range known {
+		if k.Fingerprint == fp && k.Key == base64.StdEncoding.EncodeToString(key) {
+			db.Exec(`UPDATE known_hosts SET last_seen=? WHERE id=?`, time.Now().UTC().Format(time.RFC3339), k.ID)
+			return nil
+		}
+	}
+	who := usernameOf(c.UserID)
+	if len(known) > 0 {
+		rememberPendingKey(host, fp, key, kind, c.UserID, own)
+		auditLogAs(nil, c.UserID, who, "hostkey.mismatch", host, map[string]string{"expected": known[0].Fingerprint, "got": fp})
+		return &hostKeyError{Kind: "mismatch", Host: host, KeyType: kind, Expected: known[0].Fingerprint, Got: fp}
+	}
+	if getSetting("host_key_policy") == "strict" || !mayTrust {
+		rememberPendingKey(host, fp, key, kind, c.UserID, own)
+		return &hostKeyError{Kind: "unknown", Host: host, KeyType: kind, Got: fp}
+	}
+	name, details := host, map[string]string{"fingerprint": fp, "type": kind, "how": "first use"}
+	if own {
+		name, details["only_for"] = userHostKey(c.UserID, host), who
+	}
+	if err := storeHostKey(name, kind, fp, key, "tofu"); err == nil {
+		auditLogAs(nil, c.UserID, who, "hostkey.trusted", host, details)
+		if onNew != nil {
+			onNew(fp)
+		}
+	}
+	return nil
 }
 
 // hostKeyAlgorithmsFor keeps the server on the key type we already know, so a server with
@@ -147,39 +226,13 @@ func userOwnsBMCHost(userID int, host string) bool {
 }
 
 // sshHostKeyCallback verifies the server key. onNew is called when a new key was trusted.
-func sshHostKeyCallback(connHost string, userID int, onNew func(fp string)) ssh.HostKeyCallback {
+func sshHostKeyCallback(c Connection, onNew func(fp string)) ssh.HostKeyCallback {
 	return func(hostname string, remote net.Addr, key ssh.PublicKey) error {
-		policy := getSetting("host_key_policy")
-		if policy == "off" {
+		if getSetting("host_key_policy") == "off" {
 			return nil
 		}
-		host := normalizeHostKeyHost(connHost)
-		fp := ssh.FingerprintSHA256(key)
-		stored, ok := lookupHostKey(host)
-		if !ok {
-			if policy == "strict" {
-				rememberPendingKey(host, fp, key.Marshal(), key.Type(), userID)
-				return &hostKeyError{Kind: "unknown", Host: host, KeyType: key.Type(), Got: fp}
-			}
-			if !canAutoTrustHost(userID, host) {
-				rememberPendingKey(host, fp, key.Marshal(), key.Type(), userID)
-				return &hostKeyError{Kind: "unknown", Host: host, KeyType: key.Type(), Got: fp}
-			}
-			if err := storeHostKey(host, key.Type(), fp, key.Marshal(), "tofu"); err == nil {
-				auditLogAs(nil, 0, "", "hostkey.trusted", host, map[string]string{"fingerprint": fp, "type": key.Type(), "how": "first use"})
-				if onNew != nil {
-					onNew(fp)
-				}
-			}
-			return nil
-		}
-		if stored.Key == base64.StdEncoding.EncodeToString(key.Marshal()) {
-			db.Exec(`UPDATE known_hosts SET last_seen=? WHERE id=?`, time.Now().UTC().Format(time.RFC3339), stored.ID)
-			return nil
-		}
-		rememberPendingKey(host, fp, key.Marshal(), key.Type(), userID)
-		auditLogAs(nil, 0, "", "hostkey.mismatch", host, map[string]string{"expected": stored.Fingerprint, "got": fp})
-		return &hostKeyError{Kind: "mismatch", Host: host, KeyType: key.Type(), Expected: stored.Fingerprint, Got: fp}
+		host := normalizeHostKeyHost(c.Host)
+		return checkHostKey(c, host, key.Type(), ssh.FingerprintSHA256(key), key.Marshal(), canAutoTrustHost(c.UserID, host), onNew)
 	}
 }
 
@@ -187,12 +240,14 @@ func sshHostKeyCallback(connHost string, userID int, onNew func(fp string)) ssh.
 func sshClientConfig(c Connection, am []ssh.AuthMethod, onNew func(string)) *ssh.ClientConfig {
 	cfg := &ssh.ClientConfig{
 		User: c.Username, Auth: am,
-		HostKeyCallback: sshHostKeyCallback(c.Host, c.UserID, onNew),
+		HostKeyCallback: sshHostKeyCallback(c, onNew),
 		Timeout:         15 * time.Second,
 	}
 	if getSetting("host_key_policy") != "off" {
-		if stored, ok := lookupHostKey(normalizeHostKeyHost(c.Host)); ok && !strings.HasPrefix(stored.KeyType, "tls") {
-			cfg.HostKeyAlgorithms = hostKeyAlgorithmsFor(stored.KeyType)
+		for _, k := range trustedHostKeys(c, normalizeHostKeyHost(c.Host)) {
+			if !strings.HasPrefix(k.KeyType, "tls") {
+				cfg.HostKeyAlgorithms = append(cfg.HostKeyAlgorithms, hostKeyAlgorithmsFor(k.KeyType)...)
+			}
 		}
 	}
 	return cfg
@@ -217,7 +272,7 @@ func asHostKeyError(err error) *hostKeyError {
 // (self-signed, internal CA) the certificate is pinned on first use like an SSH key.
 
 func ftpsTLSConfig(c Connection) *tls.Config {
-	return pinnedTLSConfig("ftps://", c.Host)
+	return pinnedTLSConfig("ftps://", c.Host, c)
 }
 
 // ─── API ─────────────────────────────────────────────
@@ -255,16 +310,22 @@ func apiHostKeyAcceptHandler(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, "This pending key belongs to another user's connection; only that user or an administrator can accept it", 403)
 		return
 	}
+	name, details := host, map[string]string{"fingerprint": p.Fingerprint, "type": pk.kind}
 	old, hadOld := lookupHostKey(host)
+	if pk.own { // seen on this user's own jump host or proxy: it says nothing about the address for others
+		name, details["only_for"] = userHostKey(pk.userID, host), usernameOf(pk.userID)
+		if k, ok := lookupHostKey(name); ok {
+			old, hadOld = k, true
+		}
+	}
 	if hadOld && !isAdminUser(userID) {
 		jsonError(w, "This host already has a trusted key; only an administrator can replace it", 403)
 		return
 	}
-	if err := storeHostKey(host, pk.kind, p.Fingerprint, pk.key, usernameOf(userID)); err != nil {
+	if err := storeHostKey(name, pk.kind, p.Fingerprint, pk.key, usernameOf(userID)); err != nil {
 		jsonError(w, err.Error(), 500)
 		return
 	}
-	details := map[string]string{"fingerprint": p.Fingerprint, "type": pk.kind}
 	if hadOld {
 		details["previous"] = old.Fingerprint
 	}
@@ -308,7 +369,14 @@ func apiAdminKnownHostsHandler(w http.ResponseWriter, r *http.Request) {
 			var id int
 			var host, kt, fp, first, last, by string
 			rows.Scan(&id, &host, &kt, &fp, &first, &last, &by)
-			out = append(out, map[string]interface{}{"id": id, "host": host, "key_type": kt, "fingerprint": fp, "first_seen": first, "last_seen": last, "added_by": by})
+			onlyFor := ""
+			if rest, ok := strings.CutPrefix(host, "user-"); ok {
+				if uid, h, ok := strings.Cut(rest, "://"); ok {
+					n, _ := strconv.Atoi(uid)
+					host, onlyFor = h, firstNonEmpty(usernameOf(n), "#"+uid)
+				}
+			}
+			out = append(out, map[string]interface{}{"id": id, "host": host, "key_type": kt, "fingerprint": fp, "first_seen": first, "last_seen": last, "added_by": by, "only_for": onlyFor})
 		}
 		jsonOK(w, out)
 	case http.MethodDelete:

@@ -93,7 +93,7 @@ func desktopCertParams(c Connection, opts map[string]string, host string, port i
 			return nil, err
 		}
 		defer conn.Close()
-		sum, err := tlsCertHash(conn, "rdgw://", addr)
+		sum, err := tlsCertHash(conn, c, "rdgw://", addr)
 		if err != nil {
 			return nil, err
 		}
@@ -115,7 +115,7 @@ func desktopCertParams(c Connection, opts map[string]string, host string, port i
 		return nil, err
 	}
 	defer conn.Close()
-	sum, security, err := rdpServerCert(conn, name, mode)
+	sum, security, err := rdpServerCert(conn, c, name, mode)
 	if err != nil {
 		return nil, err
 	}
@@ -134,7 +134,7 @@ func testRDPCertificate(conn net.Conn, c Connection) (map[string]interface{}, er
 	}
 	defer time.AfterFunc(20*time.Second, func() { conn.Close() }).Stop() // a channel of a jump host has no deadline
 	t0 := time.Now()
-	sum, security, err := rdpServerCert(conn, ensurePort(c.Host, c.Protocol), mode)
+	sum, security, err := rdpServerCert(conn, c, ensurePort(c.Host, c.Protocol), mode)
 	ms := time.Since(t0).Milliseconds()
 	switch {
 	case asHostKeyError(err) != nil:
@@ -149,7 +149,7 @@ func testRDPCertificate(conn net.Conn, c Connection) (map[string]interface{}, er
 // and returns its SHA-256 and the security mode for guacd. No mode ("any") becomes the one
 // the server chose, so nobody can talk guacd into the old RDP security later. No user name or
 // password is sent.
-func rdpServerCert(conn net.Conn, name, mode string) (sum []byte, security string, err error) {
+func rdpServerCert(conn net.Conn, c Connection, name, mode string) (sum []byte, security string, err error) {
 	conn.SetDeadline(time.Now().Add(15 * time.Second))
 	want := uint32(rdpProtocolTLS | rdpProtocolNLA)
 	switch mode {
@@ -168,7 +168,7 @@ func rdpServerCert(conn net.Conn, name, mode string) (sum []byte, security strin
 	if mode == "" && got == rdpProtocolTLS {
 		security = "tls"
 	}
-	sum, err = tlsCertHash(conn, "rdp://", name)
+	sum, err = tlsCertHash(conn, c, "rdp://", name)
 	return sum, security, err
 }
 
@@ -211,10 +211,10 @@ func rdpNegotiate(conn net.Conn, want uint32) (uint32, error) {
 }
 
 // tlsCertHash makes the TLS handshake on conn, checks the certificate like WRM's other pinned
-// certificates and returns its SHA-256.
-func tlsCertHash(conn net.Conn, prefix, addr string) ([]byte, error) {
+// certificates and returns its SHA-256. c is the desktop connection it is for.
+func tlsCertHash(conn net.Conn, c Connection, prefix, addr string) ([]byte, error) {
 	conn.SetDeadline(time.Now().Add(15 * time.Second))
-	tc := tls.Client(conn, pinnedTLSConfig(prefix, addr))
+	tc := tls.Client(conn, pinnedTLSConfig(prefix, addr, c))
 	if err := tc.Handshake(); err != nil {
 		if asHostKeyError(err) != nil {
 			return nil, err

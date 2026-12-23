@@ -16,12 +16,25 @@ A connection is protected when an **access rule** matches it directly, through i
 
 Without a matching rule nothing changes: the owner and share members keep their usual access.
 
+**A rule protects the server, not only one line of the list.** The request is also needed for:
+- another connection to the same address and port, for example a quick connection, and the same server under another name once WRM knows its SSH host key;
+- a connection that goes **through** a protected one (jump host, or the SOCKS tunnel of a connection used as proxy);
+- the saved password or key itself: showing it, duplicating the connection, rotating a credential that protected connections use, using that credential for a server its host list does not name, and an export with passwords (WRM leaves those passwords out and names the connections);
+- a chain check that reads a configuration file on the server, when you add or test it. Saved chains keep running.
+
+Tags and folders you set on your own connections do not lock other people out of the same server. What an administrator tags, or names in the rule, protects the server for everybody.
+
+**When several rules match, all of them count:** the shortest duration, a reason when any rule wants one, and an approver whom every rule accepts (shown as `operators + admins`).
+
+**Changing a protected connection** (address, tags, folder) and deleting it needs active access too, because it would take the connection out of the rule. Its name, notes and login stay free. Administrators can always change connections; the audit log keeps the old and new tags and folder.
+
 ## Requesting access
 1. A lock badge appears on protected connections in your tree.
 2. Open the connection and choose **Request access**.
 3. Enter the duration, why you need access and, optionally, a ticket or change number.
 4. Your request appears in the approvers' inbox. When one of them approves it, the grant is active for the chosen time and the lock opens (a green key badge with the expiry).
 5. The grant ends by itself at expiry. An approver (or you) can revoke it earlier. In both cases terminals, desktops, file sessions, tunnels, AI sessions and addon apps that were opened under that grant are closed; unrelated sessions stay open. A tunnel with the start mode *Always* waits until you have access and starts by itself.
+6. A grant is for the address the connection had when you asked. After a change of address, ask again.
 
 If a rule requires a reason, a request without one is refused. The maximum duration is limited by both the rule and the administrator's server-wide maximum.
 
