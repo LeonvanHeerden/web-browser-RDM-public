@@ -66,7 +66,7 @@ test('copy exports valid json of the report', () => {
 test('translations exist in both languages', () => {
   const f = fixture();
   for (const lang of ['en', 'hr']) {
-    for (const k of ['adm_diag', 'adin_diag', 'diag_ok', 'diag_fix', 'diag_status_fail', 'diag_check_https', 'diag_no_secret']) {
+    for (const k of ['adm_diag', 'adin_diagnostics', 'diag_ok', 'diag_fix', 'diag_status_fail', 'diag_check_https', 'diag_no_secret']) {
       assert.ok(f.ctx.LANGS[lang][k], `missing ${lang}.${k}`);
     }
   }
