@@ -15,6 +15,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 type sqliteConn interface {
@@ -26,9 +27,23 @@ type sqliteConn interface {
 
 // v1454DB is a new WRM database as `db`, whose statements can be made to fail.
 type v1454DB struct {
+	pg   *pgDB // on PostgreSQL
 	base driver.Driver
 	dsn  string
 	fail atomic.Pointer[func(query string) bool]
+	cut  atomic.Pointer[func(query string) bool] // the connection breaks after the first row
+}
+
+type v1454CutRows struct {
+	driver.Rows
+	n int
+}
+
+func (r *v1454CutRows) Next(dest []driver.Value) error {
+	if r.n++; r.n > 1 {
+		return errors.New("connection reset by peer")
+	}
+	return r.Rows.Next(dest)
 }
 
 type v1454Conn struct {
@@ -38,8 +53,14 @@ type v1454Conn struct {
 
 func (d *v1454DB) Driver() driver.Driver { return d.base }
 
-func (d *v1454DB) Connect(context.Context) (driver.Conn, error) {
-	c, err := d.base.Open(d.dsn)
+func (d *v1454DB) Connect(ctx context.Context) (driver.Conn, error) {
+	var c driver.Conn
+	var err error
+	if d.pg != nil {
+		c, err = d.pg.Connect(ctx)
+	} else {
+		c, err = d.base.Open(d.dsn)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -48,18 +69,26 @@ func (d *v1454DB) Connect(context.Context) (driver.Conn, error) {
 
 func (d *v1454DB) failing(q string) error {
 	if f := d.fail.Load(); f != nil && (*f)(q) {
+		if d.pg != nil {
+			return errors.New(pgConnectionFailed + ": failed to connect to `user=wrm database=wrm`: connection refused")
+		}
 		return errors.New("unable to open database file (14)")
 	}
 	return nil
 }
 
 func (d *v1454DB) failOn(f func(query string) bool) { d.fail.Store(&f) }
+func (d *v1454DB) cutOn(f func(query string) bool)  { d.cut.Store(&f) }
 
 func (c v1454Conn) QueryContext(ctx context.Context, q string, a []driver.NamedValue) (driver.Rows, error) {
 	if err := c.d.failing(q); err != nil {
 		return nil, err
 	}
-	return c.sqliteConn.QueryContext(ctx, q, a)
+	rows, err := c.sqliteConn.QueryContext(ctx, q, a)
+	if f := c.d.cut.Load(); err == nil && f != nil && (*f)(q) {
+		return &v1454CutRows{Rows: rows}, nil
+	}
+	return rows, err
 }
 
 func (c v1454Conn) ExecContext(ctx context.Context, q string, a []driver.NamedValue) (driver.Result, error) {
@@ -71,14 +100,30 @@ func (c v1454Conn) ExecContext(ctx context.Context, q string, a []driver.NamedVa
 
 func newV1454DB(t *testing.T) *v1454DB {
 	t.Helper()
+	var open *sql.DB // PostgreSQL: its connections go on below the new handle
+	t.Cleanup(func() {
+		if open != nil {
+			open.Close()
+		}
+	})
 	path := filepath.Join(t.TempDir(), "fresh.db")
 	t.Setenv("DB_PATH", path)
 	replaceDB(t)
 	t.Cleanup(clearSetupCode)
 	initDB()
 	d := &v1454DB{base: db.Driver(), dsn: sqliteDSN(path, "busy_timeout(10000)&_pragma=foreign_keys(1)")}
-	db.Close()
+	if dbPostgres {
+		open = db
+		d.pg = v1456DriverOf(t, open)
+	} else {
+		db.Close()
+	}
 	db = sql.OpenDB(d)
+	t.Cleanup(func() { // what still waits is stored here, not in the database of the next test
+		d.fail.Store(nil)
+		d.cut.Store(nil)
+		finishPendingWrites(5 * time.Second)
+	})
 	return d
 }
 

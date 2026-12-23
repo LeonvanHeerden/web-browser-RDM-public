@@ -133,7 +133,7 @@ func TestLockdown(t *testing.T) {
 	if err := lockdownCLI("on", "from the console"); err != nil {
 		t.Fatal(err)
 	}
-	if !readLockdownState().On {
+	if st, err := readLockdownState(); err != nil || !st.On {
 		t.Fatal("CLI did not store the lockdown")
 	}
 	lockdownCache.Lock()

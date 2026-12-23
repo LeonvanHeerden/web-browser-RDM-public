@@ -812,7 +812,7 @@ func TestOIDCAdminAPI(t *testing.T) {
 	if code := admin.jsonDo("DELETE", fmt.Sprintf("/api/admin/oidc/%d", pid), nil, nil); code != 200 {
 		t.Fatal("delete provider")
 	}
-	if oidcAnyEnabled() {
+	if len(oidcProviders(true)) > 0 {
 		t.Fatal("provider still enabled after delete")
 	}
 }

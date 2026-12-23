@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"fmt"
 	"net/http"
 	"sync"
@@ -168,7 +170,7 @@ func (l liveAccess) whyRefused(round *jitRound) string {
 		} else if a.role != l.perm {
 			return "Your role in this app was changed"
 		}
-	case l.ConnID > 0 && isAuditorUser(l.UserID):
+	case l.ConnID > 0 && userRole(l.UserID) == userRoleAuditor:
 		return "Security auditors cannot open connections"
 	case l.ShareID > 0:
 		if why := l.shareRefuses(); why != "" {
@@ -208,12 +210,20 @@ func (l liveAccess) shareRefuses() string {
 // directory that no longer lets it in. Its own access ends, and so does what it gave to others
 // (shares).
 func accountStopped(userID int) bool {
+	stopped, err := readAccountStopped(userID)
+	return err != nil || stopped
+}
+
+func readAccountStopped(userID int) (bool, error) {
 	var stopped int
 	err := db.QueryRow(`SELECT u.disabled=1 OR (COALESCE(u.sso_only,0)=1
 			AND NOT EXISTS (SELECT 1 FROM user_identities WHERE user_id=u.id AND revoked=0)
 			AND NOT EXISTS (SELECT 1 FROM ldap_identities WHERE user_id=u.id AND revoked=0))
 		FROM users u WHERE u.id=?`, userID).Scan(&stopped)
-	return err != nil || stopped == 1
+	if errors.Is(err, sql.ErrNoRows) { // the account is gone
+		return true, nil
+	}
+	return stopped == 1, err
 }
 
 // ── what is live now ──

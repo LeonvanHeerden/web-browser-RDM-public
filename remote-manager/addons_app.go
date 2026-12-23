@@ -1229,7 +1229,7 @@ func addonAppHandler(w http.ResponseWriter, r *http.Request, userID int, admin, 
 		}
 		s, err := lookupSession(r)
 		if err != nil {
-			jsonError(w, "Unauthorized", 401)
+			notSignedIn(w, err)
 			return
 		}
 		if addonAppKey(in.ID) == "" {

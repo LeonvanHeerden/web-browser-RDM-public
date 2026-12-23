@@ -273,6 +273,10 @@ func mcpAuthenticate(w http.ResponseWriter, r *http.Request) (*mcpGrant, bool) {
 		return nil, false
 	}
 	g, why := mcpLookupBearer(tok)
+	if g == nil && why == databaseDownMessage { // not 401: the app would forget its token
+		writeRPC(w, http.StatusServiceUnavailable, rpcErr(nil, -32001, why))
+		return nil, false
+	}
 	if g == nil {
 		if mcpRateOK("authfail:"+clientIP(r), 10, time.Minute) {
 			auditLog(r, 0, "mcp.auth_failed", "", map[string]interface{}{"reason": why, "presented_sha256": sha256Hex(tok)[:12]})
@@ -288,7 +292,11 @@ func mcpAuthenticate(w http.ResponseWriter, r *http.Request) (*mcpGrant, bool) {
 		return nil, false
 	}
 	if ok, why := mcpUserAllowedKind(g.UserID, g.Kind); !ok {
-		writeRPC(w, 403, rpcErr(nil, -32001, why))
+		code := 403
+		if why == databaseDownMessage {
+			code = http.StatusServiceUnavailable
+		}
+		writeRPC(w, code, rpcErr(nil, -32001, why))
 		return nil, false
 	}
 	g.touch(r)

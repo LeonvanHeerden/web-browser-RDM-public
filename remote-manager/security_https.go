@@ -101,7 +101,7 @@ func configureSelfSignedHTTPS(r *http.Request, userID int) (string, []string, er
 	if _, ok := env["DB_PATH"]; !ok {
 		env["DB_PATH"] = resolveDBPath()
 	}
-	for _, k := range append([]string{"PORT", "LISTEN_ADDR", "ENCRYPTION_KEY_FILE"}, keystoreServiceEnvNames()...) {
+	for _, k := range append([]string{"PORT", "LISTEN_ADDR", "DB_URL", "DB_PASSWORD_FILE", "ENCRYPTION_KEY_FILE"}, keystoreServiceEnvNames()...) {
 		if _, ok := env[k]; !ok {
 			if v := os.Getenv(k); v != "" {
 				env[k] = v

@@ -35,6 +35,12 @@ HTTPS_SELF_SIGNED=1 PORT=8080 ./wrm-server   # open https://localhost:8080
 
 Pull requests also run the [security checks](SECURITY.md#continuous-security-checks) (govulncheck, CodeQL, gosec against its baseline, staticcheck, gitleaks, workflow checks, dependency review). To run the main ones locally, see `.claude/skills/wrm-security-review/SKILL.md`. Do not add gosec findings to the baseline, or entries to `.gitleaks.toml`, without explaining why in the pull request; never commit real secrets, also not in tests. A new parser for uploaded or pasted files gets a fuzz target in `remote-manager/fuzz_test.go` (and a line in `.github/workflows/nightly.yml`); run one locally with `go test -run '^$' -fuzz '^FuzzName$' -fuzztime 60s .`.
 
+The suite also runs on PostgreSQL. With a scratch server and an account that may create databases:
+
+```bash
+WRM_TEST_DB_URL='postgres://wrmtest@localhost/postgres?host=/var/run/postgresql' go test -count=1 -timeout 45m ./...
+```
+
 Use a separate `DB_PATH` for development so you do not touch your real database. Voice calls need
 HTTPS (or `localhost`) and two browser profiles or devices to test.
 

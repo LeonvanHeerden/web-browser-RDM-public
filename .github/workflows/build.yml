@@ -18,7 +18,7 @@ permissions:
 
 env:
   # Version for branch builds. Tag builds use the tag name (e.g. v10.10.0) as version and in file names.
-  APP_VERSION: v14.55.0
+  APP_VERSION: v14.56.0
   GH_TOKEN: ${{ github.token }}
 
 jobs:
@@ -74,6 +74,69 @@ jobs:
           python3 tools/test-medium-wrapper.py
           node tools/check-ui.js
           node --test tools/test-git-simple.js tools/test-ai-events.js tools/test-ai-rail.js tools/test-activity-center.js tools/test-home.js tools/test-simple-mode.js tools/test-git-confidence.js tools/test-addon-health.js tools/test-bitwarden-runtime.js tools/test-conn-diag.js tools/test-admin-diag.js tools/test-palette-windows.js tools/test-appimage.js tools/test-workspace-context.js tools/test-git-client.js tools/test-monitoring.js tools/test-addon-bridge.js tools/test-addon-host-bridge.js tools/test-mcp-server-select.js tools/test-ui-actions.js tools/test-mcpb-restart.js tools/test-clipboard.js tools/test-serial.js tools/test-wiki.js
+
+  # The same Go tests on PostgreSQL (DB_URL): the oldest supported and the newest major version.
+  # The tests reach the server through its Unix socket, as an account without special rights that
+  # may only create databases.
+  postgres:
+    name: Tests on PostgreSQL ${{ matrix.postgres }}
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - postgres: "14"
+            image: postgres:14@sha256:c0e9c0e9bac7e4c1834b698217a03ee5c708de30d313c84a506972de0e24b059
+          - postgres: "18"
+            image: postgres:18@sha256:5bf055c7e002b432aea71501b03b09c53097f68e4456a87529efb48637fae579
+    services:
+      db:
+        image: ${{ matrix.image }}
+        env:
+          POSTGRES_HOST_AUTH_METHOD: trust
+        volumes:
+          - /tmp/wrm-pg:/var/run/postgresql
+        options: >-
+          --name wrm-pg
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: remote-manager/go.mod
+          cache: false
+
+      - name: Prepare the database server
+        run: |
+          sql() { docker exec wrm-pg psql -U postgres -v ON_ERROR_STOP=1 -qAtc "$1"; }
+          sql "ALTER SYSTEM SET max_connections = 300"
+          sql "ALTER SYSTEM SET fsync = off"
+          docker restart wrm-pg
+          for _ in $(seq 30); do docker exec wrm-pg pg_isready -U postgres && break; sleep 1; done
+          sql "CREATE ROLE wrmtest LOGIN CREATEDB"
+          sql "CREATE DATABASE wrmtest OWNER wrmtest"
+          sql "SELECT version()"
+
+      - name: Download Go modules (retries on network errors)
+        working-directory: remote-manager
+        run: |
+          for i in 1 2 3 4 5; do
+            go mod download && exit 0
+            echo "go mod download failed (attempt $i), retrying..."; sleep $((i * 10))
+          done
+          exit 1
+
+      - name: Unit tests on PostgreSQL
+        working-directory: remote-manager
+        env:
+          WRM_TEST_DB_URL: postgres://wrmtest@localhost/wrmtest?host=/tmp/wrm-pg
+        run: go test -count=1 -timeout 45m ./...
 
   # Windows: the test suite needs a POSIX shell, but the server must still compile and pass
   # vet on Windows (file handling, service install, path separators).
@@ -358,10 +421,10 @@ jobs:
     permissions:
       contents: write   # create the tag
       actions: write    # start this workflow on the tag
-    needs: [build, appimage, docker]
+    needs: [build, appimage, docker, postgres]
     # build and appimage depend on create-release, which is skipped on branch pushes: without
     # !cancelled() the implicit success() check skips this job too.
-    if: ${{ !cancelled() && needs.build.result == 'success' && needs.appimage.result == 'success' && needs.docker.result == 'success' && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+    if: ${{ !cancelled() && needs.build.result == 'success' && needs.appimage.result == 'success' && needs.docker.result == 'success' && needs.postgres.result == 'success' && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
     concurrency:
       group: auto-release
       cancel-in-progress: false

@@ -6,8 +6,10 @@ import (
 	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
+	"database/sql"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -55,17 +57,22 @@ var bmcHostRe = regexp.MustCompile(`^[A-Za-z0-9._:\[\]-]{1,255}$`)
 
 // loadBMC returns the BMC settings of a connection with the password decrypted.
 func loadBMC(connID int) (bmcConfig, bool) {
+	cfg, ok, _ := readBMC(connID)
+	return cfg, ok
+}
+
+// readBMC is loadBMC for what keeps, moves or exports the saved login.
+func readBMC(connID int) (cfg bmcConfig, ok bool, err error) {
 	var raw string
-	var cfg bmcConfig
-	if db.QueryRow(`SELECT COALESCE(bmc,'') FROM connections WHERE id=?`, connID).Scan(&raw) != nil || raw == "" {
-		return cfg, false
+	if err := db.QueryRow(`SELECT COALESCE(bmc,'') FROM connections WHERE id=?`, connID).Scan(&raw); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return cfg, false, errDatabaseDown{err}
 	}
-	if json.Unmarshal([]byte(raw), &cfg) != nil || cfg.Type == "" {
-		return cfg, false
+	if raw == "" || json.Unmarshal([]byte(raw), &cfg) != nil || cfg.Type == "" {
+		return cfg, false, nil
 	}
 	cfg.Password = decryptValue(cfg.Password)
 	cfg.HasPassword = cfg.Password != ""
-	return cfg, true
+	return cfg, true, nil
 }
 
 // view is the BMC as the browser sees it (no password).
@@ -128,7 +135,10 @@ func saveBMC(c Connection, in *bmcConfig, userID int) error {
 	if err := ipmiProxyRefused(c, *in); err != nil {
 		return err
 	}
-	cur, _ := loadBMC(c.ID)
+	cur, _, err := readBMC(c.ID)
+	if err != nil {
+		return err
+	}
 	pw := in.Password
 	if pw == "" && !in.ClearPass {
 		pw = cur.Password
@@ -138,7 +148,7 @@ func saveBMC(c Connection, in *bmcConfig, userID int) error {
 	}
 	store := *in
 	store.Password, store.ClearPass, store.HasPassword, store.CredName = encryptValue(pw), false, false, ""
-	_, err := db.Exec(`UPDATE connections SET bmc=? WHERE id=?`, string(jsonMarshal(store)), c.ID)
+	_, err = db.Exec(`UPDATE connections SET bmc=? WHERE id=?`, string(jsonMarshal(store)), c.ID)
 	return err
 }
 

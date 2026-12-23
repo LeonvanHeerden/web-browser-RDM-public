@@ -41,8 +41,25 @@ import (
 
 var serverSecret []byte
 
+// How often and how long a start tries to read what it cannot go on without.
+var (
+	startReadTries = 30
+	startReadWait  = time.Second
+)
+
+// initServerSecret reads the secret, and creates it only when there is none. While it cannot be
+// read the stored one must stay: a new one would end every share and sign-in step that is open.
 func initServerSecret() {
-	if b, err := hex.DecodeString(getInternal("server_secret")); err == nil && len(b) >= 32 {
+	stored, err := readInternalSetting(context.Background(), db, "server_secret")
+	for try := 1; err != nil; try++ {
+		if try >= startReadTries {
+			log.Fatalf("cannot read the server secret from the database: %v", err)
+		}
+		logLine("cannot read the server secret from the database, trying again: %v", err)
+		time.Sleep(startReadWait)
+		stored, err = readInternalSetting(context.Background(), db, "server_secret")
+	}
+	if b, err := hex.DecodeString(stored); err == nil && len(b) >= 32 {
 		serverSecret = b
 		return
 	}
@@ -748,6 +765,11 @@ func authGate(next http.Handler) http.Handler {
 		p := r.URL.Path
 		if strings.HasPrefix(p, "/api/") || strings.HasPrefix(p, "/ws/") {
 			s, err := lookupSession(r)
+			if errors.Is(err, errSessionUnknown) && !accessHealthPath(p) {
+				// 401 would show the sign-in form in every browser because of a short outage
+				jsonError(w, databaseDownMessage, http.StatusServiceUnavailable)
+				return
+			}
 			if err != nil && !isPublicAPIPath(p) && !(shareCookieGatePath(p) && validShareCookieRequest(r)) {
 				jsonError(w, "Unauthorized", http.StatusUnauthorized)
 				return

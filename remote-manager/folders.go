@@ -106,27 +106,21 @@ func intArgs(ids []int) []interface{} {
 // subtree in one transaction. It returns the IDs that were removed so the caller can
 // stop terminals and tunnels for them.
 func deleteFolderTree(userID, rootID int) (folderIDs, connIDs []int, err error) {
-	all := loadFolders(userID)
+	all, err := readFolders(userID)
+	if err != nil {
+		return nil, nil, errDatabaseDown{err}
+	}
 	folderIDs = folderSubtreeIDs(all, rootID)
 	if len(folderIDs) == 0 {
 		return nil, nil, fmt.Errorf("folder not found")
 	}
 	for _, chunk := range idChunks(folderIDs, 400) {
 		args := append([]interface{}{userID}, intArgs(chunk)...)
-		rows, qerr := db.Query("SELECT id FROM connections WHERE user_id=? AND folder_id IN ("+intPlaceholders(len(chunk))+")", args...)
-		if qerr != nil {
-			return nil, nil, qerr
+		ids, err := readIDs(db, "SELECT id FROM connections WHERE user_id=? AND folder_id IN ("+intPlaceholders(len(chunk))+")", args...)
+		if err != nil {
+			return nil, nil, errDatabaseDown{err}
 		}
-		for rows.Next() {
-			var id int
-			if qerr = rows.Scan(&id); qerr == nil {
-				connIDs = append(connIDs, id)
-			}
-		}
-		rows.Close()
-		if qerr != nil {
-			return nil, nil, qerr
-		}
+		connIDs = append(connIDs, ids...)
 	}
 
 	tx, err := db.Begin()
@@ -195,7 +189,10 @@ func validateFolderParent(userID int, f *Folder) error {
 	if f.ParentID != nil && *f.ParentID <= 0 {
 		f.ParentID = nil
 	}
-	list := loadFolders(userID)
+	list, err := readFolders(userID)
+	if err != nil {
+		return errDatabaseDown{err}
+	}
 	byID := map[int]Folder{}
 	for _, x := range list {
 		byID[x.ID] = x

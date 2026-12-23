@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"hash"
 	"log"
@@ -296,7 +297,11 @@ func desktopSandboxHandler(w http.ResponseWriter, r *http.Request, userID int, c
 		return
 	}
 	spec := desktopOptionSpec[strings.ToUpper(cur.Protocol)]
-	old := loadDesktopOptions(cur.ID)
+	old, err := loadConnectionOptions(cur.ID)
+	if err != nil {
+		databaseDown(w, "read the options of a connection", err)
+		return
+	}
 	for _, o := range []struct {
 		key string
 		val *bool
@@ -308,15 +313,44 @@ func desktopSandboxHandler(w http.ResponseWriter, r *http.Request, userID int, c
 			jsonError(w, fmt.Sprintf("This connection has no option %s", o.key), 400)
 			return
 		}
-		if _, err := db.Exec(`UPDATE connections SET options=json_set(CASE WHEN COALESCE(options,'')='' THEN '{}' ELSE options END, ?, ?) WHERE id=? AND user_id=?`,
-			"$."+o.key, strconv.FormatBool(*o.val), cur.ID, userID); err != nil {
+		if err := setConnectionOption(cur.ID, userID, o.key, strconv.FormatBool(*o.val)); err != nil {
 			jsonError(w, err.Error(), 500)
 			return
 		}
 	}
-	opts := loadDesktopOptions(cur.ID)
+	opts, err := loadConnectionOptions(cur.ID)
+	if err != nil {
+		databaseDown(w, "read the options of a connection", err)
+		return
+	}
 	auditDesktopSandbox(r, userID, cur.Name, cur.ID, cur.Protocol, old, opts)
 	jsonOK(w, map[string]interface{}{"ok": true, "options": opts})
+}
+
+// setConnectionOption changes one option of a connection and keeps what another request changes
+// at the same time.
+func setConnectionOption(id, userID int, key, value string) error {
+	for range 10 {
+		var old string
+		if err := db.QueryRow(`SELECT COALESCE(options,'') FROM connections WHERE id=? AND user_id=?`, id, userID).Scan(&old); err != nil {
+			return err
+		}
+		opts := map[string]json.RawMessage{}
+		if old != "" {
+			if err := json.Unmarshal([]byte(old), &opts); err != nil {
+				return fmt.Errorf("the options of the connection cannot be read: %w", err)
+			}
+		}
+		opts[key] = jsonMarshal(value)
+		res, err := db.Exec(`UPDATE connections SET options=? WHERE id=? AND user_id=? AND COALESCE(options,'')=?`, string(jsonMarshal(opts)), id, userID, old)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n > 0 {
+			return nil
+		}
+	}
+	return errors.New("the connection is being changed by somebody else; try again")
 }
 
 // auditDesktopSandbox records a changed clipboard or file transfer switch of a connection.

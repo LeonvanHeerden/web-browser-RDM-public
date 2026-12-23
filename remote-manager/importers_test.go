@@ -65,7 +65,7 @@ func mrFile(t *testing.T, master string) string {
 
 func connByName(t *testing.T, userID int, name string) Connection {
 	t.Helper()
-	for _, c := range loadUserConnections(userID) {
+	for _, c := range must(readUserConnections(userID)) {
 		if c.Name == name {
 			return c
 		}
@@ -98,7 +98,7 @@ func TestImportMRemoteNG(t *testing.T) {
 	if win.Protocol != "RDP" || win.Host != "10.0.0.20" {
 		t.Fatalf("RDP connection: %+v", win)
 	}
-	if o := loadDesktopOptions(win.ID); o["ignore_cert"] != "false" { // a new connection checks the certificate
+	if o := must(loadConnectionOptions(win.ID)); o["ignore_cert"] != "false" { // a new connection checks the certificate
 		t.Fatalf("RDP options: %v", o)
 	}
 	b := connByName(t, u.userID, "bastion")

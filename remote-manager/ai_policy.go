@@ -1,7 +1,9 @@
 package main
 
 import (
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sort"
 	"strconv"
@@ -163,15 +165,18 @@ type aiConnFacts struct {
 	Folder string
 }
 
-func aiFactsOf(connID int) aiConnFacts {
+func aiFactsOf(connID int) (aiConnFacts, error) {
 	f := aiConnFacts{ID: connID}
 	var tags, folder string
-	db.QueryRow(`SELECT c.host, c.tags, COALESCE(f.name,'') FROM connections c LEFT JOIN folders f ON f.id=c.folder_id WHERE c.id=?`, connID).
+	err := db.QueryRow(`SELECT c.host, c.tags, COALESCE(f.name,'') FROM connections c LEFT JOIN folders f ON f.id=c.folder_id WHERE c.id=?`, connID).
 		Scan(&f.Host, &tags, &folder)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return f, errDatabaseDown{err} // without its tags and folder no rule would match
+	}
 	f.Host = hostOnly(f.Host)
 	f.Tags = parseTags(tags)
 	f.Folder = folder
-	return f
+	return f, nil
 }
 
 func (r aiModeRule) matches(f aiConnFacts) bool {
@@ -199,10 +204,27 @@ func aiAllowedModes(f aiConnFacts) ([]string, []string) {
 }
 
 // aiModesFor returns the modes allowed for a connection to a transport: the panel uses
-// ai_modes, MCP clients ai_mcp_modes; the mode rules narrow both.
+// ai_modes, MCP clients ai_mcp_modes; the mode rules narrow both. While they cannot be read no
+// mode is allowed.
 func aiModesFor(transport string, userID, connID int) []string {
-	out, _ := aiAllowedModesFrom(aiModesBase(transport, userID), aiFactsOf(connID))
+	out, err := readAIModes(transport, userID, connID)
+	if err != nil {
+		logLine("ai: the modes for connection #%d could not be read: %v", connID, err)
+	}
 	return out
+}
+
+func readAIModes(transport string, userID, connID int) ([]string, error) {
+	p, own := aiProfileFor(userID)
+	if p.ID == aiProfileUnknown {
+		return nil, errDatabaseDown{errors.New("the AI profile of the account could not be read")}
+	}
+	facts, err := aiFactsOf(connID)
+	if err != nil {
+		return nil, err
+	}
+	out, _ := aiAllowedModesFrom(aiProfileModes(transport, p, own), facts)
+	return out, nil
 }
 
 func aiAllowedModesFrom(base string, f aiConnFacts) ([]string, []string) {
@@ -250,29 +272,56 @@ func aiDefaultMode(allowed []string) string {
 
 // aiUserAllowed reports whether the user may use the assistant at all.
 func aiUserAllowed(userID int) (bool, string) {
+	why, err := aiUserRefused(userID)
+	if err != nil {
+		logLine("ai: the access of user #%d could not be read: %v", userID, err)
+		return false, databaseDownMessage
+	}
+	return why == "", why
+}
+
+// aiUserRefused says why the user may not use the assistant, "" when they may. An error means
+// that WRM could not find out.
+func aiUserRefused(userID int) (string, error) {
 	if userID <= 0 {
-		return false, "sign in to use the AI assistant"
+		return "sign in to use the AI assistant", nil
 	}
 	if settingBool("ai_kill_switch") {
-		return false, "the AI assistant is stopped by the administrator (kill switch)"
+		return "the AI assistant is stopped by the administrator (kill switch)", nil
 	}
 	if lockdownActive() {
-		return false, "WRM is in lockdown: AI is stopped"
+		return "WRM is in lockdown: AI is stopped", nil
 	}
-	switch v := getSetting("ai_assistant"); {
-	case v == "off":
-		return false, "the AI assistant is turned off"
-	case isAuditorUser(userID):
-		return false, "security auditors cannot use the AI assistant"
+	v := getSetting("ai_assistant")
+	if v == "off" {
+		return "the AI assistant is turned off", nil
+	}
+	role, err := readUserRole(userID)
+	if err != nil {
+		return "", err
+	}
+	blocked, err := aiUserBlocked(userID)
+	switch {
+	case err != nil:
+		return "", err
+	case role == userRoleAuditor:
+		return "security auditors cannot use the AI assistant", nil
 	case !policyAllows(userID, v):
-		return false, "the AI assistant is limited to " + policyLimitText(v)
+		return "the AI assistant is limited to " + policyLimitText(v), nil
+	case blocked:
+		return aiBlockedText, nil
 	}
+	return "", nil
+}
+
+// aiUserBlocked: an administrator turned AI off for the account.
+func aiUserBlocked(userID int) (bool, error) {
 	var blocked int
-	db.QueryRow(`SELECT COALESCE(ai_blocked,0) FROM users WHERE id=?`, userID).Scan(&blocked)
-	if blocked == 1 {
-		return false, aiBlockedText
+	err := db.QueryRow(`SELECT COALESCE(ai_blocked,0) FROM users WHERE id=?`, userID).Scan(&blocked)
+	if errors.Is(err, sql.ErrNoRows) {
+		err = nil
 	}
-	return true, ""
+	return blocked == 1, err
 }
 
 func aiPersonalKeysAllowed(userID int) bool {
@@ -741,42 +790,54 @@ func expandAll(pats []string, home string) []string {
 
 // userAllowed checks that the session's access is still given (live_access.go) and the user
 // against the policy of its transport.
-func (s *aiSession) userAllowed() (bool, string) { return s.allowedWith(s.access.refusedNow()) }
+func (s *aiSession) userAllowed() (bool, string) {
+	why, err := s.refusedWith(s.access.refusedNow())
+	if err != nil {
+		logLine("ai: the access of session #%d could not be read: %v", s.ID, err)
+		return false, databaseDownMessage
+	}
+	return why == "", why
+}
 
 // stillAllowed is the same question about a session that is only open: when WRM cannot check, it
 // stays and is asked again.
 func (s *aiSession) stillAllowed() (bool, string) {
 	why, err := s.access.refused()
-	if err != nil {
-		return true, ""
+	if err == nil {
+		why, err = s.refusedWith(why)
 	}
-	return s.allowedWith(why)
+	return err != nil || why == "", why
 }
 
-func (s *aiSession) allowedWith(why string) (bool, string) {
+// refusedWith adds the policies of the transport to a refusal of the access (why, "" = none).
+func (s *aiSession) refusedWith(why string) (string, error) {
 	if why != "" {
-		return false, why
+		return why, nil
 	}
-	if s.Transport == "mcp" {
-		kind := ""
-		if ocIsChild(s) {
-			kind = "opencode"
-		}
-		if ok, why := mcpUserAllowedKind(s.UserID, kind); !ok {
-			return false, why
-		}
-		if s.TokenID > 0 {
-			g, err := loadGrant(s.TokenID)
-			if err != nil || !g.active(time.Now()) {
-				return false, "the AI connection was revoked or has expired"
-			}
-			if !g.hasConn(s.ConnID) || (s.grantPolicy != "" && s.grantPolicy != mcpPolicySignature(g)) {
-				return false, "AI connection permissions changed; reopen the session with the same token"
-			}
-		}
-		return true, ""
+	if s.Transport != "mcp" {
+		return aiUserRefused(s.UserID)
 	}
-	return aiUserAllowed(s.UserID)
+	kind := ""
+	if ocIsChild(s) {
+		kind = "opencode"
+	}
+	if ok, why := mcpUserAllowedKind(s.UserID, kind); !ok {
+		_, err := readUserRole(s.UserID) // refused only because nothing can be read?
+		return why, err
+	}
+	if s.TokenID > 0 {
+		g, err := loadGrant(s.TokenID)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return "", err
+		}
+		if err != nil || !g.active(time.Now()) {
+			return "the AI connection was revoked or has expired", nil
+		}
+		if !g.hasConn(s.ConnID) || (s.grantPolicy != "" && s.grantPolicy != mcpPolicySignature(g)) {
+			return "AI connection permissions changed; reopen the session with the same token", nil
+		}
+	}
+	return "", nil
 }
 
 func aiAllowedFlag(userID int) bool {

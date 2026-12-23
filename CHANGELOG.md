@@ -1,3 +1,49 @@
+## [14.56.0] - 2026-12-23
+
+### Added
+
+- **PostgreSQL instead of the SQLite file** (access platform plan A5a, optional): `DB_URL=postgres://wrm@db.example.com:5432/wrm` with `DB_PASSWORD_FILE`. PostgreSQL 14 or newer. SQLite stays the default and nothing changes without `DB_URL`. WRM still runs on one server at a time.
+- WRM connects only over TLS with a certificate that is valid for the server's name (`sslmode=verify-full`), or through a Unix socket. `WRM_DB_INSECURE=1` accepts less and is a serious finding.
+- `wrm -migrate-to-postgres` copies a SQLite database into an empty PostgreSQL database in one transaction and compares row counts, a checksum of every table and the audit log. The SQLite file is not changed. `wrm -export-db FILE` copies the other way.
+- Protected backups, restore, restore tests, `-rotate-encryption-key`, `-keystore-wrap`, `-rotation-list` and `wrm doctor` work with PostgreSQL. A backup holds a SQLite file, so a restore test needs no PostgreSQL.
+- Security page: *Connection to the PostgreSQL database* (`db_tls`) and *Rights of WRM's database account* (`db_superuser`).
+- A second WRM on the same PostgreSQL database waits a minute for the first one to stop, then ends with a message. It reads and changes nothing before that.
+- WRM uses only the primary server of a PostgreSQL cluster and refuses a connection pool in transaction mode. A connection that falls silent blocks for a minute at most, and WRM recovers by itself when the network is back.
+- Help article *WRM on a PostgreSQL database* (English and Croatian) and [docs/POSTGRESQL.md](docs/POSTGRESQL.md).
+
+### Security
+
+These apply to SQLite as well, for example on a full or failing disk:
+
+- **A database that does not answer decides nothing.** A policy, access rule, route, option, recording level or host key that cannot be read is no longer replaced by a weaker default or by "unknown": the action is refused with `503`. An active lockdown stays, a changed host key is not accepted as a new host, no second account is created for a person from a directory, and nobody gets administrator rights.
+- Disabling or deleting an account, a lockdown, a revoked AI connection, a ban and a sign-out report an error when the database could not store them. Before, WRM could report success. Open sessions are ended either way.
+- Terminals, desktops and AI sessions that could not be listed or recorded are refused. Before, they went on without a recording.
+- Audit entries, session ends, recordings, file transfers and file edits that the database does not take wait in memory (10,000 at most) and are stored in order when it works again; the `AUDIT` line is in the program log at once. `security.audit_lost` and an alert say when some are lost.
+- WRM does not start when it cannot read its settings or its server secret (it retries for 30 seconds). Before, it started with the default policies.
+- Programs started for Medium builds see no `PG…` environment variable.
+
+### Changed
+
+- When the database cannot be read, WRM answers `503` instead of `401`, and a sign-in is not reported as a wrong password. A short outage no longer signs people out or revokes AI connections; the page says that it is trying again.
+- Exports and lists that cannot be read completely answer `503` instead of a short file or list.
+- Creating or changing a share is stored completely or not at all. A user id that does not exist answers `404`.
+- Large SCIM groups are changed in steps of 200 people.
+- Commands such as `wrm -lockdown` no longer end AI sessions, model downloads and Medium activities of the running server.
+- `NUL` characters and bytes that are not UTF-8 are replaced before an audit entry is signed and stored, so its hash fits in both databases.
+
+### Fixed
+
+- `wrm -env-file FILE doctor` started a server instead of the diagnostics.
+- A database that did not answer for a moment could give the installation a new server secret or a new backup folder, delete the only stored copy of an addon, raise settings kept as a deviation, or replace the Git catalog by one service.
+- "Always" tunnels start again after a database failure.
+- The LDAP synchronisation no longer crashes when a directory cannot be reached.
+- The share editor no longer removes people or servers after an incomplete read.
+
+### Database
+
+- No schema change with SQLite.
+- Tests: `v1456_*_test.go`; the whole Go suite also runs on PostgreSQL 14 and 18 in CI.
+
 ## [14.55.0] - 2026-12-23
 
 ### Added

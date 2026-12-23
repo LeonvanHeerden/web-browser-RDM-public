@@ -447,7 +447,12 @@ func aiStart(p aiStartParams) (*aiSession, error) {
 		db.Exec(`UPDATE ai_sessions SET mcp_token_id=? WHERE id=?`, s.TokenID, s.ID)
 	}
 	db.Exec(`UPDATE ai_sessions SET purpose=?, file_path=?, resumed_from=?, title=? WHERE id=?`, s.Purpose, s.FilePath, s.ResumedFrom, s.Title, s.ID)
-	s.startRecording(p.Request)
+	if err := s.startRecording(p.Request); err != nil {
+		logLine("ai session: %v", err)
+		s.cancel()
+		s.setState(`status='killed', end_reason='the session could not be recorded', ended_at=?`, nowRFC())
+		return nil, errDatabaseDown{err}
+	}
 	aiReg.Lock()
 	aiReg.m[s.ID] = s
 	aiReg.Unlock()
@@ -672,11 +677,19 @@ func (s *aiSession) transcript(kind, actor, content string, meta map[string]inte
 	s.tseq++
 	seq := s.tseq
 	s.mu.Unlock()
-	db.Exec(`INSERT INTO ai_messages (session_id, seq, ts, kind, actor, content, meta) VALUES (?,?,?,?,?,?,?)`, s.ID, seq, nowRFC(), kind, actor, content, m)
+	if _, err := db.Exec(`INSERT INTO ai_messages (session_id, seq, ts, kind, actor, content, meta) VALUES (?,?,?,?,?,?,?)`, s.ID, seq, nowRFC(), kind, actor, content, m); err != nil {
+		logLine("ai session #%d: a %s message is missing in the transcript: %v", s.ID, kind, err)
+	}
 	s.record(kind, actor, content)
 }
 
-func (s *aiSession) startRecording(r *http.Request) {
+// startRecording lists the session with the terminals and starts its recording. On an error the
+// session must not start.
+func (s *aiSession) startRecording(r *http.Request) error {
+	_, on, err := readRecordingLevel(s.UserID)
+	if err != nil {
+		return err
+	}
 	ua := ""
 	if r != nil {
 		ua = truncateStr(r.UserAgent(), 300)
@@ -686,20 +699,29 @@ func (s *aiSession) startRecording(r *http.Request) {
 		"ai-"+s.UID, nullableInt(s.UserID), s.Username, "", nullableInt(s.ShareID), "", s.ConnID, s.ConnName, nullableInt(s.conn.UserID),
 		s.Host, s.conn.Username, "ai", s.ClientIP, ua, s.Started.UTC().Format(time.RFC3339))
 	if err != nil {
-		log.Printf("ai session: %v", err)
-		return
+		return err
 	}
 	s.termID, _ = res.LastInsertId()
-	db.Exec(`UPDATE ai_sessions SET term_session_id=? WHERE id=?`, s.termID, s.ID)
-	if _, on := userRecordingLevel(s.UserID); on {
+	s.setState(`term_session_id=?`, s.termID)
+	if on {
 		maxBytes := int64(settingInt("recording_max_mb")) << 20
 		rec, err := newRecorder("ai-"+s.UID, 120, 40, "AI: "+s.Username+" on "+s.ConnName+" ("+s.Model+")", "xterm-256color", false, maxBytes)
 		if err != nil {
 			log.Printf("ai recording: %v", err)
-			return
+			return nil
 		}
 		s.rec = rec
 	}
+	return nil
+}
+
+// setState writes what happened to the session to its row.
+func (s *aiSession) setState(set string, args ...interface{}) {
+	args = append(args, s.ID)
+	keepWrite("The state of AI session #"+strconv.FormatInt(s.ID, 10), func() error {
+		_, err := db.Exec(`UPDATE ai_sessions SET `+set+` WHERE id=?`, args...) // #nosec G202 -- constant columns, values are bound
+		return err
+	})
 }
 
 var aiRecordColors = map[string]string{
@@ -1019,7 +1041,9 @@ func (s *aiSession) CallTool(ctx context.Context, call aiToolCall) aiToolResult 
 	if err != nil {
 		return fail(err.Error())
 	}
-	s.recheckMode()
+	if err := s.recheckMode(); err != nil {
+		return fail("WRM cannot check what this session may do: " + err.Error())
+	}
 	mode, auto := s.modeAndAuto()
 	s.mu.Lock()
 	home := s.home
@@ -1179,7 +1203,9 @@ func (s *aiSession) CallTool(ctx context.Context, call aiToolCall) aiToolResult 
 		// Approval may have waited while the user changed this session's mode or
 		// automatic-mode deny lists. Re-evaluate the exact plan immediately before
 		// executing it, including unchanged approvals.
-		s.recheckMode()
+		if err := s.recheckMode(); err != nil {
+			return fail("WRM cannot check what this session may do: " + err.Error())
+		}
 		if ok, why := s.userAllowed(); !ok {
 			return fail(why)
 		}
@@ -1281,15 +1307,31 @@ func aiBlastDestructiveBlock(userID int, username string, tokenID int64, rule, c
 	if !fire {
 		return
 	}
-	db.Exec(`UPDATE users SET ai_blocked=1 WHERE id=?`, userID)
+	_, err := db.Exec(`UPDATE users SET ai_blocked=1 WHERE id=?`, userID)
 	ended := aiEndForUser(userID, 0, "WRM turned AI off for the user: repeated blocked commands")
-	auditLogAs(nil, 0, "system", "ai.user_blocked", nonEmpty(username, usernameOf(userID)), map[string]interface{}{"user_id": userID, "blocked": true, "ended": ended, "rule": "destructive_burst"})
+	if err != nil {
+		logLine("turn AI off for user %d: %v", userID, err)
+		aiBlast.Lock()
+		delete(aiBlast.alerted, userID) // the next blocked command tries again
+		aiBlast.Unlock()
+	} else {
+		auditLogAs(nil, 0, "system", "ai.user_blocked", nonEmpty(username, usernameOf(userID)), map[string]interface{}{"user_id": userID, "blocked": true, "ended": ended, "rule": "destructive_burst"})
+	}
 	done, doneHR := "AI was turned off for this user; turn it on again in Admin panel → AI assistant", "AI je isključen za tog korisnika; ponovno ga uključi u Admin panel → AI asistent"
+	if err != nil {
+		done, doneHR = "the user's AI sessions were ended, but WRM could not store that AI is off for this user; turn it off in Admin panel → AI assistant", "AI sesije tog korisnika su prekinute, ali WRM nije uspio spremiti da mu je AI isključen; isključi ga u Admin panel → AI asistent"
+	}
 	if users >= aiBlastUsers {
-		if _, err := setSetting("ai_kill_switch", "1"); err == nil {
+		_, err := setSetting("ai_kill_switch", "1")
+		notStored := errors.Is(err, errSettingNotStored)
+		if err == nil || notStored {
 			aiKillAll(0, "kill switch: repeated blocked destructive AI attempts")
 		}
 		done, doneHR = fmt.Sprintf("the %d. user in a short time, so the AI kill switch was turned on for everybody", users), fmt.Sprintf("%d. korisnik u kratkom vremenu, pa je AI prekidač uključen za sve", users)
+		if notStored {
+			done, doneHR = fmt.Sprintf("the %d. user in a short time; every AI session was ended, but WRM could not turn the AI kill switch on: turn it on in Admin panel → AI assistant", users),
+				fmt.Sprintf("%d. korisnik u kratkom vremenu; sve su AI sesije prekinute, ali WRM nije uspio uključiti AI prekidač: uključi ga u Admin panel → AI asistent", users)
+		}
 	}
 	in := alertInput{Action: "ai.destructive_blocked", Username: nonEmpty(username, usernameOf(userID)), Target: rule,
 		Details: map[string]interface{}{"rule": rule, "attempts": n, "mcp_grant": tokenID}}
@@ -1709,20 +1751,25 @@ func aiPlanEditable(pl *aiPlanned) bool {
 }
 
 // recheckMode applies policy changes made while the session runs: a mode that is no
-// longer allowed falls back to the most restrictive allowed one (or ends the session).
-func (s *aiSession) recheckMode() {
-	allowed := aiModesFor(s.Transport, s.UserID, s.ConnID)
+// longer allowed falls back to the most restrictive allowed one (or ends the session). An error
+// means that the policy cannot be read: the session stays, but nothing may run.
+func (s *aiSession) recheckMode() error {
+	allowed, err := readAIModes(s.Transport, s.UserID, s.ConnID)
+	if err != nil {
+		return err
+	}
 	s.mu.Lock()
 	mode := s.Mode
 	s.mu.Unlock()
 	if oneOf(mode, allowed...) {
-		return
+		return nil
 	}
 	if len(allowed) == 0 {
 		s.Kill(0, "the policy no longer allows the AI assistant on this connection")
-		return
+		return nil
 	}
 	s.setModeInternal(allowed[0], nil, "WRM", "the policy no longer allows "+mode)
+	return nil
 }
 
 // SetMode changes the mode on the user's request (API only).
@@ -1834,7 +1881,7 @@ func (s *aiSession) Kill(by int, reason string) {
 		byName = usernameOf(by)
 	}
 	s.saveCounters()
-	db.Exec(`UPDATE ai_sessions SET status=?, end_reason=?, ended_at=? WHERE id=?`, status, reason, nowRFC(), s.ID)
+	s.setState(`status=?, end_reason=?, ended_at=?`, status, reason, nowRFC())
 	action := "ai.session_end"
 	if status == "killed" {
 		action = "ai.session_killed"
@@ -1862,18 +1909,18 @@ func (s *aiSession) finishRecording(status string) {
 	if rec := s.rec; rec != nil {
 		info, err := rec.Close()
 		if err == nil {
-			db.Exec(`INSERT INTO session_recordings (session_id, format, path, size_bytes, data_bytes, sha256, duration_ms,
-				input_recorded, truncated, created_at) VALUES (?,?,?,?,?,?,?,?,?,?)`,
-				s.termID, recordingFormat, info.RelPath, info.Size, info.DataBytes, info.SHA256, info.DurationMs,
-				0, boolInt(info.Truncated), nowRFC())
-			fileStorageWake()
+			keepRecordingRow(s.termID, recordingFormat, info)
 		}
 	}
 	// the recordings list knows closed / killed
 	if status != "killed" {
 		status = "closed"
 	}
-	db.Exec(`UPDATE terminal_sessions SET status=?, ended_at=? WHERE id=?`, status, nowRFC(), s.termID)
+	id, ended := s.termID, nowRFC()
+	keepWrite("The state of session #"+strconv.FormatInt(id, 10), func() error {
+		_, err := db.Exec(`UPDATE terminal_sessions SET status=?, ended_at=? WHERE id=?`, status, ended, id)
+		return err
+	})
 }
 
 // aiKillWhere ends every session matching pred.
@@ -2236,9 +2283,7 @@ func aiJanitorTick(now time.Time) {
 		}
 		if expired {
 			s.setModeInternal(aiModeAsk, nil, "WRM", "the automatic mode time limit is over")
-			if allowed := aiModesFor(s.Transport, s.UserID, s.ConnID); !oneOf(aiModeAsk, allowed...) {
-				s.recheckMode()
-			}
+			s.recheckMode() // "ask" itself may not be allowed; on an error every step checks it again
 		}
 		if ok, why := s.stillAllowed(); !ok {
 			s.Kill(0, why)
@@ -2254,11 +2299,12 @@ func cleanupAITranscripts() {
 	if settingBool("ai_keep_saved_sessions") {
 		keep = " AND saved = 0"
 	}
-	res, err := db.Exec(`DELETE FROM ai_messages WHERE session_id IN (SELECT id FROM ai_sessions WHERE status != 'active' AND started_at < ?`+keep+`)`, cut)
+	ctx := pgLong(context.Background())
+	res, err := db.ExecContext(ctx, `DELETE FROM ai_messages WHERE session_id IN (SELECT id FROM ai_sessions WHERE status != 'active' AND started_at < ?`+keep+`)`, cut)
 	if err == nil {
 		if n, _ := res.RowsAffected(); n > 0 {
 			log.Printf("AI transcripts: removed %d entries older than %d days", n, days)
 		}
 	}
-	db.Exec(`DELETE FROM ai_sessions WHERE status != 'active' AND started_at < ?`+keep, cut)
+	db.ExecContext(ctx, `DELETE FROM ai_sessions WHERE status != 'active' AND started_at < ?`+keep, cut)
 }

@@ -119,13 +119,14 @@ func fileStorageOn() bool { return getSetting("file_storage") == "s3" }
 func fileStorageHandsOff() bool { return settingLocked("file_storage") && !fileStorageOn() }
 
 // fileStorageInUse: is there anything to look up in the storage at all? Without it, nothing in
-// this file changes how WRM works with its local files.
+// this file changes how WRM works with its local files. When that cannot be read the answer is
+// yes: then the files are looked for and checked, and the caller sees the error of the database.
 func fileStorageInUse() bool {
 	if fileStorageOn() {
 		return true
 	}
 	var one int
-	return db.QueryRow(`SELECT 1 FROM file_objects LIMIT 1`).Scan(&one) == nil
+	return !errors.Is(db.QueryRow(`SELECT 1 FROM file_objects LIMIT 1`).Scan(&one), sql.ErrNoRows)
 }
 
 type fileMoveRun struct {
@@ -166,20 +167,29 @@ type fileStorageState struct {
 
 var fileStateMu sync.Mutex
 
-func readFileState() fileStorageState {
+// readFileState: an error means that the state is not known. That is not an empty state, which
+// has no confirmed addresses and no running move.
+func readFileState() (fileStorageState, error) {
 	var st fileStorageState
-	if v := getInternal("file_storage_state"); v != "" {
+	v, err := readInternalSetting(context.Background(), db, "file_storage_state")
+	if err != nil {
+		return st, fmt.Errorf("the state of the file storage could not be read: %w", err)
+	}
+	if v != "" {
 		if err := json.Unmarshal([]byte(v), &st); err != nil {
 			log.Printf("file storage: stored state is unreadable: %v", err)
 		}
 	}
-	return st
+	return st, nil
 }
 
 func updateFileState(change func(*fileStorageState)) (fileStorageState, error) {
 	fileStateMu.Lock()
 	defer fileStateMu.Unlock()
-	st := readFileState()
+	st, err := readFileState()
+	if err != nil {
+		return st, err // nothing is written over a state that could not be read
+	}
 	change(&st)
 	b, err := json.Marshal(st)
 	if err != nil {
@@ -225,7 +235,11 @@ func pinnedFileStorage(id int) (Storage, error) {
 		return s, err
 	}
 	fp := backupTargetPrint(s)
-	pin := readFileState().Pins[id]
+	st, err := readFileState()
+	if err != nil {
+		return s, err
+	}
+	pin := st.Pins[id]
 	if pin == "" {
 		if id != settingInt("file_storage_id") || !settingLocked("file_storage_id") {
 			return s, errFileStorageNew
@@ -247,17 +261,18 @@ func (st *fileStorageState) pin(id int, print string) {
 	st.Pins[id] = print
 }
 
-func fileStorageFolder() string {
+func fileStorageFolder() (string, error) {
 	p, err := validateBackupPrefix(getSetting("file_storage_prefix"))
 	if err != nil {
 		p = "wrm-files"
 	}
-	return p + "/" + backupInstallID()
+	id, err := backupInstallID()
+	return p + "/" + id, err
 }
 
 // fileStoragesUsed lists the storages WRM needs: the one for new files, and every one that still
 // holds some.
-func fileStoragesUsed() []int {
+func fileStoragesUsed() ([]int, error) {
 	seen := map[int]bool{}
 	var out []int
 	add := func(id int) {
@@ -271,21 +286,26 @@ func fileStoragesUsed() []int {
 	}
 	rows, err := db.Query(`SELECT DISTINCT storage_id FROM file_objects WHERE storage_id > 0 ORDER BY storage_id`)
 	if err != nil {
-		return out
+		return nil, err
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var id int
-		if rows.Scan(&id) == nil {
-			add(id)
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
 		}
+		add(id)
 	}
-	return out
+	return out, rows.Err()
 }
 
 // fileStorageProblem says why a storage WRM needs must not be used, nil when all is well.
 func fileStorageProblem() error {
-	for _, id := range fileStoragesUsed() {
+	ids, err := fileStoragesUsed()
+	if err != nil {
+		return err
+	}
+	for _, id := range ids {
 		if _, err := pinnedFileStorage(id); err != nil {
 			return err
 		}
@@ -294,9 +314,9 @@ func fileStorageProblem() error {
 }
 
 // fileStorageHolds counts the objects WRM still has in a storage.
-func fileStorageHolds(id int) (n int) {
-	db.QueryRow(`SELECT COUNT(*) FROM file_objects WHERE storage_id=?`, id).Scan(&n)
-	return n
+func fileStorageHolds(id int) (n int, err error) {
+	err = db.QueryRow(`SELECT COUNT(*) FROM file_objects WHERE storage_id=?`, id).Scan(&n)
+	return n, err
 }
 
 // ─── OBJECTS ─────────────────────────────────────────
@@ -488,9 +508,13 @@ func storeFile(ctx context.Context, s Storage, u fileUpload) (fileObject, error)
 	if err != nil {
 		return fileObject{}, err
 	}
+	folder, err := fileStorageFolder()
+	if err != nil {
+		return fileObject{}, err
+	}
 	now := nowRFC()
 	if _, err := db.Exec(`INSERT INTO file_objects (id, kind, ref, content, state, storage_id, object_key, file_key, size_bytes, stored_bytes, sha256, created_at, updated_at)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`, id, u.Kind, u.Ref, u.Content, fileUploading, s.ID, fileStorageFolder()+"/"+id, wrapped,
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`, id, u.Kind, u.Ref, u.Content, fileUploading, s.ID, folder+"/"+id, wrapped,
 		sealed.Size, sealed.Stored, sealed.SHA256, now, now); err != nil {
 		return fileObject{}, err
 	}

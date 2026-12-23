@@ -1,7 +1,9 @@
 package main
 
 import (
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"strconv"
@@ -103,7 +105,7 @@ var screenLockReasons = map[string]bool{"manual": true, "idle": true, "hidden": 
 func apiAuthLockHandler(w http.ResponseWriter, r *http.Request) {
 	s, err := lookupSession(r)
 	if err != nil || s.Restricted != "" {
-		jsonError(w, "Unauthorized", 401)
+		notSignedIn(w, err)
 		return
 	}
 	mode := screenLockMode()
@@ -121,7 +123,10 @@ func apiAuthLockHandler(w http.ResponseWriter, r *http.Request) {
 		}
 		if s.LockedAt == "" {
 			if mode != "browser" {
-				db.Exec(`UPDATE auth_sessions SET locked_at=?, lock_failures=0 WHERE id=?`, nowRFC(), s.ID)
+				if _, err := db.Exec(`UPDATE auth_sessions SET locked_at=?, lock_failures=0 WHERE id=?`, nowRFC(), s.ID); err != nil {
+					notStored(w, "lock a sign-in session", "Only this page is locked.", err)
+					return
+				}
 			}
 			auditLog(r, s.UserID, "auth.locked", "", map[string]string{"reason": reason, "mode": mode})
 		}
@@ -135,7 +140,7 @@ func apiAuthLockHandler(w http.ResponseWriter, r *http.Request) {
 func apiAuthLockVerifyHandler(w http.ResponseWriter, r *http.Request) {
 	s, err := lookupSession(r)
 	if err != nil || s.Restricted != "" {
-		jsonError(w, "Unauthorized", 401)
+		notSignedIn(w, err)
 		return
 	}
 	userID := s.UserID
@@ -155,7 +160,10 @@ func apiAuthLockVerifyHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	u, err := loadUser("id=? AND disabled=0", userID)
-	if err != nil {
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		databaseDown(w, "read the signed-in account", err)
+		return
+	} else if err != nil {
 		jsonError(w, "Account not found", 403)
 		return
 	}
@@ -172,19 +180,30 @@ func apiAuthLockVerifyHandler(w http.ResponseWriter, r *http.Request) {
 	if p.PIN != "" {
 		method = "pin"
 		var pinHash string
-		db.QueryRow(`SELECT COALESCE(lock_pin_hash,'') FROM users WHERE id=?`, userID).Scan(&pinHash)
-		ok = settingBool("screen_lock_pin") && pinHash != "" && checkPassword(pinHash, p.PIN)
+		err = db.QueryRow(`SELECT COALESCE(lock_pin_hash,'') FROM users WHERE id=?`, userID).Scan(&pinHash)
+		ok = err == nil && settingBool("screen_lock_pin") && pinHash != "" && checkPassword(pinHash, p.PIN)
 	} else {
-		ok = userCheckPassword(u, p.Password)
+		ok, err = userCheckPassword(u, p.Password)
+	}
+	if err != nil { // not a wrong attempt
+		attemptBack(guesses, "", nameLimit(), false)
+		databaseDown(w, "check an unlock", err)
+		return
 	}
 	if !ok {
 		var fails int
-		db.Exec(`UPDATE auth_sessions SET lock_failures=lock_failures+1 WHERE id=?`, s.ID)
-		db.QueryRow(`SELECT lock_failures FROM auth_sessions WHERE id=?`, s.ID).Scan(&fails)
 		auditLog(r, userID, "auth.unlock_failed", "", map[string]string{"method": method})
+		if err := db.QueryRow(`UPDATE auth_sessions SET lock_failures=lock_failures+1 WHERE id=? RETURNING lock_failures`, s.ID).Scan(&fails); err != nil {
+			databaseDown(w, "count a wrong unlock", err)
+			return
+		}
 		if max := settingInt("screen_lock_max_failures"); max > 0 && fails >= max {
-			endSignIns("Too many wrong attempts to unlock WRM", `DELETE FROM auth_sessions WHERE id=? RETURNING id`, s.ID)
+			_, err := endSignIns("Too many wrong attempts to unlock WRM", `DELETE FROM auth_sessions WHERE id=? RETURNING id`, s.ID)
 			clearAuthCookie(w, r)
+			if err != nil {
+				notStored(w, "sign out after wrong unlocks", "Too many wrong attempts; this browser was signed out, but WRM could not end the sign-in session.", err)
+				return
+			}
 			auditLog(r, userID, "auth.lock_signed_out", "", map[string]int{"failures": fails})
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(401)
@@ -200,7 +219,10 @@ func apiAuthLockVerifyHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	// A right PIN takes back only itself: it does not vouch for guesses of the password.
 	attemptBack(guesses, "", nameLimit(), method == "account")
-	db.Exec(`UPDATE auth_sessions SET locked_at='', lock_failures=0 WHERE id=?`, s.ID)
+	if _, err := db.Exec(`UPDATE auth_sessions SET locked_at='', lock_failures=0 WHERE id=?`, s.ID); err != nil {
+		databaseDown(w, "unlock a sign-in session", err)
+		return
+	}
 	auditLog(r, userID, "auth.unlocked", "", map[string]string{"method": method})
 	jsonOK(w, map[string]bool{"ok": true})
 }
@@ -225,7 +247,7 @@ func validLockPIN(pin string) bool {
 func apiAuthLockPinHandler(w http.ResponseWriter, r *http.Request) {
 	s, err := lookupSession(r)
 	if err != nil || s.Restricted != "" {
-		jsonError(w, "Unauthorized", 401)
+		notSignedIn(w, err)
 		return
 	}
 	if screenLockRefuses(s, r) {
@@ -252,11 +274,15 @@ func apiAuthLockPinHandler(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		u, err := loadUser("id=?", s.UserID)
+		hasPassword := false
+		if err == nil {
+			hasPassword, err = userHasPassword(u)
+		}
 		if err != nil {
-			jsonError(w, "Unauthorized", 401)
+			databaseDown(w, "read how an account signs in", err)
 			return
 		}
-		if userHasPassword(u.ID) {
+		if hasPassword {
 			switch checkPasswordLimited(r, u, p.Password) {
 			case pwLocked:
 				jsonError(w, "Too many attempts. Try again later.", 429)
@@ -274,11 +300,17 @@ func apiAuthLockPinHandler(w http.ResponseWriter, r *http.Request) {
 			jsonError(w, "Server error", 500)
 			return
 		}
-		db.Exec(`UPDATE users SET lock_pin_hash=? WHERE id=?`, h, u.ID)
+		if _, err := db.Exec(`UPDATE users SET lock_pin_hash=? WHERE id=?`, h, u.ID); err != nil {
+			unchanged(w, "set an unlock PIN", err)
+			return
+		}
 		auditLog(r, u.ID, "auth.lock_pin_set", "", nil)
 		jsonOK(w, map[string]bool{"ok": true})
 	case http.MethodDelete:
-		db.Exec(`UPDATE users SET lock_pin_hash='' WHERE id=?`, s.UserID)
+		if _, err := db.Exec(`UPDATE users SET lock_pin_hash='' WHERE id=?`, s.UserID); err != nil {
+			unchanged(w, "remove an unlock PIN", err)
+			return
+		}
 		auditLog(r, s.UserID, "auth.lock_pin_removed", "", nil)
 		jsonOK(w, map[string]bool{"ok": true})
 	default:

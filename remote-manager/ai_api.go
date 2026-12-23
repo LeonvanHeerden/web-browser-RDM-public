@@ -138,7 +138,11 @@ func aiConnectionHandler(w http.ResponseWriter, r *http.Request, userID, connID 
 		jsonError(w, msg, code)
 		return
 	}
-	facts := aiFactsOf(connID)
+	facts, err := aiFactsOf(connID)
+	if err != nil {
+		databaseDown(w, "read the AI rules of a connection", err)
+		return
+	}
 	allowed, rules := aiAllowedModes(facts)
 	var notes string
 	var proto string
@@ -676,7 +680,10 @@ func apiAdminAIHandler(w http.ResponseWriter, r *http.Request) {
 				}
 				var prev string
 				db.QueryRow(`SELECT COALESCE(ai_profile,'') FROM users WHERE id=?`, uid).Scan(&prev)
-				db.Exec(`UPDATE users SET ai_profile=? WHERE id=?`, p, uid)
+				if _, err := db.Exec(`UPDATE users SET ai_profile=? WHERE id=?`, p, uid); err != nil {
+					databaseDown(w, "store the AI profile of an account", err)
+					return
+				}
 				revoked := mcpRevokeOutsideProfile(r, uid, adminID)
 				// running sessions pick up the new modes at their next step (recheckMode)
 				hub.sendTo(uid, []byte(`{"type":"ai_policy_changed"}`))
@@ -684,11 +691,15 @@ func apiAdminAIHandler(w http.ResponseWriter, r *http.Request) {
 				jsonOK(w, map[string]interface{}{"ok": true, "profile": p, "effective": aiProfileID(uid), "revoked": revoked})
 				return
 			}
-			db.Exec(`UPDATE users SET ai_blocked=? WHERE id=?`, boolInt(in.Blocked), uid)
+			_, err := db.Exec(`UPDATE users SET ai_blocked=? WHERE id=?`, boolInt(in.Blocked), uid)
 			hub.sendTo(uid, []byte(`{"type":"ai_policy_changed"}`))
 			n := 0
-			if in.Blocked {
+			if in.Blocked { // what runs now ends in any case
 				n = aiEndForUser(uid, adminID, "the AI assistant was turned off for the user (kill switch)")
+			}
+			if err != nil {
+				databaseDown(w, "turn the AI assistant off for an account", err)
+				return
 			}
 			auditLog(r, adminID, "ai.user_blocked", usernameOf(uid), map[string]interface{}{"user_id": uid, "blocked": in.Blocked, "ended": n})
 			jsonOK(w, map[string]interface{}{"ok": true, "ended": n})

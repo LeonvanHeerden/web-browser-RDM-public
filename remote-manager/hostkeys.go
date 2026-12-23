@@ -2,8 +2,10 @@ package main
 
 import (
 	"crypto/tls"
+	"database/sql"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net"
@@ -58,7 +60,7 @@ var pendingHostKeys = struct {
 	m map[string]pendingHostKey // host|fingerprint → key
 }{m: map[string]pendingHostKey{}}
 
-func rememberPendingKey(host, fp string, key []byte, kind string, c Connection) {
+func rememberPendingKey(host, fp string, key []byte, kind string, userID int, own bool, route string) {
 	pendingHostKeys.Lock()
 	defer pendingHostKeys.Unlock()
 	for k, v := range pendingHostKeys.m {
@@ -66,7 +68,7 @@ func rememberPendingKey(host, fp string, key []byte, kind string, c Connection) 
 			delete(pendingHostKeys.m, k)
 		}
 	}
-	pendingHostKeys.m[host+"|"+fp] = pendingHostKey{key: key, kind: kind, userID: c.UserID, own: ownRoute(c), route: keyRoute(c), seen: time.Now()}
+	pendingHostKeys.m[host+"|"+fp] = pendingHostKey{key: key, kind: kind, userID: userID, own: own, route: route, seen: time.Now()}
 }
 
 // normalizeHostKeyHost is the normal form of host:port, the same for every spelling that reaches
@@ -133,7 +135,7 @@ func initHostKeySchema() {
 		log.Printf("read known hosts: %v", err)
 	}
 	for id, name := range names {
-		if _, err := db.Exec(`UPDATE OR IGNORE known_hosts SET host=? WHERE id=?`, name, id); err != nil {
+		if _, err := db.Exec(`UPDATE known_hosts SET host=? WHERE id=? AND NOT EXISTS (SELECT 1 FROM known_hosts WHERE host=?)`, name, id, name); err != nil {
 			log.Printf("rename known host: %v", err)
 		}
 	}
@@ -147,19 +149,49 @@ type storedHostKey struct {
 	Route       string // "" = the server itself showed it; else the routes it was seen on (keyRoute)
 }
 
-func lookupHostKey(host string) (*storedHostKey, bool) {
+// readHostKey returns nil only when WRM knows no key for host. A key that could not be read is an
+// error: "unknown" would trust whatever the server shows now.
+func readHostKey(host string) (*storedHostKey, error) {
 	var k storedHostKey
 	err := db.QueryRow(`SELECT id, key_type, fingerprint, public_key, route FROM known_hosts WHERE host=?`, host).Scan(&k.ID, &k.KeyType, &k.Fingerprint, &k.Key, &k.Route)
-	return &k, err == nil
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	} else if err != nil {
+		return nil, err
+	}
+	return &k, nil
 }
 
+// lookupHostKey is readHostKey for callers to whom an unreadable key is as good as none.
+func lookupHostKey(host string) (*storedHostKey, bool) {
+	k, err := readHostKey(host)
+	return k, err == nil && k != nil
+}
+
+const insertHostKeySQL = `INTO known_hosts (host, key_type, fingerprint, public_key, first_seen, last_seen, added_by, route) VALUES (?,?,?,?,?,?,?,?)`
+
+func hostKeyValues(host, keyType, fp string, key []byte, by, route string) []interface{} {
+	now := nowRFC()
+	return []interface{}{host, keyType, fp, base64.StdEncoding.EncodeToString(key), now, now, by, route}
+}
+
+// storeHostKey stores an accepted key, also instead of the one WRM trusted.
 func storeHostKey(host, keyType, fp string, key []byte, by, route string) error {
-	now := time.Now().UTC().Format(time.RFC3339)
-	_, err := db.Exec(`INSERT INTO known_hosts (host, key_type, fingerprint, public_key, first_seen, last_seen, added_by, route) VALUES (?,?,?,?,?,?,?,?)
+	_, err := db.Exec(`INSERT `+insertHostKeySQL+`
 		ON CONFLICT(host) DO UPDATE SET key_type=excluded.key_type, fingerprint=excluded.fingerprint, public_key=excluded.public_key,
 		first_seen=excluded.first_seen, last_seen=excluded.last_seen, added_by=excluded.added_by, route=excluded.route`,
-		host, keyType, fp, base64.StdEncoding.EncodeToString(key), now, now, by, route)
+		hostKeyValues(host, keyType, fp, key, by, route)...)
 	return err
+}
+
+// addHostKey stores the first key of a host; false: there is one already, and it stays.
+func addHostKey(host, keyType, fp string, key []byte, by, route string) (bool, error) {
+	res, err := db.Exec(`INSERT OR IGNORE `+insertHostKeySQL, hostKeyValues(host, keyType, fp, key, by, route)...)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n == 1, err
 }
 
 // ─── WHOSE HOST KEY ──────────────────────────────────
@@ -175,30 +207,44 @@ func userHostKey(userID int, host string) string {
 	return "user-" + strconv.Itoa(userID) + "://" + host
 }
 
-// ownRoute: the connection goes through a jump host or proxy that an ordinary user chose.
-func ownRoute(c Connection) bool {
-	if c.UserID <= 0 || isAdminUser(c.UserID) {
-		return false
+// hostKeyRoute says who decided which server answers for c. own: a jump host or proxy that an
+// ordinary user chose. route names the route when the user of c chose who answers there: a jump
+// host or proxy of their own, for an administrator every one. A key that was only seen on such a
+// route does not prove that another route leads to the same server (hostKeyProves). "" = WRM
+// reached the server itself or through what an administrator set up.
+func hostKeyRoute(c Connection) (own bool, route string, err error) {
+	if c.UserID <= 0 || !needsRoute(c) {
+		return false, "", nil
 	}
-	if c.JumpID != nil && *c.JumpID > 0 {
-		return true
+	admin, err := readIsAdmin(c.UserID)
+	if err != nil {
+		return false, "", err
 	}
-	if c.ProxyID == nil || *c.ProxyID <= 0 {
-		return false
+	switch {
+	case admin:
+	case derefInt(c.JumpID) > 0:
+		own = true
+	default:
+		var byAdmin int
+		err := db.QueryRow(`SELECT COALESCE(u.is_admin,0) FROM proxies p LEFT JOIN users u ON u.id=p.owner_id AND u.disabled=0 WHERE p.id=?`, *c.ProxyID).Scan(&byAdmin)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return false, "", err
+		}
+		own = byAdmin == 0
 	}
-	p, err := loadProxy(*c.ProxyID)
-	return err != nil || !isAdminUser(p.OwnerID)
+	if own || admin {
+		route = fmt.Sprintf("j%dp%d", derefInt(c.JumpID), derefInt(c.ProxyID))
+	}
+	return own, route, nil
 }
 
-// keyRoute names the route of c when the user of c chose who answers there: a jump host or proxy
-// of their own, for an administrator every one. A key that was only seen on such a route does not
-// prove that another route leads to the same server (hostKeyProves). "" = WRM reached the server
-// itself or through what an administrator set up.
+// keyRoute is the route of hostKeyRoute; one that cannot be read is no route a key was seen on.
 func keyRoute(c Connection) string {
-	if !ownRoute(c) && !(needsRoute(c) && c.UserID > 0 && isAdminUser(c.UserID)) {
-		return ""
+	_, route, err := hostKeyRoute(c)
+	if err != nil {
+		return "unknown"
 	}
-	return fmt.Sprintf("j%dp%d", derefInt(c.JumpID), derefInt(c.ProxyID))
+	return route
 }
 
 // seen notes that the key was shown on a route.
@@ -215,52 +261,77 @@ func (k storedHostKey) seen(route string) {
 
 // trustedHostKeys returns the keys that count for connection c at host: the user's own one
 // (only on a route of their own) and the one for everybody.
-func trustedHostKeys(c Connection, host string) []storedHostKey {
+func trustedHostKeys(c Connection, host string, own bool) ([]storedHostKey, error) {
 	names := []string{host}
-	if ownRoute(c) {
+	if own {
 		names = []string{userHostKey(c.UserID, host), host}
 	}
 	out := []storedHostKey{}
 	for _, n := range names {
-		if k, ok := lookupHostKey(n); ok {
+		k, err := readHostKey(n)
+		if err != nil {
+			return nil, err
+		}
+		if k != nil {
 			out = append(out, *k)
 		}
 	}
-	return out
+	return out, nil
 }
 
 // checkHostKey compares the key (or certificate) a server showed with the trusted ones, and
-// trusts a first one when the policy and mayTrust allow it. onNew is called when it did.
+// trusts a first one when the policy and mayTrust allow it. onNew is called when it did. Without
+// the database WRM connects to no server: it could neither compare the key nor remember it.
 func checkHostKey(c Connection, host, kind, fp string, key []byte, mayTrust bool, onNew func(string)) error {
-	own := ownRoute(c)
-	known := trustedHostKeys(c, host)
+	unreadable := func(err error) error {
+		logLine("host key of %s: %v", host, err)
+		return fmt.Errorf("the trusted host key of %s could not be read or stored, because WRM's database did not answer; WRM did not sign in to the server, try again", host)
+	}
+	own, route, err := hostKeyRoute(c)
+	if err != nil {
+		return unreadable(err)
+	}
+	known, err := trustedHostKeys(c, host, own)
+	if err != nil {
+		return unreadable(err)
+	}
+	who := usernameOf(c.UserID)
+	if len(known) == 0 {
+		if getSetting("host_key_policy") == "strict" || !mayTrust {
+			rememberPendingKey(host, fp, key, kind, c.UserID, own, route)
+			return &hostKeyError{Kind: "unknown", Host: host, KeyType: kind, Got: fp}
+		}
+		name, details := host, map[string]string{"fingerprint": fp, "type": kind, "how": "first use"}
+		if own {
+			name, details["only_for"] = userHostKey(c.UserID, host), who
+		}
+		added, err := addHostKey(name, kind, fp, key, "tofu", route)
+		if err != nil {
+			return unreadable(err)
+		}
+		if added {
+			auditLogAs(nil, c.UserID, who, "hostkey.trusted", host, details)
+			if onNew != nil {
+				onNew(fp)
+			}
+			return nil
+		}
+		// Another connection stored its key in the meantime: that one counts now.
+		if known, err = trustedHostKeys(c, host, own); err != nil {
+			return unreadable(err)
+		} else if len(known) == 0 {
+			return unreadable(errors.New("the key was removed again"))
+		}
+	}
 	for _, k := range known {
 		if k.Fingerprint == fp && k.Key == base64.StdEncoding.EncodeToString(key) {
-			k.seen(keyRoute(c))
+			k.seen(route)
 			return nil
 		}
 	}
-	who := usernameOf(c.UserID)
-	if len(known) > 0 {
-		rememberPendingKey(host, fp, key, kind, c)
-		auditLogAs(nil, c.UserID, who, "hostkey.mismatch", host, map[string]string{"expected": known[0].Fingerprint, "got": fp})
-		return &hostKeyError{Kind: "mismatch", Host: host, KeyType: kind, Expected: known[0].Fingerprint, Got: fp}
-	}
-	if getSetting("host_key_policy") == "strict" || !mayTrust {
-		rememberPendingKey(host, fp, key, kind, c)
-		return &hostKeyError{Kind: "unknown", Host: host, KeyType: kind, Got: fp}
-	}
-	name, details := host, map[string]string{"fingerprint": fp, "type": kind, "how": "first use"}
-	if own {
-		name, details["only_for"] = userHostKey(c.UserID, host), who
-	}
-	if err := storeHostKey(name, kind, fp, key, "tofu", keyRoute(c)); err == nil {
-		auditLogAs(nil, c.UserID, who, "hostkey.trusted", host, details)
-		if onNew != nil {
-			onNew(fp)
-		}
-	}
-	return nil
+	rememberPendingKey(host, fp, key, kind, c.UserID, own, route)
+	auditLogAs(nil, c.UserID, who, "hostkey.mismatch", host, map[string]string{"expected": known[0].Fingerprint, "got": fp})
+	return &hostKeyError{Kind: "mismatch", Host: host, KeyType: kind, Expected: known[0].Fingerprint, Got: fp}
 }
 
 // hostKeyAlgorithmsFor keeps the server on the key type we already know, so a server with
@@ -329,7 +400,20 @@ func sshClientConfig(c Connection, am []ssh.AuthMethod, onNew func(string)) *ssh
 		Timeout:         15 * time.Second,
 	}
 	if getSetting("host_key_policy") != "off" {
-		for _, k := range trustedHostKeys(c, normalizeHostKeyHost(c.Host)) {
+		own, _, err := hostKeyRoute(c)
+		var known []storedHostKey
+		if err == nil {
+			known, err = trustedHostKeys(c, normalizeHostKeyHost(c.Host), own)
+		}
+		if err != nil {
+			// Without the key types WRM knows, the server could show another key of its own, and
+			// that would look like an attack.
+			logLine("host key of %s: %v", c.Host, err)
+			cfg.HostKeyCallback = func(string, net.Addr, ssh.PublicKey) error {
+				return errors.New("the trusted host key could not be read, because WRM's database did not answer; WRM did not sign in to the server, try again")
+			}
+		}
+		for _, k := range known {
 			if !strings.HasPrefix(k.KeyType, "tls") {
 				cfg.HostKeyAlgorithms = append(cfg.HostKeyAlgorithms, hostKeyAlgorithmsFor(k.KeyType)...)
 			}
@@ -396,30 +480,40 @@ func apiHostKeyAcceptHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	name, details := host, map[string]string{"fingerprint": p.Fingerprint, "type": pk.kind}
-	old, hadOld := lookupHostKey(host)
-	if pk.own { // seen on this user's own jump host or proxy: it says nothing about the address for others
+	old, err := readHostKey(host)
+	if err == nil && pk.own { // seen on this user's own jump host or proxy: it says nothing about the address for others
 		name, details["only_for"] = userHostKey(pk.userID, host), usernameOf(pk.userID)
-		if k, ok := lookupHostKey(name); ok {
-			old, hadOld = k, true
+		var k *storedHostKey
+		if k, err = readHostKey(name); k != nil {
+			old = k
 		}
 	}
-	if hadOld && !isAdminUser(userID) {
+	if err != nil {
+		databaseDown(w, "read a trusted host key", err)
+		return
+	}
+	if old != nil && !isAdminUser(userID) {
 		jsonError(w, "This host already has a trusted key; only an administrator can replace it", 403)
 		return
 	}
-	if hadOld {
+	by := usernameOf(userID)
+	if old != nil {
 		// Whoever replaces the key decides which server gets the saved passwords for this address.
 		if !requireStepUpAlways(w, r, "host_key_replace") {
 			return
 		}
-		pk.route = ""
-	}
-	if err := storeHostKey(name, pk.kind, p.Fingerprint, pk.key, usernameOf(userID), pk.route); err != nil {
-		jsonError(w, err.Error(), 500)
-		return
-	}
-	if hadOld {
 		details["previous"] = old.Fingerprint
+		err = storeHostKey(name, pk.kind, p.Fingerprint, pk.key, by, "")
+	} else {
+		var added bool
+		if added, err = addHostKey(name, pk.kind, p.Fingerprint, pk.key, by, pk.route); err == nil && !added {
+			jsonError(w, "WRM has trusted a key of this host in the meantime. Connect again.", 409)
+			return
+		}
+	}
+	if err != nil {
+		unchanged(w, "store a host key", err)
+		return
 	}
 	auditLog(r, userID, "hostkey.accepted", host, details)
 	jsonOK(w, map[string]bool{"ok": true})
@@ -474,15 +568,8 @@ func apiAdminKnownHostsHandler(w http.ResponseWriter, r *http.Request) {
 	case http.MethodDelete:
 		id, _ := strconv.Atoi(idStr)
 		var host string
-		db.QueryRow(`SELECT host FROM known_hosts WHERE id=?`, id).Scan(&host)
-		res, err := db.Exec(`DELETE FROM known_hosts WHERE id=?`, id)
-		if err != nil {
-			log.Printf("remove host key: %v", err)
-			jsonError(w, "Database busy, try again", 503)
-			return
-		}
-		if n, _ := res.RowsAffected(); n == 0 {
-			jsonError(w, "Not found", 404)
+		if err := db.QueryRow(`DELETE FROM known_hosts WHERE id=? RETURNING host`, id).Scan(&host); err != nil {
+			answerNotFound(w, "Not found", err)
 			return
 		}
 		auditLog(r, adminID, "hostkey.removed", host, nil)

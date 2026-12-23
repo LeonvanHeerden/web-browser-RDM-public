@@ -710,7 +710,8 @@ func (p *gitProvider) tree(sourceID int, project, commit string) (map[string]str
 	if err != nil {
 		return nil, err
 	}
-	db.Exec(`INSERT OR REPLACE INTO git_trees (source_id, project, commit_id, data, fetched_at) VALUES (?,?,?,?,?)`,
+	db.Exec(`INSERT INTO git_trees (source_id, project, commit_id, data, fetched_at) VALUES (?,?,?,?,?)
+			ON CONFLICT(source_id, project, commit_id) DO UPDATE SET data=excluded.data, fetched_at=excluded.fetched_at`,
 		sourceID, project, commit, string(jsonMarshal(m)), nowStamp())
 	return m, nil
 }
@@ -741,7 +742,8 @@ func storeBlob(sourceID int, blob string, content []byte) gitBlobInfo {
 	if len(content) <= gitMaxBlobStore {
 		stored = content
 	}
-	db.Exec(`INSERT OR REPLACE INTO git_blobs (source_id, blob, hash, hash2, size, content, fetched_at) VALUES (?,?,?,?,?,?,?)`,
+	db.Exec(`INSERT INTO git_blobs (source_id, blob, hash, hash2, size, content, fetched_at) VALUES (?,?,?,?,?,?,?)
+			ON CONFLICT(source_id, blob) DO UPDATE SET hash=excluded.hash, hash2=excluded.hash2, size=excluded.size, content=excluded.content, fetched_at=excluded.fetched_at`,
 		sourceID, blob, b.Hash, b.Hash2, b.Size, stored, nowStamp())
 	return b
 }

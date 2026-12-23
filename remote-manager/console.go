@@ -347,7 +347,11 @@ func openSerial(c Connection) (*termIO, error) {
 	if !serialNameRe.MatchString(name) {
 		return nil, fmt.Errorf("invalid serial port %q (e.g. ttyUSB0, ttyS0, ttyACM0)", name)
 	}
-	return openSerialPath(serialDevDir+name, serialOptionsFrom(loadDesktopOptions(c.ID)))
+	opts, err := loadConnectionOptions(c.ID)
+	if err != nil {
+		return nil, err
+	}
+	return openSerialPath(serialDevDir+name, serialOptionsFrom(opts))
 }
 
 func openSerialPath(path string, so serialOptions) (*termIO, error) {

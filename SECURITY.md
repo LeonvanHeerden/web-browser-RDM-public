@@ -118,10 +118,11 @@ What ends with what:
 
 - **Shares depend on their owner.** While the owner's account is disabled, or an account that signs in only through a directory is refused there, its shares refuse everybody, also guests. Nothing in the share is changed: it works again when the owner's account does.
 - **A sign-in session takes along what it opened.** Independent of any sign-in session, and therefore not ended by a sign-out, are tunnels with start mode *always* or *with terminal* and AI connections (MCP). A password or 2FA reset revokes the AI connections too.
-- **When the database cannot be read,** nothing new opens, and what runs is kept and checked again in the next round.
+- **When the database cannot be read,** nothing new opens, nobody is signed out, and what runs is kept and checked again in the next round. A lockdown stays as WRM read it last; when it was not read since the start, requests are refused (`503`) and no session is deleted.
+- **A withdrawal that the database did not store is not reported as done** (v14.56.0): the answer is `503` (SCIM `500`, so that the identity provider sends it again), and there is no audit entry for it. What the person has open ends anyway. A stopped account, its sign-in sessions and its AI connections are stored together or not at all.
 - **Deployments that already run on a server** are not cut off in the middle, because that could leave a broken installation. A Git run stops before the next server, a Medium deployment before the next destination.
 
-Tests: `remote-manager/v1454_lifetime_test.go`, `v1454_lifetime_tunnel_test.go`, `v1454_lifetime_apps_test.go`.
+Tests: `remote-manager/v1454_lifetime_test.go`, `v1454_lifetime_tunnel_test.go`, `v1454_lifetime_apps_test.go`, `v1456_accounts_test.go`.
 
 ## Roles, step-up and break-glass
 
@@ -384,6 +385,18 @@ Folder parents must belong to the same user; hierarchy mutations are serialized 
 - AI connections need the opt-in scopes `storage_read`, `storage_write`, `storage_delete`; a server approval never grants storage access, and writes and deletes need the automatic mode because a storage has no session in which a single change could be approved. Each write or delete must match the active automatic window's allow list (`storage_write <storage> <key>` or `storage_delete <storage> <key>`, or a matching path pattern), must not match a deny list, and consumes one action from the connection's server-persisted automatic budget under a lock shared with server calls. Audit records `mcp.storage_write` / `mcp.storage_delete` with the grant and key, and refusals as `mcp.storage_denied`.
 - `storages_enabled=0` closes the section, its API and its MCP tools at once.
 
+## PostgreSQL (v14.56.0, plan A5a)
+
+Optional; SQLite is the default. Setup is in [docs/POSTGRESQL.md](docs/POSTGRESQL.md).
+
+- **Encrypted connection:** WRM connects only with a certificate that is valid for the server's name, also for every further host in `DB_URL`, and never falls back to a plain connection. Only a primary server is accepted, not a replica. `PGSSLMODE` in the environment cannot weaken that. `WRM_DB_INSECURE=1` can, and is a serious finding (`db_tls`).
+- **Least privilege:** `db_superuser` warns when WRM's account is a superuser or may create roles or databases.
+- **The password** belongs into `DB_PASSWORD_FILE`. WRM never logs or shows the password. Its own log names the server, the database and the account, also in errors; answers to browsers do not. Programs it starts see neither `DB_URL` nor any `PG…` variable. A changed password file is read for the next connection. The rotation list names it.
+- **Stored secrets** are encrypted with WRM's key as in SQLite, so the database team and the provider see only encrypted values. They do see names, addresses and the audit log.
+- **The audit log** is append-only through triggers, also against `TRUNCATE`; their function does not follow the `search_path` of whoever deletes. The owner of the tables can remove triggers; the signed chain and a SIEM show that.
+- **Not covered:** whoever can write to the database can change permissions in it, for example make a user an administrator, as with write access to the SQLite file. Keep the database reachable only from the WRM server.
+- **An answer the database does not give is not a yes.** While WRM cannot read a rule, a role, a route, the options of a connection or the confirmed address of a backup, it refuses the action (`503`) and keeps what it knew. It never continues with defaults. The same holds for SQLite.
+
 ## File storage (v14.55.0, plan A5c)
 
 Session recordings and addon files can live in an S3 storage. Setup and the full list of files are in [docs/FILE-STORAGE.md](docs/FILE-STORAGE.md).
@@ -415,6 +428,7 @@ The design assumes that the WRM server itself is taken over; setup and restore a
 - **Audit entries of wrm commands** are signed with the key of the installation and link to the last entry in the database, also while WRM runs. When the key cannot be read, `wrm -lockdown` still works and leaves an entry without a signature, which the integrity check counts; WRM never signs with a key that others could derive.
 - **Entries of versions before v14.53.0:** `wrm -lockdown` signed with a key that anybody can derive, and a running WRM linked past entries of the command line. The check accepts exactly these two shapes, only for the user `cli` (and for the missing key only the actions `security.lockdown_on` and `security.lockdown_off`), and reports their number. Somebody who can write to the database could therefore add a false lockdown entry, or remove one of these old command entries; they could not change or remove an entry of a person or of the server unnoticed.
 - **Both ends of the log are signed (v14.54.0):** a value signed with the key of the chain names the oldest and the newest entry and the first entry that must be keyed. Removing the newest entries, or replacing the log with one in the old form that needs no key, is therefore reported by *Verify integrity*, written as `security.audit_broken` and raised as an alert, and new entries on top do not hide it. The first start with v14.54.0 creates the value and says so (`security.audit_mark_created`); a second such entry means that it was removed from the database. An older database that is put back together with its older value is noticed only while WRM keeps running; across a restart the SIEM and locked backups show it.
+- **While the database takes no writes (v14.56.0):** the `AUDIT` line is in the program log at once. The entry waits in memory, together with the end of sessions, recordings and file transfers, and is stored in the same order with its own time when the database works again; it joins the hash chain at that moment. At most 10,000 records wait, and they end with the process: what could not be stored is named in the program log and counted in `security.audit_lost`, which raises an alert. New terminals, desktops and AI sessions that could not be listed or recorded are refused meanwhile. Collect the program log in another place if this matters to you.
 - **Limit:** the hash chain finds changes made without the encryption key. An attacker with full control of the server has that key. Only copies outside the server, in the SIEM and in locked backups, settle what the log said.
 
 ## AI assistant: threat model

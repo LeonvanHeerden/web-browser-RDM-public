@@ -125,6 +125,9 @@ func envCatalog(userID int, app, env string) *gitCatalog {
 // catalog as ordinary ones. It returns how many environments were stored, per service.
 func adoptDerivedEnvs(userID int, app string) (map[string]int, error) {
 	cat := loadGitCatalog(userID)
+	if cat.readErr != nil {
+		return nil, cat.readErr
+	}
 	added := map[string]int{}
 	for name, envs := range deriveEnvs(userID, cat) {
 		if app != "" && name != app {
@@ -143,6 +146,8 @@ func adoptDerivedEnvs(userID int, app string) (map[string]int, error) {
 	if err := cat.normalize(); err != nil {
 		return nil, err
 	}
-	saveGitWorkspace(userID, cat, nil)
+	if err := saveGitWorkspace(userID, cat, nil); err != nil {
+		return nil, err
+	}
 	return added, nil
 }

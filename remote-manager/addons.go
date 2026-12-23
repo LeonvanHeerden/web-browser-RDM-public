@@ -252,13 +252,22 @@ func addonRecordFrom(owner int, id string, enabled int, manifest, source, checks
 }
 
 func addonRecords(enabledOnly bool) []addonRecord {
+	out, err := loadAddonRecords(enabledOnly)
+	if err != nil {
+		logLine("addons: the installed addons could not be read: %v", err)
+	}
+	return out
+}
+
+// loadAddonRecords is for code that acts on an addon not being in the list.
+func loadAddonRecords(enabledOnly bool) ([]addonRecord, error) {
 	q := `SELECT id, enabled, manifest, source, checksum, installed_at, installed_by, files, approved, pending FROM addons`
 	if enabledOnly {
 		q += ` WHERE enabled=1`
 	}
 	rows, err := db.Query(q + ` ORDER BY id`)
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	defer rows.Close()
 	out := []addonRecord{}
@@ -272,19 +281,27 @@ func addonRecords(enabledOnly bool) []addonRecord {
 			out = append(out, rec)
 		}
 	}
-	return out
+	return out, rows.Err()
 }
 
 // addonPersonalRecords lists the personal addons of one user, or of every
 // user when owner is 0 (the administrator's overview).
 func addonPersonalRecords(owner int, enabledOnly bool) []addonRecord {
+	out, err := loadPersonalAddonRecords(owner, enabledOnly)
+	if err != nil {
+		logLine("addons: the personal addons could not be read: %v", err)
+	}
+	return out
+}
+
+func loadPersonalAddonRecords(owner int, enabledOnly bool) ([]addonRecord, error) {
 	q := `SELECT owner_id, id, enabled, manifest, source, checksum, installed_at, installed_by, files, approved, pending FROM addons_personal WHERE (owner_id=? OR ?=0)`
 	if enabledOnly {
 		q += ` AND enabled=1`
 	}
 	rows, err := db.Query(q+` ORDER BY owner_id, id`, owner, owner)
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	defer rows.Close()
 	out := []addonRecord{}
@@ -298,7 +315,7 @@ func addonPersonalRecords(owner int, enabledOnly bool) []addonRecord {
 			out = append(out, rec)
 		}
 	}
-	return out
+	return out, rows.Err()
 }
 
 func addonGet(id string) (addonRecord, bool) {
@@ -306,16 +323,25 @@ func addonGet(id string) (addonRecord, bool) {
 }
 
 func addonGetRef(ref addonRef) (addonRecord, bool) {
-	list := addonRecords(false)
+	rec, ok, err := loadAddonRef(ref)
+	if err != nil {
+		logLine("addons: the installed addons could not be read: %v", err)
+	}
+	return rec, ok
+}
+
+// loadAddonRef is for code that acts on the addon not being installed.
+func loadAddonRef(ref addonRef) (addonRecord, bool, error) {
+	list, err := loadAddonRecords(false)
 	if ref.Owner > 0 {
-		list = addonPersonalRecords(ref.Owner, false)
+		list, err = loadPersonalAddonRecords(ref.Owner, false)
 	}
 	for _, a := range list {
 		if a.ID == ref.ID && a.OwnerID == ref.Owner {
-			return a, true
+			return a, true, nil
 		}
 	}
-	return addonRecord{}, false
+	return addonRecord{}, false, err
 }
 
 // validate checks a manifest against the capabilities this build implements.

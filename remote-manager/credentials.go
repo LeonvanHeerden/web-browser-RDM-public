@@ -3,6 +3,7 @@ package main
 import (
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math/big"
@@ -95,7 +96,7 @@ func scanCredential(sc interface{ Scan(...interface{}) error }) (credential, err
 func loadCredential(id int) (credential, error) {
 	c, err := scanCredential(db.QueryRow(`SELECT `+credentialCols+` FROM credentials WHERE id=?`, id))
 	if err != nil {
-		return c, fmt.Errorf("credential not found")
+		return c, notFound(err, "credential not found")
 	}
 	return c, nil
 }
@@ -228,6 +229,9 @@ func credentialFor(c Connection) (credential, error) {
 		return credential{}, fmt.Errorf("no credential selected")
 	}
 	cr, err := loadCredential(*c.CredentialID)
+	if errors.As(err, &errDatabaseDown{}) {
+		return cr, err
+	}
 	if err != nil {
 		return cr, fmt.Errorf("the credential of this connection no longer exists")
 	}
@@ -255,7 +259,10 @@ func foreignHop(cr credential, c Connection, trusted func(owner int) bool) strin
 	if strings.EqualFold(c.Protocol, "RDP") {
 		opts := c.Options
 		if opts == nil && c.ID > 0 {
-			opts = loadDesktopOptions(c.ID)
+			var err error
+			if opts, err = loadConnectionOptions(c.ID); err != nil {
+				return "an RD Gateway that cannot be read right now"
+			}
 		}
 		if gw := opts["gateway_host"]; gw != "" && !hostAllowed(cr.Hosts, joinHostPortSafe(hostOnly(gw), firstNonEmpty(opts["gateway_port"], "443"))) {
 			return "the RD Gateway " + gw
@@ -369,7 +376,9 @@ func checkAuthRefs(c *Connection, userID int) error {
 	case "CREDENTIAL":
 		probe := *c
 		probe.UserID = userID
-		applyFolderDefaults(&probe)
+		if err := applyFolderDefaults(&probe); err != nil {
+			return err
+		}
 		if _, err := credentialFor(probe); err != nil {
 			return fmt.Errorf("%s", strings.ToUpper(err.Error()[:1])+err.Error()[1:])
 		}
@@ -618,22 +627,19 @@ func (j *rotationJob) set(f func()) {
 
 // rotationTargets lists the servers that use a credential, one per user@host:port.
 func rotationTargets(cr credential) ([]*rotationHost, []string, error) {
-	rows, err := db.Query(`SELECT id FROM connections WHERE auth_method='CREDENTIAL' AND credential_id=? ORDER BY name`, cr.ID)
+	// Every one of them: a server that is missing here keeps the old password.
+	ids, err := readIDs(db, `SELECT id FROM connections WHERE auth_method='CREDENTIAL' AND credential_id=? ORDER BY name`, cr.ID)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, errDatabaseDown{err}
 	}
-	var ids []int
-	for rows.Next() {
-		var id int
-		rows.Scan(&id)
-		ids = append(ids, id)
-	}
-	rows.Close()
 	byKey := map[string]*rotationHost{}
 	var hosts []*rotationHost
 	var problems []string
 	for _, id := range ids {
 		c, err := loadConnection(id)
+		if errors.As(err, &errDatabaseDown{}) {
+			return nil, nil, err
+		}
 		if err != nil {
 			continue
 		}
@@ -897,13 +903,19 @@ func apiCredentialsHandler(w http.ResponseWriter, r *http.Request) {
 		saveCredential(w, r, userID, &cr)
 	case action == "" && r.Method == http.MethodDelete:
 		var n int
-		db.QueryRow(`SELECT COUNT(*) FROM connections WHERE auth_method='CREDENTIAL' AND credential_id=?`, id).Scan(&n)
+		if err := db.QueryRow(`SELECT COUNT(*) FROM connections WHERE auth_method='CREDENTIAL' AND credential_id=?`, id).Scan(&n); err != nil {
+			databaseDown(w, "look for the users of a credential", err)
+			return
+		}
 		if n > 0 {
 			jsonError(w, fmt.Sprintf("%d connections log in with this credential. Give them another login first.", n), 409)
 			return
 		}
+		if _, err := db.Exec(`DELETE FROM credentials WHERE id=?`, id); err != nil {
+			databaseDown(w, "delete a credential", err)
+			return
+		}
 		db.Exec(`DELETE FROM credential_grants WHERE credential_id=?`, id)
-		db.Exec(`DELETE FROM credentials WHERE id=?`, id)
 		auditLog(r, userID, "credential.deleted", cr.Name, map[string]interface{}{"cred_id": id})
 		notifyCredentialsChanged(cr, nil)
 		jsonOK(w, map[string]bool{"ok": true})
@@ -915,7 +927,7 @@ func apiCredentialsHandler(w http.ResponseWriter, r *http.Request) {
 			q += ` AND c.user_id=?`
 			args = append(args, userID)
 		}
-		rows, err := db.Query(q+` ORDER BY u.username, c.name`, args...)
+		rows, err := db.Query(q+` ORDER BY COALESCE(u.username,''), c.name`, args...)
 		if err != nil {
 			jsonError(w, err.Error(), 500)
 			return
@@ -1163,26 +1175,16 @@ func saveCredential(w http.ResponseWriter, r *http.Request, userID int, cur *cre
 			restartCredentialTunnels(id)
 		}
 	}
-	old := map[int]bool{}
-	if rows, err := db.Query(`SELECT user_id FROM credential_grants WHERE credential_id=?`, id); err == nil {
-		for rows.Next() {
-			var u int
-			rows.Scan(&u)
-			old[u] = true
-		}
-		rows.Close()
+	added, removed, err := replaceGrants("credential_grants", "credential_id", id, grants)
+	if err != nil {
+		logLine("share a credential: %v", err)
+		jsonError(w, "The credential is saved, but who may use it is not changed: "+databaseDownMessage, http.StatusServiceUnavailable)
+		return
 	}
-	db.Exec(`DELETE FROM credential_grants WHERE credential_id=?`, id)
-	for _, g := range grants {
-		db.Exec(`INSERT OR IGNORE INTO credential_grants (credential_id, user_id) VALUES (?,?)`, id, g)
-		if !old[g] {
-			auditLog(r, userID, "credential.granted", name, map[string]interface{}{"cred_id": id, "to": usernameOf(g)})
-		}
-		delete(old, g)
+	for _, g := range added {
+		auditLog(r, userID, "credential.granted", name, map[string]interface{}{"cred_id": id, "to": usernameOf(g)})
 	}
-	removed := []int{}
-	for u := range old {
-		removed = append(removed, u)
+	for _, u := range removed {
 		auditLog(r, userID, "credential.grant_revoked", name, map[string]interface{}{"cred_id": id, "from": usernameOf(u)})
 	}
 	saved, _ := loadCredential(id)

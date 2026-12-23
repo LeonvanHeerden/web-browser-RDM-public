@@ -837,3 +837,9 @@ func addonLocalAllowed(rec addonRecord, in addonInstance, admin bool) bool {
 }
 
 func logSafe(s string) string { return strings.NewReplacer("\n", " ", "\r", " ").Replace(s) }
+
+// logLine writes to the program log. An error can quote what somebody sent (a file name, a value
+// that the database refused), so line breaks are removed: one call is one line.
+func logLine(format string, args ...interface{}) {
+	log.Print(logSafe(fmt.Sprintf(format, args...))) // #nosec G706 -- logSafe removes line breaks
+}

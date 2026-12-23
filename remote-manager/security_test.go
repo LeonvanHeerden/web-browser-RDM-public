@@ -49,6 +49,7 @@ func TestMain(m *testing.M) {
 	initEncryptionKey()
 	code := m.Run()
 	db.Close()
+	dropTestDatabases()
 	os.RemoveAll(dir)
 	os.Exit(code)
 }

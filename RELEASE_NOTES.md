@@ -1,13 +1,34 @@
-## Web Remote Manager PRO v14.55.0 - recordings and addons in an S3 storage
+## Web Remote Manager PRO v14.56.0 - an optional PostgreSQL database
 
 ### Added
+
+- **PostgreSQL, if you want it:** WRM can keep its data in a PostgreSQL database (14 or newer) instead of its SQLite file, for example a managed one with point-in-time recovery. SQLite stays the default and the right choice for most installations.
+- **Moving is one command:** `wrm -migrate-to-postgres` copies everything, compares every table and the audit log, and leaves the old file as it was. `wrm -export-db` brings the data back into a file.
+- **Safe by default:** WRM connects only over TLS with a checked certificate, and the Security page warns when the connection or the rights of its database account are weaker than they should be.
+- **Protected backups work the same** with both databases.
+
+### Changed
+
+- A database that does not answer for a moment no longer signs people out. The page says that WRM is trying again.
+- While the database is away, WRM keeps what runs, opens nothing that it could not check or record, and stores the missed audit entries afterwards. This also helps with SQLite, for example when a disk is full.
+- If taking away access could not be stored, WRM now says so, and you can repeat it. Open sessions end either way.
+
+### Upgrade
+
+Use WRM's update action or replace the executable/container with the matching [v14.56.0](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.56.0) download. Nothing changes until you set `DB_URL`. See [UPGRADING](docs/UPGRADING.md) and [WRM on PostgreSQL](docs/POSTGRESQL.md).
+
+[Full changelog](CHANGELOG.md)
+
+## Included from v14.55.0 - recordings and addons in an S3 storage
+
+#### Added
 
 - **File storage:** session recordings, addons and addon drafts can live in an S3-compatible storage instead of on the disk of the WRM server. Turn it on under **Admin → File storage**. WRM encrypts every file before it leaves the server, so the storage provider cannot read it.
 - **Nothing is lost on the way:** a local file goes only after its copy in the storage was read back and compared. When the storage does not answer, sessions go on and the files wait on the server.
 - **Move existing files** to the storage and back whenever you want. The move shows its progress and continues after a restart.
 - **Changed files are noticed:** a file somebody changed or exchanged in the storage is refused, and administrators get an alert.
 
-### Upgrade
+#### Upgrade
 
 Use WRM's update action or replace the executable/container with the matching [v14.55.0](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.55.0) download. Nothing changes until you turn file storage on. Before that, set up protected backups and keep the encryption key in a safe place: without the database and the key nobody can open the files. See [UPGRADING](docs/UPGRADING.md) and [File storage](docs/FILE-STORAGE.md).
 

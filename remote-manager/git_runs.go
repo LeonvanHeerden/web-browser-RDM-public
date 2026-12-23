@@ -379,6 +379,9 @@ func createGitRun(r *http.Request, userID int, p gitRunParams) (int, int, error)
 	}
 	p.Checks = checks
 	cat, st := loadGitWorkspace(userID)
+	if cat.readErr != nil {
+		return 0, 503, cat.readErr
+	}
 	seen := map[int]bool{}
 	apps := map[string]bool{}
 	for _, it := range p.Items {
@@ -486,7 +489,9 @@ func createGitRun(r *http.Request, userID int, p gitRunParams) (int, int, error)
 		for app, c := range p.Checks {
 			st.CheckCommands[app] = c
 		}
-		saveGitWorkspace(userID, nil, &st)
+		if err := saveGitWorkspace(userID, nil, &st); err != nil {
+			return 0, 503, err
+		}
 	}
 	p.Confirm = nil
 	label := gitRunLabel(now)
@@ -648,6 +653,9 @@ type gitPlanItem struct {
 
 func gitPlan(userID int, kind, ref string, ids []int) ([]gitPlanItem, error) {
 	cat, st := loadGitWorkspace(userID)
+	if cat.readErr != nil {
+		return nil, cat.readErr
+	}
 	out := []gitPlanItem{}
 	if len(ids) == 0 || len(ids) > gitMaxRunItems {
 		return nil, fmt.Errorf("choose 1 to %d installations", gitMaxRunItems)
@@ -852,7 +860,9 @@ func executeGitRun(run *gitRun) {
 		for app := range run.P.Targets {
 			st.RefOverrides[app] = run.P.Ref
 		}
-		saveGitWorkspace(run.UserID, nil, &st)
+		if err := saveGitWorkspace(run.UserID, nil, &st); err != nil {
+			logLine("git: run #%d: the chosen ref is not remembered: %v", run.ID, err)
+		}
 	}
 	finishGitRun(run)
 }
@@ -1111,6 +1121,9 @@ func (run *gitRun) deployFiles(it *gitRunItem) error {
 		return err
 	}
 	cat := loadGitCatalog(run.UserID)
+	if cat.readErr != nil { // without its ignored folders their files would be part of the run
+		return cat.readErr
+	}
 	var cur *gitTarget
 	if run.Kind == "upgrade" {
 		if x, have := loadGitTarget(run.UserID, in.App); have && x.Error == "" {
@@ -1391,6 +1404,9 @@ func (run *gitRun) stampItem(it *gitRunItem) error {
 		return err
 	}
 	cat := loadGitCatalog(run.UserID)
+	if cat.readErr != nil {
+		return cat.readErr
+	}
 	plan := planFiles("update", t, sr.Files, nil, cat.IgnoreDirs)
 	run.set(func() { it.FromVersion, it.ToVersion = parseVersionMD(sr.Version).Version, t.Version })
 	differ := 0

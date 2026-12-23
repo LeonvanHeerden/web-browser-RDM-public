@@ -872,7 +872,7 @@ func TestV1449BackupFailures(t *testing.T) {
 	if _, err := runBackup(context.Background(), "interval", 0); err != nil {
 		t.Fatal(err)
 	}
-	if st := readBackupState(); st.Failures != 0 || st.NotifiedAt != "" {
+	if st := must(readBackupState()); st.Failures != 0 || st.NotifiedAt != "" {
 		t.Fatalf("state after success: %+v", st)
 	}
 }

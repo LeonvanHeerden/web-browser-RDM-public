@@ -149,7 +149,10 @@ func initAISchema() {
 	} {
 		db.Exec(q)
 	}
-	// sessions left active by a crash or restart
+}
+
+// aiSessionsRestartFix ends AI sessions that a stopped WRM left active.
+func aiSessionsRestartFix() {
 	db.Exec(`UPDATE ai_sessions SET status='ended', end_reason='server restarted', ended_at=? WHERE status='active'`, time.Now().UTC().Format(time.RFC3339))
 }
 

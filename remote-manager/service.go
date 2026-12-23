@@ -358,7 +358,7 @@ func windowsServiceConfig(s serviceSpec) string {
 // ─── environment file ────────────────────────────────
 
 // serviceEnvNames are the variables WRM reads; every WRM_* variable is copied as well.
-var serviceEnvNames = []string{"PORT", "LISTEN_ADDR", "DB_PATH", "ENCRYPTION_KEY", "ENCRYPTION_KEY_FILE", "ENCRYPTION_KEY_DPAPI",
+var serviceEnvNames = []string{"PORT", "LISTEN_ADDR", "DB_PATH", "DB_URL", "DB_PASSWORD_FILE", "ENCRYPTION_KEY", "ENCRYPTION_KEY_FILE", "ENCRYPTION_KEY_DPAPI",
 	"HTTPS_CERT_FILE", "HTTPS_KEY_FILE", "HTTPS_SELF_SIGNED", "HTTPS_SELF_SIGNED_HOSTS",
 	"HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy", "TZ"}
 

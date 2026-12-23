@@ -40,7 +40,7 @@ import (
 var staticFiles embed.FS
 
 // AppVersion can be overridden at build time with -ldflags "-X main.AppVersion=..."
-var AppVersion = "v14.55.0"
+var AppVersion = "v14.56.0"
 
 const sessionCookieName = "wrm_session"
 
@@ -544,6 +544,10 @@ func main() {
 	rotateKey := flag.Bool("rotate-encryption-key", false, "with WRM stopped: encrypt every stored secret with a new key, write the new key (or its wrapped copy) and exit; use -env-file with the environment of the service")
 	rotationListFlag := flag.Bool("rotation-list", false, "list every secret this WRM stores (kind, name, owner, where it is used, how to replace it; never the values) and exit; reads the database without changing it")
 	listFormat := flag.String("format", "json", "with -rotation-list: `FORMAT` json or csv")
+	migratePG := flag.Bool("migrate-to-postgres", false, "with WRM stopped: copy the SQLite database (-db) into the empty PostgreSQL database named by DB_URL (or -db-url), compare both and exit; the SQLite file is not changed")
+	migrateDB := flag.String("db", "", "with -migrate-to-postgres: the SQLite `FILE` (default: DB_PATH)")
+	migrateURL := flag.String("db-url", "", "with -migrate-to-postgres: the `ADDRESS` postgres://user@host:5432/wrm. Give the password in the file named by DB_PASSWORD_FILE: other users of this computer can read a command line")
+	exportDB := flag.String("export-db", "", "copy the PostgreSQL database named by DB_URL into the new SQLite `FILE` and exit")
 	flag.StringVar(&initialSecurityLevel, "security-level", "", "`LEVEL` home, business or enterprise: the security level to start with while none was chosen yet (also with -install-service)")
 	addonLint := flag.String("addon-lint", "", "check the addon in `DIR` (or a .zip) as an install would, list what its sandbox refuses, and exit (status 1 on errors)")
 	addonLintJSON := flag.Bool("addon-lint-json", false, "with -addon-lint: print the report as JSON")
@@ -557,6 +561,7 @@ func main() {
 		os.Args = append(os.Args[:1], os.Args[2:]...)
 	}
 	flag.Parse()
+	doctorSub = doctorSub || flag.Arg(0) == "doctor" // wrm -env-file FILE doctor must not start a server
 	switch {
 	case *addonLint != "":
 		os.Exit(runAddonLint(*addonLint, *addonLintJSON, os.Stdout))
@@ -637,7 +642,9 @@ func main() {
 		initEncryptionKey()
 		migrateSessionTokens()
 		ensureAdminExists()
-		if err := resetPasswordCLIWith(*resetUser, *reset2FA, *resetCode); err != nil {
+		err := resetPasswordCLIWith(*resetUser, *reset2FA, *resetCode)
+		finishPendingWrites(5 * time.Second)
+		if err != nil {
 			log.Fatal(err)
 		}
 		return
@@ -648,13 +655,27 @@ func main() {
 	if *rotateKey {
 		os.Exit(runKeyCommand("-rotate-encryption-key", rotateEncryptionKeyCLI))
 	}
+	if *migratePG {
+		if err := migrateToPostgresCLI(*migrateDB, *migrateURL, os.Stdout); err != nil {
+			log.Fatalf("-migrate-to-postgres: %v", err)
+		}
+		return
+	}
+	if *exportDB != "" {
+		if err := exportDBCLI(*exportDB, os.Stdout); err != nil {
+			log.Fatalf("-export-db: %v", err)
+		}
+		return
+	}
 	if *rotationListFlag {
 		os.Exit(runKeyCommand("-rotation-list", func(w io.Writer) error { return rotationListCLI(*listFormat, w) }))
 	}
 	if *lockdownMode != "" {
 		initDB()
 		loadAppSettings()
-		if err := lockdownCLI(*lockdownMode, *lockdownReason); err != nil {
+		err := lockdownCLI(*lockdownMode, *lockdownReason)
+		finishPendingWrites(5 * time.Second)
+		if err != nil {
 			log.Fatal(err)
 		}
 		return
@@ -678,7 +699,11 @@ func serve(stop <-chan struct{}) int {
 		}
 	}
 	cleanupReplacedBinary()
-	initDB()
+	release, err := openServerDB(instanceWait)
+	if err != nil {
+		log.Fatalf("Open DB: %v", err)
+	}
+	defer release()
 	logTrustedProxyMode()
 	mdCleanupBuildDirs()
 	loadAppSettings()
@@ -847,7 +872,6 @@ func serve(stop <-chan struct{}) int {
 			}
 		}()
 	}
-	var err error
 	if tlsOn {
 		log.Printf("Listening on %s (HTTPS, certificate %s) — open %s in your browser", addr, certFile, browserURL(addr, true))
 	} else {
@@ -866,11 +890,35 @@ func serve(stop <-chan struct{}) int {
 		log.Fatal(err)
 	}
 	<-shutdownDone
+	finishPendingWrites(5 * time.Second)
 	db.Close()
 	if ok, target := restartRequested(); ok {
 		return finishRestart(target)
 	}
 	return 0
+}
+
+// openServerDB opens the database for the server. With PostgreSQL another server may be using it,
+// so nothing is read or changed before this one holds the lock.
+func openServerDB(wait time.Duration) (release func(), err error) {
+	release = func() {}
+	if raw := databaseURL(); raw != "" {
+		if release, err = holdInstance(raw, wait); err != nil {
+			return nil, err
+		}
+	}
+	initDB()
+	endInterruptedWork()
+	return release, nil
+}
+
+// endInterruptedWork closes what a stopped or crashed WRM left open in the database. Only the
+// server does this at its start: a command such as wrm -lockdown also calls initDB, while the
+// work of the running server goes on.
+func endInterruptedWork() {
+	mediumActivityRunningFix()
+	aiSessionsRestartFix()
+	ollamaRunsRestartFix()
 }
 
 // serveIndex serves the single-page app with a validator and (when the browser accepts
@@ -1073,7 +1121,7 @@ func resolveDBPath() string {
 	return filepath.Join(wd, "remote_manager.db")
 }
 
-func initDB() {
+func openLiveSQLite() {
 	dbPath := resolveDBPath()
 	var err error
 	// PRAGMAs are per connection. A PRAGMA run once only reaches one pooled connection, so
@@ -1106,7 +1154,40 @@ func initDB() {
 	for _, f := range []string{dbPath, dbPath + "-wal", dbPath + "-shm"} {
 		os.Chmod(f, 0o600)
 	}
+}
 
+func openLivePostgres() {
+	var err error
+	if db, err = pgWaitForServer(databaseURL(), time.Minute); err != nil {
+		log.Fatalf("Open DB: %v", err)
+	}
+	if err := pgExecRaw(context.Background(), db, pgHelpers...); err != nil {
+		log.Fatalf("Prepare DB: %v. The account in DB_URL must own the database or its schema", err)
+	}
+}
+
+func initDB() {
+	dbPostgres = databaseURL() != ""
+	if dbPostgres {
+		openLivePostgres()
+	} else {
+		openLiveSQLite()
+	}
+	createSchema()
+	if dbPostgres {
+		if err := schemaFailure(db); err != nil {
+			log.Fatalf("Schema error: %v", err)
+		}
+	}
+	var nC, nF, nS int
+	db.QueryRow("SELECT COUNT(*) FROM connections").Scan(&nC)
+	db.QueryRow("SELECT COUNT(*) FROM folders").Scan(&nF)
+	db.QueryRow("SELECT COUNT(*) FROM sessions").Scan(&nS)
+	logLine("DB ready (%s): %d connections, %d folders, %d sessions", databaseName(), nC, nF, nS)
+}
+
+// createSchema creates what is missing in db: a new database, or one of an earlier version.
+func createSchema() {
 	mustExec(`CREATE TABLE IF NOT EXISTS users (
 		id INTEGER PRIMARY KEY AUTOINCREMENT,
 		username TEXT NOT NULL UNIQUE,
@@ -1750,7 +1831,9 @@ func initDB() {
 			log.Printf("Migration warning: %v", err)
 		}
 	}
-	db.Exec(`DELETE FROM share_members WHERE rowid NOT IN (SELECT MIN(rowid) FROM share_members GROUP BY share_id, user_id)`)
+	if !dbPostgres { // rows of versions before the unique index below
+		db.Exec(`DELETE FROM share_members WHERE rowid NOT IN (SELECT MIN(rowid) FROM share_members GROUP BY share_id, user_id)`)
+	}
 	for _, q := range []string{
 		`CREATE UNIQUE INDEX IF NOT EXISTS ux_share_members ON share_members(share_id, user_id)`,
 		`CREATE INDEX IF NOT EXISTS ix_audit_ts ON audit_log(ts)`,
@@ -1810,12 +1893,6 @@ func initDB() {
 	initSSHCASchema()
 
 	migrateDesktopClipboard()
-
-	var nC, nF, nS int
-	db.QueryRow("SELECT COUNT(*) FROM connections").Scan(&nC)
-	db.QueryRow("SELECT COUNT(*) FROM folders").Scan(&nF)
-	db.QueryRow("SELECT COUNT(*) FROM sessions").Scan(&nS)
-	log.Printf("DB ready (%s): %d connections, %d folders, %d sessions", dbPath, nC, nF, nS)
 }
 
 func mustExec(q string) {
@@ -1850,8 +1927,8 @@ func ensureTable(name, create string, cols ...string) {
 	for rows.Next() {
 		var col string
 		var notNull, hasDefault, pk int
-		if rows.Scan(&col, &notNull, &hasDefault, &pk) != nil {
-			continue
+		if err := rows.Scan(&col, &notNull, &hasDefault, &pk); err != nil {
+			log.Fatalf("Cannot read the columns of table %s: %v", name, err)
 		}
 		col = strings.ToLower(col)
 		have[col] = true
@@ -1860,6 +1937,9 @@ func ensureTable(name, create string, cols ...string) {
 		}
 	}
 	rows.Close()
+	if err := rows.Err(); err != nil { // a short list would set the table aside
+		log.Fatalf("Schema check %s: %v", name, err)
+	}
 	for _, c := range cols {
 		if !have[c] {
 			missing = append(missing, c)
@@ -1943,25 +2023,36 @@ func jsonError(w http.ResponseWriter, msg string, code int) {
 	json.NewEncoder(w).Encode(map[string]string{"error": msg})
 }
 
+const databaseDownMessage = "The database is not reachable, try again"
+
 // publicDBError keeps raw SQLite errors (table and column names, internal codes) out of
 // API answers: they are logged, a unique-constraint conflict becomes 409 and a busy
 // database 503, everything else a plain 500 message.
+// A handler that answers a database error with a status below 500 keeps its status, except that
+// a database that is busy or away is never the caller's fault.
 func publicDBError(msg string, code int) (string, int) {
-	if code < 500 {
+	low := strings.ToLower(msg)
+	if code < 500 && !strings.Contains(low, pgConnectionFailed) && !strings.Contains(low, "database is locked") &&
+		!strings.Contains(low, "(sqlstate ") && !strings.Contains(low, "(sqlite_") && !strings.Contains(low, "constraint failed: ") {
 		return msg, code
 	}
-	low := strings.ToLower(msg)
 	// one log line per error: line breaks in the error text are flattened
 	logged := strings.ReplaceAll(strings.ReplaceAll(msg, "\n", " "), "\r", " ")
 	switch {
 	case strings.Contains(low, "unique constraint failed"):
 		log.Printf("database conflict: %s", logged)
+		if code < 500 {
+			return "An entry with this name already exists", code
+		}
 		return "An entry with this name already exists", http.StatusConflict
 	case strings.Contains(low, "database is locked") || strings.Contains(low, "sqlite_busy"):
 		log.Printf("database busy: %s", logged)
 		return "Database busy, try again", http.StatusServiceUnavailable
+	case strings.Contains(low, pgConnectionFailed):
+		logLine("database: %s", logged)
+		return databaseDownMessage, http.StatusServiceUnavailable
 	case strings.Contains(low, "constraint failed") || strings.Contains(low, "sql logic error") ||
-		strings.Contains(low, "no such table") || strings.Contains(low, "no such column") || strings.Contains(low, "(sqlite_"):
+		strings.Contains(low, "no such table") || strings.Contains(low, "no such column") || strings.Contains(low, "(sqlite_") || strings.Contains(low, "(sqlstate "):
 		log.Printf("database error: %s", logged)
 		return "Database error (details in the server log)", code
 	}
@@ -2122,15 +2213,19 @@ func isWeb(c Connection) bool {
 	return p == "HTTP" || p == "HTTPS"
 }
 
-func loadUserConnections(userID int) []Connection {
+func readUserConnections(userID int) ([]Connection, error) {
+	// Before the rows: a large list holds a database connection while it is read (pg_driver.go).
+	defaults, err := folderDefaultsOf(userID)
+	if err != nil {
+		return nil, err
+	}
+	labels := visualLabelsFor("connection")
 	rows, err := db.Query(`SELECT id,name,protocol,host,username,auth_method,password,private_key,key_path,folder_id,jump_conn_id,web_path,key_id,credential_id,COALESCE(tags,''),proxy_id FROM connections WHERE user_id=? ORDER BY name COLLATE NOCASE, name, id`, userID)
 	conns := []Connection{}
 	if err != nil {
-		return conns
+		return nil, err
 	}
 	defer rows.Close()
-	defaults := folderDefaultsOf(userID)
-	labels := visualLabelsFor("connection")
 	for rows.Next() {
 		var c Connection
 		var tags string
@@ -2146,7 +2241,7 @@ func loadUserConnections(userID int) []Connection {
 		resolveRouteDefaults(&c, fd.JumpID, fd.ProxyID)
 		conns = append(conns, c)
 	}
-	return conns
+	return conns, rows.Err()
 }
 
 func apiConnectionsHandler(w http.ResponseWriter, r *http.Request) {
@@ -2156,9 +2251,14 @@ func apiConnectionsHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	switch r.Method {
 	case http.MethodGet:
+		conns, err := readUserConnections(userID)
+		if err != nil {
+			databaseDown(w, "list the connections", err)
+			return
+		}
 		views := []connView{}
 		order := connOrderOf(userID)
-		for _, c := range loadUserConnections(userID) {
+		for _, c := range conns {
 			v := c.view()
 			v.SortOrder = order[c.ID]
 			views = append(views, v)
@@ -2211,7 +2311,10 @@ func apiConnectionsHandler(w http.ResponseWriter, r *http.Request) {
 		newConnectionCertCheck(&c)
 		plain := c
 		plain.UserID = userID
-		applyFolderDefaults(&plain)
+		if err := applyFolderDefaults(&plain); err != nil {
+			databaseDown(w, "read the folder defaults", err)
+			return
+		}
 		if !confirmVaultUse(w, r, Connection{}, plain) {
 			return
 		}
@@ -2230,7 +2333,11 @@ func apiConnectionsHandler(w http.ResponseWriter, r *http.Request) {
 		}
 		if c.Options != nil {
 			oldPin := ""
-			db.Exec(`UPDATE connections SET options=? WHERE id=?`, string(jsonMarshal(c.Options)), id)
+			if _, err := db.Exec(`UPDATE connections SET options=? WHERE id=?`, string(jsonMarshal(c.Options)), id); err != nil {
+				db.Exec(`DELETE FROM connections WHERE id=?`, id) // not a connection without its limits
+				jsonError(w, err.Error(), 500)
+				return
+			}
 			if newPin := c.Options["winrm_pin"]; newPin != oldPin {
 				auditWinrmPin(r, userID, c.Name, plain.ID, oldPin, newPin)
 			}
@@ -2396,7 +2503,10 @@ func apiConnectionByIDHandler(w http.ResponseWriter, r *http.Request) {
 		}
 		next := c
 		next.ID, next.UserID = id, userID
-		applyFolderDefaults(&next)
+		if err := applyFolderDefaults(&next); err != nil {
+			databaseDown(w, "read the folder defaults", err)
+			return
+		}
 		if !jitGuarded(w, r, userID, func(ix *jitIndex) { ix.setConn(next) }) {
 			return
 		}
@@ -2435,9 +2545,12 @@ func apiConnectionByIDHandler(w http.ResponseWriter, r *http.Request) {
 			db.Exec(`UPDATE connections SET monitor=? WHERE id=?`, boolInt(*c.Monitor), id)
 		}
 		if c.Options != nil {
-			oldOpts := loadDesktopOptions(id)
+			oldOpts := cur.Options
 			oldPin := oldOpts["winrm_pin"]
-			db.Exec(`UPDATE connections SET options=? WHERE id=?`, string(jsonMarshal(c.Options)), id)
+			if _, err := db.Exec(`UPDATE connections SET options=? WHERE id=?`, string(jsonMarshal(c.Options)), id); err != nil {
+				jsonError(w, err.Error(), 500)
+				return
+			}
 			if newPin := c.Options["winrm_pin"]; newPin != oldPin {
 				auditWinrmPin(r, userID, c.Name, id, oldPin, newPin)
 			}
@@ -2468,7 +2581,10 @@ func apiConnectionByIDHandler(w http.ResponseWriter, r *http.Request) {
 		if c.BMC != nil {
 			c.ID, c.UserID = id, userID
 			bc := c
-			applyFolderDefaults(&bc) // "through the jump host" follows the effective route
+			if err := applyFolderDefaults(&bc); err != nil { // "through the jump host" follows the effective route
+				databaseDown(w, "read the folder defaults", err)
+				return
+			}
 			if err := saveBMC(bc, c.BMC, userID); err != nil {
 				jsonError(w, "Saved, but the BMC settings were not: "+err.Error(), 400)
 				return
@@ -2600,16 +2716,17 @@ func apiConnectionsBulkHandler(w http.ResponseWriter, r *http.Request) {
 		// The folder's defaults (jump host, proxy) may change the route of the moved connections:
 		// remember where they were, check the new routes, and put them back when one breaks.
 		oldFolder := map[int]*int{}
-		if rows, err := db.Query("SELECT id, folder_id FROM connections WHERE id IN ("+ph+") AND user_id=?", append(args, userID)...); err == nil {
-			for rows.Next() {
-				var id int
-				var f *int
-				rows.Scan(&id, &f)
-				if !intPtrEq(f, payload.FolderID) {
-					oldFolder[id] = f
-				}
+		if err := eachRow("SELECT id, folder_id FROM connections WHERE id IN ("+ph+") AND user_id=?", func(sc rowScanner) error {
+			var id int
+			var f *int
+			err := sc.Scan(&id, &f)
+			if !intPtrEq(f, payload.FolderID) {
+				oldFolder[id] = f
 			}
-			rows.Close()
+			return err
+		}, append(args, userID)...); err != nil { // the checks below need every one of them
+			databaseDown(w, "move connections", err)
+			return
 		}
 		moved := make([]int, 0, len(oldFolder))
 		for id := range oldFolder {
@@ -2624,7 +2741,7 @@ func apiConnectionsBulkHandler(w http.ResponseWriter, r *http.Request) {
 		}) {
 			return
 		}
-		if movedPasswords(userID, moved, func(c *Connection) { c.FolderID = payload.FolderID; applyFolderDefaults(c) }) && !confirmSavedSecretMove(w, r) {
+		if movedPasswords(userID, moved, func(c *Connection) error { c.FolderID = payload.FolderID; return applyFolderDefaults(c) }) && !confirmSavedSecretMove(w, r) {
 			return
 		}
 		db.Exec("UPDATE connections SET folder_id=? WHERE id IN ("+ph+") AND user_id=?", append([]interface{}{payload.FolderID}, append(args, userID)...)...)
@@ -3031,23 +3148,38 @@ func apiExportHandler(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	folders := loadFolders(userID)
+	// A file that is not complete must not look complete: every error ends the export.
+	folders, err := readFolders(userID)
+	if err != nil {
+		databaseDown(w, "export the folders", err)
+		return
+	}
 	for i := range folders {
 		// The default proxy is referenced by name; the jump host by the exported connection id.
 		folders[i].ProxyRef, folders[i].ProxyID, folders[i].JumpName, folders[i].ProxyName = folders[i].ProxyName, nil, "", ""
 	}
-	all := loadUserConnections(userID)
+	all, err := readUserConnections(userID)
+	if err != nil {
+		databaseDown(w, "export the connections", err)
+		return
+	}
+	read := func(dest *string, query string, args ...interface{}) {
+		if e := db.QueryRow(query, args...).Scan(dest); e != nil && !errors.Is(e, sql.ErrNoRows) && err == nil {
+			err = e
+		}
+	}
 	conns := all[:0]
 	for _, c := range all {
 		var temp string
-		db.QueryRow(`SELECT COALESCE(temp_until,'') FROM connections WHERE id=?`, c.ID).Scan(&temp)
+		read(&temp, `SELECT COALESCE(temp_until,'') FROM connections WHERE id=?`, c.ID)
 		if temp == "" { // quick connections are not exported
 			conns = append(conns, c)
 		}
 	}
 	for i := range conns {
-		if n := loadNotes(conns[i].ID); n != "" {
-			conns[i].Notes = &n
+		var notes string
+		if read(&notes, `SELECT COALESCE(notes,'') FROM connections WHERE id=?`, conns[i].ID); notes != "" {
+			conns[i].Notes = &notes
 		}
 		if !withSecrets || locked[conns[i].ID] {
 			conns[i].Password, conns[i].PrivateKey = "", ""
@@ -3057,22 +3189,30 @@ func apiExportHandler(w http.ResponseWriter, r *http.Request) {
 		}
 		// Keys and credentials stay in the key store / vault; the export names them.
 		if conns[i].KeyID != nil {
-			db.QueryRow(`SELECT name FROM ssh_keys WHERE id=? AND user_id=?`, *conns[i].KeyID, userID).Scan(&conns[i].KeyRef)
+			read(&conns[i].KeyRef, `SELECT name FROM ssh_keys WHERE id=? AND user_id=?`, *conns[i].KeyID, userID)
 		}
 		if conns[i].CredentialID != nil {
-			db.QueryRow(`SELECT name FROM credentials WHERE id=?`, *conns[i].CredentialID).Scan(&conns[i].CredentialRef)
+			read(&conns[i].CredentialRef, `SELECT name FROM credentials WHERE id=?`, *conns[i].CredentialID)
 		}
 		// The stored choices, not the folder defaults: null = as the folder, -1 = none.
 		conns[i].JumpID, conns[i].ProxyID = conns[i].jumpRaw, conns[i].proxyRaw
 		if conns[i].ProxyID != nil && *conns[i].ProxyID > 0 {
-			db.QueryRow(`SELECT name FROM proxies WHERE id=?`, *conns[i].ProxyID).Scan(&conns[i].ProxyRef)
+			read(&conns[i].ProxyRef, `SELECT name FROM proxies WHERE id=?`, *conns[i].ProxyID)
 			conns[i].ProxyID = nil
 		}
 		conns[i].KeyID, conns[i].CredentialID = nil, nil
 		if isDesktopProtocol(conns[i].Protocol) || conns[i].Protocol == "SERIAL" || conns[i].AuthMethod == "BITWARDEN" {
-			conns[i].Options = loadDesktopOptions(conns[i].ID)
+			opts, oerr := loadConnectionOptions(conns[i].ID)
+			if oerr != nil {
+				err = oerr
+			}
+			conns[i].Options = opts
 		}
-		if b, ok := loadBMC(conns[i].ID); ok {
+		b, ok, berr := readBMC(conns[i].ID)
+		if berr != nil {
+			err = berr
+		}
+		if ok {
 			if !withSecrets || locked[conns[i].ID] {
 				b.Password = ""
 			}
@@ -3080,12 +3220,20 @@ func apiExportHandler(w http.ResponseWriter, r *http.Request) {
 			conns[i].BMC = &b
 		}
 	}
+	tunnels, terr := readTunnelDefs("user_id=?", userID)
+	snippets, serr := readSnippets("user_id=?", userID)
+	bookmarks, berr := readBookmarks("user_id=?", userID)
+	proxies, perr := exportProxies(userID, withSecrets)
+	storages, sterr := exportStorages(userID, withSecrets)
+	if err := errors.Join(err, terr, serr, berr, perr, sterr); err != nil {
+		databaseDown(w, "export the configuration", err)
+		return
+	}
 	auditLog(r, userID, "config.exported", "", map[string]interface{}{"connections": len(conns), "with_secrets": withSecrets, "left_out": len(leftOut)})
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Content-Disposition", attachmentHeader("wrm-config-"+AppVersion+".json"))
 	json.NewEncoder(w).Encode(map[string]interface{}{"version": AppVersion, "with_secrets": withSecrets, "secrets_left_out": leftOut, "folders": folders, "connections": conns,
-		"tunnels": loadTunnelDefs("user_id=?", userID), "snippets": loadSnippets("user_id=?", userID), "proxies": exportProxies(userID, withSecrets), "storages": exportStorages(userID, withSecrets),
-		"bookmarks": loadBookmarks("user_id=?", userID)})
+		"tunnels": tunnels, "snippets": snippets, "proxies": proxies, "storages": storages, "bookmarks": bookmarks})
 }
 
 func apiImportHandler(w http.ResponseWriter, r *http.Request) {
@@ -3308,9 +3456,9 @@ func apiImportHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	for _, pl := range proxyLinks {
 		if pid := proxyByName(userID, pl.ref); pid > 0 {
-			c, _ := loadConnectionRaw(pl.id)
+			c, err := loadConnectionRaw(pl.id)
 			c.ProxyID = &pid
-			if validateProxyChoice(userID, pl.id, &c) == nil {
+			if err == nil && validateProxyChoice(userID, pl.id, &c) == nil {
 				db.Exec(`UPDATE connections SET proxy_id=? WHERE id=?`, pid, pl.id)
 			}
 		}

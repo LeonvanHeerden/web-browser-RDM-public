@@ -89,7 +89,7 @@ func TestNestedFolderImportRoundTripAndDepth(t *testing.T) {
 		t.Fatal(code)
 	}
 	paths := map[string]bool{}
-	for _, c := range loadUserConnections(v.userID) {
+	for _, c := range must(readUserConnections(v.userID)) {
 		paths[folderPathOf(v.userID, c.FolderID)] = true
 	}
 	if !paths["Client-A / Site-1"] || !paths["Client-B / Site-1"] {

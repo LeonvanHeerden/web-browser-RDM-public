@@ -196,6 +196,7 @@ WRM accepts a success only for a backup it made itself in the last 90 days, and 
    ```
 
    `-data-dir` is the directory with `remote_manager.db`. The command runs all the checks above first. It refuses when a WRM is using the database, or when a database is already there and `-force` is missing. With `-force` the old database is renamed to `….before-restore-<time>`, not deleted.
+   **With a PostgreSQL database** the result is still a SQLite file: move it into an empty database with `wrm -migrate-to-postgres`, see [WRM on PostgreSQL](POSTGRESQL.md#4-backups).
    With a key store, set the `WRM_KEYSTORE…` variables of the installation for this command. It lets the key store open the wrapped key from the backup, checks that it belongs to the database, and puts the wrapped file in place; the plain key never reaches the disk. If the key store is gone and the key is in the backup, the command writes a plain key file and says so.
 4. **Put the encryption key in place** if it was not in the backup. The command prints where.
 5. **Remove `identity.txt`** from the server again.

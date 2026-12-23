@@ -3,6 +3,7 @@ package main
 import (
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -170,7 +171,7 @@ func apiShareAccessHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	share, err := getShareByToken(strings.TrimSpace(in.Token))
 	if err != nil {
-		jsonError(w, "Share not found or deleted", 404)
+		answerNotFound(w, "Share not found or deleted", err)
 		return
 	}
 	ensureGuestCookie(w, r)
@@ -178,16 +179,34 @@ func apiShareAccessHandler(w http.ResponseWriter, r *http.Request) {
 	jsonOK(w, map[string]int{"share_id": share.ID})
 }
 
-func shareFromRequest(r *http.Request, identifier string) (ShareLink, bool) {
+// shareFromRequest finds the share a request names by its link or, with the share's cookie, by its
+// number; sql.ErrNoRows means that there is none for this request.
+func shareFromRequest(r *http.Request, identifier string) (ShareLink, error) {
 	if id, err := strconv.Atoi(identifier); err == nil && id > 0 {
 		share, err := getShareByID(id)
-		if err == nil && validShareAccessCookie(r, share) {
-			return share, true
+		if err == nil && !validShareAccessCookie(r, share) {
+			return ShareLink{}, sql.ErrNoRows
 		}
-		return ShareLink{}, false
+		return share, err
 	}
-	share, err := getShareByToken(identifier)
-	return share, err == nil
+	return getShareByToken(identifier)
+}
+
+// shareNotFound refuses a share that could not be read.
+func shareNotFound(msg string, err error) *shareDenied {
+	if errors.Is(err, sql.ErrNoRows) {
+		return denied(404, "not_found", msg)
+	}
+	return shareUnknown(err)
+}
+
+const shareUnknownReason = "database"
+
+// shareUnknown refuses because WRM cannot check the access now: somebody who was removed must not
+// come in, and nobody who is in is thrown out for it (revalidateRoom).
+func shareUnknown(err error) *shareDenied {
+	logLine("check the access to a share: %v", err)
+	return denied(http.StatusServiceUnavailable, shareUnknownReason, databaseDownMessage)
 }
 
 func (s ShareLink) expired() bool {
@@ -284,6 +303,10 @@ func accessCtxFromRequest(r *http.Request, share ShareLink) accessCtx {
 }
 
 func resolveShareAccess(r *http.Request, share ShareLink) (*ShareAccess, *shareDenied) {
+	// Somebody who is signed in must not pass as a guest: the share may have removed the account.
+	if _, err := lookupSession(r); errors.Is(err, errSessionUnknown) {
+		return nil, shareUnknown(err)
+	}
 	return resolveShareAccessCtx(share, accessCtxFromRequest(r, share))
 }
 
@@ -291,23 +314,28 @@ func resolveShareAccessCtx(share ShareLink, ctx accessCtx) (*ShareAccess, *share
 	if share.ID == 0 {
 		return nil, denied(404, "not_found", "Share not found")
 	}
-	if lockdownActive() && !userIsBreakGlass(ctx.UserID) {
-		return nil, denied(403, "lockdown", "WRM is in lockdown: shares are paused")
+	lock, err := effectiveLockdown()
+	if err != nil {
+		return nil, shareUnknown(err)
 	}
 	a := &ShareAccess{Share: share, Ctx: ctx}
+	breakGlass := false
 	if ctx.UserID > 0 {
-		var username, dn string
-		var disabled int
-		if db.QueryRow(`SELECT username, COALESCE(display_name,''), disabled FROM users WHERE id=?`, ctx.UserID).Scan(&username, &dn, &disabled) != nil || disabled == 1 {
+		u, err := loadUser("id=?", ctx.UserID)
+		if noRow(err) != nil {
+			return nil, shareUnknown(err)
+		}
+		if err != nil || u.Disabled {
 			ctx.UserID = 0
 			a.Ctx.UserID = 0
 		} else {
-			a.UserID, a.Username, a.PKey = ctx.UserID, username, "u:"+strconv.Itoa(ctx.UserID)
-			a.Name = username
-			if dn != "" {
-				a.Name = dn
-			}
+			a.UserID, a.Username, a.PKey = ctx.UserID, u.Username, "u:"+strconv.Itoa(ctx.UserID)
+			a.Name = nonEmpty(u.DisplayName, u.Username)
+			breakGlass = u.BreakGlass
 		}
+	}
+	if lock.On && !breakGlass {
+		return nil, denied(403, "lockdown", "WRM is in lockdown: shares are paused")
 	}
 	if a.UserID > 0 && a.UserID == share.OwnerID {
 		a.Role, a.IsOwner = RoleOwner, true
@@ -321,7 +349,11 @@ func resolveShareAccessCtx(share ShareLink, ctx accessCtx) (*ShareAccess, *share
 	}
 	if a.UserID > 0 {
 		var role string
-		if db.QueryRow(`SELECT role FROM share_members WHERE share_id=? AND user_id=?`, share.ID, a.UserID).Scan(&role) == nil {
+		err := db.QueryRow(`SELECT role FROM share_members WHERE share_id=? AND user_id=?`, share.ID, a.UserID).Scan(&role)
+		if noRow(err) != nil {
+			return nil, shareUnknown(err)
+		}
+		if err == nil {
 			if _, ok := roleRank[role]; !ok || role == RoleOwner {
 				role = RoleOperator
 			}
@@ -329,15 +361,25 @@ func resolveShareAccessCtx(share ShareLink, ctx accessCtx) (*ShareAccess, *share
 		}
 		// Through a team: the best role of the user's teams in this share, or the direct role
 		// when that is higher.
-		if tr := teamShareRole(share.ID, a.UserID); tr != "" && roleRank[tr] > roleRank[a.Role] {
+		tr, err := teamShareRole(share.ID, a.UserID)
+		if err != nil {
+			return nil, shareUnknown(err)
+		}
+		if tr != "" && roleRank[tr] > roleRank[a.Role] {
 			a.Role, a.Member = tr, true
 		}
 	}
 	if !a.Member {
 		mode := share.AccessMode
-		if mode == "link" && !settingBool("allow_link_shares") && !isAdminUser(share.OwnerID) {
-			// Disabling guest links must not turn the link into "any signed-in account".
-			return nil, denied(403, "link_shares_disabled", "The administrator has disabled links for people without an account.")
+		if mode == "link" && !settingBool("allow_link_shares") {
+			byAdmin, err := readIsAdmin(share.OwnerID)
+			if err != nil {
+				return nil, shareUnknown(err)
+			}
+			if !byAdmin {
+				// Disabling guest links must not turn the link into "any signed-in account".
+				return nil, denied(403, "link_shares_disabled", "The administrator has disabled links for people without an account.")
+			}
 		}
 		switch mode {
 		case "members":
@@ -366,14 +408,20 @@ func resolveShareAccessCtx(share ShareLink, ctx accessCtx) (*ShareAccess, *share
 		}
 	}
 	// A share opens its owner's servers with the owner's stored logins: it pauses with the account.
-	if accountStopped(share.OwnerID) {
+	if stopped, err := readAccountStopped(share.OwnerID); err != nil {
+		return nil, shareUnknown(err)
+	} else if stopped {
 		return nil, denied(403, "owner_disabled", "This share is paused: the account of its owner is not active")
 	}
 	// Per-person override set by the owner or a moderator (role change, ban).
 	var override string
 	var banned int
 	var pname string
-	if db.QueryRow(`SELECT role, banned, name FROM share_participants WHERE share_id=? AND pkey=?`, share.ID, a.PKey).Scan(&override, &banned, &pname) == nil {
+	err = db.QueryRow(`SELECT role, banned, name FROM share_participants WHERE share_id=? AND pkey=?`, share.ID, a.PKey).Scan(&override, &banned, &pname)
+	if noRow(err) != nil {
+		return nil, shareUnknown(err)
+	}
+	if err == nil {
 		if banned == 1 {
 			return nil, denied(403, "banned", "You were removed from this share")
 		}
@@ -393,7 +441,7 @@ func resolveShareAccessCtx(share ShareLink, ctx accessCtx) (*ShareAccess, *share
 func resolveShareToken(r *http.Request, token string) (*ShareAccess, *shareDenied) {
 	share, err := getShareByToken(strings.TrimSpace(token))
 	if err != nil {
-		return nil, denied(404, "not_found", "Share not found or deleted")
+		return nil, shareNotFound("Share not found or deleted", err)
 	}
 	return resolveShareAccess(r, share)
 }
@@ -574,12 +622,15 @@ func authorizeConnection(r *http.Request, connID int, perm string) (*connAccess,
 			}
 			return &connAccess{UserID: userID, GrantID: grantID, SessionID: sessionID}, 0, ""
 		}
+	} else if errors.Is(err, errSessionUnknown) {
+		return nil, http.StatusServiceUnavailable, databaseDownMessage
 	}
 	shareID := strings.TrimSpace(r.URL.Query().Get("share_id"))
 	if shareID != "" {
-		share, ok := shareFromRequest(r, shareID)
-		if !ok {
-			return nil, 404, "Connection not found"
+		share, err := shareFromRequest(r, shareID)
+		if err != nil {
+			d := shareNotFound("Connection not found", err)
+			return nil, d.Code, d.Message
 		}
 		sa, d := resolveShareAccess(r, share)
 		if d != nil {
@@ -641,33 +692,55 @@ func touchParticipant(sa *ShareAccess, ip string) {
 }
 
 // setParticipantRole stores a role for a person in a share. Members keep their role in
-// share_members; everyone else gets a per-share override.
-func setParticipantRole(shareID int, pkey, role string) {
-	if strings.HasPrefix(pkey, "u:") {
-		uid, _ := strconv.Atoi(pkey[2:])
-		if res, err := db.Exec(`UPDATE share_members SET role=? WHERE share_id=? AND user_id=?`, role, shareID, uid); err == nil {
-			if n, _ := res.RowsAffected(); n > 0 {
-				return
-			}
+// share_members; everyone else gets a per-share override ("" = none).
+func setParticipantRole(shareID int, pkey, role string) error {
+	return inTx(func(tx *allOrNothing) { storeParticipantRole(tx, shareID, pkey, role) })
+}
+
+func storeParticipantRole(tx *allOrNothing, shareID int, pkey, role string) {
+	if uid, ok := strings.CutPrefix(pkey, "u:"); ok && role != "" {
+		if tx.count(`UPDATE share_members SET role=? WHERE share_id=? AND user_id=?`, role, shareID, atoiOr(uid, 0)) > 0 {
+			return
 		}
 	}
-	db.Exec(`INSERT INTO share_participants (share_id, pkey, name, role, first_seen, last_seen) VALUES (?,?,?,?,?,?)
+	tx.Exec(`INSERT INTO share_participants (share_id, pkey, name, role, first_seen, last_seen) VALUES (?,?,?,?,?,?)
 		ON CONFLICT(share_id, pkey) DO UPDATE SET role=excluded.role`, shareID, pkey, "", role, "", "")
 }
 
-func setParticipantBanned(shareID int, pkey string, banned bool) {
-	db.Exec(`INSERT INTO share_participants (share_id, pkey, name, banned, first_seen, last_seen) VALUES (?,?,?,?,?,?)
+func setParticipantBanned(shareID int, pkey string, banned bool) error {
+	return inTx(func(tx *allOrNothing) { storeParticipantBanned(tx, shareID, pkey, banned) })
+}
+
+func storeParticipantBanned(tx *allOrNothing, shareID int, pkey string, banned bool) {
+	tx.Exec(`INSERT INTO share_participants (share_id, pkey, name, banned, first_seen, last_seen) VALUES (?,?,?,?,?,?)
 		ON CONFLICT(share_id, pkey) DO UPDATE SET banned=excluded.banned`, shareID, pkey, "", boolToInt(banned), "", "")
-	if banned && strings.HasPrefix(pkey, "u:") {
-		uid, _ := strconv.Atoi(pkey[2:])
-		db.Exec(`DELETE FROM share_members WHERE share_id=? AND user_id=?`, shareID, uid)
+	if uid, ok := strings.CutPrefix(pkey, "u:"); ok && banned {
+		tx.Exec(`DELETE FROM share_members WHERE share_id=? AND user_id=?`, shareID, atoiOr(uid, 0))
 	}
+}
+
+// endShareAccess ends what one person has open through a share, when WRM could not store that
+// the person was removed.
+func endShareAccess(shareID int, pkey, reason string) {
+	endLive(0, func(l liveAccess) string {
+		who := l.shareCtx.GuestPKey
+		if l.UserID > 0 {
+			who = "u:" + strconv.Itoa(l.UserID)
+		}
+		if l.ShareID == shareID && who == pkey {
+			return reason
+		}
+		return ""
+	})
 }
 
 // ─── SHARE API (owner side) ──────────────────────────
 
-func canManageShare(userID int, s ShareLink) bool {
-	return s.OwnerID == userID || isAdminUser(userID)
+func canManageShare(userID int, s ShareLink) (bool, error) {
+	if s.OwnerID == userID {
+		return true, nil
+	}
+	return readIsAdmin(userID)
 }
 
 type memberInput struct {
@@ -745,100 +818,157 @@ func validateShareInput(in *shareInput, userID int) error {
 	return nil
 }
 
-func applyShareItems(tx *sql.Tx, shareID, ownerID int, connIDs, folderIDs []int) {
-	tx.Exec(`DELETE FROM share_items WHERE share_id=?`, shareID)
-	for _, cid := range connIDs {
-		if userOwnsConnection(cid, ownerID) {
-			tx.Exec(`INSERT INTO share_items (share_id, connection_id) VALUES (?,?)`, shareID, cid)
+// applyShareItems replaces the shared connections and folders by these of the owner's (nil: they
+// stay as they are) and returns how many the share has.
+func applyShareItems(tx *allOrNothing, shareID, ownerID int, connIDs, folderIDs *[]int) int {
+	if connIDs != nil {
+		tx.Exec(`DELETE FROM share_items WHERE share_id=? AND connection_id IS NOT NULL`, shareID)
+		for _, cid := range *connIDs {
+			tx.Exec(`INSERT INTO share_items (share_id, connection_id) SELECT ?, id FROM connections WHERE id=? AND user_id=?`, shareID, cid, ownerID)
 		}
 	}
-	for _, fid := range folderIDs {
-		if userOwnsFolder(fid, ownerID) {
-			tx.Exec(`INSERT INTO share_items (share_id, folder_id) VALUES (?,?)`, shareID, fid)
+	if folderIDs != nil {
+		tx.Exec(`DELETE FROM share_items WHERE share_id=? AND folder_id IS NOT NULL`, shareID)
+		for _, fid := range *folderIDs {
+			tx.Exec(`INSERT INTO share_items (share_id, folder_id) SELECT ?, id FROM folders WHERE id=? AND user_id=?`, shareID, fid, ownerID)
 		}
 	}
+	items := 0
+	tx.scan(`SELECT COUNT(*) FROM share_items WHERE share_id=?`, []interface{}{shareID}, &items)
+	return items
 }
 
-func applyShareMembers(tx *sql.Tx, shareID, ownerID int, members []memberInput) []string {
+func applyShareMembers(tx *allOrNothing, shareID, ownerID int, members []memberInput) []string {
 	var unknown []string
 	keep := map[int]bool{}
 	for _, m := range members {
 		uid := m.UserID
-		if uid == 0 {
-			if tx.QueryRow(`SELECT id FROM users WHERE username=?`, strings.TrimSpace(m.Username)).Scan(&uid) != nil {
-				if strings.TrimSpace(m.Username) != "" {
-					unknown = append(unknown, m.Username)
-				}
-				continue
+		if uid == 0 && !tx.scan(`SELECT id FROM users WHERE username=?`, []interface{}{strings.TrimSpace(m.Username)}, &uid) {
+			if strings.TrimSpace(m.Username) != "" {
+				unknown = append(unknown, m.Username)
 			}
+			continue
 		}
 		if uid == ownerID || keep[uid] {
 			continue
 		}
 		keep[uid] = true
-		tx.Exec(`INSERT INTO share_members (share_id, user_id, role, added_at) VALUES (?,?,?,?)
-			ON CONFLICT(share_id, user_id) DO UPDATE SET role=excluded.role`, shareID, uid, m.Role, time.Now().UTC().Format(time.RFC3339))
+		tx.Exec(`INSERT INTO share_members (share_id, user_id, role, added_at) SELECT ?, id, ?, ? FROM users WHERE id=?
+			ON CONFLICT(share_id, user_id) DO UPDATE SET role=excluded.role`, shareID, m.Role, time.Now().UTC().Format(time.RFC3339), uid)
 		tx.Exec(`UPDATE share_participants SET banned=0 WHERE share_id=? AND pkey=?`, shareID, "u:"+strconv.Itoa(uid))
 	}
-	rows, err := tx.Query(`SELECT user_id FROM share_members WHERE share_id=?`, shareID)
-	if err == nil {
-		var drop []int
-		for rows.Next() {
-			var uid int
-			rows.Scan(&uid)
-			if !keep[uid] {
-				drop = append(drop, uid)
-			}
-		}
-		rows.Close()
-		for _, uid := range drop {
+	for _, uid := range tx.ids(`SELECT user_id FROM share_members WHERE share_id=?`, shareID) {
+		if !keep[uid] {
 			tx.Exec(`DELETE FROM share_members WHERE share_id=? AND user_id=?`, shareID, uid)
 		}
 	}
 	return unknown
 }
 
-func shareDetails(s ShareLink) map[string]interface{} {
+// shareStored answers a stored change of a share with the share and more.
+func shareStored(w http.ResponseWriter, id int, more map[string]interface{}) {
+	s, err := getShareByID(id)
+	var out map[string]interface{}
+	if err == nil {
+		out, err = shareDetails(s)
+	}
+	if err != nil {
+		logLine("read a stored share: %v", err)
+		jsonError(w, "The change was stored, but WRM could not read the share back. Reload the page.", http.StatusServiceUnavailable)
+		return
+	}
+	for k, v := range more {
+		out[k] = v
+	}
+	jsonOK(w, out)
+}
+
+// answerShare answers with a share, or with one list of it.
+func answerShare(w http.ResponseWriter, s ShareLink, part string) {
+	d, err := shareDetails(s)
+	switch {
+	case err != nil:
+		databaseDown(w, "read a share", err)
+	case part != "":
+		jsonOK(w, d[part])
+	default:
+		jsonOK(w, d)
+	}
+}
+
+// shareDetails is a share as its owner edits it. Without a complete answer from the database there
+// is none: saving a list that lacks people or servers would take them out of the share.
+func shareDetails(s ShareLink) (map[string]interface{}, error) {
 	items := []map[string]interface{}{}
 	connIDs, folderIDs := []int{}, []int{}
-	if rows, err := db.Query(`SELECT si.connection_id, si.folder_id, COALESCE(c.name, f.name, '') FROM share_items si
-		LEFT JOIN connections c ON c.id=si.connection_id LEFT JOIN folders f ON f.id=si.folder_id WHERE si.share_id=?`, s.ID); err == nil {
-		for rows.Next() {
-			var cid, fid sql.NullInt64
-			var name string
-			rows.Scan(&cid, &fid, &name)
-			if cid.Valid {
-				connIDs = append(connIDs, int(cid.Int64))
-				items = append(items, map[string]interface{}{"type": "connection", "id": cid.Int64, "name": name})
-			} else if fid.Valid {
-				folderIDs = append(folderIDs, int(fid.Int64))
-				items = append(items, map[string]interface{}{"type": "folder", "id": fid.Int64, "name": name})
-			}
-		}
-		rows.Close()
-	}
 	members := []map[string]interface{}{}
-	if rows, err := db.Query(`SELECT m.user_id, u.username, COALESCE(u.display_name,''), m.role, COALESCE(m.added_at,'') FROM share_members m
-		JOIN users u ON u.id=m.user_id WHERE m.share_id=? ORDER BY u.username`, s.ID); err == nil {
-		for rows.Next() {
+	var owner string
+	err := eachRow(`SELECT si.connection_id, si.folder_id, COALESCE(c.name, f.name, '') FROM share_items si
+		LEFT JOIN connections c ON c.id=si.connection_id LEFT JOIN folders f ON f.id=si.folder_id WHERE si.share_id=?`, func(row rowScanner) error {
+		var cid, fid sql.NullInt64
+		var name string
+		err := row.Scan(&cid, &fid, &name)
+		if cid.Valid {
+			connIDs = append(connIDs, int(cid.Int64))
+			items = append(items, map[string]interface{}{"type": "connection", "id": cid.Int64, "name": name})
+		} else if fid.Valid {
+			folderIDs = append(folderIDs, int(fid.Int64))
+			items = append(items, map[string]interface{}{"type": "folder", "id": fid.Int64, "name": name})
+		}
+		return err
+	}, s.ID)
+	if err == nil {
+		err = eachRow(`SELECT m.user_id, u.username, COALESCE(u.display_name,''), m.role, COALESCE(m.added_at,'') FROM share_members m
+		JOIN users u ON u.id=m.user_id WHERE m.share_id=? ORDER BY u.username`, func(row rowScanner) error {
 			var uid int
 			var username, dn, role, added string
-			rows.Scan(&uid, &username, &dn, &role, &added)
+			err := row.Scan(&uid, &username, &dn, &role, &added)
 			members = append(members, map[string]interface{}{"user_id": uid, "username": username, "display_name": dn, "role": role, "added_at": added})
-		}
-		rows.Close()
+			return err
+		}, s.ID)
 	}
-	var owner string
-	db.QueryRow(`SELECT username FROM users WHERE id=?`, s.OwnerID).Scan(&owner)
+	if err == nil {
+		err = noRow(db.QueryRow(`SELECT username FROM users WHERE id=?`, s.OwnerID).Scan(&owner))
+	}
+	teams, terr := shareTeamsOf(s.ID)
+	if err = errors.Join(err, terr); err != nil {
+		return nil, err
+	}
 	return map[string]interface{}{
 		"id": s.ID, "token": s.Token, "name": s.Name, "owner_id": s.OwnerID, "owner_username": owner,
 		"access_mode": s.AccessMode, "guest_role": s.GuestRole, "public": s.Public,
 		"allow_tunnels": s.AllowTunnels, "allow_edit": s.AllowEdit, "allow_tunnel_edit": s.AllowTunnelEdit,
 		"password_protected": s.PasswordHash != "", "expires_at": s.ExpiresAt, "expired": s.expired(),
 		"active": s.Active, "created_at": s.CreatedAt, "connection_ids": connIDs, "folder_ids": folderIDs,
-		"items": items, "members": members, "teams": shareTeamsOf(s.ID), "online": roomOnlineCount(s.ID),
+		"items": items, "members": members, "teams": teams, "online": roomOnlineCount(s.ID),
 		"connections": len(sharedConnectionsFor(s)),
+	}, nil
+}
+
+// listShares answers with the shares of a query, prepared for the page by edit.
+func listShares(w http.ResponseWriter, edit func(map[string]interface{}), query string, args ...interface{}) {
+	var list []ShareLink
+	err := eachRow(query, func(row rowScanner) error {
+		s, err := scanShare(row)
+		list = append(list, s)
+		return err
+	}, args...)
+	out := []map[string]interface{}{}
+	for _, s := range list {
+		if err != nil {
+			break
+		}
+		var d map[string]interface{}
+		if d, err = shareDetails(s); err == nil {
+			edit(d)
+			out = append(out, d)
+		}
 	}
+	if err != nil {
+		databaseDown(w, "read the shares", err)
+		return
+	}
+	jsonOK(w, out)
 }
 
 // GET /api/shares (mine) · POST /api/shares (create)
@@ -849,23 +979,7 @@ func apiSharesHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	switch r.Method {
 	case http.MethodGet:
-		rows, err := db.Query(`SELECT `+shareCols+` FROM share_links WHERE owner_id=? ORDER BY created_at DESC`, userID)
-		if err != nil {
-			jsonError(w, err.Error(), 500)
-			return
-		}
-		var list []ShareLink
-		for rows.Next() {
-			if s, err := scanShare(rows); err == nil {
-				list = append(list, s)
-			}
-		}
-		rows.Close()
-		out := []map[string]interface{}{}
-		for _, s := range list {
-			out = append(out, shareDetails(s))
-		}
-		jsonOK(w, out)
+		listShares(w, func(map[string]interface{}) {}, `SELECT `+shareCols+` FROM share_links WHERE owner_id=? ORDER BY created_at DESC`, userID)
 	case http.MethodPost:
 		var in shareInput
 		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
@@ -921,23 +1035,9 @@ func apiSharesHandler(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		token := randomToken(24)
-		tx, err := db.Begin()
-		if err != nil {
-			jsonError(w, err.Error(), 500)
-			return
-		}
-		defer tx.Rollback()
 		allowTunnels := in.AllowTunnels != nil && *in.AllowTunnels
 		allowEdit := in.AllowEdit != nil && *in.AllowEdit
 		allowTunEdit := in.AllowTunEdit != nil && *in.AllowTunEdit
-		res, err := tx.Exec(`INSERT INTO share_links (owner_id, token, name, password_hash, public, active, created_at, access_mode, guest_role, expires_at, allow_tunnels, allow_edit, allow_tunnel_edit) VALUES (?,?,?,?,?,1,?,?,?,?,?,?,?)`,
-			userID, token, name, ph, boolToInt(public), time.Now().UTC().Format(time.RFC3339), *in.AccessMode, guestRole, expires, boolToInt(allowTunnels), boolToInt(allowEdit), boolToInt(allowTunEdit))
-		if err != nil {
-			jsonError(w, err.Error(), 500)
-			return
-		}
-		id64, _ := res.LastInsertId()
-		shareID := int(id64)
 		var connIDs, folderIDs []int
 		if in.ConnectionIDs != nil {
 			connIDs = *in.ConnectionIDs
@@ -945,26 +1045,25 @@ func apiSharesHandler(w http.ResponseWriter, r *http.Request) {
 		if in.FolderIDs != nil {
 			folderIDs = *in.FolderIDs
 		}
-		applyShareItems(tx, shareID, userID, connIDs, folderIDs)
-		var unknown []string
-		if in.Members != nil {
-			unknown = applyShareMembers(tx, shareID, userID, *in.Members)
-		}
-		if in.Teams != nil {
-			applyShareTeams(tx, shareID, *in.Teams)
-		}
-		if err := tx.Commit(); err != nil {
-			jsonError(w, err.Error(), 500)
+		shareID, unknown := 0, []string(nil)
+		if err := inTx(func(tx *allOrNothing) {
+			shareID = tx.insert(`INSERT INTO share_links (owner_id, token, name, password_hash, public, active, created_at, access_mode, guest_role, expires_at, allow_tunnels, allow_edit, allow_tunnel_edit) VALUES (?,?,?,?,?,1,?,?,?,?,?,?,?)`,
+				userID, token, name, ph, boolToInt(public), time.Now().UTC().Format(time.RFC3339), *in.AccessMode, guestRole, expires, boolToInt(allowTunnels), boolToInt(allowEdit), boolToInt(allowTunEdit))
+			applyShareItems(tx, shareID, userID, &connIDs, &folderIDs)
+			if in.Members != nil {
+				unknown = applyShareMembers(tx, shareID, userID, *in.Members)
+			}
+			if in.Teams != nil {
+				applyShareTeams(tx, shareID, *in.Teams)
+			}
+		}); err != nil {
+			unchanged(w, "create a share", err)
 			return
 		}
 		auditLog(r, userID, "share.created", name, map[string]interface{}{"share_id": shareID, "access_mode": *in.AccessMode, "guest_role": guestRole,
 			"password": ph != nil, "connections": len(connIDs), "folders": len(folderIDs), "expires_at": expires,
 			"allow_tunnels": allowTunnels, "allow_edit": allowEdit, "allow_tunnel_edit": allowTunEdit})
-		s, _ := getShareByID(shareID)
-		out := shareDetails(s)
-		out["share_url"] = "/share#" + token
-		out["unknown_users"] = unknown
-		jsonOK(w, out)
+		shareStored(w, shareID, map[string]interface{}{"share_url": "/share#" + token, "unknown_users": unknown})
 	default:
 		jsonError(w, "Method not allowed", 405)
 	}
@@ -988,8 +1087,14 @@ func apiSharesByIDHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s, err := getShareByID(id)
-	if err != nil || !canManageShare(userID, s) {
-		jsonError(w, "Not found", 404)
+	if err == nil {
+		var mine bool
+		if mine, err = canManageShare(userID, s); err == nil && !mine {
+			err = sql.ErrNoRows
+		}
+	}
+	if err != nil {
+		answerNotFound(w, "Not found", err)
 		return
 	}
 	sub := ""
@@ -1002,7 +1107,7 @@ func apiSharesByIDHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	switch {
 	case sub == "" && r.Method == http.MethodGet:
-		jsonOK(w, shareDetails(s))
+		answerShare(w, s, "")
 	case sub == "" && r.Method == http.MethodPut:
 		var in shareInput
 		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
@@ -1026,111 +1131,102 @@ func apiSharesByIDHandler(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
-		tx, err := db.Begin()
-		if err != nil {
-			jsonError(w, err.Error(), 500)
-			return
-		}
-		defer tx.Rollback()
-		changes := map[string]interface{}{}
-		if in.Name != nil && *in.Name != "" && *in.Name != s.Name {
-			tx.Exec(`UPDATE share_links SET name=? WHERE id=?`, *in.Name, id)
-			changes["name"] = *in.Name
-		}
-		if in.AccessMode != nil && *in.AccessMode != s.AccessMode {
-			tx.Exec(`UPDATE share_links SET access_mode=? WHERE id=?`, *in.AccessMode, id)
-			changes["access_mode"] = *in.AccessMode
-		}
-		if in.GuestRole != nil && *in.GuestRole != s.GuestRole {
-			tx.Exec(`UPDATE share_links SET guest_role=? WHERE id=?`, *in.GuestRole, id)
-			changes["guest_role"] = *in.GuestRole
-		}
-		if in.AllowTunnels != nil && *in.AllowTunnels != s.AllowTunnels {
-			tx.Exec(`UPDATE share_links SET allow_tunnels=? WHERE id=?`, boolToInt(*in.AllowTunnels), id)
-			changes["allow_tunnels"] = *in.AllowTunnels
-		}
-		if in.AllowEdit != nil && *in.AllowEdit != s.AllowEdit {
-			tx.Exec(`UPDATE share_links SET allow_edit=? WHERE id=?`, boolToInt(*in.AllowEdit), id)
-			changes["allow_edit"] = *in.AllowEdit
-		}
-		if in.AllowTunEdit != nil && *in.AllowTunEdit != s.AllowTunnelEdit {
-			tx.Exec(`UPDATE share_links SET allow_tunnel_edit=? WHERE id=?`, boolToInt(*in.AllowTunEdit), id)
-			changes["allow_tunnel_edit"] = *in.AllowTunEdit
-		}
-		if in.ClearPassword && s.PasswordHash != "" {
-			tx.Exec(`UPDATE share_links SET password_hash=NULL WHERE id=?`, id)
-			changes["password"] = "removed"
-		} else if in.Password != nil && *in.Password != "" {
-			h, err := hashPassword(*in.Password)
-			if err != nil {
+		hash := ""
+		if in.Password != nil && *in.Password != "" {
+			if hash, err = hashPassword(*in.Password); err != nil {
 				jsonError(w, "Server error", 500)
 				return
 			}
-			tx.Exec(`UPDATE share_links SET password_hash=? WHERE id=?`, h, id)
-			changes["password"] = "changed"
 		}
-		if in.Public != nil && *in.Public != s.Public {
-			tx.Exec(`UPDATE share_links SET public=? WHERE id=?`, boolToInt(*in.Public), id)
-			changes["public"] = *in.Public
-		}
-		if in.ExpiresAt != nil && *in.ExpiresAt != s.ExpiresAt {
-			tx.Exec(`UPDATE share_links SET expires_at=? WHERE id=?`, *in.ExpiresAt, id)
-			changes["expires_at"] = *in.ExpiresAt
-		}
-		if in.Active != nil && *in.Active != s.Active {
-			tx.Exec(`UPDATE share_links SET active=? WHERE id=?`, boolToInt(*in.Active), id)
-			changes["active"] = *in.Active
-		}
-		if in.ConnectionIDs != nil || in.FolderIDs != nil {
-			d := shareDetails(s)
-			connIDs, folderIDs := d["connection_ids"].([]int), d["folder_ids"].([]int)
-			if in.ConnectionIDs != nil {
-				connIDs = *in.ConnectionIDs
-			}
-			if in.FolderIDs != nil {
-				folderIDs = *in.FolderIDs
-			}
-			applyShareItems(tx, id, s.OwnerID, connIDs, folderIDs)
-			changes["items"] = len(connIDs) + len(folderIDs)
-		}
+		changes := map[string]interface{}{}
 		var unknown []string
-		if in.Members != nil {
-			unknown = applyShareMembers(tx, id, s.OwnerID, *in.Members)
-			changes["members"] = len(*in.Members)
-		}
-		if in.Teams != nil {
-			applyShareTeams(tx, id, *in.Teams)
-			changes["teams"] = len(*in.Teams)
-		}
-		if err := tx.Commit(); err != nil {
-			jsonError(w, err.Error(), 500)
+		if err := inTx(func(tx *allOrNothing) {
+			tx.Exec(`UPDATE share_links SET active=active WHERE id=?`, id) // a write first (inTx)
+			if in.Name != nil && *in.Name != "" && *in.Name != s.Name {
+				tx.Exec(`UPDATE share_links SET name=? WHERE id=?`, *in.Name, id)
+				changes["name"] = *in.Name
+			}
+			if in.AccessMode != nil && *in.AccessMode != s.AccessMode {
+				tx.Exec(`UPDATE share_links SET access_mode=? WHERE id=?`, *in.AccessMode, id)
+				changes["access_mode"] = *in.AccessMode
+			}
+			if in.GuestRole != nil && *in.GuestRole != s.GuestRole {
+				tx.Exec(`UPDATE share_links SET guest_role=? WHERE id=?`, *in.GuestRole, id)
+				changes["guest_role"] = *in.GuestRole
+			}
+			if in.AllowTunnels != nil && *in.AllowTunnels != s.AllowTunnels {
+				tx.Exec(`UPDATE share_links SET allow_tunnels=? WHERE id=?`, boolToInt(*in.AllowTunnels), id)
+				changes["allow_tunnels"] = *in.AllowTunnels
+			}
+			if in.AllowEdit != nil && *in.AllowEdit != s.AllowEdit {
+				tx.Exec(`UPDATE share_links SET allow_edit=? WHERE id=?`, boolToInt(*in.AllowEdit), id)
+				changes["allow_edit"] = *in.AllowEdit
+			}
+			if in.AllowTunEdit != nil && *in.AllowTunEdit != s.AllowTunnelEdit {
+				tx.Exec(`UPDATE share_links SET allow_tunnel_edit=? WHERE id=?`, boolToInt(*in.AllowTunEdit), id)
+				changes["allow_tunnel_edit"] = *in.AllowTunEdit
+			}
+			if in.ClearPassword && s.PasswordHash != "" {
+				tx.Exec(`UPDATE share_links SET password_hash=NULL WHERE id=?`, id)
+				changes["password"] = "removed"
+			} else if in.Password != nil && *in.Password != "" {
+				tx.Exec(`UPDATE share_links SET password_hash=? WHERE id=?`, hash, id)
+				changes["password"] = "changed"
+			}
+			if in.Public != nil && *in.Public != s.Public {
+				tx.Exec(`UPDATE share_links SET public=? WHERE id=?`, boolToInt(*in.Public), id)
+				changes["public"] = *in.Public
+			}
+			if in.ExpiresAt != nil && *in.ExpiresAt != s.ExpiresAt {
+				tx.Exec(`UPDATE share_links SET expires_at=? WHERE id=?`, *in.ExpiresAt, id)
+				changes["expires_at"] = *in.ExpiresAt
+			}
+			if in.Active != nil && *in.Active != s.Active {
+				tx.Exec(`UPDATE share_links SET active=? WHERE id=?`, boolToInt(*in.Active), id)
+				changes["active"] = *in.Active
+			}
+			if in.ConnectionIDs != nil || in.FolderIDs != nil {
+				changes["items"] = applyShareItems(tx, id, s.OwnerID, in.ConnectionIDs, in.FolderIDs)
+			}
+			if in.Members != nil {
+				unknown = applyShareMembers(tx, id, s.OwnerID, *in.Members)
+				changes["members"] = len(*in.Members)
+			}
+			if in.Teams != nil {
+				applyShareTeams(tx, id, *in.Teams)
+				changes["teams"] = len(*in.Teams)
+			}
+		}); err != nil {
+			unchanged(w, "change a share", err)
 			return
 		}
 		if len(changes) > 0 {
 			auditLog(r, userID, "share.updated", s.Name, map[string]interface{}{"share_id": id, "changes": changes})
 		}
 		revalidateShare(id)
-		ns, _ := getShareByID(id)
-		out := shareDetails(ns)
-		out["unknown_users"] = unknown
-		jsonOK(w, out)
+		shareStored(w, id, map[string]interface{}{"unknown_users": unknown})
 	case sub == "" && r.Method == http.MethodDelete:
 		// Deleted first: what is still opening finds no share, what is open ends now.
-		db.Exec(`DELETE FROM share_links WHERE id=?`, id)
+		_, err := db.Exec(`DELETE FROM share_links WHERE id=?`, id)
 		closeShareEverywhere(id, "The share was deleted by its owner")
+		if err != nil {
+			notStored(w, "delete a share", "Everybody was disconnected, but the share is still there.", err)
+			return
+		}
 		auditLog(r, userID, "share.deleted", s.Name, map[string]int{"share_id": id})
 		jsonOK(w, map[string]bool{"ok": true})
 	case sub == "rotate" && r.Method == http.MethodPost:
 		token := randomToken(24)
-		db.Exec(`UPDATE share_links SET token=? WHERE id=?`, token, id)
+		_, err := db.Exec(`UPDATE share_links SET token=? WHERE id=?`, token, id)
 		closeShareEverywhere(id, "The share link was changed by its owner")
+		if err != nil {
+			notStored(w, "change the link of a share", "Everybody was disconnected, but the old link still works.", err)
+			return
+		}
 		auditLog(r, userID, "share.link_rotated", s.Name, map[string]int{"share_id": id})
-		ns, _ := getShareByID(id)
-		out := shareDetails(ns)
-		out["share_url"] = "/share#" + token
-		jsonOK(w, out)
+		shareStored(w, id, map[string]interface{}{"share_url": "/share#" + token})
 	case sub == "members" && subID == "" && r.Method == http.MethodGet:
-		jsonOK(w, shareDetails(s)["members"])
+		answerShare(w, s, "members")
 	case sub == "members" && subID == "" && r.Method == http.MethodPost:
 		var m memberInput
 		json.NewDecoder(r.Body).Decode(&m)
@@ -1141,25 +1237,37 @@ func apiSharesByIDHandler(w http.ResponseWriter, r *http.Request) {
 			jsonError(w, "Invalid role", 400)
 			return
 		}
-		uid := m.UserID
-		if uid == 0 && db.QueryRow(`SELECT id FROM users WHERE username=?`, strings.TrimSpace(m.Username)).Scan(&uid) != nil {
-			jsonError(w, "User not found", 404)
+		uid, find, who := 0, `SELECT id FROM users WHERE username=?`, interface{}(strings.TrimSpace(m.Username))
+		if m.UserID != 0 {
+			find, who = `SELECT id FROM users WHERE id=?`, m.UserID
+		}
+		if err := db.QueryRow(find, who).Scan(&uid); err != nil {
+			answerNotFound(w, "User not found", err)
 			return
 		}
 		if uid == s.OwnerID {
 			jsonError(w, "The owner is always a member", 400)
 			return
 		}
-		db.Exec(`INSERT INTO share_members (share_id, user_id, role, added_at) VALUES (?,?,?,?)
-			ON CONFLICT(share_id, user_id) DO UPDATE SET role=excluded.role`, id, uid, m.Role, time.Now().UTC().Format(time.RFC3339))
-		db.Exec(`UPDATE share_participants SET banned=0, role='' WHERE share_id=? AND pkey=?`, id, "u:"+strconv.Itoa(uid))
+		if err := inTx(func(tx *allOrNothing) {
+			tx.Exec(`INSERT INTO share_members (share_id, user_id, role, added_at) VALUES (?,?,?,?)
+				ON CONFLICT(share_id, user_id) DO UPDATE SET role=excluded.role`, id, uid, m.Role, time.Now().UTC().Format(time.RFC3339))
+			tx.Exec(`UPDATE share_participants SET banned=0, role='' WHERE share_id=? AND pkey=?`, id, "u:"+strconv.Itoa(uid))
+		}); err != nil {
+			unchanged(w, "add a member to a share", err)
+			return
+		}
 		auditLog(r, userID, "share.member_added", s.Name, map[string]interface{}{"share_id": id, "user": usernameOf(uid), "role": m.Role})
 		revalidateShare(id)
-		jsonOK(w, shareDetails(s)["members"])
+		answerShare(w, s, "members")
 	case sub == "members" && subID != "" && (r.Method == http.MethodPut || r.Method == http.MethodDelete):
 		uid, _ := strconv.Atoi(subID)
 		if r.Method == http.MethodDelete {
-			db.Exec(`DELETE FROM share_members WHERE share_id=? AND user_id=?`, id, uid)
+			if _, err := db.Exec(`DELETE FROM share_members WHERE share_id=? AND user_id=?`, id, uid); err != nil {
+				endShareAccess(id, "u:"+strconv.Itoa(uid), "You were removed from this share")
+				notStored(w, "remove a member from a share", "The person was disconnected, but is still a member.", err)
+				return
+			}
 			auditLog(r, userID, "share.member_removed", s.Name, map[string]interface{}{"share_id": id, "user": usernameOf(uid)})
 		} else {
 			var m memberInput
@@ -1168,18 +1276,21 @@ func apiSharesByIDHandler(w http.ResponseWriter, r *http.Request) {
 				jsonError(w, "Invalid role", 400)
 				return
 			}
-			db.Exec(`UPDATE share_members SET role=? WHERE share_id=? AND user_id=?`, m.Role, id, uid)
+			if _, err := db.Exec(`UPDATE share_members SET role=? WHERE share_id=? AND user_id=?`, m.Role, id, uid); err != nil {
+				unchanged(w, "change the role of a share member", err)
+				return
+			}
 			auditLog(r, userID, "share.member_role", s.Name, map[string]interface{}{"share_id": id, "user": usernameOf(uid), "role": m.Role})
 		}
 		revalidateShare(id)
-		jsonOK(w, shareDetails(s)["members"])
+		answerShare(w, s, "members")
 	case sub == "participants" && subID == "" && r.Method == http.MethodGet:
 		jsonOK(w, shareParticipants(s))
 	case sub == "participants" && subID != "" && r.Method == http.MethodPut:
 		pid, _ := strconv.Atoi(subID)
 		var pkey, name string
-		if db.QueryRow(`SELECT pkey, name FROM share_participants WHERE id=? AND share_id=?`, pid, id).Scan(&pkey, &name) != nil {
-			jsonError(w, "Not found", 404)
+		if err := db.QueryRow(`SELECT pkey, name FROM share_participants WHERE id=? AND share_id=?`, pid, id).Scan(&pkey, &name); err != nil {
+			answerNotFound(w, "Not found", err)
 			return
 		}
 		var p struct {
@@ -1187,19 +1298,24 @@ func apiSharesByIDHandler(w http.ResponseWriter, r *http.Request) {
 			Banned *bool   `json:"banned"`
 		}
 		json.NewDecoder(r.Body).Decode(&p)
-		if p.Role != nil {
-			if *p.Role != "" && !validAssignableRole(*p.Role, roleRank[RoleModerator]) {
-				jsonError(w, "Invalid role", 400)
-				return
-			}
-			if *p.Role == "" {
-				db.Exec(`UPDATE share_participants SET role='' WHERE id=?`, pid)
-			} else {
-				setParticipantRole(id, pkey, *p.Role)
-			}
+		if p.Role != nil && *p.Role != "" && !validAssignableRole(*p.Role, roleRank[RoleModerator]) {
+			jsonError(w, "Invalid role", 400)
+			return
 		}
-		if p.Banned != nil {
-			setParticipantBanned(id, pkey, *p.Banned)
+		if err := inTx(func(tx *allOrNothing) {
+			if p.Role != nil {
+				storeParticipantRole(tx, id, pkey, *p.Role)
+			}
+			if p.Banned != nil {
+				storeParticipantBanned(tx, id, pkey, *p.Banned)
+			}
+		}); err != nil && p.Banned != nil && *p.Banned {
+			endShareAccess(id, pkey, "You were removed from this share")
+			notStored(w, "ban somebody from a share", "The person was disconnected, but is not banned.", err)
+			return
+		} else if err != nil {
+			unchanged(w, "change a share participant", err)
+			return
 		}
 		auditLog(r, userID, "share.participant_updated", s.Name, map[string]interface{}{"share_id": id, "participant": name, "role": p.Role, "banned": p.Banned})
 		revalidateShare(id)
@@ -1253,9 +1369,9 @@ func apiShareByTokenHandler(w http.ResponseWriter, r *http.Request) {
 	if len(parts) > 1 {
 		action = parts[1]
 	}
-	share, ok := shareFromRequest(r, identifier)
-	if !ok || identifier == "" {
-		jsonError(w, "Share not found or deleted", 404)
+	share, err := shareFromRequest(r, identifier)
+	if err != nil {
+		answerNotFound(w, "Share not found or deleted", err)
 		return
 	}
 	switch action {
@@ -1436,25 +1552,7 @@ func apiAdminSharesHandler(w http.ResponseWriter, r *http.Request) {
 	if _, ok := requireAdmin(w, r); !ok {
 		return
 	}
-	rows, err := db.Query(`SELECT ` + shareCols + ` FROM share_links ORDER BY created_at DESC`)
-	if err != nil {
-		jsonError(w, err.Error(), 500)
-		return
-	}
-	var list []ShareLink
-	for rows.Next() {
-		if s, err := scanShare(rows); err == nil {
-			list = append(list, s)
-		}
-	}
-	rows.Close()
-	out := []map[string]interface{}{}
-	for _, s := range list {
-		d := shareDetails(s)
-		delete(d, "token")
-		out = append(out, d)
-	}
-	jsonOK(w, out)
+	listShares(w, func(d map[string]interface{}) { delete(d, "token") }, `SELECT `+shareCols+` FROM share_links ORDER BY created_at DESC`)
 }
 
 // revalidateFolderShares rechecks the owner's folder shares after a folder moved or was

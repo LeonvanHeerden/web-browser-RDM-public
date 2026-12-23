@@ -16,6 +16,7 @@ package main
 //     group names into WRM roles (the strongest wins).
 
 import (
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -61,27 +62,36 @@ func scimJSON(w http.ResponseWriter, status int, v interface{}) {
 	json.NewEncoder(w).Encode(v)
 }
 
-// scimAuth finds the provisioning client of a bearer token.
-func scimAuth(r *http.Request) (*scimClient, bool) {
+// scimUnavailable answers a request WRM cannot carry out now; the identity provider then sends
+// it again, while it would take 401 or 404 as the end of it.
+func scimUnavailable(w http.ResponseWriter, what string, err error) {
+	logLine("SCIM: %s: %v", what, err)
+	scimError(w, http.StatusInternalServerError, "", databaseDownMessage)
+}
+
+// scimAuth finds the provisioning client of a bearer token (nil: not a valid one).
+func scimAuth(r *http.Request) (*scimClient, error) {
 	h := r.Header.Get("Authorization")
 	if len(h) < 8 || !strings.EqualFold(h[:7], "bearer ") {
-		return nil, false
+		return nil, nil
 	}
 	tok := strings.TrimSpace(h[7:])
 	if !strings.HasPrefix(tok, scimClientKeyPrefix) || len(tok) > 200 {
-		return nil, false
+		return nil, nil
 	}
 	var c scimClient
 	var rules, lastUsed string
 	err := db.QueryRow(`SELECT id, name, rules, last_used_at FROM scim_clients WHERE token_hash=? AND revoked_at=''`, sha256Hex(tok)).Scan(&c.ID, &c.Name, &rules, &lastUsed)
-	if err != nil {
-		return nil, false
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	} else if err != nil {
+		return nil, err
 	}
 	json.Unmarshal([]byte(rules), &c.Rules)
 	if t, ok := parseTS(lastUsed); !ok || time.Since(t) > 30*time.Second {
 		db.Exec(`UPDATE scim_clients SET last_used_at=?, last_ip=? WHERE id=?`, nowRFC(), clientIP(r), c.ID)
 	}
-	return &c, true
+	return &c, nil
 }
 
 // /scim/v2/...
@@ -91,8 +101,12 @@ func scimHandler(w http.ResponseWriter, r *http.Request) {
 		scimError(w, 429, "", "Too many requests")
 		return
 	}
-	c, ok := scimAuth(r)
-	if !ok {
+	c, err := scimAuth(r)
+	if err != nil {
+		scimUnavailable(w, "check the bearer token", err)
+		return
+	}
+	if c == nil {
 		w.Header().Set("WWW-Authenticate", `Bearer realm="WRM SCIM"`)
 		scimError(w, 401, "", "A valid SCIM bearer token is required (Admin panel → Directory sign-in → SCIM).")
 		return
@@ -479,7 +493,10 @@ func scimUsers(w http.ResponseWriter, r *http.Request, c *scimClient, id string)
 			return
 		}
 		var n int
-		db.QueryRow(`SELECT COUNT(*) FROM scim_users WHERE client_id=? AND user_name=? COLLATE NOCASE AND deleted=0`, c.ID, s.UserName).Scan(&n)
+		if err := db.QueryRow(`SELECT COUNT(*) FROM scim_users WHERE client_id=? AND user_name=? COLLATE NOCASE AND deleted=0`, c.ID, s.UserName).Scan(&n); err != nil {
+			scimUnavailable(w, "look for the userName", err)
+			return
+		}
 		if n > 0 {
 			scimError(w, 409, "uniqueness", "A user with this userName already exists")
 			return
@@ -491,7 +508,10 @@ func scimUsers(w http.ResponseWriter, r *http.Request, c *scimClient, id string)
 		scimJSON(w, 201, s.resource(r))
 	case id != "":
 		s, err := loadSCIMUser(c.ID, id)
-		if err != nil {
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			scimUnavailable(w, "read an account", err)
+			return
+		} else if err != nil {
 			scimError(w, 404, "", "User not found")
 			return
 		}
@@ -508,7 +528,10 @@ func scimUsers(w http.ResponseWriter, r *http.Request, c *scimClient, id string)
 				scimError(w, 400, "invalidValue", err.Error())
 				return
 			}
-			scimSaveUser(r, c, &before, s)
+			if err := scimSaveUser(r, c, &before, s); err != nil {
+				scimUnavailable(w, "change an account", err)
+				return
+			}
 			scimJSON(w, 200, s.resource(r))
 		case http.MethodPatch:
 			var in struct {
@@ -526,10 +549,16 @@ func scimUsers(w http.ResponseWriter, r *http.Request, c *scimClient, id string)
 				scimError(w, 400, "invalidValue", err.Error())
 				return
 			}
-			scimSaveUser(r, c, &before, s)
+			if err := scimSaveUser(r, c, &before, s); err != nil {
+				scimUnavailable(w, "change an account", err)
+				return
+			}
 			scimJSON(w, 200, s.resource(r))
 		case http.MethodDelete:
-			scimDeleteUser(r, c, s)
+			if err := scimDeleteUser(r, c, s); err != nil {
+				scimUnavailable(w, "remove an account", err)
+				return
+			}
 			w.WriteHeader(204)
 		default:
 			scimError(w, 405, "", "Method not allowed")
@@ -542,55 +571,65 @@ func scimUsers(w http.ResponseWriter, r *http.Request, c *scimClient, id string)
 func scimListUsers(w http.ResponseWriter, r *http.Request, q string, args []interface{}) {
 	start, count := scimPaging(r)
 	var total int
-	db.QueryRow(`SELECT COUNT(*) FROM (`+q+`)`, args...).Scan(&total)
-	rows, err := db.Query(q+` ORDER BY u.created_at, u.user_id LIMIT ? OFFSET ?`, append(args, count, start-1)...)
-	items := []interface{}{}
+	err := db.QueryRow(`SELECT COUNT(*) FROM (`+q+`) AS q`, args...).Scan(&total)
+	var list []*scimUser
 	if err == nil {
-		var list []*scimUser
-		for rows.Next() {
-			if s, err := scanSCIMUser(rows); err == nil {
-				list = append(list, s)
+		var rows *sql.Rows
+		if rows, err = db.Query(q+` ORDER BY u.created_at, u.user_id LIMIT ? OFFSET ?`, append(args, count, start-1)...); err == nil {
+			for rows.Next() {
+				if s, err := scanSCIMUser(rows); err == nil {
+					list = append(list, s)
+				}
 			}
+			err = rows.Err()
+			rows.Close()
 		}
-		rows.Close()
-		for _, s := range list {
-			items = append(items, s.resource(r))
-		}
+	}
+	if err != nil { // a short list would make the directory create its users again
+		logLine("SCIM: list users: %v", err)
+		scimError(w, http.StatusServiceUnavailable, "", databaseDownMessage)
+		return
+	}
+	items := []interface{}{}
+	for _, s := range list {
+		items = append(items, s.resource(r))
 	}
 	scimJSON(w, 200, map[string]interface{}{"schemas": []string{scimSchemaList}, "totalResults": total, "startIndex": start, "itemsPerPage": len(items), "Resources": items})
 }
 
 func scimCreateUser(r *http.Request, c *scimClient, s *scimUser) error {
-	username := oidcUsername(&oidcProvider{UsernameClaim: "preferred_username"}, oidcClaims{
-		"preferred_username": s.UserName, "email": scimEmail(s), "name": scimDisplayName(s), "iss": "scim", "sub": s.UserName,
-	})
-	now := nowRFC()
-	role := userRoleUser // groups (and the role rules) follow with the group requests
-	res, err := db.Exec(`INSERT INTO users (username, password_hash, is_admin, role, display_name, created_at, password_changed_at, sso_only, disabled) VALUES (?,?,?,?,?,?,?,1,?)`,
-		username, "!sso", boolToInt(role == userRoleAdmin), storedRole(role), truncateStr(scimDisplayName(s), 100), now, now, boolToInt(!s.Active))
-	if err != nil {
+	failed := func(err error) error {
+		logLine("SCIM: create an account: %v", err)
 		return errors.New("WRM could not create the account")
 	}
-	uid, _ := res.LastInsertId()
-	s.UserID, s.SCIMID, s.Created, s.Updated = int(uid), randomUUIDish(), now, now
+	username, err := oidcUsername(&oidcProvider{UsernameClaim: "preferred_username"}, oidcClaims{
+		"preferred_username": s.UserName, "email": scimEmail(s), "name": scimDisplayName(s), "iss": "scim", "sub": s.UserName,
+	})
+	if err != nil {
+		return failed(err)
+	}
+	now := nowRFC()
+	s.SCIMID, s.Created, s.Updated = randomUUIDish(), now, now
 	data, _ := json.Marshal(s.Data)
-	if _, err := db.Exec(`INSERT INTO scim_users (user_id, client_id, scim_id, external_id, user_name, active, data, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?)`,
-		s.UserID, c.ID, s.SCIMID, s.ExternalID, s.UserName, boolToInt(s.Active), string(data), now, now); err != nil {
-		db.Exec(`DELETE FROM users WHERE id=?`, s.UserID)
-		return errors.New("WRM could not create the account")
+	if err := inTx(func(tx *allOrNothing) {
+		// a plain user: groups (and the role rules) follow with the group requests
+		s.UserID = directoryCreateUser(tx, username, userRoleUser, scimDisplayName(s))
+		tx.Exec(`UPDATE users SET disabled=? WHERE id=?`, boolToInt(!s.Active), s.UserID)
+		tx.Exec(`INSERT INTO scim_users (user_id, client_id, scim_id, external_id, user_name, active, data, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?)`,
+			s.UserID, c.ID, s.SCIMID, s.ExternalID, s.UserName, boolToInt(s.Active), string(data), now, now)
+	}); err != nil {
+		return failed(err)
 	}
 	auditLogAs(r, s.UserID, username, "scim.user_created", username, map[string]interface{}{"client": c.Name, "user_name": s.UserName, "active": s.Active})
 	return nil
 }
 
-func scimSaveUser(r *http.Request, c *scimClient, before, s *scimUser) {
+// scimSaveUser stores a changed user resource together with the state of its WRM account, so a
+// request that failed finds the account as it was when the identity provider repeats it.
+func scimSaveUser(r *http.Request, c *scimClient, before, s *scimUser) error {
 	now := nowRFC()
 	s.Updated = now
 	data, _ := json.Marshal(s.Data)
-	db.Exec(`UPDATE scim_users SET external_id=?, user_name=?, active=?, data=?, updated_at=? WHERE user_id=?`, s.ExternalID, s.UserName, boolToInt(s.Active), string(data), now, s.UserID)
-	if dn := scimDisplayName(s); dn != "" {
-		db.Exec(`UPDATE users SET display_name=? WHERE id=?`, truncateStr(dn, 100), s.UserID)
-	}
 	username := usernameOf(s.UserID)
 	changes := map[string]interface{}{"client": c.Name}
 	if before.UserName != s.UserName {
@@ -601,33 +640,80 @@ func scimSaveUser(r *http.Request, c *scimClient, before, s *scimUser) {
 	}
 	if before.Active != s.Active {
 		changes["active"] = s.Active
-		scimSetActive(r, s.UserID, s.Active, "the identity provider deactivated the account ("+c.Name+")")
+	}
+	store := func(tx *allOrNothing) {
+		tx.Exec(`UPDATE scim_users SET external_id=?, user_name=?, active=?, data=?, updated_at=? WHERE user_id=?`, s.ExternalID, s.UserName, boolToInt(s.Active), string(data), now, s.UserID)
+		if dn := scimDisplayName(s); dn != "" {
+			tx.Exec(`UPDATE users SET display_name=? WHERE id=?`, truncateStr(dn, 100), s.UserID)
+		}
+	}
+	var err error
+	switch {
+	case before.Active && !s.Active:
+		err = scimDisable(r, s.UserID, "the identity provider deactivated the account ("+c.Name+")", store)
+	case before.Active != s.Active:
+		err = inTx(func(tx *allOrNothing) {
+			store(tx)
+			tx.Exec(`UPDATE users SET disabled=0 WHERE id=?`, s.UserID)
+		})
+	default:
+		err = inTx(store)
+	}
+	if err != nil {
+		return err
 	}
 	auditLogAs(r, s.UserID, username, "scim.user_updated", username, changes)
+	return nil
 }
 
-// scimSetActive enables or disables a provisioned account; disabling ends all its access.
-func scimSetActive(r *http.Request, userID int, active bool, reason string) {
-	if active {
-		db.Exec(`UPDATE users SET disabled=0 WHERE id=?`, userID)
-		return
+// scimDisable disables a provisioned account and ends all its access, together with what store
+// writes. The last active administrator stays enabled.
+func scimDisable(r *http.Request, userID int, reason string, store func(*allOrNothing)) error {
+	username := usernameOf(userID)
+	admin, err := readIsAdmin(userID)
+	if err != nil {
+		return err
 	}
-	if isAdminUser(userID) && activeAdminCount() <= 1 {
-		auditLogAs(r, userID, usernameOf(userID), "scim.disable_refused", usernameOf(userID), map[string]string{"reason": "last active administrator"})
-		return
+	if admin {
+		admins, err := activeAdminCount(db)
+		if err != nil {
+			return err
+		}
+		if admins <= 1 {
+			if err := inTx(store); err != nil {
+				return err
+			}
+			auditLogAs(r, userID, username, "scim.disable_refused", username, map[string]string{"reason": "last active administrator"})
+			return nil
+		}
 	}
-	db.Exec(`UPDATE users SET disabled=1 WHERE id=?`, userID)
-	ended := endUserAccess(r, userID, 0, reason)
-	auditLogAs(r, userID, usernameOf(userID), "scim.user_disabled", usernameOf(userID), ended)
+	ended, err := endUserAccess(r, userID, 0, reason, func(tx *allOrNothing) {
+		store(tx)
+		tx.Exec(`UPDATE users SET disabled=1 WHERE id=?`, userID)
+	})
+	if err != nil {
+		return err
+	}
+	auditLogAs(r, userID, username, "scim.user_disabled", username, ended)
+	return nil
 }
 
-// scimDeleteUser: the account is disabled and hidden from SCIM; WRM keeps it for handover.
-func scimDeleteUser(r *http.Request, c *scimClient, s *scimUser) {
-	scimSetActive(r, s.UserID, false, "the identity provider removed the account ("+c.Name+")")
-	db.Exec(`UPDATE scim_users SET deleted=1, active=0, updated_at=? WHERE user_id=?`, nowRFC(), s.UserID)
-	db.Exec(`DELETE FROM scim_group_members WHERE user_id=?`, s.UserID)
-	scimSyncUserMapping(r, c, s.UserID)
-	auditLogAs(r, s.UserID, usernameOf(s.UserID), "scim.user_deleted", usernameOf(s.UserID), map[string]string{"client": c.Name})
+// scimDeleteUser: the account is disabled and hidden from SCIM; WRM keeps it for handover. It is
+// hidden last: until then the identity provider can repeat a request that failed.
+func scimDeleteUser(r *http.Request, c *scimClient, s *scimUser) error {
+	if err := scimDisable(r, s.UserID, "the identity provider removed the account ("+c.Name+")", func(tx *allOrNothing) {
+		tx.Exec(`UPDATE scim_users SET active=0, updated_at=? WHERE user_id=?`, nowRFC(), s.UserID)
+	}); err != nil {
+		return err
+	}
+	return inTx(func(tx *allOrNothing) {
+		tx.Exec(`DELETE FROM scim_group_members WHERE user_id=?`, s.UserID)
+		scimSyncUserMapping(tx, r, c, s.UserID, nil)
+		tx.Exec(`UPDATE scim_users SET deleted=1, active=0, updated_at=? WHERE user_id=?`, nowRFC(), s.UserID)
+		tx.then(func() {
+			auditLogAs(r, s.UserID, usernameOf(s.UserID), "scim.user_deleted", usernameOf(s.UserID), map[string]string{"client": c.Name})
+		})
+	})
 }
 
 func randomUUIDish() string {
@@ -687,7 +773,7 @@ func (g *scimGroup) resource(r *http.Request, withMembers bool) map[string]inter
 }
 
 // scimTeamFor returns the WRM team a group stands for, creating it when it is missing.
-func scimTeamFor(r *http.Request, c *scimClient, name string) int {
+func scimTeamFor(tx *allOrNothing, r *http.Request, c *scimClient, name string) int {
 	name = truncateStr(strings.TrimSpace(name), 60)
 	if name == "" {
 		return 0
@@ -695,45 +781,52 @@ func scimTeamFor(r *http.Request, c *scimClient, name string) int {
 	// A team someone created by hand is never taken over by a SCIM group of the same name
 	// (map groups to existing teams with the client's rules instead).
 	desc := "Provisioned by " + c.Name + " (SCIM)"
+	free := ""
 	for _, cand := range []string{name, truncateStr(name, 52) + " (SCIM)"} {
 		var id int
 		var d string
-		if db.QueryRow(`SELECT id, description FROM teams WHERE name=? COLLATE NOCASE`, cand).Scan(&id, &d) == nil {
-			if d == desc {
-				return id
-			}
-			continue
+		if !tx.scan(`SELECT id, description FROM teams WHERE name=? COLLATE NOCASE`, []interface{}{cand}, &id, &d) {
+			free = cand
+			break
 		}
-		name = cand
-		break
+		if d == desc {
+			return id
+		}
 	}
-	res, err := db.Exec(`INSERT INTO teams (name, description, created_at) VALUES (?,?,?)`, name, desc, nowRFC())
-	if err != nil {
-		return 0
+	if free == "" {
+		return 0 // both names are taken by hand-made teams: the group has none
 	}
-	nid, _ := res.LastInsertId()
-	auditLog(r, 0, "scim.team_created", name, map[string]string{"client": c.Name})
-	return int(nid)
+	id := tx.insert(`INSERT INTO teams (name, description, created_at) VALUES (?,?,?)`, free, desc, nowRFC())
+	tx.then(func() { auditLog(r, 0, "scim.team_created", free, map[string]string{"client": c.Name}) })
+	return id
 }
 
 // scimSyncUserMapping recomputes the role and the SCIM team memberships of one account from
-// its groups.
-func scimSyncUserMapping(r *http.Request, c *scimClient, userID int) {
-	var managed int
-	db.QueryRow(`SELECT COUNT(*) FROM scim_users WHERE user_id=? AND client_id=?`, userID, c.ID).Scan(&managed)
-	if managed == 0 {
+// its groups, in the transaction that changes them: a request that failed changes neither, so
+// the identity provider can repeat it. renamed is a group with the name and team it will get.
+func scimSyncUserMapping(tx *allOrNothing, r *http.Request, c *scimClient, userID int, renamed *scimGroup) {
+	managed := 0
+	if tx.scan(`SELECT COUNT(*) FROM scim_users WHERE user_id=? AND client_id=?`, []interface{}{userID, c.ID}, &managed); managed == 0 || tx.err != nil {
 		return
 	}
 	var names []interface{}
 	var teams []string
-	rows, err := db.Query(`SELECT g.display_name, g.external_id, COALESCE(t.name,'') FROM scim_group_members m JOIN scim_groups g ON g.id=m.group_id
-		LEFT JOIN teams t ON t.id=g.team_id WHERE m.user_id=? AND g.client_id=?`, userID, c.ID)
+	if renamed == nil {
+		renamed = &scimGroup{}
+	}
+	rows, err := tx.Query(`SELECT CASE WHEN g.id=? THEN ? ELSE g.display_name END, g.external_id, COALESCE(t.name,'') FROM scim_group_members m JOIN scim_groups g ON g.id=m.group_id
+		LEFT JOIN teams t ON t.id=CASE WHEN g.id=? THEN ? ELSE g.team_id END WHERE m.user_id=? AND g.client_id=?`,
+		renamed.ID, renamed.DisplayName, renamed.ID, renamed.TeamID, userID, c.ID)
 	if err != nil {
+		tx.err = err
 		return
 	}
 	for rows.Next() {
 		var dn, ext, team string
-		rows.Scan(&dn, &ext, &team)
+		if err := rows.Scan(&dn, &ext, &team); err != nil {
+			tx.err = err
+			break
+		}
 		names = append(names, dn)
 		if ext != "" {
 			names = append(names, ext)
@@ -743,6 +836,12 @@ func scimSyncUserMapping(r *http.Request, c *scimClient, userID int) {
 		}
 	}
 	rows.Close()
+	if err := rows.Err(); err != nil && tx.err == nil {
+		tx.err = err
+	}
+	if tx.err != nil {
+		return
+	}
 	m := directoryMap(c.Rules, oidcClaims{"group": names, "groups": names})
 	if !m.Matched {
 		m.Role = userRoleUser
@@ -758,7 +857,7 @@ func scimSyncUserMapping(r *http.Request, c *scimClient, userID int) {
 		}
 	}
 	sort.Strings(m.Teams)
-	directoryApplyMapping(r, userID, m, "scim")
+	directoryStoreMapping(tx, r, userID, m, "scim")
 }
 
 func scimGroups(w http.ResponseWriter, r *http.Request, c *scimClient, id string) {
@@ -788,21 +887,29 @@ func scimGroups(w http.ResponseWriter, r *http.Request, c *scimClient, id string
 		}
 		start, count := scimPaging(r)
 		var total int
-		db.QueryRow(`SELECT COUNT(*) FROM (`+q+`)`, args...).Scan(&total)
+		err = db.QueryRow(`SELECT COUNT(*) FROM (`+q+`) AS q`, args...).Scan(&total)
 		withMembers := !strings.Contains(r.URL.Query().Get("excludedAttributes"), "members")
-		rows, err := db.Query(q+` ORDER BY created_at, id LIMIT ? OFFSET ?`, append(args, count, start-1)...)
-		items := []interface{}{}
+		var list []*scimGroup
 		if err == nil {
-			var list []*scimGroup
-			for rows.Next() {
-				if g, err := scanSCIMGroup(rows); err == nil {
-					list = append(list, g)
+			var rows *sql.Rows
+			if rows, err = db.Query(q+` ORDER BY created_at, id LIMIT ? OFFSET ?`, append(args, count, start-1)...); err == nil {
+				for rows.Next() {
+					if g, err := scanSCIMGroup(rows); err == nil {
+						list = append(list, g)
+					}
 				}
+				err = rows.Err()
+				rows.Close()
 			}
-			rows.Close()
-			for _, g := range list {
-				items = append(items, g.resource(r, withMembers))
-			}
+		}
+		if err != nil {
+			logLine("SCIM: list groups: %v", err)
+			scimError(w, http.StatusServiceUnavailable, "", databaseDownMessage)
+			return
+		}
+		items := []interface{}{}
+		for _, g := range list {
+			items = append(items, g.resource(r, withMembers))
 		}
 		scimJSON(w, 200, map[string]interface{}{"schemas": []string{scimSchemaList}, "totalResults": total, "startIndex": start, "itemsPerPage": len(items), "Resources": items})
 	case id == "" && r.Method == http.MethodPost:
@@ -822,31 +929,39 @@ func scimGroups(w http.ResponseWriter, r *http.Request, c *scimClient, id string
 			return
 		}
 		var n int
-		db.QueryRow(`SELECT COUNT(*) FROM scim_groups WHERE client_id=? AND display_name=? COLLATE NOCASE`, c.ID, name).Scan(&n)
+		if err := db.QueryRow(`SELECT COUNT(*) FROM scim_groups WHERE client_id=? AND display_name=? COLLATE NOCASE`, c.ID, name).Scan(&n); err != nil {
+			scimUnavailable(w, "look for the displayName", err)
+			return
+		}
 		if n > 0 {
 			scimError(w, 409, "uniqueness", "A group with this displayName already exists")
 			return
 		}
 		now := nowRFC()
-		g := &scimGroup{ClientID: c.ID, SCIMID: randomUUIDish(), ExternalID: truncateStr(in.ExternalID, 256), DisplayName: name, TeamID: scimTeamFor(r, c, name), Created: now, Updated: now}
-		res, err := db.Exec(`INSERT INTO scim_groups (client_id, scim_id, external_id, display_name, team_id, created_at, updated_at) VALUES (?,?,?,?,?,?,?)`,
-			g.ClientID, g.SCIMID, g.ExternalID, g.DisplayName, g.TeamID, now, now)
-		if err != nil {
-			scimError(w, 500, "", "WRM could not create the group")
-			return
-		}
-		gid, _ := res.LastInsertId()
-		g.ID = int(gid)
+		g := &scimGroup{ClientID: c.ID, SCIMID: randomUUIDish(), ExternalID: truncateStr(in.ExternalID, 256), DisplayName: name, Created: now, Updated: now}
 		var vals []string
 		for _, m := range in.Members {
 			vals = append(vals, m.Value)
 		}
-		scimSetMembers(r, c, g, "add", vals)
-		auditLog(r, 0, "scim.group_created", name, map[string]interface{}{"client": c.Name, "members": len(vals)})
+		if err := scimSetMembers(r, c, g, "add", vals, func(tx *allOrNothing) {
+			g.TeamID = scimTeamFor(tx, r, c, name)
+			g.ID = tx.insert(`INSERT INTO scim_groups (client_id, scim_id, external_id, display_name, team_id, created_at, updated_at) VALUES (?,?,?,?,?,?,?)`,
+				g.ClientID, g.SCIMID, g.ExternalID, g.DisplayName, g.TeamID, now, now)
+			tx.then(func() {
+				auditLog(r, 0, "scim.group_created", name, map[string]interface{}{"client": c.Name, "members": len(vals)})
+			})
+		}); err != nil {
+			logLine("SCIM: create a group: %v", err)
+			scimError(w, 500, "", "WRM could not create the group")
+			return
+		}
 		scimJSON(w, 201, g.resource(r, true))
 	case id != "":
 		g, err := loadSCIMGroup(c.ID, id)
-		if err != nil {
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			scimUnavailable(w, "read a group", err)
+			return
+		} else if err != nil {
 			scimError(w, 404, "", "Group not found")
 			return
 		}
@@ -864,14 +979,21 @@ func scimGroups(w http.ResponseWriter, r *http.Request, c *scimClient, id string
 			if !scimDecode(w, r, &in) {
 				return
 			}
-			scimRenameGroup(r, c, g, in.DisplayName)
-			g.ExternalID = truncateStr(in.ExternalID, 256)
-			db.Exec(`UPDATE scim_groups SET external_id=?, updated_at=? WHERE id=?`, g.ExternalID, nowRFC(), g.ID)
 			var vals []string
 			for _, m := range in.Members {
 				vals = append(vals, m.Value)
 			}
-			scimSetMembers(r, c, g, "replace", vals)
+			g.ExternalID = truncateStr(in.ExternalID, 256)
+			err := scimRenameGroup(r, c, g, in.DisplayName)
+			if err == nil {
+				err = scimSetMembers(r, c, g, "replace", vals, func(tx *allOrNothing) {
+					tx.Exec(`UPDATE scim_groups SET external_id=? WHERE id=?`, g.ExternalID, g.ID)
+				})
+			}
+			if err != nil {
+				scimUnavailable(w, "change a group", err)
+				return
+			}
 			scimJSON(w, 200, g.resource(r, true))
 		case http.MethodPatch:
 			var in struct {
@@ -880,20 +1002,24 @@ func scimGroups(w http.ResponseWriter, r *http.Request, c *scimClient, id string
 			if !scimDecode(w, r, &in) {
 				return
 			}
-			if err := scimPatchGroup(r, c, g, in.Operations); err != nil {
-				scimError(w, 400, "invalidValue", err.Error())
+			err := scimPatchGroup(r, c, g, in.Operations)
+			if bad := (scimInvalid{}); errors.As(err, &bad) {
+				scimError(w, 400, "invalidValue", bad.Error())
 				return
 			}
-			g, _ = loadSCIMGroup(c.ID, id)
+			if err == nil {
+				g, err = loadSCIMGroup(c.ID, id)
+			}
+			if err != nil {
+				scimUnavailable(w, "change a group", err)
+				return
+			}
 			scimJSON(w, 200, g.resource(r, true))
 		case http.MethodDelete:
-			members := scimGroupMembers(g.ID)
-			db.Exec(`DELETE FROM scim_group_members WHERE group_id=?`, g.ID)
-			db.Exec(`DELETE FROM scim_groups WHERE id=?`, g.ID)
-			for _, uid := range members {
-				scimSyncUserMapping(r, c, uid)
+			if err := scimDeleteGroup(r, c, g); err != nil {
+				scimUnavailable(w, "delete a group", err)
+				return
 			}
-			auditLog(r, 0, "scim.group_deleted", g.DisplayName, map[string]string{"client": c.Name})
 			w.WriteHeader(204)
 		default:
 			scimError(w, 405, "", "Method not allowed")
@@ -903,77 +1029,128 @@ func scimGroups(w http.ResponseWriter, r *http.Request, c *scimClient, id string
 	}
 }
 
-func scimGroupMembers(groupID int) []int {
-	var out []int
-	rows, err := db.Query(`SELECT user_id FROM scim_group_members WHERE group_id=?`, groupID)
-	if err != nil {
-		return nil
+// scimBatch is how many accounts one transaction maps. A group can have thousands of members, and
+// nobody else can write while a transaction runs.
+const scimBatch = 200
+
+// scimEach changes accounts in batches; first runs in the first of them (nil: nothing). A batch is
+// stored with the roles and teams that follow from it, or not at all. After an error the identity
+// provider sends the request again, and it goes on where it stopped.
+func scimEach(c *scimClient, users []int, first func(*allOrNothing), change func(tx *allOrNothing, userID int)) error {
+	sort.Ints(users) // one order, so that two requests never wait for each other
+	for done := false; !done; first = nil {
+		part := users[:min(len(users), scimBatch)]
+		users = users[len(part):]
+		done = len(users) == 0
+		if err := inTx(func(tx *allOrNothing) {
+			tx.Exec(`UPDATE scim_clients SET name=name WHERE id=?`, c.ID) // a write first (inTx)
+			if first != nil {
+				first(tx)
+			}
+			for _, uid := range part {
+				change(tx, uid)
+			}
+		}); err != nil {
+			return err
+		}
 	}
-	defer rows.Close()
-	for rows.Next() {
-		var id int
-		rows.Scan(&id)
-		out = append(out, id)
-	}
-	return out
+	return nil
 }
 
-func scimRenameGroup(r *http.Request, c *scimClient, g *scimGroup, name string) {
+func scimRenameGroup(r *http.Request, c *scimClient, g *scimGroup, name string) error {
 	name = truncateStr(strings.TrimSpace(name), 60)
 	if name == "" || name == g.DisplayName {
-		return
+		return nil
 	}
-	old := g.DisplayName
-	g.DisplayName, g.TeamID = name, scimTeamFor(r, c, name)
-	db.Exec(`UPDATE scim_groups SET display_name=?, team_id=?, updated_at=? WHERE id=?`, g.DisplayName, g.TeamID, nowRFC(), g.ID)
-	for _, uid := range scimGroupMembers(g.ID) {
-		scimSyncUserMapping(r, c, uid)
+	members, err := readIDs(db, `SELECT user_id FROM scim_group_members WHERE group_id=?`, g.ID)
+	if err != nil {
+		return err
 	}
-	auditLog(r, 0, "scim.group_renamed", name, map[string]string{"client": c.Name, "from": old})
+	// The group gets its name last: until then a repeated request sees that it is not done.
+	next := *g
+	next.DisplayName = name
+	if err := scimEach(c, members, func(tx *allOrNothing) { next.TeamID = scimTeamFor(tx, r, c, name) },
+		func(tx *allOrNothing, uid int) { scimSyncUserMapping(tx, r, c, uid, &next) }); err != nil {
+		return err
+	}
+	if _, err := db.Exec(`UPDATE scim_groups SET display_name=?, team_id=?, updated_at=? WHERE id=?`, next.DisplayName, next.TeamID, nowRFC(), g.ID); err != nil {
+		return err
+	}
+	auditLog(r, 0, "scim.group_renamed", name, map[string]string{"client": c.Name, "from": g.DisplayName})
+	*g = next
+	return nil
 }
 
-// scimSetMembers adds, removes or replaces group members (SCIM user ids of this client).
-func scimSetMembers(r *http.Request, c *scimClient, g *scimGroup, kind string, scimIDs []string) {
+// scimSetMembers adds, removes or replaces group members (SCIM user ids of this client). first is
+// what the request changes besides (scimEach).
+func scimSetMembers(r *http.Request, c *scimClient, g *scimGroup, kind string, scimIDs []string, first func(*allOrNothing)) error {
 	if len(scimIDs) > scimMaxGroupMembers {
 		scimIDs = scimIDs[:scimMaxGroupMembers]
 	}
 	want := map[int]bool{}
 	for _, sid := range scimIDs {
 		var uid int
-		if db.QueryRow(`SELECT user_id FROM scim_users WHERE client_id=? AND scim_id=? AND deleted=0`, c.ID, strings.TrimSpace(sid)).Scan(&uid) == nil {
+		err := db.QueryRow(`SELECT user_id FROM scim_users WHERE client_id=? AND scim_id=? AND deleted=0`, c.ID, strings.TrimSpace(sid)).Scan(&uid)
+		if noRow(err) != nil {
+			return err
+		}
+		if err == nil {
 			want[uid] = true
 		}
 	}
-	touched := map[int]bool{}
-	switch kind {
-	case "replace":
-		for _, uid := range scimGroupMembers(g.ID) {
-			if !want[uid] {
-				db.Exec(`DELETE FROM scim_group_members WHERE group_id=? AND user_id=?`, g.ID, uid)
-				touched[uid] = true
-			}
-		}
-		fallthrough
-	case "add":
-		for uid := range want {
-			if res, err := db.Exec(`INSERT OR IGNORE INTO scim_group_members (group_id, user_id) VALUES (?,?)`, g.ID, uid); err == nil {
-				if n, _ := res.RowsAffected(); n > 0 {
-					touched[uid] = true
-				}
-			}
-		}
-	case "remove":
-		for uid := range want {
-			db.Exec(`DELETE FROM scim_group_members WHERE group_id=? AND user_id=?`, g.ID, uid)
-			touched[uid] = true
+	members, err := readIDs(db, `SELECT user_id FROM scim_group_members WHERE group_id=?`, g.ID)
+	if err != nil {
+		return err
+	}
+	var users []int
+	member := idSet(members)
+	for uid := range want {
+		if kind == "remove" || !member[uid] {
+			users = append(users, uid)
 		}
 	}
-	for uid := range touched {
-		scimSyncUserMapping(r, c, uid)
+	for uid := range member {
+		if kind == "replace" && !want[uid] {
+			users = append(users, uid)
+		}
 	}
-	if len(touched) > 0 {
-		db.Exec(`UPDATE scim_groups SET updated_at=? WHERE id=?`, nowRFC(), g.ID)
+	if len(users) == 0 && first == nil {
+		return nil
 	}
+	return scimEach(c, users, func(tx *allOrNothing) {
+		if first != nil {
+			first(tx)
+		}
+		tx.Exec(`UPDATE scim_groups SET updated_at=? WHERE id=?`, nowRFC(), g.ID)
+	}, func(tx *allOrNothing, uid int) {
+		if kind != "remove" && want[uid] {
+			tx.Exec(`INSERT OR IGNORE INTO scim_group_members (group_id, user_id) VALUES (?,?)`, g.ID, uid)
+		} else {
+			tx.Exec(`DELETE FROM scim_group_members WHERE group_id=? AND user_id=?`, g.ID, uid)
+		}
+		scimSyncUserMapping(tx, r, c, uid, nil)
+	})
+}
+
+func scimDeleteGroup(r *http.Request, c *scimClient, g *scimGroup) error {
+	members, err := readIDs(db, `SELECT user_id FROM scim_group_members WHERE group_id=?`, g.ID)
+	if err != nil {
+		return err
+	}
+	if err := scimEach(c, members, nil, func(tx *allOrNothing, uid int) {
+		tx.Exec(`DELETE FROM scim_group_members WHERE group_id=? AND user_id=?`, g.ID, uid)
+		scimSyncUserMapping(tx, r, c, uid, nil)
+	}); err != nil {
+		return err
+	}
+	return inTx(func(tx *allOrNothing) {
+		added := tx.ids(`DELETE FROM scim_group_members WHERE group_id=? RETURNING user_id`, g.ID) // in the meantime
+		tx.Exec(`DELETE FROM scim_groups WHERE id=?`, g.ID)
+		for _, uid := range added {
+			scimSyncUserMapping(tx, r, c, uid, nil)
+		}
+		tx.then(func() { auditLog(r, 0, "scim.group_deleted", g.DisplayName, map[string]string{"client": c.Name}) })
+	})
 }
 
 func scimMemberValues(v interface{}) []string {
@@ -991,47 +1168,56 @@ func scimMemberValues(v interface{}) []string {
 	return out
 }
 
+// scimInvalid is an error in the request, not in WRM.
+type scimInvalid struct{ error }
+
 func scimPatchGroup(r *http.Request, c *scimClient, g *scimGroup, ops []scimOp) error {
+	externalID := func(v interface{}) error {
+		_, err := db.Exec(`UPDATE scim_groups SET external_id=? WHERE id=?`, truncateStr(scimStr(v), 256), g.ID)
+		return err
+	}
 	for _, op := range ops {
 		kind := strings.ToLower(op.Op)
 		path := strings.TrimPrefix(op.Path, scimSchemaGroup+":")
 		lp := strings.ToLower(path)
+		var err error
 		switch {
 		case kind != "add" && kind != "replace" && kind != "remove":
-			return fmt.Errorf("unknown PATCH op %q", op.Op)
+			return scimInvalid{fmt.Errorf("unknown PATCH op %q", op.Op)}
 		case lp == "":
 			m, ok := op.Value.(map[string]interface{})
 			if !ok {
-				return errors.New("a PATCH operation without path needs an object value")
+				return scimInvalid{errors.New("a PATCH operation without path needs an object value")}
 			}
 			if dn := scimStr(m["displayName"]); dn != "" {
-				scimRenameGroup(r, c, g, dn)
+				err = scimRenameGroup(r, c, g, dn)
 			}
-			if ext, ok := m["externalId"]; ok {
-				db.Exec(`UPDATE scim_groups SET external_id=? WHERE id=?`, truncateStr(scimStr(ext), 256), g.ID)
+			if ext, ok := m["externalId"]; ok && err == nil {
+				err = externalID(ext)
 			}
-			if mem, ok := m["members"]; ok {
-				scimSetMembers(r, c, g, kind, scimMemberValues(mem))
+			if mem, ok := m["members"]; ok && err == nil {
+				err = scimSetMembers(r, c, g, kind, scimMemberValues(mem), nil)
 			}
 		case lp == "displayname":
-			scimRenameGroup(r, c, g, scimStr(op.Value))
+			err = scimRenameGroup(r, c, g, scimStr(op.Value))
 		case lp == "externalid":
-			db.Exec(`UPDATE scim_groups SET external_id=? WHERE id=?`, truncateStr(scimStr(op.Value), 256), g.ID)
+			err = externalID(op.Value)
+		case lp == "members" && kind == "remove" && op.Value == nil:
+			err = scimSetMembers(r, c, g, "replace", nil, nil)
 		case lp == "members":
-			if kind == "remove" && op.Value == nil {
-				scimSetMembers(r, c, g, "replace", nil)
-				continue
-			}
-			scimSetMembers(r, c, g, kind, scimMemberValues(op.Value))
+			err = scimSetMembers(r, c, g, kind, scimMemberValues(op.Value), nil)
 		case strings.HasPrefix(lp, "members[") && kind == "remove":
 			// members[value eq "id"]
-			_, val, err := scimFilter(strings.TrimSuffix(path[len("members["):], "]"))
-			if err != nil {
-				return err
+			_, val, ferr := scimFilter(strings.TrimSuffix(path[len("members["):], "]"))
+			if ferr != nil {
+				return scimInvalid{ferr}
 			}
-			scimSetMembers(r, c, g, "remove", []string{val})
+			err = scimSetMembers(r, c, g, "remove", []string{val}, nil)
 		default:
 			// Other attributes are accepted and ignored.
+		}
+		if err != nil {
+			return err
 		}
 	}
 	return nil
@@ -1041,7 +1227,7 @@ func scimPatchGroup(r *http.Request, c *scimClient, g *scimGroup, ops []scimOp) 
 
 // scimUserForOIDC finds a provisioned account whose externalId is the directory ID in an
 // ID token (Entra oid, or sub), so its first directory sign-in links to it.
-func scimUserForOIDC(c oidcClaims) int {
+func scimUserForOIDC(c oidcClaims) (int, error) {
 	var ids []string
 	if oid := c.str("oid"); oid != "" {
 		ids = append(ids, oid)
@@ -1051,12 +1237,15 @@ func scimUserForOIDC(c oidcClaims) int {
 	}
 	for _, v := range ids {
 		var uid int
-		if db.QueryRow(`SELECT user_id FROM scim_users WHERE external_id=? COLLATE NOCASE AND deleted=0 AND active=1
-			AND user_id NOT IN (SELECT user_id FROM user_identities) ORDER BY user_id LIMIT 1`, v).Scan(&uid) == nil {
-			return uid
+		err := db.QueryRow(`SELECT user_id FROM scim_users WHERE external_id=? COLLATE NOCASE AND deleted=0 AND active=1
+			AND user_id NOT IN (SELECT user_id FROM user_identities) ORDER BY user_id LIMIT 1`, v).Scan(&uid)
+		if err == nil {
+			return uid, nil
+		} else if !errors.Is(err, sql.ErrNoRows) {
+			return 0, err
 		}
 	}
-	return 0
+	return 0, nil
 }
 
 // ─── admin API ───────────────────────────────────────
@@ -1161,20 +1350,17 @@ func apiAdminSCIMHandler(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			rj, _ := json.Marshal(rules)
-			db.Exec(`UPDATE scim_clients SET rules=? WHERE id=?`, string(rj), id)
 			c := &scimClient{ID: id, Name: scimClientName(id), Rules: rules}
-			rows, err := db.Query(`SELECT user_id FROM scim_users WHERE client_id=? AND deleted=0`, id)
-			var uids []int
+			users, err := readIDs(db, `SELECT user_id FROM scim_users WHERE client_id=? AND deleted=0`, id)
 			if err == nil {
-				for rows.Next() {
-					var uid int
-					rows.Scan(&uid)
-					uids = append(uids, uid)
-				}
-				rows.Close()
+				err = scimEach(c, users, nil, func(tx *allOrNothing, uid int) { scimSyncUserMapping(tx, r, c, uid, nil) })
 			}
-			for _, uid := range uids {
-				scimSyncUserMapping(r, c, uid)
+			if err == nil {
+				_, err = db.Exec(`UPDATE scim_clients SET rules=? WHERE id=?`, string(rj), id)
+			}
+			if err != nil {
+				notStored(w, "change the rules of a SCIM client", "Some accounts may already have the role of the new rules.", err)
+				return
 			}
 		}
 		auditLog(r, adminID, "scim.client_updated", scimClientName(id), map[string]int{"scim_client": id})
@@ -1211,7 +1397,7 @@ func scimClientList() []map[string]interface{} {
 	out := []map[string]interface{}{}
 	rows, err := db.Query(`SELECT c.id, c.name, c.rules, c.created_at, c.last_used_at, c.last_ip, c.revoked_at,
 		(SELECT COUNT(*) FROM scim_users u WHERE u.client_id=c.id AND u.deleted=0), (SELECT COUNT(*) FROM scim_groups g WHERE g.client_id=c.id)
-		FROM scim_clients c ORDER BY c.name`)
+		FROM scim_clients c ORDER BY c.name COLLATE NOCASE`)
 	if err != nil {
 		return out
 	}

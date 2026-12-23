@@ -125,16 +125,19 @@ func sshHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	route := jumpPath(c)
 	touchQuick(c.ID)
-	ta = startTerminalSession(r, acc, c)
+	if ta, err = startTerminalSession(r, acc, c); err != nil {
+		fail(err.Error() + ".")
+		return
+	}
 	c = acc.withConnection(c, "t"+strconv.FormatInt(ta.ID, 10))
 	if route != "" {
-		db.Exec(`UPDATE terminal_sessions SET jump_path=? WHERE id=?`, route, ta.ID)
+		ta.setState(`jump_path=?`, route)
 	}
 	if kind := map[string]string{"bmc": "console", "sol": "sol"}[console]; kind != "" || serial {
 		if serial {
 			kind = "serial"
 		}
-		db.Exec(`UPDATE terminal_sessions SET protocol=? WHERE id=?`, kind, ta.ID)
+		ta.setState(`protocol=?`, kind)
 	}
 
 	// The browser tells us its real size in the URL, so the PTY is correct from the very

@@ -82,7 +82,14 @@ func collectDoctorChecksFor(inServer bool) []doctorCheck {
 
 	dbExists := false
 	var roDB *sql.DB
-	if st, err := os.Stat(dbPath); err != nil {
+	if databaseURL() != "" {
+		var c doctorCheck
+		if c, roDB = doctorPostgres(); roDB != nil {
+			dbExists = true
+			defer roDB.Close()
+		}
+		out = append(out, c)
+	} else if st, err := os.Stat(dbPath); err != nil {
 		out = append(out, check("database", "warn", dbPath+" has not been created yet", "Start WRM once; the database is created on first start"))
 	} else {
 		dbExists = true

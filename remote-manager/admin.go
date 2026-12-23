@@ -135,10 +135,7 @@ func apiAdminStatusHandler(w http.ResponseWriter, r *http.Request) {
 	db.QueryRow(`SELECT COUNT(*), COALESCE(SUM(is_admin),0), COALESCE(SUM(totp_enabled),0) FROM users WHERE disabled=0`).Scan(&users, &admins, &with2FA)
 	db.QueryRow(`SELECT COUNT(*) FROM share_links`).Scan(&shares)
 	db.QueryRow(`SELECT COUNT(*) FROM connections`).Scan(&conns)
-	var dbSize int64
-	if st, err := os.Stat(resolveDBPath()); err == nil {
-		dbSize = st.Size()
-	}
+	dbSize := databaseSize()
 	warnings := []string{}
 	if !isHTTPS(r) && !strings.HasPrefix(hostOnly(r.Host), "127.") && hostOnly(r.Host) != "localhost" {
 		warnings = append(warnings, "no_https")
@@ -164,7 +161,7 @@ func apiAdminStatusHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	jsonOK(w, map[string]interface{}{
 		"version": AppVersion, "go": runtime.Version(), "os": runtime.GOOS + "/" + runtime.GOARCH,
-		"uptime_s": int(time.Since(startedAt).Seconds()), "db_path": resolveDBPath(), "db_size": dbSize,
+		"uptime_s": int(time.Since(startedAt).Seconds()), "db_path": databaseName(), "db_size": dbSize,
 		"encryption_key": encryptionKeySource, "https": isHTTPS(r), "trust_proxy": trustProxy, "trusted_proxies": len(trustedProxyNets),
 		"users": users, "admins": admins, "users_2fa": with2FA, "shares": shares, "connections": conns,
 		"terminals": tl, "rooms": roomsSummary(), "turn": turnStatus(), "warnings": warnings, "security_level": securityLevel(),

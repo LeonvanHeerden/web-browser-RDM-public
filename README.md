@@ -13,12 +13,16 @@
 
 Manage **SSH terminals, SFTP / FTP / FTPS files and RDP / VNC desktops**, Git service comparison and deployment, jump hosts, proxies, tunnels, BMC and serial consoles, keys and credentials, inventory imports, server-to-server transfers, notifications and collaboration with voice. AI tools can inspect logs and services, diagnose problems, run permitted commands and propose file changes with read-only, approval or limited automatic modes. WRM also provides sharing roles, 2FA, audit logs and session recordings. Run WRM as one self-hosted binary, a Docker container or a Linux AppImage.
 
-**Current version: v14.55.0** · [Download](https://github.com/vedranius/web-browser-RDM-public/releases/latest) · [Release notes](RELEASE_NOTES.md) · [Changelog](CHANGELOG.md) · [Wiki](https://github.com/vedranius/web-browser-RDM-public/wiki) · [Security](SECURITY.md) · [Architecture](ARCHITECTURE.md) · [For organisations](docs/WRM-FOR-ORGANISATIONS.md)
+**Current version: v14.56.0** · [Download](https://github.com/vedranius/web-browser-RDM-public/releases/latest) · [Release notes](RELEASE_NOTES.md) · [Changelog](CHANGELOG.md) · [Wiki](https://github.com/vedranius/web-browser-RDM-public/wiki) · [Security](SECURITY.md) · [Architecture](ARCHITECTURE.md) · [For organisations](docs/WRM-FOR-ORGANISATIONS.md)
 
 <p align="center">
   <a href="docs/video/wrm-pro-overview.mp4"><img src="docs/video/wrm-pro-overview.jpg" alt="WRM PRO overview video (1:45): terminals, files, monitoring, logs, chains, security, keys and themes" width="720"></a>
   <br><sub>▶ <a href="docs/video/wrm-pro-overview.mp4">Watch the 1:45 overview</a>, recorded in a simulated demo installation with invented servers and data. Music is original and generated for this video.</sub>
 </p>
+
+## What's new in v14.56.0
+
+**Optional PostgreSQL (access platform plan A5a).** With `DB_URL` WRM keeps its data in a PostgreSQL database (14 or newer) instead of the SQLite file, for example a managed one with point-in-time recovery. `wrm -migrate-to-postgres` moves an existing installation in one transaction and compares every table and the audit log; `wrm -export-db` goes back. WRM connects only over TLS with a checked certificate, and the Security page checks the connection and the rights of the database account. Protected backups work the same way. SQLite stays the default, and WRM still runs on one server at a time. Read [docs/POSTGRESQL.md](docs/POSTGRESQL.md) first.
 
 ## What's new in v14.55.0
 
@@ -35,10 +39,6 @@ Manage **SSH terminals, SFTP / FTP / FTPS files and RDP / VNC desktops**, Git se
 ## What's new in v14.52.0
 
 **The encryption key outside the server (access platform plan A3b).** With `WRM_KEYSTORE` the key for stored passwords and private keys is wrapped by HashiCorp Vault, Azure Key Vault or AWS KMS and unwrapped into memory only when WRM starts; move an installation with `wrm -keystore-wrap`. `wrm -rotate-encryption-key` replaces the key and encrypts every stored secret again, with or without a key store, and the audit log stays verifiable. Protected backups carry the wrapped key. Off until you configure it; the help article *Key store and encryption key* has the steps and policies.
-
-## What's new in v14.51.0
-
-**Device trust (access platform plan A4).** An OpenID Connect provider has a new option **Accept only these values**: the token must carry one of the listed authentication contexts, and a second factor alone is no longer enough. With Microsoft Entra, a Conditional Access policy on that context can require a compliant device, so only managed devices sign in to WRM. If you already use an authentication context for this, turn the option on. The security posture page shows `device_trust` (a hint on Home and Business, a warning on Enterprise), and the help article *Device trust* has the Entra steps and the alternative with a zero-trust proxy.
 
 ## 📜 License: free for personal use and as a work tool in companies
 
@@ -187,7 +187,7 @@ WRM is a **single executable** with a built-in web server and a built-in web app
 - **Live collaboration**: chat with history, file exchange, **voice calls** (like Discord/Jitsi), terminal sharing with snapshots, remote keyboard control on request, raised hands and moderation.
 - **Enterprise security**: two-factor authentication, closed registration, admin-managed accounts, password & session policies, account lockout, audit log (with CSV export and SIEM-friendly log lines), SSH host-key verification, encrypted secrets, CSRF protection and strict security headers.
 
-Everything is stored in one local **SQLite** file. There is no external database, no Docker requirement, no CDN and no cloud account: the binary also serves all scripts and fonts, so WRM works in closed networks.
+Everything is stored in one local **SQLite** file ([PostgreSQL](#postgresql) is optional). There is no external database to run, no Docker requirement, no CDN and no cloud account: the binary also serves all scripts and fonts, so WRM works in closed networks.
 
 **Supported platforms (prebuilt binaries):** Linux (x86-64, arm64, ARMv7/Raspberry Pi, ARMv6, 32-bit), Windows (x86-64, arm64), macOS (Intel, Apple Silicon, Universal), Android arm64 (Termux), FreeBSD (x86-64, arm64), OpenBSD (x86-64).
 
@@ -202,7 +202,7 @@ A short, fair comparison with tools sysadmins often use for the same job. It is 
 | **Licence / price** | free for personal use and internal company use (source available) | commercial, free edition | free, open source (GPL) | free Home edition, paid Professional | commercial, free with a connection limit | free tier, paid plans |
 | **Runs on** | a server or PC you choose; used from any browser (Windows, macOS, Linux, tablet, phone) | Windows, macOS, Linux, iOS, Android apps | Windows | Windows | Windows (TS), macOS (TSX), iOS, Android | Windows, macOS, Linux, iOS, Android |
 | **Nothing to install on the client** | ✅ browser only | ❌ app | ❌ app | ❌ app (portable exe) | ❌ app | ❌ app |
-| **Self-hosted team server** | ✅ one executable with SQLite | ✅ with Devolutions Server (separate product) | ⚠️ shared SQL Server database | ❌ | ⚠️ shared documents, Royal Server (separate product) | ❌ vendor cloud sync |
+| **Self-hosted team server** | ✅ one executable with SQLite, PostgreSQL optional | ✅ with Devolutions Server (separate product) | ⚠️ shared SQL Server database | ❌ | ⚠️ shared documents, Royal Server (separate product) | ❌ vendor cloud sync |
 | **SSH terminal** | ✅ | ✅ | ✅ (PuTTY) | ✅ | ✅ | ✅ |
 | **RDP and VNC** | ✅ in the browser | ✅ | ✅ | ✅ | ✅ | ❌ |
 | **SFTP file manager** | ✅ also FTP/FTPS, server-to-server copy | ✅ | ⚠️ basic transfer dialog | ✅ | ✅ | ✅ |
@@ -379,7 +379,7 @@ Left sidebar ("PRO MANAGER"):
   - **🔌 Test connection** logs in once and shows the result, latency and — for a new server — its host key fingerprint.
 - **Secrets stay on the server unless the owner asks for them.** Passwords and private keys are write-only in the form: the edit dialog shows “saved and encrypted — leave empty to keep it”, with an option to remove the saved secret. *Duplicate* copies the connection on the server. **A saved password stays with its address:** giving the connection another host, port, protocol, jump host, proxy or RD Gateway asks for your WRM password (the step-up dialog, also with `require_step_up` off) or for the saved password again; names, tags and everything else that keeps the address never ask. The same holds for saved proxy and BMC passwords, tokens of Git sources, feeds and pipelines, and vault passwords, unless their host list names the new address and every hop to it.
 - **👁 Show saved login** (in *Edit connection*, or the 👁 in an empty password field) shows what the connection logs in with: its password or private key, the vault credential's user name and password (only for credentials you own), the key store key or the Bitwarden SSH key, or the path of a key file on the WRM server. You confirm with your WRM password; a domain (LDAP / Active Directory) account confirms with its directory password, and an account that only signs in through an identity provider confirms there (step-up). With *Confirm dangerous actions (step-up)* on, the 2FA code is asked as well. Every reveal is in the audit log (`connection.secret_revealed`, failed attempts `connection.secret_denied`), raises the *secret revealed* alert when it is on, counts towards the sign-in rate limit, and follows the *Allow export of passwords & keys* policy (`allow_secret_export`; administrators always can).
-- **Host key verification:** the first connection to a server remembers its SSH host key (and, for FTPS and RDP, the certificate if it is not signed by a CA that the WRM machine trusts). A **changed key is refused** with a clear warning and both fingerprints; the owner of the connection (or an administrator) can accept the new key after checking it, and confirms with the WRM password. Policy: *trust on first use* (default), *strict* (new hosts must be approved) or *off*. A key that WRM first sees through a jump host or proxy an ordinary user chose counts only for the connections of that user; keys seen directly or through an administrator's proxy count for everybody.
+- **Host key verification:** the first connection to a server remembers its SSH host key (and, for FTPS and RDP, the certificate if it is not signed by a CA that the WRM machine trusts). A **changed key is refused** with a clear warning and both fingerprints; the owner of the connection (or an administrator) can accept the new key after checking it, and confirms with the WRM password. Policy: *trust on first use* (default), *strict* (new hosts must be approved) or *off*. A key that WRM first sees through a jump host or proxy an ordinary user chose counts only for the connections of that user; keys seen directly or through an administrator's proxy count for everybody. When the known key cannot be read, or a new one cannot be stored, WRM does not sign in to the server.
 - **Double-click** a connection to open it: SSH opens a terminal; SFTP/FTP/FTPS open the file manager. On touch devices a single tap opens it.
 - **Right-click** a connection: *Open as Terminal / File Manager* (in a new or an existing window), *Tunnels*, *Start / Stop all tunnels*, *Add tunnel…*, *Network tools from this server…*, *Who has access (authorized_keys)…*, *Deploy SSH key…*, *Notes & runbook*, *Check ports of this host*, *Edit*, *Duplicate*, *Rename to the server's hostname*, *Share*, **Copy username**, **Copy password** (after the same confirmation as *Show saved login*; the password is never shown in the notification), **Copy IP address** (or host name), *Delete*. Web interface connections: *Open web interface*.
 - **📁 Folder** creates folders. **Drag** connections onto a folder to move them, or onto *"↓ Drop here"* to move them back to the root. Right-click a folder to *Share* or *Delete* it (its connections move to the root), or **Folder settings…** to rename it and give it a **default jump host** and a **default proxy**: its connections — also new ones and the ones moved into it — use them unless they choose their own (⤳ after the folder name). Export and import keep the defaults.
@@ -1884,6 +1884,16 @@ Session recordings and addon files can live encrypted in an S3 storage instead o
 - **Before you install an older version of WRM**, move the files back; it cannot read the storage.
 - It is a base for running WRM on several servers later. For now WRM runs on one.
 
+### PostgreSQL
+
+WRM can keep its data in a PostgreSQL database (14 or newer) instead of a SQLite file, for example a managed one with point-in-time recovery. Off by default, and SQLite stays the right choice for most installations. The full guide, with the database account, TLS, moving and backups, is [WRM on PostgreSQL](docs/POSTGRESQL.md).
+
+- **Turn it on** with `DB_URL=postgres://wrm@db.example.com:5432/wrm` and `DB_PASSWORD_FILE`. WRM connects only over TLS with a checked certificate, or through a Unix socket.
+- **Move an existing installation** with WRM stopped: `wrm -migrate-to-postgres`. It copies everything in one transaction and compares a checksum of every table and the audit log; the SQLite file is not changed. `wrm -export-db FILE` goes the other way.
+- **[Protected backups](#protected-backups)** work the same: WRM writes a copy of the PostgreSQL database into a SQLite file, encrypts it and stores it with Object Lock.
+- **The Security page** checks the connection and warns when WRM's database account has more rights than it needs.
+- **One WRM server at a time**, as before: a second one on the same database waits and then ends with a message.
+
 ### Encryption key and key store
 
 Stored passwords, private keys and tokens are encrypted with one key. By default it is a file next to the database or in the service's data directory. The full guide is the help article [Key store and encryption key](remote-manager/help/en/key-store.md).
@@ -2015,7 +2025,7 @@ How it behaves:
 | New administrator | `alert_new_admin` | an account was created as, changed to, or synced from a directory as an administrator |
 | Secret revealed | `alert_secret_reveal` | a stored password was shown, a private SSH key or connections with secrets were exported |
 | AI full access | `alert_ai_full_access` | someone approved an AI command that WRM refuses without full access |
-| Audit off | `alert_audit_off` | `audit_enabled` was turned off, or a SIEM destination was turned off or deleted |
+| Audit off | `alert_audit_off` | `audit_enabled` was turned off, or a SIEM destination was turned off or deleted; also when the database did not take audit entries (`security.audit_lost`) |
 | Server password reset | `alert_cli_reset` | `wrm -reset-password` reset a password, was refused, filed a request or got a wrong 2FA code, see [Password reset on the server](#password-reset-on-the-server) |
 
 Security events (`security.*`) are recorded even with `audit_enabled` off.
@@ -2119,7 +2129,10 @@ Medium runtime settings (introduced in v12.4.3b):
 |---|---|---|
 | `PORT` | `8080` | Listening port |
 | `LISTEN_ADDR` | `127.0.0.1:PORT` | Full listen address, e.g. `127.0.0.1:8080` or `0.0.0.0:8080` (overrides `PORT`); set a non-loopback address to accept remote connections. In the personal installation profile the main listener is kept on loopback (same port); use the share listener for sharing |
-| `DB_PATH` | `./remote_manager.db` | SQLite database file |
+| `DB_PATH` | `./remote_manager.db` | SQLite database file. Also with PostgreSQL the encryption key, addons and recordings are kept next to this path. |
+| `DB_URL` | – | `postgres://user@host:5432/database`: use this [PostgreSQL](#postgresql) database instead of the SQLite file. TLS with a checked certificate (`sslmode=verify-full`) is required; `sslrootcert`, `sslcert`, `sslkey` and `pool_max_conns` can be added as parameters. A replica or a connection pool in transaction mode is refused. |
+| `DB_PASSWORD_FILE` | – | File with the password for `DB_URL`; read again for each new connection. |
+| `WRM_DB_INSECURE` | – | `1` = accept a database connection without a checked certificate (a serious finding on the Security page). |
 | `ENCRYPTION_KEY` | – | Your own key for stored secrets (first 32 bytes are used; same derivation as v9). |
 | `ENCRYPTION_KEY_FILE` | – | Read the key from a file (64 hex characters = raw 256-bit key, anything else is hashed). |
 | `ENCRYPTION_KEY_DPAPI` | - | `1` = protect the generated key file with Windows machine-scope DPAPI (only readable on the same computer); plain key files are still read. |
@@ -2353,6 +2366,8 @@ wrm -reset-password USER -reset-2fa  … and turn off two-factor authentication
 wrm -lockdown on|off|status        lockdown: only break-glass administrators can sign in (a running WRM applies it within 5 s)
     -lockdown-reason TEXT          the reason shown on the sign-in page (with -lockdown on)
 wrm -keystore-wrap                 wrap the encryption key with the key store in WRM_KEYSTORE and check it (use -env-file of the service)
+wrm -migrate-to-postgres           with WRM stopped: copy the SQLite database into the empty PostgreSQL database of DB_URL
+wrm -export-db FILE                copy the PostgreSQL database of DB_URL into a new SQLite file
 wrm -rotate-encryption-key         with WRM stopped: a new encryption key for every stored secret (use -env-file of the service)
 wrm -rotation-list                 list every stored secret, its owner and how to replace it, never a value (also with WRM stopped)
     -format json|csv               format of the list (default json)
@@ -3183,6 +3198,7 @@ remote-manager/
   addons.go       addons: install, enable, assets; addons_panel.go: the files of a sandboxed panel; addons_v2.go: manifest v2, personal addons, instances, store, windows, CSP, integrity, permission sheets; addons_http.go: web requests for addons (allowlist, SSRF guard, secrets, approvals, log); addons_lint.go: addon lint and diagnostics; addons_dev.go: wrm -addon-dev and /api/addons/dev; addons_templates.go + addon_templates/: starter templates, wrm-bridge.js, schema, llms.txt
   audit.go        audit log (hash chain, append-only triggers), CSV export, integrity check, retention
   audit_mark.go   signed start and end of the audit log
+  pending_writes.go  audit entries and session records that wait in memory while the database takes no writes
   live_access.go  what is open (terminals, desktops, transfers, tunnels, AI sessions) ends when its access ends
   netguard.go     which addresses remote desktops, network tools and addons may reach
   remote_files.go  deleting, replacing and listing files on servers safely
@@ -3208,6 +3224,8 @@ remote-manager/
   ldap_proto.go   LDAPv3 client: BER, LDAPS and StartTLS, bind, paged search, filter compiler
   scim.go         SCIM 2.0 provisioning: Users, Groups, tokens, groups as teams, admin API
   directory.go    endUserAccess: what ends when an account is stopped by any route
+  db_unknown.go   transactions and answers for when the database does not answer
+  pg_*.go         optional PostgreSQL: opening and TLS rules, SQL translation, driver, move/export, instance lock and checks
   keystore.go, keystore_providers.go  the encryption key wrapped by Vault, Azure Key Vault or AWS KMS
   keyrotation.go  a new encryption key for every stored secret; interrupted rotations
   rotation_list.go  the list of every stored secret for the time after an incident, without values
@@ -3317,6 +3335,7 @@ remote-manager/
   v1454_review_access_test.go    access rules for the BMC, other spellings and new names of a server, tunnel proxies by whoever connects, "always" tunnels, grants for one tag or folder, rules read once per round and import
   v1454_review_access_secrets_test.go  a proven host key before a saved password takes another route, confirmations counted per session, status checks through a proxy, directory confirmations without a sign-in time, vault passwords in installed files, failed deletions
   v1451_device_trust_test.go    device trust: posture states, authorization request for Entra and other providers, sign-in without the required context refused
+  v1456_driver_test.go           PostgreSQL driver and start: large results and nested queries, a server that falls silent or resets, own old instance lock, a start during a backup, export that only reads, pooler modes, replica, long index texts
   v1455_file_storage_test.go     file storage: encryption against every kind of change, large files with little memory, crash at every step, outage, key rotation, addons on a second server, moves both ways, access
   v1452_keystore_test.go         key store (fake Vault, Azure, AWS), fail closed, key rotation with interruptions, audit chain across rotations
   v1452_keystore_backup_test.go  protected backups with a key store and after a rotation
@@ -3392,6 +3411,7 @@ remote-manager/
   v1447_jit_test.go      just-in-time access: settings defaults and migration on an old database, rules by connection/folder/tag/owner, request/approve/deny/cancel/revoke/step-up lifecycle, no self-approval, expiry and revoke closing only sessions opened under the grant, break-glass audit/alert, lockdown refusal, 10-minute warning notification and production posture check
   v1454_jit_test.go      just-in-time access protects the server for everybody a rule covers: copies, quick connections, jump hosts, tunnels, known host keys, edits by owners and share members, exports, vault, keys, rotation, vault passwords sent elsewhere, chains, Git environments, inventory updates; the strictest rule wins; closed when the rules cannot be read
   v1454_jit_secrets_test.go  where secrets may go: a shared password on every proxy, jump host, folder default, tunnel, BMC and RD Gateway of the route, saved passwords and tokens after a change of address (also by an import or a share member), host keys seen on a user's own route, names in saved sessions
+  v1456_policies_test.go  a database that does not answer: backup target, file storage, server secret, security level, Git catalog, AI policy, route and options, access rules and lists are never guessed; sessions that cannot be recorded are refused; audit entries wait in order
   ../tools/test-access-requests.js  JIT UI helpers (request dialog, approvals inbox, countdown, break-glass reason scoping) in Node
   review_fixes_test.go  FTP with EPSV through a proxy (fake FTP server), another user's tunnel refused as a proxy, folder defaults (own WRM tunnel, loops refused, PUT keeps choices), per-user status keys, notification fixes (recipient injection, mentions, reminders, AUTH LOGIN)
   notify_test.go       notification channels against fake HTTP endpoints and a fake SMTP server, digests, rate limit, quiet hours, status and rotation events
@@ -3400,6 +3420,7 @@ remote-manager/
   releasesign_test.go  release signatures: round trip, tampering, wrong key or file, WRM context, key parsing, the command-line tools, self-update refusing unsigned or wrongly signed releases
   v138_ai_sessions_test.go  AI sessions view (own sessions only, filters, search, save, export, retention), personal AI settings, continuing an MCP session; MCP approvals given later run at once (and with repeat) and are checked again before they run, Deny in the app is final
   v12625_test.go       LDAP and SCIM against a fake LDAP server (LDAPS, StartTLS, AD nested groups, paging): protocol pieces and filter escaping, sign-in and mapping, refused accounts, the regular check ending access, linking, stored passwords not sent to a changed address, SCIM users, groups, PATCH and deprovisioning, the SCIM account linked on the first OIDC sign-in, disabling ends everything
+  v1456_accounts_test.go  a database that does not answer: revocations, SCIM, lockdown, host keys, directory accounts, sign-in rules, shares, mail links and settings at start, with every statement failing in turn
   v12626_test.go       lockdown (sessions, sign-in, AI, shares, CLI state, break-glass only), Stop user and what it ends, every alert rule and its settings, SIEM delivery to fake Splunk, Elastic, Sentinel (with a fake Entra token endpoint) and HTTPS collectors over TLS, syslog over TLS (RFC 5424 framing, structured data), the JSON lines file, catching up after an outage, action filters and the stored secret not sent to a changed address
   v12624_test.go       directory sign-in against a fake identity provider: ID token checks (RS256/ES256, nonce, audience, expiry, alg none/HS256, key rotation), accounts from rules, role and team sync, refusals, browser binding and replay of the callback, MFA, local 2FA after a directory sign-in, revalidation (refused refresh, removed from the group, no refresh token), password sign-in limited to break-glass, linking, step-up and test sign-in, admin API
   v12623_test.go       roles and teams: who-policy values, auditor read-only and refused connections, step-up, break-glass networks and notifications, teams in shares, handover on delete

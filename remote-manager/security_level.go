@@ -175,19 +175,23 @@ type securityDeviation struct {
 }
 
 func securityDeviations() map[string]securityDeviation {
-	out := map[string]securityDeviation{}
-	rows, err := db.Query(`SELECT key, value, required, level, note, user_id, username, created_at FROM security_deviations`)
+	out, err := readSecurityDeviations()
 	if err != nil {
-		return out
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var d securityDeviation
-		if rows.Scan(&d.Key, &d.Value, &d.Required, &d.Level, &d.Note, &d.UserID, &d.Username, &d.CreatedAt) == nil {
-			out[d.Key] = d
-		}
+		logLine("security level: the deviations could not be read: %v", err)
 	}
 	return out
+}
+
+// readSecurityDeviations is for what changes a setting because it has no deviation.
+func readSecurityDeviations() (map[string]securityDeviation, error) {
+	out := map[string]securityDeviation{}
+	err := eachRow(`SELECT key, value, required, level, note, user_id, username, created_at FROM security_deviations`, func(sc rowScanner) error {
+		var d securityDeviation
+		err := sc.Scan(&d.Key, &d.Value, &d.Required, &d.Level, &d.Note, &d.UserID, &d.Username, &d.CreatedAt)
+		out[d.Key] = d
+		return err
+	})
+	return out, err
 }
 
 func deviationNote(key string) string {
@@ -208,10 +212,13 @@ func recordDeviation(r *http.Request, userID int, key, note string) {
 	if userID > 0 {
 		username = usernameOf(userID)
 	}
-	db.Exec(`INSERT INTO security_deviations (key, value, required, level, note, user_id, username, created_at) VALUES (?,?,?,?,?,?,?,?)
+	if _, err := db.Exec(`INSERT INTO security_deviations (key, value, required, level, note, user_id, username, created_at) VALUES (?,?,?,?,?,?,?,?)
 		ON CONFLICT(key) DO UPDATE SET value=excluded.value, required=excluded.required, level=excluded.level, note=excluded.note,
 		user_id=excluded.user_id, username=excluded.username, created_at=excluded.created_at`,
-		key, value, need, level, note, userID, username, time.Now().UTC().Format(time.RFC3339))
+		key, value, need, level, note, userID, username, time.Now().UTC().Format(time.RFC3339)); err != nil {
+		logLine("security level: the deviation of %s could not be stored: %v", key, err)
+		return
+	}
 	auditLogAs(r, userID, username, "security.deviation", key, map[string]string{"value": value, "required": need, "level": level, "note": note})
 }
 
@@ -362,10 +369,16 @@ func planLevelChange(level string, r *http.Request, sessionID int) levelPlan {
 }
 
 // enforceSecurityLevel raises every setting below the level that is neither forced by the
-// environment nor kept as a deviation, and removes deviations that no longer apply.
+// environment nor kept as a deviation, and removes deviations that no longer apply. While the
+// deviations cannot be read it changes nothing: a value that an administrator keeps with a reason,
+// for example how WRM may be reached, would be overwritten. The next start does it.
 func enforceSecurityLevel(r *http.Request, userID int, why string) map[string]string {
 	level := securityLevel()
-	devs := securityDeviations()
+	devs, err := readSecurityDeviations()
+	if err != nil {
+		logLine("security level: %s is not enforced now, the deviations could not be read: %v", level, err)
+		return nil
+	}
 	changed := map[string]string{}
 	for _, rule := range levelRules {
 		need, cur := rule.Need[levelIndex(level)], getSetting(rule.Key)
@@ -501,7 +514,7 @@ func apiAdminSecurityHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	sess, err := lookupSession(r)
 	if err != nil {
-		jsonError(w, "Unauthorized", 401)
+		notSignedIn(w, err)
 		return
 	}
 	switch {
@@ -535,6 +548,10 @@ func apiAdminSecurityHandler(w http.ResponseWriter, r *http.Request) {
 		level, ok := validSecurityLevel(in.Level)
 		if !ok {
 			jsonError(w, "Unknown security level (home, business or enterprise)", 400)
+			return
+		}
+		if _, err := readSecurityDeviations(); err != nil {
+			databaseDown(w, "read the deviations from the security level", err)
 			return
 		}
 		plan := planLevelChange(level, r, sess.ID)

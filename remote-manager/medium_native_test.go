@@ -671,7 +671,7 @@ func TestMediumLinksAutoMatch(t *testing.T) {
 	if _, ok := links["app-01"]; ok {
 		t.Fatalf("app-01 has no matching connection: %+v", links)
 	}
-	db.Exec(`INSERT OR REPLACE INTO medium_server_links (user_id, server, conn_id) VALUES (?,?,?)`, uid, "app-01", id)
+	db.Exec(`INSERT INTO medium_server_links (user_id, server, conn_id) VALUES (?,?,?)`, uid, "app-01", id)
 	if l := mdLinks(uid, cfg, mdUserConnections(uid))["app-01"]; l.ConnID != int(id) || l.Auto {
 		t.Fatalf("chosen link: %+v", l)
 	}

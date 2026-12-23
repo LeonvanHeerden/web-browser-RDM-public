@@ -115,16 +115,15 @@ func oidcProviders(enabledOnly bool) []*oidcProvider {
 	return out
 }
 
-func oidcAnyEnabled() bool {
-	var n int
-	db.QueryRow(`SELECT COUNT(*) FROM oidc_providers WHERE enabled=1`).Scan(&n)
-	return n > 0
-}
-
 // localLoginLimited: password sign-in only for break-glass administrators. It takes effect only
 // while a provider is enabled, so nobody is locked out of a WRM without directory sign-in.
-func localLoginLimited() bool {
-	return getSetting("local_login") == "break_glass" && (oidcAnyEnabled() || ldapAnyEnabled())
+func localLoginLimited() (bool, error) {
+	if getSetting("local_login") != "break_glass" {
+		return false, nil
+	}
+	var oidc, ldap int
+	err := db.QueryRow(`SELECT (SELECT COUNT(*) FROM oidc_providers WHERE enabled=1), (SELECT COUNT(*) FROM ldap_directories WHERE enabled=1)`).Scan(&oidc, &ldap)
+	return oidc > 0 || ldap > 0, err
 }
 
 func oidcRedirectURI(p *oidcProvider, r *http.Request) string {
@@ -460,7 +459,7 @@ func loadOIDCIdentity(where string, args ...interface{}) (*oidcIdentity, error) 
 }
 
 // oidcUsername picks a free WRM username for a new directory user.
-func oidcUsername(p *oidcProvider, c oidcClaims) string {
+func oidcUsername(p *oidcProvider, c oidcClaims) (string, error) {
 	claim := p.UsernameClaim
 	if claim == "" {
 		claim = "preferred_username"
@@ -491,86 +490,85 @@ func oidcUsername(p *oidcProvider, c oidcClaims) string {
 	name := base
 	for i := 2; i < 1000; i++ {
 		var n int
-		db.QueryRow(`SELECT COUNT(*) FROM users WHERE username=? COLLATE NOCASE`, name).Scan(&n)
+		if err := db.QueryRow(`SELECT COUNT(*) FROM users WHERE username=? COLLATE NOCASE`, name).Scan(&n); err != nil {
+			return "", err
+		}
 		if n == 0 {
-			return name
+			return name, nil
 		}
 		name = fmt.Sprintf("%s-%d", base, i)
 	}
-	return base + "-" + randomToken(4)
-}
-
-// oidcApplyMapping sets the role and the SSO team memberships of a directory user.
-func oidcApplyMapping(r *http.Request, userID int, m oidcMapResult) {
-	directoryApplyMapping(r, userID, m, "oidc")
+	return base + "-" + randomToken(4), nil
 }
 
 // directoryApplyMapping sets the role and the team memberships that come from one source
 // (oidc, ldap or scim). Hand-added memberships and other sources stay as they are.
-func directoryApplyMapping(r *http.Request, userID int, m oidcMapResult, source string) {
-	u, err := loadUser("id=?", userID)
+func directoryApplyMapping(r *http.Request, userID int, m oidcMapResult, source string) error {
+	return inTx(func(tx *allOrNothing) { directoryStoreMapping(tx, r, userID, m, source) })
+}
+
+func directoryStoreMapping(tx *allOrNothing, r *http.Request, userID int, m oidcMapResult, source string) {
+	tx.Exec(`UPDATE users SET role=role WHERE id=?`, userID) // one mapping of an account at a time
+	if tx.err != nil {
+		return
+	}
+	u, err := loadUserFrom(tx, "id=?", userID)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		tx.err = err
+		return
+	}
 	if err != nil || u.BreakGlass {
 		return
 	}
 	if m.Role != u.Role {
-		if u.IsAdmin && m.Role != userRoleAdmin && activeAdminCount() <= 1 {
-			auditLogAs(r, u.ID, u.Username, source+".role_kept", u.Username, map[string]string{"reason": "last active administrator", "directory_role": m.Role})
+		last := false
+		if u.IsAdmin && m.Role != userRoleAdmin {
+			var admins int
+			if admins, tx.err = activeAdminCount(tx); tx.err != nil {
+				return
+			}
+			last = admins <= 1
+		}
+		if last {
+			tx.then(func() {
+				auditLogAs(r, u.ID, u.Username, source+".role_kept", u.Username, map[string]string{"reason": "last active administrator", "directory_role": m.Role})
+			})
 		} else {
-			db.Exec(`UPDATE users SET is_admin=?, role=? WHERE id=?`, boolToInt(m.Role == userRoleAdmin), storedRole(m.Role), userID)
-			auditLogAs(r, u.ID, u.Username, source+".role_synced", u.Username, map[string]string{"from": u.Role, "to": m.Role})
+			tx.Exec(`UPDATE users SET is_admin=?, role=? WHERE id=?`, boolToInt(m.Role == userRoleAdmin), storedRole(m.Role), userID)
+			tx.then(func() {
+				auditLogAs(r, u.ID, u.Username, source+".role_synced", u.Username, map[string]string{"from": u.Role, "to": m.Role})
+			})
 		}
 	}
 	want := map[int]bool{}
 	for _, name := range m.Teams {
 		var id int
-		if db.QueryRow(`SELECT id FROM teams WHERE name=? COLLATE NOCASE`, name).Scan(&id) == nil {
+		if tx.scan(`SELECT id FROM teams WHERE name=? COLLATE NOCASE`, []interface{}{name}, &id) {
 			want[id] = true
 		}
 	}
 	now := nowRFC()
 	for id := range want {
-		db.Exec(`INSERT OR IGNORE INTO team_members (team_id, user_id, lead, added_at, source) VALUES (?,?,0,?,?)`, id, userID, now, source)
+		tx.Exec(`INSERT OR IGNORE INTO team_members (team_id, user_id, lead, added_at, source) VALUES (?,?,0,?,?)`, id, userID, now, source)
 	}
-	rows, err := db.Query(`SELECT team_id FROM team_members WHERE user_id=? AND source=?`, userID, source)
-	if err != nil {
-		return
-	}
-	var drop []int
-	for rows.Next() {
-		var id int
-		rows.Scan(&id)
-		if !want[id] {
-			drop = append(drop, id)
+	for _, id := range tx.ids(`SELECT team_id FROM team_members WHERE user_id=? AND source=?`, userID, source) {
+		if want[id] {
+			continue
 		}
-	}
-	rows.Close()
-	for _, id := range drop {
-		db.Exec(`DELETE FROM team_members WHERE team_id=? AND user_id=? AND source=?`, id, userID, source)
-	}
-	if len(drop) > 0 {
-		revalidateTeamShares(sharesOfUser(userID))
+		tx.Exec(`DELETE FROM team_members WHERE team_id=? AND user_id=? AND source=?`, id, userID, source)
+		tx.then(func() { revalidateTeamShares(sharesOfTeam(id)) })
 	}
 }
 
-func sharesOfUser(userID int) []int {
-	var ids []int
-	rows, err := db.Query(`SELECT DISTINCT st.share_id FROM share_teams st JOIN team_members tm ON tm.team_id=st.team_id WHERE tm.user_id=?`, userID)
+// oidcEndIdentity ends a directory user's access; with an error the identity still counts.
+func oidcEndIdentity(identityID, userID int, reason string) error {
+	_, err := endUserAccess(nil, userID, 0, reason, func(tx *allOrNothing) {
+		tx.Exec(`UPDATE user_identities SET revoked=1 WHERE id=?`, identityID)
+	})
 	if err != nil {
-		return nil
+		logLine("end the directory access of user %d: %v", userID, err)
 	}
-	defer rows.Close()
-	for rows.Next() {
-		var id int
-		rows.Scan(&id)
-		ids = append(ids, id)
-	}
-	return ids
-}
-
-// oidcEndIdentity ends a directory user's access.
-func oidcEndIdentity(identityID, userID int, reason string) {
-	db.Exec(`UPDATE user_identities SET revoked=1 WHERE id=?`, identityID)
-	endUserAccess(nil, userID, 0, reason)
+	return err
 }
 
 // ─── HTTP: sign-in ───────────────────────────────────
@@ -589,6 +587,10 @@ func apiOIDCStartHandler(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		p, err := loadOIDCProvider(atoiOr(r.URL.Query().Get("provider"), 0))
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			oidcDatabaseDown(w, err)
+			return
+		}
 		if err != nil || !p.Enabled {
 			oauthPage(w, 404, "Sign-in not available", "This directory sign-in is not set up or is turned off. Ask your WRM administrator.")
 			return
@@ -603,7 +605,7 @@ func apiOIDCStartHandler(w http.ResponseWriter, r *http.Request) {
 	case http.MethodPost:
 		s, err := lookupSession(r)
 		if err != nil || s.Restricted != "" {
-			jsonError(w, "Unauthorized", 401)
+			notSignedIn(w, err)
 			return
 		}
 		if screenLockRefuses(s, r) {
@@ -620,7 +622,7 @@ func apiOIDCStartHandler(w http.ResponseWriter, r *http.Request) {
 		}
 		p, err := loadOIDCProvider(in.Provider)
 		if err != nil {
-			jsonError(w, "Unknown identity provider", 404)
+			answerNotFound(w, "Unknown identity provider", err)
 			return
 		}
 		switch in.Mode {
@@ -634,12 +636,18 @@ func apiOIDCStartHandler(w http.ResponseWriter, r *http.Request) {
 				jsonError(w, "This identity provider is turned off", 400)
 				return
 			}
-			if u, err := loadUser("id=?", s.UserID); err != nil || u.BreakGlass {
+			if u, err := loadUser("id=?", s.UserID); err != nil {
+				databaseDown(w, "read the signed-in account", err)
+				return
+			} else if u.BreakGlass {
 				jsonError(w, "A break-glass account stays local; it cannot be linked to a directory account", 400)
 				return
 			}
 			if _, err := loadOIDCIdentity(`user_id=? AND provider_id=?`, s.UserID, p.ID); err == nil {
 				jsonError(w, "Your account is already linked to this identity provider; unlink it first", 400)
+				return
+			} else if !errors.Is(err, sql.ErrNoRows) {
+				databaseDown(w, "read a directory identity", err)
 				return
 			}
 			// Linking adds a way to sign in, so a stolen session must not be enough.
@@ -651,8 +659,11 @@ func apiOIDCStartHandler(w http.ResponseWriter, r *http.Request) {
 				jsonError(w, "This identity provider is turned off", 400)
 				return
 			}
-			if _, err := loadOIDCIdentity(`user_id=? AND provider_id=?`, s.UserID, p.ID); err != nil {
+			if _, err := loadOIDCIdentity(`user_id=? AND provider_id=?`, s.UserID, p.ID); errors.Is(err, sql.ErrNoRows) {
 				jsonError(w, "Your account is not linked to this identity provider", 400)
+				return
+			} else if err != nil {
+				databaseDown(w, "read a directory identity", err)
 				return
 			}
 		default:
@@ -709,6 +720,12 @@ div{max-width:520px;background:#181b22;border:1px solid #2a2f3a;border-radius:10
 		map[bool]string{true: `<script>setTimeout(function(){window.close()},800)</script>`, false: ""}[ok])
 }
 
+// oidcDatabaseDown answers a directory sign-in that WRM cannot decide now.
+func oidcDatabaseDown(w http.ResponseWriter, err error) {
+	logLine("OIDC sign-in: %v", err)
+	oauthPage(w, http.StatusServiceUnavailable, "Try again", databaseDownMessage)
+}
+
 // GET /api/auth/oidc/callback?code&state  (the provider sends the browser back here)
 func apiOIDCCallbackHandler(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
@@ -741,7 +758,20 @@ func apiOIDCCallbackHandler(w http.ResponseWriter, r *http.Request) {
 		oidcState.Unlock()
 		oidcPopupPage(w, ok, title, msg)
 	}
+	// unknown: the database could not be read or written, so nothing is decided or created.
+	unknown := func(err error) {
+		if popup {
+			logLine("OIDC confirmation: %v", err)
+			finishPopup(false, "Try again", databaseDownMessage, nil)
+			return
+		}
+		oidcDatabaseDown(w, err)
+	}
 	p, err := loadOIDCProvider(pend.ProviderID)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		unknown(err)
+		return
+	}
 	if err != nil {
 		oauthPage(w, 404, "Sign-in not available", "The identity provider was removed.")
 		return
@@ -809,11 +839,16 @@ func apiOIDCCallbackHandler(w http.ResponseWriter, r *http.Request) {
 			existing = usernameOf(id.UserID)
 		}
 		p.noteAuthTime(c)
+		username, err := oidcUsername(p, c)
+		if err != nil {
+			unknown(err)
+			return
+		}
 		auditLog(r, pend.UserID, "oidc.test_sign_in", p.Name, map[string]interface{}{"matched": m.Matched, "role": m.Role})
 		finishPopup(true, "Test sign-in complete", "Back in WRM you see what the provider sent and what WRM would do.", map[string]interface{}{
 			"claims": keep, "subject": subject, "mapping": m, "mfa": mfaOK, "mfa_required": p.RequireMFA, "groups_overage": overage,
 			"refresh_token": tr.RefreshToken != "", "account": existing, "would_create": existing == "" && p.JIT && m.Matched,
-			"username": oidcUsername(p, c), "auth_time_sent": oidcSentAuthTime(c), "accept_no_auth_time": p.AcceptNoAuthTime,
+			"username": username, "auth_time_sent": oidcSentAuthTime(c), "accept_no_auth_time": p.AcceptNoAuthTime,
 		})
 		return
 	case "link":
@@ -824,17 +859,30 @@ func apiOIDCCallbackHandler(w http.ResponseWriter, r *http.Request) {
 		if other, err := loadOIDCIdentity(`provider_id=? AND subject=?`, p.ID, subject); err == nil && other.UserID != pend.UserID {
 			refuse("already linked", "This directory account is already linked to another WRM account ("+usernameOf(other.UserID)+").", c)
 			return
+		} else if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			unknown(err)
+			return
 		}
 		if _, err := loadOIDCIdentity(`provider_id=? AND user_id=?`, p.ID, pend.UserID); err == nil {
 			refuse("already linked", "Your WRM account is already linked to "+p.Name+"; unlink it first.", c)
 			return
+		} else if !errors.Is(err, sql.ErrNoRows) {
+			unknown(err)
+			return
 		}
-		oidcSaveIdentity(pend.UserID, p.ID, subject, c, tr.RefreshToken)
+		if err := inTx(func(tx *allOrNothing) { oidcSaveIdentity(tx, pend.UserID, p.ID, subject, c, tr.RefreshToken) }); err != nil {
+			unknown(err)
+			return
+		}
 		auditLog(r, pend.UserID, "oidc.identity_linked", p.Name, map[string]string{"subject": subject})
 		finishPopup(true, "Directory account linked", "You can now sign in to WRM with "+p.Name+".", nil)
 		return
 	case "stepup":
 		id, err := loadOIDCIdentity(`provider_id=? AND subject=?`, p.ID, subject)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			unknown(err)
+			return
+		}
 		if err != nil || id.UserID != pend.UserID {
 			refuse("other account", "You confirmed with a different directory account than the one linked to your WRM account.", c)
 			return
@@ -857,7 +905,10 @@ func apiOIDCCallbackHandler(w http.ResponseWriter, r *http.Request) {
 			refuse("mfa not proven", "The identity provider did not confirm a multi-factor sign-in, which this WRM requires.", c)
 			return
 		}
-		db.Exec(`UPDATE auth_sessions SET step_up_at=? WHERE id=? AND user_id=?`, nowRFC(), pend.SessionID, pend.UserID)
+		if _, err := db.Exec(`UPDATE auth_sessions SET step_up_at=? WHERE id=? AND user_id=?`, nowRFC(), pend.SessionID, pend.UserID); err != nil {
+			unknown(err)
+			return
+		}
 		auditLog(r, pend.UserID, "auth.step_up", "", detail)
 		finishPopup(true, "Confirmed", "You can continue in WRM.", nil)
 		return
@@ -874,6 +925,10 @@ func apiOIDCCallbackHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	hasRules := len(p.Rules) > 0
 	id, idErr := loadOIDCIdentity(`provider_id=? AND subject=?`, p.ID, subject)
+	if idErr != nil && !errors.Is(idErr, sql.ErrNoRows) {
+		unknown(idErr) // it may well have an account
+		return
+	}
 	if hasRules && !m.Matched {
 		msg := "Your directory account is not assigned to WRM: no app role or group of yours is allowed here. Ask your administrator to assign you to WRM."
 		if overage {
@@ -885,31 +940,42 @@ func apiOIDCCallbackHandler(w http.ResponseWriter, r *http.Request) {
 		refuse("no mapping rule matched", msg, c)
 		return
 	}
-	var userID int
+	userID, identityID := 0, 0
 	if idErr == nil {
 		userID = id.UserID
-	} else if uid := scimUserForOIDC(c); uid > 0 {
+	} else if uid, err := scimUserForOIDC(c); err != nil {
+		unknown(err)
+		return
+	} else if uid > 0 {
 		// An account provisioned by SCIM with this directory ID: its first sign-in links it.
 		userID = uid
-		auditLogAs(r, uid, usernameOf(uid), "oidc.scim_account_linked", usernameOf(uid), map[string]string{"provider": p.Name, "subject": subject})
 	} else {
 		if !p.JIT || !hasRules {
 			refuse("no linked account", "There is no WRM account for your directory account yet. Ask your administrator to create one or to allow automatic accounts.", c)
 			return
 		}
-		username := oidcUsername(p, c)
-		now := nowRFC()
-		res, err := db.Exec(`INSERT INTO users (username, password_hash, is_admin, role, display_name, created_at, password_changed_at, sso_only) VALUES (?,?,?,?,?,?,?,1)`,
-			username, "!sso", boolToInt(m.Role == userRoleAdmin), storedRole(m.Role), truncateStr(c.str("name"), 100), now, now)
+		username, err := oidcUsername(p, c)
 		if err != nil {
-			refuse("create account: "+err.Error(), "WRM could not create your account. Ask your administrator.", c)
+			unknown(err)
 			return
 		}
-		nid, _ := res.LastInsertId()
-		userID = int(nid)
+		// The account and its identity together: an account without it would stay behind, and
+		// the next sign-in would create another one.
+		if err := inTx(func(tx *allOrNothing) {
+			userID = directoryCreateUser(tx, username, m.Role, c.str("name"))
+			identityID = oidcSaveIdentity(tx, userID, p.ID, subject, c, tr.RefreshToken)
+		}); err != nil {
+			logLine("OIDC %s: create an account: %v", p.Name, err)
+			refuse("the account could not be created", "WRM could not create your account. Try again, or ask your administrator.", c)
+			return
+		}
 		auditLogAs(r, userID, username, "oidc.account_created", username, map[string]string{"provider": p.Name, "role": m.Role, "subject": subject})
 	}
 	u, err := loadUser("id=?", userID)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		unknown(err)
+		return
+	}
 	if err != nil {
 		refuse("account missing", "Your WRM account no longer exists. Ask your administrator.", c)
 		return
@@ -922,12 +988,26 @@ func apiOIDCCallbackHandler(w http.ResponseWriter, r *http.Request) {
 		refuse("break-glass", "A break-glass account signs in with its local password only.", c)
 		return
 	}
-	if hasRules {
-		oidcApplyMapping(r, userID, m)
+	// Without the role and teams the directory gives now, and without the identity by which
+	// WRM revalidates the session, nobody is signed in.
+	if err := inTx(func(tx *allOrNothing) {
+		if hasRules {
+			directoryStoreMapping(tx, r, userID, m, "oidc")
+		}
+		if identityID == 0 {
+			identityID = oidcSaveIdentity(tx, userID, p.ID, subject, c, tr.RefreshToken)
+			if idErr != nil { // provisioned by SCIM, linked now
+				tx.then(func() {
+					auditLogAs(r, userID, u.Username, "oidc.scim_account_linked", u.Username, map[string]string{"provider": p.Name, "subject": subject})
+				})
+			}
+		}
+	}); err != nil {
+		unknown(err)
+		return
 	}
-	identityID := oidcSaveIdentity(userID, p.ID, subject, c, tr.RefreshToken)
 	if u, err = loadUser("id=?", userID); err != nil {
-		oauthPage(w, 500, "Server error", "Try again.")
+		unknown(err)
 		return
 	}
 	// A second factor proven by the provider satisfies require_2fa; otherwise the local 2FA applies.
@@ -935,7 +1015,10 @@ func apiOIDCCallbackHandler(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/#sso-mfa="+url.QueryEscape(newMFATokenFor(u.ID, identityID)), http.StatusFound)
 		return
 	}
-	if lockdownRefuses(u.ID) {
+	if lock, err := effectiveLockdown(); err != nil {
+		unknown(err)
+		return
+	} else if lock.On { // break-glass accounts were refused above
 		auditLogAs(r, u.ID, u.Username, "auth.login_failed", "", map[string]string{"method": "oidc", "reason": "lockdown"})
 		oauthPage(w, 403, "WRM is in lockdown", lockdownMessage)
 		return
@@ -995,7 +1078,17 @@ func createOIDCSession(w http.ResponseWriter, r *http.Request, u *userRow, restr
 	return nil
 }
 
-func oidcSaveIdentity(userID, providerID int, subject string, c oidcClaims, refresh string) int {
+// errIdentityTaken: the directory account belongs to another WRM account.
+var errIdentityTaken = errors.New("the directory account is linked to another WRM account")
+
+// directoryCreateUser adds the account of somebody who signs in only through a directory.
+func directoryCreateUser(tx *allOrNothing, username, role, display string) int {
+	now := nowRFC()
+	return tx.insert(`INSERT INTO users (username, password_hash, is_admin, role, display_name, created_at, password_changed_at, sso_only) VALUES (?,?,?,?,?,?,?,1)`,
+		username, "!sso", boolToInt(role == userRoleAdmin), storedRole(role), truncateStr(display, 100), now, now)
+}
+
+func oidcSaveIdentity(tx *allOrNothing, userID, providerID int, subject string, c oidcClaims, refresh string) int {
 	now := nowRFC()
 	email := c.str("email")
 	if email == "" {
@@ -1016,14 +1109,17 @@ func oidcSaveIdentity(userID, providerID int, subject string, c oidcClaims, refr
 	if refresh != "" {
 		enc = encryptValue(refresh)
 	}
-	db.Exec(`INSERT INTO user_identities (user_id, provider_id, subject, email, email_verified, display, refresh_token, created_at, last_login_at, last_check_at, last_ok_at, last_error, revoked)
+	var id, owner int
+	tx.scan(`INSERT INTO user_identities (user_id, provider_id, subject, email, email_verified, display, refresh_token, created_at, last_login_at, last_check_at, last_ok_at, last_error, revoked)
 		VALUES (?,?,?,?,?,?,?,?,?,?,?,'',0)
 		ON CONFLICT(provider_id, subject) DO UPDATE SET email=excluded.email, email_verified=excluded.email_verified, display=excluded.display,
 		refresh_token=CASE WHEN excluded.refresh_token != '' THEN excluded.refresh_token ELSE user_identities.refresh_token END,
-		last_login_at=excluded.last_login_at, last_check_at=excluded.last_check_at, last_ok_at=excluded.last_ok_at, last_error='', revoked=0`,
-		userID, providerID, subject, truncateStr(email, 200), emailVerified, truncateStr(c.str("name"), 100), enc, now, now, now, now)
-	var id int
-	db.QueryRow(`SELECT id FROM user_identities WHERE provider_id=? AND subject=?`, providerID, subject).Scan(&id)
+		last_login_at=excluded.last_login_at, last_check_at=excluded.last_check_at, last_ok_at=excluded.last_ok_at, last_error='', revoked=0
+		RETURNING id, user_id`,
+		[]interface{}{userID, providerID, subject, truncateStr(email, 200), emailVerified, truncateStr(c.str("name"), 100), enc, now, now, now, now}, &id, &owner)
+	if tx.err == nil && owner != userID {
+		tx.err = errIdentityTaken
+	}
 	return id
 }
 
@@ -1054,17 +1150,11 @@ func oidcRevalidateLoop() {
 
 // oidcRevalidateOnce checks every directory identity that has a sign-in session.
 func oidcRevalidateOnce() {
-	rows, err := db.Query(`SELECT DISTINCT i.id FROM user_identities i JOIN auth_sessions a ON a.identity_id=i.id WHERE i.revoked=0`)
+	ids, err := readIDs(db, `SELECT DISTINCT i.id FROM user_identities i JOIN auth_sessions a ON a.identity_id=i.id WHERE i.revoked=0`)
 	if err != nil {
+		logLine("revalidate directory accounts: %v", err) // the next round reads them again
 		return
 	}
-	var ids []int
-	for rows.Next() {
-		var id int
-		rows.Scan(&id)
-		ids = append(ids, id)
-	}
-	rows.Close()
 	every := time.Duration(settingInt("oidc_revalidate_minutes")) * time.Minute
 	grace := time.Duration(settingInt("oidc_unverified_hours")) * time.Hour
 	for _, iid := range ids {
@@ -1084,7 +1174,9 @@ func oidcRevalidateOnce() {
 func oidcRevalidate(id *oidcIdentity, grace time.Duration) {
 	username := usernameOf(id.UserID)
 	end := func(reason string) {
-		oidcEndIdentity(id.ID, id.UserID, "Your directory account may no longer use WRM")
+		if oidcEndIdentity(id.ID, id.UserID, "Your directory account may no longer use WRM") != nil {
+			return // the next round ends it
+		}
 		auditLogAs(nil, id.UserID, username, "oidc.access_ended", username, map[string]string{"reason": reason})
 	}
 	stale := func(errText string) {
@@ -1094,6 +1186,10 @@ func oidcRevalidate(id *oidcIdentity, grace time.Duration) {
 		}
 	}
 	p, err := loadOIDCProvider(id.ProviderID)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		logLine("revalidate a directory account: %v", err) // the provider said nothing about the account
+		return
+	}
 	if err != nil || !p.Enabled {
 		end("identity provider removed or turned off")
 		return
@@ -1123,7 +1219,9 @@ func oidcRevalidate(id *oidcIdentity, grace time.Duration) {
 				end("no longer assigned to WRM in the directory")
 				return
 			}
-			oidcApplyMapping(nil, id.UserID, m)
+			if err := directoryApplyMapping(nil, id.UserID, m, "oidc"); err != nil {
+				logLine("map a directory account: %v", err) // the next round maps it again
+			}
 		}
 	}
 	enc := encryptValue(id.Refresh)
@@ -1186,9 +1284,10 @@ func apiAdminOIDCHandler(w http.ResponseWriter, r *http.Request) {
 		for _, p := range oidcProviders(false) {
 			list = append(list, oidcProviderJSON(p, r))
 		}
+		limited, _ := localLoginLimited()
 		jsonOK(w, map[string]interface{}{
 			"providers": list, "identities": oidcIdentityList(0), "default_redirect_uri": oidcRedirectURI(nil, r),
-			"local_login": getSetting("local_login"), "local_login_limited": localLoginLimited(),
+			"local_login": getSetting("local_login"), "local_login_limited": limited,
 			"revalidate_minutes": settingInt("oidc_revalidate_minutes"), "unverified_hours": settingInt("oidc_unverified_hours"),
 		})
 	case rest == "" && r.Method == http.MethodPost:
@@ -1208,15 +1307,18 @@ func apiAdminOIDCHandler(w http.ResponseWriter, r *http.Request) {
 		}
 		id, err := loadOIDCIdentity(`id=?`, atoiOr(parts[1], 0))
 		if err != nil {
-			jsonError(w, "Not found", 404)
+			answerNotFound(w, "Not found", err)
 			return
 		}
-		oidcUnlink(r, adminID, id)
+		if err := oidcUnlink(r, adminID, id); err != nil {
+			unchanged(w, "unlink a directory account", err)
+			return
+		}
 		jsonOK(w, map[string]bool{"ok": true})
 	case len(parts) == 2 && parts[1] == "preview" && r.Method == http.MethodPost:
 		p, err := loadOIDCProvider(atoiOr(parts[0], 0))
 		if err != nil {
-			jsonError(w, "Not found", 404)
+			answerNotFound(w, "Not found", err)
 			return
 		}
 		var in struct {
@@ -1247,25 +1349,28 @@ func apiAdminOIDCHandler(w http.ResponseWriter, r *http.Request) {
 		}
 		p, err := loadOIDCProvider(atoiOr(parts[0], 0))
 		if err != nil {
-			jsonError(w, "Not found", 404)
+			answerNotFound(w, "Not found", err)
 			return
 		}
-		rows, _ := db.Query(`SELECT id FROM user_identities WHERE provider_id=?`, p.ID)
-		var ids []int
-		if rows != nil {
-			for rows.Next() {
-				var id int
-				rows.Scan(&id)
-				ids = append(ids, id)
-			}
-			rows.Close()
-		}
+		ids, err := readIDs(db, `SELECT id FROM user_identities WHERE provider_id=?`, p.ID)
 		for _, iid := range ids {
-			if id, err := loadOIDCIdentity(`id=?`, iid); err == nil {
-				oidcUnlink(r, adminID, id)
+			var id *oidcIdentity
+			if id, err = loadOIDCIdentity(`id=?`, iid); err == nil {
+				err = oidcUnlink(r, adminID, id)
+			}
+			if errors.Is(err, sql.ErrNoRows) {
+				err = nil
+			} else if err != nil {
+				break
 			}
 		}
-		db.Exec(`DELETE FROM oidc_providers WHERE id=?`, p.ID)
+		if err == nil {
+			_, err = db.Exec(`DELETE FROM oidc_providers WHERE id=?`, p.ID)
+		}
+		if err != nil {
+			notStored(w, "delete an identity provider", "The identity provider was not removed; some of its accounts may be unlinked.", err)
+			return
+		}
 		auditLog(r, adminID, "oidc.provider_deleted", p.Name, nil)
 		jsonOK(w, map[string]bool{"ok": true})
 	default:
@@ -1274,15 +1379,29 @@ func apiAdminOIDCHandler(w http.ResponseWriter, r *http.Request) {
 }
 
 // oidcUnlink removes a directory link; the directory sessions of that account end.
-func oidcUnlink(r *http.Request, adminID int, id *oidcIdentity) {
-	var ssoOnly int
-	db.QueryRow(`SELECT COALESCE(sso_only,0) FROM users WHERE id=?`, id.UserID).Scan(&ssoOnly)
-	db.Exec(`DELETE FROM user_identities WHERE id=?`, id.ID)
-	endSignIns("Your directory sign-in was removed", `DELETE FROM auth_sessions WHERE identity_id=? RETURNING id`, id.ID)
-	if ssoOnly == 1 {
-		disconnectUserEverywhere(id.UserID, adminID, "Your directory sign-in was removed")
+func oidcUnlink(r *http.Request, adminID int, id *oidcIdentity) error {
+	const reason = "Your directory sign-in was removed"
+	return inTx(func(tx *allOrNothing) {
+		tx.Exec(`DELETE FROM user_identities WHERE id=?`, id.ID)
+		sessions := tx.ids(`DELETE FROM auth_sessions WHERE identity_id=? RETURNING id`, id.ID)
+		ssoOnly := 0
+		tx.scan(`SELECT COALESCE(sso_only,0) FROM users WHERE id=?`, []interface{}{id.UserID}, &ssoOnly)
+		tx.then(func() {
+			endSessions(idSet(sessions), reason)
+			if ssoOnly == 1 {
+				disconnectUserEverywhere(id.UserID, adminID, reason)
+			}
+			auditLog(r, adminID, "oidc.identity_unlinked", usernameOf(id.UserID), map[string]string{"subject": id.Subject})
+		})
+	})
+}
+
+func idSet(ids []int) map[int]bool {
+	set := make(map[int]bool, len(ids))
+	for _, id := range ids {
+		set[id] = true
 	}
-	auditLog(r, adminID, "oidc.identity_unlinked", usernameOf(id.UserID), map[string]string{"subject": id.Subject})
+	return set
 }
 
 func oidcIdentityList(userID int) []map[string]interface{} {
@@ -1294,7 +1413,7 @@ func oidcIdentityList(userID int) []map[string]interface{} {
 		q += ` WHERE i.user_id=?`
 		args = append(args, userID)
 	}
-	rows, err := db.Query(q+` ORDER BY u.username`, args...)
+	rows, err := db.Query(q+` ORDER BY COALESCE(u.username,'')`, args...)
 	out := []map[string]interface{}{}
 	if err != nil {
 		return out
@@ -1326,7 +1445,7 @@ func saveOIDCProvider(w http.ResponseWriter, r *http.Request, adminID, id int) {
 	if id > 0 {
 		var err error
 		if p, err = loadOIDCProvider(id); err != nil {
-			jsonError(w, "Not found", 404)
+			answerNotFound(w, "Not found", err)
 			return
 		}
 	}
@@ -1548,17 +1667,26 @@ func apiMeIdentitiesHandler(w http.ResponseWriter, r *http.Request) {
 	case rest != "" && r.Method == http.MethodDelete:
 		id, err := loadOIDCIdentity(`id=? AND user_id=?`, atoiOr(rest, 0), userID)
 		if err != nil {
-			jsonError(w, "Not found", 404)
+			answerNotFound(w, "Not found", err)
 			return
 		}
-		var ssoOnly int
-		db.QueryRow(`SELECT COALESCE(sso_only,0) FROM users WHERE id=?`, userID).Scan(&ssoOnly)
-		if ssoOnly == 1 {
+		u, err := loadUser("id=?", userID)
+		if err != nil {
+			databaseDown(w, "read the signed-in account", err)
+			return
+		}
+		if u.SSOOnly {
 			jsonError(w, "Your account has no password; it signs in only through the directory", 400)
 			return
 		}
-		endSignIns("The directory sign-in was removed", `DELETE FROM auth_sessions WHERE identity_id=? AND user_id=? RETURNING id`, id.ID, userID)
-		db.Exec(`DELETE FROM user_identities WHERE id=?`, id.ID)
+		if err := inTx(func(tx *allOrNothing) {
+			tx.Exec(`DELETE FROM user_identities WHERE id=?`, id.ID)
+			sessions := tx.ids(`DELETE FROM auth_sessions WHERE identity_id=? AND user_id=? RETURNING id`, id.ID, userID)
+			tx.then(func() { endSessions(idSet(sessions), "The directory sign-in was removed") })
+		}); err != nil {
+			unchanged(w, "unlink a directory account", err)
+			return
+		}
 		auditLog(r, userID, "oidc.identity_unlinked", usernameOf(userID), map[string]string{"subject": id.Subject})
 		jsonOK(w, map[string]bool{"ok": true})
 	default:
@@ -1584,7 +1712,7 @@ func userSSOOnly(userID int) bool {
 // userSSOProviders lists the enabled providers the account is linked to (for step-up).
 func userSSOProviders(userID int) []map[string]interface{} {
 	out := []map[string]interface{}{}
-	rows, err := db.Query(`SELECT p.id, p.name FROM user_identities i JOIN oidc_providers p ON p.id=i.provider_id WHERE i.user_id=? AND p.enabled=1 ORDER BY p.name`, userID)
+	rows, err := db.Query(`SELECT p.id, p.name FROM user_identities i JOIN oidc_providers p ON p.id=i.provider_id WHERE i.user_id=? AND p.enabled=1 ORDER BY p.name COLLATE NOCASE`, userID)
 	if err != nil {
 		return out
 	}

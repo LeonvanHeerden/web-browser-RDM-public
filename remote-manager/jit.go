@@ -218,7 +218,7 @@ const jitConnMetaSQL = `SELECT c.id, COALESCE(c.name,''), COALESCE(c.host,''), C
 	COALESCE((SELECT u.is_admin FROM users u WHERE u.id=c.user_id AND u.disabled=0),0), c.folder_id, COALESCE(c.tags,''), ` + effJumpSQL + `,
 	COALESCE((SELECT jt.conn_id FROM proxies jp JOIN connection_tunnels jt ON jt.id=jp.tunnel_id WHERE jp.kind='wrm_tunnel' AND jp.id=(` + effProxySQL + `)),0),
 	COALESCE((SELECT cr.owner_id FROM credentials cr WHERE cr.id=c.credential_id AND c.auth_method='CREDENTIAL'),0), COALESCE(c.bmc,''),
-	COALESCE((SELECT cr.owner_id FROM credentials cr WHERE cr.id=CASE WHEN json_valid(c.bmc) THEN json_extract(c.bmc, '$.credential_id') END),0)
+	COALESCE((SELECT cr.owner_id FROM credentials cr WHERE cr.id=CASE WHEN json_valid(c.bmc) THEN CAST(json_extract(c.bmc, '$.credential_id') AS INTEGER) END),0)
 	FROM connections c ` + folderJoin
 
 func scanJitConnMeta(sc rowScanner) (jitConnMeta, error) {
@@ -396,9 +396,8 @@ func jitCheckReq(r *http.Request, userID, connID int, purpose string) (int, erro
 func jitRecordUse(r *http.Request, userID, grantID, connID int, purpose string) {
 	res, err := db.Exec(`UPDATE access_requests SET used_at=? WHERE id=? AND (used_at='' OR used_at IS NULL)`, nowRFC(), grantID)
 	if err != nil {
-		return
-	}
-	if n, _ := res.RowsAffected(); n <= 0 {
+		logJIT("first use of grant #" + strconv.Itoa(grantID) + ": " + err.Error())
+	} else if n, _ := res.RowsAffected(); n <= 0 {
 		return
 	}
 	var name string
@@ -1129,6 +1128,9 @@ func jitPendingForUser(userID int) ([]map[string]interface{}, error) {
 		}
 	}
 	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
 	out := []map[string]interface{}{}
 	for _, req := range pending {
 		if !jitApproverAllowed(userID, req) {

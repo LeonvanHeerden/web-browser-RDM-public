@@ -11,6 +11,7 @@ import (
 	"path"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"syscall"
 )
 
@@ -61,7 +62,11 @@ func mdResolveBuildUser() (*mdBuildAccount, error) {
 		return nil, fmt.Errorf("the build user %s has the root group as its primary group; choose an account outside it", name)
 	}
 	db := resolveDBPath()
-	paths := append([]string{db, db + "-wal", db + "-shm", db + ".key", mediumRoot()}, keystoreSecretFiles()...)
+	secrets := keystoreSecretFiles()
+	if p := strings.TrimSpace(os.Getenv("DB_PASSWORD_FILE")); p != "" {
+		secrets = append(secrets, p)
+	}
+	paths := append([]string{db, db + "-wal", db + "-shm", db + ".key", mediumRoot()}, secrets...)
 	for _, p := range paths {
 		if mdAccountCanRead(acc, p) {
 			return nil, fmt.Errorf("the build user %s can read %s; make the WRM data files readable only by the WRM account (chmod o-rwx, g-rwx) or choose another build user", name, p)
@@ -73,7 +78,7 @@ func mdResolveBuildUser() (*mdBuildAccount, error) {
 // mdAccountCanRead reports whether the account may read path by its permission bits.
 // A missing path cannot be read.
 func mdAccountCanRead(acc *mdBuildAccount, p string) bool {
-	fi, err := os.Stat(p)
+	fi, err := os.Stat(p) // #nosec G703 -- WRM's own files and the ones its operator named
 	if err != nil {
 		return false
 	}

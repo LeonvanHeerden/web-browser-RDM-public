@@ -16,6 +16,7 @@ package main
 
 import (
 	"crypto/subtle"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -89,29 +90,21 @@ func loadLDAPDirectory(id int) (*ldapDirectory, error) {
 	return scanLDAPDirectory(db.QueryRow(`SELECT `+ldapDirectoryCols+` FROM ldap_directories WHERE id=?`, id))
 }
 
-func ldapDirectories(enabledOnly bool) []*ldapDirectory {
+func ldapDirectories(enabledOnly bool) ([]*ldapDirectory, error) {
 	q := `SELECT ` + ldapDirectoryCols + ` FROM ldap_directories`
 	if enabledOnly {
 		q += ` WHERE enabled=1`
 	}
-	rows, err := db.Query(q + ` ORDER BY name`)
-	if err != nil {
-		return nil
-	}
-	defer rows.Close()
 	var out []*ldapDirectory
-	for rows.Next() {
-		if d, err := scanLDAPDirectory(rows); err == nil {
-			out = append(out, d)
-		}
+	err := eachRow(q+` ORDER BY name`, func(row rowScanner) error {
+		d, err := scanLDAPDirectory(row)
+		out = append(out, d)
+		return err
+	})
+	if err != nil {
+		return nil, err
 	}
-	return out
-}
-
-func ldapAnyEnabled() bool {
-	var n int
-	db.QueryRow(`SELECT COUNT(*) FROM ldap_directories WHERE enabled=1`).Scan(&n)
-	return n > 0
+	return out, nil
 }
 
 func (d *ldapDirectory) filter() string {
@@ -419,28 +412,32 @@ func loadLDAPIdentity(where string, args ...interface{}) (*ldapIdentity, error) 
 }
 
 // userLDAPIdentity is the account's link to an enabled directory (nil when it has none).
-func userLDAPIdentity(userID int) *ldapIdentity {
+// With an error WRM does not know how the account signs in.
+func userLDAPIdentity(userID int) (*ldapIdentity, error) {
 	id, err := loadLDAPIdentity(`user_id=? AND directory_id IN (SELECT id FROM ldap_directories WHERE enabled=1) ORDER BY id LIMIT 1`, userID)
-	if err != nil {
-		return nil
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	return id, err
+}
+
+func ldapSaveIdentity(tx *allOrNothing, userID int, d *ldapDirectory, key string, e *ldapEntry) int {
+	now := nowRFC()
+	var id, owner int
+	tx.scan(`INSERT INTO ldap_identities (user_id, directory_id, object_key, dn, login, email, display, created_at, last_login_at, last_check_at, last_ok_at, last_error, revoked)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,'',0)
+		ON CONFLICT(directory_id, object_key) DO UPDATE SET dn=excluded.dn, login=excluded.login, email=excluded.email, display=excluded.display,
+		last_login_at=excluded.last_login_at, last_check_at=excluded.last_check_at, last_ok_at=excluded.last_ok_at, last_error='', revoked=0
+		RETURNING id, user_id`,
+		[]interface{}{userID, d.ID, key, truncateStr(e.DN, 500), truncateStr(e.get(d.loginAttr()), 200), truncateStr(ldapEmail(e), 200), truncateStr(ldapDisplayName(e), 100), now, now, now, now}, &id, &owner)
+	if tx.err == nil && owner != userID {
+		tx.err = errIdentityTaken
 	}
 	return id
 }
 
-func ldapSaveIdentity(userID int, d *ldapDirectory, key string, e *ldapEntry) int {
-	now := nowRFC()
-	db.Exec(`INSERT INTO ldap_identities (user_id, directory_id, object_key, dn, login, email, display, created_at, last_login_at, last_check_at, last_ok_at, last_error, revoked)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,'',0)
-		ON CONFLICT(directory_id, object_key) DO UPDATE SET dn=excluded.dn, login=excluded.login, email=excluded.email, display=excluded.display,
-		last_login_at=excluded.last_login_at, last_check_at=excluded.last_check_at, last_ok_at=excluded.last_ok_at, last_error='', revoked=0`,
-		userID, d.ID, key, truncateStr(e.DN, 500), truncateStr(e.get(d.loginAttr()), 200), truncateStr(ldapEmail(e), 200), truncateStr(ldapDisplayName(e), 100), now, now, now, now)
-	var id int
-	db.QueryRow(`SELECT id FROM ldap_identities WHERE directory_id=? AND object_key=?`, d.ID, key).Scan(&id)
-	return id
-}
-
 // ldapUsername picks a free WRM username for a new directory user.
-func ldapUsername(d *ldapDirectory, e *ldapEntry, key string) string {
+func ldapUsername(d *ldapDirectory, e *ldapEntry, key string) (string, error) {
 	return oidcUsername(&oidcProvider{UsernameClaim: "preferred_username"}, oidcClaims{
 		"preferred_username": e.get(d.loginAttr()), "email": ldapEmail(e), "name": ldapDisplayName(e), "iss": "ldap", "sub": key,
 	})
@@ -534,26 +531,37 @@ func ldapInvalidCredentials(err error) bool {
 	return errors.As(err, &le) && le.Code == ldapResultInvalidCrd
 }
 
-// ldapSignIn handles a password sign-in for a directory account. linked is the account the
-// name belongs to in WRM (nil when the name is not a WRM user with a directory link).
+// ldapSignIn handles a password sign-in for a directory account; false: the name has nothing to
+// do with a directory. linked is the WRM account of the name (nil when there is none). When the
+// database cannot say whether the account belongs to a directory, the sign-in is refused: a
+// password it had in WRM before must not count.
 func ldapSignIn(r *http.Request, typed, password string, linked *userRow) (*ldapAuthResult, bool) {
 	refuse := func(status int, reason, msg string) (*ldapAuthResult, bool) {
 		return &ldapAuthResult{Status: status, Reason: reason, Message: msg}, true
 	}
-	var dirs []*ldapDirectory
+	unknown := func(err error) (*ldapAuthResult, bool) {
+		logLine("directory sign-in: %v", err)
+		return refuse(http.StatusServiceUnavailable, "", databaseDownMessage)
+	}
+	dirs, err := ldapDirectories(true)
+	if err != nil {
+		return unknown(err)
+	}
+	if len(dirs) == 0 {
+		return nil, false
+	}
 	var ident *ldapIdentity
 	if linked != nil {
-		ident = userLDAPIdentity(linked.ID)
-		if ident == nil {
+		if ident, err = userLDAPIdentity(linked.ID); err != nil {
+			return unknown(err)
+		} else if ident == nil {
 			return nil, false
 		}
 		d, err := loadLDAPDirectory(ident.DirectoryID)
 		if err != nil {
-			return nil, false
+			return unknown(err)
 		}
 		dirs = []*ldapDirectory{d}
-	} else {
-		dirs = ldapDirectories(true)
 	}
 	for _, d := range dirs {
 		byKey := ""
@@ -583,51 +591,83 @@ func ldapSignIn(r *http.Request, typed, password string, linked *userRow) (*ldap
 		m := directoryMap(d.Rules, claims)
 		hasRules := len(d.Rules) > 0
 		existing, idErr := loadLDAPIdentity(`directory_id=? AND object_key=?`, d.ID, key)
+		if idErr != nil && !errors.Is(idErr, sql.ErrNoRows) {
+			return unknown(idErr) // it may well have an account
+		}
 		if hasRules && !m.Matched {
-			if idErr == nil {
-				db.Exec(`UPDATE ldap_identities SET revoked=1, last_check_at=?, last_error='no mapping rule matched' WHERE id=?`, nowRFC(), existing.ID)
-				endUserAccess(r, existing.UserID, 0, "the directory account is no longer in a group that may use WRM")
+			if idErr == nil { // refused in any case; the sync ends it when this fails
+				ldapEndIdentity(r, existing, nowRFC(), "no mapping rule matched", "the directory account is no longer in a group that may use WRM")
 			}
 			return refuse(403, "no mapping rule matched", "Your directory account is not in a group that may use WRM. Ask your administrator.")
 		}
-		var userID int
+		userID, idID := 0, 0
 		switch {
 		case idErr == nil:
 			userID = existing.UserID
 		case !d.JIT || !hasRules:
 			return refuse(403, "no linked account", "There is no WRM account for your directory account yet. Ask your administrator to create one or to allow automatic accounts.")
 		default:
-			username := ldapUsername(d, e, key)
-			now := nowRFC()
-			res, err := db.Exec(`INSERT INTO users (username, password_hash, is_admin, role, display_name, created_at, password_changed_at, sso_only) VALUES (?,?,?,?,?,?,?,1)`,
-				username, "!sso", boolToInt(m.Role == userRoleAdmin), storedRole(m.Role), truncateStr(ldapDisplayName(e), 100), now, now)
+			username, err := ldapUsername(d, e, key)
 			if err != nil {
-				return refuse(500, "create account: "+err.Error(), "WRM could not create your account. Ask your administrator.")
+				return unknown(err)
 			}
-			nid, _ := res.LastInsertId()
-			userID = int(nid)
+			// The account and its identity together: an account without it would stay behind,
+			// and the next sign-in would create another one.
+			if err := inTx(func(tx *allOrNothing) {
+				userID = directoryCreateUser(tx, username, m.Role, ldapDisplayName(e))
+				idID = ldapSaveIdentity(tx, userID, d, key, e)
+			}); err != nil {
+				logLine("LDAP %s: create an account: %v", d.Name, err)
+				return refuse(500, "the account could not be created", "WRM could not create your account. Try again, or ask your administrator.")
+			}
 			auditLogAs(r, userID, username, "ldap.account_created", username, map[string]string{"directory": d.Name, "role": m.Role, "dn": e.DN})
 		}
 		u, err := loadUser("id=?", userID)
-		if err != nil {
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return unknown(err)
+		} else if err != nil {
 			return refuse(403, "account missing", "Your WRM account no longer exists. Ask your administrator.")
 		}
 		if u.BreakGlass {
 			return refuse(403, "break-glass", "A break-glass account must use its local WRM sign-in.")
 		}
-		if hasRules {
-			directoryApplyMapping(r, userID, m, "ldap")
+		// Without the role and teams the directory gives now nobody is signed in.
+		if err := inTx(func(tx *allOrNothing) {
+			if hasRules {
+				directoryStoreMapping(tx, r, userID, m, "ldap")
+			}
+			if idID == 0 {
+				idID = ldapSaveIdentity(tx, userID, d, key, e)
+			}
+		}); err != nil {
+			return unknown(err)
 		}
-		idID := ldapSaveIdentity(userID, d, key, e)
-		u, _ = loadUser("id=?", userID)
+		if u, err = loadUser("id=?", userID); err != nil {
+			return unknown(err)
+		}
 		return &ldapAuthResult{User: u, Identity: idID}, true
 	}
 	return nil, false
 }
 
+// ldapEndIdentity ends the access of a directory account; with an error it still counts.
+func ldapEndIdentity(r *http.Request, id *ldapIdentity, now, lastError, reason string) error {
+	_, err := endUserAccess(r, id.UserID, 0, reason, func(tx *allOrNothing) {
+		tx.Exec(`UPDATE ldap_identities SET revoked=1, last_check_at=?, last_error=? WHERE id=?`, now, truncateStr(lastError, 300), id.ID)
+	})
+	if err != nil {
+		logLine("end the directory access of user %d: %v", id.UserID, err)
+	}
+	return err
+}
+
 // ldapFinishLogin answers a directory password sign-in. g counts the attempt for the WRM account
 // of the name, or for the typed name when WRM does not know it.
 func ldapFinishLogin(w http.ResponseWriter, r *http.Request, g *guess, typed string, res *ldapAuthResult) {
+	if res.Status == http.StatusServiceUnavailable { // not a failed attempt
+		jsonError(w, res.Message, res.Status)
+		return
+	}
 	if res.User == nil {
 		uid, name := 0, typed
 		if g.u != nil {
@@ -660,31 +700,38 @@ func ldapFinishLogin(w http.ResponseWriter, r *http.Request, g *guess, typed str
 }
 
 // ldapCheckPassword confirms a linked account's directory password (step-up, 2FA changes).
-func ldapCheckPassword(userID int, password string) bool {
-	ident := userLDAPIdentity(userID)
-	if ident == nil || ident.Revoked || password == "" {
-		return false
+func ldapCheckPassword(ident *ldapIdentity, password string) (bool, error) {
+	if ident.Revoked || password == "" {
+		return false, nil
 	}
 	d, err := loadLDAPDirectory(ident.DirectoryID)
 	if err != nil {
-		return false
+		return false, err
 	}
 	e, _, _, err := ldapVerify(d, "", password, ident.Key)
-	return err == nil && ldapAccountBlocked(e) == ""
+	return err == nil && ldapAccountBlocked(e) == "", nil
 }
 
 // userCheckPassword checks the password an account signs in with: the directory's for a
-// linked directory account, otherwise the local one.
-func userCheckPassword(u *userRow, password string) bool {
-	if userLDAPIdentity(u.ID) != nil {
-		return ldapCheckPassword(u.ID, password)
+// linked directory account, otherwise the local one. With an error WRM does not know which.
+func userCheckPassword(u *userRow, password string) (bool, error) {
+	ident, err := userLDAPIdentity(u.ID)
+	if err != nil {
+		return false, err
 	}
-	return checkPassword(u.Hash, password)
+	if ident != nil {
+		return ldapCheckPassword(ident, password)
+	}
+	return checkPassword(u.Hash, password), nil
 }
 
 // userHasPassword: the account can confirm with a password (local or directory).
-func userHasPassword(userID int) bool {
-	return !userSSOOnly(userID) || userLDAPIdentity(userID) != nil
+func userHasPassword(u *userRow) (bool, error) {
+	if !u.SSOOnly {
+		return true, nil
+	}
+	ident, err := userLDAPIdentity(u.ID)
+	return ident != nil, err
 }
 
 // ─── sync ────────────────────────────────────────────
@@ -695,7 +742,11 @@ func ldapSyncLoop() {
 	for {
 		time.Sleep(time.Minute)
 		every := time.Duration(settingInt("ldap_sync_minutes")) * time.Minute
-		for _, d := range ldapDirectories(true) {
+		dirs, err := ldapDirectories(true)
+		if err != nil {
+			logLine("directory sync: %v", err) // again in a minute
+		}
+		for _, d := range dirs {
 			if t, ok := parseTS(d.LastSyncAt); ok && time.Since(t) < every {
 				continue
 			}
@@ -716,31 +767,37 @@ func ldapSync(r *http.Request, d *ldapDirectory) ldapSyncReport {
 	ldapSyncMu.Lock()
 	defer ldapSyncMu.Unlock()
 	rep := ldapSyncReport{Ended: []string{}}
-	rows, err := db.Query(`SELECT id FROM ldap_identities WHERE directory_id=? AND revoked=0`, d.ID)
+	ids, err := readIDs(db, `SELECT id FROM ldap_identities WHERE directory_id=? AND revoked=0`, d.ID)
 	if err != nil {
 		rep.Error = err.Error()
 		return rep
 	}
-	var ids []int
-	for rows.Next() {
-		var id int
-		rows.Scan(&id)
-		ids = append(ids, id)
-	}
-	rows.Close()
 	now := nowRFC()
+	var failed error // a read or write of the database; the sync then runs again within a minute
 	finish := func() ldapSyncReport {
+		synced := now
+		if failed != nil {
+			logLine("LDAP %s: sync: %v", d.Name, failed)
+			rep.Error, synced = nonEmpty(rep.Error, "the database did not answer; not every account was checked"), d.LastSyncAt
+		}
 		summary := fmt.Sprintf("%d checked, %d ended", rep.Checked, len(rep.Ended))
 		if rep.Error != "" {
 			summary = "error: " + truncateStr(rep.Error, 250)
 		}
-		db.Exec(`UPDATE ldap_directories SET last_sync_at=?, last_sync=? WHERE id=?`, now, summary, d.ID)
+		db.Exec(`UPDATE ldap_directories SET last_sync_at=?, last_sync=? WHERE id=?`, synced, summary, d.ID)
 		return rep
 	}
+	note := func(err error) {
+		if err != nil && !errors.Is(err, sql.ErrNoRows) && failed == nil {
+			failed = err
+		}
+	}
 	end := func(id *ldapIdentity, reason string) {
+		if err := ldapEndIdentity(r, id, now, reason, "your directory account may no longer use WRM ("+reason+")"); err != nil {
+			note(err)
+			return
+		}
 		username := usernameOf(id.UserID)
-		db.Exec(`UPDATE ldap_identities SET revoked=1, last_check_at=?, last_error=? WHERE id=?`, now, truncateStr(reason, 300), id.ID)
-		endUserAccess(r, id.UserID, 0, "your directory account may no longer use WRM ("+reason+")")
 		auditLogAs(r, id.UserID, username, "ldap.access_ended", username, map[string]string{"directory": d.Name, "reason": reason})
 		rep.Ended = append(rep.Ended, username)
 	}
@@ -754,11 +811,16 @@ func ldapSync(r *http.Request, d *ldapDirectory) ldapSyncReport {
 		for _, iid := range ids {
 			id, err := loadLDAPIdentity(`id=?`, iid)
 			if err != nil {
+				note(err)
 				continue
 			}
-			db.Exec(`UPDATE ldap_identities SET last_check_at=?, last_error=? WHERE id=?`, now, truncateStr(err.Error(), 300), id.ID)
-			if t, ok := parseTS(id.LastOKAt); (!ok || time.Since(t) > grace) && userHasSessions(id.UserID) {
-				end(id, "not verified with the directory for longer than oidc_unverified_hours")
+			db.Exec(`UPDATE ldap_identities SET last_check_at=?, last_error=? WHERE id=?`, now, truncateStr(rep.Error, 300), id.ID)
+			if t, ok := parseTS(id.LastOKAt); !ok || time.Since(t) > grace {
+				open, err := userHasSessions(id.UserID)
+				note(err)
+				if open {
+					end(id, "not verified with the directory for longer than oidc_unverified_hours")
+				}
 			}
 		}
 		return finish()
@@ -767,6 +829,7 @@ func ldapSync(r *http.Request, d *ldapDirectory) ldapSyncReport {
 	for _, iid := range ids {
 		id, err := loadLDAPIdentity(`id=?`, iid)
 		if err != nil {
+			note(err)
 			continue
 		}
 		rep.Checked++
@@ -794,7 +857,10 @@ func ldapSync(r *http.Request, d *ldapDirectory) ldapSyncReport {
 				end(id, "the account is no longer in a group that may use WRM")
 				continue
 			}
-			directoryApplyMapping(r, id.UserID, m, "ldap")
+			if err := directoryApplyMapping(r, id.UserID, m, "ldap"); err != nil {
+				note(err)
+				continue
+			}
 		}
 		db.Exec(`UPDATE ldap_identities SET dn=?, login=?, email=?, display=?, last_check_at=?, last_ok_at=?, last_error='' WHERE id=?`,
 			truncateStr(e.DN, 500), truncateStr(e.get(d.loginAttr()), 200), truncateStr(ldapEmail(e), 200), truncateStr(ldapDisplayName(e), 100), now, now, id.ID)
@@ -803,10 +869,10 @@ func ldapSync(r *http.Request, d *ldapDirectory) ldapSyncReport {
 	return finish()
 }
 
-func userHasSessions(userID int) bool {
+func userHasSessions(userID int) (bool, error) {
 	var n int
-	db.QueryRow(`SELECT COUNT(*) FROM auth_sessions WHERE user_id=?`, userID).Scan(&n)
-	return n > 0
+	err := db.QueryRow(`SELECT COUNT(*) FROM auth_sessions WHERE user_id=?`, userID).Scan(&n)
+	return n > 0, err
 }
 
 // ─── admin API ───────────────────────────────────────
@@ -958,7 +1024,12 @@ func apiAdminLDAPHandler(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case rest == "" && r.Method == http.MethodGet:
 		list := []map[string]interface{}{}
-		for _, d := range ldapDirectories(false) {
+		dirs, err := ldapDirectories(false)
+		if err != nil {
+			databaseDown(w, "list the directories", err)
+			return
+		}
+		for _, d := range dirs {
 			list = append(list, ldapDirectoryJSON(d))
 		}
 		jsonOK(w, map[string]interface{}{"directories": list, "identities": ldapIdentityList(0), "sync_minutes": settingInt("ldap_sync_minutes")})
@@ -996,15 +1067,18 @@ func apiAdminLDAPHandler(w http.ResponseWriter, r *http.Request) {
 		}
 		id, err := loadLDAPIdentity(`id=?`, atoiOr(parts[1], 0))
 		if err != nil {
-			jsonError(w, "Not found", 404)
+			answerNotFound(w, "Not found", err)
 			return
 		}
-		ldapUnlink(r, adminID, id)
+		if err := ldapUnlink(r, adminID, id); err != nil {
+			unchanged(w, "unlink a directory account", err)
+			return
+		}
 		jsonOK(w, map[string]bool{"ok": true})
 	case len(parts) == 2 && parts[1] == "test" && r.Method == http.MethodPost:
 		d, err := loadLDAPDirectory(atoiOr(parts[0], 0))
 		if err != nil {
-			jsonError(w, "Not found", 404)
+			answerNotFound(w, "Not found", err)
 			return
 		}
 		in, ok := decode()
@@ -1023,7 +1097,7 @@ func apiAdminLDAPHandler(w http.ResponseWriter, r *http.Request) {
 	case len(parts) == 2 && parts[1] == "sync" && r.Method == http.MethodPost:
 		d, err := loadLDAPDirectory(atoiOr(parts[0], 0))
 		if err != nil {
-			jsonError(w, "Not found", 404)
+			answerNotFound(w, "Not found", err)
 			return
 		}
 		rep := ldapSync(r, d)
@@ -1035,7 +1109,7 @@ func apiAdminLDAPHandler(w http.ResponseWriter, r *http.Request) {
 		}
 		d, err := loadLDAPDirectory(atoiOr(parts[0], 0))
 		if err != nil {
-			jsonError(w, "Not found", 404)
+			answerNotFound(w, "Not found", err)
 			return
 		}
 		in, ok := decode()
@@ -1049,25 +1123,28 @@ func apiAdminLDAPHandler(w http.ResponseWriter, r *http.Request) {
 		}
 		d, err := loadLDAPDirectory(atoiOr(parts[0], 0))
 		if err != nil {
-			jsonError(w, "Not found", 404)
+			answerNotFound(w, "Not found", err)
 			return
 		}
-		rows, _ := db.Query(`SELECT id FROM ldap_identities WHERE directory_id=?`, d.ID)
-		var ids []int
-		if rows != nil {
-			for rows.Next() {
-				var id int
-				rows.Scan(&id)
-				ids = append(ids, id)
-			}
-			rows.Close()
-		}
+		ids, err := readIDs(db, `SELECT id FROM ldap_identities WHERE directory_id=?`, d.ID)
 		for _, iid := range ids {
-			if id, err := loadLDAPIdentity(`id=?`, iid); err == nil {
-				ldapUnlink(r, adminID, id)
+			var id *ldapIdentity
+			if id, err = loadLDAPIdentity(`id=?`, iid); err == nil {
+				err = ldapUnlink(r, adminID, id)
+			}
+			if errors.Is(err, sql.ErrNoRows) {
+				err = nil
+			} else if err != nil {
+				break
 			}
 		}
-		db.Exec(`DELETE FROM ldap_directories WHERE id=?`, d.ID)
+		if err == nil {
+			_, err = db.Exec(`DELETE FROM ldap_directories WHERE id=?`, d.ID)
+		}
+		if err != nil {
+			notStored(w, "delete a directory", "The directory was not removed; some of its accounts may be unlinked.", err)
+			return
+		}
 		auditLog(r, adminID, "ldap.directory_deleted", d.Name, nil)
 		jsonOK(w, map[string]bool{"ok": true})
 	default:
@@ -1136,12 +1213,22 @@ func saveLDAPDirectory(w http.ResponseWriter, r *http.Request, adminID int, d *l
 }
 
 // ldapUnlink removes a directory link and ends the account's access through it.
-func ldapUnlink(r *http.Request, adminID int, id *ldapIdentity) {
-	db.Exec(`DELETE FROM ldap_identities WHERE id=?`, id.ID)
-	if userSSOOnly(id.UserID) {
-		endUserAccess(r, id.UserID, adminID, "your directory sign-in was removed")
+func ldapUnlink(r *http.Request, adminID int, id *ldapIdentity) error {
+	u, err := loadUser("id=?", id.UserID)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	unlink := func(tx *allOrNothing) { tx.Exec(`DELETE FROM ldap_identities WHERE id=?`, id.ID) }
+	if u != nil && u.SSOOnly {
+		_, err = endUserAccess(r, id.UserID, adminID, "your directory sign-in was removed", unlink)
+	} else {
+		err = inTx(unlink)
+	}
+	if err != nil {
+		return err
 	}
 	auditLog(r, adminID, "ldap.identity_unlinked", usernameOf(id.UserID), map[string]string{"dn": id.DN})
+	return nil
 }
 
 func ldapIdentityList(userID int) []map[string]interface{} {
@@ -1154,7 +1241,7 @@ func ldapIdentityList(userID int) []map[string]interface{} {
 		args = append(args, userID)
 	}
 	out := []map[string]interface{}{}
-	rows, err := db.Query(q+` ORDER BY u.username`, args...)
+	rows, err := db.Query(q+` ORDER BY COALESCE(u.username,'')`, args...)
 	if err != nil {
 		return out
 	}
@@ -1330,7 +1417,12 @@ func apiMeLDAPHandler(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case rest == "" && r.Method == http.MethodGet:
 		dirs := []map[string]interface{}{}
-		for _, d := range ldapDirectories(true) {
+		enabled, err := ldapDirectories(true)
+		if err != nil {
+			databaseDown(w, "list the directories", err)
+			return
+		}
+		for _, d := range enabled {
 			dirs = append(dirs, map[string]interface{}{"id": d.ID, "name": d.Name})
 		}
 		jsonOK(w, map[string]interface{}{"identities": ldapIdentityList(userID), "directories": dirs})
@@ -1345,17 +1437,24 @@ func apiMeLDAPHandler(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		u, err := loadUser("id=?", userID)
-		if err != nil || u.BreakGlass {
+		if err != nil {
+			databaseDown(w, "read the signed-in account", err)
+			return
+		}
+		if u.BreakGlass {
 			jsonError(w, "A break-glass account stays local; it cannot be linked to a directory account", 400)
 			return
 		}
 		d, err := loadLDAPDirectory(in.Directory)
 		if err != nil || !d.Enabled {
-			jsonError(w, "Unknown or disabled directory", 404)
+			answerNotFound(w, "Unknown or disabled directory", err)
 			return
 		}
 		if _, err := loadLDAPIdentity(`user_id=? AND directory_id=?`, userID, d.ID); err == nil {
 			jsonError(w, "Your account is already linked to this directory; unlink it first", 400)
+			return
+		} else if !errors.Is(err, sql.ErrNoRows) {
+			databaseDown(w, "read a directory identity", err)
 			return
 		}
 		// Linking adds a way to sign in, so a stolen session must not be enough.
@@ -1385,11 +1484,19 @@ func apiMeLDAPHandler(w http.ResponseWriter, r *http.Request) {
 		if other, err := loadLDAPIdentity(`directory_id=? AND object_key=?`, d.ID, key); err == nil && other.UserID != userID {
 			jsonError(w, "This directory account is already linked to another WRM account ("+usernameOf(other.UserID)+")", 409)
 			return
+		} else if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			databaseDown(w, "read a directory identity", err)
+			return
 		}
 		g.right()
-		ldapSaveIdentity(userID, d, key, e)
-		// From now on the account signs in with its directory password.
-		db.Exec(`UPDATE users SET password_hash='!sso', sso_only=1 WHERE id=?`, userID)
+		if err := inTx(func(tx *allOrNothing) {
+			ldapSaveIdentity(tx, userID, d, key, e)
+			// From now on the account signs in with its directory password.
+			tx.Exec(`UPDATE users SET password_hash='!sso', sso_only=1 WHERE id=?`, userID)
+		}); err != nil {
+			unchanged(w, "link a directory account", err)
+			return
+		}
 		auditLog(r, userID, "ldap.identity_linked", d.Name, map[string]string{"dn": e.DN})
 		jsonOK(w, map[string]bool{"ok": true})
 	default:
@@ -1400,7 +1507,8 @@ func apiMeLDAPHandler(w http.ResponseWriter, r *http.Request) {
 // ldapSignInOptions: the directories shown on the sign-in page (names only).
 func ldapSignInOptions() []map[string]interface{} {
 	out := []map[string]interface{}{}
-	for _, d := range ldapDirectories(true) {
+	dirs, _ := ldapDirectories(true) // only names; a sign-in reads them again
+	for _, d := range dirs {
 		out = append(out, map[string]interface{}{"id": d.ID, "name": d.Name})
 	}
 	return out
