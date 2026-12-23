@@ -94,6 +94,13 @@ IAM policy of that user:
       "Resource": "arn:aws:s3:::example-wrm-backups/wrm-backups/*"
     },
     {
+      "Sid": "OnlyNewObjects",
+      "Effect": "Deny",
+      "Action": "s3:PutObject",
+      "Resource": "arn:aws:s3:::example-wrm-backups/wrm-backups/*",
+      "Condition": { "Null": { "s3:if-none-match": "true" } }
+    },
+    {
       "Sid": "ReadLockConfiguration",
       "Effect": "Allow",
       "Action": "s3:GetBucketObjectLockConfiguration",
@@ -102,6 +109,8 @@ IAM policy of that user:
   ]
 }
 ```
+
+**`OnlyNewObjects`** refuses every write that does not carry the header `If-None-Match`. WRM sends it with every backup, and the storage then refuses to write to a path that exists. Without this statement whoever takes the key could put a file of their own on the path of a backup from last week. Object Lock keeps the real one, but only as an older version behind the new one. If your provider does not know this condition, leave the statement out; WRM then stores its backups without the header, says so in the log, and *Admin → Security* shows it under *Old backups cannot get a newer version*. [Choosing a backup by its versions](#which-backup) protects you in both cases.
 
 **Providers whose access keys can do everything by default** need a bucket policy that denies the rest to WRM's key. How the key is named in `Principal` differs, so look it up in your provider's documentation:
 
@@ -140,7 +149,7 @@ Notes:
 
 1. **Storages** → add the bucket, signed in as an administrator. The target must belong to an administrator, because the owner of a storage decides where it points.
 2. **Admin → Backups** → choose the storage, paste the public key, turn on *Protected backups*, **Save and check the storage**. WRM asks for a fresh confirmation that it is you.
-3. Look at the four checks. All of them should be green, except *Restore test*, which comes next.
+3. Look at the checks. All of them should be green, except *Restore test*, which comes next. *Old backups cannot get a newer version* is green only with the statement `OnlyNewObjects` from section 3, and is not a warning without it.
 
 If somebody later changes the storage's address, bucket or prefix, backups stop with an error until an administrator saves the target again. An edited storage can therefore not redirect them silently.
 
@@ -177,6 +186,8 @@ The command restores into a private temporary directory, checks everything, dele
 | `audit_links` | every audit entry points to the one before it; entries with older, unkeyed hashes are recomputed |
 | `audit_entries` | the content of every audit entry matches its hash. Newer hashes are keyed with the encryption key, so without that key this is `not_checked`, and `note` says so |
 
+**What these checks do not prove** is when the backup was made. `created_at` is what the file says about itself. Somebody who took over WRM has the public age key, a copy of the database and the key of the storage, so they can make a complete backup that names any date. After an incident choose the backup as in [Which backup](#which-backup).
+
 **Send the report to WRM** (optional). *Admin → Backups → Create a report token* gives a token that is good for this one thing:
 
 ```
@@ -187,7 +198,7 @@ WRM accepts a success only for a backup it made itself in the last 90 days, and 
 
 ## 6. Restore
 
-1. **Choose the backup.** After a takeover take one from *before* it. The attacker could still write new backups, but could not change the old ones. The path contains the date: `<prefix>/<installation>/yyyy/mm/dd/<time>.wrmbak.age`. If objects seem to be missing, list the versions: `aws s3api list-object-versions --bucket example-wrm-backups --prefix wrm-backups/`.
+1. **Choose the backup.** After a lost disk or server take the newest one. The path contains the date: `<prefix>/<installation>/yyyy/mm/dd/<time>.wrmbak.age`. After a takeover take one from *before* it, and do not trust the date in the path: see [Which backup](#which-backup).
 2. **Prepare a clean server** with the same WRM version as the backup or a newer one, and make sure WRM is **stopped** (`systemctl stop …`, or stop the Windows service).
 3. **Restore:**
 
@@ -203,6 +214,24 @@ WRM accepts a success only for a backup it made itself in the last 90 days, and 
 6. **Start WRM**, sign in and look at *Admin → Security* and *Admin → Audit log → Verify integrity*.
 
 The restored WRM keeps the settings of the old one, so it goes on writing backups to the same place, and with an S3 [file storage](FILE-STORAGE.md) it goes on storing and deleting files there. To only try a restore out, start that copy with `WRM_FILE_STORAGE=local` and `WRM_BACKUP_ENABLED=0`. After a takeover do not start it yet: follow [8. After a compromise](#8-after-a-compromise), where the restore is one of the steps.
+
+### Which backup
+
+After a takeover the date in the path, and the one inside the file, prove nothing: whoever had the key of the storage could write a backup of their own under any date, also on the path of a real one. What they could not choose is the time at which the **storage** wrote an object, and they could not remove the version that was there first. So list the versions with the time of the storage:
+
+```
+aws s3api list-object-versions --bucket example-wrm-backups --prefix wrm-backups/<installation>/2026/12/22/ \
+  --query 'Versions[].[LastModified,Key,VersionId,Size]' --output text | sort
+```
+
+- Take an object whose `LastModified` is **before** the takeover and fits the date in its path. The upload follows the start of the backup by seconds or minutes. A path of last week with a `LastModified` of today is false.
+- When a path has **more than one version**, take the **oldest**. WRM never writes to the same path twice, so a second version is somebody else's work, and so is a delete marker. Fetch the version by its id, because a plain download gives the newest one:
+
+  ```
+  aws s3api get-object --bucket example-wrm-backups --key KEY --version-id VERSION BACKUP.wrmbak.age
+  ```
+
+- Compare with the **SIEM**: every scheduled and manual backup writes an entry `backup.run` with `object` and `manifest_sha256`. `wrm -restore-test` prints the `manifest_sha256` of the file you have. If the SIEM received an entry with the same value at that time, the file is the one WRM made then.
 
 ## 7. Warm standby
 
@@ -291,7 +320,7 @@ You need: `identity.txt`, a key that can read the backup bucket, a clean server,
 ### B. Find the time
 
 5. Look for the first sign in places the attacker could not change: the **SIEM** copy of the audit log, the log of the key store (every use of the key outside a start of WRM needs an explanation), the access log of the bucket, the firewall.
-6. Choose the newest backup from **before** that time. Locked backups cannot be changed later, but the attacker could write new ones, so a newer one is not trustworthy. When in doubt, go back further.
+6. Choose the newest backup that **the storage wrote** before that time, as described in [Which backup](#which-backup): by `LastModified` and not by the date in the path, the oldest version of its path, and with the `manifest_sha256` that the SIEM received. Locked backups cannot be changed later, but the attacker could write new ones with an old date. When in doubt, go back further.
 
 ### C. Build a clean server
 
@@ -344,5 +373,5 @@ It does not know secrets inside notes, snippets, recordings and terminal history
 ## Limits
 
 - One backup may have at most 5 GB (one S3 upload). WRM reports an error above that.
-- Whoever controls the WRM server can stop new backups or write false ones, and can read the live database. The protection is about the copies that already exist. That backups stopped shows on the Security page, and administrators are notified after a failure; an attacker with full control of the server can suppress both, so also watch the bucket from outside.
+- Whoever controls the WRM server can stop new backups or write false ones, also with an old date in the path, and can read the live database. The protection is about the copies that already exist. That backups stopped shows on the Security page, and administrators are notified after a failure; an attacker with full control of the server can suppress both, so also watch the bucket from outside.
 - Object Lock is enforced by the storage provider. WRM checks that the bucket reports it, not how the provider implements it.

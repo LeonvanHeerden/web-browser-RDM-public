@@ -470,7 +470,19 @@ func runRestoreTestCLI(file, identity, workDir string, stdout, stderr io.Writer)
 		fmt.Fprintln(stderr, "restore test FAILED: "+rep.Error)
 		return 1
 	}
+	fmt.Fprintln(stderr, backupOriginNote(rep.Backup, rep.ManifestSHA256))
 	return 0
+}
+
+// backupOriginNote says what no check of the file can prove: that it is from the time it claims.
+// Whoever took over WRM has the public age key, a copy of the database and the storage key, so
+// they can make a backup with any date in it, and write it to a path of an earlier day.
+func backupOriginNote(m *backupManifest, sum string) string {
+	return fmt.Sprintf(`NOTE: these checks do not prove when the backup was made. It says %s itself. After an incident compare two things that the WRM
+server could not change:
+  - the time at which the storage wrote the object (LastModified, of the oldest version of this path) must fit that time;
+  - the audit log in your SIEM must have a backup.run entry from then with manifest_sha256 %s.
+See docs/DISASTER-RECOVERY.md, section 6.`, m.CreatedAt, sum)
 }
 
 // databaseInUse reports whether a WRM (or anything else) works with the database: a fresh
@@ -692,7 +704,7 @@ func restoreDatabase(file, identity, dataDir string, force bool, stdout io.Write
 		return rollback(err)
 	}
 
-	fmt.Fprintf(stdout, "Restored %s\n  backup made:  %s by WRM %s\n  database:     SHA-256 and SQLite integrity ok\n", target, x.Manifest.CreatedAt, x.Manifest.WRMVersion)
+	fmt.Fprintf(stdout, "Restored %s\n  backup made:  %s by WRM %s\n  manifest:     SHA-256 %s\n  database:     SHA-256 and SQLite integrity ok\n", target, x.Manifest.CreatedAt, x.Manifest.WRMVersion, rep.ManifestSHA256)
 	if rep.Checks["audit_entries"] == checkOK {
 		fmt.Fprintf(stdout, "  audit log:    complete, %d entries checked\n", x.Manifest.Audit.Rows)
 	} else {

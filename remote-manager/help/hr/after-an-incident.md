@@ -23,7 +23,7 @@ Ostani miran i idi redom. Cijeli vodič, s naredbama i pravilima, je docs/DISAST
 
 ## 2. Složi čist poslužitelj
 1. Saznaj kad je počelo. Vjeruj kopiji audit loga u **SIEM-u** i logu spremišta ključeva, ne logu na starom poslužitelju.
-2. Instaliraj WRM na svjež stroj, zaustavi ga i vrati najnoviji backup od **prije** tog trenutka (vidi *Zaštićeni backupovi i vraćanje*).
+2. Instaliraj WRM na svjež stroj, zaustavi ga i vrati najnoviji backup od **prije** tog trenutka (vidi *Zaštićeni backupovi i vraćanje*). Datum u putanji ne dokazuje ništa, jer je napadač mogao zapisati backup pod bilo kojim datumom: gledaj vrijeme kad je objekt zapisao **storage**, uzmi najstariju verziju putanje i usporedi `manifest_sha256` sa zapisom `backup.run` u SIEM-u.
 3. Prije prvog pokretanja, ovim redom (za servis dodaj `-env-file /var/lib/wrm/wrm.env`):
 ```
 wrm -lockdown on -lockdown-reason "rebuilt after an incident"

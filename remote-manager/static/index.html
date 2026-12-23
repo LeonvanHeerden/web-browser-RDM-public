@@ -12248,7 +12248,7 @@ function secCheckInfo(c) {
     case 'db_tls': case 'db_superuser': value = t('sp_' + c.id + '_' + c.value); break;
     case 'node_config': value = c.status === 'ok' ? t('sp_node_config_ok') : (c.value || ''); break;
     case 'node_recordings': value = t('sp_node_recordings_' + (c.value || 'ok')); break;
-    case 'backup_missing': case 'backup_deletable': case 'backup_no_lock': case 'restore_test_stale': value = wrmBackups.checkValue(c); break;
+    case 'backup_missing': case 'backup_deletable': case 'backup_no_lock': case 'backup_overwrite': case 'restore_test_stale': value = wrmBackups.checkValue(c); break;
     case 'file_storage': value = wrmFileStorage.checkValue(c); break;
     case 'update_signature': value = t('sp_keys').replace('{n}', c.count || 0); break;
     case 'version': value = c.value + (c.required ? ' → ' + c.required : ''); break;
@@ -12260,7 +12260,8 @@ function secCheckInfo(c) {
     case 'jit_production': value = t('sp_jit_production_val').replace('{n}', c.count || 0); break;
     default: value = String(c.count || 0);
   }
-  let fix = open || (c.id === 'sign_in_time' && c.status === 'info') ? t('sp_' + c.id + '_fix') : '';
+  const advice = c.status === 'info' && (c.id === 'sign_in_time' || c.id === 'backup_overwrite' && c.value !== 'unknown');
+  let fix = open || advice ? t('sp_' + c.id + '_fix') : '';
   if (c.id === 'encryption_key' && c.value === 'keystore_plain_left') fix = t('sp_encryption_key_fix_left');
   else if (c.id === 'encryption_key' && c.value === 'weak') fix = t('sp_encryption_key_fix_weak');
   else if (open && c.id === 'encryption_key' && c.value !== 'next_to_database') fix = t('sp_encryption_key_fix_ks');
