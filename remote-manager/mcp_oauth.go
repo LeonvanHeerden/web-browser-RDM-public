@@ -3,8 +3,10 @@ package main
 import (
 	"crypto/sha256"
 	"crypto/subtle"
+	"database/sql"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"html"
 	"net/http"
@@ -576,7 +578,9 @@ func mcpClientAuth(r *http.Request) (*mcpClient, string) {
 		secret, _ = url.QueryUnescape(secret)
 	}
 	c, err := loadMCPClient(cid)
-	if err != nil {
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return nil, databaseDownMessage
+	} else if err != nil {
 		return nil, "unknown client"
 	}
 	if c.AuthMethod != "none" {
@@ -585,6 +589,12 @@ func mcpClientAuth(r *http.Request) (*mcpClient, string) {
 		}
 	}
 	return c, ""
+}
+
+// oauthUnavailable: WRM cannot check or store it now. An app that is told invalid_client or
+// invalid_token instead throws its registration or its token away.
+func oauthUnavailable(w http.ResponseWriter) {
+	oauthError(w, http.StatusServiceUnavailable, "temporarily_unavailable", databaseDownMessage)
 }
 
 func mcpTokenHandler(w http.ResponseWriter, r *http.Request) {
@@ -614,6 +624,10 @@ func mcpTokenHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	c, why := mcpClientAuth(r)
+	if c == nil && why == databaseDownMessage {
+		oauthUnavailable(w)
+		return
+	}
 	if c == nil {
 		oauthError(w, 401, "invalid_client", why)
 		return
@@ -626,7 +640,10 @@ func mcpTokenHandler(w http.ResponseWriter, r *http.Request) {
 		gid := ac.grantID
 		mcpCodes.Unlock()
 		if gid > 0 {
-			mcpRevoke(r, gid, 0, "the authorization code was used twice")
+			if _, err := mcpRevoke(r, gid, 0, "the authorization code was used twice"); err != nil {
+				oauthUnavailable(w)
+				return
+			}
 		}
 		oauthError(w, 400, "invalid_grant", "the authorization code was already used")
 		return
@@ -691,14 +708,27 @@ func mcpRevokeHandler(w http.ResponseWriter, r *http.Request) {
 		oauthError(w, 400, "invalid_request", "invalid form")
 		return
 	}
-	if g, _ := mcpLookupBearer(r.PostForm.Get("token")); g != nil {
+	g, why := mcpLookupBearer(r.PostForm.Get("token"))
+	if g == nil && why == databaseDownMessage {
+		oauthUnavailable(w)
+		return
+	}
+	if g != nil {
 		if g.Kind == "oauth" {
-			if c, why := mcpClientAuth(r); c == nil || c.ClientID != g.ClientID {
+			c, why := mcpClientAuth(r)
+			if c == nil && why == databaseDownMessage {
+				oauthUnavailable(w)
+				return
+			}
+			if c == nil || c.ClientID != g.ClientID {
 				oauthError(w, 401, "invalid_client", nonEmpty(why, "the token belongs to another client"))
 				return
 			}
 		}
-		mcpRevoke(r, g.ID, 0, "revoked by the application")
+		if _, err := mcpRevoke(r, g.ID, 0, "revoked by the application"); err != nil {
+			oauthUnavailable(w)
+			return
+		}
 	}
 	w.WriteHeader(200)
 }

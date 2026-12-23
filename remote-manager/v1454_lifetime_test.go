@@ -558,7 +558,7 @@ func TestV1454LifetimeDesktopWithdrawnDuringHandshake(t *testing.T) {
 		t.Fatal("guacd was not reached")
 	}
 	db.Exec(`UPDATE users SET disabled=1 WHERE id=?`, user.userID)
-	endUserAccess(nil, user.userID, 0, "test")
+	endUserAccess(nil, user.userID, 0, "test", func(*allOrNothing) {})
 	close(gate)
 	dc.wait(t)
 	if out := dc.text(); !strings.Contains(out, "may no longer use WRM") || strings.Contains(out, "wrm-session") {

@@ -1,7 +1,6 @@
 package main
 
 import (
-	"database/sql"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -124,57 +123,45 @@ func sharesOfTeam(teamID int) []int {
 }
 
 // teamShareRole is the best role a user gets in a share through their teams ("" if none).
-func teamShareRole(shareID, userID int) string {
-	rows, err := db.Query(`SELECT st.role FROM share_teams st JOIN team_members tm ON tm.team_id=st.team_id WHERE st.share_id=? AND tm.user_id=?`, shareID, userID)
-	if err != nil {
-		return ""
-	}
-	defer rows.Close()
+func teamShareRole(shareID, userID int) (string, error) {
 	best := ""
-	for rows.Next() {
+	err := eachRow(`SELECT st.role FROM share_teams st JOIN team_members tm ON tm.team_id=st.team_id WHERE st.share_id=? AND tm.user_id=?`, func(row rowScanner) error {
 		var role string
-		rows.Scan(&role)
+		err := row.Scan(&role)
 		if !validAssignableRole(role, roleRank[RoleModerator]) {
 			role = RoleOperator
 		}
 		if roleRank[role] > roleRank[best] {
 			best = role
 		}
-	}
-	return best
+		return err
+	}, shareID, userID)
+	return best, err
 }
 
-func applyShareTeams(tx *sql.Tx, shareID int, teams []teamMemberInput) {
+func applyShareTeams(tx *allOrNothing, shareID int, teams []teamMemberInput) {
 	tx.Exec(`DELETE FROM share_teams WHERE share_id=?`, shareID)
 	seen := map[int]bool{}
 	for _, t := range teams {
 		if t.TeamID <= 0 || seen[t.TeamID] {
 			continue
 		}
-		var n int
-		if tx.QueryRow(`SELECT COUNT(*) FROM teams WHERE id=?`, t.TeamID).Scan(&n); n == 0 {
-			continue
-		}
 		seen[t.TeamID] = true
-		tx.Exec(`INSERT INTO share_teams (share_id, team_id, role, added_at) VALUES (?,?,?,?)`, shareID, t.TeamID, t.Role, nowRFC())
+		tx.Exec(`INSERT INTO share_teams (share_id, team_id, role, added_at) SELECT ?, id, ?, ? FROM teams WHERE id=?`, shareID, t.Role, nowRFC(), t.TeamID)
 	}
 }
 
-func shareTeamsOf(shareID int) []map[string]interface{} {
+func shareTeamsOf(shareID int) ([]map[string]interface{}, error) {
 	out := []map[string]interface{}{}
-	rows, err := db.Query(`SELECT t.id, t.name, st.role, (SELECT COUNT(*) FROM team_members m WHERE m.team_id=t.id)
-		FROM share_teams st JOIN teams t ON t.id=st.team_id WHERE st.share_id=? ORDER BY t.name COLLATE NOCASE`, shareID)
-	if err != nil {
-		return out
-	}
-	defer rows.Close()
-	for rows.Next() {
+	err := eachRow(`SELECT t.id, t.name, st.role, (SELECT COUNT(*) FROM team_members m WHERE m.team_id=t.id)
+		FROM share_teams st JOIN teams t ON t.id=st.team_id WHERE st.share_id=? ORDER BY t.name COLLATE NOCASE`, func(row rowScanner) error {
 		var id, n int
 		var name, role string
-		rows.Scan(&id, &name, &role, &n)
+		err := row.Scan(&id, &name, &role, &n)
 		out = append(out, map[string]interface{}{"team_id": id, "name": name, "role": role, "member_count": n})
-	}
-	return out
+		return err
+	}, shareID)
+	return out, err
 }
 
 // revalidateTeamShares re-checks everyone connected through the team's shares after the

@@ -383,8 +383,11 @@ func signInTimeCheck(li int) (postureCheck, bool) {
 // Home and Business and a warning on Enterprise; Count is the number of enabled providers
 // without the requirement.
 func deviceTrustCheck(li int) (postureCheck, bool) {
-	enabled, passwords := oidcProviders(true), ldapAnyEnabled() || !localLoginLimited()
-	if len(enabled) == 0 && !ldapAnyEnabled() && li < levelIndex("business") {
+	enabled := oidcProviders(true)
+	dirs, _ := ldapDirectories(true)
+	limited, _ := localLoginLimited()
+	passwords := len(dirs) > 0 || !limited
+	if len(enabled) == 0 && len(dirs) == 0 && li < levelIndex("business") {
 		return postureCheck{}, false
 	}
 	without := 0

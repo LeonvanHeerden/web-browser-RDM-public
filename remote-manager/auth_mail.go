@@ -12,9 +12,12 @@ package main
 
 import (
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"strings"
 	"sync"
@@ -84,10 +87,13 @@ func authLinkLookup(tok string, kinds ...string) (*authLink, string) {
 	}
 	var l authLink
 	var created, expires, used, passwordAt, confirmed, pending string
-	if db.QueryRow(`SELECT l.id, l.user_id, l.kind, l.email, l.created_at, l.expires_at, l.used_at,
+	if err := db.QueryRow(`SELECT l.id, l.user_id, l.kind, l.email, l.created_at, l.expires_at, l.used_at,
 			COALESCE(u.password_changed_at,''), CASE WHEN u.email_verified=1 THEN COALESCE(u.email,'') ELSE '' END, COALESCE(u.email_pending,'')
 		FROM auth_links l JOIN users u ON u.id=l.user_id WHERE l.token_hash=?`, authLinkHash(tok)).
-		Scan(&l.ID, &l.UserID, &l.Kind, &l.Email, &created, &expires, &used, &passwordAt, &confirmed, &pending) != nil {
+		Scan(&l.ID, &l.UserID, &l.Kind, &l.Email, &created, &expires, &used, &passwordAt, &confirmed, &pending); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		log.Printf("read a link from an e-mail: %v", err)
+		return nil, authLinkUnknown
+	} else if err != nil {
 		return nil, "invalid"
 	}
 	known := false
@@ -114,14 +120,14 @@ func authLinkLookup(tok string, kinds ...string) (*authLink, string) {
 	return &l, "ok"
 }
 
-// authLinkUse marks the link used; false when another request was first.
-func authLinkUse(id int64) bool {
-	res, err := db.Exec(`UPDATE auth_links SET used_at=? WHERE id=? AND used_at=''`, nowRFC(), id)
-	if err != nil {
-		return false
-	}
-	n, _ := res.RowsAffected()
-	return n == 1
+// authLinkUnknown is the state of a link when the database could not be read.
+const authLinkUnknown = "unknown"
+
+var errAuthLinkUsed = errors.New("the link was used")
+
+// authLinkUse marks a link as used, together with what it does (tx).
+func authLinkUse(tx *allOrNothing, id int64) {
+	tx.claim(errAuthLinkUsed, `UPDATE auth_links SET used_at=? WHERE id=? AND used_at=''`, nowRFC(), id)
 }
 
 // authLinksCleanup removes old links and self-registered accounts never confirmed.
@@ -168,29 +174,41 @@ func userActivationPending(userID int) bool {
 }
 
 // resetRefusal says why the account cannot use "Forgot password" ("" = it can).
-func resetRefusal(u *userRow) string {
+func resetRefusal(u *userRow) (string, error) {
+	link, err := userLDAPIdentity(u.ID)
+	if err != nil {
+		return "", err
+	}
+	limited, err := localLoginLimited()
+	if err != nil {
+		return "", err
+	}
+	lock, err := effectiveLockdown()
+	if err != nil {
+		return "", err
+	}
 	switch {
 	case passwordResetMode() == "off":
-		return "turned off"
+		return "turned off", nil
 	case passwordResetMode() == "users" && u.IsAdmin:
-		return "not for administrators"
+		return "not for administrators", nil
 	case !mailLinksReady():
-		return "mail not set up"
+		return "mail not set up", nil
 	case u.Disabled:
-		return "account disabled"
-	case userLDAPIdentity(u.ID) != nil:
-		return "directory account"
-	case userSSOOnly(u.ID):
-		return "single sign-on account"
-	case localLoginLimited() && !u.BreakGlass:
-		return "local sign-in limited"
-	case lockdownRefuses(u.ID):
-		return "lockdown"
+		return "account disabled", nil
+	case link != nil:
+		return "directory account", nil
+	case u.SSOOnly:
+		return "single sign-on account", nil
+	case limited && !u.BreakGlass:
+		return "local sign-in limited", nil
+	case lock.On && !u.BreakGlass:
+		return "lockdown", nil
 	}
 	if to, _ := userMailTo(u.ID); to == "" {
-		return "no confirmed address"
+		return "no confirmed address", nil
 	}
-	return ""
+	return "", nil
 }
 
 // A small per-address limit for "Forgot password" requests, apart from the sign-in limit so
@@ -266,6 +284,9 @@ func apiAuthForgotHandler(w http.ResponseWriter, r *http.Request) {
 	ids := []int{}
 	if u, err := loadUser("username=?", login); err == nil {
 		ids = append(ids, u.ID)
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		databaseDown(w, "forgot password", err)
+		return
 	} else if addr, ok := validMailAddr(login); ok {
 		rows, err := db.Query(`SELECT id FROM users WHERE email_verified=1 AND lower(email)=lower(?) LIMIT 5`, addr)
 		if err == nil {
@@ -283,7 +304,12 @@ func apiAuthForgotHandler(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			continue
 		}
-		if why := resetRefusal(u); why != "" {
+		why, err := resetRefusal(u)
+		if err != nil {
+			log.Printf("forgot password: %v", err)
+			continue
+		}
+		if why != "" {
 			auditLogAs(r, u.ID, u.Username, "auth.reset_link_refused", "", map[string]string{"reason": why})
 			continue
 		}
@@ -320,6 +346,10 @@ func apiAuthResetHandler(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
 		l, st := authLinkLookup(r.URL.Query().Get("t"), authLinkReset, authLinkActivate)
+		if st == authLinkUnknown {
+			jsonError(w, databaseDownMessage, http.StatusServiceUnavailable)
+			return
+		}
 		if l == nil {
 			if st == "invalid" {
 				recordLoginResult(ip, false)
@@ -328,7 +358,10 @@ func apiAuthResetHandler(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		u, err := loadUser("id=?", l.UserID)
-		if err != nil {
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			databaseDown(w, "read the account of a link", err)
+			return
+		} else if err != nil {
 			jsonOK(w, map[string]interface{}{"status": "invalid"})
 			return
 		}
@@ -345,6 +378,10 @@ func apiAuthResetHandler(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		l, st := authLinkLookup(p.Token, authLinkReset, authLinkActivate)
+		if st == authLinkUnknown {
+			jsonError(w, databaseDownMessage, http.StatusServiceUnavailable)
+			return
+		}
 		if l == nil {
 			if st == "invalid" {
 				recordLoginResult(ip, false)
@@ -353,16 +390,27 @@ func apiAuthResetHandler(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		u, err := loadUser("id=?", l.UserID)
-		if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
 			jsonError(w, "This link is no longer valid. Ask for a new one.", 400)
 			return
 		}
-		if l.Kind == authLinkReset {
-			if why := resetRefusal(u); why != "" {
-				jsonError(w, "A new password cannot be set this way for this account. Ask an administrator.", 403)
-				return
+		why, link, lock := "", (*ldapIdentity)(nil), lockdownState{}
+		if err == nil && l.Kind == authLinkReset {
+			why, err = resetRefusal(u)
+		} else if err == nil {
+			if link, err = userLDAPIdentity(u.ID); err == nil {
+				lock, err = effectiveLockdown()
 			}
-		} else if u.Disabled || userLDAPIdentity(u.ID) != nil || userSSOOnly(u.ID) || lockdownRefuses(u.ID) {
+		}
+		if err != nil {
+			databaseDown(w, "read the account of a link", err)
+			return
+		}
+		if why != "" {
+			jsonError(w, "A new password cannot be set this way for this account. Ask an administrator.", 403)
+			return
+		}
+		if l.Kind != authLinkReset && (u.Disabled || link != nil || u.SSOOnly || lock.On && !u.BreakGlass) {
 			jsonError(w, "This account cannot be activated this way. Ask an administrator.", 403)
 			return
 		}
@@ -383,7 +431,10 @@ func apiAuthResetHandler(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			defer g.end()
-			if method, _, err := consumeUserSecondFactor(u, code); err != nil || method == "" {
+			if method, _, err := consumeUserSecondFactor(u, code); err != nil {
+				databaseDown(w, "check the second factor", err)
+				return
+			} else if method == "" {
 				g.wrong("2fa")
 				auditLogAs(r, u.ID, u.Username, "auth.reset_link_refused", "", map[string]string{"reason": "wrong second factor"})
 				jsonError(w, "The code is not valid.", 400)
@@ -395,24 +446,25 @@ func apiAuthResetHandler(w http.ResponseWriter, r *http.Request) {
 			jsonError(w, "Server error", 500)
 			return
 		}
-		if !authLinkUse(l.ID) {
+		n, err := changeSignIn(r, u.ID, 0, u.ID, "password reset", func(tx *allOrNothing) {
+			authLinkUse(tx, l.ID)
+			tx.Exec(`UPDATE users SET password_hash=?, must_change_password=0, failed_logins=0, locked_until='', password_changed_at=? WHERE id=?`, hash, nowRFC(), u.ID)
+			tx.Exec(`UPDATE auth_links SET used_at=? WHERE user_id=? AND kind IN (?,?) AND used_at=''`, "replaced", u.ID, authLinkReset, authLinkActivate)
+		})
+		if errors.Is(err, errAuthLinkUsed) {
 			jsonError(w, "This link is no longer valid. Ask for a new one.", 400)
 			return
 		}
-		n, err := changeSignIn(u.ID, 0, `UPDATE users SET password_hash=?, must_change_password=0, failed_logins=0, locked_until='', password_changed_at=? WHERE id=?`, hash, nowRFC(), u.ID)
 		if err != nil {
-			db.Exec(`UPDATE auth_links SET used_at='' WHERE id=?`, l.ID) // the link still works
-			signInUnchanged(w, u.ID, err)
+			signInUnchanged(w, u.ID, err) // the link still works
 			return
 		}
-		db.Exec(`UPDATE auth_links SET used_at=? WHERE user_id=? AND kind IN (?,?) AND used_at=''`, "replaced", u.ID, authLinkReset, authLinkActivate)
 		if l.Kind == authLinkReset {
 			mailDropPending(u.ID)
 		} else if l.Email != "" {
 			// opening the invitation proves the address
 			db.Exec(`UPDATE users SET email=?, email_verified=1, email_pending='', email_token='', email_token_at='' WHERE id=? AND lower(email_pending)=lower(?)`, l.Email, u.ID, l.Email)
 		}
-		mcpRevokeWhere(r, "user_id=?", []interface{}{u.ID}, u.ID, "password reset")
 		attemptBack(ip, strings.ToLower(u.Username), addressLimit(), true)
 		auditLogAs(r, u.ID, u.Username, "auth.reset_link_used", "", map[string]interface{}{"kind": l.Kind, "sessions_revoked": n})
 		if l.Kind == authLinkReset {
@@ -430,15 +482,22 @@ func apiAuthActivateHandler(w http.ResponseWriter, r *http.Request) {
 	l, st := authLinkLookup(r.URL.Query().Get("t"), authLinkRegister)
 	if l == nil {
 		result = st
-	} else if authLinkUse(l.ID) {
-		res, err := db.Exec(`UPDATE users SET disabled=0, activation_pending=0, email=?, email_verified=1, email_pending='', email_token='', email_token_at='' WHERE id=? AND activation_pending=1`, l.Email, l.UserID)
+	} else {
+		err := inTx(func(tx *allOrNothing) {
+			authLinkUse(tx, l.ID)
+			tx.claim(errAuthLinkUsed, `UPDATE users SET disabled=0, activation_pending=0, email=?, email_verified=1, email_pending='', email_token='', email_token_at='' WHERE id=? AND activation_pending=1`, l.Email, l.UserID)
+		})
 		if err == nil {
-			if n, _ := res.RowsAffected(); n == 1 {
-				name := usernameOf(l.UserID)
-				auditLogAs(r, l.UserID, name, "auth.account_activated", "", map[string]string{"email": l.Email})
-				result = "ok"
-			}
+			auditLogAs(r, l.UserID, usernameOf(l.UserID), "auth.account_activated", "", map[string]string{"email": l.Email})
+			result = "ok"
+		} else if !errors.Is(err, errAuthLinkUsed) {
+			log.Printf("activate an account: %v", err)
+			result = authLinkUnknown
 		}
+	}
+	if result == authLinkUnknown {
+		oauthPage(w, http.StatusServiceUnavailable, "Try again", "WRM could not confirm your account because its database did not answer. The link still works: open it again in a moment.")
+		return
 	}
 	http.Redirect(w, r, "/?activated="+result, http.StatusSeeOther)
 }

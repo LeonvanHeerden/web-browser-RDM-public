@@ -118,10 +118,11 @@ What ends with what:
 
 - **Shares depend on their owner.** While the owner's account is disabled, or an account that signs in only through a directory is refused there, its shares refuse everybody, also guests. Nothing in the share is changed: it works again when the owner's account does.
 - **A sign-in session takes along what it opened.** Independent of any sign-in session, and therefore not ended by a sign-out, are tunnels with start mode *always* or *with terminal* and AI connections (MCP). A password or 2FA reset revokes the AI connections too.
-- **When the database cannot be read,** nothing new opens, and what runs is kept and checked again in the next round.
+- **When the database cannot be read,** nothing new opens, nobody is signed out, and what runs is kept and checked again in the next round. A lockdown stays as WRM read it last; when it was not read since the start, requests are refused (`503`) and no session is deleted.
+- **A withdrawal that the database did not store is not reported as done** (v14.56.0): the answer is `503` (SCIM `500`, so that the identity provider sends it again), and there is no audit entry for it. What the person has open ends anyway. A stopped account, its sign-in sessions and its AI connections are stored together or not at all.
 - **Deployments that already run on a server** are not cut off in the middle, because that could leave a broken installation. A Git run stops before the next server, a Medium deployment before the next destination.
 
-Tests: `remote-manager/v1454_lifetime_test.go`, `v1454_lifetime_tunnel_test.go`, `v1454_lifetime_apps_test.go`.
+Tests: `remote-manager/v1454_lifetime_test.go`, `v1454_lifetime_tunnel_test.go`, `v1454_lifetime_apps_test.go`, `v1456_accounts_test.go`.
 
 ## Roles, step-up and break-glass
 

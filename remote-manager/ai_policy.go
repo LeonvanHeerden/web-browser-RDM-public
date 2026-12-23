@@ -750,6 +750,13 @@ func (s *aiSession) stillAllowed() (bool, string) {
 	if err != nil {
 		return true, ""
 	}
+	if ok, why := s.allowedWith(why); ok {
+		return ok, why
+	}
+	// As in refused: only a second answer from a database that can be read ends the session.
+	if _, err := accountCount(); err != nil {
+		return true, ""
+	}
 	return s.allowedWith(why)
 }
 

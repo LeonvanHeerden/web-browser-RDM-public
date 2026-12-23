@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net"
@@ -13,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 )
 
 // ─── APPLICATION SETTINGS (admin policies) ───────────
@@ -346,21 +348,44 @@ func settingEnv(key string) (string, string) {
 	return "", ""
 }
 
-// loadAppSettings reads every stored setting into memory (called once at startup).
+// A database behind a network may still be starting when WRM starts.
+var (
+	settingsReadTries = 30
+	settingsReadWait  = time.Second
+)
+
+// loadAppSettings reads every stored setting into memory (called once at startup). WRM does not
+// start without them: with the defaults it would drop the rules an administrator set (2FA,
+// allowed networks, who may use what) without a word.
 func loadAppSettings() {
-	rows, err := db.Query(`SELECT key, value FROM app_settings`)
-	if err != nil {
-		log.Printf("settings: %v", err)
-		return
+	if err := readAppSettings(); err != nil {
+		log.Fatalf("WRM cannot start: its settings could not be read from the database: %v", err)
 	}
-	defer rows.Close()
+}
+
+func readAppSettings() error {
+	values := map[string]string{}
+	read := func() error {
+		return eachRow(`SELECT key, value FROM app_settings`, func(row rowScanner) error {
+			var k, v string
+			err := row.Scan(&k, &v)
+			values[k] = v
+			return err
+		})
+	}
+	err := read()
+	for try := 1; err != nil && try < settingsReadTries; try++ {
+		log.Printf("settings: %v (trying again)", err)
+		time.Sleep(settingsReadWait)
+		err = read()
+	}
+	if err != nil {
+		return err
+	}
 	settingsStore.Lock()
 	defer settingsStore.Unlock()
-	for rows.Next() {
-		var k, v string
-		if rows.Scan(&k, &v) == nil {
-			settingsStore.values[k] = v
-		}
+	for k, v := range values {
+		settingsStore.values[k] = v
 	}
 	// v13.4.0: an installation that saved the old "all provider kinds" value gets
 	// OpenCode Go without editing the policy. A custom list stays untouched.
@@ -379,6 +404,7 @@ func loadAppSettings() {
 			}
 		}
 	}
+	return nil
 }
 
 // getSetting returns the effective value: environment override, stored value or default.
@@ -667,6 +693,8 @@ func parseAddonAppPorts(v string) (uint16, uint16, error) {
 	return uint16(lo), uint16(hi), nil
 }
 
+var errSettingNotStored = errors.New(databaseDownMessage)
+
 func setSetting(key, value string) (string, error) {
 	s, ok := settingSpecFor(key)
 	if !ok {
@@ -679,13 +707,11 @@ func setSetting(key, value string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("%s: %v", key, err)
 	}
-	if _, err := db.Exec(`INSERT INTO app_settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`, key, v); err != nil {
-		return "", err
-	}
 	// Memory holds what the database has, exactly as after the next start.
 	var stored string
-	if err := db.QueryRow(`SELECT value FROM app_settings WHERE key=?`, key).Scan(&stored); err != nil {
-		return "", err
+	if err := db.QueryRow(`INSERT INTO app_settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value RETURNING value`, key, v).Scan(&stored); err != nil {
+		log.Printf("setting %s: %v", key, err)
+		return "", errSettingNotStored
 	}
 	settingsStore.Lock()
 	settingsStore.values[key] = stored
@@ -876,11 +902,12 @@ func apiAdminSettingsHandler(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		changed := map[string]string{}
+		var failed error // what was stored before it counts, so it is recorded and applied
 		for k, v := range values {
 			nv, err := setSetting(k, v)
 			if err != nil {
-				jsonError(w, err.Error(), 400)
-				return
+				failed = err
+				break
 			}
 			changed[k] = nv
 		}
@@ -891,6 +918,14 @@ func apiAdminSettingsHandler(w http.ResponseWriter, r *http.Request) {
 			syncDeviation(r, adminID, k, notes[k])
 		}
 		settingsChanged(adminID, changed)
+		if failed != nil {
+			code := 400
+			if errors.Is(failed, errSettingNotStored) {
+				code = http.StatusServiceUnavailable
+			}
+			jsonError(w, failed.Error(), code)
+			return
+		}
 		jsonOK(w, map[string]interface{}{"ok": true, "changed": changed})
 	default:
 		jsonError(w, "Method not allowed", 405)

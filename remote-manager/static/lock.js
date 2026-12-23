@@ -339,9 +339,17 @@ Object.assign(LANGS.hr, {
     if (prefs.tabTitle) { savedTitle = document.title; document.title = t('lock_title_tab'); }
     window.wrmLock.locked = true;
     if (post) {
-      fetch('/api/auth/lock', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({reason})}).catch(() => {});
+      lockSession(reason, overlay);
       if (chan) chan.postMessage({t: 'lock'});
     }
+  }
+
+  // lockSession locks the sign-in session on the server too. While the server cannot store that,
+  // it is asked again as long as this lock screen is shown.
+  function lockSession(reason, screen) {
+    fetch('/api/auth/lock', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({reason})})
+      .then(r => { if (r.status === 503) setTimeout(() => { if (overlay === screen) lockSession(reason, screen); }, 3000); })
+      .catch(() => {});
   }
 
   // focusLock puts the keyboard on the lock screen's password/PIN field (or its first button).
