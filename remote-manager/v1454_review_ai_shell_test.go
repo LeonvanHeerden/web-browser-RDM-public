@@ -100,8 +100,8 @@ grep -d skip err /var/log/syslog
 grep -d recurse err /var/log/nginx
 grep -rn --include=*.php --exclude=wp-config.php DB_ /srv/www
 grep -rn --include='*.php' --exclude 'wp-*' DB_ /srv/www
-grep -rn --include=*.yml --exclude=database.yml image: /srv
-grep -rn --include=*.json --exclude=credentials.json --exclude=config.json version /srv
+grep -rn --include=*.yml --exclude=database.yml --exclude-dir=.config image: /srv
+grep -rn --include=*.json --exclude=credentials.json --exclude=config.json --exclude=auth.json --exclude=config.v2.json --exclude=credentials.tfrc.json version /srv
 grep -rn --include=*.log err /srv
 awk -F : -v n=1 '{print $n}' /etc/passwd
 sed -n 1,20p /etc/nginx/nginx.conf
@@ -122,7 +122,7 @@ func TestV1454ReviewShellHints(t *testing.T) {
 	for _, c := range []struct{ cmd, hint, better string }{
 		{"find /srv/app -name '*.log' | xargs grep err", "-print0", "find /srv/app -name '*.log' -print0 | xargs -0 grep err"},
 		{"grep -rn --include=*.php DB_ /srv/www", "use grep -r --include='*.php' --exclude='wp-config.php'", "grep -rn --include=*.php --exclude='wp-config.php' DB_ /srv/www"},
-		{"grep -rn --include=*.json x /srv", "--exclude='credentials.json'", "grep -rn --include=*.json --exclude='config.json' --exclude='credentials.json' x /srv"},
+		{"grep -rn --include=*.json x /srv", "--exclude='credentials.json'", "grep -rn --include=*.json --exclude='config.json' --exclude='credentials.json' --exclude='auth.json' --exclude='config.v2.json' --exclude='credentials.tfrc.json' x /srv"},
 		{"find /etc/nginx -print0 | xargs -0 -I{} cat {}/x", "a word of its own", "find /etc/nginx -print0 | xargs -0 -I{} cat {}"},
 		{"diff a b", "with its type", "diff a.conf b.conf"},
 		{"find /srv/app -type f -print0 | xargs -0 cat", "-name '*.log'", "find /srv/app -type f -name '*.log' -print0 | xargs -0 cat"},

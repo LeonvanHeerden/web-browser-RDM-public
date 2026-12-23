@@ -538,7 +538,7 @@ func roDiff(st *roState, c *roCall) string {
 	}
 	for i, p := range c.Pos {
 		if whole {
-			if why := st.deniedTree(p.Text, nil, nil, "WRM cannot tell files from folders: write at least one name with its type, such as a.conf"); why != "" {
+			if why := st.deniedTree(p.Text, nil, nil, nil, "WRM cannot tell files from folders: write at least one name with its type, such as a.conf"); why != "" {
 				return why
 			}
 		}
@@ -580,7 +580,7 @@ func roGrep(st *roState, c *roCall) string {
 			return f.Text + ": " + why
 		}
 		if recursive {
-			if why := st.deniedTree(f.Text, c.vals("--include"), c.excluded(), "search a subfolder of /var/log or /etc, or add --include='*.log' (or another pattern)"); why != "" {
+			if why := st.deniedTree(f.Text, c.vals("--include"), c.excluded(), c.vals("--exclude-dir"), "search a subfolder of /var/log or /etc, or add --include='*.log' (or another pattern)"); why != "" {
 				return why
 			}
 		}

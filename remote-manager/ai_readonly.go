@@ -399,7 +399,7 @@ var roKeyTrees = []string{"/etc/ssh", "/etc/letsencrypt/", "/etc/openvpn/", "/et
 // "cat .env" is refused, so a recursive search that prints the same lines is too: it needs a
 // folder without secrets, or --include patterns that cannot match one. advice says what else the
 // command could do.
-func (st *roState) deniedTree(dir string, include, exclude []string, advice string) string {
+func (st *roState) deniedTree(dir string, include, exclude, excludeDirs []string, advice string) string {
 	if why := st.denied(dir); why != "" {
 		return dir + ": " + why
 	}
@@ -410,11 +410,17 @@ func (st *roState) deniedTree(dir string, include, exclude []string, advice stri
 			full = append(full, strings.TrimSuffix(d, "/")+"/"+dir)
 		}
 	}
+	home := roMayHoldHome(full) && !roConfigLeftOut(full, excludeDirs)
 	for _, inc := range include {
-		if names, why := aiIncludeDenied(inc, exclude, roMayHoldHome(full)); len(names) > 0 {
+		if names, why := aiIncludeDenied(inc, exclude, home); len(names) > 0 {
 			hint := ""
-			for _, n := range names {
+			// config.yml is a secret in ~/.config only: leaving out that folder keeps the others
+			others, _ := aiIncludeDenied(inc, exclude, false)
+			for _, n := range others {
 				hint += " --exclude=" + shellQuote(n)
+			}
+			if len(others) < len(names) {
+				hint += " --exclude-dir=.config"
 			}
 			return "the pattern " + inc + " also matches " + strings.Join(names, ", ") + " (" + why + "): use grep -r --include=" + shellQuote(inc) + hint
 		}
@@ -444,6 +450,17 @@ func roMayHoldHome(dirs []string) bool {
 		}
 	}
 	return false
+}
+
+// roConfigLeftOut reports whether grep --exclude-dir keeps a search in dirs out of every ~/.config.
+// It does not when the search starts in one: grep only compares the last name of that folder.
+func roConfigLeftOut(dirs, excludeDirs []string) bool {
+	for _, d := range dirs {
+		if hasGlob(d) || strings.Contains(strings.ToLower(d)+"/", "/.config/") {
+			return false
+		}
+	}
+	return oneOf(".config", excludeDirs...)
 }
 
 func roPlainTree(p string) bool {
@@ -611,7 +628,7 @@ func (st *roState) fedByXargs(name string, spec *roSpec, xargs *roCall, args []r
 		if strings.HasPrefix(r, "-") {
 			return "the names " + r + " begins may count as options"
 		}
-		if why := st.deniedTree(r, names, nil, "name a subfolder of /var/log or /etc, or add -name '*.log' (or another pattern) to find"); why != "" {
+		if why := st.deniedTree(r, names, nil, nil, "name a subfolder of /var/log or /etc, or add -name '*.log' (or another pattern) to find"); why != "" {
 			return why
 		}
 	}

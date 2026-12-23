@@ -3,7 +3,7 @@ package main
 import (
 	"errors"
 	"strings"
-	"sync"
+	"sync/atomic"
 
 	"modernc.org/sqlite"
 )
@@ -31,23 +31,13 @@ func databaseFullMessage() string {
 	return where + " is full, so WRM cannot store anything. An administrator has to free some space there"
 }
 
-var databaseFull struct {
-	sync.Mutex
-	on bool
-}
+var databaseFull atomic.Bool
 
 // databaseIsFull reports whether writes fail for lack of space.
-func databaseIsFull() bool {
-	databaseFull.Lock()
-	defer databaseFull.Unlock()
-	return databaseFull.on
-}
+func databaseIsFull() bool { return databaseFull.Load() }
 
 func setDatabaseFull(on bool) {
-	databaseFull.Lock()
-	changed := databaseFull.on != on
-	databaseFull.on = on
-	databaseFull.Unlock()
+	changed := databaseFull.Swap(on) != on
 	switch {
 	case changed && on:
 		logLine("WARNING: %s. /healthz answers 503 until then", databaseFullMessage())

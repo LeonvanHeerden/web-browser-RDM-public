@@ -1,6 +1,9 @@
 package main
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 // Files that hold passwords by design are on the built-in list, however they are named in a
 // command. Ordinary neighbours and logs stay readable.
@@ -70,5 +73,29 @@ func TestV1458AIWindowsDriveRelativeNames(t *testing.T) {
 		if v := psClassify(c); !v.ReadOnly {
 			t.Errorf("not read-only: %s (%s)", c, v.Reason)
 		}
+	}
+}
+
+// config.yml and hosts.yml are secrets in ~/.config only. A search can leave out that folder and
+// still read the config.yml of an application.
+func TestV1458AIGrepLeavesOutConfigFolder(t *testing.T) {
+	newTestServer(t)
+	const grep = "grep -rn --include=*.yml --exclude=database.yml "
+	if v := classifyReadOnly(grep + "image: /srv"); v.ReadOnly || !strings.Contains(v.Reason, "--exclude-dir=.config") || strings.Contains(v.Reason, "--exclude='config.yml'") {
+		t.Errorf("no advice to leave out .config: %+v", v)
+	}
+	for _, c := range []string{"--exclude-dir=.config image: /srv", "--exclude-dir=.config image: /home", "--exclude-dir .config image: ~", "image: /etc/app"} {
+		if v := classifyReadOnly(grep + c); !v.ReadOnly {
+			t.Errorf("should run without a question: %s (%s)", c, v.Reason)
+		}
+	}
+	// grep reads the folder it is told to start in, whatever is above it
+	for _, c := range []string{"--exclude-dir=.config x ~/.config/gh", "--exclude-dir=.config x ~/.Config/gh/", "--exclude-dir=.config x /home/*/.c*/gh", "--exclude-dir=.cache x ~", "-e --exclude-dir=.config ~"} {
+		if classifyReadOnly(grep + c).ReadOnly {
+			t.Errorf("read-only: %s", c)
+		}
+	}
+	if classifyReadOnly("cd ~/.config && " + grep + "--exclude-dir=.config x gh").ReadOnly {
+		t.Error("read-only from inside .config")
 	}
 }
