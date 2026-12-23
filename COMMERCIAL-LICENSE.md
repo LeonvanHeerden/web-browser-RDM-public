@@ -81,7 +81,7 @@ Ideas, bug reports and pull requests from the community are very welcome. See
 ## Third-party components
 
 WRM uses open-source libraries (for example xterm.js, gorilla/websocket, golang.org/x/crypto,
-pkg/sftp, jlaffaye/ftp, pion/turn and modernc.org/sqlite). They remain under their own licenses (MIT, BSD,
+pkg/sftp, jlaffaye/ftp, pion/turn, jackc/pgx and modernc.org/sqlite). They remain under their own licenses (MIT, BSD,
 Apache-2.0 and similar). This license covers only WRM's own code.
 
 ## Note on ideas

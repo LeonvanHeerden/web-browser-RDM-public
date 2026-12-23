@@ -384,6 +384,17 @@ Folder parents must belong to the same user; hierarchy mutations are serialized 
 - AI connections need the opt-in scopes `storage_read`, `storage_write`, `storage_delete`; a server approval never grants storage access, and writes and deletes need the automatic mode because a storage has no session in which a single change could be approved. Each write or delete must match the active automatic window's allow list (`storage_write <storage> <key>` or `storage_delete <storage> <key>`, or a matching path pattern), must not match a deny list, and consumes one action from the connection's server-persisted automatic budget under a lock shared with server calls. Audit records `mcp.storage_write` / `mcp.storage_delete` with the grant and key, and refusals as `mcp.storage_denied`.
 - `storages_enabled=0` closes the section, its API and its MCP tools at once.
 
+## PostgreSQL (v14.56.0, plan A5a)
+
+Optional; SQLite is the default. Setup is in [docs/POSTGRESQL.md](docs/POSTGRESQL.md).
+
+- **Encrypted connection:** WRM connects only with a certificate that is valid for the server's name, also for every further host in `DB_URL`, and never falls back to a plain connection. `PGSSLMODE` in the environment cannot weaken that. `WRM_DB_INSECURE=1` can, and is a serious finding (`db_tls`).
+- **Least privilege:** `db_superuser` warns when WRM's account is a superuser or may create roles or databases.
+- **The password** belongs into `DB_PASSWORD_FILE`. WRM never logs the address, and programs it starts do not see `DB_URL`. The rotation list names it.
+- **Stored secrets** are encrypted with WRM's key as in SQLite, so the database team and the provider see only encrypted values. They do see names, addresses and the audit log.
+- **The audit log** is append-only through triggers, also against `TRUNCATE`. The owner of the tables can remove triggers; the signed chain and a SIEM show that.
+- **Not covered:** whoever can write to the database can change permissions in it, for example make a user an administrator, as with write access to the SQLite file. Keep the database reachable only from the WRM server.
+
 ## File storage (v14.55.0, plan A5c)
 
 Session recordings and addon files can live in an S3 storage. Setup and the full list of files are in [docs/FILE-STORAGE.md](docs/FILE-STORAGE.md).

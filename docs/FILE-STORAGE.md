@@ -11,7 +11,7 @@ How to set it up, move files and solve problems is in the help article [File sto
 | Session recordings (terminal, desktop, AI) | `recordings/YYYY/MM/*.gz` or `WRM_RECORDINGS_DIR` | **yes** | Evidence; every node must be able to play them, and they are what fills a disk. |
 | Addons, organisation and personal | `<database>.addons/` | **yes** | Every node must run the same version. The folder stays as a working copy, checked against the hash in the database before use. |
 | Addon drafts of the AI assistant | `<database>.addons/.drafts/` | **yes** | Work a user continues on whichever node answers. |
-| Database, its journal and copies | `DB_PATH` | no | Not a file to share: several nodes need a database server. Copies outside the server are [protected backups](DISASTER-RECOVERY.md). |
+| Database, its journal and copies | `DB_PATH` | no | Not a file to share: several nodes need a database server ([PostgreSQL](POSTGRESQL.md)). Copies outside the server are [protected backups](DISASTER-RECOVERY.md). |
 | Encryption key, wrapped keys | `<database>.key`, `<data dir>/keys/` | no | Must never be in the same place as the encrypted data. A second node gets it from the key store or from the person who installs it. |
 | TLS certificate and key, HTTPS configuration | next to the database, or your own path | no | Belong to the address of one server. |
 | Setup code of the first start | next to the database | no | Proves access to this one server. |

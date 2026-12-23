@@ -1,3 +1,29 @@
+## [14.56.0] - 2026-12-23
+
+### Added
+
+- **PostgreSQL instead of the SQLite file** (access platform plan A5a, optional): `DB_URL=postgres://wrm@db.example.com:5432/wrm` with `DB_PASSWORD_FILE`. PostgreSQL 14 or newer. SQLite stays the default and nothing changes without `DB_URL`. WRM still runs on one server at a time.
+- WRM connects only over TLS with a certificate that is valid for the server's name (`sslmode=verify-full`), or through a Unix socket. `WRM_DB_INSECURE=1` accepts less and is a serious finding.
+- `wrm -migrate-to-postgres` copies a SQLite database into an empty PostgreSQL database in one transaction and compares row counts, a checksum of every table and the audit log. The SQLite file is not changed. `wrm -export-db FILE` copies the other way.
+- Protected backups, restore, restore tests, `-rotate-encryption-key`, `-keystore-wrap`, `-rotation-list` and `wrm doctor` work with PostgreSQL. A backup holds a SQLite file, so a restore test needs no PostgreSQL.
+- Security page: *Connection to the PostgreSQL database* (`db_tls`) and *Rights of WRM's database account* (`db_superuser`).
+- A second WRM on the same PostgreSQL database waits a minute for the first one to stop, then ends with a message.
+- Help article *WRM on a PostgreSQL database* (English and Croatian) and [docs/POSTGRESQL.md](docs/POSTGRESQL.md).
+
+### Changed
+
+- When the database cannot be read, WRM answers `503` instead of `401`, and a sign-in is not reported as a wrong password. A short outage no longer shows the sign-in form in every browser; the page says that it is trying again.
+- `NUL` characters and bytes that are not UTF-8 are replaced before an audit entry is signed and stored, so its hash fits in both databases.
+
+### Fixed
+
+- `wrm -env-file FILE doctor` started a server instead of the diagnostics.
+
+### Database
+
+- No schema change with SQLite.
+- Tests: `v1456_*_test.go`; the whole Go suite also runs on PostgreSQL 14 and 18 in CI.
+
 ## [14.55.0] - 2026-12-23
 
 ### Added

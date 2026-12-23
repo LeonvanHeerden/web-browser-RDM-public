@@ -2,6 +2,14 @@
 
 In general: replace the executable, AppImage or container image and keep the database and the encryption key. Database changes are additive, so the previous version still starts on the database after an upgrade. The notes below list what changes per version, newest first; see also the [changelog](../CHANGELOG.md).
 
+## Upgrading from v14.55.0
+
+- **Nothing changes until you set `DB_URL`.** WRM stays on its SQLite file; there is no schema change and there are no new settings.
+- **Moving to PostgreSQL:** make a backup, stop WRM, run `wrm -migrate-to-postgres`, add `DB_URL` and `DB_PASSWORD_FILE` to the environment of the service and leave `DB_PATH` as it is: the encryption key, addons and recordings stay next to it. All steps are in [WRM on PostgreSQL](POSTGRESQL.md).
+- **`DB_URL` was already set for another program?** WRM did not read this variable before. If the environment of WRM's service holds one that is not meant for WRM, remove it there; WRM would try to use that database.
+- **Going back to an older version:** with SQLite as usual. With PostgreSQL go back to SQLite first (`wrm -export-db`), because an older version ignores `DB_URL` and would start on the old SQLite file.
+- **API clients:** while the database cannot be read, requests with a sign-in get `503` instead of `401`. Try again later instead of signing in again.
+
 ## Upgrading from v14.54.0
 
 - **Nothing changes until you turn file storage on.** The database gets one new table (`file_objects`); there are three new settings (`file_storage`, `file_storage_id`, `file_storage_prefix`).

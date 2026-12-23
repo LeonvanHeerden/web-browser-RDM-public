@@ -13,12 +13,16 @@
 
 Manage **SSH terminals, SFTP / FTP / FTPS files and RDP / VNC desktops**, Git service comparison and deployment, jump hosts, proxies, tunnels, BMC and serial consoles, keys and credentials, inventory imports, server-to-server transfers, notifications and collaboration with voice. AI tools can inspect logs and services, diagnose problems, run permitted commands and propose file changes with read-only, approval or limited automatic modes. WRM also provides sharing roles, 2FA, audit logs and session recordings. Run WRM as one self-hosted binary, a Docker container or a Linux AppImage.
 
-**Current version: v14.55.0** · [Download](https://github.com/vedranius/web-browser-RDM-public/releases/latest) · [Release notes](RELEASE_NOTES.md) · [Changelog](CHANGELOG.md) · [Wiki](https://github.com/vedranius/web-browser-RDM-public/wiki) · [Security](SECURITY.md) · [Architecture](ARCHITECTURE.md) · [For organisations](docs/WRM-FOR-ORGANISATIONS.md)
+**Current version: v14.56.0** · [Download](https://github.com/vedranius/web-browser-RDM-public/releases/latest) · [Release notes](RELEASE_NOTES.md) · [Changelog](CHANGELOG.md) · [Wiki](https://github.com/vedranius/web-browser-RDM-public/wiki) · [Security](SECURITY.md) · [Architecture](ARCHITECTURE.md) · [For organisations](docs/WRM-FOR-ORGANISATIONS.md)
 
 <p align="center">
   <a href="docs/video/wrm-pro-overview.mp4"><img src="docs/video/wrm-pro-overview.jpg" alt="WRM PRO overview video (1:45): terminals, files, monitoring, logs, chains, security, keys and themes" width="720"></a>
   <br><sub>▶ <a href="docs/video/wrm-pro-overview.mp4">Watch the 1:45 overview</a>, recorded in a simulated demo installation with invented servers and data. Music is original and generated for this video.</sub>
 </p>
+
+## What's new in v14.56.0
+
+**Optional PostgreSQL (access platform plan A5a).** With `DB_URL` WRM keeps its data in a PostgreSQL database (14 or newer) instead of the SQLite file, for example a managed one with point-in-time recovery. `wrm -migrate-to-postgres` moves an existing installation in one transaction and compares every table and the audit log; `wrm -export-db` goes back. WRM connects only over TLS with a checked certificate, and the Security page checks the connection and the rights of the database account. Protected backups work the same way. SQLite stays the default, and WRM still runs on one server at a time. Read [docs/POSTGRESQL.md](docs/POSTGRESQL.md) first.
 
 ## What's new in v14.55.0
 
@@ -35,10 +39,6 @@ Manage **SSH terminals, SFTP / FTP / FTPS files and RDP / VNC desktops**, Git se
 ## What's new in v14.52.0
 
 **The encryption key outside the server (access platform plan A3b).** With `WRM_KEYSTORE` the key for stored passwords and private keys is wrapped by HashiCorp Vault, Azure Key Vault or AWS KMS and unwrapped into memory only when WRM starts; move an installation with `wrm -keystore-wrap`. `wrm -rotate-encryption-key` replaces the key and encrypts every stored secret again, with or without a key store, and the audit log stays verifiable. Protected backups carry the wrapped key. Off until you configure it; the help article *Key store and encryption key* has the steps and policies.
-
-## What's new in v14.51.0
-
-**Device trust (access platform plan A4).** An OpenID Connect provider has a new option **Accept only these values**: the token must carry one of the listed authentication contexts, and a second factor alone is no longer enough. With Microsoft Entra, a Conditional Access policy on that context can require a compliant device, so only managed devices sign in to WRM. If you already use an authentication context for this, turn the option on. The security posture page shows `device_trust` (a hint on Home and Business, a warning on Enterprise), and the help article *Device trust* has the Entra steps and the alternative with a zero-trust proxy.
 
 ## 📜 License: free for personal use and as a work tool in companies
 
@@ -187,7 +187,7 @@ WRM is a **single executable** with a built-in web server and a built-in web app
 - **Live collaboration**: chat with history, file exchange, **voice calls** (like Discord/Jitsi), terminal sharing with snapshots, remote keyboard control on request, raised hands and moderation.
 - **Enterprise security**: two-factor authentication, closed registration, admin-managed accounts, password & session policies, account lockout, audit log (with CSV export and SIEM-friendly log lines), SSH host-key verification, encrypted secrets, CSRF protection and strict security headers.
 
-Everything is stored in one local **SQLite** file. There is no external database, no Docker requirement, no CDN and no cloud account: the binary also serves all scripts and fonts, so WRM works in closed networks.
+Everything is stored in one local **SQLite** file ([PostgreSQL](#postgresql) is optional). There is no external database to run, no Docker requirement, no CDN and no cloud account: the binary also serves all scripts and fonts, so WRM works in closed networks.
 
 **Supported platforms (prebuilt binaries):** Linux (x86-64, arm64, ARMv7/Raspberry Pi, ARMv6, 32-bit), Windows (x86-64, arm64), macOS (Intel, Apple Silicon, Universal), Android arm64 (Termux), FreeBSD (x86-64, arm64), OpenBSD (x86-64).
 
@@ -202,7 +202,7 @@ A short, fair comparison with tools sysadmins often use for the same job. It is 
 | **Licence / price** | free for personal use and internal company use (source available) | commercial, free edition | free, open source (GPL) | free Home edition, paid Professional | commercial, free with a connection limit | free tier, paid plans |
 | **Runs on** | a server or PC you choose; used from any browser (Windows, macOS, Linux, tablet, phone) | Windows, macOS, Linux, iOS, Android apps | Windows | Windows | Windows (TS), macOS (TSX), iOS, Android | Windows, macOS, Linux, iOS, Android |
 | **Nothing to install on the client** | ✅ browser only | ❌ app | ❌ app | ❌ app (portable exe) | ❌ app | ❌ app |
-| **Self-hosted team server** | ✅ one executable with SQLite | ✅ with Devolutions Server (separate product) | ⚠️ shared SQL Server database | ❌ | ⚠️ shared documents, Royal Server (separate product) | ❌ vendor cloud sync |
+| **Self-hosted team server** | ✅ one executable with SQLite, PostgreSQL optional | ✅ with Devolutions Server (separate product) | ⚠️ shared SQL Server database | ❌ | ⚠️ shared documents, Royal Server (separate product) | ❌ vendor cloud sync |
 | **SSH terminal** | ✅ | ✅ | ✅ (PuTTY) | ✅ | ✅ | ✅ |
 | **RDP and VNC** | ✅ in the browser | ✅ | ✅ | ✅ | ✅ | ❌ |
 | **SFTP file manager** | ✅ also FTP/FTPS, server-to-server copy | ✅ | ⚠️ basic transfer dialog | ✅ | ✅ | ✅ |
@@ -1884,6 +1884,16 @@ Session recordings and addon files can live encrypted in an S3 storage instead o
 - **Before you install an older version of WRM**, move the files back; it cannot read the storage.
 - It is a base for running WRM on several servers later. For now WRM runs on one.
 
+### PostgreSQL
+
+WRM can keep its data in a PostgreSQL database (14 or newer) instead of a SQLite file, for example a managed one with point-in-time recovery. Off by default, and SQLite stays the right choice for most installations. The full guide, with the database account, TLS, moving and backups, is [WRM on PostgreSQL](docs/POSTGRESQL.md).
+
+- **Turn it on** with `DB_URL=postgres://wrm@db.example.com:5432/wrm` and `DB_PASSWORD_FILE`. WRM connects only over TLS with a checked certificate, or through a Unix socket.
+- **Move an existing installation** with WRM stopped: `wrm -migrate-to-postgres`. It copies everything in one transaction and compares a checksum of every table and the audit log; the SQLite file is not changed. `wrm -export-db FILE` goes the other way.
+- **[Protected backups](#protected-backups)** work the same: WRM writes a copy of the PostgreSQL database into a SQLite file, encrypts it and stores it with Object Lock.
+- **The Security page** checks the connection and warns when WRM's database account has more rights than it needs.
+- **One WRM server at a time**, as before: a second one on the same database waits and then ends with a message.
+
 ### Encryption key and key store
 
 Stored passwords, private keys and tokens are encrypted with one key. By default it is a file next to the database or in the service's data directory. The full guide is the help article [Key store and encryption key](remote-manager/help/en/key-store.md).
@@ -2119,7 +2129,10 @@ Medium runtime settings (introduced in v12.4.3b):
 |---|---|---|
 | `PORT` | `8080` | Listening port |
 | `LISTEN_ADDR` | `127.0.0.1:PORT` | Full listen address, e.g. `127.0.0.1:8080` or `0.0.0.0:8080` (overrides `PORT`); set a non-loopback address to accept remote connections. In the personal installation profile the main listener is kept on loopback (same port); use the share listener for sharing |
-| `DB_PATH` | `./remote_manager.db` | SQLite database file |
+| `DB_PATH` | `./remote_manager.db` | SQLite database file. Also with PostgreSQL the encryption key, addons and recordings are kept next to this path. |
+| `DB_URL` | – | `postgres://user@host:5432/database`: use this [PostgreSQL](#postgresql) database instead of the SQLite file. TLS with a checked certificate (`sslmode=verify-full`) is required; `sslrootcert`, `sslcert`, `sslkey` and `pool_max_conns` can be added as parameters. |
+| `DB_PASSWORD_FILE` | – | File with the password for `DB_URL`. |
+| `WRM_DB_INSECURE` | – | `1` = accept a database connection without a checked certificate (a serious finding on the Security page). |
 | `ENCRYPTION_KEY` | – | Your own key for stored secrets (first 32 bytes are used; same derivation as v9). |
 | `ENCRYPTION_KEY_FILE` | – | Read the key from a file (64 hex characters = raw 256-bit key, anything else is hashed). |
 | `ENCRYPTION_KEY_DPAPI` | - | `1` = protect the generated key file with Windows machine-scope DPAPI (only readable on the same computer); plain key files are still read. |
@@ -2353,6 +2366,8 @@ wrm -reset-password USER -reset-2fa  … and turn off two-factor authentication
 wrm -lockdown on|off|status        lockdown: only break-glass administrators can sign in (a running WRM applies it within 5 s)
     -lockdown-reason TEXT          the reason shown on the sign-in page (with -lockdown on)
 wrm -keystore-wrap                 wrap the encryption key with the key store in WRM_KEYSTORE and check it (use -env-file of the service)
+wrm -migrate-to-postgres           with WRM stopped: copy the SQLite database into the empty PostgreSQL database of DB_URL
+wrm -export-db FILE                copy the PostgreSQL database of DB_URL into a new SQLite file
 wrm -rotate-encryption-key         with WRM stopped: a new encryption key for every stored secret (use -env-file of the service)
 wrm -rotation-list                 list every stored secret, its owner and how to replace it, never a value (also with WRM stopped)
     -format json|csv               format of the list (default json)
@@ -3208,6 +3223,7 @@ remote-manager/
   ldap_proto.go   LDAPv3 client: BER, LDAPS and StartTLS, bind, paged search, filter compiler
   scim.go         SCIM 2.0 provisioning: Users, Groups, tokens, groups as teams, admin API
   directory.go    endUserAccess: what ends when an account is stopped by any route
+  pg_*.go         optional PostgreSQL: opening and TLS rules, SQL translation, driver, move/export, instance lock and checks
   keystore.go, keystore_providers.go  the encryption key wrapped by Vault, Azure Key Vault or AWS KMS
   keyrotation.go  a new encryption key for every stored secret; interrupted rotations
   rotation_list.go  the list of every stored secret for the time after an incident, without values
