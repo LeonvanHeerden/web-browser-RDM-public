@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"os/exec"
 	"regexp"
 	"strconv"
@@ -102,13 +101,18 @@ func bmcSSHConn(c Connection, b bmcConfig) (Connection, error) {
 	if err != nil {
 		return Connection{}, err
 	}
-	host, port := hostOnly(b.Host), "22"
-	if b.SSHPort > 0 {
-		port = strconv.Itoa(b.SSHPort)
-	}
-	bc := Connection{ID: 0, Name: c.Name + " (BMC)", Protocol: "SSH", Host: joinHostPortSafe(host, port), Username: user, Password: pass,
+	bc := Connection{ID: 0, Name: c.Name + " (BMC)", Protocol: "SSH", Host: bmcSSHAddr(b), Username: user, Password: pass,
 		AuthMethod: "PASSWORD", UserID: c.UserID, JumpID: bmcJump(c, b), ProxyID: bmcProxy(c, b)}
-	return bc, nil
+	return c.hop(bc), nil
+}
+
+// bmcSSHAddr is host:port of the BMC's SSH.
+func bmcSSHAddr(b bmcConfig) string {
+	port := 22
+	if b.SSHPort > 0 {
+		port = b.SSHPort
+	}
+	return joinHostPortSafe(hostOnly(b.Host), strconv.Itoa(port))
 }
 
 func joinHostPortSafe(host, port string) string {
@@ -200,11 +204,13 @@ func openConsole(c Connection, kind string, cols, rows int, term string, onNewKe
 		if b.Type != "ipmi" {
 			return nil, fmt.Errorf("Serial-over-LAN needs an IPMI BMC; for Redfish BMCs use the console over the BMC's SSH")
 		}
+		if err := guardIPMIHost(b); err != nil {
+			return nil, err
+		}
 		user, pass, err := bmcLogin(c, b)
 		if err != nil {
 			return nil, err
 		}
-		args := append(ipmiArgs(b, user), "sol", "activate")
 		if err := ipmiProxyRefused(c, b); err != nil {
 			return nil, err
 		}
@@ -213,6 +219,7 @@ func openConsole(c Connection, kind string, cols, rows int, term string, onNewKe
 			return nil, err
 		}
 		if hop != nil {
+			args := append(ipmiArgs(b, user), "sol", "activate")
 			q := make([]string, len(args))
 			for i, a := range args {
 				q[i] = shellQuote(a)
@@ -233,14 +240,17 @@ exec ipmitool ` + strings.Join(q, " ")
 		if lerr != nil {
 			return nil, fmt.Errorf("ipmitool is not installed on the WRM server (apt install ipmitool), or reach the BMC through a jump host that has it")
 		}
+		if b, err = ipmiDirect(b); err != nil {
+			return nil, err
+		}
 		// an unreachable BMC makes ipmitool retry for a long time: do not hold the terminal
 		dctx, dcancel := context.WithTimeout(context.Background(), 15*time.Second)
-		deact := exec.CommandContext(dctx, path, append(ipmiArgs(b, user), "sol", "deactivate")...)
-		deact.Env = append(os.Environ(), "IPMI_PASSWORD="+pass)
+		deact := childCommand(dctx, path, append(ipmiArgs(b, user), "sol", "deactivate")...)
+		deact.Env = childEnv("IPMI_PASSWORD=" + pass)
 		_ = deact.Run()
 		dcancel()
-		cmd := exec.Command(path, args...)
-		cmd.Env = append(os.Environ(), "IPMI_PASSWORD="+pass, "TERM="+term)
+		cmd := childCommand(context.Background(), path, append(ipmiArgs(b, user), "sol", "activate")...)
+		cmd.Env = childEnv("IPMI_PASSWORD="+pass, "TERM="+term)
 		tio, err := ptyTerm(cmd, cols, rows)
 		if err != nil {
 			return nil, err

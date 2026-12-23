@@ -110,6 +110,7 @@ func dialSSH(c Connection, onNewKey func(host, fp string)) (*ssh.Client, error) 
 		if hops[i].caActor == nil {
 			hops[i].caActor = sshCAActorForUser(hops[i].UserID, "job")
 		}
+		hops[i] = c.hop(hops[i])
 	}
 	var opened []*ssh.Client
 	closeAll := func() {
@@ -127,12 +128,21 @@ func dialSSH(c Connection, onNewKey func(host, fp string)) (*ssh.Client, error) 
 			closeAll()
 			return nil, hopError(hop, i < len(hops)-1, err)
 		}
-		host := hop.Host
+		host, newKey := hop.Host, false
 		cfg := sshClientConfig(hop, am, func(fp string) {
+			newKey = true
 			if onNewKey != nil {
 				onNewKey(host, fp)
 			}
 		})
+		verify := cfg.HostKeyCallback
+		cfg.HostKeyCallback = func(hostname string, remote net.Addr, key ssh.PublicKey) error {
+			err := verify(hostname, remote, key)
+			if err == nil && newKey {
+				err = jitCheckNewHostKey(c, normalizeHostKeyHost(host)) // a new name may lead to a server an access rule protects
+			}
+			return err
+		}
 		var cl *ssh.Client
 		rp, perr := proxyOf(hop, i > 0)
 		if perr != nil {
@@ -173,14 +183,17 @@ func dialSSH(c Connection, onNewKey func(host, fp string)) (*ssh.Client, error) 
 	}
 	target := opened[len(opened)-1]
 	if len(opened) > 1 {
-		go func() {
-			target.Wait() // the target connection ended: close the hops it went through
-			for i := len(opened) - 2; i >= 0; i-- {
-				opened[i].Close()
-			}
-		}()
+		go closeHopsAfter(target, opened[:len(opened)-1])
 	}
 	return target, nil
+}
+
+// closeHopsAfter closes the hops a connection went through once it has ended.
+func closeHopsAfter(target *ssh.Client, hops []*ssh.Client) {
+	target.Wait()
+	for i := len(hops) - 1; i >= 0; i-- {
+		hops[i].Close()
+	}
 }
 
 func hopError(hop Connection, isJump bool, err error) error {

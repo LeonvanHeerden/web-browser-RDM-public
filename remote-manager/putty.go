@@ -129,9 +129,8 @@ func parsePuttyReg(text string) ([]*puttySession, error) {
 	return out, nil
 }
 
-func importPuTTY(userID int, data []byte, folder string) (*importResult, error) {
-	return importPuTTYWith(newImporter(userID), data, folder)
-}
+// puttyLinkWhere: the connections that name a PuTTY session and get its proxy.
+const puttyLinkWhere = `putty_session=? COLLATE NOCASE AND proxy_id IS NULL AND protocol IN ('SSH','TELNET')`
 
 func importPuTTYWith(im *importer, data []byte, folder string) (*importResult, error) {
 	userID := im.userID
@@ -164,6 +163,9 @@ func importPuTTYWith(im *importer, data []byte, folder string) (*importResult, e
 	if len(im.items) == 0 && len(im.res.Skipped) == 0 {
 		return nil, fmt.Errorf("no PuTTY sessions found (only Default Settings)")
 	}
+	if !im.confirmed && im.reroutesPasswords() {
+		return nil, errSavedSecretMove
+	}
 	if err := im.commit(); err != nil {
 		return nil, err
 	}
@@ -187,7 +189,7 @@ func importPuTTYWith(im *importer, data []byte, folder string) (*importResult, e
 		if pid == nil {
 			continue
 		}
-		res, err := db.Exec(`UPDATE connections SET proxy_id=? WHERE user_id=? AND putty_session=? COLLATE NOCASE AND proxy_id IS NULL AND protocol IN ('SSH','TELNET')`,
+		res, err := db.Exec(`UPDATE connections SET proxy_id=? WHERE user_id=? AND `+puttyLinkWhere,
 			*pid, userID, it.puttyOwn)
 		if err == nil {
 			n, _ := res.RowsAffected()

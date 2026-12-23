@@ -34,6 +34,7 @@ const (
 	searchDefaultMax = 500
 	searchHardMax    = 5000
 	searchMaxScanned = 1000000
+	searchMaxOutput  = 16 << 20 // file names of a content search
 	searchTimeout    = 3 * time.Minute
 )
 
@@ -80,9 +81,14 @@ func nameMatcher(q string) func(string) bool {
 	return func(name string) bool { return strings.Contains(strings.ToLower(name), q) }
 }
 
+// shellQuote quotes a value as one word for the login shell of an account. Between single
+// quotes fish reads \\ and \' as escapes, and csh reads !, so those stand outside the quotes,
+// where every shell reads them the same way.
 func shellQuote(s string) string {
-	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+	return "'" + shellQuoteEscapes.Replace(s) + "'"
 }
+
+var shellQuoteEscapes = strings.NewReplacer("'", `'\''`, `\`, `'\\'`, "!", `'\!'`)
 
 func searchRemoteHandler(w http.ResponseWriter, r *http.Request) {
 	c, _, ok := fileRequest(w, r, PermFilesRead)
@@ -175,7 +181,7 @@ func searchNamesSFTP(ctx context.Context, sc *sftp.Client, root string, match fu
 		}
 		dir := queue[0]
 		queue = queue[1:]
-		entries, err := sc.ReadDir(dir)
+		entries, err := readRemoteDir(sc, dir)
 		if err != nil {
 			if isConnLostErr(err) {
 				return err
@@ -281,7 +287,7 @@ func searchContent(ctx context.Context, c Connection, root, query string, max in
 			sess.Close()
 		}()
 		var lines []string
-		base := ""
+		base, size := "", 0
 		sc := bufio.NewScanner(stdout)
 		sc.Buffer(make([]byte, 64*1024), 1024*1024)
 		for sc.Scan() {
@@ -291,6 +297,11 @@ func searchContent(ctx context.Context, c Connection, root, query string, max in
 				continue
 			}
 			lines = append(lines, line)
+			// The command ends by itself after max+1 names; a server need not keep to that.
+			if size += len(line); len(lines) > max+1 || size > searchMaxOutput {
+				sess.Close()
+				break
+			}
 		}
 		sess.Wait()
 		if base == "" && len(lines) == 0 && ctx.Err() == nil {

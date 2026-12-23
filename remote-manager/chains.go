@@ -49,6 +49,8 @@ type chainDef struct {
 	Checks      []chainCheck    `json:"checks"`
 	Links       []chainLink     `json:"links,omitempty"`
 	Scenarios   []chainScenario `json:"scenarios,omitempty"`
+
+	newRules bool // an assistant asked for a test, and no saved chain has these checks and scenarios
 }
 
 // chainNode is a server (a saved SSH connection), a storage (from Storages) or an outside
@@ -79,6 +81,9 @@ type chainCheck struct {
 	MaxAgeS  int        `json:"max_age_s,omitempty"`
 	WarnDays int        `json:"warn_days,omitempty"`
 	Expect   *chainCond `json:"expect,omitempty"`
+
+	forAI     bool // an assistant asked for this check and no saved chain has it (chainAIReview)
+	newExpect bool // a saved chain has this check, but with another expected value (chainAIReview)
 }
 
 type chainLink struct {
@@ -284,7 +289,7 @@ func validateChain(d *chainDef, userID int) []string {
 		}
 		nodes[n.ID] = *n
 	}
-	checks := map[string]bool{}
+	checks, reads := map[string]bool{}, map[int]bool{}
 	for i := range d.Checks {
 		c := &d.Checks[i]
 		p := fmt.Sprintf("checks[%d]", i)
@@ -307,6 +312,12 @@ func validateChain(d *chainDef, userID int) []string {
 		}
 		if err := validateChainCheck(c, n); err != nil {
 			errs = append(errs, p+": "+err.Error())
+		}
+		if c.Type == "config" && !reads[n.ConnID] { // shows a line of any file on the server
+			reads[n.ConnID] = true
+			if _, err := jitAllows(userID, n.ConnID, "chain"); err != nil {
+				errs = append(errs, p+": "+err.Error())
+			}
 		}
 		if c.Expect != nil {
 			if !c.Expect.empty() {
@@ -654,7 +665,7 @@ func observeChainServer(ctx context.Context, owner int, n chainNode, checks []ch
 	case <-ctx.Done():
 		return fail("timed out waiting for a free check slot")
 	}
-	cl, err := dialSSH(conn, nil)
+	cl, err := dialSSH(conn.background(), nil)
 	if err != nil {
 		return fail(chainShortErr(err))
 	}

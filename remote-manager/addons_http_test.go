@@ -122,12 +122,12 @@ func TestAddonHTTPManifestValidation(t *testing.T) {
 
 func TestAddonHTTPIPGuard(t *testing.T) {
 	for _, s := range []string{"127.0.0.1", "10.1.2.3", "172.16.0.1", "192.168.1.1", "169.254.169.254", "100.64.0.1", "0.0.0.0", "224.0.0.1", "::1", "fe80::1", "fd00::1", "255.255.255.255", "::ffff:127.0.0.1", "64:ff9b::a9fe:a9fe", "2002:c0a8:101::1"} {
-		if !addonIPBlocked(net.ParseIP(s)) {
+		if !nonPublicIP(net.ParseIP(s)) {
 			t.Errorf("%s is not blocked", s)
 		}
 	}
 	for _, s := range []string{"93.184.216.34", "1.1.1.1", "2606:4700:4700::1111", "64:ff9b::101:101"} {
-		if addonIPBlocked(net.ParseIP(s)) {
+		if nonPublicIP(net.ParseIP(s)) {
 			t.Errorf("%s is blocked", s)
 		}
 	}

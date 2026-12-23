@@ -240,11 +240,6 @@ func apiAuthStepUpHandler(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, "Unauthorized", 401)
 		return
 	}
-	ip := clientIP(r)
-	if blocked, wait := loginBlocked(ip); blocked {
-		jsonError(w, fmt.Sprintf("Too many failed attempts. Try again in %d s.", int(wait.Seconds())+1), 429)
-		return
-	}
 	var in struct {
 		Password string `json:"password"`
 		Code     string `json:"code"`
@@ -260,9 +255,22 @@ func apiAuthStepUpHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	action := truncateStr(strings.TrimSpace(in.Action), 60)
+	g, refused := startConfirm(r, u)
+	if refused != "" {
+		jsonError(w, refused, 429)
+		return
+	}
+	defer g.end()
 	fail := func(reason, msg string) {
-		recordLoginResult(ip, false)
+		g.wrong("step-up: " + reason)
 		auditLogAs(r, u.ID, u.Username, "auth.step_up_failed", action, map[string]string{"reason": reason})
+		if g.ended {
+			clearAuthCookie(w, r)
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(401)
+			json.NewEncoder(w).Encode(map[string]interface{}{"error": "Too many wrong attempts; you were signed out", "signed_out": true})
+			return
+		}
 		jsonError(w, msg, 403)
 	}
 	if !userCheckPassword(u, in.Password) {
@@ -283,7 +291,7 @@ func apiAuthStepUpHandler(w http.ResponseWriter, r *http.Request) {
 		}
 		method = "password+" + factor
 	}
-	recordLoginResult(ip, true)
+	g.right()
 	db.Exec(`UPDATE auth_sessions SET step_up_at=? WHERE id=?`, nowRFC(), s.ID)
 	auditLogAs(r, u.ID, u.Username, "auth.step_up", action, map[string]string{"method": method})
 	jsonOK(w, map[string]interface{}{"ok": true, "minutes": settingInt("step_up_minutes")})

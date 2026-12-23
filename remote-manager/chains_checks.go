@@ -65,6 +65,8 @@ type chainResult struct {
 	OK     bool   `json:"ok"`
 	Detail string `json:"detail,omitempty"`
 	Error  string `json:"error,omitempty"`
+	// Protected says why an assistant must not see the value: the file may hold secrets.
+	Protected string `json:"protected,omitempty"`
 }
 
 var (
@@ -89,7 +91,8 @@ while IFS="$tab" read -r id ty a; do
   port) v=$( { ss -Hltn 2>/dev/null || netstat -ltn 2>/dev/null; } | awk '{print $4}' | grep -cE "[:.]$a\$") ;;
   file) v=$(stat -c '%s %Y' -- "$a" 2>/dev/null) || v=missing ;;
   dir_count) if [ -d "$a" ]; then v=$(find "$a" -mindepth 1 -maxdepth 1 -type f 2>/dev/null | wc -l | tr -d ' '); else v=missing; fi ;;
-  config) if [ -r "$a" ] && [ -f "$a" ]; then v=b64:$(head -c 262144 -- "$a" | base64 | tr -d '\n'); else v=missing; fi ;;
+  config) printf '@@real %s %s\n' "$id" "$({ readlink -f -- "$a" 2>/dev/null || printf %s "$a"; } | tr '\n\r' '  ')"
+    if [ -r "$a" ] && [ -f "$a" ]; then v=b64:$(head -c 262144 -- "$a" | base64 | tr -d '\n'); else v=missing; fi ;;
   mount) v=$(findmnt -n -o SOURCE,FSTYPE,OPTIONS -M "$a" 2>/dev/null | head -n 1); [ -n "$v" ] || v=missing ;;
   cron) v=b64:$( { crontab -l 2>/dev/null; cat /etc/crontab /etc/cron.d/* 2>/dev/null; } | head -c 262144 | base64 | tr -d '\n') ;;
   *) v=unknown ;;
@@ -158,7 +161,7 @@ func runChainNode(ctx context.Context, cl *ssh.Client, checks []chainCheck) (map
 // parseChainNodeOutput turns the script's answer into results; a check without an answer is
 // reported as an error rather than silently passing.
 func parseChainNodeOutput(out string, checks []chainCheck, fallbackNow time.Time) map[string]chainResult {
-	answers := map[string]string{}
+	answers, real := map[string]string{}, map[string]string{}
 	now := fallbackNow.Unix()
 	sc := bufio.NewScanner(strings.NewReader(out))
 	sc.Buffer(make([]byte, 64<<10), 2<<20)
@@ -172,6 +175,11 @@ func parseChainNodeOutput(out string, checks []chainCheck, fallbackNow time.Time
 			if n, err := strconv.ParseInt(strings.TrimSpace(v), 10, 64); err == nil {
 				now = n
 			}
+			continue
+		}
+		if id == "@real" {
+			id, v, _ = strings.Cut(v, " ")
+			real[id] = strings.TrimSpace(v)
 			continue
 		}
 		answers[id] = strings.TrimSpace(v)
@@ -191,7 +199,14 @@ func parseChainNodeOutput(out string, checks []chainCheck, fallbackNow time.Time
 			res[c.ID] = chainResult{Value: "unknown", Error: "no answer from the server"}
 			continue
 		}
-		res[c.ID] = interpretChainAnswer(c, v, now)
+		r := interpretChainAnswer(c, v, now)
+		if c.Type == "config" {
+			// the file behind a link counts, not only the name in the chain
+			if r.Protected = nonEmpty(aiReadDenied(c.Target), aiReadDenied(real[id])); r.Protected != "" && c.forAI {
+				r = chainResult{Value: "unknown", Error: chainAIProtected(c.Target, r.Protected).Error()}
+			}
+		}
+		res[c.ID] = r
 	}
 	return res
 }

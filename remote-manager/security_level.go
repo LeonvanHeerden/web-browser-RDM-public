@@ -584,9 +584,7 @@ func apiAdminSecurityHandler(w http.ResponseWriter, r *http.Request) {
 		changed := enforceSecurityLevel(r, adminID, "security level changed to "+level)
 		signedOut := int64(0)
 		if in.ApplyNow {
-			if res, err := db.Exec(`DELETE FROM auth_sessions WHERE id != ?`, sess.ID); err == nil {
-				signedOut, _ = res.RowsAffected()
-			}
+			signedOut, _ = endSignIns("The security level was changed; sign in again", `DELETE FROM auth_sessions WHERE id != ? RETURNING id`, sess.ID)
 		}
 		keys := []string{}
 		for k := range changed {

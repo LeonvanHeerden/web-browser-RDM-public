@@ -538,6 +538,11 @@ func TestV1446CfAccessEmailMapping(t *testing.T) {
 	if sess == nil {
 		t.Fatalf("verified linked identity did not get a session cookie: %v", rec.Header())
 	}
+	// Cloudflare Access may have asked for nothing: the session is no fresh confirmation (v14.54.0).
+	var confirmed string
+	if err := db.QueryRow(`SELECT step_up_at FROM auth_sessions WHERE user_id=?`, verified).Scan(&confirmed); err != nil || confirmed != "" {
+		t.Fatalf("automatic sign-in counts as confirmed at %q (%v)", confirmed, err)
+	}
 	if w := reqWith("/api/auth/me", "alice@example.test", sess.Name+"="+sess.Value); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"username":"cf-alice"`) {
 		t.Fatalf("mapped session not accepted: %d %s", w.Code, w.Body.String())
 	}

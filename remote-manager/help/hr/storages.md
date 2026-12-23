@@ -16,7 +16,7 @@ open: storages
 3. Prekidači za pisanje, učitavanje i brisanje te ograničenje veličine. *Testiraj vezu*.
 
 ## Rad s datotekama
-Mape se učitavaju u cijelosti (s brojem objekata i ukupnom veličinom); pretraga, sortiranje po imenu, veličini ili datumu, označavanje i skupno brisanje, učitavanje, preuzimanje, pregled. **📡** pokazuje S3 zahtjeve koje je WRM poslao, pa vidite koliko je koštao svaki klik.
+Mape se učitavaju u cijelosti (s brojem objekata i ukupnom veličinom); pretraga, sortiranje po imenu, veličini ili datumu, označavanje i skupno brisanje, učitavanje, preuzimanje, pregled. Klik otvara slike, video i tekstualne datoteke (u uređivaču); ostale vrste, i SVG, se preuzimaju. **📡** pokazuje S3 zahtjeve koje je WRM poslao, pa vidite koliko je koštao svaki klik.
 
 ## Troškovi
 Popisivanje i čitanje su zahtjevi. Pružatelji kao Hetzner i DigitalOcean uključuju zahtjeve u cijenu; AWS S3 i drugi naplaćuju po zahtjevu i za promet. Biranje pružatelja pokazuje trenutno pravilo i vodi na stranicu s cijenama.

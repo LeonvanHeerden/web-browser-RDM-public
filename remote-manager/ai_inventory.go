@@ -7,8 +7,6 @@ import (
 	"path"
 	"strings"
 	"time"
-
-	"github.com/pkg/sftp"
 )
 
 func inventoryExtensions(filter string) (map[string]bool, error) {
@@ -36,7 +34,7 @@ func (s *aiSession) inventoryFiles(parent context.Context, in aiToolInput) (stri
 	if err != nil {
 		return "", 1, err
 	}
-	fs, err := sftp.NewClient(cl)
+	fs, err := newSFTPClient(cl)
 	if err != nil {
 		return "", 1, err
 	}
@@ -70,7 +68,7 @@ func (s *aiSession) inventoryFiles(parent context.Context, in aiToolInput) (stri
 		}
 		d := queue[0]
 		queue = queue[1:]
-		entries, err := fs.ReadDir(d.name)
+		entries, err := readRemoteDir(fs, d.name)
 		if err != nil {
 			errorsN++
 			continue

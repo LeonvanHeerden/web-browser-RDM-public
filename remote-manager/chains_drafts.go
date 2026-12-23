@@ -357,7 +357,21 @@ func (s *aiSession) planChainTool(name string, in aiToolInput) (*aiPlanned, erro
 		read.Display = fmt.Sprintf("read chain %d / draft %d", in.ChainID, in.DraftID)
 		return read, nil
 	case "chain_test":
+		def, err := chainDefinitionFor(s.UserID, in.Definition, in.ChainID, in.DraftID)
+		if err != nil {
+			return nil, err
+		}
+		contacts, err := chainAIReview(s.UserID, &def)
+		if err != nil {
+			return nil, err
+		}
 		read.Display = fmt.Sprintf("test the checks of chain %d / draft %d once (read-only catalog)", in.ChainID, in.DraftID)
+		if len(contacts) > 0 {
+			read.Display += ", contacting:\n" + strings.Join(contacts, "\n")
+			read.Act.Contacts = chainContactsHint(contacts)
+		}
+		// what runs is what the user saw, also when the draft changes in between
+		host.Definition, host.ContactsApproved = jsonMarshal(def), true
 		return read, nil
 	case "chain_draft":
 		def, err := decodeChainDefinition(in.Definition)

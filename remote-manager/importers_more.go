@@ -337,7 +337,7 @@ func importMRemoteNGCSV(im *importer, text string) (*importResult, error) {
 		port, _ := strconv.Atoi(r["Port"])
 		c.Host = hostWithPort(host, c.Protocol, port)
 		if proto == "RDP" {
-			c.Options = map[string]string{"ignore_cert": "true"}
+			c.Options = map[string]string{}
 			if d := strings.TrimSpace(r["Domain"]); d != "" {
 				c.Options["domain"] = d
 			}
@@ -415,7 +415,7 @@ func importRDMCSV(im *importer, text string) (*importResult, error) {
 		port, _ := strconv.Atoi(r["Port"])
 		c.Host = hostWithPort(host, c.Protocol, port)
 		if proto == "RDP" {
-			c.Options = map[string]string{"ignore_cert": "true"}
+			c.Options = map[string]string{}
 			if domain != "" {
 				c.Options["domain"] = domain
 			}
@@ -509,7 +509,7 @@ func importRDCMan(im *importer, text string) (*importResult, error) {
 				domain = cr.Domain
 			}
 			c := Connection{Name: name, Protocol: "RDP", Host: hostWithPort(host, "RDP", pn), Username: user,
-				Options: map[string]string{"ignore_cert": "true"}}
+				Options: map[string]string{}}
 			if domain != "" {
 				c.Options["domain"] = domain
 			}
@@ -557,7 +557,7 @@ func importRDPFile(im *importer, text, name string) (*importResult, error) {
 	if title == "" || title == "." || title == "/" {
 		title = host
 	}
-	c := Connection{Name: title, Protocol: "RDP", Host: host, Username: user, Options: map[string]string{"ignore_cert": "true"}}
+	c := Connection{Name: title, Protocol: "RDP", Host: host, Username: user, Options: map[string]string{}}
 	if domain != "" {
 		c.Options["domain"] = domain
 	}
@@ -658,9 +658,6 @@ func importMobaXterm(im *importer, text string) (*importResult, error) {
 				}
 			}
 			c.Host = host
-			if proto == "RDP" {
-				c.Options = map[string]string{"ignore_cert": "true"}
-			}
 			im.add(c, folder, "")
 		}
 	}
@@ -817,7 +814,7 @@ func importRemmina(im *importer, text string) (*importResult, error) {
 		}
 		c := Connection{Name: name, Protocol: proto, Host: firstNonEmpty(v["server"], v["ssh_server"]), Username: user}
 		if proto == "RDP" {
-			c.Options = map[string]string{"ignore_cert": "true"}
+			c.Options = map[string]string{}
 			if d := v["domain"]; d != "" {
 				c.Options["domain"] = d
 			}

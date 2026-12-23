@@ -57,30 +57,34 @@ type oidcProvider struct {
 	RequireMFA    bool   `json:"require_mfa"`
 	MFAValues     string `json:"mfa_values"` // accepted acr / acrs values, comma separated
 	// RequireContext: only those values count, a second factor (amr) is not enough.
-	RequireContext bool       `json:"require_context"`
-	JIT            bool       `json:"jit"`
-	Rules          []oidcRule `json:"rules"`
-	Enabled        bool       `json:"enabled"`
-	CreatedAt      string     `json:"created_at"`
-	UpdatedAt      string     `json:"updated_at"`
+	RequireContext bool `json:"require_context"`
+	// AcceptNoAuthTime: a confirmation counts also when the ID token does not say when the person
+	// signed in. On for providers from before v14.54.0, off for new ones.
+	AcceptNoAuthTime bool       `json:"accept_no_auth_time"`
+	AuthTimeSeen     string     `json:"auth_time_seen"` // "yes" or "no" as last seen, "" not known yet
+	JIT              bool       `json:"jit"`
+	Rules            []oidcRule `json:"rules"`
+	Enabled          bool       `json:"enabled"`
+	CreatedAt        string     `json:"created_at"`
+	UpdatedAt        string     `json:"updated_at"`
 }
 
 const oidcDefaultScopes = "openid profile email offline_access"
 
-const oidcProviderCols = `id, name, issuer, client_id, client_secret, scopes, redirect_uri, username_claim, require_mfa, mfa_values, require_context, jit, rules, enabled, created_at, updated_at`
+const oidcProviderCols = `id, name, issuer, client_id, client_secret, scopes, redirect_uri, username_claim, require_mfa, mfa_values, require_context, accept_no_auth_time, auth_time_seen, jit, rules, enabled, created_at, updated_at`
 
 func scanOIDCProvider(sc interface{ Scan(...interface{}) error }) (*oidcProvider, error) {
 	var p oidcProvider
 	var secret, rules string
-	var mfa, reqCtx, jit, enabled int
-	if err := sc.Scan(&p.ID, &p.Name, &p.Issuer, &p.ClientID, &secret, &p.Scopes, &p.RedirectURI, &p.UsernameClaim, &mfa, &p.MFAValues, &reqCtx, &jit, &rules, &enabled, &p.CreatedAt, &p.UpdatedAt); err != nil {
+	var mfa, reqCtx, noTime, jit, enabled int
+	if err := sc.Scan(&p.ID, &p.Name, &p.Issuer, &p.ClientID, &secret, &p.Scopes, &p.RedirectURI, &p.UsernameClaim, &mfa, &p.MFAValues, &reqCtx, &noTime, &p.AuthTimeSeen, &jit, &rules, &enabled, &p.CreatedAt, &p.UpdatedAt); err != nil {
 		return nil, err
 	}
 	if secret != "" {
 		p.secret = decryptValue(secret)
 		p.HasSecret = true
 	}
-	p.RequireMFA, p.RequireContext, p.JIT, p.Enabled = mfa == 1, reqCtx == 1, jit == 1, enabled == 1
+	p.RequireMFA, p.RequireContext, p.AcceptNoAuthTime, p.JIT, p.Enabled = mfa == 1, reqCtx == 1, noTime == 1, jit == 1, enabled == 1
 	json.Unmarshal([]byte(rules), &p.Rules)
 	if p.Rules == nil {
 		p.Rules = []oidcRule{}
@@ -341,9 +345,14 @@ func oidcAuthURL(w http.ResponseWriter, r *http.Request, p *oidcProvider, mode s
 		"response_type": {"code"}, "client_id": {p.ClientID}, "redirect_uri": {redirect}, "scope": {scopes},
 		"state": {state}, "nonce": {nonce}, "code_challenge": {pkceS256(verifier)}, "code_challenge_method": {"S256"},
 	}
+	idClaims := map[string]interface{}{} // asked for through the claims request parameter
 	if mode == "stepup" {
 		q.Set("prompt", "login")
 		q.Set("max_age", "0")
+	}
+	if mode == "stepup" || mode == "test" {
+		// A step-up needs to know when the person signed in; some providers send that only on request.
+		idClaims["auth_time"] = map[string]interface{}{"essential": true}
 	}
 	if mode == "test" {
 		q.Set("prompt", "select_account")
@@ -351,11 +360,13 @@ func oidcAuthURL(w http.ResponseWriter, r *http.Request, p *oidcProvider, mode s
 	if vals := splitList(p.MFAValues); p.RequireMFA && len(vals) > 0 {
 		if oidcIsEntra(p.Issuer) {
 			// Entra asks for a Conditional Access authentication context through the claims request.
-			claims, _ := json.Marshal(map[string]interface{}{"id_token": map[string]interface{}{"acrs": map[string]interface{}{"essential": true, "values": vals}}})
-			q.Set("claims", string(claims))
+			idClaims["acrs"] = map[string]interface{}{"essential": true, "values": vals}
 		} else {
 			q.Set("acr_values", strings.Join(vals, " "))
 		}
+	}
+	if len(idClaims) > 0 {
+		q.Set("claims", string(jsonMarshal(map[string]interface{}{"id_token": idClaims})))
 	}
 	return withQuery(d.AuthorizationEndpoint, q), state, nil
 }
@@ -556,10 +567,10 @@ func sharesOfUser(userID int) []int {
 	return ids
 }
 
-// oidcEndIdentity ends a directory user's sessions and terminals.
+// oidcEndIdentity ends a directory user's access.
 func oidcEndIdentity(identityID, userID int, reason string) {
-	endUserAccess(nil, userID, 0, reason)
 	db.Exec(`UPDATE user_identities SET revoked=1 WHERE id=?`, identityID)
+	endUserAccess(nil, userID, 0, reason)
 }
 
 // ─── HTTP: sign-in ───────────────────────────────────
@@ -797,11 +808,12 @@ func apiOIDCCallbackHandler(w http.ResponseWriter, r *http.Request) {
 		if id, err := loadOIDCIdentity(`provider_id=? AND subject=?`, p.ID, subject); err == nil {
 			existing = usernameOf(id.UserID)
 		}
+		p.noteAuthTime(c)
 		auditLog(r, pend.UserID, "oidc.test_sign_in", p.Name, map[string]interface{}{"matched": m.Matched, "role": m.Role})
 		finishPopup(true, "Test sign-in complete", "Back in WRM you see what the provider sent and what WRM would do.", map[string]interface{}{
 			"claims": keep, "subject": subject, "mapping": m, "mfa": mfaOK, "mfa_required": p.RequireMFA, "groups_overage": overage,
 			"refresh_token": tr.RefreshToken != "", "account": existing, "would_create": existing == "" && p.JIT && m.Matched,
-			"username": oidcUsername(p, c),
+			"username": oidcUsername(p, c), "auth_time_sent": oidcSentAuthTime(c), "accept_no_auth_time": p.AcceptNoAuthTime,
 		})
 		return
 	case "link":
@@ -827,8 +839,18 @@ func apiOIDCCallbackHandler(w http.ResponseWriter, r *http.Request) {
 			refuse("other account", "You confirmed with a different directory account than the one linked to your WRM account.", c)
 			return
 		}
-		if at := c.num("auth_time"); at > 0 && time.Since(time.Unix(at, 0)) > 10*time.Minute {
-			refuse("stale auth_time", "The identity provider did not ask for your sign-in again. Try once more.", c)
+		// prompt=login travels through the browser, so only the token can prove that the person
+		// signed in after this confirmation was started.
+		p.noteAuthTime(c)
+		detail := map[string]string{"method": "oidc", "provider": p.Name}
+		switch ago, known := oidcSignedInAgo(c); {
+		case !oidcSentAuthTime(c) && p.AcceptNoAuthTime:
+			detail["sign_in_time"] = "not sent by the provider"
+		case !known:
+			refuse("no auth_time", "The identity provider does not say when you signed in (no auth_time in the ID token), so WRM cannot tell that it was you just now. Ask your administrator to add the auth_time claim at the provider, or to give your account a WRM password.", c)
+			return
+		case ago > time.Since(pend.Created)+time.Minute:
+			refuse("stale auth_time", "The identity provider did not ask for your sign-in again. Sign out there, or try once more.", c)
 			return
 		}
 		if p.RequireMFA && !mfaOK {
@@ -836,7 +858,7 @@ func apiOIDCCallbackHandler(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		db.Exec(`UPDATE auth_sessions SET step_up_at=? WHERE id=? AND user_id=?`, nowRFC(), pend.SessionID, pend.UserID)
-		auditLog(r, pend.UserID, "auth.step_up", "", map[string]string{"method": "oidc", "provider": p.Name})
+		auditLog(r, pend.UserID, "auth.step_up", "", detail)
 		finishPopup(true, "Confirmed", "You can continue in WRM.", nil)
 		return
 	}
@@ -908,7 +930,6 @@ func apiOIDCCallbackHandler(w http.ResponseWriter, r *http.Request) {
 		oauthPage(w, 500, "Server error", "Try again.")
 		return
 	}
-	recordLoginResult(clientIP(r), true)
 	// A second factor proven by the provider satisfies require_2fa; otherwise the local 2FA applies.
 	if !(p.RequireMFA && mfaOK) && u.TOTPEnabled {
 		http.Redirect(w, r, "/#sso-mfa="+url.QueryEscape(newMFATokenFor(u.ID, identityID)), http.StatusFound)
@@ -923,20 +944,53 @@ func apiOIDCCallbackHandler(w http.ResponseWriter, r *http.Request) {
 	if p.RequireMFA && mfaOK && restricted == "mfa" {
 		restricted = ""
 	}
-	if err := createOIDCSession(w, r, u, restricted, identityID, p.Name); err != nil {
+	proof := signInProof{Identity: identityID}
+	if ago, known := oidcSignedInAgo(c); known {
+		proof.At = time.Now().Add(-ago)
+	}
+	if err := createOIDCSession(w, r, u, restricted, proof, p.Name); err != nil {
 		oauthPage(w, 500, "Server error", "Try again.")
 		return
 	}
 	http.Redirect(w, r, "/", http.StatusFound)
 }
 
-func createOIDCSession(w http.ResponseWriter, r *http.Request, u *userRow, restricted string, identityID int, provider string) error {
-	if err := createAuthSession(w, r, u.ID, restricted); err != nil {
+// oidcSignedInAgo returns how long before the token was issued the person signed in at the
+// provider, both by the provider's clock, and false when the token does not say.
+func oidcSignedInAgo(c oidcClaims) (time.Duration, bool) {
+	at, issued := c.num("auth_time"), c.num("iat")
+	if at <= 0 || issued <= 0 {
+		return 0, false
+	}
+	return time.Duration(max(issued-at, 0)) * time.Second, true
+}
+
+// initSignInTimeSchema adds the columns of v14.54.0, which first asked for auth_time. The switch
+// is on (default 1) for providers that are already there, so none of their users is locked out;
+// a new database has it off (default 0), and a new provider says it itself.
+func initSignInTimeSchema() {
+	db.Exec(`ALTER TABLE oidc_providers ADD COLUMN accept_no_auth_time INTEGER NOT NULL DEFAULT 1`)
+	db.Exec(`ALTER TABLE oidc_providers ADD COLUMN auth_time_seen TEXT NOT NULL DEFAULT ''`)
+}
+
+// oidcSentAuthTime reports whether the ID token carries the claim at all.
+func oidcSentAuthTime(c oidcClaims) bool { return c["auth_time"] != nil }
+
+// noteAuthTime keeps for the security check whether the provider sends auth_time. Only tokens
+// that WRM asked for the claim (a confirmation, a test sign-in) say so.
+func (p *oidcProvider) noteAuthTime(c oidcClaims) {
+	seen := map[bool]string{true: "yes", false: "no"}[oidcSentAuthTime(c)]
+	if seen != p.AuthTimeSeen {
+		db.Exec(`UPDATE oidc_providers SET auth_time_seen=? WHERE id=?`, seen, p.ID)
+	}
+}
+
+func createOIDCSession(w http.ResponseWriter, r *http.Request, u *userRow, restricted string, proof signInProof, provider string) error {
+	if _, err := createAuthSessionToken(w, r, u.ID, restricted, proof); err != nil {
 		return err
 	}
-	// The newest session of this user is the one just created.
-	db.Exec(`UPDATE auth_sessions SET identity_id=? WHERE id=(SELECT MAX(id) FROM auth_sessions WHERE user_id=?)`, identityID, u.ID)
-	db.Exec(`UPDATE users SET last_login_at=?, last_login_ip=?, failed_logins=0, locked_until='' WHERE id=?`, nowRFC(), clientIP(r), u.ID)
+	// Wrong passwords stay counted: this sign-in may have happened without asking for anything.
+	db.Exec(`UPDATE users SET last_login_at=?, last_login_ip=? WHERE id=?`, nowRFC(), clientIP(r), u.ID)
 	auditLogAs(r, u.ID, u.Username, "auth.login", "", map[string]string{"method": "oidc", "provider": provider, "user_agent": truncateStr(r.UserAgent(), 160)})
 	return nil
 }
@@ -1089,6 +1143,7 @@ func oidcProviderJSON(p *oidcProvider, r *http.Request) map[string]interface{} {
 		"id": p.ID, "name": p.Name, "issuer": p.Issuer, "client_id": p.ClientID, "has_secret": p.HasSecret, "scopes": p.Scopes,
 		"redirect_uri": p.RedirectURI, "redirect_uri_effective": oidcRedirectURI(p, r), "username_claim": p.UsernameClaim,
 		"require_mfa": p.RequireMFA, "mfa_values": p.MFAValues, "require_context": p.RequireContext, "jit": p.JIT, "rules": p.Rules, "enabled": p.Enabled,
+		"accept_no_auth_time": p.AcceptNoAuthTime, "auth_time_seen": p.AuthTimeSeen,
 		"entra": oidcIsEntra(p.Issuer), "linked_users": linked, "sessions": sessions, "created_at": p.CreatedAt, "updated_at": p.UpdatedAt,
 	}
 }
@@ -1105,6 +1160,7 @@ type oidcProviderInput struct {
 	RequireMFA     *bool       `json:"require_mfa"`
 	MFAValues      *string     `json:"mfa_values"`
 	RequireContext *bool       `json:"require_context"`
+	AcceptNoTime   *bool       `json:"accept_no_auth_time"`
 	JIT            *bool       `json:"jit"`
 	Rules          *[]oidcRule `json:"rules"`
 	Enabled        *bool       `json:"enabled"`
@@ -1221,10 +1277,10 @@ func apiAdminOIDCHandler(w http.ResponseWriter, r *http.Request) {
 func oidcUnlink(r *http.Request, adminID int, id *oidcIdentity) {
 	var ssoOnly int
 	db.QueryRow(`SELECT COALESCE(sso_only,0) FROM users WHERE id=?`, id.UserID).Scan(&ssoOnly)
-	db.Exec(`DELETE FROM auth_sessions WHERE identity_id=?`, id.ID)
 	db.Exec(`DELETE FROM user_identities WHERE id=?`, id.ID)
+	endSignIns("Your directory sign-in was removed", `DELETE FROM auth_sessions WHERE identity_id=? RETURNING id`, id.ID)
 	if ssoOnly == 1 {
-		disconnectUserEverywhere(id.UserID, "Your directory sign-in was removed")
+		disconnectUserEverywhere(id.UserID, adminID, "Your directory sign-in was removed")
 	}
 	auditLog(r, adminID, "oidc.identity_unlinked", usernameOf(id.UserID), map[string]string{"subject": id.Subject})
 }
@@ -1298,6 +1354,9 @@ func saveOIDCProvider(w http.ResponseWriter, r *http.Request, adminID, id int) {
 		jsonError(w, "To accept only these values, turn on Require MFA and enter at least one value, for example c1", 400)
 		return
 	}
+	if in.AcceptNoTime != nil {
+		p.AcceptNoAuthTime = *in.AcceptNoTime
+	}
 	if in.JIT != nil {
 		p.JIT = *in.JIT
 	}
@@ -1363,16 +1422,18 @@ func saveOIDCProvider(w http.ResponseWriter, r *http.Request, adminID, id int) {
 	var err error
 	if id == 0 {
 		var res sql.Result
-		res, err = db.Exec(`INSERT INTO oidc_providers (name, issuer, client_id, client_secret, scopes, redirect_uri, username_claim, require_mfa, mfa_values, require_context, jit, rules, enabled, created_at, updated_at)
-			VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, p.Name, p.Issuer, p.ClientID, secret, p.Scopes, p.RedirectURI, p.UsernameClaim,
-			boolToInt(p.RequireMFA), p.MFAValues, boolToInt(p.RequireContext), boolToInt(p.JIT), string(rules), boolToInt(p.Enabled), now, now)
+		res, err = db.Exec(`INSERT INTO oidc_providers (name, issuer, client_id, client_secret, scopes, redirect_uri, username_claim, require_mfa, mfa_values, require_context, accept_no_auth_time, jit, rules, enabled, created_at, updated_at)
+			VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, p.Name, p.Issuer, p.ClientID, secret, p.Scopes, p.RedirectURI, p.UsernameClaim,
+			boolToInt(p.RequireMFA), p.MFAValues, boolToInt(p.RequireContext), boolToInt(p.AcceptNoAuthTime), boolToInt(p.JIT), string(rules), boolToInt(p.Enabled), now, now)
 		if err == nil {
 			nid, _ := res.LastInsertId()
 			id = int(nid)
 		}
 	} else {
-		_, err = db.Exec(`UPDATE oidc_providers SET name=?, issuer=?, client_id=?, client_secret=?, scopes=?, redirect_uri=?, username_claim=?, require_mfa=?, mfa_values=?, require_context=?, jit=?, rules=?, enabled=?, updated_at=? WHERE id=?`,
-			p.Name, p.Issuer, p.ClientID, secret, p.Scopes, p.RedirectURI, p.UsernameClaim, boolToInt(p.RequireMFA), p.MFAValues, boolToInt(p.RequireContext), boolToInt(p.JIT), string(rules), boolToInt(p.Enabled), now, id)
+		// What was seen of auth_time belongs to this issuer and application.
+		_, err = db.Exec(`UPDATE oidc_providers SET auth_time_seen=CASE WHEN issuer=? AND client_id=? THEN auth_time_seen ELSE '' END,
+			name=?, issuer=?, client_id=?, client_secret=?, scopes=?, redirect_uri=?, username_claim=?, require_mfa=?, mfa_values=?, require_context=?, accept_no_auth_time=?, jit=?, rules=?, enabled=?, updated_at=? WHERE id=?`,
+			p.Issuer, p.ClientID, p.Name, p.Issuer, p.ClientID, secret, p.Scopes, p.RedirectURI, p.UsernameClaim, boolToInt(p.RequireMFA), p.MFAValues, boolToInt(p.RequireContext), boolToInt(p.AcceptNoAuthTime), boolToInt(p.JIT), string(rules), boolToInt(p.Enabled), now, id)
 	}
 	if err != nil {
 		if strings.Contains(err.Error(), "UNIQUE") {
@@ -1382,7 +1443,7 @@ func saveOIDCProvider(w http.ResponseWriter, r *http.Request, adminID, id int) {
 		jsonError(w, "Server error", 500)
 		return
 	}
-	auditLog(r, adminID, "oidc.provider_saved", p.Name, map[string]interface{}{"issuer": p.Issuer, "enabled": p.Enabled, "rules": len(p.Rules), "jit": p.JIT, "require_mfa": p.RequireMFA, "require_context": p.RequireContext, "cred_changed": secretChanged})
+	auditLog(r, adminID, "oidc.provider_saved", p.Name, map[string]interface{}{"issuer": p.Issuer, "enabled": p.Enabled, "rules": len(p.Rules), "jit": p.JIT, "require_mfa": p.RequireMFA, "require_context": p.RequireContext, "accept_no_auth_time": p.AcceptNoAuthTime, "cred_changed": secretChanged})
 	saved, _ := loadOIDCProvider(id)
 	jsonOK(w, oidcProviderJSON(saved, r))
 }
@@ -1496,7 +1557,7 @@ func apiMeIdentitiesHandler(w http.ResponseWriter, r *http.Request) {
 			jsonError(w, "Your account has no password; it signs in only through the directory", 400)
 			return
 		}
-		db.Exec(`DELETE FROM auth_sessions WHERE identity_id=? AND user_id=?`, id.ID, userID)
+		endSignIns("The directory sign-in was removed", `DELETE FROM auth_sessions WHERE identity_id=? AND user_id=? RETURNING id`, id.ID, userID)
 		db.Exec(`DELETE FROM user_identities WHERE id=?`, id.ID)
 		auditLog(r, userID, "oidc.identity_unlinked", usernameOf(userID), map[string]string{"subject": id.Subject})
 		jsonOK(w, map[string]bool{"ok": true})

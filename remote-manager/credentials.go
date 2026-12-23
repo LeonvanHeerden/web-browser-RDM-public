@@ -153,18 +153,43 @@ func credentialsForUser(userID int) []credential {
 	return out
 }
 
+func splitHostPatterns(patterns string) []string {
+	return strings.FieldsFunc(patterns, func(r rune) bool { return r == ',' || r == ';' || r == ' ' || r == '\n' || r == '\r' || r == '\t' })
+}
+
+// splitPatternPort takes the port off a pattern: "*.dc1.example.com:22", "10.0.0.0/24:22",
+// "[2001:db8::5]:22". No port = any port of the host.
+func splitPatternPort(p string) (host, port string) {
+	i := strings.LastIndex(p, ":")
+	if i > 0 && strings.Count(p, ":") > 1 { // IPv6
+		if strings.HasPrefix(p, "[") && strings.HasSuffix(p[:i], "]") {
+			return p[1 : i-1], p[i+1:]
+		}
+		return p, ""
+	}
+	if i > 0 {
+		return p[:i], p[i+1:]
+	}
+	return p, ""
+}
+
 // hostAllowed reports whether host (with or without port) matches the patterns of a
-// credential: empty = any host; otherwise names with * ? [..] or CIDR ranges, separated by
-// commas, spaces or new lines.
+// credential: empty = any host; otherwise names with * ? [..] or CIDR ranges, each with an
+// optional port, separated by commas, spaces or new lines.
 func hostAllowed(patterns, host string) bool {
-	pats := strings.FieldsFunc(strings.ToLower(patterns), func(r rune) bool { return r == ',' || r == ';' || r == ' ' || r == '\n' || r == '\r' || r == '\t' })
+	pats := splitHostPatterns(strings.ToLower(patterns))
 	if len(pats) == 0 {
 		return true
 	}
 	h := strings.ToLower(hostOnly(host))
 	h = strings.TrimSuffix(strings.TrimPrefix(h, "["), "]")
+	_, hostPort, _ := net.SplitHostPort(host)
 	ip := net.ParseIP(h)
 	for _, p := range pats {
+		p, port := splitPatternPort(p)
+		if port != "" && port != hostPort {
+			continue
+		}
 		if strings.Contains(p, "/") {
 			if _, n, err := net.ParseCIDR(p); err == nil && ip != nil && n.Contains(ip) {
 				return true
@@ -179,15 +204,19 @@ func hostAllowed(patterns, host string) bool {
 }
 
 func validHostPatterns(patterns string) error {
-	for _, p := range strings.FieldsFunc(patterns, func(r rune) bool { return r == ',' || r == ';' || r == ' ' || r == '\n' || r == '\r' || r == '\t' }) {
+	for _, full := range splitHostPatterns(patterns) {
+		p, port := splitPatternPort(full)
+		if n, err := strconv.Atoi(port); port != "" && (err != nil || n < 1 || n > 65535) {
+			return fmt.Errorf("invalid port in host pattern %q", full)
+		}
 		if strings.Contains(p, "/") {
 			if _, _, err := net.ParseCIDR(p); err != nil {
-				return fmt.Errorf("invalid CIDR range %q", p)
+				return fmt.Errorf("invalid CIDR range %q", full)
 			}
 			continue
 		}
 		if _, err := path.Match(p, ""); err != nil {
-			return fmt.Errorf("invalid host pattern %q", p)
+			return fmt.Errorf("invalid host pattern %q", full)
 		}
 	}
 	return nil
@@ -205,37 +234,68 @@ func credentialFor(c Connection) (credential, error) {
 	if !credentialAccessible(cr, c.UserID) {
 		return cr, fmt.Errorf("credential %q is no longer shared with you", cr.Name)
 	}
-	if !hostAllowed(cr.Hosts, c.Host) {
+	if !hostAllowed(cr.Hosts, ensurePort(c.Host, c.Protocol)) {
 		return cr, fmt.Errorf("credential %q may only be used for hosts matching %q", cr.Name, cr.Hosts)
 	}
-	// A jump host decides where the connection really goes: with a credential shared by
-	// somebody else, the jump hosts must match the host patterns too, or the user could
-	// lead the login (and the password) to a server of their own.
+	// Jump hosts and proxies decide where the connection really goes, and an RD Gateway gets
+	// the password itself. With a credential shared by somebody else they must be ones the
+	// owner trusts too, or the user could lead the login to a server of their own.
 	if cr.OwnerID != c.UserID && strings.TrimSpace(cr.Hosts) != "" {
-		for _, h := range jumpHostsRaw(c) {
-			if !hostAllowed(cr.Hosts, h) {
-				return cr, fmt.Errorf("credential %q is shared for hosts matching %q: the jump host %s does not match", cr.Name, cr.Hosts, h)
-			}
+		if what := foreignHop(cr, c, func(owner int) bool { return owner == cr.OwnerID || isAdminUser(owner) }); what != "" {
+			return cr, fmt.Errorf("credential %q is shared for hosts matching %q: %s does not match", cr.Name, cr.Hosts, what)
 		}
 	}
 	return cr, nil
 }
 
-// jumpHostsRaw lists the hosts of c's jump chain (without resolving their logins).
-func jumpHostsRaw(c Connection) []string {
-	var hosts []string
-	seen := map[int]bool{c.ID: true}
-	next := c.JumpID
-	for i := 0; next != nil && *next > 0 && i < maxJumpDepth && !seen[*next]; i++ {
-		seen[*next] = true
-		j, err := loadConnectionRaw(*next)
-		if err != nil {
-			break
+// foreignHop names the first part of c's route (with c's effective jump host and proxy) that
+// the host list of the credential does not vouch for: a jump host, proxy or RD Gateway.
+// trusted names the people whose proxies need not be on the list.
+func foreignHop(cr credential, c Connection, trusted func(owner int) bool) string {
+	if strings.EqualFold(c.Protocol, "RDP") {
+		opts := c.Options
+		if opts == nil && c.ID > 0 {
+			opts = loadDesktopOptions(c.ID)
 		}
-		hosts = append(hosts, j.Host)
-		next = j.JumpID
+		if gw := opts["gateway_host"]; gw != "" && !hostAllowed(cr.Hosts, joinHostPortSafe(hostOnly(gw), firstNonEmpty(opts["gateway_port"], "443"))) {
+			return "the RD Gateway " + gw
+		}
 	}
-	return hosts
+	seen := map[int]bool{}
+	for hop, first := c, true; ; first = false {
+		if !first && !hostAllowed(cr.Hosts, ensurePort(hop.Host, hop.Protocol)) {
+			return "the jump host " + hop.Host
+		}
+		next := hop.JumpID
+		if hop.ProxyID != nil && *hop.ProxyID > 0 {
+			p, err := loadProxy(*hop.ProxyID)
+			switch {
+			case err != nil:
+				return "a proxy that no longer exists"
+			case trusted(p.OwnerID):
+			case p.Kind == "wrm_tunnel" && p.TunnelID != nil:
+				// The traffic leaves through the SSH connection of the tunnel: that one is the next hop.
+				d, err := loadTunnelDef(*p.TunnelID)
+				if err != nil {
+					return "a tunnel that no longer exists"
+				}
+				next = &d.ConnID
+			case !hostAllowed(cr.Hosts, net.JoinHostPort(p.Host, strconv.Itoa(p.Port))):
+				return "the proxy " + p.URL
+			}
+		}
+		if next == nil || *next <= 0 {
+			return ""
+		}
+		if seen[*next] || len(seen) > 2*maxJumpDepth {
+			return "a route that is a loop"
+		}
+		seen[*next] = true
+		var err error
+		if hop, err = loadConnectionRaw(*next); err != nil {
+			return "a jump host that no longer exists"
+		}
+	}
 }
 
 // resolveConnectionAuth replaces KEY_REF and CREDENTIAL by the secrets they point to. On
@@ -309,6 +369,7 @@ func checkAuthRefs(c *Connection, userID int) error {
 	case "CREDENTIAL":
 		probe := *c
 		probe.UserID = userID
+		applyFolderDefaults(&probe)
 		if _, err := credentialFor(probe); err != nil {
 			return fmt.Errorf("%s", strings.ToUpper(err.Error()[:1])+err.Error()[1:])
 		}
@@ -593,6 +654,9 @@ func rotationTargets(cr credential) ([]*rotationHost, []string, error) {
 			h.Conns = append(h.Conns, c.Name+owner)
 			continue
 		}
+		if c.UserID != cr.OwnerID {
+			c = c.background() // the owner of the credential changes its password; nobody opens this connection
+		}
 		h := &rotationHost{Key: key, Conns: []string{c.Name + owner}, State: "pending", conn: c, connID: id}
 		byKey[key] = h
 		hosts = append(hosts, h)
@@ -863,10 +927,13 @@ func apiCredentialsHandler(w http.ResponseWriter, r *http.Request) {
 			var name, host, proto, uname string
 			rows.Scan(&cid, &name, &host, &proto, &uid, &uname)
 			out = append(out, map[string]interface{}{"id": cid, "name": name, "host": host, "protocol": proto, "owner": uname, "mine": uid == userID,
-				"host_allowed": hostAllowed(cr.Hosts, host)})
+				"host_allowed": hostAllowed(cr.Hosts, ensurePort(host, proto))})
 		}
 		jsonOK(w, out)
 	case action == "reveal" && r.Method == http.MethodPost:
+		if !jitRequireForCredential(w, r, userID, "secret", id) {
+			return
+		}
 		var in struct {
 			Password string `json:"password"`
 		}
@@ -915,6 +982,18 @@ func apiCredentialsHandler(w http.ResponseWriter, r *http.Request) {
 		if cr.Incomplete && in.Mode == "rotate" {
 			jsonError(w, "The last rotation is incomplete: some servers have the pending password. Fix them first (Reveal shows both passwords), then save the right password with Edit", 409)
 			return
+		}
+		if !jitRequireForCredential(w, r, userID, "rotation", id) {
+			return
+		}
+		if in.Mode == "rotate" {
+			confirm := requireStepUp
+			if in.NewPassword != "" { // who chooses the password knows it afterwards, like after a reveal
+				confirm = requireStepUpAlways
+			}
+			if !confirm(w, r, "credential_rotation") {
+				return
+			}
 		}
 		j, err := startRotation(r, userID, cr, in.Mode, in.NewPassword)
 		if err != nil {
@@ -1029,6 +1108,10 @@ func saveCredential(w http.ResponseWriter, r *http.Request, userID int, cur *cre
 	if password == "" && in.KeyID == nil {
 		jsonError(w, "A credential needs a password or an SSH key", 400)
 		return
+	}
+	if cur != nil && cur.password != "" && in.Password == "" && !in.ClearPassword && cur.Hosts != "" && hosts != cur.Hosts &&
+		!(jitRequireForCredential(w, r, userID, "secret", cur.ID) && confirmSavedSecretMove(w, r)) {
+		return // another host list lets the saved password go to other servers
 	}
 	now := time.Now().UTC().Format(time.RFC3339)
 	var id int

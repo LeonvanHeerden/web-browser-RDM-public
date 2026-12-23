@@ -94,7 +94,7 @@ func acquireSFTP(c Connection) (*pooledSFTP, error) {
 	if err != nil {
 		return nil, err
 	}
-	sc, err := sftp.NewClient(client)
+	sc, err := newSFTPClient(client)
 	if err != nil {
 		client.Close()
 		return nil, err
@@ -194,7 +194,9 @@ func withSFTP(c Connection, retry bool, fn func(*sftp.Client) error) error {
 		if err != nil {
 			return err
 		}
-		err = fn(p.sftp)
+		if err = c.withdrawn(); err == nil {
+			err = fn(p.sftp)
+		}
 		releaseSFTP(p, err)
 		if err == nil || !isConnLostErr(err) {
 			return err
@@ -210,7 +212,9 @@ func withSSHClient(c Connection, fn func(*ssh.Client) error) error {
 	if err != nil {
 		return err
 	}
-	err = fn(p.ssh)
+	if err = c.withdrawn(); err == nil {
+		err = fn(p.ssh)
+	}
 	releaseSFTP(p, err)
 	return err
 }

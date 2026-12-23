@@ -91,7 +91,7 @@ func ciClient(raw string) (*http.Client, *url.URL, error) {
 	}
 	tr := egressHTTPTransport()
 	if u.Scheme == "https" {
-		tr.TLSClientConfig = pinnedTLSConfig("ci://", u.Host)
+		tr.TLSClientConfig = pinnedTLSConfig("ci://", u.Host, Connection{})
 	}
 	return &http.Client{Timeout: 5 * time.Minute, Transport: tr, CheckRedirect: guardEgressRedirect}, u, nil
 }
@@ -914,6 +914,9 @@ func (run *gitRun) pipelineItem(it *gitRunItem) error {
 	if err != nil || conn.UserID != run.UserID {
 		return fmt.Errorf("connection not found")
 	}
+	if _, err := jitAllows(run.UserID, conn.ID, "git_run"); err != nil {
+		return err
+	}
 	from := in.VersionMD.Version
 	if from == "" {
 		from = "-"
@@ -1056,6 +1059,9 @@ func apiGitCI(w http.ResponseWriter, r *http.Request, userID int, rest string, p
 		if in.Name == "" {
 			in.Name = gitHostOf(in.URL)
 		}
+		if cur.headerValue != "" && in.HeaderValue == nil && !sameOrigin(in.URL, cur.URL) && !confirmSavedSecretMove(w, r) {
+			return true // the saved header would go to another server
+		}
 		hv := cur.headerValue
 		if in.HeaderValue != nil {
 			hv = ""
@@ -1176,6 +1182,9 @@ func apiGitCI(w http.ResponseWriter, r *http.Request, userID int, rest string, p
 		if _, _, err := ciClient(in.URL); err != nil {
 			jsonError(w, err.Error(), 400)
 			return true
+		}
+		if have && cur.token != "" && in.Token == nil && !sameOrigin(in.URL, cur.URL) && !confirmSavedSecretMove(w, r) {
+			return true // the saved token would go to another server
 		}
 		if len(in.Username) > 100 || len(in.Project) > 300 {
 			jsonError(w, "Invalid request", 400)

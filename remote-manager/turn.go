@@ -26,6 +26,8 @@ import (
 // default) so calls work without extra software. It only accepts short-lived credentials
 // that WRM hands to participants of a room, and by default refuses to relay to private,
 // loopback and link-local addresses (no access to internal networks through the relay).
+// The machine WRM runs on is reached only at the relay's own sockets, for calls in which
+// both sides use the relay.
 //
 // Admin → Voice: turn_enabled, turn_port, turn_public_ip (when WRM is behind NAT),
 // turn_host (name browsers use to reach it), turn_relay_ports, turn_allow_private.
@@ -37,17 +39,84 @@ type turnState struct {
 	port      int
 	relayIP   net.IP
 	err       string
-	secret    string
 	startedAt time.Time
 }
 
 var turnSrv = &turnState{}
 
 func turnSecret() string {
-	if turnSrv.secret == "" {
-		turnSrv.secret = hex.EncodeToString([]byte(signValue("turn-secret")))[:48]
+	return hex.EncodeToString([]byte(signValue("turn-secret")))[:48]
+}
+
+// relaySockets hands out the relay's sockets and knows the ports of the open ones. The
+// permission of a peer (turnPeerAllowed) has only its address; a socket drops what is sent
+// to a port of this machine that is not the relay's.
+type relaySockets struct {
+	turn.RelayAddressGenerator
+	ip net.IP
+
+	mu    sync.Mutex
+	ports map[int]bool
+}
+
+func (g *relaySockets) AllocatePacketConn(network string, port int) (net.PacketConn, net.Addr, error) {
+	pc, addr, err := g.RelayAddressGenerator.AllocatePacketConn(network, port)
+	if err != nil {
+		return nil, nil, err
 	}
-	return turnSrv.secret
+	c := &relaySocket{PacketConn: pc, relay: g}
+	if ua, ok := addr.(*net.UDPAddr); ok {
+		c.port = ua.Port
+	}
+	g.set(c.port, true)
+	return c, addr, nil
+}
+
+func (g *relaySockets) set(port int, open bool) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if open {
+		g.ports[port] = true
+	} else {
+		delete(g.ports, port)
+	}
+}
+
+func (g *relaySockets) has(port int) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.ports[port]
+}
+
+type relaySocket struct {
+	net.PacketConn
+	relay *relaySockets
+	port  int
+	once  sync.Once
+}
+
+func (c *relaySocket) WriteTo(p []byte, addr net.Addr) (int, error) {
+	if ua, ok := addr.(*net.UDPAddr); !ok || ua.IP.Equal(c.relay.ip) && !c.relay.has(ua.Port) {
+		return len(p), nil // dropped, like a firewall would
+	}
+	return c.PacketConn.WriteTo(p, addr)
+}
+
+func (c *relaySocket) Close() error {
+	c.once.Do(func() { c.relay.set(c.port, false) })
+	return c.PacketConn.Close()
+}
+
+// turnPeerAllowed reports whether the relay sends to and receives from peer. own are the
+// addresses of this machine.
+func turnPeerAllowed(peer, relayIP net.IP, own map[string]bool, allowPrivate bool) bool {
+	if peer.Equal(relayIP) {
+		return true // relay ↔ relay; relaySocket checks the port
+	}
+	if own[peer.String()] || isMetadataIP(peer) || peer.IsLoopback() || peer.IsUnspecified() || peer.IsMulticast() || peer.IsLinkLocalUnicast() {
+		return false
+	}
+	return allowPrivate || !nonPublicIP(peer)
 }
 
 // outboundIP finds the address of the interface used for outgoing traffic.
@@ -117,29 +186,30 @@ func startTURN() {
 		log.Printf("TURN: %s — voice calls will only work peer-to-peer", turnSrv.err)
 		return
 	}
-	allowPrivate := settingBool("turn_allow_private")
+	srv, err := newTURNServer(udp, tcp, relayIP, minPort, maxPort, settingBool("turn_allow_private"))
+	if err != nil {
+		udp.Close()
+		tcp.Close()
+		turnSrv.err = err.Error()
+		log.Printf("TURN: %v", err)
+		return
+	}
+	turnSrv.server, turnSrv.port, turnSrv.relayIP, turnSrv.startedAt = srv, port, relayIP, time.Now()
+	log.Printf("TURN relay for voice calls on UDP/TCP %d (relay address %s, ports %d-%d)", port, relayIP, minPort, maxPort)
+}
+
+func newTURNServer(udp net.PacketConn, tcp net.Listener, relayIP net.IP, minPort, maxPort uint16, allowPrivate bool) (*turn.Server, error) {
 	own := localIPs()
-	own[relayIP.String()] = true
 	permission := func(clientAddr net.Addr, peer net.IP) bool {
-		if own[peer.String()] {
-			return true // relay ↔ relay on this server
-		}
-		if peer.IsLoopback() || peer.IsUnspecified() || peer.IsMulticast() || peer.IsLinkLocalUnicast() || peer.IsLinkLocalMulticast() {
-			return false
-		}
-		if !allowPrivate && (peer.IsPrivate() || isCGNAT(peer)) {
-			return false
-		}
-		return true
+		return turnPeerAllowed(peer, relayIP, own, allowPrivate)
 	}
-	gen := func() turn.RelayAddressGenerator {
-		return &turn.RelayAddressGeneratorPortRange{RelayAddress: relayIP, Address: "0.0.0.0", MinPort: minPort, MaxPort: maxPort}
-	}
+	gen := &relaySockets{ip: relayIP, ports: map[int]bool{},
+		RelayAddressGenerator: &turn.RelayAddressGeneratorPortRange{RelayAddress: relayIP, Address: "0.0.0.0", MinPort: minPort, MaxPort: maxPort}}
 	lf := logging.NewDefaultLoggerFactory()
 	lf.DefaultLogLevel = logging.LogLevelError
 	quota := map[string]int{}
 	var quotaMu sync.Mutex
-	srv, err := turn.NewServer(turn.ServerConfig{
+	return turn.NewServer(turn.ServerConfig{
 		Realm:         "wrm",
 		LoggerFactory: lf,
 		AuthHandler:   turn.LongTermTURNRESTAuthHandler(turnSecret(), lf.NewLogger("turn")),
@@ -152,23 +222,9 @@ func startTURN() {
 			quota[username]++
 			return quota[username] <= 200
 		},
-		PacketConnConfigs: []turn.PacketConnConfig{{PacketConn: udp, RelayAddressGenerator: gen(), PermissionHandler: permission}},
-		ListenerConfigs:   []turn.ListenerConfig{{Listener: tcp, RelayAddressGenerator: gen(), PermissionHandler: permission}},
+		PacketConnConfigs: []turn.PacketConnConfig{{PacketConn: udp, RelayAddressGenerator: gen, PermissionHandler: permission}},
+		ListenerConfigs:   []turn.ListenerConfig{{Listener: tcp, RelayAddressGenerator: gen, PermissionHandler: permission}},
 	})
-	if err != nil {
-		udp.Close()
-		tcp.Close()
-		turnSrv.err = err.Error()
-		log.Printf("TURN: %v", err)
-		return
-	}
-	turnSrv.server, turnSrv.port, turnSrv.relayIP, turnSrv.startedAt = srv, port, relayIP, time.Now()
-	log.Printf("TURN relay for voice calls on UDP/TCP %d (relay address %s, ports %d-%d)", port, relayIP, minPort, maxPort)
-}
-
-func isCGNAT(ip net.IP) bool {
-	v4 := ip.To4()
-	return v4 != nil && v4[0] == 100 && v4[1]&0xc0 == 64
 }
 
 func stopTURN() {

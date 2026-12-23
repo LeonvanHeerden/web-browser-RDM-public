@@ -30,9 +30,9 @@ On the server, WinRM must be enabled (`Enable-PSRemoting -Force` in an administr
 ## Approvals, the same as on SSH
 The session mode, the approvals and the audit are exactly those of the SSH assistant:
 - The fixed tools above only read, so they run directly.
-- **run_powershell** runs directly only when the script is a plain pipeline of reading cmdlets (Get-*, Test-*, Select-Object, Where-Object, Format-* …) without variables, script blocks or other commands. Everything else shows you the exact script and runs only after you **Approve** it (or, in automatic mode, when it matches your allow list). In read-only mode it is refused.
+- **run_powershell** runs directly only when the script is a plain pipeline of reading commands that WRM knows, with parameters it knows: for example Get-Service, Get-Process, Get-ChildItem, Get-Content of a log, Get-WinEvent, Get-CimInstance, `ipconfig /all`, `netstat -ano`, `systeminfo`, `sc.exe query`. Variables, script blocks, unknown cmdlets or parameters, typographic quotes and anything that names another computer (`-ComputerName`, `\\server\share`) are not read-only. Everything else shows you the exact script and runs only after you **Approve** it (or, in automatic mode, when it matches your allow list). In read-only mode it is refused.
 - Destructive scripts are always refused: formatting or clearing disks, clearing event logs, deleting shadow copies or backups, changing the boot configuration, deleting a drive root or the Windows folder, switching off PowerShell remoting. Restart and shutdown always ask.
-- Files that may hold secrets (registry hives, the AD database, setup answer files, key and certificate stores, web.config) need your approval and secret-looking values are masked.
+- Files that may hold secrets (registry hives, the AD database, setup answer files, key and certificate stores, web.config, `.env`, the PowerShell history, and the administrator's own patterns) need your approval, also in `run_powershell`, and secret-looking values are masked.
 
 ## HTTPS on the Windows server
 In an administrator PowerShell on the server (with a certificate for the server's name in `Cert:\LocalMachine\My`, from your CA or self-signed):

@@ -245,6 +245,7 @@ type resolvedProxy struct {
 	label      string
 	forUser    int  // the user the route is opened for
 	behindJump bool // reached through jump hosts (not from the WRM machine)
+	by         liveAccess
 }
 
 type proxyError struct {
@@ -273,7 +274,10 @@ func proxyOf(c Connection, behindJump bool) (*resolvedProxy, error) {
 	if c.UserID > 0 && !proxyAccessible(p, c.UserID) {
 		return nil, fmt.Errorf("proxy %q is no longer shared with you", p.Name)
 	}
-	rp := &resolvedProxy{p: p, label: p.URL, forUser: c.UserID, behindJump: behindJump}
+	if behindJump && derefInt(c.JumpID) <= 0 {
+		return nil, fmt.Errorf("proxy %q: the jump host in front of it is not known", p.Name) // see login below
+	}
+	rp := &resolvedProxy{p: p, label: p.URL, forUser: c.UserID, behindJump: behindJump, by: c.acting()}
 	if rp.forUser <= 0 {
 		rp.forUser = p.OwnerID
 	}
@@ -289,8 +293,12 @@ func proxyOf(c Connection, behindJump bool) (*resolvedProxy, error) {
 		if err != nil || !credentialAccessible(cr, p.OwnerID) {
 			return nil, fmt.Errorf("proxy %q: its vault credential is no longer available", p.Name)
 		}
-		if !hostAllowed(cr.Hosts, p.Host) {
-			return nil, fmt.Errorf("proxy %q: credential %q may only be used for hosts matching %q", p.Name, cr.Name, cr.Hosts)
+		login := Connection{UserID: p.OwnerID, Host: net.JoinHostPort(p.Host, strconv.Itoa(p.Port)), CredentialID: p.CredentialID}
+		if behindJump {
+			login.JumpID = c.JumpID // the jump hosts decide which server gets the proxy's password
+		}
+		if _, err := credentialFor(login); err != nil {
+			return nil, fmt.Errorf("proxy %q: %v", p.Name, err)
 		}
 		rp.user, rp.pass = cr.Username, decryptValue(cr.password)
 	} else {
@@ -384,7 +392,7 @@ func dialTimeout(dial dialFunc, addr string, d time.Duration) (net.Conn, error) 
 func (rp *resolvedProxy) dial(base dialFunc, target string) (net.Conn, error) {
 	kind, addr, user, pass, remoteDNS := rp.p.Kind, net.JoinHostPort(rp.p.Host, strconv.Itoa(rp.p.Port)), rp.user, rp.pass, rp.p.RemoteDNS
 	if kind == "wrm_tunnel" {
-		a, err := ensureProxyTunnel(rp.p)
+		a, err := ensureProxyTunnel(rp.p, rp.by)
 		if err != nil {
 			return nil, &proxyError{label: rp.label, msg: err.Error()}
 		}
@@ -670,8 +678,9 @@ func httpConnect(c net.Conn, target, user, pass string, remoteDNS bool) (net.Con
 }
 
 // ensureProxyTunnel starts the dynamic tunnel of a "WRM SOCKS tunnel" proxy when needed and
-// returns the address it listens on.
-func ensureProxyTunnel(p proxyDef) (string, error) {
+// returns the address it listens on. The tunnel runs with the access of whoever connects through
+// the proxy (by): the access rules of the connection behind it already counted for them.
+func ensureProxyTunnel(p proxyDef, by liveAccess) (string, error) {
 	if p.TunnelID == nil {
 		return "", fmt.Errorf("no tunnel selected")
 	}
@@ -679,6 +688,7 @@ func ensureProxyTunnel(p proxyDef) (string, error) {
 	if err != nil || def.Kind != "dynamic" || def.UserID != p.OwnerID {
 		return "", fmt.Errorf("the SOCKS tunnel of this proxy no longer exists")
 	}
+	by.loginOwner = def.UserID
 	key := "t" + strconv.Itoa(def.ID)
 	t := tunnelMgr.get(key)
 	if t == nil {
@@ -699,11 +709,12 @@ func ensureProxyTunnel(p proxyDef) (string, error) {
 			}
 		}
 		// start returns the run that is already registered (also one that is still starting).
-		t, err = tunnelMgr.start(key, def, c, def.UserID, "proxy", nil)
+		t, err = tunnelMgr.startAs(key, def, c, by, "proxy", nil)
 		if err != nil {
 			return "", fmt.Errorf("starting the SOCKS tunnel of %s failed: %v", c.Name, err)
 		}
 	}
+	t.join(by)
 	t.touch()
 	waitUntilUp := time.Now().Add(20 * time.Second)
 	for {
@@ -747,7 +758,7 @@ func openTargetRoute(c Connection) (*targetRoute, error) {
 	}
 	if len(chain) > 0 {
 		last := chain[len(chain)-1]
-		if rt.via, err = dialSSH(last, nil); err != nil {
+		if rt.via, err = dialSSH(c.hop(last), nil); err != nil {
 			return nil, fmt.Errorf("jump host %s: %w", last.Name, err)
 		}
 	}
@@ -870,7 +881,7 @@ func apiProxiesHandler(w http.ResponseWriter, r *http.Request) {
 				}
 			} else if p.Kind == "wrm_tunnel" {
 				var a string
-				if a, err = ensureProxyTunnel(p); err == nil {
+				if a, err = ensureProxyTunnel(p, rp.by); err == nil {
 					msg = "The SOCKS tunnel runs on " + a
 				}
 			} else {
@@ -983,7 +994,7 @@ func normalizeProxyInput(in *proxyInput, userID int) error {
 		if err != nil || !credentialAccessible(cr, userID) {
 			return fmt.Errorf("Credential not found")
 		}
-		if !hostAllowed(cr.Hosts, in.Host) {
+		if !hostAllowed(cr.Hosts, net.JoinHostPort(in.Host, strconv.Itoa(in.Port))) {
 			return fmt.Errorf("Credential %q may only be used for hosts matching %q", cr.Name, cr.Hosts)
 		}
 		in.Username, in.Password = "", ""
@@ -1034,6 +1045,16 @@ func saveProxy(w http.ResponseWriter, r *http.Request, userID int, cur *proxyDef
 	if in.Password != "" || in.ClearPassword || in.CredentialID != nil || in.Kind == "socks4" || in.Kind == "wrm_tunnel" {
 		pwChanged = in.Password != password
 		password = in.Password
+	}
+	login, was := proxyVaultLogin(userID, in), Connection{}
+	if cur != nil {
+		was = proxyVaultLogin(userID, proxyInput{CredentialID: cur.CredentialID})
+		if proxyPasswordMoves(*cur, in) && !(confirmVaultMove(w, r, Connection{}, login) && confirmSavedSecretMove(w, r)) {
+			return
+		}
+	}
+	if !confirmVaultUse(w, r, was, login) {
+		return
 	}
 	now := time.Now().UTC().Format(time.RFC3339)
 	var id int

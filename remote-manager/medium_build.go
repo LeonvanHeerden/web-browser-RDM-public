@@ -225,20 +225,13 @@ func mdBuildProject(uid int, match mdSourceMatch, proj *mdProject, commit string
 // (encryption key, key store login, database path, WRM_* service settings). Proxy, locale and toolchain
 // variables a normal shell build expects stay.
 func mdBuildEnv() []string {
-	env := os.Environ()
-	out := make([]string, 0, len(env))
-	for _, kv := range env {
-		k, _, _ := strings.Cut(kv, "=")
+	return inheritEnv(func(k string) bool {
 		switch k {
-		case "ENCRYPTION_KEY", "ENCRYPTION_KEY_FILE", "DB_PATH":
-			continue
+		case "ENCRYPTION_KEY", "ENCRYPTION_KEY_FILE", "ENCRYPTION_KEY_DPAPI", "DB_PATH", "HTTPS_CERT_FILE", "HTTPS_KEY_FILE":
+			return false
 		}
-		if strings.HasPrefix(k, "WRM_") || keystoreSecretEnv(k) {
-			continue
-		}
-		out = append(out, kv)
-	}
-	return out
+		return !strings.HasPrefix(k, "WRM_") && !keystoreSecretEnv(k)
+	})
 }
 
 // mdBuildOnHost materialises the commit in a private temporary directory, runs the build
@@ -273,7 +266,7 @@ func mdBuildOnHost(full mdTree, proj *mdProject) (*mdBuildOutcome, error) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), mdBuildTimeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "sh", "-c", *proj.Build)
+	cmd := childCommand(ctx, "sh", "-c", *proj.Build)
 	cmd.Dir = work
 	cmd.Env = mdBuildEnv()
 	if err := mdApplyBuildUser(cmd, acc, work); err != nil {
@@ -283,9 +276,22 @@ func mdBuildOnHost(full mdTree, proj *mdProject) (*mdBuildOutcome, error) {
 	if acc != nil {
 		out.User = acc.Name
 	}
+	// The build gets a process group; what is left of it is ended with the build.
+	ocSysProcAttr(cmd)
+	stopTree := func() error {
+		if cmd.Process != nil {
+			ocKillTree(cmd)
+		}
+		return nil
+	}
+	cmd.Cancel = stopTree
 	stdout, stderr := &mdTailWriter{max: mdBuildLog}, &mdTailWriter{max: mdBuildLog}
 	cmd.Stdout, cmd.Stderr = stdout, stderr
 	err = cmd.Run()
+	stopTree()
+	if errors.Is(err, exec.ErrWaitDelay) {
+		err = nil // the command succeeded and left something running
+	}
 	if rerr := mdReclaimBuildDir(acc, work); rerr != nil {
 		out.Close()
 		return nil, rerr

@@ -28,7 +28,7 @@ open: settings:st-security
 **Settings → Security → Two-factor authentication**: scan the QR code with an authenticator app, enter a code, and keep the 10 recovery codes safe.
 
 ## Devices
-*Signed-in sessions* lists every browser with your account; *Sign out* ends one, *Sign out everywhere else* ends the rest.
+*Signed-in sessions* lists every browser with your account; *Sign out* ends one, *Sign out everywhere else* ends the rest. What was opened there (terminals, transfers, tunnels started by hand, AI sessions) ends with it.
 
 ## Install as an app
 **Settings → General → Install** (Chrome, Edge, Safari on iOS: *Add to Home Screen*) opens WRM in its own window, also on phones and tablets.

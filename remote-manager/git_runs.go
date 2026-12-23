@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -958,8 +959,8 @@ func (c itemCtx) openInstall() (gitInstall, *deploySession, error) {
 	if err != nil || conn.UserID != c.run.UserID || !isSSHProtocol(conn) {
 		return in, nil, fmt.Errorf("connection not found")
 	}
-	if _, err := jitAllows(c.run.UserID, conn.ID, "git_run"); err != nil {
-		return in, nil, err
+	if why := ownLive(c.run.UserID, conn.ID).refusedNow(); why != "" {
+		return in, nil, errors.New(why)
 	}
 	c.step("connect")
 	cl, err := dialSSH(conn, nil)
@@ -1774,9 +1775,11 @@ func apiGitDeploy(w http.ResponseWriter, r *http.Request, userID int, rest strin
 			jsonError(w, "Connection not found", 404)
 			return true
 		}
-		if _, ok := jitRequire(w, r, userID, conn.ID, "git"); !ok {
+		grantID, ok := jitRequire(w, r, userID, conn.ID, "git")
+		if !ok {
 			return true
 		}
+		conn.by = requestLive(r, userID, conn.ID, grantID)
 		cl, err := dialSSH(conn, nil)
 		if err != nil {
 			jsonError(w, fmt.Sprintf("cannot log in to %s: %v", conn.Name, err), 502)
@@ -1815,6 +1818,9 @@ func apiGitDeploy(w http.ResponseWriter, r *http.Request, userID int, rest strin
 	case rest == "runs" && r.Method == http.MethodPost:
 		var p gitRunParams
 		if !decodeGitJSON(w, r, &p) {
+			return true
+		}
+		if !p.Provision.confirmFills(w, r, userID) {
 			return true
 		}
 		id, code, err := createGitRun(r, userID, p)

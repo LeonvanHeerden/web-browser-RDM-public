@@ -213,7 +213,6 @@ func mcpClaudeDesktopHandler(w http.ResponseWriter, r *http.Request, userID int)
 // address and the bridge, never a token.
 
 func shSingleQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
-func psSingleQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", "''") + "'" }
 
 func mcpSetupScript(osName, mcpURL string) []byte {
 	js := strings.Replace(mcpbBridgeJS, "const VERSION = '0.0.0';", "const VERSION = '"+mcpbVersion()+"';", 1)
@@ -223,7 +222,7 @@ func mcpSetupScript(osName, mcpURL string) []byte {
 			"# Run: powershell -ExecutionPolicy Bypass -File .\\wrm-setup-all.ps1\r\n" +
 			"# Sign-in happens in the browser; set $env:WRM_MCP_TOKEN first to use a token instead.\r\n" +
 			"$ErrorActionPreference = 'Stop'\r\n" +
-			"$wrmUrl = " + psSingleQuote(mcpURL) + "\r\n" +
+			"$wrmUrl = " + psQuote(mcpURL) + "\r\n" +
 			"if (-not (Get-Command node -ErrorAction SilentlyContinue)) {\r\n" +
 			"  Write-Host 'Node.js 18 or later is needed (the AI apps start WRM with it). Install it, for example: winget install OpenJS.NodeJS.LTS, then run this script again.'\r\n" +
 			"  exit 1\r\n}\r\n" +

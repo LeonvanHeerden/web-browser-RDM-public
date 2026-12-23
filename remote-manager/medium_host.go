@@ -138,6 +138,9 @@ func mdSSHRun(ctx context.Context, cl *ssh.Client, command string, stdin []byte,
 func (m mdSFTP) Sh(ctx context.Context, script string, stdin []byte) (int, []byte, string, error) {
 	out, errb := &capBuffer{max: 64 << 20}, &capBuffer{max: 64 << 10}
 	code, err := mdSSHRun(ctx, m.ssh, "sh -c "+shellQuote(script), stdin, out, errb)
+	if err == nil && out.truncated {
+		err = fmt.Errorf("the server's answer was larger than %s", formatMB(int64(out.max)))
+	}
 	return code, out.Bytes(), errb.String(), err
 }
 

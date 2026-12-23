@@ -7,7 +7,7 @@
   if (typeof LANGS !== 'undefined') {
     Object.assign(LANGS.en, {
       adm_diag: 'Diagnostics',
-      adin_diag: 'Read-only health checks of this WRM installation: data directory, database, encryption key, HTTPS, guacd and runtime. Every problem comes with a fix; secrets are never shown.',
+      adin_diagnostics: 'Read-only health checks of this WRM installation: data directory, database, encryption key, HTTPS, guacd and runtime. Every problem comes with a fix; secrets are never shown.',
       diag_check_col: 'Check',
       diag_status_col: 'Status',
       diag_details_col: 'Details',
@@ -39,7 +39,7 @@
     });
     Object.assign(LANGS.hr, {
       adm_diag: 'Dijagnostika',
-      adin_diag: 'Provjere zdravlja ove WRM instalacije samo za čitanje: mapa podataka, baza, ključ za šifriranje, HTTPS, guacd i vrijeme rada. Svaki problem dolazi s rješenjem; tajne se nikad ne prikazuju.',
+      adin_diagnostics: 'Provjere zdravlja ove WRM instalacije samo za čitanje: mapa podataka, baza, ključ za šifriranje, HTTPS, guacd i vrijeme rada. Svaki problem dolazi s rješenjem; tajne se nikad ne prikazuju.',
       diag_check_col: 'Provjera',
       diag_status_col: 'Status',
       diag_details_col: 'Detalji',

@@ -270,7 +270,7 @@ func aiUserAllowed(userID int) (bool, string) {
 	var blocked int
 	db.QueryRow(`SELECT COALESCE(ai_blocked,0) FROM users WHERE id=?`, userID).Scan(&blocked)
 	if blocked == 1 {
-		return false, "an administrator turned the AI assistant off for your account"
+		return false, aiBlockedText
 	}
 	return true, ""
 }
@@ -541,6 +541,14 @@ type aiAction struct {
 	Kind    string // read | command | write
 	Command string // command (Kind command)
 	Path    string // file (Kind read / write)
+	// Git says why the git commands of the line are not read-only although they are written
+	// like it: WRM found on the server that the repository names programs for git to run.
+	Git string
+	// NoShell says why WRM cannot judge the command: the server has no /bin/sh.
+	NoShell string
+	// Contacts says which addresses WRM itself would contact for a read (a chain test): that
+	// needs the user, and a read-only session refuses it.
+	Contacts string
 }
 
 type aiDecision struct {
@@ -562,6 +570,12 @@ func aiEvaluate(mode string, auto *aiAutoLimits, act aiAction, home string, now 
 				return aiDecision{Action: aiApprove, Rule: "sensitive_read", Reason: act.Path + " may hold secrets (" + why + "): reading it needs the user's approval, and secret-looking values are redacted"}
 			}
 			return aiDecision{Action: aiDeny, Rule: "sensitive_path", Reason: act.Path + " is not readable by the assistant (" + why + ")"}
+		}
+		if act.Contacts != "" {
+			if mode == aiModeReadOnly {
+				return aiDecision{Action: aiDeny, Rule: "mode", Reason: "the session is read-only, and " + act.Contacts}
+			}
+			return aiDecision{Action: aiApprove, Rule: "ask", Reason: act.Contacts}
 		}
 		return aiDecision{Action: aiAllow, Rule: "readonly", ReadOnly: true}
 	case "write":
@@ -604,6 +618,13 @@ func aiEvaluate(mode string, auto *aiAutoLimits, act aiAction, home string, now 
 		return aiDecision{Action: aiDeny, Rule: b.Rule, Reason: "blocked: " + b.Why}
 	}
 	v := classifyReadOnly(cmd)
+	if v.Git = act.Git; v.ReadOnly && v.Git != "" {
+		v.ReadOnly, v.Reason = false, v.Git
+	}
+	if act.NoShell != "" {
+		// the allow list and the read-only check read the line as sh does; only "*" still counts
+		v.ReadOnly, v.Reason = false, act.NoShell
+	}
 	if v.ReadOnly {
 		return aiDecision{Action: aiAllow, Rule: "readonly", ReadOnly: true}
 	}
@@ -611,7 +632,11 @@ func aiEvaluate(mode string, auto *aiAutoLimits, act aiAction, home string, now 
 	case aiModeReadOnly:
 		return aiDecision{Action: aiDeny, Rule: "mode", Reason: "the session is read-only and the command is " + v.String()}
 	case aiModeAuto:
-		return aiEvaluateAuto(auto, cmd, home, now, v)
+		d := aiEvaluateAuto(auto, cmd, home, now, v)
+		if act.NoShell != "" && d.Action == aiAllow && !allowsAll(auto.Allow) {
+			d = aiDecision{Action: aiApprove, Rule: "auto_outside", Reason: act.NoShell}
+		}
+		return d
 	}
 	return aiDecision{Action: aiApprove, Rule: "ask", Reason: v.Reason}
 }
@@ -641,7 +666,8 @@ func aiEvaluateAuto(auto *aiAutoLimits, cmd, home string, now time.Time, v roVer
 	if p.Err != "" || p.Brace || (!all && (p.opaque() || p.Vars)) {
 		return aiDecision{Action: aiApprove, Rule: "auto_outside", Reason: "the command cannot be checked against the allow list (" + v.Reason + ")"}
 	}
-	for _, s := range p.Segs {
+	st := newROState()
+	for i, s := range p.Segs {
 		for _, r := range s.Redirs {
 			if r.writes() && r.Target != "/dev/null" {
 				t := aiExpandHome(r.Target, home)
@@ -665,7 +691,7 @@ func aiEvaluateAuto(auto *aiAutoLimits, cmd, home string, now time.Time, v roVer
 		// cat < /etc/shadow: an input redirection reads its target like an argument does
 		for _, r := range s.Redirs {
 			if !r.writes() && strings.TrimLeft(r.Op, "0123456789") == "<" {
-				if why := aiReadDenied(aiExpandHome(r.Target, home)); why != "" {
+				if why := st.denied(aiExpandHome(r.Target, home)); why != "" {
 					return aiDecision{Action: aiApprove, Rule: "auto_outside", Reason: r.Target + " is a sensitive file (" + why + ")"}
 				}
 			}
@@ -673,12 +699,15 @@ func aiEvaluateAuto(auto *aiAutoLimits, cmd, home string, now time.Time, v roVer
 		if len(s.Words) == 0 {
 			continue
 		}
-		if classifySegment(shSegment{Words: s.Words}).ReadOnly {
+		name, _ := cmdName(s.Words[0])
+		st.at(p.Segs, i)
+		seg := s
+		seg.Redirs = nil // checked above
+		if st.segment(seg).ReadOnly && (v.Git == "" || !isGit(s)) {
 			continue
 		}
-		name, _ := cmdName(s.Words[0])
 		for _, w := range aiPathOperands(name, s.Words[1:]) {
-			if why := aiReadDenied(w); why != "" {
+			if why := st.denied(w); why != "" {
 				return aiDecision{Action: aiApprove, Rule: "auto_outside", Reason: w + " is a sensitive file (" + why + ")"}
 			}
 		}
@@ -710,8 +739,24 @@ func expandAll(pats []string, home string) []string {
 	return out
 }
 
-// userAllowed checks the session's user against the policy of its transport.
-func (s *aiSession) userAllowed() (bool, string) {
+// userAllowed checks that the session's access is still given (live_access.go) and the user
+// against the policy of its transport.
+func (s *aiSession) userAllowed() (bool, string) { return s.allowedWith(s.access.refusedNow()) }
+
+// stillAllowed is the same question about a session that is only open: when WRM cannot check, it
+// stays and is asked again.
+func (s *aiSession) stillAllowed() (bool, string) {
+	why, err := s.access.refused()
+	if err != nil {
+		return true, ""
+	}
+	return s.allowedWith(why)
+}
+
+func (s *aiSession) allowedWith(why string) (bool, string) {
+	if why != "" {
+		return false, why
+	}
 	if s.Transport == "mcp" {
 		kind := ""
 		if ocIsChild(s) {

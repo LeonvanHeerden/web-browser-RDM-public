@@ -20,7 +20,7 @@ func TestPSClassify(t *testing.T) {
 		"Get-Service -Name 'W32Time' | Format-List *",
 		"Get-WinEvent -LogName System -MaxEvents 20 | Select-Object TimeCreated, Id, Message",
 		"Get-ChildItem C:\\IR -Recurse -Filter *.log | Sort-Object LastWriteTime | Select-Object -Last 5",
-		"sc query winrm",
+		"sc.exe query winrm",
 		"net localgroup",
 		"Get-Content 'C:\\IR\\a b.log' -Tail 50",
 		"ipconfig /all",

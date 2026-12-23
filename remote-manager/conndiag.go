@@ -188,7 +188,7 @@ func diagnoseSSH(ctx context.Context, userID int, c Connection, credLabel string
 			steps = append(steps, diagStep("dns", "skip", 0, "IP address, no lookup needed", ""))
 		}
 		t0 := time.Now()
-		conn, derr := net.DialTimeout("tcp", c.Host, 5*time.Second)
+		conn, derr := dialLocalForUser(c.UserID, "tcp", c.Host, 5*time.Second)
 		ms := time.Since(t0).Milliseconds()
 		if derr != nil {
 			steps = append(steps, diagStep("tcp", "fail", ms, shortNetError(derr), "Check that the service is running on this port and that firewalls or network policies allow the connection."))

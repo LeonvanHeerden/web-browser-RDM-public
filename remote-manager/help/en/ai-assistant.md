@@ -15,9 +15,9 @@ The model never gets a shell. It can only call WRM's tools (system info, read fi
 - **Read-only:** only reads.
 - **Ask:** every change shows the exact command or a diff; you **Approve**, **Edit** or **Deny**.
 - **Automatic within limits:** an allow list with a time and action limit you opt into (new installations keep AI connections to read-only and ask until an administrator allows automatic mode).
-- **Full access** never overrides the core destructive class: wiping disks or protected data, disabling audit or SSH access, deleting backups and WRM's own recovery stay refused; repeated blocked destructive attempts stop AI and alert administrators.
+- **Full access** never overrides the core destructive class: wiping disks or protected data, disabling audit or SSH access, deleting backups and WRM's own recovery stay refused; repeated blocked destructive attempts turn AI off for that user and alert administrators, who can turn it on again in *Admin → AI assistant*.
 Only a command, a PowerShell script or a file's new content can be edited; reads, transfers and addon calls are approved as shown.
-A command WRM cannot read with certainty (for example `$'…'` quoting, brace expansion such as `file{a,b}`, or input redirection from a sensitive file) is never treated as read-only and always asks.
+A command WRM cannot read with certainty (for example `$'…'` quoting, brace expansion such as `file{a,b}`, or input redirection from a sensitive file) is never treated as read-only and always asks. The same goes for an option WRM does not know for that command, and for a recursive search (`grep -r`) of a folder that may hold keys or passwords; `/var/log` or `--include='*.log'` is fine. Commands that run without a question run in `/bin/sh`; an approved command runs in the login shell of the account, exactly as shown. On a server without `/bin/sh` (Windows over SSH, some network devices) every command asks.
 Destructive commands are refused unless an administrator allows them, and secrets in output are masked. Destructive commands and addon changes are always approved in WRM itself, with step-up when the administrator requires it.
 
 ## Plan mode

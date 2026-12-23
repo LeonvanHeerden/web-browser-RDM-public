@@ -18,6 +18,8 @@ open: tunnels
 2. Start and stop them in **🔀 Tunnels** in the top bar. Running tunnels reconnect by themselves.
 3. **Open** opens a web tunnel in a new browser tab; the copy button copies the address.
 
+**Start** decides how long a tunnel runs: *Manual* until you stop it or sign out, *With terminal* while a terminal of the connection is open, *Always* from the start of WRM, also when you are signed out. *Waiting for access* means that the connection needs just-in-time access: the tunnel starts by itself soon after the approval (see *Just-in-time access*).
+
 The listen address `127.0.0.1` (default) keeps the tunnel to the WRM machine. A network address (`0.0.0.0`, a LAN IP) lets other computers use it; only administrators may set one unless the policy `tunnel_bind_any` allows it. Leave the port empty to get a free one.
 
 ## Web interface connections

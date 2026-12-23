@@ -1465,7 +1465,7 @@ details.help summary { cursor: pointer; color: var(--accent); font-weight: 600; 
 .tun-item { display: grid; grid-template-columns: 14px minmax(140px, 1.2fr) minmax(200px, 2fr) minmax(120px, 1fr) auto; gap: 10px; align-items: center; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg2); margin-bottom: 6px; }
 .tun-dot { width: 10px; height: 10px; border-radius: 50%; background: var(--text3); }
 .tun-dot.up { background: var(--green); box-shadow: 0 0 8px rgba(var(--green-rgb),.6); }
-.tun-dot.reconnecting, .tun-dot.starting { background: var(--yellow); }
+.tun-dot.reconnecting, .tun-dot.starting, .tun-dot.waiting { background: var(--yellow); }
 .tun-dot.error { background: var(--red); }
 .tun-item .t-name { font-weight: 600; color: var(--text); font-size: 12.5px; }
 .tun-item .t-kind { font-size: 10.5px; color: var(--text3); }
@@ -2238,7 +2238,7 @@ details.help summary { cursor: pointer; color: var(--accent); font-weight: 600; 
     <div class="field" id="field-wrmca" style="display:none;"><div class="muted-text" style="line-height:1.5;" data-i18n="ux_wrmca_note">WRM signs a short-lived certificate for a key that exists only in memory. The server must trust the WRM CA (Admin → SSH CA → Install helper). The certificate key ID shows the WRM user and session; the connection user name is the default principal.</div></div>
     <div class="field" id="m-reveal-row" style="display:none;"><button type="button" class="btn-sec btn-sm" id="m-reveal" onclick="revealConnLogin()" data-i18n-title="cs_show_t" title="Show saved login">👁 <span data-i18n="cs_show_login">Show saved login</span></button></div>
     <div class="field" id="field-pass"><label data-i18n="password">Password</label><div class="pw-wrap"><input type="password" id="m-pass" autocomplete="new-password"><button type="button" class="pw-eye" id="m-pass-eye" onclick="toggleConnPass()" data-i18n-title="cs_show_t" title="Show">👁</button></div>
-      <div class="muted-text" id="m-pass-note" style="display:none;margin-top:5px;">🔒 <span data-i18n="secret_stored">Saved and encrypted — leave empty to keep it.</span> <label style="display:inline-flex;align-items:center;gap:4px;margin-left:6px;text-transform:none;letter-spacing:0;font-size:11px;font-weight:400;"><input type="checkbox" id="m-pass-clear" style="width:auto;"> <span data-i18n="remove_saved">remove saved</span></label></div></div>
+      <div class="muted-text" id="m-pass-note" style="display:none;margin-top:5px;">🔒 <span data-i18n="secret_stored">Saved and encrypted — leave empty to keep it.</span> <span data-i18n="secret_moves">After a change of address WRM asks you to confirm.</span> <label style="display:inline-flex;align-items:center;gap:4px;margin-left:6px;text-transform:none;letter-spacing:0;font-size:11px;font-weight:400;"><input type="checkbox" id="m-pass-clear" style="width:auto;"> <span data-i18n="remove_saved">remove saved</span></label></div></div>
     <div class="field" id="field-key" style="display:none;"><label data-i18n="private_key" for="m-key">Private Key</label><textarea id="m-key" rows="5" placeholder="Paste your private key here..." autocomplete="off" spellcheck="false"></textarea>
       <div class="muted-text" id="m-key-note" style="display:none;margin-top:5px;">🔒 <span data-i18n="secret_stored">Saved and encrypted — leave empty to keep it.</span> <label style="display:inline-flex;align-items:center;gap:4px;margin-left:6px;text-transform:none;letter-spacing:0;font-size:11px;font-weight:400;"><input type="checkbox" id="m-key-clear" style="width:auto;"> <span data-i18n="remove_saved">remove saved</span></label></div></div>
     <div class="field" id="field-key-file" style="display:none;"><label data-i18n="key_file_path" for="m-keypath">Key File Path</label><input type="text" id="m-keypath" placeholder="~/.ssh/id_rsa"></div>
@@ -2903,7 +2903,7 @@ details.help summary { cursor: pointer; color: var(--accent); font-weight: 600; 
     <div class="field"><label data-i18n="vc_key" for="cr-key">SSH key (optional)</label><select id="cr-key"></select>
       <div class="muted-text" style="margin-top:5px;line-height:1.5;" data-i18n="vc_key_help">With a key, connections log in with the key. A password stored as well can still be checked and rotated.</div></div>
     <div class="field"><label data-i18n="vc_hosts" for="cr-hosts">Only for hosts (optional)</label><input type="text" id="cr-hosts" maxlength="2000" placeholder="*.dc1.example.com, 10.1.0.0/16">
-      <div class="muted-text" style="margin-top:5px;line-height:1.5;" data-i18n="vc_hosts_help">Host names with * and ?, or CIDR ranges. The credential then works only for matching hosts. Recommended for shared credentials: a password is sent to the server when logging in, so it cannot be used to log in to a server somebody else controls.</div></div>
+      <div class="muted-text" style="margin-top:5px;line-height:1.5;" data-i18n="vc_hosts_help">Host names with * and ?, or CIDR ranges, with a port if you like (*.example.com:22). The credential then works only for matching hosts. Recommended for shared credentials: a password is sent to the server when logging in, so it cannot be used to log in to a server somebody else controls. For the people you share it with, jump hosts, proxies and RD Gateways on the way must match too; your own proxies and those of an administrator are always allowed.</div></div>
     <div class="field-row">
       <div class="field"><label data-i18n="vc_rotate_days" for="cr-rot">Rotation reminder (days)</label><input type="number" id="cr-rot" min="0" max="3650" placeholder="0"></div>
       <div class="field"><label data-i18n="vc_desc" for="cr-desc">Description</label><input type="text" id="cr-desc" maxlength="2000"></div>
@@ -2942,7 +2942,7 @@ details.help summary { cursor: pointer; color: var(--accent); font-weight: 600; 
       <div class="field-row" id="px-own">
         <div class="field"><label data-i18n="username" for="px-user">Username</label><input type="text" id="px-user" autocomplete="off"></div>
         <div class="field" id="px-pass-f"><label data-i18n="password" for="px-pass">Password</label><input type="password" id="px-pass" autocomplete="new-password">
-          <div class="muted-text" id="px-pass-note" style="display:none;margin-top:5px;">🔒 <span data-i18n="secret_stored">Saved and encrypted — leave empty to keep it.</span></div></div>
+          <div class="muted-text" id="px-pass-note" style="display:none;margin-top:5px;">🔒 <span data-i18n="secret_stored">Saved and encrypted — leave empty to keep it.</span> <span data-i18n="secret_moves">After a change of address WRM asks you to confirm.</span></div></div>
       </div>
       <label class="check-row"><input type="checkbox" id="px-dns" checked> <span><b data-i18n="vp_dns">DNS at the proxy</b> — <span data-i18n="vp_dns_d">the proxy resolves host names (SOCKS5 domain names, SOCKS4a). Off: WRM resolves them and sends the address.</span></span></label>
     </div>
@@ -3305,6 +3305,7 @@ details.help summary { cursor: pointer; color: var(--accent); font-weight: 600; 
     <div class="field"><input type="text" id="sso-mfa-values" maxlength="300" spellcheck="false" placeholder="c1"></div>
     <div class="muted-text" style="margin:-4px 0 8px;" data-i18n="sso_f_mfa_device">With Microsoft Entra, enter an authentication context ID (for example c1). A Conditional Access policy on that context can require a compliant device; turn on the option below so that only sign-ins that passed it are accepted. See Help → Device trust.</div>
     <label class="check-row"><input type="checkbox" id="sso-context"> <span><b data-i18n="sso_f_context">Accept only these values</b> — <span data-i18n="sso_f_context_d">a second factor alone is not enough. Needed to limit WRM to managed devices.</span></span></label>
+    <label class="check-row"><input type="checkbox" id="sso-no-time"> <span><b data-i18n="sso_f_no_time">Accept a confirmation without a sign-in time</b> — <span data-i18n="sso_f_no_time_d">for a provider that does not send auth_time. WRM then cannot tell that the user signed in again just now, so whoever sits at an open browser can confirm sensitive actions. Better: turn the claim on at the provider and leave this off.</span></span></label>
     <label class="check-row"><input type="checkbox" id="sso-enabled"> <span><b data-i18n="sso_f_enabled">Enabled</b> — <span data-i18n="sso_f_enabled_d">shows the button on the sign-in page.</span></span></label>
     <details style="margin-top:10px;"><summary class="muted-text" style="cursor:pointer;" data-i18n="sso_preview">Preview: what would WRM do for these claims?</summary>
       <textarea id="sso-preview-claims" rows="4" spellcheck="false" style="width:100%;box-sizing:border-box;margin-top:6px;font-family:monospace;font-size:12px;" placeholder='{"roles": ["WRM.Admin"], "groups": ["…"]}'></textarea>
@@ -3773,7 +3774,7 @@ Object.assign(LANGS.en, {
   tun_save_failed:'The connection was saved, but the tunnels were not', tun_none:'No tunnels yet. Add them in a connection (right-click → Add tunnel…).',
   tun_disabled:'SSH tunnels are turned off or not allowed for your account (Admin panel → Security policies).',
   tun_conns:'connections', tun_temporary:'temporary', tun_started:'Tunnel running on {addr}', tun_on_server:'on server',
-  tun_state_up:'Running', tun_state_starting:'Starting', tun_state_reconnecting:'Reconnecting', tun_state_error:'Error', tun_state_stopped:'Stopped',
+  tun_state_up:'Running', tun_state_starting:'Starting', tun_state_reconnecting:'Reconnecting', tun_state_error:'Error', tun_state_stopped:'Stopped', tun_state_waiting:'Waiting for access',
   tun_open_ip_title:'Open through this address of the WRM host. Use it when the browser refuses the certificate of the web interface because of HSTS on WRM\'s host name.',
   tun_loopback_remote:'This tunnel listens on 127.0.0.1 of the WRM machine. Open {url} on the computer where WRM runs, or set the listen address of the tunnel to 0.0.0.0 (administrators) to reach it over the network.',
   tun_all_users:'All users', tun_traffic:'Traffic', active_tunnels:'Active SSH tunnels', open:'Open', start:'Start', copy_address:'Copy address', copied:'Copied', remove:'Remove',
@@ -3924,7 +3925,7 @@ Object.assign(LANGS.en, {
 "hostkey_unknown_msg": "This server is not known yet and the policy requires approval before the first connection.",
 "hostkey_unknown_title": "Unknown host",
 "hostkey_verify_hint": "Compare the fingerprint with the server (ssh-keygen -lf /etc/ssh/ssh_host_*_key.pub).",
-"hosts_help": "SSH host keys and FTPS certificates remembered on first connection (like known_hosts). A connection to a server with a different key is refused. Forget an entry after a server was reinstalled.",
+"hosts_help": "SSH host keys and FTPS certificates remembered on first connection (like known_hosts). A connection to a server with a different key is refused. Forget an entry after a server was reinstalled. A key seen through a jump host or proxy of an ordinary user counts only for the connections of that user.",
 "import_done": "Imported {n} connections",
 "import_skipped": "{n} skipped",
 "in_voice": "In voice",
@@ -4209,7 +4210,7 @@ Object.assign(LANGS.en, {
 "p_session_max_days": "Maximum session length (days)",
 "p_session_max_days_d": "Users must sign in again after this time.",
 "p_host_key_policy": "SSH host key verification",
-"p_host_key_policy_d": "Trust on first use: remember new servers, refuse changed keys. Strict: new servers must be approved. Off: no verification (not recommended).",
+"p_host_key_policy_d": "Trust on first use: remember new servers, refuse changed keys. Strict: new servers must be approved. Off: no verification (not recommended). The same rule covers the certificates of RDP, FTPS and BMC servers.",
 "po_host_key_policy_tofu": "Trust on first use",
 "po_host_key_policy_strict": "Strict",
 "po_host_key_policy_off": "Off",
@@ -4292,7 +4293,7 @@ Object.assign(LANGS.hr, {
   tun_save_failed:'Veza je spremljena, ali tuneli nisu', tun_none:'Još nema tunela. Dodaj ih u vezi (desni klik → Dodaj tunel…).',
   tun_disabled:'SSH tuneli su isključeni ili nisu dopušteni za tvoj račun (Administracija → Sigurnosna pravila).',
   tun_conns:'veza', tun_temporary:'privremeni', tun_started:'Tunel radi na {addr}', tun_on_server:'na serveru',
-  tun_state_up:'Radi', tun_state_starting:'Pokreće se', tun_state_reconnecting:'Ponovno spajanje', tun_state_error:'Greška', tun_state_stopped:'Zaustavljen',
+  tun_state_up:'Radi', tun_state_starting:'Pokreće se', tun_state_reconnecting:'Ponovno spajanje', tun_state_error:'Greška', tun_state_stopped:'Zaustavljen', tun_state_waiting:'Čeka pristup',
   tun_open_ip_title:'Otvori preko ove adrese WRM hosta. Koristi kad preglednik odbije certifikat web sučelja zbog HSTS-a na nazivu WRM hosta.',
   tun_loopback_remote:'Ovaj tunel sluša na 127.0.0.1 WRM računala. Otvori {url} na računalu gdje radi WRM, ili postavi adresu slušanja tunela na 0.0.0.0 (administratori) da bi bio dostupan preko mreže.',
   tun_all_users:'Svi korisnici', tun_traffic:'Promet', active_tunnels:'Aktivni SSH tuneli', open:'Otvori', start:'Pokreni', copy_address:'Kopiraj adresu', copied:'Kopirano', remove:'Ukloni',
@@ -4443,7 +4444,7 @@ Object.assign(LANGS.hr, {
 "hostkey_unknown_msg": "Ovaj server još nije poznat, a pravilo traži odobrenje prije prvog spajanja.",
 "hostkey_unknown_title": "Nepoznat host",
 "hostkey_verify_hint": "Usporedi otisak na serveru (ssh-keygen -lf /etc/ssh/ssh_host_*_key.pub).",
-"hosts_help": "SSH ključevi hostova i FTPS certifikati zapamćeni kod prvog spajanja (kao known_hosts). Spajanje na server s drugačijim ključem se odbija. Zaboravi zapis nakon reinstalacije servera.",
+"hosts_help": "SSH ključevi hostova i FTPS certifikati zapamćeni kod prvog spajanja (kao known_hosts). Spajanje na server s drugačijim ključem se odbija. Zaboravi zapis nakon reinstalacije servera. Ključ viđen kroz jump host ili proxy običnog korisnika vrijedi samo za veze tog korisnika.",
 "import_done": "Uvezeno veza: {n}",
 "import_skipped": "preskočeno: {n}",
 "in_voice": "U pozivu",
@@ -4728,7 +4729,7 @@ Object.assign(LANGS.hr, {
 "p_session_max_days": "Maksimalno trajanje prijave (dana)",
 "p_session_max_days_d": "Korisnici se moraju ponovno prijaviti nakon ovog vremena.",
 "p_host_key_policy": "Provjera SSH ključeva hostova",
-"p_host_key_policy_d": "Povjerenje kod prvog spajanja: pamti nove servere, odbija promijenjene ključeve. Strogo: novi serveri moraju biti odobreni. Isključeno: bez provjere (ne preporučuje se).",
+"p_host_key_policy_d": "Povjerenje kod prvog spajanja: pamti nove servere, odbija promijenjene ključeve. Strogo: novi serveri moraju biti odobreni. Isključeno: bez provjere (ne preporučuje se). Isto pravilo vrijedi za certifikate RDP, FTPS i BMC servera.",
 "po_host_key_policy_tofu": "Povjerenje kod prvog spajanja",
 "po_host_key_policy_strict": "Strogo",
 "po_host_key_policy_off": "Isključeno",
@@ -4863,7 +4864,7 @@ Object.assign(LANGS.en, {
   desk_domain:'Domain', desk_security:'Security', desk_sec_any:'Automatic', desk_sec_nla:'NLA (Network Level Authentication)', desk_sec_nlaext:'NLA, extended', desk_sec_tls:'TLS',
   desk_sec_rdp:'RDP (legacy)', desk_sec_vmconnect:'Hyper-V console (VMConnect)', desk_layout:'Keyboard layout', desk_auto:'Automatic', desk_layout_unicode:'Unicode (any layout)',
   desk_resize:'When the window is resized', desk_resize_update:'Adapt the desktop size', desk_resize_reconnect:'Reconnect with the new size', desk_resize_none:'Keep the size (scale)',
-  desk_colors:'Colors', desk_program:'Start program (optional)', desk_ignore_cert:'Accept the server certificate', desk_console:'Console session (admin)', desk_audio:'Sound',
+  desk_colors:'Colors', desk_program:'Start program (optional)', desk_ignore_cert:'Accept any certificate (no check)', desk_console:'Console session (admin)', desk_audio:'Sound',
   desk_clipboard:'Clipboard', desk_wallpaper:'Wallpaper', desk_gw_host:'RD Gateway (optional)', desk_gw_port:'Gateway port', desk_gw_user:'Gateway user', desk_gw_domain:'Gateway domain',
   desk_gw_help:'The RD Gateway logs in with the password of this connection.', desk_cursor:'Mouse pointer', desk_cursor_local:'Drawn by the browser (faster)', desk_cursor_remote:'Drawn by the server',
   desk_read_only:'View only', desk_font_size:'Font size', desk_color_scheme:'Colors', desk_user_regex:'Login prompt (regex)', desk_pass_regex:'Password prompt (regex)',
@@ -4873,6 +4874,12 @@ Object.assign(LANGS.en, {
   desk_guacd_hint:'Remote desktop needs guacd next to WRM. Windows and macOS: WRM starts it automatically in Docker Desktop when guacd_address is local (127.0.0.1:4822); install Docker Desktop if it is missing. Linux: apt install guacd or the guacd service in docker-compose.yml. Administrators set the address in Security policies → Remote desktop.',
   desk_setup:'Start guacd', desk_setup_started:'guacd is starting (the first start can take a minute)', desk_setup_starting:'guacd is starting automatically…',
   desk_login_hint:'Check the user name, password and domain of the connection.', desk_no_answer:'No answer from WRM or guacd. If guacd runs in Docker Desktop, check that Docker is running and not paused.', desk_closed_early:'The connection to WRM closed before the remote desktop appeared.', desk_refused_hint:'guacd could not open the RDP session. Check the address, the firewall and that Remote Desktop is enabled on the target. If guacd reaches the port, try another Security mode in the connection\'s remote desktop options (NLA, TLS or RDP).', desk_required:'The server asks for: {name}', desk_clip_sent:'Sent to the remote clipboard',
+  desk_cert_hint:'WRM checks the certificate of this server before guacd connects. If only guacd can reach the server, or several servers answer under this name, turn on "Accept any certificate" in the connection\'s remote desktop options.',
+  desk_cert_changed_title:'Server certificate changed', desk_cert_unknown_title:'Unknown server certificate', desk_cert_accept_btn:'Trust this certificate', desk_cert_saved:'Certificate saved',
+  desk_cert_changed_msg:'The server shows another certificate than before. Windows makes a new one when its own expires, and so does a reinstalled server, but it can also be a man-in-the-middle attack. Only continue if you know why it changed.',
+  desk_cert_unknown_msg:'The certificate of this server is not known yet and the policy requires approval before the first connection.',
+  desk_cert_verify_hint:'Compare the fingerprint with the server. The PowerShell command for it is in Help → Remote desktop.',
+  desk_proxy_old:'old version with a known security hole: update to guacd 1.6.0',
   desk_open:'Open remote desktop', jump_host_help_desk:'WRM opens a temporary tunnel through this SSH connection for the remote desktop (guacd must run on the WRM machine).',
   desk_proxy:'Remote desktop (guacd)', desk_proxy_down:'not reachable', desk_tunnel:'Remote desktop',
   pg_desktop:'Remote desktop (RDP / VNC / Telnet)', p_desktop_enabled:'Remote desktop', p_desktop_enabled_d:'RDP, VNC and Telnet connections in the browser, through guacd (Apache Guacamole proxy).',
@@ -4886,7 +4893,7 @@ Object.assign(LANGS.hr, {
   desk_domain:'Domena', desk_security:'Sigurnost', desk_sec_any:'Automatski', desk_sec_nla:'NLA (Network Level Authentication)', desk_sec_nlaext:'NLA, prošireno', desk_sec_tls:'TLS',
   desk_sec_rdp:'RDP (staro)', desk_sec_vmconnect:'Hyper-V konzola (VMConnect)', desk_layout:'Raspored tipkovnice', desk_auto:'Automatski', desk_layout_unicode:'Unicode (bilo koji raspored)',
   desk_resize:'Kad se prozor promijeni', desk_resize_update:'Prilagodi veličinu radne površine', desk_resize_reconnect:'Ponovno spajanje s novom veličinom', desk_resize_none:'Zadrži veličinu (skaliraj)',
-  desk_colors:'Boje', desk_program:'Pokreni program (neobavezno)', desk_ignore_cert:'Prihvati certifikat servera', desk_console:'Konzolna sesija (admin)', desk_audio:'Zvuk',
+  desk_colors:'Boje', desk_program:'Pokreni program (neobavezno)', desk_ignore_cert:'Prihvati svaki certifikat (bez provjere)', desk_console:'Konzolna sesija (admin)', desk_audio:'Zvuk',
   desk_clipboard:'Međuspremnik', desk_wallpaper:'Pozadina', desk_gw_host:'RD Gateway (neobavezno)', desk_gw_port:'Port gatewaya', desk_gw_user:'Korisnik gatewaya', desk_gw_domain:'Domena gatewaya',
   desk_gw_help:'RD Gateway se prijavljuje lozinkom ove veze.', desk_cursor:'Pokazivač miša', desk_cursor_local:'Crta ga preglednik (brže)', desk_cursor_remote:'Crta ga server',
   desk_read_only:'Samo pregled', desk_font_size:'Veličina fonta', desk_color_scheme:'Boje', desk_user_regex:'Upit za prijavu (regex)', desk_pass_regex:'Upit za lozinku (regex)',
@@ -4896,6 +4903,12 @@ Object.assign(LANGS.hr, {
   desk_guacd_hint:'Udaljena radna površina treba guacd uz WRM. Windows i macOS: WRM ga automatski pokreće u Docker Desktopu kad je guacd_address lokalna adresa (127.0.0.1:4822); instaliraj Docker Desktop ako nedostaje. Linux: apt install guacd ili servis guacd u docker-compose.yml. Administrator postavlja adresu u Sigurnosne politike → Udaljena radna površina.',
   desk_setup:'Pokreni guacd', desk_setup_started:'guacd se pokreće (prvo pokretanje može potrajati minutu)', desk_setup_starting:'guacd se automatski pokreće…',
   desk_login_hint:'Provjeri korisničko ime, lozinku i domenu veze.', desk_no_answer:'Nema odgovora od WRM-a ili guacd-a. Ako guacd radi u Docker Desktopu, provjeri da je Docker pokrenut i nije pauziran.', desk_closed_early:'Veza prema WRM-u zatvorila se prije nego se pojavila udaljena radna površina.', desk_refused_hint:'guacd nije uspio otvoriti RDP sesiju. Provjeri adresu, vatrozid i je li Remote Desktop uključen na cilju. Ako guacd dohvaća port, probaj drugi Security način u opcijama udaljene radne površine veze (NLA, TLS ili RDP).', desk_required:'Server traži: {name}', desk_clip_sent:'Poslano u udaljeni međuspremnik',
+  desk_cert_hint:'WRM provjerava certifikat ovog servera prije nego se guacd spoji. Ako server može dosegnuti samo guacd ili se pod ovim imenom javlja više servera, uključi "Prihvati svaki certifikat" u opcijama udaljene radne površine te veze.',
+  desk_cert_changed_title:'Certifikat servera se promijenio', desk_cert_unknown_title:'Nepoznat certifikat servera', desk_cert_accept_btn:'Vjeruj ovom certifikatu', desk_cert_saved:'Certifikat spremljen',
+  desk_cert_changed_msg:'Server je pokazao drugačiji certifikat nego prije. Windows napravi novi kad njegov istekne, a novi ima i ponovno instaliran server, ali to može biti i napad „čovjek u sredini”. Nastavi samo ako znaš zašto se promijenio.',
+  desk_cert_unknown_msg:'Certifikat ovog servera još nije poznat, a pravilo traži odobrenje prije prvog spajanja.',
+  desk_cert_verify_hint:'Usporedi otisak sa serverom. PowerShell naredba za to je u Pomoći → Udaljena radna površina.',
+  desk_proxy_old:'stara verzija s poznatom sigurnosnom rupom: nadogradi na guacd 1.6.0',
   desk_open:'Otvori udaljenu radnu površinu', jump_host_help_desk:'WRM otvara privremeni tunel kroz ovu SSH vezu za udaljenu radnu površinu (guacd mora raditi na WRM računalu).',
   desk_proxy:'Udaljena radna površina (guacd)', desk_proxy_down:'nedostupan', desk_tunnel:'Udaljena radna površina',
   pg_desktop:'Udaljena radna površina (RDP / VNC / Telnet)', p_desktop_enabled:'Udaljena radna površina', p_desktop_enabled_d:'RDP, VNC i Telnet veze u pregledniku, preko guacd-a (Apache Guacamole proxy).',
@@ -4933,7 +4946,7 @@ Object.assign(LANGS.en, {
   vc_help:'A credential is a user name with a password (or an SSH key) that many connections log in with, e.g. root@dc1. Change it once and every connection uses the new one. Share it with colleagues: they can use it but never see it. Rotation changes the password on all its SSH servers at once.',
   vc_new:'New credential', vc_cred:'Credential', vc_key:'SSH key (optional)', vc_no_key:'no key, password only',
   vc_key_help:'With a key, connections log in with the key. A password stored as well can still be checked and rotated.',
-  vc_hosts:'Only for hosts (optional)', vc_hosts_help:'Host names with * and ?, or CIDR ranges. The credential then works only for matching hosts. Recommended for shared credentials: a password is sent to the server when logging in, so it cannot be used to log in to a server somebody else controls.',
+  vc_hosts:'Only for hosts (optional)', vc_hosts_help:'Host names with * and ?, or CIDR ranges, with a port if you like (*.example.com:22). The credential then works only for matching hosts. Recommended for shared credentials: a password is sent to the server when logging in, so it cannot be used to log in to a server somebody else controls. For the people you share it with, jump hosts, proxies and RD Gateways on the way must match too; your own proxies and those of an administrator are always allowed.',
   vc_rotate_days:'Rotation reminder (days)', vc_desc:'Description', vc_grants:'Share with users', vc_grant_ph:'User name…', vc_grants_help:'They can use the credential in their own connections, but never see or change it.',
   vc_shared_all:'Share with all users', vc_shared_all_d:'everybody can use it in their connections (administrators only).', vc_user_unknown:'No such user',
   vc_share_nohosts_q:'This credential is shared but works for any host. A colleague could send the password to a server of their own. Restrict it to hosts (recommended), or save anyway?',
@@ -4985,7 +4998,7 @@ Object.assign(LANGS.hr, {
   vc_help:'Vjerodajnica je korisničko ime s lozinkom (ili SSH ključem) kojom se prijavljuje više veza, npr. root@dc1. Promijeniš je jednom i sve veze koriste novu. Podijeli je s kolegama: mogu je koristiti, ali je nikad ne vide. Rotacija mijenja lozinku na svim njezinim SSH serverima odjednom.',
   vc_new:'Nova vjerodajnica', vc_cred:'Vjerodajnica', vc_key:'SSH ključ (neobavezno)', vc_no_key:'bez ključa, samo lozinka',
   vc_key_help:'S ključem se veze prijavljuju ključem. Lozinka spremljena uz njega i dalje se može provjeriti i rotirati.',
-  vc_hosts:'Samo za hostove (neobavezno)', vc_hosts_help:'Imena hostova sa * i ?, ili CIDR rasponi. Vjerodajnica tada radi samo za odgovarajuće hostove. Preporučeno za dijeljene vjerodajnice: lozinka se pri prijavi šalje serveru, pa je se tako ne može poslati na server koji kontrolira netko drugi.',
+  vc_hosts:'Samo za hostove (neobavezno)', vc_hosts_help:'Imena hostova sa * i ?, ili CIDR rasponi, po želji s portom (*.example.com:22). Vjerodajnica tada radi samo za odgovarajuće hostove. Preporučeno za dijeljene vjerodajnice: lozinka se pri prijavi šalje serveru, pa je se tako ne može poslati na server koji kontrolira netko drugi. Osobama s kojima je dijeliš moraju odgovarati i jump hostovi, proxyji i RD Gatewayi na putu; tvoji i administratorovi proxyji uvijek su dopušteni.',
   vc_rotate_days:'Podsjetnik za rotaciju (dana)', vc_desc:'Opis', vc_grants:'Podijeli s korisnicima', vc_grant_ph:'Korisničko ime…', vc_grants_help:'Mogu je koristiti u svojim vezama, ali je nikad ne vide niti mijenjaju.',
   vc_shared_all:'Podijeli sa svim korisnicima', vc_shared_all_d:'svi je mogu koristiti u svojim vezama (samo administratori).', vc_user_unknown:'Nema takvog korisnika',
   vc_share_nohosts_q:'Ova je vjerodajnica podijeljena, a radi za bilo koji host. Kolega bi lozinku mogao poslati na svoj server. Ograniči je na hostove (preporučeno) ili ipak spremi?',
@@ -5669,6 +5682,7 @@ Object.assign(LANGS.en, {
  "sp_https_listener": "HTTPS on the WRM listener",
  "sp_https_listener_https": "HTTPS",
  "sp_https_listener_http": "plain HTTP on a non-loopback listener",
+ "sp_https_listener_loopback": "plain HTTP, reachable only on the WRM host",
  "sp_https_listener_why": "On a non-loopback listener, plain HTTP lets anyone on the network path read passwords, session cookies and terminal output.",
  "sp_https_listener_fix": "Use a self-signed certificate on this server (one click below), or configure HTTPS_CERT_FILE and HTTPS_KEY_FILE / an HTTPS reverse proxy, then restart.",
  "sp_service_data_dir": "Service data directory",
@@ -5685,13 +5699,15 @@ Object.assign(LANGS.en, {
  "sp_key_separate": "key file (ENCRYPTION_KEY_FILE)",
  "sp_key_next_to_database": "file next to the database",
  "sp_key_environment": "environment variable (ENCRYPTION_KEY)",
+"sp_key_weak": "ENCRYPTION_KEY is shorter than 32 characters or publicly known",
  "sp_key_environment_file": "ENCRYPTION_KEY in the environment file of the service",
  "sp_key_keystore": "wrapped by a key store",
  "sp_key_keystore_plain_left": "key store, but the plain key is still on this server",
  "sp_encryption_key_why": "This key encrypts stored passwords and private keys. Whoever copies the database and a plain key from this server can read them all. With a key store only a wrapped key is on the disk, and the key store logs every use.",
  "sp_encryption_key_fix": "Use a key store (WRM_KEYSTORE, then wrm -keystore-wrap; see the help article \"Key store and encryption key\"), or at least move the key to ENCRYPTION_KEY_FILE outside the data folder, and back it up apart from database backups.",
  "sp_encryption_key_fix_ks": "Use a key store: set WRM_KEYSTORE and run wrm -keystore-wrap (see the help article \"Key store and encryption key\"). Then remove the plain key from this server.",
- "sp_encryption_key_fix_left": "Keep a copy of the plain key offline and remove it from this server; wrm doctor shows where it is.",
+ "sp_encryption_key_fix_weak": "Whoever copies the database can guess this key and read every stored secret. Stop WRM and run wrm -rotate-encryption-key: it creates a random key file and re-encrypts the stored secrets. Then remove ENCRYPTION_KEY from the environment.",
+"sp_encryption_key_fix_left": "Keep a copy of the plain key offline and remove it from this server; wrm doctor shows where it is.",
  "sp_any_origin": "Requests from any website",
  "sp_any_origin_why": "WRM_ALLOW_ANY_ORIGIN=1 turns off the protection against requests from other websites.",
  "sp_any_origin_fix": "Remove WRM_ALLOW_ANY_ORIGIN and restart WRM.",
@@ -5822,6 +5838,7 @@ Object.assign(LANGS.hr, {
  "sp_https_listener": "HTTPS na WRM listeneru",
  "sp_https_listener_https": "HTTPS",
  "sp_https_listener_http": "obični HTTP na ne-loopback listeneru",
+ "sp_https_listener_loopback": "obični HTTP, dostupan samo na WRM računalu",
  "sp_https_listener_why": "Na ne-loopback listeneru obični HTTP omogućuje svakome na putu mreže čitanje lozinki, kolačića sesije i ispisa terminala.",
  "sp_https_listener_fix": "Koristi samopotpisani certifikat na ovom serveru (jedan klik ispod) ili postavi HTTPS_CERT_FILE i HTTPS_KEY_FILE / HTTPS reverse proxy pa ponovno pokreni.",
  "sp_service_data_dir": "Mapa podataka servisa",
@@ -5838,13 +5855,15 @@ Object.assign(LANGS.hr, {
  "sp_key_separate": "datoteka s ključem (ENCRYPTION_KEY_FILE)",
  "sp_key_next_to_database": "datoteka pokraj baze",
  "sp_key_environment": "varijabla okruženja (ENCRYPTION_KEY)",
+"sp_key_weak": "ENCRYPTION_KEY je kraći od 32 znaka ili javno poznat",
  "sp_key_environment_file": "ENCRYPTION_KEY u datoteci okruženja servisa",
  "sp_key_keystore": "omotan u spremištu ključeva",
  "sp_key_keystore_plain_left": "spremište ključeva, ali je otvoreni ključ još na ovom serveru",
  "sp_encryption_key_why": "Ovaj ključ šifrira spremljene lozinke i privatne ključeve. Tko s ovog servera kopira bazu i otvoreni ključ, može ih sve pročitati. Uz spremište ključeva na disku je samo omotani ključ, a spremište bilježi svaku upotrebu.",
  "sp_encryption_key_fix": "Koristi spremište ključeva (WRM_KEYSTORE pa wrm -keystore-wrap; vidi članak pomoći „Spremište ključeva i ključ za šifriranje”) ili barem premjesti ključ u ENCRYPTION_KEY_FILE izvan mape s podacima i čuvaj ga odvojeno od backupa baze.",
  "sp_encryption_key_fix_ks": "Koristi spremište ključeva: postavi WRM_KEYSTORE i pokreni wrm -keystore-wrap (vidi članak pomoći „Spremište ključeva i ključ za šifriranje”). Zatim ukloni otvoreni ključ s ovog servera.",
- "sp_encryption_key_fix_left": "Kopiju otvorenog ključa čuvaj izvan mreže i ukloni ga s ovog servera; wrm doctor pokazuje gdje je.",
+ "sp_encryption_key_fix_weak": "Tko kopira bazu može pogoditi ovaj ključ i pročitati sve spremljene tajne. Zaustavi WRM i pokreni wrm -rotate-encryption-key: izradit će datoteku s nasumičnim ključem i ponovno šifrirati spremljene tajne. Zatim ukloni ENCRYPTION_KEY iz okruženja.",
+"sp_encryption_key_fix_left": "Kopiju otvorenog ključa čuvaj izvan mreže i ukloni ga s ovog servera; wrm doctor pokazuje gdje je.",
  "sp_any_origin": "Zahtjevi s bilo koje stranice",
  "sp_any_origin_why": "WRM_ALLOW_ANY_ORIGIN=1 isključuje zaštitu od zahtjeva s drugih web stranica.",
  "sp_any_origin_fix": "Ukloni WRM_ALLOW_ANY_ORIGIN i ponovno pokreni WRM.",
@@ -5929,7 +5948,7 @@ Object.assign(LANGS.en, {
  "po_who_no_teams": "There are no teams yet: create one in Admin → Teams.",
  "po_who_teams_msg": "Team names, comma-separated. Administrators are always allowed. Teams: {t}",
  "p_require_step_up": "Confirm dangerous actions (step-up)",
- "p_require_step_up_d": "Policies, the security level, roles, disabling and deleting users, password and 2FA resets, and showing or exporting stored secrets ask for the password (and the 2FA code) again.",
+ "p_require_step_up_d": "Policies, the security level, roles, teams, disabling and deleting users, password and 2FA resets, the AI profile of a user, updating or restarting WRM, and showing or exporting stored secrets ask for the password (and the 2FA code) again. Sending a saved password or token to a changed address asks for it always.",
  "p_step_up_minutes": "Step-up valid for (minutes)",
  "p_step_up_minutes_d": "How long one confirmation lasts in the same browser session (1–240).",
  "p_break_glass_ips": "Break-glass networks",
@@ -5998,7 +6017,7 @@ Object.assign(LANGS.hr, {
  "po_who_no_teams": "Još nema timova: napravi tim u Admin → Timovi.",
  "po_who_teams_msg": "Nazivi timova odvojeni zarezom. Administratori su uvijek dopušteni. Timovi: {t}",
  "p_require_step_up": "Potvrda opasnih radnji (step-up)",
- "p_require_step_up_d": "Politike, razina sigurnosti, uloge, gašenje i brisanje korisnika, reset lozinke i 2FA te prikaz ili izvoz spremljenih tajni ponovno traže lozinku (i 2FA kod).",
+ "p_require_step_up_d": "Politike, razina sigurnosti, uloge, timovi, gašenje i brisanje korisnika, reset lozinke i 2FA, AI profil korisnika, ažuriranje ili ponovno pokretanje WRM-a te prikaz ili izvoz spremljenih tajni ponovno traže lozinku (i 2FA kod). Slanje spremljene lozinke ili tokena na promijenjenu adresu traži je uvijek.",
  "p_step_up_minutes": "Step-up vrijedi (minuta)",
  "p_step_up_minutes_d": "Koliko jedna potvrda traje u istoj sesiji preglednika (1–240).",
  "p_break_glass_ips": "Break-glass mreže",
@@ -6121,6 +6140,11 @@ Object.assign(LANGS.en, {
  "sso_test_refresh_yes": "refresh token received",
  "sso_test_id": "Directory ID",
  "sso_test_overage": "This user is in too many groups for the token to list them (groups overage). Map Entra app roles instead of groups, or send only groups assigned to the application.",
+ "sso_test_no_auth_time": "The token does not say when the user signed in (no auth_time claim).",
+ "sso_test_time_accepted": "WRM accepts confirmations without it, because \"Accept a confirmation without a sign-in time\" is on for this provider: whoever sits at an open browser can confirm.",
+ "sso_test_time_refused": "WRM therefore refuses to confirm sensitive actions with this directory.",
+ "sso_test_time_not_needed": "The provider says when the user signed in, so you can turn off \"Accept a confirmation without a sign-in time\" for it.",
+ "sso_auth_time_how": "Turn the claim on at the provider (Microsoft Entra: App registrations → your application → Token configuration → Add optional claim → ID → auth_time), or give the account a WRM password.",
  "sso_test_claims": "What the provider sent",
  "sso_my_title": "Organisation accounts",
  "sso_connect": "Connect {p}",
@@ -6245,6 +6269,11 @@ Object.assign(LANGS.hr, {
  "sso_test_refresh_yes": "refresh token primljen",
  "sso_test_id": "ID u direktoriju",
  "sso_test_overage": "Korisnik je u previše grupa da bi ih token naveo (groups overage). Mapiraj Entra app role umjesto grupa ili šalji samo grupe dodijeljene aplikaciji.",
+ "sso_test_no_auth_time": "Token ne navodi kad se korisnik prijavio (nema tvrdnje auth_time).",
+ "sso_test_time_accepted": "WRM prihvaća potvrde i bez nje jer je za ovog pružatelja uključeno \"Prihvati potvrdu bez vremena prijave\": potvrditi može svatko tko sjedi za otvorenim preglednikom.",
+ "sso_test_time_refused": "WRM zato odbija potvrdu osjetljivih radnji preko ovog direktorija.",
+ "sso_test_time_not_needed": "Pružatelj šalje vrijeme prijave, pa za njega možeš isključiti \"Prihvati potvrdu bez vremena prijave\".",
+ "sso_auth_time_how": "Uključi tvrdnju kod pružatelja (Microsoft Entra: App registrations → tvoja aplikacija → Token configuration → Add optional claim → ID → auth_time) ili računu dodijeli WRM lozinku.",
  "sso_test_claims": "Što je provider poslao",
  "sso_my_title": "Računi organizacije",
  "sso_connect": "Poveži: {p}",
@@ -6459,6 +6488,9 @@ Object.assign(LANGS.en, {
  "ld_e_terminals_ended": "Terminals",
  "ld_e_rooms_left": "Shared sessions left",
  "ld_e_tunnels_stopped": "Tunnels",
+ "ld_e_transfers_ended": "File transfers",
+ "ld_e_apps_closed": "Addon app connections",
+ "ld_e_shares_paused": "Shares paused",
  "ld_e_ai_sessions_ended": "AI sessions",
  "ld_e_ai_connections_ended": "AI connections (MCP)",
  "ld_e_ai_connections_revoked": "AI connections (MCP)",
@@ -6545,8 +6577,8 @@ Object.assign(LANGS.en, {
  "p_alert_secret_reveal_d": "A stored password was shown, a private SSH key or connections with secrets were exported.",
  "p_alert_ai_full_access": "Alert on AI full-access approvals",
  "p_alert_ai_full_access_d": "Someone approved an AI command that WRM refuses without full access.",
- "p_alert_audit_off": "Alert when audit or SIEM export is turned off",
- "p_alert_audit_off_d": "The audit log was switched off, or a SIEM destination was turned off or deleted.",
+ "p_alert_audit_off": "Alert when the audit log is turned off or changed from outside",
+ "p_alert_audit_off_d": "The audit log was switched off, a SIEM destination was turned off or deleted, or the newest audit entries were removed or changed directly in the database.",
  "p_alert_cli_reset": "Alert when a password is reset on the server",
  "p_alert_cli_reset_d": "Someone ran wrm -reset-password on the WRM server. Only a person with access to the server can do it, so an unexpected reset means that access was misused.",
  "ne_security_alert": "Security alert",
@@ -6711,6 +6743,9 @@ Object.assign(LANGS.hr, {
  "ld_e_terminals_ended": "Terminali",
  "ld_e_rooms_left": "Napuštene zajedničke sesije",
  "ld_e_tunnels_stopped": "Tuneli",
+ "ld_e_transfers_ended": "Prijenosi datoteka",
+ "ld_e_apps_closed": "Veze addon aplikacija",
+ "ld_e_shares_paused": "Pauzirana dijeljenja",
  "ld_e_ai_sessions_ended": "AI sesije",
  "ld_e_ai_connections_ended": "AI veze (MCP)",
  "ld_e_ai_connections_revoked": "AI veze (MCP)",
@@ -6797,8 +6832,8 @@ Object.assign(LANGS.hr, {
  "p_alert_secret_reveal_d": "Prikazana je spremljena lozinka, izvezen privatni SSH ključ ili veze s tajnama.",
  "p_alert_ai_full_access": "Uzbuna na AI odobrenja uz puni pristup",
  "p_alert_ai_full_access_d": "Netko je odobrio AI naredbu koju WRM bez punog pristupa odbija.",
- "p_alert_audit_off": "Uzbuna kad se isključi audit ili izvoz u SIEM",
- "p_alert_audit_off_d": "Audit log je isključen ili je SIEM odredište isključeno ili obrisano.",
+ "p_alert_audit_off": "Uzbuna kad se audit isključi ili promijeni izvana",
+ "p_alert_audit_off_d": "Audit log je isključen, SIEM odredište je isključeno ili obrisano, ili su najnoviji zapisi audita uklonjeni ili promijenjeni izravno u bazi.",
  "p_alert_cli_reset": "Uzbuna kad se lozinka resetira na poslužitelju",
  "p_alert_cli_reset_d": "Netko je na WRM poslužitelju pokrenuo wrm -reset-password. To može samo osoba s pristupom poslužitelju, pa neočekivani reset znači da je taj pristup zloupotrijebljen.",
  "ne_security_alert": "Sigurnosna uzbuna",
@@ -7326,29 +7361,61 @@ Object.assign(LANGS.hr, {
   ux_sp_minsize: "Minimalna veličina",
 });
 Object.assign(LANGS.en, {
-  terminal_clipboard_write: 'Terminal clipboard write (OSC 52)',
-  terminal_clipboard_write_d: 'Remote programs may set your browser clipboard with OSC 52. Off by default; when on, a remote program can overwrite the clipboard without asking.',
-  terminal_links: 'Terminal links',
-  terminal_links_d: 'How links printed in a terminal open: ask first (default), open directly, or refuse them. Only http and https links are ever opened.',
-  terminal_inline_images: 'Terminal inline images',
-  terminal_inline_images_d: 'Allow inline images (iTerm2/kitty/sixel) in terminal output. Off by default; keep off for untrusted servers.',
+  p_terminal_clipboard_write: 'Terminal clipboard write (OSC 52)',
+  p_terminal_clipboard_write_d: 'Remote programs may set your browser clipboard with OSC 52. Off by default; when on, a remote program can overwrite the clipboard without asking.',
+  p_terminal_links: 'Terminal links',
+  p_terminal_links_d: 'How links printed in a terminal open: ask first (default), open directly, or refuse them. Only http and https links are ever opened.',
+  p_terminal_inline_images: 'Terminal inline images',
+  p_terminal_inline_images_d: 'Allow inline images (iTerm2/kitty/sixel) in terminal output. Off by default; keep off for untrusted servers.',
   po_terminal_links_off: 'Refuse links',
   po_terminal_links_confirm: 'Ask before opening',
   po_terminal_links_open: 'Open directly',
+  po_addon_servers_off: 'Nobody', po_addon_servers_admins: 'Administrators', po_addon_servers_all: 'Everyone',
+  po_medium_native_off: 'Nobody', po_medium_native_admins: 'Administrators', po_medium_native_all: 'All accounts',
+  po_medium_default_engine_native: 'WRM native', po_medium_default_engine_original: 'Original tool',
+  slr_terminal_clipboard_write: 'A program on a server cannot put a command into the clipboard for you to paste somewhere else.',
+  slr_terminal_links: 'A link printed by a server opens only after you have seen its address.',
+  slr_terminal_inline_images: 'Output of a server is not handed to the image decoders of the browser.',
+  slr_screen_lock_mode: 'While the screen is locked, the server refuses the data too; a reload or the developer tools do not get around the lock.',
+  slr_screen_lock_max_minutes: 'An unattended browser locks itself.',
+  slr_screen_lock_pin: 'The screen is unlocked with the password or a passkey, not with a short PIN.',
+  slr_addon_local_offers: 'No program on this computer adds an addon to WRM without an administrator.',
+  slr_ai_full_access_blocked: 'Commands you blocked stay blocked, also for an AI with full access.',
+  slr_ai_sensitive_reads: 'Keys and passwords on servers are never read into an AI conversation.',
+  slr_ai_allow_power: 'An AI cannot shut down or restart a server.',
+  slr_ai_auto_until_grant: 'Automatic mode of an AI connection always ends after a time or a number of actions.',
+  slr_ai_mcp_modes: 'AI connections from outside read or ask; none of them changes servers without an approval.',
+  slr_ai_mcp_elicitation: 'Approvals are given in WRM, where you see the exact command, not in the AI app that asks for them.',
   term_clipboard_blocked: 'The terminal program tried to set your clipboard (OSC 52); blocked by policy.',
   term_link_blocked: 'Only http and https links are allowed, and links are disabled by policy.',
   term_link_open_q: 'Open this link printed by the remote terminal?\n{url}',
 });
 Object.assign(LANGS.hr, {
-  terminal_clipboard_write: 'Pisanje u međuspremnik iz terminala (OSC 52)',
-  terminal_clipboard_write_d: 'Udaljeni programi smiju postaviti međuspremnik preglednika preko OSC 52. Isključeno je standardno; kad je uključeno, udaljeni program može prepisati međuspremnik bez pitanja.',
-  terminal_links: 'Poveznice u terminalu',
-  terminal_links_d: 'Kako se otvaraju poveznice ispisane u terminalu: pitaj prije (standardno), otvori odmah ili odbij. Otvaraju se samo http i https poveznice.',
-  terminal_inline_images: 'Inline slike u terminalu',
-  terminal_inline_images_d: 'Dopusti inline slike (iTerm2/kitty/sixel) u ispisu terminala. Isključeno standardno; ostavi isključeno za nepouzdane poslužitelje.',
+  p_terminal_clipboard_write: 'Pisanje u međuspremnik iz terminala (OSC 52)',
+  p_terminal_clipboard_write_d: 'Udaljeni programi smiju postaviti međuspremnik preglednika preko OSC 52. Isključeno je standardno; kad je uključeno, udaljeni program može prepisati međuspremnik bez pitanja.',
+  p_terminal_links: 'Poveznice u terminalu',
+  p_terminal_links_d: 'Kako se otvaraju poveznice ispisane u terminalu: pitaj prije (standardno), otvori odmah ili odbij. Otvaraju se samo http i https poveznice.',
+  p_terminal_inline_images: 'Inline slike u terminalu',
+  p_terminal_inline_images_d: 'Dopusti inline slike (iTerm2/kitty/sixel) u ispisu terminala. Isključeno standardno; ostavi isključeno za nepouzdane poslužitelje.',
   po_terminal_links_off: 'Odbij poveznice',
   po_terminal_links_confirm: 'Pitaj prije otvaranja',
   po_terminal_links_open: 'Otvori odmah',
+  po_addon_servers_off: 'Nitko', po_addon_servers_admins: 'Administratori', po_addon_servers_all: 'Svi',
+  po_medium_native_off: 'Nitko', po_medium_native_admins: 'Administratori', po_medium_native_all: 'Svi računi',
+  po_medium_default_engine_native: 'WRM nativni', po_medium_default_engine_original: 'Izvorni alat',
+  slr_terminal_clipboard_write: 'Program na serveru ne može u međuspremnik staviti naredbu koju bi zatim zalijepio negdje drugdje.',
+  slr_terminal_links: 'Poveznica koju ispiše server otvara se tek kad vidiš njezinu adresu.',
+  slr_terminal_inline_images: 'Ispis servera ne prosljeđuje se dekoderima slika u pregledniku.',
+  slr_screen_lock_mode: 'Dok je zaslon zaključan, i server odbija podatke; osvježavanje stranice ni razvojni alati ne zaobilaze zaključavanje.',
+  slr_screen_lock_max_minutes: 'Preglednik ostavljen bez nadzora sam se zaključa.',
+  slr_screen_lock_pin: 'Zaslon se otključava lozinkom ili pristupnim ključem, ne kratkim PIN-om.',
+  slr_addon_local_offers: 'Nijedan program na ovom računalu ne dodaje dodatak u WRM bez administratora.',
+  slr_ai_full_access_blocked: 'Naredbe koje si blokirao ostaju blokirane i za AI s potpunim pristupom.',
+  slr_ai_sensitive_reads: 'Ključevi i lozinke na serverima nikad se ne čitaju u AI razgovor.',
+  slr_ai_allow_power: 'AI ne može ugasiti ni ponovno pokrenuti server.',
+  slr_ai_auto_until_grant: 'Automatski način AI veze uvijek završava nakon određenog vremena ili broja radnji.',
+  slr_ai_mcp_modes: 'Vanjske AI veze čitaju ili pitaju; nijedna ne mijenja servere bez odobrenja.',
+  slr_ai_mcp_elicitation: 'Odobrenja se daju u WRM-u, gdje se vidi točna naredba, a ne u AI aplikaciji koja ih traži.',
   term_clipboard_blocked: 'Program u terminalu pokušao je postaviti međuspremnik (OSC 52); blokirano politikom.',
   term_link_blocked: 'Dopuštene su samo http i https poveznice, a poveznice su onemogućene politikom.',
   term_link_open_q: 'Otvori ovu poveznicu koju je ispisao udaljeni terminal?\n{url}',
@@ -7401,6 +7468,9 @@ Object.assign(LANGS.en, {
   desk_winrm_pin_it: 'Pin this certificate', desk_winrm_pin_saved_hint: 'Pin filled in. Save the connection to keep it.',
   p_winrm_require_tls: 'WinRM only over verified HTTPS', p_winrm_require_tls_d: 'PowerShell remoting (AI and MCP on Windows) refuses plain HTTP and HTTPS whose certificate is neither verified nor pinned, so an NTLM answer never goes to an unverified server. Always on at Business and Enterprise.',
   slr_winrm_require_tls: 'WinRM sends an NTLM answer only to a server whose HTTPS certificate is verified or pinned.',
+  sp_rdp_any_cert: 'RDP connections that accept any certificate',
+  sp_rdp_any_cert_why: 'WRM does not check that these connections reach the right server: another machine in the network can take its place, receive the saved password and show its own desktop. Connections from before v14.54.0 keep this choice until you change it.',
+  sp_rdp_any_cert_fix: 'Open the RDP connection, turn off "Accept any certificate" in its remote desktop options, choose a security other than RDP, then connect once and trust the certificate. It may stay on for a farm or a broker that has several certificates.',
   sp_winrm_insecure: 'WinRM connections without a verified server', sp_winrm_insecure_val: '{n} (domain accounts: {d})',
   sp_winrm_insecure_why: 'Over plain HTTP or unverified HTTPS, a spoofed host on the network receives the account\'s NTLM answer; for a domain account it can be cracked offline or relayed to other servers.',
   sp_winrm_insecure_fix: 'Open each RDP connection with PowerShell remoting, choose HTTPS 5986 and pin the certificate (Fetch certificate), then turn on "WinRM only over verified HTTPS".',
@@ -7421,6 +7491,9 @@ Object.assign(LANGS.hr, {
   desk_winrm_pin_it: 'Pinaj ovaj certifikat', desk_winrm_pin_saved_hint: 'Pin je upisan. Spremi vezu da ostane.',
   p_winrm_require_tls: 'WinRM samo preko provjerenog HTTPS-a', p_winrm_require_tls_d: 'PowerShell remoting (AI i MCP na Windowsima) odbija obični HTTP i HTTPS čiji certifikat nije provjeren ni pinan, pa NTLM odgovor nikad ne ide neprovjerenom serveru. Na razinama Business i Enterprise uvijek uključeno.',
   slr_winrm_require_tls: 'WinRM šalje NTLM odgovor samo serveru čiji je HTTPS certifikat provjeren ili pinan.',
+  sp_rdp_any_cert: 'RDP veze koje prihvaćaju svaki certifikat',
+  sp_rdp_any_cert_why: 'WRM ne provjerava vode li te veze na pravi server: drugo računalo u mreži može zauzeti njegovo mjesto, dobiti spremljenu lozinku i prikazati svoju radnu površinu. Veze od prije v14.54.0 zadržavaju taj izbor dok ga ne promijeniš.',
+  sp_rdp_any_cert_fix: 'Otvori RDP vezu, u opcijama udaljene radne površine isključi "Prihvati svaki certifikat", odaberi sigurnost koja nije RDP, zatim se jednom spoji i potvrdi certifikat. Može ostati uključeno za farmu ili broker s više certifikata.',
   sp_winrm_insecure: 'WinRM veze bez provjerenog servera', sp_winrm_insecure_val: '{n} (domenski računi: {d})',
   sp_winrm_insecure_why: 'Preko običnog HTTP-a ili neprovjerenog HTTPS-a lažni host u mreži dobiva NTLM odgovor računa; domenski se može probiti offline ili proslijediti drugim serverima.',
   sp_winrm_insecure_fix: 'Otvori svaku RDP vezu s PowerShell remotingom, odaberi HTTPS 5986 i pinaj certifikat (Dohvati certifikat), pa uključi "WinRM samo preko provjerenog HTTPS-a".',
@@ -7495,12 +7568,23 @@ Object.assign(LANGS.en, {
   sso_f_mfa_device: 'With Microsoft Entra, enter an authentication context ID (for example c1). A Conditional Access policy on that context can require a compliant device; turn on the option below so that only sign-ins that passed it are accepted. See Help → Device trust.',
   sso_f_context: 'Accept only these values',
   sso_f_context_d: 'a second factor alone is not enough. Needed to limit WRM to managed devices.',
+  sso_f_no_time: 'Accept a confirmation without a sign-in time',
+  sso_f_no_time_d: 'for a provider that does not send auth_time. WRM then cannot tell that the user signed in again just now, so whoever sits at an open browser can confirm sensitive actions. Better: turn the claim on at the provider and leave this off.',
+  sp_sign_in_time: 'Confirmation through directory sign-in',
+  sp_sign_in_time_sent: 'the providers say when the user signed in, and WRM insists on it',
+  sp_sign_in_time_missing: 'refused: {n} provider(s) do not say when the user signed in',
+  sp_sign_in_time_accepted: 'accepted without a sign-in time from {n} provider(s)',
+  sp_sign_in_time_unknown: 'not known yet whether {n} provider(s) say when the user signed in',
+  sp_sign_in_time_why: 'Before a sensitive action, users without a WRM password sign in to their directory again. Only the sign-in time in the token (the auth_time claim) proves that they did; without it, whoever sits at an open browser can confirm.',
+  sp_sign_in_time_fix: 'Turn on auth_time at the provider (Microsoft Entra: App registrations -> your application -> Token configuration -> Add optional claim -> ID -> auth_time), check it with Test sign-in, then turn off "Accept a confirmation without a sign-in time" in Admin -> Directory sign-in.',
   sp_device_trust: 'Device trust at directory sign-in',
   sp_device_trust_idp: 'every enabled provider must prove an authentication context',
   sp_device_trust_proxy: 'WRM is reachable only through its access proxy; check that the proxy tests devices',
   sp_device_trust_missing: 'not required ({n} provider(s) without an authentication context)',
+  sp_device_trust_bypass: 'the directory sign-in is covered, but WRM or LDAP passwords work from any device',
+  sp_device_trust_none: 'passwords work from any device (no identity provider or access proxy that checks devices)',
   sp_device_trust_why: 'WRM does not check devices itself. When the identity provider must prove an authentication context, its Conditional Access policy can require a compliant (managed) device; a zero-trust proxy in front of WRM can apply device posture rules instead. Without either, a stolen password and second factor work from any device.',
-  sp_device_trust_fix: 'In Admin -> Directory sign-in, turn on "Require MFA proven by the provider", enter the Entra authentication context (for example c1) and turn on "Accept only these values" on every enabled provider, then require a compliant device for that context in Conditional Access. Or put WRM behind a zero-trust proxy with device posture rules, list it in WRM_TRUSTED_PROXIES and set the access mode to proxy. See Help -> Device trust.',
+  sp_device_trust_fix: 'In Admin -> Directory sign-in, turn on "Require MFA proven by the provider", enter the Entra authentication context (for example c1) and turn on "Accept only these values" on every enabled provider, then require a compliant device for that context in Conditional Access. Or put WRM behind a zero-trust proxy with device posture rules, list it in WRM_TRUSTED_PROXIES and set the access mode to proxy. A provider covers only its own sign-ins: also set the policy Password sign-in to Only break-glass administrators, and put LDAP directories behind such a proxy. See Help -> Device trust.',
   share_listener_off_personal: 'The share listener is off. Links only work on this computer; turn on the HTTPS share listener to share with other people.',
   share_listener_enable: 'Turn on share listener',
   share_listener_addr_hint: 'Address and port for the HTTPS share listener (restart WRM after saving). It serves only share links and answers 404 for everything else.',
@@ -7575,12 +7659,23 @@ Object.assign(LANGS.hr, {
   sso_f_mfa_device: 'Za Microsoft Entru upiši ID konteksta autentifikacije (npr. c1). Pravilo uvjetnog pristupa (Conditional Access) za taj kontekst može tražiti usklađen uređaj; uključi opciju ispod da WRM prihvati samo prijave koje su ga prošle. Vidi Pomoć → Povjerenje u uređaje.',
   sso_f_context: 'Prihvati samo ove vrijednosti',
   sso_f_context_d: 'sam drugi faktor nije dovoljan. Potrebno da se u WRM prijavljuju samo upravljani uređaji.',
+  sso_f_no_time: 'Prihvati potvrdu bez vremena prijave',
+  sso_f_no_time_d: 'za pružatelja koji ne šalje auth_time. WRM tada ne može znati da se korisnik upravo ponovno prijavio, pa osjetljive radnje može potvrditi svatko tko sjedi za otvorenim preglednikom. Bolje: uključi tvrdnju kod pružatelja i ostavi ovo isključeno.',
+  sp_sign_in_time: 'Potvrda prijavom preko direktorija',
+  sp_sign_in_time_sent: 'pružatelji šalju vrijeme prijave i WRM ga traži',
+  sp_sign_in_time_missing: 'odbija se: pružatelja koji ne šalju vrijeme prijave: {n}',
+  sp_sign_in_time_accepted: 'prihvaća se bez vremena prijave (pružatelja: {n})',
+  sp_sign_in_time_unknown: 'još se ne zna šalju li pružatelji vrijeme prijave (pružatelja: {n})',
+  sp_sign_in_time_why: 'Prije osjetljive radnje korisnici bez WRM lozinke ponovno se prijavljuju u svoj direktorij. Da su to doista učinili dokazuje samo vrijeme prijave u tokenu (tvrdnja auth_time); bez njega potvrditi može svatko tko sjedi za otvorenim preglednikom.',
+  sp_sign_in_time_fix: 'Uključi auth_time kod pružatelja (Microsoft Entra: App registrations -> tvoja aplikacija -> Token configuration -> Add optional claim -> ID -> auth_time), provjeri ga gumbom Probna prijava, zatim u Administracija -> Prijava preko direktorija isključi "Prihvati potvrdu bez vremena prijave".',
   sp_device_trust: 'Povjerenje u uređaje pri prijavi preko direktorija',
   sp_device_trust_idp: 'svaki uključeni pružatelj mora dokazati kontekst autentifikacije',
   sp_device_trust_proxy: 'WRM je dostupan samo kroz pristupni proxy; provjeri da on ispituje uređaje',
   sp_device_trust_missing: 'nije traženo (pružatelja bez konteksta autentifikacije: {n})',
+  sp_device_trust_bypass: 'prijava preko pružatelja je pokrivena, ali WRM i LDAP lozinke rade s bilo kojeg uređaja',
+  sp_device_trust_none: 'lozinke rade s bilo kojeg uređaja (nema pružatelja identiteta ni pristupnog proxyja koji provjerava uređaje)',
   sp_device_trust_why: 'WRM sam ne provjerava uređaje. Kad pružatelj identiteta mora dokazati kontekst autentifikacije, njegovo pravilo uvjetnog pristupa može tražiti usklađen (upravljani) uređaj; umjesto toga i zero-trust proxy ispred WRM-a može primijeniti pravila o stanju uređaja. Bez ijednog od toga ukradena lozinka i drugi faktor rade s bilo kojeg uređaja.',
-  sp_device_trust_fix: 'U Administracija -> Prijava preko direktorija na svakom uključenom pružatelju uključi "Traži MFA koji potvrđuje provider", upiši Entra kontekst autentifikacije (npr. c1) i uključi "Prihvati samo ove vrijednosti", zatim u Conditional Accessu za taj kontekst traži usklađen uređaj. Ili stavi WRM iza zero-trust proxyja s pravilima o stanju uređaja, navedi ga u WRM_TRUSTED_PROXIES i postavi način pristupa na proxy. Vidi Pomoć -> Povjerenje u uređaje.',
+  sp_device_trust_fix: 'U Administracija -> Prijava preko direktorija na svakom uključenom pružatelju uključi "Traži MFA koji potvrđuje provider", upiši Entra kontekst autentifikacije (npr. c1) i uključi "Prihvati samo ove vrijednosti", zatim u Conditional Accessu za taj kontekst traži usklađen uređaj. Ili stavi WRM iza zero-trust proxyja s pravilima o stanju uređaja, navedi ga u WRM_TRUSTED_PROXIES i postavi način pristupa na proxy. Pružatelj pokriva samo prijave preko sebe: zato politiku Prijava lozinkom postavi na Samo break-glass administratori, a LDAP direktorije stavi iza takvog proxyja. Vidi Pomoć -> Povjerenje u uređaje.',
   share_listener_off_personal: 'Share listener je isključen. Poveznice rade samo na ovom računalu; uključi HTTPS share listener za dijeljenje s drugima.',
   share_listener_enable: 'Uključi share listener',
   share_listener_addr_hint: 'Adresa i port HTTPS share listenera (nakon spremanja ponovno pokreni WRM). Poslužuje samo poveznice dijeljenja, a sve ostalo vraća 404.',
@@ -7626,7 +7721,7 @@ Object.assign(LANGS.hr, {
 });
 
 Object.assign(LANGS.en, {
-  adm_access: 'Just-in-time access', adin_access: 'Access rules decide which connections need an approved, time-limited request. Set the JIT settings in Security policies → Just-in-time access.',
+  adm_access: 'Just-in-time access', adin_access: 'Access rules decide which connections need an approved, time-limited request. A rule covers the server: other connections to the same address, and connections that go through it, need the request too. When several rules match, all of them must be satisfied. Set the JIT settings in Security policies → Just-in-time access.',
   adm_access_rules: 'Access rules', adm_access_new: 'New rule', adm_access_edit: 'Edit rule', adm_access_id: 'Rule ID',
   adm_access_scope: 'Scope', adm_access_scope_value: 'Scope value', adm_access_owner: 'Connection owner', adm_access_owner_any: 'Any owner',
   adm_access_approvers: 'Approvers', adm_access_approvers_ph: 'operators or teams:netops,secops', adm_access_max: 'Max minutes', adm_access_default: 'Default minutes',
@@ -7664,7 +7759,7 @@ Object.assign(LANGS.en, {
   sp_jit_production_fix: 'Create an access rule for those connections, their folder or tag in Admin panel → Just-in-time access.',
 });
 Object.assign(LANGS.hr, {
-  adm_access: 'Just-in-time pristup', adin_access: 'Pravila pristupa određuju koje veze traže odobren, vremenski ograničen zahtjev. JIT postavke su u Sigurnosna pravila → Just-in-time pristup.',
+  adm_access: 'Just-in-time pristup', adin_access: 'Pravila pristupa određuju koje veze traže odobren, vremenski ograničen zahtjev. Pravilo štiti server: zahtjev trebaju i druge veze na istu adresu te veze koje idu kroz njega. Kad odgovara više pravila, moraju biti zadovoljena sva. JIT postavke su u Sigurnosna pravila → Just-in-time pristup.',
   adm_access_rules: 'Pravila pristupa', adm_access_new: 'Novo pravilo', adm_access_edit: 'Uredi pravilo', adm_access_id: 'ID pravila',
   adm_access_scope: 'Opseg', adm_access_scope_value: 'Vrijednost opsega', adm_access_owner: 'Vlasnik veze', adm_access_owner_any: 'Bilo koji vlasnik',
   adm_access_approvers: 'Odobritelji', adm_access_approvers_ph: 'operators ili teams:netops,secops', adm_access_max: 'Najviše minuta', adm_access_default: 'Zadane minute',
@@ -7838,10 +7933,36 @@ Object.assign(LANGS.hr, {
   sp_ssh_static_secrets_why: 'Kad je WRM SSH CA uključen, svaka SSH veza koja se još prijavljuje spremljenom lozinkom ili ključem drži dugotrajnu tajnu na serveru. Prebaci veze na WRM CA za kratkotrajne certifikate.',
   sp_ssh_static_secrets_fix: 'Instaliraj WRM CA pomoćnik na servere, testiraj WRM CA prijavu, pa promijeni prijavu veze na WRM SSH certifikat u Administracija → SSH CA i dijalogu veze.',
 });
+// v14.54.0: files and remote desktops
+Object.assign(LANGS.en, {
+  fm_del_link_q: 'Delete the link "{name}"? What it points to stays.',
+  fm_del_n_dirs: '{n} folder(s) with ALL contents', fm_del_n_files: '{n} file(s)', fm_del_n_links: '{n} link(s); what they point to stays',
+});
+Object.assign(LANGS.hr, {
+  fm_del_link_q: 'Obrisati poveznicu „{name}”? Ono na što pokazuje ostaje.',
+  fm_del_n_dirs: 'Mape sa SVIM sadržajem: {n}', fm_del_n_files: 'Datoteke: {n}', fm_del_n_links: 'Poveznice: {n} (ono na što pokazuju ostaje)',
+});
 Object.assign(LANGS.en, { ev_ssh_ca: 'SSH CA' });
 Object.assign(LANGS.hr, { ev_ssh_ca: 'SSH CA' });
 
+Object.assign(LANGS.en, {
+  su_msg_secret: 'This sends a saved password or token to another address. Confirm that it is you, or go back and enter the secret again.',
+  su_msg_file: 'This writes a saved password into a file on the server, where everyone who can read the file sees it.',
+  secret_moves: 'After a change of address WRM asks you to confirm.',
+  hosts_only_for: 'only for connections of {u}',
+  export_left_out: 'Without the secrets of {n} connection(s) that need approved access first: {names}',
+});
+Object.assign(LANGS.hr, {
+  su_msg_secret: 'Ovo šalje spremljenu lozinku ili token na drugu adresu. Potvrdi da si to ti, ili se vrati i ponovno upiši tajnu.',
+  su_msg_file: 'Ovo upisuje spremljenu lozinku u datoteku na serveru, gdje je vidi svatko tko može čitati tu datoteku.',
+  secret_moves: 'Nakon promjene adrese WRM traži potvrdu.',
+  hosts_only_for: 'samo za veze korisnika {u}',
+  export_left_out: 'Bez tajni veza koje prvo trebaju odobren pristup ({n}): {names}',
+});
+
 function t(k) { return (LANGS[currentLang] && LANGS[currentLang][k]) || (LANGS.en && LANGS.en[k]) || k; }
+// textOr returns the text of a key that not everything has, or something else.
+function textOr(k, other) { const v = t(k); return v === k ? other : v; }
 function applyLang() {
   document.documentElement.lang = currentLang === 'hr' ? 'hr' : 'en';
   document.querySelectorAll('[data-i18n]').forEach(el => { el.textContent = t(el.dataset.i18n); });
@@ -9217,7 +9338,7 @@ function renderTree() {
       groupLabel.innerHTML = `<span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${esc(sh.name)}">🤝 ${esc(sh.name || 'Share')} <span style="color:var(--text3);font-weight:500;">· ${esc(sh.owner_username || '')}</span></span>`
         + (sh.locked ? '<span class="pill warn" title="' + esc(t('share_locked_hint')) + '">🔒</span>' : roleBadge(sh.role))
         + (!sh.locked && typeof shareTeamGroupButtons === 'function' ? shareTeamGroupButtons(sh) : '')
-        + `<button class="icon-btn" style="padding:2px 5px;font-size:11px;" title="${esc(t('open_room'))}" onclick="openShareRoom('/share#${encodeURIComponent(sh.token)}')">↗</button>`;
+        + `<button class="icon-btn" style="padding:2px 5px;font-size:11px;" title="${esc(t('open_room'))}" onclick="openShareRoom(${jsq('/share#' + encodeURIComponent(sh.token))})">↗</button>`;
       wrap.appendChild(groupLabel);
       if (sh.locked) {
         const hint = document.createElement('div');
@@ -9754,7 +9875,10 @@ function openConnModal(id, focusTunnels, folderId) {
     if (c.name.startsWith('⚡ ')) document.getElementById('m-name').value = c.name.slice(2);
   }
   renderTagSuggestions();
-  deskOptsInit = (c && c.options) || {};
+  deskOptsInit = {...(c && c.options)};
+  // RDP connections from before v14.54.0 without a stored choice do not check the certificate.
+  if (c && c.protocol === 'RDP' && !deskOptsInit.ignore_cert) deskOptsInit.ignore_cert = 'true';
+  document.getElementById('m-desk-box').dataset.proto = ''; // or the fields keep the options of the connection opened before
   fillJumpSelect(c);
   fillProxySelect(c);
   loadConnTunnels(id, focusTunnels);
@@ -10029,7 +10153,7 @@ async function saveConn() {
     await loadData();
     if (fromHost && cid) nameFromHostname(cid);
   } else {
-    showToast(await apiError(res), 'error');
+    showToast(await apiError(res), 'error', 8000);
   }
   } finally { done(); }
 }
@@ -10066,16 +10190,19 @@ async function testConn() {
   btn.disabled = false;
 }
 
+// Text about a host key, or about the certificate of a remote desktop server.
+function hostKeyText(hk, k) { return t((/^rd(p|gw):/.test(hk.host) ? 'desk_cert_' : 'hostkey_') + k); }
+
 // Shows the new/changed host key and stores it after the user confirms.
 async function acceptHostKey(hk) {
   const changed = hk.kind === 'mismatch';
-  const msg = (changed ? t('hostkey_changed_msg') : t('hostkey_unknown_msg')) + '\n\n'
+  const msg = hostKeyText(hk, changed ? 'changed_msg' : 'unknown_msg') + '\n\n'
     + t('host') + ': ' + hk.host + '\n' + (hk.expected ? t('hostkey_expected') + ': ' + hk.expected + '\n' : '')
-    + t('hostkey_new') + ': ' + hk.fingerprint + ' (' + hk.key_type + ')\n\n' + t('hostkey_verify_hint');
-  if (!(await uiConfirm(msg, {title: changed ? '⚠ ' + t('hostkey_changed_title') : t('hostkey_unknown_title'), okText: t('hostkey_accept_btn'), danger: changed}))) return false;
+    + t('hostkey_new') + ': ' + hk.fingerprint + ' (' + hk.key_type + ')\n\n' + hostKeyText(hk, 'verify_hint');
+  if (!(await uiConfirm(msg, {title: changed ? '⚠ ' + hostKeyText(hk, 'changed_title') : hostKeyText(hk, 'unknown_title'), okText: hostKeyText(hk, 'accept_btn'), danger: changed}))) return false;
   const res = await fetch('/api/hostkeys/accept', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({host: hk.host, fingerprint: hk.fingerprint})});
   if (!res.ok) { showToast(await apiError(res), 'error'); return false; }
-  showToast(t('hostkey_saved'), 'success');
+  showToast(hostKeyText(hk, 'saved'), 'success');
   return true;
 }
 
@@ -10741,7 +10868,7 @@ async function adminOverview() {
       ${st.vault ? `<div class="kv"><div class="k">${esc(t('vault_title'))}</div><div class="v small">🔑 ${st.vault.keys} ${esc(t('vault_keys_lc'))} · 🚀 ${st.vault.deployments} ${esc(t('vault_deployments_lc'))} · 🗝 ${st.vault.credentials} ${esc(t('vault_creds_lc'))}${st.vault.rotation_due ? ' · ⏰ ' + st.vault.rotation_due + ' ' + esc(t('vc_due')) : ''}${st.vault.rotation_incomplete ? ' · ⚠ ' + st.vault.rotation_incomplete + ' ' + esc(t('vc_incomplete')) : ''}</div></div>` : ''}
       ${st.notify ? `<div class="kv"><div class="k">${esc(t('adm_notify'))}</div><div class="v small">${st.notify.enabled} / ${st.notify.channels} ${esc(t('nf_channels_lc'))} · ${st.notify.subscribers} ${esc(t('nf_subscribers_lc'))}${st.notify.pending ? ' · ⏳ ' + st.notify.pending : ''}</div></div>` : ''}
       <div class="kv"><div class="k">ipmitool</div><div class="v small">${st.ipmitool ? '✅ ' + esc(st.ipmitool) : esc(t('bmc_no_ipmitool'))}</div></div>
-      ${st.guacd ? `<div class="kv"><div class="k">${esc(t('desk_proxy'))}</div><div class="v small">${!st.guacd.enabled ? esc(t('off')) : st.guacd.ok ? '✅ guacd ' + esc(st.guacd.version || '') + ' · ' + esc(st.guacd.address) : (st.guacd.starting ? esc(t('desk_setup_starting')) : '❌ ' + esc(st.guacd.address) + ' — ' + esc(t('desk_proxy_down'))) + (st.guacd.auto && !st.guacd.ok ? ' <button class="btn-sm" onclick="adminSetupGuacd()">' + esc(t('desk_setup')) + '</button>' : '')}</div></div>` : ''}
+      ${st.guacd ? `<div class="kv"><div class="k">${esc(t('desk_proxy'))}</div><div class="v small">${!st.guacd.enabled ? esc(t('off')) : st.guacd.ok ? (st.guacd.outdated ? '⚠ guacd ' : '✅ guacd ') + esc(st.guacd.version || '') + ' · ' + esc(st.guacd.address) + (st.guacd.outdated ? ' — ' + esc(t('desk_proxy_old')) : '') : (st.guacd.starting ? esc(t('desk_setup_starting')) : '❌ ' + esc(st.guacd.address) + ' — ' + esc(t('desk_proxy_down'))) + (st.guacd.auto && !st.guacd.ok ? ' <button class="btn-sm" onclick="adminSetupGuacd()">' + esc(t('desk_setup')) + '</button>' : '')}</div></div>` : ''}
     </div>
     <div class="adm-h">${esc(t('active_terminals'))} (${(st.terminals || []).length})</div>
     ${(st.terminals || []).length ? `<table class="admin-table"><thead><tr><th>${esc(t('user'))}</th><th>${esc(t('connection'))}</th><th>${esc(t('share'))}</th><th>${esc(t('since'))}</th><th>IP</th><th></th></tr></thead><tbody>` +
@@ -10920,6 +11047,7 @@ async function submitDeleteUser() {
 // ── Teams (Admin → Teams) ──
 let adminTeamsCache = [], teamDraft = null;
 async function adminTeams() {
+  await loadAIPolicyTexts();
   const body = document.getElementById('admin-body');
   const [tr, ur] = await Promise.all([fetch('/api/admin/teams'), fetch('/api/admin/users')]);
   if (!tr.ok) { body.innerHTML = `<div class="fm-error">${esc(await apiError(tr))}</div>`; return; }
@@ -10984,7 +11112,7 @@ window.wrmStepUp = function (info) {
     if (_stepUp) _stepUp.resolve(false);
     _stepUp = {resolve, action: info.action || ''};
     const pw = info.password !== false, sso = info.sso || [];
-    document.getElementById('su-msg').textContent = t(pw ? 'su_msg' : 'su_msg_sso').replace('{m}', (currentUser && currentUser.step_up && currentUser.step_up.minutes) || 10);
+    document.getElementById('su-msg').textContent = ({saved_secret_address: t('su_msg_secret') + ' ', saved_secret_file: t('su_msg_file') + ' '}[info.action] || '') + t(pw ? 'su_msg' : 'su_msg_sso').replace('{m}', (currentUser && currentUser.step_up && currentUser.step_up.minutes) || 10);
     document.getElementById('su-code-wrap').style.display = info.totp && pw ? '' : 'none';
     document.getElementById('su-pw-wrap').style.display = pw ? '' : 'none';
     document.getElementById('su-submit').style.display = pw ? '' : 'none';
@@ -11017,6 +11145,12 @@ async function stepUpSubmit() {
     body: JSON.stringify({password: document.getElementById('su-password').value, code: document.getElementById('su-code').value.trim(), action: _stepUp.action})});
   if (!res.ok) {
     const e = document.getElementById('su-error');
+    if (res.status === 401 && (await res.clone().json().catch(() => ({}))).signed_out) {
+      e.textContent = t('lock_signed_out');
+      e.style.display = '';
+      setTimeout(() => location.reload(), 1800);
+      return;
+    }
     const msg = await apiError(res);
     e.textContent = msg === 'Wrong password' ? t('su_err_password') : msg === 'Invalid verification code' ? t('su_err_code') : msg;
     e.style.display = '';
@@ -11370,6 +11504,7 @@ function ssoOpen(id) {
   document.getElementById('sso-mfa').checked = p ? p.require_mfa : false;
   document.getElementById('sso-mfa-values').value = p ? p.mfa_values : '';
   document.getElementById('sso-context').checked = p ? !!p.require_context : false;
+  document.getElementById('sso-no-time').checked = p ? !!p.accept_no_auth_time : false;
   document.getElementById('sso-enabled').checked = p ? p.enabled : false;
   document.getElementById('sso-check-out').innerHTML = '';
   document.getElementById('sso-preview-out').textContent = '';
@@ -11401,6 +11536,7 @@ async function ssoSave() {
   const v = i => document.getElementById(i).value.trim();
   const body = {name: v('sso-name'), issuer: v('sso-issuer'), client_id: v('sso-client-id'), redirect_uri: v('sso-redirect'), scopes: v('sso-scopes'),
     username_claim: v('sso-username-claim'), mfa_values: v('sso-mfa-values'), require_mfa: document.getElementById('sso-mfa').checked, require_context: document.getElementById('sso-context').checked,
+    accept_no_auth_time: document.getElementById('sso-no-time').checked,
     jit: document.getElementById('sso-jit').checked, enabled: document.getElementById('sso-enabled').checked, rules: ssoRulesOut()};
   const secret = document.getElementById('sso-secret').value;
   if (secret) body.client_secret = secret;
@@ -11456,6 +11592,8 @@ async function ssoTest(id) {
         <div class="kv"><div class="k">${esc(t('sso_test_id'))}</div><div class="v small mono" style="word-break:break-all;">${esc(r.subject || '')}</div></div>
       </div>
       ${r.groups_overage ? `<div class="hint-box warn">⚠ ${esc(t('sso_test_overage'))}</div>` : ''}
+      ${r.auth_time_sent ? '' : `<div class="hint-box warn">⚠ ${esc(t('sso_test_no_auth_time') + ' ' + t(r.accept_no_auth_time ? 'sso_test_time_accepted' : 'sso_test_time_refused') + ' ' + t('sso_auth_time_how'))}</div>`}
+      ${r.auth_time_sent && r.accept_no_auth_time ? `<div class="hint-box warn">⚠ ${esc(t('sso_test_time_not_needed'))}</div>` : ''}
       <div class="adm-h">${esc(t('sso_test_claims'))}</div><pre class="sso-pre">${esc(JSON.stringify(r.claims || {}, null, 2))}</pre>`;
   }
   document.getElementById('modal-sso-test').classList.add('open');
@@ -11852,7 +11990,7 @@ function settingRowHTML(st) {
   else if (SETTING_CHECKLISTS[k]) ctl = settingChecksHTML(st);
   else if (st.kind === 'int') ctl = `<input type="number" style="width:110px;" min="${st.min}" max="${st.max}" value="${esc(st.value)}" ${dis} onchange="saveSetting('${k}', this.value, this)">`;
   else if (st.kind === 'json') ctl = '';
-  else ctl = `<input type="text" style="width:200px;" value="${esc(st.value)}" placeholder="${esc(t('p_' + k + '_ph'))}" ${dis} onchange="saveSetting('${k}', this.value, this)">`;
+  else ctl = `<input type="text" style="width:200px;" value="${esc(st.value)}" placeholder="${esc(textOr('p_' + k + '_ph', ''))}" ${dis} onchange="saveSetting('${k}', this.value, this)">`;
   const lock = (st.locked ? `<div class="locked-note">🔒 ${esc(t('set_by_env'))} ${esc(st.env)}</div>` : '') +
     (st.required ? `<div class="sec-req">🛡 ${esc(t('sec_row_required').replace('{v}', secValueText(k, st.required)))}</div>` : '') +
     (st.deviation ? `<div class="sec-dev">⚠ ${esc(t('sec_row_deviation'))}: „${esc(st.deviation.note)}” (${esc(st.deviation.username)})</div>` : '');
@@ -11972,13 +12110,14 @@ function secValueText(key, v) {
   const st = (adminSettingsCache || []).find(x => x.key === key);
   if (key === 'link_share_max_days' && String(v) === '0') return t('sec_no_limit');
   if (st && st.kind === 'bool') return v === '1' ? t('on') : t('off');
+  if (SETTING_CHECKLISTS[key]) return String(v).split(',').map(o => settingOptLabel(SETTING_CHECKLISTS[key][0], o)).join(', ');
   if (st && st.kind === 'enum') return t('po_' + key + '_' + v);
   return String(v);
 }
 
 async function adminSecurity() {
   const body = document.getElementById('admin-body');
-  const [pr, sr] = await Promise.all([fetch('/api/admin/security'), fetch('/api/admin/settings')]);
+  const [pr, sr] = await Promise.all([fetch('/api/admin/security'), fetch('/api/admin/settings'), loadAIPolicyTexts()]);
   if (!pr.ok) { body.innerHTML = `<div class="fm-error">${esc(await apiError(pr))}</div>`; return; }
   secPosture = await pr.json();
   if (sr.ok) adminSettingsCache = await sr.json();
@@ -12011,6 +12150,7 @@ function secCheckInfo(c) {
     case 'access_allowlist': value = c.status === 'ok' ? t('sp_access_allowlist_ok').replace('{n}', c.count || 0) : (c.value === 'empty' ? t('sp_access_allowlist_empty') : t('sp_access_allowlist_invalid')); break;
     case 'proxy_access': value = t('sp_proxy_access_' + c.value).replace('{n}', c.count || 0); break;
     case 'cf_access': value = t('sp_cf_access_' + c.value); break;
+    case 'sign_in_time': value = t('sp_sign_in_time_' + c.value).replace('{n}', c.count || 0); break;
     case 'device_trust': value = t('sp_device_trust_' + c.value).replace('{n}', c.count || 0); break;
     case 'encryption_key': value = t('sp_key_' + c.value); break;
     case 'backup_missing': case 'backup_deletable': case 'backup_no_lock': case 'restore_test_stale': value = wrmBackups.checkValue(c); break;
@@ -12024,8 +12164,9 @@ function secCheckInfo(c) {
     case 'jit_production': value = t('sp_jit_production_val').replace('{n}', c.count || 0); break;
     default: value = String(c.count || 0);
   }
-  let fix = open ? t('sp_' + c.id + '_fix') : '';
+  let fix = open || (c.id === 'sign_in_time' && c.status === 'info') ? t('sp_' + c.id + '_fix') : '';
   if (c.id === 'encryption_key' && c.value === 'keystore_plain_left') fix = t('sp_encryption_key_fix_left');
+  else if (c.id === 'encryption_key' && c.value === 'weak') fix = t('sp_encryption_key_fix_weak');
   else if (open && c.id === 'encryption_key' && c.value !== 'next_to_database') fix = t('sp_encryption_key_fix_ks');
   return {title: t('sp_' + c.id), value, required: '', why: t('sp_' + c.id + '_why'), fix, canFix: false,
     selfSign: open && (c.id === 'https_listener' || (c.id === 'transport' && c.value === 'http'))};
@@ -12114,7 +12255,7 @@ function renderAdminMail() {
   document.getElementById('admin-body').innerHTML = `
     <div class="hint-box">${esc(t('mail_intro'))}</div>
     <div class="adm-h">${esc(t('mail_provider'))}</div>
-    <div style="display:flex;gap:6px;flex-wrap:wrap;">${(d.presets || []).map(p => `<button type="button" class="btn-sec btn-sm mail-preset ${p.id === m.preset ? 'active' : ''}" data-p="${esc(p.id)}" onclick="mailPresetPick('${esc(p.id)}')">${esc(t('mail_p_' + p.id))}</button>`).join('')}</div>
+    <div style="display:flex;gap:6px;flex-wrap:wrap;">${(d.presets || []).map(p => `<button type="button" class="btn-sec btn-sm mail-preset ${p.id === m.preset ? 'active' : ''}" data-p="${esc(p.id)}" onclick="mailPresetPick(${jsq(p.id)})">${esc(t('mail_p_' + p.id))}</button>`).join('')}</div>
     <div class="setting-desc" id="mail-preset-help" style="margin:6px 0 10px;">${esc(t('mail_help_' + (m.preset || 'custom')))}</div>
     <input type="hidden" id="mail-preset" value="${esc(m.preset || 'custom')}">
     <label class="check-row"><input type="checkbox" id="mail-enabled" ${m.enabled ? 'checked' : ''}> <span>${esc(t('mail_enabled'))}</span></label>
@@ -12231,7 +12372,7 @@ async function cliResetDecide(id, action, user) {
 }
 
 function endedList(ended) {
-  const order = ['sessions_ended', 'terminals_ended', 'rooms_left', 'tunnels_stopped', 'ai_sessions_ended', 'ai_connections_ended', 'ai_connections_revoked', 'medium_jobs_stopped'];
+  const order = ['sessions_ended', 'terminals_ended', 'rooms_left', 'tunnels_stopped', 'transfers_ended', 'apps_closed', 'shares_paused', 'ai_sessions_ended', 'ai_connections_ended', 'ai_connections_revoked', 'medium_jobs_stopped'];
   const rows = Object.keys(ended || {}).filter(k => k !== 'disabled').sort((a, b) => order.indexOf(a) - order.indexOf(b)).map(k => `<li>${esc(t('ld_e_' + k))}: <b>${Number(ended[k]) || 0}</b></li>`).join('');
   return rows ? `<ul style="margin:6px 0 0 18px;">${rows}</ul>` : '';
 }
@@ -12511,7 +12652,7 @@ async function adminHosts() {
   if (!res.ok) { body.innerHTML = `<div class="fm-error">${esc(await apiError(res))}</div>`; return; }
   const list = await res.json();
   body.innerHTML = `<div class="hint-box">${esc(t('hosts_help'))}</div>` + (list.length ? `<table class="admin-table"><thead><tr><th>${esc(t('host'))}</th><th>${esc(t('fingerprint'))}</th><th>${esc(t('first_seen'))}</th><th>${esc(t('last_seen'))}</th><th></th></tr></thead><tbody>` +
-    list.map(h => `<tr><td class="mono">${esc(h.host)}<div class="sub">${esc(h.key_type)} · ${esc(h.added_by)}</div></td><td class="mono" style="word-break:break-all;">${esc(h.fingerprint)}</td><td>${esc(fmtTime(h.first_seen))}</td><td>${esc(fmtTime(h.last_seen))}</td>
+    list.map(h => `<tr><td class="mono">${esc(h.host)}<div class="sub">${esc(h.key_type)} · ${esc(h.added_by)}${h.only_for ? ' · ' + esc(t('hosts_only_for').replace('{u}', () => h.only_for)) : ''}</div></td><td class="mono" style="word-break:break-all;">${esc(h.fingerprint)}</td><td>${esc(fmtTime(h.first_seen))}</td><td>${esc(fmtTime(h.last_seen))}</td>
       <td><button class="btn-danger btn-sm" onclick="adminDeleteHost(${h.id})">${esc(t('forget'))}</button></td></tr>`).join('') + '</tbody></table>' : `<div class="chat-empty">${esc(t('none'))}</div>`);
 }
 
@@ -13387,7 +13528,7 @@ async function renderTunnelsPanel() {
       ${!all && tunnelPanelConn === null && first.conn_id && !first.ephemeral ? `<button class="btn-sec btn-sm" style="margin-left:auto;" onclick="openInsteadOf('modal-tunnels', () => openConnModal(${Number(first.conn_id)}, true), () => openTunnelsPanel())">✏ ${esc(t('edit'))}</button>` : ''}</div>` +
       groups[g].map(v => {
         const url = tunnelURL(v);
-        const state = v.running ? v.state : 'stopped';
+        const state = v.running || v.state === 'waiting' ? v.state : 'stopped';
         const stats = v.running ? `<div>${esc(t('tun_conns'))}: ${Number(v.active)} / ${Number(v.total)} · ↑${esc(fmtBytes(v.bytes_up))} ↓${esc(fmtBytes(v.bytes_down))}</div><div>${esc(t('since'))} ${esc(fmtTime(v.started_at))}${v.started_by ? ' · ' + esc(v.started_by) : ''}</div>` : esc(t('tun_mode_' + (v.start_mode || 'manual')));
         return `<div class="tun-item">
           <span class="tun-dot ${esc(state)}" title="${esc(t('tun_state_' + state))}"></span>
@@ -13677,6 +13818,8 @@ function loadAI() {
   });
   return aiLoading;
 }
+// The names of the AI settings come with these scripts; other pages show some of them too.
+function loadAIPolicyTexts() { return Promise.allSettled([loadAI(), loadMCP()]); }
 function aiEligible(wo, mode) {
   const c = winConn(wo);
   // RDP connections with PowerShell remoting (WinRM) switched on: the AI works on the Windows server
@@ -14452,7 +14595,7 @@ function renderVault() {
         <button class="btn-sm" onclick="openKeyDeploy(${k.id}, 'deploy')">🚀 ${esc(t('vk_deploy'))}</button>
         <button class="btn-sec btn-sm" onclick="openKeyDeploy(${k.id}, 'revoke')">✂ ${esc(t('vk_revoke'))}</button>
         <button class="btn-sec btn-sm" onclick="copyText(${jsq(k.public_key)})">📋 ${esc(t('vk_copy_pub'))}</button>
-        <button class="btn-sec btn-sm" onclick="location.href='/api/keys/${k.id}/public'">⬇ .pub</button>
+        <button class="btn-sec btn-sm" onclick="location.href=${jsq('/api/keys/' + k.id + '/public')}">⬇ .pub</button>
         ${k.has_private && pol.secret_export ? `<button class="btn-sec btn-sm" onclick="exportKey(${k.id})">🔓 ${esc(t('vk_export'))}</button>` : ''}
         <button class="btn-sec btn-sm" onclick="setKeyCert(${k.id})" title="${esc(t('vk_cert_h'))}">📜 ${esc(t('vk_cert'))}</button>
         <button class="btn-sec btn-sm" onclick="renameKey(${k.id})" title="${esc(t('rename_plain'))}">✏</button>
@@ -14960,7 +15103,7 @@ const DESK_OPTION_FIELDS = {
     ['resize', 'select', 'desk_resize', [['display-update', 'desk_resize_update'], ['reconnect', 'desk_resize_reconnect'], ['none', 'desk_resize_none']]],
     ['color_depth', 'select', 'desk_colors', [['', 'desk_auto'], ['8', '256'], ['16', 'High color (16 bit)'], ['24', 'True color (24 bit)'], ['32', 'True color (32 bit)']]],
     ['initial_program', 'text', 'desk_program', ''],
-    ['ignore_cert', 'check', 'desk_ignore_cert', true], ['console', 'check', 'desk_console', false], ['audio', 'check', 'desk_audio', false],
+    ['ignore_cert', 'check', 'desk_ignore_cert', false], ['console', 'check', 'desk_console', false], ['audio', 'check', 'desk_audio', false],
     ['clipboard', 'check', 'desk_clipboard', true], ['file_transfer', 'check', 'desk_files', false], ['wallpaper', 'check', 'desk_wallpaper', false],
     ['gateway_host', 'text', 'desk_gw_host', 'rdgw.example.com'], ['gateway_port', 'text', 'desk_gw_port', '443'],
     ['gateway_user', 'text', 'desk_gw_user', ''], ['gateway_domain', 'text', 'desk_gw_domain', ''],
@@ -15241,6 +15384,10 @@ async function startDesktop(wo) {
   renderDeskSwitches(wo);
   const orig = tunnel.oninstruction;
   tunnel.oninstruction = (op, args) => {
+    if (op === 'wrm-hostkey') {
+      desk.hostKey = {kind: args[0], host: args[1], key_type: args[2], expected: args[3], fingerprint: args[4], can_accept: args[5] === 'true'};
+      return;
+    }
     if (op === 'wrm-session') {
       desk.sessionId = Number(args[0]); showRecBadge(wo, args[1] === 'true'); if (args[2]) desk.route = args[2];
       desk.sandbox = {clipboard: args[3], file_transfer: args[4]};
@@ -15271,11 +15418,17 @@ async function startDesktop(wo) {
     if (desk !== wo.desk || desk.error) return;
     desk.error = status;
     setTermState(wo, 'disconnected');
+    if (desk.hostKey) {
+      wo.hostKey = desk.hostKey;
+      deskOverlay(wo, hostKeyBox(wo, desk.hostKey, `<button class="btn-sec btn-sm" onclick="deskReconnect(${wo.id})">↻ ${esc(t('reconnect'))}</button> <button class="btn-danger btn-sm" onclick="handleCloseWindow(${wo.id})">✕ ${esc(t('close_window'))}</button>`));
+      return;
+    }
     let msg = (status && status.message) || t('desk_failed');
     // guacamole-common-js reports a silent server as "Server timeout." (code 516)
     if (status && status.code === 516 && /^server timeout/i.test(msg)) msg = t('desk_no_answer');
     const hint = /guacd/i.test(msg) ? t('desk_guacd_hint') : (status && status.code === 769 ? t('desk_login_hint')
-      : (c && c.protocol === 'RDP' && /refused|unreachable/i.test(msg) ? t('desk_refused_hint') : ''));
+      : (c && c.protocol === 'RDP' && /refused|unreachable/i.test(msg) ? t('desk_refused_hint')
+      : (c && c.protocol === 'RDP' && /certificate/i.test(msg) ? t('desk_cert_hint') : '')));
     deskOverlay(wo, `<div class="big">⚠ ${esc(msg)}</div>${hint ? `<div class="hint">${esc(hint)}</div>` : ''}<button class="btn-sm" onclick="deskReconnect(${wo.id})">↻ ${esc(t('reconnect'))}</button> <button class="btn-danger btn-sm" onclick="handleCloseWindow(${wo.id})">✕ ${esc(t('close_window'))}</button>`);
   };
   // Guacamole.Client 1.5 does not watch the tunnel itself: a WebSocket that fails, times
@@ -17705,21 +17858,25 @@ function handleTermClose(wo, ws, ev) {
 function showHostKeyOverlay(wo, hk) {
   const ov = document.getElementById('to-' + wo.id);
   if (!ov) return;
+  ov.innerHTML = hostKeyBox(wo, hk, `<button class="icon-btn" style="margin-left:6px;" onclick="cancelAutoReconnect(${wo.id})">✕</button>`);
+  ov.hidden = false;
+}
+
+function hostKeyBox(wo, hk, buttons) {
   const changed = hk.kind === 'mismatch';
-  ov.innerHTML = `<div class="hostkey-box" style="max-width:560px;">
-    <b style="color:${changed ? 'var(--red-t)' : 'var(--yellow-t)'};">${changed ? '⚠ ' + esc(t('hostkey_changed_title')) : '🔑 ' + esc(t('hostkey_unknown_title'))}</b>
-    <div class="muted-text" style="margin:4px 0 6px;">${esc(changed ? t('hostkey_changed_msg') : t('hostkey_unknown_msg'))}</div>
+  return `<div class="hostkey-box" style="max-width:560px;">
+    <b style="color:${changed ? 'var(--red-t)' : 'var(--yellow-t)'};">${changed ? '⚠ ' + esc(hostKeyText(hk, 'changed_title')) : '🔑 ' + esc(hostKeyText(hk, 'unknown_title'))}</b>
+    <div class="muted-text" style="margin:4px 0 6px;">${esc(hostKeyText(hk, changed ? 'changed_msg' : 'unknown_msg'))}</div>
     ${hk.expected ? `${esc(t('hostkey_expected'))}:<span class="fp">${esc(hk.expected)}</span>` : ''}
     ${esc(t('hostkey_new'))} (${esc(hk.key_type)}):<span class="fp">${esc(hk.fingerprint)}</span>
-    ${hk.can_accept ? `<button class="${changed ? 'btn-danger' : ''} btn-sm" onclick="acceptHostKeyFor(${wo.id})">${esc(t('hostkey_accept_btn'))}</button>` : `<div class="muted-text">${esc(t('hostkey_ask_owner'))}</div>`}
-    <button class="icon-btn" style="margin-left:6px;" onclick="cancelAutoReconnect(${wo.id})">✕</button></div>`;
-  ov.hidden = false;
+    ${hk.can_accept ? `<button class="${changed ? 'btn-danger' : ''} btn-sm" onclick="acceptHostKeyFor(${wo.id})">${esc(hostKeyText(hk, 'accept_btn'))}</button>` : `<div class="muted-text">${esc(t('hostkey_ask_owner'))}</div>`}
+    ${buttons}</div>`;
 }
 
 async function acceptHostKeyFor(id) {
   const wo = winObjects.find(w => w.id === id);
   if (!wo || !wo.hostKey) return;
-  if (await acceptHostKey(wo.hostKey)) { wo.hostKey = null; reconnectTerm(wo); }
+  if (await acceptHostKey(wo.hostKey)) { wo.hostKey = null; wo.mode === 'desk' ? deskReconnect(id) : reconnectTerm(wo); }
 }
 
 function reconnectTerm(wo, automatic) {
@@ -19454,10 +19611,12 @@ async function deleteSelected(winId) {
   if (!wo || !wo.connId || !guardWin(wo, 'files_write')) return;
   const items = fmSelectedItems(wo);
   if (!items.length) { showToast(t('fm_select_first') || 'Select files or folders first', 'warning'); return; }
-  const dirCount = items.filter(x => x.is_dir).length;
-  const fileCount = items.length - dirCount;
-  const names = items.slice(0, 6).map(i => (i.is_dir ? '📁 ' : '📄 ') + i.name).join('\n') + (items.length > 6 ? `\n… +${items.length - 6}` : '');
-  const msg = (dirCount ? dirCount + ' folder(s) with ALL contents\n' : '') + (fileCount ? fileCount + ' file(s)\n' : '') + '\n' + names;
+  const linkCount = items.filter(x => x.is_link).length;
+  const dirCount = items.filter(x => x.is_dir && !x.is_link).length;
+  const fileCount = items.length - dirCount - linkCount;
+  const names = items.slice(0, 6).map(i => (i.is_link ? '↪ ' : i.is_dir ? '📁 ' : '📄 ') + i.name).join('\n') + (items.length > 6 ? `\n… +${items.length - 6}` : '');
+  const msg = [['fm_del_n_dirs', dirCount], ['fm_del_n_files', fileCount], ['fm_del_n_links', linkCount]]
+    .filter(x => x[1]).map(x => t(x[0]).replace('{n}', x[1]) + '\n').join('') + '\n' + names;
   if (!(await uiConfirm(msg, {title: `${t('delete')} ${items.length}?`, okText: t('delete'), danger: true}))) return;
   let ok = 0; const errs = [];
   const st = document.getElementById('fst-' + winId);
@@ -19493,7 +19652,8 @@ async function deleteRemoteItem(winId, path, isDir, name) {
   const wo = winObjects.find(w => w.id === winId);
   if (!wo || !wo.connId || !guardWin(wo, 'files_write')) return;
   const label = name || path.split('/').pop();
-  const msg = (isDir ? t('ux_del_folder_q') : t('ux_del_file_q')).replace('{name}', label);
+  const item = [...(wo._visible || []), ...(wo._searchResults || [])].find(f => f.path === path);
+  const msg = t(item && item.is_link ? 'fm_del_link_q' : isDir ? 'ux_del_folder_q' : 'ux_del_file_q').replace('{name}', label);
   if (!(await uiConfirm(msg, {title: t('delete'), okText: t('delete'), danger: true}))) return;
   try {
     const res = await fetch(`/api/remote/delete?${connQS(wo)}&path=${encodeURIComponent(path)}&dir=${isDir ? 1 : 0}`, {method: 'DELETE'});
@@ -20823,6 +20983,8 @@ async function exportConfig(withSecrets) {
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob); a.download = 'wrm-config-with-secrets.json'; document.body.appendChild(a); a.click(); a.remove();
   setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+  const left = (await blob.text().then(JSON.parse).catch(() => ({}))).secrets_left_out || [];
+  if (left.length) showToast(t('export_left_out').replace('{n}', left.length).replace('{names}', () => left.slice(0, 10).join(', ') + (left.length > 10 ? ' …' : '')), 'warning', 12000);
 }
 
 async function importConfig(input) {
@@ -21708,7 +21870,7 @@ function voiceToggleDeafen() {
   voice.deafened = !voice.deafened;
   if (voice.deafened) { voice.mutedBeforeDeafen = voice.muted; }
   else voice.muted = voice.mutedBeforeDeafen;
-  voice.peers.forEach(peer => { if (peer.audio) peer.audio.muted = voice.deafened; });
+  voice.peers.forEach(peer => { if (peer.audio) peer.audio.muted = voicePeerSilent(peer.pid); });
   applyMicState(); voiceSendState(); voicePlaySound(voice.deafened ? 'mute' : 'unmute');
   updateVoiceUI();
 }
@@ -21716,7 +21878,7 @@ function voiceToggleDeafen() {
 function voiceForceMute(m) {
   voice.serverMuted = !!m.muted;
   applyMicState(); voiceSendState();
-  showToast(m.muted ? '🔇 ' + t('you_were_muted').replace('{n}', m.by || '') : '🎙 ' + t('you_may_speak'), m.muted ? 'warning' : 'success', 5000);
+  showToast(m.muted ? '🔇 ' + t(m.by ? 'you_were_muted' : 'muted_by_mod').replace('{n}', m.by || '') : '🎙 ' + t('you_may_speak'), m.muted ? 'warning' : 'success', 5000);
   updateVoiceUI();
 }
 
@@ -21763,7 +21925,13 @@ function voiceSyncPeers() {
   if (!voice.active) return;
   const inCall = new Set(collab.participants.filter(p => p.voice).map(p => p.pid));
   [...voice.peers.keys()].forEach(pid => { if (!inCall.has(pid)) voiceClosePeer(pid); });
-  voice.peers.forEach(peer => { if (peer.audio) peer.audio.muted = voice.deafened; });
+  voice.peers.forEach(peer => { if (peer.audio) peer.audio.muted = voicePeerSilent(peer.pid); });
+}
+
+// A participant muted by a moderator is not played, also when their browser goes on sending.
+function voicePeerSilent(pid) {
+  const p = pById(pid);
+  return voice.deafened || !!(p && p.server_muted);
 }
 
 function voiceSendSignal(to, signal) { collabSend({type: 'voice-signal', to, signal}); }
@@ -21821,7 +21989,7 @@ function voiceAttachAudio(peer, stream) {
     peer.audio = a;
   }
   peer.audio.srcObject = stream;
-  peer.audio.muted = voice.deafened;
+  peer.audio.muted = voicePeerSilent(peer.pid);
   const p = pById(peer.pid);
   peer.audio.volume = voiceVolumeFor(p ? p.name : '');
   if (voice.prefs.outputId && typeof peer.audio.setSinkId === 'function') peer.audio.setSinkId(voice.prefs.outputId).catch(() => {});
@@ -21916,7 +22084,7 @@ function startVoiceLoops() {
   voice.levelT = setInterval(() => {
     const speaking = new Set();
     if (voice.localAnalyser && voice.track && voice.track.enabled && rmsOf(voice.localAnalyser) > 0.035) speaking.add(collab.pid);
-    voice.peers.forEach(peer => { if (peer.analyser && !voice.deafened && rmsOf(peer.analyser) > 0.025) speaking.add(peer.pid); });
+    voice.peers.forEach(peer => { if (peer.analyser && !voicePeerSilent(peer.pid) && rmsOf(peer.analyser) > 0.025) speaking.add(peer.pid); });
     const changed = speaking.size !== voice.speaking.size || [...speaking].some(x => !voice.speaking.has(x));
     voice.speaking = speaking;
     if (changed) document.querySelectorAll('.cb-avatar[data-pid], .pp-avatar[data-pid]').forEach(el => el.classList.toggle('speaking', speaking.has(el.dataset.pid)));

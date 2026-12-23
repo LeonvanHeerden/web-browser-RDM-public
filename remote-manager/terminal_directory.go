@@ -24,7 +24,7 @@ func terminalDirectoryCommand(directory string, windows bool) (string, error) {
 		if len(directory) > 3 && directory[0] == '/' && directory[2] == ':' {
 			directory = directory[1:]
 		}
-		script := "Set-Location -LiteralPath '" + strings.ReplaceAll(directory, "'", "''") + "' -ErrorAction Stop"
+		script := "Set-Location -LiteralPath " + psQuote(directory) + " -ErrorAction Stop"
 		return powershellEncoded(script), nil
 	}
 	script := "cd -- " + shellQuote(directory) + ` && exec "${SHELL:-/bin/sh}" -l`
@@ -67,7 +67,7 @@ func terminalDirectoryStart(cl *ssh.Client, c Connection, directory string, logF
 			if len(file) > 3 && file[0] == '/' && file[2] == ':' {
 				file = file[1:]
 			}
-			return powershellEncoded("Set-Location -LiteralPath '" + strings.ReplaceAll(path.Dir(file), "'", "''") + "'; Get-Content -LiteralPath '" + strings.ReplaceAll(file, "'", "''") + "' -Tail 100 -Wait"), nil
+			return powershellEncoded("Set-Location -LiteralPath " + psQuote(path.Dir(file)) + "; Get-Content -LiteralPath " + psQuote(file) + " -Tail 100 -Wait"), nil
 		}
 		// Ctrl+C stops tail only (the trap keeps this shell alive), then a login shell
 		// stays open in the log folder.

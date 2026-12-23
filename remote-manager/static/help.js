@@ -246,7 +246,7 @@ body.help-open #help-panel { display: flex; }
     $('hp-body').innerHTML = html;
   }
   function itemHTML(a, snippet) {
-    return `<button class="hp-item" onclick="wrmHelp.open('${esc(a.id)}')"><b>${esc(a.title)}</b>${a.admin ? ` <span class="pill">${esc(t('help_admin_only'))}</span>` : ''}<span>${esc(snippet || a.summary)}</span></button>`;
+    return `<button class="hp-item" onclick="wrmHelp.open(${jsq(a.id)})"><b>${esc(a.title)}</b>${a.admin ? ` <span class="pill">${esc(t('help_admin_only'))}</span>` : ''}<span>${esc(snippet || a.summary)}</span></button>`;
   }
   let searchSeq = 0;
   async function search(q) {

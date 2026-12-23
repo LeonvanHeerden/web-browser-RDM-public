@@ -72,7 +72,7 @@ func openMonitorSFTP(ctx context.Context, c Connection) (*sftp.Client, func(), e
 	if err != nil {
 		return nil, nil, err
 	}
-	fs, err := sftp.NewClient(cl)
+	fs, err := newSFTPClient(cl)
 	if err != nil {
 		cl.Close()
 		return nil, nil, err

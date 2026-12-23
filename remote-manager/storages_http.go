@@ -4,11 +4,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"mime"
 	"net/http"
 	"path"
+	"regexp"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -21,6 +23,10 @@ import (
 // storage prefix: a key can never address anything outside it.
 
 func storageObjectBytes(s Storage) int64 { return int64(s.MaxObjectMB) << 20 }
+
+// storageTextBody is the largest request that carries limit bytes of text: JSON writes each
+// line break, quote and backslash as two characters.
+func storageTextBody(limit int64) int64 { return 2*limit + 64<<10 }
 
 func storageEditBytes() int64 {
 	kb := settingInt("storage_edit_kb")
@@ -95,16 +101,52 @@ func apiStorageObject(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// unsafeInline reports types that must never be rendered in the WRM origin: an HTML or SVG
-// document would run script with the signed-in user's session.
-func unsafeInline(ct string) bool {
-	ct = strings.ToLower(strings.TrimSpace(strings.Split(ct, ";")[0]))
-	switch ct {
-	case "text/html", "application/xhtml+xml", "image/svg+xml", "text/javascript",
-		"application/javascript", "application/ecmascript", "text/ecmascript":
-		return true
+// storageInlineTypes are the types an object may be shown as in a tab of WRM's own origin.
+// They hold no script. Everything else is downloaded: an HTML, SVG or other XML document would
+// run script with the signed-in user's session, and the type is whatever the bucket says.
+var storageInlineTypes = map[string]bool{
+	"image/png": true, "image/apng": true, "image/jpeg": true, "image/jpg": true, "image/gif": true, "image/webp": true, "image/avif": true,
+	"image/bmp": true, "image/tiff": true, "image/heic": true, "image/heif": true, "image/x-icon": true, "image/vnd.microsoft.icon": true,
+	"application/pdf": true, "application/ogg": true, "text/plain": true, "text/vtt": true,
+}
+
+// reMediaType: one type only. Of a list ("video/a,text/html") a browser takes the last.
+var reMediaType = regexp.MustCompile(`^(video|audio)/[a-z0-9.+-]+$`)
+
+var reCharset = regexp.MustCompile(`^[A-Za-z0-9_-]{1,40}$`)
+
+// storageObjectHeaders sets the headers under which an object leaves the storage: its type,
+// whether it may be shown, and a policy that lets a shown document run nothing.
+func storageObjectHeaders(h http.Header, ct, key string, inline bool) {
+	base := strings.ToLower(strings.TrimSpace(strings.Split(ct, ";")[0]))
+	safe := storageInlineTypes[base] || reMediaType.MatchString(base)
+	switch {
+	case safe:
+		// Only what is understood goes on: browsers read "image/png;x,text/html" as HTML.
+		_, params, _ := mime.ParseMediaType(ct)
+		ct = base
+		if strings.HasPrefix(base, "text/") {
+			charset := params["charset"]
+			if !reCharset.MatchString(charset) {
+				charset = "utf-8"
+			}
+			ct += "; charset=" + charset
+		}
+	case strings.HasSuffix(base, "html"), strings.HasSuffix(base, "xml"), strings.HasSuffix(base, "script"), strings.Contains(base, "javascript"):
+		ct = "text/plain; charset=utf-8"
 	}
-	return false
+	h.Set("Content-Type", ct)
+	h.Set("X-Content-Type-Options", "nosniff")
+	disposition := "attachment"
+	if safe && inline {
+		disposition = "inline"
+	}
+	h.Set("Content-Disposition", contentDisposition(disposition, key))
+	if base == "application/pdf" {
+		h.Set("Content-Security-Policy", previewPDFCSP) // the PDF viewer of the browser does not start in a sandbox
+	} else {
+		h.Set("Content-Security-Policy", "sandbox; default-src 'none'; img-src 'self'; media-src 'self'; style-src 'unsafe-inline'")
+	}
 }
 
 func storageContentType(ct, key string) string {
@@ -137,16 +179,11 @@ func storageServeObject(w http.ResponseWriter, r *http.Request, head bool) {
 			jsonError(w, err.Error(), http.StatusBadGateway)
 			return
 		}
-		ct := storageContentType(meta.ContentType, key)
-		if unsafeInline(ct) {
-			ct = "text/plain; charset=utf-8"
-		}
 		h := w.Header()
-		h.Set("Content-Type", ct)
+		storageObjectHeaders(h, storageContentType(meta.ContentType, key), key, inline)
 		h.Set("Content-Length", strconv.FormatInt(meta.Size, 10))
 		h.Set("ETag", `"`+meta.ETag+`"`)
 		h.Set("Accept-Ranges", "bytes")
-		h.Set("X-Content-Type-Options", "nosniff")
 		w.WriteHeader(http.StatusOK)
 		return
 	}
@@ -156,20 +193,8 @@ func storageServeObject(w http.ResponseWriter, r *http.Request, head bool) {
 		return
 	}
 	defer resp.Body.Close()
-	ct := storageContentType(resp.Header.Get("Content-Type"), key)
 	h := w.Header()
-	if unsafeInline(ct) {
-		// Never inline: the browser would execute it in the WRM origin.
-		h.Set("Content-Type", "text/plain; charset=utf-8")
-		h.Set("Content-Disposition", contentDisposition("attachment", key))
-	} else {
-		h.Set("Content-Type", ct)
-		if inline {
-			h.Set("Content-Disposition", contentDisposition("inline", key))
-		} else {
-			h.Set("Content-Disposition", contentDisposition("attachment", key))
-		}
-	}
+	storageObjectHeaders(h, storageContentType(resp.Header.Get("Content-Type"), key), key, inline)
 	for _, name := range []string{"Content-Range", "Accept-Ranges", "ETag", "Last-Modified"} {
 		if v := resp.Header.Get(name); v != "" {
 			h.Set(name, v)
@@ -423,11 +448,13 @@ func apiStorageText(w http.ResponseWriter, r *http.Request) {
 			BOM     bool   `json:"bom"`
 			CRLF    bool   `json:"crlf"`
 		}
-		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, limit+16<<10)).Decode(&in); err != nil {
+		err := json.NewDecoder(http.MaxBytesReader(w, r.Body, storageTextBody(limit))).Decode(&in)
+		var tooBig *http.MaxBytesError
+		if err != nil && !errors.As(err, &tooBig) {
 			jsonError(w, "Invalid request", http.StatusBadRequest)
 			return
 		}
-		if int64(len(in.Content)) > limit {
+		if tooBig != nil || int64(len(in.Content)) > limit {
 			jsonError(w, fmt.Sprintf("The text is larger than %d KB", limit>>10), http.StatusRequestEntityTooLarge)
 			return
 		}

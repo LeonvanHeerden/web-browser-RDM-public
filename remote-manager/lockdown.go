@@ -119,12 +119,22 @@ func setLockdown(on bool, reason, by, source string) (lockdownState, error) {
 // administrators loses their sessions, terminals, rooms and tunnels; all AI sessions and AI
 // connections end. It returns what was ended.
 func lockdownApply(r *http.Request, byID int, reason string) map[string]int {
-	out := map[string]int{"sessions_ended": 0, "rooms_left": 0}
+	out := map[string]int{"sessions_ended": 0}
 	msg := "WRM is in lockdown"
 	if reason != "" {
 		msg += ": " + reason
 	}
 	out["medium_jobs_stopped"] = mdCancelUserJobs(0, msg)
+	ai := aiKillAll(byID, "lockdown")
+	for k, n := range endLive(byID, func(l liveAccess) string {
+		if userIsBreakGlass(l.UserID) {
+			return ""
+		}
+		return msg
+	}) {
+		out[k] = n
+	}
+	out["ai_sessions_ended"] += ai
 	rows, err := db.Query(`SELECT DISTINCT user_id FROM auth_sessions`)
 	var ids []int
 	if err == nil {
@@ -139,30 +149,9 @@ func lockdownApply(r *http.Request, byID int, reason string) map[string]int {
 		if userIsBreakGlass(id) {
 			continue
 		}
-		out["sessions_ended"] += int(revokeUserSessions(id, 0))
+		n, _ := revokeUserSessions(id, 0)
+		out["sessions_ended"] += int(n)
 	}
-	out["terminals_ended"] = killTerminals(func(t *termSession) bool { return !userIsBreakGlass(t.UserID) }, msg)
-	rooms.Lock()
-	var rms []*room
-	for _, rm := range rooms.m {
-		rms = append(rms, rm)
-	}
-	rooms.Unlock()
-	seen := map[int]bool{}
-	for _, rm := range rms {
-		rm.mu.Lock()
-		for _, p := range rm.parts {
-			if !userIsBreakGlass(p.sa.UserID) {
-				seen[p.sa.UserID] = true
-			}
-		}
-		rm.mu.Unlock()
-	}
-	for uid := range seen {
-		out["rooms_left"] += kickUserFromRooms(uid, msg)
-	}
-	out["tunnels_stopped"] = tunnelMgr.stopWhere(func(t *tunnelRun) bool { return !userIsBreakGlass(t.ownerID) }, msg)
-	out["ai_sessions_ended"] = aiKillAll(byID, "lockdown")
 	out["ai_connections_ended"] = mcpShutdown(byID, "lockdown", nil)
 	return out
 }

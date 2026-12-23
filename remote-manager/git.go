@@ -733,6 +733,10 @@ func apiGitHandler(w http.ResponseWriter, r *http.Request) {
 				jsonError(w, "Source not found", 404)
 				return
 			}
+			if !sameOrigin(in.URL, src.URL) && (in.Token == nil && src.token != "" || in.WriteToken == nil && src.writeToken != "") &&
+				!confirmSavedSecretMove(w, r) { // a saved token would go to another server
+				return
+			}
 			tx, err := db.Begin()
 			if err != nil {
 				jsonError(w, "Cannot update source", 500)

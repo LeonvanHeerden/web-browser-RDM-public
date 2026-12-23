@@ -276,7 +276,7 @@ func dialWithCert(t *testing.T, addr, user string, userID int, cs ssh.Signer) (*
 	cfg := &ssh.ClientConfig{
 		User:            user,
 		Auth:            []ssh.AuthMethod{ssh.PublicKeys(cs)},
-		HostKeyCallback: sshHostKeyCallback(ensurePort(addr, "SSH"), userID, nil),
+		HostKeyCallback: sshHostKeyCallback(Connection{Host: ensurePort(addr, "SSH"), UserID: userID}, nil),
 		Timeout:         5 * time.Second,
 	}
 	return ssh.Dial("tcp", addr, cfg)

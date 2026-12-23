@@ -28,7 +28,7 @@ open: settings:st-security
 **Postavke → Sigurnost → Prijava u dva koraka**: skenirajte QR kod aplikacijom za autentifikaciju, upišite kod i sačuvajte 10 kodova za oporavak.
 
 ## Uređaji
-*Prijavljene sesije* navodi svaki preglednik s vašim računom; *Odjavi* završava jednu, *Odjavi sve ostale* završava ostale.
+*Prijavljene sesije* navodi svaki preglednik s vašim računom; *Odjavi* završava jednu, *Odjavi sve ostale* završava ostale. Sve što je ondje otvoreno (terminali, prijenosi, ručno pokrenuti tuneli, AI sesije) završava s njom.
 
 ## Instalacija kao aplikacija
 **Postavke → Općenito → Instaliraj** (Chrome, Edge, Safari na iOS-u: *Dodaj na početni zaslon*) otvara WRM u vlastitom prozoru, i na mobitelima i tabletima.

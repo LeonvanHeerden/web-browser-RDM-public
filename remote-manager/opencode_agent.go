@@ -359,7 +359,7 @@ func (s *aiSession) ocStart(r *http.Request, agent string, sandbox bool) error {
 		mode = aiModeAsk
 	}
 	child, err := aiStart(aiStartParams{UserID: s.UserID, Username: s.Username, ConnID: s.ConnID, Mode: mode, Auto: auto, ConfirmAut: auto != nil,
-		Transport: "mcp", GrantPolicy: mcpPolicySignature(g), Request: r, ClientName: "OpenCode (WRM)", TokenID: g.ID, Scopes: g.Scopes, AuthSessionID: s.AuthSessionID})
+		Transport: "mcp", GrantPolicy: mcpPolicySignature(g), Request: r, ClientName: "OpenCode (WRM)", TokenID: g.ID, Scopes: g.Scopes, Access: s.access})
 	if err != nil {
 		return fail(fmt.Errorf("WRM refused the server session for OpenCode: %v", err))
 	}
@@ -398,12 +398,12 @@ func (s *aiSession) ocStart(r *http.Request, agent string, sandbox bool) error {
 			names = append(names, k)
 		}
 		o.container = fmt.Sprintf("wrm-opencode-%d-%s", s.ID, strings.ToLower(randomToken(4)))
-		o.cmd = exec.Command(mediumDockerCLI(), opencodeSandboxArgs(o.container, o.dir, bin, port, names, opencodeSandboxCA(o.dir))...)
-		o.cmd.Env = append(os.Environ(), inner...) // the docker CLI hands only the named variables to the container
+		o.cmd = childCommand(context.Background(), mediumDockerCLI(), opencodeSandboxArgs(o.container, o.dir, bin, port, names, opencodeSandboxCA(o.dir))...)
+		o.cmd.Env = childEnv(inner...) // the docker CLI hands only the named variables to the container
 	} else {
 		env := append(opencodeBaseEnv(o.dir), keyEnv...)
 		env = append(env, "OPENCODE_SERVER_PASSWORD="+o.pass, "OPENCODE_CONFIG_CONTENT="+string(cfg))
-		o.cmd = exec.Command(bin, "serve", "--port", strconv.Itoa(port), "--hostname", "127.0.0.1")
+		o.cmd = childCommand(context.Background(), bin, "serve", "--port", strconv.Itoa(port), "--hostname", "127.0.0.1")
 		o.cmd.Env = env
 	}
 	o.cmd.Dir = work

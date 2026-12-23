@@ -8,8 +8,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-
-	"github.com/pkg/sftp"
 )
 
 // ─── AI: LOG TOOLS ───────────────────────────────────
@@ -56,7 +54,7 @@ func (s *aiSession) aiLogSource(ctx context.Context) (monitorRootCache, error) {
 			return res, nil
 		}
 	}
-	fs, err := sftp.NewClient(cl)
+	fs, err := newSFTPClient(cl)
 	if err != nil {
 		return monitorRootCache{}, fmt.Errorf("SFTP log access failed: %v", err)
 	}
@@ -177,7 +175,7 @@ func (s *aiSession) aiServiceLogs(ctx context.Context, name string) ([]aiLogCand
 	if err != nil {
 		return nil, "", err
 	}
-	fs, err := sftp.NewClient(cl)
+	fs, err := newSFTPClient(cl)
 	if err != nil {
 		return nil, "", fmt.Errorf("SFTP log access failed: %v", err)
 	}
@@ -195,7 +193,7 @@ func (s *aiSession) aiServiceLogs(ctx context.Context, name string) ([]aiLogCand
 		if err != nil || aiReadDenied(real) != "" {
 			continue
 		}
-		entries, err := fs.ReadDir(real)
+		entries, err := readRemoteDir(fs, real)
 		if err != nil {
 			continue
 		}

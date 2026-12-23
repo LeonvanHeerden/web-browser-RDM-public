@@ -92,8 +92,7 @@ func saveBMC(c Connection, in *bmcConfig, userID int) error {
 	if in.Type != "redfish" && in.Type != "ipmi" {
 		return fmt.Errorf("BMC type must be redfish or ipmi")
 	}
-	in.Host = strings.TrimSpace(in.Host)
-	in.Host = strings.TrimSuffix(strings.TrimPrefix(strings.TrimPrefix(in.Host, "https://"), "http://"), "/")
+	in.Host = trimBMCHost(in.Host)
 	if !bmcHostRe.MatchString(in.Host) {
 		return fmt.Errorf("invalid BMC address (host or host:port)")
 	}
@@ -118,7 +117,8 @@ func saveBMC(c Connection, in *bmcConfig, userID int) error {
 		in.CredentialID = nil
 	}
 	if in.CredentialID != nil {
-		if _, err := credentialFor(Connection{UserID: userID, Host: in.Host, CredentialID: in.CredentialID, JumpID: bmcJump(c, *in)}); err != nil {
+		c.UserID = userID
+		if _, err := credentialFor(bmcVaultLogin(c, *in)); err != nil {
 			return fmt.Errorf("BMC: %v", err)
 		}
 	}
@@ -140,6 +140,10 @@ func saveBMC(c Connection, in *bmcConfig, userID int) error {
 	store.Password, store.ClearPass, store.HasPassword, store.CredName = encryptValue(pw), false, false, ""
 	_, err := db.Exec(`UPDATE connections SET bmc=? WHERE id=?`, string(jsonMarshal(store)), c.ID)
 	return err
+}
+
+func trimBMCHost(host string) string {
+	return strings.TrimSuffix(strings.TrimPrefix(strings.TrimPrefix(strings.TrimSpace(host), "https://"), "http://"), "/")
 }
 
 // ipmiProxyRefused: IPMI and Serial-over-LAN use UDP, which a SOCKS / HTTP proxy cannot carry.
@@ -174,7 +178,7 @@ func bmcLogin(c Connection, b bmcConfig) (string, string, error) {
 		}
 		return b.Username, b.Password, nil
 	}
-	cr, err := credentialFor(Connection{UserID: c.UserID, Host: b.Host, CredentialID: b.CredentialID, JumpID: bmcJump(c, b)})
+	cr, err := credentialFor(bmcVaultLogin(c, b))
 	if err != nil {
 		return "", "", err
 	}
@@ -193,7 +197,7 @@ func bmcHop(c Connection, b bmcConfig) (*ssh.Client, error) {
 	if len(chain) == 0 {
 		return nil, nil
 	}
-	cl, err := dialSSH(chain[len(chain)-1], nil)
+	cl, err := dialSSH(c.hop(chain[len(chain)-1]), nil)
 	if err != nil {
 		return nil, fmt.Errorf("jump host %s: %v", chain[len(chain)-1].Name, err)
 	}
@@ -202,7 +206,8 @@ func bmcHop(c Connection, b bmcConfig) (*ssh.Client, error) {
 
 // pinnedTLSConfig accepts certificates from public CAs for the host name, and otherwise
 // pins the certificate on first use (BMCs and internal FTPS servers are self-signed).
-func pinnedTLSConfig(prefix, hostport string) *tls.Config {
+// c is the connection the server is reached for (its user and route decide whose key it is).
+func pinnedTLSConfig(prefix, hostport string, c Connection) *tls.Config {
 	serverName := hostOnly(hostport)
 	return &tls.Config{
 		ServerName:         serverName,
@@ -212,33 +217,18 @@ func pinnedTLSConfig(prefix, hostport string) *tls.Config {
 			if len(cs.PeerCertificates) == 0 {
 				return fmt.Errorf("server sent no certificate")
 			}
-			policy := getSetting("host_key_policy")
 			leaf := cs.PeerCertificates[0]
 			inter := x509.NewCertPool()
 			for _, ic := range cs.PeerCertificates[1:] {
 				inter.AddCert(ic)
 			}
-			if _, err := leaf.Verify(x509.VerifyOptions{DNSName: serverName, Intermediates: inter}); err == nil || policy == "off" {
+			if _, err := leaf.Verify(x509.VerifyOptions{DNSName: serverName, Intermediates: inter}); err == nil || getSetting("host_key_policy") == "off" {
 				return nil
 			}
 			host := prefix + normalizeHostKeyHost(hostport)
 			sum := sha256.Sum256(leaf.Raw)
 			fp := "SHA256:" + base64.RawStdEncoding.EncodeToString(sum[:])
-			stored, ok := lookupHostKey(host)
-			if !ok {
-				if policy == "strict" {
-					rememberPendingKey(host, fp, leaf.Raw, "tls-cert", 0)
-					return &hostKeyError{Kind: "unknown", Host: host, KeyType: "tls-cert", Got: fp}
-				}
-				storeHostKey(host, "tls-cert", fp, leaf.Raw, "tofu")
-				auditLogAs(nil, 0, "", "hostkey.trusted", host, map[string]string{"fingerprint": fp, "type": "tls-cert", "how": "first use"})
-				return nil
-			}
-			if stored.Fingerprint == fp {
-				return nil
-			}
-			rememberPendingKey(host, fp, leaf.Raw, "tls-cert", 0)
-			return &hostKeyError{Kind: "mismatch", Host: host, KeyType: "tls-cert", Expected: stored.Fingerprint, Got: fp}
+			return checkHostKey(c, host, "tls-cert", fp, leaf.Raw, true, nil)
 		},
 	}
 }
@@ -305,15 +295,20 @@ type redfishClient struct {
 	hop  *targetRoute
 }
 
+// redfishAddr is host:port of the BMC's web server.
+func redfishAddr(b bmcConfig) string {
+	if _, _, err := net.SplitHostPort(b.Host); err == nil {
+		return b.Host
+	}
+	return net.JoinHostPort(strings.Trim(b.Host, "[]"), "443")
+}
+
 func newRedfish(c Connection, b bmcConfig) (*redfishClient, error) {
 	user, pass, err := bmcLogin(c, b)
 	if err != nil {
 		return nil, err
 	}
-	hostport := b.Host
-	if _, _, err := net.SplitHostPort(hostport); err != nil {
-		hostport = net.JoinHostPort(strings.Trim(hostport, "[]"), "443")
-	}
+	hostport := redfishAddr(b)
 	bmcHost := hostOnly(hostport)
 	if err := guardEgressHost(strings.ToLower(strings.TrimSuffix(bmcHost, "."))); err != nil {
 		return nil, fmt.Errorf("BMC address refused: %v", err)
@@ -325,7 +320,7 @@ func newRedfish(c Connection, b bmcConfig) (*redfishClient, error) {
 			return nil, err
 		}
 	}
-	tr := &http.Transport{TLSClientConfig: pinnedTLSConfig("bmc://", hostport), TLSHandshakeTimeout: 15 * time.Second,
+	tr := &http.Transport{TLSClientConfig: pinnedTLSConfig("bmc://", hostport, Connection{UserID: c.UserID, JumpID: bmcJump(c, b), ProxyID: bmcProxy(c, b)}), TLSHandshakeTimeout: 15 * time.Second,
 		ResponseHeaderTimeout: 60 * time.Second, MaxIdleConns: 2, DisableCompression: false}
 	if hop != nil {
 		tr.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) { return hop.Dial("tcp", addr) }
@@ -570,17 +565,35 @@ func ipmiArgs(b bmcConfig, user string) []string {
 	return []string{"-I", "lanplus", "-H", host, "-p", port, "-U", user, "-E", "-N", "3", "-R", "2"}
 }
 
+func guardIPMIHost(b bmcConfig) error {
+	host, _ := ipmiHostPort(b)
+	if err := guardEgressHost(strings.ToLower(strings.TrimSuffix(host, "."))); err != nil {
+		return fmt.Errorf("BMC address refused: %v", err)
+	}
+	return nil
+}
+
+// ipmiDirect returns b with the checked address in place of the BMC's name, for an ipmitool
+// that runs on the WRM server.
+func ipmiDirect(b bmcConfig) (bmcConfig, error) {
+	host, port := ipmiHostPort(b)
+	addr, err := checkedToolAddress(context.Background(), host)
+	if err != nil {
+		return b, fmt.Errorf("BMC address refused: %v", err)
+	}
+	b.Host = net.JoinHostPort(addr, port)
+	return b, nil
+}
+
 // runIPMI runs ipmitool with args on the WRM server, or on the last jump host.
 func runIPMI(c Connection, b bmcConfig, args ...string) (string, error) {
-	bmcHost, _ := ipmiHostPort(b)
-	if err := guardEgressHost(strings.ToLower(strings.TrimSuffix(bmcHost, "."))); err != nil {
-		return "", fmt.Errorf("BMC address refused: %v", err)
+	if err := guardIPMIHost(b); err != nil {
+		return "", err
 	}
 	user, pass, err := bmcLogin(c, b)
 	if err != nil {
 		return "", err
 	}
-	full := append(ipmiArgs(b, user), args...)
 	if err := ipmiProxyRefused(c, b); err != nil {
 		return "", err
 	}
@@ -590,6 +603,7 @@ func runIPMI(c Connection, b bmcConfig, args ...string) (string, error) {
 	}
 	if hop != nil {
 		defer hop.Close()
+		full := append(ipmiArgs(b, user), args...)
 		q := make([]string, len(full))
 		for i, a := range full {
 			q[i] = shellQuote(a)
@@ -604,10 +618,13 @@ exec ipmitool ` + strings.Join(q, " ")
 	if lerr != nil {
 		return "", fmt.Errorf("ipmitool is not installed on the WRM server (apt install ipmitool), or reach the BMC through a jump host that has it")
 	}
+	if b, err = ipmiDirect(b); err != nil {
+		return "", err
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, path, full...)
-	cmd.Env = append(cmd.Environ(), "IPMI_PASSWORD="+pass)
+	cmd := childCommand(ctx, path, append(ipmiArgs(b, user), args...)...)
+	cmd.Env = childEnv("IPMI_PASSWORD=" + pass)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	if err := cmd.Run(); err != nil {
@@ -774,11 +791,7 @@ func userOwnsBMC(userID int, hostport string) bool {
 	rows.Close()
 	for _, id := range ids {
 		if b, ok := loadBMC(id); ok {
-			hp := b.Host
-			if _, _, err := net.SplitHostPort(hp); err != nil {
-				hp = net.JoinHostPort(strings.Trim(hp, "[]"), "443")
-			}
-			if normalizeHostKeyHost(hp) == hostport {
+			if normalizeHostKeyHost(redfishAddr(b)) == hostport {
 				return true
 			}
 		}

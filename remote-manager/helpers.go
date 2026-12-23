@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -318,10 +319,24 @@ func browserURL(addr string, tls bool) string {
 
 // ─── LOGIN RATE LIMITING ─────────────────────────────
 
+//
+// A password or code is counted before it is checked and taken back when it was right.
+// Requests that run at the same time therefore cannot overtake the counter while the slow
+// password hash is computed.
+
+// loginAttempt counts the failures of one address, by the account they were for: a right
+// password takes back only its own, so an account of the attacker cannot clear the others.
 type loginAttempt struct {
-	fails       int
+	fails       map[string]int
 	first       time.Time
 	lockedUntil time.Time
+}
+
+func (a *loginAttempt) total() (n int) {
+	for _, f := range a.fails {
+		n += f
+	}
+	return n
 }
 
 var (
@@ -334,9 +349,23 @@ const (
 	loginMaxFails   = 20
 	loginFailWindow = 10 * time.Minute
 	loginLockout    = 5 * time.Minute
+
+	accountLockout = 15 * time.Minute
 )
 
-// loginBlocked reports whether the IP is temporarily locked out and for how long.
+// attemptLimit is the limit of one key: an address, or a name that belongs to no account.
+type attemptLimit struct {
+	max             int
+	window, lockout time.Duration
+}
+
+func addressLimit() attemptLimit { return attemptLimit{loginMaxFails, loginFailWindow, loginLockout} }
+
+func nameLimit() attemptLimit {
+	return attemptLimit{settingInt("login_max_failures"), accountLockout, accountLockout}
+}
+
+// loginBlocked reports whether the IP (or another key) is temporarily locked out and for how long.
 func loginBlocked(ip string) (bool, time.Duration) {
 	loginAttemptsMu.Lock()
 	defer loginAttemptsMu.Unlock()
@@ -350,32 +379,232 @@ func loginBlocked(ip string) (bool, time.Duration) {
 	return false, 0
 }
 
-func recordLoginResult(ip string, success bool) {
+// attemptStart counts one attempt of account under key; a wait above 0 refuses it.
+func attemptStart(key, account string, l attemptLimit) (wait time.Duration) {
 	loginAttemptsMu.Lock()
 	defer loginAttemptsMu.Unlock()
-	if success {
-		delete(loginAttempts, ip)
-		return
-	}
 	now := time.Now()
+	over := func(a *loginAttempt) bool {
+		if a.lockedUntil.IsZero() {
+			return now.Sub(a.first) > l.window
+		}
+		return !now.Before(a.lockedUntil)
+	}
 	if len(loginAttempts) > 20000 { // bound memory under a distributed attack
-		for k, v := range loginAttempts {
-			if now.Sub(v.first) > loginFailWindow && now.After(v.lockedUntil) {
+		for k, a := range loginAttempts {
+			if over(a) {
 				delete(loginAttempts, k)
 			}
 		}
 	}
-	a := loginAttempts[ip]
-	if a == nil || now.Sub(a.first) > loginFailWindow {
-		a = &loginAttempt{first: now}
-		loginAttempts[ip] = a
+	a := loginAttempts[key]
+	if a == nil || over(a) {
+		a = &loginAttempt{fails: map[string]int{}, first: now}
+		loginAttempts[key] = a
 	}
-	a.fails++
-	if a.fails >= loginMaxFails {
-		a.lockedUntil = now.Add(loginLockout)
-		a.fails = 0
-		a.first = now
-		log.Printf("Login locked for %s for %s after repeated failures", ip, loginLockout)
+	if d := a.lockedUntil.Sub(now); d > 0 {
+		return d
+	}
+	a.fails[account]++
+	if a.total() >= l.max {
+		a.lockedUntil = now.Add(l.lockout)
+	}
+	return 0
+}
+
+// attemptBack takes attempts of account back: one that was no guess, or all when it was right.
+func attemptBack(key, account string, l attemptLimit, all bool) {
+	loginAttemptsMu.Lock()
+	defer loginAttemptsMu.Unlock()
+	a := loginAttempts[key]
+	if a == nil {
+		return
+	}
+	if a.fails[account]--; all || a.fails[account] <= 0 {
+		delete(a.fails, account)
+	}
+	if n := a.total(); n == 0 {
+		delete(loginAttempts, key)
+	} else if n < l.max {
+		a.lockedUntil = time.Time{}
+	}
+}
+
+// recordLoginResult counts a failure that belongs to no account, or clears an address.
+func recordLoginResult(ip string, success bool) {
+	if !success {
+		attemptStart(ip, "", addressLimit())
+		return
+	}
+	loginAttemptsMu.Lock()
+	delete(loginAttempts, ip)
+	loginAttemptsMu.Unlock()
+}
+
+// guess is one password or code that somebody enters, counted for the address and for the
+// account (for a name without an account: for the name). Use it like this:
+//
+//	g, refused := startGuess(r, name, u)
+//	if refused != "" { 429 }
+//	defer g.end()            // without right or wrong it was no guess and is taken back
+//	... g.wrong(reason) or g.right()
+type guess struct {
+	r       *http.Request
+	u       *userRow
+	ip      string
+	account string
+	lock    string // the lock this attempt put on the account
+	settled bool
+	// a confirmation in a sign-in session (startConfirm):
+	session int
+	counted bool // it is in the count of the account's confirmations
+	ended   bool // it was wrong and the last one allowed: the session was ended
+}
+
+func startGuess(r *http.Request, name string, u *userRow) (*guess, string) {
+	g := &guess{r: r, u: u, ip: clientIP(r), account: strings.ToLower(truncateStr(ldapLoginName(name), 200))}
+	if wait := attemptStart(g.ip, g.account, addressLimit()); wait > 0 {
+		return nil, fmt.Sprintf("Too many failed attempts. Try again in %d s.", int(wait.Seconds())+1)
+	}
+	wait := time.Duration(0)
+	if u == nil {
+		wait = attemptStart(nameKey(g.account), g.account, nameLimit())
+	} else {
+		var err error
+		if wait, g.lock, err = accountAttempt(u.ID); err != nil {
+			log.Printf("sign-in limit: %v", err)
+			return nil, "The database cannot be read. Try again."
+		}
+	}
+	if wait > 0 {
+		return nil, fmt.Sprintf("Account temporarily locked after repeated failed sign-ins. Try again in %d min or ask an administrator.", int(wait.Minutes())+1)
+	}
+	return g, ""
+}
+
+// startConfirm is startGuess for somebody who is signed in and enters the password or a code to
+// confirm an action. It counts for this sign-in session and not for the sign-in page: somebody
+// who guesses there must not keep an administrator from a lockdown, and a session that guesses
+// here ends after login_max_failures wrong tries (wrong). When an account had that many in all of
+// its sessions together, sessions that are newer than the lockout time wait: a way to sign in
+// without the password (a directory) does not give new tries.
+func startConfirm(r *http.Request, u *userRow) (*guess, string) {
+	s, err := lookupSession(r)
+	if err != nil || s.UserID != u.ID {
+		return startGuess(r, u.Username, u)
+	}
+	g := &guess{r: r, u: u, ip: clientIP(r), session: s.ID}
+	refused := func(wait time.Duration) (*guess, string) {
+		return nil, fmt.Sprintf("Too many wrong confirmations. Try again in %d min.", int(wait.Minutes())+1)
+	}
+	if wait := attemptStart(confirmKey(s.ID), "", nameLimit()); wait > 0 {
+		return refused(wait)
+	}
+	wait := attemptStart(confirmUserKey(u.ID), "", nameLimit())
+	if g.counted = wait == 0; !g.counted {
+		var created string
+		db.QueryRow(`SELECT created_at FROM auth_sessions WHERE id=?`, s.ID).Scan(&created)
+		if at, ok := parseTS(created); !ok || time.Since(at) < accountLockout {
+			attemptBack(confirmKey(s.ID), "", nameLimit(), false)
+			return refused(wait)
+		}
+	}
+	return g, ""
+}
+
+func confirmKey(sessionID int) string  { return "confirm:" + strconv.Itoa(sessionID) }
+func confirmUserKey(userID int) string { return "confirm-user:" + strconv.Itoa(userID) }
+
+// confirmBack takes the attempt back; a right one clears the counts.
+func (g *guess) confirmBack(right bool) {
+	attemptBack(confirmKey(g.session), "", nameLimit(), right)
+	if g.counted {
+		attemptBack(confirmUserKey(g.u.ID), "", nameLimit(), right)
+	}
+}
+
+func nameKey(name string) string { return "name:" + name }
+
+// accountAttempt counts one attempt on an account in a single statement. With the last allowed
+// one it locks the account; the caller lifts that lock again when the password was right.
+func accountAttempt(userID int) (wait time.Duration, lock string, err error) {
+	now := time.Now().UTC()
+	lock = now.Add(accountLockout).Format(time.RFC3339)
+	limit := settingInt("login_max_failures")
+	res, err := db.Exec(`UPDATE users SET locked_until=CASE WHEN failed_logins+1>=? THEN ? ELSE '' END, failed_logins=CASE WHEN failed_logins+1>=? THEN 0 ELSE failed_logins+1 END
+		WHERE id=? AND COALESCE(locked_until,'')<=?`, limit, lock, limit, userID, now.Format(time.RFC3339))
+	if err != nil {
+		return 0, "", err
+	}
+	var until string
+	if err := db.QueryRow(`SELECT COALESCE(locked_until,'') FROM users WHERE id=?`, userID).Scan(&until); err != nil {
+		return 0, "", err
+	}
+	if n, err := res.RowsAffected(); err != nil || n == 1 {
+		if until != lock {
+			lock = ""
+		}
+		return 0, lock, err
+	}
+	t, _ := parseTS(until)
+	return max(time.Until(t), time.Second), "", nil
+}
+
+func (g *guess) wrong(reason string) {
+	g.settled = true
+	if g.session > 0 {
+		if last, _ := loginBlocked(confirmKey(g.session)); last {
+			g.ended = true
+			endSignIns("Too many wrong confirmations", `DELETE FROM auth_sessions WHERE id=? RETURNING id`, g.session)
+			auditLogAs(g.r, g.u.ID, g.u.Username, "auth.confirm_signed_out", "", map[string]string{"reason": reason})
+		}
+		return
+	}
+	if blocked, _ := loginBlocked(g.ip); blocked {
+		log.Printf("Login locked for %s for %s after repeated failures", logSafe(g.ip), loginLockout) // #nosec G706 -- logSafe removes line breaks
+	}
+	uid, name, locked := 0, g.account, g.lock != ""
+	if g.u != nil {
+		uid, name = g.u.ID, g.u.Username
+	} else {
+		locked, _ = loginBlocked(nameKey(g.account))
+	}
+	if locked {
+		auditLogAs(g.r, uid, name, "auth.account_locked", "", map[string]string{"minutes": "15", "reason": reason})
+	}
+}
+
+func (g *guess) right() {
+	g.settled = true
+	if g.session > 0 {
+		g.confirmBack(true)
+		return
+	}
+	attemptBack(g.ip, g.account, addressLimit(), true)
+	if g.u == nil {
+		attemptBack(nameKey(g.account), g.account, nameLimit(), true)
+		return
+	}
+	db.Exec(`UPDATE users SET failed_logins=0, locked_until='' WHERE id=?`, g.u.ID)
+}
+
+func (g *guess) end() {
+	if g.settled {
+		return
+	}
+	g.settled = true
+	if g.session > 0 {
+		g.confirmBack(false)
+		return
+	}
+	attemptBack(g.ip, g.account, addressLimit(), false)
+	switch {
+	case g.u == nil:
+		attemptBack(nameKey(g.account), g.account, nameLimit(), false)
+	case g.lock != "":
+		db.Exec(`UPDATE users SET failed_logins=?, locked_until='' WHERE id=? AND locked_until=?`, settingInt("login_max_failures")-1, g.u.ID, g.lock)
+	default:
+		db.Exec(`UPDATE users SET failed_logins=failed_logins-1 WHERE id=? AND failed_logins>0`, g.u.ID)
 	}
 }
 
@@ -485,6 +714,24 @@ func updateFolder(w http.ResponseWriter, r *http.Request, userID, id int) {
 		jsonError(w, err.Error(), 400)
 		return
 	}
+	routeChanged := !intPtrEq(f.JumpID, cur.JumpID) || !intPtrEq(f.ProxyID, cur.ProxyID)
+	var inheriting []int
+	if routeChanged {
+		if rows, err := db.Query(`SELECT id FROM connections WHERE folder_id=? AND user_id=? AND (jump_conn_id IS NULL OR proxy_id IS NULL)`, id, userID); err == nil {
+			for rows.Next() {
+				var cid int
+				rows.Scan(&cid)
+				inheriting = append(inheriting, cid)
+			}
+			rows.Close()
+		}
+	}
+	if !jitGuarded(w, r, userID, func(ix *jitIndex) { ix.moveFolder(id, f.ParentID) }) {
+		return
+	}
+	if movedPasswords(userID, inheriting, func(c *Connection) { resolveRouteDefaults(c, f.JumpID, f.ProxyID) }) && !confirmSavedSecretMove(w, r) {
+		return
+	}
 	if _, err := db.Exec(`UPDATE folders SET name=?, parent_id=?, jump_conn_id=?, proxy_id=? WHERE id=? AND user_id=?`, f.Name, f.ParentID, f.JumpID, f.ProxyID, id, userID); err != nil {
 		jsonError(w, err.Error(), 500)
 		return
@@ -498,17 +745,7 @@ func updateFolder(w http.ResponseWriter, r *http.Request, userID, id int) {
 	if !intPtrEq(f.ParentID, cur.ParentID) {
 		changed = append(changed, "parent")
 	}
-	routeChanged := !intPtrEq(f.JumpID, cur.JumpID) || !intPtrEq(f.ProxyID, cur.ProxyID)
-	var inheriting []int
 	if routeChanged {
-		if rows, err := db.Query(`SELECT id FROM connections WHERE folder_id=? AND user_id=? AND (jump_conn_id IS NULL OR proxy_id IS NULL)`, id, userID); err == nil {
-			for rows.Next() {
-				var cid int
-				rows.Scan(&cid)
-				inheriting = append(inheriting, cid)
-			}
-			rows.Close()
-		}
 		// The connections that inherit the new defaults must still have a valid route.
 		if err := validateRoutesOf(userID, inheriting); err != nil {
 			db.Exec(`UPDATE folders SET name=?, parent_id=?, jump_conn_id=?, proxy_id=? WHERE id=? AND user_id=?`, cur.Name, cur.ParentID, cur.JumpID, cur.ProxyID, id, userID)

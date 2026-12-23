@@ -10,7 +10,7 @@ open: admin:audit
 admin: true
 ---
 ## Revizijski zapis
-**Admin → Revizijski zapis:** prijave, promjene računa i pravila, veze, dijeljenja, terminalske sesije, prijenosi i izmjene datoteka, AI radnje, pitanja AI pomoći. Filtrirajte po tekstu, događaju, korisniku i datumu; **CSV izvoz**; **Provjeri integritet** provjerava lanac hasheva (unosi se ne mogu mijenjati ni brisati prije isteka vremena čuvanja).
+**Admin → Revizijski zapis:** prijave, promjene računa i pravila, veze, dijeljenja, terminalske sesije, prijenosi i izmjene datoteka, AI radnje, pitanja AI pomoći. Filtrirajte po tekstu, događaju, korisniku i datumu; **CSV izvoz**; **Provjeri integritet** provjerava lanac hasheva (unosi se ne mogu mijenjati ni brisati prije isteka vremena čuvanja) i nedostaju li unosi na početku ili kraju. Praznina šalje upozorenje.
 
 ## Sesije i snimke
 **Admin → Sesije i snimke:** svaka terminalska sesija i sesija radne površine, s reprodukcijom. Korisnici vide svoje u *Postavke → Povijest sesija*. **Admin → Izmjene datoteka** pokazuje svaku promijenjenu datoteku s diffom.
@@ -19,6 +19,6 @@ admin: true
 **Admin → Sigurnost → Izvoz u SIEM:** syslog, HTTP (Splunk HEC, Elastic i drugi) s *Testom*. **Sigurnosna upozorenja** obavještavaju administratore o valovima neuspjelih prijava, novim administratorima, lockdownu i slično.
 
 ## Kad nešto nije u redu
-- **Zaustavi korisnika:** odjavljuje osobu svugdje, završava njezine terminale, tunele i AI sesije i onemogućava račun.
+- **Zaustavi korisnika:** odjavljuje osobu svugdje, završava njezine terminale, prijenose, tunele i AI sesije, pauzira njezina dijeljenja i onemogućava račun.
 - **Lockdown:** prijaviti se mogu samo break-glass administratori, AI staje, a dijeljenja se pauziraju (`wrm -lockdown on` radi i sa servera). Što napraviti nakon toga i popis svih spremljenih tajni: *Nakon incidenta*.
 - **AI prekidač za isključivanje:** *Admin → AI asistent*.

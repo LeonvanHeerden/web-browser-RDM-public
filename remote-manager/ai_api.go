@@ -119,22 +119,18 @@ func aiConfigHandler(w http.ResponseWriter, r *http.Request, userID int) {
 
 // aiConnAccess checks that the user may use a connection for the assistant: own
 // connections, or shared ones with a role that allows terminals.
-func aiConnAccess(r *http.Request, userID, connID int) (int, int, string) {
+func aiConnAccess(r *http.Request, userID, connID int) (liveAccess, int, string) {
 	acc, code, msg := authorizeConnection(r, connID, PermTerminal)
 	if acc == nil {
-		return 0, code, msg
+		return liveAccess{}, code, msg
 	}
 	if acc.UserID != userID || userID <= 0 {
-		return 0, 403, "Sign in to use the AI assistant"
+		return liveAccess{}, 403, "Sign in to use the AI assistant"
 	}
-	shareID := 0
-	if acc.Share != nil {
-		shareID = acc.Share.Share.ID
-		if !roleCan(acc.Share.Role, PermFilesWrite) {
-			return 0, 403, "Your role in this share does not allow the AI assistant"
-		}
+	if acc.Share != nil && !roleCan(acc.Share.Role, PermFilesWrite) {
+		return liveAccess{}, 403, "Your role in this share does not allow the AI assistant"
 	}
-	return shareID, 0, ""
+	return acc.live(connID, PermFilesWrite), 0, ""
 }
 
 func aiConnectionHandler(w http.ResponseWriter, r *http.Request, userID, connID int) {
@@ -435,20 +431,16 @@ func aiStartHandler(w http.ResponseWriter, r *http.Request, userID int) {
 	if in.ProviderID == 0 && transport != "opencode" {
 		in.ProviderID = aiDefaultProviderFor(userID)
 	}
-	shareID, code, msg := aiConnAccess(r, userID, in.ConnID)
+	access, code, msg := aiConnAccess(r, userID, in.ConnID)
 	if code != 0 {
 		jsonError(w, msg, code)
 		return
 	}
-	if shareID > 0 {
+	if access.ShareID > 0 {
 		in.ShareNotes = false // notes belong to the owner of the connection
 	}
-	authSessionID := 0
-	if as, err := lookupSession(r); err == nil {
-		authSessionID = as.ID
-	}
-	s, err := aiStart(aiStartParams{UserID: userID, Username: usernameOf(userID), ConnID: in.ConnID, ShareID: shareID, ProviderID: in.ProviderID,
-		Model: in.Model, Mode: in.Mode, Auto: in.Auto, ConfirmAut: in.ConfirmAuto, ShareNotes: in.ShareNotes, Transport: transport, Request: r, AuthSessionID: authSessionID, Agent: in.Agent,
+	s, err := aiStart(aiStartParams{UserID: userID, Username: usernameOf(userID), ConnID: in.ConnID, Access: access, ProviderID: in.ProviderID,
+		Model: in.Model, Mode: in.Mode, Auto: in.Auto, ConfirmAut: in.ConfirmAuto, ShareNotes: in.ShareNotes, Transport: transport, Request: r, Agent: in.Agent,
 		Purpose: in.Purpose, FilePath: in.FilePath, ResumeFrom: in.ResumeFrom, Plan: in.Plan})
 	if err != nil {
 		auditLog(r, userID, "ai.session_refused", "", map[string]interface{}{"conn_id": in.ConnID, "reason": err.Error()})
@@ -474,6 +466,8 @@ func aiEventsSSE(w http.ResponseWriter, r *http.Request, s *aiSession) {
 		jsonError(w, "Streaming is not supported", 500)
 		return
 	}
+	r, done := signInStream(r, s.UserID)
+	defer done()
 	since, _ := strconv.ParseInt(r.URL.Query().Get("since"), 10, 64)
 	if v := r.Header.Get("Last-Event-ID"); v != "" {
 		since, _ = strconv.ParseInt(v, 10, 64)
@@ -669,6 +663,10 @@ func apiAdminAIHandler(w http.ResponseWriter, r *http.Request) {
 				jsonError(w, "Bad JSON", 400)
 				return
 			}
+			// Turning the AI off for a user is never held up.
+			if (in.Profile != nil || !in.Blocked) && !requireStepUp(w, r, "ai_user") {
+				return
+			}
 			if in.Profile != nil {
 				// "" = the default profile (ai_profile_default)
 				p := strings.TrimSpace(*in.Profile)
@@ -690,7 +688,7 @@ func apiAdminAIHandler(w http.ResponseWriter, r *http.Request) {
 			hub.sendTo(uid, []byte(`{"type":"ai_policy_changed"}`))
 			n := 0
 			if in.Blocked {
-				n = aiKillWhere(func(s *aiSession) bool { return s.UserID == uid }, adminID, "the AI assistant was turned off for the user (kill switch)")
+				n = aiEndForUser(uid, adminID, "the AI assistant was turned off for the user (kill switch)")
 			}
 			auditLog(r, adminID, "ai.user_blocked", usernameOf(uid), map[string]interface{}{"user_id": uid, "blocked": in.Blocked, "ended": n})
 			jsonOK(w, map[string]interface{}{"ok": true, "ended": n})

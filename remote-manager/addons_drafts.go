@@ -277,7 +277,7 @@ func addonDraftSave(ctx context.Context, id string, files map[string]string, mer
 	if m.ID != id {
 		return nil, fmt.Errorf("addon.json declares the id %q, not %q", m.ID, id)
 	}
-	old := final + ".old"
+	old := addonScratchDir(final)
 	os.RemoveAll(old)
 	if _, err := os.Stat(final); err == nil {
 		if err := os.Rename(final, old); err != nil {

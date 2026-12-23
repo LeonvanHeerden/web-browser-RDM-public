@@ -201,10 +201,7 @@ func sshHandler(w http.ResponseWriter, r *http.Request) {
 
 	// Register the terminal so administrators can see/end it and access can be revoked.
 	actorID, actorName := acc.actor()
-	ts := &termSession{ID: randomToken(9), UserID: actorID, User: actorName, GrantID: acc.GrantID, ConnID: c.ID, ConnName: c.Name, Host: c.Host, IP: clientIP(r), Started: time.Now()}
-	if acc.Share != nil {
-		ts.ShareID, ts.Share, ts.PKey, ts.Ctx = acc.Share.Share.ID, acc.Share.Share.Name, acc.Share.PKey, acc.Share.Ctx
-	}
+	ts := newTermSession(r, acc, c)
 	var endStatus atomic.Value
 	endStatus.Store("closed")
 	var finalExit *int
@@ -223,12 +220,16 @@ func sshHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	registerTerminal(ts)
 	defer unregisterTerminal(ts.ID)
+	defer func() { ta.end(endStatus.Load().(string), finalExit) }()
+	// The login can take long (jump hosts, a slow server): the access may be gone by now.
+	if !liveAdmit(ts.access, ts.kill) {
+		return
+	}
 	// Tunnels of this connection that start "on connect" run while a terminal is open.
 	if acc.Share == nil && !serial && console == "" {
-		tunnelMgr.holdConn(c.ID, actorID, r)
+		tunnelMgr.holdConn(ts.access, r)
 		defer tunnelMgr.releaseConn(c.ID)
 	}
-	defer func() { ta.end(endStatus.Load().(string), finalExit) }()
 
 	done := make(chan struct{})
 	var doneOnce sync.Once

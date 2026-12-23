@@ -20,17 +20,17 @@ func mediumFakeHost(t *testing.T, goos string, euid int, scripts map[string]stri
 	}
 	bin = t.TempDir()
 	logFile = filepath.Join(t.TempDir(), "calls.log")
+	// programs get no WRM_* variables from WRM: each script sets its own
+	vars := "WRM_TEST_LOG='" + logFile + "'; WRM_TEST_BIN='" + bin + "'\n"
 	for name, body := range scripts {
 		p := filepath.Join(bin, name)
-		writeFile(t, p, "#!/bin/sh\necho \""+name+" $*\" >> \"$WRM_TEST_LOG\"\n"+body+"\n")
+		writeFile(t, p, "#!/bin/sh\n"+vars+"echo \""+name+" $*\" >> \"$WRM_TEST_LOG\"\n"+body+"\n")
 		os.Chmod(p, 0o700)
 	}
 	if env, err := filepathLookReal("env"); err == nil {
 		os.Symlink(env, filepath.Join(bin, "env"))
 	}
 	t.Setenv("PATH", bin)
-	t.Setenv("WRM_TEST_LOG", logFile)
-	t.Setenv("WRM_TEST_BIN", bin)
 	t.Setenv("WRM_MEDIUM_DOCKER", "")
 	t.Setenv("WRM_MEDIUM_RUNTIME", "docker")
 	t.Setenv("INVOCATION_ID", "")
@@ -58,7 +58,7 @@ func filepathLookReal(name string) (string, error) {
 }
 
 // the docker stand-in an installer writes: it answers like a Linux engine
-const mediumFakeDockerInstall = `printf '#!/bin/sh\necho "docker $*" >> "$WRM_TEST_LOG"\n[ "$1" = version ] && echo linux\nexit 0\n' > "$WRM_TEST_BIN/docker"; /bin/chmod 700 "$WRM_TEST_BIN/docker"`
+const mediumFakeDockerInstall = `printf '#!/bin/sh\necho "docker $*" >> "'"$WRM_TEST_LOG"'"\n[ "$1" = version ] && echo linux\nexit 0\n' > "$WRM_TEST_BIN/docker"; /bin/chmod 700 "$WRM_TEST_BIN/docker"`
 
 func mediumCalls(t *testing.T, logFile string) string {
 	b, _ := os.ReadFile(logFile)
@@ -194,8 +194,8 @@ func TestV1266WindowsDesktop(t *testing.T) {
 	t.Setenv("DB_PATH", filepath.Join(t.TempDir(), "medium.db"))
 	srv := newTestServer(t)
 	admin := newTestUser(t, srv, "dk-win", true)
-	_, calls := mediumFakeHost(t, "windows", -1, map[string]string{
-		"powershell.exe": `case "$*" in *Get-AuthenticodeSignature*) [ -n "$WRM_TEST_BADSIG" ] && { echo NotSigned; exit 1; }; echo Valid; echo "CN=Docker Inc, O=Docker Inc, C=US";; *--accept-license*) echo "installer exit code 0"; ` + mediumFakeDockerInstall + `;; esac; exit 0`,
+	bin, calls := mediumFakeHost(t, "windows", -1, map[string]string{
+		"powershell.exe": `case "$*" in *Get-AuthenticodeSignature*) [ -e "$WRM_TEST_BIN/badsig" ] && { echo NotSigned; exit 1; }; echo Valid; echo "CN=Docker Inc, O=Docker Inc, C=US";; *--accept-license*) echo "installer exit code 0"; ` + mediumFakeDockerInstall + `;; esac; exit 0`,
 	})
 	downloads := mediumFakeDownloads(t)
 	var st mediumStatus
@@ -207,7 +207,7 @@ func TestV1266WindowsDesktop(t *testing.T) {
 	if code := admin.jsonDo("POST", "/api/git/medium/docker", map[string]bool{"accept": true}, &v); code != 400 || !strings.Contains(v["error"].(string), "licence") {
 		t.Fatalf("without the licence: %d %v", code, v)
 	}
-	t.Setenv("WRM_TEST_BADSIG", "1")
+	writeFile(t, filepath.Join(bin, "badsig"), "")
 	if code := admin.jsonDo("POST", "/api/git/medium/docker", map[string]bool{"accept": true, "accept_license": true}, nil); code != 202 {
 		t.Fatalf("install: %d", code)
 	}
@@ -215,7 +215,7 @@ func TestV1266WindowsDesktop(t *testing.T) {
 	if !strings.Contains(s.Error, "not signed by Docker Inc") || strings.Contains(mediumCalls(t, calls), "--accept-license") {
 		t.Fatalf("bad signature: %s\n%s", s.Error, mediumCalls(t, calls))
 	}
-	t.Setenv("WRM_TEST_BADSIG", "")
+	os.Remove(filepath.Join(bin, "badsig"))
 	if code := admin.jsonDo("POST", "/api/git/medium/docker", map[string]bool{"accept": true, "accept_license": true}, nil); code != 202 {
 		t.Fatalf("install: %d", code)
 	}

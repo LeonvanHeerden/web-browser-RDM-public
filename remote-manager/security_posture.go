@@ -54,9 +54,9 @@ func securityPosture(r *http.Request) map[string]interface{} {
 	// Plain HTTP on a non-loopback listener, with a one-click self-signed HTTPS fix.
 	tlsVal, tlsStatus := "https", "ok"
 	if !tlsConfigured() {
-		tlsVal = "http"
+		tlsVal = "loopback"
 		if listenerNeedsHTTPS() {
-			tlsStatus = "bad"
+			tlsVal, tlsStatus = "http", "bad"
 		}
 	}
 	checks = append(checks, postureCheck{ID: "https_listener", Kind: "check", Status: tlsStatus, Value: tlsVal})
@@ -164,6 +164,13 @@ func securityPosture(r *http.Request) map[string]interface{} {
 		checks = append(checks, postureCheck{ID: "winrm_insecure", Kind: "check", Status: st, Count: n, Value: strconv.Itoa(domain)})
 	}
 
+	// RDP connections that send the password to whoever answers.
+	rdp := postureCheck{ID: "rdp_any_cert", Kind: "check", Status: "ok", Count: rdpConnectionsUnchecked()}
+	if rdp.Count > 0 {
+		rdp.Status = map[bool]string{true: "warn", false: "info"}[li >= levelIndex("business")]
+	}
+	checks = append(checks, rdp)
+
 	// Just-in-time access: on Business and Enterprise production-tagged connections should
 	// be covered by an access rule (plan A1).
 	if strict {
@@ -255,6 +262,9 @@ func securityPosture(r *http.Request) map[string]interface{} {
 		checks = append(checks, postureCheck{ID: "trusted_proxies", Kind: "check", Status: st, Count: len(trustedProxyNets)})
 	}
 
+	if c, ok := signInTimeCheck(li); ok {
+		checks = append(checks, c)
+	}
 	// Device trust through the identity provider (plan A4): see deviceTrustCheck.
 	if c, ok := deviceTrustCheck(li); ok {
 		checks = append(checks, c)
@@ -319,6 +329,9 @@ func encryptionKeyPosture(li int) postureCheck {
 		if systemServiceActive() {
 			c.Value, c.Status = "environment_file", onServer
 		}
+		if weakEnvironmentKey(k) {
+			c.Value, c.Status = "weak", "warn"
+		}
 	case os.Getenv("ENCRYPTION_KEY_FILE") != "" && k.Path == os.Getenv("ENCRYPTION_KEY_FILE"):
 		c.Value, c.Status = "separate", onServer
 	default:
@@ -328,18 +341,47 @@ func encryptionKeyPosture(li int) postureCheck {
 	return c
 }
 
+// signInTimeCheck reports whether a confirmation through the directory proves a new sign-in: the
+// provider sends auth_time and WRM insists on it. Count is the number of providers the value is about.
+func signInTimeCheck(li int) (postureCheck, bool) {
+	enabled := oidcProviders(true)
+	missing, accepted, unknown := 0, 0, 0
+	for _, p := range enabled {
+		switch {
+		case p.AcceptNoAuthTime:
+			accepted++
+		case p.AuthTimeSeen == "no":
+			missing++
+		case p.AuthTimeSeen == "":
+			unknown++
+		}
+	}
+	c := postureCheck{ID: "sign_in_time", Kind: "check", Status: "ok", Value: "sent"}
+	switch {
+	case missing > 0: // confirmations are refused
+		c.Value, c.Count, c.Status = "missing", missing, "warn"
+	case accepted > 0:
+		c.Value, c.Count, c.Status = "accepted", accepted, map[bool]string{true: "warn", false: "info"}[li > 0]
+	case unknown > 0:
+		c.Value, c.Count, c.Status = "unknown", unknown, "info"
+	}
+	return c, len(enabled) > 0
+}
+
 // deviceTrustCheck reports whether directory sign-in can limit WRM to managed devices.
 // WRM does not check devices itself. A provider counts when its token must carry one of the
 // listed authentication context values (RequireContext): its policy for that context can then
 // demand a compliant device. Asking for the context is not enough, because the request goes
 // through the user's browser. An access proxy counts when WRM accepts requests from it only
 // (access_mode=proxy); whether that proxy checks devices is outside WRM's sight.
-// The check is left out while no OIDC provider is enabled. Missing device trust is a hint on
+// A provider covers only its own sign-ins: passwords of WRM accounts and of LDAP directories
+// work from any device, so with one of them open the check says "bypass".
+// The check is left out on Home without directory sign-in. Missing device trust is a hint on
 // Home and Business and a warning on Enterprise; Count is the number of enabled providers
 // without the requirement.
 func deviceTrustCheck(li int) (postureCheck, bool) {
-	enabled := oidcProviders(true)
-	if len(enabled) == 0 {
+	enabled, passwords := oidcProviders(true), ldapAnyEnabled() || !localLoginLimited()
+	if len(enabled) == 0 && !ldapAnyEnabled() && li < levelIndex("business") {
 		return postureCheck{}, false
 	}
 	without := 0
@@ -348,13 +390,20 @@ func deviceTrustCheck(li int) (postureCheck, bool) {
 			without++
 		}
 	}
-	c := postureCheck{ID: "device_trust", Kind: "check", Status: "ok", Value: "idp", Count: without}
+	c := postureCheck{ID: "device_trust", Kind: "check", Status: "ok", Count: without}
 	switch {
-	case without == 0:
 	case accessMode() == accessModeProxy && trustedProxyErr == nil && len(trustedProxyNets) > 0:
-		c.Value = "proxy"
-	default:
+		c.Value = "proxy" // covers every way to sign in
+	case len(enabled) == 0:
+		c.Value = "none"
+	case without > 0:
 		c.Value = "missing"
+	case passwords:
+		c.Value = "bypass"
+	default:
+		c.Value = "idp"
+	}
+	if c.Value != "proxy" && c.Value != "idp" {
 		c.Status = "info"
 		if li >= levelIndex("enterprise") {
 			c.Status = "warn"

@@ -208,19 +208,38 @@ func cliDoReset(u *userRow, reset2FA bool) error {
 	if err != nil {
 		return err
 	}
-	db.Exec(`UPDATE users SET password_hash=?, must_change_password=1, failed_logins=0, locked_until='', disabled=0 WHERE id=?`, hash, u.ID)
+	second := ""
 	if reset2FA {
-		db.Exec(`UPDATE users SET totp_secret='', totp_enabled=0, totp_pending='', recovery_codes='' WHERE id=?`, u.ID)
+		second = `, totp_secret='', totp_enabled=0, totp_pending='', recovery_codes=''`
 	}
-	revokeUserSessions(u.ID, 0)
+	if _, err := changeSignIn(u.ID, 0, `UPDATE users SET password_hash=?, must_change_password=1, failed_logins=0, locked_until='', password_changed_at=?`+second+` WHERE id=?`, hash, nowRFC(), u.ID); err != nil {
+		return err
+	}
+	// A disabled account stays disabled: somebody may have stopped this user. Only an
+	// administrator is enabled again when no other one is left who could do it.
+	disabled := ""
+	if u.Disabled {
+		disabled = "The account is disabled and stays so. An administrator can enable it in Admin → Users."
+		res, err := db.Exec(`UPDATE users SET disabled=0 WHERE id=? AND is_admin=1 AND NOT EXISTS (SELECT 1 FROM users WHERE is_admin=1 AND disabled=0)`, u.ID)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n == 1 {
+			disabled = "The account was disabled. It is enabled again because WRM has no other active administrator."
+		}
+	}
+	mailDropPending(u.ID)
 	db.Exec(`UPDATE mcp_tokens SET revoked_at=?, revoked_by='WRM', revoke_reason=? WHERE user_id=? AND revoked_at=''`, nowRFC(), "password reset on the server", u.ID)
-	auditLogAs(nil, 0, "cli", "admin.user_password_reset", u.Username, map[string]interface{}{"cli": true, "reset_2fa": reset2FA, "mode": cliResetMode()})
+	auditLogAs(nil, 0, "cli", "admin.user_password_reset", u.Username, map[string]interface{}{"cli": true, "reset_2fa": reset2FA, "mode": cliResetMode(), "disabled": u.Disabled})
 	alerted := cliResetAlert(u.Username, reset2FA)
 	// tell the user too; WRM may be stopped, so try to deliver at once
 	if id := mailSecurityNotice(u.ID, "password_reset", "Your WRM password was reset on the server with wrm -reset-password", "Tvoja WRM lozinka resetirana je na poslužitelju naredbom wrm -reset-password", ""); id > 0 {
 		mailDeliverDue(id)
 	}
 	fmt.Printf("New temporary password for %s: %s\n(The user must change it after signing in.)\n", u.Username, pw)
+	if disabled != "" {
+		fmt.Println(disabled)
+	}
 	if alerted {
 		fmt.Println("Every administrator was told about this reset (security alert).")
 	}

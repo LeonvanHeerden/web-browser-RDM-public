@@ -476,11 +476,19 @@ func vaultValue(userID int, v gitFieldValue, conn Connection) (string, error) {
 	if err != nil || !credentialAccessible(cr, userID) {
 		return "", fmt.Errorf("credential not found")
 	}
-	if !hostAllowed(cr.Hosts, conn.Host) {
-		return "", fmt.Errorf("the credential %s is not allowed for %s", cr.Name, conn.Name)
+	conn.UserID, conn.CredentialID = userID, &v.CredID // with the route the server is reached through
+	if _, err := credentialFor(conn); err != nil {
+		return "", fmt.Errorf("the credential %s is not allowed for %s: %v", cr.Name, conn.Name, err)
 	}
 	if v.Part == "username" {
 		return cr.Username, nil
+	}
+	// The file can be read on the server, so this shows the password like the vault does.
+	if locked, err := jitLockedBy(userID, jitWhereCredential, cr.ID); err != nil {
+		return "", err
+	} else if len(locked) > 0 {
+		_, err := jitAllows(userID, locked[0], "git")
+		return "", fmt.Errorf("the credential %s: %v", cr.Name, err)
 	}
 	pw := decryptValue(cr.password)
 	if pw == "" {
@@ -766,8 +774,8 @@ func (c itemCtx) dial(connID int, step string) (Connection, *ssh.Client, error) 
 	if err != nil || conn.UserID != c.run.UserID || !isSSHProtocol(conn) {
 		return conn, nil, fmt.Errorf("connection not found")
 	}
-	if _, err := jitAllows(c.run.UserID, conn.ID, "git"); err != nil {
-		return conn, nil, err
+	if why := ownLive(c.run.UserID, conn.ID).refusedNow(); why != "" {
+		return conn, nil, errors.New(why)
 	}
 	c.step(step)
 	cl, err := dialSSH(conn, nil)
@@ -1313,6 +1321,33 @@ func connTags(connID int) []string {
 	var tags string
 	db.QueryRow(`SELECT COALESCE(tags,'') FROM connections WHERE id=?`, connID).Scan(&tags)
 	return parseTags(tags)
+}
+
+// confirmFills asks for the confirmation of every vault password this installation puts into a file.
+func (p *gitProvision) confirmFills(w http.ResponseWriter, r *http.Request, userID int) bool {
+	if p == nil {
+		return true
+	}
+	for _, svc := range p.Services {
+		if svc == nil {
+			continue
+		}
+		for _, f := range svc.Files {
+			for _, v := range f.Values {
+				if v.CredID == 0 || v.Part == "username" {
+					continue
+				}
+				if cr, err := loadCredential(v.CredID); err != nil || !credentialAccessible(cr, userID) {
+					jsonError(w, f.Path+": credential not found", 400)
+					return false
+				}
+				if !confirmSecretFile(w, r, userID, v.CredID) {
+					return false
+				}
+			}
+		}
+	}
+	return true
 }
 
 // createProvisionRun validates an install or transfer request, pins the targets and starts

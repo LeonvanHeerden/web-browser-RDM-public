@@ -10,7 +10,7 @@ open: admin:audit
 admin: true
 ---
 ## Audit log
-**Admin → Audit log:** sign-ins, account and policy changes, connections, shares, terminal sessions, file transfers and edits, AI actions, help AI questions. Filter by text, event, user and date; **CSV export**; **Verify integrity** checks the hash chain (entries cannot be changed or removed before the retention time).
+**Admin → Audit log:** sign-ins, account and policy changes, connections, shares, terminal sessions, file transfers and edits, AI actions, help AI questions. Filter by text, event, user and date; **CSV export**; **Verify integrity** checks the hash chain (entries cannot be changed or removed before the retention time), also whether entries are missing at the start or the end. A gap raises an alert.
 
 ## Sessions and recordings
 **Admin → Sessions & recordings:** every terminal and desktop session, with replay. Users see their own in *Settings → Session history*. **Admin → File edits** shows every changed file with its diff.
@@ -19,6 +19,6 @@ admin: true
 **Admin → Security → SIEM export:** syslog, HTTP (Splunk HEC, Elastic and others) with *Test*. **Security alerts** notify administrators about failed sign-in waves, new administrators, lockdown and similar.
 
 ## When something is wrong
-- **Stop user:** signs a person out everywhere, ends their terminals, tunnels and AI sessions and disables the account.
+- **Stop user:** signs a person out everywhere, ends their terminals, transfers, tunnels and AI sessions, pauses their shares and disables the account.
 - **Lockdown:** only break-glass administrators can sign in, AI stops and shares pause (`wrm -lockdown on` works from the server too). What to do next, and the list of every stored secret: *After an incident*.
 - **AI kill switch:** *Admin → AI assistant*.

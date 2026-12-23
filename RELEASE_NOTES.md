@@ -1,16 +1,49 @@
-## Web Remote Manager PRO v14.53.0 - what to do after an incident, and the list of every stored secret
+## Web Remote Manager PRO v14.54.0 - fixes from two security audits of the whole code
 
-### Added
+### Why update
+
+Two audits went through the whole code, and two reviews went through the fixes. This version closes everything they found that could give somebody more than they should have. Please update soon if several people use your WRM, if you use just-in-time access or shared credentials, or if the AI assistant works on your servers.
+
+### Security
+
+- **Stopping somebody stops everything.** When you stop a user, reset a password or take back a share, every terminal, desktop, transfer, tunnel and AI session of that access ends at once. Guest links of a stopped user pause.
+- **Access rules protect the server itself.** Another connection to the same server, a copy, its management controller or a way through its jump host needs the same approval.
+- **Saved passwords stay with their address.** When you change the host, port or route of a connection, WRM asks for your WRM password once. Shared credentials reach only the servers on their list, including every jump host and proxy on the way.
+- **Read-only AI is stricter.** It runs only commands and options WRM knows to be reading, on Windows servers too; anything else asks you.
+- **Remote desktop checks who it talks to.** New RDP connections remember the server's certificate and warn when it changes, like SSH does. guacd 1.6.0 closes a known vulnerability.
+- **The audit log notices missing entries,** also when the newest ones were removed.
+
+### Fixed
+
+- **Files are safe when something goes wrong.** Deleting a link leaves the folder alone, and an interrupted copy or upload keeps the old file.
+- **Upload a configuration file and the container sees it.** Up to 16 MB WRM changes the content and keeps the file.
+- **Share members can start tunnels** when you allow it on the share, and **addon panels** load their own style sheets, scripts and pictures.
+
+### After the update
+
+- **Docker Compose:** take the new `docker-compose.yml`, then run `docker compose pull && docker compose up -d` to get guacd 1.6.0. On Linux with WRM's own container run `wrm -setup-guacd`.
+- **Sign-in through Microsoft Entra ID or another directory:** the Security page may show that the provider does not say when a user signed in. The help article *Directory sign-in* shows how to turn that on.
+- **AI on servers asks more often** in read-only and automatic mode. Commands on your allow list still run.
+
+### Upgrade
+
+Use WRM's update action or replace the executable/container with the matching [v14.54.0](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.54.0) download. The database gets four new columns; a previous version still starts on it. See [UPGRADING](docs/UPGRADING.md) for every change in behaviour.
+
+[Full changelog](CHANGELOG.md)
+
+## Included from v14.53.0 - what to do after an incident, and the list of every stored secret
+
+#### Added
 
 - **Rotation list:** when the WRM server may be compromised, every secret it stored has to be replaced. The list names each one, its owner, where it is valid, which connections use it and how to replace it. It never contains the values. Download it as CSV or JSON under **Admin → Security → Lockdown**, or run `wrm -rotation-list` on the server.
 - **After an incident:** a step-by-step guide in the app (English and Croatian), linked from the lockdown. The complete runbook with commands is in [Disaster recovery](docs/DISASTER-RECOVERY.md).
 - **Warm standby:** the same document explains how to keep a second server ready and how to switch to it.
 
-### Fixed
+#### Fixed
 
 - **False tampering alarm:** `wrm -lockdown` on the server now signs its audit entry with the key of the installation, and the entries older versions wrote wrongly are recognised, so *Verify integrity* no longer reports a change nobody made.
 
-### Upgrade
+#### Upgrade
 
 Use WRM's update action or replace the executable/container with the matching [v14.53.0](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.53.0) download. No settings or database changes. See [UPGRADING](docs/UPGRADING.md).
 

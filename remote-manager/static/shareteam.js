@@ -201,12 +201,12 @@ async function shareTeamTunnels(token) {
   try { data = await stFetch(token, '/tunnels'); } catch (e) { showToast(e.message, 'error'); return; }
   const tok = esc(JSON.stringify(token));
   const rows = (data.tunnels || []).map(x => {
-    const on = x.state && x.state !== 'stopped';
+    const on = x.state && !['stopped', 'waiting'].includes(x.state);
     const bind = x.kind === 'remote' ? '' : esc((x.bind_host || '127.0.0.1') + ':' + (x.bind_port || ''));
     return `<tr><td>${esc(x.name || x.key)}<div class="sub">${esc(x.conn_name || '')}</div></td>
       <td>${bind} → ${esc((x.target_host || '') + ':' + (x.target_port || ''))}</td>
       <td>${esc(on ? t('st_running') : t('st_stopped'))}</td>
-      <td>${data.allowed ? `<button class="btn-sec" onclick="shareTeamTunnelAction(${tok}, ${esc(JSON.stringify(x.key))}, '${on ? 'stop' : 'start'}')">${esc(on ? t('st_stop') : t('st_start'))}</button>` : ''}</td></tr>`;
+      <td>${data.allowed ? `<button class="btn-sec" onclick="shareTeamTunnelAction(${tok}, ${esc(JSON.stringify(x.key))}, ${jsq(on ? 'stop' : 'start')})">${esc(on ? t('st_stop') : t('st_start'))}</button>` : ''}</td></tr>`;
   }).join('');
   const m = stModal('st-tun-modal', `<h3>${esc(t('st_tunnels_of'))} · ${esc((stGroup(token).share || {}).name || '')}</h3>
     ${data.allowed ? '' : `<p style="color:var(--yellow);">${esc(t('st_tunnels_denied'))}</p>`}

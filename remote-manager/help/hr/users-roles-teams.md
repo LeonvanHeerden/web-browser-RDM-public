@@ -13,7 +13,7 @@ admin: true
 
 ## Računi
 - **Novi korisnik:** ime, uloga, neobavezni e-mail (poveznica za aktivaciju kad je pošta postavljena) ili privremena lozinka koja se mora promijeniti pri prvoj prijavi.
-- **⋯** na korisniku: promjena uloge, reset lozinke ili 2FA, odjava svugdje, otključavanje, onemogućavanje, brisanje (sa svime što korisnik posjeduje ili predano drugom računu).
+- **⋯** na korisniku: promjena uloge, reset lozinke ili 2FA, odjava svugdje, otključavanje, onemogućavanje, brisanje (sa svime što korisnik posjeduje ili predano drugom računu). Reset lozinke ili 2FA završava i sve što korisnik ima otvoreno. Dok je račun onemogućen, njegova su dijeljenja pauzirana.
 - Registracija je zatvorena nakon prvog računa, osim ako je ne otvorite (*Pravila*).
 
 ## Uloge

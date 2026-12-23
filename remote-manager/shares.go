@@ -365,6 +365,10 @@ func resolveShareAccessCtx(share ShareLink, ctx accessCtx) (*ShareAccess, *share
 			a.Role = RoleViewer
 		}
 	}
+	// A share opens its owner's servers with the owner's stored logins: it pauses with the account.
+	if accountStopped(share.OwnerID) {
+		return nil, denied(403, "owner_disabled", "This share is paused: the account of its owner is not active")
+	}
 	// Per-person override set by the owner or a moderator (role change, ban).
 	var override string
 	var banned int
@@ -533,6 +537,10 @@ func (a *connAccess) caActor(sessionID string) *sshCAActor {
 // withConnection attaches the acting user to a connection loaded after authorizeConnection.
 func (a *connAccess) withConnection(c Connection, sessionID string) Connection {
 	c.caActor = a.caActor(sessionID)
+	if c.by == nil {
+		by := a.live(c.ID, "")
+		c.by = &by
+	}
 	return c
 }
 
@@ -1107,8 +1115,9 @@ func apiSharesByIDHandler(w http.ResponseWriter, r *http.Request) {
 		out["unknown_users"] = unknown
 		jsonOK(w, out)
 	case sub == "" && r.Method == http.MethodDelete:
-		closeShareEverywhere(id, "The share was deleted by its owner")
+		// Deleted first: what is still opening finds no share, what is open ends now.
 		db.Exec(`DELETE FROM share_links WHERE id=?`, id)
+		closeShareEverywhere(id, "The share was deleted by its owner")
 		auditLog(r, userID, "share.deleted", s.Name, map[string]int{"share_id": id})
 		jsonOK(w, map[string]bool{"ok": true})
 	case sub == "rotate" && r.Method == http.MethodPost:
@@ -1289,11 +1298,6 @@ func apiShareByTokenHandler(w http.ResponseWriter, r *http.Request) {
 			jsonError(w, "Method not allowed", 405)
 			return
 		}
-		ip := clientIP(r)
-		if blocked, wait := loginBlocked("share:" + ip); blocked {
-			jsonError(w, fmt.Sprintf("Too many wrong passwords. Try again in %d s.", int(wait.Seconds())+1), 429)
-			return
-		}
 		var p struct {
 			Password string `json:"password"`
 		}
@@ -1302,13 +1306,17 @@ func apiShareByTokenHandler(w http.ResponseWriter, r *http.Request) {
 			jsonOK(w, map[string]bool{"ok": true})
 			return
 		}
+		key, id := "share:"+clientIP(r), strconv.Itoa(share.ID)
+		if wait := attemptStart(key, id, addressLimit()); wait > 0 {
+			jsonError(w, fmt.Sprintf("Too many wrong passwords. Try again in %d s.", int(wait.Seconds())+1), 429)
+			return
+		}
 		if !checkPassword(share.PasswordHash, p.Password) {
-			recordLoginResult("share:"+ip, false)
 			auditLogAs(r, 0, "", "share.unlock_failed", share.Name, map[string]int{"share_id": share.ID})
 			jsonError(w, "Invalid password", 401)
 			return
 		}
-		recordLoginResult("share:"+ip, true)
+		attemptBack(key, id, addressLimit(), true)
 		setCookie(w, r, sharePwCookieName(share.ID), sharePwCookieValue(share), 7*86400)
 		jsonOK(w, map[string]bool{"ok": true})
 	case "profile":
@@ -1449,8 +1457,6 @@ func apiAdminSharesHandler(w http.ResponseWriter, r *http.Request) {
 	jsonOK(w, out)
 }
 
-// revalidateShare re-checks everyone who is currently connected through the share (room
-// and terminals) after its settings, members or roles changed.
 // revalidateFolderShares rechecks the owner's folder shares after a folder moved or was
 // deleted: a connection that left a shared subtree loses its shared terminals.
 func revalidateFolderShares(ownerID int) {
@@ -1471,27 +1477,29 @@ func revalidateFolderShares(ownerID int) {
 	}
 }
 
+// revalidateShare re-checks everyone who is currently connected through the share after its
+// settings, members or roles changed: the room gets the new roles, and everything that is no
+// longer allowed ends (terminals, desktops, tunnels, transfers, AI sessions).
 func revalidateShare(shareID int) {
-	share, err := getShareByID(shareID)
-	if err != nil {
-		closeShareEverywhere(shareID, "The share was removed")
-		return
-	}
-	check := func(ctx accessCtx) (*ShareAccess, *shareDenied) { return resolveShareAccessCtx(share, ctx) }
-	killTerminals(func(t *termSession) bool {
-		if t.ShareID != shareID {
-			return false
+	revalidateRoom(shareID)
+	endLive(0, func(l liveAccess) string {
+		if l.ShareID != shareID {
+			return ""
 		}
-		sa, d := check(t.Ctx)
-		return d != nil || !roleCan(sa.Role, PermTerminal) || !shareHasConnection(share, t.ConnID)
-	}, "Your access to this terminal was revoked")
-	revalidateRoom(shareID, check)
+		why, _ := l.refused()
+		return why
+	})
 }
 
 // closeShareEverywhere disconnects everyone using a share (deleted, rotated, owner removed).
 func closeShareEverywhere(shareID int, reason string) {
-	killTerminals(func(t *termSession) bool { return t.ShareID == shareID }, reason)
 	closeRoom(shareID, reason)
+	endLive(0, func(l liveAccess) string {
+		if l.ShareID == shareID {
+			return reason
+		}
+		return ""
+	})
 }
 
 // Owner-scoped recursion makes a shared folder include its nested folders.

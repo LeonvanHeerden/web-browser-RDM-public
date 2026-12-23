@@ -173,7 +173,8 @@ func anyArg(args []string, list ...string) bool {
 }
 
 var aiProtectedWrite = []string{
-	"/etc/shadow*", "/etc/gshadow*", "/etc/passwd*", "/etc/group", "/etc/group-", "/etc/sudoers", "/etc/sudoers.d/**",
+	"/etc/shadow*", "/etc/gshadow*", "/etc/passwd*", "/etc/group", "/etc/group-", "/etc/sudoers", "/etc/sudoers.d", "/etc/sudoers.d/**",
+	"/etc/master.passwd*", "/etc/pwd.db", "/etc/spwd.db", "/usr/local/etc/sudoers", "/usr/local/etc/sudoers.d", "/usr/local/etc/sudoers.d/**",
 	"/etc/security/opasswd", "/boot/**", "/boot", "/efi/**", "/dev/sd*", "/dev/hd*", "/dev/vd*", "/dev/xvd*", "/dev/nvme*",
 	"/dev/mmcblk*", "/dev/disk/**", "/dev/mapper/**", "/dev/md*", "/dev/dm-*", "/dev/loop*", "/dev/mem", "/dev/kmem", "/dev/port",
 	"/proc/sysrq-trigger", "/proc/sys/kernel/sysrq", "**/.ssh/authorized_keys*", "/root/.ssh/**", "/var/log/wtmp", "/var/log/btmp",
@@ -357,7 +358,9 @@ done:
 		(name == "zpool" && len(pos) > 0 && oneOf(pos[0], "destroy", "labelclear")) || (name == "lvremove" || name == "vgremove" || name == "pvremove"):
 		return &aiBlock{Rule: "mkfs", Why: name + " wipes data"}
 	case oneOf(name, "fdisk", "sfdisk", "cfdisk", "parted", "gdisk", "sgdisk", "cgdisk"):
-		if name != "cfdisk" && name != "cgdisk" && (hasOpt(args, "l", "--list", "--print", "--list-free", "--dump", "--show-size") || oneOf("print", args...) || (name == "sgdisk" && hasOpt(args, "p"))) && !hasOpt(args, "", "--delete", "--zap", "--zap-all", "--new", "--write") {
+		// only the ways to list partitions that the read-only table knows: parted runs every
+		// command of its line (print rm 1), sgdisk every option (-p -d 1)
+		if spec := roCommands[name]; spec != nil && newROState().run(spec, shSegment{Words: args}.words()) == "" {
 			return nil
 		}
 		return &aiBlock{Rule: "partition", Why: name + " changes partitions"}
@@ -850,7 +853,7 @@ func aiDestructiveDepth(cmd string, depth int) *aiBlock {
 			}
 		}
 		// a command that changes something must not name a protected file
-		if len(words) > 0 && !classifySegment(shSegment{Words: words}).ReadOnly {
+		if v := classifySegment(shSegment{Words: words}); len(words) > 0 && !v.ReadOnly && !v.Reads {
 			inner, _ := innerCommand(words)
 			if inner == nil {
 				inner = words
@@ -876,6 +879,8 @@ func aiDestructiveDepth(cmd string, depth int) *aiBlock {
 				v := t
 				if i := strings.Index(t, "="); i > 0 {
 					v = t[i+1:]
+				} else if i := strings.Index(t, "/"); i > 1 && t[0] == '-' {
+					v = t[i:] // curl -o/etc/passwd
 				}
 				if isProtectedWrite(v) {
 					return &aiBlock{Rule: "protected_write", Why: name + " on " + v}

@@ -127,6 +127,7 @@ type aiSession struct {
 	Transport     string
 	LinkBase      string // WRM address the MCP client used, for one-click approval links (set once at start)
 	AuthSessionID int    // WRM sign-in session (panel AI); 0 for MCP connections
+	access        liveAccess
 	provider      aiProvider
 	Model         string
 	Mode          string
@@ -145,6 +146,7 @@ type aiSession struct {
 	win        bool // a Windows server reached through WinRM (ai_windows.go)
 	client     *ssh.Client
 	home       string
+	noShell    bool // the server has no /bin/sh (Windows over SSH, a network device)
 	osInfo     string
 	notes      string
 	gatherMu   sync.Mutex // concurrent callers wait until the running gather has finished
@@ -229,7 +231,7 @@ type aiStartParams struct {
 	UserID     int
 	Username   string
 	ConnID     int
-	ShareID    int
+	Access     liveAccess // sign-in session and share it is opened through (empty = the user's own connection, as for MCP)
 	ProviderID int
 	Model      string
 	Mode       string
@@ -238,9 +240,6 @@ type aiStartParams struct {
 	ShareNotes bool
 	Transport  string
 	Request    *http.Request
-	// AuthSessionID: the WRM sign-in session behind a panel AI session (0 for MCP
-	// connections), used to check per-instance addon step-up freshness.
-	AuthSessionID int
 	// MCP (transport "mcp"): no provider; the client's name stands for the model.
 	GrantPolicy string
 	ClientName  string
@@ -277,7 +276,9 @@ func aiStart(p aiStartParams) (*aiSession, error) {
 	if _, jerr := jitCheckReq(p.Request, p.UserID, c.ID, "ai"); jerr != nil {
 		return nil, jerr
 	}
-	aiGrantID := jitActiveGrantID(p.UserID, c.ID)
+	access := p.Access
+	access.UserID, access.ConnID, access.GrantID = p.UserID, c.ID, jitActiveGrantID(p.UserID, c.ID)
+	access = access.withBreakGlass()
 	win, targetOK := aiTargetOK(c)
 	if !targetOK {
 		return nil, fmt.Errorf("the AI assistant works with SSH connections, and with RDP connections that have PowerShell remoting (WinRM) switched on")
@@ -405,8 +406,8 @@ func aiStart(p aiStartParams) (*aiSession, error) {
 		linkBase = mcpBaseURL(p.Request)
 	}
 	s := &aiSession{
-		LinkBase: linkBase, UID: randomToken(12), UserID: p.UserID, Username: p.Username, ConnID: c.ID, GrantID: aiGrantID, ConnName: c.Name, Host: c.Host,
-		ShareID: p.ShareID, Transport: transport, AuthSessionID: p.AuthSessionID, provider: prov, Model: model, Mode: mode, Auto: auto,
+		LinkBase: linkBase, UID: randomToken(12), UserID: p.UserID, Username: p.Username, ConnID: c.ID, GrantID: access.GrantID, ConnName: c.Name, Host: c.Host,
+		ShareID: access.ShareID, Transport: transport, AuthSessionID: access.SessionID, access: access, provider: prov, Model: model, Mode: mode, Auto: auto,
 		ShareNotes: p.ShareNotes && settingBool("ai_share_notes"), Started: time.Now(), lastActive: time.Now(),
 		conn: c, win: win, pending: map[string]*aiApproval{}, notify: make(chan struct{}), TokenID: p.TokenID, Scopes: p.Scopes,
 		Purpose: p.Purpose, FilePath: p.FilePath, ResumedFrom: p.ResumeFrom, Title: prevTitle, titled: prevTitle != "", PlanMode: p.Plan,
@@ -466,6 +467,12 @@ func aiStart(p aiStartParams) (*aiSession, error) {
 		s.emit("history", map[string]interface{}{"from": p.ResumeFrom, "messages": prevShown})
 	}
 	s.emit("session", s.view())
+	// Asked again now that the registry has the session: a withdrawal during the start found
+	// nothing to end.
+	if ok, why := s.userAllowed(); !ok {
+		s.Kill(0, why)
+		return nil, errors.New(why)
+	}
 	return s, nil
 }
 
@@ -749,7 +756,7 @@ func (s *aiSession) sshClient() (*ssh.Client, error) {
 	if err != nil {
 		return nil, fmt.Errorf("the connection is gone")
 	}
-	c.caActor = sshCAActorForAI(s)
+	c.caActor, c.by = sshCAActorForAI(s), &s.access
 	cl, err = dialSSH(c, nil)
 	if err != nil {
 		return nil, fmt.Errorf("SSH login failed: %v", err)
@@ -776,9 +783,18 @@ func (l *lockedBuf) Write(p []byte) (int, error) {
 	return l.buf.Write(p)
 }
 
-// exec runs a command line on the session's SSH connection: stdout and stderr together,
-// the exit code, cancellation by the context (stop / kill) and a time limit.
-func (s *aiSession) exec(ctx context.Context, cmd, stdin string, timeout time.Duration) (string, int, error) {
+// exec runs a script in /bin/sh on the session's SSH connection: stdout and stderr together,
+// the exit code, cancellation by the context (stop / kill) and a time limit. On a Windows
+// server (WinRM) it runs PowerShell.
+func (s *aiSession) exec(ctx context.Context, script, stdin string, timeout time.Duration) (string, int, error) {
+	if !s.win {
+		script = shCommand(script)
+	}
+	return s.execLogin(ctx, script, stdin, timeout)
+}
+
+// execLogin is exec in the login shell of the account.
+func (s *aiSession) execLogin(ctx context.Context, cmd, stdin string, timeout time.Duration) (string, int, error) {
 	if s.win {
 		if stdin != "" {
 			return "", -1, fmt.Errorf("writing files is not available on Windows servers; use run_powershell")
@@ -886,7 +902,12 @@ func (s *aiSession) gatherNow(ctx context.Context) bool {
 // gatherDone reads the WRM-HOME / WRM-USER lines of a gather script.
 func (s *aiSession) gatherDone(out string, err error) bool {
 	info := []string{}
-	if err == nil {
+	if noShell := !s.win && err == nil && !strings.Contains(out, "WRM-HOME "); noShell {
+		s.mu.Lock()
+		s.noShell = true
+		s.mu.Unlock()
+		info = append(info, "no /bin/sh on this server (the fixed read tools do not work); it answered: "+truncateStr(strings.TrimSpace(out), 200))
+	} else if err == nil {
 		for _, l := range strings.Split(out, "\n") {
 			l = strings.TrimSpace(l)
 			switch {
@@ -904,6 +925,13 @@ func (s *aiSession) gatherDone(out string, err error) bool {
 		info = append(info, "unknown (the server could not be reached: "+truncateStr(err.Error(), 200)+")")
 	}
 	return s.gatherInfo(info, err)
+}
+
+// withoutShell reports whether the server answered the first look without a POSIX shell.
+func (s *aiSession) withoutShell() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.noShell
 }
 
 func (s *aiSession) gatherInfo(info []string, err error) bool {
@@ -942,7 +970,9 @@ func (s *aiSession) CallTool(ctx context.Context, call aiToolCall) aiToolResult 
 		return fail("The AI session has been stopped.")
 	}
 	if ok, why := s.userAllowed(); !ok {
-		s.Kill(0, why)
+		if still, _ := s.stillAllowed(); !still {
+			s.Kill(0, why)
+		}
 		return fail(why)
 	}
 	s.touch()
@@ -1177,8 +1207,11 @@ func (s *aiSession) CallTool(ctx context.Context, call aiToolCall) aiToolResult 
 // mcpAutoMu serialises changes to an AI connection's automatic-mode budget and window.
 var mcpAutoMu sync.Mutex
 
-// Cross-server blast-radius budget for blocked destructive actions. Repeated attempts in a
-// short window raise an administrator alert and throw the global AI kill switch.
+// Blast-radius budget for blocked destructive actions. Repeated attempts of one user in a short
+// window turn AI off for that user, on every server, and alert the administrators. Only when
+// that happens to several users in aiBlastUsersWindow is something wrong with AI itself (a
+// provider, a shared prompt): then the global kill switch is thrown. One account alone must
+// not be able to switch AI off for everybody.
 // The same command refused on several servers at once (an AI fanning one check out to many
 // connections) counts once: the budget counts distinct blocked commands per user.
 type aiBlastHit struct {
@@ -1192,9 +1225,27 @@ var aiBlast = struct {
 	alerted map[int]time.Time
 }{hits: map[int][]aiBlastHit{}, alerted: map[int]time.Time{}}
 
-const aiBlastLimit = 5
+const (
+	aiBlastLimit = 5
+	aiBlastUsers = 3 // so many users: the kill switch for everybody
+)
 
-var aiBlastWindow = 2 * time.Minute
+var (
+	aiBlastWindow      = 2 * time.Minute
+	aiBlastUsersWindow = 10 * time.Minute
+)
+
+const aiBlockedText = "AI is turned off for your account (by an administrator, or by WRM after repeated blocked commands); an administrator can turn it on again"
+
+// aiEndForUser ends every AI session of a user who may no longer use AI, also those of AI apps,
+// and forgets the approvals kept for later. Every further call of an app is refused.
+func aiEndForUser(userID, by int, reason string) int {
+	mine := func(uid int) bool { return uid == userID }
+	aiLaterForget(mine)
+	n := aiKillWhere(func(s *aiSession) bool { return mine(s.UserID) }, by, reason)
+	hub.sendTo(userID, []byte(`{"type":"ai_policy_changed"}`))
+	return n
+}
 
 func aiBlastDestructiveBlock(userID int, username string, tokenID int64, rule, command string) {
 	if userID <= 0 {
@@ -1220,18 +1271,31 @@ func aiBlastDestructiveBlock(userID int, username string, tokenID int64, rule, c
 	if fire {
 		aiBlast.alerted[userID] = now
 	}
+	users := 0
+	for _, at := range aiBlast.alerted {
+		if now.Sub(at) <= aiBlastUsersWindow {
+			users++
+		}
+	}
 	aiBlast.Unlock()
 	if !fire {
 		return
 	}
-	if _, err := setSetting("ai_kill_switch", "1"); err == nil {
-		aiKillAll(0, "kill switch: repeated blocked destructive AI attempts")
+	db.Exec(`UPDATE users SET ai_blocked=1 WHERE id=?`, userID)
+	ended := aiEndForUser(userID, 0, "WRM turned AI off for the user: repeated blocked commands")
+	auditLogAs(nil, 0, "system", "ai.user_blocked", nonEmpty(username, usernameOf(userID)), map[string]interface{}{"user_id": userID, "blocked": true, "ended": ended, "rule": "destructive_burst"})
+	done, doneHR := "AI was turned off for this user; turn it on again in Admin panel → AI assistant", "AI je isključen za tog korisnika; ponovno ga uključi u Admin panel → AI asistent"
+	if users >= aiBlastUsers {
+		if _, err := setSetting("ai_kill_switch", "1"); err == nil {
+			aiKillAll(0, "kill switch: repeated blocked destructive AI attempts")
+		}
+		done, doneHR = fmt.Sprintf("the %d. user in a short time, so the AI kill switch was turned on for everybody", users), fmt.Sprintf("%d. korisnik u kratkom vremenu, pa je AI prekidač uključen za sve", users)
 	}
 	in := alertInput{Action: "ai.destructive_blocked", Username: nonEmpty(username, usernameOf(userID)), Target: rule,
 		Details: map[string]interface{}{"rule": rule, "attempts": n, "mcp_grant": tokenID}}
 	raiseAlert("ai_destructive_burst", in,
-		"Repeated blocked destructive AI attempts by "+in.Username+" ("+strconv.Itoa(n)+" in "+aiBlastWindow.String()+"): the AI kill switch was turned on",
-		"Ponovljeni blokirani destruktivni AI pokušaji korisnika "+in.Username+" ("+strconv.Itoa(n)+" u "+aiBlastWindow.String()+"): AI prekidač je uključen", true)
+		"Repeated blocked destructive AI attempts by "+in.Username+" ("+strconv.Itoa(n)+" in "+aiBlastWindow.String()+"): "+done,
+		"Ponovljeni blokirani destruktivni AI pokušaji korisnika "+in.Username+" ("+strconv.Itoa(n)+" u "+aiBlastWindow.String()+"): "+doneHR, true)
 }
 
 // persistAutoLimits writes the session's automatic-mode counters back to its AI
@@ -1336,6 +1400,12 @@ func (s *aiSession) run(ctx context.Context, call aiToolCall, pl *aiPlanned) aiT
 				Old: []byte(pl.Old), OldBig: len(pl.Old) > max, New: []byte(pl.NewText), NewBig: len(pl.NewText) > max,
 				OldSize: int64(len(pl.Old)), NewSize: int64(len(pl.NewText))})
 		}
+	} else if pl.Act.Kind == "command" && (pl.Approved || pl.Act.NoShell != "") {
+		// a person decided about the line as it is; it may use what the login shell has
+		out, code, err = s.execLogin(ctx, pl.Script, "", pl.Timeout)
+	} else if pl.Act.Kind == "command" {
+		// what WRM checked runs in the shell it was checked for
+		out, code, err = s.exec(ctx, shPlain(pl.Script), "", pl.Timeout)
 	} else {
 		out, code, err = s.exec(ctx, pl.Script, "", pl.Timeout)
 	}
@@ -1816,7 +1886,7 @@ func aiKillWhere(pred func(*aiSession) bool, by int, reason string) int {
 }
 
 func aiKillAll(by int, reason string) int {
-	aiLaterForgetAll()
+	aiLaterForget(nil)
 	return aiKillWhere(nil, by, reason)
 }
 
@@ -2169,7 +2239,7 @@ func aiJanitorTick(now time.Time) {
 				s.recheckMode()
 			}
 		}
-		if ok, why := s.userAllowed(); !ok {
+		if ok, why := s.stillAllowed(); !ok {
 			s.Kill(0, why)
 		}
 	}

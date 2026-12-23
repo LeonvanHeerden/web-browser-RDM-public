@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"compress/gzip"
 	"context"
@@ -15,6 +16,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"mime"
 	"net"
 	"net/http"
@@ -30,7 +32,6 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
-	"github.com/pkg/sftp"
 	"golang.org/x/crypto/ssh"
 	_ "modernc.org/sqlite"
 )
@@ -39,7 +40,7 @@ import (
 var staticFiles embed.FS
 
 // AppVersion can be overridden at build time with -ldflags "-X main.AppVersion=..."
-var AppVersion = "v14.53.0"
+var AppVersion = "v14.54.0"
 
 const sessionCookieName = "wrm_session"
 
@@ -102,7 +103,9 @@ type Connection struct {
 	// choice: nil = as the folder, -1 = none, > 0 = this one (see applyFolderDefaults).
 	jumpRaw, proxyRaw           *int
 	jumpInherited, proxyInherit bool
-	grantID                     int // just-in-time grant that authorised this request/session (0 = none/not needed)
+	grantID                     int           // just-in-time grant that authorised this request/session (0 = none/not needed)
+	guard                       *requestGuard // the file request it was loaded for (live_access.go)
+	by                          *liveAccess   // whom a login on it is for (acting, live_access.go); nil = its owner
 }
 
 type connView struct {
@@ -413,6 +416,7 @@ func newRouter() http.Handler {
 	mux.HandleFunc("/api/monitoring/", apiMonitoringHandler)
 	mux.HandleFunc("/api/addons", apiAddonsHandler)
 	mux.HandleFunc("/api/addons/", apiAddonsHandler)
+	mux.HandleFunc(addonPanelPath, addonPanelFileHandler)
 	mux.HandleFunc("/api/git", apiGitHandler)
 	mux.HandleFunc("/api/git/", apiGitHandler)
 	mux.HandleFunc("/api/git/medium", apiMediumHandler)
@@ -511,7 +515,7 @@ func main() {
 	restoreFile := flag.String("restore", "", "restore the encrypted backup `FILE` (.wrmbak.age) into -data-dir with -age-identity, after checking it, and exit; stop WRM first")
 	restoreTest := flag.String("restore-test", "", "check that the encrypted backup `FILE` can be restored, in a temporary directory that is deleted afterwards, print a JSON report and exit")
 	ageIdentity := flag.String("age-identity", "", "with -restore or -restore-test: the `FILE` with the age private key made by age-keygen")
-	restoreForce := flag.Bool("force", false, "with -restore: replace an existing database (it is kept next to the new one)")
+	restoreForce := flag.Bool("force", false, "with -restore: replace an existing database (it is kept next to the new one). With -setup-guacd: update the container also when remote desktops are open in it")
 	flag.StringVar(&serviceMode, "service", "", "set by the service definition: systemd, launchd, rcd, rcd-openbsd or windows (not for interactive use)")
 	envFile := flag.String("env-file", "", "read environment variables (KEY=value lines) from `FILE` before starting; variables already set win")
 	workDir := flag.String("workdir", "", "change to `DIR` before starting")
@@ -521,7 +525,7 @@ func main() {
 	mcpTokenFile := flag.String("token-file", "", "with -mcp-stdio: read the token from `FILE`")
 	mcpCA := flag.String("ca-file", "", "with -mcp-stdio: trust the CA or self-signed certificate in `FILE` (PEM) for the WRM server")
 	setupDocker := flag.Bool("setup-docker", false, "Linux, as root: install Docker Engine for Medium, let the WRM account (-service-user, default: the WRM service's user) use it, restart the WRM service and exit")
-	setupGuacd := flag.Bool("setup-guacd", false, "Windows/macOS: start the guacd container for remote desktop in Docker Desktop and exit")
+	setupGuacd := flag.Bool("setup-guacd", false, "Windows/macOS: start the guacd container for remote desktop in Docker Desktop, or update it, and exit")
 	gitlabRelay := flag.Bool("gitlab-relay", false, "run a client GitLab relay on this computer, using the exact -url relay job URL from WRM")
 	gitlabURL := flag.String("gitlab-url", "", "the selected GitLab origin for the client relay")
 	relayKeyFile := flag.String("relay-key-file", "", "read the short-lived WRM relay job key from FILE")
@@ -603,7 +607,7 @@ func main() {
 		os.Exit(runSetupDocker(*svcUser, *svcName, os.Stdout))
 	}
 	if *setupGuacd {
-		os.Exit(runSetupGuacd(os.Stdout))
+		os.Exit(runSetupGuacd(os.Stdout, *restoreForce))
 	}
 	opts := serviceOptions{Name: *svcName, Scope: *svcScope, User: *svcUser, DataDir: *dataDir}
 	if *installSvc && os.Getenv("WRM_APPIMAGE") == "1" {
@@ -678,6 +682,7 @@ func serve(stop <-chan struct{}) int {
 	loadAppSettings()
 	initServerSecret()
 	initEncryptionKey()
+	auditMarkAtStart()
 	migrateSessionTokens()
 	ensureAdminExists()
 	initSetupCode(resolveDBPath())
@@ -733,6 +738,7 @@ func serve(stop <-chan struct{}) int {
 			cleanupAuthSessions()
 			authLinksCleanup()
 			if i%24 == 0 {
+				sweepDesktopDrives()
 				cleanupAuditLog()
 			}
 			time.Sleep(time.Hour)
@@ -1472,6 +1478,8 @@ func initDB() {
 		require_mfa INTEGER NOT NULL DEFAULT 0,
 		mfa_values TEXT NOT NULL DEFAULT '',
 		require_context INTEGER NOT NULL DEFAULT 0,
+		accept_no_auth_time INTEGER NOT NULL DEFAULT 0,
+		auth_time_seen TEXT NOT NULL DEFAULT '',
 		jit INTEGER NOT NULL DEFAULT 1,
 		rules TEXT NOT NULL DEFAULT '[]',
 		enabled INTEGER NOT NULL DEFAULT 0,
@@ -1479,6 +1487,7 @@ func initDB() {
 		updated_at TEXT NOT NULL DEFAULT '')`,
 		"id", "name", "issuer", "client_id", "client_secret", "scopes", "redirect_uri", "username_claim", "require_mfa", "mfa_values", "jit", "rules", "enabled", "created_at", "updated_at")
 	db.Exec(`ALTER TABLE oidc_providers ADD COLUMN require_context INTEGER NOT NULL DEFAULT 0`) // v14.51.0
+	initSignInTimeSchema()
 	ensureTable("user_identities", `CREATE TABLE IF NOT EXISTS user_identities (
 		id INTEGER PRIMARY KEY AUTOINCREMENT,
 		user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -1782,6 +1791,7 @@ func initDB() {
 	initGitSchema()
 	initGitConfigProfiles()
 	initJITSchema()
+	initHostKeySchema()
 
 	// v12.0: AI assistant (providers, sessions, transcripts)
 	initAISchema()
@@ -2146,9 +2156,9 @@ func apiConnectionsHandler(w http.ResponseWriter, r *http.Request) {
 		for _, c := range loadUserConnections(userID) {
 			v := c.view()
 			v.SortOrder = order[c.ID]
-			jitConnViewInfo(&v, userID, c)
 			views = append(views, v)
 		}
+		jitMarkViews(userID, views)
 		sortConnViews(views)
 		jsonOK(w, views)
 	case http.MethodPost:
@@ -2193,9 +2203,13 @@ func apiConnectionsHandler(w http.ResponseWriter, r *http.Request) {
 		if usesStoredSecretRef(c.AuthMethod) {
 			c.Password, c.PrivateKey = "", ""
 		}
+		newConnectionCertCheck(&c)
 		plain := c
 		plain.UserID = userID
 		applyFolderDefaults(&plain)
+		if !confirmVaultUse(w, r, Connection{}, plain) {
+			return
+		}
 		encryptConnectionSecrets(&c)
 		res, err := db.Exec(`INSERT INTO connections (name,protocol,host,username,auth_method,password,private_key,key_path,folder_id,user_id,jump_conn_id,web_path,key_id,credential_id,tags,proxy_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 			c.Name, c.Protocol, c.Host, c.Username, c.AuthMethod, c.Password, c.PrivateKey, c.KeyPath, c.FolderID, userID, c.JumpID, c.WebPath, c.KeyID, c.CredentialID, tagsString(c.Tags), c.ProxyID)
@@ -2291,10 +2305,10 @@ func apiConnectionByIDHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	switch {
 	case action == "" && r.Method == http.MethodGet:
-		v := cur.view()
-		v.Notes = loadNotes(id)
-		jitConnViewInfo(&v, userID, cur)
-		jsonOK(w, v)
+		v := []connView{cur.view()}
+		v[0].Notes = loadNotes(id)
+		jitMarkViews(userID, v)
+		jsonOK(w, v[0])
 	case action == "" && r.Method == http.MethodPut:
 		var in struct {
 			Connection
@@ -2324,6 +2338,7 @@ func apiConnectionByIDHandler(w http.ResponseWriter, r *http.Request) {
 			jsonError(w, err.Error(), 400)
 			return
 		}
+		changedConnectionCertCheck(&c, cur.Protocol, cur.Options)
 		if c.AuthMethod == "WRM_CA" && c.AuthMethod != cur.AuthMethod {
 			if err := sshCAMayUse(userID); err != nil {
 				jsonError(w, err.Error(), 403)
@@ -2373,6 +2388,28 @@ func apiConnectionByIDHandler(w http.ResponseWriter, r *http.Request) {
 			// The certificate key exists only in memory at dial time: drop any old static secret.
 			c.Password, c.PrivateKey, c.KeyPath = "", "", ""
 			c.KeyID, c.CredentialID = nil, nil
+		}
+		next := c
+		next.ID, next.UserID = id, userID
+		applyFolderDefaults(&next)
+		if !jitGuarded(w, r, userID, func(ix *jitIndex) { ix.setConn(next) }) {
+			return
+		}
+		if savedSecretsMove(cur, next, in.Password != "") && !(confirmVaultMove(w, r, cur, next) && confirmSavedSecretMove(w, r)) {
+			return
+		}
+		if !confirmVaultUse(w, r, cur, next) {
+			return
+		}
+		details := map[string]interface{}{"id": id}
+		var oldTags string
+		db.QueryRow(`SELECT COALESCE(tags,'') FROM connections WHERE id=?`, id).Scan(&oldTags)
+		if c.Tags != nil && tagsString(c.Tags) != oldTags {
+			changed = append(changed, "tags")
+			details["tags_before"], details["tags"] = oldTags, tagsString(c.Tags)
+		}
+		if !intPtrEq(c.FolderID, cur.FolderID) {
+			details["folder_before"], details["folder_id"] = derefInt(cur.FolderID), derefInt(c.FolderID)
 		}
 		for f, same := range map[string]bool{"name": c.Name == cur.Name, "host": c.Host == cur.Host, "username": c.Username == cur.Username,
 			"protocol": c.Protocol == cur.Protocol, "auth_method": c.AuthMethod == cur.AuthMethod, "key_path": c.KeyPath == cur.KeyPath,
@@ -2436,20 +2473,23 @@ func apiConnectionByIDHandler(w http.ResponseWriter, r *http.Request) {
 			statusMon.poke()
 		}
 		if len(changed) > 0 {
-			auditLogRef(r, userID, usernameOf(userID), "connection.updated", c.Name, map[string]interface{}{"id": id, "changed": changed}, auditRef{ConnID: id})
+			details["changed"] = changed
+			auditLogRef(r, userID, usernameOf(userID), "connection.updated", c.Name, details, auditRef{ConnID: id})
 			// Running tunnels keep their SSH connection; restart them so they use the new settings.
 			tunnelMgr.restartConn(id)
 		}
 		jsonOK(w, map[string]bool{"ok": true})
 	case action == "" && r.Method == http.MethodDelete:
-		killTerminals(func(t *termSession) bool { return t.ConnID == id }, "The connection was deleted")
-		tunnelMgr.stopConn(id, "the connection was deleted")
+		if !jitGuarded(w, r, userID, func(ix *jitIndex) { delete(ix.conns, id) }) {
+			return
+		}
 		deleteConnectionRows(id)
 		deleteSnippetsForScope("connection", id)
 		deleteBookmarksForScope("connection", id)
 		db.Exec("UPDATE connections SET jump_conn_id=NULL WHERE jump_conn_id=? AND user_id=?", id, userID)
 		db.Exec("UPDATE folders SET jump_conn_id=NULL WHERE jump_conn_id=? AND user_id=?", id, userID)
 		db.Exec("DELETE FROM connections WHERE id=? AND user_id=?", id, userID)
+		endConnections(map[int]bool{id: true}, "The connection was deleted")
 		deleteGitInstallsOf(userID, id)
 		auditLog(r, userID, "connection.deleted", cur.Name, map[string]interface{}{"id": id, "host": cur.Host})
 		jsonOK(w, map[string]bool{"ok": true})
@@ -2472,6 +2512,9 @@ func apiConnectionByIDHandler(w http.ResponseWriter, r *http.Request) {
 	case action == "name-from-hostname":
 		connectionNameFromHostnameHandler(w, r, userID, id)
 	case action == "duplicate" && r.Method == http.MethodPost:
+		if _, ok := jitRequire(w, r, userID, id, "duplicate"); !ok { // the copy gets the saved login
+			return
+		}
 		res, err := db.Exec(`INSERT INTO connections (name,protocol,host,username,auth_method,password,private_key,key_path,folder_id,user_id,jump_conn_id,web_path,monitor,options,key_id,credential_id,tags,bmc,notes,proxy_id)
 			SELECT name || ' (copy)',protocol,host,username,auth_method,password,private_key,key_path,folder_id,user_id,jump_conn_id,web_path,monitor,options,key_id,credential_id,tags,bmc,notes,proxy_id FROM connections WHERE id=? AND user_id=?`, id, userID)
 		if err != nil {
@@ -2528,9 +2571,12 @@ func apiConnectionsBulkHandler(w http.ResponseWriter, r *http.Request) {
 				ids[id] = true
 			}
 		}
-		killTerminals(func(t *termSession) bool { return ids[t.ConnID] }, "The connection was deleted")
+		if !jitGuarded(w, r, userID, func(ix *jitIndex) {
+			maps.DeleteFunc(ix.conns, func(id int, _ jitConnMeta) bool { return ids[id] })
+		}) {
+			return
+		}
 		for id := range ids {
-			tunnelMgr.stopConn(id, "the connection was deleted")
 			deleteConnectionRows(id)
 			deleteSnippetsForScope("connection", id)
 			deleteBookmarksForScope("connection", id)
@@ -2539,6 +2585,7 @@ func apiConnectionsBulkHandler(w http.ResponseWriter, r *http.Request) {
 			deleteGitInstallsOf(userID, id)
 		}
 		db.Exec("DELETE FROM connections WHERE id IN ("+ph+") AND user_id=?", append(args, userID)...)
+		endConnections(ids, "The connection was deleted")
 		auditLog(r, userID, "connection.deleted", "", map[string]interface{}{"ids": payload.IDs})
 	case "move":
 		if payload.FolderID != nil && !userOwnsFolder(*payload.FolderID, userID) {
@@ -2559,11 +2606,23 @@ func apiConnectionsBulkHandler(w http.ResponseWriter, r *http.Request) {
 			}
 			rows.Close()
 		}
-		db.Exec("UPDATE connections SET folder_id=? WHERE id IN ("+ph+") AND user_id=?", append([]interface{}{payload.FolderID}, append(args, userID)...)...)
 		moved := make([]int, 0, len(oldFolder))
 		for id := range oldFolder {
 			moved = append(moved, id)
 		}
+		if !jitGuarded(w, r, userID, func(ix *jitIndex) {
+			for _, id := range moved {
+				m := ix.conns[id]
+				m.FolderID = payload.FolderID
+				ix.conns[id] = m
+			}
+		}) {
+			return
+		}
+		if movedPasswords(userID, moved, func(c *Connection) { c.FolderID = payload.FolderID; applyFolderDefaults(c) }) && !confirmSavedSecretMove(w, r) {
+			return
+		}
+		db.Exec("UPDATE connections SET folder_id=? WHERE id IN ("+ph+") AND user_id=?", append([]interface{}{payload.FolderID}, append(args, userID)...)...)
 		if err := validateRoutesOf(userID, moved); err != nil {
 			for id, f := range oldFolder {
 				db.Exec("UPDATE connections SET folder_id=? WHERE id=? AND user_id=?", f, id, userID)
@@ -2576,8 +2635,21 @@ func apiConnectionsBulkHandler(w http.ResponseWriter, r *http.Request) {
 			// a moved connection joins the end of its new folder (by name) until it is placed
 			db.Exec(`DELETE FROM connection_order WHERE conn_id=? AND user_id=?`, id, userID)
 		}
+		if len(moved) > 0 {
+			auditLog(r, userID, "connection.moved", "", map[string]interface{}{"ids": moved, "folder_id": derefInt(payload.FolderID)})
+		}
 		statusMon.poke()
 	case "tag":
+		if !jitGuarded(w, r, userID, func(ix *jitIndex) {
+			for _, id := range payload.IDs {
+				if m, ok := ix.conns[id]; ok && m.UserID == userID {
+					m.Tags = mergeTags(m.Tags, normalizeTags(payload.Remove), normalizeTags(payload.Add))
+					ix.conns[id] = m
+				}
+			}
+		}) {
+			return
+		}
 		n := bulkTag(userID, payload.IDs, payload.Add, payload.Remove)
 		auditLog(r, userID, "connection.tagged", "", map[string]interface{}{"ids": payload.IDs, "add": normalizeTags(payload.Add), "remove": normalizeTags(payload.Remove), "changed": n})
 		jsonOK(w, map[string]interface{}{"ok": true, "changed": n})
@@ -2705,6 +2777,11 @@ func apiFolderByIDHandler(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 	}
+	if !jitGuarded(w, r, userID, func(ix *jitIndex) {
+		maps.DeleteFunc(ix.conns, func(_ int, m jitConnMeta) bool { return ix.inFolder(m, id) })
+	}) {
+		return
+	}
 	folderIDs, connIDs, err := deleteFolderTree(userID, id)
 	if err != nil {
 		if err.Error() == "folder not found" {
@@ -2719,9 +2796,8 @@ func apiFolderByIDHandler(w http.ResponseWriter, r *http.Request) {
 		set := make(map[int]bool, len(connIDs))
 		for _, cid := range connIDs {
 			set[cid] = true
-			tunnelMgr.stopConn(cid, "the connection was deleted with its folder")
 		}
-		killTerminals(func(t *termSession) bool { return set[t.ConnID] }, "The connection was deleted with its folder")
+		endConnections(set, "The connection was deleted with its folder")
 	}
 	revalidateFolderShares(userID)
 	auditLog(r, userID, "folder.deleted", folderName, map[string]interface{}{"folder_id": id, "folders": len(folderIDs), "connections": len(connIDs), "recursive": true})
@@ -2730,7 +2806,9 @@ func apiFolderByIDHandler(w http.ResponseWriter, r *http.Request) {
 
 // ─── SESSIONS ─────────────────────────────────────────
 
-func loadSessionRows(rows *sql.Rows) []Session {
+// loadSessionRows reads the saved sessions of a user. The ids of their windows come from the
+// browser, so a connection's name is only shown when the user owns it or a share names them.
+func loadSessionRows(rows *sql.Rows, userID int) []Session {
 	sessions := make([]Session, 0)
 	for rows.Next() {
 		var s Session
@@ -2749,6 +2827,25 @@ func loadSessionRows(rows *sql.Rows) []Session {
 			s.Pane2ConnName = *p2name
 		}
 		sessions = append(sessions, s)
+	}
+	rows.Close()
+	known := map[int]bool{}
+	name := func(id *int, name string) string {
+		if id == nil || name == "" {
+			return ""
+		}
+		if _, ok := known[*id]; !ok {
+			m, err := loadJitConnMeta(*id)
+			known[*id] = err == nil && userReachesConn(userID, m, false)
+		}
+		if known[*id] {
+			return name
+		}
+		return ""
+	}
+	for i := range sessions {
+		s := &sessions[i]
+		s.Pane1ConnName, s.Pane2ConnName = name(s.Pane1ConnID, s.Pane1ConnName), name(s.Pane2ConnID, s.Pane2ConnName)
 	}
 	return sessions
 }
@@ -2773,7 +2870,7 @@ func apiSessionsHandler(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		defer rows.Close()
-		jsonOK(w, loadSessionRows(rows))
+		jsonOK(w, loadSessionRows(rows, userID))
 	case http.MethodPost:
 		var s Session
 		json.NewDecoder(r.Body).Decode(&s)
@@ -2920,6 +3017,15 @@ func apiExportHandler(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, "Method not allowed", 405)
 		return
 	}
+	// The secrets of connections the user needs just-in-time access for stay out of the file.
+	locked, leftOut := map[int]bool{}, []string{}
+	if withSecrets {
+		var err error
+		if locked, err = jitProtects(userID); err != nil {
+			jitWriteError(w, err)
+			return
+		}
+	}
 	folders := loadFolders(userID)
 	for i := range folders {
 		// The default proxy is referenced by name; the jump host by the exported connection id.
@@ -2938,8 +3044,11 @@ func apiExportHandler(w http.ResponseWriter, r *http.Request) {
 		if n := loadNotes(conns[i].ID); n != "" {
 			conns[i].Notes = &n
 		}
-		if !withSecrets {
+		if !withSecrets || locked[conns[i].ID] {
 			conns[i].Password, conns[i].PrivateKey = "", ""
+		}
+		if locked[conns[i].ID] {
+			leftOut = append(leftOut, conns[i].Name)
 		}
 		// Keys and credentials stay in the key store / vault; the export names them.
 		if conns[i].KeyID != nil {
@@ -2959,17 +3068,17 @@ func apiExportHandler(w http.ResponseWriter, r *http.Request) {
 			conns[i].Options = loadDesktopOptions(conns[i].ID)
 		}
 		if b, ok := loadBMC(conns[i].ID); ok {
-			if !withSecrets {
+			if !withSecrets || locked[conns[i].ID] {
 				b.Password = ""
 			}
 			b.HasPassword, b.CredentialID = false, nil // credentials stay in the vault
 			conns[i].BMC = &b
 		}
 	}
-	auditLog(r, userID, "config.exported", "", map[string]interface{}{"connections": len(conns), "with_secrets": withSecrets})
+	auditLog(r, userID, "config.exported", "", map[string]interface{}{"connections": len(conns), "with_secrets": withSecrets, "left_out": len(leftOut)})
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Content-Disposition", attachmentHeader("wrm-config-"+AppVersion+".json"))
-	json.NewEncoder(w).Encode(map[string]interface{}{"version": AppVersion, "with_secrets": withSecrets, "folders": folders, "connections": conns,
+	json.NewEncoder(w).Encode(map[string]interface{}{"version": AppVersion, "with_secrets": withSecrets, "secrets_left_out": leftOut, "folders": folders, "connections": conns,
 		"tunnels": loadTunnelDefs("user_id=?", userID), "snippets": loadSnippets("user_id=?", userID), "proxies": exportProxies(userID, withSecrets), "storages": exportStorages(userID, withSecrets),
 		"bookmarks": loadBookmarks("user_id=?", userID)})
 }
@@ -2994,6 +3103,20 @@ func apiImportHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	if !decodeImportJSON(w, r, &payload) {
 		return
+	}
+	refs := map[string]bool{} // vault credentials: like new connections with them (secret_moves.go)
+	for _, c := range payload.Connections {
+		if c.CredentialRef != "" {
+			refs[c.CredentialRef] = true
+		}
+	}
+	if len(refs) > 0 && !requireStepUp(w, r, "saved_secret_address") {
+		return
+	}
+	for _, cr := range credentialsForUser(userID) {
+		if refs[cr.Name] && !jitRequireForCredential(w, r, userID, "secret", cr.ID) {
+			return
+		}
 	}
 	folderHierarchyMu.Lock()
 	defer folderHierarchyMu.Unlock()
@@ -3031,6 +3154,8 @@ func apiImportHandler(w http.ResponseWriter, r *http.Request) {
 			}
 			n, _ := res.LastInsertId()
 			id = int(n)
+		} else if folderReroutes(userID, id, f.JumpID != nil, f.ProxyRef != "") && !confirmSavedSecretMove(w, r) {
+			return
 		}
 		if err := saveVisualLabel(tx, "folder", id, userID, f.Label); err != nil {
 			tx.Rollback()
@@ -3068,7 +3193,7 @@ func apiImportHandler(w http.ResponseWriter, r *http.Request) {
 		case "CREDENTIAL":
 			c.AuthMethod = "PASSWORD"
 			for _, cr := range credentialsForUser(userID) {
-				if cr.Name == c.CredentialRef && c.CredentialRef != "" && hostAllowed(cr.Hosts, c.Host) {
+				if cr.Name == c.CredentialRef && c.CredentialRef != "" && hostAllowed(cr.Hosts, ensurePort(c.Host, c.Protocol)) {
 					cid := cr.ID
 					c.AuthMethod, c.CredentialID = "CREDENTIAL", &cid
 					break
@@ -3091,6 +3216,7 @@ func apiImportHandler(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		}
+		newConnectionCertCheck(&c)
 		encryptConnectionSecrets(&c)
 		if res, err := tx.Exec(`INSERT INTO connections (name,protocol,host,username,auth_method,password,private_key,key_path,folder_id,user_id,web_path,key_id,credential_id,tags) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 			c.Name, c.Protocol, c.Host, c.Username, c.AuthMethod, c.Password, c.PrivateKey, c.KeyPath, folderID, userID, c.WebPath, c.KeyID, c.CredentialID, tagsString(c.Tags)); err == nil {
@@ -3238,6 +3364,8 @@ func eventsHandler(w http.ResponseWriter, r *http.Request) {
 	ws.SetReadLimit(4096)
 	ch := hub.subscribe(userID)
 	defer hub.unsubscribe(ch)
+	r, done := signInStream(r, userID)
+	defer done()
 	// Reader: detects closed/dead clients.
 	gone := make(chan struct{})
 	ws.SetReadDeadline(time.Now().Add(90 * time.Second))
@@ -3255,6 +3383,8 @@ func eventsHandler(w http.ResponseWriter, r *http.Request) {
 	for {
 		select {
 		case <-gone:
+			return
+		case <-r.Context().Done():
 			return
 		case <-t.C:
 			if ws.WriteControl(websocket.PingMessage, []byte{}, time.Now().Add(5*time.Second)) != nil {
@@ -3497,13 +3627,14 @@ func transferRemoteHandler(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, "Source connection not found", 404)
 		return
 	}
-	srcConn.grantID = srcAccess.GrantID
 	dstConn, err := loadConnection(req.DestConnID)
 	if err != nil {
 		jsonError(w, "Destination connection not found", 404)
 		return
 	}
-	dstConn.grantID = dstAccess.GrantID
+	if !guardRequest(w, r, &srcConn, srcAccess.live(srcConn.ID, PermFilesRead)) || !guardRequest(w, r, &dstConn, dstAccess.live(dstConn.ID, PermFilesWrite)) {
+		return
+	}
 	actorID, actorName := srcAccess.actor()
 	srcConn = srcAccess.withConnection(srcConn, sshCAAuthSessionID(r))
 	dstConn = dstAccess.withConnection(dstConn, sshCAAuthSessionID(r))
@@ -3540,7 +3671,7 @@ func transferRemoteHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	defer srcSSHClient.Close()
 	sendInitial(map[string]interface{}{"type": "status", "message": "Source SSH connected. Opening SFTP..."})
-	srcSFTP, err := sftp.NewClient(srcSSHClient)
+	srcSFTP, err := newSFTPClient(srcSSHClient)
 	if err != nil {
 		sendInitial(map[string]interface{}{"type": "error", "error": "Source SFTP failed: " + err.Error()})
 		return
@@ -3556,12 +3687,15 @@ func transferRemoteHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	defer dstSSHClient.Close()
 	sendInitial(map[string]interface{}{"type": "status", "message": "Destination SSH connected. Opening SFTP..."})
-	dstSFTP, err := sftp.NewClient(dstSSHClient)
+	dstSFTP, err := newSFTPClient(dstSSHClient)
 	if err != nil {
 		sendInitial(map[string]interface{}{"type": "error", "error": "Destination SFTP failed: " + err.Error()})
 		return
 	}
 	defer dstSFTP.Close()
+	if ctx.Err() != nil { // the browser left, or the access was withdrawn during the logins
+		return
+	}
 	sendInitial(map[string]interface{}{"type": "status", "message": "Both servers connected. Starting transfer..."})
 
 	if req.DestPath != "" && req.DestPath != "." {
@@ -3603,7 +3737,7 @@ func transferRemoteHandler(w http.ResponseWriter, r *http.Request) {
 			if info.IsDir() {
 				return nil
 			}
-			dstSFTP.Remove(dirPath)
+			return fmt.Errorf("a file with the name of the folder %s exists; rename or delete it first", dirPath)
 		}
 		if err := dstSFTP.MkdirAll(dirPath); err != nil {
 			return fmt.Errorf("mkdir %s: %v", dirPath, err)
@@ -3615,9 +3749,20 @@ func transferRemoteHandler(w http.ResponseWriter, r *http.Request) {
 		return nil
 	}
 
+	dstBackslash := sync.OnceValue(func() bool { return backslashSeparates(dstSFTP, req.DestPath) })
+	const badNameMsg = "the name cannot be used on the destination server"
+	badName := func(dstPath string) bool {
+		return strings.Contains(strings.TrimPrefix(dstPath, path.Clean(req.DestPath)), "\\") && dstBackslash()
+	}
+
 	// Transfer a single file + stream results
 	transferFile := func(srcPath, dstPath string) transferResult {
 		result := transferResult{File: srcPath, Status: "ok"}
+		if badName(dstPath) {
+			result.Status = "failed"
+			result.Error = badNameMsg
+			return result
+		}
 
 		srcFileObj, err := srcSFTP.Open(srcPath)
 		if err != nil {
@@ -3673,15 +3818,6 @@ func transferRemoteHandler(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 
-		dstFileObj, err := dstSFTP.Create(dstPath)
-		if err != nil {
-			srcFileObj.Close()
-			result.Status = "failed"
-			result.Error = "Cannot create destination: " + err.Error()
-			return result
-		}
-
-		buf := make([]byte, 1024*1024)
 		var written int64
 		sum := sha256.New()
 		logResult := func() {
@@ -3694,54 +3830,29 @@ func transferRemoteHandler(w http.ResponseWriter, r *http.Request) {
 		}
 		defer logResult()
 		lastProgress := time.Now()
-		for {
-			select {
-			case <-clientGone:
-				srcFileObj.Close()
-				dstFileObj.Close()
-				result.Status = "failed"
-				result.Error = "Client disconnected"
-				return result
-			default:
+		in := &copyReader{r: srcFileObj, size: srcInfo.Size(), stop: func() error {
+			if ctx.Err() != nil {
+				return errors.New("Client disconnected")
 			}
-			n, readErr := srcFileObj.Read(buf)
-			if n > 0 {
-				nw, writeErr := dstFileObj.Write(buf[:n])
-				if writeErr != nil {
-					srcFileObj.Close()
-					dstFileObj.Close()
-					result.Status = "failed"
-					result.Error = "Write error: " + writeErr.Error()
-					return result
-				}
-				written += int64(nw)
-				sum.Write(buf[:nw])
-				// Send progress every 500ms
-				if time.Since(lastProgress) >= 500*time.Millisecond {
-					sendMsg(map[string]interface{}{
-						"type":    "file_progress",
-						"file":    srcPath,
-						"written": written,
-						"total":   srcInfo.Size(),
-					})
-					lastProgress = time.Now()
-				}
+			return nil
+		}, seen: func(block []byte) {
+			written += int64(len(block))
+			sum.Write(block)
+			if time.Since(lastProgress) >= 500*time.Millisecond {
+				lastProgress = time.Now()
+				sendMsg(map[string]interface{}{
+					"type":    "file_progress",
+					"file":    srcPath,
+					"written": written,
+					"total":   srcInfo.Size(),
+				})
 			}
-			if readErr != nil {
-				if readErr != io.EOF {
-					srcFileObj.Close()
-					dstFileObj.Close()
-					result.Status = "failed"
-					result.Error = "Read error: " + readErr.Error()
-					return result
-				}
-				break
-			}
-		}
+		}}
+		err = replaceRemoteFile(dstSFTP, dstPath, bufio.NewReaderSize(in, 1<<20), false)
 		srcFileObj.Close()
-		if err := dstFileObj.Close(); err != nil {
+		if err != nil {
 			result.Status = "failed"
-			result.Error = "Write error: " + err.Error()
+			result.Error = err.Error()
 			return result
 		}
 
@@ -3759,41 +3870,68 @@ func transferRemoteHandler(w http.ResponseWriter, r *http.Request) {
 		dstPath string
 	}
 	var jobs []fileJob
+	okCount, failCount, skipCount := 0, 0, 0
+	var errorList []string
+	collectFailed := func(file, msg string) {
+		failCount++
+		errorList = append(errorList, file+": "+msg)
+		sendMsg(map[string]interface{}{"type": "file", "result": transferResult{File: file, Status: "failed", Error: msg}})
+	}
+
+	pathBytes, tooMany := 0, false
+	addJob := func(j fileJob) {
+		if pathBytes += len(j.srcPath) + len(j.dstPath); pathBytes > maxCopyPaths {
+			if !tooMany {
+				collectFailed(j.srcPath, "too many files for one copy; copy the folders one by one")
+			}
+			tooMany = true
+			return
+		}
+		jobs = append(jobs, j)
+	}
 
 	for _, srcFile := range req.SourceFiles {
 		fileName := path.Base(strings.TrimSuffix(srcFile, "/"))
 		dstFullPath := path.Join(req.DestPath, fileName)
+		if fileName == ".." || badName(dstFullPath) {
+			collectFailed(srcFile, badNameMsg)
+			continue
+		}
 
 		srcInfo, err := srcSFTP.Stat(srcFile)
 		if err != nil {
-			r := transferResult{File: srcFile, Status: "failed", Error: "Source not found: " + err.Error()}
-			sendMsg(map[string]interface{}{"type": "file", "result": r})
+			collectFailed(srcFile, "Source not found: "+err.Error())
 			continue
 		}
 
 		if srcInfo.IsDir() {
-			ensureDir(dstFullPath)
+			if err := ensureDir(dstFullPath); err != nil {
+				collectFailed(srcFile, "Cannot create directory: "+err.Error())
+				continue
+			}
 			var collectFiles func(string)
 			collectFiles = func(dir string) {
-				entries, err := srcSFTP.ReadDir(dir)
+				entries, err := readRemoteDir(srcSFTP, dir)
 				if err != nil {
-					r := transferResult{File: dir, Status: "failed", Error: "Cannot list: " + err.Error()}
-					sendMsg(map[string]interface{}{"type": "file", "result": r})
+					collectFailed(dir, "Cannot list: "+err.Error())
 					return
 				}
 				for _, entry := range entries {
+					if tooMany || ctx.Err() != nil {
+						return
+					}
 					sPath := dir + "/" + entry.Name()
 					dPath := path.Join(dstFullPath, strings.TrimPrefix(sPath, srcFile))
 					if entry.IsDir() {
 						collectFiles(sPath)
 					} else {
-						jobs = append(jobs, fileJob{srcPath: sPath, dstPath: dPath})
+						addJob(fileJob{srcPath: sPath, dstPath: dPath})
 					}
 				}
 			}
 			collectFiles(srcFile)
 		} else {
-			jobs = append(jobs, fileJob{srcPath: srcFile, dstPath: dstFullPath})
+			addJob(fileJob{srcPath: srcFile, dstPath: dstFullPath})
 		}
 	}
 
@@ -3818,8 +3956,6 @@ func transferRemoteHandler(w http.ResponseWriter, r *http.Request) {
 	// Transfer files with worker pool (4 concurrent workers)
 	const numWorkers = 4
 	var mu sync.Mutex
-	okCount, failCount, skipCount := 0, 0, 0
-	var errorList []string
 	var clientDisconnected atomic.Bool
 	jobCh := make(chan fileJob, len(jobs))
 	for _, j := range jobs {

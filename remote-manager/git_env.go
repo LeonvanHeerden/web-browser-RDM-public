@@ -1160,6 +1160,9 @@ func envDestPlanOver(userID int, x *envPlanCtx, i int, d gitEnvDest) *gitEnvDest
 	if err != nil {
 		return fail(err)
 	}
+	if _, err := jitAllows(userID, conn.ID, "git"); err != nil {
+		return fail(err)
+	}
 	cl, err := dialSSH(conn, nil)
 	if err != nil {
 		return fail(fmt.Errorf("cannot log in to %s: %v", conn.Name, err))
@@ -1201,7 +1204,7 @@ func forEachDest(userID int, app *gitCatalogApp, e *gitEnvironment, fn func(dc e
 				return
 			}
 			dc.conn = conn
-			cl, err := dialSSH(conn, nil)
+			cl, err := dialSSH(conn.background(), nil)
 			if err != nil {
 				fn(dc, fmt.Errorf("cannot log in to %s: %v", conn.Name, err))
 				return
@@ -1791,6 +1794,11 @@ func apiGitEnv(w http.ResponseWriter, r *http.Request, userID int, rest string) 
 			jsonError(w, err.Error(), 400)
 			return true
 		}
+		grantID, ok := jitRequire(w, r, userID, conn.ID, "git")
+		if !ok {
+			return true
+		}
+		conn.by = requestLive(r, userID, conn.ID, grantID)
 		cl, err := dialSSH(conn, nil)
 		if err != nil {
 			jsonError(w, fmt.Sprintf("cannot log in to %s: %v", conn.Name, err), 502)
@@ -1798,7 +1806,7 @@ func apiGitEnv(w http.ResponseWriter, r *http.Request, userID int, rest string) 
 		}
 		defer cl.Close()
 		sd := envStateDir(*e, a.Name, d.Path)
-		ok, err := envBreakStale(cl, sd, in.LockID)
+		ok, err = envBreakStale(cl, sd, in.LockID)
 		if err != nil {
 			jsonError(w, err.Error(), 502)
 			return true

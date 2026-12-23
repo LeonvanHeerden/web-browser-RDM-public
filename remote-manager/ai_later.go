@@ -122,13 +122,22 @@ func aiLaterForgetToken(tokenID int64) {
 	}
 }
 
-// aiLaterForgetAll discards every kept request and later approval (global kill, MCP off,
-// assistant policy change).
-func aiLaterForgetAll() {
+// aiLaterForget discards the kept requests and later approvals of the users pred names, or of
+// everybody without one (global kill, MCP off, assistant policy change).
+func aiLaterForget(pred func(userID int) bool) {
 	aiLaterStore.Lock()
 	defer aiLaterStore.Unlock()
-	aiLaterStore.open = map[string]*aiLaterOpen{}
-	aiLaterStore.approved = map[string]time.Time{}
+	for id, o := range aiLaterStore.open {
+		if pred == nil || pred(o.s.UserID) {
+			delete(aiLaterStore.open, id)
+		}
+	}
+	for k := range aiLaterStore.approved {
+		f := strings.SplitN(k, "\x00", 3) // aiLaterKey: token, user, …
+		if uid, err := strconv.Atoi(f[1]); pred == nil || err != nil || pred(uid) {
+			delete(aiLaterStore.approved, k)
+		}
+	}
 }
 
 // aiResolveStoredLater decides a kept request of an ended session (sessionID from the URL).

@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
 	"strings"
 	"time"
@@ -41,8 +42,10 @@ func apiConnectionTestHandler(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, err.Error(), 400)
 		return
 	}
+	var stored Connection
 	if c.ID > 0 && userOwnsConnection(c.ID, userID) {
-		if stored, err := loadConnectionRaw(c.ID); err == nil {
+		var err error
+		if stored, err = loadConnectionRaw(c.ID); err == nil {
 			tested := c
 			tested.UserID = userID
 			applyFolderDefaults(&tested)
@@ -77,14 +80,28 @@ func apiConnectionTestHandler(w http.ResponseWriter, r *http.Request) {
 	if c.ID > 0 && userOwnsConnection(c.ID, userID) {
 		ownID = c.ID
 	}
+	c.ID = ownID
 	if ownID > 0 {
-		if _, ok := jitRequire(w, r, userID, ownID, "test"); !ok {
+		grantID, ok := jitRequire(w, r, userID, ownID, "test")
+		if !ok {
 			return
 		}
+		c.by = requestLive(r, userID, ownID, grantID)
 	}
 	rc := c
 	rc.ID, rc.UserID = ownID, userID
 	applyFolderDefaults(&rc)
+	if ownID == 0 || connAddress(stored) != connAddress(rc) || routeChanged(stored, rc) {
+		// not saved like this: an access rule may still protect the server it reaches
+		if _, err := jitAllowsConn(userID, rc); err != nil {
+			jitWriteError(w, err)
+			return
+		}
+	}
+	rc.BMC = nil // not part of this test
+	if !confirmVaultUse(w, r, stored, rc) {
+		return
+	}
 	routeView := connectionRouteView(rc)
 	credView := connectionCredentialView(rc, userID)
 	// The proxy (own or folder default) must be one the user may use: "proxy not found"
@@ -147,17 +164,26 @@ func apiConnectionTestHandler(w http.ResponseWriter, r *http.Request) {
 		// Web interfaces and remote desktops: check that the port answers (through the jump hosts, if any).
 		steps = append(steps, diagStep("route", "ok", 0, routeLabel(routeView), ""))
 		t0 := time.Now()
-		err = testWebReachable(c)
+		var conn net.Conn
+		conn, err = dialConnectionTarget(c)
 		if err == nil {
+			defer conn.Close()
 			steps = append(steps, diagStep("tcp", "ok", time.Since(t0).Milliseconds(), "Port "+c.Host+" is reachable", ""))
 			detail = "Port " + c.Host + " is reachable"
 			if route := jumpPath(c); route != "" {
 				detail += " via " + route
 			}
+			var step map[string]interface{}
+			if step, err = testRDPCertificate(conn, c); step != nil {
+				steps = append(steps, step)
+			}
 			if isDesktopProtocol(c.Protocol) {
 				if v, gerr := guacdCheck(); gerr != nil {
 					detail += " · ⚠ guacd (remote desktop proxy) is not reachable at " + getSetting("guacd_address")
 					steps = append(steps, diagStep("guacd", "warn", 0, "guacd is not reachable at "+getSetting("guacd_address"), "Install or start guacd, or fix guacd_address in the settings."))
+				} else if guacdOutdated(v) {
+					detail += " · guacd " + v + " ready"
+					steps = append(steps, diagStep("guacd", "warn", 0, "guacd "+v+" ready", guacdOldText+"."))
 				} else {
 					detail += " · guacd " + v + " ready"
 					steps = append(steps, diagStep("guacd", "ok", 0, "guacd "+v+" ready", ""))

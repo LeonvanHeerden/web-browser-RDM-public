@@ -157,6 +157,12 @@ func alertCheck(in alertInput) {
 			raiseAlert("ai_full_access", in, "An AI command WRM normally refuses was approved under full access ("+detStr(d, "tool")+")",
 				"Odobrena je AI naredba koju WRM inače odbija, uz puni pristup ("+detStr(d, "tool")+")", true)
 		}
+	case in.Action == "security.audit_broken":
+		if settingBool("alert_audit_off") {
+			ids := " " + detStr(d, "last_known_entry") + " / " + detStr(d, "last_entry")
+			raiseAlert("audit_broken", in, "The audit log was changed outside WRM: "+detStr(d, "what")+" (last known entry / last entry now:"+ids+")",
+				"Revizijski zapis promijenjen je izvan WRM-a: najnoviji zapisi ili potpisana oznaka njegova kraja uklonjeni su ili promijenjeni (zadnji poznati zapis / zadnji zapis sada:"+ids+")", true)
+		}
 	case alertAuditOff(in):
 		if settingBool("alert_audit_off") {
 			raiseAlert("audit_off", in, "Audit or SIEM export was turned off or removed by "+in.Username+" ("+in.Action+")",

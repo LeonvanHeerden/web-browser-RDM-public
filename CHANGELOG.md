@@ -1,3 +1,56 @@
+## [14.54.0] - 2026-12-23
+
+This version fixes what two security audits of the whole code and two reviews of the fixes found. Every fix has a test.
+
+### Security
+
+- **Withdrawn access ends everything it opened,** on every path: terminals, desktops, file transfers, tunnels, shared sessions, AI sessions and addon app connections. That includes a password or 2FA reset, sign-out, an expired sign-in and an expired share. A login that is still running when the access is withdrawn opens nothing, and WRM checks everything that is open again every 30 seconds. Shares of a disabled user pause.
+- **Just-in-time access rules protect the server, not one connection to it:** copies, quick connections, other names and spellings of the address, its management controller (BMC), a protected jump host, imports, environment plans and pipelines need a grant too. With several rules the strictest terms apply, a grant for a tag or folder answers only rules with that tag or folder, and rules that cannot be read refuse access. Tunnels with the start *Always* wait for the grant.
+- **Saved passwords stay with their address.** A saved password or token follows a changed address or route only after a confirmation, unless the server was proven before by its host key. A shared vault password is sent only through jump hosts, proxies, tunnels and RD Gateways that its host list names. A host key first seen on a user's own route counts only for that user, and replacing a known host key asks for the confirmation. Showing, exporting or rotating a secret that a protected connection uses needs access to that connection.
+- **Sign-in:** passwords and codes are counted before they are checked, so guesses at the same time cannot overtake the limit. Wrong confirmations are counted per sign-in session, and too many end it; a stranger who locks an account at the sign-in page no longer stops its owner from confirming. A confirmation through a directory needs proof that the person signed in just now (`auth_time`). An unreadable database no longer makes a registration the first one. Reset and invitation links end when the password or the address changes another way. The screen lock covers every route, and setting up 2FA asks for a confirmation.
+- **Audit log:** its start and end are signed, so removed newest entries or a replaced log are found, reported and raise an alert. Secrets inside nested details are redacted. A weak or publicly known `ENCRYPTION_KEY` is reported.
+- **AI:** commands run without a question only when every option is known to be reading, on Linux, macOS, BSD and in PowerShell, and they run in `/bin/sh` whatever the login shell is. Typographic quotes can no longer hide PowerShell code, git repositories whose configuration names programs ask first, and a chain test cannot give away a value from a protected file. Repeated blocked commands turn AI off for that user and not for everybody.
+- **Files:** a hostile server can no longer write outside the chosen folder during a copy between servers or put `..` into a ZIP download. Names from servers and repositories cannot run script in the log viewer, the Git workspace and similar lists. Addon files and storage objects opened as a page run no script.
+- **Remote desktop:** guacd 1.6.0 instead of 1.5.5 (CVE-2024-35164), pinned by digest. New RDP connections check the certificate of the server or its RD Gateway and never fall back to the old RDP security. Desktops cannot lead into another user's tunnel, to a cloud metadata service or to guacd itself. Files exchanged in RDP sessions are deleted from guacd's machine.
+- **Network:** ping, traceroute, IPMI and Serial-over-LAN use exactly the address that was checked, and the list behind `public_only` is complete. The TURN relay reaches no other service on the WRM server. Programs that WRM starts no longer inherit its secrets.
+- **Voice:** a participant muted by a moderator can no longer unmute themselves.
+- Updating, rolling back and restarting WRM, teams, a user's AI profile and installing OpenCode need the confirmation when `require_step_up` is on. So does an installation from Git that writes a vault password into a file on a server.
+
+### Added
+
+- Directory sign-in: *Accept a confirmation without a sign-in time* per provider, shown in *Test sign-in* and in the security posture. It is on for providers that exist at the update.
+- Security posture: RDP connections that accept any certificate, the sign-in time of directories, a weak `ENCRYPTION_KEY`, and device trust that counts every way to sign in.
+- Host lists of vault credentials accept a port (`bastion.example.com:22`).
+
+### Changed
+
+- The RDP option *Accept the server certificate* is now *Accept any certificate (no check)*. It is off for new, imported and quick connections; existing connections keep their choice.
+- An upload or copy over a file of up to 16 MB keeps the file and replaces its content, so single files mounted into containers, hard links, ACLs and SELinux labels stay.
+- WRM's own guacd container (Windows, macOS) is updated automatically when no desktop is open, also when Docker starts after WRM. `wrm -setup-guacd` does not close open desktops without `-force`.
+- Docker Compose: guacd listens on 127.0.0.1 only, and files of an RDP session go after 7 days without a change.
+- Changing the address, tags or folder of a protected connection, duplicating it and deleting it need access. Administrators are exempt.
+- "Files the AI must not read" (`ai_read_deny_paths`) also applies to PowerShell.
+- Storage objects other than pictures, PDF, audio, video and plain text are downloaded instead of shown.
+- `wrm -reset-password` keeps a disabled account disabled, except an administrator when no other one is active.
+
+### Fixed
+
+- Deleting a link to a folder emptied the folder it points to.
+- A copy between servers onto itself, or one that failed, destroyed the file; a copy could delete a file that had the name of a folder.
+- Addon panels could not load their own style sheets, scripts and pictures.
+- Share members can start the owner's tunnels when the share allows it; until now WRM always refused.
+- *Reason required* of the first access rule was ignored when another rule also covered the connection.
+- Uploads to storages, WinSCP imports and addon imports over 1 MB were refused.
+- A new password was stored even when the old sign-ins could not be ended, and deleting a user reported success after an error.
+- Policy, security and teams pages show the names of all settings instead of raw keys.
+- Timeouts of programs that leave a process behind now hold, and folders nested without an end no longer fill the memory.
+- The connection dialog kept options of the RDP connection opened before it.
+
+### Database
+
+- New columns `access_requests.target`, `known_hosts.route`, `oidc_providers.accept_no_auth_time` and `oidc_providers.auth_time_seen`. A previous version starts on the database.
+- Tests: `v1454_*_test.go`.
+
 ## [14.53.0] - 2026-12-22
 
 Plan A3c of `docs/ACCESS-PLATFORM-PLAN-2026-12.md`: disaster recovery and the rotation list.

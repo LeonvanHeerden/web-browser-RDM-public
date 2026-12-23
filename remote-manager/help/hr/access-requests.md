@@ -16,12 +16,26 @@ Veza je zaštićena kad je pokriva **pravilo pristupa** izravno, preko podstabla
 
 Bez pravila koje odgovara ništa se ne mijenja: vlasnik i članovi dijeljenja zadržavaju uobičajen pristup.
 
+**Pravilo štiti server, a ne samo jedan redak popisa.** Zahtjev treba i za:
+- drugu vezu na istu adresu i port, na primjer brzo spajanje, i kad je adresa drukčije napisana, te isti server pod drugim imenom kad WRM zna njegov SSH ključ hosta;
+- vezu koja ide **kroz** zaštićenu vezu (jump host, ili SOCKS tunel veze koji služi kao proxy). Pristup treba onaj tko se spaja kroz tunel, a ne vlasnik tunela;
+- vezu čiji je upravljački kontroler (BMC) zaštićeni server;
+- samu spremljenu lozinku ili ključ: prikaz, dupliciranje veze, rotaciju vjerodajnice koju koriste zaštićene veze, korištenje te vjerodajnice za server kojeg nema na njezinu popisu hostova i izvoz s lozinkama (WRM te lozinke izostavi i navede veze);
+- provjeru u lancu koja čita konfiguracijsku datoteku na serveru, kad je dodaješ ili testiraš. Spremljeni lanci rade dalje.
+
+Oznake i mape koje postaviš na svoje veze ne zaključavaju isti server drugima. Ono što označi administrator, ili navede u pravilu, štiti server za sve.
+
+**Kad odgovara više pravila, vrijede sva:** najkraće trajanje, razlog čim ga traži jedno pravilo i odobritelj kojeg prihvaća svako pravilo (prikazano kao `operators + admins`). Pristup dobiven za oznaku ili mapu vrijedi samo za pravilo s tom oznakom ili mapom. Ako server pokriva i drugo pravilo, zatraži pristup i preko te veze.
+
+**Za promjenu zaštićene veze** (adresa, oznake, mapa) i njezino brisanje također treba aktivan pristup, jer bi veza time izašla iz pravila. Ime, bilješke i prijavu možeš mijenjati slobodno. Administratori uvijek smiju mijenjati veze; revizijski zapis čuva stare i nove oznake i mapu.
+
 ## Traženje pristupa
 1. Na zaštićenim vezama u stablu pojavljuje se ikona lokota.
 2. Otvori vezu i odaberi **Zatraži pristup**.
 3. Upiši trajanje, zašto trebaš pristup i neobavezno ticket ili broj promjene.
 4. Zahtjev se pojavljuje u sandučiću odobritelja. Kad ga jedan od njih odobri, grant je aktivan odabrano vrijeme i lokot se otvara (zelena ikona ključa s vremenom isteka).
-5. Grant prestaje sam istekom. Odobritelj (ili ti) može ga opozvati ranije. U oba slučaja zatvaraju se terminali, radne površine, datotečne sesije, tuneli i AI sesije otvorene pod tim grantom; nepovezane sesije ostaju otvorene.
+5. Grant prestaje sam istekom. Odobritelj (ili ti) može ga opozvati ranije. U oba slučaja zatvaraju se terminali, radne površine, datotečne sesije, tuneli, AI sesije i addon aplikacije otvorene pod tim grantom; nepovezane sesije ostaju otvorene. Tunel s pokretanjem *Uvijek* čeka dok ne dobiješ pristup i sam se pokreće.
+6. Grant vrijedi za adresu koju je veza imala kad je pristup zatražen. Nakon promjene adrese zatraži ga ponovno.
 
 Ako pravilo traži razlog, zahtjev bez njega se odbija. Najviše trajanje ograničavaju pravilo i administratorski maksimum na razini poslužitelja.
 

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"path"
 	"strings"
 )
@@ -30,6 +31,8 @@ func (r shRedir) writes() bool {
 
 type shSegment struct {
 	Words  []string
+	Raw    []string // the words as written, with their quotes (same length as Words)
+	Wild   []bool   // the word starts with an unquoted wildcard: it may expand to an option
 	Redirs []shRedir
 	Op     string // operator after this segment: "|" "&&" "||" ";" "&" or ""
 }
@@ -44,6 +47,7 @@ type shParsed struct {
 	Glob       bool // unquoted * ? [
 	Brace      bool // unquoted brace expansion: a{b,c} or {1..9}
 	Err        string
+	fixes      []shFix // how to write the operators only bash has in plain sh
 }
 
 // opaque reports whether the command hides what it runs.
@@ -63,28 +67,79 @@ func isAllDigits(s string) bool {
 	return true
 }
 
+// shFix replaces del characters at a place of the line.
+type shFix struct {
+	at, del int
+	ins     string
+}
+
+// shPlain writes a line the way every /bin/sh reads it: &> and |& exist only in bash, and in
+// another shell "a &>/dev/null" starts a in the background.
+func shPlain(cmd string) string {
+	p := shParse(cmd)
+	if p.Err != "" || len(p.fixes) == 0 {
+		return cmd
+	}
+	rs := []rune(cmd)
+	var b strings.Builder
+	done := 0
+	for _, f := range p.fixes {
+		b.WriteString(string(rs[done:f.at]))
+		b.WriteString(f.ins)
+		done = f.at + f.del
+	}
+	b.WriteString(string(rs[done:]))
+	return b.String()
+}
+
+// shCommand returns the line for an SSH server that runs script in /bin/sh, the shell WRM
+// checked it for, whatever the login shell of the account is. fish, csh, zsh and cmd.exe quote
+// in other ways: what is text for sh can be a command for them. So only letters, digits and
+// a few signs are sent as they are, the rest as octal numbers, which no shell touches.
+func shCommand(script string) string {
+	var b strings.Builder
+	b.WriteString(`exec /bin/sh -c 'eval "$(printf %b "$1")"' sh '`)
+	for i := 0; i < len(script); i++ {
+		c := script[i]
+		if c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || strings.IndexByte(" ./_-:=,@+", c) >= 0 {
+			b.WriteByte(c)
+		} else {
+			fmt.Fprintf(&b, `\0%03o`, c)
+		}
+	}
+	b.WriteByte('\'')
+	return b.String()
+}
+
 func shParse(cmd string) shParsed {
 	var p shParsed
 	var seg shSegment
 	var word strings.Builder
-	inWord, quotedWord := false, false
+	inWord, quotedWord, wild := false, false, false
 	pendingRedir := "" // operator waiting for its target
 	rs := []rune(cmd)
 	n := len(rs)
+	pos, start := 0, 0 // the character being read, and where the current word began
+	fix := func(at, del int, ins string) { p.fixes = append(p.fixes, shFix{at, del, ins}) }
 
 	endWord := func() {
 		if !inWord {
 			return
 		}
-		w := word.String()
+		w, isWild := word.String(), wild
 		word.Reset()
-		inWord, quotedWord = false, false
+		inWord, quotedWord, wild = false, false, false
 		if pendingRedir != "" {
+			if strings.Contains(pendingRedir, "&>") {
+				fix(pos, 0, " 2>&1")
+			}
 			seg.Redirs = append(seg.Redirs, shRedir{Op: pendingRedir, Target: w})
 			pendingRedir = ""
 			return
 		}
 		seg.Words = append(seg.Words, w)
+		seg.Raw = append(seg.Raw, string(rs[start:pos]))
+		seg.Wild = append(seg.Wild, isWild)
 	}
 	endSeg := func(op string) {
 		endWord()
@@ -136,6 +191,10 @@ func shParse(cmd string) shParsed {
 
 	for i := 0; i < n; i++ {
 		c := rs[i]
+		pos = i
+		if !inWord {
+			start = i
+		}
 		switch {
 		case c == '\\':
 			if i+1 < n {
@@ -206,10 +265,12 @@ func shParse(cmd string) shParsed {
 				endSeg("||")
 				i++
 			} else {
+				endSeg("|")
 				if i+1 < n && rs[i+1] == '&' { // |& pipes stderr too
+					fix(i, 0, " 2>&1 ")
+					fix(i+1, 1, "")
 					i++
 				}
-				endSeg("|")
 			}
 		case c == '&':
 			switch {
@@ -218,6 +279,7 @@ func shParse(cmd string) shParsed {
 				i++
 			case i+1 < n && rs[i+1] == '>':
 				op := "&>"
+				fix(i, 1, " ")
 				i++
 				if i+1 < n && rs[i+1] == '>' {
 					op = "&>>"
@@ -280,6 +342,7 @@ func shParse(cmd string) shParsed {
 			}
 			if c == '*' || c == '?' || c == '[' {
 				p.Glob = true
+				wild = wild || word.Len() == 0
 			}
 			if c == '{' && braceExpansion(rs[i+1:]) {
 				p.Brace = true
@@ -288,6 +351,7 @@ func shParse(cmd string) shParsed {
 			inWord = true
 		}
 	}
+	pos = n
 	endSeg("")
 	if len(p.Segs) == 0 && p.Err == "" {
 		p.Err = "empty command"
@@ -402,6 +466,21 @@ func globsOverlap(a, b string, pathMode bool) bool {
 				j := i + 1
 				for j < len(rs) && rs[j] != ']' {
 					j++
+				}
+				if in := string(rs[i+1 : min(j, len(rs))]); in == "" || in == "!" || in == "^" || strings.Contains(in, "[") {
+					// []x] and [[:alpha:]]: a ] that does not end it. Anything up to the last ] may
+					// belong to it.
+					last := j
+					for k := j; k < len(rs) && rs[k] != '/'; k++ {
+						if rs[k] == ']' {
+							last = k
+						}
+					}
+					if last < len(rs) {
+						out = append(out, '*')
+						i = last
+						continue
+					}
 				}
 				if j < len(rs) {
 					out = append(out, '?')

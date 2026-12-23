@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"fmt"
 	"strings"
 	"time"
@@ -82,7 +81,7 @@ func terminalCwd(cl *ssh.Client) (string, error) {
 		return "", errCwdUnknown{"the server refused another channel on this connection (" + err.Error() + ")"}
 	}
 	defer sess.Close()
-	var out bytes.Buffer
+	out := capBuffer{max: 64 << 10} // the answer is one line
 	sess.Stdout = &out
 	done := make(chan error, 1)
 	go func() { done <- sess.Run(cwdLookupCommand) }()

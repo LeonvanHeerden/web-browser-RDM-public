@@ -202,6 +202,7 @@ func shareTeamCreateConn(w http.ResponseWriter, r *http.Request, sa *ShareAccess
 	plain := c
 	plain.UserID = owner
 	encryptConnectionSecrets(&c)
+	newConnectionCertCheck(&c)
 	res, err := db.Exec(`INSERT INTO connections (name,protocol,host,username,auth_method,password,private_key,key_path,folder_id,user_id,web_path,tags) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
 		c.Name, c.Protocol, c.Host, c.Username, c.AuthMethod, c.Password, "", "", c.FolderID, owner, c.WebPath, tagsString(c.Tags))
 	if err != nil {
@@ -210,6 +211,9 @@ func shareTeamCreateConn(w http.ResponseWriter, r *http.Request, sa *ShareAccess
 	}
 	id64, _ := res.LastInsertId()
 	id := int(id64)
+	if len(c.Options) > 0 {
+		db.Exec(`UPDATE connections SET options=? WHERE id=?`, string(jsonMarshal(c.Options)), id)
+	}
 	if in.Notes != nil {
 		db.Exec(`UPDATE connections SET notes=? WHERE id=?`, *in.Notes, id)
 	}
@@ -258,6 +262,10 @@ func shareTeamUpdateConn(w http.ResponseWriter, r *http.Request, sa *ShareAccess
 		if cur.Password != "" || cur.PrivateKey != "" || cur.AuthMethod != c.AuthMethod {
 			changed = append(changed, "secrets_cleared")
 		}
+		if connAddress(cur) != connAddress(c) && passwordsBehind(sa.Share.OwnerID, cur.ID) {
+			jsonError(w, "Connections with saved passwords go through this server, so only its owner can change the address", 403)
+			return
+		}
 	}
 	if in.Password != nil && *in.Password != "" {
 		c.Password = *in.Password
@@ -278,11 +286,24 @@ func shareTeamUpdateConn(w http.ResponseWriter, r *http.Request, sa *ShareAccess
 			return
 		}
 	}
+	edited := c
+	if in.Tags == nil {
+		edited.Tags = nil
+	}
+	if !jitGuarded(w, r, sa.UserID, func(ix *jitIndex) { ix.setConn(edited) }) {
+		return
+	}
 	encryptConnectionSecrets(&c)
 	if _, err := db.Exec(`UPDATE connections SET name=?,protocol=?,host=?,username=?,auth_method=?,password=?,private_key=?,key_path=?,key_id=?,credential_id=?,folder_id=?,web_path=? WHERE id=? AND user_id=?`,
 		c.Name, c.Protocol, c.Host, c.Username, c.AuthMethod, c.Password, c.PrivateKey, c.KeyPath, c.KeyID, c.CredentialID, c.FolderID, c.WebPath, cur.ID, sa.Share.OwnerID); err != nil {
 		jsonError(w, err.Error(), 500)
 		return
+	}
+	if c.Protocol != cur.Protocol {
+		changedConnectionCertCheck(&c, cur.Protocol, nil)
+		if c.Options != nil {
+			db.Exec(`UPDATE connections SET options=? WHERE id=?`, string(jsonMarshal(c.Options)), cur.ID)
+		}
 	}
 	if in.Tags != nil {
 		db.Exec(`UPDATE connections SET tags=? WHERE id=?`, tagsString(c.Tags), cur.ID)
@@ -377,7 +398,7 @@ func shareTeamTunnels(w http.ResponseWriter, r *http.Request, sa *ShareAccess, r
 				out = append(out, t.view())
 				continue
 			}
-			out = append(out, tunnelView{Key: key, tunnelDef: d, ConnName: c.Name, ConnHost: c.Host, State: "stopped"})
+			out = append(out, tunnelMgr.stoppedView(d, c.Name, c.Host, ""))
 		}
 		allowed := tunnelsAllowedFor(sa.UserID) == nil && tunnelsAllowedFor(owner) == nil
 		jsonOK(w, map[string]interface{}{"tunnels": out, "allowed": allowed})
@@ -424,12 +445,15 @@ func shareTeamTunnels(w http.ResponseWriter, r *http.Request, sa *ShareAccess, r
 			jsonError(w, "Not found", 404)
 			return
 		}
-		t, err := tunnelMgr.start(key, def, c, sa.UserID, "manual", r)
+		grantID, ok := jitRequire(w, r, sa.UserID, c.ID, "tunnel")
+		if !ok {
+			return
+		}
+		t, err := tunnelMgr.startAs(key, def, c, shareLive(r, sa, c.ID, PermManageTunnels, grantID), "manual", r)
 		if err != nil {
 			jsonError(w, err.Error(), 502)
 			return
 		}
-		tunnelMgr.notify(sa.UserID)
 		jsonOK(w, t.view())
 	default:
 		jsonError(w, "Not found", 404)
@@ -458,7 +482,11 @@ func shareTeamConnTunnels(w http.ResponseWriter, r *http.Request, ident, connIde
 	case http.MethodGet:
 		jsonOK(w, loadTunnelDefs("conn_id=?", c.ID))
 	case http.MethodPut:
-		putConnectionTunnels(w, r, c, sa.Share.OwnerID, sa.UserID, map[string]interface{}{
+		grantID, ok := jitRequire(w, r, sa.UserID, c.ID, "tunnel")
+		if !ok {
+			return
+		}
+		putConnectionTunnels(w, r, c, shareLive(r, sa, c.ID, PermEditTunnels, grantID), map[string]interface{}{
 			"share_id": sa.Share.ID, "owner": usernameOf(sa.Share.OwnerID)})
 	default:
 		jsonError(w, "Method not allowed", 405)

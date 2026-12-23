@@ -40,19 +40,34 @@ type authSession struct {
 
 func tokenHash(raw string) string { return "h:" + sha256Hex(raw) }
 
+// signInProof says what a new session rests on.
+type signInProof struct {
+	Identity int // the directory identity it belongs to (user_identities), 0 for none
+	// At is when the person confirmed who they are: a sign-in that asked for a password or a
+	// code counts as a fresh confirmation for the step-up window. A directory or an access proxy
+	// may sign a browser in without asking anything; the time is then the one they vouch for,
+	// or zero.
+	At time.Time
+}
+
+func signedInNow() signInProof { return signInProof{At: time.Now()} }
+
 func createAuthSession(w http.ResponseWriter, r *http.Request, userID int, restricted string) error {
-	_, err := createAuthSessionToken(w, r, userID, restricted)
+	_, err := createAuthSessionToken(w, r, userID, restricted, signedInNow())
 	return err
 }
 
 // createAuthSessionToken creates the session, sets the cookie and returns the raw token.
-func createAuthSessionToken(w http.ResponseWriter, r *http.Request, userID int, restricted string) (string, error) {
+func createAuthSessionToken(w http.ResponseWriter, r *http.Request, userID int, restricted string, proof signInProof) (string, error) {
 	raw := randomToken(32)
 	now := time.Now().UTC()
 	exp := now.AddDate(0, 0, settingInt("session_max_days"))
-	// Signing in counts as a fresh re-authentication for the step-up window.
-	_, err := db.Exec(`INSERT INTO auth_sessions (user_id, token, expires_at, last_active_at, created_at, ip, user_agent, restricted, step_up_at) VALUES (?,?,?,?,?,?,?,?,?)`,
-		userID, tokenHash(raw), exp.Format(time.RFC3339), now.Format(time.RFC3339), now.Format(time.RFC3339), clientIP(r), truncateStr(r.UserAgent(), 300), restricted, now.Format(time.RFC3339))
+	confirmed := ""
+	if !proof.At.IsZero() {
+		confirmed = proof.At.UTC().Format(time.RFC3339)
+	}
+	_, err := db.Exec(`INSERT INTO auth_sessions (user_id, token, expires_at, last_active_at, created_at, ip, user_agent, restricted, step_up_at, identity_id) VALUES (?,?,?,?,?,?,?,?,?,?)`,
+		userID, tokenHash(raw), exp.Format(time.RFC3339), now.Format(time.RFC3339), now.Format(time.RFC3339), clientIP(r), truncateStr(r.UserAgent(), 300), restricted, confirmed, proof.Identity)
 	if err != nil {
 		return "", err
 	}
@@ -138,9 +153,7 @@ func requireAuth(w http.ResponseWriter, r *http.Request) (int, bool) {
 		return 0, false
 	}
 	if screenLockRefuses(s, r) {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusLocked)
-		json.NewEncoder(w).Encode(map[string]interface{}{"error": "WRM is locked; unlock it first", "screen_locked": true})
+		writeScreenLocked(w)
 		return 0, false
 	}
 	return s.UserID, true
@@ -177,13 +190,43 @@ func usernameOf(userID int) string {
 	return u
 }
 
-func revokeUserSessions(userID int, exceptSessionID int) int64 {
-	res, err := db.Exec(`DELETE FROM auth_sessions WHERE user_id=? AND id != ?`, userID, exceptSessionID)
+// revokeUserSessions signs the user out everywhere but in exceptSessionID (0 = everywhere) and
+// ends what those sign-in sessions opened.
+func revokeUserSessions(userID int, exceptSessionID int) (int64, error) {
+	n, err := endSignIns(signInEnded, endUserSessionsSQL, userID, exceptSessionID)
 	if err != nil {
-		return 0
+		log.Printf("end the sign-in sessions of user %d: %v", userID, err)
 	}
-	n, _ := res.RowsAffected()
-	return n
+	return n, err
+}
+
+const endUserSessionsSQL = `DELETE FROM auth_sessions WHERE user_id=? AND id != ? RETURNING id`
+
+// changeSignIn stores a new password or second factor and signs the user out everywhere but in
+// exceptSessionID, both or neither: a new password must never leave the old sessions open.
+func changeSignIn(userID, exceptSessionID int, update string, args ...interface{}) (int64, error) {
+	tx, err := db.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(update, args...); err != nil {
+		return 0, err
+	}
+	ids, err := deletedIDs(tx, endUserSessionsSQL, userID, exceptSessionID)
+	if err != nil {
+		return 0, err
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return endSessions(ids, signInEnded), nil
+}
+
+// signInUnchanged answers when changeSignIn failed.
+func signInUnchanged(w http.ResponseWriter, userID int, err error) {
+	log.Printf("change the sign-in of user %d: %v", userID, err)
+	jsonError(w, "The database is busy; nothing was changed. Try again.", 503)
 }
 
 func cleanupAuthSessions() {
@@ -234,8 +277,12 @@ func migrateSessionTokens() {
 
 // ─── PASSWORDS ───────────────────────────────────────
 
+// bcryptCost is the work factor of stored passwords. Only the tests lower it: with the race
+// detector one hash of this cost takes several seconds.
+var bcryptCost = 12
+
 func hashPassword(password string) (string, error) {
-	hash, err := bcrypt.GenerateFromPassword([]byte(password), 12)
+	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcryptCost)
 	return string(hash), err
 }
 
@@ -245,7 +292,7 @@ func checkPassword(hash, password string) bool {
 
 // dummyHash is compared against when a username does not exist, so a failed login takes
 // the same time whether or not the account exists (no username enumeration).
-var dummyHash, _ = bcrypt.GenerateFromPassword([]byte("wrm-dummy-password"), 12)
+var dummyHash, _ = bcrypt.GenerateFromPassword([]byte("wrm-dummy-password"), bcryptCost)
 
 func randomPassword() string {
 	const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789"
@@ -426,19 +473,23 @@ func mePayload(r *http.Request, userID int, restricted string) map[string]interf
 
 // finishLogin creates the session after all checks passed.
 func finishLogin(w http.ResponseWriter, r *http.Request, u *userRow, method string) {
+	finishLoginAs(w, r, u, method, signedInNow())
+}
+
+func finishLoginAs(w http.ResponseWriter, r *http.Request, u *userRow, method string, proof signInProof) {
 	if lockdownRefuses(u.ID) {
 		auditLogAs(r, u.ID, u.Username, "auth.login_failed", "", map[string]string{"method": method, "reason": "lockdown"})
 		jsonError(w, lockdownMessage, 403)
 		return
 	}
 	restricted := restrictionFor(u)
-	if err := createAuthSession(w, r, u.ID, restricted); err != nil {
+	if _, err := createAuthSessionToken(w, r, u.ID, restricted, proof); err != nil {
 		jsonError(w, "Server error", 500)
 		return
 	}
-	// Only a completed sign-in clears the IP's failure counter. A correct password followed
-	// by a wrong second factor must not reset it.
-	recordLoginResult(clientIP(r), true)
+	// Only a completed sign-in clears the failures. A correct password followed by a wrong
+	// second factor must not reset them.
+	attemptBack(clientIP(r), strings.ToLower(u.Username), addressLimit(), true)
 	db.Exec(`UPDATE users SET last_login_at=?, last_login_ip=?, failed_logins=0, locked_until='' WHERE id=?`,
 		time.Now().UTC().Format(time.RFC3339), clientIP(r), u.ID)
 	auditLogAs(r, u.ID, u.Username, "auth.login", "", map[string]string{"method": method, "user_agent": truncateStr(r.UserAgent(), 160)})
@@ -446,28 +497,6 @@ func finishLogin(w http.ResponseWriter, r *http.Request, u *userRow, method stri
 		breakGlassSignedIn(r, u)
 	}
 	jsonOK(w, mePayload(r, u.ID, restricted))
-}
-
-// noteSecondFactorFailure counts a wrong TOTP or recovery code against the account as well
-// as the IP, so a valid password plus an endless stream of guessed codes still locks the
-// account after login_max_failures attempts.
-// noteAccountFailure counts a failed confirmation (a wrong 2FA code or a wrong password
-// for a sensitive action) against the account as well as the IP, so the password cannot be
-// ground down after the session was stolen.
-func noteAccountFailure(r *http.Request, u *userRow, reason string) {
-	fails := u.FailedLogins + 1
-	locked := ""
-	if max := settingInt("login_max_failures"); max > 0 && fails >= max {
-		locked = time.Now().Add(15 * time.Minute).UTC().Format(time.RFC3339)
-		fails = 0
-		auditLogAs(r, u.ID, u.Username, "auth.account_locked", "", map[string]string{"minutes": "15", "reason": reason})
-	}
-	db.Exec(`UPDATE users SET failed_logins=?, locked_until=? WHERE id=?`, fails, locked, u.ID)
-	u.FailedLogins, u.LockedUntil = fails, locked
-}
-
-func noteSecondFactorFailure(r *http.Request, u *userRow) {
-	noteAccountFailure(r, u, "2fa")
 }
 
 type passwordCheck int
@@ -479,33 +508,37 @@ const (
 )
 
 // checkPasswordLimited verifies the signed-in account's password for a sensitive action
-// with the sign-in rate limits (per IP and per account). It writes nothing, so callers
-// keep their own messages and audit entries.
+// with the limits of startConfirm, so it cannot be guessed after the session was stolen.
+// Callers keep their own messages and audit entries.
 func checkPasswordLimited(r *http.Request, u *userRow, password string) passwordCheck {
-	ip := clientIP(r)
-	if blocked, _ := loginBlocked(ip); blocked {
+	g, refused := startConfirm(r, u)
+	if refused != "" {
 		return pwLocked
 	}
-	if t, ok := parseTS(u.LockedUntil); ok && time.Now().Before(t) {
-		return pwLocked
-	}
+	defer g.end()
 	if !userCheckPassword(u, password) {
-		recordLoginResult(ip, false)
-		noteAccountFailure(r, u, "password confirmation")
+		g.wrong("password confirmation")
 		return pwWrong
 	}
-	recordLoginResult(ip, true)
-	db.Exec(`UPDATE users SET failed_logins=0, locked_until='' WHERE id=?`, u.ID)
+	g.right()
 	return pwOK
 }
 
-// passwordOrDirectoryConfirmed: the account's password, or for an account that signs in only
-// through the directory (no password) a fresh confirmation there (step-up window).
-func passwordOrDirectoryConfirmed(r *http.Request, u *userRow, password string, sessionID int) bool {
-	if checkPasswordLimited(r, u, password) == pwOK {
-		return true
+// confirmAccount asks for the account's password, or for an account that signs in only through
+// the directory (no password) for a fresh confirmation there. It answers the refusal itself.
+func confirmAccount(w http.ResponseWriter, r *http.Request, u *userRow, password, action string) bool {
+	if !userHasPassword(u.ID) {
+		return requireStepUpAlways(w, r, action)
 	}
-	return userSSOOnly(u.ID) && stepUpFresh(sessionID)
+	switch checkPasswordLimited(r, u, password) {
+	case pwOK:
+		return true
+	case pwLocked:
+		jsonError(w, "Too many attempts. Try again later.", 429)
+	default:
+		jsonError(w, "Wrong password", 400)
+	}
+	return false
 }
 
 // Two-factor step: after a correct password the browser gets a short-lived signed token
@@ -542,8 +575,11 @@ func parseMFAToken(tok string) (int, string, bool) {
 }
 
 func apiAuthConfigHandler(w http.ResponseWriter, r *http.Request) {
-	var n int
-	db.QueryRow(`SELECT COUNT(*) FROM users`).Scan(&n)
+	n, err := accountCount()
+	if err != nil {
+		accountsUnreadable(w, err)
+		return
+	}
 	out := map[string]interface{}{
 		"version":           AppVersion,
 		"first_run":         n == 0,
@@ -613,8 +649,11 @@ func apiAuthRegisterHandler(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, fmt.Sprintf("Too many attempts. Try again in %d s.", int(wait.Seconds())+1), 429)
 		return
 	}
-	var existing int
-	db.QueryRow("SELECT COUNT(*) FROM users").Scan(&existing)
+	existing, err := accountCount()
+	if err != nil {
+		accountsUnreadable(w, err)
+		return
+	}
 	first := existing == 0
 	if first && setupCodeRequired(r) && !setupCodeMatches(payload.SetupCode) {
 		recordLoginResult(ip, false)
@@ -729,21 +768,23 @@ func apiAuthRegisterHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	now := time.Now().UTC().Format(time.RFC3339)
+	insert := `INSERT INTO users (username, password_hash, is_admin, created_at, password_changed_at) VALUES (?,?,0,?,?)`
 	if first {
-		// Re-check under the lock: a concurrent first registration may have won.
-		firstUserMu.Lock()
-		defer firstUserMu.Unlock()
-		db.QueryRow("SELECT COUNT(*) FROM users").Scan(&existing)
-		if existing > 0 {
-			jsonError(w, "The administrator account was just created. Sign in, or ask the administrator for an account.", 409)
-			return
-		}
+		// The database decides: of several first registrations at once, one becomes administrator.
+		insert = `INSERT INTO users (username, password_hash, is_admin, created_at, password_changed_at) SELECT ?,?,1,?,? WHERE NOT EXISTS (SELECT 1 FROM users)`
 	}
-	res, err := db.Exec(`INSERT INTO users (username, password_hash, is_admin, created_at, password_changed_at) VALUES (?,?,?,?,?)`,
-		payload.Username, hash, boolToInt(first), now, now)
+	res, err := db.Exec(insert, payload.Username, hash, now, now)
+	if err != nil && !strings.Contains(err.Error(), "UNIQUE") {
+		accountsUnreadable(w, err)
+		return
+	}
 	if err != nil {
 		recordLoginResult(ip, false)
 		jsonError(w, "Username already exists", 400)
+		return
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		jsonError(w, "The administrator account was just created. Sign in, or ask the administrator for an account.", 409)
 		return
 	}
 	id, _ := res.LastInsertId()
@@ -802,40 +843,30 @@ func apiAuthLoginHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ip := clientIP(r)
-	if blocked, wait := loginBlocked(ip); blocked {
-		jsonError(w, fmt.Sprintf("Too many failed attempts. Try again in %d s.", int(wait.Seconds())+1), 429)
-		return
-	}
 	username := strings.TrimSpace(payload.Username)
 	u, err := loadUser("username=?", username)
+	if err != nil {
+		u = nil
+	}
+	g, refused := startGuess(r, username, u)
+	if refused != "" {
+		jsonError(w, refused, 429)
+		return
+	}
+	defer g.end()
 	// Directory (LDAP / AD) accounts: a WRM account linked to a directory, or a name that is
 	// not a WRM user and may be a directory user.
-	if ldapAnyEnabled() && (err != nil || userLDAPIdentity(u.ID) != nil) {
-		var linked *userRow
-		if err == nil {
-			linked = u
-			if t, ok := parseTS(u.LockedUntil); ok && time.Now().Before(t) {
-				recordLoginResult(ip, false)
-				jsonError(w, fmt.Sprintf("Account temporarily locked after repeated failed sign-ins. Try again in %d min or ask an administrator.", int(time.Until(t).Minutes())+1), 429)
-				return
-			}
-		}
-		if res, handled := ldapSignIn(r, username, payload.Password, linked); handled {
-			ldapFinishLogin(w, r, ip, username, linked, res)
+	if ldapAnyEnabled() && (u == nil || userLDAPIdentity(u.ID) != nil) {
+		if res, handled := ldapSignIn(r, username, payload.Password, u); handled {
+			ldapFinishLogin(w, r, g, username, res)
 			return
 		}
 	}
-	if err != nil {
+	if u == nil {
 		bcrypt.CompareHashAndPassword(dummyHash, []byte(payload.Password))
-		recordLoginResult(ip, false)
+		g.wrong("unknown user")
 		auditLogAs(r, 0, username, "auth.login_failed", "", map[string]string{"reason": "unknown user"})
 		jsonError(w, "Invalid credentials", 401)
-		return
-	}
-	if t, ok := parseTS(u.LockedUntil); ok && time.Now().Before(t) {
-		bcrypt.CompareHashAndPassword(dummyHash, []byte(payload.Password))
-		recordLoginResult(ip, false)
-		jsonError(w, fmt.Sprintf("Account temporarily locked after repeated failed sign-ins. Try again in %d min or ask an administrator.", int(time.Until(t).Minutes())+1), 429)
 		return
 	}
 	ok := checkPassword(u.Hash, payload.Password)
@@ -843,15 +874,7 @@ func apiAuthLoginHandler(w http.ResponseWriter, r *http.Request) {
 		ok = checkPassword(u.Hash, strings.TrimSpace(payload.Password)) // accounts registered by versions that trimmed passwords
 	}
 	if !ok {
-		recordLoginResult(ip, false)
-		fails := u.FailedLogins + 1
-		locked := ""
-		if fails >= settingInt("login_max_failures") {
-			locked = time.Now().Add(15 * time.Minute).UTC().Format(time.RFC3339)
-			fails = 0
-			auditLogAs(r, u.ID, u.Username, "auth.account_locked", "", map[string]string{"minutes": "15"})
-		}
-		db.Exec(`UPDATE users SET failed_logins=?, locked_until=? WHERE id=?`, fails, locked, u.ID)
+		g.wrong("wrong password")
 		auditLogAs(r, u.ID, u.Username, "auth.login_failed", "", map[string]string{"reason": "wrong password"})
 		jsonError(w, "Invalid credentials", 401)
 		return
@@ -898,8 +921,7 @@ func apiAuthMFAHandler(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, msg, 403)
 		return
 	}
-	ip := clientIP(r)
-	if blocked, wait := loginBlocked(ip); blocked {
+	if blocked, wait := loginBlocked(clientIP(r)); blocked {
 		jsonError(w, fmt.Sprintf("Too many failed attempts. Try again in %d s.", int(wait.Seconds())+1), 429)
 		return
 	}
@@ -924,10 +946,12 @@ func apiAuthMFAHandler(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, "Invalid sign-in", 401)
 		return
 	}
-	if t, ok := parseTS(u.LockedUntil); ok && time.Now().Before(t) {
-		jsonError(w, fmt.Sprintf("Account temporarily locked after repeated failed sign-ins. Try again in %d min or ask an administrator.", int(time.Until(t).Minutes())+1), 429)
+	g, refused := startGuess(r, u.Username, u)
+	if refused != "" {
+		jsonError(w, refused, 429)
 		return
 	}
+	defer g.end()
 	code := strings.TrimSpace(payload.Code)
 	method, remaining, err := consumeUserSecondFactor(u, code)
 	if err != nil {
@@ -935,8 +959,7 @@ func apiAuthMFAHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if method == "" {
-		recordLoginResult(ip, false)
-		noteSecondFactorFailure(r, u)
+		g.wrong("2fa")
 		auditLogAs(r, u.ID, u.Username, "auth.login_failed", "", map[string]string{"reason": "wrong 2FA code"})
 		jsonError(w, "Invalid verification code", 401)
 		return
@@ -946,8 +969,9 @@ func apiAuthMFAHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	if identityID := oidcMFAIdentity(nonce); identityID > 0 {
 		// The second step of a directory sign-in: the session belongs to that identity.
-		finishLogin(w, r, u, "oidc+"+method)
-		db.Exec(`UPDATE auth_sessions SET identity_id=? WHERE id=(SELECT MAX(id) FROM auth_sessions WHERE user_id=?) AND identity_id=0`, identityID, u.ID)
+		proof := signedInNow()
+		proof.Identity = identityID
+		finishLoginAs(w, r, u, "oidc+"+method, proof)
 		return
 	}
 	finishLogin(w, r, u, method)
@@ -955,7 +979,7 @@ func apiAuthMFAHandler(w http.ResponseWriter, r *http.Request) {
 
 func apiAuthLogoutHandler(w http.ResponseWriter, r *http.Request) {
 	if s, err := lookupSession(r); err == nil {
-		db.Exec("DELETE FROM auth_sessions WHERE id=?", s.ID)
+		endSignIns("You signed out", `DELETE FROM auth_sessions WHERE id=? RETURNING id`, s.ID)
 		auditLog(r, s.UserID, "auth.logout", "", nil)
 		lockBitwardenUser(s.UserID)
 	}
@@ -1037,9 +1061,15 @@ func apiAuthPasswordHandler(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, "Server error", 500)
 		return
 	}
-	db.Exec(`UPDATE users SET password_hash=?, must_change_password=0, password_changed_at=? WHERE id=?`, hash, time.Now().UTC().Format(time.RFC3339), u.ID)
-	n := revokeUserSessions(u.ID, s.ID)
+	n, err := changeSignIn(u.ID, s.ID, `UPDATE users SET password_hash=?, must_change_password=0, password_changed_at=? WHERE id=?`, hash, nowRFC(), u.ID)
+	if err != nil {
+		signInUnchanged(w, u.ID, err)
+		return
+	}
 	mcpRevokeWhere(r, "user_id=?", []interface{}{u.ID}, u.ID, "password changed")
+	if !u.MustChange { // the first password of a new account: the administrator may just have set the address
+		mailDropPending(u.ID)
+	}
 	u.MustChange = false
 	restricted := restrictionFor(u)
 	db.Exec(`UPDATE auth_sessions SET restricted=? WHERE id=?`, restricted, s.ID)
@@ -1084,6 +1114,11 @@ func apiAuth2FAHandler(w http.ResponseWriter, r *http.Request) {
 			jsonError(w, "Two-factor authentication is already enabled", 400)
 			return
 		}
+		// An authenticator is a key to the account: nobody binds theirs at an unattended browser.
+		// A session that must set up 2FA first (restricted) comes straight from the sign-in.
+		if s.Restricted == "" && !requireStepUpAlways(w, r, "2fa_setup") {
+			return
+		}
 		secret := newTOTPSecret()
 		db.Exec(`UPDATE users SET totp_pending=? WHERE id=?`, encryptValue(secret), u.ID)
 		uri := totpURI(u.Username, secret)
@@ -1118,16 +1153,22 @@ func apiAuth2FAHandler(w http.ResponseWriter, r *http.Request) {
 			jsonError(w, "Two-factor authentication is required by the security policy", 403)
 			return
 		}
-		if !passwordOrDirectoryConfirmed(r, u, p.Password, s.ID) {
-			jsonError(w, "Wrong password", 400)
+		if !confirmAccount(w, r, u, p.Password, "2fa_disable") {
 			return
 		}
+		g, refused := startConfirm(r, u)
+		if refused != "" {
+			jsonError(w, refused, 429)
+			return
+		}
+		defer g.end()
 		method, _, err := consumeUserSecondFactor(u, p.Code)
 		if err != nil {
 			jsonError(w, "Could not verify the code. Try again.", 500)
 			return
 		}
 		if method == "" {
+			g.wrong("2fa")
 			jsonError(w, "Invalid verification code", 400)
 			return
 		}
@@ -1147,8 +1188,7 @@ func apiAuth2FAHandler(w http.ResponseWriter, r *http.Request) {
 			jsonError(w, "Two-factor authentication is not enabled", 400)
 			return
 		}
-		if !passwordOrDirectoryConfirmed(r, u, p.Password, s.ID) {
-			jsonError(w, "Wrong password", 400)
+		if !confirmAccount(w, r, u, p.Password, "2fa_recovery") {
 			return
 		}
 		codes, hashed := newRecoveryCodes()
@@ -1194,19 +1234,22 @@ func apiAuthSessionsHandler(w http.ResponseWriter, r *http.Request) {
 		jsonOK(w, out)
 	case http.MethodDelete:
 		if idStr == "" {
-			n := revokeUserSessions(s.UserID, s.ID)
+			n, err := revokeUserSessions(s.UserID, s.ID)
+			if err != nil {
+				jsonError(w, "Database busy, try again", 503)
+				return
+			}
 			auditLog(r, s.UserID, "auth.sessions_revoked", "", map[string]int64{"count": n})
 			jsonOK(w, map[string]int64{"revoked": n})
 			return
 		}
 		id, _ := strconv.Atoi(idStr)
-		res, err := db.Exec(`DELETE FROM auth_sessions WHERE id=? AND user_id=?`, id, s.UserID)
+		n, err := endSignIns(signInEnded, `DELETE FROM auth_sessions WHERE id=? AND user_id=? RETURNING id`, id, s.UserID)
 		if err != nil {
 			log.Printf("revoke session: %v", err)
 			jsonError(w, "Database busy, try again", 503)
 			return
 		}
-		n, _ := res.RowsAffected()
 		if n == 0 {
 			jsonError(w, "Not found", 404)
 			return
@@ -1484,8 +1527,7 @@ func apiAdminUserByIDHandler(w http.ResponseWriter, r *http.Request) {
 			}
 			// Auditors cannot keep terminals or AI sessions open.
 			if newRole == userRoleAuditor {
-				disconnectUserEverywhere(id, "Your role changed to security auditor")
-				aiKillWhere(func(s *aiSession) bool { return s.UserID == id }, adminID, "the account's role changed to security auditor")
+				disconnectUserEverywhere(id, adminID, "Your role changed to security auditor")
 			}
 			hub.sendAll([]byte(`{"type":"ai_policy_changed"}`))
 		}
@@ -1560,7 +1602,17 @@ func apiAdminUserByIDHandler(w http.ResponseWriter, r *http.Request) {
 			details["transferred_to"], details["moved"] = usernameOf(to), moved
 			auditLog(r, adminID, "admin.user_handover", target.Username, details)
 		}
-		deleteUserCompletely(id)
+		if err := deleteUserCompletely(id); err != nil {
+			log.Printf("delete user %d: %v", id, err)
+			msg := "The account could not be deleted and is unchanged."
+			if left, err := loadUser("id=?", id); err == nil && left.Disabled {
+				details["disabled"] = true
+				msg = "The account could not be deleted. It is now disabled and signed out, and its data is still there: enable it again if it should stay."
+			}
+			auditLog(r, adminID, "admin.user_delete_failed", target.Username, details)
+			jsonError(w, msg+" Try again; if it stays, the server log names the reason.", 500)
+			return
+		}
 		auditLog(r, adminID, "admin.user_deleted", target.Username, details)
 		jsonOK(w, map[string]interface{}{"ok": true, "moved": details["moved"]})
 	case action == "reset-password" && r.Method == http.MethodPost:
@@ -1581,25 +1633,38 @@ func apiAdminUserByIDHandler(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		mustChange := p.MustChange == nil || *p.MustChange
-		hash, _ := hashPassword(p.Password)
-		db.Exec(`UPDATE users SET password_hash=?, must_change_password=?, failed_logins=0, locked_until='', password_changed_at=?, sso_only=0 WHERE id=?`,
-			hash, boolToInt(mustChange), time.Now().UTC().Format(time.RFC3339), id)
-		revokeUserSessions(id, 0)
+		hash, err := hashPassword(p.Password)
+		if err != nil {
+			jsonError(w, "Server error", 500)
+			return
+		}
+		if _, err := changeSignIn(id, 0, `UPDATE users SET password_hash=?, must_change_password=?, failed_logins=0, locked_until='', password_changed_at=?, sso_only=0 WHERE id=?`,
+			hash, boolToInt(mustChange), nowRFC(), id); err != nil {
+			signInUnchanged(w, id, err)
+			return
+		}
 		mcpRevokeWhere(r, "user_id=?", []interface{}{id}, adminID, "password reset by an administrator")
+		mailDropPending(id)
 		auditLog(r, adminID, "admin.user_password_reset", target.Username, map[string]bool{"must_change_password": mustChange})
 		jsonOK(w, map[string]interface{}{"ok": true, "generated_password": generated})
 	case action == "reset-2fa" && r.Method == http.MethodPost:
 		if !requireStepUp(w, r, "user_reset_2fa") {
 			return
 		}
-		db.Exec(`UPDATE users SET totp_secret='', totp_enabled=0, totp_pending='', recovery_codes='' WHERE id=?`, id)
-		revokeUserSessions(id, 0)
+		if _, err := changeSignIn(id, 0, `UPDATE users SET totp_secret='', totp_enabled=0, totp_pending='', recovery_codes='' WHERE id=?`, id); err != nil {
+			signInUnchanged(w, id, err)
+			return
+		}
 		mcpRevokeWhere(r, "user_id=?", []interface{}{id}, adminID, "2FA reset by an administrator")
 		auditLog(r, adminID, "admin.user_2fa_reset", target.Username, nil)
 		jsonOK(w, map[string]bool{"ok": true})
 	case action == "revoke-sessions" && r.Method == http.MethodPost:
-		n := revokeUserSessions(id, 0)
-		disconnectUserEverywhere(id, "An administrator signed you out")
+		n, err := revokeUserSessions(id, 0)
+		if err != nil {
+			jsonError(w, "Database busy, try again", 503)
+			return
+		}
+		disconnectUserEverywhere(id, adminID, "An administrator signed you out")
 		auditLog(r, adminID, "admin.user_sessions_revoked", target.Username, map[string]int64{"count": n})
 		jsonOK(w, map[string]interface{}{"ok": true, "revoked": n})
 	case action == "unlock" && r.Method == http.MethodPost:
@@ -1612,10 +1677,14 @@ func apiAdminUserByIDHandler(w http.ResponseWriter, r *http.Request) {
 }
 
 // deleteUserCompletely removes an account with everything it owns (connections with their
-// encrypted secrets, folders, sessions, shares) and disconnects it everywhere.
-func deleteUserCompletely(id int) {
-	disconnectUserEverywhere(id, "Your account was deleted")
-	aiKillWhere(func(s *aiSession) bool { return s.UserID == id }, 0, "the account was deleted")
+// encrypted secrets, folders, sessions, shares) and disconnects it everywhere. On an error
+// the account stays, stopped, with everything it owns.
+func deleteUserCompletely(id int) error {
+	// Stopped first, so nothing opens while its data is removed.
+	if _, err := db.Exec(`UPDATE users SET disabled=1 WHERE id=?`, id); err != nil {
+		return err
+	}
+	disconnectUserEverywhere(id, 0, "Your account was deleted")
 	var shareIDs []int
 	if rows, err := db.Query(`SELECT id FROM share_links WHERE owner_id=?`, id); err == nil {
 		for rows.Next() {
@@ -1628,11 +1697,12 @@ func deleteUserCompletely(id int) {
 	for _, sid := range shareIDs {
 		closeShareEverywhere(sid, "The share was removed")
 	}
-	tx, err := db.Begin()
+	begun, err := db.Begin()
 	if err != nil {
-		return
+		return err
 	}
-	defer tx.Rollback()
+	defer begun.Rollback()
+	tx := &allOrNothing{Tx: begun}
 	tx.Exec(`DELETE FROM share_teams WHERE share_id IN (SELECT id FROM share_links WHERE owner_id=?)`, id)
 	tx.Exec(`DELETE FROM team_members WHERE user_id=?`, id)
 	tx.Exec(`DELETE FROM share_links WHERE owner_id=?`, id)
@@ -1653,6 +1723,7 @@ func deleteUserCompletely(id int) {
 	tx.Exec(`DELETE FROM proxy_grants WHERE user_id=? OR proxy_id IN (SELECT id FROM proxies WHERE owner_id=?)`, id, id)
 	tx.Exec(`DELETE FROM proxies WHERE owner_id=?`, id)
 	tx.Exec(`DELETE FROM putty_sessions WHERE user_id=?`, id)
+	tx.Exec(`DELETE FROM known_hosts WHERE host LIKE ?`, userHostKey(id, "%"))
 	tx.Exec(`DELETE FROM notify_subscriptions WHERE user_id=?`, id)
 	tx.Exec(`DELETE FROM notify_prefs WHERE user_id=?`, id)
 	tx.Exec(`DELETE FROM notify_pending WHERE user_id=?`, id)
@@ -1669,14 +1740,35 @@ func deleteUserCompletely(id int) {
 	tx.Exec(`DELETE FROM auth_sessions WHERE user_id=?`, id)
 	tx.Exec(`DELETE FROM user_identities WHERE user_id=?`, id)
 	tx.Exec(`DELETE FROM users WHERE id=?`, id)
-	tx.Commit()
+	if tx.err != nil {
+		return tx.err
+	}
+	return tx.Commit()
 }
 
-// disconnectUserEverywhere closes the user's terminals and collaboration connections.
-// disconnectUserEverywhere ends the user's terminals, room seats and tunnels and says how many.
-func disconnectUserEverywhere(userID int, reason string) (terminals, rooms, tunnels int) {
-	terminals = killTerminals(func(t *termSession) bool { return t.UserID == userID }, reason)
-	rooms = kickUserFromRooms(userID, reason)
-	tunnels = tunnelMgr.stopUser(userID, reason)
-	return
+// allOrNothing is a transaction that keeps its first error and runs nothing after it.
+type allOrNothing struct {
+	*sql.Tx
+	err error
+}
+
+func (t *allOrNothing) Exec(query string, args ...interface{}) {
+	if t.err == nil {
+		_, t.err = t.Tx.Exec(query, args...)
+	}
+}
+
+// disconnectUserEverywhere ends everything the user has open and says how much. What others have
+// open through the user's shares and proxies ends too when these no longer give access.
+func disconnectUserEverywhere(userID, byID int, reason string) map[string]int {
+	return endLive(byID, func(l liveAccess) string {
+		if l.UserID == userID {
+			return reason
+		}
+		if l.ShareOwner == userID || l.loginOwner == userID {
+			why, _ := l.refused()
+			return why
+		}
+		return ""
+	})
 }

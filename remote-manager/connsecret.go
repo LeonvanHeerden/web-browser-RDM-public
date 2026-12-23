@@ -96,7 +96,7 @@ func connectionSecretHandler(w http.ResponseWriter, r *http.Request, userID int,
 		jsonError(w, "Method not allowed", 405)
 		return
 	}
-	if _, ok := jitRequire(w, r, userID, cur.ID, "secret"); !ok {
+	if _, ok := jitRequire(w, r, userID, cur.ID, "secret"); !ok || !jitRequireForLogin(w, r, userID, cur) {
 		return
 	}
 	var in struct {
@@ -111,24 +111,21 @@ func connectionSecretHandler(w http.ResponseWriter, r *http.Request, userID int,
 	if in.Purpose == "copy" {
 		purpose = "copy"
 	}
-	ip := clientIP(r)
-	if blocked, wait := loginBlocked(ip); blocked {
-		jsonError(w, fmt.Sprintf("Too many failed attempts. Try again in %d s.", int(wait.Seconds())+1), 429)
-		return
-	}
 	u, err := loadUser("id=?", userID)
 	if err != nil {
 		jsonError(w, "Unauthorized", 401)
 		return
 	}
 	if userHasPassword(u.ID) {
-		if !userCheckPassword(u, in.Password) {
-			recordLoginResult(ip, false)
+		switch checkPasswordLimited(r, u, in.Password) {
+		case pwLocked:
+			jsonError(w, "Too many attempts. Try again later.", 429)
+			return
+		case pwWrong:
 			auditLogRef(r, userID, u.Username, "connection.secret_denied", cur.Name, map[string]interface{}{"id": cur.ID, "reason": "wrong confirmation"}, auditRef{ConnID: cur.ID})
 			jsonError(w, "Wrong password", 403)
 			return
 		}
-		recordLoginResult(ip, true)
 	} else if !requireStepUpAlways(w, r, "connection_secret") {
 		// Directory-only accounts (OIDC) have no password in WRM: they confirm with their provider.
 		return
@@ -200,9 +197,11 @@ func connectionNameFromHostnameHandler(w http.ResponseWriter, r *http.Request, u
 		jsonError(w, "Not found", 404)
 		return
 	}
-	if _, ok := jitRequire(w, r, userID, c.ID, "hostname"); !ok {
+	grantID, ok := jitRequire(w, r, userID, c.ID, "hostname")
+	if !ok {
 		return
 	}
+	c.by = requestLive(r, userID, c.ID, grantID)
 	h, err := serverHostname(c)
 	if err != nil {
 		if hk := asHostKeyError(err); hk != nil {

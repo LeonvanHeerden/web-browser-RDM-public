@@ -467,7 +467,7 @@ func runMonitoring() {
 			if !cfg.Enabled || time.Since(at) < time.Duration(cfg.Interval)*time.Second {
 				continue
 			}
-			work <- c
+			work <- c.background()
 		}
 		close(work)
 		wg.Wait()

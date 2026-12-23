@@ -19,6 +19,10 @@ Za mreže do kojih se dolazi kroz SOCKS5/4 ili HTTP CONNECT proxy:
 2. Adresa, port, neobavezna prijava (ili vjerodajnica), *DNS na proxyju*.
 3. Odaberite ga u vezi. Proxy može biti i SOCKS tunel (-D) jedne od vaših veza; WRM ga pokreće kad zatreba.
 
+Vjerodajnica koju je netko s vama podijelio za određene hostove provjerava i put: vaši jump hostovi i proxyji moraju biti na njezinu popisu hostova. Inače koristite proxy koji dijeli administrator ili zamolite vlasnika da doda vaš.
+
+Ključ hosta koji WRM prvi put vidi kroz vaš jump host ili proxy pamti se samo za vaše veze. Ključevi viđeni izravno ili kroz administratorov proxy vrijede za sve. Zamjena poznatog ključa novim traži potvrdu vašom lozinkom: prije toga provjerite da server doista ima novi ključ.
+
 ## Zadano za mapu
 Uredite mapu i postavite njezin zadani jump host i proxy: svaka veza u njoj (i nove) ih koristi, osim ako ne odabere svoje.
 

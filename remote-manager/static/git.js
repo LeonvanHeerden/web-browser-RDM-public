@@ -1466,7 +1466,7 @@ Object.assign(LANGS.hr, {
       return `<tr><td><input type="checkbox" class="git-sel" value="${esc(name)}" ${x && !x.error ? '' : 'disabled'} style="width:auto"></td><td><b>${esc(name)}</b>${fromBundle ? ` <span class="g-mut">(${esc(t('git_bundle_only'))})</span>` : ''}</td>
         <td class="g-mono">${esc(a.project || (x && x.project) || '')}</td><td class="g-mono">${esc(a.ref || (x && x.ref) || '')}${a.subdir ? ' · ' + esc(a.subdir) + '/' : ''}</td>
         <td>${x ? `<span class="g-mono">${esc(x.version)}</span> <span class="g-mut">${x.files} ${esc(t('git_files').toLowerCase())}</span>` : '<span class="g-mut">—</span>'}</td>
-        <td style="white-space:nowrap">${fromBundle ? '' : `<button class="btn-sec btn-sm" onclick="gitWorkspace.editApp('${esc(name)}')">${esc(t('git_edit'))}</button> <button class="btn-danger btn-sm" onclick="gitWorkspace.delApp('${esc(name)}')">✕</button>`}</td></tr>`; };
+        <td style="white-space:nowrap">${fromBundle ? '' : `<button class="btn-sec btn-sm" onclick="gitWorkspace.editApp(${jsq(name)})">${esc(t('git_edit'))}</button> <button class="btn-danger btn-sm" onclick="gitWorkspace.delApp(${jsq(name)})">✕</button>`}</td></tr>`; };
     return `<div class="g-bar"><button onclick="gitWorkspace.editApp('')">＋ ${esc(t('git_add_service'))}</button>
       <button class="btn-sec" onclick="gitWorkspace.suggest()">✨ ${esc(t('git_suggest'))}</button>
       <button class="btn-sec" onclick="document.getElementById('git-cat-file').click()">⬆ ${esc(t('git_import_catalog'))}</button><input type="file" id="git-cat-file" accept=".json,application/json" style="display:none" onchange="gitWorkspace.importCatalog(this)">
@@ -1756,7 +1756,7 @@ Object.assign(LANGS.hr, {
     return `<label style="display:flex;gap:6px;align-items:center;margin:8px 0 6px"><input type="checkbox" style="width:auto" ${G.onlyChanges ? 'checked' : ''} onchange="gitWorkspace.toggleChanges(this.checked)">${esc(t('git_files_only'))}</label>
       <div class="g-flist"><table><tr><th>${esc(t('git_files_stored'))}</th><th>${esc(t('git_state'))}</th><th></th></tr>
       ${files.map(f => `<tr><td class="g-mono">${esc(f.path)}</td><td>${fsBadge(f.state)}${f.behind ? ` <span class="g-mut">${esc(tf('git_behind', {n: f.behind}))} (${esc(f.tag || '')} ${esc(f.date || '')})</span>` : ''}${f.note ? ` <span class="g-mut">${esc(f.note)}</span>` : ''}</td>
-        <td>${f.diffable && f.state !== 'ok' && G.state.can_check ? `<button class="btn-sec btn-sm" onclick="gitWorkspace.diff(${i.id}, '${esc(encodeURIComponent(f.path))}')">${esc(t('git_diff'))}</button>` : ''}</td></tr>`).join('')}</table></div>`;
+        <td>${f.diffable && f.state !== 'ok' && G.state.can_check ? `<button class="btn-sec btn-sm" onclick="gitWorkspace.diff(${i.id}, ${jsq(encodeURIComponent(f.path))})">${esc(t('git_diff'))}</button>` : ''}</td></tr>`).join('')}</table></div>`;
   }
 
   const DIFFERING = ['old', 'modified', 'missing', 'unknown'];
@@ -1778,7 +1778,6 @@ Object.assign(LANGS.hr, {
       inDir(f.path, F.dir) && (!q || f.path.toLowerCase().includes(q));
     const rows = L.files.filter(pass), max = 1500;
     const seg = k => `<button class="${F.filter === k ? 'on' : ''}" onclick="gitWorkspace.fileFilter('${k}')">${esc(t('git_ff_' + k))}</button>`;
-    const enc = p => esc(encodeURIComponent(p));
     const row = f => {
       const name = f.kind === 'symlink' ? `${esc(f.path)} <span class="g-mut">→ ${esc(f.link || '?')}</span>${f.outside ? `<div style="color:var(--red);font-family:inherit;font-size:11px">${esc(t('git_link_outside'))}</div>` : ''}`
         : f.kind === 'dir' ? `${esc(f.path)}/ <span class="g-mut">${esc(t('git_dir_unreadable'))}</span>` : esc(f.path);
@@ -1787,7 +1786,7 @@ Object.assign(LANGS.hr, {
         <td class="g-mut g-hm" style="white-space:nowrap">${f.mtime ? esc(fmtTime(f.mtime)) : ''}</td>
         <td>${fsBadge(f.state)}${f.behind ? ` <span class="g-mut">${esc(tf('git_behind', {n: f.behind}))}${f.tag ? ' (' + esc(f.tag) + ')' : ''}</span>` : ''}</td>
         <td class="g-why">${esc(reasonText(f))}${f.state === 'outside' ? `<div class="g-mut">${esc(t(f.on_server && f.in_git ? 'git_where_both' : f.in_git ? 'git_where_git' : 'git_where_server'))}</div>` : ''}</td>
-        <td style="white-space:nowrap">${f.viewable ? `<button class="btn-sec btn-sm" onclick="gitWorkspace.viewFile('${enc(f.path)}', '')">${esc(t('git_open'))}</button> ` : ''}${f.diffable && f.state !== 'ok' && f.state !== 'same' ? `<button class="btn-sec btn-sm" onclick="gitWorkspace.diff(${i.id}, '${enc(f.path)}')">${esc(t('git_diff'))}</button>` : ''}</td></tr>`;
+        <td style="white-space:nowrap">${f.viewable ? `<button class="btn-sec btn-sm" onclick="gitWorkspace.viewFile(${jsq(encodeURIComponent(f.path))}, '')">${esc(t('git_open'))}</button> ` : ''}${f.diffable && f.state !== 'ok' && f.state !== 'same' ? `<button class="btn-sec btn-sm" onclick="gitWorkspace.diff(${i.id}, ${jsq(encodeURIComponent(f.path))})">${esc(t('git_diff'))}</button>` : ''}</td></tr>`;
     };
     return `${L.target_error ? `<div class="hint-box warn">${esc(tf('git_target_err', {e: L.target_error}))}</div>` : ''}
       ${L.truncated ? `<div class="hint-box warn">${esc(tf('git_files_truncated', {n: 10000}))}</div>` : ''}
@@ -1883,7 +1882,7 @@ Object.assign(LANGS.hr, {
     const f = ((F.list || {}).files || []).find(x => x.path === v.path) || {};
     const other = v.side === 'server' ? (f.in_git && f.reason !== 'protected' ? 'git' : '') : (f.on_server ? 'server' : '');
     const head = `<div class="g-dhead"><h3>${esc(t('git_open'))}: <span class="g-mono">${esc(v.path)}</span> · ${esc(v.side === 'git' ? t('git_from_git') + (v.target ? ' ' + v.target : '') : t('git_from_server'))}</h3>
-      ${other ? `<button class="btn-sec btn-sm" onclick="gitWorkspace.viewFile('${esc(encodeURIComponent(v.path))}', '${other}')">${esc(t('git_view_side'))} ${esc(t(other === 'git' ? 'git_from_git' : 'git_from_server'))}</button>` : ''}</div>`;
+      ${other ? `<button class="btn-sec btn-sm" onclick="gitWorkspace.viewFile(${jsq(encodeURIComponent(v.path))}, '${other}')">${esc(t('git_view_side'))} ${esc(t(other === 'git' ? 'git_from_git' : 'git_from_server'))}</button>` : ''}</div>`;
     let body;
     if (v.too_big) body = `<div class="hint-box">${esc(tf('git_view_big', {s: fmtBytes(v.size), h: v.hash || ''}))}</div>`;
     else if (v.binary) body = `<div class="hint-box">${esc(tf('git_view_binary', {s: fmtBytes(v.size), h: v.hash || ''}))}</div>`;
@@ -2754,8 +2753,8 @@ Object.assign(LANGS.hr, {
     const envs=ov.envs.filter(n=>services.some(s=>s.envs.some(e=>e.name===n)));
     let html=`<div class="g-control-stack"><div class="g-bar"><input id="genv-q" type="search" placeholder="${esc(t('git_search_srv'))}" value="${esc(EF.q)}" oninput="gitWorkspace.envFilter('q',this.value)">${choose('app','git_all_services',ov.services.map(s=>s.app))}${choose('env','git_all_envs',ov.envs)}${choose('server','git_all_servers',servers)}${dirSelect("gitWorkspace.envFilter('dir',this.value)",ov.services.flatMap(s=>s.envs.flatMap(e=>e.destinations.map(d=>d.path))),EF.dir,true)}<button class="btn-sec btn-sm" onclick="gitWorkspace.envReset()">${esc(t('hf_reset'))}</button><button class="btn-sec btn-sm" onclick="gitWorkspace.envRefresh()">↻ ${esc(t('git_refresh'))}</button></div><div class="g-mut">${esc(t('genv_lazy_h'))} · ${services.length} / ${ov.services.length}</div></div>`;
     if(!services.length)html+=`<div class="hint-box">${esc(t('genv_none'))}</div>`;
-    else html+=`<div class="g-card g-scroll"><table class="g-matrix"><tr><th>${esc(t('git_service'))}</th>${envs.map(n=>`<th>${esc(n)}</th>`).join('')}</tr>`+services.map(s=>`<tr><td><b>${esc(s.app)}</b><div><button class="g-cellbtn" onclick="gitWorkspace.envEdit('${esc(s.app)}')">✎ ${esc(t('genv_edit'))}</button></div></td>${envs.map(n=>{const e=s.envs.find(x=>x.name===n);return e?`<td class="g-cell g-envcell" data-app="${esc(s.app)}" data-env="${esc(n)}">${envCellHTML(s.app,e)}</td>`:'<td>—</td>'}).join('')}</tr>`).join('')+'</table></div>';
-    html+=`<div class="g-card"><h3>${esc(t('genv_services'))}</h3><div class="g-actions">${G.state.catalog.apps.filter(a=>(!EF.app||a.name===EF.app)&&a.name.toLowerCase().includes(EF.q.toLowerCase())).map(a=>`<button class="btn-sec btn-sm" onclick="gitWorkspace.envEdit('${esc(a.name)}')">✎ ${esc(a.name)} (${(a.environments||[]).length})</button>`).join('')}</div></div>`;
+    else html+=`<div class="g-card g-scroll"><table class="g-matrix"><tr><th>${esc(t('git_service'))}</th>${envs.map(n=>`<th>${esc(n)}</th>`).join('')}</tr>`+services.map(s=>`<tr><td><b>${esc(s.app)}</b><div><button class="g-cellbtn" onclick="gitWorkspace.envEdit(${jsq(s.app)})">✎ ${esc(t('genv_edit'))}</button></div></td>${envs.map(n=>{const e=s.envs.find(x=>x.name===n);return e?`<td class="g-cell g-envcell" data-app="${esc(s.app)}" data-env="${esc(n)}">${envCellHTML(s.app,e)}</td>`:'<td>—</td>'}).join('')}</tr>`).join('')+'</table></div>';
+    html+=`<div class="g-card"><h3>${esc(t('genv_services'))}</h3><div class="g-actions">${G.state.catalog.apps.filter(a=>(!EF.app||a.name===EF.app)&&a.name.toLowerCase().includes(EF.q.toLowerCase())).map(a=>`<button class="btn-sec btn-sm" onclick="gitWorkspace.envEdit(${jsq(a.name)})">✎ ${esc(a.name)} (${(a.environments||[]).length})</button>`).join('')}</div></div>`;
     return html;
   }
 
@@ -2815,13 +2814,13 @@ Object.assign(LANGS.hr, {
       ${ta('ge-refs', 'genv_allowed', (e.allowed_refs || []).join('\n'), 'refs/heads/main\nrefs/tags/v*')}${ta('ge-ignore', 'genv_ignore', (e.ignore || []).join('\n'), t('git_lines_h'))}</div>
       <div class="g-grid" style="margin-top:8px"><div><label>${esc(t('genv_post'))}</label><input class="ge-post" value="${esc(e.post_deploy || '')}" placeholder="./bin/migrate --yes"><div class="g-mut">${esc(t('genv_post_h'))}</div></div></div>
       <label class="g-opt"><input type="checkbox" class="ge-confirm" ${e.confirm ? 'checked' : ''}><span>${esc(t('genv_confirm'))}</span></label>
-      <div class="g-btns" style="margin-top:4px"><button class="btn-danger btn-sm" onclick="gitWorkspace.envEditDel('${esc(e._app || '')}', ${i})">✕ ${esc(t('genv_remove'))}</button></div></div>`;
+      <div class="g-btns" style="margin-top:4px"><button class="btn-danger btn-sm" onclick="gitWorkspace.envEditDel(${jsq(e._app)}, ${i})">✕ ${esc(t('genv_remove'))}</button></div></div>`;
   }
   function paintEnvEdit(app) {
     E.edit.forEach(e => { e._app = app; });
     modal(`<h3>${esc(tf('genv_edit_title', {app}))}</h3><div class="g-mut">${esc(t('genv_edit_h'))}</div>
       <div id="ge-list">${E.edit.map(envFormHTML).join('') || `<div class="hint-box">${esc(t('genv_none_app'))}</div>`}</div>
-      <div class="g-btns"><button class="btn-sec" onclick="gitWorkspace.envEditAdd('${esc(app)}')">＋ ${esc(t('genv_add'))}</button><span style="flex:1"></span>
+      <div class="g-btns"><button class="btn-sec" onclick="gitWorkspace.envEditAdd(${jsq(app)})">＋ ${esc(t('genv_add'))}</button><span style="flex:1"></span>
       <button class="btn-sec" onclick="gitWorkspace.closeModal()">${esc(t('git_cancel'))}</button><button id="ge-save">${esc(t('git_save'))}</button></div>`);
     $('ge-save').onclick = () => envEditSave(app);
   }
@@ -2987,7 +2986,7 @@ Object.assign(LANGS.hr, {
       <div class="g-card">${e.post_deploy ? `<label class="g-opt"><input type="checkbox" id="ge-rbpost"><span>${esc(t('genv_run_post'))} <code class="g-mono">${esc(e.post_deploy)}</code></span></label>` : `<div class="g-mut">${esc(t('genv_no_post'))}</div>`}
         <label class="g-opt"><input type="checkbox" id="ge-rbrestart" ${can('restart') ? '' : 'disabled'}><span>${esc(t('genv_restart'))}</span></label></div>
       ${e.confirm ? `<div class="g-conf"><label>${esc(tf('genv_type_env', {env: h.env}))}</label><input id="ge-rbconf" autocomplete="off"></div>` : ''}
-      <div class="g-btns"><button class="btn-sec" onclick="gitWorkspace.envHistory('${esc(h.app)}','${esc(h.env)}')">${esc(t('git_cancel'))}</button>
+      <div class="g-btns"><button class="btn-sec" onclick="gitWorkspace.envHistory(${jsq(h.app)},${jsq(h.env)})">${esc(t('git_cancel'))}</button>
         <button class="btn-sec" id="ge-rbdry">🧪 ${esc(t('genv_dry_run'))}</button><button class="btn-danger" id="ge-rbgo" ${e.confirm ? 'disabled' : ''}>${esc(t('genv_rb_go'))}</button></div>`);
     if (e.confirm) $('ge-rbconf').oninput = () => { $('ge-rbgo').disabled = $('ge-rbconf').value.trim().toLowerCase() !== h.env.toLowerCase(); };
     const go = async dry => {
@@ -3014,7 +3013,7 @@ Object.assign(LANGS.hr, {
     const icon = {ok: '✅', warn: '⚠️', fail: '❌', info: 'ℹ️'};
     modal(`<h3>${esc(title)}</h3>${(await r.json()).dests.map((d, i) => `<div class="g-item"><h4>${i + 1}. ${esc(hn(d.server))} · <span class="g-mono">${esc(d.path)}</span></h4>
       <table>${d.checks.map(c => `<tr><td style="width:24px">${icon[c.status] || '•'}</td><td style="white-space:nowrap"><b>${esc(t('genv_chk_' + c.name))}</b></td><td>${esc(c.msg)}</td></tr>`).join('')}</table></div>`).join('')}
-      <div class="g-btns"><button class="btn-sec" onclick="gitWorkspace.envDoctor('${esc(app)}','${esc(env)}')">↻</button><button class="btn-sec" onclick="gitWorkspace.closeModal()">${esc(t('git_close'))}</button></div>`);
+      <div class="g-btns"><button class="btn-sec" onclick="gitWorkspace.envDoctor(${jsq(app)},${jsq(env)})">↻</button><button class="btn-sec" onclick="gitWorkspace.closeModal()">${esc(t('git_close'))}</button></div>`);
   }
 
   // ── progress and history ──

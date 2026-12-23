@@ -9,8 +9,8 @@ services:
     build:
       context: .
       args:
-        VERSION: v14.53.0
-    image: wrm-pro:v14.53.0
+        VERSION: v14.54.0
+    image: wrm-pro:v14.54.0
     restart: unless-stopped
     ports:
       - "8080:8080"              # web UI (HTTPS with the self-signed certificate below)
@@ -37,13 +37,26 @@ services:
   # so WRM reaches it at 127.0.0.1:4822 and it reaches WRM's jump-host tunnels on 127.0.0.1.
   # Remove this service if you do not need remote desktops.
   guacd:
-    image: guacamole/guacd:1.5.5
+    image: guacamole/guacd:1.6.0@sha256:8974eaa9ba32f713daf311e7cc8cd7e4cdfba1edea39eed75524e78ef4b08f4f
     restart: unless-stopped
     network_mode: "service:wrm"
+    command: ["-b", "127.0.0.1"]   # only WRM reaches it, not other containers in WRM's network
     cap_drop: [ALL]
     security_opt:
       - no-new-privileges:true
     pids_limit: 128
+    # The files of RDP sessions with file transfer lie in /tmp/wrm-drive-*, and guacd never
+    # deletes them: the health check also removes the folders where nothing changed for 7 days.
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - |
+          for d in /tmp/wrm-drive-*; do
+            [ -d "$$d" ] && new=$$(find "$$d" -mmin -10080) && [ -z "$$new" ] && rm -rf "$$d"
+          done
+          nc -z 127.0.0.1 4822
+      interval: 5m
+      timeout: 30s
     depends_on: [wrm]
 
 volumes:

@@ -12,7 +12,6 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -197,7 +196,7 @@ func opencodeInstall(by string) error {
 		}
 		vctx, vcancel := context.WithTimeout(ctx, 60*time.Second)
 		defer vcancel()
-		cmd := exec.CommandContext(vctx, bin, "--version")
+		cmd := childCommand(vctx, bin, "--version")
 		cmd.Env = opencodeBaseEnv(filepath.Join(opencodeRoot(), "check"))
 		os.MkdirAll(filepath.Join(opencodeRoot(), "check"), 0o700)
 		out, err := cmd.CombinedOutput()
@@ -380,6 +379,9 @@ func apiAdminOpencodeHandler(w http.ResponseWriter, r *http.Request) {
 	case rest == "" && r.Method == http.MethodGet:
 		jsonOK(w, opencodeStatus())
 	case rest == "install" && r.Method == http.MethodPost:
+		if !requireStepUp(w, r, "opencode.install") {
+			return
+		}
 		var in struct {
 			Confirm bool `json:"confirm"`
 		}

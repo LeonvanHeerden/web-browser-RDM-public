@@ -266,7 +266,7 @@ Object.assign(LANGS.hr, {
     let card = st.cards[a.call_id];
     if (!card) card = st.cards[a.call_id] = add(id, `<div class="ai-card"><div class="ai-ch"><span class="ai-tool">${esc(a.tool || '')}</span></div><div class="ai-appr"></div><div class="ai-res"></div></div>`);
     card.querySelector('.ai-appr').innerHTML = `<div class="ai-why"><b>⏳ ${esc(t('ai_wait_approval'))}</b></div>${a.path ? wrmAI.diffHTML(a.diff) : `<pre class="ai-cmd">${esc(a.command || '')}</pre>`}
-      <div class="ai-acts"><button class="btn-sm" onclick="wrmChat.decide('${id}','${esc(a.id)}',true)">✓ ${esc(t('ai_approve'))}</button><button class="btn-sec btn-sm" onclick="wrmChat.decide('${id}','${esc(a.id)}',false)">✕ ${esc(t('ai_deny'))}</button></div>`;
+      <div class="ai-acts"><button class="btn-sm" onclick="wrmChat.decide('${id}',${jsq(a.id)},true)">✓ ${esc(t('ai_approve'))}</button><button class="btn-sec btn-sm" onclick="wrmChat.decide('${id}',${jsq(a.id)},false)">✕ ${esc(t('ai_deny'))}</button></div>`;
     if (window.wrmAiAlert) wrmAiAlert('approval', (a.tool || '') + ' · ' + (a.command || a.path || ''), 'approval-' + a.id);
   }
   async function decide(id, aid, ok) {

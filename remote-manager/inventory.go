@@ -1046,6 +1046,9 @@ func apiInventoryHandler(w http.ResponseWriter, r *http.Request) {
 			}
 			im.items = append(im.items, it)
 		}
+		if !im.confirmVaultLogins(w, r) {
+			return
+		}
 		if err := im.commit(); err != nil {
 			jsonError(w, err.Error(), 500)
 			return
@@ -1124,6 +1127,9 @@ func apiInventoryHandler(w http.ResponseWriter, r *http.Request) {
 			c.Tags = normalizeTags(append(row.netboxTags(), in.Options.Tags))
 			in.Options.applyLogin(&c)
 			im.items = append(im.items, &importItem{c: c, folder: row.folder(in.Options.FolderMode, in.Options.Folder), extID: row.ExtID, extTags: row.netboxTags()})
+		}
+		if im.movesPasswords() && !confirmSavedSecretMove(w, r) || !im.confirmVaultLogins(w, r) {
+			return
 		}
 		if err := im.commit(); err != nil {
 			jsonError(w, err.Error(), 500)

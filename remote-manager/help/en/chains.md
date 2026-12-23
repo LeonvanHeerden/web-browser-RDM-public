@@ -21,3 +21,5 @@ The diagram shows each node and link in colour with the time of the last check. 
 
 ## AI on a chain
 From the chain's window, ask the AI to explain a state or to propose a change; it returns a draft you apply yourself.
+
+When an assistant tests a chain, checks you already saved run at once. A new check that contacts an address asks you first; in read-only sessions and for AI apps it is refused, so test it here in the Chains window. Configuration files that may hold secrets are not read for the assistant. If a chain you saved checks a value in such a file, the assistant sees the result, but not the value; when it changes the expected value, the result is hidden too.

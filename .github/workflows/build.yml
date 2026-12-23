@@ -18,7 +18,7 @@ permissions:
 
 env:
   # Version for branch builds. Tag builds use the tag name (e.g. v10.10.0) as version and in file names.
-  APP_VERSION: v14.53.0
+  APP_VERSION: v14.54.0
   GH_TOKEN: ${{ github.token }}
 
 jobs:
@@ -67,7 +67,7 @@ jobs:
 
       - name: Unit tests (race detector)
         working-directory: remote-manager
-        run: go test -race -count=1 -timeout 75m ./...
+        run: go test -race -count=1 -timeout 45m ./...
 
       - name: Web UI syntax, translations and Git Simple / AI regressions
         run: |

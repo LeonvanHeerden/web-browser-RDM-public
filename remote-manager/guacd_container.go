@@ -7,11 +7,12 @@ import (
 	"io"
 	"log"
 	"net"
-	"os/exec"
+	"path"
 	"runtime"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -29,8 +30,11 @@ import (
 
 const (
 	guacdManagedContainer = "wrm-guacd"
-	guacdManagedImage     = "guacamole/guacd:1.5.5"
-	guacdContainerPort    = "4822"
+	// 1.6.0 fixes CVE-2024-35164 (0.8.0 to 1.5.5: a server can run code in guacd through its
+	// terminal, which Telnet uses). The digest is the multi-platform index on Docker Hub.
+	guacdManagedImage  = "guacamole/guacd:1.6.0@sha256:8974eaa9ba32f713daf311e7cc8cd7e4cdfba1edea39eed75524e78ef4b08f4f"
+	guacdManagedLabel  = "guacd" // of wrm.managed: WRM created this container and may replace it
+	guacdContainerPort = "4822"
 )
 
 var (
@@ -53,8 +57,9 @@ var (
 		}
 		// cli comes from mediumDockerCLI()'s fixed local paths and every argument is
 		// built by WRM (container/image/port names), never by a remote user.
-		// #nosec G204 -- reviewed Docker subprocess with fixed local executable.
-		return exec.CommandContext(ctx, cli, args...).CombinedOutput()
+		cmd := childCommand(ctx, cli, args...)
+		cmd.Env = childEnv(dockerPathEnv(cli))
+		return cmd.CombinedOutput()
 	}
 )
 
@@ -222,18 +227,32 @@ func guacdEnsure(ctx context.Context, force bool) error {
 			return fmt.Errorf("cannot start %s: %s", guacdManagedContainer, guacdCommandError(out, err))
 		}
 	default:
-		rctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
-		out, err = guacdDockerCommand(rctx, "run", "-d", "--name", guacdManagedContainer,
-			"--restart", "unless-stopped", "--label", "wrm.managed=guacd",
-			"--cap-drop=ALL", "--security-opt=no-new-privileges:true", "--pids-limit=128",
-			"-p", "127.0.0.1:"+port+":"+guacdContainerPort, guacdManagedImage)
-		cancel()
-		if err != nil {
-			return fmt.Errorf("cannot start the guacd container: %s", guacdCommandError(out, err))
+		if err := guacdRunContainer(ctx, port); err != nil {
+			return err
 		}
 	}
+	return guacdWait(ctx)
+}
 
-	wctx, cancel := context.WithTimeout(ctx, 60*time.Second)
+// guacdRunContainer creates and starts WRM's guacd container.
+func guacdRunContainer(ctx context.Context, port string) error {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
+	defer cancel()
+	out, err := guacdDockerCommand(ctx, "run", "-d", "--name", guacdManagedContainer,
+		"--restart", "unless-stopped", "--label", "wrm.managed="+guacdManagedLabel,
+		"--cap-drop=ALL", "--security-opt=no-new-privileges:true", "--pids-limit=128",
+		"-p", "127.0.0.1:"+port+":"+guacdContainerPort, guacdManagedImage)
+	if err != nil {
+		return fmt.Errorf("cannot start the guacd container: %s", guacdCommandError(out, err))
+	}
+	return nil
+}
+
+var guacdStartTimeout = 60 * time.Second // tests shorten it
+
+// guacdWait waits until guacd answers.
+func guacdWait(ctx context.Context) error {
+	wctx, cancel := context.WithTimeout(ctx, guacdStartTimeout)
 	defer cancel()
 	for {
 		if err := guacdReady(); err == nil {
@@ -243,6 +262,133 @@ func guacdEnsure(ctx context.Context, force bool) error {
 		case <-wctx.Done():
 			return fmt.Errorf("guacd was started but does not answer at %s: %v", getSetting("guacd_address"), wctx.Err())
 		case <-time.After(500 * time.Millisecond):
+		}
+	}
+}
+
+// guacdSessions counts the open remote desktops: an update waits until there are none.
+var guacdSessions atomic.Int32
+
+var errGuacdInUse = errors.New("remote desktops are open")
+
+// guacdOpenDesktops counts the desktops of this process.
+func guacdOpenDesktops(context.Context) (int, error) { return int(guacdSessions.Load()), nil }
+
+// guacdContainerDesktops counts the desktops in WRM's container, whoever opened them: guacd
+// runs one more process for each. For the command line, which is another process than WRM.
+func guacdContainerDesktops(ctx context.Context) (int, error) {
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	out, err := guacdDockerCommand(ctx, "top", guacdManagedContainer, "-eo", "pid,args")
+	if err != nil {
+		if strings.Contains(strings.ToLower(string(out)), "not running") {
+			return 0, nil
+		}
+		return 0, fmt.Errorf("cannot find out whether remote desktops are open: %s", guacdCommandError(out, err))
+	}
+	n := 0
+	for _, line := range strings.Split(string(out), "\n") {
+		if f := strings.Fields(line); len(f) > 1 && path.Base(f[1]) == "guacd" { // not the shell that started it
+			n++
+		}
+	}
+	return max(n-1, 0), nil
+}
+
+// guacdUpdate replaces the container that WRM created when it runs another image than
+// guacdManagedImage and desktops counts none that is open. The new image is downloaded first,
+// and the old container is kept until the new one answers, so a computer without internet
+// stays with a working guacd.
+func guacdUpdate(ctx context.Context, desktops func(context.Context) (int, error)) (updated bool, err error) {
+	port, ok := guacdLocalTarget()
+	if !ok || guacdDockerCLI() == "" {
+		return false, nil
+	}
+	select {
+	case guacdSetupGate <- struct{}{}:
+		defer func() { <-guacdSetupGate }()
+	case <-ctx.Done():
+		return false, ctx.Err()
+	}
+	docker := func(limit time.Duration, args ...string) ([]byte, error) {
+		dctx, cancel := context.WithTimeout(ctx, limit)
+		defer cancel()
+		return guacdDockerCommand(dctx, args...)
+	}
+	out, err := docker(15*time.Second, "inspect", "--format", `{{index .Config.Labels "wrm.managed"}}|{{.Config.Image}}`, guacdManagedContainer)
+	if err != nil {
+		if strings.Contains(strings.ToLower(string(out)), "no such") {
+			return false, nil // no container of WRM
+		}
+		return false, fmt.Errorf("%w (%s)", errGuacdDockerDown, guacdCommandError(out, err))
+	}
+	label, image, _ := strings.Cut(strings.TrimSpace(string(out)), "|")
+	if label != guacdManagedLabel || image == guacdManagedImage {
+		return false, nil
+	}
+	if out, err = docker(10*time.Minute, "pull", guacdManagedImage); err != nil {
+		return false, fmt.Errorf("cannot download %s: %s", guacdManagedImage, guacdCommandError(out, err))
+	}
+	if n, err := desktops(ctx); err != nil {
+		return false, err
+	} else if n > 0 {
+		return false, fmt.Errorf("%w (%d)", errGuacdInUse, n)
+	}
+	old := guacdManagedContainer + "-old"
+	docker(time.Minute, "rm", "-f", old) // left from an update that was interrupted
+	if out, err = docker(time.Minute, "stop", guacdManagedContainer); err != nil {
+		return false, fmt.Errorf("cannot stop %s: %s", guacdManagedContainer, guacdCommandError(out, err))
+	}
+	if out, err = docker(time.Minute, "rename", guacdManagedContainer, old); err == nil {
+		if err = guacdRunContainer(ctx, port); err == nil {
+			err = guacdWait(ctx)
+		}
+		if err == nil {
+			docker(time.Minute, "rm", "-f", old)
+			return true, nil
+		}
+		docker(time.Minute, "rm", "-f", guacdManagedContainer)
+		docker(time.Minute, "rename", old, guacdManagedContainer)
+	} else {
+		err = errors.New(guacdCommandError(out, err))
+	}
+	docker(time.Minute, "start", guacdManagedContainer)
+	return false, fmt.Errorf("the container with %s was put back: %v", image, err)
+}
+
+// guacdDockerRetry is how long guacdUpdateLoop waits for Docker. Tests shorten it.
+var guacdDockerRetry = 3 * time.Minute
+
+// guacdUpdateLoop updates WRM's container at the start of WRM, when no desktop is open.
+// Docker Desktop often starts after WRM and then brings back the old container by itself:
+// the loop ends only when Docker has answered.
+func guacdUpdateLoop() {
+	waiting := false
+	for attempt := 0; attempt < 3; {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
+		updated, err := guacdUpdate(ctx, guacdOpenDesktops)
+		cancel()
+		switch {
+		case errors.Is(err, errGuacdInUse):
+			time.Sleep(time.Minute)
+			continue
+		case errors.Is(err, errGuacdDockerDown):
+			if !waiting {
+				waiting = true
+				log.Printf("guacd: Docker does not answer yet; the version of the container is checked when it does")
+			}
+			time.Sleep(guacdDockerRetry)
+			continue
+		case err == nil:
+			if updated {
+				log.Printf("guacd: the container %s was updated to %s", guacdManagedContainer, guacdManagedImage)
+			}
+			return
+		}
+		attempt++
+		log.Printf("guacd: update failed (attempt %d/3), the installed version stays in use: %v", attempt, err)
+		if attempt < 3 {
+			time.Sleep(10 * time.Minute)
 		}
 	}
 }
@@ -311,6 +457,7 @@ func guacdAutoStartLoop() {
 		return
 	}
 	time.Sleep(5 * time.Second)
+	defer guacdUpdateLoop()
 	for attempt := 0; attempt < 3; attempt++ {
 		if err := guacdReady(); err == nil {
 			return
@@ -333,14 +480,34 @@ func guacdAutoStartLoop() {
 	}
 }
 
-// runSetupGuacd implements -setup-guacd.
-func runSetupGuacd(stdout io.Writer) int {
-	if err := guacdReady(); err == nil {
-		fmt.Fprintf(stdout, "guacd already answers at %s.\n", getSetting("guacd_address"))
-		return 0
-	}
+// runSetupGuacd implements -setup-guacd. An update closes the desktops that are open in the
+// container, so it needs force then.
+func runSetupGuacd(stdout io.Writer, force bool) int {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
 	defer cancel()
+	desktops := guacdContainerDesktops
+	if force {
+		desktops = func(context.Context) (int, error) { return 0, nil }
+	}
+	updated, err := guacdUpdate(ctx, desktops)
+	if errors.Is(err, errGuacdInUse) {
+		fmt.Fprintf(stdout, "Nothing was changed: %v in the container %s, and its update would close them.\nRun the command again when nobody works there, or add -force to update it now.\n", err, guacdManagedContainer)
+		return 1
+	}
+	if err != nil && !errors.Is(err, errGuacdDockerDown) { // guacdEnsure below says more about Docker
+		fmt.Fprintf(stdout, "guacd update failed: %v\n", err)
+		return 1
+	}
+	if updated {
+		fmt.Fprintf(stdout, "The guacd container %s was updated.\n", guacdManagedContainer)
+	}
+	if v, err := guacdCheck(); err == nil {
+		fmt.Fprintf(stdout, "guacd %s already answers at %s.\n", v, getSetting("guacd_address"))
+		if guacdOutdated(v) {
+			fmt.Fprintln(stdout, "WARNING: "+guacdOldText)
+		}
+		return 0
+	}
 	if err := guacdEnsure(ctx, true); err != nil {
 		fmt.Fprintf(stdout, "guacd setup failed: %v\n", err)
 		return 1

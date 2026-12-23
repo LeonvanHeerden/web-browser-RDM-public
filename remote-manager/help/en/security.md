@@ -18,7 +18,7 @@ admin: true
 Pick it at the first start, with `wrm -security-level …`, or here (WRM shows the plan before it changes anything). `WRM_SECURITY_LEVEL` forces it.
 
 ## Posture
-The page lists every setting that is weaker than the level asks (a **deviation**) with *Fix*. A deviation you keep on purpose needs a note, which is audited. The Overview tab shows security warnings too (no HTTPS, open registration, administrators without 2FA…). On Business and Enterprise the page also includes **JIT coverage of production connections** (`jit_production`), which counts connections tagged `env:prod` or `env:production` that no just-in-time access rule covers — see **Just-in-time access**.
+The page lists every setting that is weaker than the level asks (a **deviation**) with *Fix*. A deviation you keep on purpose needs a note, which is audited. It also counts the **RDP connections that accept any certificate**: turn the option off in each of them, connect once and trust the certificate. The Overview tab shows security warnings too (no HTTPS, open registration, administrators without 2FA…). On Business and Enterprise the page also includes **JIT coverage of production connections** (`jit_production`), which counts connections tagged `env:prod` or `env:production` that no just-in-time access rule covers — see **Just-in-time access**.
 
 ## HTTPS and plain HTTP
 - When WRM listens on a non-loopback address without TLS, the posture page shows a **critical** item with **Use a self-signed certificate**: it writes `HTTPS_SELF_SIGNED=1` and `HTTPS_SELF_SIGNED_HOSTS` to the service environment file and asks for a restart. Configure `HTTPS_CERT_FILE` and `HTTPS_KEY_FILE`, or put WRM behind an HTTPS reverse proxy with `WRM_TRUSTED_PROXIES`.

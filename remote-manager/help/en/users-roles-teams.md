@@ -13,7 +13,7 @@ admin: true
 
 ## Accounts
 - **New user:** name, role, optional e-mail (an activation link when mail is set up) or a temporary password that must be changed at first sign-in.
-- **⋯** on a user: change role, reset password or 2FA, sign out everywhere, unlock, disable, delete (with everything the user owns, or handed over to another account).
+- **⋯** on a user: change role, reset password or 2FA, sign out everywhere, unlock, disable, delete (with everything the user owns, or handed over to another account). Resetting the password or 2FA also ends what the user has open. While an account is disabled, its shares are paused.
 - Registration is closed after the first account unless you open it (*Policies*).
 
 ## Roles
