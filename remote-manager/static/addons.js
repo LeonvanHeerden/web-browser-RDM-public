@@ -713,7 +713,7 @@ Object.assign(LANGS.hr, {
           <button class="btn-danger btn-sm" onclick="wrmAddons.draftDiscard(${jsq(d.id)})">${esc(t('add_draft_discard'))}</button>
         </div>
         ${d.description ? `<div class="sub" style="font-size:11.5px;color:var(--text2);margin-top:4px;">${esc(d.description)}</div>` : ''}
-        <div class="sub" style="font-size:10.5px;color:var(--text3);margin-top:2px;">${esc(d.id)} · ${esc(tf('add_draft_files', {n: (d.files || []).length}))} · ${esc(installed)}${d.updated_at ? ' · ' + esc(fmtTime(d.updated_at)) : ''}</div>
+        <div class="sub" style="font-size:10.5px;color:var(--text3);margin-top:2px;">${esc(d.id)}${d.node ? '' : ' · ' + esc(tf('add_draft_files', {n: (d.files || []).length}))} · ${esc(installed)}${d.updated_at ? ' · ' + esc(fmtTime(d.updated_at)) : ''}</div>
         ${invalid}
       </div>`;
     }).join('');

@@ -727,7 +727,7 @@ func apiMediumHandler(w http.ResponseWriter, r *http.Request) {
 			if e := os.MkdirAll(mediumUserDir(uid), 0700); e != nil {
 				return e
 			}
-			return os.WriteFile(filepath.Join(mediumUserDir(uid), "preferences.enc"), []byte(encryptValue(string(jsonMarshal(saved)))), 0600)
+			return os.WriteFile(filepath.Join(mediumUserDir(uid), "preferences.enc"), []byte(encryptValue(string(jsonMarshal(saved)))), 0600) // #nosec G703 -- the folder is made from the numeric user id
 		}); e != nil {
 			jsonError(w, "Cannot save runtime settings", 500)
 			return

@@ -186,7 +186,7 @@ func (rt *addonAppRuntime) addonLocalDial(ctx context.Context, c addonAppConf, p
 	}
 	if err := rt.addonLocalCheckPeer(conn, c, port); err != nil {
 		conn.Close()
-		log.Printf("Addon app instance %d: %s", rt.iid, strings.NewReplacer("\n", " ", "\r", " ").Replace(err.Error()))
+		log.Printf("Addon app instance %d: %s", rt.iid, logSafe(err.Error())) // #nosec G706 -- logSafe removes line breaks
 		return nil, err
 	}
 	return conn, nil

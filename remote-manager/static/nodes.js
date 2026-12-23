@@ -125,11 +125,12 @@
   // tag names the node of an entry in a list of all nodes.
   const tag = x => x.node ? `<div class="sub">${esc(t('nd_node'))}: ${esc(x.node)}</div>` : '';
   const link = () => window.wrmSimpleMode && !wrmSimpleMode.allowsAdminTab('nodes') ? '' : ` <a href="#" style="white-space:nowrap;" onclick="showAdminTab('nodes');return false;">${esc(t('nd_open'))}</a>`;
-  const overview = st => st.node ? `<div class="kv"><div class="k">${esc(t('nd_node'))}</div><div class="v small" style="word-break:normal;overflow-wrap:anywhere;">${esc(st.node)} · ${esc(fill('nd_running_n', {n: st.nodes_running}))}${link()}<div class="sub">${esc(t('nd_over_d'))}</div></div></div>` : '';
+  const NOTE = 'font-family:var(--font-ui);font-size:11.5px;font-weight:400;line-height:1.5;color:var(--text2);margin:4px 0;word-break:normal;overflow-wrap:anywhere;';
+  const overview = st => st.node ? `<div class="kv"><div class="k">${esc(t('nd_node'))}</div><div class="v small" style="word-break:normal;overflow-wrap:anywhere;">${esc(st.node)} · ${esc(fill('nd_running_n', {n: st.nodes_running}))}${link()}<div style="${NOTE}">${esc(t('nd_over_d'))}</div></div></div>` : '';
   const silent = st => (st.nodes_silent || []).length ? hint(fill('nd_lists_silent', {n: st.nodes_silent.join(', ')})) : '';
 
   // here stands next to a button for something that is installed on one machine. node is empty with one server.
-  const here = (node, text) => node ? `<div class="nd-here" style="font:400 11.5px/1.5 var(--font);color:var(--text2);margin:4px 0;word-break:normal;overflow-wrap:anywhere;">${esc(fill(text || 'nd_here', {n: node}))}`
+  const here = (node, text) => node ? `<div class="nd-here" style="${NOTE}">${esc(fill(text || 'nd_here', {n: node}))}`
     + (currentUser && currentUser.is_admin ? ` <a href="#" style="white-space:nowrap;" onclick="openHelp('nodes');return false;">${esc(t('nd_here_how'))}</a>` : '') + '</div>' : '';
 
   window.adminNodes = adminNodes;
