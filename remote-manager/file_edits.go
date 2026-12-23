@@ -130,15 +130,25 @@ func recordFileEdit(e fileEditRec) int64 {
 	if e.UserID > 0 {
 		uid = e.UserID
 	}
-	res, err := db.Exec(`INSERT INTO file_edits (ts, user_id, username, client_ip, source, session, share_id, conn_id, conn_name, host, path, created,
+	ts := nowStamp()
+	insert := func() (int64, error) {
+		res, err := db.Exec(`INSERT INTO file_edits (ts, user_id, username, client_ip, source, session, share_id, conn_id, conn_name, host, path, created,
 		old_size, new_size, old_sha256, new_sha256, added, removed, diff, note) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-		nowStamp(), uid, e.User, e.IP, e.Source, truncateStr(e.Session, 120), share, e.Conn.ID, e.Conn.Name, e.Conn.Host, truncateStr(e.Path, 2000),
-		map[bool]int{true: 1, false: 0}[e.Created], e.OldSize, e.NewSize, sum(e.Old, e.OldBig || e.Created), sum(e.New, e.NewBig),
-		added, removed, diff, note)
-	if err != nil {
-		return 0
+			ts, uid, e.User, e.IP, e.Source, truncateStr(e.Session, 120), share, e.Conn.ID, e.Conn.Name, e.Conn.Host, truncateStr(e.Path, 2000),
+			map[bool]int{true: 1, false: 0}[e.Created], e.OldSize, e.NewSize, sum(e.Old, e.OldBig || e.Created), sum(e.New, e.NewBig),
+			added, removed, diff, note)
+		if err != nil {
+			return 0, err
+		}
+		return res.LastInsertId()
 	}
-	id, _ := res.LastInsertId()
+	id, err := insert()
+	if err != nil { // the file is changed: the record of it follows
+		keepWrite("The change of "+logSafe(e.Conn.Host+" "+e.Path)+" by "+e.User, func() error {
+			_, err := insert()
+			return err
+		})
+	}
 	return id
 }
 

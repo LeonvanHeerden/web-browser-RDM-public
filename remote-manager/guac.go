@@ -611,7 +611,11 @@ func desktopWSHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	touchQuick(c.ID)
-	ta := startDesktopSession(r, acc, c)
+	ta, err := startDesktopSession(r, acc, c)
+	if err != nil {
+		fail(err.Error()+".", 519)
+		return
+	}
 	actorID, actorName := acc.actor()
 	route := jumpPath(c)
 
@@ -913,14 +917,16 @@ func desktopNoFrameMessage(protocol, host string, port int, route string, wait t
 
 var desktopRecs sync.Map // session uid → *guacRecorder
 
-func startDesktopSession(r *http.Request, acc *connAccess, c Connection) *termAudit {
-	t := startTerminalSession(r, acc, c)
-	db.Exec(`UPDATE terminal_sessions SET protocol=? WHERE id=?`, strings.ToLower(c.Protocol), t.ID)
-	return t
+func startDesktopSession(r *http.Request, acc *connAccess, c Connection) (*termAudit, error) {
+	t, err := startTerminalSession(r, acc, c)
+	if err == nil {
+		t.setState(`protocol=?`, strings.ToLower(c.Protocol))
+	}
+	return t, err
 }
 
 func (t *termAudit) desktopConnected(protocol, route string) bool {
-	db.Exec(`UPDATE terminal_sessions SET status='active', jump_path=? WHERE id=?`, route, t.ID)
+	t.setState(`status='active', jump_path=?`, route)
 	d := map[string]interface{}{"host": t.conn.Host, "user": t.conn.Username, "protocol": strings.ToLower(protocol)}
 	if route != "" {
 		d["route"] = route
@@ -928,7 +934,7 @@ func (t *termAudit) desktopConnected(protocol, route string) bool {
 	if t.shareID > 0 {
 		d["share_id"] = t.shareID
 	}
-	if level, on := userRecordingLevel(t.userID); on && t.ID > 0 {
+	if level := t.level; level != "" {
 		rec, err := newGuacRecorder(t.UID, int64(settingInt("recording_max_mb"))<<20)
 		if err != nil {
 			log.Printf("recording: %v", err)
@@ -959,15 +965,10 @@ func (t *termAudit) desktopEnd(status string) {
 		"bytes_out": t.BytesOu.Load(), "bytes_in": t.BytesIn.Load()}
 	if v, ok := desktopRecs.LoadAndDelete(t.UID); ok {
 		info := v.(*guacRecorder).close()
-		db.Exec(`INSERT INTO session_recordings (session_id, format, path, size_bytes, data_bytes, sha256, duration_ms,
-			input_recorded, truncated, created_at) VALUES (?,?,?,?,?,?,?,0,?,?)`,
-			t.ID, guacRecordingFormat, info.RelPath, info.Size, info.DataBytes, info.SHA256, info.DurationMs,
-			boolInt(info.Truncated), time.Now().UTC().Format(time.RFC3339))
-		fileStorageWake()
+		keepRecordingRow(t.ID, guacRecordingFormat, info)
 		d["recording_sha256"] = info.SHA256
 		d["recording_bytes"] = info.Size
 	}
-	db.Exec(`UPDATE terminal_sessions SET status=?, ended_at=?, bytes_in=?, bytes_out=? WHERE id=?`,
-		status, time.Now().UTC().Format(time.RFC3339), t.BytesIn.Load(), t.BytesOu.Load(), t.ID)
+	t.setState(`status=?, ended_at=?, bytes_in=?, bytes_out=?`, status, nowRFC(), t.BytesIn.Load(), t.BytesOu.Load())
 	auditLogRef(t.r, t.userID, t.user, "desktop.close", t.conn.Name, d, t.ref())
 }

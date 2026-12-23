@@ -58,7 +58,9 @@ type auditRef struct {
 func auditLog(r *http.Request, userID int, action, target string, details interface{}) {
 	username := ""
 	if userID > 0 {
-		db.QueryRow(`SELECT username FROM users WHERE id=?`, userID).Scan(&username)
+		if err := db.QueryRow(`SELECT username FROM users WHERE id=?`, userID).Scan(&username); err != nil && !errors.Is(err, sql.ErrNoRows) {
+			username = "#" + strconv.Itoa(userID) // the entry is stored later, and still says who
+		}
 	}
 	auditWrite(r, userID, username, action, target, details, auditRef{})
 }
@@ -151,6 +153,8 @@ func auditEnabled(action string) bool {
 	return settingBool("audit_enabled") || strings.HasPrefix(action, "admin.") || strings.HasPrefix(action, "security.")
 }
 
+// auditWrite writes the entry to the program log at once and to the audit log now, or as soon as
+// the database takes it (pending_writes.go).
 func auditWrite(r *http.Request, userID int, username, action, target string, details interface{}, ref auditRef) {
 	if !auditEnabled(action) {
 		return
@@ -171,14 +175,6 @@ func auditWrite(r *http.Request, userID int, username, action, target string, de
 		det = det[:4000]
 	}
 	ts := time.Now().UTC().Format(time.RFC3339)
-	err := auditAppend(ts, userID, username, ip, action, target, det, ref)
-	if err == nil {
-		alertObserve(action, username, ip, target, det)
-		siemNotify()
-	}
-	if err != nil {
-		log.Printf("audit: %v", err)
-	}
 	extra := ""
 	if ref.ConnID > 0 {
 		extra += " conn=" + strconv.Itoa(ref.ConnID)
@@ -191,6 +187,14 @@ func auditWrite(r *http.Request, userID int, username, action, target string, de
 	line = strings.ReplaceAll(line, "\n", " ")
 	line = strings.ReplaceAll(line, "\r", " ")
 	log.Print(line)
+	keepWrite("Audit entry "+action, func() error {
+		if err := auditAppend(ts, userID, username, ip, action, target, det, ref); err != nil {
+			return err
+		}
+		alertObserve(action, username, ip, target, det)
+		siemNotify()
+		return nil
+	})
 }
 
 // auditRow is one entry to write.

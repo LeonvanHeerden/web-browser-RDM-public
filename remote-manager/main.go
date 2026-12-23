@@ -642,7 +642,9 @@ func main() {
 		initEncryptionKey()
 		migrateSessionTokens()
 		ensureAdminExists()
-		if err := resetPasswordCLIWith(*resetUser, *reset2FA, *resetCode); err != nil {
+		err := resetPasswordCLIWith(*resetUser, *reset2FA, *resetCode)
+		finishPendingWrites(5 * time.Second)
+		if err != nil {
 			log.Fatal(err)
 		}
 		return
@@ -671,7 +673,9 @@ func main() {
 	if *lockdownMode != "" {
 		initDB()
 		loadAppSettings()
-		if err := lockdownCLI(*lockdownMode, *lockdownReason); err != nil {
+		err := lockdownCLI(*lockdownMode, *lockdownReason)
+		finishPendingWrites(5 * time.Second)
+		if err != nil {
 			log.Fatal(err)
 		}
 		return
@@ -890,6 +894,7 @@ func serve(stop <-chan struct{}) int {
 		log.Fatal(err)
 	}
 	<-shutdownDone
+	finishPendingWrites(5 * time.Second)
 	db.Close()
 	if ok, target := restartRequested(); ok {
 		return finishRestart(target)

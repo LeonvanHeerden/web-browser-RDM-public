@@ -12,7 +12,8 @@ package main
 //   alert_new_admin                    an account became an administrator
 //   alert_secret_reveal                a stored secret was revealed or exported
 //   alert_ai_full_access               a command WRM normally refuses was approved under AI full access
-//   alert_audit_off                    the audit log or a SIEM export was turned off or removed
+//   alert_audit_off                    the audit log or a SIEM export was turned off or removed,
+//                                      or the database did not take entries (pending_writes.go)
 //   alert_cli_reset                    a password was reset on the server with wrm -reset-password
 //
 // The rules run on a separate goroutine fed by a buffered channel, so audit writes never
@@ -162,6 +163,11 @@ func alertCheck(in alertInput) {
 			ids := " " + detStr(d, "last_known_entry") + " / " + detStr(d, "last_entry")
 			raiseAlert("audit_broken", in, "The audit log was changed outside WRM: "+detStr(d, "what")+" (last known entry / last entry now:"+ids+")",
 				"Revizijski zapis promijenjen je izvan WRM-a: najnoviji zapisi ili potpisana oznaka njegova kraja uklonjeni su ili promijenjeni (zadnji poznati zapis / zadnji zapis sada:"+ids+")", true)
+		}
+	case in.Action == "security.audit_lost":
+		if settingBool("alert_audit_off") {
+			raiseAlert("audit_lost", in, "The database did not take "+detStr(d, "records")+" records (audit entries, sessions, recordings or file transfers) since "+detStr(d, "since")+". They are only in the program log of WRM",
+				"Baza nije primila zapise (audit, sesije, snimke ili prijenosi datoteka) od "+detStr(d, "since")+", broj: "+detStr(d, "records")+". Nalaze se samo u programskom logu WRM-a", true)
 		}
 	case alertAuditOff(in):
 		if settingBool("alert_audit_off") {
