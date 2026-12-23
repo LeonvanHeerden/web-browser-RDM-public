@@ -40,7 +40,7 @@ Zadrži oporavak svog pružatelja **i** uključi *Zaštićene backupove*: oni pr
 `wrm -export-db DATOTEKA` takvu kopiju zapiše za tebe, na primjer za povratak na SQLite.
 
 ## Kad nešto ne radi
-- **„WRM ne može doći do svoje baze”:** nitko nije odjavljen i otvoreni terminali rade dalje. Nove sesije otvaraju se kad ih WRM opet može snimiti. WRM sam pokušava ponovno. Razlog pokazuje `wrm doctor`.
+- **„WRM ne može doći do svoje baze”:** nitko nije odjavljen i otvoreni terminali rade dalje. WRM sam pokušava ponovno. Razlog pokazuje `wrm doctor`.
 - **„another WRM server uses this database”:** još radi stari WRM proces ili WRM na drugom poslužitelju. Zaustavi ga. Dva poslužitelja odjednom zasad nisu moguća.
 - **„would not be encrypted with a checked certificate”:** vidi gore.
 - **„already holds data of WRM”:** baza u koju premještaš mora biti prazna.

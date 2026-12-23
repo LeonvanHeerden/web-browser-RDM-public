@@ -393,8 +393,8 @@ Optional; SQLite is the default. Setup is in [docs/POSTGRESQL.md](docs/POSTGRESQ
 - **The password** belongs into `DB_PASSWORD_FILE`. WRM never logs the address, and programs it starts do not see `DB_URL`. The rotation list names it.
 - **Stored secrets** are encrypted with WRM's key as in SQLite, so the database team and the provider see only encrypted values. They do see names, addresses and the audit log.
 - **The audit log** is append-only through triggers, also against `TRUNCATE`. The owner of the tables can remove triggers; the signed chain and a SIEM show that.
-- **An answer the database does not give is not a yes.** While WRM cannot read a rule, a role, a route, the options of a connection or the confirmed address of a backup, it refuses the action (`503`) and keeps what it knew. It never continues with defaults. The same holds for SQLite.
 - **Not covered:** whoever can write to the database can change permissions in it, for example make a user an administrator, as with write access to the SQLite file. Keep the database reachable only from the WRM server.
+- **An answer the database does not give is not a yes.** While WRM cannot read a rule, a role, a route, the options of a connection or the confirmed address of a backup, it refuses the action (`503`) and keeps what it knew. It never continues with defaults. The same holds for SQLite.
 
 ## File storage (v14.55.0, plan A5c)
 
