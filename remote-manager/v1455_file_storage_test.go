@@ -116,7 +116,7 @@ func resetFileStorage() {
 		setSetting(k, s.Default)
 	}
 	db.Exec(`DELETE FROM file_objects`)
-	db.Exec(`DELETE FROM session_recordings WHERE path LIKE 'v1456/%'`)
+	db.Exec(`DELETE FROM session_recordings WHERE path LIKE 'v1455/%'`)
 	setInternal("file_storage_state", "")
 	forgetNode()
 	fileStep = func(string) {}
@@ -142,7 +142,7 @@ func newFileEnv(t *testing.T, name string) *fileEnv {
 	t.Cleanup(s3.Close)
 	e.stub.url = s3.URL
 	e.on("a")
-	e.admin = newTestUser(t, newTestServer(t), "v1456-"+name, true)
+	e.admin = newTestUser(t, newTestServer(t), "v1455-"+name, true)
 	e.storage = e.addStorage(e.admin.userID, "files", s3.URL, "files-bucket", "team")
 	confirmStepUp(e.admin)
 	return e
@@ -235,7 +235,7 @@ func (r testRecording) local() string {
 func (e *fileEnv) record(content string) testRecording {
 	e.t.Helper()
 	uid := newFileObjectID()
-	r := testRecording{rel: "v1456/01/" + uid + ".cast.gz", content: content}
+	r := testRecording{rel: "v1455/01/" + uid + ".cast.gz", content: content}
 	var buf bytes.Buffer
 	gz := gzip.NewWriter(&buf)
 	io.WriteString(gz, content)
@@ -249,7 +249,7 @@ func (e *fileEnv) record(content string) testRecording {
 	}
 	at := time.Now().UTC().AddDate(0, 0, -10).Format(time.RFC3339)
 	res, err := db.Exec(`INSERT INTO terminal_sessions (uid, user_id, username, conn_name, host, started_at, ended_at, status) VALUES (?,?,?,?,?,?,?,'closed')`,
-		uid, e.admin.userID, "v1456-user", "demo-api", "host.example.com", at, at)
+		uid, e.admin.userID, "v1455-user", "demo-api", "host.example.com", at, at)
 	if err != nil {
 		e.t.Fatal(err)
 	}
@@ -329,7 +329,7 @@ func openBytes(s sealedFile, id string, stored []byte) ([]byte, error) {
 }
 
 // Whatever is done to a stored object, reading it fails; nothing but the stored content comes out.
-func TestV1456SealedFileDetectsEveryChange(t *testing.T) {
+func TestV1455SealedFileDetectsEveryChange(t *testing.T) {
 	const chunk = 64 << 10
 	for _, n := range []int{0, 1, chunk - 1, chunk, chunk + 1, 3*chunk + 100} {
 		content := []byte(noise(n, int64(n)))
@@ -439,7 +439,7 @@ func diskBucket(t *testing.T) *httptest.Server {
 }
 
 // A recording much larger than the memory it may use is uploaded, checked and played.
-func TestV1456LargeRecordingIsStreamed(t *testing.T) {
+func TestV1455LargeRecordingIsStreamed(t *testing.T) {
 	e := newFileEnv(t, "large")
 	e.storage = e.addStorage(e.admin.userID, "disk", diskBucket(t).URL, "disk-bucket", "")
 	e.enable()
@@ -481,7 +481,7 @@ func TestV1456LargeRecordingIsStreamed(t *testing.T) {
 
 // ─── RECORDINGS ──────────────────────────────────────
 
-func TestV1456RecordingLifecycle(t *testing.T) {
+func TestV1455RecordingLifecycle(t *testing.T) {
 	e := newFileEnv(t, "life")
 	before := e.record("made before the storage was turned on\r\n")
 	e.tick()
@@ -507,7 +507,7 @@ func TestV1456RecordingLifecycle(t *testing.T) {
 		t.Fatalf("objects: %v", keys)
 	}
 	all := strings.Join(keys, " ")
-	for _, leak := range []string{"v1456", "demo-api", "host", "cast", "recording"} {
+	for _, leak := range []string{"v1455", "demo-api", "host", "cast", "recording"} {
 		if strings.Contains(all, leak) {
 			t.Errorf("an object name tells %q: %s", leak, all)
 		}
@@ -574,7 +574,7 @@ func TestV1456RecordingLifecycle(t *testing.T) {
 }
 
 // Every way to damage an object in the bucket ends in a refusal, an audit entry and an alert.
-func TestV1456DamagedObjectIsRefused(t *testing.T) {
+func TestV1455DamagedObjectIsRefused(t *testing.T) {
 	e := newFileEnv(t, "damage")
 	e.enable()
 	r, other := e.record("the original\r\n"), e.record("something else!\r\n")
@@ -645,7 +645,7 @@ func TestV1456DamagedObjectIsRefused(t *testing.T) {
 }
 
 // While the storage is down everything stays on the server, and later it is caught up.
-func TestV1456OutageAndRetry(t *testing.T) {
+func TestV1455OutageAndRetry(t *testing.T) {
 	e := newFileEnv(t, "outage")
 	e.enable()
 	stored := e.record("stored earlier\r\n")
@@ -740,7 +740,7 @@ func (e *fileEnv) crash(step string, work func()) {
 
 // The recording survives a crash at any step, plays at every moment, and in the end there is
 // exactly one copy of it.
-func TestV1456CrashAtEveryStep(t *testing.T) {
+func TestV1455CrashAtEveryStep(t *testing.T) {
 	e := newFileEnv(t, "crash")
 	e.enable()
 	clean := func(what string, r testRecording, wantLocal bool) {
@@ -806,7 +806,7 @@ func TestV1456CrashAtEveryStep(t *testing.T) {
 }
 
 // A recording whose retention ends while it is being uploaded is not brought back by the upload.
-func TestV1456DeletedDuringUpload(t *testing.T) {
+func TestV1455DeletedDuringUpload(t *testing.T) {
 	e := newFileEnv(t, "race")
 	e.enable()
 	r := e.record("deleted in the middle\r\n")
@@ -839,7 +839,7 @@ func TestV1456DeletedDuringUpload(t *testing.T) {
 
 // After wrm -rotate-encryption-key the same objects still open: only their keys in the database
 // were encrypted again.
-func TestV1456KeyRotationKeepsRecordings(t *testing.T) {
+func TestV1455KeyRotationKeepsRecordings(t *testing.T) {
 	e := newFileEnv(t, "rotate")
 	e.enable()
 	r := e.record("recorded before the rotation\r\n")
@@ -920,10 +920,10 @@ func (e *fileEnv) refusesAddon(what, id string, want int) {
 }
 
 // An addon installed on one node runs on another: installed, updated, damaged and removed.
-func TestV1456AddonOnSecondNode(t *testing.T) {
+func TestV1455AddonOnSecondNode(t *testing.T) {
 	e := newFileEnv(t, "nodes")
 	e.enable()
-	const id = "v1456.shared"
+	const id = "v1455.shared"
 	e.install(id, "1.0.0", "first version")
 	if r := addonReq(e.admin, "POST", "/api/addons/"+id+"/enable", ""); r.Code != 200 {
 		t.Fatal(r.Code, r.Raw)
@@ -993,7 +993,7 @@ func TestV1456AddonOnSecondNode(t *testing.T) {
 }
 
 // An archive with the right checksum but a path outside its folder writes nothing.
-func TestV1456AddonArchivePaths(t *testing.T) {
+func TestV1455AddonArchivePaths(t *testing.T) {
 	e := newFileEnv(t, "paths")
 	e.enable()
 	s, err := pinnedFileStorage(e.storage)
@@ -1004,12 +1004,12 @@ func TestV1456AddonArchivePaths(t *testing.T) {
 		{"../outside.html": "x"}, {"/outside.html": "x"}, {`a\..\outside.html`: "x"}, {"a/../../outside.html": "x"},
 	} {
 		body := addonZip(t, files)
-		o, err := storeFile(context.Background(), s, fileUpload{Kind: fileKindAddon, Ref: fmt.Sprintf("0/v1456.path%d", i), Content: "x",
+		o, err := storeFile(context.Background(), s, fileUpload{Kind: fileKindAddon, Ref: fmt.Sprintf("0/v1455.path%d", i), Content: "x",
 			Open: func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(body)), nil }})
 		if err != nil {
 			t.Fatal(err)
 		}
-		final := addonDir(fmt.Sprintf("v1456.path%d", i))
+		final := addonDir(fmt.Sprintf("v1455.path%d", i))
 		if err := fetchAddon(context.Background(), o, final); err == nil || exists(final) {
 			t.Fatalf("%v was unpacked: %v", files, err)
 		}
@@ -1019,20 +1019,20 @@ func TestV1456AddonArchivePaths(t *testing.T) {
 	}
 	// Right paths, but not the files the database names.
 	body := addonZip(t, map[string]string{"panel.html": "x"})
-	o, err := storeFile(context.Background(), s, fileUpload{Kind: fileKindAddon, Ref: "0/v1456.other", Content: addonTreeHash(map[string]string{"panel.html": sha256Hex("y")}),
+	o, err := storeFile(context.Background(), s, fileUpload{Kind: fileKindAddon, Ref: "0/v1455.other", Content: addonTreeHash(map[string]string{"panel.html": sha256Hex("y")}),
 		Open: func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(body)), nil }})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := fetchAddon(context.Background(), o, addonDir("v1456.other")); err == nil || exists(addonDir("v1456.other")) {
+	if err := fetchAddon(context.Background(), o, addonDir("v1455.other")); err == nil || exists(addonDir("v1455.other")) {
 		t.Fatalf("other files were accepted: %v", err)
 	}
 }
 
-func TestV1456DraftsOnSecondNode(t *testing.T) {
+func TestV1455DraftsOnSecondNode(t *testing.T) {
 	e := newFileEnv(t, "drafts")
 	e.enable()
-	const id = "v1456.draft"
+	const id = "v1455.draft"
 	write := func(text string) {
 		t.Helper()
 		if _, err := addonDraftSave(context.Background(), id, map[string]string{"addon.json": addonDemoManifest(id), "panel.html": text, "theme.css": ":root{}"}, false); err != nil {
@@ -1107,9 +1107,9 @@ func (e *fileEnv) move(direction string) *fileMoveRun {
 	return readFileState().Move
 }
 
-func TestV1456MoveThereAndBack(t *testing.T) {
+func TestV1455MoveThereAndBack(t *testing.T) {
 	e := newFileEnv(t, "move")
-	const id = "v1456.moved"
+	const id = "v1455.moved"
 	e.install(id, "1.0.0", "moved addon")
 	addonReq(e.admin, "POST", "/api/addons/"+id+"/enable", "")
 	db.Exec(`UPDATE addons SET files='' WHERE id=?`, id) // installed by an old version
@@ -1212,7 +1212,7 @@ func TestV1456MoveThereAndBack(t *testing.T) {
 }
 
 // A damaged object stops neither the move nor the other files, and is kept.
-func TestV1456MoveBackKeepsDamaged(t *testing.T) {
+func TestV1455MoveBackKeepsDamaged(t *testing.T) {
 	e := newFileEnv(t, "moveback")
 	e.enable()
 	good, bad := e.record("good\r\n"), e.record("bad\r\n")
@@ -1236,10 +1236,10 @@ func TestV1456MoveBackKeepsDamaged(t *testing.T) {
 
 // ─── SETTINGS AND ACCESS ─────────────────────────────
 
-func TestV1456Access(t *testing.T) {
+func TestV1455Access(t *testing.T) {
 	e := newFileEnv(t, "access")
-	user := newTestUser(t, e.admin.srv, "v1456-plain", false)
-	auditor := newTestUser(t, e.admin.srv, "v1456-auditor", false)
+	user := newTestUser(t, e.admin.srv, "v1455-plain", false)
+	auditor := newTestUser(t, e.admin.srv, "v1455-auditor", false)
 	db.Exec(`UPDATE users SET role='auditor' WHERE id=?`, auditor.userID)
 	confirmStepUp(user)
 	for _, c := range []*testClient{user, auditor} {
@@ -1337,7 +1337,7 @@ func TestV1456Access(t *testing.T) {
 
 	// The administrator leaves. Another one enters the same storage and takes the files over.
 	db.Exec(`UPDATE users SET disabled=1 WHERE id=?`, e.admin.userID)
-	next := newTestUser(t, e.admin.srv, "v1456-next", true)
+	next := newTestUser(t, e.admin.srv, "v1455-next", true)
 	confirmStepUp(next)
 	e.admin = next
 	if code, _ := e.play(r); code != 503 {
@@ -1353,7 +1353,7 @@ func TestV1456Access(t *testing.T) {
 }
 
 // WRM_FILE_STORAGE=local: a copy of the installation reads, but changes nothing in the storage.
-func TestV1456HandsOff(t *testing.T) {
+func TestV1455HandsOff(t *testing.T) {
 	e := newFileEnv(t, "handsoff")
 	e.enable()
 	r, gone := e.record("in the storage\r\n"), e.record("to be deleted\r\n")
@@ -1392,7 +1392,7 @@ func TestV1456HandsOff(t *testing.T) {
 	}
 }
 
-func TestV1456LeftoversAndVersions(t *testing.T) {
+func TestV1455LeftoversAndVersions(t *testing.T) {
 	e := newFileEnv(t, "leftovers")
 	e.stub.versions = true
 	e.enable()

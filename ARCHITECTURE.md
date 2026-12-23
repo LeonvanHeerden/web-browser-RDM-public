@@ -59,7 +59,7 @@ Tables: `chains` (definition, latest state, confirmed state), `chain_samples` (t
 
 `s3Client.checkAccess` accepts a storage whose key may neither HEAD nor list the bucket when it may read the Object Lock configuration, so a write-only key can be saved and is not reported as down.
 
-## File storage (access platform plan A5c)
+## File storage (v14.55.0, plan A5c)
 
 Recordings, addons and addon drafts can live encrypted in an S3 storage; `file_storage=local` is the default and then none of this code acts. The header of `file_storage.go` lists every file WRM persists and says why it is shared or local to a node (also in [docs/FILE-STORAGE.md](docs/FILE-STORAGE.md)).
 

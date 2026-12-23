@@ -384,7 +384,7 @@ Folder parents must belong to the same user; hierarchy mutations are serialized 
 - AI connections need the opt-in scopes `storage_read`, `storage_write`, `storage_delete`; a server approval never grants storage access, and writes and deletes need the automatic mode because a storage has no session in which a single change could be approved. Each write or delete must match the active automatic window's allow list (`storage_write <storage> <key>` or `storage_delete <storage> <key>`, or a matching path pattern), must not match a deny list, and consumes one action from the connection's server-persisted automatic budget under a lock shared with server calls. Audit records `mcp.storage_write` / `mcp.storage_delete` with the grant and key, and refusals as `mcp.storage_denied`.
 - `storages_enabled=0` closes the section, its API and its MCP tools at once.
 
-## File storage (access platform plan A5c)
+## File storage (v14.55.0, plan A5c)
 
 Session recordings and addon files can live in an S3 storage. Setup and the full list of files are in [docs/FILE-STORAGE.md](docs/FILE-STORAGE.md).
 
