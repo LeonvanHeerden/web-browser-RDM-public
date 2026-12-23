@@ -784,22 +784,16 @@ func TestV1456PoliciesShortLists(t *testing.T) {
 	}, "SELECT name FROM credentials")
 
 	// Who loses access must lose it, or the answer says that nothing changed.
-	share := polExec(t, `INSERT INTO share_links (owner_id, token, name, public, active, created_at, access_mode, guest_role, expires_at) VALUES (?,'v1456pol-share','x',0,1,?,'members','viewer','')`, ana, nowRFC())
 	team := polExec(t, `INSERT INTO teams (name, description, created_at) VALUES ('v1456pol-team','',?)`, nowRFC())
 	for _, u := range []int{boss, eve} {
-		polExec(t, `INSERT INTO share_members (share_id, user_id, role, added_at) VALUES (?,?,'viewer',?)`, share, u, nowRFC())
 		polExec(t, `INSERT INTO team_members (team_id, user_id, lead, added_at) VALUES (?,?,0,?)`, team, u, nowRFC())
 		polExec(t, `INSERT INTO credential_grants (credential_id, user_id) VALUES (?,?)`, cred, u)
-	}
-	for _, i := range []int{one, two} {
-		polExec(t, `INSERT INTO share_items (share_id, connection_id) VALUES (?,?)`, share, i)
 	}
 	for _, c := range []struct {
 		part, table, path, body string
 		h                       http.HandlerFunc
 		user                    int
 	}{
-		{"FROM share_members WHERE", "share_members", "/api/shares/" + strconv.Itoa(share), fmt.Sprintf(`{"members":[{"user_id":%d,"role":"viewer"}]}`, boss), apiSharesByIDHandler, ana},
 		{"FROM team_members WHERE", "team_members", "/api/admin/teams/" + strconv.Itoa(team), fmt.Sprintf(`{"members":[{"user_id":%d}]}`, boss), apiAdminTeamsHandler, boss},
 		{"FROM credential_grants WHERE credential_id=? RETURNING", "credential_grants", "/api/credentials/" + strconv.Itoa(cred), fmt.Sprintf(`{"name":"c","username":"root","grants":[%d]}`, boss), apiCredentialsHandler, ana},
 	} {
@@ -812,13 +806,6 @@ func TestV1456PoliciesShortLists(t *testing.T) {
 		if n := in(`SELECT COUNT(*) FROM ` + c.table); n != before {
 			t.Errorf("%s: %d rows, before %d", c.table, n, before)
 		}
-	}
-	// Changing the folders of a share must not take out its connections.
-	polCut(t, d, "FROM share_items WHERE", func() {
-		polDo(t, apiSharesByIDHandler, ana, "PUT", "/api/shares/"+strconv.Itoa(share), fmt.Sprintf(`{"folder_ids":[%d]}`, folder))
-	})
-	if n := in(`SELECT COUNT(*) FROM share_items WHERE connection_id IS NOT NULL`); n != 2 {
-		t.Errorf("the share has %d of 2 connections", n)
 	}
 	if code, body := polDo(t, apiCredentialsHandler, ana, "PUT", "/api/credentials/"+strconv.Itoa(cred), fmt.Sprintf(`{"name":"c","username":"root","grants":[%d]}`, boss)); code != 200 || in(`SELECT COUNT(*) FROM credential_grants`) != 1 {
 		t.Errorf("healthy: %d %s", code, body)

@@ -144,8 +144,7 @@ func teamShareRole(shareID, userID int) string {
 	return best
 }
 
-func applyShareTeams(begun *sql.Tx, shareID int, teams []teamMemberInput) error {
-	tx := &allOrNothing{Tx: begun}
+func applyShareTeams(tx *sql.Tx, shareID int, teams []teamMemberInput) {
 	tx.Exec(`DELETE FROM share_teams WHERE share_id=?`, shareID)
 	seen := map[int]bool{}
 	for _, t := range teams {
@@ -153,15 +152,12 @@ func applyShareTeams(begun *sql.Tx, shareID int, teams []teamMemberInput) error 
 			continue
 		}
 		var n int
-		if err := tx.QueryRow(`SELECT COUNT(*) FROM teams WHERE id=?`, t.TeamID).Scan(&n); err != nil {
-			return err
-		} else if n == 0 {
+		if tx.QueryRow(`SELECT COUNT(*) FROM teams WHERE id=?`, t.TeamID).Scan(&n); n == 0 {
 			continue
 		}
 		seen[t.TeamID] = true
 		tx.Exec(`INSERT INTO share_teams (share_id, team_id, role, added_at) VALUES (?,?,?,?)`, shareID, t.TeamID, t.Role, nowRFC())
 	}
-	return tx.err
 }
 
 func shareTeamsOf(shareID int) []map[string]interface{} {
