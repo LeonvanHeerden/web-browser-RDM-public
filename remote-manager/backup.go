@@ -188,43 +188,42 @@ var backupStateMu sync.Mutex
 // readBackupState: an error means that the state is not known. That is not an empty state, which
 // would confirm the current target and forget the report token.
 func readBackupState() (backupState, error) {
-	var st backupState
 	v, err := readInternalSetting(context.Background(), db, "backup_state")
 	if err != nil {
-		return st, fmt.Errorf("the state of the backups could not be read: %w", err)
+		return backupState{}, fmt.Errorf("the state of the backups could not be read: %w", err)
 	}
+	return parseBackupState(v), nil
+}
+
+func parseBackupState(v string) (st backupState) {
 	if v != "" {
 		if err := json.Unmarshal([]byte(v), &st); err != nil {
 			log.Printf("backup: stored state is unreadable: %v", err)
 		}
 	}
-	return st, nil
+	return st
 }
 
-func updateBackupState(change func(*backupState)) (backupState, error) {
+// updateBackupState changes the state; change must not use db (changeInternal). Nothing is written
+// over a state that could not be read.
+func updateBackupState(change func(*backupState)) (st backupState, err error) {
 	backupStateMu.Lock()
 	defer backupStateMu.Unlock()
-	st, err := readBackupState()
+	err = changeInternal("backup_state", func(old string) (string, error) {
+		st = parseBackupState(old)
+		change(&st)
+		b, err := json.Marshal(st)
+		return string(b), err
+	})
 	if err != nil {
-		return st, err // nothing is written over a state that could not be read
+		return st, fmt.Errorf("the state of the backups could not be changed: %w", err)
 	}
-	change(&st)
-	b, err := json.Marshal(st)
-	if err != nil {
-		return st, err
-	}
-	return st, setInternal("backup_state", string(b))
+	return st, nil
 }
 
 // backupInstallID names this installation's folder in the bucket.
 func backupInstallID() (string, error) {
-	backupStateMu.Lock()
-	defer backupStateMu.Unlock()
-	id, err := readInternalSetting(context.Background(), db, "backup_install_id")
-	if err == nil && id == "" {
-		id = sha256Hex(randomToken(16))[:16]
-		err = setInternal("backup_install_id", id)
-	}
+	id, err := internalOnce("backup_install_id", sha256Hex(randomToken(16))[:16])
 	if err != nil {
 		return "", fmt.Errorf("the ID of this installation could not be read: %w", err)
 	}
@@ -644,6 +643,11 @@ func runBackup(ctx context.Context, kind string, userID int) (backupRun, error) 
 func runBackupLocked(ctx context.Context, kind string, userID int) (backupRun, error) {
 	backupActive.Store(true)
 	defer backupActive.Store(false)
+	release, ok := holdWork("backup")
+	if !ok {
+		return backupRun{}, errBackupBusy // the leader before this one is still at it
+	}
+	defer release()
 	ctx, cancel := context.WithTimeout(withStorageSource(ctx, "backup"), backupRunTimeout)
 	defer cancel()
 	at := time.Now().UTC()
@@ -863,7 +867,9 @@ func backupTick(ctx context.Context, now time.Time) {
 		st, _ = updateBackupState(func(b *backupState) { b.EnabledAt = now.UTC().Format(time.RFC3339) })
 	}
 	if kind, due := backupDue(now); due {
-		if _, err := runBackup(ctx, kind, 0); err != nil && !errors.Is(err, errBackupBusy) {
+		if _, err := runBackup(ctx, kind, 0); errors.Is(err, errBackupBusy) {
+			logLine("backup: the one that is due waits: %v", err)
+		} else if err != nil {
 			return // recorded and reported by runBackup
 		}
 		if st, err = readBackupState(); err != nil {
@@ -893,8 +899,10 @@ func backupTick(ctx context.Context, now time.Time) {
 func backupLoop() {
 	time.Sleep(20 * time.Second)
 	for i := 0; ; i++ {
-		backupTick(context.Background(), time.Now())
-		if i%120 == 0 {
+		if isLeader() {
+			backupTick(context.Background(), time.Now())
+		}
+		if i%120 == 0 && isLeader() {
 			db.Exec(`DELETE FROM backup_runs WHERE started_at < ?`, time.Now().UTC().Add(-backupRunsKeep).Format(time.RFC3339))
 		}
 		time.Sleep(30 * time.Second)

@@ -107,7 +107,7 @@ func updateRepo() string {
 func lastUpdateInfo() updateInfo {
 	updateMu.Lock()
 	defer updateMu.Unlock()
-	if !updateMu.loaded {
+	if !updateMu.loaded || clusterOn() { // the leader looks for updates
 		json.Unmarshal([]byte(getInternal("update_state")), &updateMu.info)
 		updateMu.loaded = true
 	}
@@ -213,7 +213,7 @@ func checkForUpdate(ctx context.Context) updateInfo {
 func runUpdateChecker() {
 	time.Sleep(30 * time.Second)
 	for {
-		if settingBool("update_check") {
+		if isLeader() && settingBool("update_check") {
 			last, _ := time.Parse(time.RFC3339, lastUpdateInfo().CheckedAt)
 			if time.Since(last) >= updateEvery || lastUpdateInfo().Repo != updateRepo() {
 				ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -319,6 +319,13 @@ func dockerImage() string {
 	return "ghcr.io/" + strings.ToLower(owner) + "/wrm-pro"
 }
 
+// otherNodesRun: a node must not run a newer version next to the others, whose tables and messages
+// it would change under them.
+func otherNodesRun() bool {
+	c := cluster
+	return c != nil && len(c.others()) > 0
+}
+
 // updateBlocked says why this installation cannot replace itself ("" = it can).
 func updateBlocked() string {
 	if os.Getenv("WRM_APPIMAGE") == "1" {
@@ -326,6 +333,9 @@ func updateBlocked() string {
 	}
 	if inContainer() {
 		return "docker"
+	}
+	if otherNodesRun() {
+		return "nodes"
 	}
 	exe, err := selfExecutable()
 	if err != nil {
@@ -356,6 +366,7 @@ func updateStatus(userID int) map[string]interface{} {
 	out["can_update"] = selfUpdateAllowed(userID) && blocked == ""
 	out["policy"] = getSetting("self_update")
 	out["blocked"] = blocked
+	out["nodes"] = otherNodesRun()
 	out["docker_image"] = dockerImage()
 	out["signature_keys"] = len(releaseTrustedKeys())
 	if blocked == "" {
@@ -416,6 +427,7 @@ func apiUpdateHandler(w http.ResponseWriter, r *http.Request) {
 		msg := map[string]string{
 			"appimage":     "Stop WRM and download the new AppImage from the release page. Your data stays in the same location.",
 			"docker":       "WRM runs in a container: update the image (docker pull / docker compose) instead.",
+			"nodes":        "Several WRM nodes run: stop all of them, update each one, and start them again.",
 			"not_writable": "WRM cannot write to the folder of its binary.",
 		}[b]
 		if msg == "" {

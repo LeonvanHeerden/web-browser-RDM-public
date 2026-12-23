@@ -1396,7 +1396,7 @@ func apiAdminUsersHandler(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		defer rows.Close()
-		now := time.Now()
+		now, connected := time.Now(), usersConnected()
 		users := []map[string]interface{}{}
 		for rows.Next() {
 			var id, isAdmin, breakGlass, disabled, totp, mustChange, nConn, nShares, nSess, emailOK, actPending int
@@ -1410,7 +1410,7 @@ func apiAdminUsersHandler(w http.ResponseWriter, r *http.Request) {
 				"id": id, "username": username, "display_name": dn, "is_admin": isAdmin == 1, "disabled": disabled == 1,
 				"totp_enabled": totp == 1, "created_at": created, "last_login_at": lastLogin, "last_login_ip": lastIP,
 				"locked": locked, "must_change_password": mustChange == 1, "connections": nConn, "shares": nShares,
-				"sessions": nSess, "online": userOnline(id),
+				"sessions": nSess, "online": userOnline(id, connected),
 				"role": roleOf(isAdmin == 1, role), "break_glass": breakGlass == 1 && isAdmin == 1,
 				"email": email, "email_verified": emailOK == 1, "email_pending": emailPending,
 				"activation_pending": actPending == 1 && disabled == 1,
@@ -1770,9 +1770,9 @@ func apiAdminUserByIDHandler(w http.ResponseWriter, r *http.Request) {
 			jsonError(w, "Database busy, try again", 503)
 			return
 		}
-		disconnectUserEverywhere(id, adminID, "An administrator signed you out")
-		auditLog(r, adminID, "admin.user_sessions_revoked", target.Username, map[string]int64{"count": n})
-		jsonOK(w, map[string]interface{}{"ok": true, "revoked": n})
+		res := disconnectUserEverywhere(id, adminID, "An administrator signed you out")
+		auditLog(r, adminID, "admin.user_sessions_revoked", target.Username, withNotReached(res, map[string]interface{}{"count": n}))
+		jsonOK(w, withNotReached(res, map[string]interface{}{"ok": true, "revoked": n}))
 	case action == "unlock" && r.Method == http.MethodPost:
 		if _, err := db.Exec(`UPDATE users SET failed_logins=0, locked_until='' WHERE id=?`, id); err != nil {
 			unchanged(w, "unlock an account", err)
@@ -1831,7 +1831,7 @@ func deleteUserCompletely(id int) error {
 	tx.Exec(`DELETE FROM notify_subscriptions WHERE user_id=?`, id)
 	tx.Exec(`DELETE FROM notify_prefs WHERE user_id=?`, id)
 	tx.Exec(`DELETE FROM notify_pending WHERE user_id=?`, id)
-	for _, t := range []string{"git_workspace", "git_targets", "git_installs", "git_runs", "git_pending_restarts", "git_feeds", "git_pipelines", "visual_labels", "monitor_profiles", "monitor_samples", "git_review_tickets", "git_review_manifests"} {
+	for _, t := range []string{"git_workspace", "git_targets", "git_installs", "git_runs", "git_pending_restarts", "git_feeds", "git_pipelines", "visual_labels", "monitor_profiles", "monitor_samples", "git_review_tickets", "git_review_manifests", "cluster_homes", "cluster_files"} {
 		tx.Exec(`DELETE FROM `+t+` WHERE user_id=?`, id)
 	}
 	tx.Exec(`DELETE FROM git_blobs WHERE source_id IN (SELECT id FROM git_sources WHERE user_id=?)`, id)
@@ -1866,7 +1866,11 @@ func (t *allOrNothing) Exec(query string, args ...interface{}) {
 // disconnectUserEverywhere ends everything the user has open and says how much. What others have
 // open through the user's shares and proxies ends too when these no longer give access.
 func disconnectUserEverywhere(userID, byID int, reason string) map[string]int {
-	return endLive(byID, func(l liveAccess) string {
+	return everyNode(nodeOrder{Do: orderUserLeaves, User: userID, By: byID, Reason: reason})
+}
+
+func disconnectUserHere(userID, byID int, reason string) map[string]int {
+	return endHere(byID, func(l liveAccess) string {
 		if l.UserID == userID {
 			return reason
 		}

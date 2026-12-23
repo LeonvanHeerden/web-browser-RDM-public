@@ -569,9 +569,10 @@ func startEncryptionKey() error {
 			return err
 		}
 	}
-	if k.Kind == keyKindKeystore {
+	if k.Kind == keyKindKeystore || clusterOn() {
 		if check == "" {
-			// First start with the key store: the wrapped key must open this database.
+			// First start with the key store, or with other nodes: the key must open this database.
+			// From then on a node with another key does not start.
 			if err := keyOpensDatabase(context.Background(), db, k.Key); err != nil {
 				return fmt.Errorf("the key in %s: %w", k.Path, err)
 			}
@@ -579,6 +580,8 @@ func startEncryptionKey() error {
 				return err
 			}
 		}
+	}
+	if k.Kind == keyKindKeystore {
 		if left := plainKeyLeftovers(k.Key); len(left) > 0 {
 			log.Printf("WARNING: the key store is used, but a plain encryption key still exists: %s. Keep a copy offline and remove it from this server.", strings.Join(left, ", "))
 		}

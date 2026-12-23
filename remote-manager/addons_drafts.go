@@ -3,7 +3,9 @@ package main
 import (
 	"archive/zip"
 	"bytes"
+	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -48,6 +50,8 @@ type addonDraftView struct {
 	Installed        bool             `json:"installed"`
 	InstalledVersion string           `json:"installed_version,omitempty"`
 	InstalledEnabled bool             `json:"installed_enabled"`
+	Node             string           `json:"node,omitempty"` // the newest version is there and cannot be fetched
+	NodeRuns         bool             `json:"node_runs,omitempty"`
 }
 
 func addonsDraftsRoot() string { return filepath.Join(addonsRoot(), ".drafts") }
@@ -282,10 +286,18 @@ func addonDraftSave(ctx context.Context, id string, files map[string]string, mer
 	if m.ID != id {
 		return nil, fmt.Errorf("addon.json declares the id %q, not %q", m.ID, id)
 	}
+	base, content := "", ""
+	if clusterOn() {
+		base, content = localTree(final), localTree(tmp)
+	}
+	if err := noteDraft(id, base, content); err != nil {
+		return nil, err
+	}
 	old := addonScratchDir(final)
 	os.RemoveAll(old)
 	if _, err := os.Stat(final); err == nil {
 		if err := os.Rename(final, old); err != nil {
+			noteDraft(id, content, base)
 			return nil, fmt.Errorf("the previous draft cannot be replaced")
 		}
 	}
@@ -293,6 +305,7 @@ func addonDraftSave(ctx context.Context, id string, files map[string]string, mer
 		if _, statErr := os.Stat(old); statErr == nil {
 			os.Rename(old, final)
 		}
+		noteDraft(id, content, base)
 		return nil, fmt.Errorf("the draft folder cannot be written")
 	}
 	os.RemoveAll(old)
@@ -305,12 +318,24 @@ func addonDraftRemove(id string) error {
 		return fmt.Errorf("invalid addon id")
 	}
 	unlock, err := lockDraft(rctx(), id)
+	elsewhere := (*draftElsewhere)(nil)
+	if errors.As(err, &elsewhere) { // to discard it, nobody has to have it
+		unlock, err = lockAddonFiles(fileKindDraft, id), nil
+	}
 	if err != nil {
 		return err
 	}
 	defer unlock()
-	if _, err := os.Stat(addonDraftDir(id)); err != nil {
+	base := ""
+	if elsewhere != nil {
+		base = elsewhere.Content
+	} else if _, err := os.Stat(addonDraftDir(id)); err != nil {
 		return fmt.Errorf("draft not found")
+	} else if clusterOn() {
+		base = localTree(addonDraftDir(id))
+	}
+	if err := noteDraft(id, base, ""); err != nil {
+		return err
 	}
 	if err := os.RemoveAll(addonDraftDir(id)); err != nil {
 		return err
@@ -353,14 +378,21 @@ func addonDraftViewOf(id string) addonDraftView {
 }
 
 func addonDraftList() []addonDraftView {
-	refreshDrafts()
+	elsewhere := refreshDrafts()
 	out := []addonDraftView{}
+	for id, e := range elsewhere {
+		v := addonDraftView{ID: id, Files: []addonDraftFile{}, UpdatedAt: e.Since, Error: e.Error(), Node: e.Node, NodeRuns: e.Runs}
+		if rec, ok := addonGet(id); ok {
+			v.Installed, v.InstalledVersion, v.InstalledEnabled = true, rec.Version, rec.Enabled
+		}
+		out = append(out, v)
+	}
 	ents, err := os.ReadDir(addonsDraftsRoot())
-	if err != nil {
+	if err != nil && len(out) == 0 {
 		return out
 	}
 	for _, e := range ents {
-		if !e.IsDir() || !addonIDPattern.MatchString(e.Name()) {
+		if !e.IsDir() || !addonIDPattern.MatchString(e.Name()) || elsewhere[e.Name()] != nil {
 			continue
 		}
 		out = append(out, addonDraftViewOf(e.Name()))
@@ -492,10 +524,14 @@ func addonDraftsHandler(w http.ResponseWriter, r *http.Request, adminID int, par
 		jsonError(w, "Invalid addon id", 400)
 		return
 	}
-	refreshAddonFiles(id)
+	installedErr, draftErr := refreshAddonFiles(id)
 	if len(parts) == 2 && parts[1] == "diff" {
 		if r.Method != http.MethodGet {
 			jsonError(w, "Method not allowed", 405)
+			return
+		}
+		if err := cmp.Or(draftErr, installedErr); err != nil {
+			jsonError(w, err.Error(), http.StatusServiceUnavailable)
 			return
 		}
 		diff, err := addonDraftDiff(id)
@@ -509,6 +545,10 @@ func addonDraftsHandler(w http.ResponseWriter, r *http.Request, adminID int, par
 	if len(parts) == 2 && parts[1] == "install" {
 		if r.Method != http.MethodPost {
 			jsonError(w, "Method not allowed", 405)
+			return
+		}
+		if draftErr != nil {
+			jsonError(w, draftErr.Error(), http.StatusServiceUnavailable)
 			return
 		}
 		body, err := addonDraftZip(addonDraftDir(id))

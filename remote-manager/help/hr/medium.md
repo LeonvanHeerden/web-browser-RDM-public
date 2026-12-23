@@ -20,4 +20,6 @@ open: git
 2. **Probno pokretanje** pokazuje plan bez ikakve promjene.
 3. **Deploy** uzima zaključavanje na serveru, radi sigurnosnu kopiju, prenosi, provjerava i bilježi povijest. **Vrati** se vraća na raniji deploy.
 
+Uz više WRM poslužitelja (čvorova) vaš deploy-config, SSH profil i postavke nalaze se na jednom od njih. Kad radite na drugom, stranica imenuje čvor i ne koristi stariju kopiju. Vaš se rad vraća na taj čvor kad 30 minuta nemate ništa otvoreno; deploy-config koji u međuvremenu uvezete zamjenjuje sve to.
+
 Neki koraci traže ponovnu provjeru identiteta (ponovno vašu lozinku). Medium pokreće build i post-deploy naredbe iz konfiguracije, pa ga trebaju koristiti samo operateri od povjerenja (pravilo `medium_native`).

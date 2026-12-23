@@ -10,7 +10,7 @@ ui: #ui-mode-row, #setting-ui-mode
 ## Jednostavan i napredan način sučelja
 WRM ima dva načina sučelja za iste funkcionalnosti:
 
-- **Jednostavno**: zadržava svakodnevni rad — terminale, datoteke, isporuku, logove, nadzor, Početnu i Aktivnost — i skriva napredne kartice Postavki (AI asistent, AI veze, Dodaci, Povijest sesija, Uvoz/izvoz podataka), napredne kartice Admina (Policies, Voice, Hosts, Mail, Notifications, Transfers, File edits), sirove filtre revizije i prekidač Simple/Medium/Advanced u Git radnom prostoru (Git koristi vođene jednostavne kartice). Ako otvoriš skrivenu karticu postavki ili admina izravno iz Pomoći ili druge poveznice, WRM prebaci na prvu karticu i kaže da koristiš Napredno.
+- **Jednostavno**: zadržava svakodnevni rad — terminale, datoteke, isporuku, logove, nadzor, Početnu i Aktivnost — i skriva napredne kartice Postavki (AI asistent, AI veze, Dodaci, Povijest sesija, Uvoz/izvoz podataka), napredne kartice Admina (Nodes, Policies, Voice, Hosts, Mail, Notifications, Transfers, File edits), sirove filtre revizije i prekidač Simple/Medium/Advanced u Git radnom prostoru (Git koristi vođene jednostavne kartice). Ako otvoriš skrivenu karticu postavki ili admina izravno iz Pomoći ili druge poveznice, WRM prebaci na prvu karticu i kaže da koristiš Napredno.
 - **Napredno** (zadano dok ne odabereš): prikazuje sve kartice, postavke, filtre i prekidač načina Git radnog prostora.
 
 ## Prebacivanje

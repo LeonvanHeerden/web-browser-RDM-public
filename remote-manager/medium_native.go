@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -722,7 +723,7 @@ var mdOpenDestination = func(uid int, cfg *mdConfig, server string, fn func(mdRe
 }
 
 func mdExecute(uid int, req mdPlanRequest, stage func(string)) (*mdPlanResult, mdTree, func(), error) {
-	cfg, err := mdLoadConfig(mdConfigDir(uid))
+	cfg, err := mdUserConfig(uid)
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -994,7 +995,7 @@ func apiMediumNative(w http.ResponseWriter, r *http.Request, uid int, action str
 	switch {
 	case action == "/config" && r.Method == "GET":
 		out := map[string]interface{}{"running": mdMediumProcess(uid) != nil}
-		cfg, err := mdLoadConfig(mdConfigDir(uid))
+		cfg, err := mdUserConfig(uid)
 		if err != nil {
 			out["ok"], out["error"] = false, err.Error()
 			jsonOK(w, out)
@@ -1047,7 +1048,7 @@ func apiMediumNative(w http.ResponseWriter, r *http.Request, uid int, action str
 			jsonError(w, "invalid request", 400)
 			return
 		}
-		cfg, err := mdLoadConfig(mdConfigDir(uid))
+		cfg, err := mdUserConfig(uid)
 		if err != nil {
 			jsonError(w, err.Error(), 400)
 			return
@@ -1087,7 +1088,7 @@ func apiMediumNative(w http.ResponseWriter, r *http.Request, uid int, action str
 		auditLog(r, uid, "git.medium_server_linked", in.Server, map[string]interface{}{"conn_id": in.ConnID})
 		jsonOK(w, map[string]bool{"ok": true})
 	case action == "/refs" && r.Method == "GET":
-		cfg, err := mdLoadConfig(mdConfigDir(uid))
+		cfg, err := mdUserConfig(uid)
 		if err != nil {
 			jsonError(w, err.Error(), 400)
 			return
@@ -1155,6 +1156,14 @@ func apiMediumNative(w http.ResponseWriter, r *http.Request, uid int, action str
 			jsonError(w, "not found", 404)
 		}
 	}
+}
+
+// mdUserConfig loads the deploy-config of a user. When it is at another WRM node, the error says so.
+func mdUserConfig(uid int) (*mdConfig, error) {
+	if away := userFilesAway(uid); away != "" {
+		return nil, errors.New(away)
+	}
+	return mdLoadConfig(mdConfigDir(uid))
 }
 
 // mdConfigDir is the deploy-config the WRM engine reads: WRM's Git copy, else a kept ZIP (already checked by WRM's

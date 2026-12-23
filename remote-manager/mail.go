@@ -183,58 +183,83 @@ func mailQueue(userID int, to, kind, subject, body string) int64 {
 
 var mailWakeCh = make(chan struct{}, 1)
 
-func mailWake() {
-	select {
-	case mailWakeCh <- struct{}{}:
-	default:
+func init() {
+	wakeWork["mail"] = func() {
+		select {
+		case mailWakeCh <- struct{}{}:
+		default:
+		}
 	}
 }
 
+func mailWake() { wakeLeader("mail") }
+
+// mailClaim is longer than one delivery takes. A message whose sender died goes out again then.
+const mailClaim = 2 * time.Minute
+
 var mailDeliverMu sync.Mutex
+
+type mailItem struct {
+	id                int64
+	to, subject, body string
+	attempts          int
+	next              string
+}
 
 // mailDeliverDue sends the queued messages that are due; it returns how many were sent.
 func mailDeliverDue(onlyID int64) int {
 	mailDeliverMu.Lock()
 	defer mailDeliverMu.Unlock()
-	q := `SELECT id, to_addr, subject, body, attempts FROM mail_outbox WHERE sent_at='' AND failed=0 AND next_at<=? ORDER BY id LIMIT 20`
+	sent := 0
+	for _, it := range mailItems(onlyID) {
+		if mailDeliver(it) {
+			sent++
+		}
+	}
+	return sent
+}
+
+func mailItems(onlyID int64) []mailItem {
+	q := `SELECT id, to_addr, subject, body, attempts, next_at FROM mail_outbox WHERE sent_at='' AND failed=0 AND next_at<=? ORDER BY id LIMIT 20`
 	args := []interface{}{nowRFC()}
 	if onlyID > 0 {
-		q = `SELECT id, to_addr, subject, body, attempts FROM mail_outbox WHERE id=? AND sent_at='' AND failed=0`
+		q = `SELECT id, to_addr, subject, body, attempts, next_at FROM mail_outbox WHERE id=? AND sent_at='' AND failed=0`
 		args = []interface{}{onlyID}
 	}
-	type item struct {
-		id                int64
-		to, subject, body string
-		attempts          int
-	}
-	var items []item
+	var items []mailItem
 	rows, err := db.Query(q, args...)
 	if err != nil {
-		return 0
+		return nil
 	}
+	defer rows.Close()
 	for rows.Next() {
-		var it item
-		if rows.Scan(&it.id, &it.to, &it.subject, &it.body, &it.attempts) == nil {
+		var it mailItem
+		if rows.Scan(&it.id, &it.to, &it.subject, &it.body, &it.attempts, &it.next) == nil {
 			items = append(items, it)
 		}
 	}
-	rows.Close()
-	sent := 0
-	for _, it := range items {
-		err := mailSendNow(it.to, it.subject, it.body)
-		if err == nil {
-			db.Exec(`UPDATE mail_outbox SET sent_at=?, attempts=attempts+1, last_error='' WHERE id=?`, nowRFC(), it.id)
-			sent++
-			continue
-		}
-		n := it.attempts + 1
-		delay := []time.Duration{time.Minute, 5 * time.Minute, 30 * time.Minute, 2 * time.Hour, 6 * time.Hour}[min(n-1, 4)]
-		db.Exec(`UPDATE mail_outbox SET attempts=?, last_error=?, next_at=?, failed=? WHERE id=?`,
-			n, truncateStr(err.Error(), 300), time.Now().UTC().Add(delay).Format(time.RFC3339), boolInt(n >= mailMaxAttempts), it.id)
-		// the error stays in the outbox (Admin → E-mail); the log only says that it failed
-		log.Printf("mail: message %d not delivered (attempt %d of %d), see Admin → E-mail", it.id, n, mailMaxAttempts)
+	return items
+}
+
+// mailDeliver sends one message. Another process may have read it at the same time (a new leader,
+// or a server next to wrm -reset-password): the one that moves next_at sends it.
+func mailDeliver(it mailItem) (sent bool) {
+	if !claimed(`UPDATE mail_outbox SET next_at=? WHERE id=? AND next_at=? AND sent_at='' AND failed=0`,
+		time.Now().UTC().Add(mailClaim).Format(time.RFC3339), it.id, it.next) {
+		return false
 	}
-	return sent
+	err := mailSendNow(it.to, it.subject, it.body)
+	if err == nil {
+		db.Exec(`UPDATE mail_outbox SET sent_at=?, attempts=attempts+1, last_error='' WHERE id=?`, nowRFC(), it.id)
+		return true
+	}
+	n := it.attempts + 1
+	delay := []time.Duration{time.Minute, 5 * time.Minute, 30 * time.Minute, 2 * time.Hour, 6 * time.Hour}[min(n-1, 4)]
+	db.Exec(`UPDATE mail_outbox SET attempts=?, last_error=?, next_at=?, failed=? WHERE id=?`,
+		n, truncateStr(err.Error(), 300), time.Now().UTC().Add(delay).Format(time.RFC3339), boolInt(n >= mailMaxAttempts), it.id)
+	// the error stays in the outbox (Admin → E-mail); the log only says that it failed
+	log.Printf("mail: message %d not delivered (attempt %d of %d), see Admin → E-mail", it.id, n, mailMaxAttempts)
+	return false
 }
 
 // mailLoop delivers the outbox while the server runs.
@@ -242,8 +267,10 @@ func mailLoop() {
 	t := time.NewTicker(30 * time.Second)
 	defer t.Stop()
 	for {
-		mailDeliverDue(0)
-		db.Exec(`DELETE FROM mail_outbox WHERE created_at < ?`, time.Now().UTC().AddDate(0, 0, -30).Format(time.RFC3339))
+		if isLeader() {
+			mailDeliverDue(0)
+			db.Exec(`DELETE FROM mail_outbox WHERE created_at < ?`, time.Now().UTC().AddDate(0, 0, -30).Format(time.RFC3339))
+		}
 		select {
 		case <-t.C:
 		case <-mailWakeCh:

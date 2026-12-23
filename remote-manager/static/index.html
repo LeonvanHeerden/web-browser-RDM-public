@@ -1327,6 +1327,12 @@ details.help summary { cursor: pointer; color: var(--accent); font-weight: 600; 
 .share-card .sc-name { font-size: 14px; font-weight: 700; color: var(--text); flex: 1; min-width: 0; }
 .share-card .sc-meta { font-size: 11px; color: var(--text3); margin-top: 5px; display: flex; gap: 10px; flex-wrap: wrap; }
 .share-card .sc-link { font-family: var(--font-mono); font-size: 10.5px; color: var(--accent); word-break: break-all; margin-top: 6px; }
+.share-card .sc-name .sub { font-size: 10.5px; font-weight: 400; color: var(--text3); }
+.nd-counts, .nd-facts { display: flex; flex-wrap: wrap; gap: 3px 14px; margin-top: 7px; font-size: 12px; color: var(--text2); }
+.nd-facts { font-size: 11px; color: var(--text3); }
+.nd-counts b { color: var(--text); }
+.share-card .nd-facts ~ .hint-box { margin-bottom: 0; }
+.nd-facts b { font-weight: 400; color: var(--text2); overflow-wrap: anywhere; }
 .share-card .sc-actions { display: flex; gap: 6px; margin-top: 10px; flex-wrap: wrap; }
 .online-dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--green); box-shadow: 0 0 6px rgba(var(--green-rgb),.8); margin-right: 3px; }
 
@@ -3067,6 +3073,7 @@ details.help summary { cursor: pointer; color: var(--accent); font-weight: 600; 
       <button class="tab-btn" data-tab="access" onclick="showAdminTab('access')" data-i18n="adm_access">Just-in-time access</button>
       <button class="tab-btn" data-tab="backups" onclick="showAdminTab('backups')" data-i18n="adm_backups">Backups</button>
       <button class="tab-btn" data-tab="filestorage" onclick="showAdminTab('filestorage')" data-i18n="adm_filestorage">File storage</button>
+      <button class="tab-btn" data-tab="nodes" onclick="showAdminTab('nodes')" data-i18n="adm_nodes">Nodes</button>
       <button class="tab-btn" data-tab="users" onclick="showAdminTab('users')" data-i18n="adm_users">Users</button>
       <button class="tab-btn" data-tab="teams" onclick="showAdminTab('teams')" data-i18n="adm_teams">Teams</button>
       <button class="tab-btn" data-tab="sso" onclick="showAdminTab('sso')" data-i18n="adm_sso">Directory sign-in</button>
@@ -5386,6 +5393,7 @@ Object.assign(LANGS.en, {
   upd_docker: 'WRM runs in Docker: update the image instead', upd_docker_build: 'With the docker-compose.yml of the repository (image built from source):',
   upd_appimage: 'To update, stop WRM and download the new AppImage from the release page. Your data stays in the same location.',
   upd_not_writable: 'WRM cannot write to the folder of its binary, so it cannot update itself. Replace the binary by hand or give the service account write access to that folder.',
+  upd_nodes: 'Several WRM nodes run on this database, and all of them need the same version. Stop all nodes, update the program of each one, then start them again.',
   upd_policy_off: 'One-click update is turned off (policy self_update).',
   upd_apply: 'Update to {v}', upd_apply_q: 'Update this server from {cur} to {v}? WRM downloads the release file, checks its SHA-256 against the release checksums, replaces its binary and restarts. Open terminals and transfers are interrupted; the page reconnects by itself. The previous binary is kept for a rollback.',
   upd_restart_local: 'Restart to {v}', upd_restart_local_q: 'Restart WRM with {file} ({v}) from its folder? Open terminals and transfers are interrupted; the page reconnects by itself.',
@@ -5412,6 +5420,7 @@ Object.assign(LANGS.hr, {
   upd_docker: 'WRM radi u Dockeru: umjesto toga nadogradi image', upd_docker_build: 'S docker-compose.yml iz repozitorija (image se gradi iz izvornog koda):',
   upd_appimage: 'Za nadogradnju zaustavi WRM i preuzmi novi AppImage sa stranice izdanja. Tvoji podaci ostaju na istom mjestu.',
   upd_not_writable: 'WRM ne može pisati u direktorij svoje izvršne datoteke pa se ne može sam nadograditi. Zamijeni datoteku ručno ili daj računu servisa pravo pisanja u taj direktorij.',
+  upd_nodes: 'Na ovoj bazi radi više WRM čvorova i svi trebaju istu verziju. Zaustavi sve čvorove, nadogradi program na svakom, pa ih ponovno pokreni.',
   upd_policy_off: 'Nadogradnja jednim klikom je isključena (politika self_update).',
   upd_apply: 'Nadogradi na {v}', upd_apply_q: 'Nadograditi ovaj server s {cur} na {v}? WRM preuzima datoteku izdanja, provjerava njen SHA-256 prema kontrolnim zbrojevima izdanja, zamjenjuje svoju izvršnu datoteku i ponovno se pokreće. Otvoreni terminali i prijenosi se prekidaju; stranica se sama ponovno spaja. Prethodna izvršna datoteka čuva se za povratak.',
   upd_restart_local: 'Ponovno pokreni na {v}', upd_restart_local_q: 'Ponovno pokrenuti WRM s datotekom {file} ({v}) iz njegovog direktorija? Otvoreni terminali i prijenosi se prekidaju; stranica se sama ponovno spaja.',
@@ -5714,6 +5723,9 @@ Object.assign(LANGS.en, {
  "sp_encryption_key_fix_weak": "Whoever copies the database can guess this key and read every stored secret. Stop WRM and run wrm -rotate-encryption-key: it creates a random key file and re-encrypts the stored secrets. Then remove ENCRYPTION_KEY from the environment.",
 "sp_encryption_key_fix_left": "Keep a copy of the plain key offline and remove it from this server; wrm doctor shows where it is.",
  "db_down": "WRM cannot reach its database. Trying again…",
+ "node_down": "The WRM node that serves you does not answer. Another one takes over in less than a minute; trying again…",
+ "node_moves": "Your work moves to another WRM node",
+ "wrm_slow": "WRM takes long to answer. Trying again…",
  "sp_db_tls": "Connection to the PostgreSQL database",
  "sp_db_tls_verified": "encrypted, certificate checked", "sp_db_tls_socket": "Unix socket on this server", "sp_db_tls_unchecked": "certificate not checked", "sp_db_tls_plain": "not encrypted",
  "sp_db_tls_why": "Everything WRM stores passes over this connection. Without a checked certificate, somebody in between can read and change it.",
@@ -5722,6 +5734,17 @@ Object.assign(LANGS.en, {
  "sp_db_superuser_limited": "its own database only", "sp_db_superuser_superuser": "superuser", "sp_db_superuser_more": "may create roles or databases", "sp_db_superuser_unknown": "not known",
  "sp_db_superuser_why": "A superuser can read every database of the server, switch off the protection of the audit log and run programs there.",
  "sp_db_superuser_fix": "Give WRM an account of its own that owns only WRM's database: CREATE ROLE wrm LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE (see docs/POSTGRESQL.md).",
+ "sp_node_config": "Configuration of the nodes", "sp_node_config_ok": "the same everywhere",
+ "sp_node_config_why": "A rule set by an environment variable applies only on the node that has the variable. With differences the same user meets other rules on another node.",
+ "sp_node_config_fix": "Give every node the same variables and restart the nodes that differ, one after another.",
+ "sp_node_recordings": "Recordings of the nodes", "sp_node_recordings_ok": "in the file storage", "sp_node_recordings_local": "on the disk of each node",
+ "sp_node_recordings_why": "A recording on the disk of one node can be played only while that node runs, and it is lost with the disk.",
+ "sp_node_recordings_fix": "Turn on S3 under Admin → File storage: every node stores its recordings there and reads those of the others.",
+ "sp_node_siem_file": "Audit export to a file",
+ "sp_node_siem_file_why": "The leader writes the file on its own disk. When another node becomes the leader, the entries go on in a file there.",
+ "sp_node_siem_file_fix": "Use a destination on the network (syslog, HTTP) or a folder that every node mounts.",
+ "sp_https_nodes_fix": "Set up HTTPS at the reverse proxy in front of the nodes, or HTTPS_CERT_FILE and HTTPS_KEY_FILE on every node, then restart them one after another.",
+ "sec_node": "Answered by node {n}: HTTPS, the key and the data folder are checked on its machine.",
  "sp_any_origin": "Requests from any website",
  "sp_any_origin_why": "WRM_ALLOW_ANY_ORIGIN=1 turns off the protection against requests from other websites.",
  "sp_any_origin_fix": "Remove WRM_ALLOW_ANY_ORIGIN and restart WRM.",
@@ -5879,6 +5902,9 @@ Object.assign(LANGS.hr, {
  "sp_encryption_key_fix_weak": "Tko kopira bazu može pogoditi ovaj ključ i pročitati sve spremljene tajne. Zaustavi WRM i pokreni wrm -rotate-encryption-key: izradit će datoteku s nasumičnim ključem i ponovno šifrirati spremljene tajne. Zatim ukloni ENCRYPTION_KEY iz okruženja.",
 "sp_encryption_key_fix_left": "Kopiju otvorenog ključa čuvaj izvan mreže i ukloni ga s ovog servera; wrm doctor pokazuje gdje je.",
  "db_down": "WRM ne može doći do svoje baze. Pokušavam ponovno…",
+ "node_down": "WRM čvor koji te poslužuje ne odgovara. Drugi preuzima za manje od minute; pokušavam ponovno…",
+ "node_moves": "Tvoj rad prelazi na drugi WRM čvor",
+ "wrm_slow": "WRM dugo ne odgovara. Pokušavam ponovno…",
  "sp_db_tls": "Veza prema bazi PostgreSQL",
  "sp_db_tls_verified": "šifrirana, certifikat provjeren", "sp_db_tls_socket": "Unix socket na ovom serveru", "sp_db_tls_unchecked": "certifikat se ne provjerava", "sp_db_tls_plain": "nije šifrirana",
  "sp_db_tls_why": "Ovom vezom prolazi sve što WRM sprema. Bez provjerenog certifikata netko između može to čitati i mijenjati.",
@@ -5887,6 +5913,17 @@ Object.assign(LANGS.hr, {
  "sp_db_superuser_limited": "samo vlastita baza", "sp_db_superuser_superuser": "superuser", "sp_db_superuser_more": "smije stvarati uloge ili baze", "sp_db_superuser_unknown": "nije poznato",
  "sp_db_superuser_why": "Superuser može čitati svaku bazu na serveru, isključiti zaštitu audita i ondje pokretati programe.",
  "sp_db_superuser_fix": "Daj WRM-u vlastiti račun koji posjeduje samo WRM-ovu bazu: CREATE ROLE wrm LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE (vidi docs/POSTGRESQL.md).",
+ "sp_node_config": "Konfiguracija čvorova", "sp_node_config_ok": "svugdje ista",
+ "sp_node_config_why": "Pravilo zadano varijablom okoline vrijedi samo na čvoru koji tu varijablu ima. Uz razlike isti korisnik na drugom čvoru nailazi na druga pravila.",
+ "sp_node_config_fix": "Daj svakom čvoru iste varijable i ponovno pokreni one koji se razlikuju, jedan po jedan.",
+ "sp_node_recordings": "Snimke na čvorovima", "sp_node_recordings_ok": "u spremištu datoteka", "sp_node_recordings_local": "na disku svakog čvora",
+ "sp_node_recordings_why": "Snimka na disku jednog čvora može se gledati samo dok taj čvor radi, a gubi se zajedno s diskom.",
+ "sp_node_recordings_fix": "Uključi S3 pod Administracija → Spremište datoteka: svaki čvor ondje sprema svoje snimke i čita snimke ostalih.",
+ "sp_node_siem_file": "Izvoz audita u datoteku",
+ "sp_node_siem_file_why": "Datoteku piše voditelj na svojem disku. Kad voditelj postane drugi čvor, zapisi se nastavljaju u datoteci ondje.",
+ "sp_node_siem_file_fix": "Koristi odredište na mreži (syslog, HTTP) ili direktorij koji je montiran na svim čvorovima.",
+ "sp_https_nodes_fix": "Postavi HTTPS na reverse proxyju ispred čvorova ili HTTPS_CERT_FILE i HTTPS_KEY_FILE na svakom čvoru, pa ih ponovno pokreni jedan po jedan.",
+ "sec_node": "Odgovorio je čvor {n}: HTTPS, ključ i podatkovni direktorij provjereni su na njegovom računalu.",
  "sp_any_origin": "Zahtjevi s bilo koje stranice",
  "sp_any_origin_why": "WRM_ALLOW_ANY_ORIGIN=1 isključuje zaštitu od zahtjeva s drugih web stranica.",
  "sp_any_origin_fix": "Ukloni WRM_ALLOW_ANY_ORIGIN i ponovno pokreni WRM.",
@@ -6508,6 +6545,7 @@ Object.assign(LANGS.en, {
  "rl_guide": "What to do now",
  "rl_csv": "Rotation list (CSV)",
  "ld_e_sessions_ended": "Sign-in sessions",
+ "ld_e_nodes_not_reached": "WRM nodes that did not answer; they end what they have as soon as they do, or by themselves within about two minutes",
  "ld_e_terminals_ended": "Terminals",
  "ld_e_rooms_left": "Shared sessions left",
  "ld_e_tunnels_stopped": "Tunnels",
@@ -6763,6 +6801,7 @@ Object.assign(LANGS.hr, {
  "rl_guide": "Što sad napraviti",
  "rl_csv": "Popis za rotaciju (CSV)",
  "ld_e_sessions_ended": "Sesije prijave",
+ "ld_e_nodes_not_reached": "WRM čvorovi koji nisu odgovorili; završit će to što imaju čim odgovore, ili sami za oko dvije minute",
  "ld_e_terminals_ended": "Terminali",
  "ld_e_rooms_left": "Napuštene zajedničke sesije",
  "ld_e_tunnels_stopped": "Tuneli",
@@ -7985,6 +8024,8 @@ Object.assign(LANGS.hr, {
   export_left_out: 'Bez tajni veza koje prvo trebaju odobren pristup ({n}): {names}',
 });
 
+Object.assign(LANGS.en, { tun_node: 'on node {node}', tun_node_note: 'WRM runs on several nodes: the ports of your tunnels are opened on node {node}.' });
+Object.assign(LANGS.hr, { tun_node: 'na čvoru {node}', tun_node_note: 'WRM radi na više čvorova: portovi tvojih tunela otvaraju se na čvoru {node}.' });
 function t(k) { return (LANGS[currentLang] && LANGS[currentLang][k]) || (LANGS.en && LANGS.en[k]) || k; }
 // textOr returns the text of a key that not everything has, or something else.
 function textOr(k, other) { const v = t(k); return v === k ? other : v; }
@@ -8722,15 +8763,21 @@ function onSignedIn(me) {
 
 async function checkAuth() {
   if (authLinkFromURL()) { showAuthScreen(); return; } // a reset or invitation link from a mail
+  const again = why => {
+    showToast('⚠ ' + t(why), 'error');
+    setTimeout(() => { if (!currentUser) checkAuth(); }, 4000);
+  };
   try {
-    const res = await fetch('/api/auth/me');
+    const res = await fetch('/api/auth/me', {signal: AbortSignal.timeout(20000)});
     if (res.ok) { onSignedIn(await res.json()); return; }
-    if (res.status === 503) { // the database is away for a moment; the sign-in is still valid
-      showToast('⚠ ' + t('db_down'), 'error');
-      setTimeout(() => { if (!currentUser) checkAuth(); }, 4000);
+    if (res.status === 503) { // the database or the user's node is away for a moment; the sign-in is still valid
+      const d = await res.json().catch(() => ({}));
+      again(d.reason === 'node' ? 'node_down' : 'db_down');
       return;
     }
-  } catch(_) {}
+  } catch(e) {
+    if (e && e.name === 'TimeoutError') { again('wrm_slow'); return; }
+  }
   showAuthScreen();
 }
 
@@ -8816,6 +8863,7 @@ function renderUpdateModal() {
   if (s.latest && s.notes) h += `<div class="upd-h">${esc(t('upd_notes'))}: ${esc(s.name || s.latest)}</div><pre class="upd-notes">${esc(plainNotes(s.notes))}</pre>`;
   if (s.url && /^https:\/\//.test(s.url)) h += `<div style="margin-top:8px;font-size:12px;"><a href="${esc(s.url)}" target="_blank" rel="noopener noreferrer" style="color:var(--accent);">${esc(t('upd_release_page'))} ↗</a></div>`;
   if (admin) {
+    if (s.nodes) h += `<div class="hint-box">${esc(t('upd_nodes'))}</div>`;
     if (s.docker && s.available) {
       h += `<div class="upd-h">${esc(t('upd_docker'))}</div>
         <code class="upd-cmd">docker pull ${esc(s.docker_image)}:${esc(s.latest)}</code>
@@ -10747,7 +10795,7 @@ let adminTab = 'overview';
 let adminUsersCache = [];
 
 // Security auditors see the read-only tabs only.
-const AUDITOR_TABS = ['security', 'audit', 'sessions', 'transfers', 'edits'];
+const AUDITOR_TABS = ['security', 'nodes', 'audit', 'sessions', 'transfers', 'edits'];
 function adminTabAllowed(tab) { return !currentUser || currentUser.is_admin || AUDITOR_TABS.includes(tab); }
 
 function openAdminPanel() {
@@ -10768,7 +10816,7 @@ function showAdminTab(tab) {
   const body = document.getElementById('admin-body');
   setTabIntro('admin-intro', 'adin_' + (document.querySelector(`#admin-tabs [data-tab="${tab}"]`) ? tab : 'overview'));
   body.innerHTML = `<div class="fm-loading">${esc(t('loading'))}</div>`;
-  ({overview: adminOverview, security: adminSecurity, access: adminAccess, backups: () => adminBackups(), filestorage: () => adminFileStorage(), users: adminUsers, teams: adminTeams, sso: adminSSO, shares: adminShares, policies: () => adminPolicies('policies'),
+  ({overview: adminOverview, security: adminSecurity, access: adminAccess, backups: () => adminBackups(), filestorage: () => adminFileStorage(), nodes: () => adminNodes(), users: adminUsers, teams: adminTeams, sso: adminSSO, shares: adminShares, policies: () => adminPolicies('policies'),
     voice: () => adminPolicies('voice'), hosts: adminHosts, sshca: adminSSHCA, diagnostics: () => adminDiagnostics(), audit: adminAudit, notify: adminNotify, mail: adminMail,
     sessions: () => { document.getElementById('admin-body').innerHTML = `<div class="hint-box">${esc(t('sessions_help'))}</div><div id="adm-sessions"></div>`; renderTermSessions('adm-sessions', false); },
     transfers: adminTransfers,
@@ -10889,6 +10937,7 @@ async function adminOverview() {
     <div class="kv-grid">
       <div class="kv"><div class="k">${esc(t('version'))}</div><div class="v">${esc(st.version)}</div></div>
       <div class="kv"><div class="k">${esc(t('uptime'))}</div><div class="v">${fmtDuration(st.uptime_s)}</div></div>
+      ${wrmNodes.overview(st)}
       <div class="kv"><div class="k">${esc(t('users'))}</div><div class="v">${st.users} <span class="muted-text">(${st.admins} admin · ${st.users_2fa} 2FA)</span></div></div>
       <div class="kv"><div class="k">${esc(t('connections_lc'))} / ${esc(t('adm_shares'))}</div><div class="v">${st.connections} / ${st.shares}</div></div>
       <div class="kv"><div class="k">HTTPS</div><div class="v">${st.https ? '✅ ' + esc(t('on')) : '❌ ' + esc(t('off'))}</div></div>
@@ -10899,18 +10948,19 @@ async function adminOverview() {
       ${st.vault ? `<div class="kv"><div class="k">${esc(t('vault_title'))}</div><div class="v small">🔑 ${st.vault.keys} ${esc(t('vault_keys_lc'))} · 🚀 ${st.vault.deployments} ${esc(t('vault_deployments_lc'))} · 🗝 ${st.vault.credentials} ${esc(t('vault_creds_lc'))}${st.vault.rotation_due ? ' · ⏰ ' + st.vault.rotation_due + ' ' + esc(t('vc_due')) : ''}${st.vault.rotation_incomplete ? ' · ⚠ ' + st.vault.rotation_incomplete + ' ' + esc(t('vc_incomplete')) : ''}</div></div>` : ''}
       ${st.notify ? `<div class="kv"><div class="k">${esc(t('adm_notify'))}</div><div class="v small">${st.notify.enabled} / ${st.notify.channels} ${esc(t('nf_channels_lc'))} · ${st.notify.subscribers} ${esc(t('nf_subscribers_lc'))}${st.notify.pending ? ' · ⏳ ' + st.notify.pending : ''}</div></div>` : ''}
       <div class="kv"><div class="k">ipmitool</div><div class="v small">${st.ipmitool ? '✅ ' + esc(st.ipmitool) : esc(t('bmc_no_ipmitool'))}</div></div>
-      ${st.guacd ? `<div class="kv"><div class="k">${esc(t('desk_proxy'))}</div><div class="v small">${!st.guacd.enabled ? esc(t('off')) : st.guacd.ok ? (st.guacd.outdated ? '⚠ guacd ' : '✅ guacd ') + esc(st.guacd.version || '') + ' · ' + esc(st.guacd.address) + (st.guacd.outdated ? ' — ' + esc(t('desk_proxy_old')) : '') : (st.guacd.starting ? esc(t('desk_setup_starting')) : '❌ ' + esc(st.guacd.address) + ' — ' + esc(t('desk_proxy_down'))) + (st.guacd.auto && !st.guacd.ok ? ' <button class="btn-sm" onclick="adminSetupGuacd()">' + esc(t('desk_setup')) + '</button>' : '')}</div></div>` : ''}
+      ${st.guacd ? `<div class="kv"><div class="k">${esc(t('desk_proxy'))}</div><div class="v small">${!st.guacd.enabled ? esc(t('off')) : st.guacd.ok ? (st.guacd.outdated ? '⚠ guacd ' : '✅ guacd ') + esc(st.guacd.version || '') + ' · ' + esc(st.guacd.address) + (st.guacd.outdated ? ' — ' + esc(t('desk_proxy_old')) : '') : (st.guacd.starting ? esc(t('desk_setup_starting')) : '❌ ' + esc(st.guacd.address) + ' — ' + esc(t('desk_proxy_down'))) + (st.guacd.auto && !st.guacd.ok ? ' <button class="btn-sm" onclick="adminSetupGuacd()">' + esc(t('desk_setup')) + '</button>' + wrmNodes.here(st.guacd.node) : '')}</div></div>` : ''}
     </div>
+    ${wrmNodes.silent(st)}
     <div class="adm-h">${esc(t('active_terminals'))} (${(st.terminals || []).length})</div>
     ${(st.terminals || []).length ? `<table class="admin-table"><thead><tr><th>${esc(t('user'))}</th><th>${esc(t('connection'))}</th><th>${esc(t('share'))}</th><th>${esc(t('since'))}</th><th>IP</th><th></th></tr></thead><tbody>` +
-      st.terminals.map(x => `<tr><td>${esc(x.user)}</td><td>${esc(x.connection)}<div class="sub mono">${esc(x.host)}</div></td><td>${esc(x.share || '—')}</td><td>${esc(fmtTime(x.started))}</td><td class="mono">${esc(x.ip)}</td>
+      st.terminals.map(x => `<tr><td>${esc(x.user)}</td><td>${esc(x.connection)}<div class="sub mono">${esc(x.host)}</div>${wrmNodes.tag(x)}</td><td>${esc(x.share || '—')}</td><td>${esc(fmtTime(x.started))}</td><td class="mono">${esc(x.ip)}</td>
         <td><button class="btn-danger btn-sm" onclick="adminKillTerminal(${jsq(x.id)})">${esc(t('end'))}</button></td></tr>`).join('') + '</tbody></table>' : `<div class="muted-text">${esc(t('none'))}</div>`}
     <div class="adm-h">${esc(t('active_tunnels'))} (${(st.tunnels || []).length})</div>
     ${(st.tunnels || []).length ? `<table class="admin-table"><thead><tr><th>${esc(t('user'))}</th><th>${esc(t('connection'))}</th><th>${esc(t('tunnels_lbl'))}</th><th>${esc(t('since'))}</th><th>${esc(t('tun_traffic'))}</th><th></th></tr></thead><tbody>` +
-      st.tunnels.map(x => `<tr><td>${esc(x.owner || x.started_by)}</td><td>${esc(x.connection)}${x.route ? `<div class="sub">⤳ ${esc(x.route)}</div>` : ''}</td><td>${esc(x.ephemeral ? (x.reason === 'desktop' ? t('desk_tunnel') : t('web_iface')) + ' (' + t('tun_temporary') + ')' : x.name)}<div class="sub mono">${esc(tunnelMapText(x))}</div></td><td>${esc(fmtTime(x.started_at))}</td><td class="mono">↑${esc(fmtBytes(x.bytes_up))} ↓${esc(fmtBytes(x.bytes_down))}</td>
+      st.tunnels.map(x => `<tr><td>${esc(x.owner || x.started_by)}</td><td>${esc(x.connection)}${x.route ? `<div class="sub">⤳ ${esc(x.route)}</div>` : ''}${wrmNodes.tag(x)}</td><td>${esc(x.ephemeral ? (x.reason === 'desktop' ? t('desk_tunnel') : t('web_iface')) + ' (' + t('tun_temporary') + ')' : x.name)}<div class="sub mono">${esc(tunnelMapText(x))}</div></td><td>${esc(fmtTime(x.started_at))}</td><td class="mono">↑${esc(fmtBytes(x.bytes_up))} ↓${esc(fmtBytes(x.bytes_down))}</td>
         <td><button class="btn-danger btn-sm" onclick="tunnelStop(${jsq(x.key)}).then(() => showAdminTab('overview'))">${esc(t('stop'))}</button></td></tr>`).join('') + '</tbody></table>' : `<div class="muted-text">${esc(t('none'))}</div>`}
     <div class="adm-h">${esc(t('active_rooms'))} (${(st.rooms || []).length})</div>
-    ${(st.rooms || []).length ? st.rooms.map(r => `<div class="share-card"><div class="sc-top"><span class="sc-name">${esc(r.name)}</span><span class="pill">${esc(t('owner'))}: ${esc(r.owner)}</span>${r.voice ? `<span class="pill ok">🎙 ${r.voice}</span>` : ''}${r.streams ? `<span class="pill warn">📡 ${r.streams}</span>` : ''}</div>
+    ${(st.rooms || []).length ? st.rooms.map(r => `<div class="share-card"><div class="sc-top"><span class="sc-name">${esc(r.name)}${wrmNodes.tag(r)}</span><span class="pill">${esc(t('owner'))}: ${esc(r.owner)}</span>${r.voice ? `<span class="pill ok">🎙 ${r.voice}</span>` : ''}${r.streams ? `<span class="pill warn">📡 ${r.streams}</span>` : ''}</div>
       <div class="sc-meta">${(r.participants || []).map(p => `<span>${roleBadge(p.role)} ${esc(p.name)}${p.guest ? ' <span class="guest-badge">' + esc(t('guest')) + '</span>' : ''}${p.voice ? ' 🎙' : ''} <span class="mono">${esc(p.ip)}</span></span>`).join('')}</div></div>`).join('') : `<div class="muted-text">${esc(t('none'))}</div>`}
   `;
 }
@@ -12185,6 +12235,8 @@ function secCheckInfo(c) {
     case 'device_trust': value = t('sp_device_trust_' + c.value).replace('{n}', c.count || 0); break;
     case 'encryption_key': value = t('sp_key_' + c.value); break;
     case 'db_tls': case 'db_superuser': value = t('sp_' + c.id + '_' + c.value); break;
+    case 'node_config': value = c.status === 'ok' ? t('sp_node_config_ok') : (c.value || ''); break;
+    case 'node_recordings': value = t('sp_node_recordings_' + (c.value || 'ok')); break;
     case 'backup_missing': case 'backup_deletable': case 'backup_no_lock': case 'restore_test_stale': value = wrmBackups.checkValue(c); break;
     case 'file_storage': value = wrmFileStorage.checkValue(c); break;
     case 'update_signature': value = t('sp_keys').replace('{n}', c.count || 0); break;
@@ -12201,8 +12253,10 @@ function secCheckInfo(c) {
   if (c.id === 'encryption_key' && c.value === 'keystore_plain_left') fix = t('sp_encryption_key_fix_left');
   else if (c.id === 'encryption_key' && c.value === 'weak') fix = t('sp_encryption_key_fix_weak');
   else if (open && c.id === 'encryption_key' && c.value !== 'next_to_database') fix = t('sp_encryption_key_fix_ks');
+  const ownHTTPS = c.id === 'https_listener' || (c.id === 'transport' && c.value === 'http');
+  if (open && ownHTTPS && secPosture.node) fix = t('sp_https_nodes_fix'); // a certificate made here would help this node only
   return {title: t('sp_' + c.id), value, required: '', why: t('sp_' + c.id + '_why'), fix, canFix: false,
-    selfSign: open && (c.id === 'https_listener' || (c.id === 'transport' && c.value === 'http'))};
+    selfSign: open && !secPosture.node && ownHTTPS};
 }
 
 function secSortedChecks() {
@@ -12236,6 +12290,7 @@ function renderAdminSecurity() {
       <button class="btn-sec btn-sm" onclick="adminSecurity()">↻ ${esc(t('reload'))}</button>
       <button class="btn-sec btn-sm" onclick="secExportJSON()">⬇ JSON</button>
       <button class="btn-sec btn-sm" onclick="secPrint()">🖨 ${esc(t('sec_print'))}</button></div>
+    ${p.node ? `<div class="setting-desc">${esc(t('sec_node').replace('{n}', p.node))}</div>` : ''}
     <div class="sec-checks">${checks}</div>
     <div class="adm-h">${esc(t('sec_deviations'))} (${devs.length})</div>${devTable}
     <div id="sec-cli-resets"></div>
@@ -12405,7 +12460,7 @@ async function cliResetDecide(id, action, user) {
 }
 
 function endedList(ended) {
-  const order = ['sessions_ended', 'terminals_ended', 'rooms_left', 'tunnels_stopped', 'transfers_ended', 'apps_closed', 'shares_paused', 'ai_sessions_ended', 'ai_connections_ended', 'ai_connections_revoked', 'medium_jobs_stopped'];
+  const order = ['sessions_ended', 'terminals_ended', 'rooms_left', 'tunnels_stopped', 'transfers_ended', 'apps_closed', 'shares_paused', 'ai_sessions_ended', 'ai_connections_ended', 'ai_connections_revoked', 'medium_jobs_stopped', 'nodes_not_reached'];
   const rows = Object.keys(ended || {}).filter(k => k !== 'disabled').sort((a, b) => order.indexOf(a) - order.indexOf(b)).map(k => `<li>${esc(t('ld_e_' + k))}: <b>${Number(ended[k]) || 0}</b></li>`).join('');
   return rows ? `<ul style="margin:6px 0 0 18px;">${rows}</ul>` : '';
 }
@@ -13490,11 +13545,15 @@ function tunnelMapText(v) {
   return v.kind === 'remote' ? `${t('tun_on_server')} ${listen} → ${target}` : `${listen} → ${target}`;
 }
 
+// tunnelHostOf: where a tunnel that listens on every address of its machine is reached. With
+// several nodes that is the machine of its node, which need not be the one of this page.
+function tunnelHostOf(v) { return v.node_host || location.hostname; }
+
 function tunnelURL(v, viaIP) {
   if (!v.running || !v.listen || !v.open_scheme) return '';
   const i = v.listen.lastIndexOf(':');
   let host = v.listen.slice(0, i).replace(/^\[|\]$/g, ''), port = v.listen.slice(i + 1);
-  if (host === '0.0.0.0' || host === '::') host = viaIP || location.hostname;
+  if (host === '0.0.0.0' || host === '::') host = viaIP || tunnelHostOf(v);
   if (host.includes(':')) host = '[' + host + ']';
   return `${v.open_scheme}://${host}:${port}${v.open_path || ''}`;
 }
@@ -13516,7 +13575,7 @@ function listenAddress(v) {
   if (!v.listen) return '';
   const i = v.listen.lastIndexOf(':');
   let host = v.listen.slice(0, i).replace(/^\[|\]$/g, '');
-  if (host === '0.0.0.0' || host === '::') host = location.hostname;
+  if (host === '0.0.0.0' || host === '::') host = tunnelHostOf(v);
   return (host.includes(':') ? '[' + host + ']' : host) + ':' + v.listen.slice(i + 1);
 }
 
@@ -13536,7 +13595,7 @@ async function renderTunnelsPanel() {
   const box = document.getElementById('tun-list');
   const pol = tunnelState.policy || {};
   const help = document.getElementById('tun-help');
-  help.textContent = t('tunnels_panel_help') + (browserIsLocal() ? '' : ' ' + t('tun_remote_browser_note'));
+  help.textContent = t('tunnels_panel_help') + (browserIsLocal() ? '' : ' ' + t('tun_remote_browser_note')) + (pol.node ? ' ' + t('tun_node_note').replace('{node}', pol.node) : '');
   if (pol.enabled === false || pol.allowed === false) help.textContent = '⚠ ' + t('tun_disabled');
   let list = tunnelState.tunnels;
   const all = document.getElementById('tun-all').checked && currentUser && currentUser.is_admin;
@@ -13565,7 +13624,7 @@ async function renderTunnelsPanel() {
         const stats = v.running ? `<div>${esc(t('tun_conns'))}: ${Number(v.active)} / ${Number(v.total)} · ↑${esc(fmtBytes(v.bytes_up))} ↓${esc(fmtBytes(v.bytes_down))}</div><div>${esc(t('since'))} ${esc(fmtTime(v.started_at))}${v.started_by ? ' · ' + esc(v.started_by) : ''}</div>` : esc(t('tun_mode_' + (v.start_mode || 'manual')));
         return `<div class="tun-item">
           <span class="tun-dot ${esc(state)}" title="${esc(t('tun_state_' + state))}"></span>
-          <div><div class="t-name">${esc(v.ephemeral ? (v.reason === 'desktop' ? t('desk_tunnel') : t('web_iface')) : (v.name || ''))}${v.ephemeral ? ' <span class="pill">🌐 ' + esc(t('tun_temporary')) + '</span>' : ''}</div><div class="t-kind">${esc(t('tun_' + v.kind))} · ${esc(t('tun_state_' + state))}</div></div>
+          <div><div class="t-name">${esc(v.ephemeral ? (v.reason === 'desktop' ? t('desk_tunnel') : t('web_iface')) : (v.name || ''))}${v.ephemeral ? ' <span class="pill">🌐 ' + esc(t('tun_temporary')) + '</span>' : ''}</div><div class="t-kind">${esc(t('tun_' + v.kind))} · ${esc(t('tun_state_' + state))}${v.node && v.running ? ' · ' + esc(t('tun_node').replace('{node}', v.node)) : ''}</div></div>
           <div><div class="t-map">${esc(tunnelMapText(v))}</div>${v.error ? `<div class="t-err">${esc(v.error)}</div>` : ''}</div>
           <div class="t-stats">${stats}</div>
           <div class="t-act">
@@ -13592,6 +13651,7 @@ async function tunnelStop(key) {
   try {
     const r = await fetch('/api/tunnels/' + encodeURIComponent(key) + '/stop', {method: 'POST'});
     if (!r.ok) showToast(await apiError(r), 'error');
+    else wrmNodes.notReached(await r.json());
   } catch (e) { showToast(String(e.message || e), 'error'); }
   finally { await loadTunnels(); }
 }
@@ -17870,6 +17930,8 @@ function handleTermClose(wo, ws, ev) {
     reason = ev.reason || wo.lastError || t('access_revoked');
   } else if (ev.code === 4002) {
     reason = t('ssh_lost'); auto = true;
+  } else if (ev.code === 1012) { // this WRM node stops, or another one has the user now
+    reason = t('node_moves'); auto = true;
   } else {
     reason = t('connection_lost') + (ev.code ? ' (' + ev.code + ')' : '');
     auto = !!wo.everConnected;
@@ -22750,6 +22812,7 @@ document.addEventListener('keydown', e => {
 <script src="/static/admin_diag.js"></script>
 <script src="/static/backups.js"></script>
 <script src="/static/filestorage.js"></script>
+<script src="/static/nodes.js"></script>
 <script src="/static/shareteam.js"></script>
 <script src="/static/importer.js"></script>
 <script src="/static/help.js"></script>

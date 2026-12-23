@@ -147,7 +147,7 @@ func mdAPIEngine(w http.ResponseWriter, r *http.Request, uid int) {
 		jsonError(w, "Native deployments are not allowed for you by policy (medium_native)", 403)
 		return
 	}
-	cfg, err := mdLoadConfig(mdConfigDir(uid))
+	cfg, err := mdUserConfig(uid)
 	if err != nil {
 		jsonError(w, err.Error(), 400)
 		return
@@ -250,7 +250,7 @@ func mdAPIDeploy(w http.ResponseWriter, r *http.Request, uid int) {
 			return
 		}
 	}
-	cfg, err := mdLoadConfig(mdConfigDir(uid))
+	cfg, err := mdUserConfig(uid)
 	if err != nil {
 		jsonError(w, err.Error(), 400)
 		return
@@ -384,7 +384,7 @@ func mdHistoryOf(h mdHost, d *mdDestination) mdHistoryView {
 }
 
 func mdAPIHistory(w http.ResponseWriter, r *http.Request, uid int) {
-	cfg, err := mdLoadConfig(mdConfigDir(uid))
+	cfg, err := mdUserConfig(uid)
 	if err != nil {
 		jsonError(w, err.Error(), 400)
 		return
@@ -432,7 +432,7 @@ func mdAPIRollback(w http.ResponseWriter, r *http.Request, uid int) {
 		jsonError(w, "choose the deployment and the servers to roll back", 400)
 		return
 	}
-	cfg, err := mdLoadConfig(mdConfigDir(uid))
+	cfg, err := mdUserConfig(uid)
 	if err != nil {
 		jsonError(w, err.Error(), 400)
 		return
@@ -532,7 +532,7 @@ func mdAPILockRelease(w http.ResponseWriter, r *http.Request, uid int) {
 		jsonError(w, "Releasing locks is not allowed for you by policy (medium_native)", 403)
 		return
 	}
-	cfg, err := mdLoadConfig(mdConfigDir(uid))
+	cfg, err := mdUserConfig(uid)
 	if err != nil {
 		jsonError(w, err.Error(), 400)
 		return

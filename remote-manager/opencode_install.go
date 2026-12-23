@@ -136,7 +136,7 @@ func opencodeBinary() (string, string, error) {
 	}
 	st, ok := opencodeLoadState()
 	if !ok {
-		return "", "", errors.New("OpenCode is not installed yet: an administrator installs it once under Administration → AI → OpenCode")
+		return "", "", errors.New("OpenCode is not installed yet" + notOnThisNode() + ": an administrator installs it once under Administration → AI → OpenCode")
 	}
 	return st.Path, st.Version, nil
 }
@@ -172,7 +172,7 @@ func opencodeStatus() map[string]interface{} {
 		}
 		out["sandbox"] = sb
 	}
-	return out
+	return onThisNode(out)
 }
 
 // opencodeInstall downloads, verifies and unpacks OpenCode (runs in the background), and

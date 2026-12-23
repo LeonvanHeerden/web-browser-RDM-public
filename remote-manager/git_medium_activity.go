@@ -37,6 +37,7 @@ func initMediumActivitySchema() {
 		output TEXT NOT NULL DEFAULT '',
 		shared INTEGER NOT NULL DEFAULT 0)`,
 		"id", "at", "user_id", "op", "status", "ms", "detail", "error", "steps", "output", "shared")
+	addNodeColumn("medium_activity")
 }
 
 // mediumStep is one step of an operation, with its start and duration.
@@ -166,7 +167,7 @@ func mediumBeginOp(uid int, op, detail string) (*mediumOpInfo, error) {
 	}
 	h := &mediumOpInfo{Op: op, UserID: uid, User: usernameOf(uid), at: time.Now(), out: &mediumRing{}, shared: mediumOpShared(op)}
 	h.Started = h.at.UTC().Format(time.RFC3339)
-	if res, err := db.Exec(`INSERT INTO medium_activity (at, user_id, op, status, detail, shared) VALUES (?,?,?,?,?,?)`, h.Started, uid, op, "running", truncateStr(detail, 500), boolInt(h.shared)); err == nil {
+	if res, err := db.Exec(`INSERT INTO medium_activity (at, user_id, op, status, detail, shared, node) VALUES (?,?,?,?,?,?,?)`, h.Started, uid, op, "running", truncateStr(detail, 500), boolInt(h.shared), clusterNodeName()); err == nil {
 		h.ID, _ = res.LastInsertId()
 	}
 	mediumOps.Lock()

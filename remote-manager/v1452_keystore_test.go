@@ -1496,6 +1496,7 @@ func TestV1452EncryptionKeyUsers(t *testing.T) {
 		"apiAdminRotationListHandler",                    // only tells whether monitoring settings hold a token
 		"makeBackup", "makeSnapshot", "backupWrappedKey", // the key ID, the key or its wrapped copy in a backup
 		"startEncryptionKey", "keystoreInUse", "encryptionKeyPosture", "healthHandler",
+		"join", "register", "trusted", "stillFits", "clusterConfigEnv", "clusterConfigPrint", // written again when a node starts
 		"initEncryptionKey") // warns about a weak one
 	compare("functions that encrypt and write files", fileWriters,
 		"protectBitwardenCache",                  // data.json.enc

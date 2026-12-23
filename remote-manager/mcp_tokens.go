@@ -106,6 +106,7 @@ func initMCPSchema() {
 		db.Exec(q)
 	}
 	db.Exec(`ALTER TABLE ai_sessions ADD COLUMN mcp_token_id INTEGER DEFAULT NULL`)
+	addNodeColumn("ai_sessions")
 }
 
 // ─── policies ────────────────────────────────────────
@@ -315,7 +316,8 @@ func mcpGrantOver(id int64) bool {
 }
 
 // view is an AI connection as the browser sees it (never the token).
-func (g *mcpGrant) view(now time.Time) map[string]interface{} {
+// view describes the AI connection; use is what it has open now.
+func (g *mcpGrant) view(now time.Time, use mcpUse) map[string]interface{} {
 	conns := []map[string]interface{}{}
 	for _, id := range g.ConnIDs {
 		var name, host string
@@ -323,13 +325,10 @@ func (g *mcpGrant) view(now time.Time) map[string]interface{} {
 			conns = append(conns, map[string]interface{}{"id": id, "name": name, "host": host})
 		}
 	}
-	sessions := []map[string]interface{}{}
-	for _, s := range aiActiveSessions(func(s *aiSession) bool { return s.TokenID == g.ID }) {
-		v := s.view()
-		sessions = append(sessions, map[string]interface{}{"id": v["id"], "connection": v["connection"], "host": v["host"], "mode": v["mode"],
-			"tool_calls": v["tool_calls"], "pending": v["pending"], "started_at": v["started_at"]})
+	sessions, clients := use.Sessions, use.Clients
+	if sessions == nil {
+		sessions = []map[string]interface{}{}
 	}
-	clients := mcpConnsOf(g.ID)
 	return map[string]interface{}{
 		"id": g.ID, "user_id": g.UserID, "user": usernameOf(g.UserID), "name": g.Name, "kind": g.Kind, "hint": g.Hint, "client_id": g.ClientID,
 		"client_name": g.ClientName, "connections": conns, "mode": g.Mode, "scopes": g.Scopes, "auto": aiAutoSummary(g.Auto),
@@ -590,6 +589,10 @@ func mcpRevoked(r *http.Request, list []*mcpGrant, byID int, reason string) {
 
 // mcpEndGrant ends the AI sessions of an AI connection and drops its MCP sessions.
 func mcpEndGrant(id int64, byID int, reason string) int {
+	return everyNode(nodeOrder{Do: orderMCPGrant, Key: strconv.FormatInt(id, 10), By: byID, Reason: reason})[endedCount]
+}
+
+func mcpEndGrantHere(id int64, byID int, reason string) int {
 	n := aiKillWhere(func(s *aiSession) bool { return s.TokenID == id }, byID, "the AI connection was revoked: "+reason)
 	aiLaterForgetToken(id)
 	mcpDropConns(func(c *mcpConn) bool { return c.grantID == id })
@@ -600,9 +603,14 @@ func mcpNotifyUser(userID int) {
 	hub.sendTo(userID, jsonMarshal(map[string]interface{}{"type": "mcp_changed"}))
 }
 
-// mcpShutdown ends every MCP session (MCP turned off, policy changes); the internal ones of
-// OpenCode agents follow their own policy.
-func mcpShutdown(byID int, reason string, pred func(userID int) bool) int {
+// mcpShutdown ends the MCP sessions of a user (0 = of everybody).
+func mcpShutdown(byID int, reason string, userID int) int {
+	return everyNode(nodeOrder{Do: orderMCPUser, User: userID, By: byID, Reason: reason})[endedCount]
+}
+
+// mcpShutdownHere ends MCP sessions of this server (MCP turned off, policy changes); the internal
+// ones of OpenCode agents follow their own policy.
+func mcpShutdownHere(byID int, reason string, pred func(userID int) bool) int {
 	n := aiKillWhere(func(s *aiSession) bool {
 		return s.Transport == "mcp" && !ocIsChild(s) && (pred == nil || pred(s.UserID))
 	}, byID, reason)
@@ -670,7 +678,7 @@ func apiMCPHandler(w http.ResponseWriter, r *http.Request) {
 		if len(parts) == 1 {
 			switch r.Method {
 			case http.MethodGet:
-				jsonOK(w, mcpListGrants(`user_id=?`, []interface{}{userID}, 100))
+				jsonOK(w, mcpListGrants(`user_id=?`, []interface{}{userID}, 100, mcpUsesHere()))
 			case http.MethodPost:
 				mcpCreatePATHandler(w, r, userID)
 			default:
@@ -704,7 +712,7 @@ func apiMCPHandler(w http.ResponseWriter, r *http.Request) {
 		}
 		n, err := mcpRevokeWhere(r, `user_id=?`, []interface{}{userID}, userID, "revoked by the user (all)")
 		if err != nil {
-			mcpShutdown(userID, "revoked by the user (all)", func(uid int) bool { return uid == userID })
+			mcpShutdown(userID, "revoked by the user (all)", userID)
 			notStored(w, "revoke AI connections", mcpNotRevoked, err)
 			return
 		}
@@ -776,10 +784,11 @@ func mcpCreatePATHandler(w http.ResponseWriter, r *http.Request, userID int) {
 		jsonError(w, err.Error(), 500)
 		return
 	}
-	jsonOK(w, map[string]interface{}{"grant": g.view(time.Now()), "token": tok, "url": mcpBaseURL(r) + "/mcp"})
+	jsonOK(w, map[string]interface{}{"grant": g.view(time.Now(), mcpUse{}), "token": tok, "url": mcpBaseURL(r) + "/mcp"})
 }
 
-func mcpListGrants(where string, args []interface{}, limit int) []map[string]interface{} {
+// mcpListGrants describes AI connections; uses is what they have open now.
+func mcpListGrants(where string, args []interface{}, limit int, uses []mcpUse) []map[string]interface{} {
 	out := []map[string]interface{}{}
 	cut := time.Now().AddDate(0, 0, -7).UTC().Format(time.RFC3339)
 	rows, err := db.Query(`SELECT `+mcpGrantCols+` FROM mcp_tokens WHERE `+where+` AND ((revoked_at='' AND expires_at > ?) OR created_at > ?) ORDER BY id DESC LIMIT ?`,
@@ -794,9 +803,9 @@ func mcpListGrants(where string, args []interface{}, limit int) []map[string]int
 		}
 	}
 	rows.Close()
-	now := time.Now()
+	now, open := time.Now(), mcpUsesOf(uses)
 	for _, g := range gs {
-		out = append(out, g.view(now))
+		out = append(out, g.view(now, open[g.ID]))
 	}
 	return out
 }
@@ -807,7 +816,7 @@ func mcpActiveHandler(w http.ResponseWriter, userID int) {
 	live := []map[string]interface{}{}
 	pending := []map[string]interface{}{}
 	if ok, _ := mcpUserAllowed(userID); ok {
-		for _, g := range mcpListGrants(`user_id=? AND revoked_at='' AND expires_at > ?`, []interface{}{userID, nowRFC()}, 100) {
+		for _, g := range mcpListGrants(`user_id=? AND revoked_at='' AND expires_at > ?`, []interface{}{userID, nowRFC()}, 100, mcpUsesHere()) {
 			if g["live"] == true {
 				live = append(live, g)
 			}
@@ -840,7 +849,7 @@ func apiAdminMCPHandler(w http.ResponseWriter, r *http.Request) {
 	switch parts[0] {
 	case "grants":
 		if len(parts) == 1 && r.Method == http.MethodGet {
-			jsonOK(w, mcpListGrants(`1=1`, nil, 500))
+			jsonOK(w, mcpListGrants(`1=1`, nil, 500, fromEveryNode[mcpUse](nodeOrder{Do: viewMCP})))
 			return
 		}
 		if len(parts) == 2 && r.Method == http.MethodDelete {
@@ -865,7 +874,7 @@ func apiAdminMCPHandler(w http.ResponseWriter, r *http.Request) {
 		}
 		n, err := mcpRevokeWhere(r, `1=1`, nil, adminID, "revoked by an administrator (all)")
 		if err != nil {
-			mcpShutdown(adminID, "revoked by an administrator (all)", nil)
+			mcpShutdown(adminID, "revoked by an administrator (all)", 0)
 			notStored(w, "revoke AI connections", mcpNotRevoked, err)
 			return
 		}

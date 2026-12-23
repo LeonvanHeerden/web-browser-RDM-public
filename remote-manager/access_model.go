@@ -697,9 +697,15 @@ func shareListenerRouter() http.Handler {
 		mux.HandleFunc(path, h)
 	}
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) { http.NotFound(w, r) })
-	inner := httpsRequiredMiddleware(accessControlMiddleware(securityMiddleware(authGate(mux))))
+	inner := httpsRequiredMiddleware(accessControlMiddleware(clusterRoute(securityMiddleware(authGate(mux)))))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !shareListenerPathAllowed(r) {
+			http.NotFound(w, r)
+			return
+		}
+		// The home of the share's owner answers a request that is handed on with all its handlers,
+		// and those know the origins of addon apps by their host name.
+		if _, app := addonAppHostInstance(r); app && clusterOn() {
 			http.NotFound(w, r)
 			return
 		}

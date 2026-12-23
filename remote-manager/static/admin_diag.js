@@ -36,6 +36,7 @@
       diag_check_web_server: 'Web server',
       diag_check_https: 'HTTPS',
       diag_check_guacd: 'guacd',
+      diag_check_nodes: 'Nodes',
     });
     Object.assign(LANGS.hr, {
       adm_diag: 'Dijagnostika',
@@ -68,11 +69,12 @@
       diag_check_web_server: 'Web poslužitelj',
       diag_check_https: 'HTTPS',
       diag_check_guacd: 'guacd',
+      diag_check_nodes: 'Čvorovi',
     });
   }
 
   const CHECK_KEYS = {version: 'diag_check_version', 'data directory': 'diag_check_data_directory', database: 'diag_check_database',
-    'encryption key': 'diag_check_encryption_key', 'web server': 'diag_check_web_server', HTTPS: 'diag_check_https', guacd: 'diag_check_guacd'};
+    'encryption key': 'diag_check_encryption_key', 'web server': 'diag_check_web_server', HTTPS: 'diag_check_https', guacd: 'diag_check_guacd', nodes: 'diag_check_nodes'};
   function checkLabel(n) { const k = CHECK_KEYS[n]; return k ? t(k) : String(n || ''); }
   function diagStatus(s) { return ['ok', 'warn', 'fail'].includes(s) ? s : 'warn'; }
 

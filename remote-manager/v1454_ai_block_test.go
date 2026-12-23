@@ -91,14 +91,14 @@ func TestV1454AIShutdownKeepsOtherUsersApprovals(t *testing.T) {
 		aiLaterForget(func(uid int) bool { return uid == a.UserID || uid == b.UserID })
 	})
 	keep()
-	mcpShutdown(0, "test", func(uid int) bool { return uid == a.UserID })
+	mcpShutdown(0, "test", a.UserID)
 	if open, approved := has(a); open || approved {
 		t.Fatal("the user's own approvals are still kept")
 	}
 	if open, approved := has(b); !open || !approved {
 		t.Fatal("another user's approvals were dropped")
 	}
-	mcpShutdown(0, "test", nil)
+	mcpShutdown(0, "test", 0)
 	if open, approved := has(b); open || approved {
 		t.Fatal("a shutdown for everybody must drop them all")
 	}

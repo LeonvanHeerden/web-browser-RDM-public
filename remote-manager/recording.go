@@ -385,9 +385,9 @@ func startTerminalSession(r *http.Request, acc *connAccess, c Connection) (*term
 		t.level = level
 	}
 	res, err := db.Exec(`INSERT INTO terminal_sessions (uid, user_id, username, pkey, share_id, share_name, conn_id, conn_name, conn_owner_id,
-		host, remote_user, protocol, client_ip, user_agent, started_at, status, grant_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'connecting',?)`,
+		host, remote_user, protocol, client_ip, user_agent, started_at, status, grant_id, node) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'connecting',?,?)`,
 		t.UID, nullableInt(uid), name, pkey, nullableInt(t.shareID), shareName, c.ID, c.Name, nullableInt(c.UserID),
-		c.Host, c.Username, "ssh", clientIP(r), ua, t.start.UTC().Format(time.RFC3339), t.grantID)
+		c.Host, c.Username, "ssh", clientIP(r), ua, t.start.UTC().Format(time.RFC3339), t.grantID, clusterNodeName())
 	if err != nil {
 		return t, t.refused(err)
 	}
@@ -568,7 +568,12 @@ func boolInt(b bool) int {
 // recoverTerminalSessions closes sessions left open by a crash or restart and registers
 // their (partial) recordings, so nothing recorded is lost.
 func recoverTerminalSessions() {
-	rows, err := db.Query(`SELECT id, uid, started_at FROM terminal_sessions WHERE status IN ('connecting','active')`)
+	// Of a node the rows were closed by the time it is back (closeWorkOf), but only it has the files.
+	// Those without a node are from the time before there were nodes: whoever has the file registers
+	// it. A server that runs alone closes whatever is open, also what nodes left.
+	name := clusterNodeName()
+	rows, err := db.Query(`SELECT id, uid, started_at, status='interrupted' FROM terminal_sessions s WHERE (?='' OR node IN (?,'')) AND (status IN ('connecting','active')
+		OR ?<>'' AND status='interrupted' AND NOT EXISTS (SELECT 1 FROM session_recordings r WHERE r.session_id=s.id))`, name, name, name)
 	if err != nil {
 		logLine("interrupted sessions: %v", err)
 		return
@@ -576,11 +581,12 @@ func recoverTerminalSessions() {
 	type open struct {
 		id           int64
 		uid, started string
+		closed       bool
 	}
 	var list []open
 	for rows.Next() {
 		var o open
-		if rows.Scan(&o.id, &o.uid, &o.started) == nil {
+		if rows.Scan(&o.id, &o.uid, &o.started, &o.closed) == nil {
 			list = append(list, o)
 		}
 	}
@@ -588,8 +594,10 @@ func recoverTerminalSessions() {
 		logLine("interrupted sessions: %v", err)
 	}
 	rows.Close()
+	recovered := 0
 	for _, o := range list {
 		ended := time.Now().UTC().Format(time.RFC3339)
+		found := false
 		if t, err := time.Parse(time.RFC3339, o.started); err == nil {
 			rel := filepath.ToSlash(filepath.Join(t.UTC().Format("2006"), t.UTC().Format("01"), o.uid+".cast.gz"))
 			format := recordingFormat
@@ -599,6 +607,7 @@ func recoverTerminalSessions() {
 			}
 			abs := filepath.Join(recordingsDir(), filepath.FromSlash(rel))
 			if st, err := os.Stat(abs); err == nil {
+				found = true
 				ended = st.ModTime().UTC().Format(time.RFC3339)
 				var n int
 				err := db.QueryRow(`SELECT COUNT(*) FROM session_recordings WHERE session_id=?`, o.id).Scan(&n)
@@ -614,10 +623,14 @@ func recoverTerminalSessions() {
 				}
 			}
 		}
+		if o.closed && !found {
+			continue // when it ended is known, and it has no recording
+		}
+		recovered++
 		db.Exec(`UPDATE terminal_sessions SET status='interrupted', ended_at=? WHERE id=?`, ended, o.id)
 	}
-	if len(list) > 0 {
-		log.Printf("Recovered %d terminal session(s) interrupted by a server stop", len(list))
+	if recovered > 0 {
+		log.Printf("Recovered %d terminal session(s) interrupted by a server stop", recovered)
 	}
 }
 
@@ -639,18 +652,23 @@ func cleanupRecordings() {
 		days = auditMinRetentionDays
 	}
 	cutoff := time.Now().UTC().AddDate(0, 0, -days).Format(time.RFC3339)
-	rows, err := db.Query(`SELECT id, path FROM session_recordings WHERE created_at < ?`, cutoff)
+	late := time.Now().UTC().AddDate(0, 0, -days-7).Format(time.RFC3339)
+	rows, err := db.Query(`SELECT r.id, r.path, r.created_at, COALESCE((SELECT s.node FROM terminal_sessions s WHERE s.id=r.session_id),''),
+		EXISTS (SELECT 1 FROM file_objects o WHERE o.kind=? AND o.ref=r.path AND o.state=?) FROM session_recordings r WHERE r.created_at < ?`,
+		fileKindRecording, fileStored, cutoff)
 	if err != nil {
 		return
 	}
 	type old struct {
-		id   int64
-		path string
+		id         int64
+		path, node string
 	}
 	var list []old
 	for rows.Next() {
 		var o old
-		if rows.Scan(&o.id, &o.path) == nil {
+		var created string
+		var stored bool
+		if rows.Scan(&o.id, &o.path, &created, &o.node, &stored) == nil && recordingRemovedHere(o.path, o.node, stored, created < late) {
 			list = append(list, o)
 		}
 	}
@@ -676,6 +694,25 @@ func cleanupRecordings() {
 	if len(list) > 0 {
 		log.Printf("Retention: removed %d session recording(s) older than %d days", len(list), days)
 	}
+}
+
+// recordingRemovedHere: with several nodes, the one that has the file removes the recording. The
+// leader removes those that are only in the file storage, and late those of nobody it knows: from a
+// node that was removed, or from the time before there were nodes. The recordings of a node that is
+// stopped wait for it, because only it can delete the file.
+func recordingRemovedHere(path, node string, stored, late bool) bool {
+	c := cluster
+	if c == nil || node == c.name {
+		return true
+	}
+	if _, here := localRecording(path); here {
+		return true
+	}
+	if !c.leads() {
+		return false
+	}
+	_, known := c.node(node)
+	return stored || !known && late
 }
 
 // recordingAbsPath resolves a stored relative path inside the recordings directory.

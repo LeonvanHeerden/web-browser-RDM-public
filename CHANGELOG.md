@@ -1,3 +1,39 @@
+## [14.57.0] - 2026-12-23
+
+### Added
+
+- **Several WRM servers on one PostgreSQL database** (access platform plan A5b, optional): `WRM_NODE`, `WRM_NODE_LISTEN` and `WRM_NODE_ADDRESS`. The nodes stand behind a load balancer. When one fails, its users stay signed in and go on at another one; open terminals and desktops of the failed node end. Nothing changes without `WRM_NODE`.
+- **Admin panel → Nodes**: which nodes run, which one leads, what runs on each, and variables that are not the same everywhere (names only). Auditors can read it.
+- *Admin panel → Overview* lists the terminals, desktops, rooms and tunnels of all nodes with the name of the node, and ends a terminal wherever it runs.
+- Nodes speak with each other over TLS 1.3; each accepts only the certificates that are stored for the others, signed with the encryption key.
+- Background work (status checks, notifications, backups, cleanup) runs on one node at a time. Failed sign-ins, lockdown, sign-outs and withdrawn rights hold on every node.
+- An order for a node that does not answer (stop this, end that session) is repeated until it arrives. The administrator sees `nodes_not_reached`, and it is in the audit log.
+- Security page and `wrm doctor`: checks for several nodes (settings that differ, recordings on the disk of one node, the audit export file).
+- `GET /api/admin/nodes`, `DELETE /api/admin/nodes/{name}`; audit actions `cluster.leader` and `cluster.node_removed`.
+- Guide [docs/NODES.md](docs/NODES.md) with examples for HAProxy, nginx and Docker Compose; help article *Several WRM servers* (English and Croatian).
+
+### Changed
+
+- When WRM stops, it tells its pages first (WebSocket code 1012), so terminals and rooms connect again as soon as it is back.
+- The sign-in page tries again when WRM answers slowly, instead of showing an error.
+- Requests to addon apps without a sign-in leave nothing in memory.
+
+### Fixed
+
+- An e-mail or webhook is claimed before it is sent, so it is not sent again after a database outage.
+- A terminal session without a recording keeps the time when it ended.
+- Medium jobs of a disabled user stop within 30 seconds.
+
+### Security
+
+- A node that alone loses the database ends its sessions after 45 seconds, because it can no longer see withdrawn rights. After every lost connection it checks the encryption key and the version again, and stops when they no longer fit.
+- A node with another encryption key, a version that does not fit (the first two numbers must be the same) or a name that is already in use does not start and says why.
+
+### Database
+
+- New tables `cluster_nodes`, `cluster_homes`, `cluster_files` and `cluster_drafts`, used only with `WRM_NODE`; a `node` column in the tables of sessions and jobs, and `holder` in `notify_pending`.
+- Tests: `v1457_*_test.go`, `tools/test-nodes.js`.
+
 ## [14.56.0] - 2026-12-23
 
 ### Added

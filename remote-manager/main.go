@@ -40,7 +40,7 @@ import (
 var staticFiles embed.FS
 
 // AppVersion can be overridden at build time with -ldflags "-X main.AppVersion=..."
-var AppVersion = "v14.56.0"
+var AppVersion = "v14.57.0"
 
 const sessionCookieName = "wrm_session"
 
@@ -262,6 +262,13 @@ func (h *Hub) unsubscribe(ch chan []byte) {
 }
 
 func (h *Hub) sendTo(userID int, msg []byte) {
+	h.sendHere(userID, msg)
+	if c := cluster; c != nil && !c.homes.isMine(userID) {
+		c.tell(msgUser, userID, msg)
+	}
+}
+
+func (h *Hub) sendHere(userID int, msg []byte) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	for ch, uid := range h.clients {
@@ -277,6 +284,11 @@ func (h *Hub) sendTo(userID int, msg []byte) {
 
 // sendAll sends msg to every signed-in user (e.g. a shared snippet changed).
 func (h *Hub) sendAll(msg []byte) {
+	h.sendAllHere(msg)
+	tellNodes(msgAll, 0, msg)
+}
+
+func (h *Hub) sendAllHere(msg []byte) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	for ch, uid := range h.clients {
@@ -472,6 +484,8 @@ func newRouter() http.Handler {
 	mux.HandleFunc("/api/admin/ssh-ca/", apiAdminSSHCAHandler)
 	mux.HandleFunc("/api/admin/guacd", apiAdminGuacdHandler)
 	mux.HandleFunc("/api/admin/status", apiAdminStatusHandler)
+	mux.HandleFunc("/api/admin/nodes", apiAdminNodesHandler)
+	mux.HandleFunc("/api/admin/nodes/", apiAdminNodesHandler)
 	mux.HandleFunc("/api/admin/diagnostics", apiAdminDiagnosticsHandler)
 	mux.HandleFunc("/api/update", apiUpdateHandler)
 	mux.HandleFunc("/api/update/", apiUpdateHandler)
@@ -495,7 +509,9 @@ func newRouter() http.Handler {
 	mux.HandleFunc("/ws/desktop", desktopWSHandler)
 	mux.HandleFunc("/ws/share/", shareWSHandler)
 	mux.HandleFunc("/ws/events", eventsHandler)
-	return personalProfileGate(httpsRequiredMiddleware(addonAppHostRouter(accessControlMiddleware(securityMiddleware(authGate(mux))))))
+	inner := securityMiddleware(authGate(mux))
+	clusterInner = addonAppHostRouter(inner)
+	return personalProfileGate(httpsRequiredMiddleware(addonAppHostRouter(accessControlMiddleware(clusterRoute(inner)))))
 }
 
 func main() {
@@ -699,6 +715,11 @@ func serve(stop <-chan struct{}) int {
 		}
 	}
 	cleanupReplacedBinary()
+	node, err := clusterFromEnv()
+	if err != nil {
+		log.Fatalf("%v", err)
+	}
+	cluster = node
 	release, err := openServerDB(instanceWait)
 	if err != nil {
 		log.Fatalf("Open DB: %v", err)
@@ -717,6 +738,14 @@ func serve(stop <-chan struct{}) int {
 	applySecurityLevelAtStart(initialSecurityLevel)
 	enforceServiceDataPermissions()
 	mdMigrateDefaultEngine()
+	router := newRouter()
+	leaveNodes := func() {}
+	if node != nil {
+		if leaveNodes, err = node.start(); err != nil {
+			log.Fatalf("Start as node %s: %v", node.name, err)
+		}
+		log.Printf("This is node %s; the other nodes reach it at %s", node.name, node.address)
+	}
 	log.Printf("Web Remote Manager %s starting%s", AppVersion, map[bool]string{true: " (service: " + serviceMode + ")"}[serviceMode != ""])
 	log.Printf("Encryption key for stored secrets: %s", encryptionKeySource)
 	startTURN()
@@ -759,21 +788,13 @@ func serve(stop <-chan struct{}) int {
 		log.Printf("WARNING: WRM_ALLOW_ANY_ORIGIN=1 disables the Origin check for API requests; WebSocket origin checks remain active. Remove it unless a proxy setup requires it.")
 	}
 
-	// Background maintenance: expired sign-in sessions every hour, audit retention daily.
-	go func() {
-		for i := 0; ; i++ {
-			cleanupAuthSessions()
-			authLinksCleanup()
-			if i%24 == 0 {
-				sweepDesktopDrives()
-				cleanupAuditLog()
-			}
-			time.Sleep(time.Hour)
-		}
-	}()
+	go maintenanceLoop()
 	goSafeLoop("OIDC revalidation", oidcRevalidateLoop)
 	goSafeLoop("LDAP sync", ldapSyncLoop)
 	goSafeLoop("lockdown watch", lockdownWatchLoop)
+	if clusterOn() {
+		goSafeLoop("other nodes", followNodes)
+	}
 	goSafeLoop("SIEM export", siemLoop)
 	cleanBackupLeftovers(backupDBFile())
 	goSafeLoop("backups", backupLoop)
@@ -782,7 +803,7 @@ func serve(stop <-chan struct{}) int {
 	go hangWatchdog()
 
 	srv := &http.Server{
-		Addr: addr, Handler: newRouter(),
+		Addr: addr, Handler: router,
 		ReadHeaderTimeout: 30 * time.Second, IdleTimeout: 120 * time.Second, MaxHeaderBytes: 64 << 10,
 	}
 	certFile, keyFile := os.Getenv("HTTPS_CERT_FILE"), os.Getenv("HTTPS_KEY_FILE")
@@ -842,13 +863,16 @@ func serve(stop <-chan struct{}) int {
 		}
 		// A stop often follows a freeze: keep what every goroutine was doing.
 		writeDiagDump("stop")
+		if node != nil { // the other nodes take over before the work here ends
+			node.retire()
+		}
 		stopTURN()
 		mediumStopAll()
 		opencodeStopAll()
 		tunnelMgr.stopAll("WRM was stopped")
 		// End terminals and desktops before the database closes, so their sessions and
 		// recordings are finalised instead of staying "active" until the next start.
-		killTerminals(func(*termSession) bool { return true }, "WRM is stopping")
+		killTerminals(func(*termSession) bool { return true }, reasonWRMStops)
 		if !waitTerminalsEnded(5 * time.Second) {
 			log.Printf("Some sessions did not end in time; the next start marks them as interrupted")
 		}
@@ -891,6 +915,8 @@ func serve(stop <-chan struct{}) int {
 	}
 	<-shutdownDone
 	finishPendingWrites(5 * time.Second)
+	leaveNodes()
+	endNodesHeartbeat()
 	db.Close()
 	if ok, target := restartRequested(); ok {
 		return finishRestart(target)
@@ -902,10 +928,15 @@ func serve(stop <-chan struct{}) int {
 // so nothing is read or changed before this one holds the lock.
 func openServerDB(wait time.Duration) (release func(), err error) {
 	release = func() {}
-	if raw := databaseURL(); raw != "" {
-		if release, err = holdInstance(raw, wait); err != nil {
-			return nil, err
-		}
+	raw := databaseURL()
+	switch {
+	case cluster != nil:
+		err = cluster.prepare(wait)
+	case raw != "":
+		release, err = holdInstance(raw, wait)
+	}
+	if err != nil {
+		return nil, err
 	}
 	initDB()
 	endInterruptedWork()
@@ -916,6 +947,17 @@ func openServerDB(wait time.Duration) (release func(), err error) {
 // server does this at its start: a command such as wrm -lockdown also calls initDB, while the
 // work of the running server goes on.
 func endInterruptedWork() {
+	if cluster != nil {
+		for _, node := range []string{cluster.name, ""} { // "": from the time before there were nodes
+			if err := closeWorkOf(node); err != nil {
+				logLine("close the work of the last start: %v", err)
+			}
+		}
+		return
+	}
+	if err := closeWorkOfAllNodes(); err != nil {
+		logLine("close the work of the nodes that ran here before: %v", err)
+	}
 	mediumActivityRunningFix()
 	aiSessionsRestartFix()
 	ollamaRunsRestartFix()
@@ -1375,6 +1417,7 @@ func createSchema() {
 	db.Exec(`ALTER TABLE storages ADD COLUMN provider TEXT NOT NULL DEFAULT ''`) // v14.4.0
 	initBackupSchema()
 	initFileStorageSchema()
+	initClusterSchema()
 	initCLIResetSchema()
 	initMailSchema()
 	initAuthMailSchema()
@@ -1711,6 +1754,7 @@ func createSchema() {
 		body TEXT NOT NULL DEFAULT '',
 		created_at TEXT NOT NULL DEFAULT '')`,
 		"id", "user_id", "channel_id", "address", "event", "title", "body", "created_at")
+	db.Exec(`ALTER TABLE notify_pending ADD COLUMN holder TEXT NOT NULL DEFAULT ''`) // v14.57.0: the node that is sending it
 	ensureTable("notify_state", `CREATE TABLE IF NOT EXISTS notify_state (
 		key TEXT PRIMARY KEY,
 		value TEXT NOT NULL DEFAULT '')`,
@@ -1826,6 +1870,7 @@ func createSchema() {
 		`ALTER TABLE users ADD COLUMN recording_level TEXT NOT NULL DEFAULT ''`,
 		// v14.47.0: just-in-time access — the grant a terminal/desktop session opened under
 		`ALTER TABLE terminal_sessions ADD COLUMN grant_id INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE terminal_sessions ADD COLUMN node TEXT NOT NULL DEFAULT ''`, // v14.57.0: the node it runs on
 	} {
 		if _, err := db.Exec(m); err != nil && !strings.Contains(err.Error(), "duplicate column") {
 			log.Printf("Migration warning: %v", err)
@@ -2597,7 +2642,7 @@ func apiConnectionByIDHandler(w http.ResponseWriter, r *http.Request) {
 			details["changed"] = changed
 			auditLogRef(r, userID, usernameOf(userID), "connection.updated", c.Name, details, auditRef{ConnID: id})
 			// Running tunnels keep their SSH connection; restart them so they use the new settings.
-			tunnelMgr.restartConn(id)
+			restartTunnels(id)
 		}
 		jsonOK(w, map[string]bool{"ok": true})
 	case action == "" && r.Method == http.MethodDelete:
@@ -2752,8 +2797,8 @@ func apiConnectionsBulkHandler(w http.ResponseWriter, r *http.Request) {
 			jsonError(w, "Not moved: the folder's defaults would break connection "+err.Error(), 400)
 			return
 		}
+		restartTunnels(moved...)
 		for _, id := range moved {
-			tunnelMgr.restartConn(id)
 			// a moved connection joins the end of its new folder (by name) until it is placed
 			db.Exec(`DELETE FROM connection_order WHERE conn_id=? AND user_id=?`, id, userID)
 		}

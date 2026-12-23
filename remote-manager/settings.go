@@ -365,14 +365,7 @@ func loadAppSettings() {
 
 func readAppSettings() error {
 	values := map[string]string{}
-	read := func() error {
-		return eachRow(`SELECT key, value FROM app_settings`, func(row rowScanner) error {
-			var k, v string
-			err := row.Scan(&k, &v)
-			values[k] = v
-			return err
-		})
-	}
+	read := func() error { return readSettingRows(values) }
 	err := read()
 	for try := 1; err != nil && try < settingsReadTries; try++ {
 		logLine("settings: %v (trying again)", err)
@@ -383,20 +376,10 @@ func readAppSettings() error {
 		return err
 	}
 	settingsStore.Lock()
-	defer settingsStore.Unlock()
 	for k, v := range values {
 		settingsStore.values[k] = v
 	}
-	// v13.4.0: an installation that saved the old "all provider kinds" value gets
-	// OpenCode Go without editing the policy. A custom list stays untouched.
-	if v, ok := settingsStore.values["ai_provider_kinds"]; ok {
-		if n, err := normalizeAIKinds(v); err == nil && n == aiProviderKindsOldDefault {
-			settingsStore.values["ai_provider_kinds"] = aiAllProviderKinds
-		}
-	}
-	if v, ok := settingsStore.values["ai_mcp_scopes"]; ok && v == mcpDefaultScopesOld {
-		settingsStore.values["ai_mcp_scopes"] = mcpDefaultScopes
-	}
+	settingsStore.Unlock()
 	for _, s := range settingSpecs {
 		if env, name := settingEnv(s.Key); env != "" {
 			if _, err := validateSetting(s, env); err != nil {
@@ -405,6 +388,81 @@ func readAppSettings() error {
 		}
 	}
 	return nil
+}
+
+func readSettingRows(values map[string]string) error {
+	err := eachRow(`SELECT key, value FROM app_settings`, func(row rowScanner) error {
+		var k, v string
+		err := row.Scan(&k, &v)
+		values[k] = v
+		return err
+	})
+	// v13.4.0: an installation that saved the old "all provider kinds" value gets
+	// OpenCode Go without editing the policy. A custom list stays untouched.
+	if v, ok := values["ai_provider_kinds"]; ok {
+		if n, err := normalizeAIKinds(v); err == nil && n == aiProviderKindsOldDefault {
+			values["ai_provider_kinds"] = aiAllProviderKinds
+		}
+	}
+	if v, ok := values["ai_mcp_scopes"]; ok && v == mcpDefaultScopesOld {
+		values["ai_mcp_scopes"] = mcpDefaultScopes
+	}
+	return err
+}
+
+// settingsWrite keeps the database and the memory in step: whoever changes or follows a setting
+// has it from the statement to the end.
+var settingsWrite sync.Mutex
+
+// followSettings takes over what another node changed, with everything the change means for what
+// runs here.
+func followSettings() {
+	settingsWrite.Lock()
+	values, changed := map[string]string{}, map[string]string{}
+	err := readSettingRows(values)
+	if err == nil {
+		settingsStore.Lock()
+		for k, v := range values {
+			if old, ok := settingsStore.values[k]; !ok || old != v {
+				settingsStore.values[k] = v
+				if !strings.HasPrefix(k, "_") {
+					changed[k] = v
+				}
+			}
+		}
+		settingsStore.Unlock()
+	}
+	settingsWrite.Unlock()
+	if err != nil {
+		logLine("settings: %v (they stay as they were)", err)
+	}
+	if len(changed) > 0 {
+		settingsChanged(0, changed)
+	}
+}
+
+// settingsWake starts the next round of followNodes: a setting was changed at another node.
+var settingsWake = make(chan struct{}, 1)
+
+func wakeSettings() {
+	select {
+	case settingsWake <- struct{}{}:
+	default:
+	}
+}
+
+// followNodes keeps up with the other nodes, even when their messages get lost.
+func followNodes() {
+	t := time.NewTicker(30 * time.Second)
+	defer t.Stop()
+	for {
+		select {
+		case <-settingsWake:
+		case <-t.C:
+			followSetupCode()
+		}
+		followSettings()
+	}
 }
 
 // getSetting returns the effective value: environment override, stored value or default.
@@ -707,6 +765,8 @@ func setSetting(key, value string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("%s: %v", key, err)
 	}
+	settingsWrite.Lock()
+	defer settingsWrite.Unlock()
 	// Memory holds what the database has, exactly as after the next start.
 	var stored string
 	if err := db.QueryRow(`INSERT INTO app_settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value RETURNING value`, key, v).Scan(&stored); err != nil {
@@ -716,6 +776,7 @@ func setSetting(key, value string) (string, error) {
 	settingsStore.Lock()
 	settingsStore.values[key] = stored
 	settingsStore.Unlock()
+	tellNodes(msgSettings, 0, nil)
 	return stored, nil
 }
 
@@ -944,7 +1005,7 @@ func settingsChanged(adminID int, changed map[string]string) {
 		restartTURN()
 	}
 	if v, ok := changed["ai_kill_switch"]; ok && v == "1" {
-		aiKillAll(adminID, "kill switch turned on by an administrator")
+		aiKillAllHere(adminID, "kill switch turned on by an administrator")
 	}
 	if v, ok := changed["ai_assistant"]; ok && v == "off" {
 		aiKillWhere(func(s *aiSession) bool { return s.Transport != "mcp" }, adminID, "the AI assistant was turned off")
@@ -952,7 +1013,7 @@ func settingsChanged(adminID int, changed map[string]string) {
 		aiKillWhere(func(s *aiSession) bool { return s.Transport != "mcp" && !policyAllows(s.UserID, v) }, adminID, "the policy no longer allows the AI assistant for the user")
 	}
 	if v, ok := changed["ai_mcp_enabled"]; ok && v == "0" {
-		mcpShutdown(adminID, "AI connections (MCP) were turned off", nil)
+		mcpShutdownHere(adminID, "AI connections (MCP) were turned off", nil)
 	}
 	if v, ok := changed["ai_opencode"]; ok && v != "all" {
 		aiKillWhere(func(s *aiSession) bool {
@@ -968,7 +1029,7 @@ func settingsChanged(adminID int, changed map[string]string) {
 		}, adminID, "the policy no longer allows OpenCode's Docker sandbox")
 	}
 	if _, ok := changed["ai_mcp"]; ok {
-		mcpShutdown(adminID, "the policy no longer allows AI connections for the user", func(uid int) bool { ok, _ := mcpUserAllowed(uid); return !ok })
+		mcpShutdownHere(adminID, "the policy no longer allows AI connections for the user", func(uid int) bool { ok, _ := mcpUserAllowed(uid); return !ok })
 	}
 	for k := range changed {
 		if strings.HasPrefix(k, "tunnel") {
@@ -978,7 +1039,7 @@ func settingsChanged(adminID int, changed map[string]string) {
 	}
 	for key := range changed {
 		if strings.HasPrefix(key, "ai_") {
-			hub.sendAll([]byte(`{"type":"ai_policy_changed"}`))
+			hub.sendAllHere([]byte(`{"type":"ai_policy_changed"}`))
 			break
 		}
 	}

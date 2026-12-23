@@ -514,7 +514,7 @@ func aiListSessions(where string, args []interface{}, limit int) []map[string]in
 	out := []map[string]interface{}{}
 	rows, err := db.Query(`SELECT s.id, COALESCE(s.user_id,0), s.username, COALESCE(s.conn_id,0), s.conn_name, s.host, s.transport, s.provider_name, s.provider_kind,
 		s.model, s.mode, s.status, s.end_reason, s.started_at, s.ended_at, s.last_activity, s.requests, s.tool_calls, s.approvals, s.denials,
-		s.tokens_in, s.tokens_out, s.cost_usd, COALESCE(s.term_session_id,0), s.title, s.purpose, s.resumed_from, s.file_path
+		s.tokens_in, s.tokens_out, s.cost_usd, COALESCE(s.term_session_id,0), s.title, s.purpose, s.resumed_from, s.file_path, s.node
 		FROM ai_sessions s WHERE `+where+` ORDER BY s.id DESC LIMIT ?`, append(args, limit)...)
 	if err != nil {
 		return out
@@ -524,12 +524,12 @@ func aiListSessions(where string, args []interface{}, limit int) []map[string]in
 		var id, uid, cid, req, tc, ap, dn, ti, to, tid int64
 		var user, conn, host, tr, pn, pk, model, mode, status, reason, st, en, la string
 		var cost float64
-		var title, purpose, filePath string
+		var title, purpose, filePath, node string
 		var resumed int64
-		if rows.Scan(&id, &uid, &user, &cid, &conn, &host, &tr, &pn, &pk, &model, &mode, &status, &reason, &st, &en, &la, &req, &tc, &ap, &dn, &ti, &to, &cost, &tid, &title, &purpose, &resumed, &filePath) != nil {
+		if rows.Scan(&id, &uid, &user, &cid, &conn, &host, &tr, &pn, &pk, &model, &mode, &status, &reason, &st, &en, &la, &req, &tc, &ap, &dn, &ti, &to, &cost, &tid, &title, &purpose, &resumed, &filePath, &node) != nil {
 			continue
 		}
-		live := aiGet(id) != nil
+		live := aiGet(id) != nil || status == "active" && runsAtNode(node)
 		if status == "active" && !live {
 			status = "ended"
 		}
@@ -579,8 +579,8 @@ func aiTranscriptHandler(w http.ResponseWriter, id int64, where string, arg inte
 	if len(list) > 0 {
 		out["session"] = list[0]
 	}
-	if s := aiGet(id); s != nil {
-		out["live"] = s.view()
+	if v := aiSessionEverywhere(id); v != nil {
+		out["live"] = v
 	}
 	jsonOK(w, out)
 }
@@ -631,13 +631,21 @@ func apiAdminAIHandler(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if len(parts) == 3 && parts[2] == "kill" && r.Method == http.MethodPost {
-			s := aiGet(id)
-			if s == nil {
+			res := everyNode(nodeOrder{Do: orderAISession, Key: strconv.FormatInt(id, 10), By: adminID, Reason: "killed by an administrator"})
+			if res[endedCount] == 0 && res[countNotReached] == 0 {
 				jsonError(w, "The AI session is not active", 404)
 				return
 			}
-			s.Kill(adminID, "killed by an administrator")
-			auditLog(r, adminID, "ai.admin_kill", s.ConnName, map[string]interface{}{"ai_session": id, "user": s.Username})
+			var user, conn string
+			db.QueryRow(`SELECT username, conn_name FROM ai_sessions WHERE id=?`, id).Scan(&user, &conn)
+			det := map[string]interface{}{"ai_session": id, "user": user}
+			if res[endedCount] == 0 {
+				det[countNotReached] = res[countNotReached]
+				auditLog(r, adminID, "ai.admin_kill", conn, det)
+				jsonError(w, nodeOrderWaits, http.StatusConflict)
+				return
+			}
+			auditLog(r, adminID, "ai.admin_kill", conn, det)
 			jsonOK(w, map[string]bool{"ok": true})
 			return
 		}
@@ -653,9 +661,9 @@ func apiAdminAIHandler(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if len(parts) == 3 && parts[2] == "kill" && r.Method == http.MethodPost {
-			n := aiKillWhere(func(s *aiSession) bool { return s.UserID == uid }, adminID, "killed by an administrator (all sessions of the user)")
-			auditLog(r, adminID, "ai.kill_all", usernameOf(uid), map[string]interface{}{"sessions": n, "scope": "user", "user_id": uid})
-			jsonOK(w, map[string]int{"ended": n})
+			res := everyNode(nodeOrder{Do: orderAIUser, User: uid, By: adminID, Reason: "killed by an administrator (all sessions of the user)"})
+			auditLog(r, adminID, "ai.kill_all", usernameOf(uid), withNotReached(res, map[string]interface{}{"sessions": res[endedCount], "scope": "user", "user_id": uid}))
+			jsonOK(w, withNotReached(res, map[string]interface{}{"ended": res[endedCount]}))
 			return
 		}
 		if len(parts) == 2 && r.Method == http.MethodPut {
@@ -711,9 +719,9 @@ func apiAdminAIHandler(w http.ResponseWriter, r *http.Request) {
 			jsonError(w, "Method not allowed", 405)
 			return
 		}
-		n := aiKillAll(adminID, "kill switch: every AI session ended by an administrator")
-		auditLog(r, adminID, "ai.kill_all", "", map[string]interface{}{"sessions": n, "scope": "global"})
-		jsonOK(w, map[string]int{"ended": n})
+		res := aiKillAll(adminID, "kill switch: every AI session ended by an administrator")
+		auditLog(r, adminID, "ai.kill_all", "", withNotReached(res, map[string]interface{}{"sessions": res[endedCount], "scope": "global"}))
+		jsonOK(w, withNotReached(res, map[string]interface{}{"ended": res[endedCount]}))
 	default:
 		jsonError(w, "Not found", 404)
 	}
@@ -721,6 +729,11 @@ func apiAdminAIHandler(w http.ResponseWriter, r *http.Request) {
 
 func aiAdminSummary(w http.ResponseWriter) {
 	usage := []map[string]interface{}{}
+	active := fromEveryNode[map[string]interface{}](nodeOrder{Do: viewAI})
+	ofUser := map[string]int{}
+	for _, s := range active {
+		ofUser[fmt.Sprint(s["user"])]++
+	}
 	rows, err := db.Query(`SELECT u.id, u.username, u.ai_blocked, COALESCE(u.ai_profile,''), COUNT(s.id), COALESCE(SUM(s.tokens_in),0), COALESCE(SUM(s.tokens_out),0),
 		COALESCE(SUM(s.cost_usd),0), COALESCE(MAX(s.started_at),'') FROM users u LEFT JOIN ai_sessions s ON s.user_id=u.id GROUP BY u.id ORDER BY u.username`)
 	if err == nil {
@@ -731,14 +744,10 @@ func aiAdminSummary(w http.ResponseWriter) {
 			if rows.Scan(&id, &name, &blocked, &profile, &n, &ti, &to, &cost, &last) == nil {
 				usage = append(usage, map[string]interface{}{"user_id": id, "user": name, "blocked": blocked == 1, "profile": profile, "effective_profile": aiProfileID(int(id)), "sessions": n,
 					"tokens_in": ti, "tokens_out": to, "cost_usd": cost, "last": last,
-					"active": len(aiActiveSessions(func(s *aiSession) bool { return s.UserID == int(id) }))})
+					"active": ofUser[name]})
 			}
 		}
 		rows.Close()
-	}
-	active := []map[string]interface{}{}
-	for _, s := range aiActiveSessions(nil) {
-		active = append(active, s.view())
 	}
 	rules := []map[string]string{}
 	for _, r := range aiDestructiveRules {

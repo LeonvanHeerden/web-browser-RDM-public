@@ -110,6 +110,8 @@ Object.assign(LANGS.en, {
   add_draft_discarded: 'Draft {name} is discarded',
   add_draft_diff_title: 'Draft {name} compared with the installed addon',
   add_draft_invalid: 'This draft is not valid: {error}',
+  add_draft_node_up: 'The newest version of this draft is on the node {node}, which could not send it. Open this page again in a moment.',
+  add_draft_node_down: 'The newest version of this draft is on the node {node}, which does not run now. You can use the draft again when that node runs, or discard it.',
   add_draft_empty: '(no changes)',
 });
 
@@ -173,6 +175,8 @@ Object.assign(LANGS.hr, {
   add_draft_discarded: 'Skica {name} je odbačena',
   add_draft_diff_title: 'Skica {name} u odnosu na instalirani dodatak',
   add_draft_invalid: 'Skica nije valjana: {error}',
+  add_draft_node_up: 'Najnovija verzija ove skice nalazi se na čvoru {node}, koji je nije uspio poslati. Otvorite ovu stranicu ponovno za koji trenutak.',
+  add_draft_node_down: 'Najnovija verzija ove skice nalazi se na čvoru {node}, koji sada ne radi. Skicu možete opet koristiti kad taj čvor proradi ili je odbaciti.',
   add_draft_empty: '(nema promjena)',
 });
 
@@ -697,18 +701,19 @@ Object.assign(LANGS.hr, {
     if (!admin) return '';
     const rows = drafts.map(d => {
       const installed = d.installed ? tf('add_draft_installed', {version: d.installed_version || ''}) + (d.installed_enabled ? '' : ' · ' + t('add_disable')) : t('add_draft_not_installed');
-      const invalid = d.valid ? '' : `<div class="hint-box warn" style="margin-top:6px;">${esc(tf('add_draft_invalid', {error: d.error || ''}))}</div>`;
+      const why = d.node ? tf(d.node_runs ? 'add_draft_node_up' : 'add_draft_node_down', {node: d.node}) : tf('add_draft_invalid', {error: d.error || ''});
+      const invalid = d.valid ? '' : `<div class="hint-box warn" style="margin-top:6px;">${esc(why)}</div>`;
       return `<div style="border:1px solid var(--border);border-radius:8px;padding:10px;margin:8px 0;${d.valid ? '' : 'opacity:.75;'}">
         <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
           <b>${esc(d.name || d.id)}</b> ${d.version ? pill(d.version) : ''}
           ${(d.capabilities || []).map(c => pill(c)).join(' ')}
           <span style="flex:1;"></span>
-          <button class="btn-sec btn-sm" onclick="wrmAddons.draftDiff(${jsq(d.id)})">${esc(t('add_draft_diff'))}</button>
+          <button class="btn-sec btn-sm" ${d.node ? 'disabled' : ''} onclick="wrmAddons.draftDiff(${jsq(d.id)})">${esc(t('add_draft_diff'))}</button>
           <button class="btn-sec btn-sm" ${d.valid ? '' : 'disabled'} onclick="wrmAddons.draftInstall(${jsq(d.id)})">${esc(t('add_draft_install'))}</button>
           <button class="btn-danger btn-sm" onclick="wrmAddons.draftDiscard(${jsq(d.id)})">${esc(t('add_draft_discard'))}</button>
         </div>
         ${d.description ? `<div class="sub" style="font-size:11.5px;color:var(--text2);margin-top:4px;">${esc(d.description)}</div>` : ''}
-        <div class="sub" style="font-size:10.5px;color:var(--text3);margin-top:2px;">${esc(d.id)} · ${esc(tf('add_draft_files', {n: (d.files || []).length}))} · ${esc(installed)}${d.updated_at ? ' · ' + esc(fmtTime(d.updated_at)) : ''}</div>
+        <div class="sub" style="font-size:10.5px;color:var(--text3);margin-top:2px;">${esc(d.id)}${d.node ? '' : ' · ' + esc(tf('add_draft_files', {n: (d.files || []).length}))} · ${esc(installed)}${d.updated_at ? ' · ' + esc(fmtTime(d.updated_at)) : ''}</div>
         ${invalid}
       </div>`;
     }).join('');
@@ -2420,7 +2425,7 @@ wrm -addon-dev ./my-addon</pre></div>
     else if (!items.length) note = t('offer_none');
     const origin = items.some(o => o.state === 'new') && !offers.origin ? `<div class="hint-box warn">${esc(t('offer_no_origin'))}</div>` : '';
     return `<div class="adm-h">🖥 ${esc(t('offer_h'))}</div>
-      <div class="setting-desc">${esc(t('offer_d'))}</div>${origin}
+      <div class="setting-desc">${esc(t('offer_d'))}</div>${wrmNodes.here(offers.node, 'nd_here_pc')}${origin}
       ${items.map(o => `<div class="setting-row"><div><div class="setting-label">${esc(o.name)} <span class="pill">${esc(o.version || '')}</span></div>
         <div class="setting-desc">${esc(offerText(o))}</div></div>
         <div class="setting-control" style="display:flex;gap:6px;flex-wrap:wrap;">${offerButtons(o, true)}</div></div>`).join('')}

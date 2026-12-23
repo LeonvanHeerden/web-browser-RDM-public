@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -67,19 +68,24 @@ func (a *v1456Accounts) failAt(text string) {
 func (a *v1456Accounts) down() { a.failOn(func(string) bool { return true }) }
 func (a *v1456Accounts) heal() { a.failOn(func(string) bool { return false }) }
 
-// failNth lets only the n-th statement fail; the result is its text, "" when there is none.
-func (a *v1456Accounts) failNth(n int) *string {
+// failNth lets only the n-th statement fail; the result gives its text, "" when there was none.
+// WRM also writes in the background (audit entries stored late), so the text has a lock.
+func (a *v1456Accounts) failNth(n int) func() string {
 	var mu sync.Mutex
-	i, text := 0, new(string)
+	i, text := 0, ""
 	a.failOn(func(q string) bool {
 		mu.Lock()
 		defer mu.Unlock()
 		if i++; i == n {
-			*text = strings.Join(strings.Fields(q), " ")
+			text = strings.Join(strings.Fields(q), " ")
 		}
 		return i == n
 	})
-	return text
+	return func() string {
+		mu.Lock()
+		defer mu.Unlock()
+		return text
+	}
 }
 
 func (a *v1456Accounts) exec(q string, args ...interface{}) int {
@@ -422,9 +428,9 @@ func TestV1456AccountsEnsureAdmin(t *testing.T) {
 		ensureAdminExists()
 		a.heal()
 		if isAdmin() {
-			t.Fatalf("the first account is an administrator because this failed: %s", *hit)
+			t.Fatalf("the first account is an administrator because this failed: %s", hit())
 		}
-		if *hit == "" {
+		if hit() == "" {
 			break
 		}
 	}
@@ -495,14 +501,14 @@ func TestV1456AccountsLockdownOutage(t *testing.T) {
 		hit := a.failNth(n)
 		code := me(glass)
 		a.heal()
-		if *hit == "" {
+		if hit() == "" {
 			if code != 200 {
 				t.Errorf("break-glass administrator: %d", code)
 			}
 			break
 		}
 		if code == 401 || code == 403 {
-			t.Errorf("break-glass administrator: %d when this fails: %s", code, *hit)
+			t.Errorf("break-glass administrator: %d when this fails: %s", code, hit())
 		}
 	}
 	if a.num(`SELECT COUNT(*) FROM auth_sessions WHERE user_id=?`, glass.userID) != 1 {
@@ -565,9 +571,9 @@ func TestV1456AccountsHostKeyUnreadable(t *testing.T) {
 			err := check(c, wrong)
 			a.heal()
 			if err == nil || stored() != ssh.FingerprintSHA256(right) {
-				t.Fatalf("a wrong key is accepted (%v) when this fails: %s", err, *hit)
+				t.Fatalf("a wrong key is accepted (%v) when this fails: %s", err, hit())
 			}
-			if *hit == "" {
+			if hit() == "" {
 				break
 			}
 		}
@@ -580,9 +586,9 @@ func TestV1456AccountsHostKeyUnreadable(t *testing.T) {
 		code := ana.jsonDo("POST", "/api/hostkeys/accept", map[string]string{"host": host, "fingerprint": ssh.FingerprintSHA256(wrong)}, &out)
 		a.heal()
 		if code == 200 || n == 0 && code != 403 || stored() != ssh.FingerprintSHA256(right) {
-			t.Fatalf("accept another key: %d %v when this fails: %s", code, out, *hit)
+			t.Fatalf("accept another key: %d %v when this fails: %s", code, out, hit())
 		}
-		if n > 0 && *hit == "" {
+		if n > 0 && hit() == "" {
 			break
 		}
 	}
@@ -633,19 +639,19 @@ func TestV1456AccountsOneAccountPerIdentity(t *testing.T) {
 			a.heal()
 			created := accounts() - start
 			if orphans := a.num(`SELECT COUNT(*) FROM users u WHERE u.id<>? AND NOT EXISTS (SELECT 1 FROM user_identities WHERE user_id=u.id) AND NOT EXISTS (SELECT 1 FROM ldap_identities WHERE user_id=u.id)`, boss.userID); orphans != 0 {
-				t.Fatalf("first sign-in: an account without its identity when this fails: %s", *hit)
+				t.Fatalf("first sign-in: an account without its identity when this fails: %s", hit())
 			}
 			if signIn() != 200 || accounts() != start+1 {
-				t.Fatalf("first sign-in: %d accounts, then %d, when this fails: %s", created, accounts()-start, *hit)
+				t.Fatalf("first sign-in: %d accounts, then %d, when this fails: %s", created, accounts()-start, hit())
 			}
 			// The same person again, with the same statement failing.
 			hit = a.failNth(n)
 			signIn()
 			a.heal()
 			if accounts() != start+1 {
-				t.Fatalf("a second account when this fails: %s", *hit)
+				t.Fatalf("a second account when this fails: %s", hit())
 			}
-			if *hit == "" {
+			if hit() == "" {
 				break
 			}
 		}
@@ -709,8 +715,8 @@ func TestV1456AccountsSettingsAtStart(t *testing.T) {
 	if err == nil {
 		t.Error("the settings could not be read, and WRM starts")
 	}
-	n := 0
-	a.failOn(func(string) bool { n++; return n < 3 })
+	var n atomic.Int32
+	a.failOn(func(string) bool { return n.Add(1) < 3 })
 	err = readAppSettings()
 	a.heal()
 	if err != nil || getSetting("host_key_policy") != "strict" {
@@ -775,9 +781,9 @@ func TestV1456AccountsSignInRules(t *testing.T) {
 			full := a.num(`SELECT COUNT(*) FROM auth_sessions WHERE COALESCE(restricted,'')=''`)
 			all := a.num(`SELECT COUNT(*) FROM auth_sessions`)
 			if full != 0 || all != 0 && !c.restricted {
-				t.Errorf("%s: signed in (%d) when this fails: %s", c.name, w.Code, *hit)
+				t.Errorf("%s: signed in (%d) when this fails: %s", c.name, w.Code, hit())
 			}
-			if n > 0 && *hit == "" {
+			if n > 0 && hit() == "" {
 				break
 			}
 		}
@@ -853,12 +859,12 @@ func TestV1456AccountsShareAccess(t *testing.T) {
 			role, d := enters(c.share, c.ctx)
 			a.heal()
 			if roleRank[role] > roleRank[c.best] {
-				t.Errorf("%s: enters as %s when this fails: %s", c.name, role, *hit)
+				t.Errorf("%s: enters as %s when this fails: %s", c.name, role, hit())
 			}
-			if c.stays && (d == nil && role != c.best || d != nil && (*hit == "" || d.Reason != shareUnknownReason)) {
-				t.Errorf("%s: %q, %+v when this fails: %s", c.name, role, d, *hit)
+			if c.stays && (d == nil && role != c.best || d != nil && (hit() == "" || d.Reason != shareUnknownReason)) {
+				t.Errorf("%s: %q, %+v when this fails: %s", c.name, role, d, hit())
 			}
-			if n > 0 && *hit == "" {
+			if n > 0 && hit() == "" {
 				break
 			}
 		}
@@ -869,9 +875,9 @@ func TestV1456AccountsShareAccess(t *testing.T) {
 		role, _ := enters(viewer, accessCtx{UserID: ana})
 		a.heal()
 		if roleRank[role] > roleRank[RoleViewer] {
-			t.Errorf("a viewer enters as %s when this fails: %s", role, *hit)
+			t.Errorf("a viewer enters as %s when this fails: %s", role, hit())
 		}
-		if *hit == "" {
+		if hit() == "" {
 			break
 		}
 	}
@@ -955,9 +961,9 @@ func TestV1456AccountsDirectoryOutage(t *testing.T) {
 		code, body := ask()
 		a.heal()
 		if code == 401 || n == 0 && code != 200 {
-			t.Errorf("AI connection: %d %s when this fails: %s", code, body, *hit)
+			t.Errorf("AI connection: %d %s when this fails: %s", code, body, hit())
 		}
-		if n > 0 && *hit == "" {
+		if n > 0 && hit() == "" {
 			break
 		}
 	}

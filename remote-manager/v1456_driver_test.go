@@ -877,7 +877,7 @@ func TestV1456DriverMigrationNamesLongTexts(t *testing.T) {
 	d.Close()
 	pg := "DB_URL=" + testPGDatabase(e.db)
 	code, out := e.main("-migrate-to-postgres", pg)
-	if code == 0 || !strings.Contains(out, "connections, id 805: ext_id (5760 bytes)") || !strings.Contains(out, "users, id 9: username (5761 bytes)") || strings.Contains(out, "806") {
+	if code == 0 || !strings.Contains(out, "connections, id 805: ext_id (5760 bytes)") || !strings.Contains(out, "users, id 9: username (5761 bytes)") || strings.Contains(out, "id 806") {
 		t.Fatalf("%d\n%s", code, out)
 	}
 	d = e.open()

@@ -132,7 +132,7 @@ func opencodeSandboxBinary() (string, error) {
 	}
 	st, ok := opencodeLoadState()
 	if !ok {
-		return "", errors.New("OpenCode is not installed yet: an administrator installs it once under Administration → AI → OpenCode")
+		return "", errors.New("OpenCode is not installed yet" + notOnThisNode() + ": an administrator installs it once under Administration → AI → OpenCode")
 	}
 	if st.Package == pkg {
 		return st.Path, nil

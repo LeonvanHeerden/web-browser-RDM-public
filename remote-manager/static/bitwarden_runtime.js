@@ -137,18 +137,19 @@
       ${logHTML(rt)}
     </div>`;
   }
+  const here = rt => typeof wrmNodes === 'undefined' ? '' : wrmNodes.here(rt.node); // several nodes: which one
   function html(s, admin) {
     const rt = (s && s.runtime) || {};
     if (rt.installing) return progressHTML(Object.assign({}, rt, {error: ''}));
     if (rt.supported) {
-      if (!admin) return `<div class="hint-box warn">${esc(t('bw_rt_admin'))}</div>`;
+      if (!admin) return `<div class="hint-box warn">${esc(t('bw_rt_admin'))}${here(rt)}</div>`;
       if (rt.error) return progressHTML(rt);
       if (rt.phase === 'done' && rt.finished_at) return progressHTML(rt);
       return `<div class="hint-box"><b>${esc(t('bw_rt_consent_title'))}</b>
         <div class="muted-text" style="margin-top:5px;line-height:1.55;">${esc(t('bw_rt_consent_body'))}</div>
-        <div style="margin-top:10px;"><button class="btn-sm" onclick="bitwardenRuntimeInstall()">${esc(t('bw_rt_start'))}</button></div></div>`;
+        <div style="margin-top:10px;"><button class="btn-sm" onclick="bitwardenRuntimeInstall()">${esc(t('bw_rt_start'))}</button></div>${here(rt)}</div>`;
     }
-    return `<div class="hint-box warn">${esc(t('bw_rt_unsupported'))}</div>`;
+    return `<div class="hint-box warn">${esc(t('bw_rt_unsupported'))}${here(rt)}</div>`;
   }
 
   if (typeof document !== 'undefined' && document.createElement && !document.getElementById('bwrt-style')) {

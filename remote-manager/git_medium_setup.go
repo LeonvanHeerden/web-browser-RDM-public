@@ -123,6 +123,10 @@ func apiMediumSetup(w http.ResponseWriter, r *http.Request, uid int) {
 		jsonError(w, "An administrator must prepare the shared runtime first", 403)
 		return
 	}
+	if away := userFilesAway(uid); away != "" && staged["config"] == "" {
+		jsonError(w, away, 409)
+		return
+	}
 	if !mediumState(uid).Config && staged["config"] == "" && !mediumFileExists(filepath.Join(mediumUserDir(uid), "pending-config", "servers.yaml")) {
 		jsonError(w, "Choose the deploy-config ZIP", 400)
 		return
@@ -181,9 +185,45 @@ var mediumPendingMu sync.Mutex
 
 // mediumKeepPending makes stage the user's kept <kind> ZIP (replacing an older one).
 func mediumKeepPending(uid int, kind, stage string) error {
+	return mediumWrite(uid, func() error {
+		return mediumReplaceDir(stage, filepath.Join(mediumUserDir(uid), "pending-"+kind))
+	})
+}
+
+// mediumWrite writes files of the user. With several nodes they are the ones that count from then
+// on. The caller has checked that this is allowed: files at another node are replaced only by a
+// new deploy-config, and then as a whole. What is still here from an earlier time (an old
+// configuration, old SSH keys) must not come back with it, so it goes first; the data of the
+// original tool stays.
+func mediumWrite(uid int, write func() error) error {
 	mediumPendingMu.Lock()
 	defer mediumPendingMu.Unlock()
-	return mediumReplaceDir(stage, filepath.Join(mediumUserDir(uid), "pending-"+kind))
+	node, err := mediumFilesAt(uid)
+	if err != nil {
+		return err
+	}
+	if node != "" {
+		old, err := os.ReadDir(mediumUserDir(uid))
+		if err != nil && !os.IsNotExist(err) {
+			return err
+		}
+		for _, e := range old {
+			if e.Name() == "data" || e.Name() == "docker-sync.json" { // with the latter the container's copy is replaced too
+				continue
+			}
+			if err := os.RemoveAll(filepath.Join(mediumUserDir(uid), e.Name())); err != nil {
+				return err
+			}
+		}
+	}
+	if err := write(); err != nil {
+		return err
+	}
+	if err := noteMediumFiles(uid); err != nil {
+		logLine("note where the Medium files of user %d are: %v", uid, err)
+		return err
+	}
+	return nil
 }
 
 // mediumApplyPending checks kept deploy-config with the original tool and applies kept
@@ -192,6 +232,9 @@ func mediumKeepPending(uid int, kind, stage string) error {
 // the original tool rejects is discarded (the previous one stays in use); a check that
 // could not run keeps the ZIP for a retry.
 func mediumApplyPending(ctx context.Context, uid int) error {
+	if away := userFilesAway(uid); away != "" {
+		return errors.New(away)
+	}
 	for _, kind := range []string{"config", "ssh"} {
 		pending := filepath.Join(mediumUserDir(uid), "pending-"+kind)
 		if st, e := os.Stat(pending); e != nil || !st.IsDir() {
@@ -235,6 +278,11 @@ func mediumApplyPending(ctx context.Context, uid int) error {
 					return fmt.Errorf("The original tool's deploy-config check could not run (%s); your ZIP is kept, try again", truncateStr(err.Error(), 300))
 				}
 				os.RemoveAll(snap)
+				if s := mediumState(uid); !s.Config && !s.PendingConfig {
+					if err := refuseMediumFiles(uid); err != nil {
+						logLine("note where the Medium files of user %d are: %v", uid, err)
+					}
+				}
 				return fmt.Errorf("The original tool rejected deploy-config (its output in the Medium log names the file and the problem). Fix the ZIP and import it again; the previous deploy-config stays in use")
 			}
 		} else {
@@ -250,7 +298,8 @@ func mediumApplyPending(ctx context.Context, uid int) error {
 			return err
 		}
 		if kind == "config" {
-			if prefs := mediumPreferences(uid); prefs["DEPLOY_CONFIG_REPO"] != "" {
+			acceptMediumFiles(uid)
+			if prefs := mediumPreferencesHere(uid); prefs["DEPLOY_CONFIG_REPO"] != "" {
 				delete(prefs, "DEPLOY_CONFIG_REPO")
 				if err := os.WriteFile(filepath.Join(mediumUserDir(uid), "preferences.enc"), []byte(encryptValue(string(jsonMarshal(prefs)))), 0600); err != nil {
 					return err

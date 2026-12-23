@@ -604,6 +604,7 @@ Object.assign(LANGS.en, {
   gm_s2_ok: 'Ready ({where}).', gm_s2_after1: 'Follows step 1 ({where}).', gm_s2_missing: 'Missing on the WRM host for {where}: {deps}.', gm_s2_failed: 'The last preparation failed ({where}).',
   gm_s2_todo_admin: 'Not prepared yet ({where}): press "Prepare runtime / retry".', gm_s2_todo_user: 'Waiting for an administrator to prepare the runtime.',
   gm_s3_pending: 'Received and checked by WRM. The original tool checks and applies it at the next start (step 5).', gm_s3_ok: 'Loaded and checked by the original tool.', gm_s3_todo: 'Import your deploy-config ZIP (servers.yaml, environments.yaml, projects/). You can do this while the runtime is being prepared.', gm_s3_rejected: 'The original tool rejected your deploy-config.',
+  gm_files_up: 'Your files of Medium (deploy-config, SSH profile and settings) are on the disk of the WRM node {n}, which was away for a while. Your work returns to it when you have had nothing open in WRM for {m} minutes. A deploy-config that you import here replaces them. Then import the SSH profile again too.', gm_files_down: 'Your files of Medium (deploy-config, SSH profile and settings) are on the disk of the WRM node {n}, which does not run now. They are there again when it is back; a deploy-config that you import here meanwhile replaces them. Then import the SSH profile again too.',
   gm_s4_pending: 'Received; applied at the next start.', gm_s4_text: 'Only if the servers need your own SSH keys or known_hosts. Without it the original tool uses WRM\'s SSH options.',
   gm_s5_running: 'Running since {since} ({took})', gm_s5_starting: 'Starting: {step}', gm_s5_failed: 'The last start failed.', gm_s5_exited: 'It stopped unexpectedly at {at} (exit code {code}).', gm_s5_ready: 'Ready to start. Start runs the original tool for you only (each user has their own); Stop ends it.', gm_s5_todo: 'Steps 1 to 3 are needed first.',
   gm_why_running: 'It is already running', gm_why_busy: 'Another Medium operation is running; wait for it to finish', gm_why_prepare_running: 'Stop every running original tool first',
@@ -641,6 +642,7 @@ Object.assign(LANGS.hr, {
   gm_s2_ok: 'Spremno ({where}).', gm_s2_after1: 'Slijedi nakon koraka 1 ({where}).', gm_s2_missing: 'Na WRM računalu za {where} nedostaje: {deps}.', gm_s2_failed: 'Zadnja priprema nije uspjela ({where}).',
   gm_s2_todo_admin: 'Još nije pripremljeno ({where}): klikni "Pripremi okruženje / pokušaj ponovno".', gm_s2_todo_user: 'Čeka se da administrator pripremi okruženje.',
   gm_s3_pending: 'Primljen i provjeren u WRM-u. Izvorni alat ga provjerava i primjenjuje pri sljedećem pokretanju (korak 5).', gm_s3_ok: 'Učitan i provjeren u izvornom alatu.', gm_s3_todo: 'Uvezi svoj deploy-config ZIP (servers.yaml, environments.yaml, projects/). Možeš i dok se okruženje priprema.', gm_s3_rejected: 'Izvorni alat je odbio tvoj deploy-config.',
+  gm_files_up: 'Tvoje datoteke za Medium (deploy-config, SSH profil i postavke) na disku su WRM čvora {n}, koji neko vrijeme nije radio. Tvoj se rad vraća na njega kad u WRM-u {m} minuta nemaš ništa otvoreno. Deploy-config koji uvezeš ovdje zamjenjuje ih. Tada ponovno uvezi i SSH profil.', gm_files_down: 'Tvoje datoteke za Medium (deploy-config, SSH profil i postavke) na disku su WRM čvora {n}, koji sada ne radi. Opet će biti dostupne kad se vrati, a deploy-config koji u međuvremenu uvezeš ovdje zamjenjuje ih. Tada ponovno uvezi i SSH profil.',
   gm_s4_pending: 'Primljen; primjenjuje se pri sljedećem pokretanju.', gm_s4_text: 'Samo ako serveri traže tvoje SSH ključeve ili known_hosts. Bez njega izvorni alat koristi WRM-ove SSH opcije.',
   gm_s5_running: 'Radi od {since} ({took})', gm_s5_starting: 'Pokreće se: {step}', gm_s5_failed: 'Zadnje pokretanje nije uspjelo.', gm_s5_exited: 'Neočekivano se zaustavio u {at} (izlazni kod {code}).', gm_s5_ready: 'Spremno za pokretanje. Pokreni pokreće izvorni alat samo za tebe (svaki korisnik ima svoj); Zaustavi ga gasi.', gm_s5_todo: 'Prvo trebaju koraci 1 do 3.',
   gm_why_running: 'Već radi', gm_why_busy: 'U tijeku je druga Medium radnja; pričekaj da završi', gm_why_prepare_running: 'Prvo zaustavi sve pokrenute izvorne alate',
@@ -3343,6 +3345,8 @@ Object.assign(LANGS.hr, {
     }
     await mediumRefresh();
   }
+  // several WRM nodes: the user's files are on the disk of another one
+  const mFilesAway = () => { const s = MS.s || {}; return s.files_node ? tf(s.files_node_runs ? 'gm_files_up' : 'gm_files_down', {n: s.files_node, m: s.files_minutes}) : ''; };
   // what the user must do next, for the step that failed
   function mediumHint(step, err) {
     step = step || '';
@@ -3396,7 +3400,8 @@ Object.assign(LANGS.hr, {
     else if (deps.length) set(2, 'bad', tf('gm_s2_missing', {where, deps: deps.join(', ')}));
     else set(2, 'wait', s.admin ? tf('gm_s2_todo_admin', {where}) : t('gm_s2_todo_user'));
     // 3. deploy-config (each user's own)
-    if (s.pending_config && s.default_engine === 'native' && !s.tool) set(3, 'ok', t('gm_s3_native'));
+    if (s.files_node) set(3, 'bad', mFilesAway());
+    else if (s.pending_config && s.default_engine === 'native' && !s.tool) set(3, 'ok', t('gm_s3_native'));
     else if (s.pending_config) set(3, 'pend', t('gm_s3_pending'));
     else if (s.config_git) set(3, 'ok', t('gm_s3_git'));
     else if (s.config) set(3, 'ok', t('gm_s3_ok'), `<div class="gm-todo">${esc(t('gm_s3_zip_git'))}</div>`);
@@ -3442,7 +3447,8 @@ Object.assign(LANGS.hr, {
   }
   // step 2 while Docker is missing: what WRM will do, what it needs, or what to run by hand
   function mDockerHow(dk) { return dk.method === 'desktop' ? t('gm_dk_how_desktop') : tf('gm_dk_how_pkg', {method: dk.method || '?'}); }
-  function mediumPaintDocker(dk, failedStep, set, admin) {
+  function mediumPaintDocker(dk, failedStep, setStep, admin) {
+    const set = (n, state, text, extra) => setStep(n, state, text, (extra || '') + wrmNodes.here(dk.node));
     const license = dk.needs_license ? `<div class="g-mut">${esc(t('gm_dk_license'))} <a href="${esc(dk.license_url)}" target="_blank" rel="noopener">${esc(t('gm_dk_license_link'))}</a></div>` : '';
     const note = dk.note ? `<div class="g-mut">${esc(dk.note)}</div>` : '';
     const failed = failedStep && /^docker/.test(failedStep.step) ? `<div class="gm-todo">${esc(mediumHint(failedStep.step, failedStep.error))}</div>` : '';
@@ -3585,7 +3591,7 @@ Object.assign(LANGS.hr, {
   function nativePaint() {
     const c = MN.cfg, box = $('mn-body'); if (!box || !c) return;
     const refresh = `<button class="btn-sec" onclick="gitWorkspace.nativeLoad()">↻ ${esc(t('git_refresh'))}</button>`;
-    if (!c.ok) { box.innerHTML = `<p><span class="g-st s-error">${esc(c.error)}</span></p><p class="g-mut">${esc(t('mn_cfg_start'))}</p><div class="g-bar">${refresh}<label class="btn-sec" tabindex="0" role="button" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();this.querySelector('input').click()}">⇪ ${esc(t('mn_cfg_upload'))}<input type="file" accept=".zip" hidden onchange="gitWorkspace.mediumUpload('config',this)"></label><button class="btn-sec" onclick="gitWorkspace.nativeConfig()">📝 ${esc(t('mn_cfg_open'))}</button></div>`; return; }
+    if (!c.ok) { box.innerHTML = `${mFilesAway() ? `<div class="hint-box gm-bad">${esc(mFilesAway())}</div>` : `<p><span class="g-st s-error">${esc(c.error)}</span></p>`}<p class="g-mut">${esc(t('mn_cfg_start'))}</p><div class="g-bar">${refresh}<label class="btn-sec" tabindex="0" role="button" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();this.querySelector('input').click()}">⇪ ${esc(t('mn_cfg_upload'))}<input type="file" accept=".zip" hidden onchange="gitWorkspace.mediumUpload('config',this)"></label><button class="btn-sec" onclick="gitWorkspace.nativeConfig()">📝 ${esc(t('mn_cfg_open'))}</button></div>`; return; }
     const conns = c.connections || [];
     const rows = c.config.servers.map(s => {
       const l = (c.links || {})[s.name];
@@ -3937,7 +3943,7 @@ Object.assign(LANGS.hr, {
   async function nativeConfig(name) {
     try {
       const r = await fetch('/api/git/medium/native/config/files'); if (!r.ok) throw new Error(await apiError(r));
-      const v = await r.json(); MC.files = v.files || []; MC.canEdit = !!v.can_edit; MC.valid = v.valid; MC.error = v.error || '';
+      const v = await r.json(); MC.files = v.files || []; MC.canEdit = !!v.can_edit; MC.valid = v.valid; MC.error = mFilesAway() || v.error || '';
     } catch (e) { showToast(String(e).replace(/^Error: /, ''), 'error', 8000); return; }
     try { const g = await fetch('/api/git/medium/native/config/git'); MC.git = g.ok ? await g.json() : null; } catch (_) { MC.git = null; }
     const pick = name && MC.files.some(f => f.name === name) ? name : (MC.files.find(f => f.name === MC.name) ? MC.name : (MC.files[0] || {}).name);

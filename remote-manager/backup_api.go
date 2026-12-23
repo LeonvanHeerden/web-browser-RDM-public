@@ -63,8 +63,9 @@ func apiAdminBackupsHandler(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		tok := backupReportKeyPrefix + randomToken(32)
+		by := usernameOf(adminID)
 		if _, err := updateBackupState(func(b *backupState) {
-			b.ReportHash, b.ReportAt, b.ReportBy = sha256Hex(tok), nowRFC(), usernameOf(adminID)
+			b.ReportHash, b.ReportAt, b.ReportBy = sha256Hex(tok), nowRFC(), by
 		}); err != nil {
 			jsonError(w, "Server error", 500)
 			return

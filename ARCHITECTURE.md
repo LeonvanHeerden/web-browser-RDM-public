@@ -65,6 +65,32 @@ Tables: `chains` (definition, latest state, confirmed state), `chain_samples` (t
 - **A lookup that failed is not "no":** `lookupSession` returns `errSessionUnknown` when the database cannot be read, and `authGate` answers 503, so an outage signs nobody out.
 - **Changes of access** (`db_unknown.go`): `inTx` stores everything or nothing and stops at the first error; its first statement must be a write (SQLite). `endUserAccess` and `changeSignIn` store an account change, its sign-in sessions and its AI connections in one such transaction. `databaseDown`, `unchanged` and `notStored` are the answers for "cannot decide", "nothing was changed" and "ended, but not stored"; audit entries follow the commit.
 
+## Several nodes (v14.57.0, plan A5b)
+
+Several WRM processes can share one PostgreSQL database. `cluster` is nil without `WRM_NODE`, and then none of this code acts. The user guide is [docs/NODES.md](docs/NODES.md).
+
+WRM keeps what runs in the memory of its process (terminals, AI sessions, approvals, tunnels, jobs, event sockets). That stays so. Instead of moving it to the database, everything of one user stays together at one node:
+
+- **Home** (`cluster_home.go`, table `cluster_homes`): the node where the things of a user run. A user without one gets the node the browser reached; background work asks the leader to choose. After 30 minutes with nothing open it is given back.
+- **Routing** (`cluster_route.go`): `clusterRoute` runs after the access checks and before the handlers. `clusterOwner` finds the user a request belongs to (sign-in session, AI token, hook, relay job; for a share its owner), and `handOn` gives it to the home. The other node runs the same handlers (`serveHandedOn`) with the address of the browser, so handlers know nothing about nodes. Paths in `clusterLeaderPaths` go to the leader, those in `clusterAnyPaths` are answered anywhere.
+- **Leader** (`cluster.go`): holds a PostgreSQL advisory lock on a connection of its own, which also writes the heartbeat every 10 seconds. The database ends that connection when the process sends nothing for 45 seconds, so a process that hangs loses the lock.
+- **Calls** (`cluster_calls.go`): HTTP over mutual TLS with certificates from the signed rows of `cluster_nodes`. `everyNode(nodeOrder)` does work in the memory of all nodes and adds up the counts (`nodeWork`, `cluster_orders.go`), `tellNodes` sends messages without an answer (`nodeMessages`), `callLive` returns what runs on a node.
+- **Orders that arrive** (`cluster_deliver.go`): `everyNode` waits three seconds for the answers, counts silent nodes in `nodes_not_reached`, and repeats the order for them, in the order given, until the node answers or its process is gone. So an order must be safe to do twice. A node without a heartbeat still gets orders for `clusterWorkGone`: it may have lost only the database. A node that alone lost it ends its own work (`checkCutOff`). A request that was handed on ends when its node is taken for gone (`withLife`).
+- **Stopping** (`retire`): the node first says that it stops and gives the leader's lock back, then ends its work. What moves to another node closes WebSockets with code 1012, and the page connects again.
+- **The clock** for heartbeats is the one of the database. `clusterNode.alive()`: 18 seconds without a heartbeat when the database has no connection of the node, 45 seconds with one. After an outage of the database a node gives the others `clusterPatience` to report again before it takes over their users.
+- **A node that is gone:** the leader closes its rows (`closeWorkOf`, column `node` of the work tables), as `endInterruptedWork` does after a restart of one server. A node that returns ends what its former users have open (`checkHomes`).
+- **Start:** nodes hold the instance lock shared, one server holds it alone, so the two kinds never run together. One node at a time runs `initDB`. A node with another major or minor version, or another encryption key, does not start.
+- **`cluster_admin.go`**: `/api/admin/nodes` and `liveEverywhere`, the terminals, rooms and tunnels of all nodes for the administrator's lists. `static/nodes.js` is the page.
+
+**Rules for new code:**
+
+- State of one user in memory needs nothing. State that belongs to **nobody or everybody** must be in the database, or be changed through `everyNode`.
+- A handler that touches the memory of **another** user (an administrator ends something, a member uses a share) needs `everyNode`, or a rule in `clusterOwner` that brings the request to the right node.
+- A background loop asks in every round whether it is its turn: `isLeader()` for work of the whole installation, `runsHere(userID)` for work of a user, nothing for the node's own memory and disk. A new leader can start while the old one is still in the middle of a round, so claim in the database what must not happen twice.
+- A row that says "is running" has the column `node`, and is closed by `closeWorkOf`.
+- A file on the local disk is only on that node. Store it in the file storage, or ask the node that has it.
+- A message that did not arrive may only cause a delay: whoever is responsible also reads the database.
+
 ## Protected backups (v14.49.0)
 
 `backup.go` makes them: `backupLoop` → `backupTick` → `backupDue` (the first run of a UTC day is `daily`; a failed run is retried after at most 15 minutes) → `makeBackup`: `makeSnapshot` (`VACUUM INTO` a `0700` directory next to the database, SHA-256, audit head, schema fingerprint) → `writeBackupArchive` (age( gzip( tar: `manifest.json`, `remote_manager.db`, optional `encryption.key` ))) → `s3Client.putFile` with `Content-MD5`, `x-amz-checksum-sha256` and the Object Lock headers. Object key: `<storage prefix>/<backup_prefix>/<installation id>/yyyy/mm/dd/<time>[-daily].wrmbak.age`. `confirmedBackupStorage` compares the target with the fingerprint an administrator confirmed; `probeBackupTarget` tries to delete a probe object and reads the bucket's lock configuration; `backupOutcome` notifies (`backup.failed`) and raises the `backup_failed` alert; `backupPosture` gives the four checks of the Security page. State is one JSON row, `_backup_state`; runs and reported tests are in `backup_runs` and `backup_restore_tests`.
@@ -83,7 +109,6 @@ Recordings, addons and addon drafts can live encrypted in an S3 storage; `file_s
 - **`file_storage_addons.go`**: an addon is packed to a ZIP named by its content hash. `addonFilesReady` compares the local copy with the hash in the database before enable, assets, runner and AI tools, and `fetchAddon` replaces the folder by rename. Archives pass `addonCheckArchive`, the same checks as an installation.
 - **`file_storage_api.go`**: `/api/admin/file-storage`.
 - **Playback** goes through `openRecording`: the local file if it is there, else the object. Up to 8 MB is verified before the first byte is sent; larger ones are streamed chunk by chunk and the connection is cut when a chunk or the final checksum fails.
-- **For several nodes (A5b) still to do:** `fileWorkMu` and `fileStateMu` are locks of one process; the worker must become a job of one node, or the state must be claimed in the database.
 
 ## Log discovery and journal sources (v13.0)
 

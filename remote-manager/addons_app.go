@@ -90,6 +90,7 @@ type addonAppConf struct {
 	LocalPort int    `json:"local_port,omitempty"`
 	Owner     string `json:"owner,omitempty"`
 	OwnerName string `json:"owner_name,omitempty"`
+	Node      string `json:"node,omitempty"` // with several nodes: the one with the program (addons_nodes.go)
 }
 
 var (
@@ -342,6 +343,7 @@ type addonAppRuntime struct {
 	health    bool
 	healthAt  time.Time
 	stepUpAsk map[int]time.Time // user id -> last refusal that needs a step-up
+	portErr   string            // why the port is not open at this node (addonAppOpenPort)
 }
 
 var addonApps = struct {
@@ -369,8 +371,8 @@ func addonAppRT(iid int) *addonAppRuntime {
 	return rt
 }
 
-// addonAppStop closes the transport and listener of an instance (removed, disabled, idle).
-func addonAppStop(iid int, why string) {
+// addonAppStopHere closes the transport and listener of an instance (removed, disabled, idle).
+func addonAppStopHere(iid int, why string) {
 	addonApps.Lock()
 	rt := addonApps.m[iid]
 	delete(addonApps.m, iid)
@@ -389,7 +391,7 @@ func addonAppStop(iid int, why string) {
 		rt.listener = nil
 	}
 	if why != "" {
-		log.Printf("Addon app instance %d: transport closed (%s)", iid, why)
+		log.Printf("Addon app instance %d: transport closed (%s)", iid, logSafe(why)) // #nosec G706 -- logSafe removes line breaks
 	}
 }
 
@@ -421,6 +423,9 @@ func (rt *addonAppRuntime) sshClient(connID int, fresh bool) (*ssh.Client, error
 // dial reaches 127.0.0.1:port of the instance's target: through the SSH connection, or on
 // this computer with the owner check of a local instance.
 func (rt *addonAppRuntime) dial(ctx context.Context, conf addonAppConf, port int) (net.Conn, error) {
+	if node := addonLocalAway(conf); node != "" {
+		return addonLocalDialAway(ctx, rt.iid, node, port)
+	}
 	if conf.Local {
 		return rt.addonLocalDial(ctx, conf, port)
 	}
@@ -455,8 +460,19 @@ func (rt *addonAppRuntime) allow(perMin int) bool {
 	return rt.winCount <= perMin
 }
 
-// addonAppEnsureListener starts the listener of an instance in port mode and returns its port.
+// addonAppEnsureListener starts the listener of an instance in port mode and returns its port. With
+// several nodes the port is opened at all of them.
 func addonAppEnsureListener(iid int, conf *addonAppConf) (int, error) {
+	was := addonAppRT(iid).listening()
+	port, err := addonAppListen(iid, conf, false)
+	if err == nil && !was && clusterOn() {
+		everyNode(nodeOrder{Do: orderAppListen, IDs: []int{iid, port}})
+	}
+	return port, err
+}
+
+// addonAppListen starts the listener at this node; with only, on the port of conf or not at all.
+func addonAppListen(iid int, conf *addonAppConf, only bool) (int, error) {
 	v := strings.TrimSpace(getSetting("addon_app_ports"))
 	lo, hi, err := parseAddonAppPorts(v)
 	if v == "" || err != nil {
@@ -483,10 +499,13 @@ func addonAppEnsureListener(iid int, conf *addonAppConf) (int, error) {
 	if conf.Port >= int(lo) && conf.Port <= int(hi) {
 		try = append(try, conf.Port)
 	}
-	for p := int(lo); p <= int(hi); p++ {
+	for p := int(lo); p <= int(hi) && !only; p++ {
 		if p != conf.Port {
 			try = append(try, p)
 		}
+	}
+	if len(try) == 0 {
+		return 0, addonErrf("E_APP_TUNNEL", "Port %d is not one of App ports (%s)", conf.Port, v)
 	}
 	failures := map[int]error{}
 	bind := addonAppBindHost()
@@ -500,7 +519,7 @@ func addonAppEnsureListener(iid int, conf *addonAppConf) (int, error) {
 			continue
 		}
 		srv := &http.Server{
-			Handler:           http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { addonAppServe(w, r, iid) }),
+			Handler:           http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { addonAppEntry(w, r, iid) }),
 			ReadHeaderTimeout: 30 * time.Second, IdleTimeout: 120 * time.Second, MaxHeaderBytes: 64 << 10,
 		}
 		rt.listener = srv
@@ -526,7 +545,7 @@ func addonAppEnsureListener(iid int, conf *addonAppConf) (int, error) {
 	// its preferred (or first) port so the instance window can say what failed.
 	port := try[0]
 	reason := addonAppBindReason(failures[port], port, used[port])
-	if lo == hi {
+	if lo == hi || only {
 		return 0, addonErrf("E_APP_TUNNEL", "Port %d is not available: %s", port, reason)
 	}
 	return 0, addonErrf("E_APP_TUNNEL", "No free port in App ports (%s): port %d is not available: %s", v, port, reason)
@@ -577,23 +596,32 @@ func addonAppBindHost() string {
 func addonAppJanitor() {
 	for {
 		time.Sleep(time.Minute)
-		idle := time.Duration(settingInt("addon_app_idle_minutes")) * time.Minute
-		addonApps.Lock()
-		var stale []int
-		for id, rt := range addonApps.m {
-			if rt.active.Load() == 0 && time.Since(time.Unix(rt.lastUse.Load(), 0)) > idle {
-				stale = append(stale, id)
-			}
+		addonAppFollowPorts()
+		addonAppsTidy()
+	}
+}
+
+func addonAppsTidy() {
+	idle := time.Duration(settingInt("addon_app_idle_minutes")) * time.Minute
+	addonApps.Lock()
+	var stale []int
+	for id, rt := range addonApps.m {
+		if rt.active.Load() == 0 && time.Since(time.Unix(rt.lastUse.Load(), 0)) > idle {
+			stale = append(stale, id)
 		}
-		now := time.Now()
-		for k, t := range addonApps.tickets {
-			if now.After(t.exp) {
-				delete(addonApps.tickets, k)
-			}
+	}
+	now := time.Now()
+	for k, t := range addonApps.tickets {
+		if now.After(t.exp) {
+			delete(addonApps.tickets, k)
 		}
-		addonApps.Unlock()
-		for _, id := range stale {
-			addonAppStop(id, "idle")
+	}
+	addonApps.Unlock()
+	for _, id := range stale {
+		if clusterOn() && addonAppRT(id).listening() {
+			addonAppRT(id).rest()
+		} else {
+			addonAppStopHere(id, "idle")
 		}
 	}
 }
@@ -720,18 +748,27 @@ func addonAppForgetAccess() {
 // everything else to WRM.
 func addonAppHostRouter(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if d := addonAppDomain(); d != "" {
-			h := strings.ToLower(hostOnly(r.Host))
-			if strings.HasSuffix(h, "."+d) {
-				if m := addonAppHostPattern.FindStringSubmatch(h); m != nil && h == "app-"+m[1]+"."+d {
-					iid, _ := strconv.Atoi(m[1])
-					addonAppServe(w, r, iid)
-					return
-				}
-			}
+		if iid, ok := addonAppHostInstance(r); ok {
+			addonAppEntry(w, r, iid)
+			return
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// addonAppHostInstance is the instance whose origin (app domain) the request is for.
+func addonAppHostInstance(r *http.Request) (iid int, ok bool) {
+	d := addonAppDomain()
+	if d == "" {
+		return 0, false
+	}
+	h := strings.ToLower(hostOnly(r.Host))
+	m := addonAppHostPattern.FindStringSubmatch(h)
+	if m == nil || h != "app-"+m[1]+"."+d {
+		return 0, false
+	}
+	iid, _ = strconv.Atoi(m[1])
+	return iid, true
 }
 
 type addonAppCtxKey struct{}
@@ -1101,9 +1138,9 @@ func addonAppHandler(w http.ResponseWriter, r *http.Request, userID int, admin, 
 		if manage {
 			out["conn_id"], out["admins"], out["operators"] = conf.ConnID, conf.Admins, conf.Operators
 			out["rate_per_min"], out["concurrent"], out["key_set"] = conf.RatePerMin, conf.Concurrent, addonAppKey(in.ID) != ""
-			out["local_allowed"] = addonLocalAllowed(rec, in, admin)
+			out["local_allowed"] = addonLocalAllowed(rec, in, admin) || admin && addonLocalAway(conf) != ""
 			if conf.Local {
-				out["local_port"], out["owner_name"] = conf.LocalPort, conf.OwnerName
+				out["local_port"], out["owner_name"], out["node"] = conf.LocalPort, conf.OwnerName, conf.Node
 			}
 			if ps, ok := addonPushStateOf(in.ID); ok {
 				out["push"] = map[string]interface{}{"at": ps.At.UTC().Format(time.RFC3339), "status": ps.Status, "servers": ps.Count}
@@ -1129,7 +1166,15 @@ func addonAppHandler(w http.ResponseWriter, r *http.Request, userID int, admin, 
 		req := body.addonAppConf
 		var c Connection
 		target := "ssh"
-		if req.Local {
+		if req.Local && admin && addonLocalAway(conf) != "" {
+			// The computer with the program checked the offer; here only the rest can change.
+			req.ConnID, req.Exe, req.Offer, req.LocalPort, req.Node = 0, conf.Exe, conf.Offer, rec.App.Port, conf.Node
+			req.Owner, req.OwnerName = conf.Owner, conf.OwnerName
+			if body.ResetOwner {
+				req.Owner, req.OwnerName = "", ""
+			}
+			target = "local"
+		} else if req.Local {
 			// Never from the request: the program and port come from the checked offer.
 			if !addonLocalAllowed(rec, in, admin) {
 				addonFail(w, addonErrf("E_APP_TUNNEL", "Only an administrator picks this computer, for a shared instance of an addon installed from a local offer, while addon_app_local allows it"), 403)
@@ -1144,7 +1189,7 @@ func addonAppHandler(w http.ResponseWriter, r *http.Request, userID int, admin, 
 				addonFail(w, err, 400)
 				return
 			}
-			req.ConnID, req.Exe, req.Offer, req.LocalPort = 0, o.Exe, o.ID, rec.App.Port
+			req.ConnID, req.Exe, req.Offer, req.LocalPort, req.Node = 0, o.Exe, o.ID, rec.App.Port, clusterNodeName()
 			req.Owner, req.OwnerName = conf.Owner, conf.OwnerName
 			if body.ResetOwner || !conf.Local || conf.Exe != o.Exe {
 				req.Owner, req.OwnerName = "", ""
@@ -1161,7 +1206,7 @@ func addonAppHandler(w http.ResponseWriter, r *http.Request, userID int, admin, 
 				addonFail(w, addonErrf("E_APP_TUNNEL", "The app is reached over SSH: pick an SSH connection"), 400)
 				return
 			}
-			req.Exe, req.Offer, req.LocalPort, req.Owner, req.OwnerName = "", "", 0, "", ""
+			req.Exe, req.Offer, req.LocalPort, req.Owner, req.OwnerName, req.Node = "", "", 0, "", "", ""
 		}
 		for _, list := range [][]string{req.Admins, req.Operators} {
 			if len(list) > 50 {
@@ -1250,9 +1295,7 @@ func addonAppHandler(w http.ResponseWriter, r *http.Request, userID int, admin, 
 			addonFail(w, err, 409)
 			return
 		}
-		b := make([]byte, 24)
-		rand.Read(b)
-		tk := hex.EncodeToString(b)
+		tk := addonAppNewTicket(userID)
 		scheme := "http"
 		if isHTTPS(r) {
 			scheme = "https"

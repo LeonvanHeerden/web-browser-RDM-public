@@ -128,13 +128,17 @@ func pgPasswordFile() (string, error) {
 // pgSessionSettings are the limits of the server's side of a connection. A lock is waited for as
 // long as SQLite's busy_timeout. A program that dies, or loses its network in the middle of a
 // transaction, must not keep the write lock: the server ends the session after at most 30
-// seconds without a sign of life.
+// seconds without a sign of life. A program that hangs still gives signs of life, but it does not
+// use its transaction: that ends after five minutes, or with several nodes before the others take
+// over from it.
 var pgSessionSettings = [][2]string{
 	{"lock_timeout", strconv.Itoa(int(pgLockWait / time.Millisecond))},
-	{"idle_in_transaction_session_timeout", "300000"},
+	{pgIdleInTransaction, "300000"},
 	{"tcp_keepalives_idle", "15"}, {"tcp_keepalives_interval", "5"}, {"tcp_keepalives_count", "3"},
 	{"tcp_user_timeout", "30000"},
 }
+
+const pgIdleInTransaction = "idle_in_transaction_session_timeout"
 
 // pgPrepareSession sets pgSessionSettings, except those that DB_URL gives itself.
 func pgPrepareSession(ctx context.Context, conn *pgconn.PgConn, given map[string]string, readOnly bool) error {
@@ -143,6 +147,9 @@ func pgPrepareSession(ctx context.Context, conn *pgconn.PgConn, given map[string
 		if given[s[0]] == "" {
 			b.WriteString("SET " + s[0] + " = " + s[1] + ";")
 		}
+	}
+	if clusterOn() {
+		b.WriteString("SET " + pgIdleInTransaction + " = " + strconv.Itoa(int((clusterDeadAfter-5*time.Second)/time.Millisecond)) + ";")
 	}
 	if readOnly {
 		b.WriteString("SET default_transaction_read_only = on;")

@@ -85,6 +85,9 @@ func (c addonAppConf) Configured() bool {
 // transportUp: SSH instances are up while their SSH client is; a local instance while the
 // offer it came from is still installed and valid.
 func (rt *addonAppRuntime) transportUp(c addonAppConf) bool {
+	if node := addonLocalAway(c); node != "" {
+		return cluster.usable(node) && getSetting("addon_app_local") != "off"
+	}
 	if c.Local {
 		if c.Exe == "" || getSetting("addon_app_local") == "off" {
 			return false
@@ -183,7 +186,7 @@ func (rt *addonAppRuntime) addonLocalDial(ctx context.Context, c addonAppConf, p
 	}
 	if err := rt.addonLocalCheckPeer(conn, c, port); err != nil {
 		conn.Close()
-		log.Printf("Addon app instance %d: %s", rt.iid, strings.NewReplacer("\n", " ", "\r", " ").Replace(err.Error()))
+		log.Printf("Addon app instance %d: %s", rt.iid, logSafe(err.Error())) // #nosec G706 -- logSafe removes line breaks
 		return nil, err
 	}
 	return conn, nil
@@ -538,8 +541,12 @@ func addonOfferViews() []addonOfferView {
 	}
 	for _, rec := range addonRecords(false) {
 		if addonFromOffer(rec) && !seen[rec.ID] {
+			iid := addonLocalInstance(rec.ID)
+			if iid > 0 && addonLocalAway(addonAppLoadConf(iid)) != "" { // offered by the computer of another node
+				continue
+			}
 			out = append(out, addonOfferView{ID: rec.ID, Name: rec.Name, Version: rec.Version, Installed: rec.Version,
-				State: "removed", Instance: addonLocalInstance(rec.ID), Click: true})
+				State: "removed", Instance: iid, Click: true})
 		}
 	}
 	return out
@@ -629,7 +636,10 @@ func addonOfferAccept(r *http.Request, adminID int, id, version, hash, instName 
 		iid, created = int(n), true
 	}
 	conf := addonAppLoadConf(iid)
-	conf.ConnID, conf.Local, conf.Exe, conf.Offer, conf.LocalPort = 0, true, o.Exe, o.ID, o.Port
+	if conf.Node != "" && conf.Node != clusterNodeName() { // the program of another computer has an owner of its own
+		conf.Owner, conf.OwnerName = "", ""
+	}
+	conf.ConnID, conf.Local, conf.Exe, conf.Offer, conf.LocalPort, conf.Node = 0, true, o.Exe, o.ID, o.Port, clusterNodeName()
 	if conf.ServersOwner == 0 || created {
 		conf.ServersOwner = adminID
 	}
@@ -666,7 +676,7 @@ func addonOfferApplyUpdate(o addonOffer, adminID int) {
 		return
 	}
 	iid := addonLocalInstance(o.ID)
-	if iid == 0 {
+	if iid == 0 || addonLocalAway(addonAppLoadConf(iid)) != "" {
 		return
 	}
 	out, _, err := addonInstallArchive(context.Background(), nil, adminID, o.zip, addonOfferSourcePrefix+o.Path)
@@ -702,6 +712,11 @@ func addonOffersTick() {
 		return
 	}
 	list := addonOffersRefresh()
+	for _, o := range list {
+		if o.Code == "" {
+			addonLocalAdopt(o)
+		}
+	}
 	if getSetting("addon_app_local") == "off" || securityLevel() != "home" {
 		return
 	}
@@ -750,7 +765,7 @@ func addonOffersHandler(w http.ResponseWriter, r *http.Request, userID int, admi
 			}
 			out["offers"] = addonOfferViews()
 		}
-		jsonOK(w, out)
+		jsonOK(w, onThisNode(out))
 	case len(parts) == 2 && parts[1] == "accept" && r.Method == http.MethodPost:
 		if mode == "off" || !localOffersSupported() {
 			addonFail(w, addonErrf("E_APP_TUNNEL", "Local addon offers are turned off (addon_local_offers)"), 409)
@@ -836,7 +851,7 @@ func addonLocalAllowed(rec addonRecord, in addonInstance, admin bool) bool {
 	return ok
 }
 
-func logSafe(s string) string { return strings.NewReplacer("\n", " ", "\r", " ").Replace(s) }
+func logSafe(s string) string { return strings.ReplaceAll(strings.ReplaceAll(s, "\n", " "), "\r", " ") }
 
 // logLine writes to the program log. An error can quote what somebody sent (a file name, a value
 // that the database refused), so line breaks are removed: one call is one line.

@@ -2,6 +2,14 @@
 
 In general: replace the executable, AppImage or container image and keep the database and the encryption key. Database changes are additive, so the previous version still starts on the database after an upgrade. The notes below list what changes per version, newest first; see also the [changelog](../CHANGELOG.md).
 
+## Upgrading from v14.56.0
+
+- **Nothing changes for one server.** The new tables stay empty until `WRM_NODE` is set, and there are no new settings.
+- **Several nodes** need PostgreSQL (`DB_URL`), the same encryption key on every node, and versions whose first two numbers are the same. All steps are in [Several WRM servers](NODES.md).
+- **Updating several nodes:** stop all of them, replace the program everywhere, then start them one after the other. A node with a version that does not fit refuses to start next to running ones, and self-update refuses while other nodes run.
+- **Going back to an older version:** stop every node first and start only one. An older version ignores `WRM_NODE` and must not run next to others on the same database.
+- **API clients:** when WRM stops, WebSockets close with code 1012. Connect again.
+
 ## Upgrading from v14.55.0
 
 - **Nothing changes until you set `DB_URL`.** WRM stays on its SQLite file; there is no schema change and there are no new settings.
