@@ -95,6 +95,11 @@ func (n clusterNode) sign(key []byte) string {
 	return clusterMAC(key, "node", n.Name, n.Address, n.Cert, n.Boot, n.Version)
 }
 
+// trusted: the entry was made with the key of this installation.
+func (n clusterNode) trusted() bool {
+	return hmac.Equal([]byte(n.mac), []byte(n.sign(encryptionKey)))
+}
+
 // clusterMAC signs what one node tells the others, with a key made from the data key.
 func clusterMAC(key []byte, parts ...string) string {
 	k := hmac.New(sha256.New, key)
@@ -415,11 +420,29 @@ func (c *clusterState) join() error {
 	defer cancel()
 	c.connMu.Lock()
 	defer c.connMu.Unlock()
+	if err := c.sameKey(ctx); err != nil {
+		return err
+	}
 	if err := c.register(ctx); err != nil {
 		return err
 	}
 	_, err := pgOne(ctx, c.inst.conn, clusterStartFree)
 	return err
+}
+
+// sameKey refuses a node whose key is not the one of the nodes that run. They would not trust each
+// other's entries, and each would take the users of the other.
+func (c *clusterState) sameKey(ctx context.Context) error {
+	nodes, err := clusterReadNodes(ctx, c.inst.conn)
+	if err != nil {
+		return err
+	}
+	for _, n := range nodes {
+		if n.Name != c.name && n.alive() && !n.trusted() {
+			return fmt.Errorf("node %q runs with another encryption key. Give all nodes the same key (key store, ENCRYPTION_KEY_FILE or ENCRYPTION_KEY)", n.Name)
+		}
+	}
+	return nil
 }
 
 // register writes the row anew; the caller holds connMu.
@@ -454,7 +477,7 @@ func (c *clusterState) refreshNodes(ctx context.Context) error {
 	}
 	nodes, foreign := map[string]clusterNode{}, map[string]clusterNode{}
 	for _, n := range list {
-		if hmac.Equal([]byte(n.mac), []byte(n.sign(encryptionKey))) {
+		if n.trusted() {
 			nodes[n.Name] = n
 		} else {
 			foreign[n.Name] = n
@@ -686,11 +709,15 @@ func clusterConfigEnv() map[string]string {
 		add(name, os.Getenv(name))
 	}
 	for _, s := range settingSpecs {
-		v, name := settingEnv(s.Key)
-		add(name, v)
+		if v, name := settingEnv(s.Key); !clusterOwnSettings[s.Key] {
+			add(name, v)
+		}
 	}
 	return out
 }
+
+// clusterOwnSettings name an address of the node itself, so each node may set its own.
+var clusterOwnSettings = map[string]bool{"turn_bind": true, "turn_public_ip": true, "turn_host": true, "guacd_address": true, "desktop_tunnel_bind": true}
 
 // clusterConfigPrint is one fingerprint of all of them.
 func clusterConfigPrint() string {

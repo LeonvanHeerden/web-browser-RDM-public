@@ -186,6 +186,7 @@ func TestV1457NodeConfigIsComparedWithoutItsValues(t *testing.T) {
 		t.Fatalf("another value: %v, %v", other, proxied)
 	}
 	t.Setenv("WRM_TRUSTED_PROXIES", "10.9.8.7")
+	t.Setenv("WRM_TURN_PUBLIC_IP", "10.9.8.1") // every node has its own
 	if same := read(); same.differs(proxied) != nil {
 		t.Fatalf("the same value: %v", same.differs(proxied))
 	}
@@ -345,36 +346,63 @@ func TestV1457OldHeartbeatIsNoLeader(t *testing.T) {
 	}
 }
 
-// A paused process keeps its connection, so the database must end it: otherwise nobody can sign in
-// for as long as the pause lasts.
-func TestV1457FrozenLeaderIsReplaced(t *testing.T) {
+// v1457Start starts a node on the test database without its loops.
+func v1457Start(t *testing.T, name string) (*clusterState, error) {
+	t.Helper()
 	if testPG.base == "" {
 		t.Skip("nodes need PostgreSQL")
 	}
+	c, err := newClusterState(databaseURL(), name, "127.0.0.1:1", "127.0.0.1:1")
+	if err == nil {
+		err = c.prepare(0)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { close(c.stop); c.inst.close(); db.Exec(`DELETE FROM cluster_nodes`) })
+	if err = c.join(); err != nil {
+		c.inst.close() // the process ends here
+	}
+	return c, err
+}
+
+func TestV1457NodeWithAnotherKeyIsRefused(t *testing.T) {
+	if _, err := v1457Start(t, "first"); err != nil {
+		t.Fatal(err)
+	}
+	was := encryptionKey
+	t.Cleanup(func() { encryptionKey = was })
+	encryptionKey = []byte("another key of thirty-two bytes!")
+	if _, err := v1457Start(t, "second"); err == nil || !strings.Contains(err.Error(), "encryption key") || !strings.Contains(err.Error(), "first") {
+		t.Errorf("a node with another key: %v", err)
+	}
+	encryptionKey = was
+	// After a change of the key only entries of nodes that do not run are left.
+	db.Exec(`UPDATE cluster_nodes SET mac='old', stopped=1`)
+	if _, err := v1457Start(t, "third"); err != nil {
+		t.Errorf("an old entry stops a new node: %v", err)
+	}
+}
+
+// A paused process keeps its connection, so the database must end it: otherwise nobody can sign in
+// for as long as the pause lasts.
+func TestV1457FrozenLeaderIsReplaced(t *testing.T) {
 	was := clusterLetGo
 	clusterLetGo = `set_config('idle_session_timeout', '300ms', false)`
-	t.Cleanup(func() { clusterLetGo = was; db.Exec(`DELETE FROM cluster_nodes`) })
-	start := func(name string) *clusterState {
-		c, err := newClusterState(databaseURL(), name, "127.0.0.1:1", "127.0.0.1:1")
-		if err == nil {
-			err = c.prepare(0)
-		}
-		if err == nil {
-			err = c.join()
-		}
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { close(c.stop); c.inst.close() })
-		return c
+	t.Cleanup(func() { clusterLetGo = was })
+	frozen, err := v1457Start(t, "frozen")
+	if err != nil {
+		t.Fatal(err)
 	}
-	frozen := start("frozen")
 	frozen.beat()
 	if !frozen.leads() {
 		t.Fatal("the only node does not lead")
 	}
 	clusterLetGo = was
-	next := start("next")
+	next, err := v1457Start(t, "next")
+	if err != nil {
+		t.Fatal(err)
+	}
 	waitUntil(t, "another node to lead", func() bool { next.beat(); return next.leads() })
 	frozen.beat() // it goes on, on a new connection
 	if frozen.leads() || !next.leads() {
