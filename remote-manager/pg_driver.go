@@ -7,9 +7,11 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"net"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -29,29 +31,85 @@ import (
 //   - An error undoes one statement, not the transaction (a savepoint around each).
 //   - A query inside the loop over another query's rows works, also in a transaction: rows are
 //     read into memory. Outside a transaction no connection is held while the caller works on
-//     the rows (up to pgBufferLimit), so nested queries cannot use up the pool.
+//     the rows (up to pgBufferLimit). Larger results are read as the caller goes on, but never
+//     on more than half of the connections, so nested queries always find one.
 //   - Error texts name the same things: "UNIQUE constraint failed: users.username".
+//   - A schema change that changes nothing (the column is there already) locks nothing.
+//
+// What a file does not know is a server that stops answering. A statement ends with an error
+// when the server is silent for pgStatementLimit (pgWatch), and so does the wait for a free
+// connection. Every such error begins with pgConnectionFailed; the API answers it with 503.
 
 const (
 	pgLockWait       = 10 * time.Second
 	pgBufferLimit    = 8 << 20
 	pgStatementCache = 400
+
+	pgStatementLimit = time.Minute
+	pgLongLimit      = 15 * time.Minute // schema changes and work marked with pgLong
 )
 
 // pgDB is the connector of one PostgreSQL database.
 type pgDB struct {
-	pool   *pgxpool.Pool
-	writer chan struct{} // one writer of this process at a time, so waiting writers hold no connection
+	pool    *pgxpool.Pool
+	writer  chan struct{} // one writer of this process at a time, so waiting writers hold no connection
+	streams chan struct{} // results that hold a connection while the caller reads them
+	wait    time.Duration // for a connection
+	limit   time.Duration // for an answer of the server
 
-	mu     sync.Mutex
-	hasID  map[string]bool // tables with a generated id; nil: not read yet
-	schema []string        // the statements that made the schema, in SQLite's form (exportToSQLite)
-	seen   map[string]bool
-	closed sync.Once
+	mu        sync.Mutex
+	hasID     map[string]bool // tables with a generated id; nil: not read yet
+	schema    []string        // the statements that made the schema, in SQLite's form (exportToSQLite)
+	seen      map[string]bool
+	schemaErr error // the first schema change that could not be made (schemaFailure)
+	closed    sync.Once
 }
 
 func newPGDB(pool *pgxpool.Pool) *pgDB {
-	return &pgDB{pool: pool, writer: make(chan struct{}, 1)}
+	c := pool.Config()
+	// A free connection is there at once and a new one within the limit for each server of the
+	// address; only then has something used up the pool.
+	wait := max(10*time.Second, time.Duration(1+len(c.ConnConfig.Fallbacks))*c.ConnConfig.ConnectTimeout+2*time.Second)
+	return &pgDB{pool: pool, writer: make(chan struct{}, 1), streams: make(chan struct{}, max(c.MaxConns/2, 1)), wait: wait, limit: pgStatementLimit}
+}
+
+type pgLongKey struct{}
+
+// pgLong marks work whose single statements may take longer than pgStatementLimit: moving,
+// exporting and cleaning up the database.
+func pgLong(ctx context.Context) context.Context { return context.WithValue(ctx, pgLongKey{}, true) }
+
+// pgWatch is the context of one statement. It ends when the server was silent for too long, for
+// example because the network drops its packets without a word. Without it the statement would
+// never end, and a write would keep all others waiting.
+type pgWatch struct {
+	context.Context
+	caller context.Context
+	cancel context.CancelFunc
+	timer  *time.Timer
+	limit  time.Duration
+	silent atomic.Bool
+}
+
+func (d *pgDB) watch(ctx context.Context, kind pgStmtKind) *pgWatch {
+	w := &pgWatch{caller: ctx, limit: d.limit}
+	if long, _ := ctx.Value(pgLongKey{}).(bool); long || kind == pgDDL {
+		w.limit = max(d.limit, pgLongLimit)
+	}
+	w.Context, w.cancel = context.WithCancel(ctx)
+	w.timer = time.AfterFunc(w.limit, func() { w.silent.Store(true); w.cancel() })
+	return w
+}
+
+func (w *pgWatch) heard() { w.timer.Reset(w.limit) } // the server sent something, or is asked for more
+func (w *pgWatch) pause() { w.timer.Stop() }         // the caller works on the rows
+func (w *pgWatch) stop()  { w.timer.Stop(); w.cancel() }
+
+func (w *pgWatch) err(err error) error {
+	if err != nil && w.silent.Load() && w.caller.Err() == nil {
+		return fmt.Errorf("%s: no answer within %s: %w", pgConnectionFailed, w.limit, err)
+	}
+	return pgError(err)
 }
 
 // recordSchema keeps the CREATE and ADD COLUMN statements of this process.
@@ -105,17 +163,23 @@ func (d *pgDB) Close() error {
 
 // pgPhys is one connection to the server, taken from the pool.
 type pgPhys struct {
+	d      *pgDB
 	pooled *pgxpool.Conn
 	conn   *pgconn.PgConn
 	stmts  map[string]*pgconn.StatementDescription
 }
 
 func (d *pgDB) acquire(ctx context.Context) (*pgPhys, error) {
-	c, err := d.pool.Acquire(ctx)
+	wait, cancel := context.WithTimeout(ctx, d.wait)
+	defer cancel()
+	c, err := d.pool.Acquire(wait)
+	if err != nil && wait.Err() != nil && ctx.Err() == nil {
+		return nil, fmt.Errorf("%s: no free connection within %s (%d of %d in use)", pgConnectionFailed, d.wait, d.pool.Stat().AcquiredConns(), d.pool.Config().MaxConns)
+	}
 	if err != nil {
 		return nil, pgError(err)
 	}
-	p := &pgPhys{pooled: c, conn: c.Conn().PgConn()}
+	p := &pgPhys{d: d, pooled: c, conn: c.Conn().PgConn()}
 	data := p.conn.CustomData()
 	if p.stmts, _ = data["wrm"].(map[string]*pgconn.StatementDescription); p.stmts == nil {
 		p.stmts = map[string]*pgconn.StatementDescription{}
@@ -129,6 +193,12 @@ func (p *pgPhys) release() { p.pooled.Release() } // closes it when it is broken
 func (p *pgPhys) simple(ctx context.Context, q string) error {
 	_, err := p.conn.Exec(ctx, q).ReadAll()
 	return err
+}
+
+func (p *pgPhys) simpleWithin(limit time.Duration, q string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), limit)
+	defer cancel()
+	return p.simple(ctx, q)
 }
 
 func (p *pgPhys) prepare(ctx context.Context, q string) (*pgconn.StatementDescription, error) {
@@ -245,13 +315,16 @@ func (s *pgSession) BeginTx(ctx context.Context, opts driver.TxOptions) (driver.
 		if tx.p, err = s.d.acquire(ctx); err != nil {
 			break
 		}
-		if err = tx.p.simple(ctx, begin); err == nil {
+		w := s.d.watch(ctx, pgRead)
+		err = w.err(tx.p.simple(w, begin))
+		w.stop()
+		if err == nil {
 			s.tx = tx
 			return tx, nil
 		}
 		gone := tx.p.conn.IsClosed()
 		if !gone {
-			tx.p.simple(context.Background(), `ROLLBACK`)
+			tx.p.simpleWithin(10*time.Second, `ROLLBACK`)
 		}
 		tx.p.release()
 		if !gone || ctx.Err() != nil {
@@ -269,20 +342,24 @@ func (t *pgTx) finish(q string) error {
 		return errors.New("the transaction is already finished")
 	}
 	t.s.tx = nil
-	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-	defer cancel()
-	err := t.p.simple(ctx, q)
+	w := t.s.d.watch(context.Background(), pgWrite)
+	err := w.err(t.p.simple(w, q))
+	w.stop()
 	t.p.release()
 	if !t.readOnly {
 		t.s.d.unlockWriter()
 	}
-	return pgError(err)
+	return err
 }
 
 func (t *pgTx) Commit() error {
+	if t.p.conn.IsClosed() {
+		t.finish(`ROLLBACK`)
+		return errors.New(pgConnectionFailed + ": the transaction was undone")
+	}
 	if t.p.conn.TxStatus() != 'T' {
 		t.finish(`ROLLBACK`)
-		return errors.New("the transaction was undone because its connection or one of its statements failed")
+		return errors.New("the transaction was undone because one of its statements failed")
 	}
 	return t.finish(`COMMIT`)
 }
@@ -381,6 +458,11 @@ func (s *pgSession) runOne(ctx context.Context, st pgStatement, args []driver.Na
 		}
 		return &pgRows{}, s.tx.Rollback()
 	}
+	if st.kind == pgDDL {
+		if done, err := s.unchanged(ctx, st); done || err != nil {
+			return &pgRows{}, err
+		}
+	}
 	if s.tx != nil {
 		return s.d.runInTx(ctx, s.tx.p, st, args)
 	}
@@ -391,7 +473,59 @@ func (s *pgSession) runOne(ctx context.Context, st pgStatement, args []driver.Na
 		return nil, err
 	}
 	defer s.d.unlockWriter()
-	return s.d.write(ctx, st, args)
+	rows, err := s.d.write(ctx, st, args)
+	if st.kind == pgDDL {
+		s.d.noteSchemaError(st, err)
+	}
+	return rows, err
+}
+
+// ─── schema changes ──────────────────────────────────
+//
+// WRM runs the statements of its whole schema at every start and for some commands, and nearly
+// all of them change nothing. PostgreSQL finds that out only after it has locked the table:
+// ADD COLUMN waits for everybody who reads it, such as a backup or pg_dump, and everybody else
+// waits behind it. So the driver looks first.
+
+// unchanged reports whether a schema change has nothing to do. An existing column is an error,
+// as with SQLite.
+func (s *pgSession) unchanged(ctx context.Context, st pgStatement) (bool, error) {
+	if st.creates == "" {
+		return false, nil
+	}
+	look := pgStatement{kind: pgRead, sql: `SELECT COUNT(*) FROM pg_class WHERE relnamespace = current_schema()::regnamespace AND relname::text = $1`}
+	args := []driver.Value{st.creates}
+	if st.addsColumn != "" {
+		look.sql = `SELECT COUNT(*) FROM pg_class c JOIN pg_attribute a ON a.attrelid = c.oid
+			WHERE c.relnamespace = current_schema()::regnamespace AND c.relname::text = $1 AND a.attname::text = $2 AND NOT a.attisdropped`
+		args = append(args, st.addsColumn)
+	}
+	rows, err := s.runOne(ctx, look, namedValues(args), true)
+	if err != nil {
+		return false, err
+	}
+	there := len(rows.rows) == 1 && rows.rows[0][0] != int64(0)
+	if there && st.addsColumn != "" {
+		return false, errors.New("duplicate column name: " + st.addsColumn)
+	}
+	return there, nil
+}
+
+// noteSchemaError remembers a schema change that failed for a reason that passes: most of
+// initDB only logs errors, or not even that, and WRM must not run without a column it needs.
+func (d *pgDB) noteSchemaError(st pgStatement, err error) {
+	var e *pgconn.PgError
+	if err == nil || errors.As(err, &e) && (e.Code == "42P01" || e.Code == "42701") { // no such table yet, duplicate column
+		return
+	}
+	if text := pgError(err).Error(); st.addsColumn == "" && !strings.Contains(text, "database is locked") && !strings.Contains(text, pgConnectionFailed) {
+		return
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.schemaErr == nil {
+		d.schemaErr = fmt.Errorf("%s: %w", truncateStr(st.sql, 200), pgError(err))
+	}
 }
 
 // ─── running a statement ─────────────────────────────
@@ -403,13 +537,16 @@ func (d *pgDB) read(ctx context.Context, st pgStatement, args []driver.NamedValu
 		if err != nil {
 			return nil, err
 		}
-		rows, err := p.query(ctx, st, args, stream)
+		w := d.watch(ctx, st.kind)
+		rows, err := p.query(w, st, args, stream)
+		if err == nil && rows.rest != nil {
+			w.pause()
+			rows.watch, rows.done = w, func() { w.stop(); <-d.streams; p.release() }
+			return rows, nil
+		}
+		w.stop()
 		if err == nil {
-			if rows.rest == nil {
-				p.release()
-			} else {
-				rows.done = p.release
-			}
+			p.release()
 			return rows, nil
 		}
 		again := p.conn.IsClosed()
@@ -419,12 +556,12 @@ func (d *pgDB) read(ctx context.Context, st pgStatement, args []driver.NamedValu
 		}
 		p.release()
 		if !again || try > 0 || ctx.Err() != nil {
-			return nil, err
+			return nil, w.err(err)
 		}
 	}
 }
 
-func (p *pgPhys) query(ctx context.Context, st pgStatement, args []driver.NamedValue, stream bool) (*pgRows, error) {
+func (p *pgPhys) query(ctx *pgWatch, st pgStatement, args []driver.NamedValue, stream bool) (*pgRows, error) {
 	sd, err := p.prepare(ctx, st.sql)
 	if err != nil {
 		return nil, err
@@ -437,6 +574,7 @@ func (p *pgPhys) query(ctx context.Context, st pgStatement, args []driver.NamedV
 	rr := p.conn.ExecPrepared(ctx, sd.Name, vals, formats, rows.formats)
 	size := 0
 	for rr.NextRow() {
+		ctx.heard()
 		row, n, err := rows.decode(rr.Values())
 		if err != nil {
 			rr.Close()
@@ -444,8 +582,12 @@ func (p *pgPhys) query(ctx context.Context, st pgStatement, args []driver.NamedV
 		}
 		rows.rows = append(rows.rows, row)
 		if size += n; stream && size > pgBufferLimit {
-			rows.rest = rr
-			return rows, nil
+			select {
+			case p.d.streams <- struct{}{}:
+				rows.rest = rr
+				return rows, nil
+			default: // enough connections are held already: this result goes into memory
+			}
 		}
 	}
 	tag, err := rr.Close()
@@ -461,7 +603,9 @@ func (d *pgDB) write(ctx context.Context, st pgStatement, args []driver.NamedVal
 		if err != nil {
 			return nil, err
 		}
-		rows, sent, err := d.batch(ctx, p, st, args, []string{pgTakeWriteLock}, nil)
+		w := d.watch(ctx, st.kind)
+		rows, sent, err := d.batch(w, p, st, args, []string{pgTakeWriteLock}, nil)
+		w.stop()
 		if err == nil {
 			p.release()
 			return rows, nil
@@ -473,42 +617,47 @@ func (d *pgDB) write(ctx context.Context, st pgStatement, args []driver.NamedVal
 		}
 		p.release()
 		if !again || try > 0 || ctx.Err() != nil {
-			return nil, err
+			return nil, w.err(err)
 		}
 	}
 }
 
 func (d *pgDB) runInTx(ctx context.Context, p *pgPhys, st pgStatement, args []driver.NamedValue) (*pgRows, error) {
+	w := d.watch(ctx, st.kind)
+	defer w.stop()
 	for try := 0; ; try++ {
 		var before []string
-		if _, err := d.target(ctx, p, st); err != nil {
-			return nil, err
+		if _, err := d.target(w, p, st); err != nil {
+			return nil, w.err(err)
 		}
+		saved := false // the savepoint is set already, or travels with the statement
 		if q := d.text(st); st.kind == pgDDL || p.stmts[q] != nil {
 			before = []string{`SAVEPOINT wrm`}
-		} else if err := p.simple(ctx, `SAVEPOINT wrm`); err != nil {
-			return nil, err
+		} else if err := p.simple(w, `SAVEPOINT wrm`); err != nil {
+			return nil, w.err(err)
+		} else {
+			saved = true
 		}
-		rows, _, err := d.batch(ctx, p, st, args, before, []string{`RELEASE SAVEPOINT wrm`})
+		rows, sent, err := d.batch(w, p, st, args, before, []string{`RELEASE SAVEPOINT wrm`})
 		if err == nil {
 			return rows, nil
 		}
-		if p.conn.IsClosed() {
-			return nil, err
+		if p.conn.IsClosed() || !sent && !saved { // nothing was sent, so there is nothing to undo
+			return nil, w.err(err)
 		}
-		if uerr := p.simple(ctx, `ROLLBACK TO SAVEPOINT wrm; RELEASE SAVEPOINT wrm`); uerr != nil {
-			return nil, errors.Join(err, uerr)
+		if uerr := p.simple(w, `ROLLBACK TO SAVEPOINT wrm; RELEASE SAVEPOINT wrm`); uerr != nil {
+			return nil, w.err(errors.Join(err, uerr))
 		}
 		if try > 0 || !p.stale(err) {
 			return nil, err
 		}
-		p.forget(ctx)
+		p.forget(w)
 	}
 }
 
 // target reads which tables have a generated id when an INSERT needs to know.
 func (d *pgDB) target(ctx context.Context, p *pgPhys, st pgStatement) (bool, error) {
-	if st.insertTable == "" {
+	if st.insertTable == "" && st.explicitID == "" {
 		return false, nil
 	}
 	d.mu.Lock()
@@ -535,6 +684,19 @@ func (d *pgDB) wantsID(st pgStatement) bool {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	return st.insertTable != "" && d.hasID[st.insertTable]
+}
+
+// continueID is the statement after an INSERT that gave the id itself: the next generated id must
+// be higher, as with SQLite. "" when there is nothing to do.
+func (d *pgDB) continueID(st pgStatement) string {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if st.explicitID == "" || !d.hasID[st.explicitID] {
+		return ""
+	}
+	t := quoteIdent(st.explicitID)
+	return `SELECT setval(seq, top) FROM (SELECT pg_get_serial_sequence('` + strings.ReplaceAll(t, `'`, `''`) + `', 'id')::regclass AS seq, (SELECT MAX(id) FROM ` + t + `) AS top) AS x
+		WHERE top > COALESCE(pg_sequence_last_value(seq), 0)`
 }
 
 func (d *pgDB) text(st pgStatement) string {
@@ -573,6 +735,9 @@ func (d *pgDB) batch(ctx context.Context, p *pgPhys, st pgStatement, args []driv
 		rows = newPGRows(sd)
 		rows.lastID = d.wantsID(st)
 		b.ExecPrepared(sd.Name, vals, formats, rows.formats)
+	}
+	if x := d.continueID(st); x != "" {
+		after = append([]string{x}, after...)
 	}
 	for _, x := range after {
 		b.ExecParams(x, nil, nil, nil, nil)
@@ -699,6 +864,7 @@ type pgRows struct {
 	affected int64
 	lastID   bool                 // the only column is the id of an INSERT, not asked for by the caller
 	rest     *pgconn.ResultReader // more rows are still on the connection
+	watch    *pgWatch
 	done     func()
 }
 
@@ -762,7 +928,10 @@ func (r *pgRows) Next(dest []driver.Value) error {
 	if r.rest == nil {
 		return io.EOF
 	}
-	if r.rest.NextRow() {
+	r.watch.heard()
+	more := r.rest.NextRow()
+	r.watch.pause()
+	if more {
 		row, _, err := r.decode(r.rest.Values())
 		copy(dest, row)
 		return err
@@ -777,12 +946,12 @@ func (r *pgRows) Close() error {
 	if r.rest == nil {
 		return nil
 	}
+	r.watch.heard()
 	_, err := r.rest.Close()
+	err = r.watch.err(err)
 	r.rest = nil
-	if r.done != nil {
-		r.done()
-	}
-	return pgError(err)
+	r.done()
+	return err
 }
 
 // ─── errors ──────────────────────────────────────────
@@ -807,11 +976,10 @@ func pgError(err error) error {
 	if err == nil || errors.As(err, &known) {
 		return err
 	}
-	var conn *pgconn.ConnectError
 	if strings.HasPrefix(err.Error(), pgConnectionFailed) {
 		return err
 	}
-	if errors.As(err, &conn) {
+	if pgLost(err) {
 		return fmt.Errorf("%s: %w", pgConnectionFailed, err)
 	}
 	if !errors.As(err, &e) {
@@ -843,6 +1011,28 @@ func pgError(err error) error {
 		msg = e.Message
 	}
 	return &pgFailure{msg, e}
+}
+
+// pgLost tells the errors of the connection from those of a statement. A context that the caller
+// ended is neither.
+func pgLost(err error) bool {
+	var conn *pgconn.ConnectError
+	if errors.As(err, &conn) {
+		return true
+	}
+	var e *pgconn.PgError
+	if errors.As(err, &e) {
+		switch e.Code {
+		case "57P01", "57P02", "57P03", "57P05", "25P03", "53300": // shut down, crashed, starting, ended for idling, too many connections
+			return true
+		}
+		return strings.HasPrefix(e.Code, "08")
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return false
+	}
+	var n net.Error
+	return errors.Is(err, pgconn.ErrConnClosed) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, net.ErrClosed) || errors.As(err, &n)
 }
 
 // pgKeyColumns names the columns of a conflict, from "Key (user_id, name)=(1, x) already exists.".

@@ -169,6 +169,9 @@ type pgStatement struct {
 	kind        pgStmtKind
 	sql         string
 	insertTable string // INSERT without RETURNING: the table whose id LastInsertId wants
+	explicitID  string // INSERT that lists the column id: the table
+	creates     string // CREATE TABLE or INDEX … IF NOT EXISTS: its name; ADD COLUMN: the table
+	addsColumn  string // ADD COLUMN: the column
 }
 
 type pgTranslation struct {
@@ -298,6 +301,14 @@ func translateStatement(t []sqlTok) ([]pgStatement, error) {
 		}
 		if returning < 0 && len(t) > 2 {
 			st.insertTable = pgIdentName(t[2])
+		}
+		if len(t) > 3 && t[3].op("(") {
+			cols, _ := callArgs(t, 3)
+			for _, c := range cols {
+				if len(c) == 1 && pgIdentName(c[0]) == "id" {
+					st.explicitID = pgIdentName(t[2])
+				}
+			}
 		}
 	}
 	st.sql = joinTokens(t)
@@ -469,6 +480,7 @@ func translateExpressions(t []sqlTok) ([]sqlTok, error) {
 			t[i].text = "$" + strconv.Itoa(n)
 		}
 	}
+	unnamed := 0
 	for i := 0; i < len(t); i++ {
 		x := t[i]
 		next := func(k int) sqlTok {
@@ -512,6 +524,12 @@ func translateExpressions(t []sqlTok) ([]sqlTok, error) {
 				end := operandEnd(t, i+2)
 				t = splice(t, i+2, end, noCase(t[i+2:end]))
 			}
+		case x.is("FROM", "JOIN") && next(1).op("(") && next(2).is("SELECT", "VALUES", "WITH"):
+			// PostgreSQL 14 and 15 want a name for a subquery.
+			if end := closing(t, i+1); end > 0 && (end+1 == len(t) || !isSubqueryName(t[end+1])) {
+				unnamed++
+				t = splice(t, end+1, end+1, sqlTok{tokRaw, "AS wrm_sub" + strconv.Itoa(unnamed)})
+			}
 		case x.is("sqlite_master"):
 			t[i] = sqlTok{tokRaw, pgMasterSQL}
 		case x.kind == tokWord && next(1).op("("):
@@ -522,6 +540,12 @@ func translateExpressions(t []sqlTok) ([]sqlTok, error) {
 		}
 	}
 	return t, nil
+}
+
+// isSubqueryName: the token after a subquery in FROM gives it a name.
+func isSubqueryName(t sqlTok) bool {
+	return t.kind == tokQuoted || t.kind == tokWord && !t.is("WHERE", "GROUP", "HAVING", "WINDOW", "ORDER", "LIMIT", "OFFSET", "UNION", "INTERSECT", "EXCEPT",
+		"JOIN", "INNER", "LEFT", "RIGHT", "FULL", "CROSS", "NATURAL", "ON", "USING", "RETURNING")
 }
 
 func translateCall(t []sqlTok, i int) ([]sqlTok, error) {
@@ -612,6 +636,12 @@ const pgTableInfoSQL = `SELECT a.attnum - 1 AS cid, a.attname::text AS name, for
 
 func translateDDL(t []sqlTok) ([]pgStatement, error) {
 	ddl := func(t []sqlTok) []pgStatement { return []pgStatement{{kind: pgDDL, sql: joinTokens(t)}} }
+	made := "" // the name in CREATE … IF NOT EXISTS name
+	for i := 2; t[0].is("CREATE") && i+2 < len(t) && !t[i].op("("); i++ {
+		if t[i].is("NOT") && t[i+1].is("EXISTS") {
+			made = pgIdentName(t[i+2])
+		}
+	}
 	at := 1
 	if len(t) > at && t[at].is("TEMP", "TEMPORARY") {
 		at++
@@ -640,7 +670,11 @@ func translateDDL(t []sqlTok) ([]pgStatement, error) {
 			i += 3
 		}
 		if i+1 < len(t) && t[i+1].op("(") {
-			return translateCreateTable(t, i)
+			out, err := translateCreateTable(t, i)
+			if err == nil && at == 1 { // a TEMP table hides one with the same name
+				out[0].creates = made
+			}
+			return out, err
 		}
 	}
 	if t[0].is("ALTER") && t[1].is("TABLE") {
@@ -654,13 +688,17 @@ func translateDDL(t []sqlTok) ([]pgStatement, error) {
 				if err != nil || nocase {
 					return nil, fmt.Errorf("unsupported column definition: %s", joinTokens(t[from:]))
 				}
-				return ddl(append(t[:from:from], def...)), nil
+				out := ddl(append(t[:from:from], def...))
+				out[0].creates, out[0].addsColumn = pgIdentName(t[2]), pgIdentName(t[from])
+				return out, nil
 			}
 		}
 		return ddl(t), nil
 	}
 	t, err := translateExpressions(t)
-	return ddl(t), err
+	out := ddl(t)
+	out[0].creates = made
+	return out, err
 }
 
 var sqlColumnConstraint = map[string]bool{"not": true, "null": true, "default": true, "primary": true, "unique": true, "check": true,
@@ -696,7 +734,7 @@ func translateCreateTable(t []sqlTok, name int) ([]pgStatement, error) {
 		out = append(out, def...)
 		if nocase {
 			col := pgIdentName(item[0])
-			indexes = append(indexes, pgStatement{kind: pgDDL, sql: `CREATE UNIQUE INDEX IF NOT EXISTS ` + quoteIdent("ux_"+table+"_"+col+"_nocase") +
+			indexes = append(indexes, pgStatement{kind: pgDDL, creates: "ux_" + table + "_" + col + "_nocase", sql: `CREATE UNIQUE INDEX IF NOT EXISTS ` + quoteIdent("ux_"+table+"_"+col+"_nocase") +
 				` ON ` + quoteIdent(table) + ` (` + noCase([]sqlTok{{tokQuoted, quoteIdent(col)}}).text + `)`})
 		}
 	}
