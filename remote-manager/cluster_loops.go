@@ -41,6 +41,9 @@ func workHolder() string {
 	return ""
 }
 
+// clusterStopping: how long a node may take to stop after it told the others.
+const clusterStopping = 15 * time.Second
+
 // heldElsewhere tells whether another node that runs has the claim. The claim of a process that is
 // gone counts for nothing.
 func heldElsewhere(holder string) bool {
@@ -49,9 +52,9 @@ func heldElsewhere(holder string) bool {
 		return false
 	}
 	name, boot, _ := strings.Cut(holder, "/")
-	runs := func() bool {
+	runs := func() bool { // also in the seconds in which it stops
 		n, ok := c.node(name)
-		return ok && n.Boot == boot && n.alive()
+		return ok && n.Boot == boot && (n.alive() || n.Stopped && n.Age < int64(clusterStopping/time.Second))
 	}
 	if runs() {
 		return true
@@ -75,7 +78,12 @@ func holdWork(name string) (release func(), ok bool) {
 	if heldElsewhere(old) || !claimed(`INSERT INTO app_settings (key, value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE app_settings.value=?`, key, me, old) {
 		return nil, false
 	}
-	return func() { db.Exec(`UPDATE app_settings SET value='' WHERE key=? AND value=?`, key, me) }, true
+	return func() {
+		keepWrite("the end of the work "+name, func() error { // else nobody could do it again while this process runs
+			_, err := db.Exec(`UPDATE app_settings SET value='' WHERE key=? AND value=?`, key, me)
+			return err
+		})
+	}, true
 }
 
 // changeInternal changes a value WRM keeps for itself in one step, also when several nodes change

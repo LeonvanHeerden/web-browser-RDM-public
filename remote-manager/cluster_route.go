@@ -28,6 +28,7 @@ type nodeRequest struct {
 	Remote string `json:"remote"`
 	HTTPS  bool   `json:"https"`
 	App    int    `json:"app,omitempty"` // it is for the origin of this addon app instance
+	Moved  string `json:"moved"`         // what nodeMovedHeader must say; nothing behind the other node knows it
 }
 
 // handedOn: another node sent this request here.
@@ -77,6 +78,11 @@ var clusterLeaderPaths = []string{
 	"/api/admin/backups", backupReportPath, "/api/admin/file-storage", "/api/admin/siem", "/api/admin/ldap", "/api/admin/mail",
 }
 
+// clusterOwnPaths never go to the owner of a share: the account and the password of who asks, whose
+// wrong attempts are counted at one node, and AI sessions, which belong to who started them, also on
+// a shared connection.
+var clusterOwnPaths = []string{"/api/auth/", "/api/me/", "/api/admin/", "/api/ai/"}
+
 // clusterAnyPaths need no state of a user.
 var clusterAnyPaths = []string{"/static/", "/healthz", "/api/health", "/api/version", "/favicon.ico", "/manifest.webmanifest", "/sw.js", "/.well-known/"}
 
@@ -98,7 +104,7 @@ func clusterOwner(r *http.Request) (user int, where ownerKind, err error) {
 	case clusterPathIn(p, clusterLeaderPaths):
 		return 0, ownerLeader, nil
 	}
-	if !strings.HasPrefix(p, "/api/ai/") { // an AI session belongs to who started it, also on a shared connection
+	if !clusterPathIn(p, clusterOwnPaths) {
 		if owner, found, err := clusterShareOwner(r); err != nil || found {
 			return owner, ownerUser, err
 		}
@@ -110,6 +116,9 @@ func clusterOwner(r *http.Request) (user int, where ownerKind, err error) {
 			}
 			if user == clusterSignedIn {
 				break
+			}
+			if user == clusterNoWork {
+				return 0, ownerNone, nil
 			}
 			return 0, ownerLeader, nil // nobody's: the limits for guessing are at the leader
 		}
@@ -126,6 +135,9 @@ func clusterOwner(r *http.Request) (user int, where ownerKind, err error) {
 
 // clusterSignedIn: the request belongs to the user of its sign-in session after all.
 const clusterSignedIn = -1
+
+// clusterNoWork: the user has no home, so there is nothing the request could be about.
+const clusterNoWork = -2
 
 // clusterOwners find the user of requests that do not carry a sign-in session, or that work on
 // something of another user. 0 = unknown.
@@ -146,7 +158,7 @@ var clusterOwners = map[string]func(r *http.Request) (int, error){
 	},
 	addonPanelPath: func(r *http.Request) (int, error) { // <user>.<session>.<signature>/…
 		id, _, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, addonPanelPath), ".")
-		return clusterUserID(id)
+		return clusterWorkOf(id)
 	},
 	"/api/credentials/": func(r *http.Request) (int, error) { // one change of a password at a time (rotationJobs)
 		id, action, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/api/credentials/"), "/")
@@ -157,7 +169,7 @@ var clusterOwners = map[string]func(r *http.Request) (int, error){
 	},
 	"/gitlab-relay": func(r *http.Request) (int, error) { // the job is <user>-<random>
 		id, _, _ := strings.Cut(r.URL.Query().Get("job"), "-")
-		return clusterUserID(id)
+		return clusterWorkOf(id)
 	},
 }
 
@@ -165,6 +177,20 @@ func clusterOneID(q string, args ...interface{}) (int, error) {
 	var id int
 	err := db.QueryRow(q, args...).Scan(&id)
 	return id, noRow(err)
+}
+
+// clusterWorkOf is the user a request names by number, if the user has a home. Whoever sends the
+// request must not give one to somebody.
+func clusterWorkOf(s string) (int, error) {
+	id, err := clusterUserID(s)
+	if err != nil || id == 0 {
+		return clusterNoWork, err
+	}
+	home, err := cluster.readHome(id)
+	if err != nil || home == "" {
+		return clusterNoWork, err
+	}
+	return id, nil
 }
 
 // clusterUserID is the user a request names by number, if there is one.
@@ -190,6 +216,12 @@ func clusterShareOwner(r *http.Request) (owner int, found bool, err error) {
 		return 0, false, nil
 	}
 	if id, e := strconv.Atoi(name); e == nil && id > 0 {
+		if _, err := lookupSession(r); err != nil { // a number is no secret; only members use it
+			if errors.Is(err, errSessionUnknown) {
+				return 0, false, err
+			}
+			return 0, false, nil
+		}
 		owner, err = clusterOneID(`SELECT owner_id FROM share_links WHERE id=?`, id)
 	} else {
 		owner, err = clusterOneID(`SELECT owner_id FROM share_links WHERE token=?`, name)
@@ -205,7 +237,11 @@ func (c *clusterState) handOn(w http.ResponseWriter, r *http.Request, user int) 
 
 func (c *clusterState) handOver(w http.ResponseWriter, r *http.Request, about nodeRequest) bool {
 	user := about.User
-	about.Remote, about.HTTPS = r.RemoteAddr, r.TLS != nil
+	about.Remote, about.HTTPS, about.Moved = r.RemoteAddr, r.TLS != nil, randomToken(12)
+	if r.Host == "" { // HTTP/1.0; the other node would see its own name instead
+		jsonError(w, "The request names no host", http.StatusBadRequest)
+		return true
+	}
 	for try := 0; ; try++ {
 		node, err := c.nodeFor(user)
 		if err != nil {
@@ -248,13 +284,19 @@ func nodeUnavailable(w http.ResponseWriter, err error) {
 		logLine("find the node for a request: %v", err)
 	}
 	w.Header().Set("Retry-After", "5")
-	jsonError(w, nodeBusyMessage, http.StatusServiceUnavailable)
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusServiceUnavailable)
+	w.Write(jsonMarshal(map[string]string{"error": nodeBusyMessage, "reason": "node"})) // the page says it in its language
 }
 
 // proxy sends the request to node. It returns true, with nothing written, when that node says
 // that the request belongs elsewhere.
 func (c *clusterState) proxy(w http.ResponseWriter, r *http.Request, node string, req nodeRequest) (moved bool) {
 	about, _ := json.Marshal(req)
+	browser := r.Context()
+	ctx, done := c.peers.withLife(browser, node)
+	defer done()
+	r = r.WithContext(ctx)
 	p := &httputil.ReverseProxy{
 		Transport:     c.peers.transport,
 		FlushInterval: -1,
@@ -263,7 +305,7 @@ func (c *clusterState) proxy(w http.ResponseWriter, r *http.Request, node string
 			pr.SetURL(&url.URL{Scheme: "https", Host: clusterHostName(node)})
 			pr.Out.URL.Path, pr.Out.URL.RawPath, pr.Out.URL.RawQuery = pr.In.URL.Path, pr.In.URL.RawPath, pr.In.URL.RawQuery
 			pr.Out.Host = pr.In.Host
-			for _, h := range []string{"Forwarded", "X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto"} {
+			for _, h := range []string{"Forwarded", "X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto", "X-Real-Ip"} {
 				if v, ok := pr.In.Header[h]; ok { // who may set them is decided from the address, at the other node
 					pr.Out.Header[h] = v
 				}
@@ -272,7 +314,7 @@ func (c *clusterState) proxy(w http.ResponseWriter, r *http.Request, node string
 			pr.Out.Header.Set(nodeForHeader, string(about))
 		},
 		ModifyResponse: func(resp *http.Response) error {
-			if resp.StatusCode == http.StatusMisdirectedRequest && resp.Header.Get(nodeMovedHeader) != "" {
+			if resp.StatusCode == http.StatusMisdirectedRequest && resp.Header.Get(nodeMovedHeader) == req.Moved {
 				return errNodeMoved
 			}
 			return nil
@@ -281,10 +323,10 @@ func (c *clusterState) proxy(w http.ResponseWriter, r *http.Request, node string
 			switch {
 			case errors.Is(err, errNodeMoved):
 				moved = true
-			case r.Context().Err() != nil: // the browser went away
+			case browser.Err() != nil: // the browser went away
 				w.WriteHeader(http.StatusBadGateway)
 			default:
-				logLine("hand a request to node %s: %v", node, err)
+				c.logOften(node, "hand a request to node %s: %v", node, err)
 				nodeUnavailable(w, errNoHome)
 			}
 		},
@@ -318,7 +360,7 @@ func (c *clusterState) serveHandedOn(w http.ResponseWriter, r *http.Request, fro
 	}
 	if !here {
 		c.homes.forget(about.User)
-		w.Header().Set(nodeMovedHeader, "1")
+		w.Header().Set(nodeMovedHeader, about.Moved)
 		http.Error(w, "this node does not serve the request any more", http.StatusMisdirectedRequest)
 		return
 	}
@@ -348,6 +390,7 @@ func (c *clusterState) start() (stop func(), err error) {
 		return nil, err
 	}
 	c.claimUserFiles()
+	c.tell(msgNodes, 0, nil) // until they know it, the others would give its users another home
 	c.ended.Add(1)
 	go c.heartbeatLoop()
 	go func() {
@@ -355,7 +398,7 @@ func (c *clusterState) start() (stop func(), err error) {
 		defer t.Stop()
 		for {
 			select {
-			case <-c.stop:
+			case <-c.quiet:
 				return
 			case <-t.C:
 				c.giveBackHomes()

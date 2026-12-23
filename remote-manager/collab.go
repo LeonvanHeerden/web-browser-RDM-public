@@ -1035,7 +1035,11 @@ func (rm *room) endSeat(p *participant, reason string) {
 	rm.mu.Lock()
 	defer rm.mu.Unlock()
 	if rm.parts[p.pid] == p {
-		p.closeWith(map[string]interface{}{"type": "kicked", "message": reason}, 4011, "revoked")
+		if goesOnElsewhere(reason) { // the page connects again and gets the room at the other node
+			p.shutdown(wsCloseElsewhere, reason)
+		} else {
+			p.closeWith(map[string]interface{}{"type": "kicked", "message": reason}, 4011, "revoked")
+		}
 		rm.leaveLocked(p)
 	}
 }

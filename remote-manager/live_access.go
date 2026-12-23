@@ -421,6 +421,7 @@ func liveRecheck() {
 		why, _ := l.refusedIn(round)
 		return why
 	})
+	mdRecheckJobs()
 	tunnelMgr.startWaiting()
 	tunnelMgr.followHomes(time.Now())
 }

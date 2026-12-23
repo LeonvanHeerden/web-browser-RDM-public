@@ -67,6 +67,9 @@ func (h *clusterHomes) touch(user int) {
 	h.Unlock()
 }
 
+// idle: the user sent no request to this node for a while. The caller holds the lock.
+func (h *clusterHomes) idle(user int) bool { return time.Since(h.seen[user]) > clusterHomeIdle }
+
 // errNoHome: no node can serve the user now.
 var errNoHome = errors.New("no WRM node is ready for this user")
 
@@ -85,11 +88,16 @@ func (c *clusterState) homeOr(user int, want string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	if node != "" && !c.usable(node) { // before its users are taken away: it may have come back a moment ago
+		c.lookAgain()
+	}
 	if !c.usable(node) {
 		if want == "" {
 			return "", nil
 		}
-		want = c.preferred(user, want)
+		if want = c.preferred(user, want); !c.usable(want) { // this node stops
+			want = c.choose(user)
+		}
 		if node, err = c.takeHome(user, node, want); err != nil {
 			return "", err
 		}
@@ -104,13 +112,21 @@ func (c *clusterState) homeOr(user int, want string) (string, error) {
 	return node, nil
 }
 
-// usable: this node, or another one that runs.
+// usable: this node, or another one that runs. A node that stops is not, unless it is the only one.
 func (c *clusterState) usable(node string) bool {
 	if node == c.name {
-		return true
+		return !c.leaves()
 	}
 	n, ok := c.node(node)
 	return ok && n.alive()
+}
+
+// leaves: this node stops, and another one can go on.
+func (c *clusterState) leaves() bool {
+	c.mu.RLock()
+	leaving := c.leaving
+	c.mu.RUnlock()
+	return leaving && len(c.others()) > 0
 }
 
 func (c *clusterState) readHome(user int) (string, error) {
@@ -153,7 +169,11 @@ func runsHere(user int) bool {
 // choose picks a running node for a user; the same one as long as the same nodes run.
 func (c *clusterState) choose(user int) string {
 	best, most := c.name, uint32(0)
-	for _, n := range append(c.others(), clusterNode{Name: c.name}) {
+	nodes := c.others()
+	if !c.leaves() {
+		nodes = append(nodes, clusterNode{Name: c.name})
+	}
+	for _, n := range nodes {
 		h := fnv.New32a()
 		fmt.Fprintf(h, "%d/%s", user, n.Name)
 		if v := h.Sum32(); v >= most {
@@ -194,7 +214,7 @@ func (c *clusterState) checkHomes() {
 	}
 	n := endHere(0, func(l liveAccess) string {
 		if lost[l.homeUser()] {
-			return "This WRM node lost its connection for a while; your work goes on at another one"
+			return reasonHomeMoved
 		}
 		return ""
 	})
@@ -221,23 +241,39 @@ func (c *clusterState) giveBackHomes() {
 	var idle []int
 	c.homes.Lock()
 	for id := range c.homes.mine {
-		if !busy[id] && time.Since(c.homes.seen[id]) > clusterHomeIdle && (time.Since(c.homes.known[id].read) > clusterHomeIdle || c.choose(id) != c.name) {
+		if !busy[id] && c.homes.idle(id) && (time.Since(c.homes.known[id].read) > clusterHomeIdle || c.choose(id) != c.name) {
 			idle = append(idle, id)
 		}
 	}
 	c.homes.Unlock()
+	var gone []int
 	for _, id := range idle {
 		if c.preferred(id, "") == c.name { // the user's files are here
 			continue
 		}
 		if _, err := db.Exec(`DELETE FROM cluster_homes WHERE user_id=? AND node=?`, id, c.name); err != nil {
-			return
+			break
 		}
+		c.homes.forget(id)
+		gone = append(gone, id)
+	}
+	if len(gone) == 0 {
+		return
+	}
+	busy = clusterBusyUsers() // something may have been opened since the first look
+	for _, id := range gone {
 		c.homes.Lock()
-		delete(c.homes.known, id)
-		delete(c.homes.mine, id)
-		delete(c.homes.seen, id)
+		stays := busy[id] || !c.homes.idle(id)
+		if !stays {
+			delete(c.homes.mine, id) // else checkHomes ends what is open if another node was faster
+			delete(c.homes.seen, id)
+		}
 		c.homes.Unlock()
+		if stays {
+			if _, err := c.home(id); err != nil {
+				logLine("node %s: keep the home of a user: %v", c.name, err)
+			}
+		}
 	}
 }
 

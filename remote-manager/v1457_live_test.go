@@ -180,6 +180,7 @@ func TestV1457LiveWhereARequestBelongs(t *testing.T) {
 		db.Exec(`DELETE FROM git_sources WHERE id=?`, hook)
 	})
 	id, token := strconv.Itoa(share.ID), share.Token
+	newLiveNodes(t, true).home(owner.userID, "there") // a job of the relay is at the home of its user
 	for _, tc := range []struct {
 		path  string
 		user  int

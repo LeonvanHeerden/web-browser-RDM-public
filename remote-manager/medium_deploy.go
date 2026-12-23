@@ -382,6 +382,23 @@ func mdCancelUserJobs(uid int, why string) int {
 	return everyNode(nodeOrder{Do: orderMediumStop, User: uid, Reason: why})[endedCount]
 }
 
+// mdRecheckJobs stops the jobs of users whose access ended without an event for this WRM.
+func mdRecheckJobs() {
+	mdJobs.Lock()
+	var users []int
+	for id := range mdJobs.active {
+		users = append(users, id)
+	}
+	mdJobs.Unlock()
+	for _, id := range users {
+		if stopped, err := readAccountStopped(id); err == nil && stopped {
+			mdCancelUserJobsHere(id, "the account is disabled")
+		} else if lockdownRefuses(id) {
+			mdCancelUserJobsHere(id, "WRM is in lockdown")
+		}
+	}
+}
+
 func mdCancelUserJobsHere(uid int, why string) int {
 	mdJobs.Lock()
 	var list []*mdJob

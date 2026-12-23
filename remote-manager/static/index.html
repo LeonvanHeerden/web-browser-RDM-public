@@ -5723,6 +5723,9 @@ Object.assign(LANGS.en, {
  "sp_encryption_key_fix_weak": "Whoever copies the database can guess this key and read every stored secret. Stop WRM and run wrm -rotate-encryption-key: it creates a random key file and re-encrypts the stored secrets. Then remove ENCRYPTION_KEY from the environment.",
 "sp_encryption_key_fix_left": "Keep a copy of the plain key offline and remove it from this server; wrm doctor shows where it is.",
  "db_down": "WRM cannot reach its database. Trying again…",
+ "node_down": "The WRM node that serves you does not answer. Another one takes over in less than a minute; trying again…",
+ "node_moves": "Your work moves to another WRM node",
+ "wrm_slow": "WRM takes long to answer. Trying again…",
  "sp_db_tls": "Connection to the PostgreSQL database",
  "sp_db_tls_verified": "encrypted, certificate checked", "sp_db_tls_socket": "Unix socket on this server", "sp_db_tls_unchecked": "certificate not checked", "sp_db_tls_plain": "not encrypted",
  "sp_db_tls_why": "Everything WRM stores passes over this connection. Without a checked certificate, somebody in between can read and change it.",
@@ -5899,6 +5902,9 @@ Object.assign(LANGS.hr, {
  "sp_encryption_key_fix_weak": "Tko kopira bazu može pogoditi ovaj ključ i pročitati sve spremljene tajne. Zaustavi WRM i pokreni wrm -rotate-encryption-key: izradit će datoteku s nasumičnim ključem i ponovno šifrirati spremljene tajne. Zatim ukloni ENCRYPTION_KEY iz okruženja.",
 "sp_encryption_key_fix_left": "Kopiju otvorenog ključa čuvaj izvan mreže i ukloni ga s ovog servera; wrm doctor pokazuje gdje je.",
  "db_down": "WRM ne može doći do svoje baze. Pokušavam ponovno…",
+ "node_down": "WRM čvor koji te poslužuje ne odgovara. Drugi preuzima za manje od minute; pokušavam ponovno…",
+ "node_moves": "Tvoj rad prelazi na drugi WRM čvor",
+ "wrm_slow": "WRM dugo ne odgovara. Pokušavam ponovno…",
  "sp_db_tls": "Veza prema bazi PostgreSQL",
  "sp_db_tls_verified": "šifrirana, certifikat provjeren", "sp_db_tls_socket": "Unix socket na ovom serveru", "sp_db_tls_unchecked": "certifikat se ne provjerava", "sp_db_tls_plain": "nije šifrirana",
  "sp_db_tls_why": "Ovom vezom prolazi sve što WRM sprema. Bez provjerenog certifikata netko između može to čitati i mijenjati.",
@@ -6539,6 +6545,7 @@ Object.assign(LANGS.en, {
  "rl_guide": "What to do now",
  "rl_csv": "Rotation list (CSV)",
  "ld_e_sessions_ended": "Sign-in sessions",
+ "ld_e_nodes_not_reached": "WRM nodes that did not answer; they end what they have as soon as they do, or by themselves within about two minutes",
  "ld_e_terminals_ended": "Terminals",
  "ld_e_rooms_left": "Shared sessions left",
  "ld_e_tunnels_stopped": "Tunnels",
@@ -6794,6 +6801,7 @@ Object.assign(LANGS.hr, {
  "rl_guide": "Što sad napraviti",
  "rl_csv": "Popis za rotaciju (CSV)",
  "ld_e_sessions_ended": "Sesije prijave",
+ "ld_e_nodes_not_reached": "WRM čvorovi koji nisu odgovorili; završit će to što imaju čim odgovore, ili sami za oko dvije minute",
  "ld_e_terminals_ended": "Terminali",
  "ld_e_rooms_left": "Napuštene zajedničke sesije",
  "ld_e_tunnels_stopped": "Tuneli",
@@ -8755,15 +8763,21 @@ function onSignedIn(me) {
 
 async function checkAuth() {
   if (authLinkFromURL()) { showAuthScreen(); return; } // a reset or invitation link from a mail
+  const again = why => {
+    showToast('⚠ ' + t(why), 'error');
+    setTimeout(() => { if (!currentUser) checkAuth(); }, 4000);
+  };
   try {
-    const res = await fetch('/api/auth/me');
+    const res = await fetch('/api/auth/me', {signal: AbortSignal.timeout(20000)});
     if (res.ok) { onSignedIn(await res.json()); return; }
-    if (res.status === 503) { // the database is away for a moment; the sign-in is still valid
-      showToast('⚠ ' + t('db_down'), 'error');
-      setTimeout(() => { if (!currentUser) checkAuth(); }, 4000);
+    if (res.status === 503) { // the database or the user's node is away for a moment; the sign-in is still valid
+      const d = await res.json().catch(() => ({}));
+      again(d.reason === 'node' ? 'node_down' : 'db_down');
       return;
     }
-  } catch(_) {}
+  } catch(e) {
+    if (e && e.name === 'TimeoutError') { again('wrm_slow'); return; }
+  }
   showAuthScreen();
 }
 
@@ -12446,7 +12460,7 @@ async function cliResetDecide(id, action, user) {
 }
 
 function endedList(ended) {
-  const order = ['sessions_ended', 'terminals_ended', 'rooms_left', 'tunnels_stopped', 'transfers_ended', 'apps_closed', 'shares_paused', 'ai_sessions_ended', 'ai_connections_ended', 'ai_connections_revoked', 'medium_jobs_stopped'];
+  const order = ['sessions_ended', 'terminals_ended', 'rooms_left', 'tunnels_stopped', 'transfers_ended', 'apps_closed', 'shares_paused', 'ai_sessions_ended', 'ai_connections_ended', 'ai_connections_revoked', 'medium_jobs_stopped', 'nodes_not_reached'];
   const rows = Object.keys(ended || {}).filter(k => k !== 'disabled').sort((a, b) => order.indexOf(a) - order.indexOf(b)).map(k => `<li>${esc(t('ld_e_' + k))}: <b>${Number(ended[k]) || 0}</b></li>`).join('');
   return rows ? `<ul style="margin:6px 0 0 18px;">${rows}</ul>` : '';
 }
@@ -17915,6 +17929,8 @@ function handleTermClose(wo, ws, ev) {
     reason = ev.reason || wo.lastError || t('access_revoked');
   } else if (ev.code === 4002) {
     reason = t('ssh_lost'); auto = true;
+  } else if (ev.code === 1012) { // this WRM node stops, or another one has the user now
+    reason = t('node_moves'); auto = true;
   } else {
     reason = t('connection_lost') + (ev.code ? ' (' + ev.code + ')' : '');
     auto = !!wo.everConnected;

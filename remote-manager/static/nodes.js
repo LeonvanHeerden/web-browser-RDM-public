@@ -16,13 +16,14 @@
     nd_no_leader: 'No node leads now. Another one takes over in less than a minute; until then nobody can sign in, and backups, mail and the SIEM export wait.',
     nd_alone: 'Only one node runs. When it stops, nobody can use WRM until a node starts again.',
     nd_silent_d: 'It has reported to the database, but node {n} cannot reach it at {a}. If this lasts longer than a minute, check the firewall between the nodes and WRM_NODE_ADDRESS there. Until it answers, its users can work only when they reach that node directly.',
-    nd_gone_d: 'It has not reported since {t}: it was killed, the server is down, or it cannot reach the database. What ran there ended, and its users continue at another node.',
+    nd_gone_d: 'It has not reported since {t}: it was killed, the server is down, or it cannot reach the database. Its users continue at another node. If it still runs without the database, it ends what is open there by itself, about two minutes after it lost it.',
     nd_foreign_d: 'This entry was not made with the encryption key of this installation, so WRM ignores it. After a change of that key an old entry looks like this. If you cannot explain it, find out who can write to the database.',
     nd_differs_d: 'Not set as on the leader: {v}. All nodes need the same environment, otherwise WRM behaves differently depending on the node.',
     nd_version_d: 'Runs {v}, the leader runs {l}. Install the same version on all nodes.',
     nd_server: 'Server', nd_address: 'Address for the other nodes', nd_key: 'Encryption key', nd_started: 'Started', nd_beat: 'Last heartbeat', nd_ago: '{n} s ago',
     nd_n_users: 'Users', nd_n_users_d: 'People whose terminals, files and jobs run on this node', nd_n_terminals: 'Terminals', nd_n_desktops: 'Desktops', nd_n_ai_sessions: 'AI sessions', nd_n_tunnels: 'Tunnels',
     nd_remove: 'Remove', nd_remove_q: 'Remove node {n} from this list? If WRM starts there again, the node comes back by itself.', nd_removed: 'Removed',
+    nd_not_reached: 'A WRM node did not answer. It gets this order as soon as it does.',
     nd_lists_silent: 'These nodes did not answer, so what runs there is missing below: {n}.',
     nd_here: 'This is about the node {n}, which serves you now. Every node has its own installation.', nd_here_pc: 'This computer is the node {n}, which serves you now. Programs on the computers of the other nodes are offered there.', nd_here_how: 'On another node?',
     nd_over_d: 'Uptime, HTTPS, voice relay, system, ipmitool and remote desktop are those of this node.',
@@ -38,13 +39,14 @@
     nd_no_leader: 'Trenutačno nema voditelja. Drugi čvor preuzima za manje od minute; dotad se nitko ne može prijaviti, a backupovi, pošta i slanje u SIEM čekaju.',
     nd_alone: 'Radi samo jedan čvor. Kad on stane, WRM nitko ne može koristiti dok se neki čvor ponovno ne pokrene.',
     nd_silent_d: 'Javio se bazi, ali čvor {n} ne može doći do njega na {a}. Ako to traje dulje od minute, provjeri vatrozid između čvorova i WRM_NODE_ADDRESS na njemu. Dok ne odgovori, njegovi korisnici mogu raditi samo kad dođu izravno na taj čvor.',
-    nd_gone_d: 'Ne javlja se od {t}: ubijen je, poslužitelj ne radi ili ne može doći do baze. Ono što se na njemu izvodilo je završilo, a njegovi korisnici nastavljaju na drugom čvoru.',
+    nd_gone_d: 'Ne javlja se od {t}: ubijen je, poslužitelj ne radi ili ne može doći do baze. Njegovi korisnici nastavljaju na drugom čvoru. Ako i dalje radi bez baze, sam završava ono što je na njemu otvoreno, oko dvije minute nakon što ju je izgubio.',
     nd_foreign_d: 'Ovaj zapis nije napravljen ključem za šifriranje ove instalacije, pa ga WRM zanemaruje. Tako izgleda stari zapis nakon promjene tog ključa. Ako ga ne možeš objasniti, saznaj tko može pisati u bazu.',
     nd_differs_d: 'Nije postavljeno kao na voditelju: {v}. Svi čvorovi trebaju isto okruženje, inače se WRM ponaša različito ovisno o čvoru.',
     nd_version_d: 'Na njemu je {v}, a na voditelju {l}. Instaliraj istu verziju na sve čvorove.',
     nd_server: 'Poslužitelj', nd_address: 'Adresa za druge čvorove', nd_key: 'Ključ za šifriranje', nd_started: 'Pokrenut', nd_beat: 'Zadnje javljanje', nd_ago: 'prije {n} s',
     nd_n_users: 'Korisnici', nd_n_users_d: 'Ljudi čiji se terminali, datoteke i poslovi izvode na ovom čvoru', nd_n_terminals: 'Terminali', nd_n_desktops: 'Radne površine', nd_n_ai_sessions: 'AI sesije', nd_n_tunnels: 'Tuneli',
     nd_remove: 'Ukloni', nd_remove_q: 'Ukloniti čvor {n} s ovog popisa? Ako se WRM ondje opet pokrene, čvor se sam vraća.', nd_removed: 'Uklonjeno',
+    nd_not_reached: 'Jedan WRM čvor nije odgovorio. Dobit će ovaj nalog čim odgovori.',
     nd_lists_silent: 'Ovi čvorovi nisu odgovorili, pa niže nedostaje ono što se na njima izvodi: {n}.',
     nd_here: 'Odnosi se na čvor {n}, koji te sada poslužuje. Svaki čvor ima svoju instalaciju.', nd_here_pc: 'Ovo računalo je čvor {n}, koji te sada poslužuje. Programi na računalima drugih čvorova nude se ondje.', nd_here_how: 'Na drugom čvoru?',
     nd_over_d: 'Vrijeme rada, HTTPS, glasovni relej, sustav, ipmitool i udaljena radna površina odnose se na ovaj čvor.',
@@ -133,6 +135,9 @@
   const here = (node, text) => node ? `<div class="nd-here" style="${NOTE}">${esc(fill(text || 'nd_here', {n: node}))}`
     + (currentUser && currentUser.is_admin ? ` <a href="#" style="white-space:nowrap;" onclick="openHelp('nodes');return false;">${esc(t('nd_here_how'))}</a>` : '') + '</div>' : '';
 
+  // notReached tells that nodes did not take an order yet.
+  const notReached = r => { if (r && r.nodes_not_reached) showToast(t('nd_not_reached'), 'warning', 8000); };
+
   window.adminNodes = adminNodes;
-  window.wrmNodes = {pageHTML, tag, overview, silent, here};
+  window.wrmNodes = {pageHTML, tag, overview, silent, here, notReached};
 })();

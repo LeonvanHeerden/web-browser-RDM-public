@@ -867,7 +867,9 @@ func backupTick(ctx context.Context, now time.Time) {
 		st, _ = updateBackupState(func(b *backupState) { b.EnabledAt = now.UTC().Format(time.RFC3339) })
 	}
 	if kind, due := backupDue(now); due {
-		if _, err := runBackup(ctx, kind, 0); err != nil && !errors.Is(err, errBackupBusy) {
+		if _, err := runBackup(ctx, kind, 0); errors.Is(err, errBackupBusy) {
+			logLine("backup: the one that is due waits: %v", err)
+		} else if err != nil {
 			return // recorded and reported by runBackup
 		}
 		if st, err = readBackupState(); err != nil {

@@ -60,6 +60,7 @@ const (
 
 	clusterShareLock  = `SELECT pg_try_advisory_lock_shared(1465011458)` // the instance lock, held by every node
 	clusterLeaderLock = `SELECT pg_try_advisory_lock(1465011459)`
+	clusterLeaderFree = `SELECT pg_advisory_unlock(1465011459)`
 	clusterStartLock  = `SELECT pg_try_advisory_lock(1465011460)` // one node at a time prepares the database
 	clusterStartFree  = `SELECT pg_advisory_unlock(1465011460)`
 	clusterNow        = `CAST(EXTRACT(EPOCH FROM clock_timestamp()) AS bigint)` // the clock of the database, never of a node
@@ -122,19 +123,23 @@ type clusterState struct {
 	mu       sync.RWMutex
 	nodes    map[string]clusterNode
 	foreign  map[string]clusterNode // entries that were not made with the key of this installation
-	nodesAt  time.Time
+	nodesAt  time.Time              // when this node last asked for the list
 	leader   bool
 	joined   bool              // the row of this node is in the table
 	lastBeat time.Time         // when the database last took a heartbeat of this node
 	back     time.Time         // when this node had to connect to the database again
 	away     time.Duration     // since its last heartbeat before that
+	cutOff   bool              // it alone lost the database, and ended what it had (checkCutOff)
+	leaving  bool              // it stops: its users get another home
 	tidied   map[string]string // nodes that are gone, by name: the start whose work was closed
 
 	homes clusterHomes
 	peers clusterPeers
 
-	stop  chan struct{}
-	ended sync.WaitGroup
+	retired sync.Once
+	quiet   chan struct{} // no heartbeat any more
+	stop    chan struct{}
+	ended   sync.WaitGroup
 }
 
 // cluster is nil when WRM runs as one server.
@@ -207,7 +212,7 @@ func newClusterState(raw, name, listen, address string) (*clusterState, error) {
 		return nil, err
 	}
 	c := &clusterState{name: name, listen: listen, address: address, raw: raw, boot: randomToken(12), cert: cert,
-		certText: base64.StdEncoding.EncodeToString(cert.Certificate[0]), nodes: map[string]clusterNode{}, tidied: map[string]string{}, stop: make(chan struct{})}
+		certText: base64.StdEncoding.EncodeToString(cert.Certificate[0]), nodes: map[string]clusterNode{}, tidied: map[string]string{}, quiet: make(chan struct{}), stop: make(chan struct{})}
 	c.homes.init(name)
 	c.peers.init(c)
 	return c, nil
@@ -475,6 +480,11 @@ func (c *clusterState) info() string {
 
 // refreshNodes reads the list; the caller holds connMu.
 func (c *clusterState) refreshNodes(ctx context.Context) error {
+	c.mu.Lock()
+	if now := time.Now(); now.After(c.nodesAt) {
+		c.nodesAt = now
+	}
+	c.mu.Unlock()
 	list, err := clusterReadNodes(ctx, c.inst.conn)
 	if err != nil {
 		return err
@@ -496,9 +506,15 @@ func (c *clusterState) refreshNodes(ctx context.Context) error {
 			nodes[name] = n
 		}
 	}
-	known := c.foreign
-	c.nodes, c.foreign, c.nodesAt = nodes, foreign, time.Now()
+	known, before := c.foreign, c.nodes
+	c.nodes, c.foreign = nodes, foreign
 	c.mu.Unlock()
+	c.peers.followNodes(nodes)
+	for name, n := range nodes {
+		if was := before[name]; n.Stopped && was.Leader && !was.Stopped && name != c.name {
+			c.peers.askBeat() // the leader has stopped: somebody takes over now
+		}
+	}
 	for name, n := range foreign {
 		if !n.Stopped && known[name].mac != n.mac {
 			logLine("The entry of node %q in the database is not signed with the key of this installation; it is ignored", name)
@@ -507,17 +523,19 @@ func (c *clusterState) refreshNodes(ctx context.Context) error {
 	return nil
 }
 
-// lookAgain reads the list of nodes now, at most once a second: a node that has just started is
-// not in it yet.
+// lookAgain makes sure that the list of nodes is not older than this call: a node that has just
+// started is not in it yet. The database is asked at most once a second, whoever waits.
 func (c *clusterState) lookAgain() {
+	asked := time.Now()
 	c.connMu.Lock()
 	defer c.connMu.Unlock()
 	c.mu.RLock()
-	fresh := time.Since(c.nodesAt) < time.Second
+	last := c.nodesAt
 	c.mu.RUnlock()
-	if fresh {
+	if last.After(asked) {
 		return
 	}
+	time.Sleep(time.Second - time.Since(last))
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	if err := c.refreshNodes(ctx); err != nil {
@@ -538,7 +556,7 @@ func (c *clusterState) heartbeatLoop() {
 	for {
 		c.beat()
 		select {
-		case <-c.stop:
+		case <-c.quiet:
 			return
 		case <-t.C:
 		case <-c.peers.beatNow:
@@ -549,7 +567,7 @@ func (c *clusterState) heartbeatLoop() {
 // beat writes the heartbeat, asks for the leader's lock, reads the list of nodes, and finds out
 // which users have another home now.
 func (c *clusterState) beat() {
-	was := c.leads()
+	was, again := c.leads(), false
 	c.connMu.Lock()
 	ctx, cancel := context.WithTimeout(context.Background(), clusterBeat*4/5)
 	err := c.beatOn(ctx)
@@ -563,7 +581,9 @@ func (c *clusterState) beat() {
 			c.mu.Lock()
 			c.back, c.away = time.Now(), time.Since(c.lastBeat)
 			c.mu.Unlock()
-			err = c.beatOn(ctx)
+			if err = c.stillFits(ctx); err == nil {
+				err, again = c.beatOn(ctx), true
+			}
 		} else if errors.Is(e, errClusterTaken) {
 			err = e
 		}
@@ -571,13 +591,17 @@ func (c *clusterState) beat() {
 	cancel()
 	c.connMu.Unlock()
 	switch {
-	case errors.Is(err, errClusterTaken), errors.Is(err, errNodeReplaced):
+	case errors.Is(err, errClusterTaken), errors.Is(err, errNodeReplaced), errors.As(err, &clusterUnfit{}):
 		clusterLost(err.Error())
 		return
 	case err != nil:
 		logLine("node %s: heartbeat: %v", c.name, err)
+		c.checkCutOff()
 	default:
 		c.checkHomes()
+		if again { // the others may still take this node for gone
+			c.tell(msgNodes, 0, nil)
+		}
 	}
 	now := c.leads()
 	if now {
@@ -593,6 +617,29 @@ func (c *clusterState) beat() {
 		log.Printf("Node %s is not the leader any more", c.name)
 	}
 	c.tell(msgNodes, 0, nil)
+}
+
+// clusterUnfit: this node must not go on with the database.
+type clusterUnfit struct{ error }
+
+// stillFits checks after a lost connection what the start of a node checks: meanwhile the others
+// may have been started with a new encryption key or another version. The caller holds connMu.
+func (c *clusterState) stillFits(ctx context.Context) error {
+	check, err := pgOne(ctx, c.inst.conn, `SELECT value FROM app_settings WHERE key='_`+keyCheckSetting+`'`)
+	if err != nil {
+		return err
+	}
+	if check != "" && check != keyCheckValue(encryptionKey) {
+		return clusterUnfit{errors.New("the encryption key of the installation was changed while this node had no connection to the database. Give it the new key and start it again")}
+	}
+	nodes, err := clusterReadNodes(ctx, c.inst.conn)
+	if err != nil {
+		return err
+	}
+	if err := c.mayJoin(nodes); err != nil {
+		return clusterUnfit{err}
+	}
+	return nil
 }
 
 // leads is false as soon as the last heartbeat is too old: a node that was frozen for a while may
@@ -647,30 +694,48 @@ func (c *clusterState) beatOn(ctx context.Context) error {
 		return err
 	}
 	c.mu.Lock()
-	c.leader, c.lastBeat = leader, time.Now()
+	c.leader, c.lastBeat, c.cutOff = leader, time.Now(), false
 	c.mu.Unlock()
 	return nil
 }
 
-// leave gives everything back at a clean stop, so the other nodes take over at once.
+// retire comes first when this node stops: the others take over its users and its work at once,
+// and requests that still arrive here go to them (home).
+func (c *clusterState) retire() {
+	c.retired.Do(func() {
+		c.mu.Lock()
+		c.leaving, c.leader = true, false
+		c.mu.Unlock()
+		close(c.quiet)
+		done := make(chan struct{})
+		go func() { c.ended.Wait(); close(done) }()
+		select {
+		case <-done:
+		case <-time.After(3 * time.Second):
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		c.connMu.Lock()
+		_, err := clusterQuery(ctx, c.inst.conn, `UPDATE cluster_nodes SET stopped=1, leader=0, beat_at=`+clusterNow+` WHERE name=$1 AND boot=$2`, c.name, c.boot)
+		if err == nil {
+			_, err = pgOne(ctx, c.inst.conn, clusterLeaderFree)
+		}
+		c.connMu.Unlock()
+		c.setLeader(false) // a last heartbeat may have come in between
+		if err != nil {
+			logLine("node %s: stop: %v", c.name, err)
+		}
+		c.callOthers(callMessages, []nodeMessage{{Kind: msgNodes}}, 2*time.Second)
+	})
+}
+
+// leave ends the connection of this node, after everything else has stopped.
 func (c *clusterState) leave() {
+	c.retire()
 	close(c.stop)
-	done := make(chan struct{})
-	go func() { c.ended.Wait(); close(done) }()
-	select {
-	case <-done:
-	case <-time.After(3 * time.Second):
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
 	c.connMu.Lock()
 	defer c.connMu.Unlock()
-	if _, err := clusterQuery(ctx, c.inst.conn, `UPDATE cluster_nodes SET stopped=1, leader=0 WHERE name=$1 AND boot=$2`, c.name, c.boot); err != nil {
-		logLine("node %s: stop: %v", c.name, err)
-	}
-	c.setLeader(false)
 	c.inst.close()
-	c.callOthers(callMessages, []nodeMessage{{Kind: msgNodes}}, 2*time.Second)
 }
 
 // ── the other nodes ──

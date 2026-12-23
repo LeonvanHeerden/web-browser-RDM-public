@@ -863,13 +863,16 @@ func serve(stop <-chan struct{}) int {
 		}
 		// A stop often follows a freeze: keep what every goroutine was doing.
 		writeDiagDump("stop")
+		if node != nil { // the other nodes take over before the work here ends
+			node.retire()
+		}
 		stopTURN()
 		mediumStopAll()
 		opencodeStopAll()
 		tunnelMgr.stopAll("WRM was stopped")
 		// End terminals and desktops before the database closes, so their sessions and
 		// recordings are finalised instead of staying "active" until the next start.
-		killTerminals(func(*termSession) bool { return true }, "WRM is stopping")
+		killTerminals(func(*termSession) bool { return true }, reasonWRMStops)
 		if !waitTerminalsEnded(5 * time.Second) {
 			log.Printf("Some sessions did not end in time; the next start marks them as interrupted")
 		}

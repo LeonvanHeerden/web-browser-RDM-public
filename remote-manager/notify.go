@@ -593,6 +593,9 @@ type pendingRow struct {
 	holder  string // the process that is sending it (workHolder)
 }
 
+// notifySent has the messages that were sent while the database could not take that.
+var notifySent sync.Map
+
 // claimPending marks messages as being sent by this node and returns those it got. Without other
 // nodes nobody else sends them.
 func claimPending(list []pendingRow) []pendingRow {
@@ -639,6 +642,9 @@ func (d *notifyDispatcher) dispatch(now time.Time, force bool) int {
 		var k notifyGroupKey
 		var created string
 		if rows.Scan(&p.id, &k.user, &k.channel, &k.addr, &p.msg.Event, &p.msg.Title, &p.msg.Body, &created, &p.holder) != nil || heldElsewhere(p.holder) {
+			continue
+		}
+		if _, sent := notifySent.Load(p.id); sent {
 			continue
 		}
 		p.created, _ = time.Parse(time.RFC3339Nano, created)
@@ -699,8 +705,21 @@ func (d *notifyDispatcher) dispatch(now time.Time, force bool) int {
 			idList := strings.Join(ids, ",")
 			d.stateMu.Lock()
 			defer d.stateMu.Unlock()
+			// The database may be away just now. The end of the claim is stored later then: no other
+			// node touches the messages while this one runs and has them.
 			if err == nil {
-				db.Exec(`DELETE FROM notify_pending WHERE id IN (` + idList + `)`)
+				for _, p := range list {
+					notifySent.Store(p.id, true)
+				}
+				keepWrite("The end of sent notifications", func() error {
+					_, err := db.Exec(`DELETE FROM notify_pending WHERE id IN (` + idList + `)`)
+					if err == nil {
+						for _, p := range list {
+							notifySent.Delete(p.id)
+						}
+					}
+					return err
+				})
 				db.Exec(`UPDATE notify_channels SET last_sent_at=?, last_error='' WHERE id=?`, ts, ch.ID)
 				d.lastSent[k] = time.Now()
 				delete(d.retryAt, k)
@@ -715,7 +734,10 @@ func (d *notifyDispatcher) dispatch(now time.Time, force bool) int {
 			n := d.attempts[k]
 			if n >= notifyMaxAttempts {
 				log.Printf("Notifications: dropping %d message(s) for user %d on channel %q after %d attempts: %v", len(list), k.user, ch.Name, n, err)
-				db.Exec(`DELETE FROM notify_pending WHERE id IN (` + idList + `)`)
+				keepWrite("The end of dropped notifications", func() error {
+					_, err := db.Exec(`DELETE FROM notify_pending WHERE id IN (` + idList + `)`)
+					return err
+				})
 				delete(d.attempts, k)
 				delete(d.retryAt, k)
 				return
@@ -726,7 +748,10 @@ func (d *notifyDispatcher) dispatch(now time.Time, force bool) int {
 			}
 			d.retryAt[k] = time.Now().Add(backoff)
 			if clusterOn() {
-				db.Exec(`UPDATE notify_pending SET holder='' WHERE id IN (` + idList + `)`)
+				keepWrite("The state of waiting notifications", func() error {
+					_, err := db.Exec(`UPDATE notify_pending SET holder='' WHERE id IN (`+idList+`) AND holder=?`, workHolder())
+					return err
+				})
 			}
 			log.Printf("Notifications: channel %q failed (attempt %d, retry in %s): %v", ch.Name, n, backoff, err)
 		}(k, list, ch, p.Lang)

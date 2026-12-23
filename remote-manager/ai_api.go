@@ -631,13 +631,21 @@ func apiAdminAIHandler(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if len(parts) == 3 && parts[2] == "kill" && r.Method == http.MethodPost {
-			if everyNode(nodeOrder{Do: orderAISession, Key: strconv.FormatInt(id, 10), By: adminID, Reason: "killed by an administrator"})[endedCount] == 0 {
+			res := everyNode(nodeOrder{Do: orderAISession, Key: strconv.FormatInt(id, 10), By: adminID, Reason: "killed by an administrator"})
+			if res[endedCount] == 0 && res[countNotReached] == 0 {
 				jsonError(w, "The AI session is not active", 404)
 				return
 			}
 			var user, conn string
 			db.QueryRow(`SELECT username, conn_name FROM ai_sessions WHERE id=?`, id).Scan(&user, &conn)
-			auditLog(r, adminID, "ai.admin_kill", conn, map[string]interface{}{"ai_session": id, "user": user})
+			det := map[string]interface{}{"ai_session": id, "user": user}
+			if res[endedCount] == 0 {
+				det[countNotReached] = res[countNotReached]
+				auditLog(r, adminID, "ai.admin_kill", conn, det)
+				jsonError(w, nodeOrderWaits, http.StatusConflict)
+				return
+			}
+			auditLog(r, adminID, "ai.admin_kill", conn, det)
 			jsonOK(w, map[string]bool{"ok": true})
 			return
 		}
@@ -653,9 +661,9 @@ func apiAdminAIHandler(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if len(parts) == 3 && parts[2] == "kill" && r.Method == http.MethodPost {
-			n := everyNode(nodeOrder{Do: orderAIUser, User: uid, By: adminID, Reason: "killed by an administrator (all sessions of the user)"})[endedCount]
-			auditLog(r, adminID, "ai.kill_all", usernameOf(uid), map[string]interface{}{"sessions": n, "scope": "user", "user_id": uid})
-			jsonOK(w, map[string]int{"ended": n})
+			res := everyNode(nodeOrder{Do: orderAIUser, User: uid, By: adminID, Reason: "killed by an administrator (all sessions of the user)"})
+			auditLog(r, adminID, "ai.kill_all", usernameOf(uid), withNotReached(res, map[string]interface{}{"sessions": res[endedCount], "scope": "user", "user_id": uid}))
+			jsonOK(w, withNotReached(res, map[string]interface{}{"ended": res[endedCount]}))
 			return
 		}
 		if len(parts) == 2 && r.Method == http.MethodPut {
@@ -711,9 +719,9 @@ func apiAdminAIHandler(w http.ResponseWriter, r *http.Request) {
 			jsonError(w, "Method not allowed", 405)
 			return
 		}
-		n := aiKillAll(adminID, "kill switch: every AI session ended by an administrator")
-		auditLog(r, adminID, "ai.kill_all", "", map[string]interface{}{"sessions": n, "scope": "global"})
-		jsonOK(w, map[string]int{"ended": n})
+		res := aiKillAll(adminID, "kill switch: every AI session ended by an administrator")
+		auditLog(r, adminID, "ai.kill_all", "", withNotReached(res, map[string]interface{}{"sessions": res[endedCount], "scope": "global"}))
+		jsonOK(w, withNotReached(res, map[string]interface{}{"ended": res[endedCount]}))
 	default:
 		jsonError(w, "Not found", 404)
 	}

@@ -169,6 +169,12 @@ func TestV1456EveryStatementPrepares(t *testing.T) {
 					continue next
 				}
 			}
+			if strings.Contains(q, "$1") { // PostgreSQL's own language: the connection of a node (cluster.go)
+				if _, err := p.conn.Prepare(ctx, "", q, nil); err != nil {
+					t.Errorf("%s: %v\n\t%s", at, err, truncateStr(q, 400))
+				}
+				continue
+			}
 			list, err := translateSQL(q)
 			if err != nil {
 				t.Errorf("%s: %v\n\t%s", at, err, truncateStr(q, 400))

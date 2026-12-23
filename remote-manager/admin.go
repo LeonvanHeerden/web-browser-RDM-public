@@ -100,7 +100,11 @@ func waitTerminalsEnded(limit time.Duration) bool {
 const wsCloseRevoked = 4003
 
 func closeWSRevoked(ws *websocket.Conn, reason string) {
-	ws.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(wsCloseRevoked, truncateStr(reason, 120)), time.Now().Add(2*time.Second))
+	code := wsCloseRevoked
+	if goesOnElsewhere(reason) {
+		code = wsCloseElsewhere
+	}
+	ws.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(code, truncateStr(reason, 120)), time.Now().Add(2*time.Second))
 }
 
 // userOnline tells whether somebody used WRM in the last minutes. connected = usersConnected().
@@ -192,14 +196,18 @@ func apiAdminTerminalsHandler(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, msg, 404)
 		return
 	}
-	n := everyNode(nodeOrder{Do: orderTerminal, Key: id, By: adminID, Reason: "The session was ended by an administrator"})[endedCount]
+	res := everyNode(nodeOrder{Do: orderTerminal, Key: id, By: adminID, Reason: "The session was ended by an administrator"})
 	det := map[string]interface{}{"user": target.User, "host": target.Host}
 	if target.Node != "" {
 		det["node"] = target.Node
 	}
 	auditLog(r, adminID, "admin.terminal_killed", target.ConnName, det)
-	if n == 0 {
-		jsonError(w, "The session ended by itself a moment ago, or its node did not answer. Look at the list again.", http.StatusConflict)
+	if res[endedCount] == 0 {
+		if res[countNotReached] > 0 {
+			jsonError(w, nodeOrderWaits, http.StatusConflict)
+			return
+		}
+		jsonError(w, "The session ended by itself a moment ago. Look at the list again.", http.StatusConflict)
 		return
 	}
 	jsonOK(w, map[string]bool{"ok": true})

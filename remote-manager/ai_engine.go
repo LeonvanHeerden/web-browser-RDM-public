@@ -1939,8 +1939,8 @@ func aiKillWhere(pred func(*aiSession) bool, by int, reason string) int {
 	return n
 }
 
-func aiKillAll(by int, reason string) int {
-	return everyNode(nodeOrder{Do: orderAIOff, By: by, Reason: reason})[endedCount]
+func aiKillAll(by int, reason string) map[string]int {
+	return everyNode(nodeOrder{Do: orderAIOff, By: by, Reason: reason})
 }
 
 func aiKillAllHere(by int, reason string) int {

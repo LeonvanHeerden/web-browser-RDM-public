@@ -1770,9 +1770,9 @@ func apiAdminUserByIDHandler(w http.ResponseWriter, r *http.Request) {
 			jsonError(w, "Database busy, try again", 503)
 			return
 		}
-		disconnectUserEverywhere(id, adminID, "An administrator signed you out")
-		auditLog(r, adminID, "admin.user_sessions_revoked", target.Username, map[string]int64{"count": n})
-		jsonOK(w, map[string]interface{}{"ok": true, "revoked": n})
+		res := disconnectUserEverywhere(id, adminID, "An administrator signed you out")
+		auditLog(r, adminID, "admin.user_sessions_revoked", target.Username, withNotReached(res, map[string]interface{}{"count": n}))
+		jsonOK(w, withNotReached(res, map[string]interface{}{"ok": true, "revoked": n}))
 	case action == "unlock" && r.Method == http.MethodPost:
 		if _, err := db.Exec(`UPDATE users SET failed_logins=0, locked_until='' WHERE id=?`, id); err != nil {
 			unchanged(w, "unlock an account", err)

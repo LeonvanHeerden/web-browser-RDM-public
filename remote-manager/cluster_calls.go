@@ -31,28 +31,45 @@ const (
 	callDo       = "do"       // nodeOrder: everyNode
 	callLive     = "live"     // what runs here, for the administrator's lists
 	callView     = "view"     // nodeOrder: fromEveryNode (cluster_live.go)
+	callBeat     = "beat"     // how many seconds ago the node had the database (cluster_deliver.go)
 
 	nodeCallTimeout = 5 * time.Second
 	nodeCallLimit   = 8 << 20
 )
 
-// clusterServerTLS accepts the running nodes and nobody else.
+// serverTLS accepts the nodes in the list and nobody else: the client must have the key of a
+// certificate that is in a signed row. A node that has just started is not in the list yet, so an
+// unknown certificate makes this node read the list again, at most once a second.
 func (c *clusterState) serverTLS() *tls.Config {
-	base := &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{c.cert}, ClientAuth: tls.RequireAndVerifyClientCert,
-		ClientCAs: x509.NewCertPool(), NextProtos: []string{"http/1.1"}, SessionTicketsDisabled: true}
-	base.GetConfigForClient = func(*tls.ClientHelloInfo) (*tls.Config, error) {
-		c.lookAgain()
-		cfg := base.Clone()
-		cfg.GetConfigForClient = nil
-		cfg.ClientCAs = x509.NewCertPool()
-		for _, n := range c.others() {
-			if cert := n.certificate(); cert != nil {
-				cfg.ClientCAs.AddCert(cert)
+	return &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{c.cert}, ClientAuth: tls.RequireAnyClientCert,
+		NextProtos: []string{"http/1.1"}, SessionTicketsDisabled: true,
+		VerifyConnection: func(cs tls.ConnectionState) error {
+			if len(cs.PeerCertificates) != 1 {
+				return errNotANode
 			}
+			if c.nodeWith(cs.PeerCertificates[0].Raw) == "" {
+				c.lookAgain()
+				if c.nodeWith(cs.PeerCertificates[0].Raw) == "" {
+					return errNotANode
+				}
+			}
+			return nil
+		}}
+}
+
+var errNotANode = errors.New("the certificate is not one of a WRM node")
+
+// nodeWith is the name of the other node that has this certificate, "" when none has.
+func (c *clusterState) nodeWith(cert []byte) string {
+	text := base64.StdEncoding.EncodeToString(cert)
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	for _, n := range c.nodes {
+		if n.Name != c.name && n.Cert == text {
+			return n.Name
 		}
-		return cfg, nil
 	}
-	return base
+	return ""
 }
 
 func (n clusterNode) certificate() *x509.Certificate {
@@ -75,22 +92,34 @@ func (c *clusterState) newTransport() *http.Transport {
 			if err != nil {
 				return nil, err
 			}
-			n, ok := c.node(strings.TrimSuffix(host, clusterHostName("")))
-			cert := n.certificate()
-			if !ok || !n.alive() || cert == nil {
-				return nil, fmt.Errorf("node %s does not run", host)
+			name := strings.TrimSuffix(host, clusterHostName(""))
+			n, _ := c.node(name)
+			conn, err := c.dialNode(ctx, network, n)
+			if err != nil && ctx.Err() == nil { // maybe it has started again: with a new certificate, or at a new address
+				c.lookAgain()
+				if now, ok := c.node(name); ok && now.Boot != n.Boot {
+					return c.dialNode(ctx, network, now)
+				}
 			}
-			roots := x509.NewCertPool()
-			roots.AddCert(cert)
-			d := &tls.Dialer{NetDialer: &net.Dialer{Timeout: 4 * time.Second, KeepAlive: 15 * time.Second},
-				Config: &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{c.cert}, RootCAs: roots, ServerName: host}}
-			return d.DialContext(ctx, network, n.Address)
+			return conn, err
 		},
 		DisableCompression:    true, // what a browser asked for is passed on as it is
 		MaxIdleConnsPerHost:   64,
 		IdleConnTimeout:       90 * time.Second,
 		ExpectContinueTimeout: time.Second,
 	}
+}
+
+func (c *clusterState) dialNode(ctx context.Context, network string, n clusterNode) (net.Conn, error) {
+	cert := n.certificate()
+	if !n.mayWork() || cert == nil {
+		return nil, fmt.Errorf("node %q does not run", n.Name)
+	}
+	roots := x509.NewCertPool()
+	roots.AddCert(cert)
+	d := &tls.Dialer{NetDialer: &net.Dialer{Timeout: 4 * time.Second, KeepAlive: 15 * time.Second},
+		Config: &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{c.cert}, RootCAs: roots, ServerName: clusterHostName(n.Name)}}
+	return d.DialContext(ctx, network, n.Address)
 }
 
 // listenNodes serves the other nodes until the listener is closed.
@@ -118,7 +147,12 @@ func (nodeListenerLog) Write(b []byte) (int, error) {
 }
 
 func (c *clusterState) serveNode(w http.ResponseWriter, r *http.Request) {
-	from := strings.TrimSuffix(r.TLS.PeerCertificates[0].DNSNames[0], clusterHostName(""))
+	from := c.nodeWith(r.TLS.PeerCertificates[0].Raw)
+	if from == "" { // it was removed, or started again, since it connected
+		w.Header().Set("Connection", "close")
+		http.Error(w, "this node is not known any more", http.StatusForbidden)
+		return
+	}
 	name := r.Header.Get(nodeCallHeader)
 	if name == "" {
 		c.serveHandedOn(w, r, from)
@@ -160,6 +194,7 @@ func init() {
 		callMessages: nodeTakeMessages,
 		callDo:       nodeTakeOrder,
 		callView:     nodeTakeView,
+		callBeat:     tellBeat,
 	}
 }
 
@@ -171,7 +206,7 @@ func (c *clusterState) call(node, name string, in, out interface{}, timeout time
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://"+clusterHostName(node)+"/", bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://"+clusterHostName(node)+"/", bytes.NewReader(body)) // #nosec G704 -- the transport connects to registered nodes only
 	if err != nil {
 		return err
 	}
@@ -187,7 +222,7 @@ func (c *clusterState) call(node, name string, in, out interface{}, timeout time
 		return err
 	}
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("status %d: %s", resp.StatusCode, truncateStr(strings.TrimSpace(string(answer)), 200))
+		return &nodeAnswer{status: resp.StatusCode, text: truncateStr(strings.TrimSpace(string(answer)), 200)}
 	}
 	if out == nil {
 		return nil
@@ -220,7 +255,7 @@ func (c *clusterState) callOthers(name string, in interface{}, timeout time.Dura
 // ── orders: the same work in the memory of every node ──
 
 // nodeOrder is work that ends or changes something in the memory of the process. Its result
-// counts what was ended.
+// counts what was ended. everyNode (cluster_deliver.go) gives it.
 type nodeOrder struct {
 	Do     string `json:"do"`
 	User   int    `json:"user,omitempty"`
@@ -232,35 +267,6 @@ type nodeOrder struct {
 
 // nodeWork is filled by the files that have the work (init functions).
 var nodeWork = map[string]func(nodeOrder) map[string]int{}
-
-// everyNode does o here and on all other nodes, and adds up what was ended. A node that does not
-// answer checks by itself within 30 seconds (liveRecheck).
-func everyNode(o nodeOrder) map[string]int {
-	c := cluster
-	if c == nil {
-		return nodeWork[o.Do](o)
-	}
-	var others map[string]json.RawMessage
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		others = c.callOthers(callDo, o, nodeCallTimeout)
-	}()
-	out := nodeWork[o.Do](o)
-	<-done
-	for _, raw := range others {
-		var n map[string]int
-		if json.Unmarshal(raw, &n) == nil {
-			for k, v := range n {
-				if out == nil {
-					out = map[string]int{}
-				}
-				out[k] += v
-			}
-		}
-	}
-	return out
-}
 
 func nodeTakeOrder(c *clusterState, from string, body []byte) (interface{}, error) {
 	var o nodeOrder
@@ -294,12 +300,24 @@ type clusterPeers struct {
 	transport *http.Transport
 	beatNow   chan struct{}
 
-	mu    sync.Mutex
-	queue map[string]chan nodeMessage
+	mu     sync.Mutex
+	queue  map[string]chan nodeMessage
+	orders map[string]*orderQueue // this one and the next two: cluster_deliver.go
+	lives  map[string]*nodeLife
+	logged map[string]time.Time
 }
 
 func (p *clusterPeers) init(c *clusterState) {
 	p.c, p.transport, p.beatNow, p.queue = c, c.newTransport(), make(chan struct{}, 1), map[string]chan nodeMessage{}
+	p.orders, p.lives, p.logged = map[string]*orderQueue{}, map[string]*nodeLife{}, map[string]time.Time{}
+}
+
+// askBeat makes the next heartbeat come now.
+func (p *clusterPeers) askBeat() {
+	select {
+	case p.beatNow <- struct{}{}:
+	default:
+	}
 }
 
 // tell sends a message to every other node and does not wait for it.
@@ -344,7 +362,7 @@ func (p *clusterPeers) send(node string, q chan nodeMessage) {
 			}
 		}
 		if err := p.c.call(node, callMessages, list, nil, nodeCallTimeout); err != nil {
-			logLine("messages to node %s: %v", node, err)
+			p.c.logOften(node, "messages to node %s: %v", node, err)
 		}
 	}
 }
@@ -361,10 +379,7 @@ func nodeTakeMessages(c *clusterState, from string, body []byte) (interface{}, e
 		case msgAll:
 			hub.sendAllHere(m.Data)
 		case msgNodes:
-			select {
-			case c.peers.beatNow <- struct{}{}:
-			default:
-			}
+			c.peers.askBeat()
 		default:
 			if f := nodeMessages[m.Kind]; f != nil {
 				f(m)

@@ -21,7 +21,8 @@ One node costs less work than two. When an outage of a few minutes is acceptable
 
 - **Every user has one home node.** Everything the user does runs there: terminals, desktops, tunnels, AI. The load balancer may send a request to any node; one that is not the home hands it on. What runs in a shared connection is at the home of the person who shared it.
 - **One node is the leader.** It handles sign-in and does the work that belongs to nobody in particular: backups, mail, notifications, SIEM export, directory sync. When it stops or fails, another node takes over.
-- **What must end, ends everywhere.** Lockdown, a disabled account, a withdrawn share or a changed policy goes to all nodes at once. Each node also checks everything that is open against the database every 30 seconds, so a lost message only delays.
+- **What must end, ends everywhere.** Lockdown, a disabled account, a withdrawn share or a changed policy goes to all nodes at once. A node that does not answer gets the order again until it does, and the answer to you says so. Each node also checks everything that is open against the database every 30 seconds.
+- **A node that alone lost the database** cannot check anything, and its users have another node by then. So it ends what is open there: after 45 seconds when another node still has the database, and after two minutes when no other node answers it. When the database is away for all nodes, nothing ends.
 - Every node writes a heartbeat to the database every 10 seconds.
 
 *Admin → Nodes* shows all of this: which nodes run, which one leads, how many users, terminals, desktops, AI sessions and tunnels each has, and whether their configuration differs. *Admin → Overview* lists what is open on all nodes and can end it on any of them.
@@ -294,7 +295,7 @@ configs:
 | TLS certificate | Its own, or a copy of the same one. |
 | `guacd` for RDP and VNC | Set it up on every node. `WRM_GUACD_ADDRESS` may differ. |
 | Voice relay (TURN) | People reach it directly at the node, not through the load balancer. Give each node its own public address in `WRM_TURN_PUBLIC_IP` (or `WRM_TURN_HOST`) and open port 3478 and the relay ports to it. Calls that need no relay work without. |
-| Tunnels | The port of a tunnel opens on the node of the user who started it; the Tunnels panel shows which one. A tunnel others in the network use has the address of that node, and it changes when the user gets another home. For a fixed address keep such tunnels outside WRM. |
+| Tunnels | The port of a tunnel opens on the node of the user who owns the connection, also when somebody else starts it through a share; the Tunnels panel shows which one. A tunnel others in the network use has the address of that node, and it changes when the user gets another home. For a fixed address keep such tunnels outside WRM. |
 | Serial ports | Belong to one machine and are only at the node that has them. |
 | Programs on "this computer" for addons | Stay on the node where they were chosen; other nodes reach them through it. |
 | Medium | Deploy-config, SSH profile and settings are on the disk of one node: the one where you imported the deploy-config last. WRM writes down which one it is, and only that copy counts. At another node the Medium page names it, and an older copy on that disk is never used. When you have had nothing open for 30 minutes, your work returns to the node with the files. A deploy-config that you import elsewhere meanwhile replaces them; then import the SSH profile and the settings there again too. |
@@ -342,12 +343,13 @@ The one-click update refuses while more than one node runs. A node with another 
 
 | What | What happens |
 |---|---|
-| A node is stopped | Its users go on at another node at once. A new leader is there after about 3 seconds. |
+| A node is stopped | It tells the others first. Its users go on at another node at once, terminals and shared rooms connect again by themselves, and a new leader is there after a second or two. |
 | A node crashes or is killed | When its service starts it again within seconds, its users stay there. Otherwise they get another node after about 20 seconds. |
-| A machine hangs or loses its network | The others wait 45 seconds, because it could come back, then take over. When it does come back, it ends what its former users still had open there. |
+| A machine hangs or loses its network | The others wait 45 seconds, because it could come back, then take over. Requests that were waiting for it get an answer then, and the page goes on at the next node. When the machine does come back, it ends what its former users still had open there. |
+| One node loses only the database | It refuses new work (`503`), so the load balancer leaves it out. The others take over its users after about 20 to 45 seconds, and it ends what is still open there (see [How it works](#how-it-works)). |
 | The leader fails | As above. Until there is a new one nobody can sign in, and mail and backups wait. People who are signed in at other nodes notice nothing. |
 | Nodes cannot reach each other, but reach the database | Everybody works at the node they reach if it is their home; other requests answer *The WRM node for this request does not answer*. A load balancer with sticky sessions hides most of it. Fix the network or stop one of the two. |
-| The database is away | All nodes answer `503`, nobody is signed out, and open terminals and desktops go on. The nodes connect again by themselves and keep their users. |
+| The database is away | All nodes answer `503`, nobody is signed out, and open terminals and desktops go on as long as the nodes reach each other. The nodes connect again by themselves and keep their users. |
 | The load balancer fails | Nobody reaches WRM. Run two with a floating address (keepalived), or use one of your cloud provider. |
 
 ## Messages in the log
@@ -365,5 +367,8 @@ The one-click update refuses while more than one node runs. A node with another 
 | `hand a request to node node-2: … connection refused` | The node has just stopped, or its port is closed for this one. If it goes on, check the firewall and `WRM_NODE_ADDRESS`. |
 | `The entry of node "…" in the database is not signed with the key of this installation` | An old entry from before a change of the encryption key, or somebody wrote into the database. Remove it in *Admin → Nodes*; if you cannot explain it, find out who can write to the database. |
 | `Node node-1: … user(s) have another home now` | This node was away for so long that others took over its users. |
+| `Node node-1 has had no connection to the database for …` | Only this node lost the database, or it hears no other node. It ended what ran there. Check its network. |
+| `order … node node-2 did not answer yet` | Something that must end, for example the sessions of a disabled account. The node gets it as soon as it answers. |
+| `This node stops: the encryption key of the installation was changed …`, `This node stops: node "…" runs WRM …` | While this node had no connection to the database, the others were started with a new key or another version. Give it the same and start it again. |
 
 The page says *The WRM node for this request does not answer. Another one takes over in less than a minute* during a takeover. Terminals and the page try again by themselves.

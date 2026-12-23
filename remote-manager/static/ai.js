@@ -1900,11 +1900,11 @@ Object.assign(LANGS.hr, {
   }
   async function killAll() {
     if (!(await uiConfirm(t('ai_kill_all_q'), {okText: t('ai_kill_all'), danger: true}))) return;
-    try { const r = await api('POST', '/api/admin/ai/kill-all'); showToast(tf('ai_killed_n', {n: r.ended}), 'success'); } catch (e) { showToast(e.message, 'error'); }
+    try { const r = await api('POST', '/api/admin/ai/kill-all'); showToast(tf('ai_killed_n', {n: r.ended}), 'success'); wrmNodes.notReached(r); } catch (e) { showToast(e.message, 'error'); }
     adminAI();
   }
   async function killUser(uid) {
-    try { const r = await api('POST', `/api/admin/ai/users/${uid}/kill`); showToast(tf('ai_killed_n', {n: r.ended}), 'success'); } catch (e) { showToast(e.message, 'error'); }
+    try { const r = await api('POST', `/api/admin/ai/users/${uid}/kill`); showToast(tf('ai_killed_n', {n: r.ended}), 'success'); wrmNodes.notReached(r); } catch (e) { showToast(e.message, 'error'); }
     adminAI();
   }
   // AI profiles: one choice per user instead of scope and mode lists
