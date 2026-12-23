@@ -563,7 +563,7 @@ func TestMCPTokenExpiryRevokeAndKillSwitch(t *testing.T) {
 	if code, _ := e.user.aiDo("DELETE", fmt.Sprintf("/api/mcp/grants/%d", gid2), nil); code != 200 {
 		t.Fatal("revoke failed")
 	}
-	if mcpSessionOf(sid2) != nil || mcpConnsOf(gid2) != 0 {
+	if mcpSessionOf(sid2) != nil || mcpUsesOf(mcpUsesHere())[gid2].Clients != 0 {
 		t.Fatal("revoke must end the sessions")
 	}
 	if code, _, _ := c2.post(map[string]interface{}{"jsonrpc": "2.0", "id": 1, "method": "ping"}); code != 401 {

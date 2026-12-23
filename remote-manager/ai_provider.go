@@ -643,7 +643,7 @@ func handleAIProviders(w http.ResponseWriter, r *http.Request, userID int, scope
 	case http.MethodDelete:
 		db.Exec(`DELETE FROM ai_providers WHERE id=?`, p.ID)
 		auditLog(r, userID, "ai.provider_deleted", p.Name, map[string]interface{}{"id": p.ID, "kind": p.Kind, "scope": scope})
-		aiKillWhere(func(s *aiSession) bool { return s.provider.ID == p.ID }, userID, "the provider was deleted")
+		everyNode(nodeOrder{Do: orderAIProvider, IDs: []int{p.ID}, By: userID, Reason: "the provider was deleted"})
 		jsonOK(w, map[string]bool{"ok": true})
 	default:
 		jsonError(w, "Method not allowed", 405)

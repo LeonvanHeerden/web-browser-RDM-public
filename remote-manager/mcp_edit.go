@@ -79,7 +79,7 @@ func mcpEditGrant(w http.ResponseWriter, r *http.Request, id int64, userID int) 
 	auditLog(r, userID, "mcp.grant_updated", q.Name, map[string]interface{}{"mcp_grant": id, "conn_ids": q.ConnIDs, "mode": q.Mode, "scopes": q.Scopes, "ended": n})
 	mcpNotifyUser(userID)
 	g, _ = loadGrant(id)
-	jsonOK(w, g.view(time.Now()))
+	jsonOK(w, g.view(time.Now(), mcpUsesOf(mcpUsesHere())[g.ID]))
 }
 
 // sameAutoPolicy compares the user-chosen automatic-mode policy, ignoring the server-owned

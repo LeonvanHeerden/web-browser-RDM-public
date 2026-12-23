@@ -1396,7 +1396,7 @@ func apiAdminUsersHandler(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		defer rows.Close()
-		now := time.Now()
+		now, connected := time.Now(), usersConnected()
 		users := []map[string]interface{}{}
 		for rows.Next() {
 			var id, isAdmin, breakGlass, disabled, totp, mustChange, nConn, nShares, nSess, emailOK, actPending int
@@ -1410,7 +1410,7 @@ func apiAdminUsersHandler(w http.ResponseWriter, r *http.Request) {
 				"id": id, "username": username, "display_name": dn, "is_admin": isAdmin == 1, "disabled": disabled == 1,
 				"totp_enabled": totp == 1, "created_at": created, "last_login_at": lastLogin, "last_login_ip": lastIP,
 				"locked": locked, "must_change_password": mustChange == 1, "connections": nConn, "shares": nShares,
-				"sessions": nSess, "online": userOnline(id),
+				"sessions": nSess, "online": userOnline(id, connected),
 				"role": roleOf(isAdmin == 1, role), "break_glass": breakGlass == 1 && isAdmin == 1,
 				"email": email, "email_verified": emailOK == 1, "email_pending": emailPending,
 				"activation_pending": actPending == 1 && disabled == 1,

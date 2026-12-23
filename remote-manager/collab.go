@@ -1063,20 +1063,6 @@ func roomOnlineCount(shareID int) int {
 	return len(rm.parts)
 }
 
-func roomOnlinePKeys(shareID int) map[string]bool {
-	out := map[string]bool{}
-	rm := findRoom(shareID)
-	if rm == nil {
-		return out
-	}
-	rm.mu.Lock()
-	defer rm.mu.Unlock()
-	for _, p := range rm.parts {
-		out[p.sa.PKey] = true
-	}
-	return out
-}
-
 func roomsSummary() []map[string]interface{} {
 	rooms.Lock()
 	list := make([]*room, 0, len(rooms.m))
@@ -1102,26 +1088,6 @@ func roomsSummary() []map[string]interface{} {
 		out = append(out, map[string]interface{}{"share_id": rm.shareID, "name": name, "owner": owner, "participants": people, "voice": voice, "streams": streams})
 	}
 	return out
-}
-
-func userInRooms(userID int) bool {
-	rooms.Lock()
-	list := make([]*room, 0, len(rooms.m))
-	for _, rm := range rooms.m {
-		list = append(list, rm)
-	}
-	rooms.Unlock()
-	for _, rm := range list {
-		rm.mu.Lock()
-		for _, p := range rm.parts {
-			if p.sa.UserID == userID {
-				rm.mu.Unlock()
-				return true
-			}
-		}
-		rm.mu.Unlock()
-	}
-	return false
 }
 
 func clampInt(v, lo, hi int) int {

@@ -279,6 +279,7 @@ func aiStart(p aiStartParams) (*aiSession, error) {
 	access := p.Access
 	access.UserID, access.ConnID, access.GrantID = p.UserID, c.ID, jitActiveGrantID(p.UserID, c.ID)
 	access = access.withBreakGlass()
+	access.ownHome = true
 	win, targetOK := aiTargetOK(c)
 	if !targetOK {
 		return nil, fmt.Errorf("the AI assistant works with SSH connections, and with RDP connections that have PowerShell remoting (WinRM) switched on")
@@ -1266,10 +1267,14 @@ const aiBlockedText = "AI is turned off for your account (by an administrator, o
 // aiEndForUser ends every AI session of a user who may no longer use AI, also those of AI apps,
 // and forgets the approvals kept for later. Every further call of an app is refused.
 func aiEndForUser(userID, by int, reason string) int {
+	return everyNode(nodeOrder{Do: orderAIUserOff, User: userID, By: by, Reason: reason})[endedCount]
+}
+
+func aiEndForUserHere(userID, by int, reason string) int {
 	mine := func(uid int) bool { return uid == userID }
 	aiLaterForget(mine)
 	n := aiKillWhere(func(s *aiSession) bool { return mine(s.UserID) }, by, reason)
-	hub.sendTo(userID, []byte(`{"type":"ai_policy_changed"}`))
+	hub.sendHere(userID, []byte(`{"type":"ai_policy_changed"}`))
 	return n
 }
 
@@ -1307,6 +1312,7 @@ func aiBlastDestructiveBlock(userID int, username string, tokenID int64, rule, c
 	if !fire {
 		return
 	}
+	tellNodes(msgAIBlast, userID, nil) // the next user may be at another node
 	_, err := db.Exec(`UPDATE users SET ai_blocked=1 WHERE id=?`, userID)
 	ended := aiEndForUser(userID, 0, "WRM turned AI off for the user: repeated blocked commands")
 	if err != nil {
