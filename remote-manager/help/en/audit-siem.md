@@ -18,7 +18,9 @@ While the database takes no entries, WRM keeps them in memory and stores them la
 **Admin → Sessions & recordings:** every terminal and desktop session, with replay. Users see their own in *Settings → Session history*. A session that WRM cannot record because the database does not answer does not open. **Admin → File edits** shows every changed file with its diff.
 
 ## SIEM export and alerts
-**Admin → Security → SIEM export:** syslog, HTTP (Splunk HEC, Elastic and others) with *Test*. **Security alerts** notify administrators about failed sign-in waves, new administrators, lockdown and similar.
+**Admin → Security → SIEM export:** syslog, HTTP (Splunk HEC, Elastic and others) with *Test*. A syslog server that asks for a client certificate shows an error until the right one is entered; no entry is lost meanwhile. An entry that Elasticsearch refuses for good is left out after five tries, so that the others go on; the audit log (`siem.entries_skipped`) and an alert name it, and it stays in the audit log of WRM.
+
+**Security alerts** notify administrators about failed sign-in waves, new administrators, lockdown and similar.
 
 ## When something is wrong
 - **Stop user:** signs a person out everywhere, ends their terminals, transfers, tunnels and AI sessions, pauses their shares and disables the account.

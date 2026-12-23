@@ -6639,7 +6639,7 @@ Object.assign(LANGS.en, {
  "p_alert_ai_full_access": "Alert on AI full-access approvals",
  "p_alert_ai_full_access_d": "Someone approved an AI command that WRM refuses without full access.",
  "p_alert_audit_off": "Alert when the audit log is turned off or changed from outside",
- "p_alert_audit_off_d": "The audit log was switched off, a SIEM destination was turned off or deleted, the newest audit entries were removed or changed directly in the database, or the database did not take audit entries.",
+ "p_alert_audit_off_d": "The audit log was switched off, a SIEM destination was turned off or deleted, the newest audit entries were removed or changed directly in the database, the database did not take audit entries, or a SIEM refused some for good.",
  "p_alert_cli_reset": "Alert when a password is reset on the server",
  "p_alert_cli_reset_d": "Someone ran wrm -reset-password on the WRM server. Only a person with access to the server can do it, so an unexpected reset means that access was misused.",
  "ne_security_alert": "Security alert",
@@ -6895,7 +6895,7 @@ Object.assign(LANGS.hr, {
  "p_alert_ai_full_access": "Uzbuna na AI odobrenja uz puni pristup",
  "p_alert_ai_full_access_d": "Netko je odobrio AI naredbu koju WRM bez punog pristupa odbija.",
  "p_alert_audit_off": "Uzbuna kad se audit isključi ili promijeni izvana",
- "p_alert_audit_off_d": "Audit log je isključen, SIEM odredište je isključeno ili obrisano, najnoviji zapisi audita uklonjeni su ili promijenjeni izravno u bazi, ili baza nije primila zapise audita.",
+ "p_alert_audit_off_d": "Audit log je isključen, SIEM odredište je isključeno ili obrisano, najnoviji zapisi audita uklonjeni su ili promijenjeni izravno u bazi, baza nije primila zapise audita ili ih je SIEM trajno odbio.",
  "p_alert_cli_reset": "Uzbuna kad se lozinka resetira na poslužitelju",
  "p_alert_cli_reset_d": "Netko je na WRM poslužitelju pokrenuo wrm -reset-password. To može samo osoba s pristupom poslužitelju, pa neočekivani reset znači da je taj pristup zloupotrijebljen.",
  "ne_security_alert": "Sigurnosna uzbuna",
@@ -8026,6 +8026,17 @@ Object.assign(LANGS.hr, {
 
 Object.assign(LANGS.en, { tun_node: 'on node {node}', tun_node_note: 'WRM runs on several nodes: the ports of your tunnels are opened on node {node}.' });
 Object.assign(LANGS.hr, { tun_node: 'na čvoru {node}', tun_node_note: 'WRM radi na više čvorova: portovi tvojih tunela otvaraju se na čvoru {node}.' });
+// v14.58.0, data and operation
+Object.assign(LANGS.en, {
+  al_r_access_break_glass: 'Break-glass access', al_r_ai_destructive_burst: 'Refused AI commands', al_r_audit_broken: 'Audit log changed',
+  al_r_audit_lost: 'Audit entries not stored', al_r_backup_failed: 'Backup failed', al_r_file_storage_damaged: 'Damaged file',
+  al_r_siem_skipped: 'SIEM refuses entries', al_r_recording_failed: 'Session not recorded',
+});
+Object.assign(LANGS.hr, {
+  al_r_access_break_glass: 'Break-glass pristup', al_r_ai_destructive_burst: 'Odbijene AI naredbe', al_r_audit_broken: 'Audit promijenjen',
+  al_r_audit_lost: 'Zapisi audita nisu spremljeni', al_r_backup_failed: 'Backup nije uspio', al_r_file_storage_damaged: 'Oštećena datoteka',
+  al_r_siem_skipped: 'SIEM odbija zapise', al_r_recording_failed: 'Sesija se ne snima',
+});
 function t(k) { return (LANGS[currentLang] && LANGS[currentLang][k]) || (LANGS.en && LANGS.en[k]) || k; }
 // textOr returns the text of a key that not everything has, or something else.
 function textOr(k, other) { const v = t(k); return v === k ? other : v; }
