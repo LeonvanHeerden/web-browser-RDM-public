@@ -14,7 +14,7 @@ Create a connection with protocol RDP, VNC or Telnet and double-click it. The sc
 These protocols need **guacd** (the Apache Guacamole proxy) next to WRM:
 - Docker/compose: it is already included.
 - Linux: install the `guacd` package or run its container; Windows and macOS: `wrm -setup-guacd` starts it in Docker Desktop.
-Use guacd 1.6.0 or later: older versions have a known security hole. **Admin → Overview** warns about an old one, and WRM replaces its own container by itself.
+Use guacd 1.6.0 or later: older versions have a known security hole. **Admin → Overview** warns about an old one, and WRM replaces its own container by itself when no desktop is open. `wrm -setup-guacd` does it at once; if desktops are open, only with `-force`, which closes them.
 
 If a desktop does not open, the window says whether guacd is missing or the server refused the login.
 
@@ -49,7 +49,7 @@ Files need the administrator's rule **Remote desktop file transfer** (`desktop_f
 - The remote desktop then has a drive named **WRM**. **📤 File** in the toolbar puts files on it.
 - Copy a file to the drive's **Download** folder on the remote desktop and the browser downloads it. The printer **WRM PDF** sends a document to the browser as a PDF.
 - Files up to `max_upload_mb` can be sent. Every transfer is listed under **Admin → File transfers** with its size and SHA-256.
-- Each session gets its own empty drive, in `/tmp` on the machine that runs guacd. WRM deletes it when the session ends if guacd runs on the same computer or in WRM's container; with Docker Compose it goes after a day. When guacd runs elsewhere, the administrator has to clean it there (README, *File transfer*).
+- Each session gets its own empty drive, in `/tmp` on the machine that runs guacd. WRM deletes it when the session ends if guacd runs on the same computer or in WRM's container; with Docker Compose it goes after 7 days without a change in it. When guacd runs elsewhere, the administrator has to clean it there (README, *File transfer*).
 - VNC and Telnet have no file transfer. For an SSH server use the file manager.
 
 ## Sound

@@ -513,7 +513,7 @@ func main() {
 	restoreFile := flag.String("restore", "", "restore the encrypted backup `FILE` (.wrmbak.age) into -data-dir with -age-identity, after checking it, and exit; stop WRM first")
 	restoreTest := flag.String("restore-test", "", "check that the encrypted backup `FILE` can be restored, in a temporary directory that is deleted afterwards, print a JSON report and exit")
 	ageIdentity := flag.String("age-identity", "", "with -restore or -restore-test: the `FILE` with the age private key made by age-keygen")
-	restoreForce := flag.Bool("force", false, "with -restore: replace an existing database (it is kept next to the new one)")
+	restoreForce := flag.Bool("force", false, "with -restore: replace an existing database (it is kept next to the new one). With -setup-guacd: update the container also when remote desktops are open in it")
 	flag.StringVar(&serviceMode, "service", "", "set by the service definition: systemd, launchd, rcd, rcd-openbsd or windows (not for interactive use)")
 	envFile := flag.String("env-file", "", "read environment variables (KEY=value lines) from `FILE` before starting; variables already set win")
 	workDir := flag.String("workdir", "", "change to `DIR` before starting")
@@ -523,7 +523,7 @@ func main() {
 	mcpTokenFile := flag.String("token-file", "", "with -mcp-stdio: read the token from `FILE`")
 	mcpCA := flag.String("ca-file", "", "with -mcp-stdio: trust the CA or self-signed certificate in `FILE` (PEM) for the WRM server")
 	setupDocker := flag.Bool("setup-docker", false, "Linux, as root: install Docker Engine for Medium, let the WRM account (-service-user, default: the WRM service's user) use it, restart the WRM service and exit")
-	setupGuacd := flag.Bool("setup-guacd", false, "Windows/macOS: start the guacd container for remote desktop in Docker Desktop and exit")
+	setupGuacd := flag.Bool("setup-guacd", false, "Windows/macOS: start the guacd container for remote desktop in Docker Desktop, or update it, and exit")
 	gitlabRelay := flag.Bool("gitlab-relay", false, "run a client GitLab relay on this computer, using the exact -url relay job URL from WRM")
 	gitlabURL := flag.String("gitlab-url", "", "the selected GitLab origin for the client relay")
 	relayKeyFile := flag.String("relay-key-file", "", "read the short-lived WRM relay job key from FILE")
@@ -605,7 +605,7 @@ func main() {
 		os.Exit(runSetupDocker(*svcUser, *svcName, os.Stdout))
 	}
 	if *setupGuacd {
-		os.Exit(runSetupGuacd(os.Stdout))
+		os.Exit(runSetupGuacd(os.Stdout, *restoreForce))
 	}
 	opts := serviceOptions{Name: *svcName, Scope: *svcScope, User: *svcUser, DataDir: *dataDir}
 	if *installSvc && os.Getenv("WRM_APPIMAGE") == "1" {

@@ -3,6 +3,7 @@ package main
 import (
 	"archive/zip"
 	"bytes"
+	"context"
 	"crypto/ed25519"
 	"crypto/rand"
 	"errors"
@@ -11,8 +12,10 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"os/exec"
 	"path"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -21,6 +24,7 @@ import (
 
 	"github.com/pkg/sftp"
 	"golang.org/x/crypto/ssh"
+	"gopkg.in/yaml.v3"
 )
 
 // Review of v14.54.0, files: what a hostile or a breaking server can do.
@@ -469,5 +473,120 @@ func TestV1454ReviewStorageTypeList(t *testing.T) {
 		if shown := strings.HasPrefix(h.Get("Content-Disposition"), "inline"); shown != want {
 			t.Errorf("%q: %s %s", ct, h.Get("Content-Type"), h.Get("Content-Disposition"))
 		}
+	}
+}
+
+// Docker Desktop starts after WRM: the update waits for it instead of giving up.
+func TestV1454ReviewGuacdUpdateWaitsForDocker(t *testing.T) {
+	stubGuacd(t)
+	retry := guacdDockerRetry
+	guacdDockerRetry = time.Millisecond
+	t.Cleanup(func() { guacdDockerRetry = retry })
+	d := &v1454Docker{list: map[string]*v1454Container{guacdManagedContainer: {"guacamole/guacd:1.5.5", guacdManagedLabel, true}}}
+	guacdReady = d.ready
+	calls := 0
+	guacdDockerCommand = func(ctx context.Context, args ...string) ([]byte, error) {
+		if calls++; calls <= 5 {
+			return []byte("Cannot connect to the Docker daemon"), errors.New("exit status 1")
+		}
+		return d.command(ctx, args...)
+	}
+	guacdUpdateLoop()
+	if got, want := d.state(), "wrm-guacd "+guacdManagedImage+" true"; got != want {
+		t.Errorf("containers: %s, want %s", got, want)
+	}
+	// Docker answers that there is no container: nothing to wait for.
+	d.list = map[string]*v1454Container{}
+	calls = 5
+	guacdUpdateLoop()
+	if calls != 6 {
+		t.Errorf("%d Docker calls without a container, want 1", calls-5)
+	}
+}
+
+// The command line is another process than WRM: it asks the container itself who is working.
+func TestV1454ReviewSetupGuacdKeepsOpenDesktops(t *testing.T) {
+	stubGuacd(t)
+	const old = "guacamole/guacd:1.5.5"
+	d := &v1454Docker{list: map[string]*v1454Container{guacdManagedContainer: {old, guacdManagedLabel, true}}}
+	guacdReady = d.ready
+	top, topErr := "", error(nil)
+	guacdDockerCommand = func(ctx context.Context, args ...string) ([]byte, error) {
+		if args[0] == "top" {
+			return []byte(top), topErr
+		}
+		return d.command(ctx, args...)
+	}
+	const idle = "PID   COMMAND\n100   /bin/sh -c /opt/guacamole/sbin/guacd -b 0.0.0.0 -f\n101   /opt/guacamole/sbin/guacd -b 0.0.0.0 -f\n102   nc -z 127.0.0.1 4822\n"
+	run := func(force bool, code int, image, say string) {
+		t.Helper()
+		var out bytes.Buffer
+		if got := runSetupGuacd(&out, force); got != code || !strings.Contains(out.String(), say) {
+			t.Errorf("exit %d, want %d: %s", got, code, out.String())
+		}
+		if got, want := d.state(), "wrm-guacd "+image+" true"; got != want {
+			t.Errorf("containers: %s, want %s", got, want)
+		}
+	}
+	top = idle + "103   /opt/guacamole/sbin/guacd -b 0.0.0.0 -f\n"
+	run(false, 1, old, "-force")
+	run(true, 0, guacdManagedImage, "was updated")
+	d.list = map[string]*v1454Container{guacdManagedContainer: {old, guacdManagedLabel, true}}
+	top, topErr = "Error response from daemon", errors.New("exit status 1")
+	run(false, 1, old, "cannot find out")
+	top, topErr = idle, nil
+	run(false, 0, guacdManagedImage, "was updated")
+}
+
+// docker-compose.yml: guacd listens for WRM only, and its health check leaves the files of a
+// session alone that is still in use. The test prints the folders it would remove.
+func TestV1454ReviewComposeGuacd(t *testing.T) {
+	b, err := os.ReadFile("../docker-compose.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var file struct {
+		Services map[string]struct {
+			Command     []string `yaml:"command"`
+			NetworkMode string   `yaml:"network_mode"`
+			Healthcheck struct {
+				Test []string `yaml:"test"`
+			} `yaml:"healthcheck"`
+		} `yaml:"services"`
+	}
+	if err := yaml.Unmarshal(b, &file); err != nil {
+		t.Fatal(err)
+	}
+	g := file.Services["guacd"]
+	if g.NetworkMode != "service:wrm" || strings.Join(g.Command, " ") != "-b 127.0.0.1" || len(g.Healthcheck.Test) != 2 {
+		t.Fatalf("guacd: %+v", g)
+	}
+	sh, err := exec.LookPath("sh")
+	if err != nil || runtime.GOOS == "windows" {
+		t.Skip("no sh")
+	}
+	tmp := t.TempDir()
+	at := func(days int, p ...string) {
+		t.Helper()
+		when := time.Now().Add(-time.Duration(days) * 24 * time.Hour)
+		if err := os.Chtimes(filepath.Join(append([]string{tmp}, p...)...), when, when); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, d := range []string{"wrm-drive-left", "wrm-drive-long session", "wrm-drive-idle", "other"} {
+		v1454Write(t, filepath.Join(tmp, d, "sub", "a.txt"), "x")
+		at(9, d, "sub", "a.txt")
+		at(9, d, "sub")
+		at(9, d)
+	}
+	at(1, "wrm-drive-long session", "sub", "a.txt") // open for 9 days, used yesterday
+	at(6, "wrm-drive-idle", "sub")
+	script := strings.NewReplacer("$$", "$", "/tmp/", tmp+"/", "nc -z 127.0.0.1 4822", "true", "rm -rf", "echo").Replace(g.Healthcheck.Test[1])
+	if strings.Contains(script, "rm ") || strings.Count(script, "echo") != 1 {
+		t.Fatalf("not run, it could delete something:\n%s", script)
+	}
+	out, err := exec.Command(sh, "-c", script).CombinedOutput()
+	if got := strings.TrimSpace(string(out)); err != nil || got != filepath.Join(tmp, "wrm-drive-left") {
+		t.Errorf("folders to remove: %s (%v)", got, err)
 	}
 }

@@ -162,7 +162,7 @@ func TestV1454FilesGuacdContainerUpdate(t *testing.T) {
 			guacdStartTimeout = 50 * time.Millisecond
 			guacdSessions.Add(c.sessions)
 			t.Cleanup(func() { guacdSessions.Add(-c.sessions); guacdStartTimeout = wait })
-			updated, err := guacdUpdate(context.Background())
+			updated, err := guacdUpdate(context.Background(), guacdOpenDesktops)
 			if updated != c.updated || (err != nil) != c.failed || errors.Is(err, errGuacdInUse) != (c.sessions > 0) {
 				t.Errorf("updated %v, %v", updated, err)
 			}
