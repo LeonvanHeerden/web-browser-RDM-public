@@ -25,6 +25,8 @@ import (
 //   - Checks (jobs) of an instance are done by the leader.
 //   - The files of an addon are installed at one node. Without a file storage the others fetch them
 //     from there when they need them.
+//   - A draft is written at one node. cluster_drafts names it and the checksum of the version it
+//     wrote; the others fetch that version before they show, change or install the draft.
 
 const (
 	orderAppStop    = "app_stop"    // the instance IDs[0] was removed or changed; Reason says why
@@ -37,6 +39,7 @@ const (
 
 	streamAddonLocal = "addon_local" // addonLocalAsk: a connection to a program on this computer
 	streamAddonFiles = "addon_files" // addonFilesAsk → ZIP of the installed files
+	streamAddonDraft = "addon_draft" // addonFilesAsk → ZIP of a draft
 )
 
 func init() {
@@ -64,6 +67,7 @@ func init() {
 	nodeViews[viewAddonJobs] = func(o nodeOrder) interface{} { return addonJobsHere(o.IDs) }
 	nodeStreams[streamAddonLocal] = answerAddonLocal
 	nodeStreams[streamAddonFiles] = answerAddonFiles
+	nodeStreams[streamAddonDraft] = answerAddonDraft
 }
 
 // ── requests of the app origin ──
@@ -285,6 +289,10 @@ func answerAddonFiles(w http.ResponseWriter, _ *http.Request, in []byte) {
 		http.Error(w, "this version is not here", http.StatusNotFound)
 		return
 	}
+	sendAddonZIP(w, body)
+}
+
+func sendAddonZIP(w http.ResponseWriter, body []byte) {
 	w.Header().Set("Content-Type", "application/zip")
 	w.Header().Set("Content-Length", strconv.Itoa(len(body)))
 	_, _ = w.Write(body)
@@ -293,6 +301,10 @@ func answerAddonFiles(w http.ResponseWriter, _ *http.Request, in []byte) {
 // addonFromNode replaces a folder with the installed version of another node. false: no node that
 // runs has it.
 func addonFromNode(ctx context.Context, ref addonRef, want, dir string) bool {
+	return filesFromNode(ctx, streamAddonFiles, addonFilesAsk{addonFileRef(ref), want}, dir)
+}
+
+func filesFromNode(ctx context.Context, stream string, ask addonFilesAsk, dir string) bool {
 	c := cluster
 	if c == nil {
 		return false
@@ -301,7 +313,7 @@ func addonFromNode(ctx context.Context, ref addonRef, want, dir string) bool {
 		body, err := func() ([]byte, error) {
 			ctx, cancel := context.WithTimeout(ctx, time.Minute)
 			defer cancel()
-			resp, err := c.nodeOpen(ctx, n.Name, streamAddonFiles, addonFilesAsk{addonFileRef(ref), want}, false)
+			resp, err := c.nodeOpen(ctx, n.Name, stream, ask, false)
 			if err != nil {
 				return nil, err
 			}
@@ -309,15 +321,15 @@ func addonFromNode(ctx context.Context, ref addonRef, want, dir string) bool {
 			return io.ReadAll(io.LimitReader(resp.Body, 2*int64(addonMaxTotal))) // #nosec G115 -- a limit of some megabytes
 		}()
 		if err == nil {
-			err = unpackAddon(body, want, dir)
+			err = unpackAddon(body, ask.Want, dir)
 		}
 		if no := (*nodeAnswer)(nil); errors.As(err, &no) && no.status == http.StatusNotFound {
 			continue
 		} else if err != nil {
-			logLine("fetch the addon %s from node %s: %v", ref.Key(), n.Name, err)
+			logLine("%s: fetch %s from node %s: %v", stream, ask.Ref, n.Name, err)
 			continue
 		}
-		log.Printf("Fetched the addon %s from node %s", logSafe(ref.Key()), n.Name) // #nosec G706 -- logSafe removes line breaks
+		log.Printf("%s: fetched %s from node %s", stream, logSafe(ask.Ref), n.Name) // #nosec G706 -- logSafe removes line breaks
 		return true
 	}
 	return false
@@ -326,6 +338,162 @@ func addonFromNode(ctx context.Context, ref addonRef, want, dir string) bool {
 // addonFilesGone removes the files of an addon that is not installed any more from every node.
 func addonFilesGone(ref addonRef) {
 	everyNode(nodeOrder{Do: orderAddonFiles, Key: addonFileRef(ref)})
+}
+
+// ── drafts ──
+
+// draftVersion is a row of cluster_drafts: the newest version of a draft and the node that wrote
+// it. Content is its addonTreeHash, "" = the draft was discarded.
+type draftVersion struct{ Node, Content, Since string }
+
+// draftVersions reads what is written down about all drafts.
+func draftVersions() (map[string]draftVersion, error) {
+	rows, err := db.Query(`SELECT id, node, content, since FROM cluster_drafts`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	all := map[string]draftVersion{}
+	for rows.Next() {
+		var id string
+		var v draftVersion
+		if err := rows.Scan(&id, &v.Node, &v.Content, &v.Since); err != nil {
+			return nil, err
+		}
+		if addonIDPattern.MatchString(id) {
+			all[id] = v
+		}
+	}
+	return all, rows.Err()
+}
+
+func draftVersionOf(id string) (v draftVersion, found bool, err error) {
+	err = db.QueryRow(`SELECT node, content, since FROM cluster_drafts WHERE id=?`, id).Scan(&v.Node, &v.Content, &v.Since)
+	return v, err == nil, noRow(err)
+}
+
+// noteDraft writes down that this node has the new version of a draft (content "" = it is
+// discarded), which was made from the version base. An error: the draft must not be written.
+// Without nodes the disk of the only server decides, and a row from an earlier time goes.
+func noteDraft(id, base, content string) error {
+	if !clusterOn() {
+		db.Exec(`DELETE FROM cluster_drafts WHERE id=?`, id)
+		return nil
+	}
+	res, err := db.Exec(`INSERT INTO cluster_drafts (id, node, content, since) VALUES (?,?,?,?)
+		ON CONFLICT(id) DO UPDATE SET node=excluded.node, content=excluded.content, since=excluded.since WHERE cluster_drafts.content=?`,
+		id, clusterNodeName(), content, nowRFC(), base)
+	if err != nil {
+		logLine("addon: draft %s: %v", id, err)
+		return errors.New(databaseDownMessage)
+	}
+	if n, err := res.RowsAffected(); err == nil && n == 0 {
+		return errors.New("the draft was changed at another node at the same moment; try again")
+	}
+	return nil
+}
+
+// claimDrafts writes down the drafts on this disk that are from the time before there were nodes.
+func claimDrafts() {
+	known, err := draftVersions()
+	if err != nil {
+		logLine("addon drafts: %v", err)
+		return
+	}
+	for _, id := range draftIDs(nil) {
+		if _, ok := known[id]; !ok {
+			claimDraft(id, localTree(addonDraftDir(id)))
+		}
+	}
+}
+
+func claimDraft(id, content string) {
+	if content == "" {
+		return
+	}
+	if _, err := db.Exec(`INSERT INTO cluster_drafts (id, node, content, since) VALUES (?,?,?,?) ON CONFLICT(id) DO NOTHING`,
+		id, clusterNodeName(), content, nowRFC()); err != nil {
+		logLine("addon: draft %s: %v", id, err)
+	}
+}
+
+// draftElsewhere says where the newest version of a draft is when it cannot be fetched.
+type draftElsewhere struct {
+	draftVersion
+	Runs bool
+}
+
+func (e *draftElsewhere) Error() string {
+	why := "which does not run now"
+	if e.Runs {
+		why = "which could not send it"
+	}
+	return "The newest version of this draft is on the node " + e.Node + ", " + why + ". Try again when the node runs, or discard the draft and start a new one"
+}
+
+// draftFromNodes brings the newest version of a draft to this disk, with the lock of the draft
+// held. decided is false when nothing is written down about it: then only the file storage may
+// have another version. An older version on this disk is never used.
+func draftFromNodes(ctx context.Context, id string) (decided bool, err error) {
+	newest, found, err := draftVersionOf(id)
+	if err != nil {
+		logLine("addon: draft %s: %v", id, err)
+		return false, errors.New(databaseDownMessage)
+	}
+	dir := addonDraftDir(id)
+	have := localTree(dir)
+	switch {
+	case !found:
+		claimDraft(id, have)
+		return false, nil
+	case newest.Content == have:
+		return true, nil
+	case newest.Node == clusterNodeName() && have != "": // changed by hand
+		dropDraftMarker(id)
+		return true, noteDraft(id, newest.Content, have)
+	case newest.Content == "":
+		os.RemoveAll(dir) // #nosec G703 -- the id was checked against addonIDPattern
+		dropDraftMarker(id)
+		return true, nil
+	}
+	o, stored, err := fileObjectFor(fileKindDraft, id)
+	if err == nil && stored && o.Content == newest.Content && fileStorageInUse() {
+		if err = fetchAddon(ctx, o, dir); err == nil {
+			writeDraftMarker(id, o.Content)
+			return true, nil
+		}
+	}
+	if err != nil {
+		logLine("addon: draft %s: %v", id, err)
+	}
+	if filesFromNode(ctx, streamAddonDraft, addonFilesAsk{id, newest.Content}, dir) {
+		dropDraftMarker(id)
+		return true, nil
+	}
+	if newest.Node == clusterNodeName() { // somebody deleted the folder
+		return false, nil
+	}
+	return true, &draftElsewhere{newest, cluster.usable(newest.Node)}
+}
+
+func answerAddonDraft(w http.ResponseWriter, _ *http.Request, in []byte) {
+	var ask addonFilesAsk
+	if err := json.Unmarshal(in, &ask); err != nil || !addonIDPattern.MatchString(ask.Ref) || ask.Want == "" {
+		http.Error(w, "bad request", http.StatusBadRequest)
+		return
+	}
+	dir := addonDraftDir(ask.Ref) // without its lock: the node that asks may hold one this node waits for
+	files, err := addonHashTree(dir)
+	if err != nil || addonTreeHash(files) != ask.Want {
+		http.Error(w, "this version is not here", http.StatusNotFound)
+		return
+	}
+	body, err := packAddon(dir, files) // compares each file
+	if err != nil {
+		http.Error(w, "this version is not here", http.StatusNotFound)
+		return
+	}
+	sendAddonZIP(w, body)
 }
 
 // addonLocalAdopt names this node in a local instance from the time before there were nodes, if the

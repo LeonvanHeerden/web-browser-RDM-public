@@ -27,6 +27,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -301,10 +302,16 @@ func addonsToStore(storageID int) ([]addonFile, error) {
 			out = append(out, u)
 		}
 	}
+	newest := map[string]draftVersion{}
+	if clusterOn() {
+		if newest, err = draftVersions(); err != nil {
+			return nil, err
+		}
+	}
 	for _, id := range draftIDs(stored) {
 		u := addonFile{fileKindDraft, id}
 		content := draftMarker(id)
-		if _, err := os.Stat(addonDraftDir(id)); err != nil {
+		if _, err := os.Stat(addonDraftDir(id)); err != nil || draftOutdated(id, newest) {
 			content = have[u].Content // written on another node
 		}
 		if missing(u, content) {
@@ -494,6 +501,12 @@ func draftIDs(stored []fileObject) []string {
 	return out
 }
 
+// draftOutdated: is the folder on this disk another version than the newest one of all nodes?
+func draftOutdated(id string, newest map[string]draftVersion) bool {
+	v, known := newest[id]
+	return known && v.Node != clusterNodeName() && localTree(addonDraftDir(id)) != v.Content
+}
+
 func packDraft(id string) ([]byte, string, error) {
 	if !addonIDPattern.MatchString(id) {
 		return nil, "", fileProblemf("the draft has no valid id")
@@ -503,6 +516,15 @@ func packDraft(id string) ([]byte, string, error) {
 	files, err := addonHashTree(dir)
 	if err != nil || len(files) == 0 {
 		return nil, "", errNotHere
+	}
+	if clusterOn() {
+		v, known, err := draftVersionOf(id)
+		if err != nil {
+			return nil, "", err
+		}
+		if known && draftOutdated(id, map[string]draftVersion{id: v}) {
+			return nil, "", errNotHere
+		}
 	}
 	body, err := packAddon(dir, files)
 	return body, addonTreeHash(files), err
@@ -531,6 +553,14 @@ func lockDraft(ctx context.Context, id string) (unlock func(), err error) {
 		return nil, errors.New("invalid addon id")
 	}
 	unlock = lockAddonFiles(fileKindDraft, id)
+	if clusterOn() {
+		if decided, err := draftFromNodes(ctx, id); err != nil {
+			unlock()
+			return nil, err
+		} else if decided {
+			return unlock, nil
+		}
+	}
 	if !fileStorageInUse() {
 		return unlock, nil
 	}
@@ -600,22 +630,32 @@ func draftDiscarded(id string) {
 }
 
 // refreshAddonFiles brings the newest versions of an addon and its draft to this server, for
-// code that reads the folders itself. A storage that does not answer is only logged.
-func refreshAddonFiles(id string) {
-	if !fileStorageInUse() {
-		return
+// code that reads the folders itself. A storage that does not answer is only logged. With several
+// nodes the errors say that a folder on this disk is an older version, which must not be used.
+func refreshAddonFiles(id string) (installed, draft error) {
+	if !fileStorageInUse() && !clusterOn() {
+		return nil, nil
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	if err := addonFilesReady(ctx, addonRef{ID: id}); err != nil {
+	ref := addonRef{ID: id}
+	if err := addonFilesReady(ctx, ref); err != nil {
 		log.Printf("addon: %s: %s", logSafe(id), logSafe(err.Error())) // #nosec G706 -- logSafe removes line breaks
 	}
-	draftReady(ctx, id) // logs its error
+	draft = draftReady(ctx, id) // logs its error
+	if !clusterOn() {
+		return nil, nil
+	}
+	if rec, ok, err := loadAddonRef(ref); err == nil && ok && len(rec.files) > 0 && localTree(addonRefDir(ref)) != addonTreeHash(rec.files) {
+		installed = errors.New("The files of the installed addon are on another node, which does not run now or could not send them. Try again when it runs, or install the addon again")
+	}
+	return installed, draft
 }
 
-// refreshDrafts does the same for all drafts, before they are listed.
-func refreshDrafts() {
-	if !fileStorageInUse() {
+// refreshDrafts does the same for all drafts, before they are listed. It returns the drafts whose
+// newest version is on another node and cannot be fetched.
+func refreshDrafts() (elsewhere map[string]*draftElsewhere) {
+	if !fileStorageInUse() && !clusterOn() {
 		return
 	}
 	stored, err := queryFileObjects(`kind=? AND state=?`, fileKindDraft, fileStored)
@@ -625,7 +665,23 @@ func refreshDrafts() {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	for _, id := range draftIDs(stored) {
-		draftReady(ctx, id)
+	ids := draftIDs(stored)
+	if clusterOn() {
+		newest, err := draftVersions()
+		if err != nil {
+			logLine("addon drafts: %v", err)
+		}
+		for id, v := range newest {
+			if v.Content != "" && !slices.Contains(ids, id) {
+				ids = append(ids, id)
+			}
+		}
+		elsewhere = map[string]*draftElsewhere{}
 	}
+	for _, id := range ids {
+		if e := (*draftElsewhere)(nil); errors.As(draftReady(ctx, id), &e) {
+			elsewhere[id] = e
+		}
+	}
+	return elsewhere
 }

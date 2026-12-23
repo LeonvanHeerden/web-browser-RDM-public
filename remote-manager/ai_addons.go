@@ -28,6 +28,20 @@ func aiAddonID(v string) (string, error) {
 	return v, nil
 }
 
+// aiAddonFolder checks the id for a tool that reads the files of the installed addon or of the
+// draft, and names their folder. It must be the newest version of all nodes.
+func aiAddonFolder(v string, draft bool) (id, dir string, err error) {
+	if id = strings.TrimSpace(v); !addonIDPattern.MatchString(id) {
+		_, err = aiAddonID(v)
+		return "", "", err
+	}
+	installedErr, draftErr := refreshAddonFiles(id)
+	if draft {
+		return id, addonDraftDir(id), draftErr
+	}
+	return id, addonDir(id), installedErr
+}
+
 // aiAddonContent returns the bytes of an addon_write file: text or base64.
 func aiAddonContent(in aiToolInput) ([]byte, error) {
 	if in.Content != "" && in.ContentBase64 != "" {
@@ -149,13 +163,9 @@ func (s *aiSession) planHostTool(name string, in aiToolInput) (*aiPlanned, error
 		read.Display = "list addons and drafts"
 		return read, nil
 	case "addon_files":
-		id, err := aiAddonID(in.ID)
+		id, dir, err := aiAddonFolder(in.ID, in.Draft)
 		if err != nil {
 			return nil, err
-		}
-		dir := addonDir(id)
-		if in.Draft {
-			dir = addonDraftDir(id)
 		}
 		if _, err := os.Stat(dir); err != nil {
 			if in.Draft {
@@ -175,7 +185,7 @@ func (s *aiSession) planHostTool(name string, in aiToolInput) (*aiPlanned, error
 		}
 		return read, nil
 	case "addon_create":
-		id, err := aiAddonID(in.ID)
+		id, dir, err := aiAddonFolder(in.ID, true)
 		if err != nil {
 			return nil, err
 		}
@@ -199,14 +209,14 @@ func (s *aiSession) planHostTool(name string, in aiToolInput) (*aiPlanned, error
 			return nil, fmt.Errorf("the draft is larger than 20 MB")
 		}
 		write.Path = "draft:" + id
-		write.Diff = aiAddonPreview(addonDraftDir(id), in.Files, true)
+		write.Diff = aiAddonPreview(dir, in.Files, true)
 		write.Display = fmt.Sprintf("create addon draft %s (%d files)", id, len(in.Files))
 		if in.Install {
 			write.Display += " and install it (a new addon stays disabled)"
 		}
 		return write, nil
 	case "addon_write":
-		id, err := aiAddonID(in.ID)
+		id, dir, err := aiAddonFolder(in.ID, true)
 		if err != nil {
 			return nil, err
 		}
@@ -214,7 +224,7 @@ func (s *aiSession) planHostTool(name string, in aiToolInput) (*aiPlanned, error
 		if err != nil {
 			return nil, err
 		}
-		if _, err := os.Stat(addonDraftDir(id)); err != nil {
+		if _, err := os.Stat(dir); err != nil {
 			return nil, fmt.Errorf("draft %s does not exist; create it first with addon_create", id)
 		}
 		raw, err := aiAddonContent(in)
@@ -224,7 +234,7 @@ func (s *aiSession) planHostTool(name string, in aiToolInput) (*aiPlanned, error
 		host.Content = string(raw)
 		host.ContentBase64 = ""
 		write.Path = "draft:" + id + "/" + rel
-		write.Diff = aiAddonPreview(addonDraftDir(id), map[string]string{rel: host.Content}, false)
+		write.Diff = aiAddonPreview(dir, map[string]string{rel: host.Content}, false)
 		write.Display = "write draft " + id + "/" + rel
 		if in.Install {
 			write.Display += " and install the draft"
@@ -300,13 +310,9 @@ func (s *aiSession) runHostTool(ctx context.Context, name string, in aiToolInput
 		}, "", "  ")
 		return string(b), 0, nil
 	case "addon_files":
-		id, err := aiAddonID(in.ID)
+		id, dir, err := aiAddonFolder(in.ID, in.Draft)
 		if err != nil {
 			return "", 2, err
-		}
-		dir := addonDir(id)
-		if in.Draft {
-			dir = addonDraftDir(id)
 		}
 		files, total, err := addonDraftFiles(dir)
 		if err != nil {

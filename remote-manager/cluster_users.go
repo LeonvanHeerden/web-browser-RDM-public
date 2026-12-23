@@ -30,6 +30,12 @@ func initClusterFilesSchema() {
 	)`, "user_id", "node", "since")
 	db.Exec(`ALTER TABLE cluster_files ADD COLUMN previous TEXT NOT NULL DEFAULT ''`) // node before, until the new deploy-config is accepted
 	db.Exec(`ALTER TABLE cluster_files ADD COLUMN vault TEXT NOT NULL DEFAULT ''`)
+	ensureTable("cluster_drafts", `CREATE TABLE IF NOT EXISTS cluster_drafts (
+		id TEXT PRIMARY KEY,
+		node TEXT NOT NULL DEFAULT '',
+		content TEXT NOT NULL DEFAULT '',
+		since TEXT NOT NULL DEFAULT ''
+	)`, "id", "node", "content", "since") // addons_nodes.go
 }
 
 func init() {
@@ -204,7 +210,10 @@ func usersWithFolder(dirOf func(uid int) string) map[int]bool {
 
 // claimUserFiles is done at the start: the files from the time before there were nodes are at the
 // first node that has them.
-func (c *clusterState) claimUserFiles() { c.claimFiles(func(int) bool { return true }) }
+func (c *clusterState) claimUserFiles() {
+	c.claimFiles(func(int) bool { return true })
+	claimDrafts()
+}
 
 // claimFiles writes down files on this disk that are at no node yet.
 func (c *clusterState) claimFiles(of func(user int) bool) {

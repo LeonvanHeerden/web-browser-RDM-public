@@ -2,7 +2,10 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"mime/multipart"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -25,6 +28,7 @@ func newReviewNodes(t *testing.T) *reviewNodes {
 	t.Cleanup(func() {
 		db.Exec(`DELETE FROM cluster_homes`)
 		db.Exec(`DELETE FROM cluster_files`)
+		db.Exec(`DELETE FROM cluster_drafts`)
 	})
 	n.at("node-1")
 	return n
@@ -289,5 +293,220 @@ func TestV1457ReviewUserReturnsToTheMediumFiles(t *testing.T) {
 	polExec(t, `UPDATE cluster_files SET node='' WHERE user_id=?`, uid)
 	if !usersWithFiles()[uid] || n.c.preferred(uid, "") != "node-2" {
 		t.Error("the vault does not keep the home")
+	}
+}
+
+// reviewLive are two nodes with a connection from "here" to "there", each with a disk of its own.
+type reviewLive struct {
+	*liveNodes
+	root string
+}
+
+func newReviewLive(t *testing.T) *reviewLive {
+	n := &reviewLive{newLiveNodes(t, true), t.TempDir()}
+	t.Cleanup(func() { db.Exec(`DELETE FROM cluster_drafts`) })
+	n.at("there")
+	n.at("here")
+	return n
+}
+
+// at makes this process the given node.
+func (n *reviewLive) at(name string) {
+	n.t.Helper()
+	if cluster = n.here; name == "there" {
+		cluster = n.there
+	}
+	n.t.Setenv("DB_PATH", filepath.Join(n.root, name, "wrm.db"))
+	if err := os.MkdirAll(filepath.Join(n.root, name), 0o700); err != nil {
+		n.t.Fatal(err)
+	}
+	addonReady.Clear()
+}
+
+// diskOfThere answers a call with what is on the disk of "there", while this process is "here".
+func (n *reviewLive) diskOfThere(call string, answer func(http.ResponseWriter, *http.Request, []byte)) {
+	n.on(call, func(w http.ResponseWriter, r *http.Request, in []byte) {
+		rec := httptest.NewRecorder()
+		was := os.Getenv("DB_PATH")
+		os.Setenv("DB_PATH", filepath.Join(n.root, "there", "wrm.db"))
+		answer(rec, r, in)
+		os.Setenv("DB_PATH", was)
+		w.WriteHeader(rec.Code)
+		w.Write(rec.Body.Bytes())
+	})
+}
+
+func reviewDraft(id, text string) map[string]string {
+	return map[string]string{"addon.json": addonDemoManifest(id), "panel.html": text, "theme.css": ":root{}"}
+}
+
+// Every node shows, changes and installs the newest version of a draft, whoever wrote it.
+func TestV1457ReviewDraftsOfAnotherNode(t *testing.T) {
+	admin := newTestUser(t, newTestServer(t), "review-drafts", true)
+	n := newReviewLive(t)
+	n.diskOfThere(streamAddonDraft, answerAddonDraft)
+	n.home(admin.userID, "here")
+	const id = "review.draft"
+	save := func(files map[string]string, merge bool) error {
+		_, err := addonDraftSave(context.Background(), id, files, merge)
+		return err
+	}
+	draft := func() (v addonDraftView, shown bool) {
+		t.Helper()
+		var out struct {
+			Drafts []addonDraftView `json:"drafts"`
+		}
+		if code := admin.jsonDo("GET", "/api/addons/drafts", nil, &out); code != 200 {
+			t.Fatalf("drafts: %d", code)
+		}
+		for _, d := range out.Drafts {
+			if d.ID == id {
+				return d, true
+			}
+		}
+		return v, false
+	}
+	s := &aiSession{UserID: admin.userID}
+	read := func() string {
+		in := aiToolInput{ID: id, Draft: true, Path: "panel.html"}
+		if _, err := s.planHostTool("addon_files", in); err != nil {
+			return "error: " + err.Error()
+		}
+		out, _, err := s.runHostTool(context.Background(), "addon_files", in)
+		if err != nil {
+			return "error: " + err.Error()
+		}
+		return out
+	}
+
+	n.at("there")
+	if err := save(reviewDraft(id, "text one"), false); err != nil {
+		t.Fatal(err)
+	}
+	n.at("here")
+	if d, ok := draft(); !ok || !d.Valid || len(d.Files) != 3 {
+		t.Errorf("the draft of the other node: %v %+v", ok, d)
+	}
+	if got := read(); !strings.Contains(got, "text one") {
+		t.Errorf("the assistant reads %s", got)
+	}
+
+	// The next version is written here and there, so each disk gets old copies.
+	if err := save(map[string]string{"panel.html": "text two"}, true); err != nil {
+		t.Fatal(err)
+	}
+	n.at("there")
+	delete(n.there.nodes, "here") // it does not run for a moment
+	if err := save(map[string]string{"extra.css": "a{}"}, true); err == nil || !strings.Contains(err.Error(), "on the node here, which does not run now") {
+		t.Errorf("a change based on the old copy: %v", err)
+	}
+	if got := read(); !strings.Contains(got, "on the node here") {
+		t.Errorf("the assistant at the other node reads %s", got)
+	}
+	if list := addonDraftList(); len(list) != 1 || list[0].Node != "here" || list[0].NodeRuns || list[0].Valid {
+		t.Errorf("the list at the other node: %+v", list)
+	}
+	n.at("here")
+	if r := addonReq(admin, "GET", "/api/addons/drafts/"+id+"/diff", ""); r.Code != 200 || !strings.Contains(r.Raw, "text two") {
+		t.Errorf("diff: %d %s", r.Code, r.Raw)
+	}
+	if r := addonReq(admin, "POST", "/api/addons/drafts/"+id+"/install", ""); r.Code != 200 {
+		t.Fatalf("install: %d %s", r.Code, r.Raw)
+	}
+	t.Cleanup(func() { db.Exec(`DELETE FROM addons WHERE id=?`, id) })
+	if text, _ := addonDraftRead(addonDir(id), "panel.html"); text != "text two" {
+		t.Errorf("installed: %q", text)
+	}
+
+	// Discarded at the node that has only an old copy: it is gone everywhere, and can start anew.
+	n.at("there")
+	if err := addonDraftRemove(id); err != nil {
+		t.Fatal(err)
+	}
+	n.at("here")
+	if _, ok := draft(); ok || exists(addonDraftDir(id)) {
+		t.Error("a draft that was discarded at the other node is still here")
+	}
+	if got := read(); !strings.Contains(got, "does not exist") {
+		t.Errorf("the assistant reads a discarded draft: %s", got)
+	}
+	if err := save(reviewDraft(id, "text three"), false); err != nil {
+		t.Fatal(err)
+	}
+	if got := read(); !strings.Contains(got, "text three") {
+		t.Errorf("the new draft: %s", got)
+	}
+	// Somebody at the other node was faster.
+	if err := noteDraft(id, "the version before", localTree(addonDraftDir(id))); err == nil || !strings.Contains(err.Error(), "try again") {
+		t.Errorf("a change based on an old version: %v", err)
+	}
+	if err := addonDraftRemove(id); err != nil {
+		t.Fatal(err)
+	}
+
+	// A draft from the time before there were nodes: the node that has it writes it down when it starts.
+	n.at("there")
+	if err := save(reviewDraft(id, "text four"), false); err != nil {
+		t.Fatal(err)
+	}
+	db.Exec(`DELETE FROM cluster_drafts`)
+	n.there.claimUserFiles()
+	n.at("here")
+	if d, ok := draft(); !ok || !d.Valid {
+		t.Errorf("an old draft of the other node: %v %+v", ok, d)
+	}
+
+	// One server again: its own disk counts, and what was written down goes with the next change.
+	cluster = nil
+	if err := save(map[string]string{"panel.html": "text five"}, true); err != nil {
+		t.Fatal(err)
+	}
+	if n := loopText(t, `SELECT COUNT(*) FROM cluster_drafts`); n != "0" {
+		t.Errorf("%s rows are left", n)
+	}
+	cluster = n.here
+}
+
+// With a file storage every node uploads what is on its disk, but not an old copy of a draft.
+func TestV1457ReviewOldDraftIsNotUploaded(t *testing.T) {
+	f := newLoopFiles(t, "v1457draft")
+	t.Cleanup(func() { db.Exec(`DELETE FROM cluster_drafts`) })
+	const id = "review.stored"
+	save := func(text string) {
+		t.Helper()
+		if _, err := addonDraftSave(context.Background(), id, reviewDraft(id, text), false); err != nil {
+			t.Fatal(err)
+		}
+		f.tick()
+	}
+	text := func() string {
+		if err := draftReady(context.Background(), id); err != nil {
+			return err.Error()
+		}
+		s, _ := addonDraftRead(addonDraftDir(id), "panel.html")
+		return s
+	}
+	save("one")
+	f.at("node-b")
+	if got := text(); got != "one" {
+		t.Fatalf("node-b: %q", got)
+	}
+	save("two")
+	stored := objectOf(t, fileKindDraft, id).Content
+	f.at("node-a")
+	f.tick()
+	if got := objectOf(t, fileKindDraft, id).Content; got != stored {
+		t.Error("node-a replaced the draft in the storage with its old copy")
+	}
+	f.at("node-b")
+	if got := text(); got != "two" {
+		t.Errorf("node-b lost its change: %q", got)
+	}
+	f.at("node-a")
+	if got := text(); got != "two" {
+		t.Errorf("node-a: %q", got)
+	}
+	if err := addonDraftRemove(id); err != nil {
+		t.Fatal(err)
 	}
 }
