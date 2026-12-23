@@ -15,7 +15,7 @@ How to keep copies of WRM PRO that survive a broken disk, ransomware or a comple
 | The server is gone and people need WRM within the hour | A [warm standby](#7-warm-standby) |
 | Somebody may know the passwords and keys stored in WRM | The [rotation list](#the-rotation-list): every stored secret, where it is used and how to replace it |
 
-A backup holds the WRM **database**: connections, users, settings, stored secrets (still encrypted with WRM's encryption key), the audit log and history. It does not hold session recordings, addon files, TLS certificates or the service's environment file. Copy those separately when you need them.
+A backup holds the WRM **database**: connections, users, settings, stored secrets (still encrypted with WRM's encryption key), the audit log and history. It does not hold session recordings, addon files, TLS certificates or the service's environment file. Copy those separately when you need them, or keep recordings and addon files in an S3 storage ([File storage](FILE-STORAGE.md)); the backup then holds the keys that open them, up to the time of the backup.
 
 ## 1. Make the age key pair
 
@@ -201,7 +201,7 @@ WRM accepts a success only for a backup it made itself in the last 90 days, and 
 5. **Remove `identity.txt`** from the server again.
 6. **Start WRM**, sign in and look at *Admin → Security* and *Admin → Audit log → Verify integrity*.
 
-The restored WRM keeps the settings of the old one, so it goes on writing backups to the same place. After a takeover do not start it yet: follow [8. After a compromise](#8-after-a-compromise), where the restore is one of the steps.
+The restored WRM keeps the settings of the old one, so it goes on writing backups to the same place, and with an S3 [file storage](FILE-STORAGE.md) it goes on storing and deleting files there. To only try a restore out, start that copy with `WRM_FILE_STORAGE=local` and `WRM_BACKUP_ENABLED=0`. After a takeover do not start it yet: follow [8. After a compromise](#8-after-a-compromise), where the restore is one of the steps.
 
 ## 7. Warm standby
 
@@ -217,7 +217,7 @@ A second server on which WRM is installed but **stopped**. When the first one is
    ```
 
    On updates, update the standby **first**. A backup can be restored by the same or a newer version, not by an older one.
-2. Copy what a backup does not hold: the environment file (`/var/lib/wrm/wrm.env`), the TLS certificate and its key, and, if you need them, recordings and addon files. Set up guacd too when you use RDP or VNC.
+2. Copy what a backup does not hold: the environment file (`/var/lib/wrm/wrm.env`), the TLS certificate and its key, and, if you need them, recordings and addon files. With an S3 [file storage](FILE-STORAGE.md) the standby reads them from there; set `WRM_FILE_STORAGE=local` while you only test it, and remove that line at the switch. Set up guacd too when you use RDP or VNC.
 3. **The encryption key.** With a key store give the standby access of its own (its own AppRole, managed identity or IAM role), so that you can withdraw either server alone. Without one, keep the key where the person who does the switch can get it, not on the standby.
 4. Allow the address of the standby in the firewalls of your servers, in `ssh_ca_source_address` when you use the SSH CA, and in the redirect addresses of your identity provider if its name differs. Passkeys only work under the name they were made for, so let the standby take over the **same** name.
 5. Set the time to live of the DNS name to a few minutes, or put both servers behind a load balancer or a floating address with only the first one active.

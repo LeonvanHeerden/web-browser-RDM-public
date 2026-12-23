@@ -769,6 +769,10 @@ func apiStorageByID(w http.ResponseWriter, r *http.Request) {
 			jsonError(w, "WRM's protected backups use this storage. Choose another one or turn them off in Admin → Backups first.", http.StatusConflict)
 			return
 		}
+		if fileStorageOn() && settingInt("file_storage_id") == s.ID || fileStorageHolds(s.ID) > 0 {
+			jsonError(w, "WRM keeps its own files (recordings, addons) in this storage. Move them away in Admin → File storage first.", http.StatusConflict)
+			return
+		}
 		if _, err := db.Exec(`DELETE FROM storages WHERE id=?`, s.ID); err != nil {
 			jsonError(w, "Server error", http.StatusInternalServerError)
 			return

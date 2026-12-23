@@ -103,6 +103,10 @@ func addonCallWASM(ctx context.Context, rec addonRecord, export string, input []
 	if !addonSafeRel(rec.Server.Module) || strings.Contains(rec.Server.Module, "..") {
 		return "", fmt.Errorf("the server module path is not valid")
 	}
+	if err := addonFilesReady(ctx, addonRef{Owner: rec.OwnerID, ID: rec.ID}); err != nil {
+		_, err := addonStorageError(err)
+		return "", err
+	}
 	file := filepath.Join(addonDir(rec.ID), filepath.FromSlash(rec.Server.Module))
 	st, err := os.Stat(file)
 	if err != nil || !st.Mode().IsRegular() {
@@ -114,6 +118,9 @@ func addonCallWASM(ctx context.Context, rec addonRecord, export string, input []
 	bin, err := os.ReadFile(file)
 	if err != nil {
 		return "", fmt.Errorf("the server module cannot be read")
+	}
+	if !addonModuleIntact(rec, bin) {
+		return "", addonErrf("E_INTEGRITY", "%s changed after the addon was installed; install the addon again", rec.Server.Module)
 	}
 	rt, err := addonWASMRuntime(ctx)
 	if err != nil {
@@ -199,11 +206,11 @@ func addonCheckWASM(ctx context.Context, m *addonManifest, dir string) error {
 		return fmt.Errorf("the server module path is not valid")
 	}
 	file := filepath.Join(dir, filepath.FromSlash(m.Server.Module))
-	st, err := os.Stat(file)
+	st, err := os.Stat(file) // #nosec G703 -- addonSafeRel keeps the module inside the folder of the addon
 	if err != nil || !st.Mode().IsRegular() {
 		return fmt.Errorf("%s is declared in addon.json but missing from the archive", m.Server.Module)
 	}
-	bin, err := os.ReadFile(file)
+	bin, err := os.ReadFile(file) // #nosec G304 G703 -- see above
 	if err != nil {
 		return fmt.Errorf("%s cannot be read", m.Server.Module)
 	}

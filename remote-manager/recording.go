@@ -495,6 +495,7 @@ func (t *termAudit) end(status string, exitCode *int) {
 			boolInt(info.Input), boolInt(info.Truncated), time.Now().UTC().Format(time.RFC3339)); err != nil {
 			log.Printf("recording row: %v", err)
 		}
+		fileStorageWake()
 		d["recording_sha256"] = info.SHA256
 		d["recording_bytes"] = info.Size
 		if info.Truncated {
@@ -610,7 +611,13 @@ func cleanupRecordings() {
 				continue
 			}
 		}
-		db.Exec(`DELETE FROM session_recordings WHERE id=?`, o.id)
+		if _, err := db.Exec(`DELETE FROM session_recordings WHERE id=?`, o.id); err != nil {
+			log.Printf("retention: %v", err)
+			continue
+		}
+		if err := fileObjectsForget(fileKindRecording, o.path); err != nil {
+			log.Printf("retention: %v", err) // the hourly housekeeping of the file storage gives the object up
+		}
 	}
 	if len(list) > 0 {
 		log.Printf("Retention: removed %d session recording(s) older than %d days", len(list), days)
@@ -810,21 +817,20 @@ func apiRecordingsHandler(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, "This recording is available as /"+map[bool]string{true: "guac", false: "cast"}[isGuac], 404)
 		return
 	}
-	var rel string
-	db.QueryRow(`SELECT path FROM session_recordings WHERE session_id = ?`, id).Scan(&rel)
-	abs, ok := recordingAbsPath(rel)
-	if !ok {
-		jsonError(w, "Recording not found", 404)
-		return
-	}
-	f, err := os.Open(abs)
+	var rel, sum string
+	db.QueryRow(`SELECT path, sha256 FROM session_recordings WHERE session_id = ?`, id).Scan(&rel, &sum)
+	f, err := openRecording(r.Context(), rel, sum)
 	if err != nil {
-		jsonError(w, "Recording file is missing", 404)
+		recordingOpenError(w, err)
 		return
 	}
 	defer f.Close()
 	gz, err := gzip.NewReader(f)
 	if err != nil {
+		if isStorageError(err) {
+			recordingOpenError(w, err)
+			return
+		}
 		jsonError(w, "Recording file is damaged", 500)
 		return
 	}
@@ -849,6 +855,9 @@ func apiRecordingsHandler(w http.ResponseWriter, r *http.Request) {
 	// A recording cut off by a crash ends with a truncated gzip stream: serve what is readable.
 	if _, err := io.Copy(w, gz); err != nil && err != io.ErrUnexpectedEOF {
 		log.Printf("recording %d: %v", id, err)
+		if isStorageError(err) {
+			panic(http.ErrAbortHandler) // break the answer off, so that a part is not taken for the whole
+		}
 	}
 }
 

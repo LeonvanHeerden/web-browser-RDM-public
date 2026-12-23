@@ -301,7 +301,7 @@ WRM is secure by default in most respects. For production and company use, also 
 - [ ] Keep the audit log on (`audit_enabled`, the default). Run *Admin panel → Audit log → 🔏 Verify integrity* regularly, and after any incident. A broken chain means that someone changed the database directly.
 - [ ] Decide about **session recording** (on by default). Tell your users that terminal sessions are recorded (in many countries this is required), and set `recording_retention_days` to match your retention and privacy rules.
 - [ ] Turn on keystroke recording (`session_recording_input`) only if you need it. Typing at password prompts is masked, but other secrets typed on the command line would be recorded.
-- [ ] Recordings may contain sensitive output (configuration files, logs). Keep the recordings folder (`WRM_RECORDINGS_DIR`, mode `0700`, files `0600`) on an encrypted disk, include it in protected backups, and give administrator rights only to people who may see them. Every view and download of a recording is audited.
+- [ ] Recordings may contain sensitive output (configuration files, logs). Keep the recordings folder (`WRM_RECORDINGS_DIR`, mode `0700`, files `0600`) on an encrypted disk and copy it to a protected place, or keep recordings encrypted in an S3 storage ([File storage](docs/FILE-STORAGE.md)), and give administrator rights only to people who may see them. Every view and download of a recording is audited.
 
 **AI assistant**
 
@@ -383,6 +383,17 @@ Folder parents must belong to the same user; hierarchy mutations are serialized 
 - **S3 activity (v14.4.0):** every request to a bucket is recorded in memory per storage (operation, key inside the prefix, status, duration, cause), never the secret, a signature or object content, and only the storage's owner receives the live `storage_op` events; `GET /api/storages/{id}/activity` uses the same access check as the file browser.
 - AI connections need the opt-in scopes `storage_read`, `storage_write`, `storage_delete`; a server approval never grants storage access, and writes and deletes need the automatic mode because a storage has no session in which a single change could be approved. Each write or delete must match the active automatic window's allow list (`storage_write <storage> <key>` or `storage_delete <storage> <key>`, or a matching path pattern), must not match a deny list, and consumes one action from the connection's server-persisted automatic budget under a lock shared with server calls. Audit records `mcp.storage_write` / `mcp.storage_delete` with the grant and key, and refusals as `mcp.storage_denied`.
 - `storages_enabled=0` closes the section, its API and its MCP tools at once.
+
+## File storage (access platform plan A5c)
+
+Session recordings and addon files can live in an S3 storage. Setup and the full list of files are in [docs/FILE-STORAGE.md](docs/FILE-STORAGE.md).
+
+- **Encrypted before upload**, each file with a random key of its own (age, ChaCha20-Poly1305). The keys are in the database, encrypted with WRM's key, and never in the bucket or in the browser. Object names are random.
+- **Changed, shortened, reordered or exchanged objects are refused**, for a recording as for an addon. An addon is unpacked only after its whole archive was verified, and server code is checked against its hash before each start in this mode. The first damaged read is audited and raises an alert.
+- **The target cannot be redirected silently.** It must be a storage of an active administrator; when its address, bucket or prefix changes, WRM neither reads nor writes there until an administrator confirms. Turning it on or changing it always needs a fresh confirmation.
+- **Deletion is immediate for the content:** the key of a recording is erased with its row, also when the storage refuses to delete the object. Copies of the key live on in database backups until those expire.
+- **An outage only delays:** sessions, sign-in and start never wait for the storage.
+- **Not covered:** the bucket's owner can delete objects (use versioning), and sees their number, sizes and times. Whoever controls the running WRM server can read recordings, as with local files.
 
 ## Protected backups (v14.49.0)
 
