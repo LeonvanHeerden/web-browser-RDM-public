@@ -664,11 +664,19 @@ func TestV1454HostKeyOfAnOwnRoute(t *testing.T) {
 	if k, ok := lookupHostKey(seeded); ok {
 		t.Fatalf("an ordinary user's proxy set the host key of %s for everybody (%s)", seeded, k.Fingerprint)
 	}
+	trusted := func(c Connection) int {
+		own, _, err := hostKeyRoute(c)
+		keys, kerr := trustedHostKeys(c, seeded, own)
+		if err != nil || kerr != nil {
+			t.Fatal(err, kerr)
+		}
+		return len(keys)
+	}
 	mine, ok := lookupHostKey(userHostKey(mate.userID, seeded))
-	if !ok || len(trustedHostKeys(c, seeded)) != 1 {
+	if !ok || trusted(c) != 1 {
 		t.Fatal("the key was not remembered for the user")
 	}
-	if n := len(trustedHostKeys(Connection{UserID: other.userID, Host: seeded}, seeded)) + len(trustedHostKeys(Connection{UserID: mate.userID, Host: seeded}, seeded)); n != 0 {
+	if n := trusted(Connection{UserID: other.userID, Host: seeded}) + trusted(Connection{UserID: mate.userID, Host: seeded}); n != 0 {
 		t.Errorf("the key counts on %d other routes", n)
 	}
 	// another server behind the same route is noticed
