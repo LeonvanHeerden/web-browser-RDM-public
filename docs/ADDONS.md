@@ -303,6 +303,7 @@ Every refusal of the API carries `{error, code, hint}`:
 | `E_CAPABILITY` | the addon does not declare what it tried to use |
 | `E_DISABLED` | the addon is disabled |
 | `E_INTEGRITY` | a file changed after the install |
+| `E_FILE_STORAGE` | the files of the addon are in the shared [file storage](FILE-STORAGE.md) and it does not answer now |
 | `E_DOWNGRADE` | an older version than the installed one; confirm with `allow_downgrade=1` |
 | `E_PERSONAL_OFF`, `E_PERSONAL_SERVER` | personal addons are turned off; personal addons cannot carry server code |
 | `E_NOT_FOUND` | the addon or instance does not exist (for you) |

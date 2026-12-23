@@ -235,6 +235,11 @@ func addonDraftSave(ctx context.Context, id string, files map[string]string, mer
 	if err := os.MkdirAll(addonsDraftsRoot(), 0o755); err != nil {
 		return nil, fmt.Errorf("the drafts folder cannot be created")
 	}
+	unlock, err := lockDraft(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
 	final := addonDraftDir(id)
 	tmp, err := os.MkdirTemp(addonsDraftsRoot(), ".draft-")
 	if err != nil {
@@ -291,6 +296,7 @@ func addonDraftSave(ctx context.Context, id string, files map[string]string, mer
 		return nil, fmt.Errorf("the draft folder cannot be written")
 	}
 	os.RemoveAll(old)
+	draftChanged(id)
 	return m, nil
 }
 
@@ -298,10 +304,19 @@ func addonDraftRemove(id string) error {
 	if !addonIDPattern.MatchString(id) {
 		return fmt.Errorf("invalid addon id")
 	}
+	unlock, err := lockDraft(rctx(), id)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	if _, err := os.Stat(addonDraftDir(id)); err != nil {
 		return fmt.Errorf("draft not found")
 	}
-	return os.RemoveAll(addonDraftDir(id))
+	if err := os.RemoveAll(addonDraftDir(id)); err != nil {
+		return err
+	}
+	draftDiscarded(id)
+	return nil
 }
 
 func addonDraftViewOf(id string) addonDraftView {
@@ -338,6 +353,7 @@ func addonDraftViewOf(id string) addonDraftView {
 }
 
 func addonDraftList() []addonDraftView {
+	refreshDrafts()
 	out := []addonDraftView{}
 	ents, err := os.ReadDir(addonsDraftsRoot())
 	if err != nil {
@@ -476,6 +492,7 @@ func addonDraftsHandler(w http.ResponseWriter, r *http.Request, adminID int, par
 		jsonError(w, "Invalid addon id", 400)
 		return
 	}
+	refreshAddonFiles(id)
 	if len(parts) == 2 && parts[1] == "diff" {
 		if r.Method != http.MethodGet {
 			jsonError(w, "Method not allowed", 405)

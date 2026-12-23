@@ -1,10 +1,25 @@
-## Web Remote Manager PRO v14.54.0 - fixes from two security audits of the whole code
+## Web Remote Manager PRO v14.55.0 - recordings and addons in an S3 storage
 
-### Why update
+### Added
+
+- **File storage:** session recordings, addons and addon drafts can live in an S3-compatible storage instead of on the disk of the WRM server. Turn it on under **Admin → File storage**. WRM encrypts every file before it leaves the server, so the storage provider cannot read it.
+- **Nothing is lost on the way:** a local file goes only after its copy in the storage was read back and compared. When the storage does not answer, sessions go on and the files wait on the server.
+- **Move existing files** to the storage and back whenever you want. The move shows its progress and continues after a restart.
+- **Changed files are noticed:** a file somebody changed or exchanged in the storage is refused, and administrators get an alert.
+
+### Upgrade
+
+Use WRM's update action or replace the executable/container with the matching [v14.55.0](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.55.0) download. Nothing changes until you turn file storage on. Before that, set up protected backups and keep the encryption key in a safe place: without the database and the key nobody can open the files. See [UPGRADING](docs/UPGRADING.md) and [File storage](docs/FILE-STORAGE.md).
+
+[Full changelog](CHANGELOG.md)
+
+## Included from v14.54.0 - fixes from two security audits of the whole code
+
+#### Why update
 
 Two audits went through the whole code, and two reviews went through the fixes. This version closes everything they found that could give somebody more than they should have. Please update soon if several people use your WRM, if you use just-in-time access or shared credentials, or if the AI assistant works on your servers.
 
-### Security
+#### Security
 
 - **Stopping somebody stops everything.** When you stop a user, reset a password or take back a share, every terminal, desktop, transfer, tunnel and AI session of that access ends at once. Guest links of a stopped user pause.
 - **Access rules protect the server itself.** Another connection to the same server, a copy, its management controller or a way through its jump host needs the same approval.
@@ -13,19 +28,19 @@ Two audits went through the whole code, and two reviews went through the fixes. 
 - **Remote desktop checks who it talks to.** New RDP connections remember the server's certificate and warn when it changes, like SSH does. guacd 1.6.0 closes a known vulnerability.
 - **The audit log notices missing entries,** also when the newest ones were removed.
 
-### Fixed
+#### Fixed
 
 - **Files are safe when something goes wrong.** Deleting a link leaves the folder alone, and an interrupted copy or upload keeps the old file.
 - **Upload a configuration file and the container sees it.** Up to 16 MB WRM changes the content and keeps the file.
 - **Share members can start tunnels** when you allow it on the share, and **addon panels** load their own style sheets, scripts and pictures.
 
-### After the update
+#### After the update
 
 - **Docker Compose:** take the new `docker-compose.yml`, then run `docker compose pull && docker compose up -d` to get guacd 1.6.0. On Linux with WRM's own container run `wrm -setup-guacd`.
 - **Sign-in through Microsoft Entra ID or another directory:** the Security page may show that the provider does not say when a user signed in. The help article *Directory sign-in* shows how to turn that on.
 - **AI on servers asks more often** in read-only and automatic mode. Commands on your allow list still run.
 
-### Upgrade
+#### Upgrade
 
 Use WRM's update action or replace the executable/container with the matching [v14.54.0](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.54.0) download. The database gets four new columns; a previous version still starts on it. See [UPGRADING](docs/UPGRADING.md) for every change in behaviour.
 

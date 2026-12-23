@@ -292,6 +292,11 @@ var settingSpecs = []settingSpec{
 	{Key: "backup_lock_days", Default: "30", Kind: "int", Min: 1, Max: 3650},
 	{Key: "backup_recipients", Default: "", Kind: "string"},
 	{Key: "backup_include_key", Default: "0", Kind: "bool"},
+	// Shared file storage (file_storage.go): recordings and addon files encrypted in an
+	// S3-compatible storage. The local disk is the default; changed only in Admin → File storage.
+	{Key: "file_storage", Default: "local", Kind: "enum", Enum: []string{"local", "s3"}},
+	{Key: "file_storage_id", Default: "0", Kind: "int", Min: 0, Max: 2147483647},
+	{Key: "file_storage_prefix", Default: "wrm-files", Kind: "string"},
 	// Chains: live monitoring of a service chain; the interval is the default for a chain without one.
 	{Key: "chains_enabled", Default: "1", Kind: "bool"},
 	{Key: "chain_interval_s", Default: "30", Kind: "int", Min: 15, Max: 3600},
@@ -470,7 +475,7 @@ func validateSetting(s settingSpec, v string) (string, error) {
 		return "", fmt.Errorf("value too long")
 	}
 	switch s.Key {
-	case "backup_prefix":
+	case "backup_prefix", "file_storage_prefix":
 		return validateBackupPrefix(v)
 	case "backup_recipients":
 		_, canonical, err := parseBackupRecipients(v)
@@ -767,6 +772,12 @@ func apiAdminSettingsHandler(w http.ResponseWriter, r *http.Request) {
 		for _, k := range backupSettings {
 			if _, ok := payload[k]; ok {
 				jsonError(w, "Change the backup settings in Admin → Backups, which checks the target", 400)
+				return
+			}
+		}
+		for _, k := range fileStorageSettings {
+			if _, ok := payload[k]; ok {
+				jsonError(w, "Change the file storage in Admin → File storage, which checks the target", 400)
 				return
 			}
 		}

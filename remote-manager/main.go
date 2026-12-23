@@ -40,7 +40,7 @@ import (
 var staticFiles embed.FS
 
 // AppVersion can be overridden at build time with -ldflags "-X main.AppVersion=..."
-var AppVersion = "v14.54.0"
+var AppVersion = "v14.55.0"
 
 const sessionCookieName = "wrm_session"
 
@@ -386,6 +386,8 @@ func newRouter() http.Handler {
 	mux.HandleFunc("/api/admin/backups", apiAdminBackupsHandler)
 	mux.HandleFunc("/api/admin/backups/", apiAdminBackupsHandler)
 	mux.HandleFunc(backupReportPath, apiBackupRestoreReportHandler)
+	mux.HandleFunc("/api/admin/file-storage", apiAdminFileStorageHandler)
+	mux.HandleFunc("/api/admin/file-storage/", apiAdminFileStorageHandler)
 	mux.HandleFunc("/api/admin/ldap", apiAdminLDAPHandler)
 	mux.HandleFunc("/api/admin/ldap/", apiAdminLDAPHandler)
 	mux.HandleFunc("/api/me/ldap", apiMeLDAPHandler)
@@ -750,6 +752,8 @@ func serve(stop <-chan struct{}) int {
 	goSafeLoop("SIEM export", siemLoop)
 	cleanBackupLeftovers(backupDBFile())
 	goSafeLoop("backups", backupLoop)
+	cleanFileWorkDirs(backupDBFile())
+	goSafeLoop("file storage", fileStorageLoop)
 	go hangWatchdog()
 
 	srv := &http.Server{
@@ -1289,6 +1293,7 @@ func initDB() {
 		"max_object_mb", "created_at", "updated_at")
 	db.Exec(`ALTER TABLE storages ADD COLUMN provider TEXT NOT NULL DEFAULT ''`) // v14.4.0
 	initBackupSchema()
+	initFileStorageSchema()
 	initCLIResetSchema()
 	initMailSchema()
 	initAuthMailSchema()

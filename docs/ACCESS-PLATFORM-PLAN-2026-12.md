@@ -16,7 +16,7 @@ Status legend: `todo`, `wip`, `done` (give the PR number and version).
 | A4 | Device trust through the identity provider (docs, posture) | done (v14.51.0) |
 | A5a | Optional PostgreSQL backend, single node | todo |
 | A5b | Several WRM nodes: shared state, cross-node events, one runner for background jobs | todo |
-| A5c | Recordings and other files on shared storage | todo |
+| A5c | Recordings and other files on shared storage | done (v14.55.0) |
 | A6 | Later, only when the owner asks: Kubernetes and database access with per-query audit | not planned |
 
 ## How to work on an item

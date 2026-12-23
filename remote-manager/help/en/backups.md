@@ -61,5 +61,5 @@ The command refuses to work while WRM is running, and changes nothing when a che
 
 ## Good to know
 - Every copy is a full one, so the space used is about: size × copies per day × days locked. The page shows an estimate. A longer interval makes the biggest difference.
-- Recordings and addon files are not in the backup, only the database.
+- Recordings and addon files are not in the backup, only the database. When they are kept in a *File storage*, the backup holds the keys that open them, so they come back with it.
 - After a takeover, trust only copies from before it: the attacker can still write new ones, but cannot touch the old ones. All the steps are in *After an incident*.

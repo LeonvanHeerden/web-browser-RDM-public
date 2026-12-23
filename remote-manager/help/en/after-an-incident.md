@@ -54,7 +54,7 @@ Check the servers too: logins from the address of WRM that are not in its audit 
 ## A standby server
 A second server with WRM installed but **stopped** shortens an outage to minutes: restore the newest backup there, start it, and point the DNS name to it.
 - **Never let both run at the same time.** Turn the first one off before you start the second.
-- A backup does not hold the environment file, the TLS certificate, recordings and addon files. Copy them in advance.
+- A backup does not hold the environment file, the TLS certificate, recordings and addon files. Copy them in advance, or keep recordings and addons in a *File storage*, which the standby then uses too. While it is only being tested, start it with `WRM_FILE_STORAGE=local`.
 - You lose the changes since the last backup, at most one interval.
 - Update the standby first: an older version cannot restore a newer backup.
 - Practise the switch once and note how long it took.

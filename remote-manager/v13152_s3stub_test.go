@@ -33,6 +33,8 @@ type s3Stub struct {
 	lastError string
 	// listOnly, when set, refuses listings outside this prefix, like a key scoped to it.
 	listOnly string
+	// modified, when set, is the LastModified of every object in a listing.
+	modified string
 }
 
 func newS3Stub(t *testing.T, bucket, accessKey, secret string) *s3Stub {
@@ -272,6 +274,7 @@ func (s *s3Stub) list(w http.ResponseWriter, r *http.Request) {
 		Key  string `xml:"Key"`
 		Size int    `xml:"Size"`
 		ETag string `xml:"ETag"`
+		At   string `xml:"LastModified,omitempty"`
 	}
 	var contents []content
 	var prefixes []string
@@ -290,7 +293,7 @@ func (s *s3Stub) list(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 		}
-		contents = append(contents, content{Key: k, Size: len(s.objects[k]), ETag: `"` + s.etags[k] + `"`})
+		contents = append(contents, content{Key: k, Size: len(s.objects[k]), ETag: `"` + s.etags[k] + `"`, At: s.modified})
 	}
 	s.mu.Unlock()
 	max := 1000

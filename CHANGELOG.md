@@ -1,3 +1,28 @@
+## [14.55.0] - 2026-12-23
+
+### Added
+
+- **File storage** (*Admin → File storage*, access platform plan A5c): session recordings, addons and addon drafts can live in an S3-compatible storage instead of on the disk of the WRM server. Every file is encrypted before the upload with a key of its own, and the storage sees only random names, sizes and times. Off by default; settings `file_storage`, `file_storage_id`, `file_storage_prefix`.
+- A local file is removed only after the uploaded copy was read back, decrypted and compared. Recording never waits for the storage: while it is down, sessions go on and the files wait on the local disk.
+- Moving existing files to the storage and back to the local disk, with progress; it continues after a restart.
+- A changed, shortened or exchanged file is refused, audited (`file_storage.integrity_failed`) and raises an alert. New notification event `file_storage.failed`, new posture check *File storage*, new addon error `E_FILE_STORAGE` (503).
+- `WRM_FILE_STORAGE=local` for a test copy or a standby server with a copy of the database: it reads files from the storage and never uploads or deletes there.
+- Help article *File storage* (English and Croatian) and [docs/FILE-STORAGE.md](docs/FILE-STORAGE.md).
+
+### Changed
+
+- A storage that holds files of WRM cannot be removed until they are moved.
+- The rotation list names the keys of stored files as content, because they open nothing outside WRM.
+
+### Fixed
+
+- The button in the help article about backups opens *Admin → Backups*.
+
+### Database
+
+- New table `file_objects`. A previous version starts on the database; move the files back to the local disk first, because it cannot read them from the storage.
+- Tests: `v1455_file_storage_test.go`.
+
 ## [14.54.0] - 2026-12-23
 
 This version fixes what two security audits of the whole code and two reviews of the fixes found. Every fix has a test.
