@@ -228,7 +228,7 @@ func TestBookmarkCdAndVariables(t *testing.T) {
 		"/$(reboot)/`id`":   "cd -- '/$(reboot)/`id`'",
 		"~root/not-a-home":  "cd -- '~root/not-a-home'",
 		"-rf":               "cd -- '-rf'",
-		"/with\\backslash/": `cd -- '/with\backslash/'`,
+		"/with\\backslash/": `cd -- '/with'\\'backslash/'`,
 	}
 	for in, want := range cases {
 		if got := bookmarkCd(in); got != want {

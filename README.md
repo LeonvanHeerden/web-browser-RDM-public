@@ -3272,6 +3272,10 @@ remote-manager/
   desktop_sandbox.go  clipboard and file transfer of remote desktops: effective switches, instruction filter, upgrade rule
   desktop_drive.go  deletes the files of RDP sessions on guacd's machine
   helpers.go      origin check, login rate limiting, shared helpers
+  v1454_signin_audit_test.go     signed ends of the audit log: removed or replaced entries, retention, an older version in between, a rotated key, two processes
+  v1454_signin_confirm_test.go, v1454_signin_lock_test.go  guesses at the same time, directory confirmations with `auth_time`, screen lock on every route
+  v1454_signin_register_test.go, v1454_signin_mail_test.go  first registration with an unreadable database, mail links after a change
+  v1454_signin_admin_test.go, v1454_signin_secrets_test.go  administrator actions that need a confirmation, password resets that end the sessions or fail, redaction, weak ENCRYPTION_KEY
   v1454_lifetime_test.go         withdrawn access ends what it opened: sign-in sessions, stopped share owners, expired shares, a login that is still running
   v1454_lifetime_tunnel_test.go  tunnels of share members, "always" tunnels that wait for just-in-time access, a tunnel stopped while it connects
   v1454_lifetime_apps_test.go    addon app WebSockets, AI sessions through a share, downloads, server-to-server copies and Git runs end with the access

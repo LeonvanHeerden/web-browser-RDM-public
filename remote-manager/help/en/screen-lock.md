@@ -13,5 +13,6 @@ The lock covers WRM and asks for your password (or a PIN, if you set one); termi
 - **Lock now:** 🔒 in the top bar or **Ctrl+Alt+L**.
 - **Automatically** (*Settings → Security → Screen lock*): after inactivity (with an optional warning), when WRM is hidden, when the computer locks or sleeps, or at every start.
 - **Lock screen:** background, clock, your name, how many windows keep running and a message of your own. Notifications wait until you unlock.
+- **Wrong attempts:** after several wrong passwords or PINs this browser waits 15 minutes. You can always sign out and sign in again.
 
 Administrators can set a maximum idle time for everybody.
