@@ -30,6 +30,7 @@ const (
 	callMessages = "messages" // []nodeMessage
 	callDo       = "do"       // nodeOrder: everyNode
 	callLive     = "live"     // what runs here, for the administrator's lists
+	callView     = "view"     // nodeOrder: fromEveryNode (cluster_live.go)
 
 	nodeCallTimeout = 5 * time.Second
 	nodeCallLimit   = 8 << 20
@@ -123,6 +124,9 @@ func (c *clusterState) serveNode(w http.ResponseWriter, r *http.Request) {
 		c.serveHandedOn(w, r, from)
 		return
 	}
+	if serveNodeStream(w, r, name, from) {
+		return
+	}
 	answer, ok := nodeCalls[name]
 	if !ok {
 		http.Error(w, "unknown call", http.StatusNotFound)
@@ -154,6 +158,7 @@ func init() {
 	nodeCalls = map[string]func(c *clusterState, from string, body []byte) (interface{}, error){
 		callMessages: nodeTakeMessages,
 		callDo:       nodeTakeOrder,
+		callView:     nodeTakeView,
 	}
 }
 

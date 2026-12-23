@@ -203,7 +203,7 @@ var clusterLeftUsers = func(users map[int]bool) {}
 
 // homeUser is the user at whose home the thing runs.
 func (l liveAccess) homeUser() int {
-	if l.ShareOwner > 0 {
+	if l.ShareOwner > 0 && !l.ownHome {
 		return l.ShareOwner
 	}
 	return l.UserID
@@ -254,7 +254,7 @@ var clusterWork = []struct{ table, open, close string }{
 }
 
 func addNodeColumn(table string) {
-	db.Exec(`ALTER TABLE ` + table + ` ADD COLUMN node TEXT NOT NULL DEFAULT ''`) // v14.57.0
+	db.Exec(`ALTER TABLE ` + table + ` ADD COLUMN node TEXT NOT NULL DEFAULT ''`) // #nosec G701 -- fixed names of tables (v14.57.0)
 }
 
 // closeWorkOf marks the work of a node that is gone as interrupted.

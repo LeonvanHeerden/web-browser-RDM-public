@@ -38,6 +38,7 @@ type liveAccess struct {
 	loginOwner int    // proxy tunnel: the account whose connection it logs in with
 	shareToken string // link of the share at that time; members do not depend on it
 	shareCtx   accessCtx
+	ownHome    bool // with several nodes: it runs at the home of UserID, not of ShareOwner (AI sessions)
 }
 
 // ownLive is the access of an account to its own connection, outside any sign-in session.

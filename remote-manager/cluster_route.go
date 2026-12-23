@@ -72,6 +72,7 @@ const (
 var clusterLeaderPaths = []string{
 	"/api/auth/login", "/api/auth/mfa", "/api/auth/register", "/api/auth/forgot", "/api/auth/reset", "/api/auth/activate",
 	"/api/auth/verify-email", "/api/auth/webauthn/login/", "/api/auth/oidc/", "/api/auth/saml/", "/saml/", "/scim/", "/oauth/",
+	"/api/mcp/authorize/", // the page where a user allows what /oauth/authorize started
 	"/api/admin/backups", backupReportPath, "/api/admin/file-storage", "/api/admin/siem", "/api/admin/ldap", "/api/admin/mail",
 }
 
@@ -96,13 +97,18 @@ func clusterOwner(r *http.Request) (user int, where ownerKind, err error) {
 	case clusterPathIn(p, clusterLeaderPaths):
 		return 0, ownerLeader, nil
 	}
-	if owner, found, err := clusterShareOwner(r); err != nil || found {
-		return owner, ownerUser, err
+	if !strings.HasPrefix(p, "/api/ai/") { // an AI session belongs to who started it, also on a shared connection
+		if owner, found, err := clusterShareOwner(r); err != nil || found {
+			return owner, ownerUser, err
+		}
 	}
 	for prefix, find := range clusterOwners {
 		if strings.HasPrefix(p, prefix) {
 			if user, err = find(r); err != nil || user > 0 {
 				return user, ownerUser, err
+			}
+			if user == clusterSignedIn {
+				break
 			}
 			return 0, ownerLeader, nil // nobody's: the limits for guessing are at the leader
 		}
@@ -117,7 +123,11 @@ func clusterOwner(r *http.Request) (user int, where ownerKind, err error) {
 	return 0, ownerNone, nil
 }
 
-// clusterOwners find the user of requests that do not carry a sign-in session. 0 = unknown.
+// clusterSignedIn: the request belongs to the user of its sign-in session after all.
+const clusterSignedIn = -1
+
+// clusterOwners find the user of requests that do not carry a sign-in session, or that work on
+// something of another user. 0 = unknown.
 var clusterOwners = map[string]func(r *http.Request) (int, error){
 	"/mcp": func(r *http.Request) (int, error) {
 		scheme, tok, _ := strings.Cut(r.Header.Get("Authorization"), " ")
@@ -136,6 +146,13 @@ var clusterOwners = map[string]func(r *http.Request) (int, error){
 	addonPanelPath: func(r *http.Request) (int, error) { // <user>.<session>.<signature>/…
 		id, _, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, addonPanelPath), ".")
 		return clusterUserID(id)
+	},
+	"/api/credentials/": func(r *http.Request) (int, error) { // one change of a password at a time (rotationJobs)
+		id, action, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/api/credentials/"), "/")
+		if n, err := strconv.Atoi(id); err == nil && (action == "rotate" || action == "rotation") {
+			return clusterOneID(`SELECT owner_id FROM credentials WHERE id=?`, n)
+		}
+		return clusterSignedIn, nil
 	},
 	"/gitlab-relay": func(r *http.Request) (int, error) { // the job is <user>-<random>
 		id, _, _ := strings.Cut(r.URL.Query().Get("job"), "-")
@@ -182,6 +199,12 @@ func clusterShareOwner(r *http.Request) (owner int, found bool, err error) {
 // handOn gives the request to the home of user (0 = to the leader) and reports whether it was
 // answered. false: it belongs here.
 func (c *clusterState) handOn(w http.ResponseWriter, r *http.Request, user int) bool {
+	return c.handOver(w, r, nodeRequest{User: user})
+}
+
+func (c *clusterState) handOver(w http.ResponseWriter, r *http.Request, about nodeRequest) bool {
+	user := about.User
+	about.Remote, about.HTTPS = r.RemoteAddr, r.TLS != nil
 	for try := 0; ; try++ {
 		node, err := c.nodeFor(user)
 		if err != nil {
@@ -192,7 +215,7 @@ func (c *clusterState) handOn(w http.ResponseWriter, r *http.Request, user int) 
 			c.homes.touch(user)
 			return false
 		}
-		moved := c.proxy(w, r, node, user)
+		moved := c.proxy(w, r, node, about)
 		if !moved {
 			return true
 		}
@@ -229,8 +252,8 @@ func nodeUnavailable(w http.ResponseWriter, err error) {
 
 // proxy sends the request to node. It returns true, with nothing written, when that node says
 // that the request belongs elsewhere.
-func (c *clusterState) proxy(w http.ResponseWriter, r *http.Request, node string, user int) (moved bool) {
-	about, _ := json.Marshal(nodeRequest{User: user, Remote: r.RemoteAddr, HTTPS: r.TLS != nil})
+func (c *clusterState) proxy(w http.ResponseWriter, r *http.Request, node string, req nodeRequest) (moved bool) {
+	about, _ := json.Marshal(req)
 	p := &httputil.ReverseProxy{
 		Transport:     c.peers.transport,
 		FlushInterval: -1,
