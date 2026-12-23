@@ -1,3 +1,15 @@
+## [14.51.0] - 2026-12-22
+
+Plan A4 of `docs/ACCESS-PLATFORM-PLAN-2026-12.md`: device trust through the identity provider.
+
+### Added
+- **Accept only these values (`require_context`) for an OpenID Connect provider:** the ID token must carry one of the listed `acr` / `acrs` values; a second factor (`amr`) alone is not enough. With a Microsoft Entra authentication context whose Conditional Access policy requires a compliant device, only managed devices can sign in to WRM. Without the option a second factor counts in place of the context. With a provider that reports it (`amr`; Microsoft Entra v2.0 tokens normally do not), somebody could take the request for the context out of the sign-in address and still sign in from any device. Off by default, so existing providers keep working. Additive column `oidc_providers.require_context`.
+- **Posture check `device_trust`** while an OpenID Connect provider is enabled: OK when every enabled provider requires its context, or when WRM accepts requests only from its access proxy (`access_mode=proxy` with `WRM_TRUSTED_PROXIES`). Otherwise a hint on Home and Business and a warning on Enterprise.
+- Hint in the provider form and help article *Device trust (managed devices only)* (en/hr) with the Microsoft Entra steps and the zero-trust proxy alternative.
+
+### Tests
+- `remote-manager/v1451_device_trust_test.go`: posture in every state, the authorization request for Entra (`claims`) and other providers (`acr_values`), and a sign-in with a second factor but without the required context, which is refused.
+
 ## [14.50.0] - 2026-12-22
 
 P0 of `docs/SECURITY-PLAN-2026-12.md`: the clipboard and file transfer switch in the connection sandbox.

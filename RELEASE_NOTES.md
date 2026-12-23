@@ -1,16 +1,30 @@
-## Web Remote Manager PRO v14.50.0 - Clipboard and file transfer switches for remote desktops
+## Web Remote Manager PRO v14.51.0 - Device trust: only managed devices may sign in
 
 ### Added
+
+- **Accept only these values:** an OpenID Connect provider can now require its authentication context instead of accepting any second factor. With Microsoft Entra, a Conditional Access policy on that context can demand a compliant device, so that only managed devices sign in to WRM. If you already list an authentication context to limit devices, **turn this option on**. Without it WRM also accepts a second factor in place of the context, when the provider reports one (Microsoft Entra v2.0 tokens normally do not).
+- **Security posture `device_trust`:** shows whether directory sign-in is limited this way or WRM is reachable only through its access proxy. A hint on Home and Business, a warning on Enterprise.
+- **Help:** *Device trust (managed devices only)* in English and Croatian, with the Microsoft Entra steps and the zero-trust proxy alternative.
+
+### Upgrade
+
+Use WRM's update action or replace the executable/container with the matching [v14.51.0](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.51.0) download. See [UPGRADING](docs/UPGRADING.md): additive column `oidc_providers.require_context` (default 0), so existing providers accept the same sign-ins as before until you turn the option on.
+
+[Full changelog](CHANGELOG.md)
+
+## Included from v14.50.0 - Clipboard and file transfer switches for remote desktops
+
+#### Added
 
 - **Clipboard switch per connection:** RDP, VNC and Telnet connections have a Clipboard switch in the connection dialog and in the desktop toolbar. The clipboard works when both the administrator's setting and the connection's switch are on.
 - **File transfer over RDP:** with `desktop_file_transfer` and the connection's *File transfer* option on, the session gets a drive for files and a PDF printer. Transfers are logged with size and SHA-256.
 
-### Changed
+#### Changed
 
 - **Upgraded installations get their clipboard back.** Since v14.24.0 the desktop clipboard was off unless an administrator turned it on. The first start of this version turns it on once when the database already has connections and nobody stored a value. Business and Enterprise levels, a stored value and `WRM_DESKTOP_CLIPBOARD` are respected. New installations start with it off.
 - **The server enforces both switches** in both directions, for owners, team members and share guests, also when a modified browser sends the data anyway.
 
-### Upgrade
+#### Upgrade
 
 Use WRM's update action or replace the executable/container with the matching [v14.50.0](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.50.0) download. See [UPGRADING](docs/UPGRADING.md) for who keeps the clipboard. To keep it off, set `WRM_DESKTOP_CLIPBOARD=0` before the upgrade or turn it off in Security policies afterwards. No schema change.
 

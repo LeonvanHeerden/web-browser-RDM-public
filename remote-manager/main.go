@@ -39,7 +39,7 @@ import (
 var staticFiles embed.FS
 
 // AppVersion can be overridden at build time with -ldflags "-X main.AppVersion=..."
-var AppVersion = "v14.50.0"
+var AppVersion = "v14.51.0"
 
 const sessionCookieName = "wrm_session"
 
@@ -1457,12 +1457,14 @@ func initDB() {
 		username_claim TEXT NOT NULL DEFAULT '',
 		require_mfa INTEGER NOT NULL DEFAULT 0,
 		mfa_values TEXT NOT NULL DEFAULT '',
+		require_context INTEGER NOT NULL DEFAULT 0,
 		jit INTEGER NOT NULL DEFAULT 1,
 		rules TEXT NOT NULL DEFAULT '[]',
 		enabled INTEGER NOT NULL DEFAULT 0,
 		created_at TEXT NOT NULL DEFAULT '',
 		updated_at TEXT NOT NULL DEFAULT '')`,
 		"id", "name", "issuer", "client_id", "client_secret", "scopes", "redirect_uri", "username_claim", "require_mfa", "mfa_values", "jit", "rules", "enabled", "created_at", "updated_at")
+	db.Exec(`ALTER TABLE oidc_providers ADD COLUMN require_context INTEGER NOT NULL DEFAULT 0`) // v14.51.0
 	ensureTable("user_identities", `CREATE TABLE IF NOT EXISTS user_identities (
 		id INTEGER PRIMARY KEY AUTOINCREMENT,
 		user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
