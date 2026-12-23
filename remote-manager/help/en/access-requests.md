@@ -17,14 +17,15 @@ A connection is protected when an **access rule** matches it directly, through i
 Without a matching rule nothing changes: the owner and share members keep their usual access.
 
 **A rule protects the server, not only one line of the list.** The request is also needed for:
-- another connection to the same address and port, for example a quick connection, and the same server under another name once WRM knows its SSH host key;
-- a connection that goes **through** a protected one (jump host, or the SOCKS tunnel of a connection used as proxy);
+- another connection to the same address and port, for example a quick connection, also when the address is written another way, and the same server under another name once WRM knows its SSH host key;
+- a connection that goes **through** a protected one (jump host, or the SOCKS tunnel of a connection used as proxy). Whoever connects through the tunnel needs the access, not the owner of the tunnel;
+- a connection whose management controller (BMC) is a protected server;
 - the saved password or key itself: showing it, duplicating the connection, rotating a credential that protected connections use, using that credential for a server its host list does not name, and an export with passwords (WRM leaves those passwords out and names the connections);
 - a chain check that reads a configuration file on the server, when you add or test it. Saved chains keep running.
 
 Tags and folders you set on your own connections do not lock other people out of the same server. What an administrator tags, or names in the rule, protects the server for everybody.
 
-**When several rules match, all of them count:** the shortest duration, a reason when any rule wants one, and an approver whom every rule accepts (shown as `operators + admins`).
+**When several rules match, all of them count:** the shortest duration, a reason when any rule wants one, and an approver whom every rule accepts (shown as `operators + admins`). Access you got for a tag or folder counts only for the rule with that tag or folder. When the server is covered by another rule too, ask for access through that connection as well.
 
 **Changing a protected connection** (address, tags, folder) and deleting it needs active access too, because it would take the connection out of the rule. Its name, notes and login stay free. Administrators can always change connections; the audit log keeps the old and new tags and folder.
 
