@@ -366,6 +366,14 @@ The design assumes that the WRM server itself is taken over; setup and restore a
 - **The restore report endpoint** (`POST /api/admin/backups/restore-report`) takes only its own token (stored hashed, compared in constant time, 64 KB, 20 requests a minute per address) and can only add a test result.
 - **Not covered:** an attacker with full control of the server can stop new backups, write false ones and hide that from the Security page. Copies from before the takeover stay safe until their date. Watch the bucket from outside as well.
 
+## After a compromise (v14.53.0)
+
+- **Assumption:** whoever controlled the WRM server knows every secret stored in it, whether or not a key store was used. Containment is not enough, so every secret must be replaced where it is valid. The runbook is [docs/DISASTER-RECOVERY.md](docs/DISASTER-RECOVERY.md#8-after-a-compromise).
+- **Rotation list** (`rotation_list.go`): names, owners, addresses and uses of all stored secrets, never a value, not even a hash or the encrypted form. It is a map of the systems WRM reaches, so the endpoint is for administrators only, always needs a fresh confirmation, is not cached and is audited (`security.rotation_list`). `wrm -rotation-list` needs read access to the database file, which already is the higher privilege. A test stores a marked value of every kind and fails when one appears; encrypted columns without a query of their own are counted as `other`.
+- **Audit entries of wrm commands** are signed with the key of the installation and link to the last entry in the database, also while WRM runs. When the key cannot be read, `wrm -lockdown` still works and leaves an entry without a signature, which the integrity check counts; WRM never signs with a key that others could derive.
+- **Entries of versions before v14.53.0:** `wrm -lockdown` signed with a key that anybody can derive, and a running WRM linked past entries of the command line. The check accepts exactly these two shapes, only for the user `cli` (and for the missing key only the actions `security.lockdown_on` and `security.lockdown_off`), and reports their number. Somebody who can write to the database could therefore add a false lockdown entry, or remove one of these old command entries; they could not change or remove an entry of a person or of the server unnoticed.
+- **Limit:** the hash chain finds changes made without the encryption key. An attacker with full control of the server has that key. Only copies outside the server, in the SIEM and in locked backups, settle what the log said.
+
 ## AI assistant: threat model
 
 The built-in assistant (v12.0.0) lets a language model act on a server. WRM treats the model as an **untrusted, possibly manipulated actor** and puts the decisions on the server:

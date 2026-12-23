@@ -1,3 +1,23 @@
+## [14.53.0] - 2026-12-22
+
+Plan A3c of `docs/ACCESS-PLATFORM-PLAN-2026-12.md`: disaster recovery and the rotation list.
+
+### Added
+- **Rotation list:** `wrm -rotation-list [-format csv|json]` and `GET /api/admin/rotation-list` (administrator, step-up, audited as `security.rotation_list`) name every secret WRM stores: kind, owner, where it is valid, the connections that use it, the last change and how to replace it, sorted by how far it reaches. Values never appear. The command only reads the database, also of a stopped WRM or a restored copy, and works without the encryption key. Encrypted values without a name of their own are counted as `other`, so a new kind of secret cannot be left out silently.
+- **After an incident:** the lockdown card on the Security page and the dialog after a lockdown link the new help article *After an incident* (en/hr) and the rotation list (CSV, JSON).
+- **`docs/DISASTER-RECOVERY.md`:** a warm standby (preparation, restore on demand or on a schedule, switch, way back) and the complete runbook after a compromise.
+
+### Changed
+- `wrm -rotate-encryption-key` also renews the secret that signs short-lived tokens. The next start makes a new one.
+
+### Fixed
+- **False tampering alarm in the audit log, second part.** `wrm -lockdown on|off` signed its audit entry without the key of the installation, so *Verify integrity* (and the Security page) reported *this entry was changed*. The command now signs with that key. Entries that versions before v14.49.0 linked or signed wrongly are recognised, accepted and counted (`weak`); anything else that does not fit is still reported.
+- The dialogs after a lockdown and after *Stop user* showed the internal name of one line (Medium deploys).
+- `wrm -lockdown` still works when the encryption key cannot be read, for example while the key store is out of reach. The entry then has no signature, and the integrity check says so.
+
+### Tests
+- `remote-manager/v1453_rotation_list_test.go`: one secret of every kind with values that must not appear in JSON or CSV, unknown columns, older databases, access and step-up, CSV cells that a spreadsheet would run, and the audit chain with a second writer and with the entries of older versions.
+
 ## [14.52.0] - 2026-12-22
 
 Plan A3b of `docs/ACCESS-PLATFORM-PLAN-2026-12.md`: the encryption key in an external key store, and key rotation.

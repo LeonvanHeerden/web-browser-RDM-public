@@ -13,12 +13,16 @@
 
 Manage **SSH terminals, SFTP / FTP / FTPS files and RDP / VNC desktops**, Git service comparison and deployment, jump hosts, proxies, tunnels, BMC and serial consoles, keys and credentials, inventory imports, server-to-server transfers, notifications and collaboration with voice. AI tools can inspect logs and services, diagnose problems, run permitted commands and propose file changes with read-only, approval or limited automatic modes. WRM also provides sharing roles, 2FA, audit logs and session recordings. Run WRM as one self-hosted binary, a Docker container or a Linux AppImage.
 
-**Current version: v14.52.0** · [Download](https://github.com/vedranius/web-browser-RDM-public/releases/latest) · [Release notes](RELEASE_NOTES.md) · [Changelog](CHANGELOG.md) · [Wiki](https://github.com/vedranius/web-browser-RDM-public/wiki) · [Security](SECURITY.md) · [Architecture](ARCHITECTURE.md) · [For organisations](docs/WRM-FOR-ORGANISATIONS.md)
+**Current version: v14.53.0** · [Download](https://github.com/vedranius/web-browser-RDM-public/releases/latest) · [Release notes](RELEASE_NOTES.md) · [Changelog](CHANGELOG.md) · [Wiki](https://github.com/vedranius/web-browser-RDM-public/wiki) · [Security](SECURITY.md) · [Architecture](ARCHITECTURE.md) · [For organisations](docs/WRM-FOR-ORGANISATIONS.md)
 
 <p align="center">
   <a href="docs/video/wrm-pro-overview.mp4"><img src="docs/video/wrm-pro-overview.jpg" alt="WRM PRO overview video (1:45): terminals, files, monitoring, logs, chains, security, keys and themes" width="720"></a>
   <br><sub>▶ <a href="docs/video/wrm-pro-overview.mp4">Watch the 1:45 overview</a>, recorded in a simulated demo installation with invented servers and data. Music is original and generated for this video.</sub>
 </p>
+
+## What's new in v14.53.0
+
+**After an incident (access platform plan A3c).** When the WRM server may be compromised, every secret it stored must be replaced. The **rotation list** (*Admin → Security → Lockdown*, or `wrm -rotation-list`) names each one, its owner, where it is valid, which connections use it and how to replace it, and never contains a value. The new help article *After an incident* and [Disaster recovery](docs/DISASTER-RECOVERY.md) lead through containment, a clean server, the replacement of secrets and a warm standby. Fixed: `wrm -lockdown` and `wrm -reset-password` on the server no longer make the audit log look tampered with.
 
 ## What's new in v14.52.0
 
@@ -35,10 +39,6 @@ Manage **SSH terminals, SFTP / FTP / FTPS files and RDP / VNC desktops**, Git se
 ## What's new in v14.49.0
 
 **Protected backups (access platform plan A3a).** **Admin panel → Backups** copies the WRM database to an S3-compatible bucket every 15 minutes and once a day. Each copy is encrypted with [age](https://github.com/FiloSottile/age) for your public key, and the private key never touches WRM, so somebody who takes over the server cannot read old backups. S3 Object Lock in compliance mode keeps anyone from deleting them before their date. WRM regularly tries to delete a probe object, so you see whether its storage key is really write-only. `wrm -restore` and `wrm -restore-test` check the checksum, the database and the audit log before anything is replaced. Off until you set it up; the steps are in [Disaster recovery](docs/DISASTER-RECOVERY.md). This version also fixes desktop recordings that could end up corrupt and sessions that stayed "active" after WRM was stopped.
-
-## What's new in v14.48.0
-
-**WRM as SSH certificate authority (access platform plan A2).** **Admin panel → SSH CA** creates an ed25519 CA key on the server (private key encrypted at rest, never returned by an API or logs), rotates it with overlap, retires old trusted keys, and hands out the `TrustedUserCAKeys` text and an OpenSSH KRL. A connection or jump host with login **WRM SSH certificate (WRM CA)** no longer stores a static secret: at dial time WRM generates a fresh ed25519 key pair in memory and signs a short-lived OpenSSH user certificate whose key ID names the acting WRM user and session (AI/MCP certificates use `wrm-ai:<username>:<session>`) and whose principals expand `ssh_ca_principals` (`{conn_user}`, `{wrm_user}`, `{team:<name>}`). Certificates always allow a PTY, allow port forwarding only when tunnels are allowed for that user, never allow agent/X11/user-rc forwarding, and can carry a `source-address` critical option. An install helper previews the exact commands, writes `/etc/ssh/wrm_user_ca.pub` and the sshd drop-in (or a marked `sshd_config` block), checks `sshd -t` before reloading and restores previous files on failure; **Test login with WRM CA** tries the new login first. Off by default (`ssh_ca_enabled=0`), so existing password, key, external certificate and opkssh logins keep working; Business and Enterprise posture adds `ssh_static_secrets` (SSH connections that still use a static login when the CA is enabled).
 
 ## 📜 License: free for personal use and as a work tool in companies
 
@@ -132,6 +132,7 @@ WRM is built in my spare time. If it saves you time, you can buy me a coffee:
    - [Security levels and posture](#security-levels-and-posture)
    - [Protected backups](#protected-backups)
    - [Encryption key and key store](#encryption-key-and-key-store)
+   - [After an incident](#after-an-incident)
    - [Roles, teams, step-up and break-glass](#roles-teams-step-up-and-break-glass)
    - [Directory sign-in (OIDC)](#directory-sign-in-oidc)
    - [LDAP / Active Directory and SCIM](#ldap--active-directory-and-scim)
@@ -1867,6 +1868,12 @@ Stored passwords, private keys and tokens are encrypted with one key. By default
 - **Rotation:** `wrm -rotate-encryption-key` with WRM stopped. All secrets are converted in one transaction; an interrupted run finishes at the next start. Older backups need the previous key.
 - **Limits:** a running WRM has the key in memory, so a key store protects copies of the disk and backups, not a server that is already taken over. Deleting the key in the key store makes the stored secrets unreadable for good.
 
+### After an incident
+
+- **Stop user** (*Admin → Users → ⋯*) ends everything of one account and disables it. **Lockdown** (*Admin → Security*, `wrm -lockdown on`) keeps everybody except break-glass administrators out.
+- **Rotation list** (*Admin → Security → Lockdown*, `wrm -rotation-list`): when the server itself may be compromised, every stored secret has to be replaced. The list names each one with its owner, where it is valid, the connections that use it and how to replace it, as CSV or JSON. It never contains a value; keep it confidential anyway, because it is a map of your systems.
+- The guide is the help article [After an incident](remote-manager/help/en/after-an-incident.md). [Disaster recovery](docs/DISASTER-RECOVERY.md) has the complete runbook and the warm standby.
+
 ### Roles, teams, step-up and break-glass
 
 **Roles.** Every account has one role, set when it is created or later in *Admin panel → Users → ⋯*:
@@ -2319,6 +2326,8 @@ wrm -lockdown on|off|status        lockdown: only break-glass administrators can
     -lockdown-reason TEXT          the reason shown on the sign-in page (with -lockdown on)
 wrm -keystore-wrap                 wrap the encryption key with the key store in WRM_KEYSTORE and check it (use -env-file of the service)
 wrm -rotate-encryption-key         with WRM stopped: a new encryption key for every stored secret (use -env-file of the service)
+wrm -rotation-list                 list every stored secret, its owner and how to replace it, never a value (also with WRM stopped)
+    -format json|csv               format of the list (default json)
 wrm -restore FILE                  restore a protected backup (WRM stopped; see docs/DISASTER-RECOVERY.md)
     -age-identity FILE             the age private key that opens the backup
     -data-dir DIR                  directory of the database to restore
@@ -2988,6 +2997,7 @@ Connections also have `monitor` (live status on/off). The terminal WebSocket acc
 | GET | `/api/admin/cli-resets` | Password resets requested on the server: `{mode, requests: [{id, username, reset_2fa, host, created_at, status: pending\|approved\|rejected\|done, decided_by, decided_at, effective_at}]}` |
 | POST | `/api/admin/cli-resets/{id}/approve` · `reject` | Decide a pending request (another administrator; approve always asks for a fresh step-up) |
 | GET / POST | `/api/admin/lockdown` | Lockdown state `{on, reason, by, at, source, env, break_glass_admins}` / `{on, reason}` turn it on (reason required, fresh step-up; adds `ended` and `you_signed_out`) or off (break-glass administrators only) |
+| GET | `/api/admin/rotation-list` | Every stored secret by kind, owner, place and use, never a value; `?format=csv` or `json` (administrators, always a fresh step-up; audited `security.rotation_list`) |
 | GET / POST | `/api/admin/siem` | SIEM destinations with status (`state`, `sent`, `failed`, `waiting`, `last_ok_at`, `last_error`, `retry_at`; never the secret), `kinds`, recent `alerts` and `hostname` / create `{name, kind, url, config: {index, sourcetype, tenant_id, client_id, dcr_id, stream, facility, ca_pem, client_cert, actions}, secret, enabled, start_from: now\|all}` (step-up) |
 | PUT / DELETE | `/api/admin/siem/{id}` | Change a destination (an empty `secret` keeps the stored one unless the address or kind changes, `clear_secret` removes it) / delete it (step-up) |
 | POST | `/api/admin/siem/{id}/test` | Send a test event `{ok, error}` |
@@ -2998,7 +3008,7 @@ Connections also have `monitor` (live status on/off). The terminal WebSocket acc
 | GET | `/api/admin/shares` | All shares |
 | GET / DELETE | `/api/admin/known-hosts[/{id}]` | Host keys |
 | GET | `/api/admin/audit?q&action&user&conn&session&from&to&before_id&limit[&format=csv]` | Audit log |
-| GET | `/api/admin/audit/verify` | Verify the hash chain `{ok, checked, first_id, last_id, unsigned, broken_at, reason}` |
+| GET | `/api/admin/audit/verify` | Verify the hash chain `{ok, checked, first_id, last_id, unsigned, weak, broken_at, reason}` |
 | GET | `/api/admin/transfers?q&user&conn&direction&from&to&before_id&limit[&format=csv]` | File transfers |
 | GET | `/api/version` | Server version `{version}`, with `update` when a newer release is known |
 | GET | `/healthz` | Health check (no sign-in) |
@@ -3150,6 +3160,7 @@ remote-manager/
   directory.go    endUserAccess: what ends when an account is stopped by any route
   keystore.go, keystore_providers.go  the encryption key wrapped by Vault, Azure Key Vault or AWS KMS
   keyrotation.go  a new encryption key for every stored secret; interrupted rotations
+  rotation_list.go  the list of every stored secret for the time after an incident, without values
   backup.go       protected backups: snapshot, age encryption, Object Lock upload, delete probe, schedule, posture (backup_api.go: admin API and restore reports; backup_restore.go: wrm -restore and -restore-test)
   siem.go         SIEM export: destinations, event format, syslog / file / Splunk / Elastic / Sentinel / HTTPS delivery, status, admin API
   alerts.go       security alert rules on the audit log
@@ -3243,6 +3254,7 @@ remote-manager/
   v1451_device_trust_test.go    device trust: posture states, authorization request for Entra and other providers, sign-in without the required context refused
   v1452_keystore_test.go         key store (fake Vault, Azure, AWS), fail closed, key rotation with interruptions, audit chain across rotations
   v1452_keystore_backup_test.go  protected backups with a key store and after a rotation
+  v1453_rotation_list_test.go    the rotation list names every kind of secret and never a value; audit entries of wrm commands
   v1450_desktop_sandbox_test.go  desktop clipboard and file transfer: upgrade rule, guacd parameters, refused streams, owner, member and guest sessions
   v1449_backup_test.go    protected backups: snapshot under writes, encryption round trip, tampered file and wrong identity, database in use, audit chain, Object Lock headers, delete probe, posture, schedule, report token
   v1449_ssh_ca_policy_test.go  WRM SSH CA: who gets a certificate for which server account, shared connections

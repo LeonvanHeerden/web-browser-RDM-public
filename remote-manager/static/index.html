@@ -1247,6 +1247,8 @@ kbd { font-family: var(--font-mono); font-size: 10px; background: var(--bg4); bo
 .mail-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 0 12px; margin-top: 8px; }
 .mail-preset.active { border-color: var(--accent); color: var(--accent); }
 .ld-card { border: 1px solid var(--border2); border-radius: 10px; padding: 11px 13px; background: var(--bg); margin-bottom: 12px; }
+.ld-after { margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--border); }
+.ld-after-btns { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 6px; }
 .ld-card.on { border-color: rgba(var(--red-rgb),.55); background: rgba(var(--red-rgb),.08); }
 .ld-card .ld-ttl { font-weight: 600; margin-bottom: 4px; }
 .siem-dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 6px; background: #6b7280; vertical-align: middle; }
@@ -3799,7 +3801,7 @@ Object.assign(LANGS.en, {
   skip_idle:'Skip idle time', session_events:'Session events', replay_failed:'The recording could not be loaded',
   rp_wall:'Wall-clock time at the playhead', rp_ended:'Ended',
   date_from:'From date', date_to:'To date', verify_integrity:'Verify integrity',
-  audit_ok:'Audit log intact: {n} entries verified (#{first} – #{last}).', audit_unsigned:'{n} newer entries have no hash (written by an older version).',
+  audit_ok:'Audit log intact: {n} entries verified (#{first} – #{last}).', audit_unsigned:'{n} newer entries have no hash (written by an older version, or by a wrm command that could not read the encryption key).', audit_weak:'{n} entries were written by wrm commands of a version before v14.53.0, which did not sign them fully.',
   audit_broken:'Audit log integrity check FAILED at entry #{id}: {reason}',
   ev_recording:'Recordings', all_directions:'All directions', dir_upload:'Upload', dir_download:'Download', dir_s2s:'Server → server',
   source:'Source', destination:'Destination', rs_size:'Size',
@@ -4318,7 +4320,7 @@ Object.assign(LANGS.hr, {
   skip_idle:'Preskoči neaktivnost', session_events:'Događaji sesije', replay_failed:'Snimku nije moguće učitati',
   rp_wall:'Stvarno vrijeme na poziciji reprodukcije', rp_ended:'Završeno',
   date_from:'Od datuma', date_to:'Do datuma', verify_integrity:'Provjeri integritet',
-  audit_ok:'Audit log je netaknut: provjereno {n} zapisa (#{first} – #{last}).', audit_unsigned:'{n} novijih zapisa nema hash (zapisala ih je starija verzija).',
+  audit_ok:'Audit log je netaknut: provjereno {n} zapisa (#{first} – #{last}).', audit_unsigned:'{n} novijih zapisa nema hash (zapisala ih je starija verzija ili wrm naredba koja nije mogla pročitati ključ za šifriranje).', audit_weak:'{n} zapisa zapisale su wrm naredbe verzije starije od v14.53.0, koja ih nije potpuno potpisala.',
   audit_broken:'Provjera integriteta audit loga NIJE USPJELA kod zapisa #{id}: {reason}',
   ev_recording:'Snimke', all_directions:'Svi smjerovi', dir_upload:'Slanje', dir_download:'Preuzimanje', dir_s2s:'Server → server',
   source:'Izvor', destination:'Odredište', rs_size:'Veličina',
@@ -6449,6 +6451,10 @@ Object.assign(LANGS.en, {
  "ld_start_q": "Lock down WRM now? Everyone except break-glass administrators is signed out at once and cannot sign in until the lockdown ends. Write the reason everyone will see.",
  "ld_you_out": "You are not a break-glass administrator, so you are signed out too.",
  "ld_done": "WRM is in lockdown. This was ended:",
+ "rl_title": "After an incident.",
+ "rl_d": "The guide says what to do step by step. The rotation list names every secret WRM stores, who owns it, where it is used and how to replace it. It never contains the values.",
+ "rl_guide": "What to do now",
+ "rl_csv": "Rotation list (CSV)",
  "ld_e_sessions_ended": "Sign-in sessions",
  "ld_e_terminals_ended": "Terminals",
  "ld_e_rooms_left": "Shared sessions left",
@@ -6456,6 +6462,7 @@ Object.assign(LANGS.en, {
  "ld_e_ai_sessions_ended": "AI sessions",
  "ld_e_ai_connections_ended": "AI connections (MCP)",
  "ld_e_ai_connections_revoked": "AI connections (MCP)",
+ "ld_e_medium_jobs_stopped": "Medium deploys",
  "stop_user": "Stop user",
  "stop_user_q": "Stop {u} now? The account is disabled and every session, terminal, tunnel, shared session and AI connection of it ends at once. Enable the account again later if needed.",
  "stop_user_done": "{u} is stopped and disabled. This was ended:",
@@ -6696,6 +6703,10 @@ Object.assign(LANGS.hr, {
  "ld_start_q": "Zaključati WRM sada? Svi osim break-glass administratora odmah se odjavljuju i ne mogu se prijaviti dok zaključavanje ne završi. Napiši razlog koji će svi vidjeti.",
  "ld_you_out": "Nisi break-glass administrator, pa si i ti odjavljen.",
  "ld_done": "WRM je zaključan. Završeno je:",
+ "rl_title": "Nakon incidenta.",
+ "rl_d": "Vodič kaže što napraviti, korak po korak. Popis za rotaciju navodi svaku tajnu koju WRM čuva, čija je, gdje se koristi i kako je zamijeniti. Same vrijednosti nikad ne sadrži.",
+ "rl_guide": "Što sad napraviti",
+ "rl_csv": "Popis za rotaciju (CSV)",
  "ld_e_sessions_ended": "Sesije prijave",
  "ld_e_terminals_ended": "Terminali",
  "ld_e_rooms_left": "Napuštene zajedničke sesije",
@@ -6703,6 +6714,7 @@ Object.assign(LANGS.hr, {
  "ld_e_ai_sessions_ended": "AI sesije",
  "ld_e_ai_connections_ended": "AI veze (MCP)",
  "ld_e_ai_connections_revoked": "AI veze (MCP)",
+ "ld_e_medium_jobs_stopped": "Medium deployevi",
  "stop_user": "Zaustavi korisnika",
  "stop_user_q": "Zaustaviti {u} sada? Račun se gasi, a sve njegove sesije, terminali, tuneli, zajedničke sesije i AI veze odmah završavaju. Račun kasnije po potrebi ponovno uključi.",
  "stop_user_done": "{u} je zaustavljen i račun je ugašen. Završeno je:",
@@ -12219,7 +12231,7 @@ async function cliResetDecide(id, action, user) {
 }
 
 function endedList(ended) {
-  const order = ['sessions_ended', 'terminals_ended', 'rooms_left', 'tunnels_stopped', 'ai_sessions_ended', 'ai_connections_ended', 'ai_connections_revoked'];
+  const order = ['sessions_ended', 'terminals_ended', 'rooms_left', 'tunnels_stopped', 'ai_sessions_ended', 'ai_connections_ended', 'ai_connections_revoked', 'medium_jobs_stopped'];
   const rows = Object.keys(ended || {}).filter(k => k !== 'disabled').sort((a, b) => order.indexOf(a) - order.indexOf(b)).map(k => `<li>${esc(t('ld_e_' + k))}: <b>${Number(ended[k]) || 0}</b></li>`).join('');
   return rows ? `<ul style="margin:6px 0 0 18px;">${rows}</ul>` : '';
 }
@@ -12234,14 +12246,31 @@ function renderLockdownCard() {
       <div>${esc(t('ld_reason'))}: <b>${esc(l.reason || '—')}</b></div>
       <div class="muted-text">${esc(t('ld_since').replace('{at}', l.at ? fmtTime(l.at) : '—').replace('{by}', l.by || 'system').replace('{src}', t('ld_src_' + (l.source || 'ui'))))}</div>
       <div class="setting-desc">${esc(t('ld_on_d'))}</div>
-      ${l.env ? `<div class="locked-note">🔒 ${esc(t('ld_env'))}</div>` : iAmBG ? `<div style="margin-top:8px;"><button class="btn-sec btn-sm" onclick="lockdownSet(false)">🔓 ${esc(t('ld_end'))}</button></div>` : `<div class="setting-desc">${esc(t('ld_end_bg_only'))}</div>`}</div>`;
+      ${l.env ? `<div class="locked-note">🔒 ${esc(t('ld_env'))}</div>` : iAmBG ? `<div style="margin-top:8px;"><button class="btn-sec btn-sm" onclick="lockdownSet(false)">🔓 ${esc(t('ld_end'))}</button></div>` : `<div class="setting-desc">${esc(t('ld_end_bg_only'))}</div>`}${rotationListRow()}</div>`;
     return;
   }
   const none = !l.break_glass_admins;
   box.innerHTML = `<div class="ld-card"><div class="ld-ttl">🔓 ${esc(t('ld_off_title'))}</div>
     <div class="setting-desc">${esc(t('ld_off_d'))}</div>
     <div class="muted-text">${esc(t('ld_bg_count').replace('{n}', l.break_glass_admins || 0))}${none ? ' · ' + esc(t('ld_need_bg')) : ''}</div>
-    <div style="margin-top:8px;display:flex;gap:6px;flex-wrap:wrap;"><button class="btn-danger btn-sm" ${none ? 'disabled' : ''} onclick="lockdownSet(true)">🚨 ${esc(t('ld_start'))}</button></div></div>`;
+    <div style="margin-top:8px;display:flex;gap:6px;flex-wrap:wrap;"><button class="btn-danger btn-sm" ${none ? 'disabled' : ''} onclick="lockdownSet(true)">🚨 ${esc(t('ld_start'))}</button></div>${rotationListRow()}</div>`;
+}
+
+// What to do after an incident: the guide, and the list of every stored secret (never a value).
+function rotationListRow() {
+  return `<div class="ld-after"><div class="setting-desc"><b>${esc(t('rl_title'))}</b> ${esc(t('rl_d'))}</div>
+    <div class="ld-after-btns"><button class="btn-sec btn-sm" onclick="openHelp('after-an-incident')">🧭 ${esc(t('rl_guide'))}</button><button class="btn-sec btn-sm" onclick="rotationListDownload('csv')">⬇ ${esc(t('rl_csv'))}</button><button class="btn-sec btn-sm" onclick="rotationListDownload('json')">⬇ JSON</button></div></div>`;
+}
+
+async function rotationListDownload(format) {
+  const res = await fetch('/api/admin/rotation-list?format=' + format);
+  if (!res.ok) { showToast(await apiError(res), 'error', 8000); return; }
+  const name = /filename="?([^";]+)/.exec(res.headers.get('Content-Disposition') || '');
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(await res.blob());
+  a.download = name ? name[1] : 'wrm-rotation-list.' + format;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 }
 
 async function lockdownSet(on) {
@@ -12258,7 +12287,7 @@ async function lockdownSet(on) {
   lockdownCache = d;
   if (on) {
     document.getElementById('sso-test-title').textContent = '🚨 ' + t('ld_on_title');
-    document.getElementById('sso-test-body').innerHTML = `<div class="hint-box bad">${esc(t('ld_done'))}</div>${endedList(d.ended)}${d.you_signed_out ? `<div class="hint-box warn" style="margin-top:8px;">${esc(t('ld_you_out'))}</div>` : ''}`;
+    document.getElementById('sso-test-body').innerHTML = `<div class="hint-box bad">${esc(t('ld_done'))}</div>${endedList(d.ended)}${d.you_signed_out ? `<div class="hint-box warn" style="margin-top:8px;">${esc(t('ld_you_out'))}</div>` : rotationListRow()}`;
     document.getElementById('modal-sso-test').classList.add('open');
     if (d.you_signed_out) { setTimeout(() => location.reload(), 4000); return; }
   } else showToast(t('ld_ended'), 'success', 3000);
@@ -12670,7 +12699,7 @@ async function adminAuditVerify() {
   if (!res.ok) { box.innerHTML = `<div class="hint-box warn">${esc(await apiError(res))}</div>`; return; }
   const r = await res.json();
   if (r.ok) {
-    box.innerHTML = `<div class="hint-box ok">✅ ${esc(t('audit_ok').replace('{n}', r.checked).replace('{first}', r.first_id || '—').replace('{last}', r.last_id || '—'))}${r.unsigned ? ' ' + esc(t('audit_unsigned').replace('{n}', r.unsigned)) : ''}</div>`;
+    box.innerHTML = `<div class="hint-box ok">✅ ${esc(t('audit_ok').replace('{n}', r.checked).replace('{first}', r.first_id || '—').replace('{last}', r.last_id || '—'))}${r.unsigned ? ' ' + esc(t('audit_unsigned').replace('{n}', r.unsigned)) : ''}${r.weak ? ' ' + esc(t('audit_weak').replace('{n}', r.weak)) : ''}</div>`;
   } else {
     box.innerHTML = `<div class="hint-box warn">⛔ ${esc(t('audit_broken').replace('{id}', r.broken_at || '?').replace('{reason}', r.reason || ''))}</div>`;
   }

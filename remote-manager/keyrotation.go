@@ -36,7 +36,8 @@ import (
 //  1. refuse while WRM (or anything else) uses the database; keep it locked until the end
 //  2. write the new key to <key file>.next, sync it and read it back
 //  3. in ONE transaction: encrypt every value with the new key, keep the audit signing key of
-//     the earlier entries, write the audit entry, store the new check value       → COMMIT
+//     the earlier entries, write the audit entry, store the new check value, drop the secret
+//     that signs short-lived tokens (a start makes a new one)                      → COMMIT
 //  4. keep the old key file as <key file>.old-<id>, move .next to <key file>
 //  5. encrypt the files outside the database (Bitwarden and Medium profiles)
 //
@@ -828,6 +829,11 @@ func rotateDatabase(ctx context.Context, d dbHandle, walk *secretWalk, cur *data
 	}
 	if walk.readable == 0 && walk.unreadableCount() > 0 {
 		return fmt.Errorf("the key from %s opens none of the encrypted values in this database; run the command with the environment of the service (wrm -env-file FILE -rotate-encryption-key)", cur.Source)
+	}
+	// The signing secret lies in the database in plain, so whoever had the database has it too.
+	// WRM makes a new one at the next start; only tokens that live for minutes depend on it.
+	if _, err := d.ExecContext(ctx, `DELETE FROM app_settings WHERE key='_server_secret'`); err != nil {
+		return err
 	}
 	// The walk has already encrypted an earlier record with the new key.
 	enc, err := readInternalSetting(ctx, d, previousKeysSetting)

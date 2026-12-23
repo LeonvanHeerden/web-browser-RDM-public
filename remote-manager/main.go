@@ -39,7 +39,7 @@ import (
 var staticFiles embed.FS
 
 // AppVersion can be overridden at build time with -ldflags "-X main.AppVersion=..."
-var AppVersion = "v14.52.0"
+var AppVersion = "v14.53.0"
 
 const sessionCookieName = "wrm_session"
 
@@ -379,6 +379,7 @@ func newRouter() http.Handler {
 	mux.HandleFunc("/api/admin/lockdown", apiAdminLockdownHandler)
 	mux.HandleFunc("/api/admin/siem", apiAdminSIEMHandler)
 	mux.HandleFunc("/api/admin/siem/", apiAdminSIEMHandler)
+	mux.HandleFunc("/api/admin/rotation-list", apiAdminRotationListHandler)
 	mux.HandleFunc("/api/admin/backups", apiAdminBackupsHandler)
 	mux.HandleFunc("/api/admin/backups/", apiAdminBackupsHandler)
 	mux.HandleFunc(backupReportPath, apiBackupRestoreReportHandler)
@@ -535,6 +536,8 @@ func main() {
 	lockdownReason := flag.String("lockdown-reason", "", "with -lockdown on: the `REASON` shown to everyone")
 	keystoreWrap := flag.Bool("keystore-wrap", false, "wrap the encryption key for stored secrets with the key store named by WRM_KEYSTORE (vault-transit, azure-keyvault, aws-kms), check that it can be unwrapped and exit; use -env-file with the environment of the service")
 	rotateKey := flag.Bool("rotate-encryption-key", false, "with WRM stopped: encrypt every stored secret with a new key, write the new key (or its wrapped copy) and exit; use -env-file with the environment of the service")
+	rotationListFlag := flag.Bool("rotation-list", false, "list every secret this WRM stores (kind, name, owner, where it is used, how to replace it; never the values) and exit; reads the database without changing it")
+	listFormat := flag.String("format", "json", "with -rotation-list: `FORMAT` json or csv")
 	flag.StringVar(&initialSecurityLevel, "security-level", "", "`LEVEL` home, business or enterprise: the security level to start with while none was chosen yet (also with -install-service)")
 	addonLint := flag.String("addon-lint", "", "check the addon in `DIR` (or a .zip) as an install would, list what its sandbox refuses, and exit (status 1 on errors)")
 	addonLintJSON := flag.Bool("addon-lint-json", false, "with -addon-lint: print the report as JSON")
@@ -638,6 +641,9 @@ func main() {
 	}
 	if *rotateKey {
 		os.Exit(runKeyCommand("-rotate-encryption-key", rotateEncryptionKeyCLI))
+	}
+	if *rotationListFlag {
+		os.Exit(runKeyCommand("-rotation-list", func(w io.Writer) error { return rotationListCLI(*listFormat, w) }))
 	}
 	if *lockdownMode != "" {
 		initDB()

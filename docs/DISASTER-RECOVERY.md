@@ -1,6 +1,8 @@
 # Disaster recovery
 
-How to keep copies of WRM PRO that survive a broken disk, ransomware or a complete takeover of the WRM server, and how to get back from one of them. The same subject, shorter, is in the app: **?** → *Protected backups and restore*.
+How to keep copies of WRM PRO that survive a broken disk, ransomware or a complete takeover of the WRM server, how to get back from one of them, how to keep a second server ready, and what to do after a compromise. The same subjects, shorter, are in the app: **?** → *Protected backups and restore* and *After an incident*.
+
+**Something happened just now?** Go straight to [8. After a compromise](#8-after-a-compromise).
 
 ## What protects what
 
@@ -10,6 +12,8 @@ How to keep copies of WRM PRO that survive a broken disk, ransomware or a comple
 | Ransomware, or somebody with root on the WRM server | Backups that the server can neither delete nor overwrite (Object Lock, write-only key) |
 | Backup storage or its account read by a stranger | Backups encrypted with [age](https://github.com/FiloSottile/age) for a private key that is stored nowhere online |
 | Backups turn out to be unusable on the day they are needed | A regular restore test on another computer |
+| The server is gone and people need WRM within the hour | A [warm standby](#7-warm-standby) |
+| Somebody may know the passwords and keys stored in WRM | The [rotation list](#the-rotation-list): every stored secret, where it is used and how to replace it |
 
 A backup holds the WRM **database**: connections, users, settings, stored secrets (still encrypted with WRM's encryption key), the audit log and history. It does not hold session recordings, addon files, TLS certificates or the service's environment file. Copy those separately when you need them.
 
@@ -197,7 +201,144 @@ WRM accepts a success only for a backup it made itself in the last 90 days, and 
 5. **Remove `identity.txt`** from the server again.
 6. **Start WRM**, sign in and look at *Admin → Security* and *Admin → Audit log → Verify integrity*.
 
-After a takeover, also treat every secret in WRM as known to the attacker: rotate the stored passwords and SSH keys, revoke API tokens and AI connections, sign everybody out, and give WRM a new storage key. The restored WRM keeps the settings of the old one, so it goes on writing backups to the same place.
+The restored WRM keeps the settings of the old one, so it goes on writing backups to the same place. After a takeover do not start it yet: follow [8. After a compromise](#8-after-a-compromise), where the restore is one of the steps.
+
+## 7. Warm standby
+
+A second server on which WRM is installed but **stopped**. When the first one is lost, restore the newest backup there, start it and point the name to it. WRM cannot run on two servers with the same data: **never let both run at once.** Each would work from its own database: a password rotated in one is wrong in the other, and both send notifications and write backups.
+
+### Prepare it
+
+1. Install the same WRM version as on the first server, as a service, then stop it and keep it from starting:
+
+   ```
+   sudo ./wrm-pro-linux-amd64 -install-service
+   sudo systemctl disable --now wrm
+   ```
+
+   On updates, update the standby **first**. A backup can be restored by the same or a newer version, not by an older one.
+2. Copy what a backup does not hold: the environment file (`/var/lib/wrm/wrm.env`), the TLS certificate and its key, and, if you need them, recordings and addon files. Set up guacd too when you use RDP or VNC.
+3. **The encryption key.** With a key store give the standby access of its own (its own AppRole, managed identity or IAM role), so that you can withdraw either server alone. Without one, keep the key where the person who does the switch can get it, not on the standby.
+4. Allow the address of the standby in the firewalls of your servers, in `ssh_ca_source_address` when you use the SSH CA, and in the redirect addresses of your identity provider if its name differs. Passkeys only work under the name they were made for, so let the standby take over the **same** name.
+5. Set the time to live of the DNS name to a few minutes, or put both servers behind a load balancer or a floating address with only the first one active.
+
+### On demand or on a schedule
+
+**On demand (recommended).** The age private key stays offline. For the switch a person brings `identity.txt`, downloads the newest backup and restores it. The standby holds nothing worth stealing until then.
+
+**On a schedule.** The standby downloads and restores the newest backup, for example every hour, so a switch is only a start. The price: `identity.txt` is on an online server, and whoever takes that server can open **every** backup made for that key. If you choose this:
+
+- make a **separate** age key pair for the standby and add its public key as another line in *Admin → Backups*, so that you can stop using it without touching your offline key;
+- leave *Include the encryption key* off, or use a key store, so that the backups alone do not reveal stored passwords;
+- use a storage key that may only list and read (`s3:ListBucket`, `s3:GetObject`), not the key of WRM.
+
+```sh
+#!/bin/sh
+# /usr/local/sbin/wrm-standby-restore: run by root from a timer on the STANDBY only
+set -eu
+umask 077
+systemctl is-active --quiet wrm && { echo "WRM runs here: this server is not the standby any more"; exit 0; }
+BUCKET=example-wrm-backups
+PREFIX=wrm-backups/INSTALLATION/          # see the path in Admin → Backups
+DATA=/var/lib/wrm
+TMP=$(mktemp -d)
+trap 'rm -rf "$TMP"' EXIT
+KEY=$(aws s3api list-objects-v2 --bucket "$BUCKET" --prefix "$PREFIX" \
+  --query "sort_by(Contents[?ends_with(Key, '.wrmbak.age')], &LastModified)[-1].Key" --output json | tr -d '"')
+aws s3 cp --only-show-errors "s3://$BUCKET/$KEY" "$TMP/latest.wrmbak.age"
+wrm -env-file "$DATA/wrm.env" -restore "$TMP/latest.wrmbak.age" -age-identity /etc/wrm-standby/identity.txt -data-dir "$DATA" -force
+# -force keeps every database it replaced; here one day of them is enough
+find "$DATA" -maxdepth 1 -name 'remote_manager.db*.before-restore-*' ! -name '*.key.*' -mtime +0 -delete
+```
+
+Watch that it runs: a standby whose last restore failed weeks ago is worse than none, because you count on it. Every successful run is also a restore test.
+
+### Switch
+
+1. **Make sure the first server is off** and stays off: stop and disable the service, or shut the machine down. If you cannot reach it, cut its network.
+2. Restore the newest backup on the standby (above). When the backup is less than a minute old, the key commands ask you to wait a minute, because the backup says that WRM was running.
+3. `systemctl enable --now wrm`, then `wrm -env-file /var/lib/wrm/wrm.env -doctor`.
+4. Move the name: DNS record, load balancer or floating address.
+5. Sign in, open a connection, and look at *Admin → Security* and *Admin → Audit log → Verify integrity*.
+
+**What you lose:** the changes since the newest backup, at most one interval (15 minutes by default), and open sessions; everybody signs in again. Passwords rotated in WRM in that time are the case to plan for: the servers have the new ones, the backup has the old ones. The audit log in your SIEM shows which (`credential.rotated`).
+
+**How long it takes:** the restore itself needs seconds for a small database and minutes for one of several gigabytes. Most of the time goes to noticing, deciding, finding `identity.txt` and DNS. Practise the switch once and write down the time; that is your real recovery time.
+
+**Going back** is the same switch in the other direction. Before the old server starts again, restore the newest backup on it. Never start it with its old database.
+
+## 8. After a compromise
+
+First decide how far it went:
+
+- **One account** (stolen password, laptop or session): *Admin → Users → ⋯ → Stop user* ends everything of that account and disables it. Then replace what that account could see. The rest of this section is not needed.
+- **The WRM server** (somebody had root or administrator rights on it, could read its files or memory, or you cannot rule it out): **every secret stored in WRM is known to the attacker.** A database in which the secrets are encrypted does not help, because the server also had the key. Follow all the steps.
+
+You need: `identity.txt`, a key that can read the backup bucket, a clean server, access to the key store if you use one, and one or two people who can log in to your servers without WRM.
+
+### A. Contain it (minutes)
+
+1. **Lock WRM down**: *Admin → Security → Lock down WRM*, or `wrm -env-file /var/lib/wrm/wrm.env -lockdown on -lockdown-reason "incident"` on the host. Everybody except break-glass administrators is out, AI stops, shares pause. This stops people and stolen sessions. It does not stop somebody who controls the server itself.
+2. **Cut the server off**: block its address on your firewalls, above all towards the servers it manages (SSH, RDP, WinRM, management controllers).
+3. **Keep the evidence**: take a snapshot of the machine, with memory if you can, *before* you stop it. Then stop WRM and leave the machine off the network. Do not clean it, and do not use it again.
+4. **Withdraw what the server could use on its own**, from another computer:
+   - its access in the **key store** (disable the AppRole, identity or role). A copied wrapped key cannot be opened from then on;
+   - its key for the **backup bucket**. The locked copies are safe, but the key could still write;
+   - the **SSH CA**: somebody with the CA key can sign a login for every server that trusts it. Remove `/etc/ssh/wrm_user_ca.pub` from `TrustedUserCAKeys` on the servers (the installer put it into `/etc/ssh/sshd_config.d/50-wrm-ca.conf`) and reload sshd;
+   - its **client secret** at the identity provider, and the sessions it holds there.
+
+### B. Find the time
+
+5. Look for the first sign in places the attacker could not change: the **SIEM** copy of the audit log, the log of the key store (every use of the key outside a start of WRM needs an explanation), the access log of the bucket, the firewall.
+6. Choose the newest backup from **before** that time. Locked backups cannot be changed later, but the attacker could write new ones, so a newer one is not trustworthy. When in doubt, go back further.
+
+### C. Build a clean server
+
+7. Install a fresh operating system and WRM from a [release](https://github.com/vedranius/web-browser-RDM-public/releases) whose signature you checked. Do not copy programs, scripts or addon files from the old server. Install the service, then stop it, and keep the machine reachable only from your own address until step 13.
+8. Give it **new** access in the key store, and put the new values into `/var/lib/wrm/wrm.env`. Restore the backup:
+
+   ```
+   sudo systemctl stop wrm
+   sudo wrm -env-file /var/lib/wrm/wrm.env -restore BACKUP.wrmbak.age -age-identity identity.txt -data-dir /var/lib/wrm -force
+   ```
+
+   Put the encryption key in place when the command asks for it, and remove `identity.txt` again.
+9. **Before the first start**, in this order:
+
+   ```
+   sudo wrm -env-file /var/lib/wrm/wrm.env -lockdown on -lockdown-reason "rebuilt after an incident"
+   sudo wrm -env-file /var/lib/wrm/wrm.env -reset-password ADMIN -reset-2fa
+   sudo wrm -env-file /var/lib/wrm/wrm.env -rotate-encryption-key
+   sudo wrm -env-file /var/lib/wrm/wrm.env -rotation-list -format csv > rotation-list.csv
+   ```
+
+   - The **lockdown** makes sure that nobody signs in with a stolen password or an old session while you work.
+   - **ADMIN** is a break-glass administrator: the backup holds the old password hash and old sessions, and this replaces both. If there is no break-glass administrator, the lockdown would keep you out too. Leave it off then, and rely on the firewall from step 7. Where the level asks for a confirmation of the reset, add `-reset-code` with the current 2FA code, or run the command again after an hour.
+   - The **new encryption key** comes before new passwords, so that nothing new is ever stored with the key the attacker has. It also renews the secret that signs short-lived tokens. Move the `….old-…` file off the server.
+   - The rotation list is your work list for part D.
+10. Start WRM, sign in as that administrator, set the new password and 2FA, and look at *Admin → Security*: users and administrators you do not know, changed settings, addons, notification channels and webhooks you do not know, SIEM still on.
+
+### D. Replace every secret
+
+11. Work through the **rotation list** from top to bottom; it is sorted by how far each secret reaches. Change each secret **where it is valid** (on the server, at the provider) and then in WRM. Tick it off in the last column. Entries with `auto_rotate` can be changed by WRM: *Credentials → Rotate…*.
+    - An SSH key is replaced only when its old public key is gone from `authorized_keys` on every server.
+    - Secrets that were in WRM *earlier* are not on the list. If the attacker was there for long, think of those too.
+12. Check the **servers** as well. The attacker could log in to all of them. Look for logins from the address of WRM that WRM did not make (compare with the audit log in the SIEM), new accounts, keys in `authorized_keys`, scheduled tasks and services.
+
+### E. Open again and look back
+
+13. Make a new storage key for the backups, a new report token, and start a backup by hand. Test its restore.
+14. End the lockdown (*Admin → Security → End lockdown*, or `wrm -lockdown off`), then move the name to the new server. Everybody signs in again and connects AI apps again.
+15. **Read the audit log of the old server.** *Verify integrity* finds entries that somebody changed or removed **without the encryption key**. An attacker with full control of the server had that key and could rewrite the log so that the check passes. What settles it is a copy outside the server: compare with the SIEM, and with the number of entries and the last hash that every locked backup records (`backup.audit` in the report of `wrm -restore-test`).
+16. Write down what happened and when, what you replaced, and what would have made it shorter. Usual candidates: 2FA for everybody, an address allowlist, a key store, the SSH CA instead of stored keys, and fewer stored passwords.
+
+### The rotation list
+
+`wrm -rotation-list [-format csv|json]` on the host, or *Admin → Security → Lockdown → Rotation list*. It names every stored secret with its kind, owner, where it is valid, the connections that use it, when it was last changed and how to replace it. **It never contains a value**, and it needs no key: it also works on a stopped WRM and on a restored copy. Still treat it as confidential, because it is a map of your systems. In the app it asks for a fresh confirmation that it is you, and it is written to the audit log (`security.rotation_list`).
+
+It covers WRM's own key, the login of the key store, the TLS key, secrets in WRM's environment (by variable name), SSH CA keys, SSH keys, credentials, connections and their management controllers, proxies, sign-in providers (OIDC, LDAP, SCIM), storages, Git, CI and inventory tokens, monitoring, AI providers and AI connections, SIEM, notifications and mail, addon secrets, Bitwarden and Medium profiles, passwords and 2FA of users, and share links. Encrypted values that it has no name for, for example from a newer version, are counted as `other`, so that nothing is left out silently.
+
+It does not know secrets inside notes, snippets, recordings and terminal history, in the environment of other programs, or on the servers themselves.
 
 ## Limits
 

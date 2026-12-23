@@ -17,6 +17,7 @@ package main
 // was ended.
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -269,6 +270,23 @@ func apiAdminLockdownHandler(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// lockdownAuditKey loads the key that signs the audit entry of the command. The lockdown must
+// also work while the key store is out of reach; the entry then has no signature.
+func lockdownAuditKey() {
+	if len(encryptionKey) > 0 {
+		return
+	}
+	check, err := readInternalSetting(context.Background(), db, keyCheckSetting)
+	if err == nil {
+		var k *dataKey
+		if k, err = loadDataKey(check, keyLoadOptions{readOnly: true, attempts: 1}); err == nil && k != nil {
+			encryptionKey = k.Key
+			return
+		}
+	}
+	log.Printf("WARNING: the encryption key could not be read (%v); the audit entry of this command is not signed", err)
+}
+
 // lockdownCLI implements "wrm -lockdown on|off".
 func lockdownCLI(mode, reason string) error {
 	var on bool
@@ -301,6 +319,7 @@ func lockdownCLI(mode, reason string) error {
 		return err
 	}
 	action := map[bool]string{true: "security.lockdown_on", false: "security.lockdown_off"}[on]
+	lockdownAuditKey()
 	auditLogAs(nil, 0, "cli", action, "", map[string]interface{}{"reason": reason, "cli": true})
 	if on {
 		fmt.Println("Lockdown is on. A running WRM applies it within a few seconds: only break-glass administrators can sign in, AI is stopped, shares are paused.")

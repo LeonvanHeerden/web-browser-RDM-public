@@ -512,7 +512,8 @@ type auditVerifyResult struct {
 	Checked  int    `json:"checked"`
 	FirstID  int    `json:"first_id"`
 	LastID   int    `json:"last_id"`
-	Unsigned int    `json:"unsigned"` // entries written without a hash (before v10.1)
+	Unsigned int    `json:"unsigned"` // entries written without a hash (before v10.1, or without the key)
+	Weak     int    `json:"weak"`     // command line entries of a version before v14.53.0, see auditCLIRun
 	Keyed    int    `json:"-"`        // entries whose hash needs the installation's encryption key
 	Head     string `json:"-"`        // hash of the last entry
 	BrokenAt int    `json:"broken_at,omitempty"`
@@ -548,6 +549,7 @@ func verifyAuditChainIn(ctx context.Context, d dbHandle, dataKey []byte) auditVe
 	defer rows.Close()
 	prevHash := ""
 	started := false
+	var cli auditCLIRun
 	part := 0 // earlier[part] is the key of the current range; len(earlier) = the current key
 	for rows.Next() {
 		var id int
@@ -572,10 +574,14 @@ func verifyAuditChainIn(ctx context.Context, d dbHandle, dataKey []byte) auditVe
 			}
 		}
 		if started && prev != prevHash {
-			res.OK, res.BrokenAt, res.Reason = false, id, "an entry before this one was removed or changed"
-			break
+			if cli.n == 0 || prev != cli.before {
+				res.OK, res.BrokenAt, res.Reason = false, id, "an entry before this one was removed or changed"
+				break
+			}
+			res.Weak += cli.n - cli.weak
+			cli.weak = cli.n
 		}
-		want := ""
+		want, unkeyed := "", false
 		switch {
 		case strings.HasPrefix(h, "h2:"):
 			res.Keyed++
@@ -588,6 +594,10 @@ func verifyAuditChainIn(ctx context.Context, d dbHandle, dataKey []byte) auditVe
 				key = earlier[part].key
 			}
 			want = auditHashWith(key, prev, ts, int(uid.Int64), username, ip, action, target, details, int(cid.Int64), int(sid.Int64))
+			if want != h && username == "cli" && strings.HasPrefix(action, "security.lockdown_o") &&
+				h == auditHashWith(auditChainKeyOf(nil), prev, ts, int(uid.Int64), username, ip, action, target, details, int(cid.Int64), int(sid.Int64)) {
+				want, unkeyed = h, true
+			}
 		case part == 0:
 			want = auditHash(prev, ts, int(uid.Int64), username, ip, action, target, details, int(cid.Int64), int(sid.Int64))
 		}
@@ -595,6 +605,10 @@ func verifyAuditChainIn(ctx context.Context, d dbHandle, dataKey []byte) auditVe
 		if want != h {
 			res.OK, res.BrokenAt, res.Reason = false, id, "this entry was changed"
 			break
+		}
+		cli.add(username, prevHash, unkeyed)
+		if unkeyed {
+			res.Weak++
 		}
 		started = true
 		prevHash = h
@@ -609,9 +623,35 @@ func verifyAuditChainIn(ctx context.Context, d dbHandle, dataKey []byte) auditVe
 		res.OK, res.BrokenAt, res.Reason = false, res.LastID, "the entries after the key rotation were removed"
 	}
 	if res.OK && res.Unsigned > 0 {
-		res.Reason = "entries without a hash were added after the chain started (written by an older WRM version?)"
+		res.Reason = "entries without a hash were added after the chain started (written by an older WRM version, or by wrm -lockdown while the encryption key could not be read)"
+	} else if res.OK && res.Weak > 0 {
+		res.Reason = "wrm commands of a version before v14.53.0 wrote entries the chain does not fully protect"
 	}
 	return res
+}
+
+// auditCLIRun follows the entries of wrm commands (user "cli"), which versions before v14.53.0
+// did not fit into the chain in two ways. wrm -lockdown signed its entry without the key of the
+// installation, and a running WRM linked its next entry to the last one it had written itself,
+// past the entries of the command. Neither is tampering: the check accepts exactly these two
+// shapes and counts the entries in Weak. Entries of this version have neither.
+type auditCLIRun struct {
+	before  string // hash of the entry before the run
+	n, weak int
+}
+
+func (c *auditCLIRun) add(username, prevHash string, unkeyed bool) {
+	if username != "cli" {
+		*c = auditCLIRun{}
+		return
+	}
+	if c.n == 0 {
+		c.before = prevHash
+	}
+	c.n++
+	if unkeyed {
+		c.weak++
+	}
 }
 
 // csvSafe neutralises values that spreadsheet programs would interpret as formulas.

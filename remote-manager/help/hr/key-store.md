@@ -149,7 +149,7 @@ Za Azure koristi REST operaciju *unwrapkey* s `RSA-OAEP-256`. Zatim ukloni varij
 ## Ako je server kompromitiran
 1. Oduzmi WRM-u pristup u spremištu (isključi ulogu, AppRole ili identitet) i zaustavi WRM. WRM koji radi ima ključ dok se ne ugasi.
 2. Pročitaj log spremišta: svaka upotreba ključa izvan pokretanja WRM-a traži objašnjenje.
-3. Podigni čisti server, daj mu novi pristup, rotiraj podatkovni ključ i promijeni lozinke koje je WRM spremao.
+3. Podigni čisti server, daj mu novi pristup, rotiraj podatkovni ključ i promijeni lozinke koje je WRM spremao. Svi koraci su u članku *Nakon incidenta*.
 
 ## Kad se WRM ne pokreće
 Log i `wrm doctor` navode razlog, nikad tajne.

@@ -56,6 +56,7 @@ Ova ista pomoć prikazuje se u aplikaciji (gumb **?** u gornjoj traci ili F1). S
 | [Audit log, recordings, SIEM and lockdown](../remote-manager/help/en/audit-siem.md) | [Revizijski zapis, snimke, SIEM i lockdown](../remote-manager/help/hr/audit-siem.md) | Who did what and when, session recordings, file edits, export to a SIEM, security alerts and the emergency lockdown. |
 | [Updates, backups and installation](../remote-manager/help/en/updates-backup.md) | [Ažuriranja, sigurnosne kopije i instalacija](../remote-manager/help/hr/updates-backup.md) | One-click signed updates, what to back up, running WRM as a service, in Docker and behind a reverse proxy. |
 | [Protected backups and restore](../remote-manager/help/en/backups.md) | [Zaštićeni backupovi i vraćanje](../remote-manager/help/hr/backups.md) | Encrypted copies of the WRM database that a taken-over server can neither read nor delete, and how to restore them. |
+| [After an incident](../remote-manager/help/en/after-an-incident.md) | [Nakon incidenta](../remote-manager/help/hr/after-an-incident.md) | What to do when an account or the whole WRM server may be compromised, the rotation list of every stored secret, and a standby server. |
 | **Personalise** | | |
 | [Phones and tablets](../remote-manager/help/en/mobile.md) | [Mobiteli i tableti](../remote-manager/help/hr/mobile.md) | Use WRM on a phone or tablet; drawers, touch gestures and installing it on the home screen. |
 | **Help** | | |
