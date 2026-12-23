@@ -36,6 +36,8 @@ regexes = [
   '''pw-bg-emergency-123456''',
   '''WRM_TEST_SECRET''',
   '''(Invited|Reg)-Passw0rd-1462''',
+  '''Forgotten-Passw0rd-1454''',
+  '''pw-ra54-reroute-true-123456''',
 ]
 
 [[allowlists]]
