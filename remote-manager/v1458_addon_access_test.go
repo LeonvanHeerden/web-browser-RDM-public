@@ -18,7 +18,9 @@ import (
 func a58Browser(t *testing.T, srvURL string) *http.Client {
 	b := appBrowser(t)
 	addr := strings.TrimPrefix(srvURL, "http://")
-	b.Transport = &http.Transport{Dial: func(n, _ string) (net.Conn, error) { return net.Dial(n, addr) }}
+	b.Transport = &http.Transport{DialContext: func(ctx context.Context, n, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, n, addr)
+	}}
 	return b
 }
 
@@ -212,7 +214,8 @@ func TestV1458AddonAppHeaderSpelling(t *testing.T) {
 	for _, k := range []string{"X-WRM-Role", "X_WRM_Role", "x_wrm-user", "X.WRM.User", "X_Forwarded_For", "x-wrm_instance"} {
 		h[k] = []string{"forged"}
 	}
-	h["X-Demo_Header"] = []string{"kept"}
+	own := "X-Demo_Header" // not canonical on purpose
+	h[own] = []string{"kept"}
 	h["X-Forwarded-For"] = []string{"set by WRM"}
 	addonAppRewriteHeaders(h, &addonAppReq{uid: 7, iid: 3, acc: addonAppAccess{username: "demo", role: "viewer",
 		rec: addonRecord{App: &addonApp{Identity: true}}}})
@@ -221,7 +224,7 @@ func TestV1458AddonAppHeaderSpelling(t *testing.T) {
 			t.Errorf("the app got %s", k)
 		}
 	}
-	if h["X-Demo_Header"] == nil || h["X-Forwarded-For"] == nil || h.Get("X-WRM-Role") != "viewer" {
+	if h[own] == nil || h["X-Forwarded-For"] == nil || h.Get("X-WRM-Role") != "viewer" {
 		t.Errorf("headers of the app: %v", h)
 	}
 }

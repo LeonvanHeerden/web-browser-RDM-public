@@ -159,7 +159,10 @@ func (e *v1458Elastic) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	bad := false
 	sc := bufio.NewScanner(bytes.NewReader(body))
 	sc.Buffer(nil, 1<<20)
-	for sc.Scan() && sc.Scan() { // the action, then the document
+	for sc.Scan() { // the action, then the document
+		if !sc.Scan() {
+			break
+		}
 		var doc struct{ Target string }
 		json.Unmarshal(sc.Bytes(), &doc)
 		if st, kind := e.refuse(doc.Target); st != 0 {

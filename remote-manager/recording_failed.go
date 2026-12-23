@@ -66,7 +66,7 @@ func createRecordingFile(uid, ext string, at time.Time) (*recFile, error) {
 func (rf *recFile) discard() {
 	if rf != nil {
 		rf.f.Close()
-		os.Remove(rf.f.Name())
+		os.Remove(rf.f.Name()) // #nosec G703 -- recording file that WRM itself made
 	}
 }
 

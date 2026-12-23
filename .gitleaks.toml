@@ -43,4 +43,4 @@ regexes = [
 [[allowlists]]
 description = "Identifiers that only look like secrets"
 regexTarget = "match"
-regexes = ['''VOICE_PREFS_KEY\s*=''', '''keys, vault/Bitwarden''']
+regexes = ['''VOICE_PREFS_KEY\s*=''', '''keys, vault/Bitwarden''', '''WRM_JIT_ENABLED=1''']

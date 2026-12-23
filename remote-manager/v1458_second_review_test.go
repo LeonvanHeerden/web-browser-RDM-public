@@ -366,3 +366,21 @@ func TestV1458HealthNeedsSpace(t *testing.T) {
 		}
 	}
 }
+
+// A sign-out that comes while an event stream is being opened ends it as well.
+func TestV1458StreamOpenedDuringSignOut(t *testing.T) {
+	u := newTestUser(t, newTestServer(t), "r58-stream", false)
+	r := httptest.NewRequest("GET", "/ws/events", nil)
+	r.AddCookie(u.cookie)
+	open, done := signInStream(r, u.userID)
+	if open.Context().Err() != nil {
+		t.Error("the stream of a signed-in page ended")
+	}
+	done()
+	db.Exec(`DELETE FROM auth_sessions WHERE user_id=?`, u.userID)
+	late, done := signInStream(r, u.userID)
+	defer done()
+	if late.Context().Err() == nil {
+		t.Error("the page gets WRM's events after the sign-out")
+	}
+}

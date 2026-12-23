@@ -512,5 +512,9 @@ func (c Connection) withdrawn() error {
 func signInStream(r *http.Request, userID int) (*http.Request, func()) {
 	ctx, cancel := context.WithCancel(r.Context())
 	done := trackLive(liveEvents, liveAccess{UserID: userID, SessionID: signInID(r)}, func(string) { cancel() })
+	// A sign-out while the stream was opening did not find it yet.
+	if _, err := currentUserID(r); err != nil {
+		cancel()
+	}
 	return r.WithContext(ctx), func() { done(); cancel() }
 }
