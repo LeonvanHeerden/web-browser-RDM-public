@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"unicode"
 )
 
 // ─── AI: READ-ONLY COMMAND CLASSIFIER ────────────────
@@ -192,6 +193,9 @@ var aiReadDenyDefaults = []pathRule{
 	{"/etc/shadow*", false, "password hashes"},
 	{"/etc/gshadow*", false, "password hashes"},
 	{"/etc/security/opasswd", false, "password hashes"},
+	{"/etc/master.passwd*", false, "password hashes"}, // the BSDs
+	{"/var/backups/master.passwd*", false, "password hashes"},
+	{"spwd.db", true, "password hashes"},
 	{"/var/backups/*shadow*", false, "password hashes"},
 	{"shadow", true, "password hashes"},
 	{"gshadow", true, "password hashes"},
@@ -207,8 +211,12 @@ var aiReadDenyDefaults = []pathRule{
 	{"privkey*.pem", true, "TLS private key"},
 	{"*.keytab", true, "Kerberos keys"},
 	{"/etc/wireguard/**", false, "VPN keys"},
+	{"/usr/local/etc/wireguard/**", false, "VPN keys"},
+	{"ipsec.secrets", true, "VPN keys"},
+	{"/etc/ppp/*-secrets*", false, "network passwords"},
 	{"/etc/NetworkManager/system-connections/**", false, "network passwords"},
 	{"/etc/kubernetes/*.conf", false, "cluster credentials"},
+	{"/etc/rancher/*/*.yaml", false, "cluster credentials"},
 	{"/run/secrets/**", false, "container secrets"},
 	{"/var/run/secrets/**", false, "container secrets"},
 	{"/proc/*/environ", false, "process environment (may hold secrets)"},
@@ -274,6 +282,9 @@ func aiPathForms(p string) []string {
 	switch {
 	case strings.HasPrefix(p, "/"):
 		p = cleanRemotePath(p)
+		if rest, ok := strings.CutPrefix(p, "/private/"); ok && oneOf(strings.SplitN(rest, "/", 2)[0], "etc", "var", "tmp") {
+			p = "/" + rest // /etc of a Mac is a link
+		}
 		return append([]string{p}, aiProcRoots(p)...)
 	case strings.HasPrefix(p, "~"):
 		user, rest, _ := strings.Cut(p, "/")
@@ -294,7 +305,8 @@ func aiPathForms(p string) []string {
 		}
 		rest = strings.Join(out, "/")
 		forms := []string{strings.TrimSuffix(user+"/"+rest, "/")}
-		if climbs || user != "~" {
+		// The home of some logins is /. A folder ~/dev is somebody's projects, not the devices.
+		if climbs || user != "~" || !strings.HasPrefix(rest, "dev/") && rest != "dev" {
 			forms = append(forms, aiPathForms("/"+rest)...)
 		}
 		return forms
@@ -319,13 +331,30 @@ func aiReadDenied(p string) string {
 	for i := range rules {
 		rules[i].Pattern = strings.ToLower(rules[i].Pattern)
 	}
-	for _, clean := range aiPathForms(strings.ToLower(p)) {
+	for _, clean := range aiPathForms(aiFoldPath(p)) {
 		if why := aiReadDeniedForm(rules, clean); why != "" {
 			return why
 		}
 	}
 	return ""
 }
+
+// aiFoldPath writes a path the way a file system that ignores case compares it: a Mac finds
+// .aws/credentials also as .awſ/credentialſ, and leaves out invisible characters.
+func aiFoldPath(p string) string {
+	p = strings.Map(func(r rune) rune {
+		switch {
+		case r == 'ſ':
+			return 's'
+		case unicode.Is(unicode.Cf, r):
+			return -1
+		}
+		return unicode.ToLower(r) // K (the sign for kelvin) becomes k
+	}, p)
+	return foldLigatures.Replace(p)
+}
+
+var foldLigatures = strings.NewReplacer("ß", "ss", "ﬀ", "ff", "ﬁ", "fi", "ﬂ", "fl", "ﬃ", "ffi", "ﬄ", "ffl", "ﬅ", "st", "ﬆ", "st")
 
 func aiReadDeniedForm(rules []pathRule, clean string) string {
 	if oneOf(clean, "/dev/null", "/dev/stdin") || strings.HasPrefix(clean, "/dev/shm/") {
@@ -408,8 +437,8 @@ func splitPatterns(s string) []string {
 type roVerdict struct {
 	ReadOnly bool
 	Reason   string
-	// Reads: the command cannot change a file it names, whatever its options are; only
-	// something it was called with is not on the list (ls --new-option /boot).
+	// Reads: the command cannot change a file it names, whatever its options are (its spec says
+	// so: +reads); only something it was called with is not on the list (ls --new-option /boot).
 	Reads bool
 	// Git says why the git commands of the line are not read-only although they are written
 	// like it: what the repository's own configuration would run (ai_readonly_git.go).
@@ -628,7 +657,7 @@ func (st *roState) segment(seg shSegment) roVerdict {
 	if why == "" {
 		return roVerdict{ReadOnly: true}
 	}
-	reads := !spec.writes
+	reads := spec.reads
 	for _, a := range args {
 		v := a.Text
 		if i := strings.Index(v, "="); strings.HasPrefix(v, "-") && i > 0 {

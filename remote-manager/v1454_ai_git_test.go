@@ -88,6 +88,8 @@ func TestV1454AIGitProbe(t *testing.T) {
 		{"converter", func(git func(...string), _ string) { git("config", "diff.x.textconv", "touch") }, "diff.x.textconv"},
 		{"diff program", func(git func(...string), _ string) { git("config", "diff.external", "touch") }, "diff.external"},
 		{"signature program", func(git func(...string), _ string) { git("config", "gpg.ssh.program", "/tmp/x") }, "gpg.ssh.program"},
+		{"hook in the configuration", func(git func(...string), _ string) { git("config", "hook.x.event", "post-index-change") }, "hook.x.event"},
+		{"command of a hook", func(git func(...string), _ string) { git("config", "hook.Check.command", "/tmp/x") }, "hook.Check.command"},
 		{"credential program", func(git func(...string), _ string) { git("config", "credential.helper", "!touch pwned") }, "credential.helper"},
 		{"included file", func(git func(...string), dir string) {
 			os.WriteFile(filepath.Join(dir, "more.cfg"), []byte("[core]\n\tfsmonitor = touch pwned\n"), 0644)

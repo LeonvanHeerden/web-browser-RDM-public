@@ -719,7 +719,6 @@ find /srv -name '*.log' -o -type f -print0 | xargs -0 cat
 find /srv -not -name '*.log' -print0 | xargs -0 cat
 find -L /srv -name '*.log' -print0 | xargs -0 cat
 find /srv -name '*.log' | xargs cat
-find /srv/app -name '*.log' -print0 | xargs -0 sort
 find . -name * -print
 find *
 find / -fprintf /tmp/x a

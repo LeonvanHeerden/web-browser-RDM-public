@@ -173,7 +173,8 @@ func anyArg(args []string, list ...string) bool {
 }
 
 var aiProtectedWrite = []string{
-	"/etc/shadow*", "/etc/gshadow*", "/etc/passwd*", "/etc/group", "/etc/group-", "/etc/sudoers", "/etc/sudoers.d/**",
+	"/etc/shadow*", "/etc/gshadow*", "/etc/passwd*", "/etc/group", "/etc/group-", "/etc/sudoers", "/etc/sudoers.d", "/etc/sudoers.d/**",
+	"/etc/master.passwd*", "/etc/pwd.db", "/etc/spwd.db", "/usr/local/etc/sudoers", "/usr/local/etc/sudoers.d", "/usr/local/etc/sudoers.d/**",
 	"/etc/security/opasswd", "/boot/**", "/boot", "/efi/**", "/dev/sd*", "/dev/hd*", "/dev/vd*", "/dev/xvd*", "/dev/nvme*",
 	"/dev/mmcblk*", "/dev/disk/**", "/dev/mapper/**", "/dev/md*", "/dev/dm-*", "/dev/loop*", "/dev/mem", "/dev/kmem", "/dev/port",
 	"/proc/sysrq-trigger", "/proc/sys/kernel/sysrq", "**/.ssh/authorized_keys*", "/root/.ssh/**", "/var/log/wtmp", "/var/log/btmp",
@@ -878,6 +879,8 @@ func aiDestructiveDepth(cmd string, depth int) *aiBlock {
 				v := t
 				if i := strings.Index(t, "="); i > 0 {
 					v = t[i+1:]
+				} else if i := strings.Index(t, "/"); i > 1 && t[0] == '-' {
+					v = t[i:] // curl -o/etc/passwd
 				}
 				if isProtectedWrite(v) {
 					return &aiBlock{Rule: "protected_write", Why: name + " on " + v}

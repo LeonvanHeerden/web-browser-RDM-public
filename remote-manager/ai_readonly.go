@@ -2,6 +2,7 @@ package main
 
 import (
 	"path"
+	"regexp"
 	"strings"
 )
 
@@ -37,10 +38,11 @@ const (
 type roOperands int
 
 const (
-	roFiles roOperands = iota // files whose content is read
-	roNames                   // names or metadata only: no content is shown
-	roWords                   // not files (units, packages, addresses, text)
-	roNone                    // no operands at all
+	roFiles   roOperands = iota // files whose content is read
+	roNames                     // names or metadata only: no content is shown
+	roChecked                   // files whose content is read; the command's own check looks at them (grep, sed)
+	roWords                     // not files (units, packages, addresses, text)
+	roNone                      // no operands at all
 )
 
 type roSpec struct {
@@ -50,7 +52,7 @@ type roSpec struct {
 	first    bool     // options end at the first operand
 	inert    bool     // none of the command's options does harm, also not one a wildcard expands to
 	any      bool     // every option is fine (echo, printf)
-	writes   bool     // the command can change files with other options: sed -i, sort -o
+	reads    bool     // the command cannot write to a file it names, whatever its options are
 	harm     []string // the options that do harm, when they are few and must match as a whole (find)
 	operands roOperands
 	check    func(st *roState, c *roCall) string
@@ -76,8 +78,8 @@ func ro(options string, operands roOperands, check func(st *roState, c *roCall) 
 			s.inert = true
 		case tok == "+any":
 			s.any, s.inert = true, true
-		case tok == "+writes":
-			s.writes = true
+		case tok == "+reads":
+			s.reads = true
 		case tok == "-#":
 			s.number = true
 		case strings.HasPrefix(tok, "--") || strings.HasPrefix(tok, "@"):
@@ -194,6 +196,10 @@ func (s *roSpec) parse(args []roWord) (*roCall, string) {
 				return "", w + " needs a value"
 			}
 			i++
+			if v := args[i].Text; !s.reads && s.harm == nil && len(v) > 1 && v[0] == '-' && !isAllDigits(v[1:2]) {
+				// sed -l -i.bak: for GNU sed -i.bak is the value of -l, for BSD sed an option
+				return "", v + " after " + w + " may be an option of its own: attach the value"
+			}
 			return args[i].Text, wild(args[i])
 		}
 		switch {
@@ -336,8 +342,8 @@ func (st *roState) denied(p string) string {
 	if p == "" || p == "-" {
 		return ""
 	}
-	if strings.HasPrefix(p, "~+") || strings.HasPrefix(p, "~-") {
-		return "~+ and ~- hide which file is read"
+	if reTildeDir.MatchString(p) {
+		return "~+, ~- and ~1 hide which file is read"
 	}
 	if strings.HasPrefix(p, "/") || strings.HasPrefix(p, "~") || reWinPath.MatchString(p) {
 		return aiReadDenied(p)
@@ -350,11 +356,14 @@ func (st *roState) denied(p string) string {
 	return ""
 }
 
+// reTildeDir matches the names of the folders a shell was in before: ~- and ~0 are not a home.
+var reTildeDir = regexp.MustCompile(`^~[-+0-9]`)
+
 // chdir follows a cd. sure says that the rest of the line runs only when cd worked, in this
 // same shell; otherwise the old folders stay possible.
 func (st *roState) chdir(to string, sure bool) string {
 	switch {
-	case strings.HasPrefix(to, "-") || strings.HasPrefix(to, "~+") || strings.HasPrefix(to, "~-"):
+	case strings.HasPrefix(to, "-") || reTildeDir.MatchString(to):
 		return "cd " + to + " hides the folder"
 	case to == "":
 		to = "~"
@@ -388,14 +397,19 @@ var roKeyTrees = []string{"/etc/ssh", "/etc/letsencrypt/", "/etc/openvpn/", "/et
 
 // deniedTree says why a folder must not be read as a whole (grep -r, diff -r). A direct
 // "cat .env" is refused, so a recursive search that prints the same lines is too: it needs a
-// folder without secrets, or --include patterns that cannot match one.
-func (st *roState) deniedTree(dir string, include []string) string {
+// folder without secrets, or --include patterns that cannot match one. advice says what else the
+// command could do.
+func (st *roState) deniedTree(dir string, include, exclude []string, advice string) string {
 	if why := st.denied(dir); why != "" {
 		return dir + ": " + why
 	}
 	for _, inc := range include {
-		if why := aiIncludeDenied(inc); why != "" {
-			return "--include=" + inc + " also matches a sensitive file (" + why + ")"
+		if names, why := aiIncludeDenied(inc, exclude); len(names) > 0 {
+			hint := ""
+			for _, n := range names {
+				hint += " --exclude=" + shellQuote(n)
+			}
+			return "the pattern " + inc + " also matches " + strings.Join(names, ", ") + " (" + why + "): use grep -r --include=" + shellQuote(inc) + hint
 		}
 	}
 	if len(include) > 0 {
@@ -411,7 +425,7 @@ func (st *roState) deniedTree(dir string, include []string) string {
 	for _, f := range full {
 		for _, p := range aiPathForms(f) {
 			if !roPlainTree(p) {
-				return "a recursive search of " + dir + " may also read keys, passwords or .env files: search a subfolder of /var/log or /etc, or add --include='*.log' (or another pattern)"
+				return "reading all of " + dir + " may also read keys, passwords or .env files: " + advice
 			}
 		}
 	}
@@ -469,23 +483,33 @@ func init() {
 // access.log*, not server.* or *key.
 func roPlainName(name string) bool { return roPlainExt[path.Ext(strings.TrimRight(name, "*"))] }
 
-// aiIncludeDenied reports whether a file name pattern (grep --include, find -name) can match a
-// sensitive file.
-func aiIncludeDenied(pattern string) string {
-	plain := roPlainName(pattern)
+// aiIncludeDenied returns the sensitive file names a pattern (grep --include, find -name) can
+// match and that no pattern of exclude leaves out, and why the first of them is sensitive.
+func aiIncludeDenied(pattern string, exclude []string) (names []string, why string) {
+	// *.conf is not id_rsa.conf
+	plain := roPlainName(pattern) || oneOf(path.Ext(pattern), ".yml", ".yaml", ".json")
 	for _, r := range aiReadRules() {
 		if !r.Base && strings.HasPrefix(r.Pattern, "/") {
 			continue // a fixed place such as /etc/ssl/private/**
 		}
-		base := r.Pattern[strings.LastIndex(r.Pattern, "/")+1:]
-		if plain { // *.conf is not id_rsa.conf
+		name := r.Pattern[strings.LastIndex(r.Pattern, "/")+1:]
+		base := name
+		if plain {
 			base = strings.TrimRight(base, "*")
 		}
-		if strings.Trim(base, "*") != "" && globsOverlap(base, pattern, false) {
-			return r.Why
+		if strings.Trim(base, "*") == "" || !globsOverlap(base, pattern, false) || oneOf(name, names...) {
+			continue
+		}
+		left := false
+		for _, x := range exclude {
+			// a * of x also covers a * of the name: .env* leaves out .env.*
+			left = left || x == name || !strings.ContainsAny(x, "?[\\") && globMatch(x, name, false)
+		}
+		if !left {
+			names, why = append(names, name), nonEmpty(why, r.Why)
 		}
 	}
-	return ""
+	return names, why
 }
 
 // ─── xargs ───────────────────────────────────────────
@@ -508,22 +532,46 @@ func (st *roState) fedByXargs(name string, spec *roSpec, xargs *roCall, args []r
 		ended = ended || a.Text == "--"
 	}
 	switch {
-	case roBlind[name], ended && !spec.writes && spec.operands == roNames,
+	case roBlind[name], ended && spec.operands == roNames && !oneOf(name, "find", "tree", "unzip"),
 		oneOf(name, "grep", "egrep", "fgrep", "zgrep") && c.has("-l", "-L", "-c", "-q"),
 		oneOf(name, "docker", "podman") && c.pos(0) == "inspect":
 		return ""
 	}
-	hint := "WRM cannot see which files xargs passes on: use find … -name '*.log' -print0 | xargs -0 " + name
-	if spec.writes || spec.operands != roFiles || !xargs.has("-0", "--null") || xargs.has("-a", "--arg-file") || st.piped == nil {
-		return hint
+	switch {
+	case spec.operands != roFiles && !roFeedable[name], oneOf(name, "uniq", "xxd"): // uniq a b writes b
+		return "WRM cannot see which words xargs adds: run it without xargs"
+	case spec.operands == roChecked && len(c.Pos) == 0 && !c.has("-e", "-f", "--expression", "--regexp", "--file"):
+		return "the pattern or the program must be written before the files xargs adds"
+	case st.piped == nil || xargs.has("-a", "--arg-file"):
+		return "WRM cannot see which files xargs passes on"
 	}
-	w := st.piped.words()
-	if len(w) == 0 || w[0].Text != "find" {
-		return hint
+	piped, _, inner, why := st.unwrap(st.piped.words())
+	finder := ""
+	if why == "" && inner == nil {
+		finder, _ = cmdName(piped[0].Text)
 	}
-	f, why := roCommands["find"].parse(w[1:])
-	if why != "" || !f.has("-print0") || f.has("-L", "-follow") {
-		return hint
+	if finder != "find" {
+		return "WRM cannot see which files xargs passes on: let find name them (find <folder> -type f -print0 | xargs -0 …)"
+	}
+	f, why := roCommands["find"].parse(piped[1:])
+	switch {
+	case why != "":
+		return "find: " + why
+	case !f.has("-print0") || !xargs.has("-0", "--null"):
+		return "names with spaces fall apart: end find with -print0 and start xargs with -0"
+	case xargs.has("-d", "--delimiter", "-E"):
+		return "leave out the options of xargs that divide the names"
+	case f.has("-print", "-printf", "-ls"):
+		return "find must print only the names it found: leave out -print, -printf and -ls"
+	case f.has("-L", "-H", "-follow"):
+		return "find must not follow links here: leave out -L, -H and -follow"
+	}
+	for _, r := range xargs.vals("-I") {
+		for _, a := range args {
+			if a.Text != r && strings.Contains(a.Text, r) {
+				return a.Text + " may lead out of the folder find looked in: use " + r + " as a word of its own"
+			}
+		}
 	}
 	// every -name must hold, so the expression may not contain -o, -not or !
 	names := f.vals("-name", "-iname")
@@ -542,9 +590,17 @@ func (st *roState) fedByXargs(name string, spec *roSpec, xargs *roCall, args []r
 		roots = []string{"."}
 	}
 	for _, r := range roots {
-		if why := st.deniedTree(r, names); why != "" {
+		if strings.HasPrefix(r, "-") {
+			return "the names " + r + " begins may count as options"
+		}
+		if why := st.deniedTree(r, names, nil, "name a subfolder of /var/log or /etc, or add -name '*.log' (or another pattern) to find"); why != "" {
 			return why
 		}
 	}
 	return ""
 }
+
+// roFeedable are commands that look at their files themselves and may still get them from
+// find: their first word is a pattern or a program, the rest are files.
+var roFeedable = map[string]bool{"grep": true, "egrep": true, "fgrep": true, "zgrep": true, "bzgrep": true, "xzgrep": true,
+	"sed": true, "awk": true, "gawk": true, "mawk": true, "nawk": true, "jq": true}

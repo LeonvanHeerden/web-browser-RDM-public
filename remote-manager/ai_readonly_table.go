@@ -12,7 +12,9 @@ import (
 // One line per command; the notation is explained in ai_readonly.go. When you add an option,
 // read its manual page first: it must not write a file, run a program, load a library or a
 // plugin, read a list of files or options from a file, talk to another machine, show the
-// environment of processes, or run for ever.
+// environment of processes, or run for ever. +reads is only for commands that cannot write to a
+// file they name with any option or subcommand: their arguments are not compared with the
+// protected files (/boot, /etc/passwd …) when the command asks.
 
 // roSubs runs the spec of a subcommand (docker ps …): the outer spec stops at the first
 // operand, so everything after it belongs to the subcommand.
@@ -83,93 +85,95 @@ func init() {
 	}
 
 	// ─── files: content ───
-	add("cat", "+inert -AbeEnstTuv --show-all --number --number-nonblank --show-ends --show-tabs --show-nonprinting --squeeze-blank", roFiles, nil)
-	add("head", "+inert -# -n: -c: -qvz --lines= --bytes= --quiet --silent --verbose --zero-terminated", roFiles, nil)
-	add("tail", "+inert -# -n: -c: -qvz --lines= --bytes= --quiet --silent --verbose --zero-terminated", roFiles, nil) // -f never ends
-	add("tac", "+inert -br -s: --before --regex --separator=", roFiles, nil)
-	add("nl", "+inert -b: -d: -f: -h: -i: -l: -n: -s: -v: -w: -p --body-numbering= --number-format= --number-width=", roFiles, nil)
+	add("cat", "+reads +inert -AbeEnstTuv --show-all --number --number-nonblank --show-ends --show-tabs --show-nonprinting --squeeze-blank", roFiles, nil)
+	add("head", "+reads +inert -# -n: -c: -qvz --lines= --bytes= --quiet --silent --verbose --zero-terminated", roFiles, nil)
+	add("tail", "+reads +inert -# -n: -c: -qvz --lines= --bytes= --quiet --silent --verbose --zero-terminated", roFiles, nil) // -f never ends
+	add("tac", "+reads +inert -br -s: --before --regex --separator=", roFiles, nil)
+	add("nl", "+reads +inert -b: -d: -f: -h: -i: -l: -n: -s: -v: -w: -p --body-numbering= --number-format= --number-width=", roFiles, nil)
 	add("zcat bzcat xzcat zstdcat", "+inert -fqv --force --quiet", roFiles, nil)
-	add("wc", "+inert -clmwL --bytes --chars --lines --words --max-line-length", roFiles, nil)
-	add("cut", "+inert -b: -c: -d: -f: -nsz --bytes= --characters= --delimiter= --fields= --only-delimited --complement --output-delimiter= --zero-terminated", roFiles, nil)
-	add("column", "+inert -t -x -n -e -J -s: -o: -c: -N: -R: -H: -W: -T: -O: --table --separator= --output-separator= --table-columns= --table-right= --table-hide= --json --output-width=", roFiles, nil)
-	add("fold fmt", "+inert -# -bcstu -w: --width= --spaces --bytes --uniform-spacing", roFiles, nil)
-	add("paste", "+inert -sz -d: --serial --delimiters=", roFiles, nil)
-	add("join", "+inert -i -1: -2: -a: -e: -j: -o: -t: -v: --header --check-order --nocheck-order --ignore-case", roFiles, nil)
-	add("rev", "+inert", roFiles, nil)
-	add("comm", "+inert -123iz --check-order --nocheck-order --output-delimiter= --total", roFiles, nil)
-	add("cmp", "+inert -bls -i: -n: --print-bytes --verbose --quiet --silent --ignore-initial= --bytes=", roFiles, nil)
-	add("diff", "+inert -# -abBcdeEinNpqrstTuwyZ -C: -F: -I: -L: -U: -W: -x: --brief --unified=? --context=? --side-by-side --suppress-common-lines --recursive "+
+	add("wc", "+reads +inert -clmwL --bytes --chars --lines --words --max-line-length", roFiles, nil)
+	add("cut", "+reads +inert -b: -c: -d: -f: -nsz --bytes= --characters= --delimiter= --fields= --only-delimited --complement --output-delimiter= --zero-terminated", roFiles, nil)
+	add("column", "+reads +inert -t -x -n -e -J -s: -o: -c: -N: -R: -H: -W: -T: -O: --table --separator= --output-separator= --table-columns= --table-right= --table-hide= --json --output-width=", roFiles, nil)
+	add("fold fmt", "+reads +inert -# -bcstu -w: --width= --spaces --bytes --uniform-spacing", roFiles, nil)
+	add("paste", "+reads +inert -sz -d: --serial --delimiters=", roFiles, nil)
+	add("join", "+reads +inert -i -1: -2: -a: -e: -j: -o: -t: -v: --header --check-order --nocheck-order --ignore-case", roFiles, nil)
+	add("rev", "+reads +inert", roFiles, nil)
+	add("comm", "+reads +inert -123iz --check-order --nocheck-order --output-delimiter= --total", roFiles, nil)
+	add("cmp", "+reads +inert -bls -i: -n: --print-bytes --verbose --quiet --silent --ignore-initial= --bytes=", roFiles, nil)
+	add("diff", "+reads +inert -# -abBcdeEinNpqrstTuwyZ -C: -F: -I: -L: -U: -W: -x: --brief --unified=? --context=? --side-by-side --suppress-common-lines --recursive "+
 		"--ignore-case --ignore-all-space --ignore-space-change --ignore-blank-lines --ignore-trailing-space --ignore-matching-lines= --new-file --text --width= --left-column "+
 		"--exclude= --label= --color=? --strip-trailing-cr --report-identical-files --show-c-function --minimal --no-dereference", roFiles, roDiff)
 	add("base64 base32", "+inert -di -w: --decode --ignore-garbage --wrap=", roFiles, nil)
-	add("md5sum sha1sum sha224sum sha256sum sha384sum sha512sum b2sum cksum sum", "+inert -bctwz -a: -l: --binary --check --text --tag --zero --quiet --status --strict --warn --ignore-missing --algorithm= --length=", roFiles, nil)
-	add("hexdump hd", "+inert -bcCdovx -e: -n: -s: --canonical --length= --skip= --no-squeezing --format=", roFiles, nil)
-	add("od", "+inert -abcdfiloswxv -A: -j: -N: -t: -S: --address-radix= --skip-bytes= --read-bytes= --format= --output-duplicates --width=?", roFiles, nil)
-	add("strings", "+inert -af -# -n: -t: -e: --all --print-file-name --bytes= --radix= --encoding=", roFiles, roNoOptionFile)
-	add("nm", "-aACDglnoprStu --demangle=? --dynamic --defined-only --undefined-only --extern-only --size-sort --numeric-sort --print-size", roFiles, roNoOptionFile)
-	add("objdump", "-aCdDfghprRsStTwxzl -j: -M: --all-headers --archive-headers --file-headers --section-headers --private-headers --disassemble=? --demangle=? --syms --dynamic-syms --dynamic-reloc --full-contents --section=", roFiles, roNoOptionFile)
-	add("readelf", "-adeghIlnrsStuVW -p: -x: --all --file-header --program-headers --section-headers --segments --sections --headers --syms --symbols --dyn-syms --notes --relocs --dynamic --version-info --arch-specific --wide --string-dump= --hex-dump=", roFiles, roNoOptionFile)
-	add("uniq", "+writes -cdDuiz -f: -s: -w: --count --repeated --unique --ignore-case --all-repeated=? --group=? --skip-fields= --skip-chars= --check-chars= --zero-terminated", roFiles, roMax(1, "uniq with two files writes the second"))
-	add("sort", "+writes -bcCdfgimMnhrRsuVz -k: -t: -S: --key= --field-separator= --numeric-sort --general-numeric-sort --human-numeric-sort --version-sort --month-sort --random-sort "+
+	add("md5sum sha1sum sha224sum sha256sum sha384sum sha512sum b2sum cksum sum", "+reads +inert -bctwz -a: -l: --binary --check --text --tag --zero --quiet --status --strict --warn --ignore-missing --algorithm= --length=", roFiles, nil)
+	add("hexdump hd", "+reads +inert -bcCdovx -e: -n: -s: --canonical --length= --skip= --no-squeezing --format=", roFiles, nil)
+	add("od", "+reads +inert -abcdfiloswxv -A: -j: -N: -t: -S: --address-radix= --skip-bytes= --read-bytes= --format= --output-duplicates --width=?", roFiles, nil)
+	add("strings", "+reads +inert -af -# -n: -t: -e: --all --print-file-name --bytes= --radix= --encoding=", roFiles, roNoOptionFile)
+	add("nm", "+reads -aACDglnoprStu --demangle=? --dynamic --defined-only --undefined-only --extern-only --size-sort --numeric-sort --print-size", roFiles, roNoOptionFile)
+	add("objdump", "+reads -aCdDfghprRsStTwxzl -j: -M: --all-headers --archive-headers --file-headers --section-headers --private-headers --disassemble=? --demangle=? --syms --dynamic-syms --dynamic-reloc --full-contents --section=", roFiles, roNoOptionFile)
+	add("readelf", "+reads -adeghIlnrsStuVW -p: -x: --all --file-header --program-headers --section-headers --segments --sections --headers --syms --symbols --dyn-syms --notes --relocs --dynamic --version-info --arch-specific --wide --string-dump= --hex-dump=", roFiles, roNoOptionFile)
+	add("uniq", "-cdDuiz -f: -s: -w: --count --repeated --unique --ignore-case --all-repeated=? --group=? --skip-fields= --skip-chars= --check-chars= --zero-terminated", roFiles, roMax(1, "uniq with two files writes the second"))
+	add("sort", "-bcCdfgimMnhrRsuVz -k: -t: -S: --key= --field-separator= --numeric-sort --general-numeric-sort --human-numeric-sort --version-sort --month-sort --random-sort "+
 		"--reverse --unique --stable --ignore-case --ignore-leading-blanks --ignore-nonprinting --dictionary-order --zero-terminated --check=? --sort= --parallel= --buffer-size= --merge", roFiles, nil)
 	// xxd does not bundle options: -ps is -p, -as is -a
-	add("xxd", "+writes @a @b @e @E @i @p @ps @u @c= @g= @l= @s= @o= @n=", roFiles, roMax(1, "xxd with two files writes the second"))
-	add("sed", "+writes -nErsuz -e: -l: --quiet --silent --regexp-extended --separate --unbuffered --null-data --expression= --line-length= --posix --sandbox", roNames, roSed)
-	add("awk gawk mawk nawk", "+writes +first -F: -v: --field-separator= --assign= --version --posix --traditional --re-interval --sandbox", roNames, roAwk)
-	add("jq", "+inert -acCejMnrRsS --compact-output --raw-output --raw-output0 --join-output --ascii-output --null-input --raw-input --slurp --sort-keys --exit-status --tab --color-output --monochrome-output --stream --seq --unbuffered --indent= --arg== --argjson== --args --jsonargs", roNames, roJQ)
-	add("yq", "+writes -aceCMnNprRPSyY -o: -I: --prettyPrint --no-colors --colors --exit-status --no-doc --null-input --output-format= --input-format= --indent= --raw-output --unwrapScalar=? --yaml-output --compact-output", roNames, roYQ)
-	grep := ro("+inert -# -abchHiIlLnoqsTuUvwxyzZEFGPrR -A: -B: -C: -m: -e: -f< -d: -D: --after-context= --before-context= --context=? --max-count= --regexp= --file=< --directories= --devices= "+
+	add("xxd", "@a @b @e @E @i @p @ps @u @c= @g= @l= @s= @o= @n=", roFiles, roMax(1, "xxd with two files writes the second"))
+	add("sed", "-nErsuz -e: --quiet --silent --regexp-extended --separate --unbuffered --null-data --expression= --line-length= --posix --sandbox", roChecked, roSed)
+	// the awk of macOS and FreeBSD skips a long option it does not know and takes the next word for
+	// the program, so --assign x=1 is not accepted: -v and -F exist everywhere
+	add("awk gawk mawk nawk", "+first -F: -v: --version --posix --traditional --re-interval --sandbox", roChecked, roAwk)
+	add("jq", "+reads +inert -acCejMnrRsS --compact-output --raw-output --raw-output0 --join-output --ascii-output --null-input --raw-input --slurp --sort-keys --exit-status --tab --color-output --monochrome-output --stream --seq --unbuffered --indent= --arg== --argjson== --args --jsonargs", roChecked, roJQ)
+	add("yq", "-aceCMnNprRPSyY -o: -I: --prettyPrint --no-colors --colors --exit-status --no-doc --null-input --output-format= --input-format= --indent= --raw-output --unwrapScalar=? --yaml-output --compact-output", roChecked, roYQ)
+	grep := ro("+reads +inert -# -abchHiIlLnoqsTuUvwxyzZEFGPrR -A: -B: -C: -m: -e: -f< -d: -D: --after-context= --before-context= --context=? --max-count= --regexp= --file=< --directories= --devices= "+
 		"--ignore-case --no-ignore-case --invert-match --count --line-number --files-with-matches --files-without-match --with-filename --no-filename --only-matching --quiet --silent --no-messages "+
 		"--word-regexp --line-regexp --text --binary-files= --extended-regexp --fixed-strings --basic-regexp --perl-regexp --recursive --dereference-recursive --include= --exclude= --exclude-dir= "+
-		"--color=? --colour=? --null --null-data --byte-offset --line-buffered --label= --initial-tab", roNames, roGrep)
+		"--color=? --colour=? --null --null-data --byte-offset --line-buffered --label= --initial-tab", roChecked, roGrep)
 	for _, n := range []string{"grep", "egrep", "fgrep", "zgrep", "bzgrep", "xzgrep"} {
 		t[n] = grep
 	}
-	add("tar", "+writes -tvjJzZaRP -f: -C: --list --verbose --file= --directory= --gzip --gunzip --ungzip --bzip2 --xz --lzma --zstd --auto-compress --exclude= --wildcards --no-wildcards "+
+	add("tar", "-tvjJzZaRP -f: -C: --list --verbose --file= --directory= --gzip --gunzip --ungzip --bzip2 --xz --lzma --zstd --auto-compress --exclude= --wildcards --no-wildcards "+
 		"--full-time --numeric-owner --utc --absolute-names --block-number --force-local --ignore-zeros --occurrence=? --strip-components=", roWords, roTar)
-	add("unzip", "+writes -lvZtpqcCa1 -x", roNames, roNeeds("only unzip -l, -v, -Z, -t and -p are read-only", "-l", "-v", "-Z", "-t", "-p", "-c"))
-	add("zipinfo", "-12hlmsTtvzC -x", roNames, nil)
+	add("unzip", "-lvZtpqcCa1 -x", roNames, roNeeds("only unzip -l, -v, -Z, -t and -p are read-only", "-l", "-v", "-Z", "-t", "-p", "-c"))
+	add("zipinfo", "+reads -12hlmsTtvzC -x", roNames, nil)
 
 	// ─── files: names and metadata ───
-	add("ls", "+inert -1aAbBcCdDfFgGhHikLlmNnoOpqQrRsStuUvWxXyZ@% --all --almost-all --author --block-size= --color=? --colour=? --context --classify=? --dereference --dereference-command-line "+
+	add("ls", "+reads +inert -1aAbBcCdDfFgGhHikLlmNnoOpqQrRsStuUvWxXyZ@% --all --almost-all --author --block-size= --color=? --colour=? --context --classify=? --dereference --dereference-command-line "+
 		"--directory --escape --file-type --format= --full-time --group-directories-first --hide= --hide-control-chars --show-control-chars --human-readable --si --hyperlink=? --ignore= --ignore-backups "+
 		"--indicator-style= --inode --kibibytes --literal --no-group --numeric-uid-gid --quote-name --quoting-style= --recursive --reverse --size --sort= --tabsize= --time= --time-style= --width= --zero -w: -T: -I:", roNames, nil)
-	add("stat", "+inert -c: -f -L -t -x -r -s -n -F -l --format= --printf= --file-system --terse --dereference --cached=", roNames, nil)
+	add("stat", "+reads +inert -c: -f -L -t -x -r -s -n -F -l --format= --printf= --file-system --terse --dereference --cached=", roNames, nil)
 	add("file", "-bhikLNnprszZ0 -F: -e: --brief --mime --mime-type --mime-encoding --extension --dereference --no-dereference --keep-going --raw --separator= --special-files --uncompress --no-pad --print0 --exclude=", roNames, nil)
-	add("du", "+inert -0aAbcDghHklLmPsSx -B: -d: -t: -I: --all --apparent-size --block-size= --bytes --total --dereference --dereference-args --no-dereference --count-links --separate-dirs --summarize "+
+	add("du", "+reads +inert -0aAbcDghHklLmPsSx -B: -d: -t: -I: --all --apparent-size --block-size= --bytes --total --dereference --dereference-args --no-dereference --count-links --separate-dirs --summarize "+
 		"--one-file-system --max-depth= --human-readable --si --inodes --threshold= --time=? --time-style= --exclude= --null", roNames, nil)
-	add("df", "+inert -ahHiIgklmnPTY -t: -x: -B: --all --block-size= --human-readable --si --inodes --local --no-sync --output=? --portability --print-type --type= --exclude-type= --total", roNames, nil)
-	add("tree", "+writes -aAdDfFghiJlnNpqQrsStuUvxXC -I: -L: -P: --dirsfirst --filesfirst --du --si --inodes --device --noreport --prune --filelimit= --charset= --matchdirs --ignore-case --sort=? --timefmt= --gitignore", roNames, nil)
-	add("find", "+writes @L @H @P @E @X @maxdepth= @mindepth= @xdev @mount @depth @d @daystart @follow @noleaf @warn @nowarn @ignore_readdir_race @regextype= "+
+	add("df", "+reads +inert -ahHiIgklmnPTY -t: -x: -B: --all --block-size= --human-readable --si --inodes --local --no-sync --output=? --portability --print-type --type= --exclude-type= --total", roNames, nil)
+	add("tree", "-aAdDfFghiJlnNpqQrsStuUvxXC -I: -L: -P: --dirsfirst --filesfirst --du --si --inodes --device --noreport --prune --filelimit= --charset= --matchdirs --ignore-case --sort=? --timefmt= --gitignore", roNames, nil)
+	add("find", "@L @H @P @E @X @maxdepth= @mindepth= @xdev @mount @depth @d @daystart @follow @noleaf @warn @nowarn @ignore_readdir_race @regextype= "+
 		"@name= @iname= @path= @ipath= @wholename= @iwholename= @lname= @ilname= @regex= @iregex= @type= @xtype= @size= @empty @perm= @user= @group= @uid= @gid= @nouser @nogroup @links= @inum= @samefile= "+
 		"@fstype= @context= @readable @writable @executable @used= @mtime= @atime= @ctime= @mmin= @amin= @cmin= @newer= @anewer= @cnewer= @true @false "+
 		"@print @print0 @printf= @ls @prune @quit @a @and @o @or @not"+roNewerXY(), roNames, nil)
 	t["find"].harm = strings.Fields("-delete -exec -execdir -ok -okdir -fprint -fprint0 -fprintf -fls -files0-from")
-	add("readlink realpath", "+inert -efmnqsvzLP --canonicalize --canonicalize-existing --canonicalize-missing --no-newline --quiet --silent --verbose --zero --strip --no-symlinks --logical --physical --relative-to= --relative-base=", roNames, nil)
-	add("basename", "+inert -az -s: --multiple --suffix= --zero", roNames, nil)
-	add("dirname", "+inert -z --zero", roNames, nil)
-	add("namei", "+inert -lmnovxZ --long --modes --owners --vertical --nosymlinks --mountpoints", roNames, nil)
-	add("getfacl", "+inert -acdeEsRLPtpn --access --default --omit-header --all-effective --no-effective --skip-base --recursive --logical --physical --tabular --absolute-names --numeric", roNames, nil)
-	add("lsattr", "+inert -adlpRvV", roNames, nil)
-	add("getcap", "+inert -nrv", roNames, nil)
-	add("lsinitramfs", "-l", roNames, nil)
-	add("which type whereis", "+inert -abmpPstTf --all", roNames, nil)
+	add("readlink realpath", "+reads +inert -efmnqsvzLP --canonicalize --canonicalize-existing --canonicalize-missing --no-newline --quiet --silent --verbose --zero --strip --no-symlinks --logical --physical --relative-to= --relative-base=", roNames, nil)
+	add("basename", "+reads +inert -az -s: --multiple --suffix= --zero", roNames, nil)
+	add("dirname", "+reads +inert -z --zero", roNames, nil)
+	add("namei", "+reads +inert -lmnovxZ --long --modes --owners --vertical --nosymlinks --mountpoints", roNames, nil)
+	add("getfacl", "+reads +inert -acdeEsRLPtpn --access --default --omit-header --all-effective --no-effective --skip-base --recursive --logical --physical --tabular --absolute-names --numeric", roNames, nil)
+	add("lsattr", "+reads +inert -adlpRvV", roNames, nil)
+	add("getcap", "+reads +inert -nrv", roNames, nil)
+	add("lsinitramfs", "+reads -l", roNames, nil)
+	add("which type whereis", "+reads +inert -abmpPstTf --all", roNames, nil)
 	add("command", "+first -vV", roNames, roNeeds("command runs a program", "-v", "-V"))
-	add("locate mlocate plocate", "-0bceiAPpqSw -l: -n: -r: --basename --count --existing --ignore-case --limit= --regexp= --regex --null --wholename", roNames, nil)
-	add("cd", "+inert -LPe", roNames, roMax(1, "cd takes one folder"))
-	add("pwd", "+inert -LP --logical --physical", roNone, nil)
-	add("test [", "+any", roNames, roTest)
+	add("locate mlocate plocate", "+reads -0bceiAPpqSw -l: -n: -r: --basename --count --existing --ignore-case --limit= --regexp= --regex --null --wholename", roNames, nil)
+	add("cd", "+reads +inert -LPe", roNames, roMax(1, "cd takes one folder"))
+	add("pwd", "+reads +inert -LP --logical --physical", roNone, nil)
+	add("test [", "+reads +any", roNames, roTest)
 
 	// ─── text and values ───
-	add("echo true false :", "+any", roNames, nil)
-	add("printf", "+any", roNames, func(_ *roState, c *roCall) string {
+	add("echo true false :", "+reads +any", roNames, nil)
+	add("printf", "+reads +any", roNames, func(_ *roState, c *roCall) string {
 		if strings.HasPrefix(c.pos(0), "-v") {
 			return "printf -v sets a variable"
 		}
 		return ""
 	})
-	add("expr", "+any", roWords, nil)
-	add("tr", "+inert -cCdst --complement --delete --squeeze-repeats --truncate-set1", roWords, nil)
+	add("expr", "+reads +any", roWords, nil)
+	add("tr", "+reads +inert -cCdst --complement --delete --squeeze-repeats --truncate-set1", roWords, nil)
 	add("seq", "+inert -# -w -f: -s: -t: --equal-width --format= --separator=", roWords, nil)
 	add("numfmt", "+inert -d: -z --from= --to= --field= --delimiter= --format= --suffix= --padding= --round= --header=? --grouping --invalid= --from-unit= --to-unit=", roWords, nil)
 	add("cal ncal", "-13bhjmMswy -A: -B: -d: -n: --three --year --monday --sunday", roWords, nil)
@@ -194,13 +198,13 @@ func init() {
 	add("getconf", "+inert -a", roWords, nil)
 
 	// ─── users and logins ───
-	add("id groups whoami logname tty users", "+inert -aGgnruzZs --groups --group --name --real --user --zero --context --silent --quiet", roWords, nil)
-	add("w", "+inert -fhiosup --no-header --short --from --ip-addr --old-style --pids", roWords, nil)
-	add("who", "+inert -abdHlmpqrstTuw --all --boot --count --heading --users --mesg --message --runlevel --short --time --ips --lookup", roFiles, nil)
-	add("last lastb", "+inert -# -adFiRwxy -n: -f< -p: -s: -t: -N: --limit= --since= --until= --present= --fulltimes --ip --dns --hostlast --nohostname --system --fullnames --file=< --time-format=", roWords, nil)
+	add("id groups whoami logname tty users", "+reads +inert -aGgnruzZs --groups --group --name --real --user --zero --context --silent --quiet", roWords, nil)
+	add("w", "+reads +inert -fhiosup --no-header --short --from --ip-addr --old-style --pids", roWords, nil)
+	add("who", "+reads +inert -abdHlmpqrstTuw --all --boot --count --heading --users --mesg --message --runlevel --short --time --ips --lookup", roFiles, nil)
+	add("last lastb", "+reads +inert -# -adFiRwxy -n: -f< -p: -s: -t: -N: --limit= --since= --until= --present= --fulltimes --ip --dns --hostlast --nohostname --system --fullnames --file=< --time-format=", roWords, nil)
 	add("lastlog", "+inert -b: -t: -u: --before= --time= --user=", roNone, nil)
 	add("lslogins", "+inert -acefGgLlmnrsuzZ -o: --output= --user-accs --system-accs --supp-groups --last --failed --raw --newline --noheadings --time-format= --colon-separate", roWords, nil)
-	add("getent", "+inert", roWords, func(_ *roState, c *roCall) string {
+	add("getent", "+reads +inert", roWords, func(_ *roState, c *roCall) string {
 		if !oneOf(c.pos(0), "passwd", "group", "hosts", "ahosts", "ahostsv4", "ahostsv6", "services", "protocols", "networks", "netgroup", "initgroups", "rpc", "ethers", "aliases") {
 			return "getent " + c.pos(0) + " may return password hashes"
 		}
@@ -210,14 +214,14 @@ func init() {
 	add("atq", "-q: -V", roNone, nil)
 
 	// ─── system ───
-	add("uptime", "+inert -psr --pretty --since --raw", roNone, nil)
-	add("free", "+inert -bghklmtvw --bytes --kibi --mebi --gibi --tebi --kilo --mega --giga --human --lohi --total --wide --si --committed", roNone, nil)
-	add("uname", "+inert -aimnoprsv --all --kernel-name --nodename --kernel-release --kernel-version --machine --operating-system --processor --hardware-platform", roNone, nil)
+	add("uptime", "+reads +inert -psr --pretty --since --raw", roNone, nil)
+	add("free", "+reads +inert -bghklmtvw --bytes --kibi --mebi --gibi --tebi --kilo --mega --giga --human --lohi --total --wide --si --committed", roNone, nil)
+	add("uname", "+reads +inert -aimnoprsv --all --kernel-name --nodename --kernel-release --kernel-version --machine --operating-system --processor --hardware-platform", roNone, nil)
 	add("arch", "+inert", roNone, nil)
-	add("nproc", "+inert --all --ignore=", roNone, nil)
-	add("ps", "+inert -# -aAcdefFHjlLmMNrSTvVwxXyZP -o: -O: -p: -q: -C: -G: -g: -k: -s: -t: -u: -U: --sort= --forest --no-headers --no-heading --headers --format= --pid= --ppid= --quick-pid= --user= --User= --group= --Group= --sid= --tty= "+
+	add("nproc", "+reads +inert --all --ignore=", roNone, nil)
+	add("ps", "+reads +inert -# -aAcdefFHjlLmMNrSTvVwxXyZP -o: -O: -p: -q: -C: -G: -g: -k: -s: -t: -u: -U: --sort= --forest --no-headers --no-heading --headers --format= --pid= --ppid= --quick-pid= --user= --User= --group= --Group= --sid= --tty= "+
 		"--cols= --columns= --width= --rows= --lines= --deselect --cumulative --context", roWords, roPs)
-	add("pgrep", "+inert -aflnoxciwvA -d: -g: -G: -P: -r: -s: -t: -u: -U: -O: --list-name --list-full --full --exact --newest --oldest --count --delimiter= --parent= --euid= --uid= --group= --pgroup= --session= --terminal= --inverse --ignore-case --older= --runstates= --lightweight", roWords, nil)
+	add("pgrep", "+reads +inert -aflnoxciwvA -d: -g: -G: -P: -r: -s: -t: -u: -U: -O: --list-name --list-full --full --exact --newest --oldest --count --delimiter= --parent= --euid= --uid= --group= --pgroup= --session= --terminal= --inverse --ignore-case --older= --runstates= --lightweight", roWords, nil)
 	add("pidof", "+inert -cmsxzq -o: -S: --single-shot --omit-pid= --check-root --with-workers --separator=", roWords, nil)
 	add("top", "-bcCHiIsS1 -n: -d: -o: -p: -u: -U: -w: -E: -e: -l: --batch --iterations= --delay= --pid= --user= --width= --sort-override= --threads-show --cmdline-toggle --idle-toggle", roNone, func(_ *roState, c *roCall) string {
 		if c.has("-b", "--batch") && c.has("-n", "--iterations") || c.has("-l") {
@@ -229,10 +233,10 @@ func init() {
 	add("iostat", "+inert -cdhkmNstVxyzp -j: -g: -o: --human --compact --dec=? --pretty", roWords, roEnds)
 	add("mpstat", "+inert -AnuTV -I: -N: -o: -P: --dec=?", roWords, roEnds)
 	add("pidstat", "+inert -dHhIlRrstUuVvw -C: -G: -p: -T: -o: --human --dec=?", roWords, roEnds)
-	add("sar", "+writes -AbBdFhHpqrRStuUvwWyz -f? -i: -I: -j: -m: -n: -P: -s? -e? --human --pretty --dec=? --iface= --dev=", roWords, roEnds)
+	add("sar", "-AbBdFhHpqrRStuUvwWyz -f? -i: -I: -j: -m: -n: -P: -s? -e? --human --pretty --dec=? --iface= --dev=", roWords, roEnds)
 	add("nstat", "+inert -aszjp --zeros --ignore --noupdate --json --pretty", roWords, nil)
-	add("lscpu", "+inert -abcCJprsxey --all --online --offline --caches=? --extended=? --parse=? --json --output-all --hex --bytes --physical", roNone, nil)
-	add("lsblk", "+inert -AabdDfilJmnNOpPrstSTvzMy -e: -I: -o: -w: -x: --all --bytes --nodeps --discard --fs --topology --json --list --noheadings --output= --output-all --paths --pairs --perms --raw --scsi --nvme --virtio --inverse --tree=? --zoned --sort= --include= --exclude= --width= --merge --dedup= --ascii", roNames, nil)
+	add("lscpu", "+reads +inert -abcCJprsxey --all --online --offline --caches=? --extended=? --parse=? --json --output-all --hex --bytes --physical", roNone, nil)
+	add("lsblk", "+reads +inert -AabdDfilJmnNOpPrstSTvzMy -e: -I: -o: -w: -x: --all --bytes --nodeps --discard --fs --topology --json --list --noheadings --output= --output-all --paths --pairs --perms --raw --scsi --nvme --virtio --inverse --tree=? --zoned --sort= --include= --exclude= --width= --merge --dedup= --ascii", roNames, nil)
 	add("blkid", "-ikp -s: -L: -U: -t: -O: -S: -u: -n: -o: -c: --match-tag= --match-token= --output= --label= --uuid= --probe --info --usages= --match-types=", roNames, func(_ *roState, c *roCall) string {
 		for _, v := range c.vals("-c") {
 			if v != "/dev/null" {
@@ -241,11 +245,11 @@ func init() {
 		}
 		return ""
 	})
-	add("findmnt", "+inert -aAbcCDefiJklmnPrRsuUvxy -d: -F< -M: -N: -O: -o: -S: -T: -t: --all --df --fstab --kernel --mtab --json --list --noheadings --options= --output= --output-all --pairs --raw --real --pseudo --source= --target= --mountpoint= --types= --submounts --uniq --verify --verbose --tree --evaluate --bytes --ascii --shadowed --first-only --canonicalize", roNames, nil)
+	add("findmnt", "+reads +inert -aAbcCDefiJklmnPrRsuUvxy -d: -F< -M: -N: -O: -o: -S: -T: -t: --all --df --fstab --kernel --mtab --json --list --noheadings --options= --output= --output-all --pairs --raw --real --pseudo --source= --target= --mountpoint= --types= --submounts --uniq --verify --verbose --tree --evaluate --bytes --ascii --shadowed --first-only --canonicalize", roNames, nil)
 	add("mount", "-lv -t: --show-labels --verbose --types=", roNone, nil)
-	add("lspci", "+inert -bDkmnPtv -d: -s:", roNone, nil)
-	add("lsusb", "+inert -tv -d: -s: --tree --verbose", roNone, nil)
-	add("lsmod", "", roNone, nil)
+	add("lspci", "+reads +inert -bDkmnPtv -d: -s:", roNone, nil)
+	add("lsusb", "+reads +inert -tv -d: -s: --tree --verbose", roNone, nil)
+	add("lsmod", "+reads", roNone, nil)
 	add("lsipc", "+inert -abcegJlmnPpqrStu -i: -o: --global --creator --time --json --list --noheadings --output= --shmems --queues --semaphores --bytes", roNone, nil)
 	add("lslocks", "+inert -bHiJnru -o: -p: --bytes --json --noinaccessible --noheadings --notruncate --output= --output-all --pid= --raw", roNone, nil)
 	add("lsns", "+inert -JlnPruTW -o: -p: -t: --json --list --noheadings --output= --output-all --task= --raw --notruncate --nowrap --type= --tree=?", roWords, nil)
@@ -534,7 +538,7 @@ func roDiff(st *roState, c *roCall) string {
 	}
 	for i, p := range c.Pos {
 		if whole {
-			if why := st.deniedTree(p.Text, nil); why != "" {
+			if why := st.deniedTree(p.Text, nil, nil, "WRM cannot tell files from folders: write at least one name with its type, such as a.conf"); why != "" {
 				return why
 			}
 		}
@@ -563,6 +567,9 @@ func roGrep(st *roState, c *roCall) string {
 	}
 	recursive := c.has("-r", "-R", "--recursive", "--dereference-recursive")
 	for _, d := range c.vals("-d", "--directories") {
+		if !oneOf(d, "read", "skip", "recurse") {
+			return "-d " + d + ": write read, skip or recurse in full" // grep also takes rec
+		}
 		recursive = recursive || d == "recurse"
 	}
 	if recursive && len(files) == 0 {
@@ -573,12 +580,36 @@ func roGrep(st *roState, c *roCall) string {
 			return f.Text + ": " + why
 		}
 		if recursive {
-			if why := st.deniedTree(f.Text, c.vals("--include")); why != "" {
+			if why := st.deniedTree(f.Text, c.vals("--include"), c.excluded(), "search a subfolder of /var/log or /etc, or add --include='*.log' (or another pattern)"); why != "" {
 				return why
 			}
 		}
 	}
 	return ""
+}
+
+// excluded returns the --exclude patterns that count: of an --include and an --exclude that
+// both match, grep follows the later one.
+func (c *roCall) excluded() []string {
+	var out []string
+	seen := 0
+	for i, a := range c.Args {
+		name, val, attached := strings.Cut(a.Text, "=")
+		switch {
+		case name == "--include":
+			out = nil
+		case name == "--exclude":
+			if !attached && i+1 < len(c.Args) {
+				val = c.Args[i+1].Text
+			}
+			out = append(out, val)
+			seen++
+		}
+	}
+	if seen != len(c.vals("--exclude")) { // -e --exclude=x is a pattern
+		return nil
+	}
+	return out
 }
 
 func roSed(st *roState, c *roCall) string {

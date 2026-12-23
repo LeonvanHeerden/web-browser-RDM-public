@@ -137,7 +137,7 @@ func roGit() *roSpec {
 
 // roGitProgramKeys are the settings of a repository that name a program which a reading git
 // command runs, or that make it fetch from a server (partial clones).
-const roGitProgramKeys = `^(core\.(fsmonitor|sshcommand|askpass|gitproxy|alternaterefscommand)|credential\.(.*\.)?helper|protocol\.(.*\.)?allow|diff\.external|diff\..*\.(command|textconv)|filter\..*\.(clean|smudge|process)|gpg\.(.*\.)?program|remote\..*\.(uploadpack|vcs|promisor)|extensions\.partialclone)$`
+const roGitProgramKeys = `^(core\.(fsmonitor|sshcommand|askpass|gitproxy|alternaterefscommand)|credential\.(.*\.)?helper|protocol\.(.*\.)?allow|diff\.external|diff\..*\.(command|textconv)|filter\..*\.(clean|smudge|process)|gpg\.(.*\.)?program|hook\..*\.(command|event)|remote\..*\.(uploadpack|vcs|promisor)|extensions\.partialclone)$`
 
 // roGitChecked is the last line of a probe that ran to its end. A login shell that does not
 // understand the script (fish, csh) does not print it, and then git asks.

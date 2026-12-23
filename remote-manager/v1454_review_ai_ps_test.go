@@ -357,13 +357,13 @@ Get-Service || hostname
 func TestV1454ReviewPSAbbreviations(t *testing.T) {
 	for cmd, want := range map[string]bool{
 		"Get-ChildItem C:\\IR -Rec -Filt *.log": true,
-		"Get-Service -N W32Time":              true,
-		"Get-Service -Computer other":         false,
-		"Get-CimInstance -C Win32_BIOS":       false, // ClassName, CimSession or ComputerName
-		"Get-CimInstance -Cl Win32_BIOS":      true,
-		"Select-String -P x C:\\IR\\a.log":    false, // Path or Pattern
-		"Get-Content C:\\IR\\a.log -W":        false, // Wait
-		"Get-Content C:\\IR\\a.log -T 5":      false, // Tail or TotalCount
+		"Get-Service -N W32Time":                true,
+		"Get-Service -Computer other":           false,
+		"Get-CimInstance -C Win32_BIOS":         false, // ClassName, CimSession or ComputerName
+		"Get-CimInstance -Cl Win32_BIOS":        true,
+		"Select-String -P x C:\\IR\\a.log":      false, // Path or Pattern
+		"Get-Content C:\\IR\\a.log -W":          false, // Wait
+		"Get-Content C:\\IR\\a.log -T 5":        false, // Tail or TotalCount
 	} {
 		if v := psClassify(cmd); v.ReadOnly != want {
 			t.Errorf("%s: read-only %v, want %v (%s)", cmd, v.ReadOnly, want, v.Reason)
