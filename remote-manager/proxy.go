@@ -1154,9 +1154,7 @@ func restartProxyTunnels(proxyID int) {
 		ids = append(ids, id)
 	}
 	rows.Close()
-	for _, id := range ids {
-		tunnelMgr.restartConn(id)
-	}
+	restartTunnels(ids...)
 }
 
 func proxiesSummary() map[string]int {

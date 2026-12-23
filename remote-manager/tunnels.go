@@ -249,9 +249,15 @@ type tunnelManager struct {
 	runs    map[string]*tunnelRun
 	holds   map[int]int    // connection → open terminals (for start mode "connect")
 	waiting map[int]string // tunnel with start mode "always" → why its owner has no access right now
+	halted  map[int]bool   // tunnel with start mode "always" that somebody stopped (followHomes)
+	retry   map[int]tunnelRetry
 }
 
-var tunnelMgr = &tunnelManager{runs: map[string]*tunnelRun{}, holds: map[int]int{}, waiting: map[int]string{}}
+func newTunnelManager() *tunnelManager {
+	return &tunnelManager{runs: map[string]*tunnelRun{}, holds: map[int]int{}, waiting: map[int]string{}, halted: map[int]bool{}, retry: map[int]tunnelRetry{}}
+}
+
+var tunnelMgr = newTunnelManager()
 
 // proxyTunnelIdle: a tunnel started for a proxy stops after this time without traffic.
 var proxyTunnelIdle = 30 * time.Minute
@@ -427,7 +433,7 @@ func (m *tunnelManager) startAs(key string, def tunnelDef, c Connection, by live
 		t.idleLimit = time.Duration(mins) * time.Minute
 	}
 	// A SOCKS tunnel started for a "WRM SOCKS tunnel" proxy stops when it is no longer used.
-	if reason == "proxy" && def.StartMode != "always" {
+	if reason == "proxy" && (def.StartMode != "always" || !runsHere(c.UserID)) {
 		t.idleLimit = proxyTunnelIdle
 	}
 	return m.launch(t, r)
@@ -470,6 +476,7 @@ func (m *tunnelManager) launch(t *tunnelRun, r *http.Request) (*tunnelRun, error
 		return nil, err
 	}
 	t.setState("up", "")
+	m.halt(t.def, false)
 	auditLogRef(r, t.startedByID, t.startedBy, "tunnel.start", shown.Name, t.auditDetails(), ref)
 	go t.supervise()
 	return t, nil
@@ -1119,18 +1126,25 @@ func (m *tunnelManager) startAlways() {
 	if !settingBool("tunnels_enabled") {
 		return
 	}
-	defs := loadTunnelDefs("start_mode='always'")
-	for _, d := range defs {
-		m.startOneAlways(d)
+	n := 0
+	for _, d := range loadTunnelDefs("start_mode='always'") {
+		if runsHere(d.UserID) {
+			m.startOneAlways(d)
+			n++
+		}
 	}
-	if len(defs) > 0 {
-		log.Printf("Starting %d always-on SSH tunnel(s)", len(defs))
+	if n > 0 {
+		log.Printf("Starting %d always-on SSH tunnel(s)", n)
 	}
 }
 
 // startOneAlways starts a tunnel with start mode "always", or lets it wait until its owner may
 // use the connection again (just-in-time access, a disabled account, a lockdown).
 func (m *tunnelManager) startOneAlways(d tunnelDef) {
+	if !runsHere(d.UserID) { // the owner has another home now
+		m.stopWaiting(d.ID)
+		return
+	}
 	c, err := loadConnection(d.ConnID)
 	if errors.As(err, &errDatabaseDown{}) {
 		m.wait(d, databaseDownMessage)
@@ -1146,6 +1160,7 @@ func (m *tunnelManager) startOneAlways(d tunnelDef) {
 	m.stopWaiting(d.ID)
 	go func() {
 		if _, err := m.start("t"+strconv.Itoa(d.ID), d, c, d.UserID, "always", nil); err != nil {
+			m.failed(d, time.Now())
 			log.Printf("Tunnel %q of %q did not start: %s", d.Name, c.Name, logSafe(err.Error()))
 		}
 	}()
@@ -1192,6 +1207,8 @@ type tunnelView struct {
 	BytesDown  int64  `json:"bytes_down"`
 	Ephemeral  bool   `json:"ephemeral,omitempty"`
 	LastActive string `json:"last_active,omitempty"`
+	Node       string `json:"node,omitempty"`      // where it runs, with several nodes
+	NodeHost   string `json:"node_host,omitempty"` // the address of that node
 }
 
 func (t *tunnelRun) view() tunnelView {
@@ -1204,7 +1221,7 @@ func (t *tunnelRun) view() tunnelView {
 	return tunnelView{Key: t.key, tunnelDef: t.def, ConnName: shown.Name, ConnHost: shown.Host, Route: t.route, Owner: usernameOf(t.ownerID),
 		Running: true, State: t.state, Error: t.lastErr, Listen: t.boundAddr, StartedBy: t.startedBy,
 		StartedAt: t.startedAt.UTC().Format(time.RFC3339), Reason: t.reason, Active: t.active.Load(), Total: t.total.Load(),
-		BytesUp: t.bytesUp.Load(), BytesDown: t.bytesDwn.Load(), Ephemeral: t.ephemeral,
+		BytesUp: t.bytesUp.Load(), BytesDown: t.bytesDwn.Load(), Ephemeral: t.ephemeral, Node: clusterNodeName(), NodeHost: clusterNodeHost(),
 		LastActive: time.Unix(t.lastActivity.Load(), 0).UTC().Format(time.RFC3339)}
 }
 
@@ -1221,13 +1238,17 @@ func (m *tunnelManager) runsWhere(match func(*tunnelRun) bool) []tunnelView {
 	for _, t := range list {
 		out = append(out, t.view())
 	}
+	sortTunnelViews(out)
+	return out
+}
+
+func sortTunnelViews(out []tunnelView) {
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].ConnName != out[j].ConnName {
 			return out[i].ConnName < out[j].ConnName
 		}
 		return out[i].Key < out[j].Key
 	})
-	return out
 }
 
 // tunnelsForUser lists every configured tunnel of the user's connections with its state,
@@ -1274,11 +1295,11 @@ func apiTunnelsHandler(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if r.URL.Query().Get("all") == "1" && isAdminUser(userID) {
-			jsonOK(w, tunnelMgr.runsWhere(func(*tunnelRun) bool { return true }))
+			jsonOK(w, allTunnels())
 			return
 		}
 		pol := map[string]interface{}{"enabled": settingBool("tunnels_enabled"), "allowed": tunnelsAllowedFor(userID) == nil,
-			"bind_any": isAdminUser(userID) || settingBool("tunnel_bind_any"), "remote": policyWhoAllows(userID, "tunnel_remote_forward")}
+			"node": clusterNodeName(), "bind_any": isAdminUser(userID) || settingBool("tunnel_bind_any"), "remote": policyWhoAllows(userID, "tunnel_remote_forward")}
 		if pol["bind_any"] == true {
 			// A tunnel on 0.0.0.0 can also be opened through an address of the WRM host: HSTS
 			// of WRM's host name does not apply to an IP address (#190).
@@ -1295,25 +1316,19 @@ func apiTunnelsHandler(w http.ResponseWriter, r *http.Request) {
 	key, action := parts[0], parts[1]
 	switch action {
 	case "stop":
-		t := tunnelMgr.get(key)
-		if t == nil {
-			if id, err := strconv.Atoi(strings.TrimPrefix(key, "t")); err == nil {
-				if def, err := loadTunnelDef(id); err == nil && def.UserID == userID {
-					tunnelMgr.stopWaiting(id)
-				}
-			}
-			jsonOK(w, map[string]bool{"ok": true})
-			return
-		}
-		if t.ownerID != userID && !isAdminUser(userID) {
+		n := everyNode(nodeOrder{Do: orderTunnelStop, Key: key, By: userID})
+		if n[countRefused] > 0 {
 			jsonError(w, "Not found", 404)
 			return
 		}
-		reason := "stopped by the user"
-		if t.ownerID != userID {
-			reason = "stopped by an administrator"
+		if n[endedCount] == 0 {
+			if id, err := strconv.Atoi(strings.TrimPrefix(key, "t")); err == nil {
+				if def, err := loadTunnelDef(id); err == nil && def.UserID == userID {
+					tunnelMgr.stopWaiting(id)
+					tunnelMgr.halt(def, true)
+				}
+			}
 		}
-		tunnelMgr.stop(key, userID, reason)
 		jsonOK(w, map[string]bool{"ok": true})
 	case "start":
 		id, err := strconv.Atoi(strings.TrimPrefix(key, "t"))

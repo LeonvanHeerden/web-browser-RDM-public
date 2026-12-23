@@ -2643,7 +2643,7 @@ func apiConnectionByIDHandler(w http.ResponseWriter, r *http.Request) {
 			details["changed"] = changed
 			auditLogRef(r, userID, usernameOf(userID), "connection.updated", c.Name, details, auditRef{ConnID: id})
 			// Running tunnels keep their SSH connection; restart them so they use the new settings.
-			tunnelMgr.restartConn(id)
+			restartTunnels(id)
 		}
 		jsonOK(w, map[string]bool{"ok": true})
 	case action == "" && r.Method == http.MethodDelete:
@@ -2798,8 +2798,8 @@ func apiConnectionsBulkHandler(w http.ResponseWriter, r *http.Request) {
 			jsonError(w, "Not moved: the folder's defaults would break connection "+err.Error(), 400)
 			return
 		}
+		restartTunnels(moved...)
 		for _, id := range moved {
-			tunnelMgr.restartConn(id)
 			// a moved connection joins the end of its new folder (by name) until it is placed
 			db.Exec(`DELETE FROM connection_order WHERE conn_id=? AND user_id=?`, id, userID)
 		}

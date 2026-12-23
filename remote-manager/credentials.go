@@ -1214,9 +1214,7 @@ func restartCredentialTunnels(credID int) {
 		ids = append(ids, id)
 	}
 	rows.Close()
-	for _, id := range ids {
-		tunnelMgr.restartConn(id)
-	}
+	restartTunnels(ids...)
 }
 
 // credentialsDue counts credentials whose rotation interval has passed (admin overview).

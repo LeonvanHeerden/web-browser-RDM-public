@@ -422,6 +422,7 @@ func liveRecheck() {
 		return why
 	})
 	tunnelMgr.startWaiting()
+	tunnelMgr.followHomes(time.Now())
 }
 
 // ── running requests ──

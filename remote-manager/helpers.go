@@ -866,9 +866,7 @@ func updateFolder(w http.ResponseWriter, r *http.Request, userID, id int) {
 	}
 	if routeChanged {
 		// Connections that inherit the defaults now take another route.
-		for _, cid := range inheriting {
-			tunnelMgr.restartConn(cid)
-		}
+		restartTunnels(inheriting...)
 		statusMon.poke()
 	}
 	revalidateFolderShares(userID) // the folder may have left a shared subtree
