@@ -1,17 +1,45 @@
-## Web Remote Manager PRO v14.57.0 - several WRM servers
+## Web Remote Manager PRO v14.58.0 - fixes from the final independent audit
+
+### Fixed
+
+- **Stability:** many requests at the same moment could stop the whole WRM for good (SQLite). Fixed at every place, and a test now finds such code in the source.
+- **SSH CA:** after *Rotate key*, logins with WRM certificates stopped working on servers that knew only the old key. WRM offers both until the old key is retired. The install helper now asks sshd whether the setting is really used.
+- **Restore:** after a restore onto an installed service WRM could start with the wrong encryption key. WRM now knows which key its database needs and does not start with another one.
+- Files that were being moved between storages could be lost when the connection to PostgreSQL broke at the wrong moment. A second WRM on the same SQLite database does not start any more.
+
+### Security
+
+- **Auditors can only read**, on every API path. Their own account settings stay open to them.
+- **Business and Enterprise refuse sessions that cannot be recorded.** A break-glass administrator gets in, with an alert.
+- Addon apps, chain discovery, tunnels and the SSH CA respect just-in-time access to protected servers.
+- Accounts made by provisioning belong to one sign-in provider, and running tunnels end when their user loses the right to them.
+- Backups are only written as new objects, and self-update installs only the release that was asked for.
 
 ### Added
+
+- **Just-in-time access:** approvers see and end the active access of others, approve for a shorter time and add a note. Rules are made by choosing connections, folders and tags by name.
+- `wrm -new-encryption-key` for an installation whose key is lost for good.
+
+### Upgrade
+
+Use WRM's update action or replace the executable/container with the matching [v14.58.0](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.58.0) download. Read [UPGRADING](docs/UPGRADING.md) first if you use the SSH CA, session recording at Business or Enterprise, provisioning (SCIM) or auditors.
+
+[Full changelog](CHANGELOG.md)
+
+## Included from v14.57.0 - several WRM servers
+
+#### Added
 
 - **Several WRM servers, if you need them:** two or more WRM nodes share one PostgreSQL database behind a load balancer. When one stops or fails, its users stay signed in and go on at another one. One server stays the default and the right choice for most installations.
 - **Admin panel → Nodes** shows which nodes run, which one leads and what runs on each. The overview lists the sessions of all nodes and ends them wherever they run.
 - **The same rules on every node:** lockdown, sign-outs, withdrawn rights and failed sign-ins hold everywhere, and an order for a node that does not answer is repeated until it arrives.
 
-### Changed
+#### Changed
 
 - When WRM stops for an update, open terminals and rooms connect again by themselves as soon as it is back.
 - Notifications are not sent twice after a database outage, and Medium jobs of a disabled user stop within 30 seconds.
 
-### Upgrade
+#### Upgrade
 
 Use WRM's update action or replace the executable/container with the matching [v14.57.0](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.57.0) download. Nothing changes until you set `WRM_NODE`. See [UPGRADING](docs/UPGRADING.md) and [Several WRM servers](docs/NODES.md).
 

@@ -2,6 +2,22 @@
 
 In general: replace the executable, AppImage or container image and keep the database and the encryption key. Database changes are additive, so the previous version still starts on the database after an upgrade. The notes below list what changes per version, newest first; see also the [changelog](../CHANGELOG.md).
 
+## Upgrading from v14.57.0
+
+- **Database:** one new column (`scim_clients.provider_id`), no new settings. The previous version still starts on the new database.
+- **Encryption key:** WRM does not start without the key of its database, or with another one. It names the file it expects. If the key is lost for good, `wrm -new-encryption-key` starts over without the stored secrets. An `ENCRYPTION_KEY` that you set later, while the generated key file is still there, is ignored with a line in the log.
+- **One server per SQLite database:** the running WRM holds `<database>.lock`. A second one does not start.
+- **Session recording at Business and Enterprise:** a terminal, desktop or AI session whose recording cannot be written is refused. Watch the free space of the recordings folder or storage. A break-glass administrator gets in, with an alert.
+- **Auditors** only read; everything except their own account answers 403. Give people who need more another role.
+- **Just-in-time access:** requests that nobody decides expire after 7 days (older ones at the first check after the update). Addon apps, tunnels, chain discovery and the SSH CA now need access to a protected server too.
+- **SSH CA:** run the install helper again on servers where *Test login with WRM CA* fails: a block at the end of `sshd_config` below a `Match` line was never used. If your servers use `RevokedKeys`, download the KRL again; it now holds the retired CA keys. A server that knows none of several old keys sees up to six logins instead of one, which count towards `MaxAuthTries`.
+- **Provisioning (SCIM):** with several sign-in providers, choose once to which one a client belongs (*Directory sign-in*). Until then its new accounts are not linked at the first sign-in.
+- **Backups to S3:** add the statement `OnlyNewObjects` from [the guide](DISASTER-RECOVERY.md) to the policy of the bucket. WRM itself no longer replaces an object.
+- **Assistants (MCP, AI):** more files that usually hold secrets need an approval. A recursive `grep` for `*.yml` runs without a question with `--exclude-dir=.config`; the refusal says what to add.
+- **Monitoring:** `/healthz` answers 503 while the disk of the database is full (new entry `disk`). Sign-in and saving answer 503 instead of 429, 400 or 500 while the database cannot be used.
+- **API clients:** unknown paths under `/api/auth/` answer 401 without a sign-in. The audit entry `ssh_ca.issue` has the new detail `ca_state`.
+- **Windows service:** `-install-service` refuses a data folder that belongs to another account.
+
 ## Upgrading from v14.56.0
 
 - **Nothing changes for one server.** The new tables stay empty until `WRM_NODE` is set, and there are no new settings.

@@ -13,7 +13,11 @@
 
 Manage **SSH terminals, SFTP / FTP / FTPS files and RDP / VNC desktops**, Git service comparison and deployment, jump hosts, proxies, tunnels, BMC and serial consoles, keys and credentials, inventory imports, server-to-server transfers, notifications and collaboration with voice. AI tools can inspect logs and services, diagnose problems, run permitted commands and propose file changes with read-only, approval or limited automatic modes. WRM also provides sharing roles, 2FA, audit logs and session recordings. Run WRM as one self-hosted binary, a Docker container or a Linux AppImage.
 
-**Current version: v14.57.0** · [Download](https://github.com/vedranius/web-browser-RDM-public/releases/latest) · [Release notes](RELEASE_NOTES.md) · [Changelog](CHANGELOG.md) · [Wiki](https://github.com/vedranius/web-browser-RDM-public/wiki) · [Security](SECURITY.md) · [Architecture](ARCHITECTURE.md) · [For organisations](docs/WRM-FOR-ORGANISATIONS.md)
+**Current version: v14.58.0** · [Download](https://github.com/vedranius/web-browser-RDM-public/releases/latest) · [Release notes](RELEASE_NOTES.md) · [Changelog](CHANGELOG.md) · [Wiki](https://github.com/vedranius/web-browser-RDM-public/wiki) · [Security](SECURITY.md) · [Architecture](ARCHITECTURE.md) · [For organisations](docs/WRM-FOR-ORGANISATIONS.md)
+
+## What's new in v14.58.0
+
+**Fixes from the final independent audit.** The whole code was reviewed once more, by reviewers who had not written it: nothing critical, 3 high, 13 medium and 25 low findings, all handled. Many requests at the same moment can no longer stop WRM on SQLite, *Rotate key* of the SSH CA no longer locks out servers that know only the old key, and a restore cannot start with the wrong encryption key. Auditors can only read, and Business and Enterprise refuse sessions that cannot be recorded. Approvers of just-in-time access see and end the active access of others, and rules are made by choosing names instead of typing patterns. See [CHANGELOG.md](CHANGELOG.md) for the list and [docs/UPGRADING.md](docs/UPGRADING.md) for what changes.
 
 ## What's new in v14.57.0
 
@@ -30,10 +34,6 @@ Manage **SSH terminals, SFTP / FTP / FTPS files and RDP / VNC desktops**, Git se
 ## What's new in v14.54.0
 
 **Fixes from two security audits of the whole code.** Withdrawn access (stop user, password reset, sign-out, an ended share or grant) ends every terminal, desktop, transfer, tunnel and AI session it opened. Just-in-time access rules protect the server itself, also through copies, other names, its BMC and jump hosts. Saved passwords follow a changed address or route only after a confirmation, and shared credentials reach only the hosts on their list. Read-only AI runs only commands and options known to be reading, in PowerShell too. New RDP connections check the server's certificate, and guacd is 1.6.0. The audit log notices removed entries at its end. Uploads over a file keep the file, interrupted copies keep the old one, and deleting a link leaves its target alone. Read [Upgrading](docs/UPGRADING.md) for the changes in behaviour.
-
-## What's new in v14.53.0
-
-**After an incident (access platform plan A3c).** When the WRM server may be compromised, every secret it stored must be replaced. The **rotation list** (*Admin → Security → Lockdown*, or `wrm -rotation-list`) names each one, its owner, where it is valid, which connections use it and how to replace it, and never contains a value. The new help article *After an incident* and [Disaster recovery](docs/DISASTER-RECOVERY.md) lead through containment, a clean server, the replacement of secrets and a warm standby. Fixed: `wrm -lockdown` and `wrm -reset-password` on the server no longer make the audit log look tampered with.
 
 ## 📜 License: free for personal use and as a work tool in companies
 

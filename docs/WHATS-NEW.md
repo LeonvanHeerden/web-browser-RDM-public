@@ -2,6 +2,10 @@
 
 The [README](../README.md) shows the five latest versions. Earlier highlights are kept here, newest first; every change is in the [changelog](../CHANGELOG.md), and upgrade notes per version are in [UPGRADING.md](UPGRADING.md).
 
+## What's new in v14.53.0
+
+**After an incident (access platform plan A3c).** When the WRM server may be compromised, every secret it stored must be replaced. The **rotation list** (*Admin → Security → Lockdown*, or `wrm -rotation-list`) names each one, its owner, where it is valid, which connections use it and how to replace it, and never contains a value. The new help article *After an incident* and [Disaster recovery](DISASTER-RECOVERY.md) lead through containment, a clean server, the replacement of secrets and a warm standby. Fixed: `wrm -lockdown` and `wrm -reset-password` on the server no longer make the audit log look tampered with.
+
 ## What's new in v14.52.0
 
 **The encryption key outside the server (access platform plan A3b).** With `WRM_KEYSTORE` the key for stored passwords and private keys is wrapped by HashiCorp Vault, Azure Key Vault or AWS KMS and unwrapped into memory only when WRM starts; move an installation with `wrm -keystore-wrap`. `wrm -rotate-encryption-key` replaces the key and encrypts every stored secret again, with or without a key store, and the audit log stays verifiable. Protected backups carry the wrapped key. Off until you configure it; the help article *Key store and encryption key* has the steps and policies.

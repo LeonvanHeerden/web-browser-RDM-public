@@ -25,6 +25,7 @@ gofmt -l .                      # must print nothing
 go vet ./...
 go test -race -count=1 -timeout 45m ./...   # full suite, about 15 minutes
 node ../tools/check-ui.js       # UI: JS syntax + en/hr translation keys
+node ../tools/check-links.js    # links inside the Markdown files
 ```
 
 - **Security review:** run the `wrm-security-review` skill (`.claude/skills/wrm-security-review/`): `/security-review`, the WRM checklist and the scanners CI runs (govulncheck, staticcheck, gosec against its baseline, gitleaks, zizmor). Fix real findings; put the result in the PR description. CI's `Security checks`, `CodeQL` and Claude security review jobs must be green too.
