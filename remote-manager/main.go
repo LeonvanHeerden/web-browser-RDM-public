@@ -3766,11 +3766,11 @@ func buildAuthMethods(c Connection) ([]ssh.AuthMethod, error) {
 		if !isSSHProtocol(c) {
 			return nil, fmt.Errorf("WRM SSH certificates require an SSH or SFTP connection")
 		}
-		cs, _, err := sshCAIssueCert(c, c.caActor)
+		certs, err := sshCASigners(c, c.caActor)
 		if err != nil {
 			return nil, err
 		}
-		return []ssh.AuthMethod{ssh.PublicKeys(cs)}, nil
+		return []ssh.AuthMethod{ssh.PublicKeys(certs...)}, nil
 	}
 	if c.AuthMethod == "PASSWORD" || c.AuthMethod == "" {
 		pw := c.Password
