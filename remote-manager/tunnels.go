@@ -1135,7 +1135,7 @@ func (m *tunnelManager) startOneAlways(d tunnelDef) {
 	m.stopWaiting(d.ID)
 	go func() {
 		if _, err := m.start("t"+strconv.Itoa(d.ID), d, c, d.UserID, "always", nil); err != nil {
-			log.Printf("Tunnel %q of %q did not start: %v", d.Name, c.Name, err)
+			log.Printf("Tunnel %q of %q did not start: %s", d.Name, c.Name, logSafe(err.Error()))
 		}
 	}()
 }

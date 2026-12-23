@@ -208,15 +208,17 @@ func aiGitProbe(segs []shSegment) (string, string) {
 	if body == "" {
 		return "", ""
 	}
+	// Newer versions of git run core.fsmonitor also when they only read the index (seen with
+	// 2.55): the probe itself never does.
 	// --worktree also reads .git/config.worktree, where a repository can keep settings too
-	return `wrm_one() { for f in --local --worktree; do git config $f --includes --get-regexp '` + roGitProgramKeys + `' 2>/dev/null; done; ` +
-		`h=$(git rev-parse --git-path hooks/post-index-change 2>/dev/null) && [ -n "$h" ] && [ -x "$h" ] && echo "hooks.post-index-change $h"; }; ` +
+	return `wrm_run() { git -c core.fsmonitor= "$@"; }; wrm_one() { for f in --local --worktree; do wrm_run config $f --includes --get-regexp '` + roGitProgramKeys + `' 2>/dev/null; done; ` +
+		`h=$(wrm_run rev-parse --git-path hooks/post-index-change 2>/dev/null) && [ -n "$h" ] && [ -x "$h" ] && echo "hooks.post-index-change $h"; }; ` +
 		// submodules have a configuration of their own, and git status looks into them
-		`wrm_git() { wrm_one; t=$(git rev-parse --show-toplevel 2>/dev/null) && [ -n "$t" ] && cd "$t" || return 0; ` +
-		`git ls-files -s 2>/dev/null | grep '^160000 ' | cut -f2- | while IFS= read -r p; do [ -e "$p/.git" ] || continue; ` +
-		`( cd "$p" 2>/dev/null || exit 0; wrm_one; git ls-files -s 2>/dev/null | grep -q '^160000 ' && echo "submodule.nested $p" ); done; return 0; }; ` +
+		`wrm_git() { wrm_one; t=$(wrm_run rev-parse --show-toplevel 2>/dev/null) && [ -n "$t" ] && cd "$t" || return 0; ` +
+		`wrm_run ls-files -s 2>/dev/null | grep '^160000 ' | cut -f2- | while IFS= read -r p; do [ -e "$p/.git" ] || continue; ` +
+		`( cd "$p" 2>/dev/null || exit 0; wrm_one; wrm_run ls-files -s 2>/dev/null | grep -q '^160000 ' && echo "submodule.nested $p" ); done; return 0; }; ` +
 		// without a repository git diff compares two folders
-		`wrm_repo() { git rev-parse --git-dir >/dev/null 2>&1 || echo "` + roGitNoRepo + ` ."; }; ` +
+		`wrm_repo() { wrm_run rev-parse --git-dir >/dev/null 2>&1 || echo "` + roGitNoRepo + ` ."; }; ` +
 		prefix + `{ ` + body + `}; echo ` + roGitChecked, ""
 }
 

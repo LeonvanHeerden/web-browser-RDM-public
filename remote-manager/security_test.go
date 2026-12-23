@@ -9,9 +9,29 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"golang.org/x/crypto/bcrypt"
 )
 
-// TestMain runs the tests against a throw-away database.
+// shippedBcryptCost is the work factor of the real server, read before TestMain lowers it.
+var shippedBcryptCost = bcryptCost
+
+func TestPasswordWorkFactor(t *testing.T) {
+	if shippedBcryptCost < 12 {
+		t.Fatalf("passwords are stored with cost %d, want at least 12", shippedBcryptCost)
+	}
+	hash, err := hashPassword("Some-Passw0rd-2026")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, h := range map[string][]byte{"hashPassword": []byte(hash), "dummyHash": dummyHash} {
+		if cost, err := bcrypt.Cost(h); err != nil || cost != bcryptCost {
+			t.Errorf("%s: cost %d (%v), want %d", name, cost, err, bcryptCost)
+		}
+	}
+}
+
+// TestMain runs the tests against a throw-away database, with cheap password hashes.
 func TestMain(m *testing.M) {
 	dir, err := os.MkdirTemp("", "wrm-test-")
 	if err != nil {
@@ -19,6 +39,10 @@ func TestMain(m *testing.M) {
 	}
 	os.Setenv("DB_PATH", filepath.Join(dir, "test.db"))
 	os.Unsetenv("ENCRYPTION_KEY")
+	bcryptCost = bcrypt.MinCost
+	if dummyHash, err = bcrypt.GenerateFromPassword([]byte("wrm-dummy-password"), bcryptCost); err != nil {
+		panic(err)
+	}
 	initDB()
 	loadAppSettings()
 	initServerSecret()

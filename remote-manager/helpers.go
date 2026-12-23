@@ -561,7 +561,7 @@ func (g *guess) wrong(reason string) {
 		return
 	}
 	if blocked, _ := loginBlocked(g.ip); blocked {
-		log.Printf("Login locked for %s for %s after repeated failures", g.ip, loginLockout)
+		log.Printf("Login locked for %s for %s after repeated failures", logSafe(g.ip), loginLockout)
 	}
 	uid, name, locked := 0, g.account, g.lock != ""
 	if g.u != nil {
