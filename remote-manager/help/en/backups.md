@@ -4,12 +4,25 @@ title: Protected backups and restore
 section: Administration
 order: 171
 summary: Encrypted copies of the WRM database that a taken-over server can neither read nor delete, and how to restore them.
-keywords: backup, restore, restore test, disaster recovery, ransomware, s3, object lock, immutable, compliance, age, age-keygen, encryption, private key, retention, schedule, database, snapshot, write-only
+keywords: recovery file, password, copy before upgrade, backup, restore, restore test, disaster recovery, ransomware, s3, object lock, immutable, compliance, age, age-keygen, encryption, private key, retention, schedule, database, snapshot, write-only
 ui: #modal-admin
 open: admin:backups
 admin: true
 ---
 **Admin panel → Backups**.
+
+## The simple way: a recovery file
+**Save the recovery file…** downloads one file with the whole database and the encryption key, locked with a password.
+1. Copy the password into your password manager. WRM shows it only once and does not keep it: **without it nobody can open the file**.
+2. Tick **I have saved the password** and press **Download the file**.
+3. Keep the file outside this computer: on another one, a USB stick or a cloud drive.
+
+Save a new one after you added servers or passwords. To bring it back, stop WRM and run `wrm -restore FILE -data-dir DIR`; it asks for the password. The file is not offered when the policy *Allow export of passwords & keys* is off or the key is in a key store.
+
+## Before every upgrade
+WRM copies its database and key by itself before a new version changes anything. The page shows the folder; the last three copies stay. Restore one with `wrm -restore FOLDER -data-dir DIR -force`. These copies are on the same computer, so they do not replace the recovery file. A key that you keep elsewhere is not in them.
+
+## Protected backups in a storage
 
 WRM can copy its own database to an S3 storage every few minutes. The copies survive even when someone takes over the WRM server:
 - they are **encrypted** for a key that WRM does not have, so WRM can write backups but cannot read old ones,

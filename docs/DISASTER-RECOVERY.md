@@ -10,7 +10,8 @@ How to keep copies of WRM PRO that survive a broken disk, ransomware or a comple
 
 | Situation | What helps |
 |---|---|
-| Disk or server lost | Any recent backup outside the server |
+| Disk or server lost | Any recent backup outside the server, or a [recovery file](#without-a-bucket-the-recovery-file) |
+| An upgrade goes wrong | The copy WRM makes before every upgrade, in `<database>.copies/` |
 | Ransomware, or somebody with root on the WRM server | Backups that the server can neither delete nor overwrite (Object Lock, write-only key) |
 | Backup storage or its account read by a stranger | Backups encrypted with [age](https://github.com/FiloSottile/age) for a private key that is stored nowhere online |
 | Backups turn out to be unusable on the day they are needed | A regular restore test on another computer |
@@ -18,6 +19,18 @@ How to keep copies of WRM PRO that survive a broken disk, ransomware or a comple
 | Somebody may know the passwords and keys stored in WRM | The [rotation list](#the-rotation-list): every stored secret, where it is used and how to replace it |
 
 A backup holds the WRM **database**: connections, users, settings, stored secrets (still encrypted with WRM's encryption key), the audit log and history. It does not hold session recordings, addon files, TLS certificates or the service's environment file. Copy those separately when you need them, or keep recordings and addon files in an S3 storage ([File storage](FILE-STORAGE.md)); the backup then holds the keys that open them, up to the time of the backup.
+
+## Without a bucket: the recovery file
+
+*Admin → Backups → Save the recovery file…* downloads the database **and** the encryption key in one file. WRM makes a random password for it, shows it once and does not keep it. Put the password into a password manager and the file on another computer, a USB stick or a cloud drive. Save a new one after you added servers or passwords: the file is as old as its download.
+
+Restore it like a backup, on a computer with the same or a newer WRM version, with WRM stopped. The command asks for the password:
+
+```
+wrm -restore wrm-recovery-DATE.wrmbak.age -data-dir /var/lib/wrm
+```
+
+A folder from `<database>.copies/` works the same way, without a password. Whoever has a recovery file and its password can read every stored secret. For regular copies that a taken-over server cannot delete, go on below.
 
 ## 1. Make the age key pair
 

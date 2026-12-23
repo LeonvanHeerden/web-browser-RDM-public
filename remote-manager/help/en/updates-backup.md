@@ -10,10 +10,17 @@ open: updates
 admin: true
 ---
 ## Update
-Click the version in the top bar. WRM shows what is new; administrators press **Update**: the release is downloaded, its **signature** checked, and WRM restarts with it. Without a trusted release key (for example your own fork in *Release repository* without *Release signing keys*) the update is refused, unless an administrator turns on **Allow unsigned updates** (Home level only; each such update is audited). A Docker install is updated by pulling the new image.
+Click the version in the top bar. WRM shows what is new; administrators press **Update**: the release is downloaded, its **signature** checked, and WRM restarts with it. Without a trusted release key (for example your own fork in *Release repository* without *Release signing keys*) the update is refused, unless an administrator turns on **Allow unsigned updates** (Home level only; each such update is audited). A Docker install is updated by pulling the new image. Before the new version changes anything, WRM copies its database and key by itself.
+
+## Windows: WRM in its own folders
+When WRM runs from a folder that other programs can change, for example *Downloads*, administrators see an offer after an upgrade, in the update window and in **Admin panel → Backups**. WRM names the places first and moves only after a confirmation:
+- program: `C:\Program Files\WRM`,
+- database, key, addons and recordings: `C:\ProgramData\WRM`, which only Windows and administrators can open.
+
+Open terminals are closed, the address stays the same. A WRM that was started by hand becomes a Windows service; Windows asks for permission on the screen of that computer, so open WRM there. When something fails, WRM goes on in the old place and shows the reason. When everything works, press **Delete the old copies**.
 
 ## Back up
-WRM can do this for you, encrypted and locked in an S3 storage: see **Protected backups and restore**. By hand:
+WRM can do this for you: a recovery file with one button, or copies that are encrypted and locked in an S3 storage. See **Protected backups and restore**. By hand:
 
 Keep copies of both files next to each other:
 - `remote_manager.db` (everything: connections, users, settings, history),

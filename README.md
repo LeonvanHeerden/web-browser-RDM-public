@@ -13,7 +13,11 @@
 
 Manage **SSH terminals, SFTP / FTP / FTPS files and RDP / VNC desktops**, Git service comparison and deployment, jump hosts, proxies, tunnels, BMC and serial consoles, keys and credentials, inventory imports, server-to-server transfers, notifications and collaboration with voice. AI tools can inspect logs and services, diagnose problems, run permitted commands and propose file changes with read-only, approval or limited automatic modes. WRM also provides sharing roles, 2FA, audit logs and session recordings. Run WRM as one self-hosted binary, a Docker container or a Linux AppImage.
 
-**Current version: v14.58.0** · [Download](https://github.com/vedranius/web-browser-RDM-public/releases/latest) · [Release notes](RELEASE_NOTES.md) · [Changelog](CHANGELOG.md) · [Wiki](https://github.com/vedranius/web-browser-RDM-public/wiki) · [Security](SECURITY.md) · [Architecture](ARCHITECTURE.md) · [For organisations](docs/WRM-FOR-ORGANISATIONS.md)
+**Current version: v14.59.0** · [Download](https://github.com/vedranius/web-browser-RDM-public/releases/latest) · [Release notes](RELEASE_NOTES.md) · [Changelog](CHANGELOG.md) · [Wiki](https://github.com/vedranius/web-browser-RDM-public/wiki) · [Security](SECURITY.md) · [Architecture](ARCHITECTURE.md) · [For organisations](docs/WRM-FOR-ORGANISATIONS.md)
+
+## What's new in v14.59.0
+
+**WRM makes its own copies.** Before a new version changes anything, WRM copies its database and encryption key; the last three copies stay. *Admin panel → Backups → Save the recovery file…* downloads both in one file, locked with a password that is shown once, for a place outside the computer. On Windows, WRM that runs from a folder such as *Downloads* says where it will be installed and moves there after a confirmation: the program to `C:\Program Files\WRM`, the data to `C:\ProgramData\WRM`, which only Windows and administrators can open. If something fails, it goes on in the old place.
 
 ## What's new in v14.58.0
 
@@ -30,10 +34,6 @@ Manage **SSH terminals, SFTP / FTP / FTPS files and RDP / VNC desktops**, Git se
 ## What's new in v14.55.0
 
 **File storage (access platform plan A5c).** Session recordings, addons and addon drafts can live in an S3-compatible storage instead of on the disk of the WRM server (*Admin → File storage*, off by default). WRM encrypts every file with a key of its own before the upload, removes the local file only after the copy was read back and compared, and refuses and reports a file that was changed in the storage. Sessions never wait for the storage. Existing files move there and back with progress. Read the help article *File storage* and [docs/FILE-STORAGE.md](docs/FILE-STORAGE.md) first.
-
-## What's new in v14.54.0
-
-**Fixes from two security audits of the whole code.** Withdrawn access (stop user, password reset, sign-out, an ended share or grant) ends every terminal, desktop, transfer, tunnel and AI session it opened. Just-in-time access rules protect the server itself, also through copies, other names, its BMC and jump hosts. Saved passwords follow a changed address or route only after a confirmation, and shared credentials reach only the hosts on their list. Read-only AI runs only commands and options known to be reading, in PowerShell too. New RDP connections check the server's certificate, and guacd is 1.6.0. The audit log notices removed entries at its end. Uploads over a file keep the file, interrupted copies keep the old one, and deleting a link leaves its target alone. Read [Upgrading](docs/UPGRADING.md) for the changes in behaviour.
 
 ## 📜 License: free for personal use and as a work tool in companies
 
@@ -126,6 +126,7 @@ WRM is built in my spare time. If it saves you time, you can buy me a coffee:
    - [Admin panel](#admin-panel)
    - [Security levels and posture](#security-levels-and-posture)
    - [Protected backups](#protected-backups)
+   - [Copies WRM makes by itself](#copies-wrm-makes-by-itself)
    - [Encryption key and key store](#encryption-key-and-key-store)
    - [After an incident](#after-an-incident)
    - [Roles, teams, step-up and break-glass](#roles-teams-step-up-and-break-glass)
@@ -1869,6 +1870,13 @@ Encrypted, immutable copies of the WRM database that a taken-over server can nei
 - **Restore:** `wrm -restore FILE -age-identity FILE -data-dir DIR` with WRM stopped. **Test it regularly** on another computer with `wrm -restore-test`; that computer can report the result to WRM with a token of its own.
 - **Limits:** one backup can be at most 5 GB. An attacker who controls the server can stop new backups or write false ones, but the locked older ones stay.
 
+### Copies WRM makes by itself
+
+- **Before every upgrade:** the first start of another version copies the SQLite database, and the encryption key when it lies in the data folder, to `<database>.copies/<time>_<old>_to_<new>/`. The last three stay. If the copy fails, WRM starts anyway, says so to administrators and tries again at the next start. With PostgreSQL use its own backups.
+- **Recovery file:** *Admin panel → Backups → Save the recovery file…* downloads the database and the key, encrypted with a random password of 25 characters. WRM shows it once and does not keep it. Keep the file outside this computer and the password in a password manager.
+- **Restore:** `wrm -restore FILE_OR_FOLDER -data-dir DIR` with WRM stopped; a recovery file asks for its password.
+- **Limits:** the copies next to the database do not help when the computer is lost, and they are as readable as the database itself. Recordings and addon files are in neither copy.
+
 ### File storage
 
 Session recordings and addon files can live encrypted in an S3 storage instead of on the disk of the WRM server. Off by default. The guide is the help article [File storage for recordings and addons](remote-manager/help/en/file-storage.md); what goes where, key rights, standby and limits are in [File storage](docs/FILE-STORAGE.md).
@@ -2385,7 +2393,7 @@ wrm -rotate-encryption-key         with WRM stopped: a new encryption key for ev
 wrm -new-encryption-key            with WRM stopped, when the key is lost for good: go on with another one; the stored secrets are lost
 wrm -rotation-list                 list every stored secret, its owner and how to replace it, never a value (also with WRM stopped)
     -format json|csv               format of the list (default json)
-wrm -restore FILE                  restore a protected backup (WRM stopped; see docs/DISASTER-RECOVERY.md)
+wrm -restore FILE                  restore a protected backup, a recovery file or a copy from before an upgrade (WRM stopped; see docs/DISASTER-RECOVERY.md)
     -age-identity FILE             the age private key that opens the backup
     -data-dir DIR                  directory of the database to restore
     -force                         replace an existing database (the old one is kept next to it)
@@ -2459,13 +2467,13 @@ sudo ./wrm-pro-v12.6.6-linux-amd64 -install-service          # systemd unit, ena
 sudo ./wrm-pro-v12.6.6-linux-amd64 -uninstall-service        # the data stays
 ```
 
-A **system service** keeps its private data in a directory of its own: `%ProgramData%\WRM` on Windows, `/var/lib/wrm` on Linux/BSD and `/Library/Application Support/WRM` on macOS (`-data-dir DIR` overrides it). A macOS **user service** (`-service-scope user`) and an interactive start keep the database folder. `-install-service` copies the database with `VACUUM INTO` (refusing while WRM still runs on it), copies the generated key to `<data dir>/keys/wrm.key`, moves `ENCRYPTION_KEY_FILE` into the data directory, writes `<data dir>/wrm.env` (mode `0600`; on Windows only SYSTEM and Administrators can access it) and leaves a `MOVED-TO-<dir>.txt` note in the old folder. The working directory, `PORT` / `LISTEN_ADDR`, key and certificate paths and every `WRM_*` variable are copied into that environment file. On Unix the directory is `0700` and files `0600` owned by the service account; on Windows it belongs to Administrators and a protected DACL gives full control only to SYSTEM and Administrators. There the installer refuses a data folder that is a link, or that already holds files and belongs to another account, and prints the `icacls` command for a folder that is yours. If other accounts can read or change the data, WRM audits `system.insecure_service_data` and shows the critical posture item; it continues on Home and refuses to start on Business and Enterprise. New keys of a system service are stored in `keys/wrm.key`; `ENCRYPTION_KEY_DPAPI=1` protects the key file with machine-scope DPAPI on Windows.
+A **system service** keeps its private data in a directory of its own: `%ProgramData%\WRM` on Windows, `/var/lib/wrm` on Linux/BSD and `/Library/Application Support/WRM` on macOS (`-data-dir DIR` overrides it). A macOS **user service** (`-service-scope user`) and an interactive start keep the database folder. `-install-service` copies the database with `VACUUM INTO` (refusing while WRM still runs on it), copies the generated key to `<data dir>/keys/wrm.key`, moves `ENCRYPTION_KEY_FILE` into the data directory, writes `<data dir>/wrm.env` (mode `0600`; on Windows only SYSTEM and Administrators can access it) and leaves a `MOVED-TO-<dir>.txt` note in the old folder. Addons, recordings, the copies from before upgrades and WRM's own certificate are copied too. The working directory, `PORT` / `LISTEN_ADDR`, key and certificate paths and every `WRM_*` variable are copied into that environment file. On Unix the directory is `0700` and files `0600` owned by the service account; on Windows it belongs to Administrators and a protected DACL gives full control only to SYSTEM and Administrators. There the installer refuses a data folder that is a link, or that already holds files and belongs to another account, and prints the `icacls` command for a folder that is yours. If other accounts can read or change the data, WRM audits `system.insecure_service_data` and shows the critical posture item; it continues on Home and refuses to start on Business and Enterprise. New keys of a system service are stored in `keys/wrm.key`; `ENCRYPTION_KEY_DPAPI=1` protects the key file with machine-scope DPAPI on Windows.
 
 | OS | What `-install-service` does |
 |---|---|
 | **Linux** | `/etc/systemd/system/wrm.service` with `EnvironmentFile=`, `WorkingDirectory=`, `User=` (you, or `SUDO_USER`; `-service-user`), `Restart=on-failure` with a restart-rate limit, and hardening (`NoNewPrivileges`, `ProtectSystem=strict` with `ReadWritePaths=` for the data and binary folders, `ProtectHome=read-only`, `PrivateTmp`, kernel and cgroup protection, `UMask=0077`; `CAP_NET_BIND_SERVICE` for ports below 1024), then enables the unit, clears previous startup failures and restarts it to apply the new binary. If startup fails, the installer prints the unit status and recent journal entries. Needs root: when you answer *Yes* as a normal user, WRM runs the installer with `sudo` (or `doas`). Without systemd it says so and prints the command for your init system. |
 | **macOS** | A launchd plist `local.wrm`: a **LaunchDaemon** in `/Library/LaunchDaemons` (starts at boot, needs `sudo`; runs as you) or a **LaunchAgent** in `~/Library/LaunchAgents` (starts at login): you choose in the prompt or with `-service-scope system|user`. `KeepAlive` restarts it after a failure; the log is `<data dir>/wrm-service.log`. |
-| **Windows** | A real Windows service (Service Control Manager) *Web Remote Manager PRO*, automatic (delayed) start, recovery *restart after 3 s* (also when WRM asks for a restart), log in `<data dir>\wrm-service.log`. Needs administrator rights: the prompt asks Windows for them (UAC); otherwise run `.\wrm-pro-….exe -install-service` in PowerShell opened with *Run as administrator*. |
+| **Windows** | A real Windows service (Service Control Manager) *Web Remote Manager PRO*, automatic (delayed) start, recovery *restart after 3 s* (also when WRM asks for a restart), log in `<data dir>\wrm-service.log`. The program is copied to `C:\Program Files\WRM` first. The page offers the same to administrators (*Admin → Backups*, and after an upgrade). Needs administrator rights: the prompt asks Windows for them (UAC); otherwise run `.\wrm-pro-….exe -install-service` in PowerShell opened with *Run as administrator*. |
 | **FreeBSD** | `/usr/local/etc/rc.d/wrm` running WRM under `daemon(8) -r` (restart on exit) as your user, `sysrc wrm_enable=YES`, `service wrm start`. |
 | **OpenBSD** | `/etc/rc.d/wrm` with `rc.subr` (`daemon_user`, output to syslog), `rcctl enable wrm`, `rcctl start wrm`. |
 | Android (Termux), others | Not supported: WRM says so; use your init system or `tmux` / `screen`. |
@@ -2646,6 +2654,9 @@ Administrators only.
 | `PUT /api/admin/backups` | Change `backup_*` settings and check the target. Target, public keys and the switch always need a fresh confirmation; audited `backup.config`. |
 | `POST /api/admin/backups/check` | Check Object Lock and whether the storage key can delete; audited `backup.target_checked`. |
 | `POST /api/admin/backups/run` | Start one backup now (202; 409 while one is running). |
+| `POST /api/admin/backups/recovery` | `{password}`: download the recovery file. Always a fresh confirmation; 403 when secrets may not be exported or are in a key store; audited `backup.recovery_file`. |
+| `GET /api/admin/safety` | Administrators: the last copy before an upgrade, the last recovery file, the offered move (Windows) and old files after a move. |
+| `POST /api/admin/safety/move` / `never` / `delete-old` | Move WRM into its own folders (202), do not offer it again, delete the old files after a move. |
 | `POST` / `DELETE /api/admin/backups/report-token` | Create (shown once) or revoke the token for restore reports. |
 | `POST /api/admin/backups/restore-report` | The JSON of `wrm -restore-test`, with `Authorization: Bearer <report token>`; the token is accepted nowhere else. |
 
@@ -3258,6 +3269,9 @@ remote-manager/
   keylost.go      wrm -new-encryption-key: go on with another key when the old one is lost
   rotation_list.go  the list of every stored secret for the time after an incident, without values
   backup.go       protected backups: snapshot, age encryption, Object Lock upload, delete probe, schedule, posture (backup_api.go: admin API and restore reports; backup_restore.go: wrm -restore and -restore-test)
+  upgrade_copy.go  the copy of database and key before every upgrade
+  recovery_file.go  the recovery file: database and key locked with a password; opening it with wrm -restore
+  service_move.go  the move into protected folders: plan, copies, undo, old files (service_move_windows.go: Program Files, service, firewall rules)
   file_storage.go  recordings and addon files in an S3 storage: list of all persisted files, table, upload with check, reading (file_storage_crypto.go: encryption; file_storage_worker.go: uploads, moves, retention, retries, posture; file_storage_addons.go: addons and drafts; file_storage_api.go: admin API)
   cluster_loops.go  several nodes: where background work runs, how a round claims it (file_storage_nodes.go: the files on the disk of each node; cluster_posture.go: checks on the security page and in wrm doctor)
   siem.go         SIEM export: destinations, event format, syslog / file / Splunk / Elastic / Sentinel / HTTPS delivery, status, admin API
@@ -3365,6 +3379,8 @@ remote-manager/
   v1454_review_access_test.go    access rules for the BMC, other spellings and new names of a server, tunnel proxies by whoever connects, "always" tunnels, grants for one tag or folder, rules read once per round and import
   v1454_review_access_secrets_test.go  a proven host key before a saved password takes another route, confirmations counted per session, status checks through a proxy, directory confirmations without a sign-in time, vault passwords in installed files, failed deletions
   v1451_device_trust_test.go    device trust: posture states, authorization request for Entra and other providers, sign-in without the required context refused
+  v1459_copies_test.go           copy before an upgrade, recovery file and its restore, moved data, API
+  service_move_windows_test.go   Windows, only in CI: a real service moves into Program Files and ProgramData
   v1458_nested_queries_test.go   no query while a connection is held: reads the source with go/types, follows calls, names every place
   v1458_pool_test.go             lists, exports and saves work with one free database connection
   v1458_stop_test.go             the program ends in time also when the database gives no answer
@@ -3453,6 +3469,7 @@ remote-manager/
   ../tools/check-links.js  links between the Markdown files: the file and the heading exist
   ../tools/test-help-lists.js  help panel: the steps of every article keep their numbers
   ../tools/test-nodes.js  Admin → Nodes: one server, state and notes of every node, warnings, escaping, nodes in the overview, both languages, in Node
+  ../tools/test-safety.js        copies and location in a browser: notice, recovery file, update dialog (needs WRM_URL)
   ../tools/test-access-requests.js  JIT UI helpers (request dialog, approvals inbox, access of others, own requests, countdown, break-glass reason scoping) in Node
   review_fixes_test.go  FTP with EPSV through a proxy (fake FTP server), another user's tunnel refused as a proxy, folder defaults (own WRM tunnel, loops refused, PUT keeps choices), per-user status keys, notification fixes (recipient injection, mentions, reminders, AUTH LOGIN)
   notify_test.go       notification channels against fake HTTP endpoints and a fake SMTP server, digests, rate limit, quiet hours, status and rotation events

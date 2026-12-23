@@ -1,3 +1,29 @@
+## [14.59.0] - 2026-12-23
+
+WRM makes the copies itself that administrators had to remember before, and on Windows it installs itself in protected folders after a confirmation.
+
+### Added
+
+- **Copy before every upgrade.** The first start of another version copies the SQLite database and its encryption key to `<database>.copies/` before it changes anything, whatever way the program was replaced. The last three copies stay. A key that is kept elsewhere on purpose (`ENCRYPTION_KEY`, a key file outside the data folder, a key store) is not copied.
+- **Recovery file.** *Admin → Backups → Save the recovery file…* downloads the database and the encryption key in one file, locked with a random password that is shown once and that WRM does not keep. It asks for a fresh confirmation, is audited, and the other administrators are told. Not offered with a key store or when *Allow export of passwords & keys* is off.
+- **Windows: WRM installs itself in its own folders.** When it runs from a folder that others can write to, WRM says so after an upgrade and names the new places: the program in `C:\Program Files\WRM`, database, key, addons and recordings in `C:\ProgramData\WRM`, which only SYSTEM and administrators can open. After a confirmation it moves there, checks the new installation and starts it; when something fails it goes on in the old place. The update dialog offers the same together with an update. The old files stay until an administrator deletes them with one button. A recordings or addon folder that is a link is not copied; WRM names it.
+- The Security page has a new check, *Copy outside this computer*.
+- `wrm -restore` and `wrm -restore-test` accept a recovery file (they ask for its password) and a folder with a copy from before an upgrade.
+
+### Changed
+
+- `-install-service` also takes addons, their drafts and tools, session recordings, the copies and WRM's own certificate along to the new data folder, on every system. Until now they stayed in the old one.
+- Windows: `-install-service` lets the installed program check the copied data before it starts the service, takes everything back when something fails, and copies the firewall rules of the old program.
+
+### Security
+
+- On Windows an installation in a user's folder let every program of that user replace WRM or read its database and key. The move closes that.
+
+### Database
+
+- No schema change and no new settings.
+- Tests: `v1459_copies_test.go`, `service_move_windows_test.go` (moves a real service in CI), `tools/test-safety.js`.
+
 ## [14.58.0] - 2026-12-23
 
 Fixes from the final independent audit of the whole code (access, data and operation, robustness and page): nothing critical, 3 high, 13 medium and 25 low findings.

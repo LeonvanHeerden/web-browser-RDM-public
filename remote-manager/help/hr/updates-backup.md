@@ -10,10 +10,17 @@ open: updates
 admin: true
 ---
 ## Ažuriranje
-Kliknite verziju u gornjoj traci. WRM pokazuje što je novo; administratori pritisnu **Ažuriraj**: izdanje se preuzima, provjerava mu se **potpis** i WRM se ponovno pokreće s njim. Bez pouzdanog ključa izdanja (npr. vlastiti fork u *Repozitorij izdanja* bez *Ključeva za potpis izdanja*) ažuriranje se odbija, osim ako administrator ne uključi **Dopusti nepotpisana ažuriranja** (samo razina Home; svako takvo ažuriranje se bilježi u reviziji). Docker instalacija se ažurira povlačenjem nove slike.
+Kliknite verziju u gornjoj traci. WRM pokazuje što je novo; administratori pritisnu **Ažuriraj**: izdanje se preuzima, provjerava mu se **potpis** i WRM se ponovno pokreće s njim. Bez pouzdanog ključa izdanja (npr. vlastiti fork u *Repozitorij izdanja* bez *Ključeva za potpis izdanja*) ažuriranje se odbija, osim ako administrator ne uključi **Dopusti nepotpisana ažuriranja** (samo razina Home; svako takvo ažuriranje se bilježi u reviziji). Docker instalacija se ažurira povlačenjem nove slike. Prije nego što nova verzija išta promijeni, WRM sam kopira bazu i ključ.
+
+## Windows: WRM u vlastitim mapama
+Kad WRM radi iz mape koju drugi programi mogu mijenjati, na primjer *Preuzimanja*, administratori dobiju ponudu nakon nadogradnje, u prozoru za ažuriranje i u **Administracija → Backupovi**. WRM prvo navede mjesta i premješta se tek nakon potvrde:
+- program: `C:\Program Files\WRM`,
+- baza, ključ, addoni i snimke: `C:\ProgramData\WRM`, koju mogu otvoriti samo Windows i administratori.
+
+Otvoreni terminali se zatvaraju, a adresa ostaje ista. WRM koji je pokrenut ručno postaje Windows servis; Windows traži dopuštenje na ekranu tog računala, pa WRM otvorite ondje. Kad nešto ne uspije, WRM nastavlja raditi na starom mjestu i pokaže razlog. Kad sve radi, pritisnite **Obriši stare kopije**.
 
 ## Sigurnosna kopija
-WRM to može raditi umjesto vas, šifrirano i zaključano u S3 storageu: vidi **Zaštićeni backupovi i vraćanje**. Ručno:
+WRM to može raditi umjesto vas: datoteka za oporavak jednim gumbom ili kopije šifrirane i zaključane u S3 storageu. Vidi **Zaštićeni backupovi i vraćanje**. Ručno:
 
 Čuvajte kopije obje datoteke jednu uz drugu:
 - `remote_manager.db` (sve: veze, korisnici, postavke, povijest),

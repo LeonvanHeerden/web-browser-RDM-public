@@ -4,12 +4,25 @@ title: Zaštićeni backupovi i vraćanje
 section: Administracija
 order: 171
 summary: Šifrirane kopije WRM baze koje preuzeti poslužitelj ne može ni pročitati ni obrisati, i kako ih vratiti.
-keywords: backup, sigurnosna kopija, vraćanje, probno vraćanje, oporavak od katastrofe, ransomware, s3, object lock, nepromjenjivo, compliance, age, age-keygen, šifriranje, privatni ključ, zadržavanje, raspored, baza, restore, restore test, disaster recovery, immutable, retention, snapshot
+keywords: datoteka za oporavak, lozinka, kopija prije nadogradnje, recovery file, backup, sigurnosna kopija, vraćanje, probno vraćanje, oporavak od katastrofe, ransomware, s3, object lock, nepromjenjivo, compliance, age, age-keygen, šifriranje, privatni ključ, zadržavanje, raspored, baza, restore, restore test, disaster recovery, immutable, retention, snapshot
 ui: #modal-admin
 open: admin:backups
 admin: true
 ---
 **Administracija → Backupovi**.
+
+## Jednostavan način: datoteka za oporavak
+**Spremi datoteku za oporavak…** preuzima jednu datoteku s cijelom bazom i ključem za šifriranje, zaključanu lozinkom.
+1. Lozinku kopirajte u password manager. WRM je prikazuje samo jednom i ne čuva je: **bez nje datoteku ne može otvoriti nitko**.
+2. Označite **Lozinka je spremljena** i pritisnite **Preuzmi datoteku**.
+3. Datoteku čuvajte izvan ovog računala: na drugom računalu, USB sticku ili disku u oblaku.
+
+Novu spremite kad dodate servere ili lozinke. Za vraćanje zaustavite WRM i pokrenite `wrm -restore DATOTEKA -data-dir DIR`; naredba traži lozinku. Datoteka se ne nudi kad je politika *Dopusti izvoz lozinki i ključeva* isključena ili je ključ u spremištu ključeva.
+
+## Prije svake nadogradnje
+WRM sam kopira bazu i ključ prije nego što nova verzija išta promijeni. Stranica pokazuje mapu, a zadnje tri kopije ostaju. Kopiju vraća `wrm -restore MAPA -data-dir DIR -force`. Te su kopije na istom računalu, pa ne zamjenjuju datoteku za oporavak. Ključa koji čuvate na drugom mjestu u njima nema.
+
+## Zaštićeni backupovi u storageu
 
 WRM može svakih nekoliko minuta kopirati svoju bazu u S3 storage. Kopije prežive i kad netko preuzme WRM poslužitelj:
 - **šifrirane** su za ključ koji WRM nema, pa WRM može pisati backupove, ali ne može čitati stare,
