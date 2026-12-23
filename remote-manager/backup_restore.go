@@ -13,10 +13,15 @@ package main
 // The audit log's current hashes are keyed with the installation's encryption key. Without
 // that key only the links between the entries, the older unkeyed hashes, the number of entries
 // and the last hash can be compared; the report says so instead of claiming a full check.
+//
+// The key can come from the backup, from ENCRYPTION_KEY or ENCRYPTION_KEY_FILE, from the data
+// directory (also a key that a rotation kept there), or from the key store: with WRM_KEYSTORE
+// set, the wrapped key in the manifest is unwrapped and put in place.
 
 import (
 	"archive/tar"
 	"compress/gzip"
+	"context"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
@@ -54,7 +59,7 @@ type restoreReport struct {
 	ManifestSHA256 string            `json:"manifest_sha256"`
 	Backup         *backupManifest   `json:"backup,omitempty"`
 	Checks         map[string]string `json:"checks"`
-	EncryptionKey  string            `json:"encryption_key"` // bundled, environment, data_dir, not_available, mismatch
+	EncryptionKey  string            `json:"encryption_key"` // bundled, environment, data_dir, keystore, not_available, mismatch
 	KeyedEntries   int               `json:"keyed_audit_entries"`
 	Note           string            `json:"note,omitempty"`
 	Error          string            `json:"error,omitempty"`
@@ -72,6 +77,9 @@ func (r *restoreReport) trim() {
 		}
 	}
 	r.Checks = checks
+	if r.Backup != nil {
+		r.Backup.WrappedKey = nil
+	}
 }
 
 func readAgeIdentities(path string) ([]age.Identity, error) {
@@ -206,8 +214,11 @@ type restoreKeyCandidate struct {
 }
 
 // operatorKey reads ENCRYPTION_KEY or ENCRYPTION_KEY_FILE, or the key file already in the
-// data directory.
+// data directory. With a key store WRM ignores those, and so does the restore (keystoreKey).
 func operatorKey(dbPath string) (*restoreKeyCandidate, error) {
+	if keystoreEnabled() {
+		return nil, nil
+	}
 	if v := os.Getenv("ENCRYPTION_KEY"); v != "" {
 		return &restoreKeyCandidate{"environment", "ENCRYPTION_KEY", legacyDeriveKey(v)}, nil
 	}
@@ -239,8 +250,53 @@ func operatorKey(dbPath string) (*restoreKeyCandidate, error) {
 	return nil, nil
 }
 
-// checkBackup unpacks and verifies a backup in dir. rep is filled in as far as it got.
-func checkBackup(file string, ids []age.Identity, dir string, own *restoreKeyCandidate, rep *restoreReport) (extracted, error) {
+// keystoreKey unwraps the key of a backup with the configured key store: the wrapped key in
+// the manifest, or for a backup without one the wrapped key file of this data directory.
+func keystoreKey(m *backupManifest, dbPath string) (*restoreKeyCandidate, error) {
+	c, err := keystoreFromEnv()
+	if err != nil {
+		return nil, err
+	}
+	w := m.WrappedKey
+	if w == nil {
+		if dbPath == "" && strings.TrimSpace(os.Getenv("WRM_KEYSTORE_WRAPPED_FILE")) == "" {
+			return nil, nil
+		}
+		if w, err = readWrappedKey(restoreWrappedPath(dbPath)); os.IsNotExist(err) {
+			return nil, nil
+		} else if err != nil {
+			return nil, err
+		}
+	}
+	key, err := c.unwrap(w, keystoreAttempts)
+	if err != nil {
+		return nil, fmt.Errorf("the key store did not unwrap the encryption key of this backup: %w", err)
+	}
+	return &restoreKeyCandidate{"keystore", c.Provider + ", key " + c.Key, key}, nil
+}
+
+// restoreWrappedPath is where a WRM with this database looks for its wrapped key.
+func restoreWrappedPath(dbPath string) string {
+	if p := strings.TrimSpace(os.Getenv("WRM_KEYSTORE_WRAPPED_FILE")); p != "" {
+		return p
+	}
+	return defaultWrappedKeyPath(dbPath)
+}
+
+// keptKeyWithID finds an earlier key that a rotation kept next to the key file: a backup from
+// before the rotation needs it.
+func keptKeyWithID(keyFile, id string) []byte {
+	for _, f := range filesStartingWith(followLink(keyFile) + keyFileOldInfix) {
+		if k, err := readPlainKey(f, true); err == nil && k != nil && encryptionKeyID(k.Key) == id {
+			return k.Key
+		}
+	}
+	return nil
+}
+
+// checkBackup unpacks and verifies a backup in dir. rep is filled in as far as it got. dbPath
+// is the database being restored, "" for a test.
+func checkBackup(ctx context.Context, file string, ids []age.Identity, dir string, own *restoreKeyCandidate, dbPath string, rep *restoreReport) (extracted, error) {
 	for _, k := range []string{"decrypt", "manifest", "sha256", "integrity", "audit_links", "audit_head", "audit_entries"} {
 		rep.Checks[k] = checkNotChecked
 	}
@@ -256,6 +312,7 @@ func checkBackup(file string, ids []age.Identity, dir string, own *restoreKeyCan
 	}
 	if x.manifestSeen {
 		m := x.Manifest
+		m.WrappedKey = nil // of no use in a report
 		rep.Backup, rep.Checks["manifest"] = &m, checkOK
 	}
 	if err != nil {
@@ -278,13 +335,27 @@ func checkBackup(file string, ids []age.Identity, dir string, own *restoreKeyCan
 			return x, errors.New("the encryption key inside the backup is not the one its secrets were encrypted with")
 		}
 	}
+	if own == nil && keystoreEnabled() {
+		own, err = keystoreKey(&x.Manifest, dbPath)
+		if err != nil && len(key) == 0 { // a key in the backup is the way back when the key store is gone
+			return x, err
+		}
+		if err != nil {
+			rep.Note = err.Error() + ". The key in the backup was used instead."
+		}
+	}
+	if own != nil && own.source == "data_dir" && encryptionKeyID(own.key) != x.Manifest.KeyID && len(key) == 0 {
+		if key = keptKeyWithID(own.name, x.Manifest.KeyID); key != nil {
+			x.Key, rep.EncryptionKey = key, own.source // -restore puts it in place of the present one
+		}
+	}
 	if own != nil {
 		switch match := encryptionKeyID(own.key) == x.Manifest.KeyID; {
-		case match && len(key) == 0:
+		case match && (len(key) == 0 || own.source == "keystore"):
 			key, rep.EncryptionKey = own.key, own.source
-		case !match && own.source == "environment":
+		case !match && (own.source == "environment" || own.source == "keystore" && len(key) == 0):
 			rep.EncryptionKey = "mismatch"
-			return x, fmt.Errorf("the key in %s does not belong to this backup: the stored passwords and keys could not be decrypted with it", own.name)
+			return x, fmt.Errorf("the key in %s does not belong to this backup: the stored passwords and keys could not be decrypted with it. A backup from before a key rotation needs the key from before it (….old-<id>)", own.name)
 		}
 	}
 
@@ -312,7 +383,7 @@ func checkBackup(file string, ids []age.Identity, dir string, own *restoreKeyCan
 	}
 	rep.Checks["audit_head"] = checkOK
 	// Links and unkeyed hashes first, so a failure is attributed to the right check.
-	links := verifyAuditChainIn(d, nil)
+	links := verifyAuditChainIn(ctx, d, nil)
 	if !links.OK {
 		return x, fail("audit_links", fmt.Errorf("the audit log is broken at entry %d: %s", links.BrokenAt, links.Reason))
 	}
@@ -321,11 +392,15 @@ func checkBackup(file string, ids []age.Identity, dir string, own *restoreKeyCan
 		if links.Keyed == 0 {
 			rep.Checks["audit_entries"] = checkOK // only unkeyed hashes, all checked above
 		} else {
-			rep.Note = fmt.Sprintf("The content of %d audit entries was not checked, because the encryption key is not available here. Set ENCRYPTION_KEY or ENCRYPTION_KEY_FILE to check it, and to prove that the key you keep belongs to this backup.", links.Keyed)
+			how := "Set ENCRYPTION_KEY or ENCRYPTION_KEY_FILE to check it, and to prove that the key you keep belongs to this backup."
+			if w := x.Manifest.WrappedKey; w != nil {
+				how = fmt.Sprintf("It is wrapped by the key store %s, key %s: set the WRM_KEYSTORE variables to check it.", truncateStr(w.Provider, 40), truncateStr(w.Key, 250))
+			}
+			rep.Note = fmt.Sprintf("The content of %d audit entries was not checked, because the encryption key is not available here. %s", links.Keyed, how)
 		}
 		return x, d.Close()
 	}
-	if full := verifyAuditChainIn(d, key); !full.OK {
+	if full := verifyAuditChainIn(ctx, d, key); !full.OK {
 		return x, fail("audit_entries", fmt.Errorf("the audit log is broken at entry %d: %s", full.BrokenAt, full.Reason))
 	}
 	rep.Checks["audit_entries"] = checkOK
@@ -376,7 +451,7 @@ func runRestoreTestCLI(file, identity, workDir string, stdout, stderr io.Writer)
 				fmt.Fprintf(stderr, "WARNING: delete %s yourself, it holds a readable copy of the database: %v\n", dir, rerr)
 			}
 		}()
-		_, err = checkBackup(file, ids, dir, own, rep)
+		_, err = checkBackup(context.Background(), file, ids, dir, own, "", rep)
 		return err
 	}()
 	rep.OK = err == nil
@@ -527,11 +602,11 @@ func restoreDatabase(file, identity, dataDir string, force bool, stdout io.Write
 	defer os.RemoveAll(dir)
 
 	rep := newRestoreReport(file)
-	x, err := checkBackup(file, ids, dir, own, rep)
+	x, err := checkBackup(context.Background(), file, ids, dir, own, target, rep)
 	if err != nil {
 		return err
 	}
-	foreignKeyFile := own != nil && own.source == "data_dir" && encryptionKeyID(own.key) != x.Manifest.KeyID
+	foreignKeyFile := own != nil && own.source == "data_dir" && encryptionKeyID(own.key) != x.Manifest.KeyID && rep.EncryptionKey != "data_dir"
 	if foreignKeyFile && !force {
 		return fmt.Errorf("the key file %s belongs to another installation, so the restored passwords and keys could not be decrypted with it; put the right key there, or add -force", own.name)
 	}
@@ -568,14 +643,16 @@ func restoreDatabase(file, identity, dataDir string, force bool, stdout io.Write
 			return rollback(err)
 		}
 	}
-	keyPath := ""
-	if len(x.Key) > 0 && (own == nil || encryptionKeyID(own.key) != x.Manifest.KeyID) {
+	matchOwner(x.DBPath, dataDir)
+	keyPath, wrappedPath := "", ""
+	switch w := x.Manifest.WrappedKey; {
+	case len(x.Key) > 0 && rep.EncryptionKey != "keystore" && (own == nil || encryptionKeyID(own.key) != x.Manifest.KeyID):
 		keyPath = target + ".key"
 		if own != nil && own.source == "data_dir" {
 			keyPath = own.name
-			if err := setAside(keyPath); err != nil {
-				return rollback(err)
-			}
+		}
+		if err := setAside(keyPath); err != nil {
+			return rollback(err)
 		}
 		data, err := encodeEncryptionKeyFile([]byte(hex.EncodeToString(x.Key)+"\n"), runtime.GOOS == "windows" && os.Getenv("ENCRYPTION_KEY_DPAPI") == "1")
 		if err != nil {
@@ -590,8 +667,27 @@ func restoreDatabase(file, identity, dataDir string, force bool, stdout io.Write
 			return rollback(err)
 		}
 		undo = append(undo, func() { os.Remove(keyPath) }) // #nosec G703 -- files of the data directory the operator named with -data-dir
+	case w != nil:
+		p := defaultWrappedKeyPath(target)
+		if keystoreEnabled() {
+			p = followLink(restoreWrappedPath(target))
+		}
+		wrappedPath = p
+		if have, err := readWrappedKey(p); err == nil && *have == *w {
+			break
+		}
+		data, err := json.MarshalIndent(w, "", "  ")
+		if err != nil {
+			return rollback(err)
+		}
+		if err := setAside(p); err != nil {
+			return rollback(err)
+		}
+		if err := writeKeyFile(p, append(data, '\n'), x.DBPath); err != nil {
+			return rollback(err)
+		}
+		undo = append(undo, func() { os.Remove(p) }) // #nosec G703 -- wrapped key file written above
 	}
-	matchOwner(x.DBPath, dataDir)
 	if err := os.Rename(x.DBPath, target); err != nil { // #nosec G703 -- files of the data directory the operator named with -data-dir
 		return rollback(err)
 	}
@@ -606,8 +702,14 @@ func restoreDatabase(file, identity, dataDir string, force bool, stdout io.Write
 		fmt.Fprintf(stdout, "  old database: kept as %s; delete it when you no longer need it\n", target+stamp)
 	}
 	switch {
+	case keyPath != "" && x.Manifest.WrappedKey != nil:
+		fmt.Fprintf(stdout, "  key:          written to %s\n\nIMPORTANT: this installation used a key store, and the key is a plain file now. Start WRM without the WRM_KEYSTORE variables,\nor set them and run wrm -keystore-wrap first.\n", keyPath)
 	case keyPath != "":
 		fmt.Fprintf(stdout, "  key:          written to %s\n", keyPath)
+	case rep.EncryptionKey == "keystore":
+		fmt.Fprintf(stdout, "  key:          opened by the key store\n")
+	case wrappedPath != "" && rep.EncryptionKey == "not_available":
+		fmt.Fprintf(stdout, "  key:          wrapped, written to %s\n\nIMPORTANT: the key store %s (key %s) must unwrap it. Start WRM with the WRM_KEYSTORE variables of the old installation.\n", wrappedPath, x.Manifest.WrappedKey.Provider, x.Manifest.WrappedKey.Key)
 	case foreignKeyFile || rep.EncryptionKey == "not_available":
 		fmt.Fprintf(stdout, "\nIMPORTANT: the encryption key of this backup is not here. Before you start WRM, put your copy of the key in\n%s (or set ENCRYPTION_KEY / ENCRYPTION_KEY_FILE). Without it the stored passwords and keys stay unreadable.\n", target+".key")
 	}

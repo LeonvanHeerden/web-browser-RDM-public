@@ -1,3 +1,23 @@
+## [14.52.0] - 2026-12-22
+
+Plan A3b of `docs/ACCESS-PLATFORM-PLAN-2026-12.md`: the encryption key in an external key store, and key rotation.
+
+### Added
+- **Key store (`WRM_KEYSTORE`):** the key that encrypts stored passwords, private keys and tokens can be wrapped by **HashiCorp Vault transit** (`vault-transit`), **Azure Key Vault** (`azure-keyvault`) or **AWS KMS** (`aws-kms`). Only the wrapped key is on the disk (`encryption.key.wrapped`); at every start the key store unwraps it into memory. TLS is always verified, redirects are not followed, and logins (AppRole, token, managed identity, client secret, AWS roles or keys) are read from files or the environment and never logged. Without a key from the key store WRM does **not** start; there is no fallback.
+- **`wrm -keystore-wrap`** moves an installation to the key store. It wraps the present key, checks that the key store gives it back, and changes nothing when something fails. No secret is encrypted again, and WRM never deletes the plain key: the command, `wrm doctor` and the Security page say where it still is.
+- **`wrm -rotate-encryption-key`** (WRM stopped) makes a new key and encrypts every stored secret with it, in all tables and in the encrypted files next to the database, in one transaction. An interrupted run is finished at the next start. The previous key stays next to the new one as `….old-<id>`.
+- The audit log stays verifiable across a rotation: every signing key is accepted only for the entries of its own time. The rotation itself is the entry `security.key_rotated`.
+- **Protected backups** of an installation with a key store carry the wrapped key. `-restore` and `-restore-test` open it with the key store (`WRM_KEYSTORE…` variables), and the plain key does not reach the disk. A restore of a backup from before a rotation finds the earlier key kept in the data directory.
+- Help article *Key store and encryption key* (en/hr) with least-privilege policies for the three key stores.
+
+### Changed
+- **Security posture `encryption_key`** shows where the key is: key store, environment, environment file of the service, separate file or next to the database. On **Enterprise** a plain key on the server is a warning wherever it lies, and a plain key left next to a key store is a warning on Business and Enterprise.
+- Once a database has used a key store or a rotation, it remembers a check value of its key (not the key). WRM then refuses to start with a missing or wrong key and names the matching kept key, where earlier versions would have started with unreadable secrets.
+- An installed service copies the `WRM_KEYSTORE…` variables and the wrapped key file into its data directory.
+
+### Tests
+- `remote-manager/v1452_keystore_test.go` and `v1452_keystore_backup_test.go`: fake Vault, Azure and AWS servers behind their real host names, start refused in every failure, rotation of every column, interruption at every step, the audit chain across rotations, and backups with a key store.
+
 ## [14.51.0] - 2026-12-22
 
 Plan A4 of `docs/ACCESS-PLATFORM-PLAN-2026-12.md`: device trust through the identity provider.

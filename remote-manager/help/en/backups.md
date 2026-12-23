@@ -40,6 +40,8 @@ Stored passwords and keys in the database are encrypted with WRM's own key (`rem
 - **Off (default):** the backup does not contain it. Keep a copy of the key somewhere else; a restore needs both.
 - **On:** the age private key alone restores everything, so whoever gets it can read every stored password.
 
+With a **key store** (see *Key store and encryption key*) the backup always carries the *wrapped* key. When it is off, a restore needs the age private key **and** the key store: if the key in the key store is deleted, the stored passwords are lost, in every backup too. Turn it on, or keep an offline copy of the plain key, when that risk is too big.
+
 ## Test a restore
 On a separate computer that has `identity.txt` and a downloaded backup:
 `wrm -restore-test BACKUP.wrmbak.age -age-identity identity.txt > report.json`
@@ -52,7 +54,7 @@ It restores into a temporary folder, checks the SHA-256, the SQLite file and the
 1. Install the same or a newer WRM version and **stop it**.
 2. Download the backup you want. Use an account of your own for that, not WRM's write-only key.
 3. `wrm -restore BACKUP.wrmbak.age -age-identity identity.txt -data-dir DIR`, where `DIR` is the data directory of WRM. If a database is already there, add `-force`; the old one is kept next to it.
-4. If the encryption key was not in the backup, put your copy where the command says.
+4. If the encryption key was not in the backup, put your copy where the command says. With a key store set the `WRM_KEYSTORE…` variables before step 3; the key store then opens the wrapped key from the backup.
 5. Start WRM, sign in, and check the Security page.
 
 The command refuses to work while WRM is running, and changes nothing when a check fails.

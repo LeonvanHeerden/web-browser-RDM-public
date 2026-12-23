@@ -18,6 +18,7 @@ WRM can do this for you, encrypted and locked in an S3 storage: see **Protected 
 Keep copies of both files next to each other:
 - `remote_manager.db` (everything: connections, users, settings, history),
 - `remote_manager.db.key` for an interactive run or user service, or `<data dir>/keys/wrm.key` for a system service (the key that decrypts stored passwords and keys). **Without it stored secrets are lost.** On Windows `ENCRYPTION_KEY_DPAPI=1` protects the generated key file with machine-scope DPAPI.
+- With a key store: `encryption.key.wrapped` instead of the plain key, which needs the key store to be useful (see *Key store and encryption key*). After a key rotation make a new backup: an older one needs its old key.
 Copy them while WRM is stopped, or use the SQLite backup of your choice. A previous version still starts on a newer database.
 
 ## Run it

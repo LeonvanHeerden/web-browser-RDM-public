@@ -380,6 +380,9 @@ type backupManifest struct {
 	Audit       backupAuditHead `json:"audit"`
 	KeyIncluded bool            `json:"key_included"`
 	KeyID       string          `json:"key_id"` // tells whether a key belongs to this backup, without revealing it
+	// WrappedKey is the wrapped key file of an installation with a key store (keystore.go). Only
+	// the key store can open it, and a restore needs it, because the server that held it is gone.
+	WrappedKey *wrappedKey `json:"wrapped_key,omitempty"`
 }
 
 func encryptionKeyID(key []byte) string {
@@ -474,6 +477,30 @@ func cleanBackupLeftovers(dbPath string) {
 	}
 }
 
+// backupWrappedKey returns the wrapped key file for the manifest, nil without a key store. A
+// backup whose key could not be found again would look good and be worthless, so a missing or
+// foreign file is an error, unless the key itself is in the backup.
+func backupWrappedKey(keyIncluded bool) (*wrappedKey, error) {
+	if !keystoreInUse() {
+		return nil, nil
+	}
+	k := currentDataKey
+	w, err := readWrappedKey(k.Path)
+	if check := keyCheckValue(encryptionKey); err == nil && w.KeyCheck != check {
+		// After an interrupted rotation the file may still be waiting to be moved.
+		if w, err = readWrappedKey(followLink(k.Path) + keyFileNextSuffix); err != nil || w.KeyCheck != check {
+			err = fmt.Errorf("%s holds another key than the one WRM uses", k.Path)
+		}
+	}
+	if err != nil && !keyIncluded {
+		return nil, fmt.Errorf("the wrapped encryption key cannot be read, so nobody could open the secrets in this backup: %w. While WRM is still running, turn on \"Include the encryption key\" and make a backup", err)
+	}
+	if err != nil {
+		return nil, nil
+	}
+	return w, nil
+}
+
 // makeSnapshot writes a consistent copy of the live database to path and describes it.
 func makeSnapshot(ctx context.Context, path, kind string, at time.Time) (backupManifest, error) {
 	var m backupManifest
@@ -491,6 +518,9 @@ func makeSnapshot(ctx context.Context, path, kind string, at time.Time) (backupM
 	d.SetMaxOpenConns(1)
 	m = backupManifest{Format: backupFormat, InstallID: backupInstallID(), WRMVersion: AppVersion, CreatedAt: at.UTC().Format(time.RFC3339),
 		Kind: kind, KeyIncluded: settingBool("backup_include_key"), KeyID: encryptionKeyID(encryptionKey)}
+	if m.WrappedKey, err = backupWrappedKey(m.KeyIncluded); err != nil {
+		return m, err
+	}
 	if m.Audit, err = auditHeadOf(d); err != nil {
 		return m, fmt.Errorf("read the audit log of the copy: %w", err)
 	}

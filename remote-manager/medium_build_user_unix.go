@@ -61,7 +61,8 @@ func mdResolveBuildUser() (*mdBuildAccount, error) {
 		return nil, fmt.Errorf("the build user %s has the root group as its primary group; choose an account outside it", name)
 	}
 	db := resolveDBPath()
-	for _, p := range []string{db, db + "-wal", db + "-shm", db + ".key", mediumRoot()} {
+	paths := append([]string{db, db + "-wal", db + "-shm", db + ".key", mediumRoot()}, keystoreSecretFiles()...)
+	for _, p := range paths {
 		if mdAccountCanRead(acc, p) {
 			return nil, fmt.Errorf("the build user %s can read %s; make the WRM data files readable only by the WRM account (chmod o-rwx, g-rwx) or choose another build user", name, p)
 		}

@@ -313,7 +313,7 @@ func backupAdminView() map[string]interface{} {
 	db.QueryRow(`SELECT size_bytes FROM backup_runs WHERE status='ok' ORDER BY id DESC LIMIT 1`).Scan(&lastSize)
 	perDay := int64(24 * time.Hour / backupInterval())
 	view := map[string]interface{}{
-		"config": config, "storages": storages, "runs": runs, "tests": tests, "running": backupActive.Load(),
+		"key_store": keystoreInUse(), "config": config, "storages": storages, "runs": runs, "tests": tests, "running": backupActive.Load(),
 		"install_id": backupInstallID(), "folder": backupObjectBase(),
 		"estimate_bytes": lastSize * perDay * int64(settingInt("backup_lock_days")),
 		"checks":         backupPosture(levelIndex(securityLevel()) > 0, time.Now()),

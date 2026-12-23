@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
@@ -97,7 +98,11 @@ func collectDoctorChecksFor(inServer bool) []doctorCheck {
 		}
 	}
 
-	out = append(out, doctorEncryptionKey(dbPath, dbExists))
+	keyCheck := ""
+	if roDB != nil {
+		keyCheck, _ = readInternalSetting(context.Background(), roDB, keyCheckSetting)
+	}
+	out = append(out, doctorEncryptionKey(dbPath, dbExists, keyCheck))
 	if inServer {
 		out = append(out, check("web server", "ok", "serving this page", ""))
 	} else {
@@ -164,7 +169,34 @@ func doctorDatabaseCheck(path string) doctorCheck {
 	return check("database", "ok", fmt.Sprintf("%s (%d tables, quick_check ok)", path, tables), "")
 }
 
-func doctorEncryptionKey(dbPath string, dbExists bool) doctorCheck {
+// doctorEncryptionKey checks the key without changing anything. keyCheck is the check value
+// stored in the database ("" when there is none).
+func doctorEncryptionKey(dbPath string, dbExists bool, keyCheck string) doctorCheck {
+	if keystoreEnabled() {
+		return doctorKeystore(keyCheck)
+	}
+	_, wrappedErr := os.Stat(wrappedKeyPath()) // #nosec G703 -- wrapped key next to the operator-supplied DB_PATH
+	if keyCheck != "" || wrappedErr == nil {
+		if _, err := loadPlainKey(keyCheck, keyLoadOptions{readOnly: true}); err != nil {
+			return check("encryption key", "fail", err.Error(), "Give WRM the key this database is encrypted with; it does not start without it")
+		}
+	}
+	return doctorPlainKey(dbPath, dbExists)
+}
+
+// doctorKeystore asks the key store to unwrap the key, as the next start will.
+func doctorKeystore(keyCheck string) doctorCheck {
+	k, err := loadKeystoreKey(keyCheck, keyLoadOptions{readOnly: true, attempts: 1})
+	if err != nil {
+		return check("encryption key", "fail", err.Error(), "WRM does not start until this works. Check the WRM_KEYSTORE variables, the network path to the key store, and its permissions and audit log")
+	}
+	if left := plainKeyLeftovers(k.Key); len(left) > 0 {
+		return check("encryption key", "warn", k.Source+" works, but the same key is still stored in plain: "+strings.Join(left, ", "), "Keep an offline copy of the plain key and remove it from this server")
+	}
+	return check("encryption key", "ok", k.Source, "")
+}
+
+func doctorPlainKey(dbPath string, dbExists bool) doctorCheck {
 	if v := os.Getenv("ENCRYPTION_KEY"); v != "" {
 		status, detail := "ok", "provided by ENCRYPTION_KEY"
 		if len(v) < 32 {

@@ -13,12 +13,16 @@
 
 Manage **SSH terminals, SFTP / FTP / FTPS files and RDP / VNC desktops**, Git service comparison and deployment, jump hosts, proxies, tunnels, BMC and serial consoles, keys and credentials, inventory imports, server-to-server transfers, notifications and collaboration with voice. AI tools can inspect logs and services, diagnose problems, run permitted commands and propose file changes with read-only, approval or limited automatic modes. WRM also provides sharing roles, 2FA, audit logs and session recordings. Run WRM as one self-hosted binary, a Docker container or a Linux AppImage.
 
-**Current version: v14.51.0** · [Download](https://github.com/vedranius/web-browser-RDM-public/releases/latest) · [Release notes](RELEASE_NOTES.md) · [Changelog](CHANGELOG.md) · [Wiki](https://github.com/vedranius/web-browser-RDM-public/wiki) · [Security](SECURITY.md) · [Architecture](ARCHITECTURE.md) · [For organisations](docs/WRM-FOR-ORGANISATIONS.md)
+**Current version: v14.52.0** · [Download](https://github.com/vedranius/web-browser-RDM-public/releases/latest) · [Release notes](RELEASE_NOTES.md) · [Changelog](CHANGELOG.md) · [Wiki](https://github.com/vedranius/web-browser-RDM-public/wiki) · [Security](SECURITY.md) · [Architecture](ARCHITECTURE.md) · [For organisations](docs/WRM-FOR-ORGANISATIONS.md)
 
 <p align="center">
   <a href="docs/video/wrm-pro-overview.mp4"><img src="docs/video/wrm-pro-overview.jpg" alt="WRM PRO overview video (1:45): terminals, files, monitoring, logs, chains, security, keys and themes" width="720"></a>
   <br><sub>▶ <a href="docs/video/wrm-pro-overview.mp4">Watch the 1:45 overview</a>, recorded in a simulated demo installation with invented servers and data. Music is original and generated for this video.</sub>
 </p>
+
+## What's new in v14.52.0
+
+**The encryption key outside the server (access platform plan A3b).** With `WRM_KEYSTORE` the key for stored passwords and private keys is wrapped by HashiCorp Vault, Azure Key Vault or AWS KMS and unwrapped into memory only when WRM starts; move an installation with `wrm -keystore-wrap`. `wrm -rotate-encryption-key` replaces the key and encrypts every stored secret again, with or without a key store, and the audit log stays verifiable. Protected backups carry the wrapped key. Off until you configure it; the help article *Key store and encryption key* has the steps and policies.
 
 ## What's new in v14.51.0
 
@@ -35,10 +39,6 @@ Manage **SSH terminals, SFTP / FTP / FTPS files and RDP / VNC desktops**, Git se
 ## What's new in v14.48.0
 
 **WRM as SSH certificate authority (access platform plan A2).** **Admin panel → SSH CA** creates an ed25519 CA key on the server (private key encrypted at rest, never returned by an API or logs), rotates it with overlap, retires old trusted keys, and hands out the `TrustedUserCAKeys` text and an OpenSSH KRL. A connection or jump host with login **WRM SSH certificate (WRM CA)** no longer stores a static secret: at dial time WRM generates a fresh ed25519 key pair in memory and signs a short-lived OpenSSH user certificate whose key ID names the acting WRM user and session (AI/MCP certificates use `wrm-ai:<username>:<session>`) and whose principals expand `ssh_ca_principals` (`{conn_user}`, `{wrm_user}`, `{team:<name>}`). Certificates always allow a PTY, allow port forwarding only when tunnels are allowed for that user, never allow agent/X11/user-rc forwarding, and can carry a `source-address` critical option. An install helper previews the exact commands, writes `/etc/ssh/wrm_user_ca.pub` and the sshd drop-in (or a marked `sshd_config` block), checks `sshd -t` before reloading and restores previous files on failure; **Test login with WRM CA** tries the new login first. Off by default (`ssh_ca_enabled=0`), so existing password, key, external certificate and opkssh logins keep working; Business and Enterprise posture adds `ssh_static_secrets` (SSH connections that still use a static login when the CA is enabled).
-
-## What's new in v14.47.0
-
-**Just-in-time access for people (access platform plan A1).** An administrator can require an approved, time-limited request before a person uses chosen connections: rules cover a connection, a folder subtree or a tag (such as `env:prod`), choose approvers (operators, administrators or teams), maximum and default minutes, whether a reason is required and whether the connection owner is covered too. **Off by default** (`jit_enabled=0`), so an upgrade changes nothing until it is turned on. Protected connections show a lock in the tree; requesting access asks for duration, reason and an optional ticket. Approvers see waiting requests in the approvals inbox (`/?access=<id>`), with the requester's recent requests; nobody can approve their own request, also not an administrator, and approval, revocation and rule changes use step-up when it is enabled. Active grants show a countdown in the account menu. A 30-second loop expires grants, warns 10 minutes before and closes only the terminals, desktops, file sessions, tunnels and AI sessions opened under that grant; revocation closes them at once. A break-glass administrator may bypass a protected connection only with a reason, audited as `access.break_glass` with a security alert and administrator notification. Lockdown refuses new requests and approvals. Business and Enterprise posture adds `jit_production` (production-tagged connections not covered by a rule).
 
 ## 📜 License: free for personal use and as a work tool in companies
 
@@ -131,6 +131,7 @@ WRM is built in my spare time. If it saves you time, you can buy me a coffee:
    - [Admin panel](#admin-panel)
    - [Security levels and posture](#security-levels-and-posture)
    - [Protected backups](#protected-backups)
+   - [Encryption key and key store](#encryption-key-and-key-store)
    - [Roles, teams, step-up and break-glass](#roles-teams-step-up-and-break-glass)
    - [Directory sign-in (OIDC)](#directory-sign-in-oidc)
    - [LDAP / Active Directory and SCIM](#ldap--active-directory-and-scim)
@@ -1852,10 +1853,19 @@ An administrator can require an approved, time-limited request before a person m
 Encrypted, immutable copies of the WRM database that a taken-over server can neither read nor delete. Off by default. The full guide, with bucket setup, policies and restore steps, is [Disaster recovery](docs/DISASTER-RECOVERY.md).
 
 - **Set up** in *Admin panel → Backups*: choose an S3 storage of an administrator, paste one or more age public keys (`age1…`), turn backups on. WRM refuses a private key and never creates one.
-- **What is stored:** the database and a manifest (version, time, SHA-256, end of the audit chain), compressed and encrypted. Stored passwords stay encrypted with WRM's own key, which is included only with `backup_include_key=1`. Recordings, addon files and certificates are not part of it.
+- **What is stored:** the database and a manifest (version, time, SHA-256, end of the audit chain), compressed and encrypted. Stored passwords stay encrypted with WRM's own key, which is included only with `backup_include_key=1` (with a key store the wrapped key always is). Recordings, addon files and certificates are not part of it.
 - **How it is protected:** S3 Object Lock in compliance mode for `backup_lock_days`; the storage key should only be able to write. WRM checks both when you save and once a day.
 - **Restore:** `wrm -restore FILE -age-identity FILE -data-dir DIR` with WRM stopped. **Test it regularly** on another computer with `wrm -restore-test`; that computer can report the result to WRM with a token of its own.
 - **Limits:** one backup can be at most 5 GB. An attacker who controls the server can stop new backups or write false ones, but the locked older ones stay.
+
+### Encryption key and key store
+
+Stored passwords, private keys and tokens are encrypted with one key. By default it is a file next to the database or in the service's data directory. The full guide is the help article [Key store and encryption key](remote-manager/help/en/key-store.md).
+
+- **Key store:** set `WRM_KEYSTORE` and run `wrm -keystore-wrap`. HashiCorp Vault transit, Azure Key Vault or AWS KMS then holds the key that opens WRM's key; only a wrapped copy is on the disk, and every use is in the log of the key store. Remove the plain key afterwards (keep an offline copy).
+- **Fail closed:** without the key store WRM does not start. A running WRM is not affected.
+- **Rotation:** `wrm -rotate-encryption-key` with WRM stopped. All secrets are converted in one transaction; an interrupted run finishes at the next start. Older backups need the previous key.
+- **Limits:** a running WRM has the key in memory, so a key store protects copies of the disk and backups, not a server that is already taken over. Deleting the key in the key store makes the stored secrets unreadable for good.
 
 ### Roles, teams, step-up and break-glass
 
@@ -2082,6 +2092,13 @@ Medium runtime settings (introduced in v12.4.3b):
 | `ENCRYPTION_KEY_FILE` | – | Read the key from a file (64 hex characters = raw 256-bit key, anything else is hashed). |
 | `ENCRYPTION_KEY_DPAPI` | - | `1` = protect the generated key file with Windows machine-scope DPAPI (only readable on the same computer); plain key files are still read. |
 | *(neither set)* | `<DB_PATH>.key` (system service: `<data dir>/keys/wrm.key`) | A random key is generated there on first start (mode `0600`; protected DACL on Windows). |
+| `WRM_KEYSTORE` | – | `vault-transit`, `azure-keyvault` or `aws-kms`: this key store wraps the key for stored secrets, and WRM does not start without it (see [Encryption key and key store](#encryption-key-and-key-store)). |
+| `WRM_KEYSTORE_URL`, `WRM_KEYSTORE_KEY` | – | Address (`https://` only; not needed for AWS) and name of the key in the key store. |
+| `WRM_KEYSTORE_WRAPPED_FILE` | `<DB dir>/encryption.key.wrapped` | The wrapped key. |
+| `WRM_KEYSTORE_CA_FILE` | – | PEM file of a private CA for the key store. |
+| `WRM_KEYSTORE_ROLE_ID`, `WRM_KEYSTORE_SECRET_ID_FILE`, `WRM_KEYSTORE_TOKEN_FILE`, `WRM_KEYSTORE_MOUNT`, `WRM_KEYSTORE_NAMESPACE` | – | Vault: AppRole or token, mount of the transit engine (default `transit`), namespace. |
+| `WRM_KEYSTORE_TENANT_ID`, `WRM_KEYSTORE_CLIENT_ID`, `WRM_KEYSTORE_CLIENT_SECRET_FILE`, `WRM_KEYSTORE_AUTHORITY` | – | Azure: app registration; without a client secret the managed identity is used. |
+| `WRM_KEYSTORE_REGION` | from the key ARN | AWS: region. Credentials come from the usual `AWS_*` variables or the role of the machine or container. |
 | `HTTPS_CERT_FILE` + `HTTPS_KEY_FILE` | – | Serve HTTPS with this certificate and key (HSTS is sent). |
 | `HTTPS_SELF_SIGNED` | – | `1` = create and use a self-signed certificate (`wrm-selfsigned.crt/.key` next to the database); the Security posture page can set this in the service environment file with one click and asks for a restart. Browsers warn once; good for LANs and voice calls without a CA. |
 | `HTTPS_SELF_SIGNED_HOSTS` | – | Extra host names/IPs for the self-signed certificate, comma-separated. |
@@ -2300,6 +2317,8 @@ wrm -reset-password USER           set a new temporary password (must be changed
 wrm -reset-password USER -reset-2fa  … and turn off two-factor authentication
 wrm -lockdown on|off|status        lockdown: only break-glass administrators can sign in (a running WRM applies it within 5 s)
     -lockdown-reason TEXT          the reason shown on the sign-in page (with -lockdown on)
+wrm -keystore-wrap                 wrap the encryption key with the key store in WRM_KEYSTORE and check it (use -env-file of the service)
+wrm -rotate-encryption-key         with WRM stopped: a new encryption key for every stored secret (use -env-file of the service)
 wrm -restore FILE                  restore a protected backup (WRM stopped; see docs/DISASTER-RECOVERY.md)
     -age-identity FILE             the age private key that opens the backup
     -data-dir DIR                  directory of the database to restore
@@ -3129,6 +3148,8 @@ remote-manager/
   ldap_proto.go   LDAPv3 client: BER, LDAPS and StartTLS, bind, paged search, filter compiler
   scim.go         SCIM 2.0 provisioning: Users, Groups, tokens, groups as teams, admin API
   directory.go    endUserAccess: what ends when an account is stopped by any route
+  keystore.go, keystore_providers.go  the encryption key wrapped by Vault, Azure Key Vault or AWS KMS
+  keyrotation.go  a new encryption key for every stored secret; interrupted rotations
   backup.go       protected backups: snapshot, age encryption, Object Lock upload, delete probe, schedule, posture (backup_api.go: admin API and restore reports; backup_restore.go: wrm -restore and -restore-test)
   siem.go         SIEM export: destinations, event format, syslog / file / Splunk / Elastic / Sentinel / HTTPS delivery, status, admin API
   alerts.go       security alert rules on the audit log
@@ -3220,6 +3241,8 @@ remote-manager/
   desktop_sandbox.go  clipboard and file transfer of remote desktops: effective switches, instruction filter, upgrade rule
   helpers.go      origin check, login rate limiting, shared helpers
   v1451_device_trust_test.go    device trust: posture states, authorization request for Entra and other providers, sign-in without the required context refused
+  v1452_keystore_test.go         key store (fake Vault, Azure, AWS), fail closed, key rotation with interruptions, audit chain across rotations
+  v1452_keystore_backup_test.go  protected backups with a key store and after a rotation
   v1450_desktop_sandbox_test.go  desktop clipboard and file transfer: upgrade rule, guacd parameters, refused streams, owner, member and guest sessions
   v1449_backup_test.go    protected backups: snapshot under writes, encryption round trip, tampered file and wrong identity, database in use, audit chain, Object Lock headers, delete probe, posture, schedule, report token
   v1449_ssh_ca_policy_test.go  WRM SSH CA: who gets a certificate for which server account, shared connections
@@ -3425,6 +3448,7 @@ For v12.4.4, **AI missing/unavailable** is diagnosed in Settings → AI assistan
 | Recordings take too much disk space | Lower `recording_retention_days` or `recording_max_mb`, or move them with `WRM_RECORDINGS_DIR` |
 | *Verify integrity* reports a broken chain | An audit entry was changed or removed outside WRM (directly in the database). Restore the database from a backup and investigate who had access to the server |
 | Stored passwords stopped working after a restart | The encryption key changed (`ENCRYPTION_KEY`, `ENCRYPTION_KEY_FILE` or the `.key` file next to the database (or `<data dir>/keys/wrm.key` for a system service)). Restore it, or re-enter the passwords |
+| WRM does not start: `Refusing to start without the encryption key` | With a key store: the address, the login or the permission is wrong, or the variables are missing in this environment; `wrm doctor` names the reason. After restoring a database: the key belongs to another time, and the message names the kept key that matches |
 | *bastion cannot reach 10.0.0.21:22* (or *jump host "…": …*) | The jump host cannot open a connection to the next hop: check the host:port as seen **from the jump host**, its firewall, and `AllowTcpForwarding yes` in its `sshd_config` |
 | Tunnel shows 🔴 *Error* / *administratively prohibited* | The SSH server refuses forwarding (`AllowTcpForwarding`, `PermitOpen`, `GatewayPorts` for remote listeners on other addresses than loopback), or the target is not reachable from the server |
 | *address already in use* when starting a tunnel | Another program (or tunnel) uses that port on the WRM machine. Choose another port or leave it empty (automatic) |

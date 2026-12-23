@@ -45,6 +45,6 @@ A system service keeps its database, encryption key, environment file and logs i
 
 ## Good practice
 - Run WRM behind HTTPS (built-in certificate or a reverse proxy).
-- Back up the database **and** `remote_manager.db.key` separately.
+- Back up the database **and** `remote_manager.db.key` separately, or keep the key in a key store: see *Key store and encryption key*.
 - Keep host-key checking on and use credentials with allowed hosts.
 - Use roles, teams and shares instead of sharing passwords.

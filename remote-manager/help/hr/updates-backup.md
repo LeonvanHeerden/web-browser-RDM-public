@@ -18,6 +18,7 @@ WRM to može raditi umjesto vas, šifrirano i zaključano u S3 storageu: vidi **
 Čuvajte kopije obje datoteke jednu uz drugu:
 - `remote_manager.db` (sve: veze, korisnici, postavke, povijest),
 - `remote_manager.db.key` za interaktivni rad ili korisnički servis, odnosno `<data dir>/keys/wrm.key` za sistemski servis (ključ koji dešifrira spremljene lozinke i ključeve). **Bez njega su spremljene tajne izgubljene.** Na Windowsu `ENCRYPTION_KEY_DPAPI=1` štiti generiranu datoteku ključa strojno-vezanim DPAPI-jem.
+- Uz spremište ključeva: `encryption.key.wrapped` umjesto otvorenog ključa; koristan je samo uz to spremište (vidi *Spremište ključeva i ključ za šifriranje*). Nakon rotacije ključa napravite novi backup: stariji treba svoj stari ključ.
 Kopirajte ih dok je WRM zaustavljen ili koristite SQLite sigurnosnu kopiju po izboru. Prethodna verzija i dalje se pokreće na novijoj bazi.
 
 ## Pokretanje

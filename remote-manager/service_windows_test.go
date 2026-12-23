@@ -223,3 +223,44 @@ func TestWindowsDPAPIKeyFile(t *testing.T) {
 		t.Fatal("DPAPI-protected generated key gives a different key")
 	}
 }
+
+// TestWindowsKeyRotation replaces a key file on NTFS: the rename over the old file, its
+// private access list, and the DPAPI protection of a generated key. The other rotation tests
+// do not run on Windows in CI.
+func TestWindowsKeyRotation(t *testing.T) {
+	for _, dpapi := range []bool{false, true} {
+		t.Run(fmt.Sprintf("dpapi=%v", dpapi), func(t *testing.T) {
+			e := newV1452Env(t)
+			if dpapi {
+				e.env = []string{"ENCRYPTION_KEY_DPAPI=1"}
+			}
+			e.start()
+			keyFile := e.db + ".key"
+			oldKey := v1452FileKey(t, keyFile)
+			e.seed(oldKey)
+			if err := secureServiceFile(keyFile, ""); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { restoreTestDataPermissions(e.dir) })
+			before := windowsTestSDDL(t, keyFile)
+			if code, out := e.run("rotate"); code != 0 {
+				t.Fatalf("rotate: %s", out)
+			}
+			if after := windowsTestSDDL(t, keyFile); after != before {
+				t.Errorf("access list of the key file: %s, before %s", after, before)
+			}
+			raw, err := os.ReadFile(keyFile)
+			if err != nil || bytes.HasPrefix(raw, []byte(keyFileDPAPIPrefix)) != dpapi {
+				t.Errorf("DPAPI protection of the new key: want %v (%v)", dpapi, err)
+			}
+			r := e.start()
+			e.wantReadable("after the rotation", r)
+			if r.Check == keyCheckValue(oldKey) {
+				t.Error("the key did not change")
+			}
+			if kept := filesStartingWith(keyFile + keyFileOldInfix); len(kept) != 1 {
+				t.Errorf("kept keys: %v", kept)
+			}
+		})
+	}
+}

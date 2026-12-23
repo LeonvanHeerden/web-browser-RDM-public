@@ -27,7 +27,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -91,7 +90,8 @@ func sha256Hex(s string) string {
 // databases keep working), ENCRYPTION_KEY_FILE, or an automatically generated random key
 // stored next to the database (<db>.key, mode 0600). Older versions used a public default
 // key when ENCRYPTION_KEY was not set; such secrets are re-encrypted with the new key on
-// the first start.
+// the first start. With WRM_KEYSTORE the key is wrapped by an external key store instead
+// (keystore.go); wrm -rotate-encryption-key replaces it (keyrotation.go).
 
 const legacyDefaultEncryptionKey = "change-this-to-a-secure-32-char!"
 
@@ -113,79 +113,13 @@ func keyFromFileContent(b []byte) []byte {
 	return h[:]
 }
 
+// initEncryptionKey loads the key (keystore.go) or stops: with a key that is missing, wrong or
+// refused by the key store WRM must not start.
 func initEncryptionKey() {
-	switch {
-	case os.Getenv("ENCRYPTION_KEY") != "":
-		encryptionKey = legacyDeriveKey(os.Getenv("ENCRYPTION_KEY"))
-		encryptionKeySource = "environment (ENCRYPTION_KEY)"
-	case os.Getenv("ENCRYPTION_KEY_FILE") != "":
-		p := os.Getenv("ENCRYPTION_KEY_FILE")
-		b, err := os.ReadFile(p)
-		if err != nil || len(strings.TrimSpace(string(b))) < 16 {
-			log.Fatalf("ENCRYPTION_KEY_FILE %s: cannot read a key (at least 16 characters): %v", p, err)
-		}
-		encryptionKey = keyFromFileContent(b)
-		encryptionKeySource = "file " + p
-	default:
-		dbPath := resolveDBPath()
-		systemService := systemServiceActive()
-		primary, legacy := generatedKeyPaths(dbPath, systemService)
-		keyPath := primary
-		var content []byte
-		found := false
-		for _, p := range []string{primary, legacy} {
-			if p == "" {
-				continue
-			}
-			b, err := os.ReadFile(p) // #nosec G304 G703 -- encryption key next to the database or in the service data directory
-			if err != nil {
-				if os.IsNotExist(err) {
-					continue
-				}
-				log.Fatalf("cannot read encryption key file %s: %v", p, err)
-			}
-			dec, err := decodeEncryptionKeyFile(b)
-			if err != nil {
-				log.Fatalf("cannot decrypt encryption key file %s: %v (a key protected with ENCRYPTION_KEY_DPAPI=1 can only be read on the machine that created it)", p, err)
-			}
-			if len(strings.TrimSpace(string(dec))) < 16 {
-				continue
-			}
-			content, keyPath, found = dec, p, true
-			break
-		}
-		if found {
-			encryptionKey = keyFromFileContent(content)
-		} else {
-			k := make([]byte, 32)
-			if _, err := rand.Read(k); err != nil {
-				log.Fatalf("cannot generate encryption key: %v", err)
-			}
-			content = []byte(hex.EncodeToString(k) + "\n")
-			data, err := encodeEncryptionKeyFile(content, runtime.GOOS == "windows" && os.Getenv("ENCRYPTION_KEY_DPAPI") == "1")
-			if err != nil {
-				log.Fatalf("cannot protect the encryption key file %s: %v", keyPath, err)
-			}
-			if systemService {
-				if err := secureServiceDir(filepath.Dir(keyPath), ""); err != nil {
-					log.Fatalf("cannot create the encryption key directory %s: %v", filepath.Dir(keyPath), err)
-				}
-			}
-			if err := os.WriteFile(keyPath, data, 0o600); err != nil { // #nosec G703 -- key next to the database or in the service data directory
-				log.Fatalf("cannot write encryption key file %s: %v (set ENCRYPTION_KEY instead)", keyPath, err)
-			}
-			if systemService {
-				if err := secureServiceFile(keyPath, ""); err != nil {
-					log.Fatalf("cannot protect the encryption key file %s: %v", keyPath, err)
-				}
-			} else {
-				os.Chmod(keyPath, 0o600) // #nosec G703 -- key next to the database or in the service data directory
-			}
-			encryptionKey = k
-			log.Printf("Generated a new random encryption key: %s — back it up: without it the stored passwords and keys cannot be decrypted. Keep that backup apart from database backups.", keyPath)
-		}
-		encryptionKeySource = "file " + keyPath
+	if err := startEncryptionKey(); err != nil {
+		log.Fatalf("Refusing to start without the encryption key for stored secrets: %v", err)
 	}
+	finishEncryptedFiles()
 	migrateStoredSecrets()
 	protectBitwardenProfilesAtStartup()
 }

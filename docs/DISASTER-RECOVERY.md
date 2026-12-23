@@ -149,6 +149,10 @@ Stored passwords and private keys in the database are encrypted with WRM's encry
 - **Off (default).** Two things are needed for a full restore: the age private key **and** your own copy of the encryption key. Make that copy now and keep it apart from the backups. Without it everything comes back except the stored secrets.
 - **On.** The age private key alone restores everything. That is simpler, and it makes `identity.txt` as valuable as every password in WRM.
 
+**With a key store** (`WRM_KEYSTORE`, see the help article *Key store and encryption key*) every backup carries the **wrapped** key in its manifest. Only the key store can open it, so with the setting off a restore needs `identity.txt` **and** the key store. A key that is deleted in the key store takes the stored secrets of every backup with it: turn on deletion protection there, and either keep an offline copy of the plain key or turn this setting on.
+
+**After a key rotation** (`wrm -rotate-encryption-key`) older backups still need the key of their time. Backups made with the key or the wrapped key inside have it. For the others keep the file `….old-<id>` that the rotation left, away from the server. When that file is still in the data directory, `-restore` finds it by itself.
+
 ## 5. Test a restore regularly
 
 A backup that nobody has restored is only a hope. Once a month, on a separate computer that has `identity.txt`, the `wrm` program and a key that can read the bucket:
@@ -188,6 +192,7 @@ WRM accepts a success only for a backup it made itself in the last 90 days, and 
    ```
 
    `-data-dir` is the directory with `remote_manager.db`. The command runs all the checks above first. It refuses when a WRM is using the database, or when a database is already there and `-force` is missing. With `-force` the old database is renamed to `….before-restore-<time>`, not deleted.
+   With a key store, set the `WRM_KEYSTORE…` variables of the installation for this command. It lets the key store open the wrapped key from the backup, checks that it belongs to the database, and puts the wrapped file in place; the plain key never reaches the disk. If the key store is gone and the key is in the backup, the command writes a plain key file and says so.
 4. **Put the encryption key in place** if it was not in the backup. The command prints where.
 5. **Remove `identity.txt`** from the server again.
 6. **Start WRM**, sign in and look at *Admin → Security* and *Admin → Audit log → Verify integrity*.

@@ -1,12 +1,33 @@
-## Web Remote Manager PRO v14.51.0 - Device trust: only managed devices may sign in
+## Web Remote Manager PRO v14.52.0 - the encryption key in Vault, Azure Key Vault or AWS KMS, and key rotation
 
 ### Added
+
+- **Key store:** the key that encrypts stored passwords and private keys no longer has to be on the server. HashiCorp Vault (transit), Azure Key Vault or AWS KMS wraps it, and WRM asks for it when it starts. A stolen disk, virtual machine image or backup is then useless without access to the key store. Move an installation with `wrm -keystore-wrap`; nothing is encrypted again.
+- **Key rotation:** `wrm -rotate-encryption-key` replaces the key and encrypts every stored secret with the new one, completely or not at all. It works with and without a key store. The audit log stays verifiable.
+- **Backups:** protected backups carry the wrapped key, and a restore opens it with the key store.
+- **Help:** *Key store and encryption key* in English and Croatian, with ready-made policies.
+
+### Good to know
+
+- With a key store WRM does **not** start when the key store cannot be reached or refuses. A running WRM is not affected.
+- Never delete the key in the key store while WRM or a backup needs it.
+- A running WRM has the key in memory. A key store protects copies of the disk and backups, not a server that somebody already controls.
+
+### Upgrade
+
+Use WRM's update action or replace the executable/container with the matching [v14.52.0](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.52.0) download. See [UPGRADING](docs/UPGRADING.md): nothing changes until you set `WRM_KEYSTORE` or rotate the key. On the Enterprise level the Security page now shows a warning while the key is stored on the server.
+
+[Full changelog](CHANGELOG.md)
+
+## Included from v14.51.0 - Device trust: only managed devices may sign in
+
+#### Added
 
 - **Accept only these values:** an OpenID Connect provider can now require its authentication context instead of accepting any second factor. With Microsoft Entra, a Conditional Access policy on that context can demand a compliant device, so that only managed devices sign in to WRM. If you already list an authentication context to limit devices, **turn this option on**. Without it WRM also accepts a second factor in place of the context, when the provider reports one (Microsoft Entra v2.0 tokens normally do not).
 - **Security posture `device_trust`:** shows whether directory sign-in is limited this way or WRM is reachable only through its access proxy. A hint on Home and Business, a warning on Enterprise.
 - **Help:** *Device trust (managed devices only)* in English and Croatian, with the Microsoft Entra steps and the zero-trust proxy alternative.
 
-### Upgrade
+#### Upgrade
 
 Use WRM's update action or replace the executable/container with the matching [v14.51.0](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.51.0) download. See [UPGRADING](docs/UPGRADING.md): additive column `oidc_providers.require_context` (default 0), so existing providers accept the same sign-ins as before until you turn the option on.
 

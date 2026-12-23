@@ -22,6 +22,7 @@
     bk_estimate: 'At the current size about {s} will be stored at a time.',
     bk_key: 'Include the encryption key', bk_key_d: 'The key that decrypts the stored passwords and keys.',
     bk_key_off: 'Off: keep a copy of the key somewhere else. A restore needs both that key and the age private key.',
+    bk_key_off_ks: 'Off: the backup holds only the wrapped key. A restore needs the age private key and access to the key store. If the key in the key store is ever deleted, nobody can read the stored passwords in the backups.',
     bk_key_on: 'On: the age private key alone restores everything, so whoever gets it can read every stored password.',
     bk_save: 'Save and check the storage', bk_saving: 'Saving and checking the storage…', bk_saved: 'Saved', bk_check: 'Check the storage', bk_checking: 'Checking…', bk_run: 'Back up now', bk_started: 'The backup has started',
     bk_running: 'A backup is running…', bk_env: 'Set by {env}',
@@ -63,6 +64,7 @@
     bk_estimate: 'Uz trenutnu veličinu istovremeno će biti spremljeno oko {s}.',
     bk_key: 'Uključi ključ za šifriranje', bk_key_d: 'Ključ koji dešifrira spremljene lozinke i ključeve.',
     bk_key_off: 'Isključeno: kopiju tog ključa čuvaj na drugom mjestu. Za vraćanje trebaju i taj ključ i age privatni ključ.',
+    bk_key_off_ks: 'Isključeno: backup sadrži samo omotani ključ. Za vraćanje trebaju age privatni ključ i pristup spremištu ključeva. Ako se ključ u spremištu ikad obriše, spremljene lozinke iz backupa više nitko ne može pročitati.',
     bk_key_on: 'Uključeno: sam age privatni ključ vraća sve, pa onaj tko dođe do njega može pročitati svaku spremljenu lozinku.',
     bk_save: 'Spremi i provjeri storage', bk_saving: 'Spremam i provjeravam storage…', bk_saved: 'Spremljeno', bk_check: 'Provjeri storage', bk_checking: 'Provjeravam…', bk_run: 'Napravi backup sada', bk_started: 'Backup je pokrenut',
     bk_running: 'Backup je u tijeku…', bk_env: 'Postavlja {env}',
@@ -110,6 +112,8 @@
   const LABEL = {backup_enabled: 'bk_enabled', backup_storage_id: 'bk_storage', backup_prefix: 'bk_prefix', backup_recipients: 'bk_recipients',
     backup_interval_minutes: 'bk_interval', backup_lock_days: 'bk_lock', backup_include_key: 'bk_key'};
 
+  const keyNote = on => t(on ? 'bk_key_on' : view.key_store ? 'bk_key_off_ks' : 'bk_key_off');
+
   function checksHTML() {
     return view.checks.map(c => {
       const i = secCheckInfo(c);
@@ -142,7 +146,7 @@
         ${field('backup_interval_minutes', num('backup_interval_minutes'))}
         ${field('backup_lock_days', num('backup_lock_days'), view.estimate_bytes ? ' ' + esc(t('bk_estimate').replace('{s}', fmtBytes(view.estimate_bytes))) : '')}
       </div>
-      <label class="check-row"><input type="checkbox" id="backup-include-key" ${includeKey ? 'checked' : ''}${lock('backup_include_key')}><span><b>${esc(t('bk_key'))}</b><br>${esc(t('bk_key_d'))} <span id="bk-key-note">${esc(t(includeKey ? 'bk_key_on' : 'bk_key_off'))}</span></span></label>${envNote('backup_include_key')}
+      <label class="check-row"><input type="checkbox" id="backup-include-key" ${includeKey ? 'checked' : ''}${lock('backup_include_key')}><span><b>${esc(t('bk_key'))}</b><br>${esc(t('bk_key_d'))} <span id="bk-key-note">${esc(keyNote(includeKey))}</span></span></label>${envNote('backup_include_key')}
       <div class="bk-actions"><button type="submit" id="bk-save">${esc(t('bk_save'))}</button>
         <button type="button" class="btn-sec" data-bk="check" ${id === '0' ? 'disabled' : ''}>${esc(t('bk_check'))}</button></div>
     </form>`;
@@ -190,7 +194,7 @@
     page.addEventListener('click', onClick);
     document.getElementById('bk-form').addEventListener('submit', save);
     document.getElementById('backup-include-key').addEventListener('change', e => {
-      document.getElementById('bk-key-note').textContent = t(e.target.checked ? 'bk_key_on' : 'bk_key_off');
+      document.getElementById('bk-key-note').textContent = keyNote(e.target.checked);
     });
     watch();
   }

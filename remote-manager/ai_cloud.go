@@ -91,11 +91,13 @@ func sigV4Sign(r *http.Request, body []byte, accessKey, secretKey, sessionToken,
 		}
 	}
 	headers := map[string]string{"host": host, "x-amz-date": amzDate}
+	for name, vals := range r.Header { // AWS wants every x-amz-* header signed (X-Amz-Target)
+		if n := strings.ToLower(name); strings.HasPrefix(n, "x-amz-") {
+			headers[n] = strings.Join(vals, ",")
+		}
+	}
 	if ct := r.Header.Get("Content-Type"); ct != "" {
 		headers["content-type"] = ct
-	}
-	if sessionToken != "" {
-		headers["x-amz-security-token"] = sessionToken
 	}
 	var hk []string
 	for k := range headers {
