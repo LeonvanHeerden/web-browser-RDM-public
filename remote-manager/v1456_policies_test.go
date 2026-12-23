@@ -248,6 +248,38 @@ func TestV1456PoliciesServerSecret(t *testing.T) {
 	}
 }
 
+// ─── the security level ──────────────────────────────
+
+func TestV1456PoliciesLevel(t *testing.T) {
+	d := newV1454DB(t)
+	admin := polUser(t, "boss", true)
+	polSettings(t, map[string]string{"security_level": "enterprise", "password_min_length": "8", "link_share_max_days": "0"})
+	for _, k := range []string{"link_share_max_days", "password_min_length"} {
+		recordDeviation(nil, admin, k, "agreed")
+	}
+	level := func() (code int) {
+		code, _ = polDo(t, apiAdminSecurityHandler, admin, "POST", "/api/admin/security/level", `{"level":"business"}`)
+		return code
+	}
+	for name, broken := range map[string]func(f func()){
+		"unreadable": func(f func()) { polWhile(t, d, f, "FROM security_deviations") },
+		"short":      func(f func()) { polCut(t, d, "FROM security_deviations", f) },
+	} {
+		broken(func() {
+			if changed := enforceSecurityLevel(nil, 0, "start"); len(changed) > 0 {
+				t.Errorf("%s: changed %v", name, changed)
+			}
+			if code := level(); code != 503 || securityLevel() != "enterprise" {
+				t.Errorf("%s: %d, level %s", name, code, securityLevel())
+			}
+		})
+	}
+	changed := enforceSecurityLevel(nil, 0, "start")
+	if len(changed) == 0 || changed["password_min_length"] != "" || changed["link_share_max_days"] != "" {
+		t.Errorf("healthy: changed %v", changed)
+	}
+}
+
 // ─── AI ──────────────────────────────────────────────
 
 func TestV1456PoliciesAI(t *testing.T) {
