@@ -271,6 +271,15 @@ func closeWorkOf(node string) error {
 	return nil
 }
 
+// freeNode closes what a node that is gone had open, and its users get another home.
+func freeNode(name string) error {
+	if err := closeWorkOf(name); err != nil {
+		return err
+	}
+	_, err := db.Exec(`DELETE FROM cluster_homes WHERE node=?`, name)
+	return err
+}
+
 // tidy is done by the leader at every heartbeat: it frees the users of nodes that are gone and
 // closes what they had open.
 func (c *clusterState) tidy() {
@@ -284,12 +293,8 @@ func (c *clusterState) tidy() {
 	c.mu.RUnlock()
 	for _, n := range gone {
 		name := n.Name
-		if err := closeWorkOf(name); err != nil {
-			logLine("close the work of node %q: %v", name, err)
-			continue
-		}
-		if _, err := db.Exec(`DELETE FROM cluster_homes WHERE node=?`, name); err != nil {
-			logLine("free the users of node %q: %v", name, err)
+		if err := freeNode(name); err != nil {
+			logLine("take over from node %q: %v", name, err)
 			continue
 		}
 		c.mu.Lock()

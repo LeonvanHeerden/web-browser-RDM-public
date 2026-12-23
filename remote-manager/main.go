@@ -484,6 +484,8 @@ func newRouter() http.Handler {
 	mux.HandleFunc("/api/admin/ssh-ca/", apiAdminSSHCAHandler)
 	mux.HandleFunc("/api/admin/guacd", apiAdminGuacdHandler)
 	mux.HandleFunc("/api/admin/status", apiAdminStatusHandler)
+	mux.HandleFunc("/api/admin/nodes", apiAdminNodesHandler)
+	mux.HandleFunc("/api/admin/nodes/", apiAdminNodesHandler)
 	mux.HandleFunc("/api/admin/diagnostics", apiAdminDiagnosticsHandler)
 	mux.HandleFunc("/api/update", apiUpdateHandler)
 	mux.HandleFunc("/api/update/", apiUpdateHandler)

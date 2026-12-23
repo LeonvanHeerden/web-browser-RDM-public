@@ -152,6 +152,7 @@ var nodeCalls map[string]func(c *clusterState, from string, body []byte) (interf
 
 func init() {
 	nodeCalls = map[string]func(c *clusterState, from string, body []byte) (interface{}, error){
+		callLive:     nodeTellsLive,
 		callMessages: nodeTakeMessages,
 		callDo:       nodeTakeOrder,
 	}
