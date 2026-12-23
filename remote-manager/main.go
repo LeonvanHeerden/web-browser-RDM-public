@@ -40,7 +40,7 @@ import (
 var staticFiles embed.FS
 
 // AppVersion can be overridden at build time with -ldflags "-X main.AppVersion=..."
-var AppVersion = "v14.55.0"
+var AppVersion = "v14.56.0"
 
 const sessionCookieName = "wrm_session"
 
@@ -561,6 +561,7 @@ func main() {
 		os.Args = append(os.Args[:1], os.Args[2:]...)
 	}
 	flag.Parse()
+	doctorSub = doctorSub || flag.Arg(0) == "doctor" // wrm -env-file FILE doctor must not start a server
 	switch {
 	case *addonLint != "":
 		os.Exit(runAddonLint(*addonLint, *addonLintJSON, os.Stdout))
@@ -1987,6 +1988,8 @@ func jsonError(w http.ResponseWriter, msg string, code int) {
 	json.NewEncoder(w).Encode(map[string]string{"error": msg})
 }
 
+const databaseDownMessage = "The database is not reachable, try again"
+
 // publicDBError keeps raw SQLite errors (table and column names, internal codes) out of
 // API answers: they are logged, a unique-constraint conflict becomes 409 and a busy
 // database 503, everything else a plain 500 message.
@@ -2006,7 +2009,7 @@ func publicDBError(msg string, code int) (string, int) {
 		return "Database busy, try again", http.StatusServiceUnavailable
 	case strings.Contains(low, pgConnectionFailed):
 		log.Printf("database: %s", logged)
-		return "The database is not reachable, try again", http.StatusServiceUnavailable
+		return databaseDownMessage, http.StatusServiceUnavailable
 	case strings.Contains(low, "constraint failed") || strings.Contains(low, "sql logic error") ||
 		strings.Contains(low, "no such table") || strings.Contains(low, "no such column") || strings.Contains(low, "(sqlite_") || strings.Contains(low, "(sqlstate "):
 		log.Printf("database error: %s", logged)

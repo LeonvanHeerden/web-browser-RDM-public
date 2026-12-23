@@ -553,7 +553,7 @@ func jitProtects(userID int) (map[int]bool, error) {
 
 // Which connections open with a stored secret (conditions for jitLockedBy).
 const (
-	jitWhereCredential = `auth_method='CREDENTIAL' AND credential_id=?1 OR CASE WHEN json_valid(bmc) THEN CAST(json_extract(bmc, '$.credential_id') AS INTEGER) END = ?1`
+	jitWhereCredential = `auth_method='CREDENTIAL' AND credential_id=?1 OR CASE WHEN json_valid(bmc) THEN CAST(json_extract(bmc, '$.credential_id') AS INTEGER) END = ?1` // #nosec G101 -- a condition, no credential
 	jitWhereKey        = `auth_method='KEY_REF' AND key_id=?1 OR auth_method='CREDENTIAL' AND credential_id IN (SELECT id FROM credentials WHERE key_id=?1)`
 )
 

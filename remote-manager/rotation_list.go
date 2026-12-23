@@ -490,7 +490,8 @@ func rotationOwnSecrets() []rotationItem {
 
 // rotationSecretEnv reports variables of WRM that hold a secret, by their name.
 func rotationSecretEnv(name string) bool {
-	if name == "ENCRYPTION_KEY" || name == "DB_URL" {
+	switch name {
+	case "ENCRYPTION_KEY", "DB_URL", "DB_PASSWORD_FILE": // the database password, in the address or in a file
 		return true
 	}
 	if !strings.HasPrefix(name, "WRM_") && !(strings.HasPrefix(name, "AWS_") && keystoreSecretEnv(name)) || strings.HasSuffix(name, "_FILE") {

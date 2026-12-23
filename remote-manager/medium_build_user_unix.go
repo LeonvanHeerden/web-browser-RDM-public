@@ -78,7 +78,7 @@ func mdResolveBuildUser() (*mdBuildAccount, error) {
 // mdAccountCanRead reports whether the account may read path by its permission bits.
 // A missing path cannot be read.
 func mdAccountCanRead(acc *mdBuildAccount, p string) bool {
-	fi, err := os.Stat(p)
+	fi, err := os.Stat(p) // #nosec G703 -- WRM's own files and the ones its operator named
 	if err != nil {
 		return false
 	}

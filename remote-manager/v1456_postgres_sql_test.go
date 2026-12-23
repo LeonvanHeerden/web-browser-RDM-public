@@ -5,7 +5,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
-	"io/fs"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -20,12 +20,23 @@ var v1456SQLStart = regexp.MustCompile(`^\s*(SELECT\s|INSERT\s+(OR\s+\w+\s+)?INT
 func v1456SourceStatements(t *testing.T) (stmts map[string]string, dynamic int) {
 	t.Helper()
 	fset := token.NewFileSet()
-	pkgs, err := parser.ParseDir(fset, ".", func(fi fs.FileInfo) bool { return !strings.HasSuffix(fi.Name(), "_test.go") }, 0)
+	names, err := filepath.Glob("*.go")
 	if err != nil {
 		t.Fatal(err)
 	}
+	var files []*ast.File
+	for _, n := range names {
+		if strings.HasSuffix(n, "_test.go") {
+			continue
+		}
+		f, err := parser.ParseFile(fset, n, nil, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		files = append(files, f)
+	}
 	consts := map[string]ast.Expr{}
-	for _, f := range pkgs["main"].Files {
+	for _, f := range files {
 		for _, d := range f.Decls {
 			g, ok := d.(*ast.GenDecl)
 			if !ok || g.Tok != token.CONST && g.Tok != token.VAR {
@@ -74,7 +85,7 @@ func v1456SourceStatements(t *testing.T) (stmts map[string]string, dynamic int) 
 		return s
 	}
 	stmts = map[string]string{}
-	for _, f := range pkgs["main"].Files {
+	for _, f := range files {
 		ast.Inspect(f, func(n ast.Node) bool {
 			e, ok := n.(ast.Expr)
 			if !ok {
@@ -101,6 +112,28 @@ func v1456SourceStatements(t *testing.T) (stmts map[string]string, dynamic int) 
 		})
 	}
 	return stmts, dynamic
+}
+
+var v1456Subquery = regexp.MustCompile(`(?i)\b(FROM|JOIN)\s*\(\s*(SELECT|VALUES)\b`)
+
+func v1456NamelessSubquery(q string) string {
+	for _, at := range v1456Subquery.FindAllStringIndex(q, -1) {
+		depth := 0
+		for i := at[0]; i < len(q); i++ {
+			if q[i] == '(' {
+				depth++
+			} else if q[i] == ')' {
+				if depth--; depth == 0 {
+					rest := strings.TrimSpace(q[i+1:])
+					if word := regexp.MustCompile(`^\w*`).FindString(rest); word == "" || regexp.MustCompile(`(?i)^(WHERE|ORDER|GROUP|LIMIT|ON|JOIN|LEFT|UNION)$`).MatchString(word) {
+						return truncateStr(rest, 40)
+					}
+					break
+				}
+			}
+		}
+	}
+	return ""
 }
 
 // v1456OnlyInSQLite are the statements that only a SQLite file gets.
@@ -135,6 +168,10 @@ func TestV1456EveryStatementPrepares(t *testing.T) {
 				if strings.Contains(q, no) {
 					continue next
 				}
+			}
+			// PostgreSQL 14 and 15 want a name for each subquery in FROM.
+			if aliasless := v1456NamelessSubquery(q); aliasless != "" {
+				t.Errorf("%s: a subquery in FROM needs a name: …%s", at, aliasless)
 			}
 			list, err := translateSQL(q)
 			if err != nil {

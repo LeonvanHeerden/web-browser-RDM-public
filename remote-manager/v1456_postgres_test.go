@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"fmt"
 	"math"
 	"os"
 	"path/filepath"
@@ -379,7 +380,17 @@ func TestV1456DoctorAndPosture(t *testing.T) {
 	for _, c := range databasePosture(context.Background(), 1) {
 		by[c.ID] = c
 	}
-	if by["db_tls"].Value == "" || by["db_superuser"].Value != "superuser" || by["db_superuser"].Status != "bad" {
+	var super, more bool
+	if err := db.QueryRow(`SELECT rolsuper, rolcreatedb OR rolcreaterole FROM pg_roles WHERE rolname=current_user`).Scan(&super, &more); err != nil {
+		t.Fatal(err)
+	}
+	want := postureCheck{ID: "db_superuser", Kind: "check", Status: "ok", Value: "limited"}
+	if super {
+		want.Status, want.Value = "bad", "superuser"
+	} else if more {
+		want.Status, want.Value = "warn", "more"
+	}
+	if by["db_tls"].Value == "" || fmt.Sprint(by["db_superuser"]) != fmt.Sprint(want) {
 		t.Errorf("%+v", by)
 	}
 	if n := databaseSize(); n < 1000 {

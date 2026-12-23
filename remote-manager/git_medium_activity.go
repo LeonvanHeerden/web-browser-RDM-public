@@ -274,7 +274,7 @@ func mediumRecord(uid int, op, status string, ms int64, detail, errText, output 
 // The newest rows are kept per user, and the shared runtime's rows separately, so one
 // user's activity cannot push out everyone else's history.
 func mediumPruneActivity() {
-	db.Exec(`DELETE FROM medium_activity WHERE status != 'running' AND id IN (SELECT id FROM (SELECT id, ROW_NUMBER() OVER (PARTITION BY CASE WHEN shared = 1 THEN -1 ELSE user_id END ORDER BY id DESC) AS n FROM medium_activity) WHERE n > ?)`, mediumActivityKeep)
+	db.Exec(`DELETE FROM medium_activity WHERE status != 'running' AND id IN (SELECT id FROM (SELECT id, ROW_NUMBER() OVER (PARTITION BY CASE WHEN shared = 1 THEN -1 ELSE user_id END ORDER BY id DESC) AS n FROM medium_activity) AS ranked WHERE n > ?)`, mediumActivityKeep)
 }
 
 // mediumOutputVisible: may this user read the output of that row (policy medium_log_output)?

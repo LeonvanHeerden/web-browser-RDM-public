@@ -76,6 +76,7 @@ func tryInstanceLock(ctx context.Context, raw string) (*pgconn.PgConn, bool, err
 
 // lockInstance waits for the lock: during an update the old process may still be stopping.
 func lockInstance(raw string, wait time.Duration) (*pgconn.PgConn, error) {
+	told := false
 	for end := time.Now().Add(wait); ; {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		conn, ok, err := tryInstanceLock(ctx, raw)
@@ -85,6 +86,10 @@ func lockInstance(raw string, wait time.Duration) (*pgconn.PgConn, error) {
 		}
 		if time.Now().After(end) {
 			return nil, errors.New("another WRM server uses this database; stop it first")
+		}
+		if !told && wait > 10*time.Second {
+			log.Printf("Another WRM server uses this database; waiting up to %s until it has stopped", wait)
+			told = true
 		}
 		time.Sleep(time.Second)
 	}
@@ -152,26 +157,26 @@ func doctorPostgres() (doctorCheck, *sql.DB) {
 		d.Close()
 		return check("database", "warn", detail, "Start WRM once, or copy an existing database with wrm -migrate-to-postgres"), nil
 	}
-	if how := pgTransport(ctx, d); how == "plain" || how == "unchecked" {
+	if how := pgTransport(); how == "plain" || how == "unchecked" {
 		return check("database", "warn", detail+"; the connection is not encrypted with a checked certificate", "Use sslmode=verify-full in DB_URL and remove WRM_DB_INSECURE"), d
 	}
 	return check("database", "ok", detail, ""), d
 }
 
 // pgTransport tells how WRM reaches the database: verified, unchecked, plain or socket.
-func pgTransport(ctx context.Context, d dbHandle) string {
+// The answer comes from DB_URL, which has no fallback to a weaker connection, and not from the
+// server: behind a proxy that ends TLS, it would report the proxy's connection.
+func pgTransport() string {
 	c, err := pgConfig(databaseURL())
 	if err != nil {
 		return "unchecked"
 	}
-	if strings.HasPrefix(c.ConnConfig.Host, "/") {
+	switch cc := c.ConnConfig; {
+	case strings.HasPrefix(cc.Host, "/"):
 		return "socket"
-	}
-	var tls bool
-	if d.QueryRowContext(ctx, `SELECT COALESCE((SELECT ssl FROM pg_stat_ssl WHERE pid = pg_backend_pid()), false)`).Scan(&tls) != nil || !tls {
+	case cc.TLSConfig == nil:
 		return "plain"
-	}
-	if len(pgPlainHosts(c)) > 0 {
+	case len(pgPlainHosts(c)) > 0:
 		return "unchecked"
 	}
 	return "verified"
@@ -184,7 +189,7 @@ func databasePosture(ctx context.Context, li int) []postureCheck {
 	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	link := postureCheck{ID: "db_tls", Kind: "check", Status: "ok", Value: pgTransport(ctx, db)}
+	link := postureCheck{ID: "db_tls", Kind: "check", Status: "ok", Value: pgTransport()}
 	if link.Value == "plain" || link.Value == "unchecked" {
 		link.Status = "bad"
 	}

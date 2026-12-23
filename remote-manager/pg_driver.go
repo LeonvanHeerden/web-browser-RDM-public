@@ -808,6 +808,9 @@ func pgError(err error) error {
 		return err
 	}
 	var conn *pgconn.ConnectError
+	if strings.HasPrefix(err.Error(), pgConnectionFailed) {
+		return err
+	}
 	if errors.As(err, &conn) {
 		return fmt.Errorf("%s: %w", pgConnectionFailed, err)
 	}

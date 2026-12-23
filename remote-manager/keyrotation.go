@@ -786,6 +786,9 @@ func rotateEncryptionKeyCLI(out io.Writer) error {
 	if ferr != nil {
 		fmt.Fprintf(out, "NOTE: some files could not be converted now; WRM tries again when it starts: %v\n", ferr)
 	}
+	if databaseURL() != "" {
+		fmt.Fprintf(out, "NOTE: PostgreSQL keeps the values that were encrypted with the previous key in its files until VACUUM ran, in its write-ahead log and in backups.\n")
+	}
 	fmt.Fprintf(out, "Start WRM again, then make a new backup of the database and, apart from it, of the key.\n")
 	return nil
 }

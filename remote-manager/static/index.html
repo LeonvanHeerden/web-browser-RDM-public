@@ -5713,6 +5713,15 @@ Object.assign(LANGS.en, {
  "sp_encryption_key_fix_ks": "Use a key store: set WRM_KEYSTORE and run wrm -keystore-wrap (see the help article \"Key store and encryption key\"). Then remove the plain key from this server.",
  "sp_encryption_key_fix_weak": "Whoever copies the database can guess this key and read every stored secret. Stop WRM and run wrm -rotate-encryption-key: it creates a random key file and re-encrypts the stored secrets. Then remove ENCRYPTION_KEY from the environment.",
 "sp_encryption_key_fix_left": "Keep a copy of the plain key offline and remove it from this server; wrm doctor shows where it is.",
+ "db_down": "WRM cannot reach its database. Trying again…",
+ "sp_db_tls": "Connection to the PostgreSQL database",
+ "sp_db_tls_verified": "encrypted, certificate checked", "sp_db_tls_socket": "Unix socket on this server", "sp_db_tls_unchecked": "certificate not checked", "sp_db_tls_plain": "not encrypted",
+ "sp_db_tls_why": "Everything WRM stores passes over this connection. Without a checked certificate, somebody in between can read and change it.",
+ "sp_db_tls_fix": "Use sslmode=verify-full in DB_URL (with sslrootcert=FILE for a CA of your own) and remove WRM_DB_INSECURE.",
+ "sp_db_superuser": "Rights of WRM's database account",
+ "sp_db_superuser_limited": "its own database only", "sp_db_superuser_superuser": "superuser", "sp_db_superuser_more": "may create roles or databases", "sp_db_superuser_unknown": "not known",
+ "sp_db_superuser_why": "A superuser can read every database of the server, switch off the protection of the audit log and run programs there.",
+ "sp_db_superuser_fix": "Give WRM an account of its own that owns only WRM's database: CREATE ROLE wrm LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE (see docs/POSTGRESQL.md).",
  "sp_any_origin": "Requests from any website",
  "sp_any_origin_why": "WRM_ALLOW_ANY_ORIGIN=1 turns off the protection against requests from other websites.",
  "sp_any_origin_fix": "Remove WRM_ALLOW_ANY_ORIGIN and restart WRM.",
@@ -5869,6 +5878,15 @@ Object.assign(LANGS.hr, {
  "sp_encryption_key_fix_ks": "Koristi spremište ključeva: postavi WRM_KEYSTORE i pokreni wrm -keystore-wrap (vidi članak pomoći „Spremište ključeva i ključ za šifriranje”). Zatim ukloni otvoreni ključ s ovog servera.",
  "sp_encryption_key_fix_weak": "Tko kopira bazu može pogoditi ovaj ključ i pročitati sve spremljene tajne. Zaustavi WRM i pokreni wrm -rotate-encryption-key: izradit će datoteku s nasumičnim ključem i ponovno šifrirati spremljene tajne. Zatim ukloni ENCRYPTION_KEY iz okruženja.",
 "sp_encryption_key_fix_left": "Kopiju otvorenog ključa čuvaj izvan mreže i ukloni ga s ovog servera; wrm doctor pokazuje gdje je.",
+ "db_down": "WRM ne može doći do svoje baze. Pokušavam ponovno…",
+ "sp_db_tls": "Veza prema bazi PostgreSQL",
+ "sp_db_tls_verified": "šifrirana, certifikat provjeren", "sp_db_tls_socket": "Unix socket na ovom serveru", "sp_db_tls_unchecked": "certifikat se ne provjerava", "sp_db_tls_plain": "nije šifrirana",
+ "sp_db_tls_why": "Ovom vezom prolazi sve što WRM sprema. Bez provjerenog certifikata netko između može to čitati i mijenjati.",
+ "sp_db_tls_fix": "Koristi sslmode=verify-full u DB_URL (i sslrootcert=DATOTEKA za vlastiti CA) i ukloni WRM_DB_INSECURE.",
+ "sp_db_superuser": "Prava WRM-ova računa u bazi",
+ "sp_db_superuser_limited": "samo vlastita baza", "sp_db_superuser_superuser": "superuser", "sp_db_superuser_more": "smije stvarati uloge ili baze", "sp_db_superuser_unknown": "nije poznato",
+ "sp_db_superuser_why": "Superuser može čitati svaku bazu na serveru, isključiti zaštitu audita i ondje pokretati programe.",
+ "sp_db_superuser_fix": "Daj WRM-u vlastiti račun koji posjeduje samo WRM-ovu bazu: CREATE ROLE wrm LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE (vidi docs/POSTGRESQL.md).",
  "sp_any_origin": "Zahtjevi s bilo koje stranice",
  "sp_any_origin_why": "WRM_ALLOW_ANY_ORIGIN=1 isključuje zaštitu od zahtjeva s drugih web stranica.",
  "sp_any_origin_fix": "Ukloni WRM_ALLOW_ANY_ORIGIN i ponovno pokreni WRM.",
@@ -8705,6 +8723,11 @@ async function checkAuth() {
   try {
     const res = await fetch('/api/auth/me');
     if (res.ok) { onSignedIn(await res.json()); return; }
+    if (res.status === 503) { // the database is away for a moment; the sign-in is still valid
+      showToast('⚠ ' + t('db_down'), 'error');
+      setTimeout(() => { if (!currentUser) checkAuth(); }, 4000);
+      return;
+    }
   } catch(_) {}
   showAuthScreen();
 }
@@ -12158,6 +12181,7 @@ function secCheckInfo(c) {
     case 'sign_in_time': value = t('sp_sign_in_time_' + c.value).replace('{n}', c.count || 0); break;
     case 'device_trust': value = t('sp_device_trust_' + c.value).replace('{n}', c.count || 0); break;
     case 'encryption_key': value = t('sp_key_' + c.value); break;
+    case 'db_tls': case 'db_superuser': value = t('sp_' + c.id + '_' + c.value); break;
     case 'backup_missing': case 'backup_deletable': case 'backup_no_lock': case 'restore_test_stale': value = wrmBackups.checkValue(c); break;
     case 'file_storage': value = wrmFileStorage.checkValue(c); break;
     case 'update_signature': value = t('sp_keys').replace('{n}', c.count || 0); break;

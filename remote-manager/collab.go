@@ -127,7 +127,7 @@ func dropRoomIfEmpty(rm *room) {
 }
 
 func (rm *room) loadHistory() {
-	rows, err := db.Query(`SELECT id, ts, name, kind, text FROM (SELECT id, ts, name, kind, text FROM collab_messages WHERE share_id=? ORDER BY id DESC LIMIT 100) ORDER BY id`, rm.shareID)
+	rows, err := db.Query(`SELECT id, ts, name, kind, text FROM (SELECT id, ts, name, kind, text FROM collab_messages WHERE share_id=? ORDER BY id DESC LIMIT 100) AS last ORDER BY id`, rm.shareID)
 	if err != nil {
 		return
 	}

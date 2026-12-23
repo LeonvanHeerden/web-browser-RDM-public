@@ -28,6 +28,7 @@ import (
 
 var (
 	errUnauthenticated = errors.New("unauthenticated")
+	errSessionUnknown  = errors.New("the database could not be read") // nobody is signed out for this
 	errRestricted      = errors.New("restricted session")
 )
 
@@ -101,8 +102,10 @@ func lookupSession(r *http.Request) (*authSession, error) {
 	err = db.QueryRow(`SELECT a.id, a.user_id, COALESCE(a.restricted,''), a.expires_at, COALESCE(a.last_active_at,''), u.disabled, COALESCE(a.locked_at,'')
 		FROM auth_sessions a JOIN users u ON u.id=a.user_id WHERE a.token=?`, h).
 		Scan(&s.ID, &s.UserID, &s.Restricted, &expiresAt, &lastActive, &disabled, &s.LockedAt)
-	if err != nil {
+	if errors.Is(err, sql.ErrNoRows) {
 		return nil, errUnauthenticated
+	} else if err != nil {
+		return nil, errSessionUnknown
 	}
 	now := time.Now()
 	expired := false
@@ -841,8 +844,12 @@ func apiAuthLoginHandler(w http.ResponseWriter, r *http.Request) {
 	ip := clientIP(r)
 	username := strings.TrimSpace(payload.Username)
 	u, err := loadUser("username=?", username)
-	if err != nil {
+	if errors.Is(err, sql.ErrNoRows) {
 		u = nil
+	} else if err != nil { // not a wrong password, and no failed attempt
+		log.Printf("sign-in: %v", err)
+		jsonError(w, databaseDownMessage, http.StatusServiceUnavailable)
+		return
 	}
 	g, refused := startGuess(r, username, u)
 	if refused != "" {

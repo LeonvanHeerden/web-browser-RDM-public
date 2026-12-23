@@ -748,6 +748,11 @@ func authGate(next http.Handler) http.Handler {
 		p := r.URL.Path
 		if strings.HasPrefix(p, "/api/") || strings.HasPrefix(p, "/ws/") {
 			s, err := lookupSession(r)
+			if errors.Is(err, errSessionUnknown) && !accessHealthPath(p) {
+				// 401 would show the sign-in form in every browser because of a short outage
+				jsonError(w, databaseDownMessage, http.StatusServiceUnavailable)
+				return
+			}
 			if err != nil && !isPublicAPIPath(p) && !(shareCookieGatePath(p) && validShareCookieRequest(r)) {
 				jsonError(w, "Unauthorized", http.StatusUnauthorized)
 				return
