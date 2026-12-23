@@ -1600,7 +1600,13 @@ func apiAdminUserByIDHandler(w http.ResponseWriter, r *http.Request) {
 		}
 		if err := deleteUserCompletely(id); err != nil {
 			log.Printf("delete user %d: %v", id, err)
-			jsonError(w, "The account could not be deleted and is unchanged. Try again; if it stays, the server log names the reason.", 500)
+			msg := "The account could not be deleted and is unchanged."
+			if left, err := loadUser("id=?", id); err == nil && left.Disabled {
+				details["disabled"] = true
+				msg = "The account could not be deleted. It is now disabled and signed out, and its data is still there: enable it again if it should stay."
+			}
+			auditLog(r, adminID, "admin.user_delete_failed", target.Username, details)
+			jsonError(w, msg+" Try again; if it stays, the server log names the reason.", 500)
 			return
 		}
 		auditLog(r, adminID, "admin.user_deleted", target.Username, details)

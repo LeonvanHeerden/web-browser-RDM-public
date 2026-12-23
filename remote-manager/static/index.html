@@ -3305,6 +3305,7 @@ details.help summary { cursor: pointer; color: var(--accent); font-weight: 600; 
     <div class="field"><input type="text" id="sso-mfa-values" maxlength="300" spellcheck="false" placeholder="c1"></div>
     <div class="muted-text" style="margin:-4px 0 8px;" data-i18n="sso_f_mfa_device">With Microsoft Entra, enter an authentication context ID (for example c1). A Conditional Access policy on that context can require a compliant device; turn on the option below so that only sign-ins that passed it are accepted. See Help → Device trust.</div>
     <label class="check-row"><input type="checkbox" id="sso-context"> <span><b data-i18n="sso_f_context">Accept only these values</b> — <span data-i18n="sso_f_context_d">a second factor alone is not enough. Needed to limit WRM to managed devices.</span></span></label>
+    <label class="check-row"><input type="checkbox" id="sso-no-time"> <span><b data-i18n="sso_f_no_time">Accept a confirmation without a sign-in time</b> — <span data-i18n="sso_f_no_time_d">for a provider that does not send auth_time. WRM then cannot tell that the user signed in again just now, so whoever sits at an open browser can confirm sensitive actions. Better: turn the claim on at the provider and leave this off.</span></span></label>
     <label class="check-row"><input type="checkbox" id="sso-enabled"> <span><b data-i18n="sso_f_enabled">Enabled</b> — <span data-i18n="sso_f_enabled_d">shows the button on the sign-in page.</span></span></label>
     <details style="margin-top:10px;"><summary class="muted-text" style="cursor:pointer;" data-i18n="sso_preview">Preview: what would WRM do for these claims?</summary>
       <textarea id="sso-preview-claims" rows="4" spellcheck="false" style="width:100%;box-sizing:border-box;margin-top:6px;font-family:monospace;font-size:12px;" placeholder='{"roles": ["WRM.Admin"], "groups": ["…"]}'></textarea>
@@ -6137,7 +6138,11 @@ Object.assign(LANGS.en, {
  "sso_test_refresh_yes": "refresh token received",
  "sso_test_id": "Directory ID",
  "sso_test_overage": "This user is in too many groups for the token to list them (groups overage). Map Entra app roles instead of groups, or send only groups assigned to the application.",
-"sso_test_no_auth_time": "The token does not say when the user signed in (no auth_time claim). WRM then cannot confirm sensitive actions with this directory. Turn the claim on there (Microsoft Entra: App registrations → Token configuration → Add optional claim → ID → auth_time), or give the account a WRM password.",
+ "sso_test_no_auth_time": "The token does not say when the user signed in (no auth_time claim).",
+ "sso_test_time_accepted": "WRM accepts confirmations without it, because \"Accept a confirmation without a sign-in time\" is on for this provider: whoever sits at an open browser can confirm.",
+ "sso_test_time_refused": "WRM therefore refuses to confirm sensitive actions with this directory.",
+ "sso_test_time_not_needed": "The provider says when the user signed in, so you can turn off \"Accept a confirmation without a sign-in time\" for it.",
+ "sso_auth_time_how": "Turn the claim on at the provider (Microsoft Entra: App registrations → your application → Token configuration → Add optional claim → ID → auth_time), or give the account a WRM password.",
  "sso_test_claims": "What the provider sent",
  "sso_my_title": "Organisation accounts",
  "sso_connect": "Connect {p}",
@@ -6262,7 +6267,11 @@ Object.assign(LANGS.hr, {
  "sso_test_refresh_yes": "refresh token primljen",
  "sso_test_id": "ID u direktoriju",
  "sso_test_overage": "Korisnik je u previše grupa da bi ih token naveo (groups overage). Mapiraj Entra app role umjesto grupa ili šalji samo grupe dodijeljene aplikaciji.",
-"sso_test_no_auth_time": "Token ne navodi kad se korisnik prijavio (nema tvrdnje auth_time). WRM tada ne može potvrditi osjetljive radnje preko ovog imenika. Uključi tvrdnju u imeniku (Microsoft Entra: App registrations → Token configuration → Add optional claim → ID → auth_time) ili računu dodijeli WRM lozinku.",
+ "sso_test_no_auth_time": "Token ne navodi kad se korisnik prijavio (nema tvrdnje auth_time).",
+ "sso_test_time_accepted": "WRM prihvaća potvrde i bez nje jer je za ovog pružatelja uključeno \"Prihvati potvrdu bez vremena prijave\": potvrditi može svatko tko sjedi za otvorenim preglednikom.",
+ "sso_test_time_refused": "WRM zato odbija potvrdu osjetljivih radnji preko ovog direktorija.",
+ "sso_test_time_not_needed": "Pružatelj šalje vrijeme prijave, pa za njega možeš isključiti \"Prihvati potvrdu bez vremena prijave\".",
+ "sso_auth_time_how": "Uključi tvrdnju kod pružatelja (Microsoft Entra: App registrations → tvoja aplikacija → Token configuration → Add optional claim → ID → auth_time) ili računu dodijeli WRM lozinku.",
  "sso_test_claims": "Što je provider poslao",
  "sso_my_title": "Računi organizacije",
  "sso_connect": "Poveži: {p}",
@@ -7551,6 +7560,15 @@ Object.assign(LANGS.en, {
   sso_f_mfa_device: 'With Microsoft Entra, enter an authentication context ID (for example c1). A Conditional Access policy on that context can require a compliant device; turn on the option below so that only sign-ins that passed it are accepted. See Help → Device trust.',
   sso_f_context: 'Accept only these values',
   sso_f_context_d: 'a second factor alone is not enough. Needed to limit WRM to managed devices.',
+  sso_f_no_time: 'Accept a confirmation without a sign-in time',
+  sso_f_no_time_d: 'for a provider that does not send auth_time. WRM then cannot tell that the user signed in again just now, so whoever sits at an open browser can confirm sensitive actions. Better: turn the claim on at the provider and leave this off.',
+  sp_sign_in_time: 'Confirmation through directory sign-in',
+  sp_sign_in_time_sent: 'the providers say when the user signed in, and WRM insists on it',
+  sp_sign_in_time_missing: 'refused: {n} provider(s) do not say when the user signed in',
+  sp_sign_in_time_accepted: 'accepted without a sign-in time from {n} provider(s)',
+  sp_sign_in_time_unknown: 'not known yet whether {n} provider(s) say when the user signed in',
+  sp_sign_in_time_why: 'Before a sensitive action, users without a WRM password sign in to their directory again. Only the sign-in time in the token (the auth_time claim) proves that they did; without it, whoever sits at an open browser can confirm.',
+  sp_sign_in_time_fix: 'Turn on auth_time at the provider (Microsoft Entra: App registrations -> your application -> Token configuration -> Add optional claim -> ID -> auth_time), check it with Test sign-in, then turn off "Accept a confirmation without a sign-in time" in Admin -> Directory sign-in.',
   sp_device_trust: 'Device trust at directory sign-in',
   sp_device_trust_idp: 'every enabled provider must prove an authentication context',
   sp_device_trust_proxy: 'WRM is reachable only through its access proxy; check that the proxy tests devices',
@@ -7633,6 +7651,15 @@ Object.assign(LANGS.hr, {
   sso_f_mfa_device: 'Za Microsoft Entru upiši ID konteksta autentifikacije (npr. c1). Pravilo uvjetnog pristupa (Conditional Access) za taj kontekst može tražiti usklađen uređaj; uključi opciju ispod da WRM prihvati samo prijave koje su ga prošle. Vidi Pomoć → Povjerenje u uređaje.',
   sso_f_context: 'Prihvati samo ove vrijednosti',
   sso_f_context_d: 'sam drugi faktor nije dovoljan. Potrebno da se u WRM prijavljuju samo upravljani uređaji.',
+  sso_f_no_time: 'Prihvati potvrdu bez vremena prijave',
+  sso_f_no_time_d: 'za pružatelja koji ne šalje auth_time. WRM tada ne može znati da se korisnik upravo ponovno prijavio, pa osjetljive radnje može potvrditi svatko tko sjedi za otvorenim preglednikom. Bolje: uključi tvrdnju kod pružatelja i ostavi ovo isključeno.',
+  sp_sign_in_time: 'Potvrda prijavom preko direktorija',
+  sp_sign_in_time_sent: 'pružatelji šalju vrijeme prijave i WRM ga traži',
+  sp_sign_in_time_missing: 'odbija se: pružatelja koji ne šalju vrijeme prijave: {n}',
+  sp_sign_in_time_accepted: 'prihvaća se bez vremena prijave (pružatelja: {n})',
+  sp_sign_in_time_unknown: 'još se ne zna šalju li pružatelji vrijeme prijave (pružatelja: {n})',
+  sp_sign_in_time_why: 'Prije osjetljive radnje korisnici bez WRM lozinke ponovno se prijavljuju u svoj direktorij. Da su to doista učinili dokazuje samo vrijeme prijave u tokenu (tvrdnja auth_time); bez njega potvrditi može svatko tko sjedi za otvorenim preglednikom.',
+  sp_sign_in_time_fix: 'Uključi auth_time kod pružatelja (Microsoft Entra: App registrations -> tvoja aplikacija -> Token configuration -> Add optional claim -> ID -> auth_time), provjeri ga gumbom Probna prijava, zatim u Administracija -> Prijava preko direktorija isključi "Prihvati potvrdu bez vremena prijave".',
   sp_device_trust: 'Povjerenje u uređaje pri prijavi preko direktorija',
   sp_device_trust_idp: 'svaki uključeni pružatelj mora dokazati kontekst autentifikacije',
   sp_device_trust_proxy: 'WRM je dostupan samo kroz pristupni proxy; provjeri da on ispituje uređaje',
@@ -7912,12 +7939,14 @@ Object.assign(LANGS.hr, { ev_ssh_ca: 'SSH CA' });
 
 Object.assign(LANGS.en, {
   su_msg_secret: 'This sends a saved password or token to another address. Confirm that it is you, or go back and enter the secret again.',
+  su_msg_file: 'This writes a saved password into a file on the server, where everyone who can read the file sees it.',
   secret_moves: 'After a change of address WRM asks you to confirm.',
   hosts_only_for: 'only for connections of {u}',
   export_left_out: 'Without the secrets of {n} connection(s) that need approved access first: {names}',
 });
 Object.assign(LANGS.hr, {
   su_msg_secret: 'Ovo šalje spremljenu lozinku ili token na drugu adresu. Potvrdi da si to ti, ili se vrati i ponovno upiši tajnu.',
+  su_msg_file: 'Ovo upisuje spremljenu lozinku u datoteku na serveru, gdje je vidi svatko tko može čitati tu datoteku.',
   secret_moves: 'Nakon promjene adrese WRM traži potvrdu.',
   hosts_only_for: 'samo za veze korisnika {u}',
   export_left_out: 'Bez tajni veza koje prvo trebaju odobren pristup ({n}): {names}',
@@ -11075,7 +11104,7 @@ window.wrmStepUp = function (info) {
     if (_stepUp) _stepUp.resolve(false);
     _stepUp = {resolve, action: info.action || ''};
     const pw = info.password !== false, sso = info.sso || [];
-    document.getElementById('su-msg').textContent = (info.action === 'saved_secret_address' ? t('su_msg_secret') + ' ' : '') + t(pw ? 'su_msg' : 'su_msg_sso').replace('{m}', (currentUser && currentUser.step_up && currentUser.step_up.minutes) || 10);
+    document.getElementById('su-msg').textContent = ({saved_secret_address: t('su_msg_secret') + ' ', saved_secret_file: t('su_msg_file') + ' '}[info.action] || '') + t(pw ? 'su_msg' : 'su_msg_sso').replace('{m}', (currentUser && currentUser.step_up && currentUser.step_up.minutes) || 10);
     document.getElementById('su-code-wrap').style.display = info.totp && pw ? '' : 'none';
     document.getElementById('su-pw-wrap').style.display = pw ? '' : 'none';
     document.getElementById('su-submit').style.display = pw ? '' : 'none';
@@ -11467,6 +11496,7 @@ function ssoOpen(id) {
   document.getElementById('sso-mfa').checked = p ? p.require_mfa : false;
   document.getElementById('sso-mfa-values').value = p ? p.mfa_values : '';
   document.getElementById('sso-context').checked = p ? !!p.require_context : false;
+  document.getElementById('sso-no-time').checked = p ? !!p.accept_no_auth_time : false;
   document.getElementById('sso-enabled').checked = p ? p.enabled : false;
   document.getElementById('sso-check-out').innerHTML = '';
   document.getElementById('sso-preview-out').textContent = '';
@@ -11498,6 +11528,7 @@ async function ssoSave() {
   const v = i => document.getElementById(i).value.trim();
   const body = {name: v('sso-name'), issuer: v('sso-issuer'), client_id: v('sso-client-id'), redirect_uri: v('sso-redirect'), scopes: v('sso-scopes'),
     username_claim: v('sso-username-claim'), mfa_values: v('sso-mfa-values'), require_mfa: document.getElementById('sso-mfa').checked, require_context: document.getElementById('sso-context').checked,
+    accept_no_auth_time: document.getElementById('sso-no-time').checked,
     jit: document.getElementById('sso-jit').checked, enabled: document.getElementById('sso-enabled').checked, rules: ssoRulesOut()};
   const secret = document.getElementById('sso-secret').value;
   if (secret) body.client_secret = secret;
@@ -11553,7 +11584,8 @@ async function ssoTest(id) {
         <div class="kv"><div class="k">${esc(t('sso_test_id'))}</div><div class="v small mono" style="word-break:break-all;">${esc(r.subject || '')}</div></div>
       </div>
       ${r.groups_overage ? `<div class="hint-box warn">⚠ ${esc(t('sso_test_overage'))}</div>` : ''}
-      ${(r.claims || {}).auth_time ? '' : `<div class="hint-box warn">⚠ ${esc(t('sso_test_no_auth_time'))}</div>`}
+      ${r.auth_time_sent ? '' : `<div class="hint-box warn">⚠ ${esc(t('sso_test_no_auth_time') + ' ' + t(r.accept_no_auth_time ? 'sso_test_time_accepted' : 'sso_test_time_refused') + ' ' + t('sso_auth_time_how'))}</div>`}
+      ${r.auth_time_sent && r.accept_no_auth_time ? `<div class="hint-box warn">⚠ ${esc(t('sso_test_time_not_needed'))}</div>` : ''}
       <div class="adm-h">${esc(t('sso_test_claims'))}</div><pre class="sso-pre">${esc(JSON.stringify(r.claims || {}, null, 2))}</pre>`;
   }
   document.getElementById('modal-sso-test').classList.add('open');
@@ -12110,6 +12142,7 @@ function secCheckInfo(c) {
     case 'access_allowlist': value = c.status === 'ok' ? t('sp_access_allowlist_ok').replace('{n}', c.count || 0) : (c.value === 'empty' ? t('sp_access_allowlist_empty') : t('sp_access_allowlist_invalid')); break;
     case 'proxy_access': value = t('sp_proxy_access_' + c.value).replace('{n}', c.count || 0); break;
     case 'cf_access': value = t('sp_cf_access_' + c.value); break;
+    case 'sign_in_time': value = t('sp_sign_in_time_' + c.value).replace('{n}', c.count || 0); break;
     case 'device_trust': value = t('sp_device_trust_' + c.value).replace('{n}', c.count || 0); break;
     case 'encryption_key': value = t('sp_key_' + c.value); break;
     case 'backup_missing': case 'backup_deletable': case 'backup_no_lock': case 'restore_test_stale': value = wrmBackups.checkValue(c); break;
@@ -12123,7 +12156,7 @@ function secCheckInfo(c) {
     case 'jit_production': value = t('sp_jit_production_val').replace('{n}', c.count || 0); break;
     default: value = String(c.count || 0);
   }
-  let fix = open ? t('sp_' + c.id + '_fix') : '';
+  let fix = open || (c.id === 'sign_in_time' && c.status === 'info') ? t('sp_' + c.id + '_fix') : '';
   if (c.id === 'encryption_key' && c.value === 'keystore_plain_left') fix = t('sp_encryption_key_fix_left');
   else if (c.id === 'encryption_key' && c.value === 'weak') fix = t('sp_encryption_key_fix_weak');
   else if (open && c.id === 'encryption_key' && c.value !== 'next_to_database') fix = t('sp_encryption_key_fix_ks');

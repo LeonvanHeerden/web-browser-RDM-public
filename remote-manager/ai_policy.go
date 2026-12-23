@@ -731,8 +731,20 @@ func expandAll(pats []string, home string) []string {
 
 // userAllowed checks that the session's access is still given (live_access.go) and the user
 // against the policy of its transport.
-func (s *aiSession) userAllowed() (bool, string) {
-	if why, _ := s.access.refused(); why != "" {
+func (s *aiSession) userAllowed() (bool, string) { return s.allowedWith(s.access.refusedNow()) }
+
+// stillAllowed is the same question about a session that is only open: when WRM cannot check, it
+// stays and is asked again.
+func (s *aiSession) stillAllowed() (bool, string) {
+	why, err := s.access.refused()
+	if err != nil {
+		return true, ""
+	}
+	return s.allowedWith(why)
+}
+
+func (s *aiSession) allowedWith(why string) (bool, string) {
+	if why != "" {
 		return false, why
 	}
 	if s.Transport == "mcp" {

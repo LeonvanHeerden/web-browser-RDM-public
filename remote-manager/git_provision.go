@@ -1323,6 +1323,33 @@ func connTags(connID int) []string {
 	return parseTags(tags)
 }
 
+// confirmFills asks for the confirmation of every vault password this installation puts into a file.
+func (p *gitProvision) confirmFills(w http.ResponseWriter, r *http.Request, userID int) bool {
+	if p == nil {
+		return true
+	}
+	for _, svc := range p.Services {
+		if svc == nil {
+			continue
+		}
+		for _, f := range svc.Files {
+			for _, v := range f.Values {
+				if v.CredID == 0 || v.Part == "username" {
+					continue
+				}
+				if cr, err := loadCredential(v.CredID); err != nil || !credentialAccessible(cr, userID) {
+					jsonError(w, f.Path+": credential not found", 400)
+					return false
+				}
+				if !confirmSecretFile(w, r, userID, v.CredID) {
+					return false
+				}
+			}
+		}
+	}
+	return true
+}
+
 // createProvisionRun validates an install or transfer request, pins the targets and starts
 // the run (it never waits for a schedule: it is set up while the user watches).
 func createProvisionRun(r *http.Request, userID int, p gitRunParams) (int, int, error) {

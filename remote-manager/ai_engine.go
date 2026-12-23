@@ -948,7 +948,9 @@ func (s *aiSession) CallTool(ctx context.Context, call aiToolCall) aiToolResult 
 		return fail("The AI session has been stopped.")
 	}
 	if ok, why := s.userAllowed(); !ok {
-		s.Kill(0, why)
+		if still, _ := s.stillAllowed(); !still {
+			s.Kill(0, why)
+		}
 		return fail(why)
 	}
 	s.touch()
@@ -2209,7 +2211,7 @@ func aiJanitorTick(now time.Time) {
 				s.recheckMode()
 			}
 		}
-		if ok, why := s.userAllowed(); !ok {
+		if ok, why := s.stillAllowed(); !ok {
 			s.Kill(0, why)
 		}
 	}

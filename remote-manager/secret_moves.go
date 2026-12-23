@@ -81,6 +81,12 @@ func confirmVaultUse(w http.ResponseWriter, r *http.Request, was, is Connection)
 	return true
 }
 
+// confirmSecretFile is for a vault password that is written into a file on a server: whoever
+// reads the file sees it, so it needs the confirmation of showing it.
+func confirmSecretFile(w http.ResponseWriter, r *http.Request, userID, credID int) bool {
+	return jitRequireForCredential(w, r, userID, "secret", credID) && requireStepUp(w, r, "saved_secret_file")
+}
+
 func confirmLooseVault(w http.ResponseWriter, r *http.Request, userID, credID int) bool {
 	return jitRequireForCredential(w, r, userID, "secret", credID) && requireStepUp(w, r, "saved_secret_address")
 }

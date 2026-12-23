@@ -1820,6 +1820,9 @@ func apiGitDeploy(w http.ResponseWriter, r *http.Request, userID int, rest strin
 		if !decodeGitJSON(w, r, &p) {
 			return true
 		}
+		if !p.Provision.confirmFills(w, r, userID) {
+			return true
+		}
 		id, code, err := createGitRun(r, userID, p)
 		if err != nil {
 			jsonError(w, err.Error(), code)

@@ -17,6 +17,13 @@ admin: true
 3. Enter the issuer, client ID and secret; **Test connection** checks every step.
 4. **Rules** map a claim (`roles`, `groups`, `hd`…) to a WRM role and teams. Without rules only linked accounts may sign in.
 
+### Confirming sensitive actions
+Before a sensitive action (for example showing a saved password) a user without a WRM password signs in to the directory again. WRM accepts that only when the token says when the user signed in: the `auth_time` claim. *Test sign-in* shows whether your provider sends it.
+
+**Microsoft Entra ID sends it only when you turn it on:** in the Entra admin center open **App registrations → your application → Token configuration → Add optional claim → ID → auth_time → Add**. Then run *Test sign-in* again.
+
+If the provider cannot send the claim, turn on **Accept a confirmation without a sign-in time** for it. WRM then cannot tell whether the user signed in again, so whoever sits at an open browser can confirm. The switch is on for providers added before WRM 14.54, so that nobody is locked out: turn the claim on, check it, then turn the switch off. **Admin panel → Security** lists what is still open.
+
 ## LDAP / Active Directory
 **Add directory:** kind (Active Directory or other LDAP), `ldaps://` server (or `ldap://` with StartTLS), a service account that may read users and groups, the user and group base, and rules from groups to roles. *Test* signs in a user of your choice.
 

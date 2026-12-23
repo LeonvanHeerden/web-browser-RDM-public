@@ -1477,6 +1477,8 @@ func initDB() {
 		require_mfa INTEGER NOT NULL DEFAULT 0,
 		mfa_values TEXT NOT NULL DEFAULT '',
 		require_context INTEGER NOT NULL DEFAULT 0,
+		accept_no_auth_time INTEGER NOT NULL DEFAULT 0,
+		auth_time_seen TEXT NOT NULL DEFAULT '',
 		jit INTEGER NOT NULL DEFAULT 1,
 		rules TEXT NOT NULL DEFAULT '[]',
 		enabled INTEGER NOT NULL DEFAULT 0,
@@ -1484,6 +1486,7 @@ func initDB() {
 		updated_at TEXT NOT NULL DEFAULT '')`,
 		"id", "name", "issuer", "client_id", "client_secret", "scopes", "redirect_uri", "username_claim", "require_mfa", "mfa_values", "jit", "rules", "enabled", "created_at", "updated_at")
 	db.Exec(`ALTER TABLE oidc_providers ADD COLUMN require_context INTEGER NOT NULL DEFAULT 0`) // v14.51.0
+	initSignInTimeSchema()
 	ensureTable("user_identities", `CREATE TABLE IF NOT EXISTS user_identities (
 		id INTEGER PRIMARY KEY AUTOINCREMENT,
 		user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,

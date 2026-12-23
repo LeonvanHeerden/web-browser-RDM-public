@@ -578,7 +578,7 @@ func mcpShutdown(byID int, reason string, pred func(userID int) bool) int {
 // expired authorization codes, and deletes old AI connections.
 func mcpJanitorTick(now time.Time) {
 	for _, s := range aiActiveSessions(func(s *aiSession) bool { return s.Transport == "mcp" }) {
-		if ok, why := s.userAllowed(); !ok {
+		if ok, why := s.stillAllowed(); !ok {
 			s.Kill(0, why)
 		}
 	}

@@ -3,7 +3,9 @@ package main
 import (
 	"fmt"
 	"net"
+	"net/url"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 )
@@ -235,5 +237,222 @@ func TestV1454ReviewStatusCheckKeepsHostList(t *testing.T) {
 	// a caller that does not say which jump hosts is refused
 	if _, err := proxyOf(Connection{UserID: mate.userID, ProxyID: &p.ID, Name: "x"}, true); err == nil {
 		t.Error("proxy behind an unknown jump host")
+	}
+}
+
+// A provider that does not send auth_time: a new one is refused, one from before the update is
+// accepted until the administrator turns the switch off. Test sign-in and the security check
+// say which it is. A sign-in time that is there always counts.
+func TestV1454ReviewDirectoryWithoutSignInTime(t *testing.T) {
+	keepDeviceTrustState(t)
+	d := newV1454Directory(t, "ra54-idp")
+	admin := newTestUser(t, d.srv, "ra54-idp-boss", true)
+	set := func(on bool) {
+		t.Helper()
+		if code := admin.jsonDo("PUT", "/api/admin/oidc/"+strconv.Itoa(d.pid), map[string]interface{}{"accept_no_auth_time": on}, nil); code != 200 {
+			t.Fatalf("switch: %d", code)
+		}
+	}
+	confirms := func(at interface{}) bool {
+		t.Helper()
+		db.Exec(`UPDATE auth_sessions SET step_up_at='2000-01-01T00:00:00Z' WHERE user_id=?`, d.user.userID)
+		ok := d.confirm(at)["ok"] == true
+		if fresh := v1454StepUpAge(t, d.user.userID) < time.Minute; fresh != ok {
+			t.Fatalf("answer %v, session confirmed %v", ok, fresh)
+		}
+		return ok
+	}
+	posture := func() string {
+		c, shown := signInTimeCheck(levelIndex("business"))
+		if !shown {
+			t.Fatal("the security check is not shown")
+		}
+		return c.Value + " " + c.Status
+	}
+	now := time.Now().Unix()
+
+	if got := posture(); got != "unknown info" {
+		t.Errorf("new provider: %s", got)
+	}
+	if confirms(nil) || posture() != "missing warn" {
+		t.Errorf("a new provider without auth_time: %s", posture())
+	}
+	set(true)
+	if !confirms(nil) || posture() != "accepted warn" {
+		t.Errorf("switch on: %s", posture())
+	}
+	var detail string
+	db.QueryRow(`SELECT details FROM audit_log WHERE user_id=? AND action='auth.step_up' ORDER BY id DESC LIMIT 1`, d.user.userID).Scan(&detail)
+	if !strings.Contains(detail, "not sent by the provider") {
+		t.Errorf("audit: %s", detail)
+	}
+	if confirms(time.Now().Add(-time.Hour).Unix()) || confirms("just now") || confirms(0) {
+		t.Error("an old or unreadable sign-in time is accepted")
+	}
+	set(false)
+	if !confirms(now) || posture() != "sent ok" {
+		t.Errorf("a provider that sends auth_time: %s", posture())
+	}
+	if confirms(nil) {
+		t.Error("switch off again: accepted")
+	}
+
+	// Another application at the provider: what was seen before says nothing about it.
+	if code := admin.jsonDo("PUT", "/api/admin/oidc/"+strconv.Itoa(d.pid), map[string]interface{}{"client_id": "wrm-other"}, nil); code != 200 || posture() != "unknown info" {
+		t.Errorf("after a change of the application: %s", posture())
+	}
+}
+
+// Test sign-in says whether the claim came and whether WRM accepts a confirmation without it.
+func TestV1454ReviewTestSignInTellsSignInTime(t *testing.T) {
+	d := newV1454Directory(t, "ra54-tst")
+	admin := newTestUser(t, d.srv, "ra54-tst-boss", true)
+	for _, on := range []bool{false, true} {
+		db.Exec(`UPDATE oidc_providers SET accept_no_auth_time=? WHERE id=?`, boolToInt(on), d.pid)
+		for _, at := range []interface{}{nil, time.Now().Unix()} {
+			b := newBrowser(t, d.srv, d.f)
+			b.setSession(admin)
+			var st, res map[string]interface{}
+			if code := b.jsonDo("POST", "/api/auth/oidc/start", map[string]interface{}{"provider": d.pid, "mode": "test"}, &st); code != 200 {
+				t.Fatalf("start: %d %v", code, st)
+			}
+			d.f.next(d.claims(at))
+			b.get(st["url"].(string))
+			b.jsonDo("GET", "/api/auth/oidc/result?state="+url.QueryEscape(st["state"].(string)), nil, &res)
+			if res["auth_time_sent"] != (at != nil) || res["accept_no_auth_time"] != on {
+				t.Errorf("switch %v, claim %v: %v", on, at, res)
+			}
+		}
+	}
+}
+
+// Providers that are there when the column is added keep working without auth_time.
+func TestV1454ReviewSignInTimeMigration(t *testing.T) {
+	newTestServer(t)
+	keepDeviceTrustState(t)
+	t.Cleanup(func() { // as in a new database
+		db.Exec(`ALTER TABLE oidc_providers DROP COLUMN accept_no_auth_time`)
+		db.Exec(`ALTER TABLE oidc_providers ADD COLUMN accept_no_auth_time INTEGER NOT NULL DEFAULT 0`)
+	})
+	for _, col := range []string{"accept_no_auth_time", "auth_time_seen"} {
+		if _, err := db.Exec(`ALTER TABLE oidc_providers DROP COLUMN ` + col); err != nil {
+			t.Fatal(err)
+		}
+	}
+	id := deviceTrustProvider(t, "ra54-old", false, "", true)
+	for i := 0; i < 2; i++ { // every start runs it
+		initSignInTimeSchema()
+		if p, err := loadOIDCProvider(id); err != nil || p.AcceptNoAuthTime != (i == 0) {
+			t.Fatalf("start %d: %+v %v", i, p, err)
+		}
+		db.Exec(`UPDATE oidc_providers SET accept_no_auth_time=0`) // the administrator turned it off
+	}
+}
+
+// An installation from Git may write a vault password into a file on the server, where it can
+// be read: that needs the confirmation of showing it. A user name or a typed value does not.
+func TestV1454ReviewProvisionPasswordFile(t *testing.T) {
+	j := newJ54(t, "ra54-git")
+	keepRoleSettings(t)
+	setSetting("require_step_up", "1")
+	was := getSetting("git_install")
+	setSetting("git_install", "all")
+	t.Cleanup(func() { setSetting("git_install", was) })
+	u, other := j.user, j.admin
+	var cr, foreign credential
+	u.jsonDo("POST", "/api/credentials", map[string]interface{}{"name": "ra54 db", "username": "demo", "password": "ra54-secret"}, &cr)
+	other.jsonDo("POST", "/api/credentials", map[string]interface{}{"name": "ra54 db b", "username": "demo", "password": "ra54-other"}, &foreign)
+	conn := u.addConnection("ra54 git target", "10.68.1.1:22")
+	ask := func(value map[string]interface{}) (int, map[string]interface{}) {
+		var out map[string]interface{}
+		code := u.jsonDo("POST", "/api/git/runs", map[string]interface{}{"kind": "install", "provision": map[string]interface{}{"conn_id": conn, "services": []interface{}{
+			map[string]interface{}{"app": "demo-api", "path": "/opt/demo-api", "files": []interface{}{
+				map[string]interface{}{"path": ".env", "mode": "template", "template": ".env.example", "values": map[string]interface{}{"line:2": value}}}}}}}, &out)
+		return code, out
+	}
+	ra54Unconfirmed(u)
+	if code, out := ask(map[string]interface{}{"cred_id": cr.ID}); code != 403 || out["step_up"] != true || out["action"] != "saved_secret_file" {
+		t.Errorf("vault password without a confirmation: %d %v", code, out)
+	}
+	for what, v := range map[string]map[string]interface{}{"user name": {"cred_id": cr.ID, "part": "username"}, "typed": {"value": "x"}} {
+		if code, out := ask(v); code != 400 || out["step_up"] != nil { // past the question: there is no such service here
+			t.Errorf("%s: %d %v", what, code, out)
+		}
+	}
+	if code, out := ask(map[string]interface{}{"cred_id": foreign.ID}); code != 400 || out["step_up"] != nil {
+		t.Errorf("somebody else's credential: %d %v", code, out)
+	}
+	db.Exec(`UPDATE auth_sessions SET step_up_at=? WHERE user_id=?`, nowRFC(), u.userID)
+	if code, out := ask(map[string]interface{}{"cred_id": cr.ID}); code != 400 {
+		t.Errorf("confirmed: %d %v", code, out)
+	}
+
+	// Whoever needs access to see the password needs it here too, before anything runs.
+	bound := u.addConnection("ra54 git bound", "10.68.1.2:22")
+	db.Exec(`UPDATE connections SET auth_method='CREDENTIAL', credential_id=? WHERE id=?`, cr.ID, bound)
+	j.rule("connection", strconv.Itoa(bound), nil)
+	if code, out := ask(map[string]interface{}{"cred_id": cr.ID}); code != 403 || !strings.Contains(fmt.Sprint(out["error"]), "Just-in-time access is required") {
+		t.Errorf("password of a protected server: %d %v", code, out)
+	}
+}
+
+// A failed deletion says what is left: an account that is disabled and signed out.
+func TestV1454ReviewFailedDeletionSaysSo(t *testing.T) {
+	srv := newTestServer(t)
+	admin := newTestUser(t, srv, "ra54-del-boss", true)
+	u := newTestUser(t, srv, "ra54-del", false)
+	block := func(event string) func() {
+		t.Helper()
+		if _, err := db.Exec(`CREATE TRIGGER ra54_block BEFORE ` + event + ` ON users WHEN OLD.id=` + strconv.Itoa(u.userID) + ` BEGIN SELECT RAISE(ABORT, 'blocked by the test'); END`); err != nil {
+			t.Fatal(err)
+		}
+		return func() { db.Exec(`DROP TRIGGER ra54_block`) }
+	}
+	remove := func() (int, string) {
+		var out map[string]interface{}
+		code := admin.jsonDo("DELETE", "/api/admin/users/"+strconv.Itoa(u.userID), nil, &out)
+		return code, fmt.Sprint(out["error"])
+	}
+	free := block("UPDATE OF disabled")
+	code, msg := remove()
+	free()
+	if row, _ := loadUser("id=?", u.userID); code != 500 || !strings.Contains(msg, "is unchanged") || row.Disabled {
+		t.Errorf("nothing done: %d %q", code, msg)
+	}
+	free = block("DELETE")
+	code, msg = remove()
+	free()
+	if row, _ := loadUser("id=?", u.userID); code != 500 || !row.Disabled || strings.Contains(msg, "unchanged") || !strings.Contains(msg, "is now disabled and signed out") {
+		t.Errorf("disabled, not deleted: %d %q", code, msg)
+	}
+	if code, _ = remove(); code != 200 {
+		t.Errorf("once more: %d", code)
+	}
+}
+
+// When WRM cannot check the access of an AI session, the next tool call is refused. The session
+// itself stays and is asked again.
+func TestV1454ReviewAICallNeedsACheck(t *testing.T) {
+	keepRoleSettings(t)
+	setSetting("ai_assistant", "all")
+	srv := newTestServer(t)
+	u := newTestUser(t, srv, "ra54-ai", false)
+	s := &aiSession{UserID: u.userID, access: ownLive(u.userID, u.addConnection("ra54 ai", "10.68.2.1:22"))}
+	if ok, why := s.userAllowed(); !ok {
+		t.Fatalf("before: %s", why)
+	}
+	if _, err := db.Exec(`ALTER TABLE users RENAME TO ra54_hidden`); err != nil {
+		t.Fatal(err)
+	}
+	ok, why := s.userAllowed()
+	still, whyStill := s.stillAllowed()
+	if _, err := db.Exec(`ALTER TABLE ra54_hidden RENAME TO users`); err != nil {
+		t.Fatal(err)
+	}
+	if ok || !strings.Contains(why, "could not check") {
+		t.Errorf("a call that cannot be checked: %v %q", ok, why)
+	}
+	if !still {
+		t.Errorf("the open session: %q", whyStill)
 	}
 }

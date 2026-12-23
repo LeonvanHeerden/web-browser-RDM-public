@@ -255,6 +255,9 @@ func securityPosture(r *http.Request) map[string]interface{} {
 		checks = append(checks, postureCheck{ID: "trusted_proxies", Kind: "check", Status: st, Count: len(trustedProxyNets)})
 	}
 
+	if c, ok := signInTimeCheck(li); ok {
+		checks = append(checks, c)
+	}
 	// Device trust through the identity provider (plan A4): see deviceTrustCheck.
 	if c, ok := deviceTrustCheck(li); ok {
 		checks = append(checks, c)
@@ -329,6 +332,33 @@ func encryptionKeyPosture(li int) postureCheck {
 		c.Status = map[bool]string{true: "warn", false: "info"}[li > 0]
 	}
 	return c
+}
+
+// signInTimeCheck reports whether a confirmation through the directory proves a new sign-in: the
+// provider sends auth_time and WRM insists on it. Count is the number of providers the value is about.
+func signInTimeCheck(li int) (postureCheck, bool) {
+	enabled := oidcProviders(true)
+	missing, accepted, unknown := 0, 0, 0
+	for _, p := range enabled {
+		switch {
+		case p.AcceptNoAuthTime:
+			accepted++
+		case p.AuthTimeSeen == "no":
+			missing++
+		case p.AuthTimeSeen == "":
+			unknown++
+		}
+	}
+	c := postureCheck{ID: "sign_in_time", Kind: "check", Status: "ok", Value: "sent"}
+	switch {
+	case missing > 0: // confirmations are refused
+		c.Value, c.Count, c.Status = "missing", missing, "warn"
+	case accepted > 0:
+		c.Value, c.Count, c.Status = "accepted", accepted, map[bool]string{true: "warn", false: "info"}[li > 0]
+	case unknown > 0:
+		c.Value, c.Count, c.Status = "unknown", unknown, "info"
+	}
+	return c, len(enabled) > 0
 }
 
 // deviceTrustCheck reports whether directory sign-in can limit WRM to managed devices.
