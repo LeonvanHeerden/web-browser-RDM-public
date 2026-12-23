@@ -65,7 +65,7 @@ func mrFile(t *testing.T, master string) string {
 
 func connByName(t *testing.T, userID int, name string) Connection {
 	t.Helper()
-	for _, c := range must(loadUserConnections(userID)) {
+	for _, c := range must(readUserConnections(userID)) {
 		if c.Name == name {
 			return c
 		}

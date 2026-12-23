@@ -1911,7 +1911,7 @@ func ensureTable(name, create string, cols ...string) {
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil { // a short list would set the table aside
-		log.Fatalf("Cannot read the columns of table %s: %v", name, err)
+		log.Fatalf("Schema check %s: %v", name, err)
 	}
 	for _, c := range cols {
 		if !have[c] {
@@ -2180,18 +2180,19 @@ func isWeb(c Connection) bool {
 	return p == "HTTP" || p == "HTTPS"
 }
 
-func loadUserConnections(userID int) ([]Connection, error) {
+func readUserConnections(userID int) ([]Connection, error) {
+	// Before the rows: a large list holds a database connection while it is read (pg_driver.go).
+	defaults, err := folderDefaultsOf(userID)
+	if err != nil {
+		return nil, err
+	}
+	labels := visualLabelsFor("connection")
 	rows, err := db.Query(`SELECT id,name,protocol,host,username,auth_method,password,private_key,key_path,folder_id,jump_conn_id,web_path,key_id,credential_id,COALESCE(tags,''),proxy_id FROM connections WHERE user_id=? ORDER BY name COLLATE NOCASE, name, id`, userID)
 	conns := []Connection{}
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	defaults, err := folderDefaultsOf(userID)
-	if err != nil {
-		return nil, err
-	}
-	labels := visualLabelsFor("connection")
 	for rows.Next() {
 		var c Connection
 		var tags string
@@ -2217,7 +2218,7 @@ func apiConnectionsHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	switch r.Method {
 	case http.MethodGet:
-		conns, err := loadUserConnections(userID)
+		conns, err := readUserConnections(userID)
 		if err != nil {
 			databaseDown(w, "list the connections", err)
 			return
@@ -3124,7 +3125,7 @@ func apiExportHandler(w http.ResponseWriter, r *http.Request) {
 		// The default proxy is referenced by name; the jump host by the exported connection id.
 		folders[i].ProxyRef, folders[i].ProxyID, folders[i].JumpName, folders[i].ProxyName = folders[i].ProxyName, nil, "", ""
 	}
-	all, err := loadUserConnections(userID)
+	all, err := readUserConnections(userID)
 	if err != nil {
 		databaseDown(w, "export the connections", err)
 		return

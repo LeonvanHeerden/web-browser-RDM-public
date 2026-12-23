@@ -146,7 +146,7 @@ func folderReroutes(userID, folderID int, jump, proxy bool) bool {
 	if errors.Is(err, sql.ErrNoRows) || err == nil && !(jump && j == nil || proxy && p == nil) {
 		return false
 	}
-	conns, cerr := loadUserConnections(userID)
+	conns, cerr := readUserConnections(userID)
 	if err != nil || cerr != nil {
 		return true // not known: then it needs the confirmation
 	}
@@ -227,7 +227,7 @@ func passwordsBehind(userID int, ids ...int) bool {
 			tunnel[proxy] = conn
 			return err
 		}, userID)
-	all, cerr := loadUserConnections(userID)
+	all, cerr := readUserConnections(userID)
 	if err != nil || cerr != nil {
 		return true // not known: then it needs the confirmation
 	}
@@ -289,7 +289,7 @@ func proxyPasswordMoves(cur proxyDef, in proxyInput) bool {
 	if intPtrEq(in.CredentialID, cur.CredentialID) && looseVaultPassword(Connection{}, proxyVaultLogin(cur.OwnerID, in)) {
 		return true
 	}
-	conns, err := loadUserConnections(cur.OwnerID)
+	conns, err := readUserConnections(cur.OwnerID)
 	if err != nil {
 		return true // not known: then it needs the confirmation
 	}

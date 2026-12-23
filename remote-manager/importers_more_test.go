@@ -117,7 +117,7 @@ func TestImportMoreFormats(t *testing.T) {
 		if strings.Contains(string(jsonMarshal(raw)), "secret1") {
 			t.Fatal("preview leaks a password")
 		}
-		if n := len(must(loadUserConnections(u.userID))); n != 0 || len(loadFolders(u.userID)) != 0 {
+		if n := len(must(readUserConnections(u.userID))); n != 0 || len(loadFolders(u.userID)) != 0 {
 			t.Fatalf("preview wrote %d connections", n)
 		}
 		code, res, _ = autoImport(t, u, "confCons.xml", mrFile(t, "mR3m"), map[string]interface{}{"folder": "From mRemoteNG"})

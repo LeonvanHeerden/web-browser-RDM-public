@@ -275,7 +275,7 @@ func (im *importer) reroutesPasswords() bool {
 
 // commit creates the connections, links jump hosts by name and adds the tunnels.
 func (im *importer) commit() error {
-	conns, err := loadUserConnections(im.userID)
+	conns, err := readUserConnections(im.userID)
 	if err != nil {
 		return err
 	}

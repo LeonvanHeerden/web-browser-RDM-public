@@ -218,7 +218,7 @@ func apiMonitoringHandler(w http.ResponseWriter, r *http.Request) {
 		if !requireMethod(w, r, http.MethodGet) {
 			return
 		}
-		conns, err := loadUserConnections(uid)
+		conns, err := readUserConnections(uid)
 		if err != nil {
 			databaseDown(w, "list the connections", err)
 			return

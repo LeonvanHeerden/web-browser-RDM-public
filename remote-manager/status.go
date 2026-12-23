@@ -526,7 +526,7 @@ func apiStatusHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	switch {
 	case r.URL.Path == "/api/status" && r.Method == http.MethodGet:
-		conns, err := loadUserConnections(userID)
+		conns, err := readUserConnections(userID)
 		if err != nil {
 			databaseDown(w, "list the connections", err)
 			return

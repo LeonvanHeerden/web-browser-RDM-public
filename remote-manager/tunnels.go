@@ -1234,7 +1234,7 @@ func (m *tunnelManager) runsWhere(match func(*tunnelRun) bool) []tunnelView {
 // followed by temporary tunnels (web interfaces).
 func tunnelsForUser(userID int) []tunnelView {
 	names := map[int]Connection{}
-	conns, err := loadUserConnections(userID)
+	conns, err := readUserConnections(userID)
 	if err != nil {
 		log.Printf("tunnels: %v", err)
 	}
