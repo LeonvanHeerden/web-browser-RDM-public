@@ -350,7 +350,7 @@ func TestV1454JitFailsClosed(t *testing.T) {
 			}
 		}()
 	}
-	if _, err := jitAllows(j.user.userID, 1<<40, "terminal"); err == nil {
+	if _, err := jitAllows(j.user.userID, 1<<30, "terminal"); err == nil {
 		t.Error("an unknown connection was allowed")
 	}
 }

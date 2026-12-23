@@ -1,19 +1,38 @@
-## Web Remote Manager PRO v14.56.0 - an optional PostgreSQL database
+## Web Remote Manager PRO v14.57.0 - several WRM servers
 
 ### Added
+
+- **Several WRM servers, if you need them:** two or more WRM nodes share one PostgreSQL database behind a load balancer. When one stops or fails, its users stay signed in and go on at another one. One server stays the default and the right choice for most installations.
+- **Admin panel → Nodes** shows which nodes run, which one leads and what runs on each. The overview lists the sessions of all nodes and ends them wherever they run.
+- **The same rules on every node:** lockdown, sign-outs, withdrawn rights and failed sign-ins hold everywhere, and an order for a node that does not answer is repeated until it arrives.
+
+### Changed
+
+- When WRM stops for an update, open terminals and rooms connect again by themselves as soon as it is back.
+- Notifications are not sent twice after a database outage, and Medium jobs of a disabled user stop within 30 seconds.
+
+### Upgrade
+
+Use WRM's update action or replace the executable/container with the matching [v14.57.0](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.57.0) download. Nothing changes until you set `WRM_NODE`. See [UPGRADING](docs/UPGRADING.md) and [Several WRM servers](docs/NODES.md).
+
+[Full changelog](CHANGELOG.md)
+
+## Included from v14.56.0 - an optional PostgreSQL database
+
+#### Added
 
 - **PostgreSQL, if you want it:** WRM can keep its data in a PostgreSQL database (14 or newer) instead of its SQLite file, for example a managed one with point-in-time recovery. SQLite stays the default and the right choice for most installations.
 - **Moving is one command:** `wrm -migrate-to-postgres` copies everything, compares every table and the audit log, and leaves the old file as it was. `wrm -export-db` brings the data back into a file.
 - **Safe by default:** WRM connects only over TLS with a checked certificate, and the Security page warns when the connection or the rights of its database account are weaker than they should be.
 - **Protected backups work the same** with both databases.
 
-### Changed
+#### Changed
 
 - A database that does not answer for a moment no longer signs people out. The page says that WRM is trying again.
 - While the database is away, WRM keeps what runs, opens nothing that it could not check or record, and stores the missed audit entries afterwards. This also helps with SQLite, for example when a disk is full.
 - If taking away access could not be stored, WRM now says so, and you can repeat it. Open sessions end either way.
 
-### Upgrade
+#### Upgrade
 
 Use WRM's update action or replace the executable/container with the matching [v14.56.0](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.56.0) download. Nothing changes until you set `DB_URL`. See [UPGRADING](docs/UPGRADING.md) and [WRM on PostgreSQL](docs/POSTGRESQL.md).
 

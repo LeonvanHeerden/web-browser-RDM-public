@@ -13,12 +13,16 @@
 
 Manage **SSH terminals, SFTP / FTP / FTPS files and RDP / VNC desktops**, Git service comparison and deployment, jump hosts, proxies, tunnels, BMC and serial consoles, keys and credentials, inventory imports, server-to-server transfers, notifications and collaboration with voice. AI tools can inspect logs and services, diagnose problems, run permitted commands and propose file changes with read-only, approval or limited automatic modes. WRM also provides sharing roles, 2FA, audit logs and session recordings. Run WRM as one self-hosted binary, a Docker container or a Linux AppImage.
 
-**Current version: v14.56.0** · [Download](https://github.com/vedranius/web-browser-RDM-public/releases/latest) · [Release notes](RELEASE_NOTES.md) · [Changelog](CHANGELOG.md) · [Wiki](https://github.com/vedranius/web-browser-RDM-public/wiki) · [Security](SECURITY.md) · [Architecture](ARCHITECTURE.md) · [For organisations](docs/WRM-FOR-ORGANISATIONS.md)
+**Current version: v14.57.0** · [Download](https://github.com/vedranius/web-browser-RDM-public/releases/latest) · [Release notes](RELEASE_NOTES.md) · [Changelog](CHANGELOG.md) · [Wiki](https://github.com/vedranius/web-browser-RDM-public/wiki) · [Security](SECURITY.md) · [Architecture](ARCHITECTURE.md) · [For organisations](docs/WRM-FOR-ORGANISATIONS.md)
 
 <p align="center">
   <a href="docs/video/wrm-pro-overview.mp4"><img src="docs/video/wrm-pro-overview.jpg" alt="WRM PRO overview video (1:45): terminals, files, monitoring, logs, chains, security, keys and themes" width="720"></a>
   <br><sub>▶ <a href="docs/video/wrm-pro-overview.mp4">Watch the 1:45 overview</a>, recorded in a simulated demo installation with invented servers and data. Music is original and generated for this video.</sub>
 </p>
+
+## What's new in v14.57.0
+
+**Several WRM servers (access platform plan A5b, optional).** Two or more WRM nodes share one PostgreSQL database behind a load balancer. When a node stops or fails, its users stay signed in and go on at another one. *Admin panel → Nodes* shows which nodes run and what runs on each, and the overview lists and ends the sessions of all of them. Lockdown, sign-outs, withdrawn rights and failed sign-ins hold on every node, and a node that loses the database ends its sessions instead of going on without checks. One server on SQLite stays the default. Read [docs/NODES.md](docs/NODES.md) first.
 
 ## What's new in v14.56.0
 
@@ -35,10 +39,6 @@ Manage **SSH terminals, SFTP / FTP / FTPS files and RDP / VNC desktops**, Git se
 ## What's new in v14.53.0
 
 **After an incident (access platform plan A3c).** When the WRM server may be compromised, every secret it stored must be replaced. The **rotation list** (*Admin → Security → Lockdown*, or `wrm -rotation-list`) names each one, its owner, where it is valid, which connections use it and how to replace it, and never contains a value. The new help article *After an incident* and [Disaster recovery](docs/DISASTER-RECOVERY.md) lead through containment, a clean server, the replacement of secrets and a warm standby. Fixed: `wrm -lockdown` and `wrm -reset-password` on the server no longer make the audit log look tampered with.
-
-## What's new in v14.52.0
-
-**The encryption key outside the server (access platform plan A3b).** With `WRM_KEYSTORE` the key for stored passwords and private keys is wrapped by HashiCorp Vault, Azure Key Vault or AWS KMS and unwrapped into memory only when WRM starts; move an installation with `wrm -keystore-wrap`. `wrm -rotate-encryption-key` replaces the key and encrypts every stored secret again, with or without a key store, and the audit log stays verifiable. Protected backups carry the wrapped key. Off until you configure it; the help article *Key store and encryption key* has the steps and policies.
 
 ## 📜 License: free for personal use and as a work tool in companies
 

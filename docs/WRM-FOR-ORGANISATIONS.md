@@ -229,7 +229,7 @@ I am looking for people and organisations who want to help build a secure, relia
 - **Security researchers and penetration testers:** test WRM and report findings privately ([SECURITY.md](../SECURITY.md#reporting-a-vulnerability)). You are credited in the release notes if you want.
 - **Companies using WRM:** share the results of your audits and penetration tests (privately first if they contain vulnerabilities), tell me which controls your auditors need, and sponsor or commission features that you need.
 - **Compliance and standards experts:** help map WRM to NIS2, DORA, the CRA, ISO/IEC 27001 and other frameworks, and help prepare the documentation they expect.
-- **Developers (Go, JavaScript):** see [CONTRIBUTING.md](../CONTRIBUTING.md) and the open plans in [ROADMAP.md](../ROADMAP.md), [docs/SECURITY-PLAN-2026-12.md](SECURITY-PLAN-2026-12.md) and [docs/ACCESS-PLATFORM-PLAN-2026-12.md](ACCESS-PLATFORM-PLAN-2026-12.md).
+- **Developers (Go, JavaScript):** see [CONTRIBUTING.md](../CONTRIBUTING.md) and the open plans in [ROADMAP.md](../ROADMAP.md) and [docs/SECURITY-PLAN-2026-12.md](SECURITY-PLAN-2026-12.md).
 - **Translators and technical writers:** the interface and the help are in English and Croatian today; more languages and better documentation are welcome.
 - **Addon authors:** build addons for your needs; publish the generic ones in the [community catalogue](https://github.com/vedranius/wrm-pro-community-addons).
 
