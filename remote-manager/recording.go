@@ -772,7 +772,7 @@ func apiRecordingsHandler(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, "Method not allowed", 405)
 		return
 	}
-	admin := isAdminUser(userID) || isAuditorUser(userID) // auditors see every session read-only
+	admin := isAdminUser(userID) || userRole(userID) == userRoleAuditor // auditors see every session read-only
 	rest := strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/recordings"), "/")
 	if rest == "" {
 		listTermSessions(w, r, userID, admin)

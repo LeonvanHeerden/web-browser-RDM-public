@@ -48,7 +48,11 @@ func (s *aiSession) runLater(a *aiApproval, by string) {
 	go func() {
 		defer close(lr.done)
 		// the mode or the policies may have changed since the request was made: check again
-		s.recheckMode()
+		if err := s.recheckMode(); err != nil {
+			s.audit(nil, "ai.tool_denied", map[string]interface{}{"tool": a.Tool, "rule": "mode", "reason": err.Error(), "later_run": true})
+			lr.res = aiToolResult{ID: a.call.ID, Name: a.call.Name, IsError: true, Content: "Denied by WRM when it was to run after the approval: " + err.Error() + "."}
+			return
+		}
 		mode, auto := s.modeAndAuto()
 		s.mu.Lock()
 		home := s.home

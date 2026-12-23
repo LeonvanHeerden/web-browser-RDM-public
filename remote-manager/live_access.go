@@ -168,7 +168,7 @@ func (l liveAccess) whyRefused(round *jitRound) string {
 		} else if a.role != l.perm {
 			return "Your role in this app was changed"
 		}
-	case l.ConnID > 0 && isAuditorUser(l.UserID):
+	case l.ConnID > 0 && userRole(l.UserID) == userRoleAuditor:
 		return "Security auditors cannot open connections"
 	case l.ShareID > 0:
 		if why := l.shareRefuses(); why != "" {

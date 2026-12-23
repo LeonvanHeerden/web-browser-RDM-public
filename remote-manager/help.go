@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"log"
 	"net/http"
 	"regexp"
 	"sort"
@@ -357,9 +358,12 @@ func helpAIAllowed(userID int) (bool, string) {
 	if lockdownActive() {
 		return false, "WRM is in lockdown: AI is stopped"
 	}
-	var blocked int
-	db.QueryRow(`SELECT COALESCE(ai_blocked,0) FROM users WHERE id=?`, userID).Scan(&blocked)
-	if blocked == 1 {
+	blocked, err := aiUserBlocked(userID)
+	if err != nil {
+		log.Printf("ai: the access of user #%d could not be read: %v", userID, err)
+		return false, databaseDownMessage
+	}
+	if blocked {
 		return false, "an administrator turned AI off for your account"
 	}
 	switch v := getSetting("ai_help"); v {

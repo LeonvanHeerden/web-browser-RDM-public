@@ -1019,7 +1019,9 @@ func (s *aiSession) CallTool(ctx context.Context, call aiToolCall) aiToolResult 
 	if err != nil {
 		return fail(err.Error())
 	}
-	s.recheckMode()
+	if err := s.recheckMode(); err != nil {
+		return fail("WRM cannot check what this session may do: " + err.Error())
+	}
 	mode, auto := s.modeAndAuto()
 	s.mu.Lock()
 	home := s.home
@@ -1179,7 +1181,9 @@ func (s *aiSession) CallTool(ctx context.Context, call aiToolCall) aiToolResult 
 		// Approval may have waited while the user changed this session's mode or
 		// automatic-mode deny lists. Re-evaluate the exact plan immediately before
 		// executing it, including unchanged approvals.
-		s.recheckMode()
+		if err := s.recheckMode(); err != nil {
+			return fail("WRM cannot check what this session may do: " + err.Error())
+		}
 		if ok, why := s.userAllowed(); !ok {
 			return fail(why)
 		}
@@ -1709,20 +1713,25 @@ func aiPlanEditable(pl *aiPlanned) bool {
 }
 
 // recheckMode applies policy changes made while the session runs: a mode that is no
-// longer allowed falls back to the most restrictive allowed one (or ends the session).
-func (s *aiSession) recheckMode() {
-	allowed := aiModesFor(s.Transport, s.UserID, s.ConnID)
+// longer allowed falls back to the most restrictive allowed one (or ends the session). An error
+// means that the policy cannot be read: the session stays, but nothing may run.
+func (s *aiSession) recheckMode() error {
+	allowed, err := readAIModes(s.Transport, s.UserID, s.ConnID)
+	if err != nil {
+		return err
+	}
 	s.mu.Lock()
 	mode := s.Mode
 	s.mu.Unlock()
 	if oneOf(mode, allowed...) {
-		return
+		return nil
 	}
 	if len(allowed) == 0 {
 		s.Kill(0, "the policy no longer allows the AI assistant on this connection")
-		return
+		return nil
 	}
 	s.setModeInternal(allowed[0], nil, "WRM", "the policy no longer allows "+mode)
+	return nil
 }
 
 // SetMode changes the mode on the user's request (API only).
@@ -2236,9 +2245,7 @@ func aiJanitorTick(now time.Time) {
 		}
 		if expired {
 			s.setModeInternal(aiModeAsk, nil, "WRM", "the automatic mode time limit is over")
-			if allowed := aiModesFor(s.Transport, s.UserID, s.ConnID); !oneOf(aiModeAsk, allowed...) {
-				s.recheckMode()
-			}
+			s.recheckMode() // "ask" itself may not be allowed; on an error every step checks it again
 		}
 		if ok, why := s.stillAllowed(); !ok {
 			s.Kill(0, why)

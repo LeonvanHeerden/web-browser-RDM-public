@@ -1,6 +1,9 @@
 package main
 
 import (
+	"database/sql"
+	"errors"
+	"log"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -29,6 +32,10 @@ import (
 // (aiPlanNeedsHuman), whatever the profile.
 
 const aiProfilePolicy = "policy"
+
+// aiProfileUnknown is the profile of an account whose own one could not be read. It allows
+// nothing: the default profile may allow more than the one an administrator chose.
+const aiProfileUnknown = "unknown"
 
 type aiProfile struct {
 	ID       string   `json:"id"`
@@ -60,7 +67,11 @@ func validAIProfile(v string) bool { return oneOf(v, aiProfileOrder...) }
 func aiProfileID(userID int) string {
 	var p string
 	if userID > 0 {
-		db.QueryRow(`SELECT COALESCE(ai_profile,'') FROM users WHERE id=?`, userID).Scan(&p)
+		err := db.QueryRow(`SELECT COALESCE(ai_profile,'') FROM users WHERE id=?`, userID).Scan(&p)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			log.Printf("ai: the profile of user #%d could not be read: %v", userID, err)
+			return aiProfileUnknown
+		}
 	}
 	if !validAIProfile(p) {
 		p = getSetting("ai_profile_default")
@@ -74,7 +85,11 @@ func aiProfileID(userID int) string {
 // aiProfileFor returns the user's effective profile, with the security level applied, and
 // false when the user follows the global AI policies.
 func aiProfileFor(userID int) (aiProfile, bool) {
-	p, ok := aiBuiltinProfiles[aiProfileID(userID)]
+	id := aiProfileID(userID)
+	if id == aiProfileUnknown {
+		return aiProfile{ID: id, NoDelete: true}, true
+	}
+	p, ok := aiBuiltinProfiles[id]
 	if !ok {
 		return aiProfile{ID: aiProfilePolicy}, false
 	}
@@ -111,7 +126,13 @@ func aiProfileCapped(p aiProfile, level string) aiProfile {
 
 // aiModesBase is the mode list the mode rules start from for a user and transport.
 func aiModesBase(transport string, userID int) string {
-	if p, ok := aiProfileFor(userID); ok {
+	p, own := aiProfileFor(userID)
+	return aiProfileModes(transport, p, own)
+}
+
+// aiProfileModes: the modes of the profile, or the global ones when the user has none (own).
+func aiProfileModes(transport string, p aiProfile, own bool) string {
+	if own {
 		return strings.Join(p.Modes, ",")
 	}
 	if transport == "mcp" {
@@ -122,17 +143,22 @@ func aiModesBase(transport string, userID int) string {
 
 // mcpAllowedScopesFor: the scopes a user may give an AI connection.
 func mcpAllowedScopesFor(userID int) []string {
-	if p, ok := aiProfileFor(userID); ok {
-		var out []string
-		for _, s := range p.Scopes {
-			if s == "addons.manage" && !isAdminUser(userID) {
-				continue
-			}
-			out = append(out, s)
-		}
-		return out
+	p, own := aiProfileFor(userID)
+	return aiProfileScopes(p, own, isAdminUser(userID))
+}
+
+func aiProfileScopes(p aiProfile, own, admin bool) []string {
+	if !own {
+		return mcpAllowedScopes()
 	}
-	return mcpAllowedScopes()
+	var out []string
+	for _, s := range p.Scopes {
+		if s == "addons.manage" && !admin {
+			continue
+		}
+		out = append(out, s)
+	}
+	return out
 }
 
 // mcpAllowedModesFor: the modes a user may give an AI connection.
@@ -219,19 +245,21 @@ func aiProfilesHandler(w http.ResponseWriter, r *http.Request, userID int) {
 }
 
 // mcpRevokeOutsideProfile revokes the user's AI connections whose mode or scopes the
-// user's (new) profile no longer allows. It returns how many were revoked.
+// user's (new) profile no longer allows. It returns how many were revoked. A profile or role that
+// cannot be read revokes nothing: the janitor asks again.
 func mcpRevokeOutsideProfile(r *http.Request, userID, byID int) int {
-	rows, err := db.Query(`SELECT `+mcpGrantCols+` FROM mcp_tokens WHERE user_id=? AND revoked_at=''`, userID)
-	if err != nil {
+	p, own := aiProfileFor(userID)
+	role, err := readUserRole(userID)
+	if err != nil || p.ID == aiProfileUnknown {
 		return 0
 	}
 	var ids []int64
-	modes := mcpAllowedModesFor(userID)
-	scopes := mcpAllowedScopesFor(userID)
-	for rows.Next() {
+	modes, _ := normalizeModeList(aiProfileModes("mcp", p, own))
+	scopes := aiProfileScopes(p, own, role == userRoleAdmin)
+	err = eachRow(`SELECT `+mcpGrantCols+` FROM mcp_tokens WHERE user_id=? AND revoked_at=''`, func(rows rowScanner) error {
 		g, err := scanGrant(rows)
 		if err != nil || g.Kind == "opencode" {
-			continue
+			return err
 		}
 		bad := !oneOf(g.Mode, modes...)
 		for _, s := range g.Scopes {
@@ -242,8 +270,11 @@ func mcpRevokeOutsideProfile(r *http.Request, userID, byID int) int {
 		if bad {
 			ids = append(ids, g.ID)
 		}
+		return nil
+	}, userID)
+	if err != nil { // those that were read are revoked, the janitor finds the rest
+		log.Printf("ai: the AI connections of user #%d could not be read: %v", userID, err)
 	}
-	rows.Close()
 	n := 0
 	for _, id := range ids {
 		if mcpRevoke(r, id, byID, "the AI profile of the account changed") {
@@ -272,18 +303,16 @@ func (s *aiSession) approvalLinkText(id string) string {
 // mcpRevokeOutsideProfiles (janitor): AI connections of users with a profile that no longer
 // fits it, for example after the default profile or the security level changed.
 func mcpRevokeOutsideProfiles() {
-	rows, err := db.Query(`SELECT DISTINCT user_id FROM mcp_tokens WHERE revoked_at='' AND kind<>'opencode'`)
-	if err != nil {
+	var users []int
+	if err := eachRow(`SELECT DISTINCT user_id FROM mcp_tokens WHERE revoked_at='' AND kind<>'opencode'`, func(sc rowScanner) error {
+		var id int
+		err := sc.Scan(&id)
+		users = append(users, id)
+		return err
+	}); err != nil {
+		log.Printf("ai: the AI connections could not be read: %v", err)
 		return
 	}
-	var users []int
-	for rows.Next() {
-		var id int
-		if rows.Scan(&id) == nil {
-			users = append(users, id)
-		}
-	}
-	rows.Close()
 	for _, id := range users {
 		if aiProfileID(id) != aiProfilePolicy {
 			mcpRevokeOutsideProfile(nil, id, 0)
