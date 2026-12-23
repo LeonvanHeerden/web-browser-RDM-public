@@ -763,3 +763,49 @@ func TestV1457ReviewShareListenerHasNoApps(t *testing.T) {
 		t.Errorf("the origin of an app through the share listener: %d %s", code, body)
 	}
 }
+
+// The leader dies during a move from one storage to another: the next one finishes it.
+func TestV1457ReviewMoveGoesOnWithTheNextLeader(t *testing.T) {
+	f := newLoopFiles(t, "v1457mover")
+	left, err := filesNotIn(settingInt("file_storage_id")) // of other tests: their files are gone
+	if err != nil {
+		t.Fatal(err)
+	}
+	var recs []testRecording
+	for i := 0; i < 3; i++ {
+		recs = append(recs, f.recordAt("node-a", fmt.Sprintf("recording %d", i)))
+	}
+	f.at("node-a")
+	f.tick()
+	for _, r := range recs {
+		if exists(r.local()) || objectOf(t, fileKindRecording, r.rel).State != fileStored {
+			t.Fatal("the recordings are not in the first storage")
+		}
+	}
+	second := f.addStorage(f.admin.userID, "second", f.stub.url, "files-bucket", "second")
+	if code, body := f.put(map[string]interface{}{"file_storage_id": second}); code != 200 {
+		t.Fatalf("choose the second storage: %d %s", code, body)
+	}
+	if err := startFileMove(httptest.NewRequest("POST", "/api/admin/file-storage/move", strings.NewReader(`{"direction":"up"}`)), f.admin.userID); err != nil {
+		t.Fatal(err)
+	}
+	moved := func() (n int) {
+		for _, r := range recs {
+			if objectOf(t, fileKindRecording, r.rel).StorageID == second {
+				n++
+			}
+		}
+		return n
+	}
+	f.at("node-b") // it leads not: files in the first storage are not its work
+	f.tick()
+	if m := f.state().Move; m.Status != "running" || moved() != 0 {
+		t.Fatalf("after the pass of node-b: %+v, %d moved", m, moved())
+	}
+	loopStart(f.c, "node-a", nil)
+	f.c.setLeader(true)
+	f.tick()
+	if m := f.state().Move; m.Status != "done" || m.Done != 3 || m.Failed != 0 || m.Missing != left || moved() != 3 {
+		t.Errorf("after node-b became the leader: %+v (%d were lost before), %d moved", m, left, moved())
+	}
+}

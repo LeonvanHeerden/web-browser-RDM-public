@@ -161,7 +161,7 @@ func moveDoneHere(target Storage) (end bool) {
 		return true
 	}
 	updateMove(func(m *fileMoveRun) { m.mine().Done = true })
-	if !c.leads() {
+	if !fileMoveLeads || !c.leads() { // it led while it looked for the files too
 		return false
 	}
 	st, err := readFileState()

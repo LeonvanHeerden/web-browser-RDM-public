@@ -390,10 +390,14 @@ func oneFile(kind, ref string, now time.Time, err error) error {
 // ─── MOVES ───────────────────────────────────────────
 
 // fileMoveFailed remembers the files the running move could not do, so that the move comes to its
-// end. After a restart they are tried once more. Guarded by fileWorkMu.
+// end. After a restart they are tried once more. With several nodes fileMoveElsewhere has the files
+// that are not on this disk and that the leader may find in another storage; a node that becomes
+// the leader (fileMoveLeads) looks at them again. Guarded by fileWorkMu.
 var (
-	fileMoveFailed = map[string]bool{}
-	fileMoveID     string
+	fileMoveFailed    = map[string]bool{}
+	fileMoveElsewhere = map[string]bool{}
+	fileMoveLeads     bool
+	fileMoveID        string
 )
 
 var errMoveUnsuitable = errors.New("the setting was changed during the move")
@@ -414,7 +418,7 @@ func moveFiles(ctx context.Context, target Storage, run fileMoveRun, now time.Ti
 		}
 	}
 	if fileMoveID != run.ID {
-		fileMoveID, fileMoveFailed = run.ID, map[string]bool{}
+		fileMoveID, fileMoveFailed, fileMoveElsewhere, fileMoveLeads = run.ID, map[string]bool{}, map[string]bool{}, false
 		updateMove((*fileMoveRun).begin)
 	}
 	started := time.Now()
@@ -423,6 +427,9 @@ func moveFiles(ctx context.Context, target Storage, run fileMoveRun, now time.Ti
 		step = moveDownStep
 	}
 	for {
+		if leads := isLeader(); leads != fileMoveLeads {
+			fileMoveLeads, fileMoveElsewhere = leads, map[string]bool{}
+		}
 		did, err := step(ctx, target, now)
 		if err != nil {
 			return false, err // the move goes on when the storage works again
@@ -521,15 +528,16 @@ func moveUpStep(ctx context.Context, target Storage, now time.Time) (bool, error
 		}
 		for _, f := range list {
 			after = f.ID
-			if fileMoveFailed[fileKindRecording+"\x00"+f.Path] {
+			key := fileKindRecording + "\x00" + f.Path
+			if fileMoveFailed[key] || fileMoveElsewhere[key] {
 				continue
 			}
 			err := storeRecording(ctx, target, f)
-			if errors.Is(err, errNotHere) && isLeader() {
+			if errors.Is(err, errNotHere) && fileMoveLeads {
 				err = restoreObject(ctx, target, fileKindRecording, f.Path)
 			}
 			if clusterOn() && errors.Is(err, errNotHere) { // another node may have it (moveDoneHere)
-				fileMoveFailed[fileKindRecording+"\x00"+f.Path] = true
+				fileMoveElsewhere[key] = true
 				continue
 			}
 			return true, moved(fileKindRecording, f.Path, f.Size, now, err)
@@ -543,12 +551,13 @@ func moveUpStep(ctx context.Context, target Storage, now time.Time) (bool, error
 		return false, err
 	}
 	for _, u := range addons {
-		if fileMoveFailed[u.Kind+"\x00"+u.Ref] {
+		key := u.Kind + "\x00" + u.Ref
+		if fileMoveFailed[key] || fileMoveElsewhere[key] {
 			continue
 		}
 		size, err := u.store(ctx, target)
 		if clusterOn() && errors.Is(err, errNotHere) {
-			fileMoveFailed[u.Kind+"\x00"+u.Ref] = true
+			fileMoveElsewhere[key] = true
 			continue
 		}
 		return true, moved(u.Kind, u.Ref, size, now, err)
