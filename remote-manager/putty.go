@@ -184,6 +184,8 @@ func importPuTTYWith(im *importer, data []byte, folder string) (*importResult, e
 				pid = &id
 			}
 		}
+		// The name counts without regard to case; PostgreSQL's key does not know that.
+		db.Exec(`DELETE FROM putty_sessions WHERE user_id=? AND name=? COLLATE NOCASE`, userID, it.puttyOwn)
 		db.Exec(`INSERT INTO putty_sessions (user_id, name, proxy_id) VALUES (?,?,?) ON CONFLICT(user_id, name) DO UPDATE SET proxy_id=excluded.proxy_id`,
 			userID, it.puttyOwn, pid)
 		if pid == nil {
@@ -342,7 +344,7 @@ func (im *importer) proxyID(conn string, in *proxyInput) int {
 // puttyProxy is the proxy of an imported PuTTY session, if the user may still use it.
 func puttyProxy(userID int, session string) int {
 	var pid *int
-	if db.QueryRow(`SELECT proxy_id FROM putty_sessions WHERE user_id=? AND name=?`, userID, session).Scan(&pid) != nil || pid == nil {
+	if db.QueryRow(`SELECT proxy_id FROM putty_sessions WHERE user_id=? AND name=? COLLATE NOCASE`, userID, session).Scan(&pid) != nil || pid == nil {
 		return 0
 	}
 	if p, err := loadProxy(*pid); err != nil || !proxyAccessible(p, userID) {

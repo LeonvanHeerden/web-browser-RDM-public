@@ -634,15 +634,12 @@ func keystoreWrapCLI(out io.Writer) error {
 	dbPath := resolveDBPath()
 	var d *sql.DB
 	check := ""
-	if _, err := os.Stat(dbPath); err == nil { // #nosec G703 -- operator-supplied DB_PATH
-		if d, err = sql.Open("sqlite", sqliteDSN(dbPath, "busy_timeout(10000)")); err != nil {
-			return err
-		}
+	if d, err = openToolDB(context.Background(), false); err == nil {
 		defer d.Close()
 		if check, err = readInternalSetting(context.Background(), d, keyCheckSetting); err != nil {
 			return err
 		}
-	} else if !os.IsNotExist(err) {
+	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
 	key, origin, err := keyToWrap(c, d, check)

@@ -133,7 +133,7 @@ func initHostKeySchema() {
 		log.Printf("read known hosts: %v", err)
 	}
 	for id, name := range names {
-		if _, err := db.Exec(`UPDATE OR IGNORE known_hosts SET host=? WHERE id=?`, name, id); err != nil {
+		if _, err := db.Exec(`UPDATE known_hosts SET host=? WHERE id=? AND NOT EXISTS (SELECT 1 FROM known_hosts WHERE host=?)`, name, id, name); err != nil {
 			log.Printf("rename known host: %v", err)
 		}
 	}

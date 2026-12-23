@@ -226,7 +226,8 @@ func (e auditRow) insert(ctx context.Context, d dbHandle, prev, hash string) (in
 // wrm -reset-password are made for a running WRM. The end is therefore read from the database
 // each time, under the write lock.
 func auditAppend(ts string, userID int, username, ip, action, target, det string, ref auditRef) error {
-	e := auditRow{ts, userID, username, ip, action, target, det, ref}
+	// The same bytes are hashed and stored, in SQLite and in PostgreSQL.
+	e := auditRow{ts, userID, pgText(username), pgText(ip), pgText(action), pgText(target), pgText(det), ref}
 	if len(encryptionKey) == 0 {
 		// Never sign with a key anybody can derive: the check reports the entry as unsigned.
 		_, err := e.insert(context.Background(), db, "", "")
@@ -340,26 +341,40 @@ func auditKeyRotated(ctx context.Context, d dbHandle, oldKey, newKey []byte, det
 	return err
 }
 
+var appendOnlyTables = []struct{ table, tsCol string }{
+	{"audit_log", "ts"}, {"file_transfers", "ts"}, {"session_recordings", "created_at"}, {"file_edits", "ts"},
+}
+
 // createAppendOnlyTriggers makes the audit tables append-only at the database level.
 // Rows younger than auditMinRetentionDays cannot be deleted at all; older ones only by
 // the retention job (which is the only code that deletes from these tables).
 func createAppendOnlyTriggers() {
-	cutoff := `strftime('%Y-%m-%dT%H:%M:%SZ','now','-` + strconv.Itoa(auditMinRetentionDays) + ` days')`
-	for _, t := range []struct{ table, tsCol string }{
-		{"audit_log", "ts"}, {"file_transfers", "ts"}, {"session_recordings", "created_at"}, {"file_edits", "ts"},
-	} {
-		for _, q := range []string{
-			`CREATE TRIGGER IF NOT EXISTS ` + t.table + `_no_update BEFORE UPDATE ON ` + t.table +
-				` BEGIN SELECT RAISE(ABORT, '` + t.table + ` is append-only'); END`,
-			`CREATE TRIGGER IF NOT EXISTS ` + t.table + `_no_delete BEFORE DELETE ON ` + t.table +
-				` WHEN OLD.` + t.tsCol + ` > ` + cutoff +
-				` BEGIN SELECT RAISE(ABORT, '` + t.table + ` is append-only: recent entries cannot be deleted'); END`,
-		} {
-			if _, err := db.Exec(q); err != nil {
-				log.Printf("Trigger warning (%s): %v", t.table, err)
-			}
+	if dbPostgres {
+		if err := createPGTriggers(db); err != nil {
+			log.Printf("Trigger warning: %v", err)
+		}
+		return
+	}
+	for _, q := range appendOnlyTriggerSQL() {
+		if _, err := db.Exec(q); err != nil {
+			log.Printf("Trigger warning: %v", err)
 		}
 	}
+}
+
+// appendOnlyTriggerSQL is SQLite's form of the triggers.
+func appendOnlyTriggerSQL() []string {
+	cutoff := `strftime('%Y-%m-%dT%H:%M:%SZ','now','-` + strconv.Itoa(auditMinRetentionDays) + ` days')`
+	var out []string
+	for _, t := range appendOnlyTables {
+		out = append(out,
+			`CREATE TRIGGER IF NOT EXISTS `+t.table+`_no_update BEFORE UPDATE ON `+t.table+
+				` BEGIN SELECT RAISE(ABORT, '`+t.table+` is append-only'); END`,
+			`CREATE TRIGGER IF NOT EXISTS `+t.table+`_no_delete BEFORE DELETE ON `+t.table+
+				` WHEN OLD.`+t.tsCol+` > `+cutoff+
+				` BEGIN SELECT RAISE(ABORT, '`+t.table+` is append-only: recent entries cannot be deleted'); END`)
+	}
+	return out
 }
 
 // cleanupAuditLog is the retention job: the only place that deletes audit data.
@@ -647,13 +662,20 @@ func verifyAuditChainFrom(ctx context.Context, d dbHandle, dataKey []byte, known
 			if part < len(earlier) {
 				key = earlier[part].key
 			}
-			want = auditHashWith(key, prev, ts, int(uid.Int64), username, ip, action, target, details, int(cid.Int64), int(sid.Int64))
+			keyed := func(key []byte) string {
+				return withoutNUL(h, func(text func(string) string) string {
+					return auditHashWith(key, prev, ts, int(uid.Int64), text(username), text(ip), text(action), text(target), text(details), int(cid.Int64), int(sid.Int64))
+				})
+			}
+			want = keyed(key)
 			if want != h && username == "cli" && strings.HasPrefix(action, "security.lockdown_o") &&
-				h == auditHashWith(auditChainKeyOf(nil), prev, ts, int(uid.Int64), username, ip, action, target, details, int(cid.Int64), int(sid.Int64)) {
+				h == keyed(auditChainKeyOf(nil)) {
 				want, unkeyed = h, true
 			}
 		case part == 0 && (!markSigned || id < mark.KeyedFrom):
-			want = auditHash(prev, ts, int(uid.Int64), username, ip, action, target, details, int(cid.Int64), int(sid.Int64))
+			want = withoutNUL(h, func(text func(string) string) string {
+				return auditHash(prev, ts, int(uid.Int64), text(username), text(ip), text(action), text(target), text(details), int(cid.Int64), int(sid.Int64))
+			})
 		}
 		// Where every entry must be keyed, after a key rotation and from mark.KeyedFrom on, a hash
 		// without the key (want "") is not accepted.
@@ -688,6 +710,19 @@ func verifyAuditChainFrom(ctx context.Context, d dbHandle, dataKey []byte, known
 		res.Reason = "wrm commands of a version before v14.53.0 wrote entries the chain does not fully protect"
 	}
 	return res
+}
+
+// withoutNUL returns the hash of an entry. Versions before v14.56.0 could store a NUL character,
+// for example from the name of a failed sign-in. PostgreSQL cannot hold it, so a database moved
+// there has ␀ in its place (pgText), and the entry must still match its hash.
+func withoutNUL(stored string, hash func(text func(string) string) string) string {
+	h := hash(func(s string) string { return s })
+	if h != stored {
+		if old := hash(func(s string) string { return strings.ReplaceAll(s, "␀", "\x00") }); old == stored {
+			return old
+		}
+	}
+	return h
 }
 
 // auditCLIRun follows the entries of wrm commands (user "cli"), which versions before v14.53.0

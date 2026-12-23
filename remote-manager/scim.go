@@ -1211,7 +1211,7 @@ func scimClientList() []map[string]interface{} {
 	out := []map[string]interface{}{}
 	rows, err := db.Query(`SELECT c.id, c.name, c.rules, c.created_at, c.last_used_at, c.last_ip, c.revoked_at,
 		(SELECT COUNT(*) FROM scim_users u WHERE u.client_id=c.id AND u.deleted=0), (SELECT COUNT(*) FROM scim_groups g WHERE g.client_id=c.id)
-		FROM scim_clients c ORDER BY c.name`)
+		FROM scim_clients c ORDER BY c.name COLLATE NOCASE`)
 	if err != nil {
 		return out
 	}

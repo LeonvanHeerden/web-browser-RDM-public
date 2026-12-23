@@ -211,6 +211,8 @@ func securityPosture(r *http.Request) map[string]interface{} {
 		checks = append(checks, sc)
 	}
 
+	checks = append(checks, databasePosture(r.Context(), li)...)
+
 	// Protected backups: fresh, not deletable, immutable, and proven to restore.
 	checks = append(checks, backupPosture(strict, time.Now())...)
 	checks = append(checks, fileStoragePosture(strict, time.Now())...)

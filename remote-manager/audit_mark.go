@@ -163,7 +163,7 @@ func auditExtend(ctx context.Context, d dbHandle, key []byte, mark auditMark, st
 	}
 	if state == auditMarkNone || state == auditMarkForged {
 		var total, old int
-		if err := d.QueryRowContext(ctx, `SELECT COUNT(*), COALESCE(SUM(hash != '' AND substr(hash,1,3) != 'h2:'),0), COALESCE(MAX(CASE WHEN hash != '' AND substr(hash,1,3) != 'h2:' THEN id END),0)+1 FROM audit_log`).Scan(&total, &old, &next.KeyedFrom); err != nil {
+		if err := d.QueryRowContext(ctx, `SELECT COUNT(*), COALESCE(SUM(CASE WHEN hash != '' AND substr(hash,1,3) != 'h2:' THEN 1 ELSE 0 END),0), COALESCE(MAX(CASE WHEN hash != '' AND substr(hash,1,3) != 'h2:' THEN id END),0)+1 FROM audit_log`).Scan(&total, &old, &next.KeyedFrom); err != nil {
 			return fail(err)
 		}
 		if state == auditMarkForged {

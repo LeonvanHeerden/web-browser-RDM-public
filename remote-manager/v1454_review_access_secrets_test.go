@@ -398,6 +398,7 @@ func TestV1454ReviewProvisionPasswordFile(t *testing.T) {
 
 // A failed deletion says what is left: an account that is disabled and signed out.
 func TestV1454ReviewFailedDeletionSaysSo(t *testing.T) {
+	sqliteOnly(t) // its trigger is SQLite's
 	srv := newTestServer(t)
 	admin := newTestUser(t, srv, "ra54-del-boss", true)
 	u := newTestUser(t, srv, "ra54-del", false)

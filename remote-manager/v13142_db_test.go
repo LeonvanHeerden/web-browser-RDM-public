@@ -10,6 +10,7 @@ import (
 // PRAGMA, so it must come from the DSN and apply to every pooled connection, not only the
 // one that happened to run a one-off statement.
 func TestForeignKeysOnEveryPooledConnection(t *testing.T) {
+	sqliteOnly(t)
 	ctx := context.Background()
 	var conns []interface{ Close() error }
 	for i := 0; i < 4; i++ {

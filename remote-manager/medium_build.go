@@ -149,7 +149,8 @@ func mdSetBuild(uid int, project, location string, connID int) (mdBuildSetting, 
 		db.Exec(`DELETE FROM medium_build_settings WHERE user_id=? AND project=?`, uid, project)
 		return mdBuildSetting{}, nil
 	}
-	if _, err := db.Exec(`INSERT OR REPLACE INTO medium_build_settings (user_id, project, location, conn_id, updated_at) VALUES (?,?,?,?,?)`,
+	if _, err := db.Exec(`INSERT INTO medium_build_settings (user_id, project, location, conn_id, updated_at) VALUES (?,?,?,?,?)
+			ON CONFLICT(user_id, project) DO UPDATE SET location=excluded.location, conn_id=excluded.conn_id, updated_at=excluded.updated_at`,
 		uid, project, location, connID, nowStamp()); err != nil {
 		return mdBuildSetting{}, err
 	}
@@ -227,7 +228,7 @@ func mdBuildProject(uid int, match mdSourceMatch, proj *mdProject, commit string
 func mdBuildEnv() []string {
 	return inheritEnv(func(k string) bool {
 		switch k {
-		case "ENCRYPTION_KEY", "ENCRYPTION_KEY_FILE", "ENCRYPTION_KEY_DPAPI", "DB_PATH", "HTTPS_CERT_FILE", "HTTPS_KEY_FILE":
+		case "ENCRYPTION_KEY", "ENCRYPTION_KEY_FILE", "ENCRYPTION_KEY_DPAPI", "DB_PATH", "DB_URL", "DB_PASSWORD_FILE", "PGPASSWORD", "PGPASSFILE", "HTTPS_CERT_FILE", "HTTPS_KEY_FILE":
 			return false
 		}
 		return !strings.HasPrefix(k, "WRM_") && !keystoreSecretEnv(k)

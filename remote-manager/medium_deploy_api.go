@@ -156,7 +156,8 @@ func mdAPIEngine(w http.ResponseWriter, r *http.Request, uid int) {
 		jsonError(w, "unknown project", 404)
 		return
 	}
-	db.Exec(`INSERT OR REPLACE INTO medium_project_engine (user_id, project, engine, updated_at) VALUES (?,?,?,?)`, uid, in.Project, in.Engine, nowStamp())
+	db.Exec(`INSERT INTO medium_project_engine (user_id, project, engine, updated_at) VALUES (?,?,?,?)
+			ON CONFLICT(user_id, project) DO UPDATE SET engine=excluded.engine, updated_at=excluded.updated_at`, uid, in.Project, in.Engine, nowStamp())
 	auditLog(r, uid, "git.medium_engine_set", in.Project, map[string]interface{}{"engine": in.Engine})
 	jsonOK(w, map[string]interface{}{"ok": true, "engine": in.Engine})
 }

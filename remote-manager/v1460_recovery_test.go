@@ -114,7 +114,7 @@ func TestV1460CLIResetOnlyWhileStopped(t *testing.T) {
 	newTestUser(t, srv, "v1460-stop", false)
 	setSetting("cli_password_reset", "stopped")
 	t.Cleanup(func() { setSetting("cli_password_reset", "alert"); db.Exec(`DELETE FROM server_heartbeat`) })
-	db.Exec(`INSERT OR REPLACE INTO server_heartbeat (id, pid, host, at) VALUES (1, 4242, 'demo-host', ?)`, time.Now().UTC().Format(time.RFC3339))
+	db.Exec(`INSERT INTO server_heartbeat (id, pid, host, at) VALUES (1, 4242, 'demo-host', ?) ON CONFLICT (id) DO UPDATE SET pid=excluded.pid, host=excluded.host, at=excluded.at`, time.Now().UTC().Format(time.RFC3339))
 	before := cliHash("v1460-stop")
 	_, err := quietCLI(t, func() error { return resetPasswordCLI("v1460-stop", false) })
 	if err == nil || !strings.Contains(err.Error(), "WRM is running") {

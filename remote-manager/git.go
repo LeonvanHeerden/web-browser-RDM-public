@@ -454,7 +454,8 @@ func refreshTargets(userID int, apps []string) ([]gitTarget, []gitTargetChange) 
 				continue
 			}
 		}
-		db.Exec(`INSERT OR REPLACE INTO git_targets (user_id, app, data, computed_at) VALUES (?,?,?,?)`, userID, t.App, string(jsonMarshal(t)), t.ComputedAt)
+		db.Exec(`INSERT INTO git_targets (user_id, app, data, computed_at) VALUES (?,?,?,?)
+			ON CONFLICT(user_id, app) DO UPDATE SET data=excluded.data, computed_at=excluded.computed_at`, userID, t.App, string(jsonMarshal(t)), t.ComputedAt)
 	}
 	if api != nil && p != nil {
 		msg := ""

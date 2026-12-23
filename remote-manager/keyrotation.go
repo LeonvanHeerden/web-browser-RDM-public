@@ -219,34 +219,53 @@ func (s *secretWalk) database(ctx context.Context, d dbHandle) error {
 	return nil
 }
 
+// encryptableColumn is a column that may hold encrypted values, and the condition that a row
+// has one.
+type encryptableColumn struct{ Name, Has string }
+
+func encryptableColumns(ctx context.Context, d dbHandle, table string) ([]encryptableColumn, error) {
+	cols, err := queryStrings(ctx, d, `SELECT name || ' ' || type FROM pragma_table_xinfo(?) WHERE hidden=0 ORDER BY cid`, table)
+	if err != nil {
+		return nil, err
+	}
+	pg := isPostgres(ctx, d)
+	var out []encryptableColumn
+	for _, c := range cols {
+		name, typ, _ := strings.Cut(c, " ")
+		// Columns are dynamically typed in SQLite, so every column is searched, as bytes.
+		has := `instr(CAST(` + quoteIdent(name) + ` AS BLOB), x'454E433A') > 0`
+		if pg {
+			switch dbColumnKind(typ) {
+			case 't':
+				has = `strpos(` + quoteIdent(name) + `, 'ENC:') > 0`
+			case 'b':
+				has = `position(x'454E433A' IN ` + quoteIdent(name) + `) > 0`
+			default:
+				continue
+			}
+		}
+		out = append(out, encryptableColumn{name, has})
+	}
+	return out, nil
+}
+
 func (s *secretWalk) table(ctx context.Context, d dbHandle, table string) error {
-	cols, err := queryStrings(ctx, d, `SELECT name FROM pragma_table_xinfo(?) WHERE hidden=0 ORDER BY cid`, table)
+	cols, err := encryptableColumns(ctx, d, table)
 	if err != nil || len(cols) == 0 {
 		return err
 	}
-	// Columns are dynamically typed in SQLite, so every column is searched, as bytes.
-	has := make([]string, len(cols))
-	sel := make([]string, 0, 2*len(cols))
+	has, sel := make([]string, len(cols)), make([]string, len(cols))
 	for i, c := range cols {
-		has[i] = `instr(CAST(` + quoteIdent(c) + ` AS BLOB), x'454E433A') > 0`
-		sel = append(sel, `typeof(`+quoteIdent(c)+`)`, `CASE WHEN `+has[i]+` THEN CAST(`+quoteIdent(c)+` AS BLOB) END`)
+		has[i] = c.Has
+		sel[i] = `CASE WHEN ` + c.Has + ` THEN ` + quoteIdent(c.Name) + ` END`
+	}
+	rowID, byID := `rowid`, `rowid=?`
+	if isPostgres(ctx, d) {
+		rowID, byID = `ctid::text`, `ctid=?::tid`
 	}
 	// #nosec G202 -- table and column names come from the schema and are quoted
-	rows, err := d.QueryContext(ctx, `SELECT rowid FROM `+quoteIdent(table)+` WHERE `+strings.Join(has, ` OR `))
-	if err != nil {
-		return err
-	}
-	var ids []int64
-	for rows.Next() {
-		var id int64
-		if err := rows.Scan(&id); err != nil {
-			rows.Close()
-			return err
-		}
-		ids = append(ids, id)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil || len(ids) == 0 {
+	ids, err := queryStrings(ctx, d, `SELECT `+rowID+` FROM `+quoteIdent(table)+` WHERE `+strings.Join(has, ` OR `))
+	if err != nil || len(ids) == 0 {
 		return err
 	}
 	// Append-only tables (file_edits) refuse UPDATE through a trigger. The text of such a row
@@ -254,11 +273,11 @@ func (s *secretWalk) table(ctx context.Context, d dbHandle, table string) error 
 	// unchanged in the same transaction.
 	var triggers []string
 	if s.newKey != nil {
-		names, err := queryStrings(ctx, d, `SELECT name FROM sqlite_master WHERE type='trigger' AND tbl_name=? ORDER BY rowid`, table)
+		names, err := queryStrings(ctx, d, `SELECT name FROM sqlite_master WHERE type='trigger' AND tbl_name=? ORDER BY name`, table)
 		if err != nil {
 			return err
 		}
-		if triggers, err = queryStrings(ctx, d, `SELECT sql FROM sqlite_master WHERE type='trigger' AND tbl_name=? ORDER BY rowid`, table); err != nil {
+		if triggers, err = queryStrings(ctx, d, `SELECT sql FROM sqlite_master WHERE type='trigger' AND tbl_name=? ORDER BY name`, table); err != nil {
 			return err
 		}
 		for _, n := range names {
@@ -268,12 +287,11 @@ func (s *secretWalk) table(ctx context.Context, d dbHandle, table string) error 
 		}
 	}
 	// #nosec G202 -- table and column names come from the schema and are quoted
-	read := `SELECT ` + strings.Join(sel, `, `) + ` FROM ` + quoteIdent(table) + ` WHERE rowid=?`
+	read := `SELECT ` + strings.Join(sel, `, `) + ` FROM ` + quoteIdent(table) + ` WHERE ` + byID
 	for _, id := range ids {
-		types, vals := make([]string, len(cols)), make([][]byte, len(cols))
-		dest := make([]interface{}, 0, 2*len(cols))
+		vals, dest := make([]interface{}, len(cols)), make([]interface{}, len(cols))
 		for i := range cols {
-			dest = append(dest, &types[i], &vals[i])
+			dest[i] = &vals[i]
 		}
 		if err := d.QueryRowContext(ctx, read, id).Scan(dest...); err != nil {
 			return err
@@ -281,19 +299,23 @@ func (s *secretWalk) table(ctx context.Context, d dbHandle, table string) error 
 		var set []string
 		var args []interface{}
 		for i, c := range cols {
-			if vals[i] == nil {
+			blob, isBlob := vals[i].([]byte)
+			old, isText := vals[i].(string)
+			if isBlob {
+				old = string(blob)
+			} else if !isText {
 				continue
 			}
-			s.where = table + "." + c
-			next, err := s.text(string(vals[i]), 0)
+			s.where = table + "." + c.Name
+			next, err := s.text(old, 0)
 			if err != nil {
 				return err
 			}
-			if next == string(vals[i]) {
+			if next == old {
 				continue
 			}
-			set = append(set, quoteIdent(c)+`=?`)
-			if types[i] == "blob" {
+			set = append(set, quoteIdent(c.Name)+`=?`)
+			if isBlob {
 				args = append(args, []byte(next))
 			} else {
 				args = append(args, next)
@@ -303,7 +325,7 @@ func (s *secretWalk) table(ctx context.Context, d dbHandle, table string) error 
 			continue
 		}
 		// #nosec G202 -- table and column names come from the schema and are quoted
-		if _, err := d.ExecContext(ctx, `UPDATE `+quoteIdent(table)+` SET `+strings.Join(set, `, `)+` WHERE rowid=?`, append(args, id)...); err != nil {
+		if _, err := d.ExecContext(ctx, `UPDATE `+quoteIdent(table)+` SET `+strings.Join(set, `, `)+` WHERE `+byID, append(args, id)...); err != nil {
 			return err
 		}
 	}
@@ -633,31 +655,48 @@ func lockDatabaseForRotation(ctx context.Context, dbPath string) (*sql.DB, *sql.
 			return fail(fmt.Errorf("%s: %w", dbPath, err))
 		}
 	}
-	if ok, err := hasTable(ctx, conn, "server_heartbeat"); err != nil {
+	if err := noRecentHeartbeat(ctx, conn); err != nil {
 		return fail(err)
-	} else if ok {
-		var at, host string
-		var pid any
-		err := conn.QueryRowContext(ctx, `SELECT at, host, pid FROM server_heartbeat WHERE id=1`).Scan(&at, &host, &pid)
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return fail(err)
-		}
-		if ts, terr := time.Parse(time.RFC3339, at); err == nil && terr == nil && time.Since(ts) < time.Minute {
-			return fail(fmt.Errorf("WRM was running on this database less than a minute ago (%s, process %v); stop it. After a crash, wait a minute and try again", host, pid))
-		}
 	}
 	return d, conn, nil
+}
+
+// noRecentHeartbeat returns an error while a WRM server uses the database, or did a moment ago.
+func noRecentHeartbeat(ctx context.Context, d dbHandle) error {
+	if ok, err := hasTable(ctx, d, "server_heartbeat"); err != nil || !ok {
+		return err
+	}
+	var at, host string
+	var pid any
+	err := d.QueryRowContext(ctx, `SELECT at, host, pid FROM server_heartbeat WHERE id=1`).Scan(&at, &host, &pid)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	if ts, terr := time.Parse(time.RFC3339, at); err == nil && terr == nil && time.Since(ts) < time.Minute {
+		return fmt.Errorf("WRM was running on this database less than a minute ago (%s, process %v); stop it. After a crash, wait a minute and try again", host, pid)
+	}
+	return nil
 }
 
 func rotateEncryptionKeyCLI(out io.Writer) error {
 	ctx := context.Background()
 	dbPath := resolveDBPath()
-	if _, err := os.Stat(dbPath); err != nil { // #nosec G703 -- operator-supplied DB_PATH
-		return fmt.Errorf("no database at %s (set DB_PATH, or use -env-file with the environment of the service): %v", dbPath, err)
-	}
-	d, conn, err := lockDatabaseForRotation(ctx, dbPath)
-	if err != nil {
-		return err
+	var d *sql.DB
+	var conn *sql.Conn
+	var err error
+	if raw := databaseURL(); raw != "" {
+		var free func()
+		if d, conn, free, err = lockPostgresForRotation(ctx, raw); err != nil {
+			return err
+		}
+		defer free()
+	} else {
+		if _, err := os.Stat(dbPath); err != nil { // #nosec G703 -- operator-supplied DB_PATH
+			return fmt.Errorf("no database at %s (set DB_PATH, or use -env-file with the environment of the service): %v", dbPath, err)
+		}
+		if d, conn, err = lockDatabaseForRotation(ctx, dbPath); err != nil {
+			return err
+		}
 	}
 	defer d.Close()
 	defer conn.Close()

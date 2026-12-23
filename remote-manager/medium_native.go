@@ -282,7 +282,8 @@ func mdGitTreeModes(p *gitProvider, sourceID int, project, commit string) (map[s
 			return nil, err
 		}
 	}
-	db.Exec(`INSERT OR REPLACE INTO git_trees (source_id, project, commit_id, data, fetched_at) VALUES (?,?,?,?,?)`,
+	db.Exec(`INSERT INTO git_trees (source_id, project, commit_id, data, fetched_at) VALUES (?,?,?,?,?)
+			ON CONFLICT(source_id, project, commit_id) DO UPDATE SET data=excluded.data, fetched_at=excluded.fetched_at`,
 		sourceID, key, commit, string(jsonMarshal(out)), nowStamp())
 	return out, nil
 }
@@ -1081,7 +1082,8 @@ func apiMediumNative(w http.ResponseWriter, r *http.Request, uid int, action str
 			jsonError(w, "connection not found", 404)
 			return
 		}
-		db.Exec(`INSERT OR REPLACE INTO medium_server_links (user_id, server, conn_id) VALUES (?,?,?)`, uid, in.Server, in.ConnID)
+		db.Exec(`INSERT INTO medium_server_links (user_id, server, conn_id) VALUES (?,?,?)
+			ON CONFLICT(user_id, server) DO UPDATE SET conn_id=excluded.conn_id`, uid, in.Server, in.ConnID)
 		auditLog(r, uid, "git.medium_server_linked", in.Server, map[string]interface{}{"conn_id": in.ConnID})
 		jsonOK(w, map[string]bool{"ok": true})
 	case action == "/refs" && r.Method == "GET":

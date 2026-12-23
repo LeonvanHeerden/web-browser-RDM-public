@@ -179,7 +179,8 @@ func keyDeployments(keyID int) []int {
 
 func setKeyDeployed(keyID, connID, userID int, deployed bool) {
 	if deployed {
-		db.Exec(`INSERT OR REPLACE INTO ssh_key_deployments (key_id, conn_id, user_id, deployed_at) VALUES (?,?,?,?)`,
+		db.Exec(`INSERT INTO ssh_key_deployments (key_id, conn_id, user_id, deployed_at) VALUES (?,?,?,?)
+			ON CONFLICT(key_id, conn_id) DO UPDATE SET user_id=excluded.user_id, deployed_at=excluded.deployed_at`,
 			keyID, connID, userID, time.Now().UTC().Format(time.RFC3339))
 	} else {
 		db.Exec(`DELETE FROM ssh_key_deployments WHERE key_id=? AND conn_id=?`, keyID, connID)
@@ -1050,7 +1051,7 @@ func authorizedKeysHandler(w http.ResponseWriter, r *http.Request, userID int, c
 // keysSummary is used by the admin overview: keys and deployments per user.
 func keysSummary() map[string]int {
 	var keys, priv, deployed int
-	db.QueryRow(`SELECT COUNT(*), COALESCE(SUM(private_key<>''),0) FROM ssh_keys`).Scan(&keys, &priv)
+	db.QueryRow(`SELECT COUNT(*), COALESCE(SUM(CASE WHEN private_key<>'' THEN 1 ELSE 0 END),0) FROM ssh_keys`).Scan(&keys, &priv)
 	db.QueryRow(`SELECT COUNT(*) FROM ssh_key_deployments`).Scan(&deployed)
 	return map[string]int{"keys": keys, "key_pairs": priv, "deployments": deployed}
 }

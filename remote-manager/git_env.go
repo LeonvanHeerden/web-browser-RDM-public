@@ -1064,7 +1064,8 @@ func saveEnvExclusions(userID int, app, env string, paths []string) {
 		if !had {
 			x = gitEnvExclusion{By: who, At: now}
 		}
-		db.Exec(`INSERT OR REPLACE INTO git_env_exclusions (user_id, app, env, path, by_user, at) VALUES (?,?,?,?,?,?)`, userID, app, env, p, x.By, x.At)
+		db.Exec(`INSERT INTO git_env_exclusions (user_id, app, env, path, by_user, at) VALUES (?,?,?,?,?,?)
+			ON CONFLICT(user_id, app, env, path) DO UPDATE SET by_user=excluded.by_user, at=excluded.at`, userID, app, env, p, x.By, x.At)
 	}
 }
 

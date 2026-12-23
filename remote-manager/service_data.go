@@ -90,11 +90,13 @@ func prepareServiceData(s serviceSpec, env map[string]string) error {
 		migrated = copied
 	}
 	if moving {
-		copied, err := migrateServiceDatabase(s.SourceDBPath, s.DBPath, s.User)
-		if err != nil {
-			return err
+		if strings.TrimSpace(env["DB_URL"]) == "" { // with PostgreSQL a SQLite file there is an old one
+			copied, err := migrateServiceDatabase(s.SourceDBPath, s.DBPath, s.User)
+			if err != nil {
+				return err
+			}
+			migrated = migrated || copied
 		}
-		migrated = migrated || copied
 		if !keystore { // a leftover plain key is not copied into the new directory
 			keyCopied, err := migrateServiceKey(s, moving)
 			if err != nil {

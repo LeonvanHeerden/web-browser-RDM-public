@@ -2,7 +2,6 @@ package main
 
 import (
 	"net/http"
-	"os"
 	"path/filepath"
 	"runtime"
 	"time"
@@ -28,8 +27,8 @@ func apiAdminDiagnosticsHandler(w http.ResponseWriter, r *http.Request) {
 		"generated_at": nowRFC(), "uptime_s": int(time.Since(startedAt).Seconds()),
 		"runtime": map[string]interface{}{"os": runtime.GOOS, "arch": runtime.GOARCH, "go": runtime.Version(), "goroutines": runtime.NumGoroutine()},
 	}
-	if st, err := os.Stat(dbPath); err == nil && !st.IsDir() {
-		out["db_size"] = st.Size()
+	if n := databaseSize(); n > 0 {
+		out["db_size"] = n
 	}
 	out["data_dir"] = filepath.Dir(dbPath)
 	jsonOK(w, out)

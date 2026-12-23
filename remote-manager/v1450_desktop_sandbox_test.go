@@ -74,6 +74,7 @@ func (u *upgradeDB) asV1446() {
 // preV1424 creates a database with the tables of an early version, before the setting existed.
 func (u *upgradeDB) preV1424() {
 	u.t.Helper()
+	sqliteOnly(u.t)
 	old, err := sql.Open("sqlite", resolveDBPath())
 	if err != nil {
 		u.t.Fatal(err)

@@ -544,6 +544,10 @@ func main() {
 	rotateKey := flag.Bool("rotate-encryption-key", false, "with WRM stopped: encrypt every stored secret with a new key, write the new key (or its wrapped copy) and exit; use -env-file with the environment of the service")
 	rotationListFlag := flag.Bool("rotation-list", false, "list every secret this WRM stores (kind, name, owner, where it is used, how to replace it; never the values) and exit; reads the database without changing it")
 	listFormat := flag.String("format", "json", "with -rotation-list: `FORMAT` json or csv")
+	migratePG := flag.Bool("migrate-to-postgres", false, "with WRM stopped: copy the SQLite database (-db) into the empty PostgreSQL database named by DB_URL (or -db-url), compare both and exit; the SQLite file is not changed")
+	migrateDB := flag.String("db", "", "with -migrate-to-postgres: the SQLite `FILE` (default: DB_PATH)")
+	migrateURL := flag.String("db-url", "", "with -migrate-to-postgres: the `ADDRESS` postgres://user@host:5432/wrm. Give the password in the file named by DB_PASSWORD_FILE: other users of this computer can read a command line")
+	exportDB := flag.String("export-db", "", "copy the PostgreSQL database named by DB_URL into the new SQLite `FILE` and exit")
 	flag.StringVar(&initialSecurityLevel, "security-level", "", "`LEVEL` home, business or enterprise: the security level to start with while none was chosen yet (also with -install-service)")
 	addonLint := flag.String("addon-lint", "", "check the addon in `DIR` (or a .zip) as an install would, list what its sandbox refuses, and exit (status 1 on errors)")
 	addonLintJSON := flag.Bool("addon-lint-json", false, "with -addon-lint: print the report as JSON")
@@ -648,6 +652,18 @@ func main() {
 	if *rotateKey {
 		os.Exit(runKeyCommand("-rotate-encryption-key", rotateEncryptionKeyCLI))
 	}
+	if *migratePG {
+		if err := migrateToPostgresCLI(*migrateDB, *migrateURL, os.Stdout); err != nil {
+			log.Fatalf("-migrate-to-postgres: %v", err)
+		}
+		return
+	}
+	if *exportDB != "" {
+		if err := exportDBCLI(*exportDB, os.Stdout); err != nil {
+			log.Fatalf("-export-db: %v", err)
+		}
+		return
+	}
 	if *rotationListFlag {
 		os.Exit(runKeyCommand("-rotation-list", func(w io.Writer) error { return rotationListCLI(*listFormat, w) }))
 	}
@@ -679,6 +695,13 @@ func serve(stop <-chan struct{}) int {
 	}
 	cleanupReplacedBinary()
 	initDB()
+	if dbPostgres {
+		stopOther, err := holdInstance(databaseURL(), instanceWait)
+		if err != nil {
+			log.Fatalf("Open DB: %v", err)
+		}
+		defer stopOther()
+	}
 	logTrustedProxyMode()
 	mdCleanupBuildDirs()
 	loadAppSettings()
@@ -1073,7 +1096,7 @@ func resolveDBPath() string {
 	return filepath.Join(wd, "remote_manager.db")
 }
 
-func initDB() {
+func openLiveSQLite() {
 	dbPath := resolveDBPath()
 	var err error
 	// PRAGMAs are per connection. A PRAGMA run once only reaches one pooled connection, so
@@ -1105,6 +1128,25 @@ func initDB() {
 	// The database holds password hashes and encrypted secrets: keep it private.
 	for _, f := range []string{dbPath, dbPath + "-wal", dbPath + "-shm"} {
 		os.Chmod(f, 0o600)
+	}
+}
+
+func openLivePostgres() {
+	var err error
+	if db, err = pgWaitForServer(databaseURL(), time.Minute); err != nil {
+		log.Fatalf("Open DB: %v", err)
+	}
+	if err := pgExecRaw(context.Background(), db, pgHelpers...); err != nil {
+		log.Fatalf("Prepare DB: %v. The account in DB_URL must own the database or its schema", err)
+	}
+}
+
+func initDB() {
+	dbPostgres = databaseURL() != ""
+	if dbPostgres {
+		openLivePostgres()
+	} else {
+		openLiveSQLite()
 	}
 
 	mustExec(`CREATE TABLE IF NOT EXISTS users (
@@ -1750,7 +1792,9 @@ func initDB() {
 			log.Printf("Migration warning: %v", err)
 		}
 	}
-	db.Exec(`DELETE FROM share_members WHERE rowid NOT IN (SELECT MIN(rowid) FROM share_members GROUP BY share_id, user_id)`)
+	if !dbPostgres { // rows of versions before the unique index below
+		db.Exec(`DELETE FROM share_members WHERE rowid NOT IN (SELECT MIN(rowid) FROM share_members GROUP BY share_id, user_id)`)
+	}
 	for _, q := range []string{
 		`CREATE UNIQUE INDEX IF NOT EXISTS ux_share_members ON share_members(share_id, user_id)`,
 		`CREATE INDEX IF NOT EXISTS ix_audit_ts ON audit_log(ts)`,
@@ -1815,7 +1859,7 @@ func initDB() {
 	db.QueryRow("SELECT COUNT(*) FROM connections").Scan(&nC)
 	db.QueryRow("SELECT COUNT(*) FROM folders").Scan(&nF)
 	db.QueryRow("SELECT COUNT(*) FROM sessions").Scan(&nS)
-	log.Printf("DB ready (%s): %d connections, %d folders, %d sessions", dbPath, nC, nF, nS)
+	log.Printf("DB ready (%s): %d connections, %d folders, %d sessions", databaseName(), nC, nF, nS)
 }
 
 func mustExec(q string) {
@@ -1960,8 +2004,11 @@ func publicDBError(msg string, code int) (string, int) {
 	case strings.Contains(low, "database is locked") || strings.Contains(low, "sqlite_busy"):
 		log.Printf("database busy: %s", logged)
 		return "Database busy, try again", http.StatusServiceUnavailable
+	case strings.Contains(low, pgConnectionFailed):
+		log.Printf("database: %s", logged)
+		return "The database is not reachable, try again", http.StatusServiceUnavailable
 	case strings.Contains(low, "constraint failed") || strings.Contains(low, "sql logic error") ||
-		strings.Contains(low, "no such table") || strings.Contains(low, "no such column") || strings.Contains(low, "(sqlite_"):
+		strings.Contains(low, "no such table") || strings.Contains(low, "no such column") || strings.Contains(low, "(sqlite_") || strings.Contains(low, "(sqlstate "):
 		log.Printf("database error: %s", logged)
 		return "Database error (details in the server log)", code
 	}

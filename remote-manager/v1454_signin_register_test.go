@@ -71,6 +71,7 @@ func (c v1454Conn) ExecContext(ctx context.Context, q string, a []driver.NamedVa
 
 func newV1454DB(t *testing.T) *v1454DB {
 	t.Helper()
+	sqliteOnly(t)
 	old := db
 	path := filepath.Join(t.TempDir(), "fresh.db")
 	t.Setenv("DB_PATH", path)

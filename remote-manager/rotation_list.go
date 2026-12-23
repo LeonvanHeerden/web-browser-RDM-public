@@ -169,7 +169,7 @@ func rotationSources() []rotationSource {
 		{kind: "access_token", secrets: []string{"token_hash"},
 			query: `SELECT id, name, ` + owner("user_id") + `, COALESCE(NULLIF(client_name,''),kind), created_at, 1 FROM mcp_tokens WHERE COALESCE(revoked_at,'')='' AND (COALESCE(expires_at,'')='' OR expires_at > strftime('%Y-%m-%dT%H:%M:%SZ','now'))`},
 		{kind: "scim_token", secrets: []string{"token_hash"},
-			query: `SELECT id, name, COALESCE(created_by,''), 'WRM /scim/v2', created_at, 1 FROM scim_clients WHERE COALESCE(revoked_at,'')=''`},
+			query: `SELECT id, name, ` + owner("created_by") + `, 'WRM /scim/v2', created_at, 1 FROM scim_clients WHERE COALESCE(revoked_at,'')=''`},
 		{kind: "share_link", secrets: []string{"link", "password_hash"},
 			query: `SELECT id, name, ` + owner("owner_id") + `, 'WRM', created_at, 1, COALESCE(password_hash,'')<>'' FROM share_links WHERE active=1`},
 	}
@@ -395,18 +395,19 @@ func rotationRest(ctx context.Context, d dbHandle, covered map[string]bool) ([]r
 		if rotationSkipsTable(t) {
 			continue
 		}
-		cols, err := queryStrings(ctx, d, `SELECT name FROM pragma_table_xinfo(?) WHERE hidden=0 ORDER BY cid`, t)
+		cols, err := encryptableColumns(ctx, d, t)
 		if err != nil {
 			return nil, err
 		}
-		for _, c := range cols {
+		for _, col := range cols {
+			c := col.Name
 			name := t + "." + c
 			content, known := rotationContent[name]
 			if covered[name] || known && content == "" {
 				continue
 			}
 			// #nosec G202 -- table and column names come from the schema and are quoted
-			q := `SELECT CAST(` + quoteIdent(c) + ` AS TEXT) FROM ` + quoteIdent(t) + ` WHERE instr(CAST(` + quoteIdent(c) + ` AS BLOB), x'454E433A') > 0`
+			q := `SELECT ` + quoteIdent(c) + ` FROM ` + quoteIdent(t) + ` WHERE ` + col.Has
 			if t == "app_settings" { // the records of a key rotation go with the encryption key
 				q += ` AND key NOT IN ('_` + auditChainKeysSetting + `','_` + previousKeysSetting + `')`
 			}
@@ -489,7 +490,7 @@ func rotationOwnSecrets() []rotationItem {
 
 // rotationSecretEnv reports variables of WRM that hold a secret, by their name.
 func rotationSecretEnv(name string) bool {
-	if name == "ENCRYPTION_KEY" {
+	if name == "ENCRYPTION_KEY" || name == "DB_URL" {
 		return true
 	}
 	if !strings.HasPrefix(name, "WRM_") && !(strings.HasPrefix(name, "AWS_") && keystoreSecretEnv(name)) || strings.HasSuffix(name, "_FILE") {
@@ -565,11 +566,7 @@ func rotationListCLI(format string, out io.Writer) error {
 	if format != "json" && format != "csv" {
 		return errors.New("-format must be json or csv")
 	}
-	dbPath := resolveDBPath()
-	if _, err := os.Stat(dbPath); err != nil { // #nosec G703 -- operator-supplied DB_PATH
-		return fmt.Errorf("no database at %s (set DB_PATH, or use -env-file with the environment of the service): %v", dbPath, err)
-	}
-	d, err := doctorOpenDB(dbPath)
+	d, err := openToolDB(context.Background(), true)
 	if err != nil {
 		return err
 	}

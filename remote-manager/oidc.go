@@ -1584,7 +1584,7 @@ func userSSOOnly(userID int) bool {
 // userSSOProviders lists the enabled providers the account is linked to (for step-up).
 func userSSOProviders(userID int) []map[string]interface{} {
 	out := []map[string]interface{}{}
-	rows, err := db.Query(`SELECT p.id, p.name FROM user_identities i JOIN oidc_providers p ON p.id=i.provider_id WHERE i.user_id=? AND p.enabled=1 ORDER BY p.name`, userID)
+	rows, err := db.Query(`SELECT p.id, p.name FROM user_identities i JOIN oidc_providers p ON p.id=i.provider_id WHERE i.user_id=? AND p.enabled=1 ORDER BY p.name COLLATE NOCASE`, userID)
 	if err != nil {
 		return out
 	}
