@@ -1028,6 +1028,9 @@ func apiAdminSSHCAHandler(w http.ResponseWriter, r *http.Request) {
 			jsonError(w, "The WRM SSH CA works with SSH and SFTP connections", 400)
 			return
 		}
+		if _, ok := jitRequire(w, r, adminID, c.ID, "ssh_ca"); !ok {
+			return
+		}
 		actor := sshCAActorForUser(adminID, sshCAAuthSessionID(r))
 		err = sshCATestLogin(in.ConnID, actor)
 		if err != nil {

@@ -711,6 +711,7 @@ func apiMCPHandler(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		n, err := mcpRevokeWhere(r, `user_id=?`, []interface{}{userID}, userID, "revoked by the user (all)")
+		dropStarted(userID)
 		if err != nil {
 			mcpShutdown(userID, "revoked by the user (all)", userID)
 			notStored(w, "revoke AI connections", mcpNotRevoked, err)
@@ -873,6 +874,7 @@ func apiAdminMCPHandler(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		n, err := mcpRevokeWhere(r, `1=1`, nil, adminID, "revoked by an administrator (all)")
+		dropStarted(0)
 		if err != nil {
 			mcpShutdown(adminID, "revoked by an administrator (all)", 0)
 			notStored(w, "revoke AI connections", mcpNotRevoked, err)

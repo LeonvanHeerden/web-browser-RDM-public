@@ -235,8 +235,21 @@ func changeSignIn(r *http.Request, userID, exceptSessionID, byID int, reason str
 	if err != nil {
 		return 0, err
 	}
+	dropStarted(userID)
 	mcpRevoked(r, grants, byID, reason)
 	return endSessions(sessions, signInEnded), nil
+}
+
+// dropStarted withdraws what userID (0 = everybody) started in a browser and has not finished: the
+// approval of an AI connection whose token was not collected yet, and links to a directory account.
+// Finished after a new password, they would give back what it took away.
+func dropStarted(userID int) { everyNode(nodeOrder{Do: orderStarted, User: userID}) }
+
+// signInExists reports whether the sign-in session was not ended (a locked screen does not end it).
+func signInExists(userID, sessionID int) (bool, error) {
+	var n int
+	err := db.QueryRow(`SELECT COUNT(*) FROM auth_sessions WHERE id=? AND user_id=?`, sessionID, userID).Scan(&n)
+	return n > 0, err
 }
 
 // signInUnchanged answers when changeSignIn failed.

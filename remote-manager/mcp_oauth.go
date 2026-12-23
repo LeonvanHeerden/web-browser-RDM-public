@@ -52,6 +52,7 @@ type mcpPendingAuth struct {
 
 type mcpAuthCode struct {
 	UserID      int
+	SessionID   int // the sign-in session that approved it
 	ClientID    string
 	ClientName  string
 	RedirectURI string
@@ -72,6 +73,31 @@ var mcpCodes = struct {
 	sync.Mutex
 	m map[string]*mcpAuthCode
 }{m: map[string]*mcpAuthCode{}}
+
+// mcpDropCodes withdraws what userID (0 = everybody) approved and the app has not collected yet.
+// A connection that an app is collecting right now ends as well.
+func mcpDropCodes(userID int) {
+	var issued []int64
+	mcpCodes.Lock()
+	for k, c := range mcpCodes.m {
+		if userID == 0 || c.UserID == userID {
+			delete(mcpCodes.m, k)
+			if c.grantID > 0 {
+				issued = append(issued, c.grantID)
+			}
+		}
+	}
+	mcpCodes.Unlock()
+	for _, id := range issued {
+		mcpRevoke(nil, id, 0, mcpCodeWithdrawn)
+	}
+}
+
+const mcpCodeWithdrawn = "the approval was withdrawn"
+
+// mcpAuthzCookie marks the browser that opened /oauth/authorize: only there the request can be
+// answered, so nobody can send somebody else the consent page of a connection they started.
+func mcpAuthzCookie(id string) string { return "wrm_mcp_" + id[:10] }
 
 // mcpBaseURL is the public address of WRM (policy ai_mcp_public_url, else the request).
 func mcpBaseURL(r *http.Request) string {
@@ -442,6 +468,7 @@ func mcpAuthorizeHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	mcpPending.m[p.ID] = p
 	mcpPending.Unlock()
+	setCookie(w, r, mcpAuthzCookie(p.ID), p.ID, int(mcpPendingTTL.Seconds()))
 	http.Redirect(w, r, "/?mcp_authorize="+url.QueryEscape(p.ID), http.StatusFound)
 }
 
@@ -462,6 +489,10 @@ func mcpConsentHandler(w http.ResponseWriter, r *http.Request, userID int, id st
 	mcpPending.Unlock()
 	if p == nil {
 		jsonError(w, "This authorization request has expired. Start the connection in the application again.", 404)
+		return
+	}
+	if ck, err := r.Cookie(mcpAuthzCookie(p.ID)); err != nil || ck.Value != p.ID {
+		jsonError(w, "This connection was not started in this browser. Start it again in the application and answer in the browser that opens.", 403)
 		return
 	}
 	redirectHost := ""
@@ -493,6 +524,7 @@ func mcpConsentHandler(w http.ResponseWriter, r *http.Request, userID int, id st
 				return false
 			}
 			delete(mcpPending.m, id)
+			setCookie(w, r, mcpAuthzCookie(id), "", -1)
 			return true
 		}
 		params := url.Values{"iss": {mcpBaseURL(r)}}
@@ -531,7 +563,7 @@ func mcpConsentHandler(w http.ResponseWriter, r *http.Request, userID int, id st
 		}
 		code := randomToken(32)
 		mcpCodes.Lock()
-		mcpCodes.m[code] = &mcpAuthCode{UserID: userID, ClientID: p.ClientID, ClientName: p.ClientName, RedirectURI: p.RedirectURI,
+		mcpCodes.m[code] = &mcpAuthCode{UserID: userID, SessionID: signInID(r), ClientID: p.ClientID, ClientName: p.ClientName, RedirectURI: p.RedirectURI,
 			Challenge: p.Challenge, Resource: p.Resource, Req: q, expires: time.Now().Add(mcpCodeTTL)}
 		mcpCodes.Unlock()
 		db.Exec(`UPDATE mcp_clients SET last_used_at=? WHERE client_id=?`, nowRFC(), p.ClientID)
@@ -670,6 +702,13 @@ func mcpTokenHandler(w http.ResponseWriter, r *http.Request) {
 		oauthError(w, 400, "invalid_target", "unknown resource")
 		return
 	}
+	if live, err := signInExists(ac.UserID, ac.SessionID); err != nil {
+		oauthUnavailable(w)
+		return
+	} else if !live {
+		oauthError(w, 400, "invalid_grant", "the WRM sign-in that approved this connection has ended")
+		return
+	}
 	q := ac.Req
 	if err := q.validate(ac.UserID); err != nil {
 		oauthError(w, 400, "invalid_grant", err.Error())
@@ -682,7 +721,13 @@ func mcpTokenHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	mcpCodes.Lock()
 	ac.grantID = g.ID
+	withdrawn := mcpCodes.m[code] != ac // see mcpDropCodes
 	mcpCodes.Unlock()
+	if withdrawn {
+		mcpRevoke(r, g.ID, 0, mcpCodeWithdrawn)
+		oauthError(w, 400, "invalid_grant", mcpCodeWithdrawn)
+		return
+	}
 	db.Exec(`UPDATE mcp_clients SET last_used_at=? WHERE client_id=?`, nowRFC(), c.ClientID)
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")

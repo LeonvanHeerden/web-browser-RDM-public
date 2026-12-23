@@ -201,6 +201,7 @@ func TestV13130BridgeSignIn(t *testing.T) {
 		t.Fatal(err)
 	}
 	r.Body.Close()
+	e.user.more = r.Cookies()
 	loc := r.Header.Get("Location")
 	if r.StatusCode != 302 || !strings.HasPrefix(loc, "/?mcp_authorize=") {
 		t.Fatalf("authorize: %d %s", r.StatusCode, loc)
@@ -273,6 +274,7 @@ func TestV13130BridgeSignIn(t *testing.T) {
 	link = regexp.MustCompile(`http://\S+/oauth/authorize\?\S+`).FindString(toolResultText(p3.next()))
 	r, _ = noRedirect.Get(link)
 	r.Body.Close()
+	e.user.more = r.Cookies()
 	id = strings.TrimPrefix(r.Header.Get("Location"), "/?mcp_authorize=")
 	_, v = e.user.aiDo("POST", "/api/mcp/authorize/"+id, map[string]interface{}{"decision": "deny"})
 	if cb, err := http.Get(fmt.Sprint(asMap(v)["redirect"])); err == nil {
@@ -426,6 +428,7 @@ func TestV13130SetupAllApps(t *testing.T) {
 		t.Fatalf("link %q: %v; %s", link, err, serr.String())
 	}
 	r.Body.Close()
+	e.user.more = r.Cookies()
 	id := strings.TrimPrefix(r.Header.Get("Location"), "/?mcp_authorize=")
 	_, v := e.user.aiDo("POST", "/api/mcp/authorize/"+id, map[string]interface{}{"decision": "approve", "confirm_initiated": true, "conn_ids": []int{e.connID}, "mode": "read_only", "scopes": []string{"read_logs"}, "hours": 1})
 	cb, err := http.Get(fmt.Sprint(asMap(v)["redirect"]))

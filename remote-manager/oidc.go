@@ -303,6 +303,17 @@ const oidcPendingTTL = 10 * time.Minute
 
 func oidcCookieName(state string) string { return "wrm_oidc_" + state[:10] }
 
+// oidcDropPending withdraws the links and confirmations that userID started at a provider.
+func oidcDropPending(userID int) {
+	oidcState.Lock()
+	defer oidcState.Unlock()
+	for k, v := range oidcState.pending {
+		if v.UserID > 0 && (userID == 0 || v.UserID == userID) {
+			delete(oidcState.pending, k)
+		}
+	}
+}
+
 func oidcPrune() {
 	for k, v := range oidcState.pending {
 		if time.Since(v.Created) > oidcPendingTTL {
@@ -766,6 +777,16 @@ func apiOIDCCallbackHandler(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		oidcDatabaseDown(w, err)
+	}
+	if popup { // a link, a confirmation or a test belongs to the sign-in that started it
+		if live, err := signInExists(pend.UserID, pend.SessionID); err != nil {
+			unknown(err)
+			return
+		} else if !live {
+			auditLogAs(r, pend.UserID, "", "auth.oidc_refused", "", map[string]string{"reason": "the sign-in session has ended", "mode": pend.Mode})
+			finishPopup(false, "Not confirmed", "You are no longer signed in to WRM. Sign in and start again.", nil)
+			return
+		}
 	}
 	p, err := loadOIDCProvider(pend.ProviderID)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
