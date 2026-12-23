@@ -42,6 +42,19 @@ func embeddedIPv4(ip net.IP) net.IP {
 	return ip
 }
 
+// addressForms returns every address ip may lead to: itself or the IPv4 address it carries, and
+// for the NAT64 prefix for local use (64:ff9b:1::/48) each place the network may keep the IPv4
+// address at (RFC 6052: prefixes of 48, 56, 64 and 96 bits).
+func addressForms(ip net.IP) []net.IP {
+	out := []net.IP{embeddedIPv4(ip)}
+	if b := ip.To16(); b != nil && nat64Local.Contains(b) {
+		out = append(out, net.IPv4(b[6], b[7], b[9], b[10]), net.IPv4(b[7], b[9], b[10], b[11]), net.IPv4(b[9], b[10], b[11], b[12]), net.IPv4(b[12], b[13], b[14], b[15]))
+	}
+	return out
+}
+
+var nat64Local = &net.IPNet{IP: net.ParseIP("64:ff9b:1::"), Mask: net.CIDRMask(48, 128)}
+
 // Ranges the net package does not call private, but that do not lead to the public internet.
 var nonPublicNets = func() []*net.IPNet {
 	var out []*net.IPNet
@@ -78,11 +91,19 @@ func nonPublicIP(ip net.IP) bool {
 	return false
 }
 
-// isMetadataIP reports the address of a cloud metadata service.
+// isMetadataIP reports the address of a cloud metadata service. The link-local ones besides
+// 169.254.169.254 are refused as such (guardEgressIP).
 func isMetadataIP(ip net.IP) bool {
-	switch embeddedIPv4(ip).String() {
-	case "169.254.169.254", "100.100.100.200", "fd00:ec2::254":
-		return true
+	for _, a := range addressForms(ip) {
+		switch a.String() {
+		case "169.254.169.254",
+			"100.100.100.200",               // Alibaba Cloud
+			"192.0.0.192",                   // Oracle Cloud, older images
+			"168.63.129.16",                 // the platform service of Azure
+			"fd00:ec2::254", "fd00:ec2::23", // AWS: instances, and logins of Kubernetes pods
+			"fd20:ce::254": // Google Cloud
+			return true
+		}
 	}
 	return false
 }
