@@ -187,6 +187,9 @@ func mediumStateFull(uid int) mediumStatus {
 	s := mediumState(uid)
 	s.Operation = mediumHolder(uid)
 	s.HostName = mediumHostName()
+	if s.Error == "" && !s.Config {
+		s.Error = userFilesAway(uid)
+	}
 	// outside mediumMgr.mu: finding out the privileges can run sudo
 	if s.Backend == "docker" && (!s.Dependencies["docker"] || mediumDockerConsentGet() != nil) {
 		d := mediumDockerInfoCached()

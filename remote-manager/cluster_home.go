@@ -89,6 +89,7 @@ func (c *clusterState) homeOr(user int, want string) (string, error) {
 		if want == "" {
 			return "", nil
 		}
+		want = c.preferred(user, want)
 		if node, err = c.takeHome(user, node, want); err != nil {
 			return "", err
 		}
@@ -203,7 +204,7 @@ var clusterLeftUsers = func(users map[int]bool) {}
 
 // homeUser is the user at whose home the thing runs.
 func (l liveAccess) homeUser() int {
-	if l.ShareOwner > 0 {
+	if l.ShareOwner > 0 && !l.ownHome {
 		return l.ShareOwner
 	}
 	return l.UserID
@@ -251,10 +252,11 @@ var clusterWork = []struct{ table, open, close string }{
 	{"ai_sessions", `status='active'`, `status='ended', end_reason='the WRM node stopped', ended_at=?`},
 	{"ai_ollama_runs", `status='running'`, `status='failed', output=output || ' [the WRM node stopped]', ended_at=?`},
 	{"medium_activity", `status='running'`, `status='interrupted'`},
+	{"git_runs", `state IN ('running','starting')`, `state='interrupted', message='the WRM node stopped during the run', ended_at=?`},
 }
 
 func addNodeColumn(table string) {
-	db.Exec(`ALTER TABLE ` + table + ` ADD COLUMN node TEXT NOT NULL DEFAULT ''`) // v14.57.0
+	db.Exec(`ALTER TABLE ` + table + ` ADD COLUMN node TEXT NOT NULL DEFAULT ''`) // #nosec G701 -- fixed names of tables (v14.57.0)
 }
 
 // closeWorkOf marks the work of a node that is gone as interrupted.

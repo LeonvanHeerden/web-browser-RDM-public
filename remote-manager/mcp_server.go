@@ -88,18 +88,6 @@ var mcpConns = struct {
 	m map[string]*mcpConn
 }{m: map[string]*mcpConn{}}
 
-func mcpConnsOf(grantID int64) int {
-	mcpConns.Lock()
-	defer mcpConns.Unlock()
-	n := 0
-	for _, c := range mcpConns.m {
-		if c.grantID == grantID {
-			n++
-		}
-	}
-	return n
-}
-
 // mcpSessionHolders counts the live MCP sessions other than except that opened the AI
 // session sid.
 func mcpSessionHolders(sid int64, except *mcpConn) int {

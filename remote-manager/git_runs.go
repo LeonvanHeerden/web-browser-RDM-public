@@ -49,6 +49,7 @@ func initGitRunsSchema() {
 		ended_at TEXT NOT NULL DEFAULT '',
 		notified_at TEXT NOT NULL DEFAULT '')`,
 		"id", "user_id", "kind", "state", "label", "parent_id", "params", "result", "message", "created_at", "scheduled_at", "started_at", "ended_at", "notified_at")
+	addNodeColumn("git_runs")
 	mustExec(`CREATE INDEX IF NOT EXISTS idx_git_runs_user ON git_runs(user_id, id)`)
 	mustExec(`CREATE INDEX IF NOT EXISTS idx_git_runs_state ON git_runs(state)`)
 	ensureTable("git_pending_restarts", `CREATE TABLE IF NOT EXISTS git_pending_restarts (
@@ -762,9 +763,30 @@ func startGitRun(userID, id int, r *http.Request, full ...*gitRunParams) error {
 	gitLive.busy[userID] = id
 	gitLive.runs[id] = run
 	gitLive.Unlock()
-	db.Exec(`UPDATE git_runs SET state='running', started_at=? WHERE id=?`, run.Started, id)
+	// Once only: the row can have changed since it was read (cancelled, or started by the node that
+	// was the home of the user before).
+	res, err := db.Exec(`UPDATE git_runs SET state='running', started_at=?, node=? WHERE id=? AND state IN ('starting','scheduled')`, run.Started, clusterNodeName(), id)
+	if err == nil {
+		if n, _ := res.RowsAffected(); n == 0 {
+			err = fmt.Errorf("the run was already started or cancelled")
+		}
+	}
+	if err != nil {
+		run.leave()
+		return err
+	}
 	go executeGitRun(run)
 	return nil
+}
+
+// leave takes the run out of the memory.
+func (run *gitRun) leave() {
+	gitLive.Lock()
+	defer gitLive.Unlock()
+	delete(gitLive.runs, run.ID)
+	if gitLive.busy[run.UserID] == run.ID {
+		delete(gitLive.busy, run.UserID)
+	}
 }
 
 func (run *gitRun) save() {
@@ -873,12 +895,7 @@ func finishGitRun(run *gitRun) {
 	state, msg := run.State, run.Message
 	run.mu.Unlock()
 	db.Exec(`UPDATE git_runs SET state=?, message=?, ended_at=? WHERE id=?`, state, truncateStr(msg, 1000), nowStamp(), run.ID)
-	gitLive.Lock()
-	delete(gitLive.runs, run.ID)
-	if gitLive.busy[run.UserID] == run.ID {
-		delete(gitLive.busy, run.UserID)
-	}
-	gitLive.Unlock()
+	run.leave()
 	if run.dryRun() {
 		// a dry run changes nothing: no notification
 	} else if run.Kind == "restart" {
@@ -1637,7 +1654,9 @@ func notifyRestartScheduled(userID, runID int, label string, items []*gitRunItem
 // ─── scheduler ───────────────────────────────────────
 
 func runGitScheduler() {
-	db.Exec(`UPDATE git_runs SET state='interrupted', message='WRM stopped during the run', ended_at=? WHERE state IN ('running','starting')`, nowStamp())
+	if !clusterOn() { // else endInterruptedWork: other nodes have runs of their own
+		db.Exec(`UPDATE git_runs SET state='interrupted', message='WRM stopped during the run', ended_at=? WHERE state IN ('running','starting')`, nowStamp())
+	}
 	for {
 		time.Sleep(gitSchedulerPeriod)
 		func() {
@@ -1673,7 +1692,7 @@ func gitSchedulerTick(now time.Time) {
 	rows.Close()
 	for _, d := range list {
 		at, err := time.Parse(time.RFC3339, d.s)
-		if err != nil {
+		if err != nil || at.Sub(now) > gitUpcomingNotice || !runsHere(d.user) {
 			continue
 		}
 		var p gitRunParams

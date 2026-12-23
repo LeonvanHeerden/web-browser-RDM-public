@@ -7985,6 +7985,8 @@ Object.assign(LANGS.hr, {
   export_left_out: 'Bez tajni veza koje prvo trebaju odobren pristup ({n}): {names}',
 });
 
+Object.assign(LANGS.en, { tun_node: 'on node {node}', tun_node_note: 'WRM runs on several nodes: the ports of your tunnels are opened on node {node}.' });
+Object.assign(LANGS.hr, { tun_node: 'na čvoru {node}', tun_node_note: 'WRM radi na više čvorova: portovi tvojih tunela otvaraju se na čvoru {node}.' });
 function t(k) { return (LANGS[currentLang] && LANGS[currentLang][k]) || (LANGS.en && LANGS.en[k]) || k; }
 // textOr returns the text of a key that not everything has, or something else.
 function textOr(k, other) { const v = t(k); return v === k ? other : v; }
@@ -13490,11 +13492,15 @@ function tunnelMapText(v) {
   return v.kind === 'remote' ? `${t('tun_on_server')} ${listen} → ${target}` : `${listen} → ${target}`;
 }
 
+// tunnelHostOf: where a tunnel that listens on every address of its machine is reached. With
+// several nodes that is the machine of its node, which need not be the one of this page.
+function tunnelHostOf(v) { return v.node_host || location.hostname; }
+
 function tunnelURL(v, viaIP) {
   if (!v.running || !v.listen || !v.open_scheme) return '';
   const i = v.listen.lastIndexOf(':');
   let host = v.listen.slice(0, i).replace(/^\[|\]$/g, ''), port = v.listen.slice(i + 1);
-  if (host === '0.0.0.0' || host === '::') host = viaIP || location.hostname;
+  if (host === '0.0.0.0' || host === '::') host = viaIP || tunnelHostOf(v);
   if (host.includes(':')) host = '[' + host + ']';
   return `${v.open_scheme}://${host}:${port}${v.open_path || ''}`;
 }
@@ -13516,7 +13522,7 @@ function listenAddress(v) {
   if (!v.listen) return '';
   const i = v.listen.lastIndexOf(':');
   let host = v.listen.slice(0, i).replace(/^\[|\]$/g, '');
-  if (host === '0.0.0.0' || host === '::') host = location.hostname;
+  if (host === '0.0.0.0' || host === '::') host = tunnelHostOf(v);
   return (host.includes(':') ? '[' + host + ']' : host) + ':' + v.listen.slice(i + 1);
 }
 
@@ -13536,7 +13542,7 @@ async function renderTunnelsPanel() {
   const box = document.getElementById('tun-list');
   const pol = tunnelState.policy || {};
   const help = document.getElementById('tun-help');
-  help.textContent = t('tunnels_panel_help') + (browserIsLocal() ? '' : ' ' + t('tun_remote_browser_note'));
+  help.textContent = t('tunnels_panel_help') + (browserIsLocal() ? '' : ' ' + t('tun_remote_browser_note')) + (pol.node ? ' ' + t('tun_node_note').replace('{node}', pol.node) : '');
   if (pol.enabled === false || pol.allowed === false) help.textContent = '⚠ ' + t('tun_disabled');
   let list = tunnelState.tunnels;
   const all = document.getElementById('tun-all').checked && currentUser && currentUser.is_admin;
@@ -13565,7 +13571,7 @@ async function renderTunnelsPanel() {
         const stats = v.running ? `<div>${esc(t('tun_conns'))}: ${Number(v.active)} / ${Number(v.total)} · ↑${esc(fmtBytes(v.bytes_up))} ↓${esc(fmtBytes(v.bytes_down))}</div><div>${esc(t('since'))} ${esc(fmtTime(v.started_at))}${v.started_by ? ' · ' + esc(v.started_by) : ''}</div>` : esc(t('tun_mode_' + (v.start_mode || 'manual')));
         return `<div class="tun-item">
           <span class="tun-dot ${esc(state)}" title="${esc(t('tun_state_' + state))}"></span>
-          <div><div class="t-name">${esc(v.ephemeral ? (v.reason === 'desktop' ? t('desk_tunnel') : t('web_iface')) : (v.name || ''))}${v.ephemeral ? ' <span class="pill">🌐 ' + esc(t('tun_temporary')) + '</span>' : ''}</div><div class="t-kind">${esc(t('tun_' + v.kind))} · ${esc(t('tun_state_' + state))}</div></div>
+          <div><div class="t-name">${esc(v.ephemeral ? (v.reason === 'desktop' ? t('desk_tunnel') : t('web_iface')) : (v.name || ''))}${v.ephemeral ? ' <span class="pill">🌐 ' + esc(t('tun_temporary')) + '</span>' : ''}</div><div class="t-kind">${esc(t('tun_' + v.kind))} · ${esc(t('tun_state_' + state))}${v.node && v.running ? ' · ' + esc(t('tun_node').replace('{node}', v.node)) : ''}</div></div>
           <div><div class="t-map">${esc(tunnelMapText(v))}</div>${v.error ? `<div class="t-err">${esc(v.error)}</div>` : ''}</div>
           <div class="t-stats">${stats}</div>
           <div class="t-act">

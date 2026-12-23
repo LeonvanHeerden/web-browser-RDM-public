@@ -164,6 +164,9 @@ func (t *gitRelayTransport) RoundTrip(req *http.Request) (*http.Response, error)
 			transport.Job = live
 			return transport.RoundTrip(req)
 		}
+		if resp, err := t.askOtherRelays(req, generation); resp != nil || err != nil {
+			return resp, err
+		}
 		return nil, fmt.Errorf("repository data is not in the reviewed client snapshot; reconnect a client and refresh (endpoint %s)", truncateStr(key, 160))
 	}
 	j := t.Job
@@ -291,7 +294,7 @@ func newGitRelayJob(src gitSource, uid int) (*gitRelayJob, string, error) {
 	}
 	key := randomToken(32)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
-	j := &gitRelayJob{ID: randomToken(20), KeyHash: sha256Hex(key), Source: src, UserID: uid, Generation: generation, ctx: ctx, cancel: cancel, Created: time.Now(), State: "refreshing", Pending: map[int]*gitRelayRequest{}, Stage: map[string]gitRelayResponse{}}
+	j := &gitRelayJob{ID: strconv.Itoa(uid) + "-" + randomToken(20), KeyHash: sha256Hex(key), Source: src, UserID: uid, Generation: generation, ctx: ctx, cancel: cancel, Created: time.Now(), State: "refreshing", Pending: map[int]*gitRelayRequest{}, Stage: map[string]gitRelayResponse{}}
 	for p := range projects {
 		j.Projects = append(j.Projects, p)
 	}
@@ -530,7 +533,7 @@ func apiGitRelay(w http.ResponseWriter, r *http.Request, uid int, rest string) b
 		return true
 	}
 	if r.Method == http.MethodGet {
-		meta.Live = liveGitRelay(id, meta.Published) != nil
+		meta.Live = relayConnected(id, meta.Published)
 		members := []string{}
 		if src.Owned {
 			rows, err := db.Query(`SELECT u.username FROM git_relay_members m JOIN users u ON u.id=m.user_id WHERE source_id=? ORDER BY u.username`, id)
@@ -628,10 +631,7 @@ func liveGitRelay(source int, generation int64) *gitRelayJob {
 	defer gitRelayJobs.Unlock()
 	var found *gitRelayJob
 	for _, j := range gitRelayJobs.m {
-		j.mu.Lock()
-		live := j.Source.ID == source && j.Generation == generation && j.State == "cached" && j.ctx.Err() == nil && time.Since(j.LastSeen) < 5*time.Second
-		j.mu.Unlock()
-		if live {
+		if j.Source.ID == source && j.Generation == generation && j.live() {
 			found = j
 			break
 		}

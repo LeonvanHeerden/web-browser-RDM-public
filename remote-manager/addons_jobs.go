@@ -218,6 +218,12 @@ func addonJobTargets() []addonJobTarget {
 // addonJobsTick runs the due checks in parallel (one slow app does not hold up the others)
 // and returns when they are done.
 func addonJobsTick() {
+	if !isLeader() { // the leader does the checks, and keeps their state (addons_nodes.go)
+		addonJobRuns.Lock()
+		clear(addonJobRuns.m)
+		addonJobRuns.Unlock()
+		return
+	}
 	now := time.Now()
 	var wg sync.WaitGroup
 	defer wg.Wait()
@@ -450,11 +456,7 @@ func addonJobsHandler(w http.ResponseWriter, r *http.Request, userID int, manage
 		}
 		conf.PausedJobs = keep
 		addonAppSaveConf(in.ID, conf)
-		addonJobRuns.Lock()
-		if run := addonJobRuns.m[addonJobKey(in.ID, rest[0])]; run != nil {
-			run.Paused, run.Failures, run.NextAt = false, 0, time.Time{}
-		}
-		addonJobRuns.Unlock()
+		everyNode(nodeOrder{Do: orderJobResume, IDs: []int{in.ID}, Key: rest[0]})
 		auditLog(r, userID, "addon.job_resumed", rec.ID, map[string]interface{}{"instance": in.ID, "job": truncateStr(rest[0], 40)})
 		jsonOK(w, map[string]bool{"ok": true})
 	case what == "history" && r.Method == http.MethodGet:
@@ -514,11 +516,10 @@ func addonJobsHandler(w http.ResponseWriter, r *http.Request, userID int, manage
 
 func addonJobStates(iid int, rec addonRecord) []map[string]interface{} {
 	out := []map[string]interface{}{}
-	addonJobRuns.Lock()
-	defer addonJobRuns.Unlock()
+	runs := addonJobsOf(iid)
 	for _, j := range rec.Jobs {
 		st := map[string]interface{}{"id": j.ID, "path": j.Path, "interval_sec": j.IntervalSec}
-		if run := addonJobRuns.m[addonJobKey(iid, j.ID)]; run != nil {
+		if run, ok := runs[addonJobKey(iid, j.ID)]; ok {
 			st["last_at"], st["last_ok"], st["failures"], st["paused"], st["counts"] = run.LastAt, run.LastOK, run.Failures, run.Paused, run.Counts
 			if run.LastAt.IsZero() {
 				st["last_at"] = nil
@@ -544,7 +545,13 @@ func addonAppInstancesHandler(w http.ResponseWriter, r *http.Request, userID int
 		return
 	}
 	out := []map[string]interface{}{}
-	for _, in := range addonInstanceList(ref, userID, false) {
+	list := addonInstanceList(ref, userID, false)
+	iids := make([]int, len(list))
+	for i, in := range list {
+		iids[i] = in.ID
+	}
+	runs := addonJobsOf(iids...)
+	for _, in := range list {
 		conf := addonAppLoadConf(in.ID)
 		item := map[string]interface{}{"id": in.ID, "name": in.Name, "configured": conf.Configured(), "local": conf.Local}
 		if conf.ConnID > 0 {
@@ -554,16 +561,14 @@ func addonAppInstancesHandler(w http.ResponseWriter, r *http.Request, userID int
 		}
 		var last time.Time
 		online := true
-		addonJobRuns.Lock()
 		for _, j := range rec.Jobs {
-			if run := addonJobRuns.m[addonJobKey(in.ID, j.ID)]; run != nil {
+			if run, ok := runs[addonJobKey(in.ID, j.ID)]; ok {
 				if run.LastAt.After(last) {
 					last = run.LastAt
 				}
 				online = online && run.LastOK && !run.Paused
 			}
 		}
-		addonJobRuns.Unlock()
 		if !last.IsZero() {
 			item["last_check"] = last.UTC().Format(time.RFC3339)
 			item["online"] = online

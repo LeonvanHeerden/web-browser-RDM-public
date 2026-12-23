@@ -669,7 +669,7 @@ func gitFeedsTick(now time.Time) {
 		}
 		var exists int
 		db.QueryRow(`SELECT COUNT(*) FROM users WHERE id=?`, f.userID).Scan(&exists)
-		if exists == 0 {
+		if exists == 0 || !runsHere(f.userID) {
 			continue
 		}
 		go fetchGitFeed(nil, f)

@@ -890,6 +890,9 @@ func shareStored(w http.ResponseWriter, id int, more map[string]interface{}) {
 // answerShare answers with a share, or with one list of it.
 func answerShare(w http.ResponseWriter, s ShareLink, part string) {
 	d, err := shareDetails(s)
+	if err == nil {
+		d["online"] = len(roomPeopleOf(s))
+	}
 	switch {
 	case err != nil:
 		databaseDown(w, "read a share", err)
@@ -1331,7 +1334,10 @@ func apiSharesByIDHandler(w http.ResponseWriter, r *http.Request) {
 
 func shareParticipants(s ShareLink) []map[string]interface{} {
 	out := []map[string]interface{}{}
-	online := roomOnlinePKeys(s.ID)
+	online := map[string]bool{}
+	for _, key := range roomPeopleOf(s) {
+		online[key] = true
+	}
 	rows, err := db.Query(`SELECT p.id, p.pkey, COALESCE(p.user_id,0), p.name, p.role, p.banned, COALESCE(p.first_seen,''), COALESCE(p.last_seen,''), COALESCE(p.last_ip,''),
 		COALESCE(u.username,''), COALESCE(m.role,'') FROM share_participants p LEFT JOIN users u ON u.id=p.user_id
 		LEFT JOIN share_members m ON m.share_id=p.share_id AND m.user_id=p.user_id WHERE p.share_id=? AND p.first_seen != '' ORDER BY p.last_seen DESC`, s.ID)
@@ -1556,7 +1562,14 @@ func apiAdminSharesHandler(w http.ResponseWriter, r *http.Request) {
 	if _, ok := requireAdmin(w, r); !ok {
 		return
 	}
-	listShares(w, func(d map[string]interface{}) { delete(d, "token") }, `SELECT `+shareCols+` FROM share_links ORDER BY created_at DESC`)
+	online := map[int]int{}
+	for _, p := range fromEveryNode[roomPeople](nodeOrder{Do: viewRooms}) {
+		online[p.Share] += len(p.Keys)
+	}
+	listShares(w, func(d map[string]interface{}) {
+		delete(d, "token")
+		d["online"] = online[d["id"].(int)]
+	}, `SELECT `+shareCols+` FROM share_links ORDER BY created_at DESC`)
 }
 
 // revalidateFolderShares rechecks the owner's folder shares after a folder moved or was

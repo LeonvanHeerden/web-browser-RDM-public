@@ -101,16 +101,9 @@ func closeWSRevoked(ws *websocket.Conn, reason string) {
 	ws.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(wsCloseRevoked, truncateStr(reason, 120)), time.Now().Add(2*time.Second))
 }
 
-func userOnline(userID int) bool {
-	terms.Lock()
-	for _, t := range terms.m {
-		if t.UserID == userID {
-			terms.Unlock()
-			return true
-		}
-	}
-	terms.Unlock()
-	if userInRooms(userID) {
+// userOnline tells whether somebody used WRM in the last minutes. connected = usersConnected().
+func userOnline(userID int, connected map[int]bool) bool {
+	if connected[userID] {
 		return true
 	}
 	var n int

@@ -925,7 +925,7 @@ func addonRemoveRef(userID int, ref addonRef) (addonRecord, int, error) {
 	if err != nil {
 		return rec, 500, fmt.Errorf("the addon cannot be removed")
 	}
-	os.RemoveAll(addonRefDir(addonRef{Owner: rec.OwnerID, ID: rec.ID}))
+	addonFilesGone(addonRef{Owner: rec.OwnerID, ID: rec.ID})
 	if err := fileObjectsForget(fileKindAddon, addonFileRef(ref)); err != nil {
 		log.Printf("addon: %v", err) // the hourly housekeeping gives the object up
 	}

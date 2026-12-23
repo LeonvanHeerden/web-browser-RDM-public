@@ -611,7 +611,7 @@ func deployKey(r *http.Request, userID int, k sshKey, id int, useKey bool) keyHo
 			tc.Close()
 			db.Exec(`UPDATE connections SET auth_method='KEY_REF', key_id=?, credential_id=NULL, username=? WHERE id=? AND user_id=?`, k.ID, c.Username, id, userID)
 			res.Switched = true
-			tunnelMgr.restartConn(id)
+			restartTunnels(id)
 		}
 	}
 	auditLogRef(r, userID, usernameOf(userID), "ssh_key.deployed", k.Name, map[string]interface{}{"key": k.Fingerprint, "conn": c.Name,
