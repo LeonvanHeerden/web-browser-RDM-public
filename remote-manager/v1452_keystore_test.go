@@ -1492,10 +1492,11 @@ func TestV1452EncryptionKeyUsers(t *testing.T) {
 	compare("functions that use the data key", keyUsers,
 		"getEncryptionKey", "encryptValue", "decryptValue", "migrateStoredSecrets", // values in the database
 		"protectBitwardenCache", "restoreBitwardenCache", "finishEncryptedFiles", // files
-		"auditHashKeyed", "auditAppend", "verifyAuditChain", "lockdownAuditKey", // audit signatures
+		"auditAppend", "auditUpdate", "cleanupAuditLog", "verifyAuditChain", "lockdownAuditKey", // audit signatures
 		"apiAdminRotationListHandler",                    // only tells whether monitoring settings hold a token
 		"makeBackup", "makeSnapshot", "backupWrappedKey", // the key ID, the key or its wrapped copy in a backup
-		"startEncryptionKey", "keystoreInUse", "encryptionKeyPosture", "healthHandler")
+		"startEncryptionKey", "keystoreInUse", "encryptionKeyPosture", "healthHandler",
+		"initEncryptionKey") // warns about a weak one
 	compare("functions that encrypt and write files", fileWriters,
 		"protectBitwardenCache",                  // data.json.enc
 		"apiMediumHandler", "mediumApplyPending") // preferences.enc
@@ -1990,12 +1991,21 @@ func TestV1452AuditChainAcrossRotation(t *testing.T) {
 		sign(d, rows, at[0], at[1], secondKey)
 		sign(d, rows, at[1], len(rows), key)
 	})
-	tamper("retention removed the oldest entries", true, func(d *sql.DB, rows []row) {
-		v1452Exec(t, d, `DELETE FROM audit_log WHERE id<=?`, rows[1].id)
-	})
-	tamper("retention removed everything before the last rotation", true, func(d *sql.DB, rows []row) {
-		v1452Exec(t, d, `DELETE FROM audit_log WHERE id<?`, rows[rotations(rows)[1]].id)
-	})
+	// retain removes the entries before row i like the retention job, which signs the new start.
+	retain := func(d *sql.DB, rows []row, i int) {
+		v1452Exec(t, d, `DELETE FROM audit_log WHERE id<?`, rows[i].id)
+		m, err := readAuditMark(ctx, d)
+		if err != nil || m == nil {
+			t.Fatalf("mark %v, %v", m, err)
+		}
+		m.FirstID, m.FirstTS = rows[i].id, rows[i].ts
+		m.MAC = m.mac(auditChainKeyOf(key))
+		if err := writeInternalSetting(ctx, d, auditMarkSetting, string(jsonMarshal(m))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tamper("retention removed the oldest entries", true, func(d *sql.DB, rows []row) { retain(d, rows, 2) })
+	tamper("retention removed everything before the last rotation", true, func(d *sql.DB, rows []row) { retain(d, rows, rotations(rows)[1]) })
 	tamper("an old entry changed", false, func(d *sql.DB, rows []row) {
 		v1452Exec(t, d, `UPDATE audit_log SET details='x' WHERE id=?`, rows[1].id)
 	})

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -55,9 +56,19 @@ func lockThrottled(userID int) bool {
 
 func screenLockMode() string { return getSetting("screen_lock_mode") }
 
+// screenLockAllowedPaths answer a locked sign-in session: what the lock screen needs, and what
+// works without a session anyway (signing in, links from an e-mail, incoming machine calls).
+// Everything else under /api/ and /ws/ is refused in authGate, so a new route is covered by itself.
 var screenLockAllowedPaths = map[string]bool{
 	"/api/auth/me": true, "/api/auth/logout": true, "/api/auth/keepalive": true,
 	"/api/auth/lock": true, "/api/auth/lock/verify": true, "/api/me/ui/lock": true, "/api/me/ui/appearance": true,
+
+	"/api/health": true, "/api/version": true,
+	"/api/auth/config": true, "/api/auth/register": true, "/api/auth/login": true, "/api/auth/mfa": true,
+	"/api/auth/oidc/start":    true, // for signing in; the handler refuses what it starts for a locked session
+	"/api/auth/oidc/callback": true, "/api/auth/oidc/result": true,
+	"/api/auth/verify-email": true, "/api/auth/forgot": true, "/api/auth/reset": true, "/api/auth/activate": true,
+	backupReportPath: true,
 }
 
 func writeScreenLocked(w http.ResponseWriter) {
@@ -68,7 +79,7 @@ func writeScreenLocked(w http.ResponseWriter) {
 
 // screenLockRefuses: this request comes from a locked sign-in session and must wait for the unlock.
 func screenLockRefuses(s *authSession, r *http.Request) bool {
-	if s == nil || s.LockedAt == "" || screenLockAllowedPaths[r.URL.Path] {
+	if s == nil || s.LockedAt == "" || screenLockAllowedPaths[r.URL.Path] || strings.HasPrefix(r.URL.Path, "/api/hooks/") {
 		return false
 	}
 	return screenLockMode() == "server"
@@ -148,6 +159,15 @@ func apiAuthLockVerifyHandler(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, "Account not found", 403)
 		return
 	}
+	// Counted for this session, not for the account: somebody else who guesses at the sign-in
+	// page must not keep the owner from unlocking.
+	guesses := "unlock:" + strconv.Itoa(s.ID)
+	if wait := attemptStart(guesses, "", nameLimit()); wait > 0 {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(429)
+		json.NewEncoder(w).Encode(map[string]interface{}{"error": "Too many wrong attempts; try again later or sign out", "wait_minutes": int(wait.Minutes()) + 1})
+		return
+	}
 	method, ok := "account", false // audit value: "account" (sign-in secret) or "pin"
 	if p.PIN != "" {
 		method = "pin"
@@ -178,6 +198,8 @@ func apiAuthLockVerifyHandler(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
+	// A right PIN takes back only itself: it does not vouch for guesses of the password.
+	attemptBack(guesses, "", nameLimit(), method == "account")
 	db.Exec(`UPDATE auth_sessions SET locked_at='', lock_failures=0 WHERE id=?`, s.ID)
 	auditLog(r, userID, "auth.unlocked", "", map[string]string{"method": method})
 	jsonOK(w, map[string]bool{"ok": true})
@@ -207,7 +229,7 @@ func apiAuthLockPinHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if screenLockRefuses(s, r) {
-		w.WriteHeader(http.StatusLocked)
+		writeScreenLocked(w)
 		return
 	}
 	switch r.Method {
@@ -235,17 +257,16 @@ func apiAuthLockPinHandler(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if userHasPassword(u.ID) {
-			if lockThrottled(u.ID) {
-				jsonError(w, "Too many attempts; wait a minute", 429)
+			switch checkPasswordLimited(r, u, p.Password) {
+			case pwLocked:
+				jsonError(w, "Too many attempts. Try again later.", 429)
 				return
-			}
-			if !userCheckPassword(u, p.Password) {
+			case pwWrong:
 				auditLog(r, u.ID, "auth.lock_pin_failed", "", nil)
 				jsonError(w, "The password is not correct", 403)
 				return
 			}
-		} else if !stepUpFresh(s.ID) {
-			jsonError(w, "Sign in again, then set the PIN within a few minutes", 403)
+		} else if !requireStepUpAlways(w, r, "auth.lock_pin") {
 			return
 		}
 		h, err := hashPassword(p.PIN)

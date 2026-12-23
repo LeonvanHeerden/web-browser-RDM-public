@@ -35,7 +35,7 @@ Savjeti:
 - Preglednik mora Entri predati identitet uređaja: Microsoft Edge prijavljen poslovnim profilom ili Chrome s Microsoftovim proširenjem za jedinstvenu prijavu na Windowsima te Company Portal na macOS-u.
 - Radi i pravilo uvjetnog pristupa koje izravno cilja registraciju WRM aplikacije, i ne može se preskočiti iz preglednika. Kontekst autentifikacije dodaje provjeru u samom WRM-u. Možeš koristiti oboje.
 - Ponovna autentifikacija (step-up) u WRM-u ponovno traži isti kontekst.
-- Postavka treba na svakom uključenom pružatelju: inače bi se korisnik mogao prijaviti preko pružatelja bez nje. Lokalna prijava lozinkom ostaje moguća za račune kojima je dopuštena; ograniči je postavkom `local_login` (samo break-glass).
+- Postavka treba na svakom uključenom pružatelju: inače bi se korisnik mogao prijaviti preko pružatelja bez nje. WRM lozinke i LDAP lozinke zaobilaze pružatelja i rade s bilo kojeg uređaja: postavi **Prijava lozinkom** (`local_login`) na **Samo break-glass administratori**, a LDAP korisnike stavi iza zero-trust proxyja.
 
 ## Drugi pružatelji identiteta
 Okta, Keycloak, ADFS i drugi dobivaju vrijednosti kao `acr_values`. Podesi pružatelja tako da traženi `acr` izdaje tek nakon provjere uređaja (npr. pravilo autentifikacije koje traži upravljani uređaj) i upiši tu `acr` vrijednost u WRM.
@@ -46,4 +46,8 @@ Stavi WRM iza pristupnog proxyja koji provjerava stanje uređaja prije nego što
 - za Cloudflare Access postavi i `cf_access_team_domain` i `cf_access_aud`, tako da WRM na svakom zahtjevu provjerava `Cf-Access-Jwt-Assertion`.
 
 ## Stanje sigurnosti
-**Administracija → Sigurnost** prikazuje **Povjerenje u uređaje pri prijavi preko direktorija** dok je uključen OpenID Connect pružatelj. Stavka je u redu kad svaki uključeni pružatelj ima uključeno **Prihvati samo ove vrijednosti** ili kad je način pristupa `proxy` s popisom pouzdanih proxyja. WRM ne vidi provjerava li taj proxy uređaje, pa to provjeri na njemu. Inače je savjet na razini Home i Business te upozorenje na razini Enterprise.
+**Administracija → Sigurnost** prikazuje **Povjerenje u uređaje pri prijavi preko direktorija** na razinama Business i Enterprise, a na razini Home dok je uključen neki direktorij. Stavka je u redu u dva slučaja:
+- svaki uključeni pružatelj ima uključeno **Prihvati samo ove vrijednosti**, prijava lozinkom ograničena je na break-glass administratore i nijedan LDAP direktorij nije uključen;
+- način pristupa je `proxy` s popisom pouzdanih proxyja. WRM ne vidi provjerava li taj proxy uređaje, pa to provjeri na njemu.
+
+Inače je savjet na razini Home i Business te upozorenje na razini Enterprise. *Prijava preko pružatelja je pokrivena, ali WRM i LDAP lozinke rade s bilo kojeg uređaja* znači da su pružatelji ispravno postavljeni i da preostaju samo lozinke.

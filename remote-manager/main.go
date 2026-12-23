@@ -679,6 +679,7 @@ func serve(stop <-chan struct{}) int {
 	loadAppSettings()
 	initServerSecret()
 	initEncryptionKey()
+	auditMarkAtStart()
 	migrateSessionTokens()
 	ensureAdminExists()
 	initSetupCode(resolveDBPath())

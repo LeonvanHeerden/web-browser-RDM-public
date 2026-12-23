@@ -211,6 +211,10 @@ func apiAdminTeamsHandler(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	// Teams decide who may use a policy and who approves access.
+	if r.Method != http.MethodGet && !requireStepUp(w, r, "team") {
+		return
+	}
 	rest := strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/admin/teams"), "/")
 	if rest == "" {
 		switch r.Method {

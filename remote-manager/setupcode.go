@@ -26,16 +26,28 @@ var setupCode struct {
 	path string
 }
 
-// firstUserMu serialises the "is this the first account?" check with the insert, so two
-// concurrent first registrations cannot both become administrators.
-var firstUserMu sync.Mutex
+// accountCount is the number of accounts. An unreadable database is an error, never "none yet":
+// the first account becomes the administrator.
+func accountCount() (int, error) {
+	var n int
+	err := db.QueryRow(`SELECT COUNT(*) FROM users`).Scan(&n)
+	return n, err
+}
+
+// accountsUnreadable answers a request that needs to know whether an account exists.
+func accountsUnreadable(w http.ResponseWriter, err error) {
+	log.Printf("The accounts cannot be read or written: %v", err)
+	jsonError(w, "The WRM database cannot be read or written at the moment. Try again; if it stays, the server log names the reason.", http.StatusServiceUnavailable)
+}
 
 // initSetupCode creates the code when the database has no account yet, and removes a
 // stale code file once accounts exist.
 func initSetupCode(dbPath string) {
 	path := filepath.Join(filepath.Dir(dbPath), setupCodeFile)
-	var n int
-	db.QueryRow(`SELECT COUNT(*) FROM users`).Scan(&n)
+	n, err := accountCount()
+	if err != nil {
+		log.Printf("The accounts cannot be read, a setup code is required to be safe: %v", err)
+	}
 	setupCode.Lock()
 	defer setupCode.Unlock()
 	setupCode.path = path

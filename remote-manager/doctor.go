@@ -197,12 +197,11 @@ func doctorKeystore(keyCheck string) doctorCheck {
 }
 
 func doctorPlainKey(dbPath string, dbExists bool) doctorCheck {
-	if v := os.Getenv("ENCRYPTION_KEY"); v != "" {
-		status, detail := "ok", "provided by ENCRYPTION_KEY"
-		if len(v) < 32 {
-			status, detail = "warn", "ENCRYPTION_KEY is shorter than 32 characters"
+	if os.Getenv("ENCRYPTION_KEY") != "" {
+		if weakEnvironmentKey(&dataKey{Kind: keyKindEnvironment}) {
+			return check("encryption key", "warn", "ENCRYPTION_KEY is shorter than 32 characters or publicly known", weakKeyFix)
 		}
-		return check("encryption key", status, detail, "Use a 32-character key (or 64 hex characters) for a strong key")
+		return check("encryption key", "ok", "provided by ENCRYPTION_KEY", "")
 	}
 	if p := os.Getenv("ENCRYPTION_KEY_FILE"); p != "" {
 		if st, err := os.Stat(p); err != nil || st.IsDir() { // #nosec G703 -- operator-supplied ENCRYPTION_KEY_FILE

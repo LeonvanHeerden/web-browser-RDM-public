@@ -341,9 +341,14 @@ func oidcAuthURL(w http.ResponseWriter, r *http.Request, p *oidcProvider, mode s
 		"response_type": {"code"}, "client_id": {p.ClientID}, "redirect_uri": {redirect}, "scope": {scopes},
 		"state": {state}, "nonce": {nonce}, "code_challenge": {pkceS256(verifier)}, "code_challenge_method": {"S256"},
 	}
+	idClaims := map[string]interface{}{} // asked for through the claims request parameter
 	if mode == "stepup" {
 		q.Set("prompt", "login")
 		q.Set("max_age", "0")
+	}
+	if mode == "stepup" || mode == "test" {
+		// A step-up needs to know when the person signed in; some providers send that only on request.
+		idClaims["auth_time"] = map[string]interface{}{"essential": true}
 	}
 	if mode == "test" {
 		q.Set("prompt", "select_account")
@@ -351,11 +356,13 @@ func oidcAuthURL(w http.ResponseWriter, r *http.Request, p *oidcProvider, mode s
 	if vals := splitList(p.MFAValues); p.RequireMFA && len(vals) > 0 {
 		if oidcIsEntra(p.Issuer) {
 			// Entra asks for a Conditional Access authentication context through the claims request.
-			claims, _ := json.Marshal(map[string]interface{}{"id_token": map[string]interface{}{"acrs": map[string]interface{}{"essential": true, "values": vals}}})
-			q.Set("claims", string(claims))
+			idClaims["acrs"] = map[string]interface{}{"essential": true, "values": vals}
 		} else {
 			q.Set("acr_values", strings.Join(vals, " "))
 		}
+	}
+	if len(idClaims) > 0 {
+		q.Set("claims", string(jsonMarshal(map[string]interface{}{"id_token": idClaims})))
 	}
 	return withQuery(d.AuthorizationEndpoint, q), state, nil
 }
@@ -827,8 +834,14 @@ func apiOIDCCallbackHandler(w http.ResponseWriter, r *http.Request) {
 			refuse("other account", "You confirmed with a different directory account than the one linked to your WRM account.", c)
 			return
 		}
-		if at := c.num("auth_time"); at > 0 && time.Since(time.Unix(at, 0)) > 10*time.Minute {
-			refuse("stale auth_time", "The identity provider did not ask for your sign-in again. Try once more.", c)
+		// prompt=login travels through the browser, so only the token can prove that the person
+		// signed in after this confirmation was started.
+		switch ago, known := oidcSignedInAgo(c); {
+		case !known:
+			refuse("no auth_time", "The identity provider does not say when you signed in (no auth_time in the ID token), so WRM cannot tell that it was you just now. Ask your administrator to add the auth_time claim at the provider, or to give your account a WRM password.", c)
+			return
+		case ago > time.Since(pend.Created)+time.Minute:
+			refuse("stale auth_time", "The identity provider did not ask for your sign-in again. Sign out there, or try once more.", c)
 			return
 		}
 		if p.RequireMFA && !mfaOK {
@@ -908,7 +921,6 @@ func apiOIDCCallbackHandler(w http.ResponseWriter, r *http.Request) {
 		oauthPage(w, 500, "Server error", "Try again.")
 		return
 	}
-	recordLoginResult(clientIP(r), true)
 	// A second factor proven by the provider satisfies require_2fa; otherwise the local 2FA applies.
 	if !(p.RequireMFA && mfaOK) && u.TOTPEnabled {
 		http.Redirect(w, r, "/#sso-mfa="+url.QueryEscape(newMFATokenFor(u.ID, identityID)), http.StatusFound)
@@ -923,20 +935,33 @@ func apiOIDCCallbackHandler(w http.ResponseWriter, r *http.Request) {
 	if p.RequireMFA && mfaOK && restricted == "mfa" {
 		restricted = ""
 	}
-	if err := createOIDCSession(w, r, u, restricted, identityID, p.Name); err != nil {
+	proof := signInProof{Identity: identityID}
+	if ago, known := oidcSignedInAgo(c); known {
+		proof.At = time.Now().Add(-ago)
+	}
+	if err := createOIDCSession(w, r, u, restricted, proof, p.Name); err != nil {
 		oauthPage(w, 500, "Server error", "Try again.")
 		return
 	}
 	http.Redirect(w, r, "/", http.StatusFound)
 }
 
-func createOIDCSession(w http.ResponseWriter, r *http.Request, u *userRow, restricted string, identityID int, provider string) error {
-	if err := createAuthSession(w, r, u.ID, restricted); err != nil {
+// oidcSignedInAgo returns how long before the token was issued the person signed in at the
+// provider, both by the provider's clock, and false when the token does not say.
+func oidcSignedInAgo(c oidcClaims) (time.Duration, bool) {
+	at, issued := c.num("auth_time"), c.num("iat")
+	if at <= 0 || issued <= 0 {
+		return 0, false
+	}
+	return time.Duration(max(issued-at, 0)) * time.Second, true
+}
+
+func createOIDCSession(w http.ResponseWriter, r *http.Request, u *userRow, restricted string, proof signInProof, provider string) error {
+	if _, err := createAuthSessionToken(w, r, u.ID, restricted, proof); err != nil {
 		return err
 	}
-	// The newest session of this user is the one just created.
-	db.Exec(`UPDATE auth_sessions SET identity_id=? WHERE id=(SELECT MAX(id) FROM auth_sessions WHERE user_id=?)`, identityID, u.ID)
-	db.Exec(`UPDATE users SET last_login_at=?, last_login_ip=?, failed_logins=0, locked_until='' WHERE id=?`, nowRFC(), clientIP(r), u.ID)
+	// Wrong passwords stay counted: this sign-in may have happened without asking for anything.
+	db.Exec(`UPDATE users SET last_login_at=?, last_login_ip=? WHERE id=?`, nowRFC(), clientIP(r), u.ID)
 	auditLogAs(r, u.ID, u.Username, "auth.login", "", map[string]string{"method": "oidc", "provider": provider, "user_agent": truncateStr(r.UserAgent(), 160)})
 	return nil
 }

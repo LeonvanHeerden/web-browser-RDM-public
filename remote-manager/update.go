@@ -409,6 +409,9 @@ func apiUpdateHandler(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, "Self-update is turned off by the policy self_update.", 403)
 		return
 	}
+	if !requireStepUp(w, r, "system.update") {
+		return
+	}
 	if b := updateBlocked(); b != "" {
 		msg := map[string]string{
 			"appimage":     "Stop WRM and download the new AppImage from the release page. Your data stays in the same location.",
