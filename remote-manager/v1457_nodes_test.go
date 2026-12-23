@@ -410,6 +410,48 @@ func TestV1457FrozenLeaderIsReplaced(t *testing.T) {
 	}
 }
 
+// After an outage of the database one node is the first that can report again. It must not take the
+// others for dead: their users would lose everything they have open.
+func TestV1457OutageOfTheDatabaseKillsNobody(t *testing.T) {
+	first, err := v1457Start(t, "first")
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := v1457Start(t, "other")
+	if err != nil {
+		t.Fatal(err)
+	}
+	first.beat()
+	home := func() (node string) {
+		db.QueryRow(`SELECT node FROM cluster_homes WHERE user_id=1457`).Scan(&node)
+		return node
+	}
+	if _, err := db.Exec(`INSERT INTO cluster_homes (user_id, node, since) VALUES (1457,'other','')`); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Exec(`DELETE FROM cluster_homes WHERE user_id=1457`) })
+
+	// The connections of both end, and for a minute nobody can report.
+	other.inst.close()
+	first.inst.close()
+	db.Exec(`UPDATE cluster_nodes SET beat_at=beat_at-60`)
+	first.mu.Lock()
+	first.lastBeat = first.lastBeat.Add(-time.Minute)
+	first.mu.Unlock()
+	first.beat()
+	if !first.leads() || !first.usable("other") || home() != "other" {
+		t.Fatalf("right after the outage: leads %v, the other node is usable %v, home %q", first.leads(), first.usable("other"), home())
+	}
+	// The other one does not come back.
+	first.mu.Lock()
+	first.back = first.back.Add(-clusterPatience)
+	first.mu.Unlock()
+	first.beat()
+	if first.usable("other") || home() != "" {
+		t.Errorf("later: the other node is usable %v, home %q", first.usable("other"), home())
+	}
+}
+
 // Back to one server: what a killed node left open is closed at the start, also without that node.
 func TestV1457OneServerClosesTheWorkOfNodes(t *testing.T) {
 	for uid, node := range map[string]string{"v1457left": "gone-node", "v1457own": ""} {

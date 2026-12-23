@@ -56,6 +56,7 @@ const (
 	clusterBeat       = 10 * time.Second
 	clusterDeadAfter  = 45 * time.Second
 	clusterQuietAfter = 18 * time.Second // without a connection to the database
+	clusterPatience   = 25 * time.Second // after an outage of the database: until all nodes had time to report again
 
 	clusterShareLock  = `SELECT pg_try_advisory_lock_shared(1465011458)` // the instance lock, held by every node
 	clusterLeaderLock = `SELECT pg_try_advisory_lock(1465011459)`
@@ -125,6 +126,8 @@ type clusterState struct {
 	leader   bool
 	joined   bool              // the row of this node is in the table
 	lastBeat time.Time         // when the database last took a heartbeat of this node
+	back     time.Time         // when this node had to connect to the database again
+	away     time.Duration     // since its last heartbeat before that
 	tidied   map[string]string // nodes that are gone, by name: the start whose work was closed
 
 	homes clusterHomes
@@ -484,6 +487,14 @@ func (c *clusterState) refreshNodes(ctx context.Context) error {
 		}
 	}
 	c.mu.Lock()
+	if time.Since(c.back) < clusterPatience {
+		// Maybe the database was away for all nodes. What they have open goes on, and they have to
+		// connect again too, so their heartbeats count as if the outage had not been.
+		for name, n := range nodes {
+			n.Age, n.session = max(0, n.Age-int64(c.away/time.Second)), true
+			nodes[name] = n
+		}
+	}
 	known := c.foreign
 	c.nodes, c.foreign, c.nodesAt = nodes, foreign, time.Now()
 	c.mu.Unlock()
@@ -548,6 +559,9 @@ func (c *clusterState) beat() {
 		c.inst.close()
 		if inst, e := c.connect(ctx); e == nil {
 			c.inst = inst
+			c.mu.Lock()
+			c.back, c.away = time.Now(), time.Since(c.lastBeat)
+			c.mu.Unlock()
 			err = c.beatOn(ctx)
 		} else if errors.Is(e, errClusterTaken) {
 			err = e
