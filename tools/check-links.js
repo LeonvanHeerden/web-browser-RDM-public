@@ -37,7 +37,7 @@ function anchors(file) {
     for (const m of l.matchAll(/<[a-z][^>]*\s(?:id|name)="([^"]+)"/gi)) names.add(m[1]);
     const h = l.match(/^ {0,3}#{1,6}\s+(.*?)\s*#*\s*$/);
     if (!h) continue;
-    const s = h[1].replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1').replace(/<[^>]+>/g, '').toLowerCase().replace(/[^\p{L}\p{M}\p{N}\-_ ]/gu, '').replace(/ /g, '-');
+    const s = h[1].replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1').split(/<[^>]+>/).join('').toLowerCase().replace(/[^\p{L}\p{M}\p{N}\-_ ]/gu, '').replace(/ /g, '-');
     names.add(count[s] ? `${s}-${count[s]}` : s);
     count[s] = (count[s] || 0) + 1;
   }
