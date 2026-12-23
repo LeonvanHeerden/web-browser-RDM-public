@@ -62,6 +62,9 @@ type accessRule struct {
 	CreatedBy      int    `json:"created_by"`
 	CreatedAt      string `json:"created_at"`
 	Covered        int    `json:"covered,omitempty"`
+	CoveredAlso    int    `json:"covered_also,omitempty"` // other connections that reach a server it covers
+	ScopeName      string `json:"scope_name,omitempty"`
+	Owner          string `json:"owner,omitempty"`
 }
 
 type accessRequest struct {
@@ -484,6 +487,7 @@ func jitLoop() {
 	for {
 		if isLeader() {
 			jitExpireDue(time.Now())
+			jitExpirePending(time.Now())
 		}
 		liveRecheck()
 		select {
@@ -577,6 +581,9 @@ func jitRequestTarget(req accessRequest) string {
 		}
 		return "connection #" + strconv.Itoa(req.ConnID)
 	}
+	if name := jitScopeName(req.ScopeKind, req.ScopeValue); name != "" {
+		return name
+	}
 	switch req.ScopeKind {
 	case jitScopeFolder:
 		return "folder #" + req.ScopeValue
@@ -597,7 +604,10 @@ func accessRequestView(req accessRequest) map[string]interface{} {
 		"reason": req.Reason, "ticket": req.Ticket, "minutes": req.Minutes, "status": req.Status,
 		"requested_at": req.RequestedAt, "decided_at": req.DecidedAt, "decision_note": req.DecisionNote,
 		"starts_at": req.StartsAt, "expires_at": req.ExpiresAt, "revoked_at": req.RevokedAt,
-		"rule_id": req.RuleID, "approvers": req.Approvers, "used_at": req.UsedAt,
+		"rule_id": req.RuleID, "approvers": req.Approvers, "used_at": req.UsedAt, "max_minutes": req.MaxMinutes,
+	}
+	if req.ConnID == 0 {
+		out["scope_name"] = jitScopeName(req.ScopeKind, req.ScopeValue)
 	}
 	if req.DecidedBy > 0 {
 		out["decided_by"] = req.DecidedBy
@@ -844,6 +854,15 @@ func apiAdminAccessRulesHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rest := strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/admin/access-rules"), "/")
+	if rest == "choices" && r.Method == http.MethodGet {
+		choices, err := jitRuleChoices()
+		if err != nil {
+			jitWriteError(w, jitReadError(err))
+			return
+		}
+		jsonOK(w, choices)
+		return
+	}
 	if rest == "preview" {
 		if r.Method != http.MethodGet && r.Method != http.MethodPost {
 			jsonError(w, "Method not allowed", 405)
@@ -881,14 +900,18 @@ func apiAdminAccessRulesHandler(w http.ResponseWriter, r *http.Request) {
 			jitWriteError(w, err)
 			return
 		}
-		list := []map[string]interface{}{}
+		list, also := []map[string]interface{}{}, []map[string]interface{}{}
 		for _, meta := range ix.sorted() {
+			view := map[string]interface{}{"id": meta.ID, "name": meta.Name, "host": meta.Host, "owner_id": meta.UserID, "tags": meta.Tags}
 			if ix.covers(probe, meta) {
-				list = append(list, map[string]interface{}{"id": meta.ID, "name": meta.Name, "host": meta.Host, "owner_id": meta.UserID,
-					"owner": usernameOf(meta.UserID), "tags": meta.Tags})
+				view["owner"] = usernameOf(meta.UserID)
+				list = append(list, view)
+			} else if ix.alsoCovers(probe, meta, ix.reaches(meta)) {
+				view["owner"] = usernameOf(meta.UserID)
+				also = append(also, view)
 			}
 		}
-		jsonOK(w, map[string]interface{}{"connections": list, "count": len(list)})
+		jsonOK(w, map[string]interface{}{"connections": list, "count": len(list), "also": also})
 		return
 	}
 	if rest == "" {
@@ -899,11 +922,20 @@ func apiAdminAccessRulesHandler(w http.ResponseWriter, r *http.Request) {
 				jitWriteError(w, err)
 				return
 			}
-			for i := range ix.rules {
-				for _, m := range ix.conns {
+			for _, m := range ix.conns {
+				near := ix.reaches(m)
+				for i := range ix.rules {
 					if ix.covers(ix.rules[i], m) {
 						ix.rules[i].Covered++
+					} else if ix.alsoCovers(ix.rules[i], m, near) {
+						ix.rules[i].CoveredAlso++
 					}
+				}
+			}
+			for i := range ix.rules {
+				ix.rules[i].ScopeName = jitScopeName(ix.rules[i].ScopeKind, ix.rules[i].ScopeValue)
+				if ix.rules[i].OwnerID > 0 {
+					ix.rules[i].Owner = usernameOf(ix.rules[i].OwnerID)
 				}
 			}
 			jsonOK(w, ix.rules)
@@ -1063,6 +1095,8 @@ func apiAccessHandler(w http.ResponseWriter, r *http.Request) {
 		}
 	case rest == "pending" && r.Method == http.MethodGet:
 		apiAccessPendingHandler(w, r, userID)
+	case rest == "grants" && r.Method == http.MethodGet && r.URL.Query().Get("all") == "1":
+		apiAccessOthersGrants(w, userID)
 	case rest == "grants" && r.Method == http.MethodGet:
 		apiAccessGrantsHandler(w, r, userID)
 	case strings.HasPrefix(rest, "requests/"):
@@ -1141,7 +1175,12 @@ func apiAccessPendingHandler(w http.ResponseWriter, r *http.Request, userID int)
 		jsonError(w, "Server error", 500)
 		return
 	}
-	jsonOK(w, map[string]interface{}{"pending": list, "jit_enabled": settingBool("jit_enabled")})
+	active, err := jitRevocable(userID) // the number shows whether there is something to revoke
+	if err != nil {
+		jsonError(w, "Server error", 500)
+		return
+	}
+	jsonOK(w, map[string]interface{}{"pending": list, "active_grants": len(active), "jit_enabled": settingBool("jit_enabled")})
 }
 
 func jitPendingForUser(userID int) ([]map[string]interface{}, error) {
@@ -1348,8 +1387,13 @@ func apiAccessDecision(w http.ResponseWriter, r *http.Request, userID, id int, a
 			jsonError(w, "Only a pending request can be cancelled", 409)
 			return
 		}
-		if _, err := db.Exec(`UPDATE access_requests SET status=? WHERE id=? AND status=?`, jitStatusCancelled, id, jitStatusPending); err != nil {
+		res, err := db.Exec(`UPDATE access_requests SET status=? WHERE id=? AND status=?`, jitStatusCancelled, id, jitStatusPending)
+		if err != nil {
 			jsonError(w, "Server error", 500)
+			return
+		}
+		if n, _ := res.RowsAffected(); n <= 0 {
+			jsonError(w, "This request was already decided", 409)
 			return
 		}
 		auditLogRef(r, userID, usernameOf(userID), "access.cancel", target, map[string]interface{}{

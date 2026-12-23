@@ -1436,6 +1436,28 @@ details.help summary { cursor: pointer; color: var(--accent); font-weight: 600; 
 .jit-card h4 { margin: 0 0 4px; font-size: 13px; }
 .jit-card .jit-meta { font-size: 11.5px; color: var(--text2); line-height: 1.5; }
 .jit-card .jit-actions { display: flex; gap: 6px; margin-top: 8px; flex-wrap: wrap; align-items: center; }
+.jit-card .jit-actions label { display: inline-flex; align-items: center; gap: 6px; font-size: 11.5px; color: var(--text2); }
+.jit-card .jit-actions input[type=number] { width: 80px; }
+.jit-card .jit-actions .jit-note { flex: 1 1 180px; min-width: 0; width: auto; }
+@media (max-width: 600px) { .jit-card .jit-actions .jit-note { flex-basis: 100%; } }
+#modal-access-inbox .modal:focus { outline: none; }
+#tbm-access-grants { width: 0; min-width: 100%; } /* long names do not widen the menu */
+#acr-preview .pill { white-space: normal; max-width: 100%; }
+.jit-card.jit-other { display: flex; align-items: center; gap: 10px; }
+.jit-card.jit-other .jit-meta { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.acr-form .setting-control { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; min-width: 0; }
+.acr-form .setting-row { gap: 12px; }
+.acr-form #acr-pick, .acr-form #acr-tag, .acr-form #acr-find, .acr-form #acr-approvers { width: 240px; max-width: 100%; }
+.acr-form input[type=number] { width: 90px; }
+@media (max-width: 600px) {
+  .acr-form .setting-row:not(:has(input[type=checkbox])) { flex-wrap: wrap; gap: 6px; }
+  .acr-form .setting-row:not(:has(input[type=checkbox])) .setting-control { width: 100%; flex-shrink: 1; justify-content: flex-start; }
+  .acr-form #acr-pick, .acr-form #acr-tag, .acr-form #acr-find, .acr-form #acr-approvers { flex: 1 1 100%; width: 100%; }
+  .acr-table thead { display: none; }
+  .acr-table tr { display: block; padding: 8px 0; border-bottom: 1px solid var(--border); }
+  .acr-table td { display: block; border: 0; padding: 2px 0; }
+  .acr-table td[data-label]::before { content: attr(data-label) ': '; color: var(--text3); }
+}
 .jit-badge { display: inline-flex; align-items: center; gap: 4px; }
 .conn-jit-exp { font-size: 10.5px; color: var(--green); }
 .conn-pin { flex: none; background: none; border: 0; padding: 0 2px; margin-left: auto; font-size: 11px; line-height: 1; color: var(--text3); cursor: pointer; opacity: 0; }
@@ -3491,26 +3513,27 @@ details.help summary { cursor: pointer; color: var(--accent); font-weight: 600; 
 </div>
 
 <!-- Just-in-time access approvals inbox (plan A1) -->
-<div class="modal-overlay" id="modal-access-inbox" style="z-index:9700;">
-  <div class="modal" style="width:min(680px, calc(calc(100vw / var(--uiz, 1)) - 24px)); max-height:calc(calc(100vh / var(--uiz, 1)) - 24px); overflow-y:auto;">
-    <div style="display:flex;align-items:center;gap:10px;"><h3 style="margin:0;flex:1;">🔐 <span data-i18n="jit_inbox_title">Access approvals</span></h3><button class="icon-btn" onclick="closeModal('modal-access-inbox')">✕</button></div>
-    <div class="tab-intro" data-i18n="jit_inbox_t">Just-in-time access requests waiting for your approval.</div>
+<div class="modal-overlay" id="modal-access-inbox" style="z-index:9600;">
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="access-inbox-title" tabindex="-1" style="width:min(680px, calc(calc(100vw / var(--uiz, 1)) - 24px)); max-height:calc(calc(100vh / var(--uiz, 1)) - 24px); overflow-y:auto;">
+    <div style="display:flex;align-items:center;gap:10px;"><h3 id="access-inbox-title" style="margin:0;flex:1;">🔐 <span data-i18n="jit_inbox_title">Access approvals</span></h3><button class="icon-btn" onclick="closeModal('modal-access-inbox')" title="Close" data-i18n-title="close" aria-label="Close">✕</button></div>
+    <div class="muted-text" data-i18n="jit_inbox_intro" style="margin:8px 0 12px;line-height:1.5;">Requests for just-in-time access that you may decide, and the access of other people that you may end.</div>
     <div id="access-inbox-body"></div>
   </div>
 </div>
 
 <!-- Just-in-time access request dialog -->
-<div class="modal-overlay" id="modal-access-req" style="z-index:9750;">
-  <div class="modal" style="width:min(560px, calc(calc(100vw / var(--uiz, 1)) - 24px)); max-height:calc(calc(100vh / var(--uiz, 1)) - 24px); overflow-y:auto;">
-    <h3>🔒 <span data-i18n="jit_request_title">Request access</span></h3>
+<div class="modal-overlay" id="modal-access-req" style="z-index:9650;">
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="ar-title" tabindex="-1" style="width:min(560px, calc(calc(100vw / var(--uiz, 1)) - 24px)); max-height:calc(calc(100vh / var(--uiz, 1)) - 24px); overflow-y:auto;">
+    <h3 id="ar-title">🔒 <span data-i18n="jit_request_title">Request access</span></h3>
     <input type="hidden" id="ar-conn-id">
     <div class="hint-box" id="ar-for"></div>
+    <div class="hint-box warn" id="ar-waiting" style="display:none;"></div>
     <div class="field"><label for="ar-minutes" data-i18n="jit_minutes">Minutes</label><input type="number" id="ar-minutes" min="1" max="1440"><div class="muted-text" id="ar-minutes-hint" style="margin-top:4px;"></div></div>
     <div class="field" id="ar-reason-wrap"><label for="ar-reason" data-i18n="jit_reason">Reason</label><textarea id="ar-reason" rows="3" maxlength="500" data-i18n-placeholder="jit_reason_ph" placeholder="Why do you need access?"></textarea></div>
     <div class="field"><label for="ar-ticket" data-i18n="jit_ticket">Ticket / reference (optional)</label><input type="text" id="ar-ticket" maxlength="200" data-i18n-placeholder="jit_ticket_ph" placeholder="Change or incident id"></div>
     <div id="ar-bg-wrap" style="display:none;border-top:1px solid var(--border);margin-top:10px;padding-top:10px;">
       <div class="setting-label" data-i18n="jit_breakglass_title">Break-glass access</div>
-      <div class="muted-text" data-i18n="jit_breakglass_hint" style="line-height:1.5;margin:4px 0 8px;">Break-glass administrators may open this connection without a grant. Every use is audited, alerts administrators and needs a reason.</div>
+      <div class="muted-text" data-i18n="jit_breakglass_hint" style="line-height:1.5;margin:4px 0 8px;">Break-glass administrators may open this connection without an approval. It needs a reason, and every use is audited and reported to the administrators.</div>
       <div class="field"><label for="ar-bg-reason" data-i18n="jit_reason">Reason</label><textarea id="ar-bg-reason" rows="2" maxlength="300" data-i18n-placeholder="jit_breakglass_reason_ph" placeholder="Why do you need break-glass access?"></textarea></div>
     </div>
     <div class="modal-footer">
@@ -7787,29 +7810,29 @@ Object.assign(LANGS.hr, {
 Object.assign(LANGS.en, {
   adm_access: 'Just-in-time access', adin_access: 'Access rules decide which connections need an approved, time-limited request. A rule covers the server: other connections to the same address, and connections that go through it, need the request too. When several rules match, all of them must be satisfied. Set the JIT settings in Security policies → Just-in-time access.',
   adm_access_rules: 'Access rules', adm_access_new: 'New rule', adm_access_edit: 'Edit rule', adm_access_id: 'Rule ID',
-  adm_access_scope: 'Scope', adm_access_scope_value: 'Scope value', adm_access_owner: 'Connection owner', adm_access_owner_any: 'Any owner',
+  adm_access_scope: 'Scope', adm_access_owner: 'Connection owner', adm_access_owner_any: 'Any owner',
   adm_access_approvers: 'Approvers', adm_access_approvers_ph: 'operators or teams:netops,secops', adm_access_max: 'Max minutes', adm_access_default: 'Default minutes',
   adm_access_require_reason: 'Require a reason', adm_access_applies_owner: 'Apply to the connection owner too',
   adm_access_preview: 'Covered connections', adm_access_preview_n: '{n} connection(s) covered', adm_access_preview_none: 'No connections match yet.',
   adm_access_save: 'Save rule', adm_access_delete_q: 'Delete this access rule?', adm_access_saved: 'Rule saved', adm_access_deleted: 'Rule deleted',
   adm_access_empty: 'No access rules yet. Create one to protect a connection, a folder subtree or a tag.',
-  adm_access_scope_ph_conn: 'Connection id, e.g. 12', adm_access_scope_ph_folder: 'Folder id, e.g. 4', adm_access_scope_ph_tag: 'Tag, e.g. env:prod',
+  adm_access_scope_ph_tag: 'Tag, e.g. env:prod',
   scope_connection: 'Connection', scope_folder: 'Folder (subtree)', scope_tag: 'Tag',
   jit_lock_t: 'Protected by just-in-time access: request access before opening it.',
-  jit_grant_active_t: 'Active just-in-time grant until {t}.',
+  jit_grant_active_t: 'Just-in-time access until {t}.',
   jit_request_title: 'Request access', jit_request_for: 'Connection: {name}', jit_reason: 'Reason', jit_reason_ph: 'Why do you need access?',
   jit_ticket: 'Ticket / reference (optional)', jit_ticket_ph: 'Change or incident id', jit_minutes: 'Minutes', jit_minutes_hint: 'Allowed: 1–{max} minutes (default {def}).',
   jit_submit: 'Request access', jit_requested: 'Access requested. An approver will decide.', jit_request_failed: 'Request failed',
-  jit_breakglass_title: 'Break-glass access', jit_breakglass_hint: 'Break-glass administrators may open this connection without a grant. Every use is audited, alerts administrators and needs a reason.',
+  jit_breakglass_title: 'Break-glass access', jit_breakglass_hint: 'Break-glass administrators may open this connection without an approval. It needs a reason, and every use is audited and reported to the administrators.',
   jit_breakglass_reason_ph: 'Why do you need break-glass access?', jit_breakglass_btn: 'Break-glass open', jit_breakglass_need_reason: 'Write why you need break-glass access.',
   jit_inbox_title: 'Access approvals', jit_inbox_none: 'No access request is waiting for your decision.',
-  jit_inbox_t: 'Just-in-time access requests waiting for your approval.',
+  jit_inbox_t: 'Just-in-time access: approve requests, end access',
   jit_approve: 'Approve', jit_deny: 'Deny', jit_cancel: 'Cancel request', jit_revoke: 'Revoke',
-  jit_approved: 'Access approved', jit_denied: 'Request denied', jit_cancelled: 'Request cancelled', jit_revoked: 'Grant revoked',
+  jit_approved: 'Access approved', jit_denied: 'Request denied', jit_cancelled: 'Request cancelled', jit_revoked: 'Access revoked',
   jit_status_pending: 'pending', jit_status_approved: 'approved', jit_status_denied: 'denied', jit_status_cancelled: 'cancelled', jit_status_expired: 'expired', jit_status_revoked: 'revoked',
-  jit_active_grants: 'Active access grants', jit_active_none: 'No active just-in-time grants.', jit_remaining: '{m}:{s} left',
-  jit_requester: 'Requester', jit_recent: 'Recent requests', jit_note: 'Note (optional)', jit_decided_by: 'Decided by', jit_owner_yes: 'applies to the owner too', jit_owner_no: 'owner keeps standing access', jit_requested_at: 'Requested',
-  jit_approve_q: 'Approve access for {name}?', jit_deny_q: 'Deny this access request?', jit_revoke_q: 'Revoke this access grant now? Live sessions opened under it will end.',
+  jit_active_grants: 'My active access', jit_remaining: '{m}:{s} left',
+  jit_requester: 'Requester', jit_recent: 'Recent requests', jit_decided_by: 'Decided by', jit_owner_yes: 'applies to the owner too', jit_owner_no: 'owner keeps standing access', jit_requested_at: 'Requested',
+  jit_approve_q: 'Approve access? {user}: {name}, {n} min', jit_deny_q: 'Deny this access request?', jit_revoke_q: 'Revoke this access now? Sessions opened under it end at once.',
   jit_access_link_gone: 'The access request was already decided or no longer exists.',
   jit_pending_badge_t: '{n} access request(s) waiting for your approval',
   p_jit_enabled: 'Just-in-time access', p_jit_enabled_d: 'When on, a connection covered by an access rule needs an approved, time-limited request before a person can use it. Off by default: nothing changes on upgrade.',
@@ -7817,7 +7840,7 @@ Object.assign(LANGS.en, {
   p_jit_default_minutes: 'JIT: default minutes', p_jit_default_minutes_d: 'Suggested duration of a new request (1–1440).',
   p_jit_require_reason: 'JIT: require a reason', p_jit_require_reason_d: 'A request must explain why access is needed.',
   pg_jit: 'Just-in-time access (JIT)',
-  ne_access_requested: 'Access: a request needs approval', ne_access_decided: 'Access: request decided or expired', ne_access_expiring: 'Access: your grant expires in 10 minutes',
+  ne_access_requested: 'Access: a request needs approval', ne_access_decided: 'Access: request decided or expired', ne_access_expiring: 'Access: your access ends in 10 minutes',
   sp_jit_production: 'JIT coverage of production connections', sp_jit_production_val: '{n} production-tagged connection(s) without a rule',
   sp_jit_production_why: 'On Business and Enterprise, connections tagged env:prod or env:production should be covered by a just-in-time access rule.',
   sp_jit_production_fix: 'Create an access rule for those connections, their folder or tag in Admin panel → Just-in-time access.',
@@ -7825,37 +7848,37 @@ Object.assign(LANGS.en, {
 Object.assign(LANGS.hr, {
   adm_access: 'Just-in-time pristup', adin_access: 'Pravila pristupa određuju koje veze traže odobren, vremenski ograničen zahtjev. Pravilo štiti server: zahtjev trebaju i druge veze na istu adresu te veze koje idu kroz njega. Kad odgovara više pravila, moraju biti zadovoljena sva. JIT postavke su u Sigurnosna pravila → Just-in-time pristup.',
   adm_access_rules: 'Pravila pristupa', adm_access_new: 'Novo pravilo', adm_access_edit: 'Uredi pravilo', adm_access_id: 'ID pravila',
-  adm_access_scope: 'Opseg', adm_access_scope_value: 'Vrijednost opsega', adm_access_owner: 'Vlasnik veze', adm_access_owner_any: 'Bilo koji vlasnik',
+  adm_access_scope: 'Opseg', adm_access_owner: 'Vlasnik veze', adm_access_owner_any: 'Bilo koji vlasnik',
   adm_access_approvers: 'Odobritelji', adm_access_approvers_ph: 'operators ili teams:netops,secops', adm_access_max: 'Najviše minuta', adm_access_default: 'Zadane minute',
   adm_access_require_reason: 'Zahtijevaj razlog', adm_access_applies_owner: 'Primijeni i na vlasnika veze',
   adm_access_preview: 'Obuhvaćene veze', adm_access_preview_n: 'Obuhvaćeno veza: {n}', adm_access_preview_none: 'Još nijedna veza ne odgovara.',
   adm_access_save: 'Spremi pravilo', adm_access_delete_q: 'Obrisati ovo pravilo pristupa?', adm_access_saved: 'Pravilo spremljeno', adm_access_deleted: 'Pravilo obrisano',
   adm_access_empty: 'Još nema pravila pristupa. Napravi pravilo za vezu, podstablo mape ili oznaku.',
-  adm_access_scope_ph_conn: 'ID veze, npr. 12', adm_access_scope_ph_folder: 'ID mape, npr. 4', adm_access_scope_ph_tag: 'Oznaka, npr. env:prod',
+  adm_access_scope_ph_tag: 'Oznaka, npr. env:prod',
   scope_connection: 'Veza', scope_folder: 'Mapa (podstablo)', scope_tag: 'Oznaka',
   jit_lock_t: 'Zaštićeno just-in-time pristupom: zatraži pristup prije otvaranja.',
-  jit_grant_active_t: 'Aktivan just-in-time grant do {t}.',
+  jit_grant_active_t: 'Just-in-time pristup vrijedi do {t}.',
   jit_request_title: 'Zatraži pristup', jit_request_for: 'Veza: {name}', jit_reason: 'Razlog', jit_reason_ph: 'Zašto trebaš pristup?',
   jit_ticket: 'Ticket / referenca (neobavezno)', jit_ticket_ph: 'ID promjene ili incidenta', jit_minutes: 'Minute', jit_minutes_hint: 'Dopušteno: 1–{max} minuta (zadano {def}).',
   jit_submit: 'Zatraži pristup', jit_requested: 'Pristup je zatražen. Odobritelj će odlučiti.', jit_request_failed: 'Zahtjev nije uspio',
-  jit_breakglass_title: 'Break-glass pristup', jit_breakglass_hint: 'Break-glass administratori smiju otvoriti ovu vezu bez granta. Svaka upotreba se auditira, obavještava administratore i traži razlog.',
+  jit_breakglass_title: 'Break-glass pristup', jit_breakglass_hint: 'Break-glass administratori smiju otvoriti ovu vezu bez odobrenja. Za to treba razlog, a svaka se upotreba bilježi i javlja administratorima.',
   jit_breakglass_reason_ph: 'Zašto trebaš break-glass pristup?', jit_breakglass_btn: 'Otvori break-glass', jit_breakglass_need_reason: 'Upiši zašto trebaš break-glass pristup.',
   jit_inbox_title: 'Odobrenja pristupa', jit_inbox_none: 'Nijedan zahtjev za pristup ne čeka tvoju odluku.',
-  jit_inbox_t: 'Just-in-time zahtjevi za pristup koji čekaju tvoje odobrenje.',
+  jit_inbox_t: 'Just-in-time pristup: odobri zahtjeve, opozovi pristup',
   jit_approve: 'Odobri', jit_deny: 'Odbij', jit_cancel: 'Otkaži zahtjev', jit_revoke: 'Opozovi',
-  jit_approved: 'Pristup odobren', jit_denied: 'Zahtjev odbijen', jit_cancelled: 'Zahtjev otkazan', jit_revoked: 'Grant opozvan',
+  jit_approved: 'Pristup odobren', jit_denied: 'Zahtjev odbijen', jit_cancelled: 'Zahtjev otkazan', jit_revoked: 'Pristup opozvan',
   jit_status_pending: 'na čekanju', jit_status_approved: 'odobreno', jit_status_denied: 'odbijeno', jit_status_cancelled: 'otkazano', jit_status_expired: 'isteklo', jit_status_revoked: 'opozvano',
-  jit_active_grants: 'Aktivni grantovi pristupa', jit_active_none: 'Nema aktivnih just-in-time grantova.', jit_remaining: 'još {m}:{s}',
-  jit_requester: 'Podnositelj', jit_recent: 'Nedavni zahtjevi', jit_note: 'Napomena (neobavezno)', jit_decided_by: 'Odluku donio', jit_owner_yes: 'vrijedi i za vlasnika', jit_owner_no: 'vlasnik zadržava stalni pristup', jit_requested_at: 'Zatraženo',
-  jit_approve_q: 'Odobriti pristup za {name}?', jit_deny_q: 'Odbiti ovaj zahtjev za pristup?', jit_revoke_q: 'Opozivati ovaj grant sada? Žive sesije otvorene pod njim će se prekinuti.',
-  jit_access_link_gone: 'Zahtjev za pristup je već odlučen ili više ne postoji.',
+  jit_active_grants: 'Moj aktivan pristup', jit_remaining: 'još {m}:{s}',
+  jit_requester: 'Podnositelj', jit_recent: 'Nedavni zahtjevi', jit_decided_by: 'Odluku donio', jit_owner_yes: 'vrijedi i za vlasnika', jit_owner_no: 'vlasnik zadržava stalni pristup', jit_requested_at: 'Zatraženo',
+  jit_approve_q: 'Odobriti pristup? {user}: {name}, {n} min', jit_deny_q: 'Odbiti ovaj zahtjev za pristup?', jit_revoke_q: 'Opozvati ovaj pristup sada? Sesije otvorene pod njim odmah se prekidaju.',
+  jit_access_link_gone: 'O zahtjevu za pristup već je odlučeno ili više ne postoji.',
   jit_pending_badge_t: 'Zahtjeva za pristup koji čekaju tvoje odobrenje: {n}',
-  p_jit_enabled: 'Just-in-time pristup', p_jit_enabled_d: 'Kad je uključeno, veza obuhvaćena pravilom pristupa traži odobren, vremenski ograničen zahtjev prije nego je osoba smije koristiti. Isključeno standardno: nadogradnja ne mijenja ponašanje.',
+  p_jit_enabled: 'Just-in-time pristup', p_jit_enabled_d: 'Kad je uključeno, veza obuhvaćena pravilom pristupa traži odobren, vremenski ograničen zahtjev prije nego je osoba smije koristiti. Zadano isključeno: nadogradnja ništa ne mijenja.',
   p_jit_max_minutes: 'JIT: najviše minuta', p_jit_max_minutes_d: 'Najdulje trajanje koje se može odobriti za jedan zahtjev (15–1440).',
   p_jit_default_minutes: 'JIT: zadane minute', p_jit_default_minutes_d: 'Predloženo trajanje novog zahtjeva (1–1440).',
   p_jit_require_reason: 'JIT: zahtijevaj razlog', p_jit_require_reason_d: 'Zahtjev mora objasniti zašto je pristup potreban.',
   pg_jit: 'Just-in-time pristup (JIT)',
-  ne_access_requested: 'Pristup: zahtjev čeka odobrenje', ne_access_decided: 'Pristup: zahtjev odlučen ili je istekao', ne_access_expiring: 'Pristup: tvoj grant istječe za 10 minuta',
+  ne_access_requested: 'Pristup: zahtjev čeka odobrenje', ne_access_decided: 'Pristup: o zahtjevu je odlučeno ili je istekao', ne_access_expiring: 'Pristup: tvoj odobreni pristup istječe za 10 minuta',
   sp_jit_production: 'JIT pokrivenost produkcijskih veza', sp_jit_production_val: 'Produkcijskih veza bez pravila: {n}',
   sp_jit_production_why: 'Na Business i Enterprise razinama veze s oznakom env:prod ili env:production trebaju biti pokrivene pravilom just-in-time pristupa.',
   sp_jit_production_fix: 'Napravi pravilo pristupa za te veze, njihovu mapu ili oznaku u Administracija → Just-in-time pristup.',
@@ -8033,12 +8056,28 @@ Object.assign(LANGS.en, {
   auditor_read_only: 'Security auditors only read: they cannot change anything, open connections or use tools.',
   scim_provider: 'Sign-in provider', scim_provider_d: 'The first sign-in of a provisioned account at this provider links it. Another provider cannot take it over.',
   scim_provider_none: 'Not chosen: no sign-in is linked', scim_provider_only: 'The only provider that is on',
+  jit_inbox_intro: 'Requests for just-in-time access that you may decide, and the access of other people that you may end.',
+  jit_others_active: 'Active access of other people', jit_active_badge_t: 'Active just-in-time access that you may revoke: {n}', jit_until: 'until {t}', jit_conn_gone: 'deleted connection',
+  jit_asked_minutes: 'asks for {n} min', jit_minutes_max: 'Between 1 and {max}. You can shorten the time that was asked for.', jit_reference: 'Reference', jit_note_ph: 'Note to the requester (optional)',
+  jit_waiting_mine: 'My access requests', jit_waiting_already: 'You asked for this access on {t}; it is waiting for an approver.',
+  adm_access_what: 'What the rule protects', adm_access_pick: 'Choose…', adm_access_find: 'Search by name, address or owner', adm_access_none_found: 'Nothing found', adm_access_gone: 'deleted (no. {id})',
+  adm_access_approvers_d: 'Who may approve: operators, admins, or teams, for example teams:netops,secops.', adm_access_owner_d: 'Only connections of this account that carry the tag.',
+  adm_access_also_n: 'Protected too, because they lead to the same servers ({n})', adm_access_also_t: 'Other connections that lead to the same servers: {n}', adm_access_need_scope: 'Choose what the rule protects.',
+  adm_access_max_min: 'Longest and suggested time (minutes)',
   scim_provider_missing: 'Choose the sign-in provider', scim_provider_missing_t: 'Several sign-in providers are on. Until you choose the one that belongs to this provisioning, first sign-ins are not linked to its accounts.',
 });
 Object.assign(LANGS.hr, {
   auditor_read_only: 'Sigurnosni revizor samo čita: ne može ništa mijenjati, otvarati veze ni koristiti alate.',
   scim_provider: 'Pružatelj prijave', scim_provider_d: 'Prva prijava dodijeljenog računa kod ovog pružatelja povezuje ga. Drugi pružatelj ne može ga preuzeti.',
   scim_provider_none: 'Nije odabran: prijave se ne povezuju', scim_provider_only: 'Jedini uključeni pružatelj',
+  jit_inbox_intro: 'Zahtjevi za just-in-time pristup o kojima smiješ odlučiti i pristup drugih osoba koji smiješ prekinuti.',
+  jit_others_active: 'Aktivan pristup drugih osoba', jit_active_badge_t: 'Aktivnih just-in-time pristupa koje smiješ opozvati: {n}', jit_until: 'do {t}', jit_conn_gone: 'obrisana veza',
+  jit_asked_minutes: 'traži {n} min', jit_minutes_max: 'Od 1 do {max}. Traženo vrijeme možeš skratiti.', jit_reference: 'Referenca', jit_note_ph: 'Napomena podnositelju (neobavezno)',
+  jit_waiting_mine: 'Moji zahtjevi za pristup', jit_waiting_already: 'Ovaj pristup već je zatražen ({t}); zahtjev čeka odobrenje.',
+  adm_access_what: 'Što pravilo štiti', adm_access_pick: 'Odaberi…', adm_access_find: 'Traži po imenu, adresi ili vlasniku', adm_access_none_found: 'Ništa nije pronađeno', adm_access_gone: 'obrisano (br. {id})',
+  adm_access_approvers_d: 'Tko smije odobriti: operators, admins ili timovi, na primjer teams:netops,secops.', adm_access_owner_d: 'Samo veze ovog računa koje nose oznaku.',
+  adm_access_also_n: 'Zaštićene su i veze koje vode do istih servera ({n})', adm_access_also_t: 'Druge veze koje vode do istih servera: {n}', adm_access_need_scope: 'Odaberi što pravilo štiti.',
+  adm_access_max_min: 'Najdulje i predloženo vrijeme (minute)',
   scim_provider_missing: 'Odaberi pružatelja prijave', scim_provider_missing_t: 'Uključeno je više pružatelja prijave. Dok ne odabereš onoga koji pripada ovoj sinkronizaciji, prve prijave ne povezuju se s njezinim računima.',
 });
 
@@ -9110,11 +9149,45 @@ async function refreshAccessBadge() {
     if (!r.ok) { btn.style.display = 'none'; return; }
     const d = await r.json();
     accessPendingCache = d.pending || [];
-    const n = accessPendingCache.length;
-    btn.style.display = n ? '' : 'none';
-    if (badge) { badge.style.display = n ? '' : 'none'; badge.textContent = String(n); btn.title = t('jit_pending_badge_t').replace('{n}', n); }
-    document.getElementById('modal-access-inbox')?.classList.contains('open') && renderAccessInbox();
+    const n = accessPendingCache.length, active = Number(d.active_grants) || 0;
+    btn.style.display = n || active ? '' : 'none';
+    btn.title = n ? t('jit_pending_badge_t').replace('{n}', n) : t('jit_active_badge_t').replace('{n}', active);
+    btn.setAttribute?.('aria-label', btn.title);
+    if (badge) { badge.style.display = n ? '' : 'none'; badge.textContent = String(n); }
+    if (document.getElementById('modal-access-inbox')?.classList.contains('open')) { await loadAccessGrantsOfOthers(); renderAccessInbox(); }
   } catch (_) {}
+}
+
+// The dialogs of this block take the focus, keep Tab inside and give the focus back.
+function accessDialogOpen(id, first) {
+  const m = document.getElementById(id), before = document.activeElement;
+  m.classList.add('open');
+  if (!m.addEventListener) return;
+  if (!m.dataset.keeps) {
+    m.dataset.keeps = '1';
+    m.addEventListener('keydown', e => {
+      if (e.key !== 'Tab') return;
+      const list = [...m.querySelectorAll('button, input, select, textarea, a[href]')].filter(x => !x.disabled && x.getClientRects().length);
+      if (!list.length) return;
+      const at = list.indexOf(document.activeElement), last = list.length - 1;
+      if (e.shiftKey ? at <= 0 : at === last || at < 0) { e.preventDefault(); list[e.shiftKey ? last : 0].focus(); }
+    });
+    new MutationObserver(() => {
+      if (m.classList.contains('open')) return;
+      const to = m.wrmFocusBack; m.wrmFocusBack = null;
+      if (to && to.isConnected && (document.activeElement === document.body || m.contains(document.activeElement))) to.focus();
+    }).observe(m, {attributes: true, attributeFilter: ['class']});
+  }
+  if (before && !m.contains(before)) m.wrmFocusBack = before;
+  (first && document.getElementById(first) || m.querySelector('.modal'))?.focus();
+}
+
+let accessGrantsOfOthers = [];
+async function loadAccessGrantsOfOthers() {
+  try {
+    const r = await fetch('/api/access/grants?all=1');
+    accessGrantsOfOthers = r.ok ? ((await r.json()).grants || []) : [];
+  } catch (_) { accessGrantsOfOthers = []; }
 }
 
 function accessStart() {
@@ -9134,56 +9207,83 @@ function accessStart() {
 }
 
 async function openAccessInbox(focusId) {
-  document.getElementById('modal-access-inbox').classList.add('open');
   const body = document.getElementById('access-inbox-body');
   body.innerHTML = `<div class="fm-loading">${esc(t('loading'))}</div>`;
+  accessInboxShown = '';
+  accessDialogOpen('modal-access-inbox');
   try {
     const r = await fetch('/api/access/pending');
     if (r.ok) { const d = await r.json(); accessPendingCache = d.pending || []; }
   } catch (_) {}
+  await loadAccessGrantsOfOthers();
   renderAccessInbox(focusId);
 }
 
+// What a request or grant is for: a connection, or everything with a tag or in a folder.
+function accessTargetHTML(r) {
+  if (r.conn_id) return `${esc(r.connection || t('jit_conn_gone'))} <span class="muted-text" style="font-weight:400;">· ${esc(r.host || '')}</span>`;
+  return `${esc(t('scope_' + r.scope_kind))}: ${esc(r.scope_name || r.scope_value)}`;
+}
+function accessTargetName(r) { return r.connection || r.scope_name || r.scope_value || ('#' + r.id); }
+
+let accessInboxShown = '';
 function renderAccessInbox(focusId) {
   const body = document.getElementById('access-inbox-body');
   if (!body) return;
-  const list = accessPendingCache || [];
+  const list = accessPendingCache || [], others = accessGrantsOfOthers || [];
   if (focusId && !list.some(r => Number(r.id) === Number(focusId))) showToast(t('jit_access_link_gone'), 'warning', 5000);
-  if (!list.length) { body.innerHTML = `<div class="hint-box ok">✅ ${esc(t('jit_inbox_none'))}</div>`; return; }
-  body.innerHTML = list.map(r => {
-    const reqId = Number(r.id);
-    const who = r.username || ('#' + r.user_id);
-    const conn = r.connection || ('#' + r.conn_id);
-    const recent = (r.recent_grants || []).slice(0, 5).map(x => `<div>· ${esc(x.connection || '—')} · ${esc(t('jit_status_' + x.status))} · ${esc(fmtTime(x.requested_at))}${x.expires_at ? ' → ' + esc(fmtTime(x.expires_at)) : ''}</div>`).join('');
+  // The 10-second refresh does not touch what somebody is typing in.
+  const now = JSON.stringify([currentLang, focusId || 0, list.map(r => r.id), others.map(g => [g.id, g.expires_at])]);
+  if (now === accessInboxShown) return;
+  accessInboxShown = now;
+  const typed = {}, at = document.activeElement && document.activeElement.id;
+  body.querySelectorAll('.jit-actions input').forEach(x => { typed[x.id] = x.value; });
+  body.innerHTML = (list.length ? list.map(r => {
+    const reqId = Number(r.id), max = Number(r.max_minutes) || Number(r.minutes) || 480;
+    const recent = (r.recent_grants || []).filter(x => Number(x.id) !== reqId).slice(0, 5).map(x => `<div>· ${esc(x.connection || '—')} · ${esc(t('jit_status_' + x.status))} · ${esc(fmtTime(x.requested_at))}${x.expires_at ? ' → ' + esc(fmtTime(x.expires_at)) : ''}</div>`).join('');
     const focus = focusId && Number(focusId) === reqId ? 'border-color:var(--accent);' : '';
     return `<div class="jit-card" id="access-req-${reqId}" style="${focus}">
-      <h4>🔐 ${esc(conn)} <span class="muted-text" style="font-weight:400;">· ${esc(r.host || '')}</span></h4>
+      <h4>🔐 ${accessTargetHTML(r)}</h4>
       <div class="jit-meta">
-        <div><b>${esc(t('jit_requester'))}:</b> ${esc(who)} · ${esc(t('jit_minutes'))}: ${Number(r.minutes) || 0} · ${esc(t('adm_access_scope'))}: ${esc(t('scope_' + r.scope_kind))} ${esc(r.scope_value || '')}</div>
+        <div><b>${esc(t('jit_requester'))}:</b> ${esc(r.username || ('#' + r.user_id))} · ${esc(t('jit_asked_minutes').replace('{n}', Number(r.minutes) || 0))}</div>
         ${r.reason ? `<div><b>${esc(t('jit_reason'))}:</b> ${esc(r.reason)}</div>` : ''}
-        ${r.ticket ? `<div><b>${esc(t('jit_ticket'))}:</b> ${esc(r.ticket)}</div>` : ''}
+        ${r.ticket ? `<div><b>${esc(t('jit_reference'))}:</b> ${esc(r.ticket)}</div>` : ''}
         <div class="muted-text">${esc(t('jit_requested_at'))}: ${esc(fmtTime(r.requested_at))} · ${esc(t('adm_access_approvers'))}: ${esc(r.approvers || '—')}</div>
         ${recent ? `<div style="margin-top:4px;"><b>${esc(t('jit_recent'))}:</b>${recent}</div>` : ''}
       </div>
       <div class="jit-actions">
+        <label>${esc(t('jit_minutes'))} <input type="number" id="access-min-${reqId}" min="1" max="${max}" value="${Number(r.minutes) || ''}" title="${esc(t('jit_minutes_max').replace('{max}', max))}"></label>
+        <input type="text" class="jit-note" id="access-note-${reqId}" maxlength="300" placeholder="${esc(t('jit_note_ph'))}" aria-label="${esc(t('jit_note_ph'))}">
         <button class="btn-primary btn-sm" onclick="decideAccessRequest(${reqId}, 'approve')">✅ ${esc(t('jit_approve'))}</button>
         <button class="btn-danger btn-sm" onclick="decideAccessRequest(${reqId}, 'deny')">⛔ ${esc(t('jit_deny'))}</button>
-        <span class="muted-text" style="font-size:10.5px;">#${reqId}</span>
       </div>
     </div>`;
-  }).join('');
+  }).join('') : `<div class="hint-box ok">✅ ${esc(t('jit_inbox_none'))}</div>`) +
+    (others.length ? `<div class="adm-h">${esc(t('jit_others_active'))}</div>` + others.map(g => `<div class="jit-card jit-other" id="access-grant-${Number(g.id)}">
+      <div class="jit-meta"><b>${esc(g.username || ('#' + g.user_id))}</b> · 🔓 ${accessTargetHTML(g)}
+        <div class="muted-text">${esc(t('jit_until').replace('{t}', fmtTime(g.expires_at)))}${g.decided_by_username ? ' · ' + esc(t('jit_decided_by')) + ': ' + esc(g.decided_by_username) : ''}${g.reason ? ' · ' + esc(g.reason) : ''}</div></div>
+      <button class="btn-danger btn-sm" onclick="revokeAccessGrant(${Number(g.id)})">✕ ${esc(t('jit_revoke'))}</button>
+    </div>`).join('') : '');
+  Object.keys(typed).forEach(id => { const x = document.getElementById(id); if (x) x.value = typed[id]; });
+  if (at && typed[at] !== undefined) document.getElementById(at)?.focus();
+  else if (document.activeElement === document.body) document.getElementById('modal-access-inbox').querySelector('.modal')?.focus();
   if (focusId) { const el = document.getElementById('access-req-' + Number(focusId)); if (el) el.scrollIntoView({block: 'nearest'}); }
 }
 
 async function decideAccessRequest(id, action) {
   const req = (accessPendingCache || []).find(x => Number(x.id) === Number(id)) || {};
-  const name = req.connection || ('#' + id);
-  if (action === 'approve' && !(await uiConfirm(t('jit_approve_q').replace('{name}', name)))) return;
+  const minutes = Number(document.getElementById('access-min-' + id)?.value) || 0;
+  const note = (document.getElementById('access-note-' + id)?.value || '').trim();
+  const body = {};
+  if (note) body.note = note;
+  if (action === 'approve' && minutes) body.minutes = minutes;
+  if (action === 'approve' && !(await uiConfirm(t('jit_approve_q').replace('{name}', accessTargetName(req)).replace('{user}', req.username || '').replace('{n}', minutes || req.minutes || '')))) return;
   if (action === 'deny' && !(await uiConfirm(t('jit_deny_q')))) return;
-  const res = await fetch(`/api/access/requests/${id}/${action}`, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: '{}'});
+  const res = await fetch(`/api/access/requests/${id}/${action}`, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)});
   if (!res.ok) { showToast(await apiError(res), 'error', 5000); return; }
   showToast(action === 'approve' ? t('jit_approved') : t('jit_denied'), 'success');
   accessPendingCache = (accessPendingCache || []).filter(x => Number(x.id) !== Number(id));
+  await loadAccessGrantsOfOthers();
   renderAccessInbox();
   refreshAccessBadge();
   loadData();
@@ -9205,7 +9305,33 @@ function openAccessRequest(connId, afterFn) {
   document.getElementById('ar-bg-wrap').style.display = bg ? '' : 'none';
   document.getElementById('ar-bg-btn').style.display = bg ? '' : 'none';
   document.getElementById('ar-bg-reason').value = '';
-  document.getElementById('modal-access-req').classList.add('open');
+  showWaitingAccessRequest(connId);
+  accessDialogOpen('modal-access-req', 'ar-reason');
+}
+
+// An own request for the connection that still waits: say so before a second one is sent.
+async function showWaitingAccessRequest(connId) {
+  const box = document.getElementById('ar-waiting');
+  box.style.display = 'none';
+  const mine = (await ownAccessRequests()).find(r => Number(r.conn_id) === Number(connId));
+  if (!mine || Number(document.getElementById('ar-conn-id').value) !== Number(connId)) return;
+  box.innerHTML = `${esc(t('jit_waiting_already').replace('{t}', fmtTime(mine.requested_at)))} <button type="button" class="btn-sec btn-sm" onclick="cancelAccessRequest(${Number(mine.id)})">${esc(t('jit_cancel'))}</button>`;
+  box.style.display = '';
+}
+
+async function ownAccessRequests() {
+  try {
+    const r = await fetch('/api/access/requests');
+    return r.ok ? ((await r.json()).requests || []).filter(x => x.status === 'pending') : [];
+  } catch (_) { return []; }
+}
+
+async function cancelAccessRequest(id) {
+  const res = await fetch(`/api/access/requests/${id}/cancel`, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: '{}'});
+  if (!res.ok) { showToast(await apiError(res), 'error', 5000); return; }
+  showToast(t('jit_cancelled'), 'success');
+  document.getElementById('ar-waiting').style.display = 'none';
+  renderAccessMenuGrants();
 }
 
 async function submitAccessRequest() {
@@ -9240,6 +9366,7 @@ async function revokeAccessGrant(id) {
   if (!res.ok) { showToast(await apiError(res), 'error', 5000); return; }
   showToast(t('jit_revoked'), 'success');
   renderAccessMenuGrants();
+  refreshAccessBadge();
   loadData();
 }
 
@@ -9256,13 +9383,17 @@ async function renderAccessMenuGrants() {
     const r = await fetch('/api/access/grants');
     if (!r.ok) { host.innerHTML = ''; return; }
     const d = await r.json();
-    const grants = d.grants || [];
-    if (!grants.length) { host.innerHTML = ''; return; }
-    host.innerHTML = `<div style="padding:6px 10px 2px;font-size:10px;text-transform:uppercase;letter-spacing:.06em;color:var(--text3);">${esc(t('jit_active_grants'))}</div>` +
+    const grants = d.grants || [], waiting = await ownAccessRequests();
+    const head = k => `<div style="padding:6px 10px 2px;font-size:10px;text-transform:uppercase;letter-spacing:.06em;color:var(--text3);">${esc(t(k))}</div>`;
+    host.innerHTML = (waiting.length ? head('jit_waiting_mine') + waiting.map(w => `<div style="padding:4px 10px;font-size:11.5px;display:flex;gap:6px;align-items:center;">
+        <span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${esc(accessTargetName(w))} · ${esc(t('jit_requested_at'))}: ${esc(fmtTime(w.requested_at))}">⏳ ${esc(accessTargetName(w))}</span>
+        <button class="icon-btn" style="padding:1px 4px;font-size:10px;" title="${esc(t('jit_cancel'))}" aria-label="${esc(t('jit_cancel'))}: ${esc(accessTargetName(w))}" onclick="event.stopPropagation();cancelAccessRequest(${Number(w.id)})">✕</button>
+      </div>`).join('') : '') +
+      (grants.length ? head('jit_active_grants') : '') +
       grants.map(g => `<div class="jit-grant-row" data-expires="${esc(g.expires_at)}" style="padding:4px 10px;font-size:11.5px;display:flex;gap:6px;align-items:center;">
-        <span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${esc(t('jit_grant_active_t').replace('{t}', fmtTime(g.expires_at)))}">🔓 ${esc(g.connection || ('#' + g.conn_id))}</span>
+        <span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${esc(accessTargetName(g))} · ${esc(t('jit_until').replace('{t}', fmtTime(g.expires_at)))}">🔓 ${esc(accessTargetName(g))}</span>
         <span class="conn-jit-exp">${esc(fmtAccessRemaining(g.remaining_seconds || 0))}</span>
-        <button class="icon-btn" style="padding:1px 4px;font-size:10px;" title="${esc(t('jit_revoke'))}" onclick="event.stopPropagation();revokeAccessGrant(${Number(g.id)})">✕</button>
+        <button class="icon-btn" style="padding:1px 4px;font-size:10px;" title="${esc(t('jit_revoke'))}" aria-label="${esc(t('jit_revoke'))}: ${esc(accessTargetName(g))}" onclick="event.stopPropagation();revokeAccessGrant(${Number(g.id)})">✕</button>
       </div>`).join('');
     clearInterval(accessMenuTimer);
     accessMenuTimer = setInterval(() => {
@@ -11904,39 +12035,43 @@ let adminSettingsCache = [];
 let accessRulesCache = [];
 let accessPreviewTimer = null;
 
+let accessChoices = {connections: [], folders: [], owners: [], tags: []};
+
 async function adminAccess() {
   const body = document.getElementById('admin-body');
-  body.innerHTML = `<div class="hint-box">${esc(t('adin_access'))}</div>
-    <div class="adm-h" id="acr-form-title">${esc(t('adm_access_new'))}</div>
-    <div class="policy-group" id="acr-form">
+  body.innerHTML = `<div class="adm-h" id="acr-form-title">${esc(t('adm_access_new'))}</div>
+    <div class="policy-group acr-form" id="acr-form">
       <input type="hidden" id="acr-id" value="">
-      <div class="setting-row"><div><div class="setting-label">${esc(t('adm_access_scope'))}</div></div><div class="setting-control" style="display:flex;gap:6px;flex-wrap:wrap;">
+      <div class="setting-row"><div><label class="setting-label" for="acr-scope-kind">${esc(t('adm_access_what'))}</label></div><div class="setting-control">
         <select class="setting-select" id="acr-scope-kind" onchange="accessScopeKindChanged(); accessPreview();">
           <option value="connection">${esc(t('scope_connection'))}</option>
           <option value="folder">${esc(t('scope_folder'))}</option>
           <option value="tag">${esc(t('scope_tag'))}</option>
         </select>
-        <input type="text" id="acr-scope-value" style="width:190px;" placeholder="${esc(t('adm_access_scope_ph_conn'))}" oninput="scheduleAccessPreview()">
-        <input type="number" id="acr-owner" min="0" style="width:90px;" value="0" title="${esc(t('adm_access_owner'))}" oninput="scheduleAccessPreview()">
+        <input type="search" id="acr-find" placeholder="${esc(t('adm_access_find'))}" aria-label="${esc(t('adm_access_find'))}" oninput="accessFillPick()">
+        <select class="setting-select" id="acr-pick" aria-label="${esc(t('adm_access_what'))}" onchange="accessPreview()"></select>
+        <input type="text" id="acr-tag" list="acr-tags" style="display:none;" placeholder="${esc(t('adm_access_scope_ph_tag'))}" aria-label="${esc(t('scope_tag'))}" oninput="scheduleAccessPreview()"><datalist id="acr-tags"></datalist>
       </div></div>
-      <div class="setting-row"><div><div class="setting-label">${esc(t('adm_access_approvers'))}</div><div class="setting-desc">${esc(t('adm_access_owner_any'))}: 0</div></div><div class="setting-control">
-        <input type="text" id="acr-approvers" style="width:230px;" value="operators" placeholder="${esc(t('adm_access_approvers_ph'))}">
+      <div class="setting-row" id="acr-owner-row" style="display:none;"><div><label class="setting-label" for="acr-owner">${esc(t('adm_access_owner'))}</label><div class="setting-desc">${esc(t('adm_access_owner_d'))}</div></div><div class="setting-control">
+        <select class="setting-select" id="acr-owner" onchange="accessPreview()"></select>
       </div></div>
-      <div class="setting-row"><div><div class="setting-label">${esc(t('adm_access_max'))} / ${esc(t('adm_access_default'))}</div></div><div class="setting-control" style="display:flex;gap:6px;">
-        <input type="number" id="acr-max" min="1" max="1440" style="width:90px;" value="480">
-        <input type="number" id="acr-default" min="1" max="1440" style="width:90px;" value="60">
+      <div class="setting-row"><div><label class="setting-label" for="acr-approvers">${esc(t('adm_access_approvers'))}</label><div class="setting-desc">${esc(t('adm_access_approvers_d'))}</div></div><div class="setting-control">
+        <input type="text" id="acr-approvers" value="operators" placeholder="${esc(t('adm_access_approvers_ph'))}">
       </div></div>
-      <div class="setting-row"><div><div class="setting-label">${esc(t('adm_access_require_reason'))}</div></div><div class="setting-control">
-        <label class="check-row" style="margin:0;"><input type="checkbox" id="acr-reason" checked></label>
+      <div class="setting-row"><div><div class="setting-label">${esc(t('adm_access_max_min'))}</div></div><div class="setting-control">
+        <input type="number" id="acr-max" min="1" max="1440" value="480" aria-label="${esc(t('adm_access_max'))}" title="${esc(t('adm_access_max'))}">
+        <input type="number" id="acr-default" min="1" max="1440" value="60" aria-label="${esc(t('adm_access_default'))}" title="${esc(t('adm_access_default'))}">
       </div></div>
-      <div class="setting-row"><div><div class="setting-label">${esc(t('adm_access_applies_owner'))}</div></div><div class="setting-control">
-        <label class="check-row" style="margin:0;"><input type="checkbox" id="acr-owner-too" checked></label>
+      <div class="setting-row"><label class="setting-label" for="acr-reason">${esc(t('adm_access_require_reason'))}</label><div class="setting-control">
+        <input type="checkbox" id="acr-reason" checked>
+      </div></div>
+      <div class="setting-row"><label class="setting-label" for="acr-owner-too">${esc(t('adm_access_applies_owner'))}</label><div class="setting-control">
+        <input type="checkbox" id="acr-owner-too" checked>
       </div></div>
       <div class="setting-row" style="display:block;">
         <div class="setting-label">${esc(t('adm_access_preview'))}</div>
-        <div id="acr-preview" class="muted-text" style="margin:6px 0;line-height:1.5;"></div>
+        <div id="acr-preview" class="muted-text" style="margin:6px 0;line-height:1.7;" aria-live="polite"></div>
         <div style="display:flex;gap:6px;flex-wrap:wrap;">
-          <button class="btn-sec btn-sm" type="button" onclick="accessPreview()">🔄 ${esc(t('adm_access_preview'))}</button>
           <button class="btn-sm" type="button" onclick="accessSaveRule()">💾 ${esc(t('adm_access_save'))}</button>
           <button class="btn-sec btn-sm" type="button" onclick="accessRuleReset()">${esc(t('cancel'))}</button>
         </div>
@@ -11944,7 +12079,46 @@ async function adminAccess() {
     </div>
     <div class="adm-h">${esc(t('adm_access_rules'))}</div>
     <div id="acr-list"><div class="fm-loading">${esc(t('loading'))}</div></div>`;
+  try {
+    const r = await fetch('/api/admin/access-rules/choices');
+    if (r.ok) accessChoices = await r.json(); else showToast(await apiError(r), 'error', 6000);
+  } catch (_) {}
+  if (!document.getElementById('acr-form')) return; // another page is open by now
+  document.getElementById('acr-tags').innerHTML = (accessChoices.tags || []).map(x => `<option value="${esc(x)}">`).join('');
+  accessRuleReset();
   await accessRulesLoad();
+}
+
+// accessFillPick lists the connections or folders by owner; a long list can be searched.
+function accessFillPick(want) {
+  const kind = document.getElementById('acr-scope-kind').value, sel = document.getElementById('acr-pick'), find = document.getElementById('acr-find');
+  const all = (kind === 'folder' ? accessChoices.folders : accessChoices.connections) || [];
+  if (want === undefined) want = sel.value;
+  find.style.display = kind !== 'tag' && all.length > 12 ? '' : 'none';
+  const q = find.style.display ? '' : find.value.trim().toLowerCase();
+  const hit = all.filter(x => !q || [x.name, x.host, x.owner].some(v => String(v || '').toLowerCase().includes(q)));
+  const byOwner = {};
+  hit.forEach(x => { (byOwner[x.owner || '—'] = byOwner[x.owner || '—'] || []).push(x); });
+  const opt = x => `<option value="${Number(x.id)}">${esc(x.name || '—')}${x.host ? ' · ' + esc(x.host) : ''}</option>`;
+  const known = !want || hit.some(x => String(x.id) === String(want));
+  const other = known ? null : all.find(x => String(x.id) === String(want));
+  sel.innerHTML = `<option value="">${esc(t(hit.length ? 'adm_access_pick' : 'adm_access_none_found'))}</option>` +
+    (known ? '' : other ? opt(other) : `<option value="${Number(want)}">${esc(t('adm_access_gone').replace('{id}', want))}</option>`) +
+    Object.keys(byOwner).sort((a, b) => a.localeCompare(b)).map(o => `<optgroup label="${esc(o)}">${byOwner[o].map(opt).join('')}</optgroup>`).join('');
+  sel.value = want ? String(want) : '';
+}
+
+function accessScopeValue() {
+  return document.getElementById('acr-scope-kind').value === 'tag' ? document.getElementById('acr-tag').value.trim() : document.getElementById('acr-pick').value;
+}
+
+// accessOwnerValue: a connection and a folder have one owner anyway, so the choice is for tags.
+// A rule from before keeps the owner it names.
+function accessFillOwner(want) {
+  const list = (accessChoices.owners || []).slice().sort((a, b) => a.name.localeCompare(b.name)), sel = document.getElementById('acr-owner');
+  if (want && !list.some(x => Number(x.id) === Number(want))) list.push({id: want, name: t('adm_access_gone').replace('{id}', want)});
+  sel.innerHTML = `<option value="0">${esc(t('adm_access_owner_any'))}</option>` + list.map(x => `<option value="${Number(x.id)}">${esc(x.name)}</option>`).join('');
+  sel.value = String(want || 0);
 }
 
 async function accessRulesLoad() {
@@ -11954,88 +12128,89 @@ async function accessRulesLoad() {
     accessRulesCache = await r.json();
   } catch (_) { accessRulesCache = []; }
   renderAccessRules();
-  accessPreview();
 }
 
 function renderAccessRules() {
   const box = document.getElementById('acr-list'); if (!box) return;
   const list = accessRulesCache || [];
   if (!list.length) { box.innerHTML = `<div class="chat-empty">${esc(t('adm_access_empty'))}</div>`; return; }
-  box.innerHTML = `<table class="admin-table"><thead><tr><th>#</th><th>${esc(t('adm_access_scope'))}</th><th>${esc(t('adm_access_approvers'))}</th><th>${esc(t('adm_access_max'))}</th><th>${esc(t('adm_access_preview'))}</th><th></th></tr></thead><tbody>` +
+  box.innerHTML = `<table class="admin-table acr-table"><thead><tr><th>#</th><th>${esc(t('adm_access_scope'))}</th><th>${esc(t('adm_access_approvers'))}</th><th>${esc(t('adm_access_max'))} / ${esc(t('adm_access_default'))}</th><th>${esc(t('adm_access_preview'))}</th><th></th></tr></thead><tbody>` +
     list.map(r => `<tr>
       <td>${Number(r.id)}</td>
-      <td><b style="color:var(--text);">${esc(t('scope_' + r.scope_kind))}</b> <span class="mono">${esc(r.scope_value)}</span>${r.owner_id ? `<div class="sub">${esc(t('adm_access_owner'))}: ${Number(r.owner_id)}</div>` : `<div class="sub">${esc(t('adm_access_owner_any'))}</div>`}<div class="sub">${r.applies_to_owner ? t('jit_owner_yes') : t('jit_owner_no')} · ${r.require_reason ? t('p_jit_require_reason') : ''}</div></td>
-      <td>${esc(r.approvers)}</td>
-      <td>${Number(r.max_minutes)} / ${Number(r.default_minutes)}</td>
-      <td>${Number(r.covered || 0)}</td>
-      <td style="white-space:nowrap;"><button class="btn-sec btn-sm" onclick="accessRuleEdit(${Number(r.id)})">✏</button> <button class="btn-danger btn-sm" onclick="accessRuleDelete(${Number(r.id)})">🗑</button></td>
+      <td><b style="color:var(--text);">${esc(t('scope_' + r.scope_kind))}</b> ${r.scope_kind === 'tag' ? `<span class="mono">${esc(r.scope_value)}</span>` : esc(r.scope_name || t('adm_access_gone').replace('{id}', r.scope_value))}${r.owner_id ? `<div class="sub">${esc(t('adm_access_owner'))}: ${esc(r.owner || t('adm_access_gone').replace('{id}', r.owner_id))}</div>` : ''}<div class="sub">${esc(r.applies_to_owner ? t('jit_owner_yes') : t('jit_owner_no'))}${r.require_reason ? ' · ' + esc(t('adm_access_require_reason')) : ''}</div></td>
+      <td data-label="${esc(t('adm_access_approvers'))}">${esc(r.approvers)}</td>
+      <td data-label="${esc(t('adm_access_max'))} / ${esc(t('adm_access_default'))}">${Number(r.max_minutes)} / ${Number(r.default_minutes)}</td>
+      <td data-label="${esc(t('adm_access_preview'))}">${Number(r.covered || 0)}${r.covered_also ? ` <span class="muted-text" title="${esc(t('adm_access_also_t').replace('{n}', Number(r.covered_also)))}">+ ${Number(r.covered_also)}</span>` : ''}</td>
+      <td style="white-space:nowrap;"><button class="btn-sec btn-sm" onclick="accessRuleEdit(${Number(r.id)})" title="${esc(t('edit'))}" aria-label="${esc(t('adm_access_edit'))} ${Number(r.id)}">✏</button> <button class="btn-danger btn-sm" onclick="accessRuleDelete(${Number(r.id)})" title="${esc(t('delete'))}" aria-label="${esc(t('delete'))} ${Number(r.id)}">🗑</button></td>
     </tr>`).join('') + '</tbody></table>';
 }
 
 function accessScopeKindChanged() {
   const k = document.getElementById('acr-scope-kind')?.value || 'connection';
-  const inp = document.getElementById('acr-scope-value'); if (!inp) return;
-  inp.placeholder = t(k === 'folder' ? 'adm_access_scope_ph_folder' : (k === 'tag' ? 'adm_access_scope_ph_tag' : 'adm_access_scope_ph_conn'));
+  const tag = document.getElementById('acr-tag'); if (!tag) return;
+  tag.style.display = k === 'tag' ? '' : 'none';
+  document.getElementById('acr-pick').style.display = k === 'tag' ? 'none' : '';
+  document.getElementById('acr-find').value = '';
+  if (k !== 'tag') document.getElementById('acr-owner').value = '0';
+  document.getElementById('acr-owner-row').style.display = k === 'tag' ? '' : 'none';
+  accessFillPick('');
 }
 
 function scheduleAccessPreview() { clearTimeout(accessPreviewTimer); accessPreviewTimer = setTimeout(accessPreview, 250); }
 
 async function accessPreview() {
   const box = document.getElementById('acr-preview'); if (!box) return;
-  const kind = document.getElementById('acr-scope-kind').value;
-  const value = document.getElementById('acr-scope-value').value.trim();
-  if (!value) { box.textContent = ''; return; }
-  const owner = document.getElementById('acr-owner').value.trim();
+  const value = accessScopeValue(), kind = document.getElementById('acr-scope-kind').value;
+  if (!value) { box.textContent = t('adm_access_need_scope'); return; }
+  const owner = Number(document.getElementById('acr-owner').value) || 0;
   const qs = new URLSearchParams({scope_kind: kind, scope_value: value});
-  if (owner && Number(owner) > 0) qs.set('owner_id', owner);
+  if (owner > 0) qs.set('owner_id', owner);
   try {
     const r = await fetch('/api/admin/access-rules/preview?' + qs.toString());
+    if (value !== accessScopeValue()) return; // another choice was made meanwhile
     if (!r.ok) { box.textContent = '⚠ ' + await apiError(r); return; }
     const d = await r.json();
-    const list = d.connections || [];
-    box.innerHTML = list.length
-      ? `<b>${esc(t('adm_access_preview_n').replace('{n}', list.length))}:</b> ` + list.slice(0, 100).map(c => `<span class="pill">${esc(c.name)} <span class="muted-text">${esc(c.host || '')}</span></span>`).join(' ') + (list.length > 100 ? ' …' : '')
-      : esc(t('adm_access_preview_none'));
+    const list = d.connections || [], also = d.also || [];
+    const pills = l => l.slice(0, 100).map(c => `<span class="pill">${esc(c.name)} <span class="muted-text">${esc(c.host || '')} · ${esc(c.owner || '')}</span></span>`).join(' ') + (l.length > 100 ? ' …' : '');
+    box.innerHTML = (list.length ? `<b>${esc(t('adm_access_preview_n').replace('{n}', list.length))}:</b> ` + pills(list) : esc(t('adm_access_preview_none'))) +
+      (also.length ? `<div style="margin-top:4px;"><b>${esc(t('adm_access_also_n').replace('{n}', also.length))}:</b> ${pills(also)}</div>` : '');
   } catch (_) { box.textContent = ''; }
 }
 
 function accessRuleReset() {
-  document.getElementById('acr-id').value = '';
-  document.getElementById('acr-form-title').textContent = t('adm_access_new');
-  document.getElementById('acr-scope-kind').value = 'connection';
-  document.getElementById('acr-scope-value').value = '';
-  document.getElementById('acr-owner').value = '0';
-  document.getElementById('acr-approvers').value = 'operators';
-  document.getElementById('acr-max').value = '480';
-  document.getElementById('acr-default').value = '60';
-  document.getElementById('acr-reason').checked = true;
-  document.getElementById('acr-owner-too').checked = true;
-  accessScopeKindChanged();
-  const box = document.getElementById('acr-preview'); if (box) box.textContent = '';
+  accessRuleFill({id: 0, scope_kind: 'connection', scope_value: '', owner_id: 0, approvers: 'operators', max_minutes: 480, default_minutes: 60, require_reason: true, applies_to_owner: true});
 }
 
-function accessRuleEdit(id) {
-  const r = (accessRulesCache || []).find(x => Number(x.id) === Number(id)); if (!r) return;
-  document.getElementById('acr-id').value = String(r.id);
-  document.getElementById('acr-form-title').textContent = t('adm_access_edit') + ' #' + r.id;
+function accessRuleFill(r) {
+  document.getElementById('acr-id').value = r.id ? String(r.id) : '';
+  document.getElementById('acr-form-title').textContent = r.id ? t('adm_access_edit') + ' #' + r.id : t('adm_access_new');
   document.getElementById('acr-scope-kind').value = r.scope_kind;
-  document.getElementById('acr-scope-value').value = r.scope_value;
-  document.getElementById('acr-owner').value = String(r.owner_id || 0);
+  accessFillOwner(r.owner_id);
+  accessScopeKindChanged();
+  if (r.scope_kind === 'tag') document.getElementById('acr-tag').value = r.scope_value;
+  else { document.getElementById('acr-tag').value = ''; accessFillPick(r.scope_value); }
+  if (r.owner_id) { document.getElementById('acr-owner').value = String(r.owner_id); document.getElementById('acr-owner-row').style.display = ''; }
   document.getElementById('acr-approvers').value = r.approvers || '';
   document.getElementById('acr-max').value = String(r.max_minutes || 480);
   document.getElementById('acr-default').value = String(r.default_minutes || 60);
   document.getElementById('acr-reason').checked = !!r.require_reason;
   document.getElementById('acr-owner-too').checked = !!r.applies_to_owner;
-  accessScopeKindChanged();
   accessPreview();
-  document.getElementById('acr-form')?.scrollIntoView({block: 'nearest'});
+}
+
+function accessRuleEdit(id) {
+  const r = (accessRulesCache || []).find(x => Number(x.id) === Number(id)); if (!r) return;
+  accessRuleFill(r);
+  document.getElementById('acr-form')?.scrollIntoView({block: 'start'});
+  document.getElementById('acr-scope-kind').focus({preventScroll: true});
 }
 
 async function accessSaveRule() {
   const id = Number(document.getElementById('acr-id').value) || 0;
+  if (!accessScopeValue()) { showToast(t('adm_access_need_scope'), 'warning', 4000); return; }
   const body = {
     scope_kind: document.getElementById('acr-scope-kind').value,
-    scope_value: document.getElementById('acr-scope-value').value.trim(),
+    scope_value: accessScopeValue(),
     owner_id: Number(document.getElementById('acr-owner').value) || 0,
     approvers: document.getElementById('acr-approvers').value.trim(),
     max_minutes: Number(document.getElementById('acr-max').value) || 0,
@@ -22801,8 +22976,8 @@ function toggleUserMenu(ev) {
   m.style.top = Math.round(r.bottom / z + 6) + 'px';
   m.style.left = Math.max(8, Math.min(Math.round(r.left / z), window.innerWidth / z - 230)) + 'px';
   m.style.right = 'auto';
-  renderAccessMenuGrants();
   m.classList.add('open'); btn.setAttribute('aria-expanded', 'true');
+  renderAccessMenuGrants(); // fills an open menu only
   const first = m.querySelector('button'); if (first) first.focus();
 }
 document.addEventListener('click', e => {
