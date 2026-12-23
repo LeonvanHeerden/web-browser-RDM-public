@@ -253,7 +253,7 @@ var clusterBusyUsers = func() map[int]bool {
 // ── work a node left behind ──
 
 // clusterWork are the tables of work that ends with the process that does it. Their column node
-// names the node ('' = a server that was no node).
+// names the node (empty: a server that was no node).
 var clusterWork = []struct{ table, open, close string }{
 	{"terminal_sessions", `status IN ('connecting','active')`, `status='interrupted', ended_at=?`},
 	{"ai_sessions", `status='active'`, `status='ended', end_reason='the WRM node stopped', ended_at=?`},
