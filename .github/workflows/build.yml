@@ -118,7 +118,7 @@ jobs:
           sql "ALTER SYSTEM SET max_connections = 300"
           sql "ALTER SYSTEM SET fsync = off"
           docker restart wrm-pg
-          for i in $(seq 30); do docker exec wrm-pg pg_isready -U postgres && break; sleep 1; done
+          for _ in $(seq 30); do docker exec wrm-pg pg_isready -U postgres && break; sleep 1; done
           sql "CREATE ROLE wrmtest LOGIN CREATEDB"
           sql "CREATE DATABASE wrmtest OWNER wrmtest"
           sql "SELECT version()"

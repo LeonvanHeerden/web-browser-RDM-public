@@ -795,7 +795,7 @@ func backupOutcome(runErr error) {
 		return
 	}
 	reason := truncateStr(runErr.Error(), 300)
-	log.Printf("backup failed: %s", logSafe(reason))
+	logLine("backup failed: %s", reason)
 	if tell {
 		for _, id := range activeAdminIDs() {
 			notifyUser(id, "backup.failed", func(lang string) (string, string) {
