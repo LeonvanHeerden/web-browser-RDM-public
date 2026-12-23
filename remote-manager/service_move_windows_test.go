@@ -149,7 +149,7 @@ func TestWindowsMoveIntoProgramFiles(t *testing.T) {
 		view.Move.Mode != "service" || !sameCleanPath(view.Move.DataTo, data) || !sameCleanPath(filepath.Dir(view.Move.ExeTo), program) {
 		t.Fatalf("offer: %d %s", code, out)
 	}
-	oldKey := v1452FileKey(t, oldDB+".key")
+	oldKey := v1452FileKey(t, serviceEncryptionKeyPath(oldDB))
 	if code, out := call("POST", "/api/admin/safety/move", nil, nil); code != 202 {
 		t.Fatalf("move: %d %s", code, out)
 	}
@@ -193,7 +193,7 @@ func TestWindowsMoveIntoProgramFiles(t *testing.T) {
 	if code, out := call("POST", "/api/admin/safety/delete-old", nil, nil); code != 200 {
 		t.Fatalf("delete the old copies: %d %s", code, out)
 	}
-	for _, p := range []string{oldDB, oldDB + ".key", filepath.Join(old, "recordings")} {
+	for _, p := range []string{oldDB, serviceEncryptionKeyPath(oldDB), filepath.Join(old, "recordings")} {
 		if _, err := os.Stat(p); !os.IsNotExist(err) {
 			t.Errorf("%s is still there", p)
 		}
