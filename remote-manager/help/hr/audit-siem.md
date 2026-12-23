@@ -12,8 +12,10 @@ admin: true
 ## Revizijski zapis
 **Admin → Revizijski zapis:** prijave, promjene računa i pravila, veze, dijeljenja, terminalske sesije, prijenosi i izmjene datoteka, AI radnje, pitanja AI pomoći. Filtrirajte po tekstu, događaju, korisniku i datumu; **CSV izvoz**; **Provjeri integritet** provjerava lanac hasheva (unosi se ne mogu mijenjati ni brisati prije isteka vremena čuvanja) i nedostaju li unosi na početku ili kraju. Praznina šalje upozorenje.
 
+Dok baza ne prima unose, WRM ih drži u memoriji i sprema kasnije, istim redom i s njihovim vremenom. Odmah su i u programskom logu (retci s `AUDIT`). Upozorenje javlja ako se unosi nisu mogli spremiti.
+
 ## Sesije i snimke
-**Admin → Sesije i snimke:** svaka terminalska sesija i sesija radne površine, s reprodukcijom. Korisnici vide svoje u *Postavke → Povijest sesija*. **Admin → Izmjene datoteka** pokazuje svaku promijenjenu datoteku s diffom.
+**Admin → Sesije i snimke:** svaka terminalska sesija i sesija radne površine, s reprodukcijom. Korisnici vide svoje u *Postavke → Povijest sesija*. Sesija koju WRM ne može snimiti jer baza ne odgovara ne otvara se. **Admin → Izmjene datoteka** pokazuje svaku promijenjenu datoteku s diffom.
 
 ## Izvoz u SIEM i upozorenja
 **Admin → Sigurnost → Izvoz u SIEM:** syslog, HTTP (Splunk HEC, Elastic i drugi) s *Testom*. **Sigurnosna upozorenja** obavještavaju administratore o valovima neuspjelih prijava, novim administratorima, lockdownu i slično.

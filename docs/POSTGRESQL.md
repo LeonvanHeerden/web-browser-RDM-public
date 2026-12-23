@@ -93,7 +93,7 @@ A version before v14.56.0 does not know `DB_URL`: it would silently start on the
 
 ## Good to know
 
-- **When the database does not answer,** WRM answers `503` and tries again; nobody is signed out, and open terminals and desktops go on.
+- **When the database does not answer,** WRM answers `503` and tries again; nobody is signed out, and open terminals and desktops go on. New sessions are refused until WRM can record them again. Audit entries and the end of sessions stay in memory and are stored afterwards; they are also in the program log (`AUDIT` lines) at once. Do not kill WRM during an outage: what waits would only be in that log.
 - **One writer at a time.** WRM was written for SQLite, where only one change happens at a time, and it keeps that rule on PostgreSQL with a lock. Do not change WRM's tables with other programs while it runs; reading is fine.
 - **One server at a time.** The running server holds a lock in the database. A second one waits a minute for the first to stop and then ends with a message.
 - **Rotating the encryption key** (`wrm -rotate-encryption-key`) works the same way. PostgreSQL keeps the old encrypted values in its files until `VACUUM` ran, in its write-ahead log, and in backups. If the old key is known to somebody, change the stored passwords too, as after any leak.

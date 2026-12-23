@@ -40,7 +40,7 @@ Keep the recovery of your provider **and** turn on *Protected backups*: they als
 `wrm -export-db FILE` writes such a copy for you, for example to go back to SQLite.
 
 ## When something is wrong
-- **"WRM cannot reach its database":** nobody is signed out and open terminals go on. WRM tries again by itself. `wrm doctor` shows the reason.
+- **"WRM cannot reach its database":** nobody is signed out and open terminals go on. New sessions open again when WRM can record them. WRM tries again by itself. `wrm doctor` shows the reason.
 - **"another WRM server uses this database":** an older WRM process, or a WRM on another server, is still running. Stop it. Two servers at once are not possible yet.
 - **"would not be encrypted with a checked certificate":** see above.
 - **"already holds data of WRM":** the target of a move must be empty.
