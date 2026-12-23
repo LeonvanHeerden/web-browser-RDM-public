@@ -219,22 +219,24 @@ func (im *importer) movesPasswords() bool {
 		}
 	}
 	moves := false
-	eachRow(`SELECT id, ext_id FROM connections WHERE user_id=? AND ext_id<>''`, func(sc rowScanner) error {
+	err := eachRow(`SELECT id, ext_id FROM connections WHERE user_id=? AND ext_id<>''`, func(sc rowScanner) error {
 		var id int
 		var ext string
 		if err := sc.Scan(&id, &ext); err != nil {
 			return err
 		}
 		if host, ok := hosts[ext]; ok && !moves {
-			if was, err := loadConnectionRaw(id); err == nil {
-				is := was
-				is.Host = host
-				moves = passwordMoves(was, is, false)
+			was, err := loadConnectionRaw(id)
+			if err != nil {
+				return err
 			}
+			is := was
+			is.Host = host
+			moves = passwordMoves(was, is, false)
 		}
 		return nil
 	}, im.userID)
-	return moves
+	return moves || err != nil // not known: then it needs the confirmation
 }
 
 // confirmVaultLogins is confirmVaultUse for the vault credential the imported connections get.
@@ -257,23 +259,28 @@ func (im *importer) reroutesPasswords() bool {
 		if im.dry || it.puttyOwn == "" || it.proxy == nil {
 			continue
 		}
-		eachRow(`SELECT id FROM connections WHERE user_id=? AND `+puttyLinkWhere, func(sc rowScanner) error {
+		err := eachRow(`SELECT id FROM connections WHERE user_id=? AND `+puttyLinkWhere, func(sc rowScanner) error {
 			var id int
 			if err := sc.Scan(&id); err != nil {
 				return err
 			}
 			c, err := loadConnectionRaw(id)
 			moves = moves || err == nil && (sendsPassword(c) && !hostKeyKnown(c, c) || passwordsBehind(im.userID, id))
-			return nil
+			return err
 		}, im.userID, it.puttyOwn)
+		moves = moves || err != nil // not known: then it needs the confirmation
 	}
 	return moves
 }
 
 // commit creates the connections, links jump hosts by name and adds the tunnels.
 func (im *importer) commit() error {
+	conns, err := loadUserConnections(im.userID)
+	if err != nil {
+		return err
+	}
 	existing := map[string]int{} // name → id of the user's connections
-	for _, c := range loadUserConnections(im.userID) {
+	for _, c := range conns {
 		if _, ok := existing[strings.ToLower(c.Name)]; !ok {
 			existing[strings.ToLower(c.Name)] = c.ID
 		}
@@ -282,7 +289,7 @@ func (im *importer) commit() error {
 	// server listed in two folders of the source is imported twice, as the user had it.
 	dup := map[string]bool{}
 	allFolders := loadFolders(im.userID)
-	for _, c := range loadUserConnections(im.userID) {
+	for _, c := range conns {
 		fp := ""
 		if c.FolderID != nil {
 			fp = folderPath(allFolders, *c.FolderID)
@@ -294,14 +301,14 @@ func (im *importer) commit() error {
 		tags, extTags string
 	}
 	byExt := map[string]extConn{}
-	if rows, err := db.Query(`SELECT id, COALESCE(tags,''), COALESCE(ext_tags,''), ext_id FROM connections WHERE user_id=? AND ext_id<>''`, im.userID); err == nil {
-		for rows.Next() {
-			var e extConn
-			var ext string
-			rows.Scan(&e.id, &e.tags, &e.extTags, &ext)
-			byExt[ext] = e
-		}
-		rows.Close()
+	if err := eachRow(`SELECT id, COALESCE(tags,''), COALESCE(ext_tags,''), ext_id FROM connections WHERE user_id=? AND ext_id<>''`, func(sc rowScanner) error {
+		var e extConn
+		var ext string
+		err := sc.Scan(&e.id, &e.tags, &e.extTags, &ext)
+		byExt[ext] = e
+		return err
+	}, im.userID); err != nil {
+		return err // servers that were imported before would be added again
 	}
 	created := map[string]int{}
 	guard := &jitBulkGuard{userID: im.userID}

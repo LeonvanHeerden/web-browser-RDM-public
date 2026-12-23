@@ -3,11 +3,14 @@ package main
 import (
 	"bufio"
 	"context"
+	"database/sql"
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"os"
@@ -92,7 +95,7 @@ func scanProxy(sc interface{ Scan(...interface{}) error }) (proxyDef, error) {
 func loadProxy(id int) (proxyDef, error) {
 	p, err := scanProxy(db.QueryRow(`SELECT `+proxyCols+` FROM proxies WHERE id=?`, id))
 	if err != nil {
-		return p, fmt.Errorf("proxy not found")
+		return p, notFound(err, "proxy not found")
 	}
 	return p, nil
 }
@@ -320,6 +323,9 @@ func validateProxyChoice(userID, connID int, c *Connection) error {
 		return nil
 	}
 	p, err := loadProxy(*c.ProxyID)
+	if errors.As(err, &errDatabaseDown{}) {
+		return err
+	}
 	if err != nil || !proxyAccessible(p, userID) {
 		return fmt.Errorf("proxy not found")
 	}
@@ -329,7 +335,11 @@ func validateProxyChoice(userID, connID int, c *Connection) error {
 			return fmt.Errorf("a WRM tunnel proxy runs on the WRM server: it cannot be combined with a jump host")
 		}
 		if p.TunnelID != nil && connID > 0 {
-			if d, err := loadTunnelDef(*p.TunnelID); err == nil && d.ConnID == connID {
+			d, err := loadTunnelDef(*p.TunnelID)
+			if err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return errDatabaseDown{err}
+			}
+			if err == nil && d.ConnID == connID {
 				return fmt.Errorf("a connection cannot use its own tunnel as its proxy")
 			}
 		}
@@ -349,7 +359,9 @@ func validateRoute(userID, connID int, c *Connection) error {
 	}
 	eff := *c
 	eff.ID, eff.UserID = connID, userID
-	applyFolderDefaults(&eff)
+	if err := applyFolderDefaults(&eff); err != nil {
+		return err
+	}
 	if eff.jumpInherited {
 		if _, err := jumpChain(eff); err != nil {
 			return fmt.Errorf("the folder's jump host: %v", err)
@@ -703,7 +715,11 @@ func ensureProxyTunnel(p proxyDef, by liveAccess) (string, error) {
 		}
 		for _, hop := range append(chain, c) {
 			if hop.ProxyID != nil && *hop.ProxyID > 0 {
-				if cp, err := loadProxy(*hop.ProxyID); err == nil && cp.Kind == "wrm_tunnel" {
+				cp, err := loadProxy(*hop.ProxyID)
+				if errors.As(err, &errDatabaseDown{}) {
+					return "", err
+				}
+				if err == nil && cp.Kind == "wrm_tunnel" {
 					return "", fmt.Errorf("connection %q of this tunnel is reached through a WRM tunnel proxy itself", hop.Name)
 				}
 			}
@@ -839,14 +855,20 @@ func apiProxiesHandler(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		var n, nf int
-		db.QueryRow(`SELECT COUNT(*) FROM connections WHERE proxy_id=?`, id).Scan(&n)
-		db.QueryRow(`SELECT COUNT(*) FROM folders WHERE proxy_id=?`, id).Scan(&nf)
+		if err := errors.Join(db.QueryRow(`SELECT COUNT(*) FROM connections WHERE proxy_id=?`, id).Scan(&n),
+			db.QueryRow(`SELECT COUNT(*) FROM folders WHERE proxy_id=?`, id).Scan(&nf)); err != nil {
+			databaseDown(w, "look for the users of a proxy", err)
+			return
+		}
 		if n+nf > 0 {
 			jsonError(w, fmt.Sprintf("%d connections and %d folders use this proxy. Choose another one for them first.", n, nf), 409)
 			return
 		}
+		if _, err := db.Exec(`DELETE FROM proxies WHERE id=?`, id); err != nil {
+			databaseDown(w, "delete a proxy", err)
+			return
+		}
 		db.Exec(`DELETE FROM proxy_grants WHERE proxy_id=?`, id)
-		db.Exec(`DELETE FROM proxies WHERE id=?`, id)
 		auditLog(r, userID, "proxy.deleted", p.Name, map[string]interface{}{"proxy_id": id, "url": p.URL})
 		notifyProxiesChanged(p, nil)
 		jsonOK(w, map[string]bool{"ok": true})
@@ -1099,26 +1121,16 @@ func saveProxy(w http.ResponseWriter, r *http.Request, userID int, cur *proxyDef
 			statusMon.poke()
 		}
 	}
-	old := map[int]bool{}
-	if rows, err := db.Query(`SELECT user_id FROM proxy_grants WHERE proxy_id=?`, id); err == nil {
-		for rows.Next() {
-			var u int
-			rows.Scan(&u)
-			old[u] = true
-		}
-		rows.Close()
+	added, removed, err := replaceGrants("proxy_grants", "proxy_id", id, grants)
+	if err != nil {
+		log.Printf("share a proxy: %v", err)
+		jsonError(w, "The proxy is saved, but who may use it is not changed: "+databaseDownMessage, http.StatusServiceUnavailable)
+		return
 	}
-	db.Exec(`DELETE FROM proxy_grants WHERE proxy_id=?`, id)
-	for _, g := range grants {
-		db.Exec(`INSERT OR IGNORE INTO proxy_grants (proxy_id, user_id) VALUES (?,?)`, id, g)
-		if !old[g] {
-			auditLog(r, userID, "proxy.granted", in.Name, map[string]interface{}{"proxy_id": id, "to": usernameOf(g)})
-		}
-		delete(old, g)
+	for _, g := range added {
+		auditLog(r, userID, "proxy.granted", in.Name, map[string]interface{}{"proxy_id": id, "to": usernameOf(g)})
 	}
-	removed := []int{}
-	for u := range old {
-		removed = append(removed, u)
+	for _, u := range removed {
 		auditLog(r, userID, "proxy.grant_revoked", in.Name, map[string]interface{}{"proxy_id": id, "from": usernameOf(u)})
 	}
 	saved, _ := loadProxy(id)
@@ -1169,19 +1181,13 @@ type proxyExport struct {
 	Description   string `json:"description,omitempty"`
 }
 
-func exportProxies(userID int, withSecrets bool) []proxyExport {
+func exportProxies(userID int, withSecrets bool) ([]proxyExport, error) {
 	out := []proxyExport{}
-	rows, err := db.Query(`SELECT `+proxyCols+` FROM proxies WHERE owner_id=? ORDER BY name`, userID)
+	list, err := readRows(`SELECT `+proxyCols+` FROM proxies WHERE owner_id=? ORDER BY name`, scanProxy, userID)
 	if err != nil {
-		return out
+		return nil, err
 	}
-	defer rows.Close()
-	var credIDs []*int
-	for rows.Next() {
-		p, err := scanProxy(rows)
-		if err != nil {
-			continue
-		}
+	for _, p := range list {
 		e := proxyExport{Name: p.Name, Kind: p.Kind, Host: p.Host, Port: p.Port, Username: p.Username, RemoteDNS: p.RemoteDNS, Description: p.Description}
 		if withSecrets {
 			e.Password = decryptValue(p.password)
@@ -1189,16 +1195,14 @@ func exportProxies(userID int, withSecrets bool) []proxyExport {
 		if p.TunnelID != nil {
 			e.TunnelID = *p.TunnelID
 		}
-		out = append(out, e)
-		credIDs = append(credIDs, p.CredentialID)
-	}
-	rows.Close() // credential names after the rows are closed (no nested query on the pool)
-	for i, cid := range credIDs {
-		if cid != nil {
-			db.QueryRow(`SELECT name FROM credentials WHERE id=?`, *cid).Scan(&out[i].CredentialRef)
+		if p.CredentialID != nil {
+			if err := db.QueryRow(`SELECT name FROM credentials WHERE id=?`, *p.CredentialID).Scan(&e.CredentialRef); err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return nil, err
+			}
 		}
+		out = append(out, e)
 	}
-	return out
+	return out, nil
 }
 
 // proxyByName returns the id of a proxy userID can use: their own first, then shared ones.

@@ -3,6 +3,7 @@ package main
 import (
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -759,7 +760,7 @@ func applyShareItems(tx *sql.Tx, shareID, ownerID int, connIDs, folderIDs []int)
 	}
 }
 
-func applyShareMembers(tx *sql.Tx, shareID, ownerID int, members []memberInput) []string {
+func applyShareMembers(tx *sql.Tx, shareID, ownerID int, members []memberInput) ([]string, error) {
 	var unknown []string
 	keep := map[int]bool{}
 	for _, m := range members {
@@ -780,22 +781,13 @@ func applyShareMembers(tx *sql.Tx, shareID, ownerID int, members []memberInput) 
 			ON CONFLICT(share_id, user_id) DO UPDATE SET role=excluded.role`, shareID, uid, m.Role, time.Now().UTC().Format(time.RFC3339))
 		tx.Exec(`UPDATE share_participants SET banned=0 WHERE share_id=? AND pkey=?`, shareID, "u:"+strconv.Itoa(uid))
 	}
-	rows, err := tx.Query(`SELECT user_id FROM share_members WHERE share_id=?`, shareID)
-	if err == nil {
-		var drop []int
-		for rows.Next() {
-			var uid int
-			rows.Scan(&uid)
-			if !keep[uid] {
-				drop = append(drop, uid)
-			}
-		}
-		rows.Close()
-		for _, uid := range drop {
-			tx.Exec(`DELETE FROM share_members WHERE share_id=? AND user_id=?`, shareID, uid)
+	list, err := readIDs(tx, `SELECT user_id FROM share_members WHERE share_id=?`, shareID)
+	for _, uid := range list {
+		if !keep[uid] && err == nil {
+			_, err = tx.Exec(`DELETE FROM share_members WHERE share_id=? AND user_id=?`, shareID, uid)
 		}
 	}
-	return unknown
+	return unknown, err
 }
 
 func shareDetails(s ShareLink) map[string]interface{} {
@@ -948,10 +940,14 @@ func apiSharesHandler(w http.ResponseWriter, r *http.Request) {
 		applyShareItems(tx, shareID, userID, connIDs, folderIDs)
 		var unknown []string
 		if in.Members != nil {
-			unknown = applyShareMembers(tx, shareID, userID, *in.Members)
+			unknown, err = applyShareMembers(tx, shareID, userID, *in.Members)
 		}
-		if in.Teams != nil {
-			applyShareTeams(tx, shareID, *in.Teams)
+		if in.Teams != nil && err == nil {
+			err = applyShareTeams(tx, shareID, *in.Teams)
+		}
+		if err != nil {
+			databaseDown(w, "store who may use a share", err)
+			return
 		}
 		if err := tx.Commit(); err != nil {
 			jsonError(w, err.Error(), 500)
@@ -1082,8 +1078,12 @@ func apiSharesByIDHandler(w http.ResponseWriter, r *http.Request) {
 			changes["active"] = *in.Active
 		}
 		if in.ConnectionIDs != nil || in.FolderIDs != nil {
-			d := shareDetails(s)
-			connIDs, folderIDs := d["connection_ids"].([]int), d["folder_ids"].([]int)
+			connIDs, cerr := readIDs(db, `SELECT connection_id FROM share_items WHERE share_id=? AND connection_id IS NOT NULL`, id)
+			folderIDs, ferr := readIDs(db, `SELECT folder_id FROM share_items WHERE share_id=? AND connection_id IS NULL AND folder_id IS NOT NULL`, id)
+			if err := errors.Join(cerr, ferr); err != nil {
+				databaseDown(w, "read what is shared", err)
+				return
+			}
 			if in.ConnectionIDs != nil {
 				connIDs = *in.ConnectionIDs
 			}
@@ -1095,12 +1095,16 @@ func apiSharesByIDHandler(w http.ResponseWriter, r *http.Request) {
 		}
 		var unknown []string
 		if in.Members != nil {
-			unknown = applyShareMembers(tx, id, s.OwnerID, *in.Members)
+			unknown, err = applyShareMembers(tx, id, s.OwnerID, *in.Members)
 			changes["members"] = len(*in.Members)
 		}
-		if in.Teams != nil {
-			applyShareTeams(tx, id, *in.Teams)
+		if in.Teams != nil && err == nil {
+			err = applyShareTeams(tx, id, *in.Teams)
 			changes["teams"] = len(*in.Teams)
+		}
+		if err != nil {
+			databaseDown(w, "store who may use a share", err)
+			return
 		}
 		if err := tx.Commit(); err != nil {
 			jsonError(w, err.Error(), 500)

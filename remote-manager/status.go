@@ -526,8 +526,13 @@ func apiStatusHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	switch {
 	case r.URL.Path == "/api/status" && r.Method == http.MethodGet:
+		conns, err := loadUserConnections(userID)
+		if err != nil {
+			databaseDown(w, "list the connections", err)
+			return
+		}
 		ids := []int{}
-		for _, c := range loadUserConnections(userID) {
+		for _, c := range conns {
 			ids = append(ids, c.ID)
 		}
 		jsonOK(w, map[string]interface{}{"enabled": settingBool("status_enabled"), "interval": settingInt("status_interval_seconds"),

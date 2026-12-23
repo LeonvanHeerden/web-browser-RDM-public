@@ -218,8 +218,13 @@ func apiMonitoringHandler(w http.ResponseWriter, r *http.Request) {
 		if !requireMethod(w, r, http.MethodGet) {
 			return
 		}
+		conns, err := loadUserConnections(uid)
+		if err != nil {
+			databaseDown(w, "list the connections", err)
+			return
+		}
 		out := []map[string]interface{}{}
-		for _, c := range loadUserConnections(uid) {
+		for _, c := range conns {
 			if c.Protocol != "SSH" && c.Protocol != "SFTP" {
 				continue
 			}

@@ -396,9 +396,8 @@ func jitCheckReq(r *http.Request, userID, connID int, purpose string) (int, erro
 func jitRecordUse(r *http.Request, userID, grantID, connID int, purpose string) {
 	res, err := db.Exec(`UPDATE access_requests SET used_at=? WHERE id=? AND (used_at='' OR used_at IS NULL)`, nowRFC(), grantID)
 	if err != nil {
-		return
-	}
-	if n, _ := res.RowsAffected(); n <= 0 {
+		logJIT("first use of grant #" + strconv.Itoa(grantID) + ": " + err.Error())
+	} else if n, _ := res.RowsAffected(); n <= 0 {
 		return
 	}
 	var name string
@@ -1129,6 +1128,9 @@ func jitPendingForUser(userID int) ([]map[string]interface{}, error) {
 		}
 	}
 	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
 	out := []map[string]interface{}{}
 	for _, req := range pending {
 		if !jitApproverAllowed(userID, req) {

@@ -225,9 +225,11 @@ func bitwardenPrivateKey(uid int, id string) (string, error) {
 }
 func resolveBitwardenAuth(c *Connection) {
 	if c.Options == nil && c.ID > 0 {
-		var raw string
-		db.QueryRow("SELECT COALESCE(options,'') FROM connections WHERE id=? AND user_id=?", c.ID, c.UserID).Scan(&raw)
-		json.Unmarshal([]byte(raw), &c.Options)
+		var err error
+		if c.Options, err = loadConnectionOptions(c.ID); err != nil {
+			c.authErr = err.Error()
+			return
+		}
 	}
 	key, e := bitwardenPrivateKey(c.UserID, c.Options["bitwarden_item"])
 	if e != nil {

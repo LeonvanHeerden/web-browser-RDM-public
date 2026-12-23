@@ -144,7 +144,8 @@ func teamShareRole(shareID, userID int) string {
 	return best
 }
 
-func applyShareTeams(tx *sql.Tx, shareID int, teams []teamMemberInput) {
+func applyShareTeams(begun *sql.Tx, shareID int, teams []teamMemberInput) error {
+	tx := &allOrNothing{Tx: begun}
 	tx.Exec(`DELETE FROM share_teams WHERE share_id=?`, shareID)
 	seen := map[int]bool{}
 	for _, t := range teams {
@@ -152,12 +153,15 @@ func applyShareTeams(tx *sql.Tx, shareID int, teams []teamMemberInput) {
 			continue
 		}
 		var n int
-		if tx.QueryRow(`SELECT COUNT(*) FROM teams WHERE id=?`, t.TeamID).Scan(&n); n == 0 {
+		if err := tx.QueryRow(`SELECT COUNT(*) FROM teams WHERE id=?`, t.TeamID).Scan(&n); err != nil {
+			return err
+		} else if n == 0 {
 			continue
 		}
 		seen[t.TeamID] = true
 		tx.Exec(`INSERT INTO share_teams (share_id, team_id, role, added_at) VALUES (?,?,?,?)`, shareID, t.TeamID, t.Role, nowRFC())
 	}
+	return tx.err
 }
 
 func shareTeamsOf(shareID int) []map[string]interface{} {
@@ -284,14 +288,15 @@ func saveTeam(w http.ResponseWriter, r *http.Request, adminID, id int) {
 		}
 		name = n
 	}
-	tx, err := db.Begin()
+	begun, err := db.Begin()
 	if err != nil {
 		jsonError(w, "Server error", 500)
 		return
 	}
-	defer tx.Rollback()
+	defer begun.Rollback()
+	tx := &allOrNothing{Tx: begun}
 	if id == 0 {
-		res, err := tx.Exec(`INSERT INTO teams (name, description, created_at) VALUES (?,?,?)`, name, "", nowRFC())
+		res, err := begun.Exec(`INSERT INTO teams (name, description, created_at) VALUES (?,?,?)`, name, "", nowRFC())
 		if err != nil {
 			jsonError(w, "A team with this name already exists", 400)
 			return
@@ -299,7 +304,7 @@ func saveTeam(w http.ResponseWriter, r *http.Request, adminID, id int) {
 		n, _ := res.LastInsertId()
 		id = int(n)
 	} else if name != oldName {
-		if _, err := tx.Exec(`UPDATE teams SET name=? WHERE id=?`, name, id); err != nil {
+		if _, err := begun.Exec(`UPDATE teams SET name=? WHERE id=?`, name, id); err != nil {
 			jsonError(w, "A team with this name already exists", 400)
 			return
 		}
@@ -317,7 +322,11 @@ func saveTeam(w http.ResponseWriter, r *http.Request, adminID, id int) {
 		leads := 0
 		for _, m := range *in.Members {
 			var exists int
-			if tx.QueryRow(`SELECT COUNT(*) FROM users WHERE id=?`, m.UserID).Scan(&exists); exists == 0 || keep[m.UserID] {
+			if err := tx.QueryRow(`SELECT COUNT(*) FROM users WHERE id=?`, m.UserID).Scan(&exists); err != nil {
+				databaseDown(w, "store a team", err)
+				return
+			}
+			if exists == 0 || keep[m.UserID] {
 				continue
 			}
 			keep[m.UserID] = true
@@ -327,26 +336,25 @@ func saveTeam(w http.ResponseWriter, r *http.Request, adminID, id int) {
 			tx.Exec(`INSERT INTO team_members (team_id, user_id, lead, added_at) VALUES (?,?,?,?)
 				ON CONFLICT(team_id, user_id) DO UPDATE SET lead=excluded.lead`, id, m.UserID, boolToInt(m.Lead), nowRFC())
 		}
-		rows, err := tx.Query(`SELECT user_id FROM team_members WHERE team_id=?`, id)
-		if err == nil {
-			var drop []int
-			for rows.Next() {
-				var uid int
-				rows.Scan(&uid)
-				if !keep[uid] {
-					drop = append(drop, uid)
-				}
-			}
-			rows.Close()
-			for _, uid := range drop {
+		members, err := readIDs(begun, `SELECT user_id FROM team_members WHERE team_id=?`, id)
+		if err != nil {
+			databaseDown(w, "store a team", err)
+			return
+		}
+		for _, uid := range members {
+			if !keep[uid] {
 				tx.Exec(`DELETE FROM team_members WHERE team_id=? AND user_id=?`, id, uid)
 				removed = true
 			}
 		}
 		changes["members"], changes["leads"] = len(keep), leads
 	}
-	if err := tx.Commit(); err != nil {
-		jsonError(w, "Server error", 500)
+	if tx.err != nil {
+		databaseDown(w, "store a team", tx.err)
+		return
+	}
+	if err := begun.Commit(); err != nil {
+		databaseDown(w, "store a team", err)
 		return
 	}
 	action := "admin.team_updated"

@@ -302,7 +302,10 @@ func shareTeamUpdateConn(w http.ResponseWriter, r *http.Request, sa *ShareAccess
 	if c.Protocol != cur.Protocol {
 		changedConnectionCertCheck(&c, cur.Protocol, nil)
 		if c.Options != nil {
-			db.Exec(`UPDATE connections SET options=? WHERE id=?`, string(jsonMarshal(c.Options)), cur.ID)
+			if _, err := db.Exec(`UPDATE connections SET options=? WHERE id=?`, string(jsonMarshal(c.Options)), cur.ID); err != nil {
+				jsonError(w, err.Error(), 500)
+				return
+			}
 		}
 	}
 	if in.Tags != nil {

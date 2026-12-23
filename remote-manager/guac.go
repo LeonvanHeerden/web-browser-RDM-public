@@ -6,7 +6,6 @@ import (
 	"compress/gzip"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"hash"
@@ -264,16 +263,6 @@ func normalizeDesktopOptions(protocol string, in map[string]string) (map[string]
 		out[k] = v
 	}
 	return out, nil
-}
-
-func loadDesktopOptions(connID int) map[string]string {
-	var raw string
-	db.QueryRow(`SELECT COALESCE(options,'') FROM connections WHERE id=?`, connID).Scan(&raw)
-	out := map[string]string{}
-	if raw != "" {
-		json.Unmarshal([]byte(raw), &out)
-	}
-	return out
 }
 
 // guacParams builds the guacd connection parameters for c.
@@ -656,7 +645,12 @@ func desktopWSHandler(w http.ResponseWriter, r *http.Request) {
 		port, _ = strconv.Atoi(lp)
 	}
 
-	opts := loadDesktopOptions(c.ID)
+	opts, err := loadConnectionOptions(c.ID)
+	if err != nil {
+		ta.failed(err.Error())
+		fail(err.Error()+".", 519)
+		return
+	}
 	target, err := desktopTarget(r.Context(), c, opts, host, port, tunnelKey != "")
 	if err != nil {
 		ta.failed(err.Error())

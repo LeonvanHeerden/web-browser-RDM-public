@@ -152,20 +152,18 @@ func aiExportHandler(w http.ResponseWriter, r *http.Request, userID int, idStr s
 		Meta    map[string]interface{} `json:"meta,omitempty"`
 	}
 	msgs := []msg{}
-	rows, err := db.Query(`SELECT seq, ts, kind, actor, content, meta FROM ai_messages WHERE session_id=? ORDER BY seq, id`, id)
-	if err == nil {
-		for rows.Next() {
-			var m msg
-			var meta string
-			if rows.Scan(&m.Seq, &m.TS, &m.Kind, &m.Actor, &m.Content, &meta) != nil {
-				continue
-			}
-			if meta != "" {
-				json.Unmarshal([]byte(meta), &m.Meta)
-			}
-			msgs = append(msgs, m)
+	if err := eachRow(`SELECT seq, ts, kind, actor, content, meta FROM ai_messages WHERE session_id=? ORDER BY seq, id`, func(sc rowScanner) error {
+		var m msg
+		var meta string
+		err := sc.Scan(&m.Seq, &m.TS, &m.Kind, &m.Actor, &m.Content, &meta)
+		if meta != "" {
+			json.Unmarshal([]byte(meta), &m.Meta)
 		}
-		rows.Close()
+		msgs = append(msgs, m)
+		return err
+	}, id); err != nil {
+		databaseDown(w, "export an AI session", err)
+		return
 	}
 	format := r.URL.Query().Get("format")
 	auditLog(r, userID, "ai.session_export", fmt.Sprint(sess["connection"]), map[string]interface{}{"ai_session": id, "format": nonEmpty(format, "md")})

@@ -464,11 +464,13 @@ func queryAudit(r *http.Request, limit int) ([]auditEntry, error) {
 	for rows.Next() {
 		var e auditEntry
 		var uid, cid, sid sql.NullInt64
-		rows.Scan(&e.ID, &e.TS, &uid, &e.Username, &e.IP, &e.Action, &e.Target, &e.Details, &cid, &sid, &e.Hash)
+		if err := rows.Scan(&e.ID, &e.TS, &uid, &e.Username, &e.IP, &e.Action, &e.Target, &e.Details, &cid, &sid, &e.Hash); err != nil {
+			return nil, err
+		}
 		e.UserID, e.ConnID, e.SessionID = nullIntPtr(uid), nullIntPtr(cid), nullIntPtr(sid)
 		out = append(out, e)
 	}
-	return out, nil
+	return out, rows.Err()
 }
 
 func nullIntPtr(n sql.NullInt64) *int {

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"database/sql"
 	"errors"
 	"net"
 	"net/http"
@@ -37,6 +38,9 @@ func vaultPassword(c Connection) (credential, bool) {
 		return credential{}, false
 	}
 	cr, err := loadCredential(*c.CredentialID)
+	if errors.As(err, &errDatabaseDown{}) {
+		return credential{ID: *c.CredentialID, HasPassword: true}, true // not known: like one that no host list protects
+	}
 	return cr, err == nil && cr.HasPassword
 }
 
@@ -138,10 +142,15 @@ func savedSecretsMove(was, is Connection, typed bool) bool {
 // ones) lead saved passwords of the connections in it another way.
 func folderReroutes(userID, folderID int, jump, proxy bool) bool {
 	var j, p *int
-	if db.QueryRow(`SELECT jump_conn_id, proxy_id FROM folders WHERE id=? AND user_id=?`, folderID, userID).Scan(&j, &p) != nil || !(jump && j == nil || proxy && p == nil) {
+	err := db.QueryRow(`SELECT jump_conn_id, proxy_id FROM folders WHERE id=? AND user_id=?`, folderID, userID).Scan(&j, &p)
+	if errors.Is(err, sql.ErrNoRows) || err == nil && !(jump && j == nil || proxy && p == nil) {
 		return false
 	}
-	for _, c := range loadUserConnections(userID) {
+	conns, cerr := loadUserConnections(userID)
+	if err != nil || cerr != nil {
+		return true // not known: then it needs the confirmation
+	}
+	for _, c := range conns {
 		if derefInt(c.FolderID) == folderID && (sendsPassword(c) && !hostKeyKnown(c, c) || passwordsBehind(userID, c.ID)) {
 			return true
 		}
@@ -150,7 +159,10 @@ func folderReroutes(userID, folderID int, jump, proxy bool) bool {
 }
 
 func bmcPasswordMoves(was, is Connection) bool {
-	cur, ok := loadBMC(was.ID)
+	cur, ok, err := readBMC(was.ID)
+	if err != nil {
+		return true // not known: then it needs the confirmation
+	}
 	if !ok {
 		return false
 	}
@@ -208,14 +220,17 @@ func passwordsBehind(userID int, ids ...int) bool {
 		moved[id] = true
 	}
 	tunnel := map[int]int{} // WRM tunnel proxy → connection
-	eachRow(`SELECT p.id, t.conn_id FROM proxies p JOIN connection_tunnels t ON t.id=p.tunnel_id WHERE p.kind='wrm_tunnel' AND p.owner_id=?`,
+	err := eachRow(`SELECT p.id, t.conn_id FROM proxies p JOIN connection_tunnels t ON t.id=p.tunnel_id WHERE p.kind='wrm_tunnel' AND p.owner_id=?`,
 		func(sc rowScanner) error {
 			var proxy, conn int
 			err := sc.Scan(&proxy, &conn)
 			tunnel[proxy] = conn
 			return err
 		}, userID)
-	all := loadUserConnections(userID)
+	all, cerr := loadUserConnections(userID)
+	if err != nil || cerr != nil {
+		return true // not known: then it needs the confirmation
+	}
 	for again := true; again; {
 		again = false
 		for _, c := range all {
@@ -233,16 +248,21 @@ func passwordsBehind(userID int, ids ...int) bool {
 
 // movedPasswords is passwordMoves for connections that stay as they are while their folder, or
 // the defaults of their folder, change: route gives a connection its new route.
-func movedPasswords(userID int, ids []int, route func(c *Connection)) bool {
+func movedPasswords(userID int, ids []int, route func(c *Connection) error) bool {
 	var rerouted []int
 	for _, id := range ids {
 		was, err := loadConnectionRaw(id)
+		if errors.As(err, &errDatabaseDown{}) {
+			return true // not known: then it needs the confirmation
+		}
 		if err != nil || was.UserID != userID {
 			continue
 		}
 		is := was
 		is.JumpID, is.ProxyID = was.jumpRaw, was.proxyRaw
-		route(&is)
+		if route(&is) != nil {
+			return true
+		}
 		if passwordMoves(was, is, false) {
 			return true
 		}
@@ -269,7 +289,11 @@ func proxyPasswordMoves(cur proxyDef, in proxyInput) bool {
 	if intPtrEq(in.CredentialID, cur.CredentialID) && looseVaultPassword(Connection{}, proxyVaultLogin(cur.OwnerID, in)) {
 		return true
 	}
-	for _, c := range loadUserConnections(cur.OwnerID) {
+	conns, err := loadUserConnections(cur.OwnerID)
+	if err != nil {
+		return true // not known: then it needs the confirmation
+	}
+	for _, c := range conns {
 		if derefInt(c.ProxyID) == cur.ID && (sendsPassword(c) && !hostKeyKnown(c, c) || passwordsBehind(c.UserID, c.ID)) {
 			return true
 		}

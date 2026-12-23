@@ -738,18 +738,10 @@ func addonInstanceGet(ref addonRef, iid int) (addonInstance, bool) {
 }
 
 func addonForgetInstances(ref addonRef) {
-	rows, err := db.Query(`SELECT id FROM addon_instances WHERE addon_owner=? AND addon_id=?`, ref.Owner, ref.ID)
+	ids, err := readIDs(db, `SELECT id FROM addon_instances WHERE addon_owner=? AND addon_id=?`, ref.Owner, ref.ID)
 	if err != nil {
-		return
+		log.Printf("addon %s: its instances, stored values and secrets stay in the database: %v", ref.Key(), err)
 	}
-	ids := []int{}
-	for rows.Next() {
-		var id int
-		if rows.Scan(&id) == nil {
-			ids = append(ids, id)
-		}
-	}
-	rows.Close()
 	for _, id := range ids {
 		addonForgetInstance(id)
 	}

@@ -1,6 +1,8 @@
 package main
 
 import (
+	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,6 +13,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -20,24 +23,130 @@ import (
 	"github.com/pkg/sftp"
 )
 
-// loadConnectionRaw reads a connection by ID and decrypts its secrets.
+// databaseDown answers a request that WRM can neither decide nor carry out now.
+func databaseDown(w http.ResponseWriter, what string, err error) {
+	log.Printf("%s: %v", what, err)
+	jsonError(w, databaseDownMessage, http.StatusServiceUnavailable)
+}
+
+// errDatabaseDown is the text of a failed read for people; the cause stays in the chain.
+type errDatabaseDown struct{ cause error }
+
+func (e errDatabaseDown) Error() string { return databaseDownMessage }
+func (e errDatabaseDown) Unwrap() error { return e.cause }
+
+// ─── LISTS ───────────────────────────────────────────
+//
+// rows.Next also ends when the connection breaks: only rows.Err tells a short list from a
+// complete one. eachRow, readRows and readIDs return that error. What decides about access, what
+// is exported and what is deleted "because it is not in the list" is read with them.
+
+func readRows[T any](query string, scan func(interface{ Scan(...interface{}) error }) (T, error), args ...interface{}) ([]T, error) {
+	out := []T{}
+	err := eachRow(query, func(sc rowScanner) error {
+		v, err := scan(sc)
+		if err == nil {
+			out = append(out, v)
+		}
+		return err
+	}, args...)
+	return out, err
+}
+
+func readIDs(d dbHandle, query string, args ...interface{}) ([]int, error) {
+	rows, err := d.QueryContext(context.Background(), query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var list []int
+	for rows.Next() {
+		var id int
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		list = append(list, id)
+	}
+	return list, rows.Err()
+}
+
+// replaceGrants stores who may use a credential or a proxy, and says who was added and removed.
+func replaceGrants(table, column string, id int, users []int) (added, removed []int, err error) {
+	begun, err := db.Begin()
+	if err != nil {
+		return nil, nil, err
+	}
+	defer begun.Rollback()
+	old, err := readIDs(begun, `DELETE FROM `+table+` WHERE `+column+`=? RETURNING user_id`, id)
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, u := range users {
+		if _, err := begun.Exec(`INSERT INTO `+table+` (`+column+`, user_id) VALUES (?,?)`, id, u); err != nil {
+			return nil, nil, err
+		}
+		if !slices.Contains(old, u) {
+			added = append(added, u)
+		}
+	}
+	removed = slices.DeleteFunc(old, func(u int) bool { return slices.Contains(users, u) })
+	return added, removed, begun.Commit()
+}
+
+// notFound is the error of a read of one row: msg when there is no such row, errDatabaseDown when
+// WRM does not know.
+func notFound(err error, msg string) error {
+	if errors.Is(err, sql.ErrNoRows) {
+		return errors.New(msg)
+	}
+	return errDatabaseDown{err}
+}
+
+// loadConnectionRaw reads a connection by ID and decrypts its secrets. It never returns a
+// connection without its route or its options: WRM would connect directly, or without a
+// certificate check.
 func loadConnectionRaw(connID int) (Connection, error) {
 	var c Connection
 	var uid *int
 	err := db.QueryRow(`SELECT id,name,protocol,host,username,auth_method,password,private_key,key_path,folder_id,user_id,jump_conn_id,web_path,key_id,credential_id,proxy_id FROM connections WHERE id=?`, connID).
 		Scan(&c.ID, &c.Name, &c.Protocol, &c.Host, &c.Username, &c.AuthMethod, &c.Password, &c.PrivateKey, &c.KeyPath, &c.FolderID, &uid, &c.JumpID, &c.WebPath, &c.KeyID, &c.CredentialID, &c.ProxyID)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		log.Printf("connection #%d: %v", connID, err)
+		return Connection{}, errDatabaseDown{err}
+	}
 	if err != nil {
 		return c, fmt.Errorf("connection not found")
 	}
 	if uid != nil {
 		c.UserID = *uid
 	}
-	var options string
-	db.QueryRow("SELECT COALESCE(options,'') FROM connections WHERE id=?", connID).Scan(&options)
-	json.Unmarshal([]byte(options), &c.Options)
+	if c.Options, err = loadConnectionOptions(connID); err != nil {
+		return Connection{}, err
+	}
+	if len(c.Options) == 0 {
+		c.Options = nil
+	}
 	decryptConnectionSecrets(&c)
-	applyFolderDefaults(&c)
+	if err := applyFolderDefaults(&c); err != nil {
+		return Connection{}, err
+	}
 	return c, nil
+}
+
+// loadConnectionOptions reads the stored options of a connection. They include limits (a clipboard
+// that is off, a certificate that is checked), so a failed read is an error and not "no options".
+func loadConnectionOptions(connID int) (map[string]string, error) {
+	var raw string
+	err := db.QueryRow(`SELECT COALESCE(options,'') FROM connections WHERE id=?`, connID).Scan(&raw)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		log.Printf("options of connection #%d: %v", connID, err)
+		return nil, errDatabaseDown{err}
+	}
+	out := map[string]string{}
+	if raw != "" {
+		json.Unmarshal([]byte(raw), &out)
+	}
+	return out, nil
 }
 
 // ─── FOLDER DEFAULTS ─────────────────────────────────
@@ -48,13 +157,19 @@ func loadConnectionRaw(connID int) (Connection, error) {
 // and -1 as "none", so the database stays readable by them.
 
 // applyFolderDefaults turns the stored choice of c (in JumpID / ProxyID) into the
-// effective route, with the defaults of c's folder.
-func applyFolderDefaults(c *Connection) {
+// effective route, with the defaults of c's folder. On an error c has no valid route and must not
+// be used.
+func applyFolderDefaults(c *Connection) error {
 	var fj, fp *int
 	if c.FolderID != nil && c.UserID > 0 {
-		db.QueryRow(`SELECT jump_conn_id, proxy_id FROM folders WHERE id=? AND user_id=?`, *c.FolderID, c.UserID).Scan(&fj, &fp)
+		err := db.QueryRow(`SELECT jump_conn_id, proxy_id FROM folders WHERE id=? AND user_id=?`, *c.FolderID, c.UserID).Scan(&fj, &fp)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			log.Printf("route of folder #%d: %v", *c.FolderID, err)
+			return errDatabaseDown{err}
+		}
 	}
 	resolveRouteDefaults(c, fj, fp)
+	return nil
 }
 
 func resolveRouteDefaults(c *Connection, folderJump, folderProxy *int) {
@@ -97,6 +212,9 @@ func isOwnTunnelProxy(proxyID, connID int) bool {
 func validateRoutesOf(userID int, ids []int) error {
 	for _, id := range ids {
 		c, err := loadConnectionRaw(id)
+		if errors.As(err, &errDatabaseDown{}) {
+			return err
+		}
 		if err != nil {
 			continue
 		}
@@ -111,20 +229,15 @@ func validateRoutesOf(userID int, ids []int) error {
 }
 
 // folderDefaultsOf returns the folders of a user with their defaults.
-func folderDefaultsOf(userID int) map[int]Folder {
+func folderDefaultsOf(userID int) (map[int]Folder, error) {
 	out := map[int]Folder{}
-	rows, err := db.Query(`SELECT id, name, jump_conn_id, proxy_id FROM folders WHERE user_id=?`, userID)
-	if err != nil {
-		return out
-	}
-	defer rows.Close()
-	for rows.Next() {
+	err := eachRow(`SELECT id, name, jump_conn_id, proxy_id FROM folders WHERE user_id=?`, func(sc rowScanner) error {
 		var f Folder
-		if rows.Scan(&f.ID, &f.Name, &f.JumpID, &f.ProxyID) == nil {
-			out[f.ID] = f
-		}
-	}
-	return out
+		err := sc.Scan(&f.ID, &f.Name, &f.JumpID, &f.ProxyID)
+		out[f.ID] = f
+		return err
+	}, userID)
+	return out, err
 }
 
 // Effective jump host / proxy of a row of connections c joined with folders f (SQL).
@@ -628,27 +741,33 @@ func isConnLostErr(err error) bool {
 
 // loadFolders lists a user's folders with their defaults and the names they point to.
 func loadFolders(userID int) []Folder {
-	out := []Folder{}
-	rows, err := db.Query(`SELECT f.id, f.name, f.parent_id, f.jump_conn_id, f.proxy_id, f.sort_order, f.auto_sort, COALESCE(j.name,''), COALESCE(p.name,'') FROM folders f
-		LEFT JOIN connections j ON j.id=f.jump_conn_id LEFT JOIN proxies p ON p.id=f.proxy_id WHERE f.user_id=? ORDER BY f.sort_order, f.name COLLATE NOCASE, f.id`, userID)
+	out, err := readFolders(userID)
 	if err != nil {
-		return out
+		log.Printf("folders: %v", err)
 	}
-	defer rows.Close()
-	for rows.Next() {
+	return out
+}
+
+// readFolders is loadFolders for what must know every folder.
+func readFolders(userID int) ([]Folder, error) {
+	out := []Folder{}
+	err := eachRow(`SELECT f.id, f.name, f.parent_id, f.jump_conn_id, f.proxy_id, f.sort_order, f.auto_sort, COALESCE(j.name,''), COALESCE(p.name,'') FROM folders f
+		LEFT JOIN connections j ON j.id=f.jump_conn_id LEFT JOIN proxies p ON p.id=f.proxy_id WHERE f.user_id=? ORDER BY f.sort_order, f.name COLLATE NOCASE, f.id`, func(sc rowScanner) error {
 		var f Folder
 		var auto int
-		if rows.Scan(&f.ID, &f.Name, &f.ParentID, &f.JumpID, &f.ProxyID, &f.SortOrder, &auto, &f.JumpName, &f.ProxyName) == nil {
+		err := sc.Scan(&f.ID, &f.Name, &f.ParentID, &f.JumpID, &f.ProxyID, &f.SortOrder, &auto, &f.JumpName, &f.ProxyName)
+		if err == nil {
 			f.AutoSort = auto == 1
 			out = append(out, f)
 		}
-	}
+		return err
+	}, userID)
 	labels := visualLabelsFor("folder")
 	for i := range out {
 		out[i].Path = folderPath(out, out[i].ID)
 		out[i].Label = labels[out[i].ID]
 	}
-	return out
+	return out, err
 }
 
 // validateFolderDefaults checks the default jump host and proxy of a folder.
@@ -679,6 +798,9 @@ func validateFolderDefaults(userID int, f *Folder) error {
 		return nil
 	}
 	p, err := loadProxy(*f.ProxyID)
+	if errors.As(err, &errDatabaseDown{}) {
+		return err
+	}
 	if err != nil || !proxyAccessible(p, userID) {
 		return fmt.Errorf("proxy not found")
 	}
@@ -700,7 +822,10 @@ func updateFolder(w http.ResponseWriter, r *http.Request, userID, id int) {
 		return
 	}
 	var cur Folder
-	db.QueryRow(`SELECT name, parent_id, jump_conn_id, proxy_id FROM folders WHERE id=? AND user_id=?`, id, userID).Scan(&cur.Name, &cur.ParentID, &cur.JumpID, &cur.ProxyID)
+	if err := db.QueryRow(`SELECT name, parent_id, jump_conn_id, proxy_id FROM folders WHERE id=? AND user_id=?`, id, userID).Scan(&cur.Name, &cur.ParentID, &cur.JumpID, &cur.ProxyID); err != nil {
+		databaseDown(w, "read a folder", err)
+		return
+	}
 	if _, present := raw["parent_id"]; !present {
 		f.ParentID = cur.ParentID
 	}
@@ -717,19 +842,20 @@ func updateFolder(w http.ResponseWriter, r *http.Request, userID, id int) {
 	routeChanged := !intPtrEq(f.JumpID, cur.JumpID) || !intPtrEq(f.ProxyID, cur.ProxyID)
 	var inheriting []int
 	if routeChanged {
-		if rows, err := db.Query(`SELECT id FROM connections WHERE folder_id=? AND user_id=? AND (jump_conn_id IS NULL OR proxy_id IS NULL)`, id, userID); err == nil {
-			for rows.Next() {
-				var cid int
-				rows.Scan(&cid)
-				inheriting = append(inheriting, cid)
-			}
-			rows.Close()
+		if err := eachRow(`SELECT id FROM connections WHERE folder_id=? AND user_id=? AND (jump_conn_id IS NULL OR proxy_id IS NULL)`, func(sc rowScanner) error {
+			var cid int
+			err := sc.Scan(&cid)
+			inheriting = append(inheriting, cid)
+			return err
+		}, id, userID); err != nil {
+			databaseDown(w, "read the connections of a folder", err)
+			return
 		}
 	}
 	if !jitGuarded(w, r, userID, func(ix *jitIndex) { ix.moveFolder(id, f.ParentID) }) {
 		return
 	}
-	if movedPasswords(userID, inheriting, func(c *Connection) { resolveRouteDefaults(c, f.JumpID, f.ProxyID) }) && !confirmSavedSecretMove(w, r) {
+	if movedPasswords(userID, inheriting, func(c *Connection) error { resolveRouteDefaults(c, f.JumpID, f.ProxyID); return nil }) && !confirmSavedSecretMove(w, r) {
 		return
 	}
 	if _, err := db.Exec(`UPDATE folders SET name=?, parent_id=?, jump_conn_id=?, proxy_id=? WHERE id=? AND user_id=?`, f.Name, f.ParentID, f.JumpID, f.ProxyID, id, userID); err != nil {

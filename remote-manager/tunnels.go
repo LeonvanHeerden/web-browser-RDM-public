@@ -1,6 +1,7 @@
 package main
 
 import (
+	"database/sql"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
@@ -63,18 +64,15 @@ func scanTunnelDef(sc interface{ Scan(...interface{}) error }) (tunnelDef, error
 }
 
 func loadTunnelDefs(where string, args ...interface{}) []tunnelDef {
-	out := []tunnelDef{}
-	rows, err := db.Query(`SELECT `+tunnelCols+` FROM connection_tunnels WHERE `+where+` ORDER BY conn_id, sort, id`, args...)
+	out, err := readTunnelDefs(where, args...)
 	if err != nil {
-		return out
-	}
-	defer rows.Close()
-	for rows.Next() {
-		if d, err := scanTunnelDef(rows); err == nil {
-			out = append(out, d)
-		}
+		log.Printf("tunnels: %v", err)
 	}
 	return out
+}
+
+func readTunnelDefs(where string, args ...interface{}) ([]tunnelDef, error) {
+	return readRows(`SELECT `+tunnelCols+` FROM connection_tunnels WHERE `+where+` ORDER BY conn_id, sort, id`, scanTunnelDef, args...)
 }
 
 func loadTunnelDef(id int) (tunnelDef, error) {
@@ -958,6 +956,8 @@ func (m *tunnelManager) comeBack(t *tunnelRun, by int) {
 	}
 	d, err := loadTunnelDef(t.def.ID)
 	switch {
+	case err != nil && !errors.Is(err, sql.ErrNoRows):
+		m.wait(t.def, databaseDownMessage)
 	case err != nil || d.StartMode != "always":
 	case by > 0:
 		m.waitIfRefused(d)
@@ -1044,15 +1044,22 @@ func (m *tunnelManager) restartConn(connID int) {
 		if t.ephemeral {
 			continue // opened again on the next "Open"
 		}
-		if def, err := loadTunnelDef(t.def.ID); err == nil {
-			if c, err := loadConnection(def.ConnID); err == nil {
-				go func() {
-					if _, err := m.startAs(t.key, def, c, t.by(), t.reason, nil); err != nil {
-						m.comeBack(t, 0)
-					}
-				}()
-			}
+		def, err := loadTunnelDef(t.def.ID)
+		if errors.Is(err, sql.ErrNoRows) {
+			continue
 		}
+		var c Connection
+		if err == nil {
+			c, err = loadConnection(def.ConnID)
+		}
+		go func() {
+			if err == nil {
+				_, err = m.startAs(t.key, def, c, t.by(), t.reason, nil)
+			}
+			if err != nil {
+				m.comeBack(t, 0)
+			}
+		}()
 	}
 }
 
@@ -1125,6 +1132,10 @@ func (m *tunnelManager) startAlways() {
 // use the connection again (just-in-time access, a disabled account, a lockdown).
 func (m *tunnelManager) startOneAlways(d tunnelDef) {
 	c, err := loadConnection(d.ConnID)
+	if errors.As(err, &errDatabaseDown{}) {
+		m.wait(d, databaseDownMessage)
+		return
+	}
 	if err != nil || c.UserID != d.UserID {
 		m.stopWaiting(d.ID)
 		return
@@ -1149,9 +1160,11 @@ func (m *tunnelManager) startWaiting() {
 	}
 	m.mu.Unlock()
 	for _, id := range ids {
-		if d, err := loadTunnelDef(id); err == nil && d.StartMode == "always" && settingBool("tunnels_enabled") {
+		switch d, err := loadTunnelDef(id); {
+		case err != nil && !errors.Is(err, sql.ErrNoRows): // the next round reads it again
+		case err == nil && d.StartMode == "always" && settingBool("tunnels_enabled"):
 			m.startOneAlways(d)
-		} else {
+		default:
 			m.stopWaiting(id)
 		}
 	}
@@ -1221,7 +1234,11 @@ func (m *tunnelManager) runsWhere(match func(*tunnelRun) bool) []tunnelView {
 // followed by temporary tunnels (web interfaces).
 func tunnelsForUser(userID int) []tunnelView {
 	names := map[int]Connection{}
-	for _, c := range loadUserConnections(userID) {
+	conns, err := loadUserConnections(userID)
+	if err != nil {
+		log.Printf("tunnels: %v", err)
+	}
+	for _, c := range conns {
 		names[c.ID] = c
 	}
 	out := []tunnelView{}
@@ -1386,7 +1403,12 @@ func putConnectionTunnels(w http.ResponseWriter, r *http.Request, c Connection, 
 			}
 		}
 		existing := map[int]tunnelDef{}
-		for _, d := range loadTunnelDefs("conn_id=?", c.ID) {
+		defs, err := readTunnelDefs("conn_id=?", c.ID)
+		if err != nil {
+			databaseDown(w, "read the tunnels of a connection", err)
+			return
+		}
+		for _, d := range defs {
 			existing[d.ID] = d
 		}
 		seenPort := map[string]bool{}

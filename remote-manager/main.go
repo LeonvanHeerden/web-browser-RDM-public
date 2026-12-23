@@ -1895,8 +1895,8 @@ func ensureTable(name, create string, cols ...string) {
 	for rows.Next() {
 		var col string
 		var notNull, hasDefault, pk int
-		if rows.Scan(&col, &notNull, &hasDefault, &pk) != nil {
-			continue
+		if err := rows.Scan(&col, &notNull, &hasDefault, &pk); err != nil {
+			log.Fatalf("Cannot read the columns of table %s: %v", name, err)
 		}
 		col = strings.ToLower(col)
 		have[col] = true
@@ -1905,6 +1905,9 @@ func ensureTable(name, create string, cols ...string) {
 		}
 	}
 	rows.Close()
+	if err := rows.Err(); err != nil { // a short list would set the table aside
+		log.Fatalf("Cannot read the columns of table %s: %v", name, err)
+	}
 	for _, c := range cols {
 		if !have[c] {
 			missing = append(missing, c)
@@ -2172,14 +2175,17 @@ func isWeb(c Connection) bool {
 	return p == "HTTP" || p == "HTTPS"
 }
 
-func loadUserConnections(userID int) []Connection {
+func loadUserConnections(userID int) ([]Connection, error) {
 	rows, err := db.Query(`SELECT id,name,protocol,host,username,auth_method,password,private_key,key_path,folder_id,jump_conn_id,web_path,key_id,credential_id,COALESCE(tags,''),proxy_id FROM connections WHERE user_id=? ORDER BY name COLLATE NOCASE, name, id`, userID)
 	conns := []Connection{}
 	if err != nil {
-		return conns
+		return nil, err
 	}
 	defer rows.Close()
-	defaults := folderDefaultsOf(userID)
+	defaults, err := folderDefaultsOf(userID)
+	if err != nil {
+		return nil, err
+	}
 	labels := visualLabelsFor("connection")
 	for rows.Next() {
 		var c Connection
@@ -2196,7 +2202,7 @@ func loadUserConnections(userID int) []Connection {
 		resolveRouteDefaults(&c, fd.JumpID, fd.ProxyID)
 		conns = append(conns, c)
 	}
-	return conns
+	return conns, rows.Err()
 }
 
 func apiConnectionsHandler(w http.ResponseWriter, r *http.Request) {
@@ -2206,9 +2212,14 @@ func apiConnectionsHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	switch r.Method {
 	case http.MethodGet:
+		conns, err := loadUserConnections(userID)
+		if err != nil {
+			databaseDown(w, "list the connections", err)
+			return
+		}
 		views := []connView{}
 		order := connOrderOf(userID)
-		for _, c := range loadUserConnections(userID) {
+		for _, c := range conns {
 			v := c.view()
 			v.SortOrder = order[c.ID]
 			views = append(views, v)
@@ -2261,7 +2272,10 @@ func apiConnectionsHandler(w http.ResponseWriter, r *http.Request) {
 		newConnectionCertCheck(&c)
 		plain := c
 		plain.UserID = userID
-		applyFolderDefaults(&plain)
+		if err := applyFolderDefaults(&plain); err != nil {
+			databaseDown(w, "read the folder defaults", err)
+			return
+		}
 		if !confirmVaultUse(w, r, Connection{}, plain) {
 			return
 		}
@@ -2280,7 +2294,11 @@ func apiConnectionsHandler(w http.ResponseWriter, r *http.Request) {
 		}
 		if c.Options != nil {
 			oldPin := ""
-			db.Exec(`UPDATE connections SET options=? WHERE id=?`, string(jsonMarshal(c.Options)), id)
+			if _, err := db.Exec(`UPDATE connections SET options=? WHERE id=?`, string(jsonMarshal(c.Options)), id); err != nil {
+				db.Exec(`DELETE FROM connections WHERE id=?`, id) // not a connection without its limits
+				jsonError(w, err.Error(), 500)
+				return
+			}
 			if newPin := c.Options["winrm_pin"]; newPin != oldPin {
 				auditWinrmPin(r, userID, c.Name, plain.ID, oldPin, newPin)
 			}
@@ -2446,7 +2464,10 @@ func apiConnectionByIDHandler(w http.ResponseWriter, r *http.Request) {
 		}
 		next := c
 		next.ID, next.UserID = id, userID
-		applyFolderDefaults(&next)
+		if err := applyFolderDefaults(&next); err != nil {
+			databaseDown(w, "read the folder defaults", err)
+			return
+		}
 		if !jitGuarded(w, r, userID, func(ix *jitIndex) { ix.setConn(next) }) {
 			return
 		}
@@ -2485,9 +2506,12 @@ func apiConnectionByIDHandler(w http.ResponseWriter, r *http.Request) {
 			db.Exec(`UPDATE connections SET monitor=? WHERE id=?`, boolInt(*c.Monitor), id)
 		}
 		if c.Options != nil {
-			oldOpts := loadDesktopOptions(id)
+			oldOpts := cur.Options
 			oldPin := oldOpts["winrm_pin"]
-			db.Exec(`UPDATE connections SET options=? WHERE id=?`, string(jsonMarshal(c.Options)), id)
+			if _, err := db.Exec(`UPDATE connections SET options=? WHERE id=?`, string(jsonMarshal(c.Options)), id); err != nil {
+				jsonError(w, err.Error(), 500)
+				return
+			}
 			if newPin := c.Options["winrm_pin"]; newPin != oldPin {
 				auditWinrmPin(r, userID, c.Name, id, oldPin, newPin)
 			}
@@ -2518,7 +2542,10 @@ func apiConnectionByIDHandler(w http.ResponseWriter, r *http.Request) {
 		if c.BMC != nil {
 			c.ID, c.UserID = id, userID
 			bc := c
-			applyFolderDefaults(&bc) // "through the jump host" follows the effective route
+			if err := applyFolderDefaults(&bc); err != nil { // "through the jump host" follows the effective route
+				databaseDown(w, "read the folder defaults", err)
+				return
+			}
 			if err := saveBMC(bc, c.BMC, userID); err != nil {
 				jsonError(w, "Saved, but the BMC settings were not: "+err.Error(), 400)
 				return
@@ -2650,16 +2677,17 @@ func apiConnectionsBulkHandler(w http.ResponseWriter, r *http.Request) {
 		// The folder's defaults (jump host, proxy) may change the route of the moved connections:
 		// remember where they were, check the new routes, and put them back when one breaks.
 		oldFolder := map[int]*int{}
-		if rows, err := db.Query("SELECT id, folder_id FROM connections WHERE id IN ("+ph+") AND user_id=?", append(args, userID)...); err == nil {
-			for rows.Next() {
-				var id int
-				var f *int
-				rows.Scan(&id, &f)
-				if !intPtrEq(f, payload.FolderID) {
-					oldFolder[id] = f
-				}
+		if err := eachRow("SELECT id, folder_id FROM connections WHERE id IN ("+ph+") AND user_id=?", func(sc rowScanner) error {
+			var id int
+			var f *int
+			err := sc.Scan(&id, &f)
+			if !intPtrEq(f, payload.FolderID) {
+				oldFolder[id] = f
 			}
-			rows.Close()
+			return err
+		}, append(args, userID)...); err != nil { // the checks below need every one of them
+			databaseDown(w, "move connections", err)
+			return
 		}
 		moved := make([]int, 0, len(oldFolder))
 		for id := range oldFolder {
@@ -2674,7 +2702,7 @@ func apiConnectionsBulkHandler(w http.ResponseWriter, r *http.Request) {
 		}) {
 			return
 		}
-		if movedPasswords(userID, moved, func(c *Connection) { c.FolderID = payload.FolderID; applyFolderDefaults(c) }) && !confirmSavedSecretMove(w, r) {
+		if movedPasswords(userID, moved, func(c *Connection) error { c.FolderID = payload.FolderID; return applyFolderDefaults(c) }) && !confirmSavedSecretMove(w, r) {
 			return
 		}
 		db.Exec("UPDATE connections SET folder_id=? WHERE id IN ("+ph+") AND user_id=?", append([]interface{}{payload.FolderID}, append(args, userID)...)...)
@@ -3081,23 +3109,38 @@ func apiExportHandler(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	folders := loadFolders(userID)
+	// A file that is not complete must not look complete: every error ends the export.
+	folders, err := readFolders(userID)
+	if err != nil {
+		databaseDown(w, "export the folders", err)
+		return
+	}
 	for i := range folders {
 		// The default proxy is referenced by name; the jump host by the exported connection id.
 		folders[i].ProxyRef, folders[i].ProxyID, folders[i].JumpName, folders[i].ProxyName = folders[i].ProxyName, nil, "", ""
 	}
-	all := loadUserConnections(userID)
+	all, err := loadUserConnections(userID)
+	if err != nil {
+		databaseDown(w, "export the connections", err)
+		return
+	}
+	read := func(dest *string, query string, args ...interface{}) {
+		if e := db.QueryRow(query, args...).Scan(dest); e != nil && !errors.Is(e, sql.ErrNoRows) && err == nil {
+			err = e
+		}
+	}
 	conns := all[:0]
 	for _, c := range all {
 		var temp string
-		db.QueryRow(`SELECT COALESCE(temp_until,'') FROM connections WHERE id=?`, c.ID).Scan(&temp)
+		read(&temp, `SELECT COALESCE(temp_until,'') FROM connections WHERE id=?`, c.ID)
 		if temp == "" { // quick connections are not exported
 			conns = append(conns, c)
 		}
 	}
 	for i := range conns {
-		if n := loadNotes(conns[i].ID); n != "" {
-			conns[i].Notes = &n
+		var notes string
+		if read(&notes, `SELECT COALESCE(notes,'') FROM connections WHERE id=?`, conns[i].ID); notes != "" {
+			conns[i].Notes = &notes
 		}
 		if !withSecrets || locked[conns[i].ID] {
 			conns[i].Password, conns[i].PrivateKey = "", ""
@@ -3107,22 +3150,30 @@ func apiExportHandler(w http.ResponseWriter, r *http.Request) {
 		}
 		// Keys and credentials stay in the key store / vault; the export names them.
 		if conns[i].KeyID != nil {
-			db.QueryRow(`SELECT name FROM ssh_keys WHERE id=? AND user_id=?`, *conns[i].KeyID, userID).Scan(&conns[i].KeyRef)
+			read(&conns[i].KeyRef, `SELECT name FROM ssh_keys WHERE id=? AND user_id=?`, *conns[i].KeyID, userID)
 		}
 		if conns[i].CredentialID != nil {
-			db.QueryRow(`SELECT name FROM credentials WHERE id=?`, *conns[i].CredentialID).Scan(&conns[i].CredentialRef)
+			read(&conns[i].CredentialRef, `SELECT name FROM credentials WHERE id=?`, *conns[i].CredentialID)
 		}
 		// The stored choices, not the folder defaults: null = as the folder, -1 = none.
 		conns[i].JumpID, conns[i].ProxyID = conns[i].jumpRaw, conns[i].proxyRaw
 		if conns[i].ProxyID != nil && *conns[i].ProxyID > 0 {
-			db.QueryRow(`SELECT name FROM proxies WHERE id=?`, *conns[i].ProxyID).Scan(&conns[i].ProxyRef)
+			read(&conns[i].ProxyRef, `SELECT name FROM proxies WHERE id=?`, *conns[i].ProxyID)
 			conns[i].ProxyID = nil
 		}
 		conns[i].KeyID, conns[i].CredentialID = nil, nil
 		if isDesktopProtocol(conns[i].Protocol) || conns[i].Protocol == "SERIAL" || conns[i].AuthMethod == "BITWARDEN" {
-			conns[i].Options = loadDesktopOptions(conns[i].ID)
+			opts, oerr := loadConnectionOptions(conns[i].ID)
+			if oerr != nil {
+				err = oerr
+			}
+			conns[i].Options = opts
 		}
-		if b, ok := loadBMC(conns[i].ID); ok {
+		b, ok, berr := readBMC(conns[i].ID)
+		if berr != nil {
+			err = berr
+		}
+		if ok {
 			if !withSecrets || locked[conns[i].ID] {
 				b.Password = ""
 			}
@@ -3130,12 +3181,20 @@ func apiExportHandler(w http.ResponseWriter, r *http.Request) {
 			conns[i].BMC = &b
 		}
 	}
+	tunnels, terr := readTunnelDefs("user_id=?", userID)
+	snippets, serr := readSnippets("user_id=?", userID)
+	bookmarks, berr := readBookmarks("user_id=?", userID)
+	proxies, perr := exportProxies(userID, withSecrets)
+	storages, sterr := exportStorages(userID, withSecrets)
+	if err := errors.Join(err, terr, serr, berr, perr, sterr); err != nil {
+		databaseDown(w, "export the configuration", err)
+		return
+	}
 	auditLog(r, userID, "config.exported", "", map[string]interface{}{"connections": len(conns), "with_secrets": withSecrets, "left_out": len(leftOut)})
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Content-Disposition", attachmentHeader("wrm-config-"+AppVersion+".json"))
 	json.NewEncoder(w).Encode(map[string]interface{}{"version": AppVersion, "with_secrets": withSecrets, "secrets_left_out": leftOut, "folders": folders, "connections": conns,
-		"tunnels": loadTunnelDefs("user_id=?", userID), "snippets": loadSnippets("user_id=?", userID), "proxies": exportProxies(userID, withSecrets), "storages": exportStorages(userID, withSecrets),
-		"bookmarks": loadBookmarks("user_id=?", userID)})
+		"tunnels": tunnels, "snippets": snippets, "proxies": proxies, "storages": storages, "bookmarks": bookmarks})
 }
 
 func apiImportHandler(w http.ResponseWriter, r *http.Request) {
@@ -3358,9 +3417,9 @@ func apiImportHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	for _, pl := range proxyLinks {
 		if pid := proxyByName(userID, pl.ref); pid > 0 {
-			c, _ := loadConnectionRaw(pl.id)
+			c, err := loadConnectionRaw(pl.id)
 			c.ProxyID = &pid
-			if validateProxyChoice(userID, pl.id, &c) == nil {
+			if err == nil && validateProxyChoice(userID, pl.id, &c) == nil {
 				db.Exec(`UPDATE connections SET proxy_id=? WHERE id=?`, pid, pl.id)
 			}
 		}

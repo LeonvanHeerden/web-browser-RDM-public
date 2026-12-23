@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"encoding/json"
 	"fmt"
+	"log"
 	"net"
 	"net/http"
 	"net/url"
@@ -66,18 +67,15 @@ func scanBookmark(sc interface{ Scan(...interface{}) error }) (Bookmark, error) 
 }
 
 func loadBookmarks(where string, args ...interface{}) []Bookmark {
-	out := []Bookmark{}
-	rows, err := db.Query(`SELECT `+bookmarkCols+` FROM bookmarks WHERE `+where+` ORDER BY sort, name COLLATE NOCASE, id`, args...)
+	out, err := readBookmarks(where, args...)
 	if err != nil {
-		return out
-	}
-	defer rows.Close()
-	for rows.Next() {
-		if b, err := scanBookmark(rows); err == nil {
-			out = append(out, b)
-		}
+		log.Printf("bookmarks: %v", err)
 	}
 	return out
+}
+
+func readBookmarks(where string, args ...interface{}) ([]Bookmark, error) {
+	return readRows(`SELECT `+bookmarkCols+` FROM bookmarks WHERE `+where+` ORDER BY sort, name COLLATE NOCASE, id`, scanBookmark, args...)
 }
 
 var bookmarkColorRe = regexp.MustCompile(`^(#[0-9a-fA-F]{6})?$`)

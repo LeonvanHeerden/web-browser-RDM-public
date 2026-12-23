@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -45,10 +46,17 @@ func apiConnectionTestHandler(w http.ResponseWriter, r *http.Request) {
 	var stored Connection
 	if c.ID > 0 && userOwnsConnection(c.ID, userID) {
 		var err error
-		if stored, err = loadConnectionRaw(c.ID); err == nil {
+		if stored, err = loadConnectionRaw(c.ID); errors.As(err, &errDatabaseDown{}) {
+			databaseDown(w, "read the tested connection", err)
+			return
+		}
+		if err == nil {
 			tested := c
 			tested.UserID = userID
-			applyFolderDefaults(&tested)
+			if err := applyFolderDefaults(&tested); err != nil {
+				databaseDown(w, "read the folder defaults", err)
+				return
+			}
 			// Editing a saved connection's target or route must not silently send its
 			// saved password or private key to a different endpoint.
 			targetChanged := !strings.EqualFold(tested.Host, stored.Host) ||
@@ -90,7 +98,10 @@ func apiConnectionTestHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	rc := c
 	rc.ID, rc.UserID = ownID, userID
-	applyFolderDefaults(&rc)
+	if err := applyFolderDefaults(&rc); err != nil {
+		databaseDown(w, "read the folder defaults", err)
+		return
+	}
 	if ownID == 0 || connAddress(stored) != connAddress(rc) || routeChanged(stored, rc) {
 		// not saved like this: an access rule may still protect the server it reaches
 		if _, err := jitAllowsConn(userID, rc); err != nil {
@@ -111,7 +122,10 @@ func apiConnectionTestHandler(w http.ResponseWriter, r *http.Request) {
 			"steps": []map[string]interface{}{diagStep("route", "fail", 0, err.Error(), "Check the proxy and jump route of this connection or its folder.")}})
 		return
 	}
-	applyFolderDefaults(&c) // test the route the connection would use
+	if err := applyFolderDefaults(&c); err != nil { // test the route the connection would use
+		databaseDown(w, "read the folder defaults", err)
+		return
+	}
 	c.Host = ensurePort(c.Host, c.Protocol)
 	credView = connectionCredentialView(c, userID)
 	resolveConnectionAuth(&c)
