@@ -268,6 +268,30 @@ func TestV1456DriverCommandsEndNothing(t *testing.T) {
 	}
 }
 
+// Connections of an account that is gone come first on both databases. PostgreSQL alone puts a
+// missing name last. (Identities cannot be without an account there.)
+func TestV1456DriverMissingNamesFirst(t *testing.T) {
+	srv := newTestServer(t)
+	c := newTestUser(t, srv, "v1456names", false)
+	var cred int
+	if err := db.QueryRow(`INSERT INTO credentials (owner_id, name, username, shared_all) VALUES (?, 'v1456', 'root', 1) RETURNING id`, c.userID).Scan(&cred); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		db.Exec(`DELETE FROM connections WHERE auth_method='CREDENTIAL' AND credential_id=?`, cred)
+		db.Exec(`DELETE FROM credentials WHERE id=?`, cred)
+	})
+	for name, user := range map[string]int{"a-present": c.userID, "b-gone": 145699999} {
+		if _, err := db.Exec(`INSERT INTO connections (name, host, user_id, auth_method, credential_id) VALUES (?, 'web.example.com', ?, 'CREDENTIAL', ?)`, name, user, cred); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var list []struct{ Name string }
+	if code := c.jsonDo("GET", fmt.Sprintf("/api/credentials/%d/usage", cred), nil, &list); code != 200 || len(list) != 2 || list[0].Name != "b-gone" {
+		t.Errorf("%d %v", code, list)
+	}
+}
+
 // An outage is not an empty list of connections, and not an empty directory for SCIM.
 func TestV1456DriverListsDuringAnOutage(t *testing.T) {
 	d := newV1454DB(t)

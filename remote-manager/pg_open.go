@@ -95,7 +95,7 @@ func pgConfig(raw string) (*pgxpool.Config, error) {
 		return nil, fmt.Errorf("the connection to %s would not be encrypted with a checked certificate. Use sslmode=verify-full (with sslrootcert=FILE for a private CA), or set WRM_DB_INSECURE=1 to accept the risk", strings.Join(weak, ", "))
 	}
 	// Only parameters that PgBouncer knows travel with the start of a connection; it refuses a
-	// connection that names others. pgSession sets those.
+	// connection that names others. pgPrepareSession sets those.
 	rt := c.ConnConfig.RuntimeParams
 	for k, v := range map[string]string{"application_name": "wrm", "timezone": "UTC", "client_encoding": "UTF8", "standard_conforming_strings": "on"} {
 		if rt[k] == "" || k == "client_encoding" || k == "standard_conforming_strings" {
