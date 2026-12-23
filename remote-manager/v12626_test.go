@@ -195,7 +195,9 @@ func TestStopUser(t *testing.T) {
 
 func waitAlert(t *testing.T, rule string, after int64) map[string]interface{} {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
+	// One worker checks the entries in order, and an alert first tells every administrator of the
+	// shared test database before the next entry is looked at. That takes seconds on a slow machine.
+	deadline := time.Now().Add(time.Minute)
 	for time.Now().Before(deadline) {
 		var det string
 		if db.QueryRow(`SELECT details FROM audit_log WHERE action='security.alert' AND target=? AND id > ? ORDER BY id DESC LIMIT 1`, rule, after).Scan(&det) == nil {
@@ -244,15 +246,10 @@ func TestSecurityAlerts(t *testing.T) {
 		t.Fatalf("failed sign-in alert: %v", d)
 	}
 	var n int
-	for i := 0; i < 50 && n == 0; i++ { // the inbox entry follows the audit entry
+	waitUntil(t, "the alert in the inbox of the administrators", func() bool { // follows the audit entry
 		db.QueryRow(`SELECT COUNT(*) FROM user_events WHERE user_id=? AND event='security.alert'`, admin.userID).Scan(&n)
-		if n == 0 {
-			time.Sleep(100 * time.Millisecond)
-		}
-	}
-	if n == 0 {
-		t.Fatal("administrators were not told about the alert")
-	}
+		return n > 0
+	})
 
 	cases := []struct {
 		rule, action, target string
