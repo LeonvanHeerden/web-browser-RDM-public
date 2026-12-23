@@ -26,7 +26,7 @@ Ono što se izvodilo na čvoru koji je stao **završava**: terminali, radne povr
 - **Istu verziju WRM-a i iste varijable okruženja** na svakom čvoru.
 - **Spremište datoteka** (S3) za snimke. Bez njega se snimka može pogledati samo dok radi čvor koji ju je napravio.
 - **Load balancer** s HTTPS-om i njegovu adresu u `WRM_TRUSTED_PROXIES` na svakom čvoru.
-- **Port između čvorova** do kojeg nitko drugi ne može doći. Promet između sebe šifriraju sami.
+- **Port između čvorova** do kojeg nitko drugi ne može doći. Čvorovi sami šifriraju promet između sebe.
 
 ## Uključivanje
 1. Zaustavi WRM na prvom poslužitelju i u njegovu datoteku okruženja dodaj:
