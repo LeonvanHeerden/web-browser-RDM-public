@@ -569,7 +569,7 @@ func TestV1447JitBreakGlassAlertAndLockdown(t *testing.T) {
 		t.Fatalf("break-glass without reason: %d %q", code, msg)
 	}
 	var before int
-	db.QueryRow(`SELECT COUNT(*) FROM audit_log WHERE action='access.break_glass'`).Scan(&before)
+	db.QueryRow(`SELECT COUNT(*) FROM audit_log WHERE action='access.break_glass' AND target='jit-bg-conn'`).Scan(&before)
 	req := jitCookieReq(bg, "/ws/ssh")
 	req.Header.Set("X-WRM-BreakGlass-Reason", "incident-42 investigation")
 	acc, code, msg := authorizeConnection(req, c, PermTerminal)

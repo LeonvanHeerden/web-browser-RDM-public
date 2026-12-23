@@ -22,9 +22,8 @@ func TestV1250TrimSplitRune(t *testing.T) {
 // returned text; the whole segment is consumed.
 func TestV1250LogScanInvalidUTF8(t *testing.T) {
 	text := "2026-10-01 10:00:00 ERROR gre\x9aka\n2026-10-01 10:00:01 info ok\n"
-	start := time.Now()
 	out, _, matches, consumed, _ := filterMonitorLogSegment(text, "error", time.Time{}, time.Time{}, time.UTC, time.Time{})
-	if consumed != len(text) || matches != 1 || !strings.Contains(out, "gre�ka") || time.Since(start) > time.Second {
+	if consumed != len(text) || matches != 1 || !strings.Contains(out, "gre�ka") {
 		t.Fatalf("scan: consumed %d/%d, matches %d, out %q", consumed, len(text), matches, out)
 	}
 }

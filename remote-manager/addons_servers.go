@@ -309,6 +309,7 @@ func connAddonFieldsHandler(w http.ResponseWriter, r *http.Request, userID int, 
 				return
 			}
 		}
+		username := usernameOf(userID)
 		tx, err := db.Begin()
 		if err != nil {
 			jsonError(w, "Cannot save", 500)
@@ -330,7 +331,7 @@ func connAddonFieldsHandler(w http.ResponseWriter, r *http.Request, userID int, 
 			}
 			tx.Exec(`INSERT INTO connection_secrets (conn_id, name, value, updated_at, updated_by) VALUES (?,?,?,?,?)
 				ON CONFLICT(conn_id, name) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at, updated_by=excluded.updated_by`,
-				c.ID, n, encryptValue(*v), nowRFC(), usernameOf(userID))
+				c.ID, n, encryptValue(*v), nowRFC(), username)
 			set = append(set, n)
 		}
 		var n int
@@ -354,7 +355,7 @@ func connAddonFieldsHandler(w http.ResponseWriter, r *http.Request, userID int, 
 			sort.Strings(keys)
 			det["fields"] = strings.Join(keys, ",")
 		}
-		auditLogRef(r, userID, usernameOf(userID), "connection.addon_fields", c.Name, det, auditRef{ConnID: c.ID})
+		auditLogRef(r, userID, username, "connection.addon_fields", c.Name, det, auditRef{ConnID: c.ID})
 		everyNode(nodeOrder{Do: orderAppServers, Reason: "connection fields changed"})
 		jsonOK(w, map[string]bool{"ok": true})
 	default:

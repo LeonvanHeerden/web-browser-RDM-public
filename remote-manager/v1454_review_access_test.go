@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -438,6 +439,13 @@ func TestV1454ReviewAlwaysTunnelComesBack(t *testing.T) {
 
 // The rules are read once per recheck and once per import, not once per live thing or row.
 func TestV1454ReviewRulesAreReadOnce(t *testing.T) {
+	var reads atomic.Int64
+	newV1454DB(t).failOn(func(q string) bool {
+		if strings.Contains(q, "FROM access_rules") {
+			reads.Add(1)
+		}
+		return false
+	})
 	j := newJ54(t, "raonce")
 	const n = 1500
 	im := func() *importer {
@@ -452,44 +460,34 @@ func TestV1454ReviewRulesAreReadOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { db.Exec(`DELETE FROM connections WHERE name LIKE 'ra54 inv %'`) })
-	refresh := func() (time.Duration, *importer) {
-		x := im()
-		start := time.Now()
-		if err := x.commit(); err != nil || x.res.Updated == 0 {
-			t.Fatalf("refresh: %v %+v", err, x.res)
-		}
-		return time.Since(start), x
-	}
-	plain, _ := refresh()
 	var conn int
 	db.QueryRow(`SELECT id FROM connections WHERE name='ra54 inv 5'`).Scan(&conn)
 	j.rule("connection", itoa(jitTestConn(t, j.user, "ra54 elsewhere", j54Host(950), "", nil)), nil)
-	// Measured against one reading, so that the machine does not matter: 1500 of them would be
-	// far above the limit.
-	start := time.Now()
-	for range 5 {
-		if _, err := jitAllows(j.user.userID, conn, "test"); err != nil {
-			t.Fatal(err)
-		}
+	reads.Store(0)
+	if _, err := jitAllows(j.user.userID, conn, "test"); err != nil || reads.Load() == 0 {
+		t.Fatalf("one check: %v, %d readings of the rules", err, reads.Load())
 	}
-	one := time.Since(start) / 5
-	if took, _ := refresh(); took > plain*3+one*200 {
-		t.Errorf("refresh of %d connections: %v, without a rule %v, one check %v", n, took, plain, one)
+	one := reads.Swap(0)
+	x := im()
+	if err := x.commit(); err != nil || x.res.Updated == 0 {
+		t.Fatalf("refresh: %v %+v", err, x.res)
+	}
+	if got := reads.Swap(0); got > 5*one {
+		t.Errorf("refresh of %d connections: %d readings of the rules, one check %d", n, got, one)
 	}
 	for i := range 300 {
 		ts := &termSession{ID: fmt.Sprintf("ra54perf%d", i), UserID: j.user.userID, ConnID: conn, access: ownLive(j.user.userID, conn), kill: func(string) { t.Error("ended") }}
 		registerTerminal(ts)
 		defer unregisterTerminal(ts.ID)
 	}
-	start = time.Now()
 	liveRecheck()
-	if took := time.Since(start); took > one*100+time.Second {
-		t.Errorf("recheck of 300 terminals: %v, one check %v", took, one)
+	if got := reads.Load(); got > 5*one {
+		t.Errorf("recheck of 300 terminals: %d readings of the rules, one check %d", got, one)
 	}
 
 	// the import still guards every single change
 	j.rule("connection", itoa(conn), nil)
-	x := im()
+	x = im()
 	x.items[5].c.Host = "ra54-elsewhere.example.com:22"
 	if err := x.commit(); err != nil || x.res.Updated != n-1 {
 		t.Errorf("address of a protected connection: %v, %d updated, %v", err, x.res.Updated, x.res.Skipped)

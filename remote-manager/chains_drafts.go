@@ -275,18 +275,13 @@ func chainDraftViewForAI(id int) (map[string]interface{}, error) {
 // chainDraftStatus lists what a new chain may use, for the assistant that writes the draft.
 func chainDraftStatus(userID int) map[string]interface{} {
 	out := map[string]interface{}{}
-	rows, err := db.Query(`SELECT id FROM chains WHERE user_id=? ORDER BY name COLLATE NOCASE`, userID)
-	if err == nil {
+	if ids, err := readIDs(db, `SELECT id FROM chains WHERE user_id=? ORDER BY name COLLATE NOCASE`, userID); err == nil {
 		chains := []chainSummary{}
-		for rows.Next() {
-			var id int
-			if rows.Scan(&id) == nil {
-				if c, err := loadChain(id); err == nil {
-					chains = append(chains, summarizeChain(c))
-				}
+		for _, id := range ids {
+			if c, err := loadChain(id); err == nil {
+				chains = append(chains, summarizeChain(c))
 			}
 		}
-		rows.Close()
 		out["chains"] = chains
 	}
 	conns := []map[string]interface{}{}

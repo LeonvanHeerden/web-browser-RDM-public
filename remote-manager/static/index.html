@@ -611,7 +611,20 @@ button:hover { background: var(--accent-h); }
 .ai-prof .ai-see { margin: 4px 0 6px; }
 .ai-prof .chips { display: flex; flex-wrap: wrap; gap: 4px; }
 .ai-prof .pill { white-space: normal; max-width: 100%; }
-@media (max-width: 600px) { .setting-checks { justify-content: flex-start; } .setting-row:has(.setting-checks) { flex-wrap: wrap; } }
+@media (max-width: 600px) {
+  .setting-checks { justify-content: flex-start; }
+  /* a wide field goes below its text, a switch stays beside it */
+  .setting-row { flex-wrap: wrap; gap: 6px 12px; }
+  .setting-row > div:first-child:not(:only-child) { flex: 1 1 200px; min-width: 0; }
+  .setting-control { max-width: 100%; }
+  .setting-control select, .setting-control input { max-width: 100%; }
+  /* one block per row, each value with the name of its column */
+  .admin-table.stack-table thead { display: none; }
+  .admin-table.stack-table tr { display: flex; flex-wrap: wrap; gap: 4px 12px; padding: 8px 0; border-bottom: 1px solid var(--border); }
+  .admin-table.stack-table td { display: block; padding: 0; border: 0; }
+  .admin-table.stack-table td.wide { flex: 1 1 100%; }
+  .admin-table.stack-table td[data-th]::before { content: attr(data-th) ': '; color: var(--text3); }
+}
 select.setting-select { background: var(--bg3); border: 1px solid var(--border2); color: var(--text); padding: 4px 8px; border-radius: 5px; font-size: 12px; outline: none; cursor: pointer; }
 
 /* Admin table */
@@ -1443,6 +1456,8 @@ details.help summary { cursor: pointer; color: var(--accent); font-weight: 600; 
 .conn-pin.on { color: var(--yellow, #f59e0b); }
 .conn-pin:hover { opacity: 1; }
 @media (pointer: coarse) { .conn-pin { opacity: .75; } }
+/* an unpinned star shows under the pointer only: it lies over the end of the row and takes no room from the name */
+@media not all and (pointer: coarse) { .conn-item { position: relative; } .conn-pin:not(.on) { position: absolute; right: 4px; top: 50%; transform: translateY(-50%); padding: 3px 4px; border-radius: 5px; background: var(--bg4); } }
 .tree-section-label .pin-count { margin-left: 4px; opacity: .7; }
 .conn-tun { flex: none; font-size: 10px; opacity: .55; cursor: pointer; filter: grayscale(1); }
 .conn-tun.on { opacity: 1; filter: none; }
@@ -1459,8 +1474,8 @@ details.help summary { cursor: pointer; color: var(--accent); font-weight: 600; 
 .tun-row input.tun-path { width: 100px !important; }
 .tun-lbl { font-size: 10.5px; color: var(--text3); text-transform: uppercase; letter-spacing: .05em; }
 .tun-line > .tun-lbl:first-child { min-width: 170px; }
-.conn-item .conn-name { flex: 1 1 auto; }
-.conn-item .conn-host { flex: 0 8 auto; min-width: 0; }
+.conn-item .conn-name, .shared-conn-item .conn-name { flex: 1 1 auto; }
+.conn-item .conn-host, .shared-conn-item .conn-host { flex: 0 1000 auto; min-width: 0; } /* the address makes room first: a name is cut only when no address is left */
 .tun-item .t-stats div + div { margin-top: 2px; }
 .tun-arrow { color: var(--accent); font-weight: 700; }
 .tun-hint { font-size: 11px !important; margin: 0 !important; color: var(--text2) !important; }
@@ -7894,9 +7909,9 @@ Object.assign(LANGS.en, {
   sshca_download_trusted: 'Download trusted keys',
   sshca_download_krl: 'Download KRL',
   sshca_trusted_note: 'TrustedUserCAKeys content contains the active and trusted public keys.',
-  sshca_krl_note: 'The KRL revokes serials of retired CA keys and explicitly revoked serials (sshd RevokedKeys).',
+  sshca_krl_note: 'The KRL (sshd RevokedKeys) revokes the retired CA keys with every certificate they signed, and the serials revoked one by one.',
   sshca_connections: 'Connections',
-  sshca_connections_help: 'The install helper logs in with the connection current login, writes the trusted CA keys and an sshd configuration, tests it with sshd -t and only then reloads sshd; on failure it restores the previous files. Test login connects with the WRM CA before you switch the connection login.',
+  sshca_connections_help: 'The install helper logs in with the connection current login, writes the trusted CA keys and an sshd configuration, checks with sshd that the setting really holds and only then reloads sshd; on failure it restores the previous files. A server that already trusts another CA is left as it is. Test login connects with the WRM CA before you switch the connection login.',
   sshca_col_conn: 'Connection',
   sshca_col_login: 'Current login',
   sshca_col_owner: 'Owner',
@@ -7907,10 +7922,10 @@ Object.assign(LANGS.en, {
   sshca_create_q: 'Create the WRM SSH CA key? It is generated on the server and its private key never leaves WRM.',
   sshca_created_ok: 'CA key created',
   sshca_rotate: 'Rotate key',
-  sshca_rotate_q: 'Create a new active CA key? The old key stays trusted until you retire it, so servers that still trust it keep working during the overlap.',
+  sshca_rotate_q: 'Create a new active CA key? Logins keep working: a server that does not know the new key yet gets a certificate of the old one, until you retire that key. Run the install helper on every server before you do.',
   sshca_rotated_ok: 'CA key rotated; the old key stays trusted during the overlap',
   sshca_retire: 'Retire',
-  sshca_retire_q: 'Retire this old CA key? Certificates it signed stop working on servers that no longer list it; the KRL also revokes its serials.',
+  sshca_retire_q: 'Retire this old CA key? WRM stops signing with it at once, so servers that do not have the new key yet refuse WRM CA logins until you run the install helper on them. The KRL then revokes the old key.',
   sshca_retired_ok: 'CA key retired',
   sshca_test_q: 'Connect once to {name} using the WRM SSH CA certificate?',
   sshca_test_ok: 'WRM CA login succeeded',
@@ -7962,9 +7977,9 @@ Object.assign(LANGS.hr, {
   sshca_download_trusted: 'Preuzmi pouzdane ključeve',
   sshca_download_krl: 'Preuzmi KRL',
   sshca_trusted_note: 'Sadržaj TrustedUserCAKeys ima aktivne i pouzdane javne ključeve.',
-  sshca_krl_note: 'KRL opoziva serijske brojeve umirovljenih CA ključeva i zasebno opozvane serijske brojeve (sshd RevokedKeys).',
+  sshca_krl_note: 'KRL (sshd RevokedKeys) opoziva umirovljene CA ključeve sa svim certifikatima koje su potpisali te pojedinačno opozvane serijske brojeve.',
   sshca_connections: 'Veze',
-  sshca_connections_help: 'Pomoćnik za instalaciju prijavi se trenutačnom prijavom veze, zapiše pouzdane CA ključeve i sshd konfiguraciju, provjeri je s sshd -t i tek onda ponovno učita sshd; kod pogreške vraća prethodne datoteke. Testna prijava spaja se s WRM CA-om prije nego promijeniš prijavu veze.',
+  sshca_connections_help: 'Pomoćnik za instalaciju prijavi se trenutačnom prijavom veze, zapiše pouzdane CA ključeve i sshd konfiguraciju, kod sshd-a provjeri vrijedi li postavka doista i tek onda ponovno učita sshd; kod pogreške vraća prethodne datoteke. Server koji već vjeruje nekom drugom CA-u ostavlja kakav jest. Testna prijava spaja se s WRM CA-om prije nego promijeniš prijavu veze.',
   sshca_col_conn: 'Veza',
   sshca_col_login: 'Trenutačna prijava',
   sshca_col_owner: 'Vlasnik',
@@ -7975,10 +7990,10 @@ Object.assign(LANGS.hr, {
   sshca_create_q: 'Izraditi WRM SSH CA ključ? Stvara se na serveru i njegov privatni ključ nikad ne napušta WRM.',
   sshca_created_ok: 'CA ključ izrađen',
   sshca_rotate: 'Rotiraj ključ',
-  sshca_rotate_q: 'Izraditi novi aktivni CA ključ? Stari ključ ostaje pouzdan dok ga ne umiroviš, pa serveri koji mu još vjeruju rade tijekom preklapanja.',
+  sshca_rotate_q: 'Izraditi novi aktivni CA ključ? Prijave i dalje rade: server koji još ne zna za novi ključ dobiva certifikat starog, sve dok stari ključ ne umiroviš. Prije toga pokreni pomoćnik za instalaciju na svakom serveru.',
   sshca_rotated_ok: 'CA ključ rotiran; stari ključ ostaje pouzdan tijekom preklapanja',
   sshca_retire: 'Umirovi',
-  sshca_retire_q: 'Umiroviti ovaj stari CA ključ? Certifikati koje je potpisao prestaju raditi na serverima koji ga više ne navode; KRL opoziva i njegove serijske brojeve.',
+  sshca_retire_q: 'Umiroviti ovaj stari CA ključ? WRM ga odmah prestaje koristiti za potpisivanje, pa serveri koji još nemaju novi ključ odbijaju WRM CA prijave dok na njima ne pokreneš pomoćnik za instalaciju. KRL zatim opoziva stari ključ.',
   sshca_retired_ok: 'CA ključ umirovljen',
   sshca_test_q: 'Spojiti se jednom na {name} koristeći WRM SSH CA certifikat?',
   sshca_test_ok: 'WRM CA prijava uspjela',
@@ -8026,6 +8041,13 @@ Object.assign(LANGS.hr, {
 
 Object.assign(LANGS.en, { tun_node: 'on node {node}', tun_node_note: 'WRM runs on several nodes: the ports of your tunnels are opened on node {node}.' });
 Object.assign(LANGS.hr, { tun_node: 'na čvoru {node}', tun_node_note: 'WRM radi na više čvorova: portovi tvojih tunela otvaraju se na čvoru {node}.' });
+Object.assign(LANGS.en, {
+  sshca_test_old_key: 'The login works, but only with an old CA key: this server does not trust the new one yet. Run the install helper on it before you retire the old key.',
+});
+Object.assign(LANGS.hr, {
+  sshca_test_old_key: 'Prijava radi, ali samo sa starim CA ključem: ovaj server još ne vjeruje novome. Pokreni na njemu pomoćnik za instalaciju prije nego što umiroviš stari ključ.',
+});
+
 function t(k) { return (LANGS[currentLang] && LANGS[currentLang][k]) || (LANGS.en && LANGS.en[k]) || k; }
 // textOr returns the text of a key that not everything has, or something else.
 function textOr(k, other) { const v = t(k); return v === k ? other : v; }
@@ -8188,6 +8210,7 @@ const wrmWinSize = (() => {
       m.style.width = m.dataset.wmW || '';
       m.style.height = m.dataset.wmH || '';
     }
+    m.style.maxHeight = m.dataset.wmMaxH;
     buttons();
     place();
   }
@@ -8202,7 +8225,12 @@ const wrmWinSize = (() => {
   }
   function place() {
     if (!ctl) return;
-    const z = uiZ(), r0 = ctl.m.getBoundingClientRect();
+    const z = uiZ();
+    let r0 = ctl.m.getBoundingClientRect();
+    if (r0.top / z < 30 && !ctl.m.classList.contains('wm-max')) { // a tall dialog leaves the strip for the bar, which would cover its fields
+      ctl.m.style.setProperty('max-height', (innerHeight / z - 64) + 'px', 'important');
+      r0 = ctl.m.getBoundingClientRect();
+    }
     const r = {top: r0.top / z, left: r0.left / z, right: r0.right / z, bottom: r0.bottom / z, width: r0.width / z};
     const bw = ctl.bar.offsetWidth || 60;
     if (r.top >= 30) { ctl.bar.style.top = (r.top - 27) + 'px'; ctl.bar.style.left = (r.right - bw) + 'px'; }
@@ -8212,7 +8240,7 @@ const wrmWinSize = (() => {
   }
   function attach(ov, m) {
     detach();
-    if (m.dataset.wmW === undefined) { m.dataset.wmW = m.style.width; m.dataset.wmH = m.style.height; }
+    if (m.dataset.wmW === undefined) { m.dataset.wmW = m.style.width; m.dataset.wmH = m.style.height; m.dataset.wmMaxH = m.style.maxHeight; }
     const bar = document.createElement('div');
     bar.className = 'wm-bar';
     bar.innerHTML = `<button type="button" class="wm-min-btn" title="${esc(t('win_min'))}">▁</button><button type="button" class="wm-max-btn"></button><button type="button" class="wm-reset" title="${esc(t('win_reset'))}">↺</button>`;
@@ -8222,6 +8250,7 @@ const wrmWinSize = (() => {
     ov.appendChild(bar); ov.appendChild(grip);
     const ro = new ResizeObserver(place);
     ro.observe(m);
+    m.addEventListener('animationend', place); // while the dialog slides in, its place is not yet the final one
     ctl = {ov, m, bar, grip, ro, key: keyOf(ov, m)};
     bar.querySelector('.wm-max-btn').onclick = (e) => {
       e.stopPropagation();
@@ -12769,7 +12798,7 @@ function renderAdminSSHCA() {
   if (!body) return;
   const keys = d.keys || [];
   const active = keys.find(k => k.state === 'active');
-  const stateText = active ? `<span class="pill ok">${esc(t('sshca_active'))}</span> <span class="mono">${esc(active.fingerprint)}</span>`
+  const stateText = active ? `<span class="pill ok">${esc(t('sshca_active'))}</span> <span class="mono" style="word-break:break-all;">${esc(active.fingerprint)}</span>`
     : `<span class="pill warn">${esc(t('sshca_no_key'))}</span>`;
   const keyRows = keys.map(k => {
     const st = k.state === 'active' ? 'ok' : k.state === 'trusted' ? 'warn' : '';
@@ -12778,8 +12807,8 @@ function renderAdminSSHCA() {
       : k.state === 'active'
         ? `<button class="btn-sec btn-sm" onclick="sshcaRotate()">↻ ${esc(t('sshca_rotate'))}</button>` : '';
     return `<tr><td><span class="pill ${st}">${esc(t('sshca_' + k.state))}</span></td>
-      <td class="mono" style="word-break:break-all;">${esc(k.fingerprint)}<div class="sub" style="word-break:break-all;">${esc(k.public_key || '')}</div></td>
-      <td>${Number(k.issued || 0)}</td><td style="white-space:nowrap;">${esc(fmtTime(k.created_at))}</td><td style="white-space:nowrap;">${k.retired_at ? esc(fmtTime(k.retired_at)) : '—'}</td>
+      <td class="mono wide" style="word-break:break-all;">${esc(k.fingerprint)}<div class="sub" style="word-break:break-all;">${esc(k.public_key || '')}</div></td>
+      <td data-th="${esc(t('sshca_issued'))}">${Number(k.issued || 0)}</td><td data-th="${esc(t('sshca_created'))}" style="white-space:nowrap;">${esc(fmtTime(k.created_at))}</td><td data-th="${esc(t('sshca_retired_at'))}" style="white-space:nowrap;">${k.retired_at ? esc(fmtTime(k.retired_at)) : '—'}</td>
       <td style="white-space:nowrap;">${btn}</td></tr>`;
   }).join('');
   const settingKeys = ['ssh_ca_enabled', 'ssh_ca_users', 'ssh_ca_user_principals', 'ssh_ca_ttl_seconds', 'ssh_ca_principals', 'ssh_ca_source_address'];
@@ -12788,17 +12817,17 @@ function renderAdminSSHCA() {
   const connRows = conns.map(c => `<tr>
     <td><b>${esc(c.name)}</b><div class="sub mono">${esc(c.host)}</div></td>
     <td>${esc(c.username || '—')}<div class="sub">${esc(c.auth_method || '')}${c.uses_ca ? ' · <span class="pill ok">WRM CA</span>' : ''}</div></td>
-    <td>${esc(c.owner || '—')}</td>
-    <td style="white-space:nowrap;"><button class="btn-sec btn-sm" onclick="sshcaOpenInstall(${c.id})">🛠 ${esc(t('sshca_install_btn'))}</button>
+    <td data-th="${esc(t('sshca_col_owner'))}">${esc(c.owner || '—')}</td>
+    <td class="wide" style="white-space:nowrap;"><button class="btn-sec btn-sm" onclick="sshcaOpenInstall(${c.id})">🛠 ${esc(t('sshca_install_btn'))}</button>
       <button class="btn-sec btn-sm" onclick="sshcaTestLogin(${c.id}, ${jsq(c.name)})">${esc(t('sshca_test_btn'))}</button></td></tr>`).join('');
   body.innerHTML = `
     <div class="hint-box">${esc(t('sshca_intro'))}</div>
     <div class="adm-h">${esc(t('sshca_state'))}</div>
-    <div class="adm-toolbar"><span class="grow">${stateText}</span>
+    <div class="adm-toolbar" style="flex-wrap:wrap;"><span class="grow" style="flex-basis:260px;">${stateText}</span>
       ${active ? `<button class="btn-sec btn-sm" onclick="sshcaRotate()">↻ ${esc(t('sshca_rotate'))}</button>`
         : `<button class="btn-sm" onclick="sshcaCreate()">+ ${esc(t('sshca_create'))}</button>`}
       <button class="btn-sec btn-sm" onclick="adminSSHCA()">↻ ${esc(t('reload'))}</button></div>
-    ${keys.length ? `<table class="admin-table"><thead><tr><th>${esc(t('status'))}</th><th>${esc(t('sshca_fingerprint'))}</th><th>${esc(t('sshca_issued'))}</th><th>${esc(t('sshca_created'))}</th><th>${esc(t('sshca_retired_at'))}</th><th></th></tr></thead><tbody>${keyRows}</tbody></table>`
+    ${keys.length ? `<table class="admin-table stack-table"><thead><tr><th>${esc(t('status'))}</th><th>${esc(t('sshca_fingerprint'))}</th><th>${esc(t('sshca_issued'))}</th><th>${esc(t('sshca_created'))}</th><th>${esc(t('sshca_retired_at'))}</th><th></th></tr></thead><tbody>${keyRows}</tbody></table>`
       : `<div class="chat-empty">${esc(t('sshca_no_key'))}</div>`}
     <div class="adm-toolbar" style="margin-top:8px;flex-wrap:wrap;">
       <a class="btn-sec btn-sm" href="/api/admin/ssh-ca/trusted" target="_blank" rel="noopener">⬇ ${esc(t('sshca_download_trusted'))}</a>
@@ -12809,7 +12838,7 @@ function renderAdminSSHCA() {
     <div class="policy-group">${settingsHTML}</div>
     <div class="adm-h">${esc(t('sshca_connections'))} (${conns.length})</div>
     <div class="setting-desc" style="margin-bottom:6px;">${esc(t('sshca_connections_help'))}</div>
-    ${conns.length ? `<div style="overflow-x:auto;"><table class="admin-table"><thead><tr><th>${esc(t('sshca_col_conn'))}</th><th>${esc(t('sshca_col_login'))}</th><th>${esc(t('sshca_col_owner'))}</th><th></th></tr></thead><tbody>${connRows}</tbody></table></div>`
+    ${conns.length ? `<div style="overflow-x:auto;"><table class="admin-table stack-table"><thead><tr><th>${esc(t('sshca_col_conn'))}</th><th>${esc(t('sshca_col_login'))}</th><th>${esc(t('sshca_col_owner'))}</th><th></th></tr></thead><tbody>${connRows}</tbody></table></div>`
       : `<div class="chat-empty">${esc(t('sshca_no_connections'))}</div>`}`;
 }
 
@@ -12841,6 +12870,8 @@ async function sshcaTestLogin(id, name) {
   if (!(await uiConfirm(t('sshca_test_q').replace('{name}', name), {okText: t('sshca_test_btn')}))) return;
   const res = await fetch('/api/admin/ssh-ca/test-login', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({conn_id: id})});
   if (!res.ok) { showToast(t('sshca_test_failed') + ': ' + await apiError(res), 'error', 9000); return; }
+  const d = await res.json().catch(() => ({}));
+  if (d.old_key) { showToast(t('sshca_test_old_key'), 'warning', 15000); return; }
   showToast(t('sshca_test_ok'), 'success', 4500);
 }
 

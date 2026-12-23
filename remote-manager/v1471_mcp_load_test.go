@@ -48,21 +48,37 @@ func TestV1471MCPLoadKeepsUIResponsive(t *testing.T) {
 			c.call("close_session", map[string]interface{}{"session_id": sid})
 		}()
 	}
+	paths := []string{"/api/connections", "/api/auth/me", "/api/folders", "/api/tunnels"}
+	page := func(i int) (time.Duration, int) {
+		start := time.Now()
+		resp := e.user.do("GET", paths[i%len(paths)], nil, "")
+		resp.Body.Close()
+		return time.Since(start), resp.StatusCode
+	}
+	alone := time.Duration(0) // the same requests without the load, so that a slow machine does not count
+	for i := range 2 * len(paths) {
+		took, code := page(i)
+		if code != 200 {
+			t.Fatalf("%s: %d", paths[i%len(paths)], code)
+		}
+		alone = max(alone, took)
+	}
 	var lat []time.Duration
+	refused := map[string]int{}
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		paths := []string{"/api/connections", "/api/me", "/api/folders", "/api/tunnels"}
 		for i := 0; ; i++ {
 			select {
 			case <-stop:
 				return
 			default:
 			}
-			start := time.Now()
-			resp := e.user.do("GET", paths[i%len(paths)], nil, "")
-			resp.Body.Close()
-			lat = append(lat, time.Since(start))
+			took, code := page(i)
+			lat = append(lat, took)
+			if code != 200 {
+				refused[fmt.Sprintf("%s: %d", paths[i%len(paths)], code)]++
+			}
 			time.Sleep(20 * time.Millisecond)
 		}
 	}()
@@ -76,12 +92,14 @@ func TestV1471MCPLoadKeepsUIResponsive(t *testing.T) {
 		}
 		t.Fatalf("%d MCP calls failed", len(errs))
 	}
+	if len(refused) > 0 {
+		t.Fatalf("UI requests failed under MCP load: %v", refused)
+	}
 	sort.Slice(lat, func(i, j int) bool { return lat[i] < lat[j] })
 	p95 := lat[len(lat)*95/100]
 	t.Logf("%d MCP calls in %v; %d UI requests meanwhile, p50 %v, p95 %v, max %v",
 		clients*calls, time.Since(began).Round(time.Millisecond), len(lat), lat[len(lat)/2], p95, lat[len(lat)-1])
-	if p95 > 1500*time.Millisecond {
-		t.Fatalf("UI requests slowed down under MCP load: p95 %v", p95)
+	if p95 > 1500*time.Millisecond+20*alone {
+		t.Fatalf("UI requests slowed down under MCP load: p95 %v, without load %v", p95, alone)
 	}
-	_ = fmt.Sprint
 }

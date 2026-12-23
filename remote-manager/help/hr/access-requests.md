@@ -52,7 +52,7 @@ Odobritelji vide zahtjeve koji čekaju uz brojčanu oznaku u gornjoj traci i san
 U izborniku računa vidi **aktivne grantove** s odbrojavanjem i gumbom za opoziv. Poveznica `/?access=<id>` otvara sandučić odobrenja; ako je zahtjev već odlučen, WRM to kaže.
 
 ## Break-glass pristup
-**Break-glass administrator** (`break_glass=1`) smije otvoriti zaštićenu vezu bez granta nakon što upiše razlog. Razlog je obavezan, upotreba se bilježi kao `access.break_glass`, podiže sigurnosnu uzbunu i obavještava administratore. Ako je politika isključena, administrator i dalje može otvoriti vezu na taj način, ali to se nikad ne događa tiho.
+**Break-glass administrator** (`break_glass=1`) smije otvoriti zaštićenu vezu bez granta nakon što upiše razlog. Razlog je obavezan, upotreba se bilježi kao `access.break_glass`, podiže sigurnosnu uzbunu i obavještava administratore. Administrator koji nije označen kao break-glass treba odobren zahtjev kao i svi drugi.
 
 ## Lockdown i pravila pristupa
 Dok je WRM u **lockdownu**, novi zahtjevi za pristup i odobrenja se odbijaju. Postojeći grantovi vrijede do isteka, ali samo se break-glass administratori mogu prijaviti.

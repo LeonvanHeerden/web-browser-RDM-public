@@ -10,11 +10,13 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"path"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"golang.org/x/crypto/ssh"
@@ -33,13 +35,19 @@ import (
 //
 // Servers trust the public keys from GET /api/admin/ssh-ca/trusted
 // (TrustedUserCAKeys). Keys rotate with overlap: a new key becomes active, the
-// old one stays trusted until an administrator retires it. Retired keys are
-// included in the OpenSSH KRL from GET /api/admin/ssh-ca/krl.
+// old one stays trusted until an administrator retires it. In that time a login
+// offers the certificate of the active key first and, when the server refuses it,
+// one of each old key (sshCASigners), so a server that has only the old key keeps
+// working. Retired keys sign nothing and are in the OpenSSH KRL from
+// GET /api/admin/ssh-ca/krl.
 
 const (
 	sshCAStateActive  = "active"
 	sshCAStateTrusted = "trusted"
 	sshCAStateRetired = "retired"
+
+	// sshd ends the connection after six refused keys (MaxAuthTries).
+	sshCAMaxOldKeys = 5
 )
 
 // sshCATimeNow can be replaced in tests to issue expired or not-yet-valid certificates.
@@ -53,6 +61,7 @@ type sshCAActor struct {
 	SessionID  string
 	Tunnels    bool
 	TunnelsSet bool
+	signedBy   func(state string) // told the state of the key behind every certificate (test login)
 }
 
 func sshCAActorForUser(userID int, sessionID string) *sshCAActor {
@@ -591,10 +600,63 @@ func sshCAMayIssue(ownerID int, principals []string) error {
 
 // ─── issuing certificates ────────────────────────────
 
+// sshCASigners are the certificates for one login: that of the active key and, for servers that do
+// not know this key yet, one of each trusted old key, the newest first. Those are signed only when
+// the server has refused the ones before, so the audit log shows who still needs an old key.
+func sshCASigners(c Connection, actor *sshCAActor) ([]ssh.Signer, error) {
+	first, _, err := sshCAIssueCert(c, actor)
+	if err != nil {
+		return nil, err
+	}
+	old, err := readIDs(db, `SELECT id FROM ssh_ca_keys WHERE state=? ORDER BY id DESC LIMIT ?`, sshCAStateTrusted, sshCAMaxOldKeys)
+	if err != nil {
+		return nil, fmt.Errorf("cannot read the old CA keys: %v", err)
+	}
+	signers := []ssh.Signer{first}
+	for _, id := range old {
+		signers = append(signers, &sshCALateSigner{issue: func() (ssh.Signer, error) {
+			s, _, err := sshCAIssueWith(c, actor, id)
+			return s, err
+		}})
+	}
+	return signers, nil
+}
+
+// sshCALateSigner signs its certificate when its turn comes: the SSH client asks a signer for its
+// public key only after the server has refused the signers before it.
+type sshCALateSigner struct {
+	issue func() (ssh.Signer, error)
+	once  sync.Once
+	cert  ssh.Signer
+}
+
+func (l *sshCALateSigner) signer() ssh.Signer {
+	l.once.Do(func() {
+		var err error
+		if l.cert, err = l.issue(); err != nil {
+			logLine("SSH CA: certificate of an old key: %v", err)
+			_, throwaway, _ := ed25519.GenerateKey(rand.Reader) // no server knows this key: it is refused
+			l.cert, _ = ssh.NewSignerFromKey(throwaway)
+		}
+	})
+	return l.cert
+}
+
+func (l *sshCALateSigner) PublicKey() ssh.PublicKey { return l.signer().PublicKey() }
+
+func (l *sshCALateSigner) Sign(r io.Reader, data []byte) (*ssh.Signature, error) {
+	return l.signer().Sign(r, data)
+}
+
 // sshCAIssueCert creates an in-memory key pair and signs a short-lived user
 // certificate with the active CA key. It returns the certificate signer and the
 // certificate (for audit and tests). The ephemeral private key is never stored.
 func sshCAIssueCert(c Connection, actor *sshCAActor) (ssh.Signer, *ssh.Certificate, error) {
+	return sshCAIssueWith(c, actor, 0)
+}
+
+// sshCAIssueWith signs with the trusted old key oldID; 0 stands for the active key.
+func sshCAIssueWith(c Connection, actor *sshCAActor, oldID int) (ssh.Signer, *ssh.Certificate, error) {
 	if !settingBool("ssh_ca_enabled") {
 		return nil, nil, errors.New("the WRM SSH certificate authority is turned off (setting ssh_ca_enabled)")
 	}
@@ -617,9 +679,16 @@ func sshCAIssueCert(c Connection, actor *sshCAActor) (ssh.Signer, *ssh.Certifica
 	var serial int64
 	// The UPDATE is a single atomic statement: the old next_serial is the serial
 	// of this certificate and the row is incremented once.
+	state := sshCAStateActive
+	if oldID > 0 {
+		state = sshCAStateTrusted // not any more when somebody has just retired it
+	}
 	err := db.QueryRow(`UPDATE ssh_ca_keys SET next_serial = next_serial + 1
-		WHERE state=? AND id=(SELECT id FROM ssh_ca_keys WHERE state=? ORDER BY id DESC LIMIT 1)
-		RETURNING id, next_serial - 1`, sshCAStateActive, sshCAStateActive).Scan(&keyID, &serial)
+		WHERE state=? AND id=(SELECT id FROM ssh_ca_keys WHERE state=? AND (?=0 OR id=?) ORDER BY id DESC LIMIT 1)
+		RETURNING id, next_serial - 1`, state, state, oldID, oldID).Scan(&keyID, &serial)
+	if errors.Is(err, sql.ErrNoRows) && oldID > 0 {
+		return nil, nil, errors.New("the old key was retired")
+	}
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil, errors.New("there is no active WRM SSH CA key; create one in Admin → SSH CA")
 	}
@@ -628,19 +697,19 @@ func sshCAIssueCert(c Connection, actor *sshCAActor) (ssh.Signer, *ssh.Certifica
 	}
 	var pubLine, encPriv string
 	if err := db.QueryRow(`SELECT public_key, private_key FROM ssh_ca_keys WHERE id=?`, keyID).Scan(&pubLine, &encPriv); err != nil {
-		return nil, nil, fmt.Errorf("the active CA key is missing")
+		return nil, nil, errors.New("the CA key is missing")
 	}
 	privPEM := decryptValue(encPriv)
 	if strings.TrimSpace(privPEM) == "" {
-		return nil, nil, errors.New("the active CA key cannot be decrypted; create a new CA key")
+		return nil, nil, errors.New("the CA key cannot be decrypted; create a new CA key")
 	}
 	caSigner, err := ssh.ParsePrivateKey([]byte(privPEM))
 	if err != nil {
-		return nil, nil, errors.New("the active CA key cannot be read")
+		return nil, nil, errors.New("the CA key cannot be read")
 	}
 	storedPub, _, _, _, err := ssh.ParseAuthorizedKey([]byte(pubLine))
 	if err != nil || !bytes.Equal(storedPub.Marshal(), caSigner.PublicKey().Marshal()) {
-		return nil, nil, errors.New("the active CA key does not match its stored public key")
+		return nil, nil, errors.New("the CA key does not match its stored public key")
 	}
 	_, userPriv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
@@ -692,9 +761,13 @@ func sshCAIssueCert(c Connection, actor *sshCAActor) (ssh.Signer, *ssh.Certifica
 		"valid_after":  certTime(cert.ValidAfter),
 		"valid_before": certTime(cert.ValidBefore),
 		"ca":           ssh.FingerprintSHA256(caSigner.PublicKey()),
+		"ca_state":     state,
 		"user":         actor.Username,
 	}
 	auditLogRef(nil, actor.UserID, actor.Username, "ssh_ca.issue", c.Name, details, auditRef{ConnID: c.ID})
+	if actor.signedBy != nil {
+		actor.signedBy(state)
+	}
 	return cs, cert, nil
 }
 
@@ -749,9 +822,11 @@ func krlSection(b *bytes.Buffer, typ byte, data []byte) {
 	krlPutString(b, data)
 }
 
-// buildSSHCAKRL returns an OpenSSH KRL (PROTOCOL.krl) that revokes every
-// certificate serial issued by retired CA keys and any explicitly revoked
-// serials of active or trusted keys.
+// buildSSHCAKRL returns an OpenSSH KRL (PROTOCOL.krl) that revokes the retired CA
+// keys themselves, every certificate serial they issued, and any explicitly
+// revoked serials of active or trusted keys. sshd looks up the CA key of a
+// certificate among the revoked keys too, so a certificate that somebody signs
+// with a stolen retired key is refused whatever serial it has.
 func buildSSHCAKRL() ([]byte, error) {
 	keys, err := loadSSHCAKeys()
 	if err != nil {
@@ -821,6 +896,7 @@ func buildSSHCAKRL() ([]byte, error) {
 		}
 	}
 	used := map[int]bool{}
+	var retired bytes.Buffer
 	for _, k := range keys {
 		pub, _, _, _, err := ssh.ParseAuthorizedKey([]byte(k.PublicKey))
 		if err != nil {
@@ -833,6 +909,7 @@ func buildSSHCAKRL() ([]byte, error) {
 				lo, hi = 1, uint64(k.nextSerial-1)
 			}
 			addCertSection(caBlob, lo, hi, nil)
+			krlPutString(&retired, caBlob)
 			used[k.ID] = true
 			continue
 		}
@@ -852,6 +929,9 @@ func buildSSHCAKRL() ([]byte, error) {
 	leftover = append(leftover, global...)
 	if len(leftover) > 0 {
 		addCertSection(nil, 0, 0, leftover)
+	}
+	if retired.Len() > 0 {
+		krlSection(&b, 2, retired.Bytes()) // KRL_SECTION_EXPLICIT_KEY
 	}
 	return b.Bytes(), nil
 }
@@ -1029,6 +1109,8 @@ func apiAdminSSHCAHandler(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		actor := sshCAActorForUser(adminID, sshCAAuthSessionID(r))
+		oldKey := false // the server took the certificate of an old key: it does not know the active one
+		actor.signedBy = func(state string) { oldKey = state == sshCAStateTrusted }
 		err = sshCATestLogin(in.ConnID, actor)
 		if err != nil {
 			auditLog(r, adminID, "ssh_ca.test_login_failed", c.Name, map[string]interface{}{
@@ -1036,8 +1118,8 @@ func apiAdminSSHCAHandler(w http.ResponseWriter, r *http.Request) {
 			jsonError(w, "WRM CA login failed: "+err.Error(), 502)
 			return
 		}
-		auditLog(r, adminID, "ssh_ca.test_login", c.Name, map[string]interface{}{"conn_id": c.ID})
-		jsonOK(w, map[string]interface{}{"ok": true, "message": "WRM CA login succeeded", "conn_id": c.ID})
+		auditLog(r, adminID, "ssh_ca.test_login", c.Name, map[string]interface{}{"conn_id": c.ID, "old_key": oldKey})
+		jsonOK(w, map[string]interface{}{"ok": true, "message": "WRM CA login succeeded", "conn_id": c.ID, "old_key": oldKey})
 	case "revoke":
 		if r.Method != http.MethodPost {
 			jsonError(w, "Method not allowed", 405)

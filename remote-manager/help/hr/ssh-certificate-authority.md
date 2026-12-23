@@ -14,9 +14,15 @@ admin: true
 
 ## CA ključevi i rotacija
 - **Izradi CA ključ** stvara ed25519 CA ključ na serveru. Privatni ključ šifriran je WRM-ovim ključem za šifriranje i nikad ne napušta server; nijedan API ga ne vraća i revizijski zapis ga nikad ne sadrži.
-- **Rotiraj ključ** čini novi ključ aktivnim, a prethodni ključ ostaje **pouzdan** (preklapanje). Serveri koji još navode stari ključ i serveri koji već navode novi prihvaćaju prijave tijekom preklapanja.
-- **Umirovi** uklanja pouzdani stari ključ s popisa pouzdanih. Certifikati koje je potpisao prestaju raditi na serverima koji ga više ne navode, a KRL opoziva njegove serijske brojeve.
-- **Preuzmi pouzdane ključeve** vraća datoteku `TrustedUserCAKeys` s aktivnim i pouzdanim javnim ključevima. **Preuzmi KRL** vraća OpenSSH popis opozvanih ključeva za umirovljene CA ključeve i opozvane serijske brojeve (`RevokedKeys` u `sshd_config`).
+- **Rotiraj ključ** čini novi ključ aktivnim, a prethodni ključ ostaje **pouzdan** (preklapanje). Prijave rade bez prekida: WRM prvo ponudi certifikat aktivnog ključa, a ako ga server odbije, u istoj prijavi ponudi certifikat starog ključa.
+- **Umirovi** završava preklapanje. WRM tim ključem više ne potpisuje, pa server koji zna samo za stari ključ odbija WRM CA prijave dok na njemu ne pokreneš pomoćnik za instalaciju.
+- **Preuzmi pouzdane ključeve** vraća datoteku `TrustedUserCAKeys` s aktivnim i pouzdanim javnim ključevima. **Preuzmi KRL** vraća OpenSSH popis opozvanih ključeva (`RevokedKeys` u `sshd_config`). On opoziva same umirovljene CA ključeve, sa svim certifikatima koje su potpisali, i serijske brojeve koji su opozvani pojedinačno.
+
+Rotacija pri kojoj nitko ne ostaje bez pristupa:
+1. Klikni **Rotiraj ključ**.
+2. Pokreni **Pomoćnik za instalaciju** na svakom serveru koji vjeruje CA-u ili na njega kopiraj datoteku iz **Preuzmi pouzdane ključeve**. Pomoćnik zapisuje i novi i stari ključ.
+3. Za svaki server klikni **Testna prijava s WRM CA**. WRM ti kaže ako server još prihvaća samo stari ključ. Isto se za obične prijave vidi u revizijskom zapisu: `ssh_ca.issue` s `ca_state` = `trusted` je certifikat starog ključa.
+4. Kad stari ključ više ne treba nijednom serveru, klikni **Umirovi** i razdijeli novi KRL ako ga tvoji serveri koriste.
 
 ## Postavke
 - `ssh_ca_enabled` (zadano isključeno): uključuje WRM CA. Postojeće prijave lozinkom, ključem, vanjskim certifikatom i opkssh rade nepromijenjeno.
@@ -34,8 +40,10 @@ Da ih koriste i drugi, u **Čije veze smiju koristiti WRM certifikate** odaberi 
 Certifikat uvijek ima `permit-pty`. `permit-port-forwarding` dodaje se samo kad su tuneli dopušteni za tog WRM korisnika. `permit-agent-forwarding`, `permit-X11-forwarding` i `permit-user-rc` nikad se ne dodaju.
 
 ## Instalacija na server
-1. Otvori vezu u **Administracija → SSH CA → Veze** i klikni **Pomoćnik za instalaciju**. WRM prvo pokaže točne naredbe: zapisuje `/etc/ssh/wrm_user_ca.pub`, drop-in `/etc/ssh/sshd_config.d/50-wrm-ca.conf` sa `TrustedUserCAKeys /etc/ssh/wrm_user_ca.pub` (ili dodaje označeni blok u `/etc/ssh/sshd_config` kad nema `Include` za `sshd_config.d`), pokreće `sshd -t` i tek onda ponovno učitava sshd. Kod bilo kakve pogreške vraća prethodne datoteke. Koristi trenutačnu prijavu veze (na serveru je potreban root ili `sudo -n` bez lozinke).
+1. Otvori vezu u **Administracija → SSH CA → Veze** i klikni **Pomoćnik za instalaciju**. WRM prvo pokaže točne naredbe: zapisuje `/etc/ssh/wrm_user_ca.pub`, drop-in `/etc/ssh/sshd_config.d/50-wrm-ca.conf` sa `TrustedUserCAKeys /etc/ssh/wrm_user_ca.pub` (ili stavlja označeni blok na vrh datoteke `/etc/ssh/sshd_config` kad u njoj nema `Include` za `sshd_config.d` koji vrijedi za sve). Zatim pita sshd koje postavke vrijede (`sshd -t` i `sshd -T`) i ponovno ga učitava samo ako novi redak doista vrijedi. Kod bilo kakve pogreške vraća prethodne datoteke. Koristi trenutačnu prijavu veze (na serveru je potreban root ili `sudo -n` bez lozinke).
 2. Klikni **Testna prijava s WRM CA** da se jednom spoji s WRM CA certifikatom prije nego promijeniš prijavu veze. Za to mora biti uključen `ssh_ca_enabled`.
 3. Uredi vezu i odaberi **Prijava: WRM SSH certifikat (WRM CA)**. Korisnik veze je zadani principal certifikata; server ga mora dopustiti na računu ili u `AuthorizedPrincipalsFile`.
 
-Svako stvaranje, rotacija, umirovljenje, instalacija i izdani certifikat bilježe se u revizijski zapis (`ssh_ca.create`, `ssh_ca.rotate`, `ssh_ca.retire`, `ssh_ca.install`, `ssh_ca.issue` sa serijskim brojem, key ID-om, principalima, vezom i valjanosti). Na Business i Enterprise sigurnosno stanje prikazuje **SSH veze sa statičnim prijavama** i broji SSH veze koje se još prijavljuju spremljenom lozinkom ili ključem dok je CA uključen.
+Ako server već vjeruje nekom drugom SSH CA-u, pomoćnik ništa ne mijenja i kaže ti u kojoj je datoteci taj CA: sshd koristi samo jednu datoteku `TrustedUserCAKeys`, pa drugi redak ili ne bi imao učinka ili bi bez pristupa ostavio ljude koji koriste taj drugi CA. Ključeve iz **Preuzmi pouzdane ključeve** sam dodaj u tu datoteku.
+
+Svako stvaranje, rotacija, umirovljenje, instalacija i izdani certifikat bilježe se u revizijski zapis (`ssh_ca.create`, `ssh_ca.rotate`, `ssh_ca.retire`, `ssh_ca.install`, `ssh_ca.issue` sa serijskim brojem, key ID-om, principalima, vezom, valjanosti i `ca_state`). Na Business i Enterprise sigurnosno stanje prikazuje **SSH veze sa statičnim prijavama** i broji SSH veze koje se još prijavljuju spremljenom lozinkom ili ključem dok je CA uključen.

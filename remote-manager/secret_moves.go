@@ -3,6 +3,7 @@ package main
 import (
 	"database/sql"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"net/url"
@@ -156,6 +157,41 @@ func folderReroutes(userID, folderID int, jump, proxy bool) bool {
 		}
 	}
 	return false
+}
+
+// foldersRerouted reports whether an import sets a route for a folder that is already there and
+// whose connections it would lead another way. order: parents first (folderImportOrder).
+func foldersRerouted(userID int, folders []Folder, order []int) (bool, error) {
+	there := map[string]*int{} // folders of the import → the one of the same name and place, nil = new
+	for _, i := range order {
+		f := folders[i]
+		name := truncateStr(strings.TrimSpace(f.Name), 120)
+		if name == "" {
+			continue
+		}
+		key := folderImportKey(f)
+		there[key] = nil
+		var parent *int
+		if f.ParentID != nil {
+			p, listed := there[fmt.Sprintf("id:%d", *f.ParentID)]
+			if listed && p == nil {
+				continue
+			}
+			parent = p
+		}
+		var id int
+		err := db.QueryRow(`SELECT id FROM folders WHERE name=? AND user_id=? AND parent_id IS ? ORDER BY id LIMIT 1`, name, userID, parent).Scan(&id)
+		if errors.Is(err, sql.ErrNoRows) {
+			continue
+		} else if err != nil {
+			return false, err
+		}
+		if folderReroutes(userID, id, f.JumpID != nil, f.ProxyRef != "") {
+			return true, nil
+		}
+		there[key] = &id
+	}
+	return false, nil
 }
 
 func bmcPasswordMoves(was, is Connection) bool {

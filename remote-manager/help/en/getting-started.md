@@ -23,7 +23,7 @@ WRM PRO is one program with a web interface. It runs on a PC, a server or a Rasp
 4. Turn on two-factor sign-in: **Settings → Security**.
 5. Want AI? Open **✦ AI → 🧭 Set up AI**: one page turns it on and adds an AI service.
 
-On the first start the wizard asks where WRM runs: **personal** (main interface on localhost, optional HTTPS share listener) or **server**, and for a server how it is reached (**any**, **allowlist** or **access proxy**). You can change both in **Settings → Policies → Access model**.
+On the first start the wizard asks where WRM runs: **personal** (main interface on localhost, optional HTTPS share listener) or **server**, and for a server how it is reached (**any**, **allowlist** or **access proxy**). You can change both in **Admin panel → Security policies → Access model**.
 
 ## Getting help
 - **?** in the top bar (or **F1**) opens this help. Search it, or ask the help AI in your own words.

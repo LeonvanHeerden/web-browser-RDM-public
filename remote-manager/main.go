@@ -850,7 +850,9 @@ func serve(stop <-chan struct{}) int {
 	}
 
 	shutdownDone := make(chan struct{})
+	var endBy time.Time
 	go func() {
+		defer close(shutdownDone)
 		sig := make(chan os.Signal, 1)
 		signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
 		select {
@@ -861,31 +863,34 @@ func serve(stop <-chan struct{}) int {
 		case <-restartState.ch:
 			log.Printf("Restarting…")
 		}
-		// A stop often follows a freeze: keep what every goroutine was doing.
-		writeDiagDump("stop")
-		if node != nil { // the other nodes take over before the work here ends
-			node.retire()
-		}
-		stopTURN()
-		mediumStopAll()
-		opencodeStopAll()
-		tunnelMgr.stopAll("WRM was stopped")
-		// End terminals and desktops before the database closes, so their sessions and
-		// recordings are finalised instead of staying "active" until the next start.
-		killTerminals(func(*termSession) bool { return true }, reasonWRMStops)
-		if !waitTerminalsEnded(5 * time.Second) {
-			log.Printf("Some sessions did not end in time; the next start marks them as interrupted")
-		}
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		srv.Shutdown(ctx)
-		if shareSrv != nil {
-			shareSrv.Shutdown(ctx)
-		}
-		unpublishLocalURL()
-		close(heartbeatStop)
-		<-heartbeatDone
-		close(shutdownDone)
+		endBy = time.Now().Add(shutdownLimit)
+		endedBy(endBy, func() {
+			// A stop often follows a freeze: keep what every goroutine was doing.
+			writeDiagDump("stop")
+			if node != nil { // the other nodes take over before the work here ends
+				node.retire()
+			}
+			stopTURN()
+			mediumStopAll()
+			opencodeStopAll()
+			tunnelMgr.stopAll("WRM was stopped")
+			// End terminals and desktops before the database closes, so their sessions and
+			// recordings are finalised instead of staying "active" until the next start.
+			killTerminals(func(*termSession) bool { return true }, reasonWRMStops)
+			if !waitTerminalsEnded(5 * time.Second) {
+				log.Printf("Some sessions did not end in time; the next start marks them as interrupted")
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			srv.Shutdown(ctx)
+			if shareSrv != nil {
+				shareSrv.Shutdown(ctx)
+			}
+			unpublishLocalURL()
+			close(heartbeatStop)
+			<-heartbeatDone
+		})
+		srv.Close()
 	}()
 
 	publishLocalURL(addr, tlsOn)
@@ -914,14 +919,36 @@ func serve(stop <-chan struct{}) int {
 		log.Fatal(err)
 	}
 	<-shutdownDone
-	finishPendingWrites(5 * time.Second)
-	leaveNodes()
-	endNodesHeartbeat()
-	db.Close()
+	if !endedBy(endBy, func() {
+		finishPendingWrites(5 * time.Second)
+		leaveNodes()
+		endNodesHeartbeat()
+		db.Close()
+	}) {
+		log.Printf("WRM did not stop in %s and ends now; the next start closes what is still open in the database", shutdownLimit)
+		finishPendingWrites(0)
+	}
 	if ok, target := restartRequested(); ok {
 		return finishRestart(target)
 	}
 	return 0
+}
+
+// shutdownLimit is the time that all steps of a stop have together. A database that does not answer
+// or a network drive that is gone can hold any of them. systemd kills a service after 90 seconds, a
+// Windows service would stay in "stopping" for ever.
+var shutdownLimit = 45 * time.Second
+
+// endedBy runs f and waits for it, but not longer than until limit.
+func endedBy(limit time.Time, f func()) bool {
+	done := make(chan struct{})
+	go func() { defer close(done); f() }()
+	select {
+	case <-done:
+		return true
+	case <-time.After(time.Until(limit)):
+		return false
+	}
 }
 
 // openServerDB opens the database for the server. With PostgreSQL another server may be using it,
@@ -1163,6 +1190,10 @@ func resolveDBPath() string {
 	return filepath.Join(wd, "remote_manager.db")
 }
 
+// liteConnections is the size of the pool. SQLite allows one writer and many readers, and an MCP
+// client may run up to 8 tool calls in parallel next to several open browser tabs.
+const liteConnections = 32
+
 func openLiveSQLite() {
 	dbPath := resolveDBPath()
 	var err error
@@ -1181,12 +1212,10 @@ func openLiveSQLite() {
 	if err != nil {
 		log.Fatalf("Open DB: %v", err)
 	}
-	// A bounded pool: SQLite allows one writer and many readers, but a few code paths read a
-	// list while looking up a per-row value, and an MCP client may run up to 8 tool calls in
-	// parallel next to several open browser tabs. Eight connections let those nested lookups
-	// take the last connection and wait forever; 32 keeps headroom for the UI and for MCP.
-	db.SetMaxOpenConns(32)
-	db.SetMaxIdleConns(16)
+	// Nobody may wait for a second connection while holding the first (TestV1458NoNestedQueries):
+	// as many requests as there are connections would wait for each other for ever.
+	db.SetMaxOpenConns(liteConnections)
+	db.SetMaxIdleConns(liteConnections / 2)
 	db.SetConnMaxIdleTime(5 * time.Minute)
 	if err = db.Ping(); err != nil {
 		log.Fatalf("Ping DB: %v", err)
@@ -2279,12 +2308,15 @@ func readUserConnections(userID int) ([]Connection, error) {
 		c.Label = labels[c.ID]
 		decryptConnectionSecrets(&c)
 		c.UserID = userID
+		conns = append(conns, c)
+	}
+	for i := range conns {
+		c := &conns[i]
 		var fd Folder
 		if c.FolderID != nil {
 			fd = defaults[*c.FolderID]
 		}
-		resolveRouteDefaults(&c, fd.JumpID, fd.ProxyID)
-		conns = append(conns, c)
+		resolveRouteDefaults(c, fd.JumpID, fd.ProxyID)
 	}
 	return conns, rows.Err()
 }
@@ -2973,9 +3005,20 @@ func apiFolderByIDHandler(w http.ResponseWriter, r *http.Request) {
 
 // ─── SESSIONS ─────────────────────────────────────────
 
-// loadSessionRows reads the saved sessions of a user. The ids of their windows come from the
+// loadSessions reads the saved sessions of a user. The ids of their windows come from the
 // browser, so a connection's name is only shown when the user owns it or a share names them.
-func loadSessionRows(rows *sql.Rows, userID int) []Session {
+func loadSessions(userID int) ([]Session, error) {
+	rows, err := db.Query(`
+                        SELECT s.id, s.name, s.created_at, s.locked,
+                               s.pane1_conn_id, s.pane1_mode, s.pane2_conn_id, s.pane2_mode,
+                               c1.name, c2.name, s.layout
+                        FROM sessions s
+                        LEFT JOIN connections c1 ON s.pane1_conn_id = c1.id
+                        LEFT JOIN connections c2 ON s.pane2_conn_id = c2.id
+                        WHERE s.user_id=? ORDER BY s.created_at DESC`, userID)
+	if err != nil {
+		return nil, err
+	}
 	sessions := make([]Session, 0)
 	for rows.Next() {
 		var s Session
@@ -3014,7 +3057,7 @@ func loadSessionRows(rows *sql.Rows, userID int) []Session {
 		s := &sessions[i]
 		s.Pane1ConnName, s.Pane2ConnName = name(s.Pane1ConnID, s.Pane1ConnName), name(s.Pane2ConnID, s.Pane2ConnName)
 	}
-	return sessions
+	return sessions, nil
 }
 
 func apiSessionsHandler(w http.ResponseWriter, r *http.Request) {
@@ -3024,20 +3067,12 @@ func apiSessionsHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	switch r.Method {
 	case http.MethodGet:
-		rows, err := db.Query(`
-                        SELECT s.id, s.name, s.created_at, s.locked,
-                               s.pane1_conn_id, s.pane1_mode, s.pane2_conn_id, s.pane2_mode,
-                               c1.name, c2.name, s.layout
-                        FROM sessions s
-                        LEFT JOIN connections c1 ON s.pane1_conn_id = c1.id
-                        LEFT JOIN connections c2 ON s.pane2_conn_id = c2.id
-                        WHERE s.user_id=? ORDER BY s.created_at DESC`, userID)
+		sessions, err := loadSessions(userID)
 		if err != nil {
 			jsonError(w, err.Error(), 500)
 			return
 		}
-		defer rows.Close()
-		jsonOK(w, loadSessionRows(rows, userID))
+		jsonOK(w, sessions)
 	case http.MethodPost:
 		var s Session
 		json.NewDecoder(r.Body).Decode(&s)
@@ -3311,7 +3346,8 @@ func apiImportHandler(w http.ResponseWriter, r *http.Request) {
 	if len(refs) > 0 && !requireStepUp(w, r, "saved_secret_address") {
 		return
 	}
-	for _, cr := range credentialsForUser(userID) {
+	credentials := credentialsForUser(userID)
+	for _, cr := range credentials {
 		if refs[cr.Name] && !jitRequireForCredential(w, r, userID, "secret", cr.ID) {
 			return
 		}
@@ -3326,6 +3362,19 @@ func apiImportHandler(w http.ResponseWriter, r *http.Request) {
 	// Proxies first (by name: an existing one of the same name is used), so connections can link to them.
 	proxiesImported := importProxies(r, userID, payload.Proxies, false, nil)
 	allowServerKeys := serverKeysAllowed(userID)
+	// What asks the database comes before the transaction, which holds a connection.
+	reroutes, err := foldersRerouted(userID, payload.Folders, order)
+	if err != nil {
+		databaseDown(w, "import the folders", err)
+		return
+	}
+	if reroutes && !confirmSavedSecretMove(w, r) {
+		return
+	}
+	validTunnel := make([]bool, len(payload.Tunnels))
+	for i := range payload.Tunnels {
+		validTunnel[i] = validateTunnelDef(&payload.Tunnels[i], userID) == nil
+	}
 	tx, err := db.Begin()
 	if err != nil {
 		jsonError(w, err.Error(), 500)
@@ -3352,8 +3401,6 @@ func apiImportHandler(w http.ResponseWriter, r *http.Request) {
 			}
 			n, _ := res.LastInsertId()
 			id = int(n)
-		} else if folderReroutes(userID, id, f.JumpID != nil, f.ProxyRef != "") && !confirmSavedSecretMove(w, r) {
-			return
 		}
 		if err := saveVisualLabel(tx, "folder", id, userID, f.Label); err != nil {
 			tx.Rollback()
@@ -3383,14 +3430,14 @@ func apiImportHandler(w http.ResponseWriter, r *http.Request) {
 		switch strings.ToUpper(c.AuthMethod) {
 		case "KEY_REF":
 			var kid int
-			if c.KeyRef != "" && db.QueryRow(`SELECT id FROM ssh_keys WHERE user_id=? AND name=? AND private_key<>'' ORDER BY id LIMIT 1`, userID, c.KeyRef).Scan(&kid) == nil {
+			if c.KeyRef != "" && tx.QueryRow(`SELECT id FROM ssh_keys WHERE user_id=? AND name=? AND private_key<>'' ORDER BY id LIMIT 1`, userID, c.KeyRef).Scan(&kid) == nil {
 				c.KeyID = &kid
 			} else {
 				c.AuthMethod = "PASSWORD"
 			}
 		case "CREDENTIAL":
 			c.AuthMethod = "PASSWORD"
-			for _, cr := range credentialsForUser(userID) {
+			for _, cr := range credentials {
 				if cr.Name == c.CredentialRef && c.CredentialRef != "" && hostAllowed(cr.Hosts, ensurePort(c.Host, c.Protocol)) {
 					cid := cr.ID
 					c.AuthMethod, c.CredentialID = "CREDENTIAL", &cid
@@ -3472,10 +3519,10 @@ func apiImportHandler(w http.ResponseWriter, r *http.Request) {
 	tunnelsImported := 0
 	newTunnels := map[int]int{}
 	now := time.Now().UTC().Format(time.RFC3339)
-	for _, d := range payload.Tunnels {
+	for i, d := range payload.Tunnels {
 		nc, ok := newIDs[d.ConnID]
 		oldTunnel := d.ID
-		if !ok || validateTunnelDef(&d, userID) != nil {
+		if !ok || !validTunnel[i] {
 			continue
 		}
 		if res, err := tx.Exec(`INSERT INTO connection_tunnels (conn_id, user_id, name, kind, bind_host, bind_port, target_host, target_port, open_scheme, open_path, start_mode, sort, created_at)
@@ -3719,11 +3766,11 @@ func buildAuthMethods(c Connection) ([]ssh.AuthMethod, error) {
 		if !isSSHProtocol(c) {
 			return nil, fmt.Errorf("WRM SSH certificates require an SSH or SFTP connection")
 		}
-		cs, _, err := sshCAIssueCert(c, c.caActor)
+		certs, err := sshCASigners(c, c.caActor)
 		if err != nil {
 			return nil, err
 		}
-		return []ssh.AuthMethod{ssh.PublicKeys(cs)}, nil
+		return []ssh.AuthMethod{ssh.PublicKeys(certs...)}, nil
 	}
 	if c.AuthMethod == "PASSWORD" || c.AuthMethod == "" {
 		pw := c.Password

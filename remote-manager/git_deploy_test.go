@@ -124,6 +124,9 @@ func newDeployEnv(t *testing.T, name string) *deployEnv {
 	e.sysLog = filepath.Join(bin, "systemctl.log")
 	writeFile(t, bin+"/systemctl", "#!/bin/sh\necho \"$@\" >> "+e.sysLog+"\n[ \"$1\" = is-active ] && echo active\nexit 0\n")
 	os.Chmod(bin+"/systemctl", 0o755)
+	// a disk of the same size and use on every machine: a full one is an error of the health check
+	writeFile(t, bin+"/df", "#!/bin/sh\necho 'Filesystem 1024-blocks Used Available Capacity Mounted on'\necho '/dev/demo 100000000 40000000 60000000 40% /'\n")
+	os.Chmod(bin+"/df", 0o755)
 	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
 	e.logFile = e.dir + "/.deploy-bak/updates.jsonl"
 	return e

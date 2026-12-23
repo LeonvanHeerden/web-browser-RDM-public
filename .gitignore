@@ -5,6 +5,7 @@ remote-manager/wrm-server.exe
 remote-manager/webremotemanager
 remote-manager/webremotemanager.exe
 wrm-pro-*
+!docs/**/wrm-pro-*
 
 # Local databases (contain users, sessions and encrypted connection secrets — never commit!)
 *.db
