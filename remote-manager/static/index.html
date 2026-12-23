@@ -8077,7 +8077,7 @@ Object.assign(LANGS.hr, {
 Object.assign(LANGS.en, {
   auditor_read_only: 'Security auditors only read: they cannot change anything, open connections or use tools.',
   scim_provider: 'Sign-in provider', scim_provider_d: 'The first sign-in of a provisioned account at this provider links it. Another provider cannot take it over.',
-  scim_provider_none: 'Not chosen: no sign-in is linked', scim_provider_only: 'The only provider that is on',
+  scim_provider_none: 'Not chosen: first sign-ins are refused', scim_provider_only: 'The only provider that is on',
   jit_inbox_intro: 'Requests for just-in-time access that you may decide, and the access of other people that you may end.',
   jit_others_active: 'Active access of other people', jit_active_badge_t: 'Active just-in-time access that you may revoke: {n}', jit_until: 'until {t}', jit_conn_gone: 'deleted connection',
   jit_asked_minutes: 'asks for {n} min', jit_minutes_max: 'Between 1 and {max}. You can shorten the time that was asked for.', jit_reference: 'Reference', jit_note_ph: 'Note to the requester (optional)',
@@ -8087,12 +8087,13 @@ Object.assign(LANGS.en, {
   adm_access_also_n: 'Protected too, because they lead to the same servers ({n})', adm_access_also_t: 'Other connections that lead to the same servers: {n}', adm_access_need_scope: 'Choose what the rule protects.',
   adm_access_max_min: 'Longest and suggested time (minutes)',
   stg_number_t: 'Number of this storage: {n} (for WRM_FILE_STORAGE_ID and WRM_BACKUP_STORAGE_ID)',
-  scim_provider_missing: 'Choose the sign-in provider', scim_provider_missing_t: 'Several sign-in providers are on. Until you choose the one that belongs to this provisioning, first sign-ins are not linked to its accounts.',
+  scim_provider_missing: 'Choose the sign-in provider', scim_provider_missing_t: 'Several sign-in providers are on. Until you choose the one that belongs to this provisioning, WRM refuses the first sign-in of its accounts.',
+  scim_provider_off_t: 'The sign-in provider of this provisioning is off or was removed. Until you choose another one, WRM refuses the first sign-in of its accounts.',
 });
 Object.assign(LANGS.hr, {
   auditor_read_only: 'Sigurnosni revizor samo čita: ne može ništa mijenjati, otvarati veze ni koristiti alate.',
   scim_provider: 'Pružatelj prijave', scim_provider_d: 'Prva prijava dodijeljenog računa kod ovog pružatelja povezuje taj račun s njim. Drugi ga pružatelj ne može preuzeti.',
-  scim_provider_none: 'Nije odabran: prijave se ne povezuju', scim_provider_only: 'Jedini uključeni pružatelj',
+  scim_provider_none: 'Nije odabran: prve prijave se odbijaju', scim_provider_only: 'Jedini uključeni pružatelj',
   jit_inbox_intro: 'Zahtjevi za just-in-time pristup o kojima smiješ odlučiti i pristup drugih osoba koji smiješ prekinuti.',
   jit_others_active: 'Aktivan pristup drugih osoba', jit_active_badge_t: 'Aktivnih just-in-time pristupa koje smiješ opozvati: {n}', jit_until: 'do {t}', jit_conn_gone: 'obrisana veza',
   jit_asked_minutes: 'traži {n} min', jit_minutes_max: 'Od 1 do {max}. Traženo vrijeme možeš skratiti.', jit_reference: 'Referenca', jit_note_ph: 'Napomena podnositelju (neobavezno)',
@@ -8102,7 +8103,8 @@ Object.assign(LANGS.hr, {
   adm_access_also_n: 'Zaštićene su i veze koje vode do istih servera ({n})', adm_access_also_t: 'Druge veze koje vode do istih servera: {n}', adm_access_need_scope: 'Odaberi što pravilo štiti.',
   adm_access_max_min: 'Najdulje i predloženo vrijeme (minute)',
   stg_number_t: 'Broj ovog storagea: {n} (za WRM_FILE_STORAGE_ID i WRM_BACKUP_STORAGE_ID)',
-  scim_provider_missing: 'Odaberi pružatelja prijave', scim_provider_missing_t: 'Uključeno je više pružatelja prijave. Dok ne odabereš onoga koji pripada ovoj sinkronizaciji, prve prijave ne povezuju se s njezinim računima.',
+  scim_provider_missing: 'Odaberi pružatelja prijave', scim_provider_missing_t: 'Uključeno je više pružatelja prijave. Dok ne odabereš onoga koji pripada ovoj sinkronizaciji, WRM odbija prvu prijavu njezinih računa.',
+  scim_provider_off_t: 'Pružatelj prijave ove sinkronizacije isključen je ili uklonjen. Dok ne odabereš drugoga, WRM odbija prvu prijavu njezinih računa.',
 });
 
 // v14.58.0, data and operation
@@ -11690,10 +11692,10 @@ async function adminSCIM() {
   const d = scimAdminCache = await r.json();
   const clients = d.clients || [], users = d.users || [], provs = d.providers || [];
   const provOf = c => { // whose first sign-in links the accounts of this client
-    const p = provs.find(x => x.id === c.provider_id);
-    if (p) return `<span>🏢 ${esc(p.name)}</span>`;
-    if (!c.provider_id && provs.filter(x => x.enabled).length < 2) return '';
-    return `<span class="pill warn" title="${esc(t('scim_provider_missing_t'))}">⚠ ${esc(t('scim_provider_missing'))}</span>`;
+    const p = provs.find(x => x.id === c.provider_id), on = provs.filter(x => x.enabled).length;
+    if (p && (p.enabled || !on)) return `<span>🏢 ${esc(p.name)}</span>`;
+    if (!c.provider_id && on < 2) return '';
+    return `<span class="pill warn" title="${esc(t(c.provider_id ? 'scim_provider_off_t' : 'scim_provider_missing_t'))}">⚠ ${esc(t('scim_provider_missing'))}</span>`;
   };
   box.innerHTML = `
     <div class="adm-h" style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">🔄 ${esc(t('scim_title'))}<span style="flex:1"></span><button class="btn-sm" onclick="scimOpen(0)">＋ ${esc(t('scim_add'))}</button></div>

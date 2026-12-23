@@ -77,7 +77,7 @@ type siemParts struct {
 	taken  map[int64]bool
 	tries  map[int64]int
 	why    map[int64]string
-	works  bool // the index took an entry since the first one was refused
+	works  bool // the index took an entry and has not refused all new ones since
 	sent   int
 }
 
@@ -123,6 +123,14 @@ func (p *siemParts) open(batch []siemRow) []siemRow {
 // the error says what waits.
 func (p *siemParts) settle(sent []siemRow, answer *siemRefused) ([]siemRow, error) {
 	var waits, hopeless []siemRow
+	// An index that takes nothing, not even entries it never saw before, is broken (closed, for
+	// example). That says nothing about the entries.
+	fresh := false
+	for _, r := range sent {
+		fresh = fresh || p.tries[r.ID] == 0
+	}
+	broken := fresh && len(answer.docs) >= len(sent)
+	p.works = p.works && !broken
 	for i, r := range sent {
 		a, bad := answer.docs[i]
 		if !bad {
@@ -130,7 +138,7 @@ func (p *siemParts) settle(sent []siemRow, answer *siemRefused) ([]siemRow, erro
 			continue
 		}
 		p.why[r.ID] = a.Reason
-		if a.Status == 400 {
+		if a.Status == 400 && !broken {
 			p.tries[r.ID]++
 		}
 		if p.tries[r.ID] >= siemDocTries {

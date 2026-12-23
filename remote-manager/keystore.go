@@ -613,7 +613,12 @@ func rememberDataKey(ctx context.Context, d dbHandle, check string, k *dataKey) 
 		strict := k.Kind == keyKindKeystore || clusterOn()
 		walk.firstOnly = strict
 		if err := walk.database(ctx, d); err != nil {
-			return err
+			if strict {
+				return err
+			}
+			// A damaged table must not stop a WRM that ran with it: the next start tries again.
+			log.Printf("WARNING: WRM could not check whether the encryption key belongs to this database: %v", err)
+			return nil
 		}
 		lost := walk.unreadableCount()
 		if walk.readable == 0 && lost > 0 {

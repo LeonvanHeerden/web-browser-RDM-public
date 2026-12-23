@@ -28,10 +28,10 @@ Fixes from the final independent audit of the whole code (access, data and opera
 - **SSH CA: after *Rotate key*, logins with WRM certificates stopped working** on servers that knew only the old key. WRM now offers a certificate of the old key too, until it is retired, and *Test login* says when a server still needs it.
 - **After a restore onto an installed service WRM started with the wrong encryption key.** The restore sets a foreign key file aside, names the path that counts, and the database knows which key it needs.
 - Files that were being moved between storages could be lost when the connection to PostgreSQL broke at the wrong moment.
-- SSH CA: the install helper reported success although sshd did not use the setting. It now asks sshd, and leaves a server alone that already trusts another CA.
+- SSH CA: the install helper reported success although sshd did not use the setting. It now asks sshd, leaves a server alone that already trusts another CA, and never writes a configuration that did not fit into the temporary folder.
 - Starting WRM a second time on the same SQLite database disturbed the sessions, recordings and backups of the running one.
 - SIEM over syslog with TLS: entries were skipped when the server refused the client certificate. Elastic: one entry that is never accepted no longer stops the export.
-- S3 file manager: an object could be replaced when the storage did not answer whether it exists. Many files share connections to the storage.
+- S3 file manager: an object could be replaced when the storage did not answer whether it exists. Many files share connections to the storage. A write whose answer was lost no longer ends with "already exists".
 - Just-in-time access: the question before a decision was hidden behind the approvals window, and active access was missing in the account menu.
 - Phone: *Just-in-time access*, *SSH CA* and *Security policies* fit the screen. Connection tree: the name is shown before the address. Help: numbered steps keep their numbers.
 - `stepUpPaths` of an addon with a final `*` had no effect.
@@ -42,14 +42,14 @@ Fixes from the final independent audit of the whole code (access, data and opera
 - Auditors could change things over some API paths, among them power commands and logins on their own servers; one gate now refuses everything that is not reading or their own account.
 - Windows, panels and assistant tools of addon apps, chain discovery and the logins of the SSH CA could reach a server protected by just-in-time access without access.
 - Backups are only written as new objects (`If-None-Match`), and the guide no longer trusts the date in their path.
-- An account made by provisioning could be taken over by the first sign-in at a second provider.
+- An account made by provisioning could be taken over by the first sign-in at a second provider. WRM refuses that sign-in now, and does not make a second account that provisioning would not end.
 - Sign-ins of assistants (OAuth) belong to the browser that started them and end with a password or 2FA reset.
 - Running tunnels and serial consoles end when their user loses the right to them.
 - Addon apps on their own address obey the access mode; headers with underscores and unusual spellings of a path no longer get around checks.
 - SSH CA: the KRL revokes a retired CA key itself.
-- Windows service: the data folder belongs to the administrators, also when somebody else made it first. The start check also reports read rights of others.
+- Windows service: the data folder belongs to the administrators, also when somebody else made it first. The start also warns when others may read the data.
 - Self-update installs only the release that was asked for.
-- GitHub webhook deliveries cannot be replayed under a new delivery ID; more cloud metadata addresses are blocked; more files that usually hold secrets need an approval before an assistant may read them.
+- GitHub webhook deliveries cannot be replayed under a new delivery ID; more cloud metadata addresses are blocked; more files that usually hold secrets need an approval before an assistant may read them, also in a recursive search through their folder.
 
 ### Database
 

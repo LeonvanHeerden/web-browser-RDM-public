@@ -1176,10 +1176,29 @@ func runHealthcheck() int {
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
+		var h struct {
+			Checks map[string]string `json:"checks"`
+		}
+		json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&h)
+		if healthNeedsSpace(h.Checks) {
+			// A new start of the container frees no space, ends every session and may not succeed.
+			fmt.Fprintln(os.Stderr, "healthz: the disk of the database is full")
+			return 0
+		}
 		fmt.Fprintln(os.Stderr, "healthz:", resp.Status)
 		return 1
 	}
 	return 0
+}
+
+// healthNeedsSpace: everything works except that the disk of the database is full.
+func healthNeedsSpace(checks map[string]string) bool {
+	for name, state := range checks {
+		if name != "disk" && state != "ok" {
+			return false
+		}
+	}
+	return checks["disk"] == "full"
 }
 
 func faviconHandler(w http.ResponseWriter, r *http.Request) {

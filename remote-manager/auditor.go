@@ -18,12 +18,14 @@ const auditorMessage = "Security auditors have read-only access: they cannot cha
 
 // auditorOwnAccount are the paths an auditor may also write to: signing in and out, the password,
 // the second factor, the own sessions, step-up and the screen lock (/api/auth/), the ways to sign
-// in, the settings of the page (appearance, language, layout) and reading notifications.
+// in, the settings of the page (appearance, language, layout) and reading notifications. Taking
+// back what they asked for or allowed before they became auditors only takes access away.
 var auditorOwnAccount = []string{
 	"/api/auth/",
 	"/api/me/email", "/api/me/identities/", "/api/me/ldap/",
 	"/api/me/ui/",
 	"/api/me/events/",
+	"/api/access/requests/*/cancel",
 	// incoming calls that bring a secret of their own; no browser sends them
 	"/api/hooks/", backupReportPath,
 }
@@ -34,7 +36,7 @@ var auditorNoRead = []string{
 	"/api/remote/",
 	"/api/workboard/metrics",
 	"/api/storages/*/objects", "/api/storages/*/object", "/api/storages/*/text",
-	"/api/git/refs", "/api/git/where/", "/api/git/gitignore/",
+	"/api/git/refs", "/api/git/where/", "/api/git/gitignore/", "/api/git/activity/",
 	"/api/ai/providers/*/models",
 }
 
@@ -66,6 +68,9 @@ func auditorRefuses(s *authSession, r *http.Request) bool {
 	}
 	if safeMethod(r.Method) {
 		return pathIsOneOf(r.URL.Path, auditorNoRead)
+	}
+	if r.Method == http.MethodDelete && pathIsOneOf(r.URL.Path, []string{"/api/mcp/grants/*"}) {
+		return false // the own assistants
 	}
 	return !pathIsOneOf(r.URL.Path, auditorOwnAccount)
 }

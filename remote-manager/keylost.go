@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"time"
@@ -107,7 +108,14 @@ func newKeyInPlace(path string, k *dataKey) (*dataKey, error) {
 		return nil, err
 	}
 	next := target + ".tmp"
-	if err := writeNewKeyFile(next, data, resolveDBPath()); err != nil {
+	like := resolveDBPath()
+	if _, err := os.Stat(like); err != nil && os.Geteuid() == 0 { // #nosec G703 -- database file of this installation
+		// PostgreSQL: the account of the service owns the earlier key file, or the folder.
+		if like = target; !isRegularFile(target) {
+			like = filepath.Dir(target)
+		}
+	}
+	if err := writeNewKeyFile(next, data, like); err != nil {
 		return nil, err
 	}
 	if _, err := os.Lstat(target); err == nil { // #nosec G703 -- key file of this installation

@@ -366,8 +366,8 @@ func probeBackupTarget(ctx context.Context, s Storage) (backupState, error) {
 	hdr, err := put(true)
 	conditional := err == nil
 	if conditionUnknown(err) {
-		got.NoCondition = true
 		hdr, err = put(false)
+		got.NoCondition = err == nil // the storage works, but only without the condition
 	}
 	if err != nil {
 		got.Deletable, got.DeleteErr, got.Overwrite = "unknown", "the probe object could not be written: "+truncateStr(err.Error(), 250), "unknown"

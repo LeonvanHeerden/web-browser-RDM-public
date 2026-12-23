@@ -1991,7 +1991,7 @@ How it behaves:
 
 How it behaves:
 - A client sees only the accounts and groups it created; local accounts and other clients' accounts are invisible to it, and names never link accounts.
-- Provisioned accounts have no password; they sign in through the directory. The first OIDC sign-in links the account when it comes from the client's sign-in provider, its `externalId` equals the token's `oid` (Entra ID, tokens with `tid`) or `sub` (every other provider), and the account has no directory link yet. A client without a chosen provider uses the only one that is on; with several, nothing is linked until an administrator picks one, so another provider cannot take over an account that never signed in.
+- Provisioned accounts have no password; they sign in through the directory. The first OIDC sign-in links the account when it comes from the client's sign-in provider, its `externalId` equals the token's `oid` (Entra ID, tokens with `tid`) or `sub` (every other provider), and the account has no directory link yet. A client without a chosen provider uses the only one that is on; with several, or when the chosen one is off, an administrator picks one first. Until then WRM refuses the first sign-in of such a person: another provider cannot take over the account, and nobody gets a second one that provisioning would not end.
 - `active: false` or deleting the user disables the account and ends its sessions, terminals, tunnels, rooms, AI sessions and AI connections; WRM keeps the account so an administrator can hand its work over. The last active administrator is never disabled or demoted (`scim.disable_refused`).
 - Groups become WRM teams named `<group> (SCIM)`; membership follows the group. A team made by hand is never taken over.
 - The identity provider is the source of truth for the accounts it provisions: `active: true` re-enables such an account even when an administrator disabled it in WRM. To keep someone out, disable or unassign them in the identity provider.
@@ -2420,7 +2420,7 @@ wrm -release-sign FILE             (maintainers) write FILE.sig; key from WRM_RE
 
 `-service=…` is set by the service definitions WRM writes; it is not for interactive use.
 
-`GET /healthz` (no sign-in) returns `{"status":"ok","version":…}` while the server and its database work, otherwise HTTP 503. It also answers 503, with `"disk":"full"` under `checks`, while the database cannot store anything because its disk is full; reading still works then, but nobody can sign in. With [several nodes](#several-nodes) that is a 200 with `"status":"degraded"`, because the nodes share the database. Use it for load balancers and monitoring.
+`GET /healthz` (no sign-in) returns `{"status":"ok","version":…}` while the server and its database work, otherwise HTTP 503. It also answers 503, with `"disk":"full"` under `checks`, while the database cannot store anything because its disk is full; reading still works then, but nobody can sign in. With [several nodes](#several-nodes) that is a 200 with `"status":"degraded"`, because the nodes share the database. Use it for load balancers and monitoring. `wrm -healthcheck`, the health check of the container, accepts a full disk: a new start frees no space and would end all sessions.
 
 ---
 

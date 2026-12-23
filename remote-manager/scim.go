@@ -1228,24 +1228,28 @@ func scimPatchGroup(r *http.Request, c *scimClient, g *scimGroup, ops []scimOp) 
 // scimUserForOIDC finds a provisioned account whose externalId is the directory ID in an ID token
 // of provider p, so its first directory sign-in links to it. Another provider can write any ID into
 // its tokens, so only the provider that belongs to the SCIM client counts: the chosen one or, when
-// none is chosen, the only one that is on.
-func scimUserForOIDC(p *oidcProvider, c oidcClaims) (int, error) {
+// none is chosen, the only one that is on. elsewhere: there is such an account, but p is not its
+// provider. The person must not get a second account then, which provisioning would not end.
+func scimUserForOIDC(p *oidcProvider, c oidcClaims) (uid int, elsewhere bool, _ error) {
 	id := c.str("sub")
 	if c.str("tid") != "" && c.str("oid") != "" { // Entra ID, as in oidcSubject
 		id = c.str("oid")
 	}
 	if id == "" {
-		return 0, nil
+		return 0, false, nil
 	}
-	var uid int
-	err := db.QueryRow(`SELECT s.user_id FROM scim_users s JOIN scim_clients k ON k.id=s.client_id
+	var here bool
+	err := db.QueryRow(`SELECT s.user_id, CASE WHEN k.provider_id=? OR COALESCE(k.provider_id,0)=0 AND (SELECT COUNT(*) FROM oidc_providers WHERE enabled=1 AND id<>?)=0 THEN 1 ELSE 0 END AS here
+		FROM scim_users s JOIN scim_clients k ON k.id=s.client_id
 		WHERE s.external_id=? COLLATE NOCASE AND s.deleted=0 AND s.active=1 AND s.user_id NOT IN (SELECT user_id FROM user_identities)
-		AND (k.provider_id=? OR COALESCE(k.provider_id,0)=0 AND (SELECT COUNT(*) FROM oidc_providers WHERE enabled=1 AND id<>?)=0)
-		ORDER BY s.user_id LIMIT 1`, id, p.ID, p.ID).Scan(&uid)
-	if errors.Is(err, sql.ErrNoRows) {
-		return 0, nil
+		ORDER BY here DESC, s.user_id LIMIT 1`, p.ID, p.ID, id).Scan(&uid, &here)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return 0, false, nil
+	case err != nil || !here:
+		return 0, err == nil, err
 	}
-	return uid, err
+	return uid, false, nil
 }
 
 // scimBindProviders gives the SCIM clients of older versions the provider at which all of their

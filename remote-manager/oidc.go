@@ -965,8 +965,11 @@ func apiOIDCCallbackHandler(w http.ResponseWriter, r *http.Request) {
 	userID, identityID := 0, 0
 	if idErr == nil {
 		userID = id.UserID
-	} else if uid, err := scimUserForOIDC(p, c); err != nil {
+	} else if uid, elsewhere, err := scimUserForOIDC(p, c); err != nil {
 		unknown(err)
+		return
+	} else if elsewhere {
+		refuse("provisioned account of another provider", "Your organisation has already made a WRM account for you, but it belongs to another sign-in. Use that one, or ask your administrator to choose this sign-in for the provisioning (Admin panel, Directory sign-in).", c)
 		return
 	} else if uid > 0 {
 		// An account provisioned by SCIM with this directory ID: its first sign-in links it.

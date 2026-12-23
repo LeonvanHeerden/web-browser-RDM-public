@@ -378,6 +378,11 @@ func serviceDataPermissionIssue() string {
 	return dataPermissionIssue(serviceDataPaths())
 }
 
+func dataPermissionIssue(paths []string) string {
+	issue, _ := dataPermissionIssues(paths)
+	return issue
+}
+
 // enforceServiceDataPermissions logs insecure service data permissions at startup, records
 // them in the audit log and refuses to start on Business and Enterprise. Home continues with
 // the warning so an existing installation is never locked out before it is reinstalled.
@@ -385,12 +390,15 @@ func enforceServiceDataPermissions() {
 	if !systemServiceActive() {
 		return
 	}
-	issue := serviceDataPermissionIssue()
+	issue, stops := dataPermissionIssues(serviceDataPaths())
 	if issue == "" {
 		return
 	}
 	log.Printf("WARNING: service data can be read or changed by other accounts: %s", issue)
 	auditLogAs(nil, 0, "system", "system.insecure_service_data", "", map[string]interface{}{"detail": issue})
+	if !stops { // Windows: read rights or the owner; Admin panel -> Security says it too
+		return
+	}
 	if levelIndex(securityLevel()) > 0 {
 		log.Fatalf("Refusing to start at security level %s: service data is accessible to other accounts (%s). Run -install-service again to move the data into the private service data directory or restrict its permissions, then start again.", securityLevel(), issue)
 	}

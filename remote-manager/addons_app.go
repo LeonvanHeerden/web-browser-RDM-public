@@ -780,6 +780,20 @@ func addonAppMayReach(r *http.Request, uid int, conf addonAppConf) (grantID int,
 	return jitCheckReq(r, uid, conf.ConnID, "addon_app")
 }
 
+// addonAppWindowMayReach is that gate for the window of an app. It has no break-glass way: the
+// requests of the app come from its own page, which cannot bring the reason and must not make
+// one up.
+func addonAppWindowMayReach(r *http.Request, uid int, conf addonAppConf) (int, error) {
+	grantID, err := addonAppMayReach(nil, uid, conf)
+	switch {
+	case err == nil && grantID > 0:
+		jitRecordUse(r, uid, grantID, conf.ConnID, "addon_app")
+	case jitMayBreakGlass(uid, err):
+		err = &jitError{code: http.StatusForbidden, msg: err.Error() + " Break-glass does not open addon apps; open the server itself with it."}
+	}
+	return grantID, err
+}
+
 // addonAppHostRouter sends requests for app-<instance>.<addon_app_domain> to app and everything
 // else to WRM.
 func addonAppHostRouter(next http.Handler, app func(http.ResponseWriter, *http.Request, int)) http.Handler {
@@ -881,7 +895,7 @@ func addonAppServe(w http.ResponseWriter, r *http.Request, iid int) {
 		live.ConnID = acc.conf.ConnID
 	}
 	var jerr error
-	if live.GrantID, jerr = addonAppMayReach(r, uid, acc.conf); jerr != nil {
+	if live.GrantID, jerr = addonAppWindowMayReach(r, uid, acc.conf); jerr != nil {
 		addonAppDeny(w, origin, jitErrorCode(jerr), jerr.Error(), map[string]interface{}{"jit": true})
 		return
 	}
@@ -940,7 +954,6 @@ func addonAppServe(w http.ResponseWriter, r *http.Request, iid int) {
 	// A WebSocket or a stream outlives this check: it ends with the access (live_access.go).
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
-	live = live.withBreakGlass()
 	defer trackLive(liveApps, live, func(string) { cancel() })()
 	if isWS {
 		if why := live.refusedNow(); why != "" {
@@ -1336,7 +1349,7 @@ func addonAppHandler(w http.ResponseWriter, r *http.Request, userID int, admin, 
 			notSignedIn(w, err)
 			return
 		}
-		if _, err := addonAppMayReach(r, userID, conf); err != nil {
+		if _, err := addonAppWindowMayReach(r, userID, conf); err != nil {
 			jitWriteError(w, err)
 			return
 		}

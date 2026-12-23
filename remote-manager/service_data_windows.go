@@ -127,8 +127,10 @@ func ownAccountSID() string {
 	return tu.User.Sid.String()
 }
 
-// dataPermissionIssue checks the owner and the access list of the service data paths.
-func dataPermissionIssue(paths []string) string {
+// dataPermissionIssues checks the owner and the access list of the service data paths. Only
+// what lets another account write stops the service: earlier versions did not look at read
+// rights and the owner, and a service that ran must start after an update.
+func dataPermissionIssues(paths []string) (issue string, stops bool) {
 	var issues []string
 	seen := map[string]bool{}
 	for _, p := range paths {
@@ -147,13 +149,16 @@ func dataPermissionIssue(paths []string) string {
 		sddl, err := windowsPathSDDL(p)
 		if err != nil {
 			issues = append(issues, fmt.Sprintf("%s (cannot read the security descriptor: %v)", p, err))
+			stops = true
 			continue
 		}
 		if issue := windowsAccessIssue(sddl, ownAccountSID()); issue != "" {
 			issues = append(issues, fmt.Sprintf("%s (%s)", p, issue))
+			_, write := windowsOthersAccess(sddl)
+			stops = stops || write
 		}
 	}
-	return strings.Join(issues, "; ")
+	return strings.Join(issues, "; "), stops
 }
 
 // dirOwner: a file made or copied into the data directory gets its access list from there.

@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/md5" // #nosec G501 -- the ETag of S3, not a security check
 	"crypto/sha256"
 	"crypto/tls"
 	"encoding/hex"
@@ -540,7 +541,21 @@ func (c *s3Client) put(ctx context.Context, key string, body []byte, contentType
 // putNew stores an object only when there is none with this key (nameTaken). A storage that does
 // not know the condition answers with an error (conditionUnknown).
 func (c *s3Client) putNew(ctx context.Context, key string, body []byte, contentType string) (string, error) {
-	return c.putWith(ctx, key, body, contentType, http.Header{"If-None-Match": {"*"}})
+	etag, err := c.putWith(ctx, key, body, contentType, http.Header{"If-None-Match": {"*"}})
+	if nameTaken(err) {
+		sum := md5.Sum(body) // #nosec G401 -- the ETag of a simple object, not a security check
+		if want := hex.EncodeToString(sum[:]); c.holds(ctx, key, want, int64(len(body))) {
+			return want, nil
+		}
+	}
+	return etag, err
+}
+
+// holds reports whether the object is there with this content. do repeats a request whose answer
+// was lost, and the repeated one then meets the object that the first one wrote.
+func (c *s3Client) holds(ctx context.Context, key, etag string, size int64) bool {
+	m, err := c.head(ctx, key)
+	return err == nil && etag != "" && m.Size == size && strings.EqualFold(m.ETag, etag)
 }
 
 func (c *s3Client) putWith(ctx context.Context, key string, body []byte, contentType string, h http.Header) (string, error) {
@@ -557,6 +572,16 @@ func (c *s3Client) putWith(ctx context.Context, key string, body []byte, content
 
 // copy copies one object inside the same bucket; onlyNew: not over an existing one, as in putNew.
 func (c *s3Client) copy(ctx context.Context, from, to string, onlyNew bool) error {
+	err := c.copyOnce(ctx, from, to, onlyNew)
+	if onlyNew && nameTaken(err) {
+		if src, herr := c.head(ctx, from); herr == nil && c.holds(ctx, to, src.ETag, src.Size) {
+			return nil
+		}
+	}
+	return err
+}
+
+func (c *s3Client) copyOnce(ctx context.Context, from, to string, onlyNew bool) error {
 	h := http.Header{}
 	if onlyNew {
 		h.Set("If-None-Match", "*")

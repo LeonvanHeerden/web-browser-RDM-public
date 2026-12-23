@@ -131,8 +131,10 @@ cleanup() { rm -rf "$TMP"; }
 trap cleanup EXIT
 # run_sshd -t checks the configuration, run_sshd -T also prints the settings that hold.
 run_sshd() { $SU sh -c "$SSHD_CMD $1"; }
+# Before OpenSSH 7.9, -T does not work with a Match block unless -C names a connection.
+sshd_settings() { run_sshd -T 2>&1 || run_sshd "-T -C user=wrm-ca-check,host=localhost,addr=127.0.0.1,laddr=127.0.0.1,lport=22" 2>&1; }
 ca_in_use() { printf '%%s\n' "$1" | awk 'tolower($1) == "trustedusercakeys" && tolower($2) != "none" { sub(/^[^ ]+ +/, ""); print; exit }'; }
-if ! out=$(run_sshd -T 2>&1); then
+if ! out=$(sshd_settings); then
   echo "WRM_CA_SSHD_TEST_FAILED: nothing was changed, sshd does not accept its present configuration: $out" >&2
   exit 1
 fi
@@ -168,6 +170,12 @@ restore() {
     $SU tee "$CFG" >/dev/null < "$TMP/cfg" 2>/dev/null || true
   fi
 }
+# A file that did not fit into the temporary folder must never replace a real one.
+no_room() {
+  restore
+  echo "WRM_CA_TEMP_FAILED: the previous files are back, WRM could not write to $TMP" >&2
+  exit 1
+}
 cat > "$TMP/pub.new" || { echo "WRM_CA_STDIN_FAILED" >&2; exit 1; }
 [ -s "$TMP/pub.new" ] || { echo "WRM_CA_EMPTY_KEYS" >&2; exit 1; }
 $SU mkdir -p "$(dirname "$PUB")" || { echo "WRM_CA_MKDIR_FAILED" >&2; exit 1; }
@@ -180,7 +188,7 @@ if ! $SU tee "$PUB" >/dev/null < "$TMP/pub.new"; then
   exit 1
 fi
 if [ "$MODE" = "dropin" ]; then
-  printf '# Managed by WRM SSH certificate authority\nTrustedUserCAKeys %%s\n' "$PUB" > "$TMP/inc.new"
+  printf '# Managed by WRM SSH certificate authority\nTrustedUserCAKeys %%s\n' "$PUB" > "$TMP/inc.new" || no_room
   if ! $SU tee "$INC" >/dev/null < "$TMP/inc.new"; then
     restore
     echo "WRM_CA_WRITE_FAILED: $INC" >&2
@@ -188,15 +196,16 @@ if [ "$MODE" = "dropin" ]; then
   fi
 else
   # At the top, before any Match block. A block of an earlier run, which was at the end, goes.
-  printf '# BEGIN WRM SSH CA\nTrustedUserCAKeys %%s\n# END WRM SSH CA\n' "$PUB" > "$TMP/cfg.new"
+  printf '# BEGIN WRM SSH CA\nTrustedUserCAKeys %%s\n# END WRM SSH CA\n' "$PUB" > "$TMP/cfg.new" || no_room
   grep -v -x -F -e '# BEGIN WRM SSH CA' -e "TrustedUserCAKeys $PUB" -e '# END WRM SSH CA' "$TMP/cfg" >> "$TMP/cfg.new"
+  [ $? -le 1 ] || no_room # 1: no line is left
   if ! $SU tee "$CFG" >/dev/null < "$TMP/cfg.new"; then
     restore
     echo "WRM_CA_WRITE_FAILED: $CFG" >&2
     exit 1
   fi
 fi
-if ! out=$(run_sshd -t 2>&1) || ! out=$(run_sshd -T 2>&1); then
+if ! out=$(run_sshd -t 2>&1) || ! out=$(sshd_settings); then
   restore
   echo "WRM_CA_SSHD_TEST_FAILED: $out" >&2
   exit 1

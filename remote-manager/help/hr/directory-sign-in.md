@@ -28,6 +28,6 @@ Ako pružatelj ne može slati taj claim, za njega uključite **Prihvati potvrdu 
 **Dodaj imenik:** vrsta (Active Directory ili drugi LDAP), `ldaps://` server (ili `ldap://` sa StartTLS-om), servisni račun koji smije čitati korisnike i grupe, baza korisnika i grupa te pravila od grupa do uloga. *Testiraj* prijavljuje korisnika po vašem izboru.
 
 ## SCIM
-Entra ID ili Okta mogu automatski stvarati, mijenjati i onemogućavati WRM račune: **SCIM → Dodaj klijenta za provisioning**, odaberite pružatelja kod kojeg se ti ljudi prijavljuju, pa adresu i token dajte imeniku. Prva prijava kod tog pružatelja povezuje račun.
+Entra ID ili Okta mogu automatski stvarati, mijenjati i onemogućavati WRM račune: **SCIM → Dodaj klijenta za provisioning**, odaberite pružatelja kod kojeg se ti ljudi prijavljuju, pa adresu i token dajte imeniku. Prva prijava kod tog pružatelja povezuje račun; kod drugoga je WRM odbija umjesto da napravi drugi račun. Kad prijeđete na drugog pružatelja, odaberite ga ovdje.
 
 Korisnici iz imenika se ne mogu prijaviti lokalnom lozinkom osim ako to dopustite; break-glass administrator uvijek može.

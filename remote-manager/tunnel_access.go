@@ -92,8 +92,11 @@ func (jr *jitRound) allowsForward(userID int, d tunnelDef) (int, error) {
 }
 
 // requireTunnel is jitRequire for a tunnel: for the connection it runs over and for the server
-// it leads to.
+// it leads to. With break-glass for one of the two it returns no grant: the grant for the other
+// alone would not keep the tunnel (liveAccess.withBreakGlass).
 func requireTunnel(w http.ResponseWriter, r *http.Request, userID int, c Connection, d tunnelDef) (int, bool) {
+	_, err := jitAllows(userID, c.ID, "tunnel")
+	broken := err != nil // jitRequire lets it through only with break-glass
 	grantID, ok := jitRequire(w, r, userID, c.ID, "tunnel")
 	if !ok {
 		return 0, false
@@ -103,12 +106,15 @@ func requireTunnel(w http.ResponseWriter, r *http.Request, userID int, c Connect
 		if target > 0 {
 			jitRecordUse(r, userID, target, c.ID, "tunnel")
 		}
+		if broken {
+			return 0, true
+		}
 		return cmp.Or(grantID, target), true
 	}
 	if jitMayBreakGlass(userID, err) {
 		over := jitConnMeta{ID: c.ID, Name: c.Name + " (" + d.describe() + ")"}
 		if err = jitBreakGlass(r, userID, over, "tunnel"); err == nil {
-			return grantID, true
+			return 0, true
 		}
 	}
 	jitWriteError(w, err)
