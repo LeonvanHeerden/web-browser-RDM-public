@@ -36,6 +36,28 @@ func TestV1458AIFilesWithSecrets(t *testing.T) {
 	}
 }
 
+// A search through a whole folder does not print those files either; settings of the system stay
+// searchable.
+func TestV1458AIFilesWithSecretsInSearches(t *testing.T) {
+	newTestServer(t)
+	for _, c := range []string{
+		"grep -rn --include=*.conf '' ~", "grep -rn --include=*.conf '' /home", "grep -rn --include=*.conf '' /", "cd /root && grep -rn --include=*.conf '' .",
+		"grep -rn --include=*.tfvars '' /srv", "grep -rn --include=*.conf '' /etc ~", "grep -rn --include=*.conf '' /etc/../root",
+	} {
+		if classifyReadOnly(c).ReadOnly {
+			t.Errorf("read-only: %s", c)
+		}
+	}
+	for _, c := range []string{
+		"grep -rn --include=*.conf listen /etc", "cd /etc && grep -rn --include=*.conf listen .", "grep -rn --include=*.conf listen /usr/local/etc",
+		"grep -rn --include=*.conf --exclude=rclone.conf listen /home/demo", "grep -rn --include=*.log error /srv",
+	} {
+		if v := classifyReadOnly(c); !v.ReadOnly {
+			t.Errorf("not read-only: %s (%s)", c, v.Reason)
+		}
+	}
+}
+
 // C:name is a file of the folder that is open on C:, not a drive with a strange name.
 func TestV1458AIWindowsDriveRelativeNames(t *testing.T) {
 	newTestServer(t)
