@@ -3291,6 +3291,7 @@ remote-manager/
   diag_dump_test.go unit tests (freeze diagnostics written and pruned)
   v14118_themes_test.go  shared themes (value checks, ids, limits) and the appearance lock in /api/auth/me
   v1454_ai_test.go             read-only commands: allowed options per command, files that may hold secrets, usual administration commands that stay read-only
+  v1454_review_ai_ps_test.go   PowerShell: what runs in read-only mode, typographic quotes, shortened parameters, files with secrets
   v1454_ai_git_test.go         git counts as read-only only when the repository's configuration names no program
   v1454_ai_chains_test.go      an assistant's chain test: protected files, new addresses, redacted values
   v1454_ai_block_test.go       repeated blocked commands turn AI off for one user, three users for everybody; kept approvals and rate limits of others

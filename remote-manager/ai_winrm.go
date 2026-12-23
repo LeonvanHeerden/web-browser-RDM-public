@@ -155,9 +155,6 @@ func (s *aiSession) gatherWindows(ctx context.Context) (string, error) {
 	return out, err
 }
 
-// psQuote quotes a value as a PowerShell single-quoted string.
-func psQuote(v string) string { return "'" + strings.ReplaceAll(v, "'", "''") + "'" }
-
 var (
 	reWinLog     = regexp.MustCompile(`^[A-Za-z0-9 /_.()-]{1,160}$`)
 	reWinName    = regexp.MustCompile(`^[A-Za-z0-9 _.$@*?()-]{1,160}$`)
@@ -168,25 +165,64 @@ var (
 
 // aiWinReadDeny are Windows files the assistant does not read without the user's approval:
 // registry hives with password hashes, the AD database, answer files and key stores.
-var aiWinReadDeny = []struct {
-	re  *regexp.Regexp
-	why string
-}{
-	{regexp.MustCompile(`(?i)\\system32\\config\\(sam|security|system)(\.|$)`), "registry hive with password hashes"},
+var aiWinReadDeny = []winReadRule{
+	{regexp.MustCompile(`(?i)\\(system32\\config|config\\regback|repair)\\(sam|security|system)(\.|$)`), "registry hive with password hashes"},
 	{regexp.MustCompile(`(?i)\\ntds\.dit$|\\ntds\\`), "Active Directory database"},
 	{regexp.MustCompile(`(?i)(unattend|autounattend|sysprep)\.(xml|inf)$|\\panther\\`), "Windows setup answer file (may hold passwords)"},
 	{regexp.MustCompile(`(?i)\.(pfx|p12|pem|key|kdbx|ppk|rdg|vhdx?)$`), "key, certificate or password store"},
 	{regexp.MustCompile(`(?i)\\microsoft\\(protect|credentials|crypto)\\`), "Windows credential store"},
+	{regexp.MustCompile(`(?i)\\psreadline\\|consolehost_history\.txt$`), "PowerShell history (may hold passwords)"},
 	{regexp.MustCompile(`(?i)web\.config$|applicationhost\.config$`), "configuration with connection strings or passwords"},
 }
 
 func aiWinReadDenied(p string) string {
-	for _, r := range aiWinReadDeny {
+	if len(p) < 2 || p[1] != ':' && p[0] != '\\' {
+		p = `\` + p // a relative name
+	}
+	if strings.HasSuffix(strings.ToLower(p), ".pub") {
+		return ""
+	}
+	for _, r := range aiWinReadRules() {
 		if r.re.MatchString(p) {
 			return r.why
 		}
 	}
 	return ""
+}
+
+type winReadRule struct {
+	re  *regexp.Regexp
+	why string
+}
+
+var aiWinSharedDeny = func() []winReadRule {
+	var out []winReadRule
+	for _, r := range aiReadDenyDefaults {
+		// id_rsa and .aws/credentials are secrets on Windows too; /etc/shadow is not there
+		if r.Base || strings.HasPrefix(r.Pattern, "**/") {
+			out = append(out, winReadRule{winGlob(r.Pattern, r.Base), r.Why})
+		}
+	}
+	return out
+}()
+
+// aiWinReadRules are the built-in rules and the administrator's patterns (ai_read_deny_paths).
+func aiWinReadRules() []winReadRule {
+	rules := append(append([]winReadRule{}, aiWinReadDeny...), aiWinSharedDeny...)
+	for _, r := range aiReadRules()[len(aiReadDenyDefaults):] {
+		rules = append(rules, winReadRule{winGlob(r.Pattern, r.Base && !strings.Contains(r.Pattern, `\`)), r.Why})
+	}
+	return rules
+}
+
+// winGlob turns a pattern of the read rules into a regular expression for Windows paths.
+func winGlob(pattern string, base bool) *regexp.Regexp {
+	x := regexp.QuoteMeta(strings.ReplaceAll(strings.TrimPrefix(pattern, "**/"), "/", `\`))
+	x = strings.NewReplacer(`\*`, `.*`, `\?`, `.`).Replace(x)
+	if base || strings.HasPrefix(pattern, "**/") {
+		return regexp.MustCompile(`(?i)\\` + x + `$`)
+	}
+	return regexp.MustCompile(`(?i)^` + x + `$`)
 }
 
 // aiWinPath checks an absolute local Windows path (C:\…).
@@ -224,7 +260,7 @@ var reWinShortName = regexp.MustCompile(`~[0-9]`)
 // assistant may read: listings and searches leave out the files of aiWinReadDeny.
 func psWinReadDenyFilter() string {
 	var res []string
-	for _, r := range aiWinReadDeny {
+	for _, r := range aiWinReadRules() {
 		res = append(res, psQuote(strings.TrimPrefix(r.re.String(), "(?i)")))
 	}
 	return "$f = $_.FullName; -not (@(" + strings.Join(res, ", ") + ") | Where-Object { $f -match $_ })"
@@ -483,7 +519,7 @@ var aiWinTools = []aiToolSpec{
 			"lines": intProp("File: how many last lines or matches, 1-5000, default 200"), "limit": intProp("Folder: maximum entries or matches, 1-3000, default 300")}, "path")}},
 	{Kind: "read", Win: true, Def: aiToolDef{Name: "win_security_check", Description: "Windows servers (WinRM): a read-only security and vulnerability review: OS build and patch level, installed updates, pending restart, local administrators and accounts, password policy, firewall profiles, listening ports, SMB (SMBv1, signing), Remote Desktop NLA, SCHANNEL TLS/SSL protocols, NTLM level, WDigest, antivirus and stopped automatic services. With updates=true it also asks Windows Update which updates are missing (can take several minutes). Compare the build and the missing updates with current Microsoft security advisories.",
 		Schema: obj(map[string]interface{}{"updates": map[string]interface{}{"type": "boolean", "description": "Also search for missing updates with the Windows Update agent (slow)"}})}},
-	{Kind: "command", Win: true, Def: aiToolDef{Name: "run_powershell", Description: "Windows servers (WinRM): run a PowerShell script (at most 8000 characters) as the connection's Windows user. Read-only scripts (a pipeline of Get-*, Test-*, Select-Object, Where-Object, Sort-Object, Format-* … without variables, script blocks or other commands) run directly; anything else needs the user's approval (or the session's automatic-mode allow list) and is refused in read-only mode. Destructive cmdlets (formatting or clearing disks, clearing event logs, deleting shadow copies …) are always refused. Non-interactive only: no prompts, no Read-Host, use -Confirm:$false where a cmdlet would ask.",
+	{Kind: "command", Win: true, Def: aiToolDef{Name: "run_powershell", Description: "Windows servers (WinRM): run a PowerShell script (at most 8000 characters) as the connection's Windows user. Read-only scripts run directly: a pipeline of well-known reading commands (Get-Service, Get-Process, Get-ChildItem, Get-WinEvent, Get-CimInstance, Select-Object, Where-Object Name -eq value, ipconfig /all, netstat -ano, sc.exe query …) with ordinary parameters, on one line, without variables, script blocks, other computers or typographic quotes; anything else needs the user's approval (or the session's automatic-mode allow list) and is refused in read-only mode. Destructive cmdlets (formatting or clearing disks, clearing event logs, deleting shadow copies …) are always refused. Non-interactive only: no prompts, no Read-Host, use -Confirm:$false where a cmdlet would ask.",
 		Schema: obj(map[string]interface{}{"script": strProp("The PowerShell script"), "reason": strProp("Why you run it (shown to the user)")}, "script")}},
 }
 
@@ -504,110 +540,6 @@ func (s *aiSession) aiWinMismatch(spec aiToolSpec) string {
 }
 
 // ─── PowerShell policy ───────────────────────────────
-
-// psReadOnlyCmdlets are cmdlets (and aliases) that only read. Any other command makes a
-// script a change.
-var psReadOnlyVerbs = []string{"get-", "test-", "measure-", "select-", "where-", "sort-", "format-", "group-", "compare-", "convertto-", "resolve-", "find-", "search-"}
-
-var psReadOnlyNames = map[string]bool{"out-string": true, "out-null": true, "write-output": true, "hostname": true, "whoami": true, "ipconfig": true,
-	"systeminfo": true, "dir": true, "ls": true, "gci": true, "gc": true, "cat": true, "type": true, "gsv": true, "gps": true, "ps": true, "where": true, "select": true,
-	"sort": true, "ft": true, "fl": true, "fw": true, "measure": true, "group": true, "?": true, "gwmi": true, "gcim": true, "netstat": true, "route": true, "tasklist": true,
-	"nslookup": true, "ping": true, "tracert": true, "pathping": true, "query": true, "quser": true, "qwinsta": true, "driverquery": true, "getmac": true, "arp": true,
-	"gpresult": true}
-
-// psExtraReadOnly keeps some native commands read-only only with certain arguments.
-var psExtraReadOnly = map[string]*regexp.Regexp{
-	"sc":       regexp.MustCompile(`^(?i)(query|queryex|qc|qdescription|qfailure|qtriggerinfo|qprivs|qsidtype|enumdepend|getdisplayname|getkeyname)$`),
-	"wevtutil": regexp.MustCompile(`^(?i)(el|enum-logs|gl|get-log|gli|get-loginfo|qe|query-events|ep|enum-publishers|gp|get-publisher)$`),
-	"net":      regexp.MustCompile(`^(?i)(statistics|view|accounts|config|share|session|use|user|localgroup|group|start)$`),
-	"w32tm":    regexp.MustCompile(`^(?i)/(query|stripchart|monitor|tz)$`),
-}
-
-// psUnsafe characters make a script more than a plain pipeline of commands.
-const psUnsafe = "$;&{}()[]`<>@#\r\n"
-
-// psClassify says whether a script only reads: a pipeline of read-only cmdlets with plain
-// arguments. Variables, script blocks, sub-expressions, redirections, calls and anything
-// WRM cannot see through make it a change, so it asks.
-func psClassify(script string) roVerdict {
-	s := strings.TrimSpace(script)
-	if s == "" {
-		return roVerdict{Reason: "empty"}
-	}
-	// quoted arguments may hold the unsafe characters; double quotes expand variables
-	stripped, ok := psStripQuotes(s)
-	if !ok {
-		return roVerdict{Reason: "it cannot be parsed (unbalanced quotes or an expanding double-quoted string)"}
-	}
-	if strings.ContainsAny(stripped, psUnsafe) {
-		return roVerdict{Reason: "it uses variables, script blocks, sub-expressions, redirections or several statements"}
-	}
-	for _, stage := range strings.Split(stripped, "|") {
-		words := strings.Fields(stage)
-		if len(words) == 0 {
-			return roVerdict{Reason: "it has an empty pipeline stage"}
-		}
-		name := strings.ToLower(strings.TrimSuffix(words[0], ".exe"))
-		if strings.ContainsAny(name, `\/:.`) {
-			return roVerdict{Reason: words[0] + " is a path or a module-qualified command"}
-		}
-		if re := psExtraReadOnly[name]; re != nil {
-			if len(words) > 1 && re.MatchString(words[1]) && !(name == "net" && strings.EqualFold(words[1], "user") && len(words) > 3) && !(name == "net" && oneOf(strings.ToLower(words[1]), "start", "use", "share", "localgroup", "group") && len(words) > 2) {
-				continue
-			}
-			return roVerdict{Reason: words[0] + " " + strings.Join(words[1:min(len(words), 2)], " ") + " can change the system"}
-		}
-		if psReadOnlyNames[name] {
-			continue
-		}
-		ro := false
-		for _, v := range psReadOnlyVerbs {
-			if strings.HasPrefix(name, v) {
-				ro = true
-			}
-		}
-		if !ro {
-			return roVerdict{Reason: words[0] + " can change the system"}
-		}
-		for _, w := range words[1:] {
-			if lw := strings.ToLower(w); strings.HasPrefix(lw, "-computername") || strings.HasPrefix(lw, "-credential") || strings.HasPrefix(lw, "-session") {
-				return roVerdict{Reason: "it reaches other computers (" + w + ")"}
-			}
-		}
-	}
-	return roVerdict{ReadOnly: true}
-}
-
-// psStripQuotes removes single-quoted strings, and double-quoted ones without $ or `.
-func psStripQuotes(s string) (string, bool) {
-	var b strings.Builder
-	for i := 0; i < len(s); i++ {
-		ch := s[i]
-		if ch != '\'' && ch != '"' {
-			b.WriteByte(ch)
-			continue
-		}
-		j := i + 1
-		for ; j < len(s); j++ {
-			if s[j] == ch {
-				if j+1 < len(s) && s[j+1] == ch { // doubled quote inside the string
-					j++
-					continue
-				}
-				break
-			}
-			if ch == '"' && (s[j] == '$' || s[j] == '`') {
-				return "", false
-			}
-		}
-		if j >= len(s) {
-			return "", false
-		}
-		b.WriteString("Q")
-		i = j
-	}
-	return b.String(), true
-}
 
 type psBlock struct {
 	re    *regexp.Regexp
@@ -638,7 +570,12 @@ func psDestructive(script string) *psBlock {
 
 // aiEvaluatePS decides a run_powershell call (see aiEvaluate for the shell).
 func aiEvaluatePS(mode string, auto *aiAutoLimits, cmd string, now time.Time) aiDecision {
-	if b := psDestructive(cmd); b != nil {
+	plain := psPlain(cmd)
+	b := psDestructive(cmd)
+	if b == nil {
+		b = psDestructive(plain)
+	}
+	if b != nil {
 		if b.power && getSetting("ai_allow_power") == "ask" && mode != aiModeReadOnly {
 			return aiDecision{Action: aiApprove, Rule: "power", Reason: "power command (" + b.why + "): always needs an approval"}
 		}
@@ -646,11 +583,13 @@ func aiEvaluatePS(mode string, auto *aiAutoLimits, cmd string, now time.Time) ai
 	}
 	// PowerShell goes through the same central destructive guard as POSIX commands so
 	// encoded scripts, loops, recovery deletion and user-data wipes cannot slip through.
-	if b := aiDestructive(cmd); b != nil {
-		if b.Power && getSetting("ai_allow_power") == "ask" && mode != aiModeReadOnly {
-			return aiDecision{Action: aiApprove, Rule: "power", Reason: "power command (" + b.Why + "): always needs an approval"}
+	for _, text := range []string{cmd, plain} {
+		if b := aiDestructive(text); b != nil {
+			if b.Power && getSetting("ai_allow_power") == "ask" && mode != aiModeReadOnly {
+				return aiDecision{Action: aiApprove, Rule: "power", Reason: "power command (" + b.Why + "): always needs an approval"}
+			}
+			return aiDecision{Action: aiDeny, Rule: b.Rule, Reason: "blocked: " + b.Why}
 		}
-		return aiDecision{Action: aiDeny, Rule: b.Rule, Reason: "blocked: " + b.Why}
 	}
 	v := psClassify(cmd)
 	if v.ReadOnly {
@@ -670,21 +609,20 @@ func aiEvaluatePS(mode string, auto *aiAutoLimits, cmd string, now time.Time) ai
 		if ok, why := auto.active(now); !ok {
 			return aiDecision{Action: aiApprove, Rule: "auto_limit", Reason: why}
 		}
+		if f, why := psSecretNamed(cmd); f != "" {
+			return aiDecision{Action: aiApprove, Rule: "auto_outside", Reason: f + " is a sensitive file (" + why + ")"}
+		}
 		if allowsAll(auto.Allow) {
 			return aiDecision{Action: aiAllow, Rule: "auto", Auto: true, Reason: "allowed: the session allows every command (*)"}
 		}
 		// an allow-list pattern only covers a plain pipeline, stage by stage
-		stripped, ok := psStripQuotes(cmd)
-		if !ok || strings.ContainsAny(stripped, psUnsafe) {
-			return aiDecision{Action: aiApprove, Rule: "auto_outside", Reason: "the script cannot be checked against the allow list (" + v.Reason + ")"}
+		stages, why := psJudge(cmd)
+		if why != "" {
+			return aiDecision{Action: aiApprove, Rule: "auto_outside", Reason: "the script cannot be checked against the allow list (" + why + ")"}
 		}
-		for _, stage := range strings.Split(trimmed, "|") {
-			st := strings.TrimSpace(stage)
-			if psClassify(st).ReadOnly {
-				continue
-			}
-			if matchAny(auto.Allow, st, false) == "" {
-				return aiDecision{Action: aiApprove, Rule: "auto_outside", Reason: strconv.Quote(truncateStr(st, 80)) + " is not in the session's allow list"}
+		for _, st := range stages {
+			if st.Why != "" && matchAny(auto.Allow, strings.Join(strings.Fields(st.Text), " "), false) == "" {
+				return aiDecision{Action: aiApprove, Rule: "auto_outside", Reason: strconv.Quote(truncateStr(st.Text, 80)) + " is not in the session's allow list"}
 			}
 		}
 		return aiDecision{Action: aiAllow, Rule: "auto", Auto: true, Reason: "allowed by the session's allow list"}

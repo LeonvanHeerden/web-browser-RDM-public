@@ -30,9 +30,9 @@ Na serveru WinRM mora biti uključen (`Enable-PSRemoting -Force` u administrator
 ## Odobrenja, ista kao na SSH-u
 Način rada sesije, odobrenja i revizija potpuno su isti kao kod SSH asistenta:
 - Gornji alati samo čitaju i rade odmah.
-- **run_powershell** radi odmah samo kad je skripta običan niz cmdleta koji čitaju (Get-*, Test-*, Select-Object, Where-Object, Format-* …) bez varijabli, blokova skripte i drugih naredbi. Sve ostalo ti pokaže točnu skriptu i izvrši se tek kad je **odobriš** (ili, u automatskom načinu, kad odgovara tvom popisu dopuštenog). U načinu samo za čitanje se odbija.
+- **run_powershell** radi odmah samo kad je skripta običan niz naredbi za čitanje koje WRM poznaje, s parametrima koje poznaje: na primjer Get-Service, Get-Process, Get-ChildItem, Get-Content nad logom, Get-WinEvent, Get-CimInstance, `ipconfig /all`, `netstat -ano`, `systeminfo`, `sc.exe query`. Varijable, blokovi skripte, nepoznati cmdleti ili parametri, tipografski navodnici i sve što imenuje drugo računalo (`-ComputerName`, `\\server\share`) ne računaju se kao čitanje. Sve ostalo ti pokaže točnu skriptu i izvrši se tek kad je **odobriš** (ili, u automatskom načinu, kad odgovara tvom popisu dopuštenog). U načinu samo za čitanje se odbija.
 - Destruktivne skripte uvijek se odbijaju: formatiranje ili brisanje diskova, brisanje dnevnika događaja, brisanje shadow kopija ili backupa, mijenjanje boot konfiguracije, brisanje korijena diska ili mape Windows, gašenje PowerShell remotinga. Restart i gašenje uvijek traže odobrenje.
-- Datoteke koje mogu sadržavati tajne (registry hiveovi, AD baza, datoteke odgovora instalacije, spremišta ključeva i certifikata, web.config) traže tvoje odobrenje, a vrijednosti nalik tajnama se maskiraju.
+- Datoteke koje mogu sadržavati tajne (registry hiveovi, AD baza, datoteke odgovora instalacije, spremišta ključeva i certifikata, web.config, `.env`, povijest PowerShella i vlastiti uzorci administratora) traže tvoje odobrenje, i u `run_powershell`, a vrijednosti nalik tajnama se maskiraju.
 
 ## HTTPS na Windows serveru
 U administratorskom PowerShellu na serveru (s certifikatom za ime servera u `Cert:\LocalMachine\My`, od tvog CA ili samopotpisanim):

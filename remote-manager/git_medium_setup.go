@@ -345,7 +345,7 @@ func mediumEnsureDocker(ctx context.Context, step func(string)) error {
 				p := filepath.Join(base, "Docker Desktop.exe")
 				if mediumFileExists(p) {
 					pctx, stop := context.WithTimeout(ctx, 60*time.Second)
-					cmd := childCommand(pctx, "powershell.exe", "-NoProfile", "-NonInteractive", "-Command", "Start-Process -FilePath '"+strings.ReplaceAll(p, "'", "''")+"'")
+					cmd := childCommand(pctx, "powershell.exe", "-NoProfile", "-NonInteractive", "-Command", "Start-Process -FilePath "+psQuote(p))
 					_ = cmd.Run()
 					stop()
 					break

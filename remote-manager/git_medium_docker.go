@@ -524,7 +524,7 @@ func mediumInstallDesktop(ctx context.Context, step func(string)) error {
 	if err := mediumDownload(ctx, mediumDesktopBase+"/win/main/"+mediumDesktopArch()+"/Docker%20Desktop%20Installer.exe", p); err != nil {
 		return err
 	}
-	quoted := "'" + strings.ReplaceAll(p, "'", "''") + "'"
+	quoted := psQuote(p)
 	step("docker_verify")
 	verify := "$ErrorActionPreference='Stop'; $s=Get-AuthenticodeSignature -LiteralPath " + quoted + "; $s.Status; $s.SignerCertificate.Subject; if($s.Status -ne 'Valid' -or $s.SignerCertificate.Subject -notmatch '(^|,\\s*)O=Docker Inc\\.?(,|$)'){throw 'Docker installer signature rejected'}"
 	if err := mediumCommand(ctx, dir, "powershell.exe", "-NoProfile", "-NonInteractive", "-Command", verify); err != nil {
