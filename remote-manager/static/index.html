@@ -1600,6 +1600,18 @@ details.help summary { cursor: pointer; color: var(--accent); font-weight: 600; 
 .desk-bar { display: flex; gap: 4px; align-items: center; padding: 4px 6px; border-bottom: 1px solid var(--border); background: var(--bg2); flex: none; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
 .desk-bar > * { flex: none; }
 .desk-bar button { padding: 3px 8px; font-size: 11px; }
+.desk-bar .desk-sws, .desk-bar .desk-grp { display: inline-flex; align-items: center; gap: 4px; }
+.desk-bar .desk-grp { gap: 0; }
+.desk-bar .desk-grp > button:first-child { border-top-right-radius: 0; border-bottom-right-radius: 0; }
+.desk-bar .desk-sw { display: inline-flex; align-items: center; gap: 5px; align-self: stretch; border: 1px solid var(--border2); border-left: 0; border-radius: 0 5px 5px 0; background: transparent; color: var(--text3); cursor: pointer; }
+.desk-bar .desk-sw::before { content: ""; width: 7px; height: 7px; border-radius: 50%; border: 1px solid currentColor; }
+.desk-bar .desk-sw.on { color: var(--text); }
+.desk-bar .desk-sw.on::before { background: var(--success, #2e9e5b); border-color: var(--success, #2e9e5b); }
+.desk-bar [aria-disabled="true"] { opacity: .5; cursor: not-allowed; }
+.desk-bar .desk-next { white-space: nowrap; }
+/* A narrow window keeps icons, dots (filled = on) and titles, so that every button still fits. */
+@container (max-width: 640px) { .desk-bar .desk-sw-t, .desk-bar .desk-t-file_transfer, .desk-bar .desk-t-fit { display: none; } }
+.desk-bar .desk-next[hidden] { display: none; }
 .desk-bar .desk-st { flex: 0 1 auto; min-width: 0; margin-left: auto; font-size: 11px; color: var(--text3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 45%; }
 .desk-view { flex: 1; min-height: 0; overflow: hidden; position: relative; display: flex; align-items: flex-start; justify-content: center; }
 .desk-view.scroll { overflow: auto; justify-content: flex-start; }
@@ -1620,6 +1632,7 @@ details.help summary { cursor: pointer; color: var(--accent); font-weight: 600; 
 #m-desk-box .winrm-warn.ok { color: var(--success, #2e9e5b); }
 #m-desk-box .desk-checks label { display: flex; align-items: center; gap: 6px; font-size: 12px; text-transform: none; letter-spacing: 0; font-weight: 500; color: var(--text2); cursor: pointer; }
 #m-desk-box .desk-checks input { width: auto; }
+#m-desk-box .desk-checks label.off { opacity: .55; cursor: not-allowed; }
 .rp-screen .guac-holder { display: flex; justify-content: center; align-items: flex-start; overflow: hidden; }
 
 /* v10.5: SSH key store & credentials vault */
@@ -7296,14 +7309,9 @@ Object.assign(LANGS.en, {
   po_terminal_links_off: 'Refuse links',
   po_terminal_links_confirm: 'Ask before opening',
   po_terminal_links_open: 'Open directly',
-  desktop_clipboard: 'Remote desktop clipboard',
-  desktop_clipboard_d: 'Allow clipboard copy/paste with remote desktops. Off by default; connections must also opt in individually.',
-  desktop_file_transfer: 'Remote desktop file transfer',
-  desktop_file_transfer_d: 'Allow browser <-> remote desktop file streams. Off by default; keep off unless the desktop server is trusted.',
   term_clipboard_blocked: 'The terminal program tried to set your clipboard (OSC 52); blocked by policy.',
   term_link_blocked: 'Only http and https links are allowed, and links are disabled by policy.',
   term_link_open_q: 'Open this link printed by the remote terminal?\n{url}',
-  desk_clipboard_blocked: 'Remote desktop clipboard is disabled by policy.',
 });
 Object.assign(LANGS.hr, {
   terminal_clipboard_write: 'Pisanje u međuspremnik iz terminala (OSC 52)',
@@ -7315,14 +7323,9 @@ Object.assign(LANGS.hr, {
   po_terminal_links_off: 'Odbij poveznice',
   po_terminal_links_confirm: 'Pitaj prije otvaranja',
   po_terminal_links_open: 'Otvori odmah',
-  desktop_clipboard: 'Međuspremnik udaljene radne površine',
-  desktop_clipboard_d: 'Dopusti kopiranje/lijepljenje međuspremnika s udaljenom radnom površinom. Isključeno standardno; veze moraju i pojedinačno pristati.',
-  desktop_file_transfer: 'Prijenos datoteka s udaljenom radnom površinom',
-  desktop_file_transfer_d: 'Dopusti tokove datoteka između preglednika i udaljene radne površine. Isključeno standardno; ostavi isključeno osim za pouzdane poslužitelje.',
   term_clipboard_blocked: 'Program u terminalu pokušao je postaviti međuspremnik (OSC 52); blokirano politikom.',
   term_link_blocked: 'Dopuštene su samo http i https poveznice, a poveznice su onemogućene politikom.',
   term_link_open_q: 'Otvori ovu poveznicu koju je ispisao udaljeni terminal?\n{url}',
-  desk_clipboard_blocked: 'Međuspremnik udaljene radne površine onemogućen je politikom.',
 });
 Object.assign(LANGS.en, {
   mr_tag: 'Tag', mr_folder: 'Folder', mr_connection: 'Connection ID', mr_host: 'Host', mr_value_ph: 'prod, Production, 12, *.example.com',
@@ -7538,6 +7541,44 @@ Object.assign(LANGS.hr, {
   share_listener_enable: 'Uključi share listener',
   share_listener_addr_hint: 'Adresa i port HTTPS share listenera (nakon spremanja ponovno pokreni WRM). Poslužuje samo poveznice dijeljenja, a sve ostalo vraća 404.',
   share_listener_restart: 'Adresa share listenera je spremljena. Ponovno pokreni WRM da se listener pokrene; poveznice dijeljenja koriste https:// s tom adresom.',
+});
+Object.assign(LANGS.en, {
+  p_desktop_clipboard: 'Remote desktop clipboard',
+  p_desktop_clipboard_d: 'Copy and paste between the browser and remote desktops (RDP, VNC, Telnet). Off on a new installation; an installation upgraded with connections keeps it on. Each connection also has its own switch, on unless somebody turns it off.',
+  p_desktop_file_transfer: 'Remote desktop file transfer',
+  p_desktop_file_transfer_d: 'RDP: a "WRM" drive and a PDF printer on the remote desktop, to send and receive files through the browser. Off by default, and each connection must also turn it on. Files stay in /tmp on the guacd machine until it is cleaned.',
+  slr_desktop_clipboard: 'Text cannot leave or reach remote desktops through the browser.',
+  slr_desktop_file_transfer: 'Files cannot leave or reach remote desktops through the browser.',
+  desk_files: 'File transfer',
+  desk_sw_on: 'On', desk_sw_off: 'Off',
+  desk_sw_next: 'On the next connect',
+  desk_sw_next_t: 'A change takes effect on the next connect.',
+  desk_sw_reconnect_t: 'Reconnect now to use the new setting',
+  desk_sw_turn_on: 'Off for this connection. Turn the switch on and reconnect.',
+  desk_sw_policy: 'Turned off by the administrator (Security policies → Remote desktop).',
+  desk_sw_owner: 'Only the owner of the connection can change this.',
+  desk_file_send: 'File',
+  desk_file_send_t: 'Send files to the "WRM" drive of the remote desktop. Files copied there to the Download folder and documents printed on "WRM PDF" arrive in your browser.',
+  desk_file_sent: 'sent to the "WRM" drive',
+});
+Object.assign(LANGS.hr, {
+  p_desktop_clipboard: 'Međuspremnik udaljene radne površine',
+  p_desktop_clipboard_d: 'Kopiranje i lijepljenje između preglednika i udaljenih radnih površina (RDP, VNC, Telnet). Na novoj instalaciji je isključeno; nadograđena instalacija koja ima veze zadržava ga uključenim. Svaka veza ima i svoj prekidač, uključen dok ga netko ne isključi.',
+  p_desktop_file_transfer: 'Prijenos datoteka s udaljenom radnom površinom',
+  p_desktop_file_transfer_d: 'RDP: disk "WRM" i PDF pisač na udaljenoj radnoj površini, za slanje i primanje datoteka kroz preglednik. Standardno je isključeno, a mora ga uključiti i svaka veza. Datoteke ostaju u /tmp na računalu s guacd-om dok se ne očisti.',
+  slr_desktop_clipboard: 'Tekst ne može kroz preglednik izaći s udaljene radne površine ni doći na nju.',
+  slr_desktop_file_transfer: 'Datoteke ne mogu kroz preglednik izaći s udaljene radne površine ni doći na nju.',
+  desk_files: 'Prijenos datoteka',
+  desk_sw_on: 'Uključeno', desk_sw_off: 'Isključeno',
+  desk_sw_next: 'Od sljedećeg spajanja',
+  desk_sw_next_t: 'Promjena vrijedi od sljedećeg spajanja.',
+  desk_sw_reconnect_t: 'Spoji se ponovno i primijeni novu postavku',
+  desk_sw_turn_on: 'Isključeno za ovu vezu. Uključite prekidač i spojite se ponovno.',
+  desk_sw_policy: 'Isključio je administrator (Sigurnosna pravila → Udaljena radna površina).',
+  desk_sw_owner: 'Ovo može promijeniti samo vlasnik veze.',
+  desk_file_send: 'Datoteka',
+  desk_file_send_t: 'Pošalji datoteke na disk "WRM" udaljene radne površine. Datoteke koje ondje kopirate u mapu Download i dokumenti ispisani na "WRM PDF" stižu u preglednik.',
+  desk_file_sent: 'poslano na disk "WRM"',
 });
 
 Object.assign(LANGS.en, {
@@ -8763,6 +8804,7 @@ async function loadData() {
     loadVault();
     refreshAIButtons();
     renderTabs();
+    winObjects.filter(w => w.mode === 'desk').forEach(renderDeskSwitches); // the dialog may have changed them
   } catch(e) { console.error('loadData', e); }
 }
 
@@ -14853,7 +14895,7 @@ const DESK_OPTION_FIELDS = {
     ['color_depth', 'select', 'desk_colors', [['', 'desk_auto'], ['8', '256'], ['16', 'High color (16 bit)'], ['24', 'True color (24 bit)'], ['32', 'True color (32 bit)']]],
     ['initial_program', 'text', 'desk_program', ''],
     ['ignore_cert', 'check', 'desk_ignore_cert', true], ['console', 'check', 'desk_console', false], ['audio', 'check', 'desk_audio', false],
-    ['clipboard', 'check', 'desk_clipboard', false], ['wallpaper', 'check', 'desk_wallpaper', false],
+    ['clipboard', 'check', 'desk_clipboard', true], ['file_transfer', 'check', 'desk_files', false], ['wallpaper', 'check', 'desk_wallpaper', false],
     ['gateway_host', 'text', 'desk_gw_host', 'rdgw.example.com'], ['gateway_port', 'text', 'desk_gw_port', '443'],
     ['gateway_user', 'text', 'desk_gw_user', ''], ['gateway_domain', 'text', 'desk_gw_domain', ''],
     ['winrm', 'select', 'desk_winrm', [['', 'desk_winrm_off'], ['https', 'desk_winrm_https'], ['http', 'desk_winrm_http']]], ['winrm_port', 'text', 'desk_winrm_port', '5985 / 5986'],
@@ -14863,12 +14905,13 @@ const DESK_OPTION_FIELDS = {
   VNC: [
     ['color_depth', 'select', 'desk_colors', [['', 'desk_auto'], ['8', '256'], ['16', 'High color (16 bit)'], ['24', 'True color (24 bit)'], ['32', 'True color (32 bit)']]],
     ['cursor', 'select', 'desk_cursor', [['local', 'desk_cursor_local'], ['remote', 'desk_cursor_remote']]],
-    ['read_only', 'check', 'desk_read_only', false], ['clipboard', 'check', 'desk_clipboard', false],
+    ['read_only', 'check', 'desk_read_only', false], ['clipboard', 'check', 'desk_clipboard', true],
   ],
   TELNET: [
     ['font_size', 'select', 'desk_font_size', [['10', '10'], ['11', '11'], ['12', '12'], ['13', '13'], ['14', '14'], ['16', '16'], ['18', '18'], ['20', '20']]],
     ['color_scheme', 'select', 'desk_color_scheme', [['', 'desk_auto'], ['gray-black', 'Gray on black'], ['green-black', 'Green on black'], ['white-black', 'White on black'], ['black-white', 'Black on white']]],
     ['username_regex', 'text', 'desk_user_regex', '[Ll]ogin:'], ['password_regex', 'text', 'desk_pass_regex', '[Pp]assword:'],
+    ['clipboard', 'check', 'desk_clipboard', true],
   ],
 };
 let deskOptsInit = {};
@@ -14882,10 +14925,14 @@ function renderDeskOptions(proto, values) {
     if (type === 'select') return `<div class="field"><label>${esc(lbl(label))}</label><select data-o="${k}">${extra.map(([val, l]) => `<option value="${esc(val)}" ${String(v[k] || '') === val ? 'selected' : ''}>${esc(lbl(l))}</option>`).join('')}</select></div>`;
     return `<div class="field"><label>${esc(lbl(label))}</label><input type="text" data-o="${k}" value="${esc(v[k] || '')}" placeholder="${esc(extra || '')}"></div>`;
   }).join('');
+  const blocked = [];
   const checks = fields.filter(f => f[1] === 'check').map(([k, , label, def]) => {
     const on = v[k] === undefined ? def : v[k] === 'true';
-    return `<label><input type="checkbox" data-o="${k}" data-def="${def}" ${on ? 'checked' : ''}> ${esc(lbl(label))}</label>`;
-  }).join('');
+    // Turned off by the administrator: the connection keeps its choice for later.
+    const off = !!(DESK_SWITCHES[k] && currentUser && currentUser.policy && !currentUser.policy[DESK_SWITCHES[k].policy]);
+    if (off) blocked.push(lbl(label));
+    return `<label class="${off ? 'off' : ''}" title="${esc(off ? t('desk_sw_policy') : '')}"><input type="checkbox" data-o="${k}" data-def="${def}" ${on ? 'checked' : ''} ${off ? 'disabled' : ''}> ${esc(lbl(label))}</label>`;
+  }).join('') + (blocked.length ? `<div class="muted-text desk-sw-note">🔒 ${esc(blocked.join(', '))}: ${esc(t('desk_sw_policy'))}</div>` : '');
   box.innerHTML = `<div class="desk-grid">${inputs}</div><div class="desk-checks">${checks}</div>` + (proto === 'RDP' ? `<div class="winrm-sec" id="m-winrm-sec"><button type="button" class="btn-sec btn-sm" id="m-winrm-fetch" onclick="winrmFetchCert()">🔐 ${esc(t('desk_winrm_fetch'))}</button><div id="m-winrm-warn"></div></div><div class="muted-text">${esc(t('desk_gw_help'))}</div><div class="muted-text">✦ ${esc(t('desk_winrm_help'))}</div>` : '');
   if (proto === 'RDP') winrmSecInit();
 }
@@ -14971,10 +15018,11 @@ function deskHTML(id) {
   return `<div class="desk-wrap" id="dw-${id}" tabindex="0">
     <div class="desk-bar">
       <button class="btn-sec btn-sm" onclick="deskCAD(${id})" title="Ctrl+Alt+Del">Ctrl+Alt+Del</button>
-      <button class="btn-sec btn-sm" onclick="deskSendClipboard(${id})" title="${esc(t('desk_clip_send_t'))}">📋 ${esc(t('desk_clip_send'))}</button>
+      <span class="desk-sws" id="dsw-${id}"></span>
       <button class="btn-sec btn-sm" onclick="deskTypeText(${id})" title="${esc(t('desk_type_t'))}">⌨ ${esc(t('desk_type'))}</button>
-      <button class="btn-sec btn-sm" id="dfit-${id}" onclick="deskToggleFit(${id})" title="${esc(t('desk_fit_t'))}">⤢ ${esc(t('desk_fit'))}</button>
+      <button class="btn-sec btn-sm" id="dfit-${id}" onclick="deskToggleFit(${id})" title="${esc(t('desk_fit_t'))}">⤢ <span class="desk-t-fit">${esc(t('desk_fit'))}</span></button>
       <button class="btn-sec btn-sm" onclick="deskFullscreen(${id})" title="${esc(t('desk_full_t'))}">⛶</button>
+      <button class="btn-sm desk-next" id="dnext-${id}" onclick="deskReconnect(${id})" title="${esc(t('desk_sw_reconnect_t'))}" hidden>↻ ${esc(t('desk_sw_next'))}</button>
       <span class="desk-st" id="dst-${id}"></span>
     </div>
     <div class="desk-view" id="dv-${id}"></div>
@@ -14988,6 +15036,117 @@ function deskOverlay(wo, html) {
   if (!html) { ov.hidden = true; ov.innerHTML = ''; return; }
   ov.hidden = false;
   ov.innerHTML = html;
+}
+
+// ── connection sandbox: clipboard and file transfer ──
+// Both need the administrator's setting and the connection's own switch; the server
+// enforces the result. The switch shows the choice stored in the connection, and the server
+// says what the running session got (wrm-session): on, off or policy.
+const DESK_SWITCHES = {
+  clipboard: {policy: 'desktop_clipboard', def: true, label: 'desk_clipboard', icon: '📋', action: 'desk_clip_send', hint: 'desk_clip_send_t', run: 'deskSendClipboard'},
+  file_transfer: {policy: 'desktop_file_transfer', def: false, label: 'desk_files', icon: '📤', action: 'desk_file_send', hint: 'desk_file_send_t', run: 'deskSendFile'},
+};
+
+function deskLive(wo, key) { return !!(wo && wo.desk && wo.desk.sandbox && wo.desk.sandbox[key] === 'on'); }
+
+function deskSwitchState(wo, key) {
+  const sw = DESK_SWITCHES[key], c = winConn(wo);
+  const live = (wo.desk && wo.desk.sandbox && wo.desk.sandbox[key]) || '';
+  const policy = currentUser && currentUser.policy;
+  const allowed = live ? live !== 'policy' : !policy || !!policy[sw.policy];
+  const own = !!(c && currentUser && !wo.shareToken && !isCollabMode);
+  const v = c && c.options ? c.options[key] : undefined;
+  const chosen = own ? (v === undefined ? sw.def : v === 'true') : live === 'on';
+  return {on: allowed && chosen, live: live === 'on', locked: !allowed ? 'desk_sw_policy' : own ? '' : 'desk_sw_owner',
+    next: allowed && own && !!live && chosen !== (live === 'on')};
+}
+
+// guacd moves files only for RDP.
+function deskSwitchKeys(wo) { const c = winConn(wo); return c && c.protocol === 'RDP' ? ['clipboard', 'file_transfer'] : ['clipboard']; }
+
+function deskSwitchesHTML(wo) {
+  const id = Number(wo.id);
+  return deskSwitchKeys(wo).map(k => {
+    const sw = DESK_SWITCHES[k], s = deskSwitchState(wo, k), state = t(s.on ? 'desk_sw_on' : 'desk_sw_off');
+    return `<span class="desk-grp"><button class="btn-sec btn-sm" onclick="${sw.run}(${id})" ${s.live ? '' : 'aria-disabled="true"'} title="${esc(t(sw.hint))}">${sw.icon} <span class="desk-t-${k}">${esc(t(sw.action))}</span></button>` +
+      `<button type="button" class="desk-sw${s.on ? ' on' : ''}" data-sw="${k}" role="switch" aria-checked="${s.on}" ${s.locked ? 'aria-disabled="true"' : ''} aria-label="${esc(t(sw.label))}" ` +
+      `title="${esc(t(sw.label) + ': ' + state + '. ' + t(s.locked || 'desk_sw_next_t'))}" onclick="deskToggleSwitch(${id}, '${k}')">${s.locked ? '🔒' : ''}<span class="desk-sw-t">${esc(state)}</span></button></span>`;
+  }).join('');
+}
+
+function renderDeskSwitches(wo) {
+  const el = document.getElementById('dsw-' + wo.id), next = document.getElementById('dnext-' + wo.id);
+  if (el) el.innerHTML = deskSwitchesHTML(wo);
+  // A changed switch waits for the next connect: say so, with a button that reconnects.
+  if (next) next.hidden = !deskSwitchKeys(wo).some(k => deskSwitchState(wo, k).next);
+}
+
+async function deskToggleSwitch(id, key) {
+  const wo = winObjects.find(w => w.id === id), c = winConn(wo);
+  if (!wo || !c) return;
+  const s = deskSwitchState(wo, key);
+  if (s.locked) { showToast(t(DESK_SWITCHES[key].label) + ': ' + t(s.locked), 'warning', 5000); return; }
+  const r = await fetch('/api/connections/' + wo.connId + '/desktop-sandbox', {method: 'PUT', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({[key]: !s.on})});
+  if (!r.ok) { showToast(await apiError(r), 'error'); return; }
+  c.options = (await r.json()).options;
+  winObjects.filter(w => w.mode === 'desk' && w.connId === wo.connId).forEach(renderDeskSwitches);
+  const next = document.getElementById('dnext-' + id);
+  if (next && !next.hidden) next.scrollIntoView({block: 'nearest', inline: 'nearest'}); // a phone shows a part of the toolbar
+  showToast(t(DESK_SWITCHES[key].label) + ': ' + t(s.on ? 'desk_sw_off' : 'desk_sw_on') + '. ' + t('desk_sw_next_t'), 'info', 5000);
+}
+
+// deskNotLive explains why an action of the toolbar does nothing in this session.
+function deskNotLive(wo, key) {
+  const s = deskSwitchState(wo, key);
+  showToast(t(DESK_SWITCHES[key].label) + ': ' + t(s.locked || (s.on ? 'desk_sw_next_t' : 'desk_sw_turn_on')), 'warning', 5000);
+}
+
+// Files go through the "WRM" drive guacd adds to an RDP session. deskSendFile puts files on
+// it; files copied to its Download folder and printed documents arrive in client.onfile.
+function deskSendFile(id) {
+  const wo = winObjects.find(w => w.id === id);
+  if (!wo || !wo.desk) return;
+  if (!deskLive(wo, 'file_transfer')) { deskNotLive(wo, 'file_transfer'); return; }
+  const inp = document.createElement('input');
+  inp.type = 'file'; inp.multiple = true;
+  inp.onchange = async () => { for (const f of Array.from(inp.files)) await deskUpload(wo, f); };
+  inp.click();
+}
+
+function deskUpload(wo, file) {
+  const d = wo.desk;
+  if (!d || !d.connected) return Promise.resolve(false);
+  return new Promise(resolve => {
+    const st = d.client.createFileStream(file.type || 'application/octet-stream', file.name);
+    let off = 0;
+    const finish = err => {
+      st.onack = null;
+      st.sendEnd();
+      showToast((err ? '⚠ ' : '📤 ') + file.name + ': ' + (err || t('desk_file_sent')), err ? 'error' : 'success', err ? 7000 : 3000);
+      resolve(!err);
+    };
+    // guacd answers every part, and the next one waits for the answer.
+    st.onack = async status => {
+      if (status.isError()) { finish(status.message || t('failed')); return; }
+      if (off >= file.size) { finish(''); return; }
+      const part = new Uint8Array(await file.slice(off, off + 6048).arrayBuffer());
+      off += part.length;
+      st.sendBlob(bytesToB64(part));
+    };
+  });
+}
+
+function deskReceiveFile(stream, name) {
+  const reader = new Guacamole.BlobReader(stream, 'application/octet-stream');
+  reader.onprogress = () => stream.sendAck('OK', 0);
+  reader.onend = () => {
+    const a = document.createElement('a'), url = URL.createObjectURL(reader.getBlob());
+    a.href = url; a.download = String(name || 'file').split(/[\\/]/).pop();
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+    showToast('📥 ' + a.download, 'success', 4000);
+  };
+  stream.sendAck('OK', 0);
 }
 
 function deskStatus(wo, text) { const el = document.getElementById('dst-' + wo.id); if (el) el.textContent = text || ''; }
@@ -15013,9 +15172,15 @@ async function startDesktop(wo) {
   const tunnel = new Guacamole.WebSocketTunnel(`${wsProto()}//${location.host}/ws/desktop`);
   const client = new Guacamole.Client(tunnel);
   const desk = wo.desk = {client, tunnel, fit: wo.desk ? wo.desk.fit !== false : true, connected: false};
+  renderDeskSwitches(wo);
   const orig = tunnel.oninstruction;
   tunnel.oninstruction = (op, args) => {
-    if (op === 'wrm-session') { desk.sessionId = Number(args[0]); showRecBadge(wo, args[1] === 'true'); if (args[2]) desk.route = args[2]; return; }
+    if (op === 'wrm-session') {
+      desk.sessionId = Number(args[0]); showRecBadge(wo, args[1] === 'true'); if (args[2]) desk.route = args[2];
+      desk.sandbox = {clipboard: args[3], file_transfer: args[4]};
+      if (desk === wo.desk) renderDeskSwitches(wo);
+      return;
+    }
     if (orig) orig(op, args);
   };
   const display = client.getDisplay();
@@ -15055,14 +15220,14 @@ async function startDesktop(wo) {
     if (!desk.connected) client.onerror({code: 514, message: t('desk_closed_early')});
     else client.disconnect();
   };
-  const allowDeskClip = () => !!(currentUser && currentUser.policy && currentUser.policy.desktop_clipboard);
   client.onclipboard = (stream, mimetype) => {
     if (!/^text\//.test(mimetype)) return;
     const reader = new Guacamole.StringReader(stream);
     let data = '';
     reader.ontext = txt => { data += txt; };
-    reader.onend = () => { if (data) { desk.lastClip = data; if (allowDeskClip()) { addClip(data); deskCopyLocal(wo, data); } } };
+    reader.onend = () => { if (data) { desk.lastClip = data; if (deskLive(wo, 'clipboard')) { addClip(data); deskCopyLocal(wo, data); } } };
   };
+  client.onfile = (stream, mimetype, name) => deskReceiveFile(stream, name);
   client.onrequired = async params => {
     for (const name of params) {
       const val = await uiPrompt(t('desk_required').replace('{name}', name), '', {password: /pass/i.test(name), okText: t('ok')});
@@ -15143,7 +15308,7 @@ async function startDesktop(wo) {
 // them the 📋 Clipboard button still works.
 async function deskPushClipboard(wo) {
   const d = wo && wo.desk;
-  if (!d || !d.connected || !(currentUser && currentUser.policy && currentUser.policy.desktop_clipboard) || !navigator.clipboard || !navigator.clipboard.readText) return;
+  if (!d || !d.connected || !deskLive(wo, 'clipboard') || !navigator.clipboard || !navigator.clipboard.readText) return;
   let text = '';
   try { text = await Promise.race([navigator.clipboard.readText(), new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), 1500))]); } catch (_) { return; }
   if (!text || text === d.lastClip || d !== wo.desk) return;
@@ -15155,7 +15320,7 @@ async function deskPushClipboard(wo) {
 // deskCopyLocal puts text copied on the remote desktop into the local clipboard without
 // taking the keyboard focus away from the desktop.
 function deskCopyLocal(wo, text) {
-  if (!(currentUser && currentUser.policy && currentUser.policy.desktop_clipboard)) return;
+  if (!deskLive(wo, 'clipboard')) return;
   if (navigator.clipboard && navigator.clipboard.writeText) {
     navigator.clipboard.writeText(text).catch(() => {});
     return;
@@ -15204,7 +15369,7 @@ function deskCAD(id) { deskKeys(winObjects.find(w => w.id === id), [0xFFE3, 0xFF
 async function deskSendClipboard(id) {
   const wo = winObjects.find(w => w.id === id);
   if (!wo || !wo.desk) return;
-  if (!(currentUser && currentUser.policy && currentUser.policy.desktop_clipboard)) { showToast(t('desk_clipboard_blocked'), 'warning', 4000); return; }
+  if (!deskLive(wo, 'clipboard')) { deskNotLive(wo, 'clipboard'); return; }
   let text = '';
   try { text = await navigator.clipboard.readText(); } catch (_) {}
   text = await uiPrompt(t('desk_clip_send_t'), text, {okText: t('desk_clip_send')});

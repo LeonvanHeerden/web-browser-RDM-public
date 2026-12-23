@@ -144,8 +144,13 @@ func (g *guacReader) next() ([]byte, []string, error) {
 	}
 }
 
-// parseGuacMessage splits a WebSocket message from the browser into instructions.
+// parseGuacMessage splits a WebSocket message from the browser into instructions. Invalid
+// UTF-8 is refused: guacd may count its characters differently, and an instruction WRM does
+// not allow could then hide inside an element.
 func parseGuacMessage(msg []byte) ([][]string, [][]byte, error) {
+	if !utf8.Valid(msg) {
+		return nil, nil, errGuacSyntax
+	}
 	g := &guacReader{r: bufio.NewReader(bytes.NewReader(msg)), max: 4 << 20}
 	var all [][]string
 	var raws [][]byte
@@ -173,8 +178,8 @@ var guacClientOps = map[string]bool{
 // Input instructions (not allowed for read-only viewers).
 var guacInputOps = map[string]bool{"key": true, "mouse": true, "touch": true, "clipboard": true, "file": true, "pipe": true, "put": true, "argv": true, "audio": true}
 
-// desktopClientOpAllowed applies the connection sandbox defaults to browser-to-guacd
-// instructions: clipboard and file streams need explicit administrator opt-in.
+// desktopClientOpAllowed is the administrator's half of the connection sandbox: clipboard
+// and file streams need the setting. desktopSandbox adds the connection's own switches.
 func desktopClientOpAllowed(op string) bool {
 	if !guacClientOps[op] {
 		return false
@@ -206,7 +211,7 @@ var desktopOptionSpec = map[string]map[string][]string{
 		"layout": {"en-us-qwerty", "en-gb-qwerty", "de-de-qwertz", "de-ch-qwertz", "fr-fr-azerty", "fr-ch-qwertz", "fr-be-azerty",
 			"it-it-qwerty", "es-es-qwerty", "es-latam-qwerty", "pt-br-qwerty", "pt-pt-qwerty", "sv-se-qwerty", "da-dk-qwerty",
 			"no-no-qwerty", "fi-fi-qwerty", "hu-hu-qwertz", "ja-jp-qwerty", "tr-tr-qwerty", "failsafe"},
-		"audio": {"true", "false"}, "clipboard": {"true", "false"}, "wallpaper": {"true", "false"}, "initial_program": nil,
+		"audio": {"true", "false"}, "clipboard": {"true", "false"}, "file_transfer": {"true", "false"}, "wallpaper": {"true", "false"}, "initial_program": nil,
 		"gateway_host": nil, "gateway_port": nil, "gateway_user": nil, "gateway_domain": nil,
 		// PowerShell remoting for the AI assistant and MCP (ai_winrm.go)
 		"winrm": {"off", "http", "https"}, "winrm_port": nil, "winrm_verify": {"true", "false"},
@@ -218,7 +223,7 @@ var desktopOptionSpec = map[string]map[string][]string{
 	},
 	"TELNET": {
 		"font_size": {"10", "11", "12", "13", "14", "16", "18", "20"}, "color_scheme": {"gray-black", "black-white", "green-black", "white-black"},
-		"username_regex": nil, "password_regex": nil,
+		"username_regex": nil, "password_regex": nil, "clipboard": {"true", "false"},
 	},
 }
 
@@ -271,12 +276,7 @@ func loadDesktopOptions(connID int) map[string]string {
 
 // guacParams builds the guacd connection parameters for c.
 func guacParams(c Connection, opts map[string]string, host string, port int, tz string) map[string]string {
-	on := func(k string, def bool) bool {
-		if v, ok := opts[k]; ok {
-			return v == "true"
-		}
-		return def
-	}
+	on := func(k string, def bool) bool { return desktopOption(opts, k, def) }
 	tf := func(b bool) string {
 		if b {
 			return "true"
@@ -284,7 +284,12 @@ func guacParams(c Connection, opts map[string]string, host string, port int, tz 
 		return ""
 	}
 	p := map[string]string{"hostname": host, "port": strconv.Itoa(port), "username": c.Username, "password": c.Password}
-	clipboard := settingBool("desktop_clipboard") && on("clipboard", false)
+	// guacd's SFTP is a second login to an SSH server: without WRM's host key check, with the
+	// desktop's own password by default, and the desktop fails when it fails. It stays off
+	// whatever the switches say; files of SSH servers have the file manager.
+	p["enable-sftp"] = ""
+	sandbox := newDesktopSandbox(c.Protocol, opts)
+	clipboard, files := sandbox.clipboardOn(), sandbox.filesOn()
 	switch strings.ToUpper(c.Protocol) {
 	case "RDP":
 		p["domain"] = opts["domain"]
@@ -312,6 +317,16 @@ func guacParams(c Connection, opts map[string]string, host string, port int, tz 
 		if opts["gateway_host"] != "" { // the RD Gateway uses the same password
 			p["gateway-password"] = c.Password
 		}
+		p["enable-drive"] = tf(files)
+		p["enable-printing"] = tf(files)
+		if files {
+			// The drive is a new folder on guacd's machine for this session only. guacd must
+			// never get an empty drive-path: it would share its whole file system.
+			p["drive-name"] = "WRM"
+			p["drive-path"] = "/tmp/wrm-drive-" + randomToken(12)
+			p["create-drive-path"] = "true"
+			p["printer-name"] = "WRM PDF"
+		}
 	case "VNC":
 		p["color-depth"] = opts["color_depth"]
 		p["read-only"] = tf(on("read_only", false))
@@ -324,6 +339,8 @@ func guacParams(c Connection, opts map[string]string, host string, port int, tz 
 		p["autoretry"] = "2"
 		p["clipboard-encoding"] = "UTF-8"
 	case "TELNET":
+		p["disable-copy"] = tf(!clipboard)
+		p["disable-paste"] = tf(!clipboard)
 		p["font-size"] = firstNonEmpty(opts["font_size"], "12")
 		p["color-scheme"] = opts["color_scheme"]
 		p["terminal-type"] = "xterm-256color"
@@ -630,7 +647,12 @@ func desktopWSHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	defer gconn.Close()
 	gr := newGuacReader(gconn)
-	params := guacParams(c, loadDesktopOptions(c.ID), host, port, tz)
+	opts := loadDesktopOptions(c.ID)
+	params := guacParams(c, opts, host, port, tz)
+	sandbox := newDesktopSandbox(c.Protocol, opts)
+	sandbox.maxUpload = int64(settingInt("max_upload_mb")) << 20
+	sandbox.onFile = func(f *desktopFile) { logDesktopFile(r, acc, c, f) }
+	defer sandbox.closeAll()
 	if _, _, err := guacHandshake(gconn, gr, c.Protocol, params, width, height, dpi, tz); err != nil {
 		ta.failed(err.Error())
 		fail(err.Error(), 512)
@@ -666,8 +688,10 @@ func desktopWSHandler(w http.ResponseWriter, r *http.Request) {
 	if send(guacEncode("", ta.UID)) != nil {
 		return
 	}
-	// WRM's own instruction (ignored by guacamole-common-js, read by the WRM page): session info.
-	send(guacEncode("wrm-session", strconv.FormatInt(ta.ID, 10), strconv.FormatBool(recorded), route))
+	// WRM's own instruction (ignored by guacamole-common-js, read by the WRM page): session
+	// info and what the sandbox allows in this session.
+	send(guacEncode("wrm-session", strconv.FormatInt(ta.ID, 10), strconv.FormatBool(recorded), route,
+		sandbox.state("clipboard"), sandbox.state("file_transfer")))
 
 	done := make(chan struct{})
 	var doneOnce sync.Once
@@ -721,7 +745,17 @@ func desktopWSHandler(w http.ResponseWriter, r *http.Request) {
 				el = []string{"error", el[1] + " (target " + addr + desktopRouteNote(route) + ")", el[2]}
 				raw = guacEncode(el[0], el[1:]...)
 			}
-			ta.desktopOutput(raw)
+			v := sandbox.check(fromGuacd, el)
+			if v.reply != nil {
+				gconn.Write(v.reply)
+			}
+			if !v.pass {
+				raw = nil
+			} else if v.data {
+				ta.BytesOu.Add(int64(len(raw)))
+			} else {
+				ta.desktopOutput(raw)
+			}
 			if el[0] == "sync" {
 				firstFrame.Store(true)
 			}
@@ -731,7 +765,7 @@ func desktopWSHandler(w http.ResponseWriter, r *http.Request) {
 				endStatus.Store("failed")
 			}
 			batch.Write(raw)
-			if batch.Len() >= 16*1024 || gr.r.Buffered() == 0 {
+			if batch.Len() > 0 && (batch.Len() >= 16*1024 || gr.r.Buffered() == 0) {
 				if send(batch.Bytes()) != nil {
 					return
 				}
@@ -766,7 +800,14 @@ func desktopWSHandler(w http.ResponseWriter, r *http.Request) {
 					if len(el) > 1 && el[1] == "ping" {
 						send(raws[i])
 					}
-				case desktopClientOpAllowed(el[0]):
+				case guacClientOps[el[0]]:
+					v := sandbox.check(fromBrowser, el)
+					if v.reply != nil {
+						send(v.reply)
+					}
+					if !v.pass {
+						continue
+					}
 					if guacInputOps[el[0]] {
 						ta.BytesIn.Add(int64(len(raws[i])))
 					}

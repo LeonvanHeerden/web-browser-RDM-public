@@ -172,7 +172,7 @@ Internal web applications can be wrapped as **WRM addons** (app proxy). WRM then
 ![Audit log with integrity verification](images/organisations/audit-siem.jpg)
 
 **Secure defaults**
-- WRM listens on `127.0.0.1` by default. The desktop clipboard, desktop file transfer, the AI assistant and AI connections (MCP) are off until an administrator turns them on.
+- WRM listens on `127.0.0.1` by default. In a new installation the desktop clipboard, desktop file transfer, the AI assistant and AI connections (MCP) are off until an administrator turns them on.
 - **Security levels** (Home, Business, Enterprise) set minimums: for example, Business and Enterprise require 2FA for everyone, step-up for dangerous actions, HTTPS from non-loopback addresses and verified WinRM TLS, turn on the audit log and session recording, and refuse unsigned self-updates.
 - A **security posture report** grades the installation against its level and gives the fix for every finding.
 

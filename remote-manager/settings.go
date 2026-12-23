@@ -136,8 +136,9 @@ var settingSpecs = []settingSpec{
 	{Key: "broadcast_enabled", Default: "1", Kind: "bool", Alias: "BROADCAST_ENABLED"},
 	// Remote desktop (RDP / VNC / Telnet through guacd)
 	{Key: "desktop_enabled", Default: "1", Kind: "bool", Alias: "REMOTE_DESKTOP_ENABLED"},
-	{Key: "desktop_clipboard", Default: "0", Kind: "bool"},     // explicit opt-in per connection still required
-	{Key: "desktop_file_transfer", Default: "0", Kind: "bool"}, // browser <-> desktop file streams
+	// Each connection has its own switch as well (desktop_sandbox.go).
+	{Key: "desktop_clipboard", Default: "0", Kind: "bool"},
+	{Key: "desktop_file_transfer", Default: "0", Kind: "bool"}, // RDP drive and printer, browser <-> desktop file streams
 	{Key: "guacd_address", Default: "127.0.0.1:4822", Kind: "string", Alias: "GUACD_ADDRESS"},
 	{Key: "guacd_auto", Default: "1", Kind: "bool"},
 	{Key: "desktop_tunnel_bind", Default: "127.0.0.1", Kind: "string"},

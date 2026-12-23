@@ -13,12 +13,16 @@
 
 Manage **SSH terminals, SFTP / FTP / FTPS files and RDP / VNC desktops**, Git service comparison and deployment, jump hosts, proxies, tunnels, BMC and serial consoles, keys and credentials, inventory imports, server-to-server transfers, notifications and collaboration with voice. AI tools can inspect logs and services, diagnose problems, run permitted commands and propose file changes with read-only, approval or limited automatic modes. WRM also provides sharing roles, 2FA, audit logs and session recordings. Run WRM as one self-hosted binary, a Docker container or a Linux AppImage.
 
-**Current version: v14.49.0** · [Download](https://github.com/vedranius/web-browser-RDM-public/releases/latest) · [Release notes](RELEASE_NOTES.md) · [Changelog](CHANGELOG.md) · [Wiki](https://github.com/vedranius/web-browser-RDM-public/wiki) · [Security](SECURITY.md) · [Architecture](ARCHITECTURE.md) · [For organisations](docs/WRM-FOR-ORGANISATIONS.md)
+**Current version: v14.50.0** · [Download](https://github.com/vedranius/web-browser-RDM-public/releases/latest) · [Release notes](RELEASE_NOTES.md) · [Changelog](CHANGELOG.md) · [Wiki](https://github.com/vedranius/web-browser-RDM-public/wiki) · [Security](SECURITY.md) · [Architecture](ARCHITECTURE.md) · [For organisations](docs/WRM-FOR-ORGANISATIONS.md)
 
 <p align="center">
   <a href="docs/video/wrm-pro-overview.mp4"><img src="docs/video/wrm-pro-overview.jpg" alt="WRM PRO overview video (1:45): terminals, files, monitoring, logs, chains, security, keys and themes" width="720"></a>
   <br><sub>▶ <a href="docs/video/wrm-pro-overview.mp4">Watch the 1:45 overview</a>, recorded in a simulated demo installation with invented servers and data. Music is original and generated for this video.</sub>
 </p>
+
+## What's new in v14.50.0
+
+**Clipboard and file transfer switches for remote desktops.** Every RDP, VNC and Telnet connection has its own **Clipboard** switch, in the connection dialog and in the desktop toolbar; it works together with the administrator's setting, and both must be on. Installations that already have connections and never stored a choice get the desktop clipboard back with this upgrade (it was turned off for everyone in v14.24.0), except on the Business and Enterprise levels; new installations start with it off. RDP connections can also turn on **File transfer**, a drive for files and a PDF printer, when the administrator allows it; transfers are logged with size and SHA-256. The server enforces both switches in both directions, for owners, team members and share guests. See [Upgrading](docs/UPGRADING.md).
 
 ## What's new in v14.49.0
 
@@ -35,10 +39,6 @@ Manage **SSH terminals, SFTP / FTP / FTPS files and RDP / VNC desktops**, Git se
 ## What's new in v14.46.0
 
 **Access model: personal installs and server access modes.** The first-run wizard now asks whether WRM runs on **your computer** (personal) or as a **server**. Personal keeps the main interface on localhost and can open an optional HTTPS-only **share listener** that serves only share links (all other paths answer 404, even with an administrator cookie); the share dialog shows its address and offers to turn it on. Servers choose how they are reached: **from any address**, only from an **address allowlist** (connections from other addresses are closed before TLS/HTTP; localhost stays reachable), or only through an **access proxy** (`WRM_TRUSTED_PROXIES`). With Cloudflare Access, setting `cf_access_team_domain` and `cf_access_aud` verifies the `Cf-Access-Jwt-Assertion` JWT on every request, and optional `cf_access_email_login` signs in only through explicitly verified linked OIDC identities. Business and Enterprise require allowlist or proxy for server installs.
-
-## What's new in v14.45.0
-
-**Private service data directory.** System services now keep the database, encryption key, environment file and logs in a directory only they can access: `%ProgramData%\WRM` on Windows, `/var/lib/wrm` on Linux/BSD and `/Library/Application Support/WRM` on macOS (override with `-data-dir DIR`). Running `-install-service` again moves an existing installation safely: consistent SQLite copy, key to `keys/wrm.key`, `ENCRYPTION_KEY_FILE` copied too, new environment file and a `MOVED-TO-<dir>.txt` note in the old folder; it refuses while WRM is still running. Windows uses a protected DACL (SYSTEM and Administrators only), Unix `0700`/`0600` owned by the service account. Insecure data is audited, shown as a critical posture item and refused at startup on Business and Enterprise. Windows `ENCRYPTION_KEY_DPAPI=1` protects the generated key file with DPAPI. See [Upgrading](docs/UPGRADING.md).
 
 ## 📜 License: free for personal use and as a work tool in companies
 
@@ -759,7 +759,8 @@ Windows servers (RDP), Linux desktops and KVM/IPMI consoles (VNC) and old networ
 
 - **Double-click** the connection (or right-click → *Open remote desktop*). The window shows the remote screen, scaled to fit; **⤢ Fit** switches to 1:1 with scroll bars, **⛶** to full screen. With RDP the remote desktop adapts its size to the window.
 - **Keyboard and mouse** go to the remote computer while the window has the focus (click it). **Ctrl+Alt+Del** has its own button.
-- **Clipboard:** when `desktop_clipboard` is on and the connection opts in (`clipboard=true`), text copied on the remote computer appears in WRM's clipboard panel and in your clipboard; **Clipboard** sends text to the remote clipboard. **Type** types text as keystrokes — for login screens, BIOS/iDRAC consoles and other places without a clipboard.
+- **Clipboard:** when the policy `desktop_clipboard` **and** the connection's **Clipboard** switch (dialog or desktop toolbar; on by default, applies on the next connect) are on, text copied on the remote computer appears in WRM's clipboard panel and in your clipboard; **Clipboard** sends text to the remote clipboard. **Type** types text as keystrokes — for login screens, BIOS/iDRAC consoles and other places without a clipboard.
+- **File transfer (RDP):** with the policy `desktop_file_transfer` and the connection's **File transfer** switch (off by default) on, the remote computer shows a drive for files and a PDF printer. Transfers are logged with size and SHA-256. The files stay in `/tmp/wrm-drive-*` on the guacd machine until you delete them.
 - **Sound** from RDP plays in the browser only when the connection opts in (`audio=true`); it is off by default.
 - If the server asks for credentials that are not stored (e.g. an empty password), WRM asks for them.
 - **↻** reconnects; the tab and the window show the connection state.
@@ -768,7 +769,7 @@ Windows servers (RDP), Linux desktops and KVM/IPMI consoles (VNC) and old networ
 
 **Audit and recording:** every desktop session appears in *Sessions & recordings* and the audit log (`desktop.open`, `desktop.close`, `desktop.error`). With session recording on, WRM records the screen stream (no passwords: they are sent to guacd during the handshake and never appear on screen) and **▶ Replay** plays it in the browser with play/pause and seek; *⬇ .guac* downloads it (playable with Guacamole's tools).
 
-**Security:** the browser never picks the target: WRM performs the handshake with the stored host, user, password and options, and afterwards forwards only display data and input instructions from an allow-list. Clipboard copy/paste needs `desktop_clipboard` on and the connection's `clipboard=true`; audio defaults off and needs the connection option; file streams need `desktop_file_transfer`. Access follows the same rules as terminals (owner; share members with the *Operator* role or higher). Policies: `desktop_enabled` (`REMOTE_DESKTOP_ENABLED`), `desktop_clipboard`, `desktop_file_transfer`, `guacd_address` (`GUACD_ADDRESS`, default `127.0.0.1:4822`), `guacd_auto` (Windows/macOS: start the local guacd container in Docker Desktop; default on), `desktop_tunnel_bind` (address of jump-host tunnels for guacd, default `127.0.0.1`). The managed guacd container and the compose service drop all capabilities, set `no-new-privileges` and limit processes.
+**Security:** the browser never picks the target: WRM performs the handshake with the stored host, user, password and options, and afterwards forwards only display data and input instructions from an allow-list. Clipboard and file transfer need the policy and the connection's own switch; the server tells guacd to leave out what is off and refuses such data in both directions. Audio defaults off and needs the connection option. Access follows the same rules as terminals (owner; share members with the *Operator* role or higher). Policies: `desktop_enabled` (`REMOTE_DESKTOP_ENABLED`), `desktop_clipboard`, `desktop_file_transfer`, `guacd_address` (`GUACD_ADDRESS`, default `127.0.0.1:4822`), `guacd_auto` (Windows/macOS: start the local guacd container in Docker Desktop; default on), `desktop_tunnel_bind` (address of jump-host tunnels for guacd, default `127.0.0.1`). The managed guacd container and the compose service drop all capabilities, set `no-new-privileges` and limit processes.
 
 ### Out-of-band management, consoles & serial ports
 
@@ -2197,8 +2198,8 @@ Medium runtime settings (introduced in v12.4.3b):
 | `addon_http` | `all` | who may use addons that reach web sites through WRM (`off`, `admins`, `all`); the sites still need an administrator's approval |
 | `workboard_ssh_metrics` | `1` | the Workboard's *Server load* addon may read CPU, RAM, load and disks over SSH (Linux) for servers without Monitoring |
 | `desktop_enabled` | `1` | RDP / VNC / Telnet in the browser. Also `REMOTE_DESKTOP_ENABLED` |
-| `desktop_clipboard` | `0` | allow remote desktop clipboard copy/paste; the connection must also set `clipboard=true` |
-| `desktop_file_transfer` | `0` | allow browser <-> remote desktop file streams (off by default) |
+| `desktop_clipboard` | `0` | allow the remote desktop clipboard; the connection's Clipboard switch (on by default) must be on too. An upgraded installation without a stored value gets `1` once |
+| `desktop_file_transfer` | `0` | allow files and PDF printing in RDP sessions; the connection's File transfer switch must be on too |
 | `guacd_address` | `127.0.0.1:4822` | host:port of guacd. Also `GUACD_ADDRESS` |
 | `bmc_enabled` | `1` | out-of-band management (BMC power, status, consoles). Also `BMC_ENABLED` |
 | `serial_ports` | `admins` | who may use serial ports of the WRM server: `off`, `admins`, `all` |
@@ -2896,6 +2897,7 @@ Connections also have `monitor` (live status on/off). The terminal WebSocket acc
 
 | Method | Endpoint | Description |
 |---|---|---|
+| PUT | `/api/connections/{id}/desktop-sandbox` | `{clipboard?, file_transfer?}`: the two sandbox switches of an RDP, VNC or Telnet connection (owner only, audited; the next session uses them) |
 | GET / PUT | `/api/connections/{id}/tunnels` | Tunnels of a connection / replace them: `[{id?, name, kind: "local"\|"remote"\|"dynamic", bind_host, bind_port, target_host, target_port, open_scheme, open_path, start_mode: "manual"\|"connect"\|"always"}]` |
 | GET | `/api/tunnels[?all=1]` | `{tunnels: [...], policy}` my tunnels with state (`running`, `state`, `listen`, `active`, `total`, `bytes_up`, `bytes_down`, `started_by`, …); administrators: `all=1` → every running tunnel |
 | POST | `/api/tunnels/{key}/start` · `…/stop` | Start (owner) / stop (owner or administrator) |
@@ -3215,7 +3217,9 @@ remote-manager/
   keys.go         SSH key store: generate/import, deploy/revoke (authorized_keys), who has access
   credentials.go  credentials vault: sharing, host lists, password rotation
   guac.go         remote desktop: guacd handshake, relay, recording (RDP / VNC / Telnet)
+  desktop_sandbox.go  clipboard and file transfer of remote desktops: effective switches, instruction filter, upgrade rule
   helpers.go      origin check, login rate limiting, shared helpers
+  v1450_desktop_sandbox_test.go  desktop clipboard and file transfer: upgrade rule, guacd parameters, refused streams, owner, member and guest sessions
   v1449_backup_test.go    protected backups: snapshot under writes, encryption round trip, tampered file and wrong identity, database in use, audit chain, Object Lock headers, delete probe, posture, schedule, report token
   v1449_ssh_ca_policy_test.go  WRM SSH CA: who gets a certificate for which server account, shared connections
   v1448_ssh_ca_test.go    WRM SSH CA: certificate signing and parsing, in-process CertChecker (WRM_CA succeeds, expired/wrong principal/retired CA fail, trusted overlap works), key IDs for people and AI, serial allocation and audit, private key never in API/logs, jump hosts with WRM_CA, install helper (files written, sshd -t failure restores), settings/migration, step-up/permissions and posture

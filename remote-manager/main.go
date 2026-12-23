@@ -39,7 +39,7 @@ import (
 var staticFiles embed.FS
 
 // AppVersion can be overridden at build time with -ldflags "-X main.AppVersion=..."
-var AppVersion = "v14.49.0"
+var AppVersion = "v14.50.0"
 
 const sessionCookieName = "wrm_session"
 
@@ -667,6 +667,7 @@ func serve(stop <-chan struct{}) int {
 	migrateSessionTokens()
 	ensureAdminExists()
 	initSetupCode(resolveDBPath())
+	auditDesktopClipboardUpgrade()
 	applySecurityLevelAtStart(initialSecurityLevel)
 	enforceServiceDataPermissions()
 	mdMigrateDefaultEngine()
@@ -1777,6 +1778,8 @@ func initDB() {
 	// v14.48.0: WRM SSH certificate authority keys and revocations (additive)
 	initSSHCASchema()
 
+	migrateDesktopClipboard()
+
 	var nC, nF, nS int
 	db.QueryRow("SELECT COUNT(*) FROM connections").Scan(&nC)
 	db.QueryRow("SELECT COUNT(*) FROM folders").Scan(&nF)
@@ -2211,6 +2214,7 @@ func apiConnectionsHandler(w http.ResponseWriter, r *http.Request) {
 		}
 		statusMon.poke()
 		auditLogRef(r, userID, usernameOf(userID), "connection.created", c.Name, map[string]string{"host": c.Host, "protocol": c.Protocol, "auth": c.AuthMethod, "route": jumpPath(plain)}, auditRef{ConnID: plain.ID})
+		auditDesktopSandbox(r, userID, c.Name, plain.ID, c.Protocol, nil, c.Options)
 		w.WriteHeader(http.StatusCreated)
 		if saved, err := loadConnectionRaw(plain.ID); err == nil {
 			jsonOK(w, saved.view())
@@ -2226,6 +2230,7 @@ func apiConnectionsHandler(w http.ResponseWriter, r *http.Request) {
 // /api/connections/{id}/duplicate  POST
 // /api/connections/{id}/secret     POST (owner, re-authentication; connsecret.go)
 // /api/connections/{id}/name-from-hostname  POST
+// /api/connections/{id}/desktop-sandbox  PUT (owner; desktop_sandbox.go)
 // deleteConnectionRows removes the per-connection rows that are not covered by a
 // foreign key. The connection row itself is deleted by the caller after the owner check.
 func deleteConnectionRows(connID int) {
@@ -2372,11 +2377,13 @@ func apiConnectionByIDHandler(w http.ResponseWriter, r *http.Request) {
 			db.Exec(`UPDATE connections SET monitor=? WHERE id=?`, boolInt(*c.Monitor), id)
 		}
 		if c.Options != nil {
-			oldPin := loadDesktopOptions(id)["winrm_pin"]
+			oldOpts := loadDesktopOptions(id)
+			oldPin := oldOpts["winrm_pin"]
 			db.Exec(`UPDATE connections SET options=? WHERE id=?`, string(jsonMarshal(c.Options)), id)
 			if newPin := c.Options["winrm_pin"]; newPin != oldPin {
 				auditWinrmPin(r, userID, c.Name, id, oldPin, newPin)
 			}
+			auditDesktopSandbox(r, userID, c.Name, id, c.Protocol, oldOpts, c.Options)
 		}
 		if c.Tags != nil {
 			db.Exec(`UPDATE connections SET tags=? WHERE id=?`, tagsString(c.Tags), id)
@@ -2440,6 +2447,8 @@ func apiConnectionByIDHandler(w http.ResponseWriter, r *http.Request) {
 		authorizedKeysHandler(w, r, userID, id)
 	case action == "bmc":
 		bmcHandler(w, r, userID, cur)
+	case action == "desktop-sandbox":
+		desktopSandboxHandler(w, r, userID, cur)
 	case action == "winrm-cert":
 		winrmCertHandler(w, r, userID, id)
 	case action == "secret":
