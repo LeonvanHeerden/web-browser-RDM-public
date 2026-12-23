@@ -223,15 +223,16 @@ func mdBuildProject(uid int, match mdSourceMatch, proj *mdProject, commit string
 }
 
 // mdBuildEnv is the WRM process environment without the secrets WRM itself needs
-// (encryption key, key store login, database path, WRM_* service settings). Proxy, locale and toolchain
+// (encryption key, key store login, database path and address, WRM_* service settings). Proxy, locale and toolchain
 // variables a normal shell build expects stay.
 func mdBuildEnv() []string {
 	return inheritEnv(func(k string) bool {
 		switch k {
-		case "ENCRYPTION_KEY", "ENCRYPTION_KEY_FILE", "ENCRYPTION_KEY_DPAPI", "DB_PATH", "DB_URL", "DB_PASSWORD_FILE", "PGPASSWORD", "PGPASSFILE", "HTTPS_CERT_FILE", "HTTPS_KEY_FILE":
+		case "ENCRYPTION_KEY", "ENCRYPTION_KEY_FILE", "ENCRYPTION_KEY_DPAPI", "DB_PATH", "DB_URL", "DB_PASSWORD_FILE", "HTTPS_CERT_FILE", "HTTPS_KEY_FILE":
 			return false
 		}
-		return !strings.HasPrefix(k, "WRM_") && !keystoreSecretEnv(k)
+		// PG…: where WRM's database is, with which account, and files that hold its password or key
+		return !strings.HasPrefix(k, "WRM_") && !strings.HasPrefix(k, "PG") && !keystoreSecretEnv(k)
 	})
 }
 

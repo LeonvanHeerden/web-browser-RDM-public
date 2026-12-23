@@ -2254,11 +2254,12 @@ func cleanupAITranscripts() {
 	if settingBool("ai_keep_saved_sessions") {
 		keep = " AND saved = 0"
 	}
-	res, err := db.Exec(`DELETE FROM ai_messages WHERE session_id IN (SELECT id FROM ai_sessions WHERE status != 'active' AND started_at < ?`+keep+`)`, cut)
+	ctx := pgLong(context.Background())
+	res, err := db.ExecContext(ctx, `DELETE FROM ai_messages WHERE session_id IN (SELECT id FROM ai_sessions WHERE status != 'active' AND started_at < ?`+keep+`)`, cut)
 	if err == nil {
 		if n, _ := res.RowsAffected(); n > 0 {
 			log.Printf("AI transcripts: removed %d entries older than %d days", n, days)
 		}
 	}
-	db.Exec(`DELETE FROM ai_sessions WHERE status != 'active' AND started_at < ?`+keep, cut)
+	db.ExecContext(ctx, `DELETE FROM ai_sessions WHERE status != 'active' AND started_at < ?`+keep, cut)
 }

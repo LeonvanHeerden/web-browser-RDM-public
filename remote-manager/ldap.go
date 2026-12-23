@@ -1154,7 +1154,7 @@ func ldapIdentityList(userID int) []map[string]interface{} {
 		args = append(args, userID)
 	}
 	out := []map[string]interface{}{}
-	rows, err := db.Query(q+` ORDER BY u.username`, args...)
+	rows, err := db.Query(q+` ORDER BY COALESCE(u.username,'')`, args...)
 	if err != nil {
 		return out
 	}

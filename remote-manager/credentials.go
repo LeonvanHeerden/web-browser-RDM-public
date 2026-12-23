@@ -915,7 +915,7 @@ func apiCredentialsHandler(w http.ResponseWriter, r *http.Request) {
 			q += ` AND c.user_id=?`
 			args = append(args, userID)
 		}
-		rows, err := db.Query(q+` ORDER BY u.username, c.name`, args...)
+		rows, err := db.Query(q+` ORDER BY COALESCE(u.username,''), c.name`, args...)
 		if err != nil {
 			jsonError(w, err.Error(), 500)
 			return
