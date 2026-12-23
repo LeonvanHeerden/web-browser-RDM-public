@@ -836,6 +836,9 @@ func rotateEncryptionKeyCLI(out io.Writer) error {
 	if databaseURL() != "" {
 		fmt.Fprintf(out, "NOTE: PostgreSQL keeps the values that were encrypted with the previous key in its files until VACUUM ran, in its write-ahead log and in backups.\n")
 	}
+	if os.Getenv(clusterNodeEnv) != "" {
+		fmt.Fprintf(out, "NOTE: every WRM node needs the new key: copy it to the other nodes (ENCRYPTION_KEY_FILE, or the wrapped key file of the key store) before you start them.\n")
+	}
 	fmt.Fprintf(out, "Start WRM again, then make a new backup of the database and, apart from it, of the key.\n")
 	return nil
 }

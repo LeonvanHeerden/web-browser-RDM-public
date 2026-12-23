@@ -911,6 +911,7 @@ func serve(stop <-chan struct{}) int {
 	<-shutdownDone
 	finishPendingWrites(5 * time.Second)
 	leaveNodes()
+	endNodesHeartbeat()
 	db.Close()
 	if ok, target := restartRequested(); ok {
 		return finishRestart(target)

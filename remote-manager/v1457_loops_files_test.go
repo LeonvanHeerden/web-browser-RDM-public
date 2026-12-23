@@ -89,7 +89,7 @@ func TestV1457LoopsFilesUpload(t *testing.T) {
 		t.Errorf("the failure of one node counts for the storage: %+v", st)
 	}
 	// node-b is stopped: nobody has a failure to look at.
-	delete(f.c.nodes, "node-b")
+	loopStart(f.c, "node-b", nil)
 	if w, _ := st.shown(); w.FailSince != "" {
 		t.Errorf("a stopped node still fails: %+v", w)
 	}
@@ -165,11 +165,11 @@ func TestV1457LoopsFilesMove(t *testing.T) {
 	if err := start("down"); !errors.Is(err, errMoveDownNodes) {
 		t.Errorf("a move to the disk of one of two nodes: %v", err)
 	}
-	delete(f.c.nodes, "node-b")
+	loopStart(f.c, "node-b", nil)
 	if err := start("down"); err != nil {
 		t.Fatal(err)
 	}
-	f.c.nodes["node-b"] = clusterNode{Name: "node-b", Boot: "later"}
+	loopStart(f.c, "node-b", &clusterNode{Name: "node-b", Boot: "later"})
 	f.tick()
 	if m := f.state().Move; m.Status != "stopped" || m.Done != 0 {
 		t.Errorf("another node started during the move: %+v", m)

@@ -59,9 +59,7 @@ func TestV1457LoopsLockdownOfOneNode(t *testing.T) {
 	info := func(on string, age int64) {
 		n := c.nodes["node-2"]
 		n.Info, n.Age = `{"host":"b","lockdown":`+on+`}`, age
-		c.mu.Lock()
-		c.nodes["node-2"] = n
-		c.mu.Unlock()
+		loopStart(c, "node-2", &n)
 	}
 	info("false", 0)
 	if st, err := effectiveLockdown(); err != nil || st.On {
@@ -162,18 +160,22 @@ func TestV1457LoopsHeartbeatRow(t *testing.T) {
 	stop := make(chan struct{})
 	close(stop)
 	rows := func() string { return loopText(t, `SELECT COUNT(*) FROM server_heartbeat`) }
-	loopNode(t, "node-1", true, "node-2")
+	loopNode(t, "node-1", true, "node-2", "node-3")
+	polExec(t, `INSERT INTO cluster_nodes (name, stopped) VALUES ('node-1',1), ('node-2',0), ('node-3',1), ('crashed',0)`)
 	runServerHeartbeat(stop)
+	endNodesHeartbeat()
 	if rows() != "1" {
 		t.Error("the row went although another node runs: command line tools would think that WRM is stopped")
 	}
-	delete(cluster.nodes, "node-2")
-	runServerHeartbeat(stop)
+	// Both nodes stop at the same moment: this one still has the other in its list.
+	polExec(t, `UPDATE cluster_nodes SET stopped=1 WHERE name='node-2'`)
+	endNodesHeartbeat()
 	if rows() != "0" {
-		t.Error("the row of the last node stays")
+		t.Error("the row stays after the last node")
 	}
 	cluster = nil
 	runServerHeartbeat(stop)
+	endNodesHeartbeat()
 	if rows() != "0" {
 		t.Error("the row of a single server stays")
 	}
@@ -280,9 +282,7 @@ func TestV1457LoopsSelfUpdateRefused(t *testing.T) {
 	if code := e.admin.jsonDo("POST", "/api/admin/security/https-self-signed", map[string]string{}, nil); code != 409 {
 		t.Errorf("a certificate for one of several nodes: %d", code)
 	}
-	node.mu.Lock()
-	delete(node.nodes, "node-2")
-	node.mu.Unlock()
+	loopStart(node, "node-2", nil)
 	if otherNodesRun() || updateBlocked() != before {
 		t.Error("the last running node may update itself")
 	}
@@ -298,7 +298,7 @@ func TestV1457LoopsPosture(t *testing.T) {
 	info := func(node string, env map[string]string) {
 		n := c.nodes[node]
 		n.Info = string(jsonMarshal(map[string]interface{}{"env": env}))
-		c.nodes[node] = n
+		loopStart(c, node, &n)
 	}
 	t.Setenv("WRM_TURN_PUBLIC_IP", "192.0.2.10") // belongs to the machine
 	t.Setenv("WRM_REQUIRE_2FA", "all")

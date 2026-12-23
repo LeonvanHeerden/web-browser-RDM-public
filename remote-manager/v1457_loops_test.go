@@ -34,6 +34,15 @@ func loopNode(t *testing.T, name string, leader bool, others ...string) *cluster
 	return c
 }
 
+// loopStart changes what c knows about another node; nil: it is gone.
+func loopStart(c *clusterState, name string, n *clusterNode) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if delete(c.nodes, name); n != nil {
+		c.nodes[name] = *n
+	}
+}
+
 func loopHome(t *testing.T, user int, node string) {
 	t.Helper()
 	polExec(t, `INSERT INTO cluster_homes (user_id, node, since) VALUES (?,?,?) ON CONFLICT(user_id) DO UPDATE SET node=excluded.node`, user, node, nowRFC())
