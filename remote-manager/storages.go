@@ -172,6 +172,20 @@ func setStorageStatus(id int, err error) {
 	storageStatus.Unlock()
 }
 
+// keepStorageStatus forgets the storages that another node asks now.
+func keepStorageStatus(here map[int]bool) {
+	if !clusterOn() {
+		return
+	}
+	storageStatus.Lock()
+	defer storageStatus.Unlock()
+	for id := range storageStatus.m {
+		if !here[id] {
+			delete(storageStatus.m, id)
+		}
+	}
+}
+
 func storageStatusFor(id int) (bool, string, string) {
 	storageStatus.Lock()
 	defer storageStatus.Unlock()
@@ -184,7 +198,10 @@ func storageStatusFor(id int) (bool, string, string) {
 
 // refreshStorageStatus asks every storage for its bucket, so the list shows which one is
 // reachable before a user opens it.
-func refreshStorageStatus() {
+func refreshStorageStatus() { askStorages(false) }
+
+// askStorages asks the storages of the users at home here; missing: only what was not asked yet.
+func askStorages(missing bool) {
 	rows, err := db.Query(`SELECT id, user_id FROM storages`)
 	if err != nil {
 		return
@@ -198,9 +215,19 @@ func refreshStorageStatus() {
 		}
 	}
 	rows.Close()
-	for i, p := range all {
+	mine := keepHere(all, func(p pair) int { return p.userID })
+	here := map[int]bool{}
+	for _, p := range mine {
+		here[p.id] = true
+	}
+	keepStorageStatus(here)
+	for i, p := range mine {
 		if i >= 200 {
 			break
+		}
+		prevOK, _, prevAt := storageStatusFor(p.id)
+		if missing && prevAt != "" {
+			continue
 		}
 		s, err := loadStorage(p.id, p.userID)
 		if err != nil {
@@ -214,9 +241,15 @@ func refreshStorageStatus() {
 		ctx, cancel := context.WithTimeout(withStorageSource(context.Background(), "background"), 8*time.Second)
 		_, err = c.checkAccess(ctx, false)
 		cancel()
-		prevOK, _, prevAt := storageStatusFor(s.ID)
+		had := prevAt != ""
+		if was := keptState(keptStorage, s.ID); !had && was != "" { // asked by the last home of the user
+			had, prevOK = true, was == "up"
+		}
 		setStorageStatus(s.ID, err)
-		if event := storageStatusEvent(prevOK, prevAt != "", err); event != "" {
+		if now := map[bool]string{true: "up", false: "down"}[err == nil]; !had || prevOK != (err == nil) {
+			keepState(keptStorage, s.ID, now)
+		}
+		if event := storageStatusEvent(prevOK, had, err); event != "" {
 			notifyStorageEvent(s, event, err)
 		}
 	}
@@ -266,6 +299,8 @@ func storageStatusLoop() {
 		if every := storageCheckInterval(); every > 0 && settingBool("storages_enabled") && time.Since(last) >= every {
 			refreshStorageStatus()
 			last = time.Now()
+		} else if every > 0 && clusterOn() && settingBool("storages_enabled") {
+			askStorages(true) // a user may have come from another node
 		}
 		time.Sleep(time.Minute)
 	}

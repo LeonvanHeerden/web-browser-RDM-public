@@ -420,6 +420,9 @@ func pollMonitor(ctx context.Context, c Connection) (monitorSample, error) {
 	started := time.Now()
 	s := collectMonitor(ctx, c, cfg)
 	s.TookMS = time.Since(started).Milliseconds()
+	if !runsHere(c.UserID) {
+		return s, errMovedHome
+	}
 	old := latestMonitorSample(c.ID)
 	if cfg.Mode != "api" {
 		addMonitorNetworkRates(&s, old)
@@ -438,11 +441,12 @@ func runMonitoring() {
 		if err != nil {
 			continue
 		}
-		ids := []int{}
+		type profile struct{ conn, user int }
+		var all []profile
 		for rows.Next() {
-			var id, uid int
-			rows.Scan(&id, &uid)
-			ids = append(ids, id)
+			var p profile
+			rows.Scan(&p.conn, &p.user)
+			all = append(all, p)
 		}
 		rows.Close()
 		work := make(chan Connection)
@@ -461,7 +465,8 @@ func runMonitoring() {
 				}
 			}()
 		}
-		for _, id := range ids {
+		for _, p := range keepHere(all, func(p profile) int { return p.user }) {
+			id := p.conn
 			c, err := loadConnection(id)
 			if err != nil {
 				continue

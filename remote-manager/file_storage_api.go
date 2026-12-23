@@ -54,11 +54,10 @@ func apiAdminFileStorageHandler(w http.ResponseWriter, r *http.Request) {
 		}
 		err = confirmFileStorages(r, adminID)
 	case "POST retry":
-		clearFileProblems()
-		if _, err = updateFileState(func(st *fileStorageState) { st.NextTry = "" }); err == nil {
+		if _, err = updateFileState(func(st *fileStorageState) { st.everyWork(func(w *fileWork) { w.NextTry = "" }) }); err == nil {
 			_, err = db.Exec(`UPDATE file_objects SET next_at='' WHERE state=?`, fileDeleting)
 		}
-		fileStorageWake()
+		retryFileStorages()
 	case "POST move":
 		if !requireStepUp(w, r, "file_storage.move") {
 			return
@@ -124,8 +123,8 @@ func checkFileStorage(r *http.Request, adminID int) error {
 		return err
 	}
 	auditLog(r, adminID, "file_storage.checked", s.Name, det)
-	_, err = updateFileState(func(st *fileStorageState) { st.NextTry = "" })
-	fileStorageWake()
+	_, err = updateFileState(func(st *fileStorageState) { st.everyWork(func(w *fileWork) { w.NextTry = "" }) })
+	wakeFileStorages()
 	return err
 }
 
@@ -204,16 +203,27 @@ func saveFileStorage(w http.ResponseWriter, r *http.Request, adminID int) {
 		}
 	}
 	// The pin first and the mode last: at no moment may files go to an unconfirmed address.
+	var taken []int
+	if on {
+		if taken, err = takeOverFileObjects(target); err != nil {
+			logLine("file storage: %v", err)
+			jsonError(w, "Server error", 500)
+			return
+		}
+	}
 	if _, err := updateFileState(func(st *fileStorageState) {
 		if on {
-			pinFileStorage(st, target)
+			for _, old := range taken {
+				delete(st.Pins, old)
+			}
+			st.pin(target.ID, backupTargetPrint(target))
 			if st.EnabledAt == "" {
 				st.EnabledAt = nowRFC()
 			}
 		} else {
 			st.EnabledAt = ""
 		}
-		st.Failures, st.FailSince, st.NextTry, st.LastError, st.NotifiedAt = 0, "", "", "", ""
+		st.everyWork(func(w *fileWork) { *w = fileWork{LastOK: w.LastOK} })
 	}); err != nil {
 		jsonError(w, "Server error", 500)
 		return
@@ -231,27 +241,29 @@ func saveFileStorage(w http.ResponseWriter, r *http.Request, adminID int) {
 		det["endpoint"], det["bucket"] = target.Endpoint, target.Bucket
 	}
 	auditLog(r, adminID, "file_storage.config", target.Name, det)
-	clearFileProblems()
-	fileStorageWake()
+	retryFileStorages()
 	writeFileStorageView(w)
 }
 
-// pinFileStorage confirms the address of a storage. When files are recorded under another
-// storage entry with the same address (its owner left, and a new administrator entered it
-// again), they are taken over.
-func pinFileStorage(st *fileStorageState, s Storage) {
+// takeOverFileObjects: when files are recorded under another storage entry with the same address
+// (its owner left, and a new administrator entered it again), s takes them over. It returns the
+// entries that are not needed any more.
+func takeOverFileObjects(s Storage) (taken []int, err error) {
+	st, err := readFileState()
+	if err != nil {
+		return nil, err
+	}
 	fp := backupTargetPrint(s)
 	for old, print := range st.Pins {
 		if old == s.ID || print != fp {
 			continue
 		}
 		if _, err := db.Exec(`UPDATE file_objects SET storage_id=? WHERE storage_id=?`, s.ID, old); err != nil {
-			log.Printf("file storage: %v", err)
-			continue
+			return taken, err
 		}
-		delete(st.Pins, old)
+		taken = append(taken, old)
 	}
-	st.pin(s.ID, fp)
+	return taken, nil
 }
 
 // changedFileStorages lists the storages with files of WRM whose address is not the confirmed one.
@@ -277,13 +289,13 @@ func confirmFileStorages(r *http.Request, adminID int) error {
 	for _, s := range changed {
 		if _, err := updateFileState(func(st *fileStorageState) {
 			st.pin(s.ID, backupTargetPrint(s))
-			st.NextTry = ""
+			st.everyWork(func(w *fileWork) { w.NextTry = "" })
 		}); err != nil {
 			return err
 		}
 		auditLog(r, adminID, "file_storage.address_confirmed", s.Name, map[string]interface{}{"storage_id": s.ID, "endpoint": s.Endpoint, "bucket": s.Bucket, "prefix": s.Prefix})
 	}
-	fileStorageWake()
+	wakeFileStorages()
 	return nil
 }
 
@@ -300,6 +312,9 @@ func startFileMove(r *http.Request, adminID int) error {
 	}
 	if in.Direction == "down" && on {
 		return errors.New("first set new files to stay on the local disk, then move the existing ones back")
+	}
+	if in.Direction == "down" && otherNodesRun() {
+		return errMoveDownNodes
 	}
 	total := 0
 	if in.Direction == "up" {
@@ -323,20 +338,20 @@ func startFileMove(r *http.Request, adminID int) error {
 	} else if err := db.QueryRow(`SELECT COUNT(*) FROM file_objects WHERE state=?`, fileStored).Scan(&total); err != nil {
 		return err
 	}
-	busy := false
+	busy, by := false, usernameOf(adminID)
 	if _, err := updateFileState(func(st *fileStorageState) {
 		if busy = st.Move != nil && st.Move.Status == "running"; busy {
 			return
 		}
-		st.NextTry = ""
-		st.Move = &fileMoveRun{ID: newFileObjectID(), Direction: in.Direction, Status: "running", StartedAt: nowRFC(), UserID: adminID, By: usernameOf(adminID), Total: total}
+		st.everyWork(func(w *fileWork) { w.NextTry = "" })
+		st.Move = &fileMoveRun{ID: newFileObjectID(), Direction: in.Direction, Status: "running", StartedAt: nowRFC(), UserID: adminID, By: by, Total: total}
 	}); err != nil {
 		return err
 	}
 	if busy {
 		return errors.New("a move is already running")
 	}
-	fileStorageWake()
+	wakeFileStorages()
 	return nil
 }
 
@@ -457,12 +472,14 @@ func fileStorageView() (map[string]interface{}, error) {
 	for _, s := range edited {
 		changed = append(changed, map[string]interface{}{"id": s.ID, "name": s.Name, "endpoint": s.Endpoint, "bucket": s.Bucket, "prefix": s.Prefix})
 	}
+	work, node := st.shown()
+	files := filesEverywhere(st)
 	return map[string]interface{}{
-		"config": config, "storages": adminStorageChoices(), "folder": folder, "hands_off": fileStorageHandsOff(),
-		"problem": problem, "problem_code": code, "changed": changed, "counts": fileStorageCounts(st),
-		"state": map[string]interface{}{"failing_since": st.FailSince, "last_error": st.LastError, "next_try": st.NextTry, "last_ok": st.LastOK,
+		"config": config, "storages": adminStorageChoices(), "folder": folder, "hands_off": fileStorageHandsOff(), "nodes": otherNodesRun(),
+		"problem": problem, "problem_code": code, "changed": changed, "counts": fileStorageCounts(files),
+		"state": map[string]interface{}{"failing_since": work.FailSince, "last_error": work.LastError, "next_try": work.NextTry, "last_ok": work.LastOK, "node": node,
 			"checked_at": st.ProbeAt, "check_error": st.ProbeErr, "deletable": st.Deletable, "delete_error": st.DeleteErr, "versioned": st.Versioned},
-		"problems": listFileProblems(), "damaged": damagedFiles(), "move": st.Move,
+		"problems": files.Problems, "damaged": damagedFiles(), "move": st.Move,
 		"checks": fileStoragePosture(levelIndex(securityLevel()) > 0, time.Now()),
 	}, nil
 }
@@ -486,7 +503,7 @@ func adminStorageChoices() []map[string]interface{} {
 	return out
 }
 
-func fileStorageCounts(st fileStorageState) map[string]interface{} {
+func fileStorageCounts(files nodeFiles) map[string]interface{} {
 	one := func(q string, args ...interface{}) (n, bytes int64) {
 		if err := db.QueryRow(q, args...).Scan(&n, &bytes); err != nil {
 			log.Printf("file storage: %v", err)
@@ -501,8 +518,7 @@ func fileStorageCounts(st fileStorageState) map[string]interface{} {
 	n, bytes := one(`SELECT COUNT(*), COALESCE(SUM(size_bytes),0) FROM session_recordings r
 		WHERE NOT EXISTS (SELECT 1 FROM file_objects o WHERE o.kind=? AND o.ref=r.path AND o.state=?)`, fileKindRecording, fileStored)
 	out["local"] = map[string]int64{"recordings": n, "bytes": bytes}
-	waiting, waitingBytes, oldest := fileBacklog(st)
-	out["waiting"] = map[string]interface{}{"recordings": waiting, "bytes": waitingBytes, "oldest": oldest}
+	out["waiting"] = map[string]interface{}{"recordings": files.Waiting, "bytes": files.Bytes, "oldest": files.Oldest}
 	deleting, _ := one(`SELECT COUNT(*), 0 FROM file_objects WHERE state=?`, fileDeleting)
 	failed, _ := one(`SELECT COUNT(*), 0 FROM file_objects WHERE state=? AND attempts > 0`, fileDeleting)
 	lastErr := ""

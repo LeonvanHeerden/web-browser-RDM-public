@@ -786,18 +786,7 @@ func serve(stop <-chan struct{}) int {
 		log.Printf("WARNING: WRM_ALLOW_ANY_ORIGIN=1 disables the Origin check for API requests; WebSocket origin checks remain active. Remove it unless a proxy setup requires it.")
 	}
 
-	// Background maintenance: expired sign-in sessions every hour, audit retention daily.
-	go func() {
-		for i := 0; ; i++ {
-			cleanupAuthSessions()
-			authLinksCleanup()
-			if i%24 == 0 {
-				sweepDesktopDrives()
-				cleanupAuditLog()
-			}
-			time.Sleep(time.Hour)
-		}
-	}()
+	go maintenanceLoop()
 	goSafeLoop("OIDC revalidation", oidcRevalidateLoop)
 	goSafeLoop("LDAP sync", ldapSyncLoop)
 	goSafeLoop("lockdown watch", lockdownWatchLoop)
@@ -922,6 +911,7 @@ func serve(stop <-chan struct{}) int {
 	<-shutdownDone
 	finishPendingWrites(5 * time.Second)
 	leaveNodes()
+	endNodesHeartbeat()
 	db.Close()
 	if ok, target := restartRequested(); ok {
 		return finishRestart(target)
@@ -1756,6 +1746,7 @@ func createSchema() {
 		body TEXT NOT NULL DEFAULT '',
 		created_at TEXT NOT NULL DEFAULT '')`,
 		"id", "user_id", "channel_id", "address", "event", "title", "body", "created_at")
+	db.Exec(`ALTER TABLE notify_pending ADD COLUMN holder TEXT NOT NULL DEFAULT ''`) // v14.57.0: the node that is sending it
 	ensureTable("notify_state", `CREATE TABLE IF NOT EXISTS notify_state (
 		key TEXT PRIMARY KEY,
 		value TEXT NOT NULL DEFAULT '')`,

@@ -441,9 +441,26 @@ func followSettings() {
 	}
 }
 
-// followNodes keeps up with the other nodes even when their messages get lost.
+// settingsWake starts the next round of followNodes: a setting was changed at another node.
+var settingsWake = make(chan struct{}, 1)
+
+func wakeSettings() {
+	select {
+	case settingsWake <- struct{}{}:
+	default:
+	}
+}
+
+// followNodes keeps up with the other nodes, even when their messages get lost.
 func followNodes() {
-	for range time.Tick(30 * time.Second) {
+	t := time.NewTicker(30 * time.Second)
+	defer t.Stop()
+	for {
+		select {
+		case <-settingsWake:
+		case <-t.C:
+			followSetupCode()
+		}
 		followSettings()
 	}
 }
@@ -1022,7 +1039,7 @@ func settingsChanged(adminID int, changed map[string]string) {
 	}
 	for key := range changed {
 		if strings.HasPrefix(key, "ai_") {
-			hub.sendAll([]byte(`{"type":"ai_policy_changed"}`))
+			hub.sendAllHere([]byte(`{"type":"ai_policy_changed"}`))
 			break
 		}
 	}

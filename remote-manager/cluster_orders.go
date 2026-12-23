@@ -61,7 +61,7 @@ func init() {
 }
 
 func init() {
-	nodeMessages[msgSettings] = func(nodeMessage) { followSettings() }
+	nodeMessages[msgSettings] = func(nodeMessage) { wakeSettings() } // one round for many changes (followNodes)
 }
 
 func idList(set map[int]bool) []int {

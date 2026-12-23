@@ -282,7 +282,9 @@ func siemLoop() {
 			time.Sleep(500 * time.Millisecond) // gather what is written together
 		case <-t.C:
 		}
-		siemRunOnce()
+		if isLeader() {
+			siemRunOnce()
+		}
 	}
 }
 
@@ -297,7 +299,9 @@ func siemRunOnce() {
 		if wait {
 			continue
 		}
-		for i := 0; i < 20; i++ { // at most 20 batches per round per destination
+		// At most 20 batches per round per destination. When another node becomes the leader in the
+		// middle, the batch under way may arrive twice; an entry has the same id and hash then.
+		for i := 0; i < 20 && isLeader(); i++ {
 			n, err := siemDeliverBatch(d)
 			if err != nil {
 				siemBackoff.Lock()

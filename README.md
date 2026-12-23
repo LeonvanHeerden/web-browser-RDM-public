@@ -2154,7 +2154,7 @@ Medium runtime settings (introduced in v12.4.3b):
 | `WRM_TRUST_PROXY` | – | `1` = old mode that trusts those headers from **every** client. Prefer `WRM_TRUSTED_PROXIES`; without a list WRM warns, and Business/Enterprise level ignores the headers. |
 | `WRM_ALLOWED_ORIGINS` | – | Extra hostnames allowed as `Origin` (comma-separated), e.g. when a proxy rewrites the `Host` header |
 | `WRM_ALLOW_ANY_ORIGIN` | – | `1` disables the origin check (not recommended) |
-| `WRM_LOCKDOWN` | – | `1` forces a lockdown at start: only break-glass administrators can sign in, AI off, shares paused; it cannot be ended in the UI |
+| `WRM_LOCKDOWN` | – | `1` forces a lockdown at start: only break-glass administrators can sign in, AI off, shares paused; it cannot be ended in the UI. With several nodes it counts everywhere while one node has it |
 | `WRM_INITIAL_SECURITY_LEVEL` | – | `home` / `business` / `enterprise`: applied once at start while no security level was chosen (for installers); `WRM_SECURITY_LEVEL` forces and locks it |
 | `WRM_<POLICY>` | – | Forces a policy from the admin panel, e.g. `WRM_REGISTRATION=open`, `WRM_REQUIRE_2FA=all`, `WRM_TURN_PUBLIC_IP=203.0.113.10`, `WRM_TURN_ENABLED=0`, `WRM_HOST_KEY_POLICY=strict`. |
 
@@ -3231,6 +3231,7 @@ remote-manager/
   rotation_list.go  the list of every stored secret for the time after an incident, without values
   backup.go       protected backups: snapshot, age encryption, Object Lock upload, delete probe, schedule, posture (backup_api.go: admin API and restore reports; backup_restore.go: wrm -restore and -restore-test)
   file_storage.go  recordings and addon files in an S3 storage: list of all persisted files, table, upload with check, reading (file_storage_crypto.go: encryption; file_storage_worker.go: uploads, moves, retention, retries, posture; file_storage_addons.go: addons and drafts; file_storage_api.go: admin API)
+  cluster_loops.go  several nodes: where background work runs, how a round claims it (file_storage_nodes.go: the files on the disk of each node; cluster_posture.go: checks on the security page and in wrm doctor)
   siem.go         SIEM export: destinations, event format, syslog / file / Splunk / Elastic / Sentinel / HTTPS delivery, status, admin API
   alerts.go       security alert rules on the audit log
   lockdown.go     lockdown (UI, wrm -lockdown, WRM_LOCKDOWN) and Stop user
@@ -3336,6 +3337,9 @@ remote-manager/
   v1454_review_access_secrets_test.go  a proven host key before a saved password takes another route, confirmations counted per session, status checks through a proxy, directory confirmations without a sign-in time, vault passwords in installed files, failed deletions
   v1451_device_trust_test.go    device trust: posture states, authorization request for Entra and other providers, sign-in without the required context refused
   v1456_driver_test.go           PostgreSQL driver and start: large results and nested queries, a server that falls silent or resets, own old instance lock, a start during a backup, export that only reads, pooler modes, replica, long index texts
+  v1457_loops_test.go            background work of several nodes: one place for each loop, mail, notifications and sign-in checks once, status, quick connections and storages at the home of the user
+  v1457_loops_files_test.go      files of several nodes: uploads and moves per node, one backup, retention, sessions of a node that stopped
+  v1457_loops_state_test.go      state of all nodes: alarms, lockdown, keys, setup code, homes given back, refused self-update, security page, wrm doctor
   v1455_file_storage_test.go     file storage: encryption against every kind of change, large files with little memory, crash at every step, outage, key rotation, addons on a second server, moves both ways, access
   v1452_keystore_test.go         key store (fake Vault, Azure, AWS), fail closed, key rotation with interruptions, audit chain across rotations
   v1452_keystore_backup_test.go  protected backups with a key store and after a rotation

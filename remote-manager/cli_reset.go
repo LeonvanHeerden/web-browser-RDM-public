@@ -66,9 +66,33 @@ func runServerHeartbeat(stop <-chan struct{}) {
 		case <-t.C:
 			beat()
 		case <-stop:
-			db.Exec(`DELETE FROM server_heartbeat WHERE id=1 AND pid=?`, os.Getpid())
+			if !clusterOn() { // the row speaks for every node: endNodesHeartbeat
+				db.Exec(`DELETE FROM server_heartbeat WHERE id=1 AND pid=? AND host=?`, os.Getpid(), host)
+			}
 			return
 		}
+	}
+}
+
+// endNodesHeartbeat removes the mark when this node, which has just left, was the last one.
+func endNodesHeartbeat() {
+	c := cluster
+	if c == nil {
+		return
+	}
+	alive := map[string]bool{}
+	for _, n := range c.others() {
+		alive[n.Name] = true
+	}
+	last := true
+	err := eachRow(`SELECT name FROM cluster_nodes WHERE stopped=0`, func(row rowScanner) error {
+		var name string
+		err := row.Scan(&name)
+		last = last && !alive[name]
+		return err
+	})
+	if err == nil && last {
+		db.Exec(`DELETE FROM server_heartbeat WHERE id=1`)
 	}
 }
 

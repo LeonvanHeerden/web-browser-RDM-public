@@ -741,13 +741,16 @@ var ldapSyncMu sync.Mutex
 func ldapSyncLoop() {
 	for {
 		time.Sleep(time.Minute)
+		if !isLeader() {
+			continue
+		}
 		every := time.Duration(settingInt("ldap_sync_minutes")) * time.Minute
 		dirs, err := ldapDirectories(true)
 		if err != nil {
 			logLine("directory sync: %v", err) // again in a minute
 		}
 		for _, d := range dirs {
-			if t, ok := parseTS(d.LastSyncAt); ok && time.Since(t) < every {
+			if t, ok := parseTS(d.LastSyncAt); ok && time.Since(t) < every || !isLeader() {
 				continue
 			}
 			ldapSync(nil, d)

@@ -372,8 +372,12 @@ func packInstalled(fileRef string) ([]byte, string, error) {
 			return nil, "", err
 		}
 	}
+	content := addonTreeHash(files)
+	if clusterOn() && localTree(dir) != content { // an older copy: the node where it was installed has the files
+		return nil, "", errNotHere
+	}
 	body, err := packAddon(dir, files)
-	return body, addonTreeHash(files), err
+	return body, content, err
 }
 
 // bringAddonBack gives up the object of an addon or draft whose files are on this server.
