@@ -205,6 +205,9 @@ func sshHandler(w http.ResponseWriter, r *http.Request) {
 	// Register the terminal so administrators can see/end it and access can be revoked.
 	actorID, actorName := acc.actor()
 	ts := newTermSession(r, acc, c)
+	if serial {
+		ts.access.policy = "serial_ports"
+	}
 	var endStatus atomic.Value
 	endStatus.Store("closed")
 	var finalExit *int

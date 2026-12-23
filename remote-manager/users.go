@@ -1686,6 +1686,7 @@ func apiAdminUserByIDHandler(w http.ResponseWriter, r *http.Request) {
 				disconnectUserEverywhere(id, adminID, "Your role changed to security auditor")
 			}
 			hub.sendAll([]byte(`{"type":"ai_policy_changed"}`))
+			rolesChanged()
 		}
 		if p.Email != nil {
 			if err := adminSetUserEmail(r, adminID, id, *p.Email); err != nil {

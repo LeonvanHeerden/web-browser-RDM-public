@@ -343,18 +343,25 @@ func jitAllows(userID, connID int, purpose string) (int, error) {
 // (liveRecheck). It belongs to one goroutine, for a moment.
 type jitRound struct{ ix *jitIndex }
 
+func (jr *jitRound) index() (*jitIndex, error) {
+	if jr.ix == nil {
+		ix, err := loadJITIndex()
+		if err != nil {
+			return nil, err
+		}
+		jr.ix = ix
+	}
+	return jr.ix, nil
+}
+
 func (jr *jitRound) allows(userID, connID int) (int, error) {
 	if !settingBool("jit_enabled") || connID <= 0 {
 		return 0, nil
 	}
-	if jr.ix == nil {
-		ix, err := loadJITIndex()
-		if err != nil {
-			return 0, err
-		}
-		jr.ix = ix
+	ix, err := jr.index()
+	if err != nil {
+		return 0, err
 	}
-	ix := jr.ix
 	if len(ix.rules) == 0 {
 		return 0, nil
 	}
@@ -381,19 +388,28 @@ func jitCheckReq(r *http.Request, userID, connID int, purpose string) (int, erro
 		}
 		return grantID, nil
 	}
-	if je, ok := err.(*jitError); ok && je.code == http.StatusForbidden && userID > 0 && userIsBreakGlass(userID) {
-		meta, merr := loadJitConnMeta(connID)
-		if merr != nil {
-			return 0, err
+	if jitMayBreakGlass(userID, err) {
+		if meta, merr := loadJitConnMeta(connID); merr == nil {
+			err = jitBreakGlass(r, userID, meta, purpose)
 		}
-		reason := jitBreakGlassReason(r)
-		if reason == "" {
-			return 0, &jitError{code: http.StatusForbidden, msg: "Break-glass access to " + meta.Name + " needs a reason. Confirm it in the break-glass dialog and try again."}
-		}
-		jitAuditBreakGlass(r, userID, meta, purpose, reason)
-		return 0, nil
 	}
 	return 0, err
+}
+
+// jitMayBreakGlass: the person was refused for a missing grant and may open it with a reason.
+func jitMayBreakGlass(userID int, err error) bool {
+	je, ok := err.(*jitError)
+	return ok && je.code == http.StatusForbidden && userID > 0 && userIsBreakGlass(userID)
+}
+
+// jitBreakGlass opens meta without a grant for the reason the request gives.
+func jitBreakGlass(r *http.Request, userID int, meta jitConnMeta, purpose string) error {
+	reason := jitBreakGlassReason(r)
+	if reason == "" {
+		return &jitError{code: http.StatusForbidden, msg: "Break-glass access to " + meta.Name + " needs a reason. Confirm it in the break-glass dialog and try again."}
+	}
+	jitAuditBreakGlass(r, userID, meta, purpose, reason)
+	return nil
 }
 
 func jitRecordUse(r *http.Request, userID, grantID, connID int, purpose string) {
@@ -470,7 +486,10 @@ func jitLoop() {
 			jitExpireDue(time.Now())
 		}
 		liveRecheck()
-		time.Sleep(30 * time.Second)
+		select {
+		case <-recheckWanted:
+		case <-time.After(30 * time.Second):
+		}
 	}
 }
 

@@ -448,7 +448,7 @@ func shareTeamTunnels(w http.ResponseWriter, r *http.Request, sa *ShareAccess, r
 			jsonError(w, "Not found", 404)
 			return
 		}
-		grantID, ok := jitRequire(w, r, sa.UserID, c.ID, "tunnel")
+		grantID, ok := requireTunnel(w, r, sa.UserID, c, def)
 		if !ok {
 			return
 		}

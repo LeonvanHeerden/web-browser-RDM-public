@@ -548,6 +548,7 @@ func directoryStoreMapping(tx *allOrNothing, r *http.Request, userID int, m oidc
 			tx.Exec(`UPDATE users SET is_admin=?, role=? WHERE id=?`, boolToInt(m.Role == userRoleAdmin), storedRole(m.Role), userID)
 			tx.then(func() {
 				auditLogAs(r, u.ID, u.Username, source+".role_synced", u.Username, map[string]string{"from": u.Role, "to": m.Role})
+				rolesChanged()
 			})
 		}
 	}
@@ -567,7 +568,7 @@ func directoryStoreMapping(tx *allOrNothing, r *http.Request, userID int, m oidc
 			continue
 		}
 		tx.Exec(`DELETE FROM team_members WHERE team_id=? AND user_id=? AND source=?`, id, userID, source)
-		tx.then(func() { revalidateTeamShares(sharesOfTeam(id)) })
+		tx.then(func() { revalidateTeamShares(sharesOfTeam(id)); rolesChanged() })
 	}
 }
 

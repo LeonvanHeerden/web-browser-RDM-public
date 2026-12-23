@@ -19,6 +19,7 @@ Bez pravila koje odgovara ništa se ne mijenja: vlasnik i članovi dijeljenja za
 **Pravilo štiti server, a ne samo jedan redak popisa.** Zahtjev treba i za:
 - drugu vezu na istu adresu i port, na primjer brzo spajanje, i kad je adresa drukčije napisana, te isti server pod drugim imenom kad WRM zna njegov SSH ključ hosta;
 - vezu koja ide **kroz** zaštićenu vezu (jump host, ili SOCKS tunel veze koji služi kao proxy). Pristup treba onaj tko se spaja kroz tunel, a ne vlasnik tunela;
+- **tunel** koji vodi do zaštićenog servera (lokalno ili udaljeno prosljeđivanje), i kad ide preko servera bez pravila. Za zahtjev za pristup spremi taj server kao vezu;
 - vezu čiji je upravljački kontroler (BMC) zaštićeni server;
 - samu spremljenu lozinku ili ključ: prikaz, dupliciranje veze, rotaciju vjerodajnice koju koriste zaštićene veze, korištenje te vjerodajnice za server kojeg nema na njezinu popisu hostova i izvoz s lozinkama (WRM te lozinke izostavi i navede veze);
 - provjeru u lancu koja čita konfiguracijsku datoteku na serveru, kad je dodaješ ili testiraš. Spremljeni lanci rade dalje.

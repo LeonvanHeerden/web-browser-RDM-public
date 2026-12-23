@@ -19,6 +19,7 @@ Without a matching rule nothing changes: the owner and share members keep their 
 **A rule protects the server, not only one line of the list.** The request is also needed for:
 - another connection to the same address and port, for example a quick connection, also when the address is written another way, and the same server under another name once WRM knows its SSH host key;
 - a connection that goes **through** a protected one (jump host, or the SOCKS tunnel of a connection used as proxy). Whoever connects through the tunnel needs the access, not the owner of the tunnel;
+- a **tunnel** that leads to a protected server (local or remote forwarding), also over a server without a rule. Save the server as a connection to ask for access to it;
 - a connection whose management controller (BMC) is a protected server;
 - the saved password or key itself: showing it, duplicating the connection, rotating a credential that protected connections use, using that credential for a server its host list does not name, and an export with passwords (WRM leaves those passwords out and names the connections);
 - a chain check that reads a configuration file on the server, when you add or test it. Saved chains keep running.
