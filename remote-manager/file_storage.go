@@ -687,7 +687,8 @@ func fileKindName(lang, kind string) string {
 
 var errRecordingMissing = errors.New("the recording file is missing")
 
-// openRecording opens a recording wherever it is: on this server, or in the storage.
+// openRecording opens a recording wherever it is: on this server, in the storage, or on the disk of
+// another node.
 func openRecording(ctx context.Context, rel, sha string) (io.ReadCloser, error) {
 	abs, ok := recordingAbsPath(rel)
 	if !ok {
@@ -711,7 +712,7 @@ func openRecording(ctx context.Context, rel, sha string) (io.ReadCloser, error) 
 			return openStoredRecording(ctx, o)
 		}
 		if try > 0 { // the second look finds a file that was just moved back
-			return nil, errRecordingMissing
+			return openRecordingAtNode(ctx, rel)
 		}
 	}
 }
@@ -750,15 +751,19 @@ func openStoredRecording(ctx context.Context, o fileObject) (io.ReadCloser, erro
 func isStorageError(err error) bool {
 	var u *fileUnavailableError
 	var d *fileDamagedError
-	return errors.As(err, &u) || errors.As(err, &d)
+	var n *nodeAwayError
+	return errors.As(err, &u) || errors.As(err, &d) || errors.As(err, &n)
 }
 
 // recordingOpenError answers a failed playback.
 func recordingOpenError(w http.ResponseWriter, err error) {
 	var unavailable *fileUnavailableError
+	var away *nodeAwayError
 	switch {
 	case errors.Is(err, errRecordingMissing):
 		jsonError(w, "Recording file is missing", http.StatusNotFound)
+	case errors.As(err, &away):
+		jsonError(w, "The recording cannot be opened: "+away.Error()+".", http.StatusServiceUnavailable)
 	case errors.As(err, &unavailable):
 		log.Printf("recording: %s", logSafe(err.Error())) // #nosec G706 -- logSafe removes line breaks
 		jsonError(w, "The file storage with this recording does not answer. Try again later; Admin → File storage shows the reason.", http.StatusServiceUnavailable)
