@@ -185,6 +185,7 @@ file browser. Each line gives:
   *connection check*, or *WRM files* ([File storage](FILE-STORAGE.md)); a retry is marked ↻.
 
 Above the list, each operation is counted for today and since WRM started (or the first request).
+With [several nodes](NODES.md) the list and the counts are those of all nodes that run.
 For the storage's provider each count is marked free or billed, and the panel estimates the cost
 of the billed requests before any free allowance. The panel is shown by default; ✕ or the 📡
 button hides it, and the browser remembers the choice. The counts live in memory only and hold no

@@ -4,7 +4,7 @@ title: Several WRM servers
 section: Administration
 order: 175
 summary: Run WRM on two or more servers (nodes) behind a load balancer, so that people can go on when one of them fails, and what the Nodes tab shows.
-keywords: nodes, node, cluster, several servers, second server, high availability, ha, failover, load balancer, haproxy, nginx, sticky session, leader, heartbeat, home node, wrm_node, wrm_node_listen, wrm_node_address, redundancy, maintenance, postgresql
+keywords: nodes, node, cluster, installed per node, opencode, guacd, several servers, second server, high availability, ha, failover, load balancer, haproxy, nginx, sticky session, leader, heartbeat, home node, wrm_node, wrm_node_listen, wrm_node_address, redundancy, maintenance, postgresql
 ui: #modal-admin
 open: admin:nodes
 admin: true
@@ -46,6 +46,16 @@ For each node: how many users have their home there, what runs there, its versio
 - **gone:** it was killed, the server is down, or it cannot reach the database. Its users are at other nodes. If it will not come back, press **Remove**.
 - **not trusted:** the entry was not made with the encryption key of this installation. An old entry looks like this after the key was changed. If you cannot explain it, find out who can write to the database.
 - **Not set as on the leader:** the variables named there differ. Give all nodes the same ones.
+
+## Install something on one node
+OpenCode, `guacd`, Docker for Medium and the Bitwarden program belong to one machine. Their buttons act on the node that serves you, and the page names it. For another node:
+- **OpenCode:** install it there and set `WRM_AI_OPENCODE_PATH` in the environment of that node.
+- **guacd:** the package of the system, or `wrm -setup-guacd` on Windows and macOS.
+- **Docker for Medium:** `sudo wrm -setup-docker` on Linux, Docker Desktop on Windows and macOS.
+- **Bitwarden:** the program `bw` in the `PATH` of WRM, or `WRM_BITWARDEN_CLI`.
+- **Any of them, and addons that a program on "this computer" offers:** press the button while that node serves you, for example while the others are stopped for maintenance.
+
+Some things of a user are on one node too: the files of **Medium**, and the sign-in to a **Bitwarden** vault. Their pages and messages name the node.
 
 ## Updating
 Nodes with different versions do not work together. **Stop all nodes**, install the new version on each server, start one, then the others. The one-click update refuses while more than one node runs.

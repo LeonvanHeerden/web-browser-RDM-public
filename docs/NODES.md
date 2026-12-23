@@ -297,7 +297,25 @@ configs:
 | Tunnels | The port of a tunnel opens on the node of the user who started it; the Tunnels panel shows which one. A tunnel others in the network use has the address of that node, and it changes when the user gets another home. For a fixed address keep such tunnels outside WRM. |
 | Serial ports | Belong to one machine and are only at the node that has them. |
 | Programs on "this computer" for addons | Stay on the node where they were chosen; other nodes reach them through it. |
-| Bitwarden, Docker for Medium, OpenCode | Installed per node. A vault has to be unlocked again after a change of the home. |
+| Medium | Deploy-config, SSH profile and settings are on the disk of one node: the one where you imported the deploy-config last. WRM writes down which one it is, and only that copy counts. At another node the Medium page names it, and an older copy on that disk is never used. When you have had nothing open for 30 minutes, your work returns to the node with the files. A deploy-config that you import elsewhere meanwhile replaces them; then import the SSH profile and the settings there again too. |
+| Bitwarden | You are signed in to the vault on the node where you unlocked it. After a change of the home, sign in and unlock it again. The keys never leave that node. So the assistant of somebody you share a connection with cannot use them when it works on another node; the message names the node. Terminals and files of the share work. |
+| Addon drafts of the assistant | Every node shows and installs the newest version. It comes from the file storage, or from the node where it was written. While that node does not run, the draft is listed with the name of the node, and you can only discard it. |
+| S3 activity of a storage | Each node counts its own requests since it started; the page adds up the nodes that run. |
+| OpenCode, `guacd`, Docker for Medium, the Bitwarden program | Installed per node, see below. |
+
+### Install something on a chosen node
+
+The buttons for these tools act on the node that serves you. The page names it next to the button, and *Admin → Nodes* marks it with *serves you*. For another node:
+
+| Tool | On the machine of that node |
+|---|---|
+| OpenCode | Install it there yourself and name the program in `WRM_AI_OPENCODE_PATH` in the environment of that node. This variable may differ between the nodes. |
+| `guacd` | Linux: the package or container of the system. Windows and macOS: `wrm -setup-guacd`. `WRM_GUACD_ADDRESS` may differ too. |
+| Docker for Medium | Linux: `sudo wrm -setup-docker -service-user <account of WRM>`. Windows and macOS: Docker Desktop. |
+| Bitwarden | Put the official `bw` program into the `PATH` of the WRM service, or name it in `WRM_BITWARDEN_CLI`. The Docker image has it. |
+| An addon that a program on "this computer" offers | Accept the offer while that node serves you. |
+
+Or press the button while that node serves you. The simplest moment is a maintenance of the others: while they are stopped, the node that runs serves everybody.
 
 ## Updating
 
@@ -318,7 +336,7 @@ The one-click update refuses while more than one node runs. A node with another 
 - **Change a `WRM_…` variable:** change it on every node, and restart them one after the other.
 - **Change the encryption key** (`wrm -rotate-encryption-key`): stop **all** nodes, run it on one, copy the new key file or wrapped key to the others, and start them.
 - **Commands** such as `wrm -reset-password` or `wrm -lockdown on` work on any node and count for all.
-- **Back to one server:** stop all nodes, remove `WRM_NODE`, `WRM_NODE_LISTEN` and `WRM_NODE_ADDRESS` on the one that stays, and start it. `DB_URL` may stay. Nodes that still run keep it from starting.
+- **Back to one server:** stop all nodes, remove `WRM_NODE`, `WRM_NODE_LISTEN` and `WRM_NODE_ADDRESS` on the one that stays, and start it. `DB_URL` may stay. Nodes that still run keep it from starting. The one server uses what is on its own disk, also an older copy. So people whose Medium files are at another node import their deploy-config and SSH profile again after the change. Without a file storage, open *Settings → Addons* once at the node that stays before you stop the others: that brings the newest addon drafts to it.
 
 ## When something fails
 

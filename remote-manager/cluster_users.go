@@ -407,7 +407,7 @@ func userFilesAway(user int) string {
 	case node == "":
 		return ""
 	case cluster.usable(node):
-		return fmt.Sprintf("Your files of Medium (deploy-config, SSH profile and settings) are on the disk of the WRM node %s, which was away for a while. Your work returns to it when you have had nothing open in WRM for %d minutes. A deploy-config that you import here replaces them.", node, int(clusterHomeIdle/time.Minute))
+		return fmt.Sprintf("Your files of Medium (deploy-config, SSH profile and settings) are on the disk of the WRM node %s, which was away for a while. Your work returns to it when you have had nothing open in WRM for %d minutes. A deploy-config that you import here replaces them. Then import the SSH profile again too.", node, int(clusterHomeIdle/time.Minute))
 	}
-	return fmt.Sprintf("Your files of Medium (deploy-config, SSH profile and settings) are on the disk of the WRM node %s, which does not run now. They are there again when it is back; a deploy-config that you import here meanwhile replaces them.", node)
+	return fmt.Sprintf("Your files of Medium (deploy-config, SSH profile and settings) are on the disk of the WRM node %s, which does not run now. They are there again when it is back; a deploy-config that you import here meanwhile replaces them. Then import the SSH profile again too.", node)
 }

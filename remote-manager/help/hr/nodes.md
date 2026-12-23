@@ -4,7 +4,7 @@ title: Više WRM poslužitelja
 section: Administracija
 order: 175
 summary: WRM na dva ili više poslužitelja (čvorova) iza load balancera, da ljudi mogu nastaviti raditi kad jedan od njih stane, i što pokazuje kartica Čvorovi.
-keywords: čvorovi, čvor, klaster, više poslužitelja, drugi poslužitelj, visoka dostupnost, ha, failover, load balancer, haproxy, nginx, sticky session, voditelj, javljanje, matični čvor, wrm_node, wrm_node_listen, wrm_node_address, redundancija, održavanje, postgresql, nodes, cluster, high availability
+keywords: čvorovi, čvor, klaster, više poslužitelja, drugi poslužitelj, visoka dostupnost, ha, failover, load balancer, haproxy, nginx, sticky session, voditelj, javljanje, matični čvor, wrm_node, wrm_node_listen, wrm_node_address, redundancija, održavanje, postgresql, nodes, cluster, high availability, instalacija na čvoru, opencode, guacd
 ui: #modal-admin
 open: admin:nodes
 admin: true
@@ -46,6 +46,16 @@ Za svaki čvor: koliko korisnika ondje ima svoj matični čvor, što se na njemu
 - **nestao:** ubijen je, poslužitelj ne radi ili ne može doći do baze. Njegovi su korisnici na drugim čvorovima. Ako se neće vratiti, pritisni **Ukloni**.
 - **nepouzdan:** zapis nije napravljen ključem za šifriranje ove instalacije. Tako izgleda stari zapis nakon promjene ključa. Ako ga ne možeš objasniti, saznaj tko može pisati u bazu.
 - **Nije postavljeno kao na voditelju:** navedene varijable se razlikuju. Postavi ih jednako na svim čvorovima.
+
+## Instalacija na jednom čvoru
+OpenCode, `guacd`, Docker za Medium i program Bitwarden pripadaju jednom računalu. Njihovi gumbi djeluju na čvor koji te poslužuje, a stranica ga imenuje. Za drugi čvor:
+- **OpenCode:** instaliraj ga ondje i postavi `WRM_AI_OPENCODE_PATH` u okruženju tog čvora.
+- **guacd:** paket sustava ili `wrm -setup-guacd` na Windowsima i macOS-u.
+- **Docker za Medium:** `sudo wrm -setup-docker` na Linuxu, Docker Desktop na Windowsima i macOS-u.
+- **Bitwarden:** program `bw` u varijabli `PATH` WRM-a ili `WRM_BITWARDEN_CLI`.
+- **Bilo što od toga i dodaci koje nudi program na „ovom računalu”:** pritisni gumb dok te poslužuje taj čvor, na primjer dok su ostali zaustavljeni zbog održavanja.
+
+I neke stvari korisnika su na jednom čvoru: datoteke za **Medium** i prijava u **Bitwarden** trezor. Njihove stranice i poruke imenuju čvor.
 
 ## Ažuriranje
 Čvorovi s različitim verzijama ne rade zajedno. **Zaustavi sve čvorove**, instaliraj novu verziju na svaki poslužitelj, pokreni jedan pa ostale. Ažuriranje jednim klikom ne radi dok je pokrenuto više od jednog čvora.

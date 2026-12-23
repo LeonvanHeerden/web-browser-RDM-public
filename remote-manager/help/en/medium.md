@@ -20,4 +20,6 @@ open: git
 2. **Dry run** shows the plan without changing anything.
 3. **Deploy** takes a server-side lock, makes a backup, transfers, checks and records history. **Rollback** returns to an earlier deploy.
 
+With several WRM servers (nodes) your deploy-config, SSH profile and settings are on one of them. When you work at another one, the page names it and does not use an older copy. Your work returns to that node when you have had nothing open for 30 minutes; a deploy-config that you import meanwhile replaces all of them.
+
 Some steps need step-up re-authentication (your password again). Medium runs build and post-deploy commands from the config, so only trusted operators should use it (policy `medium_native`).
