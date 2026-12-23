@@ -13,7 +13,7 @@ Status legend: `todo`, `wip`, `done` (give the PR number and version).
 | P4 | Medium | HTTPS posture and enforcement | done (v14.44.0) |
 | P5 | Decision | Access model: personal installs local-only with sharing, server installs with a chosen access mode | done (v14.46.0) |
 | B1-B4 | High | Gates for the unmerged branches (addon server access, network scanner, passkeys, chains) | todo |
-| L1-L3 | Low | Proxy error text, Dependabot, unverified older findings | todo |
+| L1-L3 | Low | Proxy error text, Dependabot, unverified older findings | done (v14.58.0) |
 
 ## How to work on an item
 
@@ -138,9 +138,17 @@ None of these branches may be merged as it is. Each is 180+ commits behind `main
 
 ## L1-L3. Low
 
-- **L1.** `addons_app.go` proxy `ErrorHandler` returns the dialer error text to the browser. Return the code `E_APP_TUNNEL` with a generic message and log the detail.
-- **L2.** Turn on Dependabot alerts in the repository settings (owner) and merge the open Dependabot PRs once CI is green.
-- **L3.** Older findings not re-checked in the audit: 039/049 (test notifications to arbitrary addresses), 052 (step-up and reveal lockout), 060 (webhook replay), 061 (OAuth consent bound to the browser), 062 (short `ENCRYPTION_KEY`), 012 (reserved public paths), 021 (addon theme CSS). Check each against the code; fix what is still open in a small version or mark it `done` here with the version that fixed it.
+- **L1.** Fixed in v14.58.0: when an addon app cannot be reached, the browser gets a general text; the cause is in the log, and administrators and the owner of the connection see it.
+- **L2.** `.github/dependabot.yml` is in place (Go modules, GitHub Actions, Docker, weekly). Dependabot **alerts** are a setting of the repository, so turning them on and merging the open Dependabot PRs stays with the owner.
+- **L3.** The older findings, checked against the code:
+  - **039/049** (test notifications to any address): limited and documented as a limit in SECURITY.md. Own recipients are off unless an administrator allows them, a test is possible once in 10 seconds and is audited (v14.15.2), and channels of the administrator need a confirmation (v14.22.0).
+  - **052** (lockout through step-up and reveal): fixed in v14.54.0. Wrong confirmations count per session and end that session; the account is not locked.
+  - **060** (webhook replay): fixed. Signatures with a time stamp were already covered; since v14.58.0 WRM also remembers GitHub deliveries.
+  - **061** (OAuth consent bound to the browser): fixed in v14.58.0. The consent page counts only in the browser that opened the request.
+  - **062** (short `ENCRYPTION_KEY`): WRM warns in the start log, in `wrm -doctor` and on the security page since v14.54.0; documented in SECURITY.md.
+  - **012** (reserved public paths): fixed in v14.58.0. Paths without a handler are no longer public, and an entry without a final slash matches only itself.
+  - **021** (addon theme CSS): fixed by design in v13.7 and v14.15.2. Theme values are filtered, and the content security policy stops loads from outside.
+- **Found on the way** (final audit): four metadata addresses of cloud providers were missing from the block list for outgoing requests; added in v14.58.0.
 
 ---
 

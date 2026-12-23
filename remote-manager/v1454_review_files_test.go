@@ -660,12 +660,16 @@ func TestV1454ReviewAddonPanelFiles(t *testing.T) {
 	p := page.String()
 	token := strings.Split(strings.TrimPrefix(page.Path, addonPanelPath), "/")[0]
 	part := strings.SplitN(token, ".", 3)
+	// Only the token changes: an id such as 127 is part of the address of the test server too.
+	other := func(user, session, sign string) string {
+		return strings.Replace(p, "/"+token+"/", "/"+user+"."+session+"."+sign+"/", 1)
+	}
 	for name, u := range map[string]string{
 		"another addon":    strings.Replace(p, "/f54r.one/", "/f54r.two/", 1),
 		"a personal addon": strings.Replace(p, "/f54r.one/", "/~f54r.one/", 1),
-		"another user":     strings.Replace(p, "/"+part[0]+".", "/1"+part[0]+".", 1),
-		"another session":  strings.Replace(p, "."+part[1]+".", ".1"+part[1]+".", 1),
-		"no signature":     strings.Replace(p, "."+part[2], ".", 1),
+		"another user":     other("1"+part[0], part[1], part[2]),
+		"another session":  other(part[0], "1"+part[1], part[2]),
+		"no signature":     other(part[0], part[1], ""),
 		"no token":         srv.URL + addonPanelPath,
 		"no file":          strings.Split(p, "/panel.html")[0],
 	} {

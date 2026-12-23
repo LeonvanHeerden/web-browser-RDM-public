@@ -228,6 +228,10 @@ func TestSecurityAlerts(t *testing.T) {
 	srv := newTestServer(t)
 	admin := newTestUser(t, srv, "alert-admin", true)
 	setSetting("alert_failed_signins", "3")
+	alertFailures.Lock() // the attempts of an earlier round would count too
+	clear(alertFailures.hits)
+	clear(alertFailures.fired)
+	alertFailures.Unlock()
 	req := httptest.NewRequest("POST", "/api/auth/login", nil)
 	req.RemoteAddr = "198.51.100.77:5000"
 

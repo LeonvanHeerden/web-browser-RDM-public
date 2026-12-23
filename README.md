@@ -3353,6 +3353,10 @@ remote-manager/
   v1454_review_access_test.go    access rules for the BMC, other spellings and new names of a server, tunnel proxies by whoever connects, "always" tunnels, grants for one tag or folder, rules read once per round and import
   v1454_review_access_secrets_test.go  a proven host key before a saved password takes another route, confirmations counted per session, status checks through a proxy, directory confirmations without a sign-in time, vault passwords in installed files, failed deletions
   v1451_device_trust_test.go    device trust: posture states, authorization request for Entra and other providers, sign-in without the required context refused
+  v1458_nested_queries_test.go   no query while a connection is held: reads the source with go/types, follows calls, names every place
+  v1458_pool_test.go             lists, exports and saves work with one free database connection
+  v1458_stop_test.go             the program ends in time also when the database gives no answer
+  v1458_ssh_ca_test.go           WRM SSH CA: logins during a rotation, retired key in the KRL, install helper against ten sshd configurations
   v1457_nodes_test.go            several nodes: the list and its states, configuration compared without values, overview and ending terminals on all nodes, removing an entry, another encryption key, a frozen leader, a database outage, a restart after a crash, back to one server
   v1456_driver_test.go           PostgreSQL driver and start: large results and nested queries, a server that falls silent or resets, own old instance lock, a start during a backup, export that only reads, pooler modes, replica, long index texts
   v1457_loops_test.go            background work of several nodes: one place for each loop, mail, notifications and sign-in checks once, status, quick connections and storages at the home of the user
