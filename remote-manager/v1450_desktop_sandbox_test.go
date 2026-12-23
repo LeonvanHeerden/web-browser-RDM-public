@@ -613,11 +613,11 @@ func TestV1450SandboxSwitchEndpoint(t *testing.T) {
 	if code := owner.jsonDo("PUT", path(rdp), map[string]bool{"clipboard": true, "file_transfer": true}, nil); code != 200 {
 		t.Fatalf("both on: %d", code)
 	}
-	if o := loadDesktopOptions(rdp); o["clipboard"] != "true" || o["file_transfer"] != "true" || o["domain"] != "CORP" {
+	if o := must(loadConnectionOptions(rdp)); o["clipboard"] != "true" || o["file_transfer"] != "true" || o["domain"] != "CORP" {
 		t.Fatalf("stored options: %v", o)
 	}
-	if code := owner.jsonDo("PUT", path(vnc), map[string]bool{"clipboard": false}, nil); code != 200 || loadDesktopOptions(vnc)["clipboard"] != "false" {
-		t.Fatalf("connection without options: %d %v", code, loadDesktopOptions(vnc))
+	if code := owner.jsonDo("PUT", path(vnc), map[string]bool{"clipboard": false}, nil); code != 200 || must(loadConnectionOptions(vnc))["clipboard"] != "false" {
+		t.Fatalf("connection without options: %d %v", code, must(loadConnectionOptions(vnc)))
 	}
 	for name, c := range map[string]struct {
 		u    *testClient
@@ -638,7 +638,7 @@ func TestV1450SandboxSwitchEndpoint(t *testing.T) {
 	if code := owner.jsonDo("GET", path(rdp), nil, nil); code != 405 {
 		t.Errorf("GET: %d", code)
 	}
-	if o := loadDesktopOptions(rdp); o["clipboard"] != "true" {
+	if o := must(loadConnectionOptions(rdp)); o["clipboard"] != "true" {
 		t.Fatalf("a refused request changed the option: %v", o)
 	}
 

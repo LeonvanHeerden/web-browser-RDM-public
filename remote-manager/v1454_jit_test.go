@@ -663,7 +663,7 @@ func TestV1454JitLargeList(t *testing.T) {
 	t.Cleanup(func() { db.Exec(`DELETE FROM connections WHERE user_id=?`, j.user.userID) })
 	j.rule("tag", "zone:j54large", nil)
 	views := make([]connView, 0, 2000)
-	for _, c := range loadUserConnections(j.user.userID) {
+	for _, c := range must(loadUserConnections(j.user.userID)) {
 		views = append(views, connView{ID: c.ID})
 	}
 	start := time.Now()

@@ -15,6 +15,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 type sqliteConn interface {
@@ -29,6 +30,19 @@ type v1454DB struct {
 	base driver.Driver
 	dsn  string
 	fail atomic.Pointer[func(query string) bool]
+	cut  atomic.Pointer[func(query string) bool] // the connection breaks after the first row
+}
+
+type v1454CutRows struct {
+	driver.Rows
+	n int
+}
+
+func (r *v1454CutRows) Next(dest []driver.Value) error {
+	if r.n++; r.n > 1 {
+		return errors.New("connection reset by peer")
+	}
+	return r.Rows.Next(dest)
 }
 
 type v1454Conn struct {
@@ -54,12 +68,17 @@ func (d *v1454DB) failing(q string) error {
 }
 
 func (d *v1454DB) failOn(f func(query string) bool) { d.fail.Store(&f) }
+func (d *v1454DB) cutOn(f func(query string) bool)  { d.cut.Store(&f) }
 
 func (c v1454Conn) QueryContext(ctx context.Context, q string, a []driver.NamedValue) (driver.Rows, error) {
 	if err := c.d.failing(q); err != nil {
 		return nil, err
 	}
-	return c.sqliteConn.QueryContext(ctx, q, a)
+	rows, err := c.sqliteConn.QueryContext(ctx, q, a)
+	if f := c.d.cut.Load(); err == nil && f != nil && (*f)(q) {
+		return &v1454CutRows{Rows: rows}, nil
+	}
+	return rows, err
 }
 
 func (c v1454Conn) ExecContext(ctx context.Context, q string, a []driver.NamedValue) (driver.Result, error) {
@@ -81,6 +100,12 @@ func newV1454DB(t *testing.T) *v1454DB {
 	db.Close()
 	db = sql.OpenDB(d)
 	t.Cleanup(func() { db.Close() })
+	t.Cleanup(func() { // what still waits is stored here, not in the database of the next test
+		d.fail.Store(nil)
+		d.cut.Store(nil)
+		finishPendingWrites(5 * time.Second)
+		waitDBUnused(t)
+	})
 	return d
 }
 

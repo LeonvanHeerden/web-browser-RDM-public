@@ -117,7 +117,7 @@ func TestImportMoreFormats(t *testing.T) {
 		if strings.Contains(string(jsonMarshal(raw)), "secret1") {
 			t.Fatal("preview leaks a password")
 		}
-		if n := len(loadUserConnections(u.userID)); n != 0 || len(loadFolders(u.userID)) != 0 {
+		if n := len(must(loadUserConnections(u.userID))); n != 0 || len(loadFolders(u.userID)) != 0 {
 			t.Fatalf("preview wrote %d connections", n)
 		}
 		code, res, _ = autoImport(t, u, "confCons.xml", mrFile(t, "mR3m"), map[string]interface{}{"folder": "From mRemoteNG"})
@@ -153,7 +153,7 @@ func TestImportMoreFormats(t *testing.T) {
 		if code, res, raw = autoImport(t, u, "confCons.xml", tf, nil); code != 200 || res.Imported != 1 {
 			t.Fatalf("twofish: %d %v", code, raw)
 		}
-		if c := connByName(t, u.userID, "tf01"); c.Password != "tf-pw" || loadDesktopOptions(c.ID)["domain"] != "CORP" {
+		if c := connByName(t, u.userID, "tf01"); c.Password != "tf-pw" || must(loadConnectionOptions(c.ID))["domain"] != "CORP" {
 			t.Fatalf("tf01: %+v", c)
 		}
 		bad := strings.Replace(tf, `"Twofish"`, `"Serpent"`, 1)
@@ -219,7 +219,7 @@ func TestImportMoreFormats(t *testing.T) {
 			t.Fatalf("RDCMan: %d %v", code, raw)
 		}
 		hv := connByName(t, u.userID, "HV 1")
-		if hv.Host != "hv1.example.com:3391" || hv.Username != "admin" || loadDesktopOptions(hv.ID)["domain"] != "CORP" || folderPathOf(u.userID, hv.FolderID) != "Hyper-V" {
+		if hv.Host != "hv1.example.com:3391" || hv.Username != "admin" || must(loadConnectionOptions(hv.ID))["domain"] != "CORP" || folderPathOf(u.userID, hv.FolderID) != "Hyper-V" {
 			t.Fatalf("HV 1: %+v", hv)
 		}
 		if p := folderPathOf(u.userID, connByName(t, u.userID, "hv2.example.com").FolderID); p != "Hyper-V / Inner" {
@@ -231,7 +231,7 @@ func TestImportMoreFormats(t *testing.T) {
 			t.Fatalf("rdp: %d %v", code, raw)
 		}
 		j := connByName(t, u.userID, "Jump box")
-		if o := loadDesktopOptions(j.ID); j.Host != "jump.example.com:3392" || j.Username != "ops" || o["domain"] != "CORP" || o["gateway_host"] != "gw.example.com" {
+		if o := must(loadConnectionOptions(j.ID)); j.Host != "jump.example.com:3392" || j.Username != "ops" || o["domain"] != "CORP" || o["gateway_host"] != "gw.example.com" {
 			t.Fatalf("Jump box: %+v %v", j, o)
 		}
 	})

@@ -88,7 +88,7 @@ func TestV1244VisualLabelsPersistenceValidationAndImport(t *testing.T) {
 		t.Fatal(code)
 	}
 	fs := loadFolders(other.userID)
-	cs := loadUserConnections(other.userID)
+	cs := must(loadUserConnections(other.userID))
 	if fs[0].Label.Icon != v.Icon || cs[0].Label.Color != v.Color {
 		t.Fatal("labels lost in import")
 	}
