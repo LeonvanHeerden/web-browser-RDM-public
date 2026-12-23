@@ -558,6 +558,7 @@ func main() {
 	lockdownReason := flag.String("lockdown-reason", "", "with -lockdown on: the `REASON` shown to everyone")
 	keystoreWrap := flag.Bool("keystore-wrap", false, "wrap the encryption key for stored secrets with the key store named by WRM_KEYSTORE (vault-transit, azure-keyvault, aws-kms), check that it can be unwrapped and exit; use -env-file with the environment of the service")
 	rotateKey := flag.Bool("rotate-encryption-key", false, "with WRM stopped: encrypt every stored secret with a new key, write the new key (or its wrapped copy) and exit; use -env-file with the environment of the service")
+	newKey := flag.Bool("new-encryption-key", false, "with WRM stopped, when the encryption key of the database is lost for good: go on with another key and exit. Every stored password, key and 2FA secret is lost; use -env-file with the environment of the service")
 	rotationListFlag := flag.Bool("rotation-list", false, "list every secret this WRM stores (kind, name, owner, where it is used, how to replace it; never the values) and exit; reads the database without changing it")
 	listFormat := flag.String("format", "json", "with -rotation-list: `FORMAT` json or csv")
 	migratePG := flag.Bool("migrate-to-postgres", false, "with WRM stopped: copy the SQLite database (-db) into the empty PostgreSQL database named by DB_URL (or -db-url), compare both and exit; the SQLite file is not changed")
@@ -671,6 +672,9 @@ func main() {
 	if *rotateKey {
 		os.Exit(runKeyCommand("-rotate-encryption-key", rotateEncryptionKeyCLI))
 	}
+	if *newKey {
+		os.Exit(runKeyCommand("-new-encryption-key", newEncryptionKeyCLI))
+	}
 	if *migratePG {
 		if err := migrateToPostgresCLI(*migrateDB, *migrateURL, os.Stdout); err != nil {
 			log.Fatalf("-migrate-to-postgres: %v", err)
@@ -724,10 +728,16 @@ func serve(stop <-chan struct{}) int {
 	if err != nil {
 		log.Fatalf("Open DB: %v", err)
 	}
-	defer release()
+	loadAppSettings()
+	warnUnknownEnv()
+	addr := effectiveMainListenAddr()
+	ln, err := listenMain(addr)
+	if err != nil {
+		log.Fatal(err)
+	}
+	endInterruptedWork()
 	logTrustedProxyMode()
 	mdCleanupBuildDirs()
-	loadAppSettings()
 	initServerSecret()
 	initEncryptionKey()
 	auditMarkAtStart()
@@ -780,7 +790,6 @@ func serve(stop <-chan struct{}) int {
 		log.Printf("Session recording is on (recordings in %s)", dir)
 	}
 
-	addr := effectiveMainListenAddr()
 	if configured := configuredListenAddr(); configured != addr {
 		log.Printf("WARNING: personal installation profile keeps the main listener on loopback (%s instead of %s); enable the share listener to share connections", addr, configured)
 	}
@@ -906,14 +915,11 @@ func serve(stop <-chan struct{}) int {
 	} else {
 		log.Printf("Listening on %s — open %s in your browser", addr, browserURL(addr, false))
 	}
-	ln, err := net.Listen("tcp", addr)
-	if err == nil {
-		ln = wrapAccessListener(ln)
-		if tlsOn {
-			err = srv.ServeTLS(ln, certFile, keyFile)
-		} else {
-			err = srv.Serve(ln)
-		}
+	ln = wrapAccessListener(ln)
+	if tlsOn {
+		err = srv.ServeTLS(ln, certFile, keyFile)
+	} else {
+		err = srv.Serve(ln)
 	}
 	if err != nil && err != http.ErrServerClosed {
 		log.Fatal(err)
@@ -928,6 +934,7 @@ func serve(stop <-chan struct{}) int {
 		log.Printf("WRM did not stop in %s and ends now; the next start closes what is still open in the database", shutdownLimit)
 		finishPendingWrites(0)
 	}
+	release() // before a new process of this WRM starts
 	if ok, target := restartRequested(); ok {
 		return finishRestart(target)
 	}
@@ -951,8 +958,8 @@ func endedBy(limit time.Time, f func()) bool {
 	}
 }
 
-// openServerDB opens the database for the server. With PostgreSQL another server may be using it,
-// so nothing is read or changed before this one holds the lock.
+// openServerDB opens the database for the server. Another server may be using it, so nothing is
+// read or changed before this one holds the lock.
 func openServerDB(wait time.Duration) (release func(), err error) {
 	release = func() {}
 	raw := databaseURL()
@@ -961,12 +968,13 @@ func openServerDB(wait time.Duration) (release func(), err error) {
 		err = cluster.prepare(wait)
 	case raw != "":
 		release, err = holdInstance(raw, wait)
+	default:
+		release, err = holdDatabaseFile(backupDBFile(), min(wait, databaseLockWait))
 	}
 	if err != nil {
 		return nil, err
 	}
 	initDB()
-	endInterruptedWork()
 	return release, nil
 }
 
@@ -1085,7 +1093,8 @@ func versionHandler(w http.ResponseWriter, r *http.Request) {
 	jsonOK(w, out)
 }
 
-// healthHandler is for load balancers and monitoring: 200 when the database answers.
+// healthHandler is for load balancers and monitoring: 200 when the database answers and takes
+// writes.
 func healthHandler(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
@@ -1115,6 +1124,13 @@ func healthHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	status := "ok"
 	code := http.StatusOK
+	checks["disk"] = "ok"
+	if databaseIsFull() {
+		checks["disk"] = "full" // of the database
+		status = "degraded"
+		// The nodes share one database: a load balancer that takes all of them out helps nobody.
+		ready = ready && clusterOn()
+	}
 	if !ready {
 		status = "degraded"
 		code = http.StatusServiceUnavailable
@@ -1210,7 +1226,7 @@ func openLiveSQLite() {
 	}
 	db, err = sql.Open("sqlite", dsn)
 	if err != nil {
-		log.Fatalf("Open DB: %v", err)
+		log.Fatalf("The database %s cannot be opened: %v.%s", backupDBFile(), err, sqliteOpenHelp(err))
 	}
 	// Nobody may wait for a second connection while holding the first (TestV1458NoNestedQueries):
 	// as many requests as there are connections would wait for each other for ever.
@@ -1218,7 +1234,7 @@ func openLiveSQLite() {
 	db.SetMaxIdleConns(liteConnections / 2)
 	db.SetConnMaxIdleTime(5 * time.Minute)
 	if err = db.Ping(); err != nil {
-		log.Fatalf("Ping DB: %v", err)
+		log.Fatalf("The database %s cannot be opened: %v.%s", backupDBFile(), err, sqliteOpenHelp(err))
 	}
 	db.Exec(`PRAGMA journal_mode=WAL`)
 	// The database holds password hashes and encrypted secrets: keep it private.
@@ -1973,7 +1989,7 @@ func createSchema() {
 
 func mustExec(q string) {
 	if _, err := db.Exec(q); err != nil {
-		log.Fatalf("Schema error: %v\n%s", err, q)
+		log.Fatalf("Schema error: %v.%s\n%s", err, sqliteOpenHelp(err), q)
 	}
 }
 
@@ -2030,7 +2046,7 @@ func ensureTable(name, create string, cols ...string) {
 	}
 	old := name + "_old_" + time.Now().UTC().Format("20060102150405")
 	if _, err := db.Exec(`ALTER TABLE "` + name + `" RENAME TO "` + old + `"`); err != nil {
-		log.Fatalf("Upgrade of table %s (%s) failed: %v", name, reason, err)
+		log.Fatalf("Upgrade of table %s (%s) failed: %v.%s", name, reason, err, sqliteOpenHelp(err))
 	}
 	// The old table's indexes keep their names; drop them so v10 can create its own.
 	var idx []string
@@ -2108,6 +2124,15 @@ const databaseDownMessage = "The database is not reachable, try again"
 // a database that is busy or away is never the caller's fault.
 func publicDBError(msg string, code int) (string, int) {
 	low := strings.ToLower(msg)
+	switch {
+	case databaseFullText(low): // no note for /healthz: the text may come from a request
+		log.Printf("database: %s", strings.ReplaceAll(strings.ReplaceAll(msg, "\n", " "), "\r", " "))
+		return databaseFullMessage(), http.StatusServiceUnavailable
+	case strings.HasSuffix(msg, databaseDownMessage) && databaseIsFull():
+		return strings.TrimSuffix(msg, databaseDownMessage) + databaseFullMessage(), http.StatusServiceUnavailable
+	case code < 500 && (msg == databaseDownMessage || msg == databaseFullMessage()):
+		code = http.StatusServiceUnavailable
+	}
 	if code < 500 && !strings.Contains(low, pgConnectionFailed) && !strings.Contains(low, "database is locked") &&
 		!strings.Contains(low, "(sqlstate ") && !strings.Contains(low, "(sqlite_") && !strings.Contains(low, "constraint failed: ") {
 		return msg, code

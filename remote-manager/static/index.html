@@ -6679,7 +6679,7 @@ Object.assign(LANGS.en, {
  "p_alert_ai_full_access": "Alert on AI full-access approvals",
  "p_alert_ai_full_access_d": "Someone approved an AI command that WRM refuses without full access.",
  "p_alert_audit_off": "Alert when the audit log is turned off or changed from outside",
- "p_alert_audit_off_d": "The audit log was switched off, a SIEM destination was turned off or deleted, the newest audit entries were removed or changed directly in the database, or the database did not take audit entries.",
+ "p_alert_audit_off_d": "The audit log was switched off, a SIEM destination was turned off or deleted, the newest audit entries were removed or changed directly in the database, the database did not take audit entries, a SIEM refused some for good, or a session could not be recorded.",
  "p_alert_cli_reset": "Alert when a password is reset on the server",
  "p_alert_cli_reset_d": "Someone ran wrm -reset-password on the WRM server. Only a person with access to the server can do it, so an unexpected reset means that access was misused.",
  "ne_security_alert": "Security alert",
@@ -6935,7 +6935,7 @@ Object.assign(LANGS.hr, {
  "p_alert_ai_full_access": "Uzbuna na AI odobrenja uz puni pristup",
  "p_alert_ai_full_access_d": "Netko je odobrio AI naredbu koju WRM bez punog pristupa odbija.",
  "p_alert_audit_off": "Uzbuna kad se audit isključi ili promijeni izvana",
- "p_alert_audit_off_d": "Audit log je isključen, SIEM odredište je isključeno ili obrisano, najnoviji zapisi audita uklonjeni su ili promijenjeni izravno u bazi, ili baza nije primila zapise audita.",
+ "p_alert_audit_off_d": "Audit log je isključen, SIEM odredište je isključeno ili obrisano, najnoviji zapisi audita uklonjeni su ili promijenjeni izravno u bazi, baza nije primila zapise audita, SIEM ih je trajno odbio ili se sesija nije mogla snimati.",
  "p_alert_cli_reset": "Uzbuna kad se lozinka resetira na poslužitelju",
  "p_alert_cli_reset_d": "Netko je na WRM poslužitelju pokrenuo wrm -reset-password. To može samo osoba s pristupom poslužitelju, pa neočekivani reset znači da je taj pristup zloupotrijebljen.",
  "ne_security_alert": "Sigurnosna uzbuna",
@@ -8105,6 +8105,17 @@ Object.assign(LANGS.hr, {
   scim_provider_missing: 'Odaberi pružatelja prijave', scim_provider_missing_t: 'Uključeno je više pružatelja prijave. Dok ne odabereš onoga koji pripada ovoj sinkronizaciji, prve prijave ne povezuju se s njezinim računima.',
 });
 
+// v14.58.0, data and operation
+Object.assign(LANGS.en, {
+  al_r_access_break_glass: 'Break-glass access', al_r_ai_destructive_burst: 'Refused AI commands', al_r_audit_broken: 'Audit log changed',
+  al_r_audit_lost: 'Audit entries not stored', al_r_backup_failed: 'Backup failed', al_r_file_storage_damaged: 'Damaged file',
+  al_r_siem_skipped: 'SIEM refuses entries', al_r_recording_failed: 'Session not recorded',
+});
+Object.assign(LANGS.hr, {
+  al_r_access_break_glass: 'Break-glass pristup', al_r_ai_destructive_burst: 'Odbijene AI naredbe', al_r_audit_broken: 'Audit promijenjen',
+  al_r_audit_lost: 'Zapisi audita nisu spremljeni', al_r_backup_failed: 'Backup nije uspio', al_r_file_storage_damaged: 'Oštećena datoteka',
+  al_r_siem_skipped: 'SIEM odbija zapise', al_r_recording_failed: 'Sesija se ne snima',
+});
 function t(k) { return (LANGS[currentLang] && LANGS[currentLang][k]) || (LANGS.en && LANGS.en[k]) || k; }
 // textOr returns the text of a key that not everything has, or something else.
 function textOr(k, other) { const v = t(k); return v === k ? other : v; }
@@ -12470,7 +12481,7 @@ function secCheckInfo(c) {
     case 'db_tls': case 'db_superuser': value = t('sp_' + c.id + '_' + c.value); break;
     case 'node_config': value = c.status === 'ok' ? t('sp_node_config_ok') : (c.value || ''); break;
     case 'node_recordings': value = t('sp_node_recordings_' + (c.value || 'ok')); break;
-    case 'backup_missing': case 'backup_deletable': case 'backup_no_lock': case 'restore_test_stale': value = wrmBackups.checkValue(c); break;
+    case 'backup_missing': case 'backup_deletable': case 'backup_no_lock': case 'backup_overwrite': case 'restore_test_stale': value = wrmBackups.checkValue(c); break;
     case 'file_storage': value = wrmFileStorage.checkValue(c); break;
     case 'update_signature': value = t('sp_keys').replace('{n}', c.count || 0); break;
     case 'version': value = c.value + (c.required ? ' → ' + c.required : ''); break;
@@ -12482,7 +12493,8 @@ function secCheckInfo(c) {
     case 'jit_production': value = t('sp_jit_production_val').replace('{n}', c.count || 0); break;
     default: value = String(c.count || 0);
   }
-  let fix = open || (c.id === 'sign_in_time' && c.status === 'info') ? t('sp_' + c.id + '_fix') : '';
+  const advice = c.status === 'info' && (c.id === 'sign_in_time' || c.id === 'backup_overwrite' && c.value !== 'unknown');
+  let fix = open || advice ? t('sp_' + c.id + '_fix') : '';
   if (c.id === 'encryption_key' && c.value === 'keystore_plain_left') fix = t('sp_encryption_key_fix_left');
   else if (c.id === 'encryption_key' && c.value === 'weak') fix = t('sp_encryption_key_fix_weak');
   else if (open && c.id === 'encryption_key' && c.value !== 'next_to_database') fix = t('sp_encryption_key_fix_ks');

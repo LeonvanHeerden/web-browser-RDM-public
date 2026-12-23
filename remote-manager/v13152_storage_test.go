@@ -420,7 +420,7 @@ func TestS3ClientDirect(t *testing.T) {
 	if err != nil || meta.Size != 9 {
 		t.Fatalf("head: %+v %v", meta, err)
 	}
-	if err := c.copy(rctx(), "a/b c.json", "a/copy.json"); err != nil {
+	if err := c.copy(rctx(), "a/b c.json", "a/copy.json", false); err != nil {
 		t.Fatalf("copy: %v", err)
 	}
 	if err := c.delete(rctx(), "a/copy.json"); err != nil {

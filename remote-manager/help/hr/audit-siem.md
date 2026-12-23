@@ -15,10 +15,12 @@ admin: true
 Dok baza ne prima unose, WRM ih drži u memoriji i sprema kasnije, istim redom i s njihovim vremenom. Odmah su i u programskom logu (retci s `AUDIT`). Upozorenje javlja ako se unosi nisu mogli spremiti.
 
 ## Sesije i snimke
-**Admin → Sesije i snimke:** svaka terminalska sesija i sesija radne površine, s reprodukcijom. Korisnici vide svoje u *Postavke → Povijest sesija*. Sesija koju WRM ne može snimiti jer baza ne odgovara ne otvara se. **Admin → Izmjene datoteka** pokazuje svaku promijenjenu datoteku s diffom.
+**Admin → Sesije i snimke:** svaka terminalska sesija i sesija radne površine, s reprodukcijom. Korisnici vide svoje u *Postavke → Povijest sesija*. Sesija koju WRM ne može snimiti jer baza ne odgovara ne otvara se. Kad se datoteka snimke ne može zapisati (disk je pun, u mapu se ne može pisati), administratori dobiju sigurnosno upozorenje. Na razinama Business i Enterprise sesija se tada ne otvara, osim za break-glass administratora; na razini Home nastavlja se bez snimke. Kad snimanje zapne usred sesije, stiže upozorenje, a sesija traje dalje. **Admin → Izmjene datoteka** pokazuje svaku promijenjenu datoteku s diffom.
 
 ## Izvoz u SIEM i upozorenja
-**Admin → Sigurnost → Izvoz u SIEM:** syslog, HTTP (Splunk HEC, Elastic i drugi) s *Testom*. **Sigurnosna upozorenja** obavještavaju administratore o valovima neuspjelih prijava, novim administratorima, lockdownu i slično.
+**Admin → Sigurnost → Izvoz u SIEM:** syslog, HTTP (Splunk HEC, Elastic i drugi) s *Testom*. Ako syslog poslužitelj traži klijentski certifikat, odredište prikazuje grešku dok ne uneseš pravi; dotad se nijedan zapis ne gubi. Zapis koji Elasticsearch trajno odbija WRM nakon pet pokušaja preskače, da ostali mogu dalje; navode ga audit log (`siem.entries_skipped`) i uzbuna, a u audit logu WRM-a ostaje.
+
+**Sigurnosna upozorenja** obavještavaju administratore o valovima neuspjelih prijava, novim administratorima, lockdownu i slično.
 
 ## Kad nešto nije u redu
 - **Zaustavi korisnika:** odjavljuje osobu svugdje, završava njezine terminale, prijenose, tunele i AI sesije, pauzira njezina dijeljenja i onemogućava račun.

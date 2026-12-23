@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -129,6 +130,7 @@ func installService(o serviceOptions) error {
 	}
 	fmt.Printf("Installed and started the Windows service %q.\n%s  Settings: %s\nStatus: %s -service-status   Remove: %s -uninstall-service\n",
 		o.Name, indent(windowsServiceConfig(s)), s.EnvFile, filepath.Base(s.Exe), filepath.Base(s.Exe))
+	fmt.Print(serviceCommandsText(s, runtime.GOOS))
 	return nil
 }
 

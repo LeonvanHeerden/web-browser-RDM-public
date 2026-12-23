@@ -4,7 +4,7 @@ title: Spremište ključeva i ključ za šifriranje
 section: Administracija
 order: 156
 summary: Drži ključ za spremljene lozinke u HashiCorp Vaultu, Azure Key Vaultu ili AWS KMS-u umjesto na serveru i zamijeni ga jednom naredbom.
-keywords: ključ za šifriranje, spremište ključeva, zamjena ključa, rotacija, omotani ključ, šifriranje, encryption key, key store, kms, vault, transit, hashicorp, azure key vault, aws kms, envelope, wrapped key, keystore-wrap, rotate, rotation, rotate-encryption-key, ENCRYPTION_KEY, WRM_KEYSTORE, managed identity, approle
+keywords: izgubljen ključ, novi ključ, new-encryption-key, ključ za šifriranje, spremište ključeva, zamjena ključa, rotacija, omotani ključ, šifriranje, encryption key, key store, kms, vault, transit, hashicorp, azure key vault, aws kms, envelope, wrapped key, keystore-wrap, rotate, rotation, rotate-encryption-key, ENCRYPTION_KEY, WRM_KEYSTORE, managed identity, approle
 ui: #modal-admin
 open: admin:security
 admin: true
@@ -33,6 +33,8 @@ Uz **spremište ključeva** na serveru je samo *omotana* (šifrirana) kopija pod
 wrm -env-file /var/lib/wrm/wrm.env -keystore-wrap      # servis (kao root / administrator)
 docker compose run --rm wrm -keystore-wrap             # Docker Compose
 ```
+
+`wrm` je program koji si instalirao. Na Linuxu mu to ime možeš dati jednom naredbom: `sudo ln -sfn /putanja/do/wrm-pro-… /usr/local/bin/wrm`.
 
 Na **novoj** instalaciji korak 3 možeš pokrenuti prije prvog pokretanja: ključ tada nastaje u memoriji i nikad nije na disku. U tom slučaju nema otvorene kopije; vidi *Vrati otvoreni ključ*.
 
@@ -158,5 +160,9 @@ Log i `wrm doctor` navode razlog, nikad tajne.
 - **WRM_KEYSTORE is not set**: omotani ključ postoji, ali u ovom okruženju nema varijabli. WRM tada ne pravi novi ključ jer s njim ne bi mogao pročitati spremljene tajne.
 - **permission denied**, **HTTP 403**: politika ili vjerodajnice. **certificate**: `WRM_KEYSTORE_CA_FILE`.
 - **is not the key this database is encrypted with**: baza i ključ su iz različitih vremena, najčešće nakon vraćanja backupa. Upotrijebi ključ koji pripada tom backupu.
+- **the key … was not found**: datoteka ključa ne postoji ili je prazna. Poruka navodi koja. Stavi onamo svoju kopiju; mora pripadati računu pod kojim WRM radi. Za bazu u kojoj već ima šifriranih vrijednosti WRM nikad ne pravi novi ključ, i nikad ne prepisuje datoteku ključa.
+- **permission denied** za datoteku ključa: kopirana je kao root. Daj je računu servisa.
+
+**Ključ je zauvijek izgubljen?** Dok je WRM zaustavljen, pokreni `wrm -env-file /var/lib/wrm/wrm.env -new-encryption-key`. WRM nastavlja s novim ključem (ili s onim koji navodi `ENCRYPTION_KEY` ili `ENCRYPTION_KEY_FILE`) i ispiše što je izgubljeno: svaka spremljena lozinka, privatni ključ, token i 2FA tajna. Upiši ih ponovno; administratora pušta unutra `wrm -reset-password KORISNIK -reset-2fa`. Provjera revizijskog zapisa od tog trenutka javlja grešku, jer su stariji zapisi potpisani izgubljenim ključem.
 
 Uz postavljeno spremište ključeva ne pokreći WRM stariji od ove mogućnosti: ne poznaje te varijable i napravio bi novi ključ.

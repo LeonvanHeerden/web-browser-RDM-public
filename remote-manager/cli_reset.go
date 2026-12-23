@@ -55,8 +55,9 @@ func initCLIResetSchema() {
 func runServerHeartbeat(stop <-chan struct{}) {
 	host, _ := os.Hostname()
 	beat := func() {
-		db.Exec(`INSERT INTO server_heartbeat (id, pid, host, at) VALUES (1,?,?,?)
+		_, err := db.Exec(`INSERT INTO server_heartbeat (id, pid, host, at) VALUES (1,?,?,?)
 			ON CONFLICT(id) DO UPDATE SET pid=excluded.pid, host=excluded.host, at=excluded.at`, os.Getpid(), host, time.Now().UTC().Format(time.RFC3339))
+		databaseHeartbeat(err)
 	}
 	beat()
 	t := time.NewTicker(20 * time.Second)

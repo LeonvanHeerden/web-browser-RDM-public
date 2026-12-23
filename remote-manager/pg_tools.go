@@ -358,7 +358,7 @@ func migrateToPostgresCLI(file, address string, out io.Writer) error {
 	defer inst.close()
 
 	// The key is only needed to check the signatures of the audit log.
-	check, err := readInternalSetting(ctx, src, keyCheckSetting)
+	check, err := storedKeyCheck(ctx, src)
 	if err != nil {
 		return err
 	}

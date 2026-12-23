@@ -132,28 +132,12 @@ func TestWindowsServiceDataACL(t *testing.T) {
 		if !(seen["SY"] || seen["S-1-5-18"]) || !(seen["BA"] || seen["S-1-5-32-544"]) {
 			t.Fatalf("%s DACL lacks SYSTEM or Administrators: %s", path, sddl)
 		}
-		if windowsDACLAllowsOthersWrite(sddl) {
-			t.Fatalf("%s considered writable by others: %s", path, sddl)
+		if read, write := windowsOthersAccess(sddl); read || write {
+			t.Fatalf("%s considered open to others: %s", path, sddl)
 		}
 	}
 	if issue := dataPermissionIssue([]string{dir, file}); issue != "" {
 		t.Fatalf("private service data flagged: %s", issue)
-	}
-
-	// The permission parser flags write ACEs for other accounts and accepts a private DACL.
-	if windowsDACLAllowsOthersWrite("D:P(A;;FA;;;SY)(A;;FA;;;BA)") {
-		t.Fatal("private DACL considered writable by others")
-	}
-	for _, sddl := range []string{
-		"D:P(A;;FA;;;SY)(A;;0x2;;;BU)",
-		"D:P(A;;FRFW;;;AU)",
-		"D:P(A;;GW;;;WD)",
-		"D:P(A;OICI;FA;;;IU)",
-		"D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;S-1-5-21-1-2-3-1001)",
-	} {
-		if !windowsDACLAllowsOthersWrite(sddl) {
-			t.Errorf("write ACE for another account not flagged: %s", sddl)
-		}
 	}
 
 	// An explicit write ACE for another account on a real directory is flagged too.
@@ -263,4 +247,126 @@ func TestWindowsKeyRotation(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestWindowsServiceFolderOwner: the service folder and its files belong to the
+// administrators afterwards, a folder of another account is taken over only when it is empty,
+// and one that others can read, or that belongs to another account, is reported.
+func TestWindowsServiceFolderOwner(t *testing.T) {
+	base := t.TempDir()
+	t.Cleanup(func() { restoreTestDataPermissions(base) })
+	// Giving a file to another account needs a privilege that is there but not switched on.
+	setOwner := func(path, sddl string) {
+		t.Helper()
+		sd, err := windows.SecurityDescriptorFromString(sddl)
+		if err != nil {
+			t.Fatal(err)
+		}
+		owner, _, err := sd.Owner()
+		if err != nil {
+			t.Fatal(err)
+		}
+		dacl, _, err := sd.DACL()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var tok windows.Token
+		if err := windows.OpenProcessToken(windows.CurrentProcess(), windows.TOKEN_ADJUST_PRIVILEGES|windows.TOKEN_QUERY, &tok); err != nil {
+			t.Fatal(err)
+		}
+		defer tok.Close()
+		tp := windows.Tokenprivileges{PrivilegeCount: 1}
+		tp.Privileges[0].Attributes = windows.SE_PRIVILEGE_ENABLED
+		if err := windows.LookupPrivilegeValue(nil, windows.StringToUTF16Ptr("SeRestorePrivilege"), &tp.Privileges[0].Luid); err != nil {
+			t.Fatal(err)
+		}
+		if err := windows.AdjustTokenPrivileges(tok, false, &tp, 0, nil, nil); err != nil {
+			t.Fatal(err)
+		}
+		if err := windows.SetNamedSecurityInfo(path, windows.SE_FILE_OBJECT,
+			windows.OWNER_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION, owner, nil, dacl, nil); err != nil {
+			t.Skipf("this account cannot give a folder away: %v", err)
+		}
+		runtime.KeepAlive(sd)
+	}
+	ownerOf := func(path string) string {
+		t.Helper()
+		sddl, err := windowsPathSDDL(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return sddlOwner(sddl)
+	}
+	const foreign = "O:BUD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)" // the group Users
+
+	dir := filepath.Join(base, "empty")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	setOwner(dir, foreign)
+	if issue := dataPermissionIssue([]string{dir}); !strings.Contains(issue, "belongs to another account") {
+		t.Errorf("folder of another account not flagged: %q", issue)
+	}
+	if err := secureServiceDir(dir, ""); err != nil {
+		t.Fatalf("an empty folder must be taken over: %v", err)
+	}
+	if got := ownerOf(dir); got != "BA" {
+		t.Errorf("owner of the folder: %s", got)
+	}
+	file := filepath.Join(dir, "wrm.env")
+	if err := os.WriteFile(file, []byte("PORT=8443\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := secureServiceFile(file, ""); err != nil {
+		t.Fatal(err)
+	}
+	if got := ownerOf(file); got != "BA" {
+		t.Errorf("owner of the file: %s", got)
+	}
+
+	full := filepath.Join(base, "full")
+	if err := os.Mkdir(full, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(full, "wrm.env"), []byte("PATH=C:\\evil\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	setOwner(full, foreign)
+	if err := secureServiceDir(full, ""); err == nil || !strings.Contains(err.Error(), "icacls") {
+		t.Errorf("a folder with files of another account: %v", err)
+	}
+	if got := ownerOf(full); got != "BU" {
+		t.Errorf("the refused folder was changed: owner %s", got)
+	}
+
+	open := filepath.Join(base, "readable")
+	if err := os.Mkdir(open, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	setOwner(open, "O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FR;;;BU)")
+	if issue := dataPermissionIssue([]string{open}); !strings.Contains(issue, "another account read") {
+		t.Errorf("readable folder not flagged: %q", issue)
+	}
+}
+
+// TestWindowsDatabaseLock: a second WRM on the same database is refused, and can read which
+// process has it.
+func TestWindowsDatabaseLock(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "wrm.db")
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	release, err := holdDatabaseFile(file, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := holdDatabaseFile(file, 0); err == nil || !strings.Contains(err.Error(), fmt.Sprintf("(process %d)", os.Getpid())) {
+		t.Errorf("second lock: %v", err)
+	}
+	release()
+	again, err := holdDatabaseFile(file, 0)
+	if err != nil {
+		t.Fatalf("after the first one ended: %v", err)
+	}
+	again()
 }

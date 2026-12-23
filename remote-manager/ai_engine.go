@@ -452,6 +452,9 @@ func aiStart(p aiStartParams) (*aiSession, error) {
 		logLine("ai session: %v", err)
 		s.cancel()
 		s.setState(`status='killed', end_reason='the session could not be recorded', ended_at=?`, nowRFC())
+		if isNotRecorded(err) {
+			return nil, err
+		}
 		return nil, errDatabaseDown{err}
 	}
 	aiReg.Lock()
@@ -705,13 +708,20 @@ func (s *aiSession) startRecording(r *http.Request) error {
 	s.termID, _ = res.LastInsertId()
 	s.setState(`term_session_id=?`, s.termID)
 	if on {
-		maxBytes := int64(settingInt("recording_max_mb")) << 20
-		rec, err := newRecorder("ai-"+s.UID, 120, 40, "AI: "+s.Username+" on "+s.ConnName+" ("+s.Model+")", "xterm-256color", false, maxBytes)
+		who := recordingWho{r, s.UserID, s.Username, s.ConnName, "ai", s.ref()}
+		rf, err := createRecordingFile("ai-"+s.UID, ".cast.gz", s.Started)
 		if err != nil {
-			log.Printf("ai recording: %v", err)
-			return nil
+			if err = who.cannotRecord(err); err != nil {
+				id := s.termID
+				keepWrite("The state of session #"+strconv.FormatInt(id, 10), func() error {
+					_, err := db.Exec(`UPDATE terminal_sessions SET status='failed', ended_at=? WHERE id=?`, nowRFC(), id)
+					return err
+				})
+			}
+			return err
 		}
-		s.rec = rec
+		s.rec = rf.recorder(120, 40, "AI: "+s.Username+" on "+s.ConnName+" ("+s.Model+")", "xterm-256color", false, int64(settingInt("recording_max_mb"))<<20,
+			func(err error) { who.r = nil; who.report("stopped", err) })
 	}
 	return nil
 }
@@ -1913,8 +1923,8 @@ func (s *aiSession) finishRecording(status string) {
 		return
 	}
 	if rec := s.rec; rec != nil {
-		info, err := rec.Close()
-		if err == nil {
+		info, _ := rec.Close()  // an error was reported; what is there is kept
+		if info.RelPath != "" { // "" = closed before
 			keepRecordingRow(s.termID, recordingFormat, info)
 		}
 	}

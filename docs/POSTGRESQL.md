@@ -48,7 +48,9 @@ Write a space in a parameter as `%20`, for example `?options=-c%20statement_time
 
 A database on the same machine can be used through its Unix socket, without TLS: `postgres://wrm@localhost/wrm?host=/var/run/postgresql`.
 
-Check it with `wrm doctor` in the environment of the service (`wrm -env-file /var/lib/wrm/wrm.env -doctor`).
+Check it with `wrm doctor` in the environment of the service (`sudo wrm -env-file /var/lib/wrm/wrm.env -doctor`).
+
+**The commands on this page** call the program `wrm` and use the paths of a Linux service (`/var/lib/wrm`). `-install-service` does not make a command of that name. Give it one once: `sudo ln -sfn /path/to/wrm-pro-vX.Y.Z-linux-amd64 /usr/local/bin/wrm`. The installer prints this line with the right path, and the account the service runs as; `wrm -service-status` shows the service. In Docker Compose use `docker compose run --rm wrm …`.
 
 ## 3. Move an existing installation
 
@@ -58,9 +60,11 @@ Check it with `wrm doctor` in the environment of the service (`wrm -env-file /va
 4. Copy the data into the **empty** database:
 
    ```
-   sudo -u wrm env DB_URL='postgres://wrm@db.example.com:5432/wrm' DB_PASSWORD_FILE=/var/lib/wrm/db-password \
+   sudo -u ACCOUNT env DB_URL='postgres://wrm@db.example.com:5432/wrm' DB_PASSWORD_FILE=/var/lib/wrm/db-password \
      wrm -env-file /var/lib/wrm/wrm.env -migrate-to-postgres
    ```
+
+   `ACCOUNT` is the account the service runs as: `systemctl show -p User --value wrm` (nothing or `root`: leave `-u ACCOUNT` out).
 
    Everything is copied in one transaction. WRM compares the number of rows and a checksum of every table, and checks the audit log on both sides. If anything differs, nothing is copied. The SQLite file is not changed.
 5. Read the notes it prints. SQLite accepts things PostgreSQL does not, so WRM names what it adjusted: an empty text in a number column, bytes that are not text, rows whose parent no longer exists. Texts of more than about 2700 bytes in a column with an index (names, addresses) do not fit into PostgreSQL: WRM names those rows before it copies anything.
@@ -82,8 +86,8 @@ Use both, because they protect against different things:
 **Restore into PostgreSQL:** restore the backup into a file, then move that file into an empty database.
 
 ```
-wrm -restore wrm-….wrmbak.age -age-identity identity.txt -data-dir /var/lib/wrm
-wrm -env-file /var/lib/wrm/wrm.env -migrate-to-postgres -db /var/lib/wrm/remote_manager.db
+sudo wrm -restore wrm-….wrmbak.age -age-identity identity.txt -data-dir /var/lib/wrm
+sudo wrm -env-file /var/lib/wrm/wrm.env -migrate-to-postgres -db /var/lib/wrm/remote_manager.db
 ```
 
 Or run WRM on the restored file for the time being: remove `DB_URL` and start it.

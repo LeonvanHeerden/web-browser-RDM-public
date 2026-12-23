@@ -263,6 +263,7 @@ func TestV1456DriverCommandsEndNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer release()
+	endInterruptedWork()
 	if s := state(); s != "ended failed interrupted" {
 		t.Errorf("after a start of the server: %s", s)
 	}

@@ -575,7 +575,7 @@ func rotationListCLI(format string, out io.Writer) error {
 	ctx := context.Background()
 	// The key only tells whether monitoring settings hold a token; the list works without it.
 	var key []byte
-	if check, err := readInternalSetting(ctx, d, keyCheckSetting); err == nil {
+	if check, err := storedKeyCheck(ctx, d); err == nil {
 		if k, err := loadDataKey(check, keyLoadOptions{readOnly: true, attempts: 1}); err == nil && k != nil {
 			key = k.Key
 		}

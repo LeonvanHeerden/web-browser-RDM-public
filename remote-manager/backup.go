@@ -9,8 +9,8 @@ package main
 //     key) never touches WRM, so WRM can write backups but cannot read old ones;
 //   - objects are stored with S3 Object Lock in COMPLIANCE mode, so nobody can delete or
 //     overwrite them before the retention ends, and WRM never deletes one itself;
-//   - the storage key should only be able to write. WRM checks that by trying to delete a
-//     probe object it just wrote, when the target is saved and once a day.
+//   - the storage key should only be able to write new objects. WRM checks that by trying to
+//     replace and to delete a probe object it just wrote, when the target is saved and once a day.
 //
 // A backup is a tar (manifest.json, remote_manager.db and, only when the administrator asks
 // for it, encryption.key), compressed with gzip and encrypted with age. Restoring is a command
@@ -174,6 +174,9 @@ type backupState struct {
 	LockMode  string `json:"lock_mode,omitempty"`
 	LockDays  int    `json:"lock_days,omitempty"`
 	LockErr   string `json:"lock_error,omitempty"`
+	Overwrite string `json:"overwrite,omitempty"` // refused, avoided, possible, unknown (probeOverwrite)
+	// NoCondition: the storage refuses a write with If-None-Match, so WRM does not send it.
+	NoCondition bool `json:"no_condition,omitempty"`
 
 	Failures   int    `json:"failures,omitempty"`
 	NotifiedAt string `json:"notified_at,omitempty"`
@@ -269,7 +272,9 @@ func confirmedBackupStorage() (Storage, error) {
 		return s, err
 	}
 	if st.TargetID != s.ID || st.Target == "" { // chosen through WRM_BACKUP_STORAGE_ID
-		_, err = updateBackupState(func(b *backupState) { b.TargetID, b.Target, b.ProbeAt, b.Deletable, b.Lock = s.ID, fp, "", "", "" })
+		_, err = updateBackupState(func(b *backupState) {
+			b.TargetID, b.Target, b.ProbeAt, b.Deletable, b.Lock, b.Overwrite, b.NoCondition = s.ID, fp, "", "", "", "", false
+		})
 		return s, err
 	}
 	if !hmac.Equal([]byte(st.Target), []byte(fp)) {
@@ -345,15 +350,37 @@ func probeBackupTarget(ctx context.Context, s Storage) (backupState, error) {
 		got.Lock = "no"
 	}
 
-	key := base + "/delete-probe"
-	content := "WRM writes this object to check that its storage key cannot delete backups.\n"
+	// A path of its own each time, like a backup: the policy may refuse a second version of one.
+	key := base + "/probe/" + time.Now().UTC().Format("20060102T150405Z") + "-" + newFileObjectID()[:8] + "/delete-probe"
+	content := "WRM writes this object to check that its storage key can neither delete nor replace backups.\n"
 	sha := sha256.Sum256([]byte(content))
 	md := md5.Sum([]byte(content)) // #nosec G401 -- transport checksum required by S3 Object Lock
-	hdr, err := c.putFile(ctx, key, func() (io.ReadCloser, error) { return io.NopCloser(strings.NewReader(content)), nil },
-		int64(len(content)), hex.EncodeToString(sha[:]), checksumHeaders(sha[:], md[:]))
+	put := func(onlyNew bool) (http.Header, error) {
+		h := checksumHeaders(sha[:], md[:])
+		if onlyNew {
+			h.Set("If-None-Match", "*")
+		}
+		return c.putFile(ctx, key, func() (io.ReadCloser, error) { return io.NopCloser(strings.NewReader(content)), nil },
+			int64(len(content)), hex.EncodeToString(sha[:]), h)
+	}
+	hdr, err := put(true)
+	conditional := err == nil
+	if conditionUnknown(err) {
+		got.NoCondition = true
+		hdr, err = put(false)
+	}
 	if err != nil {
-		got.Deletable, got.DeleteErr = "unknown", "the probe object could not be written: "+truncateStr(err.Error(), 250)
+		got.Deletable, got.DeleteErr, got.Overwrite = "unknown", "the probe object could not be written: "+truncateStr(err.Error(), 250), "unknown"
 	} else {
+		var more []string // versions of the probe that a second write made
+		if got.Overwrite = "possible"; conditional {
+			got.Overwrite, more = probeOverwrite(put)
+		}
+		defer func() {
+			for _, v := range more {
+				c.deleteVersion(ctx, key, v)
+			}
+		}()
 		version := hdr.Get("x-amz-version-id")
 		err := c.deleteVersion(ctx, key, version)
 		switch {
@@ -378,7 +405,47 @@ func probeBackupTarget(ctx context.Context, s Storage) (backupState, error) {
 	return updateBackupState(func(b *backupState) {
 		b.ProbeAt = nowRFC()
 		b.Deletable, b.DeleteErr, b.Lock, b.LockMode, b.LockDays, b.LockErr = got.Deletable, got.DeleteErr, got.Lock, got.LockMode, got.LockDays, got.LockErr
+		b.Overwrite, b.NoCondition = got.Overwrite, got.NoCondition
 	})
+}
+
+// conditionUnknown: the storage does not know the header If-None-Match, or not together with the
+// other ones. (A storage may also ignore it without a word; the probe finds that.)
+func conditionUnknown(err error) bool {
+	var e *s3Error
+	return errors.As(err, &e) && (e.Status == http.StatusNotImplemented || e.Code == "NotImplemented" ||
+		e.Status == http.StatusBadRequest && (e.Code == "" || e.Code == "InvalidArgument" || e.Code == "InvalidRequest"))
+}
+
+// nameTaken: an object with this name exists, or another write to it is under way.
+func nameTaken(err error) bool {
+	var e *s3Error
+	return errors.As(err, &e) && (e.Status == http.StatusPreconditionFailed || e.Status == http.StatusConflict)
+}
+
+// probeOverwrite tries to write an object that exists. Object Lock keeps the old version of a
+// backup, but a second one on the same path hides it: whoever took over WRM could put a backup of
+// their own on the path of an earlier day. The answer:
+//
+//	refused   the storage refuses it with and without the condition (the policy of the guide)
+//	avoided   the storage honours the condition that WRM sends, but its key may write without it
+//	possible  the storage does not know the condition
+func probeOverwrite(put func(onlyNew bool) (http.Header, error)) (result string, versions []string) {
+	switch hdr, err := put(true); {
+	case err == nil:
+		return "possible", []string{hdr.Get("x-amz-version-id")}
+	case conditionUnknown(err):
+		return "possible", nil
+	case !nameTaken(err):
+		return "unknown", nil
+	}
+	switch hdr, err := put(false); {
+	case err == nil:
+		return "avoided", []string{hdr.Get("x-amz-version-id")}
+	case deleteRefused(err):
+		return "refused", nil
+	}
+	return "unknown", nil
 }
 
 // ─── ARCHIVE ─────────────────────────────────────────
@@ -696,10 +763,6 @@ func makeBackup(ctx context.Context, run *backupRun, at time.Time) error {
 	if err != nil {
 		return err
 	}
-	object, err := backupObjectKey(at, run.Kind)
-	if err != nil {
-		return err
-	}
 	dbPath := backupDBFile()
 	dir, err := newPrivateTempDir(filepath.Dir(dbPath), backupTempPrefix("backup", dbPath))
 	if err != nil {
@@ -746,13 +809,60 @@ func makeBackup(ctx context.Context, run *backupRun, at time.Time) error {
 	h := checksumHeaders(sha.Sum(nil), md.Sum(nil))
 	h.Set("x-amz-object-lock-mode", "COMPLIANCE")
 	h.Set("x-amz-object-lock-retain-until-date", retain)
-	run.ObjectKey, run.Size, run.DBBytes = client.fullKey(object), st.Size(), m.DBBytes
+	run.Size, run.DBBytes = st.Size(), m.DBBytes
 	run.ManifestSHA256 = sha256Hex(string(manifest))
-	if _, err := client.putFile(ctx, object, func() (io.ReadCloser, error) { return os.Open(archive) }, st.Size(), hex.EncodeToString(sha.Sum(nil)), h); err != nil { // #nosec G304 -- inside the private work directory
-		return fmt.Errorf("upload: %w", err)
+	if err := putBackup(ctx, client, run, at, archive, hex.EncodeToString(sha.Sum(nil)), h); err != nil {
+		return err
 	}
 	run.RetainUntil = retain
 	return nil
+}
+
+// putBackup stores the archive, always as a new object: a path never gets a second version from
+// WRM. A name that is taken is one of ours whose answer got lost, or one that somebody else wrote;
+// which of them cannot be seen with a key that may only write, so the next name is used.
+func putBackup(ctx context.Context, client *s3Client, run *backupRun, at time.Time, archive, sha string, h http.Header) error {
+	open := func() (io.ReadCloser, error) { return os.Open(archive) } // #nosec G304 -- inside the private work directory
+	st, err := readBackupState()
+	if err != nil {
+		return err
+	}
+	if !st.NoCondition {
+		h.Set("If-None-Match", "*")
+	}
+	first, err := backupObjectKey(at, run.Kind)
+	if err != nil {
+		return err
+	}
+	for number := 1; number <= 3; number++ {
+		object := first
+		if number > 1 {
+			object = strings.TrimSuffix(first, backupSuffix) + fmt.Sprintf("-%d", number) + backupSuffix
+		}
+		run.ObjectKey = client.fullKey(object)
+		if _, err = client.putFile(ctx, object, open, run.Size, sha, h); conditionUnknown(err) && h.Get("If-None-Match") != "" {
+			h.Del("If-None-Match")
+			if _, err = client.putFile(ctx, object, open, run.Size, sha, h); err == nil {
+				noteNoCondition()
+			}
+		}
+		if !nameTaken(err) {
+			break
+		}
+	}
+	if err != nil {
+		return fmt.Errorf("upload: %w", err)
+	}
+	return nil
+}
+
+// noteNoCondition keeps in the state, for the page and the security check, that the storage
+// refuses the condition. The daily check of the target asks again.
+func noteNoCondition() {
+	log.Printf("backup: this storage does not take the condition \"only as a new object\" (If-None-Match); backups are stored without it")
+	if _, err := updateBackupState(func(b *backupState) { b.Overwrite, b.NoCondition = "possible", true }); err != nil {
+		logLine("backup: %v", err)
+	}
 }
 
 // activeAdminIDs lists who gets the messages for administrators. A list that could not be read to
@@ -890,8 +1000,8 @@ func backupTick(ctx context.Context, now time.Time) {
 			log.Printf("backup: target check: %v", err)
 			return
 		}
-		if got.Deletable != old || got.Lock != st.Lock {
-			auditLogAs(nil, 0, "system", "backup.target_checked", s.Name, map[string]interface{}{"storage_id": s.ID, "deletable": got.Deletable, "object_lock": got.Lock})
+		if got.Deletable != old || got.Lock != st.Lock || got.Overwrite != st.Overwrite {
+			auditLogAs(nil, 0, "system", "backup.target_checked", s.Name, map[string]interface{}{"storage_id": s.ID, "deletable": got.Deletable, "object_lock": got.Lock, "overwrite": got.Overwrite})
 		}
 	}
 }
@@ -920,7 +1030,7 @@ func lastBackupOK() (time.Time, bool) {
 }
 
 // backupPosture grades the backups: is there a fresh one, can the storage key delete it, is
-// it immutable, and did anybody prove lately that it can be restored.
+// it immutable, can a newer version hide it, and did anybody prove lately that it can be restored.
 func backupPosture(strict bool, now time.Time) []postureCheck {
 	grade := func(bad bool) string {
 		if bad && strict {
@@ -984,6 +1094,15 @@ func backupPosture(strict bool, now time.Time) []postureCheck {
 		lock.Status, lock.Value = grade(true), "no"
 	}
 
+	// Not a warning: not every storage can do it, and WRM itself never replaces a backup.
+	over := postureCheck{ID: "backup_overwrite", Kind: "check", Status: "info", Value: "unknown"}
+	switch st.Overwrite {
+	case "refused":
+		over.Status, over.Value = "ok", "refused"
+	case "avoided", "possible":
+		over.Value = st.Overwrite
+	}
+
 	test := postureCheck{ID: "restore_test_stale", Kind: "check", Status: "ok", Value: "ok"}
 	cutoff := now.UTC().Add(-backupTestMaxAge).Format(time.RFC3339)
 	var tested string
@@ -1005,5 +1124,5 @@ func backupPosture(strict bool, now time.Time) []postureCheck {
 	if t, ok := parseTS(tested); ok {
 		test.Count = int(now.Sub(t) / (24 * time.Hour))
 	}
-	return []postureCheck{missing, del, lock, test}
+	return []postureCheck{missing, del, lock, over, test}
 }
