@@ -475,6 +475,28 @@ func TestV1457OutageOfTheDatabaseKillsNobody(t *testing.T) {
 }
 
 // Back to one server: what a killed node left open is closed at the start, also without that node.
+// A node can lose its network, come back, and be lost for good later, all in one start.
+func TestV1457NodeThatIsLostTwiceIsClosedTwice(t *testing.T) {
+	c := &clusterState{name: "leader", tidied: map[string]string{}}
+	seen := func(age int64) {
+		c.nodes = map[string]clusterNode{"twice": {Name: "twice", Boot: "same", Age: age}}
+		c.tidy()
+	}
+	t.Cleanup(func() { db.Exec(`DELETE FROM terminal_sessions WHERE uid LIKE 'v1457twice%'`) })
+	for _, uid := range []string{"v1457twice1", "v1457twice2"} {
+		seen(5)
+		if _, err := db.Exec(`INSERT INTO terminal_sessions (uid, username, conn_name, host, remote_user, protocol, client_ip, user_agent, started_at, status, node)
+			VALUES (?,'bea','demo-web','web.example.com','x','ssh','','',?,'active','twice')`, uid, nowRFC()); err != nil {
+			t.Fatal(err)
+		}
+		seen(1000)
+		var status string
+		if db.QueryRow(`SELECT status FROM terminal_sessions WHERE uid=?`, uid).Scan(&status); status != "interrupted" {
+			t.Errorf("%s after its node was lost: %q", uid, status)
+		}
+	}
+}
+
 func TestV1457OneServerClosesTheWorkOfNodes(t *testing.T) {
 	for uid, node := range map[string]string{"v1457left": "gone-node", "v1457own": ""} {
 		if _, err := db.Exec(`INSERT INTO terminal_sessions (uid, username, conn_name, host, remote_user, protocol, client_ip, user_agent, started_at, status, node)

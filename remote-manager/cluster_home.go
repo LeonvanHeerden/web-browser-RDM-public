@@ -288,14 +288,16 @@ func freeNode(name string) error {
 // tidy is done by the leader at every heartbeat: it frees the users of nodes that are gone and
 // closes what they had open.
 func (c *clusterState) tidy() {
-	c.mu.RLock()
+	c.mu.Lock()
 	var gone []clusterNode
 	for _, n := range c.nodes {
-		if n.Name != c.name && !n.alive() && c.tidied[n.Name] != n.Boot {
+		if n.alive() {
+			delete(c.tidied, n.Name) // it was away, came back, and can be lost again
+		} else if n.Name != c.name && c.tidied[n.Name] != n.Boot {
 			gone = append(gone, n)
 		}
 	}
-	c.mu.RUnlock()
+	c.mu.Unlock()
 	for _, n := range gone {
 		name := n.Name
 		if err := freeNode(name); err != nil {
