@@ -313,7 +313,7 @@ func startFileMove(r *http.Request, adminID int) error {
 	if in.Direction == "down" && on {
 		return errors.New("first set new files to stay on the local disk, then move the existing ones back")
 	}
-	if in.Direction == "down" && clusterOn() && len(cluster.others()) > 0 {
+	if in.Direction == "down" && otherNodesRun() {
 		return errMoveDownNodes
 	}
 	total := 0
@@ -475,7 +475,7 @@ func fileStorageView() (map[string]interface{}, error) {
 	work, node := st.shown()
 	files := filesEverywhere(st)
 	return map[string]interface{}{
-		"config": config, "storages": adminStorageChoices(), "folder": folder, "hands_off": fileStorageHandsOff(),
+		"config": config, "storages": adminStorageChoices(), "folder": folder, "hands_off": fileStorageHandsOff(), "nodes": otherNodesRun(),
 		"problem": problem, "problem_code": code, "changed": changed, "counts": fileStorageCounts(files),
 		"state": map[string]interface{}{"failing_since": work.FailSince, "last_error": work.LastError, "next_try": work.NextTry, "last_ok": work.LastOK, "node": node,
 			"checked_at": st.ProbeAt, "check_error": st.ProbeErr, "deletable": st.Deletable, "delete_error": st.DeleteErr, "versioned": st.Versioned},

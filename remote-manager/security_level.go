@@ -528,6 +528,10 @@ func apiAdminSecurityHandler(w http.ResponseWriter, r *http.Request) {
 		if !requireStepUp(w, r, "security_https") {
 			return
 		}
+		if clusterOn() {
+			jsonError(w, "WRM runs on several nodes: set the certificate up at the reverse proxy in front of them, or on every node (HTTPS_CERT_FILE and HTTPS_KEY_FILE).", 409)
+			return
+		}
 		path, hosts, err := configureSelfSignedHTTPS(r, adminID)
 		if err != nil {
 			jsonError(w, err.Error(), 500)

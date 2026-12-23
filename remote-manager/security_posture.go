@@ -212,6 +212,7 @@ func securityPosture(r *http.Request) map[string]interface{} {
 	}
 
 	checks = append(checks, databasePosture(r.Context(), li)...)
+	checks = append(checks, nodesPosture(strict)...)
 
 	// Protected backups: fresh, not deletable, immutable, and proven to restore.
 	checks = append(checks, backupPosture(strict, time.Now())...)
@@ -306,7 +307,7 @@ func securityPosture(r *http.Request) map[string]interface{} {
 	return map[string]interface{}{
 		"level": level, "level_locked": settingLocked("security_level"), "level_env": levelEnv, "levels": securityLevels,
 		"rules": rules, "deviations": devList, "checks": checks, "summary": sum,
-		"version": AppVersion, "host": strings.TrimSpace(host), "generated_at": time.Now().UTC().Format(time.RFC3339),
+		"version": AppVersion, "host": strings.TrimSpace(host), "node": clusterNodeName(), "generated_at": time.Now().UTC().Format(time.RFC3339),
 	}
 }
 

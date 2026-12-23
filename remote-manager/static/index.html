@@ -5386,6 +5386,7 @@ Object.assign(LANGS.en, {
   upd_docker: 'WRM runs in Docker: update the image instead', upd_docker_build: 'With the docker-compose.yml of the repository (image built from source):',
   upd_appimage: 'To update, stop WRM and download the new AppImage from the release page. Your data stays in the same location.',
   upd_not_writable: 'WRM cannot write to the folder of its binary, so it cannot update itself. Replace the binary by hand or give the service account write access to that folder.',
+  upd_nodes: 'Several WRM nodes run on this database, and all of them need the same version. Stop all nodes, update the program of each one, then start them again.',
   upd_policy_off: 'One-click update is turned off (policy self_update).',
   upd_apply: 'Update to {v}', upd_apply_q: 'Update this server from {cur} to {v}? WRM downloads the release file, checks its SHA-256 against the release checksums, replaces its binary and restarts. Open terminals and transfers are interrupted; the page reconnects by itself. The previous binary is kept for a rollback.',
   upd_restart_local: 'Restart to {v}', upd_restart_local_q: 'Restart WRM with {file} ({v}) from its folder? Open terminals and transfers are interrupted; the page reconnects by itself.',
@@ -5412,6 +5413,7 @@ Object.assign(LANGS.hr, {
   upd_docker: 'WRM radi u Dockeru: umjesto toga nadogradi image', upd_docker_build: 'S docker-compose.yml iz repozitorija (image se gradi iz izvornog koda):',
   upd_appimage: 'Za nadogradnju zaustavi WRM i preuzmi novi AppImage sa stranice izdanja. Tvoji podaci ostaju na istom mjestu.',
   upd_not_writable: 'WRM ne može pisati u direktorij svoje izvršne datoteke pa se ne može sam nadograditi. Zamijeni datoteku ručno ili daj računu servisa pravo pisanja u taj direktorij.',
+  upd_nodes: 'Na ovoj bazi radi više WRM čvorova i svi trebaju istu verziju. Zaustavi sve čvorove, nadogradi program na svakom, pa ih ponovno pokreni.',
   upd_policy_off: 'Nadogradnja jednim klikom je isključena (politika self_update).',
   upd_apply: 'Nadogradi na {v}', upd_apply_q: 'Nadograditi ovaj server s {cur} na {v}? WRM preuzima datoteku izdanja, provjerava njen SHA-256 prema kontrolnim zbrojevima izdanja, zamjenjuje svoju izvršnu datoteku i ponovno se pokreće. Otvoreni terminali i prijenosi se prekidaju; stranica se sama ponovno spaja. Prethodna izvršna datoteka čuva se za povratak.',
   upd_restart_local: 'Ponovno pokreni na {v}', upd_restart_local_q: 'Ponovno pokrenuti WRM s datotekom {file} ({v}) iz njegovog direktorija? Otvoreni terminali i prijenosi se prekidaju; stranica se sama ponovno spaja.',
@@ -5722,6 +5724,17 @@ Object.assign(LANGS.en, {
  "sp_db_superuser_limited": "its own database only", "sp_db_superuser_superuser": "superuser", "sp_db_superuser_more": "may create roles or databases", "sp_db_superuser_unknown": "not known",
  "sp_db_superuser_why": "A superuser can read every database of the server, switch off the protection of the audit log and run programs there.",
  "sp_db_superuser_fix": "Give WRM an account of its own that owns only WRM's database: CREATE ROLE wrm LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE (see docs/POSTGRESQL.md).",
+ "sp_node_config": "Configuration of the nodes", "sp_node_config_ok": "the same everywhere",
+ "sp_node_config_why": "A rule set by an environment variable applies only on the node that has the variable. With differences the same user meets other rules on another node.",
+ "sp_node_config_fix": "Give every node the same variables and restart the nodes that differ, one after another.",
+ "sp_node_recordings": "Recordings of the nodes", "sp_node_recordings_ok": "in the file storage", "sp_node_recordings_local": "on the disk of each node",
+ "sp_node_recordings_why": "A recording on the disk of one node can be played only while that node runs, and it is lost with the disk.",
+ "sp_node_recordings_fix": "Turn on S3 under Admin → File storage: every node stores its recordings there and reads those of the others.",
+ "sp_node_siem_file": "Audit export to a file",
+ "sp_node_siem_file_why": "The leader writes the file on its own disk. When another node becomes the leader, the entries go on in a file there.",
+ "sp_node_siem_file_fix": "Use a destination on the network (syslog, HTTP) or a folder that every node mounts.",
+ "sp_https_nodes_fix": "Set up HTTPS at the reverse proxy in front of the nodes, or HTTPS_CERT_FILE and HTTPS_KEY_FILE on every node, then restart them one after another.",
+ "sec_node": "Answered by node {n}: HTTPS, the key and the data folder are checked on its machine.",
  "sp_any_origin": "Requests from any website",
  "sp_any_origin_why": "WRM_ALLOW_ANY_ORIGIN=1 turns off the protection against requests from other websites.",
  "sp_any_origin_fix": "Remove WRM_ALLOW_ANY_ORIGIN and restart WRM.",
@@ -5887,6 +5900,17 @@ Object.assign(LANGS.hr, {
  "sp_db_superuser_limited": "samo vlastita baza", "sp_db_superuser_superuser": "superuser", "sp_db_superuser_more": "smije stvarati uloge ili baze", "sp_db_superuser_unknown": "nije poznato",
  "sp_db_superuser_why": "Superuser može čitati svaku bazu na serveru, isključiti zaštitu audita i ondje pokretati programe.",
  "sp_db_superuser_fix": "Daj WRM-u vlastiti račun koji posjeduje samo WRM-ovu bazu: CREATE ROLE wrm LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE (vidi docs/POSTGRESQL.md).",
+ "sp_node_config": "Konfiguracija čvorova", "sp_node_config_ok": "svugdje ista",
+ "sp_node_config_why": "Pravilo zadano varijablom okoline vrijedi samo na čvoru koji tu varijablu ima. Uz razlike isti korisnik na drugom čvoru nailazi na druga pravila.",
+ "sp_node_config_fix": "Daj svakom čvoru iste varijable i ponovno pokreni one koji se razlikuju, jedan po jedan.",
+ "sp_node_recordings": "Snimke na čvorovima", "sp_node_recordings_ok": "u spremištu datoteka", "sp_node_recordings_local": "na disku svakog čvora",
+ "sp_node_recordings_why": "Snimka na disku jednog čvora može se gledati samo dok taj čvor radi, a gubi se zajedno s diskom.",
+ "sp_node_recordings_fix": "Uključi S3 pod Administracija → Spremište datoteka: svaki čvor ondje sprema svoje snimke i čita snimke ostalih.",
+ "sp_node_siem_file": "Izvoz audita u datoteku",
+ "sp_node_siem_file_why": "Datoteku piše vodeći čvor na svojem disku. Kad vodstvo preuzme drugi čvor, zapisi se nastavljaju u datoteci ondje.",
+ "sp_node_siem_file_fix": "Koristi odredište na mreži (syslog, HTTP) ili direktorij koji je montiran na svim čvorovima.",
+ "sp_https_nodes_fix": "Postavi HTTPS na reverse proxyju ispred čvorova ili HTTPS_CERT_FILE i HTTPS_KEY_FILE na svakom čvoru, pa ih ponovno pokreni jedan po jedan.",
+ "sec_node": "Odgovorio je čvor {n}: HTTPS, ključ i podatkovni direktorij provjereni su na njegovom računalu.",
  "sp_any_origin": "Zahtjevi s bilo koje stranice",
  "sp_any_origin_why": "WRM_ALLOW_ANY_ORIGIN=1 isključuje zaštitu od zahtjeva s drugih web stranica.",
  "sp_any_origin_fix": "Ukloni WRM_ALLOW_ANY_ORIGIN i ponovno pokreni WRM.",
@@ -8816,6 +8840,7 @@ function renderUpdateModal() {
   if (s.latest && s.notes) h += `<div class="upd-h">${esc(t('upd_notes'))}: ${esc(s.name || s.latest)}</div><pre class="upd-notes">${esc(plainNotes(s.notes))}</pre>`;
   if (s.url && /^https:\/\//.test(s.url)) h += `<div style="margin-top:8px;font-size:12px;"><a href="${esc(s.url)}" target="_blank" rel="noopener noreferrer" style="color:var(--accent);">${esc(t('upd_release_page'))} ↗</a></div>`;
   if (admin) {
+    if (s.nodes) h += `<div class="hint-box">${esc(t('upd_nodes'))}</div>`;
     if (s.docker && s.available) {
       h += `<div class="upd-h">${esc(t('upd_docker'))}</div>
         <code class="upd-cmd">docker pull ${esc(s.docker_image)}:${esc(s.latest)}</code>
@@ -12185,6 +12210,8 @@ function secCheckInfo(c) {
     case 'device_trust': value = t('sp_device_trust_' + c.value).replace('{n}', c.count || 0); break;
     case 'encryption_key': value = t('sp_key_' + c.value); break;
     case 'db_tls': case 'db_superuser': value = t('sp_' + c.id + '_' + c.value); break;
+    case 'node_config': value = c.status === 'ok' ? t('sp_node_config_ok') : (c.value || ''); break;
+    case 'node_recordings': value = t('sp_node_recordings_' + (c.value || 'ok')); break;
     case 'backup_missing': case 'backup_deletable': case 'backup_no_lock': case 'restore_test_stale': value = wrmBackups.checkValue(c); break;
     case 'file_storage': value = wrmFileStorage.checkValue(c); break;
     case 'update_signature': value = t('sp_keys').replace('{n}', c.count || 0); break;
@@ -12201,8 +12228,10 @@ function secCheckInfo(c) {
   if (c.id === 'encryption_key' && c.value === 'keystore_plain_left') fix = t('sp_encryption_key_fix_left');
   else if (c.id === 'encryption_key' && c.value === 'weak') fix = t('sp_encryption_key_fix_weak');
   else if (open && c.id === 'encryption_key' && c.value !== 'next_to_database') fix = t('sp_encryption_key_fix_ks');
+  const ownHTTPS = c.id === 'https_listener' || (c.id === 'transport' && c.value === 'http');
+  if (open && ownHTTPS && secPosture.node) fix = t('sp_https_nodes_fix'); // a certificate made here would help this node only
   return {title: t('sp_' + c.id), value, required: '', why: t('sp_' + c.id + '_why'), fix, canFix: false,
-    selfSign: open && (c.id === 'https_listener' || (c.id === 'transport' && c.value === 'http'))};
+    selfSign: open && !secPosture.node && ownHTTPS};
 }
 
 function secSortedChecks() {
@@ -12236,6 +12265,7 @@ function renderAdminSecurity() {
       <button class="btn-sec btn-sm" onclick="adminSecurity()">↻ ${esc(t('reload'))}</button>
       <button class="btn-sec btn-sm" onclick="secExportJSON()">⬇ JSON</button>
       <button class="btn-sec btn-sm" onclick="secPrint()">🖨 ${esc(t('sec_print'))}</button></div>
+    ${p.node ? `<div class="setting-desc">${esc(t('sec_node').replace('{n}', p.node))}</div>` : ''}
     <div class="sec-checks">${checks}</div>
     <div class="adm-h">${esc(t('sec_deviations'))} (${devs.length})</div>${devTable}
     <div id="sec-cli-resets"></div>

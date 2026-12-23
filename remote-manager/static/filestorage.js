@@ -45,6 +45,7 @@
     fs_left: 'Unknown objects', fs_left_d: 'Objects in the folder of this WRM that its database does not know, for example after the database was restored from an older backup. Nobody can open them any more.',
     fs_left_find: 'Look for them', fs_left_looking: 'Looking…', fs_left_none: 'None found.', fs_left_found: 'Objects older than a day: {n}, {s}.', fs_left_del: 'Delete them',
     fs_left_q: 'Delete these objects ({n}) for good? Do this only if no other WRM with a copy of this database uses the same folder.', fs_left_done: 'Deleted',
+    fs_node: 'Node {n}', fs_move_nodes: 'Files come back to the disk of one server. Stop the other WRM nodes first, or leave the files in the storage: every node can read them there.',
     sp_file_storage: 'File storage', sp_file_storage_ok: 'recordings are stored', sp_file_storage_failing: 'not working for {a}', sp_file_storage_backlog: '{n} recordings waiting for over an hour',
     sp_file_storage_damaged: 'damaged files: {n}', sp_file_storage_target: 'the storage must be confirmed or replaced', sp_file_storage_deletes: 'deleted files still in the storage: {n}', sp_file_storage_unknown: 'not known, the database could not be read',
     sp_file_storage_why: 'Recordings are evidence. They should reach the storage soon after a session, come back unchanged and go when their time is up.',
@@ -91,6 +92,7 @@
     fs_left: 'Nepoznati objekti', fs_left_d: 'Objekti u mapi ovog WRM-a koje njegova baza ne poznaje, na primjer nakon vraćanja baze iz starijeg backupa. Više ih nitko ne može otvoriti.',
     fs_left_find: 'Potraži ih', fs_left_looking: 'Tražim…', fs_left_none: 'Nema ih.', fs_left_found: 'Objekti stariji od jednog dana: {n}, {s}.', fs_left_del: 'Obriši ih',
     fs_left_q: 'Zauvijek obrisati objekte ({n})? Napravi to samo ako istu mapu ne koristi drugi WRM s kopijom ove baze.', fs_left_done: 'Obrisano',
+    fs_node: 'Čvor {n}', fs_move_nodes: 'Datoteke se vraćaju na disk jednog servera. Prvo zaustavi ostale WRM čvorove ili ostavi datoteke u spremištu: ondje ih svaki čvor može čitati.',
     sp_file_storage: 'Spremište datoteka', sp_file_storage_ok: 'snimke se spremaju', sp_file_storage_failing: 'ne radi već {a}', sp_file_storage_backlog: 'snimke koje čekaju dulje od sat vremena: {n}',
     sp_file_storage_damaged: 'oštećene datoteke: {n}', sp_file_storage_target: 'storage treba potvrditi ili zamijeniti', sp_file_storage_deletes: 'obrisane datoteke koje su još u spremištu: {n}', sp_file_storage_unknown: 'nije poznato, baza se nije mogla pročitati',
     sp_file_storage_why: 'Snimke su dokaz. Trebaju stići u spremište ubrzo nakon sesije, vratiti se nepromijenjene i nestati kad im istekne rok.',
@@ -131,7 +133,7 @@
       out.push(warn(esc(view.problem_code ? t('fs_problem_' + view.problem_code) : view.problem) + (view.changed.length ? `<div>${esc(t('fs_changed_now'))}</div>`
         + view.changed.map(x => `<div class="mono bk-wrap">${esc(x.name)}: ${esc(x.endpoint)} / ${esc(x.bucket)}${x.prefix ? '/' + esc(x.prefix) : ''}</div>`).join('') + `<div class="bk-actions">${button('confirm', 'fs_confirm')}</div>` : '')));
     } else if (s.failing_since) {
-      out.push(warn(`${esc(t('fs_failing').replace('{t}', fmtTime(s.failing_since)))} ${s.next_try ? esc(t('fs_next').replace('{t}', fmtTime(s.next_try))) : ''}${reason(s.last_error)}<div class="bk-actions">${button('retry', 'fs_retry')}</div>`));
+      out.push(warn(`${s.node ? esc(t('fs_node').replace('{n}', s.node)) + ': ' : ''}${esc(t('fs_failing').replace('{t}', fmtTime(s.failing_since)))} ${s.next_try ? esc(t('fs_next').replace('{t}', fmtTime(s.next_try))) : ''}${reason(s.last_error)}<div class="bk-actions">${button('retry', 'fs_retry')}</div>`));
     } else if (on() && s.check_error) {
       out.push(warn(esc(t('fs_check_failed')) + reason(s.check_error)));
     }
@@ -184,7 +186,7 @@
       run = `<div class="setting-desc">${esc(fill('fs_run_' + m.status, {t: fmtTime(m.finished_at), u: m.by, d: m.done, s: fmtBytes(m.bytes), f: m.failed}))} ${m.missing ? esc(t('fs_run_missing').replace('{n}', m.missing)) : ''}</div>`;
     }
     const up = on(), nothing = !up && !stored;
-    const act = view.hands_off ? '' : nothing ? `<div class="setting-desc">${esc(t('fs_move_none'))}</div>` : `<div class="setting-desc">${esc(t(up ? 'fs_move_up_d' : 'fs_move_down_d'))}</div>
+    const act = view.hands_off ? '' : !up && stored && view.nodes ? `<div class="setting-desc">${esc(t('fs_move_nodes'))}</div>` : nothing ? `<div class="setting-desc">${esc(t('fs_move_none'))}</div>` : `<div class="setting-desc">${esc(t(up ? 'fs_move_up_d' : 'fs_move_down_d'))}</div>
       <div class="bk-actions">${button(up ? 'up' : 'down', up ? 'fs_move_up' : 'fs_move_down', 'btn-sec')}</div>`;
     return `<div class="adm-h">${esc(t('fs_move'))}</div>${act}${run}`;
   }
@@ -192,7 +194,7 @@
   function listHTML(title, note, list) {
     if (!list || !list.length) return '';
     return `<div class="adm-h">${esc(t(title))}</div><div class="setting-desc">${esc(t(note))}</div><div class="tbl-scroll"><table class="admin-table"><thead><tr><th>${esc(t('fs_when'))}</th><th>${esc(t('fs_file'))}</th><th>${esc(t('fs_reason'))}</th></tr></thead><tbody>
-      ${list.map(f => `<tr><td class="bk-nowrap">${esc(fmtTime(f.at))}</td><td>${esc(fileName(f))}</td><td class="bk-wrap">${esc(f.error)}</td></tr>`).join('')}</tbody></table></div>`;
+      ${list.map(f => `<tr><td class="bk-nowrap">${esc(fmtTime(f.at))}</td><td>${esc(fileName(f))}${f.node ? ` <span class="muted-text">· ${esc(t('fs_node').replace('{n}', f.node))}</span>` : ''}</td><td class="bk-wrap">${esc(f.error)}</td></tr>`).join('')}</tbody></table></div>`;
   }
 
   function leftHTML() {
