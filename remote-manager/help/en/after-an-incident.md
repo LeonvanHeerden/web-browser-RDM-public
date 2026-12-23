@@ -12,7 +12,7 @@ admin: true
 Stay calm and go in order. The complete guide, with commands and policies, is docs/DISASTER-RECOVERY.md on GitHub. Print it or save it outside WRM **now**, because you will need it when WRM is off.
 
 ## How far did it go?
-- **One account** (stolen password, laptop or session): **Admin → Users → ⋯ → Stop user**. It ends everything of that account and disables it. Then replace the passwords and keys that account could use. That is all.
+- **One account** (stolen password, laptop or session): **Admin → Users → ⋯ → Stop user**. It ends everything of that account, pauses its shares (guest links too) and disables it. Then replace the passwords and keys that account could use. That is all.
 - **The WRM server itself** (somebody was administrator or root there, or you cannot rule it out): treat **every secret in WRM as known** and follow all the steps below. That the secrets are encrypted in the database does not help, because the server also had the key.
 
 ## 1. Contain it

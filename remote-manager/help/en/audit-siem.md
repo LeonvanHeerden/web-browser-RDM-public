@@ -19,6 +19,6 @@ admin: true
 **Admin → Security → SIEM export:** syslog, HTTP (Splunk HEC, Elastic and others) with *Test*. **Security alerts** notify administrators about failed sign-in waves, new administrators, lockdown and similar.
 
 ## When something is wrong
-- **Stop user:** signs a person out everywhere, ends their terminals, tunnels and AI sessions and disables the account.
+- **Stop user:** signs a person out everywhere, ends their terminals, transfers, tunnels and AI sessions, pauses their shares and disables the account.
 - **Lockdown:** only break-glass administrators can sign in, AI stops and shares pause (`wrm -lockdown on` works from the server too). What to do next, and the list of every stored secret: *After an incident*.
 - **AI kill switch:** *Admin → AI assistant*.

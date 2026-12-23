@@ -21,7 +21,7 @@ Bez pravila koje odgovara ništa se ne mijenja: vlasnik i članovi dijeljenja za
 2. Otvori vezu i odaberi **Zatraži pristup**.
 3. Upiši trajanje, zašto trebaš pristup i neobavezno ticket ili broj promjene.
 4. Zahtjev se pojavljuje u sandučiću odobritelja. Kad ga jedan od njih odobri, grant je aktivan odabrano vrijeme i lokot se otvara (zelena ikona ključa s vremenom isteka).
-5. Grant prestaje sam istekom. Odobritelj (ili ti) može ga opozvati ranije. U oba slučaja zatvaraju se terminali, radne površine, datotečne sesije, tuneli i AI sesije otvorene pod tim grantom; nepovezane sesije ostaju otvorene.
+5. Grant prestaje sam istekom. Odobritelj (ili ti) može ga opozvati ranije. U oba slučaja zatvaraju se terminali, radne površine, datotečne sesije, tuneli, AI sesije i addon aplikacije otvorene pod tim grantom; nepovezane sesije ostaju otvorene. Tunel s pokretanjem *Uvijek* čeka dok ne dobiješ pristup i sam se pokreće.
 
 Ako pravilo traži razlog, zahtjev bez njega se odbija. Najviše trajanje ograničavaju pravilo i administratorski maksimum na razini poslužitelja.
 

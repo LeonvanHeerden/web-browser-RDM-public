@@ -21,7 +21,7 @@ Without a matching rule nothing changes: the owner and share members keep their 
 2. Open the connection and choose **Request access**.
 3. Enter the duration, why you need access and, optionally, a ticket or change number.
 4. Your request appears in the approvers' inbox. When one of them approves it, the grant is active for the chosen time and the lock opens (a green key badge with the expiry).
-5. The grant ends by itself at expiry. An approver (or you) can revoke it earlier. In both cases terminals, desktops, file sessions, tunnels and AI sessions that were opened under that grant are closed; unrelated sessions stay open.
+5. The grant ends by itself at expiry. An approver (or you) can revoke it earlier. In both cases terminals, desktops, file sessions, tunnels, AI sessions and addon apps that were opened under that grant are closed; unrelated sessions stay open. A tunnel with the start mode *Always* waits until you have access and starts by itself.
 
 If a rule requires a reason, a request without one is refused. The maximum duration is limited by both the rule and the administrator's server-wide maximum.
 
