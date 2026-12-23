@@ -11,17 +11,25 @@ import (
 // replaceDB must be called before a test puts another database into the global db. It waits
 // until sessions, jobs and handlers of earlier tests are done with it, and puts the old one back
 // at the end of the test in the same way. Without the wait they would read db while it changes,
-// or write into the wrong database.
+// or write into the wrong database. The remembered end of the audit log belongs to the database:
+// with that of another one the log would look cut off, in the new database and later in the old one.
 func replaceDB(t *testing.T) {
 	t.Helper()
 	saved := db
 	waitDBUnused(t)
+	auditChain.Lock()
+	mark, loaded := auditChain.last, auditChain.loaded
+	auditChain.last, auditChain.loaded = auditMark{}, false
+	auditChain.Unlock()
 	t.Cleanup(func() {
 		waitDBUnused(t)
 		if db != nil && db != saved {
 			db.Close()
 		}
 		db = saved
+		auditChain.Lock()
+		auditChain.last, auditChain.loaded = mark, loaded
+		auditChain.Unlock()
 	})
 }
 
