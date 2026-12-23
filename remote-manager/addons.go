@@ -254,7 +254,7 @@ func addonRecordFrom(owner int, id string, enabled int, manifest, source, checks
 func addonRecords(enabledOnly bool) []addonRecord {
 	out, err := loadAddonRecords(enabledOnly)
 	if err != nil {
-		log.Printf("addons: the installed addons could not be read: %v", err)
+		logLine("addons: the installed addons could not be read: %v", err)
 	}
 	return out
 }
@@ -289,7 +289,7 @@ func loadAddonRecords(enabledOnly bool) ([]addonRecord, error) {
 func addonPersonalRecords(owner int, enabledOnly bool) []addonRecord {
 	out, err := loadPersonalAddonRecords(owner, enabledOnly)
 	if err != nil {
-		log.Printf("addons: the personal addons could not be read: %v", err)
+		logLine("addons: the personal addons could not be read: %v", err)
 	}
 	return out
 }
@@ -325,7 +325,7 @@ func addonGet(id string) (addonRecord, bool) {
 func addonGetRef(ref addonRef) (addonRecord, bool) {
 	rec, ok, err := loadAddonRef(ref)
 	if err != nil {
-		log.Printf("addons: the installed addons could not be read: %v", err)
+		logLine("addons: the installed addons could not be read: %v", err)
 	}
 	return rec, ok
 }

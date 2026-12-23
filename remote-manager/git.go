@@ -238,7 +238,7 @@ func loadGitWorkspace(userID int) (*gitCatalog, gitSettings) {
 		err = nil
 	}
 	if err != nil {
-		log.Printf("git: the workspace of user #%d could not be read: %v", userID, err)
+		logLine("git: the workspace of user #%d could not be read: %v", userID, err)
 		err = errDatabaseDown{err}
 	}
 	cat := &gitCatalog{}

@@ -540,7 +540,7 @@ func ldapSignIn(r *http.Request, typed, password string, linked *userRow) (*ldap
 		return &ldapAuthResult{Status: status, Reason: reason, Message: msg}, true
 	}
 	unknown := func(err error) (*ldapAuthResult, bool) {
-		log.Printf("directory sign-in: %v", err)
+		logLine("directory sign-in: %v", err)
 		return refuse(http.StatusServiceUnavailable, "", databaseDownMessage)
 	}
 	dirs, err := ldapDirectories(true)
@@ -617,7 +617,7 @@ func ldapSignIn(r *http.Request, typed, password string, linked *userRow) (*ldap
 				userID = directoryCreateUser(tx, username, m.Role, ldapDisplayName(e))
 				idID = ldapSaveIdentity(tx, userID, d, key, e)
 			}); err != nil {
-				log.Printf("LDAP %s: create an account: %v", d.Name, err)
+				logLine("LDAP %s: create an account: %v", d.Name, err)
 				return refuse(500, "the account could not be created", "WRM could not create your account. Try again, or ask your administrator.")
 			}
 			auditLogAs(r, userID, username, "ldap.account_created", username, map[string]string{"directory": d.Name, "role": m.Role, "dn": e.DN})
@@ -656,7 +656,7 @@ func ldapEndIdentity(r *http.Request, id *ldapIdentity, now, lastError, reason s
 		tx.Exec(`UPDATE ldap_identities SET revoked=1, last_check_at=?, last_error=? WHERE id=?`, now, truncateStr(lastError, 300), id.ID)
 	})
 	if err != nil {
-		log.Printf("end the directory access of user %d: %v", id.UserID, err)
+		logLine("end the directory access of user %d: %v", id.UserID, err)
 	}
 	return err
 }
@@ -744,7 +744,7 @@ func ldapSyncLoop() {
 		every := time.Duration(settingInt("ldap_sync_minutes")) * time.Minute
 		dirs, err := ldapDirectories(true)
 		if err != nil {
-			log.Printf("directory sync: %v", err) // again in a minute
+			logLine("directory sync: %v", err) // again in a minute
 		}
 		for _, d := range dirs {
 			if t, ok := parseTS(d.LastSyncAt); ok && time.Since(t) < every {
@@ -777,7 +777,7 @@ func ldapSync(r *http.Request, d *ldapDirectory) ldapSyncReport {
 	finish := func() ldapSyncReport {
 		synced := now
 		if failed != nil {
-			log.Printf("LDAP %s: sync: %v", d.Name, failed)
+			logLine("LDAP %s: sync: %v", d.Name, failed)
 			rep.Error, synced = nonEmpty(rep.Error, "the database did not answer; not every account was checked"), d.LastSyncAt
 		}
 		summary := fmt.Sprintf("%d checked, %d ended", rep.Checked, len(rep.Ended))

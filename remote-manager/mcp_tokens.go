@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
 	"net/http"
 	"net/url"
 	"sort"
@@ -506,7 +505,7 @@ func mcpLookupBearer(tok string) (*mcpGrant, string) {
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, "invalid token"
 	} else if err != nil {
-		log.Printf("read the AI connection of a token: %v", err)
+		logLine("read the AI connection of a token: %v", err)
 		return nil, databaseDownMessage
 	}
 	switch g.state(time.Now()) {
@@ -542,7 +541,7 @@ func mcpRevoke(r *http.Request, id int64, byID int, reason string) (bool, error)
 func mcpRevokeWhere(r *http.Request, where string, args []interface{}, byID int, reason string) (int, error) {
 	list, err := mcpStoreRevoked(db, mcpRevoker(byID), reason, where, args...)
 	if err != nil {
-		log.Printf("revoke AI connections: %v", err)
+		logLine("revoke AI connections: %v", err)
 		return 0, err
 	}
 	mcpRevoked(r, list, byID, reason)

@@ -1183,7 +1183,7 @@ func initDB() {
 	db.QueryRow("SELECT COUNT(*) FROM connections").Scan(&nC)
 	db.QueryRow("SELECT COUNT(*) FROM folders").Scan(&nF)
 	db.QueryRow("SELECT COUNT(*) FROM sessions").Scan(&nS)
-	log.Printf("DB ready (%s): %d connections, %d folders, %d sessions", databaseName(), nC, nF, nS)
+	logLine("DB ready (%s): %d connections, %d folders, %d sessions", databaseName(), nC, nF, nS)
 }
 
 // createSchema creates what is missing in db: a new database, or one of an earlier version.
@@ -2049,7 +2049,7 @@ func publicDBError(msg string, code int) (string, int) {
 		log.Printf("database busy: %s", logged)
 		return "Database busy, try again", http.StatusServiceUnavailable
 	case strings.Contains(low, pgConnectionFailed):
-		log.Printf("database: %s", logged)
+		logLine("database: %s", logged)
 		return databaseDownMessage, http.StatusServiceUnavailable
 	case strings.Contains(low, "constraint failed") || strings.Contains(low, "sql logic error") ||
 		strings.Contains(low, "no such table") || strings.Contains(low, "no such column") || strings.Contains(low, "(sqlite_") || strings.Contains(low, "(sqlstate "):

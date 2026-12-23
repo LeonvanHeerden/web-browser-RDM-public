@@ -55,7 +55,7 @@ func initServerSecret() {
 		if try >= startReadTries {
 			log.Fatalf("cannot read the server secret from the database: %v", err)
 		}
-		log.Printf("cannot read the server secret from the database, trying again: %v", err)
+		logLine("cannot read the server secret from the database, trying again: %v", err)
 		time.Sleep(startReadWait)
 		stored, err = readInternalSetting(context.Background(), db, "server_secret")
 	}

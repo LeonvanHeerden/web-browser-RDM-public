@@ -861,7 +861,7 @@ func executeGitRun(run *gitRun) {
 			st.RefOverrides[app] = run.P.Ref
 		}
 		if err := saveGitWorkspace(run.UserID, nil, &st); err != nil {
-			log.Printf("git: run #%d: the chosen ref is not remembered: %v", run.ID, err)
+			logLine("git: run #%d: the chosen ref is not remembered: %v", run.ID, err)
 		}
 	}
 	finishGitRun(run)

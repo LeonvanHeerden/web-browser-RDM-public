@@ -161,7 +161,7 @@ func fileStorageTick(ctx context.Context, now time.Time) (more bool) {
 	}
 	st, err := readFileState()
 	if err != nil {
-		log.Printf("file storage: %v", err)
+		logLine("file storage: %v", err)
 		return false
 	}
 	on := fileStorageOn()
@@ -205,9 +205,9 @@ func fileStorageOutcome(workErr error, now time.Time) {
 	old, err := readFileState()
 	if err != nil { // the next pass tries again
 		if workErr != nil {
-			log.Printf("file storage: %s", logSafe(workErr.Error()))
+			logLine("file storage: %s", logSafe(workErr.Error()))
 		}
-		log.Printf("file storage: %v", err)
+		logLine("file storage: %v", err)
 		return
 	}
 	if workErr == nil && old.Failures == 0 && old.LastOK != "" {
@@ -240,7 +240,7 @@ func fileStorageOutcome(workErr error, now time.Time) {
 		}
 	})
 	if err != nil {
-		log.Printf("file storage: %v", err)
+		logLine("file storage: %v", err)
 	}
 	if workErr == nil {
 		if old.Failures > 0 {
@@ -433,7 +433,7 @@ func updateMove(change func(*fileMoveRun)) {
 			change(st.Move)
 		}
 	}); err != nil {
-		log.Printf("file storage: %v", err)
+		logLine("file storage: %v", err)
 	}
 }
 
@@ -475,7 +475,7 @@ func finishMove(status, reason string) {
 		}
 		run, ended = *st.Move, true
 	}); err != nil {
-		log.Printf("file storage: %v", err)
+		logLine("file storage: %v", err)
 	}
 	if !ended {
 		return
@@ -628,7 +628,7 @@ const filePartSuffix = ".wrm-part"
 func fileDeletes(ctx context.Context, now time.Time) {
 	list, err := queryFileObjects(`state=? AND next_at <= ? ORDER BY next_at, id LIMIT ?`, fileDeleting, now.UTC().Format(time.RFC3339), fileDeletesPass)
 	if err != nil {
-		log.Printf("file storage: %v", err)
+		logLine("file storage: %v", err)
 		return
 	}
 	ctx = withStorageSource(ctx, "files")
@@ -697,10 +697,10 @@ func fileHousekeeping(now time.Time, on bool) {
 		return
 	}
 	if err := forgetFileObjects(`state=? AND created_at < ?`, fileUploading, now.UTC().Add(-fileUploadStale).Format(time.RFC3339)); err != nil {
-		log.Printf("file storage: %v", err)
+		logLine("file storage: %v", err)
 	}
 	if err := forgetFileObjects(`kind=? AND state=? AND NOT EXISTS (SELECT 1 FROM session_recordings r WHERE r.path=file_objects.ref)`, fileKindRecording, fileStored); err != nil {
-		log.Printf("file storage: %v", err)
+		logLine("file storage: %v", err)
 	}
 	forgetRemovedAddons()
 	if on {
@@ -737,7 +737,7 @@ func removeUploadedLocalFiles() {
 		return nil
 	})
 	if err != nil {
-		log.Printf("file storage: %v", err)
+		logLine("file storage: %v", err)
 	}
 }
 
@@ -788,7 +788,7 @@ func fileStoragePosture(strict bool, now time.Time) []postureCheck {
 		err = db.QueryRow(`SELECT COUNT(*) FROM file_objects WHERE state=? AND damaged_at != ''`, fileStored).Scan(&damaged)
 	}
 	if err != nil { // nothing is known: that must not look like a storage without problems
-		log.Printf("file storage: %v", err)
+		logLine("file storage: %v", err)
 		return bad("unknown", 0)
 	}
 	if damaged > 0 {

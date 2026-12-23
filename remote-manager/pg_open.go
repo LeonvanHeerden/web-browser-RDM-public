@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"log"
 	"net"
 	"net/url"
 	"os"
@@ -312,7 +311,7 @@ func pgWaitForServer(raw string, wait time.Duration) (*sql.DB, error) {
 		if time.Now().After(end) || !pgNotReady(err) {
 			return nil, err
 		}
-		log.Printf("The database is not ready yet, trying again: %v", err)
+		logLine("The database is not ready yet, trying again: %v", err)
 		time.Sleep(2 * time.Second)
 	}
 }

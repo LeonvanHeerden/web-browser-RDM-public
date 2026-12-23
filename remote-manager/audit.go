@@ -355,13 +355,13 @@ var appendOnlyTables = []struct{ table, tsCol string }{
 func createAppendOnlyTriggers() {
 	if dbPostgres {
 		if err := createPGTriggers(db); err != nil {
-			log.Printf("Trigger warning: %v", err)
+			logLine("Trigger warning: %v", err)
 		}
 		return
 	}
 	for _, q := range appendOnlyTriggerSQL() {
 		if _, err := db.Exec(q); err != nil {
-			log.Printf("Trigger warning: %v", err)
+			logLine("Trigger warning: %v", err)
 		}
 	}
 }

@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
 	"net/http"
 	"strconv"
 	"strings"
@@ -206,7 +205,7 @@ const shareUnknownReason = "database"
 // shareUnknown refuses because WRM cannot check the access now: somebody who was removed must not
 // come in, and nobody who is in is thrown out for it (revalidateRoom).
 func shareUnknown(err error) *shareDenied {
-	log.Printf("check the access to a share: %v", err)
+	logLine("check the access to a share: %v", err)
 	return denied(http.StatusServiceUnavailable, shareUnknownReason, databaseDownMessage)
 }
 
@@ -874,7 +873,7 @@ func shareStored(w http.ResponseWriter, id int, more map[string]interface{}) {
 		out, err = shareDetails(s)
 	}
 	if err != nil {
-		log.Printf("read a stored share: %v", err)
+		logLine("read a stored share: %v", err)
 		jsonError(w, "The change was stored, but WRM could not read the share back. Reload the page.", http.StatusServiceUnavailable)
 		return
 	}

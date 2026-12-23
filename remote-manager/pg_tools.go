@@ -146,12 +146,12 @@ func lockInstance(raw string, wait time.Duration) (*pgInstance, error) {
 		case err != nil && (late || !pgNotReady(err)):
 			return nil, err
 		case err != nil:
-			log.Printf("The database is not ready yet, trying again: %v", err)
+			logLine("The database is not ready yet, trying again: %v", err)
 			time.Sleep(time.Second)
 		case late:
 			return nil, errors.New("another WRM server uses this database; stop it first")
 		case !told && wait > 10*time.Second:
-			log.Printf("Another WRM server uses this database; waiting up to %s until it has stopped", wait)
+			logLine("Another WRM server uses this database; waiting up to %s until it has stopped", wait)
 			told = true
 		}
 		time.Sleep(time.Second)
@@ -202,11 +202,11 @@ func holdInstance(raw string, wait time.Duration) (stop func(), err error) {
 			switch {
 			case next != nil:
 				inst = next
-				log.Printf("The connection to the database was lost and is back")
+				logLine("The connection to the database was lost and is back")
 			case err != nil:
-				log.Printf("The database is not reachable: %v", err)
+				logLine("The database is not reachable: %v", err)
 			case stale:
-				log.Printf("The database still keeps an old connection of this server; trying again")
+				logLine("The database still keeps an old connection of this server; trying again")
 			default:
 				instanceTaken()
 				return

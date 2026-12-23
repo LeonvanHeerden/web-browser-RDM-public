@@ -397,7 +397,7 @@ func startTerminalSession(r *http.Request, acc *connAccess, c Connection) (*term
 
 // refused ends an attempt that could not be recorded.
 func (t *termAudit) refused(err error) error {
-	log.Printf("terminal session: %v", err)
+	logLine("terminal session: %v", err)
 	t.failed("the session could not be recorded: " + databaseDownMessage)
 	return errDatabaseDown{err}
 }
@@ -570,7 +570,7 @@ func boolInt(b bool) int {
 func recoverTerminalSessions() {
 	rows, err := db.Query(`SELECT id, uid, started_at FROM terminal_sessions WHERE status IN ('connecting','active')`)
 	if err != nil {
-		log.Printf("interrupted sessions: %v", err)
+		logLine("interrupted sessions: %v", err)
 		return
 	}
 	type open struct {
@@ -585,7 +585,7 @@ func recoverTerminalSessions() {
 		}
 	}
 	if err := rows.Err(); err != nil { // the next start finds the rest
-		log.Printf("interrupted sessions: %v", err)
+		logLine("interrupted sessions: %v", err)
 	}
 	rows.Close()
 	for _, o := range list {
@@ -609,7 +609,7 @@ func recoverTerminalSessions() {
 						o.id, format, rel, size, sum, st.ModTime().Sub(t).Milliseconds(), ended)
 				}
 				if err != nil { // the session stays open: the next start finds its recording
-					log.Printf("recording of session #%d: %v", o.id, err)
+					logLine("recording of session #%d: %v", o.id, err)
 					continue
 				}
 			}
@@ -655,7 +655,7 @@ func cleanupRecordings() {
 		}
 	}
 	if err := rows.Err(); err != nil { // the next run removes the rest
-		log.Printf("retention: %v", err)
+		logLine("retention: %v", err)
 	}
 	rows.Close()
 	for _, o := range list {

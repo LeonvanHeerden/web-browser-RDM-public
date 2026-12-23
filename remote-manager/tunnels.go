@@ -66,7 +66,7 @@ func scanTunnelDef(sc interface{ Scan(...interface{}) error }) (tunnelDef, error
 func loadTunnelDefs(where string, args ...interface{}) []tunnelDef {
 	out, err := readTunnelDefs(where, args...)
 	if err != nil {
-		log.Printf("tunnels: %v", err)
+		logLine("tunnels: %v", err)
 	}
 	return out
 }
@@ -1236,7 +1236,7 @@ func tunnelsForUser(userID int) []tunnelView {
 	names := map[int]Connection{}
 	conns, err := readUserConnections(userID)
 	if err != nil {
-		log.Printf("tunnels: %v", err)
+		logLine("tunnels: %v", err)
 	}
 	for _, c := range conns {
 		names[c.ID] = c

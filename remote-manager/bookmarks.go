@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"encoding/json"
 	"fmt"
-	"log"
 	"net"
 	"net/http"
 	"net/url"
@@ -69,7 +68,7 @@ func scanBookmark(sc interface{ Scan(...interface{}) error }) (Bookmark, error) 
 func loadBookmarks(where string, args ...interface{}) []Bookmark {
 	out, err := readBookmarks(where, args...)
 	if err != nil {
-		log.Printf("bookmarks: %v", err)
+		logLine("bookmarks: %v", err)
 	}
 	return out
 }

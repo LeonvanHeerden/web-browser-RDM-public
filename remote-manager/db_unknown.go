@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"log"
 	"net/http"
 )
 
@@ -28,19 +27,19 @@ func noRow(err error) error {
 
 // databaseDown answers a request that WRM can neither decide nor carry out now.
 func databaseDown(w http.ResponseWriter, what string, err error) {
-	log.Printf("%s: %s", what, logSafe(err.Error()))
+	logLine("%s: %s", what, err)
 	jsonError(w, databaseDownMessage, http.StatusServiceUnavailable)
 }
 
 // notStored answers a revocation that the database did not take. msg says what ended anyway.
 func notStored(w http.ResponseWriter, what, msg string, err error) {
-	log.Printf("%s: %v", what, err)
+	logLine("%s: %v", what, err)
 	jsonError(w, msg+" The database did not store the change. Try again.", http.StatusServiceUnavailable)
 }
 
 // unchanged answers a change that was not stored; nothing of it took effect.
 func unchanged(w http.ResponseWriter, what string, err error) {
-	log.Printf("%s: %v", what, err)
+	logLine("%s: %v", what, err)
 	jsonError(w, "The database is busy; nothing was changed. Try again.", http.StatusServiceUnavailable)
 }
 

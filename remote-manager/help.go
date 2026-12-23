@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"log"
 	"net/http"
 	"regexp"
 	"sort"
@@ -360,7 +359,7 @@ func helpAIAllowed(userID int) (bool, string) {
 	}
 	blocked, err := aiUserBlocked(userID)
 	if err != nil {
-		log.Printf("ai: the access of user #%d could not be read: %v", userID, err)
+		logLine("ai: the access of user #%d could not be read: %v", userID, err)
 		return false, databaseDownMessage
 	}
 	if blocked {

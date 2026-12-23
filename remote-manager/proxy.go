@@ -10,7 +10,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log"
 	"net"
 	"net/http"
 	"os"
@@ -1123,7 +1122,7 @@ func saveProxy(w http.ResponseWriter, r *http.Request, userID int, cur *proxyDef
 	}
 	added, removed, err := replaceGrants("proxy_grants", "proxy_id", id, grants)
 	if err != nil {
-		log.Printf("share a proxy: %v", err)
+		logLine("share a proxy: %v", err)
 		jsonError(w, "The proxy is saved, but who may use it is not changed: "+databaseDownMessage, http.StatusServiceUnavailable)
 		return
 	}

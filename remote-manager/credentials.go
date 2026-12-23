@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log"
 	"math/big"
 	"net"
 	"net/http"
@@ -1178,7 +1177,7 @@ func saveCredential(w http.ResponseWriter, r *http.Request, userID int, cur *cre
 	}
 	added, removed, err := replaceGrants("credential_grants", "credential_id", id, grants)
 	if err != nil {
-		log.Printf("share a credential: %v", err)
+		logLine("share a credential: %v", err)
 		jsonError(w, "The credential is saved, but who may use it is not changed: "+databaseDownMessage, http.StatusServiceUnavailable)
 		return
 	}

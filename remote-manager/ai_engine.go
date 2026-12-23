@@ -448,7 +448,7 @@ func aiStart(p aiStartParams) (*aiSession, error) {
 	}
 	db.Exec(`UPDATE ai_sessions SET purpose=?, file_path=?, resumed_from=?, title=? WHERE id=?`, s.Purpose, s.FilePath, s.ResumedFrom, s.Title, s.ID)
 	if err := s.startRecording(p.Request); err != nil {
-		log.Printf("ai session: %v", err)
+		logLine("ai session: %v", err)
 		s.cancel()
 		s.setState(`status='killed', end_reason='the session could not be recorded', ended_at=?`, nowRFC())
 		return nil, errDatabaseDown{err}
@@ -678,7 +678,7 @@ func (s *aiSession) transcript(kind, actor, content string, meta map[string]inte
 	seq := s.tseq
 	s.mu.Unlock()
 	if _, err := db.Exec(`INSERT INTO ai_messages (session_id, seq, ts, kind, actor, content, meta) VALUES (?,?,?,?,?,?,?)`, s.ID, seq, nowRFC(), kind, actor, content, m); err != nil {
-		log.Printf("ai session #%d: a %s message is missing in the transcript: %v", s.ID, kind, err)
+		logLine("ai session #%d: a %s message is missing in the transcript: %v", s.ID, kind, err)
 	}
 	s.record(kind, actor, content)
 }
@@ -1310,7 +1310,7 @@ func aiBlastDestructiveBlock(userID int, username string, tokenID int64, rule, c
 	_, err := db.Exec(`UPDATE users SET ai_blocked=1 WHERE id=?`, userID)
 	ended := aiEndForUser(userID, 0, "WRM turned AI off for the user: repeated blocked commands")
 	if err != nil {
-		log.Printf("turn AI off for user %d: %v", userID, err)
+		logLine("turn AI off for user %d: %v", userID, err)
 		aiBlast.Lock()
 		delete(aiBlast.alerted, userID) // the next blocked command tries again
 		aiBlast.Unlock()

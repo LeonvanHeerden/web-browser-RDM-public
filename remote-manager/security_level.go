@@ -177,7 +177,7 @@ type securityDeviation struct {
 func securityDeviations() map[string]securityDeviation {
 	out, err := readSecurityDeviations()
 	if err != nil {
-		log.Printf("security level: the deviations could not be read: %v", err)
+		logLine("security level: the deviations could not be read: %v", err)
 	}
 	return out
 }
@@ -216,7 +216,7 @@ func recordDeviation(r *http.Request, userID int, key, note string) {
 		ON CONFLICT(key) DO UPDATE SET value=excluded.value, required=excluded.required, level=excluded.level, note=excluded.note,
 		user_id=excluded.user_id, username=excluded.username, created_at=excluded.created_at`,
 		key, value, need, level, note, userID, username, time.Now().UTC().Format(time.RFC3339)); err != nil {
-		log.Printf("security level: the deviation of %s could not be stored: %v", key, err)
+		logLine("security level: the deviation of %s could not be stored: %v", key, err)
 		return
 	}
 	auditLogAs(r, userID, username, "security.deviation", key, map[string]string{"value": value, "required": need, "level": level, "note": note})
@@ -376,7 +376,7 @@ func enforceSecurityLevel(r *http.Request, userID int, why string) map[string]st
 	level := securityLevel()
 	devs, err := readSecurityDeviations()
 	if err != nil {
-		log.Printf("security level: %s is not enforced now, the deviations could not be read: %v", level, err)
+		logLine("security level: %s is not enforced now, the deviations could not be read: %v", level, err)
 		return nil
 	}
 	changed := map[string]string{}

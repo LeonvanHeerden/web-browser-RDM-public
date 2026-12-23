@@ -179,7 +179,7 @@ func lockdownWatchLoop() {
 
 func (l *lockdownWatch) tick() {
 	if st, err := readLockdownState(); err != nil {
-		log.Printf("read the lockdown state: %v (it stays as it was)", err)
+		logLine("read the lockdown state: %v (it stays as it was)", err)
 	} else {
 		setLockdownCache(st)
 	}
@@ -195,7 +195,7 @@ func (l *lockdownWatch) tick() {
 	}
 	res, err := lockdownApply(nil, 0, st.Reason)
 	if err != nil {
-		log.Printf("apply the lockdown: %v (again in a moment)", err)
+		logLine("apply the lockdown: %v (again in a moment)", err)
 		return
 	}
 	l.applied = true
@@ -265,7 +265,7 @@ func apiAdminLockdownHandler(w http.ResponseWriter, r *http.Request) {
 			setLockdownCache(st)
 			res, err := lockdownApply(r, adminID, st.Reason)
 			if err != nil {
-				log.Printf("end the sign-in sessions for the lockdown: %v", err) // refused all the same
+				logLine("end the sign-in sessions for the lockdown: %v", err) // refused all the same
 			}
 			auditLog(r, adminID, "security.lockdown_on", "", map[string]interface{}{"reason": st.Reason, "ended": res})
 			out := lockdownJSON()

@@ -541,7 +541,7 @@ func checkPasswordLimited(r *http.Request, u *userRow, password string) password
 	}
 	defer g.end()
 	if ok, err := userCheckPassword(u, password); err != nil {
-		log.Printf("check a password confirmation: %v", err)
+		logLine("check a password confirmation: %v", err)
 		return pwLocked
 	} else if !ok {
 		g.wrong("password confirmation")
@@ -886,7 +886,7 @@ func apiAuthLoginHandler(w http.ResponseWriter, r *http.Request) {
 	if errors.Is(err, sql.ErrNoRows) {
 		u = nil
 	} else if err != nil { // not a wrong password, and no failed attempt
-		log.Printf("sign-in: %v", err)
+		logLine("sign-in: %v", err)
 		jsonError(w, databaseDownMessage, http.StatusServiceUnavailable)
 		return
 	}
@@ -1373,7 +1373,7 @@ func activeAdminCount(d dbHandle) (int, error) {
 // statement: a count that failed must not make somebody an administrator.
 func ensureAdminExists() {
 	if _, err := db.Exec(`UPDATE users SET is_admin=1, disabled=0 WHERE id=(SELECT MIN(id) FROM users) AND NOT EXISTS (SELECT 1 FROM users WHERE is_admin=1 AND disabled=0)`); err != nil {
-		log.Printf("check that an active administrator is left: %v", err)
+		logLine("check that an active administrator is left: %v", err)
 	}
 }
 

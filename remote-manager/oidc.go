@@ -566,7 +566,7 @@ func oidcEndIdentity(identityID, userID int, reason string) error {
 		tx.Exec(`UPDATE user_identities SET revoked=1 WHERE id=?`, identityID)
 	})
 	if err != nil {
-		log.Printf("end the directory access of user %d: %v", userID, err)
+		logLine("end the directory access of user %d: %v", userID, err)
 	}
 	return err
 }
@@ -722,7 +722,7 @@ div{max-width:520px;background:#181b22;border:1px solid #2a2f3a;border-radius:10
 
 // oidcDatabaseDown answers a directory sign-in that WRM cannot decide now.
 func oidcDatabaseDown(w http.ResponseWriter, err error) {
-	log.Printf("OIDC sign-in: %v", err)
+	logLine("OIDC sign-in: %v", err)
 	oauthPage(w, http.StatusServiceUnavailable, "Try again", databaseDownMessage)
 }
 
@@ -761,7 +761,7 @@ func apiOIDCCallbackHandler(w http.ResponseWriter, r *http.Request) {
 	// unknown: the database could not be read or written, so nothing is decided or created.
 	unknown := func(err error) {
 		if popup {
-			log.Printf("OIDC confirmation: %v", err)
+			logLine("OIDC confirmation: %v", err)
 			finishPopup(false, "Try again", databaseDownMessage, nil)
 			return
 		}
@@ -965,7 +965,7 @@ func apiOIDCCallbackHandler(w http.ResponseWriter, r *http.Request) {
 			userID = directoryCreateUser(tx, username, m.Role, c.str("name"))
 			identityID = oidcSaveIdentity(tx, userID, p.ID, subject, c, tr.RefreshToken)
 		}); err != nil {
-			log.Printf("OIDC %s: create an account: %v", p.Name, err)
+			logLine("OIDC %s: create an account: %v", p.Name, err)
 			refuse("the account could not be created", "WRM could not create your account. Try again, or ask your administrator.", c)
 			return
 		}
@@ -1152,7 +1152,7 @@ func oidcRevalidateLoop() {
 func oidcRevalidateOnce() {
 	ids, err := readIDs(db, `SELECT DISTINCT i.id FROM user_identities i JOIN auth_sessions a ON a.identity_id=i.id WHERE i.revoked=0`)
 	if err != nil {
-		log.Printf("revalidate directory accounts: %v", err) // the next round reads them again
+		logLine("revalidate directory accounts: %v", err) // the next round reads them again
 		return
 	}
 	every := time.Duration(settingInt("oidc_revalidate_minutes")) * time.Minute
@@ -1187,7 +1187,7 @@ func oidcRevalidate(id *oidcIdentity, grace time.Duration) {
 	}
 	p, err := loadOIDCProvider(id.ProviderID)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		log.Printf("revalidate a directory account: %v", err) // the provider said nothing about the account
+		logLine("revalidate a directory account: %v", err) // the provider said nothing about the account
 		return
 	}
 	if err != nil || !p.Enabled {
@@ -1220,7 +1220,7 @@ func oidcRevalidate(id *oidcIdentity, grace time.Duration) {
 				return
 			}
 			if err := directoryApplyMapping(nil, id.UserID, m, "oidc"); err != nil {
-				log.Printf("map a directory account: %v", err) // the next round maps it again
+				logLine("map a directory account: %v", err) // the next round maps it again
 			}
 		}
 	}

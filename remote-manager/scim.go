@@ -65,7 +65,7 @@ func scimJSON(w http.ResponseWriter, status int, v interface{}) {
 // scimUnavailable answers a request WRM cannot carry out now; the identity provider then sends
 // it again, while it would take 401 or 404 as the end of it.
 func scimUnavailable(w http.ResponseWriter, what string, err error) {
-	log.Printf("SCIM: %s: %v", what, err)
+	logLine("SCIM: %s: %v", what, err)
 	scimError(w, http.StatusInternalServerError, "", databaseDownMessage)
 }
 
@@ -586,7 +586,7 @@ func scimListUsers(w http.ResponseWriter, r *http.Request, q string, args []inte
 		}
 	}
 	if err != nil { // a short list would make the directory create its users again
-		log.Printf("SCIM: list users: %v", err)
+		logLine("SCIM: list users: %v", err)
 		scimError(w, http.StatusServiceUnavailable, "", databaseDownMessage)
 		return
 	}
@@ -599,7 +599,7 @@ func scimListUsers(w http.ResponseWriter, r *http.Request, q string, args []inte
 
 func scimCreateUser(r *http.Request, c *scimClient, s *scimUser) error {
 	failed := func(err error) error {
-		log.Printf("SCIM: create an account: %v", err)
+		logLine("SCIM: create an account: %v", err)
 		return errors.New("WRM could not create the account")
 	}
 	username, err := oidcUsername(&oidcProvider{UsernameClaim: "preferred_username"}, oidcClaims{
@@ -903,7 +903,7 @@ func scimGroups(w http.ResponseWriter, r *http.Request, c *scimClient, id string
 			}
 		}
 		if err != nil {
-			log.Printf("SCIM: list groups: %v", err)
+			logLine("SCIM: list groups: %v", err)
 			scimError(w, http.StatusServiceUnavailable, "", databaseDownMessage)
 			return
 		}
@@ -951,7 +951,7 @@ func scimGroups(w http.ResponseWriter, r *http.Request, c *scimClient, id string
 				auditLog(r, 0, "scim.group_created", name, map[string]interface{}{"client": c.Name, "members": len(vals)})
 			})
 		}); err != nil {
-			log.Printf("SCIM: create a group: %v", err)
+			logLine("SCIM: create a group: %v", err)
 			scimError(w, 500, "", "WRM could not create the group")
 			return
 		}

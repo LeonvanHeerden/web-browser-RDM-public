@@ -375,7 +375,7 @@ func readAppSettings() error {
 	}
 	err := read()
 	for try := 1; err != nil && try < settingsReadTries; try++ {
-		log.Printf("settings: %v (trying again)", err)
+		logLine("settings: %v (trying again)", err)
 		time.Sleep(settingsReadWait)
 		err = read()
 	}
@@ -710,7 +710,7 @@ func setSetting(key, value string) (string, error) {
 	// Memory holds what the database has, exactly as after the next start.
 	var stored string
 	if err := db.QueryRow(`INSERT INTO app_settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value RETURNING value`, key, v).Scan(&stored); err != nil {
-		log.Printf("setting %s: %v", key, err)
+		logLine("setting %s: %v", key, err)
 		return "", errSettingNotStored
 	}
 	settingsStore.Lock()

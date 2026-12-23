@@ -284,7 +284,7 @@ func trustedHostKeys(c Connection, host string, own bool) ([]storedHostKey, erro
 // the database WRM connects to no server: it could neither compare the key nor remember it.
 func checkHostKey(c Connection, host, kind, fp string, key []byte, mayTrust bool, onNew func(string)) error {
 	unreadable := func(err error) error {
-		log.Printf("host key of %s: %v", host, err)
+		logLine("host key of %s: %v", host, err)
 		return fmt.Errorf("the trusted host key of %s could not be read or stored, because WRM's database did not answer; WRM did not sign in to the server, try again", host)
 	}
 	own, route, err := hostKeyRoute(c)
@@ -408,7 +408,7 @@ func sshClientConfig(c Connection, am []ssh.AuthMethod, onNew func(string)) *ssh
 		if err != nil {
 			// Without the key types WRM knows, the server could show another key of its own, and
 			// that would look like an attack.
-			log.Printf("host key of %s: %v", c.Host, err)
+			logLine("host key of %s: %v", c.Host, err)
 			cfg.HostKeyCallback = func(string, net.Addr, ssh.PublicKey) error {
 				return errors.New("the trusted host key could not be read, because WRM's database did not answer; WRM did not sign in to the server, try again")
 			}

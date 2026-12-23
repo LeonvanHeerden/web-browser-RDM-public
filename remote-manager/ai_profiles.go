@@ -3,7 +3,6 @@ package main
 import (
 	"database/sql"
 	"errors"
-	"log"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -69,7 +68,7 @@ func aiProfileID(userID int) string {
 	if userID > 0 {
 		err := db.QueryRow(`SELECT COALESCE(ai_profile,'') FROM users WHERE id=?`, userID).Scan(&p)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
-			log.Printf("ai: the profile of user #%d could not be read: %v", userID, err)
+			logLine("ai: the profile of user #%d could not be read: %v", userID, err)
 			return aiProfileUnknown
 		}
 	}
@@ -273,7 +272,7 @@ func mcpRevokeOutsideProfile(r *http.Request, userID, byID int) int {
 		return nil
 	}, userID)
 	if err != nil { // those that were read are revoked, the janitor finds the rest
-		log.Printf("ai: the AI connections of user #%d could not be read: %v", userID, err)
+		logLine("ai: the AI connections of user #%d could not be read: %v", userID, err)
 	}
 	n := 0
 	for _, id := range ids {
@@ -310,7 +309,7 @@ func mcpRevokeOutsideProfiles() {
 		users = append(users, id)
 		return err
 	}); err != nil {
-		log.Printf("ai: the AI connections could not be read: %v", err)
+		logLine("ai: the AI connections could not be read: %v", err)
 		return
 	}
 	for _, id := range users {

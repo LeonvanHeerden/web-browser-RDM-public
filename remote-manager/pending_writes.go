@@ -1,7 +1,6 @@
 package main
 
 import (
-	"log"
 	"strings"
 	"sync"
 	"time"
@@ -58,12 +57,12 @@ func keepWrite(what string, write func() error) {
 		if err == nil {
 			return
 		}
-		log.Printf("%s cannot be stored now. WRM keeps it in memory and tries again: %s", what, logSafe(err.Error()))
+		logLine("%s cannot be stored now. WRM keeps it in memory and tries again: %s", what, err)
 		p.since, p.stored, p.lost = time.Now(), 0, 0
 	}
 	if len(p.list) >= pendingWritesMax {
 		p.lost++
-		log.Printf("%s is lost for the database: %d writes wait already", what, len(p.list))
+		logLine("%s is lost for the database: %d writes wait already", what, len(p.list))
 		return
 	}
 	p.list = append(p.list, &pendingWrite{what: what, write: write})
@@ -84,7 +83,7 @@ func flushPendingWrites() {
 			p.list, p.running = nil, false
 			since, stored, lost := p.since, p.stored, p.lost
 			p.Unlock()
-			log.Printf("The database takes writes again: %d stored late, %d lost, since %s", stored, lost, since.UTC().Format(time.RFC3339))
+			logLine("The database takes writes again: %d stored late, %d lost, since %s", stored, lost, since.UTC().Format(time.RFC3339))
 			if lost > 0 {
 				auditLost(lost, since)
 			}
@@ -108,7 +107,7 @@ func flushPendingWrites() {
 				wait = min(2*wait, pendingWritesWaitMax)
 				continue
 			}
-			log.Printf("%s is lost, the database refuses it: %s", first.what, logSafe(err.Error()))
+			logLine("%s is lost, the database refuses it: %s", first.what, err)
 		}
 		wait = pendingWritesWait
 		p.Lock()
@@ -151,7 +150,7 @@ func finishPendingWrites(limit time.Duration) {
 			return
 		}
 		if time.Now().After(deadline) {
-			log.Printf("%d writes could not be stored before WRM stopped. The AUDIT lines of this log have what they said: %s",
+			logLine("%d writes could not be stored before WRM stopped. The AUDIT lines of this log have what they said: %s",
 				len(left), truncateStr(strings.Join(left, ", "), 2000))
 			return
 		}

@@ -929,7 +929,7 @@ func (rm *room) moderateLocked(p *participant, m *inMsg, r *http.Request, errorT
 		}
 		if m.Action == "ban" {
 			if err := setParticipantBanned(rm.shareID, target.sa.PKey, true); err != nil {
-				log.Printf("ban somebody from a share: %v", err)
+				logLine("ban somebody from a share: %v", err)
 				errorTo(target.name + " was only removed: WRM could not store the ban. Try again.")
 				go endShareAccess(rm.shareID, target.sa.PKey, "You were removed from this share")
 				m.Action = "kick"
@@ -949,7 +949,7 @@ func (rm *room) moderateLocked(p *participant, m *inMsg, r *http.Request, errorT
 			return
 		}
 		if err := setParticipantRole(rm.shareID, target.sa.PKey, m.Role); err != nil {
-			log.Printf("change a role in a share: %v", err)
+			logLine("change a role in a share: %v", err)
 			errorTo("WRM could not store the role. Try again.")
 			return
 		}

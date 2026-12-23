@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
 	"sort"
 	"strconv"
 	"strings"
@@ -210,7 +209,7 @@ func aiAllowedModes(f aiConnFacts) ([]string, []string) {
 func aiModesFor(transport string, userID, connID int) []string {
 	out, err := readAIModes(transport, userID, connID)
 	if err != nil {
-		log.Printf("ai: the modes for connection #%d could not be read: %v", connID, err)
+		logLine("ai: the modes for connection #%d could not be read: %v", connID, err)
 	}
 	return out
 }
@@ -275,7 +274,7 @@ func aiDefaultMode(allowed []string) string {
 func aiUserAllowed(userID int) (bool, string) {
 	why, err := aiUserRefused(userID)
 	if err != nil {
-		log.Printf("ai: the access of user #%d could not be read: %v", userID, err)
+		logLine("ai: the access of user #%d could not be read: %v", userID, err)
 		return false, databaseDownMessage
 	}
 	return why == "", why
@@ -794,7 +793,7 @@ func expandAll(pats []string, home string) []string {
 func (s *aiSession) userAllowed() (bool, string) {
 	why, err := s.refusedWith(s.access.refusedNow())
 	if err != nil {
-		log.Printf("ai: the access of session #%d could not be read: %v", s.ID, err)
+		logLine("ai: the access of session #%d could not be read: %v", s.ID, err)
 		return false, databaseDownMessage
 	}
 	return why == "", why

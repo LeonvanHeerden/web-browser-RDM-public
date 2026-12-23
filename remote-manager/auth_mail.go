@@ -17,7 +17,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
 	"net/http"
 	"strings"
 	"sync"
@@ -91,7 +90,7 @@ func authLinkLookup(tok string, kinds ...string) (*authLink, string) {
 			COALESCE(u.password_changed_at,''), CASE WHEN u.email_verified=1 THEN COALESCE(u.email,'') ELSE '' END, COALESCE(u.email_pending,'')
 		FROM auth_links l JOIN users u ON u.id=l.user_id WHERE l.token_hash=?`, authLinkHash(tok)).
 		Scan(&l.ID, &l.UserID, &l.Kind, &l.Email, &created, &expires, &used, &passwordAt, &confirmed, &pending); err != nil && !errors.Is(err, sql.ErrNoRows) {
-		log.Printf("read a link from an e-mail: %v", err)
+		logLine("read a link from an e-mail: %v", err)
 		return nil, authLinkUnknown
 	} else if err != nil {
 		return nil, "invalid"
@@ -306,7 +305,7 @@ func apiAuthForgotHandler(w http.ResponseWriter, r *http.Request) {
 		}
 		why, err := resetRefusal(u)
 		if err != nil {
-			log.Printf("forgot password: %v", err)
+			logLine("forgot password: %v", err)
 			continue
 		}
 		if why != "" {
@@ -491,7 +490,7 @@ func apiAuthActivateHandler(w http.ResponseWriter, r *http.Request) {
 			auditLogAs(r, l.UserID, usernameOf(l.UserID), "auth.account_activated", "", map[string]string{"email": l.Email})
 			result = "ok"
 		} else if !errors.Is(err, errAuthLinkUsed) {
-			log.Printf("activate an account: %v", err)
+			logLine("activate an account: %v", err)
 			result = authLinkUnknown
 		}
 	}

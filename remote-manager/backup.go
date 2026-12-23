@@ -757,7 +757,7 @@ func activeAdminIDs() []int {
 	var ids []int
 	rows, err := db.Query(`SELECT id FROM users WHERE is_admin=1 AND disabled=0`)
 	if err != nil {
-		log.Printf("the administrators could not be read: %v", err)
+		logLine("the administrators could not be read: %v", err)
 		return nil
 	}
 	defer rows.Close()
@@ -768,7 +768,7 @@ func activeAdminIDs() []int {
 		}
 	}
 	if err := rows.Err(); err != nil {
-		log.Printf("the administrators could not be read: %v", err)
+		logLine("the administrators could not be read: %v", err)
 	}
 	return ids
 }
@@ -789,7 +789,7 @@ func backupOutcome(runErr error) {
 		}
 	})
 	if err != nil {
-		log.Printf("backup: %v", err)
+		logLine("backup: %v", err)
 	}
 	if runErr == nil {
 		return
@@ -822,7 +822,7 @@ func backupDue(now time.Time) (string, bool) {
 	kind := "interval"
 	var today int
 	if err := db.QueryRow(`SELECT COUNT(*) FROM backup_runs WHERE kind='daily' AND status='ok' AND started_at >= ?`, now.Format("2006-01-02")+"T00:00:00Z").Scan(&today); err != nil {
-		log.Printf("backup: the earlier runs could not be read: %v", err)
+		logLine("backup: the earlier runs could not be read: %v", err)
 		return kind, false
 	}
 	if today == 0 {
@@ -833,7 +833,7 @@ func backupDue(now time.Time) (string, bool) {
 	case errors.Is(err, sql.ErrNoRows):
 		return kind, true
 	case err != nil:
-		log.Printf("backup: the earlier runs could not be read: %v", err)
+		logLine("backup: the earlier runs could not be read: %v", err)
 		return kind, false
 	}
 	last, ok := parseTS(started)
@@ -856,7 +856,7 @@ func backupTick(ctx context.Context, now time.Time) {
 	}
 	st, err := readBackupState()
 	if err != nil {
-		log.Printf("backup: %v", err)
+		logLine("backup: %v", err)
 		return
 	}
 	if st.EnabledAt == "" { // turned on through WRM_BACKUP_ENABLED
@@ -867,7 +867,7 @@ func backupTick(ctx context.Context, now time.Time) {
 			return // recorded and reported by runBackup
 		}
 		if st, err = readBackupState(); err != nil {
-			log.Printf("backup: %v", err)
+			logLine("backup: %v", err)
 			return
 		}
 	}
@@ -927,7 +927,7 @@ func backupPosture(strict bool, now time.Time) []postureCheck {
 	}
 	st, err := readBackupState()
 	if err != nil { // nothing is known: that must not look like an installation without problems
-		log.Printf("backup: %v", err)
+		logLine("backup: %v", err)
 		missing.Status, missing.Value = grade(true), "unknown"
 		return []postureCheck{missing}
 	}

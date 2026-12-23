@@ -58,7 +58,7 @@ func replaceGrants(table, column string, id int, users []int) (added, removed []
 		return nil, nil, err
 	}
 	for _, u := range users {
-		if _, err := begun.Exec(`INSERT INTO `+table+` (`+column+`, user_id) VALUES (?,?)`, id, u); err != nil {
+		if _, err := begun.Exec(`INSERT INTO `+table+` (`+column+`, user_id) VALUES (?,?)`, id, u); err != nil { // #nosec G202 -- table and column are constants of the callers
 			return nil, nil, err
 		}
 		if !slices.Contains(old, u) {
@@ -87,7 +87,7 @@ func loadConnectionRaw(connID int) (Connection, error) {
 	err := db.QueryRow(`SELECT id,name,protocol,host,username,auth_method,password,private_key,key_path,folder_id,user_id,jump_conn_id,web_path,key_id,credential_id,proxy_id FROM connections WHERE id=?`, connID).
 		Scan(&c.ID, &c.Name, &c.Protocol, &c.Host, &c.Username, &c.AuthMethod, &c.Password, &c.PrivateKey, &c.KeyPath, &c.FolderID, &uid, &c.JumpID, &c.WebPath, &c.KeyID, &c.CredentialID, &c.ProxyID)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		log.Printf("connection #%d: %v", connID, err)
+		logLine("connection #%d: %v", connID, err)
 		return Connection{}, errDatabaseDown{err}
 	}
 	if err != nil {
@@ -115,7 +115,7 @@ func loadConnectionOptions(connID int) (map[string]string, error) {
 	var raw string
 	err := db.QueryRow(`SELECT COALESCE(options,'') FROM connections WHERE id=?`, connID).Scan(&raw)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		log.Printf("options of connection #%d: %v", connID, err)
+		logLine("options of connection #%d: %v", connID, err)
 		return nil, errDatabaseDown{err}
 	}
 	out := map[string]string{}
@@ -140,7 +140,7 @@ func applyFolderDefaults(c *Connection) error {
 	if c.FolderID != nil && c.UserID > 0 {
 		err := db.QueryRow(`SELECT jump_conn_id, proxy_id FROM folders WHERE id=? AND user_id=?`, *c.FolderID, c.UserID).Scan(&fj, &fp)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
-			log.Printf("route of folder #%d: %v", *c.FolderID, err)
+			logLine("route of folder #%d: %v", *c.FolderID, err)
 			return errDatabaseDown{err}
 		}
 	}
@@ -719,7 +719,7 @@ func isConnLostErr(err error) bool {
 func loadFolders(userID int) []Folder {
 	out, err := readFolders(userID)
 	if err != nil {
-		log.Printf("folders: %v", err)
+		logLine("folders: %v", err)
 	}
 	return out
 }

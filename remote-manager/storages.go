@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -126,7 +125,7 @@ func loadStorage(id, userID int) (Storage, error) {
 func storagesForUser(userID int) []Storage {
 	out, err := readStorages(userID)
 	if err != nil {
-		log.Printf("storages: %v", err)
+		logLine("storages: %v", err)
 	}
 	return out
 }

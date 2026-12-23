@@ -3,7 +3,6 @@ package main
 import (
 	"encoding/json"
 	"fmt"
-	"log"
 	"net"
 	"net/http"
 	"regexp"
@@ -61,7 +60,7 @@ func scanSnippet(sc interface{ Scan(...interface{}) error }) (Snippet, error) {
 func loadSnippets(where string, args ...interface{}) []Snippet {
 	out, err := readSnippets(where, args...)
 	if err != nil {
-		log.Printf("snippets: %v", err)
+		logLine("snippets: %v", err)
 	}
 	return out
 }
