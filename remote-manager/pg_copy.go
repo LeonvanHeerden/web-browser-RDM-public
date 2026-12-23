@@ -12,9 +12,12 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
+
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 // ─── COPYING BETWEEN SQLITE AND POSTGRESQL (v14.56.0, plan A5a) ─
@@ -251,20 +254,24 @@ func (p *pgPhys) each(ctx context.Context, q string, f func([]driver.Value) erro
 	if err != nil {
 		return pgError(err)
 	}
+	w := p.d.watch(ctx, pgRead)
+	defer w.stop()
 	rows := newPGRows(sd)
-	rr := p.conn.ExecPrepared(ctx, sd.Name, nil, nil, rows.formats)
+	rr := p.conn.ExecPrepared(w, sd.Name, nil, nil, rows.formats)
 	for rr.NextRow() {
+		w.pause()
 		row, _, err := rows.decode(rr.Values())
 		if err == nil {
 			err = f(row)
 		}
+		w.heard()
 		if err != nil {
 			rr.Close()
 			return err
 		}
 	}
 	_, err = rr.Close()
-	return pgError(err)
+	return w.err(err)
 }
 
 // appendCopyValue writes a value in the text format of COPY.
@@ -301,6 +308,8 @@ func appendCopyValue(b []byte, v driver.Value) []byte {
 func (p *pgPhys) copyInto(ctx context.Context, table string, cols []dbColumn, read func(emit func([]driver.Value) error) error) error {
 	pr, pw := io.Pipe()
 	done := make(chan error, 1)
+	watch := p.d.watch(ctx, pgDDL)
+	defer watch.stop()
 	go func() {
 		w := bufio.NewWriterSize(pw, 1<<16)
 		var line []byte
@@ -313,6 +322,7 @@ func (p *pgPhys) copyInto(ctx context.Context, table string, cols []dbColumn, re
 				line = appendCopyValue(line, v)
 			}
 			_, err := w.Write(append(line, '\n'))
+			watch.heard()
 			return err
 		})
 		if err == nil {
@@ -321,7 +331,7 @@ func (p *pgPhys) copyInto(ctx context.Context, table string, cols []dbColumn, re
 		pw.CloseWithError(err) // nil ends the data
 		done <- err
 	}()
-	_, err := p.conn.CopyFrom(ctx, pr, `COPY `+quoteIdent(table)+` (`+columnList(cols)+`) FROM STDIN`)
+	_, err := p.conn.CopyFrom(watch, pr, `COPY `+quoteIdent(table)+` (`+columnList(cols)+`) FROM STDIN`)
 	pr.CloseWithError(errors.New("the server stopped reading"))
 	if rerr := <-done; rerr != nil && err == nil {
 		return rerr
@@ -415,6 +425,9 @@ func copyToPostgres(ctx context.Context, src dbHandle, dst *sql.DB, check func(t
 }
 
 func (p *pgPhys) load(ctx context.Context, src dbHandle, from, to map[string][]dbColumn, res *copyResult) error {
+	if err := p.checkIndexedTexts(ctx, src, from, to); err != nil {
+		return err
+	}
 	keys, err := p.foreignKeys(ctx)
 	if err != nil {
 		return err
@@ -491,6 +504,100 @@ func (p *pgPhys) load(ctx context.Context, src dbHandle, from, to map[string][]d
 	return p.continueIDs(ctx, src)
 }
 
+// pgIndexLimit is a little less than the longest entry of an index (2704 bytes, compressed).
+// SQLite has no such limit.
+const pgIndexLimit = 2600
+
+// checkIndexedTexts finds, before anything is copied, the rows whose texts are too long for an
+// index of the target. Whether a long text fits depends on how well it compresses, so the server
+// tries each of them.
+func (p *pgPhys) checkIndexedTexts(ctx context.Context, src dbHandle, from, to map[string][]dbColumn) error {
+	type index struct {
+		table string
+		cols  map[string]bool
+	}
+	var indexes []index
+	if err := p.each(ctx, `SELECT r.relname::text, string_agg(a.attname::text, ' ') FROM pg_index x JOIN pg_class r ON r.oid = x.indrelid JOIN pg_attribute a ON a.attrelid = r.oid AND a.attnum > 0
+		WHERE r.relnamespace = current_schema()::regnamespace AND (a.attnum = ANY (x.indkey) OR EXISTS (SELECT 1 FROM pg_depend d
+			WHERE d.classid = 'pg_class'::regclass AND d.objid = x.indexrelid AND d.refclassid = 'pg_class'::regclass AND d.refobjid = r.oid AND d.refobjsubid = a.attnum))
+		GROUP BY x.indexrelid, r.relname ORDER BY r.relname, x.indexrelid`, func(v []driver.Value) error {
+		x := index{v[0].(string), map[string]bool{}}
+		for _, c := range strings.Fields(v[1].(string)) {
+			x.cols[c] = true
+		}
+		indexes = append(indexes, x)
+		return nil
+	}); err != nil {
+		return err
+	}
+	var tooLong []string
+	known := map[string]bool{}
+	for _, x := range indexes {
+		row := "rowid"
+		for _, c := range from[x.table] {
+			if c.Name == "id" {
+				row = "id"
+			}
+		}
+		var cols []dbColumn
+		var names, bytes, defs []string
+		for _, c := range to[x.table] {
+			if x.cols[c.Name] && c.Kind == 't' && slices.ContainsFunc(from[x.table], func(f dbColumn) bool { return f.Name == c.Name }) {
+				defs = append(defs, fmt.Sprintf(`c%d TEXT COLLATE "C"`, len(cols)))
+				cols, names = append(cols, c), append(names, fmt.Sprintf("c%d", len(cols)))
+				bytes = append(bytes, `COALESCE(length(CAST(`+quoteIdent(c.Name)+` AS BLOB)), 0)`)
+			}
+		}
+		if len(cols) == 0 {
+			continue
+		}
+		// #nosec G202 -- table and column names come from the schema and are quoted
+		q := `SELECT ` + row + `, ` + columnList(cols) + ` FROM ` + quoteIdent(x.table) + ` WHERE ` + strings.Join(bytes, ` + `) + ` > ` + strconv.Itoa(pgIndexLimit/3) // a byte becomes at most 3 (pgText)
+		if err := eachValueRow(ctx, src, q, func(v []driver.Value) error {
+			total, longest := 0, 0
+			sizes, vals := make([]int, len(cols)), make([]string, len(cols))
+			for i, c := range cols {
+				fitted, err := c.fit(x.table, v[i+1], copyNotes{})
+				if err != nil {
+					return err
+				}
+				text, _ := fitted.(string)
+				sizes[i], vals[i] = len(text), `'`+strings.ReplaceAll(text, `'`, `''`)+`'`
+				total += len(text)
+				if sizes[i] > sizes[longest] {
+					longest = i
+				}
+			}
+			if total <= pgIndexLimit {
+				return nil
+			}
+			err := p.simple(ctx, `SAVEPOINT wrm_long; CREATE TABLE wrm_long (`+strings.Join(defs, `, `)+`); CREATE INDEX ON wrm_long (`+strings.Join(names, `, `)+`); INSERT INTO wrm_long VALUES (`+strings.Join(vals, `, `)+`)`)
+			if uerr := p.simple(ctx, `ROLLBACK TO SAVEPOINT wrm_long; RELEASE SAVEPOINT wrm_long`); uerr != nil {
+				return pgError(errors.Join(err, uerr))
+			}
+			var e *pgconn.PgError
+			if err != nil && (!errors.As(err, &e) || e.Code != "54000") {
+				return pgError(err)
+			}
+			if what := fmt.Sprintf("%s, %s %v: %s (%d bytes)", x.table, row, v[0], cols[longest].Name, sizes[longest]); err != nil && !known[what] {
+				known[what] = true
+				tooLong = append(tooLong, what)
+			}
+			return nil
+		}); err != nil {
+			return fmt.Errorf("table %s: %w", x.table, err)
+		}
+	}
+	if len(tooLong) == 0 {
+		return nil
+	}
+	more := ""
+	if n := len(tooLong) - 20; n > 0 {
+		tooLong, more = tooLong[:20], fmt.Sprintf("\n  and %d more", n)
+	}
+	return fmt.Errorf("these texts are too long for an index of PostgreSQL (about %d bytes). Shorten or delete them in the old database, then run the command again:\n  %s%s", pgIndexLimit, strings.Join(tooLong, "\n  "), more)
+}
+
 // continueIDs lets generated ids go on after the highest one ever used, as AUTOINCREMENT does:
 // an id of a deleted user or connection must not come back.
 func (p *pgPhys) continueIDs(ctx context.Context, src dbHandle) error {
@@ -522,9 +629,11 @@ func (p *pgPhys) continueIDs(ctx context.Context, src dbHandle) error {
 
 // ─── PostgreSQL → SQLite ─────────────────────────────
 
-// exportToSQLite writes one state of the PostgreSQL database into a new SQLite file. The schema
-// comes from the statements this process ran at start (pgDB.recordSchema).
-func exportToSQLite(ctx context.Context, src *sql.DB, path string) (res copyResult, err error) {
+// exportToSQLite writes one state of the PostgreSQL database into a new SQLite file. schema
+// creates WRM's tables in it; nil: with the statements this process ran at start
+// (pgDB.recordSchema). The PostgreSQL database is only read.
+func exportToSQLite(ctx context.Context, src *sql.DB, path string, schema func(out *sql.DB) error) (res copyResult, err error) {
+	ctx = pgLong(ctx)
 	res.Notes = copyNotes{}
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0o600) // #nosec G304 -- WRM's own work file or the name the operator gave
 	if err != nil {
@@ -544,6 +653,11 @@ func exportToSQLite(ctx context.Context, src *sql.DB, path string) (res copyResu
 			os.Remove(path) // #nosec G703 -- the file created above
 		}
 	}()
+	if schema != nil {
+		if err := schema(out); err != nil {
+			return res, err
+		}
+	}
 	if _, err := out.ExecContext(ctx, `PRAGMA foreign_keys=OFF`); err != nil {
 		return res, err
 	}
@@ -557,7 +671,11 @@ func exportToSQLite(ctx context.Context, src *sql.DB, path string) (res copyResu
 		if !ok {
 			return errors.New("the database is not PostgreSQL")
 		}
-		for _, q := range s.d.recordedSchema() {
+		var recorded []string
+		if schema == nil {
+			recorded = s.d.recordedSchema()
+		}
+		for _, q := range recorded {
 			// Some upgrades add columns before the table is created for the first time. Whatever is
 			// missing in the end, unload adds.
 			if _, err := out.ExecContext(ctx, q); err != nil && !strings.Contains(err.Error(), "duplicate column") &&

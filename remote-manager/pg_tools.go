@@ -51,43 +51,106 @@ func databaseSize() int64 {
 // Sessions, tunnels, approvals and caches live in the memory of the WRM process. Until WRM can
 // share them (plan A5b), a second server on the same database would act on old state, so it does
 // not start. The lock belongs to a connection of its own and ends with it.
+//
+// The server's side of a connection can outlive ours: after the network broke without a word the
+// database keeps the old session, and with it the lock, for up to 30 seconds. So WRM remembers
+// which sessions are its own and ends such a one instead of taking it for another server.
 
 const instanceWait = time.Minute
 
-func tryInstanceLock(ctx context.Context, raw string) (*pgconn.PgConn, bool, error) {
+// pgInstance is a held lock.
+type pgInstance struct {
+	conn *pgconn.PgConn
+	own  map[string]bool // every session that asked for the lock: process and start time of the server's side
+}
+
+func (i *pgInstance) close() {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	i.conn.Close(ctx)
+	select {
+	case <-i.conn.CleanupDone():
+	case <-ctx.Done():
+	}
+}
+
+const (
+	pgOwnSession = `SELECT pid || ' ' || backend_start FROM pg_stat_activity WHERE pid = pg_backend_pid()`
+	// Of another account the start time is not visible: then it is not this server's session.
+	pgInstanceHolder = `SELECT a.pid || ' ' || COALESCE(a.backend_start::text, 'of another account') FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid
+		WHERE l.locktype = 'advisory' AND l.granted AND l.objsubid = 1 AND l.classid = 0 AND l.objid = 1465011458
+		AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database())`
+)
+
+func pgOne(ctx context.Context, conn *pgconn.PgConn, q string) (string, error) {
+	res := conn.ExecParams(ctx, q, nil, nil, nil, nil).Read()
+	if res.Err != nil || len(res.Rows) == 0 {
+		return "", pgError(res.Err)
+	}
+	return string(res.Rows[0][0]), nil
+}
+
+// tryInstanceLock returns nil when another session has the lock. When that is one of own, it is
+// ended, so that the next attempt gets the lock, and stale is true.
+func tryInstanceLock(ctx context.Context, raw string, own map[string]bool) (inst *pgInstance, stale bool, err error) {
 	c, err := pgConfig(raw)
 	if err != nil {
 		return nil, false, err
 	}
 	cc := c.ConnConfig.Config
 	cc.RuntimeParams["application_name"] = "wrm instance"
-	cc.RuntimeParams["tcp_keepalives_idle"], cc.RuntimeParams["tcp_keepalives_interval"], cc.RuntimeParams["tcp_keepalives_count"] = "15", "5", "3"
 	conn, err := pgconn.ConnectConfig(ctx, &cc)
 	if err != nil {
 		return nil, false, pgError(err)
 	}
-	res := conn.ExecParams(ctx, pgInstanceLock, nil, nil, nil, nil).Read()
-	if res.Err == nil && len(res.Rows) == 1 && string(res.Rows[0][0]) == "t" {
-		return conn, true, nil
+	inst = &pgInstance{conn, own}
+	var session, got string
+	if err = pgError(pgPrepareSession(ctx, conn, cc.RuntimeParams, false)); err == nil {
+		session, err = pgOne(ctx, conn, pgOwnSession)
 	}
-	conn.Close(ctx)
-	return nil, false, pgError(res.Err)
+	if err == nil {
+		own[session] = true // before the lock: its answer may get lost
+		got, err = pgOne(ctx, conn, pgInstanceLock)
+	}
+	if err == nil && got == "t" {
+		return inst, false, nil
+	}
+	defer inst.close()
+	if err != nil {
+		return nil, false, err
+	}
+	delete(own, session) // it did not get the lock
+	holder, err := pgOne(ctx, conn, pgInstanceHolder)
+	if err != nil || holder == "" { // released since the attempt
+		return nil, err == nil, err
+	}
+	if own[holder] {
+		_, err = pgOne(ctx, conn, `SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE pid || ' ' || backend_start = '`+strings.ReplaceAll(holder, `'`, `''`)+`'`)
+	}
+	return nil, own[holder], err
 }
 
-// lockInstance waits for the lock: during an update the old process may still be stopping.
-func lockInstance(raw string, wait time.Duration) (*pgconn.PgConn, error) {
+// lockInstance waits for the lock: during an update the old process may still be stopping. A
+// server that waits so also waits for a database that is only starting.
+func lockInstance(raw string, wait time.Duration) (*pgInstance, error) {
 	told := false
+	own := map[string]bool{}
 	for end := time.Now().Add(wait); ; {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-		conn, ok, err := tryInstanceLock(ctx, raw)
+		inst, _, err := tryInstanceLock(ctx, raw, own)
 		cancel()
-		if ok || err != nil {
-			return conn, err
-		}
-		if time.Now().After(end) {
+		late := time.Now().After(end)
+		switch {
+		case inst != nil:
+			return inst, nil
+		case err != nil && (late || !pgNotReady(err)):
+			return nil, err
+		case err != nil:
+			log.Printf("The database is not ready yet, trying again: %v", err)
+			time.Sleep(time.Second)
+		case late:
 			return nil, errors.New("another WRM server uses this database; stop it first")
-		}
-		if !told && wait > 10*time.Second {
+		case !told && wait > 10*time.Second:
 			log.Printf("Another WRM server uses this database; waiting up to %s until it has stopped", wait)
 			told = true
 		}
@@ -95,46 +158,68 @@ func lockInstance(raw string, wait time.Duration) (*pgconn.PgConn, error) {
 	}
 }
 
+// instanceTaken runs when another server has the database.
+var instanceTaken = func() { log.Fatalf("Another WRM server took over this database; this one stops") }
+
+var instanceCheck = 10 * time.Second
+
 // holdInstance takes the lock and watches it. After the connection was lost WRM takes it again;
 // when another server has it by then, this one stops.
 func holdInstance(raw string, wait time.Duration) (stop func(), err error) {
-	conn, err := lockInstance(raw, wait)
+	inst, err := lockInstance(raw, wait)
 	if err != nil {
 		return nil, err
 	}
-	done := make(chan struct{})
+	done, ended := make(chan struct{}), make(chan struct{})
 	go func() {
-		t := time.NewTicker(10 * time.Second)
+		defer close(ended)
+		t := time.NewTicker(instanceCheck)
 		defer t.Stop()
 		for {
 			select {
 			case <-done:
-				conn.Close(context.Background())
+				inst.close()
 				return
 			case <-t.C:
 			}
-			ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
-			err := conn.Ping(ctx)
+			ctx, cancel := context.WithTimeout(context.Background(), instanceCheck*4/5)
+			err := inst.conn.Ping(ctx)
 			cancel()
 			if err == nil {
 				continue
 			}
-			conn.Close(context.Background())
+			inst.close()
 			ctx, cancel = context.WithTimeout(context.Background(), 20*time.Second)
-			next, ok, err := tryInstanceLock(ctx, raw)
+			next, stale, err := tryInstanceLock(ctx, raw, inst.own)
+			if stale && err == nil {
+				// The ended session is gone in a moment; if not, the next round tries again.
+				for i := 0; next == nil && stale && err == nil && i < 20; i++ {
+					time.Sleep(250 * time.Millisecond)
+					next, stale, err = tryInstanceLock(ctx, raw, inst.own)
+				}
+			}
 			cancel()
 			switch {
-			case ok:
-				conn = next
+			case next != nil:
+				inst = next
 				log.Printf("The connection to the database was lost and is back")
 			case err != nil:
 				log.Printf("The database is not reachable: %v", err)
+			case stale:
+				log.Printf("The database still keeps an old connection of this server; trying again")
 			default:
-				log.Fatalf("Another WRM server took over this database; this one stops")
+				instanceTaken()
+				return
 			}
 		}
 	}()
-	return func() { close(done) }, nil
+	return func() {
+		close(done)
+		select {
+		case <-ended:
+		case <-time.After(3 * time.Second): // it is just waiting for a database that is gone
+		}
+	}, nil
 }
 
 // ─── doctor and posture ──────────────────────────────
@@ -172,12 +257,13 @@ func pgTransport() string {
 		return "unchecked"
 	}
 	switch cc := c.ConnConfig; {
-	case strings.HasPrefix(cc.Host, "/"):
-		return "socket"
-	case cc.TLSConfig == nil:
-		return "plain"
-	case len(pgPlainHosts(c)) > 0:
+	case len(pgPlainHosts(c)) > 0: // of all servers in the address, not only the first
+		if cc.TLSConfig == nil {
+			return "plain"
+		}
 		return "unchecked"
+	case pgIsSocket(cc.Host, cc.Port):
+		return "socket"
 	}
 	return "verified"
 }
@@ -213,7 +299,7 @@ func lockPostgresForRotation(ctx context.Context, raw string) (*sql.DB, *sql.Con
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	free := func() { inst.Close(context.Background()) }
+	free := inst.close
 	d, err := openPostgres(ctx, raw, false)
 	if err != nil {
 		free()
@@ -234,7 +320,7 @@ func lockPostgresForRotation(ctx context.Context, raw string) (*sql.DB, *sql.Con
 // ─── wrm -migrate-to-postgres ────────────────────────
 
 func migrateToPostgresCLI(file, address string, out io.Writer) error {
-	ctx := context.Background()
+	ctx := pgLong(context.Background())
 	if address == "" {
 		address = strings.TrimSpace(os.Getenv("DB_URL"))
 	}
@@ -269,7 +355,7 @@ func migrateToPostgresCLI(file, address string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	defer inst.Close(ctx)
+	defer inst.close()
 
 	// The key is only needed to check the signatures of the audit log.
 	check, err := readInternalSetting(ctx, src, keyCheckSetting)
@@ -356,9 +442,22 @@ func exportDBCLI(file string, out io.Writer) error {
 	if databaseURL() == "" {
 		return errors.New("DB_URL is not set. A SQLite database is a file already; for backups see Admin → Backups")
 	}
-	initDB()
-	defer db.Close()
-	res, err := exportToSQLite(context.Background(), db, file)
+	ctx := context.Background()
+	src, err := openPostgres(ctx, databaseURL(), true) // WRM may be running on it
+	if err != nil {
+		return err
+	}
+	defer src.Close()
+	if ok, err := hasTable(ctx, src, "users"); err != nil {
+		return err
+	} else if !ok {
+		return errors.New("the PostgreSQL database holds no WRM data")
+	}
+	res, err := exportToSQLite(ctx, src, file, func(out *sql.DB) error {
+		db, dbPostgres = out, false
+		createSchema()
+		return nil
+	})
 	if err != nil {
 		return err
 	}

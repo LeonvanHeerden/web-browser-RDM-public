@@ -105,7 +105,6 @@ func initGitSchema() {
 	initMediumNativeSchema()
 	initMediumDeploySchema()
 	initMediumActivitySchema()
-	mediumActivityRunningFix()
 	initGitCISchema()
 	initGitEnvSchema()
 }

@@ -88,6 +88,10 @@ func initOllamaSchema() {
 		ended_at TEXT NOT NULL DEFAULT '',
 		client_ip TEXT NOT NULL DEFAULT '')`,
 		"id", "user_id", "username", "action", "target", "status", "output", "started_at", "ended_at", "client_ip")
+}
+
+// ollamaRunsRestartFix marks runs that a stopped WRM left unfinished as failed.
+func ollamaRunsRestartFix() {
 	db.Exec(`UPDATE ai_ollama_runs SET status='failed', output=output || ' [server restarted]', ended_at=? WHERE status='running'`, time.Now().UTC().Format(time.RFC3339))
 }
 

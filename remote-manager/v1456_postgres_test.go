@@ -354,7 +354,7 @@ func TestV1456OnlyOneServer(t *testing.T) {
 		t.Fatal(err)
 	}
 	if c, err := lockInstance(raw, 0); err == nil {
-		c.Close(context.Background())
+		c.close()
 		t.Fatal("a second server got the lock")
 	}
 	stop()
@@ -362,7 +362,7 @@ func TestV1456OnlyOneServer(t *testing.T) {
 	if err != nil {
 		t.Fatalf("after the first one stopped: %v", err)
 	}
-	conn.Close(context.Background())
+	conn.close()
 }
 
 func TestV1456DoctorAndPosture(t *testing.T) {
