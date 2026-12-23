@@ -759,7 +759,7 @@ func validShareCookieRequest(r *http.Request) bool {
 // valid session is refused before any handler runs, unless its path is listed above or is
 // an exact connection route with a valid per-share cookie for its share_id. A session with a
 // locked screen reaches only screenLockAllowedPaths, on the public paths too: a share or an MCP
-// page knows the signed-in user.
+// page knows the signed-in user. A security auditor only reads (auditor.go).
 func authGate(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p := r.URL.Path
@@ -776,6 +776,10 @@ func authGate(next http.Handler) http.Handler {
 			}
 			if err == nil && screenLockRefuses(s, r) {
 				writeScreenLocked(w)
+				return
+			}
+			if err == nil && auditorRefuses(s, r) {
+				writeAuditorRefused(w)
 				return
 			}
 		}

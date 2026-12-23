@@ -333,6 +333,9 @@ func jitBreakGlassReason(r *http.Request) string {
 // expires_at is in the future. It returns the grant that ends first. Break-glass bypass is
 // handled by jitCheckReq (which needs the request to read and audit the reason).
 func jitAllows(userID, connID int, purpose string) (int, error) {
+	if err := auditorMayOpen(userID); err != nil {
+		return 0, err
+	}
 	return (&jitRound{}).allows(userID, connID)
 }
 

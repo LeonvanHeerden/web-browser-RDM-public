@@ -1927,7 +1927,7 @@ Stored passwords, private keys and tokens are encrypted with one key. By default
 | Role | What it can do |
 |---|---|
 | **Administrator** | Everything, as before. |
-| **Security auditor** | Reads the audit log, terminal sessions and recordings, file transfers and the security posture in the admin panel. Cannot change anything, open connections, use the AI assistant or AI connections. Changing someone to auditor ends their terminals and AI sessions. |
+| **Security auditor** | Reads the audit log, terminal sessions and recordings, file transfers and the security posture in the admin panel. Cannot change anything except the own account (password, 2FA, sessions, appearance), open connections, use the AI assistant or AI connections; WRM answers `403` with `"read_only": true`. Changing someone to auditor ends their terminals, tunnels, addon app windows and AI sessions; what they shared before stays shared until you end it. |
 | **Operator** | A user who also passes policies set to `operators` (for example tunnels or Git updates for the operations staff only). |
 | **User** | As before. |
 

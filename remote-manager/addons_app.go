@@ -15,6 +15,7 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"os"
+	"path"
 	"regexp"
 	"strconv"
 	"strings"
@@ -326,11 +327,15 @@ func addonAppOrigin(r *http.Request, iid int, conf *addonAppConf) (string, error
 // ── runtime: SSH transport, listener, limits ─────────
 
 type addonAppRuntime struct {
-	iid       int
-	mu        sync.Mutex
-	client    *ssh.Client
-	connID    int
-	target    string // transport target the cached proxy dials (addonAppTargetKey)
+	iid    int
+	mu     sync.Mutex
+	client *ssh.Client
+	connID int
+	target string // transport target the cached proxy dials (addonAppTargetKey)
+
+	failLogged   string // the last cause in the log (unreachable)
+	failLoggedAt time.Time
+
 	ownerMu   sync.Mutex
 	proxy     *httputil.ReverseProxy
 	listener  *http.Server
@@ -418,6 +423,23 @@ func (rt *addonAppRuntime) sshClient(connID int, fresh bool) (*ssh.Client, error
 		rt.client, rt.connID = cl, connID
 	}
 	return rt.client, nil
+}
+
+// unreachable is the answer when the app cannot be reached. The cause names servers, addresses and
+// ports inside, so it goes to the log (the same one once a minute) and only administrators and the
+// person whose connection it is read it in the answer.
+func (rt *addonAppRuntime) unreachable(uid int, conf addonAppConf, err error) error {
+	cause := truncateStr(err.Error(), 300)
+	rt.mu.Lock()
+	if rt.failLogged != cause || time.Since(rt.failLoggedAt) > time.Minute {
+		rt.failLogged, rt.failLoggedAt = cause, time.Now()
+		logLine("Addon app instance %d cannot be reached: %s", rt.iid, cause)
+	}
+	rt.mu.Unlock()
+	if isAdminUser(uid) || conf.ConnID > 0 && userOwnsConnection(conf.ConnID, uid) {
+		return addonErrf("E_APP_TUNNEL", "The app cannot be reached: %s", cause)
+	}
+	return addonErrf("E_APP_TUNNEL", "The app cannot be reached. An administrator finds the cause in the log of WRM.")
 }
 
 // dial reaches 127.0.0.1:port of the instance's target: through the SSH connection, or on
@@ -518,8 +540,9 @@ func addonAppListen(iid int, conf *addonAppConf, only bool) (int, error) {
 			failures[p] = err
 			continue
 		}
+		ln = wrapAccessListener(ln)
 		srv := &http.Server{
-			Handler:           http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { addonAppEntry(w, r, iid) }),
+			Handler:           addonAppPortHandler(iid),
 			ReadHeaderTimeout: 30 * time.Second, IdleTimeout: 120 * time.Second, MaxHeaderBytes: 64 << 10,
 		}
 		rt.listener = srv
@@ -724,7 +747,7 @@ func addonAppAccessOf(uid, iid int) (addonAppAccess, bool) {
 	var a addonAppAccess
 	var addonOwner, owner int
 	var addonID string
-	if userRole(uid) == "" || db.QueryRow(`SELECT addon_owner, addon_id, owner_id FROM addon_instances WHERE id=?`, iid).Scan(&addonOwner, &addonID, &owner) != nil {
+	if r := userRole(uid); r == "" || r == userRoleAuditor || db.QueryRow(`SELECT addon_owner, addon_id, owner_id FROM addon_instances WHERE id=?`, iid).Scan(&addonOwner, &addonID, &owner) != nil {
 		return a, false
 	}
 	rec, found := addonGetRef(addonRef{Owner: addonOwner, ID: addonID})
@@ -744,16 +767,45 @@ func addonAppForgetAccess() {
 	addonAppAccessCache.Unlock()
 }
 
-// addonAppHostRouter sends requests for app-<instance>.<addon_app_domain> to the proxy and
-// everything else to WRM.
-func addonAppHostRouter(next http.Handler) http.Handler {
+// addonAppMayReach is the just-in-time gate of the server behind the app. Every way to the app asks
+// it: the window, the reads of panels and the tools of AI clients. r may be nil, then the
+// break-glass way (which needs a reason) is closed.
+func addonAppMayReach(r *http.Request, uid int, conf addonAppConf) (grantID int, err error) {
+	if conf.Local || conf.ConnID <= 0 {
+		return 0, nil
+	}
+	if r == nil {
+		return jitAllows(uid, conf.ConnID, "addon_app")
+	}
+	return jitCheckReq(r, uid, conf.ConnID, "addon_app")
+}
+
+// addonAppHostRouter sends requests for app-<instance>.<addon_app_domain> to app and everything
+// else to WRM.
+func addonAppHostRouter(next http.Handler, app func(http.ResponseWriter, *http.Request, int)) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if iid, ok := addonAppHostInstance(r); ok {
-			addonAppEntry(w, r, iid)
+			app(w, r, iid)
 			return
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// addonAppFromNetwork answers a request that a browser sent to the origin of an app: the access
+// mode holds there as it does for WRM itself. Requests of other nodes went through it there.
+func addonAppFromNetwork(w http.ResponseWriter, r *http.Request, iid int) {
+	if _, ok := accessControl(w, r); ok {
+		addonAppEntry(w, r, iid)
+	}
+}
+
+// addonAppPortHandler answers on the port of an instance, behind the same gates as the listener
+// of WRM.
+func addonAppPortHandler(iid int) http.Handler {
+	return personalProfileGate(httpsRequiredMiddleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		addonAppFromNetwork(w, r, iid)
+	})))
 }
 
 // addonAppHostInstance is the instance whose origin (app domain) the request is for.
@@ -827,15 +879,11 @@ func addonAppServe(w http.ResponseWriter, r *http.Request, iid int) {
 	live := liveAccess{UserID: uid, SessionID: sid, app: iid, perm: acc.role}
 	if !acc.conf.Local && acc.conf.ConnID > 0 {
 		live.ConnID = acc.conf.ConnID
-		var jerr error
-		if live.GrantID, jerr = jitCheckReq(r, uid, live.ConnID, "addon_app"); jerr != nil {
-			code := 403
-			if je, ok := jerr.(*jitError); ok && je.code > 0 {
-				code = je.code
-			}
-			addonAppDeny(w, origin, code, jerr.Error(), map[string]interface{}{"jit": true})
-			return
-		}
+	}
+	var jerr error
+	if live.GrantID, jerr = addonAppMayReach(r, uid, acc.conf); jerr != nil {
+		addonAppDeny(w, origin, jitErrorCode(jerr), jerr.Error(), map[string]interface{}{"jit": true})
+		return
 	}
 	app := acc.rec.App
 	rt := addonAppRT(iid)
@@ -867,7 +915,7 @@ func addonAppServe(w http.ResponseWriter, r *http.Request, iid int) {
 		addonAppDeny(w, origin, 403, "Your role in this app is viewer (read only)", map[string]interface{}{"role": "viewer"})
 		return
 	}
-	if acc.conf.StepUpHours > 0 && acc.role != "viewer" && addonAppNeedsStepUp(app, r.Method, r.URL.Path, safe) && !addonAppStepUpFresh(sid, acc.conf.StepUpHours) {
+	if acc.conf.StepUpHours > 0 && acc.role != "viewer" && addonAppNeedsStepUp(app, r.URL.Path, safe) && !addonAppStepUpFresh(sid, acc.conf.StepUpHours) {
 		rt.mu.Lock()
 		rt.stepUpAsk[uid] = time.Now()
 		rt.mu.Unlock()
@@ -919,12 +967,19 @@ func addonAppSelfOrigin(r *http.Request) string {
 	return "http://" + r.Host
 }
 
-func addonAppNeedsStepUp(app *addonApp, method, p string, safe bool) bool {
+// addonAppNeedsStepUp: p is the decoded path. The app decides itself what a path such as //admin,
+// /x/./admin or /Admin means to it, so one that could be read in another way counts as listed.
+func addonAppNeedsStepUp(app *addonApp, p string, safe bool) bool {
 	if len(app.StepUpPaths) == 0 {
 		return !safe
 	}
+	if strings.ContainsAny(p, "%\\;") || path.Clean("/"+p) != strings.TrimSuffix(p, "/") && p != "/" {
+		return true
+	}
+	p = strings.ToLower(p)
 	for _, sp := range app.StepUpPaths {
-		if p == sp || strings.HasPrefix(p, strings.TrimSuffix(sp, "/")+"/") {
+		sp = strings.ToLower(strings.TrimSuffix(strings.TrimSuffix(sp, "*"), "/"))
+		if p == sp || strings.HasPrefix(p, sp+"/") {
 			return true
 		}
 	}
@@ -989,11 +1044,11 @@ func addonAppProxy(rt *addonAppRuntime, conf addonAppConf, port int) *httputil.R
 		},
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
 			req, _ := r.Context().Value(addonAppCtxKey{}).(*addonAppReq)
-			origin := ""
+			origin, uid := "", 0
 			if req != nil {
-				origin = req.origin
+				origin, uid = req.origin, req.uid
 			}
-			addonAppDeny(w, origin, 502, "The app cannot be reached: "+truncateStr(err.Error(), 300), map[string]interface{}{"code": "E_APP_TUNNEL"})
+			addonAppDeny(w, origin, 502, rt.unreachable(uid, conf, err).Error(), map[string]interface{}{"code": "E_APP_TUNNEL"})
 		},
 	}
 	return rt.proxy
@@ -1008,12 +1063,16 @@ func addonAppWRMCookie(name string) bool {
 	return strings.HasPrefix(n, "wrm")
 }
 
+var addonAppHeaderSeparators = strings.NewReplacer("_", "-", ".", "-")
+
 // addonAppRewriteHeaders strips what the browser must not decide (identity headers, WRM's
 // cookies, other instances' cookies) and adds WRM's identity.
 func addonAppRewriteHeaders(h http.Header, req *addonAppReq) {
 	for k := range h {
-		if strings.HasPrefix(strings.ToLower(k), "x-wrm-") {
-			h.Del(k)
+		// Many app servers read X_WRM_Role and X.WRM.Role as X-WRM-Role (CGI, WSGI, PHP).
+		n := addonAppHeaderSeparators.Replace(strings.ToLower(k))
+		if strings.HasPrefix(n, "x-wrm-") || n != strings.ToLower(k) && strings.HasPrefix(n, "x-forwarded-") {
+			delete(h, k)
 		}
 	}
 	if req == nil {
@@ -1277,6 +1336,10 @@ func addonAppHandler(w http.ResponseWriter, r *http.Request, userID int, admin, 
 			notSignedIn(w, err)
 			return
 		}
+		if _, err := addonAppMayReach(r, userID, conf); err != nil {
+			jitWriteError(w, err)
+			return
+		}
 		if addonAppKey(in.ID) == "" {
 			addonAppNewKey(in.ID, "wrm")
 		}
@@ -1287,7 +1350,7 @@ func addonAppHandler(w http.ResponseWriter, r *http.Request, userID int, admin, 
 				return
 			}
 		} else if _, err := rt.sshClient(conf.ConnID, false); err != nil {
-			addonFail(w, err, 502)
+			addonFail(w, rt.unreachable(userID, conf, err), 502)
 			return
 		}
 		origin, err := addonAppOrigin(r, in.ID, &conf)

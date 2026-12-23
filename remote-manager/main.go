@@ -510,8 +510,8 @@ func newRouter() http.Handler {
 	mux.HandleFunc("/ws/share/", shareWSHandler)
 	mux.HandleFunc("/ws/events", eventsHandler)
 	inner := securityMiddleware(authGate(mux))
-	clusterInner = addonAppHostRouter(inner)
-	return personalProfileGate(httpsRequiredMiddleware(addonAppHostRouter(accessControlMiddleware(clusterRoute(inner)))))
+	clusterInner = addonAppHostRouter(inner, addonAppEntry)
+	return personalProfileGate(httpsRequiredMiddleware(addonAppHostRouter(accessControlMiddleware(clusterRoute(inner)), addonAppFromNetwork)))
 }
 
 func main() {
