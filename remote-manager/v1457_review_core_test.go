@@ -143,6 +143,9 @@ func TestV1457ReviewKillSaysThatANodeIsSilent(t *testing.T) {
 	if code, v := admin.aiDo("POST", "/api/admin/ai/kill-all", nil); code != 200 || fmt.Sprint(asMap(v)[countNotReached]) != "1" {
 		t.Errorf("end all sessions: %d %v", code, v)
 	}
+	if code, v := admin.aiDo("POST", "/api/tunnels/t999998/stop", nil); code != 200 || fmt.Sprint(asMap(v)[countNotReached]) != "1" {
+		t.Errorf("stop a tunnel: %d %v", code, v)
+	}
 }
 
 // ── requests that were handed on ──

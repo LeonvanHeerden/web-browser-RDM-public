@@ -1329,7 +1329,7 @@ func apiTunnelsHandler(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		}
-		jsonOK(w, map[string]bool{"ok": true})
+		jsonOK(w, withNotReached(n, map[string]interface{}{"ok": true}))
 	case "start":
 		id, err := strconv.Atoi(strings.TrimPrefix(key, "t"))
 		if err != nil || !strings.HasPrefix(key, "t") {

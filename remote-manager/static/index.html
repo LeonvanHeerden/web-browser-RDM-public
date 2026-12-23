@@ -13651,6 +13651,7 @@ async function tunnelStop(key) {
   try {
     const r = await fetch('/api/tunnels/' + encodeURIComponent(key) + '/stop', {method: 'POST'});
     if (!r.ok) showToast(await apiError(r), 'error');
+    else wrmNodes.notReached(await r.json());
   } catch (e) { showToast(String(e.message || e), 'error'); }
   finally { await loadTunnels(); }
 }
