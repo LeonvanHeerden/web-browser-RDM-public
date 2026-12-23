@@ -276,6 +276,45 @@ func noteVault(user int) {
 	}
 }
 
+const viewVaults = "vaults" // []string: this node, if the vault of the user is unlocked here
+
+func init() {
+	nodeViews[viewVaults] = func(o nodeOrder) interface{} {
+		s := bitwardenState(o.User)
+		if s.mu.TryLock() { // otherwise a command of the user is running, for which the vault is unlocked
+			defer s.mu.Unlock()
+			if bitwardenExpire(o.User, s); s.key == "" {
+				return []string{}
+			}
+		}
+		return []string{clusterNodeName()}
+	}
+}
+
+// vaultElsewhere explains why a key from the Bitwarden vault of owner cannot be used here, when
+// the owner works at another node: the assistant of somebody the connection is shared with, or a
+// check of the leader, asked for it. The vault stays where it was unlocked, and no key of it goes
+// to another node. locked is returned when the owner's home is here.
+func vaultElsewhere(owner int, locked error) error {
+	c := cluster
+	if c == nil {
+		return locked
+	}
+	home, err := c.homeOr(owner, "")
+	if err != nil || home == "" || home == c.name {
+		return locked
+	}
+	name := usernameOf(owner)
+	for _, node := range fromEveryNode[string](nodeOrder{Do: viewVaults, User: owner}) {
+		if node != c.name {
+			return fmt.Errorf("This connection signs in with a key from the Bitwarden vault of %s. The vault is unlocked on the node %s and its keys do not leave that node, so they cannot be used here, on the node %s. "+
+				"Terminals and files of the connection work, also for people it is shared with. For an assistant that works on another node than %s, the connection needs a key that is stored in WRM", name, node, c.name, name)
+		}
+	}
+	return fmt.Errorf("This connection signs in with a key from the Bitwarden vault of %s, which is locked. Only %s can unlock it, in WRM. "+
+		"Terminals and files of the connection work then; an assistant that works on another node (this one is %s) cannot use the vault", name, name, c.name)
+}
+
 // userFilesNode is the node with the Medium files of a user, "" = none.
 func userFilesNode(user int) (string, error) {
 	var node string

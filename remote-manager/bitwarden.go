@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -172,6 +173,9 @@ func bitwardenExpire(uid int, s *bitwardenSession) {
 		_, _ = bitwardenRun(context.Background(), uid, "", nil, "lock")
 	}
 }
+
+var errBitwardenLocked = errors.New("Unlock your Bitwarden vault in WRM before connecting")
+
 func bitwardenCheckKey(uid int, s *bitwardenSession) error {
 	bitwardenExpire(uid, s)
 	if !bitwardenAllowed(uid) {
@@ -179,7 +183,7 @@ func bitwardenCheckKey(uid int, s *bitwardenSession) error {
 		return fmt.Errorf("Bitwarden access is disabled by policy")
 	}
 	if s.key == "" {
-		return fmt.Errorf("Unlock your Bitwarden vault in WRM before connecting")
+		return errBitwardenLocked
 	}
 	return nil
 }
@@ -232,6 +236,9 @@ func resolveBitwardenAuth(c *Connection) {
 		}
 	}
 	key, e := bitwardenPrivateKey(c.UserID, c.Options["bitwarden_item"])
+	if errors.Is(e, errBitwardenLocked) {
+		e = vaultElsewhere(c.UserID, e)
+	}
 	if e != nil {
 		c.authErr = e.Error()
 		return
@@ -420,6 +427,7 @@ func apiBitwardenHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.key, s.used = session, time.Now()
+	noteVault(uid)
 	auditLog(r, uid, "bitwarden.unlocked", "", nil)
 	jsonOK(w, map[string]bool{"ok": true})
 }

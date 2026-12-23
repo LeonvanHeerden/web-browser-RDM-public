@@ -3,6 +3,10 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/x509"
+	"encoding/pem"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
@@ -508,5 +512,83 @@ func TestV1457ReviewOldDraftIsNotUploaded(t *testing.T) {
 	}
 	if err := addonDraftRemove(id); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// The vault of a user stays at the node where it was unlocked. Work at another node, as the
+// assistant of somebody the connection is shared with, is told so instead of "unlock your vault".
+func TestV1457ReviewVaultOfAnotherNode(t *testing.T) {
+	const item = "12345678-1234-1234-1234-123456789abc"
+	dir := t.TempDir()
+	_, priv, _ := ed25519.GenerateKey(rand.Reader)
+	der, _ := x509.MarshalPKCS8PrivateKey(priv)
+	key := string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}))
+	writeFile(t, filepath.Join(dir, "item.json"), string(jsonMarshal(map[string]interface{}{"id": item, "type": 5, "sshKey": map[string]string{"privateKey": key}})))
+	writeFile(t, filepath.Join(dir, "bw"), `#!/bin/sh
+printf '{}' > "$BITWARDENCLI_APPDATA_DIR/data.json"
+case "$1" in
+ login|unlock) printf 'session-test-unlock-key-1234567890';;
+ get) cat `+shellQuote(filepath.Join(dir, "item.json"))+`;;
+esac
+`)
+	if err := os.Chmod(filepath.Join(dir, "bw"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("WRM_BITWARDEN_CLI", filepath.Join(dir, "bw"))
+	owner := newTestUser(t, newTestServer(t), "review-vault", false)
+	n := newReviewLive(t)
+	var cv connView
+	n.home(owner.userID, "here")
+	if code := owner.jsonDo("POST", "/api/connections", Connection{Name: "Demo", Protocol: "SSH", Host: "app-01.example.com", Username: "demo", AuthMethod: "BITWARDEN",
+		Options: map[string]string{"bitwarden_item": item}}, &cv); code != 201 {
+		t.Fatal(code)
+	}
+	login := func() (key, problem string) {
+		t.Helper()
+		c, err := loadConnection(cv.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c.PrivateKey, c.authErr
+	}
+	if _, why := login(); why != errBitwardenLocked.Error() {
+		t.Errorf("locked, at the home: %q", why)
+	}
+
+	n.at("there")
+	n.home(owner.userID, "there")
+	if code := owner.jsonDo("POST", "/api/bitwarden/login", map[string]string{"email": "demo@example.com", "master_password": "test-master-password"}, nil); code != 200 {
+		t.Fatalf("unlock: %d", code)
+	}
+	if node := loopText(t, `SELECT vault FROM cluster_files WHERE user_id=?`, owner.userID); node != "there" {
+		t.Errorf("the vault is written down at %q", node)
+	}
+	if got, why := login(); got != key {
+		t.Errorf("at the node with the vault: %s", why)
+	}
+	unlocked := nodeViews[viewVaults](nodeOrder{User: owner.userID})
+
+	n.at("here")
+	n.wasAsked("")
+	n.says(map[string]interface{}{viewVaults: unlocked})
+	if got, why := login(); got != "" || !strings.Contains(why, "vault of "+usernameOf(owner.userID)+". The vault is unlocked on the node there and its keys do not leave that node") {
+		t.Errorf("at the other node: %q", why)
+	}
+	n.mu.Lock()
+	for _, asked := range n.asked {
+		if !strings.HasPrefix(asked, callView+` {"do":"vaults"`) {
+			t.Errorf("the other node was asked for %s", asked)
+		}
+	}
+	n.mu.Unlock()
+	n.at("there")
+	if code := owner.jsonDo("POST", "/api/bitwarden/lock", map[string]string{}, nil); code != 200 {
+		t.Fatalf("lock: %d", code)
+	}
+	locked := nodeViews[viewVaults](nodeOrder{User: owner.userID})
+	n.at("here")
+	n.says(map[string]interface{}{viewVaults: locked})
+	if _, why := login(); !strings.Contains(why, ", which is locked. Only "+usernameOf(owner.userID)+" can unlock it") {
+		t.Errorf("a locked vault at the other node: %q", why)
 	}
 }
