@@ -2,7 +2,9 @@ package main
 
 import (
 	"bytes"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -172,6 +174,7 @@ type gitSettings struct {
 	Monitor      bool              `json:"monitor"`  // periodic checks
 	// custom check command per service, remembered from the last run
 	CheckCommands map[string]string `json:"check_commands"`
+	readErr       error             // set: these are not the stored settings, see loadGitWorkspace
 }
 
 func (s *gitSettings) normalize(userID int) error {
@@ -226,9 +229,19 @@ func (s *gitSettings) normalize(userID int) error {
 	return nil
 }
 
+// loadGitWorkspace returns the catalog and the settings. When they cannot be read, both are the
+// defaults and carry readErr: views show them, saveGitWorkspace does not write them over the
+// stored ones, and a run that would copy files without the ignored folders ends.
 func loadGitWorkspace(userID int) (*gitCatalog, gitSettings) {
 	var c, s string
-	db.QueryRow(`SELECT catalog, settings FROM git_workspace WHERE user_id=?`, userID).Scan(&c, &s)
+	err := db.QueryRow(`SELECT catalog, settings FROM git_workspace WHERE user_id=?`, userID).Scan(&c, &s)
+	if errors.Is(err, sql.ErrNoRows) {
+		err = nil
+	}
+	if err != nil {
+		log.Printf("git: the workspace of user #%d could not be read: %v", userID, err)
+		err = errDatabaseDown{err}
+	}
 	cat := &gitCatalog{}
 	jsonUnmarshalString(c, cat)
 	if c == "" {
@@ -239,6 +252,7 @@ func loadGitWorkspace(userID int) (*gitCatalog, gitSettings) {
 	var st gitSettings
 	jsonUnmarshalString(s, &st)
 	st.normalize(userID)
+	cat.readErr, st.readErr = err, err
 	return cat, st
 }
 
@@ -247,14 +261,24 @@ func loadGitCatalog(userID int) *gitCatalog {
 	return c
 }
 
-func saveGitWorkspace(userID int, cat *gitCatalog, st *gitSettings) {
-	db.Exec(`INSERT OR IGNORE INTO git_workspace (user_id) VALUES (?)`, userID)
-	if cat != nil {
-		db.Exec(`UPDATE git_workspace SET catalog=?, updated_at=? WHERE user_id=?`, string(jsonMarshal(cat)), nowStamp(), userID)
+func saveGitWorkspace(userID int, cat *gitCatalog, st *gitSettings) error {
+	if cat != nil && cat.readErr != nil {
+		return cat.readErr
 	}
-	if st != nil {
-		db.Exec(`UPDATE git_workspace SET settings=?, updated_at=? WHERE user_id=?`, string(jsonMarshal(st)), nowStamp(), userID)
+	if st != nil && st.readErr != nil {
+		return st.readErr
 	}
+	_, err := db.Exec(`INSERT OR IGNORE INTO git_workspace (user_id) VALUES (?)`, userID)
+	if cat != nil && err == nil {
+		_, err = db.Exec(`UPDATE git_workspace SET catalog=?, updated_at=? WHERE user_id=?`, string(jsonMarshal(cat)), nowStamp(), userID)
+	}
+	if st != nil && err == nil {
+		_, err = db.Exec(`UPDATE git_workspace SET settings=?, updated_at=? WHERE user_id=?`, string(jsonMarshal(st)), nowStamp(), userID)
+	}
+	if err != nil {
+		return errDatabaseDown{err}
+	}
+	return nil
 }
 
 // effectiveApps is the catalog plus the services of imported bundles that the catalog does
@@ -597,12 +621,19 @@ func apiGitHandler(w http.ResponseWriter, r *http.Request) {
 			jsonError(w, err.Error(), 400)
 			return
 		}
-		saveGitWorkspace(userID, nil, &st)
+		if err := saveGitWorkspace(userID, nil, &st); err != nil {
+			databaseDown(w, "save the Git settings", err)
+			return
+		}
 		auditLog(r, userID, "git.settings_changed", "", map[string]interface{}{"mode": st.Mode, "ref_mode": st.RefMode, "servers": len(st.ConnIDs), "monitor": st.Monitor})
 		jsonOK(w, gitState(userID))
 
 	case rest == "catalog/export" && r.Method == http.MethodGet:
 		cat := loadGitCatalog(userID)
+		if cat.readErr != nil {
+			databaseDown(w, "export the Git catalog", cat.readErr)
+			return
+		}
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Content-Disposition", `attachment; filename="catalog.json"`)
 		w.Write(jsonIndent1(cat))
@@ -635,12 +666,19 @@ func apiGitHandler(w http.ResponseWriter, r *http.Request) {
 			jsonError(w, err.Error(), 400)
 			return
 		}
-		saveGitWorkspace(userID, &in, nil)
+		if err := saveGitWorkspace(userID, &in, nil); err != nil {
+			databaseDown(w, "save the Git catalog", err)
+			return
+		}
 		auditLog(r, userID, "git.catalog_saved", "", map[string]interface{}{"services": len(in.Apps), "import": rest == "catalog/import"})
 		jsonOK(w, gitState(userID))
 
 	case len(parts) == 3 && parts[0] == "catalog" && parts[1] == "apps" && (r.Method == http.MethodPut || r.Method == http.MethodDelete):
 		cat := loadGitCatalog(userID)
+		if cat.readErr != nil {
+			databaseDown(w, "read the Git catalog", cat.readErr)
+			return
+		}
 		name := parts[2]
 		idx := -1
 		for i, a := range cat.Apps {
@@ -677,7 +715,10 @@ func apiGitHandler(w http.ResponseWriter, r *http.Request) {
 			jsonError(w, err.Error(), 400)
 			return
 		}
-		saveGitWorkspace(userID, cat, nil)
+		if err := saveGitWorkspace(userID, cat, nil); err != nil {
+			databaseDown(w, "save the Git catalog", err)
+			return
+		}
 		auditLog(r, userID, "git.service_saved", name, map[string]interface{}{"deleted": r.Method == http.MethodDelete})
 		jsonOK(w, gitState(userID))
 

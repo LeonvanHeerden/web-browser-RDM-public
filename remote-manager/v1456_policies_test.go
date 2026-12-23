@@ -280,6 +280,49 @@ func TestV1456PoliciesLevel(t *testing.T) {
 	}
 }
 
+// ─── the Git workspace ───────────────────────────────
+
+func TestV1456PoliciesGitCatalog(t *testing.T) {
+	d := newV1454DB(t)
+	ana := polUser(t, "ana", false)
+	polSettings(t, map[string]string{"git_enabled": "1"})
+	if err := saveGitWorkspace(ana, &gitCatalog{Apps: []gitCatalogApp{{Name: "demo-api", Project: "demo/api"}, {Name: "demo-web", Project: "demo/web"}}, IgnoreDirs: []string{"private"}}, &gitSettings{RefMode: "default"}); err != nil {
+		t.Fatal(err)
+	}
+	polExec(t, `INSERT INTO git_targets (user_id, app, data) VALUES (?,'demo-web','{}')`, ana)
+	for _, part := range []string{"FROM git_workspace", "UPDATE git_workspace"} {
+		polWhile(t, d, func() {
+			for _, c := range [][3]string{
+				{"PUT", "/api/git/catalog/apps/demo-api", `{"name":"demo-api","project":"demo/api"}`},
+				{"POST", "/api/git/catalog/import?mode=merge", `{"apps":[{"name":"demo-job","project":"demo/job"}]}`},
+			} {
+				if code, body := polDo(t, apiGitHandler, ana, c[0], c[1], c[2]); code != 503 {
+					t.Errorf("%s fails: %s %s: %d %s", part, c[0], c[1], code, body)
+				}
+			}
+			if _, _, err := addPermanentExclude(ana, "demo-api", "", "x.log", "service"); !isDatabaseDown(err) {
+				t.Errorf("%s fails: exclude: %v", part, err)
+			}
+		}, part)
+	}
+	polWhile(t, d, func() {
+		if code, _ := polDo(t, apiGitHandler, ana, "DELETE", "/api/git/catalog/apps/demo-web", ""); code != 503 {
+			t.Errorf("delete a service: %d", code)
+		}
+		if _, err := gitPlan(ana, "update", "", []int{1}); !isDatabaseDown(err) {
+			t.Errorf("a plan without the ignored folders: %v", err)
+		}
+	}, "FROM git_workspace")
+	cat, st := loadGitWorkspace(ana)
+	if len(cat.Apps) != 2 || !slices.Contains(cat.IgnoreDirs, "private") || st.RefMode != "default" {
+		t.Errorf("the catalog is now %+v, the settings %+v", cat, st)
+	}
+	var n int
+	if db.QueryRow(`SELECT COUNT(*) FROM git_targets WHERE user_id=?`, ana).Scan(&n); n != 1 {
+		t.Error("the target of the service is gone")
+	}
+}
+
 // ─── AI ──────────────────────────────────────────────
 
 func TestV1456PoliciesAI(t *testing.T) {
