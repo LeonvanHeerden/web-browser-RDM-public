@@ -7967,6 +7967,8 @@ Object.assign(LANGS.hr, {
 });
 Object.assign(LANGS.en, { ev_ssh_ca: 'SSH CA' });
 Object.assign(LANGS.hr, { ev_ssh_ca: 'SSH CA' });
+Object.assign(LANGS.en, { logout_not_stored: 'This browser is signed out, but the database of WRM did not answer, so the old sign-in stays valid. End it later in Settings → Security → Signed-in devices.' });
+Object.assign(LANGS.hr, { logout_not_stored: 'Ovaj je preglednik odjavljen, ali baza WRM-a nije odgovorila, pa stara prijava i dalje vrijedi. Završi je kasnije u Postavke → Sigurnost → Prijavljeni uređaji.' });
 
 Object.assign(LANGS.en, {
   su_msg_secret: 'This sends a saved password or token to another address. Confirm that it is you, or go back and enter the secret again.',
@@ -8742,7 +8744,8 @@ async function doLogout() {
   // Signing out forgets this user's clipboard history on this browser (it may hold secrets).
   try { const k = clipStorageKey(); if (k) { localStorage.removeItem(k); localStorage.removeItem(k + ':at'); } } catch(_) {}
   clipData = {};
-  await fetch('/api/auth/logout', {method: 'POST'}).catch(() => {});
+  const res = await fetch('/api/auth/logout', {method: 'POST'}).catch(() => null);
+  if (res && res.status === 503) alert(t('logout_not_stored'));
   location.href = '/';
 }
 
