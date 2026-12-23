@@ -233,7 +233,9 @@ func TestV1457LoopsReminderOnce(t *testing.T) {
 	polExec(t, `INSERT INTO credentials (owner_id,name,username,password,rotate_days,rotated_at,created_at,updated_at) VALUES (?,'db','root','',30,?,?,?)`,
 		uid, "2020-01-01T00:00:00Z", "2020-01-01T00:00:00Z", "2020-01-01T00:00:00Z")
 	ch := polExec(t, `INSERT INTO notify_channels (name, kind, config, enabled) VALUES ('loops','webhook','',1)`)
-	count := func() string { return loopText(t, `SELECT COUNT(*) FROM notify_pending WHERE event='credential.rotation_due'`) }
+	count := func() string {
+		return loopText(t, `SELECT COUNT(*) FROM notify_pending WHERE event='credential.rotation_due'`)
+	}
 	loopNode(t, "node-1", true, "node-2")
 	checkCredentialReminders() // nobody subscribed: the state stays as it was
 	polExec(t, `INSERT INTO notify_subscriptions (user_id, event, channel_id) VALUES (?,'credential.rotation_due',?)`, uid, ch)

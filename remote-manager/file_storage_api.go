@@ -54,11 +54,10 @@ func apiAdminFileStorageHandler(w http.ResponseWriter, r *http.Request) {
 		}
 		err = confirmFileStorages(r, adminID)
 	case "POST retry":
-		clearFileProblems()
-		if _, err = updateFileState(func(st *fileStorageState) { st.NextTry = "" }); err == nil {
+		if _, err = updateFileState(func(st *fileStorageState) { st.everyWork(func(w *fileWork) { w.NextTry = "" }) }); err == nil {
 			_, err = db.Exec(`UPDATE file_objects SET next_at='' WHERE state=?`, fileDeleting)
 		}
-		fileStorageWake()
+		retryFileStorages()
 	case "POST move":
 		if !requireStepUp(w, r, "file_storage.move") {
 			return
@@ -124,8 +123,8 @@ func checkFileStorage(r *http.Request, adminID int) error {
 		return err
 	}
 	auditLog(r, adminID, "file_storage.checked", s.Name, det)
-	_, err = updateFileState(func(st *fileStorageState) { st.NextTry = "" })
-	fileStorageWake()
+	_, err = updateFileState(func(st *fileStorageState) { st.everyWork(func(w *fileWork) { w.NextTry = "" }) })
+	wakeFileStorages()
 	return err
 }
 
@@ -224,7 +223,7 @@ func saveFileStorage(w http.ResponseWriter, r *http.Request, adminID int) {
 		} else {
 			st.EnabledAt = ""
 		}
-		st.Failures, st.FailSince, st.NextTry, st.LastError, st.NotifiedAt = 0, "", "", "", ""
+		st.everyWork(func(w *fileWork) { *w = fileWork{LastOK: w.LastOK} })
 	}); err != nil {
 		jsonError(w, "Server error", 500)
 		return
@@ -242,8 +241,7 @@ func saveFileStorage(w http.ResponseWriter, r *http.Request, adminID int) {
 		det["endpoint"], det["bucket"] = target.Endpoint, target.Bucket
 	}
 	auditLog(r, adminID, "file_storage.config", target.Name, det)
-	clearFileProblems()
-	fileStorageWake()
+	retryFileStorages()
 	writeFileStorageView(w)
 }
 
@@ -291,13 +289,13 @@ func confirmFileStorages(r *http.Request, adminID int) error {
 	for _, s := range changed {
 		if _, err := updateFileState(func(st *fileStorageState) {
 			st.pin(s.ID, backupTargetPrint(s))
-			st.NextTry = ""
+			st.everyWork(func(w *fileWork) { w.NextTry = "" })
 		}); err != nil {
 			return err
 		}
 		auditLog(r, adminID, "file_storage.address_confirmed", s.Name, map[string]interface{}{"storage_id": s.ID, "endpoint": s.Endpoint, "bucket": s.Bucket, "prefix": s.Prefix})
 	}
-	fileStorageWake()
+	wakeFileStorages()
 	return nil
 }
 
@@ -314,6 +312,9 @@ func startFileMove(r *http.Request, adminID int) error {
 	}
 	if in.Direction == "down" && on {
 		return errors.New("first set new files to stay on the local disk, then move the existing ones back")
+	}
+	if in.Direction == "down" && clusterOn() && len(cluster.others()) > 0 {
+		return errMoveDownNodes
 	}
 	total := 0
 	if in.Direction == "up" {
@@ -342,7 +343,7 @@ func startFileMove(r *http.Request, adminID int) error {
 		if busy = st.Move != nil && st.Move.Status == "running"; busy {
 			return
 		}
-		st.NextTry = ""
+		st.everyWork(func(w *fileWork) { w.NextTry = "" })
 		st.Move = &fileMoveRun{ID: newFileObjectID(), Direction: in.Direction, Status: "running", StartedAt: nowRFC(), UserID: adminID, By: by, Total: total}
 	}); err != nil {
 		return err
@@ -350,7 +351,7 @@ func startFileMove(r *http.Request, adminID int) error {
 	if busy {
 		return errors.New("a move is already running")
 	}
-	fileStorageWake()
+	wakeFileStorages()
 	return nil
 }
 
@@ -471,12 +472,14 @@ func fileStorageView() (map[string]interface{}, error) {
 	for _, s := range edited {
 		changed = append(changed, map[string]interface{}{"id": s.ID, "name": s.Name, "endpoint": s.Endpoint, "bucket": s.Bucket, "prefix": s.Prefix})
 	}
+	work, node := st.shown()
+	files := filesEverywhere(st)
 	return map[string]interface{}{
 		"config": config, "storages": adminStorageChoices(), "folder": folder, "hands_off": fileStorageHandsOff(),
-		"problem": problem, "problem_code": code, "changed": changed, "counts": fileStorageCounts(st),
-		"state": map[string]interface{}{"failing_since": st.FailSince, "last_error": st.LastError, "next_try": st.NextTry, "last_ok": st.LastOK,
+		"problem": problem, "problem_code": code, "changed": changed, "counts": fileStorageCounts(files),
+		"state": map[string]interface{}{"failing_since": work.FailSince, "last_error": work.LastError, "next_try": work.NextTry, "last_ok": work.LastOK, "node": node,
 			"checked_at": st.ProbeAt, "check_error": st.ProbeErr, "deletable": st.Deletable, "delete_error": st.DeleteErr, "versioned": st.Versioned},
-		"problems": listFileProblems(), "damaged": damagedFiles(), "move": st.Move,
+		"problems": files.Problems, "damaged": damagedFiles(), "move": st.Move,
 		"checks": fileStoragePosture(levelIndex(securityLevel()) > 0, time.Now()),
 	}, nil
 }
@@ -500,7 +503,7 @@ func adminStorageChoices() []map[string]interface{} {
 	return out
 }
 
-func fileStorageCounts(st fileStorageState) map[string]interface{} {
+func fileStorageCounts(files nodeFiles) map[string]interface{} {
 	one := func(q string, args ...interface{}) (n, bytes int64) {
 		if err := db.QueryRow(q, args...).Scan(&n, &bytes); err != nil {
 			log.Printf("file storage: %v", err)
@@ -515,8 +518,7 @@ func fileStorageCounts(st fileStorageState) map[string]interface{} {
 	n, bytes := one(`SELECT COUNT(*), COALESCE(SUM(size_bytes),0) FROM session_recordings r
 		WHERE NOT EXISTS (SELECT 1 FROM file_objects o WHERE o.kind=? AND o.ref=r.path AND o.state=?)`, fileKindRecording, fileStored)
 	out["local"] = map[string]int64{"recordings": n, "bytes": bytes}
-	waiting, waitingBytes, oldest := fileBacklog(st)
-	out["waiting"] = map[string]interface{}{"recordings": waiting, "bytes": waitingBytes, "oldest": oldest}
+	out["waiting"] = map[string]interface{}{"recordings": files.Waiting, "bytes": files.Bytes, "oldest": files.Oldest}
 	deleting, _ := one(`SELECT COUNT(*), 0 FROM file_objects WHERE state=?`, fileDeleting)
 	failed, _ := one(`SELECT COUNT(*), 0 FROM file_objects WHERE state=? AND attempts > 0`, fileDeleting)
 	lastErr := ""

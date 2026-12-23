@@ -143,6 +143,8 @@ type fileMoveRun struct {
 	Failed     int    `json:"failed"`
 	Missing    int    `json:"missing"`
 	LastError  string `json:"last_error,omitempty"`
+
+	Nodes map[string]*fileMoveNode `json:"nodes,omitempty"` // the part of each node
 }
 
 type fileStorageState struct {
@@ -155,12 +157,8 @@ type fileStorageState struct {
 	DeleteErr string `json:"delete_error,omitempty"`
 	Versioned bool   `json:"versioned,omitempty"`
 
-	Failures   int    `json:"failures,omitempty"`
-	FailSince  string `json:"fail_since,omitempty"`
-	NextTry    string `json:"next_try,omitempty"`
-	LastError  string `json:"last_error,omitempty"`
-	LastOK     string `json:"last_ok,omitempty"`
-	NotifiedAt string `json:"notified_at,omitempty"`
+	fileWork                      // of a server without other nodes (see mine)
+	Nodes    map[string]*fileWork `json:"nodes,omitempty"`
 
 	Move *fileMoveRun `json:"move,omitempty"`
 }

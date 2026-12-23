@@ -77,6 +77,7 @@ type fileProblem struct {
 	Name  string `json:"name"`
 	Error string `json:"error"`
 	At    string `json:"at"`
+	Node  string `json:"node,omitempty"` // where the file is, with several nodes
 	until time.Time
 }
 
@@ -166,14 +167,21 @@ func fileStorageTick(ctx context.Context, now time.Time) (more bool) {
 	}
 	on := fileStorageOn()
 	if on && st.EnabledAt == "" { // turned on through WRM_FILE_STORAGE
-		st, _ = updateFileState(func(s *fileStorageState) { s.EnabledAt = now.UTC().Format(time.RFC3339) })
+		st, _ = updateFileState(func(s *fileStorageState) {
+			if s.EnabledAt == "" {
+				s.EnabledAt = now.UTC().Format(time.RFC3339)
+			}
+		})
 	}
 	fileHousekeeping(now, on)
-	if t, ok := parseTS(st.NextTry); ok && now.Before(t) && t.Sub(now) <= time.Hour { // a clock set back does not stop it for long
+	mine := *st.mine()
+	if t, ok := parseTS(mine.NextTry); ok && now.Before(t) && t.Sub(now) <= time.Hour { // a clock set back does not stop it for long
 		return false
 	}
 	moving := st.Move != nil && st.Move.Status == "running"
-	fileDeletes(ctx, now)
+	if isLeader() {
+		fileDeletes(ctx, now)
+	}
 	if !on && !moving {
 		return false
 	}
@@ -189,7 +197,8 @@ func fileStorageTick(ctx context.Context, now time.Time) (more bool) {
 	}
 	if err == nil && on {
 		// After a failure only a complete check proves that the storage works again.
-		if t, ok := parseTS(st.ProbeAt); !ok || now.Sub(t) >= fileProbeEvery || st.Failures > 0 || st.ProbeErr != "" {
+		t, ok := parseTS(st.ProbeAt)
+		if mine.Failures > 0 || isLeader() && (!ok || now.Sub(t) >= fileProbeEvery || st.ProbeErr != "") {
 			_, err = probeFileStorage(ctx, target, now)
 		}
 	}
@@ -202,7 +211,7 @@ func fileStorageTick(ctx context.Context, now time.Time) (more bool) {
 func fileStorageOutcome(workErr error, now time.Time) {
 	tell := false
 	at := now.UTC().Format(time.RFC3339)
-	old, err := readFileState()
+	state, err := readFileState()
 	if err != nil { // the next pass tries again
 		if workErr != nil {
 			logLine("file storage: %s", logSafe(workErr.Error()))
@@ -210,6 +219,7 @@ func fileStorageOutcome(workErr error, now time.Time) {
 		logLine("file storage: %v", err)
 		return
 	}
+	old := *state.mine()
 	if workErr == nil && old.Failures == 0 && old.LastOK != "" {
 		if t, ok := parseTS(old.LastOK); ok && now.Sub(t) < 10*time.Minute && !now.Before(t) {
 			return // nothing new; do not write to the database every half minute
@@ -219,9 +229,10 @@ func fileStorageOutcome(workErr error, now time.Time) {
 	if workErr != nil {
 		reason = truncateStr(workErr.Error(), 300)
 	}
-	_, err = updateFileState(func(st *fileStorageState) {
+	_, err = updateFileState(func(all *fileStorageState) {
+		st := all.mine()
 		if workErr == nil {
-			st.Failures, st.FailSince, st.NextTry, st.LastError, st.NotifiedAt, st.LastOK = 0, "", "", "", "", at
+			*st = fileWork{LastOK: at}
 			return
 		}
 		if st.Failures == 0 {
@@ -233,10 +244,8 @@ func fileStorageOutcome(workErr error, now time.Time) {
 		}
 		st.Failures++
 		st.LastError, st.NextTry = reason, now.UTC().Add(wait).Format(time.RFC3339)
-		if since, ok := parseTS(st.FailSince); ok && now.Sub(since) >= fileNotifyAfter {
-			if t, ok := parseTS(st.NotifiedAt); !ok || now.Sub(t) >= 24*time.Hour {
-				st.NotifiedAt, tell = at, true
-			}
+		if since, ok := parseTS(st.FailSince); ok && now.Sub(since) >= fileNotifyAfter && !all.notifiedLately(now) {
+			st.NotifiedAt, tell = at, true
 		}
 	})
 	if err != nil {
@@ -245,16 +254,19 @@ func fileStorageOutcome(workErr error, now time.Time) {
 	if workErr == nil {
 		if old.Failures > 0 {
 			log.Printf("file storage: works again")
-			auditLogAs(nil, 0, "system", "file_storage.recovered", "", map[string]interface{}{"failing_since": old.FailSince})
+			auditLogAs(nil, 0, "system", "file_storage.recovered", clusterNodeName(), map[string]interface{}{"failing_since": old.FailSince})
 		}
 		return
 	}
 	if old.Failures == 0 {
 		log.Printf("file storage: %s", logSafe(reason))
-		auditLogAs(nil, 0, "system", "file_storage.upload_failed", "", map[string]interface{}{"error": reason})
+		auditLogAs(nil, 0, "system", "file_storage.upload_failed", clusterNodeName(), map[string]interface{}{"error": reason})
 	}
 	if !tell || !fileStorageOn() {
 		return
+	}
+	if name := clusterNodeName(); name != "" {
+		reason = name + ": " + reason
 	}
 	for _, id := range activeAdminIDs() {
 		notifyUser(id, "file_storage.failed", func(lang string) (string, string) {
@@ -392,9 +404,18 @@ func moveFiles(ctx context.Context, target Storage, run fileMoveRun, now time.Ti
 		finishMove("stopped", errMoveUnsuitable.Error())
 		return false, nil
 	}
+	if run.Direction == "down" && clusterOn() {
+		if len(cluster.others()) > 0 {
+			finishMove("stopped", errMoveDownNodes.Error())
+			return false, nil
+		}
+		if !isLeader() {
+			return false, nil
+		}
+	}
 	if fileMoveID != run.ID {
 		fileMoveID, fileMoveFailed = run.ID, map[string]bool{}
-		updateMove(func(m *fileMoveRun) { m.Failed, m.Missing = 0, 0 })
+		updateMove((*fileMoveRun).begin)
 	}
 	started := time.Now()
 	step := moveUpStep
@@ -409,6 +430,9 @@ func moveFiles(ctx context.Context, target Storage, run fileMoveRun, now time.Ti
 		st, err := readFileState()
 		if err != nil {
 			return false, err
+		}
+		if !did && !moveDoneHere(target) {
+			return false, nil // the other nodes are still at work
 		}
 		if !did {
 			status := "done"
@@ -451,7 +475,7 @@ func moved(kind, ref string, size int64, now time.Time, err error) error {
 	case isFileProblem(err):
 		fileMoveFailed[key] = true
 		noteFileProblem(kind, ref, err, now)
-		updateMove(func(m *fileMoveRun) { m.Failed++; m.LastError = truncateStr(err.Error(), 300) })
+		updateMove(func(m *fileMoveRun) { m.fail(truncateStr(err.Error(), 300)) })
 	default:
 		return err
 	}
@@ -501,8 +525,12 @@ func moveUpStep(ctx context.Context, target Storage, now time.Time) (bool, error
 				continue
 			}
 			err := storeRecording(ctx, target, f)
-			if errors.Is(err, errNotHere) {
+			if errors.Is(err, errNotHere) && isLeader() {
 				err = restoreObject(ctx, target, fileKindRecording, f.Path)
+			}
+			if clusterOn() && errors.Is(err, errNotHere) { // another node may have it (moveDoneHere)
+				fileMoveFailed[fileKindRecording+"\x00"+f.Path] = true
+				continue
 			}
 			return true, moved(fileKindRecording, f.Path, f.Size, now, err)
 		}
@@ -519,6 +547,10 @@ func moveUpStep(ctx context.Context, target Storage, now time.Time) (bool, error
 			continue
 		}
 		size, err := u.store(ctx, target)
+		if clusterOn() && errors.Is(err, errNotHere) {
+			fileMoveFailed[u.Kind+"\x00"+u.Ref] = true
+			continue
+		}
 		return true, moved(u.Kind, u.Ref, size, now, err)
 	}
 	return false, nil
@@ -696,6 +728,12 @@ func fileHousekeeping(now time.Time, on bool) {
 	if !due {
 		return
 	}
+	if on {
+		defer removeUploadedLocalFiles()
+	}
+	if !isLeader() {
+		return
+	}
 	if err := forgetFileObjects(`state=? AND created_at < ?`, fileUploading, now.UTC().Add(-fileUploadStale).Format(time.RFC3339)); err != nil {
 		logLine("file storage: %v", err)
 	}
@@ -703,9 +741,6 @@ func fileHousekeeping(now time.Time, on bool) {
 		logLine("file storage: %v", err)
 	}
 	forgetRemovedAddons()
-	if on {
-		removeUploadedLocalFiles()
-	}
 }
 
 // removeUploadedLocalFiles removes local recordings whose upload was confirmed but whose file
@@ -798,12 +833,13 @@ func fileStoragePosture(strict bool, now time.Time) []postureCheck {
 		return bad("target", 0)
 	}
 	if fileStorageOn() {
-		if since, ok := parseTS(st.FailSince); ok && now.Sub(since) >= fileNotifyAfter {
+		w, _ := st.shown()
+		if since, ok := parseTS(w.FailSince); ok && now.Sub(since) >= fileNotifyAfter {
 			return bad("failing", int(now.Sub(since)/time.Minute))
 		}
-		if n, _, oldest := fileBacklog(st); n > 0 {
-			if t, ok := parseTS(oldest); ok && now.Sub(t) >= fileBacklogLate {
-				return bad("backlog", n)
+		if f := filesEverywhere(st); f.Waiting > 0 {
+			if t, ok := parseTS(f.Oldest); ok && now.Sub(t) >= fileBacklogLate {
+				return bad("backlog", f.Waiting)
 			}
 		}
 	}
@@ -835,6 +871,9 @@ func probeFileStorage(ctx context.Context, s Storage, now time.Time) (fileStorag
 	}()
 	if workErr != nil {
 		got.ProbeErr = truncateStr(workErr.Error(), 300)
+	}
+	if !isLeader() { // what this node could not do is in its own part of the state
+		return got, workErr
 	}
 	st, err := updateFileState(func(st *fileStorageState) {
 		st.ProbeAt = now.UTC().Format(time.RFC3339)

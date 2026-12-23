@@ -60,6 +60,24 @@ func heldElsewhere(holder string) bool {
 	return runs()
 }
 
+// holdWork claims long work of the whole installation (a backup) until release is called. false:
+// another node that runs is doing it.
+func holdWork(name string) (release func(), ok bool) {
+	if !clusterOn() {
+		return func() {}, true
+	}
+	key, me := "_holder_"+name, workHolder()
+	var old string
+	if err := db.QueryRow(`SELECT value FROM app_settings WHERE key=?`, key).Scan(&old); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		logLine("claim work: %v", err)
+		return nil, false
+	}
+	if heldElsewhere(old) || !claimed(`INSERT INTO app_settings (key, value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE app_settings.value=?`, key, me, old) {
+		return nil, false
+	}
+	return func() { db.Exec(`UPDATE app_settings SET value='' WHERE key=? AND value=?`, key, me) }, true
+}
+
 // changeInternal changes a value WRM keeps for itself in one step, also when several nodes change
 // it at the same time. change gets the stored value and returns the new one; it must not use db.
 func changeInternal(key string, change func(old string) (string, error)) error {

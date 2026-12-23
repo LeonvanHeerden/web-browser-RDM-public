@@ -643,6 +643,11 @@ func runBackup(ctx context.Context, kind string, userID int) (backupRun, error) 
 func runBackupLocked(ctx context.Context, kind string, userID int) (backupRun, error) {
 	backupActive.Store(true)
 	defer backupActive.Store(false)
+	release, ok := holdWork("backup")
+	if !ok {
+		return backupRun{}, errBackupBusy // the leader before this one is still at it
+	}
+	defer release()
 	ctx, cancel := context.WithTimeout(withStorageSource(ctx, "backup"), backupRunTimeout)
 	defer cancel()
 	at := time.Now().UTC()
@@ -892,8 +897,10 @@ func backupTick(ctx context.Context, now time.Time) {
 func backupLoop() {
 	time.Sleep(20 * time.Second)
 	for i := 0; ; i++ {
-		backupTick(context.Background(), time.Now())
-		if i%120 == 0 {
+		if isLeader() {
+			backupTick(context.Background(), time.Now())
+		}
+		if i%120 == 0 && isLeader() {
 			db.Exec(`DELETE FROM backup_runs WHERE started_at < ?`, time.Now().UTC().Add(-backupRunsKeep).Format(time.RFC3339))
 		}
 		time.Sleep(30 * time.Second)
