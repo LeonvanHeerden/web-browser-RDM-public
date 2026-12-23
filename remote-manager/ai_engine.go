@@ -1281,15 +1281,31 @@ func aiBlastDestructiveBlock(userID int, username string, tokenID int64, rule, c
 	if !fire {
 		return
 	}
-	db.Exec(`UPDATE users SET ai_blocked=1 WHERE id=?`, userID)
+	_, err := db.Exec(`UPDATE users SET ai_blocked=1 WHERE id=?`, userID)
 	ended := aiEndForUser(userID, 0, "WRM turned AI off for the user: repeated blocked commands")
-	auditLogAs(nil, 0, "system", "ai.user_blocked", nonEmpty(username, usernameOf(userID)), map[string]interface{}{"user_id": userID, "blocked": true, "ended": ended, "rule": "destructive_burst"})
+	if err != nil {
+		log.Printf("turn AI off for user %d: %v", userID, err)
+		aiBlast.Lock()
+		delete(aiBlast.alerted, userID) // the next blocked command tries again
+		aiBlast.Unlock()
+	} else {
+		auditLogAs(nil, 0, "system", "ai.user_blocked", nonEmpty(username, usernameOf(userID)), map[string]interface{}{"user_id": userID, "blocked": true, "ended": ended, "rule": "destructive_burst"})
+	}
 	done, doneHR := "AI was turned off for this user; turn it on again in Admin panel → AI assistant", "AI je isključen za tog korisnika; ponovno ga uključi u Admin panel → AI asistent"
+	if err != nil {
+		done, doneHR = "the user's AI sessions were ended, but WRM could not store that AI is off for this user; turn it off in Admin panel → AI assistant", "AI sesije tog korisnika su prekinute, ali WRM nije uspio spremiti da mu je AI isključen; isključi ga u Admin panel → AI asistent"
+	}
 	if users >= aiBlastUsers {
-		if _, err := setSetting("ai_kill_switch", "1"); err == nil {
+		_, err := setSetting("ai_kill_switch", "1")
+		notStored := errors.Is(err, errSettingNotStored)
+		if err == nil || notStored {
 			aiKillAll(0, "kill switch: repeated blocked destructive AI attempts")
 		}
 		done, doneHR = fmt.Sprintf("the %d. user in a short time, so the AI kill switch was turned on for everybody", users), fmt.Sprintf("%d. korisnik u kratkom vremenu, pa je AI prekidač uključen za sve", users)
+		if notStored {
+			done, doneHR = fmt.Sprintf("the %d. user in a short time; every AI session was ended, but WRM could not turn the AI kill switch on: turn it on in Admin panel → AI assistant", users),
+				fmt.Sprintf("%d. korisnik u kratkom vremenu; sve su AI sesije prekinute, ali WRM nije uspio uključiti AI prekidač: uključi ga u Admin panel → AI asistent", users)
+		}
 	}
 	in := alertInput{Action: "ai.destructive_blocked", Username: nonEmpty(username, usernameOf(userID)), Target: rule,
 		Details: map[string]interface{}{"rule": rule, "attempts": n, "mcp_grant": tokenID}}
