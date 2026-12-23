@@ -1,6 +1,7 @@
 package main
 
 import (
+	"database/sql"
 	"errors"
 	"maps"
 	"net"
@@ -37,6 +38,7 @@ type jitIndex struct {
 	hostKey map[string]string // server → trusted SSH host key
 	servers map[string][]int  // server, or "key <host key>" → connections; built on first use
 	grants  map[int][]accessRequest
+	err     error // a read that failed while meta described a connection: every check refuses
 }
 
 // loadJITIndex reads the rules and, when there are any, what they are matched against.
@@ -380,6 +382,9 @@ func (ix *jitIndex) answers(g accessRequest, n jitNeed, m jitConnMeta) bool {
 // check returns the rules that hold for userID on m and the grants that answer them.
 // missing = at least one rule has no grant.
 func (ix *jitIndex) check(userID int, m jitConnMeta) (needs []jitNeed, grant accessRequest, missing bool, err error) {
+	if ix.err != nil {
+		return nil, grant, true, jitReadError(ix.err)
+	}
 	needs = ix.needs(userID, m)
 	if len(needs) == 0 {
 		return needs, grant, false, nil
@@ -417,9 +422,14 @@ func (ix *jitIndex) meta(c Connection) jitConnMeta {
 		m.JumpID = *c.JumpID
 	}
 	if c.ProxyID != nil && *c.ProxyID > 0 {
-		if p, err := loadProxy(*c.ProxyID); err == nil && p.TunnelID != nil {
-			if d, err := loadTunnelDef(*p.TunnelID); err == nil {
+		p, err := loadProxy(*c.ProxyID)
+		ix.failed(err)
+		if err == nil && p.TunnelID != nil {
+			d, err := loadTunnelDef(*p.TunnelID)
+			if err == nil {
 				m.ProxyConn = d.ConnID
+			} else if !errors.Is(err, sql.ErrNoRows) {
+				ix.err = err
 			}
 		}
 	}
@@ -427,22 +437,30 @@ func (ix *jitIndex) meta(c Connection) jitConnMeta {
 	if c.AuthMethod == "CREDENTIAL" {
 		cred = derefInt(c.CredentialID)
 	}
-	m.CredOwner = credentialOwner(cred, m.CredOwner)
+	m.CredOwner = ix.credentialOwner(cred, m.CredOwner)
 	if c.BMC != nil { // nil = unchanged
 		m.BMC = *c.BMC
 		m.BMC.Host = trimBMCHost(m.BMC.Host)
-		m.BMCOwner = credentialOwner(derefInt(m.BMC.CredentialID), 0)
+		m.BMCOwner = ix.credentialOwner(derefInt(m.BMC.CredentialID), 0)
 	}
 	return m
 }
 
-func credentialOwner(id, none int) int {
+func (ix *jitIndex) credentialOwner(id, none int) int {
 	if id > 0 {
-		if cr, err := loadCredential(id); err == nil {
+		cr, err := loadCredential(id)
+		if err == nil {
 			return cr.OwnerID
 		}
+		ix.failed(err)
 	}
 	return none
+}
+
+func (ix *jitIndex) failed(err error) {
+	if errors.As(err, &errDatabaseDown{}) {
+		ix.err = err
+	}
 }
 
 // setConn puts the connection as it is about to be saved into the index. Tags nil = unchanged.
@@ -604,6 +622,10 @@ func jitRequireForLogin(w http.ResponseWriter, r *http.Request, userID int, c Co
 		return jitRequireForSecret(w, r, userID, "secret", jitWhereKey, derefInt(c.KeyID))
 	case "CREDENTIAL":
 		cr, err := loadCredential(derefInt(c.CredentialID))
+		if errors.As(err, &errDatabaseDown{}) {
+			jitWriteError(w, jitReadError(err))
+			return false
+		}
 		return err != nil || jitRequireForCredential(w, r, userID, "secret", cr.ID) &&
 			(cr.KeyID == nil || jitRequireForSecret(w, r, userID, "secret", jitWhereKey, *cr.KeyID))
 	}
@@ -629,6 +651,9 @@ func jitGuardChange(r *http.Request, userID int, change func(ix *jitIndex)) erro
 	}
 	after := ix.clone()
 	change(after)
+	if after.err != nil {
+		return jitReadError(after.err)
+	}
 	for _, was := range ix.sorted() {
 		if ix.losesRule(userID, was, after) {
 			if _, err := jitCheckReq(r, userID, was.ID, "edit"); err != nil {

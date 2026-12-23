@@ -34,7 +34,7 @@ func apiAdminFileStorageHandler(w http.ResponseWriter, r *http.Request) {
 	rest := strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/admin/file-storage"), "/")
 	switch r.Method + " " + rest {
 	case "GET ":
-		jsonOK(w, fileStorageView())
+		writeFileStorageView(w)
 		return
 	case "PUT ":
 		saveFileStorage(w, r, adminID)
@@ -108,7 +108,7 @@ func apiAdminFileStorageHandler(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	jsonOK(w, fileStorageView())
+	writeFileStorageView(w)
 }
 
 func checkFileStorage(r *http.Request, adminID int) error {
@@ -183,9 +183,14 @@ func saveFileStorage(w http.ResponseWriter, r *http.Request, adminID int) {
 			return
 		}
 	}
-	repin := on && readFileState().Pins[id] != backupTargetPrint(target)
+	st, err := readFileState()
+	if err != nil {
+		databaseDown(w, "read the file storage settings", err)
+		return
+	}
+	repin := on && st.Pins[id] != backupTargetPrint(target)
 	if len(changed) == 0 && !repin {
-		jsonOK(w, fileStorageView())
+		writeFileStorageView(w)
 		return
 	}
 	if !requireStepUpAlways(w, r, "file_storage.config") {
@@ -228,7 +233,7 @@ func saveFileStorage(w http.ResponseWriter, r *http.Request, adminID int) {
 	auditLog(r, adminID, "file_storage.config", target.Name, det)
 	clearFileProblems()
 	fileStorageWake()
-	jsonOK(w, fileStorageView())
+	writeFileStorageView(w)
 }
 
 // pinFileStorage confirms the address of a storage. When files are recorded under another
@@ -250,18 +255,26 @@ func pinFileStorage(st *fileStorageState, s Storage) {
 }
 
 // changedFileStorages lists the storages with files of WRM whose address is not the confirmed one.
-func changedFileStorages() []Storage {
+func changedFileStorages() ([]Storage, error) {
+	ids, err := fileStoragesUsed()
+	if err != nil {
+		return nil, err
+	}
 	out := []Storage{}
-	for _, id := range fileStoragesUsed() {
+	for _, id := range ids {
 		if s, err := pinnedFileStorage(id); errors.Is(err, errFileStorageMoved) || errors.Is(err, errFileStorageNew) {
 			out = append(out, s)
 		}
 	}
-	return out
+	return out, nil
 }
 
 func confirmFileStorages(r *http.Request, adminID int) error {
-	for _, s := range changedFileStorages() {
+	changed, err := changedFileStorages()
+	if err != nil {
+		return err
+	}
+	for _, s := range changed {
 		if _, err := updateFileState(func(st *fileStorageState) {
 			st.pin(s.ID, backupTargetPrint(s))
 			st.NextTry = ""
@@ -294,11 +307,21 @@ func startFileMove(r *http.Request, adminID int) error {
 		if _, err := pinnedFileStorage(id); err != nil {
 			return err
 		}
-		db.QueryRow(`SELECT COUNT(*) FROM session_recordings r WHERE NOT EXISTS (SELECT 1 FROM file_objects o WHERE o.kind=? AND o.ref=r.path AND o.state=? AND o.storage_id=?)`,
-			fileKindRecording, fileStored, id).Scan(&total)
-		total += len(addonsToStore(id)) - len(addonsToStore(0)) // new ones are uploaded anyway
-	} else {
-		db.QueryRow(`SELECT COUNT(*) FROM file_objects WHERE state=?`, fileStored).Scan(&total)
+		if err := db.QueryRow(`SELECT COUNT(*) FROM session_recordings r WHERE NOT EXISTS (SELECT 1 FROM file_objects o WHERE o.kind=? AND o.ref=r.path AND o.state=? AND o.storage_id=?)`,
+			fileKindRecording, fileStored, id).Scan(&total); err != nil {
+			return err
+		}
+		all, err := addonsToStore(id)
+		if err != nil {
+			return err
+		}
+		fresh, err := addonsToStore(0)
+		if err != nil {
+			return err
+		}
+		total += len(all) - len(fresh) // new ones are uploaded anyway
+	} else if err := db.QueryRow(`SELECT COUNT(*) FROM file_objects WHERE state=?`, fileStored).Scan(&total); err != nil {
+		return err
 	}
 	busy := false
 	if _, err := updateFileState(func(st *fileStorageState) {
@@ -331,6 +354,10 @@ func fileLeftovers(ctx context.Context, now time.Time) (out []s3Entry, truncated
 	if err != nil {
 		return nil, false, err
 	}
+	folder, err := fileStorageFolder()
+	if err != nil {
+		return nil, false, err
+	}
 	ctx, cancel := context.WithTimeout(withStorageSource(ctx, "files"), 2*time.Minute)
 	defer cancel()
 	known := map[string]bool{}
@@ -351,7 +378,7 @@ func fileLeftovers(ctx context.Context, now time.Time) (out []s3Entry, truncated
 		return nil, false, err
 	}
 	for cursor := ""; ; {
-		page, err := c.list(ctx, fileStorageFolder()+"/", cursor, 1000)
+		page, err := c.list(ctx, folder+"/", cursor, 1000)
 		if err != nil {
 			return nil, false, err
 		}
@@ -391,8 +418,28 @@ func deleteFileLeftovers(ctx context.Context, list []s3Entry) (int, error) {
 
 // ─── VIEW ────────────────────────────────────────────
 
-func fileStorageView() map[string]interface{} {
-	st := readFileState()
+func writeFileStorageView(w http.ResponseWriter) {
+	view, err := fileStorageView()
+	if err != nil {
+		databaseDown(w, "read the file storage settings", err)
+		return
+	}
+	jsonOK(w, view)
+}
+
+func fileStorageView() (map[string]interface{}, error) {
+	st, err := readFileState()
+	if err != nil {
+		return nil, err
+	}
+	folder, err := fileStorageFolder()
+	if err != nil {
+		return nil, err
+	}
+	edited, err := changedFileStorages()
+	if err != nil {
+		return nil, err
+	}
 	config := map[string]interface{}{}
 	for _, k := range fileStorageSettings {
 		config[k] = map[string]interface{}{"value": getSetting(k), "locked": settingLocked(k), "env": settingEnvName(k)}
@@ -407,17 +454,17 @@ func fileStorageView() map[string]interface{} {
 		}
 	}
 	changed := []map[string]interface{}{}
-	for _, s := range changedFileStorages() {
+	for _, s := range edited {
 		changed = append(changed, map[string]interface{}{"id": s.ID, "name": s.Name, "endpoint": s.Endpoint, "bucket": s.Bucket, "prefix": s.Prefix})
 	}
 	return map[string]interface{}{
-		"config": config, "storages": adminStorageChoices(), "folder": fileStorageFolder(), "hands_off": fileStorageHandsOff(),
+		"config": config, "storages": adminStorageChoices(), "folder": folder, "hands_off": fileStorageHandsOff(),
 		"problem": problem, "problem_code": code, "changed": changed, "counts": fileStorageCounts(st),
 		"state": map[string]interface{}{"failing_since": st.FailSince, "last_error": st.LastError, "next_try": st.NextTry, "last_ok": st.LastOK,
 			"checked_at": st.ProbeAt, "check_error": st.ProbeErr, "deletable": st.Deletable, "delete_error": st.DeleteErr, "versioned": st.Versioned},
 		"problems": listFileProblems(), "damaged": damagedFiles(), "move": st.Move,
 		"checks": fileStoragePosture(levelIndex(securityLevel()) > 0, time.Now()),
-	}
+	}, nil
 }
 
 // adminStorageChoices lists the storages of active administrators.

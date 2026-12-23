@@ -1,7 +1,9 @@
 package main
 
 import (
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -57,15 +59,30 @@ func roleOf(isAdmin bool, stored string) string {
 
 // userRole returns the role of an active account ("" when it does not exist or is disabled).
 func userRole(userID int) string {
-	var isAdmin, disabled int
-	var stored string
-	if db.QueryRow(`SELECT is_admin, disabled, COALESCE(role,'') FROM users WHERE id=?`, userID).Scan(&isAdmin, &disabled, &stored) != nil || disabled == 1 {
-		return ""
-	}
-	return roleOf(isAdmin == 1, stored)
+	role, _ := readUserRole(userID)
+	return role
 }
 
-func isAuditorUser(userID int) bool { return userRole(userID) == userRoleAuditor }
+// readUserRole tells "no role" (a disabled or deleted account) from "not known right now".
+func readUserRole(userID int) (string, error) {
+	var isAdmin, disabled int
+	var stored string
+	err := db.QueryRow(`SELECT is_admin, disabled, COALESCE(role,'') FROM users WHERE id=?`, userID).Scan(&isAdmin, &disabled, &stored)
+	if errors.Is(err, sql.ErrNoRows) || err == nil && disabled == 1 {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	return roleOf(isAdmin == 1, stored), nil
+}
+
+// isAuditorUser refuses what auditors must not do, so an account whose role cannot be read
+// counts as one. What an auditor may see more than others is decided with userRole.
+func isAuditorUser(userID int) bool {
+	role, err := readUserRole(userID)
+	return err != nil || role == userRoleAuditor
+}
 
 // requireAuditRead lets administrators and security auditors read audit data (GET only).
 func requireAuditRead(w http.ResponseWriter, r *http.Request) (int, bool) {

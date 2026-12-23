@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -1078,6 +1079,9 @@ func addPermanentExclude(userID int, app, env, rel, scope string) (string, bool,
 		return "", false, fmt.Errorf("invalid path")
 	}
 	cat := loadGitCatalog(userID)
+	if cat.readErr != nil {
+		return "", false, cat.readErr
+	}
 	a, e, err := findEnv(cat, app, env)
 	if err != nil && (scope == "env" || a == nil) {
 		return "", false, err
@@ -1103,7 +1107,9 @@ func addPermanentExclude(userID int, app, env, rel, scope string) (string, bool,
 	if err := cat.normalize(); err != nil {
 		return "", false, err
 	}
-	saveGitWorkspace(userID, cat, nil)
+	if err := saveGitWorkspace(userID, cat, nil); err != nil {
+		return "", false, err
+	}
 	return pattern, true, nil
 }
 
@@ -1702,6 +1708,10 @@ func apiGitEnv(w http.ResponseWriter, r *http.Request, userID int, rest string) 
 			return true
 		}
 		added, err := adoptDerivedEnvs(userID, strings.TrimSpace(in.App))
+		if errors.As(err, &errDatabaseDown{}) {
+			databaseDown(w, "save environments", err)
+			return true
+		}
 		if err != nil {
 			jsonError(w, err.Error(), 400)
 			return true
@@ -1830,6 +1840,10 @@ func apiGitEnv(w http.ResponseWriter, r *http.Request, userID int, rest string) 
 			return true
 		}
 		pattern, added, err := addPermanentExclude(userID, in.App, in.Env, in.Path, in.Scope)
+		if errors.As(err, &errDatabaseDown{}) {
+			databaseDown(w, "exclude a file", err)
+			return true
+		}
 		if err != nil {
 			jsonError(w, err.Error(), 400)
 			return true

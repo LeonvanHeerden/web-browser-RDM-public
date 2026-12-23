@@ -297,7 +297,11 @@ func desktopSandboxHandler(w http.ResponseWriter, r *http.Request, userID int, c
 		return
 	}
 	spec := desktopOptionSpec[strings.ToUpper(cur.Protocol)]
-	old := loadDesktopOptions(cur.ID)
+	old, err := loadConnectionOptions(cur.ID)
+	if err != nil {
+		databaseDown(w, "read the options of a connection", err)
+		return
+	}
 	for _, o := range []struct {
 		key string
 		val *bool
@@ -314,7 +318,11 @@ func desktopSandboxHandler(w http.ResponseWriter, r *http.Request, userID int, c
 			return
 		}
 	}
-	opts := loadDesktopOptions(cur.ID)
+	opts, err := loadConnectionOptions(cur.ID)
+	if err != nil {
+		databaseDown(w, "read the options of a connection", err)
+		return
+	}
 	auditDesktopSandbox(r, userID, cur.Name, cur.ID, cur.Protocol, old, opts)
 	jsonOK(w, map[string]interface{}{"ok": true, "options": opts})
 }

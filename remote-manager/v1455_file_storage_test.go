@@ -657,7 +657,7 @@ func TestV1455OutageAndRetry(t *testing.T) {
 		t.Fatal("the local file is gone although the upload failed")
 	}
 	e.wantPlays("during the outage", r)
-	st := readFileState()
+	st := must(readFileState())
 	if st.Failures != 1 || st.LastError == "" || st.NextTry == "" {
 		t.Fatalf("state %+v", st)
 	}
@@ -697,7 +697,7 @@ func TestV1455OutageAndRetry(t *testing.T) {
 	e.now = e.now.Add(31 * time.Minute)
 	recovered := fileAudits("file_storage.recovered")
 	e.tick()
-	if st = readFileState(); st.Failures != 0 || st.LastError != "" || exists(r.local()) || fileAudits("file_storage.recovered") != recovered+1 {
+	if st = must(readFileState()); st.Failures != 0 || st.LastError != "" || exists(r.local()) || fileAudits("file_storage.recovered") != recovered+1 {
 		t.Fatalf("not caught up: %+v", st)
 	}
 	e.wantPlays("after the outage", r)
@@ -823,7 +823,7 @@ func TestV1455DeletedDuringUpload(t *testing.T) {
 	if len(e.stub.keys()) != 0 || countObjects(`1=1`) != 0 {
 		t.Fatalf("objects %v, rows %d", e.stub.keys(), countObjects(`1=1`))
 	}
-	if st := readFileState(); st.Failures != 0 || len(listFileProblems()) != 0 {
+	if st := must(readFileState()); st.Failures != 0 || len(listFileProblems()) != 0 {
 		t.Fatalf("a cancelled upload is not a failure: %+v %v", st, listFileProblems())
 	}
 	// An object whose row went without notice is given up by the housekeeping.
@@ -1104,7 +1104,7 @@ func (e *fileEnv) move(direction string) *fileMoveRun {
 		e.t.Fatalf("move %s: %d %s", direction, code, body)
 	}
 	e.tick()
-	return readFileState().Move
+	return must(readFileState()).Move
 }
 
 func TestV1455MoveThereAndBack(t *testing.T) {
@@ -1134,13 +1134,13 @@ func TestV1455MoveThereAndBack(t *testing.T) {
 	e.crash("verified", func() { fileStorageTick(context.Background(), e.now) })
 	e.stub.set(func() { e.stub.denyPut = true })
 	e.tick()
-	if st := readFileState(); st.Move.Status != "running" || st.LastError == "" {
+	if st := must(readFileState()); st.Move.Status != "running" || st.LastError == "" {
 		t.Fatalf("during the outage: %+v", st)
 	}
 	e.stub.set(func() { e.stub.denyPut = false })
 	e.now = e.now.Add(time.Hour)
 	e.tick()
-	m := readFileState().Move
+	m := must(readFileState()).Move
 	if m.Status != "failed" || m.Done != 5 || m.Failed != 1 || !strings.Contains(m.LastError, "checksum differs") {
 		t.Fatalf("up: %+v", m)
 	}
@@ -1229,8 +1229,8 @@ func TestV1455MoveBackKeepsDamaged(t *testing.T) {
 	// Stopped by an administrator.
 	e.call(e.admin, "POST", "/move", map[string]string{"direction": "down"})
 	stopped := fileAudits("file_storage.move_stopped")
-	if code, _ := e.call(e.admin, "DELETE", "/move", nil); code != 200 || readFileState().Move.Status != "stopped" || fileAudits("file_storage.move_stopped") != stopped+1 {
-		t.Fatalf("stop: %d %+v", code, readFileState().Move)
+	if code, _ := e.call(e.admin, "DELETE", "/move", nil); code != 200 || must(readFileState()).Move.Status != "stopped" || fileAudits("file_storage.move_stopped") != stopped+1 {
+		t.Fatalf("stop: %d %+v", code, must(readFileState()).Move)
 	}
 }
 
@@ -1346,7 +1346,7 @@ func TestV1455Access(t *testing.T) {
 	old := e.storage
 	e.storage = e.addStorage(next.userID, "taken over", e.stub.url, "files-bucket", "team")
 	e.enable()
-	if fileStorageHolds(old) != 0 {
+	if must(fileStorageHolds(old)) != 0 {
 		t.Fatal("the files were not taken over")
 	}
 	e.wantPlays("taken over", r)
@@ -1405,7 +1405,7 @@ func TestV1455LeftoversAndVersions(t *testing.T) {
 	if o.Version != "v1" {
 		t.Fatalf("version %q", o.Version)
 	}
-	folder := "team/" + fileStorageFolder() + "/"
+	folder := "team/" + must(fileStorageFolder()) + "/"
 	e.stub.put(folder+"0123456789abcdef0123456789abcdef", []byte("unknown"))
 	e.stub.put("team/wrm-files/another-installation/x", []byte("not ours"))
 	ask := func() string { _, b := e.call(e.admin, "GET", "/leftovers", nil); return b }

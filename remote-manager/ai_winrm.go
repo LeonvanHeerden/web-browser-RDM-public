@@ -28,7 +28,11 @@ func winrmMode(c Connection) string {
 	if !strings.EqualFold(c.Protocol, "RDP") || !settingBool("ai_windows") {
 		return ""
 	}
-	m := loadDesktopOptions(c.ID)["winrm"]
+	opts, err := loadConnectionOptions(c.ID)
+	if err != nil {
+		return "" // not known: no PowerShell until the database answers
+	}
+	m := opts["winrm"]
 	if m == "http" || m == "https" {
 		return m
 	}
@@ -69,7 +73,10 @@ func winrmTargetForMode(c Connection, mode string) (winrmTarget, error) {
 	if c.authErr != "" {
 		return winrmTarget{}, fmt.Errorf("%s", c.authErr)
 	}
-	opts := loadDesktopOptions(c.ID)
+	opts, err := loadConnectionOptions(c.ID)
+	if err != nil {
+		return winrmTarget{}, err // not the defaults: they have no certificate check
+	}
 	host, _, err := net.SplitHostPort(ensurePort(c.Host, "RDP"))
 	if err != nil {
 		return winrmTarget{}, fmt.Errorf("invalid host in the connection")

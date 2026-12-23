@@ -438,6 +438,9 @@ func cfAccessLinkedUser(email string) int {
 			uid = id
 		}
 	}
+	if rows.Err() != nil {
+		return 0 // the next one could be another account
+	}
 	return uid
 }
 

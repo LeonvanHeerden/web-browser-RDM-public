@@ -8,6 +8,7 @@ import (
 	"encoding/csv"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"hash"
 	"io"
@@ -348,6 +349,7 @@ type termAudit struct {
 	conn    Connection
 	grantID int
 	shareID int
+	level   string // of the recording, "" = the session is not recorded
 	rec     atomic.Pointer[recorder]
 	start   time.Time
 	ended   atomic.Bool
@@ -362,8 +364,9 @@ func nullableInt(n int) interface{} {
 	return n
 }
 
-// startTerminalSession records the start of a connection attempt.
-func startTerminalSession(r *http.Request, acc *connAccess, c Connection) *termAudit {
+// startTerminalSession records the start of a connection attempt. On an error the connection must
+// not be opened: nobody would see the session, and it would not be recorded.
+func startTerminalSession(r *http.Request, acc *connAccess, c Connection) (*termAudit, error) {
 	uid, name := acc.actor()
 	t := &termAudit{UID: randomToken(12), r: r, userID: uid, user: name, conn: c, grantID: acc.GrantID, start: time.Now()}
 	pkey, shareName := "", ""
@@ -374,16 +377,29 @@ func startTerminalSession(r *http.Request, acc *connAccess, c Connection) *termA
 	if len(ua) > 300 {
 		ua = ua[:300]
 	}
+	level, on, err := readRecordingLevel(uid)
+	if err != nil {
+		return t, t.refused(err)
+	}
+	if on {
+		t.level = level
+	}
 	res, err := db.Exec(`INSERT INTO terminal_sessions (uid, user_id, username, pkey, share_id, share_name, conn_id, conn_name, conn_owner_id,
 		host, remote_user, protocol, client_ip, user_agent, started_at, status, grant_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'connecting',?)`,
 		t.UID, nullableInt(uid), name, pkey, nullableInt(t.shareID), shareName, c.ID, c.Name, nullableInt(c.UserID),
 		c.Host, c.Username, "ssh", clientIP(r), ua, t.start.UTC().Format(time.RFC3339), t.grantID)
 	if err != nil {
-		log.Printf("terminal session: %v", err)
-	} else {
-		t.ID, _ = res.LastInsertId()
+		return t, t.refused(err)
 	}
-	return t
+	t.ID, _ = res.LastInsertId()
+	return t, nil
+}
+
+// refused ends an attempt that could not be recorded.
+func (t *termAudit) refused(err error) error {
+	log.Printf("terminal session: %v", err)
+	t.failed("the session could not be recorded: " + databaseDownMessage)
+	return errDatabaseDown{err}
 }
 
 func (t *termAudit) ref() auditRef { return auditRef{ConnID: t.conn.ID, SessionID: int(t.ID)} }
@@ -402,34 +418,68 @@ func validRecordingLevel(v string) bool {
 // server setting is the master switch; a level chosen on the account overrides
 // the type, and an empty level follows session_recording_input.
 func userRecordingLevel(userID int) (string, bool) {
+	level, on, _ := readRecordingLevel(userID)
+	return level, on
+}
+
+func readRecordingLevel(userID int) (string, bool, error) {
 	if !settingBool("session_recording") {
-		return "none", false
+		return "none", false, nil
 	}
 	level := ""
 	if userID > 0 {
-		db.QueryRow(`SELECT recording_level FROM users WHERE id=?`, userID).Scan(&level)
+		if err := db.QueryRow(`SELECT recording_level FROM users WHERE id=?`, userID).Scan(&level); err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return "", false, err
+		}
 	}
 	switch level {
 	case "none":
-		return "none", false
+		return "none", false, nil
 	case "metadata", "input":
-		return level, true
+		return level, true, nil
 	}
 	if settingBool("session_recording_input") {
-		return "input", true
+		return "input", true, nil
 	}
-	return "metadata", true
+	return "metadata", true, nil
+}
+
+// setState writes what happened to the session to its row.
+func (t *termAudit) setState(set string, args ...interface{}) {
+	if t.ID <= 0 {
+		return
+	}
+	args = append(args, t.ID)
+	keepWrite("The state of session #"+strconv.FormatInt(t.ID, 10), func() error {
+		_, err := db.Exec(`UPDATE terminal_sessions SET `+set+` WHERE id=?`, args...) // #nosec G202 -- constant columns, values are bound
+		return err
+	})
+}
+
+// keepRecordingRow stores where a finished recording is. Without the row nobody finds the file.
+func keepRecordingRow(sessionID int64, format string, info recordingInfo) {
+	created := nowRFC()
+	keepWrite("The recording of session #"+strconv.FormatInt(sessionID, 10)+" ("+info.RelPath+")", func() error {
+		_, err := db.Exec(`INSERT INTO session_recordings (session_id, format, path, size_bytes, data_bytes, sha256, duration_ms,
+			input_recorded, truncated, created_at) VALUES (?,?,?,?,?,?,?,?,?,?)`,
+			sessionID, format, info.RelPath, info.Size, info.DataBytes, info.SHA256, info.DurationMs,
+			boolInt(info.Input), boolInt(info.Truncated), created)
+		if err == nil {
+			fileStorageWake()
+		}
+		return err
+	})
 }
 
 // connected marks the session active and starts recording when enabled. It returns true
 // when the session is being recorded.
 func (t *termAudit) connected(cols, rows int, term string) bool {
-	db.Exec(`UPDATE terminal_sessions SET status='active' WHERE id=?`, t.ID)
+	t.setState(`status='active'`)
 	d := map[string]interface{}{"host": t.conn.Host, "user": t.conn.Username}
 	if t.shareID > 0 {
 		d["share_id"] = t.shareID
 	}
-	if level, on := userRecordingLevel(t.userID); on && t.ID > 0 {
+	if level := t.level; level != "" {
 		maxBytes := int64(settingInt("recording_max_mb")) << 20
 		title := t.conn.Username + "@" + t.conn.Host + " (" + t.conn.Name + ") — " + t.user
 		rec, err := newRecorder(t.UID, cols, rows, title, term, level == "input", maxBytes)
@@ -472,7 +522,7 @@ func (t *termAudit) failed(reason string) {
 	if !t.ended.CompareAndSwap(false, true) {
 		return
 	}
-	db.Exec(`UPDATE terminal_sessions SET status='failed', ended_at=? WHERE id=?`, time.Now().UTC().Format(time.RFC3339), t.ID)
+	t.setState(`status='failed', ended_at=?`, nowRFC())
 	auditLogRef(t.r, t.userID, t.user, "terminal.connect_failed", t.conn.Name, map[string]interface{}{"host": t.conn.Host, "error": truncateStr(reason, 300)}, t.ref())
 }
 
@@ -489,13 +539,7 @@ func (t *termAudit) end(status string, exitCode *int) {
 			log.Printf("recording %s: %v", t.UID, err)
 			d["recording_error"] = err.Error()
 		}
-		if _, err := db.Exec(`INSERT INTO session_recordings (session_id, format, path, size_bytes, data_bytes, sha256, duration_ms,
-			input_recorded, truncated, created_at) VALUES (?,?,?,?,?,?,?,?,?,?)`,
-			t.ID, recordingFormat, info.RelPath, info.Size, info.DataBytes, info.SHA256, info.DurationMs,
-			boolInt(info.Input), boolInt(info.Truncated), time.Now().UTC().Format(time.RFC3339)); err != nil {
-			log.Printf("recording row: %v", err)
-		}
-		fileStorageWake()
+		keepRecordingRow(t.ID, recordingFormat, info)
 		d["recording_sha256"] = info.SHA256
 		d["recording_bytes"] = info.Size
 		if info.Truncated {
@@ -510,8 +554,7 @@ func (t *termAudit) end(status string, exitCode *int) {
 		ec = *exitCode
 		d["exit_code"] = *exitCode
 	}
-	db.Exec(`UPDATE terminal_sessions SET status=?, ended_at=?, exit_code=?, bytes_in=?, bytes_out=? WHERE id=?`,
-		status, time.Now().UTC().Format(time.RFC3339), ec, t.BytesIn.Load(), t.BytesOu.Load(), t.ID)
+	t.setState(`status=?, ended_at=?, exit_code=?, bytes_in=?, bytes_out=?`, status, nowRFC(), ec, t.BytesIn.Load(), t.BytesOu.Load())
 	auditLogRef(t.r, t.userID, t.user, "terminal.close", t.conn.Name, d, t.ref())
 }
 
@@ -527,6 +570,7 @@ func boolInt(b bool) int {
 func recoverTerminalSessions() {
 	rows, err := db.Query(`SELECT id, uid, started_at FROM terminal_sessions WHERE status IN ('connecting','active')`)
 	if err != nil {
+		log.Printf("interrupted sessions: %v", err)
 		return
 	}
 	type open struct {
@@ -539,6 +583,9 @@ func recoverTerminalSessions() {
 		if rows.Scan(&o.id, &o.uid, &o.started) == nil {
 			list = append(list, o)
 		}
+	}
+	if err := rows.Err(); err != nil { // the next start finds the rest
+		log.Printf("interrupted sessions: %v", err)
 	}
 	rows.Close()
 	for _, o := range list {
@@ -554,12 +601,16 @@ func recoverTerminalSessions() {
 			if st, err := os.Stat(abs); err == nil {
 				ended = st.ModTime().UTC().Format(time.RFC3339)
 				var n int
-				db.QueryRow(`SELECT COUNT(*) FROM session_recordings WHERE session_id=?`, o.id).Scan(&n)
-				if n == 0 {
+				err := db.QueryRow(`SELECT COUNT(*) FROM session_recordings WHERE session_id=?`, o.id).Scan(&n)
+				if err == nil && n == 0 {
 					sum, size := fileSHA256(abs)
-					db.Exec(`INSERT INTO session_recordings (session_id, format, path, size_bytes, data_bytes, sha256, duration_ms,
+					_, err = db.Exec(`INSERT INTO session_recordings (session_id, format, path, size_bytes, data_bytes, sha256, duration_ms,
 						input_recorded, truncated, created_at) VALUES (?,?,?,?,0,?,?,0,1,?)`,
 						o.id, format, rel, size, sum, st.ModTime().Sub(t).Milliseconds(), ended)
+				}
+				if err != nil { // the session stays open: the next start finds its recording
+					log.Printf("recording of session #%d: %v", o.id, err)
+					continue
 				}
 			}
 		}
@@ -602,6 +653,9 @@ func cleanupRecordings() {
 		if rows.Scan(&o.id, &o.path) == nil {
 			list = append(list, o)
 		}
+	}
+	if err := rows.Err(); err != nil { // the next run removes the rest
+		log.Printf("retention: %v", err)
 	}
 	rows.Close()
 	for _, o := range list {
@@ -672,12 +726,15 @@ func logFileTransferAs(uid int, name, ip string, shareID int, t transferRec) {
 	if t.Status == "" {
 		t.Status = "ok"
 	}
-	if _, err := db.Exec(`INSERT INTO file_transfers (ts, user_id, username, client_ip, share_id, direction, src_conn_id, src_host, src_path,
-		dst_conn_id, dst_host, dst_path, size_bytes, sha256, status, error) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-		time.Now().UTC().Format(time.RFC3339), nullableInt(uid), name, ip, nullableInt(shareID), t.Direction,
-		srcID, srcHost, t.SrcPath, dstID, dstHost, t.DstPath, t.Size, t.SHA256, t.Status, truncateStr(t.Error, 300)); err != nil {
-		log.Printf("file transfer log: %v", err)
-	}
+	ts := nowRFC()
+	what := "A file transfer (" + t.Direction + ") of " + name + ", " + srcHost + " " + t.SrcPath + " to " + dstHost + " " + t.DstPath
+	keepWrite(logSafe(truncateStr(what, 500)), func() error {
+		_, err := db.Exec(`INSERT INTO file_transfers (ts, user_id, username, client_ip, share_id, direction, src_conn_id, src_host, src_path,
+			dst_conn_id, dst_host, dst_path, size_bytes, sha256, status, error) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+			ts, nullableInt(uid), name, ip, nullableInt(shareID), t.Direction,
+			srcID, srcHost, t.SrcPath, dstID, dstHost, t.DstPath, t.Size, t.SHA256, t.Status, truncateStr(t.Error, 300))
+		return err
+	})
 }
 
 // hashingWriter computes the SHA-256 of everything written through it.
@@ -772,7 +829,7 @@ func apiRecordingsHandler(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, "Method not allowed", 405)
 		return
 	}
-	admin := isAdminUser(userID) || isAuditorUser(userID) // auditors see every session read-only
+	admin := isAdminUser(userID) || userRole(userID) == userRoleAuditor // auditors see every session read-only
 	rest := strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/recordings"), "/")
 	if rest == "" {
 		listTermSessions(w, r, userID, admin)

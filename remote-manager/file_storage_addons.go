@@ -194,9 +194,9 @@ func addonFilesReady(ctx context.Context, ref addonRef) error {
 	if !fileStorageInUse() {
 		return nil
 	}
-	rec, ok := addonGetRef(ref)
-	if !ok || len(rec.files) == 0 {
-		return nil
+	rec, ok, err := loadAddonRef(ref)
+	if err != nil || !ok || len(rec.files) == 0 {
+		return err
 	}
 	dir := addonRefDir(ref)
 	if v, ok := addonReady.Load(ref); ok && v == addonTreeHash(rec.files) {
@@ -205,8 +205,8 @@ func addonFilesReady(ctx context.Context, ref addonRef) error {
 		}
 	}
 	defer lockAddonFiles(fileKindAddon, addonFileRef(ref))()
-	if rec, ok = addonGetRef(ref); !ok || len(rec.files) == 0 { // it may have been updated while this waited
-		return nil
+	if rec, ok, err = loadAddonRef(ref); err != nil || !ok || len(rec.files) == 0 { // it may have been updated while this waited
+		return err
 	}
 	want := addonTreeHash(rec.files)
 	if localTree(dir) != want {
@@ -264,11 +264,18 @@ type addonFile struct{ Kind, Ref string }
 
 // addonsToStore lists the addons and drafts whose current version is not in the storage. With a
 // storage id, those in another storage are listed as well.
-func addonsToStore(storageID int) []addonFile {
+func addonsToStore(storageID int) ([]addonFile, error) {
 	stored, err := queryFileObjects(`kind IN (?,?) AND state=?`, fileKindAddon, fileKindDraft, fileStored)
 	if err != nil {
-		log.Printf("file storage: %v", err)
-		return nil
+		return nil, err
+	}
+	installed, err := loadAddonRecords(false)
+	if err != nil {
+		return nil, err
+	}
+	personal, err := loadPersonalAddonRecords(0, false)
+	if err != nil {
+		return nil, err
 	}
 	have := map[addonFile]fileObject{}
 	for _, o := range stored {
@@ -279,7 +286,7 @@ func addonsToStore(storageID int) []addonFile {
 		return !ok || o.Content != content || (storageID > 0 && o.StorageID != storageID)
 	}
 	var out []addonFile
-	for _, rec := range append(addonRecords(false), addonPersonalRecords(0, false)...) {
+	for _, rec := range append(installed, personal...) {
 		u := addonFile{fileKindAddon, addonFileRef(addonRef{Owner: rec.OwnerID, ID: rec.ID})}
 		if missing(u, addonTreeHash(rec.files)) {
 			out = append(out, u)
@@ -295,7 +302,7 @@ func addonsToStore(storageID int) []addonFile {
 			out = append(out, u)
 		}
 	}
-	return out
+	return out, nil
 }
 
 func (u addonFile) store(ctx context.Context, s Storage) (int64, error) {
@@ -328,7 +335,10 @@ func packInstalled(fileRef string) ([]byte, string, error) {
 		return nil, "", fileProblemf("the addon has no valid id")
 	}
 	defer lockAddonFiles(fileKindAddon, fileRef)()
-	rec, ok := addonGetRef(ref)
+	rec, ok, err := loadAddonRef(ref)
+	if err != nil {
+		return nil, "", err
+	}
 	if !ok {
 		return nil, "", errFileCancelled // removed in the meantime
 	}
@@ -376,7 +386,11 @@ func bringAddonBack(ctx context.Context, o fileObject) error {
 	if err := addonFilesReady(ctx, ref); err != nil {
 		return err
 	}
-	if rec, ok := addonGetRef(ref); ok && localTree(addonRefDir(ref)) != addonTreeHash(rec.files) {
+	rec, installed, err := loadAddonRef(ref)
+	if err != nil {
+		return err
+	}
+	if installed && localTree(addonRefDir(ref)) != addonTreeHash(rec.files) {
 		return fileProblemf("the files on this server are not the installed ones, and the storage has another version; install the addon again")
 	}
 	return forgetFileObject(o.ID)

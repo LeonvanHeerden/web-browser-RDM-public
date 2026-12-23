@@ -56,6 +56,7 @@ type gitCatalog struct {
 	ServerRoots      []string         `json:"server_roots"`
 	Apps             []gitCatalogApp  `json:"apps"`
 	IgnoreDirs       []string         `json:"ignore_dirs"`
+	readErr          error            // set: this is not the stored catalog, see loadGitWorkspace
 }
 
 var defaultIgnoreDirs = []string{"recyclebin", "trash", "*_BKP", "*_OLD", "BKP_*", "*backup*", "*.deploy-bak"}

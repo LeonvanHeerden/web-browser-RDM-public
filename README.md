@@ -2025,7 +2025,7 @@ How it behaves:
 | New administrator | `alert_new_admin` | an account was created as, changed to, or synced from a directory as an administrator |
 | Secret revealed | `alert_secret_reveal` | a stored password was shown, a private SSH key or connections with secrets were exported |
 | AI full access | `alert_ai_full_access` | someone approved an AI command that WRM refuses without full access |
-| Audit off | `alert_audit_off` | `audit_enabled` was turned off, or a SIEM destination was turned off or deleted |
+| Audit off | `alert_audit_off` | `audit_enabled` was turned off, or a SIEM destination was turned off or deleted; also when the database did not take audit entries (`security.audit_lost`) |
 | Server password reset | `alert_cli_reset` | `wrm -reset-password` reset a password, was refused, filed a request or got a wrong 2FA code, see [Password reset on the server](#password-reset-on-the-server) |
 
 Security events (`security.*`) are recorded even with `audit_enabled` off.
@@ -3198,6 +3198,7 @@ remote-manager/
   addons.go       addons: install, enable, assets; addons_panel.go: the files of a sandboxed panel; addons_v2.go: manifest v2, personal addons, instances, store, windows, CSP, integrity, permission sheets; addons_http.go: web requests for addons (allowlist, SSRF guard, secrets, approvals, log); addons_lint.go: addon lint and diagnostics; addons_dev.go: wrm -addon-dev and /api/addons/dev; addons_templates.go + addon_templates/: starter templates, wrm-bridge.js, schema, llms.txt
   audit.go        audit log (hash chain, append-only triggers), CSV export, integrity check, retention
   audit_mark.go   signed start and end of the audit log
+  pending_writes.go  audit entries and session records that wait in memory while the database takes no writes
   live_access.go  what is open (terminals, desktops, transfers, tunnels, AI sessions) ends when its access ends
   netguard.go     which addresses remote desktops, network tools and addons may reach
   remote_files.go  deleting, replacing and listing files on servers safely
@@ -3410,6 +3411,7 @@ remote-manager/
   v1447_jit_test.go      just-in-time access: settings defaults and migration on an old database, rules by connection/folder/tag/owner, request/approve/deny/cancel/revoke/step-up lifecycle, no self-approval, expiry and revoke closing only sessions opened under the grant, break-glass audit/alert, lockdown refusal, 10-minute warning notification and production posture check
   v1454_jit_test.go      just-in-time access protects the server for everybody a rule covers: copies, quick connections, jump hosts, tunnels, known host keys, edits by owners and share members, exports, vault, keys, rotation, vault passwords sent elsewhere, chains, Git environments, inventory updates; the strictest rule wins; closed when the rules cannot be read
   v1454_jit_secrets_test.go  where secrets may go: a shared password on every proxy, jump host, folder default, tunnel, BMC and RD Gateway of the route, saved passwords and tokens after a change of address (also by an import or a share member), host keys seen on a user's own route, names in saved sessions
+  v1456_policies_test.go  a database that does not answer: backup target, file storage, server secret, security level, Git catalog, AI policy, route and options, access rules and lists are never guessed; sessions that cannot be recorded are refused; audit entries wait in order
   ../tools/test-access-requests.js  JIT UI helpers (request dialog, approvals inbox, countdown, break-glass reason scoping) in Node
   review_fixes_test.go  FTP with EPSV through a proxy (fake FTP server), another user's tunnel refused as a proxy, folder defaults (own WRM tunnel, loops refused, PUT keeps choices), per-user status keys, notification fixes (recipient injection, mentions, reminders, AUTH LOGIN)
   notify_test.go       notification channels against fake HTTP endpoints and a fake SMTP server, digests, rate limit, quiet hours, status and rotation events

@@ -143,25 +143,19 @@ func touchKeyUsed(id int) {
 }
 
 // keyUsage lists what logs in with a key: the owner's connections and credentials.
-func keyUsage(keyID, userID int) []string {
+func keyUsage(keyID, userID int) ([]string, error) {
 	used := []string{}
-	if rows, err := db.Query(`SELECT name FROM connections WHERE user_id=? AND auth_method='KEY_REF' AND key_id=? ORDER BY name`, userID, keyID); err == nil {
-		for rows.Next() {
+	add := func(prefix string) func(rowScanner) error {
+		return func(sc rowScanner) error {
 			var n string
-			rows.Scan(&n)
-			used = append(used, n)
+			err := sc.Scan(&n)
+			used = append(used, prefix+n)
+			return err
 		}
-		rows.Close()
 	}
-	if rows, err := db.Query(`SELECT name FROM credentials WHERE owner_id=? AND key_id=? ORDER BY name`, userID, keyID); err == nil {
-		for rows.Next() {
-			var n string
-			rows.Scan(&n)
-			used = append(used, "🗝 "+n)
-		}
-		rows.Close()
-	}
-	return used
+	return used, errors.Join(
+		eachRow(`SELECT name FROM connections WHERE user_id=? AND auth_method='KEY_REF' AND key_id=? ORDER BY name`, add(""), userID, keyID),
+		eachRow(`SELECT name FROM credentials WHERE owner_id=? AND key_id=? ORDER BY name`, add("🗝 "), userID, keyID))
 }
 
 func keyDeployments(keyID int) []int {
@@ -702,7 +696,7 @@ func apiKeysHandler(w http.ResponseWriter, r *http.Request) {
 		case http.MethodGet:
 			keys := loadSSHKeys(userID)
 			for i := range keys {
-				keys[i].UsedBy = keyUsage(keys[i].ID, userID)
+				keys[i].UsedBy, _ = keyUsage(keys[i].ID, userID)
 				keys[i].Deployed = keyDeployments(keys[i].ID)
 			}
 			jsonOK(w, keys)
@@ -730,7 +724,8 @@ func apiKeysHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	switch {
 	case action == "" && r.Method == http.MethodGet:
-		k.UsedBy, k.Deployed = keyUsage(k.ID, userID), keyDeployments(k.ID)
+		k.UsedBy, _ = keyUsage(k.ID, userID)
+		k.Deployed = keyDeployments(k.ID)
 		jsonOK(w, k)
 	case action == "" && r.Method == http.MethodPut:
 		var in struct {
@@ -775,12 +770,20 @@ func apiKeysHandler(w http.ResponseWriter, r *http.Request) {
 		}
 		jsonOK(w, map[string]bool{"ok": true})
 	case action == "" && r.Method == http.MethodDelete:
-		if used := keyUsage(id, userID); len(used) > 0 {
+		used, err := keyUsage(id, userID)
+		if err != nil {
+			databaseDown(w, "look for the users of a key", err)
+			return
+		}
+		if len(used) > 0 {
 			jsonError(w, "The key is in use by: "+strings.Join(used, ", ")+". Choose another login for them first.", 409)
 			return
 		}
+		if _, err := db.Exec(`DELETE FROM ssh_keys WHERE id=? AND user_id=?`, id, userID); err != nil {
+			databaseDown(w, "delete a key", err)
+			return
+		}
 		db.Exec(`DELETE FROM ssh_key_deployments WHERE key_id=?`, id)
-		db.Exec(`DELETE FROM ssh_keys WHERE id=? AND user_id=?`, id, userID)
 		auditLog(r, userID, "ssh_key.deleted", k.Name, map[string]interface{}{"key_id": id, "key": k.Fingerprint})
 		jsonOK(w, map[string]bool{"ok": true})
 	case action == "public" && r.Method == http.MethodGet:

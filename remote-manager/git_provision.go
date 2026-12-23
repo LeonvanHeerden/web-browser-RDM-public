@@ -1163,6 +1163,9 @@ func (run *gitRun) transferItem(it *gitRunItem) error {
 		return err
 	}
 	cat := loadGitCatalog(run.UserID)
+	if cat.readErr != nil { // without its ignored folders their files would be copied as well
+		return cat.readErr
+	}
 	rels, excluded := transferSelection(files, cat.IgnoreDirs)
 	if len(rels) == 0 {
 		return fmt.Errorf("nothing to transfer from %s", src.Path)

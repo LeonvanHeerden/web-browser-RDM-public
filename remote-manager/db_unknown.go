@@ -28,7 +28,7 @@ func noRow(err error) error {
 
 // databaseDown answers a request that WRM can neither decide nor carry out now.
 func databaseDown(w http.ResponseWriter, what string, err error) {
-	log.Printf("%s: %v", what, err)
+	log.Printf("%s: %s", what, logSafe(err.Error()))
 	jsonError(w, databaseDownMessage, http.StatusServiceUnavailable)
 }
 

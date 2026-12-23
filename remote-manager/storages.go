@@ -2,8 +2,11 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -121,28 +124,30 @@ func loadStorage(id, userID int) (Storage, error) {
 }
 
 func storagesForUser(userID int) []Storage {
-	rows, err := db.Query(`SELECT id FROM storages WHERE user_id=? ORDER BY name COLLATE NOCASE`, userID)
+	out, err := readStorages(userID)
 	if err != nil {
-		return []Storage{}
-	}
-	var ids []int
-	for rows.Next() {
-		var id int
-		if rows.Scan(&id) == nil {
-			ids = append(ids, id)
-		}
-	}
-	rows.Close()
-	out := make([]Storage, 0, len(ids))
-	for _, id := range ids {
-		if s, err := loadStorage(id, userID); err == nil {
-			if ok, msg, at := storageStatusFor(id); at != "" {
-				s.StatusOK, s.StatusErr, s.StatusAt = &ok, msg, at
-			}
-			out = append(out, s)
-		}
+		log.Printf("storages: %v", err)
 	}
 	return out
+}
+
+func readStorages(userID int) ([]Storage, error) {
+	ids, err := readIDs(db, `SELECT id FROM storages WHERE user_id=? ORDER BY name COLLATE NOCASE`, userID)
+	out := make([]Storage, 0, len(ids))
+	for _, id := range ids {
+		s, serr := loadStorage(id, userID)
+		if serr != nil {
+			if !errors.Is(serr, sql.ErrNoRows) {
+				err = errors.Join(err, serr)
+			}
+			continue
+		}
+		if ok, msg, at := storageStatusFor(id); at != "" {
+			s.StatusOK, s.StatusErr, s.StatusAt = &ok, msg, at
+		}
+		out = append(out, s)
+	}
+	return out, err
 }
 
 // storageStatus is the last HeadBucket result per storage. It is memory only: a restart
@@ -495,8 +500,11 @@ type storageExport struct {
 }
 
 // exportStorages lists the user's storages for the configuration export.
-func exportStorages(userID int, withSecrets bool) []storageExport {
-	list := storagesForUser(userID)
+func exportStorages(userID int, withSecrets bool) ([]storageExport, error) {
+	list, err := readStorages(userID)
+	if err != nil {
+		return nil, err
+	}
 	out := make([]storageExport, 0, len(list))
 	for _, s := range list {
 		e := storageExport{Storage: s}
@@ -507,7 +515,7 @@ func exportStorages(userID int, withSecrets bool) []storageExport {
 		e.Secret = strings.TrimSpace(e.Secret)
 		out = append(out, e)
 	}
-	return out
+	return out, nil
 }
 
 // importStorages adds the storages of an imported configuration. A storage whose name already
@@ -769,7 +777,12 @@ func apiStorageByID(w http.ResponseWriter, r *http.Request) {
 			jsonError(w, "WRM's protected backups use this storage. Choose another one or turn them off in Admin → Backups first.", http.StatusConflict)
 			return
 		}
-		if fileStorageOn() && settingInt("file_storage_id") == s.ID || fileStorageHolds(s.ID) > 0 {
+		held, err := fileStorageHolds(s.ID)
+		if err != nil {
+			databaseDown(w, "look for files in a storage", err)
+			return
+		}
+		if fileStorageOn() && settingInt("file_storage_id") == s.ID || held > 0 {
 			jsonError(w, "WRM keeps its own files (recordings, addons) in this storage. Move them away in Admin → File storage first.", http.StatusConflict)
 			return
 		}

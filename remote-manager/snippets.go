@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"log"
 	"net"
 	"net/http"
 	"regexp"
@@ -58,18 +59,15 @@ func scanSnippet(sc interface{ Scan(...interface{}) error }) (Snippet, error) {
 }
 
 func loadSnippets(where string, args ...interface{}) []Snippet {
-	rows, err := db.Query(`SELECT `+snippetCols+` FROM snippets WHERE `+where+` ORDER BY grp, sort, name COLLATE NOCASE, id`, args...)
+	out, err := readSnippets(where, args...)
 	if err != nil {
-		return nil
-	}
-	defer rows.Close()
-	var out []Snippet
-	for rows.Next() {
-		if s, err := scanSnippet(rows); err == nil {
-			out = append(out, s)
-		}
+		log.Printf("snippets: %v", err)
 	}
 	return out
+}
+
+func readSnippets(where string, args ...interface{}) ([]Snippet, error) {
+	return readRows(`SELECT `+snippetCols+` FROM snippets WHERE `+where+` ORDER BY grp, sort, name COLLATE NOCASE, id`, scanSnippet, args...)
 }
 
 // snippetsForUser returns the user's own snippets and the shared snippets of others.

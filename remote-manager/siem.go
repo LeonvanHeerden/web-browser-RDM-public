@@ -333,7 +333,7 @@ func siemDeliverBatch(d *siemDest) (int, error) {
 	for rows.Next() {
 		var r siemRow
 		if rows.Scan(&r.ID, &r.TS, &r.UserID, &r.Username, &r.IP, &r.Action, &r.Target, &r.Details, &r.ConnID, &r.SessionID, &r.Prev, &r.Hash) != nil {
-			continue
+			break // rows.Err has it
 		}
 		n++
 		last = r.ID
@@ -342,6 +342,9 @@ func siemDeliverBatch(d *siemDest) (int, error) {
 		}
 	}
 	rows.Close()
+	if err := rows.Err(); err != nil { // the cursor stays: the same entries come again
+		return 0, err
+	}
 	if n == 0 {
 		return 0, nil
 	}

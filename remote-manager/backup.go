@@ -185,20 +185,29 @@ type backupState struct {
 
 var backupStateMu sync.Mutex
 
-func readBackupState() backupState {
+// readBackupState: an error means that the state is not known. That is not an empty state, which
+// would confirm the current target and forget the report token.
+func readBackupState() (backupState, error) {
 	var st backupState
-	if v := getInternal("backup_state"); v != "" {
+	v, err := readInternalSetting(context.Background(), db, "backup_state")
+	if err != nil {
+		return st, fmt.Errorf("the state of the backups could not be read: %w", err)
+	}
+	if v != "" {
 		if err := json.Unmarshal([]byte(v), &st); err != nil {
 			log.Printf("backup: stored state is unreadable: %v", err)
 		}
 	}
-	return st
+	return st, nil
 }
 
 func updateBackupState(change func(*backupState)) (backupState, error) {
 	backupStateMu.Lock()
 	defer backupStateMu.Unlock()
-	st := readBackupState()
+	st, err := readBackupState()
+	if err != nil {
+		return st, err // nothing is written over a state that could not be read
+	}
 	change(&st)
 	b, err := json.Marshal(st)
 	if err != nil {
@@ -208,17 +217,18 @@ func updateBackupState(change func(*backupState)) (backupState, error) {
 }
 
 // backupInstallID names this installation's folder in the bucket.
-func backupInstallID() string {
+func backupInstallID() (string, error) {
 	backupStateMu.Lock()
 	defer backupStateMu.Unlock()
-	id := getInternal("backup_install_id")
-	if id == "" {
+	id, err := readInternalSetting(context.Background(), db, "backup_install_id")
+	if err == nil && id == "" {
 		id = sha256Hex(randomToken(16))[:16]
-		if err := setInternal("backup_install_id", id); err != nil {
-			log.Printf("backup: %v", err)
-		}
+		err = setInternal("backup_install_id", id)
 	}
-	return id
+	if err != nil {
+		return "", fmt.Errorf("the ID of this installation could not be read: %w", err)
+	}
+	return id, nil
 }
 
 // ─── TARGET ──────────────────────────────────────────
@@ -255,7 +265,10 @@ func confirmedBackupStorage() (Storage, error) {
 		return s, err
 	}
 	fp := backupTargetPrint(s)
-	st := readBackupState()
+	st, err := readBackupState()
+	if err != nil {
+		return s, err
+	}
 	if st.TargetID != s.ID || st.Target == "" { // chosen through WRM_BACKUP_STORAGE_ID
 		_, err = updateBackupState(func(b *backupState) { b.TargetID, b.Target, b.ProbeAt, b.Deletable, b.Lock = s.ID, fp, "", "", "" })
 		return s, err
@@ -266,21 +279,26 @@ func confirmedBackupStorage() (Storage, error) {
 	return s, nil
 }
 
-func backupObjectBase() string {
+func backupObjectBase() (string, error) {
 	p, err := validateBackupPrefix(getSetting("backup_prefix"))
 	if err != nil {
 		p = "wrm-backups"
 	}
-	return p + "/" + backupInstallID()
+	id, err := backupInstallID()
+	return p + "/" + id, err
 }
 
-func backupObjectKey(at time.Time, kind string) string {
+func backupObjectKey(at time.Time, kind string) (string, error) {
+	base, err := backupObjectBase()
+	if err != nil {
+		return "", err
+	}
 	at = at.UTC()
 	name := at.Format("20060102T150405Z")
 	if kind == "daily" {
 		name += "-daily"
 	}
-	return backupObjectBase() + at.Format("/2006/01/02/") + name + backupSuffix
+	return base + at.Format("/2006/01/02/") + name + backupSuffix, nil
 }
 
 // ─── DELETE PROBE AND OBJECT LOCK ────────────────────
@@ -313,6 +331,10 @@ func probeBackupTarget(ctx context.Context, s Storage) (backupState, error) {
 	if err != nil {
 		return got, err
 	}
+	base, err := backupObjectBase()
+	if err != nil {
+		return got, err
+	}
 	switch lock, err := c.objectLock(ctx); {
 	case errors.Is(err, errNoObjectLock):
 		got.Lock, got.LockErr = "no", err.Error()
@@ -324,7 +346,7 @@ func probeBackupTarget(ctx context.Context, s Storage) (backupState, error) {
 		got.Lock = "no"
 	}
 
-	key := backupObjectBase() + "/delete-probe"
+	key := base + "/delete-probe"
 	content := "WRM writes this object to check that its storage key cannot delete backups.\n"
 	sha := sha256.Sum256([]byte(content))
 	md := md5.Sum([]byte(content)) // #nosec G401 -- transport checksum required by S3 Object Lock
@@ -520,7 +542,11 @@ func makeSnapshot(ctx context.Context, path, kind string, at time.Time) (backupM
 	}
 	defer d.Close()
 	d.SetMaxOpenConns(1)
-	m = backupManifest{Format: backupFormat, InstallID: backupInstallID(), WRMVersion: AppVersion, CreatedAt: at.UTC().Format(time.RFC3339),
+	install, err := backupInstallID()
+	if err != nil {
+		return m, err
+	}
+	m = backupManifest{Format: backupFormat, InstallID: install, WRMVersion: AppVersion, CreatedAt: at.UTC().Format(time.RFC3339),
 		Kind: kind, KeyIncluded: settingBool("backup_include_key"), KeyID: encryptionKeyID(encryptionKey)}
 	if m.WrappedKey, err = backupWrappedKey(m.KeyIncluded); err != nil {
 		return m, err
@@ -666,6 +692,10 @@ func makeBackup(ctx context.Context, run *backupRun, at time.Time) error {
 	if err != nil {
 		return err
 	}
+	object, err := backupObjectKey(at, run.Kind)
+	if err != nil {
+		return err
+	}
 	dbPath := backupDBFile()
 	dir, err := newPrivateTempDir(filepath.Dir(dbPath), backupTempPrefix("backup", dbPath))
 	if err != nil {
@@ -708,7 +738,6 @@ func makeBackup(ctx context.Context, run *backupRun, at time.Time) error {
 		return fmt.Errorf("the encrypted backup is %s, more than the 5 GB one upload may have", humanSize(st.Size()))
 	}
 
-	object := backupObjectKey(at, run.Kind)
 	retain := at.Add(time.Duration(settingInt("backup_lock_days")) * 24 * time.Hour).Format(time.RFC3339)
 	h := checksumHeaders(sha.Sum(nil), md.Sum(nil))
 	h.Set("x-amz-object-lock-mode", "COMPLIANCE")
@@ -722,10 +751,13 @@ func makeBackup(ctx context.Context, run *backupRun, at time.Time) error {
 	return nil
 }
 
+// activeAdminIDs lists who gets the messages for administrators. A list that could not be read to
+// its end is only logged: those who are in it are told.
 func activeAdminIDs() []int {
 	var ids []int
 	rows, err := db.Query(`SELECT id FROM users WHERE is_admin=1 AND disabled=0`)
 	if err != nil {
+		log.Printf("the administrators could not be read: %v", err)
 		return nil
 	}
 	defer rows.Close()
@@ -734,6 +766,9 @@ func activeAdminIDs() []int {
 		if rows.Scan(&id) == nil {
 			ids = append(ids, id)
 		}
+	}
+	if err := rows.Err(); err != nil {
+		log.Printf("the administrators could not be read: %v", err)
 	}
 	return ids
 }
@@ -780,18 +815,26 @@ func backupOutcome(runErr error) {
 // ─── SCHEDULE ────────────────────────────────────────
 
 // backupDue decides whether a run is due at now, and of which kind. The first run of each UTC
-// day is the daily snapshot; it does not wait for the interval.
+// day is the daily snapshot; it does not wait for the interval. While the earlier runs cannot be
+// read nothing is due: a copy of the database would fail as well.
 func backupDue(now time.Time) (string, bool) {
 	now = now.UTC()
 	kind := "interval"
 	var today int
-	db.QueryRow(`SELECT COUNT(*) FROM backup_runs WHERE kind='daily' AND status='ok' AND started_at >= ?`, now.Format("2006-01-02")+"T00:00:00Z").Scan(&today)
+	if err := db.QueryRow(`SELECT COUNT(*) FROM backup_runs WHERE kind='daily' AND status='ok' AND started_at >= ?`, now.Format("2006-01-02")+"T00:00:00Z").Scan(&today); err != nil {
+		log.Printf("backup: the earlier runs could not be read: %v", err)
+		return kind, false
+	}
 	if today == 0 {
 		kind = "daily"
 	}
 	var started, status, lastKind string
-	if db.QueryRow(`SELECT started_at, status, kind FROM backup_runs ORDER BY id DESC LIMIT 1`).Scan(&started, &status, &lastKind) != nil {
+	switch err := db.QueryRow(`SELECT started_at, status, kind FROM backup_runs ORDER BY id DESC LIMIT 1`).Scan(&started, &status, &lastKind); {
+	case errors.Is(err, sql.ErrNoRows):
 		return kind, true
+	case err != nil:
+		log.Printf("backup: the earlier runs could not be read: %v", err)
+		return kind, false
 	}
 	last, ok := parseTS(started)
 	if !ok || last.After(now.Add(time.Minute)) { // the clock was set back
@@ -811,7 +854,11 @@ func backupTick(ctx context.Context, now time.Time) {
 	if !settingBool("backup_enabled") {
 		return
 	}
-	st := readBackupState()
+	st, err := readBackupState()
+	if err != nil {
+		log.Printf("backup: %v", err)
+		return
+	}
 	if st.EnabledAt == "" { // turned on through WRM_BACKUP_ENABLED
 		st, _ = updateBackupState(func(b *backupState) { b.EnabledAt = now.UTC().Format(time.RFC3339) })
 	}
@@ -819,7 +866,10 @@ func backupTick(ctx context.Context, now time.Time) {
 		if _, err := runBackup(ctx, kind, 0); err != nil && !errors.Is(err, errBackupBusy) {
 			return // recorded and reported by runBackup
 		}
-		st = readBackupState()
+		if st, err = readBackupState(); err != nil {
+			log.Printf("backup: %v", err)
+			return
+		}
 	}
 	if t, ok := parseTS(st.ProbeAt); !ok || now.Sub(t) >= backupProbeEvery {
 		s, err := confirmedBackupStorage()
@@ -875,7 +925,12 @@ func backupPosture(strict bool, now time.Time) []postureCheck {
 		missing.Status, missing.Value = map[bool]string{true: "bad", false: "info"}[strict], "off"
 		return []postureCheck{missing}
 	}
-	st := readBackupState()
+	st, err := readBackupState()
+	if err != nil { // nothing is known: that must not look like an installation without problems
+		log.Printf("backup: %v", err)
+		missing.Status, missing.Value = grade(true), "unknown"
+		return []postureCheck{missing}
+	}
 	enabled, haveEnabled := parseTS(st.EnabledAt)
 	if !haveEnabled {
 		enabled = now

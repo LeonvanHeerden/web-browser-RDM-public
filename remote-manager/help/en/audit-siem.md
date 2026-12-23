@@ -12,8 +12,10 @@ admin: true
 ## Audit log
 **Admin → Audit log:** sign-ins, account and policy changes, connections, shares, terminal sessions, file transfers and edits, AI actions, help AI questions. Filter by text, event, user and date; **CSV export**; **Verify integrity** checks the hash chain (entries cannot be changed or removed before the retention time), also whether entries are missing at the start or the end. A gap raises an alert.
 
+While the database takes no entries, WRM keeps them in memory and stores them later, in order and with their own time. They are also in the program log at once (lines with `AUDIT`). An alert says when entries could not be stored.
+
 ## Sessions and recordings
-**Admin → Sessions & recordings:** every terminal and desktop session, with replay. Users see their own in *Settings → Session history*. **Admin → File edits** shows every changed file with its diff.
+**Admin → Sessions & recordings:** every terminal and desktop session, with replay. Users see their own in *Settings → Session history*. A session that WRM cannot record because the database does not answer does not open. **Admin → File edits** shows every changed file with its diff.
 
 ## SIEM export and alerts
 **Admin → Security → SIEM export:** syslog, HTTP (Splunk HEC, Elastic and others) with *Test*. **Security alerts** notify administrators about failed sign-in waves, new administrators, lockdown and similar.

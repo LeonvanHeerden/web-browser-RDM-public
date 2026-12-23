@@ -133,7 +133,7 @@ func TestV1454FilesRDPCertificate(t *testing.T) {
 	u, admin := newTestUser(t, srv, "f54-rdp", false), newTestUser(t, srv, "f54-rdp-admin", true)
 	fp := rdp.newCert(t)
 	id := v1454RDPConn(t, u, rdp.addr, nil)
-	if o := loadDesktopOptions(id); o["ignore_cert"] != "false" {
+	if o := must(loadConnectionOptions(id)); o["ignore_cert"] != "false" {
 		t.Fatalf("options of a new connection: %v", o)
 	}
 	p, out := v1454Open(t, u, g, id)
@@ -239,7 +239,7 @@ func TestV1454FilesRDPCertificateChoice(t *testing.T) {
 	}
 	choice := func(what string, id int, want string) {
 		t.Helper()
-		if o := loadDesktopOptions(id); o["ignore_cert"] != want {
+		if o := must(loadConnectionOptions(id)); o["ignore_cert"] != want {
 			t.Fatalf("%s: ignore_cert %q, want %q", what, o["ignore_cert"], want)
 		}
 	}
