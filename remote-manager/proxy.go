@@ -87,7 +87,6 @@ func scanProxy(sc interface{ Scan(...interface{}) error }) (proxyDef, error) {
 		&p.Description, &shared, &p.CreatedAt, &p.UpdatedAt)
 	p.RemoteDNS, p.SharedAll = dns == 1, shared == 1
 	p.HasPassword = p.password != ""
-	p.URL = proxyURL(p)
 	return p, err
 }
 
@@ -96,6 +95,7 @@ func loadProxy(id int) (proxyDef, error) {
 	if err != nil {
 		return p, notFound(err, "proxy not found")
 	}
+	p.URL = proxyURL(p)
 	return p, nil
 }
 
@@ -209,6 +209,7 @@ func proxyTunnelOffers(userID int) []map[string]interface{} {
 
 func decorateProxy(p proxyDef, userID int) proxyDef {
 	p.Mine = p.OwnerID == userID
+	p.URL = proxyURL(p)
 	p.Owner = usernameOf(p.OwnerID)
 	p.Grants, p.GrantNames = []int{}, []string{}
 	p.Warning = proxyWarning(p)

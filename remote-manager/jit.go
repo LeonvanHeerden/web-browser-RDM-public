@@ -605,19 +605,22 @@ func jitEnrichRequest(req *accessRequest) {
 	}
 }
 
+// loadAccessRequests reads the requests of a condition with the names in them.
+func loadAccessRequests(where string, args ...interface{}) ([]accessRequest, error) {
+	list, err := readRows(`SELECT `+accessRequestCols+` FROM access_requests WHERE `+where, scanAccessRequest, args...)
+	for i := range list {
+		jitEnrichRequest(&list[i])
+	}
+	return list, err
+}
+
 func jitRecentGrantsFor(userID int) []map[string]interface{} {
 	out := []map[string]interface{}{}
-	rows, err := db.Query(`SELECT `+accessRequestCols+` FROM access_requests WHERE user_id=? ORDER BY id DESC LIMIT 5`, userID)
+	list, err := loadAccessRequests(`user_id=? ORDER BY id DESC LIMIT 5`, userID)
 	if err != nil {
 		return out
 	}
-	defer rows.Close()
-	for rows.Next() {
-		r, err := scanAccessRequest(rows)
-		if err != nil {
-			continue
-		}
-		jitEnrichRequest(&r)
+	for _, r := range list {
 		out = append(out, map[string]interface{}{"id": r.ID, "connection": r.ConnName, "status": r.Status, "minutes": r.Minutes,
 			"requested_at": r.RequestedAt, "expires_at": r.ExpiresAt, "reason": r.Reason, "decision_note": r.DecisionNote})
 	}
@@ -1061,20 +1064,14 @@ func apiAccessHandler(w http.ResponseWriter, r *http.Request) {
 }
 
 func apiAccessListRequests(w http.ResponseWriter, r *http.Request, userID int) {
-	rows, err := db.Query(`SELECT `+accessRequestCols+` FROM access_requests WHERE user_id=? ORDER BY id DESC LIMIT 200`, userID)
+	reqs, err := loadAccessRequests(`user_id=? ORDER BY id DESC LIMIT 200`, userID)
 	if err != nil {
 		jsonError(w, "Server error", 500)
 		return
 	}
-	defer rows.Close()
 	list := []map[string]interface{}{}
 	now := time.Now().UTC()
-	for rows.Next() {
-		req, err := scanAccessRequest(rows)
-		if err != nil {
-			continue
-		}
-		jitEnrichRequest(&req)
+	for _, req := range reqs {
 		if req.Status == jitStatusApproved {
 			if ex, ok := parseTS(req.ExpiresAt); ok && ex.After(now) {
 				req.RemainingSeconds = int(time.Until(ex).Seconds())
@@ -1089,20 +1086,14 @@ func apiAccessListRequests(w http.ResponseWriter, r *http.Request, userID int) {
 }
 
 func apiAccessGrantsHandler(w http.ResponseWriter, r *http.Request, userID int) {
-	rows, err := db.Query(`SELECT `+accessRequestCols+` FROM access_requests WHERE user_id=? AND status='approved' AND expires_at > ? ORDER BY expires_at`, userID, nowRFC())
+	reqs, err := loadAccessRequests(`user_id=? AND status='approved' AND expires_at > ? ORDER BY expires_at`, userID, nowRFC())
 	if err != nil {
 		jsonError(w, "Server error", 500)
 		return
 	}
-	defer rows.Close()
 	list := []map[string]interface{}{}
 	now := time.Now().UTC()
-	for rows.Next() {
-		req, err := scanAccessRequest(rows)
-		if err != nil {
-			continue
-		}
-		jitEnrichRequest(&req)
+	for _, req := range reqs {
 		if ex, ok := parseTS(req.ExpiresAt); ok && ex.After(now) {
 			req.RemainingSeconds = int(time.Until(ex).Seconds())
 		} else {

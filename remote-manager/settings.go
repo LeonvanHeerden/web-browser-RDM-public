@@ -500,6 +500,18 @@ func settingLocked(key string) bool {
 	return env != ""
 }
 
+// number reads the value of an "int" setting.
+func (s settingSpec) number(v string) (int, error) {
+	n, err := strconv.Atoi(strings.TrimSpace(v))
+	if err != nil {
+		return 0, fmt.Errorf("expected a number")
+	}
+	if n < s.Min || (s.Max > 0 && n > s.Max) {
+		return 0, fmt.Errorf("must be between %d and %d", s.Min, s.Max)
+	}
+	return n, nil
+}
+
 func validateSetting(s settingSpec, v string) (string, error) {
 	v = strings.TrimSpace(v)
 	switch s.Kind {
@@ -512,12 +524,9 @@ func validateSetting(s settingSpec, v string) (string, error) {
 		}
 		return "", fmt.Errorf("expected true/false")
 	case "int":
-		n, err := strconv.Atoi(v)
+		n, err := s.number(v)
 		if err != nil {
-			return "", fmt.Errorf("expected a number")
-		}
-		if n < s.Min || (s.Max > 0 && n > s.Max) {
-			return "", fmt.Errorf("must be between %d and %d", s.Min, s.Max)
+			return "", err
 		}
 		return strconv.Itoa(n), nil
 	case "enum":

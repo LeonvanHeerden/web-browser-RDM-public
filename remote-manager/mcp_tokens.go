@@ -745,10 +745,13 @@ func mcpConfigHandler(w http.ResponseWriter, r *http.Request, userID int) {
 			var id int
 			var name, host, tags, proto string
 			if rows.Scan(&id, &name, &host, &tags, &proto) == nil {
-				conns = append(conns, map[string]interface{}{"id": id, "name": name, "host": host, "tags": parseTags(tags), "modes": aiModesFor("mcp", userID, id), "windows": strings.EqualFold(proto, "RDP")})
+				conns = append(conns, map[string]interface{}{"id": id, "name": name, "host": host, "tags": parseTags(tags), "windows": strings.EqualFold(proto, "RDP")})
 			}
 		}
 		rows.Close()
+	}
+	for _, c := range conns {
+		c["modes"] = aiModesFor("mcp", userID, c["id"].(int))
 	}
 	base := mcpBaseURL(r)
 	scopes := mcpAllowedScopesFor(userID)

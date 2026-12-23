@@ -218,25 +218,25 @@ func (im *importer) movesPasswords() bool {
 			hosts[it.extID] = it.c.Host
 		}
 	}
-	moves := false
+	refreshed := map[int]string{}
 	err := eachRow(`SELECT id, ext_id FROM connections WHERE user_id=? AND ext_id<>''`, func(sc rowScanner) error {
 		var id int
 		var ext string
-		if err := sc.Scan(&id, &ext); err != nil {
-			return err
+		err := sc.Scan(&id, &ext)
+		if host, ok := hosts[ext]; ok {
+			refreshed[id] = host
 		}
-		if host, ok := hosts[ext]; ok && !moves {
-			was, err := loadConnectionRaw(id)
-			if err != nil {
-				return err
-			}
-			is := was
-			is.Host = host
-			moves = passwordMoves(was, is, false)
-		}
-		return nil
+		return err
 	}, im.userID)
-	return moves || err != nil // not known: then it needs the confirmation
+	for id, host := range refreshed {
+		was, rerr := loadConnectionRaw(id)
+		is := was
+		is.Host = host
+		if rerr != nil || passwordMoves(was, is, false) {
+			return true
+		}
+	}
+	return err != nil // not known: then it needs the confirmation
 }
 
 // confirmVaultLogins is confirmVaultUse for the vault credential the imported connections get.
@@ -259,15 +259,11 @@ func (im *importer) reroutesPasswords() bool {
 		if im.dry || it.puttyOwn == "" || it.proxy == nil {
 			continue
 		}
-		err := eachRow(`SELECT id FROM connections WHERE user_id=? AND `+puttyLinkWhere, func(sc rowScanner) error {
-			var id int
-			if err := sc.Scan(&id); err != nil {
-				return err
-			}
-			c, err := loadConnectionRaw(id)
-			moves = moves || err == nil && (sendsPassword(c) && !hostKeyKnown(c, c) || passwordsBehind(im.userID, id))
-			return err
-		}, im.userID, it.puttyOwn)
+		ids, err := readIDs(db, `SELECT id FROM connections WHERE user_id=? AND `+puttyLinkWhere, im.userID, it.puttyOwn)
+		for _, id := range ids {
+			c, rerr := loadConnectionRaw(id)
+			moves = moves || rerr != nil || sendsPassword(c) && !hostKeyKnown(c, c) || passwordsBehind(im.userID, id)
+		}
 		moves = moves || err != nil // not known: then it needs the confirmation
 	}
 	return moves

@@ -413,6 +413,7 @@ func (j *gitRelayJob) publish() error {
 	if !relayJobAccess(j) {
 		return fmt.Errorf("source access removed before publish")
 	}
+	contributor := usernameOf(j.UserID)
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	if err := j.ctx.Err(); err != nil {
@@ -428,7 +429,7 @@ func (j *gitRelayJob) publish() error {
 			return err
 		}
 	}
-	result, err := tx.Exec(`UPDATE git_relay_meta SET published=?,at=?,contributor=?,error=CASE WHEN generation=? THEN '' ELSE error END WHERE source_id=? AND enabled=1 AND published<? AND EXISTS(SELECT 1 FROM git_sources s JOIN users u ON u.id=? AND u.disabled=0 WHERE s.id=git_relay_meta.source_id AND s.url=? AND s.kind='gitlab' AND (s.user_id=u.id OR EXISTS(SELECT 1 FROM git_relay_members m WHERE m.source_id=s.id AND m.user_id=u.id)))`, j.Generation, nowRFC(), usernameOf(j.UserID), j.Generation, j.Source.ID, j.Generation, j.UserID, j.Source.URL)
+	result, err := tx.Exec(`UPDATE git_relay_meta SET published=?,at=?,contributor=?,error=CASE WHEN generation=? THEN '' ELSE error END WHERE source_id=? AND enabled=1 AND published<? AND EXISTS(SELECT 1 FROM git_sources s JOIN users u ON u.id=? AND u.disabled=0 WHERE s.id=git_relay_meta.source_id AND s.url=? AND s.kind='gitlab' AND (s.user_id=u.id OR EXISTS(SELECT 1 FROM git_relay_members m WHERE m.source_id=s.id AND m.user_id=u.id)))`, j.Generation, nowRFC(), contributor, j.Generation, j.Source.ID, j.Generation, j.UserID, j.Source.URL)
 	if err != nil {
 		return err
 	}

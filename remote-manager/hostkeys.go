@@ -589,14 +589,15 @@ func apiAdminKnownHostsHandler(w http.ResponseWriter, r *http.Request) {
 			var id int
 			var host, kt, fp, first, last, by string
 			rows.Scan(&id, &host, &kt, &fp, &first, &last, &by)
-			onlyFor := ""
-			if rest, ok := strings.CutPrefix(host, "user-"); ok {
+			out = append(out, map[string]interface{}{"id": id, "host": host, "key_type": kt, "fingerprint": fp, "first_seen": first, "last_seen": last, "added_by": by, "only_for": ""})
+		}
+		for _, k := range out {
+			if rest, ok := strings.CutPrefix(k["host"].(string), "user-"); ok {
 				if uid, h, ok := strings.Cut(rest, "://"); ok {
 					n, _ := strconv.Atoi(uid)
-					host, onlyFor = h, firstNonEmpty(usernameOf(n), "#"+uid)
+					k["host"], k["only_for"] = h, firstNonEmpty(usernameOf(n), "#"+uid)
 				}
 			}
-			out = append(out, map[string]interface{}{"id": id, "host": host, "key_type": kt, "fingerprint": fp, "first_seen": first, "last_seen": last, "added_by": by, "only_for": onlyFor})
 		}
 		jsonOK(w, out)
 	case http.MethodDelete:

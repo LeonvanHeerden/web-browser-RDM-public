@@ -239,12 +239,12 @@ func signInUnchanged(w http.ResponseWriter, userID int, err error) {
 }
 
 func cleanupAuthSessions() {
+	idle := time.Duration(settingInt("session_idle_hours")) * time.Hour
 	rows, err := db.Query(`SELECT a.id, a.expires_at, COALESCE(a.last_active_at,'') FROM auth_sessions a`)
 	if err != nil {
 		return
 	}
 	var dead []int
-	idle := time.Duration(settingInt("session_idle_hours")) * time.Hour
 	now := time.Now()
 	for rows.Next() {
 		var id int
@@ -1410,8 +1410,8 @@ func apiAdminUsersHandler(w http.ResponseWriter, r *http.Request) {
 				"id": id, "username": username, "display_name": dn, "is_admin": isAdmin == 1, "disabled": disabled == 1,
 				"totp_enabled": totp == 1, "created_at": created, "last_login_at": lastLogin, "last_login_ip": lastIP,
 				"locked": locked, "must_change_password": mustChange == 1, "connections": nConn, "shares": nShares,
-				"sessions": nSess, "online": userOnline(id, connected),
-				"role": roleOf(isAdmin == 1, role), "break_glass": breakGlass == 1 && isAdmin == 1,
+				"sessions": nSess,
+				"role":     roleOf(isAdmin == 1, role), "break_glass": breakGlass == 1 && isAdmin == 1,
 				"email": email, "email_verified": emailOK == 1, "email_pending": emailPending,
 				"activation_pending": actPending == 1 && disabled == 1,
 			})
@@ -1419,6 +1419,7 @@ func apiAdminUsersHandler(w http.ResponseWriter, r *http.Request) {
 		rows.Close()
 		for _, u := range users {
 			id := u["id"].(int)
+			u["online"] = userOnline(id, connected)
 			u["teams"] = userTeams(id)
 			sso := []string{}
 			for _, p := range userSSOProviders(id) {
