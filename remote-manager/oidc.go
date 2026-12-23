@@ -556,10 +556,10 @@ func sharesOfUser(userID int) []int {
 	return ids
 }
 
-// oidcEndIdentity ends a directory user's sessions and terminals.
+// oidcEndIdentity ends a directory user's access.
 func oidcEndIdentity(identityID, userID int, reason string) {
-	endUserAccess(nil, userID, 0, reason)
 	db.Exec(`UPDATE user_identities SET revoked=1 WHERE id=?`, identityID)
+	endUserAccess(nil, userID, 0, reason)
 }
 
 // ─── HTTP: sign-in ───────────────────────────────────
@@ -1221,10 +1221,10 @@ func apiAdminOIDCHandler(w http.ResponseWriter, r *http.Request) {
 func oidcUnlink(r *http.Request, adminID int, id *oidcIdentity) {
 	var ssoOnly int
 	db.QueryRow(`SELECT COALESCE(sso_only,0) FROM users WHERE id=?`, id.UserID).Scan(&ssoOnly)
-	db.Exec(`DELETE FROM auth_sessions WHERE identity_id=?`, id.ID)
 	db.Exec(`DELETE FROM user_identities WHERE id=?`, id.ID)
+	endSignIns("Your directory sign-in was removed", `DELETE FROM auth_sessions WHERE identity_id=? RETURNING id`, id.ID)
 	if ssoOnly == 1 {
-		disconnectUserEverywhere(id.UserID, "Your directory sign-in was removed")
+		disconnectUserEverywhere(id.UserID, adminID, "Your directory sign-in was removed")
 	}
 	auditLog(r, adminID, "oidc.identity_unlinked", usernameOf(id.UserID), map[string]string{"subject": id.Subject})
 }
@@ -1496,7 +1496,7 @@ func apiMeIdentitiesHandler(w http.ResponseWriter, r *http.Request) {
 			jsonError(w, "Your account has no password; it signs in only through the directory", 400)
 			return
 		}
-		db.Exec(`DELETE FROM auth_sessions WHERE identity_id=? AND user_id=?`, id.ID, userID)
+		endSignIns("The directory sign-in was removed", `DELETE FROM auth_sessions WHERE identity_id=? AND user_id=? RETURNING id`, id.ID, userID)
 		db.Exec(`DELETE FROM user_identities WHERE id=?`, id.ID)
 		auditLog(r, userID, "oidc.identity_unlinked", usernameOf(userID), map[string]string{"subject": id.Subject})
 		jsonOK(w, map[string]bool{"ok": true})

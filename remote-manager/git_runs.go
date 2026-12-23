@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -958,8 +959,8 @@ func (c itemCtx) openInstall() (gitInstall, *deploySession, error) {
 	if err != nil || conn.UserID != c.run.UserID || !isSSHProtocol(conn) {
 		return in, nil, fmt.Errorf("connection not found")
 	}
-	if _, err := jitAllows(c.run.UserID, conn.ID, "git_run"); err != nil {
-		return in, nil, err
+	if why := ownLive(c.run.UserID, conn.ID).refusedNow(); why != "" {
+		return in, nil, errors.New(why)
 	}
 	c.step("connect")
 	cl, err := dialSSH(conn, nil)

@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -215,7 +216,7 @@ type tunnelRun struct {
 	conn        Connection
 	route       string
 	ownerID     int
-	grantID     int // just-in-time grant this tunnel was opened under (0 = none)
+	access      liveAccess // who started it and through what; the tunnel ends with it
 	startedByID int
 	startedBy   string
 	reason      string // manual | connect | always | web
@@ -236,6 +237,7 @@ type tunnelRun struct {
 	rt        *targetRoute // with useRoute
 	stopCh    chan struct{}
 	stopped   bool
+	endReason string
 
 	active, total     atomic.Int64
 	bytesUp, bytesDwn atomic.Int64
@@ -243,12 +245,13 @@ type tunnelRun struct {
 }
 
 type tunnelManager struct {
-	mu    sync.Mutex
-	runs  map[string]*tunnelRun
-	holds map[int]int // connection → open terminals (for start mode "connect")
+	mu      sync.Mutex
+	runs    map[string]*tunnelRun
+	holds   map[int]int    // connection → open terminals (for start mode "connect")
+	waiting map[int]string // tunnel with start mode "always" → why its owner has no access right now
 }
 
-var tunnelMgr = &tunnelManager{runs: map[string]*tunnelRun{}, holds: map[int]int{}}
+var tunnelMgr = &tunnelManager{runs: map[string]*tunnelRun{}, holds: map[int]int{}, waiting: map[int]string{}}
 
 // proxyTunnelIdle: a tunnel started for a proxy stops after this time without traffic.
 var proxyTunnelIdle = 30 * time.Minute
@@ -347,7 +350,15 @@ func (t *tunnelRun) setState(state, errMsg string) {
 	t.mu.Lock()
 	t.state, t.lastErr = state, errMsg
 	t.mu.Unlock()
+	t.notify()
+}
+
+// notify tells the owner, and the share member who started it, that the tunnel changed.
+func (t *tunnelRun) notify() {
 	tunnelMgr.notify(t.ownerID)
+	if t.startedByID != t.ownerID {
+		tunnelMgr.notify(t.startedByID)
+	}
 }
 
 func (t *tunnelRun) touch() { t.lastActivity.Store(time.Now().Unix()) }
@@ -374,28 +385,31 @@ func (t *tunnelRun) auditDetails() map[string]interface{} {
 	return d
 }
 
-// start launches a tunnel and waits until it runs (or fails). The tunnel then keeps
-// itself alive until it is stopped.
+// start launches a tunnel for the owner of the connection, outside any sign-in session, and
+// waits until it runs (or fails). The tunnel then keeps itself alive until it is stopped.
 func (m *tunnelManager) start(key string, def tunnelDef, c Connection, startedByID int, reason string, r *http.Request) (*tunnelRun, error) {
-	if err := tunnelsAllowedFor(c.UserID); err != nil {
-		return nil, err
-	}
 	if startedByID != c.UserID {
 		return nil, fmt.Errorf("only the owner of the connection can start its tunnels")
+	}
+	return m.startAs(key, def, c, ownLive(startedByID, c.ID), reason, r)
+}
+
+// startAs is start for the access by, which may go through a share. The tunnel policies of the
+// owner and of who starts it must allow it, and it runs as long as by is given.
+func (m *tunnelManager) startAs(key string, def tunnelDef, c Connection, by liveAccess, reason string, r *http.Request) (*tunnelRun, error) {
+	for _, uid := range []int{c.UserID, by.UserID} {
+		if err := tunnelsAllowedFor(uid); err != nil {
+			return nil, err
+		}
 	}
 	if !isSSHProtocol(c) {
 		return nil, fmt.Errorf("tunnels need an SSH connection")
 	}
-	m.mu.Lock()
-	if old := m.runs[key]; old != nil {
-		m.mu.Unlock()
-		return old, nil // already running
-	}
 	if c.caActor == nil {
-		c.caActor = sshCAActorForUser(startedByID, "tunnel"+strconv.Itoa(def.ID))
+		c.caActor = sshCAActorForUser(by.UserID, "tunnel"+strconv.Itoa(def.ID))
 	}
-	t := &tunnelRun{key: key, def: def, conn: c, route: jumpPath(c), ownerID: c.UserID, grantID: jitActiveGrantID(c.UserID, c.ID), startedByID: startedByID,
-		startedBy: usernameOf(startedByID), reason: reason, startedAt: time.Now(), state: "starting", stopCh: make(chan struct{})}
+	t := &tunnelRun{key: key, def: def, conn: c, route: jumpPath(c), ownerID: c.UserID, access: by, startedByID: by.UserID,
+		startedBy: by.name(), reason: reason, startedAt: time.Now(), state: "starting", stopCh: make(chan struct{})}
 	if r != nil {
 		t.ip = clientIP(r)
 	}
@@ -408,20 +422,44 @@ func (m *tunnelManager) start(key string, def tunnelDef, c Connection, startedBy
 	if reason == "proxy" && def.StartMode != "always" {
 		t.idleLimit = proxyTunnelIdle
 	}
-	t.touch()
-	m.runs[key] = t
-	m.mu.Unlock()
-	m.notify(t.ownerID)
+	return m.launch(t, r)
+}
 
-	if err := t.open(); err != nil {
-		t.close()
+// launch registers a tunnel and opens it. Its access is checked once it is registered: a later
+// withdrawal finds it there and stops it, also while it still connects.
+func (m *tunnelManager) launch(t *tunnelRun, r *http.Request) (*tunnelRun, error) {
+	t.access.GrantID = jitActiveGrantID(t.access.UserID, t.access.ConnID)
+	t.touch()
+	m.mu.Lock()
+	if old := m.runs[t.key]; old != nil {
+		m.mu.Unlock()
+		return old, nil // already running
+	}
+	m.runs[t.key] = t
+	delete(m.waiting, t.def.ID)
+	m.mu.Unlock()
+	t.notify()
+
+	shown := t.conn
+	if t.shown.ID > 0 {
+		shown = t.shown
+	}
+	ref := auditRef{ConnID: shown.ID}
+	var err error
+	if why := t.access.refusedNow(); why != "" {
+		err = errors.New(why)
+	} else {
+		err = t.open()
+	}
+	if err != nil {
+		t.close(err.Error())
 		m.remove(t)
 		t.setState("error", err.Error())
-		auditLogRef(r, startedByID, t.startedBy, "tunnel.error", c.Name, mergeMap(t.auditDetails(), map[string]interface{}{"error": truncateStr(err.Error(), 300)}), t.auditRef())
+		auditLogRef(r, t.startedByID, t.startedBy, "tunnel.error", shown.Name, mergeMap(t.auditDetails(), map[string]interface{}{"error": truncateStr(err.Error(), 300)}), ref)
 		return nil, err
 	}
 	t.setState("up", "")
-	auditLogRef(r, startedByID, t.startedBy, "tunnel.start", c.Name, t.auditDetails(), t.auditRef())
+	auditLogRef(r, t.startedByID, t.startedBy, "tunnel.start", shown.Name, t.auditDetails(), ref)
 	go t.supervise()
 	return t, nil
 }
@@ -439,7 +477,28 @@ func (m *tunnelManager) remove(t *tunnelRun) {
 		delete(m.runs, t.key)
 	}
 	m.mu.Unlock()
-	m.notify(t.ownerID)
+	t.notify()
+}
+
+// adopt takes over what was just opened. A tunnel that was stopped while it connected keeps
+// nothing of it.
+func (t *tunnelRun) adopt(client *ssh.Client, rt *targetRoute, ln net.Listener) error {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.stopped {
+		if ln != nil {
+			ln.Close()
+		}
+		if client != nil {
+			client.Close()
+		}
+		return fmt.Errorf("the tunnel was stopped while it connected: %s", t.endReason)
+	}
+	t.client, t.rt = client, rt
+	if ln != nil {
+		t.ln = ln
+	}
+	return nil
 }
 
 // open connects SSH and starts listening.
@@ -472,8 +531,10 @@ func (t *tunnelRun) open() error {
 		}
 		ln = l
 	}
+	if err := t.adopt(client, rt, ln); err != nil {
+		return err
+	}
 	t.mu.Lock()
-	t.client, t.rt, t.ln = client, rt, ln
 	t.boundAddr = ln.Addr().String()
 	if t.def.Kind == "remote" {
 		// The server reports the address it listens on; keep the configured host.
@@ -724,27 +785,19 @@ func (t *tunnelRun) reconnect() {
 			return
 		}
 		client, rt, err := t.connect()
+		var ln net.Listener
 		if err == nil && t.def.Kind == "remote" {
-			var ln net.Listener
-			ln, err = client.Listen("tcp", net.JoinHostPort(t.def.BindHost, strconv.Itoa(t.def.BindPort)))
-			if err != nil {
+			if ln, err = client.Listen("tcp", net.JoinHostPort(t.def.BindHost, strconv.Itoa(t.def.BindPort))); err != nil {
 				client.Close()
-			} else {
-				t.mu.Lock()
-				t.ln = ln
-				t.mu.Unlock()
-				go t.acceptLoop(ln)
 			}
 		}
 		if err == nil {
-			t.mu.Lock()
-			if t.stopped {
-				t.mu.Unlock()
-				client.Close()
+			if t.adopt(client, rt, ln) != nil {
 				return
 			}
-			t.client, t.rt = client, rt
-			t.mu.Unlock()
+			if ln != nil {
+				go t.acceptLoop(ln)
+			}
 			t.setState("up", "")
 			auditLogRef(nil, t.startedByID, t.startedBy, "tunnel.reconnected", t.conn.Name, t.auditDetails(), t.auditRef())
 			return
@@ -780,11 +833,11 @@ func (t *tunnelRun) connect() (*ssh.Client, *targetRoute, error) {
 	return cl, nil, err
 }
 
-func (t *tunnelRun) close() {
+func (t *tunnelRun) close(reason string) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if !t.stopped {
-		t.stopped = true
+		t.stopped, t.endReason = true, reason
 		close(t.stopCh)
 	}
 	if t.ln != nil {
@@ -801,7 +854,12 @@ func (m *tunnelManager) stop(key string, byUserID int, reason string) bool {
 	if t == nil {
 		return false
 	}
-	t.close()
+	m.stopRun(t, byUserID, reason)
+	return true
+}
+
+func (m *tunnelManager) stopRun(t *tunnelRun, byUserID int, reason string) {
+	t.close(reason)
 	m.remove(t)
 	by, byName := byUserID, ""
 	if by > 0 {
@@ -812,7 +870,52 @@ func (m *tunnelManager) stop(key string, byUserID int, reason string) bool {
 	auditLogRef(nil, by, byName, "tunnel.stop", t.conn.Name, mergeMap(t.auditDetails(), map[string]interface{}{
 		"reason": reason, "connections": t.total.Load(), "bytes_up": t.bytesUp.Load(), "bytes_down": t.bytesDwn.Load(),
 		"minutes": int(time.Since(t.startedAt).Minutes())}), t.auditRef())
-	return true
+}
+
+// live lists the tunnels for live_access.go.
+func (m *tunnelManager) live() []liveThing {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var out []liveThing
+	for _, t := range m.runs {
+		out = append(out, liveThing{liveTunnels, t.access, func(by int, reason string) {
+			m.stopRun(t, by, reason)
+			// The owner's "always" tunnel comes back with the access.
+			if t.def.StartMode == "always" && !t.ephemeral && t.access.ShareID == 0 {
+				if why, _ := t.access.refused(); why != "" {
+					m.wait(t.def, why)
+				}
+			}
+		}})
+	}
+	return out
+}
+
+func (m *tunnelManager) wait(d tunnelDef, why string) {
+	m.mu.Lock()
+	changed := m.waiting[d.ID] != why
+	m.waiting[d.ID] = why
+	m.mu.Unlock()
+	if changed {
+		m.notify(d.UserID)
+	}
+}
+
+func (m *tunnelManager) stopWaiting(defID int) {
+	m.mu.Lock()
+	delete(m.waiting, defID)
+	m.mu.Unlock()
+}
+
+// stoppedView describes a tunnel that does not run.
+func (m *tunnelManager) stoppedView(d tunnelDef, connName, connHost, route string) tunnelView {
+	v := tunnelView{Key: "t" + strconv.Itoa(d.ID), tunnelDef: d, ConnName: connName, ConnHost: connHost, Route: route, State: "stopped"}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if why, ok := m.waiting[d.ID]; ok {
+		v.State, v.Error = "waiting", why
+	}
+	return v
 }
 
 func (m *tunnelManager) keys(match func(*tunnelRun) bool) []string {
@@ -839,10 +942,6 @@ func (m *tunnelManager) stopConn(connID int, reason string) {
 	m.stopWhere(func(t *tunnelRun) bool { return t.conn.ID == connID || t.forConn == connID }, reason)
 }
 
-func (m *tunnelManager) stopUser(userID int, reason string) int {
-	return m.stopWhere(func(t *tunnelRun) bool { return t.ownerID == userID }, reason)
-}
-
 func (m *tunnelManager) stopAll(reason string) {
 	m.stopWhere(func(*tunnelRun) bool { return true }, reason)
 }
@@ -864,7 +963,7 @@ func (m *tunnelManager) restartConn(connID int) {
 		}
 		if def, err := loadTunnelDef(t.def.ID); err == nil {
 			if c, err := loadConnection(def.ConnID); err == nil {
-				go m.start(t.key, def, c, t.startedByID, t.reason, nil)
+				go m.startAs(t.key, def, c, t.access, t.reason, nil)
 			}
 		}
 	}
@@ -873,7 +972,7 @@ func (m *tunnelManager) restartConn(connID int) {
 // applyPolicy stops tunnels that the current policies no longer allow.
 func (m *tunnelManager) applyPolicy() {
 	m.stopWhere(func(t *tunnelRun) bool {
-		if tunnelsAllowedFor(t.ownerID) != nil {
+		if tunnelsAllowedFor(t.ownerID) != nil || (t.startedByID > 0 && tunnelsAllowedFor(t.startedByID) != nil) {
 			return true
 		}
 		d := t.def
@@ -882,8 +981,11 @@ func (m *tunnelManager) applyPolicy() {
 }
 
 // holdConn is called when a terminal of the connection opens: tunnels with start mode
-// "connect" start with the first terminal and stop shortly after the last one closes.
-func (m *tunnelManager) holdConn(connID, userID int, r *http.Request) {
+// "connect" start with the first terminal and stop shortly after the last one closes. They
+// outlive a single terminal, so they do not belong to its sign-in session.
+func (m *tunnelManager) holdConn(by liveAccess, r *http.Request) {
+	connID, userID := by.ConnID, by.UserID
+	by.SessionID = 0
 	m.mu.Lock()
 	m.holds[connID]++
 	first := m.holds[connID] == 1
@@ -893,7 +995,7 @@ func (m *tunnelManager) holdConn(connID, userID int, r *http.Request) {
 	}
 	for _, d := range loadTunnelDefs("conn_id=? AND start_mode='connect'", connID) {
 		if c, err := loadConnection(connID); err == nil && c.UserID == userID {
-			go m.start("t"+strconv.Itoa(d.ID), d, c, userID, "connect", r)
+			go m.startAs("t"+strconv.Itoa(d.ID), d, c, by, "connect", r)
 		}
 	}
 }
@@ -925,24 +1027,47 @@ func (m *tunnelManager) startAlways() {
 	}
 	defs := loadTunnelDefs("start_mode='always'")
 	for _, d := range defs {
-		var disabled int
-		db.QueryRow(`SELECT disabled FROM users WHERE id=?`, d.UserID).Scan(&disabled)
-		if disabled == 1 {
-			continue
-		}
-		c, err := loadConnection(d.ConnID)
-		if err != nil || c.UserID != d.UserID {
-			continue
-		}
-		dd := d
-		go func() {
-			if _, err := m.start("t"+strconv.Itoa(dd.ID), dd, c, dd.UserID, "always", nil); err != nil {
-				log.Printf("Tunnel %q of %q did not start: %v", dd.Name, c.Name, err)
-			}
-		}()
+		m.startOneAlways(d)
 	}
 	if len(defs) > 0 {
 		log.Printf("Starting %d always-on SSH tunnel(s)", len(defs))
+	}
+}
+
+// startOneAlways starts a tunnel with start mode "always", or lets it wait until its owner may
+// use the connection again (just-in-time access, a disabled account, a lockdown).
+func (m *tunnelManager) startOneAlways(d tunnelDef) {
+	c, err := loadConnection(d.ConnID)
+	if err != nil || c.UserID != d.UserID {
+		m.stopWaiting(d.ID)
+		return
+	}
+	if why, _ := ownLive(d.UserID, d.ConnID).refused(); why != "" {
+		m.wait(d, why)
+		return
+	}
+	m.stopWaiting(d.ID)
+	go func() {
+		if _, err := m.start("t"+strconv.Itoa(d.ID), d, c, d.UserID, "always", nil); err != nil {
+			log.Printf("Tunnel %q of %q did not start: %v", d.Name, c.Name, err)
+		}
+	}()
+}
+
+// startWaiting starts the tunnels whose owner got the access back.
+func (m *tunnelManager) startWaiting() {
+	m.mu.Lock()
+	ids := make([]int, 0, len(m.waiting))
+	for id := range m.waiting {
+		ids = append(ids, id)
+	}
+	m.mu.Unlock()
+	for _, id := range ids {
+		if d, err := loadTunnelDef(id); err == nil && d.StartMode == "always" && settingBool("tunnels_enabled") {
+			m.startOneAlways(d)
+		} else {
+			m.stopWaiting(id)
+		}
 	}
 }
 
@@ -1024,7 +1149,7 @@ func tunnelsForUser(userID int) []tunnelView {
 			out = append(out, t.view())
 			continue
 		}
-		out = append(out, tunnelView{Key: key, tunnelDef: d, ConnName: c.Name, ConnHost: c.Host, Route: jumpPath(c), State: "stopped"})
+		out = append(out, tunnelMgr.stoppedView(d, c.Name, c.Host, jumpPath(c)))
 	}
 	out = append(out, tunnelMgr.runsWhere(func(t *tunnelRun) bool { return t.ownerID == userID && t.ephemeral })...)
 	return out
@@ -1069,6 +1194,11 @@ func apiTunnelsHandler(w http.ResponseWriter, r *http.Request) {
 	case "stop":
 		t := tunnelMgr.get(key)
 		if t == nil {
+			if id, err := strconv.Atoi(strings.TrimPrefix(key, "t")); err == nil {
+				if def, err := loadTunnelDef(id); err == nil && def.UserID == userID {
+					tunnelMgr.stopWaiting(id)
+				}
+			}
 			jsonOK(w, map[string]bool{"ok": true})
 			return
 		}
@@ -1102,10 +1232,16 @@ func apiTunnelsHandler(w http.ResponseWriter, r *http.Request) {
 			jsonError(w, "Not found", 404)
 			return
 		}
-		if _, ok := jitRequire(w, r, userID, c.ID, "tunnel"); !ok {
+		grantID, ok := jitRequire(w, r, userID, c.ID, "tunnel")
+		if !ok {
 			return
 		}
-		t, err := tunnelMgr.start(key, def, c, userID, "manual", r)
+		by := liveAccess{UserID: userID, ConnID: c.ID, GrantID: grantID}.withBreakGlass()
+		// A tunnel that is meant to stay up does not end with the sign-in session.
+		if def.StartMode != "always" {
+			by.SessionID = signInID(r)
+		}
+		t, err := tunnelMgr.startAs(key, def, c, by, "manual", r)
 		if err != nil {
 			jsonError(w, err.Error(), 502)
 			return
@@ -1123,17 +1259,18 @@ func connectionTunnelsHandler(w http.ResponseWriter, r *http.Request, userID int
 	case http.MethodGet:
 		jsonOK(w, loadTunnelDefs("conn_id=?", c.ID))
 	case http.MethodPut:
-		putConnectionTunnels(w, r, c, userID, userID, nil)
+		putConnectionTunnels(w, r, c, ownLive(userID, c.ID), nil)
 	default:
 		jsonError(w, "Method not allowed", 405)
 	}
 }
 
-// putConnectionTunnels replaces the tunnels of connection c, which belongs to ownerID.
-// actorID is who makes the change: the owner, or a share member with the "add and edit
-// tunnels" permission (#192). The tunnel policies of both must allow every tunnel, the
-// tunnels stay the owner's. extra is added to the audit entry.
-func putConnectionTunnels(w http.ResponseWriter, r *http.Request, c Connection, ownerID, actorID int, extra map[string]interface{}) {
+// putConnectionTunnels replaces the tunnels of connection c. by is who makes the change: the
+// owner, or a share member with the "add and edit tunnels" permission (#192). The tunnel
+// policies of both must allow every tunnel, the tunnels stay the owner's. extra is added to
+// the audit entry.
+func putConnectionTunnels(w http.ResponseWriter, r *http.Request, c Connection, by liveAccess, extra map[string]interface{}) {
+	ownerID, actorID := c.UserID, by.UserID
 	userID := ownerID
 	policyUsers := []int{ownerID}
 	if actorID != ownerID {
@@ -1228,11 +1365,16 @@ func putConnectionTunnels(w http.ResponseWriter, r *http.Request, c Connection, 
 			if t == nil {
 				continue
 			}
-			reason := t.reason
+			// It keeps the access it runs under. Only a tunnel started by hand that a share member
+			// changed ends with the member's access from now on.
+			access := t.access
+			if actorID != ownerID && t.reason == "manual" {
+				access = by
+			}
 			tunnelMgr.stop(k, actorID, "tunnel settings changed")
 			id, _ := strconv.Atoi(strings.TrimPrefix(k, "t"))
 			if def, err := loadTunnelDef(id); err == nil {
-				go tunnelMgr.start(k, def, c, actorID, reason, nil)
+				go tunnelMgr.startAs(k, def, c, access, t.reason, nil)
 			}
 		}
 		detail := map[string]interface{}{"tunnels": len(in)}
@@ -1257,7 +1399,8 @@ func openWebHandler(w http.ResponseWriter, r *http.Request, userID int, c Connec
 		jsonError(w, "Not a web interface connection", 400)
 		return
 	}
-	if _, ok := jitRequire(w, r, userID, c.ID, "web"); !ok {
+	grantID, ok := jitRequire(w, r, userID, c.ID, "web")
+	if !ok {
 		return
 	}
 	scheme := strings.ToLower(c.Protocol)
@@ -1281,7 +1424,8 @@ func openWebHandler(w http.ResponseWriter, r *http.Request, userID int, c Connec
 	if t == nil {
 		def := tunnelDef{ConnID: c.ID, UserID: userID, Name: c.Name, Kind: "local", BindHost: "127.0.0.1", BindPort: 0,
 			TargetHost: host, TargetPort: pn, OpenScheme: scheme, OpenPath: c.WebPath, StartMode: "manual"}
-		t, err = tunnelMgr.startEphemeral(key, def, c, userID, "web", r)
+		by := liveAccess{UserID: userID, SessionID: signInID(r), ConnID: c.ID, GrantID: grantID}.withBreakGlass()
+		t, err = tunnelMgr.startEphemeral(key, def, c, by, "web", r)
 		if err != nil {
 			jsonError(w, err.Error(), 502)
 			return
@@ -1295,34 +1439,17 @@ func openWebHandler(w http.ResponseWriter, r *http.Request, userID int, c Connec
 
 // startEphemeral starts a temporary local tunnel to c's host:port over c's route (jump
 // hosts and / or proxy), for web interfaces and remote desktops.
-func (m *tunnelManager) startEphemeral(key string, def tunnelDef, c Connection, userID int, reason string, r *http.Request) (*tunnelRun, error) {
+func (m *tunnelManager) startEphemeral(key string, def tunnelDef, c Connection, by liveAccess, reason string, r *http.Request) (*tunnelRun, error) {
 	via := c // shown as the connection it runs over: the last jump host, or c itself
 	if chain, err := jumpChain(c); err != nil {
 		return nil, err
 	} else if len(chain) > 0 {
 		via = chain[len(chain)-1]
 	}
-	m.mu.Lock()
-	if old := m.runs[key]; old != nil {
-		m.mu.Unlock()
-		return old, nil
-	}
-	t := &tunnelRun{key: key, def: def, conn: via, route: jumpPath(c), ownerID: userID, grantID: jitActiveGrantID(userID, c.ID), startedByID: userID, startedBy: usernameOf(userID),
+	t := &tunnelRun{key: key, def: def, conn: via, route: jumpPath(c), ownerID: c.UserID, access: by, startedByID: by.UserID, startedBy: by.name(),
 		reason: reason, ephemeral: true, useRoute: true, forConn: c.ID, shown: c, idleLimit: 30 * time.Minute, startedAt: time.Now(), state: "starting", stopCh: make(chan struct{}), ip: clientIP(r)}
 	t.def.Name = c.Name
-	t.touch()
-	m.runs[key] = t
-	m.mu.Unlock()
-	if err := t.open(); err != nil {
-		t.close()
-		m.remove(t)
-		auditLogRef(r, userID, t.startedBy, "tunnel.error", c.Name, mergeMap(t.auditDetails(), map[string]interface{}{"error": truncateStr(err.Error(), 300)}), auditRef{ConnID: c.ID})
-		return nil, err
-	}
-	t.setState("up", "")
-	auditLogRef(r, userID, t.startedBy, "tunnel.start", c.Name, t.auditDetails(), auditRef{ConnID: c.ID})
-	go t.supervise()
-	return t, nil
+	return m.launch(t, r)
 }
 
 // testWebReachable checks that the port of a web connection accepts TCP connections

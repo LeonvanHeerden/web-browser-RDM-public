@@ -521,13 +521,15 @@ func jitRequire(w http.ResponseWriter, r *http.Request, userID, connID int, purp
 // ─── ENDING LIVE SESSIONS ────────────────────────────
 
 func jitEndGrantSessions(grantID int, reason string) map[string]int {
-	out := map[string]int{}
 	if grantID <= 0 {
-		return out
+		return map[string]int{}
 	}
-	out["terminals_ended"] = killTerminals(func(t *termSession) bool { return t.GrantID == grantID }, reason)
-	out["tunnels_stopped"] = tunnelMgr.stopWhere(func(t *tunnelRun) bool { return t.grantID == grantID }, reason)
-	out["ai_sessions_ended"] = aiKillWhere(func(s *aiSession) bool { return s.GrantID == grantID }, 0, reason)
+	out := endLive(0, func(l liveAccess) string {
+		if l.GrantID == grantID {
+			return reason
+		}
+		return ""
+	})
 	out["file_sessions_ended"] = sftpPoolDropGrant(grantID)
 	return out
 }
@@ -537,6 +539,7 @@ func jitEndGrantSessions(grantID int, reason string) map[string]int {
 func jitLoop() {
 	for {
 		jitExpireDue(time.Now())
+		liveRecheck()
 		time.Sleep(30 * time.Second)
 	}
 }

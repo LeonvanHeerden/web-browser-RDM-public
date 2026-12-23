@@ -177,12 +177,10 @@ func usernameOf(userID int) string {
 	return u
 }
 
+// revokeUserSessions signs the user out everywhere but in exceptSessionID (0 = everywhere) and
+// ends what those sign-in sessions opened.
 func revokeUserSessions(userID int, exceptSessionID int) int64 {
-	res, err := db.Exec(`DELETE FROM auth_sessions WHERE user_id=? AND id != ?`, userID, exceptSessionID)
-	if err != nil {
-		return 0
-	}
-	n, _ := res.RowsAffected()
+	n, _ := endSignIns(signInEnded, `DELETE FROM auth_sessions WHERE user_id=? AND id != ? RETURNING id`, userID, exceptSessionID)
 	return n
 }
 
@@ -955,7 +953,7 @@ func apiAuthMFAHandler(w http.ResponseWriter, r *http.Request) {
 
 func apiAuthLogoutHandler(w http.ResponseWriter, r *http.Request) {
 	if s, err := lookupSession(r); err == nil {
-		db.Exec("DELETE FROM auth_sessions WHERE id=?", s.ID)
+		endSignIns("You signed out", `DELETE FROM auth_sessions WHERE id=? RETURNING id`, s.ID)
 		auditLog(r, s.UserID, "auth.logout", "", nil)
 		lockBitwardenUser(s.UserID)
 	}
@@ -1200,13 +1198,12 @@ func apiAuthSessionsHandler(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		id, _ := strconv.Atoi(idStr)
-		res, err := db.Exec(`DELETE FROM auth_sessions WHERE id=? AND user_id=?`, id, s.UserID)
+		n, err := endSignIns(signInEnded, `DELETE FROM auth_sessions WHERE id=? AND user_id=? RETURNING id`, id, s.UserID)
 		if err != nil {
 			log.Printf("revoke session: %v", err)
 			jsonError(w, "Database busy, try again", 503)
 			return
 		}
-		n, _ := res.RowsAffected()
 		if n == 0 {
 			jsonError(w, "Not found", 404)
 			return
@@ -1484,8 +1481,7 @@ func apiAdminUserByIDHandler(w http.ResponseWriter, r *http.Request) {
 			}
 			// Auditors cannot keep terminals or AI sessions open.
 			if newRole == userRoleAuditor {
-				disconnectUserEverywhere(id, "Your role changed to security auditor")
-				aiKillWhere(func(s *aiSession) bool { return s.UserID == id }, adminID, "the account's role changed to security auditor")
+				disconnectUserEverywhere(id, adminID, "Your role changed to security auditor")
 			}
 			hub.sendAll([]byte(`{"type":"ai_policy_changed"}`))
 		}
@@ -1599,7 +1595,7 @@ func apiAdminUserByIDHandler(w http.ResponseWriter, r *http.Request) {
 		jsonOK(w, map[string]bool{"ok": true})
 	case action == "revoke-sessions" && r.Method == http.MethodPost:
 		n := revokeUserSessions(id, 0)
-		disconnectUserEverywhere(id, "An administrator signed you out")
+		disconnectUserEverywhere(id, adminID, "An administrator signed you out")
 		auditLog(r, adminID, "admin.user_sessions_revoked", target.Username, map[string]int64{"count": n})
 		jsonOK(w, map[string]interface{}{"ok": true, "revoked": n})
 	case action == "unlock" && r.Method == http.MethodPost:
@@ -1614,8 +1610,9 @@ func apiAdminUserByIDHandler(w http.ResponseWriter, r *http.Request) {
 // deleteUserCompletely removes an account with everything it owns (connections with their
 // encrypted secrets, folders, sessions, shares) and disconnects it everywhere.
 func deleteUserCompletely(id int) {
-	disconnectUserEverywhere(id, "Your account was deleted")
-	aiKillWhere(func(s *aiSession) bool { return s.UserID == id }, 0, "the account was deleted")
+	// Stopped first, so nothing opens while its data is removed.
+	db.Exec(`UPDATE users SET disabled=1 WHERE id=?`, id)
+	disconnectUserEverywhere(id, 0, "Your account was deleted")
 	var shareIDs []int
 	if rows, err := db.Query(`SELECT id FROM share_links WHERE owner_id=?`, id); err == nil {
 		for rows.Next() {
@@ -1672,11 +1669,17 @@ func deleteUserCompletely(id int) {
 	tx.Commit()
 }
 
-// disconnectUserEverywhere closes the user's terminals and collaboration connections.
-// disconnectUserEverywhere ends the user's terminals, room seats and tunnels and says how many.
-func disconnectUserEverywhere(userID int, reason string) (terminals, rooms, tunnels int) {
-	terminals = killTerminals(func(t *termSession) bool { return t.UserID == userID }, reason)
-	rooms = kickUserFromRooms(userID, reason)
-	tunnels = tunnelMgr.stopUser(userID, reason)
-	return
+// disconnectUserEverywhere ends everything the user has open and says how much. What others have
+// open through the user's shares ends too when these shares no longer give access.
+func disconnectUserEverywhere(userID, byID int, reason string) map[string]int {
+	return endLive(byID, func(l liveAccess) string {
+		if l.UserID == userID {
+			return reason
+		}
+		if l.ShareOwner == userID {
+			why, _ := l.refused()
+			return why
+		}
+		return ""
+	})
 }

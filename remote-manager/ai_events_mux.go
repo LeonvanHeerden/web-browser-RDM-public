@@ -77,6 +77,8 @@ func aiEventsMuxHandler(w http.ResponseWriter, r *http.Request, userID int) {
 		jsonError(w, "Streaming is not supported", 500)
 		return
 	}
+	r, done := signInStream(r, userID)
+	defer done()
 	subs := aiParseMuxSubs(r.URL.Query().Get("s"))
 	if len(subs) == 0 {
 		jsonError(w, "No sessions to watch", 400)

@@ -96,6 +96,9 @@ func apiQuickConnectHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Keep at most maxQuickPerUser quick connections: the oldest unused ones go first.
+	for id := range liveConns() {
+		touchQuick(id)
+	}
 	db.Exec(`DELETE FROM connections WHERE id IN (SELECT id FROM connections WHERE user_id=? AND temp_until<>'' ORDER BY temp_until DESC LIMIT -1 OFFSET ?)`,
 		userID, maxQuickPerUser-1)
 	plain := c
@@ -119,7 +122,7 @@ func touchQuick(connID int) {
 	db.Exec(`UPDATE connections SET temp_until=? WHERE id=? AND temp_until<>''`, quickUntil(), connID)
 }
 
-// cleanupQuickConnections deletes expired quick connections without open terminals.
+// cleanupQuickConnections deletes expired quick connections that nothing uses.
 func cleanupQuickConnections() {
 	rows, err := db.Query(`SELECT id FROM connections WHERE temp_until<>'' AND temp_until<?`, time.Now().UTC().Format(time.RFC3339))
 	if err != nil {
@@ -132,14 +135,9 @@ func cleanupQuickConnections() {
 		ids = append(ids, id)
 	}
 	rows.Close()
+	used := liveConns()
 	for _, id := range ids {
-		busy := false
-		terms.Lock()
-		for _, t := range terms.m {
-			busy = busy || t.ConnID == id
-		}
-		terms.Unlock()
-		if busy {
+		if used[id] {
 			touchQuick(id)
 			continue
 		}

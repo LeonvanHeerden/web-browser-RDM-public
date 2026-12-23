@@ -127,6 +127,7 @@ type aiSession struct {
 	Transport     string
 	LinkBase      string // WRM address the MCP client used, for one-click approval links (set once at start)
 	AuthSessionID int    // WRM sign-in session (panel AI); 0 for MCP connections
+	access        liveAccess
 	provider      aiProvider
 	Model         string
 	Mode          string
@@ -229,7 +230,7 @@ type aiStartParams struct {
 	UserID     int
 	Username   string
 	ConnID     int
-	ShareID    int
+	Access     liveAccess // sign-in session and share it is opened through (empty = the user's own connection, as for MCP)
 	ProviderID int
 	Model      string
 	Mode       string
@@ -238,9 +239,6 @@ type aiStartParams struct {
 	ShareNotes bool
 	Transport  string
 	Request    *http.Request
-	// AuthSessionID: the WRM sign-in session behind a panel AI session (0 for MCP
-	// connections), used to check per-instance addon step-up freshness.
-	AuthSessionID int
 	// MCP (transport "mcp"): no provider; the client's name stands for the model.
 	GrantPolicy string
 	ClientName  string
@@ -277,7 +275,9 @@ func aiStart(p aiStartParams) (*aiSession, error) {
 	if _, jerr := jitCheckReq(p.Request, p.UserID, c.ID, "ai"); jerr != nil {
 		return nil, jerr
 	}
-	aiGrantID := jitActiveGrantID(p.UserID, c.ID)
+	access := p.Access
+	access.UserID, access.ConnID, access.GrantID = p.UserID, c.ID, jitActiveGrantID(p.UserID, c.ID)
+	access = access.withBreakGlass()
 	win, targetOK := aiTargetOK(c)
 	if !targetOK {
 		return nil, fmt.Errorf("the AI assistant works with SSH connections, and with RDP connections that have PowerShell remoting (WinRM) switched on")
@@ -405,8 +405,8 @@ func aiStart(p aiStartParams) (*aiSession, error) {
 		linkBase = mcpBaseURL(p.Request)
 	}
 	s := &aiSession{
-		LinkBase: linkBase, UID: randomToken(12), UserID: p.UserID, Username: p.Username, ConnID: c.ID, GrantID: aiGrantID, ConnName: c.Name, Host: c.Host,
-		ShareID: p.ShareID, Transport: transport, AuthSessionID: p.AuthSessionID, provider: prov, Model: model, Mode: mode, Auto: auto,
+		LinkBase: linkBase, UID: randomToken(12), UserID: p.UserID, Username: p.Username, ConnID: c.ID, GrantID: access.GrantID, ConnName: c.Name, Host: c.Host,
+		ShareID: access.ShareID, Transport: transport, AuthSessionID: access.SessionID, access: access, provider: prov, Model: model, Mode: mode, Auto: auto,
 		ShareNotes: p.ShareNotes && settingBool("ai_share_notes"), Started: time.Now(), lastActive: time.Now(),
 		conn: c, win: win, pending: map[string]*aiApproval{}, notify: make(chan struct{}), TokenID: p.TokenID, Scopes: p.Scopes,
 		Purpose: p.Purpose, FilePath: p.FilePath, ResumedFrom: p.ResumeFrom, Title: prevTitle, titled: prevTitle != "", PlanMode: p.Plan,
@@ -466,6 +466,12 @@ func aiStart(p aiStartParams) (*aiSession, error) {
 		s.emit("history", map[string]interface{}{"from": p.ResumeFrom, "messages": prevShown})
 	}
 	s.emit("session", s.view())
+	// Asked again now that the registry has the session: a withdrawal during the start found
+	// nothing to end.
+	if ok, why := s.userAllowed(); !ok {
+		s.Kill(0, why)
+		return nil, errors.New(why)
+	}
 	return s, nil
 }
 
