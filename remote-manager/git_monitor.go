@@ -51,7 +51,7 @@ func gitMonitorRound(now time.Time) {
 		if !st.Monitor || len(st.ConnIDs) == 0 || !gitChecksAllowed(d.id) {
 			continue
 		}
-		if !gitLock(d.id) {
+		if !runsHere(d.id) || !gitLock(d.id) {
 			continue
 		}
 		func() {

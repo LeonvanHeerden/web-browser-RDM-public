@@ -251,6 +251,7 @@ var clusterWork = []struct{ table, open, close string }{
 	{"ai_sessions", `status='active'`, `status='ended', end_reason='the WRM node stopped', ended_at=?`},
 	{"ai_ollama_runs", `status='running'`, `status='failed', output=output || ' [the WRM node stopped]', ended_at=?`},
 	{"medium_activity", `status='running'`, `status='interrupted'`},
+	{"git_runs", `state IN ('running','starting')`, `state='interrupted', message='the WRM node stopped during the run', ended_at=?`},
 }
 
 func addNodeColumn(table string) {
