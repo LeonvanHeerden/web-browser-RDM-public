@@ -170,6 +170,9 @@ func dataPermissionIssue(paths []string) string {
 	return strings.Join(issues, "; ")
 }
 
+// dirOwner: a file made or copied into the data directory gets its access list from there.
+func dirOwner(string) (uid, gid uint32, ok bool) { return 0, 0, false }
+
 // matchOwner does nothing on Windows: files made inside the data directory inherit its
 // access list.
 func matchOwner(path, dir string) {}

@@ -558,6 +558,7 @@ func main() {
 	lockdownReason := flag.String("lockdown-reason", "", "with -lockdown on: the `REASON` shown to everyone")
 	keystoreWrap := flag.Bool("keystore-wrap", false, "wrap the encryption key for stored secrets with the key store named by WRM_KEYSTORE (vault-transit, azure-keyvault, aws-kms), check that it can be unwrapped and exit; use -env-file with the environment of the service")
 	rotateKey := flag.Bool("rotate-encryption-key", false, "with WRM stopped: encrypt every stored secret with a new key, write the new key (or its wrapped copy) and exit; use -env-file with the environment of the service")
+	newKey := flag.Bool("new-encryption-key", false, "with WRM stopped, when the encryption key of the database is lost for good: go on with another key and exit. Every stored password, key and 2FA secret is lost; use -env-file with the environment of the service")
 	rotationListFlag := flag.Bool("rotation-list", false, "list every secret this WRM stores (kind, name, owner, where it is used, how to replace it; never the values) and exit; reads the database without changing it")
 	listFormat := flag.String("format", "json", "with -rotation-list: `FORMAT` json or csv")
 	migratePG := flag.Bool("migrate-to-postgres", false, "with WRM stopped: copy the SQLite database (-db) into the empty PostgreSQL database named by DB_URL (or -db-url), compare both and exit; the SQLite file is not changed")
@@ -670,6 +671,9 @@ func main() {
 	}
 	if *rotateKey {
 		os.Exit(runKeyCommand("-rotate-encryption-key", rotateEncryptionKeyCLI))
+	}
+	if *newKey {
+		os.Exit(runKeyCommand("-new-encryption-key", newEncryptionKeyCLI))
 	}
 	if *migratePG {
 		if err := migrateToPostgresCLI(*migrateDB, *migrateURL, os.Stdout); err != nil {

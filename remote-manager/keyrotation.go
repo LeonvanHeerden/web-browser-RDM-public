@@ -637,7 +637,7 @@ func keptKeyFile(check string) string {
 				return f
 			}
 			for _, decode := range []bool{true, false} {
-				if k, err := readPlainKey(f, decode); err == nil && k != nil && keyCheckValue(k.Key) == check {
+				if k, err := readPlainKey(f, decode); err == nil && k != nil && keyFits(check, k.Key) {
 					return f
 				}
 			}
@@ -725,29 +725,36 @@ func noRecentHeartbeat(ctx context.Context, d dbHandle) error {
 	return nil
 }
 
+// lockForKeyChange opens the database of this environment, SQLite or PostgreSQL, for a command
+// that must be alone with it.
+func lockForKeyChange(ctx context.Context) (conn *sql.Conn, closeAll func(), err error) {
+	if raw := databaseURL(); raw != "" {
+		d, conn, free, err := lockPostgresForRotation(ctx, raw)
+		if err != nil {
+			return nil, nil, err
+		}
+		return conn, func() { conn.Close(); d.Close(); free() }, nil
+	}
+	dbPath := resolveDBPath()
+	if _, err := os.Stat(dbPath); err != nil { // #nosec G703 -- operator-supplied DB_PATH
+		return nil, nil, fmt.Errorf("no database at %s (set DB_PATH, or use -env-file with the environment of the service): %v", dbPath, err)
+	}
+	d, conn, err := lockDatabaseForRotation(ctx, dbPath)
+	if err != nil {
+		return nil, nil, err
+	}
+	return conn, func() { conn.Close(); d.Close() }, nil
+}
+
 func rotateEncryptionKeyCLI(out io.Writer) error {
 	ctx := context.Background()
 	dbPath := resolveDBPath()
-	var d *sql.DB
-	var conn *sql.Conn
-	var err error
-	if raw := databaseURL(); raw != "" {
-		var free func()
-		if d, conn, free, err = lockPostgresForRotation(ctx, raw); err != nil {
-			return err
-		}
-		defer free()
-	} else {
-		if _, err := os.Stat(dbPath); err != nil { // #nosec G703 -- operator-supplied DB_PATH
-			return fmt.Errorf("no database at %s (set DB_PATH, or use -env-file with the environment of the service): %v", dbPath, err)
-		}
-		if d, conn, err = lockDatabaseForRotation(ctx, dbPath); err != nil {
-			return err
-		}
+	conn, closeAll, err := lockForKeyChange(ctx)
+	if err != nil {
+		return err
 	}
-	defer d.Close()
-	defer conn.Close()
-	check, err := readInternalSetting(ctx, conn, keyCheckSetting)
+	defer closeAll()
+	check, err := storedKeyCheck(ctx, conn)
 	if err != nil {
 		return err
 	}
@@ -924,7 +931,7 @@ func rotateDatabase(ctx context.Context, d dbHandle, walk *secretWalk, cur *data
 	}
 	// The signing secret lies in the database in plain, so whoever had the database has it too.
 	// WRM makes a new one at the next start; only tokens that live for minutes depend on it.
-	if _, err := d.ExecContext(ctx, `DELETE FROM app_settings WHERE key='_server_secret'`); err != nil {
+	if _, err := d.ExecContext(ctx, `DELETE FROM app_settings WHERE key IN ('_server_secret', '_`+keyIDSetting+`')`); err != nil {
 		return err
 	}
 	// The walk has already encrypted an earlier record with the new key.

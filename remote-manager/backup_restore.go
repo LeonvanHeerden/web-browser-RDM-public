@@ -33,6 +33,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -105,6 +106,7 @@ type extracted struct {
 	DBPath       string
 	DBSHA256     string
 	Key          []byte
+	usedKey      []byte // the key of this backup, wherever it came from
 	FailedCheck  string // the check during which unpacking stopped
 	manifestSeen bool
 }
@@ -213,27 +215,32 @@ type restoreKeyCandidate struct {
 	key          []byte
 }
 
-// operatorKey reads ENCRYPTION_KEY or ENCRYPTION_KEY_FILE, or the key file already in the
+// operatorKeys reads ENCRYPTION_KEY or ENCRYPTION_KEY_FILE, or the key files already in the
 // data directory. With a key store WRM ignores those, and so does the restore (keystoreKey).
-func operatorKey(dbPath string) (*restoreKeyCandidate, error) {
+func operatorKeys(dbPath string) ([]restoreKeyCandidate, error) {
 	if keystoreEnabled() {
 		return nil, nil
 	}
 	if v := os.Getenv("ENCRYPTION_KEY"); v != "" {
-		return &restoreKeyCandidate{"environment", "ENCRYPTION_KEY", legacyDeriveKey(v)}, nil
+		return []restoreKeyCandidate{{"environment", "ENCRYPTION_KEY", legacyDeriveKey(v)}}, nil
 	}
-	paths := []string{}
 	if p := os.Getenv("ENCRYPTION_KEY_FILE"); p != "" {
 		b, err := os.ReadFile(p) // #nosec G304 G703 -- operator-supplied ENCRYPTION_KEY_FILE
 		if err != nil {
 			return nil, fmt.Errorf("ENCRYPTION_KEY_FILE: %w", err)
 		}
-		return &restoreKeyCandidate{"environment", "ENCRYPTION_KEY_FILE", keyFromFileContent(b)}, nil
+		return []restoreKeyCandidate{{"environment", "ENCRYPTION_KEY_FILE", keyFromFileContent(b)}}, nil
 	}
-	if dbPath != "" {
-		paths = append(paths, serviceEncryptionKeyPath(dbPath), dbPath+".key")
+	return dataDirKeys(dbPath)
+}
+
+// dataDirKeys reads the key files that a WRM with this database would use: a service looks
+// first into keys, any other start first next to the database.
+func dataDirKeys(dbPath string) (keys []restoreKeyCandidate, err error) {
+	if dbPath == "" || keystoreEnabled() {
+		return nil, nil
 	}
-	for _, p := range paths {
+	for _, p := range []string{serviceEncryptionKeyPath(dbPath), dbPath + ".key"} {
 		b, err := os.ReadFile(p) // #nosec G304 -- key file in the data directory being restored
 		if os.IsNotExist(err) {
 			continue
@@ -245,9 +252,45 @@ func operatorKey(dbPath string) (*restoreKeyCandidate, error) {
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", p, err)
 		}
-		return &restoreKeyCandidate{"data_dir", p, keyFromFileContent(dec)}, nil
+		keys = append(keys, restoreKeyCandidate{"data_dir", p, keyFromFileContent(dec)})
 	}
-	return nil, nil
+	return keys, nil
+}
+
+// restoreKeyPath is where a restored key goes, and where the operator puts their own: the first
+// place in which the WRM of this data directory looks.
+func restoreKeyPath(dbPath string) string {
+	p := serviceEncryptionKeyPath(dbPath)
+	if fi, err := os.Stat(filepath.Dir(p)); err == nil && fi.IsDir() { // #nosec G703 -- data directory the operator named with -data-dir
+		return p
+	}
+	return dbPath + ".key"
+}
+
+// markRestoredKey writes into the restored database which key it belongs to, so that WRM does not
+// start with a missing or a foreign one. Without the key only its id is known.
+func markRestoredKey(ctx context.Context, dbFile string, m *backupManifest, key []byte) error {
+	d, err := sql.Open("sqlite", dbFile)
+	if err != nil {
+		return err
+	}
+	defer d.Close()
+	d.SetMaxOpenConns(1)
+	if ok, err := hasTable(ctx, d, "app_settings"); err != nil || !ok {
+		return err
+	}
+	if check, err := readInternalSetting(ctx, d, keyCheckSetting); err != nil || check != "" {
+		return err
+	}
+	switch {
+	case len(key) > 0:
+		return writeInternalSetting(ctx, d, keyCheckSetting, keyCheckValue(key))
+	case m.WrappedKey != nil && len(m.WrappedKey.KeyCheck) == 32:
+		return writeInternalSetting(ctx, d, keyCheckSetting, m.WrappedKey.KeyCheck)
+	case m.KeyID != "":
+		return writeInternalSetting(ctx, d, keyIDSetting, m.KeyID)
+	}
+	return nil
 }
 
 // keystoreKey unwraps the key of a backup with the configured key store: the wrapped key in
@@ -296,7 +339,7 @@ func keptKeyWithID(keyFile, id string) []byte {
 
 // checkBackup unpacks and verifies a backup in dir. rep is filled in as far as it got. dbPath
 // is the database being restored, "" for a test.
-func checkBackup(ctx context.Context, file string, ids []age.Identity, dir string, own *restoreKeyCandidate, dbPath string, rep *restoreReport) (extracted, error) {
+func checkBackup(ctx context.Context, file string, ids []age.Identity, dir string, keys []restoreKeyCandidate, dbPath string, rep *restoreReport) (extracted, error) {
 	for _, k := range []string{"decrypt", "manifest", "sha256", "integrity", "audit_links", "audit_head", "audit_entries"} {
 		rep.Checks[k] = checkNotChecked
 	}
@@ -328,6 +371,12 @@ func checkBackup(ctx context.Context, file string, ids []age.Identity, dir strin
 	// installation must be found now, not after the disaster.
 	key := x.Key
 	rep.EncryptionKey = "not_available"
+	var own *restoreKeyCandidate
+	for i := range keys {
+		if own == nil || encryptionKeyID(keys[i].key) == x.Manifest.KeyID {
+			own = &keys[i]
+		}
+	}
 	if len(key) > 0 {
 		rep.EncryptionKey = "bundled"
 		if encryptionKeyID(key) != x.Manifest.KeyID {
@@ -344,9 +393,11 @@ func checkBackup(ctx context.Context, file string, ids []age.Identity, dir strin
 			rep.Note = err.Error() + ". The key in the backup was used instead."
 		}
 	}
-	if own != nil && own.source == "data_dir" && encryptionKeyID(own.key) != x.Manifest.KeyID && len(key) == 0 {
-		if key = keptKeyWithID(own.name, x.Manifest.KeyID); key != nil {
-			x.Key, rep.EncryptionKey = key, own.source // -restore puts it in place of the present one
+	if own != nil && own.source == "data_dir" && encryptionKeyID(own.key) != x.Manifest.KeyID {
+		for i := 0; i < len(keys) && len(key) == 0; i++ {
+			if key = keptKeyWithID(keys[i].name, x.Manifest.KeyID); key != nil {
+				x.Key, rep.EncryptionKey = key, own.source // -restore puts it in place of the present one
+			}
 		}
 	}
 	if own != nil {
@@ -358,6 +409,7 @@ func checkBackup(ctx context.Context, file string, ids []age.Identity, dir strin
 			return x, fmt.Errorf("the key in %s does not belong to this backup: the stored passwords and keys could not be decrypted with it. A backup from before a key rotation needs the key from before it (….old-<id>)", own.name)
 		}
 	}
+	x.usedKey = key
 
 	d, err := sql.Open("sqlite", x.DBPath)
 	if err != nil {
@@ -437,7 +489,7 @@ func runRestoreTestCLI(file, identity, workDir string, stdout, stderr io.Writer)
 		if err != nil {
 			return err
 		}
-		own, err := operatorKey("")
+		own, err := operatorKeys("")
 		if err != nil {
 			return err
 		}
@@ -483,6 +535,15 @@ server could not change:
   - the time at which the storage wrote the object (LastModified, of the oldest version of this path) must fit that time;
   - the audit log in your SIEM must have a backup.run entry from then with manifest_sha256 %s.
 See docs/DISASTER-RECOVERY.md, section 6.`, m.CreatedAt, sum)
+}
+
+// keyOwnerText: a key that is copied with sudo belongs to root, and the service cannot read it.
+func keyOwnerText(dataDir string) string {
+	uid, gid, ok := dirOwner(dataDir)
+	if !ok {
+		return ""
+	}
+	return fmt.Sprintf("\nIt must belong to the account WRM runs as. As root: install -m 600 -o %d -g %d YOUR-COPY %s", uid, gid, restoreKeyPath(restoreTargetDB(dataDir)))
 }
 
 // databaseInUse reports whether a WRM (or anything else) works with the database: a fresh
@@ -601,7 +662,11 @@ func restoreDatabase(file, identity, dataDir string, force bool, stdout io.Write
 	if err := inUse(); err != nil {
 		return err
 	}
-	own, err := operatorKey(target)
+	own, err := operatorKeys(target)
+	if err != nil {
+		return err
+	}
+	keyFiles, err := dataDirKeys(target)
 	if err != nil {
 		return err
 	}
@@ -618,9 +683,21 @@ func restoreDatabase(file, identity, dataDir string, force bool, stdout io.Write
 	if err != nil {
 		return err
 	}
-	foreignKeyFile := own != nil && own.source == "data_dir" && encryptionKeyID(own.key) != x.Manifest.KeyID && rep.EncryptionKey != "data_dir"
-	if foreignKeyFile && !force {
-		return fmt.Errorf("the key file %s belongs to another installation, so the restored passwords and keys could not be decrypted with it; put the right key there, or add -force", own.name)
+	var foreign []string // key files here that do not belong to the backup: WRM would find them
+	haveKey := false
+	for _, k := range append(keyFiles, own...) {
+		switch {
+		case encryptionKeyID(k.key) == x.Manifest.KeyID:
+			haveKey = true
+		case k.source == "data_dir" && !slices.Contains(foreign, k.name):
+			foreign = append(foreign, k.name)
+		}
+	}
+	if len(foreign) > 0 && !force && rep.EncryptionKey != "data_dir" {
+		return fmt.Errorf("the key file %s belongs to another installation, so the restored passwords and keys could not be decrypted with it; put the right key there, or add -force (the file is then kept with another name)", foreign[0])
+	}
+	if err := markRestoredKey(context.Background(), x.DBPath, &x.Manifest, x.usedKey); err != nil {
+		return fmt.Errorf("mark the key of the restored database: %w", err)
 	}
 
 	// Everything is checked. Swap the files; the old ones stay with a suffix.
@@ -655,14 +732,16 @@ func restoreDatabase(file, identity, dataDir string, force bool, stdout io.Write
 			return rollback(err)
 		}
 	}
+	for _, p := range foreign {
+		if err := setAside(p); err != nil {
+			return rollback(err)
+		}
+	}
 	matchOwner(x.DBPath, dataDir)
 	keyPath, wrappedPath := "", ""
 	switch w := x.Manifest.WrappedKey; {
-	case len(x.Key) > 0 && rep.EncryptionKey != "keystore" && (own == nil || encryptionKeyID(own.key) != x.Manifest.KeyID):
-		keyPath = target + ".key"
-		if own != nil && own.source == "data_dir" {
-			keyPath = own.name
-		}
+	case len(x.Key) > 0 && rep.EncryptionKey != "keystore" && !haveKey:
+		keyPath = restoreKeyPath(target)
 		if err := setAside(keyPath); err != nil {
 			return rollback(err)
 		}
@@ -713,6 +792,9 @@ func restoreDatabase(file, identity, dataDir string, force bool, stdout io.Write
 	if exists {
 		fmt.Fprintf(stdout, "  old database: kept as %s; delete it when you no longer need it\n", target+stamp)
 	}
+	for _, p := range foreign {
+		fmt.Fprintf(stdout, "  other key:    %s is not the key of this backup; kept as %s\n", p, filepath.Base(p)+stamp)
+	}
 	switch {
 	case keyPath != "" && x.Manifest.WrappedKey != nil:
 		fmt.Fprintf(stdout, "  key:          written to %s\n\nIMPORTANT: this installation used a key store, and the key is a plain file now. Start WRM without the WRM_KEYSTORE variables,\nor set them and run wrm -keystore-wrap first.\n", keyPath)
@@ -722,8 +804,10 @@ func restoreDatabase(file, identity, dataDir string, force bool, stdout io.Write
 		fmt.Fprintf(stdout, "  key:          opened by the key store\n")
 	case wrappedPath != "" && rep.EncryptionKey == "not_available":
 		fmt.Fprintf(stdout, "  key:          wrapped, written to %s\n\nIMPORTANT: the key store %s (key %s) must unwrap it. Start WRM with the WRM_KEYSTORE variables of the old installation.\n", wrappedPath, x.Manifest.WrappedKey.Provider, x.Manifest.WrappedKey.Key)
-	case foreignKeyFile || rep.EncryptionKey == "not_available":
-		fmt.Fprintf(stdout, "\nIMPORTANT: the encryption key of this backup is not here. Before you start WRM, put your copy of the key in\n%s (or set ENCRYPTION_KEY / ENCRYPTION_KEY_FILE). Without it the stored passwords and keys stay unreadable.\n", target+".key")
+	case rep.EncryptionKey == "environment":
+		fmt.Fprintf(stdout, "  key:          the one in %s fits. WRM needs it at every start: where the service does not have this variable, put the key in\n                %s%s\n", own[0].name, restoreKeyPath(target), keyOwnerText(dataDir))
+	case rep.EncryptionKey == "not_available":
+		fmt.Fprintf(stdout, "\nIMPORTANT: the encryption key of this backup is not here, and WRM does not start without it. Put your copy of the key in\n  %s%s\nor set ENCRYPTION_KEY / ENCRYPTION_KEY_FILE.\n", restoreKeyPath(target), keyOwnerText(dataDir))
 	}
 	fmt.Fprintln(stdout, "\nStart WRM, sign in and check Admin → Security.")
 	return nil

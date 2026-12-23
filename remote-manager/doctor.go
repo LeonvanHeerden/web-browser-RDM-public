@@ -106,7 +106,7 @@ func collectDoctorChecksFor(inServer bool) []doctorCheck {
 
 	keyCheck := ""
 	if roDB != nil {
-		keyCheck, _ = readInternalSetting(context.Background(), roDB, keyCheckSetting)
+		keyCheck, _ = storedKeyCheck(context.Background(), roDB)
 	}
 	out = append(out, doctorEncryptionKey(dbPath, dbExists, keyCheck))
 	if c := doctorNodes(roDB); c != nil {

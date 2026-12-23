@@ -327,7 +327,7 @@ func lockdownAuditKey() {
 	if len(encryptionKey) > 0 {
 		return
 	}
-	check, err := readInternalSetting(context.Background(), db, keyCheckSetting)
+	check, err := storedKeyCheck(context.Background(), db)
 	if err == nil {
 		var k *dataKey
 		if k, err = loadDataKey(check, keyLoadOptions{readOnly: true, attempts: 1}); err == nil && k != nil {

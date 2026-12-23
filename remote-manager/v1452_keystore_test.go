@@ -124,6 +124,8 @@ func v1452Worker() {
 			code = run(keystoreWrapCLI)
 		case "rotate":
 			code = run(rotateEncryptionKeyCLI)
+		case "newkey":
+			code = run(newEncryptionKeyCLI)
 		case "doctor":
 			b.Reset()
 			code = runDoctor(&b, true)
@@ -1319,10 +1321,10 @@ func TestV1452WrapNewInstallation(t *testing.T) {
 	other.seed(v1452FileKey(t, other.db+".key"))
 	other.env = append(c.env(), vaultEnv(other.dir)...)
 	os.Remove(other.db + ".key")
-	if code, out := other.run("wrap"); code == 0 || !strings.Contains(out, "encryption key was not found") {
+	if code, out := other.run("wrap"); code == 0 || !strings.Contains(out, "was not found") {
 		t.Fatalf("wrap without the key: %d\n%s", code, out)
 	}
-	if code, out := other.run("wrap", "ENCRYPTION_KEY=some-other-key-of-another-place"); code == 0 || !strings.Contains(out, "does not open") {
+	if code, out := other.run("wrap", "ENCRYPTION_KEY=some-other-key-of-another-place"); code == 0 || !strings.Contains(out, "is not the key this database") {
 		t.Fatalf("wrap with a wrong key: %d\n%s", code, out)
 	}
 	if _, err := os.Stat(filepath.Join(other.dir, "encryption.key.wrapped")); err == nil {
@@ -1839,7 +1841,9 @@ func TestV1452RotationRefusals(t *testing.T) {
 	unchanged("database in use")
 
 	// A key that is not the one of this database.
-	if code, out := e.run("rotate", "ENCRYPTION_KEY=the-key-of-some-other-installation"); code == 0 || !strings.Contains(out, "opens none") {
+	wrong := filepath.Join(t.TempDir(), "other.key")
+	os.WriteFile(wrong, []byte("the-key-of-some-other-installation"), 0o600)
+	if code, out := e.run("rotate", "ENCRYPTION_KEY_FILE="+wrong); code == 0 || !strings.Contains(out, "is not the key this database") {
 		t.Fatalf("rotation with a wrong key: %d\n%s", code, out)
 	}
 	unchanged("wrong key")

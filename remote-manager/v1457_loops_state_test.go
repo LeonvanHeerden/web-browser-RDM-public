@@ -91,9 +91,13 @@ func TestV1457LoopsWrongKey(t *testing.T) {
 	if err := start(first); err != nil {
 		t.Fatal(err)
 	}
-	if getInternal(keyCheckSetting) != "" {
-		t.Error("a single server with a plain key stores no check value")
+	if getInternal(keyCheckSetting) != keyCheckValue(encryptionKey) {
+		t.Error("the check value is missing")
 	}
+	if err := start(other); err == nil {
+		t.Error("a single server started with another key than before")
+	}
+	setInternal(keyCheckSetting, "") // a database of an older version
 	polExec(t, `UPDATE users SET totp_secret=? WHERE id=?`, encryptValue("JBSWY3DPEHPK3PXP"), polUser(t, "loops-key", false))
 	loopNode(t, "node-1", true, "node-2")
 	if err := start(other); err == nil {
