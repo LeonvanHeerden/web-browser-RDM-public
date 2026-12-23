@@ -192,9 +192,41 @@ func usernameOf(userID int) string {
 
 // revokeUserSessions signs the user out everywhere but in exceptSessionID (0 = everywhere) and
 // ends what those sign-in sessions opened.
-func revokeUserSessions(userID int, exceptSessionID int) int64 {
-	n, _ := endSignIns(signInEnded, `DELETE FROM auth_sessions WHERE user_id=? AND id != ? RETURNING id`, userID, exceptSessionID)
-	return n
+func revokeUserSessions(userID int, exceptSessionID int) (int64, error) {
+	n, err := endSignIns(signInEnded, endUserSessionsSQL, userID, exceptSessionID)
+	if err != nil {
+		log.Printf("end the sign-in sessions of user %d: %v", userID, err)
+	}
+	return n, err
+}
+
+const endUserSessionsSQL = `DELETE FROM auth_sessions WHERE user_id=? AND id != ? RETURNING id`
+
+// changeSignIn stores a new password or second factor and signs the user out everywhere but in
+// exceptSessionID, both or neither: a new password must never leave the old sessions open.
+func changeSignIn(userID, exceptSessionID int, update string, args ...interface{}) (int64, error) {
+	tx, err := db.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(update, args...); err != nil {
+		return 0, err
+	}
+	ids, err := deletedIDs(tx, endUserSessionsSQL, userID, exceptSessionID)
+	if err != nil {
+		return 0, err
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return endSessions(ids, signInEnded), nil
+}
+
+// signInUnchanged answers when changeSignIn failed.
+func signInUnchanged(w http.ResponseWriter, userID int, err error) {
+	log.Printf("change the sign-in of user %d: %v", userID, err)
+	jsonError(w, "The database is busy; nothing was changed. Try again.", 503)
 }
 
 func cleanupAuthSessions() {
@@ -1025,8 +1057,11 @@ func apiAuthPasswordHandler(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, "Server error", 500)
 		return
 	}
-	db.Exec(`UPDATE users SET password_hash=?, must_change_password=0, password_changed_at=? WHERE id=?`, hash, time.Now().UTC().Format(time.RFC3339), u.ID)
-	n := revokeUserSessions(u.ID, s.ID)
+	n, err := changeSignIn(u.ID, s.ID, `UPDATE users SET password_hash=?, must_change_password=0, password_changed_at=? WHERE id=?`, hash, nowRFC(), u.ID)
+	if err != nil {
+		signInUnchanged(w, u.ID, err)
+		return
+	}
 	mcpRevokeWhere(r, "user_id=?", []interface{}{u.ID}, u.ID, "password changed")
 	if !u.MustChange { // the first password of a new account: the administrator may just have set the address
 		mailDropPending(u.ID)
@@ -1195,7 +1230,11 @@ func apiAuthSessionsHandler(w http.ResponseWriter, r *http.Request) {
 		jsonOK(w, out)
 	case http.MethodDelete:
 		if idStr == "" {
-			n := revokeUserSessions(s.UserID, s.ID)
+			n, err := revokeUserSessions(s.UserID, s.ID)
+			if err != nil {
+				jsonError(w, "Database busy, try again", 503)
+				return
+			}
 			auditLog(r, s.UserID, "auth.sessions_revoked", "", map[string]int64{"count": n})
 			jsonOK(w, map[string]int64{"revoked": n})
 			return
@@ -1584,10 +1623,16 @@ func apiAdminUserByIDHandler(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		mustChange := p.MustChange == nil || *p.MustChange
-		hash, _ := hashPassword(p.Password)
-		db.Exec(`UPDATE users SET password_hash=?, must_change_password=?, failed_logins=0, locked_until='', password_changed_at=?, sso_only=0 WHERE id=?`,
-			hash, boolToInt(mustChange), time.Now().UTC().Format(time.RFC3339), id)
-		revokeUserSessions(id, 0)
+		hash, err := hashPassword(p.Password)
+		if err != nil {
+			jsonError(w, "Server error", 500)
+			return
+		}
+		if _, err := changeSignIn(id, 0, `UPDATE users SET password_hash=?, must_change_password=?, failed_logins=0, locked_until='', password_changed_at=?, sso_only=0 WHERE id=?`,
+			hash, boolToInt(mustChange), nowRFC(), id); err != nil {
+			signInUnchanged(w, id, err)
+			return
+		}
 		mcpRevokeWhere(r, "user_id=?", []interface{}{id}, adminID, "password reset by an administrator")
 		mailDropPending(id)
 		auditLog(r, adminID, "admin.user_password_reset", target.Username, map[string]bool{"must_change_password": mustChange})
@@ -1596,13 +1641,19 @@ func apiAdminUserByIDHandler(w http.ResponseWriter, r *http.Request) {
 		if !requireStepUp(w, r, "user_reset_2fa") {
 			return
 		}
-		db.Exec(`UPDATE users SET totp_secret='', totp_enabled=0, totp_pending='', recovery_codes='' WHERE id=?`, id)
-		revokeUserSessions(id, 0)
+		if _, err := changeSignIn(id, 0, `UPDATE users SET totp_secret='', totp_enabled=0, totp_pending='', recovery_codes='' WHERE id=?`, id); err != nil {
+			signInUnchanged(w, id, err)
+			return
+		}
 		mcpRevokeWhere(r, "user_id=?", []interface{}{id}, adminID, "2FA reset by an administrator")
 		auditLog(r, adminID, "admin.user_2fa_reset", target.Username, nil)
 		jsonOK(w, map[string]bool{"ok": true})
 	case action == "revoke-sessions" && r.Method == http.MethodPost:
-		n := revokeUserSessions(id, 0)
+		n, err := revokeUserSessions(id, 0)
+		if err != nil {
+			jsonError(w, "Database busy, try again", 503)
+			return
+		}
 		disconnectUserEverywhere(id, adminID, "An administrator signed you out")
 		auditLog(r, adminID, "admin.user_sessions_revoked", target.Username, map[string]int64{"count": n})
 		jsonOK(w, map[string]interface{}{"ok": true, "revoked": n})

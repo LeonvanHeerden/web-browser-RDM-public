@@ -399,7 +399,12 @@ func apiAuthResetHandler(w http.ResponseWriter, r *http.Request) {
 			jsonError(w, "This link is no longer valid. Ask for a new one.", 400)
 			return
 		}
-		db.Exec(`UPDATE users SET password_hash=?, must_change_password=0, failed_logins=0, locked_until='', password_changed_at=? WHERE id=?`, hash, nowRFC(), u.ID)
+		n, err := changeSignIn(u.ID, 0, `UPDATE users SET password_hash=?, must_change_password=0, failed_logins=0, locked_until='', password_changed_at=? WHERE id=?`, hash, nowRFC(), u.ID)
+		if err != nil {
+			db.Exec(`UPDATE auth_links SET used_at='' WHERE id=?`, l.ID) // the link still works
+			signInUnchanged(w, u.ID, err)
+			return
+		}
 		db.Exec(`UPDATE auth_links SET used_at=? WHERE user_id=? AND kind IN (?,?) AND used_at=''`, "replaced", u.ID, authLinkReset, authLinkActivate)
 		if l.Kind == authLinkReset {
 			mailDropPending(u.ID)
@@ -407,7 +412,6 @@ func apiAuthResetHandler(w http.ResponseWriter, r *http.Request) {
 			// opening the invitation proves the address
 			db.Exec(`UPDATE users SET email=?, email_verified=1, email_pending='', email_token='', email_token_at='' WHERE id=? AND lower(email_pending)=lower(?)`, l.Email, u.ID, l.Email)
 		}
-		n := revokeUserSessions(u.ID, 0)
 		mcpRevokeWhere(r, "user_id=?", []interface{}{u.ID}, u.ID, "password reset")
 		attemptBack(ip, strings.ToLower(u.Username), addressLimit(), true)
 		auditLogAs(r, u.ID, u.Username, "auth.reset_link_used", "", map[string]interface{}{"kind": l.Kind, "sessions_revoked": n})

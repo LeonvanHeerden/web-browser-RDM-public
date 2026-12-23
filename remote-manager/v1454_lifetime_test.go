@@ -549,7 +549,7 @@ func TestV1454LifetimeDesktopWithdrawnDuringHandshake(t *testing.T) {
 		}
 	}()
 	setSetting("guacd_address", ln.Addr().String())
-	connID := user.addConnection("lt-desktop", "desktop.example.com:3389")
+	connID := user.addConnection("lt-desktop", "192.0.2.10:3389")
 	db.Exec(`UPDATE connections SET protocol='RDP' WHERE id=?`, connID)
 	dc := user.openDesktop(connID)
 	select {

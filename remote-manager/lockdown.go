@@ -149,7 +149,8 @@ func lockdownApply(r *http.Request, byID int, reason string) map[string]int {
 		if userIsBreakGlass(id) {
 			continue
 		}
-		out["sessions_ended"] += int(revokeUserSessions(id, 0))
+		n, _ := revokeUserSessions(id, 0)
+		out["sessions_ended"] += int(n)
 	}
 	out["ai_connections_ended"] = mcpShutdown(byID, "lockdown", nil)
 	return out

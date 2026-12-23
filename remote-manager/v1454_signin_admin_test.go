@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"strings"
@@ -212,4 +213,54 @@ func v1454User(t *testing.T, name string) *userRow {
 		t.Fatal(err)
 	}
 	return u
+}
+
+// A new password or a removed second factor ends the old sign-in sessions, or it is not stored.
+func TestV1454PasswordResetEndsSessionsOrFails(t *testing.T) {
+	d := newV1454DB(t)
+	add := func(name string, admin bool) (int, *http.Cookie) {
+		res, err := db.Exec(`INSERT INTO users (username, password_hash, is_admin, totp_enabled, totp_secret, created_at) VALUES (?,'old',?,?,'s',?)`, name, boolInt(admin), boolInt(!admin), nowRFC())
+		if err != nil {
+			t.Fatal(err)
+		}
+		id, _ := res.LastInsertId()
+		rec := httptest.NewRecorder()
+		if err := createAuthSession(rec, httptest.NewRequest("GET", "/", nil), int(id), ""); err != nil {
+			t.Fatal(err)
+		}
+		return int(id), rec.Result().Cookies()[0]
+	}
+	_, cookie := add("v1454-pw-admin", true)
+	user, _ := add("v1454-pw-user", false)
+	post := func(action string) int {
+		r := httptest.NewRequest("POST", fmt.Sprintf("/api/admin/users/%d/%s", user, action), strings.NewReader(`{}`))
+		r.AddCookie(cookie)
+		w := httptest.NewRecorder()
+		apiAdminUserByIDHandler(w, r)
+		return w.Code
+	}
+	state := func() (hash string, second, sessions int) {
+		if err := db.QueryRow(`SELECT password_hash, totp_enabled, (SELECT COUNT(*) FROM auth_sessions WHERE user_id=users.id) FROM users WHERE id=?`, user).Scan(&hash, &second, &sessions); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	d.failOn(func(q string) bool { return strings.HasPrefix(q, "DELETE FROM auth_sessions ") })
+	for _, action := range []string{"reset-password", "reset-2fa", "revoke-sessions"} {
+		if code := post(action); code != 503 {
+			t.Errorf("%s when the sessions cannot be ended: %d", action, code)
+		}
+		if hash, second, sessions := state(); hash != "old" || second != 1 || sessions != 1 {
+			t.Errorf("%s changed the account although it failed: %q, 2FA %d, %d sessions", action, hash, second, sessions)
+		}
+	}
+	d.failOn(func(string) bool { return false })
+	for _, action := range []string{"reset-password", "reset-2fa"} {
+		if code := post(action); code != 200 {
+			t.Errorf("%s: %d", action, code)
+		}
+	}
+	if hash, second, sessions := state(); hash == "old" || second != 0 || sessions != 0 {
+		t.Errorf("after both resets: hash %q, 2FA %d, %d sessions", hash, second, sessions)
+	}
 }

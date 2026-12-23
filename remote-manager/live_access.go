@@ -303,19 +303,30 @@ const signInEnded = "The sign-in session it was opened in has ended"
 // everything that was opened in them. Sessions that expired are deleted where they are noticed;
 // liveRecheck ends what they opened.
 func endSignIns(reason, del string, args ...interface{}) (int64, error) {
-	rows, err := db.Query(del, args...)
-	if err != nil {
-		return 0, err
-	}
+	ids, err := deletedIDs(db, del, args...)
+	return endSessions(ids, reason), err
+}
+
+// deletedIDs runs a DELETE … RETURNING id.
+func deletedIDs(d dbHandle, del string, args ...interface{}) (map[int]bool, error) {
 	ids := map[int]bool{}
+	rows, err := d.QueryContext(context.Background(), del, args...)
+	if err != nil {
+		return ids, err
+	}
+	defer rows.Close()
 	for rows.Next() {
 		var id int
-		if rows.Scan(&id) == nil {
-			ids[id] = true
+		if err := rows.Scan(&id); err != nil {
+			return ids, err
 		}
+		ids[id] = true
 	}
-	err = rows.Err()
-	rows.Close()
+	return ids, rows.Err()
+}
+
+// endSessions ends what these sign-in sessions opened.
+func endSessions(ids map[int]bool, reason string) int64 {
 	if len(ids) > 0 {
 		endLive(0, func(l liveAccess) string {
 			if ids[l.SessionID] {
@@ -324,7 +335,7 @@ func endSignIns(reason, del string, args ...interface{}) (int64, error) {
 			return ""
 		})
 	}
-	return int64(len(ids)), err
+	return int64(len(ids))
 }
 
 // endConnections ends everything that uses connections which were just deleted.

@@ -14,7 +14,7 @@ func endUserAccess(r *http.Request, userID, byID int, reason string) map[string]
 	for k, v := range disconnectUserEverywhere(userID, byID, "Your access ended: "+reason) {
 		out[k] = v
 	}
-	out["sessions_ended"] = revokeUserSessions(userID, 0)
+	out["sessions_ended"], _ = revokeUserSessions(userID, 0)
 	mcpShutdown(byID, reason, func(uid int) bool { return uid == userID })
 	out["ai_connections_revoked"] = mcpRevokeWhere(r, "user_id=?", []interface{}{userID}, byID, reason)
 	out["medium_jobs_stopped"] = mdCancelUserJobs(userID, "access ended: "+reason)
