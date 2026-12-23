@@ -2,7 +2,6 @@ package main
 
 import (
 	"archive/zip"
-	"bytes"
 	"crypto/sha256"
 	"crypto/tls"
 	"encoding/hex"
@@ -259,7 +258,7 @@ func listRemoteFilesHandler(w http.ResponseWriter, r *http.Request) {
 			return fmt.Errorf("cannot list %s: %v", p, err)
 		}
 		for _, e := range entries {
-			if e.Name == "." || e.Name == ".." {
+			if !isRemoteFileName(e.Name) {
 				continue
 			}
 			list = append(list, FileItem{Name: e.Name, IsDir: e.Type == ftp.EntryTypeFolder, IsLink: e.Type == ftp.EntryTypeLink, Size: int64(e.Size), ModTime: e.Time.Unix()})
@@ -305,6 +304,7 @@ func listRemoteRecursiveHandler(w http.ResponseWriter, r *http.Request) {
 			files = append(files, recursiveFile{Path: p, Name: path.Base(p), Size: info.Size()})
 			return nil
 		}
+		seen := 0
 		var walk func(dir string) error
 		walk = func(dir string) error {
 			entries, err := readRemoteDir(sc, dir)
@@ -315,9 +315,10 @@ func listRemoteRecursiveHandler(w http.ResponseWriter, r *http.Request) {
 				return nil
 			}
 			for _, e := range entries {
-				if len(files) >= maxFiles || r.Context().Err() != nil {
+				if seen >= maxFiles || r.Context().Err() != nil {
 					return nil
 				}
+				seen++
 				full := joinRemote(dir, e.Name())
 				if e.IsDir() {
 					if err := walk(full); err != nil {
@@ -481,7 +482,10 @@ type zipStats struct {
 	conn  *Connection
 	files int
 	bytes int64
+	paths int // characters of the names in the ZIP
 }
+
+var errZipTooMany = errors.New("too many files for one ZIP download; download the folders one by one")
 
 func zipRemoteDir(r *http.Request, sc *sftp.Client, zw *zip.Writer, remotePath, baseName string, st *zipStats) error {
 	entries, err := readRemoteDir(sc, remotePath)
@@ -500,7 +504,7 @@ func zipRemoteDir(r *http.Request, sc *sftp.Client, zw *zip.Writer, remotePath, 
 		zipPath := baseName + "/" + strings.ReplaceAll(entry.Name(), "\\", "_")
 		if entry.IsDir() {
 			if err := zipRemoteDir(r, sc, zw, fullRemote, zipPath, st); err != nil {
-				if r.Context().Err() != nil || isConnLostErr(err) {
+				if r.Context().Err() != nil || isConnLostErr(err) || errors.Is(err, errZipTooMany) {
 					return err
 				}
 				log.Printf("zip subdir %s: %v", fullRemote, err)
@@ -509,6 +513,9 @@ func zipRemoteDir(r *http.Request, sc *sftp.Client, zw *zip.Writer, remotePath, 
 		}
 		if !entry.Mode().IsRegular() {
 			continue
+		}
+		if st.paths += len(zipPath); st.paths > maxCopyPaths {
+			return errZipTooMany
 		}
 		f, err := sc.Open(fullRemote)
 		if err != nil {
@@ -702,22 +709,7 @@ func uploadRemoteFileHandler(w http.ResponseWriter, r *http.Request) {
 					f.Close()
 				}
 			}
-			if q.Get("edit") == "1" {
-				// The editor keeps the file itself (a file mounted into a container must stay the
-				// same one). Its text is received completely before the file is touched.
-				head, err := io.ReadAll(io.LimitReader(cr, editBufferMax))
-				if err != nil {
-					return err
-				}
-				return overwriteRemoteFile(sc, fullPath, func(dst *sftp.File) error {
-					_, err := dst.ReadFrom(io.MultiReader(bytes.NewReader(head), cr))
-					return err
-				})
-			}
-			return replaceRemoteFile(sc, fullPath, func(dst *sftp.File) error {
-				_, err := dst.ReadFrom(cr)
-				return err
-			})
+			return replaceRemoteFile(sc, fullPath, cr, q.Get("edit") == "1")
 		}, func(fc *ftp.ServerConn) error {
 			if targetDir != baseDir {
 				ftpMkdirAll(fc, targetDir)
@@ -811,10 +803,6 @@ func uploadRemoteFileHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Write(jsonMarshal(body))
 }
-
-// editBufferMax is how much of a file saved in the editor is received before the old file
-// is overwritten (the editor opens files up to a few MB).
-const editBufferMax = 16 << 20
 
 var errConflict = errors.New("file exists")
 var errTooLarge = errors.New("file exceeds the maximum upload size set by the administrator")

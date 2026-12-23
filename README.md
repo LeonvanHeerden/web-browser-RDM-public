@@ -1656,7 +1656,8 @@ Copy files and folders **directly from one SSH/SFTP server to another**. The dat
 - Open with **⚡ Transfer** in a file manager or from the context menu. The dual-panel dialog shows the source (with your selection) on the left and the destination connection and folder on the right.
 - **If a file exists:** *Ask each time* (checks for conflicts first and asks once for all), *Overwrite all*, *Skip existing*, *Overwrite if newer*.
 - Folders are copied recursively with their structure. File modification times are preserved. Up to **4 files are copied in parallel**.
-- An existing file is replaced only when its copy is complete, so an interrupted transfer leaves the old one in place. A folder never replaces a file of the same name: it is reported as failed.
+- An existing file is replaced only when its copy is complete, so an interrupted transfer leaves the old one in place. Up to 16 MB the file itself stays and only its content changes (bind mounts of single files, hard links, ACLs and SELinux labels keep working); while it is written, its content from before lies next to it as `.wrm-old-…`, and stays there when the connection breaks in that moment. A larger file is written as `.wrm-part-…` first and then takes the old one's place. Such an incomplete file that a broken connection left is removed when WRM writes into that folder a day later or more. Uploads work the same way.
+- Folders more than 500 levels deep, names that are no plain file name, and names with a backslash on their way to a Windows server are not copied. A folder never replaces a file of the same name: it is reported as failed.
 - Live progress: per-file progress, total bytes, speed (sliding window), **ETA**, results list with errors.
 - **Minimize** the dialog to a small floating progress bar (draggable, always kept on screen) and keep working. **Cancel** stops the transfer on the server too.
 - A sound plays when the transfer finishes (success or error).
@@ -3277,6 +3278,7 @@ remote-manager/
   v1452_keystore_backup_test.go  protected backups with a key store and after a rotation
   v1453_rotation_list_test.go    the rotation list names every kind of secret and never a value; audit entries of wrm commands
   v1454_files_test.go, v1454_files_limits_test.go  deleting links, copying onto the same file, listings and requests without an end
+  v1454_review_files_test.go     names and endless folders of a hostile server, files that stay the same when their content is replaced, leftovers of broken connections, guacd updates, addon panels
   v1454_files_net_test.go, v1454_files_turn_test.go  targets of desktops and network tools, public_only addresses, TURN relay
   v1454_files_child_test.go      environment and time limits of the programs WRM starts
   v1454_files_desktop_test.go    RDP certificates against a fake server

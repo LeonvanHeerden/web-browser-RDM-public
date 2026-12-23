@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/pkg/sftp"
@@ -302,37 +303,34 @@ func TestV1454FilesInterruptedCopy(t *testing.T) {
 	file := filepath.Join(dir, "a.txt")
 	v1454Write(t, file, "old content")
 	stop := errors.New("cancelled")
-	err := replaceRemoteFile(sc, file, func(f *sftp.File) error {
-		io.WriteString(f, "half")
-		return stop
-	})
-	if !errors.Is(err, stop) {
-		t.Errorf("error: %v", err)
+	// A small file and one that goes through a temporary file.
+	for _, size := range []int{4, keepFileMax + 100} {
+		err := replaceRemoteFile(sc, file, io.MultiReader(strings.NewReader(strings.Repeat("h", size)), iotest.ErrReader(stop)), false)
+		if !errors.Is(err, stop) {
+			t.Errorf("error: %v", err)
+		}
+		v1454Content(t, file, "old content")
+		v1454NoParts(t, dir)
 	}
-	v1454Content(t, file, "old content")
-	v1454NoParts(t, dir)
 
 	// In place (no access to the folder): longer, shorter and equal content.
 	for _, s := range []string{"a much longer content than before", "short", "short"} {
-		if err := overwriteRemoteFile(sc, file, func(f *sftp.File) error { _, err := io.WriteString(f, s); return err }); err != nil {
+		if err := overwriteRemoteFile(sc, file, strings.NewReader(s)); err != nil {
 			t.Error(err)
 		}
 		v1454Content(t, file, s)
 	}
 	// A copy onto itself in place changes nothing.
-	if err := overwriteRemoteFile(sc, file, func(f *sftp.File) error {
-		in, err := sc.Open(file)
-		if err != nil {
-			return err
-		}
-		defer in.Close()
-		_, err = io.Copy(f, in)
-		return err
-	}); err != nil {
+	in, err := sc.Open(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := overwriteRemoteFile(sc, file, in); err != nil {
 		t.Error(err)
 	}
+	in.Close()
 	v1454Content(t, file, "short")
-	if err := replaceRemoteFile(sc, dir, func(*sftp.File) error { return nil }); err == nil {
+	if err := replaceRemoteFile(sc, dir, strings.NewReader("x"), false); err == nil {
 		t.Error("a folder was replaced by a file")
 	}
 }
@@ -357,8 +355,9 @@ func TestV1454FilesReplaceWithoutPosixRename(t *testing.T) {
 		return refuse && strings.HasPrefix(from, "/"+remotePartPrefix)
 	}}
 	sc := v1454SFTP(t, func(c io.ReadWriteCloser) { sftp.NewRequestServer(c, h).Serve() })
-	put := func(s string) error {
-		return replaceRemoteFile(sc, "/a.txt", func(f *sftp.File) error { _, err := io.WriteString(f, s); return err })
+	put := func(s string) error { // the way of a large file
+		old, _ := sc.Stat("/a.txt")
+		return replaceByPart(sc, "/a.txt", old, strings.NewReader(s))
 	}
 	check := func(want string) {
 		t.Helper()

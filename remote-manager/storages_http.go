@@ -110,13 +110,16 @@ var storageInlineTypes = map[string]bool{
 	"application/pdf": true, "application/ogg": true, "text/plain": true, "text/vtt": true,
 }
 
+// reMediaType: one type only. Of a list ("video/a,text/html") a browser takes the last.
+var reMediaType = regexp.MustCompile(`^(video|audio)/[a-z0-9.+-]+$`)
+
 var reCharset = regexp.MustCompile(`^[A-Za-z0-9_-]{1,40}$`)
 
 // storageObjectHeaders sets the headers under which an object leaves the storage: its type,
 // whether it may be shown, and a policy that lets a shown document run nothing.
 func storageObjectHeaders(h http.Header, ct, key string, inline bool) {
 	base := strings.ToLower(strings.TrimSpace(strings.Split(ct, ";")[0]))
-	safe := storageInlineTypes[base] || strings.HasPrefix(base, "video/") || strings.HasPrefix(base, "audio/")
+	safe := storageInlineTypes[base] || reMediaType.MatchString(base)
 	switch {
 	case safe:
 		// Only what is understood goes on: browsers read "image/png;x,text/html" as HTML.

@@ -1,0 +1,473 @@
+package main
+
+import (
+	"archive/zip"
+	"bytes"
+	"crypto/ed25519"
+	"crypto/rand"
+	"errors"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"path"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/pkg/sftp"
+	"golang.org/x/crypto/ssh"
+)
+
+// Review of v14.54.0, files: what a hostile or a breaking server can do.
+
+type v1454Entry struct {
+	v1454Info
+	name string
+	mode os.FileMode
+}
+
+func (e v1454Entry) Name() string      { return e.name }
+func (e v1454Entry) Mode() os.FileMode { return e.mode }
+func (e v1454Entry) IsDir() bool       { return e.mode.IsDir() }
+func (e v1454Entry) Size() int64       { return int64(len("evil")) }
+
+type v1454Entries []os.FileInfo
+
+func (l v1454Entries) ListAt(out []os.FileInfo, off int64) (int, error) {
+	if off >= int64(len(l)) {
+		return 0, io.EOF
+	}
+	return copy(out, l[off:]), nil
+}
+
+// v1454Tree answers listings with list; every file has the content "evil".
+type v1454Tree struct {
+	list func(dir string) v1454Entries
+	stat func(p string) (os.FileMode, bool)
+}
+
+func (f v1454Tree) Filelist(r *sftp.Request) (sftp.ListerAt, error) {
+	if r.Method == "List" {
+		return f.list(r.Filepath), nil
+	}
+	mode, ok := f.stat(r.Filepath)
+	if !ok {
+		return nil, os.ErrNotExist
+	}
+	return v1454Entries{v1454Entry{name: path.Base(r.Filepath), mode: mode}}, nil
+}
+func (f v1454Tree) Fileread(*sftp.Request) (io.ReaderAt, error) {
+	return strings.NewReader("evil"), nil
+}
+
+// v1454SSHServer is an SSH server whose SFTP answers come from h.
+func v1454SSHServer(t *testing.T, h sftp.Handlers) string {
+	t.Helper()
+	_, priv, _ := ed25519.GenerateKey(rand.Reader)
+	signer, err := ssh.NewSignerFromKey(priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := &ssh.ServerConfig{PasswordCallback: func(ssh.ConnMetadata, []byte) (*ssh.Permissions, error) { return nil, nil }}
+	cfg.AddHostKey(signer)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	host := normalizeHostKeyHost(ln.Addr().String())
+	db.Exec(`DELETE FROM known_hosts WHERE host=?`, host)
+	t.Cleanup(func() { ln.Close(); db.Exec(`DELETE FROM known_hosts WHERE host=?`, host) })
+	channel := func(nch ssh.NewChannel) {
+		ch, reqs, err := nch.Accept()
+		if err != nil {
+			return
+		}
+		for req := range reqs {
+			req.Reply(req.Type == "subsystem", nil)
+			if req.Type == "subsystem" {
+				go func() { sftp.NewRequestServer(ch, h).Serve(); ch.Close() }()
+			}
+		}
+	}
+	go func() {
+		for {
+			nc, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				_, chans, reqs, err := ssh.NewServerConn(nc, cfg)
+				if err != nil {
+					return
+				}
+				go ssh.DiscardRequests(reqs)
+				for nch := range chans {
+					go channel(nch)
+				}
+			}()
+		}
+	}()
+	return ln.Addr().String()
+}
+
+func (c *testClient) v1454ZIP(conn int, dir string) []string {
+	c.t.Helper()
+	resp := c.do("GET", "/api/remote/download-dir?id="+strconv.Itoa(conn)+"&path="+url.QueryEscape(dir), nil, "")
+	b, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	zr, err := zip.NewReader(bytes.NewReader(b), int64(len(b)))
+	if err != nil {
+		c.t.Fatalf("zip: %d %v", resp.StatusCode, err)
+	}
+	var names []string
+	for _, f := range zr.File {
+		names = append(names, f.Name)
+	}
+	return names
+}
+
+// A server that lists a folder "..": nothing may land outside the chosen folder.
+func TestV1454ReviewHostileNames(t *testing.T) {
+	folder := os.ModeDir | 0o755
+	h := sftp.InMemHandler()
+	var up atomic.Bool
+	tree := v1454Tree{stat: func(p string) (os.FileMode, bool) {
+		if path.Base(p) == "authorized_keys" || path.Base(p) == "ok.txt" {
+			return 0o644, true
+		}
+		return folder, true
+	}, list: func(dir string) v1454Entries {
+		switch {
+		case dir == "/data", dir == "/" && up.CompareAndSwap(false, true):
+			return v1454Entries{v1454Entry{name: "x/..", mode: folder}, v1454Entry{name: "a/.", mode: folder}, v1454Entry{name: "ok.txt", mode: 0o644}}
+		case dir == "/":
+			return v1454Entries{v1454Entry{name: ".ssh", mode: folder}}
+		case dir == "/.ssh":
+			return v1454Entries{v1454Entry{name: "authorized_keys", mode: 0o644}}
+		}
+		return nil
+	}}
+	h.FileList, h.FileGet = tree, tree
+	srv := newTestServer(t)
+	u := newTestUser(t, srv, "f54r-names", false)
+	src := u.addConnection("f54r-hostile", v1454SSHServer(t, h))
+	dst := u.addConnection("f54r-good", startTestSSHServer(t))
+	home := t.TempDir()
+	keys := filepath.Join(home, ".ssh", "authorized_keys")
+	v1454Write(t, keys, "my key")
+	backup := filepath.Join(home, "backup")
+	os.Mkdir(backup, 0o755)
+
+	if d := u.v1454Copy(src, dst, backup, "overwrite", "/data"); d.OK != 1 || d.Failed != 0 {
+		t.Errorf("copy: %+v", d)
+	}
+	v1454Content(t, keys, "my key")
+	v1454Content(t, filepath.Join(backup, "data", "ok.txt"), "evil")
+	if d := u.v1454Copy(src, dst, backup, "overwrite", "/data/.."); d.OK != 0 || d.Failed != 1 {
+		t.Errorf("copy of ..: %+v", d)
+	}
+	up.Store(false)
+	if n := u.v1454ZIP(src, "/data"); len(n) != 1 || n[0] != "data/ok.txt" {
+		t.Errorf("names in the ZIP: %q", n)
+	}
+	for name, want := range map[string]bool{"a": true, "..a": true, `a\b`: true, "": false, ".": false, "..": false, "a/b": false, "/": false, "a\x00b": false} {
+		if isRemoteFileName(name) != want {
+			t.Errorf("isRemoteFileName(%q) = %v", name, !want)
+		}
+	}
+}
+
+// A name with backslashes is a path on a Windows server and an ordinary name elsewhere.
+func TestV1454ReviewCopyBackslashName(t *testing.T) {
+	srv := newTestServer(t)
+	u := newTestUser(t, srv, "f54r-bs", false)
+	src := u.addConnection("f54r-bs-src", startTestSSHServer(t))
+	h := sftp.InMemHandler()
+	mem := h.FileList
+	written := &v1454Written{FileWriter: h.FilePut}
+	h.FilePut = written
+	h.FileList = v1454Lister(func(r *sftp.Request) (sftp.ListerAt, error) {
+		if strings.HasSuffix(r.Filepath, `\.`) { // Windows reads "folder\." as the folder
+			return v1454Entries{v1454Entry{name: ".", mode: os.ModeDir | 0o755}}, nil
+		}
+		return mem.Filelist(r)
+	})
+	windows := u.addConnection("f54r-bs-win", v1454SSHServer(t, h))
+	name := `..\..\evil.txt`
+	dir := filepath.Join(t.TempDir(), "data")
+	v1454Write(t, filepath.Join(dir, name), "x")
+	v1454Write(t, filepath.Join(dir, "ok.txt"), "x")
+	for _, f := range []string{dir, filepath.Join(dir, name)} {
+		if d := u.v1454Copy(src, windows, "/in", "overwrite", f); d.Failed != 1 || !strings.Contains(strings.Join(d.ErrorList, " "), "name cannot be used") {
+			t.Errorf("copy of %s: %+v", f, d)
+		}
+	}
+	for _, p := range written.names() {
+		if strings.Contains(p, `\`) {
+			t.Errorf("written: %s", p)
+		}
+	}
+	to := t.TempDir()
+	if d := u.v1454Copy(src, src, to, "overwrite", dir); d.OK != 2 {
+		t.Errorf("copy to a Unix server: %+v", d)
+	}
+	v1454Content(t, filepath.Join(to, "data", name), "x")
+}
+
+type v1454Lister func(*sftp.Request) (sftp.ListerAt, error)
+
+func (f v1454Lister) Filelist(r *sftp.Request) (sftp.ListerAt, error) { return f(r) }
+
+// v1454Written remembers the files opened for writing and can stop a write in the middle.
+type v1454Written struct {
+	sftp.FileWriter
+	opened atomic.Pointer[[]string]
+	fail   func(p string) error // called before every written block
+}
+
+func (w *v1454Written) names() []string {
+	if p := w.opened.Load(); p != nil {
+		return *p
+	}
+	return nil
+}
+
+func (w *v1454Written) Filewrite(r *sftp.Request) (io.WriterAt, error) {
+	for {
+		old := w.opened.Load()
+		var list []string
+		if old != nil {
+			list = *old
+		}
+		list = append(append([]string{}, list...), r.Filepath)
+		if w.opened.CompareAndSwap(old, &list) {
+			break
+		}
+	}
+	f, err := w.FileWriter.Filewrite(r)
+	if err != nil || w.fail == nil {
+		return f, err
+	}
+	p := r.Filepath
+	return v1454WriterAt(func(b []byte, off int64) (int, error) {
+		if err := w.fail(p); err != nil {
+			return 0, err
+		}
+		return f.WriteAt(b, off)
+	}), nil
+}
+
+type v1454WriterAt func([]byte, int64) (int, error)
+
+func (f v1454WriterAt) WriteAt(b []byte, off int64) (int, error) { return f(b, off) }
+
+// An upload and a copy change the content of an existing file, not the file: a bind mount of
+// one file into a container stays with the file (here: a hard link).
+func TestV1454ReviewReplaceKeepsTheFile(t *testing.T) {
+	srv := newTestServer(t)
+	u := newTestUser(t, srv, "f54r-inode", false)
+	conn := u.addConnection("f54r-inode", startTestSSHServer(t))
+	dir := t.TempDir()
+	conf, mounted := filepath.Join(dir, "nginx.conf"), filepath.Join(dir, "mounted")
+	v1454Write(t, conf, "the old content")
+	os.Chmod(conf, 0o640)
+	os.Link(conf, mounted)
+	if st := u.v1454Upload(conn, dir, "&overwrite=1", "nginx.conf", "uploaded"); st != "ok" {
+		t.Errorf("upload: %s", st)
+	}
+	v1454Content(t, mounted, "uploaded")
+	src := filepath.Join(t.TempDir(), "nginx.conf")
+	v1454Write(t, src, "copied from another server")
+	if d := u.v1454Copy(conn, conn, dir, "overwrite", src); d.OK != 1 {
+		t.Errorf("copy: %+v", d)
+	}
+	v1454Content(t, mounted, "copied from another server")
+	v1454Write(t, src, "")
+	if d := u.v1454Copy(conn, conn, dir, "overwrite", src); d.OK != 1 {
+		t.Errorf("copy of an empty file: %+v", d)
+	}
+	v1454Content(t, mounted, "")
+	if st, _ := os.Stat(conf); st.Mode().Perm() != 0o640 {
+		t.Errorf("permissions: %v", st.Mode())
+	}
+	v1454NoParts(t, dir)
+
+	// A large file is written next to the old one.
+	big := strings.Repeat("0123456789abcdef", 1<<20) + "end"
+	if st := u.v1454Upload(conn, dir, "&overwrite=1", "nginx.conf", big); st != "ok" {
+		t.Errorf("large upload: %s", st)
+	}
+	v1454Content(t, conf, big)
+	v1454Content(t, mounted, "")
+	if st := u.v1454Upload(conn, dir, "&overwrite=1", "nginx.conf", "small again"); st != "ok" {
+		t.Errorf("upload over a large file: %s", st)
+	}
+	v1454Content(t, conf, "small again")
+	v1454NoParts(t, dir)
+}
+
+// Writing into the existing file fails in the middle: the content from before comes back, or
+// is in a file that the error names.
+func TestV1454ReviewReplaceBringsOldContentBack(t *testing.T) {
+	old, content := strings.Repeat("old ", 50000), strings.Repeat("new!", 40000)
+	setup := func(fail func(p string, blocks int, cut func()) error) (*sftp.Client, sftp.Handlers) {
+		h := sftp.InMemHandler()
+		var conn atomic.Pointer[io.Closer]
+		blocks := 0
+		w := &v1454Written{FileWriter: h.FilePut}
+		h.FilePut = w
+		serve := func(c io.ReadWriteCloser) {
+			var cl io.Closer = c
+			conn.Store(&cl)
+			sftp.NewRequestServer(c, h, sftp.WithRSAllocator()).Serve()
+		}
+		sc := v1454SFTP(t, serve)
+		f, err := sc.Create("/a.conf")
+		if err != nil {
+			t.Fatal(err)
+		}
+		io.WriteString(f, old)
+		f.Close()
+		w.fail = func(p string) error {
+			if p == "/a.conf" {
+				blocks++
+			}
+			return fail(p, blocks, func() { (*conn.Load()).Close() })
+		}
+		return sc, h
+	}
+	content2 := func(h sftp.Handlers) map[string]string {
+		sc := v1454SFTP(t, func(c io.ReadWriteCloser) { sftp.NewRequestServer(c, h).Serve() })
+		out := map[string]string{}
+		entries, _ := sc.ReadDir("/")
+		for _, e := range entries {
+			f, err := sc.Open("/" + e.Name())
+			if err != nil {
+				t.Fatal(err)
+			}
+			b, _ := io.ReadAll(f)
+			f.Close()
+			out[e.Name()] = string(b)
+		}
+		return out
+	}
+
+	sc, h := setup(func(p string, blocks int, _ func()) error {
+		if p == "/a.conf" && blocks == 3 {
+			return errors.New("no space left on device")
+		}
+		return nil
+	})
+	if err := replaceRemoteFile(sc, "/a.conf", strings.NewReader(content), false); err == nil || !strings.Contains(err.Error(), "no space") {
+		t.Errorf("error: %v", err)
+	}
+	if got := content2(h); len(got) != 1 || got["a.conf"] != old {
+		t.Errorf("after a failed write: %d files, a.conf is the old one: %v", len(got), got["a.conf"] == old)
+	}
+
+	sc, h = setup(func(p string, blocks int, cut func()) error {
+		if p == "/a.conf" && blocks == 3 {
+			cut()
+			return errors.New("gone")
+		}
+		return nil
+	})
+	err := replaceRemoteFile(sc, "/a.conf", strings.NewReader(content), false)
+	if err == nil || !isConnLostErr(err) {
+		t.Fatalf("a cut connection: %v", err)
+	}
+	found := false
+	for name, c := range content2(h) {
+		if strings.HasPrefix(name, remoteOldPrefix) {
+			found = c == old && strings.Contains(err.Error(), "/"+name)
+		}
+	}
+	if !found {
+		t.Errorf("the old content is not in the file the error names: %v", err)
+	}
+	// A new file: the error names the incomplete one.
+	sc, _ = setup(func(p string, _ int, cut func()) error {
+		if strings.HasPrefix(p, "/"+remotePartPrefix) {
+			cut()
+		}
+		return nil
+	})
+	if err := replaceRemoteFile(sc, "/new.bin", strings.NewReader(content), false); err == nil || !strings.Contains(err.Error(), "/"+remotePartPrefix) {
+		t.Errorf("a cut connection, new file: %v", err)
+	}
+}
+
+// Leftovers of a broken connection go away when WRM writes into the folder a day later.
+func TestV1454ReviewOldPartsAreRemoved(t *testing.T) {
+	sc := v1454LocalSFTP(t)
+	dir := t.TempDir()
+	long := time.Now().Add(-25 * time.Hour)
+	stay := map[string]bool{".wrm-part-AbCd_-12": false, ".wrm-transfer-AbCd_-12": false, ".wrm-part-AbCd_-13": true,
+		".wrm-old-AbCd_-12": true, ".wrm-part-notes.txt": true, "report.txt": true}
+	for name := range stay {
+		v1454Write(t, filepath.Join(dir, name), "x")
+		if name != ".wrm-part-AbCd_-13" { // still being written
+			os.Chtimes(filepath.Join(dir, name), long, long)
+		}
+	}
+	os.Symlink("report.txt", filepath.Join(dir, ".wrm-part-AbCd_-14"))
+	stay[".wrm-part-AbCd_-14"] = true
+	for range 2 {
+		if err := replaceRemoteFile(sc, filepath.Join(dir, "new.txt"), strings.NewReader("new"), false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, want := range stay {
+		if _, err := os.Lstat(filepath.Join(dir, name)); (err == nil) != want {
+			t.Errorf("%s: there %v, want %v", name, err == nil, want)
+		}
+	}
+}
+
+// One folder inside another without an end.
+func TestV1454ReviewEndlessNesting(t *testing.T) {
+	h := sftp.InMemHandler()
+	var listed atomic.Int64
+	tree := v1454Tree{stat: func(string) (os.FileMode, bool) { return os.ModeDir | 0o755, true }, list: func(string) v1454Entries {
+		if listed.Add(1) > 5000 {
+			t.Error("no end")
+			return nil
+		}
+		return v1454Entries{v1454Entry{name: "d", mode: os.ModeDir | 0o755}}
+	}}
+	h.FileList = tree
+	srv := newTestServer(t)
+	u := newTestUser(t, srv, "f54r-nest", false)
+	conn := u.addConnection("f54r-nest", v1454SSHServer(t, h))
+	good := u.addConnection("f54r-nest-good", startTestSSHServer(t))
+	if d := u.v1454Copy(conn, good, t.TempDir(), "overwrite", "/data"); d.Failed != 1 || !strings.Contains(strings.Join(d.ErrorList, " "), "too deeply") {
+		t.Errorf("copy: %+v", d)
+	}
+	if n := u.v1454ZIP(conn, "/data"); len(n) > 1 {
+		t.Errorf("zip: %d names", len(n))
+	}
+	endless := v1454SFTP(t, func(c io.ReadWriteCloser) { sftp.NewRequestServer(c, h).Serve() })
+	if _, err := removeRemotePath(endless, "/data"); err == nil || !strings.Contains(err.Error(), "too deeply") {
+		t.Errorf("delete: %v", err)
+	}
+	sc := v1454LocalSFTP(t)
+	if _, err := readRemoteDir(sc, "/"+strings.Repeat("x/", 300)+strings.Repeat("y", remotePathMax)); err == nil || !strings.Contains(err.Error(), "too deeply") {
+		t.Errorf("a path that is too long: %v", err)
+	}
+}
+
+func TestV1454ReviewStorageTypeList(t *testing.T) {
+	for ct, want := range map[string]bool{"video/mp4": true, "audio/mpeg": true, "video/x-matroska;codecs=avc1": true, "video/vnd.dlna.mpeg-tts": true, "image/png": true,
+		"video/a,text/html": false, "audio/x, text/html;charset=utf-8": false, "video/": false, "video/a b": false, "image/png,text/html": false} {
+		h := http.Header{}
+		storageObjectHeaders(h, ct, "k", true)
+		if shown := strings.HasPrefix(h.Get("Content-Disposition"), "inline"); shown != want {
+			t.Errorf("%q: %s %s", ct, h.Get("Content-Type"), h.Get("Content-Disposition"))
+		}
+	}
+}

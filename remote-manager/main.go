@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"compress/gzip"
 	"context"
@@ -31,7 +32,6 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
-	"github.com/pkg/sftp"
 	"golang.org/x/crypto/ssh"
 	_ "modernc.org/sqlite"
 )
@@ -3743,9 +3743,20 @@ func transferRemoteHandler(w http.ResponseWriter, r *http.Request) {
 		return nil
 	}
 
+	dstBackslash := sync.OnceValue(func() bool { return backslashSeparates(dstSFTP, req.DestPath) })
+	const badNameMsg = "the name cannot be used on the destination server"
+	badName := func(dstPath string) bool {
+		return strings.Contains(strings.TrimPrefix(dstPath, path.Clean(req.DestPath)), "\\") && dstBackslash()
+	}
+
 	// Transfer a single file + stream results
 	transferFile := func(srcPath, dstPath string) transferResult {
 		result := transferResult{File: srcPath, Status: "ok"}
+		if badName(dstPath) {
+			result.Status = "failed"
+			result.Error = badNameMsg
+			return result
+		}
 
 		srcFileObj, err := srcSFTP.Open(srcPath)
 		if err != nil {
@@ -3812,46 +3823,26 @@ func transferRemoteHandler(w http.ResponseWriter, r *http.Request) {
 				Size: written, SHA256: hex.EncodeToString(sum.Sum(nil)), Status: st, Error: result.Error})
 		}
 		defer logResult()
-		buf := make([]byte, 1024*1024)
 		lastProgress := time.Now()
-		err = replaceRemoteFile(dstSFTP, dstPath, func(dstFileObj *sftp.File) error {
-			for {
-				select {
-				case <-clientGone:
-					return errors.New("Client disconnected")
-				default:
-				}
-				n, readErr := srcFileObj.Read(buf)
-				if n > 0 {
-					nw, writeErr := dstFileObj.Write(buf[:n])
-					written += int64(nw)
-					sum.Write(buf[:nw])
-					if writeErr != nil {
-						return fmt.Errorf("Write error: %v", writeErr)
-					}
-					// Send progress every 500ms
-					if time.Since(lastProgress) >= 500*time.Millisecond {
-						sendMsg(map[string]interface{}{
-							"type":    "file_progress",
-							"file":    srcPath,
-							"written": written,
-							"total":   srcInfo.Size(),
-						})
-						lastProgress = time.Now()
-					}
-				}
-				if readErr == io.EOF {
-					break
-				}
-				if readErr != nil {
-					return fmt.Errorf("Read error: %v", readErr)
-				}
-			}
-			if written < srcInfo.Size() { // a file that grows meanwhile (a log) is fine
-				return fmt.Errorf("Read error: the source ended after %d of %d bytes", written, srcInfo.Size())
+		in := &copyReader{r: srcFileObj, size: srcInfo.Size(), stop: func() error {
+			if ctx.Err() != nil {
+				return errors.New("Client disconnected")
 			}
 			return nil
-		})
+		}, seen: func(block []byte) {
+			written += int64(len(block))
+			sum.Write(block)
+			if time.Since(lastProgress) >= 500*time.Millisecond {
+				lastProgress = time.Now()
+				sendMsg(map[string]interface{}{
+					"type":    "file_progress",
+					"file":    srcPath,
+					"written": written,
+					"total":   srcInfo.Size(),
+				})
+			}
+		}}
+		err = replaceRemoteFile(dstSFTP, dstPath, bufio.NewReaderSize(in, 1<<20), false)
 		srcFileObj.Close()
 		if err != nil {
 			result.Status = "failed"
@@ -3881,9 +3872,25 @@ func transferRemoteHandler(w http.ResponseWriter, r *http.Request) {
 		sendMsg(map[string]interface{}{"type": "file", "result": transferResult{File: file, Status: "failed", Error: msg}})
 	}
 
+	pathBytes, tooMany := 0, false
+	addJob := func(j fileJob) {
+		if pathBytes += len(j.srcPath) + len(j.dstPath); pathBytes > maxCopyPaths {
+			if !tooMany {
+				collectFailed(j.srcPath, "too many files for one copy; copy the folders one by one")
+			}
+			tooMany = true
+			return
+		}
+		jobs = append(jobs, j)
+	}
+
 	for _, srcFile := range req.SourceFiles {
 		fileName := path.Base(strings.TrimSuffix(srcFile, "/"))
 		dstFullPath := path.Join(req.DestPath, fileName)
+		if fileName == ".." || badName(dstFullPath) {
+			collectFailed(srcFile, badNameMsg)
+			continue
+		}
 
 		srcInfo, err := srcSFTP.Stat(srcFile)
 		if err != nil {
@@ -3904,18 +3911,21 @@ func transferRemoteHandler(w http.ResponseWriter, r *http.Request) {
 					return
 				}
 				for _, entry := range entries {
+					if tooMany || ctx.Err() != nil {
+						return
+					}
 					sPath := dir + "/" + entry.Name()
 					dPath := path.Join(dstFullPath, strings.TrimPrefix(sPath, srcFile))
 					if entry.IsDir() {
 						collectFiles(sPath)
 					} else {
-						jobs = append(jobs, fileJob{srcPath: sPath, dstPath: dPath})
+						addJob(fileJob{srcPath: sPath, dstPath: dPath})
 					}
 				}
 			}
 			collectFiles(srcFile)
 		} else {
-			jobs = append(jobs, fileJob{srcPath: srcFile, dstPath: dstFullPath})
+			addJob(fileJob{srcPath: srcFile, dstPath: dstFullPath})
 		}
 	}
 
