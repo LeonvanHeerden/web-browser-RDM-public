@@ -146,6 +146,7 @@ type aiSession struct {
 	win        bool // a Windows server reached through WinRM (ai_windows.go)
 	client     *ssh.Client
 	home       string
+	noShell    bool // the server has no /bin/sh (Windows over SSH, a network device)
 	osInfo     string
 	notes      string
 	gatherMu   sync.Mutex // concurrent callers wait until the running gather has finished
@@ -782,9 +783,18 @@ func (l *lockedBuf) Write(p []byte) (int, error) {
 	return l.buf.Write(p)
 }
 
-// exec runs a command line on the session's SSH connection: stdout and stderr together,
-// the exit code, cancellation by the context (stop / kill) and a time limit.
-func (s *aiSession) exec(ctx context.Context, cmd, stdin string, timeout time.Duration) (string, int, error) {
+// exec runs a script in /bin/sh on the session's SSH connection: stdout and stderr together,
+// the exit code, cancellation by the context (stop / kill) and a time limit. On a Windows
+// server (WinRM) it runs PowerShell.
+func (s *aiSession) exec(ctx context.Context, script, stdin string, timeout time.Duration) (string, int, error) {
+	if !s.win {
+		script = shCommand(script)
+	}
+	return s.execLogin(ctx, script, stdin, timeout)
+}
+
+// execLogin is exec in the login shell of the account.
+func (s *aiSession) execLogin(ctx context.Context, cmd, stdin string, timeout time.Duration) (string, int, error) {
 	if s.win {
 		if stdin != "" {
 			return "", -1, fmt.Errorf("writing files is not available on Windows servers; use run_powershell")
@@ -892,7 +902,12 @@ func (s *aiSession) gatherNow(ctx context.Context) bool {
 // gatherDone reads the WRM-HOME / WRM-USER lines of a gather script.
 func (s *aiSession) gatherDone(out string, err error) bool {
 	info := []string{}
-	if err == nil {
+	if noShell := !s.win && err == nil && !strings.Contains(out, "WRM-HOME "); noShell {
+		s.mu.Lock()
+		s.noShell = true
+		s.mu.Unlock()
+		info = append(info, "no /bin/sh on this server (the fixed read tools do not work); it answered: "+truncateStr(strings.TrimSpace(out), 200))
+	} else if err == nil {
 		for _, l := range strings.Split(out, "\n") {
 			l = strings.TrimSpace(l)
 			switch {
@@ -910,6 +925,13 @@ func (s *aiSession) gatherDone(out string, err error) bool {
 		info = append(info, "unknown (the server could not be reached: "+truncateStr(err.Error(), 200)+")")
 	}
 	return s.gatherInfo(info, err)
+}
+
+// withoutShell reports whether the server answered the first look without a POSIX shell.
+func (s *aiSession) withoutShell() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.noShell
 }
 
 func (s *aiSession) gatherInfo(info []string, err error) bool {
@@ -1376,6 +1398,12 @@ func (s *aiSession) run(ctx context.Context, call aiToolCall, pl *aiPlanned) aiT
 				Old: []byte(pl.Old), OldBig: len(pl.Old) > max, New: []byte(pl.NewText), NewBig: len(pl.NewText) > max,
 				OldSize: int64(len(pl.Old)), NewSize: int64(len(pl.NewText))})
 		}
+	} else if pl.Act.Kind == "command" && (pl.Approved || pl.Act.NoShell != "") {
+		// a person decided about the line as it is; it may use what the login shell has
+		out, code, err = s.execLogin(ctx, pl.Script, "", pl.Timeout)
+	} else if pl.Act.Kind == "command" {
+		// what WRM checked runs in the shell it was checked for
+		out, code, err = s.exec(ctx, shPlain(pl.Script), "", pl.Timeout)
 	} else {
 		out, code, err = s.exec(ctx, pl.Script, "", pl.Timeout)
 	}

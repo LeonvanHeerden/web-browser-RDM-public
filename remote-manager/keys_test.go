@@ -45,6 +45,8 @@ type fakeHost struct {
 	pwLogins   atomic.Int64
 	passwdRuns atomic.Int64
 	shellDir   string // when set, "shell" runs a real sh on a PTY in this directory (Linux)
+	// when set, onExec sees every command line and returns the one that sh runs instead
+	onExec atomic.Pointer[func(string) string]
 }
 
 func (h *fakeHost) pw() string {
@@ -160,6 +162,9 @@ func (h *fakeHost) serveSession(ch ssh.Channel, reqs <-chan *ssh.Request) {
 				if strings.Contains(p.Cmd, "passwd") {
 					code = h.passwd(ch)
 				} else {
+					if f := h.onExec.Load(); f != nil {
+						p.Cmd = (*f)(p.Cmd)
+					}
 					cmd := exec.Command("sh", "-c", p.Cmd)
 					cmd.Env = []string{"HOME=" + h.home, "PATH=" + os.Getenv("PATH"), "USER=" + h.user}
 					cmd.Stdin, cmd.Stdout, cmd.Stderr = ch, ch, ch.Stderr()

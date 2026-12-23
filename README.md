@@ -3191,6 +3191,7 @@ remote-manager/
   ai_shell.go     shell command parser and glob matching for the AI checks
   ai_tools.go     the AI tools (fixed read scripts, run_command, file edits with diffs)
   ai_winrm.go     AI on Windows servers: the win_* tools, run_powershell and its policy
+  ai_winrm_readonly.go, ai_winrm_cmdlets.go  what a read-only PowerShell script may look like: the parser, the cmdlets with their reading parameters, the Windows programs
   winrm.go        WinRM client (WS-Management, NTLM with message encryption, HTTPS)
   ai_redact.go    redaction of secrets in AI output, transcripts and audit
   ai_llm.go       model calls: Anthropic Messages, OpenAI Chat Completions, Bedrock Converse; streaming, usage, cost
@@ -3291,6 +3292,8 @@ remote-manager/
   diag_dump_test.go unit tests (freeze diagnostics written and pruned)
   v14118_themes_test.go  shared themes (value checks, ids, limits) and the appearance lock in /api/auth/me
   v1454_ai_test.go             read-only commands: allowed options per command, files that may hold secrets, usual administration commands that stay read-only
+  v1454_review_ai_shell_test.go  read-only commands: xargs, awk and sed of the BSDs, secret files; protected files for every command of the table
+  v1454_review_ai_login_test.go  checked commands run in /bin/sh for every login shell; servers without /bin/sh
   v1454_review_ai_ps_test.go   PowerShell: what runs in read-only mode, typographic quotes, shortened parameters, files with secrets
   v1454_ai_git_test.go         git counts as read-only only when the repository's configuration names no program
   v1454_ai_chains_test.go      an assistant's chain test: protected files, new addresses, redacted values

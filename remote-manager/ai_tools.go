@@ -78,7 +78,7 @@ var aiTools = []aiToolSpec{
 	{Kind: "read", Def: aiToolDef{Name: "disk_usage", Description: "Show file system usage, and the largest entries of a directory when a path is given.",
 		Schema: obj(map[string]interface{}{"path": strProp("Directory to summarise (optional)")})}},
 	{Kind: "read", Def: aiToolDef{Name: "network_status", Description: "Show addresses, routes and listening sockets.", Schema: obj(map[string]interface{}{})}},
-	{Kind: "command", Def: aiToolDef{Name: "run_command", Description: "Run one shell command on the server. Read-only commands run directly; commands that change the system need the user's approval (or the session's automatic-mode allow list) and are refused in read-only mode. Destructive commands are always refused. Non-interactive only: no pagers, editors or password prompts (use sudo -n).",
+	{Kind: "command", Def: aiToolDef{Name: "run_command", Description: "Run one shell command on the server. Read-only commands run directly; commands that change the system need the user's approval (or the session's automatic-mode allow list) and are refused in read-only mode. Write POSIX sh: what runs without a question runs in /bin/sh. Destructive commands are always refused. Non-interactive only: no pagers, editors or password prompts (use sudo -n).",
 		Schema: obj(map[string]interface{}{"command": strProp("The exact command line"), "reason": strProp("One sentence for the user: why this command")}, "command", "reason")}},
 	{Kind: "write", Def: aiToolDef{Name: "write_file", Description: "Create or replace a text file. The user sees a unified diff and must approve it (unless the session's automatic mode allows the path).",
 		Schema: obj(map[string]interface{}{"path": strProp("Absolute path, or ~/"), "content": strProp("The complete new content"), "reason": strProp("One sentence for the user: why this change")}, "path", "content", "reason")}},
@@ -543,7 +543,13 @@ func (s *aiSession) plan(ctx context.Context, name string, in aiToolInput) (*aiP
 		if len(cmd) > 8000 || strings.ContainsRune(cmd, 0) {
 			return nil, fmt.Errorf("the command is too long")
 		}
-		return &aiPlanned{Act: aiAction{Tool: name, Kind: "command", Command: cmd, Git: s.gitPrograms(ctx, cmd)}, Display: cmd, Script: cmd}, nil
+		pl := &aiPlanned{Act: aiAction{Tool: name, Kind: "command", Command: cmd}, Display: cmd, Script: cmd}
+		if s.withoutShell() {
+			pl.Act.NoShell = "the server has no /bin/sh, so WRM cannot tell what the command does there"
+		} else {
+			pl.Act.Git = s.gitPrograms(ctx, cmd)
+		}
+		return pl, nil
 	case "write_file", "edit_file":
 		p, err := aiRequirePath(in.Path)
 		if err != nil {

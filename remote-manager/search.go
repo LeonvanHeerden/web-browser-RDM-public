@@ -81,9 +81,14 @@ func nameMatcher(q string) func(string) bool {
 	return func(name string) bool { return strings.Contains(strings.ToLower(name), q) }
 }
 
+// shellQuote quotes a value as one word for the login shell of an account. Between single
+// quotes fish reads \\ and \' as escapes, and csh reads !, so those stand outside the quotes,
+// where every shell reads them the same way.
 func shellQuote(s string) string {
-	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+	return "'" + shellQuoteEscapes.Replace(s) + "'"
 }
+
+var shellQuoteEscapes = strings.NewReplacer("'", `'\''`, `\`, `'\\'`, "!", `'\!'`)
 
 func searchRemoteHandler(w http.ResponseWriter, r *http.Request) {
 	c, _, ok := fileRequest(w, r, PermFilesRead)

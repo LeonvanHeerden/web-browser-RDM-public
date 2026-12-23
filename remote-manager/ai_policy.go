@@ -544,6 +544,8 @@ type aiAction struct {
 	// Git says why the git commands of the line are not read-only although they are written
 	// like it: WRM found on the server that the repository names programs for git to run.
 	Git string
+	// NoShell says why WRM cannot judge the command: the server has no /bin/sh.
+	NoShell string
 	// Contacts says which addresses WRM itself would contact for a read (a chain test): that
 	// needs the user, and a read-only session refuses it.
 	Contacts string
@@ -619,6 +621,10 @@ func aiEvaluate(mode string, auto *aiAutoLimits, act aiAction, home string, now 
 	if v.Git = act.Git; v.ReadOnly && v.Git != "" {
 		v.ReadOnly, v.Reason = false, v.Git
 	}
+	if act.NoShell != "" {
+		// the allow list and the read-only check read the line as sh does; only "*" still counts
+		v.ReadOnly, v.Reason = false, act.NoShell
+	}
 	if v.ReadOnly {
 		return aiDecision{Action: aiAllow, Rule: "readonly", ReadOnly: true}
 	}
@@ -626,7 +632,11 @@ func aiEvaluate(mode string, auto *aiAutoLimits, act aiAction, home string, now 
 	case aiModeReadOnly:
 		return aiDecision{Action: aiDeny, Rule: "mode", Reason: "the session is read-only and the command is " + v.String()}
 	case aiModeAuto:
-		return aiEvaluateAuto(auto, cmd, home, now, v)
+		d := aiEvaluateAuto(auto, cmd, home, now, v)
+		if act.NoShell != "" && d.Action == aiAllow && !allowsAll(auto.Allow) {
+			d = aiDecision{Action: aiApprove, Rule: "auto_outside", Reason: act.NoShell}
+		}
+		return d
 	}
 	return aiDecision{Action: aiApprove, Rule: "ask", Reason: v.Reason}
 }
