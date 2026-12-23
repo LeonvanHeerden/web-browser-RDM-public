@@ -4,6 +4,8 @@ How to keep copies of WRM PRO that survive a broken disk, ransomware or a comple
 
 **Something happened just now?** Go straight to [8. After a compromise](#8-after-a-compromise).
 
+**The commands on this page** call the program `wrm` and use the paths of a Linux service (`/var/lib/wrm`). `-install-service` does not make a command of that name. Give it one once: `sudo ln -sfn /path/to/wrm-pro-vX.Y.Z-linux-amd64 /usr/local/bin/wrm`. The installer prints this line with the right path, and the account the service runs as; `wrm -service-status` shows the service. In Docker Compose use `docker compose run --rm wrm …`.
+
 ## What protects what
 
 | Situation | What helps |

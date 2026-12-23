@@ -428,7 +428,7 @@ func (t *termAudit) recordingStopped(err error) { t.who().report("stopped", err)
 // refused ends an attempt that could not be recorded.
 func (t *termAudit) refused(err error) error {
 	logLine("terminal session: %v", err)
-	t.failed("the session could not be recorded: " + databaseDownMessage)
+	t.failed("the session could not be recorded: " + databaseDownText(err))
 	return errDatabaseDown{err}
 }
 

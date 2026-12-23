@@ -34,6 +34,8 @@ wrm -env-file /var/lib/wrm/wrm.env -keystore-wrap      # servis (kao root / admi
 docker compose run --rm wrm -keystore-wrap             # Docker Compose
 ```
 
+`wrm` je program koji si instalirao. Na Linuxu mu to ime možeš dati jednom naredbom: `sudo ln -sfn /putanja/do/wrm-pro-… /usr/local/bin/wrm`.
+
 Na **novoj** instalaciji korak 3 možeš pokrenuti prije prvog pokretanja: ključ tada nastaje u memoriji i nikad nije na disku. U tom slučaju nema otvorene kopije; vidi *Vrati otvoreni ključ*.
 
 Tajne se čitaju iz **datoteke** (`…_FILE`) ili iz varijable bez `_FILE`; datoteka ima prednost. Bolje su datoteke koje smije čitati samo račun WRM-a. WRM te vrijednosti ne upisuje u svoj log. Adresa mora biti `https://`, a certifikat se uvijek provjerava; za privatni CA postavi `WRM_KEYSTORE_CA_FILE` na njegovu PEM datoteku. `HTTPS_PROXY` se koristi kad je postavljen.

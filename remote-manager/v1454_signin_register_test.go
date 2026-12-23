@@ -16,6 +16,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 type sqliteConn interface {
@@ -32,6 +34,7 @@ type v1454DB struct {
 	dsn  string
 	fail atomic.Pointer[func(query string) bool]
 	cut  atomic.Pointer[func(query string) bool] // the connection breaks after the first row
+	full atomic.Bool                             // statements fail for lack of space
 }
 
 type v1454CutRows struct {
@@ -69,6 +72,11 @@ func (d *v1454DB) Connect(ctx context.Context) (driver.Conn, error) {
 
 func (d *v1454DB) failing(q string) error {
 	if f := d.fail.Load(); f != nil && (*f)(q) {
+		if d.full.Load() && d.pg != nil {
+			return pgError(&pgconn.PgError{Code: "53100", Message: "could not extend file"})
+		} else if d.full.Load() {
+			return errors.New("database or disk is full (13)")
+		}
 		if d.pg != nil {
 			return errors.New(pgConnectionFailed + ": failed to connect to `user=wrm database=wrm`: connection refused")
 		}

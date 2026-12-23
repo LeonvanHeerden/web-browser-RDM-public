@@ -2425,7 +2425,7 @@ wrm -release-sign FILE             (maintainers) write FILE.sig; key from WRM_RE
 
 `-service=…` is set by the service definitions WRM writes; it is not for interactive use.
 
-`GET /healthz` (no sign-in) returns `{"status":"ok","version":…}` while the server and its database work, otherwise HTTP 503. Use it for load balancers and monitoring.
+`GET /healthz` (no sign-in) returns `{"status":"ok","version":…}` while the server and its database work, otherwise HTTP 503. It also answers 503, with `"disk":"full"` under `checks`, while the database cannot store anything because its disk is full; reading still works then, but nobody can sign in. With [several nodes](#several-nodes) that is a 200 with `"status":"degraded"`, because the nodes share the database. Use it for load balancers and monitoring.
 
 ---
 
@@ -3252,6 +3252,7 @@ remote-manager/
   scim.go         SCIM 2.0 provisioning: Users, Groups, tokens, groups as teams, admin API
   directory.go    endUserAccess: what ends when an account is stopped by any route
   db_unknown.go   transactions and answers for when the database does not answer
+  disk_full.go    a full disk of the database: what people read, /healthz, the start
   database_lock.go  one server for one SQLite database (lock file), the main listener
   env_names.go    WRM_* variables that WRM does not know are named at the start
   pg_*.go         optional PostgreSQL: opening and TLS rules, SQL translation, driver, move/export, instance lock and checks

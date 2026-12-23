@@ -34,6 +34,8 @@ wrm -env-file /var/lib/wrm/wrm.env -keystore-wrap      # service (run as root / 
 docker compose run --rm wrm -keystore-wrap             # Docker Compose
 ```
 
+`wrm` stands for the program you installed. Under Linux you can give it that name once: `sudo ln -sfn /path/to/wrm-pro-… /usr/local/bin/wrm`.
+
 A **new** installation can run step 3 before the first start: the key is then created in memory and never exists on the disk. There is no plain copy in that case; see *Get the plain key back*.
 
 Secrets are read from a **file** (`…_FILE`) or from the variable without `_FILE`; the file wins. Prefer files that only the WRM account can read. WRM does not write these values to its log. The address must be `https://`, and the certificate is always checked; for a private CA set `WRM_KEYSTORE_CA_FILE` to its PEM file. `HTTPS_PROXY` is used when it is set.

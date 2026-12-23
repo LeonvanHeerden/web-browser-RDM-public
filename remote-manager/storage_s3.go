@@ -16,6 +16,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -82,9 +83,53 @@ func newS3Client(cfg s3Config) (*s3Client, error) {
 	if cfg.Region == "" {
 		cfg.Region = "us-east-1"
 	}
+	return &s3Client{cfg: cfg, base: u, http: &http.Client{
+		Transport: s3TransportFor(u, cfg.CAFingerprint),
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse // a redirect to another host would leak the signature
+		},
+	}}, nil
+}
+
+// s3Transports has one transport for each storage server, so that a client for one object uses
+// the connection of the object before it: moving thousands of recordings would otherwise open,
+// and hold for a while, one connection for each of them. A transport knows no keys; every request
+// is signed on its own.
+var s3Transports struct {
+	sync.Mutex
+	m map[string]*http.Transport
+}
+
+const s3TransportsMax = 64
+
+// s3TransportFor: the name holds everything a connection was checked with, so a changed
+// fingerprint or egress policy never uses a connection that was opened before.
+func s3TransportFor(u *url.URL, fingerprint string) *http.Transport {
+	pin := strings.ToLower(fingerprint)
+	name := strings.Join([]string{u.Scheme, strings.ToLower(u.Host), pin, getSetting("egress_policy"), getSetting("egress_allow_hosts")}, "\n")
+	s3Transports.Lock()
+	defer s3Transports.Unlock()
+	if tr := s3Transports.m[name]; tr != nil {
+		return tr
+	}
+	if s3Transports.m == nil {
+		s3Transports.m = map[string]*http.Transport{}
+	}
+	for old, tr := range s3Transports.m {
+		if len(s3Transports.m) < s3TransportsMax {
+			break
+		}
+		tr.CloseIdleConnections() // whoever has it goes on; its connections end when they are idle
+		delete(s3Transports.m, old)
+	}
+	tr := newS3Transport(pin)
+	s3Transports.m[name] = tr
+	return tr
+}
+
+func newS3Transport(pin string) *http.Transport {
 	tlsCfg := &tls.Config{MinVersion: tls.VersionTLS12}
-	if cfg.CAFingerprint != "" {
-		pin := strings.ToLower(cfg.CAFingerprint)
+	if pin != "" {
 		// The certificate is pinned by its SHA-256 digest instead of a public CA, which is the
 		// only way to use a self-signed MinIO without trusting every certificate on the host.
 		// VerifyConnection also runs for a resumed session, so the pin cannot be bypassed by
@@ -102,20 +147,15 @@ func newS3Client(cfg s3Config) (*s3Client, error) {
 			return nil
 		}
 	}
-	tr := &http.Transport{
+	return &http.Transport{
 		DialContext:           egressDialContext, // re-checks the resolved address on every connection
 		TLSClientConfig:       tlsCfg,
 		TLSHandshakeTimeout:   10 * time.Second,
 		ResponseHeaderTimeout: 30 * time.Second,
-		IdleConnTimeout:       60 * time.Second,
-		MaxIdleConns:          8,
+		IdleConnTimeout:       15 * time.Second, // before the storage closes it (a request on a closed one fails)
+		MaxIdleConns:          16,
+		MaxIdleConnsPerHost:   8,
 	}
-	return &s3Client{cfg: cfg, base: u, http: &http.Client{
-		Transport: tr,
-		CheckRedirect: func(*http.Request, []*http.Request) error {
-			return http.ErrUseLastResponse // a redirect to another host would leak the signature
-		},
-	}}, nil
 }
 
 // host is the Host header: the bucket is in front of the endpoint with virtual-host style.

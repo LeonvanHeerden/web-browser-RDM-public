@@ -1066,7 +1066,8 @@ func versionHandler(w http.ResponseWriter, r *http.Request) {
 	jsonOK(w, out)
 }
 
-// healthHandler is for load balancers and monitoring: 200 when the database answers.
+// healthHandler is for load balancers and monitoring: 200 when the database answers and takes
+// writes.
 func healthHandler(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
@@ -1096,6 +1097,13 @@ func healthHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	status := "ok"
 	code := http.StatusOK
+	checks["disk"] = "ok"
+	if databaseIsFull() {
+		checks["disk"] = "full" // of the database
+		status = "degraded"
+		// The nodes share one database: a load balancer that takes all of them out helps nobody.
+		ready = ready && clusterOn()
+	}
 	if !ready {
 		status = "degraded"
 		code = http.StatusServiceUnavailable
@@ -1187,7 +1195,7 @@ func openLiveSQLite() {
 	}
 	db, err = sql.Open("sqlite", dsn)
 	if err != nil {
-		log.Fatalf("Open DB: %v", err)
+		log.Fatalf("The database %s cannot be opened: %v.%s", backupDBFile(), err, sqliteOpenHelp(err))
 	}
 	// A bounded pool: SQLite allows one writer and many readers, but a few code paths read a
 	// list while looking up a per-row value, and an MCP client may run up to 8 tool calls in
@@ -1197,7 +1205,7 @@ func openLiveSQLite() {
 	db.SetMaxIdleConns(16)
 	db.SetConnMaxIdleTime(5 * time.Minute)
 	if err = db.Ping(); err != nil {
-		log.Fatalf("Ping DB: %v", err)
+		log.Fatalf("The database %s cannot be opened: %v.%s", backupDBFile(), err, sqliteOpenHelp(err))
 	}
 	db.Exec(`PRAGMA journal_mode=WAL`)
 	// The database holds password hashes and encrypted secrets: keep it private.
@@ -1950,7 +1958,7 @@ func createSchema() {
 
 func mustExec(q string) {
 	if _, err := db.Exec(q); err != nil {
-		log.Fatalf("Schema error: %v\n%s", err, q)
+		log.Fatalf("Schema error: %v.%s\n%s", err, sqliteOpenHelp(err), q)
 	}
 }
 
@@ -2007,7 +2015,7 @@ func ensureTable(name, create string, cols ...string) {
 	}
 	old := name + "_old_" + time.Now().UTC().Format("20060102150405")
 	if _, err := db.Exec(`ALTER TABLE "` + name + `" RENAME TO "` + old + `"`); err != nil {
-		log.Fatalf("Upgrade of table %s (%s) failed: %v", name, reason, err)
+		log.Fatalf("Upgrade of table %s (%s) failed: %v.%s", name, reason, err, sqliteOpenHelp(err))
 	}
 	// The old table's indexes keep their names; drop them so v10 can create its own.
 	var idx []string
@@ -2085,6 +2093,15 @@ const databaseDownMessage = "The database is not reachable, try again"
 // a database that is busy or away is never the caller's fault.
 func publicDBError(msg string, code int) (string, int) {
 	low := strings.ToLower(msg)
+	switch {
+	case databaseFullText(low): // no note for /healthz: the text may come from a request
+		log.Printf("database: %s", strings.ReplaceAll(strings.ReplaceAll(msg, "\n", " "), "\r", " "))
+		return databaseFullMessage(), http.StatusServiceUnavailable
+	case strings.HasSuffix(msg, databaseDownMessage) && databaseIsFull():
+		return strings.TrimSuffix(msg, databaseDownMessage) + databaseFullMessage(), http.StatusServiceUnavailable
+	case code < 500 && (msg == databaseDownMessage || msg == databaseFullMessage()):
+		code = http.StatusServiceUnavailable
+	}
 	if code < 500 && !strings.Contains(low, pgConnectionFailed) && !strings.Contains(low, "database is locked") &&
 		!strings.Contains(low, "(sqlstate ") && !strings.Contains(low, "(sqlite_") && !strings.Contains(low, "constraint failed: ") {
 		return msg, code

@@ -355,6 +355,27 @@ func windowsServiceConfig(s serviceSpec) string {
 	return b.String()
 }
 
+// serviceCommandsText translates the commands of the guides (docs/DISASTER-RECOVERY.md,
+// docs/POSTGRESQL.md, the help) for this installation: they call the program and its account
+// "wrm", and the installer makes neither.
+func serviceCommandsText(s serviceSpec, goos string) string {
+	var b strings.Builder
+	line := func(command, what string) { fmt.Fprintf(&b, "  %s\n      %s\n", command, what) }
+	b.WriteString("For the commands in the guides (restore, password reset, lockdown, key rotation):\n")
+	if goos == "windows" {
+		q := func(v string) string { return "'" + strings.ReplaceAll(v, "'", "''") + "'" }
+		line("Set-Alias wrm "+q(s.Exe), "in PowerShell (as administrator), so that \"wrm\" is this program")
+		line("wrm -env-file "+q(s.EnvFile)+" -doctor", "an example: check this installation")
+		return b.String()
+	}
+	line("sudo ln -sfn "+shQuote(s.Exe)+" /usr/local/bin/wrm", "once, so that \"wrm\" is this program (again after an update by hand to a file with another name)")
+	line("sudo wrm -env-file "+shQuote(s.EnvFile)+" -doctor", "an example: check this installation")
+	if s.User != "" {
+		line("sudo -u "+shQuote(s.User)+" wrm …", "where a guide names the account of the service, here "+s.User)
+	}
+	return b.String()
+}
+
 // ─── environment file ────────────────────────────────
 
 // serviceEnvNames are the variables WRM reads; every WRM_* variable is copied as well.
