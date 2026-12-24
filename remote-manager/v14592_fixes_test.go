@@ -509,6 +509,11 @@ func v14592NoEnv(t *testing.T) {
 	for _, n := range append([]string{"DB_PATH", "DB_URL", "PORT", "LISTEN_ADDR"}, serviceEnvNames...) {
 		t.Setenv(n, "")
 	}
+	for _, kv := range os.Environ() { // the installer takes over every WRM_ setting, also those of the test run
+		if n, _, _ := strings.Cut(kv, "="); strings.HasPrefix(n, "WRM_") {
+			t.Setenv(n, "")
+		}
+	}
 }
 
 func TestV14592InstallKeepsServiceSettings(t *testing.T) {
