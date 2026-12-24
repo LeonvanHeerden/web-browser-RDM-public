@@ -53,6 +53,7 @@ Object.assign(LANGS.en, {
   p_passkey_synced: 'Allow synced passkeys',
   p_passkey_synced_d: 'Passkeys in a password manager or cloud account (Apple, Google, Microsoft), which also work on other devices of the user. Off: only new passkeys that stay on one device, such as a security key. Passkeys that were already added stay.',
   pk_exists: 'This device already has a passkey for your account.',
+  pk_su_msg: 'This action needs a confirmation with your passkey. It counts for {m} minutes.',
 });
 
 Object.assign(LANGS.hr, {
@@ -102,6 +103,7 @@ Object.assign(LANGS.hr, {
   p_passkey_synced: 'Dopusti sinkronizirane passkeye',
   p_passkey_synced_d: 'Passkeyi u upravitelju lozinki ili računu u oblaku (Apple, Google, Microsoft), koji rade i na drugim uređajima korisnika. Isključeno: samo novi passkeyi koji ostaju na jednom uređaju, na primjer sigurnosni ključ. Već dodani passkeyi ostaju.',
   pk_exists: 'Ovaj uređaj već ima passkey za vaš račun.',
+  pk_su_msg: 'Za ovu radnju treba potvrda passkeyem. Vrijedi {m} minuta.',
 });
 
 (function () {
