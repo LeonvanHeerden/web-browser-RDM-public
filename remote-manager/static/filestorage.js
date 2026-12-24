@@ -208,7 +208,9 @@
   // The form is drawn once; everything else again when something changes, so that a half-filled
   // form stays.
   function renderRest() {
-    document.getElementById('fs-state').innerHTML = stateHTML();
+    const state = document.getElementById('fs-state');
+    if (!state) return; // the page is being read again
+    state.innerHTML = stateHTML();
     document.getElementById('fs-rest').innerHTML = filesHTML() + moveHTML() + listHTML('fs_damaged', 'fs_damaged_d', view.damaged) + listHTML('fs_problems', 'fs_problems_d', view.problems.filter(p => !view.damaged.some(d => d.kind === p.kind && d.name === p.name))) + leftHTML();
     clearTimeout(poll);
     if (busyNow()) poll = setTimeout(refresh, 2000);

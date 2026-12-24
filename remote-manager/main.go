@@ -24,6 +24,7 @@ import (
 	"os/signal"
 	"path"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -40,7 +41,7 @@ import (
 var staticFiles embed.FS
 
 // AppVersion can be overridden at build time with -ldflags "-X main.AppVersion=..."
-var AppVersion = "v14.63.0"
+var AppVersion = "v14.63.1"
 
 const sessionCookieName = "wrm_session"
 
@@ -535,6 +536,7 @@ func main() {
 	svcStatus := flag.Bool("service-status", false, "show whether the WRM service is installed and running, and exit")
 	noSvcPrompt := flag.Bool("no-service-prompt", false, "do not ask on the console whether to install WRM as a service")
 	svcName := flag.String("service-name", "wrm", "`NAME` of the service for -install-service, -uninstall-service and -service-status")
+	svcNew := flag.Bool("service-new-settings", false, "with -install-service: set the settings of an earlier installation in the data directory aside instead of keeping them")
 	svcScope := flag.String("service-scope", "", "macOS: `system` (LaunchDaemon, starts at boot) or user (LaunchAgent, starts at login)")
 	svcUser := flag.String("service-user", "", "Unix `ACCOUNT` the service runs as (default: the user who runs the installer, or SUDO_USER)")
 	dataDir := flag.String("data-dir", "", "`DIR` of the service data (database, key, environment file and logs); default: the system service data directory, or the database folder for a user service. With -restore: the directory the database is restored into")
@@ -641,7 +643,7 @@ func main() {
 	if *setupGuacd {
 		os.Exit(runSetupGuacd(os.Stdout, *restoreForce))
 	}
-	opts := serviceOptions{Name: *svcName, Scope: *svcScope, User: *svcUser, DataDir: *dataDir}
+	opts := serviceOptions{Name: *svcName, Scope: *svcScope, User: *svcUser, DataDir: *dataDir, NewSettings: *svcNew}
 	if *installSvc && os.Getenv("WRM_APPIMAGE") == "1" {
 		fmt.Fprintln(os.Stderr, "For boot services, download the standalone Linux binary and run -install-service from its permanent location.")
 		os.Exit(1)
@@ -757,6 +759,7 @@ func serve(stop <-chan struct{}) int {
 	auditDesktopClipboardUpgrade()
 	applySecurityLevelAtStart(initialSecurityLevel)
 	enforceServiceDataPermissions()
+	finishMoveAtStart()
 	mdMigrateDefaultEngine()
 	router := newRouter()
 	leaveNodes := func() {}
@@ -2418,6 +2421,10 @@ func apiConnectionsHandler(w http.ResponseWriter, r *http.Request) {
 			jsonError(w, err.Error(), 400)
 			return
 		}
+		if err := checkNotesAndLabel(&c); err != nil {
+			jsonError(w, err.Error(), 400)
+			return
+		}
 		if c.AuthMethod == "WRM_CA" {
 			if err := sshCAMayUse(userID); err != nil {
 				jsonError(w, err.Error(), 403)
@@ -2460,41 +2467,38 @@ func apiConnectionsHandler(w http.ResponseWriter, r *http.Request) {
 		if !confirmVaultUse(w, r, Connection{}, plain) {
 			return
 		}
-		encryptConnectionSecrets(&c)
-		res, err := db.Exec(`INSERT INTO connections (name,protocol,host,username,auth_method,password,private_key,key_path,folder_id,user_id,jump_conn_id,web_path,key_id,credential_id,tags,proxy_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-			c.Name, c.Protocol, c.Host, c.Username, c.AuthMethod, c.Password, c.PrivateKey, c.KeyPath, c.FolderID, userID, c.JumpID, c.WebPath, c.KeyID, c.CredentialID, tagsString(c.Tags), c.ProxyID)
-		if err != nil {
-			jsonError(w, err.Error(), 500)
-			return
-		}
-		id, _ := res.LastInsertId()
-		plain.ID = int(id)
-		saveVisualLabel(db, "connection", plain.ID, userID, c.Label)
-		if c.Monitor != nil && !*c.Monitor {
-			db.Exec(`UPDATE connections SET monitor=0 WHERE id=?`, id)
-		}
-		if c.Options != nil {
-			oldPin := ""
-			if _, err := db.Exec(`UPDATE connections SET options=? WHERE id=?`, string(jsonMarshal(c.Options)), id); err != nil {
-				db.Exec(`DELETE FROM connections WHERE id=?`, id) // not a connection without its limits
-				jsonError(w, err.Error(), 500)
-				return
-			}
-			if newPin := c.Options["winrm_pin"]; newPin != oldPin {
-				auditWinrmPin(r, userID, c.Name, plain.ID, oldPin, newPin)
-			}
-		}
+		bmcRow := ""
 		if c.BMC != nil {
-			if err := saveBMC(plain, c.BMC, userID); err != nil {
-				db.Exec(`DELETE FROM connections WHERE id=?`, id)
+			row, _, err := prepareBMC(plain, c.BMC, userID)
+			if err != nil {
 				jsonError(w, err.Error(), 400)
 				return
 			}
+			bmcRow = row
+		}
+		encryptConnectionSecrets(&c)
+		opts, notes := "", ""
+		if c.Options != nil {
+			opts = string(jsonMarshal(c.Options))
 		}
 		if c.Notes != nil {
-			if err := validNotes(*c.Notes); err == nil {
-				db.Exec(`UPDATE connections SET notes=? WHERE id=?`, *c.Notes, id)
+			notes = *c.Notes
+		}
+		// All of it or nothing: never a connection without its limits, or a label without a connection.
+		if err := inTx(func(tx *allOrNothing) {
+			plain.ID = tx.insert(`INSERT INTO connections (name,protocol,host,username,auth_method,password,private_key,key_path,folder_id,user_id,jump_conn_id,web_path,key_id,credential_id,tags,proxy_id,monitor,options,notes,bmc)
+				VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+				c.Name, c.Protocol, c.Host, c.Username, c.AuthMethod, c.Password, c.PrivateKey, c.KeyPath, c.FolderID, userID, c.JumpID, c.WebPath, c.KeyID, c.CredentialID, tagsString(c.Tags), c.ProxyID,
+				boolInt(c.Monitor == nil || *c.Monitor), opts, notes, bmcRow)
+			if tx.err == nil {
+				tx.err = saveVisualLabel(tx.Tx, "connection", plain.ID, userID, c.Label)
 			}
+		}); err != nil {
+			unchanged(w, "create a connection", err)
+			return
+		}
+		if pin := c.Options["winrm_pin"]; pin != "" {
+			auditWinrmPin(r, userID, c.Name, plain.ID, "", pin)
 		}
 		statusMon.poke()
 		auditLogRef(r, userID, usernameOf(userID), "connection.created", c.Name, map[string]string{"host": c.Host, "protocol": c.Protocol, "auth": c.AuthMethod, "route": jumpPath(plain)}, auditRef{ConnID: plain.ID})
@@ -2508,6 +2512,35 @@ func apiConnectionsHandler(w http.ResponseWriter, r *http.Request) {
 	default:
 		jsonError(w, "Method not allowed", 405)
 	}
+}
+
+// checkNotesAndLabel checks what normalizeConnection leaves alone, before anything is stored.
+func checkNotesAndLabel(c *Connection) error {
+	if c.Notes != nil {
+		if err := validNotes(*c.Notes); err != nil {
+			return err
+		}
+	}
+	if c.Label != nil {
+		return validateVisualLabel(c.Label)
+	}
+	return nil
+}
+
+// changedOptions names the options that differ, for the audit log. The pinned certificate and
+// the clipboard and file switches of a desktop have audit entries of their own.
+func changedOptions(protocol string, was, is map[string]string) []string {
+	out := []string{}
+	for _, m := range []map[string]string{was, is} {
+		for k := range m {
+			own := k == "winrm_pin" || isDesktopProtocol(protocol) && (k == "clipboard" || k == "file_transfer")
+			if was[k] != is[k] && !own && !slices.Contains(out, k) {
+				out = append(out, k)
+			}
+		}
+	}
+	slices.Sort(out)
+	return out
 }
 
 // /api/connections/{id}            GET · PUT · DELETE
@@ -2592,6 +2625,10 @@ func apiConnectionByIDHandler(w http.ResponseWriter, r *http.Request) {
 			jsonError(w, err.Error(), 400)
 			return
 		}
+		if err := checkNotesAndLabel(&c); err != nil {
+			jsonError(w, err.Error(), 400)
+			return
+		}
 		changedConnectionCertCheck(&c, cur.Protocol, cur.Options)
 		if c.AuthMethod == "WRM_CA" && c.AuthMethod != cur.AuthMethod {
 			if err := sshCAMayUse(userID); err != nil {
@@ -2660,7 +2697,11 @@ func apiConnectionByIDHandler(w http.ResponseWriter, r *http.Request) {
 		}
 		details := map[string]interface{}{"id": id}
 		var oldTags string
-		db.QueryRow(`SELECT COALESCE(tags,'') FROM connections WHERE id=?`, id).Scan(&oldTags)
+		var oldMonitor bool
+		if err := db.QueryRow(`SELECT COALESCE(tags,''), COALESCE(monitor,1)=1 FROM connections WHERE id=?`, id).Scan(&oldTags, &oldMonitor); err != nil {
+			databaseDown(w, "read a connection", err)
+			return
+		}
 		if c.Tags != nil && tagsString(c.Tags) != oldTags {
 			changed = append(changed, "tags")
 			details["tags_before"], details["tags"] = oldTags, tagsString(c.Tags)
@@ -2676,70 +2717,93 @@ func apiConnectionByIDHandler(w http.ResponseWriter, r *http.Request) {
 				changed = append(changed, f)
 			}
 		}
-		encryptConnectionSecrets(&c)
-		if _, err := db.Exec(`UPDATE connections SET name=?,protocol=?,host=?,username=?,auth_method=?,password=?,private_key=?,key_path=?,folder_id=?,jump_conn_id=?,web_path=?,key_id=?,credential_id=?,proxy_id=? WHERE id=? AND user_id=?`,
-			c.Name, c.Protocol, c.Host, c.Username, c.AuthMethod, c.Password, c.PrivateKey, c.KeyPath, c.FolderID, c.JumpID, c.WebPath, c.KeyID, c.CredentialID, c.ProxyID, id, userID); err != nil {
-			jsonError(w, err.Error(), 500)
-			return
-		}
-		saveVisualLabel(db, "connection", id, userID, c.Label)
-		if c.Monitor != nil {
-			db.Exec(`UPDATE connections SET monitor=? WHERE id=?`, boolInt(*c.Monitor), id)
-		}
 		if c.Options != nil {
-			oldOpts := cur.Options
-			oldPin := oldOpts["winrm_pin"]
-			if _, err := db.Exec(`UPDATE connections SET options=? WHERE id=?`, string(jsonMarshal(c.Options)), id); err != nil {
-				jsonError(w, err.Error(), 500)
-				return
+			if keys := changedOptions(c.Protocol, cur.Options, c.Options); len(keys) > 0 {
+				changed = append(changed, "options")
+				details["options"] = keys
 			}
-			if newPin := c.Options["winrm_pin"]; newPin != oldPin {
-				auditWinrmPin(r, userID, c.Name, id, oldPin, newPin)
+		}
+		if c.Monitor != nil && *c.Monitor != oldMonitor {
+			changed = append(changed, "monitor")
+			details["monitor"] = *c.Monitor
+		}
+		if c.Label != nil {
+			was := visualLabel{}
+			if l := loadVisualLabel("connection", id); l != nil {
+				was = *l
 			}
-			auditDesktopSandbox(r, userID, c.Name, id, c.Protocol, oldOpts, c.Options)
+			if *c.Label != was {
+				changed = append(changed, "label")
+			}
 		}
-		if c.Tags != nil {
-			db.Exec(`UPDATE connections SET tags=? WHERE id=?`, tagsString(c.Tags), id)
+		newNotes := c.Notes != nil && *c.Notes != loadNotes(id)
+		if newNotes {
+			changed = append(changed, "notes")
 		}
-		if c.Notes != nil {
-			if err := validNotes(*c.Notes); err != nil {
+		bmcRow := ""
+		if c.BMC != nil { // "through the jump host" follows the effective route, so next and not c
+			row, differs, err := prepareBMC(next, c.BMC, userID)
+			if err != nil {
 				jsonError(w, err.Error(), 400)
 				return
 			}
-			if *c.Notes != loadNotes(id) {
-				db.Exec(`UPDATE connections SET notes=? WHERE id=?`, *c.Notes, id)
-				changed = append(changed, "notes")
+			if bmcRow = row; differs {
+				changed = append(changed, "bmc")
 			}
 		}
-		if c.Temporary != nil && !*c.Temporary {
-			// "Save" of a quick connection: it becomes a normal, monitored connection.
-			if res, _ := db.Exec(`UPDATE connections SET temp_until='', monitor=1 WHERE id=? AND temp_until<>''`, id); res != nil {
-				if n, _ := res.RowsAffected(); n > 0 {
-					changed = append(changed, "saved")
-					statusMon.poke()
-				}
+		encryptConnectionSecrets(&c)
+		saved := 0
+		// All of it or nothing: an answer that says "error" never leaves a changed connection behind.
+		if err := inTx(func(tx *allOrNothing) {
+			tx.Exec(`UPDATE connections SET name=?,protocol=?,host=?,username=?,auth_method=?,password=?,private_key=?,key_path=?,folder_id=?,jump_conn_id=?,web_path=?,key_id=?,credential_id=?,proxy_id=? WHERE id=? AND user_id=?`,
+				c.Name, c.Protocol, c.Host, c.Username, c.AuthMethod, c.Password, c.PrivateKey, c.KeyPath, c.FolderID, c.JumpID, c.WebPath, c.KeyID, c.CredentialID, c.ProxyID, id, userID)
+			if tx.err == nil {
+				tx.err = saveVisualLabel(tx.Tx, "connection", id, userID, c.Label)
 			}
+			if c.Monitor != nil {
+				tx.Exec(`UPDATE connections SET monitor=? WHERE id=?`, boolInt(*c.Monitor), id)
+			}
+			if c.Options != nil {
+				tx.Exec(`UPDATE connections SET options=? WHERE id=?`, string(jsonMarshal(c.Options)), id)
+			}
+			if c.Tags != nil {
+				tx.Exec(`UPDATE connections SET tags=? WHERE id=?`, tagsString(c.Tags), id)
+			}
+			if newNotes {
+				tx.Exec(`UPDATE connections SET notes=? WHERE id=?`, *c.Notes, id)
+			}
+			if c.BMC != nil {
+				tx.Exec(`UPDATE connections SET bmc=? WHERE id=?`, bmcRow, id)
+			}
+			if c.Temporary != nil && !*c.Temporary {
+				// "Save" of a quick connection: it becomes a normal, monitored connection.
+				saved = len(tx.ids(`UPDATE connections SET temp_until='', monitor=1 WHERE id=? AND temp_until<>'' RETURNING id`, id))
+			}
+		}); err != nil {
+			unchanged(w, "change a connection", err)
+			return
 		}
-		if c.BMC != nil {
-			c.ID, c.UserID = id, userID
-			bc := c
-			if err := applyFolderDefaults(&bc); err != nil { // "through the jump host" follows the effective route
-				databaseDown(w, "read the folder defaults", err)
-				return
+		if c.Options != nil {
+			if oldPin, newPin := cur.Options["winrm_pin"], c.Options["winrm_pin"]; newPin != oldPin {
+				auditWinrmPin(r, userID, c.Name, id, oldPin, newPin)
 			}
-			if err := saveBMC(bc, c.BMC, userID); err != nil {
-				jsonError(w, "Saved, but the BMC settings were not: "+err.Error(), 400)
-				return
-			}
+			auditDesktopSandbox(r, userID, c.Name, id, c.Protocol, cur.Options, c.Options)
 		}
-		if c.Host != cur.Host || c.Protocol != cur.Protocol || !intPtrEq(c.JumpID, cur.jumpRaw) || !intPtrEq(c.ProxyID, cur.proxyRaw) || !intPtrEq(c.FolderID, cur.FolderID) || c.Monitor != nil {
+		if saved > 0 {
+			changed = append(changed, "saved")
+		}
+		if saved > 0 || c.Host != cur.Host || c.Protocol != cur.Protocol || !intPtrEq(c.JumpID, cur.jumpRaw) || !intPtrEq(c.ProxyID, cur.proxyRaw) || !intPtrEq(c.FolderID, cur.FolderID) || c.Monitor != nil {
 			statusMon.poke()
 		}
 		if len(changed) > 0 {
 			details["changed"] = changed
 			auditLogRef(r, userID, usernameOf(userID), "connection.updated", c.Name, details, auditRef{ConnID: id})
 			// Running tunnels keep their SSH connection; restart them so they use the new settings.
-			restartTunnels(id)
+			if slices.ContainsFunc(changed, func(f string) bool {
+				return !slices.Contains([]string{"tags", "label", "notes", "options", "monitor", "bmc", "saved"}, f)
+			}) {
+				restartTunnels(id)
+			}
 		}
 		jsonOK(w, map[string]bool{"ok": true})
 	case action == "" && r.Method == http.MethodDelete:

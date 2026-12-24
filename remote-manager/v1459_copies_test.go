@@ -329,6 +329,7 @@ func TestV1459MoveCopiesEverything(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	endMove(s)
 	if aside, _ := filepath.Glob(filepath.Join(newDir, "unfinished-move-*", "remote_manager.db")); len(aside) != 1 {
 		t.Errorf("set aside: %v", aside)
 	}

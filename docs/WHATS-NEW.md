@@ -2,6 +2,10 @@
 
 The [README](../README.md) shows the five latest versions. Earlier highlights are kept here, newest first; every change is in the [changelog](../CHANGELOG.md), and upgrade notes per version are in [UPGRADING.md](UPGRADING.md).
 
+## What's new in v14.60.0
+
+**Monitoring for many servers.** *📊 Monitoring* filters by folder (with its subfolders) and by *Monitored only*, and its server list is grouped by folder. The new **Map** tab draws the folders with their connections and shows which ones are reached through a jump host or a proxy. **Show as panel** keeps the monitored servers visible next to your terminals. The connection dialog has a **Monitoring** section: on or off, and how often, from 30 seconds to once a day. Lists of connections and folders are sorted by the text you see, and the folders of a share start closed, with the owner's icons and colours.
+
 ## What's new in v14.59.0
 
 **WRM makes its own copies.** Before a new version changes anything, WRM copies its database and encryption key; the last three copies stay. *Admin panel → Backups → Save the recovery file…* downloads both in one file, locked with a password that is shown once, for a place outside the computer. On Windows, WRM that runs from a folder such as *Downloads* says where it will be installed and moves there after a confirmation: the program to `C:\Program Files\WRM`, the data to `C:\ProgramData\WRM`, which only Windows and administrators can open. If something fails, it goes on in the old place.

@@ -192,8 +192,8 @@ func init() {
 		}
 		return ""
 	})
-	add("env", "", roNone, nil)
-	add("printenv", "+inert -0 --null", roWords, nil)
+	add("env", "", roNone, roPrintEnv)
+	add("printenv", "+inert -0 --null", roWords, roPrintEnv)
 	add("locale", "+inert -ackm --all-locales --charmaps --category-name --keyword-name", roWords, nil)
 	add("getconf", "+inert -a", roWords, nil)
 
@@ -572,6 +572,7 @@ func roGrep(st *roState, c *roCall) string {
 		}
 		recursive = recursive || d == "recurse"
 	}
+	st.showsLines(!c.has("-o", "--only-matching"))
 	if recursive && len(files) == 0 {
 		files = []roWord{{Text: "."}}
 	}

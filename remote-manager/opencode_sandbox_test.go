@@ -133,7 +133,7 @@ func TestOpencodeSandboxAsk(t *testing.T) {
 		return a
 	}
 
-	// a shell command: approved (an edited command is ignored)
+	// a shell command: approved as it is (a changed one is refused)
 	p := ocPermission{ID: "per_1", Permission: "bash", Patterns: []string{"ls -la"}, Metadata: map[string]interface{}{"command": "ls -la"}}
 	p.Tool.CallID = "call_1"
 	go s.ocAsk(o, p)
@@ -141,7 +141,11 @@ func TestOpencodeSandboxAsk(t *testing.T) {
 	if a["command"] != "ls -la" || a["no_edit"] != true {
 		t.Fatalf("approval: %v", a)
 	}
-	code, v := e.user.aiDo("POST", fmt.Sprintf("/api/ai/sessions/%d/approvals/%v", s.ID, a["id"]), map[string]interface{}{"decision": "approve", "command": "rm -rf /work"})
+	url := fmt.Sprintf("/api/ai/sessions/%d/approvals/%v", s.ID, a["id"])
+	if code, v := e.user.aiDo("POST", url, map[string]interface{}{"decision": "approve", "command": "rm -rf /work"}); code != 409 {
+		t.Fatalf("a changed command must be refused, not ignored: %d %v", code, v)
+	}
+	code, v := e.user.aiDo("POST", url, map[string]interface{}{"decision": "approve", "command": "ls -la"})
 	if code != 200 {
 		t.Fatalf("approve: %d %v", code, v)
 	}

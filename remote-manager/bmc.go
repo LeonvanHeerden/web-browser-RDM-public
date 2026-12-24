@@ -15,6 +15,7 @@ import (
 	"net"
 	"net/http"
 	"os/exec"
+	"reflect"
 	"regexp"
 	"sort"
 	"strconv"
@@ -91,53 +92,33 @@ func saveBMC(c Connection, in *bmcConfig, userID int) error {
 	if in == nil {
 		return nil
 	}
+	row, _, err := prepareBMC(c, in, userID)
+	if err == nil {
+		_, err = db.Exec(`UPDATE connections SET bmc=? WHERE id=?`, row, c.ID)
+	}
+	return err
+}
+
+// prepareBMC checks the BMC settings in and gives the column to store for connection c, and
+// whether it says something else than now. It changes nothing in the database.
+func prepareBMC(c Connection, in *bmcConfig, userID int) (row string, differs bool, err error) {
 	in.Type = strings.ToLower(strings.TrimSpace(in.Type))
 	if in.Type == "" || in.Type == "none" {
-		_, err := db.Exec(`UPDATE connections SET bmc='' WHERE id=?`, c.ID)
-		return err
-	}
-	if in.Type != "redfish" && in.Type != "ipmi" {
-		return fmt.Errorf("BMC type must be redfish or ipmi")
+		_, had, err := readBMC(c.ID)
+		return "", had, err
 	}
 	in.Host = trimBMCHost(in.Host)
-	if !bmcHostRe.MatchString(in.Host) {
-		return fmt.Errorf("invalid BMC address (host or host:port)")
-	}
-	var bmcHost string
-	if h, _, err := net.SplitHostPort(in.Host); err == nil {
-		bmcHost = h
-	} else {
-		bmcHost = strings.Trim(in.Host, "[]")
-	}
-	if err := guardEgressHost(strings.ToLower(strings.TrimSuffix(bmcHost, "."))); err != nil {
-		return fmt.Errorf("BMC address refused: %v", err)
-	}
 	in.Username = truncateStr(strings.TrimSpace(in.Username), 120)
 	in.Console = truncateStr(strings.TrimSpace(in.Console), 200)
-	if in.SSHPort < 0 || in.SSHPort > 65535 {
-		return fmt.Errorf("invalid SSH port")
-	}
-	if strings.ContainsAny(in.Console, "\r\n") {
-		return fmt.Errorf("the console command must be one line")
-	}
 	if in.CredentialID != nil && *in.CredentialID <= 0 {
 		in.CredentialID = nil
-	}
-	if in.CredentialID != nil {
-		c.UserID = userID
-		if _, err := credentialFor(bmcVaultLogin(c, *in)); err != nil {
-			return fmt.Errorf("BMC: %v", err)
-		}
 	}
 	if in.ViaJump && !needsRoute(c) {
 		in.ViaJump = false
 	}
-	if err := ipmiProxyRefused(c, *in); err != nil {
-		return err
-	}
 	cur, _, err := readBMC(c.ID)
 	if err != nil {
-		return err
+		return "", false, err
 	}
 	pw := in.Password
 	if pw == "" && !in.ClearPass {
@@ -147,9 +128,54 @@ func saveBMC(c Connection, in *bmcConfig, userID int) error {
 		pw = ""
 	}
 	store := *in
-	store.Password, store.ClearPass, store.HasPassword, store.CredName = encryptValue(pw), false, false, ""
-	_, err = db.Exec(`UPDATE connections SET bmc=? WHERE id=?`, string(jsonMarshal(store)), c.ID)
-	return err
+	store.Password, store.ClearPass, store.HasPassword, store.CredName = pw, false, false, ""
+	cur.ClearPass, cur.HasPassword, cur.CredName = false, false, ""
+	differs = !reflect.DeepEqual(cur, store)
+	store.Password = encryptValue(pw)
+	row = string(jsonMarshal(store))
+	// What is stored already does not keep the rest of the connection from being changed, also
+	// when a policy refuses it by now: WRM checks that again before it connects.
+	if differs {
+		err = checkBMC(c, in, userID)
+	} else {
+		err = ipmiProxyRefused(c, *in)
+	}
+	if err != nil {
+		return "", false, fmt.Errorf("BMC: %w", err)
+	}
+	return row, differs, nil
+}
+
+// checkBMC refuses BMC settings that WRM cannot use or that a policy does not allow.
+func checkBMC(c Connection, in *bmcConfig, userID int) error {
+	if in.Type != "redfish" && in.Type != "ipmi" {
+		return errors.New("the type must be redfish or ipmi")
+	}
+	if !bmcHostRe.MatchString(in.Host) {
+		return errors.New("invalid address (host or host:port)")
+	}
+	var bmcHost string
+	if h, _, err := net.SplitHostPort(in.Host); err == nil {
+		bmcHost = h
+	} else {
+		bmcHost = strings.Trim(in.Host, "[]")
+	}
+	if err := guardEgressHost(strings.ToLower(strings.TrimSuffix(bmcHost, "."))); err != nil {
+		return fmt.Errorf("address refused: %v", err)
+	}
+	if in.SSHPort < 0 || in.SSHPort > 65535 {
+		return errors.New("invalid SSH port")
+	}
+	if strings.ContainsAny(in.Console, "\r\n") {
+		return errors.New("the console command must be one line")
+	}
+	if in.CredentialID != nil {
+		c.UserID = userID
+		if _, err := credentialFor(bmcVaultLogin(c, *in)); err != nil {
+			return err
+		}
+	}
+	return ipmiProxyRefused(c, *in)
 }
 
 func trimBMCHost(host string) string {

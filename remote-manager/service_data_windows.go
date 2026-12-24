@@ -62,6 +62,57 @@ func isEmptyDir(dir string) (bool, error) {
 	return len(entries) == 0, err
 }
 
+const openNoWait = 0
+
+const openDir = 0
+
+// Everybody can make a folder that leads elsewhere, so allowed goes by the place alone.
+func onlyOwner(os.FileInfo) int { return -1 }
+
+func authorOf(int, os.FileInfo) int { return -1 }
+
+func openOldRoot(dir string) (*os.Root, error) { return os.OpenRoot(dir) }
+
+// allowed: the installer may copy what it has open into the folder of the service, which only
+// administrators can read, when no link or setting led out of the old folder.
+func (o *oldPlace) allowed(f *os.File, in *oldFolder, name string, _ bool) error {
+	fi, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	if !fi.Mode().IsRegular() && !fi.IsDir() {
+		return errors.New("is not a file")
+	}
+	if in == nil {
+		return errOtherAccount
+	}
+	if _, err := in.Stat(name); err != nil { // the way through a link that leads out
+		return errOtherAccount
+	}
+	return nil
+}
+
+// sqliteFileInUse: a WRM, or another program, has the open SQLite database in use. SQLite locks
+// these bytes, in WAL mode for as long as the database is open.
+func sqliteFileInUse(f *os.File) (bool, error) {
+	const shared, bytes = 0x40000002, 510
+	h, at := windows.Handle(f.Fd()), &windows.Overlapped{Offset: shared}
+	err := windows.LockFileEx(h, windows.LOCKFILE_EXCLUSIVE_LOCK|windows.LOCKFILE_FAIL_IMMEDIATELY, 0, bytes, 0, at)
+	if errors.Is(err, windows.ERROR_LOCK_VIOLATION) || errors.Is(err, windows.ERROR_IO_PENDING) {
+		return true, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return false, windows.UnlockFileEx(h, 0, bytes, 0, at)
+}
+
+// privateFolder makes a folder that only administrators can reach, like the data directory.
+func (s serviceSpec) privateFolder() (string, error) {
+	removeLeftovers(s.DataDir)
+	return os.MkdirTemp(s.DataDir, ".wrm-install-*")
+}
+
 // secureServiceFile restricts a service data file in the same way.
 func secureServiceFile(path, user string) error {
 	_ = os.Chmod(path, 0o600) // #nosec G703 -- service data file from the service spec
@@ -168,5 +219,15 @@ func dirOwner(string) (uid, gid uint32, ok bool) { return 0, 0, false }
 // access list.
 func matchOwner(path, dir string) {}
 
-// giveToServiceUser: a new file inherits the private access list of the data directory.
-func giveToServiceUser(path, user string) {}
+func (f *serviceFolder) secure(name string) error {
+	return secureServiceFile(filepath.Join(f.Name(), name), f.user)
+}
+
+func (f *serviceFolder) secureDir(name string) error {
+	return secureServiceDir(filepath.Join(f.Name(), name), f.user)
+}
+
+// giveTo: a new file inherits the private access list of the data directory.
+func giveTo(*os.File, string, os.FileMode) error { return nil }
+
+func (f *serviceFolder) giveLink(string) error { return nil }

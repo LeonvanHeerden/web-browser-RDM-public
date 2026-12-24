@@ -237,7 +237,9 @@ func cliDoReset(u *userRow, reset2FA bool) error {
 	if reset2FA {
 		second = `, totp_secret='', totp_enabled=0, totp_pending='', recovery_codes=''`
 	}
+	directories := ldapIdentityList(u.ID)
 	if _, err := changeSignIn(nil, u.ID, 0, 0, "password reset on the server", func(tx *allOrNothing) {
+		localPasswordOnly(tx, u.ID)
 		tx.Exec(`UPDATE users SET password_hash=?, must_change_password=1, failed_logins=0, locked_until='', password_changed_at=?`+second+` WHERE id=?`, hash, nowRFC(), u.ID)
 		if reset2FA {
 			tx.Exec(`DELETE FROM passkeys WHERE user_id=?`, u.ID)
@@ -259,7 +261,7 @@ func cliDoReset(u *userRow, reset2FA bool) error {
 		}
 	}
 	mailDropPending(u.ID)
-	auditLogAs(nil, 0, "cli", "admin.user_password_reset", u.Username, map[string]interface{}{"cli": true, "reset_2fa": reset2FA, "mode": cliResetMode(), "disabled": u.Disabled})
+	auditLogAs(nil, 0, "cli", "admin.user_password_reset", u.Username, map[string]interface{}{"cli": true, "reset_2fa": reset2FA, "mode": cliResetMode(), "disabled": u.Disabled, "directories_unlinked": len(directories)})
 	alerted := cliResetAlert(u.Username, reset2FA)
 	// tell the user too; WRM may be stopped, so try to deliver at once
 	if id := mailSecurityNotice(u.ID, "password_reset", "Your WRM password was reset on the server with wrm -reset-password", "Tvoja WRM lozinka resetirana je na poslužitelju naredbom wrm -reset-password", ""); id > 0 {
@@ -268,6 +270,13 @@ func cliDoReset(u *userRow, reset2FA bool) error {
 	fmt.Printf("New temporary password for %s: %s\n(The user must change it after signing in.)\n", u.Username, pw)
 	if disabled != "" {
 		fmt.Println(disabled)
+	}
+	for _, d := range directories {
+		fmt.Printf("The account signed in through the directory %s. That link is removed, so it signs in with this password.\n", d["directory"])
+	}
+	if limited, err := localLoginLimited(); err == nil && limited && !u.BreakGlass {
+		fmt.Println("This WRM accepts a local password only from break-glass administrators (setting local_login), so this one does not sign in yet. " +
+			"Let a break-glass administrator allow it, or start WRM with the environment variable WRM_LOCAL_LOGIN=all until sign-in works again.")
 	}
 	if alerted {
 		fmt.Println("Every administrator was told about this reset (security alert).")

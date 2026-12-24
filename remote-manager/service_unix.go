@@ -70,6 +70,16 @@ func serviceFilePath(o serviceOptions) string {
 	return ""
 }
 
+// findInstalledEnvFile is the environment file that the definition of an installed service names, ""
+// when there is no such service.
+func findInstalledEnvFile(o serviceOptions) string {
+	def, err := os.ReadFile(serviceFilePath(o)) // #nosec G304 -- fixed place of the service definition
+	if err != nil {
+		return ""
+	}
+	return envFileOfDefinition(runtime.GOOS, o.Name, string(def))
+}
+
 func serviceInstalled(name string) bool {
 	for _, scope := range []string{"system", "user"} {
 		if p := serviceFilePath(serviceOptions{Name: name, Scope: scope}); p != "" {
@@ -119,19 +129,6 @@ func defaultServiceUser() string {
 		return u.Username
 	}
 	return ""
-}
-
-func chownToUser(path, name string) {
-	if os.Geteuid() != 0 || name == "" {
-		return
-	}
-	u, err := user.Lookup(name)
-	if err != nil {
-		return
-	}
-	uid, _ := strconv.Atoi(u.Uid)
-	gid, _ := strconv.Atoi(u.Gid)
-	os.Chown(path, uid, gid)
 }
 
 // checkSystemdDatabaseAccess catches a common service-install failure: WRM was previously
@@ -219,6 +216,7 @@ func installService(o serviceOptions) error {
 			if err != nil {
 				return err
 			}
+			endMove(s)
 			return fmt.Errorf("systemd was not found (no /run/systemd/system), so WRM cannot install a service here.\n"+
 				"Start it from your init system (OpenRC, runit, s6, cron @reboot …) with:\n  cd %s && %s -env-file %s\n"+
 				"The environment file %s has been written", shQuote(s.WorkDir), shQuote(s.Exe), shQuote(s.EnvFile), s.EnvFile)
@@ -239,7 +237,6 @@ func installService(o serviceOptions) error {
 			return err
 		}
 	}
-	chownToUser(s.EnvFile, s.User)
 	path := serviceFilePath(o)
 	switch runtime.GOOS {
 	case "linux":
@@ -259,7 +256,11 @@ func installService(o serviceOptions) error {
 		if err := os.WriteFile(path, []byte(launchdPlist(s)), 0o644); err != nil {
 			return err
 		}
-		chownToUser(s.LogFile, s.User)
+		if _, err := os.Lstat(s.LogFile); err == nil && s.User != "" { // #nosec G703 -- log in the service data directory
+			if err := s.secureFile(s.LogFile); err != nil {
+				return err
+			}
+		}
 		domain := launchdDomain(o.Scope)
 		run("launchctl", "bootout", domain+"/"+s.launchdLabel())
 		if _, err := run("launchctl", "bootstrap", domain, path); err != nil {
@@ -287,6 +288,7 @@ func installService(o serviceOptions) error {
 			return err
 		}
 	}
+	endMove(s)
 	fmt.Printf("Installed and started the service %q (%s).\n  Definition:  %s\n  Settings:    %s\n  Binary:      %s\n  Database:    %s\n",
 		o.Name, serviceManagerName(o.Scope), path, s.EnvFile, s.Exe, s.DBPath)
 	if s.User != "" {

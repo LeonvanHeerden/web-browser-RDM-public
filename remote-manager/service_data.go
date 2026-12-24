@@ -3,12 +3,17 @@ package main
 import (
 	"bytes"
 	"database/sql"
+	"errors"
 	"fmt"
+	"io"
+	"io/fs"
 	"log"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
+	"time"
 )
 
 // ─── SERVICE DATA DIRECTORY (security plan P1) ──────
@@ -79,8 +84,21 @@ func prepareServiceData(s serviceSpec, env map[string]string) error {
 	if err := secureServiceDir(s.DataDir, s.User); err != nil {
 		return fmt.Errorf("create the service data directory %s: %v", s.DataDir, err)
 	}
-	moving := s.SourceDBPath != "" && !sameCleanPath(filepath.Dir(s.SourceDBPath), s.DataDir)
+	if s.copied == nil {
+		s.copied = &[]string{}
+	}
+	moving := s.moving()
+	if moving && s.old == nil {
+		old, err := s.openOldPlace()
+		if err != nil {
+			return err
+		}
+		defer old.close()
+		s.old = old
+	}
 	migrated := false
+	var taken *takenDatabase
+	defer func() { taken.remove() }()
 	keystore := strings.TrimSpace(env["WRM_KEYSTORE"]) != ""
 	if keystore { // before the database is copied: a missing wrapped key stops the installation
 		copied, err := migrateServiceWrappedKey(s, env, moving)
@@ -91,11 +109,14 @@ func prepareServiceData(s serviceSpec, env map[string]string) error {
 	}
 	if moving {
 		if strings.TrimSpace(env["DB_URL"]) == "" { // with PostgreSQL a SQLite file there is an old one
-			copied, err := migrateServiceDatabase(s.SourceDBPath, s.DBPath, s.User)
-			if err != nil {
+			var err error
+			if taken, err = takeServiceDatabase(s); err != nil {
 				return err
 			}
-			migrated = migrated || copied
+			if taken != nil {
+				s.noteCopied(filepath.Base(s.SourceDBPath))
+				migrated = true
+			}
 		}
 		if !keystore { // a leftover plain key is not copied into the new directory
 			keyCopied, err := migrateServiceKey(s, moving)
@@ -113,20 +134,36 @@ func prepareServiceData(s serviceSpec, env map[string]string) error {
 		if err != nil {
 			return fmt.Errorf("ENCRYPTION_KEY_FILE %s: %v", p, err)
 		}
-		if !pathWithinDir(abs, s.DataDir) {
+		// The account of the service can write into its settings, so a file that they name is not
+		// copied with the rights of root. It stays where it is.
+		if !pathWithinDir(abs, s.DataDir) && s.installed["ENCRYPTION_KEY_FILE"] != p {
 			dst := filepath.Join(s.DataDir, filepath.Base(abs))
 			if sameCleanPath(dst, s.DBPath) || sameCleanPath(dst, s.EnvFile) || sameCleanPath(dst, filepath.Dir(serviceEncryptionKeyPath(s.DBPath))) {
 				return fmt.Errorf("ENCRYPTION_KEY_FILE %s has the same name as another file in the service data directory %s", p, s.DataDir)
 			}
-			if err := copyServiceFile(abs, dst, s.User); err != nil {
-				return fmt.Errorf("copy ENCRYPTION_KEY_FILE %s: %v", p, err)
+			err := error(nil)
+			if !sameFileContent(abs, dst) { // the same: from an earlier installation
+				err = s.copyFile(abs, dst)
 			}
-			env["ENCRYPTION_KEY_FILE"] = dst
-			migrated = true
+			switch {
+			case notAllowed(err) && s.old != nil && slices.Contains(s.old.named, abs):
+				fmt.Fprintf(os.Stderr, "NOTE: ENCRYPTION_KEY_FILE stays at %s; the account of the service must be able to read it\n", abs)
+				env["ENCRYPTION_KEY_FILE"] = abs
+			case err != nil:
+				return fmt.Errorf("copy ENCRYPTION_KEY_FILE %s: %w", p, err)
+			default:
+				env["ENCRYPTION_KEY_FILE"] = dst
+				migrated = true
+			}
 		}
 	}
-	if migrated && moving {
-		if err := writeMovedNote(filepath.Dir(s.SourceDBPath), s.DataDir); err != nil {
+	if taken != nil {
+		if err := placeServiceDatabase(s, taken); err != nil {
+			return err
+		}
+	}
+	if migrated && len(*s.copied) > 0 {
+		if err := writeMovedNote(s.old.data, s.DataDir); err != nil {
 			return err
 		}
 	}
@@ -136,30 +173,55 @@ func prepareServiceData(s serviceSpec, env map[string]string) error {
 // secureExistingServiceData restricts data files that were already in the service data
 // directory (for example after a manual move or an earlier service install).
 func secureExistingServiceData(s serviceSpec, env map[string]string) error {
-	keysDir := filepath.Dir(serviceEncryptionKeyPath(s.DBPath))
-	if fi, err := os.Stat(keysDir); err == nil && fi.IsDir() { // #nosec G703 -- keys directory in the service data directory
-		if err := secureServiceDir(keysDir, s.User); err != nil {
-			return fmt.Errorf("secure %s: %v", keysDir, err)
+	paths := []string{s.EnvFile}
+	// The account of the service can write into its settings. When only they name a database
+	// elsewhere, that must not get it the rights to any file.
+	if pathWithinDir(s.DBPath, s.DataDir) || os.Getenv("DB_PATH") != "" {
+		keysDir := filepath.Dir(serviceEncryptionKeyPath(s.DBPath))
+		if fi, err := os.Lstat(keysDir); err == nil && !leaveLink(keysDir, fi) { // #nosec G703 -- keys directory in the service data directory
+			if err := s.secureDir(keysDir); err != nil {
+				return fmt.Errorf("secure %s: %v", keysDir, err)
+			}
 		}
+		paths = append(paths, s.DBPath, s.DBPath+"-wal", s.DBPath+"-shm", serviceEncryptionKeyPath(s.DBPath), s.DBPath+".key", defaultWrappedKeyPath(s.DBPath))
 	}
-	paths := []string{s.DBPath, s.DBPath + "-wal", s.DBPath + "-shm", serviceEncryptionKeyPath(s.DBPath), s.DBPath + ".key", s.EnvFile}
 	if p := strings.TrimSpace(env["ENCRYPTION_KEY_FILE"]); p != "" && pathWithinDir(p, s.DataDir) {
 		paths = append(paths, p)
 	}
 	if p := strings.TrimSpace(env["WRM_KEYSTORE_WRAPPED_FILE"]); p != "" && pathWithinDir(p, s.DataDir) {
 		paths = append(paths, p)
 	}
-	paths = append(paths, defaultWrappedKeyPath(s.DBPath))
 	for _, p := range paths {
-		fi, err := os.Stat(p) // #nosec G703 -- service data path from the service spec
-		if err != nil || fi.IsDir() {
+		fi, err := os.Lstat(p) // #nosec G703 -- service data path from the service spec
+		if err != nil || leaveLink(p, fi) || s.behindLink(p) {
 			continue
 		}
-		if err := secureServiceFile(p, s.User); err != nil {
+		if err := s.secureFile(p); err != nil {
 			return fmt.Errorf("secure %s: %v", p, err)
 		}
 	}
 	return nil
+}
+
+// leaveLink: an administrator may keep a file elsewhere, for example the database on another disk.
+// The installer does not change the rights of what a link leads to.
+func leaveLink(path string, fi os.FileInfo) bool {
+	if fi.Mode()&os.ModeSymlink == 0 {
+		return false
+	}
+	fmt.Fprintf(os.Stderr, "NOTE: %s is a link; the rights of what it leads to stay as they are\n", path)
+	return true
+}
+
+// behindLink: a folder on the way from the data directory to path is a link, such as a folder with
+// the keys on another disk.
+func (s serviceSpec) behindLink(path string) bool {
+	for p := filepath.Dir(path); pathWithinDir(p, s.DataDir); p = filepath.Dir(p) {
+		if fi, err := os.Lstat(p); err == nil && fi.Mode()&os.ModeSymlink != 0 { // #nosec G703 -- only looked at
+			return true
+		}
+	}
+	return false
 }
 
 func migrationDSN(path string) string {
@@ -173,54 +235,173 @@ func migrationDSN(path string) string {
 	return path + sep + "_pragma=busy_timeout(0)"
 }
 
-// migrateServiceDatabase copies the old SQLite database into the data directory with
-// VACUUM INTO a temporary file and a rename. It refuses when another WRM (or anything
-// else) holds a write lock on the old database.
-func migrateServiceDatabase(src, dst, user string) (bool, error) {
-	if _, err := os.Stat(src); err != nil { // #nosec G703 -- old database path from the service spec
-		if os.IsNotExist(err) {
-			return false, nil
+// takenDatabase is a copy of the old SQLite database in a folder that nobody else can reach. It
+// goes into the data directory when everything else is there.
+type takenDatabase struct {
+	dir, path string
+}
+
+func (t *takenDatabase) remove() {
+	if t != nil {
+		if err := os.RemoveAll(t.dir); err != nil { // #nosec G703 -- the folder of privateFolder
+			fmt.Fprintf(os.Stderr, "WARNING: the copy of the database in %s could not be removed: %v\n", t.dir, err)
 		}
-		return false, fmt.Errorf("old database %s: %v", src, err)
 	}
-	if _, err := os.Stat(dst); err == nil { // #nosec G703 -- destination in the service data directory
-		return false, fmt.Errorf("the service data directory already contains a database at %s; move it away, back it up and remove it, or choose another -data-dir", dst)
+}
+
+// superJournalMagic ends a rollback journal that names a file which SQLite removes afterwards.
+var superJournalMagic = []byte{0xd9, 0xd5, 0x05, 0xf9, 0x20, 0xa1, 0x63, 0xd7}
+
+// takeServiceDatabase copies the old SQLite database, nil when there is none. SQLite opens files
+// by name and takes over what lies next to them, so it only gets to work on copies in a private
+// folder. It refuses when another WRM (or anything else) uses the old database.
+func takeServiceDatabase(s serviceSpec) (taken *takenDatabase, err error) {
+	src, dst := s.SourceDBPath, s.DBPath
+	base := filepath.Base(src)
+	held, err := s.old.open(src)
+	if errors.Is(err, fs.ErrNotExist) {
+		if _, err := os.Lstat(src); err == nil { // #nosec G703 -- only looked at
+			return nil, fmt.Errorf("the old database %s is a link to a file that is not there; is its disk mounted?", src)
+		}
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("old database: %w", err)
+	}
+	defer held.Close()
+	if _, err := os.Lstat(dst); err == nil { // #nosec G703 -- destination in the service data directory
+		return nil, fmt.Errorf("the service data directory already contains a database at %s, perhaps the one with your data. To go on with it, run this with DB_PATH=%s; to put %s in its place, stop the service and move the file to a folder where you keep it, or choose another -data-dir", dst, dst, src)
 	} else if !os.IsNotExist(err) {
-		return false, fmt.Errorf("check the destination database %s: %v", dst, err)
+		return nil, fmt.Errorf("check the destination database %s: %v", dst, err)
 	}
-	d, err := sql.Open("sqlite", migrationDSN(src))
+	logs := []string{"-wal", "-journal"} // SQLite keeps them next to the file itself
+	if fi, err := s.old.data.Lstat(base); err == nil && fi.Mode()&os.ModeSymlink != 0 {
+		real, err := filepath.EvalSymlinks(src)
+		if err != nil {
+			return nil, fmt.Errorf("old database: %w", err)
+		}
+		for _, x := range logs {
+			if fi, err := os.Stat(real + x); err == nil && fi.Size() > 0 { // #nosec G703 -- only looked at
+				return nil, fmt.Errorf("%s has changes that are not in the database yet; start WRM in the old folder once, stop it and run -install-service again", real+x)
+			}
+		}
+		logs = nil // what lies next to the link is from the time before it
+	}
+	running := func() error {
+		if used, err := sqliteFileInUse(held); err != nil {
+			return fmt.Errorf("check whether WRM is running on the old database %s: %w", src, err)
+		} else if used {
+			return fmt.Errorf("WRM is still running on the old database %s; stop WRM first, then run -install-service again", src)
+		}
+		return nil
+	}
+	if err := running(); err != nil {
+		return nil, err
+	}
+	// A WRM that starts now waits for this lock.
+	if lock, err := s.old.data.OpenFile(base+".lock", os.O_RDWR|openNoWait, 0); err == nil {
+		defer lock.Close()
+		if errors.Is(tryLockFile(lock), errFileLocked) {
+			return nil, fmt.Errorf("WRM is still running on the old database %s; stop WRM first, then run -install-service again", src)
+		}
+	}
+	dir, err := s.privateFolder()
 	if err != nil {
-		return false, fmt.Errorf("open the old database %s: %v", src, err)
+		return nil, fmt.Errorf("make a private folder for the database: %w", err)
 	}
-	defer d.Close()
-	if _, err := d.Exec(`BEGIN IMMEDIATE`); err != nil {
-		return false, fmt.Errorf("WRM is still running on the old database %s (%v); stop WRM first, then run -install-service again", src, err)
-	}
-	d.Exec(`ROLLBACK`)
-	f, err := os.CreateTemp(filepath.Dir(dst), "."+filepath.Base(dst)+".tmp-*") // #nosec G703 -- temporary file in the service data directory
+	taken = &takenDatabase{dir, filepath.Join(dir, "new.db")}
+	defer func() {
+		if err != nil {
+			taken.remove()
+			taken = nil
+		}
+	}()
+	was, err := held.Stat()
 	if err != nil {
-		return false, fmt.Errorf("create a temporary database file in %s: %v", filepath.Dir(dst), err)
+		return taken, err
 	}
-	tmp := f.Name()
-	f.Close()
-	os.Remove(tmp)       // #nosec G703 -- temporary file created above
-	defer os.Remove(tmp) // #nosec G703 -- temporary file created above
-	if _, err := d.Exec(`VACUUM INTO ?`, tmp); err != nil {
-		return false, fmt.Errorf("copy the old database %s into %s: %v", src, dst, err)
+	raw := filepath.Join(dir, "old.db")
+	if err := copyOpenFile(held, raw); err != nil {
+		return taken, fmt.Errorf("copy the old database %s: %w", src, err)
 	}
-	if err := d.Close(); err != nil {
-		return false, fmt.Errorf("close the old database %s: %v", src, err)
+	for _, x := range logs {
+		f, err := s.old.open(src + x)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return taken, fmt.Errorf("old database: %w", err)
+		}
+		err = copyOpenFile(f, raw+x)
+		f.Close()
+		if err != nil {
+			return taken, fmt.Errorf("copy %s: %w", src+x, err)
+		}
 	}
-	if err := secureServiceFile(tmp, user); err != nil {
-		return false, fmt.Errorf("secure the copied database: %v", err)
+	if j, err := os.ReadFile(raw + "-journal"); err == nil && len(j) > 512 && bytes.HasSuffix(j, superJournalMagic) { // #nosec G304 G703 -- copied above
+		return taken, fmt.Errorf("%s-journal belongs to a change in more than one database; start WRM in the old folder once, stop it and run -install-service again", src)
 	}
-	if err := os.Rename(tmp, dst); err != nil { // #nosec G703 -- target database in the service data directory
-		return false, fmt.Errorf("move the copied database to %s: %v", dst, err)
+	if err := running(); err != nil {
+		return taken, err
 	}
-	if err := secureServiceFile(dst, user); err != nil {
-		return false, fmt.Errorf("secure the copied database %s: %v", dst, err)
+	if is, err := held.Stat(); err != nil || is.Size() != was.Size() || !is.ModTime().Equal(was.ModTime()) {
+		return taken, fmt.Errorf("the old database %s changed while it was copied; stop WRM first, then run -install-service again", src)
 	}
-	return true, nil
+	d, err := sql.Open("sqlite", raw+"?_pragma=busy_timeout(0)")
+	if err != nil {
+		return taken, err
+	}
+	_, err = d.Exec(`VACUUM INTO ?`, taken.path)
+	if err = errors.Join(err, d.Close()); err != nil {
+		return taken, fmt.Errorf("copy the old database %s: %w", src, err)
+	}
+	for _, x := range []string{"", "-wal", "-journal", "-shm"} { // room for the next copy
+		if err := os.Remove(raw + x); err != nil && !os.IsNotExist(err) { // #nosec G703 -- copied above
+			return taken, err
+		}
+	}
+	return taken, nil
+}
+
+// removeLeftovers removes what an installer that was killed left of privateFolder.
+func removeLeftovers(dir string) {
+	entries, _ := os.ReadDir(dir) // #nosec G304 G703 -- the data directory, or a folder of root above it
+	for _, e := range entries {
+		if fi, err := e.Info(); err == nil && fi.IsDir() && strings.HasPrefix(e.Name(), ".wrm-install-") && time.Since(fi.ModTime()) > 24*time.Hour {
+			_ = os.RemoveAll(filepath.Join(dir, e.Name())) // #nosec G703 -- a folder of an earlier installer
+		}
+	}
+}
+
+func copyOpenFile(from *os.File, to string) error {
+	out, err := os.OpenFile(to, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600) // #nosec G304 G703 -- in the folder of privateFolder
+	if err != nil {
+		return err
+	}
+	_, err = io.Copy(out, from)
+	return errors.Join(err, out.Close())
+}
+
+// placeServiceDatabase notes in the copy which old files can be deleted and puts it into the data
+// directory.
+func placeServiceDatabase(s serviceSpec, taken *takenDatabase) error {
+	if err := noteMovedData(s, taken.path); err != nil {
+		return fmt.Errorf("note the old place of the data: %w", err)
+	}
+	in, err := os.Open(taken.path)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	f, name, err := s.folderOf(s.DBPath)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	if err := f.replace(name, in, 0o600, runtime.GOOS == "windows"); err != nil {
+		return fmt.Errorf("put the copied database to %s: %w", s.DBPath, err)
+	}
+	return nil
 }
 
 // migrateServiceKey copies the generated key next to the old database (or an earlier
@@ -229,29 +410,39 @@ func migrateServiceKey(s serviceSpec, moving bool) (bool, error) {
 	if !moving {
 		return false, nil
 	}
-	oldDir := filepath.Dir(s.SourceDBPath)
-	candidates := []string{s.SourceDBPath + ".key", filepath.Join(oldDir, "keys", "wrm.key")}
+	candidates := []string{s.SourceDBPath + ".key", filepath.Join(filepath.Dir(s.SourceDBPath), "keys", "wrm.key")}
 	src := ""
 	for _, c := range candidates {
-		if st, err := os.Stat(c); err == nil && !st.IsDir() { // #nosec G703 -- old key candidates in the old data directory
-			src = c
-			break
+		f, err := s.old.open(c)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
 		}
+		if err != nil {
+			return false, fmt.Errorf("copy the encryption key: %w", err)
+		}
+		f.Close()
+		src = c
+		break
 	}
 	if src == "" {
 		return false, nil
 	}
 	dst := serviceEncryptionKeyPath(s.DBPath)
-	if _, err := os.Stat(dst); err == nil { // #nosec G703 -- destination in the service data directory
+	if _, err := os.Lstat(dst); err == nil { // #nosec G703 -- destination in the service data directory
 		return false, fmt.Errorf("the service data directory already contains an encryption key at %s", dst)
 	} else if !os.IsNotExist(err) {
 		return false, fmt.Errorf("check the destination encryption key %s: %v", dst, err)
 	}
-	if err := secureServiceDir(filepath.Dir(dst), s.User); err != nil {
+	if err := s.secureDir(filepath.Dir(dst)); err != nil {
 		return false, fmt.Errorf("create the keys directory: %v", err)
 	}
-	if err := copyServiceFile(src, dst, s.User); err != nil {
-		return false, fmt.Errorf("copy the encryption key %s: %v", src, err)
+	if err := s.copyFile(src, dst); err != nil {
+		return false, fmt.Errorf("copy the encryption key %s: %w", src, err)
+	}
+	for _, c := range candidates { // the other one is a different key, or the same once more
+		if s.old.sameAs(c, dst) {
+			s.noteCopiedPath(c)
+		}
 	}
 	return true, nil
 }
@@ -273,7 +464,7 @@ func migrateServiceWrappedKey(s serviceSpec, env map[string]string, moving bool)
 		return false, fmt.Errorf("WRM_KEYSTORE_WRAPPED_FILE: %v", err)
 	}
 	dst := src
-	if !pathWithinDir(src, s.DataDir) && (moving || s.Scope != "user") {
+	if !pathWithinDir(src, s.DataDir) && (moving || s.Scope != "user") && (explicit == "" || s.installed["WRM_KEYSTORE_WRAPPED_FILE"] != explicit) {
 		dst = filepath.Join(s.DataDir, filepath.Base(src))
 	}
 	_, srcErr := os.Stat(src) // #nosec G703 -- wrapped key file from the service environment
@@ -283,8 +474,14 @@ func migrateServiceWrappedKey(s serviceSpec, env map[string]string, moving bool)
 	}
 	copied := false
 	if srcErr == nil && !sameCleanPath(src, dst) && !sameFileContent(src, dst) { // the same: an earlier, unfinished installation
-		if err := copyServiceFile(src, dst, s.User); err != nil {
-			return false, fmt.Errorf("copy the wrapped encryption key %s: %v", src, err)
+		err := s.copyFile(src, dst)
+		if notAllowed(err) && s.old != nil && slices.Contains(s.old.named, src) {
+			fmt.Fprintf(os.Stderr, "NOTE: WRM_KEYSTORE_WRAPPED_FILE stays at %s; the account of the service must be able to read it\n", src)
+			env["WRM_KEYSTORE_WRAPPED_FILE"] = src
+			return false, nil
+		}
+		if err != nil {
+			return false, fmt.Errorf("copy the wrapped encryption key %s: %w", src, err)
 		}
 		copied = true
 	}
@@ -292,30 +489,6 @@ func migrateServiceWrappedKey(s serviceSpec, env map[string]string, moving bool)
 		env["WRM_KEYSTORE_WRAPPED_FILE"] = dst
 	}
 	return copied, nil
-}
-
-func sameFileContent(a, b string) bool {
-	x, errX := os.ReadFile(a) // #nosec G304 G703 -- data files of the service
-	y, errY := os.ReadFile(b) // #nosec G304 G703 -- data files of the service
-	return errX == nil && errY == nil && bytes.Equal(x, y)
-}
-
-// copyServiceFile copies one data file into the private data directory. An existing
-// destination is never overwritten.
-func copyServiceFile(src, dst, user string) error {
-	data, err := os.ReadFile(src) // #nosec G304 G703 -- operator data file from the old data directory or ENCRYPTION_KEY_FILE
-	if err != nil {
-		return err
-	}
-	if _, err := os.Stat(dst); err == nil { // #nosec G703 -- destination in the service data directory
-		return fmt.Errorf("destination %s already exists", dst)
-	} else if !os.IsNotExist(err) {
-		return err
-	}
-	if err := os.WriteFile(dst, data, 0o600); err != nil { // #nosec G703 -- destination in the service data directory
-		return err
-	}
-	return secureServiceFile(dst, user)
 }
 
 func movedNoteName(newDir string) string {
@@ -333,14 +506,15 @@ func movedNoteName(newDir string) string {
 	return "MOVED-TO-" + safe + ".txt"
 }
 
-func writeMovedNote(oldDir, newDir string) error {
-	p := filepath.Join(oldDir, movedNoteName(newDir))
+// writeMovedNote leaves a note in the old folder, for the people who used it.
+func writeMovedNote(old oldFolder, newDir string) error {
+	name := movedNoteName(newDir)
 	body := fmt.Sprintf("WRM's service data was copied to:\n  %s\n\n"+
 		"The database, the encryption key and the environment file in this folder are left in place\n"+
 		"and are no longer used by the service. After you verify that the service works, back up and\n"+
 		"remove the old database and key files from here.\n", newDir)
-	if err := os.WriteFile(p, []byte(body), 0o600); err != nil { // #nosec G703 -- note in the old data directory
-		return fmt.Errorf("write %s: %v", p, err)
+	if err := (&serviceFolder{old.Root, ""}).replace(name, strings.NewReader(body), 0o644, false); err != nil {
+		return fmt.Errorf("write %s: %v", filepath.Join(old.dir, name), err)
 	}
 	return nil
 }

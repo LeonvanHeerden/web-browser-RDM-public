@@ -144,44 +144,20 @@ type gitHookEvent struct {
 
 var gitHookState = struct {
 	sync.Mutex
-	rate      map[string]*hookWindow
 	seen      map[string]time.Time
 	pending   map[int]map[string]bool
 	running   map[int]bool
 	lastCheck map[int]time.Time
-}{rate: map[string]*hookWindow{}, seen: map[string]time.Time{}, pending: map[int]map[string]bool{}, running: map[int]bool{}, lastCheck: map[int]time.Time{}}
-
-type hookWindow struct {
-	start time.Time
-	n     int
-}
-
-// hookAllowed is a fixed one-minute window per hook (and per client address for unknown
-// hooks, so probing cannot block a real one).
-func hookAllowed(key string, now time.Time) bool {
-	gitHookState.Lock()
-	defer gitHookState.Unlock()
-	if len(gitHookState.rate) > 10000 {
-		for k, w := range gitHookState.rate {
-			if now.Sub(w.start) > time.Minute {
-				delete(gitHookState.rate, k)
-			}
-		}
-	}
-	w := gitHookState.rate[key]
-	if w == nil || now.Sub(w.start) > time.Minute {
-		gitHookState.rate[key] = &hookWindow{start: now, n: 1}
-		return true
-	}
-	w.n++
-	return w.n <= gitHookRatePerMin
-}
+}{seen: map[string]time.Time{}, pending: map[int]map[string]bool{}, running: map[int]bool{}, lastCheck: map[int]time.Time{}}
 
 // hookSeen records a delivery by its ID and its signature, and tells whether it was seen before.
 func hookSeen(srcID int, ev gitHookEvent, now time.Time) bool {
 	var keys []string
 	for _, k := range []string{ev.Delivery, ev.Signed} {
 		if k != "" {
+			if len(k) > 100 { // what the sender chose; it is kept for a day
+				k = sha256Hex(k)
+			}
 			keys = append(keys, fmt.Sprintf("%d|%s", srcID, k))
 		}
 	}
@@ -389,15 +365,26 @@ func gitHookHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	hookID := strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/hooks/git/"), "/")
 	now := time.Now()
-	if !hookAllowed("hook:"+hookID, now) || !hookAllowed("ip:"+clientIP(r), now) {
-		w.Header().Set("Retry-After", "60")
-		jsonError(w, "Too many requests", 429)
+	// The address first: nothing the sender makes up is remembered, and a hook gets its own count
+	// only once it is known to exist.
+	allowed := func(key string) bool {
+		ok := mcpRateOK(key, gitHookRatePerMin, time.Minute)
+		if !ok {
+			w.Header().Set("Retry-After", "60")
+			jsonError(w, "Too many requests", 429)
+		}
+		return ok
+	}
+	if !allowed("git-hook-from:" + clientIP(r)) {
 		return
 	}
 	var userID, srcID int
 	var name, secretEnc string
 	if hookID == "" || len(hookID) > 100 || db.QueryRow(`SELECT id, user_id, name, hook_secret FROM git_sources WHERE hook_id=? AND hook_id<>''`, hookID).Scan(&srcID, &userID, &name, &secretEnc) != nil {
 		jsonError(w, "Not found", 404)
+		return
+	}
+	if !allowed(fmt.Sprintf("git-hook:%d", srcID)) {
 		return
 	}
 	body, err := io.ReadAll(io.LimitReader(r.Body, gitHookMaxBody+1))
@@ -433,7 +420,7 @@ func gitHookHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	details := map[string]interface{}{"source_id": srcID, "provider": ev.Provider, "event": ev.Event, "project": ev.Project, "ref": ev.Ref}
 	if ev.Delivery != "" && !strings.HasPrefix(ev.Delivery, "sig:") {
-		details["delivery"] = ev.Delivery
+		details["delivery"] = truncateStr(ev.Delivery, 100)
 	}
 	if ev.Event == "other" {
 		details["result"] = "ignored"
@@ -928,6 +915,9 @@ func (run *gitRun) pipelineItem(it *gitRunItem) error {
 	conn, err := loadConnection(in.ConnID)
 	if err != nil || conn.UserID != run.UserID {
 		return fmt.Errorf("connection not found")
+	}
+	if err := it.sameServer(conn); err != nil {
+		return err
 	}
 	if _, err := jitAllows(run.UserID, conn.ID, "git_run"); err != nil {
 		return err

@@ -125,7 +125,7 @@ func TestMCPLaterApprovalRecheckedBeforeRun(t *testing.T) {
 	if hostLines(t, e.host, "recheck.txt") != 0 {
 		t.Fatal("a later approval ran although the session is read-only now")
 	}
-	lr := s.takeLaterRun(a.key)
+	lr := s.laterRun(a.key)
 	if lr == nil {
 		t.Fatal("no later run kept")
 	}

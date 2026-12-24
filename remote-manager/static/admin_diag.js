@@ -80,7 +80,7 @@
 
   function renderAdminDiagnostics(d) {
     window.__wrmAdminDiag = d;
-    const body = document.getElementById('admin-body');
+    const body = adminBody('diagnostics');
     if (!body) return;
     const checks = Array.isArray(d.checks) ? d.checks : [];
     const fails = checks.filter(c => c.status === 'fail').length;
@@ -114,14 +114,14 @@
   }
 
   async function adminDiagnostics() {
-    const body = document.getElementById('admin-body');
+    const body = adminBody('diagnostics');
     if (!body) return;
     body.innerHTML = `<div class="fm-loading">${esc(t('loading'))}</div>`;
     try {
       const r = await fetch('/api/admin/diagnostics');
       if (!r.ok) throw new Error(await apiError(r));
       const d = await r.json();
-      if (document.getElementById('admin-body') !== body) return;
+      if (!body.isConnected) return;
       renderAdminDiagnostics(d);
     } catch (e) {
       body.innerHTML = `<div class="fm-error">${esc(e.message || String(e))}</div>`;

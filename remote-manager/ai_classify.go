@@ -273,6 +273,31 @@ var aiReadDenyDefaults = []pathRule{
 	{"**/.config/rclone/rclone.conf", false, "storage credentials"},
 	{".s3cfg", true, "storage credentials"},
 	{"**/containers/auth.json", false, "registry credentials"},
+	{".boto", true, "cloud credentials"},
+	{"**/.m2/settings*.xml", false, "repository credentials"},
+	{"settings-security.xml", true, "repository credentials"},
+	{"**/.gradle/gradle.properties", false, "repository credentials"},
+	{"**/.gem/credentials", false, "registry token"},
+	{"**/.cargo/credentials*", false, "registry token"},
+	{"**/.composer/auth.json", false, "registry token"},
+	{"**/composer/auth.json", false, "registry token"},
+	{"NuGet.Config", true, "registry token"},
+	{".dockercfg", true, "registry credentials"},
+	{"/var/lib/kubelet/config.json", false, "registry credentials"},
+	{".msmtprc", true, "mail passwords"},
+	{"msmtprc", true, "mail passwords"},
+	{".fetchmailrc", true, "mail passwords"},
+	{".mbsyncrc", true, "mail passwords"},
+	{"/etc/wpa_supplicant/**", false, "network passwords"},
+	{"/etc/hostapd/**", false, "network passwords"},
+	{"/var/lib/iwd/**", false, "network passwords"},
+	{"/etc/openvpn/**/*.ovpn", false, "VPN keys"},
+	{"*.ovpn", true, "VPN keys"},
+	{"/etc/sssd/**", false, "directory password"},
+	{"/etc/snmp/**", false, "network passwords"},
+	{"*.jks", true, "private key bundle"},
+	{"*.keystore", true, "private key bundle"},
+	{"*.kdbx", true, "password safe"},
 	{"config.v2.json", true, "container settings (may hold secrets)"}, // the environment of a Docker container
 	{"**/overlay-containers/*/userdata/config.json", false, "container settings (may hold secrets)"},
 	{"/var/lib/cloud/**/user-data*", false, "first-boot settings (may hold passwords)"},
@@ -302,6 +327,19 @@ func aiReadRules() []pathRule {
 		rules = append(rules, pathRule{x, !strings.Contains(x, "/"), "blocked by the administrator"})
 	}
 	return rules
+}
+
+// aiPackagerFiles are the files where Maven and Gradle keep passwords, by names like those of
+// ordinary files. A wildcard for a whole type (*.xml) outside a hidden folder is not asked for
+// them: what WRM shows of such a file has its passwords redacted.
+var aiPackagerFiles = map[string]bool{"**/.m2/settings*.xml": true, "settings-security.xml": true, "**/.gradle/gradle.properties": true}
+
+var reWholeType = regexp.MustCompile(`^\*\.[A-Za-z0-9]+$`)
+
+// aiOnlyByType reports whether a wildcard name in dir can reach a file of r only as one of many
+// of its type.
+func aiOnlyByType(r pathRule, dir, name string) bool {
+	return aiPackagerFiles[r.Pattern] && reWholeType.MatchString(name) && !strings.Contains("/"+dir, "/.")
 }
 
 var aiFoldedRules atomic.Pointer[struct {
@@ -443,6 +481,9 @@ func aiReadDeniedForm(rules []pathRule, clean string) string {
 			// paths above, but not through a wildcard: otherwise an ordinary log glob such as
 			// follower.log* is refused because it could theoretically match follower.log.ppk.
 			if r.Base && strings.HasPrefix(r.Pattern, "*.") && strings.Count(r.Pattern, "*") == 1 {
+				continue
+			}
+			if aiOnlyByType(r, clean[:len(clean)-len(base)], base) {
 				continue
 			}
 			pat := r.Pattern

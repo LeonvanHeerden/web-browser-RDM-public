@@ -256,7 +256,9 @@ func aiSessionsHandler(w http.ResponseWriter, r *http.Request, userID int, parts
 	if parts[1] == "approvals" && len(parts) == 3 && aiGet(parseID(parts[0])) == nil {
 		// a request kept for later whose session has ended (the AI app closed it)
 		var in struct {
-			Decision string `json:"decision"`
+			Decision string  `json:"decision"`
+			Command  *string `json:"command"`
+			Content  *string `json:"content"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&in); err != nil || (in.Decision != "approve" && in.Decision != "deny") {
 			jsonError(w, "decision must be approve or deny", 400)
@@ -265,7 +267,7 @@ func aiSessionsHandler(w http.ResponseWriter, r *http.Request, userID int, parts
 		if in.Decision == "approve" && aiStoredLaterNeedsHuman(parseID(parts[0]), parts[2], userID) && !requireStepUp(w, r, "ai_approval") {
 			return
 		}
-		found, err := aiResolveStoredLater(parseID(parts[0]), parts[2], userID, in.Decision == "approve")
+		found, err := aiResolveStoredLater(parseID(parts[0]), parts[2], userID, in.Decision == "approve", in.Command, in.Content)
 		if !found {
 			var owner int
 			if db.QueryRow(`SELECT COALESCE(user_id,0) FROM ai_sessions WHERE id=?`, parseID(parts[0])).Scan(&owner) != nil || owner != userID {
@@ -340,7 +342,7 @@ func aiSessionsHandler(w http.ResponseWriter, r *http.Request, userID int, parts
 			jsonError(w, "decision must be approve or deny", 400)
 			return
 		}
-		if in.Decision == "approve" && s.approvalNeedsHuman(parts[2]) && !requireStepUp(w, r, "ai_approval") {
+		if in.Decision == "approve" && s.approvalNeedsHuman(parts[2], in.Command, in.Content) && !requireStepUp(w, r, "ai_approval") {
 			return
 		}
 		if err := s.Resolve(parts[2], userID, in.Decision == "approve", in.Command, in.Content, in.Note); err != nil {

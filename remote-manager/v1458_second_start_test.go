@@ -18,7 +18,7 @@ import (
 // function that reads it again.
 func v1458Work(t *testing.T, e *v1452Env) (state func() string) {
 	t.Helper()
-	d, err := sql.Open("sqlite", e.db)
+	d, err := sql.Open("sqlite", e.db+"?_pragma=busy_timeout(10000)")
 	if err != nil {
 		t.Fatal(err)
 	}

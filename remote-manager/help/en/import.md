@@ -17,7 +17,7 @@ If something is not imported as you expect, the preview names each skipped entry
 
 ## Inventory (CSV, Excel, NetBox)
 **Settings → Data → Inventory** (or the sidebar ⋯ menu):
-- **CSV / Excel (.xlsx):** the first row holds column names; WRM guesses which column is the name, host, port, user, folder and tags. Check the mapping in the preview.
+- **CSV / Excel (.xlsx):** the first row holds column names; WRM guesses which column is the name, host, port, user, folder and tags. Check the mapping in the preview. Up to 20,000 rows and 200 columns; a very large workbook is refused, so keep the rows you need in a smaller sheet or save it as CSV.
 - **NetBox:** the API address and a read-only token. Sites, racks, roles and tenants become tags; importing again updates what was imported before.
 
 ## Export and backup

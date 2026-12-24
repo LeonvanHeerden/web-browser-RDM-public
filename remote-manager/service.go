@@ -9,8 +9,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html"
 	"io"
+	"io/fs"
 	"log"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -82,6 +85,29 @@ type serviceSpec struct {
 	RWPaths      []string // writable paths under systemd's ProtectSystem=strict
 	LogFile      string   // launchd / rc.d / Windows service log
 	LowPort      bool     // listens on a port below 1024 (systemd gets CAP_NET_BIND_SERVICE)
+
+	copied      *[]string         // names in the old folder that -install-service has copied
+	installed   map[string]string // what the settings of the installed service add
+	oldEnv      string            // the settings that belong to SourceDBPath, when they lie elsewhere
+	old         *oldPlace         // the folder that the data comes from, see service_old.go
+	newSettings bool              // see serviceOptions
+}
+
+// moving: the data lies in another folder than the one of the service.
+func (s serviceSpec) moving() bool {
+	return s.SourceDBPath != "" && !sameCleanPath(filepath.Dir(s.SourceDBPath), filepath.Dir(s.DBPath))
+}
+
+func (s serviceSpec) noteCopied(name string) {
+	if s.copied != nil {
+		*s.copied = append(*s.copied, name)
+	}
+}
+
+func (s serviceSpec) noteCopiedPath(path string) {
+	if rel, err := filepath.Rel(filepath.Dir(s.SourceDBPath), path); err == nil {
+		s.noteCopied(rel)
+	}
 }
 
 func (s serviceSpec) launchdLabel() string { return "local." + s.Name }
@@ -384,6 +410,20 @@ var serviceEnvNames = []string{"PORT", "LISTEN_ADDR", "DB_PATH", "DB_URL", "DB_P
 	"HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy", "TZ"}
 
 func serviceEnvironment(dbPath string) map[string]string {
+	env := installerEnvironment()
+	env["DB_PATH"] = dbPath
+	setDefaultPort(env)
+	return env
+}
+
+func setDefaultPort(env map[string]string) {
+	if env["PORT"] == "" && env["LISTEN_ADDR"] == "" {
+		env["PORT"] = "8080"
+	}
+}
+
+// installerEnvironment is what the shell that runs -install-service sets for WRM.
+func installerEnvironment() map[string]string {
 	env := map[string]string{}
 	names := append(append([]string{}, serviceEnvNames...), keystoreServiceEnvNames()...)
 	for _, s := range settingSpecs {
@@ -400,10 +440,6 @@ func serviceEnvironment(dbPath string) map[string]string {
 		if k, v, ok := strings.Cut(kv, "="); ok && strings.HasPrefix(k, "WRM_") && v != "" && k != "WRM_SWITCHED_FROM" {
 			env[k] = v
 		}
-	}
-	env["DB_PATH"] = dbPath
-	if env["PORT"] == "" && env["LISTEN_ADDR"] == "" {
-		env["PORT"] = "8080"
 	}
 	return env
 }
@@ -763,6 +799,41 @@ func forgetLocalBinary() {
 	localBinaryCache.Unlock()
 }
 
+// envFileOfDefinition finds the file in what systemdUnit, launchdPlist and the rc.d scripts write.
+// A definition that somebody wrote by hand does not count: its file can lie in a folder such as
+// /etc, which is no place for the data.
+func envFileOfDefinition(goos, name, def string) string {
+	file := ""
+	if !strings.Contains(def, "-install-service") {
+		return ""
+	}
+	switch goos {
+	case "linux":
+		for _, l := range strings.Split(def, "\n") {
+			if v, ok := strings.CutPrefix(strings.TrimSpace(l), "EnvironmentFile="); ok {
+				file = strings.ReplaceAll(strings.TrimPrefix(v, "-"), "%%", "%")
+			}
+		}
+	case "darwin":
+		if m := rePlistEnvFile.FindStringSubmatch(def); m != nil {
+			file = html.UnescapeString(m[1])
+		}
+	default: // a comment, because the command quotes the path twice
+		if m := reRCEnvFile.FindStringSubmatch(def); m != nil {
+			file = m[1]
+		}
+	}
+	if !filepath.IsAbs(file) || filepath.Base(file) != name+".env" {
+		return ""
+	}
+	return file
+}
+
+var (
+	rePlistEnvFile = regexp.MustCompile(`<string>-env-file</string>\s*<string>([^<]+)</string>`)
+	reRCEnvFile    = regexp.MustCompile(`(?m)^# Settings: (.+)$`)
+)
+
 // ─── restarts ────────────────────────────────────────
 
 // serviceMode is the -service value ("" for an interactive start); currentServiceName the
@@ -859,6 +930,9 @@ type serviceOptions struct {
 	Scope   string // macOS: system | user
 	User    string // Unix account
 	DataDir string // -data-dir; empty = system service data directory, or the database folder for a user service
+	// NewSettings: the settings of the running WRM count alone. The one-click move uses it: a file
+	// in the target folder is from an installation that was removed.
+	NewSettings bool
 }
 
 // errNeedsAdmin: the installer needs root / administrator rights.
@@ -890,24 +964,77 @@ func prepareServiceInstall(s serviceSpec) error {
 // removes what was copied. The old files are never touched.
 func prepareServiceMove(s serviceSpec) (undo func(), err error) {
 	undo = func() {}
-	env := serviceEnvironment(s.DBPath)
-	moving := s.SourceDBPath != "" && !sameCleanPath(filepath.Dir(s.SourceDBPath), s.DataDir)
-	if moving {
+	s.copied = &[]string{}
+	moving := s.moving()
+	// The folder is made safe before its environment file is trusted.
+	if err := secureServiceDir(s.DataDir, s.User); err != nil {
+		return undo, fmt.Errorf("create the service data directory %s: %v", s.DataDir, err)
+	}
+	left, err := unfinishedMove(s.DataDir)
+	if err != nil {
+		return undo, fmt.Errorf("what an earlier installation left in %s: %w", s.DataDir, err)
+	}
+	if moving && s.oldHasData(installerEnvironment()) {
+		if err := setAsideUnfinished(s); err != nil {
+			return undo, err
+		}
+	} else if left != nil && !moving && regularFileExists(s.DBPath) && !slices.Contains(left, filepath.Base(s.DBPath)) && !slices.Contains(left, filepath.Base(s.EnvFile)) {
+		// Another database was to be installed, and the service goes on with the one it has.
+		if err := setAsideUnfinished(s); err != nil {
+			return undo, err
+		}
+	} else if left != nil {
+		return undo, fmt.Errorf("the last installation did not come to its end, and %s may not have everything; run -install-service again in the folder with the database from before (or with DB_PATH=<that database>, or DB_URL for PostgreSQL)", s.DataDir)
+	}
+	before, err := readEnvFile(s.EnvFile)
+	if err != nil {
+		return undo, fmt.Errorf("the settings of the installed service cannot be read, and would be lost: %w", err)
+	}
+	env := installerEnvironment()
+	terminal := maps.Clone(env)
+	if moving || s.oldEnv != "" {
+		if s.old, err = s.openOldPlace(); err != nil {
+			return undo, err
+		}
+		defer s.old.close()
 		// Keep the settings of an existing service: values of the old environment file
 		// fill in what the installer's own environment does not set.
-		oldEnvFile := filepath.Join(filepath.Dir(s.SourceDBPath), s.Name+".env")
-		if data, err := os.ReadFile(oldEnvFile); err == nil { // #nosec G304 G703 -- environment file of the old service data directory being migrated
-			for k, v := range parseEnvFile(string(data)) {
-				if k == "DB_PATH" || v == "" {
-					continue
-				}
-				if v, set := os.LookupEnv(k); set && v != "" {
-					continue
-				}
-				env[k] = v
+		if s.old.env != nil {
+			fillEnv(env, parseEnvFile(string(s.old.env)), false)
+			if s.old.settings.Root == s.old.data.Root {
+				s.noteCopied(s.Name + ".env")
 			}
 		}
-		absoluteEnvPaths(env)
+	}
+	maps.Copy(env, absolutePaths(env)) // the service starts in a folder of its own
+	for _, n := range []string{"ENCRYPTION_KEY_FILE", "WRM_KEYSTORE_WRAPPED_FILE"} {
+		if v := strings.TrimSpace(env[n]); v != "" && terminal[n] == "" && s.old != nil {
+			if abs, err := filepath.Abs(v); err == nil {
+				s.old.named = append(s.old.named, abs)
+			}
+		}
+	}
+	if before != nil && !s.newSettings {
+		own := maps.Clone(env)
+		had := parseEnvFile(string(before))
+		samePG := had["DB_URL"] != "" && (own["DB_URL"] == "" || own["DB_URL"] == had["DB_URL"])
+		s.tellReplaced(terminal, own, had)
+		fillEnv(env, had, moving && !samePG && regularFileExists(s.SourceDBPath))
+		s.installed = map[string]string{}
+		for k, v := range env {
+			if own[k] == "" {
+				s.installed[k] = v
+			}
+		}
+		for _, n := range pathEnvNames() {
+			if v := env[n]; v != "" && own[n] == "" && !filepath.IsAbs(v) {
+				fmt.Fprintf(os.Stderr, "WARNING: %s=%s in %s is a relative path, and the service now starts in %s; write the full path there\n", n, v, s.EnvFile, s.WorkDir)
+			}
+		}
+	}
+	env["DB_PATH"] = s.DBPath
+	setDefaultPort(env)
+	if moving {
 		if undo, err = beginMove(s, env); err != nil {
 			return func() {}, err
 		}
@@ -920,22 +1047,44 @@ func prepareServiceMove(s serviceSpec) (undo func(), err error) {
 	if err := prepareServiceData(s, env); err != nil {
 		return undo, err
 	}
-	if err := writeEnvFile(s, env); err != nil {
-		return undo, err
-	}
-	if moving {
-		if err := noteMovedData(s, env); err != nil {
-			return undo, fmt.Errorf("note the old place of the data: %w", err)
+	if before == nil || !maps.Equal(parseEnvFile(string(before)), env) {
+		if before != nil {
+			if err := s.keepOldSettings(before); err != nil {
+				return undo, fmt.Errorf("keep a copy of the environment file: %w", err)
+			}
+			if s.newSettings {
+				fmt.Printf("The settings of an earlier installation were set aside: %s.old\n", s.EnvFile)
+			} else {
+				fmt.Printf("The settings in %s stay, together with what this terminal sets. The file as it was: %s.old\n", s.EnvFile, s.EnvFile)
+			}
+			if had := parseEnvFile(string(before)); had["ENCRYPTION_KEY"] != "" && had["ENCRYPTION_KEY"] != env["ENCRYPTION_KEY"] {
+				fmt.Fprintf(os.Stderr, "NOTE: the encryption key of the earlier service is now only in %s.old. Keep that file as long as you need its database\n", s.EnvFile)
+			}
+			if runtime.GOOS == "linux" && reBareBackslash.Match(before) {
+				fmt.Fprintf(os.Stderr, "WARNING: a value in %s.old has a backslash outside of quotes, which systemd and WRM read differently; compare it with %s\n", s.EnvFile, s.EnvFile)
+			}
+			removeMade := undo
+			undo = func() {
+				if err := s.writeFile(s.EnvFile, before); err != nil {
+					fmt.Fprintf(os.Stderr, "WARNING: the settings from before are in %s.old: %v\n", s.EnvFile, err)
+				}
+				removeMade()
+			}
 		}
-		if err := secureExistingServiceData(s, env); err != nil {
+		if err := writeEnvFile(s, env); err != nil {
 			return undo, err
 		}
-		if err := endMove(s); err != nil {
+	}
+	if moving {
+		if err := secureExistingServiceData(s, env); err != nil {
 			return undo, err
 		}
 	}
 	return undo, nil
 }
+
+// installedEnvFile is a variable so that tests can have an installed service.
+var installedEnvFile = findInstalledEnvFile
 
 // collectServiceSpec leaves existing service settings intact until preflight checks pass.
 func collectServiceSpec(o serviceOptions) (serviceSpec, error) {
@@ -960,21 +1109,80 @@ func collectServiceSpec(o serviceOptions) (serviceSpec, error) {
 	if err != nil {
 		return serviceSpec{}, err
 	}
-	dataDir := ""
+	dataDir, installed, oldEnv := "", installedEnvFile(o), ""
 	if o.DataDir != "" {
 		dataDir, err = filepath.Abs(o.DataDir)
 		if err != nil {
 			return serviceSpec{}, fmt.Errorf("-data-dir: %v", err)
 		}
+	} else if installed != "" && (o.Scope == "user" || !sameCleanPath(filepath.Dir(installed), filepath.Dir(sourceDB)) && !isSystemFolder(filepath.Dir(installed))) {
+		// Installed again from another folder: the service keeps its place. A system service that
+		// is installed again in its own folder, or that lies in a folder of the system such as
+		// /opt, moves into the private one.
+		dataDir = filepath.Dir(installed)
 	} else if o.Scope == "user" {
 		// A user service keeps the interactive layout: data next to the database.
 		dataDir = filepath.Dir(sourceDB)
 	} else {
 		dataDir = systemServiceDataDir()
 	}
+	if isSystemFolder(dataDir) {
+		return serviceSpec{}, fmt.Errorf("%s belongs to the system, and WRM would close it for everybody else; choose a folder of its own with -data-dir", dataDir)
+	}
+	var old *oldPlace
+	if installed != "" && !sameCleanPath(filepath.Dir(installed), dataDir) && !sameCleanPath(filepath.Dir(installed), filepath.Dir(sourceDB)) {
+		// The service gets another folder, and its data comes along. The settings are read here and
+		// not again: their folder must be the one that named the database.
+		has := map[string]string{}
+		if old, err = openOldSettings(installed, o.User); err == nil {
+			has = parseEnvFile(string(old.env))
+		}
+		p := has["DB_PATH"]
+		if !filepath.IsAbs(p) {
+			p = filepath.Join(filepath.Dir(installed), filepath.Base(sourceDB))
+		}
+		named := os.Getenv("DB_PATH") != ""
+		switch {
+		case !named && !regularFileExists(sourceDB), named && sameCleanPath(p, sourceDB):
+			sourceDB, oldEnv = p, installed
+		case !named && has["DB_URL"] != "":
+			return serviceSpec{}, fmt.Errorf("the service keeps its data in PostgreSQL (DB_URL in %s), and this folder has an SQLite database, %s. To go on with the data of the service: %s . To use the other database instead: %s", installed, sourceDB, installWith(p, o), installWith(sourceDB, o))
+		case !named && regularFileExists(p):
+			return serviceSpec{}, fmt.Errorf("the service has its database at %s, and this folder has another one, %s. To go on with the data of the service: %s . To use the other database instead: %s", p, sourceDB, installWith(p, o), installWith(sourceDB, o))
+		}
+		if oldEnv == "" && old != nil {
+			old.close()
+			old = nil
+		}
+	}
+	envFile := filepath.Join(dataDir, o.Name+".env")
+	// Without administrator rights the file cannot be read; the installer then runs again with
+	// them, and prepareServiceMove refuses when it still cannot.
+	before, _ := readEnvFile(envFile)
+	if left, _ := unfinishedMove(dataDir); o.NewSettings || slices.Contains(left, filepath.Base(envFile)) {
+		before = nil
+	}
+	had := parseEnvFile(string(before))
+	if had["DB_URL"] != "" && os.Getenv("DB_URL") == "" && os.Getenv("DB_PATH") != "" && regularFileExists(sourceDB) &&
+		!sameCleanPath(sourceDB, had["DB_PATH"]) && !sameCleanPath(filepath.Dir(sourceDB), dataDir) {
+		return serviceSpec{}, fmt.Errorf("the installed service keeps its data in PostgreSQL (DB_URL in %s), and DB_PATH names the SQLite database %s; to install that one, first move %s away", envFile, sourceDB, envFile)
+	}
 	dbPath := filepath.Join(dataDir, filepath.Base(sourceDB))
 	if sameCleanPath(filepath.Dir(sourceDB), dataDir) {
 		dbPath = sourceDB
+	}
+	if p := had["DB_PATH"]; filepath.IsAbs(p) {
+		switch {
+		case sameCleanPath(p, sourceDB):
+			dbPath = p // its own database, wherever it lies
+		case os.Getenv("DB_PATH") != "":
+		case had["DB_URL"] != "" || !regularFileExists(sourceDB):
+			// Started from a folder without a database, for example with a newly downloaded
+			// program: the service goes on with the data it has.
+			sourceDB, dbPath = p, p
+		case regularFileExists(p):
+			return serviceSpec{}, fmt.Errorf("the service has its database at %s, and this folder has another one, %s. To go on with the data of the service: %s . To use the other database instead: %s", p, sourceDB, installWith(p, o), installWith(sourceDB, o))
+		}
 	}
 	if runtime.GOOS == "linux" {
 		for _, p := range []string{wd, dbPath, exe, dataDir} {
@@ -984,13 +1192,20 @@ func collectServiceSpec(o serviceOptions) (serviceSpec, error) {
 		}
 	}
 	s := serviceSpec{Name: o.Name, Exe: exe, WorkDir: wd, DBPath: dbPath, SourceDBPath: sourceDB, DataDir: dataDir, User: o.User, Scope: o.Scope,
-		EnvFile: filepath.Join(dataDir, o.Name+".env"), LogFile: filepath.Join(dataDir, o.Name+"-service.log")}
-	for _, p := range []string{wd, dataDir, filepath.Dir(exe)} {
+		EnvFile: envFile, LogFile: filepath.Join(dataDir, o.Name+"-service.log"), newSettings: o.NewSettings, oldEnv: oldEnv, old: old}
+	for _, p := range []string{wd, dataDir, filepath.Dir(dbPath), filepath.Dir(exe)} {
 		if !slices.Contains(s.RWPaths, p) {
 			s.RWPaths = append(s.RWPaths, p)
 		}
 	}
-	env := serviceEnvironment(dbPath)
+	env := installerEnvironment()
+	if s.old != nil {
+		fillEnv(env, parseEnvFile(string(s.old.env)), false)
+	} else if s.moving() {
+		old, _ := readEnvFile(s.oldEnvFile())
+		fillEnv(env, parseEnvFile(string(old)), false)
+	}
+	fillEnv(env, had, false)
 	if p, err := strconv.Atoi(env["PORT"]); err == nil && p > 0 && p < 1024 {
 		s.LowPort = true
 	}
@@ -1021,7 +1236,12 @@ func writeInstallEnvFile(s serviceSpec) (string, error) {
 		return "", err
 	}
 	p := f.Name()
-	env := serviceEnvironment(s.SourceDBPath)
+	// No defaults here: the elevated installer could not tell them from what the operator set.
+	env := installerEnvironment()
+	delete(env, "DB_PATH")
+	if os.Getenv("DB_PATH") != "" {
+		env["DB_PATH"] = s.SourceDBPath
+	}
 	if _, err := f.WriteString(formatEnvFile(s.Name, env)); err != nil {
 		f.Close()
 		os.Remove(p)
@@ -1039,13 +1259,167 @@ func writeInstallEnvFile(s serviceSpec) (string, error) {
 }
 
 func writeEnvFile(s serviceSpec, env map[string]string) error {
-	if err := os.WriteFile(s.EnvFile, []byte(formatEnvFile(s.Name, env)), 0o600); err != nil {
-		return fmt.Errorf("environment file: %v", err)
-	}
-	if err := secureServiceFile(s.EnvFile, s.User); err != nil {
-		return fmt.Errorf("environment file %s: %v", s.EnvFile, err)
+	if err := s.writeFile(s.EnvFile, []byte(formatEnvFile(s.Name, env))); err != nil {
+		return fmt.Errorf("environment file: %w", err)
 	}
 	return nil
+}
+
+// readEnvFile returns nil without an error when there is no such file. The installer reads it as
+// root in a folder of the service account, so a link is refused: it could lead to any file.
+func readEnvFile(path string) ([]byte, error) {
+	fi, err := os.Lstat(path) // #nosec G703 -- environment file of the service
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if !fi.Mode().IsRegular() {
+		return nil, fmt.Errorf("%s is a link or a folder; put the file itself there", path)
+	}
+	f, err := os.Open(path) // #nosec G304 G703 -- environment file of the service
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	if now, err := f.Stat(); err != nil || !os.SameFile(fi, now) {
+		return nil, fmt.Errorf("%s was replaced just now", path)
+	}
+	data, err := io.ReadAll(io.LimitReader(f, 1<<20))
+	if data == nil && err == nil {
+		data = []byte{}
+	}
+	return data, err
+}
+
+// oldEnvFile is the environment file next to the database that is installed.
+func (s serviceSpec) oldEnvFile() string {
+	if s.oldEnv != "" {
+		return s.oldEnv
+	}
+	return filepath.Join(filepath.Dir(s.SourceDBPath), s.Name+".env")
+}
+
+// openOldPlace opens the folder that the data comes from and reads the settings there, unless
+// collectServiceSpec did.
+func (s serviceSpec) openOldPlace() (*oldPlace, error) {
+	old := s.old
+	if old == nil {
+		var err error
+		if old, err = openOldSettings(s.oldEnvFile(), s.User); err != nil {
+			return nil, fmt.Errorf("the settings next to the database cannot be read, and would be lost: %w", err)
+		}
+	}
+	old.chosen = s.oldEnv != ""
+	if err := old.openData(s.SourceDBPath); err != nil {
+		old.close()
+		return nil, fmt.Errorf("the folder of the old database: %w", err)
+	}
+	return old, nil
+}
+
+// reBareBackslash finds a backslash in a value without quotes.
+var reBareBackslash = regexp.MustCompile(`(?m)^[^#=\n]+=[^"'\n]*\\`)
+
+// installWith is the command that installs the service with the database db.
+func installWith(db string, o serviceOptions) string {
+	exe, _ := selfExecutable()
+	exe = filepath.Base(exe)
+	quote := shQuote
+	if runtime.GOOS == "windows" {
+		quote = func(v string) string { return "'" + strings.ReplaceAll(v, "'", "''") + "'" }
+	}
+	args := " -install-service"
+	if o.Name != "" && o.Name != "wrm" {
+		args += " -service-name " + quote(o.Name)
+	}
+	if o.DataDir != "" {
+		args += " -data-dir " + quote(o.DataDir)
+	}
+	if runtime.GOOS == "windows" {
+		return "$env:DB_PATH=" + quote(db) + "; .\\" + exe + args
+	}
+	return "DB_PATH=" + quote(db) + " ./" + exe + args + " (without sudo in front, it asks by itself)"
+}
+
+// keepOldSettings writes the settings from before next to the new ones. They can hold the only
+// copy of an encryption key, so an earlier copy with other content gets a name of its own.
+func (s serviceSpec) keepOldSettings(before []byte) error {
+	old := s.EnvFile + ".old"
+	if is, err := readEnvFile(old); err == nil && is != nil && !bytes.Equal(is, before) {
+		if err := s.writeFile(old+"-"+time.Now().UTC().Format("20060102T150405.000Z"), is); err != nil {
+			return err
+		}
+	}
+	return s.writeFile(old, before)
+}
+
+// tellReplaced names the settings of the service that this terminal, or the settings next to the
+// database that is installed, put out of use, such as LISTEN_ADDR=127.0.0.1:8080 by PORT.
+func (s serviceSpec) tellReplaced(terminal, own, had map[string]string) {
+	for _, g := range envGroups {
+		by := ""
+		for _, n := range g {
+			if own[n] != "" {
+				by = n
+			}
+		}
+		for _, n := range g {
+			if by != "" && had[n] != "" && own[n] == "" {
+				from := "this terminal"
+				if terminal[by] == "" {
+					from = s.oldEnvFile()
+				}
+				fmt.Fprintf(os.Stderr, "NOTE: %s in %s is replaced by %s from %s\n", n, s.EnvFile, by, from)
+			}
+		}
+	}
+}
+
+func regularFileExists(path string) bool {
+	fi, err := os.Stat(strings.SplitN(path, "?", 2)[0]) // #nosec G703 -- only looked at
+	return err == nil && fi.Mode().IsRegular()
+}
+
+// envGroups are variables that belong together: when one of them is set, the others do not come
+// from an older environment file.
+var envGroups = [][]string{
+	{"PORT", "LISTEN_ADDR"},
+	{"DB_URL", "DB_PASSWORD_FILE"},
+	{"ENCRYPTION_KEY", "ENCRYPTION_KEY_FILE"},
+	{"HTTPS_CERT_FILE", "HTTPS_KEY_FILE", "HTTPS_SELF_SIGNED"},
+}
+
+// fillEnv takes over what an environment file sets and env does not. otherData: the file
+// belongs to other data than the database that is being installed, so its key stays out.
+func fillEnv(env, file map[string]string, otherData bool) {
+	skip := map[string]bool{"DB_PATH": true}
+	groups := envGroups
+	for _, s := range settingSpecs {
+		if s.Alias != "" {
+			groups = append(groups, []string{s.Alias, "WRM_" + strings.ToUpper(s.Key)})
+		}
+	}
+	for _, g := range groups {
+		for _, n := range g {
+			if env[n] != "" {
+				for _, other := range g {
+					skip[other] = true
+				}
+			}
+		}
+	}
+	for k, v := range file {
+		if v == "" || env[k] != "" || skip[k] {
+			continue
+		}
+		if otherData && (strings.HasPrefix(k, "ENCRYPTION_KEY") || strings.HasPrefix(k, "WRM_KEYSTORE") || slices.Contains(keystoreEnvNames, k) || slices.Contains(keystoreAWSEnvNames, k)) {
+			fmt.Fprintf(os.Stderr, "NOTE: %s of the earlier service was not taken over: the database that is installed now has its own key\n", k)
+			continue
+		}
+		env[k] = v
+	}
 }
 
 // ─── the console prompt ──────────────────────────────
@@ -1059,7 +1433,7 @@ func servicePromptFile() string { return resolveDBPath() + ".service.json" }
 
 func rememberServiceAnswer(answer string) {
 	b, _ := json.MarshalIndent(servicePromptMemory{Answer: answer, At: time.Now().UTC().Format(time.RFC3339)}, "", "  ")
-	os.WriteFile(servicePromptFile(), append(b, '\n'), 0o600)
+	_ = serviceSpec{}.writeFile(servicePromptFile(), append(b, '\n'))
 }
 
 func serviceAnswerRemembered() bool {

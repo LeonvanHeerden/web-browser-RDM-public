@@ -243,7 +243,7 @@
     const sid = Number(p.session || 0);
     const risk = riskOf(a);
     const later = !!a.later || !!p.session_ended;
-    const editable = !!a.editable && !later && !a.no_edit;
+    const editable = !!a.editable && !a.no_edit && (!later || !!a.run_now && !p.session_ended);
     const editing = state.editId === a.id && editable;
     const expires = a.expires ? new Date(a.expires).getTime() : 0;
     const target = [p.connection, p.host].filter(Boolean).join(' · ');
@@ -253,7 +253,7 @@
     else if (a.command || a.transfer) content += `<pre class="rail-cmd">${esc(a.command || a.transfer)}</pre>`;
     if (editing) {
       const val = a.command != null && a.command !== '' ? a.command : (a.content || '');
-      content += `<textarea class="rail-edit-input" spellcheck="false" rows="${a.command ? 3 : 6}" aria-label="${esc(t('rail_edit'))}">${esc(val)}</textarea>`;
+      content += `<textarea class="rail-edit-input" spellcheck="false" rows="${a.command ? 3 : 6}" aria-label="${esc(t('rail_edit'))}">\n${esc(val)}</textarea>`;
     }
     const acts = editing
       ? `<button class="btn-sm" data-act="save-approve">${esc(t('rail_save_approve'))}</button><button class="btn-sec btn-sm" data-act="cancel-edit">${esc(t('rail_cancel'))}</button>`
@@ -292,12 +292,12 @@
     if (!state.editId || !box) return null;
     const ed = box.querySelector('.rail-edit-input');
     if (!ed) return null;
-    return {val: ed.value, focus: document.activeElement === ed, start: ed.selectionStart, end: ed.selectionEnd};
+    return {aid: (ed.closest('[data-aid]') || {dataset: {}}).dataset.aid, val: ed.value, focus: document.activeElement === ed, start: ed.selectionStart, end: ed.selectionEnd};
   }
   function restoreEdit(box, saved) {
     if (!saved || !box) return;
     const ed = box.querySelector('.rail-edit-input');
-    if (!ed) return;
+    if (!ed || (ed.closest('[data-aid]') || {dataset: {}}).dataset.aid !== saved.aid) return; // another request is open now
     ed.value = saved.val;
     if (saved.focus) { try { ed.focus(); ed.setSelectionRange(saved.start, saved.end); } catch (_) {} }
   }

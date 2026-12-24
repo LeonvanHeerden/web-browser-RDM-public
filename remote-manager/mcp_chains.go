@@ -97,10 +97,11 @@ func mcpChainCall(w http.ResponseWriter, r *http.Request, g *mcpGrant, m rpcMsg,
 			return
 		}
 	}
-	if !mcpStartToolCall(w, m.ID) {
+	slot := mcpStartToolCall(w, m.ID, g.UserID)
+	if slot == nil {
 		return
 	}
-	defer func() { <-mcpToolSlots }()
+	defer slot.release()
 	ctx, cancel := context.WithTimeout(r.Context(), 100*time.Second)
 	defer cancel()
 	out, err := runChainAITool(ctx, g.UserID, "mcp:"+strconv.FormatInt(g.ID, 10), name, in, "mcp")

@@ -1,25 +1,49 @@
-## Web Remote Manager PRO v14.63.0 - passkeys
+## Web Remote Manager PRO v14.63.1 - the second part of the review
 
-### Added
+### Fixed
+
+- **Approvals:** the command you edited is the one that runs, and WRM checks your change by the same rules. Output of a command approved later is not lost.
+- **Installing the service again** keeps its settings, its key and its database. Before, `wrm.env` was replaced.
+- **FTP uploads** that fail leave the existing file as it was.
+- **Git updates with a planned restart:** the server restarts only after a successful update.
+- **LDAP:** linking an account cannot lock out an administrator any more, and `wrm -reset-password` brings a linked account back.
+- **Connections** are saved completely or not at all, always with an audit entry.
+- **Admin panel:** a slow tab no longer covers the one you opened after it.
+
+### Security
+
+- More secrets are hidden from assistants and from the audit log, and more files with secrets ask first.
+- The service installer no longer follows links in folders that other accounts can write to.
+- A small Excel file can no longer fill the memory, and neither can requests to unknown webhooks.
+
+### Upgrade
+
+Use WRM's update action or replace the executable/container with the matching [v14.63.1](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.63.1) download. No database change. See [UPGRADING](docs/UPGRADING.md).
+
+[Full changelog](CHANGELOG.md)
+
+## Included from v14.63.0 - passkeys
+
+#### Added
 
 - **Sign in with a passkey:** fingerprint, face, a phone next to the computer, a password manager or a security key, without typing a password.
 - Use it as the second step after the password, to unlock the screen lock and to confirm sensitive actions.
 - Administrators choose under *Admin → Policies → Passkeys* whether passkeys are allowed, what they may do at sign-in, and whether synced ones are accepted.
 
-### Changed
+#### Changed
 
 - *Reset two-factor* also removes the passkeys of the account.
 
-### Security
+#### Security
 
 - Fingerprint, face and PIN stay on the device. A PIN alone never signs in.
 - Somebody who knows only the password can no longer add a second factor next to one that the owner has just set up.
 
-### Good to know
+#### Good to know
 
 - Passkeys need HTTPS on a host name (or `localhost`). They do not work when WRM is opened by its IP address.
 
-### Upgrade
+#### Upgrade
 
 Use WRM's update action or replace the executable/container with the matching [v14.63.0](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.63.0) download. Two new tables. See [UPGRADING](docs/UPGRADING.md).
 

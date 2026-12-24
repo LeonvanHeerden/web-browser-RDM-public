@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -140,14 +141,23 @@ func aiLaterForget(pred func(userID int) bool) {
 	}
 }
 
+// errLaterEdit refuses a changed command where the approval only lets the AI repeat its own.
+var errLaterEdit = errors.New("the AI no longer waits for this request, so WRM cannot run an edited version of it: approve it unchanged, or deny it and ask the AI for the change")
+
 // aiResolveStoredLater decides a kept request of an ended session (sessionID from the URL).
 // found is false when there is no such request for this user.
-func aiResolveStoredLater(sessionID int64, approvalID string, userID int, approve bool) (found bool, err error) {
+func aiResolveStoredLater(sessionID int64, approvalID string, userID int, approve bool, command, content *string) (found bool, err error) {
 	aiLaterStore.Lock()
 	o := aiLaterStore.open[approvalID]
 	if o == nil || o.s.ID != sessionID || o.s.UserID != userID {
 		aiLaterStore.Unlock()
 		return false, nil
+	}
+	if approve {
+		if r, err := o.a.edit(command, content); err != nil || r.Edited {
+			aiLaterStore.Unlock()
+			return true, errLaterEdit
+		}
 	}
 	delete(aiLaterStore.open, approvalID)
 	if time.Now().After(o.a.Expires) {

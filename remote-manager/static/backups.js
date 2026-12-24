@@ -188,6 +188,12 @@
 
   const shown = () => adminTab === 'backups' && document.getElementById('modal-admin').classList.contains('open');
 
+  // put draws one part of the page, when the page is still there after an answer.
+  function put(id, html) {
+    const el = document.getElementById(id);
+    if (el) el.innerHTML = html;
+  }
+
   function render() {
     const body = document.getElementById('admin-body');
     if (!body || !shown()) return;
@@ -215,8 +221,8 @@
       const res = await fetch('/api/admin/backups');
       if (!res.ok || !shown()) return;
       view = await res.json();
-      document.getElementById('bk-runs').innerHTML = runsHTML();
-      document.getElementById('bk-checks').innerHTML = checksHTML();
+      put('bk-runs', runsHTML());
+      put('bk-checks', checksHTML());
       watch();
     }, 1500);
   }
@@ -263,12 +269,12 @@
         const v = await call('POST', '/check');
         if (!v) return;
         view = v;
-        document.getElementById('bk-checks').innerHTML = checksHTML();
+        put('bk-checks', checksHTML());
       }); break;
       case 'run': if (await call('POST', '/run')) {
         showToast(t('bk_started'), 'info');
         view.running = true;
-        document.getElementById('bk-runs').innerHTML = runsHTML();
+        put('bk-runs', runsHTML());
         watch();
       } break;
       case 'token': {
@@ -287,7 +293,7 @@
     const v = await call('GET', '');
     if (!v || !shown()) return;
     view = v;
-    document.getElementById('bk-test').innerHTML = testHTML();
+    put('bk-test', testHTML());
   }
 
   async function adminBackups() {

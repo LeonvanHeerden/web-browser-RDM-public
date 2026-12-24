@@ -50,7 +50,7 @@ type aiApprovalResult struct {
 	Outcome  string // approved | denied | timeout | cancelled
 	Via      string // "mcp" when answered through MCP elicitation, "later" when approved earlier in WRM
 	Deferred bool   // not answered in time (or declined by the app): kept in WRM to approve later
-	ID       string // the approval request (set when Deferred), for wait_for_approval
+	ID       string // the approval request, for wait_for_approval
 }
 
 type aiApproval struct {
@@ -599,7 +599,8 @@ func (s *aiSession) view() map[string]interface{} {
 	defer s.mu.Unlock()
 	pend := []*aiApproval{}
 	for _, a := range s.pending {
-		pend = append(pend, a)
+		snap := *a // the caller marshals it without s.mu
+		pend = append(pend, &snap)
 	}
 	sort.Slice(pend, func(i, j int) bool { return pend[i].Created.Before(pend[j].Created) })
 	return map[string]interface{}{
@@ -1143,11 +1144,12 @@ func (s *aiSession) CallTool(ctx context.Context, call aiToolCall) aiToolResult 
 	case aiApprove:
 		var r aiApprovalResult
 		pl.Rule, pl.BaseRule = dec.Rule, dec.BaseRule
-		if lr := s.takeLaterRun(aiApprovalKey(call.Name, pl)); lr != nil {
+		key := aiApprovalKey(call.Name, pl)
+		if lr := s.laterRun(key); lr != nil {
 			// the user approved this exact call after the AI had stopped waiting, and WRM ran it then
-			return s.laterRunResult(ctx, call, lr)
+			return s.laterRunResult(ctx, call, key, lr)
 		}
-		if key := aiApprovalKey(call.Name, pl); s.takeLaterApproval(key) ||
+		if s.takeLaterApproval(key) ||
 			aiTakeStoredLater(s.TokenID, s.UserID, s.ConnID, aiLaterScopeOf(mode, s.grantPolicy), key) {
 			r = aiApprovalResult{Approved: true, Outcome: "approved", Via: "later"}
 			s.audit(nil, "ai.approved", map[string]interface{}{"tool": call.Name, "via": "later", "rule": dec.Rule})
@@ -1200,18 +1202,9 @@ func (s *aiSession) CallTool(ctx context.Context, call aiToolCall) aiToolResult 
 		s.mu.Lock()
 		s.approvalsN++
 		s.mu.Unlock()
-		if r.Edited {
-			// Apply approved edits first; every approved plan is re-evaluated below,
-			// whether or not its command or content changed.
-			if !aiPlanEditable(pl) {
-				// a transfer, an addon call or a read cannot be edited (Resolve ignores edits)
-			} else if pl.Write {
-				pl.NewText = r.Content
-				pl.Diff = aiUnifiedDiff(pl.Path, pl.Old, pl.NewText, pl.OldHash == "new")
-			} else {
-				pl.Script, pl.Display, pl.Act.Command = r.Command, r.Command, r.Command
-			}
-		}
+		// Apply approved edits first; every approved plan is re-evaluated below, whether or not
+		// its command or content changed.
+		pl.apply(r)
 		// Approval may have waited while the user changed this session's mode or
 		// automatic-mode deny lists. Re-evaluate the exact plan immediately before
 		// executing it, including unchanged approvals.
@@ -1221,18 +1214,21 @@ func (s *aiSession) CallTool(ctx context.Context, call aiToolCall) aiToolResult 
 		if ok, why := s.userAllowed(); !ok {
 			return fail(why)
 		}
-		mode, auto = s.modeAndAuto()
-		s.mu.Lock()
-		home = s.home
-		s.mu.Unlock()
-		again := aiEvaluate(mode, auto, pl.Act, home, time.Now())
-		again = aiProfileDecision(s.UserID, pl.Act, s.finalizeDecision(spec, mode, again))
+		again := s.decideNow(call.Name, pl)
 		if again.Action == aiDeny {
 			s.mu.Lock()
 			s.denials++
 			s.mu.Unlock()
 			s.audit(nil, "ai.tool_denied", map[string]interface{}{"tool": call.Name, "rule": again.Rule, "reason": again.Reason, "after_approval": true, "edited": r.Edited})
 			return fail("Denied by WRM after approval: " + again.Reason)
+		}
+		if s.Transport == "mcp" {
+			return s.runApproved(ctx, call, key, nonEmpty(r.ByName, s.Username), r.Edited, pl)
+		}
+		if r.Edited {
+			res := s.run(ctx, call, pl)
+			res.Content = "[" + aiEditedNote(r.ByName, pl) + "]\n" + res.Content
+			return res
 		}
 	case aiAllow:
 		if dec.Auto {
@@ -1507,6 +1503,9 @@ func (s *aiSession) run(ctx context.Context, call aiToolCall, pl *aiPlanned) aiT
 		}
 	}
 	redacted, n := redactSecrets(out)
+	if pl.Act.Kind == "command" && reEnvCommand.MatchString(pl.Act.Command) {
+		redacted, n = redactEnv(out)
+	}
 	forModel := out
 	if settingBool("ai_redact_output") || pl.ForceRedact {
 		forModel = redacted
@@ -1589,14 +1588,27 @@ func (s *aiSession) requestApproval(ctx context.Context, call aiToolCall, pl *ai
 	var r aiApprovalResult
 	t := time.NewTimer(timeout)
 	defer t.Stop()
+	resume := mcpPark(ctx)
+	answered := false
 	select {
 	case r = <-a.ch:
+		answered = true
 	case <-t.C:
 		r = aiApprovalResult{Outcome: "timeout"}
 	case <-ctx.Done():
 		r = aiApprovalResult{Outcome: "cancelled"}
 	}
+	resume()
 	s.mu.Lock()
+	if s.pending[a.ID] != a && !answered {
+		// decided in the moment in which the waiting ended: the answer is on its way
+		s.mu.Unlock()
+		select {
+		case r = <-a.ch:
+		case <-time.After(5 * time.Second):
+		}
+		s.mu.Lock()
+	}
 	delete(s.pending, a.ID)
 	// over MCP nothing answered is lost: a timeout, an app that stops waiting or declines
 	// the question on its own leaves the request in WRM, to be approved later
@@ -1604,9 +1616,10 @@ func (s *aiSession) requestApproval(ctx context.Context, call aiToolCall, pl *ai
 	if s.Transport == "mcp" && !s.ended && (r.Outcome == "timeout" || r.Outcome == "cancelled" || r.Outcome == "denied" && r.Via == aiViaMCPDeclined) {
 		a.Later, a.Expires, a.ch, a.RunNow = true, time.Now().Add(aiLaterTTL), make(chan aiApprovalResult, 1), aiLaterRunsNow()
 		s.pending[a.ID] = a
-		r.Deferred, r.ID = true, a.ID
+		r.Deferred = true
 	}
 	s.mu.Unlock()
+	r.ID = a.ID
 	d := map[string]interface{}{"approval": a.ID, "tool": call.Name, "outcome": r.Outcome}
 	if pl.Rule != "" {
 		d["rule"] = pl.Rule
@@ -1615,12 +1628,7 @@ func (s *aiSession) requestApproval(ctx context.Context, call aiToolCall, pl *ai
 		d["kept_for_later"] = true
 	}
 	if r.Edited {
-		d["edited"] = true
-		if pl.Write {
-			d["edited_diff"] = truncateStr(redactText(aiUnifiedDiff(pl.Path, pl.Old, r.Content, pl.OldHash == "new")), 2000)
-		} else {
-			d["edited_command"] = redactText(truncateStr(r.Command, 1000))
-		}
+		r.audit(pl, d)
 	}
 	if r.Note != "" {
 		d["note"] = redactText(truncateStr(r.Note, 300))
@@ -1662,12 +1670,52 @@ func (s *aiSession) Resolve(approvalID string, userID int, approve bool, command
 }
 
 // approvalNeedsHuman reports whether a pending approval is one that may only be decided in
-// WRM's own UI (destructive rule, full-access override of one, or an addon/host change).
-func (s *aiSession) approvalNeedsHuman(id string) bool {
+// WRM's own UI (destructive rule, full-access override of one, or an addon/host change), as it
+// is or with the user's change.
+func (s *aiSession) approvalNeedsHuman(id string, command, content *string) bool {
 	s.mu.Lock()
 	a := s.pending[id]
 	s.mu.Unlock()
-	return a != nil && aiPlanNeedsHuman(a.pl)
+	if a == nil {
+		return false
+	}
+	if aiPlanNeedsHuman(a.pl) {
+		return true
+	}
+	edit, err := a.edit(command, content)
+	if err != nil || !edit.Edited {
+		return false
+	}
+	pl, dec := s.editedPlan(a, edit)
+	return dec.Action != aiDeny && aiPlanNeedsHuman(pl)
+}
+
+// decideNow evaluates a planned call under the session's mode and the policies of this moment.
+func (s *aiSession) decideNow(tool string, pl *aiPlanned) aiDecision {
+	mode, auto := s.modeAndAuto()
+	s.mu.Lock()
+	home := s.home
+	s.mu.Unlock()
+	spec, known := aiToolSpecFor(tool)
+	if !known {
+		return aiDecision{Action: aiDeny, Rule: "unknown", Reason: "the tool is no longer available"}
+	}
+	dec := aiEvaluate(mode, auto, pl.Act, home, time.Now())
+	dec = aiProfileDecision(s.UserID, pl.Act, s.finalizeDecision(spec, mode, dec))
+	if dec.Action != aiDeny && mode == aiModeReadOnly && (pl.Write || pl.Transfer) {
+		return aiDecision{Action: aiDeny, Rule: "mode", Reason: "the session is read-only now"}
+	}
+	return dec
+}
+
+// editedPlan is the plan of a request with the user's change in it, and what WRM decides about
+// it: another command is another decision, also when the user wrote it.
+func (s *aiSession) editedPlan(a *aiApproval, edit aiApprovalResult) (*aiPlanned, aiDecision) {
+	pl := *a.pl
+	pl.apply(edit)
+	dec := s.decideNow(a.Tool, &pl)
+	pl.Rule, pl.BaseRule = dec.Rule, dec.BaseRule
+	return &pl, dec
 }
 
 func (s *aiSession) resolveVia(approvalID string, userID int, approve bool, command, content *string, note, via string) error {
@@ -1680,19 +1728,43 @@ func (s *aiSession) resolveVia(approvalID string, userID int, approve bool, comm
 		s.mu.Unlock()
 		return fmt.Errorf("this action needs the user's approval in WRM, not in the AI app")
 	}
-	if a != nil && a.Later && via == aiViaMCPDeclined {
+	waited := a != nil && a.Later
+	if waited && via == aiViaMCPDeclined {
 		// the app closed its question: the request stays open in WRM
 		s.mu.Unlock()
 		return nil
-	}
-	if a != nil {
-		delete(s.pending, approvalID)
 	}
 	s.mu.Unlock()
 	if a == nil {
 		return aiNotPending(s.ID, approvalID)
 	}
-	if a.Later {
+	edit, err := a.edit(command, content)
+	if approve && err == nil && waited && edit.Edited && !aiLaterRunsNow() {
+		err = errLaterEdit
+	}
+	edited := a.pl
+	if approve && err == nil && edit.Edited {
+		var dec aiDecision
+		if edited, dec = s.editedPlan(a, edit); dec.Action == aiDeny {
+			err = fmt.Errorf("WRM does not allow the changed version: %s. The request is still open", nonEmpty(dec.Reason, dec.Rule))
+		}
+	}
+	if approve && err != nil {
+		return err // the request stays open
+	}
+	s.mu.Lock()
+	if s.pending[approvalID] != a { // decided elsewhere meanwhile
+		s.mu.Unlock()
+		return aiNotPending(s.ID, approvalID)
+	}
+	later, answer := a.Later, a.ch
+	if later && approve && edit.Edited && !aiLaterRunsNow() { // the app stopped waiting meanwhile
+		s.mu.Unlock()
+		return errLaterEdit
+	}
+	delete(s.pending, approvalID)
+	s.mu.Unlock()
+	if later {
 		// the AI no longer waits: an approval lets the same call run once when it is repeated
 		outcome := "denied"
 		runNow := false
@@ -1714,47 +1786,97 @@ func (s *aiSession) resolveVia(approvalID string, userID int, approve bool, comm
 		d := map[string]interface{}{"approval": a.ID, "tool": a.Tool, "outcome": outcome, "by": usernameOf(userID), "later": true}
 		if runNow {
 			d["run_now"] = true
+			if edit.Edited {
+				b := *a
+				b.pl, a = edited, &b
+				edit.audit(edited, d)
+			}
 		}
 		if via != "" {
 			d["via"] = via
 		}
 		s.audit(nil, map[bool]string{true: "ai.approved", false: "ai.denied"}[approve], d)
-		s.emit("approval_resolved", map[string]interface{}{"approval_id": a.ID, "call_id": a.CallID, "outcome": outcome, "by": usernameOf(userID), "via": via, "later": true, "run_now": runNow})
-		s.transcript("decision", usernameOf(userID), outcome+" (later)", d)
+		s.emit("approval_resolved", map[string]interface{}{"approval_id": a.ID, "call_id": a.CallID, "outcome": outcome, "by": usernameOf(userID), "via": via, "later": true, "run_now": runNow, "edited": runNow && edit.Edited})
+		s.transcript("decision", usernameOf(userID), outcome+map[bool]string{true: " (later, edited)", false: " (later)"}[runNow && edit.Edited], d)
 		s.notifyMCP()
 		if runNow {
-			s.runLater(a, usernameOf(userID))
+			s.runLater(a, usernameOf(userID), edit.Edited)
 		}
 		return nil
 	}
 	r := aiApprovalResult{Approved: approve, By: userID, ByName: usernameOf(userID), Note: note, Outcome: "denied", Via: via}
-	if a.Transfer != "" || a.NoEdit {
-		command, content = nil, nil // a transfer or an OpenCode sandbox request is approved or denied as it is
-	}
 	if approve {
 		r.Outcome = "approved"
-		if command != nil && a.Command != "" && strings.TrimSpace(*command) != a.Command {
-			c := strings.TrimSpace(*command)
-			if c == "" || len(c) > 8000 {
-				s.mu.Lock()
-				s.pending[approvalID] = a
-				s.mu.Unlock()
-				return fmt.Errorf("the edited command is empty or too long")
-			}
-			r.Command, r.Edited = c, true
+		r.Command, r.Content, r.Edited = edit.Command, edit.Content, edit.Edited
+	}
+	answer <- r
+	return nil
+}
+
+// edit returns what the user changed in the request before approving it (Edited is false when
+// nothing was changed).
+func (a *aiApproval) edit(command, content *string) (r aiApprovalResult, err error) {
+	// a browser hands back a text with other line ends than it got
+	lf := func(s string) string { return strings.ReplaceAll(s, "\r\n", "\n") }
+	if command != nil && lf(strings.TrimSpace(*command)) == lf(strings.TrimSpace(a.Command)) {
+		command = nil
+	}
+	if content != nil && lf(*content) == lf(a.Content) {
+		content = nil
+	}
+	if a.Transfer != "" || a.NoEdit {
+		// a transfer, a read or an OpenCode sandbox request is approved or denied as it is
+		if command != nil && (a.Command != "" || strings.TrimSpace(*command) != "") || content != nil {
+			return r, errors.New("this request cannot be changed: approve or deny it as it is")
 		}
-		if content != nil && a.Path != "" && *content != a.Content {
-			if len(*content) > 2<<20 {
-				s.mu.Lock()
-				s.pending[approvalID] = a
-				s.mu.Unlock()
-				return fmt.Errorf("the edited content is larger than 2 MB")
-			}
-			r.Content, r.Edited = *content, true
+		return r, nil
+	}
+	if command != nil && a.Command != "" {
+		c := strings.TrimSpace(*command)
+		if c == "" || len(c) > 8000 {
+			return r, errors.New("the edited command is empty or too long")
+		}
+		if strings.Contains(c, "\x00") {
+			return r, errors.New("the edited command contains a character that WRM cannot send")
+		}
+		r.Command, r.Edited = c, true
+	}
+	if content != nil && a.Path != "" {
+		if len(*content) > 2<<20 {
+			return r, errors.New("the edited content is larger than 2 MB")
+		}
+		r.Content, r.Edited = *content, true
+		if n := strings.Count(a.Content, "\r\n"); n > 0 && n == strings.Count(a.Content, "\n") && !strings.Contains(*content, "\r") {
+			r.Content = strings.ReplaceAll(*content, "\n", "\r\n") // the file keeps its line ends
 		}
 	}
-	a.ch <- r
-	return nil
+	return r, nil
+}
+
+// apply puts the user's change into the plan. A transfer, an addon call or a read cannot be
+// edited.
+func (pl *aiPlanned) apply(r aiApprovalResult) {
+	switch {
+	case !r.Edited || !aiPlanEditable(pl):
+	case pl.Write:
+		pl.NewText = r.Content
+		pl.Diff = aiUnifiedDiff(pl.Path, pl.Old, pl.NewText, pl.OldHash == "new")
+	default:
+		pl.Script, pl.Display, pl.Act.Command = r.Command, r.Command, r.Command
+	}
+}
+
+// audit adds what the user changed to the details of the decision.
+func (r aiApprovalResult) audit(pl *aiPlanned, d map[string]interface{}) {
+	d["edited"] = true
+	if pl.Write {
+		d["edited_diff"] = truncateStr(redactText(aiUnifiedDiff(pl.Path, pl.Old, r.Content, pl.OldHash == "new")), 2000)
+	} else {
+		d["edited_command"] = redactText(truncateStr(r.Command, 1000))
+	}
+	if pl.Rule != "" {
+		d["edited_rule"] = pl.Rule
+	}
 }
 
 // aiPlanEditable reports whether the user may edit a call before approving it. Only a
@@ -1899,12 +2021,15 @@ func (s *aiSession) Kill(by int, reason string) {
 	}
 	s.saveCounters()
 	s.setState(`status=?, end_reason=?, ended_at=?`, status, reason, nowRFC())
+	s.mu.Lock() // a turn that is just ending still counts
+	used := map[string]interface{}{"by": byName, "reason": reason, "requests": s.requests, "tool_calls": s.toolCalls,
+		"tokens_in": s.tokensIn, "tokens_out": s.tokensOut, "cost_usd": fmt.Sprintf("%.4f", s.cost)}
+	s.mu.Unlock()
 	action := "ai.session_end"
 	if status == "killed" {
 		action = "ai.session_killed"
 	}
-	s.audit(nil, action, map[string]interface{}{"by": byName, "reason": reason, "requests": s.requests, "tool_calls": s.toolCalls,
-		"tokens_in": s.tokensIn, "tokens_out": s.tokensOut, "cost_usd": fmt.Sprintf("%.4f", s.cost)})
+	s.audit(nil, action, used)
 	s.transcript("end", byName, reason, nil)
 	s.emit("ended", map[string]interface{}{"reason": reason, "by": byName, "status": status})
 	s.finishRecording(status)
