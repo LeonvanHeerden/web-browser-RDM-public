@@ -3,8 +3,10 @@ package main
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"strconv"
 	"strings"
@@ -38,6 +40,8 @@ type chainDraftRow struct {
 	Definition  chainDef `json:"definition"`
 	CreatedAt   string   `json:"created_at"`
 	UpdatedAt   string   `json:"updated_at"`
+
+	stored, rev string // the definition as it is in the database, and a short name for it
 }
 
 // chainDraftSummary is one entry of the draft list.
@@ -59,10 +63,26 @@ func loadChainDraft(id int) (chainDraftRow, error) {
 	if err != nil {
 		return d, err
 	}
+	d.stored, d.rev = def, sha256Hex(def)[:16]
 	if err := json.Unmarshal([]byte(def), &d.Definition); err != nil {
 		return d, err
 	}
 	return d, nil
+}
+
+// takeChainDraft removes the draft that becomes a chain, unless it is gone or changed since it
+// was read.
+func takeChainDraft(w http.ResponseWriter, tx *sql.Tx, d chainDraftRow) bool {
+	del, err := tx.Exec(`DELETE FROM chain_drafts WHERE id=? AND user_id=? AND definition=?`, d.ID, d.UserID, d.stored)
+	if err != nil {
+		jsonError(w, "Server error", http.StatusInternalServerError)
+		return false
+	}
+	if gone, _ := del.RowsAffected(); gone != 1 {
+		jsonError(w, "This draft was approved, discarded or changed in the meantime. Look at the list again.", http.StatusConflict)
+		return false
+	}
+	return true
 }
 
 // decodeChainDefinition parses a definition strictly, so a typo in a field name is reported
@@ -133,11 +153,12 @@ func apiChainDrafts(w http.ResponseWriter, r *http.Request, userID int, rest str
 	if len(parts) == 2 {
 		switch r.Method {
 		case http.MethodGet:
-			out := map[string]interface{}{"id": d.ID, "definition": d.Definition, "created_at": d.CreatedAt, "updated_at": d.UpdatedAt}
+			out := map[string]interface{}{"id": d.ID, "definition": d.Definition, "created_at": d.CreatedAt, "updated_at": d.UpdatedAt, "rev": d.rev}
 			if d.BaseChainID > 0 {
 				out["base_chain_id"] = d.BaseChainID
 				if c, err := loadChain(d.BaseChainID); err == nil && c.UserID == userID {
 					out["base_chain_name"] = c.Def.Name
+					out["base_changed"] = c.UpdatedAt > d.UpdatedAt
 				}
 			}
 			jsonOK(w, out)
@@ -162,8 +183,18 @@ func apiChainDrafts(w http.ResponseWriter, r *http.Request, userID int, rest str
 	if !requireMethod(w, r, http.MethodPost) {
 		return
 	}
+	var in struct {
+		Rev string `json:"rev"`
+	}
+	json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&in)
+	if in.Rev != "" && in.Rev != d.rev {
+		jsonError(w, errDraftChanged, http.StatusConflict)
+		return
+	}
 	apiChainApproveDraft(w, r, userID, d)
 }
+
+const errDraftChanged = "This draft was changed after you opened it. Look at it again before you approve it."
 
 // apiChainApproveDraft is the only path from a draft to a monitored chain: the definition is
 // validated again, the chain is created enabled, and the draft is removed in one transaction so
@@ -198,13 +229,7 @@ func apiChainApproveDraft(w http.ResponseWriter, r *http.Request, userID int, d 
 		return
 	}
 	id, _ := res.LastInsertId()
-	del, err := tx.Exec(`DELETE FROM chain_drafts WHERE id=? AND user_id=?`, d.ID, userID)
-	if err != nil {
-		jsonError(w, "Server error", http.StatusInternalServerError)
-		return
-	}
-	if gone, _ := del.RowsAffected(); gone != 1 {
-		jsonError(w, "This draft was already approved or discarded", http.StatusConflict)
+	if !takeChainDraft(w, tx, d) {
 		return
 	}
 	if err := tx.Commit(); err != nil {
@@ -237,13 +262,7 @@ func apiChainApplyDraft(w http.ResponseWriter, r *http.Request, userID int, d ch
 		jsonError(w, "Server error", http.StatusInternalServerError)
 		return
 	}
-	del, err := tx.Exec(`DELETE FROM chain_drafts WHERE id=? AND user_id=?`, d.ID, userID)
-	if err != nil {
-		jsonError(w, "Server error", http.StatusInternalServerError)
-		return
-	}
-	if gone, _ := del.RowsAffected(); gone != 1 {
-		jsonError(w, "This draft was already applied or discarded", http.StatusConflict)
+	if !takeChainDraft(w, tx, d) {
 		return
 	}
 	if err := tx.Commit(); err != nil {

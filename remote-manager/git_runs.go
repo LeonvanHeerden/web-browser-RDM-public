@@ -12,6 +12,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"golang.org/x/crypto/ssh"
 )
 
 // ─── GIT RUNS: update, upgrade, rollback, stamp and restart jobs ───
@@ -1046,7 +1048,13 @@ func (c itemCtx) openInstall() (gitInstall, *deploySession, error) {
 		return in, nil, fmt.Errorf("cannot log in to %s: %v", conn.Name, err)
 	}
 	c.log("connect", "ok", conn.Name)
-	return in, &deploySession{cl: cl, in: in}, nil
+	redial := func() (*ssh.Client, error) {
+		if why := ownLive(c.run.UserID, conn.ID).refusedNow(); why != "" {
+			return nil, errors.New(why)
+		}
+		return dialSSH(conn, nil)
+	}
+	return in, &deploySession{cl: cl, in: in, redial: redial}, nil
 }
 
 // scanOne hashes the files of the installation now.
@@ -1185,7 +1193,7 @@ func (run *gitRun) deployFiles(it *gitRunItem) error {
 	if err != nil {
 		return err
 	}
-	defer s.cl.Close()
+	defer func() { s.cl.Close() }() // restore may have replaced it
 	sr, err := c.scanOne(s)
 	if err != nil {
 		c.log("scan", "fail", err.Error())
@@ -1348,7 +1356,7 @@ func (run *gitRun) rollbackItem(it *gitRunItem) error {
 	if err != nil {
 		return err
 	}
-	defer s.cl.Close()
+	defer func() { s.cl.Close() }() // restore may have replaced it
 	c.step("backups")
 	backups, err := listBackups(s.cl, in.Path)
 	if err != nil {
@@ -1469,7 +1477,7 @@ func (run *gitRun) stampItem(it *gitRunItem) error {
 	if err != nil {
 		return err
 	}
-	defer s.cl.Close()
+	defer func() { s.cl.Close() }() // restore may have replaced it
 	sr, err := c.scanOne(s)
 	if err != nil {
 		return err

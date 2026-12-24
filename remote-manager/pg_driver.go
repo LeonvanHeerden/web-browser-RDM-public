@@ -306,7 +306,9 @@ func (s *pgSession) BeginTx(ctx context.Context, opts driver.TxOptions) (driver.
 		}
 	}
 	tx := &pgTx{s: s, readOnly: opts.ReadOnly}
-	begin := `BEGIN; ` + pgTakeWriteLock
+	// Stated, because a server or a role can have another default, with which the lock would come
+	// after the snapshot and the transaction would not see what the one before it wrote.
+	begin := `BEGIN ISOLATION LEVEL READ COMMITTED; ` + pgTakeWriteLock
 	if opts.ReadOnly {
 		begin = `BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY`
 	}

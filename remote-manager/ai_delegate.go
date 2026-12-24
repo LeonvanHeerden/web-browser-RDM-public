@@ -325,6 +325,7 @@ func (s *aiSession) delegate(ctx context.Context, call aiToolCall) aiToolResult 
 		s.tokensIn += resp.Usage.In + resp.Usage.CacheRead + resp.Usage.CacheWrite
 		s.tokensOut += resp.Usage.Out
 		s.cost += cost
+		used := map[string]interface{}{"tokens_in": s.tokensIn, "tokens_out": s.tokensOut, "cost_usd": s.cost, "requests": s.requests}
 		s.mu.Unlock()
 		d := map[string]interface{}{"tool": call.Name, "provider": p.Name, "model": m, "kind": kind, "tokens_in": resp.Usage.In, "tokens_out": resp.Usage.Out,
 			"cost_usd": fmt.Sprintf("%.6f", cost), "ms": time.Since(start).Milliseconds(), "ok": err == nil}
@@ -332,7 +333,7 @@ func (s *aiSession) delegate(ctx context.Context, call aiToolCall) aiToolResult 
 			d["error"] = truncateStr(err.Error(), 300)
 		}
 		s.audit(nil, "ai.delegate_result", d)
-		s.emit("usage", map[string]interface{}{"tokens_in": s.tokensIn, "tokens_out": s.tokensOut, "cost_usd": s.cost, "requests": s.requests})
+		s.emit("usage", used)
 		if err == nil || ctx.Err() != nil {
 			break
 		}

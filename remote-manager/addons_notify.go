@@ -269,12 +269,15 @@ func addonNotifyHandler(w http.ResponseWriter, r *http.Request, userID int, admi
 			}
 		}
 		req.Routes, req.Owner = routes, userID
-		conf := addonAppLoadConf(in.ID)
-		conf.Notify = &req
-		if len(routes) == 0 {
-			conf.Notify = nil
+		if _, err := addonAppChangeConf(in.ID, func(conf *addonAppConf) {
+			conf.Notify = &req
+			if len(routes) == 0 {
+				conf.Notify = nil
+			}
+		}); err != nil {
+			unchanged(w, "route the notifications of an addon", err)
+			return
 		}
-		addonAppSaveConf(in.ID, conf)
 		chans := make([]int, 0, len(routes))
 		for _, rt := range routes {
 			chans = append(chans, rt.Channel)

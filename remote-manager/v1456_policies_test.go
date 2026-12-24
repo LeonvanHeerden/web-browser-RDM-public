@@ -816,7 +816,7 @@ func TestV1456PoliciesShortLists(t *testing.T) {
 		part, path string
 		h          http.HandlerFunc
 	}{
-		{"FROM connections WHERE auth_method='CREDENTIAL'", "/api/credentials/" + strconv.Itoa(cred), apiCredentialsHandler},
+		{"c.auth_method='CREDENTIAL' AND c.credential_id", "/api/credentials/" + strconv.Itoa(cred), apiCredentialsHandler},
 		{"FROM credentials WHERE owner_id=? AND key_id", "/api/keys/" + strconv.Itoa(key), apiKeysHandler},
 		{"FROM connections WHERE proxy_id", "/api/proxies/1", apiProxiesHandler},
 	} {

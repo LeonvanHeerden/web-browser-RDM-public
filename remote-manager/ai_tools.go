@@ -275,6 +275,8 @@ type aiToolInput struct {
 	ChainID    int             `json:"chain_id"`
 	// ContactsApproved: the plan showed the addresses a chain test contacts (planChainTool)
 	ContactsApproved bool `json:"-"`
+	// AddonChecksum: the version whose permissions the plan showed (addon_enable)
+	AddonChecksum string `json:"-"`
 	// addon tools (addons_mcp.go)
 	Instance interface{}            `json:"instance"`
 	Params   map[string]interface{} `json:"params"`
@@ -577,20 +579,32 @@ func (s *aiSession) plan(ctx context.Context, name string, in aiToolInput) (*aiP
 			}
 			newText = strings.Replace(old, in.OldText, in.NewText, 1)
 		}
+		if strings.Count(newText, aiRedacted) > strings.Count(old, aiRedacted) {
+			return nil, errWritesRedacted
+		}
 		if len(newText) > 2<<20 {
 			return nil, fmt.Errorf("the new content is larger than 2 MB")
 		}
 		pl := &aiPlanned{Act: aiAction{Tool: name, Kind: "write", Path: real}, Write: true, Path: p, Old: old, OldHash: hash, NewText: newText}
-		pl.Diff = aiUnifiedDiff(p, old, newText, hash == "new")
-		pl.Display = "edit " + p
-		if real != p {
-			pl.Display += " (→ " + real + ")"
-		}
+		pl.Diff = aiUnifiedDiff(pl.shownPath(), old, newText, hash == "new")
+		pl.Display = "edit " + pl.shownPath()
 		return pl, nil
 	case "transfer_file":
 		return s.planTransfer(ctx, in)
 	}
 	return nil, fmt.Errorf("unknown tool %q", name)
+}
+
+// errWritesRedacted: a secret that WRM hid from the assistant would be replaced by the mark.
+var errWritesRedacted = fmt.Errorf("the new content contains %s, which WRM puts in place of a secret; writing it would destroy that value. Leave those lines out of the change (edit_file replaces only a part of a file)", aiRedacted)
+
+// shownPath names the file of a write, and the one that is really written when the path leads
+// through a link.
+func (pl *aiPlanned) shownPath() string {
+	if pl.Act.Path == "" || pl.Act.Path == pl.Path {
+		return pl.Path
+	}
+	return pl.Path + " (→ " + pl.Act.Path + ")"
 }
 
 // readForEdit reads a file before an edit: content, SHA-256 ("new" when missing) and the

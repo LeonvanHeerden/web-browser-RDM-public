@@ -20,8 +20,6 @@ if (start < 0 || end < 0) throw new Error('host bridge functions not found');
 function hostFixture() {
   const handled = [], diagnostics = [], banners = [];
   const context = vm.createContext({
-    addDiag: (_st, d) => diagnostics.push(d),
-    banner: (_st, kind) => banners.push(kind),
     MessageChannel,
   });
   vm.runInContext(host.slice(start, end), context, {filename: 'addons.js bridge'});
@@ -70,9 +68,9 @@ test('a second load revokes and removes the navigated iframe and closes its port
   const frame = {remove() { removed++; }};
   const st = {frame, bridgePort: {close() { closed++; }}, revoked: false, ready: true, wo: {id: 10}, diag: []};
   let loads = 0;
-  loads = f.context.wrmAddonFrameLoaded(st, frame, loads);
+  loads = f.context.wrmAddonFrameLoaded(st, frame, loads, (_st, d) => f.diagnostics.push(d), (_st, kind) => f.banners.push(kind));
   assert.equal(st.revoked, false, 'the initial load keeps the bridge available');
-  loads = f.context.wrmAddonFrameLoaded(st, frame, loads);
+  loads = f.context.wrmAddonFrameLoaded(st, frame, loads, (_st, d) => f.diagnostics.push(d), (_st, kind) => f.banners.push(kind));
   assert.equal(st.revoked, true);
   assert.equal(st.ready, false);
   assert.equal(st.frame, null);
@@ -80,7 +78,7 @@ test('a second load revokes and removes the navigated iframe and closes its port
   assert.equal(removed, 1);
   assert.equal(closed, 1);
   assert.equal(f.diagnostics[0].kind, 'E_BRIDGE_NAVIGATION');
-  assert.deepEqual(f.banners, ['start']);
-  f.context.wrmAddonFrameLoaded(st, frame, loads);
+  assert.deepEqual(f.banners, ['moved']);
+  f.context.wrmAddonFrameLoaded(st, frame, loads, (_st, d) => f.diagnostics.push(d), (_st, kind) => f.banners.push(kind));
   assert.equal(removed, 1, 'a stale load event must not revoke a replacement frame');
 });

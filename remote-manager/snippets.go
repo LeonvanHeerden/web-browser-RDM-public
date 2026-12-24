@@ -317,16 +317,6 @@ func snippetAuditDetails(s Snippet) map[string]interface{} {
 		"command": truncateStr(s.Command, 300)}
 }
 
-// copySnippetsForConnection is used when a connection is duplicated: snippets bound to the
-// original connection are copied to the new one.
-func copySnippetsForConnection(fromConn, toConn, userID int) {
-	now := time.Now().UTC().Format(time.RFC3339)
-	for _, s := range loadSnippets(`user_id=? AND scope='connection' AND scope_id=?`, userID, fromConn) {
-		db.Exec(`INSERT INTO snippets (user_id, name, command, description, grp, scope, scope_id, auto_run, shared, sort, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,0,?,?,?)`,
-			userID, s.Name, s.Command, s.Description, s.Group, "connection", toConn, boolInt(s.AutoRun), s.Sort, now, now)
-	}
-}
-
 // deleteSnippetsForScope removes snippets bound to a deleted connection or folder.
 func deleteSnippetsForScope(scope string, id int) {
 	db.Exec(`DELETE FROM snippets WHERE scope=? AND scope_id=?`, scope, id)

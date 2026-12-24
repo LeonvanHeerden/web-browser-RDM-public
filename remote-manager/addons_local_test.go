@@ -353,6 +353,25 @@ func TestAddonOfferAccept(t *testing.T) {
 		t.Fatalf("auto did not add the offer: %v %+v", ok, rec)
 	}
 	addonAppStop(addonLocalInstance("demo.auto"), "")
+	// One that was removed stays away until somebody accepts it.
+	if _, _, err := addonRemoveCore(1, "demo.auto"); err != nil {
+		t.Fatal(err)
+	}
+	addonOffersTick()
+	if _, ok := addonGetRef(addonRef{ID: "demo.auto"}); ok {
+		t.Error("a removed addon came back by itself")
+	}
+	for _, o := range addonOffersCached() {
+		if o.ID == "demo.auto" {
+			if _, e := addonOfferAccept(nil, addonFirstAdmin(), o.ID, o.Version, o.Hash, ""); e != nil {
+				t.Error(e.err)
+			}
+		}
+	}
+	if _, ok := addonGetRef(addonRef{ID: "demo.auto"}); !ok || addonBlocked(addonRef{ID: "demo.auto"}) {
+		t.Error("the removed addon cannot be accepted again")
+	}
+	addonAppStop(addonLocalInstance("demo.auto"), "")
 }
 
 func TestWRMLocalURL(t *testing.T) {

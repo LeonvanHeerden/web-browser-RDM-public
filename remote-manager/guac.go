@@ -219,6 +219,9 @@ var desktopOptionSpec = map[string]map[string][]string{
 	"VNC": {
 		"color_depth": {"8", "16", "24", "32"}, "read_only": {"true", "false"}, "clipboard": {"true", "false"},
 		"cursor": {"local", "remote"},
+		// The protocol has ISO 8859-1 only, and servers such as TigerVNC keep to it; x11vnc sends UTF-8.
+		"clipboard_encoding": {"UTF-8", "ISO8859-1", "CP1252"},
+		"status_check":       {"true", "false"}, // status.go
 	},
 	"TELNET": {
 		"font_size": {"10", "11", "12", "13", "14", "16", "18", "20"}, "color_scheme": {"gray-black", "black-white", "green-black", "white-black"},
@@ -325,8 +328,9 @@ func guacParams(c Connection, opts map[string]string, host string, port int, tz 
 		}
 		p["disable-copy"] = tf(!clipboard)
 		p["disable-paste"] = tf(!clipboard)
-		p["autoretry"] = "2"
-		p["clipboard-encoding"] = "UTF-8"
+		// No "autoretry": guacd would repeat a wrong password too, and a VNC server blocks the
+		// address after a few of them.
+		p["clipboard-encoding"] = firstNonEmpty(opts["clipboard_encoding"], "UTF-8")
 	case "TELNET":
 		p["disable-copy"] = tf(!clipboard)
 		p["disable-paste"] = tf(!clipboard)
@@ -502,14 +506,15 @@ type guacRecorder struct {
 	stored    int64
 	data      int64
 	max       int64
+	limit     int64 // the next size that watch hears of; 0 = none
 	truncated bool
 	start     time.Time
 	err       error
-	failed    func(error) // told once when the file does not take the recording any more
+	watch     recWatch
 }
 
-func (rf *recFile) guacRecorder(maxBytes int64, failed func(error)) *guacRecorder {
-	g := &guacRecorder{relPath: rf.rel, file: rf.f, sum: sha256.New(), max: maxBytes, start: time.Now(), failed: failed}
+func (rf *recFile) guacRecorder(maxBytes int64, watch recWatch) *guacRecorder {
+	g := &guacRecorder{relPath: rf.rel, file: rf.f, sum: sha256.New(), max: maxBytes, limit: maxBytes, start: time.Now(), watch: watch}
 	g.gz, _ = gzip.NewWriterLevel(countWriter{io.MultiWriter(rf.f, g.sum), &g.stored}, gzip.BestSpeed)
 	return g
 }
@@ -517,7 +522,7 @@ func (rf *recFile) guacRecorder(maxBytes int64, failed func(error)) *guacRecorde
 func (g *guacRecorder) stop(err error) {
 	if g.err == nil && err != nil {
 		g.err = err
-		g.failed(err)
+		g.watch.failed(err)
 	}
 }
 
@@ -525,9 +530,12 @@ func (g *guacRecorder) write(raw []byte) {
 	if g.truncated || g.err != nil {
 		return
 	}
-	if g.max > 0 && g.stored >= g.max {
-		g.truncated = true
-		return
+	if g.limit > 0 && g.stored >= g.limit {
+		if !g.watch.atLimit(g.limit) {
+			g.truncated = true
+			return
+		}
+		g.limit += g.max
 	}
 	n, err := g.gz.Write(raw)
 	g.data += int64(n)
@@ -559,7 +567,10 @@ func desktopWSHandler(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		return
 	}
-	defer ws.Close()
+	closeWS := func() {
+		ws.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseNormalClosure, ""), time.Now().Add(2*time.Second))
+	}
+	defer func() { closeWS(); wsHangUp(ws, nil) }()
 	ws.SetReadLimit(8 << 20)
 	var wsMu sync.Mutex
 	send := func(b []byte) error {
@@ -571,7 +582,6 @@ func desktopWSHandler(w http.ResponseWriter, r *http.Request) {
 	fail := func(msg string, code int) {
 		send(guacEncode("", "wrm"))
 		send(guacEncode("error", msg, strconv.Itoa(code)))
-		time.Sleep(200 * time.Millisecond)
 	}
 	if acc == nil {
 		fail(denyMsg, 771)
@@ -690,14 +700,14 @@ func desktopWSHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	guacdSessions.Add(1)
 	defer guacdSessions.Add(-1)
-	defer gconn.Close()
+	defer guacdHangUp(gconn)
 	gr := newGuacReader(gconn)
 	params := guacParams(c, opts, target, port, tz)
 	maps.Copy(params, cert)
 	if drive := params["drive-path"]; drive != "" {
 		desktopDrives.Store(drive, true)
 		defer func() {
-			gconn.Close()
+			guacdHangUp(gconn)
 			removeDesktopDrive(drive)
 		}()
 	}
@@ -721,8 +731,8 @@ func desktopWSHandler(w http.ResponseWriter, r *http.Request) {
 		once.Do(func() {
 			endStatus.Store("killed")
 			send(guacEncode("error", reason, "523"))
-			gconn.Close()
-			ws.Close()
+			guacdHangUp(gconn)
+			time.AfterFunc(wsCloseWait, func() { ws.Close() })
 		})
 	}
 	registerTerminal(ts)
@@ -731,6 +741,7 @@ func desktopWSHandler(w http.ResponseWriter, r *http.Request) {
 	if tunnelKey != "" {
 		defer tunnelMgr.stop(tunnelKey, 0, "desktop session ended")
 	}
+	ta.recStopped = func() { send(guacEncode("wrm-recording", "false")) }
 	recorded := ta.desktopConnected(c.Protocol, route)
 	defer func() { ta.desktopEnd(endStatus.Load().(string)) }()
 	// The handshake can take long: the access may be gone by now.
@@ -873,9 +884,18 @@ func desktopWSHandler(w http.ResponseWriter, r *http.Request) {
 		}
 	})
 	<-done
-	gconn.Close()
-	ws.Close()
+	guacdHangUp(gconn)
+	closeWS()
+	defer time.AfterFunc(wsCloseWait, func() { ws.Close() }).Stop() // a browser that does not answer
 	pumps.Wait()
+}
+
+// guacdHangUp ends the desktop in guacd. Closing the connection is not enough: guacd notices
+// that when it next draws something, or after 15 seconds, and stays logged in until then.
+func guacdHangUp(conn net.Conn) {
+	conn.SetWriteDeadline(time.Now().Add(time.Second))
+	conn.Write(guacEncode("disconnect"))
+	conn.Close()
 }
 
 func desktopRouteNote(route string) string {
@@ -934,7 +954,7 @@ func (t *termAudit) desktopConnected(protocol, route string) bool {
 		d["share_id"] = t.shareID
 	}
 	if level := t.level; level != "" && t.file != nil {
-		desktopRecs.Store(t.UID, t.file.guacRecorder(int64(settingInt("recording_max_mb"))<<20, t.recordingStopped))
+		desktopRecs.Store(t.UID, t.file.guacRecorder(int64(settingInt("recording_max_mb"))<<20, t.recWatch()))
 		t.file = nil
 		d["recorded"] = true
 		d["recording_level"] = level
@@ -968,6 +988,9 @@ func (t *termAudit) desktopEnd(status string) {
 		keepRecordingRow(t.ID, guacRecordingFormat, info)
 		d["recording_sha256"] = info.SHA256
 		d["recording_bytes"] = info.Size
+		if info.Truncated {
+			d["recording_truncated"] = true
+		}
 	}
 	t.setState(`status=?, ended_at=?, bytes_in=?, bytes_out=?`, status, nowRFC(), t.BytesIn.Load(), t.BytesOu.Load())
 	auditLogRef(t.r, t.userID, t.user, "desktop.close", t.conn.Name, d, t.ref())

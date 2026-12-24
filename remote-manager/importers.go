@@ -1,7 +1,7 @@
 package main
 
 import (
-	"bufio"
+	"context"
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/md5"
@@ -9,6 +9,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"encoding/xml"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -17,9 +18,10 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
-	"time"
+	"unicode/utf8"
 
 	"golang.org/x/crypto/pbkdf2"
 	//lint:ignore SA1019 only to read old mRemoteNG files that were encrypted with Twofish; WRM never encrypts with it
@@ -89,27 +91,33 @@ type importItem struct {
 	puttyOwn string      // PuTTY: the name of the imported session
 }
 
-// importer collects folders and connections and writes them in one transaction.
+// importer collects folders and connections and writes them in one transaction (import_store.go).
 type importer struct {
-	userID  int
-	res     importResult
-	items   []*importItem
-	folders map[string]int
-	update  bool // update connections with the same ext_id
-	proxies map[string]int
-	dry     bool            // preview: check everything, write nothing
-	dryNew  map[string]bool // preview: folder paths that would be created
-	base    string          // folder every imported connection goes under ("" = as in the source)
+	userID     int
+	res        importResult
+	items      []*importItem
+	update     bool // update connections with the same ext_id
+	proxies    map[string]int
+	newProxies []int  // saved by this import
+	dry        bool   // preview: check everything, write nothing
+	base       string // folder every imported connection goes under ("" = as in the source)
 
 	confirmed bool // the person confirmed with their password (secret_moves.go)
+
+	ctx   context.Context // ends with the request
+	err   error           // a limit was reached, or the request ended: nothing is imported
+	size  int             // bytes of names and folders so far
+	kdf   int             // iterations of the key derivation so far
+	plain map[string]mrPlain
+}
+
+type mrPlain struct {
+	text string
+	err  error
 }
 
 func newImporter(userID int) *importer {
-	return &importer{userID: userID, folders: map[string]int{}, res: importResult{Skipped: []importIssue{}, Notes: []importIssue{}, ByProto: map[string]int{}}}
-}
-
-func dupKey(name, host, proto, folder string) string {
-	return strings.ToLower(strings.TrimSpace(name) + "\x00" + strings.TrimSpace(host) + "\x00" + proto + "\x00" + folder)
+	return &importer{userID: userID, ctx: context.Background(), plain: map[string]mrPlain{}, res: importResult{Skipped: []importIssue{}, Notes: []importIssue{}, ByProto: map[string]int{}}}
 }
 
 func (im *importer) skip(name, reason string) {
@@ -122,88 +130,6 @@ func (im *importer) note(name, reason string) {
 	if len(im.res.Notes) < 500 {
 		im.res.Notes = append(im.res.Notes, importIssue{name, reason})
 	}
-}
-
-func (im *importer) folderID(name string) (*int, error) {
-	name = im.folderPath(name)
-	if name == "" {
-		return nil, nil
-	}
-	if id, ok := im.folders[name]; ok {
-		return &id, nil
-	}
-	parts := strings.Split(name, " / ")
-	if len(parts) > folderMaxDepth {
-		// Deeper trees are flattened into the last allowed level instead of failing the import.
-		parts = append(parts[:folderMaxDepth-1], strings.Join(parts[folderMaxDepth-1:], " · "))
-	}
-	if im.dry {
-		return nil, im.dryFolder(parts)
-	}
-	folderHierarchyMu.Lock()
-	defer folderHierarchyMu.Unlock()
-	var parent *int
-	for _, part := range parts {
-		part = truncateStr(strings.TrimSpace(part), 120)
-		if part == "" {
-			continue
-		}
-		var id int
-		if err := db.QueryRow(`SELECT id FROM folders WHERE name=? AND user_id=? AND parent_id IS ? ORDER BY id LIMIT 1`, part, im.userID, parent).Scan(&id); err != nil {
-			res, err := db.Exec(`INSERT INTO folders(name,user_id,parent_id) VALUES(?,?,?)`, part, im.userID, parent)
-			if err != nil {
-				return nil, err
-			}
-			n, _ := res.LastInsertId()
-			id = int(n)
-			im.res.Folders++
-		}
-		parent = &id
-	}
-	if parent != nil {
-		im.folders[name] = *parent
-	}
-	return parent, nil
-}
-
-// folderPath is the folder an item lands in: the chosen base folder, then the source path.
-func (im *importer) folderPath(name string) string {
-	var parts []string
-	for _, p := range strings.Split(strings.TrimSpace(im.base)+" / "+strings.TrimSpace(name), " / ") {
-		if p = strings.TrimSpace(p); p != "" {
-			parts = append(parts, p)
-		}
-	}
-	return strings.Join(parts, " / ")
-}
-
-// dryFolder counts the folders a preview would create, without writing.
-func (im *importer) dryFolder(parts []string) error {
-	if im.dryNew == nil {
-		im.dryNew = map[string]bool{}
-	}
-	var parent *int
-	missing := false
-	for i, part := range parts {
-		part = truncateStr(strings.TrimSpace(part), 120)
-		if part == "" {
-			continue
-		}
-		key := strings.ToLower(strings.Join(parts[:i+1], " / "))
-		if !missing {
-			var id int
-			if err := db.QueryRow(`SELECT id FROM folders WHERE name=? AND user_id=? AND parent_id IS ? ORDER BY id LIMIT 1`, part, im.userID, parent).Scan(&id); err == nil {
-				parent = &id
-				continue
-			}
-			missing = true
-		}
-		if !im.dryNew[key] {
-			im.dryNew[key] = true
-			im.res.Folders++
-		}
-	}
-	return nil
 }
 
 // movesPasswords reports whether refreshing imported connections gives one with a saved
@@ -267,196 +193,6 @@ func (im *importer) reroutesPasswords() bool {
 		moves = moves || err != nil // not known: then it needs the confirmation
 	}
 	return moves
-}
-
-// commit creates the connections, links jump hosts by name and adds the tunnels.
-func (im *importer) commit() error {
-	conns, err := readUserConnections(im.userID)
-	if err != nil {
-		return err
-	}
-	existing := map[string]int{} // name → id of the user's connections
-	for _, c := range conns {
-		if _, ok := existing[strings.ToLower(c.Name)]; !ok {
-			existing[strings.ToLower(c.Name)] = c.ID
-		}
-	}
-	// A connection is a duplicate when name, host, protocol and folder are the same: the same
-	// server listed in two folders of the source is imported twice, as the user had it.
-	dup := map[string]bool{}
-	allFolders := loadFolders(im.userID)
-	for _, c := range conns {
-		fp := ""
-		if c.FolderID != nil {
-			fp = folderPath(allFolders, *c.FolderID)
-		}
-		dup[dupKey(c.Name, c.Host, c.Protocol, fp)] = true
-	}
-	type extConn struct {
-		id            int
-		tags, extTags string
-	}
-	byExt := map[string]extConn{}
-	if err := eachRow(`SELECT id, COALESCE(tags,''), COALESCE(ext_tags,''), ext_id FROM connections WHERE user_id=? AND ext_id<>''`, func(sc rowScanner) error {
-		var e extConn
-		var ext string
-		err := sc.Scan(&e.id, &e.tags, &e.extTags, &ext)
-		byExt[ext] = e
-		return err
-	}, im.userID); err != nil {
-		return err // servers that were imported before would be added again
-	}
-	created := map[string]int{}
-	guard := &jitBulkGuard{userID: im.userID}
-	ids := make([]int, len(im.items))
-	for i, it := range im.items {
-		c := it.c
-		if err := normalizeConnection(&c); err != nil {
-			im.skip(c.Name, err.Error())
-			continue
-		}
-		if e, ok := byExt[it.extID]; ok && it.extID != "" {
-			if !im.update {
-				im.skip(c.Name, "imported before (turn on \"update\" to refresh it)")
-				continue
-			}
-			if im.dry {
-				im.res.Updated++
-				continue
-			}
-			// Address, tags and folder follow the source; name and login stay as the user set them.
-			tags := tagsString(mergeTags(parseTags(e.tags), parseTags(e.extTags), c.Tags))
-			fid, err := im.folderID(it.folder)
-			if err != nil {
-				return err
-			}
-			if err := guard.change(e.id, func(m *jitConnMeta) {
-				m.Host, m.Tags = c.Host, parseTags(tags)
-				if fid != nil {
-					m.FolderID = fid
-				}
-			}); err != nil {
-				im.skip(c.Name, err.Error())
-				continue
-			}
-			db.Exec(`UPDATE connections SET host=?, tags=?, ext_tags=?, folder_id=COALESCE(?, folder_id) WHERE id=? AND user_id=?`,
-				c.Host, tags, tagsString(it.extTags), fid, e.id, im.userID)
-			im.res.Updated++
-			statusMon.poke()
-			continue
-		}
-		if err := checkAuthRefs(&c, im.userID); err != nil {
-			im.note(c.Name, err.Error()+" — imported without a login")
-			c.AuthMethod, c.KeyID, c.CredentialID = "PASSWORD", nil, nil
-		}
-		key := dupKey(c.Name, c.Host, c.Protocol, im.folderPath(it.folder))
-		if dup[key] {
-			im.skip(c.Name, "already exists (same name, host, protocol and folder)")
-			continue
-		}
-		dup[key] = true
-		if im.dry {
-			if _, err := im.folderID(it.folder); err != nil {
-				return err
-			}
-			if len(im.res.Preview) < 2000 {
-				im.res.Preview = append(im.res.Preview, importPreview{Name: c.Name, Protocol: c.Protocol, Host: c.Host, Username: c.Username,
-					Folder: im.folderPath(it.folder), Jump: it.jumpName, Secret: c.Password != "" || c.PrivateKey != "", Tunnels: len(it.tunnels)})
-			}
-			ids[i] = -1
-			if _, ok := created[strings.ToLower(c.Name)]; !ok {
-				created[strings.ToLower(c.Name)] = -1
-			}
-			im.res.Imported++
-			im.res.ByProto[c.Protocol]++
-			im.res.Tunnels += len(it.tunnels)
-			if it.proxy != nil {
-				im.res.Proxies++
-			}
-			continue
-		}
-		if it.proxy != nil {
-			if pid := im.itemProxy(it); pid > 0 {
-				c.ProxyID = &pid
-			}
-		} else if it.puttyRef != "" {
-			if pid := puttyProxy(im.userID, it.puttyRef); pid > 0 {
-				c.ProxyID = &pid
-				im.res.Linked++
-			}
-		}
-		fid, err := im.folderID(it.folder)
-		if err != nil {
-			return err
-		}
-		c.FolderID = fid
-		newConnectionCertCheck(&c)
-		encryptConnectionSecrets(&c)
-		opts := ""
-		if len(c.Options) > 0 {
-			opts = string(jsonMarshal(c.Options))
-		}
-		res, err := db.Exec(`INSERT INTO connections (name,protocol,host,username,auth_method,password,private_key,key_path,folder_id,user_id,web_path,options,key_id,credential_id,tags,ext_id,ext_tags,proxy_id,putty_session)
-			VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-			c.Name, c.Protocol, c.Host, c.Username, c.AuthMethod, c.Password, c.PrivateKey, c.KeyPath, c.FolderID, im.userID, c.WebPath, opts,
-			c.KeyID, c.CredentialID, tagsString(c.Tags), it.extID, tagsString(it.extTags), c.ProxyID, it.puttyRef)
-		if err != nil {
-			im.skip(c.Name, err.Error())
-			continue
-		}
-		id64, _ := res.LastInsertId()
-		ids[i] = int(id64)
-		if _, ok := created[strings.ToLower(c.Name)]; !ok {
-			created[strings.ToLower(c.Name)] = ids[i]
-		}
-		im.res.Imported++
-		im.res.ByProto[c.Protocol]++
-	}
-	// jump hosts by name: imported connections first, then existing ones
-	for i, it := range im.items {
-		if ids[i] == 0 || it.jumpName == "" {
-			continue
-		}
-		jid, ok := created[strings.ToLower(it.jumpName)]
-		if !ok {
-			jid, ok = existing[strings.ToLower(it.jumpName)]
-		}
-		if !ok {
-			im.note(it.c.Name, fmt.Sprintf("jump host %q not found — set it in the connection", it.jumpName))
-			continue
-		}
-		if im.dry {
-			im.res.Jumps++
-			continue
-		}
-		j := jid
-		if err := validateJump(im.userID, ids[i], &j); err != nil {
-			im.note(it.c.Name, fmt.Sprintf("jump host %q: %v", it.jumpName, err))
-			continue
-		}
-		db.Exec(`UPDATE connections SET jump_conn_id=? WHERE id=?`, jid, ids[i])
-		im.res.Jumps++
-	}
-	if im.dry {
-		return nil
-	}
-	// tunnels
-	now := time.Now().UTC().Format(time.RFC3339)
-	for i, it := range im.items {
-		if ids[i] == 0 {
-			continue
-		}
-		for n, d := range it.tunnels {
-			if err := validateTunnelDef(&d, im.userID); err != nil {
-				im.note(it.c.Name, fmt.Sprintf("tunnel %s: %v", d.describe(), err))
-				continue
-			}
-			db.Exec(`INSERT INTO connection_tunnels (conn_id, user_id, name, kind, bind_host, bind_port, target_host, target_port, open_scheme, open_path, start_mode, sort, created_at)
-				VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`, ids[i], im.userID, d.Name, d.Kind, d.BindHost, d.BindPort, d.TargetHost, d.TargetPort, d.OpenScheme, d.OpenPath, d.StartMode, n, now)
-			im.res.Tunnels++
-		}
-	}
-	return nil
 }
 
 // ── mRemoteNG ──
@@ -553,7 +289,31 @@ func (mc mrCrypto) decrypt(b64 string) (string, error) {
 			return "", fmt.Errorf("wrong master password or damaged value")
 		}
 	}
-	return string(pt[:len(pt)-pad]), nil
+	// The padding alone is right for one wrong password in 256.
+	if pt = pt[:len(pt)-pad]; !utf8.Valid(pt) {
+		return "", fmt.Errorf("wrong master password or damaged value")
+	}
+	return string(pt), nil
+}
+
+// mrDecrypt decrypts a value of an mRemoteNG file and counts what that costs.
+func (im *importer) mrDecrypt(mc mrCrypto, value string) (string, error) {
+	key := mc.password + "\x00" + value
+	if p, ok := im.plain[key]; ok {
+		return p.text, p.err
+	}
+	if im.stopped() {
+		return "", im.err
+	}
+	if mc.gcm {
+		if im.kdf += mc.iterations; im.kdf > importMaxKDF {
+			im.err = fmt.Errorf("the passwords of this file take too long to decrypt (%d iterations each): in mRemoteNG set Options → Security → Key derivation function iterations to 10000 or less, save, and import again", mc.iterations)
+			return "", im.err
+		}
+	}
+	text, err := mc.decrypt(value)
+	im.plain[key] = mrPlain{text, err}
+	return text, err
 }
 
 var errNeedPassword = fmt.Errorf("this file is protected with a master password")
@@ -570,10 +330,6 @@ func mrUnmarshal(data []byte, v interface{}) error {
 // whole file this way when "full file encryption" was on.
 var mrBase64Only = regexp.MustCompile(`^[A-Za-z0-9+/=\s]+$`)
 
-func importMRemoteNG(userID int, data []byte, password string) (*importResult, error) {
-	return importMRemoteNGWith(newImporter(userID), data, password)
-}
-
 func importMRemoteNGWith(im *importer, data []byte, password string) (*importResult, error) {
 	text := strings.TrimSpace(strings.TrimPrefix(string(data), "\uFEFF"))
 	if text != "" && !strings.HasPrefix(text, "<") && mrBase64Only.MatchString(text) {
@@ -588,6 +344,9 @@ func importMRemoteNGWith(im *importer, data []byte, password string) (*importRes
 		}
 		data = []byte(plain)
 	}
+	if err := im.checkXML(data, "Node"); err != nil {
+		return nil, err
+	}
 	var root mrRoot
 	if err := mrUnmarshal(data, &root); err != nil {
 		return nil, fmt.Errorf("not a mRemoteNG connection file (confCons.xml): %v", err)
@@ -597,8 +356,8 @@ func importMRemoteNGWith(im *importer, data []byte, password string) (*importRes
 	}
 	ra := xmlAttrs(root.Attrs)
 	mc := mrCrypto{password: "mR3m", iterations: 1000, gcm: true}
-	if n, err := strconv.Atoi(ra.get("KdfIterations")); err == nil && n > 0 && n <= 10000000 {
-		mc.iterations = n
+	if n, err := strconv.Atoi(ra.get("KdfIterations")); err == nil && n > 0 {
+		mc.iterations = min(n, importMaxKDF+1) // mrDecrypt refuses more
 	}
 	// mRemoteNG itself decides by the file version: 2.6 and later use the AEAD settings of the
 	// root element, older files AES-CBC.
@@ -621,12 +380,19 @@ func importMRemoteNGWith(im *importer, data []byte, password string) (*importRes
 	}
 	// The "Protected" attribute tells whether the master password is right.
 	if p := ra.get("Protected"); p != "" {
-		if _, err := mc.decrypt(p); err != nil {
+		right := func(mc mrCrypto) bool {
+			text, err := im.mrDecrypt(mc, p)
+			// AES-CBC does not notice a wrong password, but these words do.
+			return err == nil && (mc.gcm || text == "ThisIsProtected" || text == "ThisIsNotProtected")
+		}
+		if !right(mc) && im.err == nil {
 			// A password typed for a file that is not protected: the default one still works.
 			dm := mc
 			dm.password = "mR3m"
-			if _, derr := dm.decrypt(p); password != "" && derr == nil {
+			if password != "" && right(dm) {
 				mc = dm
+			} else if im.err != nil {
+				return nil, im.err
 			} else if password == "" {
 				return nil, errNeedPassword
 			} else {
@@ -636,9 +402,15 @@ func importMRemoteNGWith(im *importer, data []byte, password string) (*importRes
 	}
 	nodes := root.Nodes
 	if strings.EqualFold(ra.get("FullFileEncryption"), "true") {
-		inner, err := mc.decrypt(root.Text)
+		inner, err := im.mrDecrypt(mc, root.Text)
+		if im.err != nil {
+			return nil, im.err
+		}
 		if err != nil {
 			return nil, fmt.Errorf("cannot decrypt the file: %v", err)
+		}
+		if err := im.checkXML([]byte("<x>"+inner+"</x>"), "Node"); err != nil {
+			return nil, err
 		}
 		var wrap struct {
 			Nodes []mrNode `xml:"Node"`
@@ -648,9 +420,12 @@ func importMRemoteNGWith(im *importer, data []byte, password string) (*importRes
 		}
 		nodes = wrap.Nodes
 	}
-	var walk func(list []mrNode, path []string, inherited map[string]string)
-	walk = func(list []mrNode, path []string, inherited map[string]string) {
+	var walk func(list []mrNode, folder string, inherited map[string]string)
+	walk = func(list []mrNode, folder string, inherited map[string]string) {
 		for _, n := range list {
+			if im.stopped() {
+				return
+			}
 			a := xmlAttrs(n.Attrs)
 			name := strings.TrimSpace(a.get("Name"))
 			// effective values with mRemoteNG inheritance from the parent container
@@ -662,13 +437,13 @@ func importMRemoteNGWith(im *importer, data []byte, password string) (*importRes
 				}
 			}
 			if strings.EqualFold(a.get("Type"), "Container") {
-				walk(n.Nodes, append(append([]string{}, path...), name), eff)
+				walk(n.Nodes, subfolder(folder, name), eff)
 				continue
 			}
-			im.mrConnection(mc, name, a, eff, strings.Join(path, " / "))
+			im.mrConnection(mc, name, a, eff, folder)
 		}
 	}
-	walk(nodes, nil, map[string]string{})
+	walk(nodes, "", map[string]string{})
 	if err := im.commit(); err != nil {
 		return nil, err
 	}
@@ -738,15 +513,9 @@ func (im *importer) mrConnection(mc mrCrypto, name string, a attrMap, eff map[st
 		im.skip(name, "no host name")
 		return
 	}
-	if port > 0 && !strings.Contains(strings.Trim(host, "[]"), ":") {
-		def := map[string]int{"SSH": 22, "HTTP": 80, "HTTPS": 443, "RDP": 3389, "VNC": 5900, "TELNET": 23}[c.Protocol]
-		if port != def {
-			host = net.JoinHostPort(host, strconv.Itoa(port))
-		}
-	}
-	c.Host = host
+	c.Host = hostWithPort(host, c.Protocol, port)
 	if pw := eff["Password"]; pw != "" {
-		plain, err := mc.decrypt(pw)
+		plain, err := im.mrDecrypt(mc, pw)
 		if err != nil {
 			im.note(name, "password not imported: "+err.Error())
 		} else {
@@ -760,210 +529,7 @@ func (im *importer) mrConnection(mc mrCrypto, name string, a attrMap, eff map[st
 	if ps := strings.TrimSpace(eff["PuttySession"]); (c.Protocol == "SSH" || c.Protocol == "TELNET") && ps != "" && !strings.EqualFold(ps, "Default Settings") {
 		item.puttyRef = truncateStr(ps, 200)
 	}
-	im.items = append(im.items, item)
-}
-
-// ── OpenSSH config ──
-
-type sshHostBlock struct {
-	patterns []string
-	opts     [][2]string
-}
-
-var proxyCmdJump = regexp.MustCompile(`^ssh\s+(?:.*\s)?-W\s+\S+\s+(\S+)\s*$|^ssh\s+(\S+)\s+(?:.*\s)?-W\s+\S+\s*$`)
-
-func importSSHConfig(userID int, text, folder string) (*importResult, error) {
-	return importSSHConfigWith(newImporter(userID), text, folder)
-}
-
-func importSSHConfigWith(im *importer, text, folder string) (*importResult, error) {
-	userID := im.userID
-	var blocks []*sshHostBlock
-	var cur *sshHostBlock
-	inMatch := false
-	sc := bufio.NewScanner(strings.NewReader(text))
-	sc.Buffer(make([]byte, 64*1024), 1<<20)
-	for sc.Scan() {
-		line := strings.TrimSpace(sc.Text())
-		if line == "" || strings.HasPrefix(line, "#") {
-			continue
-		}
-		key, val := splitSSHOption(line)
-		if key == "" {
-			continue
-		}
-		switch strings.ToLower(key) {
-		case "host":
-			cur = &sshHostBlock{patterns: strings.Fields(val)}
-			blocks = append(blocks, cur)
-			inMatch = false
-			continue
-		case "match":
-			inMatch = true
-			cur = nil
-			continue
-		}
-		if inMatch {
-			continue
-		}
-		if cur == nil { // options before the first Host apply to every host
-			cur = &sshHostBlock{patterns: []string{"*"}}
-			blocks = append(blocks, cur)
-		}
-		cur.opts = append(cur.opts, [2]string{strings.ToLower(key), val})
-	}
-	isPattern := func(p string) bool { return strings.ContainsAny(p, "*?!") }
-	// first value wins (OpenSSH semantics); wildcard blocks "*" provide defaults
-	lookup := func(alias string, b *sshHostBlock, key string) []string {
-		var vals []string
-		for i, bb := range append([]*sshHostBlock{b}, blocks...) {
-			if i > 0 && bb == b {
-				continue // own block was read first
-			}
-			if bb != b {
-				match := false
-				for _, p := range bb.patterns {
-					if ok, _ := filepath.Match(p, alias); ok && isPattern(p) {
-						match = true
-					}
-				}
-				if !match {
-					continue
-				}
-			}
-			for _, o := range bb.opts {
-				if o[0] == key {
-					vals = append(vals, o[1])
-				}
-			}
-			if len(vals) > 0 && key != "localforward" && key != "remoteforward" && key != "dynamicforward" {
-				return vals[:1]
-			}
-		}
-		return vals
-	}
-	if folder = strings.TrimSpace(folder); folder == "" {
-		folder = "SSH config"
-	}
-	known := map[string]bool{}
-	for _, b := range blocks {
-		for _, p := range b.patterns {
-			if !isPattern(p) {
-				known[strings.ToLower(p)] = true
-			}
-		}
-	}
-	implicit := map[string]bool{}
-	addImplicit := func(spec string) string { // "user@host:port" used in ProxyJump without a Host block
-		if known[strings.ToLower(spec)] || implicit[strings.ToLower(spec)] {
-			return spec
-		}
-		implicit[strings.ToLower(spec)] = true
-		user, hostport := "", spec
-		if i := strings.LastIndex(spec, "@"); i >= 0 {
-			user, hostport = spec[:i], spec[i+1:]
-		}
-		c := Connection{Name: spec, Protocol: "SSH", Host: hostport, Username: user, AuthMethod: "PASSWORD", UserID: userID}
-		im.items = append(im.items, &importItem{c: c, folder: folder})
-		im.note(spec, "created for a ProxyJump — set its password or key")
-		return spec
-	}
-	allowKeys := serverKeysAllowed(userID)
-	for _, b := range blocks {
-		alias := ""
-		for _, p := range b.patterns {
-			if !isPattern(p) {
-				alias = p
-				break
-			}
-		}
-		if alias == "" {
-			continue // only wildcard patterns: defaults, not a connection
-		}
-		get := func(k string) string {
-			if v := lookup(alias, b, k); len(v) > 0 {
-				return strings.Trim(v[0], `"`)
-			}
-			return ""
-		}
-		host := get("hostname")
-		if host == "" {
-			host = alias
-		}
-		host = strings.ReplaceAll(host, "%h", alias)
-		if port := get("port"); port != "" && port != "22" {
-			host = net.JoinHostPort(strings.Trim(host, "[]"), port)
-		}
-		c := Connection{Name: alias, Protocol: "SSH", Host: host, Username: get("user"), AuthMethod: "PASSWORD", UserID: userID}
-		if id := get("identityfile"); id != "" && !strings.EqualFold(id, "none") {
-			if allowKeys {
-				c.AuthMethod, c.KeyPath = "KEY_FILE", expandHome(id)
-			} else {
-				im.note(alias, "IdentityFile "+id+" not used (key files on the WRM server are for administrators) — add the key or a password")
-			}
-		}
-		item := &importItem{c: c, folder: folder}
-		if pj := get("proxyjump"); pj != "" && !strings.EqualFold(pj, "none") {
-			hops := strings.Split(pj, ",")
-			for i := range hops {
-				hops[i] = strings.TrimSpace(hops[i])
-			}
-			item.jumpName = addImplicit(hops[len(hops)-1])
-			if len(hops) > 1 {
-				im.note(alias, "ProxyJump chain "+pj+": the hops are linked if they are separate Host entries; check the jump host of each")
-			}
-		} else if pc := get("proxycommand"); pc != "" && !strings.EqualFold(pc, "none") {
-			if m := proxyCmdJump.FindStringSubmatch(pc); m != nil {
-				j := m[1]
-				if j == "" {
-					j = m[2]
-				}
-				item.jumpName = addImplicit(j)
-			} else {
-				im.note(alias, "ProxyCommand not imported: "+pc)
-			}
-		}
-		for _, v := range lookup(alias, b, "localforward") {
-			if d, ok := parseForward("local", v); ok {
-				item.tunnels = append(item.tunnels, d)
-			} else {
-				im.note(alias, "LocalForward not understood: "+v)
-			}
-		}
-		for _, v := range lookup(alias, b, "remoteforward") {
-			if d, ok := parseForward("remote", v); ok {
-				item.tunnels = append(item.tunnels, d)
-			} else {
-				im.note(alias, "RemoteForward not understood: "+v)
-			}
-		}
-		for _, v := range lookup(alias, b, "dynamicforward") {
-			if d, ok := parseForward("dynamic", v); ok {
-				item.tunnels = append(item.tunnels, d)
-			} else {
-				im.note(alias, "DynamicForward not understood: "+v)
-			}
-		}
-		im.items = append(im.items, item)
-	}
-	if len(im.items) == 0 {
-		return nil, fmt.Errorf("no Host entries found")
-	}
-	if err := im.commit(); err != nil {
-		return nil, err
-	}
-	return &im.res, nil
-}
-
-func splitSSHOption(line string) (string, string) {
-	i := strings.IndexAny(line, " \t=")
-	if i < 0 {
-		return line, ""
-	}
-	key := line[:i]
-	val := strings.TrimLeft(line[i:], " \t")
-	val = strings.TrimSpace(strings.TrimPrefix(val, "="))
-	return key, val
+	im.push(item)
 }
 
 func expandHome(p string) string {
@@ -1023,6 +589,48 @@ func parseForward(kind, v string) (tunnelDef, bool) {
 
 // ── API ──
 
+type importRequest struct {
+	XML      string `json:"xml"`
+	Text     string `json:"text"`
+	Password string `json:"password"`
+	Folder   string `json:"folder"`
+	Data     string `json:"data"`    // PuTTY and auto: the file, base64 (UTF-16 or UTF-8)
+	Name     string `json:"name"`    // auto: the file name (helps to detect the format)
+	Format   string `json:"format"`  // auto: force a format instead of detecting it
+	Preview  bool   `json:"preview"` // auto: dry run, nothing is written
+}
+
+// run reads the file and stores what is in it. Its turn ends here, not when a slow browser has
+// the answer.
+func (in *importRequest) run(im *importer, source string) (*importResult, error) {
+	done, err := importSlot(im.ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer done()
+	switch source {
+	case "mremoteng":
+		return importMRemoteNGWith(im, []byte(in.XML), in.Password)
+	case "sshconfig":
+		return importSSHConfigWith(im, in.Text, in.Folder)
+	case "putty":
+		raw, err := base64.StdEncoding.DecodeString(in.Data)
+		if err != nil || in.Data == "" {
+			raw = []byte(in.Text)
+		}
+		return importPuTTYWith(im, raw, in.Folder)
+	}
+	raw, err := base64.StdEncoding.DecodeString(in.Data)
+	if err != nil {
+		return nil, errors.New("data must be the file in base64")
+	}
+	if in.Format = strings.TrimSpace(in.Format); in.Format == "" {
+		in.Format = detectImportFormat(in.Name, importText(raw))
+	}
+	im.dry, im.base = in.Preview, truncateStr(strings.TrimSpace(in.Folder), 200)
+	return importAuto(im, in.Format, raw, in.Password, in.Name)
+}
+
 // POST /api/config/import/mremoteng   {"xml": "...", "password": "optional master password"}
 // POST /api/config/import/sshconfig   {"text": "...", "folder": "optional folder name"}
 // POST /api/config/import/putty       {"data": "base64 of the .reg file", "folder": "optional folder name"}
@@ -1040,16 +648,11 @@ func apiImportExternalHandler(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, "Method not allowed", 405)
 		return
 	}
-	var in struct {
-		XML      string `json:"xml"`
-		Text     string `json:"text"`
-		Password string `json:"password"`
-		Folder   string `json:"folder"`
-		Data     string `json:"data"`    // PuTTY and auto: the file, base64 (UTF-16 or UTF-8)
-		Name     string `json:"name"`    // auto: the file name (helps to detect the format)
-		Format   string `json:"format"`  // auto: force a format instead of detecting it
-		Preview  bool   `json:"preview"` // auto: dry run, nothing is written
+	if !slices.Contains([]string{"auto", "mremoteng", "sshconfig", "putty"}, source) {
+		jsonError(w, "Not found", 404)
+		return
 	}
+	var in importRequest
 	if !decodeImportJSON(w, r, &in) {
 		return
 	}
@@ -1057,64 +660,33 @@ func apiImportExternalHandler(w http.ResponseWriter, r *http.Request) {
 		importTooLarge(w, n)
 		return
 	}
-	var res *importResult
-	var err error
 	session, serr := lookupSession(r)
-	confirmed := serr == nil && stepUpFresh(session.ID)
-	switch source {
-	case "auto":
-		raw, derr := base64.StdEncoding.DecodeString(in.Data)
-		if derr != nil {
-			jsonError(w, "data must be the file in base64", 400)
-			return
+	im := newImporter(userID)
+	im.ctx, im.confirmed = r.Context(), serr == nil && stepUpFresh(session.ID)
+	res, err := in.run(im, source)
+	if err == errNeedPassword {
+		out := map[string]interface{}{"error": err.Error(), "need_password": true}
+		if source == "auto" {
+			out["format"] = in.Format
 		}
-		format := strings.TrimSpace(in.Format)
-		if format == "" {
-			format = detectImportFormat(in.Name, importText(raw))
-		}
-		im := newImporter(userID)
-		im.dry = in.Preview
-		im.base, im.confirmed = truncateStr(strings.TrimSpace(in.Folder), 200), confirmed
-		res, err = importAuto(im, format, raw, in.Password, in.Name)
-		if err == errNeedPassword {
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(400)
-			json.NewEncoder(w).Encode(map[string]interface{}{"error": err.Error(), "need_password": true, "format": format})
-			return
-		}
-		if err == nil && in.Preview {
-			jsonOK(w, res)
-			return
-		}
-		source = "auto:" + format
-	case "mremoteng":
-		res, err = importMRemoteNG(userID, []byte(in.XML), in.Password)
-		if err == errNeedPassword {
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(400)
-			json.NewEncoder(w).Encode(map[string]interface{}{"error": err.Error(), "need_password": true})
-			return
-		}
-	case "sshconfig":
-		res, err = importSSHConfig(userID, in.Text, in.Folder)
-	case "putty":
-		raw, derr := base64.StdEncoding.DecodeString(in.Data)
-		if derr != nil {
-			raw = []byte(in.Text)
-		}
-		im := newImporter(userID)
-		im.confirmed = confirmed
-		res, err = importPuTTYWith(im, raw, in.Folder)
-	default:
-		jsonError(w, "Not found", 404)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(400)
+		json.NewEncoder(w).Encode(out)
 		return
 	}
 	if err == errSavedSecretMove && !confirmSavedSecretMove(w, r) {
 		return
 	}
 	if err != nil {
-		jsonError(w, err.Error(), 400)
+		importFailed(w, err, 400)
 		return
+	}
+	if im.dry {
+		jsonOK(w, res)
+		return
+	}
+	if source == "auto" {
+		source = "auto:" + in.Format
 	}
 	auditLog(r, userID, "config.imported", source, map[string]interface{}{"connections": res.Imported, "folders": res.Folders,
 		"tunnels": res.Tunnels, "jump_hosts": res.Jumps, "proxies": res.Proxies, "proxy_links": res.Linked, "skipped": len(res.Skipped)})

@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -130,6 +132,28 @@ func aiAddonPreview(baseDir string, files map[string]string, replace bool) strin
 	return out
 }
 
+// aiAddonSheet is what an addon may do once it is enabled, the same list that the Addons page shows.
+func aiAddonSheet(rec addonRecord) string {
+	var sb strings.Builder
+	line := func(s string) string { return strings.Join(strings.Fields(s), " ") } // the addon wrote it
+	fmt.Fprintf(&sb, "%s, version %s", line(firstNonEmpty(rec.Name, rec.ID)), line(rec.Version))
+	if rec.Source != "" {
+		sb.WriteString(", from " + line(rec.Source))
+	}
+	sb.WriteString("\nWhen enabled it may use:\n")
+	for _, p := range rec.Permissions {
+		sb.WriteString("- " + line(addonPermissionText(p)))
+		if slices.Contains(rec.Added, p) {
+			sb.WriteString(" (new since it was last approved)")
+		}
+		sb.WriteString("\n")
+	}
+	if len(rec.Permissions) == 0 {
+		sb.WriteString("- nothing outside its own files\n")
+	}
+	return sb.String()
+}
+
 func (s *aiSession) planHostTool(name string, in aiToolInput) (*aiPlanned, error) {
 	host := in
 	read := &aiPlanned{Act: aiAction{Tool: name, Kind: "read"}, Host: &host}
@@ -248,8 +272,20 @@ func (s *aiSession) planHostTool(name string, in aiToolInput) (*aiPlanned, error
 		write.Path = "addon:" + id
 		write.Act.Command = name + " " + id
 		write.Display = strings.Replace(name, "addon_", "", 1) + " addon " + id
-		if name == "addon_delete" {
+		switch name {
+		case "addon_delete":
 			write.Display += " (its files are deleted)"
+		case "addon_enable":
+			rec, ok, err := loadAddonRef(addonRef{ID: id})
+			if err != nil {
+				return nil, errors.New(databaseDownText(err))
+			}
+			if !ok {
+				return nil, fmt.Errorf("addon %s is not installed", id)
+			}
+			host.AddonChecksum = rec.Checksum
+			write.Display += " " + rec.Version
+			write.Diff = aiAddonSheet(rec)
 		}
 		return write, nil
 	case "addon_run":
@@ -377,9 +413,12 @@ func (s *aiSession) runHostTool(ctx context.Context, name string, in aiToolInput
 		if err != nil {
 			return "", 2, err
 		}
-		rec, status, err := addonSetEnabledCore(s.UserID, id, name == "addon_enable")
+		rec, status, err := addonSetEnabledRef(s.UserID, addonRef{ID: id}, name == "addon_enable", in.AddonChecksum)
 		if err != nil {
 			return "", status, err
+		}
+		if name == "addon_enable" && rec.HTTPWaiting {
+			return fmt.Sprintf("Addon %s is enabled (version %s). Its web access waits until an administrator approves it in Settings → Addons.", rec.ID, rec.Version), 0, nil
 		}
 		return fmt.Sprintf("Addon %s is %s (version %s).", rec.ID, map[bool]string{true: "enabled", false: "disabled"}[name == "addon_enable"], rec.Version), 0, nil
 	case "addon_delete":

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"sort"
 	"strings"
 	"sync"
@@ -241,13 +242,20 @@ func opencodeKey(p aiProvider) string {
 	return opencodePublicKey
 }
 
+// opencodeOwn: the catalog comes from another site, which must not choose who gets the key.
+// It is a variable so tests can use a fake server.
+var opencodeOwn = func(base string) bool {
+	u, err := url.Parse(base)
+	return err == nil && u.Scheme == "https" && u.Host == "opencode.ai" && u.User == nil
+}
+
 // opencodeEndpoint returns the base URL for a model: the provider's override, else the
 // model's own endpoint from the catalog, else Zen's default.
 func opencodeEndpoint(p aiProvider, m opencodeModel) string {
 	if p.BaseURL != "" {
 		return p.BaseURL
 	}
-	if m.Base != "" {
+	if m.Base != "" && opencodeOwn(m.Base) {
 		return m.Base
 	}
 	return opencodeDefaultBase

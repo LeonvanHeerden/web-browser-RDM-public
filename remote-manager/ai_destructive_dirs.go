@@ -573,6 +573,11 @@ func aiBlockInDirs(d *shDirs, words []string, redirs []shRedir, check func([]str
 func aiBlockInDirsAt(d *shDirs, words []string, redirs []shRedir, at int, check func([]string, []shRedir) *aiBlock) *aiBlock {
 	var ask *aiBlock
 	d = d.of(words, at)
+	if at >= 0 {
+		if name, _ := cmdName(words[at]); name == "find" { // find -delete means find . -delete
+			words = findSpelledOut(words, at)
+		}
+	}
 	for i, dir := range d.dirs {
 		if dir == "~" {
 			continue

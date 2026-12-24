@@ -724,11 +724,18 @@ func winrmRunPS(ctx context.Context, t winrmTarget, script string, timeout time.
 	if shell.ShellID == "" {
 		return "", -1, fmt.Errorf("WinRM did not open a shell")
 	}
+	commandID := ""
 	defer func() {
-		// close the remote shell even after a cancellation
 		if ctx.Err() == nil {
-			call("http://schemas.xmlsoap.org/ws/2004/09/transfer/Delete", shell.ShellID, "", "", 10*time.Second)
+			call(winrmActionDelete, shell.ShellID, "", "", 10*time.Second)
+			return
 		}
+		// Stopped, or too late: the connection is closed by now, and the server would go on with
+		// the command. Another connection ends it.
+		go func() {
+			defer recoverGo("end a stopped WinRM command")
+			winrmEnd(t, shell.ShellID, commandID)
+		}()
 	}()
 	args := "-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand " + psEncode(psBootstrap)
 	cmd, err := call(winrmActionBase+"Command", shell.ShellID,
@@ -740,6 +747,7 @@ func winrmRunPS(ctx context.Context, t winrmTarget, script string, timeout time.
 	if cmd.CommandID == "" {
 		return "", -1, fmt.Errorf("WinRM did not start the command")
 	}
+	commandID = cmd.CommandID
 	// the wrapped script on standard input, in lines of base64, the last one closing stdin
 	payload := base64.StdEncoding.EncodeToString([]byte(psWrap(script)))
 	for len(payload) > 0 {
@@ -782,6 +790,37 @@ func winrmRunPS(ctx context.Context, t winrmTarget, script string, timeout time.
 			}
 			return strings.ReplaceAll(text, "\r\n", "\n"), r.ExitCode, nil
 		}
+	}
+}
+
+const winrmActionDelete = "http://schemas.xmlsoap.org/ws/2004/09/transfer/Delete"
+
+// winrmEnd terminates a command and closes its shell, over a connection of its own.
+func winrmEnd(t winrmTarget, shellID, commandID string) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	c, err := winrmOpen(ctx, t)
+	if err != nil {
+		logLine("WinRM %s: a stopped command may still run: %v", logSafe(t.Host), err)
+		return
+	}
+	defer c.Close()
+	stop := context.AfterFunc(ctx, func() { c.conn.Close() })
+	defer stop()
+	send := func(action, body string) error {
+		data, err := c.post(winrmEnvelope(t, action, shellID, "", body), 10*time.Second)
+		if err == nil {
+			_, err = winrmParse(data)
+		}
+		return err
+	}
+	if commandID != "" {
+		if err := send(winrmActionBase+"Signal", `<rsp:Signal CommandId="`+xmlEscape(commandID)+`"><rsp:Code>http://schemas.microsoft.com/wbem/wsman/1/windows/shell/signal/terminate</rsp:Code></rsp:Signal>`); err != nil {
+			logLine("WinRM %s: stop a command: %v", logSafe(t.Host), err)
+		}
+	}
+	if err := send(winrmActionDelete, ""); err != nil { // it ends what still runs in the shell
+		logLine("WinRM %s: a stopped command may still run: %v", logSafe(t.Host), err)
 	}
 }
 

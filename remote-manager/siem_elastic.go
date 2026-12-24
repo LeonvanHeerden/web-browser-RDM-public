@@ -27,13 +27,19 @@ type siemDocAnswer struct {
 }
 
 // siemRefused: the server took the request, but not these documents (their place in the request).
-type siemRefused struct{ docs map[int]siemDocAnswer }
+// siemSendSyslog uses it for a message at which the server ends the connection.
+type siemRefused struct {
+	docs  map[int]siemDocAnswer
+	by    string // the text for the administrator, "" for Elasticsearch
+	alive bool   // the server was just seen to work, so only the entry can be the reason
+}
 
 func (e *siemRefused) Error() string {
+	msg := nonEmpty(e.by, "Elasticsearch refused some documents (check the index and its mapping)")
 	for _, a := range e.docs {
-		return "Elasticsearch refused some documents (check the index and its mapping): " + a.Reason
+		return msg + ": " + a.Reason
 	}
-	return "Elasticsearch refused some documents (check the index and its mapping)"
+	return msg
 }
 
 // siemElasticAnswer reads the answer to a _bulk request.
@@ -129,8 +135,8 @@ func (p *siemParts) settle(sent []siemRow, answer *siemRefused) ([]siemRow, erro
 	for _, r := range sent {
 		fresh = fresh || p.tries[r.ID] == 0
 	}
-	broken := fresh && len(answer.docs) >= len(sent)
-	p.works = p.works && !broken
+	broken := fresh && len(answer.docs) >= len(sent) && !answer.alive
+	p.works = (p.works || answer.alive) && !broken
 	for i, r := range sent {
 		a, bad := answer.docs[i]
 		if !bad {
@@ -151,6 +157,9 @@ func (p *siemParts) settle(sent []siemRow, answer *siemRefused) ([]siemRow, erro
 		return hopeless, nil
 	}
 	first := append(waits, hopeless...)[0]
+	if answer.by != "" {
+		return nil, fmt.Errorf("%s; audit entry %d: %s", answer.by, first.ID, p.why[first.ID])
+	}
 	return nil, fmt.Errorf("Elasticsearch refused %d of %d documents (check the index and its mapping); audit entry %d: %s",
 		len(waits)+len(hopeless), len(sent), first.ID, p.why[first.ID])
 }

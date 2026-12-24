@@ -18,7 +18,7 @@ permissions:
 
 env:
   # Version for branch builds. Tag builds use the tag name (e.g. v10.10.0) as version and in file names.
-  APP_VERSION: v14.63.1
+  APP_VERSION: v14.63.2
   GH_TOKEN: ${{ github.token }}
 
 jobs:
@@ -74,7 +74,9 @@ jobs:
           python3 tools/test-medium-wrapper.py
           node tools/check-ui.js
           node tools/check-links.js
-          node --test tools/test-git-simple.js tools/test-ai-events.js tools/test-ai-rail.js tools/test-activity-center.js tools/test-home.js tools/test-simple-mode.js tools/test-git-confidence.js tools/test-addon-health.js tools/test-bitwarden-runtime.js tools/test-conn-diag.js tools/test-admin-diag.js tools/test-nodes.js tools/test-palette-windows.js tools/test-appimage.js tools/test-workspace-context.js tools/test-git-client.js tools/test-monitoring.js tools/test-addon-bridge.js tools/test-addon-host-bridge.js tools/test-mcp-server-select.js tools/test-ui-actions.js tools/test-mcpb-restart.js tools/test-clipboard.js tools/test-serial.js tools/test-wiki.js tools/test-help-lists.js
+          # every test that needs no running WRM; the others run in the job below
+          mapfile -t tests < <(grep -L 'WRM_URL' tools/test-*.js)
+          node --test "${tests[@]}"
 
   # The UI against a running WRM in a real browser. The checks above read the source and cannot
   # see a screen that opens empty.

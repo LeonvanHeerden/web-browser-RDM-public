@@ -14,8 +14,9 @@ if [ -z "$url" ] || [ -z "$token" ]; then
 fi
 
 case "$url" in
+  *@*) printf 'refusing an address with a user name in it: %s\n' "$url" >&2; exit 2 ;;
   https://*) ;;
-  http://127.0.0.1*|http://localhost*) printf 'local HTTP: using the token header (OAuth sign-in needs HTTPS)\n' ;;
+  http://127.0.0.1|http://127.0.0.1[:/]*|http://localhost|http://localhost[:/]*) printf 'local HTTP: using the token header (OAuth sign-in needs HTTPS)\n' ;;
   *) printf 'refusing a non-HTTPS address: %s\n' "$url" >&2; exit 2 ;;
 esac
 

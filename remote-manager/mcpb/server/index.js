@@ -66,6 +66,7 @@ let lastError = '';
 // again; an unreachable or busy WRM keeps the saved, still valid access.
 let authFailed = false;
 let savedExpiry = '';
+let refusedSetting = ''; // the token of the extension's settings, once WRM has refused it
 
 function readConfigFile() {
   try { return JSON.parse(fs.readFileSync(CONFIG_FILE, 'utf8')) || {}; } catch (e) { return {}; }
@@ -98,13 +99,24 @@ function useConnection(u, t, caFile, from) {
 
 function loadConnection() {
   const envURL = clean(process.env.WRM_MCP_URL), envToken = clean(process.env.WRM_MCP_TOKEN);
-  if (envURL && envToken) return useConnection(envURL, envToken, clean(process.env.WRM_MCP_CA_FILE), 'settings');
+  if (envURL && envToken && envToken !== refusedSetting) return useConnection(envURL, envToken, clean(process.env.WRM_MCP_CA_FILE), 'settings');
   const f = readConfigFile();
-  if (f.url && f.token) {
+  if (f.url && f.token && !(envURL && envToken && mcpURL(f.url) !== mcpURL(envURL))) {
     savedExpiry = String(f.expires_at || '');
     return useConnection(f.url, f.token, clean(process.env.WRM_MCP_CA_FILE) || clean(f.ca_file), 'file');
   }
   return false;
+}
+
+// otherToken looks for another token after WRM has refused the present one: a sign-in in another
+// AI app renews the connection file for all of them, and one made here replaces the token of the
+// extension's settings.
+function otherToken() {
+  const before = url + '\n' + token;
+  if (source === 'settings') refusedSetting = token;
+  loadConnection();
+  authFailed = before === url + '\n' + token;
+  return !authFailed;
 }
 
 function saveConnection(u, t, expiresIn, caFile) {
@@ -232,12 +244,23 @@ function noticeApproval(text) {
 
 // copyEvents writes the data of every server-sent event to stdout as it arrives (an
 // approval question must reach the app while the tool call still waits).
-function copyEvents(res, transform) {
+// It returns whether the answer to the request id was among them: WRM may stop in the middle.
+function copyEvents(res, transform, id) {
   return new Promise(resolve => {
     res.setEncoding('utf8');
     let buf = '';
     let data = [];
-    const flush = () => { if (data.length) { const text = data.join('\n'); noticeApproval(text); write(transform(text)); data = []; } };
+    let answered = false;
+    const flush = () => {
+      if (!data.length) return;
+      const text = data.join('\n');
+      data = [];
+      let m;
+      try { m = JSON.parse(text); } catch (e) { log('left out a part of a message from WRM'); return; }
+      if (m && m.id === id && m.method === undefined) answered = true;
+      noticeApproval(text);
+      write(transform(text));
+    };
     const line = l => {
       if (l.endsWith('\r')) l = l.slice(0, -1);
       if (l === '') flush();
@@ -248,7 +271,7 @@ function copyEvents(res, transform) {
       let i;
       while ((i = buf.indexOf('\n')) >= 0) { line(buf.slice(0, i)); buf = buf.slice(i + 1); }
     });
-    const end = () => { if (buf) line(buf); flush(); resolve(); };
+    const end = () => { if (buf) line(buf); flush(); resolve(answered); };
     res.on('end', end);
     res.on('error', end);
   });
@@ -341,6 +364,7 @@ function savedTools() {
 // ─── sign-in (OAuth 2.1, PKCE, loopback redirect) ────
 
 let login = null; // {base, link, done: Promise}
+let unheard = null; // {base, error}: a sign-in that failed after wrm_connect had stopped waiting
 
 function b64url(buf) { return buf.toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''); }
 
@@ -361,18 +385,47 @@ function page(res, code, title, text) {
     esc(title) + '</h2><p>' + esc(text) + '</p></body>');
 }
 
-async function startLogin(base, onToken) {
+// signInAddresses asks WRM where its sign-in is. The answer names addresses that this computer
+// opens or sends something to, so it only counts for the address it came from. A WRM with a
+// public address (setting ai_mcp_public_url) may name that one, when the same is said there.
+async function signInAddresses(base, last) {
   const meta = await plainRequest('GET', base + '/.well-known/oauth-authorization-server');
-  if (meta.status !== 200 || !meta.json || !meta.json.authorization_endpoint || !meta.json.token_endpoint || !meta.json.registration_endpoint) {
+  const m = meta.json || {};
+  if (meta.status !== 200 || !m.authorization_endpoint || !m.token_endpoint || !m.registration_endpoint) {
     throw new Error(meta.status === 404 ? 'WRM at ' + base + ' does not offer sign-in for AI apps: an administrator must turn on AI connections (MCP) with OAuth sign-in in WRM → Settings → AI connections'
       : 'no WRM sign-in found at ' + base + ' (HTTP ' + meta.status + '); check the address');
   }
+  const wrong = new Error('the sign-in that ' + base + ' names is not one of WRM; check the address');
+  const at = (address, end) => {
+    let u;
+    try { u = new URL(String(address)); } catch (e) { throw wrong; }
+    if (!/^https?:$/.test(u.protocol) || u.username || u.password || u.search || u.hash || !u.pathname.endsWith(end)) throw wrong;
+    return u.href.slice(0, -end.length);
+  };
+  const home = at(m.authorization_endpoint, '/oauth/authorize');
+  if (at(m.token_endpoint, '/oauth/token') !== home || at(m.registration_endpoint, '/oauth/register') !== home) throw wrong;
+  const asked = new URL(base).href.replace(/\/$/, '');
+  // behind an HTTPS proxy that WRM does not know it names its own address with http
+  if (home !== asked && home.replace(/^http:/, 'https:') !== asked) {
+    if (last || asked.startsWith('https:') && !home.startsWith('https:')) throw wrong;
+    return signInAddresses(home, true);
+  }
+  return {authorize: asked + '/oauth/authorize', token: asked + '/oauth/token', register: asked + '/oauth/register'};
+}
+
+async function startLogin(base, onToken) {
+  ca = undefined;
+  const caFile = clean(process.env.WRM_MCP_CA_FILE) || clean(readConfigFile().ca_file);
+  if (caFile) {
+    try { ca = fs.readFileSync(caFile); } catch (e) { throw new Error('cannot read the CA file: ' + e.message); }
+  }
+  const signIn = await signInAddresses(base);
   const server = http.createServer();
   await new Promise((resolve, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', resolve); });
   const redirect = 'http://127.0.0.1:' + server.address().port + '/callback';
   let reg;
   try {
-    reg = await plainRequest('POST', meta.json.registration_endpoint, JSON.stringify({
+    reg = await plainRequest('POST', signIn.register, JSON.stringify({
       client_name: 'WRM PRO plugin (' + (os.hostname() || 'this computer').slice(0, 60) + ')', redirect_uris: [redirect],
       grant_types: ['authorization_code'], response_types: ['code'], token_endpoint_auth_method: 'none'}), 'application/json');
   } catch (e) { server.close(); throw e; }
@@ -384,15 +437,18 @@ async function startLogin(base, onToken) {
   const state = b64url(crypto.randomBytes(16));
   const q = new URLSearchParams({response_type: 'code', client_id: reg.json.client_id, redirect_uri: redirect,
     code_challenge: b64url(crypto.createHash('sha256').update(verifier).digest()), code_challenge_method: 'S256', state});
-  const link = meta.json.authorization_endpoint + '?' + q.toString();
+  const link = signIn.authorize + '?' + q.toString();
   let finish;
   const done = new Promise(resolve => { finish = resolve; });
   const timer = setTimeout(() => { server.close(); finish({ok: false, error: 'the sign-in was not finished within 15 minutes'}); }, LOGIN_TTL_MS);
   timer.unref();
+  let used = false;
   server.on('request', async (req, res) => {
     const u = new URL(req.url, redirect);
     if (u.pathname !== '/callback') { page(res, 404, 'Not found', ''); return; }
     if (u.searchParams.get('state') !== state) { page(res, 400, 'Wrong sign-in', 'This answer does not belong to the sign-in this computer started.'); return; }
+    if (used) { page(res, 200, 'Already used', 'This sign-in is finished. You can close this tab and go back to the chat.'); return; }
+    used = true; // WRM takes the access back when a code comes twice
     clearTimeout(timer);
     server.close();
     if (u.searchParams.get('error')) {
@@ -402,7 +458,7 @@ async function startLogin(base, onToken) {
       return;
     }
     try {
-      const tok = await plainRequest('POST', meta.json.token_endpoint, new URLSearchParams({grant_type: 'authorization_code',
+      const tok = await plainRequest('POST', signIn.token, new URLSearchParams({grant_type: 'authorization_code',
         code: u.searchParams.get('code') || '', redirect_uri: redirect, client_id: reg.json.client_id, code_verifier: verifier}).toString(),
       'application/x-www-form-urlencoded');
       if (tok.status !== 200 || !tok.json || !tok.json.access_token) throw new Error((tok.json && (tok.json.error_description || tok.json.error)) || 'HTTP ' + tok.status);
@@ -435,6 +491,12 @@ async function connectTool(id, args) {
     write(toolText(id, keptAccess() + ' Call wrm_connect with force: true only if the user asks to sign in again.', true));
     return;
   }
+  if (unheard && unheard.base === base && !(args && args.force)) {
+    write(toolText(id, 'Not connected: ' + unheard.error + '. Ask the user before you call wrm_connect again; it then opens a new sign-in.', true));
+    unheard = null;
+    return;
+  }
+  unheard = null;
   try {
     if (!login || login.base !== base) {
       login = await startLogin(base, async (u, t, expiresIn) => { saveConnection(u, t, expiresIn); await switchTo(u, t); });
@@ -445,14 +507,19 @@ async function connectTool(id, args) {
     return;
   }
   const current = login;
+  let waiting = true;
+  current.done.then(r => { // also when nobody waits any more
+    if (login === current) login = null;
+    if (!waiting && !r.ok) unheard = {base, error: r.error};
+  });
   openBrowser(current.link);
   const r = await Promise.race([current.done, new Promise(resolve => setTimeout(() => resolve(null), CONNECT_WAIT_MS))]);
+  waiting = false;
   if (!r) {
     write(toolText(id, 'WRM sign-in is open in the browser. Ask the user to sign in to WRM there and approve the access. If no browser window opened, give the user this link: ' +
       current.link + ' — when they have approved, the WRM tools appear here by themselves; call wrm_connect again to check.'));
     return;
   }
-  if (login === current) login = null;
   if (!r.ok) { write(toolText(id, 'Not connected: ' + r.error + '.', true)); return; }
   write(toolText(id, 'Connected to WRM PRO at ' + base + '. The WRM tools are available now: start with list_connections, then open_session. The connection is saved on this computer for the next sessions.'));
 }
@@ -584,7 +651,11 @@ async function initialize(raw, msg) {
   await closeWRM();
   protocolVersion = '';
   try {
-    const m = await openWRMRetry(msg);
+    let m;
+    try { m = await openWRMRetry(msg); } catch (e) {
+      if (!authFailed || !otherToken()) throw e;
+      m = await openWRMRetry(msg);
+    }
     if (m.result.capabilities) m.result.capabilities.tools = Object.assign({}, m.result.capabilities.tools, {listChanged: true});
     mode = 'proxy';
     write(m);
@@ -604,7 +675,8 @@ async function forward(raw, msg) {
   const isRequest = msg.id !== undefined && msg.id !== null && typeof msg.method === 'string';
   const fail = text => { log(text); if (isRequest) write(rpcError(msg.id, text)); };
   const transform = msg.method === 'tools/list' ? s => withConnectTool(s, msg.id) : s => s;
-  let res, ct, body;
+  const cut = 'The connection to WRM ended before its answer was complete, so it is not known whether the call was carried out. Check the result before you repeat it. The saved sign-in is still valid: do not call wrm_connect.';
+  let res, ct, body, renewed = false;
   // WRM forgets an MCP session when it restarts or after a long idle time. Several calls that
   // run at once then all get "session not found": the first starts one new session, the
   // others reuse it (only a call that failed on the current session starts another one).
@@ -614,8 +686,13 @@ async function forward(raw, msg) {
     try { res = await request('POST', raw); } catch (e) { fail('WRM is not reachable at ' + url + ': ' + e.message + '. The saved sign-in is still valid: do not call wrm_connect, try again in a moment.'); return; }
     ct = String(res.headers['content-type'] || '');
     if (res.statusCode === 202) { res.resume(); return; }
-    if (ct.startsWith('text/event-stream')) { await copyEvents(res, transform); return; }
-    body = await readAll(res, ct.startsWith('application/json') ? MAX_BODY : 4096);
+    if (ct.startsWith('text/event-stream')) { if (!(await copyEvents(res, transform, msg.id)) && isRequest) fail(cut); return; }
+    try { body = await readAll(res, ct.startsWith('application/json') ? MAX_BODY : 4096); } catch (e) { fail(cut); return; }
+    if (res.statusCode === 401 && !renewed && otherToken()) {
+      renewed = true;
+      try { await reinitializeWRM(); } catch (e) { fail(e.message); return; }
+      continue;
+    }
     if (!expiredWRMSession(res.statusCode, body)) break;
     if (attempt >= 2) { fail('WRM keeps losing the MCP session (' + url + '). The saved sign-in is still valid: do NOT call wrm_connect; try the call again in a moment.'); return; }
     try {
@@ -629,6 +706,7 @@ async function forward(raw, msg) {
     }
   }
   if (res.statusCode !== 200 || !ct.startsWith('application/json')) { fail(httpFailure(res.statusCode, body)); return; }
+  try { JSON.parse(body); } catch (e) { fail(cut); return; }
   write(transform(body));
 }
 

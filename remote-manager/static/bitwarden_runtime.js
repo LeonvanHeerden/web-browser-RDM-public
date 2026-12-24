@@ -11,6 +11,8 @@
       bw_rt_consent_body: 'WRM can download the official Node.js runtime and Bitwarden CLI once onto this WRM server (several tens of MB, typically 1–3 minutes), verify the archive, and keep them privately in the WRM data folder. Nothing is downloaded or installed until you click the button below. No terminal or SSH is needed.',
       bw_rt_note: 'One-time automatic download of the official Node.js runtime and Bitwarden CLI on this WRM server; no terminal or manual installation is needed.',
       bw_rt_start: 'Prepare runtime',
+      bw_rt_outdated: 'The Bitwarden runtime on this server was prepared by an earlier version of WRM (Bitwarden CLI {v}). It goes on working. This version of WRM brings newer, checked packages.',
+      bw_rt_again: 'Prepare again',
       bw_rt_preparing: 'Preparing the Bitwarden runtime…',
       bw_rt_starting: 'Starting automatic Bitwarden runtime preparation…',
       bw_rt_failed: 'Bitwarden runtime preparation failed: {e}',
@@ -48,6 +50,8 @@
       bw_rt_consent_body: 'WRM može jednom preuzeti službeni Node.js runtime i Bitwarden CLI na ovaj WRM poslužitelj (nekoliko desetaka MB, obično 1–3 minute), provjeriti arhivu i čuvati ih privatno u mapi podataka WRM-a. Ništa se ne preuzima ni instalira dok ne klikneš gumb ispod. Terminal ni SSH nisu potrebni.',
       bw_rt_note: 'Jednokratno automatsko preuzimanje službenog Node.js runtimea i Bitwarden CLI-ja na ovaj WRM poslužitelj; nije potreban terminal ni ručna instalacija.',
       bw_rt_start: 'Pripremi runtime',
+      bw_rt_outdated: 'Bitwarden runtime na ovom serveru pripremila je starija verzija WRM-a (Bitwarden CLI {v}). I dalje radi. Ova verzija WRM-a donosi novije, provjerene pakete.',
+      bw_rt_again: 'Pripremi ponovno',
       bw_rt_preparing: 'Pripremam Bitwarden runtime…',
       bw_rt_starting: 'Pokrećem automatsku pripremu Bitwarden runtimea…',
       bw_rt_failed: 'Priprema Bitwarden runtimea nije uspjela: {e}',
@@ -152,6 +156,15 @@
     return `<div class="hint-box warn">${esc(t('bw_rt_unsupported'))}${here(rt)}</div>`;
   }
 
+  // The runtime works but an earlier WRM prepared it: an administrator can bring it up to date.
+  function outdatedHTML(s, admin) {
+    const rt = (s && s.runtime) || {};
+    if (!admin || !rt.outdated) return '';
+    if (rt.installing || rt.error) return html(s, admin);
+    return `<div class="hint-box">${esc(tf('bw_rt_outdated', {v: rt.installed_cli_version || '?'}))}
+      <div style="margin-top:8px;"><button class="btn-sec btn-sm" onclick="bitwardenRuntimeInstall()">${esc(t('bw_rt_again'))}</button></div>${here(rt)}</div>`;
+  }
+
   if (typeof document !== 'undefined' && document.createElement && !document.getElementById('bwrt-style')) {
     const st = document.createElement('style');
     st.id = 'bwrt-style';
@@ -159,5 +172,6 @@
     document.head.appendChild(st);
   }
   window.wrmBwRuntimeHTML = html;
+  window.wrmBwOutdatedHTML = outdatedHTML;
   window._bwRuntimeProgressHTML = progressHTML;
 })();

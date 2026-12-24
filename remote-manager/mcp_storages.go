@@ -99,7 +99,7 @@ func mcpStorageRead(g *mcpGrant, args map[string]interface{}) (map[string]interf
 	if err != nil {
 		return nil, err
 	}
-	resp, err := c.get(withStorageSource(rctx(), "ai"), key, "")
+	resp, err := c.getText(withStorageSource(rctx(), "ai"), key)
 	if err != nil {
 		return nil, err
 	}
@@ -116,10 +116,17 @@ func mcpStorageRead(g *mcpGrant, args map[string]interface{}) (map[string]interf
 	if !ok {
 		return nil, fmt.Errorf("the object is binary and cannot be read as text")
 	}
-	return map[string]interface{}{
+	out := map[string]interface{}{
 		"storage": s.Name, "key": key, "content": text,
 		"etag": strings.Trim(resp.Header.Get("ETag"), `"`), "size": len(raw),
-	}, nil
+	}
+	if settingBool("ai_redact_output") {
+		if clean, n := redactSecrets(text); n > 0 {
+			out["content"], out["redactions"] = clean, n
+			out["note"] = "Values that look like secrets are replaced by " + aiRedacted + ". storage_write refuses a text with them: the user changes such a file in WRM (Storages)."
+		}
+	}
+	return out, nil
 }
 
 func mcpStorageWrite(g *mcpGrant, args map[string]interface{}) (map[string]interface{}, error) {
@@ -140,6 +147,9 @@ func mcpStorageWrite(g *mcpGrant, args map[string]interface{}) (map[string]inter
 	content, ok := args["content"].(string)
 	if !ok {
 		return nil, fmt.Errorf("give the new content as a string")
+	}
+	if strings.Contains(content, aiRedacted) {
+		return nil, errWritesRedacted
 	}
 	if int64(len(content)) > storageEditBytes() {
 		return nil, fmt.Errorf("the content is larger than %d KB", storageEditBytes()>>10)

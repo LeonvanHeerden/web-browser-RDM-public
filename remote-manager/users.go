@@ -551,8 +551,18 @@ type passwordCheck int
 const (
 	pwOK passwordCheck = iota
 	pwWrong
-	pwLocked // or the database could not say how the account signs in
+	pwLocked
+	pwUnknown // the directory or the database does not answer; that says nothing about the password
 )
+
+// passwordNotChecked answers pwLocked and pwUnknown.
+func passwordNotChecked(w http.ResponseWriter, c passwordCheck) {
+	if c == pwUnknown {
+		jsonError(w, "Your password cannot be checked now: the directory or the database does not answer. Try again later.", http.StatusServiceUnavailable)
+		return
+	}
+	jsonError(w, "Too many attempts. Try again later.", 429)
+}
 
 // checkPasswordLimited verifies the signed-in account's password for a sensitive action
 // with the limits of startConfirm, so it cannot be guessed after the session was stolen.
@@ -565,7 +575,7 @@ func checkPasswordLimited(r *http.Request, u *userRow, password string) password
 	defer g.end()
 	if ok, err := userCheckPassword(u, password); err != nil {
 		logLine("check a password confirmation: %v", err)
-		return pwLocked
+		return pwUnknown
 	} else if !ok {
 		g.wrong("password confirmation")
 		return pwWrong
@@ -583,11 +593,11 @@ func confirmAccount(w http.ResponseWriter, r *http.Request, u *userRow, password
 	} else if !has {
 		return requireStepUpAlways(w, r, action)
 	}
-	switch checkPasswordLimited(r, u, password) {
+	switch checked := checkPasswordLimited(r, u, password); checked {
 	case pwOK:
 		return true
-	case pwLocked:
-		jsonError(w, "Too many attempts. Try again later.", 429)
+	case pwLocked, pwUnknown:
+		passwordNotChecked(w, checked)
 	default:
 		jsonError(w, "Wrong password", 400)
 	}
@@ -1119,9 +1129,9 @@ func apiAuthPasswordHandler(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, "Your password is managed by your organisation's directory; change it there", 400)
 		return
 	}
-	switch checkPasswordLimited(r, u, p.Current) {
-	case pwLocked:
-		jsonError(w, "Too many attempts. Try again later.", 429)
+	switch checked := checkPasswordLimited(r, u, p.Current); checked {
+	case pwLocked, pwUnknown:
+		passwordNotChecked(w, checked)
 		return
 	case pwWrong:
 		auditLogAs(r, u.ID, u.Username, "auth.password_change_failed", "", nil)
@@ -1405,6 +1415,20 @@ func activeAdminCount(d dbHandle) (int, error) {
 	return n, err
 }
 
+var errLastAdmin = errors.New("this is the last active administrator")
+
+// keepsAdmin ends the transaction when what it wrote leaves WRM without an active administrator.
+// Two of them can remove each other at the same time; only one of these changes may be stored.
+func (t *allOrNothing) keepsAdmin() {
+	if t.err != nil {
+		return
+	}
+	n, err := activeAdminCount(t)
+	if t.err = err; err == nil && n == 0 {
+		t.err = errLastAdmin
+	}
+}
+
 // ensureAdminExists promotes the oldest account when no active administrator is left. It is one
 // statement: a count that failed must not make somebody an administrator.
 func ensureAdminExists() {
@@ -1677,9 +1701,16 @@ func apiAdminUserByIDHandler(w http.ResponseWriter, r *http.Request) {
 				tx.Exec(`UPDATE users SET recording_level=? WHERE id=?`, *p.RecordingLevel, id)
 				changes["recording_level"] = *p.RecordingLevel
 			}
+			if disable || !isAdmin && target.IsAdmin {
+				tx.keepsAdmin()
+			}
 		}
 		if disable {
 			ended, err := endUserAccess(r, id, adminID, "the account was disabled", store)
+			if errors.Is(err, errLastAdmin) {
+				jsonError(w, "You cannot disable yourself or the last administrator", 400)
+				return
+			}
 			if err != nil {
 				notStored(w, "disable an account", "What the account had open was ended, but the account is not disabled.", err)
 				return
@@ -1693,7 +1724,10 @@ func apiAdminUserByIDHandler(w http.ResponseWriter, r *http.Request) {
 				if store(tx); tx.err == nil && signOut {
 					sessions, tx.err = deletedIDs(tx, endUserSessionsSQL, id, 0)
 				}
-			}); err != nil {
+			}); errors.Is(err, errLastAdmin) {
+				jsonError(w, "You cannot remove admin rights from yourself or from the last administrator", 400)
+				return
+			} else if err != nil {
 				unchanged(w, "change an account", err)
 				return
 			}
@@ -1745,7 +1779,10 @@ func apiAdminUserByIDHandler(w http.ResponseWriter, r *http.Request) {
 			details["transferred_to"], details["moved"] = usernameOf(to), moved
 			auditLog(r, adminID, "admin.user_handover", target.Username, details)
 		}
-		if err := deleteUserCompletely(id); err != nil {
+		if err := deleteUserCompletely(id); errors.Is(err, errLastAdmin) {
+			jsonError(w, "You cannot delete your own account or the last administrator", 400)
+			return
+		} else if err != nil {
 			log.Printf("delete user %d: %v", id, err)
 			msg := "The account could not be deleted and is unchanged."
 			if left, err := loadUser("id=?", id); err == nil && left.Disabled {
@@ -1837,7 +1874,12 @@ func apiAdminUserByIDHandler(w http.ResponseWriter, r *http.Request) {
 // the account stays, stopped, with everything it owns.
 func deleteUserCompletely(id int) error {
 	// Stopped first, so nothing opens while its data is removed.
-	if _, err := db.Exec(`UPDATE users SET disabled=1 WHERE id=?`, id); err != nil {
+	if err := inTx(func(tx *allOrNothing) {
+		if tx.count(`UPDATE users SET disabled=1 WHERE id=? AND is_admin=1 AND disabled=0`, id) > 0 {
+			tx.keepsAdmin()
+		}
+		tx.Exec(`UPDATE users SET disabled=1 WHERE id=?`, id)
+	}); err != nil {
 		return err
 	}
 	disconnectUserEverywhere(id, 0, "Your account was deleted")
@@ -1848,53 +1890,63 @@ func deleteUserCompletely(id int) error {
 	for _, sid := range shareIDs {
 		closeShareEverywhere(sid, "The share was removed")
 	}
-	begun, err := db.Begin()
+	addons, err := loadPersonalAddonRecords(id, false)
 	if err != nil {
 		return err
 	}
-	defer begun.Rollback()
-	tx := &allOrNothing{Tx: begun}
-	tx.Exec(`DELETE FROM share_teams WHERE share_id IN (SELECT id FROM share_links WHERE owner_id=?)`, id)
-	tx.Exec(`DELETE FROM team_members WHERE user_id=?`, id)
-	tx.Exec(`DELETE FROM share_links WHERE owner_id=?`, id)
-	tx.Exec(`DELETE FROM sessions WHERE user_id=?`, id)
-	tx.Exec(`DELETE FROM ssh_key_deployments WHERE conn_id IN (SELECT id FROM connections WHERE user_id=?) OR key_id IN (SELECT id FROM ssh_keys WHERE user_id=?)`, id, id)
-	tx.Exec(`DELETE FROM connections WHERE user_id=?`, id)
-	tx.Exec(`DELETE FROM folders WHERE user_id=?`, id)
-	tx.Exec(`DELETE FROM snippets WHERE user_id=?`, id)
-	tx.Exec(`DELETE FROM user_ui WHERE user_id=?`, id)
-	tx.Exec(`DELETE FROM user_events WHERE user_id=?`, id)
-	tx.Exec(`DELETE FROM bookmarks WHERE user_id=?`, id)
-	tx.Exec(`DELETE FROM connection_tunnels WHERE user_id=?`, id)
-	tx.Exec(`DELETE FROM ssh_keys WHERE user_id=?`, id)
-	tx.Exec(`DELETE FROM credential_grants WHERE user_id=? OR credential_id IN (SELECT id FROM credentials WHERE owner_id=?)`, id, id)
-	tx.Exec(`DELETE FROM credentials WHERE owner_id=?`, id)
-	tx.Exec(`DELETE FROM inventory_sources WHERE user_id=?`, id)
-	tx.Exec(`DELETE FROM ai_providers WHERE scope='user' AND user_id=?`, id)
-	tx.Exec(`DELETE FROM proxy_grants WHERE user_id=? OR proxy_id IN (SELECT id FROM proxies WHERE owner_id=?)`, id, id)
-	tx.Exec(`DELETE FROM proxies WHERE owner_id=?`, id)
-	tx.Exec(`DELETE FROM putty_sessions WHERE user_id=?`, id)
-	tx.Exec(`DELETE FROM known_hosts WHERE host LIKE ?`, userHostKey(id, "%"))
-	tx.Exec(`DELETE FROM notify_subscriptions WHERE user_id=?`, id)
-	tx.Exec(`DELETE FROM notify_prefs WHERE user_id=?`, id)
-	tx.Exec(`DELETE FROM notify_pending WHERE user_id=?`, id)
-	for _, t := range []string{"git_workspace", "git_targets", "git_installs", "git_runs", "git_pending_restarts", "git_feeds", "git_pipelines", "visual_labels", "monitor_profiles", "monitor_samples", "git_review_tickets", "git_review_manifests", "cluster_homes", "cluster_files"} {
-		tx.Exec(`DELETE FROM `+t+` WHERE user_id=?`, id)
+	instances, err := readIDs(db, `SELECT id FROM addon_instances WHERE addon_owner=? OR owner_id=?`, id, id)
+	if err != nil {
+		return err
 	}
-	tx.Exec(`DELETE FROM git_blobs WHERE source_id IN (SELECT id FROM git_sources WHERE user_id=?)`, id)
-	tx.Exec(`DELETE FROM git_trees WHERE source_id IN (SELECT id FROM git_sources WHERE user_id=?)`, id)
-	for _, table := range []string{"git_relay_cache", "git_relay_members", "git_relay_meta"} {
-		tx.Exec(`DELETE FROM `+table+` WHERE source_id IN(SELECT id FROM git_sources WHERE user_id=?)`, id)
+	for _, iid := range instances {
+		addonAppStop(iid, "account deleted")
 	}
-	tx.Exec(`DELETE FROM git_relay_members WHERE user_id=?`, id)
-	tx.Exec(`DELETE FROM git_sources WHERE user_id=?`, id)
-	tx.Exec(`DELETE FROM auth_sessions WHERE user_id=?`, id)
-	tx.Exec(`DELETE FROM user_identities WHERE user_id=?`, id)
-	tx.Exec(`DELETE FROM users WHERE id=?`, id)
-	if tx.err != nil {
-		return tx.err
+	if err := inTx(func(tx *allOrNothing) {
+		forgetUserAddons(tx, id)
+		tx.Exec(`DELETE FROM share_teams WHERE share_id IN (SELECT id FROM share_links WHERE owner_id=?)`, id)
+		tx.Exec(`DELETE FROM team_members WHERE user_id=?`, id)
+		tx.Exec(`DELETE FROM share_links WHERE owner_id=?`, id)
+		tx.Exec(`DELETE FROM sessions WHERE user_id=?`, id)
+		tx.Exec(`DELETE FROM ssh_key_deployments WHERE conn_id IN (SELECT id FROM connections WHERE user_id=?) OR key_id IN (SELECT id FROM ssh_keys WHERE user_id=?)`, id, id)
+		tx.Exec(`DELETE FROM connections WHERE user_id=?`, id)
+		tx.Exec(`DELETE FROM folders WHERE user_id=?`, id)
+		tx.Exec(`DELETE FROM snippets WHERE user_id=?`, id)
+		tx.Exec(`DELETE FROM user_ui WHERE user_id=?`, id)
+		tx.Exec(`DELETE FROM user_events WHERE user_id=?`, id)
+		tx.Exec(`DELETE FROM bookmarks WHERE user_id=?`, id)
+		tx.Exec(`DELETE FROM connection_tunnels WHERE user_id=?`, id)
+		tx.Exec(`DELETE FROM ssh_keys WHERE user_id=?`, id)
+		tx.Exec(`DELETE FROM credential_grants WHERE user_id=? OR credential_id IN (SELECT id FROM credentials WHERE owner_id=?)`, id, id)
+		tx.Exec(`DELETE FROM credentials WHERE owner_id=?`, id)
+		tx.Exec(`DELETE FROM inventory_sources WHERE user_id=?`, id)
+		tx.Exec(`DELETE FROM ai_providers WHERE scope='user' AND user_id=?`, id)
+		tx.Exec(`DELETE FROM proxy_grants WHERE user_id=? OR proxy_id IN (SELECT id FROM proxies WHERE owner_id=?)`, id, id)
+		tx.Exec(`DELETE FROM proxies WHERE owner_id=?`, id)
+		tx.Exec(`DELETE FROM putty_sessions WHERE user_id=?`, id)
+		tx.Exec(`DELETE FROM known_hosts WHERE host LIKE ?`, userHostKey(id, "%"))
+		tx.Exec(`DELETE FROM notify_subscriptions WHERE user_id=?`, id)
+		tx.Exec(`DELETE FROM notify_prefs WHERE user_id=?`, id)
+		tx.Exec(`DELETE FROM notify_pending WHERE user_id=?`, id)
+		for _, t := range []string{"git_workspace", "git_targets", "git_installs", "git_runs", "git_pending_restarts", "git_feeds", "git_pipelines", "visual_labels", "monitor_profiles", "monitor_samples", "git_review_tickets", "git_review_manifests", "cluster_homes", "cluster_files"} {
+			tx.Exec(`DELETE FROM `+t+` WHERE user_id=?`, id)
+		}
+		tx.Exec(`DELETE FROM git_blobs WHERE source_id IN (SELECT id FROM git_sources WHERE user_id=?)`, id)
+		tx.Exec(`DELETE FROM git_trees WHERE source_id IN (SELECT id FROM git_sources WHERE user_id=?)`, id)
+		for _, table := range []string{"git_relay_cache", "git_relay_members", "git_relay_meta"} {
+			tx.Exec(`DELETE FROM `+table+` WHERE source_id IN(SELECT id FROM git_sources WHERE user_id=?)`, id)
+		}
+		tx.Exec(`DELETE FROM git_relay_members WHERE user_id=?`, id)
+		tx.Exec(`DELETE FROM git_sources WHERE user_id=?`, id)
+		tx.Exec(`DELETE FROM auth_sessions WHERE user_id=?`, id)
+		tx.Exec(`DELETE FROM user_identities WHERE user_id=?`, id)
+		tx.Exec(`DELETE FROM users WHERE id=?`, id)
+	}); err != nil {
+		return err
 	}
-	return tx.Commit()
+	for _, a := range addons {
+		addonFilesRemoved(addonRef{Owner: id, ID: a.ID})
+	}
+	return nil
 }
 
 // allOrNothing is a transaction that keeps its first error and runs nothing after it.

@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf16"
@@ -39,6 +40,7 @@ var reWRMRecovery = regexp.MustCompile(`(?i)(^|[\s;&|(\x60$])--?(reset-password|
 // aiDestructiveRules documents the list (Admin → AI shows it; tests cover each entry).
 var aiDestructiveRules = []struct{ ID, What string }{
 	{"rm_root", "rm -r of /, a top-level system directory, ~, . or * (and --no-preserve-root)"},
+	{"delete_found", "deletes and rights that get their files from find: find … | xargs rm, rm $(find …) (asks; refused in system directories)"},
 	{"mv_root", "mv of / or a top-level system directory"},
 	{"chmod_root", "recursive chmod / chown / chgrp of / or a system directory"},
 	{"mkfs", "mkfs, mke2fs, mkswap, wipefs, blkdiscard and other file system / disk wipers"},
@@ -583,31 +585,25 @@ func blockWordsExtra(name string, args, pos, inner []string, tails bool) *aiBloc
 			}
 		}
 	case name == "find":
-		// find takes several starting points before its tests
-		paths := args
-		for len(paths) > 0 && (oneOf(paths[0], "-H", "-L", "-P") || strings.HasPrefix(paths[0], "-O")) {
-			paths = paths[1:]
-		}
-		for i, a := range paths {
-			if strings.HasPrefix(a, "-") || a == "(" || a == "!" {
-				paths = paths[:i]
-				break
-			}
-		}
+		paths, _ := findStart(args)
 		if len(paths) == 0 {
 			paths = []string{"."}
 		}
-		danger := false
-		for _, a := range args {
-			if a == "-delete" {
-				danger = true
-			}
-		}
-		shred := false
+		danger, shred := slices.Contains(args, "-delete"), false
 		for i, a := range args {
 			if oneOf(a, "-exec", "-execdir", "-ok", "-okdir") && i+1 < len(args) {
-				sub, _ := cmdName(args[i+1])
-				if oneOf(sub, "rm", "rmdir", "unlink", "shred", "dd", "truncate") {
+				sub, _ := cmdName(shFirst(args[i+1:]))
+				if oneOf(sub, findRights...) { // the same as chmod -R of the folder
+					for _, target := range paths {
+						if target == "." { // behind a cd it is written out (aiBlockInDirs)
+							continue
+						}
+						if b := blockWords([]string{sub, "-R", "x", target}); b != nil {
+							return b
+						}
+					}
+				}
+				if oneOf(sub, findDeletes...) {
 					danger = true
 					if sub == "shred" {
 						shred = true
@@ -973,7 +969,15 @@ func aiDestructiveDepth(cmd string, depth int) *aiBlock {
 			}
 		}
 	}
+	if n := len(reFindActs.FindAllStringIndex(findPlain.Replace(cmd), -1)); n > findMaxActions {
+		return &aiBlock{Rule: "nested", Why: "one command line has " + strconv.Itoa(n) + " actions of find"}
+	}
 	if b := aiDestructiveComposite(cmd); b != nil {
+		return b
+	}
+	if b := aiFindFeeds(cmd); b != nil && !b.Ask && strings.Contains(cmd, "<<") { // may be the text of a file
+		refuses(&aiBlock{Rule: "delete_found", Ask: true, Why: b.Why})
+	} else if refuses(b) {
 		return b
 	}
 	check := func(words []string, redirs []shRedir) *aiBlock {
@@ -1099,7 +1103,15 @@ var (
 	reXargsRm       = regexp.MustCompile(`(?is)(?:^|[|;&\n])\s*xargs\b[^\n;]*\b(rm|shred|dd)\b[^\n;]*-(?:[a-z]*[rR][a-z]*)\b`)
 	reFindRuns      = regexp.MustCompile(`(^|[^\w.-])(rm|rmdir|unlink|shred|truncate)([^\w.-]|$)`)
 	reVarTmp        = regexp.MustCompile(`/var/tmp[^\s;|&'"()<>]*`)
-	reFindProtected = regexp.MustCompile(`(?is)\bfind\s+(?:-[a-z]+\s+)*(?:[^\s;|&()!-][^\s;|&]*\s+)*(/(?:etc|home|root|usr|var|boot|opt|srv|bin|sbin|lib[0-9]*|backup|backups|data)\b[^\n;]*)-(?:[^\n;]*\s)?-(?:delete|exec(?:dir)?|ok(?:dir)?)\b`)
+	reFindProtected = regexp.MustCompile(`(?is)\bfind\s+(?:-(?:-|[a-z]+)\s+)*(?:[^\s;|&()!-][^\s;|&]*\s+)*(/(?:etc|home|root|usr|var|boot|opt|srv|bin|sbin|lib[0-9]*|backup|backups|data)\b[^\n;]*)-(?:[^\n;]*\s)?-(?:delete|exec(?:dir)?|ok(?:dir)?)\b`)
+	reFindActs      = regexp.MustCompile(`(?i)-(?:delete|fprint0?|fprintf|fls|(?:exec|ok)(?:dir)?)\b`)
+	reFindReads     = regexp.MustCompile(`(?i)-(?:exec|ok)(?:dir)?\s+(?:sudo\s+(?:-n\s+)?)?(?:/usr)?(?:/bin/)?(?:[efz]?grep|cat|head|tail|ls|stat|wc|du|readlink|basename|dirname|(?:md5|sha1|sha256|sha512)sum)\s`)
+	reFindRights    = regexp.MustCompile(`(?i)-exec(?:dir)?\s+(?:sudo\s+(?:-n\s+)?)?(?:chmod|chown|chgrp)\s`)
+	reFindRest      = regexp.MustCompile(`(-print) [^;+]*?(?:\\;|';'|";"|\+)`) // what is left of the action
+	reFindShell     = regexp.MustCompile(`(^|[\s;|&])(?:/bin/)?(?:ba|da)?sh -c '([^']*)'`)
+	reFindSudo      = regexp.MustCompile(`\bsudo\s+(?:-n\s+)?`)
+	reFindWord      = regexp.MustCompile(`(?i)\bfind\b`)
+	reFindInData    = regexp.MustCompile(`(?i)\bfind\s+(?:/(?:(?:srv|home|opt|data|var/www)/|var/www\b)[^\s;|&'"$*?{}()\\\x60]*\s+)+-`)
 	reBase64Shell   = regexp.MustCompile(`(?is)\b(?:eval|sh|bash|zsh|dash|ksh)\b[^\n;]*(?:base64\s+(?:-d|--decode)|echo\s+[a-z0-9+/=]{12,}\s*\|\s*base64)`)
 	reCloudDestroy  = regexp.MustCompile(`(?is)(?:^|[|;&\n])\s*(?:terraform\s+destroy\b|kubectl\s+delete\s+(?:namespace|ns|pvc|pv|persistentvolume|persistentvolumeclaim)\b|helm\s+uninstall\b|docker\s+(?:system\s+prune|volume\s+(?:rm|prune))\b|podman\s+(?:system\s+prune|volume\s+(?:rm|prune))\b|aws\s+s3\s+rm\b[^\n;]*--recursive\b|az\s+group\s+delete\b|gcloud\s+[^\n;]*\bdelete\b)`)
 )
@@ -1180,12 +1192,13 @@ func aiDestructiveComposite(cmd string) *aiBlock {
 		return &aiBlock{Rule: "rm_root", Why: "xargs feeds recursive deletion with target words"}
 	}
 	// cleaning up /var/tmp is as ordinary as /tmp, which the pattern does not name
-	if reFindProtected.MatchString(reVarTmp.ReplaceAllStringFunc(cmd, func(p string) string {
+	line := reVarTmp.ReplaceAllStringFunc(cmd, func(p string) string {
 		if isTempTree(p) {
 			return "/tmp"
 		}
 		return p
-	})) {
+	})
+	if reFindProtected.MatchString(line) && !findHarmless(cmd) {
 		return &aiBlock{Rule: "rm_root", Why: "find deletes or executes a destructive command on a protected tree"}
 	}
 	if reBase64Shell.MatchString(cmd) {
@@ -1195,6 +1208,25 @@ func aiDestructiveComposite(cmd string) *aiBlock {
 		return &aiBlock{Rule: "rm_root", Why: "destructive cloud or volume command: " + truncateStr(strings.TrimSpace(m), 80)}
 	}
 	return nil
+}
+
+// findHarmless reports whether every action of find on a line only reads, or changes rights in a
+// folder of /srv, /home and the like, which chmod -R may do too, and the rest of the line reads as
+// well. With anything else on the line, what looks harmless may feed it.
+func findHarmless(cmd string) bool {
+	acts := len(reFindActs.FindAllStringIndex(findPlain.Replace(cmd), -1))
+	harmless := len(reFindReads.FindAllStringIndex(cmd, -1))
+	rest := reFindReads.ReplaceAllString(cmd, "-print ")
+	if !strings.Contains(cmd, "..") && len(reFindInData.FindAllStringIndex(cmd, -1)) == len(reFindWord.FindAllStringIndex(cmd, -1)) {
+		harmless += len(reFindRights.FindAllStringIndex(cmd, -1))
+		rest = reFindRights.ReplaceAllString(rest, "-print ")
+	}
+	if harmless != acts {
+		return false
+	}
+	rest = reFindRest.ReplaceAllString(rest, "$1 ")
+	rest = reFindShell.ReplaceAllString(rest, "$1$2")
+	return classifyReadOnly(reFindSudo.ReplaceAllString(rest, "sudo -n ")).ReadOnly
 }
 
 // aiWindowsDestructive closes the obvious PowerShell/cmd destructive-command gap.

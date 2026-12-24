@@ -5,27 +5,20 @@ import (
 	"context"
 	"crypto/aes"
 	"crypto/cipher"
-	"crypto/ecdsa"
-	"crypto/elliptic"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
-	"crypto/x509"
-	"crypto/x509/pkix"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
-	"encoding/pem"
 	"errors"
 	"fmt"
 	"io/fs"
 	"log"
-	"math/big"
 	"net"
 	"net/http"
 	"net/url"
 	"os"
-	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -855,77 +848,6 @@ func staticHandler() http.Handler {
 		}
 		serveEmbedded(w, r, name)
 	})
-}
-
-// ─── SELF-SIGNED TLS (HTTPS_SELF_SIGNED=1) ───────────
-//
-// Browsers only allow the microphone on HTTPS pages (or localhost). For a quick LAN setup
-// without a certificate WRM can create a self-signed one; browsers show a warning once.
-
-func ensureSelfSignedCert() (string, string, error) {
-	dir := filepath.Dir(resolveDBPath())
-	certFile := filepath.Join(dir, "wrm-selfsigned.crt")
-	keyFile := filepath.Join(dir, "wrm-selfsigned.key")
-	if _, err := os.Stat(certFile); err == nil {
-		if _, err := os.Stat(keyFile); err == nil {
-			return certFile, keyFile, nil
-		}
-	}
-	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		return "", "", err
-	}
-	serial, _ := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 120))
-	hostname, _ := os.Hostname()
-	tpl := &x509.Certificate{
-		SerialNumber:          serial,
-		Subject:               pkix.Name{CommonName: "Web Remote Manager (" + hostname + ")", Organization: []string{"Web Remote Manager PRO"}},
-		NotBefore:             time.Now().Add(-time.Hour),
-		NotAfter:              time.Now().AddDate(3, 0, 0),
-		KeyUsage:              x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment,
-		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
-		BasicConstraintsValid: true,
-		DNSNames:              []string{"localhost"},
-		IPAddresses:           []net.IP{net.ParseIP("127.0.0.1"), net.ParseIP("::1")},
-	}
-	if hostname != "" {
-		tpl.DNSNames = append(tpl.DNSNames, hostname)
-	}
-	if extra := os.Getenv("HTTPS_SELF_SIGNED_HOSTS"); extra != "" {
-		for _, h := range strings.Split(extra, ",") {
-			if h = strings.TrimSpace(h); h == "" {
-				continue
-			} else if ip := net.ParseIP(h); ip != nil {
-				tpl.IPAddresses = append(tpl.IPAddresses, ip)
-			} else {
-				tpl.DNSNames = append(tpl.DNSNames, h)
-			}
-		}
-	}
-	if addrs, err := net.InterfaceAddrs(); err == nil {
-		for _, a := range addrs {
-			if ipn, ok := a.(*net.IPNet); ok && !ipn.IP.IsLoopback() && !ipn.IP.IsLinkLocalUnicast() {
-				tpl.IPAddresses = append(tpl.IPAddresses, ipn.IP)
-			}
-		}
-	}
-	der, err := x509.CreateCertificate(rand.Reader, tpl, tpl, &priv.PublicKey, priv)
-	if err != nil {
-		return "", "", err
-	}
-	keyDER, err := x509.MarshalECPrivateKey(priv)
-	if err != nil {
-		return "", "", err
-	}
-	if err := os.WriteFile(certFile, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0o644); err != nil {
-		return "", "", err
-	}
-	if err := os.WriteFile(keyFile, pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER}), 0o600); err != nil {
-		return "", "", err
-	}
-	sum := sha256.Sum256(der)
-	log.Printf("Created self-signed certificate %s (SHA-256 %s)", certFile, strings.ToUpper(hex.EncodeToString(sum[:])))
-	return certFile, keyFile, nil
 }
 
 // ─── INPUT VALIDATION ────────────────────────────────

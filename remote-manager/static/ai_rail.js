@@ -284,7 +284,7 @@
     const sel = rec.find(s => s.id === state.histSid);
     const msgs = (state.histMsgs || []).filter(m => KINDS[m.kind]).slice(-10);
     return `<div class="rail-hist-tools"><select id="rail-hist-sel" aria-label="${esc(t('rail_history'))}">${opts}</select>${sel ? `<button class="btn-sec btn-sm" data-act="transcript" data-sid="${Number(sel.id) || 0}">${esc(t('rail_transcript'))}</button>` : ''}</div>
-      ${msgs.length ? `<div class="rail-steps">${msgs.map(m => `<details class="rail-step k-${esc(m.kind)}"><summary><span class="rail-k">${esc(kindLabel(m.kind))}</span> ${esc(m.actor || '')} <span class="rail-ts">${esc(m.ts ? fmtTime(m.ts) : '')}</span></summary><pre>${esc(String(m.content || '').slice(0, 4000))}</pre></details>`).join('')}</div>` : `<div class="rail-empty">${esc(t('rail_no_steps'))}</div>`}`;
+      ${msgs.length ? `<div class="rail-steps">${msgs.map(m => `<details class="rail-step k-${esc(m.kind)}"><summary><span class="rail-k">${esc(kindLabel(m.kind))}</span> ${esc(m.actor || '')} <span class="rail-ts">${esc(m.ts ? fmtTime(m.ts) : '')}</span></summary><pre>${esc(String(m.content || '').slice(0, 4000))}</pre></details>`).join('')}</div>` : `<div class="rail-empty">${esc(t(state.histFailed ? 'home_load_failed' : 'rail_no_steps'))}</div>`}`;
   }
 
   // An open editor keeps what was typed when the rail re-renders on the next poll.
@@ -501,12 +501,15 @@
     state.histSid = sid || null;
     if (!sid) { state.histMsgs = []; state.histFor = null; return; }
     const cur = rec.find(s => s.id === sid);
-    if (!force && state.histFor === sid && !(cur && cur.live)) return;
+    if (!force && !state.histFailed && state.histFor === sid && !(cur && cur.live)) return;
     try {
       const v = await api('GET', '/api/ai/sessions/' + sid);
       state.histMsgs = Array.isArray(v.messages) ? v.messages : [];
-    } catch (_) { state.histMsgs = []; }
-    state.histFor = sid;
+      state.histFor = sid; state.histFailed = false;
+    } catch (_) { // the next poll asks again; until then the steps already read stay
+      if (state.histFor !== sid) state.histMsgs = [];
+      state.histFailed = true;
+    }
   }
   function pickHist(sid) {
     if (!sid) return;

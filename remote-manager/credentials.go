@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"path"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -113,21 +114,22 @@ func credentialAccessible(c credential, userID int) bool {
 	return n > 0
 }
 
-func credentialsForUser(userID int) []credential {
+func credentialsForUser(userID int) ([]credential, error) {
 	out := []credential{}
-	rows, err := db.Query(`SELECT `+credentialCols+` FROM credentials
-		WHERE owner_id=? OR shared_all=1 OR id IN (SELECT credential_id FROM credential_grants WHERE user_id=?)
-		ORDER BY name COLLATE NOCASE, id`, userID, userID)
-	if err != nil {
-		return out
-	}
 	var list []credential
-	for rows.Next() {
-		if c, err := scanCredential(rows); err == nil {
-			list = append(list, c)
-		}
+	if err := eachRow(`SELECT `+credentialCols+` FROM credentials
+		WHERE owner_id=? OR shared_all=1 OR id IN (SELECT credential_id FROM credential_grants WHERE user_id=?)
+		ORDER BY name COLLATE NOCASE, id`, func(sc rowScanner) error {
+		c, err := scanCredential(sc)
+		list = append(list, c)
+		return err
+	}, userID, userID); err != nil {
+		return nil, err
 	}
-	rows.Close()
+	used, usedByMe, err := credentialUseCounts(userID)
+	if err != nil {
+		return nil, err
+	}
 	for _, c := range list {
 		c.Mine = c.OwnerID == userID
 		c.Owner = usernameOf(c.OwnerID)
@@ -136,24 +138,24 @@ func credentialsForUser(userID int) []credential {
 			db.QueryRow(`SELECT name FROM ssh_keys WHERE id=? AND user_id=?`, *c.KeyID, c.OwnerID).Scan(&c.KeyName)
 		}
 		if c.Mine {
-			if gr, err := db.Query(`SELECT g.user_id, u.username FROM credential_grants g JOIN users u ON u.id=g.user_id WHERE g.credential_id=? ORDER BY u.username`, c.ID); err == nil {
-				for gr.Next() {
-					var id int
-					var n string
-					gr.Scan(&id, &n)
-					c.Grants = append(c.Grants, id)
-					c.GrantNames = append(c.GrantNames, n)
-				}
-				gr.Close()
+			// An edit stores the list that is shown: a name that is missing here would lose its access.
+			if err := eachRow(`SELECT g.user_id, u.username FROM credential_grants g JOIN users u ON u.id=g.user_id WHERE g.credential_id=? ORDER BY u.username`, func(sc rowScanner) error {
+				var id int
+				var n string
+				err := sc.Scan(&id, &n)
+				c.Grants, c.GrantNames = append(c.Grants, id), append(c.GrantNames, n)
+				return err
+			}, c.ID); err != nil {
+				return nil, err
 			}
-			db.QueryRow(`SELECT COUNT(*) FROM connections WHERE auth_method='CREDENTIAL' AND credential_id=?`, c.ID).Scan(&c.UsedBy)
+			c.UsedBy = used[c.ID]
 		} else {
-			db.QueryRow(`SELECT COUNT(*) FROM connections WHERE auth_method='CREDENTIAL' AND credential_id=? AND user_id=?`, c.ID, userID).Scan(&c.UsedBy)
+			c.UsedBy = usedByMe[c.ID]
 			c.RotationStatus = ""
 		}
 		out = append(out, c)
 	}
-	return out
+	return out, nil
 }
 
 func splitHostPatterns(patterns string) []string {
@@ -651,6 +653,15 @@ func rotationTargets(cr credential) ([]*rotationHost, []string, error) {
 	byKey := map[string]*rotationHost{}
 	var hosts []*rotationHost
 	var problems []string
+	uses, err := credentialUses(cr, cr.OwnerID)
+	if err != nil {
+		return nil, nil, errDatabaseDown{err}
+	}
+	for _, u := range uses {
+		if u.Kind != "connection" {
+			problems = append(problems, credentialUseText([]credentialUse{u}))
+		}
+	}
 	for _, id := range ids {
 		c, err := loadConnection(id)
 		if errors.As(err, &errDatabaseDown{}) {
@@ -998,7 +1009,12 @@ func apiCredentialsHandler(w http.ResponseWriter, r *http.Request) {
 	if rest == "" {
 		switch r.Method {
 		case http.MethodGet:
-			jsonOK(w, credentialsForUser(userID))
+			list, err := credentialsForUser(userID)
+			if err != nil {
+				databaseDown(w, "read the credentials", err)
+				return
+			}
+			jsonOK(w, list)
 		case http.MethodPost:
 			saveCredential(w, r, userID, nil)
 		default:
@@ -1032,13 +1048,13 @@ func apiCredentialsHandler(w http.ResponseWriter, r *http.Request) {
 	case action == "" && r.Method == http.MethodPut:
 		saveCredential(w, r, userID, &cr)
 	case action == "" && r.Method == http.MethodDelete:
-		var n int
-		if err := db.QueryRow(`SELECT COUNT(*) FROM connections WHERE auth_method='CREDENTIAL' AND credential_id=?`, id).Scan(&n); err != nil {
+		uses, err := credentialUses(cr, userID)
+		if err != nil {
 			databaseDown(w, "look for the users of a credential", err)
 			return
 		}
-		if n > 0 {
-			jsonError(w, fmt.Sprintf("%d connections log in with this credential. Give them another login first.", n), 409)
+		if len(uses) > 0 {
+			jsonError(w, "This credential is in use by: "+credentialUseText(uses)+". Give them another login first.", 409)
 			return
 		}
 		if _, err := db.Exec(`DELETE FROM credentials WHERE id=?`, id); err != nil {
@@ -1050,28 +1066,15 @@ func apiCredentialsHandler(w http.ResponseWriter, r *http.Request) {
 		notifyCredentialsChanged(cr, nil)
 		jsonOK(w, map[string]bool{"ok": true})
 	case action == "usage" && r.Method == http.MethodGet:
-		q := `SELECT c.id, c.name, c.host, c.protocol, c.user_id, COALESCE(u.username,'') FROM connections c LEFT JOIN users u ON u.id=c.user_id
-			WHERE c.auth_method='CREDENTIAL' AND c.credential_id=?`
-		args := []interface{}{id}
-		if !owner {
-			q += ` AND c.user_id=?`
-			args = append(args, userID)
-		}
-		rows, err := db.Query(q+` ORDER BY COALESCE(u.username,''), c.name`, args...)
+		uses, err := credentialUses(cr, userID)
 		if err != nil {
-			jsonError(w, err.Error(), 500)
+			databaseDown(w, "look for the users of a credential", err)
 			return
 		}
-		defer rows.Close()
-		out := []map[string]interface{}{}
-		for rows.Next() {
-			var cid, uid int
-			var name, host, proto, uname string
-			rows.Scan(&cid, &name, &host, &proto, &uid, &uname)
-			out = append(out, map[string]interface{}{"id": cid, "name": name, "host": host, "protocol": proto, "owner": uname, "mine": uid == userID,
-				"host_allowed": hostAllowed(cr.Hosts, ensurePort(host, proto))})
+		if !owner {
+			uses = slices.DeleteFunc(uses, func(u credentialUse) bool { return !u.Mine })
 		}
-		jsonOK(w, out)
+		jsonOK(w, uses)
 	case action == "reveal" && r.Method == http.MethodPost:
 		if !jitRequireForCredential(w, r, userID, "secret", id) {
 			return
@@ -1085,9 +1088,9 @@ func apiCredentialsHandler(w http.ResponseWriter, r *http.Request) {
 			jsonError(w, "Unauthorized", 401)
 			return
 		}
-		switch checkPasswordLimited(r, u, in.Password) {
-		case pwLocked:
-			jsonError(w, "Too many attempts. Try again later.", 429)
+		switch checked := checkPasswordLimited(r, u, in.Password); checked {
+		case pwLocked, pwUnknown:
+			passwordNotChecked(w, checked)
 			return
 		case pwWrong:
 			auditLog(r, userID, "credential.reveal_denied", cr.Name, map[string]interface{}{"cred_id": id, "reason": "wrong password"})
@@ -1328,7 +1331,8 @@ func saveCredential(w http.ResponseWriter, r *http.Request, userID int, cur *cre
 	if cur != nil && cur.SharedAll && !in.SharedAll {
 		hub.sendAll([]byte(`{"type":"credentials_changed"}`))
 	}
-	for _, c := range credentialsForUser(userID) {
+	list, _ := credentialsForUser(userID)
+	for _, c := range list {
 		if c.ID == id {
 			jsonOK(w, c)
 			return

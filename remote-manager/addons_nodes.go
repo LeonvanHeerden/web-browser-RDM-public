@@ -525,9 +525,12 @@ func addonLocalAdopt(o addonOffer) {
 	}
 	iid := addonLocalInstance(o.ID)
 	if conf := addonAppLoadConf(iid); iid > 0 && conf.Node == "" && conf.Exe == o.Exe {
-		conf.Node = clusterNodeName()
-		if err := addonAppSaveConf(iid, conf); err == nil {
-			log.Printf("Addon app instance %d: its program is on the computer of node %s", iid, conf.Node)
+		if now, err := addonAppChangeConf(iid, func(c *addonAppConf) {
+			if c.Node == "" && c.Exe == o.Exe {
+				c.Node = clusterNodeName()
+			}
+		}); err == nil {
+			log.Printf("Addon app instance %d: its program is on the computer of node %s", iid, now.Node)
 		}
 	}
 }

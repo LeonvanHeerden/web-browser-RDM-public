@@ -1041,7 +1041,7 @@ ${s.truncated ? `<div class="hint-box warn" style="margin:6px">${esc(t('lv_hits_
 </div>
 <div class="modal-footer">${S.canEdit ? `<button class="btn-sec" onclick="wrmLogViewer.settingsDefaults()">${esc(t('lv_defaults'))}</button><button class="btn-sec" onclick="wrmLogViewer.saveSettings(false)">${esc(t('save'))}</button><button onclick="wrmLogViewer.saveSettings(true)">${esc(t('lv_save_find'))}</button>` : ''}</div></div>`;
     document.body.appendChild(el);
-    el.addEventListener('keydown', e => { if (e.key === 'Escape') el.remove(); });
+    el.addEventListener('keydown', e => { if (e.key === 'Escape') { e.stopPropagation(); wrmDrafts.leave(el, () => el.remove()); } });
     $('lv-s-scan_paths')?.focus();
   }
   function settingsDefaults() {

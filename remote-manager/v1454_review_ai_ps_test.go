@@ -130,7 +130,7 @@ gpresult /scope computer /r
 ping -n 2 example.com
 tracert -d example.com
 nslookup example.com
-nslookup -type=mx example.com 192.0.2.53
+nslookup -type=mx example.com 10.0.0.53
 sc.exe query
 sc.exe query W32Time
 sc.exe query type= service state= all

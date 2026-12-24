@@ -539,7 +539,7 @@ Object.assign(LANGS.hr, {
 });
 Object.assign(LANGS.en, {
  mn_title:'Native engine (preview, read-only)', mn_intro:'WRM reads your deploy-config as it is, prepares the chosen branch or tag from a WRM Git source and compares it with each destination through the WRM connection linked to that server. Nothing is written to any server. Compare with the original tool runs the original comparison too and shows both change lists side by side.',
- mn_servers:'Servers and WRM connections', mn_server:'Server', mn_address:'Address in servers.yaml', mn_connection:'WRM connection', mn_auto:'Automatic', mn_none:'None', mn_unlinked:'not linked', mn_linked:'Connection saved',
+ mn_servers:'Servers and WRM connections', mn_server:'Server', mn_address:'Address in servers.yaml', mn_connection:'WRM connection', mn_auto:'Automatic', mn_none:'None', mn_unlinked:'not linked', mn_moved:'This connection led to {0} when you chose it, and now it leads to {1}. Deployment is stopped until you confirm it.', mn_moved_ok:'Use it', mn_linked:'Connection saved',
  mn_plan:'Plan', mn_project:'Project', mn_env:'Environment', mn_ref:'Branch or tag', mn_preview:'Preview natively', mn_compare:'Compare with the original tool', mn_needs_running:'Start Medium (the original tool) first',
  mn_build_note:'This project has a build step. Choose where the build runs before previewing: on the WRM host, on a Linux build server over SSH, or not at all. The plan shows the build location and checks its platform and architecture against every destination.', mn_source_note:'Source: WRM Git source {0}', mn_no_source_note:'No WRM Git source serves this repository; add it under Git → Sources for the native preview.',
  mn_stage_configuration:'Reading the configuration…', mn_stage_original:'The original tool is comparing (fetch, export, build, rsync)…', mn_stage_build:'Building', mn_stage_source:'Preparing the source…', mn_stage_servers:'Comparing with the servers…',
@@ -551,7 +551,7 @@ Object.assign(LANGS.en, {
 });
 Object.assign(LANGS.hr, {
  mn_title:'Nativni engine (pregled, samo čitanje)', mn_intro:'WRM čita vaš deploy-config kakav jest, priprema odabranu granu ili tag iz WRM Git izvora i uspoređuje ga sa svakim odredištem preko WRM veze povezane s tim serverom. Ništa se ne zapisuje ni na jedan server. Usporedba s izvornim alatom pokreće i izvornu usporedbu i prikazuje oba popisa promjena jedan uz drugi.',
- mn_servers:'Serveri i WRM veze', mn_server:'Server', mn_address:'Adresa u servers.yaml', mn_connection:'WRM veza', mn_auto:'Automatski', mn_none:'Nijedna', mn_unlinked:'nije povezan', mn_linked:'Veza spremljena',
+ mn_servers:'Serveri i WRM veze', mn_server:'Server', mn_address:'Adresa u servers.yaml', mn_connection:'WRM veza', mn_auto:'Automatski', mn_none:'Nijedna', mn_unlinked:'nije povezan', mn_moved:'Ova je veza vodila na {0} kad je odabrana, a sada vodi na {1}. Postavljanje je zaustavljeno dok je ne potvrdiš.', mn_moved_ok:'Koristi je', mn_linked:'Veza spremljena',
  mn_plan:'Plan', mn_project:'Projekt', mn_env:'Okolina', mn_ref:'Grana ili tag', mn_preview:'Nativni pregled', mn_compare:'Usporedi s izvornim alatom', mn_needs_running:'Prvo pokrenite Srednje (izvorni alat)',
  mn_build_note:'Ovaj projekt ima build. Prije pregleda odaberite gdje se build izvodi: na WRM hostu, na Linux build serveru preko SSH-a ili nikako. Plan prikazuje mjesto builda i provjerava njegovu platformu i arhitekturu prema svakom odredištu.', mn_source_note:'Izvor: WRM Git izvor {0}', mn_no_source_note:'Nijedan WRM Git izvor ne poslužuje ovaj repozitorij; za nativni pregled dodajte ga pod Git → Izvori.',
  mn_stage_configuration:'Čitam konfiguraciju…', mn_stage_original:'Izvorni alat uspoređuje (fetch, izvoz, build, rsync)…', mn_stage_build:'Izvodim build', mn_stage_source:'Pripremam izvor…', mn_stage_servers:'Uspoređujem sa serverima…',
@@ -3596,7 +3596,7 @@ Object.assign(LANGS.hr, {
     const rows = c.config.servers.map(s => {
       const l = (c.links || {})[s.name];
       const opts = `<option value="0">${esc(l && l.auto ? t('mn_auto') + ': ' + l.conn_name : t('mn_none'))}</option>` + conns.map(x => `<option value="${x.id}" ${l && !l.auto && l.conn_id === x.id ? 'selected' : ''}>${esc(x.name)} (${esc(x.user + '@' + x.host)})</option>`).join('');
-      return `<tr><td class="g-mono">${esc(s.name)}</td><td class="g-mono">${esc(s.user + '@' + s.host + ':' + s.port)}</td><td><select data-mn-server="${esc(s.name)}" aria-label="${esc(t('mn_connection') + ' ' + s.name)}" onchange="gitWorkspace.nativeLink(this)">${opts}</select>${l ? '' : ` <span class="g-st s-missing">${esc(t('mn_unlinked'))}</span>`}</td></tr>`;
+      return `<tr><td class="g-mono">${esc(s.name)}</td><td class="g-mono">${esc(s.user + '@' + s.host + ':' + s.port)}</td><td><select data-mn-server="${esc(s.name)}" aria-label="${esc(t('mn_connection') + ' ' + s.name)}" onchange="gitWorkspace.nativeLink(this)">${opts}</select>${l ? '' : ` <span class="g-st s-missing">${esc(t('mn_unlinked'))}</span>`}${l && l.now ? `<div class="hint-box warn">${esc(mnFmt('mn_moved', l.was, l.now))} <button class="btn-sec btn-sm" onclick="gitWorkspace.nativeLink(this.closest('td').querySelector('select'))">${esc(t('mn_moved_ok'))}</button></div>` : ''}</td></tr>`;
     }).join('');
     const projects = c.projects.map(p => `<option value="${esc(p.name)}">${esc(p.name)}${p.build ? ' · build' : ''}</option>`).join('');
     box.innerHTML = `<p class="g-mut">${esc(t('mn_intro'))}</p>
@@ -4610,9 +4610,11 @@ Object.assign(LANGS.hr, {
     }
     if (old) old.remove();
     if (modalTrail.length) addBack(dlg);
-    m.addEventListener('mousedown', e => { if (e.target === m) closeModal(); });
+    // A dialog in which something was typed asks first, also for the ones behind "Back".
+    const leave = () => { if (![m, ...modalTrail].some(wrmDrafts.changed) || confirm(t('mn_cfg_discard'))) closeModal(); };
+    m.addEventListener('mousedown', e => { if (e.target === m) leave(); });
     m.addEventListener('keydown', e => {
-      if (e.key === 'Escape') { e.stopPropagation(); closeModal(); }
+      if (e.key === 'Escape') { e.stopPropagation(); leave(); }
       else if (e.altKey && e.key === 'ArrowLeft' && modalTrail.length) { e.preventDefault(); e.stopPropagation(); modalBack(); }
     });
     document.body.appendChild(m);

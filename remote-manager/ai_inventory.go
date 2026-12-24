@@ -34,6 +34,8 @@ func (s *aiSession) inventoryFiles(parent context.Context, in aiToolInput) (stri
 	if err != nil {
 		return "", 1, err
 	}
+	s.running.Add(1)
+	defer s.running.Add(-1)
 	fs, err := newSFTPClient(cl)
 	if err != nil {
 		return "", 1, err

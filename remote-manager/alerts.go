@@ -4,7 +4,7 @@ package main
 //
 // Every audit entry passes the rules below. A rule that matches writes a `security.alert`
 // audit entry (so it reaches the SIEM like everything else) and tells every active
-// administrator (Workboard inbox and the `security.alert` notification). Each rule has a
+// administrator (Workboard inbox and the `security.alert` notification). A rule has a
 // setting, so it can be turned off or forced with WRM_ALERT_… variables:
 //
 //   alert_failed_signins (+ _minutes)  repeated failed sign-ins from one address or for one name
@@ -16,6 +16,8 @@ package main
 //                                      the database did not take entries (pending_writes.go), a
 //                                      SIEM refused entries for good (siem_elastic.go), or a session
 //                                      could not be recorded (recording_failed.go)
+//   (always on)                        the identity provider ended an account that WRM keeps enabled,
+//                                      because it is the last active administrator (scim.go)
 //   alert_cli_reset                    a password was reset on the server with wrm -reset-password
 //
 // The rules run on a separate goroutine fed by a buffered channel, so audit writes never
@@ -201,6 +203,11 @@ func alertCheck(in alertInput) {
 			raiseAlert(siemSkippedRule, in, "The SIEM destination "+in.Target+" refuses audit entries, and WRM left them out: "+detStr(d, "entry_ids")+". Reason: "+detStr(d, "reason"),
 				"SIEM odredište "+in.Target+" odbija zapise audita, pa ih je WRM preskočio: "+detStr(d, "entry_ids")+". Razlog: "+detStr(d, "reason"), true)
 		}
+	case in.Action == scimRefusedAction:
+		if alertDaily(in.Action + ":" + in.Target) { // the identity provider asks again and again
+			raiseAlert("scim_last_admin", in, "The identity provider ended the account "+in.Target+", but it is the last active administrator and stays enabled. Make another account an administrator; the identity provider then disables this one with its next request",
+				"Identity provider ugasio je račun "+in.Target+", ali to je zadnji aktivni administrator pa ostaje uključen. Postavi drugi račun za administratora; identity provider zatim će ovaj isključiti idućim zahtjevom", true)
+		}
 	case alertAuditOff(in):
 		if settingBool("alert_audit_off") {
 			raiseAlert("audit_off", in, "Audit or SIEM export was turned off or removed by "+in.Username+" ("+in.Action+")",
@@ -209,12 +216,16 @@ func alertCheck(in alertInput) {
 	}
 }
 
-// alertHourly lets one alert an hour through for each key. The audit log has every single case.
-func alertHourly(k string) bool {
+// alertHourly and alertDaily let one alert an hour or a day through for each key. The audit log
+// has every single case.
+func alertHourly(k string) bool { return alertOnceIn(time.Hour, k) }
+func alertDaily(k string) bool  { return alertOnceIn(24*time.Hour, k) }
+
+func alertOnceIn(d time.Duration, k string) bool {
 	now := time.Now()
 	alertFailures.Lock()
 	defer alertFailures.Unlock()
-	if t, ok := alertFailures.fired[k]; ok && now.Sub(t) < time.Hour {
+	if t, ok := alertFailures.fired[k]; ok && now.Sub(t) < d {
 		return false
 	}
 	alertFailures.fired[k] = now

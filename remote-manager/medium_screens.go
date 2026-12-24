@@ -12,6 +12,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -359,24 +360,52 @@ func mdHashBytes(b []byte) string {
 
 func mdConfigFiles(root *os.Root) []mdConfigFile {
 	out := []mdConfigFile{}
-	add := func(rel string) {
-		if b, err := mdConfigRead(root, rel); err == nil && b != nil {
-			out = append(out, mdConfigFile{Name: rel, Size: int64(len(b)), Hash: mdHashBytes(b)})
-		}
+	content, _ := mdConfigContent(root)
+	for name, b := range content {
+		out = append(out, mdConfigFile{Name: name, Size: int64(len(b)), Hash: mdHashBytes(b)})
 	}
-	add("servers.yaml")
-	add("environments.yaml")
+	place := func(name string) int { return slices.Index([]string{"environments.yaml", "servers.yaml"}, name) }
+	sort.Slice(out, func(i, j int) bool { // servers.yaml, environments.yaml, projects
+		if a, b := place(out[i].Name), place(out[j].Name); a != b {
+			return a > b
+		}
+		return out[i].Name < out[j].Name
+	})
+	return out
+}
+
+// mdConfigContent reads the files of the configuration. The error names those that are there and
+// cannot be read: they are missing in the answer and were not deleted.
+func mdConfigContent(root *os.Root) (map[string][]byte, error) {
+	names := []string{"servers.yaml", "environments.yaml"}
+	var bad []string
 	if d, err := root.Open(mdProjectsDir); err == nil {
-		names, _ := d.Readdirnames(-1)
+		list, err := d.Readdirnames(-1)
 		d.Close()
-		sort.Strings(names)
-		for _, n := range names {
+		if err != nil {
+			bad = append(bad, err.Error())
+		}
+		for _, n := range list {
 			if rel := mdProjectsDir + "/" + n; mdConfigNameRe.MatchString(rel) {
-				add(rel)
+				names = append(names, rel)
 			}
 		}
+	} else if !os.IsNotExist(err) {
+		bad = append(bad, err.Error())
 	}
-	return out
+	out := map[string][]byte{}
+	for _, name := range names {
+		if b, err := mdConfigRead(root, name); err != nil {
+			bad = append(bad, err.Error())
+		} else if b != nil {
+			out[name] = b
+		}
+	}
+	if len(bad) > 0 {
+		sort.Strings(bad)
+		return out, fmt.Errorf("WRM cannot read a part of the configuration: %s", mdShown(bad, 3))
+	}
+	return out, nil
 }
 
 // mdCheckConfigEdit loads the configuration as it would be with text in rel (nil: rel

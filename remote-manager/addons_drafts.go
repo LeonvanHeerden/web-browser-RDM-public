@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -44,6 +45,7 @@ type addonDraftView struct {
 	Homepage         string           `json:"homepage,omitempty"`
 	Capabilities     []string         `json:"capabilities,omitempty"`
 	Files            []addonDraftFile `json:"files"`
+	Hash             string           `json:"hash,omitempty"` // the install names it: what was reviewed is what is installed
 	UpdatedAt        string           `json:"updated_at"`
 	Valid            bool             `json:"valid"`
 	Error            string           `json:"error,omitempty"`
@@ -346,7 +348,7 @@ func addonDraftRemove(id string) error {
 
 func addonDraftViewOf(id string) addonDraftView {
 	dir := addonDraftDir(id)
-	v := addonDraftView{ID: id, Files: []addonDraftFile{}}
+	v := addonDraftView{ID: id, Files: []addonDraftFile{}, Hash: addonDraftHash(id)}
 	files, _, err := addonDraftFiles(dir)
 	if err == nil {
 		v.Files = files
@@ -429,6 +431,15 @@ func addonDraftRead(dir, rel string) (string, bool) {
 	return string(b), true
 }
 
+// addonDraftHash is over the contents of all files of a draft, "" when they cannot be read.
+func addonDraftHash(id string) string {
+	files, err := addonHashTree(addonDraftDir(id))
+	if err != nil {
+		return ""
+	}
+	return addonTreeHash(files)
+}
+
 // addonDraftDiff compares a draft with the installed addon, file by file.
 func addonDraftDiff(id string) (string, error) {
 	if !addonIDPattern.MatchString(id) {
@@ -451,6 +462,16 @@ func addonDraftDiff(id string) (string, error) {
 			}
 		}
 	}
+	newSums, err := addonHashTree(draft)
+	if err != nil {
+		return "", err
+	}
+	oldSums := map[string]string{}
+	if len(installedFiles) > 0 {
+		if oldSums, err = addonHashTree(installed); err != nil {
+			return "", err
+		}
+	}
 	seen := map[string]bool{}
 	names := []string{}
 	for _, f := range draftFiles {
@@ -470,27 +491,33 @@ func addonDraftDiff(id string) (string, error) {
 	} else {
 		fmt.Fprintf(&sb, "Draft %s (version %s); the addon is not installed\n\n", id, addonDraftVersion(id))
 	}
+	changed := false
 	for _, rel := range names {
+		if seen[rel] && installedFiles[rel] && newSums[rel] == oldSums[rel] {
+			continue
+		}
+		changed = true
 		newText, newOK := addonDraftRead(draft, rel)
 		oldText, oldOK := addonDraftRead(installed, rel)
 		switch {
 		case newOK && oldOK:
-			if newText == oldText {
-				continue
-			}
 			sb.WriteString(aiUnifiedDiff(rel, oldText, newText, false))
 		case newOK && !installedFiles[rel]:
 			sb.WriteString(aiUnifiedDiff(rel, "", newText, true))
 		case newOK && installedFiles[rel]:
 			fmt.Fprintf(&sb, "Binary file %s changed (the installed file cannot be shown as text)\n", rel)
-		case !newOK && oldOK:
+		case seen[rel] && installedFiles[rel]:
+			fmt.Fprintf(&sb, "Binary file %s changed\n", rel)
+		case seen[rel]:
+			fmt.Fprintf(&sb, "Binary file %s added\n", rel)
+		case oldOK:
 			sb.WriteString(aiUnifiedDiff(rel, oldText, "", false))
 		default:
-			fmt.Fprintf(&sb, "Binary file %s added or changed\n", rel)
+			fmt.Fprintf(&sb, "Binary file %s removed\n", rel)
 		}
 	}
 	out := sb.String()
-	if strings.TrimSpace(out) == "" || !strings.Contains(out, "--- ") {
+	if !changed {
 		return out + "(no changes)\n", nil
 	}
 	if len(out) > addonDraftDiffLimit {
@@ -534,12 +561,13 @@ func addonDraftsHandler(w http.ResponseWriter, r *http.Request, adminID int, par
 			jsonError(w, err.Error(), http.StatusServiceUnavailable)
 			return
 		}
+		hash := addonDraftHash(id) // before the diff: a draft that changes meanwhile is not the one shown
 		diff, err := addonDraftDiff(id)
 		if err != nil {
 			jsonError(w, err.Error(), 404)
 			return
 		}
-		jsonOK(w, map[string]interface{}{"id": id, "diff": diff})
+		jsonOK(w, map[string]interface{}{"id": id, "diff": diff, "hash": hash})
 		return
 	}
 	if len(parts) == 2 && parts[1] == "install" {
@@ -551,14 +579,26 @@ func addonDraftsHandler(w http.ResponseWriter, r *http.Request, adminID int, par
 			jsonError(w, draftErr.Error(), http.StatusServiceUnavailable)
 			return
 		}
+		var in struct {
+			Hash string `json:"hash"` // of the draft that was reviewed; the assistant can change it meanwhile
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&in); err != nil && err != io.EOF {
+			jsonError(w, "Bad JSON", 400)
+			return
+		}
+		same := in.Hash == "" || addonDraftHash(id) == in.Hash
 		body, err := addonDraftZip(addonDraftDir(id))
 		if err != nil {
 			jsonError(w, err.Error(), 400)
 			return
 		}
+		if !same || in.Hash != "" && addonDraftHash(id) != in.Hash {
+			addonFail(w, addonErrf("E_CHANGED", "The draft changed since it was shown; look at the differences again"), 409)
+			return
+		}
 		out, status, err := addonInstallArchive(r.Context(), r, adminID, body, "draft:"+id)
 		if err != nil {
-			jsonError(w, err.Error(), status)
+			addonFail(w, err, status)
 			return
 		}
 		jsonOK(w, map[string]interface{}{"id": out.ID, "name": out.Name, "version": out.Version, "enabled": out.Enabled, "checksum": out.Checksum})

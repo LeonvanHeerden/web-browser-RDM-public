@@ -322,22 +322,29 @@ func (v *mdYAML) repr() string {
 	return s
 }
 
-func mdFromNode(n *yaml.Node, depth int) (*mdYAML, error) {
+// mdMaxValues is what one file may hold, counting what an alias (*name) stands for each time: a few
+// lines of aliases to aliases would otherwise fill the memory.
+const mdMaxValues = 200_000
+
+func mdFromNode(n *yaml.Node, depth int, left *int) (*mdYAML, error) {
 	if depth > 64 {
 		return nil, fmt.Errorf("nesting is too deep")
+	}
+	if *left--; *left < 0 {
+		return nil, fmt.Errorf("more than %d values, counting what its aliases (*name) stand for", mdMaxValues)
 	}
 	switch n.Kind {
 	case yaml.DocumentNode:
 		if len(n.Content) == 0 {
 			return &mdYAML{kind: "null"}, nil
 		}
-		return mdFromNode(n.Content[0], depth+1)
+		return mdFromNode(n.Content[0], depth+1, left)
 	case yaml.AliasNode:
-		return mdFromNode(n.Alias, depth+1)
+		return mdFromNode(n.Alias, depth+1, left)
 	case yaml.SequenceNode:
 		v := &mdYAML{kind: "seq", line: n.Line}
 		for _, c := range n.Content {
-			it, err := mdFromNode(c, depth+1)
+			it, err := mdFromNode(c, depth+1, left)
 			if err != nil {
 				return nil, err
 			}
@@ -351,7 +358,7 @@ func mdFromNode(n *yaml.Node, depth int) (*mdYAML, error) {
 		for i := 0; i+1 < len(n.Content); i += 2 {
 			k, val := n.Content[i], n.Content[i+1]
 			if k.Kind == yaml.ScalarNode && k.Tag == "!!merge" {
-				m, err := mdFromNode(val, depth+1)
+				m, err := mdFromNode(val, depth+1, left)
 				if err != nil {
 					return nil, err
 				}
@@ -362,7 +369,7 @@ func mdFromNode(n *yaml.Node, depth int) (*mdYAML, error) {
 				}
 				continue
 			}
-			kv, err := mdFromNode(k, depth+1)
+			kv, err := mdFromNode(k, depth+1, left)
 			if err != nil {
 				return nil, err
 			}
@@ -380,7 +387,7 @@ func mdFromNode(n *yaml.Node, depth int) (*mdYAML, error) {
 				return nil, fmt.Errorf("key %s is given more than once (line %d, column %d)", pyRepr(key), k.Line, k.Column)
 			}
 			seen[key] = true
-			vv, err := mdFromNode(val, depth+1)
+			vv, err := mdFromNode(val, depth+1, left)
 			if err != nil {
 				return nil, err
 			}
@@ -481,7 +488,8 @@ func mdParseYAML(b []byte, rel string) (*mdYAML, error) {
 	if n.Kind == 0 {
 		return &mdYAML{kind: "null"}, nil
 	}
-	v, err := mdFromNode(&n, 0)
+	left := mdMaxValues
+	v, err := mdFromNode(&n, 0, &left)
 	if err != nil {
 		return nil, mdErr("%s: %v.", rel, err)
 	}

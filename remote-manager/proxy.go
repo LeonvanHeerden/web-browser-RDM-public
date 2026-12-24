@@ -650,6 +650,8 @@ type bufferedConn struct {
 
 func (b *bufferedConn) Read(p []byte) (int, error) { return b.r.Read(p) }
 
+func (b *bufferedConn) CloseWrite() error { return closeWrite(b.Conn) }
+
 // httpConnect opens a tunnel with HTTP CONNECT (RFC 9110), with Basic authentication.
 func httpConnect(c net.Conn, target, user, pass string, remoteDNS bool) (net.Conn, error) {
 	host, ip, port, err := splitTarget(target, remoteDNS)
@@ -1219,18 +1221,28 @@ func proxyByName(userID int, name string) int {
 
 // importProxies creates the exported proxies the user does not have yet (by name). tunnels:
 // the pass for "WRM SOCKS tunnel" proxies, with the ids of the imported tunnels.
-func importProxies(r *http.Request, userID int, list []proxyExport, tunnels bool, newTunnels map[int]int) int {
+func importProxies(r *http.Request, userID int, list []proxyExport, tunnels bool, newTunnels map[int]int) (n, notStored int) {
 	if !proxiesAllowed(userID) {
-		return 0
+		return 0, 0
 	}
-	n := 0
+	have := 0
+	if err := db.QueryRow(`SELECT COUNT(*) FROM proxies WHERE owner_id=?`, userID).Scan(&have); err != nil {
+		logLine("import proxies: %v", err)
+		return 0, len(list)
+	}
 	for _, e := range list {
 		if (e.Kind == "wrm_tunnel") != tunnels || proxyByName(userID, strings.TrimSpace(e.Name)) > 0 {
 			continue
 		}
 		in := proxyInput{Name: e.Name, Kind: e.Kind, Host: e.Host, Port: e.Port, Username: e.Username, Password: e.Password, RemoteDNS: e.RemoteDNS, Description: e.Description}
 		if e.CredentialRef != "" {
-			for _, cr := range credentialsForUser(userID) {
+			list, err := credentialsForUser(userID)
+			if err != nil {
+				logLine("import a proxy: %v", err)
+				notStored++
+				continue
+			}
+			for _, cr := range list {
 				if cr.Name == e.CredentialRef {
 					cid := cr.ID
 					in.CredentialID = &cid
@@ -1248,6 +1260,11 @@ func importProxies(r *http.Request, userID int, list []proxyExport, tunnels bool
 		if normalizeProxyInput(&in, userID) != nil {
 			continue
 		}
+		if have+n >= maxProxiesPerUser {
+			logLine("import a proxy: at most %d proxies per user", maxProxiesPerUser)
+			notStored++
+			continue
+		}
 		now := time.Now().UTC().Format(time.RFC3339)
 		if res, err := db.Exec(`INSERT INTO proxies (owner_id,name,kind,host,port,username,password,credential_id,remote_dns,tunnel_id,description,shared_all,created_at,updated_at)
 			VALUES (?,?,?,?,?,?,?,?,?,?,?,0,?,?)`, userID, in.Name, in.Kind, in.Host, in.Port, in.Username, encryptValue(in.Password), in.CredentialID,
@@ -1256,7 +1273,10 @@ func importProxies(r *http.Request, userID int, list []proxyExport, tunnels bool
 			p, _ := loadProxy(int(id))
 			auditLog(r, userID, "proxy.created", in.Name, map[string]interface{}{"proxy_id": id, "url": p.URL, "imported": true})
 			n++
+		} else {
+			logLine("import a proxy: %v", err)
+			notStored++
 		}
 	}
-	return n
+	return n, notStored
 }

@@ -136,9 +136,9 @@ func init() {
 	one("Get-DnsClient Get-DnsClientServerAddress", "InterfaceAlias", "+fed "+iface+"AddressFamily= ConnectionSpecificSuffix=")
 	one("Get-DnsClientCache", "Entry", "Entry= Name|RecordName= Type|RecordType= Status= Section= Data|RecordData=")
 	one("Get-DnsClientGlobalSetting Get-DnsClientNrptPolicy Get-DnsClientNrptRule", "", "")
-	one("Resolve-DnsName", "Name Type", "Name= Type= Server= DnsOnly CacheOnly DnssecOk DnssecCd NoHostsFile LlmnrNetbiosOnly LlmnrOnly NetbiosFallback NoIdn NoRecursion QuickTimeout TcpOnly")
-	one("Test-Connection", "ComputerName", "ComputerName|TargetName|CN|IPAddress= Count= BufferSize|Size= Delay= TimeToLive|TTL= Quiet IPv4 IPv6 Ping ResolveDestination TimeoutSeconds= Traceroute TcpPort=")
-	one("Test-NetConnection tnc", "ComputerName CommonTCPPort", "ComputerName|RemoteAddress|CN= CommonTCPPort= Port|RemotePort= TraceRoute Hops= InformationLevel= DiagnoseRouting ConstrainInterface= ConstrainSourceAddress=")
+	psAdd("Resolve-DnsName", "Name Type", "Name= Type= Server= DnsOnly CacheOnly DnssecOk DnssecCd NoHostsFile LlmnrNetbiosOnly LlmnrOnly NetbiosFallback NoIdn NoRecursion QuickTimeout TcpOnly", psLookupCmdlet)
+	psAdd("Test-Connection", "ComputerName", "ComputerName|TargetName|CN|IPAddress= Count= BufferSize|Size= Delay= TimeToLive|TTL= Quiet IPv4 IPv6 Ping ResolveDestination TimeoutSeconds= Traceroute TcpPort=", psLookupCmdlet)
+	psAdd("Test-NetConnection tnc", "ComputerName CommonTCPPort", "ComputerName|RemoteAddress|CN= CommonTCPPort= Port|RemotePort= TraceRoute Hops= InformationLevel= DiagnoseRouting ConstrainInterface= ConstrainSourceAddress=", psLookupCmdlet)
 	one("Test-ComputerSecureChannel Test-WSMan", "", "")
 
 	// ─── disks and shares ───

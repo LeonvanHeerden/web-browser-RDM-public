@@ -179,7 +179,7 @@ func (p *participant) shutdown(code int, reason string) {
 		close(p.done)
 		go func() {
 			p.ws.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(code, truncateStr(reason, 120)), time.Now().Add(2*time.Second))
-			p.ws.Close()
+			time.AfterFunc(wsCloseWait, func() { p.ws.Close() }) // see wsHangUp; the handler reads until the browser has answered
 		}()
 	})
 }
@@ -413,6 +413,11 @@ func shareWSHandler(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 		ws.SetReadDeadline(time.Now().Add(75 * time.Second))
+		select {
+		case <-p.done: // ended: what still comes in does not count
+			continue
+		default:
+		}
 		var m inMsg
 		if json.Unmarshal(raw, &m) != nil {
 			continue

@@ -1,7 +1,9 @@
 package main
 
 import (
+	"crypto/sha256"
 	"database/sql"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -454,15 +456,44 @@ type oidcIdentity struct {
 	Email      string
 	Refresh    string
 	LastOKAt   string
+
+	stored string // the refresh token as it is in the database
+}
+
+// oidcUnsaved holds the refresh tokens that the database did not take yet, by identity. Providers
+// give a new token with each check and may end the account when the used one comes again.
+var oidcUnsaved sync.Map // int → oidcNewToken
+
+type oidcNewToken struct{ was, is string } // encrypted
+
+// oidcStoreChecked stores that the provider confirmed the account, with its new refresh token.
+func oidcStoreChecked(id *oidcIdentity, username, enc string) {
+	token, now := oidcNewToken{was: id.stored, is: enc}, nowRFC()
+	oidcUnsaved.Store(id.ID, token)
+	keepWrite("The directory check of "+logSafe(username), func() error {
+		if v, _ := oidcUnsaved.Load(id.ID); v != token {
+			return nil // a later check has a newer one
+		}
+		// A sign-in or the end of the account in the meantime counts more.
+		_, err := db.Exec(`UPDATE user_identities SET refresh_token=CASE WHEN refresh_token=? THEN ? ELSE refresh_token END, last_check_at=?, last_ok_at=?, last_error='' WHERE id=? AND revoked=0`,
+			token.was, token.is, now, now, id.ID)
+		if err == nil {
+			oidcUnsaved.CompareAndDelete(id.ID, token)
+		}
+		return err
+	})
 }
 
 func loadOIDCIdentity(where string, args ...interface{}) (*oidcIdentity, error) {
 	var x oidcIdentity
-	var refresh string
 	err := db.QueryRow(`SELECT id, user_id, provider_id, subject, email, refresh_token, last_ok_at FROM user_identities WHERE `+where, args...).
-		Scan(&x.ID, &x.UserID, &x.ProviderID, &x.Subject, &x.Email, &refresh, &x.LastOKAt)
+		Scan(&x.ID, &x.UserID, &x.ProviderID, &x.Subject, &x.Email, &x.stored, &x.LastOKAt)
 	if err != nil {
 		return nil, err
+	}
+	refresh := x.stored
+	if v, ok := oidcUnsaved.Load(x.ID); ok && v.(oidcNewToken).was == x.stored {
+		refresh = v.(oidcNewToken).is
 	}
 	if refresh != "" {
 		x.Refresh = decryptValue(refresh)
@@ -719,7 +750,12 @@ func apiOIDCResultHandler(w http.ResponseWriter, r *http.Request) {
 	jsonOK(w, out)
 }
 
+// oidcPopupClose closes the window of a sign-in that worked. The policy of the page names its hash.
+const oidcPopupClose = `setTimeout(function(){window.close()},800)`
+
 func oidcPopupPage(w http.ResponseWriter, ok bool, title, msg string) {
+	sum := sha256.Sum256([]byte(oidcPopupClose))
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-"+base64.StdEncoding.EncodeToString(sum[:])+"'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	icon := "✅"
@@ -730,7 +766,7 @@ func oidcPopupPage(w http.ResponseWriter, ok bool, title, msg string) {
 <style>body{font-family:system-ui,sans-serif;background:#0f1115;color:#e6e6e6;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;padding:16px;box-sizing:border-box}
 div{max-width:520px;background:#181b22;border:1px solid #2a2f3a;border-radius:10px;padding:24px}h1{font-size:18px;margin:0 0 12px}p{color:#aab;line-height:1.5}</style></head>
 <body><div><h1>%s %s</h1><p>%s</p><p>WRM PRO: you can close this window.</p></div>%s</body></html>`, icon, html.EscapeString(title), html.EscapeString(msg),
-		map[bool]string{true: `<script>setTimeout(function(){window.close()},800)</script>`, false: ""}[ok])
+		map[bool]string{true: "<script>" + oidcPopupClose + "</script>", false: ""}[ok])
 }
 
 // oidcDatabaseDown answers a directory sign-in that WRM cannot decide now.
@@ -1275,7 +1311,7 @@ func oidcRevalidate(id *oidcIdentity, grace time.Duration) (done bool) {
 	if tr.RefreshToken != "" {
 		enc = encryptValue(tr.RefreshToken)
 	}
-	db.Exec(`UPDATE user_identities SET refresh_token=?, last_check_at=?, last_ok_at=?, last_error='' WHERE id=?`, enc, nowRFC(), nowRFC(), id.ID)
+	oidcStoreChecked(id, username, enc)
 	return done
 }
 

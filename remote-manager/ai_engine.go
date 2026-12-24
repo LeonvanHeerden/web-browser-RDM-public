@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/crypto/ssh"
@@ -100,7 +101,7 @@ func aiApprovalKey(tool string, pl *aiPlanned) string {
 		if err != nil {
 			b = []byte(fmt.Sprintf("%#v", in))
 		}
-		sum := sha256.Sum256(b)
+		sum := sha256.Sum256(append(b, in.AddonChecksum...)) // the version that the request showed
 		return tool + "\x00host\x00" + hex.EncodeToString(sum[:])
 	}
 	switch {
@@ -108,13 +109,14 @@ func aiApprovalKey(tool string, pl *aiPlanned) string {
 		return tool + "\x00" + pl.Display
 	case pl.Write:
 		sum := sha256.Sum256([]byte(pl.NewText))
-		return tool + "\x00" + pl.Path + "\x00" + pl.OldHash + "\x00" + hex.EncodeToString(sum[:])
+		return tool + "\x00" + pl.Path + "\x00" + pl.Act.Path + "\x00" + pl.OldHash + "\x00" + hex.EncodeToString(sum[:])
 	}
 	return tool + "\x00" + pl.Act.Command + "\x00" + pl.Act.Path + "\x00" + pl.Script
 }
 
 type aiSession struct {
-	mu sync.Mutex
+	mu      sync.Mutex
+	running atomic.Int32 // commands and file work on the SSH connection now
 
 	ID            int64
 	UID           string
@@ -146,6 +148,7 @@ type aiSession struct {
 	conn       Connection
 	win        bool // a Windows server reached through WinRM (ai_windows.go)
 	client     *ssh.Client
+	loginMu    sync.Mutex // one login at a time
 	home       string
 	noShell    bool // the server has no /bin/sh (Windows over SSH, a network device)
 	osInfo     string
@@ -722,8 +725,9 @@ func (s *aiSession) startRecording(r *http.Request) error {
 			}
 			return err
 		}
+		who.r = nil // the session outlives the request
 		s.rec = rf.recorder(120, 40, "AI: "+s.Username+" on "+s.ConnName+" ("+s.Model+")", "xterm-256color", false, int64(settingInt("recording_max_mb"))<<20,
-			func(err error) { who.r = nil; who.report("stopped", err) })
+			who.watch(func() {}))
 	}
 	return nil
 }
@@ -777,14 +781,26 @@ func (s *aiSession) saveCounters() {
 
 // ─── SSH execution ───────────────────────────────────
 
+// sshClient returns the SSH connection of the session, with one new login when there is none.
+// Calls at the same time share it.
 func (s *aiSession) sshClient() (*ssh.Client, error) {
-	s.mu.Lock()
-	cl := s.client
-	s.mu.Unlock()
+	current := func() *ssh.Client {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return s.client
+	}
+	cl := current()
 	if cl != nil {
 		if _, _, err := cl.SendRequest("keepalive@openssh.com", true, nil); err == nil {
 			return cl, nil
 		}
+	}
+	s.loginMu.Lock()
+	defer s.loginMu.Unlock()
+	if other := current(); other != nil && other != cl {
+		return other, nil // another call logged in meanwhile
+	}
+	if cl != nil {
 		cl.Close()
 	}
 	c, err := loadConnection(s.ConnID)
@@ -805,6 +821,24 @@ func (s *aiSession) sshClient() (*ssh.Client, error) {
 	s.client = cl
 	s.mu.Unlock()
 	return cl, nil
+}
+
+// newSessionWhenFree waits a while when the server refuses another command on the connection:
+// others of this session run on it, and closing it would stop them. When none runs, one may
+// still be ending; a server that allows no command at all is not asked for long.
+func (s *aiSession) newSessionWhenFree(ctx context.Context, cl *ssh.Client) (*ssh.Session, error) {
+	for wait := 200 * time.Millisecond; ; wait *= 2 {
+		sess, err := cl.NewSession()
+		var full *ssh.OpenChannelError
+		if err == nil || !errors.As(err, &full) || wait > 15*time.Second || wait > time.Second && s.running.Load() == 0 {
+			return sess, err
+		}
+		select {
+		case <-ctx.Done():
+			return nil, errAIStopped
+		case <-time.After(wait):
+		}
+	}
 }
 
 type lockedBuf struct {
@@ -843,22 +877,26 @@ func (s *aiSession) execLogin(ctx context.Context, cmd, stdin string, timeout ti
 	if err != nil {
 		return "", -1, err
 	}
-	sess, err := cl.NewSession()
-	if err != nil {
-		// the connection may have dropped: one new login
-		s.mu.Lock()
-		if s.client == cl {
-			s.client = nil
-		}
-		s.mu.Unlock()
-		cl.Close()
+	sess, err := s.newSessionWhenFree(ctx, cl)
+	var full *ssh.OpenChannelError
+	if err != nil && ctx.Err() == nil && !errors.As(err, &full) {
+		// the connection dropped: one new login
 		if cl, err = s.sshClient(); err != nil {
 			return "", -1, err
 		}
-		if sess, err = cl.NewSession(); err != nil {
-			return "", -1, err
-		}
+		sess, err = s.newSessionWhenFree(ctx, cl)
 	}
+	if errors.As(err, &full) {
+		if s.running.Load() == 0 {
+			return "", -1, fmt.Errorf("the server does not allow commands on this connection: %v", err)
+		}
+		return "", -1, fmt.Errorf("the server allows no more commands at once on this connection (MaxSessions): %v", err)
+	}
+	if err != nil {
+		return "", -1, err
+	}
+	s.running.Add(1)
+	defer s.running.Add(-1)
 	defer sess.Close()
 	out := &lockedBuf{buf: capBuffer{max: 4 << 20}}
 	sess.Stdout, sess.Stderr = out, out
@@ -1555,7 +1593,7 @@ func (s *aiSession) requestApproval(ctx context.Context, call aiToolCall, pl *ai
 	} else if pl.Host != nil {
 		a.Command, a.Path, a.Diff = pl.Display, pl.Path, pl.Diff
 	} else if pl.Write {
-		a.Path, a.Diff, a.Content = pl.Path, pl.Diff, pl.NewText
+		a.Path, a.Diff, a.Content = pl.shownPath(), pl.Diff, pl.NewText
 	} else if pl.Act.Kind == "read" {
 		a.Command, a.Path = pl.Display, pl.Act.Path
 	} else {
@@ -1860,7 +1898,7 @@ func (pl *aiPlanned) apply(r aiApprovalResult) {
 	case !r.Edited || !aiPlanEditable(pl):
 	case pl.Write:
 		pl.NewText = r.Content
-		pl.Diff = aiUnifiedDiff(pl.Path, pl.Old, pl.NewText, pl.OldHash == "new")
+		pl.Diff = aiUnifiedDiff(pl.shownPath(), pl.Old, pl.NewText, pl.OldHash == "new")
 	default:
 		pl.Script, pl.Display, pl.Act.Command = r.Command, r.Command, r.Command
 	}
@@ -1870,7 +1908,7 @@ func (pl *aiPlanned) apply(r aiApprovalResult) {
 func (r aiApprovalResult) audit(pl *aiPlanned, d map[string]interface{}) {
 	d["edited"] = true
 	if pl.Write {
-		d["edited_diff"] = truncateStr(redactText(aiUnifiedDiff(pl.Path, pl.Old, r.Content, pl.OldHash == "new")), 2000)
+		d["edited_diff"] = truncateStr(redactText(aiUnifiedDiff(pl.shownPath(), pl.Old, r.Content, pl.OldHash == "new")), 2000)
 	} else {
 		d["edited_command"] = redactText(truncateStr(r.Command, 1000))
 	}
@@ -2313,6 +2351,7 @@ func (s *aiSession) runTurn(ctx context.Context, cancel context.CancelFunc) {
 		s.tokensIn += resp.Usage.In + resp.Usage.CacheRead + resp.Usage.CacheWrite
 		s.tokensOut += resp.Usage.Out
 		s.cost += cost
+		used := map[string]interface{}{"tokens_in": s.tokensIn, "tokens_out": s.tokensOut, "cost_usd": s.cost, "requests": s.requests}
 		s.mu.Unlock()
 		d := map[string]interface{}{"provider": prov.Name, "model": s.Model, "tokens_in": resp.Usage.In, "tokens_out": resp.Usage.Out,
 			"cache_read": resp.Usage.CacheRead, "cache_write": resp.Usage.CacheWrite, "cost_usd": fmt.Sprintf("%.6f", cost),
@@ -2321,7 +2360,7 @@ func (s *aiSession) runTurn(ctx context.Context, cancel context.CancelFunc) {
 			d["error"] = truncateStr(err.Error(), 300)
 		}
 		s.audit(nil, "ai.request", d)
-		s.emit("usage", map[string]interface{}{"tokens_in": s.tokensIn, "tokens_out": s.tokensOut, "cost_usd": s.cost, "requests": s.requests})
+		s.emit("usage", used)
 		if err != nil {
 			if errors.Is(err, context.Canceled) || errors.Is(err, errAIStopped) || ctx.Err() != nil {
 				s.emit("notice", map[string]interface{}{"text": "stopped"})
@@ -2346,6 +2385,13 @@ func (s *aiSession) runTurn(ctx context.Context, cancel context.CancelFunc) {
 			s.transcript("assistant", s.Model, resp.Text, map[string]interface{}{"stop": resp.Stop})
 		}
 		s.emit("assistant_done", map[string]interface{}{"text": resp.Text, "stop": resp.Stop, "plan_first": planFirst})
+		if resp.Stop == aiCut {
+			s.emit("notice", map[string]interface{}{"text": "cut"})
+			s.transcript("system", "WRM", "the answer of the provider ended early and may be incomplete", nil)
+		} else if (resp.Stop == "max_tokens" || resp.Stop == "length") && len(resp.Calls) == 0 {
+			s.emit("notice", map[string]interface{}{"text": "length"})
+			s.transcript("system", "WRM", "the answer reached the token limit of the provider settings", nil)
+		}
 		if resp.Refusal {
 			s.emit("notice", map[string]interface{}{"text": "refusal"})
 			s.transcript("system", "WRM", "the model declined the request", nil)

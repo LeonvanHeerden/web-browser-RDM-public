@@ -8,9 +8,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -91,18 +93,30 @@ var aiHTTPClient = func() *http.Client {
 // provider's credentials (some APIs echo the key they refused).
 func aiComplete(ctx context.Context, p aiProvider, req aiLLMRequest, onText func(string)) (aiLLMResponse, error) {
 	res, err := aiCompleteRaw(ctx, p, req, onText)
-	if err != nil && !errors.Is(err, context.Canceled) {
-		msg := err.Error()
+	return res, p.clean(err)
+}
+
+// clean takes the credentials of the provider out of an error message, and then shortens it.
+func (p aiProvider) clean(err error) error {
+	if err == nil || errors.Is(err, context.Canceled) {
+		return err
+	}
+	short := func(msg string, limit int) string {
 		for _, sec := range []string{p.secret.APIKey, p.secret.SecretKey, p.secret.SessionToken, p.secret.AccessKeyID} {
 			if len(sec) >= 4 {
 				msg = strings.ReplaceAll(msg, sec, aiRedacted)
 			}
 		}
-		if msg != err.Error() {
-			err = errors.New(msg)
-		}
+		return truncateStr(msg, limit)
 	}
-	return res, err
+	var ae *aiAPIError
+	if errors.As(err, &ae) {
+		return &aiAPIError{Status: ae.Status, Msg: short(ae.Msg, 300)}
+	}
+	if msg := short(err.Error(), 600); msg != err.Error() {
+		return errors.New(msg)
+	}
+	return err
 }
 
 func aiCompleteRaw(ctx context.Context, p aiProvider, req aiLLMRequest, onText func(string)) (aiLLMResponse, error) {
@@ -335,7 +349,8 @@ func aiPost(ctx context.Context, u string, body []byte, setHeaders func(http.Hea
 	return resp, nil
 }
 
-// aiErrorMessage extracts the message of a provider error body (never the request).
+// aiErrorMessage extracts the message of a provider error body (never the request). It is not
+// shortened yet: clean must see a key in it as a whole.
 func aiErrorMessage(b []byte) string {
 	var e struct {
 		Error   json.RawMessage `json:"error"`
@@ -347,26 +362,79 @@ func aiErrorMessage(b []byte) string {
 			Type    string `json:"type"`
 		}
 		if json.Unmarshal(e.Error, &inner) == nil && inner.Message != "" {
-			return truncateStr(redactText(inner.Message), 300)
+			return redactText(inner.Message)
 		}
 		var s string
 		if json.Unmarshal(e.Error, &s) == nil && s != "" {
-			return truncateStr(redactText(s), 300)
+			return redactText(s)
 		}
 		if e.Message != "" {
-			return truncateStr(redactText(e.Message), 300)
+			return redactText(e.Message)
 		}
 	}
-	return truncateStr(redactText(strings.TrimSpace(string(b))), 300)
+	return redactText(strings.TrimSpace(string(b)))
+}
+
+// aiAnswerMax limits what WRM keeps of one answer: a broken server must not fill the memory.
+const aiAnswerMax = 16 << 20
+
+var errAIAnswerTooLong = errors.New("the answer of the provider is too long; WRM stopped reading it")
+
+// aiRoom is what is left of aiAnswerMax.
+type aiRoom int
+
+func (r *aiRoom) take(n int) error {
+	if *r -= aiRoom(n); *r < 0 {
+		return errAIAnswerTooLong
+	}
+	return nil
+}
+
+// aiReported is an error that comes in the stream of an answer.
+func aiReported(data string) error {
+	return fmt.Errorf("the provider reported an error: %s", aiErrorMessage([]byte(data)))
+}
+
+// aiCut is the Stop of an answer without its end: the connection to the model ended early.
+const aiCut = "cut"
+
+// ended checks an answer whose stream has ended, done when the provider said so. head is the start
+// of the body, which has the reason when a server answers with an error in place of a stream.
+func (out *aiLLMResponse) ended(done bool, head []byte) error {
+	why := ""
+	switch {
+	case out.Stop == "max_tokens" || out.Stop == "length":
+		why = "the response hit the token limit before the tool arguments were complete"
+	case out.Stop != "" || done:
+	case out.Text == "" && len(out.Calls) == 0:
+		return fmt.Errorf("the provider sent no answer: %s", nonEmpty(aiErrorMessage(head), "the connection ended"))
+	default:
+		out.Stop, why = aiCut, "the answer ended before the tool arguments were complete"
+	}
+	for i := range out.Calls { // a call that was cut off is not run
+		if c := &out.Calls[i]; why != "" && (c.BadInput != "" || string(c.Input) == "{}") {
+			c.BadInput = why
+		}
+	}
+	return nil
+}
+
+// refused: the user goes on after a refusal without what the model had begun, which no provider
+// takes back without the results of its tool calls.
+func (out *aiLLMResponse) refused() {
+	out.Refusal, out.Calls, out.Raw = true, nil, nil
 }
 
 // sseEvents reads server-sent events and calls fn(event, data) for each one.
 func sseEvents(r io.Reader, fn func(event, data string) error) error {
+	const limit = 8 << 20 // of a line, and of an event
 	sc := bufio.NewScanner(r)
-	sc.Buffer(make([]byte, 64<<10), 8<<20)
+	sc.Buffer(make([]byte, 64<<10), limit)
 	event := ""
 	var data []string
+	size := 0
 	flush := func() error {
+		size = 0
 		if len(data) == 0 {
 			event = ""
 			return nil
@@ -386,6 +454,9 @@ func sseEvents(r io.Reader, fn func(event, data string) error) error {
 		case strings.HasPrefix(line, "event:"):
 			event = strings.TrimSpace(line[6:])
 		case strings.HasPrefix(line, "data:"):
+			if size += len(line); size > limit {
+				return errAIAnswerTooLong
+			}
 			data = append(data, strings.TrimPrefix(strings.TrimPrefix(line, "data:"), " "))
 		}
 	}
@@ -534,13 +605,13 @@ func anthropicStream(ctx context.Context, p aiProvider, endpoint string, req aiL
 	defer resp.Body.Close()
 	var out aiLLMResponse
 	type block struct {
-		data    map[string]interface{}
-		partial strings.Builder
+		data                               map[string]interface{}
+		partial, text, thinking, signature strings.Builder
 	}
 	blocks := map[int]*block{}
-	maxIdx := -1
 	var text strings.Builder
-	err = sseEvents(resp.Body, func(event, data string) error {
+	room, done, head := aiRoom(aiAnswerMax), false, &capBuffer{max: 2000}
+	err = sseEvents(io.TeeReader(resp.Body, head), func(event, data string) error {
 		var ev map[string]json.RawMessage
 		if json.Unmarshal([]byte(data), &ev) != nil {
 			return nil
@@ -573,10 +644,11 @@ func anthropicStream(ctx context.Context, p aiProvider, endpoint string, req aiL
 				Block map[string]interface{} `json:"content_block"`
 			}
 			json.Unmarshal([]byte(data), &m)
-			blocks[m.Index] = &block{data: m.Block}
-			if m.Index > maxIdx {
-				maxIdx = m.Index
+			if m.Block == nil {
+				m.Block = map[string]interface{}{"type": "text", "text": ""}
 			}
+			blocks[m.Index] = &block{data: m.Block}
+			return room.take(len(data))
 		case "content_block_delta":
 			var m struct {
 				Index int `json:"index"`
@@ -593,14 +665,13 @@ func anthropicStream(ctx context.Context, p aiProvider, endpoint string, req aiL
 			if bl == nil {
 				bl = &block{data: map[string]interface{}{"type": "text", "text": ""}}
 				blocks[m.Index] = bl
-				if m.Index > maxIdx {
-					maxIdx = m.Index
-				}
+			}
+			if err := room.take(64 + len(m.Delta.Text) + len(m.Delta.Partial) + len(m.Delta.Thinking) + len(m.Delta.Signature)); err != nil {
+				return err
 			}
 			switch m.Delta.Type {
 			case "text_delta":
-				s, _ := bl.data["text"].(string)
-				bl.data["text"] = s + m.Delta.Text
+				bl.text.WriteString(m.Delta.Text)
 				text.WriteString(m.Delta.Text)
 				if onText != nil {
 					onText(m.Delta.Text)
@@ -608,14 +679,12 @@ func anthropicStream(ctx context.Context, p aiProvider, endpoint string, req aiL
 			case "input_json_delta":
 				bl.partial.WriteString(m.Delta.Partial)
 			case "thinking_delta":
-				s, _ := bl.data["thinking"].(string)
-				bl.data["thinking"] = s + m.Delta.Thinking
+				bl.thinking.WriteString(m.Delta.Thinking)
 				if think != nil && m.Delta.Thinking != "" {
 					think(m.Delta.Thinking)
 				}
 			case "signature_delta":
-				s, _ := bl.data["signature"].(string)
-				bl.data["signature"] = s + m.Delta.Signature
+				bl.signature.WriteString(m.Delta.Signature)
 			}
 		case "message_delta":
 			var m struct {
@@ -633,15 +702,18 @@ func anthropicStream(ctx context.Context, p aiProvider, endpoint string, req aiL
 			if m.Usage.Out > 0 {
 				out.Usage.Out = m.Usage.Out
 			}
+		case "message_stop":
+			done = true
 		case "error":
 			var m struct {
 				Error struct {
-					Type    string `json:"type"`
-					Message string `json:"message"`
+					Type string `json:"type"`
 				} `json:"error"`
 			}
-			json.Unmarshal([]byte(data), &m)
-			return fmt.Errorf("the provider reported an error: %s", truncateStr(redactText(m.Error.Message+" ("+m.Error.Type+")"), 300))
+			if json.Unmarshal([]byte(data), &m); m.Error.Type != "" {
+				return fmt.Errorf("%w (%s)", aiReported(data), m.Error.Type)
+			}
+			return aiReported(data)
 		}
 		return nil
 	})
@@ -652,10 +724,16 @@ func anthropicStream(ctx context.Context, p aiProvider, endpoint string, req aiL
 		return out, err
 	}
 	var raw []map[string]interface{}
-	for i := 0; i <= maxIdx; i++ {
+	for _, i := range slices.Sorted(maps.Keys(blocks)) {
 		bl := blocks[i]
-		if bl == nil {
-			continue
+		for key, more := range map[string]*strings.Builder{"text": &bl.text, "thinking": &bl.thinking, "signature": &bl.signature} {
+			if more.Len() > 0 {
+				s, _ := bl.data[key].(string)
+				bl.data[key] = s + more.String()
+			}
+		}
+		if bl.data["type"] == "text" && bl.data["text"] == "" {
+			continue // no provider takes an empty text back
 		}
 		if bl.data["type"] == "tool_use" {
 			in, bad := parseToolInput(bl.partial.String())
@@ -674,22 +752,15 @@ func anthropicStream(ctx context.Context, p aiProvider, endpoint string, req aiL
 		}
 		raw = append(raw, bl.data)
 	}
-	out.Raw, _ = json.Marshal(raw)
+	// thinking alone, without the text or the call after it, is refused as well
+	if n := len(raw); n > 0 && raw[n-1]["type"] != "thinking" && raw[n-1]["type"] != "redacted_thinking" {
+		out.Raw, _ = json.Marshal(raw)
+	}
 	out.Text = text.String()
 	if out.Stop == "refusal" {
-		out.Refusal = true
-		out.Calls = nil
+		out.refused()
 	}
-	if out.Stop == "max_tokens" {
-		// a tool call cut off by the token limit is not run
-		for i := range out.Calls {
-			if out.Calls[i].BadInput == "" {
-				continue
-			}
-			out.Calls[i].BadInput = "the response hit the token limit before the tool arguments were complete"
-		}
-	}
-	return out, nil
+	return out, out.ended(done, head.Bytes())
 }
 
 // ─── OpenAI Chat Completions (and compatible APIs) ───
@@ -764,11 +835,13 @@ func openaiStream(ctx context.Context, p aiProvider, endpoint string, req aiLLMR
 		extra    json.RawMessage
 		args     strings.Builder
 	}
-	calls := map[int]*call{}
-	maxIdx := -1
+	calls := map[int]*call{} // the one that an index stands for now
+	var order []*call
 	var text strings.Builder
-	err = sseEvents(resp.Body, func(event, data string) error {
+	room, done, head := aiRoom(aiAnswerMax), false, &capBuffer{max: 2000}
+	err = sseEvents(io.TeeReader(resp.Body, head), func(event, data string) error {
 		if data == "[DONE]" {
+			done = true
 			return nil
 		}
 		var m struct {
@@ -781,8 +854,8 @@ func openaiStream(ctx context.Context, p aiProvider, endpoint string, req aiLLMR
 						Index    int    `json:"index"`
 						ID       string `json:"id"`
 						Function struct {
-							Name      string `json:"name"`
-							Arguments string `json:"arguments"`
+							Name      string          `json:"name"`
+							Arguments json.RawMessage `json:"arguments"` // a string, an object from some servers
 						} `json:"function"`
 						Extra json.RawMessage `json:"extra_content"`
 					} `json:"tool_calls"`
@@ -796,15 +869,14 @@ func openaiStream(ctx context.Context, p aiProvider, endpoint string, req aiLLMR
 					Cached int `json:"cached_tokens"`
 				} `json:"prompt_tokens_details"`
 			} `json:"usage"`
-			Error *struct {
-				Message string `json:"message"`
-			} `json:"error"`
+			Error json.RawMessage `json:"error"`
 		}
-		if json.Unmarshal([]byte(data), &m) != nil {
+		bad := json.Unmarshal([]byte(data), &m)
+		if event == "error" || len(m.Error) > 0 && string(m.Error) != "null" {
+			return aiReported(data)
+		}
+		if bad != nil {
 			return nil
-		}
-		if m.Error != nil {
-			return fmt.Errorf("the provider reported an error: %s", truncateStr(redactText(m.Error.Message), 300))
 		}
 		if m.Usage != nil {
 			out.Usage.In = m.Usage.Prompt - m.Usage.Details.Cached
@@ -812,6 +884,13 @@ func openaiStream(ctx context.Context, p aiProvider, endpoint string, req aiLLMR
 			out.Usage.Out = m.Usage.Completion
 		}
 		for _, ch := range m.Choices {
+			for _, s := range []*string{ch.Delta.Content, ch.Delta.Reasoning, ch.Delta.Reason2} {
+				if s != nil {
+					if err := room.take(len(*s)); err != nil {
+						return err
+					}
+				}
+			}
 			if think := aiThinkingFn(ctx); think != nil {
 				if r := ch.Delta.Reasoning; r != nil && *r != "" {
 					think(*r)
@@ -826,13 +905,15 @@ func openaiStream(ctx context.Context, p aiProvider, endpoint string, req aiLLMR
 				}
 			}
 			for _, tc := range ch.Delta.ToolCalls {
+				if err := room.take(64 + len(tc.ID) + len(tc.Function.Name) + len(tc.Function.Arguments) + len(tc.Extra)); err != nil {
+					return err
+				}
 				c := calls[tc.Index]
-				if c == nil {
+				// some servers send several whole calls with the same index
+				if c == nil || tc.ID != "" && c.id != "" && tc.ID != c.id && tc.Function.Name != "" && c.name != "" {
 					c = &call{}
 					calls[tc.Index] = c
-					if tc.Index > maxIdx {
-						maxIdx = tc.Index
-					}
+					order = append(order, c)
 				}
 				if tc.ID != "" {
 					c.id = tc.ID
@@ -843,7 +924,13 @@ func openaiStream(ctx context.Context, p aiProvider, endpoint string, req aiLLMR
 				if tc.Function.Name != "" {
 					c.name += tc.Function.Name
 				}
-				c.args.WriteString(tc.Function.Arguments)
+				if args := tc.Function.Arguments; len(args) > 0 && string(args) != "null" {
+					var s string
+					if json.Unmarshal(args, &s) != nil {
+						s = string(args)
+					}
+					c.args.WriteString(s)
+				}
 			}
 			if ch.Finish != "" {
 				out.Stop = ch.Finish
@@ -857,11 +944,7 @@ func openaiStream(ctx context.Context, p aiProvider, endpoint string, req aiLLMR
 		}
 		return out, err
 	}
-	for i := 0; i <= maxIdx; i++ {
-		c := calls[i]
-		if c == nil {
-			continue
-		}
+	for _, c := range order {
 		if c.id == "" {
 			c.id = "call_" + randomToken(8)
 		}
@@ -876,9 +959,9 @@ func openaiStream(ctx context.Context, p aiProvider, endpoint string, req aiLLMR
 	}
 
 	if out.Stop == "content_filter" {
-		out.Refusal = true
+		out.refused()
 	}
-	return out, nil
+	return out, out.ended(done, head.Bytes())
 }
 
 // Only complete calls to offered tools are converted. Incomplete JSON and ordinary
@@ -954,6 +1037,11 @@ func bedrockMessages(msgs []aiMsg) []map[string]interface{} {
 		if len(content) == 0 {
 			content = append(content, map[string]string{"text": "(empty)"})
 		}
+		// after a turn that failed there are two messages of the user, and Converse wants turns
+		if n := len(out); n > 0 && out[n-1]["role"] == m.Role {
+			out[n-1]["content"] = append(out[n-1]["content"].([]interface{}), content...)
+			continue
+		}
 		out = append(out, map[string]interface{}{"role": m.Role, "content": content})
 	}
 	return out
@@ -1017,15 +1105,15 @@ func bedrockConverse(ctx context.Context, p aiProvider, req aiLLMRequest, onText
 		input    strings.Builder
 	}
 	tools := map[int]*tu{}
-	maxIdx := -1
 	var text strings.Builder
+	room := aiRoom(aiAnswerMax)
 	err = readEventStream(resp.Body, func(msgType, eventType string, payload []byte) error {
 		if msgType == "exception" || msgType == "error" {
 			var e struct {
 				Message string `json:"message"`
 			}
 			json.Unmarshal(payload, &e)
-			return fmt.Errorf("the provider reported an error: %s %s", eventType, truncateStr(redactText(e.Message), 300))
+			return fmt.Errorf("the provider reported an error: %s %s", eventType, redactText(e.Message))
 		}
 		switch eventType {
 		case "contentBlockStart":
@@ -1041,10 +1129,8 @@ func bedrockConverse(ctx context.Context, p aiProvider, req aiLLMRequest, onText
 			json.Unmarshal(payload, &m)
 			if m.Start.ToolUse != nil {
 				tools[m.Index] = &tu{id: m.Start.ToolUse.ID, name: m.Start.ToolUse.Name}
-				if m.Index > maxIdx {
-					maxIdx = m.Index
-				}
 			}
+			return room.take(len(payload))
 		case "contentBlockDelta":
 			var m struct {
 				Index int `json:"contentBlockIndex"`
@@ -1056,6 +1142,9 @@ func bedrockConverse(ctx context.Context, p aiProvider, req aiLLMRequest, onText
 				} `json:"delta"`
 			}
 			json.Unmarshal(payload, &m)
+			if err := room.take(len(payload)); err != nil {
+				return err
+			}
 			if m.Delta.Text != nil {
 				text.WriteString(*m.Delta.Text)
 				if onText != nil {
@@ -1091,19 +1180,16 @@ func bedrockConverse(ctx context.Context, p aiProvider, req aiLLMRequest, onText
 		}
 		return out, err
 	}
-	for i := 0; i <= maxIdx; i++ {
+	for _, i := range slices.Sorted(maps.Keys(tools)) {
 		t := tools[i]
-		if t == nil {
-			continue
-		}
 		in, bad := parseToolInput(t.input.String())
 		out.Calls = append(out.Calls, aiToolCall{ID: t.id, Name: t.name, Input: in, BadInput: bad})
 	}
 	out.Text = text.String()
 	if out.Stop == "guardrail_intervened" || out.Stop == "content_filtered" {
-		out.Refusal = true
+		out.refused()
 	}
-	return out, nil
+	return out, out.ended(false, nil)
 }
 
 // ─── cost ────────────────────────────────────────────

@@ -159,11 +159,6 @@ func TestImportSSHConfig(t *testing.T) {
 	defer srv.Close()
 	u := newTestUser(t, srv, "sshcfg-user", false)
 	cfg := `
-# global defaults
-Host *
-  User defaultuser
-  ServerAliveInterval 30
-
 Host bastion jump
   HostName 203.0.113.10
   Port 2222
@@ -190,6 +185,11 @@ Match host foo
 
 Host *.internal
   User internal
+
+# Defaults come last: OpenSSH uses the first value that it finds.
+Host *
+  User defaultuser
+  ServerAliveInterval 30
 `
 	var res importResult
 	if code := u.jsonDo("POST", "/api/config/import/sshconfig", map[string]string{"text": cfg, "folder": "Laptop"}, &res); code != 200 {

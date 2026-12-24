@@ -43,7 +43,7 @@ func FuzzImportMRemoteNG(f *testing.F) {
 		if len(data) > 64<<10 || strings.Contains(string(data), "KdfIterations") && len(data) > 4<<10 {
 			return // key derivation is deliberately slow; long inputs with it only slow the fuzzer
 		}
-		importMRemoteNG(uid, data, password)
+		importMRemoteNGWith(newImporter(uid), data, password)
 	})
 }
 
@@ -56,7 +56,7 @@ func FuzzImportSSHConfig(f *testing.F) {
 		if len(text) > 64<<10 {
 			return
 		}
-		importSSHConfig(uid, text, "")
+		importSSHConfigWith(newImporter(uid), text, "")
 	})
 }
 

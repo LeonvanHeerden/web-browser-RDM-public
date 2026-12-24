@@ -579,14 +579,14 @@ func importWinSCPHandler(w http.ResponseWriter, r *http.Request, userID int) {
 // importBookmarks adds bookmarks of a configuration export. folderIDs / connIDs map the
 // ids of the export to the new rows; bookmarks whose folder or connection was not
 // imported are skipped, as are duplicates (same name, path and scope).
-func importBookmarks(userID int, list []Bookmark, folderIDs, connIDs map[int]int) int {
+func importBookmarks(userID int, list []Bookmark, folderIDs, connIDs map[int]int) (imported, notStored int) {
 	existing := map[string]bool{}
 	key := func(b Bookmark) string { return b.Name + "\x00" + b.Path + "\x00" + b.Scope + "\x00" + b.Tag }
 	for _, b := range loadBookmarks(`user_id=?`, userID) {
 		existing[key(b)] = true
 	}
 	now := time.Now().UTC().Format(time.RFC3339)
-	n, imported := bookmarkCount(userID), 0
+	n := bookmarkCount(userID)
 	for _, b := range list {
 		switch b.Scope {
 		case "folder":
@@ -601,21 +601,15 @@ func importBookmarks(userID int, list []Bookmark, folderIDs, connIDs map[int]int
 			existing[key(b)] = true
 			imported++
 			n++
+		} else {
+			logLine("import a bookmark: %v", err)
+			notStored++
 		}
 	}
 	if imported > 0 {
 		notifyBookmarksChanged(userID)
 	}
-	return imported
-}
-
-// copyBookmarksForConnection is used when a connection is duplicated.
-func copyBookmarksForConnection(fromConn, toConn, userID int) {
-	now := time.Now().UTC().Format(time.RFC3339)
-	for _, b := range loadBookmarks(`user_id=? AND scope='connection' AND scope_id=?`, userID, fromConn) {
-		b.ScopeID = toConn
-		insertBookmark(userID, b, now)
-	}
+	return imported, notStored
 }
 
 // deleteBookmarksForScope removes bookmarks bound to a deleted connection or folder.

@@ -13,11 +13,19 @@ const folderMaxDepth = 32
 // Serialize hierarchy changes so concurrent moves cannot introduce a cycle.
 var folderHierarchyMu sync.Mutex
 
-func folderPath(list []Folder, id int) string {
-	byID := map[int]Folder{}
-	for _, f := range list {
-		byID[f.ID] = f
+func folderPath(list []Folder, id int) string { return foldersByID(list).path(id) }
+
+type folderIndex map[int]*Folder
+
+func foldersByID(list []Folder) folderIndex {
+	byID := make(folderIndex, len(list))
+	for i := range list {
+		byID[list[i].ID] = &list[i]
 	}
+	return byID
+}
+
+func (byID folderIndex) path(id int) string {
 	parts := []string{}
 	seen := map[int]bool{}
 	for id > 0 && !seen[id] && len(parts) < folderMaxDepth {

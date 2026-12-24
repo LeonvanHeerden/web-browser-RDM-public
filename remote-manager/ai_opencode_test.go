@@ -24,10 +24,10 @@ func fakeOpencodeCatalog(t *testing.T, base string) {
 		w.Write([]byte(doc))
 	}))
 	t.Cleanup(srv.Close)
-	old := opencodeCatalogURL
-	opencodeCatalogURL = srv.URL
+	old, own := opencodeCatalogURL, opencodeOwn
+	opencodeCatalogURL, opencodeOwn = srv.URL, func(string) bool { return true }
 	resetOpencodeCatalog()
-	t.Cleanup(func() { opencodeCatalogURL = old; resetOpencodeCatalog() })
+	t.Cleanup(func() { opencodeCatalogURL, opencodeOwn = old, own; resetOpencodeCatalog() })
 }
 
 func resetOpencodeCatalog() {

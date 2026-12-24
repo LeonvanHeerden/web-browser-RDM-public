@@ -98,19 +98,14 @@ func loadSSHKey(id, userID int) (sshKey, error) {
 	return k, nil
 }
 
-func loadSSHKeys(userID int) []sshKey {
+func loadSSHKeys(userID int) ([]sshKey, error) {
 	out := []sshKey{}
-	rows, err := db.Query(`SELECT `+sshKeyCols+` FROM ssh_keys WHERE user_id=? ORDER BY name COLLATE NOCASE, id`, userID)
-	if err != nil {
-		return out
-	}
-	defer rows.Close()
-	for rows.Next() {
-		if k, err := scanSSHKey(rows); err == nil {
-			out = append(out, k)
-		}
-	}
-	return out
+	err := eachRow(`SELECT `+sshKeyCols+` FROM ssh_keys WHERE user_id=? ORDER BY name COLLATE NOCASE, id`, func(sc rowScanner) error {
+		k, err := scanSSHKey(sc)
+		out = append(out, k)
+		return err
+	}, userID)
+	return out, err
 }
 
 // storedKeyPEM returns the decrypted private key of a key in userID's key store.
@@ -172,12 +167,16 @@ func keyDeployments(keyID int) []int {
 }
 
 func setKeyDeployed(keyID, connID, userID int, deployed bool) {
+	var err error
 	if deployed {
-		db.Exec(`INSERT INTO ssh_key_deployments (key_id, conn_id, user_id, deployed_at) VALUES (?,?,?,?)
+		_, err = db.Exec(`INSERT INTO ssh_key_deployments (key_id, conn_id, user_id, deployed_at) VALUES (?,?,?,?)
 			ON CONFLICT(key_id, conn_id) DO UPDATE SET user_id=excluded.user_id, deployed_at=excluded.deployed_at`,
 			keyID, connID, userID, time.Now().UTC().Format(time.RFC3339))
 	} else {
-		db.Exec(`DELETE FROM ssh_key_deployments WHERE key_id=? AND conn_id=?`, keyID, connID)
+		_, err = db.Exec(`DELETE FROM ssh_key_deployments WHERE key_id=? AND conn_id=?`, keyID, connID)
+	}
+	if err != nil {
+		logLine("note where a key is: %s", err)
 	}
 }
 
@@ -311,9 +310,16 @@ func parseImportedKey(text, passphrase string) (raw interface{}, pub ssh.PublicK
 		}
 		return raw, nil, "", nil
 	}
-	pk, cmt, _, _, perr := ssh.ParseAuthorizedKey([]byte(text))
+	pk, cmt, options, rest, perr := ssh.ParseAuthorizedKey([]byte(text))
 	if perr != nil {
 		return nil, nil, "", fmt.Errorf("not an SSH key (paste a private key or a line like ssh-ed25519 AAAA… comment)")
+	}
+	if len(options) > 0 {
+		return nil, nil, "", fmt.Errorf("this line limits its key (%s). WRM stores the key without such options, and Deploy would add it without the limits. "+
+			"Paste the line from %s on if the key may have full access, or add this line on the server yourself", truncateStr(strings.Join(options, ","), 100), pk.Type())
+	}
+	if _, _, _, _, err := ssh.ParseAuthorizedKey(rest); err == nil {
+		return nil, nil, "", fmt.Errorf("this text has more than one key; add them one at a time")
 	}
 	return nil, pk, cmt, nil
 }
@@ -369,6 +375,26 @@ func runRemoteScript(cl *ssh.Client, script, stdin string, timeout time.Duration
 	return runRemoteScriptLimit(cl, script, stdin, timeout, 32<<20)
 }
 
+// remoteScriptArgMax is the longest script sent as an argument: Linux takes at most 128 KiB in
+// one argument, and sshd passes the whole command line to the login shell as one.
+const remoteScriptArgMax = 100 << 10
+
+// remoteScriptCommand returns the command line that runs script, and what to send on its stdin.
+// A longer script (a deployment of hundreds of files) goes over stdin, in front of the script's
+// own input. The braces make a script that was cut off a syntax error, so no half of it runs.
+func remoteScriptCommand(script, stdin string) (cmd, input string) {
+	cmd = "sh -c " + shellQuote(script)
+	if len(cmd) <= remoteScriptArgMax {
+		return cmd, stdin
+	}
+	script = "{\n" + script + "\n}"
+	read := "cat"
+	if stdin != "" {
+		read = fmt.Sprintf("dd bs=1 count=%d 2>/dev/null", len(script)) // exactly this much, the rest is the input
+	}
+	return "sh -c " + shellQuote(`eval "$(`+read+`)"`), script + stdin
+}
+
 // runRemoteScriptLimit is runRemoteScript with an explicit stdout cap.
 func runRemoteScriptLimit(cl *ssh.Client, script, stdin string, timeout time.Duration, outMax int) (string, error) {
 	s, err := cl.NewSession()
@@ -377,10 +403,11 @@ func runRemoteScriptLimit(cl *ssh.Client, script, stdin string, timeout time.Dur
 	}
 	defer s.Close()
 	out, errb := &capBuffer{max: outMax}, &capBuffer{max: 64 << 10}
-	s.Stdin = strings.NewReader(stdin)
+	cmd, input := remoteScriptCommand(script, stdin)
+	s.Stdin = strings.NewReader(input)
 	s.Stdout, s.Stderr = out, errb
 	done := make(chan error, 1)
-	go func() { done <- s.Run("sh -c " + shellQuote(script)) }()
+	go func() { done <- s.Run(cmd) }()
 	select {
 	case err = <-done:
 	case <-time.After(timeout):
@@ -412,7 +439,7 @@ b=$(printf '%s\n' "$k" | awk '{print $2}')
 [ -n "$b" ] || exit 3
 mkdir -p "$d" || exit 4
 [ -f "$f" ] || : > "$f" || exit 4
-if awk -v b="$b" '{for(i=1;i<=NF;i++) if($i==b) f=1} END{exit !f}' "$f"; then echo WRM_ALREADY; exit 0; fi
+if awk -v b="$b" '/^[ \t]*#/{next} {for(i=1;i<=NF;i++) if($i==b) f=1} END{exit !f}' "$f"; then echo WRM_ALREADY; exit 0; fi
 if [ -s "$f" ] && [ -n "$(tail -c 1 "$f")" ]; then echo >> "$f"; fi
 printf '%s\n' "$k" >> "$f" || exit 5
 if command -v restorecon >/dev/null 2>&1; then restorecon -F "$d" "$f" >/dev/null 2>&1; fi
@@ -421,10 +448,10 @@ echo WRM_ADDED`
 IFS= read -r b || [ -n "$b" ] || exit 3
 [ -n "$b" ] || exit 3
 [ -f "$f" ] || { echo "WRM_REMOVED 0"; exit 0; }
-n=$(awk -v b="$b" '{for(i=1;i<=NF;i++) if($i==b){c++; next}} END{print c+0}' "$f") || exit 4
+n=$(awk -v b="$b" '/^[ \t]*#/{next} {for(i=1;i<=NF;i++) if($i==b){c++; next}} END{print c+0}' "$f") || exit 4
 [ "$n" -gt 0 ] || { echo "WRM_REMOVED 0"; exit 0; }
 t="$f.wrm.$$"
-(umask 077; awk -v b="$b" '{for(i=1;i<=NF;i++) if($i==b) next} {print}' "$f" > "$t") && cat "$t" > "$f"; r=$?
+(umask 077; awk -v b="$b" '/^[ \t]*#/{print; next} {for(i=1;i<=NF;i++) if($i==b) next} {print}' "$f" > "$t") && cat "$t" > "$f"; r=$?
 rm -f "$t"
 [ $r -eq 0 ] || exit 5
 echo "WRM_REMOVED $n"`
@@ -609,9 +636,13 @@ func deployKey(r *http.Request, userID int, k sshKey, id int, useKey bool) keyHo
 			res.Error = "the key was added, but logging in with it failed: " + err.Error()
 		} else {
 			tc.Close()
-			db.Exec(`UPDATE connections SET auth_method='KEY_REF', key_id=?, credential_id=NULL, username=? WHERE id=? AND user_id=?`, k.ID, c.Username, id, userID)
-			res.Switched = true
-			restartTunnels(id)
+			if n, err := rowsChanged(db.Exec(`UPDATE connections SET auth_method='KEY_REF', key_id=?, credential_id=NULL, username=? WHERE id=? AND user_id=?`, k.ID, c.Username, id, userID)); err != nil {
+				logLine("switch a connection to a key: %s", err)
+				res.Error = "the key was added, but the connection still uses its earlier login: " + databaseDownText(err)
+			} else if n > 0 {
+				res.Switched = true
+				restartTunnels(id)
+			}
 		}
 	}
 	auditLogRef(r, userID, usernameOf(userID), "ssh_key.deployed", k.Name, map[string]interface{}{"key": k.Fingerprint, "conn": c.Name,
@@ -694,10 +725,16 @@ func apiKeysHandler(w http.ResponseWriter, r *http.Request) {
 	if rest == "" {
 		switch r.Method {
 		case http.MethodGet:
-			keys := loadSSHKeys(userID)
+			keys, err := loadSSHKeys(userID)
 			for i := range keys {
-				keys[i].UsedBy, _ = keyUsage(keys[i].ID, userID)
+				if err == nil {
+					keys[i].UsedBy, err = keyUsage(keys[i].ID, userID)
+				}
 				keys[i].Deployed = keyDeployments(keys[i].ID)
+			}
+			if err != nil {
+				databaseDown(w, "read the key store", err)
+				return
 			}
 			jsonOK(w, keys)
 		case http.MethodPost:
@@ -736,9 +773,18 @@ func apiKeysHandler(w http.ResponseWriter, r *http.Request) {
 			jsonError(w, "Bad JSON", 400)
 			return
 		}
+		name, text := k.Name, ""
+		if in.Name != nil {
+			if name = truncateStr(strings.TrimSpace(*in.Name), 120); name == "" {
+				jsonError(w, "Name is required", 400)
+				return
+			}
+		}
+		set, args := "name=?", []interface{}{name}
+		var info map[string]interface{}
 		if in.Certificate != nil {
-			text := strings.TrimSpace(*in.Certificate)
-			info := map[string]interface{}{"key_id": id, "key": k.Fingerprint}
+			text = strings.TrimSpace(*in.Certificate)
+			info = map[string]interface{}{"key_id": id, "key": k.Fingerprint}
 			if text != "" {
 				cert, err := parseUserCert(text)
 				if err != nil {
@@ -754,19 +800,20 @@ func apiKeysHandler(w http.ResponseWriter, r *http.Request) {
 				ci := certInfoOf(cert)
 				info["cert_key_id"], info["principals"], info["valid_before"], info["ca"] = ci.KeyID, ci.Principals, ci.ValidBefore, ci.CA
 			}
-			db.Exec(`UPDATE ssh_keys SET certificate=? WHERE id=? AND user_id=?`, text, id, userID)
+			set, args = "name=?, certificate=?", append(args, text)
+		}
+		if n, err := rowsChanged(db.Exec(`UPDATE ssh_keys SET `+set+` WHERE id=? AND user_id=?`, append(args, id, userID)...)); err != nil {
+			unchanged(w, "change a key", err)
+			return
+		} else if n == 0 {
+			jsonError(w, "Not found", 404)
+			return
+		}
+		if info != nil {
 			auditLog(r, userID, map[bool]string{true: "ssh_key.certificate_set", false: "ssh_key.certificate_removed"}[text != ""], k.Name, info)
 		}
-		if in.Name != nil {
-			name := truncateStr(strings.TrimSpace(*in.Name), 120)
-			if name == "" {
-				jsonError(w, "Name is required", 400)
-				return
-			}
-			db.Exec(`UPDATE ssh_keys SET name=? WHERE id=? AND user_id=?`, name, id, userID)
-			if name != k.Name {
-				auditLog(r, userID, "ssh_key.renamed", name, map[string]interface{}{"key_id": id, "old_name": k.Name})
-			}
+		if name != k.Name {
+			auditLog(r, userID, "ssh_key.renamed", name, map[string]interface{}{"key_id": id, "old_name": k.Name})
 		}
 		jsonOK(w, map[string]bool{"ok": true})
 	case action == "" && r.Method == http.MethodDelete:
@@ -804,9 +851,9 @@ func apiKeysHandler(w http.ResponseWriter, r *http.Request) {
 			jsonError(w, "Unauthorized", 401)
 			return
 		}
-		switch checkPasswordLimited(r, u, in.Password) {
-		case pwLocked:
-			jsonError(w, "Too many attempts. Try again later.", 429)
+		switch checked := checkPasswordLimited(r, u, in.Password); checked {
+		case pwLocked, pwUnknown:
+			passwordNotChecked(w, checked)
 			return
 		case pwWrong:
 			auditLog(r, userID, "ssh_key.export_denied", k.Name, map[string]string{"reason": "wrong password"})
@@ -988,7 +1035,12 @@ func authorizedKeysHandler(w http.ResponseWriter, r *http.Request, userID int, c
 			return
 		}
 		mine := map[string]sshKey{}
-		for _, k := range loadSSHKeys(userID) {
+		keys, err := loadSSHKeys(userID)
+		if err != nil {
+			databaseDown(w, "read the key store", err)
+			return
+		}
+		for _, k := range keys {
 			mine[k.Fingerprint] = k
 		}
 		current := loginKeyFingerprint(c)

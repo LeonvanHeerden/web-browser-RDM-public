@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/md5" // #nosec G501 -- the ETag of S3, not a security check
 	"crypto/sha256"
@@ -52,7 +53,14 @@ type s3Client struct {
 	cfg  s3Config
 	base *url.URL
 	http *http.Client
+	slow *http.Client // for copies and files: the answer comes when the storage has written all of it
 }
+
+// How long a storage may take for the first byte of its answer (variables for the tests).
+var (
+	s3AnswerWait = 30 * time.Second
+	s3CopyWait   = 15 * time.Minute
+)
 
 type s3Entry struct {
 	Key          string `json:"key"`
@@ -84,12 +92,15 @@ func newS3Client(cfg s3Config) (*s3Client, error) {
 	if cfg.Region == "" {
 		cfg.Region = "us-east-1"
 	}
-	return &s3Client{cfg: cfg, base: u, http: &http.Client{
-		Transport: s3TransportFor(u, cfg.CAFingerprint),
-		CheckRedirect: func(*http.Request, []*http.Request) error {
-			return http.ErrUseLastResponse // a redirect to another host would leak the signature
-		},
-	}}, nil
+	client := func(wait time.Duration) *http.Client {
+		return &http.Client{
+			Transport: s3TransportFor(u, cfg.CAFingerprint, wait),
+			CheckRedirect: func(*http.Request, []*http.Request) error {
+				return http.ErrUseLastResponse // a redirect to another host would leak the signature
+			},
+		}
+	}
+	return &s3Client{cfg: cfg, base: u, http: client(s3AnswerWait), slow: client(s3CopyWait)}, nil
 }
 
 // s3Transports has one transport for each storage server, so that a client for one object uses
@@ -101,13 +112,13 @@ var s3Transports struct {
 	m map[string]*http.Transport
 }
 
-const s3TransportsMax = 64
+const s3TransportsMax = 128
 
 // s3TransportFor: the name holds everything a connection was checked with, so a changed
 // fingerprint or egress policy never uses a connection that was opened before.
-func s3TransportFor(u *url.URL, fingerprint string) *http.Transport {
+func s3TransportFor(u *url.URL, fingerprint string, wait time.Duration) *http.Transport {
 	pin := strings.ToLower(fingerprint)
-	name := strings.Join([]string{u.Scheme, strings.ToLower(u.Host), pin, getSetting("egress_policy"), getSetting("egress_allow_hosts")}, "\n")
+	name := strings.Join([]string{u.Scheme, strings.ToLower(u.Host), pin, getSetting("egress_policy"), getSetting("egress_allow_hosts"), wait.String()}, "\n")
 	s3Transports.Lock()
 	defer s3Transports.Unlock()
 	if tr := s3Transports.m[name]; tr != nil {
@@ -124,6 +135,7 @@ func s3TransportFor(u *url.URL, fingerprint string) *http.Transport {
 		delete(s3Transports.m, old)
 	}
 	tr := newS3Transport(pin)
+	tr.ResponseHeaderTimeout = wait
 	s3Transports.m[name] = tr
 	return tr
 }
@@ -149,13 +161,13 @@ func newS3Transport(pin string) *http.Transport {
 		}
 	}
 	return &http.Transport{
-		DialContext:           egressDialContext, // re-checks the resolved address on every connection
-		TLSClientConfig:       tlsCfg,
-		TLSHandshakeTimeout:   10 * time.Second,
-		ResponseHeaderTimeout: 30 * time.Second,
-		IdleConnTimeout:       15 * time.Second, // before the storage closes it (a request on a closed one fails)
-		MaxIdleConns:          16,
-		MaxIdleConnsPerHost:   8,
+		DialContext:         egressDialContext, // re-checks the resolved address on every connection
+		TLSClientConfig:     tlsCfg,
+		TLSHandshakeTimeout: 10 * time.Second,
+		IdleConnTimeout:     15 * time.Second, // before the storage closes it (a request on a closed one fails)
+		MaxIdleConns:        16,
+		MaxIdleConnsPerHost: 8,
+		DisableCompression:  true, // an object is passed on as it is stored, see getText
 	}
 }
 
@@ -336,9 +348,13 @@ func (c *s3Client) do(ctx context.Context, method, key string, q url.Values, bod
 			}
 		}
 		c.sign(req, body, "")
+		client := c.http
+		if hdr.Get("x-amz-copy-source") != "" {
+			client = c.slow
+		}
 		start := time.Now()
 		// #nosec G704 -- same endpoint, already validated when the storage was saved
-		resp, err := c.http.Do(req)
+		resp, err := client.Do(req)
 		op := storageOp{At: start.UTC().Format(time.RFC3339Nano), Op: s3OpName(method, key, q, hdr), Method: method,
 			Key: storageOpKey(c.cfg, key), Ms: time.Since(start).Milliseconds(), Bytes: int64(len(body)), Source: storageSourceOf(ctx)}
 		if attempt > 0 {
@@ -435,6 +451,7 @@ func (c *s3Client) checkAccess(ctx context.Context, list bool) (writeOnly bool, 
 }
 
 type listBucketResult struct {
+	EncodingType          string `xml:"EncodingType"`
 	IsTruncated           bool   `xml:"IsTruncated"`
 	NextContinuationToken string `xml:"NextContinuationToken"`
 	Contents              []struct {
@@ -464,7 +481,8 @@ func humanSize(n int64) string {
 
 // list returns one page of a prefix listing; relPrefix is relative to the storage prefix.
 func (c *s3Client) list(ctx context.Context, relPrefix, cursor string, max int) (s3List, error) {
-	q := url.Values{"list-type": []string{"2"}, "delimiter": []string{"/"}}
+	// Without the encoding one key with a control character makes the whole answer unreadable XML.
+	q := url.Values{"list-type": []string{"2"}, "delimiter": []string{"/"}, "encoding-type": []string{"url"}}
 	if p := c.fullKey(relPrefix); p != "" {
 		q.Set("prefix", p)
 	}
@@ -485,13 +503,21 @@ func (c *s3Client) list(ctx context.Context, relPrefix, cursor string, max int) 
 	}
 	out := s3List{Next: parsed.NextContinuationToken, Truncated: parsed.IsTruncated, Prefixes: []string{}, Objects: []s3Entry{}}
 	base := storageKeyPrefix(Storage{Prefix: c.cfg.Prefix})
+	name := func(v string) string {
+		if parsed.EncodingType == "url" { // not every storage does it
+			if plain, err := url.QueryUnescape(v); err == nil {
+				v = plain
+			}
+		}
+		return strings.TrimPrefix(v, base)
+	}
 	for _, p := range parsed.CommonPrefixes {
-		out.Prefixes = append(out.Prefixes, strings.TrimPrefix(p.Prefix, base))
+		out.Prefixes = append(out.Prefixes, name(p.Prefix))
 	}
 	for _, o := range parsed.Contents {
-		key := strings.TrimPrefix(o.Key, base)
-		if key == "" {
-			continue // the folder marker itself
+		key := name(o.Key)
+		if key == "" || key == relPrefix {
+			continue // the marker of the listed folder, which is no file in it
 		}
 		out.Objects = append(out.Objects, s3Entry{
 			Key: key, Size: o.Size, ETag: strings.Trim(o.ETag, `"`),
@@ -514,6 +540,25 @@ func (c *s3Client) get(ctx context.Context, key, rangeHeader string) (*http.Resp
 		h.Set("Range", rangeHeader)
 	}
 	return c.do(ctx, http.MethodGet, key, nil, nil, h)
+}
+
+// getText is get for the editor: an object that was stored with Content-Encoding: gzip, as web
+// servers want their files, comes unpacked.
+func (c *s3Client) getText(ctx context.Context, key string) (*http.Response, error) {
+	resp, err := c.get(ctx, key, "")
+	if err != nil || !strings.EqualFold(resp.Header.Get("Content-Encoding"), "gzip") {
+		return resp, err
+	}
+	zr, err := gzip.NewReader(resp.Body)
+	if err != nil {
+		resp.Body.Close()
+		return nil, fmt.Errorf("the compressed object could not be read: %w", err)
+	}
+	resp.Body = struct {
+		io.Reader
+		io.Closer
+	}{zr, resp.Body}
+	return resp, nil
 }
 
 func (c *s3Client) head(ctx context.Context, key string) (s3ObjectMeta, error) {
@@ -666,7 +711,7 @@ func (c *s3Client) putFileOnce(ctx context.Context, key string, open func() (io.
 	c.sign(req, nil, shaHex)
 	start := time.Now()
 	// #nosec G704 -- same endpoint, already validated when the storage was saved
-	resp, err := c.http.Do(req)
+	resp, err := c.slow.Do(req)
 	op := storageOp{At: start.UTC().Format(time.RFC3339Nano), Op: "PutObject", Method: http.MethodPut,
 		Key: storageOpKey(c.cfg, key), Ms: time.Since(start).Milliseconds(), Bytes: size, Source: storageSourceOf(ctx)}
 	if err != nil {

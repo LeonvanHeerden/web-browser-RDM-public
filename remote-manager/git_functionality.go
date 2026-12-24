@@ -374,10 +374,10 @@ func loadGitServerHealth(userID int) []gitServerHealth {
 			out, in = append(out, h), append(in, folder)
 		}
 	}
-	folders := loadFolders(userID)
+	folders := foldersByID(loadFolders(userID))
 	for i, id := range in {
 		if id != nil {
-			out[i].Folder = folderPath(folders, *id)
+			out[i].Folder = folders.path(*id)
 		}
 	}
 	return out

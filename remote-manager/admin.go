@@ -96,6 +96,25 @@ func waitTerminalsEnded(limit time.Duration) bool {
 	}
 }
 
+const wsCloseWait = 2 * time.Second
+
+// wsHangUp ends a WebSocket after its close message. A connection that is closed while data of
+// the browser is still unread is reset: the browser then sees neither the close message nor the
+// last output, and reports a lost connection instead of the reason. So WRM reads on until the
+// browser has answered. reading ends with the goroutine that reads ws; nil when there is none.
+func wsHangUp(ws *websocket.Conn, reading <-chan struct{}) {
+	defer ws.Close()
+	defer time.AfterFunc(wsCloseWait, func() { ws.Close() }).Stop()
+	if reading != nil {
+		<-reading
+	}
+	for {
+		if _, _, err := ws.NextReader(); err != nil {
+			return
+		}
+	}
+}
+
 // wsCloseRevoked tells the browser not to reconnect automatically.
 const wsCloseRevoked = 4003
 

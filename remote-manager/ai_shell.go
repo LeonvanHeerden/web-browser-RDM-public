@@ -498,6 +498,9 @@ func globMatch(pattern, s string, pathMode bool) bool {
 // sensitive file (cat /etc/sha*). In path mode a single * does not cross "/" (as in the
 // shell) and ** does.
 func globsOverlap(a, b string, pathMode bool) bool {
+	if len(a)+len(b) > 1024 { // no file has such a name, and comparing them would take seconds
+		return true
+	}
 	const dstar = '\x00'
 	norm := func(s string) []rune {
 		var out []rune

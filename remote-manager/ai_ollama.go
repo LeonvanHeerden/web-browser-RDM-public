@@ -394,7 +394,8 @@ func ollamaExecute(ctx context.Context, action, base, model string) (string, err
 			if _, err := ollamaLookPath("curl"); err != nil {
 				return "", fmt.Errorf("curl is required for the official install script")
 			}
-			return ollamaRun(ctx, "sh", "-c", "curl -fsSL https://ollama.com/install.sh | sh")
+			// not curl … | sh, which hides that the download failed and runs a half one
+			return ollamaRun(ctx, "sh", "-c", `script=$(curl -fsSL https://ollama.com/install.sh) && printf '%s\n' "$script" | sh`)
 		case "darwin":
 			if _, err := ollamaLookPath("brew"); err != nil {
 				return "", fmt.Errorf("Homebrew is required; install Ollama from https://ollama.com/download instead")
@@ -533,12 +534,12 @@ func aiListModels(ctx context.Context, p aiProvider) ([]string, error) {
 	req.Header.Set("User-Agent", "WRM-PRO/"+AppVersion)
 	resp, err := aiHTTPClient.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("cannot reach the provider: %v", err)
+		return nil, p.clean(fmt.Errorf("cannot reach the provider: %v", err))
 	}
 	defer resp.Body.Close()
 	b, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	if resp.StatusCode/100 != 2 {
-		return nil, &aiAPIError{Status: resp.StatusCode, Msg: aiErrorMessage(b)}
+		return nil, p.clean(&aiAPIError{Status: resp.StatusCode, Msg: aiErrorMessage(b)})
 	}
 	var res struct {
 		Data []struct {

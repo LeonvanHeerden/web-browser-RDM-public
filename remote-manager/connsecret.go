@@ -122,9 +122,9 @@ func connectionSecretHandler(w http.ResponseWriter, r *http.Request, userID int,
 		return
 	}
 	if hasPassword {
-		switch checkPasswordLimited(r, u, in.Password) {
-		case pwLocked:
-			jsonError(w, "Too many attempts. Try again later.", 429)
+		switch checked := checkPasswordLimited(r, u, in.Password); checked {
+		case pwLocked, pwUnknown:
+			passwordNotChecked(w, checked)
 			return
 		case pwWrong:
 			auditLogRef(r, userID, u.Username, "connection.secret_denied", cur.Name, map[string]interface{}{"id": cur.ID, "reason": "wrong confirmation"}, auditRef{ConnID: cur.ID})

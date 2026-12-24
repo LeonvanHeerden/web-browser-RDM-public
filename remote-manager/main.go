@@ -41,7 +41,7 @@ import (
 var staticFiles embed.FS
 
 // AppVersion can be overridden at build time with -ldflags "-X main.AppVersion=..."
-var AppVersion = "v14.63.1"
+var AppVersion = "v14.63.2"
 
 const sessionCookieName = "wrm_session"
 
@@ -837,7 +837,11 @@ func serve(stop <-chan struct{}) int {
 	}
 	tlsOn := certFile != "" && keyFile != ""
 	if tlsOn {
-		appTLSCertFile, appTLSKeyFile = certFile, keyFile
+		var err error
+		if srv.TLSConfig, err = tlsFromFiles(certFile, keyFile); err != nil {
+			log.Fatalf("HTTPS certificate: %v", err)
+		}
+		appTLS = srv.TLSConfig.Clone()
 	}
 	if !tlsOn {
 		log.Printf("NOTE: serving plain HTTP. Use HTTPS (HTTPS_CERT_FILE/HTTPS_KEY_FILE, HTTPS_SELF_SIGNED=1 or a reverse proxy) — browsers allow the microphone for voice calls only over HTTPS.")
@@ -866,9 +870,20 @@ func serve(stop <-chan struct{}) int {
 					Addr: shareAddr, Handler: shareListenerRouter(),
 					ReadHeaderTimeout: 30 * time.Second, IdleTimeout: 120 * time.Second, MaxHeaderBytes: 64 << 10,
 				}
+				var err error
+				if shareSrv.TLSConfig, err = tlsFromFiles(shareCert, shareKey); err != nil {
+					log.Printf("ERROR: share listener: the certificate cannot be used: %v", err)
+					shareSrv = nil
+				}
+			}
+			if shareSrv != nil {
 				log.Printf("Share listener on %s (HTTPS, certificate %s): share pages are served only there and on the main listener", shareAddr, shareCert) // #nosec G706 -- shareAddr is a validated host:port setting and shareCert is an operator-configured path, never request data
 			}
 		}
+	}
+
+	if own, _ := selfSignedFiles(); certFile == own || shareCert == own {
+		goSafeLoop("self-signed certificate", selfSignedLoop)
 	}
 
 	shutdownDone := make(chan struct{})
@@ -918,7 +933,7 @@ func serve(stop <-chan struct{}) int {
 	publishLocalURL(addr, tlsOn)
 	if shareSrv != nil {
 		go func() {
-			if err := shareSrv.ListenAndServeTLS(shareCert, shareKey); err != nil && err != http.ErrServerClosed {
+			if err := shareSrv.ListenAndServeTLS("", ""); err != nil && err != http.ErrServerClosed {
 				log.Printf("ERROR: share listener on %s stopped: %v", shareSrv.Addr, err)
 			}
 		}()
@@ -930,7 +945,7 @@ func serve(stop <-chan struct{}) int {
 	}
 	ln = wrapAccessListener(ln)
 	if tlsOn {
-		err = srv.ServeTLS(ln, certFile, keyFile)
+		err = srv.ServeTLS(ln, "", "")
 	} else {
 		err = srv.Serve(ln)
 	}
@@ -1256,13 +1271,16 @@ func openLiveSQLite() {
 	// PRAGMAs are per connection. A PRAGMA run once only reaches one pooled connection, so
 	// both busy_timeout and foreign_keys are part of the DSN; otherwise ON DELETE CASCADE
 	// and FK checks work only on whichever connection happened to run the statement.
+	// _txlock: a transaction that reads first and then writes gets "database is locked" at once,
+	// without busy_timeout, when somebody else wrote in between. So each takes the write lock when
+	// it begins and waits for it there.
 	dsn := dbPath
 	if !strings.ContainsAny(dbPath, "#") {
 		sep := "?"
 		if strings.Contains(dbPath, "?") {
 			sep = "&"
 		}
-		dsn = dbPath + sep + "_pragma=busy_timeout(10000)&_pragma=foreign_keys(1)"
+		dsn = dbPath + sep + "_pragma=busy_timeout(10000)&_pragma=foreign_keys(1)&_txlock=immediate"
 	}
 	db, err = sql.Open("sqlite", dsn)
 	if err != nil {
@@ -2842,18 +2860,20 @@ func apiConnectionByIDHandler(w http.ResponseWriter, r *http.Request) {
 		if _, ok := jitRequire(w, r, userID, id, "duplicate"); !ok { // the copy gets the saved login
 			return
 		}
-		res, err := db.Exec(`INSERT INTO connections (name,protocol,host,username,auth_method,password,private_key,key_path,folder_id,user_id,jump_conn_id,web_path,monitor,options,key_id,credential_id,tags,bmc,notes,proxy_id)
-			SELECT name || ' (copy)',protocol,host,username,auth_method,password,private_key,key_path,folder_id,user_id,jump_conn_id,web_path,monitor,options,key_id,credential_id,tags,bmc,notes,proxy_id FROM connections WHERE id=? AND user_id=?`, id, userID)
-		if err != nil {
-			jsonError(w, err.Error(), 500)
+		nid, err := copyConnection(id, userID)
+		if errors.Is(err, sql.ErrNoRows) {
+			jsonError(w, "Not found", 404)
 			return
 		}
-		nid, _ := res.LastInsertId()
-		copyTunnelDefs(id, int(nid))
-		saveVisualLabel(db, "connection", int(nid), userID, loadVisualLabel("connection", id))
-		copySnippetsForConnection(id, int(nid), userID)
-		copyBookmarksForConnection(id, int(nid), userID)
-		dup, _ := loadConnectionRaw(int(nid))
+		if err != nil {
+			unchanged(w, "duplicate a connection", err)
+			return
+		}
+		dup, err := loadConnectionRaw(nid)
+		if err != nil {
+			databaseDown(w, "read the duplicate of a connection", err)
+			return
+		}
 		auditLog(r, userID, "connection.created", dup.Name, map[string]interface{}{"duplicate_of": id})
 		jsonOK(w, dup.view())
 	default:
@@ -2978,7 +2998,11 @@ func apiConnectionsBulkHandler(w http.ResponseWriter, r *http.Request) {
 		}) {
 			return
 		}
-		n := bulkTag(userID, payload.IDs, payload.Add, payload.Remove)
+		n, err := bulkTag(userID, payload.IDs, payload.Add, payload.Remove)
+		if err != nil {
+			unchanged(w, "tag the connections", err)
+			return
+		}
 		auditLog(r, userID, "connection.tagged", "", map[string]interface{}{"ids": payload.IDs, "add": normalizeTags(payload.Add), "remove": normalizeTags(payload.Remove), "changed": n})
 		jsonOK(w, map[string]interface{}{"ok": true, "changed": n})
 		return
@@ -3327,9 +3351,9 @@ func apiExportHandler(w http.ResponseWriter, r *http.Request) {
 			jsonError(w, "Unauthorized", 401)
 			return
 		}
-		switch checkPasswordLimited(r, u, p.Password) {
-		case pwLocked:
-			jsonError(w, "Too many attempts. Try again later.", 429)
+		switch checked := checkPasswordLimited(r, u, p.Password); checked {
+		case pwLocked, pwUnknown:
+			passwordNotChecked(w, checked)
 			return
 		case pwWrong:
 			auditLog(r, userID, "config.export_denied", "", map[string]string{"reason": "wrong password"})
@@ -3386,9 +3410,12 @@ func apiExportHandler(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	for i := range conns {
-		var notes string
+		var notes, unwatched string
 		if read(&notes, `SELECT COALESCE(notes,'') FROM connections WHERE id=?`, conns[i].ID); notes != "" {
 			conns[i].Notes = &notes
+		}
+		if read(&unwatched, `SELECT 'yes' FROM connections WHERE id=? AND monitor=0`, conns[i].ID); unwatched != "" {
+			conns[i].Monitor = new(bool)
 		}
 		if !withSecrets || locked[conns[i].ID] {
 			conns[i].Password, conns[i].PrivateKey = "", ""
@@ -3472,10 +3499,19 @@ func apiImportHandler(w http.ResponseWriter, r *http.Request) {
 			refs[c.CredentialRef] = true
 		}
 	}
+	for _, p := range payload.Proxies { // the login of a proxy too (saveProxy)
+		if p.CredentialRef != "" {
+			refs[p.CredentialRef] = true
+		}
+	}
 	if len(refs) > 0 && !requireStepUp(w, r, "saved_secret_address") {
 		return
 	}
-	credentials := credentialsForUser(userID)
+	credentials, err := credentialsForUser(userID)
+	if err != nil {
+		databaseDown(w, "read the credentials", err)
+		return
+	}
 	for _, cr := range credentials {
 		if refs[cr.Name] && !jitRequireForCredential(w, r, userID, "secret", cr.ID) {
 			return
@@ -3489,7 +3525,7 @@ func apiImportHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Proxies first (by name: an existing one of the same name is used), so connections can link to them.
-	proxiesImported := importProxies(r, userID, payload.Proxies, false, nil)
+	proxiesImported, notStored := importProxies(r, userID, payload.Proxies, false, nil)
 	allowServerKeys := serverKeysAllowed(userID)
 	// What asks the database comes before the transaction, which holds a connection.
 	reroutes, err := foldersRerouted(userID, payload.Folders, order)
@@ -3510,6 +3546,14 @@ func apiImportHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback()
+	// What cannot be stored ends the import: a connection without its jump host or its options
+	// would look imported.
+	var failed error
+	exec := func(query string, args ...interface{}) {
+		if _, err := tx.Exec(query, args...); failed == nil {
+			failed = err
+		}
+	}
 	folderIDs := map[string]*int{}
 	for _, index := range order {
 		f := payload.Folders[index]
@@ -3522,7 +3566,10 @@ func apiImportHandler(w http.ResponseWriter, r *http.Request) {
 			parent = folderIDs[fmt.Sprintf("id:%d", *f.ParentID)]
 		}
 		var id int
-		if err := tx.QueryRow(`SELECT id FROM folders WHERE name=? AND user_id=? AND parent_id IS ? ORDER BY id LIMIT 1`, f.Name, userID, parent).Scan(&id); err != nil {
+		if err := tx.QueryRow(`SELECT id FROM folders WHERE name=? AND user_id=? AND parent_id IS ? ORDER BY id LIMIT 1`, f.Name, userID, parent).Scan(&id); noRow(err) != nil {
+			unchanged(w, "import the folders", err)
+			return
+		} else if err != nil {
 			res, err := tx.Exec(`INSERT INTO folders (name, user_id, parent_id, sort_order) VALUES (?,?,?,?)`, f.Name, userID, parent, f.SortOrder)
 			if err != nil {
 				jsonError(w, err.Error(), 500)
@@ -3592,56 +3639,62 @@ func apiImportHandler(w http.ResponseWriter, r *http.Request) {
 		}
 		newConnectionCertCheck(&c)
 		encryptConnectionSecrets(&c)
-		if res, err := tx.Exec(`INSERT INTO connections (name,protocol,host,username,auth_method,password,private_key,key_path,folder_id,user_id,web_path,key_id,credential_id,tags) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-			c.Name, c.Protocol, c.Host, c.Username, c.AuthMethod, c.Password, c.PrivateKey, c.KeyPath, folderID, userID, c.WebPath, c.KeyID, c.CredentialID, tagsString(c.Tags)); err == nil {
-			imported++
-			nid, _ := res.LastInsertId()
-			if oldID > 0 {
-				newIDs[oldID] = int(nid)
+		res, err := tx.Exec(`INSERT INTO connections (name,protocol,host,username,auth_method,password,private_key,key_path,folder_id,user_id,web_path,key_id,credential_id,tags) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+			c.Name, c.Protocol, c.Host, c.Username, c.AuthMethod, c.Password, c.PrivateKey, c.KeyPath, folderID, userID, c.WebPath, c.KeyID, c.CredentialID, tagsString(c.Tags))
+		if err != nil {
+			unchanged(w, "import the connections", err)
+			return
+		}
+		imported++
+		nid, _ := res.LastInsertId()
+		if oldID > 0 {
+			newIDs[oldID] = int(nid)
+		}
+		if err := saveVisualLabel(tx, "connection", int(nid), userID, c.Label); err != nil {
+			tx.Rollback()
+			jsonError(w, err.Error(), 400)
+			return
+		}
+		if len(c.Options) > 0 {
+			exec(`UPDATE connections SET options=? WHERE id=?`, string(jsonMarshal(c.Options)), nid)
+		}
+		if c.Notes != nil && *c.Notes != "" && validNotes(*c.Notes) == nil {
+			exec(`UPDATE connections SET notes=? WHERE id=?`, *c.Notes, nid)
+		}
+		if c.Monitor != nil && !*c.Monitor {
+			exec(`UPDATE connections SET monitor=0 WHERE id=?`, nid)
+		}
+		if c.BMC != nil && c.BMC.Type != "" {
+			b := *c.BMC
+			b.CredentialID, b.ViaJump = nil, false
+			b.Type = strings.ToLower(b.Type)
+			if (b.Type == "redfish" || b.Type == "ipmi") && bmcHostRe.MatchString(b.Host) {
+				b.Password, b.HasPassword = encryptValue(b.Password), false
+				exec(`UPDATE connections SET bmc=? WHERE id=?`, string(jsonMarshal(b)), nid)
 			}
-			if err := saveVisualLabel(tx, "connection", int(nid), userID, c.Label); err != nil {
-				tx.Rollback()
-				jsonError(w, err.Error(), 400)
-				return
-			}
-			if len(c.Options) > 0 {
-				tx.Exec(`UPDATE connections SET options=? WHERE id=?`, string(jsonMarshal(c.Options)), nid)
-			}
-			if c.Notes != nil && *c.Notes != "" && validNotes(*c.Notes) == nil {
-				tx.Exec(`UPDATE connections SET notes=? WHERE id=?`, *c.Notes, nid)
-			}
-			if c.BMC != nil && c.BMC.Type != "" {
-				b := *c.BMC
-				b.CredentialID, b.ViaJump = nil, false
-				b.Type = strings.ToLower(b.Type)
-				if (b.Type == "redfish" || b.Type == "ipmi") && bmcHostRe.MatchString(b.Host) {
-					b.Password, b.HasPassword = encryptValue(b.Password), false
-					tx.Exec(`UPDATE connections SET bmc=? WHERE id=?`, string(jsonMarshal(b)), nid)
-				}
-			}
-			if oldJump > 0 {
-				jumps = append(jumps, jumpLink{int(nid), oldJump})
-			} else if oldJump < 0 {
-				tx.Exec(`UPDATE connections SET jump_conn_id=-1 WHERE id=?`, nid)
-			}
-			if noProxy {
-				tx.Exec(`UPDATE connections SET proxy_id=-1 WHERE id=?`, nid)
-			}
-			if c.ProxyRef != "" {
-				proxyLinks = append(proxyLinks, proxyLink{int(nid), c.ProxyRef})
-			}
+		}
+		if oldJump > 0 {
+			jumps = append(jumps, jumpLink{int(nid), oldJump})
+		} else if oldJump < 0 {
+			exec(`UPDATE connections SET jump_conn_id=-1 WHERE id=?`, nid)
+		}
+		if noProxy {
+			exec(`UPDATE connections SET proxy_id=-1 WHERE id=?`, nid)
+		}
+		if c.ProxyRef != "" {
+			proxyLinks = append(proxyLinks, proxyLink{int(nid), c.ProxyRef})
 		}
 	}
 	for _, j := range jumps {
 		if nj, ok := newIDs[j.oldJump]; ok {
-			tx.Exec(`UPDATE connections SET jump_conn_id=? WHERE id=?`, nj, j.id)
+			exec(`UPDATE connections SET jump_conn_id=? WHERE id=?`, nj, j.id)
 		}
 	}
 	// Folder default jump hosts point to imported connections.
 	for _, f := range payload.Folders {
 		if nf := folderIDs[folderImportKey(f)]; nf != nil && f.JumpID != nil {
 			if nj, ok := newIDs[*f.JumpID]; ok {
-				tx.Exec(`UPDATE folders SET jump_conn_id=? WHERE id=? AND jump_conn_id IS NULL`, nj, *nf)
+				exec(`UPDATE folders SET jump_conn_id=? WHERE id=? AND jump_conn_id IS NULL`, nj, *nf)
 			}
 		}
 	}
@@ -3654,34 +3707,59 @@ func apiImportHandler(w http.ResponseWriter, r *http.Request) {
 		if !ok || !validTunnel[i] {
 			continue
 		}
-		if res, err := tx.Exec(`INSERT INTO connection_tunnels (conn_id, user_id, name, kind, bind_host, bind_port, target_host, target_port, open_scheme, open_path, start_mode, sort, created_at)
-			VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`, nc, userID, d.Name, d.Kind, d.BindHost, d.BindPort, d.TargetHost, d.TargetPort, d.OpenScheme, d.OpenPath, d.StartMode, d.Sort, now); err == nil {
-			tunnelsImported++
-			if nt, _ := res.LastInsertId(); oldTunnel > 0 {
-				newTunnels[oldTunnel] = int(nt)
-			}
+		res, err := tx.Exec(`INSERT INTO connection_tunnels (conn_id, user_id, name, kind, bind_host, bind_port, target_host, target_port, open_scheme, open_path, start_mode, sort, created_at)
+			VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`, nc, userID, d.Name, d.Kind, d.BindHost, d.BindPort, d.TargetHost, d.TargetPort, d.OpenScheme, d.OpenPath, d.StartMode, d.Sort, now)
+		if err != nil {
+			unchanged(w, "import the tunnels", err)
+			return
+		}
+		tunnelsImported++
+		if nt, _ := res.LastInsertId(); oldTunnel > 0 {
+			newTunnels[oldTunnel] = int(nt)
 		}
 	}
-	if err := tx.Commit(); err != nil {
-		jsonError(w, err.Error(), 500)
+	if failed == nil {
+		failed = tx.Commit()
+	}
+	if failed != nil {
+		unchanged(w, "import the configuration", failed)
 		return
 	}
 	// "WRM SOCKS tunnel" proxies need the imported tunnels; then the connections are linked.
-	proxiesImported += importProxies(r, userID, payload.Proxies, true, newTunnels)
+	moreProxies, moreNotStored := importProxies(r, userID, payload.Proxies, true, newTunnels)
+	proxiesImported, notStored = proxiesImported+moreProxies, notStored+moreNotStored
+	noProxy := 0 // stored without the proxy that the file names: said, because they connect directly
 	for _, f := range payload.Folders {
 		if nf := folderIDs[folderImportKey(f)]; nf != nil && f.ProxyRef != "" {
-			if pid := proxyByName(userID, f.ProxyRef); pid > 0 {
-				db.Exec(`UPDATE folders SET proxy_id=? WHERE id=? AND proxy_id IS NULL`, pid, *nf)
+			pid := proxyByName(userID, f.ProxyRef)
+			if pid > 0 {
+				if _, err := db.Exec(`UPDATE folders SET proxy_id=? WHERE id=? AND proxy_id IS NULL`, pid, *nf); err != nil {
+					logLine("import: the proxy of a folder: %v", err)
+					pid = 0
+				}
+			}
+			if pid <= 0 {
+				noProxy++
 			}
 		}
 	}
 	for _, pl := range proxyLinks {
+		linked := false
 		if pid := proxyByName(userID, pl.ref); pid > 0 {
 			c, err := loadConnectionRaw(pl.id)
 			c.ProxyID = &pid
-			if err == nil && validateProxyChoice(userID, pl.id, &c) == nil {
-				db.Exec(`UPDATE connections SET proxy_id=? WHERE id=?`, pid, pl.id)
+			if err == nil {
+				err = validateProxyChoice(userID, pl.id, &c)
 			}
+			if err == nil {
+				_, err = db.Exec(`UPDATE connections SET proxy_id=? WHERE id=?`, c.ProxyID, pl.id)
+			}
+			if linked = err == nil; !linked {
+				logLine("import: the proxy of a connection: %v", err)
+			}
+		}
+		if !linked {
+			noProxy++
 		}
 	}
 	// Snippets are added after the commit, so their folder/connection checks see the new rows.
@@ -3711,15 +3789,19 @@ func apiImportHandler(w http.ResponseWriter, r *http.Request) {
 		if _, err := db.Exec(`INSERT INTO snippets (user_id, name, command, description, grp, scope, scope_id, auto_run, shared, sort, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,0,?,?,?)`,
 			userID, sn.Name, sn.Command, sn.Description, sn.Group, sn.Scope, sn.ScopeID, boolInt(sn.AutoRun), sn.Sort, now, now); err == nil {
 			snippetsImported++
+		} else {
+			logLine("import a snippet: %v", err)
+			notStored++
 		}
 	}
 	if snippetsImported > 0 {
 		notifySnippetsChanged(userID, false)
 	}
-	bookmarksImported := importBookmarks(userID, payload.Bookmarks, oldFolders, newIDs)
+	bookmarksImported, moreNotStored := importBookmarks(userID, payload.Bookmarks, oldFolders, newIDs)
+	notStored += moreNotStored
 	storagesImported, storagesSkipped := importStorages(userID, payload.Storages)
-	auditLog(r, userID, "config.imported", "", map[string]int{"connections": imported, "skipped": skipped, "tunnels": tunnelsImported, "snippets": snippetsImported, "proxies": proxiesImported, "bookmarks": bookmarksImported, "storages": storagesImported, "storages_skipped": storagesSkipped})
-	jsonOK(w, map[string]int{"imported": imported, "skipped": skipped, "tunnels": tunnelsImported, "snippets": snippetsImported, "proxies": proxiesImported, "bookmarks": bookmarksImported, "storages": storagesImported, "storages_skipped": storagesSkipped})
+	auditLog(r, userID, "config.imported", "", map[string]int{"connections": imported, "skipped": skipped, "tunnels": tunnelsImported, "snippets": snippetsImported, "proxies": proxiesImported, "bookmarks": bookmarksImported, "storages": storagesImported, "storages_skipped": storagesSkipped, "not_stored": notStored, "no_proxy": noProxy})
+	jsonOK(w, map[string]int{"imported": imported, "skipped": skipped, "tunnels": tunnelsImported, "snippets": snippetsImported, "proxies": proxiesImported, "bookmarks": bookmarksImported, "storages": storagesImported, "storages_skipped": storagesSkipped, "not_stored": notStored, "no_proxy": noProxy})
 }
 
 // ─── EVENTS WS ───────────────────────────────────────
@@ -3932,7 +4014,9 @@ func buildAuthMethods(c Connection) ([]ssh.AuthMethod, error) {
 }
 
 func ensurePort(host, protocol string) string {
-	if strings.Contains(host, ":") {
+	if ip := strings.Trim(host, "[]"); strings.Contains(ip, ":") && isIPv6(ip) {
+		host = "[" + ip + "]"
+	} else if strings.Contains(host, ":") {
 		return host
 	}
 	switch strings.ToUpper(protocol) {

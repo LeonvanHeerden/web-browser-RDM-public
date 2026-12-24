@@ -28,6 +28,12 @@ import (
 //
 // Browsers get changes through /ws/events ({"type":"status_changed"}) and read the states
 // with GET /api/status. Connections can opt out ("Monitor status" in the connection).
+//
+// VNC servers are left out unless the connection asks for it (desktop option status_check, which
+// its form shows in place of "Monitor status"):
+// TigerVNC counts a connection without a sign-in as a failed one, and after five of them it
+// refuses everybody from this address, guacd too, for twice as long each time. "Check now" still
+// checks them.
 
 type hostStatus struct {
 	State     string `json:"state"` // up | down | unknown
@@ -103,7 +109,8 @@ type monConn struct {
 
 func loadMonitoredConns() []monConn {
 	rows, err := db.Query(`SELECT c.id, COALESCE(c.user_id,0), c.name, c.protocol, c.host, ` + effJumpSQL + `, ` + effProxySQL + ` FROM connections c ` + folderJoin + `
-		WHERE COALESCE(c.monitor,1)=1 AND c.protocol<>'SERIAL'`)
+		WHERE COALESCE(c.monitor,1)=1 AND c.protocol NOT IN ('SERIAL','VNC')
+		OR c.protocol='VNC' AND COALESCE(c.options,'') LIKE '%"status_check":"true"%'`)
 	if err != nil {
 		return nil
 	}

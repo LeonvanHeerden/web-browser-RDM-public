@@ -91,7 +91,8 @@ type recorder struct {
 	truncated bool
 	lastAt    time.Duration
 	err       error
-	failed    func(error) // told once when the file does not take the recording any more; may be nil
+	limit     int64 // the next size that watch hears of; 0 = none
+	watch     recWatch
 }
 
 type countWriter struct {
@@ -110,15 +111,15 @@ func newRecorder(uid string, cols, rows int, title, term string, recordInput boo
 	if err != nil {
 		return nil, err
 	}
-	return rf.recorder(cols, rows, title, term, recordInput, maxBytes, nil), nil
+	return rf.recorder(cols, rows, title, term, recordInput, maxBytes, recWatch{}), nil
 }
 
-// recorder writes a terminal into the file. failed is called when that stops working.
-func (rf *recFile) recorder(cols, rows int, title, term string, recordInput bool, maxBytes int64, failed func(error)) *recorder {
+// recorder writes a terminal into the file. watch is told when that ends early.
+func (rf *recFile) recorder(cols, rows int, title, term string, recordInput bool, maxBytes int64, watch recWatch) *recorder {
 	now := time.Now()
 	rec := &recorder{
-		start: now, ch: make(chan castEvent, 8192), done: make(chan struct{}), failed: failed,
-		recordInput: recordInput, maxBytes: maxBytes, relPath: rf.rel, file: rf.f, sum: sha256.New(),
+		start: now, ch: make(chan castEvent, 8192), done: make(chan struct{}), watch: watch,
+		recordInput: recordInput, maxBytes: maxBytes, limit: maxBytes, relPath: rf.rel, file: rf.f, sum: sha256.New(),
 	}
 	rec.gz, _ = gzip.NewWriterLevel(countWriter{io.MultiWriter(rf.f, rec.sum), &rec.stored}, gzip.BestSpeed)
 	rec.bw = bufio.NewWriterSize(rec.gz, 64*1024)
@@ -140,9 +141,9 @@ func (rf *recFile) recorder(cols, rows int, title, term string, recordInput bool
 
 // report tells once that the recording ended with an error.
 func (rec *recorder) report() {
-	if rec.err != nil && rec.failed != nil {
-		rec.failed(rec.err)
-		rec.failed = nil
+	if rec.err != nil && rec.watch.failed != nil {
+		rec.watch.failed(rec.err)
+		rec.watch.failed = nil
 	}
 }
 
@@ -175,7 +176,11 @@ func (rec *recorder) writeEvent(ev castEvent) {
 	line = append(line, ']')
 	rec.writeLine(line)
 	rec.lastAt = ev.at
-	if rec.maxBytes > 0 && rec.dataBytes > rec.maxBytes && !rec.truncated {
+	if rec.limit > 0 && rec.dataBytes > rec.limit && !rec.truncated {
+		if rec.watch.atLimit != nil && rec.watch.atLimit(rec.limit) {
+			rec.limit += rec.maxBytes
+			return
+		}
 		rec.truncated = true
 		note, _ := json.Marshal("\r\n\x1b[33m[WRM: recording stopped, size limit reached]\x1b[0m\r\n")
 		rec.writeLine([]byte(fmt.Sprintf("[%s, \"o\", %s]", strconv.FormatFloat(ev.at.Seconds(), 'f', 6, 64), note)))
@@ -363,10 +368,13 @@ type termAudit struct {
 	level   string   // of the recording, "" = the session is not recorded
 	file    *recFile // made for the recording, until the session is connected
 	rec     atomic.Pointer[recorder]
-	start   time.Time
-	ended   atomic.Bool
-	BytesIn atomic.Int64
-	BytesOu atomic.Int64
+	// recStopped tells the browser that the session is not recorded any more; set before the
+	// session is connected
+	recStopped func()
+	start      time.Time
+	ended      atomic.Bool
+	BytesIn    atomic.Int64
+	BytesOu    atomic.Int64
 }
 
 func nullableInt(n int) interface{} {
@@ -423,7 +431,13 @@ func (t *termAudit) who() recordingWho {
 	return recordingWho{t.r, t.userID, t.user, t.conn.Name, map[bool]string{true: "desktop", false: "terminal"}[isDesktopProtocol(t.conn.Protocol)], t.ref()}
 }
 
-func (t *termAudit) recordingStopped(err error) { t.who().report("stopped", err) }
+func (t *termAudit) recWatch() recWatch {
+	return t.who().watch(func() {
+		if t.recStopped != nil {
+			t.recStopped()
+		}
+	})
+}
 
 // refused ends an attempt that could not be recorded.
 func (t *termAudit) refused(err error) error {
@@ -512,7 +526,7 @@ func (t *termAudit) connected(cols, rows int, term string) bool {
 	if level := t.level; level != "" && t.file != nil {
 		maxBytes := int64(settingInt("recording_max_mb")) << 20
 		title := t.conn.Username + "@" + t.conn.Host + " (" + t.conn.Name + ") — " + t.user
-		t.rec.Store(t.file.recorder(cols, rows, title, term, level == "input", maxBytes, t.recordingStopped))
+		t.rec.Store(t.file.recorder(cols, rows, title, term, level == "input", maxBytes, t.recWatch()))
 		t.file = nil
 		d["recorded"] = true
 		d["recording_level"] = level

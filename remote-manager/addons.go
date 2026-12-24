@@ -135,9 +135,11 @@ type addonRecord struct {
 	Owner     string `json:"owner,omitempty"`
 	// NeedsApproval: an update asked for more than was approved; the addon
 	// stays disabled until someone allowed to enable it approves the sheet.
-	NeedsApproval bool     `json:"needs_approval,omitempty"`
-	Permissions   []string `json:"permissions"`
-	Added         []string `json:"permissions_added,omitempty"`
+	NeedsApproval bool `json:"needs_approval,omitempty"`
+	// Blocked: an administrator disabled this personal addon, so its owner cannot enable it.
+	Blocked     bool     `json:"blocked,omitempty"`
+	Permissions []string `json:"permissions"`
+	Added       []string `json:"permissions_added,omitempty"`
 	// Network access (http capability): the administrator's approvals per
 	// origin, whether an origin still waits for one, and the secrets.
 	HTTPGrants  []addonHTTPGrant  `json:"http_grants,omitempty"`
@@ -252,6 +254,7 @@ func lookUpAddons(list []addonRecord) []addonRecord {
 	for i := range list {
 		if list[i].OwnerID > 0 {
 			list[i].Owner = usernameOf(list[i].OwnerID)
+			list[i].Blocked = addonBlocked(addonRef{Owner: list[i].OwnerID, ID: list[i].ID})
 		}
 		addonHTTPStatus(&list[i])
 	}
@@ -517,10 +520,15 @@ func addonReadArchive(body []byte) (*addonManifest, string, error) {
 				return nil, "", fmt.Errorf("addon.json is missing")
 			}
 		}
-		if top == "" || !names[strings.ToLower(top+"/addon.json")] {
+		if top == "" || !names[top+"/addon.json"] {
 			return nil, "", fmt.Errorf("addon.json is missing")
 		}
-		prefix = top + "/"
+		// names has lower case only; the folder is written as in the archive.
+		for _, f := range zr.File {
+			if n := len(top) + 1; len(f.Name) > n && f.Name[n:] == "addon.json" {
+				prefix = f.Name[:n]
+			}
+		}
 	}
 	var raw []byte
 	for _, f := range zr.File {
@@ -607,6 +615,37 @@ func addonCheckArchive(zr *zip.Reader) (map[string]bool, error) {
 		}
 	}
 	return names, nil
+}
+
+func addonUnpackedSize(body []byte, prefix string) int64 {
+	var total uint64
+	if zr, err := zip.NewReader(bytes.NewReader(body), int64(len(body))); err == nil {
+		for _, f := range zr.File {
+			if strings.HasPrefix(f.Name, prefix) {
+				total += min(f.UncompressedSize64, addonMaxFile)
+			}
+		}
+	}
+	return int64(total) // #nosec G115 -- addonCheckArchive limits the sum
+}
+
+// addonPersonalRoom: may the owner of ref install so many bytes more? An update may always be as
+// large as the version it replaces.
+func addonPersonalRoom(ref addonRef, update bool, size int64) error {
+	var count int
+	var used, before int64
+	if err := db.QueryRow(`SELECT COUNT(*), COALESCE(SUM(size),0), COALESCE(SUM(CASE WHEN id=? THEN size ELSE 0 END),0) FROM addons_personal WHERE owner_id=?`,
+		ref.ID, ref.Owner).Scan(&count, &used, &before); err != nil {
+		logLine("addons: the personal addons could not be counted: %v", err)
+		return fmt.Errorf("the installed addons cannot be read; try again")
+	}
+	if most := settingInt("addon_personal_max"); !update && count >= most {
+		return addonErrf("E_LIMIT_PERSONAL", "You have %d personal addons; %d are allowed", count, most)
+	}
+	if most := settingInt("addon_personal_mb"); size > before && used-before+size > int64(most)<<20 {
+		return addonErrf("E_LIMIT_PERSONAL", "Your personal addons would take %d MB; %d MB are allowed", (used-before+size+1<<20-1)>>20, most)
+	}
+	return nil
 }
 
 func addonWriteFiles(body []byte, prefix, dst string) error {
@@ -713,9 +752,22 @@ func addonInstallArchiveAs(ctx context.Context, r *http.Request, userID, owner i
 		return out, 400, addonErrf("E_PERSONAL_SERVER", "Server code (server.wasm) is only allowed in an addon an administrator installs for the organisation")
 	}
 	ref := addonRef{Owner: owner, ID: m.ID}
+	if owner > 0 { // one install of a user at a time, so the limits below hold
+		defer lockAddonFiles("personal", strconv.Itoa(owner))()
+	}
 	defer addonFilesChanged(ref)
 	defer lockAddonFiles(fileKindAddon, addonFileRef(ref))()
-	previous, hadPrevious := addonGetRef(ref)
+	previous, hadPrevious, err := loadAddonRef(ref)
+	if err != nil {
+		logLine("addons: the installed addons could not be read: %v", err)
+		return out, 503, fmt.Errorf("the installed addons cannot be read; try again")
+	}
+	size := addonUnpackedSize(body, prefix)
+	if owner > 0 {
+		if err := addonPersonalRoom(ref, hadPrevious, size); err != nil {
+			return out, 409, err
+		}
+	}
 	if hadPrevious && addonVersionLess(m.Version, previous.Version) && (r == nil || r.URL.Query().Get("allow_downgrade") != "1") {
 		return out, 409, addonErrf("E_DOWNGRADE", "Version %s is older than the installed %s; confirm the downgrade to install it", m.Version, previous.Version)
 	}
@@ -790,12 +842,12 @@ func addonInstallArchiveAs(ctx context.Context, r *http.Request, userID, owner i
 	}
 	now := time.Now().UTC().Format(time.RFC3339)
 	if owner > 0 {
-		_, err = db.Exec(`INSERT INTO addons_personal (owner_id, id, version, enabled, manifest, source, checksum, installed_at, installed_by, files, approved, pending)
-			VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
+		_, err = db.Exec(`INSERT INTO addons_personal (owner_id, id, version, enabled, manifest, source, checksum, installed_at, installed_by, files, approved, pending, size)
+			VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
 			ON CONFLICT(owner_id, id) DO UPDATE SET version=excluded.version, enabled=excluded.enabled, manifest=excluded.manifest,
 				source=excluded.source, checksum=excluded.checksum, installed_at=excluded.installed_at, installed_by=excluded.installed_by,
-				files=excluded.files, approved=excluded.approved, pending=excluded.pending`,
-			owner, m.ID, m.Version, enabled, string(manifest), source, checksum, now, usernameOf(userID), string(filesJSON), approved, pending)
+				files=excluded.files, approved=excluded.approved, pending=excluded.pending, size=excluded.size`,
+			owner, m.ID, m.Version, enabled, string(manifest), source, checksum, now, usernameOf(userID), string(filesJSON), approved, pending, size)
 	} else {
 		_, err = db.Exec(`INSERT INTO addons (id, version, enabled, manifest, source, checksum, installed_at, installed_by, files, approved, pending)
 			VALUES (?,?,?,?,?,?,?,?,?,?,?)
@@ -806,6 +858,11 @@ func addonInstallArchiveAs(ctx context.Context, r *http.Request, userID, owner i
 	}
 	if err != nil {
 		return out, 500, fmt.Errorf("the addon cannot be recorded")
+	}
+	if owner == 0 { // somebody wants a removed one again (addonRemoveRef)
+		if _, err := db.Exec(`DELETE FROM addon_blocks WHERE addon_owner=0 AND addon_id=?`, m.ID); err != nil {
+			logLine("addon %s: %v", m.ID, err)
+		}
 	}
 	details := map[string]interface{}{
 		"version": m.Version, "capabilities": m.Capabilities, "checksum": checksum, "enabled": enabled == 1, "api_version": m.APIVersion,
@@ -824,17 +881,42 @@ func addonInstallArchiveAs(ctx context.Context, r *http.Request, userID, owner i
 	return out, 200, nil
 }
 
-func addonSetEnabledCore(adminID int, id string, on bool) (addonRecord, int, error) {
-	return addonSetEnabledRef(adminID, addonRef{ID: id}, on)
+// errAddonChanged: what the user looked at is not what is installed now.
+var errAddonChanged = addonErrf("E_CHANGED", "The addon was updated in the meantime; look at its permissions again")
+
+// errAddonBlocked: an administrator disabled this personal addon. The block outlives its removal,
+// so the owner cannot lift it by installing the addon again.
+var errAddonBlocked = addonErrf("E_BLOCKED", "An administrator disabled this addon")
+
+func addonBlocked(ref addonRef) bool {
+	var n int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM addon_blocks WHERE addon_owner=? AND addon_id=?`, ref.Owner, ref.ID).Scan(&n); err != nil {
+		logLine("addon %s: whether an administrator disabled it could not be read: %v", ref.Key(), err)
+	}
+	return n > 0
+}
+
+// addonUnblock lets the owner of a personal addon enable it again.
+func addonUnblock(w http.ResponseWriter, r *http.Request, adminID int, ref addonRef) {
+	if _, err := db.Exec(`DELETE FROM addon_blocks WHERE addon_owner=? AND addon_id=?`, ref.Owner, ref.ID); err != nil {
+		unchanged(w, "allow a personal addon", err)
+		return
+	}
+	auditLog(r, adminID, "addon.unblocked", ref.Key(), map[string]interface{}{"personal_owner": usernameOf(ref.Owner)})
+	jsonOK(w, map[string]bool{"ok": true})
 }
 
 // addonSetEnabledRef enables or disables an addon. Enabling is the approval of
 // its permission sheet: the sheet is stored, and a later update that asks for
-// more disables the addon until it is approved again.
-func addonSetEnabledRef(userID int, ref addonRef, on bool) (addonRecord, int, error) {
+// more disables the addon until it is approved again. shown is the checksum of the version whose
+// sheet somebody saw, "" when nobody looked at one.
+func addonSetEnabledRef(userID int, ref addonRef, on bool, shown string) (addonRecord, int, error) {
 	rec, ok := addonGetRef(ref)
 	if !ok {
 		return rec, 404, fmt.Errorf("addon not found")
+	}
+	if on && shown != "" && shown != rec.Checksum {
+		return rec, 409, errAddonChanged
 	}
 	if on {
 		if err := addonFilesReady(rctx(), ref); err != nil {
@@ -846,25 +928,43 @@ func addonSetEnabledRef(userID int, ref addonRef, on bool) (addonRecord, int, er
 			return rec, 409, fmt.Errorf("the addon files are missing; install the archive again")
 		}
 	}
-	v := 0
-	if on {
-		v = 1
-	}
-	var err error
-	if on {
-		approved, _ := json.Marshal(rec.Permissions)
-		if ref.Owner > 0 {
-			_, err = db.Exec(`UPDATE addons_personal SET enabled=1, approved=?, pending='' WHERE owner_id=? AND id=?`, string(approved), ref.Owner, ref.ID)
-		} else {
-			_, err = db.Exec(`UPDATE addons SET enabled=1, approved=?, pending='' WHERE id=?`, string(approved), ref.ID)
+	byAdmin := ref.Owner > 0 && isAdminUser(userID)
+	approved, _ := json.Marshal(rec.Permissions)
+	by := usernameOf(userID)
+	err := inTx(func(tx *allOrNothing) {
+		if on && ref.Owner > 0 && !byAdmin {
+			var n int
+			if tx.scan(`SELECT COUNT(*) FROM addon_blocks WHERE addon_owner=? AND addon_id=?`, []interface{}{ref.Owner, ref.ID}, &n) && n > 0 {
+				tx.err = errAddonBlocked
+			}
 		}
-	} else if ref.Owner > 0 {
-		_, err = db.Exec(`UPDATE addons_personal SET enabled=? WHERE owner_id=? AND id=?`, v, ref.Owner, ref.ID)
-	} else {
-		_, err = db.Exec(`UPDATE addons SET enabled=? WHERE id=?`, v, ref.ID)
+		switch {
+		// The version that was read, not one installed in the meantime, which asks for other things.
+		case on && ref.Owner > 0:
+			tx.claim(errAddonChanged, `UPDATE addons_personal SET enabled=1, approved=?, pending='' WHERE owner_id=? AND id=? AND checksum=?`, string(approved), ref.Owner, ref.ID, rec.Checksum)
+			if byAdmin {
+				tx.Exec(`DELETE FROM addon_blocks WHERE addon_owner=? AND addon_id=?`, ref.Owner, ref.ID)
+			}
+		case on:
+			tx.claim(errAddonChanged, `UPDATE addons SET enabled=1, approved=?, pending='' WHERE id=? AND checksum=?`, string(approved), ref.ID, rec.Checksum)
+		case ref.Owner > 0:
+			tx.Exec(`UPDATE addons_personal SET enabled=0 WHERE owner_id=? AND id=?`, ref.Owner, ref.ID)
+			if userID != ref.Owner {
+				tx.Exec(`INSERT INTO addon_blocks (addon_owner, addon_id, blocked_by, blocked_at) VALUES (?,?,?,?) ON CONFLICT(addon_owner, addon_id) DO NOTHING`, ref.Owner, ref.ID, by, nowRFC())
+			}
+		default:
+			tx.Exec(`UPDATE addons SET enabled=0 WHERE id=?`, ref.ID)
+		}
+	})
+	if errors.Is(err, errAddonChanged) {
+		return rec, 409, err
+	}
+	if errors.Is(err, errAddonBlocked) {
+		return rec, 403, err
 	}
 	if err != nil {
-		return rec, 500, fmt.Errorf("the addon cannot be updated")
+		logLine("addon %s: %v", ref.Key(), err)
+		return rec, 503, fmt.Errorf("the addon cannot be updated; try again")
 	}
 	action := "addon.disabled"
 	details := map[string]interface{}{"version": rec.Version}
@@ -884,7 +984,8 @@ func addonSetEnabled(w http.ResponseWriter, r *http.Request, userID int, ref add
 	// its origins in the same step: {"private": [origins]} names those that
 	// may reach the private network.
 	var req struct {
-		Private []string `json:"private"`
+		Private  []string `json:"private"`
+		Checksum string   `json:"checksum"` // of the version whose sheet was shown
 	}
 	if on && r.ContentLength > 0 {
 		if json.NewDecoder(io.LimitReader(r.Body, 16<<10)).Decode(&req) != nil {
@@ -892,20 +993,25 @@ func addonSetEnabled(w http.ResponseWriter, r *http.Request, userID int, ref add
 			return
 		}
 	}
-	if cur, ok := addonGetRef(ref); ok && on && len(req.Private) > 0 {
+	if cur, ok := addonGetRef(ref); ok && on {
+		if req.Checksum != "" && req.Checksum != cur.Checksum {
+			addonFail(w, errAddonChanged, 409)
+			return
+		}
 		if _, err := addonHTTPPrivateSet(cur, req.Private); err != nil {
 			jsonError(w, err.Error(), 400)
 			return
 		}
 	}
-	rec, status, err := addonSetEnabledRef(userID, ref, on)
+	rec, status, err := addonSetEnabledRef(userID, ref, on, req.Checksum)
 	if err != nil {
-		jsonError(w, err.Error(), status)
+		addonFail(w, err, status)
 		return
 	}
 	if on && rec.HTTP != nil && isAdminUser(userID) {
 		if err := addonHTTPApprove(r, userID, rec, req.Private); err != nil {
-			jsonError(w, err.Error(), 400)
+			logLine("approve the web access of an addon: %v", err)
+			jsonError(w, "The addon is enabled, but its web access could not be approved; approve it again", http.StatusServiceUnavailable)
 			return
 		}
 	}
@@ -923,27 +1029,53 @@ func addonRemoveRef(userID int, ref addonRef) (addonRecord, int, error) {
 	if !ok {
 		return rec, 404, fmt.Errorf("addon not found")
 	}
-	var err error
-	if ref.Owner > 0 {
-		_, err = db.Exec(`DELETE FROM addons_personal WHERE owner_id=? AND id=?`, ref.Owner, ref.ID)
-	} else {
-		_, err = db.Exec(`DELETE FROM addons WHERE id=?`, ref.ID)
+	by := usernameOf(userID)
+	if err := inTx(func(tx *allOrNothing) {
+		if ref.Owner > 0 {
+			tx.Exec(`DELETE FROM addons_personal WHERE owner_id=? AND id=?`, ref.Owner, ref.ID)
+		} else {
+			tx.Exec(`DELETE FROM addons WHERE id=?`, ref.ID)
+			if addonFromOffer(rec) { // the program still offers it; "auto" must not bring it back
+				tx.Exec(`INSERT INTO addon_blocks (addon_owner, addon_id, blocked_by, blocked_at) VALUES (0,?,?,?) ON CONFLICT(addon_owner, addon_id) DO NOTHING`, ref.ID, by, nowRFC())
+			}
+		}
+		tx.Exec(`DELETE FROM addon_http_grants WHERE addon_owner=? AND addon_id=?`, rec.OwnerID, rec.ID)
+	}); err != nil {
+		logLine("addon %s: %v", ref.Key(), err)
+		return rec, 503, fmt.Errorf("the addon cannot be removed; try again")
 	}
-	if err != nil {
-		return rec, 500, fmt.Errorf("the addon cannot be removed")
-	}
-	addonFilesGone(addonRef{Owner: rec.OwnerID, ID: rec.ID})
-	if err := fileObjectsForget(fileKindAddon, addonFileRef(ref)); err != nil {
-		log.Printf("addon: %v", err) // the hourly housekeeping gives the object up
-	}
+	addonFilesRemoved(ref)
 	addonForgetInstances(ref)
-	db.Exec(`DELETE FROM addon_http_grants WHERE addon_owner=? AND addon_id=?`, rec.OwnerID, rec.ID)
 	details := map[string]interface{}{"version": rec.Version}
 	if ref.Owner > 0 {
 		details["personal_owner"] = usernameOf(ref.Owner)
 	}
 	auditLog(nil, userID, "addon.removed", ref.Key(), details)
 	return rec, 200, nil
+}
+
+// addonFilesRemoved removes the files of an addon that is not installed any more.
+func addonFilesRemoved(ref addonRef) {
+	addonFilesGone(ref)
+	if err := fileObjectsForget(fileKindAddon, addonFileRef(ref)); err != nil {
+		log.Printf("addon: %v", err) // the hourly housekeeping gives the object up
+	}
+}
+
+// forgetUserAddons removes the personal addons of an account that is deleted, its own instances
+// and what it stored in shared ones.
+func forgetUserAddons(tx *allOrNothing, user int) {
+	const own = ` WHERE instance_id IN (SELECT id FROM addon_instances WHERE addon_owner=? OR owner_id=?)`
+	for _, table := range []string{"addon_job_history", "addon_job_events", "addon_store", "addon_windows", "addon_secrets", "addon_http_log"} {
+		tx.Exec(`DELETE FROM `+table+own, user, user)
+	}
+	tx.Exec(`DELETE FROM addon_instances WHERE addon_owner=? OR owner_id=?`, user, user)
+	for _, table := range []string{"addon_store", "addon_windows", "addon_secrets", "addon_http_log"} {
+		tx.Exec(`DELETE FROM `+table+` WHERE user_id=?`, user)
+	}
+	tx.Exec(`DELETE FROM addons_personal WHERE owner_id=?`, user)
+	tx.Exec(`DELETE FROM addon_http_grants WHERE addon_owner=?`, user)
+	tx.Exec(`DELETE FROM addon_blocks WHERE addon_owner=?`, user)
 }
 
 func addonRemove(w http.ResponseWriter, r *http.Request, userID int, ref addonRef) {
@@ -1124,7 +1256,7 @@ func apiAddonsHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	if parts[0] == "users" {
 		// The administrator's kill switch for other users' personal addons:
-		// /api/addons/users/{user id}/{addon id}[/disable].
+		// /api/addons/users/{user id}/{addon id}[/disable|/allow].
 		if !admin {
 			jsonError(w, "Admin access required", 403)
 			return
@@ -1144,6 +1276,8 @@ func apiAddonsHandler(w http.ResponseWriter, r *http.Request) {
 			addonRemove(w, r, userID, ref)
 		case len(parts) == 4 && parts[3] == "disable" && r.Method == http.MethodPost:
 			addonSetEnabled(w, r, userID, ref, false)
+		case len(parts) == 4 && parts[3] == "allow" && r.Method == http.MethodPost:
+			addonUnblock(w, r, userID, ref)
 		case len(parts) == 4 && parts[3] == "http":
 			addonHTTPGrantHandler(w, r, userID, ref)
 		default:

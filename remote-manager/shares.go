@@ -479,7 +479,7 @@ func sharedConnectionsFor(share ShareLink) []SharedConn {
 
 // readSharedConnections also says when the list could not be read or is not complete.
 func readSharedConnections(share ShareLink) ([]SharedConn, error) {
-	folders := loadFolders(share.OwnerID)
+	folders := foldersByID(loadFolders(share.OwnerID))
 	labels := visualLabelsFor("connection")
 	rows, err := db.Query(`SELECT id, name, protocol, host, username, folder_id,
 		(SELECT COUNT(*) FROM connection_tunnels t WHERE t.conn_id=connections.id) FROM connections
@@ -498,7 +498,7 @@ func readSharedConnections(share ShareLink) ([]SharedConn, error) {
 		}
 		c.Label = labels[c.ID]
 		if c.FolderID != nil {
-			c.FolderPath = folderPath(folders, *c.FolderID)
+			c.FolderPath = folders.path(*c.FolderID)
 		}
 		out = append(out, c)
 	}

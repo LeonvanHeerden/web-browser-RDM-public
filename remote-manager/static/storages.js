@@ -34,7 +34,7 @@ Object.assign(LANGS.en, {
   stg_test: 'Test connection', stg_testing: 'Testing…', stg_test_ok: 'The bucket answered.', stg_test_writeonly: 'The bucket answered. This key may only write, which is right for backups; the files cannot be listed here.', stg_save: 'Save', stg_cancel: 'Cancel', stg_edit: 'Edit',
   stg_delete_storage: 'Remove storage', stg_storage_removed: 'Storage removed. The files in the bucket stay.', stg_delete_storage_q: 'Remove the storage {name}? The files in the bucket stay where they are.',
   stg_empty_bucket: 'This folder is empty.', stg_upload: 'Upload', stg_new_folder: 'New folder', stg_folder_name: 'Folder name',
-  stg_new_name: 'New name', stg_rename: 'Rename', stg_download: 'Download', stg_delete_file: 'Delete', stg_delete_file_q: 'Delete {key}? This cannot be undone.',
+  stg_delete_dir: 'Delete the empty folder', stg_new_name: 'New name', stg_rename: 'Rename', stg_download: 'Download', stg_delete_file: 'Delete', stg_delete_file_q: 'Delete {key}? This cannot be undone.',
   stg_edit_file: 'Edit', stg_play: 'Play', stg_saved: 'Saved', stg_conflict: 'The file changed in the meantime. Reload it, or overwrite anyway.',
   stg_reload: 'Reload', stg_overwrite: 'Overwrite', stg_too_big: 'This file is too large for the editor; download it instead.',
   stg_binary: 'This file is not text and cannot be edited here.', stg_json_format: 'Format JSON', stg_json_check: 'Check JSON',
@@ -74,7 +74,7 @@ Object.assign(LANGS.hr, {
   stg_test: 'Testiraj vezu', stg_testing: 'Testiram…', stg_test_ok: 'Bucket je odgovorio.', stg_test_writeonly: 'Bucket je odgovorio. Ovaj ključ smije samo pisati, što je ispravno za backupove; datoteke se ovdje ne mogu ispisati.', stg_save: 'Spremi', stg_cancel: 'Odustani', stg_edit: 'Uredi',
   stg_delete_storage: 'Ukloni storage', stg_storage_removed: 'Storage je uklonjen. Datoteke u bucketu ostaju.', stg_delete_storage_q: 'Ukloniti storage {name}? Datoteke u bucketu ostaju gdje jesu.',
   stg_empty_bucket: 'Ova mapa je prazna.', stg_upload: 'Pošalji', stg_new_folder: 'Nova mapa', stg_folder_name: 'Naziv mape',
-  stg_new_name: 'Novi naziv', stg_rename: 'Preimenuj', stg_download: 'Preuzmi', stg_delete_file: 'Obriši', stg_delete_file_q: 'Obrisati {key}? To se ne može poništiti.',
+  stg_delete_dir: 'Obriši praznu mapu', stg_new_name: 'Novi naziv', stg_rename: 'Preimenuj', stg_download: 'Preuzmi', stg_delete_file: 'Obriši', stg_delete_file_q: 'Obrisati {key}? To se ne može poništiti.',
   stg_edit_file: 'Uredi', stg_play: 'Pusti', stg_saved: 'Spremljeno', stg_conflict: 'Datoteka je u međuvremenu promijenjena. Učitajte ponovno ili svejedno prepišite.',
   stg_reload: 'Učitaj ponovno', stg_overwrite: 'Prepiši', stg_too_big: 'Datoteka je prevelika za editor; preuzmite je.',
   stg_binary: 'Ovo nije tekstualna datoteka i ne može se ovdje uređivati.', stg_json_format: 'Formatiraj JSON', stg_json_check: 'Provjeri JSON',
@@ -158,7 +158,7 @@ Object.assign(LANGS.hr, {
 .stg-hdr { position:sticky; top:-6px; z-index:2; background:var(--bg2); color:var(--text3); font-size:11px; font-weight:600; border-bottom:1px solid var(--border2); border-radius:0; padding-top:5px; padding-bottom:5px; }
 .stg-hdr:hover { background:var(--bg2); }
 .stg-row.stg-hdr > div { position:relative; cursor:pointer; user-select:none; overflow:visible; }
-.stg-row .acts { display:flex; gap:10px; flex:none; }
+.stg-row .acts { display:flex; gap:10px; flex:none; justify-content:flex-end; }
 .stg-hdr > div:hover { color:var(--text); }
 .stg-hdr > div.on { color:var(--accent); }
 .stg-row .cb { width:13px; flex:none; cursor:default; }
@@ -336,7 +336,7 @@ Object.assign(LANGS.hr, {
       const c = h.dataset.col, panel = ov.querySelector(c === 'side' ? '.stg-side' : '.stg-act');
       dragWidth(h, c, () => panel.getBoundingClientRect().width, c === 'side' ? 1 : -1);
     });
-    ov.addEventListener('mousedown', (e) => { if (e.target === ov) close(); });
+    ov.addEventListener('mousedown', (e) => { if (e.target === ov) wrmDrafts.leave(ov, close); });
     ov.querySelector('#stg-close').onclick = close;
     ov.querySelector('#stg-add').onclick = () => editStorage(null);
     ov.querySelector('#stg-act-toggle').onclick = () => setActivityShown(!activityShown());
@@ -726,6 +726,15 @@ Object.assign(LANGS.hr, {
       row.appendChild(k);
       row.appendChild(el('div', 's', ''));
       row.appendChild(el('div', 'd', ''));
+      if (can('delete')) {
+        const acts = el('div', 'acts');
+        const del = el('button', 'btn-sec btn-sm danger', '🗑');
+        del.title = t('stg_delete_dir');
+        del.setAttribute('aria-label', t('stg_delete_dir') + ' ' + name);
+        del.onclick = () => deleteObject(p);
+        acts.appendChild(del);
+        row.appendChild(acts);
+      }
       rows.appendChild(row);
     });
 
@@ -778,7 +787,9 @@ Object.assign(LANGS.hr, {
       rows.appendChild(row);
     });
     // the header's last cell is as wide as a row's buttons, so the columns line up
-    const hAct = rows.querySelector('.stg-hdr .acts'), fAct = rows.querySelector('.stg-row:not(.stg-hdr) .acts');
+    const hAct = rows.querySelector('.stg-hdr .acts'), all = rows.querySelectorAll('.stg-row:not(.stg-hdr) .acts');
+    const fAct = all[all.length - 1]; // files come after the folders and have the most buttons
+    all.forEach((a) => { if (a !== fAct) a.style.width = fAct.offsetWidth + 'px'; });
     if (hAct) hAct.style.width = fAct ? fAct.offsetWidth + 'px' : '0';
 
     if (!folders.length && !files.length) {
@@ -970,7 +981,7 @@ Object.assign(LANGS.hr, {
     const save = el('button', 'btn-pri btn-sm', t('stg_save'));
     save.onclick = () => saveEditor(ta.value, false);
     const closeBtn = el('button', 'btn-sec btn-sm', '✕');
-    closeBtn.onclick = () => pane.remove();
+    closeBtn.onclick = closeEditor;
     if (can('write')) head.appendChild(save);
     head.appendChild(closeBtn);
 
@@ -985,8 +996,17 @@ Object.assign(LANGS.hr, {
     pane.appendChild(head); pane.appendChild(ta); pane.appendChild(foot);
     ov.querySelector('.stg-main').appendChild(pane);
     ta.focus();
+    ed.content = ta.value; // as the browser holds it
     state.editor.el = pane;
     state.editor.ta = ta;
+  }
+
+  // closeEditor asks first when the text differs from the stored one.
+  async function closeEditor() {
+    const ed = state.editor;
+    if (!ed || !ed.el) return;
+    if (ed.ta.value !== ed.content && !await uiConfirm(t('draft_leave_q'), {okText: t('draft_leave_ok'), cancelText: t('draft_leave_no'), danger: true})) return;
+    ed.el.remove();
   }
 
   function subtitleTools(get, set) {
@@ -1219,14 +1239,12 @@ Object.assign(LANGS.hr, {
   }
 
   document.addEventListener('keydown', (e) => {
-    if (e.key !== 'Escape') return;
-    const ed = document.querySelector('.stg-editor');
-    if (ed) { ed.remove(); return; }
-    const pl = document.querySelector('.stg-player');
-    if (pl) { pl.remove(); return; }
-    const ov = overlay();
-    if (ov && ov.classList.contains('open')) close();
-  });
+    if (e.key !== 'Escape' || wrmDrafts.top() !== overlay()) return; // the storages are not in front
+    const player = document.querySelector('.stg-player');
+    if (!player && !document.querySelector('.stg-editor')) return; // Escape closes the dialog
+    e.preventDefault(); e.stopPropagation();
+    if (player) player.remove(); else closeEditor();
+  }, true);
 
   window.wrmStorages = {
     open,

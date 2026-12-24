@@ -113,6 +113,9 @@ var addonErrorHints = map[string]string{
 	"E_FILE_STORAGE":    "Try again later; an administrator sees the reason in Admin → File storage.",
 	"E_DOWNGRADE":       "Install with allow_downgrade=1 if the older version is intended.",
 	"E_PERSONAL_OFF":    "Ask an administrator to allow personal addons (addon_personal).",
+	"E_BLOCKED":         "Ask an administrator to allow it (Settings → Addons → Personal addons of users).",
+	"E_LIMIT_PERSONAL":  "Remove a personal addon you no longer use, or ask an administrator for more (addon_personal_max, addon_personal_mb).",
+	"E_CHANGED":         "Reload the addon list and look at the permissions again.",
 	"E_PERSONAL_SERVER": "Remove the server block, or ask an administrator to install the addon for the organisation.",
 	"E_NOT_FOUND":       "Reload the addon list; the instance or addon no longer exists.",
 	"E_HTTP_REQUEST":    "Send an absolute http(s) URL, a JSON request and, for bytes, a base64 body with encoding: 'base64'.",
@@ -446,11 +449,31 @@ func addonPermCovered(a string, base []string) bool {
 	return false
 }
 
-// addonVersionLess compares dotted versions (1.10.0 > 1.9.3); a part that is
-// not a number is compared as text.
+// addonVersionLess compares versions the way of semver.org: 1.9.3 < 1.10.0-beta.2 <
+// 1.10.0-beta.10 < 1.10.0; what follows a + does not count.
 func addonVersionLess(a, b string) bool {
-	pa := strings.Split(strings.TrimPrefix(a, "v"), ".")
-	pb := strings.Split(strings.TrimPrefix(b, "v"), ".")
+	split := func(v string) (numbers, pre string) {
+		v, _, _ = strings.Cut(strings.TrimPrefix(v, "v"), "+")
+		numbers, pre, _ = strings.Cut(v, "-")
+		return numbers, pre
+	}
+	na, preA := split(a)
+	nb, preB := split(b)
+	switch {
+	case addonPartsLess(na, nb):
+		return true
+	case addonPartsLess(nb, na) || preA == preB:
+		return false
+	case preA == "" || preB == "": // the release comes after its betas
+		return preB == ""
+	}
+	return addonPartsLess(preA, preB)
+}
+
+// addonPartsLess compares dotted parts; one that is not a number is compared as text and comes
+// after the numbers.
+func addonPartsLess(a, b string) bool {
+	pa, pb := strings.Split(a, "."), strings.Split(b, ".")
 	for i := 0; i < len(pa) || i < len(pb); i++ {
 		var x, y string
 		if i < len(pa) {
@@ -469,6 +492,9 @@ func addonVersionLess(a, b string) bool {
 		}
 		if x == "" || y == "" {
 			return x == ""
+		}
+		if (ex == nil) != (ey == nil) {
+			return ex == nil
 		}
 		return x < y
 	}
@@ -567,6 +593,15 @@ func initAddonV2Schema() {
 		approved TEXT NOT NULL DEFAULT '',
 		pending TEXT NOT NULL DEFAULT '',
 		PRIMARY KEY (owner_id, id)
+	)`)
+	// v14.63.2: the unpacked size, and the personal addons an administrator disabled.
+	db.Exec(`ALTER TABLE addons_personal ADD COLUMN size INTEGER NOT NULL DEFAULT 0`)
+	ensureTable("addon_blocks", `CREATE TABLE IF NOT EXISTS addon_blocks (
+		addon_owner INTEGER NOT NULL,
+		addon_id TEXT NOT NULL,
+		blocked_by TEXT NOT NULL DEFAULT '',
+		blocked_at TEXT NOT NULL DEFAULT '',
+		PRIMARY KEY (addon_owner, addon_id)
 	)`)
 	// One instance is one configuration of an addon: owner_id 0 is shared by
 	// everybody who sees the addon (only organisation addons have those).
@@ -743,18 +778,22 @@ func addonForgetInstances(ref addonRef) {
 		logLine("addon %s: its instances, stored values and secrets stay in the database: %v", ref.Key(), err)
 	}
 	for _, id := range ids {
-		addonForgetInstance(id)
+		if err := addonForgetInstance(id); err != nil {
+			logLine("addon %s: instance %d, its stored values and secrets stay in the database: %v", ref.Key(), id, err)
+		}
 	}
 }
 
-func addonForgetInstance(iid int) {
+func addonForgetInstance(iid int) error {
 	addonAppStop(iid, "instance removed")
-	db.Exec(`DELETE FROM addon_job_history WHERE instance_id=?`, iid)
-	db.Exec(`DELETE FROM addon_job_events WHERE instance_id=?`, iid)
-	db.Exec(`DELETE FROM addon_store WHERE instance_id=?`, iid)
-	db.Exec(`DELETE FROM addon_windows WHERE instance_id=?`, iid)
-	db.Exec(`DELETE FROM addon_secrets WHERE instance_id=?`, iid)
-	db.Exec(`DELETE FROM addon_instances WHERE id=?`, iid)
+	return inTx(func(tx *allOrNothing) {
+		tx.Exec(`DELETE FROM addon_job_history WHERE instance_id=?`, iid)
+		tx.Exec(`DELETE FROM addon_job_events WHERE instance_id=?`, iid)
+		tx.Exec(`DELETE FROM addon_store WHERE instance_id=?`, iid)
+		tx.Exec(`DELETE FROM addon_windows WHERE instance_id=?`, iid)
+		tx.Exec(`DELETE FROM addon_secrets WHERE instance_id=?`, iid)
+		tx.Exec(`DELETE FROM addon_instances WHERE id=?`, iid)
+	})
 }
 
 // addonStoreScope is whose values a request reads and writes: the instance
@@ -770,22 +809,16 @@ func addonStoreScope(rec addonRecord, in addonInstance, userID int, admin bool) 
 	return userID, true
 }
 
-func addonStoreValues(iid, scope int) (map[string]json.RawMessage, int) {
-	out := map[string]json.RawMessage{}
-	used := 0
-	rows, err := db.Query(`SELECT key, value FROM addon_store WHERE instance_id=? AND user_id=? ORDER BY key`, iid, scope)
-	if err != nil {
-		return out, 0
-	}
-	defer rows.Close()
-	for rows.Next() {
+func addonStoreValues(iid, scope int) (out map[string]json.RawMessage, used int, err error) {
+	out = map[string]json.RawMessage{}
+	err = eachRow(`SELECT key, value FROM addon_store WHERE instance_id=? AND user_id=? ORDER BY key`, func(row rowScanner) error {
 		var k, v string
-		if rows.Scan(&k, &v) == nil {
-			out[k] = json.RawMessage(v)
-			used += len(k) + len(v)
-		}
-	}
-	return out, used
+		err := row.Scan(&k, &v)
+		out[k] = json.RawMessage(v)
+		used += len(k) + len(v)
+		return err
+	}, iid, scope)
+	return out, used, err
 }
 
 func addonHasCap(rec addonRecord, c string) bool {
@@ -847,14 +880,20 @@ func addonInstancesHandler(w http.ResponseWriter, r *http.Request, userID int, a
 				jsonError(w, "A name of 1-40 characters is required", 400)
 				return
 			}
-			db.Exec(`UPDATE addon_instances SET name=? WHERE id=?`, name, in.ID)
+			if _, err := db.Exec(`UPDATE addon_instances SET name=? WHERE id=?`, name, in.ID); err != nil {
+				unchanged(w, "rename an addon instance", err)
+				return
+			}
 			jsonOK(w, map[string]bool{"ok": true})
 		case http.MethodDelete:
 			if !manage {
 				jsonError(w, "Only the owner or an administrator removes this instance", 403)
 				return
 			}
-			addonForgetInstance(in.ID)
+			if err := addonForgetInstance(in.ID); err != nil {
+				unchanged(w, "remove an addon instance", err)
+				return
+			}
 			auditLog(r, userID, "addon.instance_removed", ref.Key(), map[string]interface{}{"instance": in.ID, "name": in.Name})
 			jsonOK(w, map[string]bool{"ok": true})
 		default:
@@ -914,7 +953,11 @@ func addonInstancesHandler(w http.ResponseWriter, r *http.Request, userID int, a
 			jsonError(w, "Method not allowed", 405)
 			return
 		}
-		values, _ := addonStoreValues(in.ID, scope)
+		values, _, err := addonStoreValues(in.ID, scope)
+		if err != nil {
+			databaseDown(w, "export the values of an addon", err)
+			return
+		}
 		w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s-%d.json"`, rec.ID, in.ID))
 		jsonOK(w, map[string]interface{}{"format": "wrm-addon-config", "addon": rec.ID, "version": rec.Version,
 			"instance": in.Name, "exported_at": time.Now().UTC().Format(time.RFC3339), "values": values})
@@ -952,18 +995,14 @@ func addonInstancesHandler(w http.ResponseWriter, r *http.Request, userID int, a
 			addonFail(w, addonErrf("E_LIMIT_QUOTA", "The file holds %d bytes; the store allows %d", total, quota), 413)
 			return
 		}
-		tx, err := db.Begin()
-		if err != nil {
-			jsonError(w, "Cannot save", 500)
-			return
-		}
-		tx.Exec(`DELETE FROM addon_store WHERE instance_id=? AND user_id=?`, in.ID, scope)
 		now := time.Now().UTC().Format(time.RFC3339)
-		for k, v := range req.Values {
-			tx.Exec(`INSERT INTO addon_store (instance_id, user_id, key, value, updated_at) VALUES (?,?,?,?,?)`, in.ID, scope, k, string(v), now)
-		}
-		if tx.Commit() != nil {
-			jsonError(w, "Cannot save", 500)
+		if err := inTx(func(tx *allOrNothing) {
+			tx.Exec(`DELETE FROM addon_store WHERE instance_id=? AND user_id=?`, in.ID, scope)
+			for k, v := range req.Values {
+				tx.Exec(`INSERT INTO addon_store (instance_id, user_id, key, value, updated_at) VALUES (?,?,?,?,?)`, in.ID, scope, k, string(v), now)
+			}
+		}); err != nil {
+			unchanged(w, "import the values of an addon", err)
 			return
 		}
 		auditLog(r, userID, "addon.config_imported", ref.Key(), map[string]interface{}{"instance": in.ID, "keys": len(req.Values)})
@@ -1033,7 +1072,11 @@ func addonStoreHandler(w http.ResponseWriter, r *http.Request, in addonInstance,
 			jsonError(w, "Method not allowed", 405)
 			return
 		}
-		values, used := addonStoreValues(in.ID, scope)
+		values, used, err := addonStoreValues(in.ID, scope)
+		if err != nil {
+			databaseDown(w, "read the values of an addon", err)
+			return
+		}
 		jsonOK(w, map[string]interface{}{"values": values, "used": used, "quota": quota, "writable": writable})
 		return
 	}
@@ -1048,6 +1091,10 @@ func addonStoreHandler(w http.ResponseWriter, r *http.Request, in addonInstance,
 		err := db.QueryRow(`SELECT value FROM addon_store WHERE instance_id=? AND user_id=? AND key=?`, in.ID, scope, key).Scan(&v)
 		if err == sql.ErrNoRows {
 			jsonOK(w, map[string]interface{}{"key": key, "value": nil})
+			return
+		}
+		if err != nil {
+			databaseDown(w, "read a value of an addon", err)
 			return
 		}
 		jsonOK(w, map[string]interface{}{"key": key, "value": json.RawMessage(v)})
@@ -1065,9 +1112,15 @@ func addonStoreHandler(w http.ResponseWriter, r *http.Request, in addonInstance,
 			addonFail(w, err, 400)
 			return
 		}
-		var used, mine int
-		db.QueryRow(`SELECT COALESCE(SUM(LENGTH(key)+LENGTH(value)),0) FROM addon_store WHERE instance_id=? AND user_id=?`, in.ID, scope).Scan(&used)
-		db.QueryRow(`SELECT COALESCE(LENGTH(key)+LENGTH(value),0) FROM addon_store WHERE instance_id=? AND user_id=? AND key=?`, in.ID, scope, key).Scan(&mine)
+		values, used, err := addonStoreValues(in.ID, scope) // bytes, as the import counts them; LENGTH counts characters
+		if err != nil {
+			databaseDown(w, "read the values of an addon", err)
+			return
+		}
+		mine := 0
+		if v, ok := values[key]; ok {
+			mine = len(key) + len(v)
+		}
 		if used-mine+len(key)+len(body) > quota {
 			addonFail(w, addonErrf("E_LIMIT_QUOTA", "The store of this instance is full (%d of %d bytes)", used, quota), 413)
 			return
@@ -1084,7 +1137,10 @@ func addonStoreHandler(w http.ResponseWriter, r *http.Request, in addonInstance,
 			addonFail(w, addonErrf("E_STORE_READONLY", "These values are written by an administrator"), 403)
 			return
 		}
-		db.Exec(`DELETE FROM addon_store WHERE instance_id=? AND user_id=? AND key=?`, in.ID, scope, key)
+		if _, err := db.Exec(`DELETE FROM addon_store WHERE instance_id=? AND user_id=? AND key=?`, in.ID, scope, key); err != nil {
+			unchanged(w, "delete a value of an addon", err)
+			return
+		}
 		jsonOK(w, map[string]bool{"ok": true})
 	default:
 		jsonError(w, "Method not allowed", 405)

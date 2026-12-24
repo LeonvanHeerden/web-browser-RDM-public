@@ -55,6 +55,7 @@ type roSpec struct {
 	any      bool     // every option is fine (echo, printf)
 	reads    bool     // the command cannot write to a file it names, whatever its options are
 	harm     []string // the options that do harm, when they are few and must match as a whole (find)
+	tests    bool     // -- does not end what looks like options: find -- /srv -delete deletes
 	operands roOperands
 	check    func(st *roState, c *roCall) string
 }
@@ -211,6 +212,8 @@ func (s *roSpec) parse(args []roWord) (*roCall, string) {
 			c.Pos = append(c.Pos, a)
 			ended = ended || s.first
 			continue
+		case w == "--" && s.tests:
+			return nil, "what follows -- still counts as an action: leave out --"
 		case w == "--":
 			ended = true
 			continue
@@ -281,6 +284,8 @@ type roState struct {
 	sinks  []shSegment       // the commands of the pipeline that its output goes through
 	redirs []shRedir         // the redirections of this command
 	seen   map[string]string // the answers of aiReadDenied so far
+	used   bool              // the output is the names of files that another command reads: cat $(find …)
+	left   *int              // how many more files this line may have looked up (spend)
 	// lines: the user and the AI see whole lines, in which WRM hides passwords (grep without -o)
 	lines bool
 }
@@ -408,6 +413,30 @@ func (st *roState) run(s *roSpec, args []roWord) string {
 	return ""
 }
 
+// roMaxLookups is how many files and patterns one command line may have checked. It is about a
+// second of work; a line of 100,000 characters could ask for minutes.
+const roMaxLookups = 20000
+
+// spend reports whether n more files may be checked.
+func (st *roState) spend(n int) bool {
+	if st.left == nil {
+		left := roMaxLookups
+		st.left = &left
+	}
+	*st.left -= n
+	return *st.left >= 0
+}
+
+// lookupCost is what aiReadDenied takes for a path: a wildcard is compared with every rule.
+func lookupCost(p string) int {
+	if hasGlob(p) {
+		return 10 + len(p)/10
+	}
+	return 1
+}
+
+const roTooMany = "too many files and patterns to check"
+
 // denied is aiReadDenied for a word of the command line: a relative path is looked up from
 // every folder the command may be in (cd ~/.docker && cat config.json).
 func (st *roState) denied(p string) string {
@@ -417,13 +446,22 @@ func (st *roState) denied(p string) string {
 	if reTildeDir.MatchString(p) {
 		return "~+, ~- and ~1 hide which file is read"
 	}
+	if strings.Contains(p, "://") {
+		return "openssl and others download it from there"
+	}
 	if strings.HasPrefix(p, "/") || strings.HasPrefix(p, "~") || reWinPath.MatchString(p) {
+		if !st.spend(lookupCost(p)) {
+			return roTooMany
+		}
 		return aiReadDenied(p)
 	}
 	for _, d := range st.dirs {
 		full := strings.TrimSuffix(d, "/") + "/" + p
 		why, known := st.seen[full]
 		if !known {
+			if !st.spend(lookupCost(full)) {
+				return roTooMany
+			}
 			why = aiReadDenied(full)
 			if st.seen == nil {
 				st.seen = map[string]string{}
@@ -496,6 +534,9 @@ func (st *roState) deniedTree(dir string, include, exclude, excludeDirs []string
 	}
 	home := roMayHoldHome(full) && !roConfigLeftOut(full, excludeDirs)
 	for _, inc := range include {
+		if !st.spend(10 + len(full)) { // a pattern is compared with every rule
+			return roTooMany
+		}
 		if names, why := aiIncludeDenied(inc, exclude, full, home, st.lines); len(names) > 0 {
 			hint := ""
 			// config.yml is a secret in ~/.config only: leaving out that folder keeps the others

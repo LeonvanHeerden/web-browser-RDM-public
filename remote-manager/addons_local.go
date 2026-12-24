@@ -232,8 +232,12 @@ func (rt *addonAppRuntime) addonLocalCheckPeer(conn net.Conn, c addonAppConf, po
 		return addonErrf("E_APP_TUNNEL", "The instance configuration changed; try again")
 	}
 	if cur.Owner == "" {
-		cur.Owner, cur.OwnerName = peer.Owner, peer.OwnerName
-		if err := addonAppSaveConf(rt.iid, cur); err != nil {
+		now, err := addonAppChangeConf(rt.iid, func(n *addonAppConf) {
+			if n.Local && n.Exe == c.Exe && n.Owner == "" {
+				n.Owner, n.OwnerName = peer.Owner, peer.OwnerName
+			}
+		})
+		if err != nil || now.Owner != peer.Owner {
 			return addonErrf("E_APP_TUNNEL", "The owner of the program cannot be recorded")
 		}
 		auditLog(nil, 0, "addon.app_local_owner", strconv.Itoa(rt.iid), map[string]interface{}{"instance": rt.iid, "owner": peer.OwnerName})
@@ -617,7 +621,7 @@ func addonOfferAccept(r *http.Request, adminID int, id, version, hash, instName 
 	if err != nil {
 		return fail(status, err)
 	}
-	if _, st, err := addonSetEnabledRef(adminID, addonRef{ID: o.ID}, true); err != nil {
+	if _, st, err := addonSetEnabledRef(adminID, addonRef{ID: o.ID}, true, ""); err != nil {
 		return fail(st, err)
 	}
 	iid := addonLocalInstance(o.ID)
@@ -635,19 +639,20 @@ func addonOfferAccept(r *http.Request, adminID int, id, version, hash, instName 
 		n, _ := res.LastInsertId()
 		iid, created = int(n), true
 	}
-	conf := addonAppLoadConf(iid)
-	if conf.Node != "" && conf.Node != clusterNodeName() { // the program of another computer has an owner of its own
-		conf.Owner, conf.OwnerName = "", ""
-	}
-	conf.ConnID, conf.Local, conf.Exe, conf.Offer, conf.LocalPort, conf.Node = 0, true, o.Exe, o.ID, o.Port, clusterNodeName()
-	if conf.ServersOwner == 0 || created {
-		conf.ServersOwner = adminID
-	}
-	if err := addonAppSaveConf(iid, conf); err != nil {
+	conf, err := addonAppChangeConf(iid, func(conf *addonAppConf) {
+		if conf.Node != "" && conf.Node != clusterNodeName() { // the program of another computer has an owner of its own
+			conf.Owner, conf.OwnerName = "", ""
+		}
+		conf.ConnID, conf.Local, conf.Exe, conf.Offer, conf.LocalPort, conf.Node = 0, true, o.Exe, o.ID, o.Port, clusterNodeName()
+		if conf.ServersOwner == 0 || created {
+			conf.ServersOwner = adminID
+		}
+	})
+	if err != nil {
 		return fail(500, fmt.Errorf("the instance cannot be saved"))
 	}
-	if created || addonAppKey(iid) == "" {
-		addonAppNewKey(iid, usernameOf(adminID))
+	if err := addonAppEnsureKey(iid, usernameOf(adminID)); err != nil {
+		return fail(500, fmt.Errorf("the key of the instance cannot be saved"))
 	}
 	addonAppStop(iid, "local offer accepted")
 	addonAppForgetAccess()
@@ -684,10 +689,10 @@ func addonOfferApplyUpdate(o addonOffer, adminID int) {
 		log.Printf("Addon offer %s: update to %s failed: %s", o.ID, logSafe(o.Version), logSafe(err.Error()))
 		return
 	}
-	conf := addonAppLoadConf(iid)
-	if conf.Exe != o.Exe {
-		conf.Exe = o.Exe
-		addonAppSaveConf(iid, conf)
+	if addonAppLoadConf(iid).Exe != o.Exe {
+		if _, err := addonAppChangeConf(iid, func(c *addonAppConf) { c.Exe = o.Exe }); err != nil {
+			logLine("Addon offer %s: store the new program path: %v", o.ID, err)
+		}
 		addonAppStop(iid, "program path changed")
 	}
 	addonAppForgetAccess()
@@ -728,11 +733,15 @@ func addonOffersTick() {
 		if o.Code != "" {
 			continue
 		}
+		if _, _, err := loadAddonRef(addonRef{ID: o.ID}); err != nil { // not a new one: what an administrator disabled would come back
+			logLine("Addon offer %s: %v", o.ID, err)
+			continue
+		}
 		v := addonOfferViewOf(o)
 		switch {
 		case v.State == "update":
 			addonOfferApplyUpdate(o, admin)
-		case v.State == "new" && mode == "auto" && addonOriginConfigured():
+		case v.State == "new" && mode == "auto" && addonOriginConfigured() && !addonBlocked(addonRef{ID: o.ID}):
 			if _, e := addonOfferAccept(nil, admin, o.ID, o.Version, o.Hash, ""); e != nil {
 				log.Printf("Addon offer %s: automatic install failed: %s", o.ID, logSafe(e.err.Error()))
 			}

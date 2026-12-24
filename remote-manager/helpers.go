@@ -739,8 +739,9 @@ func readFolders(userID int) ([]Folder, error) {
 		return err
 	}, userID)
 	labels := visualLabelsFor("folder")
+	byID := foldersByID(out)
 	for i := range out {
-		out[i].Path = folderPath(out, out[i].ID)
+		out[i].Path = byID.path(out[i].ID)
 		out[i].Label = labels[out[i].ID]
 	}
 	return out, err

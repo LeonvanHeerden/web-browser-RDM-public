@@ -17,6 +17,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"golang.org/x/crypto/ssh"
@@ -78,12 +79,6 @@ func readTunnelDefs(where string, args ...interface{}) ([]tunnelDef, error) {
 
 func loadTunnelDef(id int) (tunnelDef, error) {
 	return scanTunnelDef(db.QueryRow(`SELECT `+tunnelCols+` FROM connection_tunnels WHERE id=?`, id))
-}
-
-func copyTunnelDefs(fromConn, toConn int) {
-	db.Exec(`INSERT INTO connection_tunnels (conn_id, user_id, name, kind, bind_host, bind_port, target_host, target_port, open_scheme, open_path, start_mode, sort, created_at)
-		SELECT ?, user_id, name, kind, bind_host, bind_port, target_host, target_port, open_scheme, open_path, 'manual', sort, ? FROM connection_tunnels WHERE conn_id=?`,
-		toConn, time.Now().UTC().Format(time.RFC3339), fromConn)
 }
 
 // ── policies ──
@@ -234,7 +229,9 @@ type tunnelRun struct {
 	boundAddr string
 	ln        net.Listener
 	client    *ssh.Client
-	rt        *targetRoute // with useRoute
+	rt        *targetRoute     // with useRoute
+	adopted   time.Time        // when client was connected
+	lost      chan *ssh.Client // an SSH connection that ended (supervise)
 	stopCh    chan struct{}
 	stopped   bool
 	endReason string
@@ -425,7 +422,7 @@ func (m *tunnelManager) startAs(key string, def tunnelDef, c Connection, by live
 	by.forward = &def
 	c.by = &by
 	t := &tunnelRun{key: key, def: def, conn: c, route: jumpPath(c), ownerID: c.UserID, access: by, startedByID: by.UserID,
-		startedBy: by.name(), reason: reason, startedAt: time.Now(), state: "starting", stopCh: make(chan struct{})}
+		startedBy: by.name(), reason: reason, startedAt: time.Now(), state: "starting", stopCh: make(chan struct{}), lost: make(chan *ssh.Client)}
 	if r != nil {
 		t.ip = clientIP(r)
 	}
@@ -517,9 +514,18 @@ func (t *tunnelRun) adopt(client *ssh.Client, rt *targetRoute, ln net.Listener) 
 		}
 		return fmt.Errorf("the tunnel was stopped while it connected: %s", t.endReason)
 	}
-	t.client, t.rt = client, rt
+	t.client, t.rt, t.adopted = client, rt, time.Now()
 	if ln != nil {
 		t.ln = ln
+	}
+	if client != nil {
+		go func() { // supervise hears at once that the SSH connection ended
+			client.Wait()
+			select {
+			case t.lost <- client:
+			case <-t.stopCh:
+			}
+		}()
 	}
 	return nil
 }
@@ -571,13 +577,33 @@ func (t *tunnelRun) open() error {
 }
 
 func (t *tunnelRun) acceptLoop(ln net.Listener) {
+	wait := time.Duration(0)
 	for {
 		c, err := ln.Accept()
-		if err != nil {
-			return // listener closed (stop or SSH connection lost)
+		switch {
+		case err == nil:
+			wait = 0
+			t.touch()
+			go t.handle(c)
+		case t.def.Kind == "remote" || errors.Is(err, net.ErrClosed) || t.isStopped():
+			return // stopped, or the SSH connection ended (supervise)
+		case errors.Is(err, syscall.EMFILE) || errors.Is(err, syscall.ENFILE) || errors.Is(err, syscall.ECONNABORTED):
+			// Too many open files, or a client that left: it can work again in a moment.
+			t.mu.Lock()
+			t.lastErr = truncateStr(err.Error(), 300)
+			t.mu.Unlock()
+			wait = min(max(2*wait, 20*time.Millisecond), 5*time.Second)
+			select {
+			case <-t.stopCh:
+				return
+			case <-time.After(wait):
+			}
+		default:
+			// Nobody can connect any more: a tunnel that says it runs would be wrong.
+			tunnelMgr.stopRun(t, 0, "WRM cannot accept connections: "+truncateStr(err.Error(), 200))
+			tunnelMgr.comeBack(t, 0)
+			return
 		}
-		t.touch()
-		go t.handle(c)
 	}
 }
 
@@ -729,38 +755,76 @@ func (t *tunnelRun) socks5(c net.Conn) (net.Conn, error) {
 
 // pipeConns copies in both directions until both sides are done.
 func pipeConns(a, b net.Conn, up, down *atomic.Int64, touch func()) {
-	done := make(chan struct{}, 2)
-	cp := func(dst, src net.Conn, ctr *atomic.Int64) {
+	relayConns(a, a, b, func(n int, toB bool) {
+		if toB {
+			up.Add(int64(n))
+		} else {
+			down.Add(int64(n))
+		}
+		touch()
+	})
+}
+
+// halfClosedIdle ends a connection of which one side has finished sending, after this time without
+// data from the other one (a variable for tests).
+var halfClosedIdle atomic.Int64
+
+func init() { halfClosedIdle.Store(int64(10 * time.Minute)) }
+
+// relayConns copies between a and b until both have finished sending, and closes them. What a sends
+// is read from fromA. A side that is done may still wait for its answer, for as long as the other
+// one goes on sending; an error on either side ends both.
+func relayConns(a net.Conn, fromA io.Reader, b net.Conn, copied func(n int, toB bool)) {
+	defer b.Close()
+	defer a.Close()
+	var last atomic.Int64
+	last.Store(time.Now().UnixNano())
+	done := make(chan bool, 2) // whether the side ended its data in order
+	cp := func(dst net.Conn, src io.Reader, toB bool) {
 		buf := make([]byte, 32*1024)
 		for {
 			n, err := src.Read(buf)
 			if n > 0 {
 				if _, werr := dst.Write(buf[:n]); werr != nil {
-					break
+					done <- false
+					return
 				}
-				ctr.Add(int64(n))
-				touch()
+				last.Store(time.Now().UnixNano())
+				copied(n, toB)
 			}
 			if err != nil {
-				break
+				if err == io.EOF {
+					_ = closeWrite(dst)
+				}
+				done <- err == io.EOF
+				return
 			}
 		}
-		if cw, ok := dst.(interface{ CloseWrite() error }); ok {
-			cw.CloseWrite()
-		} else {
-			dst.Close()
+	}
+	go cp(b, fromA, true)
+	go cp(a, b, false)
+	if !<-done {
+		return
+	}
+	for {
+		left := time.Duration(halfClosedIdle.Load()) - time.Since(time.Unix(0, last.Load()))
+		if left <= 0 {
+			return
 		}
-		done <- struct{}{}
+		select {
+		case <-done:
+			return
+		case <-time.After(left):
+		}
 	}
-	go cp(b, a, up)
-	go cp(a, b, down)
-	<-done
-	select {
-	case <-done:
-	case <-time.After(60 * time.Second):
+}
+
+// closeWrite tells the other end of c that nothing more comes, and leaves the way back open.
+func closeWrite(c interface{}) error {
+	if half, ok := c.(interface{ CloseWrite() error }); ok {
+		return half.CloseWrite()
 	}
-	a.Close()
-	b.Close()
+	return errors.New("this connection cannot be closed in one direction")
 }
 
 // supervise keeps the SSH connection alive, reconnects after failures and enforces the
@@ -772,6 +836,17 @@ func (t *tunnelRun) supervise() {
 		select {
 		case <-t.stopCh:
 			return
+		case cl := <-t.lost:
+			t.mu.Lock()
+			stale, quick := cl != t.client, time.Since(t.adopted) < 30*time.Second
+			t.mu.Unlock()
+			if stale {
+				continue
+			}
+			if quick { // a server that ends every connection at once is not asked again and again
+				t.setState("reconnecting", "SSH connection lost")
+				continue
+			}
 		case <-tick.C:
 		}
 		if t.idleLimit > 0 && t.active.Load() == 0 && time.Since(time.Unix(t.lastActivity.Load(), 0)) > t.idleLimit {
@@ -1462,38 +1537,33 @@ func putConnectionTunnels(w http.ResponseWriter, r *http.Request, c Connection, 
 				}
 			}
 		}
-		tx, err := db.Begin()
-		if err != nil {
-			jsonError(w, err.Error(), 500)
-			return
-		}
-		defer tx.Rollback()
 		keep := map[int]bool{}
 		now := time.Now().UTC().Format(time.RFC3339)
 		changedKeys := []string{}
-		for i, d := range in {
-			if d.ID > 0 {
-				keep[d.ID] = true
-				old := existing[d.ID]
-				d.UserID, d.ConnID, old.Sort, d.Sort = userID, c.ID, i, i
-				if old != d {
-					changedKeys = append(changedKeys, "t"+strconv.Itoa(d.ID))
+		if err := inTx(func(tx *allOrNothing) {
+			for i, d := range in {
+				if d.ID > 0 {
+					keep[d.ID] = true
+					old := existing[d.ID]
+					d.UserID, d.ConnID, old.Sort, d.Sort = userID, c.ID, i, i
+					if old != d {
+						changedKeys = append(changedKeys, "t"+strconv.Itoa(d.ID))
+					}
+					tx.Exec(`UPDATE connection_tunnels SET name=?, kind=?, bind_host=?, bind_port=?, target_host=?, target_port=?, open_scheme=?, open_path=?, start_mode=?, sort=? WHERE id=? AND conn_id=?`,
+						d.Name, d.Kind, d.BindHost, d.BindPort, d.TargetHost, d.TargetPort, d.OpenScheme, d.OpenPath, d.StartMode, i, d.ID, c.ID)
+					continue
 				}
-				tx.Exec(`UPDATE connection_tunnels SET name=?, kind=?, bind_host=?, bind_port=?, target_host=?, target_port=?, open_scheme=?, open_path=?, start_mode=?, sort=? WHERE id=? AND conn_id=?`,
-					d.Name, d.Kind, d.BindHost, d.BindPort, d.TargetHost, d.TargetPort, d.OpenScheme, d.OpenPath, d.StartMode, i, d.ID, c.ID)
-				continue
-			}
-			tx.Exec(`INSERT INTO connection_tunnels (conn_id, user_id, name, kind, bind_host, bind_port, target_host, target_port, open_scheme, open_path, start_mode, sort, created_at)
+				tx.Exec(`INSERT INTO connection_tunnels (conn_id, user_id, name, kind, bind_host, bind_port, target_host, target_port, open_scheme, open_path, start_mode, sort, created_at)
 				VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`, c.ID, userID, d.Name, d.Kind, d.BindHost, d.BindPort, d.TargetHost, d.TargetPort, d.OpenScheme, d.OpenPath, d.StartMode, i, now)
-		}
-		for id := range existing {
-			if !keep[id] {
-				tx.Exec(`DELETE FROM connection_tunnels WHERE id=?`, id)
-				changedKeys = append(changedKeys, "t"+strconv.Itoa(id))
 			}
-		}
-		if err := tx.Commit(); err != nil {
-			jsonError(w, err.Error(), 500)
+			for id := range existing {
+				if !keep[id] {
+					tx.Exec(`DELETE FROM connection_tunnels WHERE id=?`, id)
+					changedKeys = append(changedKeys, "t"+strconv.Itoa(id))
+				}
+			}
+		}); err != nil {
+			unchanged(w, "store the tunnels of a connection", err)
 			return
 		}
 		// Running tunnels that were changed or removed are restarted / stopped.
@@ -1585,7 +1655,7 @@ func (m *tunnelManager) startEphemeral(key string, def tunnelDef, c Connection, 
 		via = chain[len(chain)-1]
 	}
 	t := &tunnelRun{key: key, def: def, conn: via, route: jumpPath(c), ownerID: c.UserID, access: by, startedByID: by.UserID, startedBy: by.name(),
-		reason: reason, ephemeral: true, useRoute: true, forConn: c.ID, shown: c, idleLimit: 30 * time.Minute, startedAt: time.Now(), state: "starting", stopCh: make(chan struct{}), ip: clientIP(r)}
+		reason: reason, ephemeral: true, useRoute: true, forConn: c.ID, shown: c, idleLimit: 30 * time.Minute, startedAt: time.Now(), state: "starting", stopCh: make(chan struct{}), lost: make(chan *ssh.Client), ip: clientIP(r)}
 	t.def.Name = c.Name
 	return m.launch(t, r)
 }
@@ -1626,6 +1696,8 @@ type routedConn struct {
 	net.Conn
 	route *targetRoute
 }
+
+func (c *routedConn) CloseWrite() error { return closeWrite(c.Conn) }
 
 func (c *routedConn) Close() error {
 	defer c.route.Close()

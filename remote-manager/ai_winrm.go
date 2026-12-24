@@ -129,6 +129,8 @@ type closeBoth struct {
 	also func() error
 }
 
+func (c *closeBoth) CloseWrite() error { return closeWrite(c.Conn) }
+
 func (c *closeBoth) Close() error {
 	err := c.Conn.Close()
 	c.also()
