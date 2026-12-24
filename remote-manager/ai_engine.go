@@ -1221,12 +1221,8 @@ func (s *aiSession) CallTool(ctx context.Context, call aiToolCall) aiToolResult 
 			s.audit(nil, "ai.tool_denied", map[string]interface{}{"tool": call.Name, "rule": again.Rule, "reason": again.Reason, "after_approval": true, "edited": r.Edited})
 			return fail("Denied by WRM after approval: " + again.Reason)
 		}
-		if ctx.Err() != nil && s.ctx.Err() == nil && s.Transport == "mcp" {
-			// The app left in the moment of the approval, or before the start: nothing can run in
-			// its call. The user approved it while the app waited, so it runs whatever the policy
-			// says about approvals that come later.
-			s.runLater(&aiApproval{ID: r.ID, Tool: call.Name, key: key, call: call, pl: pl}, nonEmpty(r.ByName, s.Username), r.Edited)
-			return fail("Not finished yet: the approved call is running in WRM. Call the tool again with the same arguments in a moment to get its output.")
+		if s.Transport == "mcp" {
+			return s.runApproved(ctx, call, key, nonEmpty(r.ByName, s.Username), r.Edited, pl)
 		}
 		if r.Edited {
 			res := s.run(ctx, call, pl)

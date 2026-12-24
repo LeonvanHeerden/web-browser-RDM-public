@@ -59,14 +59,7 @@ func (s *aiSession) runLater(a *aiApproval, by string, edited bool) {
 	s.mu.Unlock()
 	pl := *a.pl
 	s.audit(nil, "ai.later_run", map[string]interface{}{"approval": a.ID, "tool": a.Tool, "by": by})
-	go func() {
-		defer close(lr.done)
-		defer func() {
-			if r := recover(); r != nil {
-				log.Printf("panic in an approved AI request (recovered): %v\n%s", r, debug.Stack())
-				lr.res = aiToolResult{ID: a.call.ID, Name: a.call.Name, IsError: true, Content: "internal error: the approved call stopped unexpectedly; check on the server what it did before you repeat it"}
-			}
-		}()
+	lr.start(a.call, func() {
 		deny := func(rule, why string) {
 			s.mu.Lock()
 			s.denials++
@@ -89,7 +82,63 @@ func (s *aiSession) runLater(a *aiApproval, by string, edited bool) {
 		pl.Approved = true
 		pl.ForceRedact = pl.ForceRedact || pl.Rule == "sensitive_read"
 		lr.res = s.run(ctx, a.call, &pl)
+	})
+}
+
+// start runs f, which sets the result, in the background.
+func (lr *aiLaterRun) start(call aiToolCall, f func()) {
+	go func() {
+		defer close(lr.done)
+		defer func() {
+			if r := recover(); r != nil {
+				log.Printf("panic in an approved AI request (recovered): %v\n%s", r, debug.Stack())
+				lr.res = aiToolResult{ID: call.ID, Name: call.Name, IsError: true, Content: "internal error: the approved call stopped unexpectedly; check on the server what it did before you repeat it"}
+			}
+		}()
+		f()
 	}()
+}
+
+// aiCrossing: an app that stops waiting so soon after the approval gave up on the question and
+// not on the command.
+const aiCrossing = 5 * time.Second
+
+// runApproved runs a call that the user approved while the app waited. When the app leaves in
+// that moment, the call goes on in WRM, once, and the app finds the output when it repeats the
+// call. An app that leaves later stops the command.
+func (s *aiSession) runApproved(ctx context.Context, call aiToolCall, key, by string, edited bool, pl *aiPlanned) aiToolResult {
+	lr := &aiLaterRun{at: time.Now(), by: by, done: make(chan struct{})}
+	note := ""
+	if edited {
+		note = aiEditedNote(by, pl)
+		lr.note = " " + note
+		note = "[" + note + "]\n"
+	}
+	own, stop := context.WithCancel(context.WithoutCancel(ctx))
+	ended := context.AfterFunc(s.ctx, stop)
+	lr.start(call, func() {
+		defer stop()
+		defer ended()
+		lr.res = s.run(own, call, pl)
+	})
+	select {
+	case <-lr.done:
+	case <-ctx.Done():
+		if time.Since(lr.at) < aiCrossing {
+			s.mu.Lock()
+			if s.laterRuns == nil {
+				s.laterRuns = map[string]*aiLaterRun{}
+			}
+			s.laterRuns[key] = lr
+			s.mu.Unlock()
+			return aiToolResult{ID: call.ID, Name: call.Name, IsError: true, Content: "Not finished yet: the approved call is running in WRM. Call the tool again with the same arguments in a moment to get its output."}
+		}
+		stop()
+		<-lr.done
+	}
+	res := lr.res
+	res.Content = note + res.Content
+	return res
 }
 
 // laterRun returns the run of an approved later request for the same call.

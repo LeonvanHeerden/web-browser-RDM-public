@@ -251,7 +251,11 @@ func beginMove(s serviceSpec, env map[string]string) (undo func(), err error) {
 	marker := filepath.Join(s.DataDir, moveMarker)
 	var made []string
 	for _, name := range moveNames(s, env) {
-		if _, err := os.Lstat(filepath.Join(s.DataDir, name)); os.IsNotExist(err) && !slices.Contains(made, name) { // #nosec G703 -- known names in the service data directory
+		at := filepath.Join(s.DataDir, name)
+		_, err := os.Lstat(at) // #nosec G703 -- known names in the service data directory
+		in, notDir := os.ReadDir(at)
+		none := errors.Is(err, fs.ErrNotExist) || notDir == nil && len(in) == 0 // an empty folder is as good as none
+		if none && !slices.Contains(made, name) {
 			made = append(made, name)
 		}
 	}

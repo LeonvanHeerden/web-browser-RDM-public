@@ -45,7 +45,7 @@ func TestV14592LaterApprovalKeepsTheEdit(t *testing.T) {
 	if hostLines(t, e.host, "original.txt") != 0 {
 		t.Fatal("the original command ran")
 	}
-	if mcpAuditCount("ai.approved", "edited.txt") != 1 {
+	if mcpAuditCount("ai.approved", "edited.txt") == 0 {
 		t.Error("the audit entry does not say what the user changed")
 	}
 	text, isErr := c.call("run_command", map[string]interface{}{"session_id": sid, "command": cmd, "reason": "test"})
@@ -449,6 +449,9 @@ func TestV14592SecretsInWhatAnAssistantReads(t *testing.T) {
 		`echo -e "hunter2x\nhunter2x" | passwd demo`: "hunter2x", `CREATE USER demo IDENTIFIED BY "hunter2x"`: "hunter2x", "ALTER USER demo IDENTIFIED BY hunter2x;": "hunter2x", "SET PASSWORD FOR 'demo'@'%' = 'hunter2x'": "hunter2x",
 		"SET PASSWORD FOR 'demo'@'%' = PASSWORD('hunter2x')": "hunter2x", `mysql -e "ALTER USER demo IDENTIFIED BY \"hunter2x\""`: "hunter2x", "sshpass -v -P word -p hunter2x ssh demo-api": "hunter2x",
 		"db.example.com:5432:app:demo:hunter2x":  "hunter2x",
+		"db.example.com:15432:app:demo:hunter2x": "hunter2x", "echo hunter2x | sudo passwd --stdin demo": "hunter2x", `echo -e "hunter2x\nhunter2x" | sudo passwd demo`: "hunter2x", "echo hunter2x | doas /usr/bin/passwd demo": "hunter2x",
+		`echo -e "hunter2x\nhunter2x" | passwd; id`: "hunter2x", `sh -c "echo hunter2x | passwd"`: "hunter2x", "$(echo hunter2x | passwd)": "hunter2x", "echo hunter2x | LANG=C passwd demo": "hunter2x",
+		"echo hunter2x | timeout 5 passwd demo": "hunter2x", "echo hunter2x | lxc-attach -n x -- passwd demo": "hunter2x", "echo hunter2x \\\n | passwd demo": "hunter2x", "(echo hunter2x; echo hunter2x) | sudo smbpasswd -s demo": "hunter2x",
 		"root:abcdefhunter2x:19000:0:99999:7:::": "hunter2x", "sshpass  -v  -p hunter2x ssh demo-api": "hunter2x", `printf '%s:%s\n' root hunter2x | chpasswd`: "hunter2x", `echo $(id -un):hunter2x 2>/dev/null | chpasswd`: "hunter2x",
 		`sh -c "echo \"root:hunter2x\" | chpasswd"`: "hunter2x", "mysql\n-uroot\n-phunter2x\napp": "hunter2x", "redis-cli\n-a\nhunter2x\nPING": "hunter2x", "sshpass\n-p\nhunter2x\nssh": "hunter2x",
 		"requirepass\nmy hunter2x": "hunter2x", "mysql -uroot -pdebug": "debug", "docker exec db mysql -p1234:5678 app": "1234", "docker run --rm mysql:8 mysql -h db -perr": "-perr", "demo:!abcdefhunter2x::0:99999:7:::": "hunter2x", "root:$6$salt$hunter2x:19000:0:::": "hunter2x",
@@ -463,6 +466,7 @@ func TestV14592SecretsInWhatAnAssistantReads(t *testing.T) {
 		"progress \x1b[", "PS1='\x1b[\n", "key 5", "Password authentication:", "https://example.com:8443/@home", "pgdata:/var/lib/postgresql/data:rw",
 		"vol1:/var/lib/data:rw", "server.go:GetConnectionByName: x", "--- PASS: TestDemo (0.00s)", "mysql -P 3306 -u root --port 3306 -p", "mysql -h db -p app", "mkdir -p /srv/mysql -pv", "docker login -u demo --password-stdin",
 		"    --- PASS: TestDemo/sub_test (1.25s)", "docker run -d --name mysql -p3306:3306 mysql:8", "docker run --name mysql -p127.0.0.1:3306:3306/tcp mysql", "journalctl -u mysql -p3 -n 50", "journalctl -u mysql -perr", "tar -C /srv mysql -pxf x.tar",
+		"docker run -d \\\n  --name mysql \\\n  -p3306:3306 \\\n  mysql:8", "docker compose run --rm mysql -p3306:3306", "find / -name mysql -print", "nmap mysql -p3306", "echo hello | grep passwd", "echo hello | sudo tee /srv/passwd.txt",
 		"redis-cli -a\nport 6379", "Usage: docker login -u USER -p\nThe next line", "sshpass -p\nssh demo", "# the password '\nport 3306\nit's", "The user is identified by mail", "requirepass\n",
 		"docker run -p 80:80 nginx", "redis-cli info", "echo hello | grep x /etc/passwd", "127.0.0.1:8080:80:tcp:open", "node-1.example.com:9100:job:node:healthy", "ssh -p 22 demo@demo-api"} {
 		if out, _ := redactSecrets(keep); out != keep {

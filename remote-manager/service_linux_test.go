@@ -7,7 +7,9 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 )
 
 func TestSystemdUnitParser(t *testing.T) {
@@ -200,5 +202,27 @@ func TestServiceDataPermissionCheck(t *testing.T) {
 	}
 	if got := dataPermissionIssue([]string{dir, db}); !strings.Contains(got, dir) {
 		t.Fatalf("group-accessible data directory not flagged: %q", got)
+	}
+}
+
+// A pipe in the place of a folder on the way must not make the installer wait for its other end.
+func TestV14592PipeOnTheWay(t *testing.T) {
+	v14592Nobody(t)
+	pipe := filepath.Join(t.TempDir(), "pipe")
+	if err := syscall.Mkfifo(pipe, 0o600); err != nil {
+		t.Skip(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := openOldRoot(filepath.Join(pipe, "wrm"))
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err == nil || !strings.Contains(err.Error(), "not a folder") {
+			t.Error(err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Error("the installer waits for the pipe")
 	}
 }

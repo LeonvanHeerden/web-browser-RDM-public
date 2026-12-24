@@ -260,6 +260,9 @@ func takeServiceDatabase(s serviceSpec) (taken *takenDatabase, err error) {
 	base := filepath.Base(src)
 	held, err := s.old.open(src)
 	if errors.Is(err, fs.ErrNotExist) {
+		if _, err := os.Lstat(src); err == nil { // #nosec G703 -- only looked at
+			return nil, fmt.Errorf("the old database %s is a link to a file that is not there; is its disk mounted?", src)
+		}
 		return nil, nil
 	}
 	if err != nil {
@@ -271,16 +274,18 @@ func takeServiceDatabase(s serviceSpec) (taken *takenDatabase, err error) {
 	} else if !os.IsNotExist(err) {
 		return nil, fmt.Errorf("check the destination database %s: %v", dst, err)
 	}
+	logs := []string{"-wal", "-journal"} // SQLite keeps them next to the file itself
 	if fi, err := s.old.data.Lstat(base); err == nil && fi.Mode()&os.ModeSymlink != 0 {
 		real, err := filepath.EvalSymlinks(src)
 		if err != nil {
 			return nil, fmt.Errorf("old database: %w", err)
 		}
-		for _, x := range []string{"-wal", "-journal"} { // SQLite keeps them next to the file itself
+		for _, x := range logs {
 			if fi, err := os.Stat(real + x); err == nil && fi.Size() > 0 { // #nosec G703 -- only looked at
 				return nil, fmt.Errorf("%s has changes that are not in the database yet; start WRM in the old folder once, stop it and run -install-service again", real+x)
 			}
 		}
+		logs = nil // what lies next to the link is from the time before it
 	}
 	running := func() error {
 		if used, err := sqliteFileInUse(held); err != nil {
@@ -319,7 +324,7 @@ func takeServiceDatabase(s serviceSpec) (taken *takenDatabase, err error) {
 	if err := copyOpenFile(held, raw); err != nil {
 		return taken, fmt.Errorf("copy the old database %s: %w", src, err)
 	}
-	for _, x := range []string{"-wal", "-journal"} {
+	for _, x := range logs {
 		f, err := s.old.open(src + x)
 		if errors.Is(err, fs.ErrNotExist) {
 			continue

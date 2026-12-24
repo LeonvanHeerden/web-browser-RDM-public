@@ -6,10 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"os/user"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -103,6 +105,7 @@ func openOldRoot(dir string) (*os.Root, error) {
 	}
 	defer func() { back(0) }()
 	links := map[int]string{} // who made one, and where
+	linked := 0               // so many of the next parts come from a link
 	todo := strings.Split(filepath.Clean(dir), "/")
 	for steps := 0; len(todo) > 0; steps++ {
 		if steps > 1000 {
@@ -110,6 +113,8 @@ func openOldRoot(dir string) (*os.Root, error) {
 		}
 		part, cur := todo[0], way[len(way)-1]
 		todo = todo[1:]
+		fromLink := linked > 0
+		linked = max(0, linked-1)
 		switch part {
 		case "", ".":
 			continue
@@ -120,6 +125,9 @@ func openOldRoot(dir string) (*os.Root, error) {
 		var next *os.Root
 		for try := 0; next == nil; try++ {
 			fi, err := cur.Lstat(part)
+			if fromLink && errors.Is(err, fs.ErrNotExist) {
+				return nil, errDeadLink(dir)
+			}
 			if err != nil {
 				return nil, err
 			}
@@ -140,8 +148,13 @@ func openOldRoot(dir string) (*os.Root, error) {
 				if filepath.IsAbs(to) {
 					back(1)
 				}
-				todo = append(strings.Split(to, "/"), todo...)
+				parts := strings.Split(to, "/")
+				todo = append(parts, todo...)
+				linked += len(parts)
 				break
+			}
+			if !fi.IsDir() { // opening a pipe would wait
+				return nil, fmt.Errorf("%s in %s is not a folder", part, dir)
 			}
 			if next, err = cur.OpenRoot(part); err != nil {
 				return nil, err
@@ -173,10 +186,10 @@ func openOldRoot(dir string) (*os.Root, error) {
 }
 
 // allowed: the installer may copy what it has open, a file or a folder, into the folder of the
-// service. It was found in the folder in as name ("" when a link there leads out of it), or only
-// the settings name it (in nil, or named). Everybody who chose what to copy must have been able
-// to hand it over: the owner of the folder, and the author of the settings when they name the
-// file or the folder of the database.
+// service. It was found in the folder in as name, perhaps with a link there that leads out of it,
+// or only the settings name it (in nil, or named). Everybody who chose what to copy must have been
+// able to hand it over: the owner of the folder and of the folders in it on the way to the file,
+// and the author of the settings when they name the file or the folder of the database.
 func (o *oldPlace) allowed(f *os.File, in *oldFolder, name string, named bool) error {
 	fi, err := f.Stat()
 	if err != nil {
@@ -194,17 +207,12 @@ func (o *oldPlace) allowed(f *os.File, in *oldFolder, name string, named bool) e
 	may := func(who int) bool {
 		return who == 0 || uid == who || known && service != 0 && uid == service // the service can read it anyway
 	}
-	// plain: it lies in the folder and nowhere else. The one look at the name says both: a name that
-	// was removed after the file was opened does not count.
+	good := in == nil || may(in.owner) && !slices.ContainsFunc(in.onTheWay(name), func(who int) bool { return !may(who) })
 	plain, second := false, false
-	if in != nil && name != "" {
-		if now, err := in.Lstat(name); err == nil && os.SameFile(now, fi) {
-			st, ok := now.Sys().(*syscall.Stat_t)
-			plain = ok && (fi.IsDir() || st.Nlink == 1)
-			second = !plain
-		}
+	if in != nil && (!good || named || o.chosen) {
+		plain, second = in.only(name, fi)
+		good = good || plain
 	}
-	good := in == nil || plain || may(in.owner)
 	if in == nil || named || o.chosen {
 		own := in != nil && (in.owner == o.author && (o.author >= 0 || in.Root == o.settings.Root) || known && service != 0 && in.owner == service)
 		good = good && (may(o.author) || plain && own)
@@ -216,6 +224,55 @@ func (o *oldPlace) allowed(f *os.File, in *oldFolder, name string, named bool) e
 		return errSecondName
 	}
 	return errOtherAccount
+}
+
+// only: the open file fi lies in f as name and nowhere else (plain), or it has a second name.
+// While a name is removed, the kernel still finds it for a moment, with the count of the names that
+// are left (one look in 15 when another program makes and removes the name all the time). Reading
+// the folder waits for the end of that moment, and the next look is independent of this one.
+func (f *oldFolder) only(name string, fi os.FileInfo) (plain, second bool) {
+	for range 30 {
+		now, err := f.Lstat(name)
+		if err != nil || !os.SameFile(now, fi) {
+			return false, false
+		}
+		if st, ok := now.Sys().(*syscall.Stat_t); !ok || !fi.IsDir() && st.Nlink != 1 {
+			return false, true
+		}
+		if fi.IsDir() {
+			break
+		}
+		d, err := f.Open(filepath.Dir(name))
+		if err != nil {
+			return false, false
+		}
+		_, err = d.ReadDir(1)
+		d.Close()
+		if err != nil {
+			return false, false
+		}
+	}
+	return true, false
+}
+
+// onTheWay: the owners of the folders in f that lead to name, and of links in the place of one.
+func (f *oldFolder) onTheWay(name string) (owners []int) {
+	for dir := filepath.Dir(name); dir != "."; dir = filepath.Dir(dir) {
+		at := filepath.Join(f.dir, dir)
+		link, err := os.Lstat(at) // #nosec G703 -- only looked at
+		if err != nil {
+			return []int{-1}
+		}
+		if st, ok := link.Sys().(*syscall.Stat_t); ok && link.Mode()&os.ModeSymlink != 0 {
+			owners = append(owners, int(st.Uid))
+		}
+		is, err := os.Stat(at) // #nosec G703 -- only looked at
+		if err != nil {
+			return []int{-1}
+		}
+		owners = append(owners, onlyOwner(is))
+	}
+	return owners
 }
 
 // sqliteFileInUse: a WRM, or another program, has the open SQLite database in use. SQLite locks

@@ -74,7 +74,7 @@ func authorOf(int, os.FileInfo) int { return -1 }
 func openOldRoot(dir string) (*os.Root, error) { return os.OpenRoot(dir) }
 
 // allowed: the installer may copy what it has open into the folder of the service, which only
-// administrators can read. name is "" when a link or a setting led out of the old folder.
+// administrators can read, when no link or setting led out of the old folder.
 func (o *oldPlace) allowed(f *os.File, in *oldFolder, name string, _ bool) error {
 	fi, err := f.Stat()
 	if err != nil {
@@ -83,7 +83,10 @@ func (o *oldPlace) allowed(f *os.File, in *oldFolder, name string, _ bool) error
 	if !fi.Mode().IsRegular() && !fi.IsDir() {
 		return errors.New("is not a file")
 	}
-	if in == nil || name == "" {
+	if in == nil {
+		return errOtherAccount
+	}
+	if _, err := in.Stat(name); err != nil { // the way through a link that leads out
 		return errOtherAccount
 	}
 	return nil

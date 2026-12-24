@@ -84,10 +84,11 @@ var aiRedactRules = func() []struct {
 		{regexp.MustCompile(`(?m)((?:^|[\s;&|('"` + "`" + `]|(?:bin|mysql[\w.-]*|mariadb[\w.-]*)/)(?:mysql|mariadb)[a-z_-]*` + shellGap + `(?:` + shellArgs + shellGap + `)?-p)` + shellWord), "${1}" + aiRedacted},
 		{regexp.MustCompile(`(\bredis-cli` + shellGap + `(?:` + shellArgs + shellGap + `)?-a` + shellGap + `*)` + shellWord), "${1}" + aiRedacted},
 		{regexp.MustCompile(`(\b(?:docker|podman|nerdctl|helm registry|oras|skopeo)` + shellGap + `+login` + shellGap + `(?:` + shellArgs + shellGap + `)?-p` + shellGap + `*)` + shellWord), "${1}" + aiRedacted},
-		{regexp.MustCompile(`((?:echo|printf)\s+)` + shellText + `(\s*\|(?:[^|;&\n]*[\s/])?chpasswd\b)`), "${1}" + aiRedacted + "${2}"},
+		{regexp.MustCompile(`((?:echo|printf)\s+)` + shellText + `(` + shellPipe + `(?:[^|;&\n]*[\s/])?chpasswd\b)`), "${1}" + aiRedacted + "${2}"},
 		{regexp.MustCompile(`(\bchpasswd\b[^|;&\n]*<<<\s*['"]?[^\s:'"]*:)[^'"\n]*`), "${1}" + aiRedacted},
 		{regexp.MustCompile(`(\bchpasswd\b[^\n]*[^<\n]<<-?[ \t]*['"\\]?\w+['"]?[^\n]*\n)(?:[^\n:]+:[^\n]*(?:\n|$))+`), "${1}" + aiRedacted + "\n"},
-		{regexp.MustCompile(`((?:echo|printf)\s+)` + shellText + `(\s*\|\s*(?:(?:sudo|doas|chroot|docker|podman|kubectl|ssh|env)\s[^|;&\n]*?\s)?(?:(?:/usr(?:/local)?)?/s?bin/)?passwd(?:\s|$))`), "${1}" + aiRedacted + "${2}"},
+		{regexp.MustCompile(`([({]\s*(?:echo|printf)\s)[^|&\n(){}]+([)}]` + shellPipe + toPasswd + `)`), "${1}" + aiRedacted + "${2}"},
+		{regexp.MustCompile(`((?:echo|printf)\s+)` + shellText + `(` + shellPipe + toPasswd + `)`), "${1}" + aiRedacted + "${2}"},
 		// the same as /proc/<pid>/cmdline has it, an argument in each line
 		{regexp.MustCompile(`(?m)(^(?:\S*/)?(?:(?:mysql|mariadb)[a-z_-]*\r?\n(?:[^\n]*\n){0,30}?-p|redis-cli\r?\n(?:[^\n]*\n){0,30}?-a(?:\r?\n)?|sshpass\r?\n(?:[^\n]*\n){0,5}?-p(?:\r?\n)?|(?:docker|podman)\r?\nlogin\r?\n(?:[^\n]*\n){0,30}?-p(?:\r?\n)?))([^\r\n]+)`), "${1}" + aiRedacted},
 		{regexp.MustCompile(`(?i)(\b(?:password|identified\s+(?:with\s+\S+\s+)?by)\s+)` + sqlText), "${1}'" + aiRedacted + "'"},
@@ -98,7 +99,7 @@ var aiRedactRules = func() []struct {
 		{regexp.MustCompile(`(?i)((?:--|\bconfig\s+set\s+['"]?)(?:requirepass|masterauth)(?:['"]?\s*,\s*|['"]?[ \t=]+))` + shellWord), "${1}" + aiRedacted},
 		{regexp.MustCompile(`(?im)^((?:\s*\d+\)[ \t]*)?"?(?:requirepass|masterauth)"?[ \t]*\r?\n[ \t]*(?:\d+\)[ \t]*)?)([^\s][^\r\n]*)`), "${1}" + aiRedacted},
 		// .pgpass: host:port:database:user:password
-		{regexp.MustCompile(`(?m)^((?:localhost|\*|[\w-]+\.[\w.-]+):(?:[56]\d{3}|\*):[^:\s]+:[^:\s]+:)([^:\s]+)$`), "${1}" + aiRedacted},
+		{regexp.MustCompile(`(?m)^((?:localhost|\*|[\w-]+\.[\w.-]+):(?:1?[56]\d{3}|2506\d|\*):[^:\s]+:[^:\s]+:)([^:\s]+)$`), "${1}" + aiRedacted},
 		// Quoted assignments can contain spaces; redact the complete value first.
 		{regexp.MustCompile(keyRe + `(\s*[:=]\s*|"\s*:\s*|'\s*:\s*)(")(?:\\.|[^"\\])*(")`), "${1}${2}${3}" + aiRedacted + "${4}"},
 		{regexp.MustCompile(keyRe + `(\s*[:=]\s*|"\s*:\s*|'\s*:\s*)(')(?:\\.|[^'\\])*(')`), "${1}${2}${3}" + aiRedacted + "${4}"},
@@ -115,7 +116,11 @@ const (
 	// what echo prints, with quotes and a redirection such as 2>/dev/null or 2>&1
 	shellText = `(?:'[^'\n]*'|"(?:\\.|[^"\\\n])*"|\\.|>&|[^|;&\n'"\\])+?`
 	shellArgs = `(?:[^|;&\n\\]|\\\r?\n|\\[^\r\n])*?` // other arguments
-	sqlText   = `(?:\\?'(?:''|[^'\n])+'|\\?"(?:""|[^"\n])+")`
+	shellPipe = `(?:\s|\\\r?\n)*\|\s*`
+	// passwd, also when another program starts it
+	toPasswd = `(?:\w+=[^\s|;&]*\s+)*(?:(?:/[\w./-]*/)?(?:sudo|doas|su|runuser|(?:arch-)?chroot|docker|podman|nerdctl|kubectl|oc|ssh|env|timeout|nice|ionice|nohup|setsid|stdbuf|command|exec|(?:busy|toy)box|pct|lxc(?:-attach)?|incus|machinectl|systemd-(?:run|nspawn)|nsenter|unshare)\s(?:[^|;&\n]*?[\s'"])?)?` +
+		`(?:(?:/usr(?:/local)?)?/s?bin/)?(?:smb)?passwd(?:[\s;|&)}'"` + "`" + `]|$)`
+	sqlText = `(?:\\?'(?:''|[^'\n])+'|\\?"(?:""|[^"\n])+")`
 )
 
 // Pairs whose name only looks like a secret: the NOPASSWD: of sudoers, a passed Go test, and a
@@ -126,9 +131,10 @@ var (
 	// -p after the word mysql is no password when another program gets it, which is seen before it
 	// in the line: docker run --name mysql -p3306:3306, journalctl -u mysql -p3, tar -C /srv mysql -pxf
 	otherP = []struct{ program, value *regexp.Regexp }{
-		{regexp.MustCompile(`(?:^|[\s;|&(/])(?:docker|podman|nerdctl)(?:\s+container)?\s+(?:run|create)\s[^;|&\n]*$`), regexp.MustCompile(`\s-p(?:[\d.]+:)?\d+:\d+(?:/(?:tcp|udp))?$`)},
-		{regexp.MustCompile(`(?:^|[\s;|&(/])journalctl\s[^;|&\n]*$`), regexp.MustCompile(`\s-p(?:[0-7]|emerg|alert|crit|err|warning|notice|info|debug)$`)},
-		{regexp.MustCompile(`(?:^|[\s;|&(/])(?:tar|install|systemctl|mkdir|cp)\s[^;|&\n]*$`), regexp.MustCompile(`\s-p(?:ath|ager|retty|xf|cf|v|r)$`)},
+		{regexp.MustCompile(`(?:^|[\s;|&(/])(?:docker|podman|nerdctl)(?:-compose)?\s(?:[^;|&]*\s)?(?:run|create)\s[^;|&]*$`), regexp.MustCompile(`\s-p(?:[\d.]+:)?\d+:\d+(?:/(?:tcp|udp))?$`)},
+		{regexp.MustCompile(`(?:^|[\s;|&(/])nmap\s[^;|&]*$`), regexp.MustCompile(`\s-p\d[\d,-]*$`)},
+		{regexp.MustCompile(`(?:^|[\s;|&(/])journalctl\s[^;|&]*$`), regexp.MustCompile(`\s-p(?:[0-7]|emerg|alert|crit|err|warning|notice|info|debug)$`)},
+		{regexp.MustCompile(`(?:^|[\s;|&(/])(?:tar|install|systemctl|mkdir|cp|find)\s[^;|&]*$`), regexp.MustCompile(`\s-p(?:ath|ager|retty|xf|cf|v|r|rint[0f]?|rune|erm)$`)},
 	}
 	// from the start: ?token=…&user_id=42 is no number
 	reKeyNumber  = regexp.MustCompile(`(?i)^[A-Za-z0-9_.-]*[_.-](?:id|count|length|len|size|bits|version|ttl|age|days|hours|minutes|seconds|timeout|limit)["']?\s*[:=]\s*["']?\d{1,6}["']?$`)
@@ -158,6 +164,17 @@ func redactSecrets(s string) (string, int) {
 	return redactPlain(s)
 }
 
+// commandBefore is the last line of s with the lines that a backslash at their end joins to it.
+func commandBefore(s string) string {
+	at := len(s)
+	for {
+		at = strings.LastIndexByte(s[:at], '\n')
+		if at < 0 || !strings.HasSuffix(strings.TrimSuffix(s[:at], "\r"), "\\") {
+			return s[at+1:]
+		}
+	}
+}
+
 // onlyLooksSecret: the match of a rule in s is one of the pairs above.
 func onlyLooksSecret(s string, from, to int) bool {
 	m := s[from:to]
@@ -169,8 +186,7 @@ func onlyLooksSecret(s string, from, to int) bool {
 	}
 	for _, o := range otherP {
 		if o.value.MatchString(m) {
-			line := s[max(0, from-4000):from]
-			if o.program.MatchString(line[strings.LastIndexByte(line, '\n')+1:] + m[:1]) {
+			if o.program.MatchString(commandBefore(s[max(0, from-4000):from]) + m[:1]) {
 				return true
 			}
 		}

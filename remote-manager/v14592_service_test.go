@@ -3,6 +3,7 @@ package main
 import (
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"io"
 	"os"
 	"os/user"
@@ -1140,4 +1141,119 @@ func v14592Find(dir, text string) (files []string) {
 		return nil
 	})
 	return files
+}
+
+// What lies next to a link to the database is from the time before the link: SQLite looks next to
+// the file itself.
+func TestV14592OldLogNextToALink(t *testing.T) {
+	b := newServiceBox(t)
+	link, real := filepath.Join(b.old, "remote_manager.db"), filepath.Join(b.base, "disk", "wrm.db")
+	d, err := sql.Open("sqlite", link+"?_pragma=journal_mode(WAL)&_pragma=wal_autocheckpoint(0)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.SetMaxOpenConns(1)
+	run := func(q string) {
+		t.Helper()
+		if _, err := d.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run(`CREATE TABLE app_settings (key TEXT PRIMARY KEY, value TEXT)`)
+	run(`INSERT INTO app_settings VALUES ('mark','before')`)
+	run(`PRAGMA wal_checkpoint(TRUNCATE)`)
+	run(`UPDATE app_settings SET value='old'`)
+	was, _ := os.ReadFile(link)
+	wal, _ := os.ReadFile(link + "-wal")
+	if len(wal) == 0 {
+		t.Fatal("no -wal")
+	}
+	d.Close()
+	// WRM was killed, and only the database itself went to another disk
+	for _, x := range []string{"", "-wal", "-shm"} {
+		os.Remove(link + x)
+	}
+	b.write(real, string(was))
+	b.write(link+"-wal", string(wal))
+	os.Symlink(real, link)
+	if d, err = sql.Open("sqlite", link+"?_pragma=journal_mode(WAL)"); err != nil {
+		t.Fatal(err)
+	}
+	run(`UPDATE app_settings SET value='live'`)
+	d.Close()
+	s, said, err := b.install(serviceOptions{})
+	if err != nil || b.mark(s.DBPath) != "live" {
+		t.Fatalf("the service got %q, not what WRM had: %v %s", b.mark(s.DBPath), err, said)
+	}
+}
+
+// The folder of root has folders of another account in it, which must not choose files of root.
+func TestV14592FolderOfAnotherInTheOldOne(t *testing.T) {
+	uid := v14592Nobody(t)
+	for _, how := range []string{"link", "hard link"} {
+		b := newServiceBox(t)
+		secret := b.write(filepath.Join(b.base, "root", "secret"), "TOPSECRET")
+		b.write(filepath.Join(b.old, "wrm_test.env"), "PORT=8443\nDB_URL=postgres://db.example.com/wrm\n")
+		os.Chmod(b.old, 0o755)
+		b.write(filepath.Join(b.old, "recordings", "own"), "MINE")
+		for _, d := range []string{"keys", "recordings"} {
+			os.MkdirAll(filepath.Join(b.old, d), 0o700)
+			os.Chown(filepath.Join(b.old, d), uid, -1)
+		}
+		if how == "link" {
+			at := filepath.Join(b.old, "keys", "wrm.key")
+			os.Symlink(secret, at)
+			os.Lchown(at, uid, -1)
+		} else {
+			os.Link(secret, filepath.Join(b.old, "recordings", "x"))
+		}
+		_, said, err := b.install(serviceOptions{User: "nobody"})
+		if leaked := v14592Find(b.data, "TOPSECRET"); len(leaked) > 0 {
+			t.Errorf("%s: %v has the file of root", how, leaked)
+		}
+		if how == "link" && !errors.Is(err, errOtherAccount) {
+			t.Errorf("%s: %v %s", how, err, said)
+		}
+		if how == "hard link" && (err != nil || !strings.Contains(said, "1 files were not copied") || len(v14592Find(b.data, "MINE")) != 1) {
+			t.Errorf("%s: %v %s", how, err, said)
+		}
+	}
+}
+
+// A disk that is not mounted is no reason for an empty service.
+func TestV14592LinkToNothing(t *testing.T) {
+	b := newServiceBox(t)
+	b.write(filepath.Join(b.old, "remote_manager.db.key"), demoKey)
+	os.Symlink(filepath.Join(b.base, "unmounted", "wrm.db"), filepath.Join(b.old, "remote_manager.db"))
+	if s, _, err := b.install(serviceOptions{}); err == nil || !strings.Contains(err.Error(), "mounted") || regularFileExists(s.DBPath) {
+		t.Errorf("database: %v", err)
+	}
+	for _, dir := range []string{"link", "link/wrm"} {
+		b := newServiceBox(t)
+		os.Symlink(filepath.Join(b.base, "unmounted"), filepath.Join(b.base, "link"))
+		t.Setenv("DB_PATH", filepath.Join(b.base, dir, "remote_manager.db"))
+		_, _, err := b.install(serviceOptions{})
+		if (dir == "link" || os.Geteuid() == 0) && (err == nil || !strings.Contains(err.Error(), "mounted")) {
+			t.Errorf("%s: %v", dir, err)
+		}
+	}
+}
+
+// An installation that fails leaves no key behind in a folder that was there, and empty, before.
+func TestV14592EmptyKeyFolder(t *testing.T) {
+	b := newServiceBox(t)
+	b.db(filepath.Join(b.old, "remote_manager.db"), "live")
+	b.write(filepath.Join(b.old, "remote_manager.db.key"), demoKey)
+	os.MkdirAll(filepath.Join(b.data, "keys"), 0o700)
+	conf := b.write(filepath.Join(b.old, "wrm_test.env"), "WRM_TLS_CERT="+filepath.Join(b.old, "missing.pem")+"\nENCRYPTION_KEY_FILE="+filepath.Join(b.old, "missing.key")+"\n")
+	if _, _, err := b.install(serviceOptions{}); err == nil {
+		t.Fatal("a missing key file is no error")
+	}
+	if left := v14592Find(b.data, demoKey); len(left) > 0 {
+		t.Errorf("left behind: %v", left)
+	}
+	os.Remove(conf)
+	if s, said, err := b.install(serviceOptions{}); err != nil || b.mark(s.DBPath) != "live" {
+		t.Errorf("the next attempt: %v %s", err, said)
+	}
 }

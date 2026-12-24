@@ -109,6 +109,9 @@ func (o *oldPlace) close() {
 func openOldFolder(dir string) (oldFolder, error) {
 	root, err := openOldRoot(dir)
 	if errors.Is(err, fs.ErrNotExist) {
+		if _, err := os.Lstat(dir); err == nil { // #nosec G703 -- only looked at
+			return oldFolder{}, errDeadLink(dir)
+		}
 		return oldFolder{dir: dir, owner: -1}, nil
 	}
 	if err != nil {
@@ -120,6 +123,10 @@ func openOldFolder(dir string) (oldFolder, error) {
 		return oldFolder{}, err
 	}
 	return oldFolder{root, dir, onlyOwner(is)}, nil
+}
+
+func errDeadLink(dir string) error {
+	return fmt.Errorf("%s leads to a folder that is not there; is its disk mounted?", dir)
 }
 
 // has: path lies in the old place.
@@ -150,7 +157,6 @@ func (o *oldPlace) open(path string) (*os.File, error) {
 		}
 	}
 	if in == nil || err != nil { // elsewhere, or a link that leads out of the folder
-		name = ""
 		if f, err = os.OpenFile(path, os.O_RDONLY|openNoWait, 0); err != nil { // #nosec G304 G703 -- allowed decides about what was opened
 			return nil, err
 		}
@@ -298,6 +304,8 @@ func (f *serviceFolder) copyBranch(o *oldPlace, tree, name string) (skipped []st
 				return nil, err
 			}
 			skipped = append(skipped, more...)
+		default: // for example a junction of Windows
+			skipped = append(skipped, p)
 		}
 	}
 	return skipped, nil
