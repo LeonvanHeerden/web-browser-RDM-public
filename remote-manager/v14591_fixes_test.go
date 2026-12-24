@@ -483,7 +483,8 @@ func TestV14591GuardIsFast(t *testing.T) {
 	auto := &aiAutoLimits{Allow: []string{"*"}, Deny: []string{"rm *"}, PathDeny: []string{"/srv/**"}, MaxActions: 1, Until: time.Now().Add(time.Hour)}
 	for _, line := range []string{strings.Repeat("nice ", 45) + "ls", strings.Repeat("nice ", 18000) + "ls", strings.Repeat("nice a ", 14000), strings.Repeat("env -S ", 14000) + "ls", "nice " + strings.Repeat("-x ", 30000) + "ls",
 		"timeout 10 ls " + strings.Repeat("aaaa ", 19000), strings.Repeat("nice a b;", 11000), strings.Repeat("(cd a && rm -rf b);", 5000), "foo " + strings.Repeat("rm -rf /srv/a ", 7000),
-		strings.Repeat("docker exec c nice ", 20) + "ls", strings.Repeat("ssh a nice ", 20) + "ls", strings.Repeat(`x "cd a" `, 11000), strings.Repeat("cd d0;cd d1;cd d2;rm -rf a b c;", 3300)} {
+		strings.Repeat("docker exec c nice ", 20) + "ls", strings.Repeat("ssh a nice ", 20) + "ls", strings.Repeat(`x "cd a" `, 11000), strings.Repeat("cd d0;cd d1;cd d2;rm -rf a b c;", 3300),
+		strings.Repeat("cat <<E\ncd a\nE\n", 6000), strings.Repeat("cd a\ntee x y z\n", 6000), strings.Repeat(`-C "cd a" `, 9000)} {
 		at := time.Now()
 		aiDestructive(line)
 		aiEvaluate(aiModeAuto, auto, aiAction{Kind: "command", Command: line}, "/root", time.Now())
@@ -493,6 +494,22 @@ func TestV14591GuardIsFast(t *testing.T) {
 	}
 	if b := aiDestructive(strings.Repeat("nice ", 40) + "rm -rf /"); b == nil || b.Rule != "rm_root" {
 		t.Errorf("behind 40 wrappers: %+v", b)
+	}
+}
+
+func TestV14591GlobMatchCases(t *testing.T) {
+	for _, c := range []struct {
+		pattern, s    string
+		path, matches bool
+	}{
+		{"/etc/shadow", "/etc/shadow", true, true}, {"/etc/shadow", "/etc/shadow-", true, false}, {"/etc/shadow*", "/etc/shadow", true, true}, {"/etc/shadow*", "/etc/shadow/x", true, false},
+		{"/boot/**", "/boot/a/b", true, true}, {"/boot/**", "/boot", true, false}, {"**/.ssh/authorized_keys*", "/a/b/.ssh/authorized_keys2", true, true}, {"**/.ssh/authorized_keys*", "/a/.ssh", true, false},
+		{"a*a", "a", false, false}, {"a*a", "aa", false, true}, {"a?a", "aa", false, false}, {"ab*ba", "aba", false, false}, {"*a*b*", "xbxa", false, false}, {"*a*b*", "xaxb", false, true}, {"a*b*b", "ab", false, false},
+		{"a?c", "a/c", true, false}, {"a?c", "a/c", false, true}, {"a*c", "a/c", true, false}, {"a**c", "a/c", true, true}, {"š*ž", "šabž", false, true}, {"?", "š", false, true}, {"", "", true, true}, {"", "a", true, false}, {"*", "", true, true},
+	} {
+		if got := globMatch(c.pattern, c.s, c.path); got != c.matches {
+			t.Errorf("globMatch(%q, %q, %v) = %v", c.pattern, c.s, c.path, got)
+		}
 	}
 }
 

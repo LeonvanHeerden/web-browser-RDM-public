@@ -196,8 +196,9 @@ func isProtectedWrite(p string) bool {
 	if !hasGlob(p) && strings.HasPrefix(p, "/") {
 		c = cleanRemotePath(p)
 	}
+	glob := hasGlob(c)
 	for _, pat := range aiProtectedWrite {
-		if globMatch(pat, c, true) || (hasGlob(c) && globsOverlap(pat, c, true)) {
+		if globMatch(pat, c, true) || (glob && globsOverlap(pat, c, true)) {
 			return true
 		}
 		// ~/.ssh/authorized_keys and relative .ssh/authorized_keys

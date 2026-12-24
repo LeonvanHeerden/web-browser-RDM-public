@@ -280,6 +280,9 @@ func (d *shDirs) of(words []string, at int) *shDirs {
 	out := d
 	for i := 1; i < at; i++ {
 		w, to := words[i], ""
+		if !strings.HasPrefix(w, "-") {
+			continue
+		}
 		if oneOf(w, "-C", "-D", "--chdir", "--working-directory", "--wd", "--cwd", "--directory") && i+1 < at {
 			to = words[i+1]
 			i++
@@ -346,10 +349,11 @@ func aiWalkDirs(p shParsed, start *shDirs, nesting int, check func(*shDirs, []st
 		if b := check(dirs, s.Words, s.Redirs); b != nil {
 			return b
 		}
-		if nesting < 3 {
+		if nesting < 3 && len(scripts) > 0 {
+			from := dirs.of(s.Words, len(s.Words))
 			for _, script := range scripts {
 				if q := shParse(script); q.Err == "" {
-					in := *dirs.of(s.Words, len(s.Words))
+					in := *from
 					if b := aiWalkDirs(q, &in, nesting+1, check); b != nil {
 						return b
 					}

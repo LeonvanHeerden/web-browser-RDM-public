@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"path"
 	"strings"
+	"unicode/utf8"
 )
 
 // ─── AI: SHELL COMMAND PARSING ───────────────────────
@@ -426,9 +427,38 @@ func cmdName(w string) (string, bool) {
 
 // ─── glob matching ───────────────────────────────────
 
+func cutWildcard(pattern string) (text, rest string, found bool) {
+	for i := range len(pattern) {
+		if pattern[i] == '*' || pattern[i] == '?' {
+			return pattern[:i], pattern[i+1:], true
+		}
+	}
+	return pattern, "", false
+}
+
 // globMatch matches s against a pattern with * (any run of characters) and ? (one
 // character). In path mode * does not cross "/" and ** does.
 func globMatch(pattern, s string, pathMode bool) bool {
+	// Most patterns are told apart by the text around their wildcards, which costs nothing. An
+	// invalid character in a pattern matches any other one, so such a pattern takes the long way.
+	if !strings.ContainsRune(pattern, utf8.RuneError) {
+		text, rest, more := cutWildcard(pattern)
+		if !more {
+			return pattern == s
+		}
+		left, ok := strings.CutPrefix(s, text)
+		for ok && more {
+			text, rest, more = cutWildcard(rest)
+			if !more {
+				ok = strings.HasSuffix(left, text)
+			} else if text != "" {
+				_, left, ok = strings.Cut(left, text)
+			}
+		}
+		if !ok {
+			return false
+		}
+	}
 	p, t := []rune(pattern), []rune(s)
 	// at[j] says that the pattern read so far matches the first j characters
 	at, next := append(make([]bool, len(t)), false), append(make([]bool, len(t)), false)
