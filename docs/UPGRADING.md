@@ -2,6 +2,19 @@
 
 In general: replace the executable, AppImage or container image and keep the database and the encryption key. Database changes are additive, so the previous version still starts on the database after an upgrade. The notes below list what changes per version, newest first; see also the [changelog](../CHANGELOG.md).
 
+## Upgrading from v14.61.0
+
+- **Database:** no schema change, no new settings. The previous version still starts on the database.
+- **`-install-service` over an installed service** keeps its `wrm.env`. What the terminal sets wins, and the file as it was is `wrm.env.old`. To start with new settings add `-service-new-settings`. When the current folder has another database than the service, the installer names both commands instead of choosing one.
+- **`-data-dir` with another folder** takes the data of the installed service along. A service whose data lies directly in a folder of the system, such as `/opt` or `/root`, moves into the default data folder. Stop the service first.
+- **Links in the data folder** of the service stay as they are: the installer does not change the rights of what they lead to. A link in place of `wrm.env` is refused, and so is a key file in the old folder that leads to a file of another account.
+- **Assistants** ask before a few more reads: `printenv` of a secret, `grep -o` over XML and properties files, and files such as `settings.xml`, `gradle.properties` and `wpa_supplicant.conf`.
+- **Approving inside an AI app:** changes over 6000 characters are approved in WRM only.
+- **LDAP:** linking an account is refused when the rules of the directory would take its access or its administrator role. After `wrm -reset-password` a linked account signs in with the local password; link it again afterwards.
+- **Planned Git runs** made before the upgrade are not bound to a server. Create them again when other people may edit the connection.
+- **Excel import:** workbooks over 128 MB unpacked or 2 million cells are refused; save the sheet as CSV.
+- **API clients:** `POST` and `PUT /api/connections` answer 400 for notes and labels that are not valid before anything is stored.
+
 ## Upgrading from v14.60.1
 
 - **Database:** no schema change, no new settings. The previous version still starts on the database.

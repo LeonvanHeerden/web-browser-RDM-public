@@ -2,6 +2,10 @@
 
 The [README](../README.md) shows the five latest versions. Earlier highlights are kept here, newest first; every change is in the [changelog](../CHANGELOG.md), and upgrade notes per version are in [UPGRADING.md](UPGRADING.md).
 
+## What's new in v14.58.0
+
+**Fixes from the final independent audit.** The whole code was reviewed once more, by reviewers who had not written it: nothing critical, 3 high, 13 medium and 25 low findings, all handled. Many requests at the same moment can no longer stop WRM on SQLite, *Rotate key* of the SSH CA no longer locks out servers that know only the old key, and a restore cannot start with the wrong encryption key. Auditors can only read, and Business and Enterprise refuse sessions that cannot be recorded. Approvers of just-in-time access see and end the active access of others, and rules are made by choosing names instead of typing patterns. See [CHANGELOG.md](../CHANGELOG.md) for the list and [docs/UPGRADING.md](UPGRADING.md) for what changes.
+
 ## What's new in v14.57.0
 
 **Several WRM servers (access platform plan A5b, optional).** Two or more WRM nodes share one PostgreSQL database behind a load balancer. When a node stops or fails, its users stay signed in and go on at another one. *Admin panel → Nodes* shows which nodes run and what runs on each, and the overview lists and ends the sessions of all of them. Lockdown, sign-outs, withdrawn rights and failed sign-ins hold on every node, and a node that loses the database ends its sessions instead of going on without checks. One server on SQLite stays the default. Read [docs/NODES.md](NODES.md) first.

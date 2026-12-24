@@ -13,7 +13,11 @@
 
 Manage **SSH terminals, SFTP / FTP / FTPS files and RDP / VNC desktops**, Git service comparison and deployment, jump hosts, proxies, tunnels, BMC and serial consoles, keys and credentials, inventory imports, server-to-server transfers, notifications and collaboration with voice. AI tools can inspect logs and services, diagnose problems, run permitted commands and propose file changes with read-only, approval or limited automatic modes. WRM also provides sharing roles, 2FA, audit logs and session recordings. Run WRM as one self-hosted binary, a Docker container or a Linux AppImage.
 
-**Current version: v14.61.0** · [Download](https://github.com/vedranius/web-browser-RDM-public/releases/latest) · [Release notes](RELEASE_NOTES.md) · [Changelog](CHANGELOG.md) · [Wiki](https://github.com/vedranius/web-browser-RDM-public/wiki) · [Security](SECURITY.md) · [Architecture](ARCHITECTURE.md) · [For organisations](docs/WRM-FOR-ORGANISATIONS.md)
+**Current version: v14.61.1** · [Download](https://github.com/vedranius/web-browser-RDM-public/releases/latest) · [Release notes](RELEASE_NOTES.md) · [Changelog](CHANGELOG.md) · [Wiki](https://github.com/vedranius/web-browser-RDM-public/wiki) · [Security](SECURITY.md) · [Architecture](ARCHITECTURE.md) · [For organisations](docs/WRM-FOR-ORGANISATIONS.md)
+
+## What's new in v14.61.1
+
+**The second part of the review.** When you edit a command before you approve it, the edited one runs, checked by the same rules. Installing the service again keeps its settings, key and database. A failed FTP upload leaves the existing file alone, a planned restart waits for its Git update, and linking an account to LDAP cannot lock out an administrator. More secrets are hidden from assistants, and a small Excel file can no longer fill the memory. Details: [changelog](CHANGELOG.md).
 
 ## What's new in v14.61.0
 
@@ -30,10 +34,6 @@ Manage **SSH terminals, SFTP / FTP / FTPS files and RDP / VNC desktops**, Git se
 ## What's new in v14.59.0
 
 **WRM makes its own copies.** Before a new version changes anything, WRM copies its database and encryption key; the last three copies stay. *Admin panel → Backups → Save the recovery file…* downloads both in one file, locked with a password that is shown once, for a place outside the computer. On Windows, WRM that runs from a folder such as *Downloads* says where it will be installed and moves there after a confirmation: the program to `C:\Program Files\WRM`, the data to `C:\ProgramData\WRM`, which only Windows and administrators can open. If something fails, it goes on in the old place.
-
-## What's new in v14.58.0
-
-**Fixes from the final independent audit.** The whole code was reviewed once more, by reviewers who had not written it: nothing critical, 3 high, 13 medium and 25 low findings, all handled. Many requests at the same moment can no longer stop WRM on SQLite, *Rotate key* of the SSH CA no longer locks out servers that know only the old key, and a restore cannot start with the wrong encryption key. Auditors can only read, and Business and Enterprise refuse sessions that cannot be recorded. Approvers of just-in-time access see and end the active access of others, and rules are made by choosing names instead of typing patterns. See [CHANGELOG.md](CHANGELOG.md) for the list and [docs/UPGRADING.md](docs/UPGRADING.md) for what changes.
 
 ## 📜 License: free for personal use and as a work tool in companies
 
@@ -1513,7 +1513,7 @@ In a terminal, select a single file path with the pointer and right-click for **
 - **Upload:**
   - **⬆ Upload** (many files at once), **🗂 Folder** (a whole folder with subfolders), or **drag & drop** files or folders from your computer onto the list
   - progress bar with speed, cancel button
-  - existing files are detected, and you are asked whether to **overwrite** them; over SFTP the old file stays until the new one is complete
+  - existing files are detected, and you are asked whether to **overwrite** them; the old file stays until the new one is complete (over FTP, WRM keeps the upload until all of it is there, and puts the old file back when the server refuses it)
   - optional per-file size limit (Settings; administrators can enforce a limit on the server)
 - **Download:** single files, or **folders as ZIP** (SFTP). **⬇ Download** downloads all selected items.
 - **📁 New Folder**, **✏️ Rename** (F2), **🗑 Delete** (selected files and folders; folders recursively, with confirmation). Deleting a symbolic link removes only the link, never the folder or file it points to.
@@ -2407,6 +2407,7 @@ wrm -healthcheck                   check /healthz of the local server (exit code
 wrm -install-service               install WRM as a service that starts at boot, start it (see Service)
     -data-dir DIR                  data directory of a system service (default: %ProgramData%\WRM, /var/lib/wrm or /Library/Application Support/WRM)
     -security-level LEVEL          home, business or enterprise on first start (kept in the service environment)
+    -service-new-settings          set the settings of an earlier installation aside instead of keeping them
 wrm -uninstall-service             stop and remove the service (the data stays)
 wrm -service-status                is the service installed and running?
     -service-name NAME             service name (default wrm)
@@ -2472,7 +2473,7 @@ sudo ./wrm-pro-v12.6.6-linux-amd64 -install-service          # systemd unit, ena
 sudo ./wrm-pro-v12.6.6-linux-amd64 -uninstall-service        # the data stays
 ```
 
-A **system service** keeps its private data in a directory of its own: `%ProgramData%\WRM` on Windows, `/var/lib/wrm` on Linux/BSD and `/Library/Application Support/WRM` on macOS (`-data-dir DIR` overrides it). A macOS **user service** (`-service-scope user`) and an interactive start keep the database folder. `-install-service` copies the database with `VACUUM INTO` (refusing while WRM still runs on it), copies the generated key to `<data dir>/keys/wrm.key`, moves `ENCRYPTION_KEY_FILE` into the data directory, writes `<data dir>/wrm.env` (mode `0600`; on Windows only SYSTEM and Administrators can access it) and leaves a `MOVED-TO-<dir>.txt` note in the old folder. Addons, recordings, the copies from before upgrades and WRM's own certificate are copied too. The working directory, `PORT` / `LISTEN_ADDR`, key and certificate paths and every `WRM_*` variable are copied into that environment file. On Unix the directory is `0700` and files `0600` owned by the service account; on Windows it belongs to Administrators and a protected DACL gives full control only to SYSTEM and Administrators. There the installer refuses a data folder that is a link, or that already holds files and belongs to another account, and prints the `icacls` command for a folder that is yours. If other accounts can read or change the data, WRM audits `system.insecure_service_data` and shows the critical posture item; it continues on Home and refuses to start on Business and Enterprise. New keys of a system service are stored in `keys/wrm.key`; `ENCRYPTION_KEY_DPAPI=1` protects the key file with machine-scope DPAPI on Windows.
+A **system service** keeps its private data in a directory of its own: `%ProgramData%\WRM` on Windows, `/var/lib/wrm` on Linux/BSD and `/Library/Application Support/WRM` on macOS (`-data-dir DIR` overrides it). A macOS **user service** (`-service-scope user`) and an interactive start keep the database folder. `-install-service` copies the database with `VACUUM INTO` (refusing while WRM still runs on it), copies the generated key to `<data dir>/keys/wrm.key`, moves `ENCRYPTION_KEY_FILE` into the data directory, writes `<data dir>/wrm.env` (mode `0600`; on Windows only SYSTEM and Administrators can access it) and leaves a `MOVED-TO-<dir>.txt` note in the old folder. Addons, recordings, the copies from before upgrades and WRM's own certificate are copied too. `PORT` / `LISTEN_ADDR`, key and certificate paths and every `WRM_*` variable are copied into that environment file. Installing again keeps the settings, the key and the database of the installed service; what the terminal sets wins, and the file as it was stays as `wrm.env.old` (`-service-new-settings` starts with new settings). With another `-data-dir` the data of the installed service comes along. The installer follows no links in these folders. On Unix the directory is `0700` and files `0600` owned by the service account; on Windows it belongs to Administrators and a protected DACL gives full control only to SYSTEM and Administrators. There the installer refuses a data folder that is a link, or that already holds files and belongs to another account, and prints the `icacls` command for a folder that is yours. If other accounts can read or change the data, WRM audits `system.insecure_service_data` and shows the critical posture item; it continues on Home and refuses to start on Business and Enterprise. New keys of a system service are stored in `keys/wrm.key`; `ENCRYPTION_KEY_DPAPI=1` protects the key file with machine-scope DPAPI on Windows.
 
 | OS | What `-install-service` does |
 |---|---|
@@ -3278,6 +3279,7 @@ remote-manager/
   upgrade_copy.go  the copy of database and key before every upgrade
   recovery_file.go  the recovery file: database and key locked with a password; opening it with wrm -restore
   service_move.go  the move into protected folders: plan, copies, undo, old files (service_move_windows.go: Program Files, service, firewall rules)
+  service_folder.go  files in the folder of the service: without links, by open file (service_data_*.go: owner and rights)
   file_storage.go  recordings and addon files in an S3 storage: list of all persisted files, table, upload with check, reading (file_storage_crypto.go: encryption; file_storage_worker.go: uploads, moves, retention, retries, posture; file_storage_addons.go: addons and drafts; file_storage_api.go: admin API)
   cluster_loops.go  several nodes: where background work runs, how a round claims it (file_storage_nodes.go: the files on the disk of each node; cluster_posture.go: checks on the security page and in wrm doctor)
   siem.go         SIEM export: destinations, event format, syslog / file / Splunk / Elastic / Sentinel / HTTPS delivery, status, admin API
@@ -3311,11 +3313,13 @@ remote-manager/
   opencode_agent.go    OpenCode agents: managed opencode serve per session, its config, loopback MCP, event mapping, cleanup
   ai_transfer.go  transfer_file: SFTP copy between two sessions of one AI connection
   mcp_server.go   the MCP server at /mcp: streamable HTTP, JSON-RPC, tools, elicitation, origin and CORS checks
+  mcp_slots.go    MCP: how many calls of a user and of everybody work at once
   mcp_tokens.go   AI connections (hashed tokens, scopes, expiry, revoke), policies, /api/mcp and /api/admin/mcp
   mcp_oauth.go    OAuth 2.1 for MCP clients: metadata, dynamic client registration, consent, PKCE, token, revoke
   mcp_stdio.go    the stdio bridge (wrm -mcp-stdio) for clients that only start local servers
   mcp_bundle.go   the Claude Desktop extension (wrm-pro.mcpb), the plugin's bundle (buildPluginMCPB) and the setup script for all AI apps (POST /api/mcp/setup-all): manifest, the Node.js bridge in mcpb/server/index.js, the icon
   files.go        file API: list, download, ZIP, streamed upload, mkdir, rename, delete
+  ftp_files.go    FTP uploads that keep the existing file until the new one is there, renaming
   search.go       recursive name / content search (NDJSON stream)
   sftp_pool.go    pooled SFTP connections with liveness checks
   conntest.go     "Test connection" endpoint
@@ -3369,7 +3373,7 @@ remote-manager/
   pwa.go          web app manifest and service worker (installable app)
   console.go      terminal backends: SSH shell, BMC SSH console, IPMI Serial-over-LAN, serial ports
   tty_linux.go    pseudo terminals and serial port settings (Linux); tty_other.go elsewhere
-  inventory.go    tags, CSV/XLSX reader with column mapping, NetBox import and sync
+  inventory.go    tags, CSV reader and column mapping, NetBox import and sync (inventory_xlsx.go: Excel workbooks with limits)
   keys.go         SSH key store: generate/import, deploy/revoke (authorized_keys), who has access
   credentials.go  credentials vault: sharing, host lists, password rotation
   guac.go         remote desktop: guacd handshake, relay, recording (RDP / VNC / Telnet)
@@ -3386,6 +3390,9 @@ remote-manager/
   v1454_review_access_test.go    access rules for the BMC, other spellings and new names of a server, tunnel proxies by whoever connects, "always" tunnels, grants for one tag or folder, rules read once per round and import
   v1454_review_access_secrets_test.go  a proven host key before a saved password takes another route, confirmations counted per session, status checks through a proxy, directory confirmations without a sign-in time, vault passwords in installed files, failed deletions
   v1451_device_trust_test.go    device trust: posture states, authorization request for Entra and other providers, sign-in without the required context refused
+  v14592_fixes_test.go  edited and later approvals, secrets in what an assistant reads, connections saved as a whole, restarts after Git updates, LDAP links, Excel workbooks, webhooks
+  v14592_service_test.go  installing the service again, interrupted, from other folders and with links of other accounts
+  ftp_files_test.go    FTP uploads and renames against a fake server that refuses at every point
   v14591_fixes_test.go  installations and files behind symbolic links, rotations that break off, the AI guard after cd, keywords and wrappers, deny lists, fuzz tests of the guard and of ignore patterns
   v1459_copies_test.go           copy before an upgrade, recovery file and its restore, moved data, API
   service_move_windows_test.go   Windows, only in CI: a real service moves into Program Files and ProgramData
@@ -3478,6 +3485,8 @@ remote-manager/
   ../tools/test-help-lists.js  help panel: the steps of every article keep their numbers
   ../tools/test-nodes.js  Admin → Nodes: one server, state and notes of every node, warnings, escaping, nodes in the overview, both languages, in Node
   ../tools/browser.js     starts the browser for the tests that need a running WRM (WRM_URL); CI runs all of them
+  ../tools/test-admin-tabs.js  every tab of the admin panel with late, slow and missing answers (needs WRM_URL)
+  ../tools/test-mcp-cards.js  approval cards and the top bar on phones (needs WRM_URL)
   ../tools/test-smoke.js  sign-in, command palette in both languages, main windows and console errors in a browser (needs WRM_URL)
   ../tools/test-safety.js        copies and location in a browser: notice, recovery file, update dialog (needs WRM_URL)
   ../tools/test-access-requests.js  JIT UI helpers (request dialog, approvals inbox, access of others, own requests, countdown, break-glass reason scoping) in Node

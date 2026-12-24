@@ -17,7 +17,7 @@ Ako se nešto ne uveze kako očekujete, pregled navodi svaki preskočeni unos i 
 
 ## Inventar (CSV, Excel, NetBox)
 **Postavke → Podaci → Inventar** (ili izbornik ⋯ u bočnoj traci):
-- **CSV / Excel (.xlsx):** prvi redak sadrži nazive stupaca; WRM pogađa koji je stupac ime, host, port, korisnik, mapa i oznake. Provjerite mapiranje u pregledu.
+- **CSV / Excel (.xlsx):** prvi redak sadrži nazive stupaca; WRM pogađa koji je stupac ime, host, port, korisnik, mapa i oznake. Provjerite mapiranje u pregledu. Najviše 20.000 redaka i 200 stupaca; vrlo velika radna knjiga se odbija, pa potrebne retke ostavite u manjem listu ili ga spremite kao CSV.
 - **NetBox:** adresa API-ja i token samo za čitanje. Lokacije, rackovi, uloge i tenanti postaju oznake; ponovni uvoz ažurira ono što je prije uvezeno.
 
 ## Izvoz i sigurnosna kopija
