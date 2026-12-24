@@ -18,6 +18,7 @@ const aiRedacted = "[REDACTED]"
 
 var aiSecretKeyWords = append(append([]string{}, secretKeys...),
 	"api_key", "apikey", "api-key", "access_key", "accesskey", "secret_key", "client_secret", "auth_token", "access_token",
+	"pgpass", "encryption_key", "signing_key", "master_key", "app_key", "session_key", "jwt_key", "hmac_key", "cookie_key", "license_key", "webhook_key",
 	"refresh_token", "session_token", "private-key", "pass", "pwd_hash", "sas", "connectionstring", "account_key", "accountkey")
 
 var aiRedactRules = func() []struct {
@@ -28,13 +29,19 @@ var aiRedactRules = func() []struct {
 	for _, k := range aiSecretKeyWords {
 		keys = append(keys, regexp.QuoteMeta(k))
 	}
-	keyRe := `(?i)\b((?:[A-Za-z0-9_.-]*[_.-])?(?:` + strings.Join(keys, "|") + `)(?:[_.-][A-Za-z0-9_.-]*)?)`
+	keyRe := `(?i)\b((?:[A-Za-z0-9_.-]*[_.-])?(?:` + strings.Join(keys, "|") + `)(?:[_.-][A-Za-z0-9_.-]*)?` +
+		// names written without a separator: PGPASSWORD, dbPassword, clientSecret, accessToken
+		`|[A-Za-z0-9_.-]*(?:password|passwd|passphrase|secret|accesstoken|authtoken|authtok)` +
+		// short names that need one: SMTP_PWD (but not PWD, the current directory), db_pw, wpa_psk
+		`|[A-Za-z0-9_.-]*[_.-](?:pwd|pw|psk|passcode)|psk|rootpw)`
 	return []struct {
 		re   *regexp.Regexp
 		repl string
 	}{
 		// PEM / OpenSSH private keys, also cut off at the end of the output
 		{regexp.MustCompile(`-----BEGIN ([A-Z0-9 ]*)PRIVATE KEY( BLOCK)?-----[\s\S]*?(-----END ([A-Z0-9 ]*)PRIVATE KEY( BLOCK)?-----|$)`), "-----BEGIN ${1}PRIVATE KEY----- " + aiRedacted + " -----END ${1}PRIVATE KEY-----"},
+		// the end of one whose beginning was cut off (tail)
+		{regexp.MustCompile(`(?:[ \t]*[A-Za-z0-9+/=]{16,}\r?\n)+(?:[ \t]*[A-Za-z0-9+/=]{1,15}\r?\n)?[ \t]*(-----END [A-Z0-9 ]*PRIVATE KEY( BLOCK)?-----)`), aiRedacted + "\n${1}"},
 		{regexp.MustCompile(`(?s)PuTTY-User-Key-File-[0-9]+:.*?(Private-MAC:[^\n]*|$)`), "PuTTY-User-Key-File " + aiRedacted},
 		// the temporary password printed by wrm -reset-password
 		{regexp.MustCompile(`(New temporary password for [^\n:]{1,80}: )(\S+)`), "${1}" + aiRedacted},
@@ -42,7 +49,7 @@ var aiRedactRules = func() []struct {
 		{regexp.MustCompile(`(?i)\b(authorization|proxy-authorization)(\s*[:=]\s*)(bearer|basic|token|digest|negotiate)?\s*[^\s"',;]+`), "${1}${2}${3} " + aiRedacted},
 		{regexp.MustCompile(`(?i)\b(bearer)\s+[A-Za-z0-9\-._~+/]{16,}=*`), "${1} " + aiRedacted},
 		// passwords in URLs (scheme://user:password@host)
-		{regexp.MustCompile(`\b([a-zA-Z][a-zA-Z0-9+.-]{1,20}://[^/\s:@'"]+):([^@\s/'"]+)@`), "${1}:" + aiRedacted + "@"},
+		{regexp.MustCompile(`\b([a-zA-Z][a-zA-Z0-9+.-]{1,20}://[^/\s:@'"]*):([^@\s/'"]+)@`), "${1}:" + aiRedacted + "@"},
 		// well-known token formats
 		{regexp.MustCompile(`\b(AKIA|ASIA|AGPA|AIDA|AROA|ANPA|ANVA|AIPA)[A-Z0-9]{16}\b`), aiRedacted},
 		{regexp.MustCompile(`\bgh[pousr]_[A-Za-z0-9]{30,}\b`), aiRedacted},
@@ -62,8 +69,25 @@ var aiRedactRules = func() []struct {
 		{regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}`), aiRedacted},
 		{regexp.MustCompile(`(?i)\b(AccountKey|SharedAccessKey|sig)=([^;&\s"']+)`), "${1}=" + aiRedacted},
 		// password hashes (shadow lines and bare crypt hashes)
-		{regexp.MustCompile(`(?m)^([a-z_][a-z0-9_.-]*\$?):(\$(1|2[abxy]?|5|6|7|y|gy|sha1|md5)\$[^:\s]+|[!*]?[A-Za-z0-9./]{13,}):`), "${1}:" + aiRedacted + ":"},
+		{regexp.MustCompile(`(?m)^([a-z_][a-z0-9_.-]*\$?):\$(1|2[abxy]?|5|6|7|y|gy|sha1|md5)\$[^:\s]+:`), "${1}:" + aiRedacted + ":"},
+		// the old ones look like any word: only with the day of the last change, or a user ID, behind
+		{regexp.MustCompile(`(?m)^([a-z_][a-z0-9_.-]*\$?):(?:[!*]?[A-Za-z0-9.][A-Za-z0-9./]{12,}|/[A-Za-z0-9.][A-Za-z0-9./]{11}):(\d*:)`), "${1}:" + aiRedacted + ":${2}"},
 		{regexp.MustCompile(`\$(2[abxy]|5|6|y|gy|argon2id?)\$[A-Za-z0-9./$=,+-]{20,}`), aiRedacted},
+		// Uid=app;Pwd=… in a connection string
+		{regexp.MustCompile(`(?i)(;\s*pwd\s*=\s*)([^;"'\s]+)`), "${1}" + aiRedacted},
+		// <password>…</password>
+		{regexp.MustCompile(`(?i)<((?:[a-z0-9_.:-]*)(?:password|passwd|passphrase|secret|token|apikey|api-key|privatekey|private-key|credentials?))(\s[^<>]*)?>(\s*[^<>\s][^<>]*)</`), "<${1}${2}>" + aiRedacted + "</"},
+		// the master password of Maven
+		{regexp.MustCompile(`<master>[^<]+</master>`), "<master>" + aiRedacted + "</master>"},
+		// options and statements that take a password without saying so
+		{regexp.MustCompile(`(\bsshpass\s+(?:-[ev]\s+)*-p\s*)` + shellWord), "${1}" + aiRedacted},
+		{regexp.MustCompile(`(?m)((?:^|[\s;&|('"]|bin/)(?:mysql|mariadb)[a-z-]*\s(?:[^|;&\n]*?\s)?-p)` + shellWord), "${1}" + aiRedacted},
+		{regexp.MustCompile(`(\bredis-cli\s(?:[^|;&\n]*?\s)?-a\s*)` + shellWord), "${1}" + aiRedacted},
+		{regexp.MustCompile(`(\b(?:docker|podman|nerdctl|helm registry|oras|skopeo)\s+login\s(?:[^|;&\n]*?\s)?-p\s*)` + shellWord), "${1}" + aiRedacted},
+		{regexp.MustCompile(`((?:echo|printf)\s[^|;&\n:]*:)([^|;&\s][^|;&\n]*?)(['"]?\s*\|\s*(?:sudo\s+)?(?:/usr/sbin/)?chpasswd\b)`), "${1}" + aiRedacted + "${3}"},
+		{regexp.MustCompile(`((?:echo|printf)\s+)([^|;&\n]+?)(\s*\|\s*(?:sudo\s+)?passwd\s+[^|;&\n]*--stdin)`), "${1}" + aiRedacted + "${3}"},
+		{regexp.MustCompile(`(?i)(\b(?:password|identified\s+(?:with\s+\S+\s+)?by)\s+)'(?:''|[^'])+'`), "${1}'" + aiRedacted + "'"},
+		{regexp.MustCompile(`(?m)^(\s*(?:requirepass|masterauth)\s+)(\S.*)$`), "${1}" + aiRedacted},
 		// Quoted assignments can contain spaces; redact the complete value first.
 		{regexp.MustCompile(keyRe + `(\s*[:=]\s*|"\s*:\s*|'\s*:\s*)(")(?:\\.|[^"\\])*(")`), "${1}${2}${3}" + aiRedacted + "${4}"},
 		{regexp.MustCompile(keyRe + `(\s*[:=]\s*|"\s*:\s*|'\s*:\s*)(')(?:\\.|[^'\\])*(')`), "${1}${2}${3}" + aiRedacted + "${4}"},
@@ -73,14 +97,48 @@ var aiRedactRules = func() []struct {
 	}
 }()
 
+// shellWord is one argument of a command as people write it.
+const shellWord = `('[^'\n]+'|"[^"\n]+"|[^\s'";|&]+)`
+
+// Pairs whose name only looks like a secret: the NOPASSWD: of sudoers, a passed Go test, and a
+// small number that counts or measures something (key_length = 32, token_ttl: 60).
+var (
+	reNoPasswd = regexp.MustCompile(`^(?i:nopasswd)\s*:|^PASS: (?:Test|Benchmark|Example|Fuzz)`)
+	// from the start: ?token=…&user_id=42 is no number
+	reKeyNumber  = regexp.MustCompile(`(?i)^[A-Za-z0-9_.-]*[_.-](?:id|count|length|len|size|bits|version|ttl|age|days|hours|minutes|seconds|timeout|limit)["']?\s*[:=]\s*["']?\d{1,6}["']?$`)
+	reEnvCommand = regexp.MustCompile("(?:^|[\\s;&|('\"`\\\\]|/bin/)(?:print)?env(?:[\\s;&|)'\"`<>]|$)")
+	// with what grep -n, -b and -H, uniq -c and nl put before it, and cat -A behind it
+	reLongLine = regexp.MustCompile(`(?m)^(?:\(standard input\)[:-])?[ \t\d:-]*[A-Za-z0-9+/]{40,}={0,2}(?:\^M)?\$?\r?$`)
+)
+
+// redactEnv is redactSecrets for what env and printenv print: a value with several lines, such
+// as a private key, shows lines without a name, and a pipe may have sorted them.
+func redactEnv(s string) (string, int) {
+	s, n := redactSecrets(s)
+	return reLongLine.ReplaceAllStringFunc(s, func(string) string { n++; return aiRedacted }), n
+}
+
 // redactSecrets returns the text with secrets replaced and the number of replacements.
 func redactSecrets(s string) (string, int) {
 	if s == "" {
 		return s, 0
 	}
+	// colours can split a name (grep --color=always): without them where there is a secret
+	if plain := ansiRe.ReplaceAllString(s, ""); plain != s {
+		if out, n := redactPlain(plain); n > 0 {
+			return out, n
+		}
+	}
+	return redactPlain(s)
+}
+
+func redactPlain(s string) (string, int) {
 	n := 0
 	for _, r := range aiRedactRules {
 		s = r.re.ReplaceAllStringFunc(s, func(m string) string {
+			if reNoPasswd.MatchString(m) || reKeyNumber.MatchString(m) {
+				return m
+			}
 			out := r.re.ReplaceAllString(m, r.repl)
 			if out != m {
 				n++

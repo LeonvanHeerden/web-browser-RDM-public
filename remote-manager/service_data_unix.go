@@ -6,8 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/user"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"syscall"
 )
@@ -30,20 +32,117 @@ func secureServiceDir(dir, user string) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil { // #nosec G703 -- service data directory from the service spec or -data-dir
 		return err
 	}
-	if err := os.Chmod(dir, 0o700); err != nil { // #nosec G302 G703 -- owner-only service data directory
+	d, err := os.OpenFile(dir, os.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NONBLOCK, 0) // #nosec G304 G703 -- the folder made above
+	if err != nil {
 		return err
 	}
-	chownToUser(dir, user)
-	return nil
+	defer d.Close()
+	is, err := d.Stat()
+	if err != nil {
+		return err
+	}
+	named, err := os.Lstat(dir) // #nosec G703 -- only looked at
+	if err != nil {
+		return err
+	}
+	if named.Mode()&os.ModeSymlink != 0 {
+		// The administrator may keep the data elsewhere; another account must not choose where.
+		if st, ok := named.Sys().(*syscall.Stat_t); ok && st.Uid != 0 && int(st.Uid) != os.Geteuid() {
+			return fmt.Errorf("%s is a link that another account made; name the folder itself", dir)
+		}
+	} else if !os.SameFile(is, named) {
+		return fmt.Errorf("%s was replaced just now", dir)
+	}
+	return giveTo(d, user, 0o700)
+}
+
+// openNoWait: opening a pipe does not wait for its other end.
+const openNoWait = syscall.O_NONBLOCK
+
+// mayCopy: the installer may copy the file into the folder of the service. inside: no link was
+// followed out of the folder it comes from.
+func mayCopy(folder *os.Root, f *os.File, inside bool) error {
+	fi, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	if !fi.Mode().IsRegular() {
+		return errors.New("is not a file")
+	}
+	if os.Geteuid() != 0 {
+		return nil // no more rights than the one who asks
+	}
+	in, err := folder.Stat(".")
+	if err != nil {
+		return err
+	}
+	file, ok := fi.Sys().(*syscall.Stat_t)
+	owner, ok2 := in.Sys().(*syscall.Stat_t)
+	if !ok || !ok2 || in.Mode().Perm()&0o022 == 0 && (owner.Uid == 0 || owner.Uid == file.Uid) || inside && file.Nlink == 1 {
+		return nil
+	}
+	return errOtherAccount
 }
 
 // secureServiceFile restricts a service data file to 0600 and the service account.
 func secureServiceFile(path, user string) error {
-	if err := os.Chmod(path, 0o600); err != nil { // #nosec G703 -- service data file from the service spec
+	return serviceSpec{User: user}.secureFile(path)
+}
+
+func (f *serviceFolder) secure(name string) error {
+	h, err := f.OpenFile(name, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
 		return err
 	}
-	chownToUser(path, user)
+	defer h.Close()
+	fi, err := h.Stat()
+	if err != nil {
+		return err
+	}
+	if !fi.Mode().IsRegular() {
+		return fmt.Errorf("%s is not a file", name)
+	}
+	if st, ok := fi.Sys().(*syscall.Stat_t); ok && st.Nlink > 1 && os.Geteuid() == 0 {
+		if uid, _, ok := accountIDs(f.user); ok && int(st.Uid) != uid {
+			return fmt.Errorf("%s has a second name somewhere else (a hard link); put a copy in its place", name)
+		}
+	}
+	return giveTo(h, f.user, 0o600)
+}
+
+func (f *serviceFolder) secureDir(name string) error {
+	d, err := f.OpenFile(name, os.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return err
+	}
+	defer d.Close()
+	return giveTo(d, f.user, 0o700)
+}
+
+// giveTo sets the rights of an open file or folder and gives it to the account of the service.
+func giveTo(h *os.File, user string, mode os.FileMode) error {
+	if err := h.Chmod(mode); err != nil {
+		return err
+	}
+	if uid, gid, ok := accountIDs(user); ok && os.Geteuid() == 0 {
+		if err := h.Chown(uid, gid); err != nil { // a file system without owners
+			fmt.Fprintf(os.Stderr, "WARNING: %s could not be given to %s: %v\n", h.Name(), user, err)
+		}
+	}
 	return nil
+}
+
+func accountIDs(name string) (uid, gid int, ok bool) {
+	if name == "" {
+		return 0, 0, false
+	}
+	u, err := user.Lookup(name)
+	if err != nil {
+		return 0, 0, false
+	}
+	uid, uerr := strconv.Atoi(u.Uid)
+	gid, gerr := strconv.Atoi(u.Gid)
+	return uid, gid, uerr == nil && gerr == nil
 }
 
 // dataPermissionIssues checks Unix permissions of the service data paths: a group/other
@@ -106,9 +205,6 @@ func matchOwner(path, dir string) {
 		}
 	}
 }
-
-// giveToServiceUser gives a file copied into the service data directory to its account.
-func giveToServiceUser(path, user string) { chownToUser(path, user) }
 
 // platformMovePlan: only Windows has an installation that people start from Downloads and that
 // WRM can move by itself. Elsewhere -install-service does it.

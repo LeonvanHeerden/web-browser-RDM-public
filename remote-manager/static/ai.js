@@ -1230,8 +1230,8 @@ Object.assign(LANGS.hr, {
     const isWrite = !!a.path;
     box.innerHTML = `<div class="ai-why"><b>⏳ ${esc(t('ai_wait_approval'))}</b> · <span data-exp="${new Date(a.expires).getTime()}"></span></div>
       ${a.no_edit ? (a.diff ? diffHTML(a.diff) : `<pre class="ai-cmd">${esc(a.transfer || a.command || a.path || '')}</pre>`) + `<div class="ai-why">🔒 ${esc(t('ai_oc_noedit'))}</div>`
-        : isWrite ? diffHTML(a.diff) + `<details><summary>✏️ ${esc(t('ai_edit'))}</summary><textarea id="ai-ed-${id}-${esc(a.id)}">${esc(a.content)}</textarea></details>`
-        : `<textarea id="ai-ed-${id}-${esc(a.id)}" spellcheck="false">${esc(a.command)}</textarea>`}
+        : isWrite ? diffHTML(a.diff) + `<details><summary>✏️ ${esc(t('ai_edit'))}</summary><textarea id="ai-ed-${id}-${esc(a.id)}">\n${esc(a.content)}</textarea></details>`
+        : `<textarea id="ai-ed-${id}-${esc(a.id)}" spellcheck="false">\n${esc(a.command)}</textarea>`}
       <div class="ai-acts"><input type="text" id="ai-nt-${id}-${esc(a.id)}" placeholder="${esc(t('ai_note_ph'))}">
         <button class="btn-sm" onclick="wrmAI.decide(${id}, ${jsq(a.id)}, true, ${isWrite})">✓ ${esc(t('ai_approve'))}</button>
         <button class="btn-sec btn-sm" onclick="wrmAI.decide(${id}, ${jsq(a.id)}, false, ${isWrite})">✕ ${esc(t('ai_deny'))}</button></div>`;
@@ -1778,7 +1778,8 @@ Object.assign(LANGS.hr, {
     'ai_auto_max_actions', 'ai_auto_until_grant', 'ai_provider_header_seconds', 'ai_provider_request_seconds', 'ai_provider_stream_idle_seconds', 'ai_command_timeout_seconds', 'ai_output_max_kb', 'ai_max_steps', 'ai_idle_minutes', 'ai_transcript_retention_days', 'ai_keep_saved_sessions'];
 
   async function adminAI() {
-    const body = $('admin-body');
+    const body = adminBody('ai');
+    if (!body) return;
     let sum, provs, sessions, settings, ocs;
     try {
       [sum, provs, sessions, settings, ocs] = await Promise.all([api('GET', '/api/admin/ai/summary'), api('GET', '/api/admin/ai/providers'),

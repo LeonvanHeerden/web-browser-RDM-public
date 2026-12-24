@@ -3,6 +3,7 @@ package main
 import (
 	"path"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -277,8 +278,11 @@ type roState struct {
 	dirs   []string
 	sure   bool              // what follows this segment runs only when it worked (cd /srv/app && …)
 	piped  *shSegment        // the command whose output this one reads
+	sinks  []shSegment       // the commands of the pipeline that its output goes through
 	redirs []shRedir         // the redirections of this command
 	seen   map[string]string // the answers of aiReadDenied so far
+	// lines: the user and the AI see whole lines, in which WRM hides passwords (grep without -o)
+	lines bool
 }
 
 func newROState() *roState { return &roState{dirs: []string{"~"}} }
@@ -292,6 +296,73 @@ func (st *roState) at(segs []shSegment, i int) {
 	for _, s := range segs[i:] {
 		st.sure = st.sure && oneOf(s.Op, "&&", "|", "")
 	}
+	st.sinks = nil
+	for ; i+1 < len(segs) && segs[i].Op == "|"; i++ {
+		st.sinks = append(st.sinks, segs[i+1])
+	}
+}
+
+// namesStay reports whether every line of output keeps its beginning on the way through the
+// pipeline: WRM hides the value of DB_PASSWORD=… only as long as the name is there.
+func (st *roState) namesStay() bool {
+	for _, s := range st.sinks {
+		if len(s.Words) == 0 {
+			return false
+		}
+		args := s.Words[1:]
+		switch s.Words[0] {
+		case "sort", "uniq", "wc", "cat":
+		case "nl":
+			if hasOpt(args, "s", "--number-separator") { // 1XTOKEN=…
+				return false
+			}
+		case "cut":
+			// the names alone
+			if a := strings.Join(args, " "); !oneOf(a, "-d= -f1", "-d = -f 1", "-d = -f1", "-d= -f 1", "-f1 -d=", "-f 1 -d =", "-f1 -d =", "-f 1 -d=") {
+				return false
+			}
+		case "head", "tail":
+			if hasOpt(args, "c", "--bytes") {
+				return false
+			}
+		case "grep", "egrep", "fgrep":
+			// the marks of --color=always split a name
+			if hasOpt(args, "o", "--only-matching") || hasOpt(args, "", "--color", "--colour") && !hasPrefixIn(args, "--color=never", "--color=auto", "--colour=never", "--colour=auto") {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// showsLines notes whether the command prints whole lines (grep without -o) that reach the AI as
+// they are, so that WRM can hide the passwords in them.
+func (st *roState) showsLines(whole bool) {
+	st.lines = whole && st.namesStay() && settingBool("ai_redact_output")
+}
+
+// reSecretName finds what a variable name says about its value. Asking once more is better here
+// than a value without its name.
+var reSecretName = regexp.MustCompile(`(?i)key|pass|secret|token|cred|cookie|priv|auth$|[^d]_?pwd|dsn`)
+
+func hasPrefixIn(args []string, values ...string) bool {
+	return slices.ContainsFunc(args, func(a string) bool { return oneOf(a, values...) })
+}
+
+// roPrintEnv checks env and printenv: they show variables, and a value alone does not tell that
+// it is a password.
+func roPrintEnv(st *roState, c *roCall) string {
+	for _, p := range c.Pos {
+		if _, n := redactSecrets(p.Text + "=x1y2z3"); n > 0 || reSecretName.MatchString(p.Text) {
+			return p.Text + " may be a secret, and printenv shows only its value"
+		}
+	}
+	if !st.namesStay() {
+		return "variables may hold secrets, and WRM cannot recognise them without their names"
+	}
+	return ""
 }
 
 // quietInput reports whether the command reads nothing from the user's files: openssl
@@ -425,10 +496,10 @@ func (st *roState) deniedTree(dir string, include, exclude, excludeDirs []string
 	}
 	home := roMayHoldHome(full) && !roConfigLeftOut(full, excludeDirs)
 	for _, inc := range include {
-		if names, why := aiIncludeDenied(inc, exclude, full, home); len(names) > 0 {
+		if names, why := aiIncludeDenied(inc, exclude, full, home, st.lines); len(names) > 0 {
 			hint := ""
 			// config.yml is a secret in ~/.config only: leaving out that folder keeps the others
-			others, _ := aiIncludeDenied(inc, exclude, full, false)
+			others, _ := aiIncludeDenied(inc, exclude, full, false, st.lines)
 			for _, n := range others {
 				if strings.HasPrefix(n, "*") && globMatch(n, inc, false) { // --exclude would leave nothing
 					return dir + ": " + why
@@ -566,12 +637,16 @@ func roReach(dirs []string, rule string) int {
 
 // aiIncludeDenied returns the sensitive file names a pattern (grep --include, find -name) can
 // match and that no pattern of exclude leaves out, and why the first of them is sensitive. dirs
-// are the folders of the search; home tells whether it can come to a home folder.
-func aiIncludeDenied(pattern string, exclude, dirs []string, home bool) (names []string, why string) {
+// are the folders of the search; home tells whether it can come to a home folder, lines whether
+// WRM recognises the passwords in what the search shows.
+func aiIncludeDenied(pattern string, exclude, dirs []string, home, lines bool) (names []string, why string) {
 	// *.conf is not id_rsa.conf
 	plain := roPlainName(pattern) || oneOf(path.Ext(pattern), ".yml", ".yaml", ".json")
 	for _, r := range aiReadRules() {
 		if !home && strings.HasPrefix(r.Pattern, "**/.config/") {
+			continue
+		}
+		if lines && !slices.ContainsFunc(dirs, func(d string) bool { return !aiOnlyByType(r, d, pattern) }) {
 			continue
 		}
 		name := r.Pattern[strings.LastIndex(r.Pattern, "/")+1:]
@@ -619,6 +694,7 @@ func (st *roState) fedByXargs(name string, spec *roSpec, xargs *roCall, args []r
 	if why != "" {
 		return why
 	}
+	st.showsLines(oneOf(name, "grep", "egrep", "fgrep", "cat") && !c.has("-o", "--only-matching"))
 	ended := false
 	for _, a := range args {
 		ended = ended || a.Text == "--"

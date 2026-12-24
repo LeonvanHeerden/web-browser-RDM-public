@@ -111,6 +111,7 @@ type gitRunItem struct {
 	Backup      string       `json:"backup,omitempty"`
 	ConnID      int          `json:"conn_id"`
 	ConnName    string       `json:"conn_name"`
+	Server      string       `json:"server,omitempty"` // where the connection led when the run was created
 	App         string       `json:"app"`
 	Path        string       `json:"path"`
 	Env         string       `json:"env,omitempty"`
@@ -153,6 +154,7 @@ type gitRestartChoice struct {
 	Mode         string `json:"mode"` // none | now | at | delay
 	At           string `json:"at,omitempty"`
 	DelayMinutes int    `json:"delay_minutes,omitempty"`
+	Released     bool   `json:"released,omitempty"` // the update is done, and Items has what it changed
 }
 
 // gitRunParams is the request of a run and what is stored with it.
@@ -300,6 +302,39 @@ func parseRunTime(s string) (time.Time, error) {
 	return t, nil
 }
 
+// connServer names the server that a connection leads to, with every hop on the way: a private
+// address behind another jump host is another server.
+func connServer(c Connection) string {
+	out := connAddress(c)
+	for hop := 0; hop < 20; hop++ {
+		if c.ProxyID != nil {
+			p, err := loadProxy(*c.ProxyID)
+			if err != nil {
+				return out + " via an unknown proxy"
+			}
+			out += " via " + proxyURL(p)
+		}
+		if c.JumpID == nil {
+			break
+		}
+		via, err := loadConnection(*c.JumpID)
+		if err != nil {
+			return out + " via an unknown jump host"
+		}
+		out, c = out+" via "+connAddress(via), via
+	}
+	return out
+}
+
+// sameServer refuses a run that would go to another server than the one it was confirmed for:
+// somebody else may be allowed to edit the connection of a scheduled run.
+func (it *gitRunItem) sameServer(conn Connection) error {
+	if now := connServer(conn); it.Server != "" && (now != it.Server || conn.ID != it.ConnID) {
+		return fmt.Errorf("%s led to %s when this run was created, and now it leads to %s. Nothing was changed; check the connection and create the run again", it.ConnName, it.Server, now)
+	}
+	return nil
+}
+
 // createGitRun validates a request, pins the targets and starts or schedules the run.
 func createGitRun(r *http.Request, userID int, p gitRunParams) (int, int, error) {
 	p.Targets = nil
@@ -357,6 +392,7 @@ func createGitRun(r *http.Request, userID int, p gitRunParams) (int, int, error)
 			}
 			p.Restart.At = t.UTC().Format(time.RFC3339)
 		}
+		p.Restart.Released = false
 		if p.Restart.Mode == "delay" && (p.Restart.DelayMinutes < 1 || p.Restart.DelayMinutes > 7*24*60) {
 			return 0, 400, fmt.Errorf("the delay must be 1 minute to 7 days")
 		}
@@ -399,6 +435,11 @@ func createGitRun(r *http.Request, userID int, p gitRunParams) (int, int, error)
 			return 0, 404, fmt.Errorf("connection not found")
 		}
 		it.ConnID, it.ConnName, it.App, it.Path, it.Env, it.Prod = in.ConnID, in.ConnName, in.App, in.Path, in.Env, isProdInstall(in)
+		conn, err := loadConnection(in.ConnID)
+		if err != nil {
+			return 0, 404, fmt.Errorf("connection not found")
+		}
+		it.Server = connServer(conn)
 		it.Units = in.Units
 		it.State, it.Log, it.Step = "pending", []gitStepLog{}, ""
 		it.Written, it.Deleted, it.MadeBackup, it.Error, it.Health, it.Dangling, it.UpdateLog = nil, nil, "", "", nil, nil, ""
@@ -528,7 +569,7 @@ func createGitRun(r *http.Request, userID int, p gitRunParams) (int, int, error)
 		child := gitRunParams{Kind: "restart", Restart: p.Restart}
 		for _, it := range p.Items {
 			if len(it.Units) > 0 {
-				child.Items = append(child.Items, &gitRunItem{InstallID: it.InstallID, ConnID: it.ConnID, ConnName: it.ConnName, App: it.App, Path: it.Path,
+				child.Items = append(child.Items, &gitRunItem{InstallID: it.InstallID, ConnID: it.ConnID, ConnName: it.ConnName, Server: it.Server, App: it.App, Path: it.Path,
 					Env: it.Env, Prod: it.Prod, Units: it.Units, State: "pending", Log: []gitStepLog{}})
 			}
 		}
@@ -893,12 +934,12 @@ func executeGitRun(run *gitRun) {
 }
 
 func finishGitRun(run *gitRun) {
+	defer run.leave() // last: while the user is busy, the scheduler does not start the restart
 	run.save()
 	run.mu.Lock()
 	state, msg := run.State, run.Message
 	run.mu.Unlock()
 	db.Exec(`UPDATE git_runs SET state=?, message=?, ended_at=? WHERE id=?`, state, truncateStr(msg, 1000), nowStamp(), run.ID)
-	run.leave()
 	if run.dryRun() {
 		// a dry run changes nothing: no notification
 	} else if run.Kind == "restart" {
@@ -908,12 +949,12 @@ func finishGitRun(run *gitRun) {
 	} else {
 		notifyGitRun(run, "git.deploy_failed")
 	}
-	releaseChildRestarts(run)
+	releaseChildRestarts(run, time.Now())
 	hub.sendTo(run.UserID, []byte(`{"type":"git_run_changed"}`))
 }
 
-// releaseChildRestarts schedules (or skips) the restart that waits for this run.
-func releaseChildRestarts(run *gitRun) {
+// releaseChildRestarts schedules (or skips) the restart that waits for this run, which has ended.
+func releaseChildRestarts(run *gitRun, ended time.Time) {
 	rows, err := db.Query(`SELECT id, params, scheduled_at FROM git_runs WHERE parent_id=? AND user_id=? AND state='scheduled'`, run.ID, run.UserID)
 	if err != nil {
 		return
@@ -933,6 +974,9 @@ func releaseChildRestarts(run *gitRun) {
 	for _, c := range list {
 		var p gitRunParams
 		jsonUnmarshalString(c.params, &p)
+		if p.Restart.Released {
+			continue
+		}
 		if run.State != "done" {
 			db.Exec(`UPDATE git_runs SET state='skipped', message=?, ended_at=? WHERE id=?`, "skipped: the update did not succeed", nowStamp(), c.id)
 			continue
@@ -953,10 +997,10 @@ func releaseChildRestarts(run *gitRun) {
 			db.Exec(`UPDATE git_runs SET state='skipped', message=?, ended_at=? WHERE id=?`, "skipped: nothing was changed", nowStamp(), c.id)
 			continue
 		}
-		p.Items = keep
+		p.Items, p.Restart.Released = keep, true
 		sched := c.sched
 		if p.Restart.Mode == "delay" {
-			sched = time.Now().Add(time.Duration(p.Restart.DelayMinutes) * time.Minute).UTC().Format(time.RFC3339)
+			sched = ended.Add(time.Duration(p.Restart.DelayMinutes) * time.Minute).UTC().Format(time.RFC3339)
 		}
 		db.Exec(`UPDATE git_runs SET params=?, scheduled_at=? WHERE id=?`, string(jsonMarshal(p)), sched, c.id)
 		notifyRestartScheduled(run.UserID, c.id, run.Label, keep, sched)
@@ -988,6 +1032,9 @@ func (c itemCtx) openInstall() (gitInstall, *deploySession, error) {
 	conn, err := loadConnection(in.ConnID)
 	if err != nil || conn.UserID != c.run.UserID || !isSSHProtocol(conn) {
 		return in, nil, fmt.Errorf("connection not found")
+	}
+	if err := c.it.sameServer(conn); err != nil {
+		return in, nil, err
 	}
 	if why := ownLive(c.run.UserID, conn.ID).refusedNow(); why != "" {
 		return in, nil, errors.New(why)
@@ -1501,6 +1548,9 @@ func (run *gitRun) restartItem(it *gitRunItem) error {
 	if err != nil || conn.UserID != run.UserID || !isSSHProtocol(conn) {
 		return fmt.Errorf("connection not found")
 	}
+	if err := it.sameServer(conn); err != nil {
+		return err
+	}
 	if _, err := jitAllows(run.UserID, conn.ID, "git_run"); err != nil {
 		return err
 	}
@@ -1684,19 +1734,24 @@ func runGitScheduler() {
 // gitSchedulerTick starts due runs, skips runs that are too late (WRM was down) and sends
 // the notice before a scheduled run.
 func gitSchedulerTick(now time.Time) {
+	skipOrphanRestarts()
+	releaseForgottenRestarts(now)
 	grace := time.Duration(settingInt("git_schedule_grace_minutes")) * time.Minute
-	rows, err := db.Query(`SELECT id, user_id, kind, label, params, scheduled_at, notified_at FROM git_runs WHERE state='scheduled' AND scheduled_at<>'' ORDER BY scheduled_at, id`)
+	// A restart waits until its update has ended (and releaseChildRestarts has looked at it).
+	rows, err := db.Query(`SELECT id, user_id, kind, label, params, scheduled_at, notified_at, COALESCE((SELECT p.ended_at FROM git_runs p WHERE p.id=git_runs.parent_id),''),
+		COALESCE((SELECT p.state FROM git_runs p WHERE p.id=git_runs.parent_id),'') FROM git_runs WHERE state='scheduled' AND scheduled_at<>''
+		AND parent_id NOT IN (SELECT id FROM git_runs WHERE state IN ('scheduled','starting','running')) ORDER BY scheduled_at, id`)
 	if err != nil {
 		return
 	}
 	type due struct {
-		id, user                     int
-		kind, label, params, s, note string
+		id, user                                      int
+		kind, label, params, s, note, waitEnd, update string
 	}
 	var list []due
 	for rows.Next() {
 		var d due
-		rows.Scan(&d.id, &d.user, &d.kind, &d.label, &d.params, &d.s, &d.note)
+		rows.Scan(&d.id, &d.user, &d.kind, &d.label, &d.params, &d.s, &d.note, &d.waitEnd, &d.update)
 		list = append(list, d)
 	}
 	rows.Close()
@@ -1707,9 +1762,16 @@ func gitSchedulerTick(now time.Time) {
 		}
 		var p gitRunParams
 		jsonUnmarshalString(d.params, &p)
+		if d.update == "done" && !p.Restart.Released {
+			continue // releaseChildRestarts looks first what the update changed
+		}
 		run := &gitRun{ID: d.id, UserID: d.user, Kind: d.kind, Label: d.label, P: p}
+		late := at // a restart that waited for its update is late only after that
+		if t, err := time.Parse(time.RFC3339, d.waitEnd); err == nil && t.After(late) {
+			late = t
+		}
 		switch {
-		case now.After(at.Add(grace)):
+		case now.After(late.Add(grace)):
 			msg := fmt.Sprintf("skipped: WRM was not running at the scheduled time (%s, more than %d minutes ago)", localTime(d.s), int(grace/time.Minute))
 			db.Exec(`UPDATE git_runs SET state='skipped', message=?, ended_at=? WHERE id=?`, msg, nowStamp(), d.id)
 			db.Exec(`UPDATE git_runs SET state='skipped', message=?, ended_at=? WHERE parent_id=? AND state='scheduled'`, "skipped: the update was skipped", nowStamp(), d.id)
@@ -1742,6 +1804,80 @@ func gitSchedulerTick(now time.Time) {
 				return notifyText(lang, "git.job_upcoming", v), notifyText(lang, "git.job_upcoming.body", v)
 			})
 		}
+	}
+}
+
+// releaseForgottenRestarts looks at the restarts that nobody has looked at although their update
+// is done: WRM stopped just between the two. Their time counts from the end of the update, so
+// one that was forgotten long ago is skipped and does not restart anything out of the blue.
+func releaseForgottenRestarts(now time.Time) {
+	rows, err := db.Query(`SELECT DISTINCT p.id, p.user_id FROM git_runs c JOIN git_runs p ON p.id=c.parent_id AND p.user_id=c.user_id
+		WHERE c.state='scheduled' AND p.state='done' AND p.ended_at<?`, now.Add(-time.Minute).UTC().Format(time.RFC3339))
+	if err != nil {
+		return
+	}
+	updates := map[int]int{}
+	for rows.Next() {
+		var id, user int
+		if rows.Scan(&id, &user) == nil {
+			updates[id] = user
+		}
+	}
+	rows.Close()
+	for id, user := range updates {
+		if v, p, ok := loadGitRunView(user, id); ok && runsHere(user) {
+			run := &gitRun{ID: id, UserID: user, Label: v.Label, State: v.State, P: *p}
+			run.P.Items = v.Items // with what the update did
+			ended, err := time.Parse(time.RFC3339, v.EndedAt)
+			if err != nil {
+				ended = now
+			}
+			releaseChildRestarts(run, ended)
+		}
+	}
+}
+
+// skipOrphanRestarts ends the restarts whose update did not succeed and could not say so itself:
+// WRM stopped in the middle of it, or the account may no longer update.
+func skipOrphanRestarts() {
+	rows, err := db.Query(`SELECT c.id, c.user_id, c.label, c.params, p.state FROM git_runs c JOIN git_runs p ON p.id=c.parent_id
+		WHERE c.state='scheduled' AND p.state IN ('failed','interrupted','cancelled','skipped')`)
+	if err != nil {
+		return
+	}
+	type orphan struct {
+		run   gitRun
+		state string
+	}
+	var list []*orphan
+	for rows.Next() {
+		o := &orphan{}
+		var params string
+		if rows.Scan(&o.run.ID, &o.run.UserID, &o.run.Label, &params, &o.state) == nil {
+			jsonUnmarshalString(params, &o.run.P)
+			list = append(list, o)
+		}
+	}
+	rows.Close()
+	for _, o := range list {
+		run := &o.run
+		if !runsHere(run.UserID) {
+			continue
+		}
+		msg := "skipped: the update did not succeed (" + o.state + ")"
+		res, err := db.Exec(`UPDATE git_runs SET state='skipped', message=?, ended_at=? WHERE id=? AND state='scheduled'`, msg, nowStamp(), run.ID)
+		if err != nil {
+			continue
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			continue
+		}
+		run.Kind, run.State, run.Message = "restart", "skipped", msg
+		for _, it := range run.P.Items {
+			it.State = "skipped"
+		}
+		notifyGitRun(run, "git.restart_done")
+		auditLogRef(nil, run.UserID, usernameOf(run.UserID), "git.run_skipped", run.Label, map[string]interface{}{"run_id": run.ID, "kind": "restart", "reason": "update " + o.state}, auditRef{})
 	}
 }
 

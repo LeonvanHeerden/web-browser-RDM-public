@@ -1757,6 +1757,13 @@ func apiAdminUserByIDHandler(w http.ResponseWriter, r *http.Request) {
 			jsonError(w, err.Error(), 400)
 			return
 		}
+		if link, err := userLDAPIdentity(id); err != nil {
+			databaseDown(w, "read the directory link of an account", err)
+			return
+		} else if link != nil {
+			jsonError(w, target.Username+" signs in with the password of the directory. Reset it there, or remove the link in Admin → Directory sign-in first; WRM then accepts a password of its own again.", 409)
+			return
+		}
 		mustChange := p.MustChange == nil || *p.MustChange
 		hash, err := hashPassword(p.Password)
 		if err != nil {

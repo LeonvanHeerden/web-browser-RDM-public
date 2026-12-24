@@ -54,7 +54,8 @@ func TestV1458DiskFull(t *testing.T) {
 		},
 	} {
 		var out map[string]interface{}
-		if code := do(&out); code != 503 || out["error"] != want {
+		says := map[bool]string{true: "Nothing was changed. " + want + ".", false: want}[name == "save a connection"]
+		if code := do(&out); code != 503 || out["error"] != says {
 			t.Errorf("%s: %d %v", name, code, out)
 		}
 	}

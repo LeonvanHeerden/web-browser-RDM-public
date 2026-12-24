@@ -60,6 +60,7 @@ type movedData struct {
 	To    string   `json:"to"`
 	Files []string `json:"files"` // names in From
 	Told  bool     `json:"told"`  // the move is in the audit log
+	Exact bool     `json:"exact"` // Files has only what was copied; v14.59 also listed what it had not
 }
 
 // ─── COPYING WHAT BELONGS TO THE DATABASE ────────────
@@ -85,9 +86,19 @@ func dataSiblings(db string, env map[string]string) []string {
 // from an earlier installation.
 func copyServiceSiblings(s serviceSpec, env map[string]string) error {
 	from := filepath.Dir(s.SourceDBPath)
+	to, _, err := s.folderOf(filepath.Join(s.DataDir, "x"))
+	if err != nil {
+		return err
+	}
+	defer to.Close()
+	old, err := os.OpenRoot(from)
+	if err != nil {
+		return err
+	}
+	defer old.Close()
 	for _, name := range dataSiblings(s.SourceDBPath, env) {
 		src, dst := filepath.Join(from, name), filepath.Join(s.DataDir, name)
-		fi, err := os.Lstat(src) // #nosec G703 -- known names in the old data directory
+		fi, err := old.Lstat(name)
 		if err != nil {
 			continue
 		}
@@ -99,76 +110,56 @@ func copyServiceSiblings(s serviceSpec, env map[string]string) error {
 			fmt.Fprintf(os.Stderr, "NOTE: %s is already there and was not replaced\n", dst)
 			continue
 		}
-		if err := copyTree(src, dst, s.User); err != nil {
+		if err := to.copyTree(old, name); err != nil {
 			return fmt.Errorf("copy %s: %w", src, err)
 		}
+		s.noteCopied(name)
 	}
 	// Keys that a rotation kept: older backups need them.
 	key := serviceEncryptionKeyPath(s.DBPath)
 	for _, old := range []string{s.SourceDBPath + ".key", filepath.Join(from, "keys", "wrm.key")} {
 		for _, src := range filesStartingWith(old + keyFileOldInfix) {
-			if err := secureServiceDir(filepath.Dir(key), s.User); err != nil {
+			if err := s.secureDir(filepath.Dir(key)); err != nil {
 				return err
 			}
 			dst := key + strings.TrimPrefix(src, old)
 			if _, err := os.Lstat(dst); err == nil { // #nosec G703 -- key folder in the service data directory
+				if sameFileContent(src, dst) {
+					s.noteCopiedPath(src)
+				}
 				continue
 			}
-			if err := copyServiceFile(src, dst, s.User); err != nil {
+			if err := s.copyFile(src, dst); err != nil {
 				return fmt.Errorf("copy %s: %w", src, err)
 			}
+			s.noteCopiedPath(src)
 		}
 	}
 	return nil
 }
 
-// copyTree copies files and folders. Links, sockets and the like are left out: a link could
-// point anywhere, and the installer runs with administrator rights.
-func copyTree(src, dst, user string) error {
-	return filepath.WalkDir(src, func(p string, e fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		rel, err := filepath.Rel(src, p)
-		if err != nil {
-			return err
-		}
-		to := filepath.Join(dst, rel)
-		switch {
-		case e.IsDir():
-			if err := os.Mkdir(to, 0o700); err != nil { // #nosec G703 -- below the service data directory
-				return err
-			}
-		case e.Type().IsRegular():
-			fi, err := e.Info()
-			if err != nil {
-				return err
-			}
-			if err := copyDataFile(p, to); err != nil {
-				return err
-			}
-			if err := os.Chmod(to, 0o600|fi.Mode().Perm()&0o100); err != nil { // #nosec G302 G703 -- the owner's own execute bit, for programs such as OpenCode
-				return err
-			}
-			_ = os.Chtimes(to, fi.ModTime(), fi.ModTime()) // #nosec G703 -- the file made above
-		default:
-			return nil
-		}
-		giveToServiceUser(to, user)
-		return nil
-	})
-}
-
-// absoluteEnvPaths: the service starts in another folder, so relative paths in its environment
+// absolutePaths: the service starts in another folder, so relative paths in its environment
 // would point somewhere else.
-func absoluteEnvPaths(env map[string]string) {
-	for _, n := range append([]string{"HTTPS_CERT_FILE", "HTTPS_KEY_FILE", "DB_PASSWORD_FILE", "WRM_RECORDINGS_DIR"}, keystoreServiceEnvNames()...) {
-		if v := strings.TrimSpace(env[n]); v != "" && (strings.HasSuffix(n, "_FILE") || strings.HasSuffix(n, "_DIR")) {
+func absolutePaths(env map[string]string) map[string]string {
+	out := map[string]string{}
+	for _, n := range pathEnvNames() {
+		if v := strings.TrimSpace(env[n]); v != "" {
 			if abs, err := filepath.Abs(v); err == nil {
-				env[n] = abs
+				out[n] = abs
 			}
 		}
 	}
+	return out
+}
+
+func pathEnvNames() []string {
+	names := []string{"HTTPS_CERT_FILE", "HTTPS_KEY_FILE", "DB_PASSWORD_FILE", "WRM_RECORDINGS_DIR"}
+	for _, n := range keystoreServiceEnvNames() {
+		if strings.HasSuffix(n, "_FILE") || strings.HasSuffix(n, "_DIR") {
+			names = append(names, n)
+		}
+	}
+	return names
 }
 
 // ─── UNDOING AN UNFINISHED COPY ──────────────────────
@@ -185,40 +176,86 @@ func moveNames(s serviceSpec, env map[string]string) []string {
 	return append(names, dataSiblings(s.DBPath, nil)...)
 }
 
+// unfinishedMove returns the names in dir that a move made which did not come to its end, nil
+// when there was none.
+func unfinishedMove(dir string) ([]string, error) {
+	raw, err := readEnvFile(filepath.Join(dir, moveMarker))
+	if raw == nil || err != nil {
+		return nil, err
+	}
+	names := []string{}
+	for _, name := range strings.Split(string(raw), "\n") {
+		if name = strings.TrimSpace(name); name != "" && name == filepath.Base(name) && name != ".." && name != "." {
+			names = append(names, name)
+		}
+	}
+	return names, nil
+}
+
+// setAsideUnfinished puts away what a move left that ended in the middle, for example with a
+// power cut. The old place is complete, but what lies here is not deleted.
+func setAsideUnfinished(s serviceSpec) error {
+	names, err := unfinishedMove(s.DataDir)
+	if names == nil || err != nil {
+		return err
+	}
+	f, _, err := s.folderOf(filepath.Join(s.DataDir, moveMarker))
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	aside, any := "unfinished-move-"+time.Now().UTC().Format("20060102T150405Z"), false
+	for _, name := range names {
+		if _, err := f.Lstat(name); err != nil {
+			continue
+		}
+		if !slices.Contains(names, filepath.Base(s.EnvFile)) && oneOf(name, "recordings", "wrm-selfsigned.crt", "wrm-selfsigned.key") {
+			continue // a service was here before the move and has gone on since: these can be its own
+		}
+		if !any {
+			if err := s.secureDir(filepath.Join(s.DataDir, aside)); err != nil {
+				return err
+			}
+			any = true
+		}
+		if err := f.Rename(name, filepath.Join(aside, name)); err != nil {
+			return fmt.Errorf("set aside what an interrupted move left: %w", err)
+		}
+	}
+	if any {
+		fmt.Fprintf(os.Stderr, "NOTE: an earlier installation did not come to its end. What it had copied is now in %s; delete that folder when WRM works\n", filepath.Join(s.DataDir, aside))
+	}
+	return f.Remove(moveMarker)
+}
+
+// finishMoveAtStart: the settings are the last thing an installation writes, so a service that
+// starts on the data of a move has all of it, also when the installer did not come to its end.
+func finishMoveAtStart() {
+	db := backupDBFile()
+	dir := filepath.Dir(db)
+	names, err := unfinishedMove(dir)
+	if serviceMode == "" || err != nil || !slices.Contains(names, filepath.Base(db)) && !slices.Contains(names, filepath.Base(serviceEnvFilePath())) {
+		return
+	}
+	if err := os.Remove(filepath.Join(dir, moveMarker)); err != nil { // #nosec G703 -- fixed name in the service data directory
+		log.Printf("WARNING: %s cannot be removed, and the next installation will take the data for unfinished: %v", filepath.Join(dir, moveMarker), err)
+	}
+}
+
 // beginMove notes which names are not in the data directory yet, so that an interrupted move
 // can be told from data that was there before. undo removes what this move made.
 func beginMove(s serviceSpec, env map[string]string) (undo func(), err error) {
-	if err := secureServiceDir(s.DataDir, s.User); err != nil {
-		return nil, fmt.Errorf("create the service data directory %s: %v", s.DataDir, err)
-	}
 	marker := filepath.Join(s.DataDir, moveMarker)
-	if raw, err := os.ReadFile(marker); err == nil { // #nosec G304 G703 -- fixed name in the service data directory
-		// The last move ended in the middle, for example with a power cut. The old place is
-		// complete, but what lies here is set aside and not deleted.
-		aside := filepath.Join(s.DataDir, "unfinished-move-"+time.Now().UTC().Format("20060102T150405Z"))
-		if err := secureServiceDir(aside, s.User); err != nil {
-			return nil, err
-		}
-		for _, name := range strings.Split(strings.TrimSpace(string(raw)), "\n") {
-			if name = strings.TrimSpace(name); name == "" || name != filepath.Base(name) || name == ".." || name == "." {
-				continue
-			}
-			if err := os.Rename(filepath.Join(s.DataDir, name), filepath.Join(aside, name)); err != nil && !os.IsNotExist(err) { // #nosec G703 -- plain names in the service data directory
-				return nil, fmt.Errorf("set aside what an interrupted move left: %w", err)
-			}
-		}
-		if err := os.Remove(marker); err != nil { // #nosec G703 -- the marker read above
-			return nil, err
-		}
-	}
 	var made []string
 	for _, name := range moveNames(s, env) {
 		if _, err := os.Lstat(filepath.Join(s.DataDir, name)); os.IsNotExist(err) && !slices.Contains(made, name) { // #nosec G703 -- known names in the service data directory
 			made = append(made, name)
 		}
 	}
-	if err := os.WriteFile(marker, []byte(strings.Join(made, "\n")+"\n"), 0o600); err != nil { // #nosec G703 -- fixed name in the service data directory
-		return nil, err
+	if s.oldHasData(env) { // without it, the next attempt goes on with the settings of this one
+		if err := s.writeFile(marker, []byte(strings.Join(made, "\n")+"\n")); err != nil {
+			return nil, err
+		}
 	}
 	return func() {
 		for _, name := range made {
@@ -232,8 +269,27 @@ func beginMove(s serviceSpec, env map[string]string) (undo func(), err error) {
 	}, nil
 }
 
-func endMove(s serviceSpec) error {
-	return os.Remove(filepath.Join(s.DataDir, moveMarker)) // #nosec G703 -- fixed name in the service data directory
+// oldHasData: there is something in the old place, or in PostgreSQL, that the installation takes
+// over. env has the settings of this terminal, and may have the old ones.
+func (s serviceSpec) oldHasData(env map[string]string) bool {
+	if env["DB_URL"] != "" || regularFileExists(s.SourceDBPath) || regularFileExists(s.oldEnvFile()) {
+		return true
+	}
+	from := filepath.Dir(s.SourceDBPath)
+	for _, name := range append(dataSiblings(s.SourceDBPath, env), filepath.Base(s.SourceDBPath)+".key", filepath.Join("keys", "wrm.key"), filepath.Base(defaultWrappedKeyPath(s.SourceDBPath))) {
+		if _, err := os.Lstat(filepath.Join(from, name)); err == nil { // #nosec G703 -- known names in the old data directory
+			return true
+		}
+	}
+	return false
+}
+
+// endMove is for the moment when the definition of the service names the new place. Until then
+// the old one counts, and what was copied would only get older.
+func endMove(s serviceSpec) {
+	if err := os.Remove(filepath.Join(s.DataDir, moveMarker)); err != nil && !os.IsNotExist(err) { // #nosec G703 -- fixed name in the service data directory
+		fmt.Fprintf(os.Stderr, "WARNING: remove %s: %v\n", filepath.Join(s.DataDir, moveMarker), err)
+	}
 }
 
 // noteMovedData writes into the copied database which old files can be deleted.
@@ -242,7 +298,7 @@ func noteMovedData(s serviceSpec, env map[string]string) error {
 		return nil // nothing was copied, or the settings are in PostgreSQL
 	}
 	from := filepath.Dir(s.SourceDBPath)
-	m := movedData{At: nowRFC(), From: from, To: s.DataDir, Files: oldDataNames(s, env)}
+	m := movedData{At: nowRFC(), From: from, To: filepath.Dir(s.DBPath), Files: oldDataNames(s), Exact: true}
 	if len(m.Files) == 0 {
 		return nil
 	}
@@ -263,15 +319,17 @@ func noteMovedData(s serviceSpec, env map[string]string) error {
 	return writeInternalSetting(ctx, d, movedDataSetting, string(b))
 }
 
-// oldDataNames are the files and folders of the old place that the new one replaces.
-func oldDataNames(s serviceSpec, env map[string]string) []string {
+// oldDataNames are the files and folders of the old place that were copied, and what only
+// belongs to the old database while a WRM runs on it.
+func oldDataNames(s serviceSpec) []string {
+	if s.copied == nil {
+		return nil
+	}
 	from, base := filepath.Dir(s.SourceDBPath), filepath.Base(s.SourceDBPath)
-	names := []string{base, base + "-wal", base + "-shm", base + "-journal", base + ".lock", base + ".key", base + ".diag", base + ".service.json",
-		filepath.Join("keys", "wrm.key"), s.Name + ".env"}
-	names = append(names, dataSiblings(s.SourceDBPath, env)...)
-	for _, old := range []string{base + ".key", filepath.Join("keys", "wrm.key")} {
-		for _, p := range filesStartingWith(filepath.Join(from, old) + keyFileOldInfix) {
-			names = append(names, filepath.Join(filepath.Dir(old), filepath.Base(p)))
+	names := slices.Clone(*s.copied)
+	if slices.Contains(names, base) {
+		for _, x := range []string{"-wal", "-shm", "-journal", ".lock", ".diag", ".service.json"} {
+			names = append(names, base+x)
 		}
 	}
 	var have []string
@@ -394,11 +452,66 @@ func oldDataLeft(m *movedData) []string {
 			continue
 		}
 		p := filepath.Join(m.From, n)
-		if _, err := os.Lstat(p); err == nil { // #nosec G703 -- known names in the old data directory, noted by the move
-			left = append(left, p)
+		if _, err := os.Lstat(p); err != nil { // #nosec G703 -- known names in the old data directory, noted by the move
+			continue
 		}
+		if !m.Exact && !copiedBefore(m, p, n) {
+			continue
+		}
+		left = append(left, p)
 	}
 	return left
+}
+
+// copiedBefore looks whether the old file or folder p is also in the new place. The list of
+// v14.59 also named what had not been copied because the new place had one already.
+func copiedBefore(m *movedData, p, name string) bool {
+	fi, err := os.Lstat(p) // #nosec G703 -- known names in the old data directory, noted by the move
+	if err != nil {
+		return false
+	}
+	if fi.IsDir() {
+		return allInFolder(p, filepath.Join(m.To, name))
+	}
+	db := filepath.Base(backupDBFile())
+	switch rest, own := strings.CutPrefix(name, db); {
+	case own && oneOf(rest, "", "-wal", "-shm", "-journal", ".lock", ".diag", ".service.json"):
+		return true // the copy of the database is a file of its own, and these belong to the old one
+	case strings.HasSuffix(name, ".env"):
+		// the new file has more settings, and other paths
+		now, err := os.ReadFile(filepath.Join(m.To, name)) // #nosec G304 G703 -- only looked at
+		was, werr := os.ReadFile(p)                        // #nosec G304 G703 -- only looked at
+		if err != nil || werr != nil {
+			return false
+		}
+		have := parseEnvFile(string(now))
+		for k, v := range parseEnvFile(string(was)) {
+			if v != "" && have[k] == "" {
+				return false
+			}
+		}
+		return true
+	}
+	if sameFileContent(p, filepath.Join(m.To, name)) {
+		return true
+	}
+	keys, _ := os.ReadDir(filepath.Join(m.To, "keys")) // #nosec G703 -- only looked at
+	return slices.ContainsFunc(keys, func(e fs.DirEntry) bool { return sameFileContent(p, filepath.Join(m.To, "keys", e.Name())) })
+}
+
+// allInFolder reports whether every file below the folder a is also below b.
+func allInFolder(a, b string) bool {
+	return filepath.WalkDir(a, func(p string, e fs.DirEntry, err error) error {
+		if err != nil || !e.Type().IsRegular() {
+			return err
+		}
+		rel, err := filepath.Rel(a, p)
+		if err != nil {
+			return err
+		}
+		_, err = os.Lstat(filepath.Join(b, rel)) // #nosec G703 -- only looked at
+		return err
+	}) == nil
 }
 
 func deleteOldData(m *movedData) error {

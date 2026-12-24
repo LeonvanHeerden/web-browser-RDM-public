@@ -41,27 +41,13 @@ const (
 	mcpConnIdle        = 24 * time.Hour
 	mcpMaxConnsPerUser = 20
 	mcpMaxBody         = 4 << 20
-	// Tool work shares SSH, database and process resources with the WRM UI. Keep a
-	// client that parallelizes calls from starting unbounded work across MCP sessions.
-	mcpMaxConcurrentCalls = 8
 )
-
-var mcpToolSlots = make(chan struct{}, mcpMaxConcurrentCalls)
-
-func mcpStartToolCall(w http.ResponseWriter, id json.RawMessage) bool {
-	select {
-	case mcpToolSlots <- struct{}{}:
-		return true
-	default:
-		writeRPC(w, http.StatusOK, rpcResult(id, toolText("WRM is busy with other MCP tool calls. Retry after an active call finishes; do not start more parallel calls.", true)))
-		return false
-	}
-}
 
 type mcpElicit struct {
 	sessionID  int64
 	approvalID string
 	selection  chan json.RawMessage
+	wrmOnly    bool // the question could not show the whole change
 }
 
 // mcpConn is one MCP session (Mcp-Session-Id).
@@ -565,8 +551,9 @@ func mcpOnResponse(c *mcpConn, g *mcpGrant, m rpcMsg) {
 	}
 	switch {
 	case res.Action == "accept" && res.Content.Decision == "approve":
-		if s.approvalNeedsHuman(e.approvalID) {
-			// Destructive and addon/host changes may only be approved in WRM itself. Treat
+		if e.wrmOnly || s.approvalNeedsHuman(e.approvalID, nil, nil) {
+			// Destructive and addon/host changes, and a change that the app could not show
+			// completely, may only be approved in WRM itself. Treat
 			// the app's answer like a closed question: the request stays open in WRM for
 			// the user to decide there with step-up, and the AI is not left waiting.
 			s.resolveVia(e.approvalID, g.UserID, false, nil, nil, "", aiViaMCPDeclined)
@@ -715,10 +702,11 @@ func mcpToolsCall(w http.ResponseWriter, r *http.Request, c *mcpConn, g *mcpGran
 		writeRPC(w, 200, rpcResult(m.ID, mcpHelp(p.Arguments)))
 		return
 	case "open_session":
-		if !mcpStartToolCall(w, m.ID) {
+		slot := mcpStartToolCall(w, m.ID, g.UserID)
+		if slot == nil {
 			return
 		}
-		defer func() { <-mcpToolSlots }()
+		defer slot.release()
 		writeRPC(w, 200, rpcResult(m.ID, mcpOpenSession(r, c, g, p.Arguments)))
 		return
 	case "wait_for_approval":
@@ -773,11 +761,12 @@ func mcpToolsCall(w http.ResponseWriter, r *http.Request, c *mcpConn, g *mcpGran
 		writeRPC(w, 200, rpcResult(m.ID, toolText(why, true)))
 		return
 	}
-	if !mcpStartToolCall(w, m.ID) {
+	slot := mcpStartToolCall(w, m.ID, g.UserID)
+	if slot == nil {
 		return
 	}
-	defer func() { <-mcpToolSlots }()
-	ctx, cancel := context.WithCancel(r.Context())
+	defer slot.release()
+	ctx, cancel := context.WithCancel(withMCPSlot(r.Context(), slot))
 	defer cancel()
 	if p.Name == "transfer_file" {
 		if v, ok := p.Arguments["from_session_id"]; ok {
@@ -883,7 +872,7 @@ func mcpToolsCall(w http.ResponseWriter, r *http.Request, c *mcpConn, g *mcpGran
 				if canElicit && mcpElicitFor(s.UserID) {
 					eid := "wrm-approval-" + randomToken(8)
 					c.mu.Lock()
-					c.elicits[eid] = mcpElicit{sessionID: s.ID, approvalID: a.ID}
+					c.elicits[eid] = mcpElicit{sessionID: s.ID, approvalID: a.ID, wrmOnly: a.cutInApp()}
 					c.mu.Unlock()
 					asked[a.ID] = eid
 					send(map[string]interface{}{"jsonrpc": "2.0", "id": eid, "method": "elicitation/create", "params": map[string]interface{}{
@@ -923,6 +912,15 @@ func mcpLastSeq(s *aiSession) int64 {
 	return s.seq
 }
 
+// mcpMaxDiffInApp is how much of a change WRM's question in the AI app shows.
+const mcpMaxDiffInApp = 6000
+
+// cutInApp reports whether the question in the AI app cannot show the whole change. Such a
+// change is approved only in WRM.
+func (a *aiApproval) cutInApp() bool {
+	return a.Command == "" && a.Transfer == "" && len(a.Diff) > mcpMaxDiffInApp
+}
+
 func mcpApprovalMessage(s *aiSession, a *aiApproval) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "WRM asks for your approval on %s (%s).\n\n", s.ConnName, hostOnly(s.Host))
@@ -932,7 +930,17 @@ func mcpApprovalMessage(s *aiSession, a *aiApproval) string {
 	case a.Command != "":
 		b.WriteString("Command:\n" + a.Command + "\n")
 	default:
-		b.WriteString("Edit " + a.Path + ":\n" + truncateStr(a.Diff, 6000) + "\n")
+		diff := a.Diff
+		if a.cutInApp() {
+			diff = truncateStr(a.Diff, mcpMaxDiffInApp)
+			if i := strings.LastIndexByte(diff, '\n'); i > 0 {
+				diff = diff[:i]
+			}
+		}
+		b.WriteString("Edit " + a.Path + ":\n" + diff + "\n")
+		if shown, all := strings.Count(diff, "\n")+1, strings.Count(strings.TrimRight(a.Diff, "\n"), "\n")+1; a.cutInApp() {
+			fmt.Fprintf(&b, "\n[NOT COMPLETE: these are the first %d of %d lines of the change. You can deny it here, but approve it only in WRM, where you see all of it.]\n", shown, all)
+		}
 	}
 	if a.Why != "" {
 		b.WriteString("\nWhy WRM asks: " + a.Why + "\n")

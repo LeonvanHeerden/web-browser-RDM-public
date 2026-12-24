@@ -11,12 +11,13 @@ const source = fs.readFileSync(path.join(dir, 'admin_diag.js'), 'utf8');
 const html = fs.readFileSync(path.join(dir, 'index.html'), 'utf8');
 
 function fixture() {
-  const body = {innerHTML: ''};
+  const body = {innerHTML: '', isConnected: true};
   const ctx = {
     LANGS: {en: {}, hr: {}},
     currentLang: 'en',
     document: {getElementById: id => (id === 'admin-body' ? body : null), head: {appendChild() {}}},
     fmtTime: v => String(v), fmtDuration: s => s + ' s', fmtBytes: n => n + ' B',
+    adminBody: tab => (tab === 'diagnostics' ? body : null),
     copyText: v => { ctx.copied = v; }, showToast() {},
     fetch: async () => ({ok: true, json: async () => ({})}),
   };

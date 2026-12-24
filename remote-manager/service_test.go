@@ -370,6 +370,7 @@ func TestServiceInstallMigratesDatabaseKeyAndEnv(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	endMove(s)
 	if s.DataDir != newDir || s.DBPath != filepath.Join(newDir, "remote_manager.db") || s.SourceDBPath != oldDB {
 		t.Fatalf("spec: %+v", s)
 	}

@@ -86,6 +86,9 @@ func programFilesServiceExe(exe string) (string, error) {
 	return dst, nil
 }
 
+// findInstalledEnvFile: a service must be removed before it is installed again.
+func findInstalledEnvFile(serviceOptions) string { return "" }
+
 func installService(o serviceOptions) error {
 	if !isElevated() {
 		return adminHint("-install-service")
@@ -103,6 +106,7 @@ func installService(o serviceOptions) error {
 	if err != nil {
 		return err
 	}
+	s.WorkDir = s.DataDir // not a folder in which others can put files
 	oldExe := s.Exe
 	if s.Exe, err = programFilesServiceExe(s.Exe); err != nil {
 		return err
@@ -117,9 +121,6 @@ func installService(o serviceOptions) error {
 			undo()
 		}
 	}()
-	if !sameCleanPath(filepath.Dir(s.SourceDBPath), s.DataDir) {
-		s.WorkDir = s.DataDir // not a folder in which others can put files
-	}
 	ws, err := m.CreateService(o.Name, s.Exe, mgr.Config{
 		DisplayName: serviceDisplayName, Description: serviceDescription,
 		StartType: mgr.StartAutomatic, DelayedAutoStart: true,
@@ -151,6 +152,7 @@ func installService(o serviceOptions) error {
 		return fmt.Errorf("start: %v", err)
 	}
 	started = true
+	endMove(s)
 	fmt.Printf("Installed and started the Windows service %q.\n%s  Settings: %s\nStatus: %s -service-status   Remove: %s -uninstall-service\n",
 		o.Name, indent(windowsServiceConfig(s)), s.EnvFile, filepath.Base(s.Exe), filepath.Base(s.Exe))
 	fmt.Print(serviceCommandsText(s, runtime.GOOS))
@@ -179,6 +181,9 @@ func installElevated(o serviceOptions) error {
 	defer os.Remove(envFile)
 	params := windowsCommandLine("x", []string{"-install-service", "-no-service-prompt", "-service-name", o.Name, "-env-file", envFile, "-workdir", s.WorkDir, "-data-dir", s.DataDir})
 	params = strings.TrimPrefix(params, "x ")
+	if o.NewSettings {
+		params += " -service-new-settings"
+	}
 	fmt.Println("Windows asks for administrator rights to install the service…")
 	code, err := runElevated(s.Exe, params, s.WorkDir)
 	if err != nil {

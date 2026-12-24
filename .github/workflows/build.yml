@@ -626,7 +626,7 @@ jobs:
         run: |
           set -euo pipefail
           builtin=0
-          if awk '/^var builtinReleaseKeys = /,/^}/' remote-manager/releasesign.go | grep -q 'wrm-ed25519:'; then
+          if awk '/^var builtinReleaseKeys = /,/^}/' remote-manager/releasesign.go | grep 'wrm-ed25519:' > /dev/null; then
             builtin=1
           fi
           if [ -z "${WRM_RELEASE_SIGNING_KEY:-}" ]; then

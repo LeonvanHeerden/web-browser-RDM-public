@@ -72,7 +72,7 @@ func platformMove() (int, error) {
 	if p.Mode == "program" {
 		// Windows asks for administrator rights; the installer copies everything and starts the
 		// service on the same port.
-		if err := installElevated(serviceOptions{Name: currentServiceName}); err != nil {
+		if err := installElevated(serviceOptions{Name: currentServiceName, NewSettings: true}); err != nil {
 			return 0, err
 		}
 		fmt.Println("WRM now runs as a service; this window can be closed.")
@@ -84,7 +84,7 @@ func platformMove() (int, error) {
 // moveService gives the running service its new program and data. It changes the service only
 // after the new program has read the new data; Windows then starts it again.
 func moveService(p *movePlan) error {
-	s, err := collectServiceSpec(serviceOptions{Name: currentServiceName, DataDir: p.DataTo})
+	s, err := collectServiceSpec(serviceOptions{Name: currentServiceName, DataDir: p.DataTo, NewSettings: true})
 	if err != nil {
 		return err
 	}
@@ -111,6 +111,7 @@ func moveService(p *movePlan) error {
 		undo()
 		return err
 	}
+	endMove(s)
 	copyFirewallRules(p.ExeFrom, exe)
 	log.Printf("WRM now runs from %s with its data in %s", exe, p.DataTo)
 	return nil

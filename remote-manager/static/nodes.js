@@ -100,7 +100,9 @@
     if (!shown()) return;
     const res = await fetch('/api/admin/nodes').catch(() => null);
     if (!shown()) return;
-    if (res && res.ok) render(await res.json());
+    const view = res && res.ok ? await res.json().catch(() => null) : null;
+    if (!shown()) return;
+    if (view) render(view);
     else poll = setTimeout(refresh, 10000); // the node that served the page may be the one that is gone
   }
 
@@ -111,15 +113,16 @@
     const res = await fetch('/api/admin/nodes/' + encodeURIComponent(b.dataset.remove), {method: 'DELETE'});
     if (!res.ok) { showToast(await apiError(res), 'error', 6000); if (shown()) refresh(); return; }
     showToast(t('nd_removed'), 'success');
-    if (shown()) render(await res.json());
+    const view = await res.json();
+    if (shown()) render(view);
   }
 
   async function adminNodes() {
-    const body = document.getElementById('admin-body');
     const res = await fetch('/api/admin/nodes');
+    const view = res.ok ? await res.json() : null, why = res.ok ? '' : await apiError(res);
     if (!shown()) return;
-    if (!res.ok) { body.innerHTML = `<div class="fm-error">${esc(await apiError(res))}</div>`; return; }
-    render(await res.json());
+    if (view) render(view);
+    else document.getElementById('admin-body').innerHTML = `<div class="fm-error">${esc(why)}</div>`;
   }
 
   // ── what the overview shows of the nodes ──

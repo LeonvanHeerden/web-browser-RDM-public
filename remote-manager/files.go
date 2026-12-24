@@ -714,10 +714,15 @@ func uploadRemoteFileHandler(w http.ResponseWriter, r *http.Request) {
 			if targetDir != baseDir {
 				ftpMkdirAll(fc, targetDir)
 			}
-			if !overwrite {
-				if _, err := fc.FileSize(fullPath); err == nil {
-					return errConflict
-				}
+			exists, err := ftpFileThere(fc, fullPath)
+			if ftpRefused(err) != nil {
+				exists, err = true, nil // a server that does not tell: ask before replacing anything
+			}
+			if err != nil {
+				return fmt.Errorf("WRM could not look whether %s already exists: %w", fileName, err)
+			}
+			if exists && !overwrite {
+				return errConflict
 			}
 			if edit {
 				if resp, err := fc.Retr(fullPath); err == nil {
@@ -729,12 +734,7 @@ func uploadRemoteFileHandler(w http.ResponseWriter, r *http.Request) {
 					}
 				}
 			}
-			err := fc.Stor(fullPath, cr)
-			if errors.Is(err, errTooLarge) || cr.tooBig {
-				fc.Delete(fullPath)
-				return errTooLarge
-			}
-			return err
+			return storeFTPFile(c, fc, fullPath, cr, exists)
 		})
 		res.Size = cr.n
 		switch {
@@ -1055,7 +1055,7 @@ func renameRemoteHandler(w http.ResponseWriter, r *http.Request) {
 		}
 		return nil
 	}, func(fc *ftp.ServerConn) error {
-		return fc.Rename(oldPath, newPath)
+		return renameFTPFile(fc, oldPath, newPath)
 	})
 	if err != nil {
 		jsonError(w, err.Error(), 500)

@@ -227,7 +227,7 @@ func splitUTF8(b []byte) ([]byte, []byte) {
 }
 
 var (
-	ansiRe     = regexp.MustCompile(`\x1b(\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(\x07|\x1b\\)|[@-Z\\-_])`)
+	ansiRe     = regexp.MustCompile(`\x1b(\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(\x07|\x1b\\)|[()*+][0-9A-Za-z]|[@-Z\\-_])`)
 	passwordRe = regexp.MustCompile(`(?i)(password|passphrase|pass phrase|passcode|\bpin\b|token|otp|one-time|verification code|secret)[^\n]*[:?]\s*$`)
 )
 

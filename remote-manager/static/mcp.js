@@ -85,7 +85,7 @@ Object.assign(LANGS.en, {
   mcp_ind_title: 'Connected AI apps', mcp_on: 'on {servers}',
   // approvals
   mcp_ap_title: '{client} asks to act on {server}', mcp_ap_cmd: 'Command', mcp_ap_edit_file: 'Edit {path}', mcp_ap_why: 'Why WRM asks', mcp_ap_reason: 'Reason given by the AI',
-  mcp_ap_approve: 'Approve', mcp_ap_deny: 'Deny', mcp_ap_edit: 'Edit', mcp_ap_approve_edited: 'Approve edited', mcp_ap_expires: 'expires in {s} s', mcp_ap_note: 'Note for the AI (optional)',
+  mcp_ap_approve: 'Approve', mcp_ap_deny: 'Deny', mcp_ap_edit: 'Edit', mcp_ap_approve_edited: 'Approve edited', mcp_ap_edit_lost: 'The AI stopped waiting, so your change of the command cannot run. Approve it unchanged, or deny it and ask the AI for the change.', mcp_ap_expires: 'expires in {s} s', mcp_ap_note: 'Note for the AI (optional)',
   mcp_ap_transfer: 'File transfer',
   // consent
   mcp_cs_title: 'Connect an AI app to WRM', mcp_cs_asks: '{client} wants to work on your servers through WRM.',
@@ -205,7 +205,7 @@ Object.assign(LANGS.hr, {
   mcp_notify_help: 'WRM može prikazati sistemsku obavijest dok odobrenje čeka i otvoriti karticu odobrenja na klik. Preglednik i OS određuju vidljivost i trajanje; Fokus ili Ne ometaj mogu je sakriti.',
   mcp_ind_title: 'Povezane AI aplikacije', mcp_on: 'na {servers}',
   mcp_ap_title: '{client} traži radnju na {server}', mcp_ap_cmd: 'Naredba', mcp_ap_edit_file: 'Uređivanje {path}', mcp_ap_why: 'Zašto WRM pita', mcp_ap_reason: 'Razlog koji je naveo AI',
-  mcp_ap_approve: 'Odobri', mcp_ap_deny: 'Odbij', mcp_ap_edit: 'Uredi', mcp_ap_approve_edited: 'Odobri uređeno', mcp_ap_expires: 'istječe za {s} s', mcp_ap_note: 'Napomena za AI (neobavezno)',
+  mcp_ap_approve: 'Odobri', mcp_ap_deny: 'Odbij', mcp_ap_edit: 'Uredi', mcp_ap_approve_edited: 'Odobri uređeno', mcp_ap_edit_lost: 'AI je prestao čekati pa se vaša izmjena naredbe ne može izvršiti. Odobrite je bez izmjene ili je odbijte i zatražite izmjenu od AI-a.', mcp_ap_expires: 'istječe za {s} s', mcp_ap_note: 'Napomena za AI (neobavezno)',
   mcp_ap_transfer: 'Prijenos datoteke',
   mcp_cs_title: 'Povezivanje AI aplikacije s WRM-om', mcp_cs_asks: '{client} želi raditi na vašim poslužiteljima preko WRM-a.',
   mcp_cs_redirect: 'Nakon odgovora vraćate se na {host}. Odobrite samo ako ste upravo pokrenuli ovu vezu u toj aplikaciji.',
@@ -328,6 +328,7 @@ Object.assign(LANGS.hr, {
 .mcpw-nav { display: flex; gap: 8px; justify-content: flex-end; margin-top: 12px; }
 #mcpw-auto-form .mcp-form > .field, #mcpw-auto-form .mcp-form > .mcp-row, #mcpw-auto-form .mcp-form > .sub {display:none;}
 .mcpw-adv { margin-top: 12px; } .mcpw-adv > summary { cursor: pointer; font-size: 12px; color: var(--text2); }
+body:has(#air-inbox.open) #mcp-cards { display: none; } /* the inbox shows the same requests */
 #mcp-cards { position: fixed; right: 16px; bottom: 16px; z-index: 9700; display: flex; flex-direction: column; gap: 10px; max-width: min(460px, calc(calc(100vw / var(--uiz, 1)) - 32px)); max-height: calc(calc(100vh / var(--uiz, 1)) - 32px); overflow: auto; }
 .mcp-card { background: var(--bg2); border: 1px solid var(--yellow); border-radius: 10px; padding: 12px 14px; box-shadow: 0 10px 30px rgba(0,0,0,.45); font-size: 12px; color: var(--text2); }
 .mcp-card h4 { margin: 0 0 8px; font-size: 13px; color: var(--text); } .mcp-card pre { background: var(--bg); border: 1px solid var(--border2); border-radius: 6px; padding: 7px 9px; font: 11px var(--font-mono); white-space: pre-wrap; word-break: break-all; max-height: 200px; overflow: auto; margin: 4px 0 8px; }
@@ -1063,9 +1064,18 @@ Object.assign(LANGS.hr, {
     for (const id of Object.keys(shown)) if (!ids.has(id)) { const el = $('mcp-card-' + id); if (el) el.remove(); delete shown[id]; if (window.wrmAiAlertDone) wrmAiAlertDone('approval-' + id); }
     for (const p of pending) {
       const a = p.approval;
-      // a request that became "kept for later" is shown again: other text, no editing
-      if (shown[a.id] && !!shown[a.id].approval.later === !!a.later) continue;
-      if (shown[a.id]) { const old = $('mcp-card-' + a.id); if (old) old.remove(); }
+      // A request that became "kept for later" is shown again with another text. What the user
+      // was typing stays. When an approval only lets the AI repeat its own call, there is
+      // nothing to edit any more.
+      const same = (x, y) => !!x.approval.later === !!y.approval.later && !!x.approval.run_now === !!y.approval.run_now && !!x.session_ended === !!y.session_ended;
+      if (shown[a.id] && same(shown[a.id], p)) continue;
+      let draft = null, note = '';
+      if (shown[a.id]) {
+        draft = ($('mcp-edv-' + a.id) || {}).value;
+        note = ($('mcp-note-' + a.id) || {}).value || '';
+        const old = $('mcp-card-' + a.id); if (old) old.remove();
+      }
+      const canEdit = !!a.editable && (!a.later || !!a.run_now && !p.session_ended);
       shown[a.id] = p;
       const el = document.createElement('div');
       el.className = 'mcp-card'; el.id = 'mcp-card-' + a.id;
@@ -1078,9 +1088,12 @@ Object.assign(LANGS.hr, {
         <input type="text" id="mcp-note-${a.id}" maxlength="500" placeholder="${esc(t('mcp_ap_note'))}" style="margin-top:6px;">
         <div class="acts"><button class="btn-sm" onclick="wrmMCP.decide(${p.session}, ${jsq(a.id)}, true)">✔ ${esc(t('mcp_ap_approve'))}</button>
           <button class="btn-danger btn-sm" onclick="wrmMCP.decide(${p.session}, ${jsq(a.id)}, false)">✕ ${esc(t('mcp_ap_deny'))}</button>
-          ${a.transfer || a.later ? '' : `<button class="btn-sec btn-sm" onclick="wrmMCP.edit(${jsq(a.id)})">✎ ${esc(t('mcp_ap_edit'))}</button>`}
+          ${!canEdit ? '' : `<button class="btn-sec btn-sm" onclick="wrmMCP.edit(${jsq(a.id)})">✎ ${esc(t('mcp_ap_edit'))}</button>`}
           <span class="sub" style="margin-left:auto;align-self:center;" data-exp="${esc(a.expires)}"></span></div>`;
       box.appendChild(el);
+      if (note) $('mcp-note-' + a.id).value = note;
+      if (draft != null && canEdit) { edit(a.id); $('mcp-edv-' + a.id).value = draft; }
+      else if (draft != null) showToast(t('mcp_ap_edit_lost'), 'warning');
     }
     if (!cardTimer && Object.keys(shown).length) cardTimer = setInterval(tickCards, 1000);
     tickCards();
@@ -1103,7 +1116,8 @@ Object.assign(LANGS.hr, {
     if (!p) return;
     const a = p.approval, box = $('mcp-edit-' + aid);
     if (box.innerHTML) return;
-    box.innerHTML = a.command ? `<input type="text" id="mcp-edv-${aid}" value="${esc(a.command)}">` : `<textarea id="mcp-edv-${aid}">${esc(a.content || '')}</textarea>`;
+    // a textarea also for a command: an input would join the lines of a script. HTML drops the first line end.
+    box.innerHTML = `<textarea id="mcp-edv-${aid}" spellcheck="false" rows="${a.command ? Math.min(8, a.command.split('\n').length + 1) : 8}">\n${esc(a.command || a.content || '')}</textarea>`;
     const acts = box.parentElement.querySelector('.acts button');
     acts.textContent = '✔ ' + t('mcp_ap_approve_edited');
   }
@@ -1114,6 +1128,7 @@ Object.assign(LANGS.hr, {
     if (approve && ed && p) { if (p.approval.command) body.command = ed.value; else body.content = ed.value; }
     // a request already decided elsewhere (the AI app, another tab) is reported as such, not as an error
     const r = await wrmAISessions.decide(`/api/ai/sessions/${sid}/approvals/${aid}`, body);
+    if (!r.ok && !r.decided) return; // refused: the request is still open, with what was typed
     const el = $('mcp-card-' + aid); if (el) el.remove();
     delete shown[aid];
     if (r.decided) {
@@ -1163,7 +1178,8 @@ Object.assign(LANGS.hr, {
   const MCP_POLICY_KEYS = ['ai_mcp_enabled', 'ai_mcp', 'ai_mcp_modes', 'ai_mcp_scopes', 'ai_full_access', 'ai_full_access_mode', 'ai_full_access_blocked', 'ai_mcp_token_hours', 'ai_mcp_max_token_hours', 'ai_mcp_oauth',
     'ai_mcp_elicitation', 'ai_mcp_later_approval', 'ai_mcp_redirect_uris', 'ai_mcp_allowed_origins', 'ai_mcp_public_url', 'ai_mcp_transfer_max_mb', 'ai_mcp_max_connections'];
   async function adminMCP() {
-    const body = $('admin-body');
+    const body = adminBody('mcp');
+    if (!body) return;
     let grants, clients, settings, c;
     try {
       [grants, clients, settings, c] = await Promise.all([api('GET', '/api/admin/mcp/grants'), api('GET', '/api/admin/mcp/clients'), api('GET', '/api/admin/settings'), api('GET', '/api/mcp/config')]);

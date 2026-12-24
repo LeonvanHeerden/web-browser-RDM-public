@@ -1808,6 +1808,7 @@ details.help summary { cursor: pointer; color: var(--accent); font-weight: 600; 
 #top-bar.tb5 #sess-bar-name { max-width: 70px; }
 #top-bar.tb5, #top-bar.tb5 #auth-info { gap: 4px; }
 #top-bar.tb6 #admin-badge, #top-bar.tb6 #sess-bar-name { display: none !important; }
+#top-bar.tb7 .app-ver .ver-txt { display: none; }
 #tb-canvas-grp.tb-empty { display: none; }
 /* Without its "SESSION:" label an empty session reads like a missing version: hide it then */
 #top-bar.tb1 #sess-bar-name.empty { display: none; }
@@ -11175,6 +11176,12 @@ function openAdminPanel() {
   refreshTabScrollers();
 }
 
+// adminBody gives the page of an admin tab, or null when another tab is open: a list that is read
+// again after a change must not appear in the tab the administrator went to meanwhile.
+function adminBody(tab) {
+  return adminTab === tab ? document.getElementById('admin-body') : null;
+}
+
 function showAdminTab(tab) {
   if (!adminTabAllowed(tab)) tab = 'audit';
   if (window.wrmSimpleMode && !wrmSimpleMode.allowsAdminTab(tab)) {
@@ -11183,16 +11190,25 @@ function showAdminTab(tab) {
   }
   adminTab = tab;
   document.querySelectorAll('#admin-tabs .tab-btn').forEach(b => b.classList.toggle('active', b.dataset.tab === tab));
-  const body = document.getElementById('admin-body');
+  // A page of its own for every opened tab: an answer that comes late writes into the page that
+  // asked for it, which nobody sees any more, and not over the one opened since.
+  const old = document.getElementById('admin-body'), body = old.cloneNode(false);
+  old.replaceWith(body);
   setTabIntro('admin-intro', 'adin_' + (document.querySelector(`#admin-tabs [data-tab="${tab}"]`) ? tab : 'overview'));
   body.innerHTML = `<div class="fm-loading">${esc(t('loading'))}</div>`;
-  ({overview: adminOverview, security: adminSecurity, access: adminAccess, backups: () => adminBackups(), filestorage: () => adminFileStorage(), nodes: () => adminNodes(), users: adminUsers, teams: adminTeams, sso: adminSSO, shares: adminShares, policies: () => adminPolicies('policies'),
+  const open = {overview: adminOverview, security: adminSecurity, access: adminAccess, backups: () => adminBackups(), filestorage: () => adminFileStorage(), nodes: () => adminNodes(), users: adminUsers, teams: adminTeams, sso: adminSSO, shares: adminShares, policies: () => adminPolicies('policies'),
     voice: () => adminPolicies('voice'), hosts: adminHosts, sshca: adminSSHCA, diagnostics: () => adminDiagnostics(), audit: adminAudit, notify: adminNotify, mail: adminMail,
-    sessions: () => { document.getElementById('admin-body').innerHTML = `<div class="hint-box">${esc(t('sessions_help'))}</div><div id="adm-sessions"></div>`; renderTermSessions('adm-sessions', false); },
+    sessions: () => { body.innerHTML = `<div class="hint-box">${esc(t('sessions_help'))}</div><div id="adm-sessions"></div>`; return renderTermSessions('adm-sessions', false); },
     transfers: adminTransfers,
     edits: adminFileEdits,
-    ai: () => loadAI().then(() => wrmAI.adminTab(), () => { document.getElementById('admin-body').innerHTML = `<div class="fm-error">${esc(t('ai_load_failed'))}</div>`; }),
-    mcp: () => loadMCP().then(() => wrmMCP.adminTab(), () => { document.getElementById('admin-body').innerHTML = `<div class="fm-error">${esc(t('mcp_load_failed'))}</div>`; })}[tab] || adminOverview)();
+    ai: () => loadAI().then(() => wrmAI.adminTab(), () => { body.innerHTML = `<div class="fm-error">${esc(t('ai_load_failed'))}</div>`; }),
+    mcp: () => loadMCP().then(() => wrmMCP.adminTab(), () => { body.innerHTML = `<div class="fm-error">${esc(t('mcp_load_failed'))}</div>`; })}[tab] || adminOverview;
+  (async () => open())().catch(e => { // no answer at all: say so instead of "Loading…" for ever
+    console.error(e);
+    const wait = body.querySelector('.fm-loading');
+    if (!wait) showToast(t('network_error_retry'), 'error');
+    else wait.outerHTML = `<div class="fm-error">${esc(t('network_error_retry'))} <button class="btn-sec btn-sm" onclick="showAdminTab(adminTab)">${esc(t('fm_refresh'))}</button></div>`;
+  });
 }
 
 function fmtDuration(sec) {
@@ -11295,7 +11311,8 @@ function wrmDatePlaceholder() { const f = wrmDateFormat(); return f === 'iso' ? 
 })();
 
 async function adminOverview() {
-  const body = document.getElementById('admin-body');
+  const body = adminBody('overview');
+  if (!body) return;
   const res = await fetch('/api/admin/status');
   if (!res.ok) { body.innerHTML = `<div class="fm-error">${esc(await apiError(res))}</div>`; return; }
   const st = await res.json();
@@ -11350,10 +11367,12 @@ async function adminSetupGuacd() {
 }
 
 async function adminUsers() {
-  const body = document.getElementById('admin-body');
+  const body = adminBody('users');
+  if (!body) return;
   const res = await fetch('/api/admin/users');
   if (!res.ok) { body.innerHTML = `<div class="fm-error">${esc(await apiError(res))}</div>`; return; }
   adminUsersCache = await res.json();
+  if (!body.isConnected) return;
   body.innerHTML = `<div class="adm-toolbar"><input type="text" id="adm-user-q" placeholder="🔍 ${esc(t('search'))}" oninput="renderAdminUsers()" class="grow"><button class="btn-sm" onclick="openNewUser()">+ ${esc(t('new_user'))}</button></div><div id="adm-users-table"></div>`;
   renderAdminUsers();
 }
@@ -11498,8 +11517,9 @@ async function submitDeleteUser() {
 // ── Teams (Admin → Teams) ──
 let adminTeamsCache = [], teamDraft = null;
 async function adminTeams() {
+  const body = adminBody('teams');
+  if (!body) return;
   await loadAIPolicyTexts();
-  const body = document.getElementById('admin-body');
   const [tr, ur] = await Promise.all([fetch('/api/admin/teams'), fetch('/api/admin/users')]);
   if (!tr.ok) { body.innerHTML = `<div class="fm-error">${esc(await apiError(tr))}</div>`; return; }
   adminTeamsCache = await tr.json();
@@ -11649,7 +11669,8 @@ const SSO_PRESETS = {
 let ssoAdminCache = null, ssoRulesDraft = [], ssoEditing = null;
 
 async function adminSSO() {
-  const body = document.getElementById('admin-body');
+  const body = adminBody('sso');
+  if (!body) return;
   const [r, sr, tr] = await Promise.all([fetch('/api/admin/oidc'), fetch('/api/admin/settings'), fetch('/api/admin/teams')]);
   if (!r.ok) { body.innerHTML = `<div class="fm-error">${esc(await apiError(r))}</div>`; return; }
   ssoAdminCache = await r.json();
@@ -12192,7 +12213,8 @@ async function submitNewUser() {
 }
 
 async function adminShares() {
-  const body = document.getElementById('admin-body');
+  const body = adminBody('shares');
+  if (!body) return;
   const res = await fetch('/api/admin/shares');
   if (!res.ok) { body.innerHTML = `<div class="fm-error">${esc(await apiError(res))}</div>`; return; }
   const list = await res.json();
@@ -12261,7 +12283,8 @@ let accessPreviewTimer = null;
 let accessChoices = {connections: [], folders: [], owners: [], tags: []};
 
 async function adminAccess() {
-  const body = document.getElementById('admin-body');
+  const body = adminBody('access');
+  if (!body) return;
   body.innerHTML = `<div class="adm-h" id="acr-form-title">${esc(t('adm_access_new'))}</div>
     <div class="policy-group acr-form" id="acr-form">
       <input type="hidden" id="acr-id" value="">
@@ -12305,7 +12328,7 @@ async function adminAccess() {
   try {
     const r = await fetch('/api/admin/access-rules/choices');
     if (r.ok) accessChoices = await r.json(); else showToast(await apiError(r), 'error', 6000);
-  } catch (_) {}
+  } catch (_) { showToast(t('network_error_retry'), 'error'); }
   if (!document.getElementById('acr-form')) return; // another page is open by now
   document.getElementById('acr-tags').innerHTML = (accessChoices.tags || []).map(x => `<option value="${esc(x)}">`).join('');
   accessRuleReset();
@@ -12345,11 +12368,13 @@ function accessFillOwner(want) {
 }
 
 async function accessRulesLoad() {
+  const box = document.getElementById('acr-list');
+  if (!box) return;
   try {
     const r = await fetch('/api/admin/access-rules');
-    if (!r.ok) { document.getElementById('acr-list').innerHTML = `<div class="fm-error">${esc(await apiError(r))}</div>`; return; }
+    if (!r.ok) { box.innerHTML = `<div class="fm-error">${esc(await apiError(r))}</div>`; return; }
     accessRulesCache = await r.json();
-  } catch (_) { accessRulesCache = []; }
+  } catch (_) { box.innerHTML = `<div class="fm-error">${esc(t('network_error_retry'))}</div>`; return; }
   renderAccessRules();
 }
 
@@ -12461,7 +12486,8 @@ async function accessRuleDelete(id) {
 }
 
 async function adminPolicies(which) {
-  const body = document.getElementById('admin-body');
+  const body = adminBody(which);
+  if (!body) return;
   const res = await fetch('/api/admin/settings');
   if (!res.ok) { body.innerHTML = `<div class="fm-error">${esc(await apiError(res))}</div>`; return; }
   adminSettingsCache = await res.json();
@@ -12622,11 +12648,13 @@ function secValueText(key, v) {
 }
 
 async function adminSecurity() {
-  const body = document.getElementById('admin-body');
+  const body = adminBody('security');
+  if (!body) return;
   const [pr, sr] = await Promise.all([fetch('/api/admin/security'), fetch('/api/admin/settings'), loadAIPolicyTexts()]);
   if (!pr.ok) { body.innerHTML = `<div class="fm-error">${esc(await apiError(pr))}</div>`; return; }
   secPosture = await pr.json();
   if (sr.ok) adminSettingsCache = await sr.json();
+  if (!body.isConnected) return;
   secPlan = null;
   renderAdminSecurity();
 }
@@ -12707,7 +12735,9 @@ function renderAdminSecurity() {
   const devTable = devs.length ? `<table class="admin-table"><thead><tr><th>${esc(t('sec_setting'))}</th><th>${esc(t('sec_value'))}</th><th>${esc(t('sec_required'))}</th><th>${esc(t('sec_note'))}</th><th>${esc(t('sec_by'))}</th><th>${esc(t('sec_when'))}</th></tr></thead><tbody>` +
     devs.map(d => `<tr><td>${esc(t('p_' + d.key))}</td><td>${esc(secValueText(d.key, d.value))}</td><td>${esc(secValueText(d.key, d.required))}</td><td>${esc(d.note)}</td><td>${esc(d.username)}</td><td style="white-space:nowrap;">${esc(fmtTime(d.created_at))}</td></tr>`).join('') + '</tbody></table>'
     : `<div class="muted-text">${esc(t('sec_no_deviations'))}</div>`;
-  document.getElementById('admin-body').innerHTML = `
+  const body = adminBody('security');
+  if (!body) return;
+  body.innerHTML = `
     <div id="sec-lockdown"></div>
     <div class="adm-h">🛡 ${esc(t('sec_level'))}</div>
     <div class="sec-levels">${cards}</div>${lock}
@@ -12743,11 +12773,12 @@ async function secLoadExtra() {
 
 let mailAdminCache = null;
 async function adminMail() {
-  const body = document.getElementById('admin-body');
+  const body = adminBody('mail');
+  if (!body) return;
   const res = await fetch('/api/admin/mail');
   if (!res.ok) { body.innerHTML = `<div class="fm-error">${esc(await apiError(res))}</div>`; return; }
   mailAdminCache = await res.json();
-  renderAdminMail();
+  if (body.isConnected) renderAdminMail();
 }
 
 function mailPresetPick(id) {
@@ -12767,7 +12798,9 @@ function renderAdminMail() {
   const pub = m.public_url || location.origin;
   const recent = d.recent || [];
   const field = (id, label, val, extra) => `<div class="field"><label for="${id}">${esc(t(label))}</label><input type="text" id="${id}" value="${esc(val == null ? '' : String(val))}" ${extra || ''}></div>`;
-  document.getElementById('admin-body').innerHTML = `
+  const body = adminBody('mail');
+  if (!body) return;
+  body.innerHTML = `
     <div class="hint-box">${esc(t('mail_intro'))}</div>
     <div class="adm-h">${esc(t('mail_provider'))}</div>
     <div style="display:flex;gap:6px;flex-wrap:wrap;">${(d.presets || []).map(p => `<button type="button" class="btn-sec btn-sm mail-preset ${p.id === m.preset ? 'active' : ''}" data-p="${esc(p.id)}" onclick="mailPresetPick(${jsq(p.id)})">${esc(t('mail_p_' + p.id))}</button>`).join('')}</div>
@@ -13162,7 +13195,8 @@ function secPrint() {
 }
 
 async function adminHosts() {
-  const body = document.getElementById('admin-body');
+  const body = adminBody('hosts');
+  if (!body) return;
   const res = await fetch('/api/admin/known-hosts');
   if (!res.ok) { body.innerHTML = `<div class="fm-error">${esc(await apiError(res))}</div>`; return; }
   const list = await res.json();
@@ -13182,17 +13216,18 @@ async function adminDeleteHost(id) {
 let sshcaCache = null;
 
 async function adminSSHCA() {
-  const body = document.getElementById('admin-body');
+  const body = adminBody('sshca');
+  if (!body) return;
   const [r, sr] = await Promise.all([fetch('/api/admin/ssh-ca'), fetch('/api/admin/settings')]);
   if (!r.ok) { body.innerHTML = `<div class="fm-error">${esc(await apiError(r))}</div>`; return; }
   sshcaCache = await r.json().catch(() => ({}));
   if (sr.ok) adminSettingsCache = await sr.json().catch(() => adminSettingsCache);
-  renderAdminSSHCA();
+  if (body.isConnected) renderAdminSSHCA();
 }
 
 function renderAdminSSHCA() {
   const d = sshcaCache || {keys: [], connections: []};
-  const body = document.getElementById('admin-body');
+  const body = adminBody('sshca');
   if (!body) return;
   const keys = d.keys || [];
   const active = keys.find(k => k.state === 'active');
@@ -13317,7 +13352,8 @@ async function sshcaInstallRun() {
 
 let auditLastId = 0;
 async function adminAudit(more) {
-  const body = document.getElementById('admin-body');
+  const body = adminBody('audit');
+  if (!body) return;
   if (!more) {
     body.innerHTML = `<div class="adm-toolbar">
       <input type="text" id="aud-q" class="grow" placeholder="🔍 ${esc(t('search'))}" onkeydown="if(event.key==='Enter') adminAudit()">
@@ -13380,6 +13416,7 @@ function fmtMs(ms) {
 const TS_STATUS = {active: 'ok', connecting: 'info', closed: '', failed: 'bad', lost: 'warn', killed: 'warn', interrupted: 'warn'};
 const tsLastId = {};
 
+const tsTurn = {}; // the latest request of each list
 async function renderTermSessions(boxId, mine, more) {
   const box = document.getElementById(boxId);
   if (!box) return;
@@ -13399,10 +13436,15 @@ async function renderTermSessions(boxId, mine, more) {
   const qs = new URLSearchParams({q: v('q'), status: v('status'), from: v('from'), to: v('to'), limit: 100});
   if (mine) qs.set('mine', '1');
   if (more && tsLastId[boxId]) qs.set('before_id', tsLastId[boxId]);
-  const res = await fetch('/api/recordings?' + qs);
+  const turn = tsTurn[boxId] = (tsTurn[boxId] || 0) + 1;
+  let list = null, why = t('network_error_retry');
+  try {
+    const res = await fetch('/api/recordings?' + qs);
+    if (res.ok) list = await res.json(); else why = await apiError(res);
+  } catch (e) { console.error(e); }
   const tbl = document.getElementById(boxId + '-table');
-  if (!res.ok) { tbl.innerHTML = `<div class="fm-error">${esc(await apiError(res))}</div>`; return; }
-  const list = await res.json();
+  if (!tbl || turn !== tsTurn[boxId]) return; // another tab or another filter is open by now
+  if (!list) { tbl.innerHTML = `<div class="fm-error">${esc(why)}</div>`; return; }
   const rows = list.map(s => {
     const rec = s.recording;
     const st = `<span class="pill ${TS_STATUS[s.status] || ''}">${esc(t('ts_' + s.status))}</span>${s.exit_code !== null && s.exit_code !== undefined && s.status === 'closed' && s.exit_code !== 0 ? `<div class="sub">exit ${Number(s.exit_code)}</div>` : ''}`;
@@ -13666,7 +13708,8 @@ function replayFsActive() {
 // ── admin: file transfers ──
 let xferLastId = 0;
 async function adminTransfers(more) {
-  const body = document.getElementById('admin-body');
+  const body = adminBody('transfers');
+  if (!body) return;
   const v = id => (document.getElementById(id) || {}).value || '';
   if (!more) {
     body.innerHTML = `<div class="hint-box">${esc(t('transfers_help'))}</div><div class="adm-toolbar">
@@ -13692,6 +13735,7 @@ async function adminTransfers(more) {
     <td style="white-space:nowrap;">${esc(fmtBytes(x.size))}</td><td><span class="sha" title="${esc(x.sha256)}">${esc((x.sha256 || '').slice(0, 12))}…</span></td>
     <td>${x.status === 'ok' ? '<span class="pill ok">OK</span>' : `<span class="pill bad" title="${esc(x.error)}">${esc(t('failed'))}</span>`}</td></tr>`).join('');
   const tbl = document.getElementById('xf-table');
+  if (!tbl) return; // another tab was opened meanwhile
   if (!more) tbl.innerHTML = list.length ? `<table class="admin-table"><thead><tr><th>${esc(t('time'))}</th><th>${esc(t('user'))}</th><th></th><th>${esc(t('source'))}</th><th>${esc(t('destination'))}</th><th>${esc(t('rs_size'))}</th><th>SHA-256</th><th>${esc(t('status'))}</th></tr></thead><tbody id="xf-body">${rows}</tbody></table>` : `<div class="chat-empty">${esc(t('none'))}</div>`;
   else document.getElementById('xf-body').insertAdjacentHTML('beforeend', rows);
   if (list.length) xferLastId = list[list.length - 1].id;
@@ -13712,7 +13756,8 @@ function editsQS(extra) {
   return new URLSearchParams({q: v('fe-q'), source: v('fe-src'), user: v('fe-user'), server: v('fe-server'), session: v('fe-session'), from: v('fe-from'), to: v('fe-to'), ...extra});
 }
 async function adminFileEdits(more) {
-  const body = document.getElementById('admin-body');
+  const body = adminBody('edits');
+  if (!body) return;
   if (more !== true) {
     body.innerHTML = `<div class="hint-box">${esc(t('edits_help'))}</div><div class="adm-toolbar">
       <input type="text" id="fe-q" class="grow" placeholder="🔍 ${esc(t('search'))}" onkeydown="if(event.key==='Enter') adminFileEdits()">
@@ -20942,7 +20987,8 @@ function notifyKindLabel(k) { return (NOTIFY_ICONS[k] || '🔔') + ' ' + t('nk_'
 function notifyEventLabel(e) { return t('ne_' + e.replace(/\./g, '_')); }
 
 async function adminNotify() {
-  const body = document.getElementById('admin-body');
+  const body = adminBody('notify');
+  if (!body) return;
   const [res, sres] = await Promise.all([fetch('/api/admin/notify/channels'), fetch('/api/admin/settings')]);
   if (!res.ok) { body.innerHTML = `<div class="fm-error">${esc(await apiError(res))}</div>`; return; }
   notifyAdminCache = await res.json();
@@ -23098,6 +23144,10 @@ const TB_OVERFLOW = ['btn-panels', 'btn-workboard', 'btn-vault', 'btn-storages',
 // v14.40.1: last resort, after every label is gone (phones): the newer icon buttons move too,
 // so Lock and New window stay on screen.
 const TB_OVERFLOW_LAST = ['btn-palette', 'btn-activity', 'btn-ai-act'];
+// A phone where approvals wait: their buttons come on top of the usual ones, so the version text
+// goes (tb7) and then these.
+const TB_OVERFLOW_PHONE = ['btn-sess-drawer', 'btn-access', 'btn-ai'];
+const TB_MOVABLE = [...TB_OVERFLOW, ...TB_OVERFLOW_LAST, ...TB_OVERFLOW_PHONE];
 let _tbObserver = null, _tbPending = 0;
 function topBarOverflows() {
   const tb = document.getElementById('top-bar'), a = document.getElementById('auth-info');
@@ -23108,8 +23158,8 @@ function fitTopBar() {
   const tb = document.getElementById('top-bar'), more = document.getElementById('btn-more');
   if (!tb || !more || !tb.offsetParent) return;
   if (_tbObserver) _tbObserver.disconnect();
-  for (let i = 1; i <= TB_LEVELS; i++) tb.classList.remove('tb' + i);
-  TB_OVERFLOW.concat(TB_OVERFLOW_LAST).forEach(id => { const b = document.getElementById(id); if (b) b.classList.remove('tb-moved'); });
+  for (let i = 1; i <= TB_LEVELS + 1; i++) tb.classList.remove('tb' + i);
+  TB_MOVABLE.forEach(id => { const b = document.getElementById(id); if (b) b.classList.remove('tb-moved'); });
   const grp0 = document.getElementById('tb-canvas-grp');
   const grpEmpty = () => { if (grp0) grp0.classList.toggle('tb-empty', ![...grp0.children].some(b => getComputedStyle(b).display !== 'none')); };
   grpEmpty();
@@ -23128,7 +23178,8 @@ function fitTopBar() {
   for (let i = 3; i <= TB_LEVELS && topBarOverflows(); i++) tb.classList.add('tb' + i);
   if (topBarOverflows()) {
     more.style.display = '';
-    for (const id of TB_OVERFLOW_LAST) {
+    for (const id of [...TB_OVERFLOW_LAST, ...TB_OVERFLOW_PHONE]) {
+      if (id === TB_OVERFLOW_PHONE[0]) { tb.classList.add('tb7'); if (!topBarOverflows()) break; }
       const b = document.getElementById(id);
       if (!b || getComputedStyle(b).display === 'none') continue;
       b.classList.add('tb-moved');
@@ -23156,7 +23207,7 @@ function tbMenuItem(b, close) {
   it.type = 'button'; it.className = 'tbm-item'; it.setAttribute('role', 'menuitem');
   const ico = b.querySelector('span'), lbl = b.querySelector('.lbl'), badge = b.querySelector('.tun-badge');
   const count = badge && badge.style.display !== 'none' ? badge.textContent.trim() : '';
-  it.innerHTML = `<span class="ico">${esc(ico ? ico.textContent : '')}</span><span>${esc((lbl && lbl.textContent.trim()) || b.title)}</span>${count ? `<span class="tun-badge">${esc(count)}</span>` : ''}`;
+  it.innerHTML = `<span class="ico">${esc(ico ? ico.textContent : lbl ? '' : b.textContent.trim().split(' ')[0])}</span><span>${esc((lbl && lbl.textContent.trim()) || b.title)}</span>${count ? `<span class="tun-badge">${esc(count)}</span>` : ''}`;
   it.onclick = () => { close(); b.click(); };
   return it;
 }

@@ -1234,6 +1234,13 @@ func ldapUnlink(r *http.Request, adminID int, id *ldapIdentity) error {
 	return nil
 }
 
+// localPasswordOnly makes the local password the way to sign in again: a linked account
+// signs in with the directory's password whatever WRM stores.
+func localPasswordOnly(tx *allOrNothing, userID int) {
+	tx.Exec(`UPDATE users SET sso_only=0 WHERE id=?`, userID)
+	tx.Exec(`DELETE FROM ldap_identities WHERE user_id=?`, userID)
+}
+
 func ldapIdentityList(userID int) []map[string]interface{} {
 	q := `SELECT i.id, i.user_id, COALESCE(u.username,''), i.directory_id, COALESCE(d.name,''), i.dn, i.login, i.email, i.display,
 		i.last_login_at, i.last_check_at, i.last_ok_at, i.last_error, i.revoked FROM ldap_identities i
@@ -1470,7 +1477,7 @@ func apiMeLDAPHandler(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		defer g.end()
-		e, key, _, err := ldapVerify(d, in.Username, in.Password, "")
+		e, key, groups, err := ldapVerify(d, in.Username, in.Password, "")
 		if err != nil {
 			if ldapInvalidCredentials(err) || errors.Is(err, errLDAPNoUser) {
 				g.wrong("directory link")
@@ -1492,6 +1499,20 @@ func apiMeLDAPHandler(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		g.right()
+		// From now on the directory decides about this account. What it would refuse or take away
+		// at the next sign-in is said now, while the account can still sign in without it.
+		if len(d.Rules) > 0 {
+			switch m := directoryMap(d.Rules, d.claims(e, groups)); {
+			case !m.Matched:
+				auditLog(r, userID, "ldap.link_refused", d.Name, map[string]string{"dn": e.DN, "reason": "no mapping rule matched"})
+				jsonError(w, "Your account was not linked: this directory account is not in a group that may use WRM, so you could not sign in any more. Ask an administrator to add a rule for one of its groups.", 403)
+				return
+			case u.IsAdmin && m.Role != userRoleAdmin:
+				auditLog(r, userID, "ldap.link_refused", d.Name, map[string]string{"dn": e.DN, "reason": "administrator role would be lost", "directory_role": m.Role})
+				jsonError(w, "Your account was not linked: the rules of this directory give it the role "+m.Role+", so you would stop being an administrator at the next sign-in. Add a rule that gives one of its groups the role admin, or have another administrator change your role first.", 403)
+				return
+			}
+		}
 		if err := inTx(func(tx *allOrNothing) {
 			ldapSaveIdentity(tx, userID, d, key, e)
 			// From now on the account signs in with its directory password.

@@ -62,6 +62,24 @@ func isEmptyDir(dir string) (bool, error) {
 	return len(entries) == 0, err
 }
 
+const openNoWait = 0
+
+// mayCopy: the installer may copy the file into the folder of the service. Everybody can make a
+// folder that leads elsewhere, so only what lies in the old folder itself counts.
+func mayCopy(_ *os.Root, f *os.File, inside bool) error {
+	fi, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	if !fi.Mode().IsRegular() {
+		return errors.New("is not a file")
+	}
+	if !inside {
+		return errOtherAccount
+	}
+	return nil
+}
+
 // secureServiceFile restricts a service data file in the same way.
 func secureServiceFile(path, user string) error {
 	_ = os.Chmod(path, 0o600) // #nosec G703 -- service data file from the service spec
@@ -168,5 +186,13 @@ func dirOwner(string) (uid, gid uint32, ok bool) { return 0, 0, false }
 // access list.
 func matchOwner(path, dir string) {}
 
-// giveToServiceUser: a new file inherits the private access list of the data directory.
-func giveToServiceUser(path, user string) {}
+func (f *serviceFolder) secure(name string) error {
+	return secureServiceFile(filepath.Join(f.Name(), name), f.user)
+}
+
+func (f *serviceFolder) secureDir(name string) error {
+	return secureServiceDir(filepath.Join(f.Name(), name), f.user)
+}
+
+// giveTo: a new file inherits the private access list of the data directory.
+func giveTo(*os.File, string, os.FileMode) error { return nil }
