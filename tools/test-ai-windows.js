@@ -12,8 +12,7 @@ const url = process.env.WRM_URL;
 const shots = process.env.WRM_SHOTS;
 
 test('RDP connection: PowerShell remoting for the AI', {skip: !url && 'WRM_URL not set'}, async () => {
-  const {chromium} = require('playwright');
-  const browser = await chromium.launch();
+  const browser = await require('./browser').launch();
   try {
     for (const vp of [{width: 1440, height: 900}, {width: 390, height: 844}]) {
       const ctx = await browser.newContext({viewport: vp});

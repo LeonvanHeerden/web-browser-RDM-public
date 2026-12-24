@@ -226,7 +226,7 @@
     }));
   }
 
-  function allItems() { return actionItems().concat(windowItems(), connectionItems(), panelItemsPalette(), articleItems()); }
+  function allItems() { return actionItems().concat(windowItems(), connectionItems(), panelItemsPalette(), articleItems); }
 
   function matchScore(it, terms) {
     const hay = (it.title + ' ' + (it.sub || '') + ' ' + (it.keywords || '')).toLowerCase();
@@ -245,7 +245,7 @@
       const byId = new Map(all.map(x => [x.id, x]));
       const rec = recent().map(id => byId.get(id)).filter(Boolean);
       const seen = new Set(rec.map(x => x.id));
-      const pools = actionItems().concat(windowItems(), connectionItems(), panelItemsPalette(), articleItems()).filter(x => !seen.has(x.id));
+      const pools = actionItems().concat(windowItems(), connectionItems(), panelItemsPalette(), articleItems).filter(x => !seen.has(x.id));
       return rec.concat(pools).slice(0, 40);
     }
     return all.map(it => ({ it, s: matchScore(it, terms) })).filter(x => x.s >= 0)

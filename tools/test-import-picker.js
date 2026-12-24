@@ -33,10 +33,9 @@ async function login(page) {
 }
 
 test('import picker previews, imports and skips duplicates', {skip: !url && 'WRM_URL not set'}, async () => {
-  const {chromium} = require('playwright');
   const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'wrm-imp-')), 'demo.rdg');
   fs.writeFileSync(file, RDG);
-  const browser = await chromium.launch();
+  const browser = await require('./browser').launch();
   try {
     const page = await browser.newPage({viewport: {width: 1280, height: 900}});
     await login(page);

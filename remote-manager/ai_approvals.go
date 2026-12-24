@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log"
 	"net/http"
+	"runtime/debug"
 	"strings"
 	"time"
 )
@@ -47,6 +49,12 @@ func (s *aiSession) runLater(a *aiApproval, by string) {
 	s.audit(nil, "ai.later_run", map[string]interface{}{"approval": a.ID, "tool": a.Tool, "by": by})
 	go func() {
 		defer close(lr.done)
+		defer func() {
+			if r := recover(); r != nil {
+				log.Printf("panic in an approved AI request (recovered): %v\n%s", r, debug.Stack())
+				lr.res = aiToolResult{ID: a.call.ID, Name: a.call.Name, IsError: true, Content: "internal error: the approved call stopped unexpectedly; check on the server what it did before you repeat it"}
+			}
+		}()
 		// the mode or the policies may have changed since the request was made: check again
 		if err := s.recheckMode(); err != nil {
 			s.audit(nil, "ai.tool_denied", map[string]interface{}{"tool": a.Tool, "rule": "mode", "reason": err.Error(), "later_run": true})

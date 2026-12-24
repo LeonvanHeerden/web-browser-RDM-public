@@ -1,6 +1,26 @@
-## Web Remote Manager PRO v14.60.0 - monitoring for many servers
+## Web Remote Manager PRO v14.60.1 - fixes from a new review of the whole code
 
-### Added
+### Fixed
+
+- **Git updates and symbolic links:** an installation folder that is a symbolic link was read as empty, so an update replaced its files without a backup. WRM now reads it, and never replaces linked files.
+- **Password rotation:** the new password is stored in the vault before the first server gets it. A crash, a full disk or a broken connection can no longer lose it.
+- **Command palette (Ctrl+K):** it lists its entries again.
+- A key path of `~`, a wrong ignore pattern of Medium or an incomplete command from an assistant can no longer end WRM.
+
+### Security
+
+- **AI in automatic mode with `*`:** the guard against destructive commands also looks behind `if`, `then` and `do`, into quoted scripts, and follows `cd`. Deletes that depend on the current directory, and commands that take the network down, ask you first.
+- *Files it must not change* also covers deleting, moving and changing the rights of a file.
+
+### Upgrade
+
+Use WRM's update action or replace the executable/container with the matching [v14.60.1](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.60.1) download. No database change. Assistants in automatic mode ask a little more often than before; see [UPGRADING](docs/UPGRADING.md).
+
+[Full changelog](CHANGELOG.md)
+
+## Included from v14.60.0 - monitoring for many servers
+
+#### Added
 
 - **Monitoring by folder:** filter by folder and *Monitored only*, with server lists grouped by folder.
 - **Map:** folders, connections and the jump hosts and proxies they go through, at a glance.
@@ -8,12 +28,12 @@
 - **Monitoring in the connection dialog:** turn it on per connection and choose how often, from 30 seconds to once a day. It is off until you turn it on.
 - Shared connections show the owner's icons and a mark when they have tunnels you may use.
 
-### Changed
+#### Changed
 
 - Lists of connections and folders are sorted by the text you see.
 - The folders of a share start closed, and *Tunnels…* on a shared connection shows only its own tunnels.
 
-### Upgrade
+#### Upgrade
 
 Use WRM's update action or replace the executable/container with the matching [v14.60.0](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.60.0) download. No database change. See [UPGRADING](docs/UPGRADING.md).
 

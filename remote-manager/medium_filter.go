@@ -74,10 +74,20 @@ func mdCompileRule(raw string) *mdRule {
 	r.wild2Pref = strings.HasPrefix(p, "**")
 	r.pattern = p
 	if r.wild {
-		r.re = regexp.MustCompile("^" + mdWildRegexp(p) + "$")
+		r.re = compileOrLiteral("^"+mdWildRegexp(p)+"$", p)
 	}
 	mdRuleCache.Store(raw, r)
 	return r
+}
+
+// compileOrLiteral compiles the translation of a pattern. Patterns come from configuration
+// files in a repository, so one that has no translation matches only itself and never ends WRM.
+func compileOrLiteral(expr, pattern string) *regexp.Regexp {
+	re, err := regexp.Compile(expr)
+	if err != nil {
+		re = regexp.MustCompile("^" + regexp.QuoteMeta(strings.ToValidUTF8(pattern, "\uFFFD")) + "$")
+	}
+	return re
 }
 
 // mdWildRegexp translates an rsync wildcard pattern into a regular expression.
@@ -155,13 +165,33 @@ func mdWildClass(rs []rune) (string, int) {
 			i++
 			c = rs[i]
 		}
-		if c == '\\' || c == ']' || c == '[' || c == '^' {
-			sb.WriteRune('\\')
-		}
-		sb.WriteRune(c)
+		mdClassRune(&sb, c)
 		i++
+		if i+1 >= len(rs) || rs[i] != '-' || rs[i+1] == ']' {
+			continue
+		}
+		// a range; one that runs backwards ("z-a") matches nothing besides its first character
+		i++
+		hi := rs[i]
+		if hi == '\\' && i+1 < len(rs) {
+			i++
+			hi = rs[i]
+		}
+		i++
+		if hi >= c {
+			sb.WriteByte('-')
+			mdClassRune(&sb, hi)
+		}
 	}
 	return "", 0
+}
+
+// mdClassRune writes one literal character of a class.
+func mdClassRune(sb *strings.Builder, c rune) {
+	if strings.ContainsRune(`\][^-&~`, c) {
+		sb.WriteRune('\\')
+	}
+	sb.WriteRune(c)
 }
 
 // matches tells whether the rule excludes rel (relative to the transfer root, no leading
@@ -343,10 +373,7 @@ func pyFnmatch(name, pattern string) bool {
 		}
 	}
 	sb.WriteString(`$`)
-	re, err := regexp.Compile(sb.String())
-	if err != nil {
-		re = regexp.MustCompile("^" + regexp.QuoteMeta(pattern) + "$")
-	}
+	re := compileOrLiteral(sb.String(), pattern)
 	pyFnmatchCache.Store(pattern, re)
 	return re.MatchString(name)
 }

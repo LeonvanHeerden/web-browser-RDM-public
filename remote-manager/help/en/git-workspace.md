@@ -20,7 +20,7 @@ open: git
 - **Advanced:** Overview, Services, Installations, Environments, Runs, Activity, .gitignore and Settings. Every tab has a short explanation under its header.
 
 ## Change servers safely
-- **Update / Upgrade… / Rollback…:** runs work one installation after another and stop at the first failure. Old and missing files are ticked; files *changed by hand* are written only if you tick them; protected files never. Backups go to `.deploy-bak/`.
+- **Update / Upgrade… / Rollback…:** runs work one installation after another and stop at the first failure. Old and missing files are ticked; files *changed by hand* are written only if you tick them; protected files never. Files *behind a link* (a symbolic link, or a file in a linked folder) are never replaced: change the file the link leads to, or add the real folder as its own installation. Backups go to `.deploy-bak/`.
 - **Production** (`env:prod`) asks you to type the server name.
 - **Environments:** an ordered list of servers with rules; a deploy is a reviewed plan, a dry run, a server-side lock, history and rollback.
 - **Install… / Transfer…** set a service up on a new server.

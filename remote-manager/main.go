@@ -40,7 +40,7 @@ import (
 var staticFiles embed.FS
 
 // AppVersion can be overridden at build time with -ldflags "-X main.AppVersion=..."
-var AppVersion = "v14.60.0"
+var AppVersion = "v14.60.1"
 
 const sessionCookieName = "wrm_session"
 
@@ -3744,7 +3744,7 @@ func findPrivateForPub(pubPath string) ([]byte, string, error) {
 func expandPath(p string) string {
 	if strings.HasPrefix(p, "~/") || p == "~" {
 		home, _ := os.UserHomeDir()
-		return filepath.Join(home, p[2:])
+		return filepath.Join(home, strings.TrimPrefix(p[1:], "/"))
 	}
 	return filepath.FromSlash(p)
 }

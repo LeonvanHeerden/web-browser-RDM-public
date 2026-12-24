@@ -805,7 +805,7 @@ func mcpToolsCall(w http.ResponseWriter, r *http.Request, c *mcpConn, g *mcpGran
 	since := mcpLastSeq(s)
 	_, wait, _ := s.eventsSince(since)
 	done := make(chan aiToolResult, 1)
-	go func() { done <- s.CallTool(ctx, call) }()
+	go func() { done <- s.callTool(ctx, call) }()
 
 	fl, canStream := w.(http.Flusher)
 	if !canStream || !strings.Contains(r.Header.Get("Accept"), "text/event-stream") {
