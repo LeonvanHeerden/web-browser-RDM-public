@@ -209,8 +209,8 @@ func TestV14592RepeatPolicyRefusesAnEdit(t *testing.T) {
 	}
 }
 
-// The app stops waiting in the moment in which the user approves a change: neither the original
-// call is approved instead, nor is the request open again after "approved".
+// The app stops waiting in the moment in which the user approves a change: what the user approved
+// runs once, and the original call is not approved instead. A refused approval stays open.
 func TestV14592ApprovalWhileTheAppLeaves(t *testing.T) {
 	t.Setenv("WRM_AI_MCP_LATER_APPROVAL", "repeat")
 	e := newMCPEnv(t)
@@ -218,8 +218,10 @@ func TestV14592ApprovalWhileTheAppLeaves(t *testing.T) {
 	c := e.client(tok)
 	c.initialize(false)
 	s := mcpSessionOf(c.open("demo-api"))
-	edited := "echo changed"
+	ran := filepath.Join(t.TempDir(), "ran")
+	approved := 0
 	for i := range 60 {
+		edited := fmt.Sprintf("echo %d >> %s", i, ran)
 		ctx, cancel := context.WithCancel(t.Context())
 		in, _ := json.Marshal(map[string]string{"command": "touch ~/original", "reason": "test"})
 		done := make(chan aiToolResult, 1)
@@ -237,10 +239,22 @@ func TestV14592ApprovalWhileTheAppLeaves(t *testing.T) {
 		if open := s.pending[a.ID] != nil; open == (err == nil) {
 			t.Errorf("answer %v, still open: %v", err, open)
 		}
+		lr := s.laterRuns[a.key]
+		delete(s.laterRuns, a.key)
 		delete(s.approvedLater, a.key)
 		delete(s.pending, a.ID)
 		s.mu.Unlock()
+		if lr != nil {
+			<-lr.done
+		}
+		if err == nil {
+			approved++
+		}
+		if b, _ := os.ReadFile(ran); strings.Count(string(b), "\n") != approved || approved > 0 && err == nil && !strings.HasSuffix(string(b), fmt.Sprintf("%d\n", i)) {
+			t.Fatalf("round %d (answer %v): %d approved, ran: %q", i, err, approved, b)
+		}
 	}
+	t.Logf("%d of 60 approved", approved)
 }
 
 // An app that stops waiting for a running approved command finds its output the next time.
@@ -275,7 +289,7 @@ func TestV14592LaterRunOutputIsNotLost(t *testing.T) {
 }
 
 // The user approves in the moment in which the app stops waiting: the call runs once, or the
-// approval waits for the AI to repeat it, but it does not get lost.
+// approval that comes after the app has left waits for the AI to repeat it. None gets lost.
 func TestV14592ApprovedWhileTheAppLeaves(t *testing.T) {
 	for _, setting := range []string{"run", "repeat"} {
 		t.Run(setting, func(t *testing.T) {
@@ -316,9 +330,15 @@ func TestV14592ApprovedWhileTheAppLeaves(t *testing.T) {
 					open := s.pending[a.ID] != nil
 					delete(s.pending, a.ID)
 					s.mu.Unlock()
-					// a changed command cannot be repeated by the AI, so the request stays open
-					if !edited && (err != nil || !kept) || edited && !open || hostLines(t, e.host, file) != 0 {
-						t.Fatalf("%s: %v, kept %v, open %v", file, err, kept, open)
+					lr, want := s.laterRun(a.key), 0
+					if lr != nil { // approved while WRM still counted the app as waiting
+						<-lr.done
+						want = 1
+					}
+					// Otherwise it was approved later. A changed command cannot be repeated by the
+					// AI, so that request stays open.
+					if n := hostLines(t, e.host, file); n != want || lr == nil && (edited != (err != nil) || edited != open || edited == kept) || lr != nil && (err != nil || open || kept) {
+						t.Fatalf("%s: %v, kept %v, open %v, ran %d of %d", file, err, kept, open, n, want)
 					}
 					continue
 				}

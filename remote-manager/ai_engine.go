@@ -1222,7 +1222,9 @@ func (s *aiSession) CallTool(ctx context.Context, call aiToolCall) aiToolResult 
 			return fail("Denied by WRM after approval: " + again.Reason)
 		}
 		if ctx.Err() != nil && s.ctx.Err() == nil && s.Transport == "mcp" {
-			// the app left after the approval and before the start: nothing can run in its call
+			// The app left in the moment of the approval, or before the start: nothing can run in
+			// its call. The user approved it while the app waited, so it runs whatever the policy
+			// says about approvals that come later.
 			s.runLater(&aiApproval{ID: r.ID, Tool: call.Name, key: key, call: call, pl: pl}, nonEmpty(r.ByName, s.Username), r.Edited)
 			return fail("Not finished yet: the approved call is running in WRM. Call the tool again with the same arguments in a moment to get its output.")
 		}
@@ -1611,14 +1613,6 @@ func (s *aiSession) requestApproval(ctx context.Context, call aiToolCall, pl *ai
 		s.mu.Lock()
 	}
 	delete(s.pending, a.ID)
-	// an approval that comes when the app has just left counts like one a moment later: nothing
-	// can run in a call that has ended
-	late := r
-	if r.Approved && ctx.Err() != nil && s.Transport == "mcp" && !s.ended {
-		r = aiApprovalResult{Outcome: "cancelled"}
-	} else {
-		late.Approved = false
-	}
 	// over MCP nothing answered is lost: a timeout, an app that stops waiting or declines
 	// the question on its own leaves the request in WRM, to be approved later
 	// (an explicit Deny in the app's question is final)
@@ -1659,17 +1653,6 @@ func (s *aiSession) requestApproval(ctx context.Context, call aiToolCall, pl *ai
 	}
 	s.notifyMCP()
 	s.transcript("decision", nonEmpty(r.ByName, "WRM"), r.Outcome+map[bool]string{true: " (edited)", false: ""}[r.Edited], d)
-	if late.Approved {
-		var command, content *string
-		if late.Edited && pl.Write {
-			content = &late.Content
-		} else if late.Edited {
-			command = &late.Command
-		}
-		if err := s.resolveVia(a.ID, late.By, true, command, content, late.Note, late.Via); err != nil {
-			log.Printf("AI: approval %s stays open: %v", a.ID, err) // the page shows it again
-		}
-	}
 	return r
 }
 
