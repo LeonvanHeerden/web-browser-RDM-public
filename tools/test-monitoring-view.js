@@ -15,8 +15,7 @@ const url = process.env.WRM_URL;
 const shots = process.env.WRM_SHOTS; // a directory: keeps a screenshot of each step
 
 test('monitoring by folder, map, panel and connection dialog', {skip: !url && 'WRM_URL not set', timeout: 120000}, async () => {
-  const {chromium} = require('playwright');
-  const browser = await chromium.launch();
+  const browser = await require('./browser').launch();
   const ctx = await browser.newContext({viewport: {width: 1440, height: 900}});
   const page = await ctx.newPage();
   const errors = [], made = {conns: [], folders: [], shares: []};
