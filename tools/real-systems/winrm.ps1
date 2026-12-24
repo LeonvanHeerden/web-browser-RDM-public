@@ -8,6 +8,8 @@ Set-Item WSMan:\localhost\Service\AllowUnencrypted $false
 Set-Item WSMan:\localhost\Service\Auth\Basic $false
 Set-Item WSMan:\localhost\Service\Auth\CbtHardeningLevel Strict
 
+# A runner of GitHub already has a listener for HTTPS.
+Get-ChildItem WSMan:\localhost\Listener | Where-Object { $_.Keys -contains 'Transport=HTTPS' } | Remove-Item -Recurse -Force
 $cert = New-SelfSignedCertificate -DnsName $env:COMPUTERNAME, localhost -CertStoreLocation Cert:\LocalMachine\My
 New-Item -Path WSMan:\localhost\Listener -Transport HTTPS -Address * -CertificateThumbPrint $cert.Thumbprint -Force | Out-Null
 
@@ -22,6 +24,7 @@ Add-LocalGroupMember -SID S-1-5-32-580 -Member wrm-remote
 Restart-Service WinRM
 
 if ($env:GITHUB_ENV) {
+  [Console]::OutputEncoding = [Text.Encoding]::UTF8 # so that the mask fits the password
   "::add-mask::$password"
   [IO.File]::AppendAllText($env:GITHUB_ENV, "WRM_REAL_WINRM=127.0.0.1`nWRM_REAL_WINRM_PASSWORD=$password`n")
 }

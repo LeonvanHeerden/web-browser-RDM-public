@@ -89,14 +89,14 @@ func TestV14632LongRemoteScript(t *testing.T) {
 	}
 	// a script that arrives cut off does not run at all
 	mark := h.home + "/ran"
-	cmd, input := remoteScriptCommand("touch "+shellQuote(mark)+"\n"+script, "")
+	arg, input := fitRemoteScript("touch "+shellQuote(mark)+"\n"+script, "")
 	s, err := cl.NewSession()
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer s.Close()
 	s.Stdin = strings.NewReader(input[:len(input)/2/20*20])
-	if err := s.Run(cmd); err == nil || fileExists(mark) {
+	if err := s.Run("sh -c " + shellQuote(arg)); err == nil || fileExists(mark) {
 		t.Errorf("half a script ran: %v", err)
 	}
 }

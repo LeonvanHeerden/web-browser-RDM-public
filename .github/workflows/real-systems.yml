@@ -49,7 +49,8 @@ jobs:
         run: |
           sudo apt-get update -q
           sudo apt-get install -qy --no-install-recommends slapd ldap-utils samba samba-ad-dc samba-ad-provision openssl
-          sudo systemctl disable --now slapd samba-ad-dc smbd nmbd || true
+          # They hold the ports of the test. "disable --now" leaves slapd running (a SysV service).
+          sudo systemctl stop slapd samba-ad-dc smbd nmbd winbind || true
 
       - name: Tests
         working-directory: remote-manager

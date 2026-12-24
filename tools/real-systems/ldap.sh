@@ -47,13 +47,18 @@ cert() {
     -extfile <(echo "subjectAltName=IP:127.0.0.1,DNS:localhost$san") 2>/dev/null
 }
 
-# wait_for URL: until the server answers over TLS.
+# wait_for URL PIDFILE LOG...: until the server answers over TLS.
 wait_for() {
+  local url=$1 pid
+  pid=$(cat "$2")
+  shift 2
   for _ in $(seq 60); do
-    LDAPTLS_CACERT=ca.pem ldapsearch -x -H "$1" -s base -b "" >/dev/null 2>&1 && return 0
+    LDAPTLS_CACERT=ca.pem ldapsearch -x -H "$url" -s base -b "" >/dev/null 2>&1 && return 0
+    kill -0 "$pid" 2>/dev/null || { log "the server of $url ended"; break; }
     sleep 1
   done
-  log "$1 does not answer; see $dir/*.log"
+  log "$url does not answer:"
+  tail -n 20 "$@" >&2 || true
   return 1
 }
 
@@ -115,7 +120,7 @@ CONF
   echo $! >openldap.pid
   ./slapd -d 0 -f expired.conf -h "ldaps://127.0.0.1:21637" >expired.log 2>&1 &
   echo $! >expired.pid
-  wait_for ldaps://127.0.0.1:21636
+  wait_for ldaps://127.0.0.1:21636 openldap.pid openldap.log
   echo "export WRM_REAL_LDAP=ldaps://ldap.example.com:21636"
 }
 
@@ -138,7 +143,7 @@ start_samba() {
   samba_tool user create svc-wrm "$(cat secret)" -s ad/etc/smb.conf >/dev/null
   samba -F --no-process-group -s "$dir/ad/etc/smb.conf" >samba.out 2>&1 &
   echo $! >samba.pid
-  wait_for ldaps://127.0.0.1:636
+  wait_for ldaps://127.0.0.1:636 samba.pid samba.out samba.log
   echo "export WRM_REAL_AD=ldaps://dc1.ad.example.com:636"
 }
 

@@ -27,6 +27,7 @@ async function provider(person) {
       return json({issuer: me.issuer, authorization_endpoint: me.issuer + '/authorize', token_endpoint: me.issuer + '/token', jwks_uri: me.issuer + '/jwks',
         code_challenge_methods_supported: ['S256'], scopes_supported: ['openid', 'profile', 'email', 'offline_access'], token_endpoint_auth_methods_supported: ['client_secret_post']});
     }
+    if (u.pathname === '/favicon.ico') { res.writeHead(204); return res.end(); } // a Chrome with a window asks for it
     if (u.pathname === '/jwks') return json({keys: [{...publicKey.export({format: 'jwk'}), kid: 'k1', use: 'sig', alg: 'RS256'}]});
     if (u.pathname === '/authorize') { // the page where somebody signs in
       const code = crypto.randomBytes(16).toString('hex'), q = u.searchParams;
@@ -79,7 +80,7 @@ test('signing in through an identity provider', {skip: !url && 'WRM_URL not set'
       // WRM and closes itself, and the page that opened it hears the result.
       const [win] = await Promise.all([admin.waitForEvent('popup'), admin.evaluate(id => { window.outcome = ssoPopup(id, 'test'); }, saved.body.id)]);
       const refused = [];
-      win.on('console', m => { if (m.type() === 'error') refused.push(m.text()); });
+      win.on('console', m => { if (m.type() === 'error') refused.push(m.text() + ' ' + m.location().url); });
       const closed = win.waitForEvent('close', {timeout: 15000});
       await win.click('#go');
       await win.waitForURL('**/api/auth/oidc/callback**');

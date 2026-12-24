@@ -18,11 +18,11 @@ RUN_AS=wrm-real # the account on the RDP, VNC and SSH server
 GUACD=$BASE RDP=$((BASE + 1)) VNC=$((BASE + 2)) SSH=$((BASE + 3)) PG=$((BASE + 4)) REDFISH=$((BASE + 5)) IPMI=$((BASE + 6))
 IMAGE=guacamole/guacd:1.6.0@sha256:8974eaa9ba32f713daf311e7cc8cd7e4cdfba1edea39eed75524e78ef4b08f4f # the one WRM installs
 
-# run NAME COMMAND… starts a server in the background.
+# run NAME COMMAND… starts a server in the background, without the pipe that reads the variables.
 run() {
   local name=$1
   shift
-  setsid nohup "$@" >"$DIR/$name.log" 2>&1 </dev/null &
+  setsid nohup "$@" >"$DIR/$name.log" 2>&1 </dev/null 3>&- &
   echo $! >"$DIR/$name.pid"
 }
 

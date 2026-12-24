@@ -33,7 +33,7 @@ The low findings of the review of v14.59.0, its open suspicions (all eight were 
 - **Audit export:** a syslog server that ends the connection at a long message no longer hides the loss of what follows. The JSON file keeps no half line after a full disk. Sentinel and Elasticsearch get smaller packages when they refuse a large one.
 - **Tunnels** pass on the rest of the data after one side has finished sending. *Running* is shown only while the tunnel listens, and saving tunnels reports what was not stored.
 - **File work** follows a changed jump host or proxy at once.
-- **AI on Windows servers:** *Stop* also ends the command on the server. Commands at the same moment share one SSH login and wait when the server is at its `MaxSessions`.
+- **AI on Windows servers:** *Stop* also ends the command on the server. Commands at the same moment share one SSH login and wait when the server is at its `MaxSessions`. Text files without a byte order mark are read as what they are, UTF-8 or the ANSI code page of the server: letters such as č, ć, š, đ and ž came out as wrong characters.
 - **Lists that could not be loaded** no longer look empty: the access inbox and the steps of an AI session say so and try again.
 - **AI in automatic mode with `*`:** a sensitive file (private keys, `.env`, `/etc/wireguard` …) also asks when `find`, `grep -r`, `rg`, `xargs`, `sh -c` or `$(…)` reads it. Until now only a command that named it directly asked.
 - **AI:** `find … -exec` with a program that only reads (`grep`, `cat`, `ls`, checksums) is no longer refused as destructive in folders such as `/etc`, nor a plain `find … -exec chmod` or `chown` below `/srv`, `/opt`, `/home` and `/var/www`. The rest of the line may then only read.

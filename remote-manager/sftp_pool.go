@@ -1,6 +1,7 @@
 package main
 
 import (
+	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
@@ -59,9 +60,13 @@ func init() {
 	}()
 }
 
+// fingerprintKey makes a fingerprint useless outside this process: nobody can try passwords on it.
+var fingerprintKey = randomToken(32)
+
 func connFingerprint(c Connection) string {
-	h := sha256.Sum256([]byte(c.Host + "\x00" + c.Username + "\x00" + c.AuthMethod + "\x00" + c.Password + "\x00" + c.PrivateKey + "\x00" + c.KeyPath))
-	return hex.EncodeToString(h[:]) + routeFingerprint(c)
+	h := hmac.New(sha256.New, []byte(fingerprintKey))
+	fmt.Fprintf(h, "%q %q %q %q %q %q", c.Host, c.Username, c.AuthMethod, c.Password, c.PrivateKey, c.KeyPath)
+	return hex.EncodeToString(h.Sum(nil)) + routeFingerprint(c)
 }
 
 // routeFingerprint changes with every jump host and proxy between WRM and c, so that file work
@@ -81,7 +86,7 @@ func routeFingerprint(c Connection) string {
 	if err != nil {
 		return " " + randomToken(8) // the new connection says what is wrong with the route
 	}
-	h := sha256.New()
+	h := hmac.New(sha256.New, []byte(fingerprintKey))
 	for _, hop := range append(chain, c) {
 		if hop.ID != c.ID {
 			fmt.Fprintf(h, "%d %q %q %q %q %q %q %q\n", hop.ID, hop.Host, hop.Username, hop.AuthMethod, hop.Password, hop.PrivateKey, hop.KeyPath, hop.Options["bitwarden_item"])

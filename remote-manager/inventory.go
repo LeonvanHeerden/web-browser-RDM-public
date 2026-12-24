@@ -634,7 +634,9 @@ func netboxFetch(ctx context.Context, q netboxQuery) ([]netboxRow, *url.URL, err
 		query := p.Encode()
 		for asked := map[string]bool{}; !asked[query]; {
 			asked[query] = true
-			req, err := http.NewRequestWithContext(ctx, "GET", base.String()+path+"?"+query, nil)
+			u := *base
+			u.Path, u.RawQuery = base.Path+path, query
+			req, err := http.NewRequestWithContext(ctx, "GET", u.String(), nil)
 			if err != nil {
 				return err
 			}

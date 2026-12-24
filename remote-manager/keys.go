@@ -379,20 +379,19 @@ func runRemoteScript(cl *ssh.Client, script, stdin string, timeout time.Duration
 // one argument, and sshd passes the whole command line to the login shell as one.
 const remoteScriptArgMax = 100 << 10
 
-// remoteScriptCommand returns the command line that runs script, and what to send on its stdin.
-// A longer script (a deployment of hundreds of files) goes over stdin, in front of the script's
-// own input. The braces make a script that was cut off a syntax error, so no half of it runs.
-func remoteScriptCommand(script, stdin string) (cmd, input string) {
-	cmd = "sh -c " + shellQuote(script)
-	if len(cmd) <= remoteScriptArgMax {
-		return cmd, stdin
+// fitRemoteScript returns the script to send as an argument, and what to send on its stdin. A
+// longer script (a deployment of hundreds of files) goes over stdin, in front of its own input.
+// The braces make a script that was cut off a syntax error, so no half of it runs.
+func fitRemoteScript(script, stdin string) (arg, input string) {
+	if len(shellQuote(script)) <= remoteScriptArgMax {
+		return script, stdin
 	}
 	script = "{\n" + script + "\n}"
 	read := "cat"
 	if stdin != "" {
 		read = fmt.Sprintf("dd bs=1 count=%d 2>/dev/null", len(script)) // exactly this much, the rest is the input
 	}
-	return "sh -c " + shellQuote(`eval "$(`+read+`)"`), script + stdin
+	return `eval "$(` + read + `)"`, script + stdin
 }
 
 // runRemoteScriptLimit is runRemoteScript with an explicit stdout cap.
@@ -403,11 +402,11 @@ func runRemoteScriptLimit(cl *ssh.Client, script, stdin string, timeout time.Dur
 	}
 	defer s.Close()
 	out, errb := &capBuffer{max: outMax}, &capBuffer{max: 64 << 10}
-	cmd, input := remoteScriptCommand(script, stdin)
-	s.Stdin = strings.NewReader(input)
+	script, stdin = fitRemoteScript(script, stdin)
+	s.Stdin = strings.NewReader(stdin)
 	s.Stdout, s.Stderr = out, errb
 	done := make(chan error, 1)
-	go func() { done <- s.Run(cmd) }()
+	go func() { done <- s.Run("sh -c " + shellQuote(script)) }()
 	select {
 	case err = <-done:
 	case <-time.After(timeout):
