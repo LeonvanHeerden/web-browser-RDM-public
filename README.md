@@ -13,7 +13,11 @@
 
 Manage **SSH terminals, SFTP / FTP / FTPS files and RDP / VNC desktops**, Git service comparison and deployment, jump hosts, proxies, tunnels, BMC and serial consoles, keys and credentials, inventory imports, server-to-server transfers, notifications and collaboration with voice. AI tools can inspect logs and services, diagnose problems, run permitted commands and propose file changes with read-only, approval or limited automatic modes. WRM also provides sharing roles, 2FA, audit logs and session recordings. Run WRM as one self-hosted binary, a Docker container or a Linux AppImage.
 
-**Current version: v14.63.0** · [Download](https://github.com/vedranius/web-browser-RDM-public/releases/latest) · [Release notes](RELEASE_NOTES.md) · [Changelog](CHANGELOG.md) · [Wiki](https://github.com/vedranius/web-browser-RDM-public/wiki) · [Security](SECURITY.md) · [Architecture](ARCHITECTURE.md) · [For organisations](docs/WRM-FOR-ORGANISATIONS.md)
+**Current version: v14.64.0** · [Download](https://github.com/vedranius/web-browser-RDM-public/releases/latest) · [Release notes](RELEASE_NOTES.md) · [Changelog](CHANGELOG.md) · [Wiki](https://github.com/vedranius/web-browser-RDM-public/wiki) · [Security](SECURITY.md) · [Architecture](ARCHITECTURE.md) · [For organisations](docs/WRM-FOR-ORGANISATIONS.md)
+
+## What's new in v14.64.0
+
+**Track the active window (no tracking by default).** In *Settings → General* you can pick how WRM marks the connection of the window you are working in: *No*, *Yes* (a highlight that follows when you switch windows or tabs), *Full* (also opens collapsed folders and scrolls the tree to the entry) or *Recent only* (the highlight marks the copy in the 🕘 Recent section). It works for terminals, file managers, remote desktops and serial consoles. The setting stays in your browser and changes nothing on the server.
 
 ## What's new in v14.63.0
 
@@ -31,9 +35,6 @@ Manage **SSH terminals, SFTP / FTP / FTPS files and RDP / VNC desktops**, Git se
 
 **Fixes from a new review of the whole code.** Git updates read installations that are symbolic links and never replace a linked file. A rotated password is stored in the vault before the first server gets it, so a crash or a broken connection cannot lose it. In automatic mode with `*`, the AI's destructive-command guard also looks behind `if`, `then` and `do`, into quoted scripts, and follows `cd`: `cd /etc && rm -rf nginx` is refused, and deletes that depend on the current directory ask. The command palette lists its entries again, and every release is now tested in a real browser against a running WRM. Read [Upgrading](docs/UPGRADING.md) for what asks or is refused now.
 
-## What's new in v14.60.0
-
-**Monitoring for many servers.** *📊 Monitoring* filters by folder (with its subfolders) and by *Monitored only*, and its server list is grouped by folder. The new **Map** tab draws the folders with their connections and shows which ones are reached through a jump host or a proxy. **Show as panel** keeps the monitored servers visible next to your terminals. The connection dialog has a **Monitoring** section: on or off, and how often, from 30 seconds to once a day. Lists of connections and folders are sorted by the text you see, and the folders of a share start closed, with the owner's icons and colours.
 
 ## 📜 License: free for personal use and as a work tool in companies
 
@@ -1766,8 +1767,6 @@ WRM keeps a complete, tamper-evident record of who did what, where and when:
 
 ### File edit history
 
-*Admin → Reports* (administrators and auditors) puts what WRM keeps into three reports: **Inventory** (accounts, who is signed in, who can open which connection and through which share or team, names of keys and credentials), **User activity** (one user in a period) and **Incident** (up to 200 connections in a period, also deleted ones). Each table can be downloaded as CSV, and the report printed or saved as PDF. The access list shows the present state; the rest reaches back as far as `audit_retention_days` (AI sessions: `ai_transcript_retention_days`). Every report and export is audited (`admin.report`, `admin.report_export`).
-
 *Admin → File edits* (administrators and auditors) lists every file changed through WRM: saves from the text editor (also in shares) and changes the AI assistant made after approval. Each entry has the time, user, connection and server, path, source (*editor* or *AI*), session (the AI session or the share) and the size before and after; **View** shows the unified diff. Filters: search, user, server, connection, source, session and a time range; **CSV** exports the list (audited as `file_edit.exported`), and opening a diff is audited as `file_edit.viewed`. The audit entry of the save names the `file_edits` id.
 
 The diff is stored **encrypted**, with secrets masked (`redactText`) before it is stored. Files larger than `file_edit_max_kb` (1024 KB) and binary files are recorded without a diff, with a note. The table is append-only like the audit log and kept for `audit_retention_days`. `file_edit_history` = `0` turns recording off.
@@ -3119,7 +3118,6 @@ Connections also have `monitor` (live status on/off). The terminal WebSocket acc
 | GET | `/api/admin/shares` | All shares |
 | GET / DELETE | `/api/admin/known-hosts[/{id}]` | Host keys |
 | GET | `/api/admin/audit?q&action&user&conn&session&from&to&before_id&limit[&format=csv]` | Audit log |
-| GET | `/api/admin/reports/options` · `…/inventory` · `…/activity?user=ID&from&to` · `…/incident?conn=1,2&from&to` `[&format=csv&section=KEY]` | Audit reports: what can be chosen · the three reports (administrators and auditors) |
 | GET | `/api/admin/audit/verify` | Verify the hash chain `{ok, checked, first_id, last_id, unsigned, weak, broken_at, reason}` |
 | GET | `/api/admin/transfers?q&user&conn&direction&from&to&before_id&limit[&format=csv]` | File transfers |
 | GET | `/api/version` | Server version `{version}`, with `update` when a newer release is known |
@@ -3263,7 +3261,6 @@ remote-manager/
   hostkeys.go     SSH host key verification (TOFU/strict), FTPS certificate pinning
   desktop_cert.go  certificate check of RDP servers: negotiation, pin, parameters for guacd
   shares.go       sharing model: access modes, roles, members, participants, authorization
-  reports.go      audit reports: inventory, user activity, incident; CSV
   share_team.go   team management of shares: members edit connections/folders, start/stop and edit tunnels
   collab.go       collaboration rooms: presence, chat, terminal sharing, control, voice signalling, moderation
   turn.go         built-in TURN relay for voice (turn_android.go: stub for Android)
@@ -3395,8 +3392,7 @@ remote-manager/
   desktop_drive.go  deletes the files of RDP sessions on guacd's machine
   helpers.go      origin check, login rate limiting, shared helpers
   v14620_reports_test.go         audit reports: who may read them, access list compared with the rules of shares, no secrets, deleted connections
-  v14630_passkeys_test.go        passkeys with a software authenticator: sign-in, second factor, unlock, step-up, directory accounts, forged answers
-  v1454_signin_audit_test.go     signed ends of the audit log: removed or replaced entries, retention, an older version in between, a rotated key, two processes
+  v14630_passkeys_test.go        passkeys with a software authenticator: sign-in, second factor, unlock, step-up, directory accounts, forged answers  v1454_signin_audit_test.go     signed ends of the audit log: removed or replaced entries, retention, an older version in between, a rotated key, two processes
   v1454_signin_confirm_test.go, v1454_signin_lock_test.go  guesses at the same time, directory confirmations with `auth_time`, screen lock on every route
   v1454_signin_register_test.go, v1454_signin_mail_test.go  first registration with an unreadable database, mail links after a change
   v1454_signin_admin_test.go, v1454_signin_secrets_test.go  administrator actions that need a confirmation, password resets that end the sessions or fail, redaction, weak ENCRYPTION_KEY

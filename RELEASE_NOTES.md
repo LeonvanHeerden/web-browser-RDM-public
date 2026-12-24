@@ -1,25 +1,42 @@
-## Web Remote Manager PRO v14.63.0 - passkeys
+## Web Remote Manager PRO v14.64.0 - Highlight the connection you are working in
 
 ### Added
+
+- **Track the active window:** in *Settings → General* (no tracking by default) the connection of the window you are working in can get a highlight in the connection list, and the highlight follows when you switch windows or tabs. Pick the behaviour: *No*, *Yes* (highlight only), *Full* (also opens collapsed folders and scrolls the tree to the entry) or *Recent only* (highlight the copy in the 🕘 Recent section). It works for terminals, file managers, remote desktops and serial consoles. The setting stays in your browser; nothing changes on the server.
+- A help article *Track the active window* in English and Croatian.
+
+### Fixed
+
+- Killing an AI session in the middle of a turn no longer races with the running turn over its counters (requests, tool calls, tokens and cost).
+
+### Upgrade
+
+Use WRM's update action or replace the executable/container with the matching [v14.64.0](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.64.0) download. Nothing else changes. See [UPGRADING](docs/UPGRADING.md).
+
+[Full changelog](CHANGELOG.md)
+
+## Included from v14.63.0 - passkeys
+
+#### Added
 
 - **Sign in with a passkey:** fingerprint, face, a phone next to the computer, a password manager or a security key, without typing a password.
 - Use it as the second step after the password, to unlock the screen lock and to confirm sensitive actions.
 - Administrators choose under *Admin → Policies → Passkeys* whether passkeys are allowed, what they may do at sign-in, and whether synced ones are accepted.
 
-### Changed
+#### Changed
 
 - *Reset two-factor* also removes the passkeys of the account.
 
-### Security
+#### Security
 
 - Fingerprint, face and PIN stay on the device. A PIN alone never signs in.
 - Somebody who knows only the password can no longer add a second factor next to one that the owner has just set up.
 
-### Good to know
+#### Good to know
 
 - Passkeys need HTTPS on a host name (or `localhost`). They do not work when WRM is opened by its IP address.
 
-### Upgrade
+#### Upgrade
 
 Use WRM's update action or replace the executable/container with the matching [v14.63.0](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.63.0) download. Two new tables. See [UPGRADING](docs/UPGRADING.md).
 
