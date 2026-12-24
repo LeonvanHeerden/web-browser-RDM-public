@@ -8,12 +8,21 @@ In general: replace the executable, AppImage or container image and keep the dat
 - **Security auditors** see a new tab, *Admin → Reports*. It lists who can open which server and the names of keys and credentials, which they could not see in one place before.
 - **SIEM rules:** `web.open` no longer has the query of the address; `connection.deleted` now has `conn_id`.
 
-## Upgrading from v14.60.0
+## Upgrading from v14.60.1
 
 - **Database:** no schema change, no new settings. The previous version still starts on the database.
 - **Shares with *add and edit connections*:** members can now also choose a jump host from the share and paste a private key. A change of the way to a server can remove its saved login. A route through a jump host to a proxy with a saved password can only be set by the owner.
 - **Changing a jump host's address** asks for your confirmation also when only a proxy or management controller password goes through it.
 - **API clients:** `PUT /api/share-team/…/connections/{id}` answers 403 for the refused routes and has the new fields `jump_choice`, `jump_hidden` and `login_removed`.
+
+## Upgrading from v14.60.0
+
+- **Database:** no schema change, no new settings. The previous version still starts on the database.
+- **Assistants in automatic mode** (AI panel and MCP) ask in a few more cases, also with an allow list of `*`: a recursive delete that depends on the current directory (`cd /srv/app && rm -rf dist`), stopping the network, `rsync --delete` below a system folder. Commands that would delete or overwrite system folders after a `cd` are refused. With a full path (`rm -rf /srv/app/dist`) such a delete is refused, as before.
+- **Deny lists count first.** A command on the deny list of the session is refused even when the guard would only ask. *Files it must not change* now also covers deleting, moving and changing the rights of these files, and folders that contain them.
+- **No longer refused:** `mv` into `/opt`, `/srv`, `/usr/local`, `/home`, `/mnt` and `/media`, and `find … -delete` in `/var/tmp`.
+- **Git workspace:** installation folders that are symbolic links are now compared and updated like others. Linked files, and files in linked folders inside an installation, show *behind a link* and are left out of updates. Change the file the link leads to, or register the real folder as an installation of its own.
+- **Interrupted password rotation:** a credential shows the pending password when WRM stopped or lost a server in the middle. Open *Reveal*, check which password works on the named server, and save it with *Edit*.
 
 ## Upgrading from v14.59.0
 

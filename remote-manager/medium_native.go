@@ -837,6 +837,12 @@ func mdExecute(uid int, req mdPlanRequest, stage func(string)) (*mdPlanResult, m
 			defer wg.Done()
 			sem <- struct{}{}
 			defer func() { <-sem }()
+			defer func() {
+				if p := recover(); p != nil {
+					logLine("medium: plan for %s: internal error: %v", d.label(), p)
+					res.Servers[i] = mdServerPlan{Server: d.Server, Label: d.label(), Error: fmt.Sprint("internal error: ", p)}
+				}
+			}()
 			res.Servers[i] = mdPlanServer(uid, cfg, proj, target, d, src, ref, excluded, res.BuildLocation == "host" || res.BuildLocation == "server")
 		}(i, d)
 	}

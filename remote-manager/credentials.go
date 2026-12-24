@@ -2,6 +2,7 @@ package main
 
 import (
 	"crypto/rand"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -80,7 +81,8 @@ func scanCredential(sc interface{ Scan(...interface{}) error }) (credential, err
 		&c.RotatedAt, &c.pending, &c.RotationStatus, &c.CreatedAt, &c.UpdatedAt)
 	c.SharedAll = shared == 1
 	c.HasPassword = c.password != ""
-	c.Incomplete = c.pending != ""
+	// While a rotation runs, the pending password is only its safety copy.
+	c.Incomplete = c.pending != "" && !rotationRunning(c.ID)
 	if c.RotateDays > 0 {
 		last := c.RotatedAt
 		if last == "" {
@@ -435,35 +437,47 @@ var (
 	passwdFailRe    = regexp.MustCompile(`(?i)bad password|token manipulation|authentication failure|password unchanged|must wait|too short|too simple|too similar|palindrome|dictionary|have exhausted|failed preliminary|not changed|sorry|incorrect|denied|permission`)
 )
 
+// passwdNotSentError says that the server never got the new password, so it has the old one.
+type passwdNotSentError struct{ error }
+
 // changePasswordOnHost runs passwd on c (logged in with oldPW, or c's key) and answers its
 // prompts: current password → oldPW, new / retype → newPW.
 func changePasswordOnHost(c Connection, oldPW, newPW string) error {
+	sent, err := passwdOnHost(c, oldPW, newPW)
+	if err != nil && !sent {
+		return passwdNotSentError{err}
+	}
+	return err
+}
+
+// passwdOnHost runs passwd on the server. sent tells whether the new password was typed.
+func passwdOnHost(c Connection, oldPW, newPW string) (sent bool, err error) {
 	if c.AuthMethod == "PASSWORD" {
 		c.Password = oldPW
 	}
 	cl, err := dialSSH(c, nil)
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer cl.Close()
 	s, err := cl.NewSession()
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer s.Close()
 	if err := s.RequestPty("dumb", 40, 200, ssh.TerminalModes{ssh.ECHO: 0, ssh.TTY_OP_ISPEED: 38400, ssh.TTY_OP_OSPEED: 38400}); err != nil {
-		return fmt.Errorf("cannot open a terminal: %v", err)
+		return false, fmt.Errorf("cannot open a terminal: %v", err)
 	}
 	stdin, err := s.StdinPipe()
 	if err != nil {
-		return err
+		return false, err
 	}
 	stdout, err := s.StdoutPipe()
 	if err != nil {
-		return err
+		return false, err
 	}
 	if err := s.Start("env LC_ALL=C LANG=C passwd"); err != nil {
-		return fmt.Errorf("cannot run passwd: %v", err)
+		return false, fmt.Errorf("cannot run passwd: %v", err)
 	}
 	var mu sync.Mutex
 	var all, pending strings.Builder
@@ -533,6 +547,8 @@ func changePasswordOnHost(c Connection, oldPW, newPW string) error {
 	}
 	mu.Lock()
 	out := all.String()
+	sent = newPrompts > 0
+	rejected := failed
 	mu.Unlock()
 	out = strings.NewReplacer(oldPW, "•••", newPW, "•••").Replace(out)
 	lines := []string{}
@@ -545,22 +561,22 @@ func changePasswordOnHost(c Connection, oldPW, newPW string) error {
 	if len(tail) > 300 {
 		tail = "…" + tail[len(tail)-300:]
 	}
-	if failed != "" {
-		return fmt.Errorf("%s: %s", failed, tail)
+	if rejected != "" {
+		return sent, fmt.Errorf("%s: %s", rejected, tail)
 	}
 	if werr != nil {
 		if tail == "" {
 			tail = werr.Error()
 		}
-		if newPrompts == 0 && !passwdFailRe.MatchString(out) && !strings.Contains(strings.ToLower(out), "password") {
-			return fmt.Errorf("passwd is not available for this user: %s", tail)
+		if !sent && !passwdFailRe.MatchString(out) && !strings.Contains(strings.ToLower(out), "password") {
+			return sent, fmt.Errorf("passwd is not available for this user: %s", tail)
 		}
-		return fmt.Errorf("passwd failed: %s", tail)
+		return sent, fmt.Errorf("passwd failed: %s", tail)
 	}
-	if newPrompts == 0 {
-		return fmt.Errorf("passwd did not ask for a new password: %s", tail)
+	if !sent {
+		return sent, fmt.Errorf("passwd did not ask for a new password: %s", tail)
 	}
-	return nil
+	return sent, nil
 }
 
 // verifyLogin logs in to c with a password (c's own auth when it uses a key).
@@ -707,6 +723,47 @@ func startRotation(r *http.Request, userID int, cr credential, mode, newPW strin
 	return j, nil
 }
 
+// rotationInProgress marks the status of a rotation that is changing servers. It stays there
+// only when WRM stopped in the middle: some servers may have the pending password.
+const rotationInProgress = "the password is being changed; if WRM stopped meanwhile, some servers may have the pending password"
+
+// rotationSaveDelays are the waits between the attempts to save the result of a rotation (a
+// variable for tests).
+var rotationSaveDelays = []time.Duration{200 * time.Millisecond, time.Second, 3 * time.Second, 5 * time.Second}
+
+// updateCredential runs an UPDATE of one credential and makes sure that it changed the row. A
+// busy or briefly missing database is tried again.
+func updateCredential(query string, args ...interface{}) error {
+	var err error
+	for try := 0; ; try++ {
+		var res sql.Result
+		if res, err = db.Exec(query, args...); err == nil {
+			n, rerr := res.RowsAffected()
+			if rerr == nil && n == 0 {
+				return errors.New("the credential does not exist any more or was changed meanwhile")
+			}
+			return rerr
+		}
+		if try >= len(rotationSaveDelays) {
+			return err
+		}
+		time.Sleep(rotationSaveDelays[try])
+	}
+}
+
+// rotationRunning tells whether the password of a credential is being changed right now.
+func rotationRunning(credID int) bool {
+	rotationJobs.Lock()
+	j := rotationJobs.m[credID]
+	rotationJobs.Unlock()
+	if j == nil {
+		return false
+	}
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return j.Running && j.Mode == "rotate"
+}
+
 func runRotation(j *rotationJob, cr credential, newPW string, audit func(string, map[string]interface{})) {
 	oldPW := decryptValue(cr.password)
 	finish := func(ok bool, msg string) {
@@ -773,10 +830,27 @@ func runRotation(j *rotationJob, cr credential, newPW string, audit func(string,
 	if newPW == "" {
 		newPW = generatePassword(24)
 	}
-	// 2. Change it, one server after the other.
+	// 2. Keep the new password in the vault as pending before the first server gets it. Until
+	// the last step the database is the only place besides the servers that has it, so a crash
+	// or a full disk in between must not lose it.
+	started := time.Now().UTC().Format(time.RFC3339)
+	pending := encryptValue(newPW)
+	err := errors.New("the new password could not be encrypted")
+	if decryptValue(pending) == newPW {
+		err = updateCredential(`UPDATE credentials SET pending_password=?, updated_at=?, rotation_status=? WHERE id=? AND pending_password=''`,
+			pending, started, "incomplete "+started+": "+rotationInProgress, cr.ID)
+	}
+	if err != nil {
+		logLine("credential rotation %d: the new password could not be saved before the change: %v", cr.ID, err)
+		finish(false, "Nothing was changed: the new password could not be saved in the vault first")
+		audit("credential.rotation_failed", map[string]interface{}{"stage": "save", "error": "the new password could not be saved"})
+		return
+	}
+	// 3. Change it, one server after the other.
 	j.set(func() { j.Stage = "change" })
 	var changed []*rotationHost
 	var failHost *rotationHost
+	unclear := false // the server that failed may have the new password
 	for _, h := range j.Hosts {
 		j.set(func() { h.State = "changing" })
 		err := changePasswordOnHost(h.conn, oldPW, newPW)
@@ -788,6 +862,14 @@ func runRotation(j *rotationJob, cr credential, newPW string, audit func(string,
 		} else if verifyPasswordLogin(h.conn, newPW) == nil {
 			// The same server under another name, changed a moment ago.
 			err = nil
+		} else if notSent := (passwdNotSentError{}); !errors.As(err, &notSent) {
+			// The connection broke while passwd had the new password: which one counts now?
+			switch whichPassword(h.conn, oldPW, newPW) {
+			case "new":
+				err = nil
+			case "":
+				unclear = true
+			}
 		}
 		if err != nil {
 			j.set(func() { h.State, h.Error = "failed", err.Error() })
@@ -799,17 +881,22 @@ func runRotation(j *rotationJob, cr credential, newPW string, audit func(string,
 	}
 	now := time.Now().UTC().Format(time.RFC3339)
 	if failHost == nil {
-		db.Exec(`UPDATE credentials SET password=?, pending_password='', rotated_at=?, updated_at=?, rotation_status=? WHERE id=?`,
-			encryptValue(newPW), now, now, fmt.Sprintf("ok %s: %d servers", now, len(j.Hosts)), cr.ID)
 		keys := []string{}
 		for _, h := range j.Hosts {
 			keys = append(keys, h.Key)
+		}
+		if err := updateCredential(`UPDATE credentials SET password=?, pending_password='', rotated_at=?, updated_at=?, rotation_status=? WHERE id=?`,
+			pending, now, now, fmt.Sprintf("ok %s: %d servers", now, len(j.Hosts)), cr.ID); err != nil {
+			logLine("credential rotation %d: every server has the new password, but the vault could not be updated: %v", cr.ID, err)
+			audit("credential.rotation_incomplete", map[string]interface{}{"stage": "save", "new_password_on": keys})
+			finish(false, fmt.Sprintf("All %d servers have the NEW password, but the vault could not be updated. The new password is kept as pending: open Reveal and save it with Edit", len(j.Hosts)))
+			return
 		}
 		audit("credential.rotated", map[string]interface{}{"servers": keys})
 		finish(true, fmt.Sprintf("The password was changed and verified on all %d servers", len(j.Hosts)))
 		return
 	}
-	// 3. Roll back the servers already changed.
+	// 4. Roll back the servers already changed.
 	j.set(func() { j.Stage = "rollback" })
 	for _, h := range j.Hosts {
 		if h.State == "pending" {
@@ -821,6 +908,8 @@ func runRotation(j *rotationJob, cr credential, newPW string, audit func(string,
 		err := changePasswordOnHost(withPassword(h.conn, newPW), newPW, oldPW)
 		if err == nil {
 			err = verifyPasswordLogin(h.conn, oldPW)
+		} else if whichPassword(h.conn, oldPW, newPW) == "old" {
+			err = nil // the connection broke after the password was changed back
 		}
 		if err != nil {
 			stuck = append(stuck, h.Key)
@@ -832,16 +921,55 @@ func runRotation(j *rotationJob, cr credential, newPW string, audit func(string,
 			j.set(func() { h.State = "rolled_back" })
 		}
 	}
+	if unclear {
+		// It answers to neither password (usually it is not reachable now), so both stay in the vault.
+		status := failHost.Key + " may have the NEW password (the connection broke while it was being changed)"
+		if len(stuck) > 0 {
+			status += "; " + strings.Join(stuck, ", ") + " have the NEW password"
+		}
+		if err := updateCredential(`UPDATE credentials SET updated_at=?, rotation_status=? WHERE id=?`, now, "incomplete "+now+": "+status, cr.ID); err != nil {
+			logLine("credential rotation %d: the status could not be saved: %v", cr.ID, err)
+		}
+		audit("credential.rotation_incomplete", map[string]interface{}{"failed_on": failHost.Key, "unclear_on": failHost.Key, "new_password_on": stuck})
+		finish(false, fmt.Sprintf("Rotation failed on %s. %s. The new password is kept as pending in the vault: check which one works there", failHost.Key, status))
+		return
+	}
 	if len(stuck) > 0 {
-		db.Exec(`UPDATE credentials SET pending_password=?, updated_at=?, rotation_status=? WHERE id=?`, encryptValue(newPW), now,
-			"incomplete "+now+": "+strings.Join(stuck, ", ")+" have the NEW password", cr.ID)
+		// the pending password is in the vault since step 2
+		if err := updateCredential(`UPDATE credentials SET updated_at=?, rotation_status=? WHERE id=?`, now,
+			"incomplete "+now+": "+strings.Join(stuck, ", ")+" have the NEW password", cr.ID); err != nil {
+			logLine("credential rotation %d: the status could not be saved: %v", cr.ID, err)
+		}
 		audit("credential.rotation_incomplete", map[string]interface{}{"failed_on": failHost.Key, "new_password_on": stuck})
 		finish(false, fmt.Sprintf("Rotation failed on %s and %s could not be changed back: they have the NEW password (kept as pending in the vault; the others have the old one)", failHost.Key, strings.Join(stuck, ", ")))
 		return
 	}
-	db.Exec(`UPDATE credentials SET rotation_status=? WHERE id=?`, "failed "+now+": "+failHost.Key+": "+truncateStr(failHost.Error, 200), cr.ID)
+	if err := updateCredential(`UPDATE credentials SET pending_password='', rotation_status=? WHERE id=?`, "failed "+now+": "+failHost.Key+": "+truncateStr(failHost.Error, 200), cr.ID); err != nil {
+		logLine("credential rotation %d: the unused pending password could not be removed: %v", cr.ID, err)
+	}
 	audit("credential.rotation_failed", map[string]interface{}{"stage": "change", "failed_on": failHost.Key, "error": failHost.Error, "rolled_back": len(changed)})
 	finish(false, fmt.Sprintf("Rotation failed on %s; all servers keep the old password", failHost.Key))
+}
+
+// rotationProbeDelays are the waits between the attempts to learn which password a server has
+// after its connection broke (a variable for tests).
+var rotationProbeDelays = []time.Duration{2 * time.Second, 5 * time.Second, 15 * time.Second}
+
+// whichPassword tells which of the two passwords a server accepts: "old", "new" or "" when it
+// accepts neither.
+func whichPassword(c Connection, oldPW, newPW string) string {
+	for try := 0; ; try++ {
+		if verifyPasswordLogin(c, newPW) == nil {
+			return "new"
+		}
+		if verifyPasswordLogin(c, oldPW) == nil {
+			return "old"
+		}
+		if try >= len(rotationProbeDelays) {
+			return ""
+		}
+		time.Sleep(rotationProbeDelays[try])
+	}
 }
 
 func withPassword(c Connection, pw string) Connection {
@@ -899,6 +1027,8 @@ func apiCredentialsHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch {
+	case action == "" && (r.Method == http.MethodPut || r.Method == http.MethodDelete) && rotationRunning(id):
+		jsonError(w, "The password of this credential is being changed on the servers right now. Wait until the rotation has finished", 409)
 	case action == "" && r.Method == http.MethodPut:
 		saveCredential(w, r, userID, &cr)
 	case action == "" && r.Method == http.MethodDelete:
@@ -1147,8 +1277,14 @@ func saveCredential(w http.ResponseWriter, r *http.Request, userID int, cur *cre
 			"hosts": hosts, "shared_all": in.SharedAll, "granted_to": len(grants)})
 	} else {
 		id = cur.ID
-		q := `UPDATE credentials SET name=?, username=?, password=?, key_id=?, description=?, hosts=?, shared_all=?, rotate_days=?, updated_at=?`
-		args := []interface{}{name, username, encryptValue(password), in.KeyID, truncateStr(in.Description, 2000), hosts, boolInt(in.SharedAll), in.RotateDays, now}
+		q := `UPDATE credentials SET name=?, username=?, key_id=?, description=?, hosts=?, shared_all=?, rotate_days=?, updated_at=?`
+		args := []interface{}{name, username, in.KeyID, truncateStr(in.Description, 2000), hosts, boolInt(in.SharedAll), in.RotateDays, now}
+		if in.Password != "" || in.ClearPassword {
+			// Only a new password is written: a value read before a rotation must not replace
+			// the one the rotation has just saved.
+			q += `, password=?`
+			args = append(args, encryptValue(password))
+		}
 		if in.Password != "" {
 			// A password set by hand (e.g. changed on the servers outside WRM) ends an
 			// incomplete rotation, and counts as rotated when it is a new one.

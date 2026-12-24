@@ -41,6 +41,12 @@ type fakeHost struct {
 	history    []string // previous passwords (noReuse)
 	failPasswd bool     // passwd fails after the prompts
 	noReuse    bool     // passwd refuses passwords used before
+	// dropAt breaks the connection in passwd and refuses every login until down is cleared:
+	// "before" the password is changed or "after"
+	dropAt string
+	// dropBack does it once after the password was changed back to one used before
+	dropBack   bool
+	down       atomic.Bool
 	keyLogins  atomic.Int64
 	pwLogins   atomic.Int64
 	passwdRuns atomic.Int64
@@ -62,7 +68,7 @@ func startFakeHost(t *testing.T, user, password string) *fakeHost {
 	signer, _ := ssh.NewSignerFromKey(priv)
 	cfg := &ssh.ServerConfig{
 		PasswordCallback: func(c ssh.ConnMetadata, pass []byte) (*ssh.Permissions, error) {
-			if c.User() == h.user && string(pass) == h.pw() {
+			if c.User() == h.user && string(pass) == h.pw() && !h.down.Load() {
 				h.pwLogins.Add(1)
 				return nil, nil
 			}
@@ -269,16 +275,32 @@ func (h *fakeHost) passwd(ch ssh.Channel) int {
 		return 10
 	}
 	h.mu.Lock()
-	fail := h.failPasswd
+	fail, drop := h.failPasswd, h.dropAt
 	h.mu.Unlock()
+	if drop != "" {
+		h.down.Store(true)
+		if drop == "after" {
+			h.mu.Lock()
+			h.password = nw
+			h.mu.Unlock()
+		}
+		ch.Close()
+		return 255
+	}
 	if fail {
 		w("\r\npasswd: Authentication token manipulation error\r\npasswd: password unchanged\r\n")
 		return 10
 	}
 	h.mu.Lock()
+	back := h.dropBack && contains(h.history, nw)
 	h.history = append(h.history, h.password)
 	h.password = nw
 	h.mu.Unlock()
+	if back {
+		h.down.Store(true)
+		ch.Close()
+		return 255
+	}
 	w("\r\npasswd: password updated successfully\r\n")
 	return 0
 }

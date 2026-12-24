@@ -430,7 +430,7 @@ func aiCoreDestructive(rule string) bool {
 // MCP client answering its own elicitation question.
 func aiRuleIsDestructive(rule string) bool {
 	for _, r := range aiDestructiveRules {
-		if r.ID == rule && rule != "admin_pattern" && rule != "delete_top_files" {
+		if r.ID == rule && rule != "admin_pattern" && !oneOf(rule, aiAskRules...) {
 			return true
 		}
 	}
@@ -658,6 +658,12 @@ func aiEvaluate(mode string, auto *aiAutoLimits, act aiAction, home string, now 
 	// a command
 	cmd := act.Command
 	if b := aiDestructive(cmd); b != nil {
+		if (b.Ask || b.Power) && mode == aiModeAuto {
+			// an approval must not get around the deny lists of the session
+			if d := aiEvaluateAuto(auto, cmd, home, now, classifyReadOnly(cmd)); d.Action == aiDeny {
+				return d
+			}
+		}
 		if b.Ask && mode != aiModeReadOnly {
 			return aiDecision{Action: aiApprove, Rule: b.Rule, Reason: "⚠ " + b.Why + ": always needs the user's approval, never runs automatically"}
 		}
@@ -704,6 +710,12 @@ func aiEvaluateAuto(auto *aiAutoLimits, cmd, home string, now time.Time, v roVer
 			return aiDecision{Action: aiDeny, Rule: "auto_deny", Reason: "the command matches the session's deny list (" + m + ")"}
 		}
 	}
+	// also behind sudo, sh -c, timeout, "if …; then" and the like
+	for _, c := range aiBlockedCandidates(cmd) {
+		if m := matchAny(auto.Deny, c, false); m != "" {
+			return aiDecision{Action: aiDeny, Rule: "auto_deny", Reason: "the command matches the session's deny list (" + m + ")"}
+		}
+	}
 	if ok, why := auto.active(now); !ok {
 		return aiDecision{Action: aiApprove, Rule: "auto_limit", Reason: why}
 	}
@@ -715,26 +727,76 @@ func aiEvaluateAuto(auto *aiAutoLimits, cmd, home string, now time.Time, v roVer
 	if p.Err != "" || p.Brace || (!all && (p.opaque() || p.Vars)) {
 		return aiDecision{Action: aiApprove, Rule: "auto_outside", Reason: "the command cannot be checked against the allow list (" + v.Reason + ")"}
 	}
-	st := newROState()
-	for i, s := range p.Segs {
+	st, stack := newROState(), newShDirStack()
+	var dirs *shDirs
+	pathDeny := expandAll(auto.PathDeny, home)
+	// writes reports a target on the deny list, in every directory the line may be in.
+	writes := func(in *shDirs, target string, whole bool) *aiDecision {
+		// a pattern without a directory (*.env) means the name as it is written
+		if m := matchAny(pathDeny, aiExpandHome(target, home), true); m != "" {
+			return &aiDecision{Action: aiDeny, Rule: "auto_deny", Reason: "changes a path on the session's deny list (" + m + ")"}
+		}
+		for i, dir := range in.dirs {
+			p := aiExpandHome(shInDir(dir, target), home)
+			m := matchAny(pathDeny, p, true)
+			for _, pat := range pathDeny { // rm -r and mv of a directory take what is below it along
+				if m == "" && strings.HasPrefix(pat, strings.TrimSuffix(p, "/")+"/") && whole {
+					m = pat
+				}
+			}
+			if m != "" && i > 0 { // only when a cd before it failed
+				return &aiDecision{Action: aiApprove, Rule: "auto_outside", Reason: "may change a path on the session's deny list (" + m + ")"}
+			} else if m != "" {
+				return &aiDecision{Action: aiDeny, Rule: "auto_deny", Reason: "changes a path on the session's deny list (" + m + ")"}
+			}
+		}
+		if in.unknown && len(pathDeny) > 0 && shRelative(target) {
+			return &aiDecision{Action: aiApprove, Rule: "auto_outside", Reason: "writes to " + target + " in a directory that WRM cannot tell from the command"}
+		}
+		return nil
+	}
+	segs := append([]shSegment(nil), p.Segs...)
+	for i := range segs {
+		segs[i] = segs[i].command()
+	}
+	for i, s := range segs {
+		dirs = stack.enter(s)
 		for _, r := range s.Redirs {
 			if r.writes() && r.Target != "/dev/null" {
 				t := aiExpandHome(r.Target, home)
-				if m := matchAny(expandAll(auto.PathDeny, home), t, true); m != "" {
-					return aiDecision{Action: aiDeny, Rule: "auto_deny", Reason: "writes to a path on the session's deny list (" + m + ")"}
+				if d := writes(dirs, r.Target, false); d != nil {
+					return *d
 				}
 				if !all && matchAny(expandAll(auto.PathAllow, home), t, true) == "" {
 					return aiDecision{Action: aiApprove, Rule: "auto_outside", Reason: "writes to " + r.Target + ", which is not in the allow list"}
 				}
 			}
 		}
-		if inner, _ := innerCommand(s.Words); len(inner) > 0 {
-			name, _ := cmdName(inner[0])
-			for _, target := range aiWritePathOperands(name, inner[1:]) {
-				t := aiExpandHome(target, home)
-				if m := matchAny(expandAll(auto.PathDeny, home), t, true); m != "" {
-					return aiDecision{Action: aiDeny, Rule: "auto_deny", Reason: "writes to a path on the session's deny list (" + m + ")"}
+		// the command that writes may stand behind wrappers: sudo -n env -C /srv nice touch x
+		if len(s.Words) > 0 && len(pathDeny) > 0 {
+			places, more := shPathCommandsAt(s.Words)
+			if first, _ := cmdName(s.Words[0]); oneOf(first, shTextCommands...) { // the rest is text
+				if len(places) > 0 && places[0] == 0 {
+					places = places[:1]
+				} else {
+					places = nil
 				}
+				more = false
+			}
+			for _, at := range places {
+				name, _ := cmdName(s.Words[at])
+				args := s.Words[at+1:]
+				whole := name == "mv" || oneOf(name, "rm", "chmod", "chown", "chgrp") && hasRecursive(args)
+				targets := aiWritePathOperands(name, args)
+				for i, target := range targets {
+					// the directory that mv moves something into stays as it is
+					if d := writes(dirs.of(s.Words, at), target, whole && (name != "mv" || i < len(targets)-1)); d != nil {
+						return *d
+					}
+				}
+			}
+			if more {
+				return aiDecision{Action: aiApprove, Rule: "auto_outside", Reason: "too many file commands in one command to check them against the session's deny list"}
 			}
 		}
 		// cat < /etc/shadow: an input redirection reads its target like an argument does
@@ -749,19 +811,37 @@ func aiEvaluateAuto(auto *aiAutoLimits, cmd, home string, now time.Time, v roVer
 			continue
 		}
 		name, _ := cmdName(s.Words[0])
-		st.at(p.Segs, i)
+		if all {
+			w := s.Words // ts=$(date) only sets a variable
+			for len(w) > 0 && reAssignment.MatchString(w[0]) {
+				w = w[1:]
+			}
+			if len(w) > 0 {
+				// trap 'rm "$f"' EXIT: the text of a trap or alias is no name
+				if n, _ := cmdName(strings.Fields(w[0] + " x")[0]); strings.ContainsAny(n, "$`") {
+					return aiDecision{Action: aiApprove, Rule: "auto_outside", Reason: "the name of the command is in a variable (" + truncateStr(w[0], 80) + ")"}
+				}
+			}
+		}
+		st.at(segs, i)
+		stack.leave(s, st.sure)
 		seg := s
 		seg.Redirs = nil // checked above
-		if st.segment(seg).ReadOnly && (v.Git == "" || !isGit(s)) {
+		if st.segment(seg).ReadOnly && (v.Git == "" || !isGit(s)) && len(s.Words) == len(p.Segs[i].Words) {
 			continue
 		}
-		for _, w := range aiPathOperands(name, s.Words[1:]) {
+		operands := aiPathOperands(name, s.Words[1:])
+		if all := p.Segs[i].Words; len(all) > len(s.Words) { // trap 'cat /etc/shadow' EXIT
+			first, _ := cmdName(all[0])
+			operands = append(operands, aiPathOperands(first, all[1:])...)
+		}
+		for _, w := range operands {
 			if why := st.denied(w); why != "" {
 				return aiDecision{Action: aiApprove, Rule: "auto_outside", Reason: w + " is a sensitive file (" + why + ")"}
 			}
 		}
-		if matchAny(auto.Allow, strings.Join(s.Words, " "), false) == "" {
-			return aiDecision{Action: aiApprove, Rule: "auto_outside", Reason: "\"" + truncateStr(strings.Join(s.Words, " "), 80) + "\" is not in the session's allow list"}
+		if line := strings.Join(p.Segs[i].Words, " "); matchAny(auto.Allow, line, false) == "" {
+			return aiDecision{Action: aiApprove, Rule: "auto_outside", Reason: "\"" + truncateStr(line, 80) + "\" is not in the session's allow list"}
 		}
 	}
 	if all {

@@ -37,6 +37,24 @@ Use WRM's update action or replace the executable/container with the matching [v
 
 Use WRM's update action or replace the executable/container with the matching [v14.61.0](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.61.0) download. No database change. See [UPGRADING](docs/UPGRADING.md).
 
+## Included from v14.60.1 - fixes from a new review of the whole code
+
+#### Fixed
+
+- **Git updates and symbolic links:** an installation folder that is a symbolic link was read as empty, so an update replaced its files without a backup. WRM now reads it, and never replaces linked files.
+- **Password rotation:** the new password is stored in the vault before the first server gets it. A crash, a full disk or a broken connection can no longer lose it.
+- **Command palette (Ctrl+K):** it lists its entries again.
+- A key path of `~`, a wrong ignore pattern of Medium or an incomplete command from an assistant can no longer end WRM.
+
+#### Security
+
+- **AI in automatic mode with `*`:** the guard against destructive commands also looks behind `if`, `then` and `do`, into quoted scripts, and follows `cd`. Deletes that depend on the current directory, and commands that take the network down, ask you first.
+- *Files it must not change* also covers deleting, moving and changing the rights of a file.
+
+#### Upgrade
+
+Use WRM's update action or replace the executable/container with the matching [v14.60.1](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.60.1) download. No database change. Assistants in automatic mode ask a little more often than before; see [UPGRADING](docs/UPGRADING.md).
+
 ## Included from v14.60.0 - monitoring for many servers
 
 #### Added

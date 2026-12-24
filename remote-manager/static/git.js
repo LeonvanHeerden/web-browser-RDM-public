@@ -7,7 +7,7 @@ Object.assign(LANGS.en, { hf_runtime:'Runtime', hf_freshness:'Freshness', hf_sta
   git_title: 'Git workspace', git_close: 'Close', git_tab_overview: 'Overview', git_tab_services: 'Services', git_tab_installs: 'Installations', git_tab_settings: 'Settings',
   git_check_now: 'Check now', git_checking: 'Checking…', git_last_check: 'Last check', git_never: 'never', git_no_checks: 'Checks are not allowed for your account.',
   git_st_ok: 'Up to date', git_st_update: 'Needs update', git_st_review: 'Review', git_st_error: 'Error', git_st_gone: 'Gone', git_st_unknown: 'Not checked',
-  git_fs_ok: 'ok', git_fs_old: 'old', git_fs_modified: 'modified', git_fs_missing: 'missing', git_fs_extra: 'extra', git_fs_protected: 'protected',
+  git_fs_ok: 'ok', git_fs_old: 'old', git_fs_modified: 'modified', git_fs_missing: 'missing', git_fs_extra: 'extra', git_fs_protected: 'protected', git_fs_linked: 'behind a link',
   git_behind: '{n} behind', git_vmd_missing: 'missing', git_version_md: 'VERSION.md', git_target: 'Target', git_latest_tag: 'Latest tag',
   git_check_vmd: 'Also check VERSION.md', git_check_vmd_h: 'Off: the version is detected from the code only. On: VERSION.md is compared with the code as well.',
   git_detected: 'Detected version', git_detected_code: 'from the code', git_detected_mixed: 'Mixed / modified', git_detected_modified: 'Modified',
@@ -44,7 +44,7 @@ Object.assign(LANGS.hr, { hf_runtime:'Izvršavanje', hf_freshness:'Svježina', h
   git_title: 'Git radni prostor', git_close: 'Zatvori', git_tab_overview: 'Pregled', git_tab_services: 'Servisi', git_tab_installs: 'Instalacije', git_tab_settings: 'Postavke',
   git_check_now: 'Provjeri sada', git_checking: 'Provjera…', git_last_check: 'Zadnja provjera', git_never: 'nikad', git_no_checks: 'Provjere nisu dopuštene vašem računu.',
   git_st_ok: 'Ažurno', git_st_update: 'Treba ažurirati', git_st_review: 'Pregledati', git_st_error: 'Greška', git_st_gone: 'Nema je', git_st_unknown: 'Nije provjereno',
-  git_fs_ok: 'ok', git_fs_old: 'staro', git_fs_modified: 'izmijenjeno', git_fs_missing: 'nedostaje', git_fs_extra: 'višak', git_fs_protected: 'zaštićeno',
+  git_fs_ok: 'ok', git_fs_old: 'staro', git_fs_modified: 'izmijenjeno', git_fs_missing: 'nedostaje', git_fs_extra: 'višak', git_fs_protected: 'zaštićeno', git_fs_linked: 'iza simboličke veze',
   git_behind: '{n} iza', git_vmd_missing: 'nema', git_version_md: 'VERSION.md', git_target: 'Cilj', git_latest_tag: 'Zadnji tag',
   git_check_vmd: 'Provjeri i VERSION.md', git_check_vmd_h: 'Isključeno: verzija se određuje samo iz koda. Uključeno: VERSION.md se uspoređuje s kodom.',
   git_detected: 'Detektirana verzija', git_detected_code: 'iz koda', git_detected_mixed: 'Miješano / izmijenjeno', git_detected_modified: 'Izmijenjeno',
@@ -80,7 +80,7 @@ Object.assign(LANGS.hr, { hf_runtime:'Izvršavanje', hf_freshness:'Svježina', h
 
 Object.assign(LANGS.en, {
   git_tab_runs: 'Runs', git_update: 'Update', git_upgrade: 'Upgrade…', git_rollback: 'Rollback…', git_restart: 'Restart…', git_stamp: 'Stamp',
-  git_select_installs: 'Select installations first.', git_restart_pending: 'restart pending', git_fs_changed: 'differs',
+  git_select_installs: 'Select installations first.', git_linked_h: 'A symbolic link on the server, or a file in a linked directory. WRM does not replace it: change the file it leads to, or register the real directory as its own installation.', git_restart_pending: 'restart pending', git_fs_changed: 'differs',
   git_k_update: 'Update', git_k_upgrade: 'Upgrade', git_k_rollback: 'Rollback', git_k_stamp: 'Stamp', git_k_restart: 'Restart',
   git_rs_scheduled: 'Scheduled', git_rs_starting: 'Starting', git_rs_running: 'Running', git_rs_done: 'Done', git_rs_failed: 'Failed', git_rs_cancelled: 'Cancelled',
   git_rs_skipped: 'Skipped', git_rs_interrupted: 'Interrupted', git_rs_pending: 'Waiting', git_rs_ok: 'OK', git_rs_rolled_back: 'Rolled back',
@@ -110,7 +110,7 @@ Object.assign(LANGS.en, {
 });
 Object.assign(LANGS.hr, {
   git_tab_runs: 'Izvođenja', git_update: 'Ažuriraj', git_upgrade: 'Nadogradi…', git_rollback: 'Vrati…', git_restart: 'Ponovno pokreni…', git_stamp: 'Označi',
-  git_select_installs: 'Najprije odaberite instalacije.', git_restart_pending: 'čeka ponovno pokretanje', git_fs_changed: 'razlikuje se',
+  git_select_installs: 'Najprije odaberite instalacije.', git_linked_h: 'Simbolička veza na serveru ili datoteka u povezanoj mapi. WRM je ne zamjenjuje: promijenite datoteku na koju vodi ili prijavite pravu mapu kao zasebnu instalaciju.', git_restart_pending: 'čeka ponovno pokretanje', git_fs_changed: 'razlikuje se',
   git_k_update: 'Ažuriranje', git_k_upgrade: 'Nadogradnja', git_k_rollback: 'Vraćanje', git_k_stamp: 'Označavanje', git_k_restart: 'Ponovno pokretanje',
   git_rs_scheduled: 'Zakazano', git_rs_starting: 'Pokreće se', git_rs_running: 'U tijeku', git_rs_done: 'Gotovo', git_rs_failed: 'Nije uspjelo', git_rs_cancelled: 'Otkazano',
   git_rs_skipped: 'Preskočeno', git_rs_interrupted: 'Prekinuto', git_rs_pending: 'Čeka', git_rs_ok: 'U redu', git_rs_rolled_back: 'Vraćeno',
@@ -951,7 +951,7 @@ Object.assign(LANGS.hr, {
 #git-ws .s-ok { background: rgba(var(--green-rgb),.14); color: var(--green); }
 #git-ws .s-update, #git-ws .s-old, #git-ws .s-missing { background: rgba(var(--yellow-rgb),.14); color: var(--yellow); }
 #git-ws .s-review, #git-ws .s-modified, #git-ws .s-error { background: rgba(var(--red-rgb),.14); color: var(--red); }
-#git-ws .s-gone, #git-ws .s-unknown, #git-ws .s-extra, #git-ws .s-protected { background: var(--bg4); color: var(--text2); }
+#git-ws .s-gone, #git-ws .s-unknown, #git-ws .s-extra, #git-ws .s-protected, #git-ws .s-linked { background: var(--bg4); color: var(--text2); }
 #git-ws .g-env { font-size: 10px; color: var(--purple); margin-left: 4px; }
 #git-ws .g-mut { color: var(--text3); font-size: 11px; }
 #git-ws .g-opt { display: inline-flex; gap: 5px; align-items: center; font-size: 11.5px; color: var(--text2); white-space: nowrap; }
@@ -978,7 +978,7 @@ Object.assign(LANGS.hr, {
 #git-modal .s-ok { background: rgba(var(--green-rgb),.14); color: var(--green); }
 #git-modal .s-old, #git-modal .s-missing, #git-modal .s-update { background: rgba(var(--yellow-rgb),.14); color: var(--yellow); }
 #git-modal .s-modified, #git-modal .s-review, #git-modal .s-error { background: rgba(var(--red-rgb),.14); color: var(--red); }
-#git-modal .s-extra, #git-modal .s-outside, #git-modal .s-protected, #git-modal .s-gone, #git-modal .s-unknown { background: var(--bg4); color: var(--text2); }
+#git-modal .s-extra, #git-modal .s-linked, #git-modal .s-outside, #git-modal .s-protected, #git-modal .s-gone, #git-modal .s-unknown { background: var(--bg4); color: var(--text2); }
 #git-modal .g-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; }
 #git-modal .g-grid label { display: block; font-size: 11px; color: var(--text2); margin-bottom: 3px; }
 #git-modal textarea { width: 100%; min-height: 48px; font-family: inherit; }
@@ -1118,7 +1118,7 @@ Object.assign(LANGS.hr, {
 `;
 
   function stBadge(s) { return `<span class="g-st s-${esc(s)}">${esc(t('git_st_' + s))}</span>`; }
-  function fsBadge(s) { return `<span class="g-st s-${esc(s)}">${esc(t('git_fs_' + s))}</span>`; }
+  function fsBadge(s) { return `<span class="g-st s-${esc(s)}"${s === 'linked' ? ` title="${esc(t('git_linked_h'))}"` : ''}>${esc(t('git_fs_' + s))}</span>`; }
 
   // ── folder filters (as in the log viewer): a tree of the folders of the given paths, each
   // with the number of items below it; a folder matches itself and everything under it ──
@@ -2101,7 +2101,7 @@ Object.assign(LANGS.hr, {
     const apps = [...new Set(items.map(i => i.app))];
     const units = items.filter(i => (i.units || []).length);
     const fileRow = (i, idx, f) => {
-      const dis = f.state === 'ok' || f.state === 'protected';
+      const dis = f.state === 'ok' || f.state === 'protected' || f.state === 'linked';
       return `<tr class="${f.state === 'ok' ? 'g-okrow' : ''}"><td><input type="checkbox" class="gd-f" data-i="${idx}" data-p="${esc(f.path)}" data-local="${f.local ? 1 : 0}" ${f.selected ? 'checked' : ''} ${dis ? 'disabled' : ''} onchange="gitWorkspace.localWarn()"></td>
         <td class="g-mono">${esc(f.path)}</td><td>${fsBadge(f.state)}${f.local ? ` <span class="g-mut">${esc(t('git_local'))}</span>` : ''}${f.behind ? ` <span class="g-mut">${esc(tf('git_behind', {n: f.behind}))} (${esc(f.tag || '')} ${esc(f.date || '')})</span>` : ''}</td></tr>`;
     };

@@ -10,6 +10,7 @@ import (
 	"log"
 	"net/http"
 	"path"
+	"runtime/debug"
 	"sort"
 	"strconv"
 	"strings"
@@ -2063,6 +2064,26 @@ func (s *aiSession) Prompt(r *http.Request, userID int, text string) error {
 	return nil
 }
 
+// callTool is CallTool for a goroutine of its own: a fault in a tool ends that call, not the
+// whole server, and the model still gets an answer to it.
+func (s *aiSession) callTool(ctx context.Context, call aiToolCall) (res aiToolResult) {
+	defer func() {
+		if r := recover(); r != nil {
+			log.Printf("panic in the AI tool %s (recovered): %v\n%s", call.Name, r, debug.Stack())
+			res = aiToolResult{ID: call.ID, Name: call.Name, IsError: true, Content: "internal error: the tool stopped unexpectedly (see WRM's log); check on the server what it did before you repeat it"}
+		}
+	}()
+	return s.CallTool(ctx, call)
+}
+
+// recoverTurn is deferred by a turn: a fault in it ends that turn, not the whole server.
+func (s *aiSession) recoverTurn() {
+	if r := recover(); r != nil {
+		log.Printf("panic in an AI turn (recovered): %v\n%s", r, debug.Stack())
+		s.emit("error", map[string]interface{}{"error": "internal error: the answer was stopped (see WRM's log)"})
+	}
+}
+
 // Stop cancels the running turn (the session stays open).
 func (s *aiSession) Stop(userID int) {
 	s.mu.Lock()
@@ -2131,6 +2152,7 @@ func (s *aiSession) runTurn(ctx context.Context, cancel context.CancelFunc) {
 		s.saveCounters()
 		s.emit("busy", map[string]interface{}{"busy": false})
 	}()
+	defer s.recoverTurn()
 	s.gather(ctx)
 	maxSteps := settingInt("ai_max_steps")
 	for step := 0; step < maxSteps; step++ {
@@ -2242,7 +2264,7 @@ func (s *aiSession) runTurn(ctx context.Context, cancel context.CancelFunc) {
 				results = append(results, aiToolResult{ID: c.ID, Name: c.Name, Content: "Not run: the user stopped the assistant.", IsError: true})
 				continue
 			}
-			results = append(results, s.CallTool(ctx, c))
+			results = append(results, s.callTool(ctx, c))
 		}
 		s.mu.Lock()
 		s.history = append(s.history, aiMsg{Role: "user", Results: results})
