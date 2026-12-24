@@ -41,6 +41,7 @@ Copy and paste work both ways when two switches are on: the administrator's rule
 - A change **takes effect on the next connect**. The toolbar then shows **↻ On the next connect**; click it to reconnect now.
 - 🔒 and a grey switch mean that the administrator turned the clipboard off; point at the switch to read why. When the administrator does that, open sessions lose the clipboard at once.
 - On a shared desktop only the owner of the connection can change the switches. The same limits apply to everybody in the session.
+- **VNC:** when `č` or `é` arrive wrong, change **Clipboard text** in the remote desktop options to ISO 8859-1. TigerVNC and others know only the Western European letters there; čćšđž do not go through their clipboard, but you can type them.
 
 The rule is off on a new installation. An installation that already had connections when it was upgraded keeps the clipboard, unless an administrator had decided otherwise or the security level is Business or Enterprise.
 
@@ -51,6 +52,9 @@ Files need the administrator's rule **Remote desktop file transfer** (`desktop_f
 - Files up to `max_upload_mb` can be sent. Every transfer is listed under **Admin → File transfers** with its size and SHA-256.
 - Each session gets its own empty drive, in `/tmp` on the machine that runs guacd. WRM deletes it when the session ends if guacd runs on the same computer or in WRM's container; with Docker Compose it goes after 7 days without a change in it. When guacd runs elsewhere, the administrator has to clean it there (README, *File transfer*).
 - VNC and Telnet have no file transfer. For an SSH server use the file manager.
+
+## No status dot on VNC connections
+WRM does not check VNC servers regularly. Some of them, such as TigerVNC, take a check for a failed sign-in and, after five, refuse everybody from the address of WRM, so that no desktop opens. **Check status now** still checks the port. For a server that does not mind, such as x11vnc or the console of a virtual machine, turn on **Check its up/down status regularly** in the remote desktop options of the connection.
 
 ## Sound
 Sound (RDP) is off unless the connection turns it on.

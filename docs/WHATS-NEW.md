@@ -2,6 +2,10 @@
 
 The [README](../README.md) shows the five latest versions. Earlier highlights are kept here, newest first; every change is in the [changelog](../CHANGELOG.md), and upgrade notes per version are in [UPGRADING.md](UPGRADING.md).
 
+## What's new in v14.60.1
+
+**Fixes from a new review of the whole code.** Git updates read installations that are symbolic links and never replace a linked file. A rotated password is stored in the vault before the first server gets it, so a crash or a broken connection cannot lose it. In automatic mode with `*`, the AI's destructive-command guard also looks behind `if`, `then` and `do`, into quoted scripts, and follows `cd`: `cd /etc && rm -rf nginx` is refused, and deletes that depend on the current directory ask. The command palette lists its entries again, and every release is now tested in a real browser against a running WRM. Read [Upgrading](UPGRADING.md) for what asks or is refused now.
+
 ## What's new in v14.60.0
 
 **Monitoring for many servers.** *📊 Monitoring* filters by folder (with its subfolders) and by *Monitored only*, and its server list is grouped by folder. The new **Map** tab draws the folders with their connections and shows which ones are reached through a jump host or a proxy. **Show as panel** keeps the monitored servers visible next to your terminals. The connection dialog has a **Monitoring** section: on or off, and how often, from 30 seconds to once a day. Lists of connections and folders are sorted by the text you see, and the folders of a share start closed, with the owner's icons and colours.
