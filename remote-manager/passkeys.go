@@ -89,9 +89,39 @@ func noSecondFactorSQL() string {
 	return `totp_enabled=0 AND NOT EXISTS (SELECT 1 FROM passkeys WHERE passkeys.user_id=users.id)`
 }
 
+// errFactorExists: the account got its second factor somewhere else in the meantime.
+var errFactorExists = errors.New("Sign in again and confirm with your second factor")
+
+// firstFactor belongs to the transaction in which a restricted session (signed in with only the
+// password) sets up the first second factor of its account. It fails when the account has one
+// already: whoever knows only the password must not add theirs next to it. Other sessions that
+// wait for the same setup end.
+func firstFactor(tx *allOrNothing, s *authSession) {
+	tx.Exec(`UPDATE users SET totp_enabled=totp_enabled WHERE id=?`, s.UserID) // one setup of an account at a time
+	if tx.err != nil {
+		return
+	}
+	var n int
+	if tx.err = tx.QueryRow(`SELECT COUNT(*) FROM users WHERE id=? AND `+noSecondFactorSQL(), s.UserID).Scan(&n); tx.err == nil && n != 1 {
+		tx.err = errFactorExists
+	}
+	tx.Exec(`DELETE FROM auth_sessions WHERE user_id=? AND restricted='mfa' AND id<>?`, s.UserID, s.ID)
+	tx.Exec(`UPDATE auth_sessions SET restricted='' WHERE id=? AND restricted='mfa'`, s.ID)
+}
+
+// hasSecondFactor: the account has a factor that counts at sign-in.
+func hasSecondFactor(u *userRow) (bool, error) {
+	if u.TOTPEnabled || passkeyLoginMode() == "off" {
+		return u.TOTPEnabled, nil
+	}
+	n, err := userPasskeyCount(u.ID)
+	return n > 0, err
+}
+
 // secondSteps says which second step a correct password still needs; none = signed in. The
 // authenticator app always counts. A passkey offers itself next to it, and is the second
-// factor by itself where WRM requires one. With an error the sign-in must not go on.
+// factor by itself where WRM requires one or where passkeys are only a second step. With an
+// error the sign-in must not go on.
 func secondSteps(u *userRow) ([]string, error) {
 	pk := false
 	if passkeyLoginMode() != "off" {
@@ -106,7 +136,7 @@ func secondSteps(u *userRow) ([]string, error) {
 		return []string{"totp", "passkey"}, nil
 	case u.TOTPEnabled:
 		return []string{"totp"}, nil
-	case pk && (mfaRequiredByPolicy(u.IsAdmin) || u.BreakGlass):
+	case pk && (passkeyLoginMode() == "second_factor" || mfaRequiredByPolicy(u.IsAdmin) || u.BreakGlass):
 		return []string{"passkey"}, nil
 	}
 	return nil, nil
@@ -147,6 +177,8 @@ func passkeyHost(r *http.Request) (host, why string) {
 		return host, "WRM is opened by its IP address. Browsers allow passkeys only on a host name (for example wrm.example.com) with HTTPS."
 	case !validRPID(host):
 		return host, "The host name of this address cannot be used for passkeys."
+	case !isHTTPS(r) && !localhostName(host) && !proxyTrusted(r) && r.Header.Get("X-Forwarded-Proto") != "":
+		return host, "Passkeys need HTTPS, and WRM does not trust the proxy in front of it to say so. The administrator adds its address to WRM_TRUSTED_PROXIES."
 	case !isHTTPS(r) && !localhostName(host):
 		return host, "Passkeys need HTTPS. Open WRM with https:// (or on localhost)."
 	}
@@ -218,13 +250,16 @@ type passkeyRow struct {
 	SignCount int64
 	RP        waRelyingParty
 	Name      string
+	Synced    bool
 }
 
 func loadPasskey(where string, args ...interface{}) (*passkeyRow, error) {
 	var p passkeyRow
 	var key string
-	err := db.QueryRow(`SELECT id, user_id, public_key, sign_count, rp_id, origin, name FROM passkeys WHERE `+where, args...).
-		Scan(&p.ID, &p.UserID, &key, &p.SignCount, &p.RP.ID, &p.RP.Origin, &p.Name)
+	var synced int
+	err := db.QueryRow(`SELECT id, user_id, public_key, sign_count, rp_id, origin, name, synced FROM passkeys WHERE `+where, args...).
+		Scan(&p.ID, &p.UserID, &key, &p.SignCount, &p.RP.ID, &p.RP.Origin, &p.Name, &synced)
+	p.Synced = synced == 1
 	if err == nil {
 		p.PublicKey, err = base64.StdEncoding.DecodeString(key)
 	}
@@ -317,6 +352,9 @@ func checkAssertion(r *http.Request, c *waCeremony, cred waCredentialIn, uv bool
 	if err != nil {
 		return refuse(pk, err.Error())
 	}
+	if a.Backup != pk.Synced {
+		return refuse(pk, "the passkey changed between synced and bound to one device")
+	}
 	if err := c.use(); errors.Is(err, errPasskeyUsed) {
 		return refuse(pk, err.Error())
 	} else if err != nil {
@@ -324,8 +362,12 @@ func checkAssertion(r *http.Request, c *waCeremony, cred waCredentialIn, uv bool
 	}
 	// A counter that does not go up points to a copied key; synced passkeys always send 0. The
 	// condition is part of the update, so that two answers at once cannot both pass.
-	res, err := db.Exec(`UPDATE passkeys SET sign_count=?, last_used_at=?, last_used_ip=? WHERE id=? AND (sign_count < ? OR sign_count=0 AND ?=0)`,
-		int64(a.SignCount), nowRFC(), truncateStr(clientIP(r), 60), pk.ID, int64(a.SignCount), int64(a.SignCount))
+	counter := `sign_count < ?`
+	if a.SignCount == 0 {
+		counter = `sign_count = ?`
+	}
+	res, err := db.Exec(`UPDATE passkeys SET sign_count=?, last_used_at=?, last_used_ip=? WHERE id=? AND `+counter,
+		int64(a.SignCount), nowRFC(), truncateStr(clientIP(r), 60), pk.ID, int64(a.SignCount))
 	if err != nil {
 		return pk, err
 	}
@@ -409,6 +451,7 @@ func apiAuthPasskeysHandler(w http.ResponseWriter, r *http.Request) {
 				unchanged(w, "rename a passkey", err)
 				return
 			}
+			auditLog(r, u.ID, "auth.passkey_renamed", name, map[string]string{"before": pk.Name})
 			jsonOK(w, map[string]bool{"ok": true})
 		case http.MethodDelete:
 			removePasskey(w, r, u, pk)
@@ -420,18 +463,22 @@ func apiAuthPasskeysHandler(w http.ResponseWriter, r *http.Request) {
 
 // mayAddPasskey: passkeys are on, and a session that lacks its second factor may only add the
 // first one, and only where it counts as a second factor.
-func mayAddPasskey(s *authSession) (string, error) {
+func mayAddPasskey(s *authSession, u *userRow) (string, error) {
 	if !passkeysEnabled() {
 		return "The administrator turned passkeys off", nil
 	}
-	n, err := userPasskeyCount(s.UserID)
+	n, err := userPasskeyCount(u.ID)
+	if err != nil {
+		return "", err
+	}
+	has, err := hasSecondFactor(u)
 	switch {
 	case err != nil:
 		return "", err
 	case s.Restricted != "" && passkeyLoginMode() == "off":
 		return "A passkey does not count as a second factor here. Set up an authenticator app.", nil
-	case s.Restricted != "" && n > 0:
-		return "Sign in again and confirm with your passkey", nil
+	case s.Restricted != "" && has:
+		return errFactorExists.Error(), nil
 	case n >= passkeyMax:
 		return fmt.Sprintf("An account can have at most %d passkeys; remove one first", passkeyMax), nil
 	}
@@ -444,7 +491,7 @@ func beginPasskey(w http.ResponseWriter, r *http.Request, s *authSession, u *use
 		jsonError(w, why, 400)
 		return
 	}
-	if why, err := mayAddPasskey(s); err != nil {
+	if why, err := mayAddPasskey(s, u); err != nil {
 		databaseDown(w, "read the passkeys", err)
 		return
 	} else if why != "" {
@@ -478,7 +525,7 @@ func beginPasskey(w http.ResponseWriter, r *http.Request, s *authSession, u *use
 		"challenge": c.Challenge, "rp": map[string]string{"id": host, "name": "WRM PRO"},
 		"user":             map[string]string{"id": waB64.EncodeToString([]byte(handle)), "name": u.Username, "displayName": firstNonEmpty(u.DisplayName, u.Username)},
 		"pubKeyCredParams": params, "timeout": 180000, "attestation": "none", "excludeCredentials": exclude,
-		"authenticatorSelection": map[string]interface{}{"residentKey": "preferred", "userVerification": "preferred"},
+		"authenticatorSelection": map[string]interface{}{"residentKey": "preferred", "userVerification": "required"},
 	}})
 }
 
@@ -499,7 +546,7 @@ func finishPasskey(w http.ResponseWriter, r *http.Request, s *authSession, u *us
 		jsonError(w, "The request expired. Start adding the passkey again.", 400)
 		return
 	}
-	if why, err := mayAddPasskey(s); err != nil {
+	if why, err := mayAddPasskey(s, u); err != nil {
 		databaseDown(w, "read the passkeys", err)
 		return
 	} else if why != "" {
@@ -516,7 +563,8 @@ func finishPasskey(w http.ResponseWriter, r *http.Request, s *authSession, u *us
 		refuse("the browser was not on a page of this WRM")
 		return
 	}
-	nc, err := verifyRegistration(in.Credential.Response, c.challenge(), rp, false)
+	// The device must check the person (fingerprint, face or its PIN): unlocking and confirming need it.
+	nc, err := verifyRegistration(in.Credential.Response, c.challenge(), rp, true)
 	if err != nil {
 		refuse(err.Error())
 		return
@@ -543,16 +591,19 @@ func finishPasskey(w http.ResponseWriter, r *http.Request, s *authSession, u *us
 		return
 	}
 	if err := inTx(func(tx *allOrNothing) {
+		if s.Restricted == "mfa" {
+			firstFactor(tx, s)
+		}
 		tx.Exec(`INSERT INTO passkeys (user_id, credential_id, public_key, sign_count, rp_id, origin, name, aaguid, transports, synced, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
 			u.ID, id, base64.StdEncoding.EncodeToString(nc.PublicKey), int64(nc.SignCount), rp.ID, rp.Origin, name, hex.EncodeToString(nc.AAGUID), strings.Join(nc.Transports, ","), boolToInt(nc.Backup), nowRFC())
-		if s.Restricted == "mfa" {
-			tx.Exec(`UPDATE auth_sessions SET restricted='' WHERE id=? AND restricted='mfa'`, s.ID)
-		}
-	}); err != nil {
+	}); errors.Is(err, errFactorExists) {
+		jsonError(w, err.Error(), 403)
+		return
+	} else if err != nil {
 		unchanged(w, "add a passkey", err)
 		return
 	}
-	auditLog(r, u.ID, "auth.passkey_added", name, map[string]interface{}{"address": rp.Origin, "synced": nc.Backup, "device_checked_person": nc.UV})
+	auditLog(r, u.ID, "auth.passkey_added", name, map[string]interface{}{"address": rp.Origin, "synced": nc.Backup})
 	jsonOK(w, map[string]interface{}{"ok": true, "name": name})
 }
 
@@ -688,6 +739,10 @@ func apiAuthPasskeyLoginHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if c.UserID == 0 {
+		if u, err = loadUser("id=?", u.ID); err != nil { // the directory may have changed the role
+			databaseDown(w, "sign-in with a passkey", err)
+			return
+		}
 		finishLogin(w, r, u, "passkey")
 		return
 	}
@@ -762,7 +817,7 @@ func passkeySignInRefusal(r *http.Request, u *userRow, alone bool) (string, erro
 		return "", err
 	}
 	if id != nil {
-		return ldapStillAllowed(id), nil
+		return ldapStillAllowed(r, id), nil
 	}
 	if u.SSOOnly {
 		return "Your account signs in through your organisation: use its button. Your passkey still unlocks the screen and confirms actions.", nil
@@ -770,8 +825,9 @@ func passkeySignInRefusal(r *http.Request, u *userRow, alone bool) (string, erro
 	return "", nil
 }
 
-// ldapStillAllowed looks a linked account up in its directory ("" = it may sign in).
-func ldapStillAllowed(id *ldapIdentity) string {
+// ldapStillAllowed looks a linked account up in its directory ("" = it may sign in). As at a
+// sign-in with the directory password, the mapping rules decide, and give the role and teams.
+func ldapStillAllowed(r *http.Request, id *ldapIdentity) string {
 	const unavailable = "WRM could not check your account in the directory. Try again later or sign in with your password."
 	if id.Revoked {
 		return "Your directory account may no longer use WRM."
@@ -793,6 +849,23 @@ func ldapStillAllowed(id *ldapIdentity) string {
 	}
 	if why := ldapAccountBlocked(e); why != "" {
 		return "Your directory account may not sign in (" + why + ")."
+	}
+	if len(d.Rules) == 0 {
+		return ""
+	}
+	groups, err := d.groups(c, e)
+	if err != nil {
+		logLine("passkey sign-in: directory %s: read the groups: %v", d.Name, err)
+		return unavailable
+	}
+	m := directoryMap(d.Rules, d.claims(e, groups))
+	if !m.Matched {
+		ldapEndIdentity(r, id, nowRFC(), "no mapping rule matched", "the directory account is no longer in a group that may use WRM")
+		return "Your directory account is not in a group that may use WRM. Ask your administrator."
+	}
+	if err := inTx(func(tx *allOrNothing) { directoryStoreMapping(tx, r, id.UserID, m, "ldap") }); err != nil {
+		logLine("passkey sign-in: directory %s: store the role and teams: %v", d.Name, err)
+		return unavailable
 	}
 	return ""
 }

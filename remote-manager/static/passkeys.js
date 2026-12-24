@@ -33,14 +33,14 @@ Object.assign(LANGS.en, {
   pk_unlock: 'Unlock with a passkey',
   pk_login_mode: 'What your passkey does: {m}',
   pk_mode_passwordless: 'signs you in without a password, unlocks the screen and confirms sensitive actions.',
-  pk_mode_second_factor: 'second step after your password; it also unlocks the screen and confirms sensitive actions.',
+  pk_mode_second_factor: 'WRM asks for it after your password, at every sign-in; it also unlocks the screen and confirms sensitive actions.',
   pk_mode_off: 'unlocks the screen and confirms sensitive actions. You sign in with your password.',
   // Admin → Policies
   pg_passkeys: 'Passkeys',
   p_passkeys: 'Allow passkeys',
   p_passkeys_d: 'Users may add passkeys (Windows Hello, Touch ID, phone, password manager, security key). Browsers allow them only with HTTPS on a host name.',
   p_passkey_login: 'Passkeys at sign-in',
-  p_passkey_login_d: 'Without a password: the device must check the person (fingerprint, face or its PIN), so this also counts as 2FA. Second step: only after the password. Not for sign-in: only unlocking the screen and confirmations. A PIN alone never signs in.',
+  p_passkey_login_d: 'Without a password: the device must check the person (fingerprint, face or its PIN), so this also counts as 2FA. Second step: only after the password, and then always asked from users who have one. Not for sign-in: only unlocking the screen and confirmations. A PIN alone never signs in.',
   po_passkey_login_passwordless: 'Without a password',
   po_passkey_login_second_factor: 'Second step only',
   po_passkey_login_off: 'Not for sign-in',
@@ -54,10 +54,11 @@ Object.assign(LANGS.en, {
   p_passkey_synced_d: 'Passkeys in a password manager or cloud account (Apple, Google, Microsoft), which also work on other devices of the user. Off: only new passkeys that stay on one device, such as a security key. Passkeys that were already added stay.',
   pk_exists: 'This device already has a passkey for your account.',
   pk_su_msg: 'This action needs a confirmation with your passkey. It counts for {m} minutes.',
+  pk_reset_note: 'Passkeys of this account ({n}) stay and still sign in. If somebody else may have added one, also use "Reset two-factor", which removes them.',
 });
 
 Object.assign(LANGS.hr, {
-  pk_h: 'Passkeyi',
+  pk_h: 'Passkeyevi',
   pk_intro: 'Prijava otiskom prsta, licem ili PIN-om uređaja: Windows Hello, Touch ID, Face ID, Android, mobitel pokraj ovog računala (preglednik pokaže QR kod), upravitelj lozinki ili sigurnosni ključ. Otisak, lice i PIN ostaju na vašem uređaju; WRM dobiva samo javni ključ. Passkey radi samo na adresi na kojoj ste ga dodali, pa ga lažna stranica ne može iskoristiti.',
   pk_add: 'Dodaj passkey',
   pk_none: 'Još nema passkeyeva.',
@@ -73,8 +74,8 @@ Object.assign(LANGS.hr, {
   pk_created: 'Dodan {d}',
   pk_used: 'zadnje korišten {d}',
   pk_never: 'još nije korišten',
-  pk_off_admin: 'Administrator je isključio passkeye.',
-  pk_browser_na: 'Ovaj preglednik ne podržava passkeye.',
+  pk_off_admin: 'Administrator je isključio passkeyeve.',
+  pk_browser_na: 'Ovaj preglednik ne podržava passkeyeve.',
   pk_cancelled: 'Zahtjev za passkey je otkazan ili je isteklo vrijeme.',
   pk_sign_in: 'Prijava passkeyem',
   pk_sign_in_d: 'Otisak prsta, lice, PIN uređaja ili mobitel',
@@ -84,26 +85,27 @@ Object.assign(LANGS.hr, {
   pk_unlock: 'Otključaj passkeyem',
   pk_login_mode: 'Što vaš passkey radi: {m}',
   pk_mode_passwordless: 'prijavljuje vas bez lozinke, otključava zaslon i potvrđuje osjetljive radnje.',
-  pk_mode_second_factor: 'drugi je korak nakon lozinke, otključava zaslon i potvrđuje osjetljive radnje.',
+  pk_mode_second_factor: 'WRM ga traži nakon lozinke, pri svakoj prijavi, otključava zaslon i potvrđuje osjetljive radnje.',
   pk_mode_off: 'otključava zaslon i potvrđuje osjetljive radnje. Prijavljujete se lozinkom.',
-  pg_passkeys: 'Passkeyi',
-  p_passkeys: 'Dopusti passkeye',
-  p_passkeys_d: 'Korisnici smiju dodati passkeye (Windows Hello, Touch ID, mobitel, upravitelj lozinki, sigurnosni ključ). Preglednici ih dopuštaju samo uz HTTPS na nazivu poslužitelja.',
-  p_passkey_login: 'Passkeyi pri prijavi',
-  p_passkey_login_d: 'Bez lozinke: uređaj mora provjeriti osobu (otisak, lice ili svoj PIN), pa se to računa i kao 2FA. Drugi korak: samo nakon lozinke. Ne za prijavu: samo otključavanje zaslona i potvrde. Sam PIN nikad ne prijavljuje.',
+  pg_passkeys: 'Passkeyevi',
+  p_passkeys: 'Dopusti passkeyeve',
+  p_passkeys_d: 'Korisnici smiju dodati passkeyeve (Windows Hello, Touch ID, mobitel, upravitelj lozinki, sigurnosni ključ). Preglednici ih dopuštaju samo uz HTTPS na nazivu poslužitelja.',
+  p_passkey_login: 'Passkeyevi pri prijavi',
+  p_passkey_login_d: 'Bez lozinke: uređaj mora provjeriti osobu (otisak, lice ili svoj PIN), pa se to računa i kao 2FA. Drugi korak: samo nakon lozinke, i tada se uvijek traži od korisnika koji ga imaju. Ne za prijavu: samo otključavanje zaslona i potvrde. Sam PIN nikad ne prijavljuje.',
   po_passkey_login_passwordless: 'Bez lozinke',
   po_passkey_login_second_factor: 'Samo drugi korak',
   po_passkey_login_off: 'Ne za prijavu',
-  pk_address_ip: 'Stranica je otvorena preko IP adrese. Preglednici dopuštaju passkeye samo na nazivu poslužitelja s HTTPS-om, na primjer https://wrm.example.com.',
-  pk_address_http: 'Stranica je otvorena bez HTTPS-a. Preglednici dopuštaju passkeye samo uz HTTPS (ili na localhostu).',
+  pk_address_ip: 'Stranica je otvorena preko IP adrese. Preglednici dopuštaju passkeyeve samo na nazivu poslužitelja s HTTPS-om, na primjer https://wrm.example.com.',
+  pk_address_http: 'Stranica je otvorena bez HTTPS-a. Preglednici dopuštaju passkeyeve samo uz HTTPS (ili na localhostu).',
   pk_address_other: 'Nije za ovu adresu: {a}',
   pk_sso: 'Prijavljujete se preko svoje organizacije. Passkey ovdje otključava zaslon i potvrđuje osjetljive radnje.',
   pk_mfa_counts: 'Za vaš je račun 2FA obavezan, a passkey se računa kao drugi faktor.',
   pk_instead: 'Umjesto toga koristi passkey',
-  p_passkey_synced: 'Dopusti sinkronizirane passkeye',
-  p_passkey_synced_d: 'Passkeyi u upravitelju lozinki ili računu u oblaku (Apple, Google, Microsoft), koji rade i na drugim uređajima korisnika. Isključeno: samo novi passkeyi koji ostaju na jednom uređaju, na primjer sigurnosni ključ. Već dodani passkeyi ostaju.',
+  p_passkey_synced: 'Dopusti sinkronizirane passkeyeve',
+  p_passkey_synced_d: 'Passkeyevi u upravitelju lozinki ili računu u oblaku (Apple, Google, Microsoft), koji rade i na drugim uređajima korisnika. Isključeno: samo novi passkeyevi koji ostaju na jednom uređaju, na primjer sigurnosni ključ. Već dodani passkeyevi ostaju.',
   pk_exists: 'Ovaj uređaj već ima passkey za vaš račun.',
   pk_su_msg: 'Za ovu radnju treba potvrda passkeyem. Vrijedi {m} minuta.',
+  pk_reset_note: 'Passkeyevi ovog računa ({n}) ostaju i dalje prijavljuju. Ako je netko drugi mogao dodati svoj, upotrijebite i "Resetiraj dvofaktorsku", koja ih uklanja.',
 });
 
 (function () {
@@ -165,7 +167,7 @@ Object.assign(LANGS.hr, {
       const b = await post('/api/auth/passkey/begin', body);
       const credential = await ask(b.publicKey);
       const me = await post('/api/auth/passkey/finish', {...body, ceremony: b.ceremony, credential});
-      if (mine !== signingIn) return;
+      if (mine !== signingIn) { if (!currentUser) await fetch('/api/auth/logout', {method: 'POST'}); return; } // Back was pressed meanwhile
       $('auth-pass').value = '';
       onSignedIn(me);
     } catch (e) { if (mine === signingIn) authErr(err.id, message(e)); }

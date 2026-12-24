@@ -298,6 +298,9 @@ func parseAuthData(b []byte, wantCredential bool) (*waAuthData, error) {
 	}
 	a := &waAuthData{RPIDHash: b[:32], Flags: b[32], SignCount: binary.BigEndian.Uint32(b[33:37])}
 	rest := b[37:]
+	if a.Flags&waFlagBS != 0 && a.Flags&waFlagBE == 0 {
+		return nil, errors.New("the backup flags contradict each other")
+	}
 	if a.Flags&waFlagAT != 0 {
 		if len(rest) < 18 {
 			return nil, errors.New("attested credential data too short")

@@ -7,6 +7,7 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/base32"
 	"encoding/binary"
 	"encoding/json"
 	"io"
@@ -396,6 +397,163 @@ func TestPasskeySecondFactor(t *testing.T) {
 	if n, _ := userPasskeyCount(u.userID); n != 0 {
 		t.Fatalf("%d passkeys after the reset", n)
 	}
+}
+
+// Whoever knows only the password and signed in before the owner had a second factor cannot
+// add theirs next to it, in either direction.
+func TestPasskeyFirstFactorOnly(t *testing.T) {
+	srv := newTestServer(t)
+	totp := func(b *pkBrowser) int {
+		t.Helper()
+		var setup struct{ Secret string }
+		if code := b.call("POST", "/api/auth/2fa/setup", nil, &setup); code != 200 {
+			return code
+		}
+		key, _ := base32.StdEncoding.WithPadding(base32.NoPadding).DecodeString(setup.Secret)
+		return b.call("POST", "/api/auth/2fa/enable", map[string]string{"code": totpCodeAt(key, time.Now().Unix()/30)}, nil)
+	}
+	passkey := func(b *pkBrowser) int { return b.add(b.device()) }
+	reportSetting(t, "require_2fa", "all")
+	for name, c := range map[string]struct{ owner, thief func(*pkBrowser) int }{
+		"pk-ff-totp": {totp, passkey}, "pk-ff-passkey": {passkey, totp},
+	} {
+		newTestUser(t, srv, name, false)
+		thief, owner := newPKBrowser(t, srv), newPKBrowser(t, srv)
+		thief.password(name)
+		owner.password(name)
+		req := httptest.NewRequest("GET", "/", nil)
+		req.AddCookie(thief.cookie)
+		s, err := lookupSession(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if code := c.owner(owner); code != 200 {
+			t.Fatalf("%s: the owner: %d", name, code)
+		}
+		if code := owner.call("GET", "/api/connections", nil, nil); code != 200 {
+			t.Fatalf("%s: the owner afterwards: %d", name, code)
+		}
+		if code := c.thief(thief); code == 200 {
+			t.Errorf("%s: a session without the second factor added its own", name)
+		}
+		if code := thief.call("GET", "/api/connections", nil, nil); code == 200 {
+			t.Errorf("%s: the session without the second factor works", name)
+		}
+		if err := inTx(func(tx *allOrNothing) { firstFactor(tx, s) }); err != errFactorExists {
+			t.Errorf("%s: the write itself: %v", name, err)
+		}
+	}
+}
+
+// With "second step only" a passkey is asked for after the password also where 2FA is not required.
+func TestPasskeySecondStepOnly(t *testing.T) {
+	srv, _, own, d := pkSetup(t, "pk-step", false)
+	reportSetting(t, "passkey_login", "second_factor")
+	b := newPKBrowser(t, srv)
+	_, me := b.password("pk-step")
+	if strings.Join(me.MFAMethods, ",") != "passkey" || b.cookie != nil {
+		t.Fatalf("the password alone: %+v", me)
+	}
+	if code, _ := b.signIn(d, me.MFAToken); code != 200 {
+		t.Fatalf("second step: %d", code)
+	}
+	var list struct{ Passkeys []struct{ ID int } }
+	own.call("GET", "/api/auth/passkeys", nil, &list)
+	if code := own.call("DELETE", "/api/auth/passkeys/"+itoa(list.Passkeys[0].ID), nil, nil); code != 200 {
+		t.Fatalf("remove where 2FA is not required: %d", code)
+	}
+	if code, me := newPKBrowser(t, srv).password("pk-step"); code != 200 || me.MFARequired {
+		t.Fatalf("afterwards: %d %+v", code, me)
+	}
+}
+
+func TestPasskeyDevices(t *testing.T) {
+	srv, _, own, _ := pkSetup(t, "pk-devices", false)
+	touch := own.device()
+	touch.flags = waFlagUP
+	if code := own.add(touch); code != 400 {
+		t.Errorf("a device that does not check the person: %d", code)
+	}
+	bad := own.device()
+	bad.flags |= waFlagBS
+	if code := own.add(bad); code != 400 {
+		t.Errorf("backed up but not eligible: %d", code)
+	}
+	big := own.device()
+	big.count = 3000000000 // a legal counter above the 32-bit integer of PostgreSQL
+	if code := own.add(big); code != 200 {
+		t.Fatal(code)
+	}
+	if code, me := newPKBrowser(t, srv).signIn(big, ""); code != 200 {
+		t.Errorf("a high counter: %d %+v", code, me)
+	}
+	synced := own.device()
+	synced.flags |= waFlagBE | waFlagBS
+	synced.count = 0
+	if code := own.add(synced); code != 200 {
+		t.Fatal(code)
+	}
+	for range 2 {
+		if code, _ := newPKBrowser(t, srv).signIn(synced, ""); code != 200 {
+			t.Errorf("a synced passkey: %d", code)
+		}
+	}
+	synced.flags = waFlagUP | waFlagUV
+	if code, _ := newPKBrowser(t, srv).signIn(synced, ""); code != 401 {
+		t.Errorf("a synced passkey that says it is not: %d", code)
+	}
+	recordLoginResult("127.0.0.1", true)
+}
+
+// A directory account signs in with its passkey only while the directory lets it use WRM.
+func TestPasskeyDirectory(t *testing.T) {
+	keepRoleSettings(t)
+	keepDirectorySettings(t)
+	srv := newTestServer(t)
+	f := newFakeLDAP(t, true)
+	admin := newTestUser(t, srv, "pk-ld-admin", true)
+	ensureTeam(t, admin, "LDAP Ops")
+	ops, admins := f.group("WRM Operators"), f.group("WRM Admins")
+	dn := f.user("pkdir", "pw-pkdir", ops).dn
+	newLDAPDirectory(t, admin, f, nil)
+	_, _, u := passwordLogin(t, srv, "pkdir", "pw-pkdir")
+	if u == nil {
+		t.Fatal("directory sign-in")
+	}
+	b := newPKBrowser(t, srv)
+	b.cookie = u.cookie
+	d := b.device()
+	if code := b.add(d); code != 200 {
+		t.Fatal(code)
+	}
+	role := func() string {
+		t.Helper()
+		pk, err := loadPasskey(`credential_id=?`, waB64.EncodeToString(d.id))
+		if err != nil {
+			t.Fatal(err)
+		}
+		u, err := loadUser("id=?", pk.UserID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return u.Role
+	}
+	f.addMember(admins, dn)
+	if code, me := newPKBrowser(t, srv).signIn(d, ""); code != 200 || role() != "admin" {
+		t.Fatalf("a new role: %d %+v %s", code, me, role())
+	}
+	f.removeMember(admins, dn)
+	if code, _ := newPKBrowser(t, srv).signIn(d, ""); code != 200 || role() != "operator" {
+		t.Fatalf("the role taken away: %d %s", code, role())
+	}
+	f.removeMember(ops, dn)
+	if code, _ := newPKBrowser(t, srv).signIn(d, ""); code != 403 {
+		t.Fatalf("no longer in a group: %d", code)
+	}
+	if code := b.call("GET", "/api/connections", nil, nil); code == 200 {
+		t.Fatal("the open session went on")
+	}
+	resetLoginLimiter()
 }
 
 func TestPasskeyConfirm(t *testing.T) {

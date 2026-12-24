@@ -1201,6 +1201,15 @@ func apiAuth2FAHandler(w http.ResponseWriter, r *http.Request) {
 		if s.Restricted == "" && !requireStepUpAlways(w, r, "2fa_setup") {
 			return
 		}
+		if s.Restricted != "" {
+			if has, err := hasSecondFactor(u); err != nil {
+				databaseDown(w, "read the second factors of an account", err)
+				return
+			} else if has {
+				jsonError(w, errFactorExists.Error(), 403)
+				return
+			}
+		}
 		secret := newTOTPSecret()
 		if _, err := db.Exec(`UPDATE users SET totp_pending=? WHERE id=?`, encryptValue(secret), u.ID); err != nil {
 			unchanged(w, "start the setup of 2FA", err)
@@ -1226,12 +1235,15 @@ func apiAuth2FAHandler(w http.ResponseWriter, r *http.Request) {
 		}
 		codes, hashed := newRecoveryCodes()
 		if err := inTx(func(tx *allOrNothing) {
+			if s.Restricted == "mfa" {
+				firstFactor(tx, s)
+			}
 			tx.Exec(`UPDATE users SET totp_secret=?, totp_enabled=1, totp_pending='', totp_last_step=?, recovery_codes=? WHERE id=?`,
 				encryptValue(secret), step, hashed, u.ID)
-			if s.Restricted == "mfa" {
-				tx.Exec(`UPDATE auth_sessions SET restricted='' WHERE id=?`, s.ID)
-			}
-		}); err != nil {
+		}); errors.Is(err, errFactorExists) {
+			jsonError(w, err.Error(), 403)
+			return
+		} else if err != nil {
 			unchanged(w, "turn 2FA on", err)
 			return
 		}

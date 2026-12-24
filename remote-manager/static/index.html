@@ -11455,7 +11455,7 @@ async function adminUserAction(id, action, confirmKey) {
 
 async function adminResetPassword(id) {
   const u = adminUsersCache.find(x => x.id === id);
-  if (!(await uiConfirm(t('reset_password_q').replace('{u}', u ? u.username : ''), {okText: t('reset_password'), danger: true}))) return;
+  if (!(await uiConfirm(t('reset_password_q').replace('{u}', u ? u.username : '') + (u && u.passkeys ? ' ' + t('pk_reset_note').replace('{n}', u.passkeys) : ''), {okText: t('reset_password'), danger: true}))) return;
   const res = await fetch('/api/admin/users/' + id + '/reset-password', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({must_change_password: true})});
   const d = await res.json().catch(() => ({}));
   if (!res.ok) { showToast(d.error || t('failed'), 'error'); return; }
