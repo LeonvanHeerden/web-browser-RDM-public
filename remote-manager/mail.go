@@ -338,6 +338,8 @@ func mailObserve(in alertInput) {
 		mailSecurityNotice(byUser(in.Username), "password_changed", "Your WRM password was changed", "Tvoja WRM lozinka je promijenjena", in.IP)
 	case "auth.2fa_enabled":
 		mailSecurityNotice(byUser(in.Username), "2fa_enabled", "Two-factor authentication was turned on for your WRM account", "Za tvoj WRM račun uključena je dvofaktorska autentifikacija", in.IP)
+	case "auth.passkey_added":
+		mailSecurityNotice(byUser(in.Username), "passkey_added", "A passkey was added to your WRM account", "Tvojem WRM računu dodan je passkey", in.IP)
 	case "auth.2fa_disabled":
 		mailSecurityNotice(byUser(in.Username), "2fa_disabled", "Two-factor authentication was turned off for your WRM account", "Za tvoj WRM račun isključena je dvofaktorska autentifikacija", in.IP)
 	case "admin.user_password_reset":

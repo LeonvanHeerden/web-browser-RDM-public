@@ -330,7 +330,7 @@ func planLevelChange(level string, r *http.Request, sessionID int) levelPlan {
 		return "", false
 	}
 	if v, ok := will("require_2fa"); ok {
-		q := `SELECT COUNT(*) FROM users WHERE disabled=0 AND totp_enabled=0`
+		q := `SELECT COUNT(*) FROM users WHERE disabled=0 AND ` + noSecondFactorSQL()
 		if v == "admins" {
 			q += ` AND is_admin=1`
 		}

@@ -239,6 +239,9 @@ func cliDoReset(u *userRow, reset2FA bool) error {
 	}
 	if _, err := changeSignIn(nil, u.ID, 0, 0, "password reset on the server", func(tx *allOrNothing) {
 		tx.Exec(`UPDATE users SET password_hash=?, must_change_password=1, failed_logins=0, locked_until='', password_changed_at=?`+second+` WHERE id=?`, hash, nowRFC(), u.ID)
+		if reset2FA {
+			tx.Exec(`DELETE FROM passkeys WHERE user_id=?`, u.ID)
+		}
 	}); err != nil {
 		return err
 	}

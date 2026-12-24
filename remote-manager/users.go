@@ -437,6 +437,9 @@ func restrictionFor(u *userRow) string {
 		return "password"
 	}
 	if !u.TOTPEnabled && (mfaRequiredByPolicy(u.IsAdmin) || u.BreakGlass) {
+		if steps, err := secondSteps(u); err == nil && len(steps) > 0 {
+			return "" // a passkey is the second factor
+		}
 		return "mfa"
 	}
 	return ""
@@ -463,6 +466,7 @@ func mePayload(r *http.Request, userID int, restricted string) map[string]interf
 		"recovery_codes_left": recoveryCodesLeft(u.Recovery),
 		"password_min_length": settingInt("password_min_length"),
 		"screen_lock":         screenLockPolicy(u.ID),
+		"passkey_login":       passkeyLoginMode(),
 		"appearance":          appearancePolicy(),
 		"ai_profile":          aiProfileID(u.ID),
 		"policy": map[string]interface{}{
@@ -662,6 +666,7 @@ func apiAuthConfigHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	out["sso"], out["local_login_limited"] = oidcSignInOptions(), limited
 	out["ldap"] = ldapSignInOptions()
+	out["passkey"] = passkeyConfig(r)
 	// v14.6.2: "Forgot password?" and the e-mail field of self-registration
 	out["password_reset"], out["registration_email"] = passwordResetOffered(), n > 0 && registrationNeedsEmail()
 	if st := lockdown(); st.On {
@@ -961,8 +966,7 @@ func apiAuthLoginHandler(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, "This emergency (break-glass) account may only sign in from the networks the administrator allowed.", 403)
 		return
 	}
-	if u.TOTPEnabled {
-		jsonOK(w, map[string]interface{}{"mfa_required": true, "mfa_token": newMFAToken(u.ID)})
+	if askSecondStep(w, u) {
 		return
 	}
 	finishLogin(w, r, u, "password")
@@ -1408,7 +1412,8 @@ func apiAdminUsersHandler(w http.ResponseWriter, r *http.Request) {
 			COALESCE(u.email,''), COALESCE(u.email_verified,0), COALESCE(u.email_pending,''), COALESCE(u.activation_pending,0),
 			(SELECT COUNT(*) FROM connections c WHERE c.user_id=u.id),
 			(SELECT COUNT(*) FROM share_links s WHERE s.owner_id=u.id),
-			(SELECT COUNT(*) FROM auth_sessions a WHERE a.user_id=u.id)
+			(SELECT COUNT(*) FROM auth_sessions a WHERE a.user_id=u.id),
+			(SELECT COUNT(*) FROM passkeys p WHERE p.user_id=u.id)
 			FROM users u ORDER BY u.username`)
 		if err != nil {
 			jsonError(w, err.Error(), 500)
@@ -1418,9 +1423,9 @@ func apiAdminUsersHandler(w http.ResponseWriter, r *http.Request) {
 		now, connected := time.Now(), usersConnected()
 		users := []map[string]interface{}{}
 		for rows.Next() {
-			var id, isAdmin, breakGlass, disabled, totp, mustChange, nConn, nShares, nSess, emailOK, actPending int
+			var id, isAdmin, breakGlass, disabled, totp, mustChange, nConn, nShares, nSess, nPasskeys, emailOK, actPending int
 			var username, dn, role, created, lastLogin, lastIP, lockedUntil, email, emailPending string
-			rows.Scan(&id, &username, &dn, &isAdmin, &role, &breakGlass, &disabled, &totp, &created, &lastLogin, &lastIP, &lockedUntil, &mustChange, &email, &emailOK, &emailPending, &actPending, &nConn, &nShares, &nSess)
+			rows.Scan(&id, &username, &dn, &isAdmin, &role, &breakGlass, &disabled, &totp, &created, &lastLogin, &lastIP, &lockedUntil, &mustChange, &email, &emailOK, &emailPending, &actPending, &nConn, &nShares, &nSess, &nPasskeys)
 			locked := false
 			if t, ok := parseTS(lockedUntil); ok && now.Before(t) {
 				locked = true
@@ -1429,8 +1434,8 @@ func apiAdminUsersHandler(w http.ResponseWriter, r *http.Request) {
 				"id": id, "username": username, "display_name": dn, "is_admin": isAdmin == 1, "disabled": disabled == 1,
 				"totp_enabled": totp == 1, "created_at": created, "last_login_at": lastLogin, "last_login_ip": lastIP,
 				"locked": locked, "must_change_password": mustChange == 1, "connections": nConn, "shares": nShares,
-				"sessions": nSess,
-				"role":     roleOf(isAdmin == 1, role), "break_glass": breakGlass == 1 && isAdmin == 1,
+				"sessions": nSess, "passkeys": nPasskeys,
+				"role": roleOf(isAdmin == 1, role), "break_glass": breakGlass == 1 && isAdmin == 1,
 				"email": email, "email_verified": emailOK == 1, "email_pending": emailPending,
 				"activation_pending": actPending == 1 && disabled == 1,
 			})
@@ -1779,6 +1784,7 @@ func apiAdminUserByIDHandler(w http.ResponseWriter, r *http.Request) {
 		}
 		if _, err := changeSignIn(r, id, 0, adminID, "2FA reset by an administrator", func(tx *allOrNothing) {
 			tx.Exec(`UPDATE users SET totp_secret='', totp_enabled=0, totp_pending='', recovery_codes='' WHERE id=?`, id)
+			tx.Exec(`DELETE FROM passkeys WHERE user_id=?`, id)
 		}); err != nil {
 			signInUnchanged(w, id, err)
 			return

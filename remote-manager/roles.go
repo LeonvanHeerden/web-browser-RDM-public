@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"regexp"
@@ -233,7 +234,7 @@ func requireStepUpAlways(w http.ResponseWriter, r *http.Request, action string) 
 	hasPassword := false
 	u, err := loadUser("id=?", s.UserID)
 	if err == nil {
-		hasPassword, err = userHasPassword(u)
+		hasPassword, err = stepUpByPassword(u)
 	}
 	if err != nil {
 		databaseDown(w, "read how an account signs in", err)
@@ -244,12 +245,23 @@ func requireStepUpAlways(w http.ResponseWriter, r *http.Request, action string) 
 	json.NewEncoder(w).Encode(map[string]interface{}{
 		"error":   "Confirm with your password (and 2FA code) to continue",
 		"step_up": true, "action": action, "totp": u.TOTPEnabled,
-		"password": hasPassword, "sso": userSSOProviders(s.UserID),
+		"password": hasPassword, "sso": userSSOProviders(s.UserID), "passkey": passkeyConfirms(s.UserID),
 	})
 	return false
 }
 
-// POST /api/auth/step-up {password, code}
+// stepUpByPassword: the account can confirm with its password, and a code where it has an
+// authenticator app. Not when a passkey is its only second factor and one is required: the
+// password alone is then less than the sign-in asked for.
+func stepUpByPassword(u *userRow) (bool, error) {
+	steps, err := secondSteps(u)
+	if err != nil || len(steps) == 1 && steps[0] == "passkey" {
+		return false, err
+	}
+	return userHasPassword(u)
+}
+
+// POST /api/auth/step-up {password, code} or {passkey}
 func apiAuthStepUpHandler(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		jsonError(w, "Method not allowed", 405)
@@ -264,8 +276,10 @@ func apiAuthStepUpHandler(w http.ResponseWriter, r *http.Request) {
 		Password string `json:"password"`
 		Code     string `json:"code"`
 		Action   string `json:"action"`
+
+		Passkey *passkeyProof `json:"passkey"`
 	}
-	if json.NewDecoder(r.Body).Decode(&in) != nil {
+	if json.NewDecoder(io.LimitReader(r.Body, 64<<10)).Decode(&in) != nil {
 		jsonError(w, "Bad JSON", 400)
 		return
 	}
@@ -293,15 +307,32 @@ func apiAuthStepUpHandler(w http.ResponseWriter, r *http.Request) {
 		}
 		jsonError(w, msg, 403)
 	}
-	if ok, err := userCheckPassword(u, in.Password); err != nil {
+	method := "passkey"
+	if in.Passkey != nil {
+		var refused errPasskeyRefused
+		if _, err := in.Passkey.check(r, s, "step_up"); errors.As(err, &refused) {
+			fail("passkey: "+truncateStr(refused.why, 120), "The passkey was not accepted: "+refused.why)
+			return
+		} else if err != nil {
+			databaseDown(w, "check a passkey", err)
+			return
+		}
+	} else if ok, err := stepUpByPassword(u); err != nil {
+		databaseDown(w, "read how an account signs in", err)
+		return
+	} else if !ok {
+		jsonError(w, "Confirm with your passkey or your organisation's sign-in", 403)
+		return
+	} else if ok, err := userCheckPassword(u, in.Password); err != nil {
 		databaseDown(w, "read how an account signs in", err)
 		return
 	} else if !ok {
 		fail("wrong password", "Wrong password")
 		return
+	} else {
+		method = "password"
 	}
-	method := "password"
-	if u.TOTPEnabled {
+	if u.TOTPEnabled && in.Passkey == nil {
 		code := strings.TrimSpace(in.Code)
 		factor, _, err := consumeUserSecondFactor(u, code)
 		if err != nil {

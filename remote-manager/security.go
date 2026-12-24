@@ -702,6 +702,8 @@ var publicAPIPaths = []string{
 	"/api/auth/login",
 	"/api/auth/logout",
 	"/api/auth/mfa",
+	"/api/auth/passkey/begin",
+	"/api/auth/passkey/finish",
 	"/api/auth/oidc/start",
 	"/api/auth/oidc/callback",
 	"/api/auth/oidc/result",
