@@ -146,6 +146,15 @@ func TestImportMoreFormats(t *testing.T) {
 		if code, _, raw = autoImport(t, u, "confCons.xml", file, nil); code != 400 || raw["need_password"] != true {
 			t.Fatalf("old file without password: %d %v", code, raw)
 		}
+		// By chance the wrong password can give valid padding: the file still needs its password.
+		for lucky := false; !lucky; {
+			file = mrEncryptCBC(inner, "Old-Master")
+			_, err := mrCrypto{password: "mR3m"}.decrypt(file)
+			lucky = err == nil
+		}
+		if code, _, raw = autoImport(t, u, "confCons.xml", file, nil); code != 400 || raw["need_password"] != true {
+			t.Fatalf("valid padding by chance: %d %v", code, raw)
+		}
 
 		tf := `<mrng:Connections xmlns:mrng="http://mremoteng.org" Name="Connections" EncryptionEngine="Twofish" BlockCipherMode="GCM" KdfIterations="1000" FullFileEncryption="false" Protected="` +
 			mrEncryptTwofish(t, "ThisIsNotProtected", "mR3m") + `" ConfVersion="2.8"><Node Name="tf01" Type="Connection" Protocol="RDP" Hostname="tf01.example.com" Port="3389" Username="adm" Domain="CORP" Password="` +

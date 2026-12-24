@@ -23,6 +23,7 @@ Requests from users: monitoring for many servers (#292), sorted lists (#229) and
 
 - Saving a connection while another one is opened no longer closes the second dialog or writes tunnels into the wrong connection.
 - The tunnel list of a share did not name the connection of a tunnel.
+- Importing an old encrypted mRemoteNG file without its master password could, in about 1 of 256 cases, end with an XML error instead of asking for the password.
 
 ### Database
 
