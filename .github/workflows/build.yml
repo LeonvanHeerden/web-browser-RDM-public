@@ -76,6 +76,60 @@ jobs:
           node tools/check-links.js
           node --test tools/test-git-simple.js tools/test-ai-events.js tools/test-ai-rail.js tools/test-activity-center.js tools/test-home.js tools/test-simple-mode.js tools/test-git-confidence.js tools/test-addon-health.js tools/test-bitwarden-runtime.js tools/test-conn-diag.js tools/test-admin-diag.js tools/test-nodes.js tools/test-palette-windows.js tools/test-appimage.js tools/test-workspace-context.js tools/test-git-client.js tools/test-monitoring.js tools/test-addon-bridge.js tools/test-addon-host-bridge.js tools/test-mcp-server-select.js tools/test-ui-actions.js tools/test-mcpb-restart.js tools/test-clipboard.js tools/test-serial.js tools/test-wiki.js tools/test-help-lists.js
 
+  # The UI against a running WRM in a real browser. The checks above read the source and cannot
+  # see a screen that opens empty.
+  browser:
+    name: UI in a browser
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: remote-manager/go.mod
+          cache: false
+
+      - name: Download Go modules (retries on network errors)
+        working-directory: remote-manager
+        run: |
+          for i in 1 2 3 4 5; do
+            go mod download && exit 0
+            echo "go mod download failed (attempt $i), retrying..."; sleep $((i * 10))
+          done
+          exit 1
+
+      - name: Build WRM
+        working-directory: remote-manager
+        run: go build -o "$RUNNER_TEMP/wrm" .
+
+      - name: Start WRM with an empty database and an admin account
+        env:
+          WRM_PASS: browser-tests-${{ github.run_id }}
+        run: |
+          mkdir "$RUNNER_TEMP/data"
+          PORT=8780 DB_PATH="$RUNNER_TEMP/data/wrm.db" nohup "$RUNNER_TEMP/wrm" > "$RUNNER_TEMP/wrm.log" 2>&1 &
+          for _ in $(seq 1 30); do curl -fs http://localhost:8780/ > /dev/null && break; sleep 1; done
+          curl -fsS -X POST http://localhost:8780/api/auth/register \
+            -H 'Content-Type: application/json' -H 'Origin: http://localhost:8780' -H 'X-WRM-Request: 1' \
+            -d "{\"username\":\"admin\",\"password\":\"${WRM_PASS}\"}" > /dev/null
+
+      - name: Browser tests
+        env:
+          WRM_URL: http://localhost:8780
+          WRM_PASS: browser-tests-${{ github.run_id }}
+        run: |
+          npm ci --prefix tools/wiki --ignore-scripts --no-audit --no-fund
+          CHROMIUM_PATH="$(command -v google-chrome || command -v chromium)"
+          export CHROMIUM_PATH
+          node --test --test-concurrency=1 $(grep -l 'WRM_URL' tools/test-*.js)
+
+      - name: Log of WRM
+        if: failure()
+        run: tail -n 200 "$RUNNER_TEMP/wrm.log"
+
   # The same Go tests on PostgreSQL (DB_URL): the oldest supported and the newest major version.
   # The tests reach the server through its Unix socket, as an account without special rights that
   # may only create databases.
@@ -430,10 +484,10 @@ jobs:
     permissions:
       contents: write   # create the tag
       actions: write    # start this workflow on the tag
-    needs: [build, appimage, docker, postgres]
+    needs: [build, appimage, docker, postgres, browser]
     # build and appimage depend on create-release, which is skipped on branch pushes: without
     # !cancelled() the implicit success() check skips this job too.
-    if: ${{ !cancelled() && needs.build.result == 'success' && needs.appimage.result == 'success' && needs.docker.result == 'success' && needs.postgres.result == 'success' && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+    if: ${{ !cancelled() && needs.build.result == 'success' && needs.appimage.result == 'success' && needs.docker.result == 'success' && needs.postgres.result == 'success' && needs.browser.result == 'success' && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
     concurrency:
       group: auto-release
       cancel-in-progress: false

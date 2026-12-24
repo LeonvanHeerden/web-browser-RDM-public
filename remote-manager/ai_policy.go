@@ -430,7 +430,7 @@ func aiCoreDestructive(rule string) bool {
 // MCP client answering its own elicitation question.
 func aiRuleIsDestructive(rule string) bool {
 	for _, r := range aiDestructiveRules {
-		if r.ID == rule && rule != "admin_pattern" && rule != "delete_top_files" {
+		if r.ID == rule && rule != "admin_pattern" && !oneOf(rule, aiAskRules...) {
 			return true
 		}
 	}
@@ -704,6 +704,12 @@ func aiEvaluateAuto(auto *aiAutoLimits, cmd, home string, now time.Time, v roVer
 			return aiDecision{Action: aiDeny, Rule: "auto_deny", Reason: "the command matches the session's deny list (" + m + ")"}
 		}
 	}
+	// also behind sudo, sh -c, timeout, "if …; then" and the like
+	for _, c := range aiBlockedCandidates(cmd) {
+		if m := matchAny(auto.Deny, c, false); m != "" {
+			return aiDecision{Action: aiDeny, Rule: "auto_deny", Reason: "the command matches the session's deny list (" + m + ")"}
+		}
+	}
 	if ok, why := auto.active(now); !ok {
 		return aiDecision{Action: aiApprove, Rule: "auto_limit", Reason: why}
 	}
@@ -715,13 +721,30 @@ func aiEvaluateAuto(auto *aiAutoLimits, cmd, home string, now time.Time, v roVer
 	if p.Err != "" || p.Brace || (!all && (p.opaque() || p.Vars)) {
 		return aiDecision{Action: aiApprove, Rule: "auto_outside", Reason: "the command cannot be checked against the allow list (" + v.Reason + ")"}
 	}
-	st := newROState()
-	for i, s := range p.Segs {
+	st, dirs := newROState(), newShDirs()
+	pathDeny := expandAll(auto.PathDeny, home)
+	// writes reports a target on the deny list, in every directory the line may be in.
+	writes := func(target string) *aiDecision {
+		for _, dir := range dirs.dirs {
+			if m := matchAny(pathDeny, aiExpandHome(shInDir(dir, target), home), true); m != "" {
+				return &aiDecision{Action: aiDeny, Rule: "auto_deny", Reason: "writes to a path on the session's deny list (" + m + ")"}
+			}
+		}
+		if dirs.unknown && len(pathDeny) > 0 && shRelative(target) {
+			return &aiDecision{Action: aiApprove, Rule: "auto_outside", Reason: "writes to " + target + " in a directory that WRM cannot tell from the command"}
+		}
+		return nil
+	}
+	segs := append([]shSegment(nil), p.Segs...)
+	for i := range segs {
+		segs[i] = segs[i].command()
+	}
+	for i, s := range segs {
 		for _, r := range s.Redirs {
 			if r.writes() && r.Target != "/dev/null" {
 				t := aiExpandHome(r.Target, home)
-				if m := matchAny(expandAll(auto.PathDeny, home), t, true); m != "" {
-					return aiDecision{Action: aiDeny, Rule: "auto_deny", Reason: "writes to a path on the session's deny list (" + m + ")"}
+				if d := writes(r.Target); d != nil {
+					return *d
 				}
 				if !all && matchAny(expandAll(auto.PathAllow, home), t, true) == "" {
 					return aiDecision{Action: aiApprove, Rule: "auto_outside", Reason: "writes to " + r.Target + ", which is not in the allow list"}
@@ -731,9 +754,8 @@ func aiEvaluateAuto(auto *aiAutoLimits, cmd, home string, now time.Time, v roVer
 		if inner, _ := innerCommand(s.Words); len(inner) > 0 {
 			name, _ := cmdName(inner[0])
 			for _, target := range aiWritePathOperands(name, inner[1:]) {
-				t := aiExpandHome(target, home)
-				if m := matchAny(expandAll(auto.PathDeny, home), t, true); m != "" {
-					return aiDecision{Action: aiDeny, Rule: "auto_deny", Reason: "writes to a path on the session's deny list (" + m + ")"}
+				if d := writes(target); d != nil {
+					return *d
 				}
 			}
 		}
@@ -749,10 +771,14 @@ func aiEvaluateAuto(auto *aiAutoLimits, cmd, home string, now time.Time, v roVer
 			continue
 		}
 		name, _ := cmdName(s.Words[0])
-		st.at(p.Segs, i)
+		if all && strings.ContainsAny(name, "$`") {
+			return aiDecision{Action: aiApprove, Rule: "auto_outside", Reason: "the name of the command is in a variable (" + truncateStr(s.Words[0], 80) + ")"}
+		}
+		st.at(segs, i)
+		dirs.follow(s.Words, st.sure)
 		seg := s
 		seg.Redirs = nil // checked above
-		if st.segment(seg).ReadOnly && (v.Git == "" || !isGit(s)) {
+		if st.segment(seg).ReadOnly && (v.Git == "" || !isGit(s)) && len(s.Words) == len(p.Segs[i].Words) {
 			continue
 		}
 		for _, w := range aiPathOperands(name, s.Words[1:]) {
@@ -760,8 +786,8 @@ func aiEvaluateAuto(auto *aiAutoLimits, cmd, home string, now time.Time, v roVer
 				return aiDecision{Action: aiApprove, Rule: "auto_outside", Reason: w + " is a sensitive file (" + why + ")"}
 			}
 		}
-		if matchAny(auto.Allow, strings.Join(s.Words, " "), false) == "" {
-			return aiDecision{Action: aiApprove, Rule: "auto_outside", Reason: "\"" + truncateStr(strings.Join(s.Words, " "), 80) + "\" is not in the session's allow list"}
+		if line := strings.Join(p.Segs[i].Words, " "); matchAny(auto.Allow, line, false) == "" {
+			return aiDecision{Action: aiApprove, Rule: "auto_outside", Reason: "\"" + truncateStr(line, 80) + "\" is not in the session's allow list"}
 		}
 	}
 	if all {

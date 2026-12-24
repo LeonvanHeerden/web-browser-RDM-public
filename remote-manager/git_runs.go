@@ -1018,14 +1018,18 @@ func (c itemCtx) scanOne(s *deploySession) (*gitScanResult, error) {
 
 // apply backs up, writes atomically, checks and rolls back on failure. It returns whether
 // files were changed and an error (after the automatic rollback).
-func (c itemCtx) apply(s *deploySession, ops []*deployOp, bundle string, now time.Time, check []string, custom string) error {
+func (c itemCtx) apply(s *deploySession, ops []*deployOp, version bool, bundle string, now time.Time, check []string, custom string) error {
+	c.step("backup")
+	if err := s.checkOps(ops, version); err != nil {
+		c.log("backup", "fail", err.Error())
+		return err
+	}
 	var rels []string
 	for _, op := range ops {
 		if op.Existed {
 			rels = append(rels, op.Rel)
 		}
 	}
-	c.step("backup")
 	if err := s.makeBackup(bundle, now, rels, true); err != nil {
 		c.log("backup", "fail", err.Error())
 		return err
@@ -1236,14 +1240,14 @@ func (run *gitRun) deployFiles(it *gitRunItem) error {
 	}
 	now := time.Now()
 	bundle := bundleOf(t, run.Label)
-	if err := c.apply(s, ops, bundle, now, rels, run.P.Checks[in.App]); err != nil {
+	_, vmdExists := sr.Files["VERSION.md"]
+	if err := c.apply(s, ops, vmdExists, bundle, now, rels, run.P.Checks[in.App]); err != nil {
 		return err
 	}
 	written := map[string]bool{}
 	for _, r := range rels {
 		written[r] = true
 	}
-	_, vmdExists := sr.Files["VERSION.md"]
 	vcrlf := s.mostlyCRLF()
 	if c, known := s.crlf["VERSION.md"]; known {
 		vcrlf = c
@@ -1364,10 +1368,10 @@ func (run *gitRun) rollbackItem(it *gitRunItem) error {
 		return err
 	}
 	now := time.Now()
-	if err := c.apply(s, ops, run.Label, now, check, run.P.Checks[in.App]); err != nil {
+	_, vmdExists := sr.Files["VERSION.md"]
+	if err := c.apply(s, ops, vmdExists, run.Label, now, check, run.P.Checks[in.App]); err != nil {
 		return err
 	}
-	_, vmdExists := sr.Files["VERSION.md"]
 	var vop *deployOp
 	switch {
 	case b.Version != "" || b.Commit != "":
@@ -1467,6 +1471,9 @@ func (run *gitRun) stampItem(it *gitRunItem) error {
 	content := versionMDNote(t, versionRows(t, plan, nil), time.Now(), s.host, s.user, bundleOf(t, run.Label), note, vcrlf)
 	c.step("version")
 	vop := &deployOp{Rel: "VERSION.md", Content: content, Existed: vmdExists, Mode: "644"}
+	if err := s.checkOps(nil, vmdExists); err != nil {
+		return err
+	}
 	if err := s.stage([]*deployOp{vop}); err != nil {
 		return err
 	}

@@ -15,8 +15,7 @@ const {test} = require('node:test');
 const url = process.env.WRM_URL;
 
 test('Workboard menu manages panels and addons together', {skip: !url && 'WRM_URL not set'}, async () => {
-  const {chromium} = require('playwright');
-  const browser = await chromium.launch();
+  const browser = await require('./browser').launch();
   try {
     const page = await (await browser.newContext({viewport: {width: 1600, height: 900}})).newPage();
     const errors = [];

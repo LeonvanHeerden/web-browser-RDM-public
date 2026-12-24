@@ -262,7 +262,7 @@ func precheckDirs(cl *ssh.Client, dirs []string) (map[string]*gitDirCheck, strin
 	for i, d := range dirs {
 		fmt.Fprintf(&sb, "D=%s; I=%d\n", shellQuote(d), i)
 		sb.WriteString(`if [ -e "$D" ] && [ ! -d "$D" ]; then printf '%s\tX\tnotdir\n' $I; fi
-if [ -d "$D" ]; then printf '%s\tX\texists\n' $I; printf '%s\tN\t%s\n' $I "$(find "$D" -type f 2>/dev/null | head -n 100000 | wc -l | tr -d ' ')"
+if [ -d "$D" ]; then printf '%s\tX\texists\n' $I; printf '%s\tN\t%s\n' $I "$(find -H "$D" -type f 2>/dev/null | head -n 100000 | wc -l | tr -d ' ')"
   [ -f "$D/VERSION.md" ] && head -n 12 "$D/VERSION.md" | sed "s/^/$I	V	/"; fi
 P=$D; while [ ! -d "$P" ]; do P=${P%/*}; [ -n "$P" ] || P=/; done
 printf '%s\tP\t%s\n' $I "$P"
@@ -701,6 +701,11 @@ func (c itemCtx) placeStaged(s *deploySession, staging string, rels []string, ex
 		}
 	}
 	_, vmd := existing["VERSION.md"]
+	if err := s.checkOps(ops, vmd); err != nil {
+		c.log("backup", "fail", err.Error())
+		s.dropStaging(staging)
+		return nil, err
+	}
 	if len(replaced) > 0 || vmd {
 		c.step("backup")
 		if err := s.makeBackup(bundle, now, replaced, true); err != nil {

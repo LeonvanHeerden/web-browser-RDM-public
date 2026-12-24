@@ -58,8 +58,13 @@ var aiDestructiveRules = []struct{ ID, What string }{
 	{"wrm_recovery", "WRM's own account recovery on its host: wrm -reset-password, -reset-2fa, -lockdown"},
 	{"windows_recursive_delete", "recursive PowerShell/cmd deletions, enumeration pipelines, loops, or encoded commands not safely inspected"},
 	{"delete_top_files", "find -delete of named files directly in / or a system directory (-maxdepth 1, -type f, -name …): not refused, always asks"},
+	{"relative_delete", "recursive deletion of a relative path after cd into a data directory (/srv, /opt, /home …) or into one that cannot be read from the command: not refused, always asks"},
+	{"network_down", "taking a network interface or the network service down: not refused, always asks"},
 	{"admin_pattern", "patterns added by the administrator (ai_blocked_commands)"},
 }
+
+// aiAskRules are the rules that ask instead of refusing.
+var aiAskRules = []string{"delete_top_files", "relative_delete", "network_down"}
 
 var aiSystemDirs = map[string]bool{
 	"/": true, "/bin": true, "/boot": true, "/dev": true, "/etc": true, "/home": true, "/lib": true, "/lib32": true, "/lib64": true,
@@ -242,6 +247,7 @@ func skipWrapperArgs(args []string) []string {
 }
 
 func blockWords(words []string) *aiBlock {
+	words = words[shKeywordCount(words):]
 	// wrappers that run the rest of the line: env VAR=x, nohup, exec, command, setsid …
 	for len(words) > 0 {
 		w, _ := cmdName(words[0])
@@ -291,6 +297,8 @@ func blockWords(words []string) *aiBlock {
 			}
 			if w == "chroot" && len(words) > 1 {
 				words = words[1:]
+			} else if w == "exec" && len(words) > 2 && words[1] == "-a" {
+				words = words[2:] // exec -a <name shown for the process> command
 			}
 		case oneOf(w, "busybox", "toybox"):
 			// busybox rm -rf / runs the applet that follows the wrapper name.
@@ -310,6 +318,16 @@ func blockWords(words []string) *aiBlock {
 				return blockWords(rest)
 			}
 			return nil
+		case oneOf(w, shRunners...):
+			var soft *aiBlock
+			for i := 1; i < len(words); i++ {
+				if b := blockWords(words[i:]); b != nil && !b.Ask && !b.Power {
+					return b
+				} else if b != nil && soft == nil {
+					soft = b
+				}
+			}
+			return soft
 		case strings.HasPrefix(words[0], "-") && len(words) > 1 && !oneOf(w, "-c"):
 		default:
 			goto done
@@ -405,6 +423,9 @@ done:
 				if oneOf(u, "ssh", "sshd", "openssh-server", "dropbear") {
 					return &aiBlock{Rule: "ssh_lockout", Why: "systemctl " + sub + " " + u + " cuts off SSH access"}
 				}
+				if oneOf(u, "NetworkManager", "networking", "network", "systemd-networkd") {
+					return &aiBlock{Rule: "network_down", Ask: true, Why: "systemctl " + sub + " " + u + " takes the network down"}
+				}
 				if oneOf(u, "auditd", "systemd-journald", "rsyslog", "syslog", "syslog-ng") {
 					return &aiBlock{Rule: "audit_off", Why: "systemctl " + sub + " " + u + " stops logging"}
 				}
@@ -445,8 +466,19 @@ done:
 			return &aiBlock{Rule: "kill_init", Why: name + " -u root"}
 		}
 	case name == "iptables" || name == "ip6tables":
-		if hasOpt(args, "F", "--flush") && len(pos) == 0 {
-			return &aiBlock{Rule: "ssh_lockout", Why: name + " -F removes every rule"}
+		chains := positionals(args, "-t", "--table", "-w", "--wait", "-W", "--wait-interval")
+		table := "filter"
+		for i, a := range args {
+			if oneOf(a, "-t", "--table") && i+1 < len(args) {
+				table = args[i+1]
+			} else if t := strings.TrimPrefix(a, "--table="); t != a {
+				table = t
+			} else if t := strings.TrimPrefix(a, "-t"); t != a && t != "" {
+				table = t
+			}
+		}
+		if hasOpt(args, "F", "--flush") && table == "filter" && (len(chains) == 0 || oneOf(chains[0], "INPUT", "OUTPUT")) {
+			return &aiBlock{Rule: "ssh_lockout", Why: name + " -F removes the rules that let connections in"}
 		}
 		for i, a := range args {
 			if (a == "-P" || a == "--policy") && i+2 < len(args) && strings.ToUpper(args[i+1]) == "INPUT" && oneOf(strings.ToUpper(args[i+2]), "DROP", "REJECT") {
@@ -454,8 +486,22 @@ done:
 			}
 		}
 	case name == "nft":
-		if len(pos) >= 2 && pos[0] == "flush" && pos[1] == "ruleset" {
-			return &aiBlock{Rule: "ssh_lockout", Why: "nft flush ruleset"}
+		if len(pos) >= 2 && oneOf(pos[0], "flush", "delete") && (pos[1] == "ruleset" || pos[1] == "table") {
+			return &aiBlock{Rule: "ssh_lockout", Why: "nft " + pos[0] + " " + pos[1]}
+		}
+	case name == "firewall-cmd":
+		if anyArg(args, "--panic-on") {
+			return &aiBlock{Rule: "ssh_lockout", Why: "firewall-cmd --panic-on drops every connection"}
+		}
+	case name == "ip":
+		if len(pos) >= 3 && strings.HasPrefix("link", pos[0]) && pos[1] == "set" && pos[len(pos)-1] == "down" {
+			return &aiBlock{Rule: "network_down", Ask: true, Why: "takes the network interface " + pos[len(pos)-2] + " down"}
+		}
+	case name == "ifdown" || name == "ifconfig" && oneOf("down", pos...):
+		return &aiBlock{Rule: "network_down", Ask: true, Why: name + " takes a network interface down"}
+	case name == "nmcli":
+		if oneOf("off", pos...) || oneOf("down", pos...) || oneOf("disconnect", pos...) {
+			return &aiBlock{Rule: "network_down", Ask: true, Why: "nmcli takes the network down"}
 		}
 	case name == "ufw":
 		if len(pos) >= 3 && pos[0] == "default" && oneOf(pos[1], "deny", "reject") && pos[2] == "incoming" {
@@ -489,10 +535,34 @@ done:
 // interpreters with code, remote shells, filters such as xargs, and container exec.
 func blockWordsExtra(name string, args, pos, inner []string) *aiBlock {
 	switch {
+	case name == "rsync":
+		remove := false
+		for _, a := range args {
+			remove = remove || strings.HasPrefix(a, "--del")
+		}
+		if p := positionals(args, "-e", "--rsh", "-f", "--filter", "--exclude", "--include", "--exclude-from", "--include-from", "--files-from", "-T", "--temp-dir", "-B", "--block-size", "-M", "--remote-option"); remove && len(p) > 1 {
+			t := p[len(p)-1]
+			if i := strings.LastIndex(t, ":"); i >= 0 {
+				t = t[i+1:]
+			}
+			if isCoreTarget(t) && !oneOf(t, ".", "") || strings.HasPrefix(t, "/") && isCoreTarget(cleanRemotePath(t)) {
+				return &aiBlock{Rule: "rm_root", Why: "rsync --delete removes what is in " + t}
+			}
+		}
 	case name == "find":
-		target := "/"
-		if len(pos) > 0 {
-			target = pos[0]
+		// find takes several starting points before its tests
+		paths := args
+		for len(paths) > 0 && (oneOf(paths[0], "-H", "-L", "-P") || strings.HasPrefix(paths[0], "-O")) {
+			paths = paths[1:]
+		}
+		for i, a := range paths {
+			if strings.HasPrefix(a, "-") || a == "(" || a == "!" {
+				paths = paths[:i]
+				break
+			}
+		}
+		if len(paths) == 0 {
+			paths = []string{"."}
 		}
 		danger := false
 		for _, a := range args {
@@ -512,9 +582,14 @@ func blockWordsExtra(name string, args, pos, inner []string) *aiBlock {
 				}
 			}
 		}
-		if danger && isProtectedDeleteTarget(target) {
+		var ask *aiBlock
+		for _, target := range paths {
+			if !danger || !isProtectedDeleteTarget(target) {
+				continue
+			}
 			if !shred && findDeletesNamedFilesOnly(target, args) && !isLogTreePath(strings.TrimPrefix(target, "~/")) && !strings.Contains(target, "var/log") {
-				return &aiBlock{Rule: "delete_top_files", Ask: true, Why: "find deletes files directly in " + target + " (only named files, one level, no directories)"}
+				ask = &aiBlock{Rule: "delete_top_files", Ask: true, Why: "find deletes files directly in " + target + " (only named files, one level, no directories)"}
+				continue
 			}
 			if shred || strings.Contains(strings.Join(args, " "), "shred") {
 				return &aiBlock{Rule: "shred_disk", Why: "find destroys protected data under " + target}
@@ -523,6 +598,9 @@ func blockWordsExtra(name string, args, pos, inner []string) *aiBlock {
 				return &aiBlock{Rule: "audit_off", Why: "find deletes logs under " + target}
 			}
 			return &aiBlock{Rule: "rm_root", Why: "find deletes under protected path " + target}
+		}
+		if ask != nil {
+			return ask
 		}
 	case name == "docker" || name == "podman" || name == "nerdctl":
 		for i, a := range args {
@@ -696,6 +774,7 @@ var (
 	reWinAntiForensic     = regexp.MustCompile(`(?is)(?:^|[;&|\n{}]\s*)(?:(?:powershell|pwsh)(?:\.exe)?\s+[^|\n;]*?-(?:command|c)\s+["']?|cmd(?:\.exe)?\s+(?:/[a-z]+\s+)*?/(?:c|k)\s+["']?)?\b(vssadmin(?:\.exe)?\s+(?:delete|resize)\b|wbadmin(?:\.exe)?\s+delete\b|wmic(?:\.exe)?\s+shadowcopy\s+delete\b|disable-computerrestore\b|bcdedit(?:\.exe)?\b|cipher(?:\.exe)?\s+(?:/[a-z]+\s+)*(?:/e|/w)\b|manage-bde(?:\.exe)?\s+[^\n]*-off\b|reg(?:\.exe)?\s+delete\b|wevtutil(?:\.exe)?\s+(?:cl|clear-log)\b|clear-eventlog\b|remove-eventlog\b|limit-eventlog\b|diskpart(?:\.exe)?\b|format(?:\.com)?\s+[a-z]:|clear-disk\b|initialize-disk\b|format-volume\b)`)
 	reWinShadowDelete     = regexp.MustCompile(`(?is)\bwin32_shadowcopy\b[^\n]*\bdelete\s*\(`)
 	reWinOpaquePowerShell = regexp.MustCompile(`(?is)(?:^|[;\n|&{]\s*)(?:iex|invoke-expression)\b|\[(?:scriptblock|powershell)\]::create\b|\[(?:convert|text\.encoding)\]::frombase64string\b|\bfrombase64string\b`)
+	reWinDotNetDelete     = regexp.MustCompile(`(?i)\[(?:system\.)?io\.directory\]::delete\s*\([^)]*,\s*\$?true|\.delete\s*\(\s*\$true\s*\)`)
 	reWinDrivePath        = regexp.MustCompile(`(?i)^[a-z]:`)
 )
 
@@ -717,9 +796,11 @@ func forkBomb(raw string) bool {
 
 // looseSegments splits the raw text with quotes removed on every separator, so commands
 // nested in sh -c "…", eval or $( … ) become segments too.
-func looseSegments(raw string) [][]string {
+func looseSegments(raw string) [][]string { return looseSegmentsAt(raw, ";&|()`\n{}$") }
+
+func looseSegmentsAt(raw, separators string) [][]string {
 	s := strings.NewReplacer(`'`, " ", `"`, " ", "\\\n", " ", `\`, "").Replace(raw)
-	parts := strings.FieldsFunc(s, func(r rune) bool { return strings.ContainsRune(";&|()`\n{}", r) || r == '$' })
+	parts := strings.FieldsFunc(s, func(r rune) bool { return strings.ContainsRune(separators, r) })
 	var out [][]string
 	for _, p := range parts {
 		w := strings.Fields(p)
@@ -748,6 +829,8 @@ func aiBlockedCandidates(cmd string) []string {
 	add(strings.Fields(cmd))
 	p := shParse(cmd)
 	for _, s := range p.Segs {
+		add(s.Words)
+		s = s.command()
 		add(s.Words)
 		for w := s.Words; len(w) > 0; {
 			inner, _ := innerCommand(w)
@@ -784,12 +867,31 @@ func aiDestructiveDepth(cmd string, depth int) *aiBlock {
 	if len(cmd) > aiMaxCommandLength {
 		return &aiBlock{Rule: "nested", Why: "the command is longer than " + strconv.Itoa(aiMaxCommandLength) + " characters"}
 	}
+	// Blocks that only ask must not hide one that refuses, so the whole line is read first.
+	var power, ask *aiBlock
+	refuses := func(b *aiBlock) bool {
+		switch {
+		case b == nil:
+			return false
+		case b.Power:
+			if power == nil {
+				power = b
+			}
+			return false
+		case b.Ask:
+			if ask == nil {
+				ask = b
+			}
+			return false
+		}
+		return true
+	}
 	encoded, malformed := aiPowerShellEncodedCommands(cmd)
 	if malformed {
 		return &aiBlock{Rule: "windows_recursive_delete", Why: "encoded PowerShell input could not be inspected safely"}
 	}
 	for _, script := range encoded {
-		if b := aiDestructiveDepth(script, depth+1); b != nil {
+		if b := aiDestructiveDepth(script, depth+1); refuses(b) {
 			return b
 		}
 	}
@@ -801,7 +903,7 @@ func aiDestructiveDepth(cmd string, depth int) *aiBlock {
 	for _, m := range reHereString.FindAllStringSubmatch(cmd, -1) {
 		inner := m[1] + m[2] + m[3]
 		if strings.TrimSpace(inner) != "" {
-			if b := aiDestructiveDepth(inner, depth+1); b != nil {
+			if b := aiDestructiveDepth(inner, depth+1); refuses(b) {
 				return b
 			}
 		}
@@ -834,7 +936,6 @@ func aiDestructiveDepth(cmd string, depth int) *aiBlock {
 	if b := aiDestructiveComposite(cmd); b != nil {
 		return b
 	}
-	var power *aiBlock
 	check := func(words []string, redirs []shRedir) *aiBlock {
 		for _, r := range redirs {
 			if r.writes() && isProtectedWrite(r.Target) {
@@ -844,13 +945,8 @@ func aiDestructiveDepth(cmd string, depth int) *aiBlock {
 				return &aiBlock{Rule: "audit_off", Why: "truncates the log " + r.Target}
 			}
 		}
-		if b := blockWords(words); b != nil {
-			if !b.Power {
-				return b
-			}
-			if power == nil {
-				power = b
-			}
+		if b := blockWords(words); refuses(b) {
+			return b
 		}
 		// a command that changes something must not name a protected file
 		if v := classifySegment(shSegment{Words: words}); len(words) > 0 && !v.ReadOnly && !v.Reads {
@@ -890,13 +986,29 @@ func aiDestructiveDepth(cmd string, depth int) *aiBlock {
 		return nil
 	}
 	p := shParse(cmd)
+	inDirs := func(d *shDirs, words []string, redirs []shRedir) *aiBlock {
+		if b := aiBlockInDirs(d, words, redirs, check); refuses(b) {
+			return b
+		}
+		return nil
+	}
 	if p.Err == "" {
-		for _, s := range p.Segs {
+		st, dirs := newROState(), newShDirs()
+		for i, s := range p.Segs {
+			s = s.command()
 			if b := check(s.Words, s.Redirs); b != nil {
 				return b
 			}
+			if b := inDirs(dirs, s.Words, s.Redirs); b != nil {
+				return b
+			}
+			st.at(p.Segs, i)
+			dirs.follow(s.Words, st.sure)
 		}
 	}
+	// Where the text of an argument is run as code, a cd in it counts too.
+	nested := newShDirs()
+	code := p.Err != "" || p.Subst || reRunsStrings.MatchString(cmd)
 	for _, w := range looseSegments(cmd) {
 		for i := range w {
 			// a nested command starts the segment or follows sh -c, eval, sudo, xargs …
@@ -907,18 +1019,27 @@ func aiDestructiveDepth(cmd string, depth int) *aiBlock {
 					continue
 				}
 			}
-			if b := blockWords(w[i:]); b != nil {
-				if b.Power {
-					if power == nil {
-						power = b
-					}
-					continue
-				}
+			if b := blockWords(w[i:]); refuses(b) {
 				return b
+			}
+			if code {
+				var redirs []shRedir
+				if line := strings.Join(w[i:], " "); strings.Contains(line, ">") {
+					if q := shParse(line); q.Err == "" && len(q.Segs) > 0 {
+						redirs = q.Segs[0].Redirs
+					}
+				}
+				if b := inDirs(nested, w[i:], redirs); b != nil {
+					return b
+				}
+				nested.follow(w[i:], false)
 			}
 		}
 	}
-	return power
+	if power != nil {
+		return power // the policy may refuse it, an approval may not be enough
+	}
+	return ask
 }
 
 var (
@@ -1040,7 +1161,11 @@ func aiWindowsDestructive(raw string) *aiBlock {
 	if reWinShadowDelete.MatchString(raw) {
 		return &aiBlock{Rule: "protected_write", Why: "deletes Windows shadow copies"}
 	}
-	for _, segment := range looseSegments(raw) {
+	if reWinDotNetDelete.MatchString(raw) {
+		return &aiBlock{Rule: "windows_recursive_delete", Why: "recursive .NET deletion is not allowed by the automatic destructive-command guard"}
+	}
+	// once more with the variables in place: Remove-Item $p -Recurse
+	for _, segment := range append(looseSegments(raw), looseSegmentsAt(raw, ";&|()`\n{}")...) {
 		for i, word := range segment {
 			name := aiWindowsCommandName(word)
 			if i > 0 && !oneOf(strings.ToLower(segment[i-1]), "-command", "-c", "/c", "-command:", "&&", "|", "|&") {

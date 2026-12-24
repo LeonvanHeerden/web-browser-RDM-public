@@ -108,10 +108,10 @@ func discoverOn(cl *ssh.Client, cat *gitCatalog, apps []gitCatalogApp) ([]gitFou
 		q := shellQuote(r)
 		fmt.Fprintf(&sb, "if [ -d %s ]; then\n", q)
 		if len(names) > 0 {
-			fmt.Fprintf(&sb, "find %s -maxdepth %d %s -o -type f %s -print 2>/dev/null | sed 's/^/F\t/'\n", q, gitDiscoverDepth+maxFp, findPrune(), findNames(keys(names)))
+			fmt.Fprintf(&sb, "find -H %s -maxdepth %d %s -o -type f %s -print 2>/dev/null | sed 's/^/F\t/'\n", q, gitDiscoverDepth+maxFp, findPrune(), findNames(keys(names)))
 		}
 		if len(hints) > 0 {
-			fmt.Fprintf(&sb, "find %s -maxdepth %d %s -o -type d %s -print 2>/dev/null | sed 's/^/D\t/'\n", q, gitDiscoverDepth, findPrune(), findNames(keys(hints)))
+			fmt.Fprintf(&sb, "find -H %s -maxdepth %d %s -o -type d %s -print 2>/dev/null | sed 's/^/D\t/'\n", q, gitDiscoverDepth, findPrune(), findNames(keys(hints)))
 		}
 		sb.WriteString("fi\n")
 	}
@@ -287,11 +287,13 @@ func scanOnMode(cl *ssh.Client, dirs []string, withUnits bool) (map[string]*gitS
 		re := shellQuote(regexp.QuoteMeta(d) + `([/"' :;=]|$)`)
 		fmt.Fprintf(&sb, "printf 'D\\t%%s\\n' %s\n", q)
 		fmt.Fprintf(&sb, "if [ ! -d %s ]; then echo X; else\n", q)
-		fmt.Fprintf(&sb, "find %s %s -o -type f -print 2>/dev/null | head -n %d | while IFS= read -r f; do\n", q, findPrune(), gitMaxInstallFiles+1)
-		fmt.Fprintf(&sb, "  rel=${f#%s/}\n", q)
+		// Listed from inside the directory, because find does not enter a start directory that
+		// is a symbolic link. A link to a file is listed like a file: the application reads it.
+		fmt.Fprintf(&sb, "(cd %s || exit 0; find . %s -o \\( -type f -o -type l \\) -print 2>/dev/null | while IFS= read -r f; do [ -f \"$f\" ] && printf '%%s\\n' \"$f\"; done | head -n %d | while IFS= read -r f; do\n", q, findPrune(), gitMaxInstallFiles+1)
+		sb.WriteString("  rel=${f#./}\n")
 		sb.WriteString(`  if [ -r "$f" ]; then h=$(tr -d '\r' < "$f" | $S | cut -c1-64); z=$(wc -c < "$f"); z=${z##* }; else h=-; z=0; fi` + "\n")
 		sb.WriteString(`  printf 'F\t%s\t%s\t%s\n' "$h" "$z" "$rel"` + "\n")
-		sb.WriteString("done\n")
+		sb.WriteString("done)\n")
 		fmt.Fprintf(&sb, "if [ -f %s/VERSION.md ]; then head -n 40 %s/VERSION.md | sed 's/^/V\\t/'; fi\n", q, q)
 		if withUnits {
 			fmt.Fprintf(&sb, "for u in %s; do [ -d \"$u\" ] && grep -lE -- %s \"$u\"/*.service 2>/dev/null; done | sort -u | while IFS= read -r f; do printf 'U\\tsystemd\\t%%s\\n' \"${f##*/}\"; done\n", strings.Join(sysd, " "), re)

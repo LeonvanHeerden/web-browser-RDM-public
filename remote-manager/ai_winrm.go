@@ -595,6 +595,9 @@ func aiEvaluatePS(mode string, auto *aiAutoLimits, cmd string, now time.Time) ai
 	// encoded scripts, loops, recovery deletion and user-data wipes cannot slip through.
 	for _, text := range []string{cmd, plain} {
 		if b := aiDestructive(text); b != nil {
+			if b.Ask && mode != aiModeReadOnly {
+				return aiDecision{Action: aiApprove, Rule: b.Rule, Reason: "⚠ " + b.Why + ": always needs the user's approval, never runs automatically"}
+			}
 			if b.Power && getSetting("ai_allow_power") == "ask" && mode != aiModeReadOnly {
 				return aiDecision{Action: aiApprove, Rule: "power", Reason: "power command (" + b.Why + "): always needs an approval"}
 			}
