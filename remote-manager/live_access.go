@@ -230,12 +230,14 @@ func accountStopped(userID int) bool {
 	return err != nil || stopped
 }
 
+// accountStoppedSQL says for a user u whether the account is disabled or has no way to sign in left.
+const accountStoppedSQL = `(CASE WHEN u.disabled=1 OR (COALESCE(u.sso_only,0)=1
+	AND NOT EXISTS (SELECT 1 FROM user_identities WHERE user_id=u.id AND revoked=0)
+	AND NOT EXISTS (SELECT 1 FROM ldap_identities WHERE user_id=u.id AND revoked=0)) THEN 1 ELSE 0 END)`
+
 func readAccountStopped(userID int) (bool, error) {
 	var stopped int
-	err := db.QueryRow(`SELECT u.disabled=1 OR (COALESCE(u.sso_only,0)=1
-			AND NOT EXISTS (SELECT 1 FROM user_identities WHERE user_id=u.id AND revoked=0)
-			AND NOT EXISTS (SELECT 1 FROM ldap_identities WHERE user_id=u.id AND revoked=0))
-		FROM users u WHERE u.id=?`, userID).Scan(&stopped)
+	err := db.QueryRow(`SELECT `+accountStoppedSQL+` FROM users u WHERE u.id=?`, userID).Scan(&stopped)
 	if errors.Is(err, sql.ErrNoRows) { // the account is gone
 		return true, nil
 	}

@@ -2,6 +2,12 @@
 
 In general: replace the executable, AppImage or container image and keep the database and the encryption key. Database changes are additive, so the previous version still starts on the database after an upgrade. The notes below list what changes per version, newest first; see also the [changelog](../CHANGELOG.md).
 
+## Upgrading from v14.61.0
+
+- **Database:** no schema change, no new settings. The previous version still starts on the database.
+- **Security auditors** see a new tab, *Admin → Reports*. It lists who can open which server and the names of keys and credentials, which they could not see in one place before.
+- **SIEM rules:** `web.open` no longer has the query of the address; `connection.deleted` now has `conn_id`.
+
 ## Upgrading from v14.60.1
 
 - **Database:** no schema change, no new settings. The previous version still starts on the database.

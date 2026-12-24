@@ -40,7 +40,7 @@ import (
 var staticFiles embed.FS
 
 // AppVersion can be overridden at build time with -ldflags "-X main.AppVersion=..."
-var AppVersion = "v14.61.0"
+var AppVersion = "v14.62.0"
 
 const sessionCookieName = "wrm_session"
 
@@ -417,6 +417,7 @@ func newRouter() http.Handler {
 	mux.HandleFunc("/api/me/identities/", apiMeIdentitiesHandler)
 	mux.HandleFunc("/api/admin/audit", apiAdminAuditHandler)
 	mux.HandleFunc("/api/admin/audit/verify", apiAdminAuditHandler)
+	mux.HandleFunc("/api/admin/reports/", apiAdminReportsHandler)
 	mux.HandleFunc("/api/admin/transfers", apiAdminTransfersHandler)
 	mux.HandleFunc("/api/admin/file-edits", apiAdminFileEditsHandler)
 	mux.HandleFunc("/api/admin/file-edits/", apiAdminFileEditsHandler)
@@ -2747,7 +2748,7 @@ func apiConnectionByIDHandler(w http.ResponseWriter, r *http.Request) {
 		db.Exec("DELETE FROM connections WHERE id=? AND user_id=?", id, userID)
 		endConnections(map[int]bool{id: true}, "The connection was deleted")
 		deleteGitInstallsOf(userID, id)
-		auditLog(r, userID, "connection.deleted", cur.Name, map[string]interface{}{"id": id, "host": cur.Host})
+		auditLogRef(r, userID, usernameOf(userID), "connection.deleted", cur.Name, map[string]interface{}{"id": id, "host": cur.Host, "protocol": cur.Protocol}, auditRef{ConnID: id})
 		jsonOK(w, map[string]bool{"ok": true})
 	case action == "tunnels":
 		connectionTunnelsHandler(w, r, userID, cur)

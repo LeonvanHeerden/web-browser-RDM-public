@@ -1,3 +1,29 @@
+## [14.62.0] - 2026-12-24
+
+Reports for audits and incidents (#287).
+
+### Added
+
+- **Admin → Reports**, for administrators and security auditors. Tables on the page, each as a CSV file, and the whole report for printing or saving as PDF.
+  - **Inventory:** accounts with their role, status, ways to sign in and teams; where they are signed in now; who can open which connection, through which share or team and whether an approval is needed; the names of SSH keys, vault credentials and proxies each person can use.
+  - **User activity:** time per server, sessions with links to their recordings, file transfers, edited files, AI sessions and audit entries of one user in a period.
+  - **Incident:** the same for up to 200 chosen connections, with who can open them now. Deleted users and connections can be chosen while something about them is kept.
+- `GET /api/admin/reports/options`, `…/inventory`, `…/activity`, `…/incident`, with `format=csv&section=…`. Every report and export is audited (`admin.report`, `admin.report_export`).
+
+### Changed
+
+- The audit entry of a deleted connection refers to that connection and has its protocol.
+
+### Security
+
+- Reports contain no passwords, keys, tokens, file contents or differences.
+- The audit entry for opening a web interface no longer has the part of the address after `?` or `#`, which can hold a token.
+
+### Database
+
+- No schema change and no new settings.
+- Tests: `v14620_reports_test.go`, `tools/test-reports.js`.
+
 ## [14.61.0] - 2026-12-24
 
 Shared connections open in the same dialog as your own (#209).
