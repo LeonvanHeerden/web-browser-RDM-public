@@ -8564,6 +8564,16 @@ let authMode = 'login';
 let authConfig = {registration_open: false, first_run: false};
 let mfaToken = null;
 
+// The sign-in page puts the cursor into a field a moment after it changed. Somebody who already
+// types in another one keeps it: their Enter would go to the wrong field.
+function focusAuth(id, ms) {
+  setTimeout(() => {
+    const a = document.activeElement;
+    if (a && a.tagName === 'INPUT' && a.closest('#auth-screen') && a.offsetParent) return;
+    document.getElementById(id).focus();
+  }, ms);
+}
+
 function switchAuthTab(mode) {
   authMode = mode;
   document.querySelectorAll('.auth-tab').forEach(x => x.classList.remove('active'));
@@ -8670,7 +8680,7 @@ function leaveResetStep(username, note) {
   if (username) document.getElementById('auth-user').value = username;
   const n = document.getElementById('auth-note');
   if (note) { n.textContent = note; n.className = 'auth-note ok'; n.style.display = 'block'; }
-  setTimeout(() => document.getElementById(username ? 'auth-pass' : 'auth-user').focus(), 50);
+  focusAuth(username ? 'auth-pass' : 'auth-user', 50);
 }
 
 // Directory sign-in buttons (v12.6.24). With local_login_limited the password form is only for
@@ -8700,7 +8710,7 @@ function showLocalSignIn() {
   const n = document.getElementById('auth-note');
   n.textContent = t('sso_local_note');
   n.style.display = 'block';
-  setTimeout(() => document.getElementById('auth-user').focus(), 30);
+  focusAuth('auth-user', 30);
 }
 
 function showMFAStep(token, steps) {
@@ -8708,7 +8718,7 @@ function showMFAStep(token, steps) {
   document.getElementById('auth-step-cred').style.display = 'none';
   document.getElementById('auth-step-mfa').style.display = '';
   document.getElementById('auth-mfa-error').style.display = 'none';
-  setTimeout(() => document.getElementById('auth-mfa-code').focus(), 50);
+  focusAuth('auth-mfa-code', 50);
   wrmPasskeys.secondStep(token, steps || ['totp']);
 }
 
@@ -8822,7 +8832,7 @@ function showAuthScreen(noteText) {
       const n = document.getElementById('auth-note'); n.textContent = t('sso_mfa_note'); n.style.display = 'block';
     }
   });
-  setTimeout(() => { try { document.getElementById('auth-user').focus(); } catch(_) {} }, 60);
+  focusAuth('auth-user', 60);
 }
 
 function resetAuthSteps() {

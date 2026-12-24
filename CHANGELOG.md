@@ -14,6 +14,7 @@ The medium findings of the review of v14.59.0 (approvals, secrets, the service i
 - **Linking an account to an LDAP directory** is refused when the rules of the directory would shut the account out or take its administrator role. `wrm -reset-password` also removes the link, so the new password works.
 - **Saving a connection** stores all of it or nothing. A change that ended with an error (for example notes that were too long) could already have changed the address, without an audit entry.
 - **Admin panel:** a tab whose answer comes late no longer covers the one opened after it, and every tab says when WRM does not answer.
+- **Sign-in page:** the cursor no longer jumps to the user name while somebody already types the password, so Enter signs in.
 - **Phones:** the ✦ AI button no longer pushes *New window* over the lock, and approval cards no longer cover the approval inbox.
 - **Excel import:** a formula that makes a text such as `007` keeps it.
 - A data race when an AI session was ended during a request.

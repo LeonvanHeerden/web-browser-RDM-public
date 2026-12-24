@@ -53,6 +53,12 @@ test('passkeys', {skip: !url && 'WRM_URL not set', timeout: 90000}, async () => 
     const password = async () => { await page.fill('#auth-user', name); await page.fill('#auth-pass', userPass); await page.press('#auth-pass', 'Enter'); };
     const settings = async () => { await page.evaluate(() => { openSettings('st-security'); }); await page.waitForSelector('#my-passkeys .adm-h'); };
 
+    // The page puts the cursor into a field when it opens, but not away from the one in use.
+    assert.deepEqual(await page.evaluate(async () => {
+      const at = async before => { showAuthScreen(); before(); await new Promise(r => setTimeout(r, 150)); return document.activeElement.id; };
+      return [await at(() => document.activeElement.blur()), await at(() => document.getElementById('auth-pass').focus())];
+    }), ['auth-user', 'auth-pass']);
+
     await password();
     await signedIn();
     await settings();
