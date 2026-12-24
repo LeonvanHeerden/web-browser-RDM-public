@@ -710,8 +710,10 @@ func reportSharePeople(s ShareLink, users []reportUser, active map[int]bool) ([]
 // reportSecrets names the keys, vault credentials and proxies each user may use, never their content.
 func reportSecrets(users []reportUser, limit int) (reportSection, error) {
 	out := reportTable("secrets", "user", "kind", "name", "details", "through", "last_used:time")
-	names, proxies := map[int]string{}, map[int]bool{}
+	names, proxies := map[int]string{}, map[int]bool{} // who may use anything
+	owners := map[int]string{}
 	for _, u := range users {
+		owners[u.id] = u.username
 		if !u.stopped && u.role != userRoleAuditor {
 			names[u.id], proxies[u.id] = u.username, proxiesAllowed(u.id)
 		}
@@ -756,7 +758,7 @@ func reportSecrets(users []reportUser, limit int) (reportSection, error) {
 		for _, id := range shared {
 			for _, u := range users {
 				if u.id != all[id].owner {
-					add(u.id, kind, all[id].name, all[id].details, "shared with everyone ("+usernameOf(all[id].owner)+")", "")
+					add(u.id, kind, all[id].name, all[id].details, "shared with everyone ("+owners[all[id].owner]+")", "")
 				}
 			}
 		}
@@ -764,7 +766,7 @@ func reportSecrets(users []reportUser, limit int) (reportSection, error) {
 			var id, uid int
 			err := sc.Scan(&id, &uid)
 			if it, ok := all[id]; ok && uid != it.owner && !slices.Contains(shared, id) {
-				add(uid, kind, it.name, it.details, "shared ("+usernameOf(it.owner)+")", "")
+				add(uid, kind, it.name, it.details, "shared ("+owners[it.owner]+")", "")
 			}
 			return err
 		})
