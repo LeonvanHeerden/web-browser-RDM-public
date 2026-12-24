@@ -110,8 +110,8 @@ func (c *monitorConfig) normalize() error {
 	if c.Interval == 0 {
 		c.Interval = 60
 	}
-	if c.Interval < 30 || c.Interval > 3600 {
-		return fmt.Errorf("poll interval must be 30–3600 seconds")
+	if c.Interval < 30 || c.Interval > 86400 {
+		return fmt.Errorf("poll interval must be 30–86400 seconds")
 	}
 	if c.Mode == "" {
 		c.Mode = "agentless"
@@ -229,6 +229,10 @@ func apiMonitoringHandler(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			cfg := loadMonitorConfig(c.ID)
+			// The panel next to the terminals asks only for the monitored servers.
+			if r.URL.Query().Get("enabled") == "1" && !cfg.Enabled {
+				continue
+			}
 			item := map[string]interface{}{"connection": c.view(), "config": monitorConfigView(cfg), "sample": latestMonitorSample(c.ID)}
 			if r.URL.Query().Get("spark") == "1" && cfg.Enabled {
 				item["spark"] = monitorSpark(c.ID)
