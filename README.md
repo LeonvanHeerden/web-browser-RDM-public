@@ -13,7 +13,11 @@
 
 Manage **SSH terminals, SFTP / FTP / FTPS files and RDP / VNC desktops**, Git service comparison and deployment, jump hosts, proxies, tunnels, BMC and serial consoles, keys and credentials, inventory imports, server-to-server transfers, notifications and collaboration with voice. AI tools can inspect logs and services, diagnose problems, run permitted commands and propose file changes with read-only, approval or limited automatic modes. WRM also provides sharing roles, 2FA, audit logs and session recordings. Run WRM as one self-hosted binary, a Docker container or a Linux AppImage.
 
-**Current version: v14.60.0** · [Download](https://github.com/vedranius/web-browser-RDM-public/releases/latest) · [Release notes](RELEASE_NOTES.md) · [Changelog](CHANGELOG.md) · [Wiki](https://github.com/vedranius/web-browser-RDM-public/wiki) · [Security](SECURITY.md) · [Architecture](ARCHITECTURE.md) · [For organisations](docs/WRM-FOR-ORGANISATIONS.md)
+**Current version: v14.61.0** · [Download](https://github.com/vedranius/web-browser-RDM-public/releases/latest) · [Release notes](RELEASE_NOTES.md) · [Changelog](CHANGELOG.md) · [Wiki](https://github.com/vedranius/web-browser-RDM-public/wiki) · [Security](SECURITY.md) · [Architecture](ARCHITECTURE.md) · [For organisations](docs/WRM-FOR-ORGANISATIONS.md)
+
+## What's new in v14.61.0
+
+**Shared connections in the full dialog.** People whom you let edit a share now get the same connection dialog and tunnel editor as you: folder, colour and icon, tags, jump host, login, notes and tunnel templates. Your saved passwords and keys stay hidden; members enter a login of their own and choose jump hosts only from the same share. When a change leads a connection elsewhere, WRM removes the saved login and says so.
 
 ## What's new in v14.60.0
 
@@ -30,10 +34,6 @@ Manage **SSH terminals, SFTP / FTP / FTPS files and RDP / VNC desktops**, Git se
 ## What's new in v14.57.0
 
 **Several WRM servers (access platform plan A5b, optional).** Two or more WRM nodes share one PostgreSQL database behind a load balancer. When a node stops or fails, its users stay signed in and go on at another one. *Admin panel → Nodes* shows which nodes run and what runs on each, and the overview lists and ends the sessions of all of them. Lockdown, sign-outs, withdrawn rights and failed sign-ins hold on every node, and a node that loses the database ends its sessions instead of going on without checks. One server on SQLite stays the default. Read [docs/NODES.md](docs/NODES.md) first.
-
-## What's new in v14.56.0
-
-**Optional PostgreSQL (access platform plan A5a).** With `DB_URL` WRM keeps its data in a PostgreSQL database (14 or newer) instead of the SQLite file, for example a managed one with point-in-time recovery. `wrm -migrate-to-postgres` moves an existing installation in one transaction and compares every table and the audit log; `wrm -export-db` goes back. WRM connects only over TLS with a checked certificate, and the Security page checks the connection and the rights of the database account. Protected backups work the same way. SQLite stays the default, and WRM still runs on one server at a time. Read [docs/POSTGRESQL.md](docs/POSTGRESQL.md) first.
 
 ## 📜 License: free for personal use and as a work tool in companies
 
@@ -3056,7 +3056,7 @@ Connections also have `monitor` (live status on/off). The terminal WebSocket acc
 | GET | `/api/share/{token}` | Share info, my role and permissions, connections |
 | POST | `/api/share/{token}/unlock` · `…/profile` | Password unlock · guest name |
 | GET | `/api/shared` | “Shared with me” |
-| POST · GET / PUT | `/api/share-team/{share}/connections` · `…/connections/{id}` | Team management: add a connection to a shared folder · view / edit (`allow_edit`) |
+| POST · GET / PUT | `/api/share-team/{share}/connections` · `…/connections/{id}` | Team management: add a connection to a shared folder · view / edit (`allow_edit`). `auth_method` is `PASSWORD` or `KEY`; `jump_id` is a connection of the share, `null` (as the folder) or `-1` (none); fields that are not sent stay |
 | POST · PUT | `/api/share-team/{share}/folders` · `…/folders/{id}` | Add a folder `{name, parent_id}` · rename (`allow_edit`) |
 | GET · POST | `/api/share-team/{share}/tunnels` · `…/tunnels/{key}/start\|stop` | Tunnels of the shared connections (`allow_tunnels`) |
 | GET · PUT | `/api/share-team/{share}/connections/{id}/tunnels` | A shared connection's tunnels · replace them, same body as `/api/connections/{id}/tunnels` (`allow_tunnel_edit`) |

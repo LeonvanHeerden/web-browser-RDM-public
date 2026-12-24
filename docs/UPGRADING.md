@@ -2,6 +2,13 @@
 
 In general: replace the executable, AppImage or container image and keep the database and the encryption key. Database changes are additive, so the previous version still starts on the database after an upgrade. The notes below list what changes per version, newest first; see also the [changelog](../CHANGELOG.md).
 
+## Upgrading from v14.60.0
+
+- **Database:** no schema change, no new settings. The previous version still starts on the database.
+- **Shares with *add and edit connections*:** members can now also choose a jump host from the share and paste a private key. A change of the way to a server can remove its saved login. A route through a jump host to a proxy with a saved password can only be set by the owner.
+- **Changing a jump host's address** asks for your confirmation also when only a proxy or management controller password goes through it.
+- **API clients:** `PUT /api/share-team/…/connections/{id}` answers 403 for the refused routes and has the new fields `jump_choice`, `jump_hidden` and `login_removed`.
+
 ## Upgrading from v14.59.0
 
 - **Database:** no schema change, no new settings. The previous version still starts on the database. It keeps polling a server with an interval over one hour, but refuses to save its monitoring settings until the interval is one hour or less.

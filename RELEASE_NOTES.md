@@ -1,6 +1,27 @@
-## Web Remote Manager PRO v14.60.0 - monitoring for many servers
+## Web Remote Manager PRO v14.61.0 - shared connections in the full dialog
 
 ### Added
+
+- **The same dialog for shared connections:** people whom you let edit your shared connections get the dialog you use, with colours, tags, jump hosts, notes and the full tunnel editor.
+- Your saved passwords and keys stay hidden. Members enter a password or key of their own, and can only choose jump hosts from the same share.
+
+### Changed
+
+- When a member's change leads a connection elsewhere, WRM removes the saved login and says so.
+
+### Security
+
+- Passwords of proxies and management controllers are now protected too when a jump host in front of them changes.
+
+### Upgrade
+
+Use WRM's update action or replace the executable/container with the matching [v14.61.0](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.61.0) download. No database change. See [UPGRADING](docs/UPGRADING.md).
+
+[Full changelog](CHANGELOG.md)
+
+## Included from v14.60.0 - monitoring for many servers
+
+#### Added
 
 - **Monitoring by folder:** filter by folder and *Monitored only*, with server lists grouped by folder.
 - **Map:** folders, connections and the jump hosts and proxies they go through, at a glance.
@@ -8,12 +29,12 @@
 - **Monitoring in the connection dialog:** turn it on per connection and choose how often, from 30 seconds to once a day. It is off until you turn it on.
 - Shared connections show the owner's icons and a mark when they have tunnels you may use.
 
-### Changed
+#### Changed
 
 - Lists of connections and folders are sorted by the text you see.
 - The folders of a share start closed, and *Tunnels…* on a shared connection shows only its own tunnels.
 
-### Upgrade
+#### Upgrade
 
 Use WRM's update action or replace the executable/container with the matching [v14.60.0](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.60.0) download. No database change. See [UPGRADING](docs/UPGRADING.md).
 
