@@ -91,14 +91,9 @@ func copyServiceSiblings(s serviceSpec, env map[string]string) error {
 		return err
 	}
 	defer to.Close()
-	old, err := os.OpenRoot(from)
-	if err != nil {
-		return err
-	}
-	defer old.Close()
 	for _, name := range dataSiblings(s.SourceDBPath, env) {
 		src, dst := filepath.Join(from, name), filepath.Join(s.DataDir, name)
-		fi, err := old.Lstat(name)
+		fi, err := s.old.data.Lstat(name)
 		if err != nil {
 			continue
 		}
@@ -110,21 +105,26 @@ func copyServiceSiblings(s serviceSpec, env map[string]string) error {
 			fmt.Fprintf(os.Stderr, "NOTE: %s is already there and was not replaced\n", dst)
 			continue
 		}
-		if err := to.copyTree(old, name); err != nil {
+		skipped, err := to.copyTree(s.old, name)
+		if err != nil {
 			return fmt.Errorf("copy %s: %w", src, err)
+		}
+		if len(skipped) > 0 {
+			fmt.Fprintf(os.Stderr, "WARNING: %d files were not copied from %s, because they belong to another account or have a second name elsewhere (a hard link), for example %s\n", len(skipped), src, filepath.Join(from, skipped[0]))
+			continue // not all of it is in the new place
 		}
 		s.noteCopied(name)
 	}
 	// Keys that a rotation kept: older backups need them.
 	key := serviceEncryptionKeyPath(s.DBPath)
-	for _, old := range []string{s.SourceDBPath + ".key", filepath.Join(from, "keys", "wrm.key")} {
-		for _, src := range filesStartingWith(old + keyFileOldInfix) {
+	for _, old := range []string{filepath.Base(s.SourceDBPath) + ".key", filepath.Join("keys", "wrm.key")} {
+		for _, name := range s.old.keptKeys(old) {
 			if err := s.secureDir(filepath.Dir(key)); err != nil {
 				return err
 			}
-			dst := key + strings.TrimPrefix(src, old)
+			src, dst := filepath.Join(from, name), key+strings.TrimPrefix(name, old)
 			if _, err := os.Lstat(dst); err == nil { // #nosec G703 -- key folder in the service data directory
-				if sameFileContent(src, dst) {
+				if s.old.sameAs(src, dst) {
 					s.noteCopiedPath(src)
 				}
 				continue
@@ -293,30 +293,27 @@ func endMove(s serviceSpec) {
 }
 
 // noteMovedData writes into the copied database which old files can be deleted.
-func noteMovedData(s serviceSpec, env map[string]string) error {
-	if _, err := os.Stat(s.DBPath); err != nil || strings.TrimSpace(env["DB_URL"]) != "" { // #nosec G703 -- database in the service data directory
-		return nil // nothing was copied, or the settings are in PostgreSQL
-	}
+func noteMovedData(s serviceSpec, copied string) error {
 	from := filepath.Dir(s.SourceDBPath)
 	m := movedData{At: nowRFC(), From: from, To: filepath.Dir(s.DBPath), Files: oldDataNames(s), Exact: true}
 	if len(m.Files) == 0 {
 		return nil
 	}
-	d, err := sql.Open("sqlite", migrationDSN(s.DBPath))
-	if err != nil {
-		return err
-	}
-	defer d.Close()
-	d.SetMaxOpenConns(1)
-	ctx := context.Background()
-	if ok, err := hasTable(ctx, d, "app_settings"); err != nil || !ok {
-		return err
-	}
 	b, err := json.Marshal(m)
 	if err != nil {
 		return err
 	}
-	return writeInternalSetting(ctx, d, movedDataSetting, string(b))
+	d, err := sql.Open("sqlite", migrationDSN(copied))
+	if err != nil {
+		return err
+	}
+	d.SetMaxOpenConns(1)
+	ctx := context.Background()
+	ok, err := hasTable(ctx, d, "app_settings")
+	if err == nil && ok {
+		err = writeInternalSetting(ctx, d, movedDataSetting, string(b))
+	}
+	return errors.Join(err, d.Close())
 }
 
 // oldDataNames are the files and folders of the old place that were copied, and what only

@@ -274,6 +274,67 @@ func TestV14592LaterRunOutputIsNotLost(t *testing.T) {
 	}
 }
 
+// The user approves in the moment in which the app stops waiting: the call runs once, or the
+// approval waits for the AI to repeat it, but it does not get lost.
+func TestV14592ApprovedWhileTheAppLeaves(t *testing.T) {
+	for _, setting := range []string{"run", "repeat"} {
+		t.Run(setting, func(t *testing.T) {
+			t.Setenv("WRM_AI_MCP_LATER_APPROVAL", setting)
+			e := newMCPEnv(t)
+			tok, _ := e.pat("ask", []string{"read_logs", "run_with_approval"}, nil)
+			c := e.client(tok)
+			c.initialize(false)
+			s := mcpSessionOf(c.open("demo-api"))
+			for i := range 24 {
+				ctx, cancel := context.WithCancel(t.Context())
+				file, edited := fmt.Sprintf("crossing-%d", i), i%2 == 1
+				cmd := "echo ran >> ~/" + file
+				in, _ := json.Marshal(map[string]string{"command": cmd, "reason": "test"})
+				done := make(chan aiToolResult, 1)
+				go func() {
+					done <- s.CallTool(ctx, aiToolCall{ID: "c-" + file, Name: "run_command", Input: in})
+				}()
+				a := (&aiEnv{t: t}).waitApproval(s)
+				var change *string
+				if edited {
+					other := cmd + " # changed"
+					change = &other
+				}
+				cancel()
+				err := s.Resolve(a.ID, s.UserID, true, change, nil, "")
+				<-done
+				if setting == "repeat" {
+					s.mu.Lock()
+					_, kept := s.approvedLater[a.key]
+					open := s.pending[a.ID] != nil
+					delete(s.pending, a.ID)
+					s.mu.Unlock()
+					// a changed command cannot be repeated by the AI, so the request stays open
+					if !edited && (err != nil || !kept) || edited && !open || hostLines(t, e.host, file) != 0 {
+						t.Fatalf("%s: %v, kept %v, open %v", file, err, kept, open)
+					}
+					continue
+				}
+				if err != nil {
+					t.Fatalf("%s: %v", file, err)
+				}
+				aiWaitUntil(t, "the approved call to run", 10*time.Second, func() bool { return hostLines(t, e.host, file) > 0 })
+				if s.laterRun(a.key) == nil {
+					t.Fatalf("%s: the AI cannot get the output", file)
+				}
+				if i < 2 {
+					if res := s.CallTool(t.Context(), aiToolCall{ID: "again", Name: "run_command", Input: in}); res.IsError || strings.Contains(res.Content, "changed this call") != edited {
+						t.Errorf("%s: the repeated call: %+v", file, res)
+					}
+				}
+				if n := hostLines(t, e.host, file); n != 1 {
+					t.Fatalf("%s ran %d times", file, n)
+				}
+			}
+		})
+	}
+}
+
 // A change that the AI app cannot show completely says so and is approved only in WRM.
 func TestV14592LongDiffIsApprovedInWRM(t *testing.T) {
 	e := newMCPEnv(t)
@@ -351,6 +412,13 @@ func TestV14592SecretsInWhatAnAssistantReads(t *testing.T) {
 		"redis-cli -h 127.0.0.1 -a hunter2x info": "hunter2x", "docker login registry.example.com -u demo -p hunter2x": "hunter2x", `psql -c "ALTER USER demo PASSWORD 'hunter2x'"`: "hunter2x",
 		"CREATE USER 'demo'@'%' IDENTIFIED BY 'hunter2x';": "hunter2x", "IDENTIFIED WITH mysql_native_password BY 'hunter2x'": "hunter2x", "echo 'root:hunter2x' | sudo chpasswd": "hunter2x", `printf "demo:hunter2x\n" | chpasswd`: "hunter2x",
 		"echo hunter2x | passwd --stdin demo": "hunter2x", "requirepass hunter2x": "hunter2x", "port 6379\nmasterauth hunter2x\n": "hunter2x",
+		"USER: demo\nPASS: Test-hunter2x": "hunter2x", "--- PASS: Test-hunter2x": "hunter2x", "redis-server --requirepass hunter2x --port 6379": "hunter2x", "redis-cli CONFIG SET requirepass hunter2x": "hunter2x",
+		"1) \"requirepass\"\n2) \"hunter2x\"": "hunter2x", `command: ["redis-server", "--requirepass", "hunter2x"]`: "hunter2x", "mysql \\\n  -u root \\\n  -phunter2x app": "hunter2x",
+		"mysql_upgrade -u root -phunter2x": "hunter2x", "/opt/mysql/bin/mysql -p\\$hunter2x": "hunter2x", "docker login \\\n -u demo \\\n -p hunter2x": "hunter2x", "chpasswd <<< 'root:hunter2x'": "hunter2x",
+		"chpasswd <<EOF\nroot:hunter2x\ndemo:hunter3x\nEOF\nls": "hunter3x", "echo 'root:a&hunter2x' | chpasswd": "hunter2x", "echo root:hunter2x|sudo -S chpasswd": "hunter2x", `echo "root:hunter2x" | chroot /mnt /usr/sbin/chpasswd`: "hunter2x",
+		`echo -e "hunter2x\nhunter2x" | passwd demo`: "hunter2x", `CREATE USER demo IDENTIFIED BY "hunter2x"`: "hunter2x", "ALTER USER demo IDENTIFIED BY hunter2x;": "hunter2x", "SET PASSWORD FOR 'demo'@'%' = 'hunter2x'": "hunter2x",
+		"SET PASSWORD FOR 'demo'@'%' = PASSWORD('hunter2x')": "hunter2x", `mysql -e "ALTER USER demo IDENTIFIED BY \"hunter2x\""`: "hunter2x", "sshpass -v -P word -p hunter2x ssh demo-api": "hunter2x",
+		"db.example.com:5432:app:demo:hunter2x":  "hunter2x",
 		"root:abcdefhunter2x:19000:0:99999:7:::": "hunter2x", "demo:!abcdefhunter2x::0:99999:7:::": "hunter2x", "root:$6$salt$hunter2x:19000:0:::": "hunter2x",
 	} {
 		if out, n := redactSecrets(in); strings.Contains(out, secret) || n == 0 {
@@ -362,6 +430,8 @@ func TestV14592SecretsInWhatAnAssistantReads(t *testing.T) {
 		"deploy ALL=(ALL) NOPASSWD: /usr/bin/systemctl restart app", "%ops ALL=(ALL:ALL) NOPASSWD:ALL", "session_key_length = 32", "app_key_count: 3", "master_key_id=5", "token_ttl: 3600", "\x1b[32mok\x1b[0m",
 		"progress \x1b[", "PS1='\x1b[\n", "key 5", "Password authentication:", "https://example.com:8443/@home", "pgdata:/var/lib/postgresql/data:rw",
 		"vol1:/var/lib/data:rw", "server.go:GetConnectionByName: x", "--- PASS: TestDemo (0.00s)", "mysql -P 3306 -u root --port 3306 -p", "mysql -h db -p app", "mkdir -p /srv/mysql -pv", "docker login -u demo --password-stdin",
+		"    --- PASS: TestDemo/sub_test (1.25s)", "docker run -d --name mysql -p3306:3306 mysql:8", "docker run --name mysql -p127.0.0.1:3306:3306/tcp mysql", "journalctl -u mysql -p3 -n 50", "journalctl -u mysql -perr", "tar -C /srv mysql -pxf x.tar",
+		"redis-cli -a\nport 6379", "Usage: docker login -u USER -p\nThe next line", "sshpass -p\nssh demo", "# the password '\nport 3306\nit's", "The user is identified by mail", "requirepass\n",
 		"docker run -p 80:80 nginx", "redis-cli info", "echo demo: | chpasswd", "ssh -p 22 demo@demo-api"} {
 		if out, _ := redactSecrets(keep); out != keep {
 			t.Errorf("over-redacted: %q → %q", keep, out)

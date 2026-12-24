@@ -64,9 +64,15 @@ func isEmptyDir(dir string) (bool, error) {
 
 const openNoWait = 0
 
-// mayCopy: the installer may copy the file into the folder of the service. Everybody can make a
-// folder that leads elsewhere, so only what lies in the old folder itself counts.
-func mayCopy(_ *os.Root, f *os.File, inside bool) error {
+// onlyOwner and linkOfAnother: everybody can make a folder that leads elsewhere, so allowed goes
+// by the place alone.
+func onlyOwner(_, _ os.FileInfo) int { return -1 }
+
+func linkOfAnother(string, os.FileInfo) error { return nil }
+
+// allowed: the installer may copy the open file into the folder of the service, which only
+// administrators can read. in is nil when a link or a setting led out of the old folder.
+func (o *oldPlace) allowed(f *os.File, in *oldFolder, _ string) error {
 	fi, err := f.Stat()
 	if err != nil {
 		return err
@@ -74,10 +80,30 @@ func mayCopy(_ *os.Root, f *os.File, inside bool) error {
 	if !fi.Mode().IsRegular() {
 		return errors.New("is not a file")
 	}
-	if !inside {
+	if in == nil {
 		return errOtherAccount
 	}
 	return nil
+}
+
+// sqliteFileInUse: a WRM, or another program, has the open SQLite database in use. SQLite locks
+// these bytes, in WAL mode for as long as the database is open.
+func sqliteFileInUse(f *os.File) (bool, error) {
+	const shared, bytes = 0x40000002, 510
+	h, at := windows.Handle(f.Fd()), &windows.Overlapped{Offset: shared}
+	err := windows.LockFileEx(h, windows.LOCKFILE_EXCLUSIVE_LOCK|windows.LOCKFILE_FAIL_IMMEDIATELY, 0, bytes, 0, at)
+	if errors.Is(err, windows.ERROR_LOCK_VIOLATION) || errors.Is(err, windows.ERROR_IO_PENDING) {
+		return true, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return false, windows.UnlockFileEx(h, 0, bytes, 0, at)
+}
+
+// privateFolder makes a folder that only administrators can reach, like the data directory.
+func (s serviceSpec) privateFolder() (string, error) {
+	return os.MkdirTemp(s.DataDir, ".wrm-install-*")
 }
 
 // secureServiceFile restricts a service data file in the same way.

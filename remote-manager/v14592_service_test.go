@@ -681,9 +681,18 @@ func TestV14592ServiceMovesWithItsData(t *testing.T) {
 		}
 		// another database here needs a decision
 		b.db(filepath.Join(b.old, "remote_manager.db"), "trial")
-		if _, _, err := b.install(serviceOptions{DataDir: filepath.Join(b.base, "third")}); how != "postgres" && (err == nil || !strings.Contains(err.Error(), "has another one")) {
+		third := filepath.Join(b.base, "third")
+		_, _, err = b.install(serviceOptions{DataDir: third})
+		if err == nil || !strings.Contains(err.Error(), "this folder has a") || !strings.Contains(err.Error(), "-data-dir "+third) {
 			t.Errorf("%s: a trial database took over: %v", how, err)
 		}
+		// what the message says
+		t.Setenv("DB_PATH", filepath.Join(opt, "remote_manager.db"))
+		s, _, err = b.install(serviceOptions{DataDir: third})
+		if env := v14592Env(t, s.EnvFile); err != nil || env["PORT"] != "8443" || (env["DB_URL"] != "") != (how == "postgres") || how != "postgres" && b.mark(s.DBPath) != "live" {
+			t.Errorf("%s: go on with the data of the service: %v %v", how, err, env)
+		}
+		os.Unsetenv("DB_PATH")
 	}
 }
 
@@ -699,4 +708,245 @@ func TestV14592LinkedDatabaseStays(t *testing.T) {
 	if _, said, err := b.install(serviceOptions{}); err != nil || !strings.Contains(said, "is a link") || b.mark(link) != "live" {
 		t.Errorf("%v\n%s", err, said)
 	}
+}
+
+// The new folder of the service is the one in which its database already lies.
+func TestV14592DataDirOfTheDatabase(t *testing.T) {
+	b := newServiceBox(t)
+	live := b.db(filepath.Join(b.base, "disk", "wrm.db"), "live")
+	conf := b.write(filepath.Join(b.base, "conf", "wrm_test.env"), "PORT=8443\nENCRYPTION_KEY="+demoKey+"\nDB_PATH="+live+"\n")
+	v14592Installed(t, conf)
+	s, _, err := b.install(serviceOptions{DataDir: filepath.Dir(live)})
+	if env := v14592Env(t, s.EnvFile); err != nil || s.moving() || env["PORT"] != "8443" || env["ENCRYPTION_KEY"] != demoKey || b.mark(s.DBPath) != "live" {
+		t.Errorf("%v %v", err, env)
+	}
+
+	// Another settings file next to the database was not copied, so it is not offered for deletion.
+	b.write(filepath.Join(filepath.Dir(live), "wrm_test.env"), "ENCRYPTION_KEY=another\n")
+	if s, _, err = b.install(serviceOptions{DataDir: b.data}); err != nil {
+		t.Fatal(err)
+	}
+	var m movedData
+	if err := json.Unmarshal([]byte(v1459Setting(t, s.DBPath, movedDataSetting)), &m); err != nil || !slices.Equal(m.Files, []string{"wrm.db"}) {
+		t.Errorf("offered for deletion: %v %v", m.Files, err)
+	}
+}
+
+func v14592Installed(t *testing.T, envFile string) {
+	installedEnvFile = func(serviceOptions) string { return envFile }
+	t.Cleanup(func() { installedEnvFile = findInstalledEnvFile })
+}
+
+// An administrator keeps the keys on another disk, and folders have names that are no text.
+func TestV14592UnusualFolders(t *testing.T) {
+	if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
+		t.Skip("links and such names need Linux or BSD")
+	}
+	b := newServiceBox(t)
+	live := b.db(filepath.Join(b.data, "remote_manager.db"), "live")
+	key := b.write(filepath.Join(b.base, "disk", "wrm.key"), demoKey)
+	os.Chmod(key, 0o640)
+	if err := os.Symlink(filepath.Dir(key), filepath.Join(b.data, "keys")); err != nil {
+		t.Skip(err)
+	}
+	b.write(b.envFile, "PORT=8080\nDB_PATH="+live+"\n")
+	if _, said, err := b.install(serviceOptions{}); err != nil || !strings.Contains(said, "keys is a link") {
+		t.Errorf("%v\n%s", err, said)
+	}
+	if fi, err := os.Stat(key); err != nil || fi.Mode().Perm() != 0o640 {
+		t.Errorf("the key on the other disk: %v %v", fi.Mode(), err)
+	}
+
+	b = newServiceBox(t)
+	b.db(filepath.Join(b.old, "remote_manager.db"), "live")
+	odd := filepath.Join("remote_manager.db.addons", "caf\xe9", "x\xff.js")
+	b.write(filepath.Join(b.old, odd), "x")
+	os.Chmod(filepath.Join(b.old, odd), 0o755)
+	if _, _, err := b.install(serviceOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if fi, err := os.Stat(filepath.Join(b.data, odd)); err != nil || fi.Mode().Perm() != 0o700 {
+		t.Errorf("the file with an odd name: %v", err)
+	}
+}
+
+// The copy has what the log of the old database had, and a WRM that is still running, also when
+// it does nothing, stops the installation.
+func TestV14592DatabaseInUse(t *testing.T) {
+	b := newServiceBox(t)
+	src := b.db(filepath.Join(b.old, "remote_manager.db"), "live")
+	d, err := sql.Open("sqlite", src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	d.SetMaxOpenConns(1)
+	for _, q := range []string{`PRAGMA journal_mode=WAL`, `UPDATE app_settings SET value='in the log'`} {
+		if _, err := d.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if runtime.GOOS == "linux" { // elsewhere a process does not see its own locks
+		if _, _, err := b.install(serviceOptions{}); err == nil || !strings.Contains(err.Error(), "still running") {
+			t.Errorf("a database that is open: %v", err)
+		}
+	}
+	// as a power cut leaves it: the log is not in the database yet
+	cut := filepath.Join(b.base, "cut")
+	for _, x := range []string{"", "-wal"} {
+		raw, err := os.ReadFile(src + x)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b.write(filepath.Join(cut, "remote_manager.db"+x), string(raw))
+	}
+	t.Chdir(cut)
+	s, _, err := b.install(serviceOptions{})
+	if err != nil || b.mark(s.DBPath) != "in the log" {
+		t.Errorf("%v, database %q", err, b.mark(s.DBPath))
+	}
+	left, _ := filepath.Glob(filepath.Join(b.base, "*", ".wrm-install-*"))
+	above, _ := filepath.Glob("/.wrm-install-*")
+	if len(left)+len(above) > 0 {
+		t.Errorf("private copies are still there: %v %v", left, above)
+	}
+
+	// A journal that names another file, which SQLite would remove.
+	b = newServiceBox(t)
+	src = b.db(filepath.Join(b.old, "remote_manager.db"), "live")
+	victim := b.write(filepath.Join(b.base, "victim"), "x")
+	b.write(src+"-journal", string(superJournalMagic)+strings.Repeat("\x00", 1020)+victim+"\x00\x00\x00\x00\x00\x00\x00\x00"+string(superJournalMagic))
+	if _, _, err := b.install(serviceOptions{}); err == nil || !strings.Contains(err.Error(), "more than one database") || !regularFileExists(victim) {
+		t.Errorf("a journal that names another file: %v", err)
+	}
+}
+
+// The settings of the service belong to its account: what they name is not trusted more than
+// that account, wherever it lies.
+func TestV14592SettingsNameFilesOfRoot(t *testing.T) {
+	uid := v14592Nobody(t)
+	for _, how := range []string{"key", "database", "own database"} {
+		b := newServiceBox(t)
+		svc, root := filepath.Join(b.base, "svc"), filepath.Join(b.base, "root")
+		secret := b.write(filepath.Join(root, "shadow"), "TOPSECRET")
+		os.Chmod(root, 0o755)
+		db := filepath.Join(root, "none.db")
+		if how != "key" {
+			db = b.db(filepath.Join(root, "other.db"), "TOPSECRET")
+		}
+		conf := b.write(filepath.Join(svc, "wrm_test.env"), "PORT=8443\nDB_PATH="+db+"\nENCRYPTION_KEY_FILE="+secret+"\n")
+		os.Chown(svc, uid, -1)
+		os.Chown(conf, uid, -1)
+		if how == "own database" {
+			os.Chown(db, uid, -1)
+		}
+		v14592Installed(t, conf)
+		s, said, err := b.install(serviceOptions{User: "nobody"})
+		if leaked := v14592Find(b.data, "TOPSECRET"); (how == "own database") != (len(leaked) == 1) || slices.Contains(leaked, filepath.Join(b.data, "shadow")) {
+			t.Errorf("%s: %v %v\n%s", how, leaked, err, said)
+		}
+		if (how == "database") != (err != nil) || err == nil && v14592Env(t, s.EnvFile)["ENCRYPTION_KEY_FILE"] != secret {
+			t.Errorf("%s: %v", how, err)
+		}
+	}
+
+	// The settings in the folder of the service name a file as its database.
+	installedEnvFile = findInstalledEnvFile
+	b := newServiceBox(t)
+	secret := b.write(filepath.Join(b.base, "root", "shadow"), "TOPSECRET")
+	b.write(b.envFile, "PORT=8080\nDB_PATH="+secret+"\n")
+	if _, _, err := b.install(serviceOptions{User: "nobody"}); err != nil {
+		t.Fatal(err)
+	}
+	if o, _, _ := dirOwner(secret); o != 0 {
+		t.Errorf("the file of root belongs to uid %d now", o)
+	}
+}
+
+// The account of the old folder replaces it, the database or a file while the installer reads.
+func TestV14592OldFolderChangesMeanwhile(t *testing.T) {
+	uid := v14592Nobody(t)
+	for _, how := range []string{"folder", "database", "hard link"} {
+		for i := range 25 {
+			b := newServiceBox(t)
+			home := filepath.Join(b.base, "home")
+			old := filepath.Join(home, "wrm")
+			src := b.db(filepath.Join(old, "remote_manager.db"), "live")
+			root := filepath.Join(b.base, "root")
+			b.db(filepath.Join(root, "remote_manager.db"), "TOPSECRET")
+			secret := b.write(filepath.Join(root, "shadow"), "TOPSECRET")
+			os.Chmod(root, 0o755)
+			conf := b.write(filepath.Join(old, "wrm_test.env"), "PORT=8080\nENCRYPTION_KEY_FILE="+secret+"\n")
+			for _, p := range []string{home, old, src, conf} {
+				os.Chown(p, uid, uid)
+			}
+			swap := func() { // there and back
+				os.Rename(old, old+"2")
+				os.Symlink(root, old)
+				os.Remove(old)
+				os.Rename(old+"2", old)
+			}
+			switch how {
+			case "database":
+				os.Link(src, filepath.Join(old, "own"))
+				swap = func() {
+					os.Symlink(filepath.Join(root, "remote_manager.db"), filepath.Join(old, "link"))
+					os.Rename(filepath.Join(old, "link"), src)
+					os.Link(filepath.Join(old, "own"), filepath.Join(old, "again"))
+					os.Rename(filepath.Join(old, "again"), src)
+				}
+			case "hard link":
+				swap = func() {
+					os.Link(secret, src+".key")
+					os.Remove(src + ".key")
+				}
+			}
+			t.Setenv("DB_PATH", src)
+			stop, stopped := make(chan bool), make(chan bool)
+			go func() {
+				defer close(stopped)
+				for {
+					select {
+					case <-stop:
+						return
+					default:
+						swap()
+					}
+				}
+			}()
+			_, said, err := b.install(serviceOptions{User: "nobody"})
+			close(stop)
+			<-stopped
+			if leaked := v14592Find(b.data, "TOPSECRET"); len(leaked) > 0 {
+				t.Fatalf("%s, attempt %d: %v %v\n%s", how, i, leaked, err, said)
+			}
+			if o, _, _ := dirOwner(secret); o != 0 {
+				t.Fatalf("%s: the file of root belongs to uid %d now", how, o)
+			}
+		}
+	}
+}
+
+func v14592Nobody(t *testing.T) int {
+	t.Helper()
+	if runtime.GOOS == "windows" || os.Geteuid() != 0 {
+		t.Skip("needs root on Unix")
+	}
+	nobody, err := user.Lookup("nobody")
+	if err != nil {
+		t.Skip("no account nobody")
+	}
+	uid, _ := strconv.Atoi(nobody.Uid)
+	return uid
+}
+
+// v14592Find returns the files below dir that have the text.
+func v14592Find(dir, text string) (files []string) {
+	filepath.WalkDir(dir, func(p string, _ os.DirEntry, _ error) error {
+		if raw, _ := os.ReadFile(p); strings.Contains(string(raw), text) {
+			files = append(files, p)
+		}
+		return nil
+	})
+	return files
 }

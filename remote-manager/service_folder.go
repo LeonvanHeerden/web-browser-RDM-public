@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -89,13 +90,18 @@ func (s serviceSpec) writeFileMode(path string, data []byte, mode os.FileMode) e
 		return err
 	}
 	defer f.Close()
+	// The access list of Windows is set by name; only administrators can change the folder of the service.
+	return f.replace(name, bytes.NewReader(data), mode, runtime.GOOS == "windows" && s.DataDir != "" && pathWithinDir(path, s.DataDir))
+}
+
+// replace writes a file next to its place and then moves it there.
+func (f *serviceFolder) replace(name string, from io.Reader, mode os.FileMode, secure bool) error {
 	tmp := filepath.Join(filepath.Dir(name), "."+filepath.Base(name)+".tmp-"+randomToken(6))
 	defer f.Remove(tmp) // #nosec G104 -- renamed when all went well
-	if err := f.create(tmp, strings.NewReader(string(data)), mode); err != nil {
+	if err := f.create(tmp, from, mode); err != nil {
 		return err
 	}
-	// Its access list is set by name; only administrators can change the folder of the service.
-	if runtime.GOOS == "windows" && s.DataDir != "" && pathWithinDir(path, s.DataDir) {
+	if secure {
 		if err := f.secure(tmp); err != nil {
 			return err
 		}
@@ -103,49 +109,14 @@ func (s serviceSpec) writeFileMode(path string, data []byte, mode os.FileMode) e
 	return f.Rename(tmp, name)
 }
 
-// errOtherAccount: a link or a setting in the folder that the data comes from leads to a file
-// that the account of that folder may not have.
-var errOtherAccount = errors.New("leads to a file of another account; put a copy of it in its place")
-
-// openOld opens a file of the folder that the data comes from, or one that the settings there
-// name. That folder often belongs to an account without rights, and the installer runs with those
-// of an administrator, so the file must lie in the folder or belong to the same account.
-func (s serviceSpec) openOld(path string) (*os.File, error) {
-	dir := filepath.Dir(s.SourceDBPath)
-	root, err := os.OpenRoot(dir)
-	if err != nil {
-		return nil, err
-	}
-	defer root.Close()
-	rel, err := filepath.Rel(dir, path)
-	if err != nil {
-		rel = path
-	}
-	f, err := root.OpenFile(rel, os.O_RDONLY|openNoWait, 0)
-	inside := err == nil
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil, err
-	}
-	if !inside {
-		if f, err = os.OpenFile(path, os.O_RDONLY|openNoWait, 0); err != nil { // #nosec G304 G703 -- mayCopy decides about what was opened
-			return nil, err
-		}
-	}
-	if err := mayCopy(root, f, inside); err != nil {
-		f.Close()
-		return nil, fmt.Errorf("%s %w", path, err)
-	}
-	return f, nil
-}
-
 // copyFile copies one data file into the folder. What is there already is never overwritten.
 func (s serviceSpec) copyFile(src, dst string) error {
 	var in *os.File
 	var err error
-	if s.SourceDBPath != "" && (pathWithinDir(src, filepath.Dir(s.SourceDBPath)) || slices.Contains(s.oldNamed, src)) {
-		in, err = s.openOld(src)
+	if s.old != nil && (s.old.has(src) || slices.Contains(s.oldNamed, src)) {
+		in, err = s.old.open(src)
 	} else {
-		in, err = os.Open(src) // #nosec G304 G703 -- a file that the administrator names, such as ENCRYPTION_KEY_FILE
+		in, err = openRegular(src) // a file that the administrator names, such as ENCRYPTION_KEY_FILE
 	}
 	if err != nil {
 		return err
@@ -181,46 +152,14 @@ func (f *serviceFolder) create(name string, from io.Reader, mode os.FileMode) er
 	return errors.Join(err, out.Sync(), out.Close())
 }
 
-// copyTree copies the file or folder name of the folder old. Links, sockets and the like are left
-// out: a link could point anywhere, and the installer runs with administrator rights.
-func (f *serviceFolder) copyTree(old *os.Root, name string) error {
-	return fs.WalkDir(old.FS(), name, func(p string, e fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		to := filepath.FromSlash(p)
-		switch {
-		case e.IsDir():
-			if err := f.Mkdir(to, 0o700); err != nil {
-				return err
-			}
-			d, err := f.Open(to)
-			if err != nil {
-				return err
-			}
-			defer d.Close()
-			return giveTo(d, f.user, 0o700)
-		case e.Type().IsRegular():
-			fi, err := e.Info()
-			if err != nil {
-				return err
-			}
-			in, err := old.OpenFile(to, os.O_RDONLY|openNoWait, 0)
-			if err != nil {
-				return err
-			}
-			defer in.Close()
-			if err := mayCopy(old, in, true); err != nil {
-				return fmt.Errorf("%s %w", filepath.Join(old.Name(), to), err)
-			}
-			// the owner's own execute bit, for programs such as OpenCode
-			if err := f.create(to, in, 0o600|fi.Mode().Perm()&0o100); err != nil {
-				return err
-			}
-			_ = f.Chtimes(to, fi.ModTime(), fi.ModTime())
-		}
-		return nil
-	})
+// give sets the rights of a folder in it.
+func (f *serviceFolder) give(name string, mode os.FileMode) error {
+	d, err := f.Open(name)
+	if err != nil {
+		return err
+	}
+	defer d.Close()
+	return giveTo(d, f.user, mode)
 }
 
 // systemFolders are places that the data directory must not be: the installer gives it to the
