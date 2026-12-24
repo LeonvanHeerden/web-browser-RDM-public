@@ -23,7 +23,7 @@ Object.assign(LANGS.en, {
   st_no_tunnels: 'The shared connections have no tunnels yet. The owner configures them.',
   st_tunnels_denied: 'Tunnels are not allowed for your account or the owner’s account.',
   st_host_hint: 'If you change the host, protocol or jump host without entering a login, the saved login is removed, so it is never sent to a different server. Another jump host keeps it only when WRM already knows this server’s host key.',
-  st_dialog_note: '🤝 A shared connection: what you save changes it for its owner and everyone in the share. Saved logins of the owner are never shown; you can enter a password or key instead.',
+  st_dialog_note: 'A shared connection: what you save changes it for its owner and everyone in the share. Saved logins of the owner are never shown; you can enter a password or key instead.',
   st_keep: 'Saved login of the owner',
   st_keep_d: 'The connection logs in with a key or credential that its owner saved. You cannot see it. Choose Password or Private key to replace it for everyone in the share.',
   st_jump_keep: '— as the owner set it —',
@@ -56,7 +56,7 @@ Object.assign(LANGS.hr, {
   st_no_tunnels: 'Dijeljene veze još nemaju tunele. Postavlja ih vlasnik.',
   st_tunnels_denied: 'Tuneli nisu dopušteni vašem računu ili računu vlasnika.',
   st_host_hint: 'Ako promijenite host, protokol ili jump host, a ne upišete prijavu, spremljena prijava se briše, da se nikad ne pošalje drugom poslužitelju. Uz drugi jump host ostaje samo ako WRM već poznaje ključ (host key) ovog poslužitelja.',
-  st_dialog_note: '🤝 Dijeljena veza: što spremite, mijenja se i vlasniku i svima u dijeljenju. Spremljene prijave vlasnika nikad se ne prikazuju; umjesto njih možete upisati lozinku ili ključ.',
+  st_dialog_note: 'Dijeljena veza: što spremite, mijenja se i vlasniku i svima u dijeljenju. Spremljene prijave vlasnika nikad se ne prikazuju; umjesto njih možete upisati lozinku ili ključ.',
   st_keep: 'Spremljena prijava vlasnika',
   st_keep_d: 'Veza se prijavljuje ključem ili vjerodajnicom koju je spremio vlasnik. Vi je ne vidite. Odaberite lozinku ili privatni ključ da je zamijenite za sve u dijeljenju.',
   st_jump_keep: '— kako je postavio vlasnik —',
@@ -196,7 +196,7 @@ async function shareTeamEditConn(token, id, folderId, what) {
   connShare = {token, conn: c, tunnelsOnly: !perms.manage_connections, editTunnels: !!perms.edit_tunnels, base: '/api/share-team/' + encodeURIComponent(token)};
   modal.classList.add('share-conn');
   modal.classList.toggle('share-tun-only', connShare.tunnelsOnly);
-  el('conn-modal-title').textContent = (connShare.tunnelsOnly ? t('st_edit_tunnels_of') + ' · ' + (c.name || '') : id ? t('edit_connection_title') : t('new_connection_title'))
+  el('conn-modal-title').textContent = (connShare.tunnelsOnly ? t('st_edit_tunnels_of') + ' ' + (c.name || '') : id ? t('edit_connection_title') : t('new_connection_title'))
     + ' · 🤝 ' + ((g.share || {}).name || '');
   el('m-share-note').textContent = connShare.tunnelsOnly ? t('st_tun_hint') : t('st_dialog_note') + (id ? ' ' + t('st_host_hint') : '');
   el('m-id').value = id || ''; el('m-id').dataset.save = '';
