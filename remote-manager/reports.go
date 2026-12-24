@@ -529,9 +529,9 @@ func reportServers(users []reportUser, only []int, limit int) (reportSection, er
 	}
 	wanted := func(id int) bool { return only == nil || slices.Contains(only, id) }
 	type own struct {
-		id, uid                    int
-		name, host, proto, through string
-		folder                     *int
+		id, uid           int
+		name, host, proto string
+		folder            *int
 	}
 	list := []own{}
 	if err := eachRow(`SELECT id, COALESCE(user_id,0), name, host, protocol, folder_id FROM connections ORDER BY name COLLATE NOCASE, id`, func(sc rowScanner) error {
