@@ -579,7 +579,8 @@ func importMRemoteNGWith(im *importer, data []byte, password string) (*importRes
 	if text != "" && !strings.HasPrefix(text, "<") && mrBase64Only.MatchString(text) {
 		// Old full-file encryption: AES-CBC with the MD5 of the master password.
 		plain, err := mrCrypto{password: firstNonEmpty(password, "mR3m")}.decrypt(strings.Join(strings.Fields(text), ""))
-		if err != nil {
+		// CBC has no integrity check: about 1 in 256 wrong passwords still gives valid padding.
+		if err != nil || !strings.HasPrefix(strings.TrimSpace(strings.TrimPrefix(plain, "\uFEFF")), "<") {
 			if password == "" {
 				return nil, errNeedPassword
 			}

@@ -1,16 +1,37 @@
-## Web Remote Manager PRO v14.59.0 - WRM makes its own copies
+## Web Remote Manager PRO v14.60.0 - monitoring for many servers
 
 ### Added
+
+- **Monitoring by folder:** filter by folder and *Monitored only*, with server lists grouped by folder.
+- **Map:** folders, connections and the jump hosts and proxies they go through, at a glance.
+- **Monitoring panel:** the monitored servers stay visible next to your terminals.
+- **Monitoring in the connection dialog:** turn it on per connection and choose how often, from 30 seconds to once a day. It is off until you turn it on.
+- Shared connections show the owner's icons and a mark when they have tunnels you may use.
+
+### Changed
+
+- Lists of connections and folders are sorted by the text you see.
+- The folders of a share start closed, and *Tunnels…* on a shared connection shows only its own tunnels.
+
+### Upgrade
+
+Use WRM's update action or replace the executable/container with the matching [v14.60.0](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.60.0) download. No database change. See [UPGRADING](docs/UPGRADING.md).
+
+[Full changelog](CHANGELOG.md)
+
+## Included from v14.59.0 - WRM makes its own copies
+
+#### Added
 
 - **A copy before every upgrade, by itself:** before a new version changes anything, WRM copies its database and encryption key. The last three copies stay next to the database. This upgrade already does it.
 - **A copy outside the computer with one button:** *Admin → Backups → Save the recovery file…* downloads the database and the key in one file, locked with a password that is shown once. `wrm -restore FILE` brings everything back.
 - **Windows: WRM moves to a safe place.** When it runs from a folder such as *Downloads*, it tells you where it will be installed and does it after your confirmation: the program in `C:\Program Files\WRM`, the data in `C:\ProgramData\WRM`, which only Windows and administrators can open. If something fails, WRM goes on in the old place.
 
-### Changed
+#### Changed
 
 - `-install-service` also takes addons and session recordings along to the new data folder.
 
-### Upgrade
+#### Upgrade
 
 Use WRM's update action or replace the executable/container with the matching [v14.59.0](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.59.0) download. The copy needs free space of about the size of the database. See [UPGRADING](docs/UPGRADING.md).
 

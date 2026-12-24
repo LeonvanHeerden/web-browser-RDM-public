@@ -2,6 +2,12 @@
 
 In general: replace the executable, AppImage or container image and keep the database and the encryption key. Database changes are additive, so the previous version still starts on the database after an upgrade. The notes below list what changes per version, newest first; see also the [changelog](../CHANGELOG.md).
 
+## Upgrading from v14.59.0
+
+- **Database:** no schema change, no new settings. The previous version still starts on the database. It keeps polling a server with an interval over one hour, but refuses to save its monitoring settings until the interval is one hour or less.
+- **Shares:** the folders of a share start closed. The list of a share has the new fields `label` and `tunnels`; `tunnels` is only sent to members who may use tunnels.
+- **Panels:** the new Monitoring panel is hidden until you show it, also in saved layouts.
+
 ## Upgrading from v14.58.0
 
 - **Database:** no schema change, no new settings. The previous version still starts on the database.

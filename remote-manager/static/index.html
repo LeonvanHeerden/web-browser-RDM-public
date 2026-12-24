@@ -2181,6 +2181,7 @@ details.help summary { cursor: pointer; color: var(--accent); font-weight: 600; 
     <div id="pnl-aisess"></div>
     <div id="pnl-airail"></div>
     <div id="pnl-activity"></div>
+    <div id="pnl-mon"></div>
     <div id="pnl-snip">
       <div class="pnl-pad"><div id="snip-tools"><input type="text" id="snip-search" data-i18n-placeholder="snip_search" placeholder="Search snippets…" oninput="renderSnippets()"><button class="btn-sm" onclick="openSnippetModal(null)" title="New snippet">＋</button></div></div>
       <div id="snip-list"></div>
@@ -2306,6 +2307,17 @@ details.help summary { cursor: pointer; color: var(--accent); font-weight: 600; 
       <summary>🖥 <span id="m-desk-title" data-i18n="desk_options">Remote desktop options</span></summary>
       <div class="muted-text" id="m-desk-help" data-i18n="desk_help">Remote desktops run through guacd (the Apache Guacamole proxy) next to WRM. The browser shows the screen; keyboard, mouse, clipboard and audio are passed through.</div>
       <div id="m-desk-fields"></div>
+    </details>
+    <details class="tun-box" id="m-mon-box" style="display:none;">
+      <summary>📊 <span data-i18n="cm_title">Monitoring</span> <span class="pill" id="m-mon-pill" style="display:none;"></span></summary>
+      <div class="muted-text" data-i18n="cm_help">CPU, memory, disks and checks, read over this SSH connection without an agent. Off until you turn it on.</div>
+      <div id="m-mon-body">
+        <label class="check-row"><input type="checkbox" id="m-mon-on" onchange="connMonDirty()"> <span><b data-i18n="cm_on">Monitor this server</b></span></label>
+        <div class="field"><label data-i18n="cm_interval" for="m-mon-every">Check every</label>
+          <select id="m-mon-every" onchange="connMonDirty()"></select></div>
+        <button type="button" class="btn-sec btn-sm" id="m-mon-more" onclick="openConnMonitorSettings()" data-i18n="cm_more">Limits, checks and log alerts…</button>
+      </div>
+      <div class="muted-text" id="m-mon-err" style="display:none;"></div>
     </details>
     <details class="tun-box" id="m-notes-box">
       <summary>📝 <span data-i18n="notes_title">Notes &amp; runbook</span></summary>
@@ -8130,6 +8142,16 @@ Object.assign(LANGS.hr, {
   al_r_audit_lost: 'Zapisi audita nisu spremljeni', al_r_backup_failed: 'Backup nije uspio', al_r_file_storage_damaged: 'Oštećena datoteka',
   al_r_siem_skipped: 'SIEM odbija zapise', al_r_recording_failed: 'Sesija se ne snima',
 });
+Object.assign(LANGS.en, {
+  cm_title: 'Monitoring', cm_help: 'CPU, memory, disks and checks, read over this SSH connection without an agent. Off until you turn it on.',
+  cm_on: 'Monitor this server', cm_interval: 'Check every', cm_more: 'Limits, checks and log alerts…',
+  cm_save_failed: 'The connection is saved, but its monitoring settings are not', cm_skipped: 'Monitoring works only for your own SSH and SFTP connections',
+});
+Object.assign(LANGS.hr, {
+  cm_title: 'Monitoring', cm_help: 'CPU, memorija, diskovi i provjere, čitaju se preko ove SSH veze bez agenta. Isključeno dok ga ne uključite.',
+  cm_on: 'Prati ovaj poslužitelj', cm_interval: 'Provjeri svakih', cm_more: 'Granice, provjere i log upozorenja…',
+  cm_save_failed: 'Veza je spremljena, ali njezine postavke monitoringa nisu', cm_skipped: 'Monitoring radi samo za vaše vlastite SSH i SFTP veze',
+});
 function t(k) { return (LANGS[currentLang] && LANGS[currentLang][k]) || (LANGS.en && LANGS.en[k]) || k; }
 // textOr returns the text of a key that not everything has, or something else.
 function textOr(k, other) { const v = t(k); return v === k ? other : v; }
@@ -9645,14 +9667,15 @@ function renderTree() {
         const item = document.createElement('div');
         item.className = 'shared-conn-item';
         const proto = (c.protocol || 'SSH').toLowerCase();
-        item.innerHTML = `<span class="conn-proto-badge ${proto}">${esc(c.protocol)}</span>${visualIconHTML(c.label)}<span class="conn-name">${esc(c.name)}</span>`;
+        item.innerHTML = `<span class="conn-proto-badge ${proto}">${esc(c.protocol)}</span>${visualIconHTML(c.label)}<span class="conn-name">${esc(c.name)}</span>${sharedTunnelIcon(c, sh.token, perms)}`;
+        item.style.cssText += visualColorStyle(c.label);
         item.title = (c.username ? c.username + '@' : '') + c.host;
         item.ondblclick = () => { closeDrawers(); openSharedConnection(c, sh.token, perms); };
         item.oncontextmenu = e => { e.preventDefault(); ctxConnId = c.id; ctxShareToken = sh.token; showSharedCtx(e.clientX, e.clientY, c, perms); };
         return item;
       };
       const visibleConns = (g.connections || []).filter(c => !query || connMatches(c, query));
-      appendSharedFolderTree(wrap, g.folders || [], visibleConns, makeSharedItem, perms.manage_connections && typeof shareTeamFolderCtx === 'function' ? (e, f) => shareTeamFolderCtx(e, f, sh) : null);
+      appendSharedFolderTree(wrap, g.folders || [], visibleConns, makeSharedItem, perms.manage_connections && typeof shareTeamFolderCtx === 'function' ? (e, f) => shareTeamFolderCtx(e, f, sh) : null, sh.token, !!query);
     });
   }
 
@@ -9672,35 +9695,51 @@ function connMatches(c, q) {
   });
 }
 
-function appendSharedFolderTree(container, folderList, connList, makeItem, folderCtx) {
+// The folders of shares start closed, like the user's own; the open ones are remembered
+// until the page is reloaded. An active search opens every folder that has a match.
+const openSharedFolders = new Set();
+function appendSharedFolderTree(container, folderList, connList, makeItem, folderCtx, token, searching) {
   const children = new Map();
   const ids = new Set(folderList.map(f => f.id));
+  const key = f => (token || '') + ':' + f.id;
   folderList.forEach(f => {
     const parent = f.parent_id != null && ids.has(f.parent_id) ? f.parent_id : null;
     if (!children.has(parent)) children.set(parent, []);
     children.get(parent).push(f);
   });
+  const hasConns = (f, depth) => depth < 32 && (connList.some(c => c.folder_id === f.id) || (children.get(f.id) || []).some(ch => hasConns(ch, depth + 1)));
   const add = (f, parentEl, depth) => {
-    if (depth >= 32) return;
+    if (depth >= 32 || (searching && !hasConns(f, depth))) return;
     const wrap = document.createElement('div');
     const row = document.createElement('div');
+    const open = searching || openSharedFolders.has(key(f));
     row.className = 'folder-row shared-folder-row';
     row.style.paddingLeft = (8 + depth * 14) + 'px';
-    row.innerHTML = `<span class="folder-chevron open">▾</span><span style="flex:1;">${esc(f.name)}</span>`;
+    row.innerHTML = `<span class="folder-chevron ${open ? 'open' : ''}">▶</span>${visualIconHTML(f.label, '📁')}<span style="flex:1;">${esc(f.name)}</span>`;
+    row.style.cssText += visualColorStyle(f.label);
     const box = document.createElement('div');
-    box.className = 'folder-children open';
-    connList.filter(c => c.folder_id === f.id).forEach(c => box.appendChild(makeItem(c)));
+    box.className = 'folder-children' + (open ? ' open' : '');
     (children.get(f.id) || []).forEach(ch => add(ch, box, depth + 1));
+    connList.filter(c => c.folder_id === f.id).forEach(c => box.appendChild(makeItem(c)));
     if (folderCtx) row.oncontextmenu = e => folderCtx(e, f);
     row.onclick = () => {
-      const open = box.classList.toggle('open');
-      row.querySelector('.folder-chevron').classList.toggle('open', open);
+      const on = box.classList.toggle('open');
+      row.querySelector('.folder-chevron').classList.toggle('open', on);
+      if (on) openSharedFolders.add(key(f)); else openSharedFolders.delete(key(f));
     };
     wrap.append(row, box);
     parentEl.appendChild(wrap);
   };
   (children.get(null) || []).forEach(f => add(f, container, 0));
   connList.filter(c => !c.folder_id || !ids.has(c.folder_id)).forEach(c => container.appendChild(makeItem(c)));
+}
+
+// The tunnel mark of a shared connection opens the tunnels of that connection only.
+function sharedTunnelIcon(c, token, perms) {
+  if (!c.tunnels || !perms || !(perms.manage_tunnels || perms.edit_tunnels)) return '';
+  const fn = perms.manage_tunnels ? `shareTeamTunnels(${esc(JSON.stringify(token))}, ${Number(c.id)})`
+    : `shareTeamEditTunnels(${esc(JSON.stringify(token))}, ${Number(c.id)}, ${esc(JSON.stringify(c.name || ''))})`;
+  return `<span class="conn-tun" title="${esc(t('tunnels_lbl'))}: ${Number(c.tunnels)}" onclick="event.stopPropagation(); ${fn}">🔀</span>`;
 }
 
 // Pinned and recent connections (v14.31.0): remembered per user in this browser only.
@@ -9850,6 +9889,23 @@ function folderDescendants(id) {
   const out = new Set([id]);
   for (let n = 0; n < 32; n++) { const before = out.size; folders.forEach(f => { if (out.has(f.parent_id)) out.add(f.id); }); if (out.size === before) break; }
   return out;
+}
+
+// Every picker of connections or folders lists them in the order of the text it shows: the
+// folder path first, then the name, with numbers in counting order (web2 before web10).
+function byText(a, b) { return String(a || '').localeCompare(String(b || ''), undefined, {sensitivity: 'base', numeric: true}); }
+function connFolderPath(c) { return folderPathLabel(c.folder_id) || c.folder_path || ''; }
+function sortedConns(list) { return [...list].sort((a, b) => byText(connFolderPath(a), connFolderPath(b)) || byText(a.name, b.name)); }
+function sortedFolders(list) { return [...list].sort((a, b) => byText(folderPathLabel(a.id), folderPathLabel(b.id))); }
+// connGroupOptions builds the options of a server picker with one group per folder path.
+// label(c) is the text of an option; connections without a folder come first.
+function connGroupOptions(list, label, selected) {
+  const groups = new Map();
+  sortedConns(list).forEach(c => { const k = connFolderPath(c); if (!groups.has(k)) groups.set(k, []); groups.get(k).push(c); });
+  return [...groups].map(([path, cs]) => {
+    const o = cs.map(c => `<option value="${esc(c.id)}"${String(c.id) === String(selected) ? ' selected' : ''}>${esc(label(c))}</option>`).join('');
+    return path ? `<optgroup label="📁 ${esc(path)}">${o}</optgroup>` : o;
+  }).join('');
 }
 
 let moveDraft = null;
@@ -10131,7 +10187,9 @@ async function ctxOpenConnInWindow(winId, mode) {
 
 // ══ CONNECTION CRUD ════════════════════════════════════
 
+let connDialogSeq = 0; // a save that finishes after another connection was opened leaves that dialog alone
 function openConnModal(id, focusTunnels, folderId) {
+  connDialogSeq++;
   document.getElementById('m-id').value = id || '';
   document.getElementById('conn-modal-title').textContent = id ? t('edit_connection_title') : t('new_connection_title');
   const c = id ? conns.find(x => x.id === id) : null;
@@ -10147,6 +10205,7 @@ function openConnModal(id, focusTunnels, folderId) {
   document.getElementById('m-monitor').checked = c ? c.monitor !== false : true;
   document.getElementById('m-tags').value = c && c.tags ? c.tags.join(', ') : '';
   fillBmcForm(c);
+  loadConnMonitoring(c && !c.temporary ? c.id : 0);
   const mid = document.getElementById('m-id');
   mid.dataset.save = c && c.temporary ? '1' : '';
   document.getElementById('m-notes').value = '';
@@ -10420,6 +10479,8 @@ async function saveConn() {
   const saveBtn = document.getElementById('conn-save-btn');
   const done = busyButton(saveBtn, t('saving'));
   if (!done) return;
+  // Everything the later requests need is read now: the dialog can show another connection by then.
+  const dialog = connDialogSeq, mon = connMonValues(), tunnelRows = tunnelEditor.dirty ? readTunnelRows() : null;
   try {
   const id = document.getElementById('m-id').value;
   const res = await fetch(id ? '/api/connections/' + id : '/api/connections', {
@@ -10428,21 +10489,101 @@ async function saveConn() {
   if (res.ok) {
     let cid = parseInt(id) || 0;
     if (!cid) { const v = await res.clone().json().catch(() => ({})); cid = v.id || 0; }
-    if (cid && tunnelEditor.dirty) {
-      document.getElementById('m-id').value = cid;
-      const tr = await fetch('/api/connections/' + cid + '/tunnels', {method: 'PUT', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(readTunnelRows())});
+    if (cid && tunnelRows) {
+      if (dialog === connDialogSeq) document.getElementById('m-id').value = cid;
+      const tr = await fetch('/api/connections/' + cid + '/tunnels', {method: 'PUT', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(tunnelRows)});
       if (!tr.ok) { showToast(t('tun_save_failed') + ': ' + await apiError(tr), 'error', 8000); loadData(); return; }
-      tunnelEditor.dirty = false;
+      if (dialog === connDialogSeq) tunnelEditor.dirty = false;
     }
-    closeModal('modal-conn');
-    document.getElementById('m-pass').value = ''; document.getElementById('m-key').value = '';
+    const monErr = cid ? await saveConnMonitoring(cid, b.protocol, mon) : '';
+    if (dialog === connDialogSeq) {
+      closeModal('modal-conn');
+      document.getElementById('m-pass').value = ''; document.getElementById('m-key').value = '';
+    }
     showToast(id ? t('connection_updated') : t('connection_created'), 'success');
+    if (monErr) showToast(t('cm_save_failed') + ': ' + monErr, 'error', 8000);
     await loadData();
+    if (window.wrmMonitoring) wrmMonitoring.connectionSaved();
     if (fromHost && cid) nameFromHostname(cid);
   } else {
     showToast(await apiError(res), 'error', 8000);
   }
   } finally { done(); }
+}
+
+// ── Monitoring section of the connection dialog (#292) ──
+// The section changes on/off and the interval; limits, checks and log alerts stay in the
+// monitoring settings. Nothing is written unless one of the two was changed.
+const connMon = {id: 0, seq: 0, ready: false, dirty: false};
+const CONN_MON_INTERVALS = [30, 60, 300, 900, 1800, 3600, 21600, 43200, 86400];
+function connMonEvery(s) { return s % 3600 === 0 ? s / 3600 + ' h' : s % 60 === 0 ? s / 60 + ' min' : s + ' s'; }
+function connMonFill(cfg) {
+  const cur = Number(cfg.interval) || 60;
+  const list = CONN_MON_INTERVALS.includes(cur) ? CONN_MON_INTERVALS : [...CONN_MON_INTERVALS, cur].sort((a, b) => a - b);
+  document.getElementById('m-mon-every').innerHTML = list.map(s => `<option value="${s}"${s === cur ? ' selected' : ''}>${esc(connMonEvery(s))}</option>`).join('');
+  document.getElementById('m-mon-on').checked = !!cfg.enabled;
+  connMonPill();
+}
+function connMonPill() {
+  const pill = document.getElementById('m-mon-pill'), on = document.getElementById('m-mon-on').checked;
+  pill.style.display = on ? '' : 'none';
+  pill.textContent = on ? connMonEvery(Number(document.getElementById('m-mon-every').value) || 60) : '';
+}
+function connMonDirty() { connMon.dirty = true; connMonPill(); }
+async function loadConnMonitoring(id) {
+  const seq = ++connMon.seq, body = document.getElementById('m-mon-body'), err = document.getElementById('m-mon-err');
+  Object.assign(connMon, {id, ready: !id, dirty: false});
+  document.getElementById('m-mon-box').open = false;
+  document.getElementById('m-mon-more').style.display = id ? '' : 'none';
+  body.style.display = ''; err.style.display = 'none';
+  connMonFill({enabled: false, interval: 60});
+  if (!id) return;
+  const c = conns.find(x => x.id === id);
+  if (!c || !['SSH', 'SFTP'].includes(c.protocol)) { connMon.ready = true; return; }
+  body.style.display = 'none';
+  let msg = '';
+  try {
+    const r = await fetch('/api/monitoring/config?id=' + id);
+    if (seq !== connMon.seq) return;
+    if (r.ok) { connMonFill(await r.json()); connMon.ready = true; body.style.display = ''; return; }
+    msg = await apiError(r);
+  } catch (e) { msg = e.message; }
+  if (seq !== connMon.seq) return;
+  err.textContent = msg; err.style.display = '';
+}
+// connMonValues is what the section holds now, or null when there is nothing to save.
+function connMonValues() {
+  if (!connMon.ready || !connMon.dirty) return null;
+  return {enabled: document.getElementById('m-mon-on').checked, interval: Number(document.getElementById('m-mon-every').value) || 60};
+}
+// saveConnMonitoring returns an error text, or '' when saved or when there was nothing to save.
+async function saveConnMonitoring(id, protocol, values) {
+  if (!values || !['SSH', 'SFTP'].includes(protocol)) return '';
+  try {
+    const r = await fetch('/api/monitoring/bulk', {method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({ids: [id], ...values})});
+    if (!r.ok) return await apiError(r);
+    const d = await r.json();
+    if (!(d.updated || []).includes(id)) return t('cm_skipped');
+    if (connMon.id === id) connMon.dirty = false;
+    return '';
+  } catch (e) { return e.message; }
+}
+function connMonReload(id) {
+  if (connMon.id !== id || !document.getElementById('modal-conn').classList.contains('open')) return;
+  const open = document.getElementById('m-mon-box').open;
+  loadConnMonitoring(id);
+  document.getElementById('m-mon-box').open = open;
+}
+async function openConnMonitorSettings() {
+  const id = connMon.id;
+  if (!id) return;
+  const err = await saveConnMonitoring(id, 'SSH', connMonValues());
+  if (err) { showToast(err, 'error', 8000); return; }
+  try {
+    await loadMonitoringModule();
+    if (!await wrmMonitoring.configureConn(id)) showToast(t('cm_skipped'), 'warning');
+  } catch (e) { showToast(e.message, 'error'); }
 }
 
 async function testConn() {
@@ -10549,8 +10690,8 @@ async function openFolderModal(id, parentId) {
   parent.innerHTML = `<option value="">${esc(t('no_folder'))}</option>` + parentFolders.map(x => `<option value="${x.id}">${esc(folderPathLabel(x.id))}</option>`).join('');
   parent.value = (f && f.parent_id) || parentId || '';
   const js = document.getElementById('f-jump');
-  js.innerHTML = `<option value="">— ${esc(t('jump_direct'))} —</option>` + conns.filter(x => (x.protocol === 'SSH' || x.protocol === 'SFTP') && !x.temporary)
-    .sort((a, b) => a.name.localeCompare(b.name)).map(x => `<option value="${x.id}">${esc(connLabel(x))} (${esc(x.host)})${x.route ? ' ⤳ ' + esc(x.route) : ''}</option>`).join('');
+  js.innerHTML = `<option value="">— ${esc(t('jump_direct'))} —</option>` + sortedConns(conns.filter(x => (x.protocol === 'SSH' || x.protocol === 'SFTP') && !x.temporary))
+    .map(x => `<option value="${x.id}">${esc(connLabel(x))} (${esc(x.host)})${x.route ? ' ⤳ ' + esc(x.route) : ''}</option>`).join('');
   js.value = f && f.jump_id ? f.jump_id : '';
   const ps = document.getElementById('f-proxy');
   ps.innerHTML = `<option value="">— ${esc(t('proxy_none'))} —</option>` + vaultProxies.map(p => `<option value="${p.id}">${esc(proxyLabel(p))}</option>`).join('') + proxyOfferOptions();
@@ -13656,6 +13797,7 @@ function onProtoChange() {
   document.getElementById('field-webpath').style.display = web ? '' : 'none';
   document.getElementById('m-auth-fields').style.display = web || serial ? 'none' : '';
   document.getElementById('m-tun-box').style.display = web || ftp || desk || serial ? 'none' : '';
+  document.getElementById('m-mon-box').style.display = p === 'SSH' || p === 'SFTP' ? '' : 'none';
   document.getElementById('m-host').placeholder = web ? (p === 'HTTPS' ? '10.0.0.5:443' : '10.0.0.5:80') : (ftp ? '192.168.1.1:21' : ({RDP: '10.0.0.20:3389', VNC: '10.0.0.30:5900', TELNET: '10.0.0.40:23', SERIAL: 'ttyUSB0'})[p] || '192.168.1.1:22');
   document.getElementById('m-jump-help').textContent = web ? t('jump_host_help_web') : (desk ? t('jump_host_help_desk') : t('jump_host_help'));
   document.getElementById('conn-test-btn').style.display = '';
@@ -13668,8 +13810,8 @@ function fillJumpSelect(c, keep) {
   const self = c ? c.id : 0;
   // A connection cannot use itself or a connection that goes through it.
   const goesThrough = (x) => { let cur = x, n = 0; while (cur && cur.jump_id && n++ < 10) { if (cur.jump_id === self) return true; cur = conns.find(y => y.id === cur.jump_id); } return false; };
-  const opts = conns.filter(x => x.id !== self && (x.protocol === 'SSH' || x.protocol === 'SFTP') && !(self && goesThrough(x)))
-    .sort((a, b) => a.name.localeCompare(b.name));
+  const opts = sortedConns(conns.filter(x => x.id !== self && (x.protocol === 'SSH' || x.protocol === 'SFTP') && !(self && goesThrough(x)))
+);
   const inherited = f && f.jump_id && f.jump_id !== self;
   sel.innerHTML = (inherited ? `<option value="">— ${esc(t('fd_from_folder'))}: ${esc(f.jump_name || '#' + f.jump_id)} —</option><option value="-1">— ${esc(t('fd_jump_none'))} —</option>`
       : `<option value="">— ${esc(t('jump_direct'))} —</option>` + (choice === '-1' ? `<option value="-1">— ${esc(t('fd_jump_none'))} —</option>` : '')) +
@@ -13993,7 +14135,7 @@ async function openQuickModal(target) {
     vaultKeys.filter(k => k.has_private).map(k => `<option value="key:${k.id}">🔑 ${esc(k.name)}</option>`).join('');
   document.getElementById('qc-pass-f').style.display = '';
   const jump = document.getElementById('qc-jump');
-  jump.innerHTML = `<option value="">— ${esc(t('jump_direct'))} —</option>` + conns.filter(x => (x.protocol === 'SSH' || x.protocol === 'SFTP') && !x.temporary).sort((a, b) => a.name.localeCompare(b.name))
+  jump.innerHTML = `<option value="">— ${esc(t('jump_direct'))} —</option>` + sortedConns(conns.filter(x => (x.protocol === 'SSH' || x.protocol === 'SFTP') && !x.temporary))
     .map(x => `<option value="${x.id}">${esc(connLabel(x))} (${esc(x.host)})</option>`).join('');
   document.getElementById('modal-quick').classList.add('open');
   setTimeout(() => document.getElementById(target ? 'qc-pass' : 'qc-target').focus(), 50);
@@ -14143,8 +14285,12 @@ function openMonitoring(tab) {
  window.gitWorkspace?.close();
  closeDrawers();
  if (window.wrmMonitoring) return window.wrmMonitoring.open(tab);
+ loadMonitoringModule().then(()=>window.wrmMonitoring.open(tab)).catch(e=>showToast(e.message,'error'));
+}
+function loadMonitoringModule() {
+ if (window.wrmMonitoring) return Promise.resolve();
  if(!monitoringLoading)monitoringLoading=new Promise((ok,fail)=>{const script=document.createElement('script');script.src='/static/monitoring.js';script.onload=ok;script.onerror=()=>{monitoringLoading=null;fail(new Error(t('git_load_failed')))};document.head.appendChild(script)});
- monitoringLoading.then(()=>window.wrmMonitoring.open(tab)).catch(e=>showToast(e.message,'error'));
+ return monitoringLoading;
 }
 function openGit(){closeDrawers();loadGitModule().then(()=>window.gitWorkspace.open()).catch(e=>showToast(e.message,'error'));}
 
@@ -14272,7 +14418,7 @@ function openMCPPop() {
 function openTools(opts) {
   opts = opts || {};
   const src = document.getElementById('tools-source');
-  src.innerHTML = `<option value="0">🖥 ${esc(t('tools_wrm'))}</option>` + conns.filter(x => (x.protocol === 'SSH' || x.protocol === 'SFTP')).sort((a, b) => a.name.localeCompare(b.name))
+  src.innerHTML = `<option value="0">🖥 ${esc(t('tools_wrm'))}</option>` + sortedConns(conns.filter(x => (x.protocol === 'SSH' || x.protocol === 'SFTP')))
     .map(x => `<option value="${x.id}">${esc(connLabel(x))} (${esc(x.host)})${x.route ? ' ⤳ ' + esc(x.route) : ''}</option>`).join('');
   if (opts.source) src.value = opts.source;
   if (opts.target) {
@@ -16479,10 +16625,10 @@ function onSnipScopeChange(selected) {
   wrap.style.display = scope === 'all' ? 'none' : '';
   if (scope === 'folder') {
     document.getElementById('sn-scope-id-lbl').textContent = t('snip_folder_lbl');
-    sel.innerHTML = folders.map(f => `<option value="${f.id}">📁 ${esc(folderPathLabel(f.id))}</option>`).join('');
+    sel.innerHTML = sortedFolders(folders).map(f => `<option value="${f.id}">📁 ${esc(folderPathLabel(f.id))}</option>`).join('');
   } else if (scope === 'connection') {
     document.getElementById('sn-scope-id-lbl').textContent = t('snip_conn_lbl');
-    sel.innerHTML = conns.filter(c => c.protocol === 'SSH' || c.protocol === 'SFTP').sort((a, b) => a.name.localeCompare(b.name))
+    sel.innerHTML = sortedConns(conns.filter(c => c.protocol === 'SSH' || c.protocol === 'SFTP'))
       .map(c => `<option value="${c.id}">🖥 ${esc(connLabel(c))} (${esc(c.host)})</option>`).join('');
   }
   if (selected) sel.value = String(selected);
@@ -16756,8 +16902,8 @@ async function termCdBookmark(winId, i, all, insert) {
 
 // ── editor ──
 function bmScopeTargets(scope) {
-  if (scope === 'folder') return folders.map(f => `<option value="${f.id}">📁 ${esc(folderPathLabel(f.id))}</option>`).join('');
-  if (scope === 'connection') return conns.filter(c => ['SSH', 'SFTP', 'FTP', 'FTPS'].includes(c.protocol)).sort((a, b) => a.name.localeCompare(b.name))
+  if (scope === 'folder') return sortedFolders(folders).map(f => `<option value="${f.id}">📁 ${esc(folderPathLabel(f.id))}</option>`).join('');
+  if (scope === 'connection') return sortedConns(conns.filter(c => ['SSH', 'SFTP', 'FTP', 'FTPS'].includes(c.protocol)))
     .map(c => `<option value="${c.id}">🖥 ${esc(connLabel(c))} (${esc(c.host)})</option>`).join('');
   return '';
 }
@@ -19228,7 +19374,7 @@ function openTransferModal(winId, extraFiles) {
   // Populate destination connection dropdown
   const sel = document.getElementById('transfer-dest-conn');
   sel.innerHTML = '<option value="">' + esc(t('xf_select_opt')) + '</option>';
-  const allConns = isCollabMode ? collabConns : conns;
+  const allConns = sortedConns(isCollabMode ? collabConns : conns);
   allConns.forEach(c => {
     if (c.id !== _transferSrcConnId && (c.protocol === 'SFTP' || c.protocol === 'SSH')) {
       const opt = document.createElement('option');
@@ -21508,14 +21654,15 @@ function renderCollabTree() {
     const item = document.createElement('div');
     item.className = 'conn-item';
     const proto = (c.protocol || 'SSH').toLowerCase();
-    item.innerHTML = `<span class="conn-proto-badge ${proto}">${esc(c.protocol)}</span>${visualIconHTML(c.label)}<span class="conn-name">${esc(c.name)}</span><span class="conn-host">${esc(c.host)}</span>`;
+    item.innerHTML = `<span class="conn-proto-badge ${proto}">${esc(c.protocol)}</span>${visualIconHTML(c.label)}<span class="conn-name">${esc(c.name)}</span>${sharedTunnelIcon(c, collabToken, collab.perms)}<span class="conn-host">${esc(c.host)}</span>`;
+    item.style.cssText += visualColorStyle(c.label);
     item.title = (c.username ? c.username + '@' : '') + c.host;
     item.ondblclick = () => { closeDrawers(); openSharedConnection(c, collabToken, collab.perms); };
     item.onclick = () => { if (window.matchMedia && window.matchMedia('(pointer: coarse)').matches) item.ondblclick(); };
     item.oncontextmenu = e => { e.preventDefault(); ctxConnId = c.id; ctxShareToken = collabToken; showSharedCtx(e.clientX, e.clientY, c, collab.perms); };
     return item;
   };
-  appendSharedFolderTree(wrap, collabFolders, collabConns, makeItem, collab.perms && collab.perms.manage_connections && typeof shareTeamFolderCtx === 'function' ? (e, f) => shareTeamFolderCtx(e, f, {token: collabToken, perms: collab.perms}) : null);
+  appendSharedFolderTree(wrap, collabFolders, collabConns, makeItem, collab.perms && collab.perms.manage_connections && typeof shareTeamFolderCtx === 'function' ? (e, f) => shareTeamFolderCtx(e, f, {token: collabToken, perms: collab.perms}) : null, collabToken, false);
   if (!collab.perms.terminal) {
     const hint = document.createElement('div');
     hint.className = 'muted-text'; hint.style.padding = '8px 10px';

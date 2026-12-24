@@ -13,7 +13,11 @@
 
 Manage **SSH terminals, SFTP / FTP / FTPS files and RDP / VNC desktops**, Git service comparison and deployment, jump hosts, proxies, tunnels, BMC and serial consoles, keys and credentials, inventory imports, server-to-server transfers, notifications and collaboration with voice. AI tools can inspect logs and services, diagnose problems, run permitted commands and propose file changes with read-only, approval or limited automatic modes. WRM also provides sharing roles, 2FA, audit logs and session recordings. Run WRM as one self-hosted binary, a Docker container or a Linux AppImage.
 
-**Current version: v14.59.0** · [Download](https://github.com/vedranius/web-browser-RDM-public/releases/latest) · [Release notes](RELEASE_NOTES.md) · [Changelog](CHANGELOG.md) · [Wiki](https://github.com/vedranius/web-browser-RDM-public/wiki) · [Security](SECURITY.md) · [Architecture](ARCHITECTURE.md) · [For organisations](docs/WRM-FOR-ORGANISATIONS.md)
+**Current version: v14.60.0** · [Download](https://github.com/vedranius/web-browser-RDM-public/releases/latest) · [Release notes](RELEASE_NOTES.md) · [Changelog](CHANGELOG.md) · [Wiki](https://github.com/vedranius/web-browser-RDM-public/wiki) · [Security](SECURITY.md) · [Architecture](ARCHITECTURE.md) · [For organisations](docs/WRM-FOR-ORGANISATIONS.md)
+
+## What's new in v14.60.0
+
+**Monitoring for many servers.** *📊 Monitoring* filters by folder (with its subfolders) and by *Monitored only*, and its server list is grouped by folder. The new **Map** tab draws the folders with their connections and shows which ones are reached through a jump host or a proxy. **Show as panel** keeps the monitored servers visible next to your terminals. The connection dialog has a **Monitoring** section: on or off, and how often, from 30 seconds to once a day. Lists of connections and folders are sorted by the text you see, and the folders of a share start closed, with the owner's icons and colours.
 
 ## What's new in v14.59.0
 
@@ -30,10 +34,6 @@ Manage **SSH terminals, SFTP / FTP / FTPS files and RDP / VNC desktops**, Git se
 ## What's new in v14.56.0
 
 **Optional PostgreSQL (access platform plan A5a).** With `DB_URL` WRM keeps its data in a PostgreSQL database (14 or newer) instead of the SQLite file, for example a managed one with point-in-time recovery. `wrm -migrate-to-postgres` moves an existing installation in one transaction and compares every table and the audit log; `wrm -export-db` goes back. WRM connects only over TLS with a checked certificate, and the Security page checks the connection and the rights of the database account. Protected backups work the same way. SQLite stays the default, and WRM still runs on one server at a time. Read [docs/POSTGRESQL.md](docs/POSTGRESQL.md) first.
-
-## What's new in v14.55.0
-
-**File storage (access platform plan A5c).** Session recordings, addons and addon drafts can live in an S3-compatible storage instead of on the disk of the WRM server (*Admin → File storage*, off by default). WRM encrypts every file with a key of its own before the upload, removes the local file only after the copy was read back and compared, and refuses and reports a file that was changed in the storage. Sessions never wait for the storage. Existing files move there and back with progress. Read the help article *File storage* and [docs/FILE-STORAGE.md](docs/FILE-STORAGE.md) first.
 
 ## 📜 License: free for personal use and as a work tool in companies
 
@@ -873,7 +873,12 @@ WRM checks every saved connection in the background and shows the result in the 
 
 *📊 Monitoring → Servers* shows one card per SSH server.
 
-- **Without an agent** (default): tick servers or *Select shown* and click **Start monitoring**. Every minute (30 s to 1 h) WRM runs read-only commands over the connection's SSH account (`/proc`, `df`, `systemctl`, `ps`, `timedatectl`): CPU, memory, swap, load per core, I/O wait, disks and inodes, network rates, processes, TCP connections, failed units, pending reboot, clock sync and the busiest processes. A Zabbix agent (through SSH, the network route or a Zabbix server API) remains a choice per server.
+- **Many servers:** the **Folder** filter keeps one folder and everything below it, **Monitored only** hides the rest (remembered in this browser), and the server list is grouped by folder. *✏️ Edit connection* on a card opens the connection dialog.
+- **Map** tab: folders, their subfolders and connections as a tree. A connection behind a jump host or a proxy is drawn to the right of it, also when it lies in another folder. The map shows the connection settings and changes nothing; for live checks of a whole service use [Chains](#chains-live-service-chain-monitoring).
+- **Panel:** *▣ Show as panel* (or *▤ Workboard* / *▦ Panels* → *Monitoring*) lists the monitored servers with state, CPU, memory and the fullest disk next to your terminals, read again every 30 seconds. A click opens the card. Hidden until you show it.
+- **Per connection:** the connection dialog has a closed **📊 Monitoring** section with on/off and the interval; *Limits, checks and log alerts…* opens the full settings. A new connection is not monitored until you turn it on.
+
+- **Without an agent** (default): tick servers or *Select shown* and click **Start monitoring**. Every minute (30 s to 24 h) WRM runs read-only commands over the connection's SSH account (`/proc`, `df`, `systemctl`, `ps`, `timedatectl`): CPU, memory, swap, load per core, I/O wait, disks and inodes, network rates, processes, TCP connections, failed units, pending reboot, clock sync and the busiest processes. A Zabbix agent (through SSH, the network route or a Zabbix server API) remains a choice per server.
 - **State and reasons:** *Healthy*, *Warning*, *Failed*, *Unverified* or *Not monitored*, with the reasons on the card (*Disk /var 91 % full (limit 85 %)*, *Check failed: nginx*, *Log alert: …*); counters on top filter the cards. A state change is an event and a notification (*Settings → Notifications*).
 - **Settings** per server (owner only): **alert limits** for warning and problem (CPU, memory, swap, disk, inodes, load per core; polls in a row for CPU and load; certificate days; pending reboot; a limit above 100 % turns the rule off), **checks** that run on the server itself (systemd service, Docker container, HTTP address with expected status, TCP port, process, TLS certificate; *Suggest from server*) and **log alerts** (file or `journal:unit`, text or regex, minimum lines, hold time; only lines added since the previous poll count).
 - **📈 History:** 1 h to 90 days per metric (average with the min-max band, hourly roll-ups kept 90 days), availability and the server's latest events. **Events** tab: every state change and log alert, newest first.
@@ -2714,6 +2719,7 @@ All endpoints require a WRM session and effective owner/policy access. Mutating 
 | `POST /api/monitoring/logs/grep?id=…` | `{files, q, regex, case, word, context, max, from, to, timezone}`: grep discovered files on the server; hits with path, line, text and parsed time. |
 | `GET /api/monitoring/logs/lines?id=…&path=…&mode=tail\|around\|since` | Lines of one discovered file: `n`, or `line`/`before`/`after`, or `bytes` (files) / `cursor` (journal) for following. |
 | `POST /api/monitoring/logs/patterns?id=…` | `{files, lines, level, timezone}`: group the last lines of discovered logs into templates with count, level, first/last time, timeline, `new` and `rising`. |
+| `GET /api/monitoring?enabled=1` | The same list with only the servers that are monitored (used by the panel). |
 | `GET /api/monitoring?spark=1` | Monitored SSH servers with config, latest sample (state, reasons, checks, log alerts, busiest processes), the last 30 CPU/memory values and the day's availability. |
 | `GET /api/monitoring/history?id=…&range=1h\|6h\|24h\|7d\|30d\|90d` | Series per metric `[time, avg, min, max]`, samples, availability and healthy share. |
 | `GET /api/monitoring/events?limit=&conn_id=` | State changes and log alerts of your servers, newest first. |

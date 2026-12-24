@@ -456,11 +456,27 @@ type SharedConn struct {
 	Host       string `json:"host"`
 	Username   string `json:"username"`
 	FolderID   *int   `json:"folder_id"`
+	// v14.60.0: the owner's colour and icon, and how many tunnels the connection has. The
+	// number is only sent to members who may manage tunnels (hideSharedTunnels).
+	Label   *visualLabel `json:"label,omitempty"`
+	Tunnels int          `json:"tunnels,omitempty"`
+}
+
+// hideSharedTunnels removes the tunnel counts for people who may not use the tunnels of a share.
+func hideSharedTunnels(conns []SharedConn, perms map[string]bool) {
+	if perms[PermManageTunnels] || perms[PermEditTunnels] {
+		return
+	}
+	for i := range conns {
+		conns[i].Tunnels = 0
+	}
 }
 
 func sharedConnectionsFor(share ShareLink) []SharedConn {
 	folders := loadFolders(share.OwnerID)
-	rows, err := db.Query(`SELECT id, name, protocol, host, username, folder_id FROM connections
+	labels := visualLabelsFor("connection")
+	rows, err := db.Query(`SELECT id, name, protocol, host, username, folder_id,
+		(SELECT COUNT(*) FROM connection_tunnels t WHERE t.conn_id=connections.id) FROM connections
 		WHERE user_id=? AND (id IN (SELECT connection_id FROM share_items WHERE share_id=? AND connection_id IS NOT NULL)
 		OR folder_id IN (`+shareFolderSubtreeSQL+`)) ORDER BY name COLLATE NOCASE, name, id`,
 		share.OwnerID, share.ID, share.ID, share.OwnerID, share.OwnerID)
@@ -471,7 +487,8 @@ func sharedConnectionsFor(share ShareLink) []SharedConn {
 	defer rows.Close()
 	for rows.Next() {
 		var c SharedConn
-		rows.Scan(&c.ID, &c.Name, &c.Protocol, &c.Host, &c.Username, &c.FolderID)
+		rows.Scan(&c.ID, &c.Name, &c.Protocol, &c.Host, &c.Username, &c.FolderID, &c.Tunnels)
+		c.Label = labels[c.ID]
 		if c.FolderID != nil {
 			c.FolderPath = folderPath(folders, *c.FolderID)
 		}
@@ -486,6 +503,8 @@ type SharedFolder struct {
 	ParentID  *int   `json:"parent_id"`
 	Path      string `json:"path"`
 	SortOrder int    `json:"sort_order"`
+
+	Label *visualLabel `json:"label,omitempty"`
 }
 
 // sharedFoldersFor returns the folder skeleton of a share. A shared folder brings its
@@ -526,6 +545,7 @@ func sharedFoldersFor(share ShareLink, conns []SharedConn) []SharedFolder {
 			id = *f.ParentID
 		}
 	}
+	labels := visualLabelsFor("folder")
 	out := []SharedFolder{}
 	for _, f := range folders {
 		if !allowed[f.ID] {
@@ -535,7 +555,7 @@ func sharedFoldersFor(share ShareLink, conns []SharedConn) []SharedFolder {
 		if parent != nil && !allowed[*parent] {
 			parent = nil // the shared root starts here
 		}
-		out = append(out, SharedFolder{ID: f.ID, Name: f.Name, ParentID: parent, Path: f.Path, SortOrder: f.SortOrder})
+		out = append(out, SharedFolder{ID: f.ID, Name: f.Name, ParentID: parent, Path: f.Path, SortOrder: f.SortOrder, Label: labels[f.ID]})
 	}
 	return out
 }
@@ -1407,6 +1427,7 @@ func apiShareByTokenHandler(w http.ResponseWriter, r *http.Request) {
 		folders := []SharedFolder{}
 		if roleCan(sa.Role, PermFilesRead) {
 			conns = sharedConnectionsFor(share)
+			hideSharedTunnels(conns, sharePerms(share, sa.Role, sa.Guest))
 			folders = sharedFoldersFor(share, conns)
 		}
 		jsonOK(w, map[string]interface{}{
@@ -1542,6 +1563,7 @@ func apiSharedHandler(w http.ResponseWriter, r *http.Request) {
 		folders := []SharedFolder{}
 		if !locked && roleCan(role, PermFilesRead) {
 			conns = sharedConnectionsFor(s)
+			hideSharedTunnels(conns, sharePerms(s, role, false))
 			folders = sharedFoldersFor(s, conns)
 		}
 		results = append(results, map[string]interface{}{
