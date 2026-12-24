@@ -1,16 +1,36 @@
-## Web Remote Manager PRO v14.59.0 - WRM makes its own copies
+## Web Remote Manager PRO v14.59.1 - fixes from a new review of the whole code
 
-### Added
+### Fixed
+
+- **Git updates and symbolic links:** an installation folder that is a symbolic link was read as empty, so an update replaced its files without a backup. WRM now reads it, and never replaces linked files.
+- **Password rotation:** the new password is stored in the vault before the first server gets it. A crash, a full disk or a broken connection can no longer lose it.
+- **Command palette (Ctrl+K):** it lists its entries again.
+- A key path of `~`, a wrong ignore pattern of Medium or an incomplete command from an assistant can no longer end WRM.
+
+### Security
+
+- **AI in automatic mode with `*`:** the guard against destructive commands also looks behind `if`, `then` and `do`, into quoted scripts, and follows `cd`. Deletes that depend on the current directory, and commands that take the network down, ask you first.
+- *Files it must not change* also covers deleting, moving and changing the rights of a file.
+
+### Upgrade
+
+Use WRM's update action or replace the executable/container with the matching [v14.59.1](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.59.1) download. No database change. Assistants in automatic mode ask a little more often than before; see [UPGRADING](docs/UPGRADING.md).
+
+[Full changelog](CHANGELOG.md)
+
+## Included from v14.59.0 - WRM makes its own copies
+
+#### Added
 
 - **A copy before every upgrade, by itself:** before a new version changes anything, WRM copies its database and encryption key. The last three copies stay next to the database. This upgrade already does it.
 - **A copy outside the computer with one button:** *Admin → Backups → Save the recovery file…* downloads the database and the key in one file, locked with a password that is shown once. `wrm -restore FILE` brings everything back.
 - **Windows: WRM moves to a safe place.** When it runs from a folder such as *Downloads*, it tells you where it will be installed and does it after your confirmation: the program in `C:\Program Files\WRM`, the data in `C:\ProgramData\WRM`, which only Windows and administrators can open. If something fails, WRM goes on in the old place.
 
-### Changed
+#### Changed
 
 - `-install-service` also takes addons and session recordings along to the new data folder.
 
-### Upgrade
+#### Upgrade
 
 Use WRM's update action or replace the executable/container with the matching [v14.59.0](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.59.0) download. The copy needs free space of about the size of the database. See [UPGRADING](docs/UPGRADING.md).
 

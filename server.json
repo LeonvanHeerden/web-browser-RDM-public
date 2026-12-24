@@ -8,7 +8,7 @@
     "url": "https://github.com/vedranius/web-browser-RDM-public",
     "source": "github"
   },
-  "version": "14.59.0",
+  "version": "14.59.1",
   "remotes": [
     {
       "type": "streamable-http",

@@ -2,6 +2,15 @@
 
 In general: replace the executable, AppImage or container image and keep the database and the encryption key. Database changes are additive, so the previous version still starts on the database after an upgrade. The notes below list what changes per version, newest first; see also the [changelog](../CHANGELOG.md).
 
+## Upgrading from v14.59.0
+
+- **Database:** no schema change, no new settings. The previous version still starts on the database.
+- **Assistants in automatic mode** (AI panel and MCP) ask in a few more cases, also with an allow list of `*`: a recursive delete that depends on the current directory (`cd /srv/app && rm -rf dist`), stopping the network, `rsync --delete` below a system folder. Commands that would delete or overwrite system folders after a `cd` are refused. With a full path (`rm -rf /srv/app/dist`) such a delete is refused, as before.
+- **Deny lists count first.** A command on the deny list of the session is refused even when the guard would only ask. *Files it must not change* now also covers deleting, moving and changing the rights of these files, and folders that contain them.
+- **No longer refused:** `mv` into `/opt`, `/srv`, `/usr/local`, `/home`, `/mnt` and `/media`, and `find … -delete` in `/var/tmp`.
+- **Git workspace:** installation folders that are symbolic links are now compared and updated like others. Linked files, and files in linked folders inside an installation, show *behind a link* and are left out of updates. Change the file the link leads to, or register the real folder as an installation of its own.
+- **Interrupted password rotation:** a credential shows the pending password when WRM stopped or lost a server in the middle. Open *Reveal*, check which password works on the named server, and save it with *Edit*.
+
 ## Upgrading from v14.58.0
 
 - **Database:** no schema change, no new settings. The previous version still starts on the database.

@@ -2,6 +2,10 @@
 
 The [README](../README.md) shows the five latest versions. Earlier highlights are kept here, newest first; every change is in the [changelog](../CHANGELOG.md), and upgrade notes per version are in [UPGRADING.md](UPGRADING.md).
 
+## What's new in v14.55.0
+
+**File storage (access platform plan A5c).** Session recordings, addons and addon drafts can live in an S3-compatible storage instead of on the disk of the WRM server (*Admin → File storage*, off by default). WRM encrypts every file with a key of its own before the upload, removes the local file only after the copy was read back and compared, and refuses and reports a file that was changed in the storage. Sessions never wait for the storage. Existing files move there and back with progress. Read the help article *File storage* and [docs/FILE-STORAGE.md](FILE-STORAGE.md) first.
+
 ## What's new in v14.54.0
 
 **Fixes from two security audits of the whole code.** Withdrawn access (stop user, password reset, sign-out, an ended share or grant) ends every terminal, desktop, transfer, tunnel and AI session it opened. Just-in-time access rules protect the server itself, also through copies, other names, its BMC and jump hosts. Saved passwords follow a changed address or route only after a confirmation, and shared credentials reach only the hosts on their list. Read-only AI runs only commands and options known to be reading, in PowerShell too. New RDP connections check the server's certificate, and guacd is 1.6.0. The audit log notices removed entries at its end. Uploads over a file keep the file, interrupted copies keep the old one, and deleting a link leaves its target alone. Read [Upgrading](UPGRADING.md) for the changes in behaviour.
