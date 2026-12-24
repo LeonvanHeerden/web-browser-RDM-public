@@ -1,19 +1,31 @@
-## Web Remote Manager PRO v14.63.4 - the Share dialog as a tree
+## Web Remote Manager PRO v14.64.0 - Highlight the connection you are working in
 
-### Changed
+### Added
+
+- **Track the active window:** in *Settings → General* (no tracking by default) the connection of the window you are working in can get a highlight in the connection list, and the highlight follows when you switch windows or tabs. Pick the behaviour: *No*, *Yes* (highlight only), *Full* (also opens collapsed folders and scrolls the tree to the entry) or *Recent only* (highlight the copy in the 🕘 Recent section). It works for terminals, file managers, remote desktops and serial consoles. The setting stays in your browser; nothing changes on the server.
+- A help article *Track the active window* in English and Croatian.
+
+### Upgrade
+
+Use WRM's update action or replace the executable/container with the matching [v14.64.0](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.64.0) download. Nothing else changes. See [UPGRADING](docs/UPGRADING.md).
+
+[Full changelog](CHANGELOG.md)
+
+## Included from v14.63.4 - the Share dialog as a tree
+
+#### Changed
 
 - **Share dialog:** folders and connections are one tree, sorted by name. Open the folder you need and choose all of it, a subfolder or single connections (#209).
 
-### Fixed
+#### Fixed
 
 - Notices that a recording passed its size limit once more reach the audit log in their order.
 
-### Upgrade
+#### Upgrade
 
 Use WRM's update action or replace the executable/container with the matching [v14.63.4](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.63.4) download. No database change and no new settings. **With LDAP and a version before v14.63.3, read [UPGRADING](docs/UPGRADING.md) first:** groups outside the group base no longer count.
 
 [Full changelog](CHANGELOG.md)
-
 ## Included from v14.63.3 - the third part of the review, tried on real servers
 
 #### Fixed

@@ -1,4 +1,9 @@
-## [Unreleased]
+## [14.64.0] - 2026-12-26
+
+### Added
+
+- **Track the active window** (Settings → General, no tracking by default): the connection of the window you are working in can get a highlight in the connection list, and the highlight follows when you switch windows or tabs. The setting picks the behaviour: *No*, *Yes* (highlight only), *Full* (also opens collapsed folders and scrolls the tree to the entry) or *Recent only* (highlight the copy in the 🕘 Recent section). It works for SSH terminals, file managers, remote desktops and serial consoles; a focused window without a connection clears the highlight. The setting stays in the browser and changes nothing on the server.
+- Help article *Track the active window* (English and Croatian).
 
 ### Fixed
 
@@ -155,6 +160,7 @@ The medium findings of the review of v14.59.0 (approvals, secrets, the service i
 
 - No schema change and no new settings.
 - Tests: `v14592_fixes_test.go`, `v14592_service_test.go`, `ftp_files_test.go`, `tools/test-admin-tabs.js`, `tools/test-mcp-cards.js`.
+d82028b (v14.64.0: version, changelog, release notes and docs)
 
 ## [14.63.0] - 2026-12-24
 

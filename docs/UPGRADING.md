@@ -2,6 +2,11 @@
 
 In general: replace the executable, AppImage or container image and keep the database and the encryption key. Database changes are additive, so the previous version still starts on the database after an upgrade. The notes below list what changes per version, newest first; see also the [changelog](../CHANGELOG.md).
 
+## Upgrading from v14.63.4
+
+- **Nothing changes until you turn the setting on.** The new **Settings → General → Track active window** option is off by default, so the interface looks the same as before.
+- **The setting stays in your browser.** It is stored in the browser's local settings, not on the server; there is no database change, no schema change and no new server setting or policy.
+- **Going back to an older version** keeps working: an older version ignores the unknown `trackActiveConn` value and shows no highlight.
 ## Upgrading from v14.63.3
 
 - **Database and settings:** no change. Existing shares stay as they are.
