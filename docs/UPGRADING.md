@@ -2,11 +2,12 @@
 
 In general: replace the executable, AppImage or container image and keep the database and the encryption key. Database changes are additive, so the previous version still starts on the database after an upgrade. The notes below list what changes per version, newest first; see also the [changelog](../CHANGELOG.md).
 
-## Upgrading from v14.61.0
+## Upgrading from v14.63.0
 
 - **Database:** no schema change, no new settings. The previous version still starts on the database.
 - **`-install-service` over an installed service** keeps its `wrm.env`. What the terminal sets wins, and the file as it was is `wrm.env.old`. To start with new settings add `-service-new-settings`. When the current folder has another database than the service, the installer names both commands instead of choosing one.
-- **`-data-dir` with another folder** takes the data of the installed service along. A service whose data lies directly in a folder of the system, such as `/opt` or `/root`, moves into the default data folder. Stop the service first.
+- **`-data-dir` with another folder** takes the data of the installed service along. A service whose data lies directly in a folder of the system, such as `/opt` or `/root`, moves into the default data folder. Stop the service first: the installer refuses while a WRM has the database open.
+- **A database behind a symbolic link** is copied from where the link leads. When WRM was not stopped cleanly and its last changes are still in the log (`-wal`) next to the real file, the installer stops and says so; start and stop WRM once on that database, or name the real path in `DB_PATH`.
 - **Links in the data folder** of the service stay as they are: the installer does not change the rights of what they lead to. A link in place of `wrm.env` is refused, and so is a key file in the old folder that leads to a file of another account.
 - **Assistants** ask before a few more reads: `printenv` of a secret, `grep -o` over XML and properties files, and files such as `settings.xml`, `gradle.properties` and `wpa_supplicant.conf`.
 - **Approving inside an AI app:** changes over 6000 characters are approved in WRM only.
@@ -14,6 +15,20 @@ In general: replace the executable, AppImage or container image and keep the dat
 - **Planned Git runs** made before the upgrade are not bound to a server. Create them again when other people may edit the connection.
 - **Excel import:** workbooks over 128 MB unpacked or 2 million cells are refused; save the sheet as CSV.
 - **API clients:** `POST` and `PUT /api/connections` answer 400 for notes and labels that are not valid before anything is stored.
+
+## Upgrading from v14.62.0
+
+- **Database:** new tables `passkeys` and `passkey_used`, new column `users.webauthn_handle`. The previous version still starts on the database, but does not know passkeys: an account whose only second factor is a passkey signs in there with the password alone, or must set up an authenticator app where 2FA is required.
+- **New settings:** `passkeys` (on), `passkey_login` (`passwordless`) and `passkey_synced` (on). To keep sign-in as it was, set `WRM_PASSKEYS=0` before the start or turn *Allow passkeys* off.
+- **Passkeys need HTTPS on a host name.** Behind an HTTPS proxy list it in `WRM_TRUSTED_PROXIES`.
+- **Reset two-factor** and `wrm -reset-2fa` also remove passkeys.
+- **API clients:** the sign-in answer with `mfa_required` has `mfa_methods` (`totp`, `passkey`).
+
+## Upgrading from v14.61.0
+
+- **Database:** no schema change, no new settings. The previous version still starts on the database.
+- **Security auditors** see a new tab, *Admin → Reports*. It lists who can open which server and the names of keys and credentials, which they could not see in one place before.
+- **SIEM rules:** `web.open` no longer has the query of the address; `connection.deleted` now has `conn_id`.
 
 ## Upgrading from v14.60.1
 

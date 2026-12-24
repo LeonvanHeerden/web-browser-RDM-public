@@ -41,7 +41,7 @@ import (
 var staticFiles embed.FS
 
 // AppVersion can be overridden at build time with -ldflags "-X main.AppVersion=..."
-var AppVersion = "v14.61.1"
+var AppVersion = "v14.63.1"
 
 const sessionCookieName = "wrm_session"
 
@@ -391,6 +391,11 @@ func newRouter() http.Handler {
 	mux.HandleFunc("/api/admin/teams/", apiAdminTeamsHandler)
 	mux.HandleFunc("/api/teams", apiTeamsHandler)
 	mux.HandleFunc("/api/auth/step-up", apiAuthStepUpHandler)
+	mux.HandleFunc("/api/auth/passkey/begin", apiAuthPasskeyLoginHandler)
+	mux.HandleFunc("/api/auth/passkey/finish", apiAuthPasskeyLoginHandler)
+	mux.HandleFunc("/api/auth/passkey/confirm", apiAuthPasskeyConfirmHandler)
+	mux.HandleFunc("/api/auth/passkeys", apiAuthPasskeysHandler)
+	mux.HandleFunc("/api/auth/passkeys/", apiAuthPasskeysHandler)
 	mux.HandleFunc("/api/auth/oidc/start", apiOIDCStartHandler)
 	mux.HandleFunc("/api/admin/lockdown", apiAdminLockdownHandler)
 	mux.HandleFunc("/api/admin/siem", apiAdminSIEMHandler)
@@ -418,6 +423,7 @@ func newRouter() http.Handler {
 	mux.HandleFunc("/api/me/identities/", apiMeIdentitiesHandler)
 	mux.HandleFunc("/api/admin/audit", apiAdminAuditHandler)
 	mux.HandleFunc("/api/admin/audit/verify", apiAdminAuditHandler)
+	mux.HandleFunc("/api/admin/reports/", apiAdminReportsHandler)
 	mux.HandleFunc("/api/admin/transfers", apiAdminTransfersHandler)
 	mux.HandleFunc("/api/admin/file-edits", apiAdminFileEditsHandler)
 	mux.HandleFunc("/api/admin/file-edits/", apiAdminFileEditsHandler)
@@ -1500,6 +1506,7 @@ func createSchema() {
 	initCLIResetSchema()
 	initMailSchema()
 	initAuthMailSchema()
+	initPasskeySchema()
 	ensureTable("chains", chainSchema,
 		"id", "user_id", "name", "definition", "enabled", "created_at", "updated_at", "last_at", "last_state", "confirmed", "last_error")
 	ensureTable("chain_samples", chainSampleSchema,
@@ -2507,11 +2514,6 @@ func apiConnectionsHandler(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// /api/connections/{id}            GET · PUT · DELETE
-// /api/connections/{id}/duplicate  POST
-// /api/connections/{id}/secret     POST (owner, re-authentication; connsecret.go)
-// /api/connections/{id}/name-from-hostname  POST
-// /api/connections/{id}/desktop-sandbox  PUT (owner; desktop_sandbox.go)
 // checkNotesAndLabel checks what normalizeConnection leaves alone, before anything is stored.
 func checkNotesAndLabel(c *Connection) error {
 	if c.Notes != nil {
@@ -2541,6 +2543,11 @@ func changedOptions(protocol string, was, is map[string]string) []string {
 	return out
 }
 
+// /api/connections/{id}            GET · PUT · DELETE
+// /api/connections/{id}/duplicate  POST
+// /api/connections/{id}/secret     POST (owner, re-authentication; connsecret.go)
+// /api/connections/{id}/name-from-hostname  POST
+// /api/connections/{id}/desktop-sandbox  PUT (owner; desktop_sandbox.go)
 // deleteConnectionRows removes the per-connection rows that are not covered by a
 // foreign key. The connection row itself is deleted by the caller after the owner check.
 func deleteConnectionRows(connID int) {
@@ -2811,7 +2818,7 @@ func apiConnectionByIDHandler(w http.ResponseWriter, r *http.Request) {
 		db.Exec("DELETE FROM connections WHERE id=? AND user_id=?", id, userID)
 		endConnections(map[int]bool{id: true}, "The connection was deleted")
 		deleteGitInstallsOf(userID, id)
-		auditLog(r, userID, "connection.deleted", cur.Name, map[string]interface{}{"id": id, "host": cur.Host})
+		auditLogRef(r, userID, usernameOf(userID), "connection.deleted", cur.Name, map[string]interface{}{"id": id, "host": cur.Host, "protocol": cur.Protocol}, auditRef{ConnID: id})
 		jsonOK(w, map[string]bool{"ok": true})
 	case action == "tunnels":
 		connectionTunnelsHandler(w, r, userID, cur)

@@ -290,11 +290,11 @@ Object.assign(LANGS.hr, {
             ${prefs.user && me.username ? `<div style="color:var(--text2,#97a0b0);font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(me.display_name || me.username)}${me.display_name && me.display_name !== me.username ? ' (' + esc(me.username) + ')' : ''}</div>` : ''}</div>
         </div>
         ${prefs.message ? `<div style="background:var(--bg3,#161a23);border-left:3px solid var(--accent,#4f8cff);padding:8px 10px;border-radius:6px;margin-bottom:10px;white-space:pre-wrap;overflow-wrap:anywhere;">${esc(prefs.message)}</div>` : ''}
-        <div style="color:var(--text2,#97a0b0);font-size:12px;margin-bottom:12px;">${esc(noPassword && !usePin ? t('lock_sso_hint') : t('lock_hint'))}</div>
+        <div style="color:var(--text2,#97a0b0);font-size:12px;margin-bottom:12px;">${esc(noPassword && !usePin && !pol.passkey ? t('lock_sso_hint') : t('lock_hint'))}</div>
         ${usePin && !noPassword ? `<div class="lock-tabs" role="tablist" style="display:flex;gap:4px;margin-bottom:8px;">
           <button type="button" class="btn-sec btn-sm" role="tab" id="lock-use-pin" aria-selected="true">${esc(t('lock_pin'))}</button>
           <button type="button" class="btn-sec btn-sm" role="tab" id="lock-use-pass" aria-selected="false">${esc(t('lock_password'))}</button></div>` : ''}
-        ${noPassword && !usePin ? '' : `<label for="lock-pass" id="lock-pass-l" style="font-size:12px;color:var(--text2,#97a0b0);">${esc(usePin ? t('lock_pin') : t('lock_password'))}</label>
+        ${noPassword && !usePin ? '<div id="lock-pk-err" role="alert" style="color:var(--red-t,#fca5a5);font-size:12px;"></div>' : `<label for="lock-pass" id="lock-pass-l" style="font-size:12px;color:var(--text2,#97a0b0);">${esc(usePin ? t('lock_pin') : t('lock_password'))}</label>
         <input id="lock-pass" type="password" ${usePin ? 'inputmode="numeric" autocomplete="off" data-pin="1"' : 'autocomplete="current-password"'} style="width:100%;margin:4px 0 10px;padding:9px;border-radius:6px;border:1px solid var(--border2,#2a3240);background:var(--bg3,#0b0f15);color:var(--text,#e5e7eb);font-size:14px;">
         <div id="lock-err" role="alert" style="color:var(--red-t,#fca5a5);font-size:12px;min-height:16px;margin-bottom:8px;"></div>
         <button id="lock-go" class="btn-primary" style="width:100%;padding:9px;">${esc(t('lock_unlock'))}</button>`}
@@ -308,6 +308,7 @@ Object.assign(LANGS.hr, {
       inp.addEventListener('keydown', e => { if (e.key === 'Enter') unlock(); });
       $('lock-go').addEventListener('click', unlock);
     }
+    if (pol.passkey && window.wrmPasskeys) wrmPasskeys.unlockButton($('lock-out'), m => { const e = $('lock-err') || $('lock-pk-err'); if (e) e.textContent = m; }, unlocked);
     const pinTab = $('lock-use-pin'), passTab = $('lock-use-pass');
     const setMode = pin => {
       if (!inp) return;
@@ -376,6 +377,12 @@ Object.assign(LANGS.hr, {
     }
   }
 
+  function unlocked() {
+    hide();
+    if (chan) chan.postMessage({t: 'unlock'});
+    arm();
+  }
+
   async function unlock() {
     if (busy) return;
     const inp = $('lock-pass');
@@ -395,9 +402,7 @@ Object.assign(LANGS.hr, {
       }
       const wait = res.status === 429 ? (await res.json().catch(() => ({}))).wait_minutes : 0;
       if (!res.ok) throw new Error(wait ? tf('lock_wait_minutes', {n: wait}) : res.status === 429 ? t('lock_throttled') : pin ? t('lock_wrong_pin') : t('lock_wrong'));
-      hide();
-      if (chan) chan.postMessage({t: 'unlock'});
-      arm();
+      unlocked();
     } catch (e) {
       if (err) err.textContent = e.message;
       if (inp) { inp.value = ''; inp.focus(); }

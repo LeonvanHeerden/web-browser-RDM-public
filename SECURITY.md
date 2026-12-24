@@ -133,6 +133,14 @@ Since v12.6.23 (`remote-manager/roles.go`, `teams.go`):
 - **Break-glass administrator** (`users.break_glass`): a local emergency account that must use 2FA (its sessions end until 2FA is set up), may be limited to `break_glass_ips`, and whose every sign-in is audited (`auth.break_glass_login`) and notified to all other administrators.
 - **Deprovisioning:** deleting a user can hand their connections, folders, credentials, SSH keys, shares and proxies to another active, non-auditor account in one transaction (`handOver`, audited `admin.user_handover`). Disabling a user ends their sign-in sessions, terminals, AI sessions and AI connections.
 
+## Passkeys (v14.63.0)
+
+- **What a passkey proves:** possession of the device and, by the user verification flag, that the device checked the person. Therefore it may replace password and code. A PIN is only ever checked by the device that holds the passkey; WRM has no sign-in with a PIN.
+- **Phishing:** the browser binds each answer to the page. WRM compares it with the exact address stored with the passkey, including the port, and refuses frames of other sites.
+- **Replay and copies:** a challenge counts once; a counter that does not go up is refused and audited (`auth.passkey_counter`).
+- **Limits:** WRM asks for no attestation, so the kind of device and the *synced* flag are what the browser reports. `passkey_synced=0` guides users; it does not stop somebody who modifies their own client.
+- **Same rules as the password sign-in:** disabled and locked accounts, break-glass networks, lockdown, the policy for local sign-in and the state of a directory account apply.
+
 ## Passwords, guesses and mail links (v14.54.0)
 
 - **Every guess counts.** A password or code is counted before it is checked and taken back when it was right, so guesses sent at the same time cannot overtake the counter. It counts for the address and for the account; a name without an account is locked like an account and does not show that it is unknown. A right password clears only the failures of its own account.

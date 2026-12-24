@@ -8,7 +8,7 @@ keywords: zaključaj, zaključavanje, zaključavanje zaslona, neaktivnost, odsut
 ui: #btn-lock, .lock-screen
 open: lock
 ---
-Zaključavanje prekriva WRM i traži vašu lozinku (ili PIN, ako ste ga postavili); terminali, prijenosi, tuneli i AI sesije rade dalje.
+Zaključavanje prekriva WRM i traži vašu lozinku (ili PIN ili passkey, ako ste ih postavili); terminali, prijenosi, tuneli i AI sesije rade dalje.
 
 - **Zaključaj sada:** 🔒 u gornjoj traci ili **Ctrl+Alt+L**.
 - **Automatski** (*Postavke → Sigurnost → Zaključavanje zaslona*): nakon neaktivnosti (s neobaveznim upozorenjem), kad je WRM skriven, kad se računalo zaključa ili uspava ili pri svakom pokretanju.

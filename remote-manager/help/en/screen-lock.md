@@ -8,7 +8,7 @@ keywords: lock, screen lock, idle, inactivity, away, pin, unlock, ctrl alt l, pr
 ui: #btn-lock, .lock-screen
 open: lock
 ---
-The lock covers WRM and asks for your password (or a PIN, if you set one); terminals, transfers, tunnels and AI sessions keep running.
+The lock covers WRM and asks for your password (or a PIN or passkey, if you added one); terminals, transfers, tunnels and AI sessions keep running.
 
 - **Lock now:** 🔒 in the top bar or **Ctrl+Alt+L**.
 - **Automatically** (*Settings → Security → Screen lock*): after inactivity (with an optional warning), when WRM is hidden, when the computer locks or sleeps, or at every start.

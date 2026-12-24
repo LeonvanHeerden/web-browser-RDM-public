@@ -54,6 +54,10 @@ var settingSpecs = []settingSpec{
 	{Key: "cf_access_email_login", Default: "0", Kind: "bool"},
 	{Key: "require_2fa", Default: "off", Kind: "enum", Enum: []string{"off", "admins", "all"}},
 	{Key: "require_step_up", Default: "0", Kind: "bool"},
+	// Passkeys (passkeys.go, v14.63.0)
+	{Key: "passkeys", Default: "1", Kind: "bool"},
+	{Key: "passkey_login", Default: "passwordless", Kind: "enum", Enum: []string{"passwordless", "second_factor", "off"}},
+	{Key: "passkey_synced", Default: "1", Kind: "bool"},
 	{Key: "step_up_minutes", Default: "10", Kind: "int", Min: 1, Max: 240},
 	// Just-in-time access for people (v14.47.0, plan A1): off by default, so an upgrade changes nothing.
 	{Key: "jit_enabled", Default: "0", Kind: "bool"},

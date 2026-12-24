@@ -1951,6 +1951,7 @@ details.help summary { cursor: pointer; color: var(--accent); font-weight: 600; 
         <div class="auth-tab" id="auth-tab-register" onclick="switchAuthTab('register')" data-i18n="register">Register</div>
       </div>
       <div id="auth-error" class="auth-error"></div>
+      <div id="auth-passkey"></div>
       <div id="auth-sso" style="display:none;"></div>
       <div id="auth-local">
       <div class="auth-field">
@@ -2038,13 +2039,16 @@ details.help summary { cursor: pointer; color: var(--accent); font-weight: 600; 
       <div style="text-align:center;margin-top:12px;"><a href="#" onclick="event.preventDefault();leaveResetStep()" style="color:var(--text2);font-size:12px;" data-i18n="auth_to_sign_in">To sign-in</a></div>
     </div>
     <div id="auth-step-mfa" style="display:none;">
-      <div class="auth-note" data-i18n="mfa_prompt">Enter the 6-digit code from your authenticator app. You can also use one of your recovery codes.</div>
+      <div class="auth-note" id="auth-mfa-note" data-i18n="mfa_prompt">Enter the 6-digit code from your authenticator app. You can also use one of your recovery codes.</div>
       <div id="auth-mfa-error" class="auth-error"></div>
+      <div id="auth-mfa-passkey"></div>
+      <div id="auth-mfa-code-box">
       <div class="auth-field">
         <label data-i18n="verification_code" for="auth-mfa-code">Verification code</label>
         <input type="text" id="auth-mfa-code" class="code-input" inputmode="numeric" autocomplete="one-time-code" maxlength="11" placeholder="123456" onkeydown="if(event.key==='Enter') doMFA()">
       </div>
       <button class="auth-btn" onclick="doMFA()" data-i18n="verify">Verify</button>
+      </div>
       <div style="text-align:center;margin-top:12px;"><a href="#" onclick="event.preventDefault();resetAuthSteps()" style="color:var(--text2);font-size:12px;" data-i18n="back">Back</a></div>
     </div>
   </div>
@@ -3157,6 +3161,7 @@ details.help summary { cursor: pointer; color: var(--accent); font-weight: 600; 
       <button class="tab-btn" data-tab="sshca" onclick="showAdminTab('sshca')" data-i18n="adm_sshca">SSH CA</button>
       <button class="tab-btn" data-tab="diagnostics" onclick="showAdminTab('diagnostics')" data-i18n="adm_diag">Diagnostics</button>
       <button class="tab-btn" data-tab="audit" onclick="showAdminTab('audit')" data-i18n="adm_audit">Audit log</button>
+      <button class="tab-btn" data-tab="reports" onclick="showAdminTab('reports')" data-i18n="adm_reports">Reports</button>
       <button class="tab-btn" data-tab="sessions" onclick="showAdminTab('sessions')" data-i18n="adm_sessions">Sessions &amp; recordings</button>
       <button class="tab-btn" data-tab="transfers" onclick="showAdminTab('transfers')" data-i18n="adm_transfers">File transfers</button>
       <button class="tab-btn" data-tab="edits" onclick="showAdminTab('edits')" data-i18n="adm_edits">File edits</button>
@@ -3323,6 +3328,7 @@ details.help summary { cursor: pointer; color: var(--accent); font-weight: 600; 
   <div class="modal" style="width:400px;">
     <h3>🛡 <span data-i18n="su_title">Confirm it is you</span></h3>
     <div class="muted-text" id="su-msg" style="margin-bottom:10px;"></div>
+    <div id="su-passkey"></div>
     <div id="su-sso"></div>
     <div class="field" id="su-pw-wrap"><label data-i18n="password" for="su-password">Password</label><input type="password" id="su-password" autocomplete="current-password" onkeydown="if(event.key==='Enter'){event.preventDefault();stepUpSubmit();}"></div>
     <div class="field" id="su-code-wrap"><label data-i18n="su_code" for="su-code">2FA code (or a recovery code)</label><input type="text" id="su-code" inputmode="numeric" autocomplete="one-time-code" onkeydown="if(event.key==='Enter'){event.preventDefault();stepUpSubmit();}"></div>
@@ -8675,6 +8681,7 @@ function renderAuthSSO() {
   const list = (!authConfig.first_run && authMode === 'login' && authConfig.sso) || [];
   const dirs = (!authConfig.first_run && authMode === 'login' && authConfig.ldap) || [];
   const limited = !!authConfig.local_login_limited && list.length > 0 && !dirs.length;
+  wrmPasskeys.signInButton(!authConfig.first_run && authMode === 'login' && authConfig.passkey);
   box.style.display = list.length ? '' : 'none';
   box.innerHTML = list.map(p => `<a class="auth-btn auth-sso-btn" href="/api/auth/oidc/start?provider=${Number(p.id)}">🏢 ${esc(t('sso_sign_in_with').replace('{p}', p.name))}</a>`).join('') +
     (list.length && !limited ? `<div class="auth-or">${esc(t('sso_or'))}</div>` : '');
@@ -8696,12 +8703,13 @@ function showLocalSignIn() {
   setTimeout(() => document.getElementById('auth-user').focus(), 30);
 }
 
-function showMFAStep(token) {
+function showMFAStep(token, steps) {
   mfaToken = token;
   document.getElementById('auth-step-cred').style.display = 'none';
   document.getElementById('auth-step-mfa').style.display = '';
   document.getElementById('auth-mfa-error').style.display = 'none';
   setTimeout(() => document.getElementById('auth-mfa-code').focus(), 50);
+  wrmPasskeys.secondStep(token, steps || ['totp']);
 }
 
 async function loadAuthConfig() {
@@ -8808,8 +8816,9 @@ function showAuthScreen(noteText) {
     // Back from a directory sign-in whose account also uses WRM's own 2FA.
     const m = /[#&]sso-mfa=([^&]+)/.exec(location.hash);
     if (m) {
+      const steps = /[#&]steps=([a-z,]+)/.exec(location.hash);
       history.replaceState(null, '', location.pathname + location.search);
-      showMFAStep(decodeURIComponent(m[1]));
+      showMFAStep(decodeURIComponent(m[1]), steps && steps[1].split(','));
       const n = document.getElementById('auth-note'); n.textContent = t('sso_mfa_note'); n.style.display = 'block';
     }
   });
@@ -8818,6 +8827,7 @@ function showAuthScreen(noteText) {
 
 function resetAuthSteps() {
   mfaToken = null;
+  wrmPasskeys.cancel();
   document.getElementById('auth-step-cred').style.display = '';
   document.getElementById('auth-step-mfa').style.display = 'none';
   document.getElementById('auth-step-forgot').style.display = 'none';
@@ -8862,7 +8872,7 @@ async function doAuth() {
     const data = await res.json().catch(() => ({}));
     if (!res.ok) { authErr('auth-error', data.error || t('auth_failed')); return; }
     if (res.headers.get('X-WRM-Restart-Required') === '1') setTimeout(() => { if (typeof showToast === 'function') showToast(t('sec_https_restart'), 'info', 12000); }, 900);
-    if (data.mfa_required) { showMFAStep(data.mfa_token); return; }
+    if (data.mfa_required) { showMFAStep(data.mfa_token, data.mfa_methods); return; }
     document.getElementById('auth-pass').value = '';
     if (data.pending_confirmation) {
       switchAuthTab('login');
@@ -11166,7 +11176,7 @@ let adminTab = 'overview';
 let adminUsersCache = [];
 
 // Security auditors see the read-only tabs only.
-const AUDITOR_TABS = ['security', 'nodes', 'audit', 'sessions', 'transfers', 'edits'];
+const AUDITOR_TABS = ['security', 'nodes', 'audit', 'reports', 'sessions', 'transfers', 'edits'];
 function adminTabAllowed(tab) { return !currentUser || currentUser.is_admin || AUDITOR_TABS.includes(tab); }
 
 function openAdminPanel() {
@@ -11197,7 +11207,7 @@ function showAdminTab(tab) {
   setTabIntro('admin-intro', 'adin_' + (document.querySelector(`#admin-tabs [data-tab="${tab}"]`) ? tab : 'overview'));
   body.innerHTML = `<div class="fm-loading">${esc(t('loading'))}</div>`;
   const open = {overview: adminOverview, security: adminSecurity, access: adminAccess, backups: () => adminBackups(), filestorage: () => adminFileStorage(), nodes: () => adminNodes(), users: adminUsers, teams: adminTeams, sso: adminSSO, shares: adminShares, policies: () => adminPolicies('policies'),
-    voice: () => adminPolicies('voice'), hosts: adminHosts, sshca: adminSSHCA, diagnostics: () => adminDiagnostics(), audit: adminAudit, notify: adminNotify, mail: adminMail,
+    voice: () => adminPolicies('voice'), hosts: adminHosts, sshca: adminSSHCA, diagnostics: () => adminDiagnostics(), audit: adminAudit, reports: () => adminReports(), notify: adminNotify, mail: adminMail,
     sessions: () => { body.innerHTML = `<div class="hint-box">${esc(t('sessions_help'))}</div><div id="adm-sessions"></div>`; return renderTermSessions('adm-sessions', false); },
     transfers: adminTransfers,
     edits: adminFileEdits,
@@ -11407,7 +11417,7 @@ function adminUserMenu(e, id) {
     ${u.is_admin ? `<div class="ctx-item" onclick="closeAllCtx(); adminBreakGlass(${id}, ${!u.break_glass})">🚨 ${esc(t(u.break_glass ? 'break_glass_off' : 'break_glass_on'))}</div>` : ''}
     <div class="ctx-hr"></div>
     <div class="ctx-item" onclick="closeAllCtx(); adminResetPassword(${id})">🔑 ${esc(t('reset_password'))}</div>
-    ${u.totp_enabled ? `<div class="ctx-item" onclick="closeAllCtx(); adminUserAction(${id}, 'reset-2fa', 'reset_2fa_q')">🔐 ${esc(t('reset_2fa'))}</div>` : ''}
+    ${u.totp_enabled || u.passkeys ? `<div class="ctx-item" onclick="closeAllCtx(); adminUserAction(${id}, 'reset-2fa', 'reset_2fa_q')">🔐 ${esc(t('reset_2fa'))}</div>` : ''}
     <div class="ctx-item" onclick="closeAllCtx(); adminUserAction(${id}, 'revoke-sessions', 'revoke_sessions_q')">⏏ ${esc(t('sign_out_everywhere'))}</div>
     ${u.locked ? `<div class="ctx-item" onclick="closeAllCtx(); adminUserAction(${id}, 'unlock')">🔓 ${esc(t('unlock'))}</div>` : ''}
     <div class="ctx-hr"></div>
@@ -11464,7 +11474,7 @@ async function adminUserAction(id, action, confirmKey) {
 
 async function adminResetPassword(id) {
   const u = adminUsersCache.find(x => x.id === id);
-  if (!(await uiConfirm(t('reset_password_q').replace('{u}', u ? u.username : ''), {okText: t('reset_password'), danger: true}))) return;
+  if (!(await uiConfirm(t('reset_password_q').replace('{u}', u ? u.username : '') + (u && u.passkeys ? ' ' + t('pk_reset_note').replace('{n}', u.passkeys) : ''), {okText: t('reset_password'), danger: true}))) return;
   const res = await fetch('/api/admin/users/' + id + '/reset-password', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({must_change_password: true})});
   const d = await res.json().catch(() => ({}));
   if (!res.ok) { showToast(d.error || t('failed'), 'error'); return; }
@@ -11583,12 +11593,13 @@ window.wrmStepUp = function (info) {
     if (_stepUp) _stepUp.resolve(false);
     _stepUp = {resolve, action: info.action || ''};
     const pw = info.password !== false, sso = info.sso || [];
-    document.getElementById('su-msg').textContent = ({saved_secret_address: t('su_msg_secret') + ' ', saved_secret_file: t('su_msg_file') + ' '}[info.action] || '') + t(pw ? 'su_msg' : 'su_msg_sso').replace('{m}', (currentUser && currentUser.step_up && currentUser.step_up.minutes) || 10);
+    document.getElementById('su-msg').textContent = ({saved_secret_address: t('su_msg_secret') + ' ', saved_secret_file: t('su_msg_file') + ' '}[info.action] || '') + t(pw ? 'su_msg' : sso.length ? 'su_msg_sso' : 'pk_su_msg').replace('{m}', (currentUser && currentUser.step_up && currentUser.step_up.minutes) || 10);
     document.getElementById('su-code-wrap').style.display = info.totp && pw ? '' : 'none';
     document.getElementById('su-pw-wrap').style.display = pw ? '' : 'none';
     document.getElementById('su-submit').style.display = pw ? '' : 'none';
     document.getElementById('su-sso').innerHTML = sso.map(p => `<button class="btn-sec" style="width:100%;margin-bottom:8px;" onclick="stepUpSSO(${Number(p.id)})">🏢 ${esc(t('su_with_sso').replace('{p}', p.name))}</button>`).join('') +
       (sso.length && pw ? `<div class="auth-or">${esc(t('sso_or'))}</div>` : '');
+    wrmPasskeys.stepUpButton(info);
     document.getElementById('su-password').value = '';
     document.getElementById('su-code').value = '';
     document.getElementById('su-error').style.display = 'none';
@@ -11605,6 +11616,7 @@ async function stepUpSSO(providerId) {
   e.style.display = '';
 }
 function stepUpDone(ok) {
+  wrmPasskeys.cancel();
   if (_ssoPoll) _ssoPoll.stop = true;
   document.getElementById('modal-stepup').classList.remove('open');
   const s = _stepUp; _stepUp = null;
@@ -12248,6 +12260,7 @@ const POLICY_GROUPS = {
     ['pg_access', ['install_profile', 'share_listen_addr', 'access_mode', 'access_allow_cidrs', 'cf_access_team_domain', 'cf_access_aud', 'cf_access_email_login']],
     ['pg_jit', ['jit_enabled', 'jit_max_minutes', 'jit_default_minutes', 'jit_require_reason']],
     ['pg_accounts', ['registration', 'require_https', 'hsts', 'require_2fa', 'password_min_length', 'login_max_failures', 'session_idle_hours', 'session_max_days', 'require_step_up', 'step_up_minutes', 'break_glass_ips', 'cli_password_reset']],
+    ['pg_passkeys', ['passkeys', 'passkey_login', 'passkey_synced']],
     ['pg_appearance', ['ui_mode_lock', 'appearance_default_theme', 'appearance_lock', 'appearance_custom_css']],
     ['pg_screen_lock', ['screen_lock_mode', 'screen_lock_max_minutes', 'screen_lock_pin', 'screen_lock_max_failures']],
     ['pg_sso', ['local_login', 'oidc_revalidate_minutes', 'oidc_unverified_hours']],
@@ -21402,6 +21415,7 @@ async function renderSecurityPane() {
         ? `<button class="btn-sec btn-sm" onclick="regenRecoveryCodes()">${esc(t('new_recovery_codes'))}</button>${me.mfa_required ? '' : `<button class="btn-danger btn-sm" onclick="disable2FA()">${esc(t('turn_off'))}</button>`}`
         : `<button class="btn-sm" onclick="open2FASetup(false)">${esc(t('turn_on'))}</button>`}</div>
     </div>
+    <div id="my-passkeys"></div>
     <div class="setting-row" id="my-email-row"></div>
     <div class="adm-h" id="my-sso-h" style="display:none;">${esc(t('sso_my_title'))}</div><div id="my-sso"></div>
     <div id="lock-settings"></div>
@@ -21409,6 +21423,7 @@ async function renderSecurityPane() {
     <div id="my-sessions"><div class="fm-loading">${esc(t('loading'))}</div></div>`;
   renderMySSO();
   renderMyEmail();
+  wrmPasskeys.settings(document.getElementById('my-passkeys'));
   if (window.wrmLock && wrmLock.renderSettings) wrmLock.renderSettings(document.getElementById('lock-settings'));
   const res = await fetch('/api/auth/sessions');
   const box = document.getElementById('my-sessions');
@@ -21471,6 +21486,7 @@ async function open2FASetup(forced) {
   if (!res.ok) { body.innerHTML = `<div class="hint-box bad">${esc(d.error || t('failed'))}</div><div class="modal-footer"><button class="btn-sec" onclick="closeModal('modal-2fa')">${esc(t('close'))}</button></div>`; return; }
   body.innerHTML = `
     ${forced ? `<div class="auth-note">${esc(t('twofa_forced_note'))}</div>` : ''}
+    ${forced && currentUser.passkey_login !== 'off' && wrmPasskeys.supported() ? `<button type="button" class="btn-sec" id="twofa-passkey" style="width:100%;margin-bottom:8px;" onclick="wrmPasskeys.add().then(ok => { if (ok) location.reload(); })">🔑 ${esc(t('pk_instead'))}</button>` : ''}
     <ol style="font-size:12.5px;color:var(--text2);padding-left:18px;line-height:1.7;">
       <li>${esc(t('twofa_step1'))}</li><li>${esc(t('twofa_step2'))}</li><li>${esc(t('twofa_step3'))}</li></ol>
     <div class="qr-box"><img src="${d.qr}" alt="QR"><div style="flex:1;min-width:180px;"><div class="muted-text" style="margin-bottom:4px;">${esc(t('twofa_manual'))}</div><div class="secret-text">${esc(d.secret.replace(/(.{4})/g, '$1 ').trim())}</div></div></div>
@@ -23296,6 +23312,7 @@ document.addEventListener('keydown', e => {
 <script src="/static/addon_health.js"></script>
 <script src="/static/bitwarden_runtime.js"></script>
 <script src="/static/appearance.js"></script>
+<script src="/static/passkeys.js"></script>
 <script src="/static/lock.js"></script>
 <script src="/static/aisessions.js"></script>
 <script src="/static/ai_rail.js"></script>
@@ -23305,6 +23322,7 @@ document.addEventListener('keydown', e => {
 <script src="/static/conn_diag.js"></script>
 <script src="/static/admin_diag.js"></script>
 <script src="/static/backups.js"></script>
+<script src="/static/reports.js"></script>
 <script src="/static/safety.js"></script>
 <script src="/static/filestorage.js"></script>
 <script src="/static/nodes.js"></script>

@@ -1,13 +1,13 @@
-## [14.61.1] - 2026-12-24
+## [14.63.1] - 2026-12-24
 
-The medium findings of the review of v14.59.0 (approvals, secrets, the service installer, FTP, Git runs, sign-in, Excel, the admin panel), and what four further reviews of the fixes found.
+The medium findings of the review of v14.59.0 (approvals, secrets, the service installer, FTP, Git runs, sign-in, Excel, the admin panel), and what six further reviews of the fixes found.
 
 ### Fixed
 
 - **An edited approval ran the original command** when the request had passed to "later" while it was being edited. What you approve is what runs. A changed command or file is checked again by the same rules as one that the assistant wrote; what WRM blocks is refused and the request stays open.
-- **The output of a command approved later is kept** when the AI app stopped waiting while it ran, so the assistant does not ask for the same command again.
+- **The output of a command approved later is kept** when the AI app stopped waiting while it ran, so the assistant does not ask for the same command again. A command also runs when the app stops waiting in the moment of the approval.
 - **MCP calls that wait for an approval** no longer take the places of other calls. Each user has 8 calls that work at once and 32 with those that wait; everybody together 32.
-- **`-install-service` over an installed service** replaced `wrm.env` and lost `ENCRYPTION_KEY`, `DB_URL`, HTTPS and `WRM_*` settings. They stay now, together with what the terminal sets, and the earlier file is kept as `wrm.env.old`. A trial database in the current folder does not take the place of the one of the service. With another `-data-dir` the data of the installed service comes along. An interrupted installation can be repeated.
+- **`-install-service` over an installed service** replaced `wrm.env` and lost `ENCRYPTION_KEY`, `DB_URL`, HTTPS and `WRM_*` settings. They stay now, together with what the terminal sets, and the earlier file is kept as `wrm.env.old`. A trial database in the current folder does not take the place of the one of the service. With another `-data-dir` the data of the installed service comes along. An interrupted installation can be repeated. While WRM still runs on the database, the installer refuses, also when that WRM does nothing at the moment.
 - **Delete the old copies** deletes only what was copied, and not, for example, recordings that were already at the new place.
 - **FTP and FTPS uploads:** a file that is too large, refused or cut off no longer deletes the file that was there. Renaming does not replace another file. An upload goes on when the server had closed the connection meanwhile.
 - **Git updates with a restart at a set time:** the restart runs only after its update has succeeded, waits for one that takes longer, and is skipped when the update changed nothing.
@@ -22,7 +22,7 @@ The medium findings of the review of v14.59.0 (approvals, secrets, the service i
 
 - **Approval inside an AI app:** a change that is too long for the app's question (over 6000 characters) can only be approved in WRM, where all of it is shown. Before, the rest was cut off without a note.
 - **Secrets in what an assistant reads:** `printenv NAME` of a secret, `settings.xml` of Maven, `gradle.properties`, `wpa_supplicant.conf`, `sssd.conf` and similar files ask first. Hidden in output and in the audit log now also: `SMTP_PWD=` and similar names, values split by colours, passwords in XML and in connection strings, the lines of a key printed by `env`, and passwords given as options (`mysql -p…`, `sshpass -p`, `redis-cli -a`, `docker login -p`, `chpasswd`, `IDENTIFIED BY`). `NOPASSWD:` in sudoers, small numbers such as `key_length = 32` and passed Go tests stay readable.
-- **Service installer:** it runs as root or administrator in folders that another account may write to. It no longer follows links there, does not copy files of other accounts that a link or the old settings name, and refuses to use a folder of the system (such as `/etc` or `/var/lib`) as the data folder.
+- **Service installer:** it runs as root or administrator in folders that another account may write to. It no longer follows links of other accounts there, copies a file only when every account that chose it may hand it over, prepares the copy of the database in a folder that only root can open, and refuses to use a folder of the system (such as `/etc` or `/var/lib`) as the data folder. Links inside copied folders come along when they stay in the folder; others are named in the output.
 - **Excel import:** a workbook of 61 KB could take 4 GB of memory. It is read part by part with limits: 128 MB unpacked, 2 million cells, 32 MB of text.
 - **Git webhooks:** requests to hooks that do not exist left memory behind; now nothing the sender makes up is remembered.
 - **Planned Git runs** are bound to the server that was chosen. When somebody changes the address or the way of the connection, the run stops with a message.
@@ -35,6 +35,62 @@ The medium findings of the review of v14.59.0 (approvals, secrets, the service i
 
 - No schema change and no new settings.
 - Tests: `v14592_fixes_test.go`, `v14592_service_test.go`, `ftp_files_test.go`, `tools/test-admin-tabs.js`, `tools/test-mcp-cards.js`.
+
+## [14.63.0] - 2026-12-24
+
+Passkeys (#286).
+
+### Added
+
+- **Passkeys** (WebAuthn) in *Settings → Security*: Windows Hello, Touch ID, Face ID, Android, a phone next to the computer, password managers and FIDO2 security keys.
+  - Sign in without a password. The device must check the person (fingerprint, face or its PIN), so this counts as 2FA.
+  - Second step after the password or a directory sign-in, next to the authenticator app.
+  - Unlock the screen lock and confirm step-up actions.
+- Policies `passkeys`, `passkey_login` (`passwordless`, `second_factor`, `off`) and `passkey_synced`.
+- Mail notices when a passkey is added or removed; audit entries `auth.passkey_added`, `auth.passkey_removed`, `auth.passkey_renamed`, `auth.passkey_add_failed`, `auth.passkey_counter`.
+- Help article *Passkeys*.
+
+### Changed
+
+- *Reset two-factor* of an administrator and `wrm -reset-2fa` also remove passkeys. Resetting a password says when the account has passkeys.
+- Where 2FA is required, a passkey is enough as the second factor.
+
+### Security
+
+- A PIN alone never signs in. A passkey works only on the exact address where it was added, an answer counts once, and a counter that goes back is refused.
+- A session that signed in with only the password can set up the first second factor of an account, but no longer add one next to a factor that was set up in the meantime. Other sessions that wait for this setup end.
+- Directory accounts (LDAP) are looked up at each sign-in with a passkey, including their groups, role and teams.
+
+### Database
+
+- New tables `passkeys` and `passkey_used`, new column `users.webauthn_handle`. The previous version still starts on the database; it does not know passkeys.
+- Tests: `v14630_passkeys_test.go`, `tools/test-passkeys.js`.
+
+## [14.62.0] - 2026-12-24
+
+Reports for audits and incidents (#287).
+
+### Added
+
+- **Admin → Reports**, for administrators and security auditors. Tables on the page, each as a CSV file, and the whole report for printing or saving as PDF.
+  - **Inventory:** accounts with their role, status, ways to sign in and teams; where they are signed in now; who can open which connection, through which share or team and whether an approval is needed; the names of SSH keys, vault credentials and proxies each person can use.
+  - **User activity:** time per server, sessions with links to their recordings, file transfers, edited files, AI sessions and audit entries of one user in a period.
+  - **Incident:** the same for up to 200 chosen connections, with who can open them now. Deleted users and connections can be chosen while something about them is kept.
+- `GET /api/admin/reports/options`, `…/inventory`, `…/activity`, `…/incident`, with `format=csv&section=…`. Every report and export is audited (`admin.report`, `admin.report_export`).
+
+### Changed
+
+- The audit entry of a deleted connection refers to that connection and has its protocol.
+
+### Security
+
+- Reports contain no passwords, keys, tokens, file contents or differences.
+- The audit entry for opening a web interface no longer has the part of the address after `?` or `#`, which can hold a token.
+
+### Database
+
+- No schema change and no new settings.
+- Tests: `v14620_reports_test.go`, `tools/test-reports.js`.
 
 ## [14.61.0] - 2026-12-24
 

@@ -140,8 +140,8 @@ func securityPosture(r *http.Request) map[string]interface{} {
 
 	// Two-factor authentication actually set up.
 	var admins, adminsNo2FA, usersNo2FA int
-	db.QueryRow(`SELECT COUNT(*), COALESCE(SUM(CASE WHEN totp_enabled=0 THEN 1 ELSE 0 END),0) FROM users WHERE disabled=0 AND is_admin=1`).Scan(&admins, &adminsNo2FA)
-	db.QueryRow(`SELECT COUNT(*) FROM users WHERE disabled=0 AND totp_enabled=0`).Scan(&usersNo2FA)
+	db.QueryRow(`SELECT COUNT(*), COALESCE(SUM(CASE WHEN `+noSecondFactorSQL()+` THEN 1 ELSE 0 END),0) FROM users WHERE disabled=0 AND is_admin=1`).Scan(&admins, &adminsNo2FA)
+	db.QueryRow(`SELECT COUNT(*) FROM users WHERE disabled=0 AND ` + noSecondFactorSQL()).Scan(&usersNo2FA)
 	checks = append(checks, postureCheck{ID: "admins_2fa", Kind: "check", Status: bad(adminsNo2FA == 0), Count: adminsNo2FA})
 	if getSetting("require_2fa") == "all" || li > 0 {
 		st := "ok"

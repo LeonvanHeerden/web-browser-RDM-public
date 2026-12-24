@@ -1,4 +1,4 @@
-## Web Remote Manager PRO v14.61.1 - the second part of the review
+## Web Remote Manager PRO v14.63.1 - the second part of the review
 
 ### Fixed
 
@@ -18,9 +18,54 @@
 
 ### Upgrade
 
-Use WRM's update action or replace the executable/container with the matching [v14.61.1](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.61.1) download. No database change. See [UPGRADING](docs/UPGRADING.md).
+Use WRM's update action or replace the executable/container with the matching [v14.63.1](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.63.1) download. No database change. See [UPGRADING](docs/UPGRADING.md).
 
 [Full changelog](CHANGELOG.md)
+
+## Included from v14.63.0 - passkeys
+
+#### Added
+
+- **Sign in with a passkey:** fingerprint, face, a phone next to the computer, a password manager or a security key, without typing a password.
+- Use it as the second step after the password, to unlock the screen lock and to confirm sensitive actions.
+- Administrators choose under *Admin → Policies → Passkeys* whether passkeys are allowed, what they may do at sign-in, and whether synced ones are accepted.
+
+#### Changed
+
+- *Reset two-factor* also removes the passkeys of the account.
+
+#### Security
+
+- Fingerprint, face and PIN stay on the device. A PIN alone never signs in.
+- Somebody who knows only the password can no longer add a second factor next to one that the owner has just set up.
+
+#### Good to know
+
+- Passkeys need HTTPS on a host name (or `localhost`). They do not work when WRM is opened by its IP address.
+
+#### Upgrade
+
+Use WRM's update action or replace the executable/container with the matching [v14.63.0](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.63.0) download. Two new tables. See [UPGRADING](docs/UPGRADING.md).
+
+[Full changelog](CHANGELOG.md)
+
+## Included from v14.62.0 - reports for audits
+
+#### Added
+
+- **Admin → Reports** for administrators and security auditors:
+  - **Inventory:** who has an account, who is signed in, and who can open which server.
+  - **User activity:** servers, time, files and changes of one user in a period.
+  - **Incident:** everything about chosen servers in a period, also when they were deleted since.
+- Print a report, save it as PDF, or download each table as CSV. Reports never contain passwords or keys.
+
+#### Security
+
+- Opening a web interface no longer writes the part of its address after `?` to the audit log, because it can hold a token.
+
+#### Upgrade
+
+Use WRM's update action or replace the executable/container with the matching [v14.62.0](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.62.0) download. No database change. See [UPGRADING](docs/UPGRADING.md).
 
 ## Included from v14.61.0 - shared connections in the full dialog
 
@@ -40,8 +85,6 @@ Use WRM's update action or replace the executable/container with the matching [v
 #### Upgrade
 
 Use WRM's update action or replace the executable/container with the matching [v14.61.0](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.61.0) download. No database change. See [UPGRADING](docs/UPGRADING.md).
-
-[Full changelog](CHANGELOG.md)
 
 ## Included from v14.60.1 - fixes from a new review of the whole code
 

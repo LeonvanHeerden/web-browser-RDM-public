@@ -12,7 +12,7 @@ admin: true
 Ostani miran i idi redom. Cijeli vodič, s naredbama i pravilima, je docs/DISASTER-RECOVERY.md na GitHubu. Ispiši ga ili spremi izvan WRM-a **sada**, jer će ti trebati kad WRM ne radi.
 
 ## Dokle je došlo?
-- **Jedan račun** (ukradena lozinka, laptop ili sesija): **Administracija → Korisnici → ⋯ → Zaustavi korisnika**. To završava sve što račun ima otvoreno, pauzira njegova dijeljenja (i poveznice za goste) i onemogućuje ga. Ako WRM javi da baza to nije spremila, zaustavi korisnika ponovno: odspojen je, ali se još može prijaviti. Zatim zamijeni lozinke i ključeve koje je taj račun mogao koristiti. To je sve.
+- **Jedan račun** (ukradena lozinka, laptop ili sesija): **Administracija → Korisnici → ⋯ → Zaustavi korisnika**. To završava sve što račun ima otvoreno, pauzira njegova dijeljenja (i poveznice za goste) i onemogućuje ga. Ako WRM javi da baza to nije spremila, zaustavi korisnika ponovno: odspojen je, ali se još može prijaviti. Zatim zamijeni lozinke i ključeve koje je taj račun mogao koristiti. Prije nego što ga ponovno omogućite, upotrijebite **Resetiraj dvofaktorsku**: ona uklanja i passkeyeve koje je možda dodao netko drugi. To je sve.
 - **Sam WRM poslužitelj** (netko je na njemu bio administrator ili root, ili to ne možeš isključiti): smatraj da je **svaka tajna u WRM-u poznata** i prođi sve korake niže. To što su tajne u bazi šifrirane ne pomaže, jer je poslužitelj imao i ključ.
 
 ## 1. Zaustavi širenje

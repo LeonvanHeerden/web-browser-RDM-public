@@ -473,6 +473,12 @@ func hideSharedTunnels(conns []SharedConn, perms map[string]bool) {
 }
 
 func sharedConnectionsFor(share ShareLink) []SharedConn {
+	out, _ := readSharedConnections(share)
+	return out
+}
+
+// readSharedConnections also says when the list could not be read or is not complete.
+func readSharedConnections(share ShareLink) ([]SharedConn, error) {
 	folders := loadFolders(share.OwnerID)
 	labels := visualLabelsFor("connection")
 	rows, err := db.Query(`SELECT id, name, protocol, host, username, folder_id,
@@ -482,19 +488,21 @@ func sharedConnectionsFor(share ShareLink) []SharedConn {
 		share.OwnerID, share.ID, share.ID, share.OwnerID, share.OwnerID)
 	out := []SharedConn{}
 	if err != nil {
-		return out
+		return out, err
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var c SharedConn
-		rows.Scan(&c.ID, &c.Name, &c.Protocol, &c.Host, &c.Username, &c.FolderID, &c.Tunnels)
+		if err := rows.Scan(&c.ID, &c.Name, &c.Protocol, &c.Host, &c.Username, &c.FolderID, &c.Tunnels); err != nil {
+			return out, err
+		}
 		c.Label = labels[c.ID]
 		if c.FolderID != nil {
 			c.FolderPath = folderPath(folders, *c.FolderID)
 		}
 		out = append(out, c)
 	}
-	return out
+	return out, rows.Err()
 }
 
 type SharedFolder struct {

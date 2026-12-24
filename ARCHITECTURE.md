@@ -91,6 +91,19 @@ WRM keeps what runs in the memory of its process (terminals, AI sessions, approv
 - A file on the local disk is only on that node. Store it in the file storage, or ask the node that has it.
 - A message that did not arrive may only cause a delay: whoever is responsible also reads the database.
 
+## Passkeys (v14.63.0)
+
+`webauthn_core.go` verifies WebAuthn answers (CBOR, COSE keys ES256, EdDSA and RS256) and knows nothing about accounts. `passkeys.go` has the rules.
+
+- A ceremony (`waCeremony`) is a signed token for one purpose (`register`, `login`, `mfa`, `unlock`, `step_up`), bound to the account and the sign-in session or MFA step. Nothing is stored until it is used: `passkey_used` makes it count once, on every node.
+- The address is taken from the browser's answer when a passkey is added, checked like any request origin, and stored. Later answers are compared with the stored address, never with request headers.
+- `secondSteps` is the one place that decides which second step a sign-in needs, `firstFactor` the one place where a session with only the password may set one up.
+- User verification is required for everything but the step after the password.
+
+## Audit reports (v14.62.0)
+
+`reports.go` and `static/reports.js`: `/api/admin/reports/` behind `requireAuditRead`. A report is a list of parts, each a function that makes one table with typed columns, so that a CSV export runs only its own queries. `reportSharePeople` repeats the rules of `resolveShareAccessCtx` for all people at once; `TestReportAccessMatchesShares` keeps the two together.
+
 ## Protected backups (v14.49.0)
 
 `backup.go` makes them: `backupLoop` → `backupTick` → `backupDue` (the first run of a UTC day is `daily`; a failed run is retried after at most 15 minutes) → `makeBackup`: `makeSnapshot` (`VACUUM INTO` a `0700` directory next to the database, SHA-256, audit head, schema fingerprint) → `writeBackupArchive` (age( gzip( tar: `manifest.json`, `remote_manager.db`, optional `encryption.key` ))) → `s3Client.putFile` with `Content-MD5`, `x-amz-checksum-sha256`, the Object Lock headers and `If-None-Match: *` (`putBackup`: a name that is taken gets `-2`; a storage that refuses the header, `conditionUnknown`, gets the object without it and `no_condition` is kept in the state). Object key: `<storage prefix>/<backup_prefix>/<installation id>/yyyy/mm/dd/<time>[-daily].wrmbak.age`. `confirmedBackupStorage` compares the target with the fingerprint an administrator confirmed; `probeBackupTarget` tries to replace (`probeOverwrite`) and to delete a probe object below `probe/` and reads the bucket's lock configuration; `backupOutcome` notifies (`backup.failed`) and raises the `backup_failed` alert; `backupPosture` gives the five checks of the Security page. State is one JSON row, `_backup_state`; runs and reported tests are in `backup_runs` and `backup_restore_tests`.

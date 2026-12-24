@@ -15,7 +15,7 @@ open: settings:st-security
 | Općenito | jezik, instalacija kao aplikacija, obavijesti kad server prestane raditi |
 | Izgled | teme, fontovi, veličina |
 | Terminal | veličina fonta, povijest pomicanja, automatsko ponovno spajanje |
-| Sigurnost | lozinka, prijava u dva koraka, prijavljeni uređaji, zaključavanje zaslona |
+| Sigurnost | lozinka, prijava u dva koraka, passkeyevi, prijavljeni uređaji, zaključavanje zaslona |
 | Obavijesti | što primate i gdje |
 | Glas i zvuk | mikrofon, zvučnik, push-to-talk |
 | Povijest sesija | vaše terminalske sesije i snimke |
