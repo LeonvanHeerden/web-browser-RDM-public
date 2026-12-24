@@ -691,8 +691,7 @@ func ldapFinishLogin(w http.ResponseWriter, r *http.Request, g *guess, typed str
 		jsonError(w, "This account is disabled. Contact an administrator.", 403)
 		return
 	}
-	if u.TOTPEnabled {
-		jsonOK(w, map[string]interface{}{"mfa_required": true, "mfa_token": newMFAToken(u.ID)})
+	if askSecondStep(w, u) {
 		return
 	}
 	g.right()

@@ -416,6 +416,7 @@ func reportUsers() ([]reportUser, error) {
 		return nil, err
 	}
 	return list, eachRow(`SELECT i.user_id, p.name FROM user_identities i JOIN oidc_providers p ON p.id=i.provider_id WHERE i.revoked=0 AND p.enabled=1
+		UNION SELECT user_id, 'passkey' FROM passkeys
 		UNION SELECT i.user_id, d.name FROM ldap_identities i JOIN ldap_directories d ON d.id=i.directory_id WHERE i.revoked=0 AND d.enabled=1 ORDER BY 2`, func(sc rowScanner) error {
 		var uid int
 		var name string

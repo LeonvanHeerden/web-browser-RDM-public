@@ -13,7 +13,11 @@
 
 Manage **SSH terminals, SFTP / FTP / FTPS files and RDP / VNC desktops**, Git service comparison and deployment, jump hosts, proxies, tunnels, BMC and serial consoles, keys and credentials, inventory imports, server-to-server transfers, notifications and collaboration with voice. AI tools can inspect logs and services, diagnose problems, run permitted commands and propose file changes with read-only, approval or limited automatic modes. WRM also provides sharing roles, 2FA, audit logs and session recordings. Run WRM as one self-hosted binary, a Docker container or a Linux AppImage.
 
-**Current version: v14.62.0** · [Download](https://github.com/vedranius/web-browser-RDM-public/releases/latest) · [Release notes](RELEASE_NOTES.md) · [Changelog](CHANGELOG.md) · [Wiki](https://github.com/vedranius/web-browser-RDM-public/wiki) · [Security](SECURITY.md) · [Architecture](ARCHITECTURE.md) · [For organisations](docs/WRM-FOR-ORGANISATIONS.md)
+**Current version: v14.63.0** · [Download](https://github.com/vedranius/web-browser-RDM-public/releases/latest) · [Release notes](RELEASE_NOTES.md) · [Changelog](CHANGELOG.md) · [Wiki](https://github.com/vedranius/web-browser-RDM-public/wiki) · [Security](SECURITY.md) · [Architecture](ARCHITECTURE.md) · [For organisations](docs/WRM-FOR-ORGANISATIONS.md)
+
+## What's new in v14.63.0
+
+**Passkeys.** Sign in with your fingerprint, your face or a security key: Windows Hello, Touch ID, Face ID, Android, a phone next to the computer or a password manager. A passkey can replace the password, be the second step after it, unlock the screen lock and confirm sensitive actions. Fingerprint, face and PIN never leave your device, a PIN alone never signs in, and a fake page cannot use your passkey. Administrators choose what passkeys may do. Needs HTTPS on a host name.
 
 ## What's new in v14.62.0
 
@@ -30,10 +34,6 @@ Manage **SSH terminals, SFTP / FTP / FTPS files and RDP / VNC desktops**, Git se
 ## What's new in v14.60.0
 
 **Monitoring for many servers.** *📊 Monitoring* filters by folder (with its subfolders) and by *Monitored only*, and its server list is grouped by folder. The new **Map** tab draws the folders with their connections and shows which ones are reached through a jump host or a proxy. **Show as panel** keeps the monitored servers visible next to your terminals. The connection dialog has a **Monitoring** section: on or off, and how often, from 30 seconds to once a day. Lists of connections and folders are sorted by the text you see, and the folders of a share start closed, with the owner's icons and colours.
-
-## What's new in v14.59.0
-
-**WRM makes its own copies.** Before a new version changes anything, WRM copies its database and encryption key; the last three copies stay. *Admin panel → Backups → Save the recovery file…* downloads both in one file, locked with a password that is shown once, for a place outside the computer. On Windows, WRM that runs from a folder such as *Downloads* says where it will be installed and moves there after a confirmation: the program to `C:\Program Files\WRM`, the data to `C:\ProgramData\WRM`, which only Windows and administrators can open. If something fails, it goes on in the old place.
 
 ## 📜 License: free for personal use and as a work tool in companies
 
@@ -350,6 +350,10 @@ Whoever can run WRM's executable against its database on the server can reset an
 - The **first account becomes administrator**. Afterwards **self-registration is closed** (policy); administrators create accounts, optionally with a generated temporary password that must be changed at the first sign-in.
 - Passwords are stored as **bcrypt** hashes (cost 12). Minimum length is a policy (default 8).
 - **Two-factor authentication (TOTP)** with any authenticator app (Google/Microsoft Authenticator, 1Password, Bitwarden, FreeOTP…): *Settings → Security → Two-factor authentication*. A QR code is shown; **10 single-use recovery codes** are generated. Codes cannot be replayed. Administrators can **require 2FA** for administrators or for everyone — users without it must set it up at their next sign-in.
+- **Passkeys (WebAuthn, v14.63.0)** with Windows Hello, Touch ID, Face ID, Android, a phone next to the computer, a password manager or a FIDO2 security key: *Settings → Security → Passkeys*.
+  - They sign in without a password, serve as the second step after it, unlock the screen lock and confirm step-up actions. Fingerprint, face and PIN stay on the device, which must check the person; **a PIN alone never signs in**.
+  - Browsers allow them only on a host name with HTTPS (or on `localhost`), and each one works only on the exact address where it was added.
+  - Policies: `passkeys`, `passkey_login`, `passkey_synced`. A 2FA reset by an administrator removes them. Adding and removing one sends a security notice.
 - **Brute-force protection:** 20 failed sign-ins from one IP within 10 minutes lock that IP for 5 minutes; an **account** locks for 15 minutes after 10 wrong passwords (policy). Failed sign-ins take the same time whether the user exists or not.
 - **Sessions:** HttpOnly, SameSite cookie (`Secure` on HTTPS); the database only stores a hash of the token. Sessions end after inactivity (default 7 days) and after a maximum age (default 30 days) — both policies. *Settings → Security* lists your **signed-in devices** and signs out one or all others. Changing your password signs out every other device. When a sign-in ends (sign-out, expiry, a password or 2FA reset), the terminals, desktops, file transfers, manually started tunnels and AI sessions opened in it end too. Closing the browser is not a sign-out.
 - If your login expires while terminals or transfers are running, WRM shows a message instead of reloading the page.
@@ -2234,6 +2238,9 @@ At the start the log names every `WRM_*` variable that WRM does not know (for ex
 | `ldap_sync_minutes` | `15` | how often WRM checks every account linked to an LDAP / Active Directory directory (5–1440), see [LDAP / Active Directory and SCIM](#ldap--active-directory-and-scim) |
 | `registration` | `closed` | `closed` / `open` self-registration |
 | `require_2fa` | `off` | `off` / `admins` / `all` |
+| `passkeys` | `1` | Users may add and use passkeys. |
+| `passkey_login` | `passwordless` | `passwordless` / `second_factor` (always asked after the password from users who have one) / `off` (only unlocking and step-up). |
+| `passkey_synced` | `1` | `0` = only new passkeys that stay on one device (as the browser reports it). |
 | `password_min_length` | `8` | 6–128 |
 | `login_max_failures` | `10` | account lock (15 min) after this many wrong passwords |
 | `session_idle_hours` | `168` | sign out after inactivity |
@@ -2810,6 +2817,11 @@ All endpoints (except sign-in, `/api/auth/config`, version and share pages) need
 | GET / PUT / DELETE | `/api/me/ui/{key}` | Your interface state, `key` = `layout` (panel layout), `workboard` or `ai` (my AI settings: `provider_id, model, mode, engine, thinking`): `GET` → `{value, updated_at}` (`value` null when nothing is stored), `PUT {value: {…}}` (a JSON object, at most 64 KiB), `DELETE` resets |
 | POST | `/api/auth/password` | `{current_password, new_password}` |
 | POST | `/api/auth/2fa/setup` · `enable` · `disable` · `recovery` | Two-factor management |
+| GET | `/api/auth/passkeys` | The own passkeys, and whether this address can use them |
+| POST | `/api/auth/passkeys/begin` · `finish` | Add a passkey: options for `navigator.credentials.create()`, then `{ceremony, name, credential}` |
+| PATCH / DELETE | `/api/auth/passkeys/{id}` | Rename `{name}` / remove (step-up) |
+| POST | `/api/auth/passkey/begin` · `finish` | Sign in with a passkey, alone or with `mfa_token` as the second step |
+| POST | `/api/auth/passkey/confirm` | `{"purpose": "unlock"\|"step_up"}`: options; the answer goes to `/api/auth/lock/verify` or `/api/auth/step-up` as `{"passkey": {ceremony, credential}}` |
 | GET / DELETE | `/api/auth/sessions[/{id}]` | Signed-in devices / sign out one or all others |
 | GET | `/api/users?q=` | User directory (for adding members) |
 
@@ -3236,6 +3248,8 @@ remote-manager/
   security.go     server secret, encryption key management, security headers, CSRF, self-signed TLS, validation
   users.go        sign-in, 2FA step, sessions, password change, account administration
   totp.go         TOTP (RFC 6238), QR code, recovery codes
+  passkeys.go     passkeys: adding, sign-in, second step, unlock and step-up
+  webauthn_core.go  WebAuthn verification (CBOR, COSE keys, signatures) without dependencies
   settings.go     admin policies (database + WRM_<KEY> environment overrides)
   addons.go       addons: install, enable, assets; addons_panel.go: the files of a sandboxed panel; addons_v2.go: manifest v2, personal addons, instances, store, windows, CSP, integrity, permission sheets; addons_http.go: web requests for addons (allowlist, SSRF guard, secrets, approvals, log); addons_lint.go: addon lint and diagnostics; addons_dev.go: wrm -addon-dev and /api/addons/dev; addons_templates.go + addon_templates/: starter templates, wrm-bridge.js, schema, llms.txt
   audit.go        audit log (hash chain, append-only triggers), CSV export, integrity check, retention
@@ -3381,6 +3395,7 @@ remote-manager/
   desktop_drive.go  deletes the files of RDP sessions on guacd's machine
   helpers.go      origin check, login rate limiting, shared helpers
   v14620_reports_test.go         audit reports: who may read them, access list compared with the rules of shares, no secrets, deleted connections
+  v14630_passkeys_test.go        passkeys with a software authenticator: sign-in, second factor, unlock, step-up, directory accounts, forged answers
   v1454_signin_audit_test.go     signed ends of the audit log: removed or replaced entries, retention, an older version in between, a rotated key, two processes
   v1454_signin_confirm_test.go, v1454_signin_lock_test.go  guesses at the same time, directory confirmations with `auth_time`, screen lock on every route
   v1454_signin_register_test.go, v1454_signin_mail_test.go  first registration with an unreadable database, mail links after a change

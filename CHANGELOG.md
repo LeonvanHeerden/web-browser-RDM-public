@@ -1,3 +1,33 @@
+## [14.63.0] - 2026-12-24
+
+Passkeys (#286).
+
+### Added
+
+- **Passkeys** (WebAuthn) in *Settings → Security*: Windows Hello, Touch ID, Face ID, Android, a phone next to the computer, password managers and FIDO2 security keys.
+  - Sign in without a password. The device must check the person (fingerprint, face or its PIN), so this counts as 2FA.
+  - Second step after the password or a directory sign-in, next to the authenticator app.
+  - Unlock the screen lock and confirm step-up actions.
+- Policies `passkeys`, `passkey_login` (`passwordless`, `second_factor`, `off`) and `passkey_synced`.
+- Mail notices when a passkey is added or removed; audit entries `auth.passkey_added`, `auth.passkey_removed`, `auth.passkey_renamed`, `auth.passkey_add_failed`, `auth.passkey_counter`.
+- Help article *Passkeys*.
+
+### Changed
+
+- *Reset two-factor* of an administrator and `wrm -reset-2fa` also remove passkeys. Resetting a password says when the account has passkeys.
+- Where 2FA is required, a passkey is enough as the second factor.
+
+### Security
+
+- A PIN alone never signs in. A passkey works only on the exact address where it was added, an answer counts once, and a counter that goes back is refused.
+- A session that signed in with only the password can set up the first second factor of an account, but no longer add one next to a factor that was set up in the meantime. Other sessions that wait for this setup end.
+- Directory accounts (LDAP) are looked up at each sign-in with a passkey, including their groups, role and teams.
+
+### Database
+
+- New tables `passkeys` and `passkey_used`, new column `users.webauthn_handle`. The previous version still starts on the database; it does not know passkeys.
+- Tests: `v14630_passkeys_test.go`, `tools/test-passkeys.js`.
+
 ## [14.62.0] - 2026-12-24
 
 Reports for audits and incidents (#287).

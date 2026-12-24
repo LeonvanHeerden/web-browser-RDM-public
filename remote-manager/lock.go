@@ -67,6 +67,7 @@ var screenLockAllowedPaths = map[string]bool{
 
 	"/api/health": true, "/api/version": true,
 	"/api/auth/config": true, "/api/auth/register": true, "/api/auth/login": true, "/api/auth/mfa": true,
+	"/api/auth/passkey/begin": true, "/api/auth/passkey/finish": true, "/api/auth/passkey/confirm": true,
 	"/api/auth/oidc/start":    true, // for signing in; the handler refuses what it starts for a locked session
 	"/api/auth/oidc/callback": true, "/api/auth/oidc/result": true,
 	"/api/auth/verify-email": true, "/api/auth/forgot": true, "/api/auth/reset": true, "/api/auth/activate": true,
@@ -94,7 +95,7 @@ func screenLockPolicy(userID int) map[string]interface{} {
 	return map[string]interface{}{
 		"mode": screenLockMode(), "max_minutes": settingInt("screen_lock_max_minutes"),
 		"pin_allowed": settingBool("screen_lock_pin"), "has_pin": pin != "" && settingBool("screen_lock_pin"),
-		"max_failures": settingInt("screen_lock_max_failures"),
+		"max_failures": settingInt("screen_lock_max_failures"), "passkey": passkeyConfirms(userID),
 	}
 }
 
@@ -136,7 +137,7 @@ func apiAuthLockHandler(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// POST /api/auth/lock/verify {"password": "..."} or {"pin": "..."}
+// POST /api/auth/lock/verify {"password": "..."}, {"pin": "..."} or {"passkey": {...}}
 func apiAuthLockVerifyHandler(w http.ResponseWriter, r *http.Request) {
 	s, err := lookupSession(r)
 	if err != nil || s.Restricted != "" {
@@ -150,8 +151,10 @@ func apiAuthLockVerifyHandler(w http.ResponseWriter, r *http.Request) {
 	var p struct {
 		Password string `json:"password"`
 		PIN      string `json:"pin"`
+
+		Passkey *passkeyProof `json:"passkey"`
 	}
-	if json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&p) != nil || (p.Password == "" && p.PIN == "") {
+	if json.NewDecoder(io.LimitReader(r.Body, 64<<10)).Decode(&p) != nil || (p.Password == "" && p.PIN == "" && p.Passkey == nil) {
 		jsonError(w, "Enter your password", 400)
 		return
 	}
@@ -176,8 +179,16 @@ func apiAuthLockVerifyHandler(w http.ResponseWriter, r *http.Request) {
 		json.NewEncoder(w).Encode(map[string]interface{}{"error": "Too many wrong attempts; try again later or sign out", "wait_minutes": int(wait.Minutes()) + 1})
 		return
 	}
-	method, ok := "account", false // audit value: "account" (sign-in secret) or "pin"
-	if p.PIN != "" {
+	method, ok := "account", false // audit value: "account" (sign-in secret), "pin" or "passkey"
+	if p.Passkey != nil {
+		method = "passkey"
+		var refused errPasskeyRefused
+		if _, err = p.Passkey.check(r, s, "unlock"); errors.As(err, &refused) {
+			err = nil
+		} else {
+			ok = err == nil
+		}
+	} else if p.PIN != "" {
 		method = "pin"
 		var pinHash string
 		err = db.QueryRow(`SELECT COALESCE(lock_pin_hash,'') FROM users WHERE id=?`, userID).Scan(&pinHash)
@@ -210,7 +221,9 @@ func apiAuthLockVerifyHandler(w http.ResponseWriter, r *http.Request) {
 			json.NewEncoder(w).Encode(map[string]interface{}{"error": "Too many wrong attempts; you were signed out", "signed_out": true})
 			return
 		}
-		if method == "pin" {
+		if method == "passkey" {
+			jsonError(w, "The passkey was not accepted", 403)
+		} else if method == "pin" {
 			jsonError(w, "The PIN is not correct", 403)
 		} else {
 			jsonError(w, "The password is not correct", 403)
@@ -218,7 +231,7 @@ func apiAuthLockVerifyHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// A right PIN takes back only itself: it does not vouch for guesses of the password.
-	attemptBack(guesses, "", nameLimit(), method == "account")
+	attemptBack(guesses, "", nameLimit(), method != "pin")
 	if _, err := db.Exec(`UPDATE auth_sessions SET locked_at='', lock_failures=0 WHERE id=?`, s.ID); err != nil {
 		databaseDown(w, "unlock a sign-in session", err)
 		return

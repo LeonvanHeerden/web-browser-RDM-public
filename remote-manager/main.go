@@ -40,7 +40,7 @@ import (
 var staticFiles embed.FS
 
 // AppVersion can be overridden at build time with -ldflags "-X main.AppVersion=..."
-var AppVersion = "v14.62.0"
+var AppVersion = "v14.63.0"
 
 const sessionCookieName = "wrm_session"
 
@@ -390,6 +390,11 @@ func newRouter() http.Handler {
 	mux.HandleFunc("/api/admin/teams/", apiAdminTeamsHandler)
 	mux.HandleFunc("/api/teams", apiTeamsHandler)
 	mux.HandleFunc("/api/auth/step-up", apiAuthStepUpHandler)
+	mux.HandleFunc("/api/auth/passkey/begin", apiAuthPasskeyLoginHandler)
+	mux.HandleFunc("/api/auth/passkey/finish", apiAuthPasskeyLoginHandler)
+	mux.HandleFunc("/api/auth/passkey/confirm", apiAuthPasskeyConfirmHandler)
+	mux.HandleFunc("/api/auth/passkeys", apiAuthPasskeysHandler)
+	mux.HandleFunc("/api/auth/passkeys/", apiAuthPasskeysHandler)
 	mux.HandleFunc("/api/auth/oidc/start", apiOIDCStartHandler)
 	mux.HandleFunc("/api/admin/lockdown", apiAdminLockdownHandler)
 	mux.HandleFunc("/api/admin/siem", apiAdminSIEMHandler)
@@ -1498,6 +1503,7 @@ func createSchema() {
 	initCLIResetSchema()
 	initMailSchema()
 	initAuthMailSchema()
+	initPasskeySchema()
 	ensureTable("chains", chainSchema,
 		"id", "user_id", "name", "definition", "enabled", "created_at", "updated_at", "last_at", "last_state", "confirmed", "last_error")
 	ensureTable("chain_samples", chainSampleSchema,

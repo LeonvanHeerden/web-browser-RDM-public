@@ -2,6 +2,14 @@
 
 In general: replace the executable, AppImage or container image and keep the database and the encryption key. Database changes are additive, so the previous version still starts on the database after an upgrade. The notes below list what changes per version, newest first; see also the [changelog](../CHANGELOG.md).
 
+## Upgrading from v14.62.0
+
+- **Database:** new tables `passkeys` and `passkey_used`, new column `users.webauthn_handle`. The previous version still starts on the database, but does not know passkeys: an account whose only second factor is a passkey signs in there with the password alone, or must set up an authenticator app where 2FA is required.
+- **New settings:** `passkeys` (on), `passkey_login` (`passwordless`) and `passkey_synced` (on). To keep sign-in as it was, set `WRM_PASSKEYS=0` before the start or turn *Allow passkeys* off.
+- **Passkeys need HTTPS on a host name.** Behind an HTTPS proxy list it in `WRM_TRUSTED_PROXIES`.
+- **Reset two-factor** and `wrm -reset-2fa` also remove passkeys.
+- **API clients:** the sign-in answer with `mfa_required` has `mfa_methods` (`totp`, `passkey`).
+
 ## Upgrading from v14.61.0
 
 - **Database:** no schema change, no new settings. The previous version still starts on the database.

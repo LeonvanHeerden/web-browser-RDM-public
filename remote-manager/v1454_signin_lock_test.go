@@ -20,7 +20,7 @@ var v1454LockOpen = map[string]string{
 	"/healthz": "health check", "/api/health": "health check", "/api/version": "version",
 	"/api/auth/me": "the lock screen", "/api/auth/lock": "the lock screen", "/api/auth/lock/verify": "unlocking",
 	"/api/auth/logout": "signing out", "/api/auth/keepalive": "says that the session is alive",
-	"/api/auth/config": "signing in", "/api/auth/register": "signing in", "/api/auth/login": "signing in", "/api/auth/mfa": "signing in",
+	"/api/auth/config": "signing in", "/api/auth/register": "signing in", "/api/auth/login": "signing in", "/api/auth/mfa": "signing in", "/api/auth/passkey/begin": "signing in", "/api/auth/passkey/finish": "signing in", "/api/auth/passkey/confirm": "unlocking",
 	"/api/auth/oidc/start": "signing in", "/api/auth/oidc/callback": "signing in", "/api/auth/oidc/result": "signing in",
 	"/api/auth/verify-email": "token from an e-mail", "/api/auth/forgot": "signing in", "/api/auth/reset": "token from an e-mail", "/api/auth/activate": "token from an e-mail",
 	"/api/hooks/git/": "own secret", "backupReportPath": "own secret", "/gitlab-relay": "own key", "/scim/v2/": "own token", "/mcp": "own token",

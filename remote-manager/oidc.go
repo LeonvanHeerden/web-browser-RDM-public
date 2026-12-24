@@ -10,6 +10,7 @@ import (
 	"log"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -1036,9 +1037,18 @@ func apiOIDCCallbackHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// A second factor proven by the provider satisfies require_2fa; otherwise the local 2FA applies.
-	if !(p.RequireMFA && mfaOK) && u.TOTPEnabled {
-		http.Redirect(w, r, "/#sso-mfa="+url.QueryEscape(newMFATokenFor(u.ID, identityID)), http.StatusFound)
-		return
+	if !(p.RequireMFA && mfaOK) {
+		if steps, err := secondSteps(u); err != nil {
+			unknown(err)
+			return
+		} else if len(steps) > 0 {
+			to := "/#sso-mfa=" + url.QueryEscape(newMFATokenFor(u.ID, identityID))
+			if slices.Contains(steps, "passkey") {
+				to += "&steps=" + strings.Join(steps, ",")
+			}
+			http.Redirect(w, r, to, http.StatusFound)
+			return
+		}
 	}
 	if lock, err := effectiveLockdown(); err != nil {
 		unknown(err)
