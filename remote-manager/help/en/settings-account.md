@@ -3,7 +3,7 @@ id: settings-account
 title: Your account and settings
 section: Personalise
 order: 140
-summary: Password, two-factor sign-in, signed-in devices, the Settings tabs and installing WRM as an app.
+summary: Password, two-factor sign-in, passkeys, signed-in devices, the Settings tabs and installing WRM as an app.
 keywords: settings, account, password, change password, 2fa, two factor, totp, authenticator, recovery codes, sessions, devices, sign out, install app, pwa, profile, e-mail
 ui: #modal-settings, #st-security, #modal-2fa, #modal-password, #btn-settings
 open: settings:st-security
