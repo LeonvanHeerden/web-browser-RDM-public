@@ -1903,8 +1903,11 @@ func (s *aiSession) Kill(by int, reason string) {
 	if status == "killed" {
 		action = "ai.session_killed"
 	}
-	s.audit(nil, action, map[string]interface{}{"by": byName, "reason": reason, "requests": s.requests, "tool_calls": s.toolCalls,
-		"tokens_in": s.tokensIn, "tokens_out": s.tokensOut, "cost_usd": fmt.Sprintf("%.4f", s.cost)})
+	s.mu.Lock()
+	kRequests, kToolCalls, kTokensIn, kTokensOut, kCost := s.requests, s.toolCalls, s.tokensIn, s.tokensOut, s.cost
+	s.mu.Unlock()
+	s.audit(nil, action, map[string]interface{}{"by": byName, "reason": reason, "requests": kRequests, "tool_calls": kToolCalls,
+		"tokens_in": kTokensIn, "tokens_out": kTokensOut, "cost_usd": fmt.Sprintf("%.4f", kCost)})
 	s.transcript("end", byName, reason, nil)
 	s.emit("ended", map[string]interface{}{"reason": reason, "by": byName, "status": status})
 	s.finishRecording(status)

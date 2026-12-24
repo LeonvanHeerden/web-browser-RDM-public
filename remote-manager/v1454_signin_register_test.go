@@ -35,6 +35,7 @@ type v1454DB struct {
 	fail atomic.Pointer[func(query string) bool]
 	cut  atomic.Pointer[func(query string) bool] // the connection breaks after the first row
 	full atomic.Bool                             // statements fail for lack of space
+	inj  sync.RWMutex                            // held across a predicate call; a swap waits for one in flight
 }
 
 type v1454CutRows struct {
@@ -71,7 +72,11 @@ func (d *v1454DB) Connect(ctx context.Context) (driver.Conn, error) {
 }
 
 func (d *v1454DB) failing(q string) error {
-	if f := d.fail.Load(); f != nil && (*f)(q) {
+	d.inj.RLock()
+	f := d.fail.Load()
+	hit := f != nil && (*f)(q)
+	d.inj.RUnlock()
+	if hit {
 		if d.full.Load() && d.pg != nil {
 			return pgError(&pgconn.PgError{Code: "53100", Message: "could not extend file"})
 		} else if d.full.Load() {
@@ -85,16 +90,31 @@ func (d *v1454DB) failing(q string) error {
 	return nil
 }
 
-func (d *v1454DB) failOn(f func(query string) bool) { d.fail.Store(&f) }
-func (d *v1454DB) cutOn(f func(query string) bool)  { d.cut.Store(&f) }
+func (d *v1454DB) failOn(f func(query string) bool) {
+	d.inj.Lock()
+	defer d.inj.Unlock()
+	d.fail.Store(&f)
+}
+
+func (d *v1454DB) cutOn(f func(query string) bool) {
+	d.inj.Lock()
+	defer d.inj.Unlock()
+	d.cut.Store(&f)
+}
 
 func (c v1454Conn) QueryContext(ctx context.Context, q string, a []driver.NamedValue) (driver.Rows, error) {
 	if err := c.d.failing(q); err != nil {
 		return nil, err
 	}
 	rows, err := c.sqliteConn.QueryContext(ctx, q, a)
-	if f := c.d.cut.Load(); err == nil && f != nil && (*f)(q) {
-		return &v1454CutRows{Rows: rows}, nil
+	if err == nil {
+		c.d.inj.RLock()
+		f := c.d.cut.Load()
+		cut := f != nil && (*f)(q)
+		c.d.inj.RUnlock()
+		if cut {
+			return &v1454CutRows{Rows: rows}, nil
+		}
 	}
 	return rows, err
 }
