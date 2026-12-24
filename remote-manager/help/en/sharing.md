@@ -25,6 +25,8 @@ A personal installation keeps the main WRM interface on localhost. The share dia
 ## Live room
 Everybody who opens the same link joins its room: the bar at the top shows who is online. **💬 Chat** (with history and files), **🎙 Join voice** (push-to-talk, noise suppression), **📡 share a terminal** so others watch, and *request control* to let someone type. Moderators can mute, remove or ban. Someone a moderator muted stays muted, also after rejoining, until a moderator lets them speak again.
 
+The folders of a share start closed in **Shared with me** and keep the owner's icons and colours. 🔀 next to a connection means that it has tunnels you may use; a click lists the tunnels of that connection.
+
 A terminal opened through a share never runs auto-run snippets or the start directory, neither yours nor the member's own.
 
 Everything people do through a share is in the audit log of the owner and the administrators.
