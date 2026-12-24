@@ -2,6 +2,10 @@
 
 The [README](../README.md) shows the five latest versions. Earlier highlights are kept here, newest first; every change is in the [changelog](../CHANGELOG.md), and upgrade notes per version are in [UPGRADING.md](UPGRADING.md).
 
+## What's new in v14.59.0
+
+**WRM makes its own copies.** Before a new version changes anything, WRM copies its database and encryption key; the last three copies stay. *Admin panel → Backups → Save the recovery file…* downloads both in one file, locked with a password that is shown once, for a place outside the computer. On Windows, WRM that runs from a folder such as *Downloads* says where it will be installed and moves there after a confirmation: the program to `C:\Program Files\WRM`, the data to `C:\ProgramData\WRM`, which only Windows and administrators can open. If something fails, it goes on in the old place.
+
 ## What's new in v14.58.0
 
 **Fixes from the final independent audit.** The whole code was reviewed once more, by reviewers who had not written it: nothing critical, 3 high, 13 medium and 25 low findings, all handled. Many requests at the same moment can no longer stop WRM on SQLite, *Rotate key* of the SSH CA no longer locks out servers that know only the old key, and a restore cannot start with the wrong encryption key. Auditors can only read, and Business and Enterprise refuse sessions that cannot be recorded. Approvers of just-in-time access see and end the active access of others, and rules are made by choosing names instead of typing patterns. See [CHANGELOG.md](../CHANGELOG.md) for the list and [docs/UPGRADING.md](UPGRADING.md) for what changes.

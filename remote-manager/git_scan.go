@@ -108,10 +108,10 @@ func discoverOn(cl *ssh.Client, cat *gitCatalog, apps []gitCatalogApp) ([]gitFou
 		q := shellQuote(r)
 		fmt.Fprintf(&sb, "if [ -d %s ]; then\n", q)
 		if len(names) > 0 {
-			fmt.Fprintf(&sb, "find %s -maxdepth %d %s -o -type f %s -print 2>/dev/null | sed 's/^/F\t/'\n", q, gitDiscoverDepth+maxFp, findPrune(), findNames(keys(names)))
+			fmt.Fprintf(&sb, "find -H %s -maxdepth %d %s -o -type f %s -print 2>/dev/null | sed 's/^/F\t/'\n", q, gitDiscoverDepth+maxFp, findPrune(), findNames(keys(names)))
 		}
 		if len(hints) > 0 {
-			fmt.Fprintf(&sb, "find %s -maxdepth %d %s -o -type d %s -print 2>/dev/null | sed 's/^/D\t/'\n", q, gitDiscoverDepth, findPrune(), findNames(keys(hints)))
+			fmt.Fprintf(&sb, "find -H %s -maxdepth %d %s -o -type d %s -print 2>/dev/null | sed 's/^/D\t/'\n", q, gitDiscoverDepth, findPrune(), findNames(keys(hints)))
 		}
 		sb.WriteString("fi\n")
 	}
@@ -249,6 +249,7 @@ type gitScanResult struct {
 	Missing bool
 	Files   map[string]string // rel → hash ("-" = unreadable)
 	Sizes   map[string]int64  // rel → size in bytes
+	Links   map[string]bool   // symbolic links to files, to directories and to nothing
 	Version []string          // first lines of VERSION.md
 	Units   []gitUnit
 	Capped  bool
@@ -287,11 +288,14 @@ func scanOnMode(cl *ssh.Client, dirs []string, withUnits bool) (map[string]*gitS
 		re := shellQuote(regexp.QuoteMeta(d) + `([/"' :;=]|$)`)
 		fmt.Fprintf(&sb, "printf 'D\\t%%s\\n' %s\n", q)
 		fmt.Fprintf(&sb, "if [ ! -d %s ]; then echo X; else\n", q)
-		fmt.Fprintf(&sb, "find %s %s -o -type f -print 2>/dev/null | head -n %d | while IFS= read -r f; do\n", q, findPrune(), gitMaxInstallFiles+1)
-		fmt.Fprintf(&sb, "  rel=${f#%s/}\n", q)
+		// Listed from inside the directory, because find does not enter a start directory that
+		// is a symbolic link. A link to a file is listed like a file: the application reads it.
+		fmt.Fprintf(&sb, "(cd %s || exit 0; find . %s -o \\( -type f -o -type l \\) -print 2>/dev/null | while IFS= read -r f; do if [ -f \"$f\" ] || [ -L \"$f\" ]; then printf '%%s\\n' \"$f\"; fi; done | head -n %d | while IFS= read -r f; do\n", q, findPrune(), gitMaxInstallFiles+1)
+		sb.WriteString("  rel=${f#./}\n")
+		sb.WriteString(`  if [ -L "$f" ]; then printf 'L\t%s\n' "$rel"; [ -f "$f" ] || continue; fi` + "\n")
 		sb.WriteString(`  if [ -r "$f" ]; then h=$(tr -d '\r' < "$f" | $S | cut -c1-64); z=$(wc -c < "$f"); z=${z##* }; else h=-; z=0; fi` + "\n")
 		sb.WriteString(`  printf 'F\t%s\t%s\t%s\n' "$h" "$z" "$rel"` + "\n")
-		sb.WriteString("done\n")
+		sb.WriteString("done)\n")
 		fmt.Fprintf(&sb, "if [ -f %s/VERSION.md ]; then head -n 40 %s/VERSION.md | sed 's/^/V\\t/'; fi\n", q, q)
 		if withUnits {
 			fmt.Fprintf(&sb, "for u in %s; do [ -d \"$u\" ] && grep -lE -- %s \"$u\"/*.service 2>/dev/null; done | sort -u | while IFS= read -r f; do printf 'U\\tsystemd\\t%%s\\n' \"${f##*/}\"; done\n", strings.Join(sysd, " "), re)
@@ -311,20 +315,28 @@ END {emit()}' "$f"; done
 	}
 	res := map[string]*gitScanResult{}
 	var cur *gitScanResult
+	listed := 0 // entries of cur, of which the server lists one more than the limit
 	for _, line := range strings.Split(out, "\n") {
 		switch {
 		case strings.HasPrefix(line, "E\t"):
 			return nil, fmt.Errorf("%s", line[2:])
 		case strings.HasPrefix(line, "D\t"):
-			cur = &gitScanResult{Path: line[2:], Files: map[string]string{}, Sizes: map[string]int64{}}
-			res[cur.Path] = cur
+			cur = &gitScanResult{Path: line[2:], Files: map[string]string{}, Sizes: map[string]int64{}, Links: map[string]bool{}}
+			res[cur.Path], listed = cur, 0
 		case cur == nil:
 		case line == "X":
 			cur.Missing = true
+		case strings.HasPrefix(line, "L\t"):
+			cur.Links[line[2:]] = true
+			listed++
+			cur.Capped = cur.Capped || listed > gitMaxInstallFiles
 		case strings.HasPrefix(line, "F\t"):
 			parts := strings.SplitN(line[2:], "\t", 3)
 			if len(parts) == 3 {
-				if len(cur.Files) >= gitMaxInstallFiles {
+				if !cur.Links[parts[2]] {
+					listed++
+				}
+				if listed > gitMaxInstallFiles {
 					cur.Capped = true
 					continue
 				}
@@ -412,7 +424,7 @@ func parseVersionMD(lines []string) gitVersionInfo {
 
 type gitFileState struct {
 	Path       string `json:"path"`
-	State      string `json:"state"` // ok | old | modified | missing | extra | protected
+	State      string `json:"state"` // ok | old | modified | missing | linked | extra | protected
 	Behind     int    `json:"behind,omitempty"`
 	Tag        string `json:"tag,omitempty"`
 	Date       string `json:"date,omitempty"`
@@ -577,7 +589,7 @@ func detectInstallVersion(t gitTarget, server map[string]string, files []gitFile
 	}
 	// No single version matches (or the target has no version metadata yet): use the
 	// per-file comparison for a clear state and a best-effort older version.
-	var allOK, modified, missing bool = true, false, false
+	var allOK, modified, missing, hidden bool = true, false, false, false
 	tags := map[string]bool{}
 	tracked := 0
 	for _, f := range files {
@@ -598,6 +610,11 @@ func detectInstallVersion(t gitTarget, server map[string]string, files []gitFile
 			tracked++
 			allOK = false
 			missing = true
+		case "linked": // its content differs, or lies in a linked directory that is not read
+			tracked++
+			allOK = false
+			modified = modified || f.ServerHash != ""
+			hidden = hidden || f.ServerHash == ""
 		}
 	}
 	switch {
@@ -607,6 +624,8 @@ func detectInstallVersion(t gitTarget, server map[string]string, files []gitFile
 		return gitDetected{State: "modified"}
 	case missing:
 		return gitDetected{State: "missing"}
+	case hidden:
+		return gitDetected{State: "unknown"}
 	case allOK:
 		commit := t.CommitFull
 		if commit == "" {
@@ -644,10 +663,25 @@ func detectInstallVersion(t gitTarget, server map[string]string, files []gitFile
 	}
 }
 
-// compareInstall compares the files on a server with a target.
-func compareInstall(t gitTarget, server map[string]string, ignore []string) ([]gitFileState, map[string]int, string) {
+// behindLink tells whether a file is a symbolic link or lies in a linked directory.
+func behindLink(rel string, links map[string]bool) bool {
+	if len(links) == 0 {
+		return false
+	}
+	for p := rel; p != "." && p != "/" && p != ""; p = path.Dir(p) {
+		if links[p] {
+			return true
+		}
+	}
+	return false
+}
+
+// compareInstall compares the files on a server with a target. links are the symbolic links of
+// the installation: WRM does not write through them, so a file behind one gets its own state.
+func compareInstall(t gitTarget, server map[string]string, links map[string]bool, ignore []string) ([]gitFileState, map[string]int, string) {
 	words := backupWords()
 	counts := map[string]int{}
+	differs := false // a linked file has another content or is gone
 	var out []gitFileState
 	for rel, f := range t.Files {
 		fs := gitFileState{Path: rel, TargetHash: f.Hash, Diffable: f.Blob != ""}
@@ -667,6 +701,10 @@ func compareInstall(t gitTarget, server map[string]string, ignore []string) ([]g
 			fs.Note = "unreadable"
 		default:
 			fs.State, fs.Behind, fs.Tag, fs.Date = trackedState(f, h)
+		}
+		if fs.State != "ok" && fs.State != "protected" && behindLink(rel, links) {
+			fs.State = "linked"
+			differs = differs || ok || links[rel] // links[rel] without a hash: it leads to no file
 		}
 		counts[fs.State]++
 		out = append(out, fs)
@@ -688,7 +726,7 @@ func compareInstall(t gitTarget, server map[string]string, ignore []string) ([]g
 		counts[fs.State]++
 		out = append(out, fs)
 	}
-	order := map[string]int{"modified": 0, "missing": 1, "old": 2, "extra": 3, "protected": 4, "ok": 5}
+	order := map[string]int{"modified": 0, "missing": 1, "old": 2, "linked": 3, "extra": 4, "protected": 5, "ok": 6}
 	sort.Slice(out, func(i, j int) bool {
 		if order[out[i].State] != order[out[j].State] {
 			return order[out[i].State] < order[out[j].State]
@@ -701,6 +739,8 @@ func compareInstall(t gitTarget, server map[string]string, ignore []string) ([]g
 		state = "review"
 	case counts["old"] > 0 || counts["missing"] > 0:
 		state = "update"
+	case differs:
+		state = "review"
 	}
 	return out, counts, state
 }
@@ -729,6 +769,7 @@ type gitInstall struct {
 	Units         []gitUnit         `json:"units"`
 	Error         string            `json:"error,omitempty"`
 	Capped        bool              `json:"capped,omitempty"`
+	Links         []string          `json:"links,omitempty"` // symbolic links in the installation
 	CheckedAt     string            `json:"checked_at"`
 	DiscoveredAt  string            `json:"discovered_at"`
 	LastOKAt      string            `json:"last_ok_at,omitempty"`    // last check that did not fail
@@ -748,6 +789,7 @@ type gitInstallData struct {
 	Units         []gitUnit         `json:"units"`
 	Error         string            `json:"error,omitempty"`
 	Capped        bool              `json:"capped,omitempty"`
+	Links         []string          `json:"links,omitempty"` // symbolic links in the installation
 	Files         []gitFileState    `json:"files"`
 }
 
@@ -790,7 +832,7 @@ func loadGitInstalls(userID int, withFiles bool, where string, args ...interface
 			in.Units = []gitUnit{}
 		}
 		if withFiles {
-			in.Files = d.Files
+			in.Files, in.Links = d.Files, d.Links
 		}
 		out = append(out, in)
 	}
@@ -963,6 +1005,10 @@ func evalInstall(s *gitScanResult, t gitTarget, ok bool, ignore []string) (strin
 			d.Units = s.Units
 		}
 		d.Capped = s.Capped
+		for l := range s.Links {
+			d.Links = append(d.Links, l)
+		}
+		sort.Strings(d.Links)
 		if !ok || t.Error != "" || len(t.Files) == 0 {
 			d.Error = "no target for this service yet (refresh the targets)"
 			if ok && t.Error != "" {
@@ -974,7 +1020,7 @@ func evalInstall(s *gitScanResult, t gitTarget, ok bool, ignore []string) (strin
 			d.Detected = gitDetected{State: "unknown"}
 		} else {
 			d.Target = t.Version
-			d.Files, d.Counts, state = compareInstall(t, s.Files, ignore)
+			d.Files, d.Counts, state = compareInstall(t, s.Files, s.Links, ignore)
 			for i := range d.Files {
 				if d.Files[i].State == "extra" {
 					d.Files[i].Size = s.Sizes[d.Files[i].Path]

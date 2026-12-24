@@ -29,8 +29,7 @@ async function signedIn(browser, opts, lang) {
 }
 
 test('help panel: topics, search, articles, pick and AI setup', {skip: !url && 'WRM_URL not set'}, async () => {
-  const {chromium} = require('playwright');
-  const browser = await chromium.launch();
+  const browser = await require('./browser').launch();
   try {
     const {ctx, page, errors} = await signedIn(browser, {viewport: {width: 1440, height: 900}}, 'hr');
     await page.click('#btn-help');

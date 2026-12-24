@@ -15,8 +15,7 @@ const url = process.env.WRM_URL;
 const shots = process.env.WRM_SHOTS; // a directory: keeps a screenshot of each step
 
 test('audit reports', {skip: !url && 'WRM_URL not set', timeout: 60000}, async () => {
-  const {chromium} = require('playwright');
-  const browser = await chromium.launch();
+  const browser = await require('./browser').launch();
   const page = await (await browser.newContext({viewport: {width: 1440, height: 900}, acceptDownloads: true})).newPage();
   page.setDefaultTimeout(10000);
   const errors = [], user = process.env.WRM_USER || 'admin', name = 'zz' + Date.now().toString(36);

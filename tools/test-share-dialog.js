@@ -15,8 +15,7 @@ const url = process.env.WRM_URL;
 const shots = process.env.WRM_SHOTS; // a directory: keeps a screenshot of each step
 
 test('shared connection in the connection dialog', {skip: !url && 'WRM_URL not set', timeout: 90000}, async () => {
-  const {chromium} = require('playwright');
-  const browser = await chromium.launch();
+  const browser = await require('./browser').launch();
   const errors = [], made = {conns: [], folders: [], shares: [], users: [], creds: []};
   const open = async () => {
     const page = await (await browser.newContext({viewport: {width: 1440, height: 900}})).newPage();

@@ -16,8 +16,7 @@ const url = process.env.WRM_URL;
 const shots = process.env.WRM_SHOTS; // a directory: keeps a screenshot of each step
 
 test('passkeys', {skip: !url && 'WRM_URL not set', timeout: 90000}, async () => {
-  const {chromium} = require('playwright');
-  const browser = await chromium.launch();
+  const browser = await require('./browser').launch();
   const errors = [], pass = process.env.WRM_PASS || '', name = 'zz' + Date.now().toString(36), userPass = 'Passkey-Test-' + name;
   const open = async () => {
     const page = await (await browser.newContext({viewport: {width: 1440, height: 900}})).newPage();

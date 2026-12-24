@@ -30,8 +30,7 @@ async function setSize(page, size) {
 }
 
 test('terminal selection and window drag follow the pointer at every interface size', {skip: !url && 'WRM_URL not set'}, async () => {
-  const {chromium} = require('playwright');
-  const browser = await chromium.launch();
+  const browser = await require('./browser').launch();
   const page = await browser.newPage({viewport: {width: 1366, height: 800}});
   const errors = [];
   page.on('pageerror', e => errors.push(e.message));

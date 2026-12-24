@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"sync/atomic"
 	"unicode"
 )
 
@@ -303,6 +304,29 @@ func aiReadRules() []pathRule {
 	return rules
 }
 
+var aiFoldedRules atomic.Pointer[struct {
+	setting string
+	rules   []pathRule
+}]
+
+// aiReadRulesFolded returns the rules in lower case. They are kept until the setting changes,
+// because one long command line looks at them thousands of times. Callers must not change them.
+func aiReadRulesFolded() []pathRule {
+	setting := getSetting("ai_read_deny_paths")
+	if c := aiFoldedRules.Load(); c != nil && c.setting == setting {
+		return c.rules
+	}
+	rules := aiReadRules()
+	for i := range rules {
+		rules[i].Pattern = strings.ToLower(rules[i].Pattern)
+	}
+	aiFoldedRules.Store(&struct {
+		setting string
+		rules   []pathRule
+	}{setting, rules})
+	return rules
+}
+
 // aiProcRoots returns other names of a path below /proc: /proc/self/root/etc/shadow is
 // /etc/shadow, and /proc/self/r*/etc/shadow may be.
 func aiProcRoots(p string) []string {
@@ -370,10 +394,7 @@ func aiReadDenied(p string) string {
 	if strings.HasSuffix(p, ".pub") && !hasGlob(p) && !strings.HasPrefix(p, "/dev/") {
 		return ""
 	}
-	rules := aiReadRules()
-	for i := range rules {
-		rules[i].Pattern = strings.ToLower(rules[i].Pattern)
-	}
+	rules := aiReadRulesFolded()
 	for _, clean := range aiPathForms(aiFoldPath(p)) {
 		if why := aiReadDeniedForm(rules, clean); why != "" {
 			return why
@@ -515,6 +536,9 @@ func innerCommand(words []string) ([]string, string) {
 			if !nonInteractive {
 				return nil, "use sudo -n (sudo must not wait for a password)"
 			}
+			if i >= len(args) {
+				return nil, "sudo without a command"
+			}
 			words = args[i:]
 		case "timeout":
 			i := 0
@@ -535,6 +559,9 @@ func innerCommand(words []string) ([]string, string) {
 					i++
 				}
 				i++
+			}
+			if i >= len(args) {
+				return nil, name + " without a command"
 			}
 			words = args[i:]
 		case "xargs":
@@ -808,7 +835,25 @@ func aiWritePathOperands(name string, args []string) []string {
 		return ""
 	}
 	switch name {
-	case "cp", "mv", "install":
+	case "rm", "rmdir", "unlink", "shred":
+		return positionals(args, "-n", "--iterations", "-s", "--size")
+	case "chmod", "chown", "chgrp":
+		p := positionals(args, "--reference", "--from")
+		for _, a := range args {
+			if name == "chmod" && reModeOption.MatchString(a) || strings.HasPrefix(a, "--reference") {
+				return p // chmod -x file, chown --reference=a file: no mode or owner among the words
+			}
+		}
+		if len(p) > 1 {
+			return p[1:]
+		}
+	case "mv": // its sources go away
+		p := positionals(args, "-t", "--target-directory", "-S", "--suffix")
+		if dir := targetDir(); dir != "" {
+			p = append(p, dir)
+		}
+		return p
+	case "cp", "install":
 		if dir := targetDir(); dir != "" {
 			return []string{dir}
 		}
@@ -878,6 +923,9 @@ func aiWritePathOperands(name string, args []string) []string {
 	}
 	return nil
 }
+
+// reModeOption matches a mode that takes permissions away (chmod -x file).
+var reModeOption = regexp.MustCompile(`^-[rwxXst]+$`)
 
 // classifyReadOnly classifies a whole command line.
 func classifyReadOnly(cmd string) roVerdict {

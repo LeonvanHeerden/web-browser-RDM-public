@@ -82,7 +82,7 @@ func (s *deploySession) run(script, stdin string, timeout time.Duration) (string
 // planFile is one file of a plan: its state against the target and the default choice.
 type planFile struct {
 	Path     string `json:"path"`
-	State    string `json:"state"` // ok | old | changed | missing | modified | protected
+	State    string `json:"state"` // ok | old | changed | missing | modified | linked | protected
 	Behind   int    `json:"behind,omitempty"`
 	Tag      string `json:"tag,omitempty"`
 	Date     string `json:"date,omitempty"`
@@ -93,11 +93,11 @@ type planFile struct {
 // planFiles classifies the files of an installation for an update (newT = the target it
 // follows) or an upgrade (newT = another ref; cur = the target it follows now, to tell
 // local changes from files of the old branch). Default selection: old + missing.
-func planFiles(kind string, newT gitTarget, server map[string]string, cur *gitTarget, ignore []string) []planFile {
-	fs, _, _ := compareInstall(newT, server, ignore)
+func planFiles(kind string, newT gitTarget, server map[string]string, links map[string]bool, cur *gitTarget, ignore []string) []planFile {
+	fs, _, _ := compareInstall(newT, server, links, ignore)
 	curState := map[string]string{}
 	if kind == "upgrade" && cur != nil && len(cur.Files) > 0 {
-		cs, _, _ := compareInstall(*cur, server, ignore)
+		cs, _, _ := compareInstall(*cur, server, links, ignore)
 		for _, f := range cs {
 			curState[f.Path] = f.State
 		}
@@ -154,6 +154,8 @@ func selectRunFiles(plan []planFile, it *gitRunItem) ([]planFile, error) {
 			continue
 		case p.State == "protected":
 			return nil, fmt.Errorf("%s is protected (per-host) and is never overwritten", rel)
+		case p.State == "linked":
+			return nil, fmt.Errorf("%s is a symbolic link on the server or lies in a linked directory: WRM does not replace it. Change the file it leads to, or register the real directory as its own installation", rel)
 		case p.Local && !okMod[rel]:
 			return nil, fmt.Errorf("%s was changed on the server since the check: check again and tick it explicitly", rel)
 		}
@@ -236,7 +238,7 @@ func (s *deploySession) prepare(existing []string, wantImports bool) error {
 	fmt.Fprintf(&sb, "[ -d %s ] || { echo 'E\tthe directory does not exist'; exit 0; }\n", q)
 	sb.WriteString(`echo "H	$(hostname 2>/dev/null || uname -n)"` + "\n")
 	sb.WriteString(`echo "U	$(id -un 2>/dev/null || whoami)"` + "\n")
-	fmt.Fprintf(&sb, "echo \"O\t$(ls -ldn %s | awk '{print $3\":\"$4}')\"\n", q)
+	fmt.Fprintf(&sb, "echo \"O\t$(ls -ldn %s/. | awk '{print $3\":\"$4}')\"\n", q)
 	sb.WriteString("for x in python3 node bash; do command -v $x >/dev/null 2>&1 && echo \"T\t$x\"; done\n")
 	fmt.Fprintf(&sb, "cd %s || exit 3\n", q)
 	sb.WriteString("while IFS= read -r f; do [ -f \"$f\" ] || continue; n=$(tr -cd '\\r' < \"$f\" | wc -c); if [ \"$n\" -gt 0 ]; then echo \"C\t1\t$f\"; else echo \"C\t0\t$f\"; fi; done\n")
@@ -285,6 +287,110 @@ func (s *deploySession) prepare(existing []string, wantImports bool) error {
 		s.host = s.in.ConnName
 	}
 	return nil
+}
+
+// checkPaths stops a run before the first change when a file it would write is not what the
+// scan saw. A rename over a symbolic link would replace the link and leave its target, and a
+// file that is there although the scan did not list it has no backup, so a rollback would
+// delete it. known are the files that the scan found, unknown the ones it did not.
+func (s *deploySession) checkPaths(known, unknown []string) error {
+	script := `cd ` + shellQuote(s.in.Path) + ` || exit 3
+while IFS= read -r l; do
+  f=${l#?}
+  if [ -L "$f" ]; then printf 'L\t%s\n' "$f"
+  elif [ -e "$f" ]; then case $l in -*) printf 'N\t%s\n' "$f";; esac; fi
+done
+echo WRM_DONE
+`
+	var in strings.Builder
+	for _, rel := range known {
+		in.WriteString("+" + rel + "\n")
+	}
+	for _, rel := range unknown {
+		in.WriteString("-" + rel + "\n")
+	}
+	out, err := s.run(script, in.String(), gitStepTimeout)
+	if err != nil {
+		return err
+	}
+	if !strings.Contains(out, "WRM_DONE") {
+		return fmt.Errorf("the server did not answer completely")
+	}
+	var links, unseen []string
+	for _, line := range strings.Split(out, "\n") {
+		switch {
+		case strings.HasPrefix(line, "L\t"):
+			links = append(links, line[2:])
+		case strings.HasPrefix(line, "N\t"):
+			unseen = append(unseen, line[2:])
+		}
+	}
+	if len(links) > 0 {
+		return fmt.Errorf("symbolic links are not replaced, nothing was changed: %s. Check the installation again (they are then left out), or change the files they lead to", listShort(links, 10))
+	}
+	if len(unseen) > 0 {
+		return fmt.Errorf("files that the check did not see are on the server (for example behind a linked directory), nothing was changed: %s. Check the installation again, or register the real directory as its own installation", listShort(unseen, 10))
+	}
+	return nil
+}
+
+// checkOps runs checkPaths for the files of a run and for VERSION.md. Files in directories
+// that a scan never enters (node_modules, venv …) are not a surprise: they are backed up.
+func (s *deploySession) checkOps(ops []*deployOp, version bool) error {
+	var known, unknown, skipped []string
+	for _, op := range ops {
+		switch {
+		case op.Existed:
+			known = append(known, op.Rel)
+		case inPrunedDir(op.Rel):
+			skipped = append(skipped, op.Rel)
+		default:
+			unknown = append(unknown, op.Rel)
+		}
+	}
+	if version {
+		known = append(known, "VERSION.md")
+	} else {
+		unknown = append(unknown, "VERSION.md")
+	}
+	if err := s.checkPaths(append(known, skipped...), unknown); err != nil || len(skipped) == 0 {
+		return err
+	}
+	out, err := s.run("cd "+shellQuote(s.in.Path)+" || exit 3\nwhile IFS= read -r f; do [ -f \"$f\" ] && printf 'F\\t%s\\n' \"$f\"; done\necho WRM_DONE\n", strings.Join(skipped, "\n")+"\n", gitStepTimeout)
+	if err != nil {
+		return err
+	}
+	if !strings.Contains(out, "WRM_DONE") {
+		return fmt.Errorf("the server did not answer completely")
+	}
+	there := map[string]bool{}
+	for _, line := range strings.Split(out, "\n") {
+		if strings.HasPrefix(line, "F\t") {
+			there[line[2:]] = true
+		}
+	}
+	for _, op := range ops {
+		op.Existed = op.Existed || there[op.Rel]
+	}
+	return nil
+}
+
+// inPrunedDir tells whether a scan skips the file because of a directory name in its path.
+func inPrunedDir(rel string) bool {
+	for _, part := range strings.Split(rel, "/") {
+		if oneOf(part, gitPruneNames...) {
+			return true
+		}
+	}
+	return false
+}
+
+// listShort joins at most n names and says how many more there are.
+func listShort(names []string, n int) string {
+	if len(names) > n {
+		return strings.Join(names[:n], ", ") + fmt.Sprintf(" (+%d)", len(names)-n)
+	}
+	return strings.Join(names, ", ")
 }
 
 // makeBackup copies the files that exist (and VERSION.md) to a new backup directory
@@ -421,7 +527,9 @@ func (s *deploySession) restore(ops []*deployOp, drop bool) error {
 		if op.tmp != "" {
 			fmt.Fprintf(&sb, "rm -f %s\n", shellQuote(op.tmp))
 		}
-		if op.Existed {
+		if op.Existed && s.backup == "" {
+			fmt.Fprintf(&sb, "{ %s; bad=1; }\n", shOut("F", op.Rel)) // never copied, so not ours to touch
+		} else if op.Existed {
 			t := path.Dir(f) + "/." + path.Base(f) + ".wrm-back"
 			fmt.Fprintf(&sb, "{ mkdir -p %s && cp -p \"$B\"/%s %s && mv -f %s %s; } || { %s; bad=1; }\n", shellQuote(path.Dir(f)), shellQuote(op.Rel), shellQuote(t), shellQuote(t), shellQuote(f), shOut("F", op.Rel))
 		} else {

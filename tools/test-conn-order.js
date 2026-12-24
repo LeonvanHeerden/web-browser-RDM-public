@@ -14,8 +14,7 @@ const {test} = require('node:test');
 const url = process.env.WRM_URL;
 
 test('connections can be dragged into the user order', {skip: !url && 'WRM_URL not set'}, async () => {
-  const {chromium} = require('playwright');
-  const browser = await chromium.launch();
+  const browser = await require('./browser').launch();
   try {
     for (const [width, height] of [[1280, 800], [390, 844]]) {
       const page = await (await browser.newContext({viewport: {width, height}})).newPage();
@@ -50,7 +49,7 @@ test('connections can be dragged into the user order', {skip: !url && 'WRM_URL n
         await page.reload();
         await page.waitForFunction(() => document.querySelectorAll('.conn-item').length >= 3);
         assert.deepEqual(await order(), ['demo-order-c', 'demo-order-a', 'demo-order-b'], 'order kept after reload');
-        await page.screenshot({path: process.env.SHOT_DIR ? process.env.SHOT_DIR + '/conn-order.png' : '/dev/null'});
+        if (process.env.SHOT_DIR) await page.screenshot({path: process.env.SHOT_DIR + '/conn-order.png'});
         // context menu: move c down → a, c, b (Croatian label)
         await page.locator('.conn-item', {hasText: 'demo-order-c'}).first().click({button: 'right'});
         await page.locator('.ctx-item', {hasText: 'Pomakni vezu dolje'}).click();
