@@ -13,11 +13,15 @@
 
 Manage **SSH terminals, SFTP / FTP / FTPS files and RDP / VNC desktops**, Git service comparison and deployment, jump hosts, proxies, tunnels, BMC and serial consoles, keys and credentials, inventory imports, server-to-server transfers, notifications and collaboration with voice. AI tools can inspect logs and services, diagnose problems, run permitted commands and propose file changes with read-only, approval or limited automatic modes. WRM also provides sharing roles, 2FA, audit logs and session recordings. Run WRM as one self-hosted binary, a Docker container or a Linux AppImage.
 
-**Current version: v14.59.1** · [Download](https://github.com/vedranius/web-browser-RDM-public/releases/latest) · [Release notes](RELEASE_NOTES.md) · [Changelog](CHANGELOG.md) · [Wiki](https://github.com/vedranius/web-browser-RDM-public/wiki) · [Security](SECURITY.md) · [Architecture](ARCHITECTURE.md) · [For organisations](docs/WRM-FOR-ORGANISATIONS.md)
+**Current version: v14.60.1** · [Download](https://github.com/vedranius/web-browser-RDM-public/releases/latest) · [Release notes](RELEASE_NOTES.md) · [Changelog](CHANGELOG.md) · [Wiki](https://github.com/vedranius/web-browser-RDM-public/wiki) · [Security](SECURITY.md) · [Architecture](ARCHITECTURE.md) · [For organisations](docs/WRM-FOR-ORGANISATIONS.md)
 
-## What's new in v14.59.1
+## What's new in v14.60.1
 
 **Fixes from a new review of the whole code.** Git updates read installations that are symbolic links and never replace a linked file. A rotated password is stored in the vault before the first server gets it, so a crash or a broken connection cannot lose it. In automatic mode with `*`, the AI's destructive-command guard also looks behind `if`, `then` and `do`, into quoted scripts, and follows `cd`: `cd /etc && rm -rf nginx` is refused, and deletes that depend on the current directory ask. The command palette lists its entries again, and every release is now tested in a real browser against a running WRM. Read [Upgrading](docs/UPGRADING.md) for what asks or is refused now.
+
+## What's new in v14.60.0
+
+**Monitoring for many servers.** *📊 Monitoring* filters by folder (with its subfolders) and by *Monitored only*, and its server list is grouped by folder. The new **Map** tab draws the folders with their connections and shows which ones are reached through a jump host or a proxy. **Show as panel** keeps the monitored servers visible next to your terminals. The connection dialog has a **Monitoring** section: on or off, and how often, from 30 seconds to once a day. Lists of connections and folders are sorted by the text you see, and the folders of a share start closed, with the owner's icons and colours.
 
 ## What's new in v14.59.0
 
@@ -30,10 +34,6 @@ Manage **SSH terminals, SFTP / FTP / FTPS files and RDP / VNC desktops**, Git se
 ## What's new in v14.57.0
 
 **Several WRM servers (access platform plan A5b, optional).** Two or more WRM nodes share one PostgreSQL database behind a load balancer. When a node stops or fails, its users stay signed in and go on at another one. *Admin panel → Nodes* shows which nodes run and what runs on each, and the overview lists and ends the sessions of all of them. Lockdown, sign-outs, withdrawn rights and failed sign-ins hold on every node, and a node that loses the database ends its sessions instead of going on without checks. One server on SQLite stays the default. Read [docs/NODES.md](docs/NODES.md) first.
-
-## What's new in v14.56.0
-
-**Optional PostgreSQL (access platform plan A5a).** With `DB_URL` WRM keeps its data in a PostgreSQL database (14 or newer) instead of the SQLite file, for example a managed one with point-in-time recovery. `wrm -migrate-to-postgres` moves an existing installation in one transaction and compares every table and the audit log; `wrm -export-db` goes back. WRM connects only over TLS with a checked certificate, and the Security page checks the connection and the rights of the database account. Protected backups work the same way. SQLite stays the default, and WRM still runs on one server at a time. Read [docs/POSTGRESQL.md](docs/POSTGRESQL.md) first.
 
 ## 📜 License: free for personal use and as a work tool in companies
 
@@ -873,7 +873,12 @@ WRM checks every saved connection in the background and shows the result in the 
 
 *📊 Monitoring → Servers* shows one card per SSH server.
 
-- **Without an agent** (default): tick servers or *Select shown* and click **Start monitoring**. Every minute (30 s to 1 h) WRM runs read-only commands over the connection's SSH account (`/proc`, `df`, `systemctl`, `ps`, `timedatectl`): CPU, memory, swap, load per core, I/O wait, disks and inodes, network rates, processes, TCP connections, failed units, pending reboot, clock sync and the busiest processes. A Zabbix agent (through SSH, the network route or a Zabbix server API) remains a choice per server.
+- **Many servers:** the **Folder** filter keeps one folder and everything below it, **Monitored only** hides the rest (remembered in this browser), and the server list is grouped by folder. *✏️ Edit connection* on a card opens the connection dialog.
+- **Map** tab: folders, their subfolders and connections as a tree. A connection behind a jump host or a proxy is drawn to the right of it, also when it lies in another folder. The map shows the connection settings and changes nothing; for live checks of a whole service use [Chains](#chains-live-service-chain-monitoring).
+- **Panel:** *▣ Show as panel* (or *▤ Workboard* / *▦ Panels* → *Monitoring*) lists the monitored servers with state, CPU, memory and the fullest disk next to your terminals, read again every 30 seconds. A click opens the card. Hidden until you show it.
+- **Per connection:** the connection dialog has a closed **📊 Monitoring** section with on/off and the interval; *Limits, checks and log alerts…* opens the full settings. A new connection is not monitored until you turn it on.
+
+- **Without an agent** (default): tick servers or *Select shown* and click **Start monitoring**. Every minute (30 s to 24 h) WRM runs read-only commands over the connection's SSH account (`/proc`, `df`, `systemctl`, `ps`, `timedatectl`): CPU, memory, swap, load per core, I/O wait, disks and inodes, network rates, processes, TCP connections, failed units, pending reboot, clock sync and the busiest processes. A Zabbix agent (through SSH, the network route or a Zabbix server API) remains a choice per server.
 - **State and reasons:** *Healthy*, *Warning*, *Failed*, *Unverified* or *Not monitored*, with the reasons on the card (*Disk /var 91 % full (limit 85 %)*, *Check failed: nginx*, *Log alert: …*); counters on top filter the cards. A state change is an event and a notification (*Settings → Notifications*).
 - **Settings** per server (owner only): **alert limits** for warning and problem (CPU, memory, swap, disk, inodes, load per core; polls in a row for CPU and load; certificate days; pending reboot; a limit above 100 % turns the rule off), **checks** that run on the server itself (systemd service, Docker container, HTTP address with expected status, TCP port, process, TLS certificate; *Suggest from server*) and **log alerts** (file or `journal:unit`, text or regex, minimum lines, hold time; only lines added since the previous poll count).
 - **📈 History:** 1 h to 90 days per metric (average with the min-max band, hourly roll-ups kept 90 days), availability and the server's latest events. **Events** tab: every state change and log alert, newest first.
@@ -1031,7 +1036,7 @@ The Medium view has a **WRM engine** panel. It compares a branch or tag with eve
 **Every file of an installation.** The details of an installation (click it in the overview, or *Details*) read the server folder once and list **every file** — not only the ones the catalog tracks — together with every file of the repository at the target ref below the service's subdirectory:
 
 - **Columns:** path, size, modification time, state and **why**: *tracked*, *excluded by the catalog* (with the pattern, e.g. `setup.py` or `tests`), *not in the include list*, *protected* (with the pattern), *not in Git* (only on the server), *written by the deploy tool* (`VERSION.md`, `updates.jsonl`), *compiled file*, *in Git, not tracked*.
-- **States:** tracked files as in checks (*ok*, *old*, *modified*, *missing*); files the catalog does not track are *outside the check* and are not compared (since v13.14.0); *extra* (only on the server), *missing* (only in Git), *symlink* (the target is shown, a symlink inside the installation is **never followed**, and one that points out of it is marked; an installation folder that is a symlink itself is read, v14.59.1), *behind a link* (a tracked file that is a symlink or lies in a linked folder: compared, but never replaced), *unreadable* (permission denied, also for directories).
+- **States:** tracked files as in checks (*ok*, *old*, *modified*, *missing*); files the catalog does not track are *outside the check* and are not compared (since v13.14.0); *extra* (only on the server), *missing* (only in Git), *symlink* (the target is shown, a symlink inside the installation is **never followed**, and one that points out of it is marked; an installation folder that is a symlink itself is read, v14.60.1), *behind a link* (a tracked file that is a symlink or lies in a linked folder: compared, but never replaced), *unreadable* (permission denied, also for directories).
 - The catalog's `ignore_dirs`, backup-looking paths and `.git`, `.deploy-bak`, `node_modules`, `__pycache__`, virtual environments are left out; at most 10 000 entries are listed (a notice says when the folder has more).
 - **Filters:** *In the check* (the default), *Differing*, *Outside the check*, *All*, a **folder** filter (a tree of the folders with counts; a folder includes everything below it) and a search. The *Why* column says whether a file is in Git, on the server or both.
 - **Log files** (`*.log`, `*.log.*`, files below a `log` or `logs` folder, except source and configuration files) are never compared, never offered for a diff and never deployed, unless the catalog's include list names them.
@@ -2714,6 +2719,7 @@ All endpoints require a WRM session and effective owner/policy access. Mutating 
 | `POST /api/monitoring/logs/grep?id=…` | `{files, q, regex, case, word, context, max, from, to, timezone}`: grep discovered files on the server; hits with path, line, text and parsed time. |
 | `GET /api/monitoring/logs/lines?id=…&path=…&mode=tail\|around\|since` | Lines of one discovered file: `n`, or `line`/`before`/`after`, or `bytes` (files) / `cursor` (journal) for following. |
 | `POST /api/monitoring/logs/patterns?id=…` | `{files, lines, level, timezone}`: group the last lines of discovered logs into templates with count, level, first/last time, timeline, `new` and `rising`. |
+| `GET /api/monitoring?enabled=1` | The same list with only the servers that are monitored (used by the panel). |
 | `GET /api/monitoring?spark=1` | Monitored SSH servers with config, latest sample (state, reasons, checks, log alerts, busiest processes), the last 30 CPU/memory values and the day's availability. |
 | `GET /api/monitoring/history?id=…&range=1h\|6h\|24h\|7d\|30d\|90d` | Series per metric `[time, avg, min, max]`, samples, availability and healthy share. |
 | `GET /api/monitoring/events?limit=&conn_id=` | State changes and log alerts of your servers, newest first. |

@@ -515,7 +515,7 @@ Object.assign(LANGS.hr, {"lv_pat_tab": "Uzorci", "lv_pat_shown": "Prikazani file
       : [t('mon_log_count') + ': ' + S.files.length, meta.method ? t('lv_method_used') + ': ' + meta.method.toUpperCase() : '', meta.ms != null ? t('lv_took') + ' ' + (meta.ms / 1000).toFixed(1) + ' s' : '', meta.at && !String(meta.at).startsWith('0001') ? fmt(meta.at) : ''].filter(Boolean).join(' · ');
     S.host.innerHTML = `<div id="lv" class="${lsGet('wrm_lv_wrap', '') ? 'wrap' : ''}">
 <div class="lv-bar">
- <select id="lv-server" aria-label="${esc(t('git_server'))}" onchange="wrmLogViewer.setServer(this.value)">${opt('', '— ' + t('git_server') + ' —', '')}${servers.map(x => opt(x.connection.id, (x.sample?.hostname || x.connection.host) + ' · ' + x.connection.name, ctx.server)).join('')}</select>
+ <select id="lv-server" aria-label="${esc(t('git_server'))}" onchange="wrmLogViewer.setServer(this.value)">${opt('', '— ' + t('git_server') + ' —', '')}${connGroupOptions(servers.map(x => ({...x.connection, shownHost: x.sample?.hostname || x.connection.host})), c => c.name + ' · ' + c.shownHost, ctx.server)}</select>
  <button onclick="wrmLogViewer.discover()" ${!S.conn || S.discovering ? 'disabled' : ''}>↻ ${esc(t('mon_discover'))}</button>
  <button class="btn-sec" onclick="wrmLogViewer.openSettings()" ${!S.conn ? 'disabled' : ''}>⚙ ${esc(t('lv_settings'))}</button>
  <button class="btn-sec" onclick="wrmLogViewer.askAI()" ${!S.conn ? 'disabled' : ''}>🤖 ${esc(t('lv_ask_ai_logs'))}</button>

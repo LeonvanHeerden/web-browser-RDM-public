@@ -2,7 +2,7 @@
 
 In general: replace the executable, AppImage or container image and keep the database and the encryption key. Database changes are additive, so the previous version still starts on the database after an upgrade. The notes below list what changes per version, newest first; see also the [changelog](../CHANGELOG.md).
 
-## Upgrading from v14.59.0
+## Upgrading from v14.60.0
 
 - **Database:** no schema change, no new settings. The previous version still starts on the database.
 - **Assistants in automatic mode** (AI panel and MCP) ask in a few more cases, also with an allow list of `*`: a recursive delete that depends on the current directory (`cd /srv/app && rm -rf dist`), stopping the network, `rsync --delete` below a system folder. Commands that would delete or overwrite system folders after a `cd` are refused. With a full path (`rm -rf /srv/app/dist`) such a delete is refused, as before.
@@ -10,6 +10,12 @@ In general: replace the executable, AppImage or container image and keep the dat
 - **No longer refused:** `mv` into `/opt`, `/srv`, `/usr/local`, `/home`, `/mnt` and `/media`, and `find … -delete` in `/var/tmp`.
 - **Git workspace:** installation folders that are symbolic links are now compared and updated like others. Linked files, and files in linked folders inside an installation, show *behind a link* and are left out of updates. Change the file the link leads to, or register the real folder as an installation of its own.
 - **Interrupted password rotation:** a credential shows the pending password when WRM stopped or lost a server in the middle. Open *Reveal*, check which password works on the named server, and save it with *Edit*.
+
+## Upgrading from v14.59.0
+
+- **Database:** no schema change, no new settings. The previous version still starts on the database. It keeps polling a server with an interval over one hour, but refuses to save its monitoring settings until the interval is one hour or less.
+- **Shares:** the folders of a share start closed. The list of a share has the new fields `label` and `tunnels`; `tunnels` is only sent to members who may use tunnels.
+- **Panels:** the new Monitoring panel is hidden until you show it, also in saved layouts.
 
 ## Upgrading from v14.58.0
 

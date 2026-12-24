@@ -17,6 +17,7 @@ Object.assign(LANGS.en, {
   st_tun_start: 'Start',
   st_tun_hint: 'Tunnels stay in the owner’s account. Listening on other addresses than 127.0.0.1 and remote forwarding follow the tunnel policies of both the owner and you.',
   st_tun_none: 'No tunnels yet.',
+  st_tun_all: 'All tunnels of the share',
   share_team_hint: 'Applies to signed-in people with the operator role or higher, never to guests. New connections and folders stay in your account. Members never see or choose your saved secrets; when a member changes a host, its saved password is removed.',
   st_edit: 'Edit connection…',
   st_new_conn: 'New connection here…',
@@ -52,6 +53,7 @@ Object.assign(LANGS.hr, {
   st_tun_start: 'Pokretanje',
   st_tun_hint: 'Tuneli ostaju na računu vlasnika. Slušanje na adresama osim 127.0.0.1 i udaljeno prosljeđivanje slijede pravila tunela i vlasnika i vas.',
   st_tun_none: 'Još nema tunela.',
+  st_tun_all: 'Svi tuneli dijeljenja',
   share_team_hint: 'Vrijedi za prijavljene osobe s ulogom operatera ili višom, nikad za goste. Nove veze i mape ostaju na vašem računu. Članovi nikad ne vide niti biraju vaše spremljene tajne; kad član promijeni host, spremljena lozinka se briše.',
   st_edit: 'Uredi vezu…',
   st_new_conn: 'Nova veza ovdje…',
@@ -77,7 +79,7 @@ Object.assign(LANGS.hr, {
 const ST_PROTOCOLS = ['SSH', 'SFTP', 'FTP', 'FTPS', 'RDP', 'VNC', 'TELNET', 'HTTP', 'HTTPS'];
 
 function stGroup(token) {
-  if (typeof isCollabMode !== 'undefined' && isCollabMode && token === collab.token) return {folders: collabFolders || [], share: collab.share || {}};
+  if (typeof isCollabMode !== 'undefined' && isCollabMode && token === collab.token) return {folders: collabFolders || [], connections: collabConns || [], share: collab.share || {}};
   return (sharedGroups || []).find(g => g.share && g.share.token === token) || {folders: [], share: {}};
 }
 
@@ -118,7 +120,7 @@ function shareTeamCtxItems(conn, token, perms) {
   let h = '';
   if (perms.manage_connections) h += `<div class="ctx-item" onclick="shareTeamEditConn(${tok}, ${Number(conn.id)})">✏️ ${esc(t('st_edit'))}</div>`;
   const ssh = conn.protocol === 'SSH' || conn.protocol === 'SFTP';
-  if (perms.manage_tunnels && ssh) h += `<div class="ctx-item" onclick="shareTeamTunnels(${tok})">⇄ ${esc(t('st_tunnels'))}</div>`;
+  if (perms.manage_tunnels && ssh) h += `<div class="ctx-item" onclick="shareTeamTunnels(${tok}, ${Number(conn.id)})">⇄ ${esc(t('st_tunnels'))}</div>`;
   if (perms.edit_tunnels && ssh) h += `<div class="ctx-item" onclick="shareTeamEditTunnels(${tok}, ${Number(conn.id)}, ${esc(JSON.stringify(conn.name || ''))})">🛠 ${esc(t('st_edit_tunnels'))}</div>`;
   return h ? '<div class="ctx-hr"></div>' + h : '';
 }
@@ -196,28 +198,34 @@ async function shareTeamRenameFolder(token, id) {
   try { await stFetch(token, '/folders/' + id, 'PUT', {name}); stReload(); } catch (e) { showToast(e.message, 'error'); }
 }
 
-async function shareTeamTunnels(token) {
+// connId limits the list to one connection; without it every tunnel of the share is listed.
+async function shareTeamTunnels(token, connId) {
   let data;
   try { data = await stFetch(token, '/tunnels'); } catch (e) { showToast(e.message, 'error'); return; }
   const tok = esc(JSON.stringify(token));
-  const rows = (data.tunnels || []).map(x => {
+  const only = Number(connId) || 0;
+  const list = (data.tunnels || []).filter(x => !only || x.conn_id === only);
+  const connName = only ? ((stGroup(token).connections || []).find(c => c.id === only) || {}).name || (list[0] || {}).connection || '' : '';
+  const rows = list.map(x => {
     const on = x.state && !['stopped', 'waiting'].includes(x.state);
     const bind = x.kind === 'remote' ? '' : esc((x.bind_host || '127.0.0.1') + ':' + (x.bind_port || ''));
-    return `<tr><td>${esc(x.name || x.key)}<div class="sub">${esc(x.conn_name || '')}</div></td>
+    return `<tr><td>${esc(x.name || x.key)}<div class="sub">${esc(only ? '' : x.connection || '')}</div></td>
       <td>${bind} → ${esc((x.target_host || '') + ':' + (x.target_port || ''))}</td>
       <td>${esc(on ? t('st_running') : t('st_stopped'))}</td>
-      <td>${data.allowed ? `<button class="btn-sec" onclick="shareTeamTunnelAction(${tok}, ${esc(JSON.stringify(x.key))}, ${jsq(on ? 'stop' : 'start')})">${esc(on ? t('st_stop') : t('st_start'))}</button>` : ''}</td></tr>`;
+      <td>${data.allowed ? `<button class="btn-sec" onclick="shareTeamTunnelAction(${tok}, ${esc(JSON.stringify(x.key))}, ${jsq(on ? 'stop' : 'start')}, ${only})">${esc(on ? t('st_stop') : t('st_start'))}</button>` : ''}</td></tr>`;
   }).join('');
-  const m = stModal('st-tun-modal', `<h3>${esc(t('st_tunnels_of'))} · ${esc((stGroup(token).share || {}).name || '')}</h3>
+  const m = stModal('st-tun-modal', `<h3>${esc(t(only ? 'st_edit_tunnels_of' : 'st_tunnels_of'))} · ${esc(only ? connName : (stGroup(token).share || {}).name || '')}</h3>
     ${data.allowed ? '' : `<p style="color:var(--yellow);">${esc(t('st_tunnels_denied'))}</p>`}
-    ${rows ? `<div style="overflow:auto;"><table class="data-table" style="width:100%;">${rows}</table></div>` : `<p>${esc(t('st_no_tunnels'))}</p>`}
-    <div class="modal-footer"><button class="btn-sec" id="st-tun-close">${esc(t('close'))}</button></div>`);
+    ${rows ? `<div style="overflow:auto;"><table class="data-table" style="width:100%;">${rows}</table></div>` : `<p>${esc(t(only ? 'st_tun_none' : 'st_no_tunnels'))}</p>`}
+    <div class="modal-footer">${only && data.tunnels.length > list.length ? `<button class="btn-sec" id="st-tun-all">${esc(t('st_tun_all'))}</button>` : ''}<button class="btn-sec" id="st-tun-close">${esc(t('close'))}</button></div>`);
   m.querySelector('#st-tun-close').onclick = () => m.remove();
+  const all = m.querySelector('#st-tun-all');
+  if (all) all.onclick = () => shareTeamTunnels(token);
 }
 
-async function shareTeamTunnelAction(token, key, action) {
+async function shareTeamTunnelAction(token, key, action, connId) {
   try { await stFetch(token, '/tunnels/' + encodeURIComponent(key) + '/' + action, 'POST'); } catch (e) { showToast(e.message, 'error'); }
-  shareTeamTunnels(token);
+  shareTeamTunnels(token, connId);
 }
 
 // Editor for the tunnels of one shared SSH connection ("add and edit tunnels" switch).

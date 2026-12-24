@@ -14,7 +14,7 @@
   'use strict';
 
   Object.assign(LANGS.en, {
-    pn_conn: 'Connections', dk_panels: 'Panels', dk_panels_t: 'Panels: show, hide and move the parts of the page, lock the layout',
+    pn_mon: 'Monitoring', pn_conn: 'Connections', dk_panels: 'Panels', dk_panels_t: 'Panels: show, hide and move the parts of the page, lock the layout',
     dk_move_left: 'Dock on the left', dk_move_right: 'Dock on the right', dk_move_bottom: 'Dock at the bottom', dk_float: 'On the canvas (anywhere)',
     dk_hide: 'Hide {name}', dk_lock: 'Lock the layout', dk_unlock: 'Unlock the layout', dk_reset: 'Reset the layout',
     dk_reset_q: 'Put every panel back where it was at the start? Your current layout is replaced.',
@@ -28,7 +28,7 @@
     dk_wb_back: 'Back onto the canvas as a window', dk_wb_head: 'Workboard addons',
   });
   Object.assign(LANGS.hr, {
-    pn_conn: 'Veze', dk_panels: 'Paneli', dk_panels_t: 'Paneli: prikaži, sakrij i premjesti dijelove stranice, zaključaj raspored',
+    pn_conn: 'Veze', pn_mon: 'Monitoring', dk_panels: 'Paneli', dk_panels_t: 'Paneli: prikaži, sakrij i premjesti dijelove stranice, zaključaj raspored',
     dk_move_left: 'Usidri lijevo', dk_move_right: 'Usidri desno', dk_move_bottom: 'Usidri dolje', dk_float: 'Na canvas (bilo gdje)',
     dk_hide: 'Sakrij: {name}', dk_lock: 'Zaključaj raspored', dk_unlock: 'Otključaj raspored', dk_reset: 'Vrati početni raspored',
     dk_reset_q: 'Vratiti sve panele na početna mjesta? Trenutni raspored se zamjenjuje.',
@@ -57,12 +57,16 @@
     home: {ico: '🏠', key: 'home_title', el: 'pnl-home', avail: () => typeof currentUser !== 'undefined' && !!currentUser, shown: () => { if (window.wrmHome) wrmHome.shown(); }},
     // v14.32.0: unified Activity Center — Running / Needs attention / History (static/activity_center.js)
     activity: {ico: '🧾', key: 'act_title', el: 'pnl-activity', avail: () => typeof currentUser !== 'undefined' && !!currentUser, shown: () => { if (window.wrmActivityCenter) wrmActivityCenter.shown(); }},
+    // v14.60.0: compact list of the monitored servers (static/monitoring.js, loaded on first use)
+    mon: {ico: '📊', key: 'pn_mon', el: 'pnl-mon', avail: () => typeof currentUser !== 'undefined' && !!currentUser && !(typeof isCollabMode !== 'undefined' && isCollabMode), shown: () => { if (typeof loadMonitoringModule === 'function') loadMonitoringModule().then(() => wrmMonitoring.panel()).catch(e => showToast(e.message, 'error')); }},
     snip: {ico: '⚡', key: 'snippets', el: 'pnl-snip', avail: () => typeof currentUser !== 'undefined' && !!currentUser, shown: () => { if (typeof renderSnippets === 'function') renderSnippets(); }},
     ai: {ico: '🤖', key: 'rp_ai', el: 'rp-ai', avail: () => !!(window.wrmMCP && wrmMCP.dockAvailable && wrmMCP.dockAvailable()), badge: 'rp-ai-badge', auto: true},
     clip: {ico: '📋', key: 'clipboard', el: 'clip-panel'},
   };
   const IDS = Object.keys(P);
-  const HOME = {conn: 'left', sess: 'right', aisess: 'right', airail: 'right', home: 'right', activity: 'right', snip: 'right', ai: 'right', clip: 'right'};
+  // Panels that stay out of the layout until the user shows them (▤ Workboard or ▦ Panels).
+  const OPTIONAL = ['mon'];
+  const HOME = {mon: 'right', conn: 'left', sess: 'right', aisess: 'right', airail: 'right', home: 'right', activity: 'right', snip: 'right', ai: 'right', clip: 'right'};
   // Dynamic panels: a stored layout keeps their place even before the Workboard has registered
   // them (they are just not shown until then).
   const DYN = /^wb:[a-z0-9]{1,16}$/;
@@ -121,7 +125,7 @@
       const f = x.fsize[id];
       if (known(id) && f && typeof f === 'object') (out.fsize = out.fsize || {})[id] = {w: num(f.w, 220, 4000, 380), h: num(f.h, 140, 4000, 420)};
     }
-    for (const id of IDS) if (!seen.has(id)) addTo(out, id, HOME[id]);
+    for (const id of IDS) if (!seen.has(id)) { if (OPTIONAL.includes(id)) out.hidden.push(id); else addTo(out, id, HOME[id]); }
     return out;
   }
   function addTo(L, id, z) {

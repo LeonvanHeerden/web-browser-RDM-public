@@ -479,17 +479,33 @@ func FuzzAIGuard(f *testing.F) {
 }
 
 // A long chain of wrappers must not keep a CPU busy.
+// TestV14591GuardIsFast: a line four times as long takes about four times as long. A fixed limit
+// in seconds would depend on the machine and the race detector.
 func TestV14591GuardIsFast(t *testing.T) {
 	auto := &aiAutoLimits{Allow: []string{"*"}, Deny: []string{"rm *"}, PathDeny: []string{"/srv/**"}, MaxActions: 1, Until: time.Now().Add(time.Hour)}
-	for _, line := range []string{strings.Repeat("nice ", 45) + "ls", strings.Repeat("nice ", 18000) + "ls", strings.Repeat("nice a ", 14000), strings.Repeat("env -S ", 14000) + "ls", "nice " + strings.Repeat("-x ", 30000) + "ls",
-		"timeout 10 ls " + strings.Repeat("aaaa ", 19000), strings.Repeat("nice a b;", 11000), strings.Repeat("(cd a && rm -rf b);", 5000), "foo " + strings.Repeat("rm -rf /srv/a ", 7000),
-		strings.Repeat("docker exec c nice ", 20) + "ls", strings.Repeat("ssh a nice ", 20) + "ls", strings.Repeat(`x "cd a" `, 11000), strings.Repeat("cd d0;cd d1;cd d2;rm -rf a b c;", 3300),
-		strings.Repeat("cat <<E\ncd a\nE\n", 6000), strings.Repeat("cd a\ntee x y z\n", 6000), strings.Repeat(`-C "cd a" `, 9000)} {
+	took := func(line string) time.Duration {
 		at := time.Now()
 		aiDestructive(line)
 		aiEvaluate(aiModeAuto, auto, aiAction{Kind: "command", Command: line}, "/root", time.Now())
-		if d := time.Since(at); d > 45*time.Second { // about a second; the race detector is far slower
-			t.Errorf("%.40q…: %v", line, d)
+		return time.Since(at)
+	}
+	for _, c := range []struct {
+		start, unit, end string
+		n                int
+	}{
+		{"", "nice ", "ls", 6000}, {"", "nice a ", "", 6000}, {"", "env -S ", "ls", 6000}, {"nice ", "-x ", "ls", 6000}, {"timeout 10 ls ", "aaaa ", "", 6000}, {"", "nice a b;", "", 3000},
+		{"", "(cd a && rm -rf b);", "", 1600}, {"foo ", "rm -rf /srv/a ", "", 4000}, {"", "docker exec c nice ", "ls", 20}, {"", "ssh a nice ", "ls", 20}, {"", `x "cd a" `, "", 6000},
+		{"", "cd d0;cd d1;cd d2;rm -rf a b c;", "", 1200}, {"", "cat <<E\ncd a\nE\n", "", 1600}, {"", "cd a\ntee x y z\n", "", 1600}, {"", `-C "cd a" `, "", 2400},
+	} {
+		short, long := c.start+strings.Repeat(c.unit, c.n/4)+c.end, c.start+strings.Repeat(c.unit, c.n)+c.end
+		var a, b time.Duration
+		for try := 0; try < 4; try++ { // another process may have taken the processor
+			if a, b = took(short), took(long); b < 200*time.Millisecond || b < 9*a {
+				break
+			}
+		}
+		if b >= 200*time.Millisecond && b >= 9*a {
+			t.Errorf("%.40q…: %v, and four times as long: %v", long, a, b)
 		}
 	}
 	if b := aiDestructive(strings.Repeat("nice ", 40) + "rm -rf /"); b == nil || b.Rule != "rm_root" {
@@ -625,7 +641,7 @@ func TestV14591AutoModeFollowsDirectories(t *testing.T) {
 	}
 }
 
-// The security review of v14.59.1: an ordinary cleanup or question at the start of a line must
+// The security review of v14.60.1: an ordinary cleanup or question at the start of a line must
 // not hide what follows, and a deny list must hold for names and for options with odd values.
 func TestV14591SecurityReview(t *testing.T) {
 	newTestServer(t) // with a database for the settings

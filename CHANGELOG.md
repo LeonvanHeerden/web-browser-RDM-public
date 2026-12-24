@@ -1,4 +1,4 @@
-## [14.59.1] - 2026-12-24
+## [14.60.1] - 2026-12-24
 
 Fixes from a review of the whole code of v14.59.0: its four high findings and everything found while checking the fixes. The medium and low findings follow in the next versions.
 
@@ -23,6 +23,38 @@ Fixes from a review of the whole code of v14.59.0: its four high findings and ev
 
 - No schema change and no new settings.
 - Tests: `v14591_fixes_test.go` (with two fuzz tests), `tools/test-smoke.js`. A new CI job, *UI in a browser*, starts WRM and runs all browser tests; a release waits for it.
+
+## [14.60.0] - 2026-12-24
+
+Requests from users: monitoring for many servers (#292), sorted lists (#229) and the first part of the changes for shares (#209).
+
+### Added
+
+- **Monitoring by folder.** A folder filter (with subfolders) and *Monitored only*, which this browser remembers. The server lists of Monitoring and of the log viewer are grouped by folder.
+- **Map** in Monitoring: folders, connections and what they go through (jump hosts, proxies). It shows the connection settings and changes nothing.
+- **Monitoring panel** next to the terminals: monitored servers by folder with state, CPU, memory and the fullest disk. Hidden until it is shown.
+- **Monitoring section in the connection dialog:** on or off and the interval, with a button for limits, checks and log alerts. Off for a new connection.
+- *Edit connection* on every monitoring card.
+- Shared connections show the owner's icons and colours, and 🔀 when they have tunnels that you may use.
+- `GET /api/monitoring?enabled=1`.
+
+### Changed
+
+- The longest monitoring interval is 24 hours (was 1 hour).
+- Pickers of connections and folders are sorted by the text they show: folder path first, then the name, with numbers in counting order (`web2` before `web10`).
+- The folders of a share start closed and stay as you left them until the page is reloaded; a search opens the ones with matches.
+- *Tunnels…* on a shared connection lists the tunnels of that connection, with a button for all tunnels of the share.
+
+### Fixed
+
+- Saving a connection while another one is opened no longer closes the second dialog or writes tunnels into the wrong connection.
+- The tunnel list of a share did not name the connection of a tunnel.
+- Importing an old encrypted mRemoteNG file without its master password could, in about 1 of 256 cases, end with an XML error instead of asking for the password.
+
+### Database
+
+- No schema change and no new settings.
+- Tests: `v14600_monitoring_view_test.go`, `tools/test-monitoring.js`, `tools/test-monitoring-view.js`.
 
 ## [14.59.0] - 2026-12-23
 
