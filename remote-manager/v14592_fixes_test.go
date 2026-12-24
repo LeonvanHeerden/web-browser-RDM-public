@@ -299,6 +299,19 @@ func TestV14592ApprovedWhileTheAppLeaves(t *testing.T) {
 			c := e.client(tok)
 			c.initialize(false)
 			s := mcpSessionOf(c.open("demo-api"))
+			watched, seen := make(chan struct{}), make(chan struct{})
+			go func() { // the browser shows the open requests all the time
+				defer close(seen)
+				for {
+					select {
+					case <-watched:
+						return
+					default:
+						json.Marshal(s.view())
+					}
+				}
+			}()
+			defer func() { close(watched); <-seen }()
 			for i := range 24 {
 				ctx, cancel := context.WithCancel(t.Context())
 				file, edited := fmt.Sprintf("crossing-%d", i), i%2 == 1

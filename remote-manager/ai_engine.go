@@ -599,7 +599,8 @@ func (s *aiSession) view() map[string]interface{} {
 	defer s.mu.Unlock()
 	pend := []*aiApproval{}
 	for _, a := range s.pending {
-		pend = append(pend, a)
+		snap := *a // the caller marshals it without s.mu
+		pend = append(pend, &snap)
 	}
 	sort.Slice(pend, func(i, j int) bool { return pend[i].Created.Before(pend[j].Created) })
 	return map[string]interface{}{
@@ -1727,7 +1728,8 @@ func (s *aiSession) resolveVia(approvalID string, userID int, approve bool, comm
 		s.mu.Unlock()
 		return fmt.Errorf("this action needs the user's approval in WRM, not in the AI app")
 	}
-	if a != nil && a.Later && via == aiViaMCPDeclined {
+	waited := a != nil && a.Later
+	if waited && via == aiViaMCPDeclined {
 		// the app closed its question: the request stays open in WRM
 		s.mu.Unlock()
 		return nil
@@ -1737,7 +1739,7 @@ func (s *aiSession) resolveVia(approvalID string, userID int, approve bool, comm
 		return aiNotPending(s.ID, approvalID)
 	}
 	edit, err := a.edit(command, content)
-	if approve && err == nil && a.Later && edit.Edited && !aiLaterRunsNow() {
+	if approve && err == nil && waited && edit.Edited && !aiLaterRunsNow() {
 		err = errLaterEdit
 	}
 	edited := a.pl
