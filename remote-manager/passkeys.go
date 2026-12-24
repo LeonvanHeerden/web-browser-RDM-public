@@ -95,14 +95,14 @@ var errFactorExists = errors.New("Sign in again and confirm with your second fac
 // firstFactor belongs to the transaction in which a restricted session (signed in with only the
 // password) sets up the first second factor of its account. It fails when the account has one
 // already: whoever knows only the password must not add theirs next to it. Other sessions that
-// wait for the same setup end.
-func firstFactor(tx *allOrNothing, s *authSession) {
+// wait for the same setup end. none is noSecondFactorSQL(), asked before the transaction.
+func firstFactor(tx *allOrNothing, s *authSession, none string) {
 	tx.Exec(`UPDATE users SET totp_enabled=totp_enabled WHERE id=?`, s.UserID) // one setup of an account at a time
 	if tx.err != nil {
 		return
 	}
 	var n int
-	if tx.err = tx.QueryRow(`SELECT COUNT(*) FROM users WHERE id=? AND `+noSecondFactorSQL(), s.UserID).Scan(&n); tx.err == nil && n != 1 {
+	if tx.err = tx.QueryRow(`SELECT COUNT(*) FROM users WHERE id=? AND `+none, s.UserID).Scan(&n); tx.err == nil && n != 1 {
 		tx.err = errFactorExists
 	}
 	tx.Exec(`DELETE FROM auth_sessions WHERE user_id=? AND restricted='mfa' AND id<>?`, s.UserID, s.ID)
@@ -590,9 +590,10 @@ func finishPasskey(w http.ResponseWriter, r *http.Request, s *authSession, u *us
 		jsonError(w, "This passkey is already in WRM", 400)
 		return
 	}
+	none := noSecondFactorSQL()
 	if err := inTx(func(tx *allOrNothing) {
 		if s.Restricted == "mfa" {
-			firstFactor(tx, s)
+			firstFactor(tx, s, none)
 		}
 		tx.Exec(`INSERT INTO passkeys (user_id, credential_id, public_key, sign_count, rp_id, origin, name, aaguid, transports, synced, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
 			u.ID, id, base64.StdEncoding.EncodeToString(nc.PublicKey), int64(nc.SignCount), rp.ID, rp.Origin, name, hex.EncodeToString(nc.AAGUID), strings.Join(nc.Transports, ","), boolToInt(nc.Backup), nowRFC())

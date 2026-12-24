@@ -439,7 +439,8 @@ func TestPasskeyFirstFactorOnly(t *testing.T) {
 		if code := thief.call("GET", "/api/connections", nil, nil); code == 200 {
 			t.Errorf("%s: the session without the second factor works", name)
 		}
-		if err := inTx(func(tx *allOrNothing) { firstFactor(tx, s) }); err != errFactorExists {
+		none := noSecondFactorSQL()
+		if err := inTx(func(tx *allOrNothing) { firstFactor(tx, s, none) }); err != errFactorExists {
 			t.Errorf("%s: the write itself: %v", name, err)
 		}
 	}

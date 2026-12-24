@@ -1234,9 +1234,10 @@ func apiAuth2FAHandler(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		codes, hashed := newRecoveryCodes()
+		none := noSecondFactorSQL()
 		if err := inTx(func(tx *allOrNothing) {
 			if s.Restricted == "mfa" {
-				firstFactor(tx, s)
+				firstFactor(tx, s, none)
 			}
 			tx.Exec(`UPDATE users SET totp_secret=?, totp_enabled=1, totp_pending='', totp_last_step=?, recovery_codes=? WHERE id=?`,
 				encryptValue(secret), step, hashed, u.ID)
