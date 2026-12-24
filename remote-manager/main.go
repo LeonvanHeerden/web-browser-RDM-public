@@ -2748,7 +2748,7 @@ func apiConnectionByIDHandler(w http.ResponseWriter, r *http.Request) {
 		db.Exec("DELETE FROM connections WHERE id=? AND user_id=?", id, userID)
 		endConnections(map[int]bool{id: true}, "The connection was deleted")
 		deleteGitInstallsOf(userID, id)
-		auditLog(r, userID, "connection.deleted", cur.Name, map[string]interface{}{"id": id, "host": cur.Host})
+		auditLogRef(r, userID, usernameOf(userID), "connection.deleted", cur.Name, map[string]interface{}{"id": id, "host": cur.Host, "protocol": cur.Protocol}, auditRef{ConnID: id})
 		jsonOK(w, map[string]bool{"ok": true})
 	case action == "tunnels":
 		connectionTunnelsHandler(w, r, userID, cur)

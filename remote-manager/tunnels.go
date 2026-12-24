@@ -1546,7 +1546,7 @@ func openWebHandler(w http.ResponseWriter, r *http.Request, userID int, c Connec
 		return
 	}
 	if !needsRoute(c) {
-		auditLogRef(r, userID, usernameOf(userID), "web.open", c.Name, map[string]string{"url": scheme + "://" + net.JoinHostPort(host, port) + c.WebPath}, auditRef{ConnID: c.ID})
+		auditLogRef(r, userID, usernameOf(userID), "web.open", c.Name, map[string]string{"url": withoutQuery(scheme + "://" + net.JoinHostPort(host, port) + c.WebPath)}, auditRef{ConnID: c.ID})
 		jsonOK(w, map[string]interface{}{"url": scheme + "://" + net.JoinHostPort(host, port) + c.WebPath, "direct": true})
 		return
 	}
@@ -1569,7 +1569,7 @@ func openWebHandler(w http.ResponseWriter, r *http.Request, userID int, c Connec
 	}
 	_, lport, _ := net.SplitHostPort(t.view().Listen)
 	url := scheme + "://127.0.0.1:" + lport + c.WebPath
-	auditLogRef(r, userID, usernameOf(userID), "web.open", c.Name, map[string]string{"url": url, "via": jumpPath(c), "target": net.JoinHostPort(host, port)}, auditRef{ConnID: c.ID})
+	auditLogRef(r, userID, usernameOf(userID), "web.open", c.Name, map[string]string{"url": withoutQuery(url), "via": jumpPath(c), "target": net.JoinHostPort(host, port)}, auditRef{ConnID: c.ID})
 	jsonOK(w, map[string]interface{}{"url": url, "direct": false, "listen": t.view().Listen, "route": jumpPath(c), "local_only": true})
 }
 

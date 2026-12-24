@@ -11,15 +11,16 @@
     adin_reports: 'Reports for an audit: who can reach what, what a user did, and what happened on chosen servers. They never contain passwords or keys.',
     rep_inventory: 'Inventory', rep_inventory_d: 'All accounts, where they are signed in now, and which servers, keys and credentials they can use.',
     rep_activity: 'User activity', rep_activity_d: 'Servers a user opened and for how long, files, edits and everything else in the audit log.',
-    rep_incident: 'Incident', rep_incident_d: 'Everything WRM recorded about chosen servers: who can open them, sessions and recordings, changes and files.',
+    rep_incident: 'Incident', rep_incident_d: 'What WRM recorded about chosen servers: who can open them, sessions and recordings, changes and files.',
     rep_make: 'Make the report', rep_print: 'Print or save as PDF', rep_from: 'From', rep_to: 'To', rep_utc: 'Dates are whole days in UTC',
     rep_user_pick: 'Choose a user…', rep_need_user: 'Choose a user first', rep_need_conn: 'Choose at least one server',
     rep_filter: 'Filter servers…', rep_chosen: 'Chosen: {n}', rep_deleted: 'deleted', rep_none: 'Nothing in this period.', rep_none_now: 'Nothing.',
     rep_cut: 'Only the first {n} rows are shown. The CSV file has more.', rep_by: 'Made {at} by {user}', rep_period: 'Period', rep_all_time: 'everything that is kept',
-    rep_note: 'WRM keeps this data for {d} days. Older events are not in the report.',
+    rep_note: 'WRM keeps this data for {d} days, AI sessions for {a}. Older events are not in the report.',
     rep_note_off: 'Recording of normal events in the audit log is turned off, so events can be missing.',
-    rep_note_now: 'Who can open the servers is shown as it is now, not as it was in the period. Earlier changes of shares are in the audit log.',
-    rep_note_access: 'Disabled accounts and auditors cannot open servers, so they are listed only under accounts.',
+    rep_note_now: 'Who can open the servers is shown as it is now, not as it was in the period. Changes of shares and folders are in Admin → Audit log.',
+    rep_note_access: 'Disabled or stopped accounts and auditors cannot open servers, so they are listed only under accounts.',
+    rep_note_lock: 'WRM is in lockdown: until it ends, only break-glass administrators can open anything of what is listed here.',
     rep_s_users: 'Accounts', rep_s_signins: 'Signed in now', rep_s_access: 'Who can open which server', rep_s_secrets: 'Keys, credentials and proxies',
     rep_s_servers: 'Time per server', rep_s_sessions: 'Terminal and desktop sessions', rep_s_files: 'Uploads and downloads', rep_s_edits: 'Edited files', rep_s_ai: 'AI sessions', rep_s_events: 'Audit log',
     rep_c_user: 'User', rep_c_name: 'Name', rep_c_role: 'Role', rep_c_status: 'Status', rep_c_sign_in: 'Signs in with', rep_c_teams: 'Teams', rep_c_created: 'Created', rep_c_last_login: 'Last sign-in', rep_c_last_ip: 'From', rep_c_open_sessions: 'Signed in now',
@@ -32,15 +33,16 @@
     adin_reports: 'Izvještaji za audit: tko čemu može pristupiti, što je korisnik radio i što se događalo na odabranim poslužiteljima. Nikad ne sadrže lozinke ni ključeve.',
     rep_inventory: 'Popis pristupa', rep_inventory_d: 'Svi računi, odakle su sada prijavljeni te koje poslužitelje, ključeve i vjerodajnice mogu koristiti.',
     rep_activity: 'Aktivnost korisnika', rep_activity_d: 'Koje je poslužitelje korisnik otvarao i koliko dugo, datoteke, izmjene i sve ostalo iz revizijskog zapisa.',
-    rep_incident: 'Incident', rep_incident_d: 'Sve što je WRM zabilježio o odabranim poslužiteljima: tko ih može otvoriti, sesije i snimke, promjene i datoteke.',
+    rep_incident: 'Incident', rep_incident_d: 'Što je WRM zabilježio o odabranim poslužiteljima: tko ih može otvoriti, sesije i snimke, promjene i datoteke.',
     rep_make: 'Napravi izvještaj', rep_print: 'Ispiši ili spremi kao PDF', rep_from: 'Od', rep_to: 'Do', rep_utc: 'Datumi su cijeli dani po UTC-u',
     rep_user_pick: 'Odaberite korisnika…', rep_need_user: 'Najprije odaberite korisnika', rep_need_conn: 'Odaberite barem jedan poslužitelj',
     rep_filter: 'Filtriraj poslužitelje…', rep_chosen: 'Odabrano: {n}', rep_deleted: 'obrisano', rep_none: 'Nema ničega u tom razdoblju.', rep_none_now: 'Nema ničega.',
     rep_cut: 'Prikazano je samo prvih {n} redaka. CSV datoteka ih ima više.', rep_by: 'Napravljeno {at}, korisnik {user}', rep_period: 'Razdoblje', rep_all_time: 'sve što je sačuvano',
-    rep_note: 'WRM čuva ove podatke {d} dana. Starijih događaja nema u izvještaju.',
+    rep_note: 'WRM čuva ove podatke {d} dana, a AI sesije {a}. Starijih događaja nema u izvještaju.',
     rep_note_off: 'Bilježenje običnih događaja u revizijski zapis je isključeno, pa neki događaji mogu nedostajati.',
-    rep_note_now: 'Tko može otvoriti poslužitelje prikazano je prema sadašnjem stanju, a ne prema stanju u razdoblju. Ranije promjene dijeljenja su u revizijskom zapisu.',
-    rep_note_access: 'Onemogućeni računi i auditori ne mogu otvarati poslužitelje, pa su navedeni samo među računima.',
+    rep_note_now: 'Tko može otvoriti poslužitelje prikazano je prema sadašnjem stanju, a ne prema stanju u razdoblju. Promjene dijeljenja i mapa nalaze se u Admin → Revizijski zapis.',
+    rep_note_access: 'Onemogućeni i zaustavljeni računi te auditori ne mogu otvarati poslužitelje, pa su navedeni samo među računima.',
+    rep_note_lock: 'WRM je u lockdownu: dok traje, samo break-glass administratori mogu otvoriti nešto od ovoga.',
     rep_s_users: 'Računi', rep_s_signins: 'Sada prijavljeni', rep_s_access: 'Tko može otvoriti koji poslužitelj', rep_s_secrets: 'Ključevi, vjerodajnice i proxyji',
     rep_s_servers: 'Vrijeme po poslužitelju', rep_s_sessions: 'Sesije terminala i radne površine', rep_s_files: 'Prijenosi datoteka', rep_s_edits: 'Uređene datoteke', rep_s_ai: 'AI sesije', rep_s_events: 'Revizijski zapis',
     rep_c_user: 'Korisnik', rep_c_name: 'Naziv', rep_c_role: 'Uloga', rep_c_status: 'Stanje', rep_c_sign_in: 'Način prijave', rep_c_teams: 'Timovi', rep_c_created: 'Napravljen', rep_c_last_login: 'Zadnja prijava', rep_c_last_ip: 'Odakle', rep_c_open_sessions: 'Sada prijavljen',
@@ -55,7 +57,7 @@
 .rep-kind.on { border-color:var(--accent); box-shadow:0 0 0 1px var(--accent); }
 .rep-kind b { display:block; margin-bottom:3px; } .rep-kind span { font-size:11.5px; color:var(--text2); line-height:1.45; }
 .rep-form { display:flex; flex-wrap:wrap; gap:8px; align-items:flex-end; margin-bottom:12px; }
-.rep-form label { font-size:11px; color:var(--text2); display:flex; flex-direction:column; gap:3px; } .rep-form select, .rep-form input[type=date], .rep-form input[type=text] { width:auto; min-width:140px; }
+.rep-form label { font-size:11px; color:var(--text2); display:flex; flex-direction:column; gap:3px; } .rep-form select, .rep-form input[type=date], .rep-form input[type=text] { width:auto; min-width:140px; background:var(--bg); color:var(--text); border:1px solid var(--border2); border-radius:6px; padding:5px 8px; font:inherit; font-size:12.5px; }
 .rep-conns { width:100%; } .rep-list { max-height:190px; overflow:auto; border:1px solid var(--border2); border-radius:8px; padding:6px; margin-top:6px; }
 .rep-list label { flex-direction:row; align-items:center; gap:6px; font-size:12.5px; color:var(--text); padding:2px 0; } .rep-list input { width:auto; }
 .rep-sec { margin:16px 0; } .rep-sec h4 { margin:0 0 6px; display:flex; align-items:center; gap:8px; } .rep-sec h4 .sp { flex:1; }
@@ -89,8 +91,9 @@
   function head() {
     const period = report.from || report.to ? (report.from ? fmtTime(report.from) : '…') + ' – ' + (report.to ? fmtTime(report.to) : '…') : t('rep_all_time');
     const notes = [];
+    if (report.lockdown && report.kind !== 'activity') notes.push(t('rep_note_lock'));
     if (report.kind === 'inventory') notes.push(t('rep_note_access'));
-    else notes.push(t('rep_note').replace('{d}', report.retention_days));
+    else notes.push(t('rep_note').replace('{d}', report.retention_days).replace('{a}', report.ai_retention_days));
     if (report.kind === 'incident') notes.push(t('rep_note_now'));
     if (report.kind !== 'inventory' && !report.audit_enabled) notes.push(t('rep_note_off'));
     return `<h3 style="margin:0 0 4px;">${esc(t('rep_' + report.kind))}${report.subject ? ' · ' + esc(report.subject) : ''}</h3>
@@ -152,7 +155,7 @@
     document.querySelectorAll('.rep-kind').forEach(b => { b.classList.toggle('on', b.dataset.kind === kind); b.setAttribute('aria-pressed', String(b.dataset.kind === kind)); });
     const dates = `<label>${esc(t('rep_from'))}<input type="date" id="rep-from" title="${esc(t('rep_utc'))}"></label><label>${esc(t('rep_to'))}<input type="date" id="rep-to" title="${esc(t('rep_utc'))}"></label>`;
     $('rep-form').innerHTML = (kind === 'activity' ? `<label>${esc(t('user'))}<select id="rep-user"><option value="">${esc(t('rep_user_pick'))}</option>${options.users.map(u =>
-      `<option value="${esc(u.username)}">${esc(u.username + (u.name ? ' (' + u.name + ')' : '') + (u.deleted ? ' · ' + t('rep_deleted') : ''))}</option>`).join('')}</select></label>` : '')
+      `<option value="${Number(u.id)}">${esc(u.username + (u.name ? ' (' + u.name + ')' : '') + (u.deleted ? ' · ' + t('rep_deleted') : ''))}</option>`).join('')}</select></label>` : '')
       + (kind === 'incident' ? `<div class="rep-conns"><input type="text" id="rep-filter" placeholder="🔍 ${esc(t('rep_filter'))}" aria-label="${esc(t('rep_filter'))}"> <span class="pill" id="rep-chosen"></span><div class="rep-list" id="rep-list"></div></div>` : '')
       + (kind === 'inventory' ? '' : dates) + `<button id="rep-go">${esc(t('rep_make'))}</button>`;
     if (kind === 'incident') { $('rep-filter').oninput = connList; connList(); }
@@ -184,7 +187,7 @@
     const body = $('admin-body');
     const mine = ++seq;
     report = null;
-    try { options = await get('options'); } catch (e) { if (mine === seq) body.innerHTML = `<div class="fm-error">${esc(e.message)}</div>`; return; }
+    try { options = await get('options'); } catch (e) { if (mine === seq && adminTab === 'reports') body.innerHTML = `<div class="fm-error">${esc(e.message)}</div>`; return; }
     if (mine !== seq || adminTab !== 'reports') return;
     chosen = new Set([...chosen].filter(id => options.connections.some(c => c.id === id)));
     body.innerHTML = `<div class="rep-kinds">${['inventory', 'activity', 'incident'].map(k => `<button type="button" class="rep-kind" data-kind="${k}"><b>${esc(t('rep_' + k))}</b><span>${esc(t('rep_' + k + '_d'))}</span></button>`).join('')}</div>
