@@ -274,12 +274,31 @@ func passwordsBehind(userID int, ids ...int) bool {
 				continue
 			}
 			moved[c.ID], again = true, true
-			if sendsPassword(c) && !hostKeyKnown(c, c) {
+			if sendsPassword(c) && !hostKeyKnown(c, c) || proxyPasswordBehindJump(c) || bmcSecretBehindJump(c) {
 				return true
 			}
 		}
 	}
 	return false
+}
+
+// proxyPasswordBehindJump: c logs in at a proxy with a saved password, and reaches that proxy
+// through a jump host. No host key protects that login, so the jump host decides who gets it.
+func proxyPasswordBehindJump(c Connection) bool {
+	if derefInt(c.JumpID) <= 0 || derefInt(c.ProxyID) <= 0 {
+		return false
+	}
+	p, err := loadProxy(*c.ProxyID)
+	if errors.As(err, &errDatabaseDown{}) {
+		return true // not known: like one with a password
+	}
+	return err == nil && (p.HasPassword || p.CredentialID != nil)
+}
+
+// bmcSecretBehindJump is the same for the login at the management controller of c.
+func bmcSecretBehindJump(c Connection) bool {
+	b, ok, err := readBMC(c.ID)
+	return err != nil || ok && b.ViaJump && derefInt(c.JumpID) > 0 && (b.Password != "" || b.CredentialID != nil)
 }
 
 // movedPasswords is passwordMoves for connections that stay as they are while their folder, or

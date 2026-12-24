@@ -10421,7 +10421,14 @@ function updateAuthOptions() {
       (pwOnly && o.value !== 'SHARE_KEEP' && o.value !== 'PASSWORD' && o.value !== 'CREDENTIAL');
     o.hidden = off; o.disabled = off;
   });
-  if (sel.selectedOptions[0] && sel.selectedOptions[0].disabled) sel.value = 'PASSWORD';
+  if (sel.selectedOptions[0] && sel.selectedOptions[0].disabled) {
+    if (connShare) connShare.lostAuth = sel.value;
+    sel.value = 'PASSWORD';
+  } else if (connShare && connShare.lostAuth && !document.getElementById('m-pass').value) {
+    // Back at a protocol that can use the login method from before: nothing was changed then.
+    const o = [...sel.options].find(x => x.value === connShare.lostAuth);
+    if (o && !o.disabled) { sel.value = o.value; connShare.lostAuth = ''; }
+  }
   onAuthMethodChange();
 }
 
@@ -13850,16 +13857,21 @@ const tunnelEditor = {rows: [], dirty: false};
 
 async function loadConnTunnels(id, open, url) { // url: the tunnels of a shared connection
   const dialog = connDialogSeq;
-  tunnelEditor.rows = []; tunnelEditor.dirty = false;
+  tunnelEditor.rows = []; tunnelEditor.dirty = false; tunnelEditor.failed = '';
   const box = document.getElementById('m-tun-box');
   box.open = !!open;
   const pre = document.getElementById('m-tun-preset');
   pre.innerHTML = `<option value="">${esc(t('tun_templates'))}</option>` + Object.keys(TUNNEL_PRESETS).map(k => `<option value="${k}">${esc(t('tunp_' + k))}</option>`).join('');
   if (id) {
-    try { const r = await fetch(url || '/api/connections/' + id + '/tunnels'), rows = r.ok ? await r.json() : []; if (dialog === connDialogSeq) tunnelEditor.rows = rows; } catch (_) {}
+    try { const r = await fetch(url || '/api/connections/' + id + '/tunnels');
+      const rows = r.ok ? await r.json() : [], failed = r.ok ? '' : await apiError(r);
+      if (dialog === connDialogSeq) { tunnelEditor.rows = rows; tunnelEditor.failed = failed; }
+    } catch (e) { if (dialog === connDialogSeq) tunnelEditor.failed = e.message || 'error'; }
   }
   if (dialog !== connDialogSeq) return;
   if (tunnelEditor.rows.length) box.open = true;
+  // Without the saved list, saving would replace it: then the tunnels cannot be edited.
+  box.querySelector('.tun-add').style.display = tunnelEditor.failed ? 'none' : '';
   renderTunnelRows();
 }
 
@@ -13891,6 +13903,7 @@ function renderTunnelRows() {
   cnt.style.display = rows.length ? '' : 'none';
   cnt.textContent = rows.length;
   const pol = tunnelState.policy || {};
+  if (tunnelEditor.failed) { box.innerHTML = `<div class="muted-text" style="color:var(--yellow);">${esc(t('tun_load_failed'))}: ${esc(tunnelEditor.failed)}</div>`; return; }
   box.innerHTML = rows.map((d, i) => `<div class="tun-row" data-i="${i}">
     <div class="tun-line">
       <select class="tun-kind" onchange="syncTunnelRows(); renderTunnelRows();">

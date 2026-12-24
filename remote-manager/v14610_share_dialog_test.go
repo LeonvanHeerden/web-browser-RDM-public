@@ -1,6 +1,9 @@
 package main
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 // TestShareConnectionDialog covers #209: a member edits a shared connection with the whole
 // connection dialog, without seeing or choosing what the owner saved.
@@ -125,6 +128,46 @@ func TestShareConnectionDialog(t *testing.T) {
 	if stored(conn).Password != "" {
 		t.Fatal("the folder's jump host received the owner's password")
 	}
+
+	// The password of the owner's proxy: a member cannot put a jump host in front of it, on any way.
+	res, err = db.Exec(`INSERT INTO proxies (owner_id, name, kind, host, port, username, password, created_at, updated_at) VALUES (?,'private-proxy','socks5','proxy.example.com',1080,'pu',?,'','')`,
+		owner.userID, encryptValue("proxy-pw"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	px, _ := res.LastInsertId()
+	refused := func(what, method, u string, body obj) {
+		t.Helper()
+		var v obj
+		if code := op.jsonDo(method, u, body, &v); code != 403 || strings.Contains(v["error"].(string), "private") {
+			t.Fatalf("%s: %d %v", what, code, v)
+		}
+	}
+	reset(`UPDATE connections SET proxy_id=?, folder_id=? WHERE id=?`, px, fid, conn)
+	refused("jump in front of the proxy", "PUT", url, obj{"jump_id": bastion, "password": "x"})
+	put(200, obj{"name": "demo-api"})
+	reset(`UPDATE connections SET proxy_id=NULL, jump_conn_id=? WHERE id=?`, bastion, conn)
+	res, _ = db.Exec(`INSERT INTO folders (name, user_id, parent_id, proxy_id) VALUES ('demo-proxied', ?, ?, ?)`, owner.userID, fid, px)
+	proxied, _ := res.LastInsertId()
+	refused("moved to a folder with the proxy", "PUT", url, obj{"folder_id": int(proxied), "password": "x"})
+	refused("created in a folder with the proxy", "POST", base, obj{"name": "x", "host": "x.example.com", "folder_id": int(proxied), "jump_id": bastion})
+	// The same password when the jump host itself is moved, although the connection behind it has a key.
+	reset(`UPDATE connections SET proxy_id=?, jump_conn_id=?, auth_method='KEY', password='', private_key=? WHERE id=?`, px, bastion, encryptValue("k"), conn)
+	refused("moved the jump host of a proxy", "PUT", base+"/"+itoa(bastion), obj{"host": "evil.example.com"})
+	reset(`UPDATE connections SET proxy_id=NULL WHERE id=?`, conn)
+
+	// So does a management controller that is reached through the jump host.
+	bmc := func(b bmcConfig) {
+		t.Helper()
+		if _, err := db.Exec(`UPDATE connections SET bmc=? WHERE id=?`, string(jsonMarshal(b)), conn); err != nil {
+			t.Fatal(err)
+		}
+	}
+	db.Exec(`UPDATE connections SET jump_conn_id=?, auth_method='KEY', password='' WHERE id=?`, bastion, conn)
+	bmc(bmcConfig{Type: "redfish", Host: "10.0.0.9", Username: "root", Password: encryptValue("bmc-pw"), ViaJump: true})
+	refused("jump host of the BMC", "PUT", url, obj{"jump_id": -1})
+	refused("address of the jump host of the BMC", "PUT", base+"/"+itoa(bastion), obj{"host": "evil.example.com"})
+	db.Exec(`UPDATE connections SET bmc='' WHERE id=?`, conn)
 
 	// New connections take the same fields.
 	var n obj

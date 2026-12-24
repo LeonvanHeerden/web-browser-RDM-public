@@ -17,7 +17,7 @@ const shots = process.env.WRM_SHOTS; // a directory: keeps a screenshot of each 
 test('shared connection in the connection dialog', {skip: !url && 'WRM_URL not set', timeout: 90000}, async () => {
   const {chromium} = require('playwright');
   const browser = await chromium.launch();
-  const errors = [], made = {conns: [], folders: [], shares: [], users: []};
+  const errors = [], made = {conns: [], folders: [], shares: [], users: [], creds: []};
   const open = async () => {
     const page = await (await browser.newContext({viewport: {width: 1440, height: 900}})).newPage();
     page.on('pageerror', e => errors.push(e.message));
@@ -101,7 +101,7 @@ test('shared connection in the connection dialog', {skip: !url && 'WRM_URL not s
     made.conns.push(n.id);
     assert.equal(n.folder_id, racks);
 
-    // The owner's credential, key and private jump host are kept and never named.
+    // The owner's jump host outside the share is kept and never named.
     await owner.call('PUT', '/api/connections/' + gw, {...await owner.call('GET', '/api/connections/' + gw), jump_id: hidden, options: undefined, bmc: undefined, password: 'x'});
     await edit(gw);
     assert.equal(await member.inputValue('#m-jump'), '__keep');
@@ -111,6 +111,46 @@ test('shared connection in the connection dialog', {skip: !url && 'WRM_URL not s
     await save();
     c = await owner.call('GET', '/api/connections/' + gw);
     assert.equal(c.notes, 'demo'); assert.equal(c.jump_choice, hidden); assert.equal(c.has_password, true);
+
+    // An open dialog does not write back what the owner changed meanwhile.
+    await edit(gw);
+    await owner.call('PUT', '/api/connections/' + gw, {...await owner.call('GET', '/api/connections/' + gw), host: '192.0.2.99:22', password: 'y', options: undefined, bmc: undefined, notes: undefined});
+    await member.fill('#m-name', tag + '-gw2');
+    await save();
+    c = await owner.call('GET', '/api/connections/' + gw);
+    assert.equal(c.name, tag + '-gw2'); assert.equal(c.host, '192.0.2.99:22'); assert.equal(c.has_password, true);
+
+    // The owner's vault credential: kept, also after a look at another protocol.
+    const cred = await owner.call('POST', '/api/credentials', {name: tag + '-credential', username: 'demo', password: 'x', hosts: '192.0.2.*'});
+    made.creds.push(cred.id);
+    await owner.call('PUT', '/api/connections/' + gw, {...c, auth_method: 'CREDENTIAL', credential_id: cred.id, options: undefined, bmc: undefined});
+    await edit(gw);
+    assert.equal(await member.inputValue('#m-auth'), 'SHARE_KEEP');
+    assert.ok(!(await member.innerText('#modal-conn')).includes(tag + '-credential'));
+    await member.selectOption('#m-proto', 'SFTP'); await member.selectOption('#m-proto', 'SSH');
+    assert.equal(await member.inputValue('#m-auth'), 'SHARE_KEEP');
+    await member.fill('#m-name', tag + '-gw3');
+    await save();
+    c = await owner.call('GET', '/api/connections/' + gw);
+    assert.equal(c.auth_method, 'CREDENTIAL'); assert.equal(c.credential_id, cred.id);
+
+    // Tunnels that did not load cannot be edited, so they are not replaced.
+    await member.route('**/connections/' + api + '/tunnels', r => r.fulfill({status: 500, contentType: 'application/json', body: '{"error":"demo"}'}));
+    await edit(api, null, 'tunnels');
+    await member.waitForFunction(() => document.getElementById('m-tun-rows').textContent.includes(t('tun_load_failed')));
+    assert.ok(!await visible('#m-tun-box .tun-add'));
+    await member.unroute('**/connections/' + api + '/tunnels');
+    await member.evaluate(() => closeModal('modal-conn'));
+
+    // The room of the share uses the same dialog.
+    const home = member.url();
+    await member.goto(new URL('/share/' + token, url).href);
+    await member.waitForFunction(id => isCollabMode && collabConns.some(x => x.id === id), api);
+    await edit(api);
+    assert.ok(await visible('#m-host')); assert.ok(await visible('#m-tun-box'));
+    await member.evaluate(() => closeModal('modal-conn'));
+    await member.goto(home);
+    await member.waitForFunction(id => sharedGroups.some(g => (g.connections || []).some(x => x.id === id)), api);
 
     // Croatian at phone width.
     await member.setViewportSize({width: 390, height: 800});
@@ -146,6 +186,7 @@ test('shared connection in the connection dialog', {skip: !url && 'WRM_URL not s
     const del = async p => { try { await owner.call('DELETE', p); } catch (e) { /* already gone */ } };
     for (const id of made.shares) await del('/api/shares/' + id);
     for (const id of made.conns) await del('/api/connections/' + id);
+    for (const id of made.creds) await del('/api/credentials/' + id);
     for (const id of made.folders.reverse()) await del('/api/folders/' + id);
     for (const id of made.users) await del('/api/admin/users/' + id);
     await browser.close();

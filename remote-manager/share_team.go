@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -221,6 +222,25 @@ func applyShareTeamInput(c *Connection, in shareTeamConn) {
 	}
 }
 
+// shareTeamRouteOK checks a route that a member makes: c holds the stored choices, route the
+// effective ones. The answers name nothing, because proxies and hops can be outside the share.
+func shareTeamRouteOK(w http.ResponseWriter, connID int, c, route Connection) bool {
+	if proxyPasswordBehindJump(route) {
+		// The member could have chosen a jump host of their own to read the proxy's password.
+		jsonError(w, "This way leads through a proxy with a saved password, so only the owner can set it", 403)
+		return false
+	}
+	if err := validateRoute(route.UserID, connID, &c); err != nil {
+		if errors.As(err, &errDatabaseDown{}) {
+			databaseDown(w, "check the route of a shared connection", err)
+			return false
+		}
+		jsonError(w, "This jump host does not work with the proxy or folder of the connection. Choose another one or ask the owner", 400)
+		return false
+	}
+	return true
+}
+
 func shareTeamCreateConn(w http.ResponseWriter, r *http.Request, sa *ShareAccess) {
 	var in shareTeamConn
 	if !decodeShareTeam(w, r, &in) {
@@ -262,8 +282,13 @@ func shareTeamCreateConn(w http.ResponseWriter, r *http.Request, sa *ShareAccess
 		jsonError(w, err.Error(), 400)
 		return
 	}
-	if err := validateRoute(owner, 0, &c); err != nil {
-		jsonError(w, err.Error(), 400)
+	route := c
+	route.UserID = owner
+	if err := applyFolderDefaults(&route); err != nil {
+		databaseDown(w, "read the folder defaults", err)
+		return
+	}
+	if !shareTeamRouteOK(w, 0, c, route) {
 		return
 	}
 	if in.Notes != nil {
@@ -348,8 +373,8 @@ func shareTeamUpdateConn(w http.ResponseWriter, r *http.Request, sa *ShareAccess
 		jsonError(w, err.Error(), 400)
 		return
 	}
-	if c.Protocol == "SERIAL" && cur.Protocol != "SERIAL" {
-		jsonError(w, "Serial ports cannot be added through a share", 403)
+	if c.Protocol == "SERIAL" && (cur.Protocol != "SERIAL" || c.Host != cur.Host) {
+		jsonError(w, "Serial ports cannot be added or changed through a share", 403)
 		return
 	}
 	if jumpSet {
@@ -358,14 +383,13 @@ func shareTeamUpdateConn(w http.ResponseWriter, r *http.Request, sa *ShareAccess
 			return
 		}
 	}
-	if err := validateRoute(owner, cur.ID, &c); err != nil {
-		jsonError(w, err.Error(), 400)
-		return
-	}
 	next := c
 	next.ID, next.UserID = cur.ID, owner
 	if err := applyFolderDefaults(&next); err != nil {
 		databaseDown(w, "read the folder defaults", err)
+		return
+	}
+	if (routeChanged(cur, next) || protoChanged) && !shareTeamRouteOK(w, cur.ID, c, next) {
 		return
 	}
 	// A new address never receives the owner's saved login, and neither does a new way there,

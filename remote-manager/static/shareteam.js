@@ -24,11 +24,13 @@ Object.assign(LANGS.en, {
   st_tunnels_denied: 'Tunnels are not allowed for your account or the owner’s account.',
   st_host_hint: 'If you change the host, protocol or jump host without entering a login, the saved login is removed, so it is never sent to a different server. Another jump host keeps it only when WRM already knows this server’s host key.',
   st_dialog_note: 'A shared connection: what you save changes it for its owner and everyone in the share. Saved logins of the owner are never shown; you can enter a password or key instead.',
+  tun_load_failed: 'The tunnels could not be loaded, so they cannot be changed now',
   st_keep: 'Saved login of the owner',
   st_keep_d: 'The connection logs in with a key or credential that its owner saved. You cannot see it. Choose Password or Private key to replace it for everyone in the share.',
   st_jump_keep: '— as the owner set it —',
   st_jump_folder: 'as the folder, or direct',
   st_folder_keep: '— stays where it is —',
+  st_not_allowed: 'This share does not allow you to edit this.',
   st_login_removed: 'The saved login was removed because the connection now leads elsewhere. Enter a password or key, or ask the owner.',
   st_saved: 'Saved',
   st_start: 'Start',
@@ -57,11 +59,13 @@ Object.assign(LANGS.hr, {
   st_tunnels_denied: 'Tuneli nisu dopušteni vašem računu ili računu vlasnika.',
   st_host_hint: 'Ako promijenite host, protokol ili jump host, a ne upišete prijavu, spremljena prijava se briše, da se nikad ne pošalje drugom poslužitelju. Uz drugi jump host ostaje samo ako WRM već poznaje ključ (host key) ovog poslužitelja.',
   st_dialog_note: 'Dijeljena veza: što spremite, mijenja se i vlasniku i svima u dijeljenju. Spremljene prijave vlasnika nikad se ne prikazuju; umjesto njih možete upisati lozinku ili ključ.',
+  tun_load_failed: 'Tuneli se nisu učitali pa se sada ne mogu mijenjati',
   st_keep: 'Spremljena prijava vlasnika',
   st_keep_d: 'Veza se prijavljuje ključem ili vjerodajnicom koju je spremio vlasnik. Vi je ne vidite. Odaberite lozinku ili privatni ključ da je zamijenite za sve u dijeljenju.',
   st_jump_keep: '— kako je postavio vlasnik —',
   st_jump_folder: 'kao mapa ili izravno',
   st_folder_keep: '— ostaje gdje jest —',
+  st_not_allowed: 'Ovo vam dijeljenje ne dopušta uređivanje.',
   st_login_removed: 'Spremljena prijava je obrisana jer veza sada vodi drugamo. Upišite lozinku ili ključ ili se javite vlasniku.',
   st_saved: 'Spremljeno',
   st_start: 'Pokreni',
@@ -71,7 +75,7 @@ Object.assign(LANGS.hr, {
 });
 
 function stGroup(token) {
-  if (typeof isCollabMode !== 'undefined' && isCollabMode && token === collab.token) return {folders: collabFolders || [], connections: collabConns || [], share: collab.share || {}};
+  if (typeof isCollabMode !== 'undefined' && isCollabMode && token === collab.token) return {folders: collabFolders || [], connections: collabConns || [], share: {...collab.share, perms: collab.perms || {}}};
   return (sharedGroups || []).find(g => g.share && g.share.token === token) || {folders: [], share: {}};
 }
 
@@ -186,6 +190,7 @@ function shareConnJumpOptions(c, list, conns) {
 async function shareTeamEditConn(token, id, folderId, what) {
   const seq = ++connDialogSeq;
   const g = stGroup(token), perms = (g.share || {}).perms || {};
+  if (!perms.manage_connections && !(id && perms.edit_tunnels)) { showToast(t('st_not_allowed'), 'warning'); return; }
   const list = g.folders || [], shared = g.connections || [];
   let c = {name: '', protocol: 'SSH', host: '', username: '', auth_method: 'PASSWORD', folder_id: folderId || null, tags: [], notes: '', has_password: false};
   if (id && perms.manage_connections) {
@@ -241,14 +246,20 @@ async function shareConnSave() {
   const body = {name: el('m-name').value.trim(), protocol, host: el('m-host').value.trim(), username: el('m-user').value.trim(),
     web_path: el('m-webpath').value.trim(), tags: splitTagInput(el('m-tags').value), notes: el('m-notes').value, label: visualValue('m')};
   if (el('m-folder').value) body.folder_id = Number(el('m-folder').value);
-  // Only what was changed: an untouched jump host or login stays exactly as the owner set it.
+  // Only what was changed: the rest stays exactly as the owner has it, also when the owner
+  // changed it while this dialog was open.
+  if (!isNew) {
+    const c = s.conn, was = {name: c.name, protocol: c.protocol, host: c.host, username: c.username, web_path: c.web_path,
+      tags: c.tags, notes: c.notes, label: {color: (c.label || {}).color || '', icon: (c.label || {}).icon || ''}, folder_id: c.folder_id};
+    Object.keys(body).forEach(k => { if (JSON.stringify(body[k]) === JSON.stringify(was[k] == null ? '' : was[k])) delete body[k]; });
+  }
   if (el('m-jump').value !== s.jump) body.jump_id = el('m-jump').value === '' ? null : Number(el('m-jump').value);
   if (auth === 'PASSWORD' || auth === 'KEY') {
     if (isNew || auth !== s.conn.auth_method) body.auth_method = auth;
     if (auth === 'PASSWORD' && el('m-pass').value) body.password = el('m-pass').value;
     if (auth === 'KEY' && el('m-key').value.trim()) body.private_key = el('m-key').value;
   }
-  if (!s.tunnelsOnly && (!body.name || !body.host)) { showToast(t('name_host_required'), 'warning'); return; }
+  if (!s.tunnelsOnly && (!el('m-name').value.trim() || !el('m-host').value.trim())) { showToast(t('name_host_required'), 'warning'); return; }
   const done = busyButton(el('conn-save-btn'), t('saving'));
   if (!done) return;
   try {
@@ -256,6 +267,7 @@ async function shareConnSave() {
     if (!s.tunnelsOnly) {
       saved = await stFetch(s.token, '/connections' + (id ? '/' + id : ''), id ? 'PUT' : 'POST', body);
       id = id || saved.id;
+      if (saved.login_removed) showToast(t('st_login_removed'), 'warning', 8000);
       // If the tunnels fail now, saving again changes this connection instead of adding a second one.
       if (dialog === connDialogSeq) { el('m-id').value = id; s.conn = saved; s.jump = el('m-jump').value; }
     }
@@ -266,7 +278,6 @@ async function shareConnSave() {
     }
     if (dialog === connDialogSeq) { closeModal('modal-conn'); el('m-pass').value = ''; el('m-key').value = ''; tunnelEditor.dirty = false; }
     showToast(t(s.tunnelsOnly ? 'st_saved' : isNew ? 'connection_created' : 'connection_updated'), 'success');
-    if (saved.login_removed) showToast(t('st_login_removed'), 'warning', 8000);
     stReload();
   } catch (e) { showToast(e.message, 'error', 8000); } finally { done(); }
 }
