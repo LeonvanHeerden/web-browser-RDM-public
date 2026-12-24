@@ -10,6 +10,7 @@ import (
 	"log"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -1041,7 +1042,11 @@ func apiOIDCCallbackHandler(w http.ResponseWriter, r *http.Request) {
 			unknown(err)
 			return
 		} else if len(steps) > 0 {
-			http.Redirect(w, r, "/#sso-mfa="+url.QueryEscape(newMFATokenFor(u.ID, identityID))+"&steps="+strings.Join(steps, ","), http.StatusFound)
+			to := "/#sso-mfa=" + url.QueryEscape(newMFATokenFor(u.ID, identityID))
+			if slices.Contains(steps, "passkey") {
+				to += "&steps=" + strings.Join(steps, ",")
+			}
+			http.Redirect(w, r, to, http.StatusFound)
 			return
 		}
 	}
