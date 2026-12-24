@@ -268,7 +268,7 @@ P=$D; while [ ! -d "$P" ]; do P=${P%/*}; [ -n "$P" ] || P=/; done
 printf '%s\tP\t%s\n' $I "$P"
 if [ -w "$P" ]; then printf '%s\tW\t1\n' $I; else printf '%s\tW\t0\n' $I; fi
 printf '%s\tF\t%s\n' $I "$(df -Pk "$P" 2>/dev/null | awk 'NR==2 {print $4}')"
-printf '%s\tO\t%s\n' $I "$(ls -ldn "$P" 2>/dev/null | awk '{print $3":"$4}')"
+printf '%s\tO\t%s\n' $I "$(ls -ldn "$P/." 2>/dev/null | awk '{print $3":"$4}')"
 `)
 	}
 	sb.WriteString("echo WRM_DONE\n")
@@ -692,9 +692,6 @@ func (c itemCtx) placeStaged(s *deploySession, staging string, rels []string, ex
 	for _, rel := range rels {
 		_, had := existing[rel]
 		ops = append(ops, &deployOp{Rel: rel, Existed: had, tmp: staging + "/" + rel})
-		if had {
-			replaced = append(replaced, rel)
-		}
 		switch strings.ToLower(path.Ext(rel)) {
 		case ".py", ".js", ".mjs", ".cjs", ".sh":
 			check = append(check, rel)
@@ -705,6 +702,11 @@ func (c itemCtx) placeStaged(s *deploySession, staging string, rels []string, ex
 		c.log("backup", "fail", err.Error())
 		s.dropStaging(staging)
 		return nil, err
+	}
+	for _, op := range ops { // checkOps also finds the ones in directories that a scan skips
+		if op.Existed {
+			replaced = append(replaced, op.Rel)
+		}
 	}
 	if len(replaced) > 0 || vmd {
 		c.step("backup")

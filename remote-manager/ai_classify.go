@@ -515,6 +515,9 @@ func innerCommand(words []string) ([]string, string) {
 			if !nonInteractive {
 				return nil, "use sudo -n (sudo must not wait for a password)"
 			}
+			if i >= len(args) {
+				return nil, "sudo without a command"
+			}
 			words = args[i:]
 		case "timeout":
 			i := 0
@@ -535,6 +538,9 @@ func innerCommand(words []string) ([]string, string) {
 					i++
 				}
 				i++
+			}
+			if i >= len(args) {
+				return nil, name + " without a command"
 			}
 			words = args[i:]
 		case "xargs":
@@ -808,7 +814,19 @@ func aiWritePathOperands(name string, args []string) []string {
 		return ""
 	}
 	switch name {
-	case "cp", "mv", "install":
+	case "rm", "rmdir", "unlink", "shred":
+		return positionals(args, "-n", "--iterations", "-s", "--size")
+	case "chmod", "chown", "chgrp":
+		if p := positionals(args, "--reference", "--from"); len(p) > 1 {
+			return p[1:]
+		}
+	case "mv": // its sources go away
+		p := positionals(args, "-t", "--target-directory", "-S", "--suffix")
+		if dir := targetDir(); dir != "" {
+			p = append(p, dir)
+		}
+		return p
+	case "cp", "install":
 		if dir := targetDir(); dir != "" {
 			return []string{dir}
 		}

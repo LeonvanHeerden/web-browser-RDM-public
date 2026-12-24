@@ -437,35 +437,47 @@ var (
 	passwdFailRe    = regexp.MustCompile(`(?i)bad password|token manipulation|authentication failure|password unchanged|must wait|too short|too simple|too similar|palindrome|dictionary|have exhausted|failed preliminary|not changed|sorry|incorrect|denied|permission`)
 )
 
+// passwdNotSentError says that the server never got the new password, so it has the old one.
+type passwdNotSentError struct{ error }
+
 // changePasswordOnHost runs passwd on c (logged in with oldPW, or c's key) and answers its
 // prompts: current password → oldPW, new / retype → newPW.
 func changePasswordOnHost(c Connection, oldPW, newPW string) error {
+	sent, err := passwdOnHost(c, oldPW, newPW)
+	if err != nil && !sent {
+		return passwdNotSentError{err}
+	}
+	return err
+}
+
+// passwdOnHost runs passwd on the server. sent tells whether the new password was typed.
+func passwdOnHost(c Connection, oldPW, newPW string) (sent bool, err error) {
 	if c.AuthMethod == "PASSWORD" {
 		c.Password = oldPW
 	}
 	cl, err := dialSSH(c, nil)
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer cl.Close()
 	s, err := cl.NewSession()
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer s.Close()
 	if err := s.RequestPty("dumb", 40, 200, ssh.TerminalModes{ssh.ECHO: 0, ssh.TTY_OP_ISPEED: 38400, ssh.TTY_OP_OSPEED: 38400}); err != nil {
-		return fmt.Errorf("cannot open a terminal: %v", err)
+		return false, fmt.Errorf("cannot open a terminal: %v", err)
 	}
 	stdin, err := s.StdinPipe()
 	if err != nil {
-		return err
+		return false, err
 	}
 	stdout, err := s.StdoutPipe()
 	if err != nil {
-		return err
+		return false, err
 	}
 	if err := s.Start("env LC_ALL=C LANG=C passwd"); err != nil {
-		return fmt.Errorf("cannot run passwd: %v", err)
+		return false, fmt.Errorf("cannot run passwd: %v", err)
 	}
 	var mu sync.Mutex
 	var all, pending strings.Builder
@@ -535,6 +547,8 @@ func changePasswordOnHost(c Connection, oldPW, newPW string) error {
 	}
 	mu.Lock()
 	out := all.String()
+	sent = newPrompts > 0
+	rejected := failed
 	mu.Unlock()
 	out = strings.NewReplacer(oldPW, "•••", newPW, "•••").Replace(out)
 	lines := []string{}
@@ -547,22 +561,22 @@ func changePasswordOnHost(c Connection, oldPW, newPW string) error {
 	if len(tail) > 300 {
 		tail = "…" + tail[len(tail)-300:]
 	}
-	if failed != "" {
-		return fmt.Errorf("%s: %s", failed, tail)
+	if rejected != "" {
+		return sent, fmt.Errorf("%s: %s", rejected, tail)
 	}
 	if werr != nil {
 		if tail == "" {
 			tail = werr.Error()
 		}
-		if newPrompts == 0 && !passwdFailRe.MatchString(out) && !strings.Contains(strings.ToLower(out), "password") {
-			return fmt.Errorf("passwd is not available for this user: %s", tail)
+		if !sent && !passwdFailRe.MatchString(out) && !strings.Contains(strings.ToLower(out), "password") {
+			return sent, fmt.Errorf("passwd is not available for this user: %s", tail)
 		}
-		return fmt.Errorf("passwd failed: %s", tail)
+		return sent, fmt.Errorf("passwd failed: %s", tail)
 	}
-	if newPrompts == 0 {
-		return fmt.Errorf("passwd did not ask for a new password: %s", tail)
+	if !sent {
+		return sent, fmt.Errorf("passwd did not ask for a new password: %s", tail)
 	}
-	return nil
+	return sent, nil
 }
 
 // verifyLogin logs in to c with a password (c's own auth when it uses a key).
@@ -836,6 +850,7 @@ func runRotation(j *rotationJob, cr credential, newPW string, audit func(string,
 	j.set(func() { j.Stage = "change" })
 	var changed []*rotationHost
 	var failHost *rotationHost
+	unclear := false // the server that failed may have the new password
 	for _, h := range j.Hosts {
 		j.set(func() { h.State = "changing" })
 		err := changePasswordOnHost(h.conn, oldPW, newPW)
@@ -847,6 +862,14 @@ func runRotation(j *rotationJob, cr credential, newPW string, audit func(string,
 		} else if verifyPasswordLogin(h.conn, newPW) == nil {
 			// The same server under another name, changed a moment ago.
 			err = nil
+		} else if notSent := (passwdNotSentError{}); !errors.As(err, &notSent) {
+			// The connection broke while passwd had the new password: which one counts now?
+			switch whichPassword(h.conn, oldPW, newPW) {
+			case "new":
+				err = nil
+			case "":
+				unclear = true
+			}
 		}
 		if err != nil {
 			j.set(func() { h.State, h.Error = "failed", err.Error() })
@@ -896,6 +919,19 @@ func runRotation(j *rotationJob, cr credential, newPW string, audit func(string,
 			j.set(func() { h.State = "rolled_back" })
 		}
 	}
+	if unclear {
+		// It answers to neither password (usually it is not reachable now), so both stay in the vault.
+		status := failHost.Key + " may have the NEW password (the connection broke while it was being changed)"
+		if len(stuck) > 0 {
+			status += "; " + strings.Join(stuck, ", ") + " have the NEW password"
+		}
+		if err := updateCredential(`UPDATE credentials SET updated_at=?, rotation_status=? WHERE id=?`, now, "incomplete "+now+": "+status, cr.ID); err != nil {
+			logLine("credential rotation %d: the status could not be saved: %v", cr.ID, err)
+		}
+		audit("credential.rotation_incomplete", map[string]interface{}{"failed_on": failHost.Key, "unclear_on": failHost.Key, "new_password_on": stuck})
+		finish(false, fmt.Sprintf("Rotation failed on %s. %s. The new password is kept as pending in the vault: check which one works there", failHost.Key, status))
+		return
+	}
 	if len(stuck) > 0 {
 		// the pending password is in the vault since step 2
 		if err := updateCredential(`UPDATE credentials SET updated_at=?, rotation_status=? WHERE id=?`, now,
@@ -911,6 +947,27 @@ func runRotation(j *rotationJob, cr credential, newPW string, audit func(string,
 	}
 	audit("credential.rotation_failed", map[string]interface{}{"stage": "change", "failed_on": failHost.Key, "error": failHost.Error, "rolled_back": len(changed)})
 	finish(false, fmt.Sprintf("Rotation failed on %s; all servers keep the old password", failHost.Key))
+}
+
+// rotationProbeDelays are the waits between the attempts to learn which password a server has
+// after its connection broke (a variable for tests).
+var rotationProbeDelays = []time.Duration{2 * time.Second, 5 * time.Second, 15 * time.Second}
+
+// whichPassword tells which of the two passwords a server accepts: "old", "new" or "" when it
+// accepts neither.
+func whichPassword(c Connection, oldPW, newPW string) string {
+	for try := 0; ; try++ {
+		if verifyPasswordLogin(c, newPW) == nil {
+			return "new"
+		}
+		if verifyPasswordLogin(c, oldPW) == nil {
+			return "old"
+		}
+		if try >= len(rotationProbeDelays) {
+			return ""
+		}
+		time.Sleep(rotationProbeDelays[try])
+	}
 }
 
 func withPassword(c Connection, pw string) Connection {

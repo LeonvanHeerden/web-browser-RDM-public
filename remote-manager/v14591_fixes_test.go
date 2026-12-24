@@ -67,7 +67,7 @@ func TestV14591DeployNeverReplacesLinks(t *testing.T) {
 			in := e.check(t)
 			v, code := e.run(t, map[string]interface{}{"kind": "update", "items": []map[string]interface{}{
 				{"install_id": in.ID, "files": []string{"run.py", "lib/util.py"}, "modified_ok": []string{"lib/util.py"}}}})
-			if code != 200 || v.Items[0].State == "ok" || !strings.Contains(v.Items[0].Error, "nothing was changed: lib/util.py") {
+			if code != 200 || v.Items[0].State == "ok" || !strings.Contains(v.Items[0].Error, "lib/util.py is a symbolic link on the server or lies in a linked directory") {
 				t.Fatalf("run: %d %+v", code, v)
 			}
 			if readFile(t, shared+"/util.py") != "EDITED BY HAND\n" || readFile(t, e.dir+"/run.py") != runV19 {
@@ -76,12 +76,81 @@ func TestV14591DeployNeverReplacesLinks(t *testing.T) {
 			if fi, err := os.Lstat(link); err != nil || fi.Mode()&os.ModeSymlink == 0 {
 				t.Fatalf("the link was replaced: %v", err)
 			}
-			// without the linked file the rest is delivered
-			v, code = e.run(t, map[string]interface{}{"kind": "update", "items": []map[string]interface{}{{"install_id": in.ID, "files": []string{"run.py"}}}})
+			if in.Counts["linked"] != 1 || in.Counts["missing"] != 0 {
+				t.Fatalf("the check does not tell the linked file: %v", in.Counts)
+			}
+			var plan struct {
+				Items []struct{ Files []planFile }
+			}
+			if code := e.u.jsonDo("POST", "/api/git/plan", map[string]interface{}{"kind": "update", "install_ids": []int{in.ID}}, &plan); code != 200 || len(plan.Items) != 1 {
+				t.Fatalf("plan: %d %+v", code, plan)
+			}
+			for _, f := range plan.Items[0].Files {
+				if want := f.Path == "run.py"; f.Selected != want || (f.Path == "lib/util.py") != (f.State == "linked") {
+					t.Fatalf("plan: %+v", f)
+				}
+			}
+			// the default selection leaves the linked file out and delivers the rest
+			v, code = e.run(t, map[string]interface{}{"kind": "update", "items": []map[string]interface{}{{"install_id": in.ID}}})
 			if code != 200 || v.State != "done" || readFile(t, e.dir+"/run.py") != runV110 || readFile(t, shared+"/util.py") != "EDITED BY HAND\n" {
 				t.Fatalf("run without the link: %d %+v", code, v)
 			}
 		})
+	}
+}
+
+// A linked file that is what the target has is up to date.
+func TestV14591LinkedFileThatIsCurrent(t *testing.T) {
+	tg := gitTarget{Files: map[string]gitTargetFile{"a/x.py": {Hash: "h1"}, "b.py": {Hash: "h2"}, "c.py": {Hash: "h3"}}}
+	files, counts, state := compareInstall(tg, map[string]string{"b.py": "h2", "c.py": "other"}, map[string]bool{"a": true, "b.py": true}, nil)
+	if counts["linked"] != 1 || counts["ok"] != 1 || counts["modified"] != 1 || state != "review" || len(files) != 3 {
+		t.Fatalf("%v %s %+v", counts, state, files)
+	}
+	if _, counts, state = compareInstall(tg, map[string]string{"b.py": "h2", "c.py": "h3"}, map[string]bool{"a": true, "b.py": true}, nil); counts["linked"] != 1 || state != "ok" {
+		t.Fatalf("only a file behind a linked directory is not known: %v %s", counts, state)
+	}
+	if _, counts, state = compareInstall(tg, map[string]string{"b.py": "x", "a/x.py": "h1", "c.py": "h3"}, map[string]bool{"b.py": true}, nil); counts["linked"] != 1 || state != "review" {
+		t.Fatalf("a linked file with another content: %v %s", counts, state)
+	}
+}
+
+// Files in directories that a scan skips (venv …) are backed up and come back in a rollback.
+func TestV14591InstallBacksUpSkippedDirectories(t *testing.T) {
+	e := newDeployEnv(t, "v14591-venv")
+	writeFile(t, e.dir+"/venv/pyvenv.cfg", "home = original\n")
+	var conn Connection
+	conn.Host, conn.Username, conn.Password, conn.AuthMethod = e.h.addr, testSSHUser, testSSHPass, "PASSWORD"
+	cl, err := dialSSH(conn, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cl.Close()
+	s := &deploySession{cl: cl, in: gitInstall{Path: e.dir, App: "demo-api"}}
+	run := &gitRun{UserID: e.u.userID, Kind: "install"}
+	c := itemCtx{run: run, it: &gitRunItem{}}
+	if err := s.prepare(nil, false); err != nil {
+		t.Fatal(err)
+	}
+	place := func(check string) error {
+		staging := e.dir + "/" + gitStagingPrefix + "test"
+		writeFile(t, staging+"/venv/pyvenv.cfg", "home = new\n")
+		_, err := c.placeStaged(s, staging, []string{"venv/pyvenv.cfg"}, map[string]string{}, "demo", time.Now(), check)
+		return err
+	}
+	if err := place("exit 1"); err == nil || strings.Contains(err.Error(), "ROLLBACK FAILED") {
+		t.Fatalf("a failing check: %v", err)
+	}
+	if got := readFile(t, e.dir+"/venv/pyvenv.cfg"); got != "home = original\n" {
+		t.Fatalf("after the rollback: %q", got)
+	}
+	s.backup = ""
+	if err := place("true"); err != nil || readFile(t, s.backup+"/venv/pyvenv.cfg") != "home = original\n" || readFile(t, e.dir+"/venv/pyvenv.cfg") != "home = new\n" {
+		t.Fatalf("install: %v, backup %q", err, s.backup)
+	}
+	// a file that was never copied is not taken from the root of the file system
+	s.backup = ""
+	if err := s.restore([]*deployOp{{Rel: "venv/pyvenv.cfg", Existed: true}}, false); err == nil || readFile(t, e.dir+"/venv/pyvenv.cfg") != "home = new\n" {
+		t.Fatalf("restore without a backup: %v", err)
 	}
 }
 
@@ -167,6 +236,58 @@ func TestV14591RotationStopsWhenItCannotSave(t *testing.T) {
 	}
 }
 
+// The connection breaks while passwd has the new password, so nobody knows which one counts.
+func TestV14591RotationWithABrokenConnection(t *testing.T) {
+	old := rotationProbeDelays
+	rotationProbeDelays = []time.Duration{time.Millisecond}
+	t.Cleanup(func() { rotationProbeDelays = old })
+	for _, c := range []struct {
+		dropAt string
+		back   bool // the server answers again before the last look
+	}{{"after", false}, {"before", false}, {"after", true}, {"before", true}} {
+		t.Run(fmt.Sprintf("%s/%v", c.dropAt, c.back), func(t *testing.T) {
+			first, h := startFakeHost(t, "root", "Old-Pass-123"), startFakeHost(t, "root", "Old-Pass-123")
+			h.dropAt = c.dropAt
+			o, cr := rotationSetup(t, fmt.Sprintf("v14591-drop-%s-%v", c.dropAt, c.back), first, h)
+			if c.back {
+				rotationProbeDelays = []time.Duration{300 * time.Millisecond, 300 * time.Millisecond, 300 * time.Millisecond}
+				go func() {
+					for !h.down.Load() {
+						time.Sleep(time.Millisecond)
+					}
+					time.Sleep(200 * time.Millisecond)
+					h.down.Store(false)
+				}()
+			} else {
+				rotationProbeDelays = []time.Duration{time.Millisecond}
+			}
+			if code := o.jsonDo("POST", fmt.Sprintf("/api/credentials/%d/rotate", cr.ID), map[string]string{"mode": "rotate"}, nil); code != 200 {
+				t.Fatalf("rotate: %d", code)
+			}
+			st := waitRotation(t, o, cr.ID)
+			v, _ := loadCredential(cr.ID)
+			pw, pending, msg := decryptValue(v.password), decryptValue(v.pending), fmt.Sprint(st["message"])
+			switch {
+			case c.back && c.dropAt == "after": // the change is found out and counts
+				if st["ok"] != true || pw != h.pw() || pw != first.pw() || pw == "Old-Pass-123" || pending != "" {
+					t.Fatalf("%v, pending %v", st, pending != "")
+				}
+			case c.back: // the old one still counts
+				if st["ok"] == true || pw != "Old-Pass-123" || h.pw() != pw || first.pw() != pw || pending != "" {
+					t.Fatalf("%v, pending %v", st, pending != "")
+				}
+			default:
+				if st["ok"] == true || !v.Incomplete || pending == "" || !strings.Contains(msg, "may have the NEW password") || strings.Contains(msg, "all servers keep") {
+					t.Fatalf("%v, pending %v", st, pending != "")
+				}
+				if h.pw() != pw && h.pw() != pending || first.pw() != pw {
+					t.Fatal("a server has a password that the vault does not know")
+				}
+			}
+		})
+	}
+}
+
 // Renaming a credential never writes its password.
 func TestV14591RenameKeepsTheStoredPassword(t *testing.T) {
 	o, cr := rotationSetup(t, "v14591-rename")
@@ -226,6 +347,52 @@ func FuzzMediumIgnorePattern(f *testing.F) {
 	})
 }
 
+// Options without their value ended the whole program.
+func TestV14591WrapperWithoutItsCommand(t *testing.T) {
+	for _, c := range []string{"nice -n", "nice -c", "ionice -c", "sudo -n -u", "sudo -n", "timeout -s", "timeout 5", "xargs -n", "nice", "env -S", "env -u", "chroot", "flock", "watch -n", "nft", "ip", "nmcli", "exec -a", "rsync --delete"} {
+		for _, line := range []string{c, "ls | " + c, "sudo -n " + c, "sh -c '" + c + "'"} {
+			aiDestructive(line)
+			classifyReadOnly(line)
+			aiBlockedCandidates(line)
+			aiEvaluate(aiModeAuto, &aiAutoLimits{Allow: []string{"*"}, Deny: []string{"x"}, PathDeny: []string{"/x"}, MaxActions: 1, Until: time.Now().Add(time.Hour)}, aiAction{Kind: "command", Command: line}, "/root", time.Now())
+		}
+	}
+}
+
+func FuzzAIGuard(f *testing.F) {
+	for _, s := range []string{"nice -n", "sudo -n -u root env -S 'x y' rm -rf /", "f() { cd /; rm -rf etc; }; f", "trap 'cd / && rm -rf etc' EXIT", "rsync --delete a b --bwlimit", "ip link set down", "find -exec", "a=1 b=$(x) $c", "env -C"} {
+		f.Add(s)
+	}
+	auto := &aiAutoLimits{Allow: []string{"*"}, Deny: []string{"rm *"}, PathDeny: []string{"/srv/**"}, MaxActions: 1, Until: time.Now().Add(time.Hour)}
+	f.Fuzz(func(t *testing.T, line string) {
+		at := time.Now()
+		aiDestructive(line)
+		aiEvaluate(aiModeAuto, auto, aiAction{Kind: "command", Command: line}, "/root", time.Now())
+		aiEvaluate(aiModeAsk, nil, aiAction{Kind: "command", Command: line}, "/root", time.Now())
+		if d := time.Since(at); d > 10*time.Second {
+			t.Errorf("%d characters took %v", len(line), d)
+		}
+	})
+}
+
+// A long chain of wrappers must not keep a CPU busy.
+func TestV14591GuardIsFast(t *testing.T) {
+	auto := &aiAutoLimits{Allow: []string{"*"}, Deny: []string{"rm *"}, PathDeny: []string{"/srv/**"}, MaxActions: 1, Until: time.Now().Add(time.Hour)}
+	for _, line := range []string{strings.Repeat("nice ", 45) + "ls", strings.Repeat("nice ", 18000) + "ls", strings.Repeat("nice a ", 14000), strings.Repeat("env -S ", 14000) + "ls", "nice " + strings.Repeat("-x ", 30000) + "ls",
+		"timeout 10 ls " + strings.Repeat("aaaa ", 19000), strings.Repeat("nice a b;", 11000), strings.Repeat("(cd a && rm -rf b);", 5000), "foo " + strings.Repeat("rm -rf /srv/a ", 7000),
+		strings.Repeat("docker exec c nice ", 20) + "ls", strings.Repeat("ssh a nice ", 20) + "ls", strings.Repeat(`x "cd a" `, 11000)} {
+		at := time.Now()
+		aiDestructive(line)
+		aiEvaluate(aiModeAuto, auto, aiAction{Kind: "command", Command: line}, "/root", time.Now())
+		if d := time.Since(at); d > 45*time.Second { // about a second; the race detector is far slower
+			t.Errorf("%.40q…: %v", line, d)
+		}
+	}
+	if b := aiDestructive(strings.Repeat("nice ", 40) + "rm -rf /"); b == nil || b.Rule != "rm_root" {
+		t.Errorf("behind 40 wrappers: %+v", b)
+	}
+}
+
 // ─── the guard against destructive commands ──────────
 
 func TestV14591GuardSeesBehindKeywordsAndDirectories(t *testing.T) {
@@ -241,6 +408,13 @@ func TestV14591GuardSeesBehindKeywordsAndDirectories(t *testing.T) {
 		"find /tmp /etc -delete", "find -L /tmp /etc -name '*.conf' -delete", "find -- /etc -delete",
 		"rsync -a --delete /tmp/empty/ /etc/", "rsync -a --delete-after /tmp/empty/ /", "rsync -a --del /tmp/empty/ root@web:/usr/", "cd / && rsync -a --delete /tmp/empty/ etc/",
 		"iptables -F", "iptables -t filter -F", "iptables --flush INPUT", "iptables --table=filter --flush", "iptables -w 5 -F", "nft flush table inet filter", "nft delete table inet filter", "firewall-cmd --panic-on",
+		// a cd that another command runs, or a directory given as an option
+		`ssh web 'cd / && rm -rf etc'`, `trap 'cd / && rm -rf etc' EXIT`, `f() { cd /; rm -rf etc; }; f`, `function f { cd /; rm -rf etc; }; f`, `X=1 cd / && rm -rf etc`, `env -C / rm -rf etc`, `sudo -D / rm -rf etc`,
+		`sudo --chdir=/ rm -rf etc`, `systemd-run --working-directory=/ rm -rf etc`, `tmux new-session -d 'cd / && rm -rf etc'`,
+		// programs that start another one, listed or not
+		`setpriv --reuid 0 rm -rf /`, `gosu root rm -rf /`, `chpst -u root rm -rf /`, `prlimit --nofile=10 rm -rf /etc`, `ip netns exec x rm -rf /`, `kubectl exec p -- rm -rf /`, `kubectl exec -it p -c web -- rm -rf /etc`,
+		`some-runner -x 5 rm -rf /etc`, `some-runner dd if=/dev/zero of=/dev/sda`, `nice nice nice rm -rf /`, `nice -n 5 ionice -c 3 timeout 5 rm -rf /`, `env -S "nice rm -rf /"`, `env --split-string="nice rm" -rf /`,
+		`docker exec c nice rm -rf /`, `ssh -p 22 web nice -n 3 rm -rf /etc`, `watch -n 5 nice rm -rf /`, `rsync -a --delete ./x/ /etc/ --bwlimit 100`,
 		// what only asks must not hide what is refused
 		"cd /srv/app && rm -rf data; rm -rf /", "ip link set eth0 down; mkfs.ext4 /dev/sda",
 	}
@@ -252,6 +426,8 @@ func TestV14591GuardSeesBehindKeywordsAndDirectories(t *testing.T) {
 	asks := map[string]string{
 		"cd /srv/app && rm -rf node_modules": "relative_delete", "cd /var/www && rm -rf site": "relative_delete", "cd $DIR && rm -rf build": "relative_delete", "cd - && rm -rf build": "relative_delete",
 		"ip link set eth0 down": "network_down", "ip l set dev eth0 down": "network_down", "ifdown eth0": "network_down", "systemctl stop NetworkManager": "network_down", "nmcli con down lan": "network_down",
+		"ip link set down eth0": "network_down", "service networking stop": "network_down", "nmcli networking off": "network_down", "nmcli dev disconnect eth0": "network_down",
+		"cd ~root/.. && rm -rf etc": "relative_delete", "env -C /srv/app rm -rf data": "relative_delete", "rsync -a --delete dist/ /usr/share/nginx/html/": "system_sync", "rsync -a --delete x/ /etc/nginx/conf.d/": "system_sync",
 	}
 	for c, rule := range asks {
 		if b := aiDestructive(c); b == nil || !b.Ask || b.Rule != rule {
@@ -266,6 +442,9 @@ func TestV14591GuardSeesBehindKeywordsAndDirectories(t *testing.T) {
 		"if systemctl is-active nginx; then systemctl restart nginx; fi", "for f in a b; do echo $f; done", "iptables -F MYCHAIN", "iptables -t nat -F", "nft list ruleset", "ip link set eth0 up",
 		"rsync -a --delete build/ /tmp/site/", "rsync -a build/ /etc/nginx/", "find /tmp -name '*.log' -delete", "rm -rf build", "echo then rm -rf / is a bad idea", "grep -r 'cd / && rm' docs", "time make",
 		"cd /etc/nginx && nginx -t", "timeout 5 ls /", "cd /var/log && tail -n 5 syslog", "nmcli con show",
+		"rsync --delay-updates -a x /etc/y", "rsync -an --delete dist/ /usr/share/nginx/html/", "rsync -a --delete /etc/ backup:/srv/copies/etc/", "nft flush table ip nat", "nft delete table ip docker",
+		"nmcli con modify lan connection.autoconnect off", "nmcli radio wifi off", "git rm -r .", "git rm -r --cached /etc", "mc rm -r --force local/x", "docker rm -f web", "docker run --rm -v /:/host alpine ls /host",
+		"kubectl get pods", "ip addr show", "ip route add 10.0.0.0/8 via 10.0.0.1", `sed -i 's/rm -rf \/tmp/x/' a.sh`, "apt-get install rm", "tmux new -d htop", "flock -w 10 /tmp/a make", "sudo -C 3 rm old.log", "my-tool rm -r /srv/data/old",
 	} {
 		if b := aiDestructive(c); b != nil {
 			t.Errorf("false positive: %q %+v", c, b)
@@ -284,11 +463,20 @@ func TestV14591AutoModeFollowsDirectories(t *testing.T) {
 		"echo x > /srv/app/config.yml": aiDeny, "cd /srv/app && echo x > config.yml": aiDeny, "cd /srv; cd app; cp /tmp/a config.yml": aiDeny, "if cd /srv/app; then tee config.yml; fi": aiDeny,
 		"echo x > private/a": aiDeny, "cd private && touch a": aiDeny, "cd /srv/other && echo x > a": aiAllow, "cd $D && echo x > a": aiApprove,
 		"systemctl stop nginx": aiDeny, "if true; then systemctl stop nginx; fi": aiDeny, "sudo -n systemctl stop nginx": aiDeny, "systemctl restart nginx": aiAllow,
+		"ts=$(date +%F); cp a b-$ts": aiAllow, "env -C /srv/app cp /tmp/a x": aiDeny, "sudo -n env -C /srv/app nice touch x": aiDeny, "rm /srv/app/config.yml": aiDeny, "mv /srv/app/a /tmp/b": aiDeny, "mv /srv /tmp/b": aiDeny,
+		"chmod 600 /srv/app/a": aiDeny, "mkdir /srv/app/z": aiDeny, "cp /srv/app/a /tmp/b": aiAllow, "cat /srv/app/a": aiAllow, "grep -r cp /srv/app/a": aiAllow,
 		"R=rm; $R -rf /tmp/x": aiApprove, "$(echo rm) -rf /tmp/x": aiApprove, "$HOME/bin/tool run": aiAllow,
 		"if true; then cd /etc; cat shadow; fi": aiApprove, "cd /srv/data && rm -rf old": aiApprove, "for i in 1 2; do echo $i; done": aiAllow,
 	} {
 		if d := aiEvaluate(aiModeAuto, auto, aiAction{Tool: "run_command", Kind: "command", Command: c}, "/home/demo", now); d.Action != want {
 			t.Errorf("%q: %s (%s, %s), want %s", c, d.Action, d.Rule, d.Reason, want)
+		}
+	}
+	// an approval does not get around the deny lists
+	auto.Deny = []string{"rm *", "systemctl stop *", "ip link *", "nmcli *"}
+	for _, c := range []string{"cd /srv/other && rm -rf data", "systemctl stop NetworkManager", "ip link set eth0 down", "nmcli con down lan"} {
+		if d := aiEvaluate(aiModeAuto, auto, aiAction{Tool: "run_command", Kind: "command", Command: c}, "/home/demo", now); d.Action != aiDeny {
+			t.Errorf("%q is on the deny list: %+v", c, d)
 		}
 	}
 	for _, c := range []string{`$p='C:\Windows'; Remove-Item $p -Recurse -Force`, `[IO.Directory]::Delete('C:\data',$true)`, `[System.IO.Directory]::Delete($p, 1 -eq 1, $true)`, `(Get-Item C:\data).Delete($true)`} {

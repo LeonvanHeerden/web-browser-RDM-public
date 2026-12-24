@@ -64,7 +64,7 @@ var aiDestructiveRules = []struct{ ID, What string }{
 }
 
 // aiAskRules are the rules that ask instead of refusing.
-var aiAskRules = []string{"delete_top_files", "relative_delete", "network_down"}
+var aiAskRules = []string{"delete_top_files", "relative_delete", "network_down", "system_sync"}
 
 var aiSystemDirs = map[string]bool{
 	"/": true, "/bin": true, "/boot": true, "/dev": true, "/etc": true, "/home": true, "/lib": true, "/lib32": true, "/lib64": true,
@@ -246,7 +246,12 @@ func skipWrapperArgs(args []string) []string {
 	return nil
 }
 
-func blockWords(words []string) *aiBlock {
+func blockWords(words []string) *aiBlock { return blockWordsIn(words, true) }
+
+// blockWordsIn checks a command. With tails, everything a runner (nice, flock, kubectl exec …)
+// may start is checked too; for those checks tails is false, because each of them would look at
+// the same words again.
+func blockWordsIn(words []string, tails bool) *aiBlock {
 	words = words[shKeywordCount(words):]
 	// wrappers that run the rest of the line: env VAR=x, nohup, exec, command, setsid …
 	for len(words) > 0 {
@@ -265,18 +270,13 @@ func blockWords(words []string) *aiBlock {
 					if a == "-S" || a == "--split-string" || strings.HasPrefix(a, "--split-string=") {
 						var cmdStr string
 						if strings.HasPrefix(a, "--split-string=") {
-							cmdStr = strings.TrimPrefix(a, "--split-string=")
+							cmdStr = strings.Join(append([]string{strings.TrimPrefix(a, "--split-string=")}, rest[1:]...), " ")
 						} else if len(rest) >= 2 {
 							cmdStr = strings.Join(rest[1:], " ")
 						} else {
 							return nil
 						}
-						rest = strings.Fields(cmdStr)
-						if b := blockWords(rest); b != nil {
-							return b
-						}
-						words = rest
-						goto done
+						return blockWordsIn(strings.Fields(cmdStr), tails || strings.ContainsAny(cmdStr, " \t\n"))
 					}
 					if oneOf(a, "-u", "--unset", "-C", "--chdir") && len(rest) > 2 {
 						rest = rest[2:]
@@ -315,26 +315,34 @@ func blockWords(words []string) *aiBlock {
 				rest = rest[1:]
 			}
 			if len(rest) > 0 {
-				return blockWords(rest)
+				return blockWordsIn(rest, tails)
 			}
 			return nil
 		case oneOf(w, shRunners...):
 			var soft *aiBlock
-			for i := 1; i < len(words); i++ {
-				if b := blockWords(words[i:]); b != nil && !b.Ask && !b.Power {
-					return b
-				} else if b != nil && soft == nil {
-					soft = b
+			if tails {
+				if soft = blockTails(words); soft != nil && !soft.Ask && !soft.Power {
+					return soft
 				}
+			}
+			if b := blockSimple(words, false); b != nil { // ip link set … down
+				return b
 			}
 			return soft
 		case strings.HasPrefix(words[0], "-") && len(words) > 1 && !oneOf(w, "-c"):
 		default:
-			goto done
+			if b := blockSimple(words, tails); b != nil || !tails {
+				return b
+			}
+			return blockEmbedded(words)
 		}
 		words = words[1:]
 	}
-done:
+	return nil
+}
+
+// blockSimple checks one command without the wrappers in front of it.
+func blockSimple(words []string, tails bool) *aiBlock {
 	inner, _ := innerCommand(words)
 	if len(inner) == 0 {
 		inner = words
@@ -439,6 +447,9 @@ done:
 			if oneOf(pos[0], "auditd", "rsyslog", "syslog") {
 				return &aiBlock{Rule: "audit_off", Why: "service " + pos[0] + " stop stops logging"}
 			}
+			if oneOf(pos[0], "NetworkManager", "networking", "network") {
+				return &aiBlock{Rule: "network_down", Ask: true, Why: "service " + pos[0] + " stop takes the network down"}
+			}
 		}
 	case name == "kill":
 		for _, t := range pos {
@@ -486,7 +497,9 @@ done:
 			}
 		}
 	case name == "nft":
-		if len(pos) >= 2 && oneOf(pos[0], "flush", "delete") && (pos[1] == "ruleset" || pos[1] == "table") {
+		// a table of address translation or of Docker holds no rule that lets SSH in
+		if len(pos) >= 2 && oneOf(pos[0], "flush", "delete") && (pos[1] == "ruleset" ||
+			pos[1] == "table" && !oneOf(strings.ToLower(pos[len(pos)-1]), "nat", "mangle", "raw", "docker", "docker-bridges")) {
 			return &aiBlock{Rule: "ssh_lockout", Why: "nft " + pos[0] + " " + pos[1]}
 		}
 	case name == "firewall-cmd":
@@ -494,13 +507,15 @@ done:
 			return &aiBlock{Rule: "ssh_lockout", Why: "firewall-cmd --panic-on drops every connection"}
 		}
 	case name == "ip":
-		if len(pos) >= 3 && strings.HasPrefix("link", pos[0]) && pos[1] == "set" && pos[len(pos)-1] == "down" {
-			return &aiBlock{Rule: "network_down", Ask: true, Why: "takes the network interface " + pos[len(pos)-2] + " down"}
+		if len(pos) >= 3 && strings.HasPrefix("link", pos[0]) && strings.HasPrefix("set", pos[1]) && oneOf("down", pos[2:]...) {
+			return &aiBlock{Rule: "network_down", Ask: true, Why: "takes a network interface down (ip " + truncateStr(strings.Join(args, " "), 80) + ")"}
 		}
 	case name == "ifdown" || name == "ifconfig" && oneOf("down", pos...):
 		return &aiBlock{Rule: "network_down", Ask: true, Why: name + " takes a network interface down"}
 	case name == "nmcli":
-		if oneOf("off", pos...) || oneOf("down", pos...) || oneOf("disconnect", pos...) {
+		p := append(positionals(args, "-g", "--get-values", "-f", "--fields", "-c", "--colors", "-m", "--mode", "-w", "--wait"), "", "")
+		if strings.HasPrefix("networking", p[0]) && p[0] != "" && p[1] == "off" || p[0] != "" && strings.HasPrefix("connection", p[0]) && p[1] == "down" ||
+			p[0] != "" && strings.HasPrefix("device", p[0]) && oneOf(p[1], "disconnect", "down") {
 			return &aiBlock{Rule: "network_down", Ask: true, Why: "nmcli takes the network down"}
 		}
 	case name == "ufw":
@@ -524,29 +539,33 @@ done:
 			return &aiBlock{Rule: "root_account", Why: name + " " + strings.Join(args, " ")}
 		}
 	}
-	if b := blockWordsExtra(name, args, pos, inner); b != nil {
-		return b
-	}
-	return nil
+	return blockWordsExtra(name, args, pos, inner, tails)
 }
 
 // blockWordsExtra covers destructive classes beyond the original short list: disk wipers,
 // backup/anti-forensics, encryption/archiving of protected data, find -delete/-exec,
 // interpreters with code, remote shells, filters such as xargs, and container exec.
-func blockWordsExtra(name string, args, pos, inner []string) *aiBlock {
+func blockWordsExtra(name string, args, pos, inner []string, tails bool) *aiBlock {
 	switch {
 	case name == "rsync":
 		remove := false
 		for _, a := range args {
-			remove = remove || strings.HasPrefix(a, "--del")
+			remove = remove || a == "--del" || a == "--delete" || strings.HasPrefix(a, "--delete-")
 		}
-		if p := positionals(args, "-e", "--rsh", "-f", "--filter", "--exclude", "--include", "--exclude-from", "--include-from", "--files-from", "-T", "--temp-dir", "-B", "--block-size", "-M", "--remote-option"); remove && len(p) > 1 {
+		if p := positionals(args, rsyncValueOpts...); remove && len(p) > 1 && !hasOpt(args, "n", "--dry-run") {
 			t := p[len(p)-1]
 			if i := strings.LastIndex(t, ":"); i >= 0 {
 				t = t[i+1:]
 			}
-			if isCoreTarget(t) && !oneOf(t, ".", "") || strings.HasPrefix(t, "/") && isCoreTarget(cleanRemotePath(t)) {
+			if strings.HasPrefix(t, "/") {
+				t = cleanRemotePath(t)
+			}
+			switch {
+			case oneOf(t, ".", ""):
+			case isSystemTarget(t):
 				return &aiBlock{Rule: "rm_root", Why: "rsync --delete removes what is in " + t}
+			case isCoreTarget(t):
+				return &aiBlock{Rule: "system_sync", Ask: true, Why: "rsync --delete removes what is in " + t}
 			}
 		}
 	case name == "find":
@@ -607,7 +626,7 @@ func blockWordsExtra(name string, args, pos, inner []string) *aiBlock {
 			if a == "exec" && i+1 < len(args) {
 				tail := skipWrapperArgs(args[i+1:])
 				if len(tail) >= 2 {
-					if b := blockWords(tail[1:]); b != nil {
+					if b := blockWordsIn(tail[1:], tails); b != nil {
 						return b
 					}
 				}
@@ -625,7 +644,7 @@ func blockWordsExtra(name string, args, pos, inner []string) *aiBlock {
 			}
 		}
 		if len(rest) >= 2 {
-			if b := blockWords(rest[1:]); b != nil {
+			if b := blockWordsIn(rest[1:], tails); b != nil {
 				return b
 			}
 		}
@@ -867,6 +886,11 @@ func aiDestructiveDepth(cmd string, depth int) *aiBlock {
 	if len(cmd) > aiMaxCommandLength {
 		return &aiBlock{Rule: "nested", Why: "the command is longer than " + strconv.Itoa(aiMaxCommandLength) + " characters"}
 	}
+	for _, w := range looseSegments(cmd) {
+		if n := countWrappers(w); n > aiMaxWrappers {
+			return &aiBlock{Rule: "nested", Why: "one command line has " + strconv.Itoa(n) + " commands that run another one (sudo, env, nice …)"}
+		}
+	}
 	// Blocks that only ask must not hide one that refuses, so the whole line is read first.
 	var power, ask *aiBlock
 	refuses := func(b *aiBlock) bool {
@@ -1008,7 +1032,7 @@ func aiDestructiveDepth(cmd string, depth int) *aiBlock {
 	}
 	// Where the text of an argument is run as code, a cd in it counts too.
 	nested := newShDirs()
-	code := p.Err != "" || p.Subst || reRunsStrings.MatchString(cmd)
+	code := p.Err != "" || p.Subst || reRunsStrings.MatchString(cmd) || reQuotedCd.MatchString(cmd)
 	for _, w := range looseSegments(cmd) {
 		for i := range w {
 			// a nested command starts the segment or follows sh -c, eval, sudo, xargs …
@@ -1032,7 +1056,13 @@ func aiDestructiveDepth(cmd string, depth int) *aiBlock {
 				if b := inDirs(nested, w[i:], redirs); b != nil {
 					return b
 				}
-				nested.follow(w[i:], false)
+			}
+		}
+		if code { // ssh web 'cd /; …': the cd is anywhere in its part
+			for i := range w {
+				if oneOf(w[i], "cd", "pushd", "popd", "chdir") {
+					nested.follow(w[i:], false)
+				}
 			}
 		}
 	}
@@ -1091,6 +1121,9 @@ func findDeletesNamedFilesOnly(target string, args []string) bool {
 // reRunsStrings finds commands that run their string arguments as shell code (sh -c,
 // eval, ssh host 'cmd', watch, su -c, xargs …). On such a line quoted text is code.
 var reRunsStrings = regexp.MustCompile(`(?i)(^|[\s;&|(/` + "`" + `])(sh|bash|zsh|dash|ksh|mksh|ash|fish|csh|tcsh|busybox|toybox|eval|exec|ssh|watch|su|sudo\s+-s|script|xargs|parallel|nohup|timeout|nice|env|setsid|flock|runuser|chroot|nsenter|docker|podman|kubectl|python[0-9.]*|perl|ruby|node|php|lua|source|\.)($|[\s;&|)])`)
+
+// reQuotedCd finds a cd inside a quoted argument, which trap, tmux and others run later.
+var reQuotedCd = regexp.MustCompile(`["'][^"']*\b(cd|pushd|chdir)\s`)
 
 // aiPipeCheckText is the text the pipe-into-shell patterns look at. Text inside single
 // quotes is an argument (an awk program, a grep or sed pattern), not a pipeline: in

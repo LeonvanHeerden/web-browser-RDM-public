@@ -658,6 +658,12 @@ func aiEvaluate(mode string, auto *aiAutoLimits, act aiAction, home string, now 
 	// a command
 	cmd := act.Command
 	if b := aiDestructive(cmd); b != nil {
+		if (b.Ask || b.Power) && mode == aiModeAuto {
+			// an approval must not get around the deny lists of the session
+			if d := aiEvaluateAuto(auto, cmd, home, now, classifyReadOnly(cmd)); d.Action == aiDeny {
+				return d
+			}
+		}
 		if b.Ask && mode != aiModeReadOnly {
 			return aiDecision{Action: aiApprove, Rule: b.Rule, Reason: "⚠ " + b.Why + ": always needs the user's approval, never runs automatically"}
 		}
@@ -724,13 +730,20 @@ func aiEvaluateAuto(auto *aiAutoLimits, cmd, home string, now time.Time, v roVer
 	st, dirs := newROState(), newShDirs()
 	pathDeny := expandAll(auto.PathDeny, home)
 	// writes reports a target on the deny list, in every directory the line may be in.
-	writes := func(target string) *aiDecision {
-		for _, dir := range dirs.dirs {
-			if m := matchAny(pathDeny, aiExpandHome(shInDir(dir, target), home), true); m != "" {
-				return &aiDecision{Action: aiDeny, Rule: "auto_deny", Reason: "writes to a path on the session's deny list (" + m + ")"}
+	writes := func(in *shDirs, target string, whole bool) *aiDecision {
+		for _, dir := range in.dirs {
+			p := aiExpandHome(shInDir(dir, target), home)
+			m := matchAny(pathDeny, p, true)
+			for _, pat := range pathDeny { // rm -r and mv of a directory take what is below it along
+				if m == "" && strings.HasPrefix(pat, strings.TrimSuffix(p, "/")+"/") && whole {
+					m = pat
+				}
+			}
+			if m != "" {
+				return &aiDecision{Action: aiDeny, Rule: "auto_deny", Reason: "changes a path on the session's deny list (" + m + ")"}
 			}
 		}
-		if dirs.unknown && len(pathDeny) > 0 && shRelative(target) {
+		if in.unknown && len(pathDeny) > 0 && shRelative(target) {
 			return &aiDecision{Action: aiApprove, Rule: "auto_outside", Reason: "writes to " + target + " in a directory that WRM cannot tell from the command"}
 		}
 		return nil
@@ -743,7 +756,7 @@ func aiEvaluateAuto(auto *aiAutoLimits, cmd, home string, now time.Time, v roVer
 		for _, r := range s.Redirs {
 			if r.writes() && r.Target != "/dev/null" {
 				t := aiExpandHome(r.Target, home)
-				if d := writes(r.Target); d != nil {
+				if d := writes(dirs, r.Target, false); d != nil {
 					return *d
 				}
 				if !all && matchAny(expandAll(auto.PathAllow, home), t, true) == "" {
@@ -751,11 +764,17 @@ func aiEvaluateAuto(auto *aiAutoLimits, cmd, home string, now time.Time, v roVer
 				}
 			}
 		}
-		if inner, _ := innerCommand(s.Words); len(inner) > 0 {
-			name, _ := cmdName(inner[0])
-			for _, target := range aiWritePathOperands(name, inner[1:]) {
-				if d := writes(target); d != nil {
-					return *d
+		// the command that writes may stand behind wrappers: sudo -n env -C /srv nice touch x
+		if at := shPathCommandAt(s.Words); at >= 0 && len(pathDeny) > 0 {
+			first, _ := cmdName(s.Words[0])
+			name, _ := cmdName(s.Words[at])
+			args := s.Words[at+1:]
+			whole := name == "mv" || name == "rm" && hasRecursive(args)
+			if at == 0 || !oneOf(first, shTextCommands...) {
+				for _, target := range aiWritePathOperands(name, args) {
+					if d := writes(dirs.of(s.Words), target, whole); d != nil {
+						return *d
+					}
 				}
 			}
 		}
@@ -771,8 +790,16 @@ func aiEvaluateAuto(auto *aiAutoLimits, cmd, home string, now time.Time, v roVer
 			continue
 		}
 		name, _ := cmdName(s.Words[0])
-		if all && strings.ContainsAny(name, "$`") {
-			return aiDecision{Action: aiApprove, Rule: "auto_outside", Reason: "the name of the command is in a variable (" + truncateStr(s.Words[0], 80) + ")"}
+		if all {
+			w := s.Words // ts=$(date) only sets a variable
+			for len(w) > 0 && reAssignment.MatchString(w[0]) {
+				w = w[1:]
+			}
+			if len(w) > 0 {
+				if n, _ := cmdName(w[0]); strings.ContainsAny(n, "$`") {
+					return aiDecision{Action: aiApprove, Rule: "auto_outside", Reason: "the name of the command is in a variable (" + truncateStr(w[0], 80) + ")"}
+				}
+			}
 		}
 		st.at(segs, i)
 		dirs.follow(s.Words, st.sure)

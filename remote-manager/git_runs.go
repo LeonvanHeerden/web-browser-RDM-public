@@ -670,11 +670,14 @@ func gitPlan(userID int, kind, ref string, ids []int) ([]gitPlanItem, error) {
 		pi := gitPlanItem{InstallID: in.ID, ConnName: in.ConnName, App: in.App, Path: in.Path, Env: in.Env, Prod: isProdInstall(in), State: in.State,
 			Units: in.Units, FromVersion: in.VersionMD.Version, Files: []planFile{}, Counts: map[string]int{}, RestartPending: in.RestartPending,
 			HasVersionMD: in.VersionMD.Version != "" || in.VersionMD.App != ""}
-		server := map[string]string{}
+		server, links := map[string]string{}, map[string]bool{}
 		for _, f := range in.Files {
 			if f.ServerHash != "" {
 				server[f.Path] = f.ServerHash
 			}
+		}
+		for _, l := range in.Links {
+			links[l] = true
 		}
 		cur, haveCur := loadGitTarget(userID, in.App)
 		if haveCur && cur.Error == "" {
@@ -727,7 +730,7 @@ func gitPlan(userID int, kind, ref string, ids []int) ([]gitPlanItem, error) {
 		if len(in.Files) == 0 && in.State != "ok" {
 			pi.Error = "check this installation first"
 		}
-		pi.Files = planFiles(kind, t, server, curp, cat.IgnoreDirs)
+		pi.Files = planFiles(kind, t, server, links, curp, cat.IgnoreDirs)
 		pi.Eligible = true
 		for _, f := range pi.Files {
 			pi.Counts[f.State]++
@@ -1151,7 +1154,7 @@ func (run *gitRun) deployFiles(it *gitRunItem) error {
 			cur = &x
 		}
 	}
-	plan := planFiles(run.Kind, t, sr.Files, cur, cat.IgnoreDirs)
+	plan := planFiles(run.Kind, t, sr.Files, sr.Links, cur, cat.IgnoreDirs)
 	sel, err := selectRunFiles(plan, it)
 	from := parseVersionMD(sr.Version).Version
 	if from == "" {
@@ -1428,7 +1431,7 @@ func (run *gitRun) stampItem(it *gitRunItem) error {
 	if cat.readErr != nil {
 		return cat.readErr
 	}
-	plan := planFiles("update", t, sr.Files, nil, cat.IgnoreDirs)
+	plan := planFiles("update", t, sr.Files, sr.Links, nil, cat.IgnoreDirs)
 	run.set(func() { it.FromVersion, it.ToVersion = parseVersionMD(sr.Version).Version, t.Version })
 	differ := 0
 	for _, p := range plan {

@@ -2,6 +2,7 @@ package main
 
 import (
 	"path"
+	"regexp"
 	"strings"
 )
 
@@ -48,7 +49,104 @@ func (s shSegment) command() shSegment {
 // shRunners run the rest of their line after options of their own. Every tail is checked, so
 // their options need no table.
 var shRunners = []string{"flock", "taskset", "chrt", "unshare", "nsenter", "systemd-run", "setarch", "strace", "ltrace", "pkexec",
-	"numactl", "cgexec", "proot", "fakeroot", "firejail", "systemd-inhibit", "ionice", "nice", "timeout", "parallel", "script", "su", "daemonize", "start-stop-daemon"}
+	"numactl", "cgexec", "proot", "fakeroot", "firejail", "systemd-inhibit", "ionice", "nice", "timeout", "parallel", "script", "su", "daemonize", "start-stop-daemon",
+	"setpriv", "gosu", "su-exec", "chpst", "softlimit", "setuidgid", "envuidgid", "envdir", "prlimit", "cpulimit", "tini", "dumb-init", "bwrap", "runcon", "sg", "ip",
+	"dbus-run-session", "xvfb-run", "torsocks", "proxychains", "proxychains4", "eatmydata", "tmux", "screen", "at", "batch", "machinectl", "systemd-nspawn", "schroot",
+	"lxc", "lxc-attach", "incus", "pct", "kubectl", "oc", "k3s", "crictl", "ctr", "ansible", "salt", "pssh", "pdsh", "clush", "parallel-ssh"}
+
+// shOtherWrappers run another command too; blockWordsIn knows their options.
+var shOtherWrappers = []string{"sudo", "doas", "runuser", "env", "nohup", "exec", "command", "builtin", "setsid", "stdbuf", "unbuffer", "chroot", "eval", "busybox",
+	"toybox", "watch", "xargs", "time"}
+
+const (
+	// aiMaxWrappers is how many of them one command line may have. Nobody writes that many, and
+	// every one multiplies the work of the checks.
+	aiMaxWrappers = 48
+	// aiMaxTails is how far the command of a runner is looked for behind its options.
+	aiMaxTails = 400
+)
+
+func countWrappers(words []string) int {
+	n := 0
+	for _, w := range words {
+		if name, _ := cmdName(w); oneOf(name, shOtherWrappers...) || oneOf(name, shRunners...) {
+			n++
+		}
+	}
+	return n
+}
+
+// blockTails checks everything that the runner words[0] may start. A refusal wins over a
+// question. Behind the options only the arguments of the command follow, so the search ends
+// where plain words prevail.
+func blockTails(words []string) *aiBlock {
+	var soft *aiBlock
+	options, plain := 0, 0
+	for i := 1; i < len(words); i++ {
+		if i > 96 && plain > options+4 {
+			break
+		}
+		if i > aiMaxTails {
+			return &aiBlock{Rule: "nested", Why: "the command behind the options of " + words[0] + " could not be found"}
+		}
+		if b := blockWordsIn(words[i:], false); b != nil && !b.Ask && !b.Power {
+			return b
+		} else if b != nil && soft == nil {
+			soft = b
+		}
+		if strings.HasPrefix(words[i], "-") {
+			options++
+		} else {
+			plain++
+		}
+	}
+	return soft
+}
+
+// shTextCommands work with text, so a command among their arguments is only text.
+var shTextCommands = []string{"echo", "printf", "grep", "egrep", "fgrep", "zgrep", "rg", "ag", "ack", "sed", "awk", "gawk", "mawk", "man", "info", "help", "tldr", "which",
+	"whereis", "type", "whatis", "apropos", "history", "logger", "wall", "write", "mail", "mailx", "sendmail", "curl", "wget", "git", "hg", "svn", "gh", "glab", "jq", "yq",
+	"cat", "less", "more", "head", "tail", "tee", "ls", "test", "[", "[[", "read", "export", "set", "local", "declare", "case", "for", "notify-send", "journalctl", "ausearch",
+	"apt", "apt-get", "dnf", "yum", "zypper", "apk", "pacman", "dpkg", "rpm", "snap", "pip", "pip3", "npm", "yarn", "gem"}
+
+// blockEmbedded looks for a delete of system directories in the arguments of a command WRM
+// does not know: many programs start another one, and no list of them is complete.
+func blockEmbedded(words []string) *aiBlock {
+	name, _ := cmdName(words[0])
+	if oneOf(name, shTextCommands...) {
+		return nil
+	}
+	found := 0
+	for i := 1; i < len(words) && found < 16; i++ {
+		w, _ := cmdName(words[i])
+		if !oneOf(w, "rm", "dd", "chmod", "chown", "shred", "mv", "find") {
+			continue
+		}
+		found++
+		// only system directories written out in full: tools have an rm of their own (mc rm -r x)
+		tail := []string{w}
+		for _, a := range words[i+1:] {
+			if !strings.HasPrefix(a, "/") || isCoreTarget(cleanRemotePath(a)) || strings.HasPrefix(a, "/dev/") {
+				if oneOf(w, "rm", "mv", "find") && oneOf(a, ".", "..", "*", "./") {
+					continue
+				}
+				tail = append(tail, a)
+			}
+		}
+		if b := blockSimple(tail, false); b != nil && !b.Ask && !b.Power && oneOf(b.Rule, "rm_root", "mv_root", "chmod_root", "dd_disk", "shred_disk") {
+			return b
+		}
+	}
+	return nil
+}
+
+// rsyncValueOpts are rsync's options whose value is the next word.
+var rsyncValueOpts = []string{"-e", "--rsh", "--rsync-path", "-f", "--filter", "--exclude", "--exclude-from", "--include", "--include-from", "--files-from", "-T", "--temp-dir",
+	"-B", "--block-size", "-M", "--remote-option", "--backup-dir", "--suffix", "--chmod", "--chown", "--usermap", "--groupmap", "--copy-as", "--max-delete", "--max-size",
+	"--min-size", "--max-alloc", "--partial-dir", "--skip-compress", "--sockopts", "--timeout", "--contimeout", "-@", "--modify-window", "--compare-dest", "--copy-dest",
+	"--link-dest", "--compress-choice", "--zc", "--compress-level", "--zl", "--address", "--port", "--outbuf", "--out-format", "--log-file", "--log-file-format",
+	"--log-format", "--password-file", "--early-input", "--bwlimit", "--stop-after", "--time-limit", "--stop-at", "--write-batch", "--only-write-batch", "--read-batch",
+	"--protocol", "--iconv", "--checksum-choice", "--cc", "--checksum-seed", "--info", "--debug", "--stderr", "--config", "--dparam"}
 
 // shDirs follows the directories a command line may be in. "~" is where it starts.
 type shDirs struct {
@@ -61,8 +159,15 @@ func newShDirs() *shDirs { return &shDirs{dirs: []string{"~"}} }
 // follow takes over a cd or pushd. sure says that the rest runs only when it worked; otherwise
 // the directories from before stay possible.
 func (d *shDirs) follow(words []string, sure bool) {
-	for len(words) > 0 && oneOf(words[0], "builtin", "command") {
+	for len(words) > 0 && (oneOf(words[0], "builtin", "command", "eval") || reAssignment.MatchString(words[0])) {
 		words = words[1:]
+	}
+	// f() { cd /; …}: the parser hands the name of the function over in front of its first command
+	if len(words) > 1 && words[0] == "function" {
+		words = words[1:]
+	}
+	if len(words) > 1 && oneOf(words[1], "cd", "pushd", "chdir") && !oneOf(words[0], "cd", "pushd", "chdir") {
+		words, sure = words[1:], false
 	}
 	if len(words) == 0 {
 		return
@@ -88,7 +193,7 @@ func (d *shDirs) follow(words []string, sure bool) {
 			break
 		}
 	}
-	if to == "-" || reTildeDir.MatchString(to) || hasGlob(to) || strings.ContainsAny(to, "$`{") {
+	if to == "-" || strings.HasPrefix(to, "~") && to != "~" && !strings.HasPrefix(to, "~/") || hasGlob(to) || strings.ContainsAny(to, "$`{") {
 		d.unknown = true
 		return
 	}
@@ -111,6 +216,34 @@ func (d *shDirs) follow(words []string, sure bool) {
 		return
 	}
 	d.dirs = next
+}
+
+var reAssignment = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*\+?=`)
+
+// of returns the directories one command runs in: env -C, sudo -D, systemd-run
+// --working-directory and the like change it for that command alone.
+func (d *shDirs) of(words []string) *shDirs {
+	at := shPathCommandAt(words)
+	out := d
+	for i := 1; i < at; i++ {
+		w, to := words[i], ""
+		if oneOf(w, "-C", "-D", "--chdir", "--working-directory", "--wd", "--cwd", "--directory") && i+1 < at {
+			to = words[i+1]
+			i++
+		} else if (strings.HasPrefix(w, "-C") || strings.HasPrefix(w, "-D")) && len(w) > 2 {
+			to = w[2:]
+		} else if name, v, ok := strings.Cut(w, "="); ok && oneOf(name, "--chdir", "--working-directory", "--wd", "--wdns", "--cwd", "--directory") {
+			to = v
+		}
+		if to == "" {
+			continue
+		}
+		n := &shDirs{dirs: append([]string(nil), out.dirs...), unknown: out.unknown}
+		// a relative value may also be something else (sudo -C 3), so the old directories stay
+		n.follow([]string{"cd", "--", to}, strings.HasPrefix(to, "/"))
+		out = n
+	}
+	return out
 }
 
 // shInDir resolves p in dir. A path that climbs out of the home directory is taken from "/",
@@ -143,7 +276,7 @@ func shInDir(dir, p string) string {
 // directory the line is in.
 var shPathCommands = map[string]bool{
 	"rm": true, "rmdir": true, "unlink": true, "mv": true, "cp": true, "install": true, "ln": true, "scp": true, "rsync": true, "tee": true,
-	"chmod": true, "chown": true, "chgrp": true, "setfacl": true, "shred": true, "dd": true, "truncate": true, "find": true, "sed": true, "touch": true,
+	"chmod": true, "chown": true, "chgrp": true, "setfacl": true, "shred": true, "dd": true, "truncate": true, "find": true, "sed": true, "touch": true, "mkdir": true,
 }
 
 // shRelative reports whether a word can be a path relative to the current directory.
@@ -217,6 +350,7 @@ func isCoreTarget(p string) bool {
 // normal place to work in, so there the command needs an approval but is not refused.
 func aiBlockInDirs(d *shDirs, words []string, redirs []shRedir, check func([]string, []shRedir) *aiBlock) *aiBlock {
 	var ask *aiBlock
+	d = d.of(words)
 	for _, dir := range d.dirs {
 		if dir == "~" {
 			continue

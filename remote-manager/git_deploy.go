@@ -82,7 +82,7 @@ func (s *deploySession) run(script, stdin string, timeout time.Duration) (string
 // planFile is one file of a plan: its state against the target and the default choice.
 type planFile struct {
 	Path     string `json:"path"`
-	State    string `json:"state"` // ok | old | changed | missing | modified | protected
+	State    string `json:"state"` // ok | old | changed | missing | modified | linked | protected
 	Behind   int    `json:"behind,omitempty"`
 	Tag      string `json:"tag,omitempty"`
 	Date     string `json:"date,omitempty"`
@@ -93,11 +93,11 @@ type planFile struct {
 // planFiles classifies the files of an installation for an update (newT = the target it
 // follows) or an upgrade (newT = another ref; cur = the target it follows now, to tell
 // local changes from files of the old branch). Default selection: old + missing.
-func planFiles(kind string, newT gitTarget, server map[string]string, cur *gitTarget, ignore []string) []planFile {
-	fs, _, _ := compareInstall(newT, server, ignore)
+func planFiles(kind string, newT gitTarget, server map[string]string, links map[string]bool, cur *gitTarget, ignore []string) []planFile {
+	fs, _, _ := compareInstall(newT, server, links, ignore)
 	curState := map[string]string{}
 	if kind == "upgrade" && cur != nil && len(cur.Files) > 0 {
-		cs, _, _ := compareInstall(*cur, server, ignore)
+		cs, _, _ := compareInstall(*cur, server, links, ignore)
 		for _, f := range cs {
 			curState[f.Path] = f.State
 		}
@@ -154,6 +154,8 @@ func selectRunFiles(plan []planFile, it *gitRunItem) ([]planFile, error) {
 			continue
 		case p.State == "protected":
 			return nil, fmt.Errorf("%s is protected (per-host) and is never overwritten", rel)
+		case p.State == "linked":
+			return nil, fmt.Errorf("%s is a symbolic link on the server or lies in a linked directory: WRM does not replace it. Change the file it leads to, or register the real directory as its own installation", rel)
 		case p.Local && !okMod[rel]:
 			return nil, fmt.Errorf("%s was changed on the server since the check: check again and tick it explicitly", rel)
 		}
@@ -236,7 +238,7 @@ func (s *deploySession) prepare(existing []string, wantImports bool) error {
 	fmt.Fprintf(&sb, "[ -d %s ] || { echo 'E\tthe directory does not exist'; exit 0; }\n", q)
 	sb.WriteString(`echo "H	$(hostname 2>/dev/null || uname -n)"` + "\n")
 	sb.WriteString(`echo "U	$(id -un 2>/dev/null || whoami)"` + "\n")
-	fmt.Fprintf(&sb, "echo \"O\t$(ls -ldn %s | awk '{print $3\":\"$4}')\"\n", q)
+	fmt.Fprintf(&sb, "echo \"O\t$(ls -ldn %s/. | awk '{print $3\":\"$4}')\"\n", q)
 	sb.WriteString("for x in python3 node bash; do command -v $x >/dev/null 2>&1 && echo \"T\t$x\"; done\n")
 	fmt.Fprintf(&sb, "cd %s || exit 3\n", q)
 	sb.WriteString("while IFS= read -r f; do [ -f \"$f\" ] || continue; n=$(tr -cd '\\r' < \"$f\" | wc -c); if [ \"$n\" -gt 0 ]; then echo \"C\t1\t$f\"; else echo \"C\t0\t$f\"; fi; done\n")
@@ -324,10 +326,10 @@ echo WRM_DONE
 		}
 	}
 	if len(links) > 0 {
-		return fmt.Errorf("symbolic links are not replaced, nothing was changed: %s. Deselect them, or change the files they point to", listShort(links, 10))
+		return fmt.Errorf("symbolic links are not replaced, nothing was changed: %s. Check the installation again (they are then left out), or change the files they lead to", listShort(links, 10))
 	}
 	if len(unseen) > 0 {
-		return fmt.Errorf("files that the check did not see are on the server (for example behind a linked directory), nothing was changed: %s. Deselect them, or register the real directory as its own installation", listShort(unseen, 10))
+		return fmt.Errorf("files that the check did not see are on the server (for example behind a linked directory), nothing was changed: %s. Check the installation again, or register the real directory as its own installation", listShort(unseen, 10))
 	}
 	return nil
 }
@@ -525,7 +527,9 @@ func (s *deploySession) restore(ops []*deployOp, drop bool) error {
 		if op.tmp != "" {
 			fmt.Fprintf(&sb, "rm -f %s\n", shellQuote(op.tmp))
 		}
-		if op.Existed {
+		if op.Existed && s.backup == "" {
+			fmt.Fprintf(&sb, "{ %s; bad=1; }\n", shOut("F", op.Rel)) // never copied, so not ours to touch
+		} else if op.Existed {
 			t := path.Dir(f) + "/." + path.Base(f) + ".wrm-back"
 			fmt.Fprintf(&sb, "{ mkdir -p %s && cp -p \"$B\"/%s %s && mv -f %s %s; } || { %s; bad=1; }\n", shellQuote(path.Dir(f)), shellQuote(op.Rel), shellQuote(t), shellQuote(t), shellQuote(f), shOut("F", op.Rel))
 		} else {

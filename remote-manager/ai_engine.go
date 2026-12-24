@@ -10,6 +10,7 @@ import (
 	"log"
 	"net/http"
 	"path"
+	"runtime/debug"
 	"sort"
 	"strconv"
 	"strings"
@@ -2063,6 +2064,14 @@ func (s *aiSession) Prompt(r *http.Request, userID int, text string) error {
 	return nil
 }
 
+// recoverTurn is deferred by a turn: a fault in it ends that turn, not the whole server.
+func (s *aiSession) recoverTurn() {
+	if r := recover(); r != nil {
+		log.Printf("panic in an AI turn (recovered): %v\n%s", r, debug.Stack())
+		s.emit("error", map[string]interface{}{"error": "internal error: the answer was stopped (see WRM's log)"})
+	}
+}
+
 // Stop cancels the running turn (the session stays open).
 func (s *aiSession) Stop(userID int) {
 	s.mu.Lock()
@@ -2131,6 +2140,7 @@ func (s *aiSession) runTurn(ctx context.Context, cancel context.CancelFunc) {
 		s.saveCounters()
 		s.emit("busy", map[string]interface{}{"busy": false})
 	}()
+	defer s.recoverTurn()
 	s.gather(ctx)
 	maxSteps := settingInt("ai_max_steps")
 	for step := 0; step < maxSteps; step++ {
