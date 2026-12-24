@@ -250,7 +250,7 @@ func envProbe(s *deploySession) error {
 echo "H	$(hostname 2>/dev/null || uname -n)"
 echo "U	$(id -un 2>/dev/null || whoami)"
 P=$D; while [ ! -d "$P" ]; do P=${P%%/*}; [ -n "$P" ] || P=/; done
-echo "O	$(ls -ldn "$P" | awk '{print $3":"$4}')"
+echo "O	$(ls -ldn "$P/." | awk '{print $3":"$4}')"
 for x in python3 node bash; do command -v $x >/dev/null 2>&1 && echo "T	$x"; done
 echo WRM_DONE
 `, shellQuote(s.in.Path))

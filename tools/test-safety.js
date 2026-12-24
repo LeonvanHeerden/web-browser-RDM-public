@@ -18,8 +18,7 @@ const move = {mode: 'service', exe_from: 'C:\\Tools\\wrm\\wrm-pro.exe', exe_to: 
 const upgrade = {at: '2026-12-23T20:00:00Z', from: 'v14.58.0', to: 'v14.59.0', dir: 'C:\\Tools\\wrm\\remote_manager.db.copies\\20261223-200000_v14.58.0_to_v14.59.0', with_key: true};
 
 test('copies and location', {skip: !url && 'WRM_URL not set'}, async () => {
-  const {chromium} = require('playwright');
-  const browser = await chromium.launch();
+  const browser = await require('./browser').launch();
   try {
     for (const [lang, width, height] of [['en', 1280, 800], ['hr', 390, 844], ['hr', 1920, 1080]]) {
       const ctx = await browser.newContext({viewport: {width, height}, acceptDownloads: true});

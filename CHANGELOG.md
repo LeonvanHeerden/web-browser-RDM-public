@@ -32,6 +32,32 @@ Shared connections open in the same dialog as your own (#209).
 - No schema change and no new settings.
 - Tests: `v14610_share_dialog_test.go`, `tools/test-share-dialog.js`.
 
+## [14.60.1] - 2026-12-24
+
+Fixes from a review of the whole code of v14.59.0: its four high findings and everything found while checking the fixes. The medium and low findings follow in the next versions.
+
+### Fixed
+
+- **Git deployment and symbolic links.** An installation folder that is a symbolic link was read as empty: an update wrote over its files without a backup, and a rollback deleted them. WRM now follows the link of the folder itself. Linked files and files in linked folders inside it are shown as *behind a link* and are never replaced, and an update never touches a file that the scan did not see. Installing into an existing folder backs up files in folders that the scan skips. A rollback leaves a file alone when its backup is missing.
+- **Credential rotation could lose the new password.** It is stored in the vault as pending before the first server gets it. When the vault cannot be written, nothing is changed. When the connection breaks while a password is being changed, WRM finds out which one the server accepts, and keeps both when neither answer is possible. The password cannot be edited or deleted while a rotation runs.
+- **The command palette (Ctrl+K) listed nothing** since v14.30.0.
+- WRM ended itself when a key path was only `~`, when an ignore pattern of Medium had a backward range such as `[z-a]*`, or when a command for the AI guard was a wrapper without its command (`nice -n`). A fault in one tool call of the assistant no longer ends WRM.
+- Very long command lines (100 KB) kept the AI guard busy for up to a minute; now it takes about a second.
+
+### Security
+
+- **AI guard in automatic mode with `*`:** some destructive commands ran without a question. The guard now also reads commands after `then`, `do`, `else` and `!`, in quoted scripts, functions, `trap` and `alias`, and behind more programs that start another one. It follows `cd`, `pushd`, `env -C` and `sudo -D`. New rules: `relative_delete` (a delete that depends on the current directory: asks), `network_down` (asks), `system_sync` (`rsync --delete` below system folders: asks). `iptables` and `nft` flushes, more PowerShell forms and every starting point of `find` are covered.
+- **Deny lists of a session** also hold when the guard asks about a command, and *Files it must not change* now covers deleting, moving and changing the rights of a listed file, also after `cd` and behind wrappers.
+
+### Changed
+
+- `mv` into `/opt`, `/srv`, `/usr/local`, `/home`, `/mnt` and `/media`, and cleaning up `/var/tmp` with `find`, are no longer refused.
+
+### Database
+
+- No schema change and no new settings.
+- Tests: `v14591_fixes_test.go` (with two fuzz tests), `tools/test-smoke.js`. A new CI job, *UI in a browser*, starts WRM and runs all browser tests; a release waits for it.
+
 ## [14.60.0] - 2026-12-24
 
 Requests from users: monitoring for many servers (#292), sorted lists (#229) and the first part of the changes for shares (#209).

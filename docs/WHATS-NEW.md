@@ -2,6 +2,10 @@
 
 The [README](../README.md) shows the five latest versions. Earlier highlights are kept here, newest first; every change is in the [changelog](../CHANGELOG.md), and upgrade notes per version are in [UPGRADING.md](UPGRADING.md).
 
+## What's new in v14.57.0
+
+**Several WRM servers (access platform plan A5b, optional).** Two or more WRM nodes share one PostgreSQL database behind a load balancer. When a node stops or fails, its users stay signed in and go on at another one. *Admin panel → Nodes* shows which nodes run and what runs on each, and the overview lists and ends the sessions of all of them. Lockdown, sign-outs, withdrawn rights and failed sign-ins hold on every node, and a node that loses the database ends its sessions instead of going on without checks. One server on SQLite stays the default. Read [docs/NODES.md](NODES.md) first.
+
 ## What's new in v14.56.0
 
 **Optional PostgreSQL (access platform plan A5a).** With `DB_URL` WRM keeps its data in a PostgreSQL database (14 or newer) instead of the SQLite file, for example a managed one with point-in-time recovery. `wrm -migrate-to-postgres` moves an existing installation in one transaction and compares every table and the audit log; `wrm -export-db` goes back. WRM connects only over TLS with a checked certificate, and the Security page checks the connection and the rights of the database account. Protected backups work the same way. SQLite stays the default, and WRM still runs on one server at a time. Read [POSTGRESQL.md](POSTGRESQL.md) first.

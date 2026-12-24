@@ -275,9 +275,10 @@ func (s *roSpec) parse(args []roWord) (*roCall, string) {
 // the folders a relative path may start from. The home folder is where a command starts.
 type roState struct {
 	dirs   []string
-	sure   bool       // what follows this segment runs only when it worked (cd /srv/app && …)
-	piped  *shSegment // the command whose output this one reads
-	redirs []shRedir  // the redirections of this command
+	sure   bool              // what follows this segment runs only when it worked (cd /srv/app && …)
+	piped  *shSegment        // the command whose output this one reads
+	redirs []shRedir         // the redirections of this command
+	seen   map[string]string // the answers of aiReadDenied so far
 }
 
 func newROState() *roState { return &roState{dirs: []string{"~"}} }
@@ -349,7 +350,16 @@ func (st *roState) denied(p string) string {
 		return aiReadDenied(p)
 	}
 	for _, d := range st.dirs {
-		if why := aiReadDenied(strings.TrimSuffix(d, "/") + "/" + p); why != "" {
+		full := strings.TrimSuffix(d, "/") + "/" + p
+		why, known := st.seen[full]
+		if !known {
+			why = aiReadDenied(full)
+			if st.seen == nil {
+				st.seen = map[string]string{}
+			}
+			st.seen[full] = why
+		}
+		if why != "" {
 			return why
 		}
 	}
@@ -367,6 +377,9 @@ func (st *roState) chdir(to string, sure bool) string {
 		return "cd " + to + " hides the folder"
 	case to == "":
 		to = "~"
+	}
+	if len(st.dirs[0])+len(to) > maxDirLength {
+		return "too many folders"
 	}
 	var next []string
 	for _, d := range st.dirs {

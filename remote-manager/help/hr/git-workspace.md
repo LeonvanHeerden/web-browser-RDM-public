@@ -20,7 +20,7 @@ open: git
 - **Napredno:** Pregled, Servisi, Instalacije, Okruženja, Pokretanja, Aktivnost, .gitignore i Postavke. Svaka kartica ima kratko objašnjenje ispod zaglavlja.
 
 ## Sigurne promjene na serverima
-- **Ažuriraj / Nadogradi… / Vrati…:** pokretanja rade instalaciju za instalacijom i staju na prvoj grešci. Stare i nedostajuće datoteke su označene; datoteke *promijenjene ručno* zapisuju se samo ako ih označite; zaštićene nikad. Sigurnosne kopije idu u `.deploy-bak/`.
+- **Ažuriraj / Nadogradi… / Vrati…:** pokretanja rade instalaciju za instalacijom i staju na prvoj grešci. Stare i nedostajuće datoteke su označene; datoteke *promijenjene ručno* zapisuju se samo ako ih označite; zaštićene nikad. Datoteke *iza simboličke veze* (simbolička veza ili datoteka u povezanoj mapi) nikad se ne zamjenjuju: promijenite datoteku na koju veza vodi ili dodajte pravu mapu kao zasebnu instalaciju. Sigurnosne kopije idu u `.deploy-bak/`.
 - **Produkcija** (`env:prod`) traži da upišete ime servera.
 - **Okruženja:** poredani popis servera s pravilima; deploy je pregledani plan, probno pokretanje, zaključavanje na serveru, povijest i vraćanje.
 - **Instaliraj… / Prenesi…** postavljaju servis na novi server.

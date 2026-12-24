@@ -1284,7 +1284,7 @@ func envCell(userID int, app, env string) (map[string]interface{}, error) {
 						cd.CodeErr = serr.Error()
 						cd.Detected = gitDetected{State: "unknown"}
 					} else if s := scans[dc.d.Path]; s != nil && !s.Missing {
-						files, _, _ := compareInstall(t, s.Files, cat.IgnoreDirs)
+						files, _, _ := compareInstall(t, s.Files, s.Links, cat.IgnoreDirs)
 						cd.Detected = detectInstallVersion(t, s.Files, files)
 						cd.CodeKey = fileStateKey(files)
 						if s.Capped {

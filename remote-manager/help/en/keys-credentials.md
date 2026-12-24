@@ -21,7 +21,7 @@ A credential is one login (user + password or key) used by many connections, for
 - **Share** it with colleagues: they can use it but never see it.
 - **Only for hosts** (`*.dc1.example.com`, `10.0.0.0/8`, with a port if you like: `bastion.example.com:22`) stops a shared password from being sent to a foreign server. For the people you share it with, every jump host, proxy and RD Gateway on the way must match the list too. Your own proxies and those of an administrator are always allowed.
 - **A saved password stays with its address.** When you give a connection, proxy or BMC with a saved password another address, port or route, or change the host list, WRM asks you to confirm with your password (or enter the saved password again). Changing only the name or the tags never asks, and neither does a vault credential whose host list names the new address and every hop to it. A Git installation that writes a vault password into a file on the server asks too (with step-up on), because the file can be read there.
-- **Rotation:** *Check* logs in everywhere without changing anything; *Rotate* sets a new password on all its SSH servers and rolls back if one fails.
+- **Rotation:** *Check* logs in everywhere without changing anything; *Rotate* sets a new password on all its SSH servers and rolls back if one fails. The new password is in the vault before the first server gets it. If WRM is stopped or a server is lost in the middle, the credential is marked *rotation incomplete*: open *Show*, check which password works on the named server and save it with *Edit*.
 
 ## Certificates and Bitwarden
 - An OpenSSH user certificate (also from `opkssh login`) can be saved with a key: **📜 Certificate**.

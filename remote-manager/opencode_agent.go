@@ -569,6 +569,7 @@ func (s *aiSession) ocTurn(ctx context.Context, cancel context.CancelFunc, text 
 		s.saveCounters()
 		s.emit("busy", map[string]interface{}{"busy": false})
 	}()
+	defer s.recoverTurn()
 	s.mu.Lock()
 	o := s.oc
 	s.mu.Unlock()
