@@ -102,6 +102,23 @@ func blockTails(words []string) *aiBlock {
 	return soft
 }
 
+// findRunnerText returns the command that find -exec hands to a shell or a wrapper (sh -c
+// 'rm "$1"' _ {}, sudo rm {}), "" when it runs a program itself.
+func findRunnerText(args []string) string {
+	name, _ := cmdName(args[0])
+	if !oneOf(name, shStringRunners...) && !oneOf(name, shRunners...) && !oneOf(name, shOtherWrappers...) {
+		return ""
+	}
+	end := len(args)
+	for i, a := range args {
+		if a == ";" || a == "+" {
+			end = i
+			break
+		}
+	}
+	return strings.Join(args[1:end], " ")
+}
+
 // shTextCommands work with text, so a command among their arguments is only text.
 var shTextCommands = []string{"echo", "printf", "grep", "egrep", "fgrep", "zgrep", "rg", "ag", "ack", "sed", "awk", "gawk", "mawk", "man", "info", "help", "tldr", "which",
 	"whereis", "type", "whatis", "apropos", "history", "logger", "wall", "write", "mail", "mailx", "sendmail", "curl", "wget", "git", "hg", "svn", "gh", "glab", "jq", "yq",
@@ -258,8 +275,8 @@ var reAssignment = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*\+?=`)
 
 // of returns the directories one command runs in: env -C, sudo -D, systemd-run
 // --working-directory and the like change it for that command alone.
-func (d *shDirs) of(words []string) *shDirs {
-	at := shPathCommandAt(words)
+// at is the place of the file command in words.
+func (d *shDirs) of(words []string, at int) *shDirs {
 	out := d
 	for i := 1; i < at; i++ {
 		w, to := words[i], ""
@@ -332,7 +349,7 @@ func aiWalkDirs(p shParsed, start *shDirs, nesting int, check func(*shDirs, []st
 		if nesting < 3 {
 			for _, script := range scripts {
 				if q := shParse(script); q.Err == "" {
-					in := *dirs.of(s.Words)
+					in := *dirs.of(s.Words, len(s.Words))
 					if b := aiWalkDirs(q, &in, nesting+1, check); b != nil {
 						return b
 					}
@@ -441,20 +458,34 @@ func shRelative(w string) bool {
 
 // shPathCommandAt finds the file command of a line, also behind wrappers (-1 when there is none).
 func shPathCommandAt(words []string) int {
-	for i, w := range words {
-		if name, _ := cmdName(w); shPathCommands[name] {
-			return i
-		}
+	if at, _ := shPathCommandsAt(words); len(at) > 0 {
+		return at[0]
 	}
 	return -1
 }
 
+// shPathCommandsAt returns every place where a file command may stand. The first one can be the
+// value of an option (sudo -u find rm …), so whoever looks for danger looks at all of them.
+// more is true when there are too many to look at.
+func shPathCommandsAt(words []string) (at []int, more bool) {
+	for i, w := range words {
+		if name, _ := cmdName(w); shPathCommands[name] {
+			if len(at) == 16 {
+				return at, true
+			}
+			at = append(at, i)
+		}
+	}
+	return at, false
+}
+
 // inDir returns the command as it reads from "/": relative operands of file commands and
 // relative redirection targets are written with their directory. ok is false when nothing
-// changes. roots are the operands that were rewritten.
-func inDir(words []string, redirs []shRedir, dir string) (w []string, r []shRedir, roots []string, ok bool) {
+// changes. roots are the operands that were rewritten. at is the place of the file command (-1
+// when there is none).
+func inDir(words []string, redirs []shRedir, dir string, at int) (w []string, r []shRedir, roots []string, ok bool) {
 	w = append([]string(nil), words...)
-	if at := shPathCommandAt(words); at >= 0 {
+	if at >= 0 {
 		name, _ := cmdName(words[at])
 		for i := at + 1; i < len(w); i++ {
 			a := w[i]
@@ -486,10 +517,12 @@ func inDir(words []string, redirs []shRedir, dir string) (w []string, r []shRedi
 // aiCoreTrees hold the operating system itself.
 var aiCoreTrees = []string{"/bin", "/boot", "/dev", "/efi", "/etc", "/lib", "/lib32", "/lib64", "/libx32", "/proc", "/root", "/sbin", "/sys", "/usr", "/var/lib", "/var/log"}
 
-// isCoreRoot reports whether p is / or one of the system's own trees as a whole.
+// isCoreRoot reports whether p is / or one of the system's own directories as a whole. The
+// others in aiSystemDirs hold data and programs that an administrator puts there.
 func isCoreRoot(p string) bool {
 	p = strings.TrimSuffix(cleanRemotePath(p), "/*")
-	return p == "/" || p == "" || oneOf(p, aiCoreTrees...)
+	return p == "/" || p == "" || oneOf(p, aiCoreTrees...) ||
+		aiSystemDirs[p] && !oneOf(p, "/home", "/media", "/mnt", "/opt", "/srv", "/usr/local")
 }
 
 // isTempTree reports whether p is /var/tmp or lies in it: cleaning it up is as ordinary as /tmp.
@@ -515,13 +548,32 @@ func isCoreTarget(p string) bool {
 // is refused as if it had been written out. Data below /srv, /opt, /home and the like is a
 // normal place to work in, so there the command needs an approval but is not refused.
 func aiBlockInDirs(d *shDirs, words []string, redirs []shRedir, check func([]string, []shRedir) *aiBlock) *aiBlock {
+	places, more := shPathCommandsAt(words)
+	if len(places) == 0 {
+		return aiBlockInDirsAt(d, words, redirs, -1, check)
+	}
 	var ask *aiBlock
-	d = d.of(words)
+	for _, at := range places {
+		if b := aiBlockInDirsAt(d, words, redirs, at, check); b != nil && !b.Ask {
+			return b
+		} else if ask == nil {
+			ask = b
+		}
+	}
+	if ask == nil && more && (d.unknown || len(d.dirs) > 1 || d.dirs[0] != "~") {
+		return &aiBlock{Rule: "relative_delete", Ask: true, Why: "too many file commands in one command to follow after a cd"}
+	}
+	return ask
+}
+
+func aiBlockInDirsAt(d *shDirs, words []string, redirs []shRedir, at int, check func([]string, []shRedir) *aiBlock) *aiBlock {
+	var ask *aiBlock
+	d = d.of(words, at)
 	for i, dir := range d.dirs {
 		if dir == "~" {
 			continue
 		}
-		w, r, roots, ok := inDir(words, redirs, dir)
+		w, r, roots, ok := inDir(words, redirs, dir, at)
 		if !ok {
 			continue
 		}
@@ -548,13 +600,11 @@ func aiBlockInDirs(d *shDirs, words []string, redirs []shRedir, check func([]str
 			ask = b
 		}
 	}
-	if ask == nil && d.unknown {
-		if at := shPathCommandAt(words); at >= 0 {
-			name, _ := cmdName(words[at])
-			args := words[at+1:]
-			if pos := positionals(args); len(pos) > 0 && shRelative(pos[0]) && (name == "rm" && hasRecursive(args) || name == "find" && anyArg(args, "-delete")) {
-				return &aiBlock{Rule: "relative_delete", Ask: true, Why: "deletes " + pos[0] + " in a directory that WRM cannot tell from the command"}
-			}
+	if ask == nil && d.unknown && at >= 0 {
+		name, _ := cmdName(words[at])
+		args := words[at+1:]
+		if pos := positionals(args); len(pos) > 0 && shRelative(pos[0]) && (name == "rm" && hasRecursive(args) || name == "find" && anyArg(args, "-delete")) {
+			return &aiBlock{Rule: "relative_delete", Ask: true, Why: "deletes " + pos[0] + " in a directory that WRM cannot tell from the command"}
 		}
 	}
 	return ask

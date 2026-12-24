@@ -581,28 +581,45 @@ func psDestructive(script string) *psBlock {
 // aiEvaluatePS decides a run_powershell call (see aiEvaluate for the shell).
 func aiEvaluatePS(mode string, auto *aiAutoLimits, cmd string, now time.Time) aiDecision {
 	plain := psPlain(cmd)
-	b := psDestructive(cmd)
-	if b == nil {
-		b = psDestructive(plain)
-	}
-	if b != nil {
-		if b.power && getSetting("ai_allow_power") == "ask" && mode != aiModeReadOnly {
-			return aiDecision{Action: aiApprove, Rule: "power", Reason: "power command (" + b.why + "): always needs an approval"}
+	powerAsks := getSetting("ai_allow_power") == "ask" && mode != aiModeReadOnly
+	// What only needs an approval must not hide a refusal further on, so all checks run first.
+	var ask *aiDecision
+	for _, text := range []string{cmd, plain} {
+		if b := psDestructive(text); b != nil {
+			if !b.power || !powerAsks {
+				return aiDecision{Action: aiDeny, Rule: b.rule, Reason: "blocked: " + b.why}
+			}
+			if ask == nil {
+				ask = &aiDecision{Action: aiApprove, Rule: "power", Reason: "power command (" + b.why + "): always needs an approval"}
+			}
 		}
-		return aiDecision{Action: aiDeny, Rule: b.rule, Reason: "blocked: " + b.why}
 	}
 	// PowerShell goes through the same central destructive guard as POSIX commands so
 	// encoded scripts, loops, recovery deletion and user-data wipes cannot slip through.
 	for _, text := range []string{cmd, plain} {
-		if b := aiDestructive(text); b != nil {
-			if b.Ask && mode != aiModeReadOnly {
-				return aiDecision{Action: aiApprove, Rule: b.Rule, Reason: "⚠ " + b.Why + ": always needs the user's approval, never runs automatically"}
+		b := aiDestructive(text)
+		switch {
+		case b == nil:
+		case b.Ask && mode != aiModeReadOnly:
+			if ask == nil {
+				ask = &aiDecision{Action: aiApprove, Rule: b.Rule, Reason: "⚠ " + b.Why + ": always needs the user's approval, never runs automatically"}
 			}
-			if b.Power && getSetting("ai_allow_power") == "ask" && mode != aiModeReadOnly {
-				return aiDecision{Action: aiApprove, Rule: "power", Reason: "power command (" + b.Why + "): always needs an approval"}
+		case b.Power && powerAsks:
+			if ask == nil {
+				ask = &aiDecision{Action: aiApprove, Rule: "power", Reason: "power command (" + b.Why + "): always needs an approval"}
 			}
+		default:
 			return aiDecision{Action: aiDeny, Rule: b.Rule, Reason: "blocked: " + b.Why}
 		}
+	}
+	if ask != nil {
+		// a question does not get around the session's deny list either
+		if mode == aiModeAuto && auto != nil {
+			if m := matchAny(auto.Deny, strings.Join(strings.Fields(cmd), " "), false); m != "" {
+				return aiDecision{Action: aiDeny, Rule: "auto_deny", Reason: "the script matches the session's deny list (" + m + ")"}
+			}
+		}
+		return *ask
 	}
 	v := psClassify(cmd)
 	if v.ReadOnly {

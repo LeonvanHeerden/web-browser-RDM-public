@@ -607,3 +607,66 @@ func TestV14591AutoModeFollowsDirectories(t *testing.T) {
 		t.Errorf("an ordinary deletion: %+v", d)
 	}
 }
+
+// The security review of v14.59.1: an ordinary cleanup or question at the start of a line must
+// not hide what follows, and a deny list must hold for names and for options with odd values.
+func TestV14591SecurityReview(t *testing.T) {
+	newTestServer(t) // with a database for the settings
+	auto := &aiAutoLimits{Allow: []string{"*"}, PathDeny: []string{"*.env", "/srv/app/**"}, MaxActions: 100, Until: time.Now().Add(time.Hour)}
+	for cmd, want := range map[string]string{
+		`find /var/tmp -type f -mtime +7 -delete; find /etc -type f -exec unlink {} \;`:        aiDeny,
+		`find /var/tmp /etc -type f -exec unlink {} \;`:                                        aiDeny,
+		`find /tmp /etc -type f -exec unlink {} \;`:                                            aiDeny,
+		`find -L /tmp "/etc" -type f -exec unlink {} \;`:                                       aiDeny,
+		`find "/home" -type f -exec sh -c 'rm "$1"' _ {} \;`:                                   aiDeny,
+		`find "/etc" -type f -exec sudo -n rm {} \;`:                                           aiDeny,
+		`find /var/tmp -type f -delete && find /home -type f -exec sh -c 'rm -f "$1"' _ {} \;`: aiDeny,
+		`find /var/tmp/../../etc -type f -exec unlink {} \;`:                                   aiDeny,
+		`find /var/tmp -type f -mtime +7 -delete`:                                              aiAllow,
+		`find logs cache -name '*.log' -delete`:                                                aiAllow,
+		`echo x > prod.env`:                                                                    aiDeny,
+		`tee prod.env`:                                                                         aiDeny,
+		`cd /srv/other && echo x > prod.env`:                                                   aiDeny,
+		`echo x > other.txt`:                                                                   aiAllow,
+		`echo evil | xargs -a /tmp/find tee /srv/app/config.yml`:                               aiDeny,
+		`sudo -n -u find tee /srv/app/x`:                                                       aiDeny,
+		`sudo -n -u rm -g mv -p find touch ` + strings.Repeat("cp ", 20) + `tee /srv/app/x`:    aiDeny,
+		`xyz ` + strings.Repeat("ln ", 20) + `tee /srv/app/x`:                                  aiDeny,
+		`xyz ` + strings.Repeat("ln -s ", 20) + `tee README`:                                   aiApprove,
+		`grep rm /srv/app/x`:                                                                   aiAllow,
+		`cd /etc; sudo -n -u find rm -rf nginx`:                                                aiDeny,
+		`env -C /etc sh -c 'rm -rf nginx'`:                                                     aiDeny,
+		`cd /srv/web && ln -s a b && git add ` + strings.Repeat("cp ", 20):                     aiApprove,
+		`mv /tmp/ls /usr/bin/`:                                                                 aiDeny,
+		`mv x /var`:                                                                            aiDeny,
+		`mv x /usr/local`:                                                                      aiAllow,
+		`rsync -a --delete x/ /usr/bin/`:                                                       aiDeny,
+	} {
+		d := aiEvaluate(aiModeAuto, auto, aiAction{Kind: "command", Command: cmd}, "/root", time.Now())
+		if d.Action != want {
+			t.Errorf("%s: %s %s (%s), want %s", cmd, d.Action, d.Rule, d.Reason, want)
+		}
+	}
+	if _, err := setSetting("ai_allow_power", "ask"); err != nil {
+		t.Fatal(err)
+	}
+	defer setSetting("ai_allow_power", "off")
+	denied := &aiAutoLimits{Allow: []string{"*"}, Deny: []string{"*ifdown*"}, MaxActions: 100, Until: time.Now().Add(time.Hour)}
+	for _, c := range []struct {
+		script string
+		auto   *aiAutoLimits
+		want   string
+	}{
+		{"ifdown x; Rem`ove-Item C:\\data -Rec`urse -Force", auto, aiDeny},
+		{"ifdown x; r`d /s /q C:\\data", auto, aiDeny},
+		{"Restart-Computer; Rem`ove-Item C:\\data -Rec`urse", auto, aiDeny},
+		{"Restart-Computer; Clear-Ev`entLog System", auto, aiDeny},
+		{"Restart-Computer", auto, aiApprove},
+		{"ifdown x", auto, aiApprove},
+		{"ifdown x", denied, aiDeny},
+	} {
+		if d := aiEvaluatePS(aiModeAuto, c.auto, c.script, time.Now()); d.Action != c.want {
+			t.Errorf("PowerShell %s: %s %s (%s), want %s", c.script, d.Action, d.Rule, d.Reason, c.want)
+		}
+	}
+}

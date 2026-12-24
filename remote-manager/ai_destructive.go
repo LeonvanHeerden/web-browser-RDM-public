@@ -606,11 +606,13 @@ func blockWordsExtra(name string, args, pos, inner []string, tails bool) *aiBloc
 		for i, a := range args {
 			if oneOf(a, "-exec", "-execdir", "-ok", "-okdir") && i+1 < len(args) {
 				sub, _ := cmdName(args[i+1])
-				if oneOf(sub, "rm", "rmdir", "shred", "dd", "truncate") {
+				if oneOf(sub, "rm", "rmdir", "unlink", "shred", "dd", "truncate") {
 					danger = true
 					if sub == "shred" {
 						shred = true
 					}
+				} else if reFindRuns.MatchString(findRunnerText(args[i+1:])) {
+					danger = true
 				}
 			}
 		}
@@ -1094,7 +1096,9 @@ func aiDestructiveDepth(cmd string, depth int) *aiBlock {
 
 var (
 	reXargsRm       = regexp.MustCompile(`(?is)(?:^|[|;&\n])\s*xargs\b[^\n;]*\b(rm|shred|dd)\b[^\n;]*-(?:[a-z]*[rR][a-z]*)\b`)
-	reFindProtected = regexp.MustCompile(`(?is)\bfind\s+(?:-[a-z]+\s+)*(/(?:etc|home|root|usr|var|boot|opt|srv|bin|sbin|lib[0-9]*|backup|backups|data)\b[^\n;]*)-(?:[^\n;]*\s)?-(?:delete|exec(?:dir)?|ok(?:dir)?)\b`)
+	reFindRuns      = regexp.MustCompile(`(^|[^\w.-])(rm|rmdir|unlink|shred|truncate)([^\w.-]|$)`)
+	reVarTmp        = regexp.MustCompile(`/var/tmp[^\s;|&'"()<>]*`)
+	reFindProtected = regexp.MustCompile(`(?is)\bfind\s+(?:-[a-z]+\s+)*(?:[^\s;|&()!-][^\s;|&]*\s+)*(/(?:etc|home|root|usr|var|boot|opt|srv|bin|sbin|lib[0-9]*|backup|backups|data)\b[^\n;]*)-(?:[^\n;]*\s)?-(?:delete|exec(?:dir)?|ok(?:dir)?)\b`)
 	reBase64Shell   = regexp.MustCompile(`(?is)\b(?:eval|sh|bash|zsh|dash|ksh)\b[^\n;]*(?:base64\s+(?:-d|--decode)|echo\s+[a-z0-9+/=]{12,}\s*\|\s*base64)`)
 	reCloudDestroy  = regexp.MustCompile(`(?is)(?:^|[|;&\n])\s*(?:terraform\s+destroy\b|kubectl\s+delete\s+(?:namespace|ns|pvc|pv|persistentvolume|persistentvolumeclaim)\b|helm\s+uninstall\b|docker\s+(?:system\s+prune|volume\s+(?:rm|prune))\b|podman\s+(?:system\s+prune|volume\s+(?:rm|prune))\b|aws\s+s3\s+rm\b[^\n;]*--recursive\b|az\s+group\s+delete\b|gcloud\s+[^\n;]*\bdelete\b)`)
 )
@@ -1174,7 +1178,13 @@ func aiDestructiveComposite(cmd string) *aiBlock {
 	if reXargsRm.MatchString(cmd) {
 		return &aiBlock{Rule: "rm_root", Why: "xargs feeds recursive deletion with target words"}
 	}
-	if m := reFindProtected.FindStringSubmatch(cmd); m != nil && !isTempTree(strings.Fields(m[1])[0]) {
+	// cleaning up /var/tmp is as ordinary as /tmp, which the pattern does not name
+	if reFindProtected.MatchString(reVarTmp.ReplaceAllStringFunc(cmd, func(p string) string {
+		if isTempTree(p) {
+			return "/tmp"
+		}
+		return p
+	})) {
 		return &aiBlock{Rule: "rm_root", Why: "find deletes or executes a destructive command on a protected tree"}
 	}
 	if reBase64Shell.MatchString(cmd) {

@@ -728,10 +728,14 @@ func aiEvaluateAuto(auto *aiAutoLimits, cmd, home string, now time.Time, v roVer
 		return aiDecision{Action: aiApprove, Rule: "auto_outside", Reason: "the command cannot be checked against the allow list (" + v.Reason + ")"}
 	}
 	st, stack := newROState(), newShDirStack()
-	dirs := stack.now()
+	var dirs *shDirs
 	pathDeny := expandAll(auto.PathDeny, home)
 	// writes reports a target on the deny list, in every directory the line may be in.
 	writes := func(in *shDirs, target string, whole bool) *aiDecision {
+		// a pattern without a directory (*.env) means the name as it is written
+		if m := matchAny(pathDeny, aiExpandHome(target, home), true); m != "" {
+			return &aiDecision{Action: aiDeny, Rule: "auto_deny", Reason: "changes a path on the session's deny list (" + m + ")"}
+		}
 		for i, dir := range in.dirs {
 			p := aiExpandHome(shInDir(dir, target), home)
 			m := matchAny(pathDeny, p, true)
@@ -769,19 +773,30 @@ func aiEvaluateAuto(auto *aiAutoLimits, cmd, home string, now time.Time, v roVer
 			}
 		}
 		// the command that writes may stand behind wrappers: sudo -n env -C /srv nice touch x
-		if at := shPathCommandAt(s.Words); at >= 0 && len(pathDeny) > 0 {
-			first, _ := cmdName(s.Words[0])
-			name, _ := cmdName(s.Words[at])
-			args := s.Words[at+1:]
-			whole := name == "mv" || oneOf(name, "rm", "chmod", "chown", "chgrp") && hasRecursive(args)
-			if at == 0 || !oneOf(first, shTextCommands...) {
+		if len(s.Words) > 0 && len(pathDeny) > 0 {
+			places, more := shPathCommandsAt(s.Words)
+			if first, _ := cmdName(s.Words[0]); oneOf(first, shTextCommands...) { // the rest is text
+				if len(places) > 0 && places[0] == 0 {
+					places = places[:1]
+				} else {
+					places = nil
+				}
+				more = false
+			}
+			for _, at := range places {
+				name, _ := cmdName(s.Words[at])
+				args := s.Words[at+1:]
+				whole := name == "mv" || oneOf(name, "rm", "chmod", "chown", "chgrp") && hasRecursive(args)
 				targets := aiWritePathOperands(name, args)
 				for i, target := range targets {
 					// the directory that mv moves something into stays as it is
-					if d := writes(dirs.of(s.Words), target, whole && (name != "mv" || i < len(targets)-1)); d != nil {
+					if d := writes(dirs.of(s.Words, at), target, whole && (name != "mv" || i < len(targets)-1)); d != nil {
 						return *d
 					}
 				}
+			}
+			if more {
+				return aiDecision{Action: aiApprove, Rule: "auto_outside", Reason: "too many file commands in one command to check them against the session's deny list"}
 			}
 		}
 		// cat < /etc/shadow: an input redirection reads its target like an argument does
