@@ -1,3 +1,37 @@
+## [14.61.0] - 2026-12-24
+
+Shared connections open in the same dialog as your own (#209).
+
+### Added
+
+- **The connection dialog for shared connections.** Members whom the owner lets edit get the owner's dialog: folder path, colour and icon, tags, jump host, login, notes and the full tunnel editor with templates. They log in with a password or a pasted private key of their own. The owner's saved logins, proxies, monitoring, out-of-band management and remote desktop options are not shown.
+- A member can choose a jump host, but only a connection of the same share. A jump host outside the share stays as it is and is not named.
+- Members with only *add and edit tunnels* get the same tunnel editor and nothing else.
+- `/api/share-team/{share}/connections`: `label`, `auth_method` (`PASSWORD` or `KEY`), `private_key` and `jump_id`; the answer has `label`, `jump_choice`, `jump_hidden` and `login_removed`.
+
+### Changed
+
+- WRM says so when a change by a member removed the saved login.
+- A member's change sends only the changed fields, so it no longer writes back what the owner changed meanwhile.
+- Running tunnels of a shared connection restart after a member changed it, as after a change by the owner.
+
+### Fixed
+
+- Tunnels that could not be loaded cannot be edited; until now saving replaced the whole list.
+- The help said that Shares is in the top bar; it is in the menu under your user name (#208).
+
+### Security
+
+- A member's change of the way to a server (jump host, or a folder with another default) removes the saved login, unless WRM knows the host key of that server.
+- A member cannot make a route that sends the password of the owner's proxy or management controller through a jump host.
+- Changing the address of a jump host now also needs the confirmation (owner) or is refused (member) when only a proxy password or a management controller login goes through it.
+- A member can no longer change the device of a shared serial connection.
+
+### Database
+
+- No schema change and no new settings.
+- Tests: `v14610_share_dialog_test.go`, `tools/test-share-dialog.js`.
+
 ## [14.60.1] - 2026-12-24
 
 Fixes from a review of the whole code of v14.59.0: its four high findings and everything found while checking the fixes. The medium and low findings follow in the next versions.

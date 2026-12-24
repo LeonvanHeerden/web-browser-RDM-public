@@ -1452,6 +1452,10 @@ details.help summary { cursor: pointer; color: var(--accent); font-weight: 600; 
 /* ══════════════════════════════════════════════════════════════
    v10.2 — JUMP HOSTS, TUNNELS, WEB INTERFACES, IMPORT
    ══════════════════════════════════════════════════════════════ */
+#modal-conn .share-only { display: none; }
+#modal-conn.share-conn .share-only { display: block; margin-bottom: 10px; line-height: 1.5; }
+#modal-conn.share-conn .own-only { display: none !important; }
+#modal-conn.share-tun-only .modal > :not(h3, .share-only, #m-tun-box, .modal-footer) { display: none !important; }
 #modal-conn .modal { width: min(720px, calc(calc(100vw / var(--uiz, 1)) - 24px)); max-height: calc(calc(100vh / var(--uiz, 1)) - 24px); overflow-y: auto; }
 .conn-proto-badge.http, .conn-proto-badge.https { background: rgba(var(--purple-rgb),.14); color: var(--purple-t); }
 .conn-route { flex: none; font-size: 11px; color: var(--text3); cursor: help; }
@@ -2234,6 +2238,7 @@ details.help summary { cursor: pointer; color: var(--accent); font-weight: 600; 
   <div class="modal">
     <h3 id="conn-modal-title">New Connection</h3>
     <input type="hidden" id="m-id">
+    <div class="muted-text share-only" id="m-share-note"></div>
     <div class="field-row">
       <div class="field">
         <label data-i18n="folder_lbl" for="m-folder">Folder</label>
@@ -2256,7 +2261,7 @@ details.help summary { cursor: pointer; color: var(--accent); font-weight: 600; 
       </div>
     </div>
     <div class="field"><label data-i18n="name_lbl" for="m-name">Name</label><input type="text" id="m-name" placeholder="e.g. Web Server 1" data-i18n-placeholder="ux_name_ph">
-      <label class="check-row" style="margin:6px 0 0;"><input type="checkbox" id="m-name-host" onchange="onNameFromHost()"> <span><b data-i18n="name_from_host">Use the server's hostname as the name</b> — <span data-i18n="name_from_host_d">After saving, WRM logs in once and reads the hostname.</span></span></label></div>
+      <label class="check-row own-only" style="margin:6px 0 0;"><input type="checkbox" id="m-name-host" onchange="onNameFromHost()"> <span><b data-i18n="name_from_host">Use the server's hostname as the name</b> — <span data-i18n="name_from_host_d">After saving, WRM logs in once and reads the hostname.</span></span></label></div>
     <div class="field"><label data-i18n="tags_lbl" for="m-tags">Tags</label><input type="text" id="m-tags" autocomplete="off" oninput="renderTagSuggestions()" placeholder="env:prod, site:dc1, rack:a12, web">
       <div class="tag-sugg" id="m-tags-sugg"></div></div>
     <div class="field-row">
@@ -2268,18 +2273,19 @@ details.help summary { cursor: pointer; color: var(--accent); font-weight: 600; 
       <select id="m-jump"></select>
       <div class="muted-text" style="margin-top:4px;" id="m-jump-help" data-i18n="jump_host_help">Reach this server through another saved SSH connection (bastion / jump host), like ssh -J. That connection can have its own jump host (chains).</div>
     </div>
-    <div class="field" id="m-proxy-field">
+    <div class="field own-only" id="m-proxy-field">
       <label data-i18n="proxy_lbl" for="m-proxy">Proxy</label>
       <select id="m-proxy" onchange="onProxyPick()"></select>
       <div class="muted-text" style="margin-top:4px;line-height:1.5;" id="m-proxy-help" data-i18n="proxy_help">A SOCKS or HTTP proxy for everything this connection does over TCP. With a jump host, the proxy is reached through it. IPMI and Serial-over-LAN use UDP and do not go through a proxy.</div>
       <div class="muted-text" id="m-route" style="margin-top:4px;"></div>
     </div>
-    <label class="check-row" id="m-monitor-row"><input type="checkbox" id="m-monitor" checked> <span><b data-i18n="st_monitor">Monitor up/down status</b> — <span data-i18n="st_monitor_d">checked regularly with a connection to its port, like a monitoring system (no login).</span></span></label>
+    <label class="check-row own-only" id="m-monitor-row"><input type="checkbox" id="m-monitor" checked> <span><b data-i18n="st_monitor">Monitor up/down status</b> — <span data-i18n="st_monitor_d">checked regularly with a connection to its port, like a monitoring system (no login).</span></span></label>
     <div id="m-auth-fields">
     <div class="field"><label data-i18n="username" for="m-user">Username</label><input type="text" id="m-user" placeholder="root"></div>
     <div class="field">
       <label data-i18n="authentication" for="m-auth">Authentication</label>
       <select id="m-auth" onchange="onAuthMethodChange()">
+        <option value="SHARE_KEEP" id="opt-share-keep" data-i18n="st_keep" hidden disabled>Saved login of the owner</option>
         <option value="PASSWORD" data-i18n="password_auth">Password</option>
         <option value="KEY" data-i18n="key_paste">Private Key (paste)</option>
         <option value="KEY_FILE" id="opt-key-file" data-i18n="ux_auth_keyfile">Key File (path on the WRM server)</option>
@@ -2296,19 +2302,20 @@ details.help summary { cursor: pointer; color: var(--accent); font-weight: 600; 
       <div class="muted-text" id="m-cred-info" style="margin-top:5px;line-height:1.5;"></div></div>
     <div class="field" id="field-bitwarden" style="display:none;"><label data-i18n="bw_key" for="m-bitwarden">Bitwarden SSH key</label><select id="m-bitwarden"></select><div class="muted-text"><a href="#" onclick="openVault('bitwarden');return false;" data-i18n="bw_manage">Sign in / unlock Bitwarden</a> · <a href="#" onclick="loadBitwardenKeys();return false;" data-i18n="bw_refresh">Refresh</a></div></div>
     <div class="field" id="field-wrmca" style="display:none;"><div class="muted-text" style="line-height:1.5;" data-i18n="ux_wrmca_note">WRM signs a short-lived certificate for a key that exists only in memory. The server must trust the WRM CA (Admin → SSH CA → Install helper). The certificate key ID shows the WRM user and session; the connection user name is the default principal.</div></div>
-    <div class="field" id="m-reveal-row" style="display:none;"><button type="button" class="btn-sec btn-sm" id="m-reveal" onclick="revealConnLogin()" data-i18n-title="cs_show_t" title="Show saved login">👁 <span data-i18n="cs_show_login">Show saved login</span></button></div>
+    <div class="field own-only" id="m-reveal-row" style="display:none;"><button type="button" class="btn-sec btn-sm" id="m-reveal" onclick="revealConnLogin()" data-i18n-title="cs_show_t" title="Show saved login">👁 <span data-i18n="cs_show_login">Show saved login</span></button></div>
+    <div class="field" id="field-share-keep" style="display:none;"><div class="muted-text" style="line-height:1.5;" data-i18n="st_keep_d"></div></div>
     <div class="field" id="field-pass"><label data-i18n="password">Password</label><div class="pw-wrap"><input type="password" id="m-pass" autocomplete="new-password"><button type="button" class="pw-eye" id="m-pass-eye" onclick="toggleConnPass()" data-i18n-title="cs_show_t" title="Show">👁</button></div>
-      <div class="muted-text" id="m-pass-note" style="display:none;margin-top:5px;">🔒 <span data-i18n="secret_stored">Saved and encrypted — leave empty to keep it.</span> <span data-i18n="secret_moves">After a change of address WRM asks you to confirm.</span> <label style="display:inline-flex;align-items:center;gap:4px;margin-left:6px;text-transform:none;letter-spacing:0;font-size:11px;font-weight:400;"><input type="checkbox" id="m-pass-clear" style="width:auto;"> <span data-i18n="remove_saved">remove saved</span></label></div></div>
+      <div class="muted-text" id="m-pass-note" style="display:none;margin-top:5px;">🔒 <span data-i18n="secret_stored">Saved and encrypted — leave empty to keep it.</span> <span class="own-only" data-i18n="secret_moves">After a change of address WRM asks you to confirm.</span> <label class="own-only" style="display:inline-flex;align-items:center;gap:4px;margin-left:6px;text-transform:none;letter-spacing:0;font-size:11px;font-weight:400;"><input type="checkbox" id="m-pass-clear" style="width:auto;"> <span data-i18n="remove_saved">remove saved</span></label></div></div>
     <div class="field" id="field-key" style="display:none;"><label data-i18n="private_key" for="m-key">Private Key</label><textarea id="m-key" rows="5" placeholder="Paste your private key here..." autocomplete="off" spellcheck="false"></textarea>
-      <div class="muted-text" id="m-key-note" style="display:none;margin-top:5px;">🔒 <span data-i18n="secret_stored">Saved and encrypted — leave empty to keep it.</span> <label style="display:inline-flex;align-items:center;gap:4px;margin-left:6px;text-transform:none;letter-spacing:0;font-size:11px;font-weight:400;"><input type="checkbox" id="m-key-clear" style="width:auto;"> <span data-i18n="remove_saved">remove saved</span></label></div></div>
+      <div class="muted-text" id="m-key-note" style="display:none;margin-top:5px;">🔒 <span data-i18n="secret_stored">Saved and encrypted — leave empty to keep it.</span> <label class="own-only" style="display:inline-flex;align-items:center;gap:4px;margin-left:6px;text-transform:none;letter-spacing:0;font-size:11px;font-weight:400;"><input type="checkbox" id="m-key-clear" style="width:auto;"> <span data-i18n="remove_saved">remove saved</span></label></div></div>
     <div class="field" id="field-key-file" style="display:none;"><label data-i18n="key_file_path" for="m-keypath">Key File Path</label><input type="text" id="m-keypath" placeholder="~/.ssh/id_rsa"></div>
     </div>
-    <details class="tun-box" id="m-desk-box" open style="display:none;">
+    <details class="tun-box own-only" id="m-desk-box" open style="display:none;">
       <summary>🖥 <span id="m-desk-title" data-i18n="desk_options">Remote desktop options</span></summary>
       <div class="muted-text" id="m-desk-help" data-i18n="desk_help">Remote desktops run through guacd (the Apache Guacamole proxy) next to WRM. The browser shows the screen; keyboard, mouse, clipboard and audio are passed through.</div>
       <div id="m-desk-fields"></div>
     </details>
-    <details class="tun-box" id="m-mon-box" style="display:none;">
+    <details class="tun-box own-only" id="m-mon-box" style="display:none;">
       <summary>📊 <span data-i18n="cm_title">Monitoring</span> <span class="pill" id="m-mon-pill" style="display:none;"></span></summary>
       <div class="muted-text" data-i18n="cm_help">CPU, memory, disks and checks, read over this SSH connection without an agent. Off until you turn it on.</div>
       <div id="m-mon-body">
@@ -2324,7 +2331,7 @@ details.help summary { cursor: pointer; color: var(--accent); font-weight: 600; 
       <div class="muted-text" data-i18n="notes_help">Procedures, contacts, links — shown with 📝 in the sidebar and in the terminal window. # headings, - lists, **bold**, `code`, ``` blocks and links work.</div>
       <textarea id="m-notes" rows="7" spellcheck="false" maxlength="20000" placeholder="## Restart&#10;systemctl restart app&#10;&#10;On call: Ana, +385 1 234 5678"></textarea>
     </details>
-    <details class="tun-box" id="m-bmc-box">
+    <details class="tun-box own-only" id="m-bmc-box">
       <summary>⚡ <span data-i18n="bmc_title">Out-of-band management (iDRAC, iLO, IPMI)</span> <span class="pill" id="m-bmc-pill" style="display:none;"></span></summary>
       <div class="muted-text" data-i18n="bmc_help">The management controller (BMC) of the server: power on, off and restart, health, and the serial console — also when the operating system does not answer. Redfish works with iDRAC, iLO, XClarity, Supermicro and OpenBMC; IPMI uses ipmitool.</div>
       <div class="field-row">
@@ -2357,7 +2364,7 @@ details.help summary { cursor: pointer; color: var(--accent); font-weight: 600; 
     </details>
     <div id="conn-test-result" class="conn-test-result"></div>
     <div class="modal-footer" style="justify-content:space-between;">
-      <button class="btn-sec" onclick="testConn()" id="conn-test-btn">🔌 <span data-i18n="test_connection">Test connection</span></button>
+      <button class="btn-sec own-only" onclick="testConn()" id="conn-test-btn">🔌 <span data-i18n="test_connection">Test connection</span></button>
       <div style="display:flex;gap:8px;">
         <button class="btn-sec" onclick="closeModal('modal-conn')" data-i18n="cancel">Cancel</button>
         <button onclick="saveConn()" id="conn-save-btn" data-i18n="save_connection">Save Connection</button>
@@ -9738,7 +9745,7 @@ function appendSharedFolderTree(container, folderList, connList, makeItem, folde
 function sharedTunnelIcon(c, token, perms) {
   if (!c.tunnels || !perms || !(perms.manage_tunnels || perms.edit_tunnels)) return '';
   const fn = perms.manage_tunnels ? `shareTeamTunnels(${esc(JSON.stringify(token))}, ${Number(c.id)})`
-    : `shareTeamEditTunnels(${esc(JSON.stringify(token))}, ${Number(c.id)}, ${esc(JSON.stringify(c.name || ''))})`;
+    : `shareTeamEditTunnels(${esc(JSON.stringify(token))}, ${Number(c.id)})`;
   return `<span class="conn-tun" title="${esc(t('tunnels_lbl'))}: ${Number(c.tunnels)}" onclick="event.stopPropagation(); ${fn}">🔀</span>`;
 }
 
@@ -9981,6 +9988,7 @@ function refreshWindowConnectionTitle(wo) {
 }
 
 function updateFolderSelects() {
+  if (connShare) return; // the dialog lists the folders of a share; shareConnDialogEnd fills it again
   const selects = document.querySelectorAll('#m-folder');
   const ordered = [...folders].sort((a, b) => folderPathLabel(a.id).localeCompare(folderPathLabel(b.id), undefined, {sensitivity: 'base', numeric: true}));
   selects.forEach(sel => {
@@ -10187,9 +10195,11 @@ async function ctxOpenConnInWindow(winId, mode) {
 
 // ══ CONNECTION CRUD ════════════════════════════════════
 
+let connShare = null; // {token, conn, …} while the dialog shows a connection of a share (shareteam.js)
 let connDialogSeq = 0; // a save that finishes after another connection was opened leaves that dialog alone
 function openConnModal(id, focusTunnels, folderId) {
   connDialogSeq++;
+  if (connShare) shareConnDialogEnd();
   document.getElementById('m-id').value = id || '';
   document.getElementById('conn-modal-title').textContent = id ? t('edit_connection_title') : t('new_connection_title');
   const c = id ? conns.find(x => x.id === id) : null;
@@ -10267,6 +10277,7 @@ function onAuthMethodChange() {
   document.getElementById('field-cred').style.display = v === 'CREDENTIAL' ? 'block' : 'none';
   document.getElementById('field-bitwarden').style.display = v === 'BITWARDEN' ? 'block' : 'none';
   document.getElementById('field-wrmca').style.display = v === 'WRM_CA' ? 'block' : 'none';
+  document.getElementById('field-share-keep').style.display = v === 'SHARE_KEEP' ? 'block' : 'none';
   updateRevealButton();
   onCredPick();
 }
@@ -10406,10 +10417,18 @@ function updateAuthOptions() {
   const pwOnly = DESK_PROTOCOLS.includes(p) || p === 'FTP' || p === 'FTPS';
   const sel = document.getElementById('m-auth');
   [...sel.options].forEach(o => {
-    const off = o.dataset.polHidden === '1' || (pwOnly && o.value !== 'PASSWORD' && o.value !== 'CREDENTIAL');
+    const off = (connShare ? !shareConnAuthAllowed(o.value, p) : o.value === 'SHARE_KEEP') || o.dataset.polHidden === '1' ||
+      (pwOnly && o.value !== 'SHARE_KEEP' && o.value !== 'PASSWORD' && o.value !== 'CREDENTIAL');
     o.hidden = off; o.disabled = off;
   });
-  if (sel.selectedOptions[0] && sel.selectedOptions[0].disabled) sel.value = 'PASSWORD';
+  if (sel.selectedOptions[0] && sel.selectedOptions[0].disabled) {
+    if (connShare) connShare.lostAuth = sel.value;
+    sel.value = 'PASSWORD';
+  } else if (connShare && connShare.lostAuth && !document.getElementById('m-pass').value) {
+    // Back at a protocol that can use the login method from before: nothing was changed then.
+    const o = [...sel.options].find(x => x.value === connShare.lostAuth);
+    if (o && !o.disabled) { sel.value = o.value; connShare.lostAuth = ''; }
+  }
   onAuthMethodChange();
 }
 
@@ -10471,6 +10490,7 @@ function connFormPayload() {
 }
 
 async function saveConn() {
+  if (connShare) return shareConnSave();
   const b = connFormPayload();
   const fromHost = document.getElementById('m-name-host').checked;
   // The address names it until the server's hostname is read after saving.
@@ -10728,6 +10748,7 @@ async function saveFolder() {
 function connDialogFolder() { const v = Number(document.getElementById('m-folder').value) || 0; return folders.find(f => f.id === v) || null; }
 
 function onConnFolderChange() {
+  if (connShare) return;
   const c = conns.find(x => x.id === Number(document.getElementById('m-id').value)) || null;
   const jv = document.getElementById('m-jump').value, pv = document.getElementById('m-proxy').value;
   fillJumpSelect(c, jv);
@@ -13834,16 +13855,23 @@ const TUNNEL_PRESETS = {
 };
 const tunnelEditor = {rows: [], dirty: false};
 
-async function loadConnTunnels(id, open) {
-  tunnelEditor.rows = []; tunnelEditor.dirty = false;
+async function loadConnTunnels(id, open, url) { // url: the tunnels of a shared connection
+  const dialog = connDialogSeq;
+  tunnelEditor.rows = []; tunnelEditor.dirty = false; tunnelEditor.failed = '';
   const box = document.getElementById('m-tun-box');
   box.open = !!open;
   const pre = document.getElementById('m-tun-preset');
   pre.innerHTML = `<option value="">${esc(t('tun_templates'))}</option>` + Object.keys(TUNNEL_PRESETS).map(k => `<option value="${k}">${esc(t('tunp_' + k))}</option>`).join('');
   if (id) {
-    try { const r = await fetch('/api/connections/' + id + '/tunnels'); if (r.ok) tunnelEditor.rows = await r.json(); } catch (_) {}
+    try { const r = await fetch(url || '/api/connections/' + id + '/tunnels');
+      const rows = r.ok ? await r.json() : [], failed = r.ok ? '' : await apiError(r);
+      if (dialog === connDialogSeq) { tunnelEditor.rows = rows; tunnelEditor.failed = failed; }
+    } catch (e) { if (dialog === connDialogSeq) tunnelEditor.failed = e.message || 'error'; }
   }
+  if (dialog !== connDialogSeq) return;
   if (tunnelEditor.rows.length) box.open = true;
+  // Without the saved list, saving would replace it: then the tunnels cannot be edited.
+  box.querySelector('.tun-add').style.display = tunnelEditor.failed ? 'none' : '';
   renderTunnelRows();
 }
 
@@ -13875,6 +13903,7 @@ function renderTunnelRows() {
   cnt.style.display = rows.length ? '' : 'none';
   cnt.textContent = rows.length;
   const pol = tunnelState.policy || {};
+  if (tunnelEditor.failed) { box.innerHTML = `<div class="muted-text" style="color:var(--yellow);">${esc(t('tun_load_failed'))}: ${esc(tunnelEditor.failed)}</div>`; return; }
   box.innerHTML = rows.map((d, i) => `<div class="tun-row" data-i="${i}">
     <div class="tun-line">
       <select class="tun-kind" onchange="syncTunnelRows(); renderTunnelRows();">

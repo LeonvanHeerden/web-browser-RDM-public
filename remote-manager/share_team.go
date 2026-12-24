@@ -2,8 +2,11 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -20,8 +23,10 @@ import (
 // account inside a shared folder, so they appear in the share automatically. A member
 // can never pick or change the owner's stored secrets (key store keys, vault
 // credentials, Bitwarden items, key files on the server); when a member changes the
-// host or protocol of a connection, its saved password and key are cleared, so the
-// owner's secret is never sent to a server the member chose.
+// host or protocol of a connection, or leads it over another jump host to a server whose
+// host key WRM does not know, its saved login is cleared, so the owner's secret is never
+// sent to a server the member chose. Members enter their own password or key instead, and
+// a jump host can only be another connection of the same share.
 //
 // /api/share-team/{share}/connections          POST  add a connection to a shared folder
 // /api/share-team/{share}/connections/{id}     GET · PUT
@@ -42,6 +47,45 @@ type shareTeamConn struct {
 	WebPath  *string   `json:"web_path"`
 	Tags     *[]string `json:"tags"`
 	Notes    *string   `json:"notes"`
+	// v14.61.0 (#209): the rest of the connection dialog that a member may use.
+	Label      *visualLabel    `json:"label"`
+	AuthMethod *string         `json:"auth_method"` // PASSWORD or KEY; not sent = the saved login stays
+	PrivateKey *string         `json:"private_key"`
+	JumpID     json.RawMessage `json:"jump_id"` // not sent = stays; null = as the folder, -1 = none, or a shared SSH connection
+}
+
+// memberAuth is the login method a member asks for: only their own password or pasted key.
+func (in shareTeamConn) memberAuth() (string, error) {
+	if in.AuthMethod == nil {
+		return "", nil
+	}
+	m := strings.ToUpper(strings.TrimSpace(*in.AuthMethod))
+	if m != "PASSWORD" && m != "KEY" {
+		return "", fmt.Errorf("Members of a share can only enter a password or paste a private key")
+	}
+	return m, nil
+}
+
+// memberJump reads the jump host a member asks for. Only connections of the same share can be
+// chosen, so the owner's other servers can neither be used nor guessed.
+func (in shareTeamConn) memberJump(share ShareLink) (jump *int, set bool, err error) {
+	if len(in.JumpID) == 0 {
+		return nil, false, nil
+	}
+	if json.Unmarshal(in.JumpID, &jump) != nil {
+		return nil, false, fmt.Errorf("Bad jump host")
+	}
+	if jump != nil && *jump == 0 {
+		jump = nil
+	}
+	if jump != nil && *jump < 0 {
+		none := -1
+		jump = &none
+	}
+	if jump != nil && *jump > 0 && !shareHasConnection(share, *jump) {
+		return nil, false, fmt.Errorf("The jump host must be a connection of this share")
+	}
+	return jump, true, nil
 }
 
 func shareTeamAccess(w http.ResponseWriter, r *http.Request, ident, perm string) (*ShareAccess, bool) {
@@ -70,9 +114,15 @@ func shareHasFolder(share ShareLink, folderID int) bool {
 	return n > 0
 }
 
-func shareTeamConnView(c Connection) map[string]interface{} {
+func shareTeamConnView(c Connection, share ShareLink) map[string]interface{} {
 	v := c.view()
-	return map[string]interface{}{"id": c.ID, "name": c.Name, "protocol": c.Protocol, "host": c.Host, "username": c.Username,
+	// The owner's jump host is named only when it is in the share too.
+	jump, hidden := c.jumpRaw, false
+	if jump != nil && *jump > 0 && !shareHasConnection(share, *jump) {
+		jump, hidden = nil, true
+	}
+	return map[string]interface{}{"label": v.Label, "jump_choice": jump, "jump_hidden": hidden,
+		"id": c.ID, "name": c.Name, "protocol": c.Protocol, "host": c.Host, "username": c.Username,
 		"auth_method": c.AuthMethod, "folder_id": c.FolderID, "web_path": c.WebPath, "has_password": c.Password != "",
 		"has_private_key": c.PrivateKey != "", "tags": v.Tags, "notes": loadNotes(c.ID), "tunnels": v.Tunnels}
 }
@@ -116,7 +166,7 @@ func apiShareTeamHandler(w http.ResponseWriter, r *http.Request) {
 		}
 		switch r.Method {
 		case http.MethodGet:
-			jsonOK(w, shareTeamConnView(cur))
+			jsonOK(w, shareTeamConnView(cur, sa.Share))
 		case http.MethodPut:
 			shareTeamUpdateConn(w, r, sa, cur)
 		default:
@@ -167,6 +217,28 @@ func applyShareTeamInput(c *Connection, in shareTeamConn) {
 	if in.Tags != nil {
 		c.Tags = *in.Tags
 	}
+	if in.Label != nil {
+		c.Label = in.Label
+	}
+}
+
+// shareTeamRouteOK checks a route that a member makes: c holds the stored choices, route the
+// effective ones. The answers name nothing, because proxies and hops can be outside the share.
+func shareTeamRouteOK(w http.ResponseWriter, connID int, c, route Connection) bool {
+	if proxyPasswordBehindJump(route) {
+		// The member could have chosen a jump host of their own to read the proxy's password.
+		jsonError(w, "This way leads through a proxy with a saved password, so only the owner can set it", 403)
+		return false
+	}
+	if err := validateRoute(route.UserID, connID, &c); err != nil {
+		if errors.As(err, &errDatabaseDown{}) {
+			databaseDown(w, "check the route of a shared connection", err)
+			return false
+		}
+		jsonError(w, "This jump host does not work with the proxy or folder of the connection. Choose another one or ask the owner", 400)
+		return false
+	}
+	return true
 }
 
 func shareTeamCreateConn(w http.ResponseWriter, r *http.Request, sa *ShareAccess) {
@@ -178,10 +250,23 @@ func shareTeamCreateConn(w http.ResponseWriter, r *http.Request, sa *ShareAccess
 		jsonError(w, "Choose a shared folder for the new connection", 400)
 		return
 	}
-	c := Connection{AuthMethod: "PASSWORD", FolderID: in.FolderID}
+	auth, err := in.memberAuth()
+	if err != nil {
+		jsonError(w, err.Error(), 400)
+		return
+	}
+	jump, _, err := in.memberJump(sa.Share)
+	if err != nil {
+		jsonError(w, err.Error(), 400)
+		return
+	}
+	c := Connection{AuthMethod: firstNonEmpty(auth, "PASSWORD"), FolderID: in.FolderID, JumpID: jump}
 	applyShareTeamInput(&c, in)
 	if in.Password != nil {
 		c.Password = *in.Password
+	}
+	if in.PrivateKey != nil && c.AuthMethod == "KEY" {
+		c.PrivateKey = *in.PrivateKey
 	}
 	if err := normalizeConnection(&c); err != nil {
 		jsonError(w, err.Error(), 400)
@@ -191,26 +276,40 @@ func shareTeamCreateConn(w http.ResponseWriter, r *http.Request, sa *ShareAccess
 		jsonError(w, "Serial ports cannot be added through a share", 403)
 		return
 	}
-	c.AuthMethod, c.KeyID, c.CredentialID, c.KeyPath, c.PrivateKey, c.JumpID, c.ProxyID = "PASSWORD", nil, nil, "", "", nil, nil
+	c.KeyID, c.CredentialID, c.KeyPath, c.ProxyID = nil, nil, "", nil
+	owner := sa.Share.OwnerID
+	if err := validateJump(owner, 0, c.JumpID); err != nil {
+		jsonError(w, err.Error(), 400)
+		return
+	}
+	route := c
+	route.UserID = owner
+	if err := applyFolderDefaults(&route); err != nil {
+		databaseDown(w, "read the folder defaults", err)
+		return
+	}
+	if !shareTeamRouteOK(w, 0, c, route) {
+		return
+	}
 	if in.Notes != nil {
 		if err := validNotes(*in.Notes); err != nil {
 			jsonError(w, err.Error(), 400)
 			return
 		}
 	}
-	owner := sa.Share.OwnerID
 	plain := c
 	plain.UserID = owner
 	encryptConnectionSecrets(&c)
 	newConnectionCertCheck(&c)
-	res, err := db.Exec(`INSERT INTO connections (name,protocol,host,username,auth_method,password,private_key,key_path,folder_id,user_id,web_path,tags) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
-		c.Name, c.Protocol, c.Host, c.Username, c.AuthMethod, c.Password, "", "", c.FolderID, owner, c.WebPath, tagsString(c.Tags))
+	res, err := db.Exec(`INSERT INTO connections (name,protocol,host,username,auth_method,password,private_key,key_path,folder_id,user_id,web_path,tags,jump_conn_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		c.Name, c.Protocol, c.Host, c.Username, c.AuthMethod, c.Password, c.PrivateKey, "", c.FolderID, owner, c.WebPath, tagsString(c.Tags), c.JumpID)
 	if err != nil {
 		jsonError(w, err.Error(), 500)
 		return
 	}
 	id64, _ := res.LastInsertId()
 	id := int(id64)
+	saveVisualLabel(db, "connection", id, owner, c.Label)
 	if len(c.Options) > 0 {
 		db.Exec(`UPDATE connections SET options=? WHERE id=?`, string(jsonMarshal(c.Options)), id)
 	}
@@ -225,7 +324,7 @@ func shareTeamCreateConn(w http.ResponseWriter, r *http.Request, sa *ShareAccess
 		saved = plain
 	}
 	w.WriteHeader(http.StatusCreated)
-	jsonOK(w, shareTeamConnView(saved))
+	jsonOK(w, shareTeamConnView(saved, sa.Share))
 }
 
 func shareTeamUpdateConn(w http.ResponseWriter, r *http.Request, sa *ShareAccess, cur Connection) {
@@ -233,8 +332,24 @@ func shareTeamUpdateConn(w http.ResponseWriter, r *http.Request, sa *ShareAccess
 	if !decodeShareTeam(w, r, &in) {
 		return
 	}
+	auth, err := in.memberAuth()
+	if err != nil {
+		jsonError(w, err.Error(), 400)
+		return
+	}
+	jump, jumpSet, err := in.memberJump(sa.Share)
+	if err != nil {
+		jsonError(w, err.Error(), 400)
+		return
+	}
+	owner := sa.Share.OwnerID
 	c := cur
 	applyShareTeamInput(&c, in)
+	// The stored choices; the effective route is worked out below.
+	c.JumpID, c.ProxyID = cur.jumpRaw, cur.proxyRaw
+	if jumpSet {
+		c.JumpID = jump
+	}
 	if in.FolderID != nil && *in.FolderID != intOr(cur.FolderID) {
 		if !shareHasFolder(sa.Share, *in.FolderID) {
 			jsonError(w, "The connection can only be moved to a shared folder", 400)
@@ -242,40 +357,74 @@ func shareTeamUpdateConn(w http.ResponseWriter, r *http.Request, sa *ShareAccess
 		}
 		c.FolderID = in.FolderID
 	}
+	// The member cannot choose the owner's stored secrets. Picking another method, or giving a
+	// login of their own, replaces the saved login; otherwise it stays as it is.
+	dropLogin := func(method string) {
+		c.AuthMethod, c.Password, c.PrivateKey, c.KeyPath, c.KeyID, c.CredentialID = method, "", "", "", nil, nil
+	}
+	own := func(m string) bool { return m == "PASSWORD" || m == "KEY" }
+	protoChanged := !strings.EqualFold(strings.TrimSpace(c.Protocol), cur.Protocol)
+	if auth != "" && auth != cur.AuthMethod {
+		dropLogin(auth)
+	} else if protoChanged || in.Password != nil && *in.Password != "" && !own(cur.AuthMethod) {
+		dropLogin(firstNonEmpty(auth, "PASSWORD"))
+	}
 	if err := normalizeConnection(&c); err != nil {
 		jsonError(w, err.Error(), 400)
 		return
 	}
-	if c.Protocol == "SERIAL" && cur.Protocol != "SERIAL" {
-		jsonError(w, "Serial ports cannot be added through a share", 403)
+	if c.Protocol == "SERIAL" && (cur.Protocol != "SERIAL" || c.Host != cur.Host) {
+		jsonError(w, "Serial ports cannot be added or changed through a share", 403)
 		return
 	}
-	// The member cannot choose the owner's stored secrets: these stay as they are.
-	c.AuthMethod, c.KeyID, c.CredentialID, c.KeyPath = cur.AuthMethod, cur.KeyID, cur.CredentialID, cur.KeyPath
-	changed := []string{}
-	if !strings.EqualFold(c.Host, cur.Host) || c.Protocol != cur.Protocol || (cur.AuthMethod == "WRM_CA" && c.Username != cur.Username) {
-		// A new target never receives the owner's saved password or key.
-		c.Password, c.PrivateKey = "", ""
-		if c.AuthMethod != "PASSWORD" && c.AuthMethod != "KEY" {
-			c.AuthMethod, c.KeyID, c.CredentialID, c.KeyPath = "PASSWORD", nil, nil, ""
-		}
-		if cur.Password != "" || cur.PrivateKey != "" || cur.AuthMethod != c.AuthMethod {
-			changed = append(changed, "secrets_cleared")
-		}
-		if connAddress(cur) != connAddress(c) && passwordsBehind(sa.Share.OwnerID, cur.ID) {
-			jsonError(w, "Connections with saved passwords go through this server, so only its owner can change the address", 403)
+	if jumpSet {
+		if err := validateJump(owner, cur.ID, c.JumpID); err != nil {
+			jsonError(w, err.Error(), 400)
 			return
 		}
 	}
+	next := c
+	next.ID, next.UserID = cur.ID, owner
+	if err := applyFolderDefaults(&next); err != nil {
+		databaseDown(w, "read the folder defaults", err)
+		return
+	}
+	if (routeChanged(cur, next) || protoChanged) && !shareTeamRouteOK(w, cur.ID, c, next) {
+		return
+	}
+	// A new address never receives the owner's saved login, and neither does a new way there,
+	// unless WRM knows the server's host key for certain (as for the owner, secret_moves.go).
+	addressChanged := connAddress(cur) != connAddress(c)
+	newWay := routeChanged(cur, next) && !hostKeyKnown(cur, next)
+	if (addressChanged || routeChanged(cur, next)) && passwordsBehind(owner, cur.ID) {
+		jsonError(w, "Connections with saved passwords go through this server, so only its owner can change the address or the way there", 403)
+		return
+	}
+	if bmcPasswordMoves(cur, next) {
+		jsonError(w, "The management controller of this server is reached through its jump host, so only its owner can change the jump host", 403)
+		return
+	}
+	if !strings.EqualFold(c.Host, cur.Host) || newWay || cur.AuthMethod == "WRM_CA" && c.Username != cur.Username {
+		if own(c.AuthMethod) {
+			dropLogin(c.AuthMethod)
+		} else {
+			dropLogin("PASSWORD")
+		}
+	}
+	changed := []string{}
+	if cur.Password != "" && c.Password == "" || cur.PrivateKey != "" && c.PrivateKey == "" || !own(cur.AuthMethod) && c.AuthMethod != cur.AuthMethod {
+		changed = append(changed, "secrets_cleared")
+	}
+	if in.PrivateKey != nil && *in.PrivateKey != "" && c.AuthMethod == "KEY" {
+		c.PrivateKey, c.Password = *in.PrivateKey, "" // a saved password was the passphrase of the old key
+		changed = append(changed, "private_key")
+	}
 	if in.Password != nil && *in.Password != "" {
 		c.Password = *in.Password
-		if c.AuthMethod != "PASSWORD" && c.AuthMethod != "KEY" {
-			c.AuthMethod, c.KeyID, c.CredentialID, c.KeyPath = "PASSWORD", nil, nil, ""
-		}
 		changed = append(changed, "password")
 	}
 	for f, same := range map[string]bool{"name": c.Name == cur.Name, "host": c.Host == cur.Host, "username": c.Username == cur.Username,
-		"protocol": c.Protocol == cur.Protocol, "web_path": c.WebPath == cur.WebPath, "folder": intPtrEq(c.FolderID, cur.FolderID)} {
+		"protocol": c.Protocol == cur.Protocol, "auth_method": c.AuthMethod == cur.AuthMethod, "jump_host": intPtrEq(c.JumpID, cur.jumpRaw), "web_path": c.WebPath == cur.WebPath, "folder": intPtrEq(c.FolderID, cur.FolderID)} {
 		if !same {
 			changed = append(changed, f)
 		}
@@ -286,7 +435,7 @@ func shareTeamUpdateConn(w http.ResponseWriter, r *http.Request, sa *ShareAccess
 			return
 		}
 	}
-	edited := c
+	edited := next
 	if in.Tags == nil {
 		edited.Tags = nil
 	}
@@ -294,11 +443,12 @@ func shareTeamUpdateConn(w http.ResponseWriter, r *http.Request, sa *ShareAccess
 		return
 	}
 	encryptConnectionSecrets(&c)
-	if _, err := db.Exec(`UPDATE connections SET name=?,protocol=?,host=?,username=?,auth_method=?,password=?,private_key=?,key_path=?,key_id=?,credential_id=?,folder_id=?,web_path=? WHERE id=? AND user_id=?`,
-		c.Name, c.Protocol, c.Host, c.Username, c.AuthMethod, c.Password, c.PrivateKey, c.KeyPath, c.KeyID, c.CredentialID, c.FolderID, c.WebPath, cur.ID, sa.Share.OwnerID); err != nil {
+	if _, err := db.Exec(`UPDATE connections SET name=?,protocol=?,host=?,username=?,auth_method=?,password=?,private_key=?,key_path=?,key_id=?,credential_id=?,folder_id=?,web_path=?,jump_conn_id=? WHERE id=? AND user_id=?`,
+		c.Name, c.Protocol, c.Host, c.Username, c.AuthMethod, c.Password, c.PrivateKey, c.KeyPath, c.KeyID, c.CredentialID, c.FolderID, c.WebPath, c.JumpID, cur.ID, owner); err != nil {
 		jsonError(w, err.Error(), 500)
 		return
 	}
+	saveVisualLabel(db, "connection", cur.ID, owner, in.Label)
 	if c.Protocol != cur.Protocol {
 		changedConnectionCertCheck(&c, cur.Protocol, nil)
 		if c.Options != nil {
@@ -316,10 +466,15 @@ func shareTeamUpdateConn(w http.ResponseWriter, r *http.Request, sa *ShareAccess
 		changed = append(changed, "notes")
 	}
 	statusMon.poke()
+	if len(changed) > 0 {
+		restartTunnels(cur.ID) // as after the owner's own change: they use the new settings
+	}
 	auditLogRef(r, sa.UserID, sa.Username, "connection.updated", c.Name, map[string]interface{}{"id": cur.ID, "changed": changed,
-		"share_id": sa.Share.ID, "owner": usernameOf(sa.Share.OwnerID)}, auditRef{ConnID: cur.ID})
+		"share_id": sa.Share.ID, "owner": usernameOf(owner)}, auditRef{ConnID: cur.ID})
 	saved, _ := loadConnectionRaw(cur.ID)
-	jsonOK(w, shareTeamConnView(saved))
+	v := shareTeamConnView(saved, sa.Share)
+	v["login_removed"] = slices.Contains(changed, "secrets_cleared") && saved.Password == "" && saved.PrivateKey == ""
+	jsonOK(w, v)
 }
 
 func intOr(p *int) int {
