@@ -416,6 +416,7 @@ button:hover { background: var(--accent-h); }
 .conn-item { padding: 5px 8px; cursor: pointer; font-size: 12px; border-radius: 5px; display: flex; align-items: center; gap: 6px; border: 1px solid transparent; transition: all .1s; }
 .conn-item:hover { background: var(--bg3); }
 .conn-item.selected { background: var(--accent-d); border-color: rgba(var(--accent-rgb),.3); }
+.conn-item.track-active { border-color: rgba(var(--accent-rgb),.55); box-shadow: inset 2px 0 0 var(--accent), 0 0 8px rgba(var(--accent-rgb),.14); }
 .conn-name { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .conn-proto-badge { font-size: 9px; padding: 1px 5px; border-radius: 3px; font-weight: 700; letter-spacing: .04em; flex-shrink: 0; }
 .conn-proto-badge.ssh { background: rgba(var(--accent-rgb),.15); color: #60a5fa; }
@@ -2590,6 +2591,10 @@ details.help summary { cursor: pointer; color: var(--accent); font-weight: 600; 
       <div class="setting-row">
         <div><div class="setting-label" data-i18n="notify_down">Notify when a server goes down</div><div class="setting-desc" data-i18n="notify_down_desc">A message (and a desktop notification while WRM is in the background) when a monitored connection goes down or comes back</div></div>
         <div class="setting-control"><select class="setting-select" id="setting-notify-down" onchange="applySettings()"><option value="1" data-i18n="on">On</option><option value="0" data-i18n="off">Off</option></select></div>
+      </div>
+      <div class="setting-row">
+        <div><div class="setting-label" data-i18n="track_active">Track active window</div><div class="setting-desc" data-i18n="track_active_desc">How the highlight tracks the window you are working in: no tracking, highlight only, highlight and reveal, or highlight in the Recent section only</div></div>
+        <div class="setting-control"><select class="setting-select" id="setting-track-active" onchange="applySettings()"><option value="off" selected data-i18n="track_active_mode_off">No</option><option value="full" data-i18n="track_active_mode_full">Full</option><option value="recent" data-i18n="track_active_mode_recent">Recent only</option><option value="yes" data-i18n="track_active_mode_yes">Yes</option></select></div>
       </div>
       <div class="setting-row">
         <div><div class="setting-label" data-i18n="date_format">Date and time format</div><div class="setting-desc" data-i18n="date_format_desc">How dates and times are shown everywhere in WRM (logs, searches, history)</div></div>
@@ -4933,6 +4938,7 @@ Object.assign(LANGS.en, {
   st_went_down:'Down: {names}', st_back_up:'Up again: {names}', st_down_chip:'{n} down — show only these', st_down_chip_on:'Showing {n} down — show all', st_folder_down:'{n} down',
   st_monitor:'Monitor up/down status', st_monitor_d:'checked regularly with a connection to its port, like a monitoring system (no login). Behind a jump host it shows the jump host\'s state, unless the administrator turned on checks through jump hosts.',
   notify_down:'Notify when a server goes down', notify_down_desc:'A message (and a desktop notification while WRM is in the background) when a monitored connection goes down or comes back',
+  track_active:'Track active window', track_active_desc:'How the highlight tracks the window you are working in: no tracking, highlight only, highlight and reveal (opens collapsed folders and scrolls to the entry), or highlight in the Recent section only', track_active_mode_off:'No', track_active_mode_full:'Full', track_active_mode_recent:'Recent only', track_active_mode_yes:'Yes',
   pg_status:'Live status', p_status_enabled:'Live up/down status', p_status_enabled_d:'WRM checks every saved connection regularly: a TCP connection to its port; SSH and FTP read the greeting, like Nagios check_ssh. Each host:port once per round.',
   p_status_interval_seconds:'Check interval (seconds)', p_status_interval_seconds_d:'15–3600. Shorter intervals notice outages sooner and open more connections.',
   p_status_jump_checks:'Check through jump hosts', p_status_jump_checks_d:'Log in to jump hosts to check the connections behind them (one SSH login per jump host and round, visible in its auth log). Off: they show the state of their jump host.',
@@ -4943,6 +4949,7 @@ Object.assign(LANGS.hr, {
   st_went_down:'Nedostupno: {names}', st_back_up:'Ponovno dostupno: {names}', st_down_chip:'Nedostupno: {n} — prikaži samo njih', st_down_chip_on:'Prikazano nedostupnih: {n} — prikaži sve', st_folder_down:'Nedostupno: {n}',
   st_monitor:'Prati dostupnost (up/down)', st_monitor_d:'redovito se provjerava spajanjem na port, kao u sustavu za nadzor (bez prijave). Iza jump hosta prikazuje stanje jump hosta, osim ako administrator ne uključi provjere kroz jump hostove.',
   notify_down:'Obavijesti kad server postane nedostupan', notify_down_desc:'Poruka (i obavijest na radnoj površini dok je WRM u pozadini) kad praćena veza postane nedostupna ili se vrati',
+  track_active:'Prati aktivni prozor', track_active_desc:'Način praćenja: bez praćenja, samo isticanje, isticanje s otkrivanjem (otvara sažete mape i skrola do zapisa) ili isticanje samo u odjeljku Nedavno', track_active_mode_off:'Ne', track_active_mode_full:'Potpuno', track_active_mode_recent:'Samo Nedavno', track_active_mode_yes:'Da',
   pg_status:'Status uživo', p_status_enabled:'Status dostupnosti uživo', p_status_enabled_d:'WRM redovito provjerava svaku spremljenu vezu: TCP spajanje na port; SSH i FTP čitaju pozdrav, kao Nagios check_ssh. Svaki host:port jednom po krugu.',
   p_status_interval_seconds:'Interval provjere (sekundi)', p_status_interval_seconds_d:'15–3600. Kraći interval prije primijeti ispad i otvara više veza.',
   p_status_jump_checks:'Provjere kroz jump hostove', p_status_jump_checks_d:'Prijava na jump hostove radi provjere veza iza njih (jedna SSH prijava po jump hostu i krugu, vidljiva u njegovom auth logu). Isključeno: prikazuju stanje svog jump hosta.',
@@ -8214,7 +8221,7 @@ let tabOrder = [];
 let tabDragId = null;
 let ctxConnId = null, ctxFolderId = null, ctxShareToken = null, ctxSessId = null;
 let openFolderIds = new Set();
-let settings = { fontSize: 13, confirmClose: 'connected', scrollback: 10000, autoReconnect: true, accent: '#4f8cff', maxUploadMB: 0 };
+let settings = { fontSize: 13, confirmClose: 'connected', scrollback: 10000, autoReconnect: true, accent: '#4f8cff', maxUploadMB: 0, trackActiveConn: 'off' };
 let winDragState = null, winResizeState = null, sidebarResizeState = null, sessResizeState = null;
 
 // ══ UTILS ════════════════════════════════════════════
@@ -9569,7 +9576,8 @@ function renderTree() {
     rl.className = 'tree-section-label';
     rl.textContent = '🕘 ' + t('conn_recent');
     wrap.appendChild(rl);
-    recentList.forEach(c => wrap.appendChild(makeConnItem(c)));
+    // Mark the Recent copies: "Recent only" tracking highlights these, not the list place.
+    recentList.forEach(c => { const el = makeConnItem(c); el.dataset.recentCopy = '1'; wrap.appendChild(el); });
   }
   const myLabel = document.createElement('div');
   myLabel.className = 'tree-section-label';
@@ -9700,6 +9708,7 @@ function renderTree() {
   const anySelected = selectedConns.size > 0;
   document.getElementById('sb-std-actions').style.display = anySelected ? 'none' : 'flex';
   document.getElementById('bulk-actions').style.display = anySelected ? 'flex' : 'none';
+  updateTrackHighlight();
 }
 
 function connMatches(c, q) {
@@ -20321,6 +20330,61 @@ async function terminalPathAction(winId, action) {
 
 // ══ WINDOW MANAGEMENT ═════════════════════════════════
 
+// "Track active window" (Settings → General): the connection of the window the
+// user is working in gets a highlight in the list, and follows when focus moves.
+function trackActiveConnId() {
+  if (!settings.trackActiveConn || settings.trackActiveConn === 'off') return 0;
+  const w = winObjects.find(x => x.el && x.el.classList.contains('focused') && x.el.style.display !== 'none' && x.connId);
+  return w ? w.connId : 0;
+}
+
+function updateTrackHighlight() {
+  const wrap = document.getElementById('tree-wrap');
+  if (!wrap) return;
+  const mode = settings.trackActiveConn;
+  // Full tracking: make sure the folders that hold the entry are open so it can
+  // be seen; re-rendering rebuilds the tree and calls this function again.
+  if (mode === 'full') {
+    const id = trackActiveConnId();
+    if (id && openAncestorFolders(id)) { renderTree(); return; }
+  }
+  wrap.querySelectorAll('.conn-item.track-active').forEach(el => el.classList.remove('track-active'));
+  const id = trackActiveConnId();
+  if (!id) return;
+  let el;
+  if (mode === 'recent') {
+    // Recent-only tracking highlights the 🕘 Recent copy, never the list place.
+    el = wrap.querySelector('.conn-item[data-conn-id="' + id + '"][data-recent-copy]');
+  } else {
+    // A connection can appear more than once: the ⚡ Quick, 📌 Pinned and 🕘 Recent
+    // sections are shortcuts, and its real place is further down in the folder tree.
+    // Highlight the last match — the place in the connection list.
+    const els = wrap.querySelectorAll('.conn-item[data-conn-id="' + id + '"]');
+    el = els[els.length - 1];
+  }
+  if (el) {
+    el.classList.add('track-active');
+    if (mode === 'full') el.scrollIntoView({ block: 'nearest' });
+  }
+}
+
+// Full tracking: open every folder from the connection up to the root so its place
+// in the tree is visible. Returns true when at least one folder was opened.
+function openAncestorFolders(connId) {
+  const c = conns.find(x => x.id === connId);
+  let fid = c ? c.folder_id : null;
+  let opened = false;
+  const seen = new Set();
+  while (fid && !seen.has(fid)) {
+    seen.add(fid);
+    const f = folders.find(x => x.id === fid);
+    if (!f) break;
+    if (!openFolderIds.has(fid)) { openFolderIds.add(fid); opened = true; }
+    fid = f.parent_id;
+  }
+  return opened;
+}
+
 function focusWindow(id) {
   winObjects.forEach(w => w.el && w.el.classList.remove('focused'));
   const w = winObjects.find(x => x.id === id);
@@ -20336,6 +20400,7 @@ function focusWindow(id) {
     }
   }
   renderTabs();
+  updateTrackHighlight();
 }
 
 function shouldConfirmClose(wo) {
@@ -20376,6 +20441,7 @@ function closeWindow(id) {
   if (snipPicker && snipPicker.winId === id) snipPicker = null;
   const next = [...winObjects].reverse().find(w => w.el && w.el.style.display !== 'none');
   if (next) focusWindow(next.id); else renderTabs();
+  updateTrackHighlight();
   updateNoWindowsHint();
   if (!isCollabMode) renderTree();
 }
@@ -20386,6 +20452,7 @@ function minimizeWindow(id) {
   const hidden = wo.el.style.display === 'none';
   wo.el.style.display = hidden ? 'flex' : 'none';
   if (hidden) { focusWindow(id); scheduleFit(wo); } else renderTabs();
+  updateTrackHighlight();
   winLayoutChanged(id);
 }
 
@@ -20900,8 +20967,11 @@ function loadSettings() {
     settings.accent = s.accent || '#4f8cff';
     settings.maxUploadMB = s.maxUploadMB || 0;
     settings.notifyDown = s.notifyDown !== false;
+    // Older saves stored a boolean; true meant "highlight the active connection".
+    settings.trackActiveConn = s.trackActiveConn === true ? 'yes' : (['off', 'yes', 'full', 'recent'].includes(s.trackActiveConn) ? s.trackActiveConn : 'off');
   } catch(_) {}
   document.getElementById('setting-notify-down').value = settings.notifyDown === false ? '0' : '1';
+  document.getElementById('setting-track-active').value = settings.trackActiveConn;
   document.getElementById('setting-font-size').value = settings.fontSize;
   document.getElementById('setting-confirm-close').value = settings.confirmClose;
   document.getElementById('setting-scrollback').value = settings.scrollback;
@@ -20933,9 +21003,11 @@ function applySettings() {
   settings.autoReconnect = document.getElementById('setting-auto-reconnect').value === '1';
   settings.maxUploadMB = Math.max(0, parseInt(document.getElementById('setting-max-upload').value) || 0);
   settings.notifyDown = document.getElementById('setting-notify-down').value === '1';
+  settings.trackActiveConn = document.getElementById('setting-track-active').value;
   if (settings.notifyDown && 'Notification' in window && Notification.permission === 'default') { try { Notification.requestPermission(); } catch(_) {} }
   localStorage.setItem('wrm_settings_v9', JSON.stringify(settings));
   applyAccent();
+  updateTrackHighlight();
   winObjects.forEach(wo => {
     if (wo.term) {
       wo.term.options.fontSize = settings.fontSize;
