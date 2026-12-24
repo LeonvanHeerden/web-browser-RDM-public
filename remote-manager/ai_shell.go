@@ -431,7 +431,7 @@ func cmdName(w string) (string, bool) {
 func globMatch(pattern, s string, pathMode bool) bool {
 	p, t := []rune(pattern), []rune(s)
 	// at[j] says that the pattern read so far matches the first j characters
-	at, next := make([]bool, len(t)+1), make([]bool, len(t)+1)
+	at, next := append(make([]bool, len(t)), false), append(make([]bool, len(t)), false)
 	at[0] = true
 	for i := 0; i < len(p); i++ {
 		some := false
