@@ -3156,6 +3156,7 @@ details.help summary { cursor: pointer; color: var(--accent); font-weight: 600; 
       <button class="tab-btn" data-tab="sshca" onclick="showAdminTab('sshca')" data-i18n="adm_sshca">SSH CA</button>
       <button class="tab-btn" data-tab="diagnostics" onclick="showAdminTab('diagnostics')" data-i18n="adm_diag">Diagnostics</button>
       <button class="tab-btn" data-tab="audit" onclick="showAdminTab('audit')" data-i18n="adm_audit">Audit log</button>
+      <button class="tab-btn" data-tab="reports" onclick="showAdminTab('reports')" data-i18n="adm_reports">Reports</button>
       <button class="tab-btn" data-tab="sessions" onclick="showAdminTab('sessions')" data-i18n="adm_sessions">Sessions &amp; recordings</button>
       <button class="tab-btn" data-tab="transfers" onclick="showAdminTab('transfers')" data-i18n="adm_transfers">File transfers</button>
       <button class="tab-btn" data-tab="edits" onclick="showAdminTab('edits')" data-i18n="adm_edits">File edits</button>
@@ -11165,7 +11166,7 @@ let adminTab = 'overview';
 let adminUsersCache = [];
 
 // Security auditors see the read-only tabs only.
-const AUDITOR_TABS = ['security', 'nodes', 'audit', 'sessions', 'transfers', 'edits'];
+const AUDITOR_TABS = ['security', 'nodes', 'audit', 'reports', 'sessions', 'transfers', 'edits'];
 function adminTabAllowed(tab) { return !currentUser || currentUser.is_admin || AUDITOR_TABS.includes(tab); }
 
 function openAdminPanel() {
@@ -11187,7 +11188,7 @@ function showAdminTab(tab) {
   setTabIntro('admin-intro', 'adin_' + (document.querySelector(`#admin-tabs [data-tab="${tab}"]`) ? tab : 'overview'));
   body.innerHTML = `<div class="fm-loading">${esc(t('loading'))}</div>`;
   ({overview: adminOverview, security: adminSecurity, access: adminAccess, backups: () => adminBackups(), filestorage: () => adminFileStorage(), nodes: () => adminNodes(), users: adminUsers, teams: adminTeams, sso: adminSSO, shares: adminShares, policies: () => adminPolicies('policies'),
-    voice: () => adminPolicies('voice'), hosts: adminHosts, sshca: adminSSHCA, diagnostics: () => adminDiagnostics(), audit: adminAudit, notify: adminNotify, mail: adminMail,
+    voice: () => adminPolicies('voice'), hosts: adminHosts, sshca: adminSSHCA, diagnostics: () => adminDiagnostics(), audit: adminAudit, reports: () => adminReports(), notify: adminNotify, mail: adminMail,
     sessions: () => { document.getElementById('admin-body').innerHTML = `<div class="hint-box">${esc(t('sessions_help'))}</div><div id="adm-sessions"></div>`; renderTermSessions('adm-sessions', false); },
     transfers: adminTransfers,
     edits: adminFileEdits,
@@ -23254,6 +23255,7 @@ document.addEventListener('keydown', e => {
 <script src="/static/conn_diag.js"></script>
 <script src="/static/admin_diag.js"></script>
 <script src="/static/backups.js"></script>
+<script src="/static/reports.js"></script>
 <script src="/static/safety.js"></script>
 <script src="/static/filestorage.js"></script>
 <script src="/static/nodes.js"></script>

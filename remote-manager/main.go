@@ -417,6 +417,7 @@ func newRouter() http.Handler {
 	mux.HandleFunc("/api/me/identities/", apiMeIdentitiesHandler)
 	mux.HandleFunc("/api/admin/audit", apiAdminAuditHandler)
 	mux.HandleFunc("/api/admin/audit/verify", apiAdminAuditHandler)
+	mux.HandleFunc("/api/admin/reports/", apiAdminReportsHandler)
 	mux.HandleFunc("/api/admin/transfers", apiAdminTransfersHandler)
 	mux.HandleFunc("/api/admin/file-edits", apiAdminFileEditsHandler)
 	mux.HandleFunc("/api/admin/file-edits/", apiAdminFileEditsHandler)
