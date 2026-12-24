@@ -315,22 +315,28 @@ END {emit()}' "$f"; done
 	}
 	res := map[string]*gitScanResult{}
 	var cur *gitScanResult
+	listed := 0 // entries of cur, of which the server lists one more than the limit
 	for _, line := range strings.Split(out, "\n") {
 		switch {
 		case strings.HasPrefix(line, "E\t"):
 			return nil, fmt.Errorf("%s", line[2:])
 		case strings.HasPrefix(line, "D\t"):
 			cur = &gitScanResult{Path: line[2:], Files: map[string]string{}, Sizes: map[string]int64{}, Links: map[string]bool{}}
-			res[cur.Path] = cur
+			res[cur.Path], listed = cur, 0
 		case cur == nil:
 		case line == "X":
 			cur.Missing = true
 		case strings.HasPrefix(line, "L\t"):
 			cur.Links[line[2:]] = true
+			listed++
+			cur.Capped = cur.Capped || listed > gitMaxInstallFiles
 		case strings.HasPrefix(line, "F\t"):
 			parts := strings.SplitN(line[2:], "\t", 3)
 			if len(parts) == 3 {
-				if len(cur.Files) >= gitMaxInstallFiles {
+				if !cur.Links[parts[2]] {
+					listed++
+				}
+				if listed > gitMaxInstallFiles {
 					cur.Capped = true
 					continue
 				}
@@ -583,7 +589,7 @@ func detectInstallVersion(t gitTarget, server map[string]string, files []gitFile
 	}
 	// No single version matches (or the target has no version metadata yet): use the
 	// per-file comparison for a clear state and a best-effort older version.
-	var allOK, modified, missing bool = true, false, false
+	var allOK, modified, missing, hidden bool = true, false, false, false
 	tags := map[string]bool{}
 	tracked := 0
 	for _, f := range files {
@@ -604,6 +610,11 @@ func detectInstallVersion(t gitTarget, server map[string]string, files []gitFile
 			tracked++
 			allOK = false
 			missing = true
+		case "linked": // its content differs, or lies in a linked directory that is not read
+			tracked++
+			allOK = false
+			modified = modified || f.ServerHash != ""
+			hidden = hidden || f.ServerHash == ""
 		}
 	}
 	switch {
@@ -613,6 +624,8 @@ func detectInstallVersion(t gitTarget, server map[string]string, files []gitFile
 		return gitDetected{State: "modified"}
 	case missing:
 		return gitDetected{State: "missing"}
+	case hidden:
+		return gitDetected{State: "unknown"}
 	case allOK:
 		commit := t.CommitFull
 		if commit == "" {
@@ -668,7 +681,7 @@ func behindLink(rel string, links map[string]bool) bool {
 func compareInstall(t gitTarget, server map[string]string, links map[string]bool, ignore []string) ([]gitFileState, map[string]int, string) {
 	words := backupWords()
 	counts := map[string]int{}
-	differs := false // a linked file is there and has another content
+	differs := false // a linked file has another content or is gone
 	var out []gitFileState
 	for rel, f := range t.Files {
 		fs := gitFileState{Path: rel, TargetHash: f.Hash, Diffable: f.Blob != ""}
@@ -691,7 +704,7 @@ func compareInstall(t gitTarget, server map[string]string, links map[string]bool
 		}
 		if fs.State != "ok" && fs.State != "protected" && behindLink(rel, links) {
 			fs.State = "linked"
-			differs = differs || ok
+			differs = differs || ok || links[rel] // links[rel] without a hash: it leads to no file
 		}
 		counts[fs.State]++
 		out = append(out, fs)

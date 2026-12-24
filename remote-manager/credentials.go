@@ -908,6 +908,8 @@ func runRotation(j *rotationJob, cr credential, newPW string, audit func(string,
 		err := changePasswordOnHost(withPassword(h.conn, newPW), newPW, oldPW)
 		if err == nil {
 			err = verifyPasswordLogin(h.conn, oldPW)
+		} else if whichPassword(h.conn, oldPW, newPW) == "old" {
+			err = nil // the connection broke after the password was changed back
 		}
 		if err != nil {
 			stuck = append(stuck, h.Key)

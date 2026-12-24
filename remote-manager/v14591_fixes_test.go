@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"math/rand"
 	"os"
 	"path/filepath"
 	"strings"
@@ -109,8 +110,38 @@ func TestV14591LinkedFileThatIsCurrent(t *testing.T) {
 	if _, counts, state = compareInstall(tg, map[string]string{"b.py": "h2", "c.py": "h3"}, map[string]bool{"a": true, "b.py": true}, nil); counts["linked"] != 1 || state != "ok" {
 		t.Fatalf("only a file behind a linked directory is not known: %v %s", counts, state)
 	}
-	if _, counts, state = compareInstall(tg, map[string]string{"b.py": "x", "a/x.py": "h1", "c.py": "h3"}, map[string]bool{"b.py": true}, nil); counts["linked"] != 1 || state != "review" {
+	if files, counts, state = compareInstall(tg, map[string]string{"a/x.py": "h1", "c.py": "h3"}, map[string]bool{"b.py": true}, nil); counts["linked"] != 1 || state != "review" || detectInstallVersion(tg, map[string]string{}, files).State != "unknown" {
+		t.Fatalf("a link that leads nowhere: %v %s", counts, state)
+	}
+	if files, counts, state = compareInstall(tg, map[string]string{"b.py": "x", "a/x.py": "h1", "c.py": "h3"}, map[string]bool{"b.py": true}, nil); counts["linked"] != 1 || state != "review" {
 		t.Fatalf("a linked file with another content: %v %s", counts, state)
+	}
+	if d := detectInstallVersion(tg, map[string]string{"b.py": "x", "a/x.py": "h1", "c.py": "h3"}, files); d.State != "modified" {
+		t.Fatalf("detected with a changed linked file: %+v", d)
+	}
+}
+
+// Links count for the limit of a scan, so files that were left out are never taken for missing.
+func TestV14591ScanLimitCountsLinks(t *testing.T) {
+	h := startFakeHost(t, testSSHUser, testSSHPass)
+	cl, err := dialSSH(Connection{Host: h.addr, Username: testSSHUser, Password: testSSHPass, AuthMethod: "PASSWORD"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cl.Close()
+	dir := h.home + "/app"
+	os.MkdirAll(dir, 0o755)
+	for i := 0; i < 20; i++ {
+		if err := os.Symlink("/nonexistent", fmt.Sprintf("%s/l%d", dir, i)); err != nil {
+			t.Skip("no symbolic links here:", err)
+		}
+	}
+	for i := 0; i < gitMaxInstallFiles-10; i++ {
+		os.WriteFile(fmt.Sprintf("%s/f%d", dir, i), []byte("x"), 0o644)
+	}
+	res, err := scanOn(cl, []string{dir})
+	if err != nil || !res[dir].Capped {
+		t.Fatalf("%v, capped %v with %d files and %d links", err, res[dir].Capped, len(res[dir].Files), len(res[dir].Links))
 	}
 }
 
@@ -288,6 +319,30 @@ func TestV14591RotationWithABrokenConnection(t *testing.T) {
 	}
 }
 
+// The connection breaks right after a server got its old password back.
+func TestV14591RollbackWithABrokenConnection(t *testing.T) {
+	old := rotationProbeDelays
+	rotationProbeDelays = []time.Duration{200 * time.Millisecond, 200 * time.Millisecond, 200 * time.Millisecond}
+	t.Cleanup(func() { rotationProbeDelays = old })
+	a, b := startFakeHost(t, "root", "Old-Pass-123"), startFakeHost(t, "root", "Old-Pass-123")
+	b.failPasswd = true
+	a.dropBack = true
+	o, cr := rotationSetup(t, "v14591-back", a, b)
+	go func() {
+		for i := 0; i < 20000 && !a.down.Load(); i++ {
+			time.Sleep(time.Millisecond)
+		}
+		time.Sleep(100 * time.Millisecond)
+		a.down.Store(false)
+	}()
+	o.jsonDo("POST", fmt.Sprintf("/api/credentials/%d/rotate", cr.ID), map[string]string{"mode": "rotate"}, nil)
+	st := waitRotation(t, o, cr.ID)
+	v, _ := loadCredential(cr.ID)
+	if a.passwdRuns.Load() != 2 || a.pw() != "Old-Pass-123" || v.Incomplete || v.pending != "" || !strings.Contains(fmt.Sprint(st["message"]), "all servers keep the old password") {
+		t.Fatalf("%v, incomplete %v, passwd ran %d times", st, v.Incomplete, a.passwdRuns.Load())
+	}
+}
+
 // Renaming a credential never writes its password.
 func TestV14591RenameKeepsTheStoredPassword(t *testing.T) {
 	o, cr := rotationSetup(t, "v14591-rename")
@@ -359,6 +414,54 @@ func TestV14591WrapperWithoutItsCommand(t *testing.T) {
 	}
 }
 
+// globMatch gives the same answers as its definition.
+func TestV14591GlobMatch(t *testing.T) {
+	var ref func(p, s []rune, path bool) bool
+	ref = func(p, s []rune, path bool) bool {
+		switch {
+		case len(p) == 0:
+			return len(s) == 0
+		case p[0] == '*':
+			double := len(p) > 1 && p[1] == '*'
+			rest := p[1:]
+			if double {
+				rest = p[2:]
+			}
+			for k := 0; k <= len(s); k++ {
+				if ref(rest, s[k:], path) {
+					return true
+				}
+				if k < len(s) && path && !double && s[k] == '/' {
+					return false
+				}
+			}
+			return false
+		case len(s) == 0:
+			return false
+		case p[0] == '?':
+			return (!path || s[0] != '/') && ref(p[1:], s[1:], path)
+		}
+		return p[0] == s[0] && ref(p[1:], s[1:], path)
+	}
+	rnd := rand.New(rand.NewSource(1))
+	word := func(letters string, n int) string {
+		b := make([]byte, rnd.Intn(n))
+		for i := range b {
+			b[i] = letters[rnd.Intn(len(letters))]
+		}
+		return string(b)
+	}
+	for i := 0; i < 200000; i++ {
+		p, s, path := word("ab/*?*", 9), word("ab/", 9), i%2 == 0
+		if got, want := globMatch(p, s, path), ref([]rune(p), []rune(s), path); got != want {
+			t.Fatalf("globMatch(%q, %q, %v) = %v", p, s, path, got)
+		}
+	}
+	if !globMatch("č*?", "čšž", true) || globMatch("?", "", false) || !globMatch("", "", true) {
+		t.Fatal("letters outside ASCII or empty text")
+	}
+}
+
 func FuzzAIGuard(f *testing.F) {
 	for _, s := range []string{"nice -n", "sudo -n -u root env -S 'x y' rm -rf /", "f() { cd /; rm -rf etc; }; f", "trap 'cd / && rm -rf etc' EXIT", "rsync --delete a b --bwlimit", "ip link set down", "find -exec", "a=1 b=$(x) $c", "env -C"} {
 		f.Add(s)
@@ -380,7 +483,7 @@ func TestV14591GuardIsFast(t *testing.T) {
 	auto := &aiAutoLimits{Allow: []string{"*"}, Deny: []string{"rm *"}, PathDeny: []string{"/srv/**"}, MaxActions: 1, Until: time.Now().Add(time.Hour)}
 	for _, line := range []string{strings.Repeat("nice ", 45) + "ls", strings.Repeat("nice ", 18000) + "ls", strings.Repeat("nice a ", 14000), strings.Repeat("env -S ", 14000) + "ls", "nice " + strings.Repeat("-x ", 30000) + "ls",
 		"timeout 10 ls " + strings.Repeat("aaaa ", 19000), strings.Repeat("nice a b;", 11000), strings.Repeat("(cd a && rm -rf b);", 5000), "foo " + strings.Repeat("rm -rf /srv/a ", 7000),
-		strings.Repeat("docker exec c nice ", 20) + "ls", strings.Repeat("ssh a nice ", 20) + "ls", strings.Repeat(`x "cd a" `, 11000)} {
+		strings.Repeat("docker exec c nice ", 20) + "ls", strings.Repeat("ssh a nice ", 20) + "ls", strings.Repeat(`x "cd a" `, 11000), strings.Repeat("cd d0;cd d1;cd d2;rm -rf a b c;", 3300)} {
 		at := time.Now()
 		aiDestructive(line)
 		aiEvaluate(aiModeAuto, auto, aiAction{Kind: "command", Command: line}, "/root", time.Now())
@@ -415,6 +518,8 @@ func TestV14591GuardSeesBehindKeywordsAndDirectories(t *testing.T) {
 		`setpriv --reuid 0 rm -rf /`, `gosu root rm -rf /`, `chpst -u root rm -rf /`, `prlimit --nofile=10 rm -rf /etc`, `ip netns exec x rm -rf /`, `kubectl exec p -- rm -rf /`, `kubectl exec -it p -c web -- rm -rf /etc`,
 		`some-runner -x 5 rm -rf /etc`, `some-runner dd if=/dev/zero of=/dev/sda`, `nice nice nice rm -rf /`, `nice -n 5 ionice -c 3 timeout 5 rm -rf /`, `env -S "nice rm -rf /"`, `env --split-string="nice rm" -rf /`,
 		`docker exec c nice rm -rf /`, `ssh -p 22 web nice -n 3 rm -rf /etc`, `watch -n 5 nice rm -rf /`, `rsync -a --delete ./x/ /etc/ --bwlimit 100`,
+		`ansible web -m shell -a 'cd / && rm -rf etc'`, `echo "$(cd / && rm -rf etc)"`, `X=$(cd / && rm -rf etc)`, `(cd /tmp); cd / && rm -rf etc`, `ssh web cd / '&&' rm -rf etc`, `some-runner mkfs.ext4 /dev/sda`,
+		`cd /etc && cd - && cd - && rm -rf ssh`, `mv /etc /opt`, `mv /tmp/a /`, `mv -t /opt /etc`, `trap 'tee /etc/shadow' EXIT`, `sh -c 'tee /etc/shadow'`, `ssh web 'cp x /etc/shadow'`, `sudo -n bash -c 'echo x >> /etc/sudoers'`, `find /tmp /etc -name x -delete`, `find /var/tmp /etc -delete`, `find /var/tmp/../lib -delete`,
 		// what only asks must not hide what is refused
 		"cd /srv/app && rm -rf data; rm -rf /", "ip link set eth0 down; mkfs.ext4 /dev/sda",
 	}
@@ -428,6 +533,10 @@ func TestV14591GuardSeesBehindKeywordsAndDirectories(t *testing.T) {
 		"ip link set eth0 down": "network_down", "ip l set dev eth0 down": "network_down", "ifdown eth0": "network_down", "systemctl stop NetworkManager": "network_down", "nmcli con down lan": "network_down",
 		"ip link set down eth0": "network_down", "service networking stop": "network_down", "nmcli networking off": "network_down", "nmcli dev disconnect eth0": "network_down",
 		"cd ~root/.. && rm -rf etc": "relative_delete", "env -C /srv/app rm -rf data": "relative_delete", "rsync -a --delete dist/ /usr/share/nginx/html/": "system_sync", "rsync -a --delete x/ /etc/nginx/conf.d/": "system_sync",
+		"rsync -a --delete /srv/app/ /mnt/": "system_sync", "nft delete table inet crowdsec": "network_down", "ssh web 'cd /srv/app && rm -rf cache'": "relative_delete",
+		`TMP=$(mktemp -d); trap 'rm -rf "$TMP"' EXIT; ls`: "relative_delete",
+		// only a cd that failed would make these dangerous
+		"cd /etc/nginx; nginx -t; cd /tmp; rm -rf build": "relative_delete", "cd /etc; cd /srv/x; echo a > shadow": "relative_delete", "cat > a <<EOF\ncd /etc\nEOF\nrm -rf ssh": "relative_delete",
 	}
 	for c, rule := range asks {
 		if b := aiDestructive(c); b == nil || !b.Ask || b.Rule != rule {
@@ -443,6 +552,14 @@ func TestV14591GuardSeesBehindKeywordsAndDirectories(t *testing.T) {
 		"rsync -a --delete build/ /tmp/site/", "rsync -a build/ /etc/nginx/", "find /tmp -name '*.log' -delete", "rm -rf build", "echo then rm -rf / is a bad idea", "grep -r 'cd / && rm' docs", "time make",
 		"cd /etc/nginx && nginx -t", "timeout 5 ls /", "cd /var/log && tail -n 5 syslog", "nmcli con show",
 		"rsync --delay-updates -a x /etc/y", "rsync -an --delete dist/ /usr/share/nginx/html/", "rsync -a --delete /etc/ backup:/srv/copies/etc/", "nft flush table ip nat", "nft delete table ip docker",
+		"docker exec web find /tmp -mtime +7 -delete", "docker compose exec app find /tmp -mtime +7 -delete", "kubectl exec p -- find /tmp -mtime +7 -delete", "ssh web find /tmp -mtime +7 -delete", "nice -n 19 find /tmp -mtime +7 -delete",
+		"timeout 60 find /tmp -mtime +7 -delete", "find /tmp /var/tmp -type f -atime +10 -delete", "find /var/tmp -type f -atime +10 -delete",
+		// a cd counts only where it is: in its quotes, its parentheses, its text
+		"grep 'cd /etc' deploy.sh; rm -rf build", "ssh web 'cd /etc/nginx && nginx -t'; rm -rf build", "(cd /etc/nginx && nginx -t) && rm -rf build", "DIR=$(cd /etc/nginx && pwd); rm -rf build", `D="$(cd /etc && pwd)"; rm -rf build`,
+		"cd /etc/nginx && nginx -t && cd - && rm -rf build", "cd /etc/nginx && nginx -t && cd /tmp && rm -rf build", "git commit -m 'cd /etc; rm -rf ssh'",
+		// names and places that only look like a command
+		"mc rm -r --force 'local/backups/2024-*'", "pct reboot 101", "machinectl reboot web", "kubectl exec web-0 -- kill 1", "tmux attach -t parted", "screen -r reboot", "kubectl -n halt get pods",
+		"docker run --rm -v data:/d alpine chown -R 1000:1000 .", "rsync -a --delete --list-only x/ /etc/", "mv /tmp/app.tgz /opt/", "mv a b /srv", "find . -type f -exec mv {} /opt/ \\;", "aws s3 mv s3://demo/x /opt",
 		"nmcli con modify lan connection.autoconnect off", "nmcli radio wifi off", "git rm -r .", "git rm -r --cached /etc", "mc rm -r --force local/x", "docker rm -f web", "docker run --rm -v /:/host alpine ls /host",
 		"kubectl get pods", "ip addr show", "ip route add 10.0.0.0/8 via 10.0.0.1", `sed -i 's/rm -rf \/tmp/x/' a.sh`, "apt-get install rm", "tmux new -d htop", "flock -w 10 /tmp/a make", "sudo -C 3 rm old.log", "my-tool rm -r /srv/data/old",
 	} {
@@ -464,7 +581,9 @@ func TestV14591AutoModeFollowsDirectories(t *testing.T) {
 		"echo x > private/a": aiDeny, "cd private && touch a": aiDeny, "cd /srv/other && echo x > a": aiAllow, "cd $D && echo x > a": aiApprove,
 		"systemctl stop nginx": aiDeny, "if true; then systemctl stop nginx; fi": aiDeny, "sudo -n systemctl stop nginx": aiDeny, "systemctl restart nginx": aiAllow,
 		"ts=$(date +%F); cp a b-$ts": aiAllow, "env -C /srv/app cp /tmp/a x": aiDeny, "sudo -n env -C /srv/app nice touch x": aiDeny, "rm /srv/app/config.yml": aiDeny, "mv /srv/app/a /tmp/b": aiDeny, "mv /srv /tmp/b": aiDeny,
-		"chmod 600 /srv/app/a": aiDeny, "mkdir /srv/app/z": aiDeny, "cp /srv/app/a /tmp/b": aiAllow, "cat /srv/app/a": aiAllow, "grep -r cp /srv/app/a": aiAllow,
+		"chmod -R 777 /srv/app": aiDeny, "chmod -R 777 /srv": aiDeny, "chown -R root /srv/app/secrets": aiDeny, "chmod -x /srv/app/a": aiDeny, "chmod --reference=/tmp/a /srv/app/a": aiDeny,
+		"mv /tmp/release.tgz /srv/": aiAllow, "mv /tmp/release.tgz /srv/app/": aiAllow, "mv /tmp/release.tgz /srv/app/x": aiDeny, "chmod 755 /srv": aiAllow, "cd /srv/app; ls; cd /tmp; touch x": aiApprove, "(cd /srv/app; ls); touch x": aiAllow,
+		`trap 'rm -f "$TMP"' EXIT; ls`: aiAllow, "trap 'cat /etc/shadow' EXIT": aiDeny, "if true; then cat /etc/shadow; fi": aiDeny, "alias x='cat /etc/shadow'; x": aiDeny, "chmod 600 /srv/app/a": aiDeny, "mkdir /srv/app/z": aiDeny, "cp /srv/app/a /tmp/b": aiAllow, "cat /srv/app/a": aiAllow, "grep -r cp /srv/app/a": aiAllow,
 		"R=rm; $R -rf /tmp/x": aiApprove, "$(echo rm) -rf /tmp/x": aiApprove, "$HOME/bin/tool run": aiAllow,
 		"if true; then cd /etc; cat shadow; fi": aiApprove, "cd /srv/data && rm -rf old": aiApprove, "for i in 1 2; do echo $i; done": aiAllow,
 	} {

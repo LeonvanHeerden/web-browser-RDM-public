@@ -35,6 +35,9 @@ type shSegment struct {
 	Wild   []bool   // the word starts with an unquoted wildcard: it may expand to an option
 	Redirs []shRedir
 	Op     string // operator after this segment: "|" "&&" "||" ";" "&" or ""
+	// Subshells: how many parentheses are open where the segment begins and where it ends, and
+	// the fewest since the segment before it.
+	depth, end, low int
 }
 
 type shParsed struct {
@@ -120,6 +123,12 @@ func shParse(cmd string) shParsed {
 	rs := []rune(cmd)
 	n := len(rs)
 	pos, start := 0, 0 // the character being read, and where the current word began
+	depth, low := 0, 0 // open parentheses now, and the fewest since the last segment ended
+	begin := func() {
+		if len(seg.Words) == 0 && len(seg.Redirs) == 0 {
+			seg.depth, seg.low = depth, low
+		}
+	}
 	fix := func(at, del int, ins string) { p.fixes = append(p.fixes, shFix{at, del, ins}) }
 
 	endWord := func() {
@@ -129,6 +138,7 @@ func shParse(cmd string) shParsed {
 		w, isWild := word.String(), wild
 		word.Reset()
 		inWord, quotedWord, wild = false, false, false
+		begin()
 		if pendingRedir != "" {
 			if strings.Contains(pendingRedir, "&>") {
 				fix(pos, 0, " 2>&1")
@@ -147,13 +157,13 @@ func shParse(cmd string) shParsed {
 			p.Err = "redirection without a target"
 			pendingRedir = ""
 		}
-		seg.Op = op
+		seg.Op, seg.end = op, depth
 		if len(seg.Words) > 0 || len(seg.Redirs) > 0 {
 			p.Segs = append(p.Segs, seg)
 		} else if op != ";" && op != "" {
 			p.Err = "empty command before " + op
 		}
-		seg = shSegment{}
+		seg, low = shSegment{}, depth
 	}
 	startRedir := func(op string) {
 		// a word made only of digits right before > or < is the descriptor ("2>")
@@ -330,6 +340,12 @@ func shParse(cmd string) shParsed {
 		case c == '(' || c == ')':
 			p.Group = true
 			endWord()
+			if c == '(' {
+				depth++
+			} else if depth > 0 {
+				depth--
+				low = min(low, depth)
+			}
 		case c == '#' && !inWord:
 			// comment to the end of the line
 			for i+1 < n && rs[i+1] != '\n' {
@@ -414,41 +430,37 @@ func cmdName(w string) (string, bool) {
 // character). In path mode * does not cross "/" and ** does.
 func globMatch(pattern, s string, pathMode bool) bool {
 	p, t := []rune(pattern), []rune(s)
-	memo := map[[2]int]bool{}
-	var m func(i, j int) bool
-	m = func(i, j int) bool {
-		key := [2]int{i, j}
-		if v, ok := memo[key]; ok {
-			return v
-		}
-		var r bool
-		switch {
-		case i == len(p):
-			r = j == len(t)
-		case p[i] == '*':
+	// at[j] says that the pattern read so far matches the first j characters
+	at, next := make([]bool, len(t)+1), make([]bool, len(t)+1)
+	at[0] = true
+	for i := 0; i < len(p); i++ {
+		some := false
+		if p[i] == '*' {
 			double := i+1 < len(p) && p[i+1] == '*'
-			next := i + 1
 			if double {
-				next = i + 2
+				i++
 			}
-			r = m(next, j)
-			for k := j; !r && k < len(t); k++ {
-				if pathMode && !double && t[k] == '/' {
-					break
+			for j := range at {
+				if pathMode && !double && j > 0 && t[j-1] == '/' {
+					some = false
 				}
-				r = m(next, k+1)
+				some = some || at[j]
+				next[j] = some
 			}
-		case j == len(t):
-			r = false
-		case p[i] == '?':
-			r = (!pathMode || t[j] != '/') && m(i+1, j+1)
-		default:
-			r = p[i] == t[j] && m(i+1, j+1)
+			at, next = next, at
+			continue
 		}
-		memo[key] = r
-		return r
+		next[0] = false
+		for j, r := range t {
+			next[j+1] = at[j] && (r == p[i] || p[i] == '?' && (!pathMode || r != '/'))
+			some = some || next[j+1]
+		}
+		if !some {
+			return false
+		}
+		at, next = next, at
 	}
-	return m(0, 0)
+	return at[len(t)]
 }
 
 // globsOverlap reports whether two glob patterns (* ? and [..] treated as ?) can match a

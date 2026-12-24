@@ -43,7 +43,9 @@ type fakeHost struct {
 	noReuse    bool     // passwd refuses passwords used before
 	// dropAt breaks the connection in passwd and refuses every login until down is cleared:
 	// "before" the password is changed or "after"
-	dropAt     string
+	dropAt string
+	// dropBack does it once after the password was changed back to one used before
+	dropBack   bool
 	down       atomic.Bool
 	keyLogins  atomic.Int64
 	pwLogins   atomic.Int64
@@ -290,9 +292,15 @@ func (h *fakeHost) passwd(ch ssh.Channel) int {
 		return 10
 	}
 	h.mu.Lock()
+	back := h.dropBack && contains(h.history, nw)
 	h.history = append(h.history, h.password)
 	h.password = nw
 	h.mu.Unlock()
+	if back {
+		h.down.Store(true)
+		ch.Close()
+		return 255
+	}
 	w("\r\npasswd: password updated successfully\r\n")
 	return 0
 }

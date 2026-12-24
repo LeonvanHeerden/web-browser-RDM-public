@@ -2064,6 +2064,18 @@ func (s *aiSession) Prompt(r *http.Request, userID int, text string) error {
 	return nil
 }
 
+// callTool is CallTool for a goroutine of its own: a fault in a tool ends that call, not the
+// whole server, and the model still gets an answer to it.
+func (s *aiSession) callTool(ctx context.Context, call aiToolCall) (res aiToolResult) {
+	defer func() {
+		if r := recover(); r != nil {
+			log.Printf("panic in the AI tool %s (recovered): %v\n%s", call.Name, r, debug.Stack())
+			res = aiToolResult{ID: call.ID, Name: call.Name, IsError: true, Content: "internal error: the tool stopped unexpectedly (see WRM's log); check on the server what it did before you repeat it"}
+		}
+	}()
+	return s.CallTool(ctx, call)
+}
+
 // recoverTurn is deferred by a turn: a fault in it ends that turn, not the whole server.
 func (s *aiSession) recoverTurn() {
 	if r := recover(); r != nil {
@@ -2252,7 +2264,7 @@ func (s *aiSession) runTurn(ctx context.Context, cancel context.CancelFunc) {
 				results = append(results, aiToolResult{ID: c.ID, Name: c.Name, Content: "Not run: the user stopped the assistant.", IsError: true})
 				continue
 			}
-			results = append(results, s.CallTool(ctx, c))
+			results = append(results, s.callTool(ctx, c))
 		}
 		s.mu.Lock()
 		s.history = append(s.history, aiMsg{Role: "user", Results: results})

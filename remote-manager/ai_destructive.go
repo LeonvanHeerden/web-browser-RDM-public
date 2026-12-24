@@ -58,7 +58,8 @@ var aiDestructiveRules = []struct{ ID, What string }{
 	{"wrm_recovery", "WRM's own account recovery on its host: wrm -reset-password, -reset-2fa, -lockdown"},
 	{"windows_recursive_delete", "recursive PowerShell/cmd deletions, enumeration pipelines, loops, or encoded commands not safely inspected"},
 	{"delete_top_files", "find -delete of named files directly in / or a system directory (-maxdepth 1, -type f, -name …): not refused, always asks"},
-	{"relative_delete", "recursive deletion of a relative path after cd into a data directory (/srv, /opt, /home …) or into one that cannot be read from the command: not refused, always asks"},
+	{"relative_delete", "recursive deletion of a relative path after cd into a data directory (/srv, /opt, /home …), or a change of a system file when WRM cannot tell which directory the command is in: not refused, always asks"},
+	{"system_sync", "rsync --delete into a directory below /etc, /usr … or over /srv, /home, /mnt …: not refused, always asks"},
 	{"network_down", "taking a network interface or the network service down: not refused, always asks"},
 	{"admin_pattern", "patterns added by the administrator (ai_blocked_commands)"},
 }
@@ -366,7 +367,14 @@ func blockSimple(words []string, tails bool) *aiBlock {
 			}
 		}
 	case name == "mv":
-		for _, t := range pos {
+		into := len(pos) - 1 // moving something into /opt or /srv is ordinary
+		if hasOpt(args, "t", "--target-directory") {
+			into = -1
+		}
+		for i, t := range pos {
+			if i == into && i > 0 && strings.HasPrefix(t, "/") && !isCoreRoot(t) {
+				continue
+			}
 			if isSystemTarget(t) && t != "." && t != ".." && t != "*" {
 				return &aiBlock{Rule: "mv_root", Why: "mv of " + t}
 			}
@@ -498,8 +506,13 @@ func blockSimple(words []string, tails bool) *aiBlock {
 		}
 	case name == "nft":
 		// a table of address translation or of Docker holds no rule that lets SSH in
-		if len(pos) >= 2 && oneOf(pos[0], "flush", "delete") && (pos[1] == "ruleset" ||
-			pos[1] == "table" && !oneOf(strings.ToLower(pos[len(pos)-1]), "nat", "mangle", "raw", "docker", "docker-bridges")) {
+		if len(pos) >= 2 && oneOf(pos[0], "flush", "delete") && pos[1] == "table" && !oneOf(strings.ToLower(pos[len(pos)-1]), "filter", "firewalld") {
+			if oneOf(strings.ToLower(pos[len(pos)-1]), "nat", "mangle", "raw", "docker", "docker-bridges") {
+				return nil
+			}
+			return &aiBlock{Rule: "network_down", Ask: true, Why: "nft " + strings.Join(pos, " ") + " removes firewall rules"}
+		}
+		if len(pos) >= 2 && oneOf(pos[0], "flush", "delete") && (pos[1] == "ruleset" || pos[1] == "table") {
 			return &aiBlock{Rule: "ssh_lockout", Why: "nft " + pos[0] + " " + pos[1]}
 		}
 	case name == "firewall-cmd":
@@ -552,7 +565,7 @@ func blockWordsExtra(name string, args, pos, inner []string, tails bool) *aiBloc
 		for _, a := range args {
 			remove = remove || a == "--del" || a == "--delete" || strings.HasPrefix(a, "--delete-")
 		}
-		if p := positionals(args, rsyncValueOpts...); remove && len(p) > 1 && !hasOpt(args, "n", "--dry-run") {
+		if p := positionals(args, rsyncValueOpts...); remove && len(p) > 1 && !hasOpt(args, "n", "--dry-run", "--list-only") {
 			t := p[len(p)-1]
 			if i := strings.LastIndex(t, ":"); i >= 0 {
 				t = t[i+1:]
@@ -562,7 +575,7 @@ func blockWordsExtra(name string, args, pos, inner []string, tails bool) *aiBloc
 			}
 			switch {
 			case oneOf(t, ".", ""):
-			case isSystemTarget(t):
+			case isCoreRoot(t):
 				return &aiBlock{Rule: "rm_root", Why: "rsync --delete removes what is in " + t}
 			case isCoreTarget(t):
 				return &aiBlock{Rule: "system_sync", Ask: true, Why: "rsync --delete removes what is in " + t}
@@ -603,7 +616,7 @@ func blockWordsExtra(name string, args, pos, inner []string, tails bool) *aiBloc
 		}
 		var ask *aiBlock
 		for _, target := range paths {
-			if !danger || !isProtectedDeleteTarget(target) {
+			if !danger || !isProtectedDeleteTarget(target) || isTempTree(target) {
 				continue
 			}
 			if !shred && findDeletesNamedFilesOnly(target, args) && !isLogTreePath(strings.TrimPrefix(target, "~/")) && !strings.Contains(target, "var/log") {
@@ -1011,28 +1024,35 @@ func aiDestructiveDepth(cmd string, depth int) *aiBlock {
 	}
 	p := shParse(cmd)
 	inDirs := func(d *shDirs, words []string, redirs []shRedir) *aiBlock {
+		if b := check(words, redirs); b != nil {
+			if b.Rule == "rm_root" && shOnlyVariables(words) { // trap 'rm -rf "$TMP"' EXIT
+				refuses(&aiBlock{Rule: "relative_delete", Ask: true, Why: b.Why})
+				return nil
+			}
+			return b
+		}
 		if b := aiBlockInDirs(d, words, redirs, check); refuses(b) {
 			return b
 		}
 		return nil
 	}
 	if p.Err == "" {
-		st, dirs := newROState(), newShDirs()
-		for i, s := range p.Segs {
+		for _, s := range p.Segs { // a refusal without any directory stands, also in a here-document
 			s = s.command()
 			if b := check(s.Words, s.Redirs); b != nil {
 				return b
 			}
-			if b := inDirs(dirs, s.Words, s.Redirs); b != nil {
-				return b
-			}
-			st.at(p.Segs, i)
-			dirs.follow(s.Words, st.sure)
+		}
+		if b := aiWalkDirs(p, newShDirs(), 0, inDirs); b != nil && !p.Heredoc {
+			return b
+		} else if b != nil && ask == nil { // the text of a here-document is read as commands too
+			ask = &aiBlock{Rule: "relative_delete", Ask: true, Why: b.Why}
 		}
 	}
-	// Where the text of an argument is run as code, a cd in it counts too.
+	// What the parser does not read as commands is followed line by line. That is a guess, so a
+	// command that would be refused there asks.
 	nested := newShDirs()
-	code := p.Err != "" || p.Subst || reRunsStrings.MatchString(cmd) || reQuotedCd.MatchString(cmd)
+	guess := p.Err != "" || p.Heredoc || strings.Contains(cmd, "`")
 	for _, w := range looseSegments(cmd) {
 		for i := range w {
 			// a nested command starts the segment or follows sh -c, eval, sudo, xargs …
@@ -1046,19 +1066,19 @@ func aiDestructiveDepth(cmd string, depth int) *aiBlock {
 			if b := blockWords(w[i:]); refuses(b) {
 				return b
 			}
-			if code {
+			if guess {
 				var redirs []shRedir
 				if line := strings.Join(w[i:], " "); strings.Contains(line, ">") {
 					if q := shParse(line); q.Err == "" && len(q.Segs) > 0 {
 						redirs = q.Segs[0].Redirs
 					}
 				}
-				if b := inDirs(nested, w[i:], redirs); b != nil {
-					return b
+				if b := inDirs(nested, w[i:], redirs); b != nil && ask == nil {
+					ask = &aiBlock{Rule: "relative_delete", Ask: true, Why: b.Why}
 				}
 			}
 		}
-		if code { // ssh web 'cd /; …': the cd is anywhere in its part
+		if guess {
 			for i := range w {
 				if oneOf(w[i], "cd", "pushd", "popd", "chdir") {
 					nested.follow(w[i:], false)
@@ -1122,9 +1142,6 @@ func findDeletesNamedFilesOnly(target string, args []string) bool {
 // eval, ssh host 'cmd', watch, su -c, xargs …). On such a line quoted text is code.
 var reRunsStrings = regexp.MustCompile(`(?i)(^|[\s;&|(/` + "`" + `])(sh|bash|zsh|dash|ksh|mksh|ash|fish|csh|tcsh|busybox|toybox|eval|exec|ssh|watch|su|sudo\s+-s|script|xargs|parallel|nohup|timeout|nice|env|setsid|flock|runuser|chroot|nsenter|docker|podman|kubectl|python[0-9.]*|perl|ruby|node|php|lua|source|\.)($|[\s;&|)])`)
 
-// reQuotedCd finds a cd inside a quoted argument, which trap, tmux and others run later.
-var reQuotedCd = regexp.MustCompile(`["'][^"']*\b(cd|pushd|chdir)\s`)
-
 // aiPipeCheckText is the text the pipe-into-shell patterns look at. Text inside single
 // quotes is an argument (an awk program, a grep or sed pattern), not a pipeline: in
 // getent passwd | awk -F: '$7 ~ /(bash|sh)$/' the "|sh" is part of a regular expression.
@@ -1157,7 +1174,7 @@ func aiDestructiveComposite(cmd string) *aiBlock {
 	if reXargsRm.MatchString(cmd) {
 		return &aiBlock{Rule: "rm_root", Why: "xargs feeds recursive deletion with target words"}
 	}
-	if reFindProtected.MatchString(cmd) {
+	if m := reFindProtected.FindStringSubmatch(cmd); m != nil && !isTempTree(strings.Fields(m[1])[0]) {
 		return &aiBlock{Rule: "rm_root", Why: "find deletes or executes a destructive command on a protected tree"}
 	}
 	if reBase64Shell.MatchString(cmd) {

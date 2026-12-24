@@ -50,9 +50,8 @@ func (s shSegment) command() shSegment {
 // their options need no table.
 var shRunners = []string{"flock", "taskset", "chrt", "unshare", "nsenter", "systemd-run", "setarch", "strace", "ltrace", "pkexec",
 	"numactl", "cgexec", "proot", "fakeroot", "firejail", "systemd-inhibit", "ionice", "nice", "timeout", "parallel", "script", "su", "daemonize", "start-stop-daemon",
-	"setpriv", "gosu", "su-exec", "chpst", "softlimit", "setuidgid", "envuidgid", "envdir", "prlimit", "cpulimit", "tini", "dumb-init", "bwrap", "runcon", "sg", "ip",
-	"dbus-run-session", "xvfb-run", "torsocks", "proxychains", "proxychains4", "eatmydata", "tmux", "screen", "at", "batch", "machinectl", "systemd-nspawn", "schroot",
-	"lxc", "lxc-attach", "incus", "pct", "kubectl", "oc", "k3s", "crictl", "ctr", "ansible", "salt", "pssh", "pdsh", "clush", "parallel-ssh"}
+	"setpriv", "gosu", "su-exec", "chpst", "softlimit", "setuidgid", "envuidgid", "envdir", "prlimit", "cpulimit", "tini", "dumb-init", "bwrap", "runcon", "sg",
+	"dbus-run-session", "xvfb-run", "torsocks", "proxychains", "proxychains4", "eatmydata"}
 
 // shOtherWrappers run another command too; blockWordsIn knows their options.
 var shOtherWrappers = []string{"sudo", "doas", "runuser", "env", "nohup", "exec", "command", "builtin", "setsid", "stdbuf", "unbuffer", "chroot", "eval", "busybox",
@@ -110,7 +109,9 @@ var shTextCommands = []string{"echo", "printf", "grep", "egrep", "fgrep", "zgrep
 	"apt", "apt-get", "dnf", "yum", "zypper", "apk", "pacman", "dpkg", "rpm", "snap", "pip", "pip3", "npm", "yarn", "gem"}
 
 // blockEmbedded looks for a delete of system directories in the arguments of a command WRM
-// does not know: many programs start another one, and no list of them is complete.
+// does not know: many programs start another one (kubectl exec, ip netns exec, ansible), and no
+// list of them is complete. Only system directories written out in full count, because tools
+// have an rm of their own (git rm -r ., mc rm -r x), and a container has a / of its own to mend.
 func blockEmbedded(words []string) *aiBlock {
 	name, _ := cmdName(words[0])
 	if oneOf(name, shTextCommands...) {
@@ -119,22 +120,30 @@ func blockEmbedded(words []string) *aiBlock {
 	found := 0
 	for i := 1; i < len(words) && found < 16; i++ {
 		w, _ := cmdName(words[i])
-		if !oneOf(w, "rm", "dd", "chmod", "chown", "shred", "mv", "find") {
+		disk := strings.HasPrefix(w, "mkfs") || w == "wipefs" || w == "blkdiscard"
+		if !disk && !oneOf(w, "rm", "dd", "chmod", "chown", "shred", "mv", "find") {
 			continue
 		}
 		found++
-		// only system directories written out in full: tools have an rm of their own (mc rm -r x)
 		tail := []string{w}
 		for _, a := range words[i+1:] {
-			if !strings.HasPrefix(a, "/") || isCoreTarget(cleanRemotePath(a)) || strings.HasPrefix(a, "/dev/") {
-				if oneOf(w, "rm", "mv", "find") && oneOf(a, ".", "..", "*", "./") {
-					continue
-				}
-				tail = append(tail, a)
+			if oneOf(a, ";", "+") { // the end of find -exec
+				break
 			}
+			tail = append(tail, a)
 		}
-		if b := blockSimple(tail, false); b != nil && !b.Ask && !b.Power && oneOf(b.Rule, "rm_root", "mv_root", "chmod_root", "dd_disk", "shred_disk") {
-			return b
+		b := blockSimple(tail, false)
+		if b == nil || b.Ask || b.Power {
+			continue
+		}
+		for _, a := range tail[1:] {
+			a = strings.TrimPrefix(a, "of=")
+			if w == "find" && strings.HasPrefix(a, "-") && !oneOf(a, "-H", "-L", "-P") {
+				break
+			}
+			if strings.HasPrefix(a, "/dev/") || !disk && strings.HasPrefix(a, "/") && isCoreTarget(cleanRemotePath(a)) {
+				return b
+			}
 		}
 	}
 	return nil
@@ -150,9 +159,16 @@ var rsyncValueOpts = []string{"-e", "--rsh", "--rsync-path", "-f", "--filter", "
 
 // shDirs follows the directories a command line may be in. "~" is where it starts.
 type shDirs struct {
-	dirs    []string
-	unknown bool // a cd to somewhere that cannot be read from the text
+	dirs    []string // the first is where the line is when every cd worked
+	unknown bool     // a cd to somewhere that cannot be read from the text
+	before  []string // where the last cd came from (cd -)
 }
+
+// maxDirLength is where following a directory ends: every cd down makes the next check longer.
+const maxDirLength = 512
+
+// maxDirs is how many directories a line may be in when some cd fails. With more, WRM asks.
+const maxDirs = 8
 
 func newShDirs() *shDirs { return &shDirs{dirs: []string{"~"}} }
 
@@ -174,7 +190,7 @@ func (d *shDirs) follow(words []string, sure bool) {
 	}
 	switch words[0] {
 	case "popd":
-		d.unknown = true
+		d.lose(sure)
 		return
 	case "cd", "pushd", "chdir":
 	default:
@@ -193,9 +209,16 @@ func (d *shDirs) follow(words []string, sure bool) {
 			break
 		}
 	}
-	if to == "-" || strings.HasPrefix(to, "~") && to != "~" && !strings.HasPrefix(to, "~/") || hasGlob(to) || strings.ContainsAny(to, "$`{") {
-		d.unknown = true
+	if to == "-" && d.before != nil {
+		d.dirs, d.before = d.before, d.dirs
 		return
+	}
+	if to == "-" || strings.HasPrefix(to, "~") && to != "~" && !strings.HasPrefix(to, "~/") || hasGlob(to) || strings.ContainsAny(to, "$`{") {
+		d.lose(sure)
+		return
+	}
+	if sure && strings.HasPrefix(to, "/") {
+		d.unknown = false
 	}
 	var next []string
 	add := func(p string) {
@@ -211,11 +234,24 @@ func (d *shDirs) follow(words []string, sure bool) {
 			add(dir)
 		}
 	}
-	if len(next) > 32 {
-		d.unknown = true
+	if len(next[0]) > maxDirLength {
+		d.lose(sure)
 		return
 	}
-	d.dirs = next
+	if len(next) > maxDirs {
+		d.unknown, next = true, next[:maxDirs]
+	}
+	d.dirs, d.before = next, d.dirs
+}
+
+// lose notes a cd to a directory that the text does not tell. The old ones stay possible when
+// it may have failed.
+func (d *shDirs) lose(sure bool) {
+	next := []string{"~"}
+	if !sure {
+		next = append(next, d.dirs...)
+	}
+	d.dirs, d.before, d.unknown = next[:min(len(next), maxDirs)], d.dirs, true
 }
 
 var reAssignment = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*\+?=`)
@@ -242,6 +278,108 @@ func (d *shDirs) of(words []string) *shDirs {
 		// a relative value may also be something else (sudo -C 3), so the old directories stay
 		n.follow([]string{"cd", "--", to}, strings.HasPrefix(to, "/"))
 		out = n
+	}
+	return out
+}
+
+// shDirStack keeps the directories of a command line and of the subshells in it: a cd in
+// parentheses ends with them.
+type shDirStack struct{ levels []*shDirs }
+
+func newShDirStack() *shDirStack { return &shDirStack{levels: []*shDirs{newShDirs()}} }
+
+func (k *shDirStack) now() *shDirs { return k.levels[len(k.levels)-1] }
+
+func (k *shDirStack) open(depth int) *shDirs {
+	for len(k.levels) <= min(depth, 64) {
+		d := *k.now()
+		k.levels = append(k.levels, &d)
+	}
+	return k.now()
+}
+
+// enter returns the directories that a segment starts in.
+func (k *shDirStack) enter(s shSegment) *shDirs {
+	if s.low+1 < len(k.levels) {
+		k.levels = k.levels[:s.low+1]
+	}
+	return k.open(s.depth)
+}
+
+// leave takes over the cd of a segment. In X=$(cd /srv && pwd) it belongs to the parentheses
+// that opened inside the segment.
+func (k *shDirStack) leave(s shSegment, sure bool) {
+	d, words := k.open(s.end), s.Words
+	for i := 1; i < len(words) && s.end > s.depth; i++ {
+		if strings.HasSuffix(words[i-1], "$") && oneOf(words[i], "cd", "pushd", "chdir") {
+			words = words[i:]
+		}
+	}
+	d.follow(words, sure)
+}
+
+// aiWalkDirs calls check for every command with the directories it may run in, also for the
+// commands in a quoted argument (ssh web 'cd /; …', trap '…' EXIT, "$(cd /; …)").
+func aiWalkDirs(p shParsed, start *shDirs, nesting int, check func(*shDirs, []string, []shRedir) *aiBlock) *aiBlock {
+	st, stack := newROState(), &shDirStack{levels: []*shDirs{start}}
+	for i, s := range p.Segs {
+		scripts := shScripts(s)
+		s = s.command()
+		dirs := stack.enter(s)
+		if b := check(dirs, s.Words, s.Redirs); b != nil {
+			return b
+		}
+		if nesting < 3 {
+			for _, script := range scripts {
+				if q := shParse(script); q.Err == "" {
+					in := *dirs.of(s.Words)
+					if b := aiWalkDirs(q, &in, nesting+1, check); b != nil {
+						return b
+					}
+				}
+			}
+		}
+		st.at(p.Segs, i)
+		stack.leave(s, st.sure)
+	}
+	return nil
+}
+
+var reCdWord = regexp.MustCompile(`(^|[\s;&|({` + "`" + `])(cd|pushd|chdir)(\s|$)`)
+
+// shStringRunners take commands as text.
+var shStringRunners = []string{"sh", "bash", "zsh", "dash", "ksh", "mksh", "ash", "fish", "csh", "tcsh", "eval", "ssh", "su", "runuser", "watch", "trap", "alias", "tmux", "screen",
+	"script", "parallel", "env"}
+
+// shScripts returns the arguments of a command that run as code: the ones of a shell, ssh or
+// trap, and any other that holds a cd.
+func shScripts(s shSegment) []string {
+	if len(s.Words) == 0 {
+		return nil
+	}
+	name, _ := cmdName(s.Words[0])
+	text, runs := oneOf(name, shTextCommands...), false
+	for _, w := range s.Words {
+		if n, _ := cmdName(w); oneOf(n, shStringRunners...) {
+			runs = !text
+			break
+		}
+	}
+	var out []string
+	for i, w := range s.Words {
+		switch {
+		case strings.Contains(w, "$(") || strings.Contains(w, "`"):
+			if runs || reCdWord.MatchString(w) {
+				out = append(out, strings.NewReplacer("$(", ";(", "`", ";").Replace(w))
+			}
+		case text:
+		case strings.ContainsAny(w, " \t\n;"):
+			if runs || reCdWord.MatchString(w) {
+				out = append(out, w)
+			}
+		case i > 1 && oneOf(w, "cd", "pushd", "chdir") && !strings.HasSuffix(s.Words[i-1], "$"): // ssh web cd / \; rm -rf etc
+			return append(out, strings.Join(s.Words[i:], " "))
+		}
 	}
 	return out
 }
@@ -277,6 +415,22 @@ func shInDir(dir, p string) string {
 var shPathCommands = map[string]bool{
 	"rm": true, "rmdir": true, "unlink": true, "mv": true, "cp": true, "install": true, "ln": true, "scp": true, "rsync": true, "tee": true,
 	"chmod": true, "chown": true, "chgrp": true, "setfacl": true, "shred": true, "dd": true, "truncate": true, "find": true, "sed": true, "touch": true, "mkdir": true,
+}
+
+// shOnlyVariables reports whether every path of an rm is in a variable, so nothing that is
+// written in the command is dangerous.
+func shOnlyVariables(words []string) bool {
+	at := shPathCommandAt(words)
+	if at < 0 || words[at] != "rm" {
+		return false
+	}
+	pos := positionals(words[at+1:])
+	for _, p := range pos {
+		if !strings.HasPrefix(p, "$") || strings.HasPrefix(p, "$(") || strings.Contains(p, "..") {
+			return false
+		}
+	}
+	return len(pos) > 0
 }
 
 // shRelative reports whether a word can be a path relative to the current directory.
@@ -332,6 +486,18 @@ func inDir(words []string, redirs []shRedir, dir string) (w []string, r []shRedi
 // aiCoreTrees hold the operating system itself.
 var aiCoreTrees = []string{"/bin", "/boot", "/dev", "/efi", "/etc", "/lib", "/lib32", "/lib64", "/libx32", "/proc", "/root", "/sbin", "/sys", "/usr", "/var/lib", "/var/log"}
 
+// isCoreRoot reports whether p is / or one of the system's own trees as a whole.
+func isCoreRoot(p string) bool {
+	p = strings.TrimSuffix(cleanRemotePath(p), "/*")
+	return p == "/" || p == "" || oneOf(p, aiCoreTrees...)
+}
+
+// isTempTree reports whether p is /var/tmp or lies in it: cleaning it up is as ordinary as /tmp.
+func isTempTree(p string) bool {
+	p = cleanRemotePath(p)
+	return p == "/var/tmp" || strings.HasPrefix(p, "/var/tmp/") && !hasGlob(p)
+}
+
 // isCoreTarget reports whether p is a system directory or lies in a tree of the system.
 func isCoreTarget(p string) bool {
 	if isSystemTarget(p) {
@@ -351,7 +517,7 @@ func isCoreTarget(p string) bool {
 func aiBlockInDirs(d *shDirs, words []string, redirs []shRedir, check func([]string, []shRedir) *aiBlock) *aiBlock {
 	var ask *aiBlock
 	d = d.of(words)
-	for _, dir := range d.dirs {
+	for i, dir := range d.dirs {
 		if dir == "~" {
 			continue
 		}
@@ -372,10 +538,15 @@ func aiBlockInDirs(d *shDirs, words []string, redirs []shRedir, check func([]str
 				b = &aiBlock{Rule: "relative_delete", Ask: true, Why: b.Why + " (after cd " + dir + ")"}
 			}
 		}
-		if !b.Ask {
+		if !b.Ask && i == 0 {
 			return b
 		}
-		ask = b
+		if !b.Ask { // only when a cd before it failed
+			b = &aiBlock{Rule: "relative_delete", Ask: true, Why: b.Why + ", if the command is in " + dir}
+		}
+		if ask == nil {
+			ask = b
+		}
 	}
 	if ask == nil && d.unknown {
 		if at := shPathCommandAt(words); at >= 0 {

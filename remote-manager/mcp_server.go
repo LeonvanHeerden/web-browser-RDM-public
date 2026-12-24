@@ -805,12 +805,7 @@ func mcpToolsCall(w http.ResponseWriter, r *http.Request, c *mcpConn, g *mcpGran
 	since := mcpLastSeq(s)
 	_, wait, _ := s.eventsSince(since)
 	done := make(chan aiToolResult, 1)
-	go func() {
-		res := aiToolResult{ID: call.ID, IsError: true, Content: "internal error: the tool stopped unexpectedly (see WRM's log)"}
-		defer func() { done <- res }()
-		defer recoverGo("an MCP tool call (" + call.Name + ")")
-		res = s.CallTool(ctx, call)
-	}()
+	go func() { done <- s.callTool(ctx, call) }()
 
 	fl, canStream := w.(http.Flusher)
 	if !canStream || !strings.Contains(r.Header.Get("Accept"), "text/event-stream") {
