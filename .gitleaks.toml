@@ -38,6 +38,7 @@ regexes = [
   '''(Invited|Reg)-Passw0rd-1462''',
   '''(Forgotten-Passw0rd-1454|Wrong-Passw0rd-1456)''',
   '''pw-ra54-reroute-true-123456''',
+  '''pw-pk-second-123456''',
 ]
 
 [[allowlists]]
