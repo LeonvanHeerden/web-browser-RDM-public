@@ -1570,7 +1570,7 @@ Object.assign(LANGS.hr, {
   // ── installations ──
   function installsHTML() {
     const list = filtered();
-    const sshConns = (conns || []).filter(c => c.protocol === 'SSH').sort((a, b) => a.name.localeCompare(b.name));
+    const sshConns = sortedConns((conns || []).filter(c => c.protocol === 'SSH'));
     const apps = [...G.state.catalog.apps.map(a => a.name), ...(G.state.bundle_apps || [])];
     return `<div class="g-control-stack"><div class="g-bar">${filterBar()}<button class="btn-sec" onclick="gitWorkspace.check(true)" ${G.state.can_check && !jobRunning() ? '' : 'disabled'}>🔎 ${esc(t('git_discover'))}</button>
       <button class="btn-sm" onclick="gitWorkspace.install()" ${can('install') ? '' : `disabled title="${esc(t('git_no_permission'))}"`}>＋ ${esc(t('git_install'))}</button></div>
@@ -1897,7 +1897,7 @@ Object.assign(LANGS.hr, {
   function settingsHTML() {
     const s = G.state, st = s.settings, cat = s.catalog;
     const apiSources = s.sources.filter(x => x.kind !== 'bundle'), bundles = s.sources.filter(x => x.kind === 'bundle');
-    const sshConns = (conns || []).filter(c => c.protocol === 'SSH').sort((a, b) => a.name.localeCompare(b.name));
+    const sshConns = sortedConns((conns || []).filter(c => c.protocol === 'SSH'));
     const sel = new Set(st.conn_ids || []);
     return `<div class="g-card"><h3>${esc(t('git_sources'))}</h3>
       ${apiSources.length ? `<table>${apiSources.map(x => `<tr><td><b>${esc(x.name)}</b> <span class="g-mut">${esc(x.kind)}</span><div class="g-mono g-mut">${esc(x.url)}</div>${x.client_cache?`<div class="g-mut">${esc(t(x.client_cache.complete?'gc_cached':'gc_missing'))} · #${x.client_cache.published||0} · ${esc(x.client_cache.at?fmtTime(x.client_cache.at):'—')}</div>`:''}${x.last_error ? `<div class="g-st s-error">${esc(x.last_error)}</div>` : ''}</td>
@@ -2292,7 +2292,7 @@ Object.assign(LANGS.hr, {
   // ── new server: install and transfer wizards ──
   const W = {};
   const kb = n => Math.ceil((n || 0) / 1024);
-  const sshConns = () => (conns || []).filter(c => c.protocol === 'SSH').sort((a, b) => a.name.localeCompare(b.name));
+  const sshConns = () => sortedConns((conns || []).filter(c => c.protocol === 'SSH'));
   const errBox = async r => `<div class="hint-box bad">${esc(await apiError(r))}</div>`;
   const btns = (next, label) => `<div class="g-btns"><button class="btn-sec" onclick="gitWorkspace.closeModal()">${esc(t('git_cancel'))}</button><button id="${next}">${esc(t(label))}</button></div>`;
 
@@ -3592,7 +3592,7 @@ Object.assign(LANGS.hr, {
     const c = MN.cfg, box = $('mn-body'); if (!box || !c) return;
     const refresh = `<button class="btn-sec" onclick="gitWorkspace.nativeLoad()">↻ ${esc(t('git_refresh'))}</button>`;
     if (!c.ok) { box.innerHTML = `${mFilesAway() ? `<div class="hint-box gm-bad">${esc(mFilesAway())}</div>` : `<p><span class="g-st s-error">${esc(c.error)}</span></p>`}<p class="g-mut">${esc(t('mn_cfg_start'))}</p><div class="g-bar">${refresh}<label class="btn-sec" tabindex="0" role="button" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();this.querySelector('input').click()}">⇪ ${esc(t('mn_cfg_upload'))}<input type="file" accept=".zip" hidden onchange="gitWorkspace.mediumUpload('config',this)"></label><button class="btn-sec" onclick="gitWorkspace.nativeConfig()">📝 ${esc(t('mn_cfg_open'))}</button></div>`; return; }
-    const conns = c.connections || [];
+    const conns = [...(c.connections || [])].sort((a, b) => byText(a.name, b.name));
     const rows = c.config.servers.map(s => {
       const l = (c.links || {})[s.name];
       const opts = `<option value="0">${esc(l && l.auto ? t('mn_auto') + ': ' + l.conn_name : t('mn_none'))}</option>` + conns.map(x => `<option value="${x.id}" ${l && !l.auto && l.conn_id === x.id ? 'selected' : ''}>${esc(x.name)} (${esc(x.user + '@' + x.host)})</option>`).join('');
@@ -3645,7 +3645,7 @@ Object.assign(LANGS.hr, {
       opt('host', t('mn_build_host') + (hb.platform ? ' (' + hb.platform + ')' : ''), !hb.supported && loc !== 'host') +
       opt('server', t('mn_build_server')) + opt('none', t('mn_build_none')) + `</select></label>`;
     if (loc === 'server') {
-      const conns = c.connections || [];
+      const conns = [...(c.connections || [])].sort((a, b) => byText(a.name, b.name));
       if (!conns.length) h += `<span class="g-st s-missing">${esc(t('mn_build_no_conn'))}</span>`;
       else h += `<label>${esc(t('mn_build_conn'))} <select id="mn-build-conn" onchange="gitWorkspace.nativeBuildSave()"><option value="0">${esc(t('mn_build_choose'))}</option>` +
         conns.map(x => `<option value="${x.id}" ${view.build_conn_id === x.id ? 'selected' : ''}>${esc(x.name)} (${esc(x.user + '@' + x.host)})</option>`).join('') + `</select></label>`;

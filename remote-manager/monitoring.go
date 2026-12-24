@@ -429,7 +429,7 @@ func pollMonitor(ctx context.Context, c Connection) (monitorSample, error) {
 	}
 	old := latestMonitorSample(c.ID)
 	if cfg.Mode != "api" {
-		addMonitorNetworkRates(&s, old)
+		addMonitorNetworkRates(&s, old, cfg.Interval)
 	}
 	applyMonitorRules(&s, old, cfg.Thresholds)
 	data := string(jsonMarshal(s))

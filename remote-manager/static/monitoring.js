@@ -23,11 +23,11 @@ Object.assign(LANGS.en, {
  mon_panel_empty:'No server is monitored yet. Open Monitoring to choose servers.',mon_panel_open:'Open Monitoring',mon_folder:'Folder'
 });
 Object.assign(LANGS.hr, {
- mon_map:'Karta',mon_all_folders:'Sve mape',mon_no_folder:'Bez mape',mon_only:'Samo praćeni',mon_edit_conn:'Uredi vezu',mon_as_panel:'Prikaži kao panel',mon_as_panel_t:'Praćeni poslužitelji ostaju vidljivi u panelu uz tvoje terminale',
- mon_none_match:'Nijedan poslužitelj ne odgovara filtrima.',mon_none_only:'Ovdje nema praćenih poslužitelja. Isključi "Samo praćeni" da vidiš ostale.',mon_show_all:'Prikaži sve poslužitelje',
+ mon_map:'Karta',mon_all_folders:'Sve mape',mon_no_folder:'Bez mape',mon_only:'Samo praćeni',mon_edit_conn:'Uredi vezu',mon_as_panel:'Prikaži kao panel',mon_as_panel_t:'Praćeni poslužitelji ostaju vidljivi u panelu uz vaše terminale',
+ mon_none_match:'Nijedan poslužitelj ne odgovara filtrima.',mon_none_only:'Ovdje nema praćenih poslužitelja. Isključite "Samo praćeni" da vidite ostale.',mon_show_all:'Prikaži sve poslužitelje',
  mon_map_hint:'Mape i njihove veze. Veza iza jump hosta ili proxyja nacrtana je desno od njega. Karta samo prikazuje postavke veza i ništa ne mijenja.',
  mon_map_away:'mapa: {f}',mon_map_loop:'jump hostovi čine petlju',mon_map_fold:'Sažmi ili proširi',mon_map_card:'Prikaži karticu monitoringa',mon_map_dim:'Izvan filtra, prikazano jer druge veze idu kroz nju',
- mon_panel_empty:'Još se ne prati nijedan poslužitelj. Otvori Monitoring i odaberi ih.',mon_panel_open:'Otvori Monitoring',mon_folder:'Mapa'
+ mon_panel_empty:'Još se ne prati nijedan poslužitelj. Otvorite Monitoring i odaberite ih.',mon_panel_open:'Otvori Monitoring',mon_folder:'Mapa'
 });
 (function(){
  const $=id=>document.getElementById(id),M={tab:'overview',data:[],q:'',server:'',service:'',operator:'',keyword:'',from:'',to:'',timezone:Intl.DateTimeFormat().resolvedOptions().timeZone||'UTC',logs:[],selected:new Set(),panels:new Map(),seq:0,discoveryKey:'',discovering:false,discoveryError:'',searchResults:null,searching:false,loaded:new Set(),discoverySeq:0,searchSeq:0,state:'',bulk:new Set(),range:'',events:null,evSeq:0,cfg:null,cfgId:0,sugg:[],errors:[],progress:0,total:0,searchProgress:0,searchTotal:0,serviceList:[],roots:[],discoveredAt:'',folder:'',only:readOnlyMonitored(),closed:new Set(),panel:{data:null,error:'',timer:0,seq:0}};
@@ -40,13 +40,13 @@ Object.assign(LANGS.hr, {
  function serverOptions(){return opt('',t('git_all_servers'),M.server)+connGroupOptions(M.data.filter(x=>inScope(x)||String(x.connection.id)===M.server).map(x=>({...x.connection,shownHost:x.sample?.hostname||x.connection.host})),c=>c.name+' · '+c.shownHost,M.server)}
  async function open(tab){await loadGitModule();closeDrawers();M.tab=tab||M.tab;let ws=$('monitor-ws');if(!ws){ws=document.createElement('div');ws.id='monitor-ws';ws.innerHTML='<div class="mon-head" id="monitor-head"></div><div id="monitor-body"></div>';document.body.appendChild(ws)}ws.style.display='flex';await refresh();clearInterval(M.refreshTimer);M.refreshTimer=setInterval(()=>{if(['overview','map'].includes(M.tab)&&ws.style.display!=='none'&&!document.hidden)refresh()},30000)}
  function close(){window.wrmLogViewer?.stopAll();M.discoveryController?.abort();M.discoverySeq++;M.discovering=false;stopSearch();clearInterval(M.refreshTimer);M.seq++;$('monitor-ws').style.display='none';closeAllPanels()}
- async function refresh(){const seq=++M.seq;try{if(M.tab==='events'){render();return}const data=await api('GET','/api/monitoring?spark=1');if(seq!==M.seq)return;M.data=data;const focus=document.activeElement?.id,pos=document.activeElement?.selectionStart,scroll=$('monitor-body')?.scrollTop;render();if(scroll!=null)$('monitor-body').scrollTop=scroll;if(focus&&$(focus)){$(focus).focus();if(pos!=null)$(focus).setSelectionRange(pos,pos)}}catch(e){showToast(e.message,'error')}}
+ async function refresh(){const seq=++M.seq;try{if(M.tab==='events'){render();return}const data=await api('GET','/api/monitoring?spark=1');if(seq!==M.seq)return;M.data=data;scopeChanged();const focus=document.activeElement?.id,pos=document.activeElement?.selectionStart,scroll=$('monitor-body')?.scrollTop;render();if(scroll!=null)$('monitor-body').scrollTop=scroll;if(focus&&$(focus)){$(focus).focus();if(pos!=null)$(focus).setSelectionRange(pos,pos)}}catch(e){showToast(e.message,'error')}}
  function setTab(tab){M.tab=tab;if(tab!=='logs')window.wrmLogViewer?.stopAll();M.seq++;for(const p of M.panels.values())p.el.style.display=tab==='logs'?'flex':'none';if(tab!=='logs'){M.discoveryController?.abort();M.discoverySeq++;M.discovering=false;stopSearch()}render()}
  function render(){if(!$('monitor-ws'))return;$('monitor-head').innerHTML=`<h2>📊 ${esc(t('mon_title'))}</h2>${['overview','map','events','services','logs'].map(k=>`<button class="btn-sec ${M.tab===k?'active':''}" onclick="wrmMonitoring.setTab('${k}')">${esc(t('mon_'+k))}</button>`).join('')}<span style="flex:1"></span>${canPanel()?`<button class="btn-sec" title="${esc(t('mon_as_panel_t'))}" onclick="wrmMonitoring.asPanel()">▣ ${esc(t('mon_as_panel'))}</button>`:''}<button class="btn-sec" onclick="wrmMonitoring.refresh()">↻ ${esc(t('mon_refresh'))}</button><button class="btn-sec" aria-label="${esc(t('close'))}" onclick="wrmMonitoring.close()">✕</button>`;const body=$('monitor-body');if(M.tab==='services'){body.innerHTML='<div id="monitor-service-view"></div>';loadGitModule().then(()=>{const el=$('monitor-service-view');if(M.tab==='services'&&el)return gitWorkspace.monitoringMount(el)}).catch(e=>showToast(e.message,'error'));return}if(M.tab==='logs'){renderLogs();return}if(M.tab==='events'){renderEvents(body);return}if(M.tab==='map'){renderMap(body);return}renderOverview(body)}
  function number(s,key,unit){const x=s.metrics?.[key];return x?.value==null?t('mon_unknown'):Number(x.value).toLocaleString(currentLang,{maximumFractionDigits:1})+(unit||'')}
  function filter(key,value){const focused=document.activeElement?.id,pos=document.activeElement?.selectionStart;M[key]=value;if(M.tab==='logs'){stopSearch();M.searchResults=null;if(key==='operator')M.service='';if(key==='server'){M.service='';M.operator='';M.discoveryController?.abort();M.discoverySeq++;M.discovering=false;M.serviceList=[];M.discoveredAt=''}renderLogs()}else render();if(focused&&$(focused)){$(focused).focus();if(pos!=null)$(focused).setSelectionRange(pos,pos)}}
  async function check(id){const tab=M.tab;try{const s=await api('POST','/api/monitoring/check?id='+id,{});const x=M.data.find(x=>x.connection.id===id);if(x)x.sample=s;if(M.tab===tab&&tab==='overview')render()}catch(e){showToast(e.message,'error')}}
-async function toggleEnabled(id,on){const x=M.data.find(x=>x.connection.id===id);if(!x)return;const c=Object.assign({},x.config,{enabled:on,private_key:'',api_token:''});try{const saved=await api('PUT','/api/monitoring/config?id='+id,c);x.config=saved;render()}catch(e){showToast(e.message,'error');render()}}
+async function toggleEnabled(id,on){const x=M.data.find(x=>x.connection.id===id);if(!x)return;const c=Object.assign({},x.config,{enabled:on,private_key:'',api_token:''});try{const saved=await api('PUT','/api/monitoring/config?id='+id,c);x.config=saved;dropHidden();render()}catch(e){showToast(e.message,'error');render()}}
  function modal(html){$('monitor-modal')?.remove();const el=document.createElement('div');el.id='monitor-modal';el.className='modal-overlay open';el.style.zIndex=8000;el.innerHTML=`<div class="modal" style="width:min(960px,calc(calc(100vw / var(--uiz, 1)) - 24px));max-height:calc(90vh / var(--uiz, 1));overflow:auto">${html}<div class="modal-footer"><button class="btn-sec" onclick="document.getElementById('monitor-modal').remove()">${esc(t('close'))}</button></div></div>`;document.body.appendChild(el)}
  async function detect(id){try{const r=await api('POST','/api/monitoring/detect?id='+id,{});$('mon-detect').textContent=r.detected}catch(e){$('mon-detect').textContent=e.message}}
  const MON_RANGES=['1h','6h','24h','7d','30d','90d'],MON_STATES=['failed','warning','healthy','unknown','off'];
@@ -134,8 +134,14 @@ async function toggleEnabled(id,on){const x=M.data.find(x=>x.connection.id===id)
  function dropHidden(){
   // A server picked before must still be in the list, and hidden servers must not stay selected for Start/Stop.
   const seen=new Set(M.data.filter(inScope).map(x=>x.connection.id));
-  if(M.server&&!seen.has(Number(M.server)))M.server='';
+  if(M.server&&M.tab!=='logs'&&!seen.has(Number(M.server)))M.server='';
   M.bulk.forEach(id=>{if(!seen.has(id))M.bulk.delete(id)});
+ }
+ // After a refresh the folders may be different too: a deleted one cannot stay the filter.
+ function scopeChanged(){
+  M.folderIds=null;
+  if(M.folder&&M.folder!=='none'&&typeof folders!=='undefined'&&!folders.some(f=>String(f.id)===M.folder))M.folder='';
+  dropHidden();
  }
  function setFolder(v){M.folder=v;M.folderIds=null;dropHidden();render()}
  function setOnly(on){M.only=!!on;try{localStorage.setItem(viewKey(),on?'1':'0')}catch(_){/* this page only */}dropHidden();render()}

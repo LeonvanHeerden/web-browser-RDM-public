@@ -1003,7 +1003,7 @@
       `<div class="wb-2col"><div class="field"><label>${esc(t('wb_set_accent'))}</label><select id="wbs-accent"><option value="">${esc(t('wb_acc_none'))}</option>${Object.keys(ACCENTS).map(k => `<option value="${k}">${esc(t('wb_acc_' + k))}</option>`).join('')}</select></div>` +
       `<div class="field"><label>${esc(t('wb_set_scale'))}</label><select id="wbs-scale">${Object.keys(SCALES).map(k => `<option value="${k}">${esc(t('wb_sc_' + k))}</option>`).join('')}</select></div></div>`;
     if (f.includes('conns')) {
-      const list = allConns().filter(def.connFilter).sort((a, b) => a.name.localeCompare(b.name));
+      const list = sortedConns(allConns().filter(def.connFilter));
       const sel = new Set(cfg.ids || []);
       html += `<div class="field"><label>${esc(t('wb_set_conns'))}</label><div class="muted-text" style="margin-bottom:6px;">${esc(tile.type === 'status' ? t('wb_set_conns_all') : tn('wb_set_conns_need', {n: def.connMax}))}</div>` +
         `<input type="text" id="wbs-filter" placeholder="${esc(t('wb_set_filter'))}"><div class="wb-pick" id="wbs-conns">${list.map(c => `<label class="wb-pi" data-q="${esc((c.name + ' ' + (c.host || '') + ' ' + (c.folder_path || '')).toLowerCase())}"><input type="checkbox" value="${c.id}" ${sel.has(c.id) ? 'checked' : ''}><span class="nm">${esc(c.name)}</span><span class="sd">${esc(c.protocol)} · ${esc(c.host || '')}</span></label>`).join('') || `<div class="wb-hint sm">${esc(t('wb_none'))}</div>`}</div></div>`;

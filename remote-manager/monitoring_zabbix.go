@@ -403,11 +403,14 @@ func finishMonitor(s *monitorSample) {
 		s.addReason("warning", "stale", "", 0, 0)
 	}
 }
-func addMonitorNetworkRates(s *monitorSample, old monitorSample) {
+
+// addMonitorNetworkRates needs two samples close to each other: a gap of more than two polls
+// (and two hours) gives no rate.
+func addMonitorNetworkRates(s *monitorSample, old monitorSample, interval int) {
 	at, _ := time.Parse(time.RFC3339, s.At)
 	before, _ := time.Parse(time.RFC3339, old.At)
 	seconds := at.Sub(before).Seconds()
-	if seconds <= 0 || seconds > 7200 {
+	if seconds <= 0 || seconds > math.Max(7200, 2*float64(interval)) {
 		return
 	}
 	for k, m := range s.Metrics {

@@ -77,6 +77,21 @@ test('monitoring by folder, map, panel and connection dialog', {skip: !url && 'W
     await page.click('#monitor-modal .modal-footer .btn-sec');
     await page.evaluate(() => closeModal('modal-conn'));
 
+    // A slow save that ends after another connection was opened changes only its own connection.
+    await page.route('**/api/connections/' + gw, async r => { await new Promise(ok => setTimeout(ok, 700)); await r.continue(); });
+    await page.evaluate(id => openConnModal(id), gw);
+    await page.waitForFunction(() => connMon.ready);
+    await page.evaluate(() => { document.getElementById('m-mon-on').checked = true; connMonDirty(); saveConn(); closeModal('modal-conn'); });
+    await page.evaluate(id => openConnModal(id), web10);
+    await page.waitForTimeout(1300);
+    assert.equal(await page.evaluate(() => document.getElementById('modal-conn').classList.contains('open') && document.getElementById('m-id').value), String(web10));
+    assert.equal(await page.isChecked('#m-mon-on'), false);
+    assert.equal((await call('GET', '/api/monitoring/config?id=' + gw)).enabled, true);
+    assert.equal((await call('GET', '/api/monitoring/config?id=' + web10)).enabled, false);
+    await page.unroute('**/api/connections/' + gw);
+    await call('POST', '/api/monitoring/bulk', {ids: [gw], enabled: false, interval: 60});
+    await page.evaluate(() => closeModal('modal-conn'));
+
     // Monitoring window: groups, folder filter with subfolders, monitored only.
     await page.evaluate(() => openMonitoring('overview'));
     await page.waitForSelector('#mon-folder');

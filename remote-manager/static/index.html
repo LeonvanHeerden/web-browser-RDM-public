@@ -8148,9 +8148,9 @@ Object.assign(LANGS.en, {
   cm_save_failed: 'The connection is saved, but its monitoring settings are not', cm_skipped: 'Monitoring works only for your own SSH and SFTP connections',
 });
 Object.assign(LANGS.hr, {
-  cm_title: 'Monitoring', cm_help: 'CPU, memorija, diskovi i provjere, čitaju se preko ove SSH veze bez agenta. Isključeno dok ga ne uključiš.',
+  cm_title: 'Monitoring', cm_help: 'CPU, memorija, diskovi i provjere, čitaju se preko ove SSH veze bez agenta. Isključeno dok ga ne uključite.',
   cm_on: 'Prati ovaj poslužitelj', cm_interval: 'Provjeri svakih', cm_more: 'Granice, provjere i log upozorenja…',
-  cm_save_failed: 'Veza je spremljena, ali njezine postavke monitoringa nisu', cm_skipped: 'Monitoring radi samo za tvoje vlastite SSH i SFTP veze',
+  cm_save_failed: 'Veza je spremljena, ali njezine postavke monitoringa nisu', cm_skipped: 'Monitoring radi samo za vaše vlastite SSH i SFTP veze',
 });
 function t(k) { return (LANGS[currentLang] && LANGS[currentLang][k]) || (LANGS.en && LANGS.en[k]) || k; }
 // textOr returns the text of a key that not everything has, or something else.
@@ -10187,7 +10187,9 @@ async function ctxOpenConnInWindow(winId, mode) {
 
 // ══ CONNECTION CRUD ════════════════════════════════════
 
+let connDialogSeq = 0; // a save that finishes after another connection was opened leaves that dialog alone
 function openConnModal(id, focusTunnels, folderId) {
+  connDialogSeq++;
   document.getElementById('m-id').value = id || '';
   document.getElementById('conn-modal-title').textContent = id ? t('edit_connection_title') : t('new_connection_title');
   const c = id ? conns.find(x => x.id === id) : null;
@@ -10477,6 +10479,8 @@ async function saveConn() {
   const saveBtn = document.getElementById('conn-save-btn');
   const done = busyButton(saveBtn, t('saving'));
   if (!done) return;
+  // Everything the later requests need is read now: the dialog can show another connection by then.
+  const dialog = connDialogSeq, mon = connMonValues(), tunnelRows = tunnelEditor.dirty ? readTunnelRows() : null;
   try {
   const id = document.getElementById('m-id').value;
   const res = await fetch(id ? '/api/connections/' + id : '/api/connections', {
@@ -10485,15 +10489,17 @@ async function saveConn() {
   if (res.ok) {
     let cid = parseInt(id) || 0;
     if (!cid) { const v = await res.clone().json().catch(() => ({})); cid = v.id || 0; }
-    if (cid && tunnelEditor.dirty) {
-      document.getElementById('m-id').value = cid;
-      const tr = await fetch('/api/connections/' + cid + '/tunnels', {method: 'PUT', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(readTunnelRows())});
+    if (cid && tunnelRows) {
+      if (dialog === connDialogSeq) document.getElementById('m-id').value = cid;
+      const tr = await fetch('/api/connections/' + cid + '/tunnels', {method: 'PUT', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(tunnelRows)});
       if (!tr.ok) { showToast(t('tun_save_failed') + ': ' + await apiError(tr), 'error', 8000); loadData(); return; }
-      tunnelEditor.dirty = false;
+      if (dialog === connDialogSeq) tunnelEditor.dirty = false;
     }
-    const monErr = cid ? await saveConnMonitoring(cid, b.protocol) : '';
-    closeModal('modal-conn');
-    document.getElementById('m-pass').value = ''; document.getElementById('m-key').value = '';
+    const monErr = cid ? await saveConnMonitoring(cid, b.protocol, mon) : '';
+    if (dialog === connDialogSeq) {
+      closeModal('modal-conn');
+      document.getElementById('m-pass').value = ''; document.getElementById('m-key').value = '';
+    }
     showToast(id ? t('connection_updated') : t('connection_created'), 'success');
     if (monErr) showToast(t('cm_save_failed') + ': ' + monErr, 'error', 8000);
     await loadData();
@@ -10545,16 +10551,21 @@ async function loadConnMonitoring(id) {
   if (seq !== connMon.seq) return;
   err.textContent = msg; err.style.display = '';
 }
+// connMonValues is what the section holds now, or null when there is nothing to save.
+function connMonValues() {
+  if (!connMon.ready || !connMon.dirty) return null;
+  return {enabled: document.getElementById('m-mon-on').checked, interval: Number(document.getElementById('m-mon-every').value) || 60};
+}
 // saveConnMonitoring returns an error text, or '' when saved or when there was nothing to save.
-async function saveConnMonitoring(id, protocol) {
-  if (!connMon.ready || !connMon.dirty || !['SSH', 'SFTP'].includes(protocol)) return '';
+async function saveConnMonitoring(id, protocol, values) {
+  if (!values || !['SSH', 'SFTP'].includes(protocol)) return '';
   try {
     const r = await fetch('/api/monitoring/bulk', {method: 'POST', headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({ids: [id], enabled: document.getElementById('m-mon-on').checked, interval: Number(document.getElementById('m-mon-every').value) || 60})});
+      body: JSON.stringify({ids: [id], ...values})});
     if (!r.ok) return await apiError(r);
     const d = await r.json();
     if (!(d.updated || []).includes(id)) return t('cm_skipped');
-    connMon.dirty = false;
+    if (connMon.id === id) connMon.dirty = false;
     return '';
   } catch (e) { return e.message; }
 }
@@ -10567,7 +10578,7 @@ function connMonReload(id) {
 async function openConnMonitorSettings() {
   const id = connMon.id;
   if (!id) return;
-  const err = await saveConnMonitoring(id, 'SSH');
+  const err = await saveConnMonitoring(id, 'SSH', connMonValues());
   if (err) { showToast(err, 'error', 8000); return; }
   try {
     await loadMonitoringModule();
