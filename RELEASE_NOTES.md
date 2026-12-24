@@ -1,23 +1,41 @@
-## Web Remote Manager PRO v14.61.0 - shared connections in the full dialog
+## Web Remote Manager PRO v14.62.0 - reports for audits
 
 ### Added
+
+- **Admin → Reports** for administrators and security auditors:
+  - **Inventory:** who has an account, who is signed in, and who can open which server.
+  - **User activity:** servers, time, files and changes of one user in a period.
+  - **Incident:** everything about chosen servers in a period, also when they were deleted since.
+- Print a report, save it as PDF, or download each table as CSV. Reports never contain passwords or keys.
+
+### Security
+
+- Opening a web interface no longer writes the part of its address after `?` to the audit log, because it can hold a token.
+
+### Upgrade
+
+Use WRM's update action or replace the executable/container with the matching [v14.62.0](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.62.0) download. No database change. See [UPGRADING](docs/UPGRADING.md).
+
+[Full changelog](CHANGELOG.md)
+
+## Included from v14.61.0 - shared connections in the full dialog
+
+#### Added
 
 - **The same dialog for shared connections:** people whom you let edit your shared connections get the dialog you use, with colours, tags, jump hosts, notes and the full tunnel editor.
 - Your saved passwords and keys stay hidden. Members enter a password or key of their own, and can only choose jump hosts from the same share.
 
-### Changed
+#### Changed
 
 - When a member's change leads a connection elsewhere, WRM removes the saved login and says so.
 
-### Security
+#### Security
 
 - Passwords of proxies and management controllers are now protected too when a jump host in front of them changes.
 
-### Upgrade
+#### Upgrade
 
 Use WRM's update action or replace the executable/container with the matching [v14.61.0](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.61.0) download. No database change. See [UPGRADING](docs/UPGRADING.md).
-
-[Full changelog](CHANGELOG.md)
 
 ## Included from v14.60.0 - monitoring for many servers
 

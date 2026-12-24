@@ -91,6 +91,10 @@ WRM keeps what runs in the memory of its process (terminals, AI sessions, approv
 - A file on the local disk is only on that node. Store it in the file storage, or ask the node that has it.
 - A message that did not arrive may only cause a delay: whoever is responsible also reads the database.
 
+## Audit reports (v14.62.0)
+
+`reports.go` and `static/reports.js`: `/api/admin/reports/` behind `requireAuditRead`. A report is a list of parts, each a function that makes one table with typed columns, so that a CSV export runs only its own queries. `reportSharePeople` repeats the rules of `resolveShareAccessCtx` for all people at once; `TestReportAccessMatchesShares` keeps the two together.
+
 ## Protected backups (v14.49.0)
 
 `backup.go` makes them: `backupLoop` → `backupTick` → `backupDue` (the first run of a UTC day is `daily`; a failed run is retried after at most 15 minutes) → `makeBackup`: `makeSnapshot` (`VACUUM INTO` a `0700` directory next to the database, SHA-256, audit head, schema fingerprint) → `writeBackupArchive` (age( gzip( tar: `manifest.json`, `remote_manager.db`, optional `encryption.key` ))) → `s3Client.putFile` with `Content-MD5`, `x-amz-checksum-sha256`, the Object Lock headers and `If-None-Match: *` (`putBackup`: a name that is taken gets `-2`; a storage that refuses the header, `conditionUnknown`, gets the object without it and `no_condition` is kept in the state). Object key: `<storage prefix>/<backup_prefix>/<installation id>/yyyy/mm/dd/<time>[-daily].wrmbak.age`. `confirmedBackupStorage` compares the target with the fingerprint an administrator confirmed; `probeBackupTarget` tries to replace (`probeOverwrite`) and to delete a probe object below `probe/` and reads the bucket's lock configuration; `backupOutcome` notifies (`backup.failed`) and raises the `backup_failed` alert; `backupPosture` gives the five checks of the Security page. State is one JSON row, `_backup_state`; runs and reported tests are in `backup_runs` and `backup_restore_tests`.
