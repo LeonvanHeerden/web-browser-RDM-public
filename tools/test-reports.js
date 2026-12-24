@@ -37,7 +37,7 @@ test('audit reports', {skip: !url && 'WRM_URL not set', timeout: 60000}, async (
     id = (await call('POST', '/api/connections', {name, protocol: 'SSH', host: '192.0.2.5:22', username: 'demo', auth_method: 'PASSWORD', password: 'x', monitor: false})).id;
     await page.goto(url);
     await page.waitForFunction(i => conns.some(c => c.id === i), id);
-    await page.evaluate(() => { openAdminPanel(); showAdminTab('reports'); });
+    await page.evaluate(() => { adminTab = 'reports'; openAdminPanel(); });
     await page.waitForSelector('.rep-kind.on[data-kind="inventory"]');
 
     await make();
