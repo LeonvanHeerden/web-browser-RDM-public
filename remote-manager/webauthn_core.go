@@ -100,6 +100,19 @@ func (c *cborReader) head() (major byte, arg uint64, err error) {
 	return major, arg, nil
 }
 
+// count is a length from the input as an int. Each item takes at least each bytes, so that a
+// short input cannot ask for a lot of memory.
+func (c *cborReader) count(arg uint64, each int) (int, error) {
+	if arg > 1<<20 {
+		return 0, errCBOR
+	}
+	n := int(arg)
+	if n > (len(c.b)-c.pos)/each {
+		return 0, errCBOR
+	}
+	return n, nil
+}
+
 // value decodes one item: int64, []byte, string, []interface{}, map[interface{}]interface{},
 // bool or nil.
 func (c *cborReader) value(depth int) (interface{}, error) {
@@ -122,21 +135,23 @@ func (c *cborReader) value(depth int) (interface{}, error) {
 		}
 		return -1 - int64(arg), nil
 	case 2, 3:
-		if arg > uint64(len(c.b)-c.pos) {
-			return nil, errCBOR
+		n, err := c.count(arg, 1)
+		if err != nil {
+			return nil, err
 		}
-		v := c.b[c.pos : c.pos+int(arg)]
-		c.pos += int(arg)
+		v := c.b[c.pos : c.pos+n]
+		c.pos += n
 		if major == 3 {
 			return string(v), nil
 		}
 		return append([]byte(nil), v...), nil
 	case 4:
-		if arg > uint64(len(c.b)-c.pos) { // every item takes at least one byte
-			return nil, errCBOR
+		n, err := c.count(arg, 1)
+		if err != nil {
+			return nil, err
 		}
-		out := make([]interface{}, 0, int(arg))
-		for i := uint64(0); i < arg; i++ {
+		out := make([]interface{}, 0, n)
+		for range n {
 			v, err := c.value(depth + 1)
 			if err != nil {
 				return nil, err
@@ -145,11 +160,12 @@ func (c *cborReader) value(depth int) (interface{}, error) {
 		}
 		return out, nil
 	case 5:
-		if arg > uint64(len(c.b)-c.pos)/2 {
-			return nil, errCBOR
+		n, err := c.count(arg, 2)
+		if err != nil {
+			return nil, err
 		}
-		out := make(map[interface{}]interface{}, int(arg))
-		for i := uint64(0); i < arg; i++ {
+		out := make(map[interface{}]interface{}, n)
+		for range n {
 			k, err := c.value(depth + 1)
 			if err != nil {
 				return nil, err
