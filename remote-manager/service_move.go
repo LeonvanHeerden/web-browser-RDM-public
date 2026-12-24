@@ -85,6 +85,9 @@ func dataSiblings(db string, env map[string]string) []string {
 // copyServiceSiblings copies them into the data directory. What is already there stays: it is
 // from an earlier installation.
 func copyServiceSiblings(s serviceSpec, env map[string]string) error {
+	if s.old.data.Root == nil {
+		return nil
+	}
 	from := filepath.Dir(s.SourceDBPath)
 	to, _, err := s.folderOf(filepath.Join(s.DataDir, "x"))
 	if err != nil {
@@ -110,7 +113,7 @@ func copyServiceSiblings(s serviceSpec, env map[string]string) error {
 			return fmt.Errorf("copy %s: %w", src, err)
 		}
 		if len(skipped) > 0 {
-			fmt.Fprintf(os.Stderr, "WARNING: %d files were not copied from %s, because they belong to another account or have a second name elsewhere (a hard link), for example %s\n", len(skipped), src, filepath.Join(from, skipped[0]))
+			fmt.Fprintf(os.Stderr, "WARNING: %d files were not copied from %s, because they are links to another place, have a second name elsewhere (a hard link) or belong to another account, for example %s\n", len(skipped), src, filepath.Join(from, skipped[0]))
 			continue // not all of it is in the new place
 		}
 		s.noteCopied(name)

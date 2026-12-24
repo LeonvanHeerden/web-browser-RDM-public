@@ -113,7 +113,7 @@ func (f *serviceFolder) replace(name string, from io.Reader, mode os.FileMode, s
 func (s serviceSpec) copyFile(src, dst string) error {
 	var in *os.File
 	var err error
-	if s.old != nil && (s.old.has(src) || slices.Contains(s.oldNamed, src)) {
+	if s.old != nil && (s.old.has(src) || slices.Contains(s.old.named, src)) {
 		in, err = s.old.open(src)
 	} else {
 		in, err = openRegular(src) // a file that the administrator names, such as ENCRYPTION_KEY_FILE
@@ -154,7 +154,7 @@ func (f *serviceFolder) create(name string, from io.Reader, mode os.FileMode) er
 
 // give sets the rights of a folder in it.
 func (f *serviceFolder) give(name string, mode os.FileMode) error {
-	d, err := f.Open(name)
+	d, err := f.OpenFile(name, os.O_RDONLY|openDir|openNoWait, 0)
 	if err != nil {
 		return err
 	}

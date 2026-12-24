@@ -80,23 +80,25 @@ var aiRedactRules = func() []struct {
 		// the master password of Maven
 		{regexp.MustCompile(`<master>[^<]+</master>`), "<master>" + aiRedacted + "</master>"},
 		// options and statements that take a password without saying so
-		{regexp.MustCompile(`(\bsshpass` + shellGap + `(?:-(?:[ev]+|P` + shellGap + `*[^\s-][^\s]*)` + shellGap + `)*-p` + shellGap + `*)` + shellWord), "${1}" + aiRedacted},
+		{regexp.MustCompile(`(\bsshpass` + shellGap + `+(?:-(?:[ev]+|P` + shellGap + `*[^\s-][^\s]*)` + shellGap + `+)*-p` + shellGap + `*)` + shellWord), "${1}" + aiRedacted},
 		{regexp.MustCompile(`(?m)((?:^|[\s;&|('"` + "`" + `]|(?:bin|mysql[\w.-]*|mariadb[\w.-]*)/)(?:mysql|mariadb)[a-z_-]*` + shellGap + `(?:` + shellArgs + shellGap + `)?-p)` + shellWord), "${1}" + aiRedacted},
 		{regexp.MustCompile(`(\bredis-cli` + shellGap + `(?:` + shellArgs + shellGap + `)?-a` + shellGap + `*)` + shellWord), "${1}" + aiRedacted},
 		{regexp.MustCompile(`(\b(?:docker|podman|nerdctl|helm registry|oras|skopeo)` + shellGap + `+login` + shellGap + `(?:` + shellArgs + shellGap + `)?-p` + shellGap + `*)` + shellWord), "${1}" + aiRedacted},
-		{regexp.MustCompile(`((?:echo|printf)\s+(?:-\w+\s+)*)(?:'([^':\n]*:)[^'\n]*'|"([^":\n]*:)[^"\n]*"|([^\s:'"|;&]*:)[^|;&\s][^|;&\n]*?)(\s*\|(?:[^|;&\n]*[\s/])?chpasswd\b)`), "${1}${2}${3}${4}" + aiRedacted + "${5}"},
+		{regexp.MustCompile(`((?:echo|printf)\s+)` + shellText + `(\s*\|(?:[^|;&\n]*[\s/])?chpasswd\b)`), "${1}" + aiRedacted + "${2}"},
 		{regexp.MustCompile(`(\bchpasswd\b[^|;&\n]*<<<\s*['"]?[^\s:'"]*:)[^'"\n]*`), "${1}" + aiRedacted},
 		{regexp.MustCompile(`(\bchpasswd\b[^\n]*[^<\n]<<-?[ \t]*['"\\]?\w+['"]?[^\n]*\n)(?:[^\n:]+:[^\n]*(?:\n|$))+`), "${1}" + aiRedacted + "\n"},
-		{regexp.MustCompile(`((?:echo|printf)\s+(?:-\w+\s+)*)('[^'\n]+'|"[^"\n]+"|[^|;&\n]+?)(\s*\|(?:[^|;&\n]*[\s/])?passwd\b)`), "${1}" + aiRedacted + "${3}"},
+		{regexp.MustCompile(`((?:echo|printf)\s+)` + shellText + `(\s*\|\s*(?:(?:sudo|doas|chroot|docker|podman|kubectl|ssh|env)\s[^|;&\n]*?\s)?(?:(?:/usr(?:/local)?)?/s?bin/)?passwd(?:\s|$))`), "${1}" + aiRedacted + "${2}"},
+		// the same as /proc/<pid>/cmdline has it, an argument in each line
+		{regexp.MustCompile(`(?m)(^(?:\S*/)?(?:(?:mysql|mariadb)[a-z_-]*\r?\n(?:[^\n]*\n){0,30}?-p|redis-cli\r?\n(?:[^\n]*\n){0,30}?-a(?:\r?\n)?|sshpass\r?\n(?:[^\n]*\n){0,5}?-p(?:\r?\n)?|(?:docker|podman)\r?\nlogin\r?\n(?:[^\n]*\n){0,30}?-p(?:\r?\n)?))([^\r\n]+)`), "${1}" + aiRedacted},
 		{regexp.MustCompile(`(?i)(\b(?:password|identified\s+(?:with\s+\S+\s+)?by)\s+)` + sqlText), "${1}'" + aiRedacted + "'"},
 		{regexp.MustCompile(`(?i)(\b(?:create|alter|grant)\b[^;\n]*\sidentified\s+by\s+)[^\s'"\\;]+`), "${1}" + aiRedacted},
 		{regexp.MustCompile(`(?i)(\bset\s+password\b[^=;\n]*=\s*(?:(?:old_)?password\s*\(\s*)?)` + sqlText), "${1}'" + aiRedacted + "'"},
 		// Redis: in its file, as an option, set and shown by redis-cli
 		{regexp.MustCompile(`(?im)(^\s*(?:requirepass|masterauth)[ \t]+)(\S.*)$`), "${1}" + aiRedacted},
 		{regexp.MustCompile(`(?i)((?:--|\bconfig\s+set\s+['"]?)(?:requirepass|masterauth)(?:['"]?\s*,\s*|['"]?[ \t=]+))` + shellWord), "${1}" + aiRedacted},
-		{regexp.MustCompile(`(?im)^((?:\s*\d+\)[ \t]*)?"?(?:requirepass|masterauth)"?\r?\n(?:\s*\d+\)[ \t]*)?)("[^"\n]+"|[^\s"]+)`), "${1}" + aiRedacted},
+		{regexp.MustCompile(`(?im)^((?:\s*\d+\)[ \t]*)?"?(?:requirepass|masterauth)"?[ \t]*\r?\n[ \t]*(?:\d+\)[ \t]*)?)([^\s][^\r\n]*)`), "${1}" + aiRedacted},
 		// .pgpass: host:port:database:user:password
-		{regexp.MustCompile(`(?m)^((?:localhost|\*|[\w-]+\.[\w.-]+):(?:\d{2,5}|\*):[^:\s]+:[^:\s]+:)([^:\s]+)$`), "${1}" + aiRedacted},
+		{regexp.MustCompile(`(?m)^((?:localhost|\*|[\w-]+\.[\w.-]+):(?:[56]\d{3}|\*):[^:\s]+:[^:\s]+:)([^:\s]+)$`), "${1}" + aiRedacted},
 		// Quoted assignments can contain spaces; redact the complete value first.
 		{regexp.MustCompile(keyRe + `(\s*[:=]\s*|"\s*:\s*|'\s*:\s*)(")(?:\\.|[^"\\])*(")`), "${1}${2}${3}" + aiRedacted + "${4}"},
 		{regexp.MustCompile(keyRe + `(\s*[:=]\s*|"\s*:\s*|'\s*:\s*)(')(?:\\.|[^'\\])*(')`), "${1}${2}${3}" + aiRedacted + "${4}"},
@@ -110,7 +112,9 @@ var aiRedactRules = func() []struct {
 const (
 	shellWord = `('[^'\n]+'|"[^"\n]+"|(?:[^\s'";|&\\]|\\[^\r\n])+)` // one argument
 	shellGap  = `(?:[ \t]|\\\r?\n)`                                 // what is between two
-	shellArgs = `(?:[^|;&\n\\]|\\\r?\n|\\[^\r\n])*?`                // other arguments
+	// what echo prints, with quotes and a redirection such as 2>/dev/null or 2>&1
+	shellText = `(?:'[^'\n]*'|"(?:\\.|[^"\\\n])*"|\\.|>&|[^|;&\n'"\\])+?`
+	shellArgs = `(?:[^|;&\n\\]|\\\r?\n|\\[^\r\n])*?` // other arguments
 	sqlText   = `(?:\\?'(?:''|[^'\n])+'|\\?"(?:""|[^"\n])+")`
 )
 
@@ -119,9 +123,13 @@ const (
 var (
 	reNoPasswd = regexp.MustCompile(`^(?i:nopasswd)\s*:`)
 	reGoPassed = regexp.MustCompile(`^PASS: (?:Test|Benchmark|Example|Fuzz)[^\s]* \(\d+\.\d+s\)`)
-	// -p after the word mysql is no password in: docker run --name mysql -p3306:3306, journalctl
-	// -u mysql -p3 or -perr, and options with a single dash such as -port
-	reOtherP = regexp.MustCompile(`(?:mysql|mariadb)[\s\S]*\s-p(?:(?:[\d.]+:)?\d+:\d+(?:/(?:tcp|udp))?|[0-7]|emerg|alert|crit|err|warning|notice|info|debug|ort|ath|ager|retty|rint|refix|xf)$`)
+	// -p after the word mysql is no password when another program gets it, which is seen before it
+	// in the line: docker run --name mysql -p3306:3306, journalctl -u mysql -p3, tar -C /srv mysql -pxf
+	otherP = []struct{ program, value *regexp.Regexp }{
+		{regexp.MustCompile(`(?:^|[\s;|&(/])(?:docker|podman|nerdctl)(?:\s+container)?\s+(?:run|create)\s[^;|&\n]*$`), regexp.MustCompile(`\s-p(?:[\d.]+:)?\d+:\d+(?:/(?:tcp|udp))?$`)},
+		{regexp.MustCompile(`(?:^|[\s;|&(/])journalctl\s[^;|&\n]*$`), regexp.MustCompile(`\s-p(?:[0-7]|emerg|alert|crit|err|warning|notice|info|debug)$`)},
+		{regexp.MustCompile(`(?:^|[\s;|&(/])(?:tar|install|systemctl|mkdir|cp)\s[^;|&\n]*$`), regexp.MustCompile(`\s-p(?:ath|ager|retty|xf|cf|v|r)$`)},
+	}
 	// from the start: ?token=…&user_id=42 is no number
 	reKeyNumber  = regexp.MustCompile(`(?i)^[A-Za-z0-9_.-]*[_.-](?:id|count|length|len|size|bits|version|ttl|age|days|hours|minutes|seconds|timeout|limit)["']?\s*[:=]\s*["']?\d{1,6}["']?$`)
 	reEnvCommand = regexp.MustCompile("(?:^|[\\s;&|('\"`\\\\]|/bin/)(?:print)?env(?:[\\s;&|)'\"`<>]|$)")
@@ -150,17 +158,36 @@ func redactSecrets(s string) (string, int) {
 	return redactPlain(s)
 }
 
+// onlyLooksSecret: the match of a rule in s is one of the pairs above.
+func onlyLooksSecret(s string, from, to int) bool {
+	m := s[from:to]
+	if reNoPasswd.MatchString(m) || reKeyNumber.MatchString(m) {
+		return true
+	}
+	if strings.HasPrefix(m, "PASS: ") {
+		return strings.HasSuffix(s[:from], "--- ") && reGoPassed.MatchString(s[from:min(len(s), to+300)])
+	}
+	for _, o := range otherP {
+		if o.value.MatchString(m) {
+			line := s[max(0, from-4000):from]
+			if o.program.MatchString(line[strings.LastIndexByte(line, '\n')+1:] + m[:1]) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func redactPlain(s string) (string, int) {
 	n := 0
 	for _, r := range aiRedactRules {
 		var out []byte
 		end := 0
 		for _, at := range r.re.FindAllStringSubmatchIndex(s, -1) {
-			m := s[at[0]:at[1]]
-			if reNoPasswd.MatchString(m) || reKeyNumber.MatchString(m) || reOtherP.MatchString(m) ||
-				strings.HasPrefix(m, "PASS: ") && strings.HasSuffix(s[:at[0]], "--- ") && reGoPassed.MatchString(s[at[0]:min(len(s), at[1]+300)]) {
+			if onlyLooksSecret(s, at[0], at[1]) {
 				continue
 			}
+			m := s[at[0]:at[1]]
 			out = append(out, s[end:at[0]]...)
 			was := len(out)
 			out = r.re.ExpandString(out, r.repl, s, at)

@@ -50,7 +50,7 @@ type aiApprovalResult struct {
 	Outcome  string // approved | denied | timeout | cancelled
 	Via      string // "mcp" when answered through MCP elicitation, "later" when approved earlier in WRM
 	Deferred bool   // not answered in time (or declined by the app): kept in WRM to approve later
-	ID       string // the approval request (set when Deferred), for wait_for_approval
+	ID       string // the approval request, for wait_for_approval
 }
 
 type aiApproval struct {
@@ -1221,6 +1221,11 @@ func (s *aiSession) CallTool(ctx context.Context, call aiToolCall) aiToolResult 
 			s.audit(nil, "ai.tool_denied", map[string]interface{}{"tool": call.Name, "rule": again.Rule, "reason": again.Reason, "after_approval": true, "edited": r.Edited})
 			return fail("Denied by WRM after approval: " + again.Reason)
 		}
+		if ctx.Err() != nil && s.ctx.Err() == nil && s.Transport == "mcp" {
+			// the app left after the approval and before the start: nothing can run in its call
+			s.runLater(&aiApproval{ID: r.ID, Tool: call.Name, key: key, call: call, pl: pl}, nonEmpty(r.ByName, s.Username), r.Edited)
+			return fail("Not finished yet: the approved call is running in WRM. Call the tool again with the same arguments in a moment to get its output.")
+		}
 		if r.Edited {
 			res := s.run(ctx, call, pl)
 			res.Content = "[" + aiEditedNote(r.ByName, pl) + "]\n" + res.Content
@@ -1620,9 +1625,10 @@ func (s *aiSession) requestApproval(ctx context.Context, call aiToolCall, pl *ai
 	if s.Transport == "mcp" && !s.ended && (r.Outcome == "timeout" || r.Outcome == "cancelled" || r.Outcome == "denied" && r.Via == aiViaMCPDeclined) {
 		a.Later, a.Expires, a.ch, a.RunNow = true, time.Now().Add(aiLaterTTL), make(chan aiApprovalResult, 1), aiLaterRunsNow()
 		s.pending[a.ID] = a
-		r.Deferred, r.ID = true, a.ID
+		r.Deferred = true
 	}
 	s.mu.Unlock()
+	r.ID = a.ID
 	d := map[string]interface{}{"approval": a.ID, "tool": call.Name, "outcome": r.Outcome}
 	if pl.Rule != "" {
 		d["rule"] = pl.Rule

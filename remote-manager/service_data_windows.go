@@ -64,23 +64,26 @@ func isEmptyDir(dir string) (bool, error) {
 
 const openNoWait = 0
 
-// onlyOwner and linkOfAnother: everybody can make a folder that leads elsewhere, so allowed goes
-// by the place alone.
-func onlyOwner(_, _ os.FileInfo) int { return -1 }
+const openDir = 0
 
-func linkOfAnother(string, os.FileInfo) error { return nil }
+// Everybody can make a folder that leads elsewhere, so allowed goes by the place alone.
+func onlyOwner(os.FileInfo) int { return -1 }
 
-// allowed: the installer may copy the open file into the folder of the service, which only
-// administrators can read. in is nil when a link or a setting led out of the old folder.
-func (o *oldPlace) allowed(f *os.File, in *oldFolder, _ string) error {
+func authorOf(int, os.FileInfo) int { return -1 }
+
+func openOldRoot(dir string) (*os.Root, error) { return os.OpenRoot(dir) }
+
+// allowed: the installer may copy what it has open into the folder of the service, which only
+// administrators can read. name is "" when a link or a setting led out of the old folder.
+func (o *oldPlace) allowed(f *os.File, in *oldFolder, name string, _ bool) error {
 	fi, err := f.Stat()
 	if err != nil {
 		return err
 	}
-	if !fi.Mode().IsRegular() {
+	if !fi.Mode().IsRegular() && !fi.IsDir() {
 		return errors.New("is not a file")
 	}
-	if in == nil {
+	if in == nil || name == "" {
 		return errOtherAccount
 	}
 	return nil
@@ -103,6 +106,7 @@ func sqliteFileInUse(f *os.File) (bool, error) {
 
 // privateFolder makes a folder that only administrators can reach, like the data directory.
 func (s serviceSpec) privateFolder() (string, error) {
+	removeLeftovers(s.DataDir)
 	return os.MkdirTemp(s.DataDir, ".wrm-install-*")
 }
 
@@ -222,3 +226,5 @@ func (f *serviceFolder) secureDir(name string) error {
 
 // giveTo: a new file inherits the private access list of the data directory.
 func giveTo(*os.File, string, os.FileMode) error { return nil }
+
+func (f *serviceFolder) giveLink(string) error { return nil }

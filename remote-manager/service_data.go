@@ -13,6 +13,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"time"
 )
 
 // ─── SERVICE DATA DIRECTORY (security plan P1) ──────
@@ -83,6 +84,9 @@ func prepareServiceData(s serviceSpec, env map[string]string) error {
 	if err := secureServiceDir(s.DataDir, s.User); err != nil {
 		return fmt.Errorf("create the service data directory %s: %v", s.DataDir, err)
 	}
+	if s.copied == nil {
+		s.copied = &[]string{}
+	}
 	moving := s.moving()
 	if moving && s.old == nil {
 		old, err := s.openOldPlace()
@@ -142,7 +146,7 @@ func prepareServiceData(s serviceSpec, env map[string]string) error {
 				err = s.copyFile(abs, dst)
 			}
 			switch {
-			case notAllowed(err) && slices.Contains(s.oldNamed, abs):
+			case notAllowed(err) && s.old != nil && slices.Contains(s.old.named, abs):
 				fmt.Fprintf(os.Stderr, "NOTE: ENCRYPTION_KEY_FILE stays at %s; the account of the service must be able to read it\n", abs)
 				env["ENCRYPTION_KEY_FILE"] = abs
 			case err != nil:
@@ -158,7 +162,7 @@ func prepareServiceData(s serviceSpec, env map[string]string) error {
 			return err
 		}
 	}
-	if migrated && moving {
+	if migrated && len(*s.copied) > 0 {
 		if err := writeMovedNote(s.old.data, s.DataDir); err != nil {
 			return err
 		}
@@ -267,6 +271,17 @@ func takeServiceDatabase(s serviceSpec) (taken *takenDatabase, err error) {
 	} else if !os.IsNotExist(err) {
 		return nil, fmt.Errorf("check the destination database %s: %v", dst, err)
 	}
+	if fi, err := s.old.data.Lstat(base); err == nil && fi.Mode()&os.ModeSymlink != 0 {
+		real, err := filepath.EvalSymlinks(src)
+		if err != nil {
+			return nil, fmt.Errorf("old database: %w", err)
+		}
+		for _, x := range []string{"-wal", "-journal"} { // SQLite keeps them next to the file itself
+			if fi, err := os.Stat(real + x); err == nil && fi.Size() > 0 { // #nosec G703 -- only looked at
+				return nil, fmt.Errorf("%s has changes that are not in the database yet; start WRM in the old folder once, stop it and run -install-service again", real+x)
+			}
+		}
+	}
 	running := func() error {
 		if used, err := sqliteFileInUse(held); err != nil {
 			return fmt.Errorf("check whether WRM is running on the old database %s: %w", src, err)
@@ -341,6 +356,16 @@ func takeServiceDatabase(s serviceSpec) (taken *takenDatabase, err error) {
 		}
 	}
 	return taken, nil
+}
+
+// removeLeftovers removes what an installer that was killed left of privateFolder.
+func removeLeftovers(dir string) {
+	entries, _ := os.ReadDir(dir) // #nosec G304 G703 -- the data directory, or a folder of root above it
+	for _, e := range entries {
+		if fi, err := e.Info(); err == nil && fi.IsDir() && strings.HasPrefix(e.Name(), ".wrm-install-") && time.Since(fi.ModTime()) > 24*time.Hour {
+			_ = os.RemoveAll(filepath.Join(dir, e.Name())) // #nosec G703 -- a folder of an earlier installer
+		}
+	}
 }
 
 func copyOpenFile(from *os.File, to string) error {
@@ -445,7 +470,7 @@ func migrateServiceWrappedKey(s serviceSpec, env map[string]string, moving bool)
 	copied := false
 	if srcErr == nil && !sameCleanPath(src, dst) && !sameFileContent(src, dst) { // the same: an earlier, unfinished installation
 		err := s.copyFile(src, dst)
-		if notAllowed(err) && slices.Contains(s.oldNamed, src) {
+		if notAllowed(err) && s.old != nil && slices.Contains(s.old.named, src) {
 			fmt.Fprintf(os.Stderr, "NOTE: WRM_KEYSTORE_WRAPPED_FILE stays at %s; the account of the service must be able to read it\n", src)
 			env["WRM_KEYSTORE_WRAPPED_FILE"] = src
 			return false, nil

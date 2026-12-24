@@ -90,7 +90,6 @@ type serviceSpec struct {
 	installed   map[string]string // what the settings of the installed service add
 	oldEnv      string            // the settings that belong to SourceDBPath, when they lie elsewhere
 	old         *oldPlace         // the folder that the data comes from, see service_old.go
-	oldNamed    []string          // files that only those settings name
 	newSettings bool              // see serviceOptions
 }
 
@@ -1009,9 +1008,9 @@ func prepareServiceMove(s serviceSpec) (undo func(), err error) {
 	}
 	maps.Copy(env, absolutePaths(env)) // the service starts in a folder of its own
 	for _, n := range []string{"ENCRYPTION_KEY_FILE", "WRM_KEYSTORE_WRAPPED_FILE"} {
-		if v := strings.TrimSpace(env[n]); v != "" && terminal[n] == "" {
+		if v := strings.TrimSpace(env[n]); v != "" && terminal[n] == "" && s.old != nil {
 			if abs, err := filepath.Abs(v); err == nil {
-				s.oldNamed = append(s.oldNamed, abs)
+				s.old.named = append(s.old.named, abs)
 			}
 		}
 	}
@@ -1312,6 +1311,7 @@ func (s serviceSpec) openOldPlace() (*oldPlace, error) {
 			return nil, fmt.Errorf("the settings next to the database cannot be read, and would be lost: %w", err)
 		}
 	}
+	old.chosen = s.oldEnv != ""
 	if err := old.openData(s.SourceDBPath); err != nil {
 		old.close()
 		return nil, fmt.Errorf("the folder of the old database: %w", err)

@@ -60,85 +60,162 @@ func secureServiceDir(dir, user string) error {
 // openNoWait: opening a pipe does not wait for its other end.
 const openNoWait = syscall.O_NONBLOCK
 
-// onlyOwner is the account that alone can change a folder and the file in it, -1 when there are
-// more. What root wrote into the folder of another account is as good as from that account.
-func onlyOwner(folder, file os.FileInfo) int {
-	owner := func(fi os.FileInfo) int {
-		if st, ok := fi.Sys().(*syscall.Stat_t); ok && fi.Mode().Perm()&0o022 == 0 {
-			return int(st.Uid)
-		}
-		return -1
+// openDir: only a folder, and not a file that took its place.
+const openDir = syscall.O_DIRECTORY
+
+// onlyOwner is the account that alone can change a file or folder, -1 when there are more.
+func onlyOwner(fi os.FileInfo) int {
+	if st, ok := fi.Sys().(*syscall.Stat_t); ok && fi.Mode().Perm()&0o022 == 0 {
+		return int(st.Uid)
 	}
-	is := owner(folder)
-	if file == nil || is < 0 {
-		return is
-	}
-	switch of := owner(file); {
-	case of == is || of == 0:
-		return is
-	case is == 0:
+	return -1
+}
+
+// authorOf is the account that alone can change a file in a folder of the account owner. What root
+// wrote into the folder of another account is as good as from that account.
+func authorOf(owner int, file os.FileInfo) int {
+	switch of := onlyOwner(file); {
+	case owner < 0, of == owner, of == 0:
+		return owner
+	case owner == 0:
 		return of
 	}
 	return -1
 }
 
-// linkOfAnother refuses a folder that an account chose with a link although it is not its own.
-func linkOfAnother(dir string, is os.FileInfo) error {
+// openOldRoot opens a folder one part of its path after the other. An account may keep its own
+// data elsewhere with a link on the way, but not choose a folder that is not its own: the
+// installer would take what lies there for data of that folder's owner.
+func openOldRoot(dir string) (*os.Root, error) {
 	if os.Geteuid() != 0 {
-		return nil // no more rights than the one who asks
+		return os.OpenRoot(dir) // no more rights than the one who asks
 	}
-	target, ok := is.Sys().(*syscall.Stat_t)
-	if !ok {
-		return nil
+	top, err := os.OpenRoot("/")
+	if err != nil {
+		return nil, err
 	}
-	for p := filepath.Clean(dir); ; p = filepath.Dir(p) {
-		fi, err := os.Lstat(p) // #nosec G703 -- only looked at
-		if err != nil {
-			return err
+	way := []*os.Root{top}
+	back := func(n int) {
+		for _, r := range way[n:] {
+			r.Close()
 		}
-		if st, ok := fi.Sys().(*syscall.Stat_t); ok && fi.Mode()&os.ModeSymlink != 0 && st.Uid != 0 && st.Uid != target.Uid {
-			return fmt.Errorf("%s is a link that another account made; name the folder itself", p)
+		way = way[:n]
+	}
+	defer func() { back(0) }()
+	links := map[int]string{} // who made one, and where
+	todo := strings.Split(filepath.Clean(dir), "/")
+	for steps := 0; len(todo) > 0; steps++ {
+		if steps > 1000 {
+			return nil, fmt.Errorf("%s has too many links", dir)
 		}
-		if p == filepath.Dir(p) {
-			break
+		part, cur := todo[0], way[len(way)-1]
+		todo = todo[1:]
+		switch part {
+		case "", ".":
+			continue
+		case "..":
+			back(max(1, len(way)-1))
+			continue
+		}
+		var next *os.Root
+		for try := 0; next == nil; try++ {
+			fi, err := cur.Lstat(part)
+			if err != nil {
+				return nil, err
+			}
+			st, ok := fi.Sys().(*syscall.Stat_t)
+			if !ok {
+				return nil, fmt.Errorf("%s: the owner is not known", part)
+			}
+			if fi.Mode()&os.ModeSymlink != 0 {
+				to, err := cur.Readlink(part)
+				if err != nil {
+					return nil, err
+				}
+				now, err := cur.Lstat(part)
+				if err != nil || !os.SameFile(fi, now) {
+					return nil, fmt.Errorf("%s in %s was replaced just now", part, dir)
+				}
+				links[int(st.Uid)] = part
+				if filepath.IsAbs(to) {
+					back(1)
+				}
+				todo = append(strings.Split(to, "/"), todo...)
+				break
+			}
+			if next, err = cur.OpenRoot(part); err != nil {
+				return nil, err
+			}
+			if now, err := next.Stat("."); err != nil || !os.SameFile(fi, now) {
+				next.Close()
+				next = nil
+				if try > 1 { // the first look may have mounted it
+					return nil, fmt.Errorf("%s in %s was replaced just now", part, dir)
+				}
+			}
+		}
+		if next != nil {
+			way = append(way, next)
 		}
 	}
-	if now, err := os.Stat(dir); err != nil || !os.SameFile(now, is) { // #nosec G703 -- only looked at
-		return fmt.Errorf("%s was replaced just now", dir)
+	found := way[len(way)-1]
+	is, err := found.Stat(".")
+	if err != nil {
+		return nil, err
 	}
-	return nil
+	for uid, name := range links {
+		if st, ok := is.Sys().(*syscall.Stat_t); !ok || uid != 0 && uid != int(st.Uid) {
+			return nil, fmt.Errorf("%s in %s is a link that another account made; name the folder itself", name, dir)
+		}
+	}
+	way = way[:len(way)-1]
+	return found, nil
 }
 
-// allowed: the installer may copy the open file into the folder of the service. in is the old
-// folder it was found in as name, nil when a link or a setting led elsewhere.
-func (o *oldPlace) allowed(f *os.File, in *oldFolder, name string) error {
+// allowed: the installer may copy what it has open, a file or a folder, into the folder of the
+// service. It was found in the folder in as name ("" when a link there leads out of it), or only
+// the settings name it (in nil, or named). Everybody who chose what to copy must have been able
+// to hand it over: the owner of the folder, and the author of the settings when they name the
+// file or the folder of the database.
+func (o *oldPlace) allowed(f *os.File, in *oldFolder, name string, named bool) error {
 	fi, err := f.Stat()
 	if err != nil {
 		return err
 	}
-	if !fi.Mode().IsRegular() {
+	if !fi.Mode().IsRegular() && !fi.IsDir() {
 		return errors.New("is not a file")
 	}
 	st, ok := fi.Sys().(*syscall.Stat_t)
-	if !ok || os.Geteuid() != 0 || o.owner == 0 || int(st.Uid) == o.owner {
-		return nil // no more rights than the one who asks, or than the one who filled the folder
+	if !ok || os.Geteuid() != 0 {
+		return nil // no more rights than the one who asks
 	}
-	if uid, _, ok := accountIDs(o.user); ok && uid != 0 && int(st.Uid) == uid {
-		return nil // the service can read it anyway
+	service, _, known := accountIDs(o.user)
+	uid := int(st.Uid)
+	may := func(who int) bool {
+		return who == 0 || uid == who || known && service != 0 && uid == service // the service can read it anyway
 	}
-	if in == nil || in.Root != o.settings.Root {
-		return errOtherAccount
+	// plain: it lies in the folder and nowhere else. The one look at the name says both: a name that
+	// was removed after the file was opened does not count.
+	plain, second := false, false
+	if in != nil && name != "" {
+		if now, err := in.Lstat(name); err == nil && os.SameFile(now, fi) {
+			st, ok := now.Sys().(*syscall.Stat_t)
+			plain = ok && (fi.IsDir() || st.Nlink == 1)
+			second = !plain
+		}
 	}
-	// It lies in the folder and nowhere else. The one look at the name says both: a name that was
-	// removed after the file was opened does not count.
-	now, err := in.Lstat(name)
-	if err != nil || !os.SameFile(now, fi) {
-		return errOtherAccount
+	good := in == nil || plain || may(in.owner)
+	if in == nil || named || o.chosen {
+		own := in != nil && (in.owner == o.author && (o.author >= 0 || in.Root == o.settings.Root) || known && service != 0 && in.owner == service)
+		good = good && (may(o.author) || plain && own)
 	}
-	if st, ok := now.Sys().(*syscall.Stat_t); !ok || st.Nlink != 1 {
+	switch {
+	case good:
+		return nil
+	case second:
 		return errSecondName
 	}
-	return nil
+	return errOtherAccount
 }
 
 // sqliteFileInUse: a WRM, or another program, has the open SQLite database in use. SQLite locks
@@ -167,19 +244,21 @@ func sqliteFileInUse(f *os.File) (bool, error) {
 func (s serviceSpec) privateFolder() (string, error) {
 	const name = ".wrm-install-*"
 	if os.Geteuid() != 0 {
+		removeLeftovers(s.DataDir)
 		return os.MkdirTemp(s.DataDir, name)
 	}
 	dir, at := "/", "/"
 	for _, part := range strings.Split(strings.Trim(filepath.Clean(s.DataDir), "/"), "/") {
 		at = filepath.Join(at, part)
 		fi, err := os.Lstat(at) // #nosec G703 -- only looked at
-		if err != nil || !fi.IsDir() || onlyOwner(fi, nil) != 0 {
+		if err != nil || !fi.IsDir() || onlyOwner(fi) != 0 {
 			break
 		}
 		if !sameCleanPath(at, s.DataDir) {
 			dir = at
 		}
 	}
+	removeLeftovers(dir)
 	made, err := os.MkdirTemp(dir, name)
 	if err != nil { // for example a read-only system
 		made, err = os.MkdirTemp("", name)
@@ -231,6 +310,14 @@ func giveTo(h *os.File, user string, mode os.FileMode) error {
 		if err := h.Chown(uid, gid); err != nil { // a file system without owners
 			fmt.Fprintf(os.Stderr, "WARNING: %s could not be given to %s: %v\n", h.Name(), user, err)
 		}
+	}
+	return nil
+}
+
+// giveLink gives a link itself to the account of the service.
+func (f *serviceFolder) giveLink(name string) error {
+	if uid, gid, ok := accountIDs(f.user); ok && os.Geteuid() == 0 {
+		return f.Lchown(name, uid, gid)
 	}
 	return nil
 }

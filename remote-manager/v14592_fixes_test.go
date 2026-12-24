@@ -300,9 +300,16 @@ func TestV14592ApprovedWhileTheAppLeaves(t *testing.T) {
 					other := cmd + " # changed"
 					change = &other
 				}
-				cancel()
-				err := s.Resolve(a.ID, s.UserID, true, change, nil, "")
-				<-done
+				var err error
+				if i < 12 || setting == "repeat" {
+					cancel()
+					err = s.Resolve(a.ID, s.UserID, true, change, nil, "")
+				} else { // between the approval and the start
+					err = s.Resolve(a.ID, s.UserID, true, change, nil, "")
+					time.Sleep(time.Duration(i-12) * 50 * time.Microsecond)
+					cancel()
+				}
+				res := <-done
 				if setting == "repeat" {
 					s.mu.Lock()
 					_, kept := s.approvedLater[a.key]
@@ -318,10 +325,13 @@ func TestV14592ApprovedWhileTheAppLeaves(t *testing.T) {
 				if err != nil {
 					t.Fatalf("%s: %v", file, err)
 				}
-				aiWaitUntil(t, "the approved call to run", 10*time.Second, func() bool { return hostLines(t, e.host, file) > 0 })
 				if s.laterRun(a.key) == nil {
-					t.Fatalf("%s: the AI cannot get the output", file)
+					if i < 12 || strings.Contains(res.Content, "Not") {
+						t.Fatalf("%s: the AI cannot get the output: %+v", file, res)
+					}
+					continue // it had started, and ended with the call
 				}
+				aiWaitUntil(t, "the approved call to run", 10*time.Second, func() bool { return hostLines(t, e.host, file) > 0 })
 				if i < 2 {
 					if res := s.CallTool(t.Context(), aiToolCall{ID: "again", Name: "run_command", Input: in}); res.IsError || strings.Contains(res.Content, "changed this call") != edited {
 						t.Errorf("%s: the repeated call: %+v", file, res)
@@ -419,7 +429,9 @@ func TestV14592SecretsInWhatAnAssistantReads(t *testing.T) {
 		`echo -e "hunter2x\nhunter2x" | passwd demo`: "hunter2x", `CREATE USER demo IDENTIFIED BY "hunter2x"`: "hunter2x", "ALTER USER demo IDENTIFIED BY hunter2x;": "hunter2x", "SET PASSWORD FOR 'demo'@'%' = 'hunter2x'": "hunter2x",
 		"SET PASSWORD FOR 'demo'@'%' = PASSWORD('hunter2x')": "hunter2x", `mysql -e "ALTER USER demo IDENTIFIED BY \"hunter2x\""`: "hunter2x", "sshpass -v -P word -p hunter2x ssh demo-api": "hunter2x",
 		"db.example.com:5432:app:demo:hunter2x":  "hunter2x",
-		"root:abcdefhunter2x:19000:0:99999:7:::": "hunter2x", "demo:!abcdefhunter2x::0:99999:7:::": "hunter2x", "root:$6$salt$hunter2x:19000:0:::": "hunter2x",
+		"root:abcdefhunter2x:19000:0:99999:7:::": "hunter2x", "sshpass  -v  -p hunter2x ssh demo-api": "hunter2x", `printf '%s:%s\n' root hunter2x | chpasswd`: "hunter2x", `echo $(id -un):hunter2x 2>/dev/null | chpasswd`: "hunter2x",
+		`sh -c "echo \"root:hunter2x\" | chpasswd"`: "hunter2x", "mysql\n-uroot\n-phunter2x\napp": "hunter2x", "redis-cli\n-a\nhunter2x\nPING": "hunter2x", "sshpass\n-p\nhunter2x\nssh": "hunter2x",
+		"requirepass\nmy hunter2x": "hunter2x", "mysql -uroot -pdebug": "debug", "docker exec db mysql -p1234:5678 app": "1234", "docker run --rm mysql:8 mysql -h db -perr": "-perr", "demo:!abcdefhunter2x::0:99999:7:::": "hunter2x", "root:$6$salt$hunter2x:19000:0:::": "hunter2x",
 	} {
 		if out, n := redactSecrets(in); strings.Contains(out, secret) || n == 0 {
 			t.Errorf("not redacted: %q → %q", in, out)
@@ -432,7 +444,7 @@ func TestV14592SecretsInWhatAnAssistantReads(t *testing.T) {
 		"vol1:/var/lib/data:rw", "server.go:GetConnectionByName: x", "--- PASS: TestDemo (0.00s)", "mysql -P 3306 -u root --port 3306 -p", "mysql -h db -p app", "mkdir -p /srv/mysql -pv", "docker login -u demo --password-stdin",
 		"    --- PASS: TestDemo/sub_test (1.25s)", "docker run -d --name mysql -p3306:3306 mysql:8", "docker run --name mysql -p127.0.0.1:3306:3306/tcp mysql", "journalctl -u mysql -p3 -n 50", "journalctl -u mysql -perr", "tar -C /srv mysql -pxf x.tar",
 		"redis-cli -a\nport 6379", "Usage: docker login -u USER -p\nThe next line", "sshpass -p\nssh demo", "# the password '\nport 3306\nit's", "The user is identified by mail", "requirepass\n",
-		"docker run -p 80:80 nginx", "redis-cli info", "echo demo: | chpasswd", "ssh -p 22 demo@demo-api"} {
+		"docker run -p 80:80 nginx", "redis-cli info", "echo hello | grep x /etc/passwd", "127.0.0.1:8080:80:tcp:open", "node-1.example.com:9100:job:node:healthy", "ssh -p 22 demo@demo-api"} {
 		if out, _ := redactSecrets(keep); out != keep {
 			t.Errorf("over-redacted: %q → %q", keep, out)
 		}

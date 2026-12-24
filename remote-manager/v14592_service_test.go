@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 // demoKey is an encryption key that nobody uses.
@@ -880,10 +881,13 @@ func TestV14592OldFolderChangesMeanwhile(t *testing.T) {
 			for _, p := range []string{home, old, src, conf} {
 				os.Chown(p, uid, uid)
 			}
+			link := old + "-link"
+			os.Symlink(root, link)
+			os.Lchown(link, uid, uid)
 			swap := func() { // there and back
 				os.Rename(old, old+"2")
-				os.Symlink(root, old)
-				os.Remove(old)
+				os.Rename(link, old)
+				os.Rename(old, link)
 				os.Rename(old+"2", old)
 			}
 			switch how {
@@ -924,6 +928,193 @@ func TestV14592OldFolderChangesMeanwhile(t *testing.T) {
 				t.Fatalf("%s: the file of root belongs to uid %d now", how, o)
 			}
 		}
+	}
+}
+
+// The settings lie in one folder and the database in another: a link there counts for the account
+// that can make it, not for the one of the settings.
+func TestV14592TwoFolders(t *testing.T) {
+	uid := v14592Nobody(t)
+	for name, c := range map[string]struct {
+		author int
+		key    string // link, own, root
+		leak   bool
+	}{
+		"link, settings of root": {0, "link", false}, "link, settings of the account": {uid, "link", false},
+		"file of root in the folder": {uid, "root", true}, "own file": {uid, "own", true}, "own file, settings of root": {0, "own", true},
+	} {
+		b := newServiceBox(t)
+		svc, disk := filepath.Join(b.base, "svc"), filepath.Join(b.base, "disk")
+		db := b.db(filepath.Join(disk, "wrm.db"), "live")
+		secret := b.write(filepath.Join(b.base, "root", "secret"), "TOPSECRET")
+		if c.key == "link" {
+			os.Symlink(secret, db+".key")
+		} else {
+			b.write(db+".key", "TOPSECRET")
+		}
+		if c.key == "own" {
+			os.Chown(db+".key", uid, -1)
+		}
+		conf := b.write(filepath.Join(svc, "wrm_test.env"), "PORT=8443\nDB_PATH="+db+"\n")
+		os.Chown(svc, c.author, -1)
+		os.Chown(conf, c.author, -1)
+		os.Chown(disk, uid, -1)
+		os.Chown(db, uid, -1)
+		v14592Installed(t, conf)
+		_, said, err := b.install(serviceOptions{User: "nobody"})
+		if leaked := v14592Find(b.data, "TOPSECRET"); (len(leaked) > 0) != c.leak || (err == nil) != c.leak {
+			t.Errorf("%s: %v %v\n%s", name, leaked, err, said)
+		}
+	}
+}
+
+// An account may keep its data behind a link, but it does not choose the folder of another one.
+func TestV14592LinksOnTheWay(t *testing.T) {
+	uid := v14592Nobody(t)
+	b := newServiceBox(t)
+	home, own, root := filepath.Join(b.base, "home"), filepath.Join(b.base, "disk", "own"), filepath.Join(b.base, "root")
+	for _, d := range []string{home, own, filepath.Join(own, "sub"), root} {
+		os.MkdirAll(d, 0o755)
+	}
+	for _, d := range []string{home, own} {
+		os.Chown(d, uid, -1)
+	}
+	link := func(to, at string, by int) string {
+		p := filepath.Join(home, at)
+		if err := os.Symlink(to, p); err != nil {
+			t.Fatal(err)
+		}
+		os.Lchown(p, by, -1)
+		return p
+	}
+	for dir, want := range map[string]string{
+		link(own, "abs", uid):                                 own,
+		link("../disk/own", "rel", uid):                       own,
+		link("rel", "twice", uid):                             own,
+		link(root, "of-root", 0):                              root,
+		link(root, "foreign", uid):                            "",
+		link("foreign", "through", 0):                         "",
+		link("loop", "loop", uid):                             "",
+		link("/../../../..//"+root+"/./", "odd", 0):           root,
+		filepath.Join(home, "..", "disk", ".", "own"):         own,
+		filepath.Join(link(b.base, "up", uid), "disk", "own"): own,
+	} {
+		r, err := openOldRoot(dir)
+		if want == "" {
+			if err == nil || !strings.Contains(err.Error(), "link") {
+				t.Errorf("%s: %v", dir, err)
+			}
+			continue
+		}
+		if err != nil {
+			t.Errorf("%s: %v", dir, err)
+			continue
+		}
+		is, _ := r.Stat(".")
+		if fi, _ := os.Stat(want); !os.SameFile(is, fi) {
+			t.Errorf("%s is not %s", dir, want)
+		}
+		r.Close()
+	}
+	if _, err := openOldRoot(filepath.Join(home, "missing", "x")); !os.IsNotExist(err) {
+		t.Errorf("a folder that does not exist: %v", err)
+	}
+}
+
+// The first installation may name a folder that does not exist yet.
+func TestV14592MissingOldFolder(t *testing.T) {
+	for _, url := range []string{"", "postgres://db.example.com/wrm"} {
+		b := newServiceBox(t)
+		t.Setenv("DB_PATH", filepath.Join(b.base, "new", "wrm.db"))
+		t.Setenv("DB_URL", url)
+		t.Setenv("PORT", "8443")
+		s, said, err := b.install(serviceOptions{})
+		if env := v14592Env(t, s.EnvFile); err != nil || env["PORT"] != "8443" || env["DB_PATH"] != filepath.Join(b.data, "wrm.db") || env["DB_URL"] != url {
+			t.Errorf("%v %v\n%s", err, env, said)
+		}
+	}
+}
+
+// What SQLite still has in the log of a database behind a link is not left out without a word.
+func TestV14592LogBehindALink(t *testing.T) {
+	b := newServiceBox(t)
+	real := b.db(filepath.Join(b.base, "disk", "live.db"), "live")
+	if err := os.Symlink(real, filepath.Join(b.old, "remote_manager.db")); err != nil {
+		t.Skip(err)
+	}
+	log := b.write(real+"-wal", "changes")
+	if _, _, err := b.install(serviceOptions{}); err == nil || !strings.Contains(err.Error(), "not in the database yet") {
+		t.Errorf("the log was left out: %v", err)
+	}
+	os.Remove(log)
+	if s, _, err := b.install(serviceOptions{}); runtime.GOOS != "windows" && (err != nil || b.mark(s.DBPath) != "live") {
+		t.Errorf("a database behind a link: %v", err)
+	}
+}
+
+// Links inside a copied folder come along, others are named, and the old folder is then not
+// offered for deletion. Nothing is written into a folder that only the settings name.
+func TestV14592LinksAreNotLost(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("links need rights there")
+	}
+	b := newServiceBox(t)
+	b.db(filepath.Join(b.old, "remote_manager.db"), "live")
+	b.write(filepath.Join(b.old, "remote_manager.db.addons", "a", "tool.js"), "x")
+	os.Symlink("a/tool.js", filepath.Join(b.old, "remote_manager.db.addons", "tool"))
+	b.write(filepath.Join(b.old, "recordings", "1.cast"), "x")
+	os.Symlink(filepath.Join(b.base, "disk"), filepath.Join(b.old, "recordings", "2024"))
+	os.Symlink("../../..", filepath.Join(b.old, "recordings", "up"))
+	s, said, err := b.install(serviceOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if to, err := os.Readlink(filepath.Join(b.data, "remote_manager.db.addons", "tool")); err != nil || to != "a/tool.js" {
+		t.Errorf("the link in the addons: %q %v", to, err)
+	}
+	var m movedData
+	json.Unmarshal([]byte(v1459Setting(t, s.DBPath, movedDataSetting)), &m)
+	if !strings.Contains(said, "2 files were not copied") || slices.Contains(m.Files, "recordings") || !slices.Contains(m.Files, "remote_manager.db.addons") {
+		t.Errorf("offered for deletion: %v\n%s", m.Files, said)
+	}
+
+	uid := v14592Nobody(t)
+	b = newServiceBox(t)
+	root := filepath.Join(b.base, "root")
+	b.write(filepath.Join(root, "recordings", "private", "1.cast"), "x")
+	key := b.write(filepath.Join(b.base, "svc", "my.key"), demoKey)
+	conf := b.write(filepath.Join(b.base, "svc", "wrm_test.env"), "PORT=8443\nDB_PATH="+filepath.Join(root, "wrm.db")+"\nENCRYPTION_KEY_FILE="+key+"\n")
+	for _, p := range []string{filepath.Dir(conf), conf, key} {
+		os.Chown(p, uid, -1)
+	}
+	v14592Installed(t, conf)
+	if _, _, err := b.install(serviceOptions{User: "nobody"}); err != nil {
+		t.Fatal(err)
+	}
+	if entries, _ := os.ReadDir(root); len(entries) != 1 || regularFileExists(filepath.Join(b.data, "my.key")) == false {
+		t.Errorf("a note in a folder of root: %v", entries)
+	}
+	if _, err := os.Lstat(filepath.Join(b.data, "recordings")); err == nil {
+		t.Error("the names in a folder of root were copied")
+	}
+}
+
+func TestV14592LeftoversOfAKilledInstaller(t *testing.T) {
+	dir := t.TempDir()
+	for name, age := range map[string]time.Duration{".wrm-install-1": 48 * time.Hour, ".wrm-install-2": time.Minute, "other": 48 * time.Hour} {
+		p := filepath.Join(dir, name)
+		os.Mkdir(p, 0o700)
+		os.WriteFile(filepath.Join(p, "old.db"), []byte("x"), 0o600)
+		os.Chtimes(p, time.Now().Add(-age), time.Now().Add(-age))
+	}
+	removeLeftovers(dir)
+	var left []string
+	entries, _ := os.ReadDir(dir)
+	for _, e := range entries {
+		left = append(left, e.Name())
+	}
+	if !slices.Equal(left, []string{".wrm-install-2", "other"}) {
+		t.Errorf("left: %v", left)
 	}
 }
 
