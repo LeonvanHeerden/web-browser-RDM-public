@@ -355,7 +355,7 @@ func (c *winrmConn) authenticate(cbt *ntlmssp.ChannelBindings) error {
 	switch resp.StatusCode {
 	case http.StatusOK:
 	case http.StatusUnauthorized:
-		return fmt.Errorf("WinRM login refused for %s: wrong user name or password, or the account may not use WinRM (it must be an administrator or in Remote Management Users)", nonEmpty(c.t.User, "?"))
+		return fmt.Errorf("WinRM login refused for %s: wrong user name or password, or the account may not use WinRM ("+winrmAccounts+")", nonEmpty(c.t.User, "?"))
 	default:
 		return fmt.Errorf("WinRM login on %s answered HTTP %d", c.t.addr(), resp.StatusCode)
 	}
@@ -656,39 +656,62 @@ if ($LASTEXITCODE) { exit $LASTEXITCODE }
 exit 0`
 }
 
-// psClixmlText turns the CLIXML error stream powershell.exe may print into plain text.
+// psClixmlText turns the error stream of powershell.exe into plain text. Errors, warnings and
+// verbose messages come as CLIXML; what a program writes to stderr stands before, between or
+// after them as it is.
 func psClixmlText(s string) string {
-	if !strings.HasPrefix(strings.TrimSpace(s), "#< CLIXML") {
+	const mark = "#< CLIXML"
+	if !strings.Contains(s, mark) {
 		return s
 	}
 	var out []string
-	dec := xml.NewDecoder(strings.NewReader(strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(s), "#< CLIXML"))))
-	inErr := false
-	for {
-		tok, err := dec.Token()
-		if err != nil {
+	add := func(text string) {
+		if text = strings.Trim(text, "\r\n "); text != "" {
+			out = append(out, text)
+		}
+	}
+	for rest := strings.ReplaceAll(s, mark, ""); rest != ""; {
+		start := strings.Index(rest, "<Objs ")
+		if start < 0 {
+			add(rest)
 			break
 		}
-		switch e := tok.(type) {
-		case xml.StartElement:
-			inErr = false
-			if e.Name.Local == "S" {
+		add(rest[:start])
+		part := rest[start:]
+		rest = ""
+		if end := strings.Index(part, "</Objs>"); end >= 0 {
+			end += len("</Objs>")
+			part, rest = part[:end], part[end:]
+		}
+		dec := xml.NewDecoder(strings.NewReader(part))
+		label, wanted := "", false
+		for {
+			tok, err := dec.Token()
+			if err != nil {
+				break
+			}
+			switch e := tok.(type) {
+			case xml.StartElement:
+				wanted = false
 				for _, a := range e.Attr {
-					if a.Name.Local == "S" && a.Value == "Error" {
-						inErr = true
+					if e.Name.Local == "S" && a.Name.Local == "S" {
+						label, wanted = psStreams[strings.ToLower(a.Value)]
 					}
 				}
+			case xml.CharData:
+				if wanted {
+					add(label + strings.NewReplacer("_x000D_", "", "_x000A_", "\n", "_x001B_", "").Replace(string(e)))
+				}
+			case xml.EndElement:
+				wanted = false
 			}
-		case xml.CharData:
-			if inErr {
-				out = append(out, strings.ReplaceAll(strings.ReplaceAll(string(e), "_x000D_", ""), "_x000A_", ""))
-			}
-		case xml.EndElement:
-			inErr = false
 		}
 	}
 	return strings.Join(out, "\n")
 }
+
+// psStreams are the streams of PowerShell that people read, with the label PowerShell gives them.
+var psStreams = map[string]string{"error": "", "warning": "WARNING: ", "verbose": "VERBOSE: ", "debug": "DEBUG: "}
 
 // winrmRunPS runs one PowerShell script on the target: stdout and stderr together, the
 // exit code, cancellation by the context and a time limit.
@@ -824,13 +847,17 @@ func winrmEnd(t winrmTarget, shellID, commandID string) {
 	}
 }
 
+// winrmAccounts says who may run commands over WinRM. The group Remote Management Users is not
+// enough: Windows lets it into PowerShell sessions and WMI, not into the command shell used here.
+const winrmAccounts = "it must be a local administrator, or have the rights Read and Execute from \"winrm configSDDL default\" on the server"
+
 // winrmExplain adds what a sysadmin can check to the usual WinRM errors.
 func winrmExplain(err error) error {
 	var f winrmFaultErr
 	if errors.As(err, &f) {
 		switch f.Code {
 		case "5":
-			return fmt.Errorf("%v (access denied: the account must be a local administrator or in Remote Management Users)", err)
+			return fmt.Errorf("%v (access denied: "+winrmAccounts+")", err)
 		case "2150859046", "2150858843":
 			return fmt.Errorf("%v (the server limits WinRM shells per user; close other sessions or raise MaxShellsPerUser)", err)
 		}

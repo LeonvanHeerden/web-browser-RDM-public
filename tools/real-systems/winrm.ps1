@@ -1,5 +1,5 @@
 # Turns this computer into the Windows server of remote-manager/real_winrm_test.go: PowerShell
-# remoting over HTTP and HTTPS (self-signed certificate) and three local accounts with a new
+# remoting over HTTP and HTTPS (self-signed certificate) and four local accounts with a new
 # password. Only for a computer that is thrown away, such as a GitHub Actions runner, and only as
 # an administrator. It appends the variables of the test to the file named by GITHUB_ENV.
 $ErrorActionPreference = 'Stop'
@@ -17,10 +17,16 @@ $bytes = New-Object byte[] 24
 [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
 $password = 'Aa1!' + [char]0x10D + [Convert]::ToBase64String($bytes)
 $secure = ConvertTo-SecureString $password -AsPlainText -Force
-foreach ($name in 'wrm-admin', 'wrm-remote', 'wrm-plain') { New-LocalUser -Name $name -Password $secure -PasswordNeverExpires | Out-Null }
+foreach ($name in 'wrm-admin', 'wrm-allowed', 'wrm-remote', 'wrm-plain') { New-LocalUser -Name $name -Password $secure -PasswordNeverExpires | Out-Null }
 # By SID: the names of the groups depend on the language of Windows.
 Add-LocalGroupMember -SID S-1-5-32-544 -Member wrm-admin
 Add-LocalGroupMember -SID S-1-5-32-580 -Member wrm-remote
+# What "winrm configSDDL default" does for Read and Execute, without its window.
+$sddl = (Get-Item WSMan:\localhost\Service\RootSDDL).Value
+$allow = '(A;;GXGR;;;' + (Get-LocalUser wrm-allowed).SID.Value + ')'
+$at = $sddl.IndexOf('S:', $sddl.IndexOf('D:')) # in front of the audit rules
+if ($at -lt 0) { $at = $sddl.Length }
+Set-Item WSMan:\localhost\Service\RootSDDL $sddl.Insert($at, $allow) -Force
 Restart-Service WinRM
 
 if ($env:GITHUB_ENV) {

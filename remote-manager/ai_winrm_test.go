@@ -273,6 +273,21 @@ func TestPSClixml(t *testing.T) {
 	if got := psClixmlText(in); !strings.Contains(got, "Get-Item : not found") || strings.Contains(got, "_x000") {
 		t.Fatalf("got %q", got)
 	}
+	// what a program writes to stderr stands around the XML, and warnings are part of it
+	objs := func(items string) string {
+		return `<Objs Version="1.1.0.1" xmlns="http://schemas.microsoft.com/powershell/2004/04">` + items + `</Objs>`
+	}
+	for in, want := range map[string]string{
+		"plain text\r\n": "plain text\r\n",
+		"#< CLIXML\r\nfrom stderr\r\n" + objs(`<Obj S="progress" RefId="0"><S>Preparing</S></Obj>`):                                 "from stderr",
+		"before\r\n#< CLIXML\r\n" + objs(`<S S="warning">low &lt;disk&gt;</S><S S="verbose">v</S>`) + "after":                       "before\nWARNING: low <disk>\nVERBOSE: v\nafter",
+		"#< CLIXML\r\n" + objs(`<S S="Error">one_x000D__x000A_</S>`) + "\r\n#< CLIXML\r\n" + objs(`<S S="Error">two</S>`) + "x < y": "one\ntwo\nx < y",
+		"#< CLIXML\r\n" + `<Objs Version="1.1.0.1"><S S="Error">cut o`:                                                              "cut o",
+	} {
+		if got := psClixmlText(in); got != want {
+			t.Errorf("%q: %q instead of %q", in, got, want)
+		}
+	}
 }
 
 // fakeWinRM is a WS-Management endpoint without authentication that runs nothing: it

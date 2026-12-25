@@ -86,7 +86,7 @@ func init() {
 	one("Get-Help", "Name", "Name= Category= Component= Functionality= Role= Detailed Full Examples Parameter=")
 	one("Get-Counter", "Counter", "Counter= ListSet= MaxSamples= SampleInterval=")
 	one("Get-LocalUser Get-LocalGroup", "Name", "+fed Name= SID=")
-	one("Get-LocalGroupMember", "Group Member", "+fed Group|Name= SID= Member=")
+	one("Get-LocalGroupMember", "Group Member", "+fed Group= Name= SID= Member=")
 	one("Get-ScheduledTask", "TaskName TaskPath", "TaskName= TaskPath=")
 	one("Get-ScheduledTaskInfo", "TaskName TaskPath", "+fed TaskName= TaskPath=")
 	one("Get-WindowsFeature", "Name", "Name=")

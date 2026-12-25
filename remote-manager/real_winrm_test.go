@@ -62,11 +62,13 @@ func TestRealWinRMSignIn(t *testing.T) {
 				t.Errorf("%s as %s", what, user)
 			}
 		}
-		target.User, target.Domain = "wrm-remote", ""
-		wantPS(t, target, "whoami", 0, `\wrm-remote`)
-		target.User = "wrm-plain"
-		if _, _, err := winrmRunPS(context.Background(), target, "whoami", time.Minute); err == nil || !strings.Contains(err.Error(), "Remote Management Users") {
-			t.Errorf("%s: an account without the right: %v", what, err)
+		target.User, target.Domain = "wrm-allowed", ""
+		wantPS(t, target, "whoami", 0, `\wrm-allowed`)
+		for _, user := range []string{"wrm-remote", "wrm-plain"} { // the first one is in Remote Management Users
+			target.User = user
+			if _, _, err := winrmRunPS(context.Background(), target, "whoami", time.Minute); err == nil || !strings.Contains(err.Error(), "winrm configSDDL") {
+				t.Errorf("%s: %s has no right to a shell: %v", what, user, err)
+			}
 		}
 		for _, c := range [][2]string{{"wrm-admin", "wrong"}, {"nobody", d.Password}} {
 			bad := target
@@ -104,8 +106,10 @@ func TestRealWinRMScripts(t *testing.T) {
 		{`Get-Item C:\no-such-folder`, 1, "no-such-folder"},
 		{"if (", 1, "ERROR"},
 		{"Read-Host 'name'", 1, "ERROR"},
-		{"[Console]::Error.WriteLine('from stderr')", 0, "from stderr"},
-		{"Write-Host 'host'; Write-Warning 'warning'; Write-Verbose 'v' -Verbose", 0, "warning"},
+		{"[Console]::Error.WriteLine('from stderr č')", 0, "from stderr č"},
+		{"Write-Host 'host'; Write-Warning 'warning č'; Write-Verbose 'v' -Verbose", 0, "WARNING: warning č"},
+		{"Write-Host 'host'; Write-Warning 'warning'; Write-Verbose 'v' -Verbose", 0, "VERBOSE: v"},
+		{"Write-Host 'host'; Write-Warning 'warning'", 0, "host"},
 		{"Write-Progress 'x'; 'no progress'", 0, "no progress"},
 		{"$x = @'\nhere ' \" $(1+1) `\n'@\n$x", 0, "here ' \" $(1+1) `"},
 		{"Start-Sleep 25; 'awake'", 0, "awake"}, // longer than one Receive waits
@@ -260,18 +264,20 @@ func TestRealWinRMCmdletTable(t *testing.T) {
 			Name    string
 			Aliases []string
 			Switch  bool
-			Pos     []int
 		}
+		Order [][]string // the parameters that need no name, for each set of parameters
 	}
 	for len(names) > 0 {
 		n := min(40, len(names))
 		script := "$out = foreach ($n in " + psList(strings.Join(names[:n], ",")) + `) {
-  $c = Get-Command $n -ErrorAction SilentlyContinue | Select-Object -First 1
+  # "?" is an alias, and a pattern for Get-Command
+  $c = if (Test-Path -LiteralPath "Alias:$n") { Get-Item -LiteralPath "Alias:$n" } else { Get-Command $n -ErrorAction SilentlyContinue | Select-Object -First 1 }
   $kind = "$($c.CommandType)"
   while ($c -and $c.CommandType -eq 'Alias') { $c = $c.ResolvedCommand }
   $ps = @(); if ($c -and $c.Parameters) { $ps = @(foreach ($p in $c.Parameters.Values) {
-    @{Name = $p.Name; Aliases = @($p.Aliases); Switch = [bool]$p.SwitchParameter; Pos = @($p.ParameterSets.Values | ForEach-Object { [int]$_.Position } | Where-Object { $_ -ge 0 } | Select-Object -Unique)} }) }
-  @{Name = $n; Real = "$($c.Name)"; Kind = $kind; Params = $ps}
+    @{Name = $p.Name; Aliases = @($p.Aliases); Switch = [bool]$p.SwitchParameter} }) }
+  $order = @(); if ($c) { $order = @(foreach ($set in $c.ParameterSets) { ,@($set.Parameters | Where-Object { $_.Position -ge 0 } | Sort-Object Position | ForEach-Object { $_.Name }) }) }
+  @{Name = $n; Real = "$($c.Name)"; Kind = $kind; Params = $ps; Order = $order}
 }
 [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes((ConvertTo-Json @($out) -Depth 6 -Compress)))`
 		names = names[n:]
@@ -333,14 +339,17 @@ func TestRealWinRMCmdletTable(t *testing.T) {
 			}
 		}
 		for i, p := range s.pos {
-			ok, known := false, false
-			for _, r := range real.Params {
-				if strings.EqualFold(r.Name, means[p]) {
-					known, ok = true, slices.Contains(r.Pos, i)
+			at := []string{}
+			for _, order := range real.Order {
+				if i < len(order) && !slices.Contains(at, strings.ToLower(order[i])) {
+					at = append(at, strings.ToLower(order[i]))
 				}
 			}
-			if known && !ok {
-				t.Errorf("%s: -%s is not at position %d on Windows", real.Real, p, i)
+			switch {
+			case len(at) == 0:
+				t.Logf("%s takes no word %d without a name (the list says -%s)", real.Real, i+1, p)
+			case means[p] != "" && !slices.Contains(at, means[p]):
+				t.Errorf("%s: word %d is %v on Windows, the list says -%s", real.Real, i+1, at, p)
 			}
 		}
 	}

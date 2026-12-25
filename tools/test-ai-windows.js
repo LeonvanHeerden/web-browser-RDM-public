@@ -40,7 +40,7 @@ test('RDP connection: PowerShell remoting for the AI', {skip: !url && 'WRM_URL n
       await page.waitForSelector('#m-desk-fields [data-o="winrm"]', {state: 'attached'});
       assert.equal(await page.inputValue('#m-desk-fields [data-o="winrm"]'), 'http');
       const txt = await page.textContent('#m-desk-fields');
-      assert.ok(txt.includes('PowerShell remoting za AI (WinRM)') && txt.includes('Remote Management Users'), 'Croatian texts');
+      assert.ok(txt.includes('PowerShell remoting za AI (WinRM)') && txt.includes('winrm configSDDL default'), 'Croatian texts');
       if (shots) {
         await page.evaluate(() => document.querySelector('#m-desk-fields [data-o="winrm"]').scrollIntoView({block: 'center'}));
         await page.screenshot({path: path.join(shots, `winrm-editor-${vp.width}.png`)});

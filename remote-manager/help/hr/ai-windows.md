@@ -17,7 +17,7 @@ RDP vezu mogu koristiti i **AI asistent** i tvoje **AI veze (MCP)**. WRM tada sa
    - **WinRM port**: samo ako listener radi na drugom portu.
 2. Spremi. Na RDP prozoru sada je gumb **AI**, a vezu možeš dodati u AI veze (označena je s 🪟 Windows).
 
-Na serveru WinRM mora biti uključen (`Enable-PSRemoting -Force` u administratorskom PowerShellu; Windows Server 2012 R2 i noviji ga imaju zadano uključenog), a račun mora biti lokalni administrator ili u grupi **Remote Management Users**. Za lokalni račun koji nije ugrađeni Administrator Windows treba i `LocalAccountTokenFilterPolicy = 1` da udaljena prijava dobije administratorska prava. Jump host radi; spremljeni proxy ne.
+Na serveru WinRM mora biti uključen (`Enable-PSRemoting -Force` u administratorskom PowerShellu; Windows Server 2012 R2 i noviji ga imaju zadano uključenog), a račun mora biti lokalni administrator. Drugi račun treba prava **Read** i **Execute** na WinRM-u: `winrm configSDDL default` na serveru otvara prozor za njih (grupa *Remote Management Users* nije dovoljna). Za lokalni račun koji nije ugrađeni Administrator Windows treba i `LocalAccountTokenFilterPolicy = 1` da udaljena prijava dobije administratorska prava. Jump host radi; spremljeni proxy ne.
 
 ## Što AI tamo može
 - **win_system_info**: verzija i build Windowsa, domena, uptime, memorija, zadnja ažuriranja.
@@ -51,7 +51,7 @@ Administrator može cijelu funkciju isključiti u **Administracija → AI → AI
 
 ## Ako se ne spaja
 - *cannot reach WinRM*: port je zatvoren; provjeri pravilo vatrozida "Windows Remote Management (HTTP-In)".
-- *login refused*: kriv korisnik ili lozinka, ili račun nije administrator ni u Remote Management Users. Koristi `DOMENA\korisnik` ili postavi domenu na vezi.
+- *login refused*: kriv korisnik ili lozinka, ili račun nije administrator i nema prava na WinRM-u (vidi gore). Koristi `DOMENA\korisnik` ili postavi domenu na vezi.
 - *TLS … failed*: HTTPS listener nudi samo stari TLS; uključi TLS 1.2.
 - *not trusted* / *does not match the pinned key*: certifikat nije od pouzdanog CA ili server sada pokazuje drugi ključ. Na serveru provjeri zašto, pa **Dohvati certifikat** i ponovno ga pinaj.
 - *not allowed here (setting winrm_require_tls)*: prebaci vezu na HTTPS 5986 i provjeri ili pinaj certifikat.

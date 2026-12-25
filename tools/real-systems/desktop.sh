@@ -45,7 +45,12 @@ install_packages() {
     apt-get install -qy --no-install-recommends guacd libguac-client-rdp0t64 libguac-client-vnc0t64
   fi
   # the packages start their services by themselves
-  if [ -d /run/systemd/system ]; then systemctl disable --now xrdp xrdp-sesman guacd openipmi || true; fi
+  if [ -d /run/systemd/system ]; then
+    local unit
+    for unit in xrdp xrdp-sesman guacd openipmi; do # one by one: a unit that is not there stops the rest
+      systemctl stop $unit || true
+    done
+  fi
 }
 
 start() {
