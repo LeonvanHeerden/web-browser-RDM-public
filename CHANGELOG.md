@@ -1,4 +1,4 @@
-## [14.63.2] - 2026-12-24
+## [14.63.2] - 2026-12-25
 
 The low findings of the review of v14.59.0, its open suspicions (all eight were real), and what trials against real servers and three more reviews found.
 
@@ -50,6 +50,7 @@ The low findings of the review of v14.59.0, its open suspicions (all eight were 
 
 ### Security
 
+- **AI on Windows servers could read a file through a link.** `win_files` refuses a path that goes through a symbolic link or junction, but looked only at the file and the folder it is in: a link further up passed, and a search in a folder read files that are links themselves. The checks for sensitive files saw only the name in front of them. The whole path counts now. Somebody must have been able to make such a link on the server. Up to v14.63.1.
 - **AI in read-only and ask mode could change a server with `find -- …`.** WRM took what follows `--` for file names, but `find` still reads actions there. `find -- . -exec <program> \;` and `find -- . -fprint <file>` therefore counted as reading and ran without a question; deletes were refused by another check. Affected are v14.54.0 to v14.63.1 when AI or MCP is on. Such a command is no longer taken for a read: read-only mode refuses it, ask mode asks.
 - **AI deletes that `find` feeds** (`find … | xargs rm`, `rm $(find …)`, loops over what `find` prints, also inside `sh -c` and `ssh`) are refused in system folders, in `/var/log` and in a whole home folder, as `find … -delete` is. In the folders of applications and users (`/srv`, `/opt`, `/home`, `/var/www`) and in a folder that WRM cannot tell they ask, also with `*`. In `/tmp` they run.
 - **AI and unusual commands:** checking a command of a few thousand characters full of wildcards, brackets or `-exec` could keep WRM busy for minutes. It takes about a second now. WRM asks when there is too much to check, and refuses more than 24 actions of `find` in one line.

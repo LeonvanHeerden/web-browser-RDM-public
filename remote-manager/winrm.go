@@ -16,9 +16,11 @@ import (
 	"encoding/xml"
 	"errors"
 	"fmt"
+	"html"
 	"io"
 	"net"
 	"net/http"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -657,61 +659,75 @@ exit 0`
 }
 
 // psClixmlText turns the error stream of powershell.exe into plain text. Errors, warnings and
-// verbose messages come as CLIXML; what a program writes to stderr stands before, between or
-// after them as it is.
+// verbose messages come as CLIXML. What a program writes to stderr stands around them as it is,
+// or in the middle, because PowerShell sends its XML in blocks; so this is no XML parser.
 func psClixmlText(s string) string {
-	const mark = "#< CLIXML"
-	if !strings.Contains(s, mark) {
+	if !strings.Contains(s, "#< CLIXML") {
 		return s
 	}
 	var out []string
-	add := func(text string) {
-		if text = strings.Trim(text, "\r\n "); text != "" {
+	last, depth, label, message := 0, 0, "", false
+	upTo := func(end int) { // what stands between the last tag and this one
+		text := s[last:end]
+		if message {
+			text = label + psUnescape(text)
+		} else {
+			text = strings.TrimLeft(text, "\r\n")
+		}
+		if text = strings.TrimRight(text, "\r\n "); text != "" && depth == 0 {
 			out = append(out, text)
 		}
 	}
-	for rest := strings.ReplaceAll(s, mark, ""); rest != ""; {
-		start := strings.Index(rest, "<Objs ")
-		if start < 0 {
-			add(rest)
-			break
-		}
-		add(rest[:start])
-		part := rest[start:]
-		rest = ""
-		if end := strings.Index(part, "</Objs>"); end >= 0 {
-			end += len("</Objs>")
-			part, rest = part[:end], part[end:]
-		}
-		dec := xml.NewDecoder(strings.NewReader(part))
-		label, wanted := "", false
-		for {
-			tok, err := dec.Token()
-			if err != nil {
-				break
+	for _, m := range rePSClixml.FindAllStringSubmatchIndex(s, -1) {
+		tag := s[m[0]:m[1]]
+		switch {
+		case strings.HasPrefix(tag, "<Obj "): // a progress record, with other objects inside
+			upTo(m[0])
+			depth++
+		case tag == "</Obj>":
+			depth = max(0, depth-1)
+		case depth > 0:
+		case tag == "</S>":
+			if !message {
+				continue
 			}
-			switch e := tok.(type) {
-			case xml.StartElement:
-				wanted = false
-				for _, a := range e.Attr {
-					if e.Name.Local == "S" && a.Name.Local == "S" {
-						label, wanted = psStreams[strings.ToLower(a.Value)]
-					}
-				}
-			case xml.CharData:
-				if wanted {
-					add(label + strings.NewReplacer("_x000D_", "", "_x000A_", "\n", "_x001B_", "").Replace(string(e)))
-				}
-			case xml.EndElement:
-				wanted = false
+			upTo(m[0])
+			message = false
+		default: // the mark, <Objs …>, </Objs> or the start of a message
+			upTo(m[0])
+			message = m[2] >= 0
+			if message {
+				label = psStreams[strings.ToLower(s[m[2]:m[3]])]
 			}
 		}
+		last = m[1]
 	}
+	depth = 0
+	upTo(len(s))
 	return strings.Join(out, "\n")
 }
 
-// psStreams are the streams of PowerShell that people read, with the label PowerShell gives them.
-var psStreams = map[string]string{"error": "", "warning": "WARNING: ", "verbose": "VERBOSE: ", "debug": "DEBUG: "}
+var (
+	rePSClixml = regexp.MustCompile(`#< CLIXML|<Objs [^<>]*>|</Objs>|<Obj [^<>]*>|</Obj>|<S S="(\w+)">|</S>`)
+	rePSEscape = regexp.MustCompile(`(?:_x[0-9A-Fa-f]{4}_)+`)
+)
+
+// psStreams are the streams of PowerShell, with the label PowerShell gives them on the screen.
+var psStreams = map[string]string{"warning": "WARNING: ", "verbose": "VERBOSE: ", "debug": "DEBUG: "}
+
+// psUnescape turns a string of CLIXML back: XML entities, and _xHHHH_ for UTF-16 units.
+func psUnescape(s string) string {
+	return rePSEscape.ReplaceAllStringFunc(html.UnescapeString(s), func(run string) string {
+		var units []uint16
+		for ; run != ""; run = run[7:] {
+			n, _ := strconv.ParseUint(run[2:6], 16, 16)
+			if n != '\r' && n != 0x1b {
+				units = append(units, uint16(n))
+			}
+		}
+		return string(utf16.Decode(units))
+	})
+}
 
 // winrmRunPS runs one PowerShell script on the target: stdout and stderr together, the
 // exit code, cancellation by the context and a time limit.

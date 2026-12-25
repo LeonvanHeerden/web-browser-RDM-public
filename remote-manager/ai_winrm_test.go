@@ -279,10 +279,13 @@ func TestPSClixml(t *testing.T) {
 	}
 	for in, want := range map[string]string{
 		"plain text\r\n": "plain text\r\n",
-		"#< CLIXML\r\nfrom stderr\r\n" + objs(`<Obj S="progress" RefId="0"><S>Preparing</S></Obj>`):                                 "from stderr",
-		"before\r\n#< CLIXML\r\n" + objs(`<S S="warning">low &lt;disk&gt;</S><S S="verbose">v</S>`) + "after":                       "before\nWARNING: low <disk>\nVERBOSE: v\nafter",
-		"#< CLIXML\r\n" + objs(`<S S="Error">one_x000D__x000A_</S>`) + "\r\n#< CLIXML\r\n" + objs(`<S S="Error">two</S>`) + "x < y": "one\ntwo\nx < y",
-		"#< CLIXML\r\n" + `<Objs Version="1.1.0.1"><S S="Error">cut o`:                                                              "cut o",
+		"#< CLIXML\r\nfrom stderr\r\n" + objs(`<Obj S="progress" RefId="0"><S>Preparing</S></Obj>`):                                                           "from stderr",
+		"before\r\n#< CLIXML\r\n" + objs(`<S S="warning">low &lt;disk&gt;</S><S S="verbose">v</S>`) + "after":                                                 "before\nWARNING: low <disk>\nVERBOSE: v\nafter",
+		"#< CLIXML\r\n" + objs(`<S S="Error">one_x000D__x000A_</S>`) + "\r\n#< CLIXML\r\n" + objs(`<S S="Error">two</S>`) + "x < y":                           "one\ntwo\nx < y",
+		"#< CLIXML\r\n" + objs(`<S S="warning">no setup_x005F_x64.dll,_x0009_100 &lt; 200 &amp; _xD83D__xDE00_ _x005F_x000D_</S>`):                            "WARNING: no setup_x64.dll,\t100 < 200 & 😀 _x000D_",
+		"#< CLIXML\r\n" + objs(`<S S="verbose">one</S>tool: a < b & c failed`+"\r\n"+`<S S="verbose">tw`+"tool: x & y\r\n"+`o</S><S S="Error">  + three</S>`): "VERBOSE: one\ntool: a < b & c failed\nVERBOSE: twtool: x & y\r\no\n  + three",
+		"#< CLIXML\r\n" + objs(`<Obj S="progress" RefId="0"><MS><Obj N="a" RefId="1"><S>x</S></Obj><S>y</S></MS></Obj><S S="Error">kept</S>`):                 "kept",
+		"#< CLIXML\r\n" + `<Objs Version="1.1.0.1"><S S="Error">cut o`:                                                                                        "cut o",
 	} {
 		if got := psClixmlText(in); got != want {
 			t.Errorf("%q: %q instead of %q", in, got, want)

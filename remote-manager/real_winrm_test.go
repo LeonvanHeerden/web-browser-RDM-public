@@ -110,6 +110,9 @@ func TestRealWinRMScripts(t *testing.T) {
 		{"Write-Host 'host'; Write-Warning 'warning č'; Write-Verbose 'v' -Verbose", 0, "WARNING: warning č"},
 		{"Write-Host 'host'; Write-Warning 'warning'; Write-Verbose 'v' -Verbose", 0, "VERBOSE: v"},
 		{"Write-Host 'host'; Write-Warning 'warning'", 0, "host"},
+		{"Write-Warning \"no setup_x64.dll`ttab 😀\"", 0, "WARNING: no setup_x64.dll\ttab 😀"},
+		{"1..80 | % { Write-Verbose \"v $_\" -Verbose }; [Console]::Error.WriteLine('tool: a < b & c failed'); 1..80 | % { Write-Warning \"w $_\" }", 0, "tool: a < b & c failed"},
+		{"1..80 | % { Write-Verbose \"v $_\" -Verbose }; [Console]::Error.WriteLine('tool: a < b & c failed'); 1..80 | % { Write-Warning \"w $_\" }", 0, "WARNING: w 80"},
 		{"Write-Progress 'x'; 'no progress'", 0, "no progress"},
 		{"$x = @'\nhere ' \" $(1+1) `\n'@\n$x", 0, "here ' \" $(1+1) `"},
 		{"Start-Sleep 25; 'awake'", 0, "awake"}, // longer than one Receive waits
@@ -188,7 +191,10 @@ func TestRealWinRMTools(t *testing.T) {
 	write("ansi.log", []byte("ansi caf\xe9 needle\r\n"))
 	write(`sub dir\it's $HOME `+"`x`"+`.log`, []byte("quoted needle\r\n"))
 	write(`sub dir\secret.pem`, []byte("needle in a key\r\n"))
+	write("cut.log", []byte("needle čćšđž before a broken byte \xe9 and a cut letter \xc4"))
+	write(`sub dir\deep\deeper.log`, []byte("deep needle\r\n"))
 	write("empty.log", nil)
+	os.Symlink(filepath.Join(root, `sub dir\secret.pem`), filepath.Join(root, "current.log"))
 	if err := os.Symlink(filepath.Join(root, "sub dir"), filepath.Join(root, "link")); err != nil {
 		t.Logf("no symbolic link: %v", err)
 	}
@@ -234,12 +240,15 @@ func TestRealWinRMTools(t *testing.T) {
 	run("win_files", aiToolInput{Path: root + `\wide.log`}, 0, "utf16 čćšđž needle")
 	run("win_files", aiToolInput{Path: root + `\ansi.log`}, 0, "ansi café needle")
 	run("win_files", aiToolInput{Path: root + `\empty.log`}, 0, "(0 bytes")
-	found := run("win_files", aiToolInput{Path: root, Grep: "needle"}, 0, "two čćšđž Needle", "bom čćšđž needle", "utf16 čćšđž needle", "ansi café needle", "quoted needle")
+	found := run("win_files", aiToolInput{Path: root, Grep: "needle"}, 0, "two čćšđž Needle", "bom čćšđž needle", "utf16 čćšđž needle", "ansi café needle", "quoted needle", "needle čćšđž before", "deep needle")
 	if strings.Contains(found, "in a key") || strings.Contains(found, `\link\`) {
 		t.Errorf("the search read a key or followed a link:\n%s", found)
 	}
 	run("win_files", aiToolInput{Path: root, Grep: "needle", Filter: "*.pem,*.log"}, 0, "quoted needle")
 	run("win_files", aiToolInput{Path: root + `\link\secret.pem`}, 1, "link or junction")
+	run("win_files", aiToolInput{Path: root + `\link\deep\deeper.log`}, 1, "link or junction")
+	run("win_files", aiToolInput{Path: root + `\link\deep`, Grep: "needle"}, 1, "link or junction")
+	run("win_files", aiToolInput{Path: root + `\cut.log`, Grep: "čćš"}, 0, "needle čćšđž before")
 	run("win_files", aiToolInput{Path: root + `\nothing`}, 1, "No such file or folder")
 	run("win_files", aiToolInput{Path: `C:\Windows\System32\drivers\etc\hosts`}, 0, "File: ")
 	sec := run("win_security_check", aiToolInput{}, 0, "== System ==", "== SMB server ==", "Network Level Authentication required", "== Antivirus ==", "wrm-admin", "LmCompatibilityLevel")

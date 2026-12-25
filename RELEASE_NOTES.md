@@ -13,6 +13,7 @@
 ### Security
 
 - **An assistant in read-only or ask mode could change a server** with `find -- … -exec …`, without a question. Affected are v14.54.0 to v14.63.1 when AI or MCP is on. Please update.
+- On Windows servers, assistants no longer read a file through a link further up in its path, which hid the name of the real file from the checks.
 - Assistants ask before they delete what `find` finds in folders of applications and users, and are refused in system folders.
 - Assistants ask before lookups that could carry data out: a foreign DNS server, or an unusually long name.
 - With *allow everything*, assistants also ask when `find`, `grep -r` or `sh -c` would read private keys, `.env` and other sensitive files.

@@ -565,8 +565,8 @@ func (r *nbRef) ip() string {
 	return a
 }
 
-// reNetboxURL is the address of a web server: no user name, no spaces or control characters.
-var reNetboxURL = regexp.MustCompile(`(?i)^https?://(\[[0-9a-f:.]+(%25[\w.-]+)?\]|[\p{L}\p{N}._-]+)(:\d{1,5})?([/?#][^\s\\]*)?$`)
+// reNetboxURL is the address of a web server: no user name, no control characters.
+var reNetboxURL = regexp.MustCompile(`(?i)^https?://(\[[0-9a-f:.]+(%25[\w.-]+)?\]|[\p{L}\p{M}\p{N}._~-]+)(:\d{0,5})?([/?#][^\pC\\]*)?$`)
 
 // netboxBase validates the NetBox address and returns it without a trailing slash.
 func netboxBase(raw string) (*url.URL, error) {
@@ -576,6 +576,9 @@ func netboxBase(raw string) (*url.URL, error) {
 	}
 	badAddress := fmt.Errorf("enter the NetBox address, e.g. https://netbox.example.com")
 	if !reNetboxURL.MatchString(raw) {
+		if err := guardEgressURL(raw); err != nil { // it may know better what is wrong
+			return nil, err
+		}
 		return nil, badAddress
 	}
 	u, err := url.Parse(strings.TrimRight(raw, "/"))

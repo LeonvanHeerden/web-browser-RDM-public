@@ -215,6 +215,7 @@ func TestV14632StatusLeavesVNCAlone(t *testing.T) {
 	u := newTestUser(t, newTestServer(t), "v14632-status", false)
 	id := u.addConnection("demo-vnc", ln.Addr().String())
 	db.Exec(`UPDATE connections SET protocol='VNC' WHERE id=?`, id)
+	db.Exec(`DELETE FROM connections WHERE host=? AND id<>?`, ln.Addr().String(), id) // of an earlier test that had this port
 	statusMon.round()
 	if n := seen.Load(); n != 0 {
 		t.Fatalf("%d connections to the VNC server", n)
