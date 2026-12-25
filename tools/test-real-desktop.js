@@ -69,17 +69,19 @@ for (const [protocol, text, options] of [['RDP', 'čćšđž @€', {security: '
       id = c.id;
       const state = await openDesk(page, id);
       assert.ok(state.connected, state.text);
-      await page.waitForTimeout(6000); // the session starts its terminal
-      await shot('open');
-      const box = await page.evaluate(() => { const r = deskWin.desk.client.getDisplay().getElement().getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]; });
-      await page.evaluate(s => { document.activeElement.blur(); return navigator.clipboard.writeText(s); }, text);
-      await page.mouse.click(box[0], box[1], {delay: 80}); // the focus sends the clipboard
-      await page.waitForTimeout(1500);
-      await typeText(page, 'xclip -o -sel c | sed s/^/ok:/ | xclip -sel c\n');
       let got = '';
-      for (let i = 0; i < 40 && got !== 'ok:' + text; i++) {
-        await page.waitForTimeout(250);
-        got = await page.evaluate(() => navigator.clipboard.readText());
+      for (let attempt = 0; attempt < 5 && got !== 'ok:' + text; attempt++) {
+        await page.waitForTimeout(6000); // the session starts its terminal; the first one of a server takes longer
+        await shot('open');
+        const box = await page.evaluate(() => { const r = deskWin.desk.client.getDisplay().getElement().getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]; });
+        await page.evaluate(s => { document.activeElement.blur(); return navigator.clipboard.writeText(s); }, text);
+        await page.mouse.click(box[0], box[1], {delay: 80}); // the focus sends the clipboard
+        await page.waitForTimeout(1500);
+        await typeText(page, '\nxclip -o -sel c | sed s/^/ok:/ | xclip -sel c\n');
+        for (let i = 0; i < 40 && got !== 'ok:' + text; i++) {
+          await page.waitForTimeout(250);
+          got = await page.evaluate(() => navigator.clipboard.readText());
+        }
       }
       await shot('typed');
       assert.equal(got, 'ok:' + text);
