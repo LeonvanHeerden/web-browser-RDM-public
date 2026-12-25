@@ -102,12 +102,8 @@ func TestV14632SensitiveFilesBehindOtherCommands(t *testing.T) {
 	}
 	for want, commands := range map[string][]string{aiApprove: ask, aiAllow: run} {
 		for _, c := range commands {
-			begun := time.Now()
 			if d := aiEvaluate(aiModeAuto, auto, aiAction{Tool: "run_command", Kind: "command", Command: c}, "/home/demo", time.Now()); d.Action != want {
 				t.Errorf("%s: %s (%s), want %s", truncateStr(c, 120), d.Action, d.Reason, want)
-			}
-			if d := time.Since(begun); d > 5*time.Second {
-				t.Errorf("%s: %s", truncateStr(c, 120), d)
 			}
 		}
 	}

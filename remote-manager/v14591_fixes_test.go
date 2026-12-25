@@ -478,9 +478,9 @@ func FuzzAIGuard(f *testing.F) {
 	})
 }
 
-// A long chain of wrappers must not keep a CPU busy.
-// TestV14591GuardIsFast: a line four times as long takes about four times as long. A fixed limit
-// in seconds would depend on the machine and the race detector.
+// A long chain of wrappers must not keep a CPU busy: a line eight times as long takes about eight
+// times as long, where a guard that compares everything with everything takes 64 times as long.
+// Behind cd it is up to 23 times: the short line ends before all directories are possible.
 func TestV14591GuardIsFast(t *testing.T) {
 	auto := &aiAutoLimits{Allow: []string{"*"}, Deny: []string{"rm *"}, PathDeny: []string{"/srv/**"}, MaxActions: 1, Until: time.Now().Add(time.Hour)}
 	took := func(line string) time.Duration {
@@ -497,15 +497,19 @@ func TestV14591GuardIsFast(t *testing.T) {
 		{"", "(cd a && rm -rf b);", "", 1600}, {"foo ", "rm -rf /srv/a ", "", 4000}, {"", "docker exec c nice ", "ls", 20}, {"", "ssh a nice ", "ls", 20}, {"", `x "cd a" `, "", 6000},
 		{"", "cd d0;cd d1;cd d2;rm -rf a b c;", "", 1200}, {"", "cat <<E\ncd a\nE\n", "", 1600}, {"", "cd a\ntee x y z\n", "", 1600}, {"", `-C "cd a" `, "", 2400},
 	} {
-		short, long := c.start+strings.Repeat(c.unit, c.n/4)+c.end, c.start+strings.Repeat(c.unit, c.n)+c.end
-		var a, b time.Duration
-		for try := 0; try < 4; try++ { // another process may have taken the processor
-			if a, b = took(short), took(long); b < 200*time.Millisecond || b < 9*a {
-				break
-			}
+		short, long := c.start+strings.Repeat(c.unit, c.n/8)+c.end, c.start+strings.Repeat(c.unit, c.n)+c.end
+		a, b := took(short), took(long)
+		most := time.Duration(20)
+		if strings.Contains(c.unit, "cd ") {
+			most = 40
 		}
-		if b >= 200*time.Millisecond && b >= 9*a {
-			t.Errorf("%.40q…: %v, and four times as long: %v", long, a, b)
+		slow := func() bool { return b >= 200*time.Millisecond && b >= most*a }
+		for try := 0; try < 3 && slow(); try++ { // another process may have taken the processor
+			a, b = min(a, took(short)), min(b, took(long))
+		}
+		t.Logf("%.30q…: %.1f times as long, %v", long, float64(b)/float64(a), b.Round(time.Millisecond))
+		if slow() {
+			t.Errorf("%.40q…: %v, and eight times as long: %v", long, a, b)
 		}
 	}
 	if b := aiDestructive(strings.Repeat("nice ", 40) + "rm -rf /"); b == nil || b.Rule != "rm_root" {

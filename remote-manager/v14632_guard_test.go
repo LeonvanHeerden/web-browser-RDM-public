@@ -1,6 +1,8 @@
 package main
 
 import (
+	"path"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
@@ -176,7 +178,26 @@ systemctl restart nginx && ls /srv | grep -E '\.php$'
 `)
 }
 
-// One command line must not keep the server busy for minutes.
+var yardstickRE = regexp.MustCompile(`(^|/)(id_[a-z0-9]+|[^/]*[._-](key|pem))$`)
+
+// yardstick takes the time of a fixed piece of work of the same kind as the guard's, without any
+// code of the guard: a slow or busy computer, or the race detector, slows down both alike.
+func yardstick() time.Duration {
+	begun := time.Now()
+	for i := range 20000 {
+		p := "/srv/data/" + strconv.Itoa(i) + "/settings.yml"
+		for range 10 {
+			path.Match("/srv/data/*/settings.y?l", p)
+		}
+		if i%3 == 0 {
+			yardstickRE.MatchString(p)
+		}
+	}
+	return time.Since(begun)
+}
+
+// One command line must not keep the server busy for minutes. The limit is not in seconds: these
+// lines take under a second, and with the race detector on a busy computer 14.
 func TestV14632GuardTime(t *testing.T) {
 	auto := &aiAutoLimits{Allow: []string{"*"}, MaxActions: 100, Until: time.Now().Add(time.Hour)}
 	cds := "cd aa || cd bb || cd cc || cd dd || cd ee || "
@@ -203,7 +224,7 @@ func TestV14632GuardTime(t *testing.T) {
 		"finds without cd":        many(20),
 		"grep with many patterns": "grep -r x " + each(200, "/srv/a# ") + each(4500, "--include=a# "),
 		"grep in many folders":    cds + "grep -r x " + each(900, "a# ") + each(250, "--include=a# "),
-		"many names":              cds + "cat " + each(12000, "abc# "),
+		"many names":              cds + "cat " + each(10000, "abc# "),
 		"open brackets":           "cat " + strings.Repeat("[a", 3990),
 		"open brackets in find":   cds + "find " + strings.Repeat("[a", 3900) + " -exec cat {} +",
 		"brackets with slashes":   "cat " + strings.Repeat("[a/", 2600) + "]",
@@ -213,18 +234,29 @@ func TestV14632GuardTime(t *testing.T) {
 		"many rights":             cds + "find . " + strings.Repeat(`-exec chmod 1 {} \; `, 380),
 		"many feeds":              each(380, "find a# | xargs rm; "),
 		"many substitutions":      `echo "` + strings.Repeat("$(date)", 12000) + `"`,
+		"find in a substitution":  "cat $(find " + strings.Repeat("/srv/a ", 400) + strings.Repeat("-name x ", 400) + ")",
 		"nested":                  "echo " + strings.Repeat(`$(echo `, 5000) + strings.Repeat(")", 5000),
 		"nested quotes":           `echo "` + strings.Repeat(`$(echo "`, 4000) + strings.Repeat(`")`, 4000) + `"`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			begun := time.Now()
-			d := aiEvaluate(aiModeAuto, auto, aiAction{Tool: "run_command", Kind: "command", Command: c}, "/home/demo", time.Now())
-			took := time.Since(begun)
-			t.Logf("%s: %s (%s)", took.Round(time.Millisecond), d.Action, d.Reason)
-			if limit := 10 * time.Second; took > limit {
-				t.Errorf("%d characters took %s", len(c), took)
+			if len(c) > aiMaxCommandLength {
+				t.Fatalf("%d characters: refused before the guard looks at it", len(c))
 			}
+			const limit = 30 // a line that uses all lookups takes 8 to 16
+			times := 0.0
+			for range 3 { // a slow guard is slow each time, a busy moment passes
+				before := yardstick()
+				begun := time.Now()
+				d := aiEvaluate(aiModeAuto, auto, aiAction{Tool: "run_command", Kind: "command", Command: c}, "/home/demo", time.Now())
+				took := time.Since(begun)
+				times = 2 * float64(took) / float64(before+yardstick())
+				t.Logf("%s, %.1f times the yardstick: %s (%.200s)", took.Round(time.Millisecond), times, d.Action, d.Reason)
+				if times <= limit {
+					return
+				}
+			}
+			t.Errorf("%d characters took %.0f times as long as the yardstick, at most %d are allowed", len(c), times, limit)
 		})
 	}
 }
