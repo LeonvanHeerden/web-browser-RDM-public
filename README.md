@@ -13,7 +13,11 @@
 
 Manage **SSH terminals, SFTP / FTP / FTPS files and RDP / VNC desktops**, Git service comparison and deployment, jump hosts, proxies, tunnels, BMC and serial consoles, keys and credentials, inventory imports, server-to-server transfers, notifications and collaboration with voice. AI tools can inspect logs and services, diagnose problems, run permitted commands and propose file changes with read-only, approval or limited automatic modes. WRM also provides sharing roles, 2FA, audit logs and session recordings. Run WRM as one self-hosted binary, a Docker container or a Linux AppImage.
 
-**Current version: v14.63.1** · [Download](https://github.com/vedranius/web-browser-RDM-public/releases/latest) · [Release notes](RELEASE_NOTES.md) · [Changelog](CHANGELOG.md) · [Wiki](https://github.com/vedranius/web-browser-RDM-public/wiki) · [Security](SECURITY.md) · [Architecture](ARCHITECTURE.md) · [For organisations](docs/WRM-FOR-ORGANISATIONS.md)
+**Current version: v14.63.2** · [Download](https://github.com/vedranius/web-browser-RDM-public/releases/latest) · [Release notes](RELEASE_NOTES.md) · [Changelog](CHANGELOG.md) · [Wiki](https://github.com/vedranius/web-browser-RDM-public/wiki) · [Security](SECURITY.md) · [Architecture](ARCHITECTURE.md) · [For organisations](docs/WRM-FOR-ORGANISATIONS.md)
+
+## What's new in v14.63.2
+
+**Tried on real servers.** WRM was run against OpenLDAP, Active Directory, S3, Vault, syslog, RDP, VNC and others, and this is now repeated every week. What that showed is fixed: saving at the same moment no longer ends with "database is locked", a directory that is down is not a wrong password, `@` and `€` arrive in remote desktops, and large Git updates work. Dialogs keep what you typed, imports are complete or not stored at all, self-signed certificates renew themselves, and assistants ask before a lookup that could carry data out. It also closes a gap in the AI guard: `find -- …` could change a server in read-only mode. With LDAP, read [Upgrading](docs/UPGRADING.md) first.
 
 ## What's new in v14.63.1
 
@@ -30,10 +34,6 @@ Manage **SSH terminals, SFTP / FTP / FTPS files and RDP / VNC desktops**, Git se
 ## What's new in v14.61.0
 
 **Shared connections in the full dialog.** People whom you let edit a share now get the same connection dialog and tunnel editor as you: folder, colour and icon, tags, jump host, login, notes and tunnel templates. Your saved passwords and keys stay hidden; members enter a login of their own and choose jump hosts only from the same share. When a change leads a connection elsewhere, WRM removes the saved login and says so.
-
-## What's new in v14.60.1
-
-**Fixes from a new review of the whole code.** Git updates read installations that are symbolic links and never replace a linked file. A rotated password is stored in the vault before the first server gets it, so a crash or a broken connection cannot lose it. In automatic mode with `*`, the AI's destructive-command guard also looks behind `if`, `then` and `do`, into quoted scripts, and follows `cd`: `cd /etc && rm -rf nginx` is refused, and deletes that depend on the current directory ask. The command palette lists its entries again, and every release is now tested in a real browser against a running WRM. Read [Upgrading](docs/UPGRADING.md) for what asks or is refused now.
 
 ## 📜 License: free for personal use and as a work tool in companies
 
@@ -215,21 +215,21 @@ A short, fair comparison with tools sysadmins often use for the same job. It is 
 
    **Linux / macOS / FreeBSD / OpenBSD**
    ```bash
-   chmod +x wrm-pro-v14.25.0-linux-amd64
-   ./wrm-pro-v14.25.0-linux-amd64
+   chmod +x wrm-pro-v14.63.2-linux-amd64
+   ./wrm-pro-v14.63.2-linux-amd64
    ```
    On macOS, if Gatekeeper blocks the file: `xattr -d com.apple.quarantine wrm-pro-*-darwin-*`.
 
    **Windows** (PowerShell), or just double-click the `.exe`:
    ```powershell
-   .\wrm-pro-v14.25.0-windows-amd64.exe
+   .\wrm-pro-v14.63.2-windows-amd64.exe
    ```
 
    **Linux AppImage (x86_64 / ARM64)**
    ```bash
-   chmod +x wrm-pro-v14.25.0-linux-amd64.AppImage
-   ./wrm-pro-v14.25.0-linux-amd64.AppImage
-   # On ARM64 use wrm-pro-v14.25.0-linux-arm64.AppImage instead.
+   chmod +x wrm-pro-v14.63.2-linux-amd64.AppImage
+   ./wrm-pro-v14.63.2-linux-amd64.AppImage
+   # On ARM64 use wrm-pro-v14.63.2-linux-arm64.AppImage instead.
    ```
    Open **http://localhost:8080**. The AppImage runs in a terminal and binds to localhost by default; use `PORT` or `LISTEN_ADDR` to change that. Stop it with Ctrl+C. If FUSE is unavailable, run with `--appimage-extract-and-run`.
 
@@ -238,8 +238,8 @@ A short, fair comparison with tools sysadmins often use for the same job. It is 
    **Android (Termux)**
    ```bash
    pkg install wget
-   wget https://github.com/vedranius/web-browser-RDM-public/releases/download/v14.25.0/wrm-pro-v14.25.0-android-arm64
-   chmod +x wrm-pro-v14.25.0-android-arm64 && ./wrm-pro-v14.25.0-android-arm64
+   wget https://github.com/vedranius/web-browser-RDM-public/releases/download/v14.63.2/wrm-pro-v14.63.2-android-arm64
+   chmod +x wrm-pro-v14.63.2-android-arm64 && ./wrm-pro-v14.63.2-android-arm64
    ```
 
    **Docker**
@@ -464,7 +464,7 @@ WRM can be the SSH certificate authority itself: **Admin panel → SSH CA** crea
 
 Open **Keys & credentials → Bitwarden**, choose the cloud/EU/self-hosted HTTPS server, and sign in with email, master password and supported two-step code. Personal API credentials plus a master password are also supported when email login requires a bot challenge or another MFA flow. Unlock the vault, sync if needed, then choose **Bitwarden SSH key** in an SSH/SFTP connection and select a native SSH key item. Secure-note attachments and arbitrary text fields are not SSH key items.
 
-Native builds prepare the official [Bitwarden CLI](https://bitwarden.com/help/cli/) on demand: an administrator opens the Bitwarden tab and clicks **Prepare runtime** in the consent card (nothing is downloaded before that click). WRM downloads the pinned official Node.js archive (SHA-256 verified), extracts only node and npm, installs the pinned `@bitwarden/cli` with lifecycle scripts disabled and keeps it privately in `<DB>.bitwarden/runtime`; progress shows the current step, start/elapsed time, download MB and an always-visible log. Docker includes CLI 2026.9.1. `WRM_BITWARDEN_CLI` and a `bw` on PATH still take precedence, and `WRM_BITWARDEN_NPM_REGISTRY` selects an npm mirror. Each WRM account has its own CLI profile. The connection stores its item ID; private keys are fetched server-side for authentication and are not returned to the browser or copied into the connection database. Master passwords and unlock session keys are not persisted. CLI `data.json` is sealed with the WRM encryption key between commands and recovered at startup after interrupted calls.
+Native builds prepare the official [Bitwarden CLI](https://bitwarden.com/help/cli/) on demand: an administrator opens the Bitwarden tab and clicks **Prepare runtime** in the consent card (nothing is downloaded before that click). WRM downloads the pinned official Node.js archive (SHA-256 verified), extracts only node and npm, installs the pinned `@bitwarden/cli` with lifecycle scripts disabled and keeps it privately in `<DB>.bitwarden/runtime`; progress shows the current step, start/elapsed time, download MB and an always-visible log. Docker includes CLI 2026.9.1. Both install its packages from `bitwarden_cli/package-lock.json`, with fixed versions and checksums. After an upgrade of WRM the runtime that is there goes on working, and an administrator sees **Prepare again** when this version brings newer packages. `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY` count for the CLI. `WRM_BITWARDEN_CLI` and a `bw` on PATH still take precedence, and `WRM_BITWARDEN_NPM_REGISTRY` selects an npm mirror. Each WRM account has its own CLI profile. The connection stores its item ID; private keys are fetched server-side for authentication and are not returned to the browser or copied into the connection database. Master passwords and unlock session keys are not persisted. CLI `data.json` is sealed with the WRM encryption key between commands and recovered at startup after interrupted calls.
 
 The default unlock inactivity is 15 minutes; a WRM restart, WRM logout, Lock or Sign out also ends unlock access. Lock prevents new key retrieval; existing SSH sessions continue. Refreshing keys and manual vault synchronization extend interactive inactivity; background SSH operations do not. Cloud login requires reachability from the WRM host. Errors distinguish missing CLI/locked vault from login failures without exposing CLI output.
 
@@ -757,7 +757,7 @@ Windows servers (RDP), Linux desktops and KVM/IPMI consoles (VNC) and old networ
 **Connections:** choose protocol **RDP**, **VNC** or **Telnet**, host (default ports 3389, 5900, 23), user, password and optionally a jump host. **🖥 Remote desktop options**:
 
 - **RDP:** domain, security (automatic, NLA, TLS, RDP, Hyper-V console), keyboard layout of the server, what happens when the window is resized (adapt the desktop size, reconnect, or keep and scale), colors, start program, accept any certificate, console (admin) session, sound, clipboard, wallpaper, **RD Gateway** (host, port, user, domain).
-- **VNC:** colors, local or remote mouse pointer, view only, clipboard.
+- **VNC:** colors, local or remote mouse pointer, view only, clipboard and its character set.
 - **Telnet:** font size, colors, login and password prompt patterns (for automatic login).
 
 **Certificate of an RDP server:** WRM checks it before guacd connects, like an SSH host key. A certificate that is valid for the name passes; another one, which is what Windows makes for itself, is remembered at the first connection, and guacd may then accept only this one. When it changes, the window shows both fingerprints: an administrator can accept the new one, for example after Windows renewed it. The policy `host_key_policy` applies (*strict*: also the first one needs approval).
@@ -1414,14 +1414,14 @@ The wizard also offers an `AGENTS.md` / `CLAUDE.md` / `GEMINI.md` text that expl
 - **After a refusal** (denied in WRM or in the app, or no answer within `ai_approval_timeout_seconds`) the tool result tells the AI where it was refused, **which rule made WRM ask** (the time or action limit, a command outside the allow list, ask mode, a power command) and what you can change in WRM, and to ask you whether to continue, change the command or stop, instead of retrying a variant on its own.
 - **Full access (v12.6.2, modes v12.6.3):** the administrator's `ai_full_access` switch applies, depending on `ai_full_access_mode`, to every AI session (`all`, the default: the WRM AI panel and every AI connection), only to AI connections with the scope `full_access` (`connection`; the scope is offered only in this mode), or to users who turn on **Full access for my AI sessions** in *Settings → AI connections* (`user`). Then nothing is refused outright: commands on the destructive list or `ai_blocked_commands`, the connection's deny lists, power commands, protected paths and secret files (also with `ai_sensitive_reads` = `deny`) become approvals marked *FULL ACCESS*, asked every time and never automatic, even with "Allow everything". A read-only connection stays read-only and the other scopes still apply. With `ai_full_access_blocked` = `deny` (v12.6.4) the administrator's `ai_blocked_commands` stay refused even under full access. Turning the policy off restores the refusals at the next call. Approvals created by full access over a destructive rule require WRM itself, never an MCP elicitation answer, and step-up when `require_step_up` is on.
 - **Approve later:** an approval nobody answers within `ai_approval_timeout_seconds`, that the app declines on its own, or that the app stops waiting for does not disappear: it stays in WRM for an hour (card, live panel, 🤖 counter). Since v13.8.0 approving it there **runs the call at once** (`ai_mcp_later_approval` = `run`, the default): the output appears in the live view, and when the AI repeats the same call it gets that output (marked as run after your approval) instead of running it again. With `repeat` the approval only lets the identical call run once without asking when the AI repeats it. This also works after the AI app closed its session (v12.6.5): the approval covers the same call once in your next session on that connection. A denial in WRM stays a denial, and so does *Deny* in the app's question (v13.8.0); only closing the question without an answer keeps the request for later. Kept requests and later approvals survive only a normal app close/disconnect or idle end; revocation, grant editing, the kill switch, lockdown, administrator kill and policy changes discard them, and a stored approval matches the connection, mode and permission policy it was reviewed under. `runLater` applies the same full-access, addon and scope checks as a normal call before running. When you decide in WRM, the app's open question is closed. Since v14.11.4 the tool result of a request kept for later names its `approval_id` and tells the AI to **wait**: it calls `wait_for_approval` (`session_id`, `approval_id`, `seconds` 5–55, default 45) again while that says *Still waiting*, and continues only after your decision, so an app's short tool timeout no longer lets it go on without the step. Deciding a request that is no longer waiting tells you who decided it and where (in WRM or in the AI app), or that the AI stopped waiting. Refusals that an approval cannot change (destructive patterns, deny lists, read-only sessions, scopes) say so.
-- **Allow everything:** in automatic mode an AI connection can allow every command (`*`) and file (`/**`) with **no time or action limit**: it then stays automatic until the AI connection expires or you revoke it. With `*`, chains, variables, groups and redirections run too. Still refused or asked: the built-in destructive patterns and `ai_blocked_commands`, your deny lists, sensitive files, commands WRM cannot parse, power commands, and servers the connection does not include. The policy `ai_auto_until_grant` (default off) decides whether users may choose no limits; the browser's built-in assistant always keeps its limits.
+- **Allow everything:** in automatic mode an AI connection can allow every command (`*`) and file (`/**`) with **no time or action limit**: it then stays automatic until the AI connection expires or you revoke it. With `*`, chains, variables, groups and redirections run too. Still refused or asked: the built-in destructive patterns and `ai_blocked_commands`, your deny lists, sensitive files (also when `find`, `grep -r`, `sh -c` or `$(…)` reads them), commands WRM cannot parse, power commands, and servers the connection does not include. The policy `ai_auto_until_grant` (default off) decides whether users may choose no limits; the browser's built-in assistant always keeps its limits.
 - **🤖 AI connected** in the top bar shows while an app has an open session (with the number of pending approvals); click it to see the apps and **revoke** one or all with one click. Revoking ends the sessions at once; so do expiry, the kill switch and the policies.
 - Each session is an AI session with transport *mcp*: in the audit log (`mcp.*` for connecting, tokens and OAuth; `ai.*` for every tool call, approval and denial), in the transcripts and in **Sessions & recordings** (✦ AI), like the built-in assistant.
 
 **Set up your app** — *Settings → AI connections* shows the address (`https://<your WRM>/mcp`) and, after you create a token, ready-to-copy snippets:
 
 1. **Claude Desktop — one-click extension (recommended for Claude Desktop).** In the wizard pick *Claude Desktop*, choose the servers and press *Create token*, then **Download Claude Desktop extension**. Open the downloaded `wrm-pro.mcpb` (or *Claude → Settings → Extensions → Advanced settings → Install extension…*) and press **Install**: the WRM address and the token are already filled in. The extension is an [MCP bundle](https://github.com/modelcontextprotocol/mcpb) with a small Node.js bridge (`remote-manager/mcpb/server/index.js`, no dependencies) that Claude Desktop runs with its own built-in Node.js; it passes MCP messages, including approval questions, between Claude and WRM's `/mcp`. It runs on your computer, so it reaches a WRM on your own network and over plain HTTP; for a self-signed HTTPS certificate choose the CA file in the extension's settings. Claude Desktop keeps the token in the operating system's secure storage; delete the downloaded file after installing, since it contains the token. When the token expires or is revoked, the extension keeps running and offers `wrm_connect` with the reason (since v13.13.0): ask Claude to connect to WRM again and approve the sign-in in the browser, or download the extension again with a new token. `POST /api/mcp/claude-desktop` builds the bundle; downloads are audited (`mcp.desktop_extension`).
-2. **Claude app and Claude Code — WRM PRO plugin** (no settings, see the quick start above). The plugin (`packaging/claude-plugin/wrm-pro`, version 1.2.7) carries the bridge as an MCP bundle, the skills `wrm` (`/wrm-pro:wrm`), `wrm-safe-operator` and `linux-incident-triage`, and the command `/wrm-pro:connect`. Without a saved connection the bridge starts anyway and offers one tool, `wrm_connect`; a wrong, expired or revoked token also leaves it running with that tool and the reason. An unreachable WRM (restarting, updating, hanging or off the network) does not: while the saved access is still valid (`expires_at` in `~/.wrm/mcp.json`), the bridge tells the app that WRM does not answer and that no new sign-in is needed, tries the saved token again before the next request (and picks up a token another app on the computer renewed), and `wrm_connect` reconnects with it instead of opening a new approval (`force: true` signs in again anyway). The first request to WRM gives up after 20 seconds (`WRM_MCP_INIT_TIMEOUT_MS`), so a hanging WRM cannot block the app. Since v14.15.1 the bridge also keeps the app's tool list: it saves WRM's tools in `~/.wrm/mcp-tools.json` and offers them while WRM does not answer and the saved access is valid, so an app never loses the WRM tools of a running conversation and does not ask to reconnect; the next tool call connects to WRM. A refused connection at start is tried up to three times (`WRM_MCP_INIT_TRIES`). Since v14.11.4 the bridge shows every approval request as an operating-system notification (Windows notification area balloon, macOS Notification Center, `notify-send` on Linux) with the server and the command, also when no WRM tab is open or in front; a click opens WRM at the saved address. `WRM_MCP_NOTIFY=0` turns it off. `wrm_connect` registers itself with WRM (dynamic client registration with a `http://127.0.0.1:<port>/callback` redirect, which the default `ai_mcp_redirect_uris` allows), opens WRM's consent dialog in the browser, exchanges the code with PKCE and saves the token in `~/.wrm/mcp.json` (`WRM_MCP_CONFIG` to move it; mode 0600). The app is told that the tool list changed, and the WRM tools appear. `wrm_connect` with another address switches to another WRM. It needs AI connections with OAuth (`ai_mcp_oauth`, on by default). Needs Claude Code 2.1.275 or later for the one-line install.
+2. **Claude app and Claude Code — WRM PRO plugin** (no settings, see the quick start above). The plugin (`packaging/claude-plugin/wrm-pro`, version 1.2.8) carries the bridge as an MCP bundle, the skills `wrm` (`/wrm-pro:wrm`), `wrm-safe-operator` and `linux-incident-triage`, and the command `/wrm-pro:connect`. Without a saved connection the bridge starts anyway and offers one tool, `wrm_connect`; a wrong, expired or revoked token also leaves it running with that tool and the reason. An unreachable WRM (restarting, updating, hanging or off the network) does not: while the saved access is still valid (`expires_at` in `~/.wrm/mcp.json`), the bridge tells the app that WRM does not answer and that no new sign-in is needed, tries the saved token again before the next request (and picks up a token another app on the computer renewed), and `wrm_connect` reconnects with it instead of opening a new approval (`force: true` signs in again anyway). The first request to WRM gives up after 20 seconds (`WRM_MCP_INIT_TIMEOUT_MS`), so a hanging WRM cannot block the app. Since v14.15.1 the bridge also keeps the app's tool list: it saves WRM's tools in `~/.wrm/mcp-tools.json` and offers them while WRM does not answer and the saved access is valid, so an app never loses the WRM tools of a running conversation and does not ask to reconnect; the next tool call connects to WRM. A refused connection at start is tried up to three times (`WRM_MCP_INIT_TRIES`). Since v14.11.4 the bridge shows every approval request as an operating-system notification (Windows notification area balloon, macOS Notification Center, `notify-send` on Linux) with the server and the command, also when no WRM tab is open or in front; a click opens WRM at the saved address. `WRM_MCP_NOTIFY=0` turns it off. `wrm_connect` registers itself with WRM (dynamic client registration with a `http://127.0.0.1:<port>/callback` redirect, which the default `ai_mcp_redirect_uris` allows), opens WRM's consent dialog in the browser, exchanges the code with PKCE and saves the token in `~/.wrm/mcp.json` (`WRM_MCP_CONFIG` to move it; mode 0600). The app is told that the tool list changed, and the WRM tools appear. `wrm_connect` with another address switches to another WRM. It needs AI connections with OAuth (`ai_mcp_oauth`, on by default). Needs Claude Code 2.1.275 or later for the one-line install.
 3. **claude.ai — custom connector with OAuth.** *Settings → Connectors → Add custom connector*, enter `https://<your WRM>/mcp`. Claude registers itself (dynamic client registration), opens WRM in the browser, you sign in (with 2FA) and choose the servers, the mode, the scopes and the lifetime; Claude then gets a token for exactly that. claude.ai connects from Anthropic's cloud, so WRM must be reachable from the internet over HTTPS (put it behind a reverse proxy with a real certificate, and keep the other hardening of [SECURITY.md](SECURITY.md)).
 4. **ChatGPT — connector.** *Settings → Apps & Connectors → Advanced settings → Developer mode*, then *Create* (*Add custom connector*): the MCP server URL `https://<your WRM>/mcp`, authentication **OAuth**. ChatGPT opens WRM for your approval, as above. ChatGPT also connects from its cloud: WRM must be reachable over HTTPS.
 5. **Any stdio client — the bridge in the WRM binary** (no inbound access from the internet needed; Claude Desktop users prefer the extension above). Copy the WRM binary for your computer's system (the same release file as the server) to your computer, create a token, and add to `claude_desktop_config.json` (*Claude → Settings → Developer → Edit config*):
@@ -1467,7 +1467,7 @@ Only your own connections can be used as a source; one check per user at a time;
 
 An addon extends WRM from inside itself: a panel (a window), colour themes and, for organisation addons, WebAssembly server code. It is a ZIP with `addon.json`, installed in **Settings → Addons**. Nothing runs at install time, every file is pinned by SHA-256, and a new addon is installed **off**.
 
-- **Who installs:** an administrator installs for everybody (*Install for: Everybody*) or only for themselves (*Only me*). Every other user installs **personal addons** that only they see, if the policy `addon_personal` allows it (default: everybody). Personal addons cannot carry server code. Administrators find all users' personal addons under *Personal addons of other users* with **Disable** and **Remove**.
+- **Who installs:** an administrator installs for everybody (*Install for: Everybody*) or only for themselves (*Only me*). Every other user installs **personal addons** that only they see, if the policy `addon_personal` allows it (default: everybody). Personal addons cannot carry server code. Administrators find all users' personal addons under *Personal addons of other users* with **Disable** and **Remove**. An addon that an administrator disabled stays off, also when its owner installs it again, until **Allow again**. Each user may have `addon_personal_max` addons with `addon_personal_mb` MB together.
 - **Enabling** shows the **permission sheet**: what the addon may do, written by WRM from `addon.json` (a window without network, *n* themes, *x* KB of settings per instance, notifications, server code). An update that asks for more stays off and shows *waits for approval* with the new lines until you enable it again; a smaller update keeps it on. Installing an older version asks first.
 - **Instances:** *Open panel* opens your instance (the first one is created as *Default*). *Instances* in the addon's card creates more (administrators may share one with everybody), opens, renames, **exports** and **imports** their settings, and removes them. Each instance has its own settings and window.
 - **Windows** are ordinary WRM windows (move, resize, snap, minimize, tabs). Their place and size are remembered on the server per user, so open addon windows come back after a reload or on another device. **↻** reloads the panel; **⚠ n** lists the errors it reported. A panel that does not start within 5 seconds or stops answering for 45 seconds shows a banner with *Reload*, *Diagnostics*, *Disable addon* and *Close*.
@@ -1988,13 +1988,14 @@ How it behaves:
 3. **Service account:** the DN (for example `CN=svc-wrm,OU=Service,DC=example,DC=com`) and password of an account that may read users and groups. The password is stored encrypted and never shown again; changing the server address asks for it again.
 4. **Base DN** where users are searched, for example `DC=example,DC=com`.
 5. **Test connection** checks step by step: the address, the connection, TLS and the certificate, the service account, the base DN, whether users are found, and for a test name the account, its immutable ID and its groups. A failed step says what to fix.
-6. **Rules** decide who may sign in: `group` matches a group name or DN (nested groups included), any other claim matches a user attribute (for example `department`). The strongest matched role wins; teams of every matched rule are added.
+6. **Rules** decide who may sign in: `group` matches a group name or DN (nested groups included, in Active Directory also the primary group, usually *Domain Users*; with a **group base** only groups under it), any other claim matches a user attribute (for example `department`). The strongest matched role wins; teams of every matched rule are added.
 7. **Create accounts on first sign-in** makes an account for a person a rule matches, named after the directory's sign-in name. **Test sign-in** checks a name and password and shows the account, groups, attributes and what WRM would do, without creating anything.
 8. **Enable** the directory. It can only be enabled while the service account works.
 
 How it behaves:
 - **Signing in:** on the normal sign-in page with `name`, `DOMAIN\name` or `name@domain` and the directory password. WRM finds the person with the service account and checks the password by binding as them; the password is never stored, and an empty one is refused (servers would treat it as an anonymous bind). Failed directory sign-ins count towards the same lockout as local ones.
 - **Identity:** the person is the directory's immutable ID (`objectGUID`, or the chosen ID attribute), never the name.
+- **When a directory does not answer** or cuts its answer off, the sign-in is refused with a message that says so and does not count as a wrong password. Other directories are still asked. Active Directory's reasons (password expired, must be changed, account expired, not at this hour) are shown only to somebody who typed the right password.
 - **Refused accounts:** disabled (`userAccountControl`), locked, expired (`accountExpires`) and, on other LDAP servers, `nsAccountLock`, `loginDisabled` or `pwdAccountLockedTime` accounts cannot sign in.
 - **Regular check:** every `ldap_sync_minutes` (default 15) WRM looks up every linked account with the service account. A deleted, disabled, locked or expired account, or one no rule matches any more, loses its sessions, terminals, tunnels, rooms, AI sessions and AI connections at once (audited `ldap.access_ended`); role and team changes are applied (`team_members.source = 'ldap'`). *Check now* runs it on demand. The directory card shows the last check and a ⚠ when it failed.
 - **Linking existing accounts:** in *Settings → Security → Organisation accounts* a signed-in user links their directory account with its name and password (WRM asks for a fresh confirmation first). From then on the account signs in with its directory password; WRM no longer keeps a local password for it. An administrator can unlink accounts in the list; the user then needs a password reset to sign in locally.
@@ -2011,7 +2012,7 @@ How it behaves:
 How it behaves:
 - A client sees only the accounts and groups it created; local accounts and other clients' accounts are invisible to it, and names never link accounts.
 - Provisioned accounts have no password; they sign in through the directory. The first OIDC sign-in links the account when it comes from the client's sign-in provider, its `externalId` equals the token's `oid` (Entra ID, tokens with `tid`) or `sub` (every other provider), and the account has no directory link yet. A client without a chosen provider uses the only one that is on; with several, or when the chosen one is off, an administrator picks one first. Until then WRM refuses the first sign-in of such a person: another provider cannot take over the account, and nobody gets a second one that provisioning would not end.
-- `active: false` or deleting the user disables the account and ends its sessions, terminals, tunnels, rooms, AI sessions and AI connections; WRM keeps the account so an administrator can hand its work over. The last active administrator is never disabled or demoted (`scim.disable_refused`).
+- `active: false` or deleting the user disables the account and ends its sessions, terminals, tunnels, rooms, AI sessions and AI connections; WRM keeps the account so an administrator can hand its work over. The last active administrator is never disabled or demoted: the request gets 409, nothing of it is stored (`scim.disable_refused`), and administrators get one alert a day until another account is an administrator.
 - Groups become WRM teams named `<group> (SCIM)`; membership follows the group. A team made by hand is never taken over.
 - The identity provider is the source of truth for the accounts it provisions: `active: true` re-enables such an account even when an administrator disabled it in WRM. To keep someone out, disable or unassign them in the identity provider.
 - Supported: Users and Groups (create, read, replace, PATCH, delete), `filter=userName eq "…"`, `externalId eq "…"` or `id eq "…"` (groups: `displayName`, `externalId`, `id`), `startIndex` / `count`, `ServiceProviderConfig`, `ResourceTypes`, `Schemas`. Limits: 600 requests a minute per address, 1 MB per request.
@@ -2038,7 +2039,7 @@ HTTPS addresses must use HTTPS (plain HTTP only on loopback); an extra CA certif
 
 How it behaves:
 - **Every event, in order, at least once.** Each destination keeps its own position in the audit log and sends up to 200 events at a time. A failed delivery is retried after 5 s, 10 s, 20 s … up to 5 minutes; nothing is lost while WRM keeps the audit log (`audit_retention_days`). A new destination starts with new events or, when chosen, with the whole kept audit log. *Send only these actions* limits a destination to action prefixes (for example `auth., admin., security.`).
-- **Event fields:** `@timestamp`, `event` (`id`, `action`, `category`, `outcome`, `kind`), `observer` (product, version, host name), `hash` (`prev`, `this`: the audit chain, so the SIEM can prove nothing was removed), `user` (`id`, `name`, `roles`, `email`, `directory` with the provider and immutable ID for directory accounts), `source.ip`, `target`, `details`, `connection_id`, `session_id`.
+- **Event fields:** `@timestamp`, `event` (`id`, `action`, `category`, `outcome`, `kind`), `observer` (product, version, host name), `hash` (`prev`, `this`: the audit chain, so the SIEM can prove nothing was removed), `user` (`id`, `name`, `roles`, `email`, `directory` with the provider and immutable ID for directory accounts), `source.ip`, `target`, `details` (always an object; a very long one is cut and comes as `details.text`), `connection_id`, `session_id`.
 - **Status:** each destination shows *Delivering*, *Behind* (more than 1000 events waiting), *Failing* (with the last error, its time and the next try) or *Off*, with the sent and waiting counts and the last delivery.
 - **Secrets** are encrypted at rest and never sent to the browser. Changing a destination's address or kind asks for the secret again, so a stored secret never goes to another server.
 - Audited: `siem.destination_created`, `siem.destination_updated`, `siem.destination_deleted`, `siem.tested`, `siem.test_failed`.
@@ -2052,7 +2053,8 @@ How it behaves:
 | New administrator | `alert_new_admin` | an account was created as, changed to, or synced from a directory as an administrator |
 | Secret revealed | `alert_secret_reveal` | a stored password was shown, a private SSH key or connections with secrets were exported |
 | AI full access | `alert_ai_full_access` | someone approved an AI command that WRM refuses without full access |
-| Audit off | `alert_audit_off` | `audit_enabled` was turned off, or a SIEM destination was turned off or deleted; also when the database did not take audit entries (`security.audit_lost`), a SIEM refused entries for good (`siem.entries_skipped`), or a session could not be recorded (`session.recording_failed`) |
+| Audit off | `alert_audit_off` | `audit_enabled` was turned off, or a SIEM destination was turned off or deleted; also when the database did not take audit entries (`security.audit_lost`), a SIEM refused entries for good (`siem.entries_skipped`), or a session could not be recorded or its recording reached `recording_max_mb` (`session.recording_failed`) |
+| Last administrator | always on | an identity provider (SCIM) ended the last active administrator, who stays enabled; once a day |
 | Server password reset | `alert_cli_reset` | `wrm -reset-password` reset a password, was refused, filed a request or got a wrong 2FA code, see [Password reset on the server](#password-reset-on-the-server) |
 
 Security events (`security.*`) are recorded even with `audit_enabled` off.
@@ -2177,7 +2179,7 @@ At the start the log names every `WRM_*` variable that WRM does not know (for ex
 | `WRM_KEYSTORE_TENANT_ID`, `WRM_KEYSTORE_CLIENT_ID`, `WRM_KEYSTORE_CLIENT_SECRET_FILE`, `WRM_KEYSTORE_AUTHORITY` | – | Azure: app registration; without a client secret the managed identity is used. |
 | `WRM_KEYSTORE_REGION` | from the key ARN | AWS: region. Credentials come from the usual `AWS_*` variables or the role of the machine or container. |
 | `HTTPS_CERT_FILE` + `HTTPS_KEY_FILE` | – | Serve HTTPS with this certificate and key (HSTS is sent). |
-| `HTTPS_SELF_SIGNED` | – | `1` = create and use a self-signed certificate (`wrm-selfsigned.crt/.key` next to the database); the Security posture page can set this in the service environment file with one click and asks for a restart. Browsers warn once; good for LANs and voice calls without a CA. |
+| `HTTPS_SELF_SIGNED` | – | `1` = create and use a self-signed certificate (`wrm-selfsigned.crt/.key` next to the database); the Security posture page can set this in the service environment file with one click and asks for a restart. It is valid for two years and renewed by itself 30 days before its end, with the same key. Browsers warn once, and again after a renewal; good for LANs and voice calls without a CA. |
 | `HTTPS_SELF_SIGNED_HOSTS` | – | Extra host names/IPs for the self-signed certificate, comma-separated. |
 | `WRM_RECORDINGS_DIR` | `<DB dir>/recordings` | Where session recordings are stored |
 | `WRM_FILE_STORAGE` | `local` | `s3` keeps recordings and addon files in an S3 storage ([File storage](#file-storage)). `local` set here also stops all uploads and deletions there: use it for a test copy or a standby. |
@@ -2275,7 +2277,7 @@ At the start the log names every `WRM_*` variable that WRM does not know (for ex
 | `session_recording` | `1` | record terminal sessions. Also `SESSION_RECORDING_ENABLED` |
 | `session_recording_input` | `0` | also record keystrokes (masked at password prompts) |
 | `recording_retention_days` | `90` | how long recordings are kept (minimum 7) |
-| `recording_max_mb` | `100` | maximum recording size per session (0 = unlimited) |
+| `recording_max_mb` | `100` | size of a recording per session in MB (0 = unlimited). At the level Home the recording ends there, and the person in the session hears of it; at Business and Enterprise it goes on in the same file. Administrators get an alert in both cases |
 | `tunnels_enabled` | `1` | SSH tunnels and web interfaces behind jump hosts; off stops running tunnels. Also `TUNNELS_ENABLED` |
 | `tunnel_users` | `all` | `all` / `admins`: who may use tunnels (every *who may* policy also accepts `operators` and `teams:<names>`) |
 | `tunnel_bind_any` | `0` | allow non-administrators to listen on network addresses (`0.0.0.0`, LAN IP) instead of `127.0.0.1` |
@@ -2289,6 +2291,7 @@ At the start the log names every `WRM_*` variable that WRM does not know (for ex
 | `status_interval_seconds` | `60` | seconds between status rounds (15–3600) |
 | `status_jump_checks` | `0` | check connections behind jump hosts by logging in to the jump host |
 | `addon_personal` | `all` | who may install personal addons that only they see (`off`, `admins`, `all`); personal addons cannot carry server code |
+| `addon_personal_max`, `addon_personal_mb` | `25`, `256` | how many personal addons one user may have, and how many MB they may take unpacked; installed ones stay when the numbers get smaller |
 | `addon_app_ports` | `18780-18879` | ports for internal web apps (`app.proxy`), one per open instance on WRM's host: one port (`84`) or a range (`84-85`), 1-65535; a range with WRM's own port is refused; empty turns port mode off |
 | `addon_app_domain` | (empty) | serve each app at `app-<instance>.<domain>` instead of a port (wildcard DNS and certificate) |
 | `addon_app_local` | `admins` | `admins`: administrators may point a shared instance of an addon installed from a local offer at this computer (127.0.0.1, owner-checked); `off`: never |
@@ -2626,7 +2629,7 @@ See also **[SECURITY.md](SECURITY.md)** (how to report vulnerabilities, hardenin
 - RDP, VNC and Telnet need **guacd** next to WRM (see [Remote desktop](#remote-desktop-rdp-vnc-telnet)); file transfer and the PDF printer of RDP are off by default.
 - The AI assistant works with SSH and SSH-backed SFTP connections (not RDP / VNC / Telnet or BMC consoles), runs non-interactive commands only (no editors, pagers or password prompts), and its read-only classifier is deliberately strict: a harmless command it does not know needs an approval. Consumer chat subscriptions (Claude.ai, ChatGPT) cannot be used; desktop AI apps over MCP come with v12.1.0.
 - AI connections (MCP) work with the user's **own** SSH connections (not connections shared with them); OAuth access is not refreshed — when it expires the user approves the app again. `/mcp` offers no standalone event stream (GET) and no resumption of an interrupted stream; a call interrupted while it waits for an approval is cancelled.
-- No **SAML 2.0, Kerberos/SPNEGO or passkeys/WebAuthn** yet. Directory sign-in supports OpenID Connect (Microsoft Entra ID, Okta, Keycloak, Google and other OIDC providers), LDAP / Active Directory and SCIM provisioning; local accounts support 2FA.
+- No **SAML 2.0 or Kerberos/SPNEGO** yet. Directory sign-in supports OpenID Connect (Microsoft Entra ID, Okta, Keycloak, Google and other OIDC providers), LDAP / Active Directory and SCIM provisioning; local accounts support 2FA and passkeys.
 - Voice calls are a **mesh**: fine up to about 12 people; larger meetings would need an SFU.
 - No SSH **agent forwarding**. Jump hosts must be SSH servers (no HTTP/SOCKS proxies as jump hosts).
 - Tunnel ports open on the **WRM machine**: when WRM runs on a server, a tunnel listening on `127.0.0.1` is not reachable from your PC (see [Where is the tunnel port?](#ssh-tunnels-port-forwarding)).
@@ -2766,6 +2769,7 @@ All endpoints require a WRM session and effective owner/policy access. Mutating 
 | `DELETE /api/git/config-profiles/{id}` | Remove owned profile. |
 | `POST /api/git/config-profiles/{id}/check` | Inspect matching installs; optional `{ids:[...]}` selection. |
 | `GET /api/bitwarden`, `GET /api/bitwarden/keys` | CLI/account status / native SSH item metadata only. |
+| `GET /api/bitwarden/runtime` | Progress of preparing the runtime, without starting the CLI. |
 | `POST /api/bitwarden/{login,unlock,sync,lock,logout}` | Account and memory-only unlock operations. Login accepts `server,email,master_password,client_id,client_secret,method,code` as appropriate. |
 | `POST /api/folders/reorder` | Move `{id,parent_id,before_id}` or `{id,parent_id,after_id}` with owner/cycle/depth guards. |
 
@@ -3282,6 +3286,12 @@ remote-manager/
   ldap.go         LDAP / Active Directory: directories, sign-in, groups and mapping, regular check, admin and self-service API
   ldap_proto.go   LDAPv3 client: BER, LDAPS and StartTLS, bind, paged search, filter compiler
   scim.go         SCIM 2.0 provisioning: Users, Groups, tokens, groups as teams, admin API
+  tls_files.go    HTTPS from certificate files: read again when they change, the self-signed one renewed
+  ai_dns.go       lookups of the AI that ask first: foreign DNS servers, names that may carry data
+  conn_copy.go    copies of connections with their tunnels and options
+  credential_uses.go  who uses a login of the vault: connections, BMCs, proxies
+  import_store.go, import_ssh_config.go  storing an import as a whole, SSH client configurations
+  bitwarden_cli/  the packages of the Bitwarden CLI with fixed versions
   directory.go    endUserAccess: what ends when an account is stopped by any route
   db_unknown.go   transactions and answers for when the database does not answer
   disk_full.go    a full disk of the database: what people read, /healthz, the start
@@ -3313,6 +3323,7 @@ remote-manager/
   ai_readonly.go, ai_readonly_table.go, ai_readonly_git.go  what a read-only command may look like: the allowed options per command, and the check of a repository's git configuration
   ai_destructive.go  always-blocked destructive patterns
   ai_destructive_dirs.go  the same patterns after cd, in subshells, quoted scripts and behind other programs
+  ai_find.go, ai_search.go  deletes that find feeds to another command, and commands that read sensitive files without naming them
   ai_shell.go     shell command parser and glob matching for the AI checks
   ai_tools.go     the AI tools (fixed read scripts, run_command, file edits with diffs)
   ai_winrm.go     AI on Windows servers: the win_* tools, run_powershell and its policy
@@ -3410,6 +3421,8 @@ remote-manager/
   v1454_review_access_test.go    access rules for the BMC, other spellings and new names of a server, tunnel proxies by whoever connects, "always" tunnels, grants for one tag or folder, rules read once per round and import
   v1454_review_access_secrets_test.go  a proven host key before a saved password takes another route, confirmations counted per session, status checks through a proxy, directory confirmations without a sign-in time, vault passwords in installed files, failed deletions
   v1451_device_trust_test.go    device trust: posture states, authorization request for Entra and other providers, sign-in without the required context refused
+  v14632_*_test.go     low findings of the review of v14.59.0 and what its trials found: directory sign-in, imports, addons, routes, recordings, storages, remote desktops, AI lookups, transactions
+  real_*_test.go       against real servers, skipped without them (see tools/real-systems)
   v14592_fixes_test.go  edited and later approvals, secrets in what an assistant reads, connections saved as a whole, restarts after Git updates, LDAP links, Excel workbooks, webhooks
   v14592_service_test.go  installing the service again, interrupted, from other folders and with links of other accounts
   ftp_files_test.go    FTP uploads and renames against a fake server that refuses at every point
@@ -3504,7 +3517,13 @@ remote-manager/
   ../tools/check-links.js  links between the Markdown files: the file and the heading exist
   ../tools/test-help-lists.js  help panel: the steps of every article keep their numbers
   ../tools/test-nodes.js  Admin → Nodes: one server, state and notes of every node, warnings, escaping, nodes in the overview, both languages, in Node
+  ../tools/real-systems/  starts real servers for the real_*_test.go: ldap.sh (OpenLDAP, Samba AD), storage.sh (MinIO, Vault, moto for AWS KMS, syslog-ng), desktop.sh (guacd, xrdp, VNC, BMC simulators, OpenSSH, PostgreSQL), winrm.ps1 (WinRM on Windows); the workflow *Real systems* runs them every week
+  ../tools/test-desktop-keys.js  AltGr characters and letters in VNC, in Node
+  ../tools/test-mcpb-bridge.js  the bridge of the Claude Desktop extension against a fake WRM, in Node
   ../tools/browser.js     starts the browser for the tests that need a running WRM (WRM_URL); CI runs all of them
+  ../tools/test-dialogs.js  typed text, double clicks, Escape, hidden links and signing out in a browser (needs WRM_URL)
+  ../tools/test-directory-sign-in.js  the window of an organisation sign-in in a browser (needs WRM_URL)
+  ../tools/test-real-desktop.js  a remote desktop in a browser over real servers (needs tools/real-systems/desktop.sh)
   ../tools/test-admin-tabs.js  every tab of the admin panel with late, slow and missing answers (needs WRM_URL)
   ../tools/test-mcp-cards.js  approval cards and the top bar on phones (needs WRM_URL)
   ../tools/test-smoke.js  sign-in, command palette in both languages, main windows and console errors in a browser (needs WRM_URL)
@@ -3679,7 +3698,7 @@ For v12.4.4, **AI missing/unavailable** is diagnosed in Settings → AI assistan
 | A bookmark does not appear under ★ | Its scope is another connection, folder or tag. In a share you see only bookmarks the owner shared (global ones) |
 | *the directory … does not exist on this server* | The bookmark's path (after `{name}`, `{host}`, `$USER` are filled in) is not there or not readable on that server. Edit the path or use a narrower scope |
 | Broadcast did not ask before a dangerous command | The check sees what you typed during the broadcast, not a command recalled from the shell history (↑) |
-| All connections stay grey (no status dot) | Live status is off (`status_enabled`), or the connection has *Monitor up/down status* unticked. The first round starts a few seconds after WRM starts |
+| All connections stay grey (no status dot) | Live status is off (`status_enabled`), or the connection has *Monitor up/down status* unticked. Serial connections never have a dot. VNC connections have one only with *Check its up/down status regularly* in their remote desktop options: some VNC servers, such as TigerVNC, count a check as a failed sign-in and then refuse the address of WRM. The first round starts a few seconds after WRM starts |
 | A server shows 🔴 but SSH works | The port in the connection differs from the real one, or a firewall allows SSH only from some addresses (not from the WRM server). Behind a jump host use a jump host instead of a direct connection |
 | BMC: *refused the login* / *the BMC user may not do this* | Check the BMC user and password (or the vault credential); the user needs the *Operator* or *Administrator* role on the BMC for power actions |
 | BMC: *not reachable* | The management network is often only reachable from a bastion: set the jump host on the connection and tick *Through the jump host* |

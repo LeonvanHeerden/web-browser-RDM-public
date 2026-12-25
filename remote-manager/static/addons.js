@@ -36,7 +36,7 @@ function wrmAddonAcceptBridgeMessage(st, d, ports, onMessage, diag) {
 
 // A second load on the same iframe means the addon navigated. Close its private
 // port and discard the browsing context before it can issue any more requests.
-function wrmAddonFrameLoaded(st, frame, loads) {
+function wrmAddonFrameLoaded(st, frame, loads, addDiag, banner) {
   loads++;
   if (loads <= 1 || st.frame !== frame) return loads;
   st.revoked = true;
@@ -46,7 +46,7 @@ function wrmAddonFrameLoaded(st, frame, loads) {
   frame.remove();
   st.frame = null;
   addDiag(st, {kind: 'E_BRIDGE_NAVIGATION', message: 'Addon panel navigated; bridge access was revoked. Reload the panel to continue.'});
-  banner(st, 'start');
+  banner(st, 'moved');
   return loads;
 }
 
@@ -191,7 +191,10 @@ Object.assign(LANGS.en, {
   add_personal: 'Personal',
   add_personal_of: 'personal · {user}',
   add_personal_others: 'Personal addons of other users',
-  add_personal_others_d: 'Each is visible only to its owner. You can turn one off or remove it.',
+  add_personal_others_d: 'Each is visible only to its owner. You can turn one off or remove it. The owner cannot enable an addon that you turned off until you allow it again.',
+  add_allow: 'Allow again', add_allow_toast: 'The owner can enable {name} again', add_blocked: 'Turned off by an administrator',
+  p_addon_personal_max: 'Personal addons per user', p_addon_personal_max_d: 'How many personal addons one user may have. Installed ones stay when you lower the number.',
+  p_addon_personal_mb: 'Space for personal addons (MB)', p_addon_personal_mb_d: 'How much space the unpacked personal addons of one user may take on the WRM server.',
   add_personal_none: 'No user has a personal addon.',
   add_downgrade_q: '{error}\n\nInstall the older version anyway?',
   add_needs_approval: 'This update asks for more than was approved, so it stays off until you approve it again: {list}',
@@ -224,6 +227,7 @@ Object.assign(LANGS.en, {
   add_inst_import: 'Import',
   add_inst_imported: 'The configuration is imported ({n} values)',
   add_inst_none: 'No instances yet; opening the panel creates one.',
+  add_wd_moved: '{name} tried to open another page in its window. WRM closed it: a panel may only show its own page. Reload it to go on.',
   add_wd_start: '{name} did not start: the panel sent no ready message within 5 seconds.',
   add_wd_hang: '{name} is not responding (no heartbeat for 45 seconds).',
   add_wd_reload: 'Reload',
@@ -249,7 +253,10 @@ Object.assign(LANGS.hr, {
   add_personal: 'Osobni',
   add_personal_of: 'osobni · {user}',
   add_personal_others: 'Osobni dodaci drugih korisnika',
-  add_personal_others_d: 'Svaki vidi samo njegov vlasnik. Možete ga isključiti ili ukloniti.',
+  add_personal_others_d: 'Svaki vidi samo njegov vlasnik. Možeš ga isključiti ili ukloniti. Vlasnik ne može uključiti dodatak koji isključi administrator dok ga administrator ponovno ne dopusti.',
+  add_allow: 'Ponovno dopusti', add_allow_toast: 'Vlasnik opet može uključiti {name}', add_blocked: 'Isključio administrator',
+  p_addon_personal_max: 'Osobni dodaci po korisniku', p_addon_personal_max_d: 'Koliko osobnih dodataka smije imati jedan korisnik. Već instalirani ostaju i kad se broj smanji.',
+  p_addon_personal_mb: 'Prostor za osobne dodatke (MB)', p_addon_personal_mb_d: 'Koliko prostora na WRM serveru smiju zauzeti raspakirani osobni dodaci jednog korisnika.',
   add_personal_none: 'Nijedan korisnik nema osobni dodatak.',
   add_downgrade_q: '{error}\n\nIpak instalirati stariju verziju?',
   add_needs_approval: 'Ovo ažuriranje traži više nego što je odobreno pa ostaje isključeno dok ga ponovno ne odobrite: {list}',
@@ -282,6 +289,7 @@ Object.assign(LANGS.hr, {
   add_inst_import: 'Uvezi',
   add_inst_imported: 'Konfiguracija je uvezena ({n} vrijednosti)',
   add_inst_none: 'Još nema instanci; otvaranje panela stvara jednu.',
+  add_wd_moved: '{name} je u svom prozoru pokušao otvoriti drugu stranicu. WRM ga je zatvorio: panel smije prikazati samo svoju stranicu. Za nastavak ga učitaj ponovno.',
   add_wd_start: '{name} se nije pokrenuo: panel nije poslao poruku spremnosti unutar 5 sekundi.',
   add_wd_hang: '{name} ne odgovara (nema otkucaja 45 sekundi).',
   add_wd_reload: 'Ponovno učitaj',
@@ -466,6 +474,7 @@ Object.assign(LANGS.en, {
   cf_wanted: 'Used by enabled addons: {list}',
   cf_saved: 'Addon fields saved',
   app_push: 'Server list sent to the app: {status}, {n} server(s), {at}',
+  app_push_more: 'An app gets at most {n} servers; there may be more. Use tags to choose them.',
   p_addon_servers: 'Addons listing servers',
   p_addon_servers_d: 'Who may use addons that list their tagged connections and addon fields (servers.read). Off: refused for everybody, and no server list is sent to apps.',
   p_addon_app_ports: 'App ports',
@@ -552,6 +561,7 @@ Object.assign(LANGS.hr, {
   cf_wanted: 'Koriste uključeni dodaci: {list}',
   cf_saved: 'Polja za dodatke spremljena',
   app_push: 'Popis servera poslan aplikaciji: {status}, servera: {n}, {at}',
+  app_push_more: 'Aplikacija dobiva najviše {n} servera; možda ih ima više. Odaberi ih oznakama.',
   p_addon_servers: 'Dodaci koji popisuju servere',
   p_addon_servers_d: 'Tko smije koristiti dodatke koji popisuju njegove označene veze i polja za dodatke (servers.read). Isključeno: odbija se svima i aplikacijama se ne šalje popis servera.',
   p_addon_app_ports: 'Portovi aplikacija',
@@ -644,6 +654,7 @@ Object.assign(LANGS.hr, {
   let list = [], caps = {}, loaded = false, loading = null;
   let community = [], trust = {}, communityError = '';
   let drafts = [], draftsError = '';
+  const reviewedDrafts = {}; // id → hash of the draft whose differences were shown
   let personalAllowed = false, others = [];
   const openWins = {};
 
@@ -727,7 +738,8 @@ Object.assign(LANGS.hr, {
     if (!d || !d.valid) return;
     if (!(await uiConfirm(tf('add_draft_install_q', {name: d.name || d.id}), {okText: t('add_draft_install')}))) return;
     try {
-      await api('POST', '/api/addons/drafts/' + encodeURIComponent(id) + '/install');
+      await api('POST', '/api/addons/drafts/' + encodeURIComponent(id) + '/install', {hash: reviewedDrafts[id] || d.hash || ''});
+      delete reviewedDrafts[id];
       await after(tf('add_draft_installed_toast', {name: d.name || id}));
     } catch (e) {
       showToast(e.message, 'error', 8000);
@@ -742,6 +754,7 @@ Object.assign(LANGS.hr, {
       showToast(e.message, 'error', 8000);
       return;
     }
+    reviewedDrafts[id] = d.hash;
     const draft = drafts.find(x => x.id === id);
     let m = $('addon-draft-diff');
     if (!m) {
@@ -769,6 +782,7 @@ Object.assign(LANGS.hr, {
     if (!(await uiConfirm(tf('add_draft_discard', {name: (d && (d.name || d.id)) || id}), {okText: t('add_draft_discard'), danger: true}))) return;
     try {
       await api('DELETE', '/api/addons/drafts/' + encodeURIComponent(id));
+      delete reviewedDrafts[id];
       await after(tf('add_draft_discarded', {name: (d && (d.name || d.id)) || id}));
     } catch (e) {
       showToast(e.message, 'error', 8000);
@@ -1101,7 +1115,7 @@ Object.assign(LANGS.hr, {
     const panelFrame = st.frame;
     let loads = 0;
     st.frame.addEventListener('load', () => {
-      loads = wrmAddonFrameLoaded(st, panelFrame, loads);
+      loads = wrmAddonFrameLoaded(st, panelFrame, loads, addDiag, banner);
     });
     wc.appendChild(st.frame);
   }
@@ -1160,7 +1174,7 @@ Object.assign(LANGS.hr, {
       wc.appendChild(b);
     }
     const name = st.a.ui.title || st.a.name;
-    b.innerHTML = `<span style="flex:1;min-width:160px;">⚠ ${esc(tf(kind === 'start' ? 'add_wd_start' : 'add_wd_hang', {name}))}</span>
+    b.innerHTML = `<span style="flex:1;min-width:160px;">⚠ ${esc(tf({start: 'add_wd_start', moved: 'add_wd_moved'}[kind] || 'add_wd_hang', {name}))}</span>
       <button class="btn-sec btn-sm" data-act="reload">${esc(t('add_wd_reload'))}</button>
       <button class="btn-sec btn-sm" data-act="diag">${esc(t('add_wd_diag'))}</button>
       ${canManage(st.a) ? `<button class="btn-danger btn-sm" data-act="disable">${esc(t('add_wd_disable'))}</button>` : ''}
@@ -1214,7 +1228,7 @@ Object.assign(LANGS.hr, {
   setInterval(() => {
     const now = Date.now();
     for (const st of v2.values()) {
-      if (!st.wo.el || st.app) continue;
+      if (!st.wo.el || st.app || st.banner === 'moved') continue;
       if (!st.ready) { if (now - st.started > 5000) banner(st, 'start'); }
       else if (now - st.beat > 45000) banner(st, 'hang');
       else if (st.banner === 'hang') banner(st, null);
@@ -1584,7 +1598,8 @@ Object.assign(LANGS.hr, {
     const btns = [];
     if (panel && a.enabled) btns.push(`<button class="btn-sec btn-sm" onclick="wrmAddons.openPanel(${jsq(rawKey)})">${esc(t('add_open'))}</button>`);
     if (canManage(a)) {
-      btns.push(`<label class="mcp-check" style="margin:0;display:flex;align-items:center;gap:6px;"><input type="checkbox" ${a.enabled ? 'checked' : ''} onchange="wrmAddons.toggle(${jsq(rawKey)}, this.checked)"><span>${esc(a.enabled ? t('add_disable') : t('add_enable'))}</span></label>`);
+      if (a.blocked && !admin) btns.push(`<span class="pill warn">${esc(t('add_blocked'))}</span>`);
+      else btns.push(`<label class="mcp-check" style="margin:0;display:flex;align-items:center;gap:6px;"><input type="checkbox" ${a.enabled ? 'checked' : ''} onchange="wrmAddons.toggle(${jsq(rawKey)}, this.checked)"><span>${esc(a.enabled ? t('add_disable') : t('add_enable'))}</span></label>`);
       btns.push(`<button class="btn-danger btn-sm" onclick="wrmAddons.remove(${jsq(rawKey)})">${esc(t('add_remove'))}</button>`);
     }
     const meta = [a.author ? tf('add_by', {author: a.author}) : '', a.license || '', a.homepage || ''].filter(Boolean).map(esc).join(' · ');
@@ -1640,6 +1655,7 @@ Object.assign(LANGS.hr, {
         ${(a.capabilities || []).map(c => pill(c)).join(' ')}
         <span style="flex:1;"></span>
         ${a.enabled ? `<button class="btn-sec btn-sm" onclick="wrmAddons.otherDisable(${a.owner_id}, ${jsq(a.id)})">${esc(t('add_disable'))}</button>` : ''}
+        ${a.blocked ? `<button class="btn-sec btn-sm" onclick="wrmAddons.otherAllow(${a.owner_id}, ${jsq(a.id)})">${esc(t('add_allow'))}</button>` : ''}
         <button class="btn-danger btn-sm" onclick="wrmAddons.otherRemove(${a.owner_id}, ${jsq(a.id)})">${esc(t('add_remove'))}</button>
       </div>${netHTML(a, a.owner_id)}</div>`).join('');
     return `<div class="adm-h">${esc(t('add_personal_others'))}</div>
@@ -1847,7 +1863,8 @@ wrm -addon-dev ./my-addon</pre></div>
       if (on && a) {
         const ok = await approveSheet(a);
         if (!ok) { render(); return; }
-        if (isAdmin() && a.http) body = {private: ok.private || []};
+        body = {checksum: a.checksum};
+        if (isAdmin() && a.http) body.private = ok.private || [];
       }
       await api('POST', '/api/addons/' + encodeURIComponent(key) + '/' + (on ? 'enable' : 'disable'), body);
       if (!on) closeAddonWindows(key, 'E_DISABLED');
@@ -1872,6 +1889,11 @@ wrm -addon-dev ./my-addon</pre></div>
 
   async function otherDisable(uid, id) {
     try { await api('POST', '/api/addons/users/' + uid + '/' + encodeURIComponent(id) + '/disable'); await after(tf('add_disabled_toast', {name: id})); }
+    catch (e) { showToast(e.message, 'error', 8000); }
+  }
+
+  async function otherAllow(uid, id) {
+    try { await api('POST', '/api/addons/users/' + uid + '/' + encodeURIComponent(id) + '/allow'); await after(tf('add_allow_toast', {name: id})); }
     catch (e) { showToast(e.message, 'error', 8000); }
   }
 
@@ -1923,7 +1945,7 @@ wrm -addon-dev ./my-addon</pre></div>
     if (!a) return;
     const priv = await netSheet(a);
     if (!priv) return;
-    try { await api('POST', netURL(uid, id), {private: priv}); await after(tf('add_net_approved', {name: a.name})); }
+    try { await api('POST', netURL(uid, id), {private: priv, checksum: a.checksum}); await after(tf('add_net_approved', {name: a.name})); }
     catch (e) { showToast(e.message, 'error', 8000); }
   }
 
@@ -1961,7 +1983,7 @@ wrm -addon-dev ./my-addon</pre></div>
       <div class="hint-box">${esc(tf(d.local ? 'app_cfg_d_local' : 'app_cfg_d', {port: d.port}))}</div>
       ${d.port_plain_http ? `<div class="hint-box warn" style="margin-top:6px;">${esc(t('app_cfg_https_warn'))}</div>` : ''}
       <div id="app-cfg-jobs"></div>
-      ${d.push ? `<div class="setting-desc" style="margin-top:6px;">${esc(tf('app_push', {status: d.push.status, n: d.push.servers, at: fmtTime(d.push.at)}))}</div>` : ''}
+      ${d.push ? `<div class="setting-desc" style="margin-top:6px;">${esc(tf('app_push', {status: d.push.status, n: d.push.servers, at: fmtTime(d.push.at)}))}${d.push.more ? ' ' + esc(tf('app_push_more', {n: d.push.servers})) : ''}</div>` : ''}
       ${lab(t(localOpt ? 'app_cfg_conn_any' : 'app_cfg_conn'))}<select id="app-cfg-conn" style="${fld}">${opts}</select>${ownerBox}
       ${lab(t('app_cfg_admins'))}<textarea id="app-cfg-admins" rows="2" style="${fld}">${esc((d.admins || []).join('\n'))}</textarea>
       ${lab(t('app_cfg_ops'))}<textarea id="app-cfg-ops" rows="2" style="${fld}">${esc((d.operators || []).join('\n'))}</textarea>
@@ -2500,7 +2522,7 @@ wrm -addon-dev ./my-addon</pre></div>
 
   window.wrmAddons = {notifyRoutes, notifyRoutesSave, jobResume, connFields, connFieldsSave, appConfig, appSave, appRotate, boot, pane, install, toggle, remove, openPanel, run, aiPrompt, closeAIPrompt, copyPrompt, openAssistant, communityInstall, applyThemes, reload: after,
     draftInstall, draftDiff, draftDiscard, closeDraftDiff, windowChanged, windowGone, list: () => list.slice(),
-    instNew, instRename, instDelete, instExport, instImport, otherDisable, otherRemove, netApprove, netRevoke, secrets, secretSave, secretClear,
+    instNew, instRename, instDelete, instExport, instImport, otherDisable, otherAllow, otherRemove, netApprove, netRevoke, secrets, secretSave, secretClear,
     lintCheck, lintCopy, templates, offerAccept, offersRefresh};
 
   if (typeof window.initApp === 'function' && !window.initApp.__addons) {

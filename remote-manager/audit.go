@@ -172,7 +172,7 @@ func auditWrite(r *http.Request, userID int, username, action, target string, de
 		}
 	}
 	if len(det) > 4000 {
-		det = det[:4000]
+		det = strings.ToValidUTF8(det[:4000], "") // not in the middle of a character
 	}
 	ts := time.Now().UTC().Format(time.RFC3339)
 	extra := ""

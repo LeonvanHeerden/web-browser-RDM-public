@@ -141,6 +141,7 @@ Object.assign(LANGS.en, {
   chn_ai_result: 'The AI wrote a draft', chn_test: 'Test once', chn_testing: 'Testing…',
   chn_test_done: 'Tested once: {ok} OK, {bad} failed. Nothing was saved.',
   chn_apply: 'Apply changes', chn_apply_q: 'Apply this draft to the chain {name}? The chain keeps its id and history and is checked with the new definition from now on.',
+  chn_apply_newer: 'The chain was changed after this draft was made. Applying the draft replaces those changes.',
   chn_applied: 'The chain was updated.', chn_draft_for: 'Changes for {name}',
   chn_draft_for_note: 'This draft changes an existing chain. The live chain keeps running unchanged until you press Apply changes.',
 });
@@ -152,6 +153,7 @@ Object.assign(LANGS.hr, {
   chn_ai_result: 'AI je napisao skicu', chn_test: 'Provjeri jednom', chn_testing: 'Provjeravam…',
   chn_test_done: 'Provjereno jednom: u redu {ok}, ne valja {bad}. Ništa nije spremljeno.',
   chn_apply: 'Primijeni izmjene', chn_apply_q: 'Primijeniti ovu skicu na lanac {name}? Lanac zadržava id i povijest, a od sada se provjerava prema novoj definiciji.',
+  chn_apply_newer: 'Lanac je mijenjan nakon izrade ove skice. Primjenom skice te izmjene nestaju.',
   chn_applied: 'Lanac je ažuriran.', chn_draft_for: 'Izmjene za {name}',
   chn_draft_for_note: 'Ova skica mijenja postojeći lanac. Lanac i dalje radi nepromijenjen dok ne pritisnete Primijeni izmjene.',
 });
@@ -579,7 +581,7 @@ Object.assign(LANGS.hr, {
         </div>
         <div class="chn-body" id="chn-body"></div></div></div>`;
     document.body.appendChild(ov);
-    ov.addEventListener('mousedown', (e) => { if (e.target === ov) close(); });
+    ov.addEventListener('mousedown', (e) => { if (e.target === ov) wrmDrafts.leave(ov, close); });
     ov.querySelector('#chn-close').onclick = close;
     ov.querySelector('#chn-new').onclick = openNew;
     ov.querySelector('#chn-import').onclick = importFile;
@@ -695,7 +697,7 @@ Object.assign(LANGS.hr, {
       const keepState = keep && state.current && state.current.draftId === id ? state.current.state : {};
       state.current = { id: 'draft:' + id, draft: true, draftId: id, definition: d.definition,
         enabled: false, state: keepState || {}, scenario: '', last_at: '', created_at: d.created_at,
-        baseChainId: d.base_chain_id || 0, baseChainName: d.base_chain_name || '' };
+        baseChainId: d.base_chain_id || 0, baseChainName: d.base_chain_name || '', baseChanged: !!d.base_changed, rev: d.rev || '' };
       state.mode = 'diagram'; // a draft is reviewed on the diagram, whatever view was last used
       state.pos = {};
       renderList();
@@ -1617,16 +1619,19 @@ Object.assign(LANGS.hr, {
     const c = state.current;
     if (!c || !c.draft) return;
     const applying = !!c.baseChainId;
-    if (!confirm(fmt(t(applying ? 'chn_apply_q' : 'chn_approve_q'), { name: applying ? (c.baseChainName || c.definition.name) : c.definition.name }))) return;
+    if (!confirm(fmt(t(applying ? 'chn_apply_q' : 'chn_approve_q'), { name: applying ? (c.baseChainName || c.definition.name) : c.definition.name })
+      + (applying && c.baseChanged ? '\n\n' + t('chn_apply_newer') : ''))) return;
     const b = $('#chn-approve');
     b.disabled = true;
-    api('POST', `/api/chains/drafts/${c.draftId}/approve`).then((chain) => {
+    api('POST', `/api/chains/drafts/${c.draftId}/approve`, { rev: c.rev }).then((chain) => {
       showToast(t(applying ? 'chn_applied' : 'chn_draft_approved'), 'success');
       state.aiResult = '';
       state.current = null;
       return loadList().then(() => select(chain.id));
-    }).catch((e) => showToast((e.errors && e.errors[0]) || e.message, 'error'))
-      .finally(() => { b.disabled = false; });
+    }).catch((e) => {
+      showToast((e.errors && e.errors[0]) || e.message, 'error');
+      if (e.status === 409) loadList(); // it is another draft now: show that one
+    }).finally(() => { b.disabled = false; });
   }
 
   function discardDraft() {

@@ -43,6 +43,8 @@ type fakeLDAP struct {
 	entries []*fakeLDAPEntry
 	binds   []string
 	ad      bool
+	onBind  func(*fakeLDAPEntry) // after a good bind
+	limit   int                  // the server's own size limit (0 = none)
 }
 
 const fakeLDAPBase = "DC=example,DC=com"
@@ -198,16 +200,23 @@ func (f *fakeLDAP) serve(raw net.Conn) {
 			rd, w = tc, tc
 		case ldapOpBindRequest | berConstructed:
 			dn, pw := op.child(1).Str(), op.child(2).Str()
-			code := 49
+			code, why := 49, ""
 			f.mu.Lock()
 			f.binds = append(f.binds, dn)
 			for _, e := range f.entries {
 				if strings.EqualFold(e.dn, dn) && e.password != "" && e.password == pw {
+					if sub := e.attrs["fake-refusal"]; len(sub) > 0 { // as Active Directory answers a right password
+						why = "80090308: LdapErr: DSID-0C0903A9, comment: AcceptSecurityContext error, data " + sub[0] + ", v1db1"
+						continue
+					}
 					code = 0
+					if f.onBind != nil {
+						f.onBind(e)
+					}
 				}
 			}
 			f.mu.Unlock()
-			reply(result(ldapOpBindResponse, code, ""))
+			reply(result(ldapOpBindResponse, code, why))
 		case ldapOpUnbind:
 			return
 		case ldapOpSearchRequest | berConstructed:
@@ -247,7 +256,10 @@ func (f *fakeLDAP) search(id int64, op, msg *berPacket, reply func(*berPacket, .
 		}
 	}
 	f.mu.Unlock()
-	next := ""
+	next, code := "", 0
+	if f.limit > 0 && len(hits) > f.limit {
+		hits, code = hits[:f.limit], 4
+	}
 	if pageSize > 0 && offset+pageSize < len(hits) {
 		next = strconv.Itoa(offset + pageSize)
 		hits = hits[offset : offset+pageSize]
@@ -304,7 +316,7 @@ func (f *fakeLDAP) search(id int64, op, msg *berPacket, reply func(*berPacket, .
 		reply(berNew(ldapOpSearchEntry, berStr(e.dn), attrs))
 	}
 	pv := berNew(berTagSequence, berInt(berTagInteger, 0), berStr(next))
-	reply(result(ldapOpSearchDone, 0, ""), berNew(berTagSequence, berStr(ldapOIDPagedResults), berOctets(berTagOctetString, pv.Bytes())))
+	reply(result(ldapOpSearchDone, code, ""), berNew(berTagSequence, berStr(ldapOIDPagedResults), berOctets(berTagOctetString, pv.Bytes())))
 }
 
 func (f *fakeLDAP) groupsOf(dn string) []string {

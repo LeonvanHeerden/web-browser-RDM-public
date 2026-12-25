@@ -75,7 +75,7 @@ func addonCommunityAllowedHost(u *url.URL) bool {
 		return false
 	}
 	switch host {
-	case "github.com", "raw.githubusercontent.com", "objects.githubusercontent.com", "codeload.github.com":
+	case "github.com", "raw.githubusercontent.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com", "codeload.github.com":
 		return true
 	}
 	return false
@@ -181,7 +181,7 @@ func addonCommunityInstallHandler(w http.ResponseWriter, r *http.Request, adminI
 	}
 	out, status, err := addonCommunityInstall(r.Context(), r, adminID, p.ID)
 	if err != nil {
-		jsonError(w, err.Error(), status)
+		addonFail(w, err, status)
 		return
 	}
 	jsonOK(w, map[string]interface{}{"id": out.ID, "name": out.Name, "version": out.Version, "enabled": out.Enabled, "checksum": out.Checksum})
@@ -230,8 +230,13 @@ func addonCommunityInstall(ctx context.Context, r *http.Request, adminID int, id
 	if hex.EncodeToString(sum[:]) != chosen.SHA256 {
 		return out, 409, fmt.Errorf("the downloaded archive does not match the checksum in the index; nothing was installed")
 	}
-	if m, _, err := addonReadArchive(body); err == nil && m.Distribution == "private" {
-		return out, 409, addonErrf("E_PRIVATE", "This addon is marked private and is never installed from the community registry")
+	if m, _, err := addonReadArchive(body); err == nil {
+		if m.Distribution == "private" {
+			return out, 409, addonErrf("E_PRIVATE", "This addon is marked private and is never installed from the community registry")
+		}
+		if m.ID != chosen.ID { // it would replace the addon of that id, which stays enabled
+			return out, 409, fmt.Errorf("the archive holds the addon %q, not %q as the index says; nothing was installed", m.ID, chosen.ID)
+		}
 	}
 	return addonInstallArchive(ctx, r, adminID, body, "community:"+chosen.ID+"@"+chosen.Trust)
 }

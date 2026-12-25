@@ -182,7 +182,7 @@ The full threat models are in [SECURITY.md](../SECURITY.md), and the architectur
 
 - **Every change** runs through CodeQL, govulncheck, gosec (against a reviewed baseline), staticcheck, gitleaks, actionlint and zizmor, dependency review, Trivy (container image), an automated security review of each pull request, the full race-detector test suite, nightly fuzzing and a nightly OWASP ZAP scan. The list is in [SECURITY.md](../SECURITY.md#continuous-security-checks).
 - **Releases** are built by CI, signed with ed25519, and come with a CycloneDX SBOM and SLSA build provenance. Self-update refuses a release whose signature does not verify.
-- **Reviews:** an external security review (65 findings) and an internal audit took place in December 2026. Findings were fixed in order of severity, and the remaining work is public in [docs/SECURITY-PLAN-2026-12.md](SECURITY-PLAN-2026-12.md).
+- **Reviews:** an external security review (65 findings) and an internal audit took place in December 2026, and every version since is reviewed again before its release. Findings are fixed in order of severity; [CHANGELOG.md](../CHANGELOG.md) names them, and [ROADMAP.md](../ROADMAP.md) has what is agreed and not built yet.
 - **Speed:** I develop WRM with the help of AI, in public. Reported problems can usually be fixed within days, and every fix still goes through the same checks and a signed release. Organisations decide themselves when to upgrade.
 - **Reporting a vulnerability:** privately, through GitHub's private vulnerability reporting, as described in [SECURITY.md](../SECURITY.md#reporting-a-vulnerability).
 
@@ -191,7 +191,6 @@ The full threat models are in [SECURITY.md](../SECURITY.md), and the architectur
 - **No independent penetration test and no certification** (for example ISO/IEC 27001 or Common Criteria) of WRM itself.
 - **No commercial support or SLA.** WRM is developed by one maintainer, with the community.
 - **High availability needs PostgreSQL.** [Several WRM nodes](NODES.md) can work on one PostgreSQL database behind a load balancer. When one fails, people go on at another, but the terminals and desktops on it end. An installation on SQLite is one server: plan backups and a restore procedure.
-- **Open items of the security plan** ([status table](SECURITY-PLAN-2026-12.md)), for example the data-directory permissions of the Windows service and the access model for personal and server installations.
 - **WRM is source-available, not open source in the OSI sense** (see [Licence](#licence-for-organisations)). The code is public and can be audited by anyone.
 
 ## Standards and regulations
@@ -229,7 +228,7 @@ I am looking for people and organisations who want to help build a secure, relia
 - **Security researchers and penetration testers:** test WRM and report findings privately ([SECURITY.md](../SECURITY.md#reporting-a-vulnerability)). You are credited in the release notes if you want.
 - **Companies using WRM:** share the results of your audits and penetration tests (privately first if they contain vulnerabilities), tell me which controls your auditors need, and sponsor or commission features that you need.
 - **Compliance and standards experts:** help map WRM to NIS2, DORA, the CRA, ISO/IEC 27001 and other frameworks, and help prepare the documentation they expect.
-- **Developers (Go, JavaScript):** see [CONTRIBUTING.md](../CONTRIBUTING.md) and the open plans in [ROADMAP.md](../ROADMAP.md) and [docs/SECURITY-PLAN-2026-12.md](SECURITY-PLAN-2026-12.md).
+- **Developers (Go, JavaScript):** see [CONTRIBUTING.md](../CONTRIBUTING.md) and the open plans in [ROADMAP.md](../ROADMAP.md).
 - **Translators and technical writers:** the interface and the help are in English and Croatian today; more languages and better documentation are welcome.
 - **Addon authors:** build addons for your needs; publish the generic ones in the [community catalogue](https://github.com/vedranius/wrm-pro-community-addons).
 

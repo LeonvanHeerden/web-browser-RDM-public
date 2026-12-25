@@ -219,13 +219,14 @@ func (c *xlsxCell) String(shared []string) string {
 	return v
 }
 
-func xlsxSheet(r io.Reader, left *int, shared []string) ([][]string, error) {
-	var rows [][]string
+// xlsxSheet reads the first maxInventoryRows rows; more says that there are others with values.
+func xlsxSheet(r io.Reader, left *int, shared []string) (rows [][]string, more bool, err error) {
+	past := false // in a row after them
 	var cell xlsxCell
 	enough := errors.New("enough rows")
 	rowNo, row, next := 0, -1, 0 // elements so far, the current row, the column of a cell without a reference
 	cells, size := 0, 0
-	err := xlsxScan(r, left, func(name string, attrs []xml.Attr) error {
+	err = xlsxScan(r, left, func(name string, attrs []xml.Attr) error {
 		switch name {
 		case "row":
 			row, next = rowNo, 0
@@ -233,8 +234,10 @@ func xlsxSheet(r io.Reader, left *int, shared []string) ([][]string, error) {
 				row = n - 1
 			}
 			if rowNo++; row >= maxInventoryRows {
-				return enough
+				row, past = -1, true
+				return nil
 			}
+			past = false
 			for len(rows) <= row {
 				rows = append(rows, []string{})
 			}
@@ -268,6 +271,10 @@ func xlsxSheet(r io.Reader, left *int, shared []string) ([][]string, error) {
 		case "row":
 			row = -1
 		case "c":
+			if past && cell.open && cell.String(shared) != "" {
+				more = true
+				return enough
+			}
 			if !cell.open || row < 0 || cell.col < 0 || cell.col >= xlsxMaxCols {
 				cell = xlsxCell{}
 				return nil
@@ -295,7 +302,7 @@ func xlsxSheet(r io.Reader, left *int, shared []string) ([][]string, error) {
 	if errors.Is(err, enough) {
 		err = nil
 	}
-	return rows, err
+	return rows, more, err
 }
 
 func parseXLSX(data []byte, want string) (*tableFile, error) {
@@ -391,7 +398,7 @@ func parseXLSX(data []byte, want string) (*tableFile, error) {
 		return nil, fmt.Errorf("sheet %q: %v", t.Sheet, err)
 	}
 	defer rc.Close()
-	if t.rows, err = xlsxSheet(rc, &left, shared); err != nil {
+	if t.rows, t.more, err = xlsxSheet(rc, &left, shared); err != nil {
 		return nil, fmt.Errorf("sheet %q: %w", t.Sheet, err)
 	}
 	return t, nil

@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 	"crypto/rand"
+	"crypto/tls"
+	"database/sql"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -102,11 +104,14 @@ var (
 	addonAppOtherCookie   = regexp.MustCompile(`^a[0-9]{1,9}_`)
 )
 
-// appTLSCertFile / appTLSKeyFile are WRM's own certificate, reused by the per-instance
-// listeners of port mode.
-var appTLSCertFile, appTLSKeyFile string
+// appTLS is the certificate of WRM, also for the per-instance listeners of port mode; nil
+// without HTTPS.
+var appTLS *tls.Config
 
 func addonAppSafePath(p string) bool {
+	if _, err := url.PathUnescape(p); err != nil { // %zz: no request can be made of it
+		return false
+	}
 	return addonAppPathPattern.MatchString(p) && !strings.Contains(p, "//") && !strings.Contains(p, "/../") && !strings.HasSuffix(p, "/..")
 }
 
@@ -203,8 +208,15 @@ func initAddonAppSchema() {
 
 func addonAppLoadConf(iid int) addonAppConf {
 	var raw string
+	if err := db.QueryRow(`SELECT COALESCE(app_conf,'') FROM addon_instances WHERE id=?`, iid).Scan(&raw); noRow(err) != nil {
+		logLine("Addon app instance %d: read its configuration: %v", iid, err)
+	}
+	return addonAppParseConf(raw)
+}
+
+func addonAppParseConf(raw string) addonAppConf {
 	c := addonAppConf{}
-	if db.QueryRow(`SELECT COALESCE(app_conf,'') FROM addon_instances WHERE id=?`, iid).Scan(&raw) == nil && raw != "" {
+	if raw != "" {
 		json.Unmarshal([]byte(raw), &c)
 	}
 	if c.RatePerMin <= 0 {
@@ -228,12 +240,42 @@ func addonAppSaveConf(iid int, c addonAppConf) error {
 	return err
 }
 
+// addonAppChangeConf changes the stored configuration in one step: what somebody else changed
+// meanwhile stays, and one that cannot be read is not replaced by the defaults.
+func addonAppChangeConf(iid int, change func(*addonAppConf)) (c addonAppConf, err error) {
+	err = inTx(func(tx *allOrNothing) {
+		tx.claim(sql.ErrNoRows, `UPDATE addon_instances SET app_conf=app_conf WHERE id=?`, iid) // holds it until the end
+		var raw string
+		if !tx.scan(`SELECT COALESCE(app_conf,'') FROM addon_instances WHERE id=?`, []interface{}{iid}, &raw) {
+			return
+		}
+		c = addonAppParseConf(raw)
+		change(&c)
+		b, _ := json.Marshal(c)
+		tx.Exec(`UPDATE addon_instances SET app_conf=? WHERE id=?`, string(b), iid)
+	})
+	return c, err
+}
+
 func addonAppKey(iid int) string {
 	var v string
 	if db.QueryRow(`SELECT value FROM addon_secrets WHERE instance_id=? AND user_id=0 AND name=?`, iid, addonAppSlotName).Scan(&v) == nil && v != "" {
 		return decryptValue(v)
 	}
 	return ""
+}
+
+// addonAppEnsureKey makes the key of an instance that has none. One that only cannot be read now
+// stays: the app knows it.
+func addonAppEnsureKey(iid int, by string) error {
+	var v string
+	if err := db.QueryRow(`SELECT value FROM addon_secrets WHERE instance_id=? AND user_id=0 AND name=?`, iid, addonAppSlotName).Scan(&v); noRow(err) != nil {
+		return err
+	}
+	if v != "" && decryptValue(v) != "" {
+		return nil
+	}
+	return addonAppNewKey(iid, by)
 }
 
 func addonAppNewKey(iid int, by string) error {
@@ -318,7 +360,7 @@ func addonAppOrigin(r *http.Request, iid int, conf *addonAppConf) (string, error
 		return "", err
 	}
 	scheme := "http"
-	if appTLSCertFile != "" {
+	if appTLS != nil {
 		scheme = "https"
 	}
 	return scheme + "://" + net.JoinHostPort(hostOnly(r.Host), strconv.Itoa(port)), nil
@@ -349,6 +391,7 @@ type addonAppRuntime struct {
 	healthAt  time.Time
 	stepUpAsk map[int]time.Time // user id -> last refusal that needs a step-up
 	portErr   string            // why the port is not open at this node (addonAppOpenPort)
+	stopped   bool              // no longer in addonApps: nothing would close what it opens
 }
 
 var addonApps = struct {
@@ -376,6 +419,8 @@ func addonAppRT(iid int) *addonAppRuntime {
 	return rt
 }
 
+var errAddonAppStopped = addonErrf("E_APP_TUNNEL", "The app of this instance was just stopped; try again")
+
 // addonAppStopHere closes the transport and listener of an instance (removed, disabled, idle).
 func addonAppStopHere(iid int, why string) {
 	addonApps.Lock()
@@ -387,6 +432,7 @@ func addonAppStopHere(iid int, why string) {
 	}
 	rt.mu.Lock()
 	defer rt.mu.Unlock()
+	rt.stopped = true
 	if rt.client != nil {
 		rt.client.Close()
 		rt.client = nil
@@ -404,6 +450,9 @@ func addonAppStopHere(iid int, why string) {
 func (rt *addonAppRuntime) sshClient(connID int, fresh bool) (*ssh.Client, error) {
 	rt.mu.Lock()
 	defer rt.mu.Unlock()
+	if rt.stopped {
+		return nil, errAddonAppStopped
+	}
 	if rt.client != nil && (fresh || rt.connID != connID) {
 		rt.client.Close()
 		rt.client = nil
@@ -506,6 +555,9 @@ func addonAppListen(iid int, conf *addonAppConf, only bool) (int, error) {
 	rt := addonAppRT(iid)
 	rt.mu.Lock()
 	defer rt.mu.Unlock()
+	if rt.stopped {
+		return 0, errAddonAppStopped
+	}
 	if rt.listener != nil {
 		return int(rt.port.Load()), nil
 	}
@@ -542,15 +594,15 @@ func addonAppListen(iid int, conf *addonAppConf, only bool) (int, error) {
 		}
 		ln = wrapAccessListener(ln)
 		srv := &http.Server{
-			Handler:           addonAppPortHandler(iid),
+			Handler: addonAppPortHandler(iid), TLSConfig: appTLS.Clone(),
 			ReadHeaderTimeout: 30 * time.Second, IdleTimeout: 120 * time.Second, MaxHeaderBytes: 64 << 10,
 		}
 		rt.listener = srv
 		rt.port.Store(int64(p))
 		go func() {
 			var err error
-			if appTLSCertFile != "" {
-				err = srv.ServeTLS(ln, appTLSCertFile, appTLSKeyFile)
+			if srv.TLSConfig != nil {
+				err = srv.ServeTLS(ln, "", "")
 			} else {
 				err = srv.Serve(ln)
 			}
@@ -560,7 +612,9 @@ func addonAppListen(iid int, conf *addonAppConf, only bool) (int, error) {
 		}()
 		if conf.Port != p {
 			conf.Port = p
-			addonAppSaveConf(iid, *conf)
+			if _, err := addonAppChangeConf(iid, func(c *addonAppConf) { c.Port = p }); err != nil {
+				logLine("Addon app instance %d: keep its port %d: %v", iid, p, err)
+			}
 		}
 		return p, nil
 	}
@@ -907,6 +961,9 @@ func addonAppServe(w http.ResponseWriter, r *http.Request, iid int) {
 		addonAppDeny(w, origin, 403, "This app does not declare WebSocket", nil)
 		return
 	}
+	if !isWS { // any other upgrade would be a raw connection past the role, the step-up and the headers
+		r.Header.Del("Upgrade")
+	}
 	if !rt.allow(acc.conf.RatePerMin) {
 		w.Header().Set("Retry-After", "5")
 		addonAppDeny(w, origin, 429, "Too many requests for this app instance", nil)
@@ -1029,7 +1086,7 @@ func (s *addonAppStatusWriter) Flush() {
 func addonAppProxy(rt *addonAppRuntime, conf addonAppConf, port int) *httputil.ReverseProxy {
 	rt.mu.Lock()
 	defer rt.mu.Unlock()
-	key := addonAppTargetKey(conf)
+	key := fmt.Sprintf("%s port %d", addonAppTargetKey(conf), port)
 	if rt.proxy != nil && rt.target == key {
 		return rt.proxy
 	}
@@ -1201,7 +1258,7 @@ func addonAppHandler(w http.ResponseWriter, r *http.Request, userID int, admin, 
 	case action == "" && r.Method == http.MethodGet:
 		out := map[string]interface{}{"configured": conf.Configured(), "local": conf.Local, "role": addonAppRole(conf, userID), "step_up_hours": conf.StepUpHours,
 			"websocket": rec.App.WebSocket, "identity": rec.App.Identity, "port": rec.App.Port, "manage": manage,
-			"port_plain_http": addonAppDomain() == "" && appTLSCertFile == ""}
+			"port_plain_http": addonAppDomain() == "" && appTLS == nil}
 		if conf.ConnID > 0 {
 			if c, err := loadConnectionRaw(conf.ConnID); err == nil {
 				out["conn_name"] = c.Name
@@ -1215,7 +1272,7 @@ func addonAppHandler(w http.ResponseWriter, r *http.Request, userID int, admin, 
 				out["local_port"], out["owner_name"], out["node"] = conf.LocalPort, conf.OwnerName, conf.Node
 			}
 			if ps, ok := addonPushStateOf(in.ID); ok {
-				out["push"] = map[string]interface{}{"at": ps.At.UTC().Format(time.RFC3339), "status": ps.Status, "servers": ps.Count}
+				out["push"] = map[string]interface{}{"at": ps.At.UTC().Format(time.RFC3339), "status": ps.Status, "servers": ps.Count, "more": ps.Count >= addonServersMax}
 			}
 			if rec.Servers != nil && rec.Servers.Push != "" && conf.ServersOwner > 0 {
 				out["servers_owner"] = usernameOf(conf.ServersOwner)
@@ -1312,16 +1369,16 @@ func addonAppHandler(w http.ResponseWriter, r *http.Request, userID int, admin, 
 		if req.Operators == nil {
 			req.Operators = []string{}
 		}
-		req.Port = conf.Port
 		req.ServersOwner = userID
-		req.PausedJobs = conf.PausedJobs
-		req.Notify = conf.Notify
-		if err := addonAppSaveConf(in.ID, req); err != nil {
-			jsonError(w, "Cannot save", 500)
+		if _, err := addonAppChangeConf(in.ID, func(cur *addonAppConf) {
+			req.Port, req.PausedJobs, req.Notify = cur.Port, cur.PausedJobs, cur.Notify
+			*cur = req
+		}); err != nil {
+			unchanged(w, "save the configuration of an addon app", err)
 			return
 		}
-		if addonAppKey(in.ID) == "" {
-			addonAppNewKey(in.ID, usernameOf(userID))
+		if err := addonAppEnsureKey(in.ID, usernameOf(userID)); err != nil { // the next opening makes it
+			logLine("Addon app instance %d: make its key: %v", in.ID, err)
 		}
 		if addonAppTargetKey(conf) != addonAppTargetKey(req) || conf.Exe != req.Exe || conf.Owner != req.Owner {
 			addonAppStop(in.ID, "target changed")
@@ -1353,8 +1410,9 @@ func addonAppHandler(w http.ResponseWriter, r *http.Request, userID int, admin, 
 			jitWriteError(w, err)
 			return
 		}
-		if addonAppKey(in.ID) == "" {
-			addonAppNewKey(in.ID, "wrm")
+		if err := addonAppEnsureKey(in.ID, "wrm"); err != nil {
+			databaseDown(w, "the key of an addon app", err)
+			return
 		}
 		rt := addonAppRT(in.ID)
 		if conf.Local {
@@ -1433,7 +1491,10 @@ func addonAppHealth(rt *addonAppRuntime, conf addonAppConf, app *addonApp, iid i
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	tr := &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) { return rt.dial(ctx, conf, app.Port) }, DisableKeepAlives: true}
-	req, _ := http.NewRequestWithContext(ctx, "GET", "http://"+net.JoinHostPort("127.0.0.1", strconv.Itoa(app.Port))+app.HealthPath, nil)
+	req, err := http.NewRequestWithContext(ctx, "GET", "http://"+net.JoinHostPort("127.0.0.1", strconv.Itoa(app.Port))+app.HealthPath, nil)
+	if err != nil {
+		return false
+	}
 	if k := addonAppKey(iid); k != "" && app.Identity {
 		req.Header.Set("Authorization", "Bearer "+k)
 	}

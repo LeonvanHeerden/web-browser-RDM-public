@@ -129,6 +129,8 @@ type closeBoth struct {
 	also func() error
 }
 
+func (c *closeBoth) CloseWrite() error { return closeWrite(c.Conn) }
+
 func (c *closeBoth) Close() error {
 	err := c.Conn.Close()
 	c.also()
@@ -278,6 +280,44 @@ func psWinReadDenyFilter() string {
 
 var aiWinLevels = map[string]string{"critical": "1", "error": "1,2", "warning": "1,2,3", "information": "1,2,3,4,0", "": ""}
 
+// psTextEncoding finds out how a text file is written: Windows PowerShell takes a file without a
+// byte order mark for ANSI in Get-Content and for UTF-8 in Select-String, and shows the letters of
+// the other kind as wrong characters. The first and the last $size bytes decide, by what there is
+// more of: a single bad byte or a cut letter does not make a file ANSI.
+const psTextEncoding = `$enc = { param($file, $size = 131072)
+  try { $s = [IO.File]::Open($file, 'Open', 'Read', 'ReadWrite, Delete') } catch { return 'UTF8' }
+  try {
+    $b = New-Object byte[] $size
+    $letter = '[\xC2-\xDF][\x80-\xBF]|[\xE0-\xEF][\x80-\xBF]{2}|[\xF0-\xF4][\x80-\xBF]{3}'
+    $utf = 0; $other = 0
+    foreach ($at in @(0, [Math]::Max(0, $s.Length - $size)) | Select-Object -Unique) {
+      [void]$s.Seek($at, 'Begin')
+      $n = $s.Read($b, 0, $size)
+      if ($at -eq 0 -and $n -ge 2) {
+        if ($b[0] -eq 255 -and $b[1] -eq 254) { return 'Unicode' }
+        if ($b[0] -eq 254 -and $b[1] -eq 255) { return 'BigEndianUnicode' }
+      }
+      $t = [Text.Encoding]::GetEncoding(28591).GetString($b, 0, $n)
+      if ($at -gt 0) { $t = $t -creplace '^[\x80-\xBF]{1,3}', '' }
+      if ($at + $n -lt $s.Length) { $t = $t -creplace '[\xC2-\xF4][\x80-\xBF]{0,2}$', '' }
+      $utf += [regex]::Matches($t, $letter).Count
+      $other += ($t -creplace ('[\x00-\x7F]+|' + $letter), '').Length
+    }
+    if ($other -gt $utf) { 'Default' } else { 'UTF8' }
+  } finally { $s.Dispose() }
+}
+`
+
+// psLinkOnPath returns the first link or junction on the way from an item up to the folder $top
+// (not included; the drive when there is none). A link hides the real file from the checks.
+const psLinkOnPath = `$linkOn = { param($x, $top)
+  while ($x -and $x.FullName -ne $top) {
+    if ($x.Attributes -band [IO.FileAttributes]::ReparsePoint) { return $x.FullName }
+    if ($x -is [IO.DirectoryInfo]) { $x = $x.Parent } else { $x = $x.Directory }
+  }
+}
+`
+
 // planWindows turns a Windows tool call into a PowerShell script.
 func (s *aiSession) planWindows(name string, in aiToolInput) (*aiPlanned, error) {
 	read := func(display, script string) (*aiPlanned, error) {
@@ -402,22 +442,21 @@ Get-NetTCPConnection -State Listen | Sort-Object LocalPort | Select-Object Local
 			rec = " -Recurse"
 		}
 		script := "$p = " + psQuote(p) + "\nif (-not (Test-Path -LiteralPath $p)) { throw ('No such file or folder: ' + $p) }\n$i = Get-Item -LiteralPath $p -Force\n" +
-			// a link or junction on the way would hide the real file from the checks
-			"$x = $i; while ($x) { if ($x.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw ('The path goes through a link or junction: ' + $x.FullName + '. Use the real path.') }; if ($x.PSIsContainer) { $x = $x.Parent } else { $x = $x.Directory } }\n" +
-			"'WRM-REAL ' + $i.FullName\n" +
+			psLinkOnPath + "$l = & $linkOn $i; if ($l) { throw ('The path goes through a link or junction: ' + $l + '. Use the real path.') }\n" +
+			"'WRM-REAL ' + $i.FullName\n" + psTextEncoding +
 			"if ($i.PSIsContainer) {\n"
 		if g == "" {
 			script += "  $inc = " + inc + "\n  Get-ChildItem -LiteralPath $p -Force" + rec + " -ErrorAction SilentlyContinue | Where-Object { $n = $_.Name; @($inc | Where-Object { $n -like $_ }).Count -gt 0 } | Sort-Object LastWriteTime -Descending | Select-Object -First " + strconv.Itoa(limit) +
 				" | Format-Table Mode, LastWriteTime, @{n='Size KB';e={if (-not $_.PSIsContainer) {[math]::Round($_.Length/1KB,1)}}}, FullName -AutoSize\n"
 		} else {
-			script += "  Get-ChildItem -LiteralPath $p -Force -Recurse -File -Include " + incSearch + " -ErrorAction SilentlyContinue | Where-Object { $_.Length -lt 200MB } | Where-Object { " + psWinReadDenyFilter() + " } | Select-String -SimpleMatch -Pattern " + psQuote(g) +
-				" -ErrorAction SilentlyContinue | Select-Object -First " + strconv.Itoa(limit) + " | ForEach-Object { '{0}:{1}: {2}' -f $_.Path, $_.LineNumber, $_.Line.Trim() }\n"
+			script += "  Get-ChildItem -LiteralPath $p -Force -Recurse -File -Include " + incSearch + " -ErrorAction SilentlyContinue | Where-Object { $_.Length -lt 200MB -and -not (& $linkOn $_ $i.FullName) } | Where-Object { " + psWinReadDenyFilter() + " } | ForEach-Object { $_ | Select-String -SimpleMatch -Encoding (& $enc $_.FullName) -Pattern " + psQuote(g) +
+				" -ErrorAction SilentlyContinue } | Select-Object -First " + strconv.Itoa(limit) + " | ForEach-Object { '{0}:{1}: {2}' -f $_.Path, $_.LineNumber, $_.Line.Trim() }\n"
 		}
 		script += "} else {\n  'File: {0}  ({1:N0} bytes, changed {2:yyyy-MM-dd HH:mm:ss})' -f $i.FullName, $i.Length, $i.LastWriteTime\n"
 		if g == "" {
-			script += "  Get-Content -LiteralPath $p -Tail " + strconv.Itoa(lines) + "\n"
+			script += "  Get-Content -LiteralPath $p -Encoding (& $enc $p 2097152) -Tail " + strconv.Itoa(lines) + "\n"
 		} else {
-			script += "  Select-String -LiteralPath $p -SimpleMatch -Pattern " + psQuote(g) + " | Select-Object -Last " + strconv.Itoa(lines) + " | ForEach-Object { '{0}: {1}' -f $_.LineNumber, $_.Line }\n"
+			script += "  Select-String -LiteralPath $p -Encoding (& $enc $p 2097152) -SimpleMatch -Pattern " + psQuote(g) + " | Select-Object -Last " + strconv.Itoa(lines) + " | ForEach-Object { '{0}: {1}' -f $_.LineNumber, $_.Line }\n"
 		}
 		script += "}"
 		disp := "files " + p

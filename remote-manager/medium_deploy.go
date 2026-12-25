@@ -1438,6 +1438,9 @@ var mdOpenHost = func(uid int, cfg *mdConfig, server string, fn func(mdHost, str
 		s := cfg.server(server)
 		return fmt.Errorf("no WRM connection is linked to %s (%s@%s:%d); add or choose one under Servers", server, s.User, s.Host, s.Port)
 	}
+	if err := link.moved(server); err != nil {
+		return err
+	}
 	conn, err := loadConnection(link.ConnID)
 	if err != nil || conn.UserID != uid || !isSSHProtocol(conn) {
 		return fmt.Errorf("the connection linked to %s is not available", server)

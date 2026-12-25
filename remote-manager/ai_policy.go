@@ -826,8 +826,11 @@ func aiEvaluateAuto(auto *aiAutoLimits, cmd, home string, now time.Time, v roVer
 		st.at(segs, i)
 		stack.leave(s, st.sure)
 		seg := s
-		seg.Redirs = nil // checked above
-		if st.segment(seg).ReadOnly && (v.Git == "" || !isGit(s)) && len(s.Words) == len(p.Segs[i].Words) {
+		seg.Redirs = nil                                // checked above
+		if why := st.hiddenSecrets(seg, 4); why != "" { // also a find that is harmless without the cat behind it
+			return aiDecision{Action: aiApprove, Rule: "auto_outside", Reason: "the command may read sensitive files (" + why + ")"}
+		}
+		if st.segment(seg).ReadOnly && !(all && shHoldsCommand(s.Words)) && (v.Git == "" || !isGit(s)) && len(s.Words) == len(p.Segs[i].Words) {
 			continue
 		}
 		operands := aiPathOperands(name, s.Words[1:])
@@ -836,7 +839,7 @@ func aiEvaluateAuto(auto *aiAutoLimits, cmd, home string, now time.Time, v roVer
 			operands = append(operands, aiPathOperands(first, all[1:])...)
 		}
 		for _, w := range operands {
-			if why := st.denied(w); why != "" {
+			if why := st.operandDenied(w); why != "" {
 				return aiDecision{Action: aiApprove, Rule: "auto_outside", Reason: w + " is a sensitive file (" + why + ")"}
 			}
 		}

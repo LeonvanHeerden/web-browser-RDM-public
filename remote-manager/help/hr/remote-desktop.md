@@ -41,6 +41,7 @@ Kopiranje i lijepljenje rade u oba smjera kad su uključena dva prekidača: prav
 - Promjena **vrijedi od sljedećeg spajanja**. Na traci se tada pojavi **↻ Od sljedećeg spajanja**; klik odmah ponovno spaja.
 - 🔒 i sivi prekidač znače da je međuspremnik isključio administrator; zadržite pokazivač na prekidaču i piše razlog. Kad ga administrator isključi, otvorene sesije odmah ostaju bez međuspremnika.
 - Na dijeljenoj radnoj površini prekidače mijenja samo vlasnik veze. Ista ograničenja vrijede za sve u sesiji.
+- **VNC:** ako `č` ili `é` stignu pogrešno, u opcijama udaljene radne površine promijenite **Tekst međuspremnika** u ISO 8859-1. TigerVNC i neki drugi ondje poznaju samo zapadnoeuropska slova; čćšđž ne prolaze kroz njihov međuspremnik, ali se mogu tipkati.
 
 Na novoj instalaciji pravilo je isključeno. Instalacija koja je pri nadogradnji već imala veze zadržava međuspremnik, osim ako je administrator odlučio drukčije ili je razina sigurnosti Tvrtka ili Enterprise.
 
@@ -51,6 +52,9 @@ Za datoteke trebaju pravilo administratora **Prijenos datoteka s udaljenom radno
 - Mogu se slati datoteke do `max_upload_mb`. Svaki prijenos upisuje se u **Administracija → Prijenosi datoteka**, s veličinom i SHA-256.
 - Svaka sesija dobiva svoj prazan disk, u `/tmp` na računalu na kojem radi guacd. WRM ga briše kad sesija završi ako guacd radi na istom računalu ili u WRM-ovu kontejneru; uz Docker Compose nestaje nakon 7 dana bez promjene u njemu. Kad guacd radi drugdje, administrator ga mora čistiti ondje (README, *File transfer*).
 - VNC i Telnet nemaju prijenos datoteka. Za SSH poslužitelj koristite upravitelj datoteka.
+
+## VNC veze nemaju točku stanja
+WRM ne provjerava redovito VNC poslužitelje. Neki od njih, na primjer TigerVNC, provjeru broje kao neuspjelu prijavu i nakon pet takvih odbijaju sve s adrese WRM-a, pa se radna površina više ne otvara. **Provjeri status sada** i dalje provjerava port. Za poslužitelj kojem to ne smeta, na primjer x11vnc ili konzola virtualnog računala, uključite **Redovito provjeravaj dostupnost** u opcijama udaljene radne površine te veze.
 
 ## Zvuk
 Zvuk (RDP) je isključen dok ga veza ne uključi.

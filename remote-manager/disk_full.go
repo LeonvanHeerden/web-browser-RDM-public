@@ -66,6 +66,9 @@ func databaseHeartbeat(err error) {
 
 // databaseDownText is what people read when a statement failed with err.
 func databaseDownText(err error) string {
+	if errors.Is(err, errDirectoryDown) {
+		return "The directory that checks your password cannot be reached. Try again later."
+	}
 	if noteDatabaseFull(err) {
 		return databaseFullMessage()
 	}

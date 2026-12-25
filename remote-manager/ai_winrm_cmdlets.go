@@ -86,7 +86,7 @@ func init() {
 	one("Get-Help", "Name", "Name= Category= Component= Functionality= Role= Detailed Full Examples Parameter=")
 	one("Get-Counter", "Counter", "Counter= ListSet= MaxSamples= SampleInterval=")
 	one("Get-LocalUser Get-LocalGroup", "Name", "+fed Name= SID=")
-	one("Get-LocalGroupMember", "Group Member", "+fed Group|Name= SID= Member=")
+	one("Get-LocalGroupMember", "Group Member", "+fed Group= Name= SID= Member=")
 	one("Get-ScheduledTask", "TaskName TaskPath", "TaskName= TaskPath=")
 	one("Get-ScheduledTaskInfo", "TaskName TaskPath", "+fed TaskName= TaskPath=")
 	one("Get-WindowsFeature", "Name", "Name=")
@@ -136,9 +136,9 @@ func init() {
 	one("Get-DnsClient Get-DnsClientServerAddress", "InterfaceAlias", "+fed "+iface+"AddressFamily= ConnectionSpecificSuffix=")
 	one("Get-DnsClientCache", "Entry", "Entry= Name|RecordName= Type|RecordType= Status= Section= Data|RecordData=")
 	one("Get-DnsClientGlobalSetting Get-DnsClientNrptPolicy Get-DnsClientNrptRule", "", "")
-	one("Resolve-DnsName", "Name Type", "Name= Type= Server= DnsOnly CacheOnly DnssecOk DnssecCd NoHostsFile LlmnrNetbiosOnly LlmnrOnly NetbiosFallback NoIdn NoRecursion QuickTimeout TcpOnly")
-	one("Test-Connection", "ComputerName", "ComputerName|TargetName|CN|IPAddress= Count= BufferSize|Size= Delay= TimeToLive|TTL= Quiet IPv4 IPv6 Ping ResolveDestination TimeoutSeconds= Traceroute TcpPort=")
-	one("Test-NetConnection tnc", "ComputerName CommonTCPPort", "ComputerName|RemoteAddress|CN= CommonTCPPort= Port|RemotePort= TraceRoute Hops= InformationLevel= DiagnoseRouting ConstrainInterface= ConstrainSourceAddress=")
+	psAdd("Resolve-DnsName", "Name Type", "Name= Type= Server= DnsOnly CacheOnly DnssecOk DnssecCd NoHostsFile LlmnrNetbiosOnly LlmnrOnly NetbiosFallback NoIdn NoRecursion QuickTimeout TcpOnly", psLookupCmdlet)
+	psAdd("Test-Connection", "ComputerName", "ComputerName|TargetName|CN|IPAddress= Count= BufferSize|Size= Delay= TimeToLive|TTL= Quiet IPv4 IPv6 Ping ResolveDestination TimeoutSeconds= Traceroute TcpPort=", psLookupCmdlet)
+	psAdd("Test-NetConnection tnc", "ComputerName CommonTCPPort", "ComputerName|RemoteAddress|CN= CommonTCPPort= Port|RemotePort= TraceRoute Hops= InformationLevel= DiagnoseRouting ConstrainInterface= ConstrainSourceAddress=", psLookupCmdlet)
 	one("Test-ComputerSecureChannel Test-WSMan", "", "")
 
 	// ─── disks and shares ───

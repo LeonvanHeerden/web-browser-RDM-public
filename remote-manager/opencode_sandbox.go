@@ -7,7 +7,6 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
-	"io"
 	"log"
 	"net"
 	"net/http"
@@ -474,9 +473,7 @@ func ocSandboxProvider(base string) (string, *ocProxy, error) {
 				if err != nil {
 					return
 				}
-				defer t.Close()
-				go func() { io.Copy(t, c); t.Close() }()
-				io.Copy(c, t)
+				relayConns(c, c, t, func(int, bool) {})
 			}()
 		}
 	}()

@@ -419,7 +419,14 @@ func stopUser(w http.ResponseWriter, r *http.Request, adminID int, target *userR
 	}
 	ended, err := endUserAccess(r, target.ID, adminID, why, func(tx *allOrNothing) {
 		tx.Exec(`UPDATE users SET disabled=1 WHERE id=?`, target.ID)
+		if target.IsAdmin {
+			tx.keepsAdmin()
+		}
 	})
+	if errors.Is(err, errLastAdmin) {
+		jsonError(w, "The last active administrator cannot be stopped", 400)
+		return
+	}
 	if err != nil {
 		notStored(w, "stop an account", "What the account had open was ended, but the account is not disabled.", err)
 		return

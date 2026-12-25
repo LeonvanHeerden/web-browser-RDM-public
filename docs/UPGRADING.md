@@ -2,6 +2,23 @@
 
 In general: replace the executable, AppImage or container image and keep the database and the encryption key. Database changes are additive, so the previous version still starts on the database after an upgrade. The notes below list what changes per version, newest first; see also the [changelog](../CHANGELOG.md).
 
+## Upgrading from v14.63.1
+
+- **Database:** one new table and three new columns, added at the first start. The previous version still starts on the database.
+- **LDAP with a group base:** groups outside the group base no longer give roles, teams or access, also when the directory names them in `memberOf`. Check with *Test sign-in* that your rules name groups under the base, or empty the group base. Otherwise the regular check ends the access of the people concerned.
+- **Active Directory:** the primary group ("Domain Users") counts now. A rule that names it starts to match, for almost everybody in the domain.
+- **LDAP size limits:** a directory that cuts off its answer refuses the sign-in instead of leaving groups out. Raise the limit for the service account.
+- **VNC connections lose their status dot.** Turn on *Check its up/down status regularly* in the remote desktop options of servers that do not mind a check, such as x11vnc or the consoles of virtual machines. TigerVNC does mind.
+- **Self-signed certificate:** 30 days before its end WRM makes a new one, valid for two years, with the same key and browsers warn once more.
+- **Bitwarden (without Docker):** the runtime that is there goes on working. An administrator can press *Prepare again* in the Bitwarden tab to get the packages with fixed versions.
+- **Assistants** ask before a few more reads: lookups with a DNS server outside your network or with unusually long names, and `openssl`, `dnf`, `yum` or `docker search` with an address. In automatic mode with `*` they also ask when `find`, `grep -r`, `sh -c` or `$(…)` reads a sensitive file; a search through a whole project still runs. Deletes that `find` feeds (`find … | xargs rm`) ask in `/srv`, `/opt`, `/home` and `/var/www`, and are refused in system folders and `/var/log`.
+- **`find` with `--`** (`find -- /srv -name …`) no longer counts as reading, because `find` still runs actions behind it. Leave out the `--`. If assistants worked in read-only or ask mode with v14.54.0 to v14.63.1, search the audit log for commands with `find` and `--`.
+- **Recordings:** at Business and Enterprise a session is recorded to its end, also beyond `recording_max_mb`. Watch the free space when sessions are long; an alert names them.
+- **Personal addons:** each user may have 25 with 256 MB together (`addon_personal_max`, `addon_personal_mb`). What is installed stays.
+- **SCIM:** a request that would end the last active administrator gets 409. Make another account an administrator; the identity provider then ends this one with its next request.
+- **Syslog export** may send some entries twice after a connection that broke. Nothing is lost.
+- **API clients:** `POST /api/config/import` also answers `not_stored` and `no_proxy`, `GET /api/credentials/{id}/usage` has a `kind` for each entry, and `POST /api/addons/drafts/{id}/install` accepts the `hash` of the draft that was shown.
+
 ## Upgrading from v14.63.0
 
 - **Database:** no schema change, no new settings. The previous version still starts on the database.

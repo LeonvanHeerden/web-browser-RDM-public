@@ -69,6 +69,15 @@ func scimUnavailable(w http.ResponseWriter, what string, err error) {
 	scimError(w, http.StatusInternalServerError, "", databaseDownMessage)
 }
 
+// scimNotChanged answers a request that left the account as it was.
+func scimNotChanged(w http.ResponseWriter, what string, err error) {
+	if errors.Is(err, errLastAdmin) {
+		scimError(w, http.StatusConflict, "", "This account is the last active administrator of WRM and stays enabled. Make another account an administrator, then send the request again.")
+		return
+	}
+	scimUnavailable(w, what, err)
+}
+
 // scimAuth finds the provisioning client of a bearer token (nil: not a valid one).
 func scimAuth(r *http.Request) (*scimClient, error) {
 	h := r.Header.Get("Authorization")
@@ -529,7 +538,7 @@ func scimUsers(w http.ResponseWriter, r *http.Request, c *scimClient, id string)
 				return
 			}
 			if err := scimSaveUser(r, c, &before, s); err != nil {
-				scimUnavailable(w, "change an account", err)
+				scimNotChanged(w, "change an account", err)
 				return
 			}
 			scimJSON(w, 200, s.resource(r))
@@ -550,13 +559,13 @@ func scimUsers(w http.ResponseWriter, r *http.Request, c *scimClient, id string)
 				return
 			}
 			if err := scimSaveUser(r, c, &before, s); err != nil {
-				scimUnavailable(w, "change an account", err)
+				scimNotChanged(w, "change an account", err)
 				return
 			}
 			scimJSON(w, 200, s.resource(r))
 		case http.MethodDelete:
 			if err := scimDeleteUser(r, c, s); err != nil {
-				scimUnavailable(w, "remove an account", err)
+				scimNotChanged(w, "remove an account", err)
 				return
 			}
 			w.WriteHeader(204)
@@ -666,31 +675,27 @@ func scimSaveUser(r *http.Request, c *scimClient, before, s *scimUser) error {
 	return nil
 }
 
+const scimRefusedAction = "scim.disable_refused"
+
 // scimDisable disables a provisioned account and ends all its access, together with what store
-// writes. The last active administrator stays enabled.
+// writes. The last active administrator stays enabled: nothing is stored, the identity provider
+// gets an error (so that it asks again) and the administrators an alert.
 func scimDisable(r *http.Request, userID int, reason string, store func(*allOrNothing)) error {
 	username := usernameOf(userID)
 	admin, err := readIsAdmin(userID)
 	if err != nil {
 		return err
 	}
-	if admin {
-		admins, err := activeAdminCount(db)
-		if err != nil {
-			return err
-		}
-		if admins <= 1 {
-			if err := inTx(store); err != nil {
-				return err
-			}
-			auditLogAs(r, userID, username, "scim.disable_refused", username, map[string]string{"reason": "last active administrator"})
-			return nil
-		}
-	}
 	ended, err := endUserAccess(r, userID, 0, reason, func(tx *allOrNothing) {
 		store(tx)
 		tx.Exec(`UPDATE users SET disabled=1 WHERE id=?`, userID)
+		if admin {
+			tx.keepsAdmin()
+		}
 	})
+	if errors.Is(err, errLastAdmin) {
+		auditLogAs(r, userID, username, scimRefusedAction, username, map[string]string{"reason": "last active administrator"})
+	}
 	if err != nil {
 		return err
 	}

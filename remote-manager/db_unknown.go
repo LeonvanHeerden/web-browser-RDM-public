@@ -70,8 +70,8 @@ func notSignedIn(w http.ResponseWriter, err error) {
 	jsonError(w, "Unauthorized", 401)
 }
 
-// inTx stores all that change writes, or nothing. Its reads go through tx too, after a first
-// write: SQLite refuses to write in a transaction that has read an older state.
+// inTx stores all that change writes, or nothing. Its reads go through tx too: another connection
+// would wait for the end of this transaction.
 func inTx(change func(tx *allOrNothing)) error {
 	begun, err := db.Begin()
 	if err != nil {
@@ -160,4 +160,12 @@ func readIDs(d dbHandle, query string, args ...interface{}) ([]int, error) {
 		list = append(list, id)
 	}
 	return list, rows.Err()
+}
+
+// rowsChanged is how many rows a statement changed: rowsChanged(db.Exec(…)).
+func rowsChanged(res sql.Result, err error) (int64, error) {
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
 }

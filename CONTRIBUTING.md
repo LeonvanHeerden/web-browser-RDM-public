@@ -28,7 +28,7 @@ check.
 cd remote-manager
 gofmt -l .                      # must print nothing
 go vet ./...
-go test -race -count=1 -timeout 45m ./...             # unit + integration tests (security, roles, 2FA, encryption, recording, audit…)
+../tools/test-parts.sh 3 -race  # in three processes: unit + integration tests (security, roles, 2FA, encryption, recording, audit…)
 go build -o wrm-server .
 HTTPS_SELF_SIGNED=1 PORT=8080 ./wrm-server   # open https://localhost:8080
 ```
@@ -135,6 +135,8 @@ Include `v1244_test.go`, `v1244_extra_test.go` and `git_relay_test.go` in the fu
 Use isolated generic browser/agent fixtures for Monitoring, simultaneous live panels, Functionality hostname filters, real XML/registry uploads, MCP controls/install scripts, terminal startup/context and replay at phone/desktop widths. Never add private attachments, actual hostnames, exported credentials or downloaded fixture databases to the repository. Distinguish actual Zabbix/PSK/provider requests from protocol mocks and cross-builds from native OS runs. See [v12.4.4 validation](docs/RELEASE_SUMMARY_v12.4.4.md).
 
 `node --test tools/test-git-client.js` verifies client relay response bytes and cancellation at the 8 MiB budget, including responses without a declared Content-Length. The release workflow runs it with the existing Node suites.
+
+The workflow *Real systems* starts real servers (OpenLDAP, Samba AD, MinIO, Vault, xrdp, VNC, WinRM on Windows and others) with the scripts in `tools/real-systems/` and runs the `real_*_test.go` against them, every week and in pull requests that touch those parts. Without the servers, and the `WRM_REAL_*` variables that the scripts print, these tests are skipped. To run them on Ubuntu 24.04, follow the first lines of each script, for example `eval "$(tools/real-systems/ldap.sh start)"` as root.
 
 The CI job *UI in a browser* starts a WRM with an empty database and runs every `tools/test-*.js` that reads `WRM_URL`; a release waits for it. New browser tests start the browser with `tools/browser.js` and must not depend on the language or the data that another test left.
 

@@ -757,10 +757,10 @@ var psNatives = map[string]*psNative{
 	"quser":       {words: psRe(`|` + psName)},
 	"qwinsta":     {opts: psRe(`mode|flow|connect|counter|vm`), words: psRe(`|` + psName)},
 	"query":       {opts: psRe(`mode|flow|connect|counter|vm`), words: psRe(`(user|session|process)( ` + psName + `)?`)},
-	"ping":        {opts: psRe(`a|f|4|6`), value: psRe(`n|l|i|w`), words: psRe(`[\w.:%-]+`)}, // -t never ends
-	"tracert":     {opts: psRe(`d|4|6`), value: psRe(`h|w`), words: psRe(`[\w.:%-]+`)},
-	"pathping":    {opts: psRe(`n|4|6`), value: psRe(`h|q|p|w`), words: psRe(`[\w.:%-]+`)},
-	"nslookup":    {opts: psRe(`(type|query|querytype|q|timeout|retry|port)=\w+|debug|nodebug`), words: psRe(`[\w.:%-]+( [\w.:%-]+)?`)},
+	"ping":        {opts: psRe(`a|f|4|6`), value: psRe(`n|l|i|w`), words: psRe(`[\w.:%-]+`), check: psLookup}, // -t never ends
+	"tracert":     {opts: psRe(`d|4|6`), value: psRe(`h|w`), words: psRe(`[\w.:%-]+`), check: psLookup},
+	"pathping":    {opts: psRe(`n|4|6`), value: psRe(`h|q|p|w`), words: psRe(`[\w.:%-]+`), check: psLookup},
+	"nslookup":    {opts: psRe(`(type|query|querytype|q|timeout|retry|port)=\w+|debug|nodebug`), words: psRe(`[\w.:%-]+( [\w.:%-]+)?`), check: psLookup},
 	"findstr": {fed: true, opts: psRe(`[belrixvnmop]+|c:.+`), words: psRe(`|.+`), check: func(opts, words []string, fed bool) string {
 		n := 1
 		for _, o := range opts {

@@ -23,7 +23,7 @@ Run everything from `remote-manager/` unless noted:
 ```
 gofmt -l .                      # must print nothing
 go vet ./...
-go test -race -count=1 -timeout 45m ./...   # full suite, about 15 minutes
+../tools/test-parts.sh 3 -race  # full suite in three processes, about 10 minutes on 4 cores
 node ../tools/check-ui.js       # UI: JS syntax + en/hr translation keys
 node ../tools/check-links.js    # links inside the Markdown files
 ```

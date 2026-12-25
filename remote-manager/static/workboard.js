@@ -960,7 +960,7 @@
   // ── catalog and settings dialogs ──
   function modal(id, html) {
     let m = $(id);
-    if (!m) { m = document.createElement('div'); m.className = 'modal-overlay'; m.id = id; document.body.appendChild(m); m.addEventListener('mousedown', e => { if (e.target === m) closeModal(id); }); }
+    if (!m) { m = document.createElement('div'); m.className = 'modal-overlay'; m.id = id; document.body.appendChild(m); m.addEventListener('mousedown', e => { if (e.target === m) wrmDrafts.leave(m, () => closeModal(id)); }); }
     m.innerHTML = `<div class="modal wb-modal">${html}</div>`;
     m.classList.add('open');
     return m;

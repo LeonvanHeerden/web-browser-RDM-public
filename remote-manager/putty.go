@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bufio"
 	"bytes"
 	"fmt"
 	"net"
@@ -63,15 +62,17 @@ func regString(v string) (string, bool) {
 	return b.String(), true
 }
 
+// puttyValues are the values of a session that WRM uses.
+var puttyValues = map[string]bool{"protocol": true, "hostname": true, "portnumber": true, "username": true, "publickeyfile": true, "serialline": true,
+	"proxymethod": true, "proxyhost": true, "proxyport": true, "proxyusername": true, "proxypassword": true, "proxydns": true}
+
 // parsePuttyReg returns the sessions of a .reg export in file order.
 func parsePuttyReg(text string) ([]*puttySession, error) {
 	var out []*puttySession
 	var cur *puttySession
-	sc := bufio.NewScanner(strings.NewReader(text))
-	sc.Buffer(make([]byte, 64*1024), 1<<20)
 	header := false
-	for sc.Scan() {
-		line := strings.TrimSpace(sc.Text())
+	for line := range strings.SplitSeq(text, "\n") {
+		line = strings.TrimSpace(line)
 		if line == "" || strings.HasPrefix(line, ";") {
 			continue
 		}
@@ -96,6 +97,9 @@ func parsePuttyReg(text string) ([]*puttySession, error) {
 			if err != nil {
 				name = raw
 			}
+			if len(out) >= importMaxItems {
+				return nil, fmt.Errorf("the file has more than %d sessions: split it into smaller files", importMaxItems)
+			}
 			cur = &puttySession{name: strings.TrimSpace(name), vals: map[string]string{}}
 			out = append(out, cur)
 			continue
@@ -108,7 +112,7 @@ func parsePuttyReg(text string) ([]*puttySession, error) {
 			continue
 		}
 		name, ok := regString(line[:eq+1])
-		if !ok {
+		if !ok || !puttyValues[strings.ToLower(name)] {
 			continue
 		}
 		v := line[eq+2:]
@@ -160,6 +164,9 @@ func importPuTTYWith(im *importer, data []byte, folder string) (*importResult, e
 		}
 		im.puttySession(s.name, get, folder)
 	}
+	if im.stopped() {
+		return nil, im.err
+	}
 	if len(im.items) == 0 && len(im.res.Skipped) == 0 {
 		return nil, fmt.Errorf("no PuTTY sessions found (only Default Settings)")
 	}
@@ -184,19 +191,21 @@ func importPuTTYWith(im *importer, data []byte, folder string) (*importResult, e
 				pid = &id
 			}
 		}
-		// The name counts without regard to case; PostgreSQL's key does not know that.
-		db.Exec(`DELETE FROM putty_sessions WHERE user_id=? AND name=? COLLATE NOCASE`, userID, it.puttyOwn)
-		db.Exec(`INSERT INTO putty_sessions (user_id, name, proxy_id) VALUES (?,?,?) ON CONFLICT(user_id, name) DO UPDATE SET proxy_id=excluded.proxy_id`,
-			userID, it.puttyOwn, pid)
-		if pid == nil {
+		linked := 0
+		if err := inTx(func(tx *allOrNothing) {
+			// The name counts without regard to case; PostgreSQL's key does not know that.
+			tx.Exec(`DELETE FROM putty_sessions WHERE user_id=? AND name=? COLLATE NOCASE`, userID, it.puttyOwn)
+			tx.Exec(`INSERT INTO putty_sessions (user_id, name, proxy_id) VALUES (?,?,?) ON CONFLICT(user_id, name) DO UPDATE SET proxy_id=excluded.proxy_id`,
+				userID, it.puttyOwn, pid)
+			if pid != nil {
+				linked = int(tx.count(`UPDATE connections SET proxy_id=? WHERE user_id=? AND `+puttyLinkWhere, *pid, userID, it.puttyOwn))
+			}
+		}); err != nil {
+			logLine("import of PuTTY sessions: %v", err)
+			im.note(it.c.Name, "the proxy of this session was not linked (the database is busy) — import the file again")
 			continue
 		}
-		res, err := db.Exec(`UPDATE connections SET proxy_id=? WHERE user_id=? AND `+puttyLinkWhere,
-			*pid, userID, it.puttyOwn)
-		if err == nil {
-			n, _ := res.RowsAffected()
-			im.res.Linked += int(n)
-		}
+		im.res.Linked += linked
 	}
 	if im.res.Proxies > 0 {
 		hub.sendTo(userID, []byte(`{"type":"proxies_changed"}`))
@@ -261,7 +270,7 @@ func (im *importer) puttySession(name string, get func(string) string, folder st
 	default:
 		im.note(name, "PuTTY proxy type (Telnet or local command) not imported — set a proxy or jump host in the connection")
 	}
-	im.items = append(im.items, item)
+	im.push(item)
 }
 
 // itemProxy resolves the proxy of an imported session once.
@@ -337,6 +346,7 @@ func (im *importer) proxyID(conn string, in *proxyInput) int {
 	}
 	id64, _ := res.LastInsertId()
 	im.proxies[key] = int(id64)
+	im.newProxies = append(im.newProxies, int(id64))
 	im.res.Proxies++
 	return int(id64)
 }

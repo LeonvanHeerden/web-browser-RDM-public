@@ -955,7 +955,7 @@ kbd { font-family: var(--font-mono); font-size: 10px; background: var(--bg4); bo
 
 /* Dialogs (uiConfirm / uiPrompt) */
 #modal-dialog .modal { width: 400px; }
-#dialog-msg { font-size: 12.5px; color: var(--text2); margin-bottom: 14px; white-space: pre-line; line-height: 1.5; }
+#dialog-msg { font-size: 12.5px; color: var(--text2); margin-bottom: 14px; white-space: pre-line; overflow-wrap: anywhere; line-height: 1.5; }
 
 /* The top bar lives in #center, so react to the width of #center, not the viewport */
 #center { container-type: inline-size; }
@@ -1923,7 +1923,7 @@ details.help summary { cursor: pointer; color: var(--accent); font-weight: 600; 
   <div class="ctx-item" id="fm-ctx-preview-btn" onclick="fmCtxPreview()">▶ <span data-i18n="pv_open">Preview</span></div>
   <div class="ctx-item" id="fm-ctx-edit-btn" onclick="fmCtxEdit()">📝 <span data-i18n="fm_edit">Edit</span></div>
   <div class="ctx-item" id="fm-ctx-dl-btn" onclick="fmCtxDownload()">📥 Download</div>
-  <div class="ctx-item" data-perm="write" onclick="fmCtxTransfer()">⚡ <span data-i18n="fm_transfer_to">Transfer to Server</span></div>
+  <div class="ctx-item" data-perm="transfer" onclick="fmCtxTransfer()">⚡ <span data-i18n="fm_transfer_to">Transfer to Server</span></div>
   <div class="ctx-item" id="fm-ctx-ai-btn" onclick="hideFmCtx();sendSelectionToAI(fmCtxState.winId,fmCtxState.path)">✦ <span data-i18n="ctx_ai">Send selection to AI</span></div>
   <div class="ctx-item" id="fm-ctx-term-btn" onclick="fmCtxTerminal()">⌨ <span data-i18n="fm_open_term_here">Open terminal here</span></div>
   <div class="ctx-item" onclick="fmCtxCopyPath()">📋 <span data-i18n="fm_copy_path">Copy path</span></div>
@@ -2396,7 +2396,7 @@ details.help summary { cursor: pointer; color: var(--accent); font-weight: 600; 
 </div>
 
 <!-- Move to folder -->
-<div class="modal-overlay" id="modal-move">
+<div class="modal-overlay" id="modal-move" data-draft="off">
   <div class="modal" style="width:min(480px, calc(calc(100vw / var(--uiz, 1)) - 24px));">
     <h3 id="mv-title">Move</h3>
     <div class="field"><label data-i18n="destination" for="mv-folder">Destination folder</label><select id="mv-folder"></select></div>
@@ -2538,7 +2538,7 @@ details.help summary { cursor: pointer; color: var(--accent); font-weight: 600; 
 </div>
 
 <!-- Share Password Modal -->
-<div class="modal-overlay" id="modal-share-auth" style="z-index:9600;">
+<div class="modal-overlay" id="modal-share-auth" data-draft="off" style="z-index:9600;">
   <div class="modal" style="width:320px;">
     <h3>🔒 <span data-i18n="ux_share_pw_title">Password Protected Share</span></h3>
     <p style="font-size:11px;color:var(--text2);margin-bottom:16px;" data-i18n="ux_share_pw_d">This shared workspace is password protected.</p>
@@ -2747,7 +2747,7 @@ details.help summary { cursor: pointer; color: var(--accent); font-weight: 600; 
 
 
 <!-- Quick connect, notes, network tools (v10.8) -->
-<div class="modal-overlay" id="modal-quick" style="z-index:9500;">
+<div class="modal-overlay" id="modal-quick" data-draft="off" style="z-index:9500;">
   <div class="modal" style="width:min(520px, calc(calc(100vw / var(--uiz, 1)) - 24px));">
     <h3>⚡ <span data-i18n="quick_title">Quick connect</span></h3>
     <div class="muted-text" style="line-height:1.5;" data-i18n="quick_help">Connect without saving: user@host:port, or ssh://, sftp://, rdp://, vnc://, telnet://, https://. The connection stays under "Quick connections" for 24 hours after its last use; 💾 keeps it.</div>
@@ -2778,7 +2778,7 @@ details.help summary { cursor: pointer; color: var(--accent); font-weight: 600; 
   </div>
 </div>
 
-<div class="modal-overlay" id="modal-tools">
+<div class="modal-overlay" id="modal-tools" data-draft="off">
   <div class="modal" style="width:min(780px, calc(calc(100vw / var(--uiz, 1)) - 24px)); max-height: calc(calc(100vh / var(--uiz, 1)) - 24px); overflow-y: auto;">
     <h3>🧰 <span data-i18n="tools_title">Network tools</span></h3>
     <div class="tabs" id="tools-tabs">
@@ -3040,7 +3040,7 @@ details.help summary { cursor: pointer; color: var(--accent); font-weight: 600; 
       <label class="check-row" id="px-all-row"><input type="checkbox" id="px-all"> <span><b data-i18n="vc_shared_all">Share with all users</b> — <span data-i18n="vp_shared_all_d">everybody can use it in their connections (administrators only).</span></span></label>
     </div>
     <div class="field"><label data-i18n="vp_test_target">Test through the proxy (optional host:port)</label>
-      <div class="pw-row"><input type="text" id="px-test-target" placeholder="10.0.0.5:22"><button class="btn-sec btn-sm" type="button" onclick="testProxy()">🔌 <span data-i18n="vp_test">Test</span></button></div>
+      <div class="pw-row"><input type="text" id="px-test-target" data-draft="off" placeholder="10.0.0.5:22"><button class="btn-sec btn-sm" type="button" onclick="testProxy()">🔌 <span data-i18n="vp_test">Test</span></button></div>
       <div id="px-test-res" class="conn-test-result"></div></div>
     <div class="modal-footer">
       <button class="btn-danger" id="px-del" style="margin-right:auto;" onclick="deleteProxy(Number(document.getElementById('px-id').value))">🗑</button>
@@ -3069,7 +3069,7 @@ details.help summary { cursor: pointer; color: var(--accent); font-weight: 600; 
 </div>
 
 <!-- Broadcast input (v10.3) -->
-<div class="modal-overlay" id="modal-broadcast">
+<div class="modal-overlay" id="modal-broadcast" data-draft="off">
   <div class="modal" style="width:min(580px, calc(calc(100vw / var(--uiz, 1)) - 24px));">
     <h3>📣 <span data-i18n="bc_title">Broadcast input</span></h3>
     <div class="muted-text" style="line-height:1.5;" data-i18n="bc_help">What you type in one of the selected terminals is sent to all of them at the same time — run the same command on many servers. Commands that look dangerous (rm -rf, shutdown, mkfs, DROP TABLE…) and pasted multi-line text ask for confirmation first. Snippets run on every selected terminal with their own host and user.</div>
@@ -3085,12 +3085,12 @@ details.help summary { cursor: pointer; color: var(--accent); font-weight: 600; 
 <div class="modal-overlay" id="modal-tunnels">
   <div class="modal tun-modal">
     <div style="display:flex;align-items:center;gap:10px;"><h3 style="margin:0;flex:1;">🔀 <span data-i18n="tunnels_title">SSH tunnels (port forwarding)</span></h3>
-      <label id="tun-all-wrap" style="display:none;font-size:12px;color:var(--text2);align-items:center;gap:5px;cursor:pointer;"><input type="checkbox" id="tun-all" style="width:auto;" onchange="renderTunnelsPanel()"> <span data-i18n="tun_all_users">All users (admin)</span></label>
+      <label id="tun-all-wrap" style="display:none;font-size:12px;color:var(--text2);align-items:center;gap:5px;cursor:pointer;"><input type="checkbox" id="tun-all" data-draft="off" style="width:auto;" onchange="renderTunnelsPanel()"> <span data-i18n="tun_all_users">All users (admin)</span></label>
       <button class="btn-sec btn-sm" onclick="openVault('proxies')" data-i18n="vault_proxies">Proxies</button>
       <button class="icon-btn" onclick="closeModal('modal-tunnels')">✕</button></div>
     <div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap;align-items:center;">
       <input id="tun-filter" oninput="renderTunnelsPanel()" data-i18n-placeholder="tun_filter" placeholder="Filter tunnels (port, description, host)…" style="flex:1;min-width:180px;">
-      <label style="display:flex;align-items:center;gap:5px;font-size:12px;color:var(--text2);cursor:pointer;"><input type="checkbox" id="tun-active-only" style="width:auto;" onchange="renderTunnelsPanel()"> <span data-i18n="tun_active_only">Active tunnels only</span></label>
+      <label style="display:flex;align-items:center;gap:5px;font-size:12px;color:var(--text2);cursor:pointer;"><input type="checkbox" id="tun-active-only" data-draft="off" style="width:auto;" onchange="renderTunnelsPanel()"> <span data-i18n="tun_active_only">Active tunnels only</span></label>
     </div>
     <div class="hint-box" style="margin-top:10px;" id="tun-help"></div>
     <div id="tun-list"></div>
@@ -3098,7 +3098,7 @@ details.help summary { cursor: pointer; color: var(--accent); font-weight: 600; 
 </div>
 
 <!-- Session recording replay -->
-<div class="modal-overlay" id="modal-replay" style="z-index:9600;">
+<div class="modal-overlay" id="modal-replay" data-draft="off" style="z-index:9600;">
   <div class="modal replay-modal">
     <div style="display:flex;align-items:center;gap:10px;"><h3 style="margin:0;flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">▶ <span id="rp-title" data-i18n="recording">Recording</span></h3><div class="rp-head-btns"><button class="icon-btn" id="rp-fs" onclick="replayToggleFs()">⛶</button><button class="icon-btn" onclick="closeReplay()">✕</button></div></div>
     <div class="rp-meta" id="rp-meta"></div>
@@ -3310,7 +3310,7 @@ details.help summary { cursor: pointer; color: var(--accent); font-weight: 600; 
 </div>
 
 <!-- Generic confirm / prompt dialog -->
-<div class="modal-overlay" id="modal-dialog" style="z-index:9700;">
+<div class="modal-overlay" id="modal-dialog" data-draft="off" style="z-index:9700;">
   <div class="modal">
     <h3 id="dialog-title">Confirm</h3>
     <div id="dialog-msg"></div>
@@ -3324,7 +3324,7 @@ details.help summary { cursor: pointer; color: var(--accent); font-weight: 600; 
 </div>
 
 <!-- Step-up: confirm a dangerous action -->
-<div class="modal-overlay" id="modal-stepup" style="z-index:9800;">
+<div class="modal-overlay" id="modal-stepup" data-draft="off" style="z-index:9800;">
   <div class="modal" style="width:400px;">
     <h3>🛡 <span data-i18n="su_title">Confirm it is you</span></h3>
     <div class="muted-text" id="su-msg" style="margin-bottom:10px;"></div>
@@ -3338,7 +3338,7 @@ details.help summary { cursor: pointer; color: var(--accent); font-weight: 600; 
 </div>
 
 <!-- Delete a user, optionally handing over what they own -->
-<div class="modal-overlay" id="modal-user-delete" style="z-index:9150;">
+<div class="modal-overlay" id="modal-user-delete" data-draft="off" style="z-index:9150;">
   <div class="modal" style="width:460px;">
     <h3>🗑 <span id="ud-title"></span></h3>
     <div class="hint-box" id="ud-owned"></div>
@@ -3395,7 +3395,7 @@ details.help summary { cursor: pointer; color: var(--accent); font-weight: 600; 
     <label class="check-row"><input type="checkbox" id="sso-no-time"> <span><b data-i18n="sso_f_no_time">Accept a confirmation without a sign-in time</b> — <span data-i18n="sso_f_no_time_d">for a provider that does not send auth_time. WRM then cannot tell that the user signed in again just now, so whoever sits at an open browser can confirm sensitive actions. Better: turn the claim on at the provider and leave this off.</span></span></label>
     <label class="check-row"><input type="checkbox" id="sso-enabled"> <span><b data-i18n="sso_f_enabled">Enabled</b> — <span data-i18n="sso_f_enabled_d">shows the button on the sign-in page.</span></span></label>
     <details style="margin-top:10px;"><summary class="muted-text" style="cursor:pointer;" data-i18n="sso_preview">Preview: what would WRM do for these claims?</summary>
-      <textarea id="sso-preview-claims" rows="4" spellcheck="false" style="width:100%;box-sizing:border-box;margin-top:6px;font-family:monospace;font-size:12px;" placeholder='{"roles": ["WRM.Admin"], "groups": ["…"]}'></textarea>
+      <textarea id="sso-preview-claims" data-draft="off" rows="4" spellcheck="false" style="width:100%;box-sizing:border-box;margin-top:6px;font-family:monospace;font-size:12px;" placeholder='{"roles": ["WRM.Admin"], "groups": ["…"]}'></textarea>
       <button class="btn-sec btn-sm" onclick="ssoPreview()" data-i18n="sso_preview_btn">Show result</button> <span id="sso-preview-out" class="muted-text"></span></details>
     <div class="modal-footer"><button class="btn-sec" onclick="closeModal('modal-sso')" data-i18n="cancel">Cancel</button><button onclick="ssoSave()" data-i18n="save">Save</button></div>
   </div>
@@ -3425,14 +3425,14 @@ details.help summary { cursor: pointer; color: var(--accent); font-weight: 600; 
       <div class="muted-text" style="margin-top:4px;" id="ldap-bind-pw-hint"></div></div>
     <div class="field"><label data-i18n="ldap_f_base" for="ldap-base">Base DN (where users are searched)</label><input type="text" id="ldap-base" maxlength="500" spellcheck="false" placeholder="DC=example,DC=com"></div>
     <details><summary class="muted-text" style="cursor:pointer;" data-i18n="ldap_advanced">Advanced: user filter, attributes, groups</summary>
-      <div class="field" style="margin-top:8px;"><label data-i18n="ldap_f_filter" for="ldap-filter">User filter ({user} is the sign-in name)</label><input type="text" id="ldap-filter" maxlength="1000" spellcheck="false"></div>
+      <div class="field" style="margin-top:8px;"><label data-i18n="ldap_f_filter" for="ldap-filter">User filter ({user} is the sign-in name)</label><input type="text" id="ldap-filter" data-draft="on" maxlength="1000" spellcheck="false"></div>
       <div class="field"><label data-i18n="ldap_f_login" for="ldap-login">Sign-in name attribute</label><input type="text" id="ldap-login" maxlength="60" spellcheck="false"></div>
       <div class="field"><label data-i18n="ldap_f_idattr" for="ldap-idattr">Immutable ID attribute</label><input type="text" id="ldap-idattr" maxlength="60" spellcheck="false">
         <div class="muted-text" style="margin-top:4px;" data-i18n="ldap_f_idattr_d">WRM finds accounts only by this ID, never by name: objectGUID (AD), entryUUID (OpenLDAP), nsUniqueId (389 DS), ipaUniqueID (FreeIPA).</div></div>
       <div class="field"><label data-i18n="ldap_f_groupbase" for="ldap-groupbase">Group base DN (optional)</label><input type="text" id="ldap-groupbase" maxlength="500" spellcheck="false"></div>
       <label class="check-row"><input type="checkbox" id="ldap-nested"> <span><b data-i18n="ldap_f_nested">Nested groups</b> — <span data-i18n="ldap_f_nested_d">a member of a group inside a mapped group counts as a member.</span></span></label>
     </details>
-    <div class="field" style="display:flex;gap:6px;flex-wrap:wrap;margin-top:10px;align-items:center;"><input type="text" id="ldap-check-user" maxlength="200" spellcheck="false" autocomplete="off" style="flex:1;min-width:140px;" placeholder="jdoe" data-i18n-placeholder="ldap_check_user_ph"><button class="btn-sec btn-sm" onclick="ldapCheck()" data-i18n="sso_check">Test connection</button></div>
+    <div class="field" style="display:flex;gap:6px;flex-wrap:wrap;margin-top:10px;align-items:center;"><input type="text" id="ldap-check-user" data-draft="off" maxlength="200" spellcheck="false" autocomplete="off" style="flex:1;min-width:140px;" placeholder="jdoe" data-i18n-placeholder="ldap_check_user_ph"><button class="btn-sec btn-sm" onclick="ldapCheck()" data-i18n="sso_check">Test connection</button></div>
     <ul class="sso-steps" id="ldap-check-out"></ul>
     <div class="adm-h" data-i18n="sso_rules">Who may sign in, and with which role</div>
     <div class="muted-text" style="margin-bottom:8px;" data-i18n="ldap_rules_d">A rule on group matches a group's name or its DN (nested groups included); other rules match a user attribute such as department. The strongest matched role wins; teams of all matched rules are added.</div>
@@ -3519,7 +3519,7 @@ details.help summary { cursor: pointer; color: var(--accent); font-weight: 600; 
 <audio id="sound-error" preload="auto"></audio>
 
 <!-- Conflict Resolution Dialog -->
-<div class="modal-overlay" id="modal-conflict" style="z-index:9200;">
+<div class="modal-overlay" id="modal-conflict" data-draft="off" data-locked="1" style="z-index:9200;">
   <div class="modal" style="width:420px;max-width:calc(95vw / var(--uiz, 1));">
     <h3>⚠️ <span data-i18n="xf_conflict_title">File Conflict</span></h3>
     <div style="margin-bottom:12px;">
@@ -3539,7 +3539,7 @@ details.help summary { cursor: pointer; color: var(--accent); font-weight: 600; 
 </div>
 
 <!-- Pre-check Conflicts Dialog -->
-<div class="modal-overlay" id="modal-precheck-conflicts" style="z-index:9200;">
+<div class="modal-overlay" id="modal-precheck-conflicts" data-locked="1" style="z-index:9200;">
   <div class="modal" style="width:480px;max-width:calc(95vw / var(--uiz, 1));">
     <h3>⚠️ <span data-i18n="xf_pc_title">Files Already Exist at Destination</span></h3>
     <p style="font-size:11px;color:var(--text2);margin-bottom:8px;" id="precheck-conflict-count">3 files will be overwritten:</p>
@@ -3881,7 +3881,7 @@ Object.assign(LANGS.en, {
   mrng_master_pw:'mRemoteNG master password', mrng_master_pw_d:'This connection file is protected with a master password.', mrng_wrong_pw:'Wrong master password — try again.',
   import_result:'Imported {n} connection(s), {f} new folder(s), {j} jump host link(s), {t} tunnel(s).', import_skipped_h:'Skipped', import_notes_h:'Please check',
   import_done_title:'Import finished', ev_tunnel:'Tunnels',
-  rec_badge_title:'This session is recorded (an administrator turned on session recording)',
+  rec_badge_title:'This session is recorded (an administrator turned on session recording)', rec_stopped:'this session is no longer recorded. The administrators have been told.',
   tab_history:'Session history', history_help:'Your terminal sessions and sessions of other people on your connections. Replay a recording or download it as an asciinema .cast file.',
   adm_sessions:'Sessions & recordings', adm_transfers:'File transfers',
   sessions_help:'Every terminal session: who, when, from where, which server and how it ended. Replay the recording or download it as an asciinema .cast file. Viewing a recording is itself recorded in the audit log.',
@@ -3901,7 +3901,7 @@ Object.assign(LANGS.en, {
   p_session_recording:'Record terminal sessions', p_session_recording_d:'Record the output of every SSH terminal (asciinema format). Users see a notice and a REC badge. Passwords are not echoed by servers, so they are not in the recording.',
   p_session_recording_input:'Record keystrokes', p_session_recording_input_d:'Also record what is typed. Typing at password, passphrase and PIN prompts is masked.',
   p_recording_retention_days:'Keep recordings (days)', p_recording_retention_days_d:'Older recordings are deleted automatically (minimum 7 days).',
-  p_recording_max_mb:'Maximum recording size (MB)', p_recording_max_mb_d:'Per session. Recording stops at this size; the terminal keeps working (0 = unlimited).',
+  p_recording_max_mb:'Maximum recording size (MB)', p_recording_max_mb_d:'Per session. At this size WRM tells the administrators. At the level Home the recording then stops and the session goes on; at Business and Enterprise the recording goes on too (0 = no limit).',
 "access": "Access",
 "access_revoked": "Access to this terminal was revoked",
 "active": "Active",
@@ -4018,6 +4018,8 @@ Object.assign(LANGS.en, {
 "hosts_help": "SSH host keys and FTPS certificates remembered on first connection (like known_hosts). A connection to a server with a different key is refused. Forget an entry after a server was reinstalled. A key seen through a jump host or proxy of an ordinary user counts only for the connections of that user.",
 "import_done": "Imported {n} connections",
 "import_skipped": "{n} skipped",
+"import_no_proxy": "{n} without their proxy, they connect directly: check them",
+"import_not_stored": "{n} proxies, snippets or bookmarks not stored",
 "in_voice": "In voice",
 "input_level": "Microphone level",
 "input_mode": "Input mode",
@@ -4400,7 +4402,7 @@ Object.assign(LANGS.hr, {
   mrng_master_pw:'mRemoteNG master lozinka', mrng_master_pw_d:'Ova datoteka veza zaštićena je master lozinkom.', mrng_wrong_pw:'Pogrešna master lozinka — pokušaj ponovno.',
   import_result:'Uvezeno {n} veza, {f} novih mapa, {j} povezanih jump hostova, {t} tunela.', import_skipped_h:'Preskočeno', import_notes_h:'Provjeri',
   import_done_title:'Uvoz završen', ev_tunnel:'Tuneli',
-  rec_badge_title:'Ova sesija se snima (administrator je uključio snimanje sesija)',
+  rec_badge_title:'Ova sesija se snima (administrator je uključio snimanje sesija)', rec_stopped:'ova se sesija više ne snima. Administratori su obaviješteni.',
   tab_history:'Povijest sesija', history_help:'Tvoje terminalske sesije i sesije drugih ljudi na tvojim vezama. Reproduciraj snimku ili je preuzmi kao asciinema .cast datoteku.',
   adm_sessions:'Sesije i snimke', adm_transfers:'Prijenosi datoteka',
   sessions_help:'Svaka terminalska sesija: tko, kada, odakle, na koji server i kako je završila. Reproduciraj snimku ili je preuzmi kao asciinema .cast datoteku. I samo gledanje snimke bilježi se u audit log.',
@@ -4420,7 +4422,7 @@ Object.assign(LANGS.hr, {
   p_session_recording:'Snimaj terminalske sesije', p_session_recording_d:'Snima izlaz svakog SSH terminala (asciinema format). Korisnici vide obavijest i oznaku REC. Serveri ne ispisuju lozinke, pa ih nema u snimci.',
   p_session_recording_input:'Snimaj unos s tipkovnice', p_session_recording_input_d:'Snima i ono što se tipka. Unos na upitima za lozinku, passphrase i PIN se maskira.',
   p_recording_retention_days:'Čuvaj snimke (dana)', p_recording_retention_days_d:'Starije snimke se automatski brišu (najmanje 7 dana).',
-  p_recording_max_mb:'Najveća veličina snimke (MB)', p_recording_max_mb_d:'Po sesiji. Snimanje staje na toj veličini, terminal radi dalje (0 = neograničeno).',
+  p_recording_max_mb:'Najveća veličina snimke (MB)', p_recording_max_mb_d:'Po sesiji. Na toj veličini WRM obavještava administratore. Na razini Dom snimanje tada staje, a sesija ide dalje; na razinama Poslovno i Enterprise ide dalje i snimanje (0 = bez granice).',
 "access": "Pristup",
 "access_revoked": "Pristup ovom terminalu je opozvan",
 "active": "Aktivan",
@@ -4537,6 +4539,8 @@ Object.assign(LANGS.hr, {
 "hosts_help": "SSH ključevi hostova i FTPS certifikati zapamćeni kod prvog spajanja (kao known_hosts). Spajanje na server s drugačijim ključem se odbija. Zaboravi zapis nakon reinstalacije servera. Ključ viđen kroz jump host ili proxy običnog korisnika vrijedi samo za veze tog korisnika.",
 "import_done": "Uvezeno veza: {n}",
 "import_skipped": "preskočeno: {n}",
+"import_no_proxy": "bez svog proxyja, spajaju se izravno, provjeri ih: {n}",
+"import_not_stored": "nespremljeni proxyji, snippeti ili bookmarci: {n}",
 "in_voice": "U pozivu",
 "input_level": "Razina mikrofona",
 "input_mode": "Način rada mikrofona",
@@ -4957,13 +4961,13 @@ Object.assign(LANGS.en, {
   desk_colors:'Colors', desk_program:'Start program (optional)', desk_ignore_cert:'Accept any certificate (no check)', desk_console:'Console session (admin)', desk_audio:'Sound',
   desk_clipboard:'Clipboard', desk_wallpaper:'Wallpaper', desk_gw_host:'RD Gateway (optional)', desk_gw_port:'Gateway port', desk_gw_user:'Gateway user', desk_gw_domain:'Gateway domain',
   desk_gw_help:'The RD Gateway logs in with the password of this connection.', desk_cursor:'Mouse pointer', desk_cursor_local:'Drawn by the browser (faster)', desk_cursor_remote:'Drawn by the server',
-  desk_read_only:'View only', desk_font_size:'Font size', desk_color_scheme:'Colors', desk_user_regex:'Login prompt (regex)', desk_pass_regex:'Password prompt (regex)',
+  desk_read_only:'View only', desk_status_check:'Check its up/down status regularly (not with TigerVNC, which blocks WRM after a few checks)', desk_font_size:'Font size', desk_color_scheme:'Colors', desk_user_regex:'Login prompt (regex)', desk_pass_regex:'Password prompt (regex)',
   desk_clip_send:'Clipboard', desk_clip_send_t:'Send text to the remote clipboard (then paste it there with Ctrl+V)', desk_type:'Type', desk_type_t:'Type text as keystrokes (for login screens and consoles without clipboard)',
   desk_fit:'Fit', desk_fit_t:'Fit the desktop to the window / show it 1:1 with scroll bars', desk_full_t:'Full screen', desk_connecting:'Connecting…',
   desk_lib_failed:'The remote desktop component could not be loaded.', desk_disconnected:'Disconnected', desk_failed:'Connection failed',
   desk_guacd_hint:'Remote desktop needs guacd next to WRM. Windows and macOS: WRM starts it automatically in Docker Desktop when guacd_address is local (127.0.0.1:4822); install Docker Desktop if it is missing. Linux: apt install guacd or the guacd service in docker-compose.yml. Administrators set the address in Security policies → Remote desktop.',
   desk_setup:'Start guacd', desk_setup_started:'guacd is starting (the first start can take a minute)', desk_setup_starting:'guacd is starting automatically…',
-  desk_login_hint:'Check the user name, password and domain of the connection.', desk_no_answer:'No answer from WRM or guacd. If guacd runs in Docker Desktop, check that Docker is running and not paused.', desk_closed_early:'The connection to WRM closed before the remote desktop appeared.', desk_refused_hint:'guacd could not open the RDP session. Check the address, the firewall and that Remote Desktop is enabled on the target. If guacd reaches the port, try another Security mode in the connection\'s remote desktop options (NLA, TLS or RDP).', desk_required:'The server asks for: {name}', desk_clip_sent:'Sent to the remote clipboard',
+  desk_login_hint:'Check the user name, password and domain of the connection.', desk_no_answer:'No answer from WRM or guacd. If guacd runs in Docker Desktop, check that Docker is running and not paused.', desk_clip_enc:'Clipboard text (when č or é arrive wrong)', desk_vnc_hint:'Check the address and the VNC password. After several wrong passwords many VNC servers refuse everybody from this address for a while.', desk_lost:'The remote desktop server ended the connection or can no longer be reached.', desk_closed_early:'The connection to WRM closed before the remote desktop appeared.', desk_refused_hint:'guacd could not open the RDP session. Check the address, the firewall and that Remote Desktop is enabled on the target. If guacd reaches the port, try another Security mode in the connection\'s remote desktop options (NLA, TLS or RDP).', desk_required:'The server asks for: {name}', desk_clip_sent:'Sent to the remote clipboard',
   desk_cert_hint:'WRM checks the certificate of this server before guacd connects. If only guacd can reach the server, or several servers answer under this name, turn on "Accept any certificate" in the connection\'s remote desktop options.',
   desk_cert_changed_title:'Server certificate changed', desk_cert_unknown_title:'Unknown server certificate', desk_cert_accept_btn:'Trust this certificate', desk_cert_saved:'Certificate saved',
   desk_cert_changed_msg:'The server shows another certificate than before. Windows makes a new one when its own expires, and so does a reinstalled server, but it can also be a man-in-the-middle attack. Only continue if you know why it changed.',
@@ -4986,13 +4990,13 @@ Object.assign(LANGS.hr, {
   desk_colors:'Boje', desk_program:'Pokreni program (neobavezno)', desk_ignore_cert:'Prihvati svaki certifikat (bez provjere)', desk_console:'Konzolna sesija (admin)', desk_audio:'Zvuk',
   desk_clipboard:'Međuspremnik', desk_wallpaper:'Pozadina', desk_gw_host:'RD Gateway (neobavezno)', desk_gw_port:'Port gatewaya', desk_gw_user:'Korisnik gatewaya', desk_gw_domain:'Domena gatewaya',
   desk_gw_help:'RD Gateway se prijavljuje lozinkom ove veze.', desk_cursor:'Pokazivač miša', desk_cursor_local:'Crta ga preglednik (brže)', desk_cursor_remote:'Crta ga server',
-  desk_read_only:'Samo pregled', desk_font_size:'Veličina fonta', desk_color_scheme:'Boje', desk_user_regex:'Upit za prijavu (regex)', desk_pass_regex:'Upit za lozinku (regex)',
+  desk_read_only:'Samo pregled', desk_status_check:'Redovito provjeravaj dostupnost (ne uz TigerVNC, koji nakon nekoliko provjera blokira WRM)', desk_font_size:'Veličina fonta', desk_color_scheme:'Boje', desk_user_regex:'Upit za prijavu (regex)', desk_pass_regex:'Upit za lozinku (regex)',
   desk_clip_send:'Međuspremnik', desk_clip_send_t:'Pošalji tekst u udaljeni međuspremnik (zatim ga tamo zalijepi s Ctrl+V)', desk_type:'Upiši', desk_type_t:'Upiši tekst kao pritiske tipki (za ekrane prijave i konzole bez međuspremnika)',
   desk_fit:'Prilagodi', desk_fit_t:'Prilagodi radnu površinu prozoru / prikaži 1:1 s klizačima', desk_full_t:'Cijeli zaslon', desk_connecting:'Spajanje…',
   desk_lib_failed:'Komponenta za udaljenu radnu površinu nije se mogla učitati.', desk_disconnected:'Veza prekinuta', desk_failed:'Spajanje nije uspjelo',
   desk_guacd_hint:'Udaljena radna površina treba guacd uz WRM. Windows i macOS: WRM ga automatski pokreće u Docker Desktopu kad je guacd_address lokalna adresa (127.0.0.1:4822); instaliraj Docker Desktop ako nedostaje. Linux: apt install guacd ili servis guacd u docker-compose.yml. Administrator postavlja adresu u Sigurnosne politike → Udaljena radna površina.',
   desk_setup:'Pokreni guacd', desk_setup_started:'guacd se pokreće (prvo pokretanje može potrajati minutu)', desk_setup_starting:'guacd se automatski pokreće…',
-  desk_login_hint:'Provjeri korisničko ime, lozinku i domenu veze.', desk_no_answer:'Nema odgovora od WRM-a ili guacd-a. Ako guacd radi u Docker Desktopu, provjeri da je Docker pokrenut i nije pauziran.', desk_closed_early:'Veza prema WRM-u zatvorila se prije nego se pojavila udaljena radna površina.', desk_refused_hint:'guacd nije uspio otvoriti RDP sesiju. Provjeri adresu, vatrozid i je li Remote Desktop uključen na cilju. Ako guacd dohvaća port, probaj drugi Security način u opcijama udaljene radne površine veze (NLA, TLS ili RDP).', desk_required:'Server traži: {name}', desk_clip_sent:'Poslano u udaljeni međuspremnik',
+  desk_login_hint:'Provjeri korisničko ime, lozinku i domenu veze.', desk_no_answer:'Nema odgovora od WRM-a ili guacd-a. Ako guacd radi u Docker Desktopu, provjeri da je Docker pokrenut i nije pauziran.', desk_clip_enc:'Tekst međuspremnika (kad č ili é stignu krivo)', desk_vnc_hint:'Provjeri adresu i VNC lozinku. Nakon nekoliko krivih lozinki mnogi VNC poslužitelji neko vrijeme odbijaju sve s ove adrese.', desk_lost:'Poslužitelj udaljene radne površine prekinuo je vezu ili više nije dostupan.', desk_closed_early:'Veza prema WRM-u zatvorila se prije nego se pojavila udaljena radna površina.', desk_refused_hint:'guacd nije uspio otvoriti RDP sesiju. Provjeri adresu, vatrozid i je li Remote Desktop uključen na cilju. Ako guacd dohvaća port, probaj drugi Security način u opcijama udaljene radne površine veze (NLA, TLS ili RDP).', desk_required:'Server traži: {name}', desk_clip_sent:'Poslano u udaljeni međuspremnik',
   desk_cert_hint:'WRM provjerava certifikat ovog servera prije nego se guacd spoji. Ako server može dosegnuti samo guacd ili se pod ovim imenom javlja više servera, uključi "Prihvati svaki certifikat" u opcijama udaljene radne površine te veze.',
   desk_cert_changed_title:'Certifikat servera se promijenio', desk_cert_unknown_title:'Nepoznat certifikat servera', desk_cert_accept_btn:'Vjeruj ovom certifikatu', desk_cert_saved:'Certifikat spremljen',
   desk_cert_changed_msg:'Server je pokazao drugačiji certifikat nego prije. Windows napravi novi kad njegov istekne, a novi ima i ponovno instaliran server, ali to može biti i napad „čovjek u sredini”. Nastavi samo ako znaš zašto se promijenio.',
@@ -5043,8 +5047,8 @@ Object.assign(LANGS.en, {
   vc_saved:'Credential saved', vc_delete_q:'Delete the credential "{name}"?', vc_empty:'No credentials yet. Create one, e.g. "root@dc1", and choose it as the login of your connections.',
   vc_none_yet:'no credentials yet', vc_missing:'(not available)', vc_create_first:'Create a credential first…',
   vc_user_from:'from the credential', vc_logs_in_as:'logs in as', vc_user_conn:"uses this connection's user name", vc_only_hosts:'only', vc_shared_by:'shared by',
-  vc_everybody:'everybody', vc_incomplete:'rotation incomplete', vc_due:'rotation due', vc_any_host:'any host', vc_used_by:'connections', vc_every:'every', days_lc:'days',
-  vc_rotate:'Rotate…', vc_reveal:'Show', vc_usage:'Used by', vc_unused:'No connection uses it yet.', vc_host_not_allowed:'host not allowed — cannot log in',
+  vc_everybody:'everybody', vc_incomplete:'rotation incomplete', vc_due:'rotation due', vc_any_host:'any host', vc_used_by:'in use', vc_every:'every', days_lc:'days',
+  vc_rotate:'Rotate…', vc_reveal:'Show', vc_usage:'Used by', vc_unused:'Nothing uses it yet.', vc_host_not_allowed:'host not allowed — cannot log in',
   vc_reveal_q:'Enter your WRM password to show the stored password. This is recorded in the audit log.', vc_pending_pw:'New password of the incomplete rotation (some servers have it)',
   vc_attention:'Credentials that need attention', edit_lc:'Edit', password_lc:'password', deleted:'Deleted', next:'Next', name_required:'Name is required',
   vk_no_folder:'No folder', filter_ph:'Filter…',
@@ -5095,8 +5099,8 @@ Object.assign(LANGS.hr, {
   vc_saved:'Vjerodajnica spremljena', vc_delete_q:'Obrisati vjerodajnicu „{name}”?', vc_empty:'Još nema vjerodajnica. Napravi jednu, npr. „root@dc1”, i odaberi je kao prijavu svojih veza.',
   vc_none_yet:'još nema vjerodajnica', vc_missing:'(nedostupna)', vc_create_first:'Najprije napravi vjerodajnicu…',
   vc_user_from:'iz vjerodajnice', vc_logs_in_as:'prijavljuje se kao', vc_user_conn:'koristi korisničko ime ove veze', vc_only_hosts:'samo', vc_shared_by:'dijeli',
-  vc_everybody:'svi', vc_incomplete:'rotacija nedovršena', vc_due:'vrijeme za rotaciju', vc_any_host:'bilo koji host', vc_used_by:'veza', vc_every:'svakih', days_lc:'dana',
-  vc_rotate:'Rotiraj…', vc_reveal:'Prikaži', vc_usage:'Koriste je', vc_unused:'Još je nijedna veza ne koristi.', vc_host_not_allowed:'host nije dopušten — prijava ne radi',
+  vc_everybody:'svi', vc_incomplete:'rotacija nedovršena', vc_due:'vrijeme za rotaciju', vc_any_host:'bilo koji host', vc_used_by:'u upotrebi', vc_every:'svakih', days_lc:'dana',
+  vc_rotate:'Rotiraj…', vc_reveal:'Prikaži', vc_usage:'Koriste je', vc_unused:'Još je ništa ne koristi.', vc_host_not_allowed:'host nije dopušten — prijava ne radi',
   vc_reveal_q:'Upiši svoju WRM lozinku za prikaz spremljene lozinke. To se bilježi u revizijski zapis.', vc_pending_pw:'Nova lozinka nedovršene rotacije (neki serveri je imaju)',
   vc_attention:'Vjerodajnice koje traže pažnju', edit_lc:'Uredi', password_lc:'lozinka', deleted:'Obrisano', next:'Dalje', name_required:'Ime je obavezno',
   vk_no_folder:'Bez mape', filter_ph:'Filtar…',
@@ -6504,6 +6508,7 @@ Object.assign(LANGS.en, {
  "scim_user_name": "userName",
  "scim_updated": "Updated",
  "scim_deleted": "Removed by the provider",
+ "scim_still_on": "Ended by the provider, still active in WRM",
  "scim_token_once": "Copy the token now: WRM shows it only once.",
  "scim_endpoint": "Tenant URL",
  "scim_token": "Secret token",
@@ -6589,6 +6594,7 @@ Object.assign(LANGS.hr, {
  "scim_user_name": "userName",
  "scim_updated": "Promijenjeno",
  "scim_deleted": "Provider ga je uklonio",
+ "scim_still_on": "Provider ga je ugasio, u WRM-u je još aktivan",
  "scim_token_once": "Kopiraj token sada: WRM ga prikazuje samo jednom.",
  "scim_endpoint": "Tenant URL",
  "scim_token": "Tajni token",
@@ -7208,12 +7214,12 @@ Object.assign(LANGS.hr, { clip_search: 'Filtriraj…', clip_clear_t: 'Očisti po
 Object.assign(LANGS.en, {
   desk_winrm: 'PowerShell remoting for AI (WinRM)', desk_winrm_off: 'Off', desk_winrm_http: 'HTTP 5985 (lab / local account only)', desk_winrm_https: 'HTTPS 5986 (TLS, recommended)',
   mcp_conn_windows: 'Windows, PowerShell remoting', desk_winrm_port: 'WinRM port (empty = 5985 / 5986)', desk_winrm_verify: 'WinRM HTTPS: verify the certificate (trusted CA)',
-  desk_winrm_help: 'With PowerShell remoting on, the AI assistant (AI button on this window) and your AI connections (MCP) can work on this Windows server: Event Log, services, disks, processes, network, log folders such as C:\\IR, a security and patch review, and PowerShell. They log in with this connection\'s user, password and domain. Read-only tools run directly; anything that changes the server is shown to you first and runs only after your approval. The server needs WinRM enabled (Enable-PSRemoting) and the account must be an administrator or in Remote Management Users.',
+  desk_winrm_help: 'With PowerShell remoting on, the AI assistant (AI button on this window) and your AI connections (MCP) can work on this Windows server: Event Log, services, disks, processes, network, log folders such as C:\\IR, a security and patch review, and PowerShell. They log in with this connection\'s user, password and domain. Read-only tools run directly; anything that changes the server is shown to you first and runs only after your approval. The server needs WinRM enabled (Enable-PSRemoting) and the account must be a local administrator, or have the rights Read and Execute from winrm configSDDL default.',
 });
 Object.assign(LANGS.hr, {
   desk_winrm: 'PowerShell remoting za AI (WinRM)', desk_winrm_off: 'Isključeno', desk_winrm_http: 'HTTP 5985 (samo lab / lokalni račun)', desk_winrm_https: 'HTTPS 5986 (TLS, preporučeno)',
   mcp_conn_windows: 'Windows, PowerShell remoting', desk_winrm_port: 'WinRM port (prazno = 5985 / 5986)', desk_winrm_verify: 'WinRM HTTPS: provjeri certifikat (pouzdani CA)',
-  desk_winrm_help: 'Kad je PowerShell remoting uključen, AI asistent (gumb AI na ovom prozoru) i tvoje AI veze (MCP) mogu raditi na ovom Windows serveru: Event Log, servisi, diskovi, procesi, mreža, mape s logovima poput C:\\IR, sigurnosna provjera i zakrpe te PowerShell. Prijavljuju se korisnikom, lozinkom i domenom ove veze. Alati koji samo čitaju rade odmah; sve što mijenja server najprije ti se prikaže i izvršava se tek nakon tvog odobrenja. Na serveru mora biti uključen WinRM (Enable-PSRemoting), a račun mora biti administrator ili u grupi Remote Management Users.',
+  desk_winrm_help: 'Kad je PowerShell remoting uključen, AI asistent (gumb AI na ovom prozoru) i tvoje AI veze (MCP) mogu raditi na ovom Windows serveru: Event Log, servisi, diskovi, procesi, mreža, mape s logovima poput C:\\IR, sigurnosna provjera i zakrpe te PowerShell. Prijavljuju se korisnikom, lozinkom i domenom ove veze. Alati koji samo čitaju rade odmah; sve što mijenja server najprije ti se prikaže i izvršava se tek nakon tvog odobrenja. Na serveru mora biti uključen WinRM (Enable-PSRemoting), a račun mora biti lokalni administrator ili imati prava Read i Execute iz naredbe winrm configSDDL default.',
 });
 Object.assign(LANGS.en, {
   leave_active_conns: 'You have {n} active connection(s) (SSH or remote desktop). Leave anyway?',
@@ -8084,6 +8090,16 @@ Object.assign(LANGS.hr, {
 });
 Object.assign(LANGS.en, { ev_ssh_ca: 'SSH CA' });
 Object.assign(LANGS.hr, { ev_ssh_ca: 'SSH CA' });
+Object.assign(LANGS.en, {
+  draft_leave_q: 'You have changed something here that is not saved. Discard it?', draft_leave_ok: 'Discard', draft_leave_no: 'Keep editing',
+  logout_failed: 'Signing out did not work: WRM does not answer. You are still signed in on this browser.', logout_again: 'Try again',
+  xf_not_shared: 'WRM copies files between servers only from your own connections, not from a shared one.',
+});
+Object.assign(LANGS.hr, {
+  draft_leave_q: 'Ovdje ima izmjena koje nisu spremljene. Odbaciti ih?', draft_leave_ok: 'Odbaci', draft_leave_no: 'Nastavi uređivati',
+  logout_failed: 'Odjava nije uspjela: WRM ne odgovara. Prijava u ovom pregledniku i dalje vrijedi.', logout_again: 'Pokušaj ponovno',
+  xf_not_shared: 'WRM kopira datoteke između servera samo iz tvojih veza, ne iz podijeljene.',
+});
 Object.assign(LANGS.en, { logout_not_stored: 'This browser is signed out, but the database of WRM did not answer, so the old sign-in stays valid. End it later in Settings → Security → Signed-in devices.' });
 Object.assign(LANGS.hr, { logout_not_stored: 'Ovaj je preglednik odjavljen, ali baza WRM-a nije odgovorila, pa stara prijava i dalje vrijedi. Završi je kasnije u Postavke → Sigurnost → Prijavljeni uređaji.' });
 
@@ -8256,6 +8272,7 @@ function toastRenderGroup(box) {
   toastArm(g, list.hidden ? 15000 : 60000);
 }
 function showToast(msg, type = 'info', dur = 3000) {
+  if (type === 'success' && window.wrmDrafts) wrmDrafts.succeeded(); // saved, and the dialog stays open
   const box = document.getElementById('toast-container');
   const plain = () => [...box.children].filter(x => x._msg !== undefined && !x._closing);
   const same = plain().find(x => x._msg === msg && x._type === type);
@@ -8292,6 +8309,16 @@ function showToast(msg, type = 'info', dur = 3000) {
     toastRenderGroup(box);
   }
   return d;
+}
+
+// once lets a function that stores something new run only one time at a time: a second click on Save
+// while the first request is on its way would store it twice.
+function once(fn) {
+  let running = null;
+  return function (...args) {
+    if (!running) running = Promise.resolve(fn.apply(this, args)).finally(() => { running = null; });
+    return running;
+  };
 }
 
 function closeModal(id) {
@@ -8945,6 +8972,13 @@ async function checkAuth() {
 async function doLogout() {
   stopSessionKeepalive();
   stopEventBus();
+  const res = await fetch('/api/auth/logout', {method: 'POST', signal: AbortSignal.timeout(20000)}).catch(() => null);
+  if (!res || !res.ok && res.status !== 503 && res.status !== 401) { // nothing ended, neither here nor there
+    startSessionKeepalive();
+    connectEventBus();
+    if (await uiConfirm(t('logout_failed'), {okText: t('logout_again'), danger: true})) return doLogout();
+    return;
+  }
   window.wrmBreakGlassReason = ''; window.wrmBreakGlassConn = 0; window.wrmBreakGlassUntil = 0;
   if (accessPollTimer) { clearInterval(accessPollTimer); accessPollTimer = null; }
   if (accessMenuTimer) { clearInterval(accessMenuTimer); accessMenuTimer = null; }
@@ -8952,8 +8986,7 @@ async function doLogout() {
   // Signing out forgets this user's clipboard history on this browser (it may hold secrets).
   try { const k = clipStorageKey(); if (k) { localStorage.removeItem(k); localStorage.removeItem(k + ':at'); } } catch(_) {}
   clipData = {};
-  const res = await fetch('/api/auth/logout', {method: 'POST'}).catch(() => null);
-  if (res && res.status === 503) alert(t('logout_not_stored'));
+  if (res.status === 503) alert(t('logout_not_stored'));
   location.href = '/';
 }
 
@@ -9259,7 +9292,7 @@ async function refreshAccessBadge() {
     const r = await fetch('/api/access/pending');
     if (!r.ok) { btn.style.display = 'none'; return; }
     const d = await r.json();
-    accessPendingCache = d.pending || [];
+    accessPendingCache = d.pending || []; accessInboxFailed = false;
     const n = accessPendingCache.length, active = Number(d.active_grants) || 0;
     btn.style.display = n || active ? '' : 'none';
     btn.title = n ? t('jit_pending_badge_t').replace('{n}', n) : t('jit_active_badge_t').replace('{n}', active);
@@ -9293,12 +9326,13 @@ function accessDialogOpen(id, first) {
   (first && document.getElementById(first) || m.querySelector('.modal'))?.focus();
 }
 
-let accessGrantsOfOthers = [];
+let accessGrantsOfOthers = [], accessInboxFailed = false;
 async function loadAccessGrantsOfOthers() {
   try {
     const r = await fetch('/api/access/grants?all=1');
-    accessGrantsOfOthers = r.ok ? ((await r.json()).grants || []) : [];
-  } catch (_) { accessGrantsOfOthers = []; }
+    if (!r.ok) throw new Error(String(r.status));
+    accessGrantsOfOthers = (await r.json()).grants || [];
+  } catch (_) { accessInboxFailed = true; } // the last known list stays, with a note above it
 }
 
 function accessStart() {
@@ -9324,8 +9358,9 @@ async function openAccessInbox(focusId) {
   accessDialogOpen('modal-access-inbox');
   try {
     const r = await fetch('/api/access/pending');
-    if (r.ok) { const d = await r.json(); accessPendingCache = d.pending || []; }
-  } catch (_) {}
+    if (!r.ok) throw new Error(String(r.status));
+    accessPendingCache = (await r.json()).pending || []; accessInboxFailed = false;
+  } catch (_) { accessInboxFailed = true; }
   await loadAccessGrantsOfOthers();
   renderAccessInbox(focusId);
 }
@@ -9344,12 +9379,12 @@ function renderAccessInbox(focusId) {
   const list = accessPendingCache || [], others = accessGrantsOfOthers || [];
   if (focusId && !list.some(r => Number(r.id) === Number(focusId))) showToast(t('jit_access_link_gone'), 'warning', 5000);
   // The 10-second refresh does not touch what somebody is typing in.
-  const now = JSON.stringify([currentLang, focusId || 0, list.map(r => r.id), others.map(g => [g.id, g.expires_at])]);
+  const now = JSON.stringify([currentLang, focusId || 0, accessInboxFailed, list.map(r => r.id), others.map(g => [g.id, g.expires_at])]);
   if (now === accessInboxShown) return;
   accessInboxShown = now;
   const typed = {}, at = document.activeElement && document.activeElement.id;
   body.querySelectorAll('.jit-actions input').forEach(x => { typed[x.id] = x.value; });
-  body.innerHTML = (list.length ? list.map(r => {
+  body.innerHTML = (accessInboxFailed ? `<div class="hint-box warn">⚠️ ${esc(t('home_load_failed'))}</div>` : '') + (list.length ? list.map(r => {
     const reqId = Number(r.id), max = Number(r.max_minutes) || Number(r.minutes) || 480;
     const recent = (r.recent_grants || []).filter(x => Number(x.id) !== reqId).slice(0, 5).map(x => `<div>· ${esc(x.connection || '—')} · ${esc(t('jit_status_' + x.status))} · ${esc(fmtTime(x.requested_at))}${x.expires_at ? ' → ' + esc(fmtTime(x.expires_at)) : ''}</div>`).join('');
     const focus = focusId && Number(focusId) === reqId ? 'border-color:var(--accent);' : '';
@@ -9369,7 +9404,7 @@ function renderAccessInbox(focusId) {
         <button class="btn-danger btn-sm" onclick="decideAccessRequest(${reqId}, 'deny')">⛔ ${esc(t('jit_deny'))}</button>
       </div>
     </div>`;
-  }).join('') : `<div class="hint-box ok">✅ ${esc(t('jit_inbox_none'))}</div>`) +
+  }).join('') : accessInboxFailed ? '' : `<div class="hint-box ok">✅ ${esc(t('jit_inbox_none'))}</div>`) +
     (others.length ? `<div class="adm-h">${esc(t('jit_others_active'))}</div>` + others.map(g => `<div class="jit-card jit-other" id="access-grant-${Number(g.id)}">
       <div class="jit-meta"><b>${esc(g.username || ('#' + g.user_id))}</b> · 🔓 ${accessTargetHTML(g)}
         <div class="muted-text">${esc(t('jit_until').replace('{t}', fmtTime(g.expires_at)))}${g.decided_by_username ? ' · ' + esc(t('jit_decided_by')) + ': ' + esc(g.decided_by_username) : ''}${g.reason ? ' · ' + esc(g.reason) : ''}</div></div>
@@ -10111,7 +10146,7 @@ function showSharedCtx(x, y, conn, perms) {
 
 // Opens a shared connection in the mode the role allows (terminal needs "operator").
 async function openSharedConnection(c, token, perms) {
-  if (!perms || !perms.files_read) { showToast(t('no_access_role'), 'warning'); return; }
+  if (!perms || !perms.files_read || (isDeskConn(c) && !perms.terminal)) { showToast(t('no_access_role'), 'warning'); return; }
   let shareID = isCollabMode && token === collab.token ? collab.id : 0;
   if (!shareID) {
     const group = (sharedGroups || []).find(g => g.share && g.share.token === token);
@@ -10126,7 +10161,6 @@ async function openSharedConnection(c, token, perms) {
   wo.shareID = shareID;
   wo.perms = perms;
   const wantFiles = c.protocol === 'SFTP' || c.protocol === 'FTP' || c.protocol === 'FTPS' || !perms.terminal;
-  if (isDeskConn(c) && !perms.terminal) { showToast(t('no_access_role'), 'warning'); return; }
   setWinMode(wo.id, isDeskConn(c) ? 'desk' : (wantFiles ? 'sftp' : 'ssh'));
 }
 
@@ -11266,6 +11300,11 @@ function wrmDateParts(d, tz) {
   return p;
 }
 // wrmFmt(date, 'datetime' | 'date' | 'time', {timeZone, seconds, ms})
+// serverDate reads a time of the database, which is UTC also when it does not say so.
+function serverDate(v) {
+  v = String(v || '');
+  return new Date(/^\d{4}-\d\d-\d\d \d\d:\d\d(:\d\d(\.\d+)?)?$/.test(v) ? v.replace(' ', 'T') + 'Z' : v);
+}
 function wrmFmt(d, what, opts) {
   opts = opts || {};
   if (!(d instanceof Date)) d = new Date(typeof d === 'number' && d < 1e11 ? d * 1000 : d);
@@ -11929,7 +11968,7 @@ async function adminSCIM() {
     ${users.length ? `<div class="adm-h">${esc(t('scim_users'))} (${users.length})</div><div class="sso-ids"><table class="admin-table"><thead><tr><th>${esc(t('user'))}</th><th>${esc(t('scim_user_name'))}</th><th>${esc(t('status'))}</th><th>${esc(t('scim_updated'))}</th></tr></thead><tbody>` + users.map(u => `<tr>
       <td>${esc(u.username)}<div class="sub">${esc(u.client)}</div></td>
       <td data-l="${esc(t('scim_user_name'))}">${esc(u.user_name)}<div class="sub mono" style="word-break:break-all;">${esc(u.external_id || '')}</div></td>
-      <td data-l="${esc(t('status'))}">${u.deleted ? `<span class="pill bad">${esc(t('scim_deleted'))}</span>` : u.disabled ? `<span class="pill warn">${esc(t('disabled'))}</span>` : `<span class="pill ok">${esc(t('active'))}</span>`}</td>
+      <td data-l="${esc(t('status'))}">${!u.disabled && (u.deleted || !u.active) ? `<span class="pill bad">⚠ ${esc(t('scim_still_on'))}</span>` : u.deleted ? `<span class="pill bad">${esc(t('scim_deleted'))}</span>` : u.disabled ? `<span class="pill warn">${esc(t('disabled'))}</span>` : `<span class="pill ok">${esc(t('active'))}</span>`}</td>
       <td data-l="${esc(t('scim_updated'))}">${esc(fmtTime(u.updated_at))}</td></tr>`).join('') + '</tbody></table></div>' : ''}`;
 }
 
@@ -12281,7 +12320,7 @@ const POLICY_GROUPS = {
     ['pg_desktop', ['desktop_enabled', 'desktop_clipboard', 'desktop_file_transfer', 'guacd_address', 'guacd_auto', 'desktop_tunnel_bind']],
     ['pg_bmc', ['bmc_enabled', 'serial_ports']],
     ['pg_tools', ['network_tools']],
-    ['pg_addons', ['addon_personal', 'addon_http', 'addon_servers', 'addon_app_ports', 'addon_app_domain', 'addon_app_idle_minutes', 'addon_app_local', 'addon_local_offers']],
+    ['pg_addons', ['addon_personal', 'addon_personal_max', 'addon_personal_mb', 'addon_http', 'addon_servers', 'addon_app_ports', 'addon_app_domain', 'addon_app_idle_minutes', 'addon_app_local', 'addon_local_offers']],
     ['pg_proxies', ['proxies']],
     ['pg_git', ['git_enabled', 'git_checks', 'git_check_interval_minutes', 'git_backup_words', 'git_check_parallel', 'git_check_per_server', 'git_update', 'git_upgrade', 'git_rollback', 'git_restart', 'git_install', 'git_medium', 'medium_docker_install', 'medium_host_ca', 'medium_ca_file', 'medium_log_output', 'medium_native', 'medium_default_engine', 'medium_build_user', 'medium_command_timeout', 'medium_transfer_timeout', 'git_transfer', 'git_gitignore_mr', 'git_schedule_grace_minutes']],
     ['pg_tunnels', ['tunnels_enabled', 'tunnel_users', 'tunnel_bind_any', 'tunnel_remote_forward', 'tunnel_idle_minutes']],
@@ -13881,7 +13920,7 @@ function onProtoChange() {
   document.getElementById('m-bmc-box').style.display = web || serial || !(currentUser && currentUser.policy && currentUser.policy.bmc !== false) ? 'none' : '';
   document.getElementById('m-jump').closest('.field').style.display = serial ? 'none' : '';
   document.getElementById('m-proxy-field').style.display = serial ? 'none' : '';
-  document.getElementById('m-monitor-row').style.display = serial ? 'none' : '';
+  document.getElementById('m-monitor-row').style.display = serial || p === 'VNC' ? 'none' : '';
   updateAuthOptions();
   document.getElementById('field-webpath').style.display = web ? '' : 'none';
   document.getElementById('m-auth-fields').style.display = web || serial ? 'none' : '';
@@ -15024,17 +15063,34 @@ function fillBitwardenSelect(selected) {
 async function loadBitwardenKeys() {
   try { const r=await fetch('/api/bitwarden/keys'); if (!r.ok) throw new Error(await apiError(r)); bitwardenKeys=await r.json(); fillBitwardenSelect(); return true; } catch(e) { showToast(String(e),'error'); return false; }
 }
-let bwRuntimeTimer = null;
+let bwRuntimeTimer = null, bwRuntimeFails = 0;
 function bwRuntimePoll() {
   if (bwRuntimeTimer) clearTimeout(bwRuntimeTimer);
-  bwRuntimeTimer = setTimeout(() => { const m = document.getElementById('modal-vault'); if (m && m.classList.contains('open')) bitwardenRefresh(); }, 1500);
+  bwRuntimeTimer = setTimeout(() => { const m = document.getElementById('modal-vault'); if (m && m.classList.contains('open')) bwRuntimeRefresh(); }, 1500);
+}
+// bwRuntimeRefresh draws only the box of the runtime when the sign-in form is below it: what
+// somebody types there stays.
+async function bwRuntimeRefresh() {
+  if (!document.getElementById('bw-rt')) return bitwardenRefresh();
+  let s = null, err = null;
+  try {
+    const r = await fetch('/api/bitwarden/runtime');
+    if (r.ok) s = await r.json(); else { err = new Error(await apiError(r)); err.final = r.status < 500; }
+  } catch (e) { err = e; }
+  bwRuntimeFails = s ? 0 : bwRuntimeFails + 1;
+  const box = document.getElementById('bw-rt');
+  if (s && box) box.innerHTML = wrmBwOutdatedHTML(s, !!(currentUser && currentUser.is_admin));
+  if (s ? s.runtime.installing : !err.final && bwRuntimeFails < 20) { bwRuntimePoll(); return; }
+  if (s) return;
+  bwRuntimeFails = 0;
+  if (box) { const p = document.createElement('p'); p.className = 'hint-box bad'; p.setAttribute('role', 'alert'); p.textContent = String(err.message || err); box.replaceChildren(p); }
 }
 async function bitwardenRuntimeInstall() {
   try {
     const r = await fetch('/api/bitwarden/runtime/install', {method: 'POST'});
     if (!r.ok) throw new Error(await apiError(r));
   } catch (e) { showToast(String(e), 'error', 8000); }
-  await bitwardenRefresh();
+  await bwRuntimeRefresh();
 }
 async function bitwardenRuntimeRetry() { return bitwardenRuntimeInstall(); }
 function bwLoginPrefill() {
@@ -15051,8 +15107,9 @@ async function bitwardenRefresh() {
       if (rt.installing) bwRuntimePoll();
       return;
     }
-    const saved = bwLoginPrefill();
-    body.innerHTML=`<p>${esc(t('bw_help'))}</p><div class="hint-box" role="status">${esc(s.unlocked ? t('bw_unlocked') : s.status==='locked' ? t('bw_locked') : t('bw_signed_out'))}${s.userEmail ? ' · '+esc(s.userEmail) : ''}${s.serverUrl ? ' · '+esc(s.serverUrl) : ''}</div>`;
+    const saved = bwLoginPrefill(), rt=s.runtime || {}, outdated = s.managed && window.wrmBwOutdatedHTML ? wrmBwOutdatedHTML(s, !!(currentUser && currentUser.is_admin)) : '';
+    if (outdated && rt.installing) bwRuntimePoll();
+    body.innerHTML=`${outdated ? `<div id="bw-rt">${outdated}</div>` : ''}<p>${esc(t('bw_help'))}</p><div class="hint-box" role="status">${esc(s.unlocked ? t('bw_unlocked') : s.status==='locked' ? t('bw_locked') : t('bw_signed_out'))}${s.userEmail ? ' · '+esc(s.userEmail) : ''}${s.serverUrl ? ' · '+esc(s.serverUrl) : ''}</div>`;
     if (!s.unlocked) {
       const locked=s.status==='locked';
       const enter = fn => `onkeydown="if(event.key==='Enter'){event.preventDefault();bitwardenLogin(${fn})}"`;
@@ -15717,7 +15774,8 @@ const DESK_OPTION_FIELDS = {
   VNC: [
     ['color_depth', 'select', 'desk_colors', [['', 'desk_auto'], ['8', '256'], ['16', 'High color (16 bit)'], ['24', 'True color (24 bit)'], ['32', 'True color (32 bit)']]],
     ['cursor', 'select', 'desk_cursor', [['local', 'desk_cursor_local'], ['remote', 'desk_cursor_remote']]],
-    ['read_only', 'check', 'desk_read_only', false], ['clipboard', 'check', 'desk_clipboard', true],
+    ['clipboard_encoding', 'select', 'desk_clip_enc', [['', 'UTF-8'], ['ISO8859-1', 'ISO 8859-1 (TigerVNC)'], ['CP1252', 'Windows-1252']]],
+    ['read_only', 'check', 'desk_read_only', false], ['clipboard', 'check', 'desk_clipboard', true], ['status_check', 'check', 'desk_status_check', false],
   ],
   TELNET: [
     ['font_size', 'select', 'desk_font_size', [['10', '10'], ['11', '11'], ['12', '12'], ['13', '13'], ['14', '14'], ['16', '16'], ['18', '18'], ['20', '20']]],
@@ -15961,6 +16019,11 @@ function deskReceiveFile(stream, name) {
   stream.sendAck('OK', 0);
 }
 
+// The X11 names of čćšđž and ČĆŠĐŽ. An X server has them on its keys, while TigerVNC adds a new
+// key for the Unicode name of a letter and loses the first press of it.
+const VNC_KEYSYMS = {0x100010D: 0x1E8, 0x1000107: 0x1E6, 0x1000161: 0x1B9, 0x1000111: 0x1F0, 0x100017E: 0x1BE,
+  0x100010C: 0x1C8, 0x1000106: 0x1C6, 0x1000160: 0x1A9, 0x1000110: 0x1D0, 0x100017D: 0x1AE};
+
 function deskStatus(wo, text) { const el = document.getElementById('dst-' + wo.id); if (el) el.textContent = text || ''; }
 
 async function startDesktop(wo) {
@@ -15983,6 +16046,10 @@ async function startDesktop(wo) {
   view.innerHTML = '';
   const tunnel = new Guacamole.WebSocketTunnel(`${wsProto()}//${location.host}/ws/desktop`);
   const client = new Guacamole.Client(tunnel);
+  if (c && c.protocol === 'VNC') {
+    const sendKey = client.sendKeyEvent;
+    client.sendKeyEvent = (pressed, keysym) => sendKey(pressed, VNC_KEYSYMS[keysym] || keysym);
+  }
   const desk = wo.desk = {client, tunnel, fit: wo.desk ? wo.desk.fit !== false : true, connected: false};
   renderDeskSwitches(wo);
   const orig = tunnel.oninstruction;
@@ -15991,6 +16058,7 @@ async function startDesktop(wo) {
       desk.hostKey = {kind: args[0], host: args[1], key_type: args[2], expected: args[3], fingerprint: args[4], can_accept: args[5] === 'true'};
       return;
     }
+    if (op === 'wrm-recording') { if (args[0] === 'false') recordingStopped(wo); return; }
     if (op === 'wrm-session') {
       desk.sessionId = Number(args[0]); showRecBadge(wo, args[1] === 'true'); if (args[2]) desk.route = args[2];
       desk.sandbox = {clipboard: args[3], file_transfer: args[4]};
@@ -16010,7 +16078,7 @@ async function startDesktop(wo) {
       setTermState(wo, 'connected');
       deskOverlay(wo, null);
       deskStatus(wo, (c ? c.protocol : '') + (desk.route ? ' · ' + t('via') + ' ' + desk.route : ''));
-      deskRescale(wo);
+      deskResized(wo); // the window may have changed while it was connecting
       try { wrap.focus({preventScroll: true}); } catch (_) {}
     } else if (st === 5) { // DISCONNECTED
       setTermState(wo, 'disconnected');
@@ -16029,8 +16097,11 @@ async function startDesktop(wo) {
     let msg = (status && status.message) || t('desk_failed');
     // guacamole-common-js reports a silent server as "Server timeout." (code 516)
     if (status && status.code === 516 && /^server timeout/i.test(msg)) msg = t('desk_no_answer');
-    const hint = /guacd/i.test(msg) ? t('desk_guacd_hint') : (status && status.code === 769 ? t('desk_login_hint')
-      : (c && c.protocol === 'RDP' && /refused|unreachable/i.test(msg) ? t('desk_refused_hint')
+    // guacd says no more than "Aborted. See logs." when the server is gone in the middle.
+    const lost = /^Aborted\. See logs\./.test(msg);
+    if (lost) msg = t(desk.connected ? 'desk_lost' : 'desk_failed') + msg.slice(18);
+    const hint = lost && !desk.connected && c && c.protocol === 'VNC' ? t('desk_vnc_hint') : /guacd/i.test(msg) ? t('desk_guacd_hint') : (status && status.code === 769 && !/security type/i.test(msg) ? t('desk_login_hint')
+      : (c && c.protocol === 'RDP' && /refused|unreachable|security type/i.test(msg) ? t('desk_refused_hint')
       : (c && c.protocol === 'RDP' && /certificate/i.test(msg) ? t('desk_cert_hint') : '')));
     deskOverlay(wo, `<div class="big">⚠ ${esc(msg)}</div>${hint ? `<div class="hint">${esc(hint)}</div>` : ''}<button class="btn-sm" onclick="deskReconnect(${wo.id})">↻ ${esc(t('reconnect'))}</button> <button class="btn-danger btn-sm" onclick="handleCloseWindow(${wo.id})">✕ ${esc(t('close_window'))}</button>`);
   };
@@ -16090,6 +16161,7 @@ async function startDesktop(wo) {
   wrap.addEventListener('focus', pushClip);
   const mods = new Set();
   const kb = new Guacamole.Keyboard(wrap);
+  const withAltGr = deskAltGr(kb);
   // Keys on the toolbar's own buttons (Enter, Space, Tab) stay local.
   const onBar = () => { const a = document.activeElement; return !!(a && a !== wrap && a.closest && a.closest('.desk-bar')); };
   kb.onkeydown = keysym => {
@@ -16098,13 +16170,15 @@ async function startDesktop(wo) {
     mods.add(keysym);
     const ctrl = mods.has(0xFFE3) || mods.has(0xFFE4), shift = mods.has(0xFFE1) || mods.has(0xFFE2);
     const paste = (ctrl && (keysym === 0x76 || keysym === 0x56)) || (shift && keysym === 0xFF63);
-    desk.keyQ = desk.keyQ.then(() => (paste ? pushClip() : null)).then(() => { if (desk === wo.desk) client.sendKeyEvent(1, keysym); });
+    const keys = withAltGr(1, keysym);
+    desk.keyQ = desk.keyQ.then(() => (paste ? pushClip() : null)).then(() => { if (desk === wo.desk) keys.forEach(k => client.sendKeyEvent(k[0], k[1])); });
     return false;
   };
   kb.onkeyup = keysym => {
     if (!mods.has(keysym)) return;
     mods.delete(keysym);
-    if (desk === wo.desk && desk.connected) desk.keyQ = desk.keyQ.then(() => { if (desk === wo.desk) client.sendKeyEvent(0, keysym); });
+    const keys = withAltGr(0, keysym);
+    if (desk === wo.desk && desk.connected) desk.keyQ = desk.keyQ.then(() => { if (desk === wo.desk) keys.forEach(k => client.sendKeyEvent(k[0], k[1])); });
   };
   desk.keyboard = kb;
   wrap.onmousedown = () => { setTimeout(() => { try { wrap.focus({preventScroll: true}); } catch (_) {} }, 0); };
@@ -16123,6 +16197,28 @@ async function startDesktop(wo) {
   { const bg = window.wrmAccessBreakGlassReason && window.wrmAccessBreakGlassReason(); if (bg) qs.set('breakglass_reason', bg); }
   desk.lastSize = w + 'x' + h;
   client.connect(qs.toString());
+}
+
+// deskAltGr returns the key events to send for one key event of the keyboard kb. AltGr and a key
+// make a character here ("@" is AltGr+V on a Croatian keyboard) and guacd gets that character.
+// With AltGr held as well the server would see Alt+@, unless its keyboard layout has the
+// character on AltGr too, and then guacd presses AltGr itself. So AltGr waits, and goes out only
+// in front of a key that is not a character (AltGr+F4), or when it is a plain right Alt.
+function deskAltGr(kb) {
+  const ALTGR = 0xFE03;
+  let state = ''; // held, sent
+  return (pressed, keysym) => {
+    if (keysym === ALTGR) {
+      const sent = state === 'sent';
+      state = pressed ? 'held' : '';
+      return sent ? [[0, ALTGR]] : [];
+    }
+    const char = (keysym >= 0x20 && keysym <= 0xFF) || (keysym >= 0x01000000 && keysym <= 0x0110FFFF);
+    const modifier = keysym >= 0xFFE1 && keysym <= 0xFFEE;
+    const alt = kb.modifiers.alt && !kb.modifiers.ctrl;
+    if (pressed && state === 'held' && !modifier && (!char || alt)) { state = 'sent'; return [[1, ALTGR], [1, keysym]]; }
+    return [[pressed, keysym]];
+  };
 }
 
 // deskPushClipboard sends the local clipboard text to the remote desktop when it changed.
@@ -17299,7 +17395,7 @@ function renderSessions() {
     r.className = 'sess-item' + (sv.id === currentSessionId ? ' current' : '') + (sv.locked ? ' locked' : '');
     r.title = n ? names.join(', ') : t('sess_no_layout');
     r.innerHTML = `<div class="sess-iname">${sv.locked ? '🔒 ' : ''}${esc(sv.name)}<span class="sess-open">▶ ${t('fm_open')}</span></div>
-      <div class="sess-imeta">${new Date(sv.created_at.replace(' ', 'T')).toLocaleDateString()}${n ? ` · <span class="sess-wins">${n} ${t('sess_windows')}</span>` : ''}</div>`;
+      <div class="sess-imeta">${serverDate(sv.created_at).toLocaleDateString()}${n ? ` · <span class="sess-wins">${n} ${t('sess_windows')}</span>` : ''}</div>`;
     r.onclick = () => openSession(sv.id);
     r.oncontextmenu = e => {
       e.preventDefault(); ctxSessId = sv.id;
@@ -17970,6 +18066,7 @@ function showFmCtx(e, winId, path, isDir, size) {
   document.getElementById('fm-ctx-term-btn').style.display = isFtpConn(c) || !winCan(wo, 'terminal') ? 'none' : '';
   const canWrite = winCan(wo, 'files_write');
   menu.querySelectorAll('[data-perm="write"]').forEach(el => { el.style.display = canWrite ? '' : 'none'; });
+  menu.querySelectorAll('[data-perm="transfer"]').forEach(el => { el.style.display = canTransfer(wo) ? '' : 'none'; });
   const dlBtn = document.getElementById('fm-ctx-dl-btn');
   dlBtn.textContent = nSel > 1 ? `📥 ${t('fm_download')} (${nSel})` : (isDir ? '📦 ' + t('ux_dl_zip') : '📥 ' + t('fm_download'));
   menu.style.display = 'block';
@@ -18003,7 +18100,6 @@ function fmCtxDelete() {
 function fmCtxTransfer() {
   hideFmCtx();
   const wo = winObjects.find(w => w.id === fmCtxState.winId);
-  if (!guardWin(wo, 'files_write')) return;
   const sel = wo && wo.selected && wo.selected.size > 1 ? [...wo.selected] : [fmCtxState.path];
   openTransferModal(fmCtxState.winId, sel);
 }
@@ -18091,6 +18187,9 @@ function termOptions() {
   return {
     fontFamily: (window.wrmAppearance && wrmAppearance.termFont()) || "'JetBrains Mono','Cascadia Mono','Consolas','Menlo',monospace",
     minimumContrastRatio: (window.wrmAppearance && wrmAppearance.termContrast()) || 1,
+    // Links that a program sends with OSC 8 follow the same policy. Their text can hide the address,
+    // so they are always asked about.
+    linkHandler: {activate: (ev, uri) => openTerminalLink(uri, true)},
     fontSize: settings.fontSize,
     lineHeight: 1.12,
     theme: TERM_THEME,
@@ -18164,13 +18263,13 @@ function hardenTerminal(term, wo) {
   } catch (_) {}
 }
 
-async function openTerminalLink(uri) {
+async function openTerminalLink(uri, hidden) {
   const pol = termSecurityPolicy();
   let u;
   try { u = new URL(String(uri || '')); } catch (_) { return; }
   if (u.protocol !== 'http:' && u.protocol !== 'https:') { showToast(t('term_link_blocked'), 'warning'); return; }
   if (pol.links === 'off') { showToast(t('term_link_blocked'), 'warning'); return; }
-  if (pol.links === 'confirm') {
+  if (hidden || pol.links === 'confirm') {
     const ok = await uiConfirm(t('term_link_open_q').replace('{url}', u.href), {okText: t('open')});
     if (!ok) return;
   }
@@ -18387,7 +18486,15 @@ function setupSSH(wo) {
   ws.onclose = ev => handleTermClose(wo, ws, ev);
 }
 
+// The recording ended before the session did (size limit, full disk).
+function recordingStopped(wo) {
+  showRecBadge(wo, false);
+  const c = conns.find(x => x.id === wo.connId);
+  showToast((c ? c.name + ': ' : '') + t('rec_stopped'), 'warning', 10000);
+}
+
 function handleTermControl(wo, m) {
+  if (m.type === 'recording') { if (!m.on) recordingStopped(wo); return; }
   if (m.type === 'status' && m.state === 'connected') {
     showRecBadge(wo, !!m.recording);
     wo.everConnected = true;
@@ -18649,6 +18756,8 @@ function winPerms(wo) {
   return wo.perms || (isCollabMode ? collab.perms : {}) || {};
 }
 function winCan(wo, perm) { const p = winPerms(wo); return !p || !!p[perm]; }
+// WRM copies between two connections of one's own; over a share it reaches only that one server.
+function canTransfer(wo) { return !!wo && !wo.shareToken && !isCollabMode; }
 function guardWin(wo, perm) {
   if (winCan(wo, perm)) return true;
   showToast(t('no_access_role'), 'warning');
@@ -18659,6 +18768,7 @@ function applyFmPermissions(wo) {
   if (!fm) return;
   const write = winCan(wo, 'files_write'), term = winCan(wo, 'terminal');
   fm.querySelectorAll('[data-perm="write"]').forEach(el => { el.style.display = write ? '' : 'none'; });
+  fm.querySelectorAll('[data-perm="transfer"]').forEach(el => { el.style.display = canTransfer(wo) ? '' : 'none'; });
   fm.querySelectorAll('[data-perm="terminal"]').forEach(el => { if (!term) el.style.display = 'none'; });
   const ro = document.getElementById('fm-ro-' + wo.id);
   if (ro) ro.style.display = write ? 'none' : '';
@@ -18729,7 +18839,7 @@ function fmHTML(id) {
         <input type="file" webkitdirectory multiple style="display:none;" onchange="uploadPicked(event, ${id})"></label>
       <button class="fm-btn" data-perm="write" onclick="createRemoteFolder(${id})" title="${t('fm_new_folder')}">📁 <span class="lbl">${t('fm_new_folder')}</span></button>
       <button class="fm-btn" id="fm-dlsel-${id}" onclick="downloadSelected(${id})" title="${t('fm_download_sel')}">⬇ <span class="lbl">${t('fm_download')}</span></button>
-      <button class="fm-btn" data-perm="write" onclick="openTransferModal(${id})" title="${t('fm_transfer_hint')}">⚡ <span class="lbl">${t('fm_transfer')}</span></button>
+      <button class="fm-btn" data-perm="transfer" onclick="openTransferModal(${id})" title="${t('fm_transfer_hint')}">⚡ <span class="lbl">${t('fm_transfer')}</span></button>
       <button class="fm-btn" data-perm="terminal" id="fm-term-${id}" onclick="openTerminalAt(${id}, (winObjects.find(w=>w.id===${id})||{}).path)" title="${t('fm_open_term_here')}">⌨ <span class="lbl">${t('fm_terminal')}</span></button>
       <span class="fm-spacer"></span>
       <button class="fm-btn danger" data-perm="write" id="fm-delsel-${id}" onclick="deleteSelected(${id})" title="${t('fm_delete_sel')} (Del)">🗑 <span class="lbl">${t('delete')}</span></button>
@@ -19441,7 +19551,7 @@ let _transferDestConnId = null;
 let _transferDestPath = '/';
 
 function openTransferModal(winId, extraFiles) {
-  if (!guardWin(winObjects.find(w => w.id === winId), 'files_write')) return;
+  if (!canTransfer(winObjects.find(w => w.id === winId))) { showToast(t('xf_not_shared'), 'warning', 5000); return; }
   if (_transferRunning) {
     showToast(t('xf_already'), 'warning');
     restoreTransferModal();
@@ -21610,7 +21720,9 @@ async function importConfig(input) {
   const res = await fetch('/api/config/import', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(data)});
   if (res.ok) {
     const d = await res.json().catch(() => ({}));
-    showToast(t('import_done').replace('{n}', d.imported || 0) + (d.skipped ? ' · ' + t('import_skipped').replace('{n}', d.skipped) : ''), 'success', 5000);
+    showToast(t('import_done').replace('{n}', d.imported || 0) + (d.skipped ? ' · ' + t('import_skipped').replace('{n}', d.skipped) : '')
+      + (d.no_proxy ? ' · ' + t('import_no_proxy').replace('{n}', d.no_proxy) : '') + (d.not_stored ? ' · ' + t('import_not_stored').replace('{n}', d.not_stored) : ''),
+      d.no_proxy || d.not_stored ? 'warning' : 'success', d.no_proxy || d.not_stored ? 15000 : 5000);
     loadData(); closeModal('modal-settings');
   } else showToast(await apiError(res), 'error');
 }
@@ -23042,6 +23154,9 @@ document.addEventListener('visibilitychange', () => {
   document.addEventListener('keydown', interceptor, { capture: true });
 })();
 
+for (const save of ['submitAccessRequest', 'saveMove', 'saveConn', 'saveFolder', 'submitShare', 'submitTeam', 'ldapSave', 'scimSave', 'ssoSave', 'submitNewUser', 'siemSave', 'sshcaInstallRun',
+  'quickConnect', 'saveNewKey', 'saveCred', 'saveSnippet', 'saveBookmark', 'saveNotifyChannel', 'saveProxy', 'submitPasswordChange', 'saveCurrentSession', 'importConfig', 'saveNotes']) window[save] = once(window[save]);
+
 // Close ESC & click outside menus
 document.addEventListener('click', e => {
   if (!e.target.closest('.ctx-menu')) closeAllCtx();
@@ -23051,13 +23166,19 @@ document.addEventListener('keydown', e => {
   if (e.target && e.target.closest && e.target.closest('.desk-wrap')) return;
   if (e.key === 'Escape') {
     closeAllCtx(); hideFmCtx(); closeDrawers();
+    if (_stepUp) { stepUpDone(false); return; } // it lies over all others, and its request waits for the answer
     if (document.getElementById('modal-dialog').classList.contains('open')) { dialogDone(false); return; }
     if (document.getElementById('modal-snipvars').classList.contains('open')) { snipVarsDone(false); return; }
     if (document.getElementById('modal-editor').classList.contains('open')) { closeEditor(); return; }
     if (replayFsActive()) { replayToggleFs(false); return; }
-    document.querySelectorAll('.modal-overlay.open').forEach(m => {
-      if (!m.id.includes('auth') && m.id !== 'modal-transfer' && m.dataset.locked !== '1') m.classList.remove('open');
-    });
+    const m = wrmDrafts.top(); // the one in front; the dialogs behind it stay
+    if (m) {
+      if (!m.id.includes('auth') && m.id !== 'modal-transfer' && m.dataset.locked !== '1') wrmDrafts.leave(m, () => {
+        const no = m.querySelector('[data-act="no"]'); // something waits for the answer
+        if (no) no.click(); else m.classList.remove('open');
+      });
+      return;
+    }
     document.querySelectorAll('.side-panel.open').forEach(p => p.classList.remove('open'));
     document.querySelectorAll('#cb-people, #btn-chat').forEach(b => b.classList.remove('active'));
   } else if (e.altKey && !e.ctrlKey && (e.key === 'n' || e.key === 'N') && (currentUser || isCollabMode)) {
@@ -23316,6 +23437,7 @@ document.addEventListener('keydown', e => {
   scheduleFitTopBar();
 })();
 </script>
+<script src="/static/drafts.js"></script>
 <script src="/static/layout.js"></script>
 <script src="/static/workboard.js"></script>
 <script src="/static/addons.js"></script>

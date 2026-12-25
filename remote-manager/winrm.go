@@ -16,9 +16,11 @@ import (
 	"encoding/xml"
 	"errors"
 	"fmt"
+	"html"
 	"io"
 	"net"
 	"net/http"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -355,7 +357,7 @@ func (c *winrmConn) authenticate(cbt *ntlmssp.ChannelBindings) error {
 	switch resp.StatusCode {
 	case http.StatusOK:
 	case http.StatusUnauthorized:
-		return fmt.Errorf("WinRM login refused for %s: wrong user name or password, or the account may not use WinRM (it must be an administrator or in Remote Management Users)", nonEmpty(c.t.User, "?"))
+		return fmt.Errorf("WinRM login refused for %s: wrong user name or password, or the account may not use WinRM ("+winrmAccounts+")", nonEmpty(c.t.User, "?"))
 	default:
 		return fmt.Errorf("WinRM login on %s answered HTTP %d", c.t.addr(), resp.StatusCode)
 	}
@@ -656,38 +658,75 @@ if ($LASTEXITCODE) { exit $LASTEXITCODE }
 exit 0`
 }
 
-// psClixmlText turns the CLIXML error stream powershell.exe may print into plain text.
+// psClixmlText turns the error stream of powershell.exe into plain text. Errors, warnings and
+// verbose messages come as CLIXML. What a program writes to stderr stands around them as it is,
+// or in the middle, because PowerShell sends its XML in blocks; so this is no XML parser.
 func psClixmlText(s string) string {
-	if !strings.HasPrefix(strings.TrimSpace(s), "#< CLIXML") {
+	if !strings.Contains(s, "#< CLIXML") {
 		return s
 	}
 	var out []string
-	dec := xml.NewDecoder(strings.NewReader(strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(s), "#< CLIXML"))))
-	inErr := false
-	for {
-		tok, err := dec.Token()
-		if err != nil {
-			break
+	last, depth, label, message := 0, 0, "", false
+	upTo := func(end int) { // what stands between the last tag and this one
+		text := s[last:end]
+		if message {
+			text = label + psUnescape(text)
+		} else {
+			text = strings.TrimLeft(text, "\r\n")
 		}
-		switch e := tok.(type) {
-		case xml.StartElement:
-			inErr = false
-			if e.Name.Local == "S" {
-				for _, a := range e.Attr {
-					if a.Name.Local == "S" && a.Value == "Error" {
-						inErr = true
-					}
-				}
-			}
-		case xml.CharData:
-			if inErr {
-				out = append(out, strings.ReplaceAll(strings.ReplaceAll(string(e), "_x000D_", ""), "_x000A_", ""))
-			}
-		case xml.EndElement:
-			inErr = false
+		if text = strings.TrimRight(text, "\r\n "); text != "" && depth == 0 {
+			out = append(out, text)
 		}
 	}
+	for _, m := range rePSClixml.FindAllStringSubmatchIndex(s, -1) {
+		tag := s[m[0]:m[1]]
+		switch {
+		case strings.HasPrefix(tag, "<Obj "): // a progress record, with other objects inside
+			upTo(m[0])
+			depth++
+		case tag == "</Obj>":
+			depth = max(0, depth-1)
+		case depth > 0:
+		case tag == "</S>":
+			if !message {
+				continue
+			}
+			upTo(m[0])
+			message = false
+		default: // the mark, <Objs …>, </Objs> or the start of a message
+			upTo(m[0])
+			message = m[2] >= 0
+			if message {
+				label = psStreams[strings.ToLower(s[m[2]:m[3]])]
+			}
+		}
+		last = m[1]
+	}
+	depth = 0
+	upTo(len(s))
 	return strings.Join(out, "\n")
+}
+
+var (
+	rePSClixml = regexp.MustCompile(`#< CLIXML|<Objs [^<>]*>|</Objs>|<Obj [^<>]*>|</Obj>|<S S="(\w+)">|</S>`)
+	rePSEscape = regexp.MustCompile(`(?:_x[0-9A-Fa-f]{4}_)+`)
+)
+
+// psStreams are the streams of PowerShell, with the label PowerShell gives them on the screen.
+var psStreams = map[string]string{"warning": "WARNING: ", "verbose": "VERBOSE: ", "debug": "DEBUG: "}
+
+// psUnescape turns a string of CLIXML back: XML entities, and _xHHHH_ for UTF-16 units.
+func psUnescape(s string) string {
+	return rePSEscape.ReplaceAllStringFunc(html.UnescapeString(s), func(run string) string {
+		var units []uint16
+		for ; run != ""; run = run[7:] {
+			n, _ := strconv.ParseUint(run[2:6], 16, 16)
+			if n != '\r' && n != 0x1b {
+				units = append(units, uint16(n))
+			}
+		}
+		return string(utf16.Decode(units))
+	})
 }
 
 // winrmRunPS runs one PowerShell script on the target: stdout and stderr together, the
@@ -724,11 +763,18 @@ func winrmRunPS(ctx context.Context, t winrmTarget, script string, timeout time.
 	if shell.ShellID == "" {
 		return "", -1, fmt.Errorf("WinRM did not open a shell")
 	}
+	commandID := ""
 	defer func() {
-		// close the remote shell even after a cancellation
 		if ctx.Err() == nil {
-			call("http://schemas.xmlsoap.org/ws/2004/09/transfer/Delete", shell.ShellID, "", "", 10*time.Second)
+			call(winrmActionDelete, shell.ShellID, "", "", 10*time.Second)
+			return
 		}
+		// Stopped, or too late: the connection is closed by now, and the server would go on with
+		// the command. Another connection ends it.
+		go func() {
+			defer recoverGo("end a stopped WinRM command")
+			winrmEnd(t, shell.ShellID, commandID)
+		}()
 	}()
 	args := "-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand " + psEncode(psBootstrap)
 	cmd, err := call(winrmActionBase+"Command", shell.ShellID,
@@ -740,6 +786,7 @@ func winrmRunPS(ctx context.Context, t winrmTarget, script string, timeout time.
 	if cmd.CommandID == "" {
 		return "", -1, fmt.Errorf("WinRM did not start the command")
 	}
+	commandID = cmd.CommandID
 	// the wrapped script on standard input, in lines of base64, the last one closing stdin
 	payload := base64.StdEncoding.EncodeToString([]byte(psWrap(script)))
 	for len(payload) > 0 {
@@ -785,13 +832,48 @@ func winrmRunPS(ctx context.Context, t winrmTarget, script string, timeout time.
 	}
 }
 
+const winrmActionDelete = "http://schemas.xmlsoap.org/ws/2004/09/transfer/Delete"
+
+// winrmEnd terminates a command and closes its shell, over a connection of its own.
+func winrmEnd(t winrmTarget, shellID, commandID string) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	c, err := winrmOpen(ctx, t)
+	if err != nil {
+		logLine("WinRM %s: a stopped command may still run: %v", logSafe(t.Host), err)
+		return
+	}
+	defer c.Close()
+	stop := context.AfterFunc(ctx, func() { c.conn.Close() })
+	defer stop()
+	send := func(action, body string) error {
+		data, err := c.post(winrmEnvelope(t, action, shellID, "", body), 10*time.Second)
+		if err == nil {
+			_, err = winrmParse(data)
+		}
+		return err
+	}
+	if commandID != "" {
+		if err := send(winrmActionBase+"Signal", `<rsp:Signal CommandId="`+xmlEscape(commandID)+`"><rsp:Code>http://schemas.microsoft.com/wbem/wsman/1/windows/shell/signal/terminate</rsp:Code></rsp:Signal>`); err != nil {
+			logLine("WinRM %s: stop a command: %v", logSafe(t.Host), err)
+		}
+	}
+	if err := send(winrmActionDelete, ""); err != nil { // it ends what still runs in the shell
+		logLine("WinRM %s: a stopped command may still run: %v", logSafe(t.Host), err)
+	}
+}
+
+// winrmAccounts says who may run commands over WinRM. The group Remote Management Users is not
+// enough: Windows lets it into PowerShell sessions and WMI, not into the command shell used here.
+const winrmAccounts = "it must be a local administrator, or have the rights Read and Execute from \"winrm configSDDL default\" on the server"
+
 // winrmExplain adds what a sysadmin can check to the usual WinRM errors.
 func winrmExplain(err error) error {
 	var f winrmFaultErr
 	if errors.As(err, &f) {
 		switch f.Code {
 		case "5":
-			return fmt.Errorf("%v (access denied: the account must be a local administrator or in Remote Management Users)", err)
+			return fmt.Errorf("%v (access denied: "+winrmAccounts+")", err)
 		case "2150859046", "2150858843":
 			return fmt.Errorf("%v (the server limits WinRM shells per user; close other sessions or raise MaxShellsPerUser)", err)
 		}

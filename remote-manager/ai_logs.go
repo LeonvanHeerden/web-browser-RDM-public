@@ -41,6 +41,8 @@ func (s *aiSession) aiLogSource(ctx context.Context) (monitorRootCache, error) {
 	if err != nil {
 		return monitorRootCache{}, err
 	}
+	s.running.Add(1)
+	defer s.running.Add(-1)
 	if set := loadLogSettings(s.conn.ID); set.Method != "sftp" {
 		key := logSettingsKey(s.conn.ID)
 		dctx, cancel := context.WithTimeout(ctx, time.Duration(set.TimeBudget)*time.Second)
@@ -175,6 +177,8 @@ func (s *aiSession) aiServiceLogs(ctx context.Context, name string) ([]aiLogCand
 	if err != nil {
 		return nil, "", err
 	}
+	s.running.Add(1)
+	defer s.running.Add(-1)
 	fs, err := newSFTPClient(cl)
 	if err != nil {
 		return nil, "", fmt.Errorf("SFTP log access failed: %v", err)

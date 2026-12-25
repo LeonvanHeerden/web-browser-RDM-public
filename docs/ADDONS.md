@@ -302,6 +302,8 @@ Every refusal of the API carries `{error, code, hint}`:
 | `E_STORE_READONLY` | shared values are written by administrators |
 | `E_CAPABILITY` | the addon does not declare what it tried to use |
 | `E_DISABLED` | the addon is disabled |
+| `E_BLOCKED` | an administrator disabled this personal addon; its owner cannot enable it until the administrator allows it again |
+| `E_CHANGED` | the addon or draft changed since its permissions or differences were shown; look at them again |
 | `E_INTEGRITY` | a file changed after the install |
 | `E_FILE_STORAGE` | the files of the addon are in the shared [file storage](FILE-STORAGE.md) and it does not answer now |
 | `E_DOWNGRADE` | an older version than the installed one; confirm with `allow_downgrade=1` |

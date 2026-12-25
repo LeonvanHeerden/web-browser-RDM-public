@@ -91,7 +91,7 @@ func apiStorageObjects(w http.ResponseWriter, r *http.Request) {
 func apiStorageObject(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet, http.MethodHead:
-		storageServeObject(w, r, false)
+		storageServeObject(w, r)
 	case http.MethodPut:
 		storageStoreObject(w, r)
 	case http.MethodDelete:
@@ -158,7 +158,7 @@ func storageContentType(ct, key string) string {
 	return ct
 }
 
-func storageServeObject(w http.ResponseWriter, r *http.Request, head bool) {
+func storageServeObject(w http.ResponseWriter, r *http.Request) {
 	s, _, ok := requireStorage(w, r, "read")
 	if !ok {
 		return
@@ -172,29 +172,19 @@ func storageServeObject(w http.ResponseWriter, r *http.Request, head bool) {
 		jsonError(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	inline := r.URL.Query().Get("inline") == "1"
-	if head {
-		meta, err := c.head(r.Context(), key)
-		if err != nil {
-			jsonError(w, err.Error(), http.StatusBadGateway)
-			return
-		}
-		h := w.Header()
-		storageObjectHeaders(h, storageContentType(meta.ContentType, key), key, inline)
-		h.Set("Content-Length", strconv.FormatInt(meta.Size, 10))
-		h.Set("ETag", `"`+meta.ETag+`"`)
-		h.Set("Accept-Ranges", "bytes")
-		w.WriteHeader(http.StatusOK)
-		return
-	}
 	resp, err := c.get(r.Context(), key, r.Header.Get("Range"))
 	if err != nil {
-		jsonError(w, err.Error(), http.StatusBadGateway)
+		status := http.StatusBadGateway
+		var e *s3Error
+		if errors.As(err, &e) && e.Status == http.StatusRequestedRangeNotSatisfiable {
+			status = e.Status
+		}
+		jsonError(w, err.Error(), status)
 		return
 	}
 	defer resp.Body.Close()
 	h := w.Header()
-	storageObjectHeaders(h, storageContentType(resp.Header.Get("Content-Type"), key), key, inline)
+	storageObjectHeaders(h, storageContentType(resp.Header.Get("Content-Type"), key), key, r.URL.Query().Get("inline") == "1")
 	for _, name := range []string{"Content-Range", "Accept-Ranges", "ETag", "Last-Modified"} {
 		if v := resp.Header.Get(name); v != "" {
 			h.Set(name, v)
@@ -202,6 +192,14 @@ func storageServeObject(w http.ResponseWriter, r *http.Request, head bool) {
 	}
 	if h.Get("Accept-Ranges") == "" {
 		h.Set("Accept-Ranges", "bytes")
+	}
+	switch enc := strings.ToLower(resp.Header.Get("Content-Encoding")); enc {
+	case "gzip", "br", "zstd", "deflate": // some storages also name the encoding of the upload (aws-chunked)
+		h.Set("Content-Encoding", enc)
+	}
+	if resp.ContentLength >= 0 {
+		// Without it an answer that the storage broke off would look like the whole file.
+		h.Set("Content-Length", strconv.FormatInt(resp.ContentLength, 10))
 	}
 	if resp.StatusCode == http.StatusPartialContent {
 		w.WriteHeader(http.StatusPartialContent)
@@ -323,14 +321,27 @@ func storageDeleteObject(w http.ResponseWriter, r *http.Request) {
 	if !requireStepUp(w, r, "storage.delete") {
 		return
 	}
-	key, ok := storageQueryKey(w, r)
-	if !ok {
+	key := r.URL.Query().Get("key")
+	dir, isDir := strings.CutSuffix(key, "/")
+	if err := validStorageKey(dir); err != nil {
+		jsonError(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 	c, err := s.clientFor()
 	if err != nil {
 		jsonError(w, err.Error(), http.StatusBadRequest)
 		return
+	}
+	if isDir { // only the marker of an empty folder, see apiStorageDir
+		in, err := c.list(r.Context(), key, "", 2)
+		if err != nil {
+			jsonError(w, err.Error(), http.StatusBadGateway)
+			return
+		}
+		if len(in.Objects)+len(in.Prefixes) > 0 || in.Truncated {
+			jsonError(w, "The folder is not empty. Delete what is in it first.", http.StatusConflict)
+			return
+		}
 	}
 	var size int64
 	if meta, err := c.head(r.Context(), key); err == nil {
@@ -469,7 +480,7 @@ func apiStorageText(w http.ResponseWriter, r *http.Request) {
 	limit := storageEditBytes()
 	switch r.Method {
 	case http.MethodGet:
-		resp, err := c.get(r.Context(), key, "")
+		resp, err := c.getText(r.Context(), key)
 		if err != nil {
 			jsonError(w, err.Error(), http.StatusBadGateway)
 			return

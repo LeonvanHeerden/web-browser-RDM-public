@@ -170,6 +170,7 @@ func (nodeAddr) Network() string  { return "node" }
 func (a nodeAddr) String() string { return string(a) }
 
 func (c *nodeConn) Close() error                     { c.end(); return c.ReadWriteCloser.Close() }
+func (c *nodeConn) CloseWrite() error                { return closeWrite(c.ReadWriteCloser) }
 func (c *nodeConn) LocalAddr() net.Addr              { return nodeAddr(clusterNodeName()) }
 func (c *nodeConn) RemoteAddr() net.Addr             { return nodeAddr(c.node) }
 func (c *nodeConn) SetDeadline(time.Time) error      { return nil }
@@ -193,21 +194,7 @@ func nodePipe(w http.ResponseWriter, r *http.Request, out net.Conn) {
 	if _, err := io.WriteString(in, "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: "+nodeStreamProtocol+"\r\n\r\n"); err != nil {
 		return
 	}
-	done := make(chan struct{}, 2)
-	copyTo := func(to net.Conn, from io.Reader) {
-		_, _ = io.Copy(to, from)
-		if half, ok := to.(interface{ CloseWrite() error }); ok {
-			_ = half.CloseWrite()
-		}
-		done <- struct{}{}
-	}
-	go copyTo(out, readRest(in, buf))
-	go copyTo(in, out)
-	<-done
-	select {
-	case <-done:
-	case <-time.After(time.Minute):
-	}
+	relayConns(in, readRest(in, buf), out, func(int, bool) {})
 }
 
 // readRest reads from conn after what a hijack had already read.

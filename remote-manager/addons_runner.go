@@ -5,7 +5,6 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"log"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -77,7 +76,7 @@ func addonWASMLog(_ context.Context, m api.Module, ptr, n uint32) {
 	if !ok {
 		return
 	}
-	log.Printf("addon: %s", strings.TrimSpace(string(b)))
+	logLine("addon: %s", strings.TrimSpace(string(b)))
 }
 
 // addonCallWASM runs one declared export of an enabled addon in a fresh module
@@ -134,7 +133,7 @@ func addonCallWASM(ctx context.Context, rec addonRecord, export string, input []
 		return "", fmt.Errorf("the server module is not valid WebAssembly: %v", err)
 	}
 	defer code.Close(context.Background())
-	mod, err := rt.InstantiateModule(runCtx, code, wazero.NewModuleConfig())
+	mod, err := rt.InstantiateModule(runCtx, code, wazero.NewModuleConfig().WithName("")) // two modules of one name cannot run at once
 	if err != nil {
 		return "", fmt.Errorf("the server module cannot start: %v", err)
 	}

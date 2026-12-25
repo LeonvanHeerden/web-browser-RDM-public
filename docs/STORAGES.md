@@ -68,6 +68,8 @@ per storage; an administrator can turn the whole section off with `storages_enab
 - **Video:** the browser plays what the bucket stores. H.264/AAC works; HEVC usually does not, and
   WRM says so instead of transcoding. A sibling `x.srt`, `x.vtt` or `x.ass` is offered as a
   subtitle track (SRT/ASS converted to VTT in the browser; the stored file is untouched).
+- An object stored with `Content-Encoding: gzip` is passed on as it is stored. The editor shows its
+  text and saves it uncompressed.
 - WRM is not a transfer tool here: uploads are for small files (16 MB per object by default,
   2 MB in the editor). Large media is streamed, never buffered.
 

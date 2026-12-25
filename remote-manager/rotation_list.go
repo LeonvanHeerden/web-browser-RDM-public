@@ -319,7 +319,9 @@ func encryptedKeys(v interface{}, path string) []string {
 func rotationUsage(ctx context.Context, d dbHandle, items []rotationItem) error {
 	const label = `c.name || CASE WHEN COALESCE(c.host,'')<>'' THEN ' (' || c.host || ')' ELSE '' END`
 	queries := map[string]string{
-		"credential": `SELECT ` + label + ` FROM connections c WHERE c.credential_id=? AND UPPER(COALESCE(c.auth_method,''))='CREDENTIAL' ORDER BY 1`,
+		"credential": `SELECT ` + label + ` FROM connections c WHERE c.credential_id=?1 AND UPPER(COALESCE(c.auth_method,''))='CREDENTIAL'
+			UNION ALL SELECT 'BMC: ' || c.name FROM connections c WHERE ` + sqlBMCCredential + `=CAST(?1 AS INTEGER)
+			UNION ALL SELECT 'proxy: ' || p.name FROM proxies p WHERE p.credential_id=?1 ORDER BY 1`,
 		"ssh_key": `SELECT ` + label + ` FROM connections c WHERE c.key_id=?1 OR c.id IN (SELECT conn_id FROM ssh_key_deployments WHERE key_id=?1)
 			OR (UPPER(COALESCE(c.auth_method,''))='CREDENTIAL' AND c.credential_id IN (SELECT id FROM credentials WHERE key_id=?1)) ORDER BY 1`,
 	}

@@ -1,0 +1,175 @@
+name: Real systems
+
+# WRM against real servers instead of the fake ones of the unit tests: directories, storages, key
+# stores, syslog, remote desktops, management controllers, several nodes and Windows. The scripts in
+# tools/real-systems start the servers on the runner and make their passwords. It runs every week,
+# because the servers change too, and for a pull request that touches this workflow or its tests.
+
+on:
+  schedule:
+    - cron: '23 3 * * 1'
+  pull_request:
+    branches: [main, master]
+    paths:
+      - .github/workflows/real-systems.yml
+      - tools/real-systems/**
+      - tools/test-real-*.js
+      - remote-manager/real_*_test.go
+      - remote-manager/winrm*.go
+      - remote-manager/ai_winrm*.go
+      - remote-manager/ldap*.go
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: real-systems-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  directory:
+    name: OpenLDAP and Active Directory (Samba)
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        shell: bash # with pipefail
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: remote-manager/go.mod
+          cache: false
+
+      - name: Install the servers
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy --no-install-recommends slapd ldap-utils samba samba-ad-dc samba-ad-provision openssl
+          # They hold the ports of the test. "disable --now" leaves slapd running (a SysV service).
+          sudo systemctl stop slapd samba-ad-dc smbd nmbd winbind || true
+
+      - name: Tests
+        working-directory: remote-manager
+        run: |
+          go test -c -o wrm.test .
+          sudo bash -c 'eval "$(../tools/real-systems/ldap.sh start)" && : "${WRM_REAL_LDAP:?}" "${WRM_REAL_AD:?}" && ./wrm.test -test.run "^TestRealDirectory" -test.v' 2>&1 | grep -v ' AUDIT '
+
+  storage:
+    name: MinIO, Vault, KMS and syslog-ng
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        shell: bash # with pipefail
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: remote-manager/go.mod
+          cache: false
+
+      - name: Install the servers
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy --no-install-recommends syslog-ng-core
+          sudo systemctl disable --now syslog-ng || true
+          bin="$RUNNER_TEMP/bin"
+          mkdir -p "$bin"
+          GOBIN="$bin" go install github.com/minio/minio@v0.0.0-20260212201848-7aac2a2c5b7c &
+          GOBIN="$bin" go install github.com/minio/mc@v0.0.0-20250313080218-cf909e1063a9
+          wait $!
+          curl -fsSo "$RUNNER_TEMP/vault.zip" https://releases.hashicorp.com/vault/2.2.3/vault_2.2.3_linux_amd64.zip
+          echo "20510e55f84c231b78d216539fa0fc8e0116ce1e67ddd6b0f6d57eb730fc3216  $RUNNER_TEMP/vault.zip" | sha256sum -c
+          unzip -q "$RUNNER_TEMP/vault.zip" vault -d "$bin"
+          python3 -m venv "$RUNNER_TEMP/py"
+          "$RUNNER_TEMP/py/bin/pip" install -q 'moto[server,s3,kms]==5.2.7'
+          echo "$bin" >> "$GITHUB_PATH"
+          echo "$RUNNER_TEMP/py/bin" >> "$GITHUB_PATH"
+
+      - name: Tests
+        run: |
+          eval "$(tools/real-systems/storage.sh start)"
+          : "${WRM_REAL_S3:?}" "${WRM_REAL_VAULT:?}" "${WRM_REAL_KMS:?}" "${WRM_REAL_SYSLOG:?}" # or the tests would only be skipped
+          cd remote-manager
+          go test -count=1 -timeout 20m -v -run '^TestReal(S3|Backup|FileStorage|Vault|KMS|Syslog)' . 2>&1 | grep -v ' AUDIT '
+
+  desktop:
+    name: Remote desktop, BMC, nodes and Git deployment
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        shell: bash # with pipefail
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: remote-manager/go.mod
+          cache: false
+
+      - name: Start the servers
+        run: |
+          sudo tools/real-systems/desktop.sh start | tee "$RUNNER_TEMP/servers.env" > /dev/null
+
+      - name: Tests
+        run: |
+          . "$RUNNER_TEMP/servers.env"
+          cd remote-manager
+          go test -count=1 -timeout 30m -v -run '^TestReal(GitDeploy|Redfish|IPMI|Nodes)' . 2>&1 | grep -v ' AUDIT '
+
+      - name: Desktops in a browser
+        env:
+          WRM_URL: http://localhost:8780
+          WRM_PASS: desktop-tests-${{ github.run_id }}
+        run: |
+          . "$RUNNER_TEMP/servers.env"
+          (cd remote-manager && go build -o "$RUNNER_TEMP/wrm" .)
+          mkdir "$RUNNER_TEMP/data"
+          PORT=8780 DB_PATH="$RUNNER_TEMP/data/wrm.db" nohup "$RUNNER_TEMP/wrm" > "$RUNNER_TEMP/wrm.log" 2>&1 &
+          for _ in $(seq 1 30); do curl -fs "$WRM_URL/" > /dev/null && break; sleep 1; done
+          curl -fsS -X POST "$WRM_URL/api/auth/register" \
+            -H 'Content-Type: application/json' -H "Origin: $WRM_URL" -H 'X-WRM-Request: 1' \
+            -d "{\"username\":\"admin\",\"password\":\"${WRM_PASS}\"}" > /dev/null
+          npm ci --prefix tools/wiki --ignore-scripts --no-audit --no-fund
+          CHROMIUM_PATH="$(command -v google-chrome || command -v chromium)"
+          export CHROMIUM_PATH
+          node --test tools/test-real-desktop.js
+
+      - name: Logs of the servers and WRM
+        if: failure()
+        run: |
+          sudo tail -n 40 /tmp/wrm-real-desktop/*.log || true
+          sudo docker logs --tail 60 wrm-real-guacd || true
+          tail -n 100 "$RUNNER_TEMP/wrm.log" || true
+
+  windows:
+    name: PowerShell remoting on Windows
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: remote-manager/go.mod
+          cache: false
+
+      - name: Turn PowerShell remoting on
+        shell: powershell
+        run: tools/real-systems/winrm.ps1
+
+      - name: Tests
+        working-directory: remote-manager
+        run: go test -count=1 -timeout 30m -v -run '^TestRealWinRM' .

@@ -15,6 +15,7 @@ import (
 	"math/big"
 	"net"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -128,53 +129,91 @@ func (p *berPacket) child(i int) *berPacket {
 }
 
 func berRead(r io.Reader) (*berPacket, error) {
-	var hdr [2]byte
-	if _, err := io.ReadFull(r, hdr[:]); err != nil {
+	var hdr [6]byte
+	if _, err := io.ReadFull(r, hdr[:2]); err != nil {
 		return nil, err
 	}
-	if hdr[0]&0x1f == 0x1f {
-		return nil, errors.New("ldap: multi-byte BER tags are not supported")
-	}
-	n := int(hdr[1])
-	if n&0x80 != 0 {
-		k := n & 0x7f
-		if k == 0 || k > 4 {
-			return nil, errors.New("ldap: unsupported BER length")
-		}
-		var lb [4]byte
-		if _, err := io.ReadFull(r, lb[:k]); err != nil {
+	have := 2
+	if k := int(hdr[1] & 0x7f); hdr[1]&0x80 != 0 && k > 0 && k <= 4 {
+		if _, err := io.ReadFull(r, hdr[2:2+k]); err != nil {
 			return nil, err
 		}
-		n = 0
-		for _, b := range lb[:k] {
-			n = n<<8 | int(b)
-		}
+		have += k
 	}
-	if n < 0 || n > berMaxLen {
-		return nil, errors.New("ldap: message too large")
+	_, n, err := berHeader(hdr[:have])
+	if err != nil {
+		return nil, err
 	}
 	body := make([]byte, n)
 	if _, err := io.ReadFull(r, body); err != nil {
 		return nil, err
 	}
-	return berParse(hdr[0], body)
+	left := berMaxParts
+	return berParse(hdr[0], body, berMaxDepth, &left)
 }
 
-func berParse(tag byte, body []byte) (*berPacket, error) {
+// What a message of a directory may consist of: more parts would take a multiple of its size in
+// memory.
+const (
+	berMaxDepth = 40
+	berMaxParts = 1 << 20
+)
+
+// berParse splits body, which stays in place. depth and left bound the packets in it.
+func berParse(tag byte, body []byte, depth int, left *int) (*berPacket, error) {
+	if *left--; *left < 0 || depth == 0 {
+		return nil, errors.New("ldap: message has too many parts")
+	}
 	p := &berPacket{Tag: tag, Value: body}
 	if tag&berConstructed == 0 {
 		return p, nil
 	}
-	rd := bytes.NewReader(body)
-	for rd.Len() > 0 {
-		c, err := berRead(rd)
+	for len(body) > 0 {
+		head, n, err := berHeader(body)
+		if err != nil {
+			return nil, err
+		}
+		if n > len(body)-head {
+			return nil, io.ErrUnexpectedEOF
+		}
+		c, err := berParse(body[0], body[head:head+n:head+n], depth-1, left)
 		if err != nil {
 			return nil, err
 		}
 		p.Children = append(p.Children, c)
+		body = body[head+n:]
 	}
 	p.Value = nil
 	return p, nil
+}
+
+// berHeader reads the tag and the length at the start of b: how long they are, and the length.
+func berHeader(b []byte) (head, n int, err error) {
+	if len(b) < 2 {
+		return 0, 0, io.ErrUnexpectedEOF
+	}
+	if b[0]&0x1f == 0x1f {
+		return 0, 0, errors.New("ldap: multi-byte BER tags are not supported")
+	}
+	head, n = 2, int(b[1])
+	if n&0x80 != 0 {
+		k := n & 0x7f
+		if k == 0 || k > 4 {
+			return 0, 0, errors.New("ldap: unsupported BER length")
+		}
+		if len(b) < 2+k {
+			return 0, 0, io.ErrUnexpectedEOF
+		}
+		n = 0
+		for _, x := range b[2 : 2+k] {
+			n = n<<8 | int(x)
+		}
+		head += k
+	}
+	if n < 0 || n > berMaxLen {
+		return 0, 0, errors.New("ldap: message too large")
+	}
+	return head, n, nil
 }
 
 // ─── filters (RFC 4515) ──────────────────────────────
@@ -377,15 +416,51 @@ type ldapError struct {
 
 func (e *ldapError) Error() string {
 	name := map[int]string{1: "operations error", 2: "protocol error", 3: "time limit", 4: "size limit", 8: "stronger authentication required",
+		10: "referral (another server holds this part of the directory)", 11: "administrative limit", 13: "confidentiality required",
 		32: "no such object", 34: "invalid DN syntax", 48: "inappropriate authentication", 49: "invalid credentials", 50: "insufficient access rights",
 		51: "busy", 52: "unavailable", 53: "unwilling to perform"}[e.Code]
 	if name == "" {
 		name = "result " + strconv.Itoa(e.Code)
 	}
+	if why, _ := e.adReason(); why != "" {
+		name += " (" + why + ")"
+	}
 	if e.Message != "" {
 		return "LDAP " + name + ": " + e.Message
 	}
 	return "LDAP " + name
+}
+
+var reADSubCode = regexp.MustCompile(`AcceptSecurityContext error, data ([0-9a-f]+)`)
+
+// adReason reads why Active Directory refused a sign-in, which it writes only in the text of the
+// answer ("" when it was the password). All reasons but the lock are given only to somebody who
+// sent the right password, so that person may read them (right).
+func (e *ldapError) adReason() (why string, right bool) {
+	if e.Code != ldapResultInvalidCrd {
+		return "", false
+	}
+	m := reADSubCode.FindStringSubmatch(e.Message)
+	if m == nil {
+		return "", false
+	}
+	switch m[1] {
+	case "530":
+		return "the account may not sign in at this hour", true
+	case "531":
+		return "the account may not sign in from this computer", true
+	case "532":
+		return "the password has expired", true
+	case "533":
+		return "the account is disabled in the directory", true
+	case "701":
+		return "the account has expired in the directory", true
+	case "773":
+		return "the password must be changed first", true
+	case "775":
+		return "the account is locked in the directory", false
+	}
+	return "", false
 }
 
 type ldapEntry struct {
@@ -421,6 +496,7 @@ type ldapConn struct {
 	msgID   int64
 	timeout time.Duration
 	TLS     *tls.ConnectionState
+	primary map[string][]string // the primary groups that were looked up already, see primaryGroup
 }
 
 type ldapDialOptions struct {
@@ -593,7 +669,8 @@ const (
 	ldapScopeSub  = 2
 )
 
-// Search runs a search and follows paged results up to limit entries.
+// Search runs a search and follows paged results up to limit entries. When the server stops
+// before that at a limit of its own, the error comes with the entries it sent.
 func (c *ldapConn) Search(base string, scope int, filter string, attrs []string, limit int) ([]*ldapEntry, error) {
 	fp, err := ldapCompileFilter(filter)
 	if err != nil {
@@ -642,7 +719,7 @@ func (c *ldapConn) Search(base string, scope int, filter string, attrs []string,
 				continue // referrals are not followed
 			case ldapOpSearchDone | berConstructed:
 				if err := ldapResult(op); err != nil {
-					if le, ok := err.(*ldapError); ok && le.Code == 4 && len(out) > 0 {
+					if le, ok := err.(*ldapError); ok && le.Code == 4 && len(out) >= limit {
 						return out, nil
 					}
 					return out, err

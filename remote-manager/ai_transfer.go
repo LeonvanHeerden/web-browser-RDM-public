@@ -44,6 +44,10 @@ func (s *aiSession) transferRun(ctx context.Context, pl *aiPlanned) (string, int
 	if err != nil {
 		return fail(fmt.Errorf("destination: %v", err))
 	}
+	for _, side := range []*aiSession{src, s} { // commands wait for the place that this one takes
+		side.running.Add(1)
+		defer side.running.Add(-1)
+	}
 	sf, err := newSFTPClient(srcCl)
 	if err != nil {
 		return fail(fmt.Errorf("source SFTP: %v", err))

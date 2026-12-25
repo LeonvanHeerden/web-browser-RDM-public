@@ -11,7 +11,7 @@ import (
 	"time"
 )
 
-// P3 of docs/SECURITY-PLAN-2026-12.md: self-update fails closed without a release key.
+// self-update fails closed without a release key.
 func TestV14410UpdateFailsClosedWithoutKey(t *testing.T) {
 	setSetting("update_repo", "demo/wrm")
 	t.Cleanup(func() {

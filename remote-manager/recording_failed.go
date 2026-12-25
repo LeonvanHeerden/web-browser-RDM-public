@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"net/http"
@@ -85,6 +86,37 @@ func (w recordingWho) report(outcome string, cause error) {
 	auditLogRef(w.r, w.userID, w.user, recordingFailedAction, w.target, map[string]interface{}{"kind": w.kind, "outcome": outcome, "reason": truncateStr(cause.Error(), 300)}, w.ref)
 }
 
+// recWatch is told what happens to a recording while its session runs.
+type recWatch struct {
+	failed  func(error)            // the file does not take the recording any more
+	atLimit func(limit int64) bool // it has reached recording_max_mb, once more: whether it goes on
+}
+
+// watch reports it to the administrators, and to stopped when nothing is recorded any more. At the
+// level Home a recording ends at its size limit. From the level Business on it goes on: a gap in
+// the recording is worse there than a large file.
+func (w recordingWho) watch(stopped func()) recWatch {
+	return recWatch{
+		failed: func(err error) {
+			w.report("stopped", err)
+			go stopped()
+		},
+		atLimit: func(limit int64) bool {
+			goesOn := levelIndex(securityLevel()) > 0
+			outcome := "limit_passed"
+			if !goesOn {
+				outcome = "limit_stopped"
+				go stopped()
+			}
+			go func() { // the session does not wait for the database
+				defer recoverGo("the size limit of a recording")
+				w.report(outcome, fmt.Errorf("the recording has reached %d MB", limit>>20))
+			}()
+			return goesOn
+		},
+	}
+}
+
 // cannotRecord decides about a session whose file could not be made: an error refuses it.
 func (w recordingWho) cannotRecord(cause error) error {
 	switch {
@@ -109,9 +141,11 @@ func alertRecordingFailed(in alertInput) {
 		return
 	}
 	what := map[string][2]string{
-		"refused":     {"A session was refused because it cannot be recorded", "Sesija je odbijena jer se ne može snimati"},
-		"break_glass": {"A break-glass administrator works in a session that is not recorded", "Break-glass administrator radi u sesiji koja se ne snima"},
-		"stopped":     {"The recording of a running session stopped", "Snimanje sesije koja traje je prekinuto"},
+		"refused":       {"A session was refused because it cannot be recorded", "Sesija je odbijena jer se ne može snimati"},
+		"break_glass":   {"A break-glass administrator works in a session that is not recorded", "Break-glass administrator radi u sesiji koja se ne snima"},
+		"stopped":       {"The recording of a running session stopped", "Snimanje sesije koja traje je prekinuto"},
+		"limit_stopped": {"The recording of a running session stopped at its size limit", "Snimanje sesije koja traje stalo je na granici veličine"},
+		"limit_passed":  {"The recording of a running session is larger than the size limit and goes on", "Snimka sesije koja traje veća je od granice i nastavlja se"},
 	}[outcome]
 	if what[0] == "" {
 		what = [2]string{"A session goes on without the recording it should have", "Sesija teče bez snimke koju bi trebala imati"}

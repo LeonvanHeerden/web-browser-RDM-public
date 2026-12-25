@@ -164,6 +164,8 @@ var settingSpecs = []settingSpec{
 	// Addons: who may install personal addons (visible only to themselves)
 	{Key: "addon_personal", Default: "all", Kind: "enum", Enum: []string{"off", "admins", "all"}},
 	// Who may use addons that reach web sites through WRM (http capability).
+	{Key: "addon_personal_max", Default: "25", Kind: "int", Min: 1, Max: 1000},
+	{Key: "addon_personal_mb", Default: "256", Kind: "int", Min: 1, Max: 100000},
 	{Key: "addon_http", Default: "all", Kind: "enum", Enum: []string{"off", "admins", "all"}},
 	// Addon apps (app.proxy): each instance on its own origin, a port from this range or
 	// app-<instance>.<addon_app_domain> (wildcard DNS and certificate); idle transports close.

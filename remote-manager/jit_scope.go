@@ -695,7 +695,8 @@ func jitChangeError(err error) error {
 // other: it reads the rules and connections once.
 type jitBulkGuard struct {
 	userID     int
-	now, after *jitIndex // now = with the changes allowed so far
+	now, after *jitIndex  // now = with the changes allowed so far
+	newFolders []folderAt // of the import, not stored yet; number i is the id -(i+1)
 }
 
 func (g *jitBulkGuard) change(id int, change func(m *jitConnMeta)) error {
@@ -714,7 +715,14 @@ func (g *jitBulkGuard) change(id int, change func(m *jitConnMeta)) error {
 		return nil
 	}
 	change(&m)
-	if _, ok := g.now.folders[derefInt(m.FolderID)]; m.FolderID != nil && !ok { // created by the import
+	for i := len(g.newFolders) - 1; i >= 0; i-- {
+		if _, ok := g.now.folders[-i-1]; ok {
+			break // and all before it
+		}
+		f := jitFolder{owner: g.userID, parent: g.newFolders[i].parent}
+		g.now.folders[-i-1], g.after.folders[-i-1] = f, f
+	}
+	if _, ok := g.now.folders[derefInt(m.FolderID)]; m.FolderID != nil && !ok { // created meanwhile
 		if err := errors.Join(g.now.loadFolders(), g.after.loadFolders()); err != nil {
 			return jitReadError(err)
 		}

@@ -13,13 +13,15 @@ ARG VERSION=dev
 RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X main.AppVersion=${VERSION}" -o /out/wrm .
 
 FROM ${BASE_REGISTRY}/node:26-alpine3.22@sha256:c7932b9e5e337b0e733d6e16abc1b0e104759e8b05e59ed56586cce967d26dfe
-# Node runs the Bitwarden CLI. npm, corepack and yarn are only needed to install it, so they
+# Node runs the Bitwarden CLI, with the packages its lock file names. npm, corepack and yarn are only needed to install it, so they
 # are removed afterwards (their bundled modules would be outdated code in the image).
 LABEL org.opencontainers.image.title="Web Remote Manager PRO" \
       org.opencontainers.image.source="https://github.com/vedranius/web-browser-RDM-public" \
       org.opencontainers.image.licenses="PolyForm-Noncommercial-1.0.0 OR PolyForm-Internal-Use-1.0.0"
+COPY remote-manager/bitwarden_cli/ /opt/bitwarden-cli/
 RUN apk add --no-cache ca-certificates tzdata python3 py3-pip git openssh-client rsync \
- && npm install --global --omit=dev @bitwarden/cli@2026.9.1 \
+ && npm ci --prefix /opt/bitwarden-cli --omit=dev --ignore-scripts \
+ && ln -s /opt/bitwarden-cli/node_modules/.bin/bw /usr/local/bin/bw \
  && npm cache clean --force \
  && rm -rf /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/corepack /opt/yarn-* \
       /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack /usr/local/bin/yarn /usr/local/bin/yarnpkg \

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"net/http"
 )
 
@@ -16,6 +17,9 @@ import (
 func endUserAccess(r *http.Request, userID, byID int, reason string, store func(*allOrNothing)) (map[string]interface{}, error) {
 	out := map[string]interface{}{}
 	sessions, grants, err := storeAccessEnd(userID, 0, byID, reason, store)
+	if errors.Is(err, errLastAdmin) {
+		return nil, err // the account stays as it is
+	}
 	for k, v := range disconnectUserEverywhere(userID, byID, "Your access ended: "+reason) {
 		out[k] = v
 	}

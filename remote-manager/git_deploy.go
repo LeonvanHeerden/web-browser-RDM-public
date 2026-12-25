@@ -42,6 +42,7 @@ var (
 	// first writable wins; {install} is the installation directory (a variable for tests)
 	gitUpdateLogPaths = []string{"/var/log/deploytool/updates.jsonl", "{install}/" + gitBackupDir + "/updates.jsonl"}
 	gitRestartSettle  = 2 * time.Second
+	gitReconnectWait  = 5 * time.Second // between the attempts to log in again after a cut connection
 	// how restarts get root: as root nothing, else sudo -n when it is allowed (a variable for tests)
 	gitSudoPrelude = `if [ "$(id -u)" = 0 ]; then SU=; elif command -v sudo >/dev/null 2>&1 && sudo -n true 2>/dev/null; then SU="sudo -n"; else SU=; fi`
 )
@@ -60,6 +61,7 @@ type deployOp struct {
 // deploySession is the state of one installation during a run.
 type deploySession struct {
 	cl      *ssh.Client
+	redial  func() (*ssh.Client, error) // a new connection after the first one was cut; may be nil
 	in      gitInstall
 	host    string
 	user    string
@@ -75,6 +77,35 @@ func (s *deploySession) abs(rel string) string { return s.in.Path + "/" + rel }
 
 func (s *deploySession) run(script, stdin string, timeout time.Duration) (string, error) {
 	return runRemoteScript(s.cl, script, stdin, timeout)
+}
+
+// reconnect replaces a connection that was cut, so that the files can still be put back.
+func (s *deploySession) reconnect() {
+	if s.redial == nil {
+		return
+	}
+	alive := make(chan bool, 1)
+	go func(cl *ssh.Client) {
+		_, _, err := cl.SendRequest("keepalive@openssh.com", true, nil)
+		alive <- err == nil
+	}(s.cl)
+	select {
+	case ok := <-alive:
+		if ok {
+			return
+		}
+	case <-time.After(10 * time.Second):
+	}
+	for try := 0; try < 3; try++ {
+		if try > 0 {
+			time.Sleep(gitReconnectWait)
+		}
+		if cl, err := s.redial(); err == nil {
+			s.cl.Close()
+			s.cl = cl
+			return
+		}
+	}
 }
 
 // ─── file selection ──────────────────────────────────
@@ -405,7 +436,7 @@ func (s *deploySession) makeBackup(bundle string, now time.Time, rels []string, 
 		var sb strings.Builder
 		fmt.Fprintf(&sb, "B=%s\nmkdir -p \"${B%%/*}\" || exit 3\nmkdir \"$B\" 2>/dev/null || { echo WRM_EXISTS; exit 0; }\ncd %s || exit 3\n", shellQuote(s.backup), shellQuote(s.in.Path))
 		for _, rel := range all {
-			q := shellQuote(rel)
+			q := shellQuote("./" + rel) // a name may begin with a dash
 			fmt.Fprintf(&sb, "if [ -f %s ]; then mkdir -p \"$B\"/%s && cp -p %s \"$B\"/%s || { %s; exit 3; }; fi\n", q, shellQuote(path.Dir(rel)), q, q, shOut("F", rel))
 		}
 		sb.WriteString("echo WRM_OK\n")
@@ -520,6 +551,7 @@ func (s *deploySession) commit(ops []*deployOp) error {
 // before and removes directories the run created. With drop the backup is removed after a
 // complete restore.
 func (s *deploySession) restore(ops []*deployOp, drop bool) error {
+	s.reconnect()
 	var sb strings.Builder
 	fmt.Fprintf(&sb, "B=%s; bad=0\n", shellQuote(s.backup))
 	for _, op := range ops {
@@ -568,7 +600,7 @@ func (s *deploySession) checks(rels []string, custom string) ([]string, error) {
 	sb.WriteString("PC=$(mktemp -d 2>/dev/null || echo /tmp/wrm-pyc.$$)\n")
 	n := 0
 	for _, rel := range rels {
-		q := shellQuote(rel)
+		q, show := shellQuote("./"+rel), shellQuote(rel) // a name may begin with a dash
 		var cmd string
 		switch strings.ToLower(path.Ext(rel)) {
 		case ".py":
@@ -587,7 +619,7 @@ func (s *deploySession) checks(rels []string, custom string) ([]string, error) {
 			continue
 		}
 		n++
-		fmt.Fprintf(&sb, "if o=$( { %s; } 2>&1 ); then printf 'K\\tok\\t%%s\\n' %s; else printf 'K\\tfail\\t%%s\\t%%s\\n' %s \"$(one \"$o\")\"; fi\n", cmd, q, q)
+		fmt.Fprintf(&sb, "if o=$( { %s; } 2>&1 ); then printf 'K\\tok\\t%%s\\n' %s; else printf 'K\\tfail\\t%%s\\t%%s\\n' %s \"$(one \"$o\")\"; fi\n", cmd, show, show)
 	}
 	if strings.TrimSpace(custom) != "" {
 		n++

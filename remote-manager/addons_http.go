@@ -323,6 +323,10 @@ func initAddonHTTPSchema() {
 		approved_at TEXT NOT NULL DEFAULT '',
 		PRIMARY KEY (addon_owner, addon_id, origin)
 	)`)
+	// v14.63.2: the methods, paths and secrets that the administrator saw. An update that asks for
+	// more is not covered by the approval.
+	db.Exec(`ALTER TABLE addon_http_grants ADD COLUMN scope TEXT NOT NULL DEFAULT ''`)
+	addonHTTPFillScopes()
 	// Secret values per instance: user_id 0 is the instance's value, a user
 	// id is that user's own value in a shared instance. Encrypted at rest.
 	ensureTable("addon_secrets", `CREATE TABLE IF NOT EXISTS addon_secrets (
@@ -360,22 +364,84 @@ type addonHTTPGrant struct {
 	ApprovedAt string `json:"approved_at"`
 }
 
-func addonHTTPGrants(ref addonRef) map[string]addonHTTPGrant {
+// addonHTTPScope is what an approval covers beside the origins: methods, paths and secrets.
+func addonHTTPScope(permissions []string) []string {
+	out := []string{}
+	for _, p := range permissions {
+		if kind, _, _ := strings.Cut(p, ":"); kind == "http.methods" || kind == "http.paths" || kind == "secret" {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// addonHTTPGrants are the approvals that count for the installed version: one that was given for
+// less than the addon asks for now does not.
+func addonHTTPGrants(rec addonRecord) map[string]addonHTTPGrant {
 	out := map[string]addonHTTPGrant{}
-	rows, err := db.Query(`SELECT origin, private, approved_by, approved_at FROM addon_http_grants WHERE addon_owner=? AND addon_id=?`, ref.Owner, ref.ID)
+	rows, err := db.Query(`SELECT origin, private, approved_by, approved_at, scope FROM addon_http_grants WHERE addon_owner=? AND addon_id=?`, rec.OwnerID, rec.ID)
 	if err != nil {
 		return out
 	}
 	defer rows.Close()
+	asks := addonHTTPScope(rec.Permissions)
 	for rows.Next() {
 		var g addonHTTPGrant
 		var p int
-		if rows.Scan(&g.Origin, &p, &g.ApprovedBy, &g.ApprovedAt) == nil {
+		var scope string
+		if rows.Scan(&g.Origin, &p, &g.ApprovedBy, &g.ApprovedAt, &scope) != nil {
+			continue
+		}
+		var approved []string
+		if json.Unmarshal([]byte(scope), &approved) == nil && len(addonPermsAdded(asks, approved)) == 0 {
 			g.Private = p == 1
 			out[g.Origin] = g
 		}
 	}
 	return out
+}
+
+// addonHTTPFillScopes completes approvals of a version that did not write down what they cover.
+// One given for the installed version covers what that asks for. When a newer version was installed
+// since, an organisation addon keeps what an administrator enabled last; the approval of a
+// personal addon, whose owner installs alone, no longer counts.
+func addonHTTPFillScopes() {
+	type grant struct {
+		ref    addonRef
+		origin string
+		at     string
+	}
+	rows, err := db.Query(`SELECT addon_owner, addon_id, origin, approved_at FROM addon_http_grants WHERE scope=''`)
+	if err != nil {
+		return
+	}
+	var old []grant
+	for rows.Next() {
+		var g grant
+		if rows.Scan(&g.ref.Owner, &g.ref.ID, &g.origin, &g.at) == nil {
+			old = append(old, g)
+		}
+	}
+	rows.Close()
+	for _, g := range old {
+		rec, ok, err := loadAddonRef(g.ref)
+		if err != nil {
+			logLine("addons: what the network approval of %s covers could not be written down: %v", g.ref.Key(), err)
+			continue
+		}
+		scope := []string{}
+		switch {
+		case !ok:
+		case g.at >= rec.InstalledAt:
+			scope = addonHTTPScope(rec.Permissions)
+		case g.ref.Owner == 0:
+			scope = addonHTTPScope(rec.approved)
+		}
+		b, _ := json.Marshal(scope)
+		if _, err := db.Exec(`UPDATE addon_http_grants SET scope=? WHERE addon_owner=? AND addon_id=? AND origin=? AND scope=''`, string(b), g.ref.Owner, g.ref.ID, g.origin); err != nil {
+			logLine("addons: what the network approval of %s covers could not be written down: %v", g.ref.Key(), err)
+		}
+	}
 }
 
 // addonHTTPPrivateSet checks that every origin allowed the private network
@@ -413,16 +479,15 @@ func addonHTTPApprove(r *http.Request, userID int, rec addonRecord, private []st
 		return err
 	}
 	by, now := usernameOf(userID), time.Now().UTC().Format(time.RFC3339)
-	tx, err := db.Begin()
-	if err != nil {
-		return err
-	}
-	tx.Exec(`DELETE FROM addon_http_grants WHERE addon_owner=? AND addon_id=?`, ref.Owner, ref.ID)
-	for _, o := range rec.HTTP.Origins {
-		tx.Exec(`INSERT INTO addon_http_grants (addon_owner, addon_id, origin, private, approved_by, approved_at) VALUES (?,?,?,?,?,?)`,
-			ref.Owner, ref.ID, o, boolToInt(priv[o]), by, now)
-	}
-	if err := tx.Commit(); err != nil {
+	scope := addonHTTPScope(rec.Permissions)
+	scopeJSON, _ := json.Marshal(scope)
+	if err := inTx(func(tx *allOrNothing) {
+		tx.Exec(`DELETE FROM addon_http_grants WHERE addon_owner=? AND addon_id=?`, ref.Owner, ref.ID)
+		for _, o := range rec.HTTP.Origins {
+			tx.Exec(`INSERT INTO addon_http_grants (addon_owner, addon_id, origin, private, approved_by, approved_at, scope) VALUES (?,?,?,?,?,?,?)`,
+				ref.Owner, ref.ID, o, boolToInt(priv[o]), by, now, string(scopeJSON))
+		}
+	}); err != nil {
 		return err
 	}
 	privList := []string{}
@@ -430,7 +495,7 @@ func addonHTTPApprove(r *http.Request, userID int, rec addonRecord, private []st
 		privList = append(privList, p)
 	}
 	sort.Strings(privList)
-	details := map[string]interface{}{"origins": rec.HTTP.Origins, "private_network": privList}
+	details := map[string]interface{}{"origins": rec.HTTP.Origins, "private_network": privList, "covers": scope, "version": rec.Version}
 	if rec.OwnerID > 0 {
 		details["personal_owner"] = usernameOf(rec.OwnerID)
 	}
@@ -438,9 +503,12 @@ func addonHTTPApprove(r *http.Request, userID int, rec addonRecord, private []st
 	return nil
 }
 
-func addonHTTPRevoke(r *http.Request, userID int, ref addonRef) {
-	db.Exec(`DELETE FROM addon_http_grants WHERE addon_owner=? AND addon_id=?`, ref.Owner, ref.ID)
+func addonHTTPRevoke(r *http.Request, userID int, ref addonRef) error {
+	if _, err := db.Exec(`DELETE FROM addon_http_grants WHERE addon_owner=? AND addon_id=?`, ref.Owner, ref.ID); err != nil {
+		return err
+	}
 	auditLog(r, userID, "addon.http_revoked", ref.Key(), nil)
+	return nil
 }
 
 // addonHTTPStatus fills what the interface shows about network access.
@@ -448,7 +516,7 @@ func addonHTTPStatus(rec *addonRecord) {
 	if rec.HTTP == nil {
 		return
 	}
-	g := addonHTTPGrants(addonRef{Owner: rec.OwnerID, ID: rec.ID})
+	g := addonHTTPGrants(*rec)
 	rec.HTTPGrants = []addonHTTPGrant{}
 	for _, o := range rec.HTTP.Origins {
 		if x, ok := g[o]; ok {
@@ -475,7 +543,8 @@ func addonHTTPGrantHandler(w http.ResponseWriter, r *http.Request, userID int, r
 	switch r.Method {
 	case http.MethodPost:
 		var req struct {
-			Private []string `json:"private"`
+			Private  []string `json:"private"`
+			Checksum string   `json:"checksum"`
 		}
 		if r.ContentLength != 0 {
 			if json.NewDecoder(io.LimitReader(r.Body, 16<<10)).Decode(&req) != nil {
@@ -483,13 +552,24 @@ func addonHTTPGrantHandler(w http.ResponseWriter, r *http.Request, userID int, r
 				return
 			}
 		}
-		if err := addonHTTPApprove(r, userID, rec, req.Private); err != nil {
+		if req.Checksum != "" && req.Checksum != rec.Checksum {
+			addonFail(w, errAddonChanged, 409)
+			return
+		}
+		if _, err := addonHTTPPrivateSet(rec, req.Private); err != nil {
 			jsonError(w, err.Error(), 400)
 			return
 		}
-		jsonOK(w, map[string]interface{}{"ok": true, "grants": addonHTTPGrants(ref)})
+		if err := addonHTTPApprove(r, userID, rec, req.Private); err != nil {
+			unchanged(w, "approve the web access of an addon", err)
+			return
+		}
+		jsonOK(w, map[string]interface{}{"ok": true, "grants": addonHTTPGrants(rec)})
 	case http.MethodDelete:
-		addonHTTPRevoke(r, userID, ref)
+		if err := addonHTTPRevoke(r, userID, ref); err != nil {
+			unchanged(w, "withdraw the web access of an addon", err)
+			return
+		}
 		jsonOK(w, map[string]bool{"ok": true})
 	default:
 		jsonError(w, "Method not allowed", 405)
@@ -508,8 +588,13 @@ func addonHTTPAllowed(userID int) bool {
 func addonSecretValue(in addonInstance, userID int, name string) string {
 	var v string
 	if in.Shared {
-		if db.QueryRow(`SELECT value FROM addon_secrets WHERE instance_id=? AND user_id=? AND name=?`, in.ID, userID, name).Scan(&v) == nil && v != "" {
+		err := db.QueryRow(`SELECT value FROM addon_secrets WHERE instance_id=? AND user_id=? AND name=?`, in.ID, userID, name).Scan(&v)
+		if err == nil && v != "" {
 			return decryptValue(v)
+		}
+		if noRow(err) != nil { // not the login of the instance instead of the user's own
+			logLine("read the value of an addon: %v", err)
+			return ""
 		}
 	}
 	if db.QueryRow(`SELECT value FROM addon_secrets WHERE instance_id=? AND user_id=0 AND name=?`, in.ID, name).Scan(&v) == nil {
@@ -619,7 +704,10 @@ func addonSecretsHandler(w http.ResponseWriter, r *http.Request, userID int, adm
 		auditLog(r, userID, "addon.http_auth_set", rec.Key, details)
 		jsonOK(w, map[string]bool{"ok": true})
 	case http.MethodDelete:
-		db.Exec(`DELETE FROM addon_secrets WHERE instance_id=? AND user_id=? AND name=?`, in.ID, owner, sp.Name)
+		if _, err := db.Exec(`DELETE FROM addon_secrets WHERE instance_id=? AND user_id=? AND name=?`, in.ID, owner, sp.Name); err != nil {
+			unchanged(w, "clear a value of an addon", err)
+			return
+		}
 		addonHTTPForgetCache(in.ID)
 		auditLog(r, userID, "addon.http_auth_cleared", rec.Key, details)
 		jsonOK(w, map[string]bool{"ok": true})
@@ -707,8 +795,8 @@ func addonHTTPRelease(iid int) {
 func addonHTTPForgetCache(iid int) {
 	addonHTTPState.Lock()
 	prefix := strconv.Itoa(iid) + "|"
-	for k, c := range addonHTTPState.calls {
-		if strings.HasPrefix(k, prefix) && c.res.Status != 0 {
+	for k := range addonHTTPState.calls { // a call that still runs asks with the old value
+		if strings.HasPrefix(k, prefix) {
 			delete(addonHTTPState.calls, k)
 		}
 	}
@@ -1021,7 +1109,13 @@ func addonHTTPDo(ctx context.Context, rec addonRecord, grants map[string]addonHT
 		return addonHTTPResult{}, addonErrf("E_HTTP_UPSTREAM", "%s cannot be reached: %s", origin, addonShortNetErr(err))
 	}
 	defer resp.Body.Close()
-	data, _ := io.ReadAll(io.LimitReader(resp.Body, addonHTTPMaxResponse+1))
+	data, err := io.ReadAll(io.LimitReader(resp.Body, addonHTTPMaxResponse+1))
+	if ctx.Err() == context.DeadlineExceeded {
+		return addonHTTPResult{}, addonErrf("E_HTTP_TIMEOUT", "%s did not answer within %d seconds", origin, int(addonHTTPTimeout/time.Second))
+	}
+	if err != nil { // half an answer is no answer
+		return addonHTTPResult{}, addonErrf("E_HTTP_UPSTREAM", "%s broke off its answer: %s", origin, addonShortNetErr(err))
+	}
 	res := addonHTTPResult{OK: resp.StatusCode >= 200 && resp.StatusCode < 300, Status: resp.StatusCode, Headers: map[string]string{}}
 	if len(data) > addonHTTPMaxResponse {
 		data = data[:addonHTTPMaxResponse]
@@ -1107,8 +1201,7 @@ func addonHTTPHandler(w http.ResponseWriter, r *http.Request, userID int, admin 
 		addonFail(w, addonErrf("E_HTTP_REQUEST", "The request is not valid JSON"), 400)
 		return
 	}
-	ref := addonRef{Owner: rec.OwnerID, ID: rec.ID}
-	grants := addonHTTPGrants(ref)
+	grants := addonHTTPGrants(rec)
 	prep, status, err := addonHTTPPrepare(rec, grants, &req, func(name string) string { return addonSecretValue(in, userID, name) })
 	logOrigin, logPath = prep.logOrigin, prep.logPath
 	if err != nil {
@@ -1192,7 +1285,7 @@ func addonHTTPCoalesced(key string, run func() (addonHTTPResult, error)) (addonH
 	c.res, c.err = run()
 	addonHTTPState.Lock()
 	c.at = time.Now()
-	if c.err != nil {
+	if c.err != nil && addonHTTPState.calls[key] == c {
 		delete(addonHTTPState.calls, key)
 	}
 	addonHTTPState.Unlock()

@@ -296,9 +296,9 @@ func apiAuthLockPinHandler(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if hasPassword {
-			switch checkPasswordLimited(r, u, p.Password) {
-			case pwLocked:
-				jsonError(w, "Too many attempts. Try again later.", 429)
+			switch checked := checkPasswordLimited(r, u, p.Password); checked {
+			case pwLocked, pwUnknown:
+				passwordNotChecked(w, checked)
 				return
 			case pwWrong:
 				auditLog(r, u.ID, "auth.lock_pin_failed", "", nil)

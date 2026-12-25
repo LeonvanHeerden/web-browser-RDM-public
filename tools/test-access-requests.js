@@ -190,7 +190,7 @@ test('the account menu asks for grants and requests once it is open', () => {
 });
 
 test('the question before a decision is shown above the dialogs of the block', () => {
-  const layer = id => Number(new RegExp(`id="${id}" style="z-index:(\\d+);"`).exec(html)[1]);
+  const layer = id => Number(new RegExp(`id="${id}"[^>]* style="z-index:(\\d+);"`).exec(html)[1]);
   assert.ok(layer('modal-access-inbox') < layer('modal-dialog'));
   assert.ok(layer('modal-access-req') < layer('modal-dialog'));
 });

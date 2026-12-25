@@ -148,6 +148,7 @@ func init() {
 		"@name= @iname= @path= @ipath= @wholename= @iwholename= @lname= @ilname= @regex= @iregex= @type= @xtype= @size= @empty @perm= @user= @group= @uid= @gid= @nouser @nogroup @links= @inum= @samefile= "+
 		"@fstype= @context= @readable @writable @executable @used= @mtime= @atime= @ctime= @mmin= @amin= @cmin= @newer= @anewer= @cnewer= @true @false "+
 		"@print @print0 @printf= @ls @prune @quit @a @and @o @or @not"+roNewerXY(), roNames, nil)
+	t["find"].tests = true
 	t["find"].harm = strings.Fields("-delete -exec -execdir -ok -okdir -fprint -fprint0 -fprintf -fls -files0-from")
 	add("readlink realpath", "+reads +inert -efmnqsvzLP --canonicalize --canonicalize-existing --canonicalize-missing --no-newline --quiet --silent --verbose --zero --strip --no-symlinks --logical --physical --relative-to= --relative-base=", roNames, nil)
 	add("basename", "+reads +inert -az -s: --multiple --suffix= --zero", roNames, nil)
@@ -204,11 +205,11 @@ func init() {
 	add("last lastb", "+reads +inert -# -adFiRwxy -n: -f< -p: -s: -t: -N: --limit= --since= --until= --present= --fulltimes --ip --dns --hostlast --nohostname --system --fullnames --file=< --time-format=", roWords, nil)
 	add("lastlog", "+inert -b: -t: -u: --before= --time= --user=", roNone, nil)
 	add("lslogins", "+inert -acefGgLlmnrsuzZ -o: --output= --user-accs --system-accs --supp-groups --last --failed --raw --newline --noheadings --time-format= --colon-separate", roWords, nil)
-	add("getent", "+reads +inert", roWords, func(_ *roState, c *roCall) string {
+	add("getent", "+reads +inert", roWords, func(st *roState, c *roCall) string {
 		if !oneOf(c.pos(0), "passwd", "group", "hosts", "ahosts", "ahostsv4", "ahostsv6", "services", "protocols", "networks", "netgroup", "initgroups", "rpc", "ethers", "aliases") {
 			return "getent " + c.pos(0) + " may return password hashes"
 		}
-		return ""
+		return roLookup(1, false)(st, c)
 	})
 	add("crontab", "-l -u:", roNone, roNeeds("only crontab -l is read-only", "-l"))
 	add("atq", "-q: -V", roNone, nil)
@@ -253,7 +254,7 @@ func init() {
 	add("lsipc", "+inert -abcegJlmnPpqrStu -i: -o: --global --creator --time --json --list --noheadings --output= --shmems --queues --semaphores --bytes", roNone, nil)
 	add("lslocks", "+inert -bHiJnru -o: -p: --bytes --json --noinaccessible --noheadings --notruncate --output= --output-all --pid= --raw", roNone, nil)
 	add("lsns", "+inert -JlnPruTW -o: -p: -t: --json --list --noheadings --output= --output-all --task= --raw --notruncate --nowrap --type= --tree=?", roWords, nil)
-	add("lsof", "-abChlMnNoOPRtUvVwX -c: -d: -g? -i? -p: -s? -S? -T? -u: -k: -A? -F? -K? -L?", roNames, roLsof)
+	add("lsof", "-abChlMnNoOPRtUvVwX -c: -d: -g? -i? -p: -s? -S? -T? -u: -k: -A? -F? -K? -L?", roNames, roLsofHosts)
 	add("lshw", "@short @businfo @json @xml @html @sanitize @numeric @quiet @notime @class= @C= @c= @disable= @enable=", roNone, nil)
 	add("hwinfo", "--short --arch --bios --block --bluetooth --cdrom --chipcard --cpu --disk --display --fingerprint --floppy --framebuffer --gfxcard --hub --ide --keyboard --listmd --memory --mmc-ctrl --monitor --mouse --netcard --network --partition --pci --pcmcia --pppoe --printer --reallyall --scsi --smp --sound --storage --storage-ctrl --sys --tape --usb --usb-ctrl --vbe --wlan --all", roNone, nil)
 	add("dmidecode", "+inert -qu -s: -t: -H: --quiet --string= --type= --handle= --dump --no-sysfs --version", roWords, nil)
@@ -281,7 +282,7 @@ func init() {
 	add("localectl", noPager, roWords, roFirstOf(true, "status list-locales list-keymaps list-x11-keymap-models list-x11-keymap-layouts"))
 	add("loginctl", noPager, roWords, roFirstOf(true, "list-sessions list-users list-seats show-session show-user show-seat session-status user-status seat-status"))
 	add("networkctl", noPager+" -s --stats", roWords, roFirstOf(true, "list status lldp label"))
-	add("resolvectl", noPager+" -46 -c: -i: --interface= --class= --cname= --search= --protocol= --cache=", roWords, roFirstOf(true, "status query statistics show-cache show-server-state"))
+	add("resolvectl", noPager+" -46 -c: -i: --interface= --class= --cname= --search= --protocol= --cache=", roWords, roLookup(1, false, roFirstOf(true, "status query statistics show-cache show-server-state")))
 	add("systemctl", noPager+" -r -P: --failed --user --system --global --plain --reverse --after --before --with-dependencies --recursive --show-types --show-transaction --state= --timestamp= --no-ask-password --no-warn", roWords,
 		roFirstOf(true, "status show cat list-units list-unit-files list-timers list-sockets list-dependencies list-jobs list-machines list-automounts list-paths is-active is-enabled is-failed is-system-running get-default show-environment help"))
 	add("systemd-analyze", "--no-pager --user --system --global --order --require --fuzz= --iterations= --base-time= --json= --man=? --threshold= --offline=? --quiet -q", roWords,
@@ -301,17 +302,17 @@ func init() {
 	// ─── network ───
 	add("ip", "@4 @6 @0 @s @stats @statistics @d @details @o @oneline @br @brief @j @json @p @pretty @c @color=? @r @resolve @N @Numeric @h @human @human-readable @iec @t @timestamp @ts @a @all @n= @netns= @f= @family= @V", roWords, roIP)
 	add("ss", "+inert -046aeHilmMnoOpqrsSTtuUwxZzb -A: -f: --all --listening --processes --numeric --resolve --extended --memory --info --options --summary --tcp --udp --raw --unix --packet --sctp --mptcp --vsock --dccp --ipv4 --ipv6 "+
-		"--no-header --oneline --context --contexts --family= --query= --socket= --bpf --tipc --tcpinfo --no-queues", roWords, nil)
+		"--no-header --oneline --context --contexts --family= --query= --socket= --bpf --tipc --tcpinfo --no-queues", roWords, roSocketHosts)
 	add("netstat", "+inert -46aAeFgilmnoprstuvwWxMNZL -f: -I: --all --listening --numeric --numeric-hosts --numeric-ports --programs --route --routes --interfaces --statistics --groups --extend --tcp --udp --udplite --raw --unix --wide --timers --inet --inet6 --symbolic --verbose", roWords, roEnds)
 	add("ifconfig", "-as", roWords, roMax(1, "ifconfig with an address changes the interface"))
-	add("arp", "-aenv --numeric --verbose", roWords, roMax(1, "arp with an address may change the table"))
+	add("arp", "-aenv --numeric --verbose", roWords, roLookup(0, false, roMax(1, "arp with an address may change the table")))
 	add("route", "-46enCFv --numeric --extend", roNone, nil)
-	add("ping ping6", "+inert -46ADnOqv -c: -i: -I: -M: -Q: -s: -t: -w: -W: --count= --interval=", roWords, roNeeds("ping without -c never ends", "-c", "-w", "--count"))
-	add("traceroute traceroute6", "+inert -46AdeFInTU -f: -i: -m: -N: -p: -q: -w: --max-hops= --wait= --queries= --port= --icmp --tcp --udp --mtu", roWords, nil)
-	add("tracepath tracepath6", "+inert -46bn -l: -m: -p:", roWords, nil)
-	add("dig", "-46mu -b: -c: -p: -q: -t: -x:", roWords, nil)
-	add("host", "-46aCdrsTUv -c: -N: -p: -R: -t: -W:", roWords, roNeedsName)
-	add("nslookup", "@type=? @query=? @querytype=? @q=? @class=? @timeout=? @retry=? @port=? @debug @nodebug", roWords, roNeedsName)
+	add("ping ping6", "+inert -46ADnOqv -c: -i: -I: -M: -Q: -s: -t: -w: -W: --count= --interval=", roWords, roLookup(0, false, roNeeds("ping without -c never ends", "-c", "-w", "--count")))
+	add("traceroute traceroute6", "+inert -46AdeFInTU -f: -i: -m: -N: -p: -q: -w: --max-hops= --wait= --queries= --port= --icmp --tcp --udp --mtu", roWords, roLookup(0, false))
+	add("tracepath tracepath6", "+inert -46bn -l: -m: -p:", roWords, roLookup(0, false))
+	add("dig", "-46mu -b: -c: -p: -q: -t: -x:", roWords, roDig)
+	add("host", "-46aCdrsTUv -c: -N: -p: -R: -t: -W:", roWords, roLookup(0, true, roNeedsName))
+	add("nslookup", "@type=? @query=? @querytype=? @q=? @class=? @timeout=? @retry=? @port=? @debug @nodebug", roWords, roLookup(0, true, roNeedsName))
 	ipt := func(_ *roState, c *roCall) string {
 		if c.has("-L", "-S", "--list", "--list-rules") {
 			return ""
@@ -360,9 +361,9 @@ func init() {
 		"verify": ro("@CAfile=< @CApath= @untrusted=< @trusted=< @CRLfile=< @purpose= @verbose @show_chain @partial_chain @verify_hostname= @verify_ip= @attime= @no_check_time @crl_check @crl_check_all @x509_strict",
 			roFiles, nil),
 		"s_client": ro("@connect= @host= @port= @servername= @noservername @showcerts @starttls= @xmpphost= @name= @tls1 @tls1_1 @tls1_2 @tls1_3 @no_tls1 @no_tls1_1 @no_tls1_2 @no_tls1_3 @no_ssl3 @brief @quiet @alpn= @status "+
-			"@cipher= @ciphersuites= @curves= @groups= @sigalgs= @CAfile=< @CApath= @verify= @verify_return_error @verify_quiet @verify_hostname= @tlsextdebug @prexit @nocommands @4 @6", roWords, func(st *roState, _ *roCall) string {
+			"@cipher= @ciphersuites= @curves= @groups= @sigalgs= @CAfile=< @CApath= @verify= @verify_return_error @verify_quiet @verify_hostname= @tlsextdebug @prexit @nocommands @4 @6", roWords, func(st *roState, c *roCall) string {
 			if st.quietInput() {
-				return ""
+				return roTLSNames(c)
 			}
 			return "s_client sends its input to the server: use </dev/null or echo |"
 		}),
@@ -386,6 +387,11 @@ func init() {
 	dnf := ro("-qvCl --quiet --verbose --cacheonly --all --enabled --disabled --installed --available --updates --upgrades --extras --obsoletes --recent --autoremove --userinstalled --showduplicates --duplicates --security --bugfix "+
 		"--enablerepo= --disablerepo= --repo= --repoid= --enableplugin= --disableplugin= --noplugins --qf= --queryformat= --latest-limit= --list --info --requires --provides --recommends --suggests --conflicts --deplist --resolve --recursive --arch= --file= "+
 		"--whatprovides= --whatrequires= --whatdepends= --whatrecommends= --changelogs --nevra --nvr --name --releasever= --color= --advisory= --cve= --with-cve --exclude= -x: --best --refresh --assumeno", roWords, func(_ *roState, c *roCall) string {
+		for i := range c.Pos {
+			if strings.Contains(c.pos(i), "://") { // dnf repoquery http://host/x.rpm
+				return "it downloads " + c.pos(i)
+			}
+		}
 		sub := map[string]string{"history": "list info summary package-list packages-list userinstalled", "module": "list info provides repoquery", "group": "list info summary", "groups": "list info summary"}
 		if ok, known := sub[c.pos(0)]; known {
 			if len(c.Pos) == 1 && c.pos(0) == "history" || oneOf(c.pos(1), strings.Fields(ok)...) {
@@ -849,7 +855,15 @@ func roDocker() *roSpec {
 	group := roSubs(map[string]*roSpec{"ls": ls, "list": ls, "ps": ls, "history": ls, "inspect": inspect, "logs": logs, "top": top, "port": plain, "diff": plain, "stats": stats, "services": ls})
 	subs := map[string]*roSpec{
 		"ps": ls, "images": ls, "history": ls, "inspect": inspect, "logs": logs, "version": info, "info": info, "top": top, "port": plain, "diff": plain, "stats": stats,
-		"search": ro("-f: --filter= --format= --limit= --no-trunc", roWords, nil),
+		"search": ro("-f: --filter= --format= --limit= --no-trunc", roWords, func(_ *roState, c *roCall) string {
+			for i := range c.Pos {
+				// host/text sends the text to that host
+				if host, _, more := strings.Cut(c.pos(i), "/"); more && host != "docker.io" && (strings.ContainsAny(host, ".:") || host == "localhost") {
+					return "it asks the registry " + host
+				}
+			}
+			return ""
+		}),
 		"system": ro("+first", roWords, roSubs(map[string]*roSpec{"df": ro("-v --verbose --format=", roNone, nil), "info": info})),
 		"compose": ro("+first -f< -p: --file=< --project-name= --project-directory= --profile= --ansi= --compatibility", roWords, roSubs(map[string]*roSpec{
 			"ps": ro("-aq --all --quiet --services --status= --format= --filter= --orphans=? --no-trunc", roWords, nil), "logs": logs, "images": ls, "ls": ls, "version": info, "port": plain,

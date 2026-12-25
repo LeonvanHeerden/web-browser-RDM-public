@@ -16,7 +16,9 @@ package main
 
 import (
 	"crypto/subtle"
+	"crypto/x509"
 	"database/sql"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -143,6 +145,9 @@ func (d *ldapDirectory) connect() (*ldapConn, error) {
 	}
 	if err := c.Bind(d.BindDN, d.bindPW); err != nil {
 		c.Close()
+		if ldapInvalidCredentials(err) { // never taken for the password of the person who signs in
+			return nil, fmt.Errorf("%w: %v", errLDAPServiceAccount, err)
+		}
 		return nil, fmt.Errorf("service account: %w", err)
 	}
 	return c, nil
@@ -164,6 +169,9 @@ func (d *ldapDirectory) userAttrs() []string {
 	for _, a := range attrs {
 		seen[strings.ToLower(a)] = true
 	}
+	if d.Kind == "ad" {
+		attrs = append(attrs, "primaryGroupID", "objectSid")
+	}
 	for _, r := range d.Rules {
 		if k := strings.ToLower(r.Claim); k != "group" && k != "groups" && !seen[k] {
 			seen[k] = true
@@ -174,6 +182,12 @@ func (d *ldapDirectory) userAttrs() []string {
 }
 
 var errLDAPNoUser = errors.New("no such directory user")
+
+var errDirectoryDown = errors.New("the directory cannot be reached")
+
+var errLDAPServiceAccount = errors.New("service account")
+
+var errLDAPManyUsers = errors.New("the name matches more than one directory entry")
 
 // findUser looks a sign-in name up with the user filter (exactly one entry must match).
 func (d *ldapDirectory) findUser(c *ldapConn, login string) (*ldapEntry, error) {
@@ -192,7 +206,7 @@ func (d *ldapDirectory) findUser(c *ldapConn, login string) (*ldapEntry, error) 
 	case 1:
 		return list[0], nil
 	}
-	return nil, fmt.Errorf("the name %q matches more than one directory entry; make the user filter stricter", login)
+	return nil, fmt.Errorf("%q: %w; make the user filter stricter", login, errLDAPManyUsers)
 }
 
 // immutableID returns the directory's stable key of an entry ("" when it has none).
@@ -240,6 +254,9 @@ func (d *ldapDirectory) findByID(c *ldapConn, key string) (*ldapEntry, error) {
 
 // accountBlocked explains why a directory account may not sign in ("" when it may).
 func ldapAccountBlocked(e *ldapEntry) string {
+	if e == nil {
+		return ""
+	}
 	if v, err := strconv.ParseInt(e.get("userAccountControl"), 10, 64); err == nil && v&0x2 != 0 {
 		return "the account is disabled in the directory"
 	}
@@ -269,13 +286,22 @@ func (d *ldapDirectory) groups(c *ldapConn, e *ldapEntry) ([]string, error) {
 	seen := map[string]bool{}
 	var out []string
 	add := func(dn string) bool {
-		k := strings.ToLower(dn)
+		k := ldapDNKey(dn)
 		if dn == "" || seen[k] {
 			return false
 		}
 		seen[k] = true
 		out = append(out, dn)
 		return true
+	}
+	if d.Kind == "ad" {
+		primary, err := d.primaryGroup(c, e)
+		if err != nil {
+			return nil, err
+		}
+		for _, dn := range primary {
+			add(dn)
+		}
 	}
 	if d.Kind == "ad" && d.Nested {
 		list, err := c.Search(d.groupBase(), ldapScopeSub, "(&(objectClass=group)(member:1.2.840.113556.1.4.1941:="+ldapEscape(e.DN)+"))", []string{"cn"}, 5000)
@@ -287,10 +313,19 @@ func (d *ldapDirectory) groups(c *ldapConn, e *ldapEntry) ([]string, error) {
 		}
 		return out, nil
 	}
-	for _, dn := range e.all("memberOf") {
-		add(dn)
+	memberOf := e.all("memberOf")
+	var outside []string // these give nothing, but a group they are in may be under the base
+	for _, dn := range memberOf {
+		if ldapDNUnder(dn, d.GroupBase) {
+			add(dn)
+		} else {
+			outside = append(outside, dn)
+		}
 	}
-	if len(out) == 0 {
+	// Outside AD memberOf names only the kinds of groups the server maintains it for, never
+	// posixGroup, so the other kinds are searched also when it is there. In AD the service account
+	// may not be allowed to read it.
+	if d.Kind != "ad" || len(memberOf) == 0 {
 		f := "(|(member=" + ldapEscape(e.DN) + ")(uniqueMember=" + ldapEscape(e.DN) + ")"
 		if login := e.get(d.loginAttr()); login != "" {
 			f += "(memberUid=" + ldapEscape(login) + ")"
@@ -307,7 +342,7 @@ func (d *ldapDirectory) groups(c *ldapConn, e *ldapEntry) ([]string, error) {
 		return out, nil
 	}
 	// Follow groups that are members of other groups, level by level.
-	frontier := append([]string(nil), out...)
+	frontier := append(outside, out...)
 	for depth := 0; depth < 10 && len(frontier) > 0 && len(out) < 5000; depth++ {
 		var next []string
 		for _, g := range frontier {
@@ -326,23 +361,108 @@ func (d *ldapDirectory) groups(c *ldapConn, e *ldapEntry) ([]string, error) {
 	return out, nil
 }
 
-// ldapRDNValue is the value of the first RDN ("CN=WRM Admins,OU=…" → "WRM Admins").
-func ldapRDNValue(dn string) string {
-	first := dn
-	for i := 0; i < len(dn); i++ {
-		if dn[i] == '\\' {
+// primaryGroup is the group that Active Directory names only by its number in the user's entry
+// (Domain Users for almost everybody); neither its member nor the user's memberOf shows it. With
+// nested groups the ones it is in follow.
+func (d *ldapDirectory) primaryGroup(c *ldapConn, e *ldapEntry) ([]string, error) {
+	sid := e.raw("objectSid")
+	rid, err := strconv.ParseUint(e.get("primaryGroupID"), 10, 32)
+	if err != nil || len(sid) < 12 {
+		return nil, nil
+	}
+	sid = binary.LittleEndian.AppendUint32(append([]byte{}, sid[:len(sid)-4]...), uint32(rid))
+	if groups, known := c.primary[string(sid)]; known {
+		return groups, nil
+	}
+	list, err := c.Search(d.groupBase(), ldapScopeSub, "(&(objectClass=group)(objectSid="+ldapEscapeBytes(sid)+"))", []string{"cn"}, 2)
+	if err != nil {
+		return nil, err
+	}
+	dn := ""
+	if len(list) == 0 && d.GroupBase != "" && d.Nested { // it is outside the group base, a group it is in may not be
+		if list, err = c.Search(d.BaseDN, ldapScopeSub, "(&(objectClass=group)(objectSid="+ldapEscapeBytes(sid)+"))", []string{"cn"}, 2); err != nil {
+			return nil, err
+		}
+	}
+	var out []string
+	if len(list) == 1 {
+		dn = list[0].DN
+		if ldapDNUnder(dn, d.GroupBase) {
+			out = append(out, dn)
+		}
+	}
+	if dn != "" && d.Nested {
+		if list, err = c.Search(d.groupBase(), ldapScopeSub, "(&(objectClass=group)(member:1.2.840.113556.1.4.1941:="+ldapEscape(dn)+"))", []string{"cn"}, 5000); err != nil {
+			return nil, err
+		}
+		for _, g := range list {
+			out = append(out, g.DN)
+		}
+	}
+	if c.primary == nil {
+		c.primary = map[string][]string{}
+	}
+	c.primary[string(sid)] = out
+	return out, nil
+}
+
+// ldapDNPart reads the DN up to its first separator: the text with its escapes resolved
+// (`\,` as AD writes them, `\2C` as OpenLDAP does), and what follows. Spaces around the part and
+// around its first "=" do not count. more counts the further values of the part (cn=a+uid=b).
+func ldapDNPart(dn string) (name, value, rest string, more int) {
+	var b []byte
+	end, eq := 0, -1 // end: up to where spaces stay
+	i := 0
+	for ; i < len(dn) && dn[i] != ','; i++ {
+		c, kept := dn[i], dn[i] != ' '
+		if c == '\\' && i+1 < len(dn) {
 			i++
+			c, kept = dn[i], true
+			if i+1 < len(dn) {
+				if v, err := strconv.ParseUint(dn[i:i+2], 16, 8); err == nil {
+					c = byte(v)
+					i++
+				}
+			}
+		} else if c == '=' && eq < 0 {
+			name, eq = strings.TrimSpace(string(b)), i
+			b, end = nil, 0
+			continue
+		} else if c == '+' {
+			more++
+		}
+		if !kept && len(b) == 0 {
 			continue
 		}
-		if dn[i] == ',' {
-			first = dn[:i]
-			break
+		if b = append(b, c); kept {
+			end = len(b)
 		}
 	}
-	if j := strings.IndexByte(first, '='); j >= 0 {
-		first = first[j+1:]
+	return name, string(b[:end]), dn[min(i+1, len(dn)):], more
+}
+
+// ldapRDNValue is the value of the first RDN ("CN=WRM Admins,OU=…" → "WRM Admins").
+func ldapRDNValue(dn string) string {
+	_, v, _, _ := ldapDNPart(dn)
+	return v
+}
+
+// ldapDNKey is the same for every way to write one DN.
+func ldapDNKey(dn string) string {
+	var b strings.Builder
+	for dn != "" {
+		var name, value string
+		var more int
+		name, value, dn, more = ldapDNPart(dn)
+		fmt.Fprintf(&b, "%d%s=%q,", more, strings.ToLower(name), strings.ToLower(value))
 	}
-	return strings.ReplaceAll(strings.TrimSpace(first), `\`, "")
+	return b.String()
+}
+
+// ldapDNUnder: the entry is base or below it ("" is above everything).
+func ldapDNUnder(dn, base string) bool {
+	k, b := ldapDNKey(dn), ldapDNKey(base)
+	return k == b || b == "" || strings.HasSuffix(k, ","+b)
 }
 
 // claims turns an entry and its groups into the claim map the mapping rules read:
@@ -352,6 +472,11 @@ func (d *ldapDirectory) claims(e *ldapEntry, groups []string) oidcClaims {
 	var g []interface{}
 	for _, dn := range groups {
 		g = append(g, dn, ldapRDNValue(dn))
+		for _, r := range d.Rules { // a rule may write the DN in another way than the server
+			if strings.Contains(r.Value, "=") && ldapDNKey(r.Value) == ldapDNKey(dn) {
+				g = append(g, r.Value)
+			}
+		}
 	}
 	c["group"], c["groups"] = g, g
 	for _, r := range d.Rules {
@@ -484,6 +609,12 @@ func ldapVerify(d *ldapDirectory, login, password string, byKey string) (*ldapEn
 	if err != nil {
 		return e, key, nil, err
 	}
+	// OpenLDAP keeps the time of a lock that ran out until the next good bind: this one.
+	if e.get("pwdAccountLockedTime") != "" {
+		if e, err = d.findByID(c, key); err != nil {
+			return nil, "", nil, err
+		}
+	}
 	groups, err := d.groups(c, e)
 	if err != nil {
 		return e, key, nil, fmt.Errorf("groups: %w", err)
@@ -500,6 +631,10 @@ func ldapErrorSummary(err error) string {
 	switch {
 	case errors.As(err, &le):
 		switch le.Code {
+		case 4, 11:
+			return "LDAP error: the server's size limit"
+		case 10:
+			return "LDAP error: referral to another server"
 		case 32:
 			return "LDAP error: no such object"
 		case 49:
@@ -514,6 +649,10 @@ func ldapErrorSummary(err error) string {
 		return "LDAP error"
 	case errors.As(err, &ne) && ne.Timeout():
 		return "timeout"
+	case errors.Is(err, errLDAPServiceAccount):
+		return "the service account was refused"
+	case ldapCertExpired(err):
+		return "TLS certificate expired"
 	case strings.Contains(msg, "x509") || strings.Contains(msg, "certificate"):
 		return "TLS certificate not trusted"
 	case strings.Contains(msg, "connection refused"):
@@ -524,6 +663,11 @@ func ldapErrorSummary(err error) string {
 		return "connection closed by the server"
 	}
 	return "connection or protocol error"
+}
+
+func ldapCertExpired(err error) bool {
+	var ce x509.CertificateInvalidError
+	return errors.As(err, &ce) && ce.Reason == x509.Expired
 }
 
 func ldapInvalidCredentials(err error) bool {
@@ -563,6 +707,7 @@ func ldapSignIn(r *http.Request, typed, password string, linked *userRow) (*ldap
 		}
 		dirs = []*ldapDirectory{d}
 	}
+	var down *ldapAuthResult // the first directory that could not say whether it knows the name
 	for _, d := range dirs {
 		byKey := ""
 		if ident != nil {
@@ -574,15 +719,38 @@ func ldapSignIn(r *http.Request, typed, password string, linked *userRow) (*ldap
 		}
 		if err != nil {
 			if ldapInvalidCredentials(err) {
-				return refuse(401, "wrong directory credentials", "Invalid credentials")
+				var le *ldapError
+				errors.As(err, &le)
+				why, right := le.adReason()
+				if right {
+					return refuse(403, why, "Your directory account may not sign in ("+why+").")
+				}
+				// Only the audit entry says that it was not the password: servers refuse a locked
+				// or disabled account the same way.
+				return refuse(401, firstNonEmpty(why, ldapAccountBlocked(e), "wrong directory credentials"), "Invalid credentials")
 			}
 			if errors.Is(err, errLDAPNoUser) {
+				// The directory may have given the name to somebody else since, who has an account of
+				// their own or gets one. The one of this name stays with the ID it is linked to.
+				if res, handled := ldapSignIn(r, typed, password, nil); handled {
+					return res, true
+				}
 				return refuse(401, "directory account not found", "Invalid credentials")
+			}
+			if errors.Is(err, errLDAPManyUsers) {
+				return refuse(403, errLDAPManyUsers.Error(), "Your sign-in name is not unique in the directory "+d.Name+". Use another one, or ask your administrator.")
 			}
 			// the sign-in error can carry the typed name, so only its kind is logged and audited
 			kind := ldapErrorSummary(err)
 			log.Printf("LDAP %s: sign-in failed: %s", d.Name, kind)
-			return refuse(502, "directory unreachable: "+kind, "WRM could not reach the directory "+d.Name+". Try again later or ask your administrator.")
+			res, _ := refuse(502, "directory unreachable: "+kind, "WRM could not reach the directory "+d.Name+". Try again later or ask your administrator.")
+			if e == nil && ident == nil { // another directory may know the name
+				if down == nil {
+					down = res
+				}
+				continue
+			}
+			return res, true
 		}
 		if why := ldapAccountBlocked(e); why != "" {
 			return refuse(403, why, "Your directory account may not sign in ("+why+").")
@@ -647,7 +815,7 @@ func ldapSignIn(r *http.Request, typed, password string, linked *userRow) (*ldap
 		}
 		return &ldapAuthResult{User: u, Identity: idID}, true
 	}
-	return nil, false
+	return down, down != nil
 }
 
 // ldapEndIdentity ends the access of a directory account; with an error it still counts.
@@ -673,7 +841,7 @@ func ldapFinishLogin(w http.ResponseWriter, r *http.Request, g *guess, typed str
 		if g.u != nil {
 			uid, name = g.u.ID, g.u.Username
 		}
-		if res.Status == 401 {
+		if res.Status == 401 || res.Reason == errLDAPManyUsers.Error() { // that one is told before the password is checked
 			g.wrong("wrong directory password")
 		}
 		auditLogAs(r, uid, name, "auth.login_failed", "", map[string]string{"method": "ldap", "reason": res.Reason})
@@ -681,7 +849,7 @@ func ldapFinishLogin(w http.ResponseWriter, r *http.Request, g *guess, typed str
 		return
 	}
 	u := res.User
-	if t, ok := parseTS(u.LockedUntil); ok && g.u == nil && time.Now().Before(t) {
+	if t, ok := parseTS(u.LockedUntil); ok && (g.u == nil || g.u.ID != u.ID) && time.Now().Before(t) {
 		// The directory knows the account by another name than WRM, so the lock is seen only now.
 		jsonError(w, fmt.Sprintf("Account temporarily locked after repeated failed sign-ins. Try again in %d min or ask an administrator.", int(time.Until(t).Minutes())+1), 429)
 		return
@@ -708,6 +876,9 @@ func ldapCheckPassword(ident *ldapIdentity, password string) (bool, error) {
 		return false, err
 	}
 	e, _, _, err := ldapVerify(d, "", password, ident.Key)
+	if err != nil && !ldapInvalidCredentials(err) && !errors.Is(err, errLDAPNoUser) {
+		return false, fmt.Errorf("%w (%s): %s", errDirectoryDown, d.Name, ldapErrorSummary(err)) // says nothing about the password
+	}
 	return err == nil && ldapAccountBlocked(e) == "", nil
 }
 
@@ -803,45 +974,73 @@ func ldapSync(r *http.Request, d *ldapDirectory) ldapSyncReport {
 		auditLogAs(r, id.UserID, username, "ldap.access_ended", username, map[string]string{"directory": d.Name, "reason": reason})
 		rep.Ended = append(rep.Ended, username)
 	}
+	// unverified: the directory did not say whether the account still counts.
+	grace := time.Duration(settingInt("oidc_unverified_hours")) * time.Hour
+	unverified := func(id *ldapIdentity, why string) {
+		db.Exec(`UPDATE ldap_identities SET last_check_at=?, last_error=? WHERE id=?`, now, truncateStr(why, 300), id.ID)
+		if t, ok := parseTS(id.LastOKAt); !ok || time.Since(t) > grace {
+			open, err := userHasSessions(id.UserID)
+			note(err)
+			if open {
+				end(id, "not verified with the directory for longer than oidc_unverified_hours")
+			}
+		}
+	}
 	if len(ids) == 0 {
 		return finish()
 	}
 	c, err := d.connect()
 	if err != nil {
 		rep.Error = err.Error()
-		grace := time.Duration(settingInt("oidc_unverified_hours")) * time.Hour
 		for _, iid := range ids {
 			id, err := loadLDAPIdentity(`id=?`, iid)
 			if err != nil {
 				note(err)
 				continue
 			}
-			db.Exec(`UPDATE ldap_identities SET last_check_at=?, last_error=? WHERE id=?`, now, truncateStr(rep.Error, 300), id.ID)
-			if t, ok := parseTS(id.LastOKAt); !ok || time.Since(t) > grace {
-				open, err := userHasSessions(id.UserID)
-				note(err)
-				if open {
-					end(id, "not verified with the directory for longer than oidc_unverified_hours")
-				}
-			}
+			unverified(id, rep.Error)
 		}
 		return finish()
 	}
-	defer c.Close()
+	defer func() { c.Close() }()
+	// A connection that is gone or hangs is not asked again. The next account gets a new one, so
+	// that one slow answer does not keep all others signed in; after three in a row nobody does.
+	var broken error
+	lost := 0
+	failedCheck := func(id *ldapIdentity, err error) {
+		var le *ldapError
+		if !errors.As(err, &le) && broken == nil {
+			if lost++; lost == 3 {
+				broken = err
+			} else if again, cerr := d.connect(); cerr != nil {
+				broken = err
+			} else {
+				c.Close()
+				c = again
+			}
+		}
+		rep.Error = nonEmpty(rep.Error, "not every account could be checked: "+err.Error())
+		unverified(id, err.Error())
+	}
 	for _, iid := range ids {
 		id, err := loadLDAPIdentity(`id=?`, iid)
 		if err != nil {
 			note(err)
 			continue
 		}
+		if broken != nil {
+			failedCheck(id, broken)
+			continue
+		}
 		rep.Checked++
 		e, err := d.findByID(c, id.Key)
 		if errors.Is(err, errLDAPNoUser) {
+			lost = 0
 			end(id, "the account no longer exists in the directory")
 			continue
 		}
 		if err != nil {
-			db.Exec(`UPDATE ldap_identities SET last_check_at=?, last_error=? WHERE id=?`, now, truncateStr(err.Error(), 300), id.ID)
+			failedCheck(id, err)
 			continue
 		}
 		if why := ldapAccountBlocked(e); why != "" {
@@ -851,7 +1050,7 @@ func ldapSync(r *http.Request, d *ldapDirectory) ldapSyncReport {
 		if len(d.Rules) > 0 {
 			groups, err := d.groups(c, e)
 			if err != nil {
-				db.Exec(`UPDATE ldap_identities SET last_check_at=?, last_error=? WHERE id=?`, now, truncateStr(err.Error(), 300), id.ID)
+				failedCheck(id, err)
 				continue
 			}
 			m := directoryMap(d.Rules, d.claims(e, groups))
@@ -867,6 +1066,7 @@ func ldapSync(r *http.Request, d *ldapDirectory) ldapSyncReport {
 		db.Exec(`UPDATE ldap_identities SET dn=?, login=?, email=?, display=?, last_check_at=?, last_ok_at=?, last_error='' WHERE id=?`,
 			truncateStr(e.DN, 500), truncateStr(e.get(d.loginAttr()), 200), truncateStr(ldapEmail(e), 200), truncateStr(ldapDisplayName(e), 100), now, now, id.ID)
 		rep.Updated++
+		lost = 0
 	}
 	return finish()
 }
@@ -1295,6 +1495,9 @@ func ldapCheck(d *ldapDirectory, login string) map[string]interface{} {
 		if strings.Contains(err.Error(), "x509") || strings.Contains(err.Error(), "certificate") {
 			fix = "The directory's certificate is not trusted or does not name " + host + ". Paste the issuing CA certificate (PEM) and use the host name the certificate is issued to."
 		}
+		if ldapCertExpired(err) {
+			fix = "Renew the certificate on the directory server; WRM has no setting to accept an expired one. When it is not expired, check the clock of the WRM server."
+		}
 		add("connect", false, err.Error(), fix)
 		return done()
 	}
@@ -1370,6 +1573,13 @@ func ldapTestUser(r *http.Request, adminID int, d *ldapDirectory, login, passwor
 		msg := err.Error()
 		if ldapInvalidCredentials(err) {
 			msg = "The directory refused the password."
+			var le *ldapError
+			errors.As(err, &le)
+			if why, right := le.adReason(); right {
+				msg = "The password is right, but the directory refuses the sign-in: " + why + "."
+			} else if why = firstNonEmpty(why, ldapAccountBlocked(e)); why != "" {
+				msg += " It refuses every password now: " + why + "."
+			}
 		} else if errors.Is(err, errLDAPNoUser) {
 			msg = "The user filter finds no such user."
 		}

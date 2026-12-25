@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -144,28 +145,23 @@ func addonFieldWanted(globs []string, key string) bool {
 	return false
 }
 
-func connFields(connID int) map[string]string {
+func connFields(connID int) (map[string]string, error) {
 	out := map[string]string{}
-	rows, err := db.Query(`SELECT key, value FROM connection_fields WHERE conn_id=? ORDER BY key`, connID)
-	if err != nil {
-		return out
-	}
-	defer rows.Close()
-	for rows.Next() {
+	err := eachRow(`SELECT key, value FROM connection_fields WHERE conn_id=? ORDER BY key`, func(s rowScanner) error {
 		var k, v string
-		if rows.Scan(&k, &v) == nil {
-			out[k] = v
-		}
-	}
-	return out
+		err := s.Scan(&k, &v)
+		out[k] = v
+		return err
+	}, connID)
+	return out, err
 }
 
-func connSecretValue(connID int, name string) string {
+func connSecretValue(connID int, name string) (string, error) {
 	var v string
-	if db.QueryRow(`SELECT value FROM connection_secrets WHERE conn_id=? AND name=?`, connID, name).Scan(&v) == nil && v != "" {
-		return decryptValue(v)
+	if err := db.QueryRow(`SELECT value FROM connection_secrets WHERE conn_id=? AND name=?`, connID, name).Scan(&v); err != nil || v == "" {
+		return "", noRow(err)
 	}
-	return ""
+	return decryptValue(v), nil
 }
 
 // addonServerItem is one connection as an addon sees it.
@@ -179,19 +175,21 @@ type addonServerItem struct {
 }
 
 // addonServerList lists the connections of userID carrying one of tags, with the
-// fields the addon declared and (withSecrets) the declared secrets resolved.
-func addonServerList(userID int, s *addonServers, tags []string, withSecrets bool) []addonServerItem {
+// fields the addon declared and (withSecrets) the declared secrets resolved. An error is not an
+// empty list: the app would drop its servers.
+func addonServerList(userID int, s *addonServers, tags []string, withSecrets bool) ([]addonServerItem, error) {
 	out := []addonServerItem{}
 	rows, err := db.Query(`SELECT c.id, c.name, COALESCE(c.tags,''), COALESCE(f.name,'') FROM connections c
 		LEFT JOIN folders f ON f.id=c.folder_id WHERE c.user_id=? ORDER BY c.name COLLATE NOCASE, c.id`, userID)
 	if err != nil {
-		return out
+		return nil, err
 	}
+	defer rows.Close()
 	for rows.Next() {
 		var it addonServerItem
 		var rawTags string
-		if rows.Scan(&it.ID, &it.Name, &rawTags, &it.Folder) != nil {
-			continue
+		if err := rows.Scan(&it.ID, &it.Name, &rawTags, &it.Folder); err != nil {
+			return nil, err
 		}
 		it.Tags = parseTags(rawTags)
 		match := false
@@ -209,10 +207,17 @@ func addonServerList(userID int, s *addonServers, tags []string, withSecrets boo
 			break
 		}
 	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
 	rows.Close()
 	for i := range out {
 		out[i].Fields = map[string]string{}
-		for k, v := range connFields(out[i].ID) {
+		fields, err := connFields(out[i].ID)
+		if err != nil {
+			return nil, err
+		}
+		for k, v := range fields {
 			if addonFieldWanted(s.Fields, k) {
 				out[i].Fields[k] = v
 			}
@@ -220,13 +225,17 @@ func addonServerList(userID int, s *addonServers, tags []string, withSecrets boo
 		if withSecrets {
 			out[i].Secrets = map[string]string{}
 			for _, n := range s.Secrets {
-				if v := connSecretValue(out[i].ID, n); v != "" {
+				v, err := connSecretValue(out[i].ID, n)
+				if err != nil {
+					return nil, err
+				}
+				if v != "" {
 					out[i].Secrets[n] = v
 				}
 			}
 		}
 	}
-	return out
+	return out, nil
 }
 
 // addonServersHandler serves GET /api/addons/{key}/instances/{iid}/servers?tag=… (panel side).
@@ -257,7 +266,12 @@ func addonServersHandler(w http.ResponseWriter, r *http.Request, userID int, rec
 		}
 		tags = []string{t}
 	}
-	jsonOK(w, map[string]interface{}{"servers": addonServerList(userID, rec.Servers, tags, false)})
+	list, err := addonServerList(userID, rec.Servers, tags, false)
+	if err != nil {
+		databaseDown(w, "list the servers for an addon", err)
+		return
+	}
+	jsonOK(w, map[string]interface{}{"servers": list})
 }
 
 // ── connection side: GET/PUT /api/connections/{id}/addon-fields ──
@@ -271,17 +285,20 @@ func connAddonFieldsHandler(w http.ResponseWriter, r *http.Request, userID int, 
 			UpdatedBy string `json:"updated_by"`
 		}
 		secrets := []sec{}
-		rows, err := db.Query(`SELECT name, updated_at, updated_by FROM connection_secrets WHERE conn_id=? AND value<>'' ORDER BY name`, c.ID)
+		fields, err := connFields(c.ID)
 		if err == nil {
-			for rows.Next() {
+			err = eachRow(`SELECT name, updated_at, updated_by FROM connection_secrets WHERE conn_id=? AND value<>'' ORDER BY name`, func(row rowScanner) error {
 				var s sec
-				if rows.Scan(&s.Name, &s.UpdatedAt, &s.UpdatedBy) == nil {
-					secrets = append(secrets, s)
-				}
-			}
-			rows.Close()
+				err := row.Scan(&s.Name, &s.UpdatedAt, &s.UpdatedBy)
+				secrets = append(secrets, s)
+				return err
+			}, c.ID)
 		}
-		jsonOK(w, map[string]interface{}{"fields": connFields(c.ID), "secrets": secrets, "wanted": addonWantedNames()})
+		if err != nil { // saving an empty form would delete them
+			databaseDown(w, "read the addon fields of a connection", err)
+			return
+		}
+		jsonOK(w, map[string]interface{}{"fields": fields, "secrets": secrets, "wanted": addonWantedNames()})
 	case http.MethodPut:
 		var in struct {
 			Fields  map[string]string  `json:"fields"`
@@ -310,38 +327,35 @@ func connAddonFieldsHandler(w http.ResponseWriter, r *http.Request, userID int, 
 			}
 		}
 		username := usernameOf(userID)
-		tx, err := db.Begin()
-		if err != nil {
-			jsonError(w, "Cannot save", 500)
-			return
-		}
-		defer tx.Rollback()
-		if in.Fields != nil {
-			tx.Exec(`DELETE FROM connection_fields WHERE conn_id=?`, c.ID)
-			for k, v := range in.Fields {
-				tx.Exec(`INSERT INTO connection_fields (conn_id, key, value) VALUES (?,?,?)`, c.ID, k, v)
-			}
-		}
+		tooMany := errors.New("too many addon secrets")
 		set, cleared := []string{}, []string{}
-		for n, v := range in.Secrets {
-			if v == nil || *v == "" {
-				tx.Exec(`DELETE FROM connection_secrets WHERE conn_id=? AND name=?`, c.ID, n)
-				cleared = append(cleared, n)
-				continue
+		if err := inTx(func(tx *allOrNothing) {
+			if in.Fields != nil {
+				tx.Exec(`DELETE FROM connection_fields WHERE conn_id=?`, c.ID)
+				for k, v := range in.Fields {
+					tx.Exec(`INSERT INTO connection_fields (conn_id, key, value) VALUES (?,?,?)`, c.ID, k, v)
+				}
 			}
-			tx.Exec(`INSERT INTO connection_secrets (conn_id, name, value, updated_at, updated_by) VALUES (?,?,?,?,?)
-				ON CONFLICT(conn_id, name) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at, updated_by=excluded.updated_by`,
-				c.ID, n, encryptValue(*v), nowRFC(), username)
-			set = append(set, n)
-		}
-		var n int
-		tx.QueryRow(`SELECT COUNT(*) FROM connection_secrets WHERE conn_id=?`, c.ID).Scan(&n)
-		if n > connSecretsMax {
+			for n, v := range in.Secrets {
+				if v == nil || *v == "" {
+					tx.Exec(`DELETE FROM connection_secrets WHERE conn_id=? AND name=?`, c.ID, n)
+					cleared = append(cleared, n)
+					continue
+				}
+				tx.Exec(`INSERT INTO connection_secrets (conn_id, name, value, updated_at, updated_by) VALUES (?,?,?,?,?)
+					ON CONFLICT(conn_id, name) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at, updated_by=excluded.updated_by`,
+					c.ID, n, encryptValue(*v), nowRFC(), username)
+				set = append(set, n)
+			}
+			var n int
+			if tx.scan(`SELECT COUNT(*) FROM connection_secrets WHERE conn_id=?`, []interface{}{c.ID}, &n) && n > connSecretsMax {
+				tx.err = tooMany
+			}
+		}); errors.Is(err, tooMany) {
 			jsonError(w, fmt.Sprintf("At most %d addon secrets per connection", connSecretsMax), 400)
 			return
-		}
-		if tx.Commit() != nil {
-			jsonError(w, "Cannot save", 500)
+		} else if err != nil {
+			unchanged(w, "save the addon fields of a connection", err)
 			return
 		}
 		sort.Strings(set)
@@ -412,7 +426,10 @@ func addonServersPush(iid int, force bool) error {
 	if !conf.Configured() || conf.ServersOwner <= 0 || userRole(conf.ServersOwner) == "" || !addonServersAllowed(conf.ServersOwner) {
 		return nil
 	}
-	list := addonServerList(conf.ServersOwner, acc.rec.Servers, acc.rec.Servers.Tags, true)
+	list, err := addonServerList(conf.ServersOwner, acc.rec.Servers, acc.rec.Servers.Tags, true)
+	if err != nil {
+		return err
+	}
 	body, _ := json.Marshal(map[string]interface{}{"source": "wrm", "instance": iid, "tags": acc.rec.Servers.Tags, "servers": list})
 	sum := sha256.Sum256(body)
 	h := hex.EncodeToString(sum[:])
@@ -425,7 +442,10 @@ func addonServersPush(iid int, force bool) error {
 	tr := &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 		return rt.dial(ctx, conf, acc.rec.App.Port)
 	}, DisableKeepAlives: true}
-	req, _ := http.NewRequestWithContext(ctx, http.MethodPut, "http://"+net.JoinHostPort("127.0.0.1", strconv.Itoa(acc.rec.App.Port))+acc.rec.Servers.Push, bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPut, "http://"+net.JoinHostPort("127.0.0.1", strconv.Itoa(acc.rec.App.Port))+acc.rec.Servers.Push, bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-WRM-Instance", strconv.Itoa(iid))
 	if k := addonAppKey(iid); k != "" {

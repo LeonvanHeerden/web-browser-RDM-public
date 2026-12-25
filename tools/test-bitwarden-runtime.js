@@ -107,10 +107,20 @@ test('managed runtime pins Node and CLI, exposes phases and tracks download prog
   }
 });
 
+test('a runtime of an earlier WRM goes on working and an administrator can prepare it again', () => {
+  const f = fixture(), s = {managed: true, runtime: {supported: true, installed: true, outdated: true, installed_cli_version: '2025.1.0'}};
+  const page = f.wrmBwOutdatedHTML(s, true);
+  assert.match(page, /Bitwarden CLI 2025\.1\.0/);
+  assert.match(page, /bitwardenRuntimeInstall\(\)/);
+  assert.equal(f.wrmBwOutdatedHTML(s, false), '');
+  assert.equal(f.wrmBwOutdatedHTML({runtime: {supported: true, installed: true, outdated: false}}, true), '');
+  assert.match(f.wrmBwOutdatedHTML({runtime: {...s.runtime, installing: true, log: []}}, true), /Preparing the Bitwarden runtime/);
+});
+
 test('translations exist in both languages', () => {
   const f = fixture();
   for (const lang of ['en', 'hr']) {
-    for (const k of ['bw_rt_consent_title', 'bw_rt_consent_body', 'bw_rt_start', 'bw_rt_preparing', 'bw_rt_failed', 'bw_rt_retry', 'bw_rt_admin', 'bw_rt_unsupported', 'bw_rt_started', 'bw_rt_elapsed', 'bw_phase_download', 'bw_phase_npm', 'bw_login_how', 'bw_code_lbl', 'bw_code_hint', 'bw_login_code_required', 'bw_login_timeout', 'bw_master_required']) {
+    for (const k of ['bw_rt_consent_title', 'bw_rt_consent_body', 'bw_rt_start', 'bw_rt_outdated', 'bw_rt_again', 'bw_rt_preparing', 'bw_rt_failed', 'bw_rt_retry', 'bw_rt_admin', 'bw_rt_unsupported', 'bw_rt_started', 'bw_rt_elapsed', 'bw_phase_download', 'bw_phase_npm', 'bw_login_how', 'bw_code_lbl', 'bw_code_hint', 'bw_login_code_required', 'bw_login_timeout', 'bw_master_required']) {
       assert.ok(f.LANGS[lang][k], `missing ${lang}.${k}`);
     }
   }

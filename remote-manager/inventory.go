@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/tls"
 	"encoding/base64"
 	"encoding/csv"
@@ -102,21 +103,23 @@ func mergeTags(cur, drop, add []string) []string {
 }
 
 // bulkTag adds and removes tags on the user's connections; returns how many changed.
-func bulkTag(userID int, ids []int, add, remove []string) int {
+func bulkTag(userID int, ids []int, add, remove []string) (n int, err error) {
 	add, remove = normalizeTags(add), normalizeTags(remove)
-	n := 0
-	for _, id := range ids {
-		var cur string
-		if db.QueryRow(`SELECT COALESCE(tags,'') FROM connections WHERE id=? AND user_id=?`, id, userID).Scan(&cur) != nil {
-			continue
+	err = inTx(func(tx *allOrNothing) {
+		for _, id := range ids {
+			var cur string
+			tx.Exec(`UPDATE connections SET tags=tags WHERE id=? AND user_id=?`, id, userID) // holds it until the end
+			if !tx.scan(`SELECT COALESCE(tags,'') FROM connections WHERE id=? AND user_id=?`, []interface{}{id, userID}, &cur) {
+				continue
+			}
+			next := tagsString(mergeTags(parseTags(cur), remove, add))
+			if next != cur {
+				tx.Exec(`UPDATE connections SET tags=? WHERE id=? AND user_id=?`, next, id, userID)
+				n++
+			}
 		}
-		next := tagsString(mergeTags(parseTags(cur), remove, add))
-		if next != cur {
-			db.Exec(`UPDATE connections SET tags=? WHERE id=? AND user_id=?`, next, id, userID)
-			n++
-		}
-	}
-	return n
+	})
+	return n, err
 }
 
 // ── table files: CSV and XLSX ──
@@ -127,6 +130,7 @@ type tableFile struct {
 	Encoding  string   `json:"encoding,omitempty"`
 	Delimiter string   `json:"delimiter,omitempty"`
 	rows      [][]string
+	more      bool // the file goes on after maxInventoryRows
 }
 
 func parseTableFile(name string, data []byte, sheet string) (*tableFile, error) {
@@ -244,6 +248,9 @@ func parseCSV(data []byte) (*tableFile, error) {
 	}
 	d := detectDelimiter(text)
 	t.Delimiter = map[rune]string{',': ",", ';': ";", '\t': "tab", '|': "|"}[d]
+	if strings.Count(text, string(d)) > xlsxMaxCells { // a file of only commas is a gigabyte of fields
+		return nil, fmt.Errorf("the table has more than %d cells: split it", xlsxMaxCells)
+	}
 	r := csv.NewReader(strings.NewReader(text))
 	r.Comma, r.FieldsPerRecord, r.LazyQuotes, r.TrimLeadingSpace = d, -1, true, true
 	for len(t.rows) <= maxInventoryRows {
@@ -255,6 +262,10 @@ func parseCSV(data []byte) (*tableFile, error) {
 			return nil, fmt.Errorf("CSV line %d: %v", len(t.rows)+1, err)
 		}
 		t.rows = append(t.rows, rec)
+	}
+	if len(t.rows) > maxInventoryRows {
+		_, err := r.Read()
+		t.more = err != io.EOF
 	}
 	return t, nil
 }
@@ -554,15 +565,25 @@ func (r *nbRef) ip() string {
 	return a
 }
 
+// reNetboxURL is the address of a web server: no user name, no control characters.
+var reNetboxURL = regexp.MustCompile(`(?i)^https?://(\[[0-9a-f:.]+(%25[\w.-]+)?\]|[\p{L}\p{M}\p{N}._~-]+)(:\d{0,5})?([/?#][^\pC\\]*)?$`)
+
 // netboxBase validates the NetBox address and returns it without a trailing slash.
 func netboxBase(raw string) (*url.URL, error) {
 	raw = strings.TrimSpace(raw)
 	if raw != "" && !strings.Contains(raw, "://") {
 		raw = "https://" + raw
 	}
+	badAddress := fmt.Errorf("enter the NetBox address, e.g. https://netbox.example.com")
+	if !reNetboxURL.MatchString(raw) {
+		if err := guardEgressURL(raw); err != nil { // it may know better what is wrong
+			return nil, err
+		}
+		return nil, badAddress
+	}
 	u, err := url.Parse(strings.TrimRight(raw, "/"))
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-		return nil, fmt.Errorf("enter the NetBox address, e.g. https://netbox.example.com")
+		return nil, badAddress
 	}
 	if err := guardEgressURL(u.String()); err != nil {
 		return nil, err
@@ -586,7 +607,7 @@ func netboxClient(insecure bool, base *url.URL) *http.Client {
 func netboxExtPrefix(base *url.URL) string { return "netbox:" + strings.ToLower(base.Host) + ":" }
 
 // netboxFetch reads devices and virtual machines and turns them into rows.
-func netboxFetch(q netboxQuery) ([]netboxRow, *url.URL, error) {
+func netboxFetch(ctx context.Context, q netboxQuery) ([]netboxRow, *url.URL, error) {
 	base, err := netboxBase(q.URL)
 	if err != nil {
 		return nil, nil, err
@@ -620,13 +641,15 @@ func netboxFetch(q netboxQuery) ([]netboxRow, *url.URL, error) {
 				p.Add("role", v)
 			}
 		}
-		next := base.String() + path + "?" + p.Encode()
-		for next != "" {
-			nu, err := url.Parse(next)
-			if err != nil || nu.Host != base.Host {
-				return fmt.Errorf("NetBox returned a link to another server")
+		query := p.Encode()
+		for asked := map[string]bool{}; !asked[query]; {
+			asked[query] = true
+			u := *base
+			u.Path, u.RawQuery = base.Path+path, query
+			req, err := http.NewRequestWithContext(ctx, "GET", u.String(), nil)
+			if err != nil {
+				return err
 			}
-			req, _ := http.NewRequest("GET", next, nil)
 			req.Header.Set("Authorization", "Token "+strings.TrimSpace(q.Token))
 			req.Header.Set("Accept", "application/json")
 			resp, err := cl.Do(req)
@@ -657,12 +680,18 @@ func netboxFetch(q netboxQuery) ([]netboxRow, *url.URL, error) {
 					return fmt.Errorf("more than %d objects: narrow the import with filters", maxNetboxObjects)
 				}
 			}
-			next = ""
-			if page.Next != nil {
-				next = *page.Next
+			if page.Next == nil || *page.Next == "" || len(page.Results) == 0 {
+				return nil
 			}
+			// Only which page comes next: behind a reverse proxy NetBox often names itself with
+			// http:// or an internal host, where the token must not go.
+			next, err := url.Parse(*page.Next)
+			if err != nil {
+				return fmt.Errorf("NetBox returned a bad link to its next page")
+			}
+			query = next.RawQuery
 		}
-		return nil
+		return fmt.Errorf("NetBox names the same page again as the next one")
 	}
 	if !q.Devices && !q.VMs {
 		q.Devices = true
@@ -701,7 +730,11 @@ func netboxRowFrom(o nbObject, kind string, base *url.URL, q netboxQuery) netbox
 			case string:
 				r.Env = x
 			case map[string]interface{}:
-				r.Env = fmt.Sprint(firstNonEmpty(fmt.Sprint(x["value"]), fmt.Sprint(x["label"])))
+				for _, k := range []string{"label", "value"} { // the value; the label when there is none
+					if x[k] != nil && x[k] != "" {
+						r.Env = fmt.Sprint(x[k])
+					}
+				}
 			default:
 				r.Env = fmt.Sprint(x)
 			}
@@ -712,9 +745,6 @@ func netboxRowFrom(o nbObject, kind string, base *url.URL, q netboxQuery) netbox
 		r.Host = name
 	} else if ip != "" {
 		r.Host = ip
-		if p := net.ParseIP(ip); p != nil && p.To4() == nil {
-			r.Host = net.JoinHostPort(ip, "22")
-		}
 	} else if strings.Contains(name, ".") {
 		r.Host = name
 	} else {
@@ -723,6 +753,9 @@ func netboxRowFrom(o nbObject, kind string, base *url.URL, q netboxQuery) netbox
 	r.Protocol = "SSH"
 	if strings.Contains(strings.ToLower(o.Platform.name()+" "+o.Platform.slug()), "windows") {
 		r.Protocol = "RDP"
+	}
+	if r.Host != "" && isIPv6(r.Host) {
+		r.Host = ensurePort(r.Host, r.Protocol)
 	}
 	return r
 }
@@ -764,9 +797,13 @@ func loadNetboxSource(userID int) (netboxQuery, bool) {
 func saveNetboxSource(userID int, q netboxQuery) {
 	token := q.Token
 	q.Token = ""
-	db.Exec(`DELETE FROM inventory_sources WHERE user_id=? AND kind='netbox'`, userID)
-	db.Exec(`INSERT INTO inventory_sources (user_id, kind, url, token, options, last_sync_at) VALUES (?,?,?,?,?,?)`,
-		userID, "netbox", q.URL, encryptValue(token), string(jsonMarshal(q)), time.Now().UTC().Format(time.RFC3339))
+	if err := inTx(func(tx *allOrNothing) {
+		tx.Exec(`DELETE FROM inventory_sources WHERE user_id=? AND kind='netbox'`, userID)
+		tx.Exec(`INSERT INTO inventory_sources (user_id, kind, url, token, options, last_sync_at) VALUES (?,?,?,?,?,?)`,
+			userID, "netbox", q.URL, encryptValue(token), string(jsonMarshal(q)), time.Now().UTC().Format(time.RFC3339))
+	}); err != nil {
+		logLine("remember the NetBox: %v", err)
+	}
 }
 
 // ── API ──
@@ -822,6 +859,10 @@ func apiInventoryHandler(w http.ResponseWriter, r *http.Request) {
 			jsonError(w, err.Error(), 400)
 			return
 		}
+		if tf.more { // the rest would be left out without a word
+			jsonError(w, fmt.Sprintf("The table has more than %d rows: split it into smaller files", maxInventoryRows), 400)
+			return
+		}
 		header := in.Header == nil || *in.Header
 		var headers []string
 		body := tf.rows
@@ -868,13 +909,13 @@ func apiInventoryHandler(w http.ResponseWriter, r *http.Request) {
 				}
 				continue
 			}
-			im.items = append(im.items, it)
+			im.push(it)
 		}
 		if !im.confirmVaultLogins(w, r) {
 			return
 		}
 		if err := im.commit(); err != nil {
-			jsonError(w, err.Error(), 500)
+			importFailed(w, err, 400)
 			return
 		}
 		auditLog(r, userID, "inventory.imported", truncateStr(in.FileName, 120), map[string]interface{}{"format": map[bool]string{true: "xlsx", false: "csv"}[len(tf.Sheets) > 0],
@@ -893,17 +934,18 @@ func apiInventoryHandler(w http.ResponseWriter, r *http.Request) {
 		}
 		prefix := netboxExtPrefix(base)
 		existing := map[string][2]interface{}{}
-		if rows, err := db.Query(`SELECT id, name, ext_id FROM connections WHERE user_id=? AND ext_id LIKE ?`, userID, prefix+"%"); err == nil {
-			for rows.Next() {
-				var id int
-				var n, e string
-				rows.Scan(&id, &n, &e)
-				existing[e] = [2]interface{}{id, n}
-			}
-			rows.Close()
+		if err := eachRow(`SELECT id, name, ext_id FROM connections WHERE user_id=? AND ext_id LIKE ?`, func(sc rowScanner) error {
+			var id int
+			var n, e string
+			err := sc.Scan(&id, &n, &e)
+			existing[e] = [2]interface{}{id, n}
+			return err
+		}, userID, prefix+"%"); err != nil {
+			databaseDown(w, "read the connections of an inventory", err)
+			return
 		}
 		if action == "netbox/preview" {
-			rows, _, err := netboxFetch(q)
+			rows, _, err := netboxFetch(r.Context(), q)
 			if err != nil {
 				jsonError(w, err.Error(), 502)
 				return
@@ -925,7 +967,7 @@ func apiInventoryHandler(w http.ResponseWriter, r *http.Request) {
 			if q.Remember {
 				saveNetboxSource(userID, q)
 			}
-			jsonOK(w, map[string]interface{}{"rows": rows, "count": len(rows), "missing": missing, "partial_filters": q.Site != "" || q.Role != "" || q.Tenant != "" || q.Tag != ""})
+			jsonOK(w, map[string]interface{}{"rows": rows, "count": len(rows), "missing": missing, "partial_filters": q.Status != "any" || !q.Devices || !q.VMs || q.Site != "" || q.Role != "" || q.Tenant != "" || q.Tag != ""})
 			return
 		}
 		if err := in.Options.normalize(userID); err != nil {
@@ -950,13 +992,13 @@ func apiInventoryHandler(w http.ResponseWriter, r *http.Request) {
 			c := Connection{Name: truncateStr(row.Name, 120), Host: row.Host, Protocol: proto, Username: in.Options.Username, AuthMethod: "PASSWORD"}
 			c.Tags = normalizeTags(append(row.netboxTags(), in.Options.Tags))
 			in.Options.applyLogin(&c)
-			im.items = append(im.items, &importItem{c: c, folder: row.folder(in.Options.FolderMode, in.Options.Folder), extID: row.ExtID, extTags: row.netboxTags()})
+			im.push(&importItem{c: c, folder: row.folder(in.Options.FolderMode, in.Options.Folder), extID: row.ExtID, extTags: row.netboxTags()})
 		}
 		if im.movesPasswords() && !confirmSavedSecretMove(w, r) || !im.confirmVaultLogins(w, r) {
 			return
 		}
 		if err := im.commit(); err != nil {
-			jsonError(w, err.Error(), 500)
+			importFailed(w, err, 400)
 			return
 		}
 		if q.Remember {

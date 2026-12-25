@@ -78,32 +78,34 @@ type mdGitChange struct {
 	Action string `json:"action"` // create | update | delete
 }
 
-// mdLocalConfigChanges compares the copy with the files of the pulled commit.
-func mdLocalConfigChanges(root *os.Root, st *mdGitConfigState) ([]mdGitChange, map[string][]byte) {
+// mdLocalConfigChanges compares the copy with the files of the pulled commit. It fails when one
+// of the files cannot be read.
+func mdLocalConfigChanges(uid int, st *mdGitConfigState) ([]mdGitChange, map[string][]byte, error) {
 	out := []mdGitChange{}
-	content := map[string][]byte{}
-	seen := map[string]bool{}
-	for _, f := range mdConfigFiles(root) {
-		b, err := mdConfigRead(root, f.Name)
-		if err != nil || b == nil {
-			continue
-		}
-		seen[f.Name] = true
-		content[f.Name] = b
-		switch base, ok := st.Hashes[f.Name]; {
+	root, err := os.OpenRoot(mdGitConfigDir(uid))
+	if err != nil {
+		return out, nil, err
+	}
+	defer root.Close()
+	content, err := mdConfigContent(root)
+	if err != nil {
+		return out, nil, err
+	}
+	for name, b := range content {
+		switch base, ok := st.Hashes[name]; {
 		case !ok:
-			out = append(out, mdGitChange{f.Name, "create"})
+			out = append(out, mdGitChange{name, "create"})
 		case base != mdHashBytes(b):
-			out = append(out, mdGitChange{f.Name, "update"})
+			out = append(out, mdGitChange{name, "update"})
 		}
 	}
 	for name := range st.Hashes {
-		if !seen[name] {
+		if content[name] == nil {
 			out = append(out, mdGitChange{name, "delete"})
 		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
-	return out, content
+	return out, content, nil
 }
 
 // mdRemoteConfig reads the configuration files of a commit.
@@ -233,9 +235,8 @@ func mdGitConfigStatus(uid int) mdGitConfigView {
 	if active {
 		branch = st.Branch
 		v.Commit, v.PulledAt = st.Commit, st.PulledAt
-		if root, err := os.OpenRoot(mdGitConfigDir(uid)); err == nil {
-			v.Changes, _ = mdLocalConfigChanges(root, st)
-			root.Close()
+		if v.Changes, _, err = mdLocalConfigChanges(uid, st); err != nil {
+			v.Error = err.Error()
 		}
 	}
 	if branch == "" {
@@ -268,12 +269,12 @@ func mdGitConfigPull(uid int, discard bool) (*mdGitConfigState, int, error) {
 		active = false // the repository setting changed: start over from the new one
 	}
 	if active && !discard {
-		if root, err := os.OpenRoot(mdGitConfigDir(uid)); err == nil {
-			changes, _ := mdLocalConfigChanges(root, st)
-			root.Close()
-			if len(changes) > 0 {
-				return nil, 409, fmt.Errorf("deploy-config has %d local change(s); commit and push them, or discard them, before pulling", len(changes))
-			}
+		changes, _, err := mdLocalConfigChanges(uid, st)
+		if err != nil {
+			return nil, 409, fmt.Errorf("%v; repair it, or discard the local changes and pull", err)
+		}
+		if len(changes) > 0 {
+			return nil, 409, fmt.Errorf("deploy-config has %d local change(s); commit and push them, or discard them, before pulling", len(changes))
 		}
 	}
 	branch := ""
@@ -420,12 +421,10 @@ func mdGitConfigPush(uid int, message string) (string, []mdGitChange, int, error
 	if m.src.ID != st.SourceID {
 		return "", nil, 409, fmt.Errorf("the configuration repository changed since the pull; pull again")
 	}
-	root, err := os.OpenRoot(mdGitConfigDir(uid))
+	changes, content, err := mdLocalConfigChanges(uid, st)
 	if err != nil {
-		return "", nil, 500, err
+		return "", nil, 409, fmt.Errorf("%v; nothing is committed", err)
 	}
-	changes, content := mdLocalConfigChanges(root, st)
-	root.Close()
 	if len(changes) == 0 {
 		return "", nil, 400, fmt.Errorf("there are no local changes to commit")
 	}

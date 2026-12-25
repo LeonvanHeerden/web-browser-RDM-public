@@ -90,7 +90,8 @@ func bitwardenRun(ctx context.Context, uid int, session string, extra []string, 
 	cmd := childCommand(ctx, exe, argv...) // exe and argv come from WRM_BITWARDEN_CLI, a system bw, or the verified managed runtime; args are fixed CLI arguments
 	// Pass runtime paths and certificate configuration, never another account's credentials.
 	cmd.Env = nil
-	for _, n := range []string{"PATH", "HOME", "USERPROFILE", "SYSTEMROOT", "WINDIR", "TMP", "TEMP", "LANG", "LD_LIBRARY_PATH", "NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "SSL_CERT_DIR"} {
+	for _, n := range []string{"PATH", "HOME", "USERPROFILE", "SYSTEMROOT", "WINDIR", "TMP", "TEMP", "LANG", "LD_LIBRARY_PATH", "NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "SSL_CERT_DIR",
+		"HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "NO_PROXY", "no_proxy"} {
 		if v := os.Getenv(n); v != "" {
 			cmd.Env = append(cmd.Env, n+"="+v)
 		}
@@ -255,6 +256,10 @@ func apiBitwardenHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rest := strings.TrimPrefix(r.URL.Path, "/api/bitwarden")
+	if r.Method == "GET" && rest == "/runtime" { // asked for all the time while it is prepared: no CLI, no waiting for one
+		jsonOK(w, map[string]interface{}{"runtime": bitwardenRuntimeStatus()})
+		return
+	}
 	s := bitwardenState(uid)
 	s.mu.Lock()
 	defer s.mu.Unlock()

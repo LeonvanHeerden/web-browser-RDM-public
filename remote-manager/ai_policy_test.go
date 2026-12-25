@@ -201,6 +201,7 @@ func TestAIDestructivePatterns(t *testing.T) {
 	blocked := map[string]string{
 		"rm -rf /": "rm_root",
 		"find / -maxdepth 1 -type f -name '*.m4s' -delete": "delete_top_files",
+		"find /srv/app -name '*.log' | xargs rm":           "delete_found",
 		"cd /srv/demo && rm -rf data":                      "relative_delete",
 		"ip link set eth0 down":                            "network_down",
 		"rsync -a --delete dist/ /usr/share/nginx/html/":   "system_sync",

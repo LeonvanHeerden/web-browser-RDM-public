@@ -1,6 +1,38 @@
-## Web Remote Manager PRO v14.63.1 - the second part of the review
+## Web Remote Manager PRO v14.63.2 - the third part of the review, tried on real servers
 
 ### Fixed
+
+- **Saving at the same moment** no longer ends with "database is locked".
+- **LDAP and Active Directory:** a directory that is down or slow is not a wrong password any more, "Domain Users" counts for the rules, and people with the right password read why they cannot sign in, for example because it has expired.
+- **Remote desktops:** `@`, `€` and other AltGr characters arrive on Windows, `č` and `ž` in VNC. TigerVNC no longer locks WRM out because of the status check.
+- **Git deployment** of several hundred files works, and a broken connection still rolls back.
+- **Dialogs** keep what you typed: Escape asks first, and a double click saves once.
+- **Imports** are stored completely or not at all, and name what they could not take.
+- **Self-signed HTTPS certificates** are renewed before they expire.
+
+### Security
+
+- **An assistant in read-only or ask mode could change a server** with `find -- … -exec …`, without a question. Affected are v14.54.0 to v14.63.1 when AI or MCP is on. Please update.
+- On Windows servers, assistants no longer read a file through a link further up in its path, which hid the name of the real file from the checks.
+- Assistants ask before they delete what `find` finds in folders of applications and users, and are refused in system folders.
+- Assistants ask before lookups that could carry data out: a foreign DNS server, or an unusually long name.
+- With *allow everything*, assistants also ask when `find`, `grep -r` or `sh -c` would read private keys, `.env` and other sensitive files.
+- The approval of an addon shows what it may do and counts only for that version.
+- Bitwarden's command line tool is installed from a fixed list of packages.
+
+### Tests
+
+- Every week WRM is tried against real servers: OpenLDAP, Active Directory (Samba), S3, Vault, syslog, RDP, VNC, WinRM on Windows and others.
+
+### Upgrade
+
+Use WRM's update action or replace the executable/container with the matching [v14.63.2](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.63.2) download. The previous version still starts on the database. **With LDAP, read [UPGRADING](docs/UPGRADING.md) first:** groups outside the group base no longer count.
+
+[Full changelog](CHANGELOG.md)
+
+## Included from v14.63.1 - the second part of the review
+
+#### Fixed
 
 - **Approvals:** the command you edited is the one that runs, and WRM checks your change by the same rules. Output of a command approved later is not lost.
 - **Installing the service again** keeps its settings, its key and its database. Before, `wrm.env` was replaced.
@@ -10,13 +42,13 @@
 - **Connections** are saved completely or not at all, always with an audit entry.
 - **Admin panel:** a slow tab no longer covers the one you opened after it.
 
-### Security
+#### Security
 
 - More secrets are hidden from assistants and from the audit log, and more files with secrets ask first.
 - The service installer no longer follows links in folders that other accounts can write to.
 - A small Excel file can no longer fill the memory, and neither can requests to unknown webhooks.
 
-### Upgrade
+#### Upgrade
 
 Use WRM's update action or replace the executable/container with the matching [v14.63.1](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.63.1) download. No database change. See [UPGRADING](docs/UPGRADING.md).
 

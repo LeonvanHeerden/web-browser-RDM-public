@@ -177,9 +177,15 @@ func (b *mcpBridge) forward(msg []byte, id json.RawMessage, method string) {
 	case resp.StatusCode == 202:
 		return
 	case strings.HasPrefix(ct, "text/event-stream"):
-		b.copyEvents(resp.Body)
+		if !b.copyEvents(resp.Body, id) && isRequest {
+			fail(mcpCutAnswer)
+		}
 	case strings.HasPrefix(ct, "application/json"):
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, mcpMaxBody))
+		body, err := io.ReadAll(io.LimitReader(resp.Body, mcpMaxBody))
+		if err != nil || !json.Valid(body) {
+			fail(mcpCutAnswer)
+			return
+		}
 		if resp.StatusCode != 200 {
 			var e struct {
 				Error struct {
@@ -209,16 +215,30 @@ func (b *mcpBridge) forward(msg []byte, id json.RawMessage, method string) {
 	}
 }
 
-// copyEvents writes the data of every server-sent event to stdout.
-func (b *mcpBridge) copyEvents(r io.Reader) {
+// mcpCutAnswer: WRM may stop in the middle of a call.
+const mcpCutAnswer = "The connection to WRM ended before its answer was complete, so it is not known whether the call was carried out. Check the result before you repeat it."
+
+// copyEvents writes the data of every server-sent event to stdout. It returns whether the answer
+// to the request id was among them.
+func (b *mcpBridge) copyEvents(r io.Reader, id json.RawMessage) (answered bool) {
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 64<<10), 2*mcpMaxBody)
 	var data []string
 	flush := func() {
-		if len(data) > 0 {
-			b.write([]byte(strings.Join(data, "\n")))
-			data = nil
+		if len(data) == 0 {
+			return
 		}
+		text := []byte(strings.Join(data, "\n"))
+		data = nil
+		var m struct {
+			ID     json.RawMessage `json:"id"`
+			Method string          `json:"method"`
+		}
+		if json.Unmarshal(text, &m) != nil {
+			return // the stream ended in the middle of it
+		}
+		answered = answered || m.Method == "" && len(id) > 0 && bytes.Equal(m.ID, id)
+		b.write(text)
 	}
 	for sc.Scan() {
 		line := sc.Text()
@@ -230,4 +250,5 @@ func (b *mcpBridge) copyEvents(r io.Reader) {
 		}
 	}
 	flush()
+	return answered
 }

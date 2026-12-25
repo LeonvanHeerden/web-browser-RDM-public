@@ -17,7 +17,7 @@ An RDP connection can also be used by the **AI assistant** and by your **AI conn
    - **WinRM port**: only when the listener uses another port.
 2. Save. The **AI** button now appears on the RDP window, and the connection can be added to AI connections (it is marked 🪟 Windows).
 
-On the server, WinRM must be enabled (`Enable-PSRemoting -Force` in an administrator PowerShell; Windows Server 2012 R2 and later have it on by default) and the account must be a local administrator or in **Remote Management Users**. For a local account that is not the built-in Administrator, Windows also needs `LocalAccountTokenFilterPolicy = 1` to give a remote login administrator rights. A jump host works; a saved proxy does not.
+On the server, WinRM must be enabled (`Enable-PSRemoting -Force` in an administrator PowerShell; Windows Server 2012 R2 and later have it on by default) and the account must be a local administrator. Another account needs the rights **Read** and **Execute** on WinRM: `winrm configSDDL default` on the server opens the window for them (the group *Remote Management Users* is not enough). For a local account that is not the built-in Administrator, Windows also needs `LocalAccountTokenFilterPolicy = 1` to give a remote login administrator rights. A jump host works; a saved proxy does not.
 
 ## What the AI can do there
 - **win_system_info**: Windows version and build, domain, uptime, memory, last updates.
@@ -51,7 +51,7 @@ Administrators can switch the whole feature off in **Admin panel → AI → AI a
 
 ## If it does not connect
 - *cannot reach WinRM*: the port is closed; check the Windows firewall rule "Windows Remote Management (HTTP-In)".
-- *login refused*: wrong user or password, or the account is not an administrator or in Remote Management Users. Use `DOMAIN\user` or set the domain on the connection.
+- *login refused*: wrong user or password, or the account is not an administrator and has no rights on WinRM (see above). Use `DOMAIN\user` or set the domain on the connection.
 - *TLS … failed*: the HTTPS listener offers only old TLS; enable TLS 1.2.
 - *not trusted* / *does not match the pinned key*: the certificate is not from a trusted CA, or the server now presents another key. Check why on the server, then **Fetch certificate** and pin it again.
 - *not allowed here (setting winrm_require_tls)*: switch the connection to HTTPS 5986 and verify or pin the certificate.

@@ -1232,9 +1232,14 @@ func apiAdminNotifyHandler(w http.ResponseWriter, r *http.Request) {
 	case action == "" && r.Method == http.MethodPut:
 		saveNotifyChannel(w, r, adminID, &ch)
 	case action == "" && r.Method == http.MethodDelete:
-		db.Exec(`DELETE FROM notify_subscriptions WHERE channel_id=?`, id)
-		db.Exec(`DELETE FROM notify_pending WHERE channel_id=?`, id)
-		db.Exec(`DELETE FROM notify_channels WHERE id=?`, id)
+		if err := inTx(func(tx *allOrNothing) {
+			tx.Exec(`DELETE FROM notify_subscriptions WHERE channel_id=?`, id)
+			tx.Exec(`DELETE FROM notify_pending WHERE channel_id=?`, id)
+			tx.Exec(`DELETE FROM notify_channels WHERE id=?`, id)
+		}); err != nil {
+			unchanged(w, "delete a notification channel", err)
+			return
+		}
 		auditLog(r, adminID, "admin.notify_channel_deleted", ch.Name, map[string]interface{}{"channel_id": id, "kind": ch.Kind})
 		jsonOK(w, map[string]bool{"ok": true})
 	case action == "test" && r.Method == http.MethodPost:
@@ -1311,10 +1316,11 @@ func saveNotifyChannel(w http.ResponseWriter, r *http.Request, adminID int, cur 
 	endpointChanged := false
 	if cur != nil && cur.Kind == kind {
 		for _, f := range k.Fields {
-			if f.Kind != "url" && f.Name != "host" {
-				continue // recipient/name changes keep the same endpoint and secret
+			v := strings.TrimSpace(in.Config[f.Name])
+			if f.Kind != "url" && f.Name != "host" || f.Secret && v == "" {
+				continue // recipient/name changes and an address that stays keep the same endpoint and secret
 			}
-			if strings.TrimSpace(in.Config[f.Name]) != cur.cfg[f.Name] {
+			if v != cur.cfg[f.Name] {
 				endpointChanged = true
 				break
 			}

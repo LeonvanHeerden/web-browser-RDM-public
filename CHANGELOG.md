@@ -1,3 +1,81 @@
+## [14.63.2] - 2026-12-25
+
+The low findings of the review of v14.59.0, its open suspicions (all eight were real), and what trials against real servers and three more reviews found.
+
+### Added
+
+- **Trials against real servers**, repeated every week and in pull requests that touch those parts (workflow *Real systems*): OpenLDAP, Samba Active Directory, MinIO, Vault, an AWS KMS emulator, syslog-ng, xrdp, VNC, Telnet, Redfish and IPMI simulators, OpenSSH, guacd 1.6, three WRM nodes on PostgreSQL, and WinRM on Windows Server.
+- **Limits for personal addons:** `addon_personal_max` (25 for each user) and `addon_personal_mb` (256 MB for each user).
+- **Active Directory:** the primary group of an account ("Domain Users") counts for the rules. Somebody whose password is right but has expired, or whose account is disabled, has expired or may not sign in at this hour, reads that reason.
+- **VNC:** *Clipboard text* (character set) and *Check its up/down status regularly* in the remote desktop options.
+- **Storages:** an empty folder can be deleted.
+- **Vault:** *Used by* names also the BMCs and proxies that use a login. Such a login can no longer be deleted or rotated by mistake.
+- An alert when an identity provider ends the last active administrator, and when a recording reaches its size limit.
+- `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY` reach the Bitwarden CLI. A runtime that an earlier version of WRM prepared goes on working; an administrator sees **Prepare again**.
+
+### Changed
+
+- **VNC servers are not checked for their status** unless the connection asks for it. TigerVNC counts a check as a failed sign-in and after five of them refuses everybody from the address of WRM.
+- **LDAP group base:** groups outside of it give no roles or teams any more, also when they come from `memberOf`. They still count as the way to a group inside. A directory that cuts its answer off at a size limit refuses the sign-in instead of leaving groups out.
+- **Recordings at `recording_max_mb`:** at the level Home the recording ends, and the person in the session and the administrators hear of it. At Business and Enterprise it goes on in the same file, with an alert.
+- **SCIM** answers 409 when a request would leave no active administrator, instead of reporting success.
+- **Imports** of connections are stored completely or not at all. Before the first write WRM checks the limits (20,000 connections), and it names what it could not take.
+- **Self-signed certificate:** valid for two years and renewed by itself 30 days before its end. Own certificate files are read again when they change, without a restart.
+- Copying a connection makes the copy at the server in one step, with its tunnels and options.
+
+### Fixed
+
+- **"Database is locked" with SQLite** when several people saved at the same moment. Transactions now wait for each other.
+- **Directory sign-in:** a wrong password of the service account, a server that is down or an answer that breaks off no longer counts as a wrong password of the person. One directory that is down does not stop the others, and one slow answer does not stop the regular check of all accounts after it. Groups with a comma in their name, POSIX groups next to `memberOf`, and an account name that was given to a new person work.
+- **Remote desktops:** `@`, `€`, `[` and other AltGr characters arrive on Windows, letters such as `č` and `ž` arrive in VNC, a closed window ends the session in guacd, and errors say what went wrong.
+- **Git deployment:** updates of several hundred files no longer stop at the backup, files whose names begin with a dash are copied, and when the connection breaks in the middle, WRM signs in again for the rollback.
+- **Downloads from storages** that break off are not taken for whole files, gzip objects arrive as they are stored, and copies of large objects may take their time.
+- **Audit export:** a syslog server that ends the connection at a long message no longer hides the loss of what follows. The JSON file keeps no half line after a full disk. Sentinel and Elasticsearch get smaller packages when they refuse a large one.
+- **Tunnels** pass on the rest of the data after one side has finished sending. *Running* is shown only while the tunnel listens, and saving tunnels reports what was not stored.
+- **File work** follows a changed jump host or proxy at once.
+- **AI on Windows servers:** *Stop* also ends the command on the server. Commands at the same moment share one SSH login and wait when the server is at its `MaxSessions`. Text files without a byte order mark are read as what they are, UTF-8 or the ANSI code page of the server: letters such as č, ć, š, đ and ž came out as wrong characters. Warnings, verbose messages and what a program writes to its error output are part of the answer. The error text and the help name the rights an account needs: a local administrator, or *Read* and *Execute* from `winrm configSDDL default`; the group *Remote Management Users* is not enough.
+- **Lists that could not be loaded** no longer look empty: the access inbox and the steps of an AI session say so and try again.
+- **AI in automatic mode with `*`:** a sensitive file (private keys, `.env`, `/etc/wireguard` …) also asks when `find`, `grep -r`, `rg`, `xargs`, `sh -c` or `$(…)` reads it. Until now only a command that named it directly asked.
+- **AI:** `find … -exec` with a program that only reads (`grep`, `cat`, `ls`, checksums) is no longer refused as destructive in folders such as `/etc`, nor a plain `find … -exec chmod` or `chown` below `/srv`, `/opt`, `/home` and `/var/www`. The rest of the line may then only read.
+- **Bitwarden:** the sign-in form keeps what you typed while the runtime is prepared, and says when its state cannot be read.
+- **Unsaved text:** pressing **Copy** in a dialog no longer counts as saving it.
+- **AI answers** that a provider cut off are not run as commands, and refusals are shown as such.
+- **Typed text** in dialogs is not lost: Escape and a click next to the dialog ask first. A double click on **Save** saves once. Escape in the password question means **Cancel**, and **Save** works again afterwards.
+- **Sign-out** without a connection says that you are still signed in. The window of an organisation sign-in closes by itself.
+- **Imports:** SSH configurations with several names in a line, `ProxyJump` and comments; mRemoteNG files with quotation marks; PuTTY proxies. The import of a WRM export names connections that were stored without their proxy, and keeps monitoring switched off where it was.
+- **Tables (CSV, Excel)** with more than 20,000 rows are refused with a message. Before, the rest was left out without a word.
+- **Addons:** removed addons that a local program offers do not come back by themselves; changes to an app's settings do not overwrite each other; a database error no longer empties the server list of an app; the history of checks shows the newest points; a new port of an app counts at once.
+- **Notifications:** Slack, Teams and Discord channels can be edited without entering their address again.
+- **Chains, Medium, OIDC:** a draft that changed since you saw it is not approved; a file that cannot be read is not shown as deleted; a manually chosen connection that leads to another server stops the deployment until you confirm it; a new OIDC token that could not be stored is stored later.
+
+### Security
+
+- **AI on Windows servers could read a file through a link.** `win_files` refuses a path that goes through a symbolic link or junction, but looked only at the file and the folder it is in: a link further up passed, and a search in a folder read files that are links themselves. The checks for sensitive files saw only the name in front of them. The whole path counts now. Somebody must have been able to make such a link on the server. Up to v14.63.1.
+- **AI in read-only and ask mode could change a server with `find -- …`.** WRM took what follows `--` for file names, but `find` still reads actions there. `find -- . -exec <program> \;` and `find -- . -fprint <file>` therefore counted as reading and ran without a question; deletes were refused by another check. Affected are v14.54.0 to v14.63.1 when AI or MCP is on. Such a command is no longer taken for a read: read-only mode refuses it, ask mode asks.
+- **AI deletes that `find` feeds** (`find … | xargs rm`, `rm $(find …)`, loops over what `find` prints, also inside `sh -c` and `ssh`) are refused in system folders, in `/var/log` and in a whole home folder, as `find … -delete` is. In the folders of applications and users (`/srv`, `/opt`, `/home`, `/var/www`) and in a folder that WRM cannot tell they ask, also with `*`. In `/tmp` they run.
+- **AI and unusual commands:** checking a command of a few thousand characters full of wildcards, brackets or `-exec` could keep WRM busy for minutes. It takes about a second now. WRM asks when there is too much to check, and refuses more than 24 actions of `find` in one line.
+- **AI lookups:** `dig`, `nslookup`, `host`, `ping`, `Resolve-DnsName`, `openssl s_client` and similar commands ask first when they name a DNS server outside your network, or a name that is unusually long or looks encoded: a name can carry data out. So do `openssl`, `dnf`, `yum` and `docker search` when they would fetch from an address.
+- **AI and storages:** what an assistant reads from a storage has its secrets hidden, like files on servers.
+- **Addons:** the approval for an assistant shows what the addon may do and counts only for that version. An addon app cannot open a raw connection through WRM's proxy. An invalid path in a manifest could end WRM. An archive from the community index must be the addon that the index names. A draft that changed since you looked at it is not installed.
+- **Import of a WRM export** asks for the password confirmation when its proxies use logins of the vault, like the proxy dialog.
+- **Two administrators** who remove each other at the same moment: one of them stays.
+- **Memory:** small LDAP answers and YAML files with aliases can no longer fill it.
+- **Hidden links in terminals** ask before they open, and stay closed where links are not allowed.
+- **NetBox:** the token is sent only over HTTPS or inside your network, and not to another address of a page list.
+- **Bitwarden CLI** is installed from a list of packages with fixed versions and checksums.
+- **Community addons** can be downloaded from the new address of GitHub releases.
+
+### Removed
+
+- `handover.md`, `docs/SECURITY-PLAN-2026-12.md` and `docs/ROADMAP-FIXES.md`: everything in them is done. ROADMAP.md has what is agreed and not built yet.
+
+### Database
+
+- New table `addon_blocks`; new columns `addon_http_grants.scope`, `addons_personal.size`, `medium_server_links.leads_to`. The previous version still starts on the database.
+- New settings `addon_personal_max` and `addon_personal_mb`.
+- API: `GET /api/bitwarden/runtime` (state of the runtime, without starting the CLI).
+- Tests: `v14632_*_test.go`, `real_*_test.go` with `tools/real-systems/`, `tools/test-dialogs.js`, `tools/test-directory-sign-in.js`, `tools/test-desktop-keys.js`, `tools/test-real-desktop.js`, `tools/test-mcpb-bridge.js`.
+
 ## [14.63.1] - 2026-12-24
 
 The medium findings of the review of v14.59.0 (approvals, secrets, the service installer, FTP, Git runs, sign-in, Excel, the admin panel), and what seven further reviews of the fixes found.

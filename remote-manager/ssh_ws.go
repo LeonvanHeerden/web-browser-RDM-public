@@ -53,7 +53,8 @@ func sshHandler(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		return
 	}
-	defer ws.Close()
+	var reading chan struct{} // closed when the goroutine that reads ws ends
+	defer func() { wsHangUp(ws, reading) }()
 	ws.SetReadLimit(4 << 20)
 
 	var wsMu sync.Mutex
@@ -221,7 +222,7 @@ func sshHandler(w http.ResponseWriter, r *http.Request) {
 			closeWSRevoked(ws, reason)
 			wsMu.Unlock()
 			tio.close()
-			ws.Close()
+			time.AfterFunc(wsCloseWait, func() { ws.Close() })
 		})
 	}
 	registerTerminal(ts)
@@ -240,6 +241,7 @@ func sshHandler(w http.ResponseWriter, r *http.Request) {
 	done := make(chan struct{})
 	var doneOnce sync.Once
 	finish := func() { doneOnce.Do(func() { close(done) }) }
+	defer finish() // also when the shell does not start: the goroutines below wait for it
 
 	// ── Flow control: the browser asks us to pause when xterm.js falls behind ──
 	var paused atomic.Bool
@@ -258,6 +260,7 @@ func sshHandler(w http.ResponseWriter, r *http.Request) {
 	gotSize := make(chan struct{})
 	var sizeOnce sync.Once
 	readDone := make(chan struct{})
+	reading = readDone
 	ws.SetReadDeadline(time.Now().Add(wsReadTimeout))
 	ws.SetPongHandler(func(string) error {
 		ws.SetReadDeadline(time.Now().Add(wsReadTimeout))
@@ -355,6 +358,7 @@ func sshHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	log.Printf("Terminal connected: %s@%s%s", c.Username, c.Host, map[bool]string{true: " (" + console + ")"}[console != ""])
+	ta.recStopped = func() { sendCtl(map[string]interface{}{"type": "recording", "on": false}) }
 	recorded := ta.connected(cols, rows, term)
 	if tio.banner != "" {
 		printTerm("\x1b[2m" + tio.banner + "\x1b[0m\r\n")

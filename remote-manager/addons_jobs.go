@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -381,10 +382,12 @@ func addonJobExecute(tg addonJobTarget, j addonJob) {
 		addonJobChanged(tg, j.ID, c.item, c.label, c.old, c.new)
 	}
 	if pausedNow {
-		conf := addonAppLoadConf(tg.iid)
-		if !addonJobPaused(conf, j.ID) {
-			conf.PausedJobs = append(conf.PausedJobs, j.ID)
-			addonAppSaveConf(tg.iid, conf)
+		if _, err := addonAppChangeConf(tg.iid, func(conf *addonAppConf) {
+			if !addonJobPaused(*conf, j.ID) {
+				conf.PausedJobs = append(conf.PausedJobs, j.ID)
+			}
+		}); err != nil {
+			logLine("Addon %s instance %d: pause check %s: %v", tg.rec.ID, tg.iid, j.ID, err)
 		}
 		log.Printf("Addon %s instance %d: check %s paused after %d failures", tg.rec.ID, tg.iid, j.ID, addonJobPauseAfter)
 		addonJobChanged(tg, j.ID, "", "check "+j.ID, "running", "paused")
@@ -402,7 +405,9 @@ func addonJobItems(body []byte, s *addonJobState) (map[string]string, map[string
 	}
 	var list []map[string]interface{}
 	if raw, ok := top[s.List]; ok {
-		if err := json.Unmarshal(raw, &list); err != nil {
+		dec := json.NewDecoder(bytes.NewReader(raw))
+		dec.UseNumber() // an id of 1234567 is not 1.234567e+06
+		if err := dec.Decode(&list); err != nil {
 			return nil, nil, fmt.Errorf("%s is not a list of objects", s.List)
 		}
 	}
@@ -447,15 +452,18 @@ func addonJobsHandler(w http.ResponseWriter, r *http.Request, userID int, manage
 			jsonError(w, "Only the owner or an administrator resumes a check", 403)
 			return
 		}
-		conf := addonAppLoadConf(in.ID)
-		keep := []string{}
-		for _, p := range conf.PausedJobs {
-			if p != rest[0] {
-				keep = append(keep, p)
+		if _, err := addonAppChangeConf(in.ID, func(conf *addonAppConf) {
+			keep := []string{}
+			for _, p := range conf.PausedJobs {
+				if p != rest[0] {
+					keep = append(keep, p)
+				}
 			}
+			conf.PausedJobs = keep
+		}); err != nil {
+			unchanged(w, "resume a check", err)
+			return
 		}
-		conf.PausedJobs = keep
-		addonAppSaveConf(in.ID, conf)
 		everyNode(nodeOrder{Do: orderJobResume, IDs: []int{in.ID}, Key: rest[0]})
 		auditLog(r, userID, "addon.job_resumed", rec.ID, map[string]interface{}{"instance": in.ID, "job": truncateStr(rest[0], 40)})
 		jsonOK(w, map[string]bool{"ok": true})
@@ -465,7 +473,8 @@ func addonJobsHandler(w http.ResponseWriter, r *http.Request, userID int, manage
 		if s, err := time.Parse(time.RFC3339, r.URL.Query().Get("since")); err == nil && s.After(since) {
 			since = s
 		}
-		rows, err := db.Query(`SELECT job_id, at, ok, status, ms, summary FROM addon_job_history WHERE instance_id=? AND (job_id=? OR ?='') AND at>=? ORDER BY at LIMIT 20000`,
+		// When there are more than fit, the newest ones; several checks every 10 seconds are.
+		rows, err := db.Query(`SELECT job_id, at, ok, status, ms, summary FROM addon_job_history WHERE instance_id=? AND (job_id=? OR ?='') AND at>=? ORDER BY at DESC, job_id DESC LIMIT 20000`,
 			in.ID, job, job, since.UTC().Format(time.RFC3339))
 		if err != nil {
 			jsonError(w, "Cannot read the history", 500)
@@ -493,6 +502,7 @@ func addonJobsHandler(w http.ResponseWriter, r *http.Request, userID int, manage
 			}
 		}
 		rows.Close()
+		slices.Reverse(out)
 		jsonOK(w, map[string]interface{}{"points": out})
 	case what == "events" && r.Method == http.MethodGet:
 		rows, err := db.Query(`SELECT job_id, item, label, old_state, new_state, at FROM addon_job_events WHERE instance_id=? ORDER BY id DESC LIMIT 200`, in.ID)
@@ -623,7 +633,21 @@ func addonAppHTTPHandler(w http.ResponseWriter, r *http.Request, userID int, rec
 		jitWriteError(w, err)
 		return
 	}
-	rt := addonAppRT(in.ID)
+	rt, role := addonAppRT(in.ID), addonAppRole(conf, userID)
+	if conf.StepUpHours > 0 && role != "viewer" && addonAppNeedsStepUp(rec.App, p, true) { // as through the app's own address
+		s, err := lookupSession(r)
+		if err != nil {
+			notSignedIn(w, err)
+			return
+		}
+		if !addonAppStepUpFresh(s.ID, conf.StepUpHours) {
+			rt.mu.Lock()
+			rt.stepUpAsk[userID] = time.Now()
+			rt.mu.Unlock()
+			jsonError(w, "Confirm in WRM (password and 2FA code) to continue", 403)
+			return
+		}
+	}
 	if !rt.allow(conf.RatePerMin) {
 		addonFail(w, addonErrf("E_LIMIT_RATE", "Too many requests for this app instance"), 429)
 		return
@@ -632,7 +656,7 @@ func addonAppHTTPHandler(w http.ResponseWriter, r *http.Request, userID int, rec
 	if q != "" {
 		target += "?" + q
 	}
-	ident := map[string]string{"X-WRM-User": usernameOf(userID), "X-WRM-User-Id": strconv.Itoa(userID), "X-WRM-Role": addonAppRole(conf, userID)}
+	ident := map[string]string{"X-WRM-User": usernameOf(userID), "X-WRM-User-Id": strconv.Itoa(userID), "X-WRM-Role": role}
 	status, body, _, err := addonJobGet(in.ID, conf, rec.App, target, ident, addonJobBodyMax)
 	if err != nil {
 		addonFail(w, rt.unreachable(userID, conf, err), 502)

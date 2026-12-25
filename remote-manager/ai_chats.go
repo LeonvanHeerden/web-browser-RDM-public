@@ -165,6 +165,7 @@ func (s *aiSession) setTitle(title, by string) {
 // autoTitle runs once after the first answer: a short model request (no
 // tools) writes the title; the first question is the fallback.
 func (s *aiSession) autoTitle(question, answer string) {
+	defer recoverGo("AI title")
 	s.mu.Lock()
 	done := s.titled
 	s.titled = true

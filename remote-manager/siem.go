@@ -91,6 +91,8 @@ type siemDest struct {
 	LastError   string `json:"last_error"`
 	LastErrorAt string `json:"last_error_at"`
 	CreatedAt   string `json:"created_at"`
+	limit       int    // how many entries it takes at once in this round (0: siemBatch)
+	closesWell  bool   // syslog: seen in this round to close a connection without a reset
 }
 
 const siemCols = `id, name, kind, url, config, secret, enabled, cursor, sent, failed, last_ok_at, last_error, last_error_at, created_at`
@@ -229,7 +231,9 @@ func siemEvent(r siemRow) map[string]interface{} {
 		if json.Unmarshal([]byte(r.Details), &d) == nil {
 			ev["details"] = d
 		} else {
-			ev["details"] = r.Details
+			// Too long for the audit log and cut there. The field stays an object, because
+			// Elasticsearch refuses a document that has a text where the others have an object.
+			ev["details"] = map[string]string{"text": r.Details}
 		}
 	}
 	if r.ConnID.Valid {
@@ -318,16 +322,37 @@ func siemRunOnce() {
 			delete(siemBackoff.tries, d.ID)
 			delete(siemBackoff.next, d.ID)
 			siemBackoff.Unlock()
-			if n < siemBatch {
+			if n == 0 {
 				break
 			}
 		}
 	}
 }
 
+// siemDeliverBatch sends the next entries and says how many it read: fewer at a time when the
+// destination does not take so much in one call.
 func siemDeliverBatch(d *siemDest) (int, error) {
+	if d.limit == 0 {
+		d.limit = siemBatch
+	}
+	for {
+		n, err := siemDeliver(d, d.limit)
+		if d.limit == 1 || !errors.Is(err, errSIEMTooLarge) {
+			return n, err
+		}
+		d.limit = max(1, d.limit/4)
+	}
+}
+
+// siemSentinelMax is what the Logs Ingestion API takes in one call.
+const siemSentinelMax = 1 << 20
+
+var errSIEMTooLarge = errors.New("the destination does not take that much at once")
+
+// siemDeliver sends the next entries, at most limit. n is how many it read.
+func siemDeliver(d *siemDest, limit int) (int, error) {
 	rows, err := db.Query(`SELECT id, ts, user_id, COALESCE(username,''), COALESCE(ip,''), action, COALESCE(target,''), COALESCE(details,''),
-		conn_id, session_id, COALESCE(prev_hash,''), COALESCE(hash,'') FROM audit_log WHERE id > ? ORDER BY id LIMIT ?`, d.Cursor, siemBatch)
+		conn_id, session_id, COALESCE(prev_hash,''), COALESCE(hash,'') FROM audit_log WHERE id > ? ORDER BY id LIMIT ?`, d.Cursor, limit)
 	if err != nil {
 		return 0, err
 	}
@@ -364,6 +389,9 @@ func siemDeliverBatch(d *siemDest) (int, error) {
 		var some *siemRefused
 		if errors.As(err, &some) {
 			skipped, err = parts.settle(batch, some)
+		}
+		if limit > 1 && errors.Is(err, errSIEMTooLarge) {
+			return 0, err
 		}
 		if err != nil {
 			msg := truncateStr(redactText(err.Error()), 400)
@@ -427,6 +455,9 @@ func siemSend(d *siemDest, rows []siemRow, evs []map[string]interface{}) error {
 				"SourceIp": rows[i].IP, "Target": rows[i].Target, "Hash": rows[i].Hash, "PrevHash": rows[i].Prev, "Event": string(raw)}
 		}
 		body, _ := json.Marshal(items)
+		if len(body) > siemSentinelMax {
+			return errSIEMTooLarge
+		}
 		u := strings.TrimRight(d.URL, "/") + "/dataCollectionRules/" + url.PathEscape(d.Config.DCRID) + "/streams/" + url.PathEscape(nonEmpty(d.Config.Stream, "Custom-WRMAudit_CL")) + "?api-version=2023-01-01"
 		return siemPost(d, u, "application/json", body, map[string]string{"Authorization": "Bearer " + tok})
 	case "http":
@@ -514,6 +545,9 @@ func siemPost(d *siemDest, raw, ctype string, body []byte, headers map[string]st
 		limit = 8 << 20 // it has an answer for every document
 	}
 	rb, _ := io.ReadAll(io.LimitReader(resp.Body, limit))
+	if resp.StatusCode == http.StatusRequestEntityTooLarge {
+		return fmt.Errorf("HTTP 413: %w", errSIEMTooLarge)
+	}
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
 		return fmt.Errorf("HTTP %d: %s", resp.StatusCode, truncateStr(strings.TrimSpace(string(rb)), 200))
 	}
@@ -627,12 +661,33 @@ func siemSendSyslog(d *siemDest, rows []siemRow, evs []map[string]interface{}) e
 		b.WriteByte(' ')
 		b.WriteString(line)
 	}
-	_, err = conn.Write(b.Bytes())
-	reset, err := siemSyslogTaken(conn, err)
-	if reset && siemSyslogWelcome(d.URL, tc) {
-		return nil // it only closes its connections with a reset, or this batch would be sent for ever
+	_, werr := conn.Write(b.Bytes())
+	end, err := siemSyslogTaken(conn, werr)
+	switch {
+	case end == siemSyslogAnswered:
+		return err
+	case end == siemSyslogClosed && len(rows) == 1:
+		logLine("SIEM export %s: the syslog server closed the connection after audit entry %d; it may not take a message of %d bytes", logSafe(d.Name), rows[0].ID, b.Len())
+		return nil // or a server that closes after every message would get this one for ever
 	}
-	return err
+	if end == siemSyslogReset && !d.closesWell {
+		works, resets := siemSyslogAsk(d.URL, tc)
+		switch {
+		case !works:
+			return err
+		case resets && werr == nil:
+			return nil // it only closes its connections with a reset, or this batch would be sent for ever
+		}
+		d.closesWell = !resets
+	}
+	// The server works, so it ended this connection because it went away for a moment, or because
+	// of one of the messages. Nobody knows how many it took before that: they are sent again, fewer
+	// at a time, until the message is found.
+	if len(rows) > 1 {
+		return fmt.Errorf("%w: %v", errSIEMTooLarge, err)
+	}
+	return &siemRefused{by: "The syslog server ends the connection at a message (check how long a message it takes)", alive: true,
+		docs: map[int]siemDocAnswer{0: {400, truncateStr(err.Error(), 200)}}}
 }
 
 func siemSyslogDial(addr string, tc *tls.Config) (*tls.Conn, error) {
@@ -651,55 +706,94 @@ func siemSyslogDial(addr string, tc *tls.Config) (*tls.Conn, error) {
 	return conn, nil
 }
 
-// siemSyslogWelcome reports whether the server keeps a connection that sends nothing. One that
-// refuses the client certificate ends it at once.
-func siemSyslogWelcome(addr string, tc *tls.Config) bool {
+// siemSyslogAsk asks with a connection that sends nothing. works: the server keeps it; one that
+// refuses the client certificate ends it at once. resets: it closes with a reset also after WRM
+// did, so a reset says nothing about the messages.
+func siemSyslogAsk(addr string, tc *tls.Config) (works, resets bool) {
 	conn, err := siemSyslogDial(addr, tc)
 	if err != nil {
-		return false
+		return false, false
 	}
 	defer conn.Close()
-	conn.SetReadDeadline(time.Now().Add(siemSyslogWait))
-	_, err = io.Copy(io.Discard, io.LimitReader(conn, 1<<20))
+	// Below TLS, because a TLS connection cannot be used any more after a timeout.
+	raw := conn.NetConn()
+	raw.SetReadDeadline(time.Now().Add(siemSyslogWait))
+	_, err = io.Copy(io.Discard, io.LimitReader(raw, 1<<20))
 	var ne net.Error
-	return errors.As(err, &ne) && ne.Timeout()
+	if !errors.As(err, &ne) || !ne.Timeout() {
+		return false, false
+	}
+	if conn.CloseWrite() != nil {
+		return true, true
+	}
+	raw.SetReadDeadline(time.Now().Add(siemSyslogWait))
+	_, err = io.Copy(io.Discard, io.LimitReader(raw, 1<<20))
+	return true, err != nil && !(errors.As(err, &ne) && ne.Timeout())
 }
 
-// siemSyslogWait is how long a server that says nothing is waited for (a variable for the tests).
-var siemSyslogWait = 3 * time.Second
+// siemSyslogWait is how long a server that says nothing is waited for, siemSyslogEarly how long
+// WRM looks whether it ends the connection before WRM does (variables for the tests).
+var (
+	siemSyslogWait  = 3 * time.Second
+	siemSyslogEarly = 500 * time.Millisecond
+)
+
+// How a connection ended.
+const (
+	siemSyslogAnswered = iota // taken as far as anybody can know, or refused with an error
+	siemSyslogClosed          // the server closed it before WRM did
+	siemSyslogReset           // the server reset it
+)
 
 // siemSyslogTaken finds out whether the server refused what was just written. With TLS 1.3 the
 // handshake is over for WRM before the server has judged the client certificate, so the first
 // writes to a server that refuses it succeed; only reading shows its alert. Syslog has no answer
 // for a message that was taken: a server that closes the connection in order after WRM did, or
-// that says nothing, has it as far as anybody can know. reset: everything was sent and the server
-// then reset the connection. Either it refused the certificate and its alert was lost with the
-// data it left unread, or it always closes like that (siemSyslogWelcome tells).
-func siemSyslogTaken(conn *tls.Conn, err error) (reset bool, _ error) {
-	refused := func(err error) error {
-		return fmt.Errorf("the syslog server refused the connection or ended it too early; check the client certificate that it asks for: %w", err)
+// that says nothing, has it as far as anybody can know. One that ends it first may have left some
+// of the messages: syslog-ng does that at a message above its log-msg-size, and any server that
+// stops. A reset can also mean that it refused the certificate and its alert was lost with the
+// data it left unread, or that it always closes like that (siemSyslogAsk tells).
+func siemSyslogTaken(conn *tls.Conn, err error) (end int, _ error) {
+	timeout := func(err error) bool {
+		var ne net.Error
+		return errors.As(err, &ne) && ne.Timeout()
 	}
-	if err == nil {
-		err = conn.CloseWrite()
+	broken := func(err error) (int, error) {
+		var oe *net.OpError
+		end := siemSyslogReset
+		if errors.As(err, &oe) && oe.Op == "remote error" || timeout(err) { // "remote error": an alert
+			end = siemSyslogAnswered
+		}
+		return end, fmt.Errorf("the syslog server refused the connection or ended it too early; check the client certificate that it asks for: %w", err)
 	}
 	if err != nil {
-		return false, refused(err)
+		return broken(err)
+	}
+	read := func(r io.Reader) error {
+		_, err := io.Copy(io.Discard, io.LimitReader(r, 1<<20))
+		return err
+	}
+	// First the end of TLS, then the end of the connection below it: a reset says that the server
+	// left something unread.
+	conn.SetReadDeadline(time.Now().Add(siemSyslogEarly))
+	if err := read(conn); err == nil {
+		if err := read(conn.NetConn()); err != nil && !timeout(err) {
+			return broken(err)
+		}
+		return siemSyslogClosed, errors.New("the syslog server closed the connection before it had everything")
+	} else if !timeout(err) {
+		return broken(err)
+	}
+	if err := conn.CloseWrite(); err != nil {
+		return broken(err)
 	}
 	conn.SetReadDeadline(time.Now().Add(siemSyslogWait))
-	quiet := func(err error) bool {
-		var ne net.Error
-		return err == nil || err == io.EOF || errors.As(err, &ne) && ne.Timeout()
+	for _, r := range []io.Reader{conn, conn.NetConn()} {
+		if err := read(r); err != nil && !timeout(err) {
+			return broken(err)
+		}
 	}
-	if _, err := io.Copy(io.Discard, io.LimitReader(conn, 1<<20)); !quiet(err) {
-		var oe *net.OpError
-		alert := errors.As(err, &oe) && oe.Op == "remote error"
-		return !alert, refused(err)
-	}
-	// Its end of the connection below TLS: a reset says that it left something unread.
-	if _, err := io.Copy(io.Discard, io.LimitReader(conn.NetConn(), 1<<20)); !quiet(err) {
-		return true, refused(err)
-	}
-	return false, nil
+	return siemSyslogAnswered, nil
 }
 
 // ─── JSON lines file ─────────────────────────────────
@@ -750,7 +844,25 @@ func siemSendFile(d *siemDest, evs []map[string]interface{}) error {
 		b.Write(j)
 		b.WriteByte('\n')
 	}
-	_, err = f.Write(b.Bytes())
+	return siemAppend(f, b.Bytes())
+}
+
+// siemAppend adds all of the lines or none: on a full disk half a line would stay behind, and the
+// next one would be written right after it.
+func siemAppend(f interface {
+	io.Writer
+	Stat() (os.FileInfo, error)
+	Truncate(int64) error
+}, lines []byte) error {
+	fi, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	if _, err = f.Write(lines); err != nil {
+		if terr := f.Truncate(fi.Size()); terr != nil {
+			err = errors.Join(err, terr)
+		}
+	}
 	return err
 }
 

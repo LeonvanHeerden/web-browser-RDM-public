@@ -39,6 +39,7 @@ func initMediumNativeSchema() {
 		conn_id INTEGER NOT NULL,
 		PRIMARY KEY (user_id, server))`,
 		"user_id", "server", "conn_id")
+	db.Exec(`ALTER TABLE medium_server_links ADD COLUMN leads_to TEXT NOT NULL DEFAULT ''`) // connServer when it was chosen
 }
 
 // ─── paths as the original tool writes them in JSON ───
@@ -403,6 +404,33 @@ type mdLinkView struct {
 	ConnID   int    `json:"conn_id"`
 	ConnName string `json:"conn_name"`
 	Auto     bool   `json:"auto"`
+	Was      string `json:"was,omitempty"` // the connection led there when it was chosen, and to Now
+	Now      string `json:"now,omitempty"` // since it was changed
+}
+
+// moved refuses a chosen connection that leads to another server since it was chosen.
+func (l mdLinkView) moved(server string) error {
+	if l.Now == "" {
+		return nil
+	}
+	return fmt.Errorf("the connection %s led to %s when it was chosen for %s, and now it leads to %s; choose it again under Servers", l.ConnName, l.Was, server, l.Now)
+}
+
+// mdChosenLink is a chosen connection as it is now. A choice made by an earlier version takes
+// the address of its first use.
+func mdChosenLink(uid int, server string, c mdConnChoice, was string) mdLinkView {
+	l := mdLinkView{ConnID: c.ID, ConnName: c.Name}
+	conn, err := loadConnection(c.ID)
+	if err != nil {
+		return l
+	}
+	now := connServer(conn)
+	if was == "" {
+		db.Exec(`UPDATE medium_server_links SET leads_to=? WHERE user_id=? AND server=? AND conn_id=? AND leads_to=''`, now, uid, server, c.ID)
+	} else if was != now {
+		l.Was, l.Now = was, now
+	}
+	return l
 }
 
 func mdUserConnections(uid int) []mdConnChoice {
@@ -425,13 +453,17 @@ func mdUserConnections(uid int) []mdConnChoice {
 // mdLinks maps every server of servers.yaml to a WRM connection: the one the user chose,
 // or else the first connection with the same host, port and user.
 func mdLinks(uid int, cfg *mdConfig, conns []mdConnChoice) map[string]mdLinkView {
-	chosen := map[string]int{}
-	if rows, err := db.Query(`SELECT server, conn_id FROM medium_server_links WHERE user_id=?`, uid); err == nil {
+	type choice struct {
+		id  int
+		was string
+	}
+	chosen := map[string]choice{}
+	if rows, err := db.Query(`SELECT server, conn_id, leads_to FROM medium_server_links WHERE user_id=?`, uid); err == nil {
 		for rows.Next() {
 			var s string
-			var id int
-			if rows.Scan(&s, &id) == nil {
-				chosen[s] = id
+			var x choice
+			if rows.Scan(&s, &x.id, &x.was) == nil {
+				chosen[s] = x
 			}
 		}
 		rows.Close()
@@ -442,9 +474,9 @@ func mdLinks(uid int, cfg *mdConfig, conns []mdConnChoice) map[string]mdLinkView
 	}
 	out := map[string]mdLinkView{}
 	for _, s := range cfg.Servers {
-		if id, ok := chosen[s.Name]; ok {
-			if c, ok := byID[id]; ok {
-				out[s.Name] = mdLinkView{ConnID: c.ID, ConnName: c.Name}
+		if x, ok := chosen[s.Name]; ok {
+			if c, ok := byID[x.id]; ok {
+				out[s.Name] = mdChosenLink(uid, s.Name, c, x.was)
 				continue
 			}
 		}
@@ -1080,17 +1112,23 @@ func apiMediumNative(w http.ResponseWriter, r *http.Request, uid int, action str
 			return
 		}
 		if in.ConnID == 0 {
-			db.Exec(`DELETE FROM medium_server_links WHERE user_id=? AND server=?`, uid, in.Server)
+			if _, err := db.Exec(`DELETE FROM medium_server_links WHERE user_id=? AND server=?`, uid, in.Server); err != nil {
+				unchanged(w, "remove the connection of a server", err)
+				return
+			}
 			jsonOK(w, map[string]bool{"ok": true})
 			return
 		}
-		conn, err := loadConnectionRaw(in.ConnID)
+		conn, err := loadConnection(in.ConnID)
 		if err != nil || conn.UserID != uid || !isSSHProtocol(conn) {
 			jsonError(w, "connection not found", 404)
 			return
 		}
-		db.Exec(`INSERT INTO medium_server_links (user_id, server, conn_id) VALUES (?,?,?)
-			ON CONFLICT(user_id, server) DO UPDATE SET conn_id=excluded.conn_id`, uid, in.Server, in.ConnID)
+		if _, err := db.Exec(`INSERT INTO medium_server_links (user_id, server, conn_id, leads_to) VALUES (?,?,?,?)
+			ON CONFLICT(user_id, server) DO UPDATE SET conn_id=excluded.conn_id, leads_to=excluded.leads_to`, uid, in.Server, in.ConnID, connServer(conn)); err != nil {
+			unchanged(w, "choose the connection of a server", err)
+			return
+		}
 		auditLog(r, uid, "git.medium_server_linked", in.Server, map[string]interface{}{"conn_id": in.ConnID})
 		jsonOK(w, map[string]bool{"ok": true})
 	case action == "/refs" && r.Method == "GET":

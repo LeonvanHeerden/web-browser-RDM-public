@@ -12,7 +12,11 @@ if (-not $Url -or -not $Token) {
   Write-Error "usage: .\connect-claude.ps1 -Url <wrm-mcp-url> -Token <token>"
   exit 2
 }
-if (-not ($Url -like 'https://*' -or $Url -like 'http://127.0.0.1*' -or $Url -like 'http://localhost*')) {
+if ($Url -like '*@*') {
+  Write-Error "refusing an address with a user name in it: $Url"
+  exit 2
+}
+if (-not ($Url -like 'https://*' -or $Url -match '^http://(127\.0\.0\.1|localhost)([:/]|$)')) {
   Write-Error "refusing a non-HTTPS address: $Url"
   exit 2
 }

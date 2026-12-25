@@ -6,6 +6,7 @@ import (
 	"compress/gzip"
 	"context"
 	"crypto/sha256"
+	"embed"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -26,13 +27,27 @@ import (
 // Bitwarden's official CLI is the only supported way to unlock a personal vault and read its
 // native SSH key items. Docker images bundle it; native builds provision it once, without
 // the user installing anything: WRM downloads the pinned official Node.js archive (verified
-// against its pinned SHA-256), extracts only node and npm, runs npm install for the pinned
-// @bitwarden/cli with scripts disabled, verifies the CLI starts, and keeps everything in the
+// against its pinned SHA-256), extracts only node and npm, installs the pinned @bitwarden/cli
+// with exactly the packages of bitwarden_cli/package-lock.json (npm checks the SHA-512 of each
+// one) and with scripts disabled, verifies the CLI starts, and keeps everything in the
 // private <DB>.bitwarden/runtime folder. WRM_BITWARDEN_CLI and a system bw on PATH still win.
 const (
 	bitwardenNodeVersion = "26.15.1"
 	bitwardenCLIVersion  = "2026.9.1"
 )
+
+// bitwardenLockFiles name every package the CLI needs, with version and checksum. The CLI pins
+// some that have known faults; "overrides" in package.json takes the repaired versions. Change
+// them with "npm install --package-lock-only --ignore-scripts" in that folder.
+//
+//go:embed bitwarden_cli/package.json bitwarden_cli/package-lock.json
+var bitwardenLockFiles embed.FS
+
+// bitwardenLockSum tells an installation with other packages from the one WRM would make now.
+var bitwardenLockSum = sync.OnceValue(func() string {
+	b, _ := bitwardenLockFiles.ReadFile("bitwarden_cli/package-lock.json")
+	return sha256Hex(string(b))
+})
 
 var bitwardenNodeDistBase = "https://nodejs.org/dist"
 
@@ -106,6 +121,7 @@ type bitwardenRuntimeState struct {
 	NodePath    string `json:"node_path"`
 	BWJSPath    string `json:"bw_js_path"`
 	ArchiveSHA  string `json:"archive_sha256"`
+	LockSHA     string `json:"lock_sha256"`
 	InstalledAt string `json:"installed_at"`
 	InstalledBy string `json:"installed_by"`
 }
@@ -146,8 +162,8 @@ func bitwardenRTLogf(format string, a ...interface{}) {
 	bitwardenRT.Unlock()
 }
 
-// bitwardenRuntimeLoad returns the installed runtime only when it is valid and uses the
-// versions this binary pins.
+// bitwardenRuntimeLoad returns the installed runtime when its files are there. One that an earlier
+// WRM prepared goes on working: connections with Bitwarden keys must not stop with an upgrade.
 func bitwardenRuntimeLoad() (bitwardenRuntimeState, bool) {
 	var st bitwardenRuntimeState
 	root := bitwardenRuntimeRoot()
@@ -155,7 +171,7 @@ func bitwardenRuntimeLoad() (bitwardenRuntimeState, bool) {
 	if err != nil || json.Unmarshal(b, &st) != nil {
 		return st, false
 	}
-	if st.NodeVersion != bitwardenNodeVersion || st.CLIVersion != bitwardenCLIVersion || !filepath.IsLocal(st.NodePath) || !filepath.IsLocal(st.BWJSPath) {
+	if !filepath.IsLocal(st.NodePath) || !filepath.IsLocal(st.BWJSPath) {
 		return st, false
 	}
 	nodeAbs, bwAbs := filepath.Join(root, st.NodePath), filepath.Join(root, st.BWJSPath)
@@ -166,6 +182,11 @@ func bitwardenRuntimeLoad() (bitwardenRuntimeState, bool) {
 		return st, false
 	}
 	return st, true
+}
+
+// outdated: this WRM would prepare other versions, or other packages of the same versions.
+func (st bitwardenRuntimeState) outdated() bool {
+	return st.NodeVersion != bitwardenNodeVersion || st.CLIVersion != bitwardenCLIVersion || st.LockSHA != bitwardenLockSum()
 }
 
 func bitwardenRuntimeCommand() (string, string, bool) {
@@ -201,7 +222,7 @@ func bitwardenRuntimeStatus() map[string]interface{} {
 		"node_version": bitwardenNodeVersion,
 	}
 	if st, ok := bitwardenRuntimeLoad(); ok {
-		out["installed"], out["installed_at"] = true, st.InstalledAt
+		out["installed"], out["installed_at"], out["outdated"], out["installed_cli_version"] = true, st.InstalledAt, st.outdated(), st.CLIVersion
 	}
 	bitwardenRT.Lock()
 	out["installing"], out["error"] = bitwardenRT.running, bitwardenRT.err
@@ -325,7 +346,7 @@ func bitwardenRuntimeInstall(ctx context.Context, by string) error {
 		NodeVersion: bitwardenNodeVersion, CLIVersion: bitwardenCLIVersion,
 		NodePath:   filepath.ToSlash(strings.TrimPrefix(finalNode, root+string(filepath.Separator))),
 		BWJSPath:   filepath.ToSlash(strings.TrimPrefix(finalJS, root+string(filepath.Separator))),
-		ArchiveSHA: asset.sha256, InstalledAt: nowRFC(), InstalledBy: by,
+		ArchiveSHA: asset.sha256, LockSHA: bitwardenLockSum(), InstalledAt: nowRFC(), InstalledBy: by,
 	}
 	b, _ := json.MarshalIndent(st, "", "  ")
 	tmp := filepath.Join(root, "installed.json.tmp")
@@ -532,7 +553,8 @@ func bitwardenRuntimeEnv(nodeDir string, extra ...string) []string {
 	keep := map[string]bool{"HOME": true, "USERPROFILE": true, "SYSTEMROOT": true, "WINDIR": true, "TMP": true, "TEMP": true, "TMPDIR": true,
 		"LANG": true, "LD_LIBRARY_PATH": true, "NODE_EXTRA_CA_CERTS": true, "SSL_CERT_FILE": true, "SSL_CERT_DIR": true,
 		"APPDATA": true, "LOCALAPPDATA": true, "COMSPEC": true, "PATHEXT": true, "PROGRAMFILES": true, "PROGRAMFILES(X86)": true,
-		"PROGRAMDATA": true, "PROCESSOR_ARCHITECTURE": true, "NUMBER_OF_PROCESSORS": true}
+		"PROGRAMDATA": true, "PROCESSOR_ARCHITECTURE": true, "NUMBER_OF_PROCESSORS": true,
+		"HTTPS_PROXY": true, "https_proxy": true, "HTTP_PROXY": true, "http_proxy": true, "NO_PROXY": true, "no_proxy": true}
 	path := os.Getenv("PATH")
 	if nodeBin := filepath.Join(nodeDir, "bin"); runtime.GOOS != "windows" {
 		path = nodeBin + string(os.PathListSeparator) + path
@@ -561,7 +583,16 @@ func bitwardenRuntimeNPM(ctx context.Context, nodeDir, nodeExe, npmCLI, prefix s
 	if reg := strings.TrimSpace(os.Getenv("WRM_BITWARDEN_NPM_REGISTRY")); reg != "" {
 		extra = append(extra, "NPM_CONFIG_REGISTRY="+reg)
 	}
-	args := []string{npmCLI, "install", "--prefix", prefix, "--omit=dev", "--no-audit", "--no-fund", "--ignore-scripts", "--loglevel=error", "@bitwarden/cli@" + bitwardenCLIVersion}
+	for _, name := range []string{"package.json", "package-lock.json"} {
+		b, err := bitwardenLockFiles.ReadFile("bitwarden_cli/" + name)
+		if err == nil {
+			err = os.WriteFile(filepath.Join(prefix, name), b, 0o600)
+		}
+		if err != nil {
+			return fmt.Errorf("cannot write %s for the Bitwarden CLI: %v", name, err)
+		}
+	}
+	args := []string{npmCLI, "ci", "--prefix", prefix, "--omit=dev", "--no-audit", "--no-fund", "--ignore-scripts", "--loglevel=error"}
 	cmd := childCommand(ctx, nodeExe, args...) // nodeExe and npmCLI are fixed files inside the verified managed runtime; args are constants
 	cmd.Env = bitwardenRuntimeEnv(nodeDir, extra...)
 	var out boundedCLIOutput
@@ -587,15 +618,20 @@ func bitwardenRuntimeCheckCLI(ctx context.Context, nodeExe, bwJS string) error {
 	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
 	cmd := childCommand(ctx, nodeExe, bwJS, "--version") // nodeExe and bwJS are fixed files inside the verified managed runtime; fixed --version arg
-	cmd.Env = bitwardenRuntimeEnv(filepath.Dir(nodeExe))
-	var out boundedCLIOutput
-	out.max = 1 << 20
-	cmd.Stdout, cmd.Stderr = &out, &out
+	// The CLI makes its data folder even for this, and says so in its first lines.
+	data, err := os.MkdirTemp(bitwardenRuntimeRoot(), "check-")
+	if err != nil {
+		return fmt.Errorf("cannot create a folder to try the Bitwarden CLI: %v", err)
+	}
+	defer os.RemoveAll(data)
+	cmd.Env = bitwardenRuntimeEnv(filepath.Dir(nodeExe), "BITWARDENCLI_APPDATA_DIR="+data)
+	var out, errOut boundedCLIOutput
+	out.max, errOut.max = 1<<20, 1<<20
+	cmd.Stdout, cmd.Stderr = &out, &errOut
 	if err := cmd.Run(); err != nil {
 		return fmt.Errorf("the installed Bitwarden CLI does not start: %v", err)
 	}
-	v := strings.TrimSpace(out.String())
-	if v != "" {
+	if v := strings.TrimSpace(out.String()); v != "" {
 		bitwardenRTLogf("Bitwarden CLI version: %s", truncateStr(v, 80))
 	}
 	return nil

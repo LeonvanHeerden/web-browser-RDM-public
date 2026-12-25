@@ -7,10 +7,11 @@ import (
 	"encoding/hex"
 	"encoding/xml"
 	"fmt"
-	"net"
+	"io"
 	"net/url"
 	"path"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -194,19 +195,6 @@ func importAuto(im *importer, format string, raw []byte, password, fileName stri
 	return res, err
 }
 
-// hostWithPort adds a port to host unless it is the protocol's default or already present.
-func hostWithPort(host, proto string, port int) string {
-	host = strings.TrimSpace(host)
-	if port <= 0 || port > 65535 || strings.Contains(strings.Trim(host, "[]"), ":") {
-		return host
-	}
-	def := map[string]int{"SSH": 22, "SFTP": 22, "FTP": 21, "FTPS": 21, "HTTP": 80, "HTTPS": 443, "RDP": 3389, "VNC": 5900, "TELNET": 23}[proto]
-	if port == def {
-		return host
-	}
-	return net.JoinHostPort(strings.Trim(host, "[]"), strconv.Itoa(port))
-}
-
 // add appends a connection unless it has no host.
 func (im *importer) add(c Connection, folder, jump string) *importItem {
 	c.UserID = im.userID
@@ -224,11 +212,14 @@ func (im *importer) add(c Connection, folder, jump string) *importItem {
 		im.note(c.Name, "no user name — set it before connecting")
 	}
 	it := &importItem{c: c, folder: folder, jumpName: jump}
-	im.items = append(im.items, it)
+	im.push(it)
 	return it
 }
 
 func (im *importer) finish() (*importResult, error) {
+	if im.stopped() {
+		return nil, im.err
+	}
 	if len(im.items) == 0 && len(im.res.Skipped) == 0 {
 		return nil, fmt.Errorf("no connections found in the file")
 	}
@@ -249,31 +240,82 @@ func splitUserDomain(u string) (user, domain string) {
 
 // ── mRemoteNG CSV ──
 
-func readCSVRecords(text string, sep rune) ([]map[string]string, error) {
-	r := csv.NewReader(strings.NewReader(text))
-	r.Comma, r.FieldsPerRecord, r.LazyQuotes = sep, -1, true
-	recs, err := r.ReadAll()
-	if err != nil {
-		return nil, fmt.Errorf("cannot read the CSV file: %v", err)
+// csvRow is a row of a CSV file; its fields are found by the column title.
+type csvRow struct {
+	cols   map[string]int
+	fields []string
+}
+
+func (r csvRow) get(col string) string {
+	if i, ok := r.cols[col]; ok && i < len(r.fields) {
+		return r.fields[i]
 	}
-	if len(recs) < 2 {
-		return nil, fmt.Errorf("the CSV file has no rows")
-	}
-	head := recs[0]
-	var out []map[string]string
-	for _, rec := range recs[1:] {
+	return ""
+}
+
+// readCSVRecords gives every row of a table to each. Rows come one at a time, and there may be as
+// many of them as an import takes connections and folders.
+func (im *importer) readCSVRecords(next func() ([]string, error), each func(csvRow)) error {
+	cols, rows := map[string]int{}, 0
+	for !im.stopped() {
+		rec, err := next()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return fmt.Errorf("cannot read the CSV file: %v", err)
+		}
 		if len(rec) == 1 && strings.TrimSpace(rec[0]) == "" {
 			continue
 		}
-		m := map[string]string{}
-		for i, h := range head {
-			if i < len(rec) {
-				m[strings.TrimSpace(h)] = rec[i]
-			}
+		if len(rec) > 2000 || rows > 3*importMaxItems {
+			im.err = fmt.Errorf("the table is too large: split it into files of at most %d connections", importMaxItems)
+			break
 		}
-		out = append(out, m)
+		if rows++; rows == 1 {
+			for i, h := range rec {
+				cols[strings.TrimSpace(h)] = i
+			}
+			continue
+		}
+		each(csvRow{cols, rec})
 	}
-	return out, nil
+	if im.err == nil && rows < 2 {
+		return fmt.Errorf("the CSV file has no rows")
+	}
+	return im.err
+}
+
+func csvRecords(text string, sep rune) func() ([]string, error) {
+	r := csv.NewReader(strings.NewReader(text))
+	r.Comma, r.FieldsPerRecord, r.LazyQuotes = sep, -1, true
+	return r.Read
+}
+
+// plainRecords reads the CSV that mRemoteNG writes: it quotes nothing and drops the separator
+// from every value, so a quote is part of a name or a password. ok is false when the rows do not
+// fit, for example after a spreadsheet saved the file.
+func plainRecords(text, sep string) (next func() ([]string, error), ok bool) {
+	columns := -1
+	for line := range strings.SplitSeq(text, "\n") {
+		if line = strings.TrimSuffix(line, "\r"); strings.TrimSpace(line) == "" {
+			continue
+		}
+		// Each row ends with the separator, the line with the titles not always.
+		if n := strings.Count(line, sep); columns < 0 {
+			columns = n
+		} else if n != columns && (n != columns+1 || !strings.HasSuffix(line, sep)) {
+			return nil, false
+		}
+	}
+	return func() ([]string, error) {
+		if text == "" {
+			return nil, io.EOF
+		}
+		var line string
+		line, text, _ = strings.Cut(text, "\n")
+		return strings.Split(strings.TrimSuffix(line, "\r"), sep), nil
+	}, true
 }
 
 // mrProtocol maps an mRemoteNG protocol name to WRM's; "" = not supported.
@@ -296,53 +338,66 @@ func mrProtocol(p string) string {
 }
 
 func importMRemoteNGCSV(im *importer, text string) (*importResult, error) {
-	rows, err := readCSVRecords(text, ';')
-	if err != nil {
+	next, ok := plainRecords(text, ";")
+	if !ok {
+		next = csvRecords(text, ';')
+	}
+	var rows []csvRow
+	if err := im.readCSVRecords(next, func(r csvRow) { rows = append(rows, r) }); err != nil {
 		return nil, err
 	}
 	type node struct{ name, parent string }
 	containers := map[string]node{}
 	for _, r := range rows {
-		if strings.EqualFold(r["NodeType"], "Container") {
-			containers[r["Id"]] = node{strings.TrimSpace(r["Name"]), r["Parent"]}
+		if strings.EqualFold(r.get("NodeType"), "Container") {
+			containers[r.get("Id")] = node{strings.TrimSpace(r.get("Name")), r.get("Parent")}
 		}
 	}
+	paths := map[string]string{} // one text for all connections of a folder
 	pathOf := func(id string) string {
-		var parts []string
-		for seen := 0; id != "" && seen < 64; seen++ {
-			n, ok := containers[id]
+		path, ok := paths[id]
+		if ok {
+			return path
+		}
+		var up []string
+		for at := id; at != "" && len(up) < 64; {
+			n, ok := containers[at]
 			if !ok {
 				break
 			}
-			parts = append([]string{n.name}, parts...)
-			id = n.parent
+			up = append(up, n.name)
+			at = n.parent
 		}
-		return strings.Join(parts, " / ")
+		for _, name := range slices.Backward(up) {
+			path = subfolder(path, name)
+		}
+		paths[id] = path
+		return path
 	}
 	for _, r := range rows {
-		if !strings.EqualFold(r["NodeType"], "Connection") {
+		if !strings.EqualFold(r.get("NodeType"), "Connection") {
 			continue
 		}
-		name := strings.TrimSpace(r["Name"])
-		proto := mrProtocol(r["Protocol"])
+		name := strings.TrimSpace(r.get("Name"))
+		proto := mrProtocol(r.get("Protocol"))
 		if proto == "" {
-			im.skip(name, fmt.Sprintf("protocol %s is not supported by WRM (SSH, SFTP, RDP, VNC, Telnet, HTTP/HTTPS)", r["Protocol"]))
+			im.skip(name, fmt.Sprintf("protocol %s is not supported by WRM (SSH, SFTP, RDP, VNC, Telnet, HTTP/HTTPS)", r.get("Protocol")))
 			continue
 		}
-		host := strings.TrimSpace(r["Hostname"])
-		c := Connection{Name: name, Protocol: proto, Username: strings.TrimSpace(r["Username"]), Password: r["Password"]}
+		host := strings.TrimSpace(r.get("Hostname"))
+		c := Connection{Name: name, Protocol: proto, Username: strings.TrimSpace(r.get("Username")), Password: r.get("Password")}
 		if proto == "HTTP" || proto == "HTTPS" {
 			host, c.Protocol, c.WebPath = splitWebURL(host, proto)
 		}
-		port, _ := strconv.Atoi(r["Port"])
+		port, _ := strconv.Atoi(r.get("Port"))
 		c.Host = hostWithPort(host, c.Protocol, port)
 		if proto == "RDP" {
 			c.Options = map[string]string{}
-			if d := strings.TrimSpace(r["Domain"]); d != "" {
+			if d := strings.TrimSpace(r.get("Domain")); d != "" {
 				c.Options["domain"] = d
 			}
 		}
-		im.add(c, pathOf(r["Parent"]), strings.TrimSpace(r["SSHTunnelConnectionName"]))
+		im.add(c, pathOf(r.get("Parent")), strings.TrimSpace(r.get("SSHTunnelConnectionName")))
 	}
 	return im.finish()
 }
@@ -374,13 +429,9 @@ func splitWebURL(raw, proto string) (host, protocol, webPath string) {
 // ── Remote Desktop Manager CSV ──
 
 func importRDMCSV(im *importer, text string) (*importResult, error) {
-	rows, err := readCSVRecords(text, ',')
-	if err != nil {
-		return nil, err
-	}
-	for _, r := range rows {
-		name := strings.TrimSpace(r["Name"])
-		typ := strings.ToLower(r["ConnectionType"])
+	err := im.readCSVRecords(csvRecords(text, ','), func(r csvRow) {
+		name := strings.TrimSpace(r.get("Name"))
+		typ := strings.ToLower(r.get("ConnectionType"))
 		var proto string
 		switch {
 		case strings.Contains(typ, "rdp") || strings.Contains(typ, "remote desktop"):
@@ -398,21 +449,21 @@ func importRDMCSV(im *importer, text string) (*importResult, error) {
 		case strings.Contains(typ, "web"):
 			proto = "HTTPS"
 		case typ == "group" || typ == "folder":
-			continue
+			return
 		default:
-			im.skip(name, "connection type "+r["ConnectionType"]+" is not supported by WRM")
-			continue
+			im.skip(name, "connection type "+r.get("ConnectionType")+" is not supported by WRM")
+			return
 		}
-		user, domain := splitUserDomain(r["CredentialUserName"])
-		if d := strings.TrimSpace(r["CredentialDomain"]); d != "" {
+		user, domain := splitUserDomain(r.get("CredentialUserName"))
+		if d := strings.TrimSpace(r.get("CredentialDomain")); d != "" {
 			domain = d
 		}
-		c := Connection{Name: name, Protocol: proto, Username: user, Password: r["CredentialPassword"]}
-		host := strings.TrimSpace(r["Host"])
+		c := Connection{Name: name, Protocol: proto, Username: user, Password: r.get("CredentialPassword")}
+		host := strings.TrimSpace(r.get("Host"))
 		if proto == "HTTPS" {
 			host, c.Protocol, c.WebPath = splitWebURL(host, proto)
 		}
-		port, _ := strconv.Atoi(r["Port"])
+		port, _ := strconv.Atoi(r.get("Port"))
 		c.Host = hostWithPort(host, c.Protocol, port)
 		if proto == "RDP" {
 			c.Options = map[string]string{}
@@ -420,8 +471,11 @@ func importRDMCSV(im *importer, text string) (*importResult, error) {
 				c.Options["domain"] = domain
 			}
 		}
-		folder := strings.Join(strings.FieldsFunc(r["Group"], func(r rune) bool { return r == '\\' || r == '/' }), " / ")
+		folder := strings.Join(strings.FieldsFunc(r.get("Group"), func(r rune) bool { return r == '\\' || r == '/' }), " / ")
 		im.add(c, folder, "")
+	})
+	if err != nil {
+		return nil, err
 	}
 	return im.finish()
 }
@@ -476,6 +530,9 @@ type rdgFile struct {
 }
 
 func importRDCMan(im *importer, text string) (*importResult, error) {
+	if err := im.checkXML([]byte(text), "server", "group"); err != nil {
+		return nil, err
+	}
 	var f rdgFile
 	if err := mrUnmarshal([]byte(text), &f); err != nil {
 		return nil, fmt.Errorf("not an RDCMan file (.rdg): %v", err)
@@ -484,15 +541,16 @@ func importRDCMan(im *importer, text string) (*importResult, error) {
 		return nil, fmt.Errorf("not an RDCMan file (root element %q)", f.XMLName.Local)
 	}
 	encrypted := false
-	var walk func(g rdgGroup, path []string, creds rdgCreds, port string)
-	walk = func(g rdgGroup, path []string, creds rdgCreds, port string) {
+	var walk func(g *rdgGroup, folder string, creds rdgCreds, port string)
+	walk = func(g *rdgGroup, folder string, creds rdgCreds, port string) {
 		if g.Creds.Inherit == "None" {
 			creds = g.Creds
 		}
 		if g.Conn.Inherit == "None" && g.Conn.Port != "" {
 			port = g.Conn.Port
 		}
-		for _, s := range g.Servers {
+		for i := range g.Servers {
+			s := &g.Servers[i]
 			host := firstNonEmpty(s.Props.Name, s.Name)
 			name := firstNonEmpty(s.Props.DisplayName, s.DisplayName, host)
 			cr := creds
@@ -519,13 +577,14 @@ func importRDCMan(im *importer, text string) (*importResult, error) {
 			if cr.Password != "" {
 				encrypted = true
 			}
-			im.add(c, strings.Join(path, " / "), "")
+			im.add(c, folder, "")
 		}
-		for _, sub := range g.Groups {
-			walk(sub, append(append([]string{}, path...), firstNonEmpty(sub.Props.Name, sub.Name)), creds, port)
+		for i := range g.Groups {
+			sub := &g.Groups[i]
+			walk(sub, subfolder(folder, firstNonEmpty(sub.Props.Name, sub.Name)), creds, port)
 		}
 	}
-	walk(f.File, nil, rdgCreds{}, "")
+	walk(&f.File, "", rdgCreds{}, "")
 	if encrypted {
 		im.note("RDCMan", "passwords are encrypted with Windows DPAPI for one Windows user and cannot be read elsewhere — set them in WRM or use a vault credential")
 	}
@@ -536,7 +595,10 @@ func importRDCMan(im *importer, text string) (*importResult, error) {
 
 func importRDPFile(im *importer, text, name string) (*importResult, error) {
 	vals := map[string]string{}
-	for _, line := range strings.Split(text, "\n") {
+	for line := range strings.SplitSeq(text, "\n") {
+		if len(vals) > 1000 { // a .rdp file has about 60
+			break
+		}
 		parts := strings.SplitN(strings.TrimSpace(line), ":", 3)
 		if len(parts) == 3 {
 			vals[strings.ToLower(parts[0])] = strings.TrimSpace(parts[2])
@@ -580,7 +642,7 @@ func importRDPFile(im *importer, text, name string) (*importResult, error) {
 var mobaTypes = map[string]string{"0": "SSH", "1": "TELNET", "4": "RDP", "5": "VNC", "6": "FTP", "7": "SFTP", "11": "HTTPS"}
 var mobaTypeNames = map[string]string{"2": "Rsh", "3": "XDMCP", "8": "Serial", "9": "File", "10": "Shell", "12": "Mosh", "13": "S3", "14": "WSL"}
 
-func iniSections(text string) []struct {
+func (im *importer) iniSections(text string) []struct {
 	name string
 	kv   [][2]string
 } {
@@ -588,7 +650,12 @@ func iniSections(text string) []struct {
 		name string
 		kv   [][2]string
 	}
-	for _, raw := range strings.Split(text, "\n") {
+	size := 0
+	for raw := range strings.SplitSeq(text, "\n") {
+		if size++; size > 2_000_000 || len(out) > 3*importMaxItems || im.stopped() {
+			im.err = firstError(im.err, fmt.Errorf("the file has too many sections or lines: split it into smaller files"))
+			break
+		}
 		line := strings.TrimRight(strings.TrimLeft(raw, " \t"), "\r")
 		if strings.HasPrefix(line, "[") && strings.HasSuffix(strings.TrimSpace(line), "]") {
 			l := strings.TrimSpace(line)
@@ -611,7 +678,7 @@ func iniSections(text string) []struct {
 
 func importMobaXterm(im *importer, text string) (*importResult, error) {
 	found := false
-	for _, sec := range iniSections(text) {
+	for _, sec := range im.iniSections(text) {
 		if !strings.HasPrefix(strings.ToLower(sec.name), "bookmarks") {
 			continue
 		}
@@ -725,9 +792,18 @@ func winscpDecrypt(host, user, enc string) (string, bool) {
 	return s, true
 }
 
+// winscpText decodes a name of WinSCP.ini; one with letters outside ASCII starts with a mark.
+func winscpText(s string) string {
+	if t, err := url.PathUnescape(s); err == nil {
+		s = t
+	}
+	return strings.TrimPrefix(s, "\uFEFF")
+}
+
 func importWinSCP(im *importer, text string) (*importResult, error) {
 	found, master := false, false
-	for _, sec := range iniSections(text) {
+	sections := im.iniSections(text)
+	for _, sec := range sections {
 		if strings.EqualFold(sec.name, "Configuration\\Security") {
 			for _, kv := range sec.kv {
 				if strings.EqualFold(kv[0], "UseMasterPassword") && kv[1] == "1" {
@@ -736,11 +812,11 @@ func importWinSCP(im *importer, text string) (*importResult, error) {
 			}
 		}
 	}
-	for _, sec := range iniSections(text) {
+	for _, sec := range sections {
 		if !strings.HasPrefix(strings.ToLower(sec.name), "sessions\\") {
 			continue
 		}
-		raw, _ := url.PathUnescape(sec.name[len("Sessions\\"):])
+		raw := winscpText(sec.name[len("Sessions\\"):])
 		if strings.EqualFold(raw, "Default Settings") {
 			continue
 		}
@@ -750,11 +826,12 @@ func importWinSCP(im *importer, text string) (*importResult, error) {
 			v[strings.ToLower(kv[0])] = kv[1]
 		}
 		parts := strings.Split(raw, "/")
+		for i := range parts {
+			parts[i] = strings.TrimPrefix(parts[i], "\uFEFF") // each folder has its own mark
+		}
 		name := parts[len(parts)-1]
 		folder := strings.Join(parts[:len(parts)-1], " / ")
-		host, user := strings.TrimSpace(v["hostname"]), strings.TrimSpace(v["username"])
-		host, _ = url.PathUnescape(host)
-		user, _ = url.PathUnescape(user)
+		host, user := winscpText(strings.TrimSpace(v["hostname"])), winscpText(strings.TrimSpace(v["username"]))
 		proto := "SFTP"
 		switch v["fsprotocol"] {
 		case "5":
@@ -794,7 +871,7 @@ func importWinSCP(im *importer, text string) (*importResult, error) {
 // ── Remmina ──
 
 func importRemmina(im *importer, text string) (*importResult, error) {
-	for _, sec := range iniSections(text) {
+	for _, sec := range im.iniSections(text) {
 		if !strings.EqualFold(sec.name, "remmina") {
 			continue
 		}

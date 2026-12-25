@@ -47,6 +47,7 @@ type fakeHost struct {
 	// dropBack does it once after the password was changed back to one used before
 	dropBack   bool
 	down       atomic.Bool
+	full       atomic.Bool // no more commands, as at MaxSessions
 	keyLogins  atomic.Int64
 	pwLogins   atomic.Int64
 	passwdRuns atomic.Int64
@@ -116,6 +117,10 @@ func startFakeHost(t *testing.T, user, password string) *fakeHost {
 				for nch := range chans {
 					if nch.ChannelType() != "session" {
 						nch.Reject(ssh.UnknownChannelType, "no")
+						continue
+					}
+					if h.full.Load() {
+						nch.Reject(ssh.ConnectionFailed, "open failed")
 						continue
 					}
 					ch, creqs, err := nch.Accept()

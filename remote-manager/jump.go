@@ -26,7 +26,9 @@ import (
 const maxJumpDepth = 5
 
 // jumpChain returns the jump hosts of c, outermost (first to dial) first.
-func jumpChain(c Connection) ([]Connection, error) {
+func jumpChain(c Connection) ([]Connection, error) { return jumpChainBy(c, loadConnection) }
+
+func jumpChainBy(c Connection, load func(id int) (Connection, error)) ([]Connection, error) {
 	var chain []Connection
 	seen := map[int]bool{}
 	if c.ID > 0 {
@@ -41,7 +43,7 @@ func jumpChain(c Connection) ([]Connection, error) {
 			return nil, fmt.Errorf("the jump host chain of %q is a loop", c.Name)
 		}
 		seen[*next] = true
-		j, err := loadConnection(*next)
+		j, err := load(*next)
 		if err != nil {
 			return nil, fmt.Errorf("the jump host of %q no longer exists", c.Name)
 		}

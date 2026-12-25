@@ -49,7 +49,7 @@ func TestV1458EnvNames(t *testing.T) {
 		for _, m := range name.FindAllSubmatch(b, -1) {
 			n := string(m[1])
 			known[n] = true
-			if !wrmEnvKnown(n, "1") && !slices.Contains(v1458NotVariables, n) && !strings.HasPrefix(n, "WRM_CA_") && !told[n] {
+			if !wrmEnvKnown(n, "1") && !slices.Contains(v1458NotVariables, n) && !strings.HasPrefix(n, "WRM_CA_") && !strings.HasPrefix(n, "WRM_REAL_") && !told[n] {
 				told[n] = true
 				t.Errorf("%s names %s: add it to wrmEnvNames in env_names.go when WRM or one of its scripts reads it", p, n)
 			}
