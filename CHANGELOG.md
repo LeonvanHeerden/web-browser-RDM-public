@@ -1,4 +1,16 @@
-## [14.63.2] - 2026-12-25
+## [14.63.3] - 2026-12-25
+
+v14.63.2 was tagged but never published: its last tests found the fault below. Everything in its section comes with this version.
+
+### Fixed
+
+- **"Database is locked" during a flood of audit entries, with SQLite.** Entries that were written one after the other took the write lock back at once, and a setting, a sign-in or a backup could wait for ten seconds and then fail. There is now a short break after every 0.3 seconds of such writing, so that other writes get their turn. No entry is left out, and the entries keep their order.
+
+### Tests
+
+- Tests that write audit entries in the background stop with their test, also when it fails.
+
+## [14.63.2] - 2026-12-25 (not published)
 
 The low findings of the review of v14.59.0, its open suspicions (all eight were real), and what trials against real servers and three more reviews found.
 

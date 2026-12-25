@@ -1,8 +1,8 @@
-## Web Remote Manager PRO v14.63.2 - the third part of the review, tried on real servers
+## Web Remote Manager PRO v14.63.3 - the third part of the review, tried on real servers
 
 ### Fixed
 
-- **Saving at the same moment** no longer ends with "database is locked".
+- **Saving at the same moment**, or while many audit entries are written, no longer ends with "database is locked".
 - **LDAP and Active Directory:** a directory that is down or slow is not a wrong password any more, "Domain Users" counts for the rules, and people with the right password read why they cannot sign in, for example because it has expired.
 - **Remote desktops:** `@`, `€` and other AltGr characters arrive on Windows, `č` and `ž` in VNC. TigerVNC no longer locks WRM out because of the status check.
 - **Git deployment** of several hundred files works, and a broken connection still rolls back.
@@ -26,7 +26,7 @@
 
 ### Upgrade
 
-Use WRM's update action or replace the executable/container with the matching [v14.63.2](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.63.2) download. The previous version still starts on the database. **With LDAP, read [UPGRADING](docs/UPGRADING.md) first:** groups outside the group base no longer count.
+Use WRM's update action or replace the executable/container with the matching [v14.63.3](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.63.3) download. There is no published v14.63.2; its changes are in this version. The previous version still starts on the database. **With LDAP, read [UPGRADING](docs/UPGRADING.md) first:** groups outside the group base no longer count.
 
 [Full changelog](CHANGELOG.md)
 

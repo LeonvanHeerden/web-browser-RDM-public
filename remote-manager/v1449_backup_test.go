@@ -232,26 +232,37 @@ func useKey(t *testing.T) {
 	t.Setenv("ENCRYPTION_KEY_FILE", p)
 }
 
+// auditWriters write audit entries without a pause. They stop with the test at the latest: writers
+// that outlive a failed test make the next ones fail as well.
+func auditWriters(t *testing.T, n int, action string) (stop func()) {
+	t.Helper()
+	end := make(chan struct{})
+	var wg sync.WaitGroup
+	for i := range n {
+		wg.Go(func() {
+			for k := 0; ; k++ {
+				select {
+				case <-end:
+					return
+				default:
+					auditLogAs(nil, 0, "writer", action, fmt.Sprintf("%d-%d", i, k), nil)
+				}
+			}
+		})
+	}
+	stop = sync.OnceFunc(func() {
+		close(end)
+		wg.Wait()
+	})
+	t.Cleanup(stop)
+	return stop
+}
+
 // A backup taken while others write is consistent, encrypted, immutable and restorable.
 func TestV1449BackupSnapshotDuringWrites(t *testing.T) {
 	e := newBackupEnv(t, "bk-writes")
 	e.on(t)
-	stop := make(chan struct{})
-	var wg sync.WaitGroup
-	for i := 0; i < 3; i++ {
-		wg.Add(1)
-		go func(i int) {
-			defer wg.Done()
-			for n := 0; ; n++ {
-				select {
-				case <-stop:
-					return
-				case <-time.After(3 * time.Millisecond): // without a pause nobody else gets SQLite's write lock
-					auditLogAs(nil, 0, "writer", "test.backup_write", fmt.Sprintf("%d-%d", i, n), nil)
-				}
-			}
-		}(i)
-	}
+	stopWriters := auditWriters(t, 3, "test.backup_write")
 	written := func() (n int) {
 		db.QueryRow(`SELECT COUNT(*) FROM audit_log WHERE action='test.backup_write'`).Scan(&n)
 		return n
@@ -259,8 +270,7 @@ func TestV1449BackupSnapshotDuringWrites(t *testing.T) {
 	waitUntil(t, "the writers to start", func() bool { return written() > 20 })
 	before := time.Now().UTC().Add(-time.Second)
 	run, file := e.fetch(t, "daily")
-	close(stop)
-	wg.Wait()
+	stopWriters()
 	noWorkDirs(t)
 
 	put := e.stub.puts[run.ObjectKey]
