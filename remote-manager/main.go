@@ -888,6 +888,7 @@ func serve(stop <-chan struct{}) int {
 
 	shutdownDone := make(chan struct{})
 	var endBy time.Time
+	var inTime bool // whether the first steps of the stop ended before endBy
 	go func() {
 		defer close(shutdownDone)
 		sig := make(chan os.Signal, 1)
@@ -901,7 +902,7 @@ func serve(stop <-chan struct{}) int {
 			log.Printf("Restarting…")
 		}
 		endBy = time.Now().Add(shutdownLimit)
-		endedBy(endBy, func() {
+		inTime = endedBy(endBy, func() {
 			// A stop often follows a freeze: keep what every goroutine was doing.
 			writeDiagDump("stop")
 			if node != nil { // the other nodes take over before the work here ends
@@ -953,13 +954,16 @@ func serve(stop <-chan struct{}) int {
 		log.Fatal(err)
 	}
 	<-shutdownDone
-	if !endedBy(endBy, func() {
+	closed := endedBy(endBy, func() {
 		finishPendingWrites(5 * time.Second)
 		leaveNodes()
 		endNodesHeartbeat()
 		db.Close()
-	}) {
+	})
+	if !inTime || !closed { // these last steps can end at once also when the first ones hang
 		log.Printf("WRM did not stop in %s and ends now; the next start closes what is still open in the database", shutdownLimit)
+	}
+	if !closed {
 		finishPendingWrites(0)
 	}
 	release() // before a new process of this WRM starts
