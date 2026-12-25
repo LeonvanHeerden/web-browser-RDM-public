@@ -13,7 +13,11 @@
 
 Manage **SSH terminals, SFTP / FTP / FTPS files and RDP / VNC desktops**, Git service comparison and deployment, jump hosts, proxies, tunnels, BMC and serial consoles, keys and credentials, inventory imports, server-to-server transfers, notifications and collaboration with voice. AI tools can inspect logs and services, diagnose problems, run permitted commands and propose file changes with read-only, approval or limited automatic modes. WRM also provides sharing roles, 2FA, audit logs and session recordings. Run WRM as one self-hosted binary, a Docker container or a Linux AppImage.
 
-**Current version: v14.63.3** · [Download](https://github.com/vedranius/web-browser-RDM-public/releases/latest) · [Release notes](RELEASE_NOTES.md) · [Changelog](CHANGELOG.md) · [Wiki](https://github.com/vedranius/web-browser-RDM-public/wiki) · [Security](SECURITY.md) · [Architecture](ARCHITECTURE.md) · [For organisations](docs/WRM-FOR-ORGANISATIONS.md)
+**Current version: v14.63.4** · [Download](https://github.com/vedranius/web-browser-RDM-public/releases/latest) · [Release notes](RELEASE_NOTES.md) · [Changelog](CHANGELOG.md) · [Wiki](https://github.com/vedranius/web-browser-RDM-public/wiki) · [Security](SECURITY.md) · [Architecture](ARCHITECTURE.md) · [For organisations](docs/WRM-FOR-ORGANISATIONS.md)
+
+## What's new in v14.63.4
+
+- **Share dialog:** folders and connections are one tree, sorted by name. Open the folder you need and choose all of it, a subfolder or single connections (#209).
 
 ## What's new in v14.63.3
 
@@ -30,10 +34,6 @@ Manage **SSH terminals, SFTP / FTP / FTPS files and RDP / VNC desktops**, Git se
 ## What's new in v14.62.0
 
 **Reports for audits.** *Admin → Reports* gives administrators and security auditors three reports: an inventory of accounts and who can open which server, the activity of one user, and everything recorded about chosen servers for an incident. Print them, save them as PDF or download each table as CSV. They never contain passwords or keys.
-
-## What's new in v14.61.0
-
-**Shared connections in the full dialog.** People whom you let edit a share now get the same connection dialog and tunnel editor as you: folder, colour and icon, tags, jump host, login, notes and tunnel templates. Your saved passwords and keys stay hidden; members enter a login of their own and choose jump hosts only from the same share. When a change leads a connection elsewhere, WRM removes the saved login and says so.
 
 ## 📜 License: free for personal use and as a work tool in companies
 
@@ -215,21 +215,21 @@ A short, fair comparison with tools sysadmins often use for the same job. It is 
 
    **Linux / macOS / FreeBSD / OpenBSD**
    ```bash
-   chmod +x wrm-pro-v14.63.3-linux-amd64
-   ./wrm-pro-v14.63.3-linux-amd64
+   chmod +x wrm-pro-v14.63.4-linux-amd64
+   ./wrm-pro-v14.63.4-linux-amd64
    ```
    On macOS, if Gatekeeper blocks the file: `xattr -d com.apple.quarantine wrm-pro-*-darwin-*`.
 
    **Windows** (PowerShell), or just double-click the `.exe`:
    ```powershell
-   .\wrm-pro-v14.63.3-windows-amd64.exe
+   .\wrm-pro-v14.63.4-windows-amd64.exe
    ```
 
    **Linux AppImage (x86_64 / ARM64)**
    ```bash
-   chmod +x wrm-pro-v14.63.3-linux-amd64.AppImage
-   ./wrm-pro-v14.63.3-linux-amd64.AppImage
-   # On ARM64 use wrm-pro-v14.63.3-linux-arm64.AppImage instead.
+   chmod +x wrm-pro-v14.63.4-linux-amd64.AppImage
+   ./wrm-pro-v14.63.4-linux-amd64.AppImage
+   # On ARM64 use wrm-pro-v14.63.4-linux-arm64.AppImage instead.
    ```
    Open **http://localhost:8080**. The AppImage runs in a terminal and binds to localhost by default; use `PORT` or `LISTEN_ADDR` to change that. Stop it with Ctrl+C. If FUSE is unavailable, run with `--appimage-extract-and-run`.
 
@@ -238,8 +238,8 @@ A short, fair comparison with tools sysadmins often use for the same job. It is 
    **Android (Termux)**
    ```bash
    pkg install wget
-   wget https://github.com/vedranius/web-browser-RDM-public/releases/download/v14.63.3/wrm-pro-v14.63.3-android-arm64
-   chmod +x wrm-pro-v14.63.3-android-arm64 && ./wrm-pro-v14.63.3-android-arm64
+   wget https://github.com/vedranius/web-browser-RDM-public/releases/download/v14.63.4/wrm-pro-v14.63.4-android-arm64
+   chmod +x wrm-pro-v14.63.4-android-arm64 && ./wrm-pro-v14.63.4-android-arm64
    ```
 
    **Docker**
@@ -3522,6 +3522,7 @@ remote-manager/
   ../tools/test-desktop-keys.js  AltGr characters and letters in VNC, in Node
   ../tools/test-mcpb-bridge.js  the bridge of the Claude Desktop extension against a fake WRM, in Node
   ../tools/browser.js     starts the browser for the tests that need a running WRM (WRM_URL); CI runs all of them
+  ../tools/test-share-picker.js  the Share dialog as a tree of folders and connections in a browser (needs WRM_URL)
   ../tools/test-dialogs.js  typed text, double clicks, Escape, hidden links and signing out in a browser (needs WRM_URL)
   ../tools/test-directory-sign-in.js  the window of an organisation sign-in in a browser (needs WRM_URL)
   ../tools/test-real-desktop.js  a remote desktop in a browser over real servers (needs tools/real-systems/desktop.sh)

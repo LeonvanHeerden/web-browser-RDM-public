@@ -1,8 +1,21 @@
-## [Unreleased]
+## [14.63.4] - 2026-12-25
+
+The last part of the changes for shares (#209).
+
+### Changed
+
+- **Share dialog:** folders and connections are one tree with the folder icons, sorted as in the other lists, instead of all folders and then all connections. Folders start closed, except those that hold something chosen. A chosen folder shows that everything in it, also its subfolders, is part of the share; a folder with something chosen in it has a half-ticked box.
 
 ### Fixed
 
+- Escape in the Share dialog asks before it throws away ticked folders and connections.
+- The Share dialog follows folders and connections that change while it is open.
 - Notices that a recording passed its size limit once more reach the audit log in their order.
+
+### Database
+
+- No schema change and no new settings.
+- Tests: `tools/test-share-picker.js`.
 
 ## [14.63.3] - 2026-12-25
 
