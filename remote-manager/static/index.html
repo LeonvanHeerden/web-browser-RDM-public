@@ -1336,9 +1336,17 @@ kbd { font-family: var(--font-mono); font-size: 10px; background: var(--bg4); bo
 .member-list { display: flex; flex-direction: column; gap: 4px; margin-top: 8px; max-height: 190px; overflow-y: auto; }
 .member-row { display: flex; align-items: center; gap: 8px; padding: 5px 8px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg); }
 .member-row .nm { flex: 1; font-size: 12px; font-weight: 600; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.conn-check-list { max-height: 150px; overflow-y: auto; border: 1px solid var(--border2); border-radius: 8px; padding: 4px; background: var(--bg); }
+.conn-check-list { max-height: min(280px, 40vh); overflow-y: auto; border: 1px solid var(--border2); border-radius: 8px; padding: 4px; background: var(--bg); }
 .conn-check-list label { display: flex; align-items: center; gap: 7px; padding: 4px 6px; border-radius: 6px; font-size: 12px; cursor: pointer; text-transform: none; letter-spacing: 0; color: var(--text); font-weight: 400; margin: 0; }
 .conn-check-list label:hover { background: var(--bg4); }
+.share-row { display: flex; align-items: center; padding-left: calc(6px + var(--depth, 0) * 16px); }
+@media (max-width: 600px) { .share-row { padding-left: calc(2px + var(--depth, 0) * 8px); } }
+.share-row label { flex: 1; min-width: 0; }
+.share-row label.covered { opacity: .55; cursor: default; }
+.share-row .share-name { min-width: 0; overflow-wrap: anywhere; }
+.share-row .muted-text { flex: 0 1000 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.share-fold { flex: 0 0 22px; width: 22px; height: 24px; padding: 0; border: 0; background: none; display: inline-flex; align-items: center; justify-content: center; }
+button.share-fold:hover { background: var(--bg4); }
 .role-matrix { width: 100%; border-collapse: collapse; font-size: 11px; margin-top: 6px; }
 .role-matrix th, .role-matrix td { border-bottom: 1px solid var(--border); padding: 4px 6px; text-align: center; color: var(--text2); }
 .role-matrix th:first-child, .role-matrix td:first-child { text-align: left; }
@@ -8182,6 +8190,8 @@ Object.assign(LANGS.hr, {
   cm_on: 'Prati ovaj poslužitelj', cm_interval: 'Provjeri svakih', cm_more: 'Granice, provjere i log upozorenja…',
   cm_save_failed: 'Veza je spremljena, ali njezine postavke monitoringa nisu', cm_skipped: 'Monitoring radi samo za vaše vlastite SSH i SFTP veze',
 });
+Object.assign(LANGS.en, { share_fold:'Open or close {name}' });
+Object.assign(LANGS.hr, { share_fold:'Otvori ili zatvori {name}' });
 function t(k) { return (LANGS[currentLang] && LANGS[currentLang][k]) || (LANGS.en && LANGS.en[k]) || k; }
 // textOr returns the text of a key that not everything has, or something else.
 function textOr(k, other) { const v = t(k); return v === k ? other : v; }
@@ -9240,6 +9250,7 @@ async function loadData() {
     } catch(_) {}
     renderTree();
     updateFolderSelects();
+    if (shareDraft && document.getElementById('modal-share').classList.contains('open')) renderShareConnList();
     loadTunnels();
     loadSnippets();
     loadBookmarks();
@@ -10904,6 +10915,7 @@ function openShareModal(opts) {
     hadPassword: edit ? !!edit.password_protected : false,
     expiresAt: edit ? (edit.expires_at || '') : '',
   };
+  delete document.getElementById('modal-share').dataset.drafted;
   document.getElementById('share-edit-id').value = shareDraft.editId || '';
   document.getElementById('share-modal-title').textContent = edit ? '✏ ' + t('edit_share') : '🤝 ' + t('new_share_title');
   document.getElementById('share-submit-btn').textContent = edit ? t('save') : t('create_share');
@@ -10940,20 +10952,41 @@ function openShareModal(opts) {
   setTimeout(() => document.getElementById('share-name').focus(), 60);
 }
 
+// The folders and connections to share as one tree, sorted by name. A closed folder with
+// something chosen in it has a half-ticked box, so that nothing is shared unseen.
 function renderShareConnList() {
   const box = document.getElementById('share-conn-list');
-  let html = '';
-  folders.forEach(f => {
-    const n = conns.filter(c => folderDescendants(f.id).has(c.folder_id)).length;
-    html += `<label><input type="checkbox" ${shareDraft.folderIds.has(f.id) ? 'checked' : ''} onchange="toggleShareItem('folder', ${f.id}, this.checked)"> 📁 <b>${esc(f.name)}</b> <span class="muted-text">(${n} · ${esc(t('whole_folder'))})</span></label>`;
-  });
-  conns.forEach(c => {
-    const viaFolder = shareFolderCovers(c.folder_id);
-    html += `<label style="${viaFolder ? 'opacity:.55;' : ''}"><input type="checkbox" ${shareDraft.connIds.has(c.id) || viaFolder ? 'checked' : ''} ${viaFolder ? 'disabled' : ''} onchange="toggleShareItem('conn', ${c.id}, this.checked)"> <span class="conn-proto-badge ${esc((c.protocol || 'ssh').toLowerCase())}">${esc(c.protocol)}</span> ${esc(c.name)} <span class="muted-text">${esc(c.host)}</span></label>`;
-  });
-  box.innerHTML = html || `<div class="muted-text" style="padding:8px;">${esc(t('no_connections'))}</div>`;
+  const focus = box.contains(document.activeElement) && document.activeElement.dataset.key, top = box.scrollTop;
+  const ids = new Set(folders.map(f => f.id));
+  const parentOf = f => ids.has(f.parent_id) ? f.parent_id : null;
+  if (!shareDraft.openFolders) {
+    // Closed at first, except the folders that hold something chosen below the chosen folder.
+    shareDraft.openFolders = new Set();
+    const reveal = id => { while (ids.has(id) && !shareDraft.openFolders.has(id)) { shareDraft.openFolders.add(id); id = folders.find(f => f.id === id).parent_id; } };
+    folders.forEach(f => { if (shareDraft.folderIds.has(f.id)) reveal(f.parent_id); });
+    conns.forEach(c => { if (shareDraft.connIds.has(c.id)) reveal(c.folder_id); });
+  }
+  const indent = depth => `--depth:${Math.min(depth, 12)}`;
+  const partly = below => folders.some(f => below.has(f.id) && shareDraft.folderIds.has(f.id)) || conns.some(c => below.has(c.folder_id) && shareDraft.connIds.has(c.id));
+  const connRow = (c, depth, covered) => `<div class="share-row" style="${indent(depth)}"><span class="share-fold"></span><label class="${covered ? 'covered' : ''}"><input type="checkbox" data-key="c${c.id}" ${covered || shareDraft.connIds.has(c.id) ? 'checked' : ''} ${covered ? 'disabled' : ''} onchange="toggleShareItem('conn', ${c.id}, this.checked)"> <span class="conn-proto-badge ${esc((c.protocol || 'ssh').toLowerCase())}">${esc(c.protocol)}</span> <span class="share-name">${esc(c.name)}</span> <span class="muted-text">${esc(c.host)}</span></label></div>`;
+  const level = (parent, depth, covered) => folders.filter(f => parentOf(f) === parent).sort((x, y) => byText(x.name, y.name)).map(f => {
+    const open = shareDraft.openFolders.has(f.id), on = covered || shareDraft.folderIds.has(f.id), below = folderDescendants(f.id);
+    const n = conns.filter(c => below.has(c.folder_id)).length;
+    return `<div class="share-row" style="${indent(depth)}"><button type="button" class="share-fold" data-key="o${f.id}" aria-expanded="${open}" aria-label="${esc(t('share_fold').replace('{name}', f.name))}" onclick="toggleShareFolderOpen(${f.id})"><span class="folder-chevron ${open ? 'open' : ''}">▶</span></button><label class="${covered ? 'covered' : ''}"><input type="checkbox" data-key="f${f.id}" aria-label="${esc(folderPathLabel(f.id))} (${n} · ${esc(t('whole_folder'))})" ${on ? 'checked' : partly(below) ? 'data-partly' : ''} ${covered ? 'disabled' : ''} onchange="toggleShareItem('folder', ${f.id}, this.checked)" title="${esc(t('whole_folder'))}"> <span aria-hidden="true">${visualIconHTML(f.label, '📁')}</span> <b class="share-name">${esc(f.name)}</b> <span class="muted-text">(${n} · ${esc(t('whole_folder'))})</span></label></div>`
+      + (open ? level(f.id, depth + 1, on) + connsIn(f.id, depth + 1, on) : '');
+  }).join('');
+  const connsIn = (folder, depth, covered) => sortedConns(conns.filter(c => (ids.has(c.folder_id) ? c.folder_id : null) === folder)).map(c => connRow(c, depth, covered)).join('');
+  box.innerHTML = level(null, 0, false) + connsIn(null, 0, false) || `<div class="muted-text" style="padding:8px;">${esc(t('no_connections'))}</div>`;
+  box.querySelectorAll('[data-partly]').forEach(e => { e.indeterminate = true; });
+  box.scrollTop = top;
+  if (focus) { const el = box.querySelector(`[data-key="${focus}"]`); if (el) el.focus({preventScroll: true}); }
   const n = shareConnCount();
-  document.getElementById('share-what-note').textContent = n ? t('share_conn_count').replace('{n}', n) : t('share_no_conns');
+  document.getElementById('share-what-note').textContent = n || shareDraft.folderIds.size ? t('share_conn_count').replace('{n}', n) : t('share_no_conns');
+}
+
+function toggleShareFolderOpen(id) {
+  if (!shareDraft.openFolders.delete(id)) shareDraft.openFolders.add(id);
+  renderShareConnList();
 }
 
 function shareConnCount() {
@@ -10963,6 +10996,7 @@ function shareConnCount() {
 function toggleShareItem(kind, id, on) {
   const set = kind === 'folder' ? shareDraft.folderIds : shareDraft.connIds;
   if (on) set.add(id); else set.delete(id);
+  document.getElementById('modal-share').dataset.drafted = '1'; // the boxes are drawn again, so drafts.js cannot compare them
   renderShareConnList();
 }
 

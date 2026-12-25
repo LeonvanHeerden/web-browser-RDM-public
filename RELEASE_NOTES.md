@@ -1,6 +1,22 @@
-## Web Remote Manager PRO v14.63.3 - the third part of the review, tried on real servers
+## Web Remote Manager PRO v14.63.4 - the Share dialog as a tree
+
+### Changed
+
+- **Share dialog:** folders and connections are one tree, sorted by name. Open the folder you need and choose all of it, a subfolder or single connections (#209).
 
 ### Fixed
+
+- Notices that a recording passed its size limit once more reach the audit log in their order.
+
+### Upgrade
+
+Use WRM's update action or replace the executable/container with the matching [v14.63.4](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.63.4) download. No database change and no new settings. **With LDAP and a version before v14.63.3, read [UPGRADING](docs/UPGRADING.md) first:** groups outside the group base no longer count.
+
+[Full changelog](CHANGELOG.md)
+
+## Included from v14.63.3 - the third part of the review, tried on real servers
+
+#### Fixed
 
 - **Saving at the same moment**, or while many audit entries are written, no longer ends with "database is locked".
 - **LDAP and Active Directory:** a directory that is down or slow is not a wrong password any more, "Domain Users" counts for the rules, and people with the right password read why they cannot sign in, for example because it has expired.
@@ -10,7 +26,7 @@
 - **Imports** are stored completely or not at all, and name what they could not take.
 - **Self-signed HTTPS certificates** are renewed before they expire.
 
-### Security
+#### Security
 
 - **An assistant in read-only or ask mode could change a server** with `find -- … -exec …`, without a question. Affected are v14.54.0 to v14.63.1 when AI or MCP is on. Please update.
 - On Windows servers, assistants no longer read a file through a link further up in its path, which hid the name of the real file from the checks.
@@ -21,15 +37,9 @@
 - Bitwarden's command line tool is installed from a fixed list of packages.
 - With MCP on, somebody without an account can no longer fill the audit log through the sign-in addresses for AI apps.
 
-### Tests
+#### Tests
 
 - Every week WRM is tried against real servers: OpenLDAP, Active Directory (Samba), S3, Vault, syslog, RDP, VNC, WinRM on Windows and others.
-
-### Upgrade
-
-Use WRM's update action or replace the executable/container with the matching [v14.63.3](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.63.3) download. There is no published v14.63.2; its changes are in this version. The previous version still starts on the database. **With LDAP, read [UPGRADING](docs/UPGRADING.md) first:** groups outside the group base no longer count.
-
-[Full changelog](CHANGELOG.md)
 
 ## Included from v14.63.1 - the second part of the review
 

@@ -12,7 +12,7 @@ Recipients use shared connections **with your stored login without ever seeing i
 
 ## Share
 1. Right-click a connection → **🤝 Share** (a folder → *Share Folder*, or select several and use 🤝).
-2. Tick connections and folders (a folder also includes connections added later).
+2. Tick connections and folders in the tree; ▶ opens a folder. A folder also includes its subfolders and connections added later.
 3. Choose who may open the link: chosen WRM users or teams, anyone with the link (guests), with an optional password and expiry.
 4. Choose the **role**: *Observer* (watches), *Viewer* (reads files), *Operator* (terminals and files), *Moderator* (also manages the room).
 5. Create, then copy the link. **🤝 Shares** in the menu under your user name lists your shares: pause, edit, see who used them, delete.

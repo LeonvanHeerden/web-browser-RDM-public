@@ -12,7 +12,7 @@ Primatelji koriste dijeljene veze **s vašom spremljenom prijavom, a da je nikad
 
 ## Dijeljenje
 1. Desni klik na vezu → **🤝 Podijeli** (mapa → *Podijeli mapu*, ili označite više njih i koristite 🤝).
-2. Označite veze i mape (mapa uključuje i veze dodane kasnije).
+2. Označite veze i mape u stablu; ▶ otvara mapu. Mapa uključuje i podmape te veze dodane kasnije.
 3. Odaberite tko smije otvoriti poveznicu: odabrani WRM korisnici ili timovi, ili bilo tko s poveznicom (gosti), s neobaveznom lozinkom i istekom.
 4. Odaberite **ulogu**: *Promatrač* (gleda), *Čitatelj* (čita datoteke), *Operater* (terminali i datoteke), *Moderator* (upravlja i sobom).
 5. Napravite, pa kopirajte poveznicu. **🤝 Dijeljenja** u izborniku pod vašim imenom prikazuje vaša dijeljenja: možete ih pauzirati, urediti, obrisati i vidjeti tko ih je koristio.
