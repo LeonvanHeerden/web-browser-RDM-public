@@ -6,6 +6,10 @@ v14.63.2 was tagged but never published: its last tests found the fault below. E
 
 - **"Database is locked" during a flood of audit entries, with SQLite.** Entries that were written one after the other took the write lock back at once, and a setting, a sign-in or a backup could wait for ten seconds and then fail. There is now a short break after every 0.3 seconds of such writing, so that other writes get their turn. No entry is left out, and the entries keep their order.
 
+### Security
+
+- **MCP:** requests from a foreign web page (`Origin`) to the registration and token addresses are recorded at most five times a minute for each address, as at `/mcp`. Without an account anybody could fill the audit log there when MCP is on.
+
 ### Tests
 
 - Tests that write audit entries in the background stop with their test, also when it fails.

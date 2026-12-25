@@ -19,6 +19,7 @@
 - With *allow everything*, assistants also ask when `find`, `grep -r` or `sh -c` would read private keys, `.env` and other sensitive files.
 - The approval of an addon shows what it may do and counts only for that version.
 - Bitwarden's command line tool is installed from a fixed list of packages.
+- With MCP on, somebody without an account can no longer fill the audit log through the sign-in addresses for AI apps.
 
 ### Tests
 
