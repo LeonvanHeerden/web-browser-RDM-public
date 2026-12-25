@@ -1,3 +1,9 @@
+## [Unreleased]
+
+### Fixed
+
+- A stop that runs over its time limit is always written to the log. When the last steps ended at once while the first ones were stuck, the line was sometimes missing.
+
 ## [14.63.4] - 2026-12-25
 
 The last part of the changes for shares (#209).
