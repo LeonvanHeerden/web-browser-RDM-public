@@ -115,6 +115,8 @@ func newCutProxy(t *testing.T, target string) *cutProxy {
 	}
 	t.Cleanup(func() { ln.Close() })
 	p := &cutProxy{addr: ln.Addr().String()}
+	// an earlier test server may have had this port, with another host key (see startTestSSHServer)
+	db.Exec(`DELETE FROM known_hosts WHERE host=?`, normalizeHostKeyHost(p.addr))
 	go func() {
 		for {
 			a, err := ln.Accept()

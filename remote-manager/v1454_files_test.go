@@ -479,6 +479,7 @@ func v1454ExecClient(t *testing.T, run func(cmd string, out io.Writer)) *ssh.Cli
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { ln.Close() })
+	db.Exec(`DELETE FROM known_hosts WHERE host=?`, normalizeHostKeyHost(ln.Addr().String()))
 	go func() {
 		nc, err := ln.Accept()
 		if err != nil {

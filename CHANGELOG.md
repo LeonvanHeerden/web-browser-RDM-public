@@ -1,3 +1,9 @@
+## [Unreleased]
+
+### Fixed
+
+- Notices that a recording passed its size limit once more reach the audit log in their order.
+
 ## [14.63.3] - 2026-12-25
 
 v14.63.2 was tagged but never published: its last tests found the fault below. Everything in its section comes with this version.
