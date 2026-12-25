@@ -13,11 +13,11 @@
 
 Manage **SSH terminals, SFTP / FTP / FTPS files and RDP / VNC desktops**, Git service comparison and deployment, jump hosts, proxies, tunnels, BMC and serial consoles, keys and credentials, inventory imports, server-to-server transfers, notifications and collaboration with voice. AI tools can inspect logs and services, diagnose problems, run permitted commands and propose file changes with read-only, approval or limited automatic modes. WRM also provides sharing roles, 2FA, audit logs and session recordings. Run WRM as one self-hosted binary, a Docker container or a Linux AppImage.
 
-**Current version: v14.63.2** · [Download](https://github.com/vedranius/web-browser-RDM-public/releases/latest) · [Release notes](RELEASE_NOTES.md) · [Changelog](CHANGELOG.md) · [Wiki](https://github.com/vedranius/web-browser-RDM-public/wiki) · [Security](SECURITY.md) · [Architecture](ARCHITECTURE.md) · [For organisations](docs/WRM-FOR-ORGANISATIONS.md)
+**Current version: v14.63.3** · [Download](https://github.com/vedranius/web-browser-RDM-public/releases/latest) · [Release notes](RELEASE_NOTES.md) · [Changelog](CHANGELOG.md) · [Wiki](https://github.com/vedranius/web-browser-RDM-public/wiki) · [Security](SECURITY.md) · [Architecture](ARCHITECTURE.md) · [For organisations](docs/WRM-FOR-ORGANISATIONS.md)
 
-## What's new in v14.63.2
+## What's new in v14.63.3
 
-**Tried on real servers.** WRM was run against OpenLDAP, Active Directory, S3, Vault, syslog, RDP, VNC and others, and this is now repeated every week. What that showed is fixed: saving at the same moment no longer ends with "database is locked", a directory that is down is not a wrong password, `@` and `€` arrive in remote desktops, and large Git updates work. Dialogs keep what you typed, imports are complete or not stored at all, self-signed certificates renew themselves, and assistants ask before a lookup that could carry data out. It also closes a gap in the AI guard: `find -- …` could change a server in read-only mode. With LDAP, read [Upgrading](docs/UPGRADING.md) first.
+**Tried on real servers.** WRM was run against OpenLDAP, Active Directory, S3, Vault, syslog, RDP, VNC and others, and this is now repeated every week. What that showed is fixed: saving at the same moment, or during a flood of audit entries, no longer ends with "database is locked", a directory that is down is not a wrong password, `@` and `€` arrive in remote desktops, and large Git updates work. Dialogs keep what you typed, imports are complete or not stored at all, self-signed certificates renew themselves, and assistants ask before a lookup that could carry data out. It also closes a gap in the AI guard: `find -- …` could change a server in read-only mode. With LDAP, read [Upgrading](docs/UPGRADING.md) first.
 
 ## What's new in v14.63.1
 
@@ -215,21 +215,21 @@ A short, fair comparison with tools sysadmins often use for the same job. It is 
 
    **Linux / macOS / FreeBSD / OpenBSD**
    ```bash
-   chmod +x wrm-pro-v14.63.2-linux-amd64
-   ./wrm-pro-v14.63.2-linux-amd64
+   chmod +x wrm-pro-v14.63.3-linux-amd64
+   ./wrm-pro-v14.63.3-linux-amd64
    ```
    On macOS, if Gatekeeper blocks the file: `xattr -d com.apple.quarantine wrm-pro-*-darwin-*`.
 
    **Windows** (PowerShell), or just double-click the `.exe`:
    ```powershell
-   .\wrm-pro-v14.63.2-windows-amd64.exe
+   .\wrm-pro-v14.63.3-windows-amd64.exe
    ```
 
    **Linux AppImage (x86_64 / ARM64)**
    ```bash
-   chmod +x wrm-pro-v14.63.2-linux-amd64.AppImage
-   ./wrm-pro-v14.63.2-linux-amd64.AppImage
-   # On ARM64 use wrm-pro-v14.63.2-linux-arm64.AppImage instead.
+   chmod +x wrm-pro-v14.63.3-linux-amd64.AppImage
+   ./wrm-pro-v14.63.3-linux-amd64.AppImage
+   # On ARM64 use wrm-pro-v14.63.3-linux-arm64.AppImage instead.
    ```
    Open **http://localhost:8080**. The AppImage runs in a terminal and binds to localhost by default; use `PORT` or `LISTEN_ADDR` to change that. Stop it with Ctrl+C. If FUSE is unavailable, run with `--appimage-extract-and-run`.
 
@@ -238,8 +238,8 @@ A short, fair comparison with tools sysadmins often use for the same job. It is 
    **Android (Termux)**
    ```bash
    pkg install wget
-   wget https://github.com/vedranius/web-browser-RDM-public/releases/download/v14.63.2/wrm-pro-v14.63.2-android-arm64
-   chmod +x wrm-pro-v14.63.2-android-arm64 && ./wrm-pro-v14.63.2-android-arm64
+   wget https://github.com/vedranius/web-browser-RDM-public/releases/download/v14.63.3/wrm-pro-v14.63.3-android-arm64
+   chmod +x wrm-pro-v14.63.3-android-arm64 && ./wrm-pro-v14.63.3-android-arm64
    ```
 
    **Docker**
@@ -3421,6 +3421,7 @@ remote-manager/
   v1454_review_access_test.go    access rules for the BMC, other spellings and new names of a server, tunnel proxies by whoever connects, "always" tunnels, grants for one tag or folder, rules read once per round and import
   v1454_review_access_secrets_test.go  a proven host key before a saved password takes another route, confirmations counted per session, status checks through a proxy, directory confirmations without a sign-in time, vault passwords in installed files, failed deletions
   v1451_device_trust_test.go    device trust: posture states, authorization request for Entra and other providers, sign-in without the required context refused
+  v14633_writes_test.go  a flood of audit entries leaves room for other writes, refused origins are recorded a few times a minute
   v14632_*_test.go     low findings of the review of v14.59.0 and what its trials found: directory sign-in, imports, addons, routes, recordings, storages, remote desktops, AI lookups, transactions
   real_*_test.go       against real servers, skipped without them (see tools/real-systems)
   v14592_fixes_test.go  edited and later approvals, secrets in what an assistant reads, connections saved as a whole, restarts after Git updates, LDAP links, Excel workbooks, webhooks

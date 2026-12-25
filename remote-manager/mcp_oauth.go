@@ -359,7 +359,9 @@ func mcpTokenEndpointCORS(w http.ResponseWriter, r *http.Request) bool {
 		return true
 	}
 	if !mcpOriginAllowed(r, origin) {
-		auditLog(r, 0, "mcp.origin_refused", "", map[string]interface{}{"origin": truncateStr(origin, 200), "path": r.URL.Path})
+		if mcpRateOK("origin:"+clientIP(r), 5, time.Minute) { // as in mcpHandler: nobody has signed in here
+			auditLog(r, 0, "mcp.origin_refused", "", map[string]interface{}{"origin": truncateStr(origin, 200), "path": r.URL.Path})
+		}
 		oauthError(w, 403, "access_denied", "origin not allowed")
 		return false
 	}

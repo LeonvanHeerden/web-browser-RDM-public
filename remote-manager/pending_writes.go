@@ -3,6 +3,7 @@ package main
 import (
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -37,6 +38,7 @@ var pendingWrites = struct {
 	stored  int       // and how many were, since then
 	lost    int
 	running bool
+	pace    writePace
 	wake    chan struct{}
 }{wake: make(chan struct{}, 1)}
 
@@ -47,13 +49,54 @@ const (
 	pendingWritesTries   = 5
 )
 
+// writePace leaves room for others. SQLite has no queue for its write lock: whoever waits looks
+// again and again, at most every 100 ms, whether it is free. Entries that are written one after the
+// other take it back at once, and a setting or the state of a backup could wait until "database is
+// locked". So after paceBusy of writing there is a break of paceBreak, long enough for everybody to
+// look. Time in which nothing was written counts towards it.
+type writePace struct {
+	busy time.Duration // spent in writes since the last break
+	last time.Time     // when the last one ended
+}
+
+const (
+	paceBusy  = 300 * time.Millisecond
+	paceBreak = 150 * time.Millisecond
+)
+
+var paceOff atomic.Bool // WRM is about to end and stores what it can
+
+// wait is how long the next write has to be held back.
+func (w *writePace) wait(now time.Time) time.Duration {
+	idle := now.Sub(w.last)
+	if idle >= paceBreak {
+		w.busy = 0
+	}
+	if w.busy < paceBusy {
+		return 0
+	}
+	w.busy = 0
+	return paceBreak - idle
+}
+
+func (w *writePace) do(write func() error) error {
+	if !dbPostgres && !paceOff.Load() { // in PostgreSQL the writers queue (pg_driver.go)
+		time.Sleep(w.wait(time.Now()))
+	}
+	start := time.Now()
+	err := write()
+	w.last = time.Now()
+	w.busy += w.last.Sub(start)
+	return err
+}
+
 // keepWrite does a write now, or as soon as the database takes it. what names it in the log.
 func keepWrite(what string, write func() error) {
 	p := &pendingWrites
 	p.Lock()
 	defer p.Unlock()
 	if len(p.list) == 0 {
-		err := write()
+		err := p.pace.do(write)
 		if err == nil {
 			return
 		}
@@ -93,7 +136,7 @@ func flushPendingWrites() {
 		first := p.list[0]
 		p.Unlock()
 
-		err := first.write()
+		err := p.pace.do(first.write)
 		if err != nil {
 			// One write that the database refuses for good must not hold up the others. Only
 			// attempts while it takes other writes count: an outage says nothing about this one.
@@ -145,6 +188,8 @@ func pendingWritesLeft() (what []string) {
 
 // finishPendingWrites gives the writes that wait a last chance before the process ends.
 func finishPendingWrites(limit time.Duration) {
+	paceOff.Store(true)
+	defer paceOff.Store(false)
 	for deadline := time.Now().Add(limit); ; time.Sleep(20 * time.Millisecond) {
 		left := pendingWritesLeft()
 		if len(left) == 0 {
