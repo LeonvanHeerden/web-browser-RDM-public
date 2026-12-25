@@ -96,6 +96,8 @@ type recWatch struct {
 // level Home a recording ends at its size limit. From the level Business on it goes on: a gap in
 // the recording is worse there than a large file.
 func (w recordingWho) watch(stopped func()) recWatch {
+	told := make(chan struct{}) // closed when the previous limit is in the audit log
+	close(told)
 	return recWatch{
 		failed: func(err error) {
 			w.report("stopped", err)
@@ -108,8 +110,12 @@ func (w recordingWho) watch(stopped func()) recWatch {
 				outcome = "limit_stopped"
 				go stopped()
 			}
+			before, now := told, make(chan struct{})
+			told = now
 			go func() { // the session does not wait for the database
 				defer recoverGo("the size limit of a recording")
+				defer close(now)
+				<-before
 				w.report(outcome, fmt.Errorf("the recording has reached %d MB", limit>>20))
 			}()
 			return goesOn
