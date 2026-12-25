@@ -67,7 +67,7 @@ jobs:
 
       - name: Unit tests (race detector)
         working-directory: remote-manager
-        run: go test -race -count=1 -timeout 45m ./...
+        run: ../tools/test-parts.sh 3 -race
 
       - name: Web UI syntax, translations, links of the documents and Git Simple / AI regressions
         run: |
