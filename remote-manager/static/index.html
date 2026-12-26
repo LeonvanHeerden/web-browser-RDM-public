@@ -20537,19 +20537,28 @@ function trackActiveConnId() {
   return w ? w.connId : 0;
 }
 
+let trackActiveLastId = 0;
+let trackActiveLastMode = 'off';
+let trackScrollPending = false;
+
 function updateTrackHighlight() {
   const wrap = document.getElementById('tree-wrap');
   if (!wrap) return;
   const mode = settings.trackActiveConn;
-  // Full tracking: make sure the folders that hold the entry are open so it can
-  // be seen; re-rendering rebuilds the tree and calls this function again.
-  if (mode === 'full') {
-    const id = trackActiveConnId();
-    if (id && openAncestorFolders(id)) { renderTree(); return; }
+  const id = trackActiveConnId();
+  // Full tracking opens folders and scrolls only when the active window or the
+  // mode changed. A plain redraw (a list refresh) must not reopen folders that
+  // the user closed.
+  const changed = id !== trackActiveLastId || mode !== trackActiveLastMode;
+  trackActiveLastId = id;
+  trackActiveLastMode = mode;
+  if (mode === 'full' && changed && id) trackScrollPending = true;
+  if (mode === 'full' && changed && id && openAncestorFolders(id)) {
+    renderTree(); // the re-render calls this again; then highlight and scroll
+    return;
   }
   wrap.querySelectorAll('.conn-item.track-active').forEach(el => el.classList.remove('track-active'));
-  const id = trackActiveConnId();
-  if (!id) return;
+  if (!id) { trackScrollPending = false; return; }
   let el;
   if (mode === 'recent') {
     // Recent-only tracking highlights the 🕘 Recent copy, never the list place.
@@ -20563,7 +20572,7 @@ function updateTrackHighlight() {
   }
   if (el) {
     el.classList.add('track-active');
-    if (mode === 'full') el.scrollIntoView({ block: 'nearest' });
+    if (mode === 'full' && trackScrollPending) { el.scrollIntoView({ block: 'nearest' }); trackScrollPending = false; }
   }
 }
 
