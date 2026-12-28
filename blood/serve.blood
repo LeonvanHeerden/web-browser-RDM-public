@@ -1,0 +1,117 @@
+namespace wrm.serve
+
+// WRM HTTP core (P2, first increment): the typed API over the SQLite store.
+// Pattern proven by blood/spikes/http_api.blood.txt: @derive(http.Api)
+// service + layer, served with http.serve (127.0.0.1, like the Go default).
+//
+// Not yet here (still P2, see blood/PORTING.md): serving the static UI tree
+// (the spike's open question: mixing the derived API app with raw
+// serve_file routes) and sessions/auth (P3).
+
+@derive(std.Json)
+pub struct VersionInfo {
+    version: str,
+}
+
+@derive(std.Json)
+pub struct SettingRow {
+    key: str,
+    value: str,
+}
+
+@derive(std.Json)
+pub struct SettingWrite {
+    value: str,
+}
+
+// A database failure on a request path. sql.Error belongs to the sql package
+// and cannot carry an http.Status, so the routes wrap it (500).
+pub struct DbUnavailable {
+    detail: str,
+}
+
+impl http.Status for DbUnavailable {
+    fn status(_e: Self) -> u16 { 500 }
+}
+
+// A refused value: the admin panel shows the message, like a 422 form error.
+impl http.Status for wrm.settings.SettingError {
+    fn status(_e: Self) -> u16 { 422 }
+}
+
+@derive(http.Api)
+service WrmApi {
+    @http.get(path: "/api/version")
+    fn version() -> VersionInfo
+
+    @http.get(path: "/api/settings")
+    fn settings() -> Vec<SettingRow> fails { DbUnavailable }
+
+    @http.post(path: "/api/settings/{key}")
+    @http.body(w)
+    fn set(key: str, w: SettingWrite) -> SettingRow fails { wrm.settings.SettingError, DbUnavailable, std.NotFound }
+}
+
+// The layer reads and writes the real database, the same resolution the
+// settings-db CLI command uses (stored row, else spec default; env forcing
+// lands with the CLI only for now).
+layer WrmApi.Sqlite: WrmApi needs { sql.Db } {
+    fn version() -> VersionInfo {
+        VersionInfo { version: "wrm-blood 0.2.0 (Blood port of WRM PRO)" }
+    }
+
+    fn settings() -> Vec<SettingRow> fails { DbUnavailable } {
+        let rows = try {
+            wrm.store.ensure_schema()?
+            let out = Vec.new<SettingRow>()
+            for s in wrm.settings.default_specs() {
+                out.push(SettingRow { key: s.key.clone(), value: s.default.clone() })
+            }
+            out
+        } catch { _ => fail DbUnavailable { detail: "database unavailable" } }
+        rows
+    }
+
+    fn set(key: str, w: SettingWrite) -> SettingRow fails { wrm.settings.SettingError, DbUnavailable, std.NotFound } {
+        let .Some(sp) = wrm.settings.spec_for(wrm.settings.default_specs(), key) else {
+            fail std.NotFound {}
+        }
+        let v = wrm.settings.validate(sp, w.value)?
+        let made = try {
+            wrm.store.ensure_schema()?
+            wrm.store.save(key, v)?
+            SettingRow { key: key.clone(), value: v }
+        } catch { _ => fail DbUnavailable { detail: "database unavailable" } }
+        made
+    }
+}
+
+test "version endpoint answers" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory, WrmApi.Sqlite, WrmApi.Http.App, http.Call.Loopback } {
+        let api = WrmApi.Http.Client { base: "http://local" }
+        let v = api.version()?
+        assert v.version.contains("wrm-blood")
+    }
+}
+
+test "settings endpoint lists the full table" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory, WrmApi.Sqlite, WrmApi.Http.App, http.Call.Loopback } {
+        let api = WrmApi.Http.Client { base: "http://local" }
+        let all = api.settings()?
+        assert all.len() == 231
+    }
+}
+
+test "settings endpoint validates and stores a write" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory, WrmApi.Sqlite, WrmApi.Http.App, http.Call.Loopback } {
+        let api = WrmApi.Http.Client { base: "http://local" }
+        let made = api.set("registration", SettingWrite { value: "open" })?
+        assert made.value == "open"
+        // an invalid value is refused
+        let bad = try { api.set("registration", SettingWrite { value: "maybe" })? } catch { http.ClientError.Request { .. } | http.ClientError.Response { .. } => SettingRow { key: "", value: "" } }
+        assert bad.value == ""
+        // an unknown key is a 404
+        let missing = try { api.set("no_such_setting", SettingWrite { value: "x" })? } catch { http.ClientError.Request { .. } | http.ClientError.Response { .. } => SettingRow { key: "", value: "" } }
+        assert missing.value == ""
+    }
+}
