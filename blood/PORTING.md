@@ -10,12 +10,13 @@ update it as phases land.
 
 | Piece | State |
 |---|---|
-| `package.blood` | Blood package `wrm`, entry `wrm.main` |
-| `main.blood` | CLI skeleton: `version`, `settings`, `serve` (stub) |
-| `settings.blood` | Port of the `settingSpec` shape from `remote-manager/settings.go`: kinds, validation (`validate`), env forcing `WRM_<KEY>` (`env_name`, `resolve`) for 7 of the ~60 specs |
+| `package.blood` | Blood package `wrm`, entry `wrm.main`; deps `sql` + `sql.sqlite` (caps Clock/Fs/Stdio) |
+| `main.blood` | CLI: `version`, `settings`, `settings-db` (effective settings from SQLite, env-locked marked), `settings-set` (validate + store), `serve` (stub) |
+| `settings.blood` | Port of `remote-manager/settings.go`: the **full 231-entry settingSpec table** (generated from the Go source), Go-faithful `validate` (bool normalisation, int min/max, case-insensitive enums, json `"" -> "[]"`), `env_name` + alias env forcing, `resolve` (env > stored > default, invalid env falls through) |
+| `store.blood` | Port of the `app_settings` storage (initDB in `main.go`): `ensure_schema` (`CREATE TABLE IF NOT EXISTS`, additive), `load_all`, `save` (upsert) |
 | `audit.blood` | Port of the audit redaction rules from `remote-manager/audit.go` (`is_secret_key`, `redact_detail`) |
-| Tests | 10 tests, all passing (`blood test`) |
-| Build | `blood build` produces a working binary; `blood check` clean |
+| Tests | 16 tests, all passing (`blood test`), incl. SQLite round-trip and additive-migration tests |
+| Build | `blood check`, `blood lint` (0 findings), `blood test`, `blood build` all green; binary smoke-tested end to end against a real SQLite file |
 
 Scale of what remains: `remote-manager/` is **653 Go files (~268,500 lines, 323 test
 files)** plus a **4.7 MB** embedded web UI (`static/`, 40 files). The skeleton above
@@ -26,8 +27,9 @@ covers the shape of two modules; the rest is planned below.
 **Ready or close:**
 - CLI, args, stdio, env, filesystem (`std.sys.Host`) — the skeleton uses these.
 - HTTP server / router / SSE / WebSocket: the `http` package exists (needs a spike).
-- SQLite: `sql` package with `sql.sqlite` driver (needs a spike; WRM uses SQLite with
-  additive migrations only — the driver's migration story must be checked).
+- SQLite: `sql` package with `sql.sqlite` driver — **spiked and working** (P1):
+  `sql.sqlite.Open(path, .{})` layer, `@derive(sql.Row)` structs, `sql"..."` bound
+  parameters, `CREATE TABLE IF NOT EXISTS` additive migrations tested.
 - Config: `config` package (dotenv + TOML); `log` (with `std.Log` sinks); `cache`
   (LRU/TTL/single-flight); `schedule` (retry/backoff/cron); `ratelimit` (GCRA);
   `pool`; `regex`; `time`; `semver`.
@@ -59,10 +61,10 @@ covers the shape of two modules; the rest is planned below.
 | Go area (in `remote-manager/`) | Blood plan | Status |
 |---|---|---|
 | `main.go` (4,473 ln): bootstrap, routing, embed | `main.blood` + `http` pkg | skeleton only |
-| `settings.go` (1,061 ln) | `settings.blood` | shape + 7 specs ported; table, storage, admin API remain |
+| `settings.go` (1,061 ln) | `settings.blood` + `store.blood` | full table + validation + env forcing + SQLite storage ported; the "who" policy enum extension (operators / teams) and structural JSON validation remain; admin write API remains (CLI `settings-set` covers the write path) |
 | `audit.go` / `audit_mark.go` / `auditor.go` | `audit.blood` | redaction rules ported; storage/API remain |
 | `users.go` (1,982 ln), auth, sessions, passkeys | `users.blood` + auth | **blocked** on crypto audit (passkeys blocked outright) |
-| SQLite storage (`initDB`, migrations) | `sql.sqlite` via `sql` pkg | spike needed: migrations, WAL, concurrency |
+| SQLite storage (`initDB`, migrations) | `sql.sqlite` via `sql` pkg | app_settings ported and tested (additive); the other ~40 tables follow with P2 |
 | `static/` web UI (4.7 MB, vanilla JS) | serve as static assets | spike: embedding vs. sidecar files; translations `LANGS.en`/`LANGS.hr` unchanged (JS stays) |
 | Addons (git, AI, MCP, notify, jobs, lint…) | one Blood module per addon | later phases; several need packages that don't exist yet (MCP exists: `pkg/mcp`) |
 | Secrets at rest (`encryptValue`) | **stay Go** until crypto audit | blocked |
@@ -74,11 +76,13 @@ covers the shape of two modules; the rest is planned below.
 **P0 — skeleton (done).** Package builds, tests pass, CLI prints version/settings.
 Exit gate: `blood check`, `blood lint`, `blood test`, `blood build` all green.
 
-**P1 — settings & storage parity.** Full `settingSpec` table (~60 entries), SQLite
-storage with additive migrations (a previous binary must still start on the new
-database), env forcing, admin read/write API. Spikes: `sql.sqlite` migration story,
-`config` for defaults. Exit gate: settings round-trip tests against a real SQLite
-file; additive-migration test (old DB → new binary).
+**P1 — settings & storage parity (done).** Full `settingSpec` table (231 entries,
+generated from the Go source), SQLite storage with additive migrations, env forcing
+incl. aliases, CLI read/write paths. Exit gate met: 16 tests including round-trip
+against real SQLite and additive-migration (old DB → new binary); binary smoke-tested
+(set valid, reject out-of-range, env-locked marking). Remaining in this area: the
+"who" policy enum extension, structural JSON validation, and the HTTP admin API
+(which lands with P2).
 
 **P2 — HTTP core.** Router, static UI serving, sessions (in-memory + SQLite-backed),
 `mePayload`-equivalent per-user policy flags. Exit gate: UI loads in a real browser
@@ -116,6 +120,8 @@ cd blood
 blood check && blood test     # inner loop
 blood build -o wrm            # binary
 ./wrm version | settings | serve
+DB_PATH=/tmp/wrm.db ./wrm settings-set registration open
+DB_PATH=/tmp/wrm.db ./wrm settings-db        # effective settings, env-locked marked
 ```
 
 Requires: Blood 0.0.25+, Clang 16+, Linux x86-64-v3 or arm64 (or macOS 15+ arm64).
