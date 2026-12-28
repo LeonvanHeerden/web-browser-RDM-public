@@ -7,11 +7,11 @@ namespace wrm
 
 
 pub fn version() -> str {
-    "wrm-blood 0.1.0 (Blood port skeleton of WRM PRO v14.63.4)\n"
+    "wrm-blood 0.2.0 (Blood port of WRM PRO)\n"
 }
 
 pub fn usage() -> str {
-    "usage: wrm <command>\n\ncommands:\n  version         print the version\n  settings        list the default setting specs\n  settings-db     effective settings from the SQLite store\n  settings-set    validate and store one setting\n  secret-encrypt  encrypt one value with the installation key (Go-compatible)\n  secret-decrypt  decrypt one ENC: value with the installation key\n  secret-db       show which connection secrets can be read (no values)\n  serve           serve the HTTP API (PORT=…, DB_PATH=…)\n"
+    "usage: wrm <command>\n\ncommands:\n  version         print the version\n  settings        list the default setting specs\n  settings-db     effective settings from the SQLite store\n  settings-set    validate and store one setting\n  secret-encrypt  encrypt one value with the installation key (Go-compatible)\n  secret-decrypt  decrypt one ENC: value with the installation key\n  secret-db       show which connection secrets can be read (no values)\n  serve           serve the HTTP API and the static UI (PORT=…, DB_PATH=…, BLOOD_STATIC_DIR=…)\n"
 }
 
 pub fn main() -> u8 needs { std.sys.Host } fails { std.sys.IoError, settings.SettingError, sql.Error, crypto.CryptoError, std.crypto.AeadError, std.os.Errno, std.Malformed, http.RouteConflict } {
@@ -139,7 +139,9 @@ pub fn main() -> u8 needs { std.sys.Host } fails { std.sys.IoError, settings.Set
         // PORT env, like the Go binary; a bad value falls back to 8787.
         let port = std.num.parse_u64(std.sys.Env.var("PORT") ?? "8787") catch { std.Malformed => 8787, std.Overflow => 8787 }
         let port16 = if port == 0 || port > 65535 { 8787 } else { port.to_u16() }
-        provide { serve.WrmApi.Sqlite, serve.WrmApi.Http.App, sql.sqlite.Open(db_path, .{}) } {
+        // StaticUi wraps the API app: everything outside /api/ is served
+        // from the static tree (BLOOD_STATIC_DIR, default "static").
+        provide { serve.StaticUi, serve.WrmApi.Sqlite, serve.WrmApi.Http.App, sql.sqlite.Open(db_path, .{}) } {
             std.sys.Stdio.write_out("WRM Blood port: serving http://127.0.0.1:${port16}/ (Ctrl-C stops)\n")?
             http.serve(port16)?
         }
@@ -150,5 +152,5 @@ pub fn main() -> u8 needs { std.sys.Host } fails { std.sys.IoError, settings.Set
 }
 
 test "version text" {
-    assert version().contains("0.1.0")
+    assert version().contains("0.2.0")
 }
