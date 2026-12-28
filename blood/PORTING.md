@@ -105,8 +105,18 @@ and `POST /api/settings/{key}` (validated writes; 422 on a refused value,
 loopback like the Go default). 3 loopback tests + a curl smoke test against
 the live-test DB copy. Error→status mapping via `impl http.Status`
 (422 validation, 500 wrapped DB errors).
-**Still open for P2:** serving the static UI tree (mixing the derived API app
-with raw `serve_file` routes — the spike's open question) and sessions.
+**Second increment done (2026-12-28): the static UI tree is served.**
+The spike's open question is answered: a wrapping layer
+(`layer StaticUi: http.App needs { http.App, std.sys.Fs, std.sys.Env }`,
+`static_ui.blood`) forwards the API's routes and answers everything else
+from the tree via `http.serve_file` (GET/HEAD, symlinks forbidden,
+traversal segments rejected, 16 MiB cap, nosniff). The tree location is
+`WRM_STATIC_DIR` (default `static`), like `PORT`/`DB_PATH`. Verified with
+curl against the real 4.7 MB UI tree (index.html 200 + title, query
+strings, API untouched, missing file 404, raw and `%2e%2e`-encoded
+traversal 404) and a loopback test in the package.
+**Still open for P2:** sessions (in-memory + SQLite-backed) and the
+browser exit gate.
 Exit gate unchanged: UI loads in a real browser (no console errors, en/hr
 texts, 390 px phone width, no top-bar overlap 1100–1920 px).
 

@@ -1,0 +1,69 @@
+namespace wrm.serve
+
+// Static UI serving (P2): a wrapping http.App layer that answers every
+// request the API router does not match from the sidecar static tree —
+// the Blood port's answer to Go's embed.FS (see blood/PORTING.md). The
+// tree location comes from WRM_STATIC_DIR (like PORT and DB_PATH); the
+// default is "static" beside the working directory.
+//
+// Serving is http.serve_file's: GET/HEAD only, symlinks forbidden,
+// path-traversal segments rejected, a 16 MiB buffering cap and nosniff.
+// The security precondition (a trusted tree not concurrently swapped for
+// symlinks) holds for the repo's static/ tree.
+
+// The request target without its query or fragment: open_static_file reads
+// the query from the request itself and rejects '?'/'#' in the path.
+priv fn clean_target(req: http.Request) -> str {
+    let tb = req.path()
+    let q = std.bytes.find_byte(tb, 0, tb.len(), '?')
+    let h = std.bytes.find_byte(tb, 0, tb.len(), '#')
+    let cut = tb.len()
+    if q < cut {
+        cut = q
+    }
+    if h < cut {
+        cut = h
+    }
+    // a non-UTF-8 target gets "#", which the file parser rejects: a clean 404
+    tb[0..cut].to_str() catch { std.Malformed => "#" }
+}
+
+// The static tree the tests serve from: the repo's UI tree, one level up.
+test "static ui serves the tree and blocks traversal" {
+    let patch = try { std.sys.EnvPatch.new().set("WRM_STATIC_DIR", "../remote-manager/static")? } catch { std.Malformed => std.sys.EnvPatch.new() }
+    provide { std.sys.SystemFs, std.sys.Env.Fixed(std.sys.EnvMap.apply(std.sys.EnvMap.empty(), patch)), std.sys.Clock.Live, sql.sqlite.Memory, WrmApi.Sqlite, WrmApi.Http.App, StaticUi, http.Call.Loopback } {
+        // the index is served from the tree
+        let idx = http.call(http.Method.Get, "/", "", "")
+        assert idx.status == 200
+        assert idx.content_type.contains("text/html")
+        // "#" fails the assert below if the body is not valid UTF-8
+        let text = idx.body.as_bytes().to_str() catch { std.Malformed => "#" }
+        assert text.contains("Web Remote Manager PRO")
+        // API paths still reach the inner app
+        let ver = http.call(http.Method.Get, "/api/version", "", "")
+        assert ver.status == 200
+        // a missing file is a 404
+        let miss = http.call(http.Method.Get, "/no_such_file.js", "", "")
+        assert miss.status == 404
+        // encoded traversal never escapes the tree
+        let trav = http.call(http.Method.Get, "/%2e%2e/%2e%2e/etc/passwd", "", "")
+        assert trav.status != 200
+    }
+}
+
+layer StaticUi: http.App needs { http.App, std.sys.Fs, std.sys.Env } {
+    // Forward the inner API's routes; the static tree is matched in handle.
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        http.App.routes(mut b)?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        let target = clean_target(req)
+        // The API answers its own paths; everything else comes from the tree.
+        if target.starts_with("/api/") {
+            return http.App.handle(mut req)
+        }
+        let root = std.path.OsPath.from_str(std.sys.Env.var("WRM_STATIC_DIR") ?? "static")
+        http.serve_file(root, target, req, http.FileOptions {})
+    }
+}
