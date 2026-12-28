@@ -44,8 +44,14 @@ covers the shape of two modules; the rest is planned below.
 1. **Crypto at rest** (`encryptValue`, secrets never sent to the browser). Blood's
    `std.crypto`, `pkg/secp256k1`, `pkg/bls`, `pkg/jwt` are **unaudited**. Porting
    secret encryption now would put unaudited crypto in a security product.
-   → Keep the Go binary for anything secret-bearing until Blood's crypto is audited,
-   or gate the port behind an explicit owner decision.
+   → **Owner decision (2026-12-28): use Blood's crypto.** Implemented in
+   `blood/crypto.blood`, byte-compatible with the Go format
+   (`ENC:` + base64Std(nonce‖ct‖tag), AES-256-GCM, random 12-byte nonce) and the
+   same key loading (`ENCRYPTION_KEY`, `ENCRYPTION_KEY_FILE`, `<db>.key`,
+   `_encryption_key_check`). Verified both directions against the Go binary and
+   against the real live-test database (`secret-db` reads the encrypted
+   connection keys). The Go binary stays the running server until `serve` is
+   ported and Blood's crypto is audited.
 2. **TLS / HTTPS enforcement** (`require_https`, `hsts`). `pkg/tls` is unaudited.
    → Same gate as above.
 3. **Cross-platform targets.** Blood supports macOS 15+ arm64, Linux x86-64-v3 and
@@ -74,7 +80,7 @@ covers the shape of two modules; the rest is planned below.
 | SQLite storage (`initDB`, migrations) | `sql.sqlite` via `sql` pkg | app_settings ported and tested (additive); the other ~40 tables follow with P2 |
 | `static/` web UI (4.7 MB, vanilla JS) | sidecar `static/` dir served via `http.serve_file` | P2 spike: no Blood `embed`, so sidecar files are the shape; translations `LANGS.en`/`LANGS.hr` unchanged (JS stays) |
 | Addons (git, AI, MCP, notify, jobs, lint…) | one Blood module per addon | later phases; several need packages that don't exist yet (MCP exists: `pkg/mcp`) |
-| Secrets at rest (`encryptValue`) | **stay Go** until crypto audit | blocked |
+| Secrets at rest (`encryptValue`) | `crypto.blood` (owner decision 2026-12-28) | format-compatible port done; CLI `secret-encrypt`/`secret-decrypt`/`secret-db`; server use lands with P3 |
 | SSH CA, JIT, device trust | — | blocked (no packages) |
 | `tools/` (test-parts, check-ui, check-links, wiki) | keep as-is (Node/shell) | no change |
 
@@ -134,9 +140,10 @@ the browser exit gate from the P2 description above.
 
 ## Decisions needed from the owner
 
-1. **Crypto gate:** port secret encryption now (unaudited, risky) or keep WRM's
-   secrets in the Go binary until Blood 1.0 / audited crypto? (Recommendation:
-   keep Go.)
+1. ~~**Crypto gate:**~~ **Decided (2026-12-28): use Blood's crypto**, in the
+   Go-compatible format (see blocker 1 above and `blood/crypto.blood`). The
+   caveat stands: Blood's crypto is unaudited, so the Go binary stays the
+   running server until the P5 parity/ship gate and a crypto audit.
 2. **Targets:** is dropping Windows/FreeBSD/32-bit arm acceptable for the Blood
    build, or is a dual-build (Go + Blood) the shape?
 3. **UI strategy:** Blood has no `embed`; the spike recommends shipping `static/`
