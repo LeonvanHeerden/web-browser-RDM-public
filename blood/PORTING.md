@@ -26,7 +26,11 @@ covers the shape of two modules; the rest is planned below.
 
 **Ready or close:**
 - CLI, args, stdio, env, filesystem (`std.sys.Host`) — the skeleton uses these.
-- HTTP server / router / SSE / WebSocket: the `http` package exists (needs a spike).
+- HTTP server / router / SSE / WebSocket: the `http` package — **spiked and
+  working** (see "P2 spike results" below): typed `service` APIs with
+  `@derive(http.Api)`, `http.serve(port)`, JSON in/out, loopback tests without
+  sockets, and `http.serve_file` for static files. Its TLS stack stays unaudited
+  (blocker 2).
 - SQLite: `sql` package with `sql.sqlite` driver — **spiked and working** (P1):
   `sql.sqlite.Open(path, .{})` layer, `@derive(sql.Row)` structs, `sql"..."` bound
   parameters, `CREATE TABLE IF NOT EXISTS` additive migrations tested.
@@ -47,9 +51,12 @@ covers the shape of two modules; the rest is planned below.
 3. **Cross-platform targets.** Blood supports macOS 15+ arm64, Linux x86-64-v3 and
    arm64. WRM cross-builds for Windows, FreeBSD and 32-bit arm. Those targets are
    **lost or need work** (check `blood guide packages` for exact coverage).
-4. **Embedded UI.** `static/index.html` is embedded in the Go binary via `embed`.
-   Whether the Blood `http` package can embed static assets (or we ship them
-   alongside the binary) is an open spike.
+4. **Embedded UI.** Resolved by the P2 spike: Blood has **no `embed` mechanism**
+   (no keyword, no std helper), so the 4.7 MB `static/` tree cannot be baked into
+   the binary the way Go does it. Options: ship `static/` next to the binary and
+   serve it with `http.serve_file` (recommended — `serve_file` has path-traversal
+   and symlink-swap protections and a buffered-size cap), or generate a single
+   data file at build time. Decision 3 below.
 5. **Passkeys / WebAuthn, SSH CA, JIT access** — no equivalent packages yet; these
    features stay Go-only or wait for packages.
 6. **Audit trail integrity.** WRM's audit log is a security feature; the port must
@@ -65,7 +72,7 @@ covers the shape of two modules; the rest is planned below.
 | `audit.go` / `audit_mark.go` / `auditor.go` | `audit.blood` | redaction rules ported; storage/API remain |
 | `users.go` (1,982 ln), auth, sessions, passkeys | `users.blood` + auth | **blocked** on crypto audit (passkeys blocked outright) |
 | SQLite storage (`initDB`, migrations) | `sql.sqlite` via `sql` pkg | app_settings ported and tested (additive); the other ~40 tables follow with P2 |
-| `static/` web UI (4.7 MB, vanilla JS) | serve as static assets | spike: embedding vs. sidecar files; translations `LANGS.en`/`LANGS.hr` unchanged (JS stays) |
+| `static/` web UI (4.7 MB, vanilla JS) | sidecar `static/` dir served via `http.serve_file` | P2 spike: no Blood `embed`, so sidecar files are the shape; translations `LANGS.en`/`LANGS.hr` unchanged (JS stays) |
 | Addons (git, AI, MCP, notify, jobs, lint…) | one Blood module per addon | later phases; several need packages that don't exist yet (MCP exists: `pkg/mcp`) |
 | Secrets at rest (`encryptValue`) | **stay Go** until crypto audit | blocked |
 | SSH CA, JIT, device trust | — | blocked (no packages) |
@@ -84,7 +91,7 @@ against real SQLite and additive-migration (old DB → new binary); binary smoke
 "who" policy enum extension, structural JSON validation, and the HTTP admin API
 (which lands with P2).
 
-**P2 — HTTP core.** Router, static UI serving, sessions (in-memory + SQLite-backed),
+**P2 — HTTP core** (API side spiked, see below). Router, static UI serving, sessions (in-memory + SQLite-backed),
 `mePayload`-equivalent per-user policy flags. Exit gate: UI loads in a real browser
 (no console errors, en/hr texts, 390 px phone width, no top-bar overlap 1100–1920 px).
 
@@ -100,6 +107,31 @@ Each addon gets its own module + tests mirroring the Go `_test.go` coverage.
 CHANGELOG, release notes, help articles (en/hr) per repo conventions; security
 review (`wrm-security-review` skill) before anything is called production-ready.
 
+## P2 spike results (2026-12-28)
+
+The spike program is kept as `blood/spikes/http_api.blood.txt` (its manifest as
+`http_api_package.blood.txt`); it is documentation, not part of the `wrm` package.
+
+**What was proven (all on Blood 0.0.25, this machine):**
+- `blood pkg add http` works; it needs caps `.Clock, .Fs, .Net, .Process, .Random,
+  .Scheduler` plus grants for its transitive `schedule`, `tls` and `tls.io` deps.
+- The typed service API (`@derive(http.Api)` + `service` + `layer`) compiles, and
+  its loopback test (`http.Call.Loopback`, no sockets) passes.
+- The built binary serves real HTTP: `POST /notes` (JSON body) → `201
+  {"id":1,"text":"milk"}`, `GET /notes` → the list, `GET /notes/1` → the note.
+  Typed `fails` errors map to statuses (`std.NotFound` → 404) per the package docs.
+- Static files: `http.serve_file(root, raw_path, req, options)` exists with
+  path-traversal handling (`%2e%2e` etc. tested in the package), a
+  `max_buffered_bytes` cap and a documented symlink-swap security precondition —
+  suitable for the sidecar `static/` tree.
+- **No `embed` in Blood** (no keyword, no std helper): the Go `embed.FS` pattern
+  has no equivalent; ship `static/` beside the binary (recommended) or generate a
+  data file at build time.
+
+**Still open for P2:** mixing the derived API app with extra raw routes (the UI
+catch-all), session/cookie plumbing, serving the 4.7 MB UI tree efficiently, and
+the browser exit gate from the P2 description above.
+
 ## Decisions needed from the owner
 
 1. **Crypto gate:** port secret encryption now (unaudited, risky) or keep WRM's
@@ -107,7 +139,9 @@ review (`wrm-security-review` skill) before anything is called production-ready.
    keep Go.)
 2. **Targets:** is dropping Windows/FreeBSD/32-bit arm acceptable for the Blood
    build, or is a dual-build (Go + Blood) the shape?
-3. **UI strategy:** embed assets in the Blood binary vs. ship `static/` next to it.
+3. **UI strategy:** Blood has no `embed`; the spike recommends shipping `static/`
+   next to the binary and serving it with `http.serve_file`. Confirm, or prefer a
+   build-time generated data file.
 4. **Naming/branching:** this work lives on a `claude/…` branch per repo
    convention; the Blood tree does **not** touch `ROADMAP.md` versions until the
    owner says the port is a roadmap item.

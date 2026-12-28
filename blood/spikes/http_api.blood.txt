@@ -1,0 +1,59 @@
+namespace spike
+
+// P2 spike: can Blood's http package serve WRM's API and static UI?
+// This is the README's notes service: a typed API, JSON bodies, and an
+// in-memory layer. If this runs and answers curl, P2 is feasible.
+
+@derive(std.Json, Eq, Show)
+struct Note { id: u64, text: str }
+
+@derive(std.Json)
+struct Note.Draft { text: str }
+
+@derive(http.Api)
+service Notes {
+    @http.get(path: "/notes")
+    fn list() -> Vec<Note>
+
+    @http.get(path: "/notes/{id}")
+    fn get(id: u64) -> Note fails { std.NotFound }
+
+    @http.post(path: "/notes", status: 201)
+    @http.body(note)
+    fn add(note: Note.Draft) -> Note
+}
+
+layer Notes.Memory: Notes {
+    let notes: std.sync.Shared<std.sync.Mutex<Vec<Note>>> = std.sync.Shared.new_mutex<Vec<Note>>([])
+
+    fn list() -> Vec<Note> { std.sync.Shared.with_mutex(notes, { ns => ns.clone() }) }
+
+    fn get(id: u64) -> Note fails { std.NotFound } {
+        let found = std.sync.Shared.with_mutex(notes, { ns => ns.find({ n => n.id == id }) })
+        found ?? fail std.NotFound {}
+    }
+
+    fn add(note: Note.Draft) -> Note {
+        std.sync.Shared.with_mutex(notes, { mut ns =>
+            let made = Note { id: ns.len() + 1, text: note.text.clone() }
+            ns.push(made.clone())
+            made
+        })
+    }
+}
+
+pub fn main() fails { std.sys.IoError, http.RouteConflict } {
+    provide { std.sys.Host, Notes.Memory, Notes.Http.App } {
+        std.sys.Stdio.eprintln("http://localhost:8080/notes")
+        http.serve(8080)?
+    }
+}
+
+test "a new note can be read back" {
+    provide { Notes.Memory, Notes.Http.App, http.Call.Loopback } {
+        let api = Notes.Http.Client { base: "http://local" }
+        let made = api.add(Note.Draft { text: "milk" })?
+        assert api.get(made.id)? == made
+        assert api.list()?.len() == 1
+    }
+}
