@@ -115,8 +115,23 @@ traversal segments rejected, 16 MiB cap, nosniff). The tree location is
 curl against the real 4.7 MB UI tree (index.html 200 + title, query
 strings, API untouched, missing file 404, raw and `%2e%2e`-encoded
 traversal 404) and a loopback test in the package.
-**Still open for P2:** sessions (in-memory + SQLite-backed) and the
-browser exit gate.
+**Third increment done (2026-12-28): saved-sessions storage.**
+`sessions.blood` ports the sessions table (Go's `initDB` shape, byte-for-byte
+columns) and its storage calls: create (256 KiB layout cap, like
+`maxSessionLayout`), per-user load (newest first), ownership check, update
+with the locked-layout refusal, delete-by-owner, delete-for-user, plus
+`count`/`list_all` for the admin probe (`sessions-db` CLI command). The
+`layout` column arrives by ALTER like Go's migration list; Blood's layer
+reports a duplicate-column refusal as `sql.Error.Syntax`, which the named
+catch skips and lets anything else propagate — an already-migrated database
+is a silent no-op, mirroring Go's warn-and-continue.
+Verified: 5 tests (round-trip, layout cap, locked-layout, additive on an
+old database, cross-user isolation) + **cross-binary proof** — Blood's
+`sessions-db` reads a Go-written row from the live-test DB, and the Go
+binary still starts on the same database. The CRUD stays `priv` until P3
+wires it into the sessions API (the lint's unwired-export rule).
+**Still open for P2:** the sessions API wiring and in-memory runtime state
+(they land with P3's accounts/auth), and the browser exit gate.
 Exit gate unchanged: UI loads in a real browser (no console errors, en/hr
 texts, 390 px phone width, no top-bar overlap 1100–1920 px).
 

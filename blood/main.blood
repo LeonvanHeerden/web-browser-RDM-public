@@ -11,7 +11,7 @@ pub fn version() -> str {
 }
 
 pub fn usage() -> str {
-    "usage: wrm <command>\n\ncommands:\n  version         print the version\n  settings        list the default setting specs\n  settings-db     effective settings from the SQLite store\n  settings-set    validate and store one setting\n  secret-encrypt  encrypt one value with the installation key (Go-compatible)\n  secret-decrypt  decrypt one ENC: value with the installation key\n  secret-db       show which connection secrets can be read (no values)\n  serve           serve the HTTP API and the static UI (PORT=…, DB_PATH=…, BLOOD_STATIC_DIR=…)\n"
+    "usage: wrm <command>\n\ncommands:\n  version         print the version\n  settings        list the default setting specs\n  settings-db     effective settings from the SQLite store\n  settings-set    validate and store one setting\n  secret-encrypt  encrypt one value with the installation key (Go-compatible)\n  secret-decrypt  decrypt one ENC: value with the installation key\n  secret-db       show which connection secrets can be read (no values)\n  sessions-db     saved sessions from the SQLite store (count + list)\n  serve           serve the HTTP API and the static UI (PORT=…, DB_PATH=…, BLOOD_STATIC_DIR=…)\n"
 }
 
 pub fn main() -> u8 needs { std.sys.Host } fails { std.sys.IoError, settings.SettingError, sql.Error, crypto.CryptoError, std.crypto.AeadError, std.os.Errno, std.Malformed, http.RouteConflict } {
@@ -129,6 +129,21 @@ pub fn main() -> u8 needs { std.sys.Host } fails { std.sys.IoError, settings.Set
                     "UNREADABLE (wrong key or damaged value)"
                 }
                 out.push("conn ${r.id} user=${r.username} password=${pw} private_key=${pk}\n")
+            }
+            std.sys.Stdio.write_out(out)?
+        }
+        return 0
+    }
+    if cmd == "sessions-db" {
+        let db_path = std.sys.Env.var("DB_PATH") ?? "wrm.db"
+        provide { sql.sqlite.Open(db_path, .{}) } {
+            // ensure_schema is a no-op on a database Go already shaped
+            sessions.ensure_schema()?
+            let n = sessions.count()?
+            let out = "sessions: ${n}\n"
+            for r in sessions.list_all()? {
+                let user = match r.user_id { .Some(u) => "${u}", .None => "-" }
+                out.push("${r.id} ${r.name} locked=${r.locked} user=${user}\n")
             }
             std.sys.Stdio.write_out(out)?
         }

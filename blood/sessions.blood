@@ -1,0 +1,232 @@
+namespace wrm.sessions
+
+// Blood port of the saved-sessions storage from remote-manager: the sessions
+// table (initDB in main.go) and the SESSIONS API's storage calls (main.go).
+// Additive migrations only, and the shape matches Go's exactly, so the Go
+// binary still starts on a Blood-written database and vice versa:
+//   - CREATE TABLE IF NOT EXISTS with Go's columns (no layout);
+//   - the layout column arrives by ALTER, like Go's migration list; an
+//   already-migrated database is a no-op (Go's loop would warn "duplicate
+//   column" and continue — same outcome, silently).
+//
+// The CRUD below stays private until P3 wires it into the sessions API
+// (Go's handlers are the path it replaces); the tests exercise it fully.
+//
+// The pane-name JOIN of Go's loadSessions is a display concern of the API
+// layer (it needs the auth/share rules); this module stores and reads rows.
+
+// maxSessionLayout (main.go): 256 KiB of layout JSON per session.
+pub const MAX_LAYOUT: u64 = 256 * 1024
+
+// The storage-level outcomes the API maps to 400 / 404 / 403 (main.go's
+// "Session layout too large", "Not found", "Session is locked — unlock it
+// before overwriting its windows").
+@derive(Copy, std.Eq, std.Show)
+pub enum SessionError {
+    LayoutTooLarge,
+    NotFound,
+    LockedLayoutChange,
+}
+
+@derive(sql.Row)
+pub struct SessionRow {
+    id: i64,
+    name: str,
+    created_at: str,
+    locked: i64, // SQLite INTEGER: 0 or 1
+    pane1_conn_id: Option<i64>,
+    pane1_mode: str,
+    pane2_conn_id: Option<i64>,
+    pane2_mode: str,
+    user_id: Option<i64>,
+    layout: str,
+}
+
+// ensure_schema creates the table exactly as Go's initDB does, then adds the
+// layout column the way Go's migration list does.
+pub fn ensure_schema() needs { sql.Db } fails { sql.Error } {
+    sql.exec_script("CREATE TABLE IF NOT EXISTS sessions (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, created_at TEXT NOT NULL, locked INTEGER NOT NULL DEFAULT 0, pane1_conn_id INTEGER REFERENCES connections(id) ON DELETE SET NULL, pane1_mode TEXT NOT NULL DEFAULT '', pane2_conn_id INTEGER REFERENCES connections(id) ON DELETE SET NULL, pane2_mode TEXT NOT NULL DEFAULT '', user_id INTEGER DEFAULT NULL)")?
+    // The layout column arrives by ALTER, like Go's migration list. Go's
+    // loop tolerates "duplicate column" (it logs and continues); Blood's
+    // layer reports that refusal as Syntax — the statement is a fixed
+    // literal, so that is the only refusal expected here — and anything
+    // else propagates.
+    let _ = try { sql"ALTER TABLE sessions ADD COLUMN layout TEXT NOT NULL DEFAULT ''".exec()? } catch {
+        sql.Error.Syntax { .. } => 0i64,
+        _ => ?
+    }
+}
+
+// create mirrors the INSERT of the sessions API; it returns the new row's id.
+priv fn create(name: str, created_at: str, locked: bool, pane1_conn_id: Option<i64>, pane1_mode: str, pane2_conn_id: Option<i64>, pane2_mode: str, user_id: Option<i64>, layout: str) -> i64 needs { sql.Db } fails { sql.Error, SessionError } {
+    if layout.len() > MAX_LAYOUT {
+        fail SessionError.LayoutTooLarge
+    }
+    let lock_val = if locked { 1i64 } else { 0i64 }
+    sql"INSERT INTO sessions(name, created_at, locked, pane1_conn_id, pane1_mode, pane2_conn_id, pane2_mode, user_id, layout) VALUES($name, $created_at, $lock_val, $pane1_conn_id, $pane1_mode, $pane2_conn_id, $pane2_mode, $user_id, $layout)".exec()?
+    sql.scalar<i64>("SELECT last_insert_rowid()", [])?
+}
+
+// load mirrors loadSessions: one user's sessions, newest first. (The pane
+// names the Go version joins for display come with the API layer.)
+priv fn load(user_id: i64) -> Vec<SessionRow> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT id, name, created_at, locked, pane1_conn_id, pane1_mode, pane2_conn_id, pane2_mode, user_id, layout FROM sessions WHERE user_id = $user_id ORDER BY created_at DESC".query_as<SessionRow>()?
+}
+
+// owns mirrors userOwnsSession: the session exists and belongs to the user.
+priv fn owns(id: i64, user_id: i64) -> bool needs { sql.Db } fails { sql.Error } {
+    let n = sql.scalar<i64>("SELECT COUNT(1) FROM sessions WHERE id = $id AND user_id = $user_id", [])?
+    n > 0
+}
+
+// update mirrors the PUT handler's storage call: nil layout keeps the stored
+// one; a locked session refuses a different layout (LockedLayoutChange).
+priv fn update(id: i64, user_id: i64, name: str, locked: bool, pane1_conn_id: Option<i64>, pane1_mode: str, pane2_conn_id: Option<i64>, pane2_mode: str, layout: Option<str>) needs { sql.Db } fails { sql.Error, SessionError } {
+    let cur = try { load_for(id)? } catch { _ => fail SessionError.NotFound }
+    if !owns(id, user_id)? {
+        fail SessionError.NotFound
+    }
+    let new_layout = match layout {
+        .Some(l) => l,
+        .None => cur.layout.clone(),
+    }
+    if new_layout.len() > MAX_LAYOUT {
+        fail SessionError.LayoutTooLarge
+    }
+    let cur_locked = cur.locked == 1
+    if cur_locked && locked && new_layout != cur.layout {
+        fail SessionError.LockedLayoutChange
+    }
+    let lock_val = if locked { 1i64 } else { 0i64 }
+    let _ = sql"UPDATE sessions SET name = $name, locked = $lock_val, pane1_conn_id = $pane1_conn_id, pane1_mode = $pane1_mode, pane2_conn_id = $pane2_conn_id, pane2_mode = $pane2_mode, layout = $new_layout WHERE id = $id".exec()?
+}
+
+// delete mirrors the DELETE handler: only the owning user may delete.
+priv fn delete(id: i64, user_id: i64) needs { sql.Db } fails { sql.Error, SessionError } {
+    if !owns(id, user_id)? {
+        fail SessionError.NotFound
+    }
+    let _ = sql"DELETE FROM sessions WHERE id = $id AND user_id = $user_id".exec()?
+}
+
+// delete_for_user mirrors users.go's cleanup when a user is removed.
+priv fn delete_for_user(user_id: i64) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"DELETE FROM sessions WHERE user_id = $user_id".exec()?
+}
+
+// count mirrors the COUNT(*) main.go runs at start ("DB ready: N sessions").
+pub fn count() -> i64 needs { sql.Db } fails { sql.Error } {
+    sql.scalar<i64>("SELECT COUNT(*) FROM sessions", [])?
+}
+
+// list_all reads every session (the admin probe; Go's loadSessions is per-user).
+pub fn list_all() -> Vec<SessionRow> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT id, name, created_at, locked, pane1_conn_id, pane1_mode, pane2_conn_id, pane2_mode, user_id, layout FROM sessions ORDER BY created_at DESC".query_as<SessionRow>()?
+}
+
+// The sessions table references connections(id), and Blood's SQLite layer
+// wants a foreign key's target to exist before an INSERT. In production the
+// connections table is already there (Go's initDB creates it first); the
+// memory tests make a minimal one.
+priv fn connections_fixture() needs { sql.Db } fails { sql.Error } {
+    sql.exec_script("CREATE TABLE IF NOT EXISTS connections (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL DEFAULT '')")?
+}
+
+// One session by id (the update path reads the stored row first).
+priv fn load_for(id: i64) -> SessionRow needs { sql.Db } fails { sql.Error, SessionError } {
+    let rows = sql"SELECT id, name, created_at, locked, pane1_conn_id, pane1_mode, pane2_conn_id, pane2_mode, user_id, layout FROM sessions WHERE id = $id".query_as<SessionRow>()?
+    if rows.len() == 0 {
+        fail SessionError.NotFound
+    }
+    rows[0].clone()
+}
+
+test "sessions round-trip on memory sqlite" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+        connections_fixture()?
+        ensure_schema()?
+        let a = create("desk", "2026-01-02 10:00:00", false, .None, "", .None, "", .Some(7), "")?
+        let b = create("laptop", "2026-01-03 10:00:00", true, .None, "", .None, "", .Some(7), "pane-data")?
+        assert a != b
+        let mine = load(7)?
+        assert mine.len() == 2
+        // newest first, like the Go query
+        assert mine[0].name == "laptop"
+        assert mine[1].name == "desk"
+        assert owns(a, 7)?
+        assert !owns(a, 8)?
+        assert owns(b, 7)?
+        update(a, 7, "desk2", false, .None, "", .None, "", .Some("x"))?
+        let after = load(7)?
+        assert after[1].name == "desk2"
+        delete(a, 7)?
+        assert load(7)?.len() == 1
+        delete_for_user(7)?
+        assert load(7)?.len() == 0
+    }
+}
+
+test "layout limit is enforced" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+        connections_fixture()?
+        ensure_schema()?
+        let big = Vec.new<u8>()
+        for i in 0..MAX_LAYOUT + 1 {
+            big.push(97)
+        }
+        let big_str = big.to_str()?
+        // the sentinel after `?` marks success, so the arms can unify on
+        // SessionError and a wrong outcome fails the assert
+        let bad = try { create("s", "2026-01-02 10:00:00", false, .None, "", .None, "", .Some(1), big_str)?; SessionError.NotFound } catch { SessionError.LayoutTooLarge => SessionError.LayoutTooLarge, _ => SessionError.NotFound }
+        assert bad == SessionError.LayoutTooLarge
+        // the exact limit is fine
+        let ok_str = big.slice(0, MAX_LAYOUT).to_str()?
+        let id = create("s", "2026-01-02 10:00:00", false, .None, "", .None, "", .Some(1), ok_str)?
+        assert id > 0
+    }
+}
+
+test "a locked session refuses a different layout" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+        connections_fixture()?
+        ensure_schema()?
+        let id = create("s", "2026-01-02 10:00:00", true, .None, "", .None, "", .Some(1), "old")?
+        // same layout while locked: allowed
+        update(id, 1, "s", true, .None, "", .None, "", .Some("old"))?
+        // a different layout while locked: refused
+        let bad = try { update(id, 1, "s2", true, .None, "", .None, "", .Some("new"))?; SessionError.NotFound } catch { SessionError.LockedLayoutChange => SessionError.LockedLayoutChange, _ => SessionError.NotFound }
+        assert bad == SessionError.LockedLayoutChange
+        // unlock, then the change goes through
+        update(id, 1, "s2", false, .None, "", .None, "", .Some("new"))?
+        let rows = load(1)?
+        assert rows[0].layout == "new"
+        assert rows[0].locked == 0
+    }
+}
+
+test "ensure_schema is additive on an old database" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+        // the shape Go wrote before the layout column existed
+        sql.exec_script("CREATE TABLE sessions (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, created_at TEXT NOT NULL, locked INTEGER NOT NULL DEFAULT 0, pane1_conn_id INTEGER, pane1_mode TEXT NOT NULL DEFAULT '', pane2_conn_id INTEGER, pane2_mode TEXT NOT NULL DEFAULT '', user_id INTEGER DEFAULT NULL)")?
+        sql"INSERT INTO sessions(name, created_at, locked, user_id) VALUES('old', '2025-01-01 00:00:00', 0, 1)".exec()?
+        connections_fixture()?
+        ensure_schema()?
+        let rows = load(1)?
+        assert rows.len() == 1
+        assert rows[0].layout == ""
+        assert rows[0].name == "old"
+    }
+}
+
+test "another user cannot see or delete the session" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+        connections_fixture()?
+        ensure_schema()?
+        let id = create("mine", "2026-01-02 10:00:00", false, .None, "", .None, "", .Some(1), "")?
+        assert load(2)?.len() == 0
+        let bad = try { delete(id, 2)?; SessionError.LayoutTooLarge } catch { SessionError.NotFound => SessionError.NotFound, _ => SessionError.LayoutTooLarge }
+        assert bad == SessionError.NotFound
+        assert load(1)?.len() == 1
+    }
+}
+
