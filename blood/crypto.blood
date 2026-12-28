@@ -1,0 +1,214 @@
+namespace wrm.crypto
+
+// Blood port of the secret encryption from remote-manager/security.go
+// (encryptWith / decryptWith / encryptValue / decryptValue) and the key
+// loading from keystore.go (ENCRYPTION_KEY, ENCRYPTION_KEY_FILE, <db>.key).
+//
+// The format is byte-compatible with Go: AES-256-GCM, a fresh random 12-byte
+// nonce per encryption, stored as "ENC:" + base64Std(nonce || ciphertext ||
+// tag). Both binaries can read and write the same database.
+//
+// NOTE: Blood's crypto is unaudited (pre-alpha). The owner approved using it
+// for this port; the format stays Go-compatible so the Go binary remains the
+// fallback until Blood's crypto is audited. See blood/PORTING.md.
+
+@derive(Copy)
+pub enum CryptoError {
+    NoKey,            // no ENCRYPTION_KEY, ENCRYPTION_KEY_FILE and no <db>.key
+    KeyFileShort,     // a key file with fewer than 16 characters
+    BadKeyLength,     // a key that is not 32 bytes after derivation
+    CiphertextShort,  // an ENC: value shorter than nonce + tag
+    DecryptFailed,    // the tag does not verify (wrong key or damaged data)
+    Base64Bad,        // the ENC: payload is not valid base64
+}
+
+pub const ENC_PREFIX: str = "ENC:"
+pub const NONCE_LEN: u64 = 12
+pub const TAG_LEN: u64 = 16
+pub const KEY_LEN: u64 = 32
+pub const KEY_CHECK_INFO: str = "wrm-data-key-check"
+
+// legacyDeriveKey from security.go: a short ENCRYPTION_KEY is filled up with
+// zeros to 32 characters and the first 32 bytes are used as the key. Go
+// slices bytes, so this works on bytes too (a multibyte key is cut like Go).
+pub fn legacy_derive_key(v: str) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    b.push_str(v)
+    while b.len() < KEY_LEN {
+        b.push_byte(48) // '0'
+    }
+    b.into_vec().slice(0, KEY_LEN)
+}
+
+// keyFromFileContent from keystore.go: 32 bytes of hex are used as the key,
+// anything else is SHA-256'd.
+pub fn key_from_content(content: str) -> Vec<u8> {
+    let trimmed = content.trim()
+    let probe = Vec.new<u8>()
+    let ok = try { probe.push_hex_decoded(trimmed)?; true } catch { std.Malformed => false }
+    if ok && probe.len() == KEY_LEN {
+        probe
+    } else {
+        let d = std.crypto.sha256(std.bytes.of_str(trimmed).view_of())
+        let out = std.bytes.Bytes.new()
+        out.push_bytes(d)
+        out.into_vec()
+    }
+}
+
+// load_key mirrors the order Go uses: ENCRYPTION_KEY, then ENCRYPTION_KEY_FILE,
+// then the automatically generated <db>.key next to the database. The keystore
+// (WRM_KEYSTORE wrapped keys) is not supported here.
+pub fn load_key(db_path: str) -> Vec<u8> needs { std.sys.Env, std.sys.Fs } fails { CryptoError, std.sys.IoError, std.Malformed } {
+    if std.sys.Env.var("ENCRYPTION_KEY") is .Some(v) {
+        return legacy_derive_key(v)
+    }
+    if std.sys.Env.var("ENCRYPTION_KEY_FILE") is .Some(p) {
+        let text = std.sys.Fs.read_text(p)?
+        if text.trim().len() < 16 {
+            fail .KeyFileShort
+        }
+        return key_from_content(text)
+    }
+    let path = db_path.clone()
+    path.push(".key")
+    if !std.sys.Fs.exists(path)? {
+        fail .NoKey
+    }
+    key_from_content(std.sys.Fs.read_text(path)?)
+}
+
+// key_check_value from keystore.go: the first 32 hex characters of
+// HMAC-SHA256(key, "wrm-data-key-check"). The database stores it as
+// _encryption_key_check so WRM can tell whether a key matches the database.
+pub fn key_check_value(key: [u8]) -> str fails { std.Malformed } {
+    let mac = std.crypto.hmac_sha256(key, std.bytes.of_str(KEY_CHECK_INFO).view_of())
+    let hex = Vec.new<u8>()
+    for i in 0..8 {
+        // two bytes per 4 hex chars: 32 chars, like Go's hex(...)[:32]
+        let w = mac[2 * i].to_u64() * 256 + mac[2 * i + 1].to_u64()
+        hex.push_hex(w, 4, .Lower)
+    }
+    hex.to_str()?
+}
+
+// encryptWith from security.go: "ENC:" + base64Std(nonce || ct || tag).
+pub fn encrypt_with(key: [u8], plaintext: str) -> str needs { std.sys.Random } fails { CryptoError, std.crypto.AeadError, std.os.Errno } {
+    if key.len() != KEY_LEN {
+        fail .BadKeyLength
+    }
+    if plaintext.len() == 0 {
+        return ""
+    }
+    let nonce = std.sys.Random.bytes(NONCE_LEN)?
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(nonce.view_of())
+    std.crypto.aes_gcm_seal(key, nonce.view_of(), [], std.bytes.of_str(plaintext).view_of(), mut out)?
+    let s = ENC_PREFIX.clone()
+    s.push(std.enc.base64_str(out.view_of(), .Standard))
+    s
+}
+
+// decryptWith from security.go. A value without the ENC: prefix is returned
+// as it is (legacy plain text, migrated on the first Go start). Unlike Go's
+// decryptValue this reports failures instead of returning "", so the CLI can
+// tell the owner a secret is unreadable.
+pub fn decrypt_with(key: [u8], value: str) -> str fails { CryptoError, std.crypto.AeadError } {
+    if key.len() != KEY_LEN {
+        fail .BadKeyLength
+    }
+    if value.len() == 0 {
+        return ""
+    }
+    if !value.starts_with(ENC_PREFIX) {
+        return value.clone()
+    }
+    let payload = value[ENC_PREFIX.len()..value.len()]
+    let decoded = std.enc.base64_decode_vec(std.bytes.of_str(payload).view_of(), .Standard) catch { std.Malformed => fail .Base64Bad }
+    if decoded.len() < NONCE_LEN + TAG_LEN {
+        fail .CiphertextShort
+    }
+    let out = std.bytes.Bytes.new()
+    std.crypto.aes_gcm_open(key, decoded.slice(0, NONCE_LEN), [], decoded.slice(NONCE_LEN, decoded.len()), mut out)?
+    out.to_str() catch { std.Malformed => fail .DecryptFailed }
+}
+
+// encryptValue from security.go: encrypt with the installation key.
+pub fn encrypt_value(plaintext: str, db_path: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Random } fails { CryptoError, std.sys.IoError, std.Malformed, std.crypto.AeadError, std.os.Errno } {
+    if plaintext.len() == 0 {
+        return ""
+    }
+    encrypt_with(load_key(db_path)?, plaintext)?
+}
+
+// decrypt_value with the Go fail-safe: an unreadable value becomes "".
+pub fn decrypt_value(value: str, db_path: str) -> str needs { std.sys.Env, std.sys.Fs } fails { CryptoError, std.sys.IoError, std.Malformed } {
+    if value.len() == 0 {
+        return ""
+    }
+    decrypt_with(load_key(db_path)?, value) ?? ""
+}
+
+test "legacy_derive_key pads a short key to 32 bytes" {
+    let k = legacy_derive_key("abc")
+    assert k.len() == 32
+    assert k.view_of()[0] == 97u8 // 'a'
+    assert k.view_of()[3] == 48u8 // '0'
+}
+
+test "key_from_content uses hex keys as they are" {
+    let k = key_from_content("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f")
+    assert k.len() == 32
+    assert k.view_of()[1] == 0x01u8
+}
+
+test "key_from_content hashes non-hex content" {
+    let k = key_from_content("not-a-hex-key-file")
+    assert k.len() == 32
+    let d = std.crypto.sha256(std.bytes.of_str("not-a-hex-key-file").view_of())
+    for i in 0..32 {
+        assert k.view_of()[i] == d[i]
+    }
+}
+
+test "key_check_value is stable and 32 chars" {
+    let k = legacy_derive_key("demo-key-for-check")
+    let c = key_check_value(k.view_of())?
+    assert c.len() == 32
+    assert c == key_check_value(k.view_of())?
+}
+
+test "encrypt round-trips with a fixed key" {
+    provide { std.sys.Random.Live } {
+        let key = legacy_derive_key("demo-secret-key-material!!")
+        let enc = encrypt_with(key.view_of(), "hunter2")?
+        assert enc.starts_with("ENC:")
+        let back = decrypt_with(key.view_of(), enc)?
+        assert back == "hunter2"
+    }
+}
+
+test "empty values stay empty" {
+    provide { std.sys.Random.Live } {
+        let key = legacy_derive_key("demo-secret-key-material!!")
+        assert encrypt_with(key.view_of(), "")? == ""
+        assert decrypt_with(key.view_of(), "")? == ""
+    }
+}
+
+test "a wrong key cannot open the value" {
+    provide { std.sys.Random.Live } {
+        let k1 = legacy_derive_key("demo-secret-key-material!!")
+        let k2 = legacy_derive_key("demo-other-key-material---")
+        let enc = encrypt_with(k1.view_of(), "hunter2")?
+        let back = decrypt_with(k2.view_of(), enc) ?? ""
+        assert back == ""
+    }
+}
+
+test "values without the prefix pass through" {
+    provide { std.sys.Random.Live } {
+        let key = legacy_derive_key("demo-secret-key-material!!")
+        assert decrypt_with(key.view_of(), "plain-legacy-value")? == "plain-legacy-value"
+    }
+}
