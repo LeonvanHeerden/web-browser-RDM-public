@@ -11,10 +11,10 @@ pub fn version() -> str {
 }
 
 pub fn usage() -> str {
-    "usage: wrm <command>\n\ncommands:\n  version    print the version\n  settings   list the default setting specs\n  serve      not implemented yet (see blood/PORTING.md)\n"
+    "usage: wrm <command>\n\ncommands:\n  version       print the version\n  settings      list the default setting specs\n  settings-db   effective settings from the SQLite store\n  settings-set  validate and store one setting\n  serve         not implemented yet (see blood/PORTING.md)\n"
 }
 
-pub fn main() -> u8 needs { std.sys.Host } fails { std.sys.IoError } {
+pub fn main() -> u8 needs { std.sys.Host } fails { std.sys.IoError, settings.SettingError, sql.Error } {
     let args = std.os.args()
     if args.len() == 0 {
         std.sys.Stdio.write_out(usage())?
@@ -31,6 +31,51 @@ pub fn main() -> u8 needs { std.sys.Host } fails { std.sys.IoError } {
             out.push("${s.key} = ${s.default}\n")
         }
         std.sys.Stdio.write_out(out)?
+        return 0
+    }
+    if cmd == "settings-db" {
+        let db_path = std.sys.Env.var("DB_PATH") ?? "wrm.db"
+        let specs = settings.default_specs()
+        let env = Map.new<str, str>()
+        for s in specs {
+            let .Some(v) = std.sys.Env.var(settings.env_name(s.key)) else { continue }
+            env.insert(settings.env_name(s.key), v.clone())
+            if s.alias != "" {
+                let .Some(av) = std.sys.Env.var(s.alias) else { continue }
+                env.insert(s.alias.clone(), av.clone())
+            }
+        }
+        provide { sql.sqlite.Open(db_path, .{}) } {
+            store.ensure_schema()?
+            let stored = store.load_all()?
+            let out = ""
+            for s in specs {
+                let (v, locked) = settings.resolve(s, stored, env)
+                let suffix = if locked { " (locked by env)" } else { "" }
+                out.push("${s.key} = ${v}${suffix}\n")
+            }
+            std.sys.Stdio.write_out(out)?
+        }
+        return 0
+    }
+    if cmd == "settings-set" {
+        if args.len() < 3 {
+            std.sys.Stdio.write_out("usage: wrm settings-set <key> <value>\n")?
+            return 2
+        }
+        let db_path = std.sys.Env.var("DB_PATH") ?? "wrm.db"
+        let key = args[1]
+        let value = args[2]
+        provide { sql.sqlite.Open(db_path, .{}) } {
+            store.ensure_schema()?
+            let .Some(sp) = settings.spec_for(settings.default_specs(), key) else {
+                std.sys.Stdio.write_out("unknown setting: $key\n")?
+                return 2
+            }
+            let v = settings.validate(sp, value)?
+            store.save(key, v)?
+            std.sys.Stdio.write_out("${key} = ${v}\n")?
+        }
         return 0
     }
     if cmd == "serve" {

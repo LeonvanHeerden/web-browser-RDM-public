@@ -1,9 +1,15 @@
 namespace wrm.settings
 
-// Blood port of remote-manager/settings.go (the settingSpec table and its
-// validation rules). Only a representative subset of the specs is ported so
-// far; the full table and the app_settings storage layer are tracked in
-// blood/PORTING.md.
+// Blood port of remote-manager/settings.go: the settingSpec table (231
+// entries, generated from the Go source so the two stay comparable), the
+// validation rules (validateSetting) and the environment forcing
+// (settingEnv / getSetting). The storage layer lives in store.blood.
+//
+// Differences from Go, tracked in blood/PORTING.md:
+// - the "who" policy enum extension (operators / teams:<name>) is not
+//   ported yet;
+// - "json" values are normalised ("" -> "[]") but not structurally
+//   validated yet.
 
 @derive(Copy, Eq) pub enum SettingKind { Bool, Int, Enum, String, Json }
 
@@ -22,93 +28,356 @@ pub struct SettingSpec {
     min: i64,
     max: i64,
     restart: bool,
+    alias: str,
 }
 
-pub fn spec(key: str, default: str, kind: SettingKind) -> SettingSpec {
-    SettingSpec { key: key.clone(), default: default.clone(), kind, choices: [], min: 0, max: 0, restart: false }
-}
-
-// The accounts & sign-in group of settingSpecs, ported from settings.go.
 pub fn default_specs() -> Vec<SettingSpec> {
     let specs = []
-    let s = spec("security_level", "home", .Enum)
-    s.choices = ["home", "business", "enterprise"]
-    specs.push(s)
-    let s = spec("registration", "closed", .Enum)
-    s.choices = ["closed", "open"]
-    specs.push(s)
-    specs.push(spec("require_https", "0", .Bool))
-    specs.push(spec("hsts", "1", .Bool))
-    let s = spec("require_2fa", "off", .Enum)
-    s.choices = ["off", "admins", "all"]
-    specs.push(s)
-    let s = spec("step_up_minutes", "10", .Int)
-    s.min = 1
-    s.max = 240
-    specs.push(s)
-    specs.push(spec("share_listen_addr", "", .String))
+    specs.push(SettingSpec { key: "security_level", default: "home", kind: .Enum, choices: ["home", "business", "enterprise"], min: 0, max: 0, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "registration", default: "closed", kind: .Enum, choices: ["closed", "open"], min: 0, max: 0, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "require_https", default: "0", kind: .Bool, choices: [], min: 0, max: 0, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "hsts", default: "1", kind: .Bool, choices: [], min: 0, max: 0, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "install_profile", default: "", kind: .Enum, choices: ["personal", "server"], min: 0, max: 0, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "share_listen_addr", default: "", kind: .String, choices: [], min: 0, max: 0, restart: true, alias: "" })
+    specs.push(SettingSpec { key: "access_mode", default: "any", kind: .Enum, choices: ["any", "allowlist", "proxy"], min: 0, max: 0, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "access_allow_cidrs", default: "", kind: .String, choices: [], min: 0, max: 0, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "cf_access_team_domain", default: "", kind: .String, choices: [], min: 0, max: 0, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "cf_access_aud", default: "", kind: .String, choices: [], min: 0, max: 0, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "cf_access_email_login", default: "0", kind: .Bool, choices: [], min: 0, max: 0, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "require_2fa", default: "off", kind: .Enum, choices: ["off", "admins", "all"], min: 0, max: 0, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "require_step_up", default: "0", kind: .Bool, choices: [], min: 0, max: 0, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "passkeys", default: "1", kind: .Bool, choices: [], min: 0, max: 0, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "passkey_login", default: "passwordless", kind: .Enum, choices: ["passwordless", "second_factor", "off"], min: 0, max: 0, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "passkey_synced", default: "1", kind: .Bool, choices: [], min: 0, max: 0, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "step_up_minutes", default: "10", kind: .Int, choices: [], min: 1, max: 240, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "jit_enabled", default: "0", kind: .Bool, choices: [], min: 0, max: 0, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "jit_max_minutes", default: "480", kind: .Int, choices: [], min: 15, max: 1440, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "jit_default_minutes", default: "60", kind: .Int, choices: [], min: 1, max: 1440, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "jit_require_reason", default: "1", kind: .Bool, choices: [], min: 0, max: 0, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "ssh_ca_enabled", default: "0", kind: .Bool, choices: [], min: 0, max: 0, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "ssh_ca_ttl_seconds", default: "300", kind: .Int, choices: [], min: 60, max: 3600, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "ssh_ca_principals", default: "{conn_user}", kind: .String, choices: [], min: 0, max: 0, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "ssh_ca_source_address", default: "", kind: .String, choices: [], min: 0, max: 0, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "ssh_ca_users", default: "admins", kind: .Enum, choices: ["admins", "all"], min: 0, max: 0, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "ssh_ca_user_principals", default: "", kind: .String, choices: [], min: 0, max: 0, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "screen_lock_mode", default: "server", kind: .Enum, choices: ["browser", "remember", "server"], min: 0, max: 0, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "screen_lock_max_minutes", default: "0", kind: .Int, choices: [], min: 0, max: 1440, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "screen_lock_pin", default: "1", kind: .Bool, choices: [], min: 0, max: 0, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "screen_lock_max_failures", default: "0", kind: .Int, choices: [], min: 0, max: 100, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "appearance_default_theme", default: "graphite", kind: .String, choices: [], min: 0, max: 0, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "appearance_custom_css", default: "1", kind: .Bool, choices: [], min: 0, max: 0, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "appearance_lock", default: "0", kind: .Bool, choices: [], min: 0, max: 0, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "ui_mode_lock", default: "0", kind: .Bool, choices: [], min: 0, max: 0, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "appearance_shared_themes", default: "[]", kind: .Json, choices: [], min: 0, max: 0, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "break_glass_ips", default: "", kind: .String, choices: [], min: 0, max: 0, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "local_login", default: "all", kind: .Enum, choices: ["all", "break_glass"], min: 0, max: 0, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "oidc_revalidate_minutes", default: "60", kind: .Int, choices: [], min: 5, max: 1440, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "oidc_unverified_hours", default: "12", kind: .Int, choices: [], min: 1, max: 720, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "ldap_sync_minutes", default: "15", kind: .Int, choices: [], min: 5, max: 1440, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "alert_failed_signins", default: "10", kind: .Int, choices: [], min: 0, max: 1000, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "alert_failed_signins_minutes", default: "10", kind: .Int, choices: [], min: 1, max: 1440, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "alert_break_glass", default: "1", kind: .Bool, choices: [], min: 0, max: 0, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "alert_new_admin", default: "1", kind: .Bool, choices: [], min: 0, max: 0, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "alert_secret_reveal", default: "1", kind: .Bool, choices: [], min: 0, max: 0, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "alert_ai_full_access", default: "1", kind: .Bool, choices: [], min: 0, max: 0, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "alert_audit_off", default: "1", kind: .Bool, choices: [], min: 0, max: 0, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "alert_cli_reset", default: "1", kind: .Bool, choices: [], min: 0, max: 0, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "mail_security_notices", default: "1", kind: .Bool, choices: [], min: 0, max: 0, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "user_email_self", default: "1", kind: .Bool, choices: [], min: 0, max: 0, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "password_reset_mail", default: "all", kind: .Enum, choices: ["all", "users", "off"], min: 0, max: 0, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "registration_verify_email", default: "1", kind: .Bool, choices: [], min: 0, max: 0, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "cli_password_reset", default: "alert", kind: .Enum, choices: ["alert", "stopped", "confirm"], min: 0, max: 0, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "password_min_length", default: "8", kind: .Int, choices: [], min: 6, max: 128, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "session_idle_hours", default: "168", kind: .Int, choices: [], min: 1, max: 8760, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "session_max_days", default: "30", kind: .Int, choices: [], min: 1, max: 365, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "login_max_failures", default: "10", kind: .Int, choices: [], min: 3, max: 100, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "allow_server_keys", default: "0", kind: .Bool, choices: [], min: 0, max: 0, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "host_key_policy", default: "tofu", kind: .Enum, choices: ["tofu", "strict", "off"], min: 0, max: 0, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "max_upload_mb", default: "0", kind: .Int, choices: [], min: 0, max: 1048576, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "allow_secret_export", default: "1", kind: .Bool, choices: [], min: 0, max: 0, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "allow_link_shares", default: "1", kind: .Bool, choices: [], min: 0, max: 0, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "link_share_max_days", default: "0", kind: .Int, choices: [], min: 0, max: 3650, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "chat_file_max_mb", default: "5", kind: .Int, choices: [], min: 0, max: 25, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "voice_enabled", default: "1", kind: .Bool, choices: [], min: 0, max: 0, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "voice_max_participants", default: "12", kind: .Int, choices: [], min: 2, max: 50, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "ice_servers", default: "[{\"urls\":[\"stun:stun.l.google.com:19302\",\"stun:stun.cloudflare.com:3478\"]}]", kind: .Json, choices: [], min: 0, max: 0, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "turn_enabled", default: "1", kind: .Bool, choices: [], min: 0, max: 0, restart: true, alias: "" })
+    specs.push(SettingSpec { key: "turn_bind", default: "127.0.0.1", kind: .String, choices: [], min: 0, max: 0, restart: true, alias: "" })
+    specs.push(SettingSpec { key: "turn_port", default: "3478", kind: .Int, choices: [], min: 1, max: 65535, restart: true, alias: "" })
+    specs.push(SettingSpec { key: "turn_public_ip", default: "", kind: .String, choices: [], min: 0, max: 0, restart: true, alias: "" })
+    specs.push(SettingSpec { key: "turn_host", default: "", kind: .String, choices: [], min: 0, max: 0, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "turn_relay_ports", default: "49152-65535", kind: .String, choices: [], min: 0, max: 0, restart: true, alias: "" })
+    specs.push(SettingSpec { key: "turn_allow_private", default: "0", kind: .Bool, choices: [], min: 0, max: 0, restart: true, alias: "" })
+    specs.push(SettingSpec { key: "tunnels_enabled", default: "1", kind: .Bool, choices: [], min: 0, max: 0, restart: false, alias: "TUNNELS_ENABLED" })
+    specs.push(SettingSpec { key: "tunnel_users", default: "all", kind: .Enum, choices: ["all", "admins"], min: 0, max: 0, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "tunnel_bind_any", default: "0", kind: .Bool, choices: [], min: 0, max: 0, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "tunnel_remote_forward", default: "off", kind: .Enum, choices: ["off", "admins", "all"], min: 0, max: 0, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "tunnel_idle_minutes", default: "0", kind: .Int, choices: [], min: 0, max: 10080, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "terminal_clipboard_write", default: "0", kind: .Bool, choices: [], min: 0, max: 0, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "terminal_links", default: "confirm", kind: .Enum, choices: ["off", "confirm", "open"], min: 0, max: 0, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "terminal_inline_images", default: "0", kind: .Bool, choices: [], min: 0, max: 0, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "broadcast_enabled", default: "1", kind: .Bool, choices: [], min: 0, max: 0, restart: false, alias: "BROADCAST_ENABLED" })
+    specs.push(SettingSpec { key: "desktop_enabled", default: "1", kind: .Bool, choices: [], min: 0, max: 0, restart: false, alias: "REMOTE_DESKTOP_ENABLED" })
+    specs.push(SettingSpec { key: "desktop_clipboard", default: "0", kind: .Bool, choices: [], min: 0, max: 0, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "desktop_file_transfer", default: "0", kind: .Bool, choices: [], min: 0, max: 0, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "guacd_address", default: "127.0.0.1:4822", kind: .String, choices: [], min: 0, max: 0, restart: false, alias: "GUACD_ADDRESS" })
+    specs.push(SettingSpec { key: "guacd_auto", default: "1", kind: .Bool, choices: [], min: 0, max: 0, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "desktop_tunnel_bind", default: "127.0.0.1", kind: .String, choices: [], min: 0, max: 0, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "bmc_enabled", default: "1", kind: .Bool, choices: [], min: 0, max: 0, restart: false, alias: "BMC_ENABLED" })
+    specs.push(SettingSpec { key: "serial_ports", default: "admins", kind: .Enum, choices: ["off", "admins", "all"], min: 0, max: 0, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "network_tools", default: "admins", kind: .Enum, choices: ["off", "admins", "all"], min: 0, max: 0, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "proxies", default: "all", kind: .Enum, choices: ["off", "admins", "all"], min: 0, max: 0, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "status_enabled", default: "1", kind: .Bool, choices: [], min: 0, max: 0, restart: false, alias: "STATUS_ENABLED" })
+    specs.push(SettingSpec { key: "status_interval_seconds", default: "60", kind: .Int, choices: [], min: 15, max: 3600, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "status_jump_checks", default: "0", kind: .Bool, choices: [], min: 0, max: 0, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "workboard_ssh_metrics", default: "1", kind: .Bool, choices: [], min: 0, max: 0, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "addon_personal", default: "all", kind: .Enum, choices: ["off", "admins", "all"], min: 0, max: 0, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "addon_personal_max", default: "25", kind: .Int, choices: [], min: 1, max: 1000, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "addon_personal_mb", default: "256", kind: .Int, choices: [], min: 1, max: 100000, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "addon_http", default: "all", kind: .Enum, choices: ["off", "admins", "all"], min: 0, max: 0, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "addon_servers", default: "all", kind: .Enum, choices: ["off", "admins", "all"], min: 0, max: 0, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "addon_app_ports", default: "18780-18879", kind: .String, choices: [], min: 0, max: 0, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "addon_app_domain", default: "", kind: .String, choices: [], min: 0, max: 0, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "addon_app_idle_minutes", default: "30", kind: .Int, choices: [], min: 1, max: 1440, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "addon_app_local", default: "admins", kind: .Enum, choices: ["off", "admins"], min: 0, max: 0, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "addon_local_offers", default: "ask", kind: .Enum, choices: ["off", "ask", "auto"], min: 0, max: 0, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "notifications_enabled", default: "1", kind: .Bool, choices: [], min: 0, max: 0, restart: false, alias: "NOTIFICATIONS_ENABLED" })
+    specs.push(SettingSpec { key: "notify_min_interval_seconds", default: "60", kind: .Int, choices: [], min: 0, max: 86400, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "git_enabled", default: "1", kind: .Bool, choices: [], min: 0, max: 0, restart: false, alias: "GIT_ENABLED" })
+    specs.push(SettingSpec { key: "git_checks", default: "all", kind: .Enum, choices: ["off", "admins", "all"], min: 0, max: 0, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "git_check_interval_minutes", default: "60", kind: .Int, choices: [], min: 0, max: 10080, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "git_backup_words", default: "bkp,backup,bak,old,orig,prev,copy,kopija,stari,recyclebin,trash,snapshot", kind: .String, choices: [], min: 0, max: 0, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "git_check_parallel", default: "8", kind: .Int, choices: [], min: 1, max: 64, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "git_check_per_server", default: "2", kind: .Int, choices: [], min: 1, max: 8, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "git_update", default: "admins", kind: .Enum, choices: ["off", "admins", "all"], min: 0, max: 0, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "git_upgrade", default: "admins", kind: .Enum, choices: ["off", "admins", "all"], min: 0, max: 0, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "git_rollback", default: "admins", kind: .Enum, choices: ["off", "admins", "all"], min: 0, max: 0, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "git_restart", default: "admins", kind: .Enum, choices: ["off", "admins", "all"], min: 0, max: 0, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "git_install", default: "admins", kind: .Enum, choices: ["off", "admins", "all"], min: 0, max: 0, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "git_medium", default: "admins", kind: .Enum, choices: ["off", "admins", "all"], min: 0, max: 0, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "medium_log_output", default: "all", kind: .Enum, choices: ["none", "admins", "all"], min: 0, max: 0, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "medium_native", default: "admins", kind: .Enum, choices: ["off", "admins", "all"], min: 0, max: 0, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "medium_command_timeout", default: "300", kind: .Int, choices: [], min: 30, max: 86400, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "medium_default_engine", default: "native", kind: .Enum, choices: ["native", "original"], min: 0, max: 0, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "medium_build_user", default: "", kind: .String, choices: [], min: 0, max: 0, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "medium_transfer_timeout", default: "3600", kind: .Int, choices: [], min: 600, max: 86400, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "medium_docker_install", default: "1", kind: .Bool, choices: [], min: 0, max: 0, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "medium_host_ca", default: "1", kind: .Bool, choices: [], min: 0, max: 0, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "medium_ca_file", default: "", kind: .String, choices: [], min: 0, max: 0, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "git_transfer", default: "admins", kind: .Enum, choices: ["off", "admins", "all"], min: 0, max: 0, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "git_gitignore_mr", default: "admins", kind: .Enum, choices: ["off", "admins", "all"], min: 0, max: 0, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "git_schedule_grace_minutes", default: "30", kind: .Int, choices: [], min: 1, max: 1440, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "update_check", default: "1", kind: .Bool, choices: [], min: 0, max: 0, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "update_repo", default: "vedranius/web-browser-RDM-public", kind: .String, choices: [], min: 0, max: 0, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "update_proxy", default: "", kind: .String, choices: [], min: 0, max: 0, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "update_signing_keys", default: "", kind: .String, choices: [], min: 0, max: 0, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "update_allow_unsigned", default: "0", kind: .Bool, choices: [], min: 0, max: 0, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "self_update", default: "admins", kind: .Enum, choices: ["off", "admins"], min: 0, max: 0, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "bitwarden", default: "all", kind: .Enum, choices: ["off", "admins", "all"], min: 0, max: 0, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "bitwarden_idle_minutes", default: "15", kind: .Int, choices: [], min: 1, max: 240, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "ai_assistant", default: "off", kind: .Enum, choices: ["off", "admins", "all"], min: 0, max: 0, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "ai_help", default: "assistant", kind: .Enum, choices: ["off", "assistant", "admins", "all"], min: 0, max: 0, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "ai_kill_switch", default: "0", kind: .Bool, choices: [], min: 0, max: 0, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "ai_modes", default: "read_only,ask", kind: .String, choices: [], min: 0, max: 0, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "ai_profile_default", default: "policy", kind: .Enum, choices: ["policy", "observer", "rookie", "operator", "god"], min: 0, max: 0, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "ai_default_mode", default: "read_only", kind: .Enum, choices: ["read_only", "ask"], min: 0, max: 0, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "ai_mode_rules", default: "[]", kind: .Json, choices: [], min: 0, max: 0, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "ai_personal_keys", default: "off", kind: .Enum, choices: ["off", "admins", "all"], min: 0, max: 0, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "ai_provider_kinds", default: "anthropic,openai,azure,bedrock,vertex,openai_compatible,opencode,opencode_go", kind: .String, choices: [], min: 0, max: 0, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "ai_models", default: "", kind: .String, choices: [], min: 0, max: 0, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "ai_ollama_manage", default: "0", kind: .Bool, choices: [], min: 0, max: 0, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "ai_delegate", default: "0", kind: .Bool, choices: [], min: 0, max: 0, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "ai_delegate_provider", default: "0", kind: .Int, choices: [], min: 0, max: 2147483647, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "ai_delegate_models", default: "", kind: .String, choices: [], min: 0, max: 0, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "ai_delegate_max_kb", default: "64", kind: .Int, choices: [], min: 1, max: 1024, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "ai_delegate_training", default: "user", kind: .Enum, choices: ["off", "user", "all"], min: 0, max: 0, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "ai_opencode", default: "all", kind: .Enum, choices: ["off", "admins", "all"], min: 0, max: 0, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "ai_opencode_version", default: "1.19.3", kind: .String, choices: [], min: 0, max: 0, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "ai_opencode_registry", default: "https://registry.npmjs.org", kind: .String, choices: [], min: 0, max: 0, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "ai_opencode_path", default: "", kind: .String, choices: [], min: 0, max: 0, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "ai_opencode_max_sessions", default: "4", kind: .Int, choices: [], min: 1, max: 50, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "ai_opencode_sandbox", default: "off", kind: .Enum, choices: ["off", "admins", "all"], min: 0, max: 0, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "ai_opencode_sandbox_image", default: "debian:stable-slim", kind: .String, choices: [], min: 0, max: 0, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "ai_redact_output", default: "1", kind: .Bool, choices: [], min: 0, max: 0, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "ai_show_thinking", default: "1", kind: .Bool, choices: [], min: 0, max: 0, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "ai_auto_titles", default: "1", kind: .Bool, choices: [], min: 0, max: 0, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "ai_keep_saved_sessions", default: "1", kind: .Bool, choices: [], min: 0, max: 0, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "ai_share_notes", default: "1", kind: .Bool, choices: [], min: 0, max: 0, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "ai_windows", default: "1", kind: .Bool, choices: [], min: 0, max: 0, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "winrm_require_tls", default: "0", kind: .Bool, choices: [], min: 0, max: 0, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "ai_transcript_retention_days", default: "90", kind: .Int, choices: [], min: 1, max: 3650, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "ai_approval_timeout_seconds", default: "300", kind: .Int, choices: [], min: 30, max: 3600, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "ai_auto_max_minutes", default: "60", kind: .Int, choices: [], min: 1, max: 1440, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "ai_auto_max_actions", default: "50", kind: .Int, choices: [], min: 1, max: 1000, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "ai_auto_until_grant", default: "0", kind: .Bool, choices: [], min: 0, max: 0, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "ai_sensitive_reads", default: "deny", kind: .Enum, choices: ["ask", "deny"], min: 0, max: 0, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "ai_full_access", default: "0", kind: .Bool, choices: [], min: 0, max: 0, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "ai_full_access_mode", default: "all", kind: .Enum, choices: ["all", "connection", "user"], min: 0, max: 0, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "ai_full_access_blocked", default: "deny", kind: .Enum, choices: ["ask", "deny"], min: 0, max: 0, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "ai_allow_power", default: "off", kind: .Enum, choices: ["off", "ask"], min: 0, max: 0, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "ai_blocked_commands", default: "", kind: .String, choices: [], min: 0, max: 0, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "ai_read_deny_paths", default: "", kind: .String, choices: [], min: 0, max: 0, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "ai_provider_header_seconds", default: "900", kind: .Int, choices: [], min: 30, max: 7200, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "ai_provider_request_seconds", default: "3600", kind: .Int, choices: [], min: 60, max: 14400, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "ai_provider_stream_idle_seconds", default: "600", kind: .Int, choices: [], min: 30, max: 7200, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "ai_command_timeout_seconds", default: "60", kind: .Int, choices: [], min: 5, max: 3600, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "ai_output_max_kb", default: "64", kind: .Int, choices: [], min: 4, max: 1024, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "ai_max_steps", default: "25", kind: .Int, choices: [], min: 1, max: 200, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "ai_idle_minutes", default: "60", kind: .Int, choices: [], min: 5, max: 1440, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "ai_mcp_enabled", default: "0", kind: .Bool, choices: [], min: 0, max: 0, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "ai_mcp", default: "admins", kind: .Enum, choices: ["off", "admins", "all"], min: 0, max: 0, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "ai_mcp_scopes", default: "read_logs,run_readonly", kind: .String, choices: [], min: 0, max: 0, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "ai_mcp_modes", default: "read_only,ask", kind: .String, choices: [], min: 0, max: 0, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "ai_mcp_token_hours", default: "168", kind: .Int, choices: [], min: 1, max: 8760, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "ai_mcp_max_token_hours", default: "720", kind: .Int, choices: [], min: 1, max: 8760, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "ai_mcp_oauth", default: "1", kind: .Bool, choices: [], min: 0, max: 0, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "ai_mcp_redirect_uris", default: "https://claude.ai/api/mcp/auth_callback,https://claude.com/api/mcp/auth_callback,https://chatgpt.com/connector_platform_oauth_redirect,https://chat.openai.com/connector_platform_oauth_redirect,http://localhost:*,http://127.0.0.1:*,http://[::1]:*", kind: .String, choices: [], min: 0, max: 0, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "ai_mcp_allowed_origins", default: "", kind: .String, choices: [], min: 0, max: 0, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "ai_mcp_public_url", default: "", kind: .String, choices: [], min: 0, max: 0, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "ai_mcp_elicitation", default: "0", kind: .Bool, choices: [], min: 0, max: 0, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "ai_mcp_later_approval", default: "run", kind: .Enum, choices: ["run", "repeat"], min: 0, max: 0, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "ai_mcp_transfer_max_mb", default: "100", kind: .Int, choices: [], min: 1, max: 10240, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "ai_mcp_max_connections", default: "1000", kind: .Int, choices: [], min: 1, max: 10000, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "audit_enabled", default: "1", kind: .Bool, choices: [], min: 0, max: 0, restart: false, alias: "AUDIT_ENABLED" })
+    specs.push(SettingSpec { key: "audit_retention_days", default: "365", kind: .Int, choices: [], min: 7, max: 3650, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "storages_enabled", default: "1", kind: .Bool, choices: [], min: 0, max: 0, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "storage_edit_kb", default: "2048", kind: .Int, choices: [], min: 1, max: 8192, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "storage_check_minutes", default: "15", kind: .Int, choices: [], min: 0, max: 1440, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "backup_enabled", default: "0", kind: .Bool, choices: [], min: 0, max: 0, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "backup_storage_id", default: "0", kind: .Int, choices: [], min: 0, max: 2147483647, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "backup_prefix", default: "wrm-backups", kind: .String, choices: [], min: 0, max: 0, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "backup_interval_minutes", default: "15", kind: .Int, choices: [], min: 5, max: 1440, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "backup_lock_days", default: "30", kind: .Int, choices: [], min: 1, max: 3650, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "backup_recipients", default: "", kind: .String, choices: [], min: 0, max: 0, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "backup_include_key", default: "0", kind: .Bool, choices: [], min: 0, max: 0, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "file_storage", default: "local", kind: .Enum, choices: ["local", "s3"], min: 0, max: 0, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "file_storage_id", default: "0", kind: .Int, choices: [], min: 0, max: 2147483647, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "file_storage_prefix", default: "wrm-files", kind: .String, choices: [], min: 0, max: 0, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "chains_enabled", default: "1", kind: .Bool, choices: [], min: 0, max: 0, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "chain_interval_s", default: "30", kind: .Int, choices: [], min: 15, max: 3600, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "chain_storage_check_s", default: "300", kind: .Int, choices: [], min: 0, max: 86400, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "egress_policy", default: "allow_private", kind: .Enum, choices: ["allow_private", "public_only"], min: 0, max: 0, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "egress_allow_hosts", default: "", kind: .String, choices: [], min: 0, max: 0, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "file_edit_history", default: "1", kind: .Bool, choices: [], min: 0, max: 0, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "file_edit_max_kb", default: "1024", kind: .Int, choices: [], min: 16, max: 10240, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "session_recording", default: "1", kind: .Bool, choices: [], min: 0, max: 0, restart: false, alias: "SESSION_RECORDING_ENABLED" })
+    specs.push(SettingSpec { key: "session_recording_input", default: "0", kind: .Bool, choices: [], min: 0, max: 0, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "recording_retention_days", default: "90", kind: .Int, choices: [], min: 7, max: 3650, restart: false, alias: "" })
+    specs.push(SettingSpec { key: "recording_max_mb", default: "100", kind: .Int, choices: [], min: 0, max: 102400, restart: false, alias: "" })
     specs
 }
 
-// Environment variables force a setting and lock it in the admin panel:
-// WRM_<KEY IN UPPER CASE>, e.g. WRM_REGISTRATION=open (settings.go).
-priv fn env_name(key: str) -> str {
+// settingSpecFor: the spec of a key, if the key is known.
+pub fn spec_for(specs: Vec<SettingSpec>, key: str) -> Option<SettingSpec> {
+    for s in specs {
+        if s.key == key { return .Some(s.clone()) }
+    }
+    .None
+}
+
+// settingEnvName: "WRM_" + upper(key).
+pub fn env_name(key: str) -> str {
     "WRM_${std.text.upper(key)}"
 }
 
-// validate mirrors validateSetting in settings.go: a setting value must
-// match its declared kind, and enums must be one of the listed choices.
-priv fn validate(spec: SettingSpec, value: str) -> str fails { SettingError } {
+// validateSetting, ported: values are trimmed; bools normalise to 1/0;
+// ints must fit min..max (max 0 means no upper bound); enums match one of
+// the choices case-insensitively and return the canonical choice.
+pub fn validate(spec: SettingSpec, value: str) -> str fails { SettingError } {
+    let v = std.text.trim(value)
     if spec.kind is .Bool {
-        if value == "0" || value == "1" { return value.clone() }
+        let b = std.text.lower(v)
+        if b == "1" || b == "true" || b == "yes" || b == "on" { return "1" }
+        if b == "0" || b == "false" || b == "no" || b == "off" || b == "" { return "0" }
         fail .BadBool
     }
     if spec.kind is .Int {
-        let n = std.num.parse_i64(value) catch { std.Malformed | std.Overflow => fail .NotAnInt }
-        if n < spec.min || n > spec.max { fail .OutOfRange }
-        return value.clone()
+        let n = std.num.parse_i64(v) catch { std.Malformed | std.Overflow => fail .NotAnInt }
+        if n < spec.min || (spec.max > 0 && n > spec.max) { fail .OutOfRange }
+        return std.text.show(n)
     }
     if spec.kind is .Enum {
-        if spec.choices.contains(value) { return value.clone() }
+        for c in spec.choices {
+            if std.text.lower(v) == std.text.lower(c) { return c.clone() }
+        }
         fail .BadChoice
     }
-    value.clone()
+    if spec.kind is .Json && v == "" { return "[]" }
+    v.clone()
 }
 
-// resolve mirrors the env-forcing behaviour: an environment override wins
-// over the stored value and is locked (locked = true).
-priv fn resolve(spec: SettingSpec, env: Map<str, str>) -> (str, bool) fails { SettingError } {
-    match env.lookup(env_name(spec.key)) {
-        .Some(v) => (validate(spec, v)?, true),
-        .None => (spec.default.clone(), false),
+// resolve mirrors getSetting: the environment override (WRM_<KEY>, or the
+// spec's alias) wins and is locked; otherwise the stored value; otherwise
+// the default. An invalid environment value is ignored and falls through,
+// as in Go.
+pub fn resolve(spec: SettingSpec, stored: Map<str, str>, env: Map<str, str>) -> (str, bool) {
+    let forced = env.lookup(env_name(spec.key))
+    if forced.is_none() && spec.alias != "" {
+        forced = env.lookup(spec.alias)
+    }
+    match forced {
+        .Some(v) if v != "" => {
+            // Go ignores an invalid environment value and falls through
+            // to the stored value or the default.
+            let ok = validate(spec, v) ?? ""
+            if ok != "" { return (ok, true) }
+            let .Some(sv) = stored.lookup(spec.key) else { return (spec.default.clone(), false) }
+            (sv.clone(), false)
+        },
+        _ => {
+            let .Some(sv) = stored.lookup(spec.key) else { return (spec.default.clone(), false) }
+            (sv.clone(), false)
+        },
     }
 }
 
-test "bool validation accepts 0 and 1" {
-    let s = spec("require_https", "0", .Bool)
-    assert validate(s, "1")? == "1"
-    assert validate(s, "0")? == "0"
+test "table has all 231 specs and known keys resolve" {
+    let specs = default_specs()
+    assert specs.len() == 231
+    let s = spec_for(specs, "registration")
+    assert s.is_some()
+    assert spec_for(specs, "no_such_key").is_none()
 }
 
-test "bool validation rejects other values" {
-    let s = spec("require_https", "0", .Bool)
-    assert (validate(s, "yes") catch { SettingError.BadBool | SettingError.NotAnInt | SettingError.OutOfRange | SettingError.BadChoice => "rejected" }) == "rejected"
+test "bool validation normalises true/yes/on to 1" {
+    let found = spec_for(default_specs(), "hsts")
+    assert found.is_some()
+    let .Some(sp) = found else { return }
+    assert validate(sp, "true")? == "1"
+    assert validate(sp, "yes")? == "1"
+    assert validate(sp, "ON")? == "1"
+    assert validate(sp, "off")? == "0"
+    assert (validate(sp, "maybe") catch { SettingError.BadBool => "bad", _ => ? }) == "bad"
 }
 
-test "int validation checks range" {
-    let s = spec("step_up_minutes", "10", .Int)
-    s.min = 1
-    s.max = 240
-    assert validate(s, "30")? == "30"
-    assert (validate(s, "0") catch { SettingError.BadBool | SettingError.NotAnInt | SettingError.OutOfRange | SettingError.BadChoice => "rejected" }) == "rejected"
-    assert (validate(s, "ten") catch { SettingError.BadBool | SettingError.NotAnInt | SettingError.OutOfRange | SettingError.BadChoice => "rejected" }) == "rejected"
+test "int validation respects min and max" {
+    let found = spec_for(default_specs(), "step_up_minutes")
+    assert found.is_some()
+    let .Some(sp) = found else { return }
+    assert validate(sp, " 30 ")? == "30"
+    assert (validate(sp, "0") catch { SettingError.OutOfRange => "oob", _ => ? }) == "oob"
+    assert (validate(sp, "241") catch { SettingError.OutOfRange => "oob", _ => ? }) == "oob"
+    let found = spec_for(default_specs(), "max_upload_mb")
+    assert found.is_some()
+    let .Some(open) = found else { return }
+    assert validate(open, "0")? == "0"
 }
 
-test "enum validation checks choices" {
-    let s = spec("registration", "closed", .Enum)
-    s.choices = ["closed", "open"]
-    assert validate(s, "open")? == "open"
-    assert (validate(s, "maybe") catch { SettingError.BadBool | SettingError.NotAnInt | SettingError.OutOfRange | SettingError.BadChoice => "rejected" }) == "rejected"
+test "enum validation is case-insensitive and canonical" {
+    let found = spec_for(default_specs(), "security_level")
+    assert found.is_some()
+    let .Some(sp) = found else { return }
+    assert validate(sp, "HOME")? == "home"
+    assert validate(sp, "Enterprise")? == "enterprise"
+    assert (validate(sp, "garage") catch { SettingError.BadChoice => "bad", _ => ? }) == "bad"
+}
+
+test "json empty normalises to []" {
+    let found = spec_for(default_specs(), "appearance_shared_themes")
+    assert found.is_some()
+    let .Some(sp) = found else { return }
+    assert validate(sp, "")? == "[]"
+    assert validate(sp, "[1]")? == "[1]"
 }
 
 test "env name is upper case with WRM_ prefix" {
@@ -116,18 +385,48 @@ test "env name is upper case with WRM_ prefix" {
 }
 
 test "env override wins and is locked" {
-    let s = spec("registration", "closed", .Enum)
-    s.choices = ["closed", "open"]
+    let found = spec_for(default_specs(), "registration")
+    assert found.is_some()
+    let .Some(sp) = found else { return }
     let env = Map.new<str, str>()
     env.insert("WRM_REGISTRATION", "open")
-    let (v, locked) = resolve(s, env)?
+    let (v, locked) = resolve(sp, Map.new<str, str>(), env)
     assert v == "open" && locked
-    let (v2, locked2) = resolve(s, Map.new<str, str>())?
+    let (v2, locked2) = resolve(sp, Map.new<str, str>(), Map.new<str, str>())
     assert v2 == "closed" && !locked2
 }
 
-test "default specs cover the accounts group" {
-    let specs = default_specs()
-    assert specs.len() == 7
-    assert specs[0].key == "security_level"
+test "alias env override works" {
+    let found = spec_for(default_specs(), "tunnels_enabled")
+    assert found.is_some()
+    let .Some(sp) = found else { return }
+    assert sp.alias == "TUNNELS_ENABLED"
+    let env = Map.new<str, str>()
+    env.insert("TUNNELS_ENABLED", "0")
+    let (v, locked) = resolve(sp, Map.new<str, str>(), env)
+    assert v == "0" && locked
+}
+
+test "invalid env value falls through to stored or default" {
+    let found = spec_for(default_specs(), "registration")
+    assert found.is_some()
+    let .Some(sp) = found else { return }
+    let stored = Map.new<str, str>()
+    stored.insert("registration", "open")
+    let env = Map.new<str, str>()
+    env.insert("WRM_REGISTRATION", "maybe")
+    let (v, locked) = resolve(sp, stored, env)
+    assert v == "open" && !locked
+    let (v2, locked2) = resolve(sp, Map.new<str, str>(), env)
+    assert v2 == "closed" && !locked2
+}
+
+test "stored value wins over default" {
+    let found = spec_for(default_specs(), "session_idle_hours")
+    assert found.is_some()
+    let .Some(sp) = found else { return }
+    let stored = Map.new<str, str>()
+    stored.insert("session_idle_hours", "24")
+    let (v, locked) = resolve(sp, stored, Map.new<str, str>())
+    assert v == "24" && !locked
 }

@@ -1,0 +1,63 @@
+namespace wrm.store
+
+// Blood port of the app_settings storage from remote-manager (initDB in
+// main.go and the settingsStore in settings.go). Additive migrations only:
+// ensure_schema uses CREATE TABLE IF NOT EXISTS, so a binary built from an
+// older version still starts on the same database.
+
+@derive(sql.Row)
+pub struct AppSetting {
+    key: str,
+    value: str,
+}
+
+// ensureTable("app_settings", "CREATE TABLE IF NOT EXISTS app_settings (key
+// TEXT PRIMARY KEY, value TEXT NOT NULL)", "key", "value") from main.go.
+pub fn ensure_schema() needs { sql.Db } fails { sql.Error } {
+    sql.exec_script("CREATE TABLE IF NOT EXISTS app_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)")?
+}
+
+// load_all mirrors the settingsStore warm-up: every stored key and value.
+pub fn load_all() -> Map<str, str> needs { sql.Db } fails { sql.Error } {
+    let rows = sql"SELECT key, value FROM app_settings".query_as<AppSetting>()?
+    let m = Map.new<str, str>()
+    for r in rows { m.insert(r.key.clone(), r.value.clone()) }
+    m
+}
+
+// save upserts one setting (the admin panel write path).
+pub fn save(key: str, value: str) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"INSERT INTO app_settings(key, value) VALUES($key, $value) ON CONFLICT(key) DO UPDATE SET value = $value".exec()?
+}
+
+test "settings round-trip on memory sqlite" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+        ensure_schema()?
+        save("registration", "open")?
+        let m = load_all()?
+        assert m.lookup("registration") == .Some("open")
+        save("registration", "closed")?
+        let m2 = load_all()?
+        assert m2.lookup("registration") == .Some("closed")
+        assert m2.len() == 1
+    }
+}
+
+test "ensure_schema is additive on an existing database" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+        sql.exec_script("CREATE TABLE app_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)")?
+        sql"INSERT INTO app_settings(key, value) VALUES('registration', 'open')".exec()?
+        ensure_schema()?
+        let m = load_all()?
+        assert m.lookup("registration") == .Some("open")
+    }
+}
+
+test "save validates nothing here but stores raw text" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+        ensure_schema()?
+        save("appearance_shared_themes", "[]")?
+        let m = load_all()?
+        assert m.lookup("appearance_shared_themes") == .Some("[]")
+    }
+}
