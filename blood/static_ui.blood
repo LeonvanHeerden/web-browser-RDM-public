@@ -3,7 +3,7 @@ namespace wrm.serve
 // Static UI serving (P2): a wrapping http.App layer that answers every
 // request the API router does not match from the sidecar static tree —
 // the Blood port's answer to Go's embed.FS (see blood/PORTING.md). The
-// tree location comes from WRM_STATIC_DIR (like PORT and DB_PATH); the
+// tree location comes from BLOOD_STATIC_DIR (like PORT and DB_PATH); the
 // default is "static" beside the working directory.
 //
 // Serving is http.serve_file's: GET/HEAD only, symlinks forbidden,
@@ -30,7 +30,7 @@ priv fn clean_target(req: http.Request) -> str {
 
 // The static tree the tests serve from: the repo's UI tree, one level up.
 test "static ui serves the tree and blocks traversal" {
-    let patch = try { std.sys.EnvPatch.new().set("WRM_STATIC_DIR", "../remote-manager/static")? } catch { std.Malformed => std.sys.EnvPatch.new() }
+    let patch = try { std.sys.EnvPatch.new().set("BLOOD_STATIC_DIR", "../remote-manager/static")? } catch { std.Malformed => std.sys.EnvPatch.new() }
     provide { std.sys.SystemFs, std.sys.Env.Fixed(std.sys.EnvMap.apply(std.sys.EnvMap.empty(), patch)), std.sys.Clock.Live, sql.sqlite.Memory, WrmApi.Sqlite, WrmApi.Http.App, StaticUi, http.Call.Loopback } {
         // the index is served from the tree
         let idx = http.call(http.Method.Get, "/", "", "")
@@ -63,7 +63,7 @@ layer StaticUi: http.App needs { http.App, std.sys.Fs, std.sys.Env } {
         if target.starts_with("/api/") {
             return http.App.handle(mut req)
         }
-        let root = std.path.OsPath.from_str(std.sys.Env.var("WRM_STATIC_DIR") ?? "static")
+        let root = std.path.OsPath.from_str(std.sys.Env.var("BLOOD_STATIC_DIR") ?? "static")
         http.serve_file(root, target, req, http.FileOptions {})
     }
 }

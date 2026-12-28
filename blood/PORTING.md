@@ -111,7 +111,7 @@ The spike's open question is answered: a wrapping layer
 `static_ui.blood`) forwards the API's routes and answers everything else
 from the tree via `http.serve_file` (GET/HEAD, symlinks forbidden,
 traversal segments rejected, 16 MiB cap, nosniff). The tree location is
-`WRM_STATIC_DIR` (default `static`), like `PORT`/`DB_PATH`. Verified with
+`BLOOD_STATIC_DIR` (default `static`), like `PORT`/`DB_PATH`. Verified with
 curl against the real 4.7 MB UI tree (index.html 200 + title, query
 strings, API untouched, missing file 404, raw and `%2e%2e`-encoded
 traversal 404) and a loopback test in the package.
