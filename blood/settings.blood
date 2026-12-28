@@ -1,0 +1,133 @@
+namespace wrm.settings
+
+// Blood port of remote-manager/settings.go (the settingSpec table and its
+// validation rules). Only a representative subset of the specs is ported so
+// far; the full table and the app_settings storage layer are tracked in
+// blood/PORTING.md.
+
+@derive(Copy, Eq) pub enum SettingKind { Bool, Int, Enum, String, Json }
+
+@derive(Copy) pub enum SettingError {
+    BadBool,
+    NotAnInt,
+    OutOfRange,
+    BadChoice,
+}
+
+pub struct SettingSpec {
+    key: str,
+    default: str,
+    kind: SettingKind,
+    choices: Vec<str>,
+    min: i64,
+    max: i64,
+    restart: bool,
+}
+
+pub fn spec(key: str, default: str, kind: SettingKind) -> SettingSpec {
+    SettingSpec { key: key.clone(), default: default.clone(), kind, choices: [], min: 0, max: 0, restart: false }
+}
+
+// The accounts & sign-in group of settingSpecs, ported from settings.go.
+pub fn default_specs() -> Vec<SettingSpec> {
+    let specs = []
+    let s = spec("security_level", "home", .Enum)
+    s.choices = ["home", "business", "enterprise"]
+    specs.push(s)
+    let s = spec("registration", "closed", .Enum)
+    s.choices = ["closed", "open"]
+    specs.push(s)
+    specs.push(spec("require_https", "0", .Bool))
+    specs.push(spec("hsts", "1", .Bool))
+    let s = spec("require_2fa", "off", .Enum)
+    s.choices = ["off", "admins", "all"]
+    specs.push(s)
+    let s = spec("step_up_minutes", "10", .Int)
+    s.min = 1
+    s.max = 240
+    specs.push(s)
+    specs.push(spec("share_listen_addr", "", .String))
+    specs
+}
+
+// Environment variables force a setting and lock it in the admin panel:
+// WRM_<KEY IN UPPER CASE>, e.g. WRM_REGISTRATION=open (settings.go).
+priv fn env_name(key: str) -> str {
+    "WRM_${std.text.upper(key)}"
+}
+
+// validate mirrors validateSetting in settings.go: a setting value must
+// match its declared kind, and enums must be one of the listed choices.
+priv fn validate(spec: SettingSpec, value: str) -> str fails { SettingError } {
+    if spec.kind is .Bool {
+        if value == "0" || value == "1" { return value.clone() }
+        fail .BadBool
+    }
+    if spec.kind is .Int {
+        let n = std.num.parse_i64(value) catch { std.Malformed | std.Overflow => fail .NotAnInt }
+        if n < spec.min || n > spec.max { fail .OutOfRange }
+        return value.clone()
+    }
+    if spec.kind is .Enum {
+        if spec.choices.contains(value) { return value.clone() }
+        fail .BadChoice
+    }
+    value.clone()
+}
+
+// resolve mirrors the env-forcing behaviour: an environment override wins
+// over the stored value and is locked (locked = true).
+priv fn resolve(spec: SettingSpec, env: Map<str, str>) -> (str, bool) fails { SettingError } {
+    match env.lookup(env_name(spec.key)) {
+        .Some(v) => (validate(spec, v)?, true),
+        .None => (spec.default.clone(), false),
+    }
+}
+
+test "bool validation accepts 0 and 1" {
+    let s = spec("require_https", "0", .Bool)
+    assert validate(s, "1")? == "1"
+    assert validate(s, "0")? == "0"
+}
+
+test "bool validation rejects other values" {
+    let s = spec("require_https", "0", .Bool)
+    assert (validate(s, "yes") catch { SettingError.BadBool | SettingError.NotAnInt | SettingError.OutOfRange | SettingError.BadChoice => "rejected" }) == "rejected"
+}
+
+test "int validation checks range" {
+    let s = spec("step_up_minutes", "10", .Int)
+    s.min = 1
+    s.max = 240
+    assert validate(s, "30")? == "30"
+    assert (validate(s, "0") catch { SettingError.BadBool | SettingError.NotAnInt | SettingError.OutOfRange | SettingError.BadChoice => "rejected" }) == "rejected"
+    assert (validate(s, "ten") catch { SettingError.BadBool | SettingError.NotAnInt | SettingError.OutOfRange | SettingError.BadChoice => "rejected" }) == "rejected"
+}
+
+test "enum validation checks choices" {
+    let s = spec("registration", "closed", .Enum)
+    s.choices = ["closed", "open"]
+    assert validate(s, "open")? == "open"
+    assert (validate(s, "maybe") catch { SettingError.BadBool | SettingError.NotAnInt | SettingError.OutOfRange | SettingError.BadChoice => "rejected" }) == "rejected"
+}
+
+test "env name is upper case with WRM_ prefix" {
+    assert env_name("registration") == "WRM_REGISTRATION"
+}
+
+test "env override wins and is locked" {
+    let s = spec("registration", "closed", .Enum)
+    s.choices = ["closed", "open"]
+    let env = Map.new<str, str>()
+    env.insert("WRM_REGISTRATION", "open")
+    let (v, locked) = resolve(s, env)?
+    assert v == "open" && locked
+    let (v2, locked2) = resolve(s, Map.new<str, str>())?
+    assert v2 == "closed" && !locked2
+}
+
+test "default specs cover the accounts group" {
+    let specs = default_specs()
+    assert specs.len() == 7
+    assert specs[0].key == "security_level"
+}

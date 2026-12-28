@@ -1,0 +1,34 @@
+namespace wrm.audit
+
+// Blood port of the redaction rules from remote-manager/audit.go: audit
+// detail keys containing password, token, credential or private_key must
+// never be written with their value. The storage layer (auditLog table) is
+// tracked in blood/PORTING.md.
+
+priv fn is_secret_key(key: str) -> bool {
+    let lower = std.text.lower(key)
+    lower.contains("password") || lower.contains("token") ||
+        lower.contains("credential") || lower.contains("private_key")
+}
+
+// redact_detail keeps the key but replaces the value, so the audit trail
+// still shows that the field existed without leaking the secret.
+priv fn redact_detail(key: str, value: str) -> (str, str) {
+    if is_secret_key(key) { (key.clone(), "<redacted>") } else { (key.clone(), value.clone()) }
+}
+
+test "secret keys are detected" {
+    assert is_secret_key("user_password")
+    assert is_secret_key("api_token")
+    assert is_secret_key("SSH_CREDENTIAL")
+    assert is_secret_key("private_key")
+    assert !is_secret_key("cred_id")
+    assert !is_secret_key("action")
+}
+
+test "redaction keeps key, replaces value" {
+    let (k, v) = redact_detail("api_token", "ghp_secret")
+    assert k == "api_token" && v == "<redacted>"
+    let (k2, v2) = redact_detail("cred_id", "42")
+    assert k2 == "cred_id" && v2 == "42"
+}
