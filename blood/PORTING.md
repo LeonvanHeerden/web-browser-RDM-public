@@ -97,14 +97,24 @@ against real SQLite and additive-migration (old DB → new binary); binary smoke
 "who" policy enum extension, structural JSON validation, and the HTTP admin API
 (which lands with P2).
 
-**P2 — HTTP core** (API side spiked, see below). Router, static UI serving, sessions (in-memory + SQLite-backed),
-`mePayload`-equivalent per-user policy flags. Exit gate: UI loads in a real browser
-(no console errors, en/hr texts, 390 px phone width, no top-bar overlap 1100–1920 px).
+**P2 — HTTP core** (API side spiked, see below). **First increment done
+(2026-12-28):** `serve` is real — a typed `http.Api` service (`serve.blood`)
+with `GET /api/version`, `GET /api/settings` (all 231, from the SQLite store)
+and `POST /api/settings/{key}` (validated writes; 422 on a refused value,
+404 on an unknown key), served with `http.serve` on `PORT` (default 8787,
+loopback like the Go default). 3 loopback tests + a curl smoke test against
+the live-test DB copy. Error→status mapping via `impl http.Status`
+(422 validation, 500 wrapped DB errors).
+**Still open for P2:** serving the static UI tree (mixing the derived API app
+with raw `serve_file` routes — the spike's open question) and sessions.
+Exit gate unchanged: UI loads in a real browser (no console errors, en/hr
+texts, 390 px phone width, no top-bar overlap 1100–1920 px).
 
 **P3 — accounts & access model.** Users, roles, security levels, access modes
-(any/allowlist/proxy). **Gate: owner decision on unaudited crypto** — until then
-this phase stays in Go, or the port ships without secret-bearing features and says
-so loudly.
+(any/allowlist/proxy). ~~Gate: owner decision on unaudited crypto~~
+**Crypto gate decided (2026-12-28): use Blood's crypto** (see blocker 1);
+the caveat stands — Blood's crypto is unaudited, so the Go binary stays the
+running server until P5 and a crypto audit.
 
 **P4 — addons.** Git workspace, jobs, notifications, lint, MCP (`pkg/mcp` exists).
 Each addon gets its own module + tests mirroring the Go `_test.go` coverage.
