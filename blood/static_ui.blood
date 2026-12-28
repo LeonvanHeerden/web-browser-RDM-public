@@ -10,6 +10,10 @@ namespace wrm.serve
 // path-traversal segments rejected, a 16 MiB buffering cap and nosniff.
 // The security precondition (a trusted tree not concurrently swapped for
 // symlinks) holds for the repo's static/ tree.
+//
+// The UI's script and image tags use Go's /static/ prefix, so the layer
+// maps /static/<rel> onto the tree's <rel> (with Go's cache policy) and
+// redirects the old app root (/static/, /static/index.html) to /.
 
 // The request target without its query or fragment: open_static_file reads
 // the query from the request itself and rejects '?'/'#' in the path.
@@ -48,6 +52,21 @@ test "static ui serves the tree and blocks traversal" {
         // encoded traversal never escapes the tree
         let trav = http.call(http.Method.Get, "/%2e%2e/%2e%2e/etc/passwd", "", "")
         assert trav.status != 200
+        // the UI's assets live under the /static/ prefix (script/img tags)
+        let pk = http.call(http.Method.Get, "/static/passkeys.js", "", "")
+        assert pk.status == 200
+        assert pk.content_type.contains("javascript")
+        // vendor files get Go's immutable cache policy
+        let vd = http.call(http.Method.Get, "/static/vendor/xterm.js", "", "")
+        assert vd.status == 200
+        assert vd.headers.contains("max-age=604800")
+        // the old app root redirects to / (Go's bookmark compatibility)
+        let old = http.call(http.Method.Get, "/static/", "", "")
+        assert old.status == 302
+        assert old.headers.contains("Location: /")
+        // traversal under the prefix stays blocked
+        let trav2 = http.call(http.Method.Get, "/static/%2e%2e/%2e%2e/etc/passwd", "", "")
+        assert trav2.status != 200
     }
 }
 
@@ -64,6 +83,30 @@ layer StaticUi: http.App needs { http.App, std.sys.Fs, std.sys.Env } {
             return http.App.handle(mut req)
         }
         let root = std.path.OsPath.from_str(std.sys.Env.var("BLOOD_STATIC_DIR") ?? "static")
+        // Go's staticHandler (security.go) serves the UI's assets under the
+        // /static/ prefix — every script and image tag in the tree uses it —
+        // and redirects /static/ and /static/index.html to / so bookmarks
+        // from before v9 keep working. The tree root stays reachable too
+        // (the same public files, served without the prefix).
+        if target == "/static/" || target == "/static/index.html" {
+            return http.Response {
+                status: 302,
+                headers: "Location: /\r\n",
+                body: http.Body.Empty,
+                content_type: "",
+            }
+        }
+        if target.starts_with("/static/") {
+            let rel = target[8..target.len()].clone()
+            // Go's cache policy: vendor files are immutable for a week,
+            // everything else revalidates every time.
+            let opts = if rel.starts_with("vendor/") {
+                http.FileOptions { cache_control: .Some("public, max-age=604800, immutable") }
+            } else {
+                http.FileOptions { cache_control: .Some("no-cache") }
+            }
+            return http.serve_file(root, rel, req, opts)
+        }
         http.serve_file(root, target, req, http.FileOptions {})
     }
 }

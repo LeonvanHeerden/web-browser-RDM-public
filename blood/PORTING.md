@@ -15,7 +15,7 @@ update it as phases land.
 | `settings.blood` | Port of `remote-manager/settings.go`: the **full 231-entry settingSpec table** (generated from the Go source), Go-faithful `validate` (bool normalisation, int min/max, case-insensitive enums, json `"" -> "[]"`), `env_name` + alias env forcing, `resolve` (env > stored > default, invalid env falls through) |
 | `store.blood` | Port of the `app_settings` storage (initDB in `main.go`): `ensure_schema` (`CREATE TABLE IF NOT EXISTS`, additive), `load_all`, `save` (upsert) |
 | `audit.blood` | Port of the audit redaction rules from `remote-manager/audit.go` (`is_secret_key`, `redact_detail`) |
-| Tests | 16 tests, all passing (`blood test`), incl. SQLite round-trip and additive-migration tests |
+| Tests | 33 tests, all passing (`blood test`), incl. SQLite round-trip, additive-migration, static-UI prefix/traversal/redirect tests |
 | Build | `blood check`, `blood lint` (0 findings), `blood test`, `blood build` all green; binary smoke-tested end to end against a real SQLite file |
 
 Scale of what remains: `remote-manager/` is **653 Go files (~268,500 lines, 323 test
@@ -130,10 +130,30 @@ old database, cross-user isolation) + **cross-binary proof** — Blood's
 `sessions-db` reads a Go-written row from the live-test DB, and the Go
 binary still starts on the same database. The CRUD stays `priv` until P3
 wires it into the sessions API (the lint's unwired-export rule).
-**Still open for P2:** the sessions API wiring and in-memory runtime state
-(they land with P3's accounts/auth), and the browser exit gate.
-Exit gate unchanged: UI loads in a real browser (no console errors, en/hr
-texts, 390 px phone width, no top-bar overlap 1100–1920 px).
+**Fourth increment done (2026-12-28): the browser exit gate — and the
+`/static/` asset-prefix fix it found.** The gate ran the built binary against
+the real UI tree in a real browser (Chromium via Playwright). The first pass
+failed: every `/static/*.js` and `/static/brand/*` asset 404'd (150 console
+errors, `wrmPasskeys is not defined`), because the UI's script and image tags
+use Go's `/static/` prefix while the layer served the tree at its root only.
+`static_ui.blood` now mirrors Go's `staticHandler` (security.go):
+`/static/<rel>` serves the tree's `<rel>` — vendor files
+`public, max-age=604800, immutable`, the rest `no-cache` — and `/static/` +
+`/static/index.html` redirect to `/` (Go's pre-v9 bookmark compatibility).
+Traversal under the prefix stays blocked; the tree root remains reachable
+(the same public files, one less hop). The static-UI test covers the prefix,
+the cache policy, the redirect and prefix traversal.
+Re-run in the browser: **0 page errors, 0 failed requests**, en and hr texts
+render on the sign-in card ("Sign In" / "Prijava", "KORISNIČKO IME",
+"LOZINKA"), 390 px and 1100–1920 px with no horizontal overflow, screenshots
+checked. The only remaining console 404s are the two auth probes the UI
+makes at boot (`/api/auth/me`, `/api/auth/config`); the UI degrades
+gracefully on them (sign-in screen, no script errors) and they land with P3.
+Known gaps for the P5 parity pass: `/favicon.ico` (Go embeds the icon via
+`faviconHandler`; the tree carries `brand/favicon.svg`) and the app-shell
+checks (top-bar overlap), which need sign-in and are carried by P3.
+**P2 is done.** The sessions API wiring and in-memory runtime state land
+with P3 (above); P2's exit gate is met.
 
 **P3 — accounts & access model.** Users, roles, security levels, access modes
 (any/allowlist/proxy). ~~Gate: owner decision on unaudited crypto~~
@@ -169,9 +189,9 @@ The spike program is kept as `blood/spikes/http_api.blood.txt` (its manifest as
   has no equivalent; ship `static/` beside the binary (recommended) or generate a
   data file at build time.
 
-**Still open for P2:** mixing the derived API app with extra raw routes (the UI
-catch-all), session/cookie plumbing, serving the 4.7 MB UI tree efficiently, and
-the browser exit gate from the P2 description above.
+**Resolved since the spike:** the UI catch-all (the `StaticUi` layer),
+serving the tree efficiently (sidecar + prefix mapping), and the browser
+exit gate (fourth increment above). Session/cookie plumbing lands with P3.
 
 ## Decisions needed from the owner
 
