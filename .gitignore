@@ -4,6 +4,7 @@ remote-manager/wrm-server
 remote-manager/wrm-server.exe
 remote-manager/webremotemanager
 remote-manager/webremotemanager.exe
+blood/wrm
 wrm-pro-*
 !docs/**/wrm-pro-*
 

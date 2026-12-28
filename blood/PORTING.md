@@ -1,7 +1,7 @@
 # WRM PRO → Blood port: plan and status
 
 This directory holds the start of a port of WRM PRO (`remote-manager/`, Go) to the
-[Blood](https://github.com/anomalyco/blood) language. Blood is **pre-alpha (v0.0.25)**:
+[Blood](https://github.com/anomalyco/blood) language. Blood is **pre-alpha (v0.0.26)**:
 there is no backwards compatibility guarantee before 1.0, and its crypto and TLS
 stacks are **unaudited — not for production**. This document is the working plan;
 update it as phases land.
@@ -22,7 +22,32 @@ Scale of what remains: `remote-manager/` is **653 Go files (~268,500 lines, 323 
 files)** plus a **4.7 MB** embedded web UI (`static/`, 40 files). The skeleton above
 covers the shape of two modules; the rest is planned below.
 
-## Blood readiness assessment (v0.0.25)
+## Toolchain
+
+The port builds and is verified on Blood **0.0.26** (bumped from 0.0.25 on
+2026-12-28). `blood update` installed the toolchain; `blood pkg update`
+re-pinned every dep to the v0.0.26 commit (`5e39bf1df33b`, with `http` and
+`sql` tracking `refs/tags/v0.0.26`). `blood rewrite --to 0.0.26 --from 0.0.25`
+made **no source edits** — its 33 notes are advisory and none touch a path
+this port uses:
+
+- the `sql.sqlite` change where a missing schema object now fails with
+  `sql.Error.Usage` (was `NotFound`): the port creates its schema before
+  querying, and its `NotFound` uses are `std.NotFound` / `SessionError.NotFound`
+  (API-level), never a schema open;
+- `sql.Db`'s new defaulted `begin_with_foreign_keys`: only custom SQLite
+  layers written without `..` need it, and the port has none.
+
+Gates re-run green on 0.0.26: `blood check`, `blood lint` (0 findings),
+`blood test` (33/33), `blood build`. Binary smoke on 0.0.26: `version`,
+`settings-db` (fresh DB + re-open), `settings-set` (valid write + unknown-key
+refusal), `secret-encrypt`/`secret-decrypt` round-trip, `secret-db` against a
+`connections` row, `sessions-db` (additive ensure on a fresh DB) and `serve`
+(binds `127.0.0.1:PORT`). The readiness assessment below still holds on
+0.0.26 — the diff and upgrade guide show no material change to the packages
+or to the crypto/TLS/embed caveats. (`blood/wrm` is now git-ignored.)
+
+## Blood readiness assessment (v0.0.26)
 
 **Ready or close:**
 - CLI, args, stdio, env, filesystem (`std.sys.Host`) — the skeleton uses these.
@@ -220,4 +245,4 @@ DB_PATH=/tmp/wrm.db ./wrm settings-set registration open
 DB_PATH=/tmp/wrm.db ./wrm settings-db        # effective settings, env-locked marked
 ```
 
-Requires: Blood 0.0.25+, Clang 16+, Linux x86-64-v3 or arm64 (or macOS 15+ arm64).
+Requires: Blood 0.0.26+, Clang 16+, Linux x86-64-v3 or arm64 (or macOS 15+ arm64).
