@@ -15,7 +15,7 @@ update it as phases land.
 | `settings.blood` | Port of `remote-manager/settings.go`: the **full 231-entry settingSpec table** (generated from the Go source), Go-faithful `validate` (bool normalisation, int min/max, case-insensitive enums, json `"" -> "[]"`), `env_name` + alias env forcing, `resolve` (env > stored > default, invalid env falls through) |
 | `store.blood` | Port of the `app_settings` storage (initDB in `main.go`): `ensure_schema` (`CREATE TABLE IF NOT EXISTS`, additive), `load_all`, `save` (upsert) |
 | `audit.blood` | Port of the audit redaction rules from `remote-manager/audit.go` (`is_secret_key`, `redact_detail`) |
-| Tests | 60 tests, all passing (`blood test`), incl. SQLite round-trip, additive-migration, static-UI prefix/traversal/redirect, bcrypt and the auth routes |
+| Tests | 63 tests, all passing (`blood test`), incl. SQLite round-trip, additive-migration, static-UI prefix/traversal/redirect, bcrypt and the auth routes |
 | Build | `blood check`, `blood lint` (0 findings), `blood test`, `blood build` all green; binary smoke-tested end to end against a real SQLite file |
 
 Scale of what remains: `remote-manager/` is **653 Go files (~268,500 lines, 323 test
@@ -274,6 +274,19 @@ sessions and the auth API.** Four new modules plus the auth routes:
   and of the session touch/delete. Blood passes over only the transient
   `sql.Error` variants (Busy, Timeout, Connection) and re-fails the rest, so a
   real database fault is not silently dropped.
+- **CSRF:** the login and logout POSTs refuse a request without the
+  `X-WRM-Request: 1` header or whose Origin (or Referer) host differs from
+  the Host header (`csrf_blocked`, after Go's securityMiddleware). Go's
+  `originAllowed` (the configured origins) is not ported yet.
+  **Open:** the P2 `POST /api/settings/{key}` route has no CSRF check yet,
+  because its typed handler does not take the request. It must be fixed
+  before the Blood binary replaces the Go one (P5).
+- **Body cap:** the framework refuses a body over 1 MB with 413, the same cap
+  as Go's default (`bodyLimitFor`). `decode_login` also refuses a larger body
+  as Bad JSON, behind that cap.
+- **Security review (PR description):** gitleaks clean on the branch; zizmor
+  finds nothing in the workflows; the Go-only scanners (govulncheck,
+  staticcheck, gosec) were not run because no Go file changed.
 - **`hash_password` is private** until the register handler (users.go
   `apiAuthRegisterHandler`, the eventual production consumer) wires it. The
   account seeds in the route tests use two precomputed cost-4 fixtures
