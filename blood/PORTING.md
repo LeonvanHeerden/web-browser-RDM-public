@@ -15,7 +15,7 @@ update it as phases land.
 | `settings.blood` | Port of `remote-manager/settings.go`: the **full 231-entry settingSpec table** (generated from the Go source), Go-faithful `validate` (bool normalisation, int min/max, case-insensitive enums, json `"" -> "[]"`), `env_name` + alias env forcing, `resolve` (env > stored > default, invalid env falls through) |
 | `store.blood` | Port of the `app_settings` storage (initDB in `main.go`): `ensure_schema` (`CREATE TABLE IF NOT EXISTS`, additive), `load_all`, `save` (upsert) |
 | `audit.blood` | Port of the audit redaction rules from `remote-manager/audit.go` (`is_secret_key`, `redact_detail`) |
-| Tests | 63 tests, all passing (`blood test`), incl. SQLite round-trip, additive-migration, static-UI prefix/traversal/redirect, bcrypt and the auth routes |
+| Tests | 65 tests, all passing (`blood test`), incl. SQLite round-trip, additive-migration, static-UI prefix/traversal/redirect, bcrypt and the auth routes |
 | Build | `blood check`, `blood lint` (0 findings), `blood test`, `blood build` all green; binary smoke-tested end to end against a real SQLite file |
 
 Scale of what remains: `remote-manager/` is **653 Go files (~268,500 lines, 323 test
@@ -125,7 +125,7 @@ Linux arm64 or macOS 15+ arm64 host.
 |---|---|---|
 | `main.go` (4,473 ln): bootstrap, routing, embed | `main.blood` + `http` pkg | skeleton only |
 | `settings.go` (1,061 ln) | `settings.blood` + `store.blood` | full table + validation + env forcing + SQLite storage ported; the "who" policy enum extension (operators / teams) and structural JSON validation remain; admin write API remains (CLI `settings-set` covers the write path) |
-| `audit.go` / `audit_mark.go` / `auditor.go` | `audit.blood` | redaction rules ported; storage/API remain |
+| `audit.go` / `audit_mark.go` / `auditor.go` | `audit.blood`, `audit_chain.blood` | redaction rules and the hash-chain primitives (chain key, `h2:` HMAC over Go's JSON bytes) ported and vector-tested; chain-keyed storage, marks, rotation, retention, verify and the API remain |
 | `users.go` (1,982 ln), auth, sessions, passkeys | `users.blood` + auth | accounts/sessions/auth routes ported (P3, below); passkeys still blocked (no packages), TOTP/LDAP/OIDC deferred |
 | SQLite storage (`initDB`, migrations) | `sql.sqlite` via `sql` pkg | app_settings ported and tested (additive); the other ~40 tables follow with P2 |
 | `static/` web UI (4.7 MB, vanilla JS) | sidecar `static/` dir served via `http.serve_file` | P2 spike: no Blood `embed`, so sidecar files are the shape; translations `LANGS.en`/`LANGS.hr` unchanged (JS stays) |
@@ -299,6 +299,19 @@ sessions and the auth API.** Four new modules plus the auth routes:
 
 **P4 — addons.** Git workspace, jobs, notifications, lint, MCP (`pkg/mcp` exists).
 Each addon gets its own module + tests mirroring the Go `_test.go` coverage.
+
+**P4, first increment — the audit hash chain (`audit_chain.blood`).** Ported
+the chain primitives of `audit.go`: `auditChainKeyOf` (SHA-256 of the data key
+and the label) and `auditHashWith` (`h2:` + HMAC-SHA256 over the JSON array of
+the previous hash and the entry's fields). The JSON follows Go's `json.Marshal`
+byte for byte, including the `\u003c`/`\u003e`/`\u0026` and U+2028/U+2029
+escapes. Pure functions, no database writes: a Blood row written without the
+chain would fail Go's integrity check, so the chained storage waits for this.
+Vectors come from a Go program that copies the two functions verbatim (kept
+outside the repo); the test asserts the chain key, and the hashes of an entry
+and a second, escaped entry chained to it. Still to port: the chained
+`audit_log` writes, the signed marks (`audit_mark.go`), key rotation,
+retention, verify, and the admin API.
 
 **P5 — parity & ship gate.** Feature-by-feature diff vs. the Go binary; version,
 CHANGELOG, release notes, help articles (en/hr) per repo conventions; security
