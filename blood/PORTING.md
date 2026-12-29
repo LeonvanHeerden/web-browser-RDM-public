@@ -15,7 +15,7 @@ update it as phases land.
 | `settings.blood` | Port of `remote-manager/settings.go`: the **full 231-entry settingSpec table** (generated from the Go source), Go-faithful `validate` (bool normalisation, int min/max, case-insensitive enums, json `"" -> "[]"`), `env_name` + alias env forcing, `resolve` (env > stored > default, invalid env falls through) |
 | `store.blood` | Port of the `app_settings` storage (initDB in `main.go`): `ensure_schema` (`CREATE TABLE IF NOT EXISTS`, additive), `load_all`, `save` (upsert) |
 | `audit.blood` | Port of the audit redaction rules from `remote-manager/audit.go` (`is_secret_key`, `redact_detail`) |
-| Tests | 70 tests, all passing (`blood test`), incl. SQLite round-trip, additive-migration, static-UI prefix/traversal/redirect, bcrypt and the auth routes |
+| Tests | 72 tests, all passing (`blood test`), incl. SQLite round-trip, additive-migration, static-UI prefix/traversal/redirect, bcrypt and the auth routes |
 | Build | `blood check`, `blood lint` (0 findings), `blood test`, `blood build` all green; binary smoke-tested end to end against a real SQLite file |
 
 Scale of what remains: `remote-manager/` is **653 Go files (~268,500 lines, 323 test
@@ -316,13 +316,22 @@ and a second, escaped entry chained to it.
 the four columns Go adds with ALTER) and the core of `verifyAuditChainFrom`:
 each entry keyed (`h2:`), linked to the one before, and hashed with the chain
 key. The verifier is fail-closed: an unkeyed entry, text with a NUL byte, a
-broken link or a changed entry is reported as not verified, never as OK. Key
-rotation, the CLI's unkeyed entries and the signed marks are not ported, so a
-log that uses them is refused, not passed. The check reads a three-entry chain
-that Go's functions produced (zero ids stored as NULL, as Go's insert does),
-and it catches a changed entry, a removed entry, an unkeyed entry and a wrong
-key. Still to port: the chained writes, the signed marks (`audit_mark.go`),
-key rotation, retention and the admin API.
+broken link or a changed entry is reported as not verified, never as OK. A log
+with a signed mark (`_audit_mark` in `app_settings`) is refused outright. Key
+rotation and the CLI's unkeyed entries are not ported either; they fail the
+link or hash check, so they are reported, not passed.
+
+**What OK means:** the chain is intact. It does not prove the log is complete
+at its end. Removing the newest entries is detectable only with the mark, so
+until the marks are ported, a truncated log without a mark still passes. The
+first PR's text said a log with marks was refused; the code did not do that
+until the follow-up fix (`_audit_mark` refusal, with tests).
+
+The check reads a three-entry chain that Go's functions produced (zero ids
+stored as NULL, as Go's insert does), and it catches a changed entry, a removed
+entry, an unkeyed entry, a mark and a wrong key. Still to port: the chained
+writes, the signed marks (`audit_mark.go`), key rotation, retention and the
+admin API.
 
 **P5 — parity & ship gate.** Feature-by-feature diff vs. the Go binary; version,
 CHANGELOG, release notes, help articles (en/hr) per repo conventions; security
