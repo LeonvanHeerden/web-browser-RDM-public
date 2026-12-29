@@ -118,8 +118,16 @@ pub enum ConnectionError {
     SerialName,    // "Serial port: enter the device name, e.g. ttyUSB0, ttyS0 or ttyACM0"
     DesktopAuth,   // "RDP, VNC and Telnet connections use a password or a vault credential"
     BadWebPath,    // "Invalid web path"
+    JumpSelf,      // "a connection cannot be its own jump host"
+    JumpNotFound,  // "jump host not found" (also: a hop of the chain that is not the user's)
+    JumpNotSsh,    // "the jump host must be an SSH connection"
+    JumpLoop,      // "this jump host leads back to the connection itself (loop)"
+    JumpDepth,     // "the jump host chain would have more than 5 hops"
     NotFound,      // no such connection for this user
 }
+
+// maxJumpDepth (jump.go): the hops of a jump-host chain.
+pub const MAX_JUMP_DEPTH: i64 = 5
 
 // The name is cut to this many bytes (truncateStr in main.go).
 pub const MAX_NAME: u64 = 120
@@ -295,6 +303,54 @@ priv fn zero_is_default(v: Option<i64>) -> Option<i64> {
     }
 }
 
+// validateJump (jump.go), for the storage: the jump host is one of the user's
+// SSH connections, it is not the connection itself, and its own chain leads
+// nowhere back to it and is at most MAX_JUMP_DEPTH hops long. self_id is 0 on
+// create. Proxies and folders are not checked here: their tables are not ported.
+priv fn check_jump(user_id: i64, self_id: i64, jump: Option<i64>) needs { sql.Db } fails { sql.Error, ConnectionError } {
+    let first = match jump {
+        .Some(x) => x,
+        .None => 0,
+    }
+    if first <= 0 {
+        return
+    }
+    if self_id > 0 && first == self_id {
+        fail ConnectionError.JumpSelf
+    }
+    let cur = first
+    let depth: i64 = 1
+    while true {
+        let rows = sql"SELECT protocol, COALESCE(jump_conn_id, 0) AS jump_conn_id FROM connections WHERE id = $cur AND user_id = $user_id".query_as<JumpHop>()?
+        if rows.len() == 0 {
+            fail ConnectionError.JumpNotFound
+        }
+        let p = rows[0].protocol.clone()
+        if !(p == "SSH" || p == "SFTP") {
+            fail ConnectionError.JumpNotSsh
+        }
+        let next = rows[0].jump_conn_id
+        if next <= 0 {
+            return
+        }
+        if self_id > 0 && next == self_id {
+            fail ConnectionError.JumpLoop
+        }
+        depth += 1
+        if depth > MAX_JUMP_DEPTH {
+            fail ConnectionError.JumpDepth
+        }
+        cur = next
+    }
+}
+
+// One hop of a jump-host chain (check_jump).
+@derive(sql.Row)
+priv struct JumpHop {
+    protocol: str,
+    jump_conn_id: i64,
+}
+
 // ─── Values and rows ─────────────────────────────────
 
 // The fields of a connection as the API passes them in. The optional fields are
@@ -416,6 +472,7 @@ priv fn stored_of(user_id: i64, id: i64) -> StoredRow needs { sql.Db } fails { s
 // The new row's id. The secrets are encrypted here, with the data key.
 priv fn create(user_id: i64, move input: ConnectionInput, password: str, private_key: str, data_key: [u8]) -> i64 needs { sql.Db, std.sys.Random } fails { sql.Error, ConnectionError, wrm.crypto.CryptoError, std.crypto.AeadError, std.os.Errno } {
     let (c, keeps_no_secret) = normalized(input)?
+    check_jump(user_id, 0, c.jump_conn_id)?
     let pw = if keeps_no_secret { "" } else { seal(data_key, password)? }
     let pk = if keeps_no_secret { "" } else { seal(data_key, private_key)? }
     // Go's default: a new connection is monitored unless it says otherwise
@@ -457,6 +514,7 @@ priv fn text_or(v: Option<str>) -> str {
 priv fn update(user_id: i64, id: i64, move input: ConnectionInput, move password: Option<str>, move private_key: Option<str>, data_key: [u8]) needs { sql.Db, std.sys.Random } fails { sql.Error, ConnectionError, wrm.crypto.CryptoError, std.crypto.AeadError, std.os.Errno } {
     let cur = stored_of(user_id, id)?
     let (c, keeps_no_secret) = normalized(input)?
+    check_jump(user_id, id, c.jump_conn_id)?
     let pw = if keeps_no_secret {
         ""
     } else {
@@ -920,5 +978,31 @@ test "the connections table is shared with the sessions panes" {
         delete(1, id)?
         let pane = sql.scalar<i64>("SELECT COUNT(1) FROM sessions WHERE pane1_conn_id IS NULL", [])?
         assert pane == 1
+    }
+}
+
+test "a jump host is the user's own SSH connection, and a chain has no loop" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory, std.sys.Random.Live } {
+        ensure_schema()?
+        let key = test_key()
+        let a = create(1, plain_input("demo-a", "192.0.2.30"), "", "", key.view_of())?
+        let b = create(1, ConnectionInput { jump_conn_id: .Some(a), ..plain_input("demo-b", "192.0.2.31") }, "", "", key.view_of())?
+        assert get(1, b)?.jump_conn_id == .Some(a)
+        // another user's connection cannot be a jump host
+        let other = create(2, plain_input("demo-other", "192.0.2.32"), "", "", key.view_of())?
+        let foreign = try { create(1, ConnectionInput { jump_conn_id: .Some(other), ..plain_input("demo-c", "192.0.2.33") }, "", "", key.view_of())?; ConnectionError.NotFound } catch { ConnectionError.JumpNotFound => ConnectionError.JumpNotFound, _ => ConnectionError.NotFound }
+        assert foreign == ConnectionError.JumpNotFound
+        // a connection is not its own jump host
+        let selfref = try { update(1, a, ConnectionInput { jump_conn_id: .Some(a), ..plain_input("demo-a", "192.0.2.30") }, .None, .None, key.view_of())?; ConnectionError.NotFound } catch { ConnectionError.JumpSelf => ConnectionError.JumpSelf, _ => ConnectionError.NotFound }
+        assert selfref == ConnectionError.JumpSelf
+        // a -> b -> a is a loop
+        let loopy = try { update(1, a, ConnectionInput { jump_conn_id: .Some(b), ..plain_input("demo-a", "192.0.2.30") }, .None, .None, key.view_of())?; ConnectionError.NotFound } catch { ConnectionError.JumpLoop => ConnectionError.JumpLoop, _ => ConnectionError.NotFound }
+        assert loopy == ConnectionError.JumpLoop
+        // a desktop connection is not a jump host
+        let rdp = create(1, ConnectionInput { protocol: "RDP", ..plain_input("demo-rdp", "192.0.2.34") }, "", "", key.view_of())?
+        let not_ssh = try { create(1, ConnectionInput { jump_conn_id: .Some(rdp), ..plain_input("demo-d", "192.0.2.35") }, "", "", key.view_of())?; ConnectionError.NotFound } catch { ConnectionError.JumpNotSsh => ConnectionError.JumpNotSsh, _ => ConnectionError.NotFound }
+        assert not_ssh == ConnectionError.JumpNotSsh
+        // the refused update changed nothing
+        assert get(1, a)?.jump_conn_id.is_none()
     }
 }
