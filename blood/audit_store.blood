@@ -9,9 +9,14 @@ namespace wrm.audit
 // The check is fail-closed. It verifies the core case: every entry keyed
 // (h2:), linked to the one before it, and hashed with the current chain
 // key. Anything else (an unkeyed or legacy entry, text with a NUL byte) is
-// reported as not verified, never as OK. Key rotation, the CLI's unkeyed
-// entries and the marks are not ported, so a log that uses them is refused
-// here until they are.
+// reported as not verified, never as OK. A log with a signed mark (the
+// `_audit_mark` internal setting) is refused outright, because the marks are
+// not ported and the mark is what detects removed newest entries.
+//
+// An OK here means the chain is intact. It does not prove the log is
+// complete at its end: removing the newest entries is only detectable with
+// the mark. Key rotation and the CLI's unkeyed entries are not ported either;
+// they fail the link or hash check, so they are reported, never passed.
 
 // The columns of Go's audit_log table, including the four Go adds later with
 // ALTER (conn_id, session_id, prev_hash, hash). NULL ids read as 0, as Go's
@@ -79,9 +84,20 @@ priv fn row_has_nul(r: AuditRow) -> bool {
     has_nul(r.ts) || has_nul(r.username) || has_nul(r.ip) || has_nul(r.action) || has_nul(r.target) || has_nul(r.details) || has_nul(r.prev_hash)
 }
 
+// Whether a signed mark is stored (readInternalSetting: the key carries a
+// leading underscore in app_settings). An empty value is no mark, as in Go.
+priv fn mark_present() -> bool needs { sql.Db } fails { sql.Error } {
+    wrm.store.ensure_schema()?
+    let n = sql"SELECT COUNT(1) FROM app_settings WHERE key = '_audit_mark' AND value != ''".scalar<i64>()?
+    n > 0
+}
+
 // verifyAuditChainFrom, for the core case. data_key is the installation's
 // data key; the chain key is derived from it.
 priv fn verify_chain(data_key: [u8]) -> VerifyResult needs { sql.Db } fails { sql.Error } {
+    if mark_present()? {
+        return VerifyResult { ok: false, checked: 0i64, broken_at: 0i64, reason: "this log has a signed mark (audit_mark.go), which this build does not check yet; the log is not passed" }
+    }
     let key = chain_key_of(data_key)
     let rows = load_rows()?
     let prev = ""
@@ -182,6 +198,30 @@ test "an unkeyed entry is refused, not passed" {
         let res = verify_chain(test_key().view_of())?
         assert !res.ok
         assert res.broken_at == 3
+    }
+}
+
+test "a log with a signed mark is refused, not passed" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+        seed_go_chain()?
+        // the mark's value is not checked here: its presence alone refuses the log
+        wrm.store.ensure_schema()?
+        let _ = wrm.store.save("_audit_mark", "{\"last_id\":3}")?
+        let res = verify_chain(test_key().view_of())?
+        assert !res.ok
+        assert res.checked == 0
+        assert res.reason.contains("signed mark")
+    }
+}
+
+test "an empty mark value is no mark" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+        seed_go_chain()?
+        wrm.store.ensure_schema()?
+        let _ = wrm.store.save("_audit_mark", "")?
+        let res = verify_chain(test_key().view_of())?
+        assert res.ok
+        assert res.checked == 3
     }
 }
 
