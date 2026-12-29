@@ -15,7 +15,7 @@ update it as phases land.
 | `settings.blood` | Port of `remote-manager/settings.go`: the **full 231-entry settingSpec table** (generated from the Go source), Go-faithful `validate` (bool normalisation, int min/max, case-insensitive enums, json `"" -> "[]"`), `env_name` + alias env forcing, `resolve` (env > stored > default, invalid env falls through) |
 | `store.blood` | Port of the `app_settings` storage (initDB in `main.go`): `ensure_schema` (`CREATE TABLE IF NOT EXISTS`, additive), `load_all`, `save` (upsert) |
 | `audit.blood` | Port of the audit redaction rules from `remote-manager/audit.go` (`is_secret_key`, `redact_detail`) |
-| Tests | 124 tests, all passing (`blood test`), incl. SQLite round-trip, additive-migration, static-UI prefix/traversal/redirect, bcrypt, the auth and register routes, the audit chain (Go-written fixture, mark, chained append) and the Workboard storage |
+| Tests | 144 tests, all passing (`blood test`), incl. SQLite round-trip, additive-migration, static-UI prefix/traversal/redirect, bcrypt, the auth and register routes, the audit chain (Go-written fixture, mark, chained append) and the Workboard storage |
 | Build | `blood check`, `blood lint` (0 warnings; advice lines remain), `blood test`, `blood build` all green; binary smoke-tested end to end against a real SQLite file |
 
 Scale of what remains: `remote-manager/` is **653 Go files (~268,500 lines, 323 test
@@ -327,10 +327,28 @@ sign-in finish (`finish_sign_in`: lockdown, session cookie, sign-in record, me
 answer) is shared with login. `hash_password` is `pub` now. Refused with the
 reason, never silently skipped:
 
-- **The first account.** Go needs the setup code and the first-run choices
-  (install profile, access mode, security level, HTTPS); neither is ported, so a
-  database with no accounts answers 403. A fresh Blood database cannot create its
-  administrator yet; the Go binary does that (see the owner decisions).
+- **The first account needs the setup code** (`setup_code.blood`, Go's
+  `setupcode.go`). While no account exists, `serve` makes one 12-character code
+  (three groups, no look-alike characters), prints it to the log and writes it to
+  `first-admin-setup-code.txt` next to the database. Only a SHA-256 of the
+  normalised code is stored (`app_settings._setup_code_hash`); the first
+  registration must carry the code (case, spaces and dashes ignored, compared in
+  constant time). A wrong or missing code is 403 with Go's message. The code is
+  retired at once when the first account is made (the hash is deleted in the same
+  transaction), and the file is removed at the next start. Deviations: no loopback
+  shortcut (this build cannot see the peer address, so the code is always
+  required); a database with no account and no stored code refuses the first
+  account (the fix is a restart); the file is removed at the next start, not at
+  the registration (the route has no path to it).
+- **The first-run choices** (`first_run.blood`) are checked before anything is
+  written. The profile (`personal` from a loopback peer, or `server`) and the
+  access mode `any` are stored, with the security level `home`, in the same
+  transaction as the account. Refused with the reason (400, nothing created): an
+  allowlist or proxy access mode, the Business or Enterprise level, a personal
+  profile from a remote peer, an unknown profile or mode, and self-signed HTTPS.
+  An unknown security level is ignored, as Go ignores it. Go's audit entries for
+  these choices (`auth.register`, `access.install_profile_set`,
+  `security.level_changed`) are not written: the serve path has no audit writer.
 - **E-mail confirmation.** When the shared `mail_settings` row says mail is
   ready, the route answers 403 instead of sending a link. A database with no
   `mail_settings` table counts as not ready, as in Go. A public URL of only
@@ -339,15 +357,30 @@ reason, never silently skipped:
   provider is enabled; this build cannot count providers, so it refuses.
 
 Deferred: the in-memory attempt limiter (as for sign-in), the `auth.register`
-audit entry (the audit write path arrives with P4), and the first-run fields,
-which the route never reads (a wrong type there answers `Bad JSON` in Go). The
-transport approximation is the same as login's. `auth_config` still reports
-`setup_code_required: false`, a stale TODO that now reads oddly next to the
-first-account refusal. Tests: 11 `register` tests in `serve.blood` (closed,
-open with a verifying cost-12 hash, duplicate, username and password messages,
-CSRF, bad JSON, mail refusal, break-glass refusal, lockdown, sign-in through
-login). Cross-checked with `golang.org/x/crypto/bcrypt` v0.61.0: it verifies a
-Blood-written hash and rejects a wrong password.
+audit entry (the audit write path arrives with P4), the self-signed HTTPS of the
+first account (refused, see above), and the remote-peer check of the personal
+profile, which uses this build's transport approximation (loopback unless a proxy
+header says otherwise). `auth_config` reports `setup_code_required` from the
+stored code. Tests: 11 `register` tests in `serve.blood` from the registration
+increment (closed, open with a verifying cost-12 hash, duplicate, username and
+password messages, CSRF, bad JSON, mail refusal, break-glass refusal, lockdown,
+sign-in through login), plus the setup-code tests (no code, wrong code, no stored
+code, the right code in lower case with the choices stored, a refused choice that
+creates nothing and keeps the code, and the config flag). Cross-checked with
+`golang.org/x/crypto/bcrypt` v0.61.0: it verifies a Blood-written hash and rejects
+a wrong password.
+
+**Setup-code smoke test (built binary, scratch database):** the file and the log
+line are written at start; a missing or wrong code and a refused choice are
+refused; the right code (lower case) makes the administrator with a session
+cookie; the code is then refused; a restart with an account removes the file.
+The Go binary (the same branch's `remote-manager`, v14.63.4) starts on a copy of
+that database, with the WAL, and reads `first_run: false`, the stored
+`install_profile` and `security_level`, and signs in the Blood-created
+administrator (HTTP 200). Its start prints one warning: the pre-upgrade copy
+fails with `no such table: audit_log`, because the Blood serve path does not
+create the audit table yet; Go writes a `system.upgrade_copy_failed` entry and
+starts anyway.
 
 **P4 — addons.** Git workspace, jobs, notifications, lint, MCP (`pkg/mcp` exists).
 Each addon gets its own module + tests mirroring the Go `_test.go` coverage.
@@ -461,10 +494,13 @@ exit gate (fourth increment above). Session/cookie plumbing lands with P3.
 
 ## Decisions needed from the owner
 
-0. **First administrator on a Blood database.** Registration refuses the first
-   account (no setup code or first-run choices yet). Decide whether to port the
-   setup-code flow next, or to keep the Go binary as the only way to create the
-   first administrator until P5.
+0. **First administrator on a Blood database.** The setup code is ported, so a
+   Blood database creates its first administrator with the code the log and
+   `first-admin-setup-code.txt` show. The first-run choices the build cannot apply
+   (an allowlist or proxy access mode, the Business or Enterprise level, self-signed
+   HTTPS) are refused with the reason. Decide whether to port those next (they need
+   the enforcement and the TLS setup), or to keep them as refusals until P5 and
+   create such administrators with the Go binary.
 1. ~~**Crypto gate:**~~ **Decided (2026-12-28): use Blood's crypto**, in the
    Go-compatible format (see blocker 1 above and `blood/crypto.blood`). The
    caveat stands: Blood's crypto is unaudited, so the Go binary stays the

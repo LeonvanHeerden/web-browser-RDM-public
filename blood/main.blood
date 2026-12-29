@@ -157,6 +157,11 @@ pub fn main() -> u8 needs { std.sys.Host } fails { std.sys.IoError, settings.Set
         // StaticUi wraps the API app: everything outside /api/ is served
         // from the static tree (BLOOD_STATIC_DIR, default "static").
         provide { serve.StaticUi, serve.WrmApi.Sqlite, serve.WrmApi.Http.App, sql.sqlite.Open(db_path, .{}) } {
+            // The first-run setup code (setupcode.go): made while no account exists,
+            // printed and written beside the database, retired once accounts exist.
+            wrm.store.ensure_schema()?
+            wrm.users.ensure_schema()?
+            wrm.setup_code.prepare(db_path)?
             std.sys.Stdio.write_out("WRM Blood port: serving http://127.0.0.1:${port16}/ (Ctrl-C stops)\n")?
             http.serve(port16)?
         }
