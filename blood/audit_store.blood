@@ -1,0 +1,196 @@
+namespace wrm.audit
+
+// Blood port of the audit_log table and of the hash-chain check
+// (remote-manager/audit.go: initDB's audit_log and verifyAuditChainFrom).
+// This increment reads and verifies. Writing chained rows also moves the
+// signed mark (audit_mark.go), which is not ported yet, so no rows are
+// written from here.
+//
+// The check is fail-closed. It verifies the core case: every entry keyed
+// (h2:), linked to the one before it, and hashed with the current chain
+// key. Anything else (an unkeyed or legacy entry, text with a NUL byte) is
+// reported as not verified, never as OK. Key rotation, the CLI's unkeyed
+// entries and the marks are not ported, so a log that uses them is refused
+// here until they are.
+
+// The columns of Go's audit_log table, including the four Go adds later with
+// ALTER (conn_id, session_id, prev_hash, hash). NULL ids read as 0, as Go's
+// int(sql.NullInt64) does.
+@derive(sql.Row)
+pub struct AuditRow {
+    id: i64,
+    ts: str,
+    user_id: Option<i64>,
+    username: str,
+    ip: str,
+    action: str,
+    target: str,
+    details: str,
+    conn_id: Option<i64>,
+    session_id: Option<i64>,
+    prev_hash: str,
+    hash: str,
+}
+
+// The outcome of a check. ok is true only when every entry was verified;
+// broken_at names the first entry that failed, and reason says why.
+pub struct VerifyResult {
+    ok: bool,
+    checked: i64,
+    broken_at: i64,
+    reason: str,
+}
+
+// The table as Go creates it (initDB), then the later columns by ALTER.
+priv fn ensure_schema() needs { sql.Db } fails { sql.Error } {
+    sql.exec_script("CREATE TABLE IF NOT EXISTS audit_log (id INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT NOT NULL, user_id INTEGER DEFAULT NULL, username TEXT NOT NULL DEFAULT '', ip TEXT NOT NULL DEFAULT '', action TEXT NOT NULL, target TEXT NOT NULL DEFAULT '', details TEXT NOT NULL DEFAULT '')")?
+    add_column("conn_id INTEGER DEFAULT NULL")?
+    add_column("session_id INTEGER DEFAULT NULL")?
+    add_column("prev_hash TEXT NOT NULL DEFAULT ''")?
+    add_column("hash TEXT NOT NULL DEFAULT ''")?
+}
+
+// An additive column. A column that already exists is refused as Syntax
+// ("duplicate column"), which is the no-op case, as in sessions.blood.
+priv fn add_column(column: str) needs { sql.Db } fails { sql.Error } {
+    let _ = try { sql"ALTER TABLE audit_log ADD COLUMN ${sql.frag(column)}".exec()? } catch {
+        sql.Error.Syntax { .. } => 0i64,
+        _ => ?
+    }
+}
+
+priv fn load_rows() -> Vec<AuditRow> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT id, ts, user_id, username, ip, action, target, details, conn_id, session_id, prev_hash, hash FROM audit_log ORDER BY id".query_as<AuditRow>()?
+}
+
+// Whether a text holds a NUL byte. Such text is not verified here (see above).
+priv fn has_nul(s: str) -> bool {
+    let i: u64 = 0
+    while i < s.len() {
+        if s.byte(i) == 0u8 {
+            return true
+        }
+        i += 1
+    }
+    false
+}
+
+priv fn row_has_nul(r: AuditRow) -> bool {
+    has_nul(r.ts) || has_nul(r.username) || has_nul(r.ip) || has_nul(r.action) || has_nul(r.target) || has_nul(r.details) || has_nul(r.prev_hash)
+}
+
+// verifyAuditChainFrom, for the core case. data_key is the installation's
+// data key; the chain key is derived from it.
+priv fn verify_chain(data_key: [u8]) -> VerifyResult needs { sql.Db } fails { sql.Error } {
+    let key = chain_key_of(data_key)
+    let rows = load_rows()?
+    let prev = ""
+    let checked: i64 = 0
+    for r in rows {
+        if !(r.hash.len() >= 3 && r.hash[0..3] == "h2:") {
+            return VerifyResult { ok: false, checked, broken_at: r.id, reason: "entry ${r.id} is not keyed (no h2: hash); this build verifies keyed entries only" }
+        }
+        if row_has_nul(r) {
+            return VerifyResult { ok: false, checked, broken_at: r.id, reason: "entry ${r.id} holds a NUL byte; this build does not verify it" }
+        }
+        if checked > 0 && r.prev_hash != prev {
+            return VerifyResult { ok: false, checked, broken_at: r.id, reason: "an entry before this one was removed or changed" }
+        }
+        let want = chain_hash(key, r.prev_hash, r.ts, r.user_id ?? 0i64, r.username, r.ip, r.action, r.target, r.details, r.conn_id ?? 0i64, r.session_id ?? 0i64)
+        if want != r.hash {
+            return VerifyResult { ok: false, checked, broken_at: r.id, reason: "this entry was changed" }
+        }
+        prev = r.hash.clone()
+        checked += 1
+    }
+    VerifyResult { ok: true, checked, broken_at: 0i64, reason: "" }
+}
+
+// ─── Tests: the Go chain of three entries (vectors from remote-manager/audit.go)
+
+// The three rows as Go's insert stores them: a zero user or connection id is NULL.
+priv fn seed_go_chain() needs { sql.Db } fails { sql.Error } {
+    ensure_schema()?
+    let h1 = "h2:54f93f66500f66f2cd163650e2fdf5480e859e5f8e1b86809bc4798eed70f67d"
+    let h2 = "h2:5d18ad00909d8e53cdde390d58c21617c5b8cd0d2b744735b5efb2617a21e192"
+    let h3 = "h2:2a69d082e242d466c447a47e8d73ae03322c3f771f11304a329b97bea81017d5"
+    let uid1: Option<i64> = .Some(1i64)
+    let none: Option<i64> = .None
+    let c7: Option<i64> = .Some(7i64)
+    let s9: Option<i64> = .Some(9i64)
+    let uid2: Option<i64> = .Some(2i64)
+    let e1 = "2026-01-02T03:04:05Z"
+    let e2 = "2026-01-02T03:04:06Z"
+    let e3 = "2026-01-02T03:04:07Z"
+    let u1 = "alice"
+    let a1 = "admin.settings.set"
+    let t1 = "registration"
+    let ip1 = "127.0.0.1"
+    let empty = ""
+    let act2 = "login"
+    let tgt2 = "a<b>&c\"d\\e"
+    let det2 = "line1\nline2 \u{2028} é\t\u{1}"
+    let u3 = "bob"
+    let ip3 = "::1"
+    let act3 = "admin.user.add"
+    let tgt3 = "bob"
+    let det3 = "{\"role\":\"user\"}"
+    let _ = sql"INSERT INTO audit_log (ts, user_id, username, ip, action, target, details, conn_id, session_id, prev_hash, hash) VALUES ($e1, $uid1, $u1, $ip1, $a1, $t1, '', $none, $none, '', $h1)".exec()?
+    let _ = sql"INSERT INTO audit_log (ts, user_id, username, ip, action, target, details, conn_id, session_id, prev_hash, hash) VALUES ($e2, $none, $empty, $empty, $act2, $tgt2, $det2, $c7, $s9, $h1, $h2)".exec()?
+    let _ = sql"INSERT INTO audit_log (ts, user_id, username, ip, action, target, details, conn_id, session_id, prev_hash, hash) VALUES ($e3, $uid2, $u3, $ip3, $act3, $tgt3, $det3, $none, $none, $h2, $h3)".exec()?
+}
+
+priv fn test_key() -> Vec<u8> {
+    std.bytes.of_str("0123456789abcdef0123456789abcdef")
+}
+
+test "a Go-chained log verifies in full" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+        seed_go_chain()?
+        let res = verify_chain(test_key().view_of())?
+        assert res.ok
+        assert res.checked == 3
+        assert res.reason == ""
+    }
+}
+
+test "a changed entry is found at its id" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+        seed_go_chain()?
+        let _ = sql"UPDATE audit_log SET details = 'changed' WHERE id = 2".exec()?
+        let res = verify_chain(test_key().view_of())?
+        assert !res.ok
+        assert res.broken_at == 2
+        assert res.checked == 1
+    }
+}
+
+test "a removed entry breaks the link at the entry after it" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+        seed_go_chain()?
+        let _ = sql"DELETE FROM audit_log WHERE id = 2".exec()?
+        let res = verify_chain(test_key().view_of())?
+        assert !res.ok
+        assert res.broken_at == 3
+    }
+}
+
+test "an unkeyed entry is refused, not passed" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+        seed_go_chain()?
+        let _ = sql"UPDATE audit_log SET hash = 'deadbeef' WHERE id = 3".exec()?
+        let res = verify_chain(test_key().view_of())?
+        assert !res.ok
+        assert res.broken_at == 3
+    }
+}
+
+test "a key other than the installation's fails the check" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+        seed_go_chain()?
+        let other = std.bytes.of_str("ffffffffffffffffffffffffffffffff")
+        let res = verify_chain(other)?
+        assert !res.ok
+        assert res.broken_at == 1
+    }
+}
