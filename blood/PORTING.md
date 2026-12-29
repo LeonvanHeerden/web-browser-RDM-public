@@ -15,7 +15,7 @@ update it as phases land.
 | `settings.blood` | Port of `remote-manager/settings.go`: the **full 231-entry settingSpec table** (generated from the Go source), Go-faithful `validate` (bool normalisation, int min/max, case-insensitive enums, json `"" -> "[]"`), `env_name` + alias env forcing, `resolve` (env > stored > default, invalid env falls through) |
 | `store.blood` | Port of the `app_settings` storage (initDB in `main.go`): `ensure_schema` (`CREATE TABLE IF NOT EXISTS`, additive), `load_all`, `save` (upsert) |
 | `audit.blood` | Port of the audit redaction rules from `remote-manager/audit.go` (`is_secret_key`, `redact_detail`) |
-| Tests | 76 tests, all passing (`blood test`), incl. SQLite round-trip, additive-migration, static-UI prefix/traversal/redirect, bcrypt and the auth routes |
+| Tests | 82 tests, all passing (`blood test`), incl. SQLite round-trip, additive-migration, static-UI prefix/traversal/redirect, bcrypt and the auth routes |
 | Build | `blood check`, `blood lint` (0 findings), `blood test`, `blood build` all green; binary smoke-tested end to end against a real SQLite file |
 
 Scale of what remains: `remote-manager/` is **653 Go files (~268,500 lines, 323 test
@@ -317,13 +317,13 @@ the four columns Go adds with ALTER) and the core of `verifyAuditChainFrom`:
 each entry keyed (`h2:`), linked to the one before, and hashed with the chain
 key. The verifier is fail-closed: an unkeyed entry, text with a NUL byte, a
 broken link or a changed entry is reported as not verified, never as OK. A log
-with a signed mark (`_audit_mark` in `app_settings`) is refused outright. Key
-rotation and the CLI's unkeyed entries are not ported either; they fail the
-link or hash check, so they are reported, not passed.
+with a signed mark (`_audit_mark` in `app_settings`) is checked (fourth
+increment, below). Key rotation and the CLI's unkeyed entries are not ported
+either; they fail the link or hash check, so they are reported, not passed.
 
-**What OK means:** the chain is intact. It does not prove the log is complete
-at its end. Removing the newest entries is detectable only with the mark, so
-until the marks are ported, a truncated log without a mark still passes. The
+**What OK means:** the chain is intact. Without a mark it does not prove the
+log is complete at its end, because removing the newest entries is detectable
+only with the mark. With a mark, OK also means the log reaches the mark. The
 first PR's text said a log with marks was refused; the code did not do that
 until the follow-up fix (`_audit_mark` refusal, with tests).
 
@@ -338,12 +338,21 @@ current chain key (constant-time compare, `std.crypto.ct_eq`) and `startMoved`
 (the retention rule). The MAC matches the Go mark byte for byte, and the JSON
 decodes Go's stored form. Not in this increment: reading and moving the mark in
 the database, the earlier signing keys after a rotation, and the in-process
-memory of the newest mark. Until those are ported the verifier still refuses a
-log that has a mark.
+memory of the newest mark.
+
+**P4, fourth increment — the verifier checks the signed mark
+(`audit_store.blood`).** A stored mark is now checked instead of refused. The
+mark must parse, be signed by this log's chain key, be reached by the log (the
+entry it names is there with the hash it signed), and name the log's first
+entry. Otherwise the log is refused, with the reason. A mark signed by an
+earlier key (after a rotation) and moves at the start (retention) are not
+ported, so those logs are refused too. Tests: a valid mark verifies; a log cut
+off before its mark, a changed mark, a mark from another key, an unreadable
+mark and a log that starts at another entry are each refused.
 
 Still to port: the chained writes (they move the mark in the same
-transaction), reading the mark in the verifier, key rotation, retention and the
-admin API.
+transaction), key rotation (the earlier signing keys), retention moves, the
+in-process memory of the newest mark, and the admin API.
 
 **P5 — parity & ship gate.** Feature-by-feature diff vs. the Go binary; version,
 CHANGELOG, release notes, help articles (en/hr) per repo conventions; security

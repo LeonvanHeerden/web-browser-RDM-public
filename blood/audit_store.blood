@@ -9,14 +9,18 @@ namespace wrm.audit
 // The check is fail-closed. It verifies the core case: every entry keyed
 // (h2:), linked to the one before it, and hashed with the current chain
 // key. Anything else (an unkeyed or legacy entry, text with a NUL byte) is
-// reported as not verified, never as OK. A log with a signed mark (the
-// `_audit_mark` internal setting) is refused outright, because the marks are
-// not ported and the mark is what detects removed newest entries.
+// reported as not verified, never as OK.
 //
-// An OK here means the chain is intact. It does not prove the log is
-// complete at its end: removing the newest entries is only detectable with
-// the mark. Key rotation and the CLI's unkeyed entries are not ported either;
-// they fail the link or hash check, so they are reported, never passed.
+// A signed mark (the `_audit_mark` internal setting) is checked when there is
+// one: it must parse, be signed by this key, be reached by the log (the entry
+// it names is there with its hash), and name the log's first entry. A mark
+// signed by an earlier key, and moves at the start (retention), are not ported,
+// so those logs are refused.
+//
+// An OK means the chain is intact and, with a mark, that the log reaches it.
+// Without a mark an OK does not prove the log is complete at its end.
+// Key rotation and the CLI's unkeyed entries are not ported either; they fail
+// the link or hash check, so they are reported, never passed.
 
 // The columns of Go's audit_log table, including the four Go adds later with
 // ALTER (conn_id, session_id, prev_hash, hash). NULL ids read as 0, as Go's
@@ -84,25 +88,73 @@ priv fn row_has_nul(r: AuditRow) -> bool {
     has_nul(r.ts) || has_nul(r.username) || has_nul(r.ip) || has_nul(r.action) || has_nul(r.target) || has_nul(r.details) || has_nul(r.prev_hash)
 }
 
-// Whether a signed mark is stored (readInternalSetting: the key carries a
-// leading underscore in app_settings). An empty value is no mark, as in Go.
-priv fn mark_present() -> bool needs { sql.Db } fails { sql.Error } {
+// The internal setting's value as app_settings holds it (readInternalSetting:
+// the key carries a leading underscore). "" when there is none, as in Go.
+@derive(sql.Row)
+pub struct MarkValue {
+    v: str,
+}
+
+priv fn mark_text() -> str needs { sql.Db } fails { sql.Error } {
     wrm.store.ensure_schema()?
-    let n = sql"SELECT COUNT(1) FROM app_settings WHERE key = '_audit_mark' AND value != ''".scalar<i64>()?
+    let rows = sql"SELECT value AS v FROM app_settings WHERE key = '_audit_mark'".query_as<MarkValue>()?
+    if rows.len() == 0 {
+        return ""
+    }
+    rows[0].v.clone()
+}
+
+// The stored mark, or None when its text is not a mark (the refusal is the
+// caller's, so nothing unreadable passes).
+priv fn parse_mark(text: str) -> Option<AuditMark> {
+    try {
+        .Some(std.json.decode_bytes<AuditMark>(std.bytes.of_str(text).view_of())?)
+    } catch {
+        std.json.Bad { .. } => .None
+    }
+}
+
+// Whether the log reaches its mark: the entry the mark names is there, with
+// the hash the mark signed. Without it the newest entries were cut off.
+priv fn reaches_mark(m: AuditMark) -> bool needs { sql.Db } fails { sql.Error } {
+    let n = sql"SELECT COUNT(1) FROM audit_log WHERE id = ${m.last_id} AND hash = ${m.hash}".scalar<i64>()?
     n > 0
 }
 
+// A refusal with no entries checked.
+priv fn refused(reason: str) -> VerifyResult {
+    VerifyResult { ok: false, checked: 0i64, broken_at: 0i64, reason: reason.clone() }
+}
+
 // verifyAuditChainFrom, for the core case. data_key is the installation's
-// data key; the chain key is derived from it.
+// data key; the chain key is derived from it. With a signed mark (the core of
+// auditMarkNow, without earlier keys): the mark must parse, be signed by this
+// key, be reached by the log, and name the log's first entry. Anything else
+// is refused.
 priv fn verify_chain(data_key: [u8]) -> VerifyResult needs { sql.Db } fails { sql.Error } {
-    if mark_present()? {
-        return VerifyResult { ok: false, checked: 0i64, broken_at: 0i64, reason: "this log has a signed mark (audit_mark.go), which this build does not check yet; the log is not passed" }
-    }
     let key = chain_key_of(data_key)
+    let mark_raw = mark_text()?
+    let has_mark = mark_raw.len() > 0
+    let mark_first: i64 = 0i64
+    if has_mark {
+        let .Some(m) = parse_mark(mark_raw) else {
+            return refused("the signed mark cannot be read (audit_mark.go); the log is not passed")
+        }
+        if !mark_signed(key, m) {
+            return refused("the signed mark is not signed by this log's key (a rotated key is not ported); the log is not passed")
+        }
+        if !reaches_mark(m)? {
+            return refused("the log does not reach its signed mark: its newest entries are missing; the log is not passed")
+        }
+        mark_first = m.first_id
+    }
     let rows = load_rows()?
     let prev = ""
     let checked: i64 = 0
     for r in rows {
+        if has_mark && checked == 0 && r.id != mark_first {
+            return VerifyResult { ok: false, checked, broken_at: r.id, reason: "the log starts at an entry other than its signed mark names; moves at the start are not ported, so the log is not passed" }
+        }
         if !(r.hash.len() >= 3 && r.hash[0..3] == "h2:") {
             return VerifyResult { ok: false, checked, broken_at: r.id, reason: "entry ${r.id} is not keyed (no h2: hash); this build verifies keyed entries only" }
         }
@@ -211,6 +263,82 @@ test "a log with a signed mark is refused, not passed" {
         assert !res.ok
         assert res.checked == 0
         assert res.reason.contains("signed mark")
+    }
+}
+
+// The Go mark for the three-entry chain, signed with the test key (the
+// vectors of remote-manager/audit_mark.go).
+priv fn vector_mark_json() -> str {
+    "{\"first_id\":1,\"first_ts\":\"2026-01-02T03:04:05Z\",\"last_id\":3,\"last_ts\":\"2026-01-02T03:04:07Z\",\"hash\":\"h2:2a69d082e242d466c447a47e8d73ae03322c3f771f11304a329b97bea81017d5\",\"keyed_from\":1,\"mac\":\"c05a81b6b64ac51d8b8aacb7fcf6ba5479374ab777b47ae85dbc6eba1438febe\"}"
+}
+
+test "a log with a valid signed mark verifies" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+        seed_go_chain()?
+        wrm.store.ensure_schema()?
+        let _ = wrm.store.save("_audit_mark", vector_mark_json())?
+        let res = verify_chain(test_key().view_of())?
+        assert res.ok
+        assert res.checked == 3
+    }
+}
+
+test "a log cut off before its signed mark is refused" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+        seed_go_chain()?
+        wrm.store.ensure_schema()?
+        let _ = wrm.store.save("_audit_mark", vector_mark_json())?
+        let _ = sql"DELETE FROM audit_log WHERE id = 3".exec()?
+        let res = verify_chain(test_key().view_of())?
+        assert !res.ok
+        assert res.reason.contains("does not reach")
+    }
+}
+
+test "a changed signed mark is refused" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+        seed_go_chain()?
+        wrm.store.ensure_schema()?
+        let moved = "{\"first_id\":1,\"first_ts\":\"2026-01-02T03:04:05Z\",\"last_id\":2,\"last_ts\":\"2026-01-02T03:04:07Z\",\"hash\":\"h2:2a69d082e242d466c447a47e8d73ae03322c3f771f11304a329b97bea81017d5\",\"keyed_from\":1,\"mac\":\"c05a81b6b64ac51d8b8aacb7fcf6ba5479374ab777b47ae85dbc6eba1438febe\"}"
+        let _ = wrm.store.save("_audit_mark", moved)?
+        let res = verify_chain(test_key().view_of())?
+        assert !res.ok
+        assert res.reason.contains("not signed")
+    }
+}
+
+test "a mark signed with another key is refused" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+        seed_go_chain()?
+        wrm.store.ensure_schema()?
+        let other = "{\"first_id\":1,\"first_ts\":\"2026-01-02T03:04:05Z\",\"last_id\":3,\"last_ts\":\"2026-01-02T03:04:07Z\",\"hash\":\"h2:2a69d082e242d466c447a47e8d73ae03322c3f771f11304a329b97bea81017d5\",\"keyed_from\":1,\"mac\":\"2514af30dad4835c667734f678c65b907bd0ea220cfc2c9672daa8a229baf41f\"}"
+        let _ = wrm.store.save("_audit_mark", other)?
+        let res = verify_chain(test_key().view_of())?
+        assert !res.ok
+        assert res.reason.contains("not signed")
+    }
+}
+
+test "an unreadable mark is refused" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+        seed_go_chain()?
+        wrm.store.ensure_schema()?
+        let _ = wrm.store.save("_audit_mark", "not json")?
+        let res = verify_chain(test_key().view_of())?
+        assert !res.ok
+        assert res.reason.contains("cannot be read")
+    }
+}
+
+test "a log that starts at another entry than its mark names is refused" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+        seed_go_chain()?
+        wrm.store.ensure_schema()?
+        let _ = wrm.store.save("_audit_mark", vector_mark_json())?
+        let _ = sql"DELETE FROM audit_log WHERE id = 1".exec()?
+        let res = verify_chain(test_key().view_of())?
+        assert !res.ok
+        assert res.broken_at == 2
     }
 }
 
