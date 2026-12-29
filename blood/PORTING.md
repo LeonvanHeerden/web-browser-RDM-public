@@ -15,7 +15,7 @@ update it as phases land.
 | `settings.blood` | Port of `remote-manager/settings.go`: the **full 231-entry settingSpec table** (generated from the Go source), Go-faithful `validate` (bool normalisation, int min/max, case-insensitive enums, json `"" -> "[]"`), `env_name` + alias env forcing, `resolve` (env > stored > default, invalid env falls through) |
 | `store.blood` | Port of the `app_settings` storage (initDB in `main.go`): `ensure_schema` (`CREATE TABLE IF NOT EXISTS`, additive), `load_all`, `save` (upsert) |
 | `audit.blood` | Port of the audit redaction rules from `remote-manager/audit.go` (`is_secret_key`, `redact_detail`) |
-| Tests | 195 tests, all passing (`blood test`), incl. SQLite round-trip, additive-migration, static-UI prefix/traversal/redirect, bcrypt, the auth and register routes, the audit chain (Go-written fixture, mark, chained append) and the Workboard storage |
+| Tests | 214 tests, all passing (`blood test`), incl. SQLite round-trip, additive-migration, static-UI prefix/traversal/redirect, bcrypt, the auth and register routes, the audit chain (Go-written fixture, mark, chained append) and the Workboard storage |
 | Build | `blood check`, `blood lint` (0 warnings; advice lines remain), `blood test`, `blood build` all green; binary smoke-tested end to end against a real SQLite file |
 
 Scale of what remains: `remote-manager/` is **653 Go files (~268,500 lines, 323 test
@@ -291,9 +291,17 @@ sessions and the auth API.** Four new modules plus the auth routes:
   name with no account, for that name; a right password clears its own counts, a
   refused attempt is taken back, and a wrong password stays counted. Register
   refuses a locked address and counts a wrong setup code and a taken name.
-  Not yet ported: the database take-back of a refused right password (Go's
-  `guess.end` restore of `failed_logins`; the lock here is stricter, not weaker),
-  the second-factor and directory guesses, the confirmation limit of a signed-in
+  The database take-back of an unsettled right password is ported
+  (`users.blood` `account_take_back`, `serve.blood` `auth_login`): a refused right
+  password (disabled or unconfirmed account, break-glass network, two-factor,
+  lockdown, session failure) takes its count back as Go's `guess.end` does, and the
+  lock that attempt set is lifted with the count set to `login_max_failures-1`. A
+  wrong password, a refusal by the account lock and an unreadable count take
+  nothing back, as in Go. Differences: a non-transient database fault in the
+  take-back answers 503 (the best-effort rule of the other writes); the take-back
+  runs before the response rather than in a deferred call; the limit is the one
+  the attempt was counted with.
+  Not yet ported: the second-factor and directory guesses, the confirmation limit of a signed-in
   session, and the pending-account branch (needs mail). Register does not clear
   the address on success, unlike Go: deliberate, since registration needs no
   password (see the owner decisions).
@@ -435,6 +443,31 @@ the retry queue. Go's verifier accepted a log that Blood wrote and extended (10
 rows checked, 0 unsigned). Eleven tests cover the entries, the chain and the
 refusals.
 
+**P2 storage, connections (`connections.blood`, namespace `wrm.connections`).** Port
+of the connections table from `initDB` (`main.go:1351-1365`, the connections
+ALTERs at `1905-1976`, the indexes at `2008-2013`), with Go's columns in Go's
+order: the final table has Go's 25 columns. The storage rules of
+`normalizeConnection` (`main.go:2286`) and the jump-host rules of `validateJump`
+(`jump.go:278`) are ported. The create, update, delete, get and list calls exist,
+all `priv` until the connections API lands. Passwords and private keys are stored
+with `wrm.crypto.encrypt_with` under the data key the caller loads
+(`load_key`, as Go's `encryptValue`); the list returns flags only, and
+`secrets_of` decrypts for the server. `ensure_connections` in `sessions.blood`
+calls `wrm.connections.ensure_schema()`. The folders base (Go's verbatim CREATE)
+is created there too, because SQLite refuses an insert into a table whose parent
+is missing (see the owner decisions). Not ported: the connections API and its
+handlers, the connection view, the SSH key store and the vault and their checks,
+the folder ownership check (the API must make it before storing a folder id),
+proxies, sync and folder links, the option and tag normalizers, the audit
+entries and the delete cascades. Deviations: options, tags, notes and BMC text
+are stored as given (the caller normalizes); a serial port keeps no password on
+update (Go could keep an old one: stricter). Tests: 19 for the connections
+storage (the schema against Go's final column list, the repeat-safe ALTERs, the
+CRUD round trip, per-user isolation, encrypted secrets as `ENC:` values, no
+secret in a list, the normalizer rules and the jump-host rules). Smoke test: the
+built binary starts on the Blood schema, and Go starts on a copy of the
+Blood-written database with no migration warnings.
+
 **P4 — addons.** Git workspace, jobs, notifications, lint, MCP (`pkg/mcp` exists).
 Each addon gets its own module + tests mirroring the Go `_test.go` coverage.
 
@@ -563,10 +596,13 @@ exit gate (fourth increment above). Session/cookie plumbing lands with P3.
    Blood's `serve` still starts; the audit rows it writes then carry no signature,
    and the verifier refuses the log at them. Decide whether `serve` should refuse
    to start without a key, as Go does (recommended), or keep the current behaviour.
-0c. **The `connections` base table.** The saved-sessions PR creates the base of
-   `connections` with Go's verbatim `initDB` statement, because the sessions pane
-   columns reference it. The connections port must keep that statement or replace
-   it with the full schema, never create the table twice with different shapes.
+0c. ~~**The `connections` base table.**~~ **Decided (merged with the connections
+   storage):** `connections.blood` owns the table: Go's `CREATE TABLE` and the 17
+   ALTERs, in Go's order. `sessions.blood` calls its `ensure_schema`, so there is
+   one definition. The folders base (Go's verbatim statement) is still created by
+   that schema, because SQLite refuses an insert into `connections` while
+   `folders` is missing; the folders port must keep it or replace it with the full
+   folders schema.
 1. ~~**Crypto gate:**~~ **Decided (2026-12-28): use Blood's crypto**, in the
    Go-compatible format (see blocker 1 above and `blood/crypto.blood`). The
    caveat stands: Blood's crypto is unaudited, so the Go binary stays the
