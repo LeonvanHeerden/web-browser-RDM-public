@@ -1,0 +1,190 @@
+namespace wrm.audit
+
+// The route tests of the audit trail: the entries the auth routes (wrm.serve) write, read back
+// from the database, and the chain checked with verify_chain. They live in this namespace so
+// they reach the verifier, which stays private: a public verifier with no production caller
+// would fail the unwired-export rule (blood/PORTING.md). The routes come from wrm.serve.
+
+// The fixture hash (cost 4) of hunter2, as serve.blood's route tests use it.
+const HUNTER2_HASH: str = "$$2a$$04$$2gAmMVqbxY7scH3omZjj7.Z.NuNZlAd/MmumVKBhtKg.x64GM51rm"
+
+// seed_user creates an account whose password is hunter2 (the only one these tests seed).
+priv fn seed_user(name: str, admin: i64) -> i64 needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    wrm.store.ensure_schema()?
+    wrm.users.ensure_schema()?
+    let now_str = std.time.format_rfc3339(std.sys.Clock.wall())
+    let hash = HUNTER2_HASH
+    let _ = sql"INSERT INTO users (username, password_hash, is_admin, disabled, totp_enabled, break_glass, created_at) VALUES ($name, $hash, $admin, 0, 0, 0, $now_str)".exec()?
+    sql"SELECT id FROM users WHERE username = $name".scalar<i64>()?
+}
+
+// seed_session stores a session for a known raw token (the cookie carries the raw token; the
+// database holds its hash).
+priv fn seed_session(user_id: i64, raw_token: str, expires_in_secs: i64) needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    let now = std.sys.Clock.wall()
+    let now_str = std.time.format_rfc3339(now)
+    let exp = std.time.add(now, std.time.seconds(expires_in_secs)) ?? now
+    let exp_str = std.time.format_rfc3339(exp)
+    let tok = wrm.users.token_hash(raw_token)
+    let _ = sql"INSERT INTO auth_sessions (user_id, token, expires_at, last_active_at, created_at, ip, user_agent, restricted, step_up_at, identity_id) VALUES ($user_id, $tok, $exp_str, $now_str, $now_str, '', '', '', $now_str, 0)".exec()?
+}
+
+// A registration body with the CSRF header the UI sends.
+priv fn register_req(body: str) -> http.TestReq {
+    http.TestReq.post("/api/auth/register").header("X-WRM-Request", "1").body_json(body)
+}
+
+// ─── The audit entries of the auth routes ──────────
+
+// The data key of the audit tests: the key file beside their database. DB_PATH is unset in
+// the tests, so the database is wrm.db and its key file wrm.db.key, in the in-memory file
+// layer (std.sys.MemFs). load_key reads the text as key_from_content does.
+priv fn audit_key_text() -> str { "0123456789abcdef0123456789abcdef" }
+
+priv fn audit_put_key() needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.write("wrm.db.key", b"0123456789abcdef0123456789abcdef")?
+}
+
+priv fn audit_data_key() -> Vec<u8> {
+    wrm.crypto.key_from_content(audit_key_text())
+}
+
+// The number of audit rows with these fields (the route tests check the rows the routes write).
+priv fn audit_count(action: str, username: str, ip: str, target: str, details: str) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"SELECT COUNT(*) FROM audit_log WHERE action = $action AND username = $username AND ip = $ip AND target = $target AND details = $details".scalar<i64>()?
+}
+
+test "audit: a sign-in writes auth.login, and the audit chain verifies" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, wrm.serve.WrmApi.Sqlite, wrm.serve.WrmApi.Http.App, http.Call.Loopback } {
+        audit_put_key()?
+        let _ = seed_user("demo-user", 0)?
+        let res = http.call_req(http.TestReq.post("/api/auth/login").header("X-WRM-Request", "1").body_json("{\"username\":\"demo-user\",\"password\":\"hunter2\"}").header("User-Agent", "wrm-test"))
+        assert res.status == 200
+        assert audit_count("auth.login", "demo-user", "127.0.0.1", "", "{\"method\":\"password\",\"user_agent\":\"wrm-test\"}")? == 1
+        let v = verify_chain(audit_data_key().view_of())?
+        assert v.ok
+        assert v.checked == 1
+    }
+}
+
+test "audit: a wrong password and an unknown user write auth.login_failed with Go's reasons" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, wrm.serve.WrmApi.Sqlite, wrm.serve.WrmApi.Http.App, http.Call.Loopback } {
+        audit_put_key()?
+        let _ = seed_user("demo-user", 0)?
+        let wrong = http.call_req(http.TestReq.post("/api/auth/login").header("X-WRM-Request", "1").body_json("{\"username\":\"demo-user\",\"password\":\"wrong\"}"))
+        assert wrong.status == 401
+        let unknown = http.call_req(http.TestReq.post("/api/auth/login").header("X-WRM-Request", "1").body_json("{\"username\":\"demo-stranger\",\"password\":\"hunter2\"}"))
+        assert unknown.status == 401
+        assert audit_count("auth.login_failed", "demo-user", "127.0.0.1", "", "{\"reason\":\"wrong password\"}")? == 1
+        // no account behind the name: Go writes the entry with the name and no user id
+        assert audit_count("auth.login_failed", "demo-stranger", "127.0.0.1", "", "{\"reason\":\"unknown user\"}")? == 1
+        let no_id = sql"SELECT COUNT(*) FROM audit_log WHERE username = 'demo-stranger' AND user_id IS NULL".scalar<i64>()?
+        assert no_id == 1
+        let v = verify_chain(audit_data_key().view_of())?
+        assert v.ok
+        assert v.checked == 2
+    }
+}
+
+test "audit: the attempt that locks the account writes auth.account_locked first; a refusal writes nothing" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, wrm.serve.WrmApi.Sqlite, wrm.serve.WrmApi.Http.App, http.Call.Loopback } {
+        audit_put_key()?
+        let _ = seed_user("demo-user", 0)?
+        let _ = wrm.store.save("login_max_failures", "3")?
+        for i in 0..3 {
+            let res = http.call_req(http.TestReq.post("/api/auth/login").header("X-WRM-Request", "1").body_json("{\"username\":\"demo-user\",\"password\":\"wrong\"}"))
+            assert res.status == 401
+        }
+        assert audit_count("auth.login_failed", "demo-user", "127.0.0.1", "", "{\"reason\":\"wrong password\"}")? == 3
+        assert audit_count("auth.account_locked", "demo-user", "127.0.0.1", "", "{\"minutes\":\"15\",\"reason\":\"wrong password\"}")? == 1
+        let locked_at = sql"SELECT MAX(id) FROM audit_log WHERE action = 'auth.account_locked'".scalar<i64>()?
+        let failed_at = sql"SELECT MAX(id) FROM audit_log WHERE action = 'auth.login_failed'".scalar<i64>()?
+        assert locked_at < failed_at
+        // the refused attempt is answered 429 and Go writes nothing for it
+        let refused = http.call_req(http.TestReq.post("/api/auth/login").header("X-WRM-Request", "1").body_json("{\"username\":\"demo-user\",\"password\":\"wrong\"}"))
+        assert refused.status == 429
+        assert audit_count("auth.login_failed", "demo-user", "127.0.0.1", "", "{\"reason\":\"wrong password\"}")? == 3
+        let v = verify_chain(audit_data_key().view_of())?
+        assert v.ok
+    }
+}
+
+test "audit: under lockdown a correct password writes auth.login_failed with the method" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, wrm.serve.WrmApi.Sqlite, wrm.serve.WrmApi.Http.App, http.Call.Loopback } {
+        audit_put_key()?
+        let _ = seed_user("demo-admin", 1)?
+        let _ = seed_user("demo-user", 0)?
+        let _ = wrm.store.save("_lockdown", "{\"on\":true,\"reason\":\"maintenance\"}")?
+        let res = http.call_req(http.TestReq.post("/api/auth/login").header("X-WRM-Request", "1").body_json("{\"username\":\"demo-user\",\"password\":\"hunter2\"}"))
+        assert res.status == 403
+        assert audit_count("auth.login_failed", "demo-user", "127.0.0.1", "", "{\"method\":\"password\",\"reason\":\"lockdown\"}")? == 1
+        assert audit_count("auth.login", "demo-user", "127.0.0.1", "", "{\"method\":\"password\",\"user_agent\":\"\"}")? == 0
+    }
+}
+
+test "audit: a logout writes auth.logout once the session has ended" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, wrm.serve.WrmApi.Sqlite, wrm.serve.WrmApi.Http.App, http.Call.Loopback } {
+        audit_put_key()?
+        let id = seed_user("demo-user", 0)?
+        seed_session(id, "tok-audit", 30 * 86400)?
+        let res = http.call_req(http.TestReq.post("/api/auth/logout").header("X-WRM-Request", "1").header("Cookie", "wrm_session=tok-audit"))
+        assert res.status == 200
+        assert audit_count("auth.logout", "demo-user", "127.0.0.1", "", "")? == 1
+        // a logout without a session writes nothing
+        let again = http.call_req(http.TestReq.post("/api/auth/logout").header("X-WRM-Request", "1"))
+        assert again.status == 200
+        assert sql"SELECT COUNT(*) FROM audit_log WHERE action = 'auth.logout'".scalar<i64>()? == 1
+        let v = verify_chain(audit_data_key().view_of())?
+        assert v.ok
+    }
+}
+
+test "audit: the first registration writes Go's entries in Go's order, and the chain verifies" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, wrm.serve.WrmApi.Sqlite, wrm.serve.WrmApi.Http.App, http.Call.Loopback } {
+        audit_put_key()?
+        wrm.store.ensure_schema()?
+        wrm.users.ensure_schema()?
+        let code = wrm.setup_code.create()?
+        let res = http.call_req(register_req("{\"username\":\"demo-admin\",\"password\":\"correct-horse\",\"setup_code\":\"${code}\",\"install_profile\":\"personal\",\"access_mode\":\"\",\"security_level\":\"home\",\"https_self_signed\":false}").header("User-Agent", "wrm-test"))
+        assert res.status == 200
+        assert audit_count("auth.register", "demo-admin", "127.0.0.1", "", "{\"admin\":true}")? == 1
+        assert audit_count("access.install_profile_set", "demo-admin", "127.0.0.1", "personal", "{\"access_mode\":\"\",\"profile\":\"personal\"}")? == 1
+        assert audit_count("security.level_changed", "demo-admin", "127.0.0.1", "home", "{\"by\":\"first-run screen\",\"from\":\"home\",\"to\":\"home\"}")? == 1
+        assert audit_count("auth.login", "demo-admin", "127.0.0.1", "", "{\"method\":\"register\",\"user_agent\":\"wrm-test\"}")? == 1
+        // Go's order: the account, its profile, its level, then the sign-in
+        let reg = sql"SELECT id FROM audit_log WHERE action = 'auth.register'".scalar<i64>()?
+        let profile = sql"SELECT id FROM audit_log WHERE action = 'access.install_profile_set'".scalar<i64>()?
+        let level = sql"SELECT id FROM audit_log WHERE action = 'security.level_changed'".scalar<i64>()?
+        let login = sql"SELECT id FROM audit_log WHERE action = 'auth.login'".scalar<i64>()?
+        assert reg == 1
+        assert reg < profile && profile < level && level < login
+        let v = verify_chain(audit_data_key().view_of())?
+        assert v.ok
+        assert v.checked == 4
+    }
+}
+
+test "audit: with audit_enabled off a sign-in writes no entry" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, wrm.serve.WrmApi.Sqlite, wrm.serve.WrmApi.Http.App, http.Call.Loopback } {
+        audit_put_key()?
+        let _ = seed_user("demo-user", 0)?
+        ensure_schema()?
+        let _ = wrm.store.save("audit_enabled", "0")?
+        let res = http.call_req(http.TestReq.post("/api/auth/login").header("X-WRM-Request", "1").body_json("{\"username\":\"demo-user\",\"password\":\"hunter2\"}"))
+        assert res.status == 200
+        assert sql"SELECT COUNT(*) FROM audit_log".scalar<i64>()? == 0
+    }
+}
+
+test "audit: without a data key the sign-in row is written unsigned, as Go writes it, and the check refuses it" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, wrm.serve.WrmApi.Sqlite, wrm.serve.WrmApi.Http.App, http.Call.Loopback } {
+        // no key file: the installation has no data key
+        let _ = seed_user("demo-user", 0)?
+        let res = http.call_req(http.TestReq.post("/api/auth/login").header("X-WRM-Request", "1").body_json("{\"username\":\"demo-user\",\"password\":\"hunter2\"}"))
+        assert res.status == 200
+        assert audit_count("auth.login", "demo-user", "127.0.0.1", "", "{\"method\":\"password\",\"user_agent\":\"\"}")? == 1
+        assert sql"SELECT COUNT(*) FROM audit_log WHERE action = 'auth.login' AND hash = ''".scalar<i64>()? == 1
+        let v = verify_chain(audit_data_key().view_of())?
+        assert !v.ok
+    }
+}
