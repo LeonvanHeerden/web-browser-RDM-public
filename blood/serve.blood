@@ -35,6 +35,16 @@ impl http.Status for DbUnavailable {
 }
 
 // A refused value: the admin panel shows the message, like a 422 form error.
+// A state-changing request the CSRF rule refuses (security.go
+// securityMiddleware): 403.
+pub struct CsrfBlocked {
+    detail: str,
+}
+
+impl http.Status for CsrfBlocked {
+    fn status(_e: Self) -> u16 { 403 }
+}
+
 impl http.Status for wrm.settings.SettingError {
     fn status(_e: Self) -> u16 { 422 }
 }
@@ -47,9 +57,12 @@ service WrmApi {
     @http.get(path: "/api/settings")
     fn settings() -> Vec<SettingRow> fails { DbUnavailable }
 
+    // The CSRF check needs the request (its headers), so the route takes it;
+    // @http.request parameters are left out of the typed contract.
     @http.post(path: "/api/settings/{key}")
     @http.body(w)
-    fn set(key: str, w: SettingWrite) -> SettingRow fails { wrm.settings.SettingError, DbUnavailable, std.NotFound }
+    @http.request(req)
+    fn set(key: str, w: SettingWrite, req: http.Request) -> SettingRow fails { wrm.settings.SettingError, DbUnavailable, std.NotFound, CsrfBlocked }
 
     // The sign-in surface (P3, users.go). These take the whole request: the
     // cookie, the forwarding headers and the JSON body all matter, and the
@@ -142,7 +155,10 @@ layer WrmApi.Sqlite: WrmApi needs { sql.Db, std.sys.Env, std.sys.Random, std.sys
         rows
     }
 
-    fn set(key: str, w: SettingWrite) -> SettingRow fails { wrm.settings.SettingError, DbUnavailable, std.NotFound } {
+    fn set(key: str, w: SettingWrite, req: http.Request) -> SettingRow fails { wrm.settings.SettingError, DbUnavailable, std.NotFound, CsrfBlocked } {
+        if csrf_blocked(req) {
+            fail CsrfBlocked { detail: "Request blocked by CSRF protection — reload the page and try again" }
+        }
         let .Some(sp) = wrm.settings.spec_for(wrm.settings.default_specs(), key) else {
             fail std.NotFound {}
         }
@@ -455,15 +471,22 @@ test "settings endpoint lists the full table" {
 
 test "settings endpoint validates and stores a write" {
     provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, sql.sqlite.Memory, WrmApi.Sqlite, WrmApi.Http.App, http.Call.Loopback } {
-        let api = WrmApi.Http.Client { base: "http://local" }
-        let made = api.set("registration", SettingWrite { value: "open" })?
-        assert made.value == "open"
+        // a write without the CSRF header is refused, before anything is stored
+        let blocked = http.call_req(http.TestReq.post("/api/settings/registration").body_json("{\"value\":\"open\"}"))
+        assert blocked.status == 403
+        wrm.store.ensure_schema()?
+        let stored = wrm.store.load_all()?
+        assert (stored.lookup("registration") ?? "") == ""
+        // the raw request carries the CSRF header the UI sends
+        let made = http.call_req(http.TestReq.post("/api/settings/registration").header("X-WRM-Request", "1").body_json("{\"value\":\"open\"}"))
+        assert made.status == 200
+        assert (made.body_text()?).contains("\"value\":\"open\"")
         // an invalid value is refused
-        let bad = try { api.set("registration", SettingWrite { value: "maybe" })? } catch { http.ClientError.Request { .. } | http.ClientError.Response { .. } => SettingRow { key: "", value: "" } }
-        assert bad.value == ""
+        let bad = http.call_req(http.TestReq.post("/api/settings/registration").header("X-WRM-Request", "1").body_json("{\"value\":\"maybe\"}"))
+        assert bad.status == 422
         // an unknown key is a 404
-        let missing = try { api.set("no_such_setting", SettingWrite { value: "x" })? } catch { http.ClientError.Request { .. } | http.ClientError.Response { .. } => SettingRow { key: "", value: "" } }
-        assert missing.value == ""
+        let missing = http.call_req(http.TestReq.post("/api/settings/no_such_setting").header("X-WRM-Request", "1").body_json("{\"value\":\"x\"}"))
+        assert missing.status == 404
     }
 }
 
