@@ -1,0 +1,552 @@
+namespace wrm.login_limit
+
+// Blood port of the in-memory sign-in limiter (remote-manager/helpers.go, the
+// "LOGIN RATE LIMITING" block): the counts per address (loginAttempts,
+// attemptStart, attemptBack, loginBlocked, recordLoginResult), the limit for a
+// name that belongs to no account (nameKey, nameLimit), the start and the ends
+// of a sign-in guess (startGuess, guess.right, guess.end) and the account key
+// (ldapLoginName, truncateStr, strings.ToLower).
+//
+// Times are monotonic nanoseconds (std.sys.Clock.now()) and the limits are
+// passed in, so the decisions are pure and testable without a clock or a
+// server. The state is one value, LoginState. The service LoginLimit holds it
+// for the lifetime of its layer, in a Shared<Mutex<LoginState>>: every call
+// takes the lock, so requests that run at the same time are counted one at a
+// time, as Go's loginAttemptsMu serialises them.
+//
+// Not here: the account lock in the database (users.blood, the port of
+// accountAttempt), the confirmations of a signed-in session (startConfirm), and
+// the messages, the log lines and the audit entries, which the handlers write.
+
+// helpers.go: loginMaxFails, loginFailWindow, loginLockout, accountLockout,
+// and the bound of the map (20000 entries before a sweep of the expired ones).
+const ADDRESS_MAX_FAILS: i64 = 20
+const ADDRESS_WINDOW_NS: u64 = 600000000000
+const ADDRESS_LOCKOUT_NS: u64 = 300000000000
+const ACCOUNT_LOCKOUT_NS: u64 = 900000000000
+const SWEEP_ABOVE: u64 = 20000
+
+// attemptLimit: the most failures of one key, the window they count in, and
+// the lock that follows.
+@derive(Copy)
+priv struct Limit {
+    max: i64,
+    window: u64,
+    lockout: u64,
+}
+
+priv fn address_limit() -> Limit {
+    Limit { max: ADDRESS_MAX_FAILS, window: ADDRESS_WINDOW_NS, lockout: ADDRESS_LOCKOUT_NS }
+}
+
+// nameLimit: the limit comes from the login_max_failures setting.
+priv fn name_limit(max_failures: i64) -> Limit {
+    Limit { max: max_failures, window: ACCOUNT_LOCKOUT_NS, lockout: ACCOUNT_LOCKOUT_NS }
+}
+
+// loginAttempt: the failures of one key by account (a right password takes back
+// only its own account), the start of the window, and the lock (None = none;
+// Go's zero time).
+priv struct Attempt {
+    fails: Map<str, i64>,
+    first: u64,
+    locked_until: Option<u64>,
+}
+
+// loginAttempts: one entry per key (an address, or "name:<account>").
+priv struct LoginState {
+    entries: Map<str, Attempt>,
+}
+
+@derive(Copy)
+// The decision of a sign-in start. The numbers are the ones the Go messages
+// print: int(wait.Seconds())+1 and int(wait.Minutes())+1.
+pub enum SignInGate {
+    Open,
+    AddressLimited { retry_secs: u64 },
+    NameLimited { retry_mins: u64 },
+}
+
+priv fn retry_secs(wait_ns: u64) -> u64 {
+    wait_ns / 1000000000 + 1
+}
+
+priv fn retry_mins(wait_ns: u64) -> u64 {
+    wait_ns / 60000000000 + 1
+}
+
+priv fn fresh(now: u64) -> Attempt {
+    Attempt { fails: Map.new<str, i64>(), first: now, locked_until: .None }
+}
+
+// over(a): the entry has expired and a new one starts. A locked entry ends at
+// its lock; an unlocked one ends when its window has passed (strictly after).
+priv fn over(a: Attempt, l: Limit, now: u64) -> bool {
+    match a.locked_until {
+        .Some { value: t } => now >= t,
+        .None => now > a.first && now - a.first > l.window,
+    }
+}
+
+// The sum of the counts of all accounts of one key (attempt.total).
+priv fn total(a: Attempt) -> i64 {
+    let n: i64 = 0
+    for v in a.fails.values_view() {
+        n += v
+    }
+    n
+}
+
+// The count of one account (0 when it has none).
+priv fn count_of(a: Attempt, account: str) -> i64 {
+    a.fails.lookup_str(account).unwrap_or(0)
+}
+
+// The nanoseconds left of a lock on a key; 0 when there is none (loginBlocked).
+priv fn left_ns(a: Attempt, now: u64) -> u64 {
+    match a.locked_until {
+        .Some { value: t } => if t > now { t - now } else { 0 },
+        .None => 0,
+    }
+}
+
+// The entry of a key as attemptStart uses it: an expired one is replaced by a
+// new one. The entry is taken out of the map; the caller puts it back.
+priv fn take_live(mut s: LoginState, key: str, l: Limit, now: u64) -> Attempt {
+    match s.entries.remove(key) {
+        .Some { value: a } => if over(a, l, now) { fresh(now) } else { a },
+        .None => fresh(now),
+    }
+}
+
+// attemptStart: counts one attempt of `account` under `key`. The result is the
+// wait in nanoseconds (above 0 the attempt is refused and not counted); 0 means
+// it was counted. The attempt that reaches the limit sets the lock.
+priv fn attempt_start(mut s: LoginState, key: str, account: str, l: Limit, now: u64) -> u64 {
+    if s.entries.len() > SWEEP_ABOVE {
+        s.entries.retain(|_k, a| !over(a, l, now))
+    }
+    let a = take_live(mut s, key, l, now)
+    let w = left_ns(a, now)
+    if w > 0 {
+        s.entries.insert(key.clone(), move a)
+        return w
+    }
+    let n = count_of(a, account) + 1
+    a.fails.insert(account.clone(), n)
+    if total(a) >= l.max {
+        a.locked_until = .Some { value: now + l.lockout }
+    }
+    s.entries.insert(key.clone(), move a)
+    0
+}
+
+// attemptBack: takes back one attempt of `account` (one that was no guess), or
+// all of them when the password was right. The entry goes when nothing is left;
+// a lock is lifted when the count falls below the limit.
+priv fn attempt_back(mut s: LoginState, key: str, account: str, l: Limit, all: bool) {
+    match s.entries.remove(key) {
+        .None => {}
+        .Some { value: a0 } => {
+            let a = a0
+            let left = count_of(a, account) - 1
+            if all || left <= 0 {
+                let _ = a.fails.remove(account)
+            } else {
+                a.fails.insert(account.clone(), left)
+            }
+            let n = total(a)
+            if n != 0 {
+                if n < l.max {
+                    a.locked_until = .None
+                }
+                s.entries.insert(key.clone(), move a)
+            }
+        }
+    }
+}
+
+// loginBlocked: the retry number of a locked key, 0 when it is not locked.
+priv fn blocked_secs(mut s: LoginState, key: str, now: u64) -> u64 {
+    match s.entries.remove(key) {
+        .None => 0,
+        .Some { value: a } => {
+            let w = left_ns(a, now)
+            s.entries.insert(key.clone(), move a)
+            if w > 0 { retry_secs(w) } else { 0 }
+        }
+    }
+}
+
+// recordLoginResult(ip, false): a failure that belongs to no account.
+priv fn record_failure_step(mut s: LoginState, ip: str, now: u64) {
+    let _ = attempt_start(mut s, ip, "", address_limit(), now)
+}
+
+// recordLoginResult(ip, true): the address is cleared at once.
+priv fn record_success_step(mut s: LoginState, ip: str) {
+    let _ = s.entries.remove(ip)
+}
+
+// nameKey(name): the key of a name that belongs to no account.
+priv fn name_key(account: str) -> str {
+    "name:${account}"
+}
+
+// truncateStr(s, n): at most n bytes, never cutting a UTF-8 character.
+priv fn truncate_bytes(s: str, n: u64) -> str {
+    if s.len() <= n {
+        return s.clone()
+    }
+    let cut = n
+    while !std.text.is_char_boundary(s, cut) {
+        cut -= 1
+    }
+    s[0..cut].clone()
+}
+
+// Go's unicode.IsSpace: the Latin-1 spaces and the Unicode White_Space set.
+priv fn go_space(c: u32) -> bool {
+    c == 9 || c == 10 || c == 11 || c == 12 || c == 13 || c == 32 || c == 133 || c == 160 || c == 5760 || (c >= 8192 && c <= 8202) || c == 8232 || c == 8233 || c == 8239 || c == 8287 || c == 12288
+}
+
+// strings.TrimSpace (std.text.trim only trims ASCII spaces).
+priv fn go_trim(s: str) -> str {
+    let start: u64 = 0
+    let end = s.len()
+    while start < end {
+        let d = std.text.decode_char(s, start)
+        if !go_space(d.c) {
+            break
+        }
+        start += d.len
+    }
+    while end > start {
+        let p = std.text.char_start_before(s, end)
+        let d = std.text.decode_char(s, p)
+        if !go_space(d.c) {
+            break
+        }
+        end = p
+    }
+    s[start..end].clone()
+}
+
+// The account of a login name, as startGuess keys it: the name without a
+// NetBIOS domain (ldapLoginName: the part after the last backslash), cut to 200
+// bytes, then lower-cased. The order matches Go's.
+priv fn account_of(name: str) -> str {
+    let trimmed = go_trim(name)
+    let parts: Vec<str> = trimmed.split("\\")
+    let last = parts[parts.len() - 1]
+    std.text.lower(truncate_bytes(last, 200))
+}
+
+// startGuess: the address first (its count is taken even when the name is then
+// refused, as Go does), then the name when no account has it. For a known
+// account the database lock is checked by the caller, after this.
+priv fn guess_start(mut s: LoginState, ip: str, name: str, unknown: bool, max_failures: i64, now: u64) -> SignInGate {
+    let account = account_of(name)
+    let w = attempt_start(mut s, ip, account, address_limit(), now)
+    if w > 0 {
+        return .AddressLimited { retry_secs: retry_secs(w) }
+    }
+    if unknown {
+        let nw = attempt_start(mut s, name_key(account), account, name_limit(max_failures), now)
+        if nw > 0 {
+            return .NameLimited { retry_mins: retry_mins(nw) }
+        }
+    }
+    .Open
+}
+
+// guess.right(): the password was right, so the attempts of this account on
+// this address (and on the name, for an unknown name) are cleared.
+priv fn guess_right(mut s: LoginState, ip: str, name: str, unknown: bool, max_failures: i64) {
+    let account = account_of(name)
+    attempt_back(mut s, ip, account, address_limit(), true)
+    if unknown {
+        attempt_back(mut s, name_key(account), account, name_limit(max_failures), true)
+    }
+}
+
+// guess.end() without right or wrong: the attempt was no guess, so it is taken
+// back. (A wrong guess is simply not taken back, so nothing is done for it.)
+priv fn guess_unsettled(mut s: LoginState, ip: str, name: str, unknown: bool, max_failures: i64) {
+    let account = account_of(name)
+    attempt_back(mut s, ip, account, address_limit(), false)
+    if unknown {
+        attempt_back(mut s, name_key(account), account, name_limit(max_failures), false)
+    }
+}
+
+// The service: the sign-in surface of the limiter. The routes need it as
+// `needs { LoginLimit }`; the layer below holds the state.
+shareable service LoginLimit {
+    fn blocked(ip: str, now: u64) -> u64
+    fn sign_in_start(ip: str, name: str, unknown: bool, max_failures: i64, now: u64) -> SignInGate
+    fn sign_in_right(ip: str, name: str, unknown: bool, max_failures: i64)
+    fn sign_in_unsettled(ip: str, name: str, unknown: bool, max_failures: i64)
+    fn record_failure(ip: str, now: u64)
+    fn record_success(ip: str)
+}
+
+// The in-memory state for the lifetime of the layer. `provide` creates it once
+// and releases it on exit. Every operation takes the mutex, runs one pure step
+// and gives the lock back; nothing inside can trap, so the lock cannot poison.
+layer LoginLimit.Memory: LoginLimit {
+    let state: std.sync.Shared<std.sync.Mutex<LoginState>> = std.sync.Shared.new_mutex(LoginState { entries: Map.new<str, Attempt>() })
+
+    fn blocked(ip: str, now: u64) -> u64 {
+        std.sync.Shared.with_mutex(state, |s| blocked_secs(mut s, ip, now))
+    }
+
+    fn sign_in_start(ip: str, name: str, unknown: bool, max_failures: i64, now: u64) -> SignInGate {
+        std.sync.Shared.with_mutex(state, |s| guess_start(mut s, ip, name, unknown, max_failures, now))
+    }
+
+    fn sign_in_right(ip: str, name: str, unknown: bool, max_failures: i64) {
+        std.sync.Shared.with_mutex(state, |s| guess_right(mut s, ip, name, unknown, max_failures))
+    }
+
+    fn sign_in_unsettled(ip: str, name: str, unknown: bool, max_failures: i64) {
+        std.sync.Shared.with_mutex(state, |s| guess_unsettled(mut s, ip, name, unknown, max_failures))
+    }
+
+    fn record_failure(ip: str, now: u64) {
+        std.sync.Shared.with_mutex(state, |s| record_failure_step(mut s, ip, now))
+    }
+
+    fn record_success(ip: str) {
+        std.sync.Shared.with_mutex(state, |s| record_success_step(mut s, ip))
+    }
+}
+
+// ---- tests -------------------------------------------------------------------
+// Invented names and addresses only: demo-user, demo-admin, 192.0.2.x, 198.51.100.x.
+
+// An arbitrary monotonic reading (1000 s), and the units of the windows.
+priv fn t0() -> u64 {
+    1000000000000
+}
+
+priv fn seconds(n: u64) -> u64 {
+    n * 1000000000
+}
+
+priv fn minutes(n: u64) -> u64 {
+    n * 60000000000
+}
+
+priv fn is_open(g: SignInGate) -> bool {
+    match g {
+        .Open => true,
+        _ => false,
+    }
+}
+
+priv fn address_retry(g: SignInGate) -> u64 {
+    match g {
+        .AddressLimited { retry_secs } => retry_secs,
+        _ => 0,
+    }
+}
+
+priv fn name_retry(g: SignInGate) -> u64 {
+    match g {
+        .NameLimited { retry_mins } => retry_mins,
+        _ => 0,
+    }
+}
+
+// n guesses for a known account (unknown = false, limit 10): true when all were let through.
+priv fn guess_n(ip: str, account: str, n: u64, now: u64) -> bool needs { LoginLimit } {
+    let i: u64 = 0
+    while i < n {
+        if !is_open(LoginLimit.sign_in_start(ip, account, false, 10, now)) {
+            return false
+        }
+        i += 1
+    }
+    true
+}
+
+test "one address is locked at its twentieth failure, whichever accounts they were for" {
+    provide { LoginLimit.Memory } {
+        let now = t0()
+        assert guess_n("192.0.2.10", "demo-user", 10, now)
+        assert guess_n("192.0.2.10", "demo-admin", 10, now)
+        // the twentieth was counted and set the lock; the next one is refused with Go's wait
+        assert address_retry(LoginLimit.sign_in_start("192.0.2.10", "demo-user", false, 10, now)) == 301
+        assert LoginLimit.blocked("192.0.2.10", now) == 301
+        // another address is not affected
+        assert is_open(LoginLimit.sign_in_start("192.0.2.11", "demo-user", false, 10, now))
+    }
+}
+
+test "the 429 wait is Go's int(wait.Seconds())+1 and runs down to the lock's end" {
+    provide { LoginLimit.Memory } {
+        let now = t0()
+        assert guess_n("192.0.2.12", "demo-user", 20, now)
+        assert LoginLimit.blocked("192.0.2.12", now) == 301
+        assert LoginLimit.blocked("192.0.2.12", now + seconds(1)) == 300
+        assert LoginLimit.blocked("192.0.2.12", now + seconds(120)) == 181
+        // one nanosecond before the end: 0 whole seconds left, still shown as 1
+        assert LoginLimit.blocked("192.0.2.12", now + seconds(300) - 1) == 1
+        // at the end the lock is over, and the address starts again
+        assert LoginLimit.blocked("192.0.2.12", now + seconds(300)) == 0
+        assert is_open(LoginLimit.sign_in_start("192.0.2.12", "demo-user", false, 10, now + seconds(300)))
+    }
+}
+
+test "a name that belongs to no account is locked for every address" {
+    provide { LoginLimit.Memory } {
+        let now = t0()
+        // the setting is 3 here, so the name lock comes at the third failure
+        assert is_open(LoginLimit.sign_in_start("192.0.2.20", "DEMO-ADMIN", true, 3, now))
+        assert is_open(LoginLimit.sign_in_start("192.0.2.21", "demo-admin", true, 3, now))
+        assert is_open(LoginLimit.sign_in_start("198.51.100.5", "demo-admin", true, 3, now))
+        // a fourth address, which has no failures of its own, is refused for the name: 15 min + 1
+        assert name_retry(LoginLimit.sign_in_start("198.51.100.6", "demo-admin", true, 3, now)) == 16
+        assert LoginLimit.blocked("198.51.100.6", now) == 0
+        // another name is not affected
+        assert is_open(LoginLimit.sign_in_start("198.51.100.6", "demo-user", true, 3, now))
+        // the lock ends after 15 minutes
+        assert is_open(LoginLimit.sign_in_start("198.51.100.7", "demo-admin", true, 3, now + minutes(15)))
+    }
+}
+
+test "a refused name attempt still counts for its address, as in Go" {
+    provide { LoginLimit.Memory } {
+        let now = t0()
+        assert is_open(LoginLimit.sign_in_start("192.0.2.70", "demo-admin", true, 3, now))
+        assert is_open(LoginLimit.sign_in_start("192.0.2.71", "demo-admin", true, 3, now))
+        assert is_open(LoginLimit.sign_in_start("192.0.2.72", "demo-admin", true, 3, now))
+        // refused by the name; the address count of 1 is kept
+        assert name_retry(LoginLimit.sign_in_start("192.0.2.73", "demo-admin", true, 3, now)) == 16
+        // so 19 more failures on this address reach 20 and lock it
+        assert guess_n("192.0.2.73", "demo-user", 19, now)
+        assert address_retry(LoginLimit.sign_in_start("192.0.2.73", "demo-user", false, 10, now)) == 301
+    }
+}
+
+test "failures outside the window do not add up; the window's end itself still counts" {
+    provide { LoginLimit.Memory } {
+        let now = t0()
+        // at the window's end the entry is still live: the twentieth locks
+        assert guess_n("192.0.2.30", "demo-user", 19, now)
+        assert is_open(LoginLimit.sign_in_start("192.0.2.30", "demo-user", false, 10, now + minutes(10)))
+        assert address_retry(LoginLimit.sign_in_start("192.0.2.30", "demo-user", false, 10, now + minutes(10))) == 301
+        // one second past the window: a new window, so 19 more are not a lock
+        let later = now + minutes(10) + seconds(1)
+        assert guess_n("192.0.2.31", "demo-user", 19, now)
+        assert guess_n("192.0.2.31", "demo-user", 19, later)
+        assert LoginLimit.blocked("192.0.2.31", later) == 0
+        assert is_open(LoginLimit.sign_in_start("192.0.2.31", "demo-user", false, 10, later))
+        assert address_retry(LoginLimit.sign_in_start("192.0.2.31", "demo-user", false, 10, later)) == 301
+    }
+}
+
+test "a right password clears its own account on the address and not the others" {
+    provide { LoginLimit.Memory } {
+        let now = t0()
+        assert guess_n("192.0.2.40", "demo-user", 15, now)
+        assert guess_n("192.0.2.40", "demo-admin", 4, now)
+        LoginLimit.sign_in_right("192.0.2.40", "demo-user", false, 10)
+        // 4 left (demo-admin): 15 more for demo-user make 19, none locked yet
+        assert guess_n("192.0.2.40", "demo-user", 15, now)
+        assert LoginLimit.blocked("192.0.2.40", now) == 0
+        // the twentieth locks
+        assert is_open(LoginLimit.sign_in_start("192.0.2.40", "demo-user", false, 10, now))
+        assert address_retry(LoginLimit.sign_in_start("192.0.2.40", "demo-user", false, 10, now)) == 301
+    }
+}
+
+test "a successful sign-in clears the whole record of its address, lock included" {
+    provide { LoginLimit.Memory } {
+        let now = t0()
+        assert guess_n("192.0.2.50", "demo-user", 20, now)
+        assert LoginLimit.blocked("192.0.2.50", now) == 301
+        LoginLimit.record_success("192.0.2.50")
+        assert LoginLimit.blocked("192.0.2.50", now) == 0
+        assert guess_n("192.0.2.50", "demo-user", 19, now)
+        assert LoginLimit.blocked("192.0.2.50", now) == 0
+        assert is_open(LoginLimit.sign_in_start("192.0.2.50", "demo-user", false, 10, now))
+        assert address_retry(LoginLimit.sign_in_start("192.0.2.50", "demo-user", false, 10, now)) == 301
+    }
+}
+
+test "an attempt without a verdict is taken back, and taking it back lifts a lock" {
+    provide { LoginLimit.Memory } {
+        let now = t0()
+        assert guess_n("192.0.2.60", "demo-user", 19, now)
+        // the twentieth counts and locks; taking it back is no guess and lifts the lock
+        assert is_open(LoginLimit.sign_in_start("192.0.2.60", "demo-user", false, 10, now))
+        assert LoginLimit.blocked("192.0.2.60", now) == 301
+        LoginLimit.sign_in_unsettled("192.0.2.60", "demo-user", false, 10)
+        assert LoginLimit.blocked("192.0.2.60", now) == 0
+        assert is_open(LoginLimit.sign_in_start("192.0.2.60", "demo-user", false, 10, now))
+        assert address_retry(LoginLimit.sign_in_start("192.0.2.60", "demo-user", false, 10, now)) == 301
+    }
+}
+
+test "recordLoginResult: twenty failures lock the address, a success clears it" {
+    provide { LoginLimit.Memory } {
+        let now = t0()
+        let i: u64 = 0
+        while i < 20 {
+            LoginLimit.record_failure("192.0.2.80", now)
+            i += 1
+        }
+        assert LoginLimit.blocked("192.0.2.80", now) == 301
+        LoginLimit.record_success("192.0.2.80")
+        assert LoginLimit.blocked("192.0.2.80", now) == 0
+        assert is_open(LoginLimit.sign_in_start("192.0.2.80", "demo-user", false, 10, now))
+    }
+}
+
+test "the account key drops the domain, trims Go's spaces, lower-cases and cuts at 200 bytes" {
+    assert account_of("EXAMPLE\\Demo-Admin") == "demo-admin"
+    assert account_of("  demo-user  ") == "demo-user"
+    // U+3000 (ideographic space) and U+00A0 are spaces for Go's TrimSpace
+    assert account_of("\u{3000}Demo-User\u{00A0}") == "demo-user"
+    assert account_of("demo-user\\") == ""
+    // 199 bytes, then a two-byte character: the cut falls before it
+    let a199 = std.text.repeat("a", 199)
+    let long = "${a199}\u{00E9}"
+    assert account_of(long).len() == 199
+    assert name_key("demo-user") == "name:demo-user"
+}
+
+test "the map is swept of expired entries once it holds more than 20000 keys" {
+    let s = LoginState { entries: Map.new<str, Attempt>() }
+    let now = t0()
+    let i: u64 = 0
+    while i < 20001 {
+        let _ = attempt_start(mut s, "198.51.100.1#${i}", "", address_limit(), now)
+        i += 1
+    }
+    assert s.entries.len() == 20001
+    // a later attempt, after the window: the sweep drops the 20001 expired keys and keeps its own
+    let _ = attempt_start(mut s, "192.0.2.90", "", address_limit(), now + minutes(10) + seconds(1))
+    assert s.entries.len() == 1
+}
+
+test "many attempts at the same time are counted exactly: twenty pass, twenty are refused" {
+    provide { std.tasks.PoolTasks, LoginLimit.Memory } {
+        let items = Vec.new<u64>()
+        let i: u64 = 0
+        while i < 40 {
+            items.push(i)
+            i += 1
+        }
+        let gates = std.tasks.par_map(items.view_of(), |_i| LoginLimit.sign_in_start("192.0.2.100", "demo-user", false, 10, t0()))
+        let open: u64 = 0
+        for g in gates {
+            if is_open(g) {
+                open += 1
+            }
+        }
+        assert open == 20
+    }
+}
