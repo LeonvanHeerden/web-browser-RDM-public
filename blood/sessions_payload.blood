@@ -1,0 +1,308 @@
+namespace wrm.serve
+
+// The saved-sessions API of the Blood port (remote-manager/main.go, the
+// SESSIONS section): the request decoding, the defaults Go applies, the JSON
+// answers and the refusals of the sign-in gate (main.go requireAuth). The
+// routes themselves are in serve.blood; the storage is wrm.sessions.
+//
+// Deviations, each also marked where it applies (blood/PORTING.md):
+// - pane1_conn_name / pane2_conn_name are not returned. Go joins the
+//   connections table and shows a name only to a user who reaches that
+//   connection (userReachesConn), and the connections API is not ported. The
+//   name is left out everywhere, which is the safe side of that rule.
+// - the POST answer does not echo the pane names the client sent (Go decodes
+//   the body into the answer and so echoes them).
+// - the default name and created_at use the server's local zone from
+//   std.sys.Clock.zone_offset (serve.blood local_stamp); without an offset they
+//   are UTC.
+// - Go's request body cap for /api/sessions is 2 MB; the framework cap is 1 MB.
+
+// The answers' texts (main.go and lock.go), shared by the routes.
+pub const SESSION_NOT_FOUND: str = "Not found"
+pub const SESSION_BAD_ID: str = "Bad ID"
+pub const SESSION_BAD_JSON: str = "Bad JSON"
+pub const SESSION_LAYOUT_TOO_LARGE: str = "Session layout too large"
+pub const SESSION_LOCKED_LAYOUT: str = "Session is locked — unlock it before overwriting its windows"
+pub const SESSION_NAME_REQUIRED: str = "Name required"
+pub const SESSION_LOCKED_DELETE: str = "Session is locked. Add ?force=true to delete."
+pub const SESSION_DB_BUSY: str = "Database busy, try again"
+pub const SESSION_DB_ERROR: str = "Database error (details in the server log)"
+pub const SCREEN_LOCKED_MESSAGE: str = "WRM is locked; unlock it first"
+pub const AUDITOR_MESSAGE: str = "Security auditors have read-only access: they cannot change anything, open connections or use tools"
+
+// ─── The request body ────────────────────────────────
+
+// The fields of a session as the browser sends them (Session in main.go).
+// Every field is Option: Go's decoder leaves an absent one at its zero value,
+// and the defaults below are Go's.
+@derive(std.Json)
+pub struct SessionBody {
+    name: Option<str>,
+    created_at: Option<str>,
+    locked: Option<bool>,
+    pane1_conn_id: Option<i64>,
+    pane1_mode: Option<str>,
+    pane2_conn_id: Option<i64>,
+    pane2_mode: Option<str>,
+    layout: Option<str>,
+}
+
+// A body that is not a JSON object decodes to None (std.json.Bad).
+pub fn decode_session(bytes: [u8]) -> Option<SessionBody> {
+    let out = try {
+        let b: SessionBody = std.json.decode_bytes<SessionBody>(bytes)?
+        .Some(b)
+    } catch {
+        std.json.Bad { .. } => .None
+    }
+    out
+}
+
+// The values one session save carries, after Go's defaults. `layout_given`
+// tells an update that the layout was sent (nil in Go keeps the stored one).
+pub struct SessionInput {
+    name: str,
+    created_at: str,
+    locked: bool,
+    pane1_conn_id: Option<i64>,
+    pane1_mode: str,
+    pane2_conn_id: Option<i64>,
+    pane2_mode: str,
+    layout: str,
+    layout_given: bool,
+}
+
+// POST /api/sessions: Go decodes into a zero Session and ignores the decode
+// error, so a body that does not decode is an empty session with the
+// defaults. A missing name gets Go's "Jan 2, 2006 15:04"; a missing
+// created_at gets "2006-01-02 15:04:05". `local` is the local time as RFC 3339.
+pub fn create_input(body: Option<SessionBody>, local: str) -> SessionInput {
+    let b = match body {
+        .Some(v) => v,
+        .None => SessionBody { name: .None, created_at: .None, locked: .None, pane1_conn_id: .None, pane1_mode: .None, pane2_conn_id: .None, pane2_mode: .None, layout: .None },
+    }
+    let name = text_or(b.name)
+    let stamp = text_or(b.created_at)
+    let layout = text_or(b.layout)
+    SessionInput {
+        name: if name.len() == 0 { default_name(local) } else { name },
+        created_at: if stamp.len() == 0 { default_created_at(local) } else { stamp },
+        locked: b.locked ?? false,
+        pane1_conn_id: b.pane1_conn_id,
+        pane1_mode: text_or(b.pane1_mode),
+        pane2_conn_id: b.pane2_conn_id,
+        pane2_mode: text_or(b.pane2_mode),
+        layout: layout,
+        layout_given: false,
+    }
+}
+
+// PUT /api/sessions/{id}: the body's fields as sent; no default name (Go
+// answers "Name required" for a blank one).
+pub fn update_input(b: SessionBody) -> SessionInput {
+    let layout_given = b.layout.is_some()
+    SessionInput {
+        name: text_or(b.name),
+        created_at: "",
+        locked: b.locked ?? false,
+        pane1_conn_id: b.pane1_conn_id,
+        pane1_mode: text_or(b.pane1_mode),
+        pane2_conn_id: b.pane2_conn_id,
+        pane2_mode: text_or(b.pane2_mode),
+        layout: text_or(b.layout),
+        layout_given: layout_given,
+    }
+}
+
+// The id of the path (Go's strings.TrimSpace + strconv.Atoi), None when it is
+// not an integer.
+pub fn parse_id(text: str) -> Option<i64> {
+    let raw = std.text.trim(text)
+    let digits = std.bytes.of_str(raw)
+    let at = 0u64
+    let out = try {
+        let n = std.bytes.parse_i64(digits.view_of(), 10, mut at)?
+        if at != digits.len() {
+            return .None
+        }
+        .Some(n)
+    } catch {
+        std.Malformed | std.Overflow => .None
+    }
+    out
+}
+
+// force=true on the DELETE query (Go's Query().Get("force") == "true"): the
+// first "force" pair decides. A query that does not parse is not forced, so a
+// locked session stays refused.
+pub fn force_requested(query: [u8]) -> bool {
+    let text = std.text.from_utf8_lossy(query)
+    let pairs = try {
+        http.parse_query_pairs(text)?
+    } catch {
+        http.QueryError.MalformedQuery { .. } | http.QueryError.InvalidField { .. } | http.QueryError.MissingField { .. } | http.QueryError.DuplicateField { .. } => return false
+    }
+    let i = 0u64
+    while i < pairs.len() {
+        let pair = pairs[i].clone()
+        if pair.0 == "force" {
+            return pair.1 == "true"
+        }
+        i += 1
+    }
+    false
+}
+
+// ─── The defaults' time text ─────────────────────────
+
+// Go's "Jan 2, 2006 15:04" from an RFC 3339 local time: "Dec 29, 2026 10:00".
+pub fn default_name(local: str) -> str {
+    if local.len() < 16 {
+        return local.clone()
+    }
+    let day_text = local[8..10].clone()
+    let day = if day_text[0..1] == "0" { day_text[1..2].clone() } else { day_text.clone() }
+    "${month_name(local[5..7])} ${day}, ${local[0..4]} ${local[11..16]}"
+}
+
+// Go's "2006-01-02 15:04:05" from an RFC 3339 local time.
+pub fn default_created_at(local: str) -> str {
+    if local.len() < 19 {
+        return local.clone()
+    }
+    "${local[0..10]} ${local[11..19]}"
+}
+
+priv fn month_name(m: str) -> str {
+    if m == "01" { "Jan" } else if m == "02" { "Feb" } else if m == "03" { "Mar" } else if m == "04" { "Apr" } else if m == "05" { "May" } else if m == "06" { "Jun" } else if m == "07" { "Jul" } else if m == "08" { "Aug" } else if m == "09" { "Sep" } else if m == "10" { "Oct" } else if m == "11" { "Nov" } else { "Dec" }
+}
+
+// ─── The answers ─────────────────────────────────────
+
+// A pane's connection id: a number, or null when there is none.
+priv fn conn_value(v: Option<i64>) -> std.json.Value {
+    match v {
+        .Some(n) => std.json.Value.from_i64(n),
+        .None => std.json.Value.Null,
+    }
+}
+
+// The Session JSON of main.go, in Go's field order, without the pane names
+// (see the deviations above).
+pub fn session_json(id: i64, input: SessionInput) -> std.json.Value {
+    let o = std.json.object()
+    o.push("id", std.json.Value.from_i64(id))
+    o.push("name", std.json.Value.Str { value: input.name.clone() })
+    o.push("created_at", std.json.Value.Str { value: input.created_at.clone() })
+    o.push("locked", std.json.Value.Bool { value: input.locked })
+    o.push("pane1_conn_id", conn_value(input.pane1_conn_id))
+    o.push("pane1_mode", std.json.Value.Str { value: input.pane1_mode.clone() })
+    o.push("pane2_conn_id", conn_value(input.pane2_conn_id))
+    o.push("pane2_mode", std.json.Value.Str { value: input.pane2_mode.clone() })
+    o.push("layout", std.json.Value.Str { value: input.layout.clone() })
+    o.finish()
+}
+
+// One stored session row as the same JSON.
+priv fn row_json(r: wrm.sessions.SessionRow) -> std.json.Value {
+    let o = std.json.object()
+    o.push("id", std.json.Value.from_i64(r.id))
+    o.push("name", std.json.Value.Str { value: r.name.clone() })
+    o.push("created_at", std.json.Value.Str { value: r.created_at.clone() })
+    o.push("locked", std.json.Value.Bool { value: r.locked == 1 })
+    o.push("pane1_conn_id", conn_value(r.pane1_conn_id))
+    o.push("pane1_mode", std.json.Value.Str { value: r.pane1_mode.clone() })
+    o.push("pane2_conn_id", conn_value(r.pane2_conn_id))
+    o.push("pane2_mode", std.json.Value.Str { value: r.pane2_mode.clone() })
+    o.push("layout", std.json.Value.Str { value: r.layout.clone() })
+    o.finish()
+}
+
+// GET /api/sessions: the user's sessions, newest first (the storage's order).
+pub fn sessions_json(rows: Vec<wrm.sessions.SessionRow>) -> std.json.Value {
+    let items = std.buf.new<std.json.Value>()
+    for r in rows {
+        items.push(row_json(r))
+    }
+    std.json.Value.List { items: items }
+}
+
+// The refusal bodies of the sign-in gate (main.go requireAuth, lock.go,
+// auditor.go), each with the keys Go writes.
+
+// A restricted session (must change its password, or set up 2FA) answers
+// 403 with the reason in "restricted".
+pub fn restricted_refusal(reason: str) -> http.Response {
+    let msg = if reason == "password" { "You must change your password first" } else { "Two-factor authentication must be set up first" }
+    let o = std.json.object()
+    o.push("error", std.json.Value.Str { value: msg })
+    o.push("restricted", std.json.Value.Str { value: reason.clone() })
+    http.Response.json(403, o.finish())
+}
+
+// A locked sign-in session in server screen-lock mode answers 423.
+pub fn screen_locked_refusal() -> http.Response {
+    let o = std.json.object()
+    o.push("error", std.json.Value.Str { value: SCREEN_LOCKED_MESSAGE })
+    o.push("screen_locked", std.json.Value.Bool { value: true })
+    http.Response.json(423, o.finish())
+}
+
+// An auditor's write (or a read the auditor may not make) answers 403 read-only.
+pub fn auditor_refusal() -> http.Response {
+    let o = std.json.object()
+    o.push("error", std.json.Value.Str { value: AUDITOR_MESSAGE })
+    o.push("read_only", std.json.Value.Bool { value: true })
+    http.Response.json(403, o.finish())
+}
+
+// ─── The route tests ─────────────────────────────────
+
+test "parse_id reads Go's Atoi of the trimmed path" {
+    assert parse_id("12") == .Some(12)
+    assert parse_id(" 7 ") == .Some(7)
+    assert parse_id("-3") == .Some(-3)
+    assert parse_id("abc") == .None
+    assert parse_id("7x") == .None
+    assert parse_id("") == .None
+}
+
+test "the defaults use Go's layouts" {
+    assert default_name("2026-12-09T10:05:00.000000000Z") == "Dec 9, 2026 10:05"
+    assert default_name("2026-01-29T23:59:59Z") == "Jan 29, 2026 23:59"
+    assert default_created_at("2026-01-02T03:04:05.123Z") == "2026-01-02 03:04:05"
+}
+
+test "force is read from the first force pair" {
+    assert force_requested(std.bytes.of_str("force=true").view_of())
+    assert force_requested(std.bytes.of_str("a=1&force=true").view_of())
+    assert !force_requested(std.bytes.of_str("force=false").view_of())
+    assert !force_requested(std.bytes.of_str("").view_of())
+}
+
+test "a create body without fields takes Go's defaults" {
+    let input = create_input(decode_session(std.bytes.of_str("{}").view_of()), "2026-12-29T10:00:00Z")
+    assert input.name == "Dec 29, 2026 10:00"
+    assert input.created_at == "2026-12-29 10:00:00"
+    assert !input.locked
+    assert input.pane1_conn_id == .None
+    assert input.layout == ""
+    assert !input.layout_given
+}
+
+test "a create body that does not decode is an empty session, as in Go" {
+    let input = create_input(decode_session(std.bytes.of_str("not json").view_of()), "2026-12-29T10:00:00Z")
+    assert input.name == "Dec 29, 2026 10:00"
+    assert input.layout == ""
+}
+
+test "a session answer carries Go's keys and a null pane" {
+    let input = create_input(decode_session(std.bytes.of_str("{\"name\":\"desk\",\"layout\":\"{}\",\"locked\":true}").view_of()), "2026-12-29T10:00:00Z")
+    let text = std.json.Value.encode(session_json(5, input))
+    assert text.contains("\"id\":5")
+    assert text.contains("\"name\":\"desk\"")
+    assert text.contains("\"locked\":true")
+    assert text.contains("\"pane1_conn_id\":null")
+    assert text.contains("\"layout\":\"{}\"")
+    assert !text.contains("conn_name")
+}
