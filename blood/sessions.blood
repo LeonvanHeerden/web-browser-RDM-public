@@ -44,15 +44,14 @@ pub struct SessionRow {
     layout: str,
 }
 
-// ensure_connections creates the base of the connections table, verbatim from
-// Go's initDB (main.go). The sessions' pane columns reference it, and SQLite
-// refuses every insert into a table whose foreign-key target is missing (the
-// database has foreign keys on), even when the pane ids are NULL. Only the
-// base table is made: the connections storage, its later additive columns and
-// its API are not ported (blood/PORTING.md). Go's CREATE IF NOT EXISTS is a
-// no-op on it, and Go adds its later columns itself on start.
+// ensure_connections makes sure the connections table exists. The sessions'
+// pane columns reference it, and SQLite refuses every insert into a table whose
+// foreign-key target is missing (the database has foreign keys on), even when
+// the pane ids are NULL. The table has ONE definition, in connections.blood
+// (wrm.connections.ensure_schema), so this is only the call that makes sure it
+// is there first.
 pub fn ensure_connections() needs { sql.Db } fails { sql.Error } {
-    sql.exec_script("CREATE TABLE IF NOT EXISTS connections (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, protocol TEXT NOT NULL DEFAULT 'SSH', host TEXT NOT NULL, username TEXT NOT NULL DEFAULT '', auth_method TEXT NOT NULL DEFAULT 'PASSWORD', password TEXT DEFAULT '', private_key TEXT DEFAULT '', key_path TEXT DEFAULT '', folder_id INTEGER REFERENCES folders(id) ON DELETE SET NULL, user_id INTEGER DEFAULT NULL)")?
+    wrm.connections.ensure_schema()?
 }
 
 // ensure_schema creates the table exactly as Go's initDB does, then adds the
