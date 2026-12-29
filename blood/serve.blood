@@ -275,14 +275,14 @@ priv fn finish_sign_in(req: http.Request, user: wrm.users.UserRow, stored: Map<s
 }
 
 // How the password step of a started sign-in ended (the guess of helpers.go).
-// Right: the sign-in completed, so the counts are cleared. Wrong and Refused:
-// the attempt stays counted and nothing more is done. Unsettled: no verdict,
-// so the attempt is taken back (guess.end).
+// Right: the sign-in completed, so the counts are cleared. Wrong: the attempt
+// stays counted. Unsettled: no verdict, so the attempt is taken back (guess.end).
+// A refusal before the guess starts (the account lock, a database that cannot
+// count the attempt) is answered by auth_login, and nothing is taken back.
 @derive(Copy)
 priv enum GuessEnd {
     Right,
     Wrong,
-    Refused,
     Unsettled,
 }
 
@@ -296,12 +296,14 @@ priv fn name_lock_message(retry_mins: u64) -> str {
 }
 
 // The password step after startGuess (users.go apiAuthLoginHandler): the
-// unknown-name answer, the account lock (accountAttempt), the password, the
-// account states, the break-glass networks, the second factor and the finish.
-// The answer comes with how the guess ended. The audit entries and the
-// messages are Go's; a right password is Right only when the sign-in completed
-// (finishLoginAs clears the counts there, after the lockdown and the session).
-priv fn password_step(req: http.Request, username: str, password: str, found: Option<wrm.users.UserRow>, limit: i64, ip: str, stored: Map<str, str>, env: Map<str, str>, fwd: wrm.users.ForwardHeaders, trusted: bool) -> (http.Response, GuessEnd) needs { sql.Db, std.sys.Random, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+// unknown-name answer, the password, the account states, the break-glass
+// networks, the second factor and the finish. The account was counted by
+// auth_login (accountAttempt); lock is the lock that count set ("" when none),
+// and now is the moment it was counted at. The answer comes with how the guess
+// ended. The audit entries and the messages are Go's; a right password is Right
+// only when the sign-in completed (finishLoginAs clears the counts there, after
+// the lockdown and the session).
+priv fn password_step(req: http.Request, username: str, password: str, found: Option<wrm.users.UserRow>, ip: str, now: std.time.Timestamp, lock: str, stored: Map<str, str>, env: Map<str, str>, fwd: wrm.users.ForwardHeaders, trusted: bool) -> (http.Response, GuessEnd) needs { sql.Db, std.sys.Random, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     let .Some(user) = found else {
         // The dummy hash keeps a failed sign-in the same cost whether or not the
         // account exists (users.go). A wrong guess, counted for the name.
@@ -310,21 +312,6 @@ priv fn password_step(req: http.Request, username: str, password: str, found: Op
         return (json_error(401, "Invalid credentials"), GuessEnd.Wrong)
     }
     let out = try {
-        let now = std.sys.Clock.wall()
-        // accountAttempt (helpers.go). A database that cannot count the attempt
-        // answers 503, and the address count stays: Go returns before the end of
-        // the guess, so nothing is taken back.
-        let (wait, locked_now) = try {
-            wrm.users.account_attempt(user.id, now, limit)?
-        } catch {
-            _ => {
-                std.sys.Stdio.eprintln("sign-in limit: the account lock cannot be read; the sign-in is refused")
-                return (json_error(503, wrm.users.DB_DOWN_MESSAGE), GuessEnd.Refused)
-            }
-        }
-        if wait > 0 {
-            return (json_error(429, wrm.users.account_lock_msg(wait)), GuessEnd.Refused)
-        }
         // checkPassword (users.go): a bcrypt error reads as a wrong password; the
         // trimmed-password fallback is for accounts registered by versions that
         // trimmed passwords.
@@ -335,7 +322,7 @@ priv fn password_step(req: http.Request, username: str, password: str, found: Op
         }
         if !ok {
             // guess.wrong (helpers.go): the attempt that set the lock is audited first.
-            if locked_now {
+            if lock.len() > 0 {
                 audit_write(stored, env, ip, user.id, user.username, "auth.account_locked", "", "{\"minutes\":\"15\",\"reason\":\"wrong password\"}")
             }
             audit_write(stored, env, ip, user.id, user.username, "auth.login_failed", "", "{\"reason\":\"wrong password\"}")
@@ -441,7 +428,8 @@ layer WrmApi.Sqlite: WrmApi needs { sql.Db, std.sys.Env, std.sys.Random, std.sys
     // the account states, the lockdown — then the session and the me answer.
     // The limiter's verdict closes the guess (guess.right / guess.end): a right
     // password clears the counts of its address and name, a wrong one stays
-    // counted, and any other ending takes this attempt back.
+    // counted, and any other ending takes this attempt back: on the address and
+    // on the account (its failed_logins, and the lock the attempt set).
     fn auth_login(req: http.Request) -> http.Response fails { http.Answered } {
         if csrf_blocked(req) {
             return json_error(403, "Request blocked by CSRF protection — reload the page and try again")
@@ -479,12 +467,42 @@ layer WrmApi.Sqlite: WrmApi needs { sql.Db, std.sys.Env, std.sys.Random, std.sys
                 .NameLimited { retry_mins } => return json_error(429, name_lock_message(retry_mins)),
                 .Open => {},
             }
-            let (resp, end) = password_step(req, username, password, found, limit, ip, stored, env, fwd, trusted)
+            // accountAttempt (helpers.go startGuess) for a known account: the count of this attempt
+            // and the lock it set (guess.lock). A database that cannot count it answers 503, and
+            // a lock already in effect refuses it; both come before the guess starts, so nothing
+            // is taken back for them (Go returns there, before its deferred end).
+            let now = std.sys.Clock.wall()
+            let (account_id, lock) = match found.clone() {
+                .Some(u) => {
+                    let (wait, set) = try {
+                        wrm.users.account_attempt(u.id, now, limit)?
+                    } catch {
+                        _ => {
+                            std.sys.Stdio.eprintln("sign-in limit: the account lock cannot be read; the sign-in is refused")
+                            return json_error(503, wrm.users.DB_DOWN_MESSAGE)
+                        }
+                    }
+                    if wait > 0 {
+                        return json_error(429, wrm.users.account_lock_msg(wait))
+                    }
+                    (u.id, set)
+                }
+                .None => (0i64, ""),
+            }
+            let (resp, end) = password_step(req, username, password, found, ip, now, lock, stored, env, fwd, trusted)
             match end {
                 GuessEnd.Right => wrm.login_limit.LoginLimit.sign_in_right(ip, username, unknown, limit),
-                GuessEnd.Unsettled => wrm.login_limit.LoginLimit.sign_in_unsettled(ip, username, unknown, limit),
                 GuessEnd.Wrong => {},
-                GuessEnd.Refused => {},
+                GuessEnd.Unsettled => {
+                    wrm.login_limit.LoginLimit.sign_in_unsettled(ip, username, unknown, limit)
+                    // guess.end (helpers.go): the count this attempt added is taken back, and
+                    // a lock it set is lifted. Same best-effort rule as the sign-in record:
+                    // a transient failure is passed over, any other database fault answers 503.
+                    let _ = try { wrm.users.account_take_back(account_id, lock, limit)? } catch {
+                        sql.Error.Busy | sql.Error.Timeout | sql.Error.Connection => 0i64,
+                        _ => ?
+                    }
+                }
             }
             resp
         } catch {
@@ -1898,5 +1916,137 @@ test "register: a wrong setup code counts for the address, and twenty of them lo
         let res = http.call_req(register_req("{\"username\":\"demo-admin\",\"password\":\"correct-horse\",\"setup_code\":\"${code}\"}"))
         assert res.status == 429
         assert wrm.users.user_count()? == 0
+    }
+}
+
+// The failure count and the lock of an account, read through the users API (the lock is ""
+// when there is none). The count of an account that does not exist reads as -1.
+priv fn account_state(name: str) -> (i64, str) needs { sql.Db } fails { sql.Error } {
+    match wrm.users.load_user_by_name(name)? {
+        .Some(u) => (u.failed_logins, u.locked_until.clone()),
+        .None => (-1, ""),
+    }
+}
+
+// Disables an account: the sign-in refuses it after the password is checked.
+priv fn disable_user(name: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"UPDATE users SET disabled = 1 WHERE username = $name".exec()?
+}
+
+// guess.end (helpers.go): an attempt with the right password that the account states refuse (no
+// verdict) leaves the account's count as it was. Go's end() takes the attempt back the same way.
+test "login: a disabled account's right password is refused and keeps its failure count" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        let _ = seed_user("demo-user", "hunter2", 0, 0, 0, 0)?
+        let _ = wrm.store.save("login_max_failures", "50")?
+        // one wrong password counts: the baseline
+        let wrong = http.call_req(login_req("{\"username\":\"demo-user\",\"password\":\"wrong\"}"))
+        assert wrong.status == 401
+        let (before, _) = account_state("demo-user")?
+        assert before == 1
+        disable_user("demo-user")?
+        let res = http.call_req(login_req("{\"username\":\"demo-user\",\"password\":\"hunter2\"}"))
+        assert res.status == 403
+        assert (res.body_text()?).contains("This account is disabled")
+        // the attempt was counted for the moment and then taken back: the count is the baseline
+        let (after, lock) = account_state("demo-user")?
+        assert after == before
+        assert lock.len() == 0
+    }
+}
+
+test "login: a break-glass administrator refused from another network keeps its failure count" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        let _ = seed_user("demo-admin", "bossPass", 1, 0, 0, 1)?
+        let _ = wrm.store.save("login_max_failures", "50")?
+        let wrong = http.call_req(login_req("{\"username\":\"demo-admin\",\"password\":\"wrong\"}"))
+        assert wrong.status == 401
+        // the loopback client is not on the allowed network (192.0.2.0/24 is invented)
+        let _ = wrm.store.save("break_glass_ips", "192.0.2.0/24")?
+        let res = http.call_req(login_req("{\"username\":\"demo-admin\",\"password\":\"bossPass\"}"))
+        assert res.status == 403
+        assert (res.body_text()?).contains("may only sign in from the networks")
+        let (after, lock) = account_state("demo-admin")?
+        assert after == 1
+        assert lock.len() == 0
+    }
+}
+
+test "login: a wrong password stays counted, one for each guess" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        let _ = seed_user("demo-user", "hunter2", 0, 0, 0, 0)?
+        let _ = wrm.store.save("login_max_failures", "50")?
+        let first = http.call_req(login_req("{\"username\":\"demo-user\",\"password\":\"wrong\"}"))
+        assert first.status == 401
+        let (one, _) = account_state("demo-user")?
+        assert one == 1
+        let second = http.call_req(login_req("{\"username\":\"demo-user\",\"password\":\"wrong\"}"))
+        assert second.status == 401
+        let (two, _) = account_state("demo-user")?
+        assert two == 2
+    }
+}
+
+// The attempt that sets the lock and then ends unsettled: guess.end puts the count back to
+// login_max_failures-1 and lifts the lock. (Without the lock branch, the count would stay at 0
+// and the lock would stay on the account, so this result tells the two apart.)
+test "login: the attempt that sets the lock and then ends unsettled restores the count and lifts the lock" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        let _ = seed_user("demo-user", "hunter2", 0, 0, 0, 0)?
+        let _ = wrm.store.save("login_max_failures", "3")?
+        let w1 = http.call_req(login_req("{\"username\":\"demo-user\",\"password\":\"wrong\"}"))
+        assert w1.status == 401
+        let w2 = http.call_req(login_req("{\"username\":\"demo-user\",\"password\":\"wrong\"}"))
+        assert w2.status == 401
+        let (two, no_lock) = account_state("demo-user")?
+        assert two == 2
+        assert no_lock.len() == 0
+        disable_user("demo-user")?
+        // the third attempt is counted and sets the lock; the account is then refused (no verdict)
+        let res = http.call_req(login_req("{\"username\":\"demo-user\",\"password\":\"hunter2\"}"))
+        assert res.status == 403
+        let (after, lock) = account_state("demo-user")?
+        assert after == 2
+        assert lock.len() == 0
+        // no lock is left: a wrong password is an answer (401), not a refusal (429)
+        let again = http.call_req(login_req("{\"username\":\"demo-user\",\"password\":\"wrong\"}"))
+        assert again.status == 401
+    }
+}
+
+// A refused attempt (the account lock is in effect) is no guess and changes nothing: the take-back
+// is not run for it, so neither the count nor the lock moves.
+test "login: a sign-in refused by the account lock changes neither the count nor the lock" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        let _ = seed_user("demo-user", "hunter2", 0, 0, 0, 0)?
+        let _ = wrm.store.save("login_max_failures", "3")?
+        for _i in 0..3 {
+            let res = http.call_req(login_req("{\"username\":\"demo-user\",\"password\":\"wrong\"}"))
+            assert res.status == 401
+        }
+        let (before, lock_before) = account_state("demo-user")?
+        assert lock_before.len() > 0
+        let res = http.call_req(login_req("{\"username\":\"demo-user\",\"password\":\"hunter2\"}"))
+        assert res.status == 429
+        assert (res.body_text()?).contains("Account temporarily locked")
+        let (after, lock_after) = account_state("demo-user")?
+        assert after == before
+        assert lock_after == lock_before
+    }
+}
+
+// account_take_back (users.blood) matches the lock exactly: a newer lock on the account is left
+// alone, and without a lock the count drops by one where it is above zero.
+test "account take-back lifts only the lock the attempt set, and drops a plain count by one" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        let id = seed_user("demo-user", "hunter2", 0, 0, 0, 0)?
+        let _ = sql"UPDATE users SET failed_logins = 3, locked_until = '2099-01-01T00:00:00Z' WHERE id = $id".exec()?
+        let _ = wrm.users.account_take_back(id, "2030-01-01T00:00:00Z", 3)?
+        let (kept, kept_lock) = account_state("demo-user")?
+        assert kept == 3
+        assert kept_lock == "2099-01-01T00:00:00Z"
+        let _ = wrm.users.account_take_back(id, "", 3)?
+        let (dropped, _) = account_state("demo-user")?
+        assert dropped == 2
     }
 }

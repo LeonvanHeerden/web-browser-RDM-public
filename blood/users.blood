@@ -540,23 +540,42 @@ pub fn record_sign_in(user_id: i64, now: std.time.Timestamp, ip: str) -> i64 nee
 // and may proceed). The WHERE that matches no row is the lock in effect;
 // text that cannot be parsed waits the minimum second, like Go's
 // max(time.Until(t), time.Second) over a zero time.
-// The second value is true when this attempt set the lock (Go's guess.lock): a wrong password
-// then writes auth.account_locked. A refused attempt (the lock was already in effect) says
-// nothing: Go audits no refusal.
-pub fn account_attempt(user_id: i64, now: std.time.Timestamp, limit: i64) -> (i64, bool) needs { sql.Db } fails { sql.Error } {
+// The second value is the lock this attempt set (Go's guess.lock), "" when it set none: a
+// wrong password then writes auth.account_locked, and account_take_back needs the lock to lift
+// it. A refused attempt (the lock was already in effect) sets none and says nothing: Go
+// audits no refusal.
+pub fn account_attempt(user_id: i64, now: std.time.Timestamp, limit: i64) -> (i64, str) needs { sql.Db } fails { sql.Error } {
     let lock_at = std.time.add(now, std.time.seconds(ACCOUNT_LOCKOUT_SECS)) ?? now
     let lock_str = std.time.format_rfc3339(lock_at)
     let now_str = std.time.format_rfc3339(now)
     let affected = sql"UPDATE users SET locked_until=CASE WHEN failed_logins+1>=$limit THEN $lock_str ELSE '' END, failed_logins=CASE WHEN failed_logins+1>=$limit THEN 0 ELSE failed_logins+1 END WHERE id=$user_id AND COALESCE(locked_until,'')<=$now_str".exec()?
     if affected == 1 {
         let locked_now = sql"SELECT COUNT(1) FROM users WHERE id = $user_id AND locked_until = $lock_str".scalar<i64>()?
-        return (0, locked_now == 1)
+        if locked_now == 1 {
+            return (0, lock_str.clone())
+        }
+        return (0, "")
     }
     let row = sql"SELECT COALESCE(locked_until,'') AS val FROM users WHERE id = $user_id".query_opt<UntilRow>()?
     let until = match row { .Some(r) => r.val.clone(), .None => "" }
     let until_ts = std.time.parse_rfc3339(until) ?? std.time.add(now, std.time.seconds(1)) ?? now
     let wait = std.time.between(now, until_ts)
-    (wait.ns / 1000000000, false)
+    (wait.ns / 1000000000, "")
+}
+
+// guess.end (helpers.go) for a sign-in attempt that got no verdict: the count it added is taken
+// back. lock is the lock the attempt set ("" when it set none). With a lock, the count goes to
+// login_max_failures-1 and the lock is lifted, but only while that very lock is still on the
+// account; without one, the count drops by one where it is above zero. Go reads the limit when
+// the attempt ends; the caller passes the one it counted with.
+// The answer is the number of rows changed (0 or 1), as record_sign_in's is.
+pub fn account_take_back(user_id: i64, lock: str, limit: i64) -> i64 needs { sql.Db } fails { sql.Error } {
+    if lock.len() > 0 {
+        let reset = limit - 1
+        sql"UPDATE users SET failed_logins=$reset, locked_until='' WHERE id=$user_id AND locked_until=$lock".exec()?
+    } else {
+        sql"UPDATE users SET failed_logins=failed_logins-1 WHERE id=$user_id AND failed_logins>0".exec()?
+    }
 }
 
 // account_lock_msg is startGuess's refusal text.
