@@ -278,9 +278,11 @@ sessions and the auth API.** Four new modules plus the auth routes:
   `X-WRM-Request: 1` header or whose Origin (or Referer) host differs from
   the Host header (`csrf_blocked`, after Go's securityMiddleware). Go's
   `originAllowed` (the configured origins) is not ported yet.
-  **Open:** the P2 `POST /api/settings/{key}` route has no CSRF check yet,
-  because its typed handler does not take the request. It must be fixed
-  before the Blood binary replaces the Go one (P5).
+  The P2 `POST /api/settings/{key}` route has the same check now: the typed
+  route takes the request (`@http.request(req)`, left out of the typed
+  contract) and fails `CsrfBlocked` (403). Its tests now send the raw request
+  with the header. Its 403 body is the framework's status reason, not the
+  JSON error shape Go uses — a difference to close in P5 parity.
 - **Body cap:** the framework refuses a body over 1 MB with 413, the same cap
   as Go's default (`bodyLimitFor`). `decode_login` also refuses a larger body
   as Bad JSON, behind that cap.
