@@ -81,6 +81,12 @@ pub fn decode_login(bytes: [u8]) -> Option<LoginBody> {
 pub struct RegisterBody {
     username: Option<str>,
     password: Option<str>,
+    setup_code: Option<str>,
+    install_profile: Option<str>,
+    access_mode: Option<str>,
+    access_allow_cidrs: Option<str>,
+    security_level: Option<str>,
+    https_self_signed: Option<bool>,
 }
 
 pub fn decode_register(bytes: [u8]) -> Option<RegisterBody> {
@@ -445,7 +451,7 @@ pub fn auth_config_payload(
         o.push("security_level_fixed", std.json.Value.Bool { value: chosen })
         o.push("secure_transport", std.json.Value.Bool { value: wrm.users.secure_transport(fwd, trusted) })
         o.push("https_self_signed_offer", std.json.Value.Bool { value: false }) // TODO: httpsSelfSignedOffer (TLS setup not ported)
-        o.push("setup_code_required", std.json.Value.Bool { value: false }) // TODO: setupCodeRequired (setup code not ported)
+        o.push("setup_code_required", std.json.Value.Bool { value: wrm.setup_code.is_active(stored) }) // setupCodeRequired: the first account is refused without it (the loopback shortcut is not ported)
         let profile = valid_install_profile(wrm.settings.get_setting("install_profile", stored, env))
         o.push("install_profile", std.json.Value.Str { value: if profile.len() > 0 { profile } else { "personal" } })
         let mode = valid_access_mode(wrm.settings.get_setting("access_mode", stored, env))

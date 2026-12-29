@@ -143,7 +143,9 @@ priv fn transport(req: http.Request, stored: Map<str, str>, env: Map<str, str>) 
 
 // The refusals of the registration route (users.go apiAuthRegisterHandler).
 // Each one names what this build lacks; none of them skips a Go check.
-const FIRST_ACCOUNT_REFUSED: str = "The first account cannot be created by this build yet: it has no first-run setup code. Create the administrator with the WRM PRO binary, then register further accounts here."
+const SETUP_CODE_MESSAGE: str = "Enter the setup code: WRM printed it to its console/log at start and wrote it to first-admin-setup-code.txt next to its database."
+const SETUP_CODE_NONE_MESSAGE: str = "The first account needs a setup code, and this server has none: restart WRM to create one."
+const CONFLICT_MESSAGE: str = "The administrator account was just created. Sign in, or ask the administrator for an account."
 const LOCAL_LOGIN_REFUSED: str = "This build cannot register accounts while local sign-in is limited to break-glass accounts: it cannot see whether a directory provider is enabled. Ask an administrator to create the account."
 const MAIL_CONFIRM_REFUSED: str = "This build cannot send the e-mail confirmation that self-registration needs yet. Ask an administrator to create the account."
 const CSRF_MESSAGE: str = "Request blocked by CSRF protection — reload the page and try again"
@@ -326,10 +328,12 @@ layer WrmApi.Sqlite: WrmApi needs { sql.Db, std.sys.Env, std.sys.Random, std.sys
     // setting, the directory-only rule, the username and the password, the
     // e-mail confirmation rule, the hash, the insert, then finishLogin.
     //
-    // Deviations (each refused or documented, never skipped; blood/PORTING.md):
-    // - the first account (setupcode.go, the first-run choices, self-signed
-    //   HTTPS) is refused: this build has no setup code. Go's check would ask
-    //   for the code before anything else, so it is refused at the same point.
+    // The first account (setupcode.go) needs the setup code made at start
+    // (wrm.setup_code); its first-run choices are accepted or refused by
+    // wrm.first_run before anything is written. Deviations (each refused or
+    // documented, never skipped; blood/PORTING.md):
+    // - the first account needs a stored code: with none, it is refused and the
+    //   fix is a restart. There is no loopback shortcut (no peer address here).
     // - the e-mail confirmation (auth_mail.go) is refused when the shared
     //   database says mail is configured: this build cannot send the link.
     // - the directory-only rule (localLoginLimited) cannot count the enabled
@@ -366,14 +370,34 @@ layer WrmApi.Sqlite: WrmApi needs { sql.Db, std.sys.Env, std.sys.Random, std.sys
             } catch {
                 _ => fail http.Answered { answer: json_error(503, wrm.users.ACCOUNTS_UNREADABLE_MESSAGE) }
             }
-            if existing == 0 {
-                return json_error(403, FIRST_ACCOUNT_REFUSED)
+            // setupcode.go order: the setup code for the first account; the
+            // registration setting and the directory-only rule for the others.
+            let first = existing == 0
+            if first {
+                let code_hash = stored.lookup(wrm.setup_code.HASH_KEY) ?? ""
+                if code_hash.len() == 0 {
+                    return json_error(403, SETUP_CODE_NONE_MESSAGE)
+                }
+                if !wrm.setup_code.matches(text_or(b.setup_code), code_hash) {
+                    return json_error(403, SETUP_CODE_MESSAGE)
+                }
+            } else {
+                if wrm.settings.get_setting("registration", stored, env) != "open" {
+                    return json_error(403, "Registration is disabled. Ask an administrator to create an account for you.")
+                }
+                if wrm.settings.get_setting("local_login", stored, env) == "break_glass" {
+                    return json_error(403, LOCAL_LOGIN_REFUSED)
+                }
             }
-            if wrm.settings.get_setting("registration", stored, env) != "open" {
-                return json_error(403, "Registration is disabled. Ask an administrator to create an account for you.")
+            // The first-run choices: accepted or refused before anything is written.
+            let peer_loopback = wrm.users.request_from_loopback(ip)
+            let plan = if first {
+                wrm.first_run.plan(text_or(b.install_profile), text_or(b.access_mode), text_or(b.access_allow_cidrs), text_or(b.security_level), b.https_self_signed ?? false, peer_loopback, stored)
+            } else {
+                wrm.first_run.no_choices()
             }
-            if wrm.settings.get_setting("local_login", stored, env) == "break_glass" {
-                return json_error(403, LOCAL_LOGIN_REFUSED)
+            if plan.refusal.len() > 0 {
+                return json_error(400, plan.refusal)
             }
             let name_msg = wrm.users.username_message(username)
             if name_msg.len() > 0 {
@@ -388,7 +412,7 @@ layer WrmApi.Sqlite: WrmApi needs { sql.Db, std.sys.Env, std.sys.Random, std.sys
             // wait for a confirmation link this build cannot send.
             let verify_email = wrm.settings.setting_bool("registration_verify_email", stored, env)
             let mail_ready = verify_email && wrm.users.mail_links_ready()?
-            if mail_ready {
+            if !first && mail_ready {
                 return json_error(403, MAIL_CONFIRM_REFUSED)
             }
             // hashPassword (bcryptCost); a failure answers 500 "Server error".
@@ -401,12 +425,26 @@ layer WrmApi.Sqlite: WrmApi needs { sql.Db, std.sys.Env, std.sys.Random, std.sys
             let now_str = std.time.format_rfc3339(now)
             // The insert: a name already taken (UNIQUE) is refused; any other
             // database fault is the accounts-unreadable 503.
-            let taken = try {
-                let _ = sql"INSERT INTO users (username, password_hash, is_admin, created_at, password_changed_at) VALUES ($username, $hash, 0, $now_str, $now_str)".exec()?
+            let taken = if first {
+                // The first account, its choices and the retirement of the code in one
+                // transaction; the database lets only one of them in (of several at once).
+                let made = try {
+                    wrm.first_run.create_first_admin(username, hash, now_str, plan)?
+                } catch {
+                    _ => fail http.Answered { answer: json_error(503, wrm.users.ACCOUNTS_UNREADABLE_MESSAGE) }
+                }
+                if made != 1 {
+                    return json_error(409, CONFLICT_MESSAGE)
+                }
                 false
-            } catch {
-                sql.Error.UniqueViolation => true,
-                _ => fail http.Answered { answer: json_error(503, wrm.users.ACCOUNTS_UNREADABLE_MESSAGE) }
+            } else {
+                try {
+                    let _ = sql"INSERT INTO users (username, password_hash, is_admin, created_at, password_changed_at) VALUES ($username, $hash, 0, $now_str, $now_str)".exec()?
+                    false
+                } catch {
+                    sql.Error.UniqueViolation => true,
+                    _ => fail http.Answered { answer: json_error(503, wrm.users.ACCOUNTS_UNREADABLE_MESSAGE) }
+                }
             }
             if taken {
                 return json_error(400, "Username already exists")
@@ -877,14 +915,88 @@ priv fn register_req(body: str) -> http.TestReq {
     http.TestReq.post("/api/auth/register").header("X-WRM-Request", "1").body_json(body)
 }
 
-test "register: the first account is refused, not created" {
+test "register: the first account without the setup code is refused" {
     provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, sql.sqlite.Memory, WrmApi.Sqlite, WrmApi.Http.App, http.Call.Loopback } {
         wrm.store.ensure_schema()?
         wrm.users.ensure_schema()?
+        let _ = wrm.setup_code.create()?
         let res = http.call_req(register_req("{\"username\":\"demo-admin\",\"password\":\"correct-horse\"}"))
         assert res.status == 403
-        assert (res.body_text()?).contains("The first account cannot be created by this build yet")
+        assert (res.body_text()?).contains("Enter the setup code")
         assert wrm.users.user_count()? == 0
+    }
+}
+
+test "register: a wrong setup code is refused" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, sql.sqlite.Memory, WrmApi.Sqlite, WrmApi.Http.App, http.Call.Loopback } {
+        wrm.store.ensure_schema()?
+        wrm.users.ensure_schema()?
+        let _ = wrm.setup_code.create()?
+        let res = http.call_req(register_req("{\"username\":\"demo-admin\",\"password\":\"correct-horse\",\"setup_code\":\"ZZZZ-ZZZZ-ZZZZ\"}"))
+        assert res.status == 403
+        assert (res.body_text()?).contains("Enter the setup code")
+        assert wrm.users.user_count()? == 0
+        assert wrm.setup_code.is_active(wrm.store.load_all()?)
+    }
+}
+
+test "register: with no stored setup code the first account is refused" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, sql.sqlite.Memory, WrmApi.Sqlite, WrmApi.Http.App, http.Call.Loopback } {
+        wrm.store.ensure_schema()?
+        wrm.users.ensure_schema()?
+        let res = http.call_req(register_req("{\"username\":\"demo-admin\",\"password\":\"correct-horse\",\"setup_code\":\"ABCD-EFGH-JKLM\"}"))
+        assert res.status == 403
+        assert (res.body_text()?).contains("restart WRM")
+        assert wrm.users.user_count()? == 0
+    }
+}
+
+test "register: the right setup code makes the administrator and retires the code" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, sql.sqlite.Memory, WrmApi.Sqlite, WrmApi.Http.App, http.Call.Loopback } {
+        wrm.store.ensure_schema()?
+        wrm.users.ensure_schema()?
+        let code = wrm.setup_code.create()?
+        // typed in lower case: the match ignores case, as Go does
+        let typed = std.text.lower(code)
+        let res = http.call_req(register_req("{\"username\":\"demo-admin\",\"password\":\"correct-horse\",\"setup_code\":\"${typed}\",\"install_profile\":\"personal\",\"access_mode\":\"\",\"security_level\":\"home\",\"https_self_signed\":false}"))
+        assert res.status == 200
+        assert wrm.users.user_count()? == 1
+        let stored = wrm.store.load_all()?
+        assert stored.lookup("_setup_code_hash") == .None
+        assert stored.lookup("install_profile") == .Some("personal")
+        assert stored.lookup("security_level") == .Some("home")
+        let .Some(admin) = wrm.users.load_user_by_name("demo-admin")? else {
+            assert false
+        }
+        assert admin.is_admin == 1
+    }
+}
+
+test "register: a refused first-run choice creates nothing and keeps the code" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, sql.sqlite.Memory, WrmApi.Sqlite, WrmApi.Http.App, http.Call.Loopback } {
+        wrm.store.ensure_schema()?
+        wrm.users.ensure_schema()?
+        let code = wrm.setup_code.create()?
+        let res = http.call_req(register_req("{\"username\":\"demo-admin\",\"password\":\"correct-horse\",\"setup_code\":\"${code}\",\"install_profile\":\"server\",\"access_mode\":\"allowlist\",\"access_allow_cidrs\":\"192.0.2.0/24\"}"))
+        assert res.status == 400
+        assert (res.body_text()?).contains("cannot set an allowlist or proxy access mode")
+        let biz = http.call_req(register_req("{\"username\":\"demo-admin\",\"password\":\"correct-horse\",\"setup_code\":\"${code}\",\"security_level\":\"business\"}"))
+        assert biz.status == 400
+        assert (biz.body_text()?).contains("Business or Enterprise")
+        assert wrm.users.user_count()? == 0
+        assert wrm.setup_code.is_active(wrm.store.load_all()?)
+    }
+}
+
+test "config: the first run asks for the setup code only while one is stored" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, sql.sqlite.Memory, WrmApi.Sqlite, WrmApi.Http.App, http.Call.Loopback } {
+        wrm.store.ensure_schema()?
+        wrm.users.ensure_schema()?
+        let before = http.call_req(http.TestReq.get("/api/auth/config"))
+        assert (before.body_text()?).contains("\"setup_code_required\":false")
+        let _ = wrm.setup_code.create()?
+        let after = http.call_req(http.TestReq.get("/api/auth/config"))
+        assert (after.body_text()?).contains("\"setup_code_required\":true")
     }
 }
 

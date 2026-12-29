@@ -1,0 +1,185 @@
+namespace wrm.setup_code
+
+// The first-run setup code (remote-manager/setupcode.go). While no account exists,
+// WRM makes one code, prints it to its log and writes it to first-admin-setup-code.txt
+// next to its database. The first registration must carry it: without the check,
+// whoever reaches the port first would own the server.
+//
+// Only a SHA-256 of the normalised code is stored (app_settings, key _setup_code_hash),
+// so the database never holds the code itself. A new code is made at every start
+// while no account exists, as in Go.
+//
+// Deviations from Go (also in blood/PORTING.md):
+//   - No loopback shortcut: this build cannot see the peer address, so the code is
+//     always required for the first account.
+//   - A database with no account and no stored code refuses the first account (Go
+//     would accept it without a code); the fix is a restart.
+//   - The code file is removed at the next start, not at the first registration: the
+//     registration route has no path to the file. The stored hash is removed at once,
+//     so the old code stops working immediately.
+
+pub const FILE_NAME: str = "first-admin-setup-code.txt"
+pub const HASH_KEY: str = "_setup_code_hash"
+
+// 32 letters and digits without look-alike characters (setupcode.go). 256 is a
+// multiple of 32, so each random byte maps to a character without bias.
+const ALPHABET: str = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+
+// newCode: 12 characters in three groups of four, joined by dashes.
+priv fn new_code() -> str needs { std.sys.Random } fails { std.os.Errno } {
+    let raw = std.sys.Random.bytes(12)?
+    let alpha = std.bytes.of_str(ALPHABET)
+    let out: Vec<u8> = Vec.new<u8>()
+    let i: u64 = 0
+    for b in raw {
+        if i > 0 && i % 4 == 0 {
+            out.push(45u8)
+        }
+        let idx: u64 = b.to_u64() % 32
+        out.push(alpha[idx])
+        i = i + 1
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+// The typed code, with case, spaces and dashes ignored (setupCodeMatches).
+priv fn normalize(s: str) -> str {
+    let out: Vec<u8> = Vec.new<u8>()
+    for b in std.bytes.of_str(s) {
+        if b < 128u8 && b != 45u8 && b != 32u8 {
+            out.push(std.text.ascii_upper(b))
+        }
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+priv fn code_hash(code: str) -> str {
+    wrm.users.sha256_hex(normalize(code))
+}
+
+// create makes a new code, stores its hash and returns the code. Only prepare shows
+// it (the log and the file); the tests use it to get a code to type.
+pub fn create() -> str needs { sql.Db, std.sys.Random } fails { sql.Error, std.os.Errno } {
+    let code = new_code()?
+    let _ = wrm.store.save(HASH_KEY, code_hash(code))?
+    code
+}
+
+// matches compares a typed code with the stored hash, in constant time.
+pub fn matches(typed: str, stored_hash: str) -> bool {
+    let computed = code_hash(typed)
+    std.crypto.ct_eq(std.bytes.of_str(computed).view_of(), std.bytes.of_str(stored_hash).view_of())
+}
+
+// is_active: a code is waiting for the first account (its hash is stored).
+pub fn is_active(stored: Map<str, str>) -> bool {
+    (stored.lookup(HASH_KEY) ?? "").len() > 0
+}
+
+// file_dir is the directory of the database (filepath.Dir in Go): "." when the path
+// has no directory part.
+priv fn file_dir(db_path: str) -> str {
+    let d = std.path.parent(db_path) catch { std.NotFound => "." }
+    if d.len() == 0 {
+        return "."
+    }
+    d
+}
+
+priv fn join_file(dir: str) -> str {
+    let path = dir.clone()
+    path.push("/")
+    path.push(FILE_NAME)
+    path
+}
+
+// prepare runs at the start of serve. While no account exists it makes a new code,
+// prints it and writes the file; once accounts exist, a stale code and file are
+// retired. An unwritable file is not fatal (Go logs the code and goes on).
+pub fn prepare(db_path: str) needs { sql.Db, std.sys.Random, std.sys.Fs, std.sys.Stdio } fails { sql.Error, std.os.Errno } {
+    let path = join_file(file_dir(db_path))
+    if wrm.users.user_count()? > 0 {
+        let _ = sql"DELETE FROM app_settings WHERE key = '_setup_code_hash'".exec()?
+        remove_file(path)
+        return
+    }
+    let code = create()?
+    let wrote = try {
+        std.sys.Fs.write(path, std.bytes.of_str("${code}\n"))?
+        true
+    } catch {
+        _ => {
+            std.sys.Stdio.eprintln("The setup code file cannot be written at ${path}: the code is only in this log.")
+            false
+        }
+    }
+    if wrote {
+        std.sys.Stdio.eprintln("First-run setup code (needed to create the administrator account from another computer): ${code} (also in ${path})")
+    } else {
+        std.sys.Stdio.eprintln("First-run setup code (needed to create the administrator account from another computer): ${code}")
+    }
+}
+
+// remove_file retires a stale code file. A file that cannot be removed is reported:
+// it holds a code that no longer works, and the owner should delete it.
+priv fn remove_file(path: str) needs { std.sys.Fs, std.sys.Stdio } {
+    let _ = try {
+        if std.sys.Fs.exists(path)? {
+            std.sys.Fs.remove(path)?
+        }
+        true
+    } catch {
+        _ => {
+            std.sys.Stdio.eprintln("The stale setup code file ${path} cannot be removed: delete it by hand.")
+            false
+        }
+    }
+}
+
+priv fn in_alphabet(b: u8) -> bool {
+    for a in std.bytes.of_str(ALPHABET) {
+        if a == b {
+            return true
+        }
+    }
+    false
+}
+
+test "a setup code has 12 characters in three groups from the alphabet" {
+    provide { std.sys.Random.Live } {
+        let code = new_code()?
+        let bs = std.bytes.of_str(code)
+        assert bs.len() == 14
+        assert bs[4] == 45u8
+        assert bs[9] == 45u8
+        for b in std.bytes.of_str(normalize(code)) {
+            assert in_alphabet(b)
+        }
+    }
+}
+
+test "a typed code matches with case, spaces and dashes ignored" {
+    let stored = code_hash("ABCD-EFGH-JKLM")
+    assert matches("abcd efgh jklm", stored)
+    assert matches("ABCDEFGHJKLM", stored)
+    assert !matches("ABCD-EFGH-JKLN", stored)
+    assert !matches("", stored)
+}
+
+test "the database keeps the hash of the code, not the code" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        wrm.store.ensure_schema()?
+        let code = create()?
+        let stored = wrm.store.load_all()?
+        let kept = stored.lookup(HASH_KEY) ?? ""
+        assert kept.len() > 0
+        assert !kept.contains(code)
+        assert matches(code, kept)
+        assert is_active(stored)
+    }
+}
+
+test "no stored code is not active" {
+    let stored = Map.new<str, str>()
+    assert !is_active(stored)
+}
