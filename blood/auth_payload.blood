@@ -1,0 +1,525 @@
+namespace wrm.serve
+
+// The /api/auth payloads of the Blood port (P3): mePayload (users.go) and
+// apiAuthConfigHandler (users.go), built as std.json.Value objects the way
+// Go builds its map[string]interface{}. The routes themselves live in
+// serve.blood; this file is the shape of their answers.
+//
+// Subsystems that are not ported yet answer what is true today — empty
+// lists, "off", false — never invented data. Each stub names its Go source
+// in a TODO; blood/PORTING.md tracks them all. (Go's maps marshal with
+// sorted keys; Blood keeps the insertion order — the UI reads by key.)
+
+// ─── Shared pieces ───────────────────────────────────
+
+// AppVersion's counterpart: the sign-in page's badge and the config
+// payload's "version" (Go's AppVersion).
+pub const APP_VERSION: str = "wrm-blood 0.2.0 (Blood port of WRM PRO)"
+
+// jsonError (main.go): {"error": msg} — the shape the UI reads (d.error).
+pub fn json_error(status: u16, msg: str) -> http.Response {
+    let o = std.json.object()
+    o.push("error", std.json.Value.Str { value: msg.clone() })
+    http.Response.json(status, o.finish())
+}
+
+// jsonOK (main.go): the value with 200 and application/json.
+pub fn json_ok(value: std.json.Value) -> http.Response {
+    http.Response.json(200, value)
+}
+
+// Go's decoder leaves a field that is absent at its zero value ("").
+pub fn text_or(v: Option<str>) -> str {
+    match v { .Some(s) => s.clone(), .None => "" }
+}
+
+pub fn empty_list() -> std.json.Value {
+    std.json.Value.List { items: std.buf.new<std.json.Value>() }
+}
+
+// ─── The login request body ─────────────────────────
+
+// POST /api/auth/login (users.go): {username, password}.
+//
+// Blood's struct decode requires every field, where Go's leaves absent ones
+// at "" — the fields are Option and read through text_or. A body that is
+// not a JSON object fails to decode in both: Go answers 400 "Bad JSON" for
+// malformed text, and for a bare null decodes a zero struct (signing in as
+// nobody, 401); this build answers 400 for all three (PORTING.md).
+@derive(std.Json)
+pub struct LoginBody {
+    username: Option<str>,
+    password: Option<str>,
+}
+
+// The general API body cap (security.go's default, 1 MB, applied there with
+// http.MaxBytesReader). A larger login body is refused like Go's decoder
+// refuses it: as Bad JSON.
+pub const MAX_API_BODY: u64 = 1048576
+
+pub fn decode_login(bytes: [u8]) -> Option<LoginBody> {
+    if bytes.len() > MAX_API_BODY {
+        return .None
+    }
+    let out = try {
+        let b: LoginBody = std.json.decode_bytes<LoginBody>(bytes)?
+        .Some(b)
+    } catch {
+        // malformed JSON is the only failure the decoder raises; the route
+        // answers it as "Bad JSON"
+        std.json.Bad { .. } => .None
+    }
+    out
+}
+
+// ─── Settings readers the payloads need ────────────
+
+// settingLocked (settings.go): the environment forces the key (WRM_<KEY> or
+// the spec's alias is set).
+pub fn setting_locked(key: str, env: Map<str, str>) -> bool {
+    let .Some(sp) = wrm.settings.spec_for(wrm.settings.default_specs(), key) else { return false }
+    let v = env.lookup(wrm.settings.env_name(sp.key)) ?? ""
+    if sp.alias != "" {
+        let av = env.lookup(sp.alias) ?? ""
+        if av.len() > 0 { return true }
+    }
+    v.len() > 0
+}
+
+// mfaRequiredByPolicy (users.go).
+pub fn mfa_required_by_policy(is_admin: bool, stored: Map<str, str>, env: Map<str, str>) -> bool {
+    let v = wrm.settings.get_setting("require_2fa", stored, env)
+    v == "all" || (v == "admins" && is_admin)
+}
+
+// restrictionFor (users.go): the restriction a new session starts with. The
+// passkey second factor (secondSteps) is not ported, so an account without
+// TOTP that the policy asks 2FA for gets "mfa" (TODO: passkeys).
+pub fn restriction_for(u: wrm.users.UserRow, stored: Map<str, str>, env: Map<str, str>) -> str {
+    if u.must_change_password == 1 {
+        return "password"
+    }
+    if u.totp_enabled != 1 && (mfa_required_by_policy(u.is_admin == 1, stored, env) || wrm.users.user_break_glass(u)) {
+        return "mfa"
+    }
+    return ""
+}
+
+// recoveryCodesLeft (totp.go): the codes stored as a JSON array of strings;
+// a value that is not one counts as none (Go's Unmarshal error → nil).
+pub fn recovery_codes_left(stored: str) -> u64 {
+    if stored.len() == 0 {
+        return 0
+    }
+    let codes: Vec<str> = std.json.decode(stored) catch { std.json.Bad => Vec.new<str>() }
+    codes.len()
+}
+
+// ─── Who-policies (roles.go) ───────────────────────
+
+// policyAllows (roles.go). The "teams:" branch needs team membership, which
+// is not ported yet: only the administrator shortcut answers true there
+// (TODO: teams).
+pub fn policy_allows(role: str, value: str) -> bool {
+    if role == "" || role == wrm.users.ROLE_AUDITOR {
+        return false
+    }
+    if value == "all" {
+        return true
+    }
+    if value == "admins" {
+        return role == wrm.users.ROLE_ADMIN
+    }
+    if value == "operators" {
+        return role == wrm.users.ROLE_ADMIN || role == wrm.users.ROLE_OPERATOR
+    }
+    if value.starts_with("teams:") {
+        return role == wrm.users.ROLE_ADMIN // TODO: team membership (teams not ported)
+    }
+    false
+}
+
+// policyWhoAllows (roles.go): the who-policy under a setting key.
+pub fn policy_who_allows(role: str, key: str, stored: Map<str, str>, env: Map<str, str>) -> bool {
+    let v = wrm.settings.get_setting(key, stored, env)
+    policy_allows(role, v)
+}
+
+// gitAllowed / gitActionAllowed / gitChecksAllowed / mediumAllowed (git.go,
+// git_runs.go, git_medium.go).
+pub fn git_allowed(stored: Map<str, str>, env: Map<str, str>) -> bool {
+    wrm.settings.setting_bool("git_enabled", stored, env)
+}
+
+pub fn git_action_allowed(role: str, key: str, stored: Map<str, str>, env: Map<str, str>) -> bool {
+    git_allowed(stored, env) && policy_who_allows(role, key, stored, env)
+}
+
+// ─── The proxy readiness flag (security.go, access_model.go) ───────────
+
+// parseTrustedProxies' readiness: the list holds at least one entry and
+// every entry parses as an address or CIDR (net.ParseIP / net.ParseCIDR).
+// The Blood port checks the shape with the parsers it has; Go's ParseCIDR
+// also rejects a prefix beyond the family's width, which is checked here
+// too, so a ready list is ready in both.
+pub fn proxies_ready(env: Map<str, str>) -> bool {
+    let raw = env.lookup("WRM_TRUSTED_PROXIES") ?? ""
+    let fields = split_proxy_fields(raw)
+    if fields.len() == 0 {
+        return false
+    }
+    let i = 0u64
+    while i < fields.len() {
+        if !proxy_entry_valid(fields[i].clone()) {
+            return false
+        }
+        i += 1
+    }
+    true
+}
+
+// strings.FieldsFunc on ',' ' ' ';': trimmed, empties skipped.
+priv fn split_proxy_fields(s: str) -> Vec<str> {
+    let out = Vec.new<str>()
+    let start = 0u64
+    let bytes: [u8] = s
+    let i = 0u64
+    while i <= bytes.len {
+        if i == bytes.len || bytes[i] == 44 || bytes[i] == 32 || bytes[i] == 59 {
+            let piece = std.text.trim(s[start..i].clone())
+            if piece.len() > 0 {
+                out.push(piece)
+            }
+            start = i + 1
+        }
+        i += 1
+    }
+    out
+}
+
+priv fn proxy_entry_valid(f: str) -> bool {
+    match find_slash(f) {
+        .None => http.parse_ip(f).is_some(),
+        .Some(pos) => {
+            if pos == 0 || pos + 1 >= f.len {
+                return false // an empty base or prefix: ParseCIDR refuses it
+            }
+            let base = http.parse_ip(f[0..pos].clone())
+            let prefix = std.num.parse_u64(f[pos + 1..f.len()].clone()) catch { std.Malformed | std.Overflow => 999 }
+            match base {
+                .Some(http.Ip.V4 { .. }) => prefix <= 32,
+                .Some(http.Ip.V6 { .. }) => prefix <= 128,
+                .None => false,
+            }
+        }
+    }
+}
+
+priv fn find_slash(s: str) -> Option<u64> {
+    let bytes: [u8] = s
+    let i = 0u64
+    while i < bytes.len {
+        if bytes[i] == 47 {
+            return .Some(i)
+        }
+        i += 1
+    }
+    .None
+}
+
+// ─── The access model facts (access_model.go) ──────
+
+// validInstallProfile / validAccessMode (access_model.go): the chosen value
+// or "" (the caller falls back).
+pub fn valid_install_profile(v: str) -> str {
+    if v == "personal" || v == "server" {
+        return v.clone()
+    }
+      ""
+}
+
+pub fn valid_access_mode(v: str) -> str {
+    if v == "any" || v == "allowlist" || v == "proxy" {
+        return v.clone()
+    }
+      ""
+}
+
+// accessInfo (access_model.go). The Blood listener is http.serve on
+// 127.0.0.1: main_loopback is true, and there is no share listener yet, so
+// the share fields stay empty (TODO: share listener). install_profile falls
+// back to the personal profile — the inference an existing loopback
+// installation gets in Go.
+pub fn access_info(stored: Map<str, str>, env: Map<str, str>) -> std.json.Value {
+    let o = std.json.object()
+    let profile = valid_install_profile(wrm.settings.get_setting("install_profile", stored, env))
+    o.push("install_profile", std.json.Value.Str { value: if profile.len() > 0 { profile } else { "personal" } })
+    let mode = valid_access_mode(wrm.settings.get_setting("access_mode", stored, env))
+    o.push("access_mode", std.json.Value.Str { value: if mode.len() > 0 { mode } else { "any" } })
+    o.push("share_listen_addr", std.json.Value.Str { value: "" }) // TODO: share listener
+    o.push("share_listener_on", std.json.Value.Bool { value: false }) // TODO: share listener
+    o.push("share_base_url", std.json.Value.Str { value: "" }) // TODO: share listener
+    o.push("main_loopback", std.json.Value.Bool { value: true }) // http.serve binds 127.0.0.1
+    o.push("proxy_ready", std.json.Value.Bool { value: proxies_ready(env) })
+    o.finish()
+}
+
+// ─── screen_lock and appearance (lock.go, appearance_themes.go) ─────────
+
+// screenLockPolicy (lock.go), minus the passkey confirmation (passkeys are
+// not ported: passkey is false, TODO).
+pub fn screen_lock_policy(u: wrm.users.UserRow, stored: Map<str, str>, env: Map<str, str>) -> std.json.Value {
+    let o = std.json.object()
+    o.push("mode", std.json.Value.Str { value: wrm.settings.get_setting("screen_lock_mode", stored, env) })
+    o.push("max_minutes", std.json.Value.from_i64(wrm.settings.setting_int("screen_lock_max_minutes", stored, env)))
+    let pin_allowed = wrm.settings.setting_bool("screen_lock_pin", stored, env)
+    o.push("pin_allowed", std.json.Value.Bool { value: pin_allowed })
+    let has_pin = u.lock_pin_hash.len() > 0 && pin_allowed
+    o.push("has_pin", std.json.Value.Bool { value: has_pin })
+    o.push("max_failures", std.json.Value.from_i64(wrm.settings.setting_int("screen_lock_max_failures", stored, env)))
+    o.push("passkey", std.json.Value.Bool { value: false }) // TODO: passkeyConfirms (passkeys not ported)
+    o.finish()
+}
+
+// appearancePolicy (appearance_themes.go), minus the shared themes (not
+// ported: shared is empty, TODO).
+pub fn appearance_policy(stored: Map<str, str>, env: Map<str, str>) -> std.json.Value {
+    let o = std.json.object()
+    o.push("default_theme", std.json.Value.Str { value: wrm.settings.get_setting("appearance_default_theme", stored, env) })
+    o.push("custom_css", std.json.Value.Bool { value: wrm.settings.setting_bool("appearance_custom_css", stored, env) })
+    o.push("lock", std.json.Value.Bool { value: wrm.settings.setting_bool("appearance_lock", stored, env) })
+    o.push("shared", empty_list()) // TODO: sharedThemes (appearance themes not ported)
+    o.finish()
+}
+
+// ─── mePayload (users.go) ──────────────────────────
+
+// mePayload, field for field. The subsystems that are not ported yet answer
+// what is true today (empty lists, "off", 0, false) — see the TODOs and
+// blood/PORTING.md. u.Role is the effective role (roleOf), as Go's
+// loadUserFrom sets it. screen_locked: users.go's apiAuthMeHandler adds the
+// member to the answer (.Some), finishLogin's answerMe does not (.None).
+pub fn me_payload(
+    u: wrm.users.UserRow,
+    restricted: str,
+    stored: Map<str, str>,
+    env: Map<str, str>,
+    screen_locked: Option<bool>,
+) -> std.json.Value {
+    let role = wrm.users.role_of(u.is_admin == 1, u.role)
+    let o = std.json.object()
+    o.push("id", std.json.Value.from_i64(u.id))
+    o.push("username", std.json.Value.Str { value: u.username.clone() })
+    o.push("display_name", std.json.Value.Str { value: u.display_name.clone() })
+    o.push("created_at", std.json.Value.Str { value: u.created_at.clone() })
+    o.push("is_admin", std.json.Value.Bool { value: u.is_admin == 1 })
+    o.push("totp_enabled", std.json.Value.Bool { value: u.totp_enabled == 1 })
+    o.push("must_change_password", std.json.Value.Bool { value: u.must_change_password == 1 })
+    o.push("restricted", std.json.Value.Str { value: restricted.clone() })
+    let mfa = mfa_required_by_policy(u.is_admin == 1, stored, env) || wrm.users.user_break_glass(u)
+    o.push("mfa_required", std.json.Value.Bool { value: mfa })
+    o.push("role", std.json.Value.Str { value: role.clone() })
+    o.push("is_auditor", std.json.Value.Bool { value: role == wrm.users.ROLE_AUDITOR })
+    o.push("break_glass", std.json.Value.Bool { value: wrm.users.user_break_glass(u) })
+    o.push("teams", empty_list()) // TODO: userTeams (teams not ported)
+    o.push("sso_only", std.json.Value.Bool { value: u.sso_only == 1 })
+    o.push("sso", empty_list()) // TODO: userSSOProviders (OIDC not ported)
+    o.push("directory_password", std.json.Value.Bool { value: false }) // TODO: userLDAPIdentity (LDAP not ported)
+    let su = std.json.object()
+    su.push("required", std.json.Value.Bool { value: wrm.settings.setting_bool("require_step_up", stored, env) })
+    su.push("minutes", std.json.Value.from_i64(wrm.settings.setting_int("step_up_minutes", stored, env)))
+    su.push("totp", std.json.Value.Bool { value: u.totp_enabled == 1 })
+    o.push("step_up", su.finish())
+    o.push("access", access_info(stored, env))
+    o.push("jit_enabled", std.json.Value.Bool { value: wrm.settings.setting_bool("jit_enabled", stored, env) })
+    o.push("pending_approvals", std.json.Value.from_i64(0)) // TODO: jitPendingCount (JIT not ported)
+    o.push("active_grants", std.json.Value.from_i64(0)) // TODO: jitActiveGrantCount (JIT not ported)
+    o.push("ui_mode_lock", std.json.Value.Bool { value: wrm.settings.setting_bool("ui_mode_lock", stored, env) })
+    o.push("recovery_codes_left", std.json.Value.from_u64(recovery_codes_left(u.recovery_codes)))
+    o.push("password_min_length", std.json.Value.from_i64(wrm.settings.setting_int("password_min_length", stored, env)))
+    o.push("screen_lock", screen_lock_policy(u, stored, env))
+    o.push("passkey_login", std.json.Value.Str { value: "off" }) // TODO: passkeyLoginMode (passkeys not ported)
+    o.push("appearance", appearance_policy(stored, env))
+    o.push("ai_profile", std.json.Value.Str { value: "" }) // TODO: aiProfileID (AI not ported)
+    o.push("policy", policy_map(role, stored, env))
+    // apiAuthMeHandler's extra member (users.go): the session is screen-
+    // locked and the lock is not the browser kind. .None: the member is not
+    // part of this answer (finishLogin's answerMe).
+    if screen_locked is .Some(locked) {
+        o.push("screen_locked", std.json.Value.Bool { value: locked })
+    }
+    o.finish()
+}
+
+// The policy map (users.go's mePayload "policy"), ported key for key; the
+// AI and MCP flags stay false until those subsystems land (TODO).
+pub fn policy_map(role: str, stored: Map<str, str>, env: Map<str, str>) -> std.json.Value {
+    let is_admin = role == wrm.users.ROLE_ADMIN
+    let o = std.json.object()
+    o.push("server_keys", std.json.Value.Bool { value: is_admin || wrm.settings.setting_bool("allow_server_keys", stored, env) })
+    // ssh_ca: sshCAMayUse(ownerID) == nil — the ssh_ca_users who-policy.
+    o.push("ssh_ca", std.json.Value.Bool { value: policy_who_allows(role, "ssh_ca_users", stored, env) })
+    o.push("link_shares", std.json.Value.Bool { value: is_admin || wrm.settings.setting_bool("allow_link_shares", stored, env) })
+    o.push("secret_export", std.json.Value.Bool { value: is_admin || wrm.settings.setting_bool("allow_secret_export", stored, env) })
+    o.push("voice", std.json.Value.Bool { value: wrm.settings.setting_bool("voice_enabled", stored, env) })
+    o.push("broadcast", std.json.Value.Bool { value: wrm.settings.setting_bool("broadcast_enabled", stored, env) })
+    o.push("desktop", std.json.Value.Bool { value: wrm.settings.setting_bool("desktop_enabled", stored, env) })
+    o.push("bmc", std.json.Value.Bool { value: wrm.settings.setting_bool("bmc_enabled", stored, env) })
+    o.push("serial", std.json.Value.Bool { value: policy_who_allows(role, "serial_ports", stored, env) })
+    o.push("network_tools", std.json.Value.Bool { value: policy_who_allows(role, "network_tools", stored, env) })
+    o.push("notifications", std.json.Value.Bool { value: wrm.settings.setting_bool("notifications_enabled", stored, env) })
+    o.push("proxies", std.json.Value.Bool { value: policy_who_allows(role, "proxies", stored, env) })
+    o.push("git", std.json.Value.Bool { value: git_allowed(stored, env) })
+    o.push("git_checks", std.json.Value.Bool { value: git_action_allowed(role, "git_checks", stored, env) })
+    o.push("git_update", std.json.Value.Bool { value: git_action_allowed(role, "git_update", stored, env) })
+    o.push("git_upgrade", std.json.Value.Bool { value: git_action_allowed(role, "git_upgrade", stored, env) })
+    o.push("git_rollback", std.json.Value.Bool { value: git_action_allowed(role, "git_rollback", stored, env) })
+    o.push("git_restart", std.json.Value.Bool { value: git_action_allowed(role, "git_restart", stored, env) })
+    o.push("git_install", std.json.Value.Bool { value: git_action_allowed(role, "git_install", stored, env) })
+    o.push("bitwarden", std.json.Value.Bool { value: policy_who_allows(role, "bitwarden", stored, env) })
+    // git_medium: mediumAllowed = gitActionAllowed(uid, "git_medium").
+    o.push("git_medium", std.json.Value.Bool { value: git_action_allowed(role, "git_medium", stored, env) })
+    o.push("git_transfer", std.json.Value.Bool { value: git_action_allowed(role, "git_transfer", stored, env) })
+    o.push("git_gitignore_mr", std.json.Value.Bool { value: git_action_allowed(role, "git_gitignore_mr", stored, env) })
+    o.push("ai", std.json.Value.Bool { value: false }) // TODO: aiAllowedFlag (AI not ported)
+    o.push("ai_personal_keys", std.json.Value.Bool { value: false }) // TODO: aiPersonalKeysAllowed (AI not ported)
+    o.push("mcp", std.json.Value.Bool { value: false }) // TODO: mcpAllowedFlag (MCP not ported)
+    o.push("mcp_enabled", std.json.Value.Bool { value: wrm.settings.setting_bool("ai_mcp_enabled", stored, env) })
+    // Connection sandbox content policies (v14.24.0).
+    o.push("terminal_clipboard_write", std.json.Value.Bool { value: wrm.settings.setting_bool("terminal_clipboard_write", stored, env) })
+    o.push("terminal_links", std.json.Value.Str { value: wrm.settings.get_setting("terminal_links", stored, env) })
+    o.push("terminal_inline_images", std.json.Value.Bool { value: wrm.settings.setting_bool("terminal_inline_images", stored, env) })
+    o.push("desktop_clipboard", std.json.Value.Bool { value: wrm.settings.setting_bool("desktop_clipboard", stored, env) })
+    o.push("desktop_file_transfer", std.json.Value.Bool { value: wrm.settings.setting_bool("desktop_file_transfer", stored, env) })
+    o.finish()
+}
+
+// ─── The sign-in page config (users.go) ────────────
+
+// apiAuthConfigHandler's payload. n_users is accountCount(): whether any
+// account exists (first run). The transport facts come from the forwarding
+// headers and their trust (the approximation in users.blood).
+pub fn auth_config_payload(
+    n_users: i64,
+    stored: Map<str, str>,
+    env: Map<str, str>,
+    fwd: wrm.users.ForwardHeaders,
+    trusted: bool,
+) -> std.json.Value {
+    let o = std.json.object()
+    o.push("version", std.json.Value.Str { value: APP_VERSION.clone() })
+    o.push("first_run", std.json.Value.Bool { value: n_users == 0 })
+    o.push("registration_open", std.json.Value.Bool { value: n_users == 0 || wrm.settings.get_setting("registration", stored, env) == "open" })
+    if n_users == 0 {
+        // The first-run screen (users.go): the security level, the access
+        // model wizard and the transport facts. levelChosen() has no
+        // counterpart yet (no -security-level flag): a stored level or an
+        // env-forced one is "fixed", exactly as Go's two halves read.
+        let level = wrm.settings.get_setting("security_level", stored, env)
+        o.push("security_level", std.json.Value.Str { value: level.clone() })
+        let chosen = stored.lookup("security_level").is_some() || setting_locked("security_level", env)
+        o.push("security_level_fixed", std.json.Value.Bool { value: chosen })
+        o.push("secure_transport", std.json.Value.Bool { value: wrm.users.secure_transport(fwd, trusted) })
+        o.push("https_self_signed_offer", std.json.Value.Bool { value: false }) // TODO: httpsSelfSignedOffer (TLS setup not ported)
+        o.push("setup_code_required", std.json.Value.Bool { value: false }) // TODO: setupCodeRequired (setup code not ported)
+        let profile = valid_install_profile(wrm.settings.get_setting("install_profile", stored, env))
+        o.push("install_profile", std.json.Value.Str { value: if profile.len() > 0 { profile } else { "personal" } })
+        let mode = valid_access_mode(wrm.settings.get_setting("access_mode", stored, env))
+        o.push("access_mode", std.json.Value.Str { value: if mode.len() > 0 { mode } else { "any" } })
+        o.push("access_allow_cidrs", std.json.Value.Str { value: wrm.settings.get_setting("access_allow_cidrs", stored, env) })
+        o.push("proxy_ready", std.json.Value.Bool { value: proxies_ready(env) })
+        // client_ip: Go reads hostOnly(r.RemoteAddr); the Blood port answers
+        // the loopback approximation (users.blood).
+        o.push("client_ip", std.json.Value.Str { value: wrm.users.client_ip(fwd, trusted) })
+    }
+    // https_required: the transport refusal the sign-in page shows.
+    let require_https = wrm.settings.setting_bool("require_https", stored, env)
+    let msg = wrm.users.sign_in_transport_error(require_https, fwd, trusted)
+    if msg.len() > 0 {
+        o.push("https_required", std.json.Value.Str { value: msg.clone() })
+    }
+    // Directory sign-in buttons; local_login_limited hides the password form.
+    o.push("sso", empty_list()) // TODO: oidcSignInOptions (OIDC not ported)
+    o.push("local_login_limited", std.json.Value.Bool { value: false }) // TODO: localLoginLimited (OIDC not ported)
+    o.push("ldap", empty_list()) // TODO: ldapSignInOptions (LDAP not ported)
+    o.push("passkey", std.json.Value.Bool { value: false }) // TODO: passkeyConfig (passkeys not ported)
+    // v14.6.2: "Forgot password?" and the e-mail field of self-registration
+    // need the mail setup (auth_mail.go), which is not ported.
+    o.push("password_reset", std.json.Value.Bool { value: false }) // TODO: passwordResetOffered (mail not ported)
+    o.push("registration_email", std.json.Value.Bool { value: false }) // TODO: registrationNeedsEmail (mail not ported)
+    // The lockdown badge. lockdown() (lockdown.go): a state that could not
+    // be read counts as a lockdown (the fail-safe reason).
+    let (lock_on, lock_reason, lock_at, _) = wrm.users.effective_lockdown(stored, env)
+    if lock_on {
+        let l = std.json.object()
+        l.push("reason", std.json.Value.Str { value: lock_reason.clone() })
+        l.push("at", std.json.Value.Str { value: lock_at.clone() })
+        o.push("lockdown", l.finish())
+    }
+    // The sign-in page's version badge: the update check is not ported (TODO).
+    o.finish()
+}
+
+test "me payload answers the unported subsystems truthfully" {
+    let u = wrm.users.UserRow {
+        id: 7,
+        username: "zoe",
+        password_hash: "x",
+        is_admin: 0,
+        disabled: 0,
+        totp_enabled: 0,
+        totp_secret: "",
+        totp_last_step: 0,
+        recovery_codes: "[\"a\",\"b\",\"c\"]",
+        must_change_password: 0,
+        failed_logins: 0,
+        locked_until: "",
+        display_name: "Zoe Z",
+        created_at: "2026-01-01T00:00:00Z",
+        last_login_at: "",
+        last_login_ip: "",
+        password_changed_at: "",
+        role: "auditor",
+        break_glass: 0,
+        sso_only: 0,
+        activation_pending: 0,
+        lock_pin_hash: "",
+    }
+    let me = me_payload(u, "", Map.new<str, str>(), Map.new<str, str>(), .None)
+    // the shape holds together and the stubs are the honest ones
+    assert me.is_object()
+    let policy = me.get("policy") catch { std.NotFound => std.json.Value.Null }
+    assert policy.is_object()
+    let step = me.get("step_up") catch { std.NotFound => std.json.Value.Null }
+    assert step.is_object()
+    let teams = me.get("teams") catch { std.NotFound => std.json.Value.Null }
+    assert teams.is_array() && teams.len() == 0u64
+    // recovery_codes_left counts the stored codes
+    let left = me.get("recovery_codes_left") catch { std.NotFound => std.json.Value.from_i64(0) }
+    assert (left.as_i64() ?? 0i64) == 3
+    // the auditor's who-policies stay closed (auditors read; they do not use features)
+    let pol = policy.get("serial") catch { std.NotFound => std.json.Value.Null }
+    assert !(pol.as_bool() ?? false)
+}
+
+test "config payload: first run and after accounts exist" {
+    let fwd = wrm.users.ForwardHeaders {
+        real_ip: "",
+        x_forwarded_for: "",
+        x_forwarded_proto: "",
+    }
+    let first = auth_config_payload(0, Map.new<str, str>(), Map.new<str, str>(), fwd, false)
+    let fr = first.get("first_run") catch { std.NotFound => std.json.Value.Bool { value: false } }
+    assert (fr.as_bool() ?? false)
+    let reg = first.get("registration_open") catch { std.NotFound => std.json.Value.Bool { value: false } }
+    assert (reg.as_bool() ?? false)
+    // the first-run screen's facts are there
+    let level = first.get("security_level") catch { std.NotFound => std.json.Value.Str { value: "" } }
+    assert (level.as_str() ?? "") == "home" // the spec default
+    let later = auth_config_payload(3, Map.new<str, str>(), Map.new<str, str>(), fwd, false)
+    let reg2 = later.get("registration_open") catch { std.NotFound => std.json.Value.Bool { value: false } }
+    assert !(reg2.as_bool() ?? false) // registration closed by default once accounts exist
+    // the first-run-only keys are absent once accounts exist
+    let lvl2 = later.get("security_level") catch { std.NotFound => std.json.Value.Null }
+    assert lvl2.is_null()
+}

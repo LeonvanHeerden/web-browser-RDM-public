@@ -430,3 +430,53 @@ test "stored value wins over default" {
     let (v, locked) = resolve(sp, stored, Map.new<str, str>())
     assert v == "24" && !locked
 }
+
+// ─── The readers Go's handlers use ───────────────────
+//
+// getSetting / settingBool / settingInt from settings.go, for the stored +
+// env pair a handler already has in hand (the warm settingsStore in Go;
+// here the caller passes both maps). An unknown key reads as "" like Go's.
+
+pub fn get_setting(key: str, stored: Map<str, str>, env: Map<str, str>) -> str {
+    let .Some(sp) = spec_for(default_specs(), key) else { return "" }
+    let (v, _) = resolve(sp, stored, env)
+    v
+}
+
+pub fn setting_bool(key: str, stored: Map<str, str>, env: Map<str, str>) -> bool {
+    get_setting(key, stored, env) == "1"
+}
+
+// setting_int: Go's strconv.Atoi on the value, the spec default on a bad
+// value, 0 when even the default does not parse.
+pub fn setting_int(key: str, stored: Map<str, str>, env: Map<str, str>) -> i64 {
+    let v = get_setting(key, stored, env)
+    let .Some(sp) = spec_for(default_specs(), key) else { return 0 }
+    std.num.parse_i64(v) ?? std.num.parse_i64(sp.default) ?? 0
+}
+
+test "get_setting reads stored, env and default in Go's order" {
+    let stored = Map.new<str, str>()
+    stored.insert("registration", "open")
+    let env = Map.new<str, str>()
+    env.insert("WRM_REGISTRATION", "closed")
+    assert get_setting("registration", stored, env) == "closed"
+    assert get_setting("session_idle_hours", stored, Map.new<str, str>()) == "168"
+    assert get_setting("no_such_key", stored, env) == ""
+}
+
+test "setting_bool and setting_int read like Go" {
+    // stored values arrive normalised (the write path validates, like Go);
+    // a raw hand-edited "true" reads as not-true, exactly as Go's == "1"
+    let stored = Map.new<str, str>()
+    stored.insert("require_https", "1")
+    assert setting_bool("require_https", stored, Map.new<str, str>())
+    assert setting_bool("hsts", stored, Map.new<str, str>()) // default "1"
+    assert !setting_bool("jit_enabled", stored, Map.new<str, str>()) // default "0"
+    assert !setting_bool("no_such_key", stored, Map.new<str, str>())
+    assert setting_int("session_max_days", stored, Map.new<str, str>()) == 30
+    // a stored value that is not a number falls back to the spec default
+    stored.insert("session_max_days", "abc")
+    assert setting_int("session_max_days", stored, Map.new<str, str>()) == 30
+    assert setting_int("no_such_key", stored, Map.new<str, str>()) == 0
+}

@@ -15,7 +15,7 @@ update it as phases land.
 | `settings.blood` | Port of `remote-manager/settings.go`: the **full 231-entry settingSpec table** (generated from the Go source), Go-faithful `validate` (bool normalisation, int min/max, case-insensitive enums, json `"" -> "[]"`), `env_name` + alias env forcing, `resolve` (env > stored > default, invalid env falls through) |
 | `store.blood` | Port of the `app_settings` storage (initDB in `main.go`): `ensure_schema` (`CREATE TABLE IF NOT EXISTS`, additive), `load_all`, `save` (upsert) |
 | `audit.blood` | Port of the audit redaction rules from `remote-manager/audit.go` (`is_secret_key`, `redact_detail`) |
-| Tests | 33 tests, all passing (`blood test`), incl. SQLite round-trip, additive-migration, static-UI prefix/traversal/redirect tests |
+| Tests | 63 tests, all passing (`blood test`), incl. SQLite round-trip, additive-migration, static-UI prefix/traversal/redirect, bcrypt and the auth routes |
 | Build | `blood check`, `blood lint` (0 findings), `blood test`, `blood build` all green; binary smoke-tested end to end against a real SQLite file |
 
 Scale of what remains: `remote-manager/` is **653 Go files (~268,500 lines, 323 test
@@ -81,18 +81,43 @@ or to the crypto/TLS/embed caveats. (`blood/wrm` is now git-ignored.)
    → Same gate as above.
 3. **Cross-platform targets.** Blood supports macOS 15+ arm64, Linux x86-64-v3 and
    arm64. WRM cross-builds for Windows, FreeBSD and 32-bit arm. Those targets are
-   **lost or need work** (check `blood guide packages` for exact coverage).
+   **`TODO(platform)`** for the Blood port: revisit and implement them once Blood
+   supports the target properly. Until then the Go build is the supported build
+   for those platforms (see the OS support status table below).
 4. **Embedded UI.** Resolved by the P2 spike: Blood has **no `embed` mechanism**
    (no keyword, no std helper), so the 4.7 MB `static/` tree cannot be baked into
-   the binary the way Go does it. Options: ship `static/` next to the binary and
-   serve it with `http.serve_file` (recommended — `serve_file` has path-traversal
-   and symlink-swap protections and a buffered-size cap), or generate a single
-   data file at build time. Decision 3 below.
+   the binary the way Go does it. **Owner decision (2026-12-29): keep the sidecar
+   `static/` folder as implemented in P2 for now** (served with `http.serve_file`;
+   `serve_file` has path-traversal and symlink-swap protections and a
+   buffered-size cap). No embedded strategy for now; revisit at P5 only if
+   one-file distribution becomes required.
 5. **Passkeys / WebAuthn, SSH CA, JIT access** — no equivalent packages yet; these
    features stay Go-only or wait for packages.
 6. **Audit trail integrity.** WRM's audit log is a security feature; the port must
    reproduce redaction (done in skeleton), ordering and completeness before any
    production use.
+
+## OS support status (Blood port)
+
+Blood 0.0.26 builds and runs only on the targets below. Entries marked
+`TODO(platform)` are not supported properly by Blood right now; port them once
+Blood supports the target, and use the Go build for those platforms meanwhile.
+
+| WRM target (`GOOS/GOARCH[/GOARM]`) | Blood 0.0.26 | Status |
+|---|---|---|
+| `linux/amd64` (x86-64-v3 CPU) | Builds and runs | Supported |
+| `linux/arm64` | Builds and runs | Supported |
+| `darwin/arm64` (macOS 15+) | Builds and runs | Supported |
+| `linux/arm` (GOARM 6, 7) | No | `TODO(platform)` — Blood has no 32-bit arm target |
+| `linux/386` | No | `TODO(platform)` — Blood has no 32-bit x86 target |
+| `darwin/amd64` (Intel macOS) | Cross-compile only | `TODO(platform)` — not a runnable Blood target; revisit when supported |
+| `windows/amd64`, `windows/arm64` | No | `TODO(platform)` — Blood has no Windows target |
+| `android/arm64` | No | `TODO(platform)` — Blood has no Android target |
+| `freebsd/amd64`, `freebsd/arm64` | No | `TODO(platform)` — Blood has no FreeBSD target |
+| `openbsd/amd64` | No | `TODO(platform)` — Blood has no OpenBSD target |
+
+Blood also needs Clang 16+ to build and currently requires a Linux x86-64-v3,
+Linux arm64 or macOS 15+ arm64 host.
 
 ## Go → Blood module map
 
@@ -101,7 +126,7 @@ or to the crypto/TLS/embed caveats. (`blood/wrm` is now git-ignored.)
 | `main.go` (4,473 ln): bootstrap, routing, embed | `main.blood` + `http` pkg | skeleton only |
 | `settings.go` (1,061 ln) | `settings.blood` + `store.blood` | full table + validation + env forcing + SQLite storage ported; the "who" policy enum extension (operators / teams) and structural JSON validation remain; admin write API remains (CLI `settings-set` covers the write path) |
 | `audit.go` / `audit_mark.go` / `auditor.go` | `audit.blood` | redaction rules ported; storage/API remain |
-| `users.go` (1,982 ln), auth, sessions, passkeys | `users.blood` + auth | **blocked** on crypto audit (passkeys blocked outright) |
+| `users.go` (1,982 ln), auth, sessions, passkeys | `users.blood` + auth | accounts/sessions/auth routes ported (P3, below); passkeys still blocked (no packages), TOTP/LDAP/OIDC deferred |
 | SQLite storage (`initDB`, migrations) | `sql.sqlite` via `sql` pkg | app_settings ported and tested (additive); the other ~40 tables follow with P2 |
 | `static/` web UI (4.7 MB, vanilla JS) | sidecar `static/` dir served via `http.serve_file` | P2 spike: no Blood `embed`, so sidecar files are the shape; translations `LANGS.en`/`LANGS.hr` unchanged (JS stays) |
 | Addons (git, AI, MCP, notify, jobs, lint…) | one Blood module per addon | later phases; several need packages that don't exist yet (MCP exists: `pkg/mcp`) |
@@ -186,6 +211,90 @@ with P3 (above); P2's exit gate is met.
 the caveat stands — Blood's crypto is unaudited, so the Go binary stays the
 running server until P5 and a crypto audit.
 
+**First increment done (2026-12-29): accounts & access — password auth,
+sessions and the auth API.** Four new modules plus the auth routes:
+
+- `bcrypt.blood`: a pure-Blood bcrypt in the Go format (`$2a$`, default cost
+  12, 72-byte password limit) so hashes stay readable by the Go binary;
+  `hash_password` / `verify`, tests passing.
+- `users.blood`: the `users` + `auth_sessions` schema with Go's additive
+  migration list (including `sso_only`, which the first test pass was missing
+  — Blood's SQLite layer reports "no such column" as `sql.Error.Usage`, which
+  made the diagnosis awkward); `UserRow`/`SessionJoin` as `@derive(sql.Row)`
+  with **`AS` aliases on every `COALESCE`** — Blood matches columns to fields
+  **by name**, where Go's `Scan` is positional, so an unaliased expression
+  column would not decode; load by id/name, role helpers, username/password
+  validation, `sha256_hex`/`token_hash`/`random_token`, cookie format/clear,
+  session create/lookup/delete (the DB holds `token_hash(raw)` and the cookie
+  carries the raw token, as in Go), `record_sign_in`, the account lockout
+  (`failed_logins`/`locked_until`, `login_max_failures`), lockdown read, the
+  transport approximation helpers and `break_glass_ip_allowed` (CIDR match).
+- `auth_payload.blood`: the `me`/`auth_config` payload builders mirroring
+  Go's `mePayload`/auth config — version, restrictions, recovery codes,
+  policy maps, access info, screen-lock/appearance policies — with truthful
+  empty stubs (`"off"`, `false`, `0`, `[]`) and TODOs for the unported
+  subsystems (passkeys, TOTP, LDAP/OIDC, teams, JIT, AI, mail, audit storage).
+- `serve.blood`: `POST /api/auth/login`, `GET /api/auth/config`,
+  `GET /api/auth/me`, `POST /api/auth/logout` wired into the `WrmApi`
+  service, mirroring Go's check order (lockdown → disabled → TOTP →
+  credentials → session → me). 24 route tests mirroring the Go coverage
+  (sign-in + me round-trip, unknown user, wrong password, restricted session,
+  disabled account, lockout, lockdown, forced lockdown, 2FA refusal,
+  cookie/session expiry, logout).
+
+**Decisions and approximations taken (all with TODOs in the code):**
+
+- **Transport:** Blood's `http.Request` carries no peer address or TLS state.
+  `http.serve` binds 127.0.0.1, so the default client IP is loopback;
+  `WRM_TRUST_PROXY=1` without `WRM_TRUSTED_PROXIES` trusts the forwarded
+  headers at Home level only, and with a proxy list the headers stay
+  untrusted (Go's `TrustedProxies` semantics, approximated). `is_https`
+  follows `X-Forwarded-Proto` the same way.
+- **Error bodies:** Go's `jsonError` is `{"error": msg}`; built with
+  `std.json` object/push/finish + `http.Response.json` (not
+  `http.Response.error_json`).
+- **Login body decode:** `Option<str>` fields + `text_or` → `""`; malformed
+  JSON → 400 `"Bad JSON"`. Edge case: a bare `null` body is 400 in Blood
+  vs 401 in Go (documented, not worth contorting the decode for).
+- **Method mismatch:** Blood's router auto-answers 405 for a wrong method
+  (Go would run the handler and 405 itself); the UI falls back to
+  `t('auth_failed')` either way.
+- **TOTP-enabled accounts:** login refuses (403, honest message) rather than
+  silently skipping the second factor; the TOTP flow itself is deferred.
+- **Rate limiting:** the DB-backed account lock is ported; the in-memory
+  IP/name limiter is deferred (Blood has no global mutable state for it).
+- **`mePayload`/auth config stubs:** truthful empty values for unported
+  subsystems, each with a TODO; the portable parts (version, roles, access
+  mode, screen lock, appearance, proxies) are computed for real.
+- **Route answers:** the four auth routes declare `fails { http.Answered }`
+  and fail with the ready-made Response (`json_error(503, …)` and friends), so
+  the derive sends it. The login's session-creation answer (500 "Server error")
+  passes through the outer catch unchanged.
+- **Best-effort writes:** Go ignores the errors of `finishLogin`'s user update
+  and of the session touch/delete. Blood passes over only the transient
+  `sql.Error` variants (Busy, Timeout, Connection) and re-fails the rest, so a
+  real database fault is not silently dropped.
+- **CSRF:** the login and logout POSTs refuse a request without the
+  `X-WRM-Request: 1` header or whose Origin (or Referer) host differs from
+  the Host header (`csrf_blocked`, after Go's securityMiddleware). Go's
+  `originAllowed` (the configured origins) is not ported yet.
+  **Open:** the P2 `POST /api/settings/{key}` route has no CSRF check yet,
+  because its typed handler does not take the request. It must be fixed
+  before the Blood binary replaces the Go one (P5).
+- **Body cap:** the framework refuses a body over 1 MB with 413, the same cap
+  as Go's default (`bodyLimitFor`). `decode_login` also refuses a larger body
+  as Bad JSON, behind that cap.
+- **Security review (PR description):** gitleaks clean on the branch; zizmor
+  finds nothing in the workflows; the Go-only scanners (govulncheck,
+  staticcheck, gosec) were not run because no Go file changed.
+- **`hash_password` is private** until the register handler (users.go
+  `apiAuthRegisterHandler`, the eventual production consumer) wires it. The
+  account seeds in the route tests use two precomputed cost-4 fixtures
+  (`HUNTER2_HASH`, `BOSSPASS_HASH`), checked by a test. The lint's
+  unwired-export rule is the reason.
+- **Lint:** `blood lint` reports 0 warnings. One advice remains
+  (`sign_in_transport_error` takes two `bool`s; left as is).
+
 **P4 — addons.** Git workspace, jobs, notifications, lint, MCP (`pkg/mcp` exists).
 Each addon gets its own module + tests mirroring the Go `_test.go` coverage.
 
@@ -224,11 +333,29 @@ exit gate (fourth increment above). Session/cookie plumbing lands with P3.
    Go-compatible format (see blocker 1 above and `blood/crypto.blood`). The
    caveat stands: Blood's crypto is unaudited, so the Go binary stays the
    running server until the P5 parity/ship gate and a crypto audit.
-2. **Targets:** is dropping Windows/FreeBSD/32-bit arm acceptable for the Blood
-   build, or is a dual-build (Go + Blood) the shape?
-3. **UI strategy:** Blood has no `embed`; the spike recommends shipping `static/`
-   next to the binary and serving it with `http.serve_file`. Confirm, or prefer a
-   build-time generated data file.
+2. **Targets:** Blood currently supports only Linux x86-64-v3, Linux arm64 and
+   macOS 15+ arm64; every other WRM target is marked `TODO(platform)` in the OS
+   support status table above. Decide whether dropping those targets for the
+   Blood build is acceptable, or whether the shape is a dual-build (Go for the
+   other targets + Blood where supported).
+3. ~~**UI strategy:**~~ **Decided (2026-12-29): keep the sidecar `static/`
+   folder as it is in P2**, served with `http.serve_file` from
+   `BLOOD_STATIC_DIR`. No embedded/generated data file for now. The comparison
+   below is kept for reference; revisit only at P5 if one-file distribution
+   becomes a requirement.
+
+   | Criterion | Option A: sidecar `static/` directory (current P2) | Option B: build-time generated data file (embedded) |
+   |---|---|---|
+   | How it works | Ship the `static/` tree beside the binary; `static_ui.blood` serves it with `http.serve_file` from `BLOOD_STATIC_DIR` | A build step turns the `static/` tree into a Blood data file/source that is compiled into the binary; a Blood handler serves it from memory |
+   | Single-file deployment | **Con:** binary + directory must be packaged and installed together (Docker, AppImage, systemd, zip) | **Pro:** one executable, matching the Go `embed` model; atomic install/upgrade |
+   | Work already done | **Pro:** implemented, tested and browser-verified in P2 (prefix, cache headers, traversal blocking, 390–1920 px check) | **Con:** does not exist yet; generator, memory reader, routing and tests must be built |
+   | UI updates | **Pro:** fix UI text/CSS without rebuilding the binary; `BLOOD_STATIC_DIR` can point to a new tree | **Con:** every UI change means regenerate + rebuild binary |
+   | Build simplicity | **Pro:** no generator; vanilla JS/HTML stays a normal directory | **Con:** custom generator in the toolchain; generated file is large/noisy in diffs and may slow `blood check`/`lint`/`build` |
+   | Runtime config | **Con:** new failure mode if `static/` is missing or wrong path; needs env/config and startup checks | **Pro:** no external path to configure; UI always matches the binary version |
+   | Security / integrity | **Con:** files can be altered on disk if permissions are wrong; traversal/symlink risk (mitigated by `serve_file`, 16 MiB cap and tests) | **Pro:** no runtime static-directory traversal; UI is as immutable as the binary |
+   | Memory / binary size | **Con:** still 4.7 MB on disk; read per request/buffered by `serve_file` | **Con:** 4.7 MB embedded in the binary plus memory/buffer cost; may need chunking |
+   | Effort to switch later | **Pro:** the current implementation can stay as the default while an embedded option is added behind a flag/build config | **Con:** choosing embedded now requires reworking P2's `static_ui.blood` end-to-end |
+   | Best fit | **Recommended for now:** keep P2's sidecar; revisit at P5 if one-file distribution becomes a hard requirement | Best if one-file/immutable deployment outweighs toolchain and rebuild cost |
 4. **Naming/branching:** this work lives on a `claude/…` branch per repo
    convention; the Blood tree does **not** touch `ROADMAP.md` versions until the
    owner says the port is a roadmap item.
