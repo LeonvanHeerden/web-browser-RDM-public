@@ -33,22 +33,36 @@ test('double-click on a connection opens it', {skip: !url && 'WRM_URL not set'},
     const item = page.locator('.conn-item', {hasText: 'demo-dblclick'}).first();
     await item.waitFor();
     const opened = () => page.evaluate(cid => winObjects.filter(w => w.connId === cid).length, id);
-    const box = await item.boundingBox();
-    const x = box.x + 30, y = box.y + box.height / 2;
+    // The tree is rebuilt several times while the page loads and after every change of the
+    // selection or of the open windows, and a rebuild can move the row (the bulk-actions bar
+    // replaces the standard one when a row is selected, and "Recent" gets a new row). So the
+    // point is measured again before each click, and a row that is being rebuilt has no box
+    // for a moment: wait for it instead of reading null.
+    const rowPoint = async () => {
+      for (let i = 0; i < 100; i++) {
+        const box = await item.boundingBox();
+        if (box) return {x: box.x + 30, y: box.y + box.height / 2};
+        await page.waitForTimeout(50);
+      }
+      throw new Error('the connection row has no box');
+    };
 
     // Real double-click as the first action on the page (two mouse clicks, the first one
     // re-renders the tree).
-    await page.mouse.dblclick(x, y);
+    let p = await rowPoint();
+    await page.mouse.dblclick(p.x, p.y);
     await page.waitForFunction(cid => winObjects.some(w => w.connId === cid), id);
     assert.equal(await opened(), 1, 'double-click opens exactly one window');
     // Ctrl+click selects, a plain single click clears the selection and opens nothing.
     await page.keyboard.down('Control');
-    await page.mouse.click(x, y);
+    p = await rowPoint();
+    await page.mouse.click(p.x, p.y);
     await page.keyboard.up('Control');
     // an opened connection is listed under Recent too, so it may be marked in two places
     assert.ok(await page.locator('.conn-item.selected', {hasText: 'demo-dblclick'}).count() >= 1, 'ctrl+click selects');
     await page.waitForTimeout(600);
-    await page.mouse.click(x, y);
+    p = await rowPoint();
+    await page.mouse.click(p.x, p.y);
     await page.waitForTimeout(600);
     assert.equal(await page.locator('.conn-item.selected').count(), 0, 'click clears the selection');
     assert.equal(await opened(), 1, 'single click opens nothing more');
