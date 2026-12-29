@@ -4,9 +4,10 @@ namespace wrm.serve
 // Pattern proven by blood/spikes/http_api.blood.txt: @derive(http.Api)
 // service + layer, served with http.serve (127.0.0.1, like the Go default).
 //
-// Not yet here (still P2, see blood/PORTING.md): serving the static UI tree
-// (the spike's open question: mixing the derived API app with raw
-// serve_file routes) and sessions/auth (P3).
+// The saved-sessions routes (main.go SESSIONS) are here too (sessions_payload.blood
+// holds their decoding and answers). Not yet here: the Workboard state and the
+// other addons' routes (blood/PORTING.md). The static UI tree is served by
+// static_ui.blood.
 
 @derive(std.Json)
 pub struct VersionInfo {
@@ -88,6 +89,25 @@ service WrmApi {
     @http.post(path: "/api/auth/logout")
     @http.request(req)
     fn auth_logout(req: http.Request) -> http.Response fails { http.Answered }
+
+    // The saved sessions (main.go apiSessionsHandler and apiSessionByIDHandler).
+    // They take the request: the CSRF rule and the sign-in both read it. The
+    // answers carry Go's bodies and statuses, so they are built by the route.
+    @http.get(path: "/api/sessions")
+    @http.request(req)
+    fn sessions_list(req: http.Request) -> http.Response fails { http.Answered }
+
+    @http.post(path: "/api/sessions")
+    @http.request(req)
+    fn sessions_create(req: http.Request) -> http.Response fails { http.Answered }
+
+    @http.put(path: "/api/sessions/{id}")
+    @http.request(req)
+    fn sessions_update(id: str, req: http.Request) -> http.Response fails { http.Answered }
+
+    @http.delete(path: "/api/sessions/{id}")
+    @http.request(req)
+    fn sessions_delete(id: str, req: http.Request) -> http.Response fails { http.Answered }
 }
 
 // The layer reads and writes the real database, the same resolution the
@@ -529,6 +549,148 @@ layer WrmApi.Sqlite: WrmApi needs { sql.Db, std.sys.Env, std.sys.Random, std.sys
         }
         out
     }
+
+    // GET /api/sessions (main.go apiSessionsHandler, GET): the signed-in
+    // user's sessions, newest first. The sign-in comes first (requireAuth).
+    fn sessions_list(req: http.Request) -> http.Response fails { http.Answered } {
+        let out = try {
+            let user = session_user(req)?
+            wrm.sessions.ensure_schema()?
+            json_ok(sessions_json(wrm.sessions.load(user)?))
+        } catch {
+            http.Answered { answer: a } => fail http.Answered { answer: a },
+            sql.Error.Busy | sql.Error.Timeout => fail http.Answered { answer: json_error(503, SESSION_DB_BUSY) },
+            _ => fail http.Answered { answer: json_error(500, SESSION_DB_ERROR) }
+        }
+        out
+    }
+
+    // POST /api/sessions (apiSessionsHandler, POST): the CSRF rule, then the
+    // sign-in, then the body (a body that does not decode is an empty session,
+    // as Go ignores that error), then the insert. 201 with the session.
+    fn sessions_create(req: http.Request) -> http.Response fails { http.Answered } {
+        if csrf_blocked(req) {
+            return json_error(403, CSRF_MESSAGE)
+        }
+        let out = try {
+            let user = session_user(req)?
+            let input = create_input(decode_session(req.body_bytes()), local_stamp())
+            wrm.sessions.ensure_schema()?
+            let id = wrm.sessions.create(input.name, input.created_at, input.locked, input.pane1_conn_id, input.pane1_mode, input.pane2_conn_id, input.pane2_mode, .Some(user), input.layout)?
+            http.Response.json(201, session_json(id, input))
+        } catch {
+            http.Answered { answer: a } => fail http.Answered { answer: a },
+            wrm.sessions.SessionError.LayoutTooLarge => fail http.Answered { answer: json_error(400, SESSION_LAYOUT_TOO_LARGE) },
+            sql.Error.Busy | sql.Error.Timeout => fail http.Answered { answer: json_error(503, SESSION_DB_BUSY) },
+            _ => fail http.Answered { answer: json_error(500, SESSION_DB_ERROR) }
+        }
+        out
+    }
+
+    // PUT /api/sessions/{id} (apiSessionByIDHandler, PUT). The order is Go's:
+    // the CSRF rule, the sign-in, the id ("Bad ID"), the owner ("Not found"),
+    // then the body ("Bad JSON"), the lock, the layout size and the name (the
+    // storage's checks). 200 with no body.
+    fn sessions_update(id: str, req: http.Request) -> http.Response fails { http.Answered } {
+        if csrf_blocked(req) {
+            return json_error(403, CSRF_MESSAGE)
+        }
+        let out = try {
+            let user = session_user(req)?
+            let .Some(sid) = parse_id(id) else {
+                return json_error(400, SESSION_BAD_ID)
+            }
+            wrm.sessions.ensure_schema()?
+            if !wrm.sessions.owns(sid, user)? {
+                return json_error(404, SESSION_NOT_FOUND)
+            }
+            let .Some(b) = decode_session(req.body_bytes()) else {
+                return json_error(400, SESSION_BAD_JSON)
+            }
+            let input = update_input(b)
+            wrm.sessions.update(sid, user, input.name.clone(), input.locked, input.pane1_conn_id, input.pane1_mode.clone(), input.pane2_conn_id, input.pane2_mode.clone(), if input.layout_given { .Some(input.layout.clone()) } else { .None })?
+            http.Response.empty(200)
+        } catch {
+            http.Answered { answer: a } => fail http.Answered { answer: a },
+            wrm.sessions.SessionError.NotFound => fail http.Answered { answer: json_error(404, SESSION_NOT_FOUND) },
+            wrm.sessions.SessionError.LockedLayoutChange => fail http.Answered { answer: json_error(403, SESSION_LOCKED_LAYOUT) },
+            wrm.sessions.SessionError.LayoutTooLarge => fail http.Answered { answer: json_error(400, SESSION_LAYOUT_TOO_LARGE) },
+            wrm.sessions.SessionError.NameRequired => fail http.Answered { answer: json_error(400, SESSION_NAME_REQUIRED) },
+            sql.Error.Busy | sql.Error.Timeout => fail http.Answered { answer: json_error(503, SESSION_DB_BUSY) },
+            _ => fail http.Answered { answer: json_error(500, SESSION_DB_ERROR) }
+        }
+        out
+    }
+
+    // DELETE /api/sessions/{id} (apiSessionByIDHandler, DELETE): the owner
+    // only ("Not found"), a locked session only with ?force=true. 200 with no
+    // body. A failed write is answered, never a false 200 (Go ignores it).
+    fn sessions_delete(id: str, req: http.Request) -> http.Response fails { http.Answered } {
+        if csrf_blocked(req) {
+            return json_error(403, CSRF_MESSAGE)
+        }
+        let out = try {
+            let user = session_user(req)?
+            let .Some(sid) = parse_id(id) else {
+                return json_error(400, SESSION_BAD_ID)
+            }
+            wrm.sessions.ensure_schema()?
+            wrm.sessions.delete(sid, user, force_requested(req.query()))?
+            http.Response.empty(200)
+        } catch {
+            http.Answered { answer: a } => fail http.Answered { answer: a },
+            wrm.sessions.SessionError.NotFound => fail http.Answered { answer: json_error(404, SESSION_NOT_FOUND) },
+            wrm.sessions.SessionError.LockedDelete => fail http.Answered { answer: json_error(403, SESSION_LOCKED_DELETE) },
+            sql.Error.Busy | sql.Error.Timeout => fail http.Answered { answer: json_error(503, SESSION_DB_BUSY) },
+            _ => fail http.Answered { answer: json_error(500, SESSION_DB_ERROR) }
+        }
+        out
+    }
+}
+
+// requireAuth for the saved-sessions routes (main.go requireAuth, users.go
+// lookupSession). The session cookie must name a usable session: none is 401
+// "Unauthorized", a database that cannot say is 503 (notSignedIn). A restricted
+// session is refused with its reason (403), a locked one in server
+// screen-lock mode with 423 (lock.go), and an auditor may read but not write
+// (auditor.go). The checks run in Go's order; the answer is the user's id.
+priv fn session_user(req: http.Request) -> i64 needs { sql.Db, std.sys.Env, std.sys.Clock } fails { http.Answered } {
+    let found = try {
+        wrm.store.ensure_schema()?
+        wrm.users.ensure_schema()?
+        let stored = wrm.store.load_all()?
+        let env = env_map()
+        let (lock_on, _, _, _) = wrm.users.effective_lockdown(stored, env)
+        let now = std.sys.Clock.wall()
+        let idle = wrm.settings.setting_int("session_idle_hours", stored, env)
+        let sess = wrm.users.lookup_session(req.header("Cookie"), now, idle, lock_on)?
+        (sess, stored, env)
+    } catch {
+        _ => fail http.Answered { answer: json_error(503, wrm.users.DB_DOWN_MESSAGE) }
+    }
+    let (sess, stored, env) = found
+    let .Some(s) = sess else {
+        fail http.Answered { answer: json_error(401, "Unauthorized") }
+    }
+    if s.restricted.len() > 0 {
+        fail http.Answered { answer: restricted_refusal(s.restricted) }
+    }
+    if s.locked_at.len() > 0 && wrm.settings.get_setting("screen_lock_mode", stored, env) == "server" {
+        fail http.Answered { answer: screen_locked_refusal() }
+    }
+    if s.role == "auditor" && !(req.method() is http.Method.Get || req.method() is http.Method.Head) {
+        fail http.Answered { answer: auditor_refusal() }
+    }
+    s.user_id
+}
+
+// The local time as RFC 3339 (Go's time.Now() in the server's zone, which the
+// sessions' defaults use). Without a zone offset the stamp is UTC (the
+// deviation in sessions_payload.blood).
+priv fn local_stamp() -> str needs { std.sys.Clock } {
+    let now = std.sys.Clock.wall()
+    let off = try { std.sys.Clock.zone_offset(now)? } catch { std.sys.IoError { .. } => 0i64 }
+    std.time.format_rfc3339(std.time.add(now, std.time.seconds(off)) ?? now)
 }
 
 // The logout answer: {"status": "ok"} with both cookie forms cleared
@@ -1157,5 +1319,245 @@ test "register: under lockdown the account exists but is not signed in" {
         assert (res.body_text()?).contains("WRM is in lockdown")
         assert cookie_of(res, "wrm_session").len() == 0
         assert wrm.users.user_count()? == 2
+    }
+}
+
+// ─── The saved-sessions route tests ──────────────────
+//
+// apiSessionsHandler and apiSessionByIDHandler (main.go) on invented names:
+// demo-user owns the sessions, demo-admin is another account. A session
+// cookie is seeded for each account by its raw token.
+
+priv fn with_cookie(move r: http.TestReq, token: str) -> http.TestReq {
+    r.header("Cookie", "wrm_session=${token}")
+}
+
+priv fn csrf_req(move r: http.TestReq) -> http.TestReq {
+    r.header("X-WRM-Request", "1")
+}
+
+// A saved session as the browser posts it (the layout is opaque text here).
+priv fn post_session(token: str, body: str) -> http.TestRes needs { http.App } {
+    http.call_req(with_cookie(csrf_req(http.TestReq.post("/api/sessions")), token).body_json(body))
+}
+
+priv fn put_session(token: str, id: str, body: str) -> http.TestRes needs { http.App } {
+    http.call_req(with_cookie(csrf_req(http.TestReq.put("/api/sessions/${id}")), token).body_json(body))
+}
+
+// Two accounts, one session each for demo-user; the ids start at 1 (a fresh
+// in-memory database per test).
+priv fn two_accounts() needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    let owner = seed_user("demo-user", "hunter2", 0, 0, 0, 0)?
+    seed_session(owner, "tok-demo-user", 30 * 86400)?
+    let other = seed_user("demo-admin", "bossPass", 0, 0, 0, 0)?
+    seed_session(other, "tok-demo-admin", 30 * 86400)?
+}
+
+test "sessions: the list needs a sign-in" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, sql.sqlite.Memory, WrmApi.Sqlite, WrmApi.Http.App, http.Call.Loopback } {
+        let bare = http.call_req(http.TestReq.get("/api/sessions"))
+        assert bare.status == 401
+        assert (bare.body_text()?).contains("\"error\":\"Unauthorized\"")
+        let unknown = http.call_req(http.TestReq.get("/api/sessions").header("Cookie", "wrm_session=no-such-token"))
+        assert unknown.status == 401
+    }
+}
+
+test "sessions: create answers 201 and the list returns the session" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, sql.sqlite.Memory, WrmApi.Sqlite, WrmApi.Http.App, http.Call.Loopback } {
+        two_accounts()?
+        let made = post_session("tok-demo-user", "{\"name\":\"desk\",\"layout\":\"lay\"}")
+        assert made.status == 201
+        let mine = made.body_text()?
+        assert mine.contains("\"id\":1")
+        assert mine.contains("\"name\":\"desk\"")
+        assert mine.contains("\"locked\":false")
+        assert mine.contains("\"pane1_conn_id\":null")
+        assert mine.contains("\"layout\":\"lay\"")
+        // the defaults: no created_at sent, so the server stamps it
+        assert mine.contains("\"created_at\":\"20")
+        let list = http.call_req(with_cookie(http.TestReq.get("/api/sessions"), "tok-demo-user"))
+        assert list.status == 200
+        let body = list.body_text()?
+        assert body.starts_with("[{")
+        assert body.contains("\"name\":\"desk\"")
+        assert body.contains("\"layout\":\"lay\"")
+        // a blank create gets Go's default name
+        let blank = post_session("tok-demo-user", "{\"layout\":\"\"}")
+        assert blank.status == 201
+        assert (blank.body_text()?).contains("\"name\":\"")
+        assert !(blank.body_text()?).contains("\"name\":\"\"")
+    }
+}
+
+test "sessions: a layout over 256 KiB is refused on create and update" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, sql.sqlite.Memory, WrmApi.Sqlite, WrmApi.Http.App, http.Call.Loopback } {
+        two_accounts()?
+        let big = Vec.new<u8>()
+        for i in 0..wrm.sessions.MAX_LAYOUT + 1 {
+            big.push(97)
+        }
+        let big_str = big.to_str()?
+        let refused = post_session("tok-demo-user", "{\"name\":\"big\",\"layout\":\"${big_str}\"}")
+        assert refused.status == 400
+        assert (refused.body_text()?).contains("\"error\":\"Session layout too large\"")
+        // the exact limit is stored
+        let ok_str = big.slice(0, wrm.sessions.MAX_LAYOUT).to_str()?
+        let fits = post_session("tok-demo-user", "{\"name\":\"exact\",\"layout\":\"${ok_str}\"}")
+        assert fits.status == 201
+        // an update over the limit is refused, and the stored layout stays
+        let grown = put_session("tok-demo-user", "1", "{\"name\":\"exact\",\"layout\":\"${big_str}\"}")
+        assert grown.status == 400
+        assert (grown.body_text()?).contains("Session layout too large")
+    }
+}
+
+test "sessions: a locked session refuses a new layout until it is unlocked" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, sql.sqlite.Memory, WrmApi.Sqlite, WrmApi.Http.App, http.Call.Loopback } {
+        two_accounts()?
+        let made = post_session("tok-demo-user", "{\"name\":\"s\",\"locked\":true,\"layout\":\"old\"}")
+        assert made.status == 201
+        // the same layout while locked: allowed (the rename and lock toggles send it)
+        let same = put_session("tok-demo-user", "1", "{\"name\":\"renamed\",\"locked\":true,\"layout\":\"old\"}")
+        assert same.status == 200
+        // a different layout while locked: refused with Go's message
+        let refused = put_session("tok-demo-user", "1", "{\"name\":\"renamed\",\"locked\":true,\"layout\":\"new\"}")
+        assert refused.status == 403
+        assert (refused.body_text()?).contains("Session is locked — unlock it before overwriting its windows")
+        // a layout sent with the lock off goes through
+        let unlocked = put_session("tok-demo-user", "1", "{\"name\":\"renamed\",\"locked\":false,\"layout\":\"new\"}")
+        assert unlocked.status == 200
+        let list = http.call_req(with_cookie(http.TestReq.get("/api/sessions"), "tok-demo-user"))
+        assert (list.body_text()?).contains("\"layout\":\"new\"")
+        assert (list.body_text()?).contains("\"name\":\"renamed\"")
+    }
+}
+
+test "sessions: another user cannot see, change or delete a session" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, sql.sqlite.Memory, WrmApi.Sqlite, WrmApi.Http.App, http.Call.Loopback } {
+        two_accounts()?
+        let _ = post_session("tok-demo-user", "{\"name\":\"private\"}")
+        let theirs = http.call_req(with_cookie(http.TestReq.get("/api/sessions"), "tok-demo-admin"))
+        assert theirs.status == 200
+        assert theirs.body_text()? == "[]"
+        // the owner's id is not found for the other account: the same 404 as a missing id
+        let rename = put_session("tok-demo-admin", "1", "{\"name\":\"stolen\",\"layout\":\"x\"}")
+        assert rename.status == 404
+        assert (rename.body_text()?).contains("\"error\":\"Not found\"")
+        let gone = http.call_req(with_cookie(csrf_req(http.TestReq.delete("/api/sessions/1")), "tok-demo-admin"))
+        assert gone.status == 404
+        // and the owner still has it, unchanged
+        let mine = http.call_req(with_cookie(http.TestReq.get("/api/sessions"), "tok-demo-user"))
+        assert (mine.body_text()?).contains("\"name\":\"private\"")
+        assert !(mine.body_text()?).contains("stolen")
+    }
+}
+
+test "sessions: delete needs force for a locked session" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, sql.sqlite.Memory, WrmApi.Sqlite, WrmApi.Http.App, http.Call.Loopback } {
+        two_accounts()?
+        let _ = post_session("tok-demo-user", "{\"name\":\"s\",\"locked\":true}")
+        let plain = http.call_req(with_cookie(csrf_req(http.TestReq.delete("/api/sessions/1")), "tok-demo-user"))
+        assert plain.status == 403
+        assert (plain.body_text()?).contains("Session is locked. Add ?force=true to delete.")
+        let forced = http.call_req(with_cookie(csrf_req(http.TestReq.delete("/api/sessions/1?force=true")), "tok-demo-user"))
+        assert forced.status == 200
+        let list = http.call_req(with_cookie(http.TestReq.get("/api/sessions"), "tok-demo-user"))
+        assert list.body_text()? == "[]"
+    }
+}
+
+test "sessions: an unlocked session is deleted without force" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, sql.sqlite.Memory, WrmApi.Sqlite, WrmApi.Http.App, http.Call.Loopback } {
+        two_accounts()?
+        let _ = post_session("tok-demo-user", "{\"name\":\"plain\"}")
+        let gone = http.call_req(with_cookie(csrf_req(http.TestReq.delete("/api/sessions/1")), "tok-demo-user"))
+        assert gone.status == 200
+        let again = http.call_req(with_cookie(csrf_req(http.TestReq.delete("/api/sessions/1")), "tok-demo-user"))
+        assert again.status == 404
+    }
+}
+
+test "sessions: a write without the CSRF header is refused before the sign-in" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, sql.sqlite.Memory, WrmApi.Sqlite, WrmApi.Http.App, http.Call.Loopback } {
+        two_accounts()?
+        let _ = post_session("tok-demo-user", "{\"name\":\"s\"}")
+        let post = http.call_req(with_cookie(http.TestReq.post("/api/sessions"), "tok-demo-user").body_json("{\"name\":\"x\"}"))
+        assert post.status == 403
+        assert (post.body_text()?).contains("CSRF")
+        let put = http.call_req(with_cookie(http.TestReq.put("/api/sessions/1"), "tok-demo-user").body_json("{\"name\":\"x\"}"))
+        assert put.status == 403
+        let del = http.call_req(with_cookie(http.TestReq.delete("/api/sessions/1"), "tok-demo-user"))
+        assert del.status == 403
+        // no cookie and no header: still the CSRF answer, as Go's middleware runs first
+        let bare = http.call_req(http.TestReq.delete("/api/sessions/1"))
+        assert bare.status == 403
+        // the session is untouched
+        let list = http.call_req(with_cookie(http.TestReq.get("/api/sessions"), "tok-demo-user"))
+        assert (list.body_text()?).contains("\"name\":\"s\"")
+        assert !(list.body_text()?).contains("\"name\":\"x\"")
+    }
+}
+
+test "sessions: a bad id, a blank name and a bad body are refused in Go's order" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, sql.sqlite.Memory, WrmApi.Sqlite, WrmApi.Http.App, http.Call.Loopback } {
+        two_accounts()?
+        let _ = post_session("tok-demo-user", "{\"name\":\"s\"}")
+        let bad_id = put_session("tok-demo-user", "abc", "{\"name\":\"x\"}")
+        assert bad_id.status == 400
+        assert (bad_id.body_text()?).contains("\"error\":\"Bad ID\"")
+        let blank = put_session("tok-demo-user", "1", "{\"name\":\"   \"}")
+        assert blank.status == 400
+        assert (blank.body_text()?).contains("\"error\":\"Name required\"")
+        let bad_json = put_session("tok-demo-user", "1", "not json")
+        assert bad_json.status == 400
+        assert (bad_json.body_text()?).contains("\"error\":\"Bad JSON\"")
+        // the owner check comes before the body: another user's bad body is "Not found"
+        let other = put_session("tok-demo-admin", "1", "not json")
+        assert other.status == 404
+    }
+}
+
+test "sessions: a restricted session is refused with its reason" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, sql.sqlite.Memory, WrmApi.Sqlite, WrmApi.Http.App, http.Call.Loopback } {
+        let _ = seed_user("demo-user", "hunter2", 0, 0, 0, 0)?
+        let _ = sql"UPDATE users SET must_change_password = 1 WHERE username = 'demo-user'".exec()?
+        let login = http.call_req(http.TestReq.post("/api/auth/login").header("X-WRM-Request", "1").body_json("{\"username\":\"demo-user\",\"password\":\"hunter2\"}"))
+        assert login.status == 200
+        let cookie = cookie_of(login, "wrm_session")
+        let res = http.call_req(http.TestReq.get("/api/sessions").header("Cookie", "wrm_session=${cookie}"))
+        assert res.status == 403
+        assert (res.body_text()?).contains("\"error\":\"You must change your password first\"")
+        assert (res.body_text()?).contains("\"restricted\":\"password\"")
+    }
+}
+
+test "sessions: an auditor reads the list but cannot write" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, sql.sqlite.Memory, WrmApi.Sqlite, WrmApi.Http.App, http.Call.Loopback } {
+        two_accounts()?
+        let _ = post_session("tok-demo-user", "{\"name\":\"s\"}")
+        let _ = sql"UPDATE users SET role = 'auditor' WHERE username = 'demo-user'".exec()?
+        let read = http.call_req(with_cookie(http.TestReq.get("/api/sessions"), "tok-demo-user"))
+        assert read.status == 200
+        assert (read.body_text()?).contains("\"name\":\"s\"")
+        let write = put_session("tok-demo-user", "1", "{\"name\":\"x\"}")
+        assert write.status == 403
+        assert (write.body_text()?).contains("\"read_only\":true")
+    }
+}
+
+test "sessions: a locked sign-in session waits for the unlock in server screen-lock mode" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, sql.sqlite.Memory, WrmApi.Sqlite, WrmApi.Http.App, http.Call.Loopback } {
+        two_accounts()?
+        let _ = sql"UPDATE auth_sessions SET locked_at = '2026-01-01 10:00:00' WHERE user_id = 1".exec()?
+        // the browser lock mode leaves the server out of it (lock.go screenLockRefuses)
+        let _ = wrm.store.save("screen_lock_mode", "browser")?
+        let browser = http.call_req(with_cookie(http.TestReq.get("/api/sessions"), "tok-demo-user"))
+        assert browser.status == 200
+        let _ = wrm.store.save("screen_lock_mode", "server")?
+        let locked = http.call_req(with_cookie(http.TestReq.get("/api/sessions"), "tok-demo-user"))
+        assert locked.status == 423
+        assert (locked.body_text()?).contains("\"screen_locked\":true")
     }
 }
