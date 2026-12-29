@@ -1,0 +1,1008 @@
+namespace wrm.connections
+
+// Blood port of the connections storage from remote-manager: the connections
+// table (initDB in main.go), its migration-list columns in Go's order, its four
+// indexes, and the storage calls the connections API makes. The storage-level
+// rules are normalizeConnection's (main.go); Go's handler checks (folder and jump
+// ownership, the route, the key and vault references, the server-key and serial
+// policies, the audit entries) belong to the API layer.
+//
+// Additive migrations only: CREATE TABLE IF NOT EXISTS, then the ALTERs (a
+// column that exists is refused as "duplicate column" and skipped, as Go's loop
+// does), then CREATE INDEX IF NOT EXISTS. One definition of the table: the
+// sessions module (sessions.blood) creates its pane reference through
+// ensure_schema here.
+//
+// Secrets: the password and the private key are stored encrypted, as Go's
+// encryptValue does (wrm.crypto.encrypt_with with the data key, which the
+// caller loads with wrm.crypto.load_key(db_path)). The storage never loads a key
+// itself and never stores a secret in plain text. No list returns a secret: the
+// list rows carry has_password / has_private_key flags, and secrets_of is the
+// only read of the values (for the server, to decrypt).
+
+// ─── Schema (initDB in main.go) ──────────────────────
+
+// The folders base, copied as Go writes it (main.go), created before the
+// connections table. SQLite refuses an INSERT into a table whose foreign-key
+// parent does not exist, even when the reference is NULL, so the connections
+// base needs folders to exist. Only the base is made here: folders' later
+// columns (parent_id, sort_order, jump_conn_id, proxy_id, auto_sort) and its
+// module are not ported yet, and Go's CREATE IF NOT EXISTS is a no-op on it.
+priv const FOLDERS_BASE: str = "CREATE TABLE IF NOT EXISTS folders (
+		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		name TEXT NOT NULL,
+		user_id INTEGER DEFAULT NULL)"
+
+// The connections base, copied as Go writes it (main.go). Go's CREATE IF NOT
+// EXISTS is a no-op on it. ensure_schema runs it after FOLDERS_BASE and before
+// the migration list below.
+priv const BASE_CREATE: str = "CREATE TABLE IF NOT EXISTS connections (
+		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		name TEXT NOT NULL,
+		protocol TEXT NOT NULL DEFAULT 'SSH',
+		host TEXT NOT NULL,
+		username TEXT NOT NULL DEFAULT '',
+		auth_method TEXT NOT NULL DEFAULT 'PASSWORD',
+		password TEXT DEFAULT '',
+		private_key TEXT DEFAULT '',
+		key_path TEXT DEFAULT '',
+		folder_id INTEGER REFERENCES folders(id) ON DELETE SET NULL,
+		user_id INTEGER DEFAULT NULL)"
+
+// Creates the table and adds Go's later columns. Idempotent: a repeated call on
+// a current database changes nothing.
+pub fn ensure_schema() needs { sql.Db } fails { sql.Error } {
+    sql.exec_script(FOLDERS_BASE)?
+    sql.exec_script(BASE_CREATE)?
+    // Go's migration list, the connections statements in Go's order (main.go).
+    // The first three repeat columns the base already has: on a new database
+    // they are the duplicate-column no-op Go's loop also skips.
+    let alters: Vec<str> = [
+        "ALTER TABLE connections ADD COLUMN user_id INTEGER DEFAULT NULL",
+        "ALTER TABLE connections ADD COLUMN private_key TEXT DEFAULT ''",
+        "ALTER TABLE connections ADD COLUMN key_path TEXT DEFAULT ''",
+        // v10.2: jump hosts and web interface connections
+        "ALTER TABLE connections ADD COLUMN jump_conn_id INTEGER DEFAULT NULL",
+        "ALTER TABLE connections ADD COLUMN web_path TEXT NOT NULL DEFAULT ''",
+        // v10.3: live status monitoring can be turned off per connection
+        "ALTER TABLE connections ADD COLUMN monitor INTEGER NOT NULL DEFAULT 1",
+        // v10.4: options of remote desktop connections (RDP / VNC / Telnet), JSON
+        "ALTER TABLE connections ADD COLUMN options TEXT NOT NULL DEFAULT ''",
+        // v10.5: logins from the SSH key store and the credentials vault
+        "ALTER TABLE connections ADD COLUMN key_id INTEGER DEFAULT NULL",
+        "ALTER TABLE connections ADD COLUMN credential_id INTEGER DEFAULT NULL",
+        // v10.6: tags and the id in a source inventory (NetBox)
+        "ALTER TABLE connections ADD COLUMN tags TEXT NOT NULL DEFAULT ''",
+        "ALTER TABLE connections ADD COLUMN ext_id TEXT NOT NULL DEFAULT ''",
+        "ALTER TABLE connections ADD COLUMN ext_tags TEXT NOT NULL DEFAULT ''",
+        // v10.7: out-of-band management (BMC: Redfish / IPMI), JSON with the password encrypted
+        "ALTER TABLE connections ADD COLUMN bmc TEXT NOT NULL DEFAULT ''",
+        // v10.8: notes (runbook) and quick connections (deleted when unused)
+        "ALTER TABLE connections ADD COLUMN notes TEXT NOT NULL DEFAULT ''",
+        "ALTER TABLE connections ADD COLUMN temp_until TEXT NOT NULL DEFAULT ''",
+        // v10.9: proxies
+        "ALTER TABLE connections ADD COLUMN proxy_id INTEGER DEFAULT NULL",
+        // v10.9.1: the PuTTY session an imported mRemoteNG connection names
+        "ALTER TABLE connections ADD COLUMN putty_session TEXT NOT NULL DEFAULT ''",
+    ]
+    for stmt in alters {
+        alter(stmt)?
+    }
+    // main.go's connections indexes (the four that name connections columns).
+    sql.exec_script("CREATE INDEX IF NOT EXISTS ix_conn_credential ON connections(credential_id)")?
+    sql.exec_script("CREATE INDEX IF NOT EXISTS ix_conn_ext ON connections(user_id, ext_id)")?
+    sql.exec_script("CREATE INDEX IF NOT EXISTS ix_connections_user ON connections(user_id)")?
+    sql.exec_script("CREATE INDEX IF NOT EXISTS ix_conn_proxy ON connections(proxy_id)")?
+}
+
+// One additive ALTER. The statement is a fixed literal from this file. A column
+// that already exists is refused as Syntax ("duplicate column"), the no-op case;
+// anything else propagates.
+priv fn alter(stmt: str) needs { sql.Db } fails { sql.Error } {
+    let _ = try { sql"${sql.frag(stmt)}".exec()? } catch {
+        sql.Error.Syntax { .. } => 0i64,
+        _ => ?
+    }
+}
+
+// ─── Errors and rules (normalizeConnection, main.go) ─────
+
+// The storage-level outcomes. The messages are Go's, for the API to send.
+@derive(Copy, std.Eq, std.Show)
+pub enum ConnectionError {
+    NameRequired,  // "Name and host are required"
+    BadHost,       // "Invalid host (use host or host:port)"
+    BadProtocol,   // "Invalid protocol"
+    BadAuthMethod, // "Invalid authentication method"
+    CertNeedsSsh,  // "WRM SSH certificates require an SSH or SFTP connection"
+    SerialName,    // "Serial port: enter the device name, e.g. ttyUSB0, ttyS0 or ttyACM0"
+    DesktopAuth,   // "RDP, VNC and Telnet connections use a password or a vault credential"
+    BadWebPath,    // "Invalid web path"
+    JumpSelf,      // "a connection cannot be its own jump host"
+    JumpNotFound,  // "jump host not found" (also: a hop of the chain that is not the user's)
+    JumpNotSsh,    // "the jump host must be an SSH connection"
+    JumpLoop,      // "this jump host leads back to the connection itself (loop)"
+    JumpDepth,     // "the jump host chain would have more than 5 hops"
+    NotFound,      // no such connection for this user
+}
+
+// maxJumpDepth (jump.go): the hops of a jump-host chain.
+pub const MAX_JUMP_DEPTH: i64 = 5
+
+// The name is cut to this many bytes (truncateStr in main.go).
+pub const MAX_NAME: u64 = 120
+// The host is at most this many bytes.
+pub const MAX_HOST: u64 = 255
+// The web path is at most this many bytes.
+pub const MAX_WEB_PATH: u64 = 1000
+
+// validProtocols and validAuthMethods (main.go).
+priv fn valid_protocol(p: str) -> bool {
+    p == "SSH" || p == "SFTP" || p == "FTP" || p == "FTPS" || p == "HTTP" || p == "HTTPS" || p == "RDP" || p == "VNC" || p == "TELNET" || p == "SERIAL"
+}
+
+priv fn valid_auth_method(a: str) -> bool {
+    a == "PASSWORD" || a == "KEY" || a == "KEY_FILE" || a == "KEY_AUTO" || a == "KEY_REF" || a == "CREDENTIAL" || a == "BITWARDEN" || a == "WRM_CA"
+}
+
+// usesStoredSecretRef (main.go): the key store or the vault holds the secret.
+priv fn uses_stored_ref(a: str) -> bool {
+    a == "KEY_REF" || a == "CREDENTIAL" || a == "BITWARDEN"
+}
+
+// isDesktopProtocol (guac.go).
+priv fn is_desktop(p: str) -> bool {
+    p == "RDP" || p == "VNC" || p == "TELNET"
+}
+
+// isWeb (main.go): opened in the browser, optionally through a tunnel.
+priv fn is_web(p: str) -> bool {
+    p == "HTTP" || p == "HTTPS"
+}
+
+// The byte is one that a host or a web path may not contain (the space, the
+// slash, the backslash, the at sign; for a web path also the CR, LF and TAB).
+priv fn has_host_breaker(s: str) -> bool {
+    let b: [u8] = s
+    for i in 0..b.len() {
+        let c = b[i]
+        if c == 32u8 || c == 47u8 || c == 92u8 || c == 64u8 {
+            return true
+        }
+    }
+    false
+}
+
+priv fn has_web_breaker(s: str) -> bool {
+    let b: [u8] = s
+    for i in 0..b.len() {
+        let c = b[i]
+        if c == 32u8 || c == 9u8 || c == 10u8 || c == 13u8 {
+            return true
+        }
+    }
+    false
+}
+
+// The serial device name: ^tty[A-Za-z]{0,10}[0-9]{1,3}$ (console.go's serialNameRe).
+priv fn serial_name_ok(h: str) -> bool {
+    if !h.starts_with("tty") || h.len() < 4 || h.len() > 16 {
+        return false
+    }
+    let b: [u8] = h
+    let i: u64 = 3
+    let letters: u64 = 0
+    while i < b.len() && is_letter(b[i]) {
+        letters += 1
+        i += 1
+    }
+    let digits: u64 = 0
+    while i < b.len() && b[i] >= 48u8 && b[i] <= 57u8 {
+        digits += 1
+        i += 1
+    }
+    letters <= 10 && digits >= 1 && digits <= 3 && i == b.len()
+}
+
+priv fn is_letter(c: u8) -> bool {
+    (c >= 65u8 && c <= 90u8) || (c >= 97u8 && c <= 122u8)
+}
+
+// The connection's fields after Go's normalization, and whether it keeps no
+// secret of its own (a WRM certificate, a stored key or vault login, a serial
+// port: the secret columns are stored empty).
+priv fn normalized(move input: ConnectionInput) -> (ConnectionInput, bool) fails { ConnectionError } {
+    let name = wrm.users.truncate_str(std.text.trim(input.name), MAX_NAME)
+    let host = std.text.trim(input.host)
+    let protocol = std.text.upper(std.text.trim(input.protocol))
+    let auth = std.text.upper(std.text.trim(input.auth_method))
+    let protocol = if protocol.len() == 0 { "SSH" } else { protocol }
+    let auth = if auth.len() == 0 { "PASSWORD" } else { auth }
+    if name.len() == 0 || host.len() == 0 {
+        fail ConnectionError.NameRequired
+    }
+    if host.len() > MAX_HOST || has_host_breaker(host) {
+        fail ConnectionError.BadHost
+    }
+    if !valid_protocol(protocol) {
+        fail ConnectionError.BadProtocol
+    }
+    if !valid_auth_method(auth) {
+        fail ConnectionError.BadAuthMethod
+    }
+    let username = std.text.trim(input.username)
+    let key_path = std.text.trim(input.key_path)
+    let key_id = input.key_id
+    let credential_id = input.credential_id
+    let jump = zero_is_default(input.jump_conn_id)
+    let proxy = zero_is_default(input.proxy_id)
+    let keeps_no_secret = false
+    if auth == "WRM_CA" {
+        if !(protocol == "SSH" || protocol == "SFTP") {
+            fail ConnectionError.CertNeedsSsh
+        }
+        // The certificate key exists only in memory at dial time: no static secret is kept.
+        key_path = ""
+        key_id = .None
+        credential_id = .None
+        keeps_no_secret = true
+    }
+    if protocol == "SERIAL" {
+        if !serial_name_ok(host) {
+            fail ConnectionError.SerialName
+        }
+        // A serial port of the WRM server: the host is the device name, no login, no route.
+        auth = "PASSWORD"
+        key_id = .None
+        credential_id = .None
+        jump = .None
+        proxy = .None
+        keeps_no_secret = true
+    } else if is_desktop(protocol) && auth != "PASSWORD" && auth != "CREDENTIAL" {
+        fail ConnectionError.DesktopAuth
+    }
+    let web = std.text.trim(input.web_path)
+    let web_path = ""
+    if is_web(protocol) && web.len() > 0 {
+        web_path = if web.starts_with("/") { web } else { "/${web}" }
+        if web_path.len() > MAX_WEB_PATH || has_web_breaker(web_path) {
+            fail ConnectionError.BadWebPath
+        }
+    }
+    if uses_stored_ref(auth) {
+        keeps_no_secret = true
+    }
+    let tags = input.tags
+    (ConnectionInput {
+        name: name,
+        protocol: protocol,
+        host: host,
+        username: username,
+        auth_method: auth,
+        key_path: key_path,
+        folder_id: input.folder_id,
+        jump_conn_id: jump,
+        proxy_id: proxy,
+        web_path: web_path,
+        key_id: key_id,
+        credential_id: credential_id,
+        monitor: input.monitor,
+        tags: tags,
+        options: input.options,
+        notes: input.notes,
+        bmc: input.bmc,
+    }, keeps_no_secret)
+}
+
+// Go's route rule (normalizeConnection): 0 means "as the folder", any other
+// number is kept; a negative number stores -1, "none".
+priv fn zero_is_default(v: Option<i64>) -> Option<i64> {
+    match v {
+        .Some(x) => if x == 0 { .None } else if x < 0 { .Some(-1) } else { .Some(x) },
+        .None => .None,
+    }
+}
+
+// validateJump (jump.go), for the storage: the jump host is one of the user's
+// SSH connections, it is not the connection itself, and its own chain leads
+// nowhere back to it and is at most MAX_JUMP_DEPTH hops long. self_id is 0 on
+// create. Proxies and folders are not checked here: their tables are not ported.
+priv fn check_jump(user_id: i64, self_id: i64, jump: Option<i64>) needs { sql.Db } fails { sql.Error, ConnectionError } {
+    let first = match jump {
+        .Some(x) => x,
+        .None => 0,
+    }
+    if first <= 0 {
+        return
+    }
+    if self_id > 0 && first == self_id {
+        fail ConnectionError.JumpSelf
+    }
+    let cur = first
+    let depth: i64 = 1
+    while true {
+        let rows = sql"SELECT protocol, COALESCE(jump_conn_id, 0) AS jump_conn_id FROM connections WHERE id = $cur AND user_id = $user_id".query_as<JumpHop>()?
+        if rows.len() == 0 {
+            fail ConnectionError.JumpNotFound
+        }
+        let p = rows[0].protocol.clone()
+        if !(p == "SSH" || p == "SFTP") {
+            fail ConnectionError.JumpNotSsh
+        }
+        let next = rows[0].jump_conn_id
+        if next <= 0 {
+            return
+        }
+        if self_id > 0 && next == self_id {
+            fail ConnectionError.JumpLoop
+        }
+        depth += 1
+        if depth > MAX_JUMP_DEPTH {
+            fail ConnectionError.JumpDepth
+        }
+        cur = next
+    }
+}
+
+// One hop of a jump-host chain (check_jump).
+@derive(sql.Row)
+priv struct JumpHop {
+    protocol: str,
+    jump_conn_id: i64,
+}
+
+// ─── Values and rows ─────────────────────────────────
+
+// The fields of a connection as the API passes them in. The optional fields are
+// Go's nil: on create None is the default, on update None keeps the stored value.
+pub struct ConnectionInput {
+    name: str,
+    protocol: str,
+    host: str,
+    username: str,
+    auth_method: str,
+    key_path: str,
+    folder_id: Option<i64>,
+    jump_conn_id: Option<i64>,
+    proxy_id: Option<i64>,
+    web_path: str,
+    key_id: Option<i64>,
+    credential_id: Option<i64>,
+    monitor: Option<bool>,
+    tags: Option<str>,   // joined with "," (Go's tagsString)
+    options: Option<str>, // JSON text, stored as given (Go's option normalizers are not ported)
+    notes: Option<str>,
+    bmc: Option<str>,    // JSON text, stored as given
+}
+
+// One row of the list and of get: the columns the API shows. The secrets are
+// left out, and the notes and the BMC text have flags here and their own reads
+// (read_notes, read_bmc). The temp, ext and PuTTY columns are not read yet.
+@derive(sql.Row)
+pub struct ConnectionRow {
+    id: i64,
+    name: str,
+    protocol: str,
+    host: str,
+    username: str,
+    auth_method: str,
+    key_path: str,
+    folder_id: Option<i64>,
+    jump_conn_id: Option<i64>,
+    proxy_id: Option<i64>,
+    web_path: str,
+    key_id: Option<i64>,
+    credential_id: Option<i64>,
+    tags: str,
+    monitor: i64,
+    options: str,
+    has_password: i64,
+    has_private_key: i64,
+    has_notes: i64,
+    has_bmc: i64,
+}
+
+// The stored secret columns of one connection (ENC: values), plus what the
+// update keeps. Internal.
+@derive(sql.Row)
+priv struct StoredRow {
+    id: i64,
+    password: str,
+    private_key: str,
+    monitor: i64,
+    options: str,
+    tags: str,
+    notes: str,
+    bmc: str,
+}
+
+// The decrypted secrets, for the server only (never sent to a browser or a list).
+pub struct ConnectionSecrets {
+    password: str,
+    private_key: str,
+}
+
+@derive(sql.Row)
+priv struct TextValue {
+    value: str,
+}
+
+@derive(sql.Row)
+priv struct SecretValues {
+    password: str,
+    private_key: str,
+}
+
+// The SELECT of the list and of get: no secret column, flags instead. The
+// COALESCEs carry AS aliases, because the row decodes by name.
+const CONNECTION_SELECT: str = "SELECT id, name, protocol, host, COALESCE(username,'') AS username, auth_method, COALESCE(key_path,'') AS key_path, folder_id, jump_conn_id, proxy_id, COALESCE(web_path,'') AS web_path, key_id, credential_id, COALESCE(tags,'') AS tags, monitor, COALESCE(options,'') AS options, (COALESCE(password,'') <> '') AS has_password, (COALESCE(private_key,'') <> '') AS has_private_key, (COALESCE(notes,'') <> '') AS has_notes, (COALESCE(bmc,'') <> '') AS has_bmc FROM connections WHERE "
+
+// ─── Secrets (encryptValue / decryptValue, security.go) ─────
+
+// The stored value of a secret: "" stays "", anything else is ENC:-encrypted
+// with the data key. An encryption failure propagates (Go logs it and stores "").
+priv fn seal(data_key: [u8], plain: str) -> str needs { std.sys.Random } fails { wrm.crypto.CryptoError, std.crypto.AeadError, std.os.Errno } {
+    wrm.crypto.encrypt_with(data_key, plain)?
+}
+
+// The plain value of a stored secret. An unreadable value is "" (Go's decryptValue),
+// so a broken secret is never used as a password.
+priv fn open(data_key: [u8], stored: str) -> str {
+    wrm.crypto.decrypt_with(data_key, stored) ?? ""
+}
+
+// ─── Storage calls ───────────────────────────────────
+
+// The connection exists and belongs to the user.
+priv fn owns(user_id: i64, id: i64) -> bool needs { sql.Db } fails { sql.Error } {
+    let n = sql.scalar<i64>("SELECT COUNT(1) FROM connections WHERE id = $id AND user_id = $user_id", [])?
+    n > 0
+}
+
+// The stored row of one user's connection (its secret columns included, as ENC:
+// values). NotFound when the connection is not the user's.
+priv fn stored_of(user_id: i64, id: i64) -> StoredRow needs { sql.Db } fails { sql.Error, ConnectionError } {
+    let rows = sql"SELECT id, COALESCE(password,'') AS password, COALESCE(private_key,'') AS private_key, monitor, COALESCE(options,'') AS options, COALESCE(tags,'') AS tags, COALESCE(notes,'') AS notes, COALESCE(bmc,'') AS bmc FROM connections WHERE id = $id AND user_id = $user_id".query_as<StoredRow>()?
+    if rows.len() == 0 {
+        fail ConnectionError.NotFound
+    }
+    rows[0].clone()
+}
+
+// The new row's id. The secrets are encrypted here, with the data key.
+priv fn create(user_id: i64, move input: ConnectionInput, password: str, private_key: str, data_key: [u8]) -> i64 needs { sql.Db, std.sys.Random } fails { sql.Error, ConnectionError, wrm.crypto.CryptoError, std.crypto.AeadError, std.os.Errno } {
+    let (c, keeps_no_secret) = normalized(input)?
+    check_jump(user_id, 0, c.jump_conn_id)?
+    let pw = if keeps_no_secret { "" } else { seal(data_key, password)? }
+    let pk = if keeps_no_secret { "" } else { seal(data_key, private_key)? }
+    // Go's default: a new connection is monitored unless it says otherwise
+    let mon: i64 = match c.monitor {
+        .None => 1,
+        .Some(b) => if b { 1 } else { 0 },
+    }
+    let tags = text_or(c.tags)
+    let options = text_or(c.options)
+    let notes = text_or(c.notes)
+    let bmc = text_or(c.bmc)
+    let name = c.name
+    let protocol = c.protocol
+    let host = c.host
+    let username = c.username
+    let auth_method = c.auth_method
+    let key_path = c.key_path
+    let folder_id = c.folder_id
+    let jump_conn_id = c.jump_conn_id
+    let web_path = c.web_path
+    let key_id = c.key_id
+    let credential_id = c.credential_id
+    let proxy_id = c.proxy_id
+    sql"INSERT INTO connections (name, protocol, host, username, auth_method, password, private_key, key_path, folder_id, user_id, jump_conn_id, web_path, key_id, credential_id, tags, proxy_id, monitor, options, notes, bmc) VALUES ($name, $protocol, $host, $username, $auth_method, $pw, $pk, $key_path, $folder_id, $user_id, $jump_conn_id, $web_path, $key_id, $credential_id, $tags, $proxy_id, $mon, $options, $notes, $bmc)".exec()?
+    sql.scalar<i64>("SELECT last_insert_rowid()", [])?
+}
+
+// text_or: the value, or "" for Go's nil.
+priv fn text_or(v: Option<str>) -> str {
+    match v {
+        .Some(s) => s.clone(),
+        .None => "",
+    }
+}
+
+// Overwrites one user's connection. Go's keep rules: a None secret keeps the
+// stored ENC: value, Some("") clears it, any other Some is encrypted. A None
+// optional field keeps the stored value.
+priv fn update(user_id: i64, id: i64, move input: ConnectionInput, move password: Option<str>, move private_key: Option<str>, data_key: [u8]) needs { sql.Db, std.sys.Random } fails { sql.Error, ConnectionError, wrm.crypto.CryptoError, std.crypto.AeadError, std.os.Errno } {
+    let cur = stored_of(user_id, id)?
+    let (c, keeps_no_secret) = normalized(input)?
+    check_jump(user_id, id, c.jump_conn_id)?
+    let pw = if keeps_no_secret {
+        ""
+    } else {
+        match password {
+            .None => cur.password.clone(),
+            .Some(p) => seal(data_key, p)?,
+        }
+    }
+    let pk = if keeps_no_secret {
+        ""
+    } else {
+        match private_key {
+            .None => cur.private_key.clone(),
+            .Some(p) => seal(data_key, p)?,
+        }
+    }
+    let mon: i64 = match c.monitor {
+        .None => cur.monitor,
+        .Some(b) => if b { 1 } else { 0 },
+    }
+    let tags = match c.tags {
+        .None => cur.tags.clone(),
+        .Some(s) => s,
+    }
+    let options = match c.options {
+        .None => cur.options.clone(),
+        .Some(s) => s,
+    }
+    let notes = match c.notes {
+        .None => cur.notes.clone(),
+        .Some(s) => s,
+    }
+    let bmc = match c.bmc {
+        .None => cur.bmc.clone(),
+        .Some(s) => s,
+    }
+    let name = c.name
+    let protocol = c.protocol
+    let host = c.host
+    let username = c.username
+    let auth_method = c.auth_method
+    let key_path = c.key_path
+    let folder_id = c.folder_id
+    let jump_conn_id = c.jump_conn_id
+    let web_path = c.web_path
+    let key_id = c.key_id
+    let credential_id = c.credential_id
+    let proxy_id = c.proxy_id
+    let _ = sql"UPDATE connections SET name = $name, protocol = $protocol, host = $host, username = $username, auth_method = $auth_method, password = $pw, private_key = $pk, key_path = $key_path, folder_id = $folder_id, jump_conn_id = $jump_conn_id, web_path = $web_path, key_id = $key_id, credential_id = $credential_id, proxy_id = $proxy_id, monitor = $mon, options = $options, tags = $tags, notes = $notes, bmc = $bmc WHERE id = $id AND user_id = $user_id".exec()?
+}
+
+// Deletes one user's connection, and clears the jump references to it that the
+// same user's other connections hold (Go's handler). The sessions' pane references
+// go with it through their ON DELETE SET NULL.
+priv fn delete(user_id: i64, id: i64) needs { sql.Db } fails { sql.Error, ConnectionError } {
+    if !owns(user_id, id)? {
+        fail ConnectionError.NotFound
+    }
+    let _ = sql"UPDATE connections SET jump_conn_id = NULL WHERE jump_conn_id = $id AND user_id = $user_id".exec()?
+    let _ = sql"DELETE FROM connections WHERE id = $id AND user_id = $user_id".exec()?
+}
+
+// One user's connection, without its secrets. NotFound when it is not theirs.
+priv fn get(user_id: i64, id: i64) -> ConnectionRow needs { sql.Db } fails { sql.Error, ConnectionError } {
+    let rows = sql"${sql.frag(CONNECTION_SELECT)}user_id = $user_id AND id = $id".query_as<ConnectionRow>()?
+    if rows.len() == 0 {
+        fail ConnectionError.NotFound
+    }
+    rows[0].clone()
+}
+
+// One user's connections, by name (case-insensitive, like Go's readUserConnections),
+// without their secrets.
+priv fn list_for_user(user_id: i64) -> Vec<ConnectionRow> needs { sql.Db } fails { sql.Error } {
+    sql"${sql.frag(CONNECTION_SELECT)}user_id = $user_id ORDER BY name COLLATE NOCASE, name, id".query_as<ConnectionRow>()?
+}
+
+// The notes (runbook) of one user's connection. "" when there are none.
+priv fn read_notes(user_id: i64, id: i64) -> str needs { sql.Db } fails { sql.Error, ConnectionError } {
+    let rows = sql"SELECT COALESCE(notes,'') AS value FROM connections WHERE id = $id AND user_id = $user_id".query_as<TextValue>()?
+    if rows.len() == 0 {
+        fail ConnectionError.NotFound
+    }
+    rows[0].value.clone()
+}
+
+// The BMC JSON as stored. Its password is held encrypted (Go's prepareBMC), so the
+// caller decrypts it, like the secrets.
+priv fn read_bmc(user_id: i64, id: i64) -> str needs { sql.Db } fails { sql.Error, ConnectionError } {
+    let rows = sql"SELECT COALESCE(bmc,'') AS value FROM connections WHERE id = $id AND user_id = $user_id".query_as<TextValue>()?
+    if rows.len() == 0 {
+        fail ConnectionError.NotFound
+    }
+    rows[0].value.clone()
+}
+
+// The decrypted password and private key of one user's connection. A value that
+// cannot be decrypted is "". Server use only: never returned in a list.
+priv fn secrets_of(user_id: i64, id: i64, data_key: [u8]) -> ConnectionSecrets needs { sql.Db } fails { sql.Error, ConnectionError } {
+    let cur = stored_of(user_id, id)?
+    ConnectionSecrets {
+        password: open(data_key, cur.password),
+        private_key: open(data_key, cur.private_key),
+    }
+}
+
+// ─── Shape check: the columns the CREATE and the ALTERs leave, as PRAGMA reads them ──
+
+// One PRAGMA table_info row, under the names SQLite gives its columns.
+@derive(sql.Row)
+priv struct ColInfo {
+    cid: i64,
+    name: str,
+    type: str,
+    notnull: i64,
+    dflt_value: Option<str>,
+    pk: i64,
+}
+
+// One line per column: "name TYPE notnull default pk;", "-" for no default.
+priv fn shape_of(table: str) -> str needs { sql.Db } fails { sql.Error } {
+    let rows = sql"PRAGMA table_info(${sql.frag(table)})".query_as<ColInfo>()?
+    let out = ""
+    for c in rows {
+        let d = match c.dflt_value {
+            .Some(v) => v.clone(),
+            .None => "-",
+        }
+        out.push("${c.name} ${c.type} ${c.notnull} ${d} ${c.pk};")
+    }
+    out
+}
+
+// The columns after Go's initDB and its connections migrations, on a new database
+// (the base, then the ALTERs in Go's order; the three that repeat the base are
+// skipped). Copied from the output of Go's own statements, run on SQLite.
+priv const GO_CONNECTIONS_SHAPE: str = "id INTEGER 0 - 1;name TEXT 1 - 0;protocol TEXT 1 'SSH' 0;host TEXT 1 - 0;username TEXT 1 '' 0;auth_method TEXT 1 'PASSWORD' 0;password TEXT 0 '' 0;private_key TEXT 0 '' 0;key_path TEXT 0 '' 0;folder_id INTEGER 0 - 0;user_id INTEGER 0 NULL 0;jump_conn_id INTEGER 0 NULL 0;web_path TEXT 1 '' 0;monitor INTEGER 1 1 0;options TEXT 1 '' 0;key_id INTEGER 0 NULL 0;credential_id INTEGER 0 NULL 0;tags TEXT 1 '' 0;ext_id TEXT 1 '' 0;ext_tags TEXT 1 '' 0;bmc TEXT 1 '' 0;notes TEXT 1 '' 0;temp_until TEXT 1 '' 0;proxy_id INTEGER 0 NULL 0;putty_session TEXT 1 '' 0;"
+
+// ─── Tests ───────────────────────────────────────────
+
+// The data key of the tests: the same derivation as the crypto tests use.
+priv fn test_key() -> Vec<u8> {
+    wrm.crypto.legacy_derive_key("demo-connections-key-material")
+}
+
+// An SSH connection with no optional field set (the create defaults).
+priv fn plain_input(name: str, host: str) -> ConnectionInput {
+    ConnectionInput {
+        name: name.clone(),
+        protocol: "SSH",
+        host: host.clone(),
+        username: "demo-user",
+        auth_method: "PASSWORD",
+        key_path: "",
+        folder_id: .None,
+        jump_conn_id: .None,
+        proxy_id: .None,
+        web_path: "",
+        key_id: .None,
+        credential_id: .None,
+        monitor: .None,
+        tags: .None,
+        options: .None,
+        notes: .None,
+        bmc: .None,
+    }
+}
+
+test "ensure_schema creates Go's columns and indexes" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+        ensure_schema()?
+        assert shape_of("connections")? == GO_CONNECTIONS_SHAPE
+        ensure_schema()?
+        assert shape_of("connections")? == GO_CONNECTIONS_SHAPE
+        let n = sql.scalar<i64>("SELECT COUNT(1) FROM sqlite_master WHERE type = 'index' AND name IN ('ix_conn_credential', 'ix_conn_ext', 'ix_connections_user', 'ix_conn_proxy')", [])?
+        assert n == 4
+    }
+}
+
+test "Go's CREATE statement, verbatim, is accepted and then migrated" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+        // remote-manager/main.go, initDB: folders, then connections, as Go writes them
+        sql.exec_script("CREATE TABLE IF NOT EXISTS folders (
+		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		name TEXT NOT NULL,
+		user_id INTEGER DEFAULT NULL)")?
+        sql.exec_script("CREATE TABLE IF NOT EXISTS connections (
+		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		name TEXT NOT NULL,
+		protocol TEXT NOT NULL DEFAULT 'SSH',
+		host TEXT NOT NULL,
+		username TEXT NOT NULL DEFAULT '',
+		auth_method TEXT NOT NULL DEFAULT 'PASSWORD',
+		password TEXT DEFAULT '',
+		private_key TEXT DEFAULT '',
+		key_path TEXT DEFAULT '',
+		folder_id INTEGER REFERENCES folders(id) ON DELETE SET NULL,
+		user_id INTEGER DEFAULT NULL)")?
+        // a row as the Go binary writes it before its later columns exist
+        sql"INSERT INTO connections (name, host, username, user_id) VALUES ('demo-host', '192.0.2.10', 'demo-user', 1)".exec()?
+        ensure_schema()?
+        assert shape_of("connections")? == GO_CONNECTIONS_SHAPE
+        let rows = list_for_user(1)?
+        assert rows.len() == 1
+        assert rows[0].name == "demo-host"
+        assert rows[0].monitor == 1
+        assert rows[0].web_path == ""
+    }
+}
+
+test "ensure_schema on an old table adds the later columns, and a repeat is a no-op" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory, std.sys.Random.Live } {
+        // the shape before the user, key and migration columns existed
+        sql.exec_script("CREATE TABLE connections (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, protocol TEXT NOT NULL DEFAULT 'SSH', host TEXT NOT NULL, username TEXT NOT NULL DEFAULT '', auth_method TEXT NOT NULL DEFAULT 'PASSWORD', password TEXT DEFAULT '', folder_id INTEGER)")?
+        sql"INSERT INTO connections (name, host, password) VALUES ('demo-old', 'demo-host', 'legacy-plain')".exec()?
+        ensure_schema()?
+        ensure_schema()?
+        // the old row survives with the defaults of the added columns; Go migrates its plain password on its own start
+        let n = sql.scalar<i64>("SELECT COUNT(1) FROM connections WHERE name = 'demo-old' AND monitor = 1 AND web_path = ''", [])?
+        assert n == 1
+        // every later column is there: a full create and read works on the upgraded table
+        let key = test_key()
+        let i = ConnectionInput {
+            tags: .Some("lab"),
+            options: .Some("{}"),
+            notes: .Some("demo runbook"),
+            bmc: .Some("{}"),
+            ..plain_input("demo-new", "192.0.2.21")
+        }
+        let id = create(1, i, "demo-pass-9", "", key.view_of())?
+        assert get(1, id)?.tags == "lab"
+        assert read_notes(1, id)? == "demo runbook"
+        // Go's ALTERs append, so the upgraded table lists its columns in another order;
+        // the same column attributes give the same total length
+        assert shape_of("connections")?.len() == GO_CONNECTIONS_SHAPE.len()
+    }
+}
+
+test "create and get round-trip, with the defaults" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory, std.sys.Random.Live } {
+        ensure_schema()?
+        let key = test_key()
+        let id = create(1, plain_input("demo-host", "192.0.2.10"), "demo-pass-1", "", key.view_of())?
+        assert id > 0
+        let r = get(1, id)?
+        assert r.name == "demo-host"
+        assert r.protocol == "SSH"
+        assert r.host == "192.0.2.10"
+        assert r.username == "demo-user"
+        assert r.auth_method == "PASSWORD"
+        assert r.monitor == 1
+        assert r.has_password == 1
+        assert r.has_private_key == 0
+        assert r.has_notes == 0
+        assert r.has_bmc == 0
+        assert r.web_path == ""
+        assert r.tags == ""
+        assert r.folder_id.is_none()
+        assert list_for_user(1)?.len() == 1
+    }
+}
+
+test "the secret columns hold ENC: values, never the plain text" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory, std.sys.Random.Live } {
+        ensure_schema()?
+        let key = test_key()
+        let id = create(1, plain_input("demo-host", "192.0.2.10"), "demo-pass-1", "demo-key-material", key.view_of())?
+        let raw = sql"SELECT COALESCE(password,'') AS password, COALESCE(private_key,'') AS private_key FROM connections WHERE id = $id".query_as<SecretValues>()?
+        assert raw[0].password.starts_with("ENC:")
+        assert raw[0].private_key.starts_with("ENC:")
+        assert !raw[0].password.contains("demo-pass-1")
+        assert !raw[0].private_key.contains("demo-key-material")
+        // the server reads them back with the data key
+        let s = secrets_of(1, id, key.view_of())?
+        assert s.password == "demo-pass-1"
+        assert s.private_key == "demo-key-material"
+        // a wrong key reads nothing (Go's decryptValue fail-safe)
+        let other = wrm.crypto.legacy_derive_key("demo-other-key-material---")
+        let bad = secrets_of(1, id, other.view_of())?
+        assert bad.password == ""
+        assert bad.private_key == ""
+    }
+}
+
+test "a list never returns a secret, only the flags" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory, std.sys.Random.Live } {
+        ensure_schema()?
+        let key = test_key()
+        create(1, plain_input("demo-host", "192.0.2.10"), "demo-pass-1", "demo-key-material", key.view_of())?
+        create(1, plain_input("demo-other", "192.0.2.11"), "", "", key.view_of())?
+        let rows = list_for_user(1)?
+        assert rows.len() == 2
+        // ordered by name, case-insensitively
+        assert rows[0].name == "demo-host"
+        assert rows[0].has_password == 1
+        assert rows[0].has_private_key == 1
+        assert rows[1].has_password == 0
+        assert rows[1].has_private_key == 0
+        // the row type has no secret field: the flags are all a list can say
+    }
+}
+
+test "update keeps a secret that is not sent, and clears it on Some empty" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory, std.sys.Random.Live } {
+        ensure_schema()?
+        let key = test_key()
+        let id = create(1, plain_input("demo-host", "192.0.2.10"), "demo-pass-1", "", key.view_of())?
+        update(1, id, plain_input("demo-renamed", "192.0.2.10"), .None, .None, key.view_of())?
+        let r = get(1, id)?
+        assert r.name == "demo-renamed"
+        assert secrets_of(1, id, key.view_of())?.password == "demo-pass-1"
+        update(1, id, plain_input("demo-renamed", "192.0.2.10"), .Some(""), .None, key.view_of())?
+        assert secrets_of(1, id, key.view_of())?.password == ""
+        assert get(1, id)?.has_password == 0
+        update(1, id, plain_input("demo-renamed", "192.0.2.10"), .Some("demo-pass-2"), .None, key.view_of())?
+        assert secrets_of(1, id, key.view_of())?.password == "demo-pass-2"
+    }
+}
+
+test "optional fields: None keeps the stored value on update" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory, std.sys.Random.Live } {
+        ensure_schema()?
+        let key = test_key()
+        let i = ConnectionInput {
+            tags: .Some("lab,web"),
+            monitor: .Some(false),
+            notes: .Some("demo runbook"),
+            bmc: .Some("{\"host\":\"192.0.2.20\"}"),
+            ..plain_input("demo-host", "192.0.2.10")
+        }
+        let id = create(1, i, "", "", key.view_of())?
+        let r = get(1, id)?
+        assert r.tags == "lab,web"
+        assert r.monitor == 0
+        assert r.has_notes == 1
+        assert r.has_bmc == 1
+        assert read_notes(1, id)? == "demo runbook"
+        assert read_bmc(1, id)? == "{\"host\":\"192.0.2.20\"}"
+        update(1, id, plain_input("demo-host", "192.0.2.10"), .None, .None, key.view_of())?
+        let kept = get(1, id)?
+        assert kept.tags == "lab,web"
+        assert kept.monitor == 0
+        assert read_notes(1, id)? == "demo runbook"
+    }
+}
+
+test "per-user isolation: another user sees, changes and deletes nothing" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory, std.sys.Random.Live } {
+        ensure_schema()?
+        let key = test_key()
+        let id = create(1, plain_input("demo-host", "192.0.2.10"), "demo-pass-1", "", key.view_of())?
+        assert list_for_user(2)?.len() == 0
+        let got = try { get(2, id)?; ConnectionError.BadHost } catch { ConnectionError.NotFound => ConnectionError.NotFound, _ => ConnectionError.BadHost }
+        assert got == ConnectionError.NotFound
+        let upd = try { update(2, id, plain_input("demo-x", "192.0.2.12"), .None, .None, key.view_of())?; ConnectionError.BadHost } catch { ConnectionError.NotFound => ConnectionError.NotFound, _ => ConnectionError.BadHost }
+        assert upd == ConnectionError.NotFound
+        let sec = try { secrets_of(2, id, key.view_of())?; ConnectionError.BadHost } catch { ConnectionError.NotFound => ConnectionError.NotFound, _ => ConnectionError.BadHost }
+        assert sec == ConnectionError.NotFound
+        let del = try { delete(2, id)?; ConnectionError.BadHost } catch { ConnectionError.NotFound => ConnectionError.NotFound, _ => ConnectionError.BadHost }
+        assert del == ConnectionError.NotFound
+        // the owner's row is untouched
+        assert get(1, id)?.name == "demo-host"
+        assert secrets_of(1, id, key.view_of())?.password == "demo-pass-1"
+    }
+}
+
+test "delete removes the connection and clears the jump references to it" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory, std.sys.Random.Live } {
+        ensure_schema()?
+        let key = test_key()
+        let bastion = create(1, plain_input("demo-bastion", "192.0.2.10"), "", "", key.view_of())?
+        let i = ConnectionInput {
+            jump_conn_id: .Some(bastion),
+            ..plain_input("demo-target", "192.0.2.11")
+        }
+        let target = create(1, i, "", "", key.view_of())?
+        assert get(1, target)?.jump_conn_id == .Some(bastion)
+        delete(1, bastion)?
+        assert get(1, target)?.jump_conn_id.is_none()
+        assert list_for_user(1)?.len() == 1
+        let gone = try { get(1, bastion)?; ConnectionError.BadHost } catch { ConnectionError.NotFound => ConnectionError.NotFound, _ => ConnectionError.BadHost }
+        assert gone == ConnectionError.NotFound
+    }
+}
+
+test "the storage rules of normalizeConnection" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory, std.sys.Random.Live } {
+        ensure_schema()?
+        let key = test_key()
+        let no_name = try { create(1, plain_input("  ", "192.0.2.10"), "", "", key.view_of())?; ConnectionError.BadHost } catch { ConnectionError.NameRequired => ConnectionError.NameRequired, _ => ConnectionError.BadHost }
+        assert no_name == ConnectionError.NameRequired
+        let space_host = try { create(1, plain_input("demo-host", "demo host"), "", "", key.view_of())?; ConnectionError.NotFound } catch { ConnectionError.BadHost => ConnectionError.BadHost, _ => ConnectionError.NotFound }
+        assert space_host == ConnectionError.BadHost
+        let at_host = try { create(1, plain_input("demo-host", "demo@192.0.2.10"), "", "", key.view_of())?; ConnectionError.NotFound } catch { ConnectionError.BadHost => ConnectionError.BadHost, _ => ConnectionError.NotFound }
+        assert at_host == ConnectionError.BadHost
+        let bad_proto = try { create(1, ConnectionInput { protocol: "GOPHER", ..plain_input("demo-host", "192.0.2.10") }, "", "", key.view_of())?; ConnectionError.NotFound } catch { ConnectionError.BadProtocol => ConnectionError.BadProtocol, _ => ConnectionError.NotFound }
+        assert bad_proto == ConnectionError.BadProtocol
+        let bad_auth = try { create(1, ConnectionInput { auth_method: "NOPE", ..plain_input("demo-host", "192.0.2.10") }, "", "", key.view_of())?; ConnectionError.NotFound } catch { ConnectionError.BadAuthMethod => ConnectionError.BadAuthMethod, _ => ConnectionError.NotFound }
+        assert bad_auth == ConnectionError.BadAuthMethod
+        // the protocol and the auth method are upper-cased, the empty ones take the defaults
+        let lower = ConnectionInput { protocol: " ssh ", auth_method: "", ..plain_input("demo-host", "192.0.2.10") }
+        let lid = create(1, lower, "demo-pass-3", "", key.view_of())?
+        assert get(1, lid)?.protocol == "SSH"
+        assert get(1, lid)?.auth_method == "PASSWORD"
+        // a certificate connection keeps no secret and no key path
+        let cert = ConnectionInput { auth_method: "WRM_CA", key_path: "/keys/demo", ..plain_input("demo-cert", "192.0.2.13") }
+        let cid = create(1, cert, "demo-pass-4", "demo-key-5", key.view_of())?
+        assert get(1, cid)?.key_path == ""
+        assert get(1, cid)?.has_password == 0
+        assert get(1, cid)?.has_private_key == 0
+        let cert_rdp = try { create(1, ConnectionInput { protocol: "RDP", auth_method: "WRM_CA", ..plain_input("demo-rdp", "192.0.2.14") }, "", "", key.view_of())?; ConnectionError.NotFound } catch { ConnectionError.CertNeedsSsh => ConnectionError.CertNeedsSsh, _ => ConnectionError.NotFound }
+        assert cert_rdp == ConnectionError.CertNeedsSsh
+        // a desktop connection logs in with a password or a vault credential
+        let rdp_key = try { create(1, ConnectionInput { protocol: "RDP", auth_method: "KEY", ..plain_input("demo-rdp", "192.0.2.14") }, "", "", key.view_of())?; ConnectionError.NotFound } catch { ConnectionError.DesktopAuth => ConnectionError.DesktopAuth, _ => ConnectionError.NotFound }
+        assert rdp_key == ConnectionError.DesktopAuth
+        // a stored key or vault login keeps no password of its own
+        let vault = ConnectionInput { auth_method: "CREDENTIAL", credential_id: .Some(5), ..plain_input("demo-vault", "192.0.2.15") }
+        let vid = create(1, vault, "demo-pass-6", "", key.view_of())?
+        assert get(1, vid)?.has_password == 0
+        assert get(1, vid)?.credential_id == .Some(5)
+        // web paths get their slash; other protocols keep none
+        let web = ConnectionInput { protocol: "HTTPS", web_path: "app", ..plain_input("demo-web", "192.0.2.16") }
+        let wid = create(1, web, "", "", key.view_of())?
+        assert get(1, wid)?.web_path == "/app"
+        let ssh_web = ConnectionInput { web_path: "/app", ..plain_input("demo-ssh", "192.0.2.17") }
+        let sid = create(1, ssh_web, "", "", key.view_of())?
+        assert get(1, sid)?.web_path == ""
+        let bad_web = try { create(1, ConnectionInput { protocol: "HTTP", web_path: "/a b", ..plain_input("demo-web2", "192.0.2.18") }, "", "", key.view_of())?; ConnectionError.NotFound } catch { ConnectionError.BadWebPath => ConnectionError.BadWebPath, _ => ConnectionError.NotFound }
+        assert bad_web == ConnectionError.BadWebPath
+        // a serial port takes a device name, and keeps no route or login
+        let serial = ConnectionInput { protocol: "SERIAL", auth_method: "KEY", jump_conn_id: .Some(1), ..plain_input("demo-serial", "ttyUSB0") }
+        let serid = create(1, serial, "demo-pass-7", "", key.view_of())?
+        assert get(1, serid)?.auth_method == "PASSWORD"
+        assert get(1, serid)?.jump_conn_id.is_none()
+        assert get(1, serid)?.has_password == 0
+        let bad_serial = try { create(1, ConnectionInput { protocol: "SERIAL", ..plain_input("demo-serial2", "usb0") }, "", "", key.view_of())?; ConnectionError.NotFound } catch { ConnectionError.SerialName => ConnectionError.SerialName, _ => ConnectionError.NotFound }
+        assert bad_serial == ConnectionError.SerialName
+        // Go's route rule: 0 is the folder default (NULL), a negative number is "none" (-1)
+        let zero = ConnectionInput { jump_conn_id: .Some(0), proxy_id: .Some(-7), ..plain_input("demo-route", "192.0.2.19") }
+        let zid = create(1, zero, "", "", key.view_of())?
+        assert get(1, zid)?.jump_conn_id.is_none()
+        assert get(1, zid)?.proxy_id == .Some(-1)
+        // the name is cut to 120 bytes
+        let long = ""
+        for i in 0..130 {
+            long.push("n")
+        }
+        let lname = create(1, plain_input(long, "192.0.2.20"), "", "", key.view_of())?
+        assert get(1, lname)?.name.len() == 120
+    }
+}
+
+test "the connections table is shared with the sessions panes" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory, std.sys.Random.Live } {
+        ensure_schema()?
+        let key = test_key()
+        let id = create(1, plain_input("demo-host", "192.0.2.10"), "", "", key.view_of())?
+        // a session pane references the row: delete sets the pane to NULL, as Go's FK does
+        sql.exec_script("CREATE TABLE IF NOT EXISTS sessions (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, created_at TEXT NOT NULL, locked INTEGER NOT NULL DEFAULT 0, pane1_conn_id INTEGER REFERENCES connections(id) ON DELETE SET NULL, pane1_mode TEXT NOT NULL DEFAULT '', pane2_conn_id INTEGER REFERENCES connections(id) ON DELETE SET NULL, pane2_mode TEXT NOT NULL DEFAULT '', user_id INTEGER DEFAULT NULL)")?
+        sql"INSERT INTO sessions (name, created_at, locked, pane1_conn_id, user_id) VALUES ('demo-session', '2026-01-02 10:00:00', 0, $id, 1)".exec()?
+        delete(1, id)?
+        let pane = sql.scalar<i64>("SELECT COUNT(1) FROM sessions WHERE pane1_conn_id IS NULL", [])?
+        assert pane == 1
+    }
+}
+
+test "a jump host is the user's own SSH connection, and a chain has no loop" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory, std.sys.Random.Live } {
+        ensure_schema()?
+        let key = test_key()
+        let a = create(1, plain_input("demo-a", "192.0.2.30"), "", "", key.view_of())?
+        let b = create(1, ConnectionInput { jump_conn_id: .Some(a), ..plain_input("demo-b", "192.0.2.31") }, "", "", key.view_of())?
+        assert get(1, b)?.jump_conn_id == .Some(a)
+        // another user's connection cannot be a jump host
+        let other = create(2, plain_input("demo-other", "192.0.2.32"), "", "", key.view_of())?
+        let foreign = try { create(1, ConnectionInput { jump_conn_id: .Some(other), ..plain_input("demo-c", "192.0.2.33") }, "", "", key.view_of())?; ConnectionError.NotFound } catch { ConnectionError.JumpNotFound => ConnectionError.JumpNotFound, _ => ConnectionError.NotFound }
+        assert foreign == ConnectionError.JumpNotFound
+        // a connection is not its own jump host
+        let selfref = try { update(1, a, ConnectionInput { jump_conn_id: .Some(a), ..plain_input("demo-a", "192.0.2.30") }, .None, .None, key.view_of())?; ConnectionError.NotFound } catch { ConnectionError.JumpSelf => ConnectionError.JumpSelf, _ => ConnectionError.NotFound }
+        assert selfref == ConnectionError.JumpSelf
+        // a -> b -> a is a loop
+        let loopy = try { update(1, a, ConnectionInput { jump_conn_id: .Some(b), ..plain_input("demo-a", "192.0.2.30") }, .None, .None, key.view_of())?; ConnectionError.NotFound } catch { ConnectionError.JumpLoop => ConnectionError.JumpLoop, _ => ConnectionError.NotFound }
+        assert loopy == ConnectionError.JumpLoop
+        // a desktop connection is not a jump host
+        let rdp = create(1, ConnectionInput { protocol: "RDP", ..plain_input("demo-rdp", "192.0.2.34") }, "", "", key.view_of())?
+        let not_ssh = try { create(1, ConnectionInput { jump_conn_id: .Some(rdp), ..plain_input("demo-d", "192.0.2.35") }, "", "", key.view_of())?; ConnectionError.NotFound } catch { ConnectionError.JumpNotSsh => ConnectionError.JumpNotSsh, _ => ConnectionError.NotFound }
+        assert not_ssh == ConnectionError.JumpNotSsh
+        // the refused update changed nothing
+        assert get(1, a)?.jump_conn_id.is_none()
+    }
+}
