@@ -50,12 +50,60 @@ service WrmApi {
     @http.post(path: "/api/settings/{key}")
     @http.body(w)
     fn set(key: str, w: SettingWrite) -> SettingRow fails { wrm.settings.SettingError, DbUnavailable, std.NotFound }
+
+    // The sign-in surface (P3, users.go). These take the whole request: the
+    // cookie, the forwarding headers and the JSON body all matter, and the
+    // answers carry statuses and headers the typed contract does not model.
+    // A route answers its own statuses by failing http.Answered with the
+    // ready-made Response (the derive catches it and sends it).
+    @http.get(path: "/api/auth/config")
+    @http.request(req)
+    fn auth_config(req: http.Request) -> http.Response fails { http.Answered }
+
+    @http.post(path: "/api/auth/login")
+    @http.request(req)
+    fn auth_login(req: http.Request) -> http.Response fails { http.Answered }
+
+    @http.get(path: "/api/auth/me")
+    @http.request(req)
+    fn auth_me(req: http.Request) -> http.Response fails { http.Answered }
+
+    @http.post(path: "/api/auth/logout")
+    @http.request(req)
+    fn auth_logout(req: http.Request) -> http.Response fails { http.Answered }
 }
 
 // The layer reads and writes the real database, the same resolution the
 // settings-db CLI command uses (stored row, else spec default; env forcing
-// lands with the CLI only for now).
-layer WrmApi.Sqlite: WrmApi needs { sql.Db } {
+// lands with the CLI only for now). The sign-in routes also read the
+// environment (settings forcing, lockdown, proxy trust) and draw session
+// tokens, so the layer needs those services too; main's std.sys.Host
+// provides all of them, and the tests provide the layers they use.
+// The environment as the settings readers expect it (every variable keyed
+// by its name, like main's settings-db command builds it).
+priv fn env_map() -> Map<str, str> needs { std.sys.Env } {
+    let env = Map.new<str, str>()
+    for (k, v) in std.sys.Env.vars() {
+        env.insert(k.clone(), v.clone())
+    }
+    env
+}
+
+// The transport facts of a request and how far they are trusted (the
+// approximation in users.blood: loopback unless the environment says
+// otherwise).
+priv fn transport(req: http.Request, stored: Map<str, str>, env: Map<str, str>) -> (wrm.users.ForwardHeaders, bool) {
+    let fwd = wrm.users.forward_headers(req)
+    let trusted = wrm.users.proxy_trusted(
+        wrm.users.trust_proxy_flag(env),
+        env.lookup("WRM_TRUSTED_PROXIES") ?? "",
+        wrm.settings.get_setting("security_level", stored, env),
+    )
+    (fwd, trusted)
+}
+
+layer WrmApi.Sqlite: WrmApi needs { sql.Db, std.sys.Env, std.sys.Random, std.sys.Clock } {
+
     fn version() -> VersionInfo {
         VersionInfo { version: "wrm-blood 0.2.0 (Blood port of WRM PRO)" }
     }
@@ -84,10 +132,285 @@ layer WrmApi.Sqlite: WrmApi needs { sql.Db } {
         } catch { _ => fail DbUnavailable { detail: "database unavailable" } }
         made
     }
+
+    // GET /api/auth/config (users.go): the sign-in page's facts — whether an
+    // account exists, the security level, the access model and the transport.
+    // accountCount's failure answers the accounts-unreadable 503; in Blood a
+    // settings read shares the database, so any sql.Error answers it too
+    // (Go caches its settings and cannot hit this path). The route answers the
+    // 503 by failing http.Answered with it (the derive sends the answer).
+    fn auth_config(req: http.Request) -> http.Response fails { http.Answered } {
+        try {
+            wrm.store.ensure_schema()?
+            wrm.users.ensure_schema()?
+            let n = wrm.users.user_count()?
+            let stored = wrm.store.load_all()?
+            let env = env_map()
+            let (fwd, trusted) = transport(req, stored, env)
+            json_ok(auth_config_payload(n, stored, env, fwd, trusted))
+        } catch {
+            _ => fail http.Answered { answer: json_error(503, wrm.users.ACCOUNTS_UNREADABLE_MESSAGE) }
+        }
+    }
+
+    // POST /api/auth/login (users.go). The route only matches POST; the
+    // router's 405 answers other methods (Go's handler writes "Method not
+    // allowed" with the same status). The order of the checks is Go's:
+    // body, transport, the account, its lock, the password, the account
+    // states, the lockdown — then the session and the me answer.
+    fn auth_login(req: http.Request) -> http.Response fails { http.Answered } {
+        let body = req.body_bytes()
+        let .Some(b) = decode_login(body) else {
+            return json_error(400, "Bad JSON")
+        }
+        let username = std.text.trim(text_or(b.username))
+        let password = text_or(b.password)
+        let out = try {
+            wrm.store.ensure_schema()?
+            wrm.users.ensure_schema()?
+            let stored = wrm.store.load_all()?
+            let env = env_map()
+            let (fwd, trusted) = transport(req, stored, env)
+            // signInTransportError: a password over plain HTTP when the level
+            // requires HTTPS (security_level.go).
+            let require_https = wrm.settings.setting_bool("require_https", stored, env)
+            let msg = wrm.users.sign_in_transport_error(require_https, fwd, trusted)
+            if msg.len() > 0 {
+                return json_error(403, msg)
+            }
+            let ip = wrm.users.client_ip(fwd, trusted)
+            let found = wrm.users.load_user_by_name(username)?
+            // An unknown account: the dummy hash keeps a failed sign-in the
+            // same cost whether or not the account exists (users.go).
+            let .Some(user) = found else {
+                let _ = wrm.bcrypt.verify(wrm.users.DUMMY_HASH, password)
+                return json_error(401, "Invalid credentials")
+            }
+            // The account lock (accountAttempt, helpers.go). The in-memory
+            // IP/name attempt limiter is deferred (blood/PORTING.md).
+            let limit = wrm.settings.setting_int("login_max_failures", stored, env)
+            let now = std.sys.Clock.wall()
+            let wait = wrm.users.account_attempt(user.id, now, limit)?
+            if wait > 0 {
+                return json_error(429, wrm.users.account_lock_msg(wait))
+            }
+            // checkPassword (users.go): a bcrypt error reads as a wrong
+            // password; the trimmed-password fallback is for accounts
+            // registered by versions that trimmed passwords.
+            let ok = wrm.bcrypt.verify(user.password_hash, password)
+            let trimmed = std.text.trim(password)
+            if !ok && trimmed != password {
+                ok = wrm.bcrypt.verify(user.password_hash, trimmed)
+            }
+            if !ok {
+                return json_error(401, "Invalid credentials")
+            }
+            // The account states (users.go). The e-mail confirmation and the
+            // directory sign-in limit (localLoginLimited, OIDC) are not
+            // ported: the first stays false until mail lands, the second
+            // never fires until directories land.
+            if user.disabled == 1 && user.activation_pending == 1 {
+                return json_error(403, "Confirm your e-mail address first: open the link WRM sent you when you registered.")
+            }
+            if user.disabled == 1 {
+                return json_error(403, "This account is disabled. Contact an administrator.")
+            }
+            // The break-glass networks (roles.go breakGlassIPAllowed).
+            if wrm.users.user_break_glass(user) && !wrm.users.break_glass_ip_allowed(ip, wrm.settings.get_setting("break_glass_ips", stored, env)) {
+                return json_error(403, "This emergency (break-glass) account may only sign in from the networks the administrator allowed.")
+            }
+            // askSecondStep (passkeys.go): a TOTP or passkey account answers
+            // the second step instead of a session. The second step is not
+            // ported, and a sign-in must never silently skip a second
+            // factor — so the account is refused with the truth.
+            if user.totp_enabled == 1 {
+                return json_error(403, "This account has two-factor sign-in enabled, which this build does not complete yet. Sign in with the WRM PRO binary, or ask an administrator to disable 2FA for the account.")
+            }
+            // finishLogin (users.go): the lockdown first, then the session.
+            let (lock_on, _, _, _) = wrm.users.effective_lockdown(stored, env)
+            if lock_on && !wrm.users.user_break_glass(user) {
+                return json_error(403, wrm.users.LOCKDOWN_MESSAGE)
+            }
+            let restricted = restriction_for(user, stored, env)
+            let max_days = wrm.settings.setting_int("session_max_days", stored, env)
+            let secure = wrm.users.is_https(fwd, trusted)
+            let cookie_name = wrm.users.session_cookie_for(secure)
+            let ua = wrm.users.truncate_str(req.header("User-Agent") ?? "", 300)
+            // createAuthSessionToken's failure answers 500 "Server error"
+            // (finishLogin), whatever the reason.
+            let made = try {
+                wrm.users.create_auth_session(user.id, restricted, now, ip, ua, max_days, cookie_name, secure)?
+            } catch {
+                _ => fail http.Answered { answer: json_error(500, "Server error") }
+            }
+            // finishLogin's user update: Go ignores its error, and so does
+            // this port. Only the transient failures are passed over; any
+            // other database fault answers 503 below.
+            let _ = try { wrm.users.record_sign_in(user.id, now, ip)? } catch {
+                sql.Error.Busy | sql.Error.Timeout | sql.Error.Connection => 0i64,
+                _ => ?
+            }
+            let me = me_payload(user, restricted, stored, env, .None)
+            json_ok(me).with_added_header("Set-Cookie", made.1)
+        } catch {
+            // The session-creation answer above passes through unchanged.
+            http.Answered { answer: a } => fail http.Answered { answer: a },
+            _ => fail http.Answered { answer: json_error(503, wrm.users.DB_DOWN_MESSAGE) }
+        }
+        out
+    }
+
+    // GET /api/auth/me (users.go): the signed-in account's payload, with the
+    // screen_locked member. A session that is not usable answers 401
+    // "Unauthorized"; a database that cannot answer it, 503 (notSignedIn,
+    // db_unknown.go).
+    fn auth_me(req: http.Request) -> http.Response fails { http.Answered } {
+        let out = try {
+            wrm.store.ensure_schema()?
+            wrm.users.ensure_schema()?
+            let stored = wrm.store.load_all()?
+            let env = env_map()
+            let (lock_on, _, _, _) = wrm.users.effective_lockdown(stored, env)
+            let now = std.sys.Clock.wall()
+            let idle = wrm.settings.setting_int("session_idle_hours", stored, env)
+            let sess = wrm.users.lookup_session(req.header("Cookie"), now, idle, lock_on)?
+            let .Some(s) = sess else {
+                return json_error(401, "Unauthorized")
+            }
+            let user = wrm.users.load_user_by_id(s.user_id)?
+            let .Some(u) = user else {
+                // The session's account is gone: nobody is signed in for it.
+                return json_error(401, "Unauthorized")
+            }
+            // screen_locked (users.go): the session is screen-locked and the
+            // lock is not the browser kind. Screen lock itself is not ported
+            // yet, so locked_at stays empty and this reads false.
+            let locked = s.locked_at.len() > 0 && wrm.settings.get_setting("screen_lock_mode", stored, env) != "browser"
+            json_ok(me_payload(u, s.restricted, stored, env, .Some(locked)))
+        } catch {
+            _ => fail http.Answered { answer: json_error(503, wrm.users.DB_DOWN_MESSAGE) }
+        }
+        out
+    }
+
+    // POST /api/auth/logout (users.go): end this session and clear both
+    // cookie forms — every answer carries the clears, the 200 ok one and
+    // the database-down 503 alike (clearAuthCookie runs before the error
+    // check). Only a database that cannot answer says so (notStored).
+    fn auth_logout(req: http.Request) -> http.Response fails { http.Answered } {
+        let out = try {
+            wrm.store.ensure_schema()?
+            wrm.users.ensure_schema()?
+            let stored = wrm.store.load_all()?
+            let env = env_map()
+            let (lock_on, _, _, _) = wrm.users.effective_lockdown(stored, env)
+            let now = std.sys.Clock.wall()
+            let idle = wrm.settings.setting_int("session_idle_hours", stored, env)
+            let sess = wrm.users.lookup_session(req.header("Cookie"), now, idle, lock_on)?
+            let .Some(s) = sess else {
+                // No usable session (or none at all): the cookie is cleared
+                // and the answer is still ok (apiAuthLogoutHandler).
+                return logout_answer(200)
+            }
+            let _ = wrm.users.delete_session(s.id)?
+            logout_answer(200)
+        } catch {
+            // notStored (db_unknown.go): the sign-out text plus what the
+            // database did not store.
+            _ => fail http.Answered { answer: logout_answer(503) }
+        }
+        out
+    }
+}
+
+// The logout answer: {"status": "ok"} with both cookie forms cleared
+// (clearAuthCookie). At 503 the same clears ride the notStored text — the
+// browser forgets its session either way.
+priv fn logout_ok_value() -> std.json.Value {
+    let o = std.json.object()
+    o.push("status", std.json.Value.Str { value: "ok" })
+    o.finish()
+}
+
+priv fn logout_answer(status: u16) -> http.Response {
+    let res = if status == 200 {
+        http.Response.json(200, logout_ok_value())
+    } else {
+        json_error(status, "This browser is signed out, but WRM could not end the sign-in session: end it in your account settings after you sign in again. The database did not store the change. Try again.")
+    }
+    let clears = wrm.users.clear_cookie_headers()
+    let i = 0u64
+    let res2 = res
+    while i < clears.len() {
+        res2 = res2.with_added_header("Set-Cookie", clears[i].clone())
+        i += 1
+    }
+    res2
+}
+
+// ─── The route tests ────────────────────────────────
+//
+// They mirror the Go auth coverage (users_test.go and friends): the config
+// facts, the login gates in Go's order, the session cookie round trip and
+// the logout. Accounts are seeded straight into the in-memory database with
+// a cost-4 bcrypt hash — fast, and the verify reads the cost from the hash.
+
+// Fixture hashes (cost 4, generated once with Go's bcrypt) so the tests
+// seed accounts without drawing salts. hash_password stays private until
+// the register handler wires it, so the tests cannot call it from here.
+const HUNTER2_HASH: str = "$$2a$$04$$2gAmMVqbxY7scH3omZjj7.Z.NuNZlAd/MmumVKBhtKg.x64GM51rm"
+const BOSSPASS_HASH: str = "$$2a$$04$$2gAmMVqbxY7scH3omZjj7.77ArYt5c903.N.9qdCV9ttbHzvTdU76"
+
+// The fixture for a test password (only the two the tests use).
+priv fn fixture_hash(password: str) -> str {
+    if password == "bossPass" { BOSSPASS_HASH } else { HUNTER2_HASH }
+}
+
+test "the seed fixtures verify their passwords" {
+    assert wrm.bcrypt.verify(HUNTER2_HASH, "hunter2")
+    assert !wrm.bcrypt.verify(HUNTER2_HASH, "bossPass")
+    assert wrm.bcrypt.verify(BOSSPASS_HASH, "bossPass")
+}
+
+// seed_user creates an account and answers its id. The flags are Go's
+// columns: admin, disabled, totp_enabled, break_glass.
+priv fn seed_user(name: str, password: str, admin: i64, disabled: i64, totp: i64, break_glass: i64) -> i64 needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    wrm.store.ensure_schema()?
+    wrm.users.ensure_schema()?
+    let hash = fixture_hash(password)
+    let now_str = std.time.format_rfc3339(std.sys.Clock.wall())
+    let _ = sql"INSERT INTO users (username, password_hash, is_admin, disabled, totp_enabled, break_glass, created_at) VALUES ($name, $hash, $admin, $disabled, $totp, $break_glass, $now_str)".exec()?
+    sql"SELECT id FROM users WHERE username = $name".scalar<i64>()?
+}
+
+// seed_session stores a session for a known raw token (the cookie carries
+// the raw token; the database holds its hash). expires_in_secs may be
+// negative: the session is already expired.
+priv fn seed_session(user_id: i64, raw_token: str, expires_in_secs: i64) needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    let now = std.sys.Clock.wall()
+    let now_str = std.time.format_rfc3339(now)
+    let exp = std.time.add(now, std.time.seconds(expires_in_secs)) ?? now
+    let exp_str = std.time.format_rfc3339(exp)
+    let tok = wrm.users.token_hash(raw_token)
+    let _ = sql"INSERT INTO auth_sessions (user_id, token, expires_at, last_active_at, created_at, ip, user_agent, restricted, step_up_at, identity_id) VALUES ($user_id, $tok, $exp_str, $now_str, $now_str, '', '', '', $now_str, 0)".exec()?
+}
+
+// The cookie value of one Set-Cookie header, or "" when there is none.
+priv fn cookie_of(res: http.TestRes, name: str) -> str {
+    let all = res.headers_all("Set-Cookie")
+    let i = 0u64
+    while i < all.len() {
+        let v = http.Cookie.get(all[i].clone(), name) ?? ""
+        if v.len() > 0 {
+            return v
+        }
+        i += 1
+    }
+    ""
 }
 
 test "version endpoint answers" {
-    provide { std.sys.Clock.Live, sql.sqlite.Memory, WrmApi.Sqlite, WrmApi.Http.App, http.Call.Loopback } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, sql.sqlite.Memory, WrmApi.Sqlite, WrmApi.Http.App, http.Call.Loopback } {
         let api = WrmApi.Http.Client { base: "http://local" }
         let v = api.version()?
         assert v.version.contains("wrm-blood")
@@ -95,7 +418,7 @@ test "version endpoint answers" {
 }
 
 test "settings endpoint lists the full table" {
-    provide { std.sys.Clock.Live, sql.sqlite.Memory, WrmApi.Sqlite, WrmApi.Http.App, http.Call.Loopback } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, sql.sqlite.Memory, WrmApi.Sqlite, WrmApi.Http.App, http.Call.Loopback } {
         let api = WrmApi.Http.Client { base: "http://local" }
         let all = api.settings()?
         assert all.len() == 231
@@ -103,7 +426,7 @@ test "settings endpoint lists the full table" {
 }
 
 test "settings endpoint validates and stores a write" {
-    provide { std.sys.Clock.Live, sql.sqlite.Memory, WrmApi.Sqlite, WrmApi.Http.App, http.Call.Loopback } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, sql.sqlite.Memory, WrmApi.Sqlite, WrmApi.Http.App, http.Call.Loopback } {
         let api = WrmApi.Http.Client { base: "http://local" }
         let made = api.set("registration", SettingWrite { value: "open" })?
         assert made.value == "open"
@@ -113,5 +436,221 @@ test "settings endpoint validates and stores a write" {
         // an unknown key is a 404
         let missing = try { api.set("no_such_setting", SettingWrite { value: "x" })? } catch { http.ClientError.Request { .. } | http.ClientError.Response { .. } => SettingRow { key: "", value: "" } }
         assert missing.value == ""
+    }
+}
+
+test "config: first run before any account" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, sql.sqlite.Memory, WrmApi.Sqlite, WrmApi.Http.App, http.Call.Loopback } {
+        let res = http.call_req(http.TestReq.get("/api/auth/config"))
+        assert res.status == 200
+        let body = res.body_text()?
+        assert body.contains("\"first_run\":true")
+        assert body.contains("\"registration_open\":true")
+        // the first-run screen's facts are there
+        assert body.contains("\"security_level\":\"home\"")
+        assert body.contains("\"secure_transport\":true") // the loopback approximation
+        assert body.contains("\"install_profile\":\"personal\"")
+        assert body.contains("\"access_mode\":\"any\"")
+        assert body.contains("\"client_ip\":\"127.0.0.1\"")
+    }
+}
+
+test "config: after an account exists" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, sql.sqlite.Memory, WrmApi.Sqlite, WrmApi.Http.App, http.Call.Loopback } {
+        let _ = seed_user("alice", "hunter2", 1, 0, 0, 0)?
+        let res = http.call_req(http.TestReq.get("/api/auth/config"))
+        assert res.status == 200
+        let body = res.body_text()?
+        assert body.contains("\"first_run\":false")
+        assert body.contains("\"registration_open\":false") // closed by default once accounts exist
+        // the first-run-only keys are gone
+        assert !body.contains("\"security_level\":")
+    }
+}
+
+test "config: registration opens with the setting" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, sql.sqlite.Memory, WrmApi.Sqlite, WrmApi.Http.App, http.Call.Loopback } {
+        let _ = seed_user("alice", "hunter2", 1, 0, 0, 0)?
+        let _ = wrm.store.save("registration", "open")?
+        let res = http.call_req(http.TestReq.get("/api/auth/config"))
+        assert res.status == 200
+        assert (res.body_text()?).contains("\"registration_open\":true")
+    }
+}
+
+test "login: bad JSON is refused" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, sql.sqlite.Memory, WrmApi.Sqlite, WrmApi.Http.App, http.Call.Loopback } {
+        let res = http.call_req(http.TestReq.post("/api/auth/login").body_text("not json"))
+        assert res.status == 400
+        assert (res.body_text()?).contains("\"error\":\"Bad JSON\"")
+    }
+}
+
+test "login: unknown user is invalid credentials" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, sql.sqlite.Memory, WrmApi.Sqlite, WrmApi.Http.App, http.Call.Loopback } {
+        let _ = seed_user("alice", "hunter2", 1, 0, 0, 0)?
+        let res = http.call_req(http.TestReq.post("/api/auth/login").body_json("{\"username\":\"bob\",\"password\":\"hunter2\"}"))
+        assert res.status == 401
+        assert (res.body_text()?).contains("\"error\":\"Invalid credentials\"")
+    }
+}
+
+test "login: wrong password is invalid credentials" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, sql.sqlite.Memory, WrmApi.Sqlite, WrmApi.Http.App, http.Call.Loopback } {
+        let _ = seed_user("alice", "hunter2", 1, 0, 0, 0)?
+        let res = http.call_req(http.TestReq.post("/api/auth/login").body_json("{\"username\":\"alice\",\"password\":\"wrong\"}"))
+        assert res.status == 401
+        assert (res.body_text()?).contains("\"error\":\"Invalid credentials\"")
+    }
+}
+
+test "login: the right password signs in and answers me" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, sql.sqlite.Memory, WrmApi.Sqlite, WrmApi.Http.App, http.Call.Loopback } {
+        let _ = seed_user("alice", "hunter2", 1, 0, 0, 0)?
+        let res = http.call_req(http.TestReq.post("/api/auth/login").body_json("{\"username\":\"alice\",\"password\":\"hunter2\"}").header("User-Agent", "wrm-test"))
+        assert res.status == 200
+        // the session cookie: the plain form over the plain listener
+        let cookie = cookie_of(res, "wrm_session")
+        assert cookie.len() > 0
+        assert cookie.len() <= 200 // Go refuses a longer cookie value
+        // the me answer comes with the sign-in (finishLogin's answerMe)
+        let body = res.body_text()?
+        assert body.contains("\"username\":\"alice\"")
+        assert body.contains("\"is_admin\":true")
+        assert body.contains("\"id\":")
+        // the same cookie signs the me route in
+        let me = http.call_req(http.TestReq.get("/api/auth/me").header("Cookie", "wrm_session=${cookie}"))
+        assert me.status == 200
+        assert (me.body_text()?).contains("\"username\":\"alice\"")
+        assert (me.body_text()?).contains("\"screen_locked\":false")
+    }
+}
+
+test "login: a restricted account's session is restricted" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, sql.sqlite.Memory, WrmApi.Sqlite, WrmApi.Http.App, http.Call.Loopback } {
+        // must_change_password: the session starts restricted (restrictionFor)
+        wrm.store.ensure_schema()?
+        wrm.users.ensure_schema()?
+        let name = "carl"
+        let hash = HUNTER2_HASH
+        let now_str = std.time.format_rfc3339(std.sys.Clock.wall())
+        let _ = sql"INSERT INTO users (username, password_hash, is_admin, must_change_password, created_at) VALUES ($name, $hash, 0, 1, $now_str)".exec()?
+        let res = http.call_req(http.TestReq.post("/api/auth/login").body_json("{\"username\":\"carl\",\"password\":\"hunter2\"}"))
+        assert res.status == 200
+        assert (res.body_text()?).contains("\"restricted\":\"password\"")
+    }
+}
+
+test "login: disabled account is refused" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, sql.sqlite.Memory, WrmApi.Sqlite, WrmApi.Http.App, http.Call.Loopback } {
+        let _ = seed_user("alice", "hunter2", 0, 1, 0, 0)?
+        let res = http.call_req(http.TestReq.post("/api/auth/login").body_json("{\"username\":\"alice\",\"password\":\"hunter2\"}"))
+        assert res.status == 403
+        assert (res.body_text()?).contains("This account is disabled")
+    }
+}
+
+test "login: a 2FA account is refused, never skipped" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, sql.sqlite.Memory, WrmApi.Sqlite, WrmApi.Http.App, http.Call.Loopback } {
+        let _ = seed_user("alice", "hunter2", 0, 0, 1, 0)?
+        let res = http.call_req(http.TestReq.post("/api/auth/login").body_json("{\"username\":\"alice\",\"password\":\"hunter2\"}"))
+        assert res.status == 403
+        assert (res.body_text()?).contains("two-factor")
+    }
+}
+
+test "login: the account locks after the allowed failures" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, sql.sqlite.Memory, WrmApi.Sqlite, WrmApi.Http.App, http.Call.Loopback } {
+        let _ = seed_user("alice", "hunter2", 0, 0, 0, 0)?
+        let _ = wrm.store.save("login_max_failures", "3")?
+        // three wrong passwords: counted, the third one locks the account
+        for i in 0..3 {
+            let res = http.call_req(http.TestReq.post("/api/auth/login").body_json("{\"username\":\"alice\",\"password\":\"wrong\"}"))
+            assert res.status == 401
+        }
+        // the next one is refused while the lock lasts
+        let res = http.call_req(http.TestReq.post("/api/auth/login").body_json("{\"username\":\"alice\",\"password\":\"wrong\"}"))
+        assert res.status == 429
+        assert (res.body_text()?).contains("Account temporarily locked")
+        // and the right password cannot get in while it lasts
+        let ok = http.call_req(http.TestReq.post("/api/auth/login").body_json("{\"username\":\"alice\",\"password\":\"hunter2\"}"))
+        assert ok.status == 429
+    }
+}
+
+test "login: lockdown refuses everyone but the break-glass administrator" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, sql.sqlite.Memory, WrmApi.Sqlite, WrmApi.Http.App, http.Call.Loopback } {
+        let _ = seed_user("alice", "hunter2", 0, 0, 0, 0)?
+        let _ = seed_user("boss", "bossPass", 1, 0, 0, 1)? // break-glass admin
+        let _ = wrm.store.save("_lockdown", "{\"on\":true,\"reason\":\"maintenance\"}")?
+        let res = http.call_req(http.TestReq.post("/api/auth/login").body_json("{\"username\":\"alice\",\"password\":\"hunter2\"}"))
+        assert res.status == 403
+        assert (res.body_text()?).contains("WRM is in lockdown")
+        // the break-glass administrator still signs in
+        let bg = http.call_req(http.TestReq.post("/api/auth/login").body_json("{\"username\":\"boss\",\"password\":\"bossPass\"}"))
+        assert bg.status == 200
+    }
+}
+
+test "login: the environment forces the lockdown" {
+    let patch = try { std.sys.EnvPatch.new().set("WRM_LOCKDOWN", "1")? } catch { std.Malformed => std.sys.EnvPatch.new() }
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Fixed(std.sys.EnvMap.apply(std.sys.EnvMap.empty(), patch)), sql.sqlite.Memory, WrmApi.Sqlite, WrmApi.Http.App, http.Call.Loopback } {
+        let _ = seed_user("boss", "bossPass", 1, 0, 0, 1)?
+        let res = http.call_req(http.TestReq.post("/api/auth/login").body_json("{\"username\":\"boss\",\"password\":\"bossPass\"}"))
+        assert res.status == 200 // the break-glass administrator is exempt
+        let _ = seed_user("alice", "hunter2", 0, 0, 0, 0)?
+        let plain = http.call_req(http.TestReq.post("/api/auth/login").body_json("{\"username\":\"alice\",\"password\":\"hunter2\"}"))
+        assert plain.status == 403
+    }
+}
+
+test "me: no session is unauthorized" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, sql.sqlite.Memory, WrmApi.Sqlite, WrmApi.Http.App, http.Call.Loopback } {
+        let res = http.call_req(http.TestReq.get("/api/auth/me"))
+        assert res.status == 401
+        assert (res.body_text()?).contains("\"error\":\"Unauthorized\"")
+    }
+}
+
+test "me: an expired session is unauthorized" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, sql.sqlite.Memory, WrmApi.Sqlite, WrmApi.Http.App, http.Call.Loopback } {
+        let id = seed_user("alice", "hunter2", 0, 0, 0, 0)?
+        seed_session(id, "oldtoken", -3600)? // expired an hour ago
+        let res = http.call_req(http.TestReq.get("/api/auth/me").header("Cookie", "wrm_session=oldtoken"))
+        assert res.status == 401
+        assert (res.body_text()?).contains("\"error\":\"Unauthorized\"")
+    }
+}
+
+test "logout: ends the session and clears the cookie" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, sql.sqlite.Memory, WrmApi.Sqlite, WrmApi.Http.App, http.Call.Loopback } {
+        let id = seed_user("alice", "hunter2", 0, 0, 0, 0)?
+        seed_session(id, "tok123", 30 * 86400)?
+        let res = http.call_req(http.TestReq.post("/api/auth/logout").header("Cookie", "wrm_session=tok123"))
+        assert res.status == 200
+        assert (res.body_text()?).contains("\"status\":\"ok\"")
+        // both cookie forms are cleared
+        let clears = res.headers_all("Set-Cookie")
+        assert clears.len() == 2
+        // the session is gone: the same cookie no longer signs in
+        let me = http.call_req(http.TestReq.get("/api/auth/me").header("Cookie", "wrm_session=tok123"))
+        assert me.status == 401
+    }
+}
+
+test "logout: without a session is still ok" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, sql.sqlite.Memory, WrmApi.Sqlite, WrmApi.Http.App, http.Call.Loopback } {
+        let res = http.call_req(http.TestReq.post("/api/auth/logout"))
+        assert res.status == 200
+        assert (res.body_text()?).contains("\"status\":\"ok\"")
+    }
+}
+
+test "a wrong method on login is refused" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, sql.sqlite.Memory, WrmApi.Sqlite, WrmApi.Http.App, http.Call.Loopback } {
+        // the router answers 405 for a GET on the POST-only route (Go's
+        // handler writes "Method not allowed" with the same status)
+        let res = http.call_req(http.TestReq.get("/api/auth/login"))
+        assert res.status == 405
     }
 }

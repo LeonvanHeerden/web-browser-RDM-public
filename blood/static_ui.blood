@@ -35,7 +35,7 @@ priv fn clean_target(req: http.Request) -> str {
 // The static tree the tests serve from: the repo's UI tree, one level up.
 test "static ui serves the tree and blocks traversal" {
     let patch = try { std.sys.EnvPatch.new().set("BLOOD_STATIC_DIR", "../remote-manager/static")? } catch { std.Malformed => std.sys.EnvPatch.new() }
-    provide { std.sys.SystemFs, std.sys.Env.Fixed(std.sys.EnvMap.apply(std.sys.EnvMap.empty(), patch)), std.sys.Clock.Live, sql.sqlite.Memory, WrmApi.Sqlite, WrmApi.Http.App, StaticUi, http.Call.Loopback } {
+    provide { std.sys.SystemFs, std.sys.Env.Fixed(std.sys.EnvMap.apply(std.sys.EnvMap.empty(), patch)), std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory, WrmApi.Sqlite, WrmApi.Http.App, StaticUi, http.Call.Loopback } {
         // the index is served from the tree
         let idx = http.call(http.Method.Get, "/", "", "")
         assert idx.status == 200
