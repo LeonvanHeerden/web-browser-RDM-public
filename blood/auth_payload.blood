@@ -52,7 +52,15 @@ pub struct LoginBody {
     password: Option<str>,
 }
 
+// The general API body cap (security.go's default, 1 MB, applied there with
+// http.MaxBytesReader). A larger login body is refused like Go's decoder
+// refuses it: as Bad JSON.
+pub const MAX_API_BODY: u64 = 1048576
+
 pub fn decode_login(bytes: [u8]) -> Option<LoginBody> {
+    if bytes.len() > MAX_API_BODY {
+        return .None
+    }
     let out = try {
         let b: LoginBody = std.json.decode_bytes<LoginBody>(bytes)?
         .Some(b)

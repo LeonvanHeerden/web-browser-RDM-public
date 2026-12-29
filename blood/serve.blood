@@ -89,6 +89,28 @@ priv fn env_map() -> Map<str, str> needs { std.sys.Env } {
     env
 }
 
+// CSRF protection (security.go securityMiddleware): a state-changing request
+// must carry the custom header that only same-origin script can set, and its
+// Origin (or Referer) must name this host. Approximation: the host is the
+// Host header, which Blood's request exposes; Go's originAllowed also checks
+// the configured origins, which are not ported yet.
+priv fn csrf_blocked(req: http.Request) -> bool {
+    if (req.header("X-WRM-Request") ?? "") != "1" {
+        return true
+    }
+    let origin_hdr = req.header("Origin") ?? ""
+    let origin = if origin_hdr.len() > 0 { origin_hdr } else { req.header("Referer") ?? "" }
+    if origin.len() == 0 {
+        return false
+    }
+    if origin == "null" {
+        return true
+    }
+    let parts: Vec<str> = origin.split("/")
+    let host = req.header("Host") ?? ""
+    !(host.len() > 0 && parts.len() >= 3 && parts[2] == host)
+}
+
 // The transport facts of a request and how far they are trusted (the
 // approximation in users.blood: loopback unless the environment says
 // otherwise).
@@ -159,6 +181,9 @@ layer WrmApi.Sqlite: WrmApi needs { sql.Db, std.sys.Env, std.sys.Random, std.sys
     // body, transport, the account, its lock, the password, the account
     // states, the lockdown — then the session and the me answer.
     fn auth_login(req: http.Request) -> http.Response fails { http.Answered } {
+        if csrf_blocked(req) {
+            return json_error(403, "Request blocked by CSRF protection — reload the page and try again")
+        }
         let body = req.body_bytes()
         let .Some(b) = decode_login(body) else {
             return json_error(400, "Bad JSON")
@@ -298,6 +323,9 @@ layer WrmApi.Sqlite: WrmApi needs { sql.Db, std.sys.Env, std.sys.Random, std.sys
     // the database-down 503 alike (clearAuthCookie runs before the error
     // check). Only a database that cannot answer says so (notStored).
     fn auth_logout(req: http.Request) -> http.Response fails { http.Answered } {
+        if csrf_blocked(req) {
+            return json_error(403, "Request blocked by CSRF protection — reload the page and try again")
+        }
         let out = try {
             wrm.store.ensure_schema()?
             wrm.users.ensure_schema()?
@@ -480,7 +508,7 @@ test "config: registration opens with the setting" {
 
 test "login: bad JSON is refused" {
     provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, sql.sqlite.Memory, WrmApi.Sqlite, WrmApi.Http.App, http.Call.Loopback } {
-        let res = http.call_req(http.TestReq.post("/api/auth/login").body_text("not json"))
+        let res = http.call_req(http.TestReq.post("/api/auth/login").header("X-WRM-Request", "1").body_text("not json"))
         assert res.status == 400
         assert (res.body_text()?).contains("\"error\":\"Bad JSON\"")
     }
@@ -489,7 +517,7 @@ test "login: bad JSON is refused" {
 test "login: unknown user is invalid credentials" {
     provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, sql.sqlite.Memory, WrmApi.Sqlite, WrmApi.Http.App, http.Call.Loopback } {
         let _ = seed_user("alice", "hunter2", 1, 0, 0, 0)?
-        let res = http.call_req(http.TestReq.post("/api/auth/login").body_json("{\"username\":\"bob\",\"password\":\"hunter2\"}"))
+        let res = http.call_req(http.TestReq.post("/api/auth/login").header("X-WRM-Request", "1").body_json("{\"username\":\"bob\",\"password\":\"hunter2\"}"))
         assert res.status == 401
         assert (res.body_text()?).contains("\"error\":\"Invalid credentials\"")
     }
@@ -498,7 +526,7 @@ test "login: unknown user is invalid credentials" {
 test "login: wrong password is invalid credentials" {
     provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, sql.sqlite.Memory, WrmApi.Sqlite, WrmApi.Http.App, http.Call.Loopback } {
         let _ = seed_user("alice", "hunter2", 1, 0, 0, 0)?
-        let res = http.call_req(http.TestReq.post("/api/auth/login").body_json("{\"username\":\"alice\",\"password\":\"wrong\"}"))
+        let res = http.call_req(http.TestReq.post("/api/auth/login").header("X-WRM-Request", "1").body_json("{\"username\":\"alice\",\"password\":\"wrong\"}"))
         assert res.status == 401
         assert (res.body_text()?).contains("\"error\":\"Invalid credentials\"")
     }
@@ -507,7 +535,7 @@ test "login: wrong password is invalid credentials" {
 test "login: the right password signs in and answers me" {
     provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, sql.sqlite.Memory, WrmApi.Sqlite, WrmApi.Http.App, http.Call.Loopback } {
         let _ = seed_user("alice", "hunter2", 1, 0, 0, 0)?
-        let res = http.call_req(http.TestReq.post("/api/auth/login").body_json("{\"username\":\"alice\",\"password\":\"hunter2\"}").header("User-Agent", "wrm-test"))
+        let res = http.call_req(http.TestReq.post("/api/auth/login").header("X-WRM-Request", "1").body_json("{\"username\":\"alice\",\"password\":\"hunter2\"}").header("User-Agent", "wrm-test"))
         assert res.status == 200
         // the session cookie: the plain form over the plain listener
         let cookie = cookie_of(res, "wrm_session")
@@ -535,7 +563,7 @@ test "login: a restricted account's session is restricted" {
         let hash = HUNTER2_HASH
         let now_str = std.time.format_rfc3339(std.sys.Clock.wall())
         let _ = sql"INSERT INTO users (username, password_hash, is_admin, must_change_password, created_at) VALUES ($name, $hash, 0, 1, $now_str)".exec()?
-        let res = http.call_req(http.TestReq.post("/api/auth/login").body_json("{\"username\":\"carl\",\"password\":\"hunter2\"}"))
+        let res = http.call_req(http.TestReq.post("/api/auth/login").header("X-WRM-Request", "1").body_json("{\"username\":\"carl\",\"password\":\"hunter2\"}"))
         assert res.status == 200
         assert (res.body_text()?).contains("\"restricted\":\"password\"")
     }
@@ -544,7 +572,7 @@ test "login: a restricted account's session is restricted" {
 test "login: disabled account is refused" {
     provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, sql.sqlite.Memory, WrmApi.Sqlite, WrmApi.Http.App, http.Call.Loopback } {
         let _ = seed_user("alice", "hunter2", 0, 1, 0, 0)?
-        let res = http.call_req(http.TestReq.post("/api/auth/login").body_json("{\"username\":\"alice\",\"password\":\"hunter2\"}"))
+        let res = http.call_req(http.TestReq.post("/api/auth/login").header("X-WRM-Request", "1").body_json("{\"username\":\"alice\",\"password\":\"hunter2\"}"))
         assert res.status == 403
         assert (res.body_text()?).contains("This account is disabled")
     }
@@ -553,7 +581,7 @@ test "login: disabled account is refused" {
 test "login: a 2FA account is refused, never skipped" {
     provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, sql.sqlite.Memory, WrmApi.Sqlite, WrmApi.Http.App, http.Call.Loopback } {
         let _ = seed_user("alice", "hunter2", 0, 0, 1, 0)?
-        let res = http.call_req(http.TestReq.post("/api/auth/login").body_json("{\"username\":\"alice\",\"password\":\"hunter2\"}"))
+        let res = http.call_req(http.TestReq.post("/api/auth/login").header("X-WRM-Request", "1").body_json("{\"username\":\"alice\",\"password\":\"hunter2\"}"))
         assert res.status == 403
         assert (res.body_text()?).contains("two-factor")
     }
@@ -565,15 +593,15 @@ test "login: the account locks after the allowed failures" {
         let _ = wrm.store.save("login_max_failures", "3")?
         // three wrong passwords: counted, the third one locks the account
         for i in 0..3 {
-            let res = http.call_req(http.TestReq.post("/api/auth/login").body_json("{\"username\":\"alice\",\"password\":\"wrong\"}"))
+            let res = http.call_req(http.TestReq.post("/api/auth/login").header("X-WRM-Request", "1").body_json("{\"username\":\"alice\",\"password\":\"wrong\"}"))
             assert res.status == 401
         }
         // the next one is refused while the lock lasts
-        let res = http.call_req(http.TestReq.post("/api/auth/login").body_json("{\"username\":\"alice\",\"password\":\"wrong\"}"))
+        let res = http.call_req(http.TestReq.post("/api/auth/login").header("X-WRM-Request", "1").body_json("{\"username\":\"alice\",\"password\":\"wrong\"}"))
         assert res.status == 429
         assert (res.body_text()?).contains("Account temporarily locked")
         // and the right password cannot get in while it lasts
-        let ok = http.call_req(http.TestReq.post("/api/auth/login").body_json("{\"username\":\"alice\",\"password\":\"hunter2\"}"))
+        let ok = http.call_req(http.TestReq.post("/api/auth/login").header("X-WRM-Request", "1").body_json("{\"username\":\"alice\",\"password\":\"hunter2\"}"))
         assert ok.status == 429
     }
 }
@@ -583,11 +611,11 @@ test "login: lockdown refuses everyone but the break-glass administrator" {
         let _ = seed_user("alice", "hunter2", 0, 0, 0, 0)?
         let _ = seed_user("boss", "bossPass", 1, 0, 0, 1)? // break-glass admin
         let _ = wrm.store.save("_lockdown", "{\"on\":true,\"reason\":\"maintenance\"}")?
-        let res = http.call_req(http.TestReq.post("/api/auth/login").body_json("{\"username\":\"alice\",\"password\":\"hunter2\"}"))
+        let res = http.call_req(http.TestReq.post("/api/auth/login").header("X-WRM-Request", "1").body_json("{\"username\":\"alice\",\"password\":\"hunter2\"}"))
         assert res.status == 403
         assert (res.body_text()?).contains("WRM is in lockdown")
         // the break-glass administrator still signs in
-        let bg = http.call_req(http.TestReq.post("/api/auth/login").body_json("{\"username\":\"boss\",\"password\":\"bossPass\"}"))
+        let bg = http.call_req(http.TestReq.post("/api/auth/login").header("X-WRM-Request", "1").body_json("{\"username\":\"boss\",\"password\":\"bossPass\"}"))
         assert bg.status == 200
     }
 }
@@ -596,10 +624,10 @@ test "login: the environment forces the lockdown" {
     let patch = try { std.sys.EnvPatch.new().set("WRM_LOCKDOWN", "1")? } catch { std.Malformed => std.sys.EnvPatch.new() }
     provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Fixed(std.sys.EnvMap.apply(std.sys.EnvMap.empty(), patch)), sql.sqlite.Memory, WrmApi.Sqlite, WrmApi.Http.App, http.Call.Loopback } {
         let _ = seed_user("boss", "bossPass", 1, 0, 0, 1)?
-        let res = http.call_req(http.TestReq.post("/api/auth/login").body_json("{\"username\":\"boss\",\"password\":\"bossPass\"}"))
+        let res = http.call_req(http.TestReq.post("/api/auth/login").header("X-WRM-Request", "1").body_json("{\"username\":\"boss\",\"password\":\"bossPass\"}"))
         assert res.status == 200 // the break-glass administrator is exempt
         let _ = seed_user("alice", "hunter2", 0, 0, 0, 0)?
-        let plain = http.call_req(http.TestReq.post("/api/auth/login").body_json("{\"username\":\"alice\",\"password\":\"hunter2\"}"))
+        let plain = http.call_req(http.TestReq.post("/api/auth/login").header("X-WRM-Request", "1").body_json("{\"username\":\"alice\",\"password\":\"hunter2\"}"))
         assert plain.status == 403
     }
 }
@@ -626,7 +654,7 @@ test "logout: ends the session and clears the cookie" {
     provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, sql.sqlite.Memory, WrmApi.Sqlite, WrmApi.Http.App, http.Call.Loopback } {
         let id = seed_user("alice", "hunter2", 0, 0, 0, 0)?
         seed_session(id, "tok123", 30 * 86400)?
-        let res = http.call_req(http.TestReq.post("/api/auth/logout").header("Cookie", "wrm_session=tok123"))
+        let res = http.call_req(http.TestReq.post("/api/auth/logout").header("X-WRM-Request", "1").header("Cookie", "wrm_session=tok123"))
         assert res.status == 200
         assert (res.body_text()?).contains("\"status\":\"ok\"")
         // both cookie forms are cleared
@@ -640,9 +668,43 @@ test "logout: ends the session and clears the cookie" {
 
 test "logout: without a session is still ok" {
     provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, sql.sqlite.Memory, WrmApi.Sqlite, WrmApi.Http.App, http.Call.Loopback } {
-        let res = http.call_req(http.TestReq.post("/api/auth/logout"))
+        let res = http.call_req(http.TestReq.post("/api/auth/logout").header("X-WRM-Request", "1"))
         assert res.status == 200
         assert (res.body_text()?).contains("\"status\":\"ok\"")
+    }
+}
+
+test "login and logout refuse a request without the CSRF header" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, sql.sqlite.Memory, WrmApi.Sqlite, WrmApi.Http.App, http.Call.Loopback } {
+        let _ = seed_user("alice", "hunter2", 0, 0, 0, 0)?
+        let bare = http.call_req(http.TestReq.post("/api/auth/login").body_json("{\"username\":\"alice\",\"password\":\"hunter2\"}"))
+        assert bare.status == 403
+        assert (bare.body_text()?).contains("CSRF")
+        let out = http.call_req(http.TestReq.post("/api/auth/logout"))
+        assert out.status == 403
+    }
+}
+
+test "login refuses a cross-site origin and accepts its own host" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, sql.sqlite.Memory, WrmApi.Sqlite, WrmApi.Http.App, http.Call.Loopback } {
+        let _ = seed_user("alice", "hunter2", 0, 0, 0, 0)?
+        let evil = http.call_req(http.TestReq.post("/api/auth/login").header("X-WRM-Request", "1").header("Origin", "https://evil.example").header("Host", "wrm.local").body_json("{\"username\":\"alice\",\"password\":\"hunter2\"}"))
+        assert evil.status == 403
+        let own = http.call_req(http.TestReq.post("/api/auth/login").header("X-WRM-Request", "1").header("Origin", "https://wrm.local").header("Host", "wrm.local").body_json("{\"username\":\"alice\",\"password\":\"hunter2\"}"))
+        assert own.status == 200
+    }
+}
+
+test "login: a body over the 1 MB API cap is refused" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, sql.sqlite.Memory, WrmApi.Sqlite, WrmApi.Http.App, http.Call.Loopback } {
+        let big = Vec.new<u8>()
+        for i in 0..MAX_API_BODY + 1 {
+            big.push(97)
+        }
+        // The framework's request cap answers first (413); the handler's own
+        // check (decode_login) is the second guard behind it.
+        let res = http.call_req(http.TestReq.post("/api/auth/login").header("X-WRM-Request", "1").body_bytes(big.view_of()))
+        assert res.status == 413
     }
 }
 
