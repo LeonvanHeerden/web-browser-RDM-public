@@ -15,8 +15,8 @@ update it as phases land.
 | `settings.blood` | Port of `remote-manager/settings.go`: the **full 231-entry settingSpec table** (generated from the Go source), Go-faithful `validate` (bool normalisation, int min/max, case-insensitive enums, json `"" -> "[]"`), `env_name` + alias env forcing, `resolve` (env > stored > default, invalid env falls through) |
 | `store.blood` | Port of the `app_settings` storage (initDB in `main.go`): `ensure_schema` (`CREATE TABLE IF NOT EXISTS`, additive), `load_all`, `save` (upsert) |
 | `audit.blood` | Port of the audit redaction rules from `remote-manager/audit.go` (`is_secret_key`, `redact_detail`) |
-| Tests | 82 tests, all passing (`blood test`), incl. SQLite round-trip, additive-migration, static-UI prefix/traversal/redirect, bcrypt and the auth routes |
-| Build | `blood check`, `blood lint` (0 findings), `blood test`, `blood build` all green; binary smoke-tested end to end against a real SQLite file |
+| Tests | 124 tests, all passing (`blood test`), incl. SQLite round-trip, additive-migration, static-UI prefix/traversal/redirect, bcrypt, the auth and register routes, the audit chain (Go-written fixture, mark, chained append) and the Workboard storage |
+| Build | `blood check`, `blood lint` (0 warnings; advice lines remain), `blood test`, `blood build` all green; binary smoke-tested end to end against a real SQLite file |
 
 Scale of what remains: `remote-manager/` is **653 Go files (~268,500 lines, 323 test
 files)** plus a **4.7 MB** embedded web UI (`static/`, 40 files). The skeleton above
@@ -205,6 +205,28 @@ checks (top-bar overlap), which need sign-in and are carried by P3.
 **P2 is done.** The sessions API wiring and in-memory runtime state land
 with P3 (above); P2's exit gate is met.
 
+**P2 storage, next group — the Workboard state (`user_state_store.blood`).**
+Ported the storage of `user_ui` (the per-user tiles, layouts and preferences,
+`user_ui.go`) and `user_events` (the Workboard's in-app event list,
+`workboard.go`): both tables with Go's exact columns (`CREATE TABLE IF NOT
+EXISTS`, no ALTER because Go adds no later column) and the
+`idx_user_events_user` index. `user_ui` has the key allow-list and the 256 KiB
+cap; `user_events` has the title and body limits, the 200-event keep count, the
+one-copy-a-day rule for repeated `credential.*`, `git.new_version` and
+`git.job_upcoming` events, the list limit default, unread, mark read (200 ids
+at most), mark all and clear. The functions stay `priv` until the API layer
+wires them. Tests: the Blood tables match Go's columns (checked with
+`PRAGMA table_info`); Go's CREATE statements, copied verbatim, are accepted;
+and a repeated `ensure_schema` is a no-op that keeps the rows. A cross-binary
+check by hand (not in the suite): the Go binary from the same branch starts on
+a Blood-written database and the reverse, with no `Upgraded table` line.
+**Not ported:** the `/api/me/ui` and `/api/me/events` handlers, the
+`events_changed` push, the callers of `recordUserEvent` (notify, credentials,
+git), and `ensureTable`'s set-aside (neither table had an earlier layout).
+**Still open** in P2: `security_deviations`, `known_hosts`, `snippets`,
+`bookmarks`, the notify tables, the vault and proxy tables, teams and sharing,
+SSO and provisioning, and the inventory, backup, cluster, AI and git schemas.
+
 **P3 — accounts & access model.** Users, roles, security levels, access modes
 (any/allowlist/proxy). ~~Gate: owner decision on unaudited crypto~~
 **Crypto gate decided (2026-12-28): use Blood's crypto** (see blocker 1);
@@ -297,6 +319,36 @@ sessions and the auth API.** Four new modules plus the auth routes:
 - **Lint:** `blood lint` reports 0 warnings. One advice remains
   (`sign_in_transport_error` takes two `bool`s; left as is).
 
+**P3, registration — `POST /api/auth/register` (`serve.blood` `auth_register`).**
+Follows Go's `apiAuthRegisterHandler`: CSRF, body, transport, account count, the
+`registration` setting, the directory-only rule, username and password rules,
+the e-mail rule, a cost-12 bcrypt hash, the insert and then the sign-in. The
+sign-in finish (`finish_sign_in`: lockdown, session cookie, sign-in record, me
+answer) is shared with login. `hash_password` is `pub` now. Refused with the
+reason, never silently skipped:
+
+- **The first account.** Go needs the setup code and the first-run choices
+  (install profile, access mode, security level, HTTPS); neither is ported, so a
+  database with no accounts answers 403. A fresh Blood database cannot create its
+  administrator yet; the Go binary does that (see the owner decisions).
+- **E-mail confirmation.** When the shared `mail_settings` row says mail is
+  ready, the route answers 403 instead of sending a link. A database with no
+  `mail_settings` table counts as not ready, as in Go. A public URL of only
+  slashes is not ready either (Go's `mailLinkBase` trims it).
+- **`local_login=break_glass`.** Go allows registration there when no directory
+  provider is enabled; this build cannot count providers, so it refuses.
+
+Deferred: the in-memory attempt limiter (as for sign-in), the `auth.register`
+audit entry (the audit write path arrives with P4), and the first-run fields,
+which the route never reads (a wrong type there answers `Bad JSON` in Go). The
+transport approximation is the same as login's. `auth_config` still reports
+`setup_code_required: false`, a stale TODO that now reads oddly next to the
+first-account refusal. Tests: 11 `register` tests in `serve.blood` (closed,
+open with a verifying cost-12 hash, duplicate, username and password messages,
+CSRF, bad JSON, mail refusal, break-glass refusal, lockdown, sign-in through
+login). Cross-checked with `golang.org/x/crypto/bcrypt` v0.61.0: it verifies a
+Blood-written hash and rejects a wrong password.
+
 **P4 — addons.** Git workspace, jobs, notifications, lint, MCP (`pkg/mcp` exists).
 Each addon gets its own module + tests mirroring the Go `_test.go` coverage.
 
@@ -350,9 +402,33 @@ ported, so those logs are refused too. Tests: a valid mark verifies; a log cut
 off before its mark, a changed mark, a mark from another key, an unreadable
 mark and a log that starts at another entry are each refused.
 
-Still to port: the chained writes (they move the mark in the same
-transaction), key rotation (the earlier signing keys), retention moves, the
-in-process memory of the newest mark, and the admin API.
+Cross-binary check (`audit_go_fixture.blood`): the 11-row log that the Go binary
+wrote, with its `_audit_mark`, verifies in full. A copy cut off before the mark's
+last entry is refused.
+
+**P4, fifth increment — the chained write (`audit_append.blood`).** Ported
+Go's `auditAppend` branch that writes one entry and moves the signed mark in the
+same transaction. The transaction takes the write lock first (`sql.tx_write`,
+as `auditTx` does). The new row's hash is the chain hash over the previous hash
+and the fields; the mark is the JSON Go writes (field order and escapes), with
+its MAC under the chain key, and `first_id`, `first_ts` and `keyed_from` follow
+`auditExtend`. A log without a mark gets its mark together with
+`security.audit_mark_created`, as Go writes it. Requests the chain cannot take
+are refused with nothing written: no data key, a NUL byte, an unreadable,
+forged or unreached mark, or a moved start. `format_rfc3339` keeps nanoseconds,
+so the stamp is cut to whole seconds (`now_rfc`) before it is written. Tests:
+the Go vectors for an empty log, four appends and a legacy log; a Go-written log
+that Blood extends; tamper detection after an append; each refusal. A scratch
+run of Go's own verifier accepted the logs Blood wrote.
+
+**Not ported:** `security.audit_broken` (a forged, unreached or moved-start log is
+refused instead of recorded), earlier signing keys after a key rotation, the
+in-process memory of the newest mark (so a rolled-back database is not detected
+across a process), the retention trim (`auditTrim`) and its moves of the start,
+the PostgreSQL form, the `auditWrite` call sites (redaction, the details limit,
+the program log, alerts, SIEM, `keepWrite`), and the admin API. Legacy logs with
+unkeyed entries: Blood appends and writes the mark, but `verify_chain` still
+refuses such a log at the unkeyed entry (existing behaviour).
 
 **P5 — parity & ship gate.** Feature-by-feature diff vs. the Go binary; version,
 CHANGELOG, release notes, help articles (en/hr) per repo conventions; security
@@ -385,6 +461,10 @@ exit gate (fourth increment above). Session/cookie plumbing lands with P3.
 
 ## Decisions needed from the owner
 
+0. **First administrator on a Blood database.** Registration refuses the first
+   account (no setup code or first-run choices yet). Decide whether to port the
+   setup-code flow next, or to keep the Go binary as the only way to create the
+   first administrator until P5.
 1. ~~**Crypto gate:**~~ **Decided (2026-12-28): use Blood's crypto**, in the
    Go-compatible format (see blocker 1 above and `blood/crypto.blood`). The
    caveat stands: Blood's crypto is unaudited, so the Go binary stays the

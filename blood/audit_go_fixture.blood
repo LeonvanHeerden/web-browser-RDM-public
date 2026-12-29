@@ -5,13 +5,10 @@ namespace wrm.audit
 // these rows were produced by remote-manager/ itself, so they test the Blood verifier
 // against real Go output.
 //
-// Two results are pinned, not hidden:
-//   - The Go binary keeps a signed mark (`_audit_mark`) in app_settings, and verify_chain
-//     refuses any log that has one (the mark is not ported yet). The chain test therefore
-//     removes that one row first, to check the hash chain on its own. The mark is not part of
-//     any entry's hash.
-//   - The full log, mark included, is refused with the reason, so the gap stays visible
-//     until the mark is ported.
+// The Go binary also keeps a signed mark (`_audit_mark` in app_settings). The mark is not
+// part of any entry's hash. Two tests remove it to check the hash chain on its own; the full
+// log, mark included, is checked against the mark, and a log cut off before the mark is
+// refused.
 
 // The data key of the fixture: the 32 bytes of the test key the Go binary got as
 // ENCRYPTION_KEY (legacyDeriveKey keeps the first 32 bytes). A test value, not a secret.
@@ -42,13 +39,23 @@ test "the chain written by the Go binary verifies in full" {
     }
 }
 
-test "the full Go log with its signed mark is refused, not passed" {
+test "the full Go log with its signed mark verifies" {
     provide { std.sys.SystemFs, std.sys.Clock.Live, sql.sqlite.Memory } {
         load_go_fixture()?
         let res = verify_chain(go_fixture_key().view_of())?
+        assert res.ok
+        assert res.checked == 11
+        assert res.reason == ""
+    }
+}
+
+test "the Go log cut off before its signed mark is refused" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, sql.sqlite.Memory } {
+        load_go_fixture()?
+        let _ = sql"DELETE FROM audit_log WHERE id = 11".exec()?
+        let res = verify_chain(go_fixture_key().view_of())?
         assert !res.ok
-        assert res.checked == 0
-        assert res.reason.contains("signed mark")
+        assert res.reason.contains("does not reach")
     }
 }
 
