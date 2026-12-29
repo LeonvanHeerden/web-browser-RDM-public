@@ -15,7 +15,7 @@ update it as phases land.
 | `settings.blood` | Port of `remote-manager/settings.go`: the **full 231-entry settingSpec table** (generated from the Go source), Go-faithful `validate` (bool normalisation, int min/max, case-insensitive enums, json `"" -> "[]"`), `env_name` + alias env forcing, `resolve` (env > stored > default, invalid env falls through) |
 | `store.blood` | Port of the `app_settings` storage (initDB in `main.go`): `ensure_schema` (`CREATE TABLE IF NOT EXISTS`, additive), `load_all`, `save` (upsert) |
 | `audit.blood` | Port of the audit redaction rules from `remote-manager/audit.go` (`is_secret_key`, `redact_detail`) |
-| Tests | 187 tests, all passing (`blood test`), incl. SQLite round-trip, additive-migration, static-UI prefix/traversal/redirect, bcrypt, the auth and register routes, the audit chain (Go-written fixture, mark, chained append) and the Workboard storage |
+| Tests | 195 tests, all passing (`blood test`), incl. SQLite round-trip, additive-migration, static-UI prefix/traversal/redirect, bcrypt, the auth and register routes, the audit chain (Go-written fixture, mark, chained append) and the Workboard storage |
 | Build | `blood check`, `blood lint` (0 warnings; advice lines remain), `blood test`, `blood build` all green; binary smoke-tested end to end against a real SQLite file |
 
 Scale of what remains: `remote-manager/` is **653 Go files (~268,500 lines, 323 test
@@ -283,11 +283,20 @@ sessions and the auth API.** Four new modules plus the auth routes:
   `t('auth_failed')` either way.
 - **TOTP-enabled accounts:** login refuses (403, honest message) rather than
   silently skipping the second factor; the TOTP flow itself is deferred.
-- **Rate limiting:** the DB-backed account lock is ported (`users.blood`). The
-  in-memory sign-in limiter is ported as a pure module (`login_limit.blood`,
-  merged with PR #25); its state is the stateful layer `LoginLimit.Memory`, a
-  `Shared<Mutex<LoginState>>` created once in `provide`. Until the limiter is wired
-  into the routes (its wiring PR), the sign-in routes have no in-memory limiter.
+- **Rate limiting:** the DB-backed account lock (`users.blood`) and the in-memory
+  sign-in limiter (`login_limit.blood`, the port of helpers.go's LOGIN RATE
+  LIMITING) are wired into the login and register routes (PR #28). The limiter's
+  state is the stateful layer `LoginLimit.Memory`, a `Shared<Mutex<LoginState>>`
+  created once in `provide`. A sign-in guess counts for its address and, for a
+  name with no account, for that name; a right password clears its own counts, a
+  refused attempt is taken back, and a wrong password stays counted. Register
+  refuses a locked address and counts a wrong setup code and a taken name.
+  Not yet ported: the database take-back of a refused right password (Go's
+  `guess.end` restore of `failed_logins`; the lock here is stricter, not weaker),
+  the second-factor and directory guesses, the confirmation limit of a signed-in
+  session, and the pending-account branch (needs mail). Register does not clear
+  the address on success, unlike Go: deliberate, since registration needs no
+  password (see the owner decisions).
 - **`mePayload`/auth config stubs:** truthful empty values for unported
   subsystems, each with a TODO; the portable parts (version, roles, access
   mode, screen lock, appearance, proxies) are computed for real.
@@ -545,6 +554,11 @@ exit gate (fourth increment above). Session/cookie plumbing lands with P3.
    HTTPS) are refused with the reason. Decide whether to port those next (they need
    the enforcement and the TLS setup), or to keep them as refusals until P5 and
    create such administrators with the Go binary.
+0a. **Register clears no address count on success.** Go clears the address after a
+   registration (users.go:531); this build does not, because registration needs
+   no password and open registration would let one address reset its count with
+   each new account. Decide whether to keep the stricter rule (recommended) or to
+   match Go.
 0b. **Serve without a data key.** Go refuses to start without an encryption key.
    Blood's `serve` still starts; the audit rows it writes then carry no signature,
    and the verifier refuses the log at them. Decide whether `serve` should refuse
