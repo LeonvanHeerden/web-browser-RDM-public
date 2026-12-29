@@ -72,6 +72,30 @@ pub fn decode_login(bytes: [u8]) -> Option<LoginBody> {
     out
 }
 
+// POST /api/auth/register (users.go): {username, password}. The first-run
+// fields Go also reads (setup_code, security_level, install_profile, ...)
+// belong to the first account, which this build refuses, and the e-mail
+// field belongs to a confirmation this build refuses too (serve.blood
+// auth_register); neither is read. Unknown fields are ignored, as in Go.
+@derive(std.Json)
+pub struct RegisterBody {
+    username: Option<str>,
+    password: Option<str>,
+}
+
+pub fn decode_register(bytes: [u8]) -> Option<RegisterBody> {
+    if bytes.len() > MAX_API_BODY {
+        return .None
+    }
+    let out = try {
+        let b: RegisterBody = std.json.decode_bytes<RegisterBody>(bytes)?
+        .Some(b)
+    } catch {
+        std.json.Bad { .. } => .None
+    }
+    out
+}
+
 // ─── Settings readers the payloads need ────────────
 
 // settingLocked (settings.go): the environment forces the key (WRM_<KEY> or

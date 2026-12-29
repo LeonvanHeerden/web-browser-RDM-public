@@ -77,6 +77,10 @@ service WrmApi {
     @http.request(req)
     fn auth_login(req: http.Request) -> http.Response fails { http.Answered }
 
+    @http.post(path: "/api/auth/register")
+    @http.request(req)
+    fn auth_register(req: http.Request) -> http.Response fails { http.Answered }
+
     @http.get(path: "/api/auth/me")
     @http.request(req)
     fn auth_me(req: http.Request) -> http.Response fails { http.Answered }
@@ -135,6 +139,43 @@ priv fn transport(req: http.Request, stored: Map<str, str>, env: Map<str, str>) 
         wrm.settings.get_setting("security_level", stored, env),
     )
     (fwd, trusted)
+}
+
+// The refusals of the registration route (users.go apiAuthRegisterHandler).
+// Each one names what this build lacks; none of them skips a Go check.
+const FIRST_ACCOUNT_REFUSED: str = "The first account cannot be created by this build yet: it has no first-run setup code. Create the administrator with the WRM PRO binary, then register further accounts here."
+const LOCAL_LOGIN_REFUSED: str = "This build cannot register accounts while local sign-in is limited to break-glass accounts: it cannot see whether a directory provider is enabled. Ask an administrator to create the account."
+const MAIL_CONFIRM_REFUSED: str = "This build cannot send the e-mail confirmation that self-registration needs yet. Ask an administrator to create the account."
+const CSRF_MESSAGE: str = "Request blocked by CSRF protection — reload the page and try again"
+
+// finishLogin (users.go), shared by the sign-in and the registration: the
+// lockdown first (the break-glass administrator is exempt), then the session
+// cookie, the sign-in record and the me answer. A session that cannot be
+// created answers 500 "Server error", whatever the reason (finishLogin).
+priv fn finish_sign_in(req: http.Request, user: wrm.users.UserRow, stored: Map<str, str>, env: Map<str, str>, fwd: wrm.users.ForwardHeaders, trusted: bool, now: std.time.Timestamp, ip: str) -> http.Response needs { sql.Db, std.sys.Random } fails { http.Answered, sql.Error } {
+    let (lock_on, _, _, _) = wrm.users.effective_lockdown(stored, env)
+    if lock_on && !wrm.users.user_break_glass(user) {
+        return json_error(403, wrm.users.LOCKDOWN_MESSAGE)
+    }
+    let restricted = restriction_for(user, stored, env)
+    let max_days = wrm.settings.setting_int("session_max_days", stored, env)
+    let secure = wrm.users.is_https(fwd, trusted)
+    let cookie_name = wrm.users.session_cookie_for(secure)
+    let ua = wrm.users.truncate_str(req.header("User-Agent") ?? "", 300)
+    let made = try {
+        wrm.users.create_auth_session(user.id, restricted, now, ip, ua, max_days, cookie_name, secure)?
+    } catch {
+        _ => fail http.Answered { answer: json_error(500, "Server error") }
+    }
+    // finishLogin's user update: Go ignores its error, and so does this port.
+    // Only the transient failures are passed over; any other database fault
+    // answers 503 through the caller.
+    let _ = try { wrm.users.record_sign_in(user.id, now, ip)? } catch {
+        sql.Error.Busy | sql.Error.Timeout | sql.Error.Connection => 0i64,
+        _ => ?
+    }
+    let me = me_payload(user, restricted, stored, env, .None)
+    json_ok(me).with_added_header("Set-Cookie", made.1)
 }
 
 layer WrmApi.Sqlite: WrmApi needs { sql.Db, std.sys.Env, std.sys.Random, std.sys.Clock } {
@@ -267,34 +308,119 @@ layer WrmApi.Sqlite: WrmApi needs { sql.Db, std.sys.Env, std.sys.Random, std.sys
             if user.totp_enabled == 1 {
                 return json_error(403, "This account has two-factor sign-in enabled, which this build does not complete yet. Sign in with the WRM PRO binary, or ask an administrator to disable 2FA for the account.")
             }
-            // finishLogin (users.go): the lockdown first, then the session.
-            let (lock_on, _, _, _) = wrm.users.effective_lockdown(stored, env)
-            if lock_on && !wrm.users.user_break_glass(user) {
-                return json_error(403, wrm.users.LOCKDOWN_MESSAGE)
+            // finishLogin (users.go): the lockdown, the session, the sign-in
+            // record and the me answer (shared with the registration).
+            finish_sign_in(req, user, stored, env, fwd, trusted, now, ip)?
+        } catch {
+            // The session-creation answer passes through unchanged.
+            http.Answered { answer: a } => fail http.Answered { answer: a },
+            _ => fail http.Answered { answer: json_error(503, wrm.users.DB_DOWN_MESSAGE) }
+        }
+        out
+    }
+
+    // POST /api/auth/register (users.go apiAuthRegisterHandler). The router
+    // answers other methods with 405. The order of the checks is Go's: the
+    // CSRF rule (securityMiddleware runs first), the body, the transport, the
+    // accounts (unreadable is 503), the first-account rule, the registration
+    // setting, the directory-only rule, the username and the password, the
+    // e-mail confirmation rule, the hash, the insert, then finishLogin.
+    //
+    // Deviations (each refused or documented, never skipped; blood/PORTING.md):
+    // - the first account (setupcode.go, the first-run choices, self-signed
+    //   HTTPS) is refused: this build has no setup code. Go's check would ask
+    //   for the code before anything else, so it is refused at the same point.
+    // - the e-mail confirmation (auth_mail.go) is refused when the shared
+    //   database says mail is configured: this build cannot send the link.
+    // - the directory-only rule (localLoginLimited) cannot count the enabled
+    //   providers here, so local_login=break_glass refuses registration.
+    // - the in-memory attempt limiter (loginBlocked, recordLoginResult) and the
+    //   audit entry auth.register are deferred, as for the sign-in.
+    fn auth_register(req: http.Request) -> http.Response fails { http.Answered } {
+        if csrf_blocked(req) {
+            return json_error(403, CSRF_MESSAGE)
+        }
+        let body = req.body_bytes()
+        let .Some(b) = decode_register(body) else {
+            return json_error(400, "Bad JSON")
+        }
+        // Go trims the username only; the password is taken as sent.
+        let username = std.text.trim(text_or(b.username))
+        let password = text_or(b.password)
+        let out = try {
+            wrm.store.ensure_schema()?
+            wrm.users.ensure_schema()?
+            let stored = wrm.store.load_all()?
+            let env = env_map()
+            let (fwd, trusted) = transport(req, stored, env)
+            let require_https = wrm.settings.setting_bool("require_https", stored, env)
+            let transport_msg = wrm.users.sign_in_transport_error(require_https, fwd, trusted)
+            if transport_msg.len() > 0 {
+                return json_error(403, transport_msg)
             }
-            let restricted = restriction_for(user, stored, env)
-            let max_days = wrm.settings.setting_int("session_max_days", stored, env)
-            let secure = wrm.users.is_https(fwd, trusted)
-            let cookie_name = wrm.users.session_cookie_for(secure)
-            let ua = wrm.users.truncate_str(req.header("User-Agent") ?? "", 300)
-            // createAuthSessionToken's failure answers 500 "Server error"
-            // (finishLogin), whatever the reason.
-            let made = try {
-                wrm.users.create_auth_session(user.id, restricted, now, ip, ua, max_days, cookie_name, secure)?
+            let ip = wrm.users.client_ip(fwd, trusted)
+            // accountCount: a database that cannot say whether an account
+            // exists is the accounts-unreadable 503 (accountsUnreadable).
+            let existing = try {
+                wrm.users.user_count()?
+            } catch {
+                _ => fail http.Answered { answer: json_error(503, wrm.users.ACCOUNTS_UNREADABLE_MESSAGE) }
+            }
+            if existing == 0 {
+                return json_error(403, FIRST_ACCOUNT_REFUSED)
+            }
+            if wrm.settings.get_setting("registration", stored, env) != "open" {
+                return json_error(403, "Registration is disabled. Ask an administrator to create an account for you.")
+            }
+            if wrm.settings.get_setting("local_login", stored, env) == "break_glass" {
+                return json_error(403, LOCAL_LOGIN_REFUSED)
+            }
+            let name_msg = wrm.users.username_message(username)
+            if name_msg.len() > 0 {
+                return json_error(400, name_msg)
+            }
+            let min_len = wrm.settings.setting_int("password_min_length", stored, env)
+            let pw_msg = wrm.users.password_message(password, min_len)
+            if pw_msg.len() > 0 {
+                return json_error(400, pw_msg)
+            }
+            // registrationNeedsEmail: with mail configured, the account would
+            // wait for a confirmation link this build cannot send.
+            let verify_email = wrm.settings.setting_bool("registration_verify_email", stored, env)
+            let mail_ready = verify_email && wrm.users.mail_links_ready()?
+            if mail_ready {
+                return json_error(403, MAIL_CONFIRM_REFUSED)
+            }
+            // hashPassword (bcryptCost); a failure answers 500 "Server error".
+            let hash = try {
+                wrm.bcrypt.hash_password(password, wrm.users.BCRYPT_COST)?
             } catch {
                 _ => fail http.Answered { answer: json_error(500, "Server error") }
             }
-            // finishLogin's user update: Go ignores its error, and so does
-            // this port. Only the transient failures are passed over; any
-            // other database fault answers 503 below.
-            let _ = try { wrm.users.record_sign_in(user.id, now, ip)? } catch {
-                sql.Error.Busy | sql.Error.Timeout | sql.Error.Connection => 0i64,
-                _ => ?
+            let now = std.sys.Clock.wall()
+            let now_str = std.time.format_rfc3339(now)
+            // The insert: a name already taken (UNIQUE) is refused; any other
+            // database fault is the accounts-unreadable 503.
+            let taken = try {
+                let _ = sql"INSERT INTO users (username, password_hash, is_admin, created_at, password_changed_at) VALUES ($username, $hash, 0, $now_str, $now_str)".exec()?
+                false
+            } catch {
+                sql.Error.UniqueViolation => true,
+                _ => fail http.Answered { answer: json_error(503, wrm.users.ACCOUNTS_UNREADABLE_MESSAGE) }
             }
-            let me = me_payload(user, restricted, stored, env, .None)
-            json_ok(me).with_added_header("Set-Cookie", made.1)
+            if taken {
+                return json_error(400, "Username already exists")
+            }
+            let found = try {
+                wrm.users.load_user_by_name(username)?
+            } catch {
+                _ => fail http.Answered { answer: json_error(500, "Server error") }
+            }
+            let .Some(user) = found else {
+                return json_error(500, "Server error")
+            }
+            finish_sign_in(req, user, stored, env, fwd, trusted, now, ip)?
         } catch {
-            // The session-creation answer above passes through unchanged.
             http.Answered { answer: a } => fail http.Answered { answer: a },
             _ => fail http.Answered { answer: json_error(503, wrm.users.DB_DOWN_MESSAGE) }
         }
@@ -400,8 +526,8 @@ priv fn logout_answer(status: u16) -> http.Response {
 // a cost-4 bcrypt hash — fast, and the verify reads the cost from the hash.
 
 // Fixture hashes (cost 4, generated once with Go's bcrypt) so the tests
-// seed accounts without drawing salts. hash_password stays private until
-// the register handler wires it, so the tests cannot call it from here.
+// seed accounts without drawing salts. The registration tests below hash
+// with hash_password (pub since the register route) at the route's cost.
 const HUNTER2_HASH: str = "$$2a$$04$$2gAmMVqbxY7scH3omZjj7.Z.NuNZlAd/MmumVKBhtKg.x64GM51rm"
 const BOSSPASS_HASH: str = "$$2a$$04$$2gAmMVqbxY7scH3omZjj7.77ArYt5c903.N.9qdCV9ttbHzvTdU76"
 
@@ -737,5 +863,187 @@ test "a wrong method on login is refused" {
         // handler writes "Method not allowed" with the same status)
         let res = http.call_req(http.TestReq.get("/api/auth/login"))
         assert res.status == 405
+    }
+}
+// ─── The registration route tests ───────────────────
+//
+// users_test.go's registration coverage, on invented names (demo-admin is the
+// existing administrator, demo-user the account registered). The password
+// fixtures are the test's own; the registered hash is a real cost-12 bcrypt
+// hash, so these tests take longer than the sign-in ones.
+
+// A registration body with the CSRF header the UI sends.
+priv fn register_req(body: str) -> http.TestReq {
+    http.TestReq.post("/api/auth/register").header("X-WRM-Request", "1").body_json(body)
+}
+
+test "register: the first account is refused, not created" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, sql.sqlite.Memory, WrmApi.Sqlite, WrmApi.Http.App, http.Call.Loopback } {
+        wrm.store.ensure_schema()?
+        wrm.users.ensure_schema()?
+        let res = http.call_req(register_req("{\"username\":\"demo-admin\",\"password\":\"correct-horse\"}"))
+        assert res.status == 403
+        assert (res.body_text()?).contains("The first account cannot be created by this build yet")
+        assert wrm.users.user_count()? == 0
+    }
+}
+
+test "register: closed registration is refused" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, sql.sqlite.Memory, WrmApi.Sqlite, WrmApi.Http.App, http.Call.Loopback } {
+        let _ = seed_user("demo-admin", "hunter2", 1, 0, 0, 0)?
+        // registration defaults to closed once an account exists
+        let res = http.call_req(register_req("{\"username\":\"demo-user\",\"password\":\"correct-horse\"}"))
+        assert res.status == 403
+        assert (res.body_text()?).contains("Registration is disabled. Ask an administrator to create an account for you.")
+        assert wrm.users.user_count()? == 1
+    }
+}
+
+test "register: open registration creates the account with a verifying hash" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, sql.sqlite.Memory, WrmApi.Sqlite, WrmApi.Http.App, http.Call.Loopback } {
+        let _ = seed_user("demo-admin", "hunter2", 1, 0, 0, 0)?
+        let _ = wrm.store.save("registration", "open")?
+        // an e-mail field is sent too: this build does not read it (a
+        // confirmation is refused, see the mail test below)
+        let res = http.call_req(register_req("{\"username\":\"demo-user\",\"password\":\"correct-horse\",\"email\":\"demo@example.com\"}").header("User-Agent", "wrm-test"))
+        assert res.status == 200
+        assert (res.body_text()?).contains("\"username\":\"demo-user\"")
+        assert (res.body_text()?).contains("\"is_admin\":false")
+        // the session cookie, like a sign-in
+        assert cookie_of(res, "wrm_session").len() > 0
+        assert wrm.users.user_count()? == 2
+        // the stored hash is a cost-12 bcrypt hash of the password, never the password
+        let .Some(u) = wrm.users.load_user_by_name("demo-user")? else {
+            assert false
+            return
+        }
+        assert u.password_hash.starts_with("$$2a$$12$$")
+        assert u.password_hash != "correct-horse"
+        assert wrm.bcrypt.verify(u.password_hash, "correct-horse")
+        assert !wrm.bcrypt.verify(u.password_hash, "correct-horsE")
+        assert u.is_admin == 0
+    }
+}
+
+test "register: the new account signs in through login" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, sql.sqlite.Memory, WrmApi.Sqlite, WrmApi.Http.App, http.Call.Loopback } {
+        let _ = seed_user("demo-admin", "hunter2", 1, 0, 0, 0)?
+        let _ = wrm.store.save("registration", "open")?
+        let made = http.call_req(register_req("{\"username\":\"demo-user\",\"password\":\"correct-horse\"}"))
+        assert made.status == 200
+        let res = http.call_req(http.TestReq.post("/api/auth/login").header("X-WRM-Request", "1").body_json("{\"username\":\"demo-user\",\"password\":\"correct-horse\"}"))
+        assert res.status == 200
+        assert (res.body_text()?).contains("\"username\":\"demo-user\"")
+        // and the wrong password does not
+        let bad = http.call_req(http.TestReq.post("/api/auth/login").header("X-WRM-Request", "1").body_json("{\"username\":\"demo-user\",\"password\":\"wrong-horse\"}"))
+        assert bad.status == 401
+    }
+}
+
+test "register: a taken username is refused" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, sql.sqlite.Memory, WrmApi.Sqlite, WrmApi.Http.App, http.Call.Loopback } {
+        let _ = seed_user("demo-admin", "hunter2", 1, 0, 0, 0)?
+        let _ = wrm.store.save("registration", "open")?
+        let taken = http.call_req(register_req("{\"username\":\"demo-admin\",\"password\":\"correct-horse\"}"))
+        assert taken.status == 400
+        assert (taken.body_text()?).contains("\"error\":\"Username already exists\"")
+        assert wrm.users.user_count()? == 1
+    }
+}
+
+test "register: invalid usernames and passwords are refused with Go's messages" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, sql.sqlite.Memory, WrmApi.Sqlite, WrmApi.Http.App, http.Call.Loopback } {
+        let _ = seed_user("demo-admin", "hunter2", 1, 0, 0, 0)?
+        let _ = wrm.store.save("registration", "open")?
+        // a one-character username: the length rule
+        let short = http.call_req(register_req("{\"username\":\"d\",\"password\":\"correct-horse\"}"))
+        assert short.status == 400
+        assert (short.body_text()?).contains("username must be 2")
+        // a character outside the allowed set
+        let chars = http.call_req(register_req("{\"username\":\"demo user\",\"password\":\"correct-horse\"}"))
+        assert chars.status == 400
+        assert (chars.body_text()?).contains("username may contain letters, digits and . _ @ - (not at the start)")
+        // a password under the minimum (8 by default)
+        let weak = http.call_req(register_req("{\"username\":\"demo-user\",\"password\":\"short\"}"))
+        assert weak.status == 400
+        assert (weak.body_text()?).contains("\"error\":\"password must be at least 8 characters\"")
+        // a password over 72 bytes
+        let long = ""
+        for _i in 0..73 {
+            long.push("x")
+        }
+        let big = http.call_req(register_req("{\"username\":\"demo-user\",\"password\":\"${long}\"}"))
+        assert big.status == 400
+        assert (big.body_text()?).contains("\"error\":\"password must be at most 72 bytes\"")
+        // none of them created an account
+        assert wrm.users.user_count()? == 1
+    }
+}
+
+test "register: a request without the CSRF header is refused" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, sql.sqlite.Memory, WrmApi.Sqlite, WrmApi.Http.App, http.Call.Loopback } {
+        let _ = seed_user("demo-admin", "hunter2", 1, 0, 0, 0)?
+        let _ = wrm.store.save("registration", "open")?
+        let bare = http.call_req(http.TestReq.post("/api/auth/register").body_json("{\"username\":\"demo-user\",\"password\":\"correct-horse\"}"))
+        assert bare.status == 403
+        assert (bare.body_text()?).contains("CSRF")
+        assert wrm.users.user_count()? == 1
+    }
+}
+
+test "register: a bad body is Bad JSON" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, sql.sqlite.Memory, WrmApi.Sqlite, WrmApi.Http.App, http.Call.Loopback } {
+        let _ = seed_user("demo-admin", "hunter2", 1, 0, 0, 0)?
+        let _ = wrm.store.save("registration", "open")?
+        let res = http.call_req(http.TestReq.post("/api/auth/register").header("X-WRM-Request", "1").body_text("not json"))
+        assert res.status == 400
+        assert (res.body_text()?).contains("\"error\":\"Bad JSON\"")
+    }
+}
+
+test "register: a mail confirmation this build cannot send is refused" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, sql.sqlite.Memory, WrmApi.Sqlite, WrmApi.Http.App, http.Call.Loopback } {
+        let _ = seed_user("demo-admin", "hunter2", 1, 0, 0, 0)?
+        let _ = wrm.store.save("registration", "open")?
+        // mail configured in the shared database (mail.go's mail_settings row)
+        sql.exec_script("CREATE TABLE IF NOT EXISTS mail_settings (id INTEGER PRIMARY KEY, enabled INTEGER NOT NULL DEFAULT 0, host TEXT NOT NULL DEFAULT '', from_addr TEXT NOT NULL DEFAULT '', public_url TEXT NOT NULL DEFAULT '')")?
+        let _ = sql"INSERT INTO mail_settings (id, enabled, host, from_addr, public_url) VALUES (1, 1, 'smtp.example.com', 'wrm@example.com', 'https://wrm.example.com')".exec()?
+        let res = http.call_req(register_req("{\"username\":\"demo-user\",\"password\":\"correct-horse\"}"))
+        assert res.status == 403
+        assert (res.body_text()?).contains("e-mail confirmation")
+        assert wrm.users.user_count()? == 1
+        // a public address that is only slashes is no address (mailLinkBase
+        // trims them): the links cannot be made, so no confirmation is asked
+        // and the account is created, as Go does
+        let _ = sql"UPDATE mail_settings SET public_url = '/' WHERE id = 1".exec()?
+        let open = http.call_req(register_req("{\"username\":\"demo-user\",\"password\":\"correct-horse\"}"))
+        assert open.status == 200
+        assert wrm.users.user_count()? == 2
+    }
+}
+
+test "register: local sign-in limited to break-glass refuses self-registration" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, sql.sqlite.Memory, WrmApi.Sqlite, WrmApi.Http.App, http.Call.Loopback } {
+        let _ = seed_user("demo-admin", "hunter2", 1, 0, 0, 0)?
+        let _ = wrm.store.save("registration", "open")?
+        let _ = wrm.store.save("local_login", "break_glass")?
+        let res = http.call_req(register_req("{\"username\":\"demo-user\",\"password\":\"correct-horse\"}"))
+        assert res.status == 403
+        assert (res.body_text()?).contains("break-glass")
+        assert wrm.users.user_count()? == 1
+    }
+}
+
+test "register: under lockdown the account exists but is not signed in" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, sql.sqlite.Memory, WrmApi.Sqlite, WrmApi.Http.App, http.Call.Loopback } {
+        let _ = seed_user("demo-admin", "hunter2", 1, 0, 0, 0)?
+        let _ = wrm.store.save("registration", "open")?
+        let _ = wrm.store.save("_lockdown", "{\"on\":true,\"reason\":\"maintenance\"}")?
+        // finishLogin (users.go) answers the lockdown after the insert, as Go does
+        let res = http.call_req(register_req("{\"username\":\"demo-user\",\"password\":\"correct-horse\"}"))
+        assert res.status == 403
+        assert (res.body_text()?).contains("WRM is in lockdown")
+        assert cookie_of(res, "wrm_session").len() == 0
+        assert wrm.users.user_count()? == 2
     }
 }

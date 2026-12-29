@@ -26,6 +26,11 @@ namespace wrm.users
 // - passkeys/WebAuthn, TOTP, OIDC/LDAP directories, teams and the audit
 //   storage are not ported yet; the payloads answer them truthfully (empty
 //   lists, "off") until they land.
+// - self-registration (POST /api/auth/register, serve.blood auth_register):
+//   the first account (setup code), the e-mail confirmation and the
+//   directory-only rule are refused with the reason, never skipped; the
+//   mail readiness is read from the shared mail_settings row
+//   (mail_links_ready), the sender itself is not ported.
 
 // ─── Constants ───────────────────────────────────────
 
@@ -175,6 +180,26 @@ pub fn check_password(pw: str, min_len: i64) -> PasswordCheck {
         return PasswordCheck.TooLong
     }
     PasswordCheck.Valid
+}
+
+// The refusal text of a username, or "" when it is valid: Go's validUsername
+// messages (security.go), in Go's order of the checks.
+pub fn username_message(u: str) -> str {
+    match check_username(u) {
+        UsernameCheck.Valid => "",
+        UsernameCheck.WrongLength => USERNAME_LENGTH_MSG.clone(),
+        UsernameCheck.BadChars => USERNAME_CHARS_MSG.clone(),
+    }
+}
+
+// The refusal text of a password, or "" when it is valid: Go's
+// validatePassword messages (security.go).
+pub fn password_message(pw: str, min_len: i64) -> str {
+    match check_password(pw, min_len) {
+        PasswordCheck.Valid => "",
+        PasswordCheck.TooShort => password_min_msg(min_len),
+        PasswordCheck.TooLong => PASSWORD_BYTES_MSG.clone(),
+    }
 }
 
 // The number of runes (UTF-8 code points): every byte that is not a
@@ -537,6 +562,55 @@ pub fn account_lock_msg(wait_secs: i64) -> str {
     s.push("${mins}")
     s.push(" min or ask an administrator.")
     s
+}
+
+// ─── Self-registration mail (mail.go, auth_mail.go) ─
+
+// The mail_settings columns mailLinksReady reads (mail.go loadMailSettings).
+@derive(sql.Row)
+pub struct MailRow {
+    enabled: i64,
+    host: str,
+    from_addr: str,
+    public_url: str,
+}
+
+// mailLinksReady: WRM can send mail (enabled, a host, a sender) and knows the
+// public address its links carry. The mail sender itself is not ported; this
+// reads the shared database only, so the register route can see whether a
+// Go-configured installation would require an e-mail confirmation. A database
+// without the mail table reads as not ready — Go's loadMailSettings takes the
+// defaults when its query fails the same way.
+pub fn mail_links_ready() -> bool needs { sql.Db } fails { sql.Error } {
+    let row = try {
+        sql"SELECT COALESCE(enabled,0) AS enabled, COALESCE(host,'') AS host, COALESCE(from_addr,'') AS from_addr, COALESCE(public_url,'') AS public_url FROM mail_settings WHERE id=1".query_opt<MailRow>()?
+    } catch {
+        // A missing mail table: Blood's Usage (a probe on 0.0.26 gives Usage
+        // for a missing schema object). The statement is a fixed literal, so
+        // Usage here can only mean that.
+        sql.Error.Usage => .None,
+        _ => ?,
+    }
+    let .Some(m) = row else {
+        return false
+    }
+    // mailReady (host and sender non-empty as stored) and mailLinkBase
+    // (the public URL without its trailing slashes non-empty)
+    m.enabled == 1 && m.host.len() > 0 && m.from_addr.len() > 0 && has_link_base(m.public_url)
+}
+
+// mailLinkBase: TrimRight(PublicURL, "/") != "" — some byte other than '/'.
+priv fn has_link_base(s: str) -> bool {
+    let bytes: [u8] = s
+    let i = 0u64
+    while i < bytes.len {
+        if bytes[i] != 47 {
+            // '/'
+            return true
+        }
+        i += 1
+    }
+    false
 }
 
 // ─── Lockdown (lockdown.go) ─────────────────────────
