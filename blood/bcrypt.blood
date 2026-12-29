@@ -495,10 +495,10 @@ priv fn bcrypt_core(password: str, cost: u8, salt: str) -> str fails { BcryptErr
 
 // hash_password returns a $2a$ hash like Go's bcrypt.GenerateFromPassword.
 // A cost below 4 selects Go's DefaultCost (10); callers normally pass 12.
-// priv until the register handler (users.go apiAuthRegisterHandler) is ported
-// and wires it — the lint unwired-export rule. The serve tests seed accounts
-// with fixture hashes instead (serve.blood HUNTER2_HASH / BOSSPASS_HASH).
-priv fn hash_password(password: str, cost: u8) -> str needs { std.sys.Random } fails { BcryptError, std.os.Errno } {
+// pub since the register route (serve.blood auth_register, users.go
+// apiAuthRegisterHandler) is its production consumer. The serve tests seed
+// accounts with fixture hashes instead (serve.blood HUNTER2_HASH / BOSSPASS_HASH).
+pub fn hash_password(password: str, cost: u8) -> str needs { std.sys.Random } fails { BcryptError, std.os.Errno } {
     if password.len() > 72u64 {
         fail BcryptError.PasswordTooLong
     }
