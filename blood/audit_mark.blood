@@ -1,0 +1,136 @@
+namespace wrm.audit
+
+// Blood port of the signed ends of the audit log (remote-manager/audit_mark.go:
+// the auditMark struct, mac, signedBy and startMoved). Pure functions, no
+// database access: reading and moving the mark in the database comes with the
+// chained writes, and the verifier still refuses a log that has a mark until
+// then (audit_store.blood).
+//
+// The mark names the oldest and the newest entry of the log and is signed with
+// the chain key, so removing the newest entries is detectable. Its MAC is
+// HMAC-SHA256 over the JSON array of a fixed label and the mark's fields, in
+// lower hex (no "h2:" prefix). The bytes must match Go's json.Marshal, as they
+// do for the chain hash in audit_chain.blood. The vectors come from the Go
+// functions themselves.
+
+// The mark as Go stores it in app_settings (JSON, with Go's field names).
+@derive(std.Json)
+pub struct AuditMark {
+    first_id: i64,
+    first_ts: str,
+    last_id: i64,
+    last_ts: str,
+    hash: str,
+    keyed_from: i64,
+    mac: str,
+}
+
+// auditMark.mac: the HMAC-SHA256 of the label and the mark's fields, in lower hex.
+priv fn mark_mac(key: [u8], m: AuditMark) -> str {
+    let json = Vec.new<u8>()
+    json.push(91u8)
+    push_json_str(mut json, "wrm-audit-mark")
+    json.push(44u8)
+    push_int(mut json, m.first_id)
+    json.push(44u8)
+    push_json_str(mut json, m.first_ts)
+    json.push(44u8)
+    push_int(mut json, m.last_id)
+    json.push(44u8)
+    push_json_str(mut json, m.last_ts)
+    json.push(44u8)
+    push_json_str(mut json, m.hash)
+    json.push(44u8)
+    push_int(mut json, m.keyed_from)
+    json.push(93u8)
+    std.enc.hex_str(std.crypto.hmac_sha256(key, json.view_of()))
+}
+
+// auditMark.signedBy with no earlier keys: the stored MAC is the one this chain
+// key gives. The comparison is constant-time, as Go's hmac.Equal is.
+priv fn mark_signed(key: [u8], m: AuditMark) -> bool {
+    let stored = std.bytes.of_str(m.mac)
+    let computed = std.bytes.of_str(mark_mac(key, m))
+    std.crypto.ct_eq(stored.view_of(), computed.view_of())
+}
+
+// Byte-wise "a is before b", as Go compares strings with <.
+priv fn str_before(a: str, b: str) -> bool {
+    let n = if a.len() < b.len() { a.len() } else { b.len() }
+    let i: u64 = 0
+    while i < n {
+        if a.byte(i) != b.byte(i) {
+            return a.byte(i) < b.byte(i)
+        }
+        i += 1
+    }
+    a.len() < b.len()
+}
+
+// auditMark.startMoved: whether the log may start at entry first_id although the
+// mark names another start. first_id 0 means the log is empty at the start.
+priv fn start_moved(m: AuditMark, first_id: i64, expiry: str) -> bool {
+    first_id == m.first_id || (str_before(m.first_ts, expiry) && (first_id == 0i64 || first_id > m.first_id))
+}
+
+// ─── Tests: the vectors of remote-manager/audit_mark.go
+
+priv fn vector_key() -> Vec<u8> {
+    std.bytes.of_str("0123456789abcdef0123456789abcdef")
+}
+
+priv fn vector_mark() -> AuditMark {
+    AuditMark {
+        first_id: 1i64,
+        first_ts: "2026-01-02T03:04:05Z",
+        last_id: 3i64,
+        last_ts: "2026-01-02T03:04:07Z",
+        hash: "h2:2a69d082e242d466c447a47e8d73ae03322c3f771f11304a329b97bea81017d5",
+        keyed_from: 1i64,
+        mac: "c05a81b6b64ac51d8b8aacb7fcf6ba5479374ab777b47ae85dbc6eba1438febe",
+    }
+}
+
+test "the mark MAC matches the Go mark" {
+    let key = chain_key_of(vector_key().view_of())
+    assert mark_mac(key, vector_mark()) == "c05a81b6b64ac51d8b8aacb7fcf6ba5479374ab777b47ae85dbc6eba1438febe"
+}
+
+test "a mark signed with the chain key verifies; a wrong key or a changed field does not" {
+    let key = chain_key_of(vector_key().view_of())
+    assert mark_signed(key, vector_mark())
+    let other = std.bytes.of_str("not-the-key")
+    assert !mark_signed(chain_key_of(other.view_of()), vector_mark())
+    let moved = AuditMark {
+        first_id: 1i64,
+        first_ts: "2026-01-02T03:04:05Z",
+        last_id: 4i64,
+        last_ts: "2026-01-02T03:04:07Z",
+        hash: "h2:2a69d082e242d466c447a47e8d73ae03322c3f771f11304a329b97bea81017d5",
+        keyed_from: 1i64,
+        mac: "c05a81b6b64ac51d8b8aacb7fcf6ba5479374ab777b47ae85dbc6eba1438febe",
+    }
+    assert !mark_signed(key, moved)
+}
+
+test "the mark's JSON decodes with Go's field names" {
+    let json = "{\"first_id\":1,\"first_ts\":\"2026-01-02T03:04:05Z\",\"last_id\":3,\"last_ts\":\"2026-01-02T03:04:07Z\",\"hash\":\"h2:2a69d082e242d466c447a47e8d73ae03322c3f771f11304a329b97bea81017d5\",\"keyed_from\":1,\"mac\":\"c05a81b6b64ac51d8b8aacb7fcf6ba5479374ab777b47ae85dbc6eba1438febe\"}"
+    let m: AuditMark = std.json.decode_bytes<AuditMark>(std.bytes.of_str(json).view_of())?
+    assert m.last_id == 3
+    assert m.mac == "c05a81b6b64ac51d8b8aacb7fcf6ba5479374ab777b47ae85dbc6eba1438febe"
+    let key = chain_key_of(vector_key().view_of())
+    assert mark_signed(key, m)
+}
+
+test "startMoved follows the retention rule" {
+    let m = vector_mark()
+    // the mark's own first entry: a start there is allowed
+    assert start_moved(m, 1i64, "2026-01-01T00:00:00Z")
+    // a later start while the mark's first entry is still inside retention: refused
+    assert !start_moved(m, 5i64, "2026-01-01T00:00:00Z")
+    // the mark's first entry is older than the cut: the start may move (0 = empty start, or a later id)
+    assert start_moved(m, 0i64, "2026-03-01T00:00:00Z")
+    assert start_moved(m, 2i64, "2026-03-01T00:00:00Z")
+    // the cut is before the mark's first entry: nothing has expired, so no move
+    assert !start_moved(m, 0i64, "2025-01-01T00:00:00Z")
+}

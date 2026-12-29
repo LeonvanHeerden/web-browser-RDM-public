@@ -15,7 +15,7 @@ update it as phases land.
 | `settings.blood` | Port of `remote-manager/settings.go`: the **full 231-entry settingSpec table** (generated from the Go source), Go-faithful `validate` (bool normalisation, int min/max, case-insensitive enums, json `"" -> "[]"`), `env_name` + alias env forcing, `resolve` (env > stored > default, invalid env falls through) |
 | `store.blood` | Port of the `app_settings` storage (initDB in `main.go`): `ensure_schema` (`CREATE TABLE IF NOT EXISTS`, additive), `load_all`, `save` (upsert) |
 | `audit.blood` | Port of the audit redaction rules from `remote-manager/audit.go` (`is_secret_key`, `redact_detail`) |
-| Tests | 72 tests, all passing (`blood test`), incl. SQLite round-trip, additive-migration, static-UI prefix/traversal/redirect, bcrypt and the auth routes |
+| Tests | 76 tests, all passing (`blood test`), incl. SQLite round-trip, additive-migration, static-UI prefix/traversal/redirect, bcrypt and the auth routes |
 | Build | `blood check`, `blood lint` (0 findings), `blood test`, `blood build` all green; binary smoke-tested end to end against a real SQLite file |
 
 Scale of what remains: `remote-manager/` is **653 Go files (~268,500 lines, 323 test
@@ -329,8 +329,20 @@ until the follow-up fix (`_audit_mark` refusal, with tests).
 
 The check reads a three-entry chain that Go's functions produced (zero ids
 stored as NULL, as Go's insert does), and it catches a changed entry, a removed
-entry, an unkeyed entry, a mark and a wrong key. Still to port: the chained
-writes, the signed marks (`audit_mark.go`), key rotation, retention and the
+entry, an unkeyed entry, a mark and a wrong key.
+
+**P4, third increment — the signed mark's pure core (`audit_mark.blood`).**
+Ported `auditMark`'s JSON form (`@derive(std.Json)`, Go's field names), `mac`
+(HMAC-SHA256 over the label and the fields, lower hex), `signedBy` with the
+current chain key (constant-time compare, `std.crypto.ct_eq`) and `startMoved`
+(the retention rule). The MAC matches the Go mark byte for byte, and the JSON
+decodes Go's stored form. Not in this increment: reading and moving the mark in
+the database, the earlier signing keys after a rotation, and the in-process
+memory of the newest mark. Until those are ported the verifier still refuses a
+log that has a mark.
+
+Still to port: the chained writes (they move the mark in the same
+transaction), reading the mark in the verifier, key rotation, retention and the
 admin API.
 
 **P5 — parity & ship gate.** Feature-by-feature diff vs. the Go binary; version,
