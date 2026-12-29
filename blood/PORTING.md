@@ -15,7 +15,7 @@ update it as phases land.
 | `settings.blood` | Port of `remote-manager/settings.go`: the **full 231-entry settingSpec table** (generated from the Go source), Go-faithful `validate` (bool normalisation, int min/max, case-insensitive enums, json `"" -> "[]"`), `env_name` + alias env forcing, `resolve` (env > stored > default, invalid env falls through) |
 | `store.blood` | Port of the `app_settings` storage (initDB in `main.go`): `ensure_schema` (`CREATE TABLE IF NOT EXISTS`, additive), `load_all`, `save` (upsert) |
 | `audit.blood` | Port of the audit redaction rules from `remote-manager/audit.go` (`is_secret_key`, `redact_detail`) |
-| Tests | 144 tests, all passing (`blood test`), incl. SQLite round-trip, additive-migration, static-UI prefix/traversal/redirect, bcrypt, the auth and register routes, the audit chain (Go-written fixture, mark, chained append) and the Workboard storage |
+| Tests | 195 tests, all passing (`blood test`), incl. SQLite round-trip, additive-migration, static-UI prefix/traversal/redirect, bcrypt, the auth and register routes, the audit chain (Go-written fixture, mark, chained append) and the Workboard storage |
 | Build | `blood check`, `blood lint` (0 warnings; advice lines remain), `blood test`, `blood build` all green; binary smoke-tested end to end against a real SQLite file |
 
 Scale of what remains: `remote-manager/` is **653 Go files (~268,500 lines, 323 test
@@ -283,8 +283,20 @@ sessions and the auth API.** Four new modules plus the auth routes:
   `t('auth_failed')` either way.
 - **TOTP-enabled accounts:** login refuses (403, honest message) rather than
   silently skipping the second factor; the TOTP flow itself is deferred.
-- **Rate limiting:** the DB-backed account lock is ported; the in-memory
-  IP/name limiter is deferred (Blood has no global mutable state for it).
+- **Rate limiting:** the DB-backed account lock (`users.blood`) and the in-memory
+  sign-in limiter (`login_limit.blood`, the port of helpers.go's LOGIN RATE
+  LIMITING) are wired into the login and register routes (PR #28). The limiter's
+  state is the stateful layer `LoginLimit.Memory`, a `Shared<Mutex<LoginState>>`
+  created once in `provide`. A sign-in guess counts for its address and, for a
+  name with no account, for that name; a right password clears its own counts, a
+  refused attempt is taken back, and a wrong password stays counted. Register
+  refuses a locked address and counts a wrong setup code and a taken name.
+  Not yet ported: the database take-back of a refused right password (Go's
+  `guess.end` restore of `failed_logins`; the lock here is stricter, not weaker),
+  the second-factor and directory guesses, the confirmation limit of a signed-in
+  session, and the pending-account branch (needs mail). Register does not clear
+  the address on success, unlike Go: deliberate, since registration needs no
+  password (see the owner decisions).
 - **`mePayload`/auth config stubs:** truthful empty values for unported
   subsystems, each with a TODO; the portable parts (version, roles, access
   mode, screen lock, appearance, proxies) are computed for real.
@@ -381,6 +393,47 @@ administrator (HTTP 200). Its start prints one warning: the pre-upgrade copy
 fails with `no such table: audit_log`, because the Blood serve path does not
 create the audit table yet; Go writes a `system.upgrade_copy_failed` entry and
 starts anyway.
+
+**P3, saved sessions — `GET`/`POST /api/sessions`, `PUT`/`DELETE /api/sessions/{id}`
+(`serve.blood`, `sessions_payload.blood`).** The routes follow `main.go`'s
+SESSIONS section and its check order: the CSRF rule, the sign-in (401, or 503
+when the database cannot say), `Bad ID`, the owner (`Not found`), the body, then
+the storage's lock, layout-size and name checks. A locked session needs
+`?force=true` to delete. The sign-in also applies Go's restricted-session,
+screen-lock and auditor refusals, since their stored state can come from a
+shared database. The sessions table's pane columns reference `connections(id)`,
+and SQLite refuses inserts while that table is missing, so the Blood database
+creates the base of `connections` with Go's `initDB` statement (verbatim); the
+connections storage, its later columns and its API are not ported. Deviations,
+all marked in code: pane connection names are not returned; no `sessions_changed`
+push (events not ported); the body cap is 1 MB (Go: 2 MB); default timestamps use
+the server's zone offset, UTC without one; a failed lock read or delete is
+answered as an error (Go deletes a locked session anyway and answers 200 when the
+delete fails); a wrong method is 405 before the sign-in (Go: 401 first, existing
+policy). These routes write no audit entries in Go. Tests: 12 route tests, 2
+storage tests and 6 payload tests; a cross-check with the Go binary (it starts on
+a Blood-written database and reads and writes the sessions) was done by hand.
+
+**P4, sixth increment — the auth routes write their audit entries (`serve.blood`,
+`audit_append.blood`, `audit_route_test.blood`).** The sign-in, sign-out and
+registration routes write the entries Go writes for the same events:
+`auth.login`, `auth.login_failed` (Go's reasons: `lockdown`, `unknown user`,
+`wrong password`, `account not confirmed`, `account disabled`, break-glass
+network), `auth.account_locked` (on the wrong attempt that sets the lock),
+`auth.break_glass_login`, `auth.logout`, and on the first run `auth.register`,
+`access.install_profile_set` and `security.level_changed`. Action names, user,
+address, target and details keys are Go's; each write goes through `write_entry`
+(the chained append), and each also gets Go's `AUDIT …` program-log line. The
+data key is read at each write from `ENCRYPTION_KEY`, `ENCRYPTION_KEY_FILE` or
+`<db>.key` (`load_key`). With no key, the unsigned row Go writes is kept and the
+verifier refuses the log at it; a failed write is logged and the request goes on
+(Go keeps such an entry for a retry, which this build does not). Not written yet:
+the second-step entries of two-factor sign-in, `auth.account_locked` for an
+unknown name, the `local_login` limit, the break-glass notification to other
+administrators, `system.https_self_signed_failed`, the alert and SIEM hooks, and
+the retry queue. Go's verifier accepted a log that Blood wrote and extended (10
+rows checked, 0 unsigned). Eleven tests cover the entries, the chain and the
+refusals.
 
 **P4 — addons.** Git workspace, jobs, notifications, lint, MCP (`pkg/mcp` exists).
 Each addon gets its own module + tests mirroring the Go `_test.go` coverage.
@@ -501,6 +554,19 @@ exit gate (fourth increment above). Session/cookie plumbing lands with P3.
    HTTPS) are refused with the reason. Decide whether to port those next (they need
    the enforcement and the TLS setup), or to keep them as refusals until P5 and
    create such administrators with the Go binary.
+0a. **Register clears no address count on success.** Go clears the address after a
+   registration (users.go:531); this build does not, because registration needs
+   no password and open registration would let one address reset its count with
+   each new account. Decide whether to keep the stricter rule (recommended) or to
+   match Go.
+0b. **Serve without a data key.** Go refuses to start without an encryption key.
+   Blood's `serve` still starts; the audit rows it writes then carry no signature,
+   and the verifier refuses the log at them. Decide whether `serve` should refuse
+   to start without a key, as Go does (recommended), or keep the current behaviour.
+0c. **The `connections` base table.** The saved-sessions PR creates the base of
+   `connections` with Go's verbatim `initDB` statement, because the sessions pane
+   columns reference it. The connections port must keep that statement or replace
+   it with the full schema, never create the table twice with different shapes.
 1. ~~**Crypto gate:**~~ **Decided (2026-12-28): use Blood's crypto**, in the
    Go-compatible format (see blocker 1 above and `blood/crypto.blood`). The
    caveat stands: Blood's crypto is unaudited, so the Go binary stays the
