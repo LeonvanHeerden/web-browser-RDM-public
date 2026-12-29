@@ -1,0 +1,518 @@
+namespace wrm.user_state
+
+// Blood port of the per-user interface state and the in-app event list of
+// remote-manager: the user_ui and user_events tables (initDB in main.go), the
+// storage of user_ui.go (/api/me/ui/{key}) and the storage of workboard.go
+// (recordUserEvent, the /api/me/events list). Additive migrations only: both
+// tables are created with CREATE TABLE IF NOT EXISTS using Go's exact
+// columns, and neither has a later column (Go's migration list adds none), so
+// there is no ALTER here. The user_events index is created as Go creates it.
+//
+// Go's ensureTable also sets a table aside when it lacks a column or has an
+// unknown required one (the layout of an earlier build). Neither table had an
+// earlier layout, so that set-aside is not ported; a database this module
+// reads has the columns Go's CREATE names.
+//
+// The HTTP layer (the key routes, the live "events_changed" push) and the
+// callers of recordUserEvent (notify, credentials, git) stay in their own
+// modules. The rules Go applies to these rows are here, once: the key
+// allow-list, the 256 KiB value cap, the title and body limits, the keep count
+// of 200 events per user, the one-copy-a-day rule for the repeated events, and
+// the list limit default. The HTTP handlers apply their own body and JSON
+// checks before they call in.
+//
+// The functions stay private until the API layer wires them in (the handlers
+// are the path they replace), as sessions.blood does; the tests exercise them
+// fully. The one-column count, the row shapes and the constants are public.
+
+// userUIKeys (user_ui.go): the only keys a user may store. "ai" holds the
+// personal AI settings (ai_sessions_view.go).
+priv fn ui_key_allowed(key: str) -> bool {
+    key == "layout" || key == "workboard" || key == "appearance" || key == "lock" || key == "ai" || key == "prefs"
+}
+
+// userUIMaxBytes (user_ui.go): 256 KiB per stored value.
+pub const UI_MAX_BYTES: u64 = 256 * 1024
+
+// userEventsKeep (workboard.go): the newest events a user keeps, and the most
+// a list or a mark-read call takes.
+pub const EVENTS_KEEP: i64 = 200
+
+// The title and body limits of recordUserEvent, in bytes.
+pub const EVENT_TITLE_MAX: u64 = 300
+pub const EVENT_BODY_MAX: u64 = 2000
+
+// The refusals the storage makes. A rejected key is the handler's 404 and a
+// value over the cap its 400 (user_ui.go).
+@derive(Copy, std.Eq, std.Show)
+pub enum UserStateError {
+    UnknownKey,
+    ValueTooLarge,
+}
+
+// The user_ui row a GET returns. An absent row reads as empty value and
+// updated_at, which is Go's null value and empty timestamp.
+@derive(sql.Row)
+pub struct UiRow {
+    value: str,
+    updated_at: str,
+}
+
+// One user_events row, as the list returns it (workboard.go's userEvent).
+@derive(sql.Row)
+pub struct EventRow {
+    id: i64,
+    event: str,
+    title: str,
+    body: str,
+    created_at: str,
+    read: i64,
+}
+
+// The one-column COUNT the de-duplication and the unread count read.
+@derive(sql.Row, Copy)
+pub struct CountN {
+    n: i64,
+}
+
+// ensure_schema creates the two tables exactly as Go's initDB does, and the
+// index on user_events. Running it again on a database Go wrote is a no-op.
+priv fn ensure_schema() needs { sql.Db } fails { sql.Error } {
+    sql.exec_script("CREATE TABLE IF NOT EXISTS user_ui (user_id INTEGER NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL DEFAULT '', PRIMARY KEY (user_id, key))")?
+    sql.exec_script("CREATE TABLE IF NOT EXISTS user_events (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, event TEXT NOT NULL DEFAULT '', title TEXT NOT NULL DEFAULT '', body TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL DEFAULT '', read INTEGER NOT NULL DEFAULT 0)")?
+    sql.exec_script("CREATE INDEX IF NOT EXISTS idx_user_events_user ON user_events(user_id, id)")?
+}
+
+// ─── Per-user interface state (user_ui.go) ──────────
+
+// GET /api/me/ui/{key}: the stored value and its update time. A key the
+// storage does not allow is refused; a key the user has not set reads empty.
+priv fn ui_get(user_id: i64, key: str) -> UiRow needs { sql.Db } fails { sql.Error, UserStateError } {
+    if !ui_key_allowed(key) {
+        fail UserStateError.UnknownKey
+    }
+    let rows = sql"SELECT value, updated_at FROM user_ui WHERE user_id = $user_id AND key = $key".query_as<UiRow>()?
+    if rows.len() == 0 {
+        return UiRow { value: "", updated_at: "" }
+    }
+    rows[0].clone()
+}
+
+// PUT /api/me/ui/{key}: upserts the value and returns the update time (RFC
+// 3339, UTC). The value must be within the cap; the JSON-object check is the
+// handler's.
+priv fn ui_put(user_id: i64, key: str, value: str, now: std.time.Timestamp) -> str needs { sql.Db } fails { sql.Error, UserStateError } {
+    if !ui_key_allowed(key) {
+        fail UserStateError.UnknownKey
+    }
+    if value.len() > UI_MAX_BYTES {
+        fail UserStateError.ValueTooLarge
+    }
+    let now_str = std.time.format_rfc3339(now)
+    let _ = sql"INSERT INTO user_ui (user_id, key, value, updated_at) VALUES ($user_id, $key, $value, $now_str) ON CONFLICT(user_id, key) DO UPDATE SET value = $value, updated_at = $now_str".exec()?
+    now_str
+}
+
+// DELETE /api/me/ui/{key}: resets the key for this user.
+priv fn ui_delete(user_id: i64, key: str) needs { sql.Db } fails { sql.Error, UserStateError } {
+    if !ui_key_allowed(key) {
+        fail UserStateError.UnknownKey
+    }
+    let _ = sql"DELETE FROM user_ui WHERE user_id = $user_id AND key = $key".exec()?
+}
+
+// users.go's cleanup when an account is removed: every stored key of the user.
+priv fn ui_delete_for_user(user_id: i64) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"DELETE FROM user_ui WHERE user_id = $user_id".exec()?
+}
+
+// ─── The in-app event list (workboard.go) ────────────
+
+// The events Go repeats each round until they are delivered somewhere; the
+// list keeps one copy of each in a day (recordUserEvent).
+priv fn daily_once(event: str) -> bool {
+    event.starts_with("credential.") || event == "git.new_version" || event == "git.job_upcoming"
+}
+
+// truncateStr (helpers.go): at most n bytes, cut back to a UTF-8 boundary so
+// a multi-byte character is never split.
+priv fn truncate_bytes(s: str, n: u64) -> str {
+    if s.len() <= n {
+        return s.clone()
+    }
+    let cut = s.floor_char_boundary(n)
+    s[0..cut].clone()
+}
+
+// recordUserEvent: keeps an event in the user's list and returns whether a
+// row was stored. A zero user id or an empty title stores nothing. The title
+// and body are cut to their limits first; the repeated events are kept once
+// a day; the list then keeps only the newest EVENTS_KEEP events of the user.
+priv fn event_record(user_id: i64, event: str, title: str, body: str, now: std.time.Timestamp) -> bool needs { sql.Db } fails { sql.Error } {
+    if user_id <= 0 || title.len() == 0 {
+        return false
+    }
+    let t = truncate_bytes(title, EVENT_TITLE_MAX)
+    let b = truncate_bytes(body, EVENT_BODY_MAX)
+    if daily_once(event) {
+        let since = std.time.format_rfc3339(std.time.add(now, std.time.seconds(-86400)) ?? now)
+        let rows = sql"SELECT COUNT(1) AS n FROM user_events WHERE user_id = $user_id AND event = $event AND title = $t AND body = $b AND created_at > $since".query_as<CountN>()?
+        if rows.len() > 0 && rows[0].n > 0 {
+            return false
+        }
+    }
+    let now_str = std.time.format_rfc3339(now)
+    let _ = sql"INSERT INTO user_events (user_id, event, title, body, created_at, read) VALUES ($user_id, $event, $t, $b, $now_str, 0)".exec()?
+    let keep = EVENTS_KEEP
+    let _ = sql"DELETE FROM user_events WHERE user_id = $user_id AND id NOT IN (SELECT id FROM user_events WHERE user_id = $user_id ORDER BY id DESC LIMIT $keep)".exec()?
+    true
+}
+
+// GET /api/me/events?limit=N: the newest events first. A limit outside
+// 1..=EVENTS_KEEP is 50, as the handler reads it.
+priv fn event_list(user_id: i64, limit: i64) -> Vec<EventRow> needs { sql.Db } fails { sql.Error } {
+    let n = if limit <= 0 || limit > EVENTS_KEEP { 50i64 } else { limit }
+    sql"SELECT id, event, title, body, created_at, read FROM user_events WHERE user_id = $user_id ORDER BY id DESC LIMIT $n".query_as<EventRow>()?
+}
+
+// The unread count of the list (read = 0).
+priv fn event_unread(user_id: i64) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"SELECT COUNT(1) FROM user_events WHERE user_id = $user_id AND read = 0".scalar<i64>()?
+}
+
+// POST /api/me/events/read with {"ids": [...]}: marks those events read. Like
+// the handler's loop, at most EVENTS_KEEP ids are taken; an id that is not
+// this user's marks nothing.
+priv fn event_mark_read(user_id: i64, ids: Vec<i64>) needs { sql.Db } fails { sql.Error } {
+    let i: i64 = 0
+    for id in ids {
+        if i >= EVENTS_KEEP {
+            break
+        }
+        let _ = sql"UPDATE user_events SET read = 1 WHERE user_id = $user_id AND id = $id".exec()?
+        i += 1
+    }
+}
+
+// POST /api/me/events/read with {"all": true}.
+priv fn event_mark_all_read(user_id: i64) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"UPDATE user_events SET read = 1 WHERE user_id = $user_id".exec()?
+}
+
+// DELETE /api/me/events: clears the user's list.
+priv fn event_clear(user_id: i64) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"DELETE FROM user_events WHERE user_id = $user_id".exec()?
+}
+
+// ─── Shape check: the columns of Go's CREATE statements, as pragma_table_info
+// reads them (name, type, NOT NULL, default, primary-key position).
+
+// One PRAGMA table_info row, under the names SQLite gives its columns.
+@derive(sql.Row)
+pub struct ColInfo {
+    cid: i64,
+    name: str,
+    type: str,
+    notnull: i64,
+    dflt_value: Option<str>,
+    pk: i64,
+}
+
+// One line per column: "name TYPE notnull default pk", "-" for no default.
+// The table name is a fixed literal from this file (sql.frag splices it;
+// table-valued pragma_table_info is not available on this SQLite layer).
+priv fn shape_of(table: str) -> str needs { sql.Db } fails { sql.Error } {
+    let rows = sql"PRAGMA table_info(${sql.frag(table)})".query_as<ColInfo>()?
+    let out = ""
+    for c in rows {
+        let d = match c.dflt_value {
+            .Some(v) => v.clone(),
+            .None => "-",
+        }
+        out.push("${c.name} ${c.type} ${c.notnull} ${d} ${c.pk};")
+    }
+    out
+}
+
+// The shapes the CREATE statements of initDB give (remote-manager/main.go).
+const USER_UI_SHAPE: str = "user_id INTEGER 1 - 1;key TEXT 1 - 2;value TEXT 1 '' 0;updated_at TEXT 1 '' 0;"
+const USER_EVENTS_SHAPE: str = "id INTEGER 0 - 1;user_id INTEGER 1 - 0;event TEXT 1 '' 0;title TEXT 1 '' 0;body TEXT 1 '' 0;created_at TEXT 1 '' 0;read INTEGER 1 0 0;"
+
+test "pure rules: the daily events, the key list, the byte cut" {
+    assert daily_once("credential.rotated")
+    assert daily_once("git.new_version")
+    assert daily_once("git.job_upcoming")
+    assert !daily_once("chat")
+    assert ui_key_allowed("ai") && ui_key_allowed("layout")
+    assert !ui_key_allowed("secret")
+    assert truncate_bytes("ab", 5) == "ab"
+    // é is two bytes (1..3): a cut at byte 2 would split it, so the cut falls back to 1
+    assert truncate_bytes("aé", 2) == "a"
+    assert truncate_bytes("aé", 3) == "aé"
+}
+
+test "ensure_schema creates Go's columns and the index" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+        ensure_schema()?
+        assert shape_of("user_ui")? == USER_UI_SHAPE
+        assert shape_of("user_events")? == USER_EVENTS_SHAPE
+        let n = sql.scalar<i64>("SELECT COUNT(1) FROM sqlite_master WHERE type = 'index' AND name = 'idx_user_events_user'", [])?
+        assert n == 1
+    }
+}
+
+test "Go's CREATE statements, verbatim, are accepted and read" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+        // remote-manager/main.go, initDB (user_ui, user_events and the index), copied as written
+        sql.exec_script("CREATE TABLE IF NOT EXISTS user_ui (
+		user_id INTEGER NOT NULL,
+		key TEXT NOT NULL,
+		value TEXT NOT NULL DEFAULT '',
+		updated_at TEXT NOT NULL DEFAULT '',
+		PRIMARY KEY (user_id, key))")?
+        sql.exec_script("CREATE TABLE IF NOT EXISTS user_events (
+		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		user_id INTEGER NOT NULL,
+		event TEXT NOT NULL DEFAULT '',
+		title TEXT NOT NULL DEFAULT '',
+		body TEXT NOT NULL DEFAULT '',
+		created_at TEXT NOT NULL DEFAULT '',
+		read INTEGER NOT NULL DEFAULT 0)")?
+        assert shape_of("user_ui")? == USER_UI_SHAPE
+        assert shape_of("user_events")? == USER_EVENTS_SHAPE
+        // rows as Go writes them
+        sql"INSERT INTO user_ui (user_id, key, value, updated_at) VALUES (1, 'layout', '{\"x\":1}', '2026-01-01T00:00:00Z')".exec()?
+        sql"INSERT INTO user_events (user_id, event, title, body, created_at, read) VALUES (1, 'chat', 'go row', 'body', '2026-01-01T00:00:00Z', 0)".exec()?
+        // additive on a Go database: the index is created once, a second run changes nothing
+        ensure_schema()?
+        ensure_schema()?
+        let n = sql.scalar<i64>("SELECT COUNT(1) FROM sqlite_master WHERE type = 'index' AND name = 'idx_user_events_user'", [])?
+        assert n == 1
+        let u = ui_get(1, "layout")?
+        assert u.value == "{\"x\":1}"
+        assert u.updated_at == "2026-01-01T00:00:00Z"
+        let rows = event_list(1, 10)?
+        assert rows.len() == 1
+        assert rows[0].title == "go row"
+        assert rows[0].read == 0
+        assert event_unread(1)? == 1
+    }
+}
+
+test "user_ui round-trip: put, read, overwrite, reset" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+        ensure_schema()?
+        let t0 = std.time.parse_rfc3339("2026-01-02T03:04:05Z")?
+        let empty = ui_get(1, "layout")?
+        assert empty.value == "" && empty.updated_at == ""
+        let at = ui_put(1, "layout", "{\"a\":1}", t0)?
+        assert at == "2026-01-02T03:04:05Z"
+        let got = ui_get(1, "layout")?
+        assert got.value == "{\"a\":1}"
+        assert got.updated_at == at
+        let t1 = std.time.add(t0, std.time.seconds(60))?
+        let _ = ui_put(1, "layout", "{\"a\":2}", t1)?
+        let again = ui_get(1, "layout")?
+        assert again.value == "{\"a\":2}"
+        assert again.updated_at == "2026-01-02T03:05:05Z"
+        ui_delete(1, "layout")?
+        let reset = ui_get(1, "layout")?
+        assert reset.value == "" && reset.updated_at == ""
+    }
+}
+
+test "user_ui refuses an unknown key and a value over the cap" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+        ensure_schema()?
+        let t0 = std.time.parse_rfc3339("2026-01-02T03:04:05Z")?
+        let k1 = try { let _ = ui_put(1, "secret", "{}", t0)?; 0i64 } catch { UserStateError.UnknownKey => 1i64, _ => ? }
+        assert k1 == 1i64
+        let k2 = try { let _ = ui_get(1, "secret")?; 0i64 } catch { UserStateError.UnknownKey => 1i64, _ => ? }
+        assert k2 == 1i64
+        let k3 = try { ui_delete(1, "secret")?; 0i64 } catch { UserStateError.UnknownKey => 1i64, _ => ? }
+        assert k3 == 1i64
+        // the cap: exactly 256 KiB is stored, one byte more is refused
+        let big = Vec.new<u8>()
+        for i in 0..UI_MAX_BYTES + 1 {
+            big.push(97)
+        }
+        let too_big = big.to_str()?
+        let v1 = try { let _ = ui_put(1, "layout", too_big, t0)?; 0i64 } catch { UserStateError.ValueTooLarge => 1i64, _ => ? }
+        assert v1 == 1i64
+        let ok_str = big.slice(0, UI_MAX_BYTES).to_str()?
+        let _ = ui_put(1, "layout", ok_str, t0)?
+        assert ui_get(1, "layout")?.value.len() == UI_MAX_BYTES
+    }
+}
+
+test "user_ui is per user and cleared with the account" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+        ensure_schema()?
+        let t0 = std.time.parse_rfc3339("2026-01-02T03:04:05Z")?
+        let _ = ui_put(1, "workboard", "{\"tiles\":1}", t0)?
+        let _ = ui_put(2, "workboard", "{\"tiles\":2}", t0)?
+        ui_delete_for_user(1)?
+        let gone = ui_get(1, "workboard")?
+        assert gone.value == ""
+        let kept = ui_get(2, "workboard")?
+        assert kept.value == "{\"tiles\":2}"
+    }
+}
+
+test "event list: newest first, and the limit default" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+        ensure_schema()?
+        let t0 = std.time.parse_rfc3339("2026-01-02T03:04:05Z")?
+        assert event_record(1, "chat", "first", "b1", t0)?
+        assert event_record(1, "chat", "second", "b2", t0)?
+        // a limit outside 1..=200 reads 50
+        let rows = event_list(1, 0)?
+        assert rows.len() == 2
+        assert rows[0].title == "second"
+        assert rows[1].title == "first"
+        assert event_list(1, 1)?.len() == 1
+        assert event_list(1, 999)?.len() == 2
+    }
+}
+
+test "event record stores nothing for user 0 or an empty title" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+        ensure_schema()?
+        let t0 = std.time.parse_rfc3339("2026-01-02T03:04:05Z")?
+        assert !event_record(0, "chat", "t", "b", t0)?
+        assert !event_record(-3, "chat", "t", "b", t0)?
+        assert !event_record(1, "chat", "", "b", t0)?
+        assert event_list(1, 10)?.len() == 0
+    }
+}
+
+test "event title and body are cut at a UTF-8 boundary" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+        ensure_schema()?
+        let t0 = std.time.parse_rfc3339("2026-01-02T03:04:05Z")?
+        // 299 bytes of a, then é (2 bytes): 301 bytes, cut to 300 falls back to 299
+        let title = ""
+        let i: u64 = 0
+        while i < 299 {
+            title.push("a")
+            i += 1
+        }
+        title.push("é")
+        let body = ""
+        let j: u64 = 0
+        while j < 2001 {
+            body.push("x")
+            j += 1
+        }
+        assert event_record(1, "chat", title, body, t0)?
+        let rows = event_list(1, 5)?
+        assert rows[0].title.len() == 299
+        assert rows[0].body.len() == 2000
+    }
+}
+
+test "a user keeps only the newest 200 events" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+        ensure_schema()?
+        let t0 = std.time.parse_rfc3339("2026-01-02T03:04:05Z")?
+        let i: i64 = 0
+        while i < 201 {
+            let _ = event_record(1, "chat", "n${i}", "b", t0)?
+            i += 1
+        }
+        let rows = event_list(1, 200)?
+        assert rows.len() == 200
+        assert rows[0].title == "n200"
+        assert rows[199].title == "n1"
+        assert event_unread(1)? == 200
+        // another user's list is separate
+        assert event_record(2, "chat", "mine", "b", t0)?
+        assert event_list(2, 10)?.len() == 1
+        assert event_list(1, 200)?.len() == 200
+    }
+}
+
+test "a repeated event is kept once a day" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+        ensure_schema()?
+        let t0 = std.time.parse_rfc3339("2026-01-02T03:04:05Z")?
+        let t1 = std.time.add(t0, std.time.seconds(3600))?
+        let t2 = std.time.add(t0, std.time.seconds(25 * 3600))?
+        assert event_record(1, "credential.rotated", "rotate", "same", t0)?
+        // the same copy within the day: not stored
+        assert !event_record(1, "credential.rotated", "rotate", "same", t1)?
+        // another body is another event
+        assert event_record(1, "credential.rotated", "rotate", "other", t1)?
+        // a day later the same copy is stored again
+        assert event_record(1, "credential.rotated", "rotate", "same", t2)?
+        // events that are not repeated are never de-duplicated
+        assert event_record(1, "chat", "rotate", "same", t0)?
+        assert event_record(1, "chat", "rotate", "same", t1)?
+        assert event_list(1, 50)?.len() == 5
+    }
+}
+
+test "unread, mark read, mark all read, clear" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+        ensure_schema()?
+        let t0 = std.time.parse_rfc3339("2026-01-02T03:04:05Z")?
+        assert event_record(1, "chat", "a", "b", t0)?
+        assert event_record(1, "chat", "b", "b", t0)?
+        assert event_record(1, "chat", "c", "b", t0)?
+        assert event_unread(1)? == 3
+        let newest = event_list(1, 1)?
+        event_mark_read(1, [newest[0].id])?
+        assert event_unread(1)? == 2
+        assert event_list(1, 1)?[0].read == 1
+        event_mark_all_read(1)?
+        assert event_unread(1)? == 0
+        assert event_record(1, "chat", "d", "b", t0)?
+        assert event_unread(1)? == 1
+        event_clear(1)?
+        assert event_list(1, 10)?.len() == 0
+        assert event_unread(1)? == 0
+    }
+}
+
+test "mark read ignores another user's events and takes at most 200 ids" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+        ensure_schema()?
+        let t0 = std.time.parse_rfc3339("2026-01-02T03:04:05Z")?
+        assert event_record(1, "chat", "mine-a", "b", t0)?
+        assert event_record(1, "chat", "mine-b", "b", t0)?
+        assert event_record(2, "chat", "theirs", "b", t0)?
+        let mine = event_list(1, 10)?
+        let theirs = event_list(2, 10)?
+        // another user's id marks nothing
+        event_mark_read(1, [theirs[0].id])?
+        assert event_unread(2)? == 1
+        // ids past the 200th are not read: the 201st entry names mine-a
+        let ids = Vec.new<i64>()
+        let k: i64 = 0
+        while k < 199 {
+            ids.push(999999i64)
+            k += 1
+        }
+        ids.push(mine[0].id)
+        ids.push(mine[1].id)
+        event_mark_read(1, ids)?
+        // mine[0] is the 200th id (index 199): read; mine[1] is the 201st (index 200): not read
+        assert event_unread(1)? == 1
+        assert event_list(1, 10)?[0].read == 1
+        assert event_list(1, 10)?[1].read == 0
+    }
+}
+
+test "a Blood-written row decodes as Go reads it" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+        ensure_schema()?
+        let t0 = std.time.parse_rfc3339("2026-01-02T03:04:05Z")?
+        let _ = ui_put(1, "prefs", "{\"lang\":\"hr\"}", t0)?
+        assert event_record(1, "chat", "t", "b", t0)?
+        // Go's reads: the same columns, by name
+        let n = sql.scalar<i64>("SELECT COUNT(1) FROM user_ui WHERE user_id = 1 AND key = 'prefs' AND value = '{\"lang\":\"hr\"}'", [])?
+        assert n == 1
+        let e = sql.scalar<i64>("SELECT COUNT(1) FROM user_events WHERE user_id = 1 AND event = 'chat' AND title = 't' AND read = 0", [])?
+        assert e == 1
+    }
+}
