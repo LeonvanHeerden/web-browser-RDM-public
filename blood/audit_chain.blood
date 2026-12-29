@@ -1,0 +1,152 @@
+namespace wrm.audit
+
+// Blood port of the audit hash chain (remote-manager/audit.go:
+// auditChainKeyOf and auditHashWith). Pure functions, no database access:
+// the storage that writes chained rows comes in a later increment, because a
+// row written without the chain would make Go's integrity check fail.
+//
+// Each entry's hash is HMAC-SHA256, under a key derived from the data key,
+// over the JSON array of the previous hash and the entry's fields. The bytes
+// must match Go's json.Marshal exactly, since the hash is over them: strings
+// escape <, >, & and U+2028/U+2029 as \u escapes, and integers are decimal.
+// The test vectors were produced by the Go functions themselves.
+
+const CHAIN_LABEL: str = "wrm-audit-chain"
+const CHAIN_PREFIX: str = "h2:"
+const HEX_LOWER: str = "0123456789abcdef"
+
+// The signing key: SHA-256 of the data key followed by the chain label.
+priv fn chain_key_of(data_key: [u8]) -> [u8; 32] {
+    let material = Vec.new<u8>()
+    for b in data_key {
+        material.push(b)
+    }
+    push_text(mut material, CHAIN_LABEL)
+    std.crypto.sha256(material.view_of())
+}
+
+// Appends the UTF-8 bytes of a text.
+priv fn push_text(mut out: Vec<u8>, t: str) {
+    for b in std.bytes.of_str(t) {
+        out.push(b)
+    }
+}
+
+// Appends a non-negative or negative decimal integer, as Go writes an int.
+priv fn push_int(mut out: Vec<u8>, n: i64) {
+    if n < 0 {
+        out.push(45u8)
+    }
+    let m: u64 = if n < 0 { (0i64 - n).to_u64() } else { n.to_u64() }
+    if m == 0 {
+        out.push(48u8)
+        return
+    }
+    let digits = Vec.new<u8>()
+    let x = m
+    while x > 0 {
+        digits.push((48u64 + x % 10u64).to_u8())
+        x = x / 10u64
+    }
+    let k = digits.len()
+    let j: u64 = 0
+    while j < k {
+        out.push(digits[k - 1 - j])
+        j += 1
+    }
+}
+
+// Appends a string as Go's json.Marshal writes it.
+priv fn push_json_str(mut out: Vec<u8>, s: str) {
+    out.push(34u8)
+    let n = s.len()
+    let i: u64 = 0
+    while i < n {
+        let b = s.byte(i)
+        if b == 0xE2u8 && i + 2 < n && s.byte(i + 1) == 0x80u8 && (s.byte(i + 2) == 0xA8u8 || s.byte(i + 2) == 0xA9u8) {
+            if s.byte(i + 2) == 0xA8u8 {
+                push_text(mut out, "\\u2028")
+            } else {
+                push_text(mut out, "\\u2029")
+            }
+            i += 3
+        } else {
+            if b == 34u8 {
+                push_text(mut out, "\\\"")
+            } else if b == 92u8 {
+                push_text(mut out, "\\\\")
+            } else if b == 10u8 {
+                push_text(mut out, "\\n")
+            } else if b == 13u8 {
+                push_text(mut out, "\\r")
+            } else if b == 9u8 {
+                push_text(mut out, "\\t")
+            } else if b == 60u8 {
+                push_text(mut out, "\\u003c")
+            } else if b == 62u8 {
+                push_text(mut out, "\\u003e")
+            } else if b == 38u8 {
+                push_text(mut out, "\\u0026")
+            } else if b < 32u8 {
+                push_text(mut out, "\\u00")
+                out.push(HEX_LOWER.byte(b.to_u64() / 16u64))
+                out.push(HEX_LOWER.byte(b.to_u64() % 16u64))
+            } else {
+                out.push(b)
+            }
+            i += 1
+        }
+    }
+    out.push(34u8)
+}
+
+// The JSON array Go's auditHash marshals: the previous hash, the time, the
+// user id, the username, the address, the action, the target, the details,
+// the connection id and the session id.
+priv fn chain_json(prev: str, ts: str, user_id: i64, username: str, ip: str, action: str, target: str, details: str, conn_id: i64, session_id: i64) -> Vec<u8> {
+    let out = Vec.new<u8>()
+    out.push(91u8)
+    push_json_str(mut out, prev)
+    out.push(44u8)
+    push_json_str(mut out, ts)
+    out.push(44u8)
+    push_int(mut out, user_id)
+    out.push(44u8)
+    push_json_str(mut out, username)
+    out.push(44u8)
+    push_json_str(mut out, ip)
+    out.push(44u8)
+    push_json_str(mut out, action)
+    out.push(44u8)
+    push_json_str(mut out, target)
+    out.push(44u8)
+    push_json_str(mut out, details)
+    out.push(44u8)
+    push_int(mut out, conn_id)
+    out.push(44u8)
+    push_int(mut out, session_id)
+    out.push(93u8)
+    out
+}
+
+// auditHashWith: "h2:" and the HMAC-SHA256 of the chain JSON, in lower hex.
+priv fn chain_hash(key: [u8], prev: str, ts: str, user_id: i64, username: str, ip: str, action: str, target: str, details: str, conn_id: i64, session_id: i64) -> str {
+    let json = chain_json(prev, ts, user_id, username, ip, action, target, details, conn_id, session_id)
+    "${CHAIN_PREFIX}${std.enc.hex_str(std.crypto.hmac_sha256(key, json.view_of()))}"
+}
+
+// Vectors from remote-manager/audit.go (see the generator note in
+// blood/PORTING.md): the chain key, the first entry, and a second entry with
+// every escaped character, chained to the first.
+test "chain key matches the Go derivation" {
+    let key = chain_key_of(std.bytes.of_str("0123456789abcdef0123456789abcdef"))
+    assert std.enc.hex_str(key) == "8783b5b4e0b80cdc368a993c688aecd554dd4b723030434c7bb5a7a419bba168"
+}
+
+test "chain hashes match the Go audit chain" {
+    let key = chain_key_of(std.bytes.of_str("0123456789abcdef0123456789abcdef"))
+    let h1 = chain_hash(key, "", "2026-01-02T03:04:05Z", 1, "alice", "127.0.0.1", "admin.settings.set", "registration", "", 0, 0)
+    assert h1 == "h2:54f93f66500f66f2cd163650e2fdf5480e859e5f8e1b86809bc4798eed70f67d"
+    let h2 = chain_hash(key, h1, "2026-01-02T03:04:06Z", 0, "", "", "login", "a<b>&c\"d\\e", "line1\nline2 \u{2028} é\t\u{1}", 7, 9)
+    assert h2 == "h2:5d18ad00909d8e53cdde390d58c21617c5b8cd0d2b744735b5efb2617a21e192"
+}
