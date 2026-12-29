@@ -211,7 +211,7 @@ priv fn extend_in(t: sql.Tx, key: [u8], e: AuditEntry, now: str) -> i64 needs { 
 
 // The time an entry is stamped with (Go's nowRFC: RFC 3339, UTC, whole seconds).
 // format_rfc3339 keeps the nanoseconds, so the time is cut to whole seconds first.
-priv fn now_rfc() -> str needs { std.sys.Clock } {
+pub fn now_rfc() -> str needs { std.sys.Clock } {
     let t = std.sys.Clock.wall()
     std.time.format_rfc3339(std.time.Timestamp { ns: t.ns - t.ns % 1000000000i64 })
 }
@@ -234,6 +234,49 @@ priv fn append_entry(data_key: [u8], e: AuditEntry, now: str) -> i64 needs { sql
     sql.tx_write(|mut t: sql.Tx| -> i64 {
         extend_in(t, key, e, now)?
     })?
+}
+
+// The unsigned row of Go's auditRow.insert with empty prev and hash, for an installation
+// without a data key. The log gets no mark from it.
+priv fn insert_unkeyed(e: AuditEntry) -> i64 needs { sql.Db } fails { sql.Error } {
+    ensure_schema()?
+    wrm.store.ensure_schema()?
+    let ts = e.ts.clone()
+    let user = e.username.clone()
+    let ip = e.ip.clone()
+    let action = e.action.clone()
+    let target = e.target.clone()
+    let details = e.details.clone()
+    let uid: Option<i64> = if e.user_id > 0i64 { .Some(e.user_id) } else { .None }
+    let cid: Option<i64> = if e.conn_id > 0i64 { .Some(e.conn_id) } else { .None }
+    let sid: Option<i64> = if e.session_id > 0i64 { .Some(e.session_id) } else { .None }
+    let no_prev = ""
+    let no_hash = ""
+    sql.tx_write(|mut t: sql.Tx| -> i64 {
+        let row = t.returning_one<IdRow>(sql"INSERT INTO audit_log (ts, user_id, username, ip, action, target, details, conn_id, session_id, prev_hash, hash) VALUES ($ts, $uid, $user, $ip, $action, $target, $details, $cid, $sid, $no_prev, $no_hash) RETURNING id")?
+        row.id
+    })?
+}
+
+// The write one route makes (auditAppend in audit.go). With a data key the entry is chained,
+// exactly as append_entry does. Without one, Go writes the row unsigned (empty prev and hash)
+// and moves no mark; this does the same, so the entry is kept, and verify_chain then refuses
+// the log at that entry, as it refuses Go's unsigned rows.
+pub fn write_entry(data_key: [u8], e: AuditEntry, now: str) -> i64 needs { sql.Db } fails { sql.Error, std.Malformed, AuditAppendError } {
+    if data_key.len() == 0 {
+        let id = insert_unkeyed(e)?
+        return id
+    }
+    append_entry(data_key, e, now)?
+}
+
+// A JSON string as Go's json.Marshal writes it: push_json_str's escapes, including the
+// \u003c, \u003e and \u0026 of <, > and &. The routes build their audit details with it.
+pub fn json_str(s: str) -> str {
+    let out = Vec.new<u8>()
+    push_json_str(mut out, s)
+    // The bytes are the UTF-8 of a str with ASCII escapes added, so the lossy decode is exact.
+    std.text.from_utf8_lossy(out.view_of())
 }
 
 // ─── Tests: the vectors of remote-manager/audit.go and audit_mark.go, from a
@@ -550,5 +593,38 @@ test "the stamp of an entry is Go's RFC 3339 form: UTC, whole seconds" {
         assert s.len() == 20u64
         assert s.byte(19u64) == 90u8
         assert std.time.format_rfc3339(std.time.parse_rfc3339("2026-01-02T03:04:05Z")?) == "2026-01-02T03:04:05Z"
+    }
+}
+
+test "write_entry with a data key chains the entry as append_entry does" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+        let id = write_entry(key_bytes().view_of(), entry_1(), "2026-01-02T03:04:05Z")?
+        assert id == 1i64
+        assert hash_at(1i64)? == vec_hash_s1_1()
+        assert mark_value()? == vec_mark_s1_1()
+        assert verify_chain(key_bytes().view_of())?.ok
+    }
+}
+
+test "write_entry without a data key writes the row unsigned, as Go does, and no mark" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+        let empty = Vec.new<u8>()
+        let id = write_entry(empty.view_of(), entry_1(), "2026-01-02T03:04:05Z")?
+        assert id == 1i64
+        assert row_count()? == 1i64
+        assert hash_at(1i64)? == ""
+        assert prev_at(1i64)? == ""
+        assert mark_value()? == ""
+        // the unsigned row is kept, and the check refuses the log at it
+        let res = verify_chain(key_bytes().view_of())?
+        assert !res.ok
+    }
+}
+
+test "json_str writes a Go JSON string: quotes, escapes and the HTML characters" {
+    provide { std.sys.Clock.Live } {
+        assert json_str("password") == "\"password\""
+        assert json_str("q\"x") == "\"q\\\"x\""
+        assert json_str("a<b&c") == "\"a\\u003cb\\u0026c\""
     }
 }
