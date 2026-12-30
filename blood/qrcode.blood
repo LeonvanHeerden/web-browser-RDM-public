@@ -1,0 +1,994 @@
+namespace wrm.qrcode
+
+// The QR encoder of the Blood port: the image behind the 2FA setup (remote-manager/totp.go
+// qrDataURL). Go calls rsc.io/qr v0.2.0: qr.Encode(text, qr.M), Scale = 6, then PNG().
+//
+// The matrix is Go's, module for module (the test below compares every module with
+// Go's output, blood/testdata/qr_go_matrix.txt): the smallest version whose data fits,
+// the numeric, alphanumeric and byte modes in Go's order, the codeword bits and their
+// padding, Reed-Solomon over GF(256) with the polynomial 0x11d, the interleaving, the
+// function patterns, the format and version bits, and the sweep that places the data.
+// The mask is 0 for every code: rsc.io/qr has no mask choice (its Encode says "TODO:
+// Pick appropriate mask"), so this port has none either.
+//
+// The PNG has Go's pixels but not Go's bytes. Go writes its own fixed-Huffman deflate;
+// this writer uses std.compress.deflate.deflate_zlib. The test decodes the PNG (the
+// signature, the chunk CRCs and the inflated rows) and checks the pixels against the
+// matrix. Go's image/png was checked against the same PNG outside the repository.
+//
+// The crypto review (blood/PORTING.md) does not apply to this module: it holds no key and
+// no secret, and its deflate and CRC-32 come from std. The Reed-Solomon code is error
+// correction, not a cipher. The text it encodes (the otpauth:// URI) is what the setup
+// response returns anyway.
+
+// ─── Levels and tables (coding/qr.go) ────────────────
+
+@derive(Copy)
+pub enum Level {
+    L,
+    M,
+    Q,
+    H,
+}
+
+@derive(Copy)
+priv enum Mode {
+    Num,
+    Alpha,
+    Bytes,
+}
+
+// The character-count bits by version class: 1 to 9, 10 to 26, 27 to 40.
+priv const NUM_LEN: [u64; 3] = [10u64, 12u64, 14u64]
+priv const ALPHA_LEN: [u64; 3] = [9u64, 11u64, 13u64]
+priv const BYTE_LEN: [u64; 3] = [8u64, 16u64, 16u64]
+
+priv const MAX_VERSION: u64 = 40u64
+priv const FORMAT_POLY: u64 = 0x537u64
+priv const FORMAT_INVERT: u64 = 0x5412u64
+priv const GF_POLY: u64 = 0x11du64
+
+// The module roles. A cell holds role * 2 + black.
+priv const ROLE_POSITION: u8 = 1u8
+priv const ROLE_ALIGNMENT: u8 = 2u8
+priv const ROLE_TIMING: u8 = 3u8
+priv const ROLE_FORMAT: u8 = 4u8
+priv const ROLE_VERSION: u8 = 5u8
+priv const ROLE_UNUSED: u8 = 6u8
+priv const ROLE_BIT: u8 = 7u8
+
+// The matrix of one code: size modules on a side, one byte per module (1 = black), row-major.
+pub struct QrCode {
+    pub size: u64,
+    pub black: Vec<u8>,
+}
+
+
+// ─── Version table (rsc.io/qr coding/qr.go vtab, generated from it) ───
+// VT_APOS and VT_ASTRIDE: the alignment positions; VT_BYTES: the codewords of the
+// version; VT_PATTERN: the version information bits (versions 7 and up); VT_NBLOCK and
+// VT_CHECK: the blocks and check bytes per block, four levels per version (L, M, Q, H).
+// Index 0 is unused.
+
+priv const VT_APOS: [u32; 41] = [
+    0, 100, 16, 20, 24, 28, 32, 20, 22, 24,
+    26, 28, 30, 32, 24, 24, 24, 28, 28, 28,
+    32, 26, 24, 28, 26, 30, 28, 32, 24, 28,
+    24, 28, 32, 28, 32, 28, 22, 26, 30, 24,
+    28,
+]
+
+priv const VT_ASTRIDE: [u32; 41] = [
+    0, 100, 100, 100, 100, 100, 100, 16, 18, 20,
+    22, 24, 26, 28, 20, 22, 24, 24, 26, 28,
+    28, 22, 24, 24, 26, 26, 28, 28, 24, 24,
+    26, 26, 26, 28, 28, 24, 26, 26, 26, 28,
+    28,
+]
+
+priv const VT_BYTES: [u32; 41] = [
+    0, 26, 44, 70, 100, 134, 172, 196, 242, 292,
+    346, 404, 466, 532, 581, 655, 733, 815, 901, 991,
+    1085, 1156, 1258, 1364, 1474, 1588, 1706, 1828, 1921, 2051,
+    2185, 2323, 2465, 2611, 2761, 2876, 3034, 3196, 3362, 3532,
+    3706,
+]
+
+priv const VT_PATTERN: [u32; 41] = [
+    0, 0, 0, 0, 0, 0,
+    0, 31892, 34236, 39577, 42195, 48118,
+    51042, 55367, 58893, 63784, 68472, 70749,
+    76311, 79154, 84390, 87683, 92361, 96236,
+    102084, 102881, 110507, 110734, 117786, 119615,
+    126325, 127568, 133589, 136944, 141498, 145311,
+    150283, 152622, 158308, 161089, 167017,
+]
+
+priv const VT_NBLOCK: [u32; 164] = [
+    0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 2, 2, 1, 2, 2, 4, 1, 2, 4, 4,
+    2, 4, 4, 4, 2, 4, 6, 5, 2, 4, 6, 6,
+    2, 5, 8, 8, 4, 5, 8, 8, 4, 5, 8, 11,
+    4, 8, 10, 11, 4, 9, 12, 16, 4, 9, 16, 16,
+    6, 10, 12, 18, 6, 10, 17, 16, 6, 11, 16, 19,
+    6, 13, 18, 21, 7, 14, 21, 25, 8, 16, 20, 25,
+    8, 17, 23, 25, 9, 17, 23, 34, 9, 18, 25, 30,
+    10, 20, 27, 32, 12, 21, 29, 35, 12, 23, 34, 37,
+    12, 25, 34, 40, 13, 26, 35, 42, 14, 28, 38, 45,
+    15, 29, 40, 48, 16, 31, 43, 51, 17, 33, 45, 54,
+    18, 35, 48, 57, 19, 37, 51, 60, 19, 38, 53, 63,
+    20, 40, 56, 66, 21, 43, 59, 70, 22, 45, 62, 74,
+    24, 47, 65, 77, 25, 49, 68, 81,
+]
+
+priv const VT_CHECK: [u32; 164] = [
+    0, 0, 0, 0, 7, 10, 13, 17, 10, 16, 22, 28,
+    15, 26, 18, 22, 20, 18, 26, 16, 26, 24, 18, 22,
+    18, 16, 24, 28, 20, 18, 18, 26, 24, 22, 22, 26,
+    30, 22, 20, 24, 18, 26, 24, 28, 20, 30, 28, 24,
+    24, 22, 26, 28, 26, 22, 24, 22, 30, 24, 20, 24,
+    22, 24, 30, 24, 24, 28, 24, 30, 28, 28, 28, 28,
+    30, 26, 28, 28, 28, 26, 26, 26, 28, 26, 30, 28,
+    28, 26, 28, 30, 28, 28, 30, 24, 30, 28, 30, 30,
+    30, 28, 30, 30, 26, 28, 30, 30, 28, 28, 28, 30,
+    30, 28, 30, 30, 30, 28, 30, 30, 30, 28, 30, 30,
+    30, 28, 30, 30, 30, 28, 30, 30, 30, 28, 30, 30,
+    30, 28, 30, 30, 30, 28, 30, 30, 30, 28, 30, 30,
+    30, 28, 30, 30, 30, 28, 30, 30, 30, 28, 30, 30,
+    30, 28, 30, 30, 30, 28, 30, 30,
+]
+
+priv fn vt_bytes(v: u64) -> u64 {
+    VT_BYTES[v].to_u64()
+}
+
+priv fn vt_blocks(v: u64, lvl: u64) -> u64 {
+    VT_NBLOCK[v * 4u64 + lvl].to_u64()
+}
+
+priv fn vt_check(v: u64, lvl: u64) -> u64 {
+    VT_CHECK[v * 4u64 + lvl].to_u64()
+}
+
+// DataBytes: the data codewords of a version and level.
+priv fn data_bytes(v: u64, lvl: u64) -> u64 {
+    vt_bytes(v) - vt_blocks(v, lvl) * vt_check(v, lvl)
+}
+
+// sizeClass: the count-bit class of a version.
+priv fn size_class(v: u64) -> u64 {
+    if v <= 9u64 {
+        0u64
+    } else if v <= 26u64 {
+        1u64
+    } else {
+        2u64
+    }
+}
+
+// Go's level number (coding.Level): the column of the version table.
+priv fn level_index(level: Level) -> u64 {
+    match level {
+        Level.L => 0u64,
+        Level.M => 1u64,
+        Level.Q => 2u64,
+        Level.H => 3u64,
+    }
+}
+
+// ─── Data modes (coding/qr.go Num, Alpha, String) ───
+
+// Go's alphabet index of a byte: 0 to 9, A to Z, then space $ % * + - . / : (44).
+// 255 for any other byte, so a text with one is not alphanumeric.
+priv fn alpha_value(b: u8) -> u64 {
+    if b >= 48u8 && b <= 57u8 {
+        (b - 48u8).to_u64()
+    } else if b >= 65u8 && b <= 90u8 {
+        (b - 55u8).to_u64()
+    } else if b == 32u8 {
+        36u64
+    } else if b == 36u8 {
+        37u64
+    } else if b == 37u8 {
+        38u64
+    } else if b == 42u8 {
+        39u64
+    } else if b == 43u8 {
+        40u64
+    } else if b == 45u8 {
+        41u64
+    } else if b == 46u8 {
+        42u64
+    } else if b == 47u8 {
+        43u64
+    } else if b == 58u8 {
+        44u64
+    } else {
+        255u64
+    }
+}
+
+// The smallest mode that holds the text, in Go's order: numeric, alphanumeric, bytes.
+// An empty text is numeric, as Go's Num.Check accepts it.
+priv fn pick_mode(bs: [u8]) -> Mode {
+    let numeric = true
+    let alnum = true
+    for b in bs {
+        if b < 48u8 || b > 57u8 {
+            numeric = false
+        }
+        if alpha_value(b) > 44u64 {
+            alnum = false
+        }
+    }
+    if numeric {
+        Mode.Num
+    } else if alnum {
+        Mode.Alpha
+    } else {
+        Mode.Bytes
+    }
+}
+
+// Encoding.Bits(v): the bits the text needs in version v, mode and count included.
+priv fn mode_bits(mode: Mode, bs: [u8], v: u64) -> u64 {
+    let sc = size_class(v)
+    let n = bs.len()
+    match mode {
+        Mode.Num => 4u64 + NUM_LEN[sc] + (10u64 * n + 2u64) / 3u64,
+        Mode.Alpha => 4u64 + ALPHA_LEN[sc] + (11u64 * n + 1u64) / 2u64,
+        Mode.Bytes => 4u64 + BYTE_LEN[sc] + 8u64 * n,
+    }
+}
+
+// The bits of a value, most significant first (coding.Bits.Write).
+priv fn push_bits(mut bits: Vec<u8>, value: u64, n: u64) {
+    let i = n
+    while i > 0u64 {
+        i -= 1u64
+        bits.push(((value >> i.to_u32()) & 1u64).to_u8())
+    }
+}
+
+// Encoding.Encode: the mode, the count and the data of the text.
+priv fn write_mode(mut bits: Vec<u8>, mode: Mode, bs: [u8], v: u64) {
+    let sc = size_class(v)
+    let n = bs.len()
+    match mode {
+        Mode.Num => {
+            push_bits(mut bits, 1u64, 4u64)
+            push_bits(mut bits, n, NUM_LEN[sc])
+            let i: u64 = 0u64
+            while i + 3u64 <= n {
+                let w = (bs[i] - 48u8).to_u64() * 100u64 + (bs[i + 1u64] - 48u8).to_u64() * 10u64 + (bs[i + 2u64] - 48u8).to_u64()
+                push_bits(mut bits, w, 10u64)
+                i += 3u64
+            }
+            let rest = n - i
+            if rest == 1u64 {
+                push_bits(mut bits, (bs[i] - 48u8).to_u64(), 4u64)
+            } else if rest == 2u64 {
+                push_bits(mut bits, (bs[i] - 48u8).to_u64() * 10u64 + (bs[i + 1u64] - 48u8).to_u64(), 7u64)
+            }
+        },
+        Mode.Alpha => {
+            push_bits(mut bits, 2u64, 4u64)
+            push_bits(mut bits, n, ALPHA_LEN[sc])
+            let i: u64 = 0u64
+            while i + 2u64 <= n {
+                let w = alpha_value(bs[i]) * 45u64 + alpha_value(bs[i + 1u64])
+                push_bits(mut bits, w, 11u64)
+                i += 2u64
+            }
+            if i < n {
+                push_bits(mut bits, alpha_value(bs[i]), 6u64)
+            }
+        },
+        Mode.Bytes => {
+            push_bits(mut bits, 4u64, 4u64)
+            push_bits(mut bits, n, BYTE_LEN[sc])
+            for b in bs {
+                push_bits(mut bits, b.to_u64(), 8u64)
+            }
+        },
+    }
+}
+
+// Bits.Pad: the terminator, the zero bits to a byte boundary, then the pad bytes 0xec and
+// 0x11 in turn, until n bits are written.
+priv fn pad_bits(mut bits: Vec<u8>, n: u64) {
+    if n <= 4u64 {
+        push_bits(mut bits, 0u64, n)
+        return
+    }
+    push_bits(mut bits, 0u64, 4u64)
+    let align = (8u64 - bits.len() % 8u64) % 8u64
+    let rest = n - 4u64 - align
+    push_bits(mut bits, 0u64, align)
+    let pad = rest / 8u64
+    let i: u64 = 0u64
+    while i < pad {
+        push_bits(mut bits, 0xecu64, 8u64)
+        if i + 1u64 >= pad {
+            break
+        }
+        push_bits(mut bits, 0x11u64, 8u64)
+        i += 2u64
+    }
+}
+
+// The bits as bytes, eight to a byte, the first bit the most significant.
+priv fn bits_to_bytes(bits: [u8]) -> Vec<u8> {
+    let out = Vec.new<u8>()
+    let i: u64 = 0u64
+    while i < bits.len() {
+        let b: u64 = 0u64
+        for k in 0..8u64 {
+            b = (b << 1u32) | bits[i + k].to_u64()
+        }
+        out.push(b.to_u8())
+        i += 8u64
+    }
+    out
+}
+
+// ─── Reed-Solomon over GF(256) (gf256/gf256.go, RSEncoder) ───
+
+// GF(256) multiplication with the polynomial 0x11d (the field rsc.io/qr uses).
+priv fn gf_mul(a: u64, b: u64) -> u64 {
+    let x = a
+    let y = b
+    let r: u64 = 0u64
+    while y > 0u64 {
+        if y & 1u64 == 1u64 {
+            r = r ^ x
+        }
+        x = x << 1u32
+        if x & 0x100u64 != 0u64 {
+            x = x ^ GF_POLY
+        }
+        y = y >> 1u32
+    }
+    r
+}
+
+// The generator's coefficients (gf256 Field.gen): the product of (x + 2^i) for i in
+// 0 to e - 1, highest power first. The first coefficient is 1.
+priv fn rs_generator(e: u64) -> Vec<u64> {
+    let p = Vec.filled<u64>(e + 1u64, 0u64)
+    p[e] = 1u64
+    for i in 0..e {
+        let c: u64 = 1u64
+        for _k in 0..i {
+            c = gf_mul(c, 2u64)
+        }
+        for j in 0..e {
+            p[j] = gf_mul(p[j], c) ^ p[j + 1u64]
+        }
+        p[e] = gf_mul(p[e], c)
+    }
+    p
+}
+
+// RSEncoder.ECC: the e check bytes of the data, the remainder of the data (padded with
+// e zeros) divided by the generator.
+priv fn rs_ecc(data: [u8], e: u64, gen: [u64]) -> Vec<u8> {
+    let n = data.len()
+    let p = Vec.filled<u64>(n + e, 0u64)
+    for i in 0..n {
+        p[i] = data[i].to_u64()
+    }
+    for i in 0..n {
+        let c = p[i]
+        if c != 0u64 {
+            for j in 0..e {
+                p[i + 1u64 + j] = p[i + 1u64 + j] ^ gf_mul(c, gen[j + 1u64])
+            }
+        }
+    }
+    let out = Vec.new<u8>()
+    for k in 0..e {
+        out.push(p[n + k].to_u8())
+    }
+    out
+}
+
+// The block layout of a version and level: the bytes of each block, the first blocks
+// one byte shorter than the last `extra` ones (AddCheckBytes and lplan).
+priv fn block_sizes(v: u64, lvl: u64) -> Vec<u64> {
+    let nd = data_bytes(v, lvl)
+    let nb = vt_blocks(v, lvl)
+    let nde = nd / nb
+    let extra = nd % nb
+    let sizes = Vec.new<u64>()
+    for b in 0..nb {
+        if b + extra >= nb {
+            sizes.push(nde + 1u64)
+        } else {
+            sizes.push(nde)
+        }
+    }
+    sizes
+}
+
+// The codewords in Go's order: the data bytes, then the check bytes of each block in turn.
+priv fn codewords(data: [u8], v: u64, lvl: u64) -> Vec<u8> {
+    let ne = vt_check(v, lvl)
+    let sizes = block_sizes(v, lvl)
+    let gen = rs_generator(ne)
+    let out = Vec.new<u8>()
+    for x in data {
+        out.push(x)
+    }
+    let start: u64 = 0u64
+    for size in sizes {
+        let ecc = rs_ecc(data[start..start + size], ne, gen.view_of())
+        for x in ecc {
+            out.push(x)
+        }
+        start += size
+    }
+    out
+}
+
+// lplan's placement order: the first byte of every block, then the second byte, and so
+// on for the data; then the check bytes the same way. Each entry is the codeword index
+// (data first, then the check bytes block by block), and the bits go most significant
+// first.
+priv fn placement_stream(cw: [u8], v: u64, lvl: u64) -> Vec<u8> {
+    let nd = data_bytes(v, lvl)
+    let ne = vt_check(v, lvl)
+    let sizes = block_sizes(v, lvl)
+    let nb = sizes.len()
+    let starts = Vec.new<u64>()
+    let s: u64 = 0u64
+    for size in sizes {
+        starts.push(s)
+        s += size
+    }
+    let order = Vec.new<u64>()
+    let nde = nd / nb
+    for i in 0..nde + 1u64 {
+        for b in 0..nb {
+            if i < sizes[b] {
+                order.push(starts[b] + i)
+            }
+        }
+    }
+    for i in 0..ne {
+        for b in 0..nb {
+            order.push(nd + b * ne + i)
+        }
+    }
+    let stream = Vec.new<u8>()
+    for c in order {
+        for k in 0..8u64 {
+            stream.push(((cw[c].to_u64() >> (7u64 - k).to_u32()) & 1u64).to_u8())
+        }
+    }
+    stream
+}
+
+// ─── The matrix (coding/qr.go vplan, fplan, lplan, mplan) ───
+
+// The cell of a module: role * 2 + black.
+priv fn cell(role: u8, black: bool) -> u8 {
+    if black {
+        role * 2u8 + 1u8
+    } else {
+        role * 2u8
+    }
+}
+
+// The index of row r, column c.
+priv fn at(siz: u64, r: i64, c: i64) -> u64 {
+    (r * siz.to_i64() + c).to_u64()
+}
+
+priv fn set(mut cells: Vec<u8>, siz: u64, r: i64, c: i64, role: u8, black: bool) {
+    cells[at(siz, r, c)] = cell(role, black)
+}
+
+// vplan: the timing strips (row and column 6), black on the even modules.
+priv fn timing(mut cells: Vec<u8>, siz: u64) {
+    let s = siz.to_i64()
+    for i in 0i64..s {
+        set(mut cells, siz, i, 6i64, ROLE_TIMING, i % 2i64 == 0i64)
+        set(mut cells, siz, 6i64, i, ROLE_TIMING, i % 2i64 == 0i64)
+    }
+}
+
+// posBox: a 7 by 7 finder pattern at column x, row y, and its white separator.
+priv fn position_box(mut cells: Vec<u8>, siz: u64, x: i64, y: i64) {
+    let s = siz.to_i64()
+    for dy in 0i64..7i64 {
+        for dx in 0i64..7i64 {
+            let black = dx == 0i64 || dx == 6i64 || dy == 0i64 || dy == 6i64 || (dx >= 2i64 && dx <= 4i64 && dy >= 2i64 && dy <= 4i64)
+            set(mut cells, siz, y + dy, x + dx, ROLE_POSITION, black)
+        }
+    }
+    let dy: i64 = -1i64
+    while dy < 8i64 {
+        if y + dy >= 0i64 && y + dy < s {
+            if x > 0i64 {
+                set(mut cells, siz, y + dy, x - 1i64, ROLE_POSITION, false)
+            }
+            if x + 7i64 < s {
+                set(mut cells, siz, y + dy, x + 7i64, ROLE_POSITION, false)
+            }
+        }
+        dy += 1i64
+    }
+    let dx: i64 = -1i64
+    while dx < 8i64 {
+        if x + dx >= 0i64 && x + dx < s {
+            if y > 0i64 {
+                set(mut cells, siz, y - 1i64, x + dx, ROLE_POSITION, false)
+            }
+            if y + 7i64 < s {
+                set(mut cells, siz, y + 7i64, x + dx, ROLE_POSITION, false)
+            }
+        }
+        dx += 1i64
+    }
+}
+
+// alignBox: a 5 by 5 alignment pattern at column x, row y.
+priv fn align_box(mut cells: Vec<u8>, siz: u64, x: i64, y: i64) {
+    for dy in 0i64..5i64 {
+        for dx in 0i64..5i64 {
+            let black = dx == 0i64 || dx == 4i64 || dy == 0i64 || dy == 4i64 || (dx == 2i64 && dy == 2i64)
+            set(mut cells, siz, y + dy, x + dx, ROLE_ALIGNMENT, black)
+        }
+    }
+}
+
+// The alignment patterns of the version, skipping the three finder corners (vplan).
+priv fn alignment(mut cells: Vec<u8>, siz: u64, v: u64) {
+    let s = siz.to_i64()
+    let apos = VT_APOS[v].to_i64()
+    let astride = VT_ASTRIDE[v].to_i64()
+    let x: i64 = 4i64
+    while x + 5i64 < s {
+        let y: i64 = 4i64
+        while y + 5i64 < s {
+            let corner = (x < 7i64 && y < 7i64) || (x < 7i64 && y + 5i64 >= s - 7i64) || (x + 5i64 >= s - 7i64 && y < 7i64)
+            if !corner {
+                align_box(mut cells, siz, x, y)
+            }
+            if y == 4i64 {
+                y = apos
+            } else {
+                y += astride
+            }
+        }
+        if x == 4i64 {
+            x = apos
+        } else {
+            x += astride
+        }
+    }
+}
+
+// The version information of versions 7 and up: 18 bits, three rows and six columns
+// at each corner (vplan).
+priv fn version_bits(mut cells: Vec<u8>, siz: u64, pat: u64) {
+    let s = siz.to_i64()
+    let p = pat
+    for x in 0i64..6i64 {
+        for y in 0i64..3i64 {
+            let black = p & 1u64 == 1u64
+            set(mut cells, siz, s - 11i64 + y, x, ROLE_VERSION, black)
+            set(mut cells, siz, x, s - 11i64 + y, ROLE_VERSION, black)
+            p = p >> 1u32
+        }
+    }
+}
+
+// fplan: the 15 format bits for the level and mask 0, each at its two places.
+priv fn format_bits(mut cells: Vec<u8>, siz: u64, lvl: u64) {
+    let s = siz.to_i64()
+    let fb: u64 = (lvl ^ 1u64) << 13u32
+    let rem = fb
+    let i: u64 = 14u64
+    while i >= 10u64 {
+        if (rem >> i.to_u32()) & 1u64 == 1u64 {
+            rem = rem ^ (FORMAT_POLY << (i - 10u64).to_u32())
+        }
+        i -= 1u64
+    }
+    let bits = fb | rem
+    for k in 0u64..15u64 {
+        let black = (bits >> k.to_u32()) & 1u64 == 1u64
+        if (FORMAT_INVERT >> k.to_u32()) & 1u64 == 1u64 {
+            black = !black
+        }
+        let ki = k.to_i64()
+        if k < 6u64 {
+            set(mut cells, siz, ki, 8i64, ROLE_FORMAT, black)
+        } else if k < 8u64 {
+            set(mut cells, siz, ki + 1i64, 8i64, ROLE_FORMAT, black)
+        } else if k < 9u64 {
+            set(mut cells, siz, 8i64, 7i64, ROLE_FORMAT, black)
+        } else {
+            set(mut cells, siz, 8i64, 14i64 - ki, ROLE_FORMAT, black)
+        }
+        if k < 8u64 {
+            set(mut cells, siz, 8i64, s - 1i64 - ki, ROLE_FORMAT, black)
+        } else {
+            set(mut cells, siz, s - 1i64 - (14i64 - ki), 8i64, ROLE_FORMAT, black)
+        }
+    }
+}
+
+// lplan's sweep: the free modules, taken in the order of the sweep (two columns at a
+// time, up then down, skipping the timing column). A free module becomes a data bit.
+priv fn take_free(mut cells: Vec<u8>, mut free: Vec<u64>, siz: u64, r: i64, c: i64) {
+    let i = at(siz, r, c)
+    if cells[i] / 2u8 == 0u8 {
+        cells[i] = cell(ROLE_BIT, false)
+        free.push(i)
+    }
+}
+
+priv fn sweep(mut cells: Vec<u8>, mut free: Vec<u64>, siz: u64) {
+    let s = siz.to_i64()
+    let x: i64 = s
+    while x > 0i64 {
+        let y: i64 = s - 1i64
+        while y >= 0i64 {
+            take_free(mut cells, mut free, siz, y, x - 1i64)
+            take_free(mut cells, mut free, siz, y, x - 2i64)
+            y -= 1i64
+        }
+        x -= 2i64
+        if x == 7i64 {
+            x -= 1i64
+        }
+        let yu: i64 = 0i64
+        while yu < s {
+            take_free(mut cells, mut free, siz, yu, x - 1i64)
+            take_free(mut cells, mut free, siz, yu, x - 2i64)
+            yu += 1i64
+        }
+        x -= 2i64
+    }
+}
+
+// The data bits go to the free modules in sweep order; a module past the last bit is
+// 0 (the remainder bits). Mask 0 then flips every module where row + column is even.
+priv fn fill_free(mut cells: Vec<u8>, free: [u64], siz: u64, stream: [u8]) {
+    let m: u64 = 0u64
+    while m < free.len() {
+        let i = free[m]
+        let bit: u8 = if m < stream.len() { stream[m] } else { 0u8 }
+        let r = (i / siz).to_i64()
+        let c = (i % siz).to_i64()
+        let black = bit == 1u8
+        if (r + c) % 2i64 == 0i64 {
+            black = !black
+        }
+        cells[i] = cell(ROLE_BIT, black)
+        m += 1u64
+    }
+}
+
+// The whole matrix of a version and level, from the codewords in placement order.
+priv fn matrix(v: u64, lvl: u64, stream: [u8]) -> QrCode {
+    let siz: u64 = 17u64 + 4u64 * v
+    let cells = Vec.filled<u8>(siz * siz, 0u8)
+    let free = Vec.new<u64>()
+    let s = siz.to_i64()
+    timing(mut cells, siz)
+    position_box(mut cells, siz, 0i64, 0i64)
+    position_box(mut cells, siz, s - 7i64, 0i64)
+    position_box(mut cells, siz, 0i64, s - 7i64)
+    alignment(mut cells, siz, v)
+    let pat = VT_PATTERN[v].to_u64()
+    if pat != 0u64 {
+        version_bits(mut cells, siz, pat)
+    }
+    set(mut cells, siz, s - 8i64, 8i64, ROLE_UNUSED, true)
+    format_bits(mut cells, siz, lvl)
+    sweep(mut cells, mut free, siz)
+    fill_free(mut cells, free.view_of(), siz, stream)
+    let black = Vec.new<u8>()
+    for i in 0..cells.len() {
+        black.push(cells[i] & 1u8)
+    }
+    QrCode { size: siz, black: black }
+}
+
+// ─── Encoding (rsc.io/qr Encode) ───
+
+// Encode: the matrix of the text at the level, or None when no version up to 40 holds
+// it (Go's "text too long to encode as QR").
+priv fn encode_bytes(bs: [u8], level: Level) -> Option<QrCode> {
+    let lvl = level_index(level)
+    let mode = pick_mode(bs)
+    let v: u64 = 1u64
+    while v <= MAX_VERSION && mode_bits(mode, bs, v) > data_bytes(v, lvl) * 8u64 {
+        v += 1u64
+    }
+    if v > MAX_VERSION {
+        return .None
+    }
+    let bits = Vec.new<u8>()
+    write_mode(mut bits, mode, bs, v)
+    let nd = data_bytes(v, lvl)
+    pad_bits(mut bits, nd * 8u64 - bits.len())
+    let data = bits_to_bytes(bits.view_of())
+    let cw = codewords(data.view_of(), v, lvl)
+    let stream = placement_stream(cw.view_of(), v, lvl)
+    .Some(matrix(v, lvl, stream.view_of()))
+}
+
+// Encode a text at a level. The matrix is Go's (see the top of this file).
+priv fn encode(text: str, level: Level) -> Option<QrCode> {
+    let bs = std.bytes.of_str(text)
+    encode_bytes(bs.view_of(), level)
+}
+
+// ─── The image (remote-manager/totp.go qrDataURL: PNG at scale 6) ───
+
+// The quiet zone of four modules on each side, as Go's Code.Image.
+priv const QUIET: i64 = 4i64
+
+// The module at row r, column c; false outside the code (the quiet zone is white).
+priv fn module_black(code: QrCode, r: i64, c: i64) -> bool {
+    let s = code.size.to_i64()
+    if r < 0i64 || c < 0i64 || r >= s || c >= s {
+        false
+    } else {
+        code.black[(r * s + c).to_u64()] == 1u8
+    }
+}
+
+// The raw rows of the image: per row a filter byte (0, none) and the pixels, one bit
+// each, most significant first, black as 0 and white as 1. A partly used last byte of a
+// row is padded with white bits.
+priv fn raw_rows(code: QrCode, scale: u64) -> Vec<u8> {
+    let side = (code.size + 8u64) * scale
+    let out = Vec.new<u8>()
+    let py: u64 = 0u64
+    while py < side {
+        out.push(0u8)
+        let acc: u64 = 0u64
+        let n: u64 = 0u64
+        let px: u64 = 0u64
+        while px < side {
+            let mr = (py / scale).to_i64() - QUIET
+            let mc = (px / scale).to_i64() - QUIET
+            let white: u64 = if module_black(code, mr, mc) { 0u64 } else { 1u64 }
+            acc = (acc << 1u32) | white
+            n += 1u64
+            if n == 8u64 {
+                out.push(acc.to_u8())
+                acc = 0u64
+                n = 0u64
+            }
+            px += 1u64
+        }
+        if n > 0u64 {
+            while n < 8u64 {
+                acc = (acc << 1u32) | 1u64
+                n += 1u64
+            }
+            out.push(acc.to_u8())
+        }
+        py += 1u64
+    }
+    out
+}
+
+// A big-endian u32 of a value that fits in one.
+priv fn push_u32(mut out: std.bytes.Bytes, v: u64) {
+    out.push_u32_be(v.to_u32())
+}
+
+// One PNG chunk: the length, the type, the data and the CRC-32 of the type and the data.
+priv fn chunk(mut out: std.bytes.Bytes, kind: str, data: [u8]) {
+    push_u32(mut out, data.len())
+    let td = std.bytes.Bytes.new()
+    td.push_str(kind)
+    td.push_bytes(data)
+    out.push_bytes(td.view_of())
+    out.push_u32_be(std.hash.crc32(td.view_of()))
+}
+
+// The PNG of a code at a scale: 1-bit grayscale, the image of rsc.io/qr's Code.Image
+// with the zlib stream of the rows (std deflate, not Go's own encoder: see the top).
+priv fn png(code: QrCode, scale: u64) -> Vec<u8> {
+    let side = (code.size + 8u64) * scale
+    let ihdr = std.bytes.Bytes.new()
+    push_u32(mut ihdr, side)
+    push_u32(mut ihdr, side)
+    ihdr.push_byte(1u8)
+    ihdr.push_byte(0u8)
+    ihdr.push_byte(0u8)
+    ihdr.push_byte(0u8)
+    ihdr.push_byte(0u8)
+    let rows = raw_rows(code, scale)
+    let zdata = std.compress.deflate.deflate_zlib(rows.view_of())
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(PNG_SIGNATURE)
+    chunk(mut out, "IHDR", ihdr.view_of())
+    chunk(mut out, "IDAT", zdata.view_of())
+    chunk(mut out, "IEND", std.bytes.of_str("").view_of())
+    std.bytes.Bytes.into_vec(out)
+}
+
+priv const PNG_SIGNATURE: [u8; 8] = [137u8, 80u8, 78u8, 71u8, 13u8, 10u8, 26u8, 10u8]
+
+// ─── Tests ───────────────────────────────────────────
+
+priv const NUM_BASE: str = "0123456789"
+priv const ALPHA_BASE: str = "ABC DEF $%*+-./:0123456789"
+priv const BYTES_BASE: str = "wrm-qr:demo/0123456789?&=%+"
+priv const OTP_URI: str = "otpauth://totp/Web%20Remote%20Manager:demo-user?algorithm=SHA1&digits=6&issuer=Web+Remote+Manager&period=30&secret=JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP"
+
+// The first n bytes of base, repeated (the generator of the Go fixture's inputs).
+priv fn repeated(base: str, n: u64) -> str {
+    let out = ""
+    while out.len() < n {
+        out.push(base)
+    }
+    out[0..n].clone()
+}
+
+// The inputs of the Go fixture, in its order (the levels come from the fixture itself).
+priv fn fixture_texts() -> Vec<str> {
+    let t = Vec.new<str>()
+    t.push("")
+    t.push("7")
+    t.push("https://example.com/otp?x=1")
+    t.push(OTP_URI.clone())
+    t.push(OTP_URI.clone())
+    t.push(OTP_URI.clone())
+    t.push(OTP_URI.clone())
+    t.push(repeated(NUM_BASE, 30u64))
+    t.push(repeated(NUM_BASE, 11u64))
+    t.push(repeated(NUM_BASE, 3u64))
+    t.push("HELLO WORLD")
+    t.push(repeated(ALPHA_BASE, 12u64))
+    t.push(repeated(ALPHA_BASE, 27u64))
+    t.push(repeated(BYTES_BASE, 40u64))
+    t.push(repeated(BYTES_BASE, 150u64))
+    t.push(repeated(BYTES_BASE, 255u64))
+    t.push(repeated(BYTES_BASE, 300u64))
+    t.push(repeated(BYTES_BASE, 500u64))
+    t.push(repeated(BYTES_BASE, 1000u64))
+    t.push(repeated(BYTES_BASE, 700u64))
+    t.push(repeated(BYTES_BASE, 2000u64))
+    t.push(repeated(BYTES_BASE, 2953u64))
+    t.push(repeated(BYTES_BASE, 2328u64))
+    t
+}
+
+priv fn level_from_letter(s: str) -> Level {
+    if s == "L" {
+        Level.L
+    } else if s == "M" {
+        Level.M
+    } else if s == "Q" {
+        Level.Q
+    } else {
+        Level.H
+    }
+}
+
+priv fn mode_name(m: Mode) -> str {
+    match m {
+        Mode.Num => "num",
+        Mode.Alpha => "alpha",
+        Mode.Bytes => "bytes",
+    }
+}
+
+// The matrices of rsc.io/qr for the fixture inputs (blood/testdata/qr_go_matrix.txt, dumped
+// from Go outside the repository): every module, and the refused entries.
+test "every module of every Go matrix equals rsc.io/qr's" {
+    provide { std.sys.SystemFs } {
+        let text = std.sys.Fs.read_text("testdata/qr_go_matrix.txt")?
+        let lines = text.lines()
+        let texts = fixture_texts()
+        let li: u64 = 0u64
+        let index: u64 = 0u64
+        while li < lines.len() {
+            let line = lines[li]
+            if line.starts_with("vector ") {
+                let f: Vec<str> = line.split(" ")
+                let idx = std.num.parse_u64(f[1])?
+                assert idx == index
+                let size = std.num.parse_u64(f[3])?
+                let got = encode(texts[idx], level_from_letter(f[2])).get()?
+                assert got.size == size
+                for r in 0u64..size {
+                    let row = lines[li + 1u64 + r]
+                    for c in 0u64..size {
+                        let want = row.byte(c) == 49u8
+                        assert (got.black[r * size + c] == 1u8) == want
+                    }
+                }
+                li += 1u64 + size
+                index += 1u64
+            } else {
+                li += 1u64
+            }
+        }
+        assert index == 23u64
+    }
+}
+
+test "the capacity edges: 2331 bytes fit at M and 2332 do not; 2953 fit at L and 2954 do not" {
+    assert encode(repeated(BYTES_BASE, 2331u64), Level.M).is_some()
+    assert encode(repeated(BYTES_BASE, 2332u64), Level.M).is_none()
+    assert encode(repeated(BYTES_BASE, 2953u64), Level.L).is_some()
+    assert encode(repeated(BYTES_BASE, 2954u64), Level.L).is_none()
+}
+
+test "the mode is the smallest that holds the text: numeric, then alphanumeric, then bytes" {
+    assert mode_name(pick_mode(std.bytes.of_str("0123456789").view_of())) == "num"
+    assert mode_name(pick_mode(std.bytes.of_str("").view_of())) == "num"
+    assert mode_name(pick_mode(std.bytes.of_str("HELLO WORLD $%").view_of())) == "alpha"
+    assert mode_name(pick_mode(std.bytes.of_str("Hello").view_of())) == "bytes"
+    assert mode_name(pick_mode(std.bytes.of_str("A-B?").view_of())) == "bytes"
+}
+
+// The PNG: the signature, the chunks with their CRCs, the inflated rows, and every pixel
+// read back from the rows against the matrix.
+test "the PNG has valid chunks and its pixels are the matrix" {
+    let code = encode(OTP_URI, Level.M).get()?
+    let rows = raw_rows(encode(OTP_URI, Level.M).get()?, 6u64)
+    let img = png(encode(OTP_URI, Level.M).get()?, 6u64)
+    let sig: [u8; 8] = PNG_SIGNATURE
+    assert img.len() > 40u64
+    for i in 0..8u64 {
+        assert img[i] == sig[i]
+    }
+    let at: u64 = 8u64
+    let idat = Vec.new<u8>()
+    let kinds = ""
+    while at < img.len() {
+        let n = read_u32(img.view_of(), at)
+        let kind = std.bytes.to_str(img[at + 4u64..at + 8u64].to_vec())?
+        let crc_at = at + 8u64 + n
+        assert std.hash.crc32(img[at + 4u64..crc_at]) == read_u32(img.view_of(), crc_at)
+        kinds.push(kind)
+        kinds.push(" ")
+        if kind == "IDAT" {
+            for x in img[at + 8u64..crc_at] {
+                idat.push(x)
+            }
+        }
+        if kind == "IHDR" {
+            assert read_u32(img.view_of(), at + 8u64) == (code.size + 8u64) * 6u64
+            assert img[at + 16u64] == 1u8
+            assert img[at + 17u64] == 0u8
+        }
+        at = crc_at + 4u64
+    }
+    assert kinds == "IHDR IDAT IEND "
+    let inflated = std.compress.deflate.inflate_zlib(idat.view_of(), std.compress.deflate.Options.default())?
+    assert inflated == rows
+    let side = (code.size + 8u64) * 6u64
+    let row_len = (side + 7u64) / 8u64 + 1u64
+    for py in 0u64..side {
+        for px in 0u64..side {
+            let byte = inflated[py * row_len + 1u64 + px / 8u64]
+            let black = ((byte.to_u64() >> (7u64 - px % 8u64).to_u32()) & 1u64) == 0u64
+            let mr = (py / 6u64).to_i64() - 4i64
+            let mc = (px / 6u64).to_i64() - 4i64
+            assert black == module_black(code, mr, mc)
+        }
+    }
+}
+
+priv fn read_u32(b: [u8], at: u64) -> u64 {
+    let v: u64 = 0u64
+    for k in 0u64..4u64 {
+        v = (v << 8u32) | b[at + k].to_u64()
+    }
+    v
+}
+
