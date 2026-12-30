@@ -14,9 +14,13 @@ namespace wrm.login_limit
 // takes the lock, so requests that run at the same time are counted one at a
 // time, as Go's loginAttemptsMu serialises them.
 //
+// The confirmations of a signed-in session (startConfirm, guess.wrong, confirmBack)
+// are here too, counted in the same map under "confirm:<session>" and
+// "confirm-user:<user>" (see the confirmation section below).
+//
 // Not here: the account lock in the database (users.blood, the port of
-// accountAttempt), the confirmations of a signed-in session (startConfirm), and
-// the messages, the log lines and the audit entries, which the handlers write.
+// accountAttempt), the routes that ask for a confirmation (none is ported yet),
+// and the messages, the log lines and the audit entries, which the handlers write.
 
 // helpers.go: loginMaxFails, loginFailWindow, loginLockout, accountLockout,
 // and the bound of the map (20000 entries before a sweep of the expired ones).
@@ -280,6 +284,77 @@ priv fn guess_unsettled(mut s: LoginState, ip: str, name: str, unknown: bool, ma
     }
 }
 
+// ─── Confirmations of a signed-in session (helpers.go startConfirm) ───
+//
+// A confirmation is the password (or a code) that a signed-in user enters for a
+// sensitive action. It is counted under two keys of the same map: "confirm:<session>"
+// for this sign-in session, and "confirm-user:<user>" for all of the account's
+// sessions together. Neither key counts for an address or a name, so a confirmation
+// never locks the sign-in page, and a sign-in failure never locks a confirmation.
+// Both keys use the account limit (name_limit: login_max_failures, 15 minutes).
+
+// confirmKey and confirmUserKey (helpers.go).
+priv fn confirm_key(session_id: i64) -> str {
+    "confirm:${session_id}"
+}
+
+priv fn confirm_user_key(user_id: i64) -> str {
+    "confirm-user:${user_id}"
+}
+
+// The decision of a confirmation start. Open says whether the attempt was counted
+// for the account: counted = false when the account was locked and an old enough
+// session passed the lock uncounted, as startConfirm lets it. Refused carries the
+// minutes Go's message prints (int(wait.Minutes())+1).
+@derive(Copy)
+pub enum ConfirmGate {
+    Open { counted: bool },
+    Refused { retry_mins: u64 },
+}
+
+// startConfirm after the session belongs to the user. The session is counted first
+// (a refused session takes nothing else). Then the account is counted; when the
+// account is locked, a session created at least 15 minutes ago (session_old, the
+// caller reads created_at and sends false when it cannot be read) passes uncounted,
+// and a younger one is refused and its own count taken back.
+priv fn confirm_start_step(mut s: LoginState, session_id: i64, user_id: i64, session_old: bool, max_failures: i64, now: u64) -> ConfirmGate {
+    let l = name_limit(max_failures)
+    let sk = confirm_key(session_id)
+    let uk = confirm_user_key(user_id)
+    let sw = attempt_start(mut s, sk, "", l, now)
+    if sw > 0 {
+        return .Refused { retry_mins: retry_mins(sw) }
+    }
+    let uw = attempt_start(mut s, uk, "", l, now)
+    if uw == 0 {
+        return .Open { counted: true }
+    }
+    if !session_old {
+        attempt_back(mut s, sk, "", l, false)
+        return .Refused { retry_mins: retry_mins(uw) }
+    }
+    .Open { counted: false }
+}
+
+// confirmBack(right): the session count is taken back, and the account count too
+// when the attempt was counted. A right confirmation takes all of them back.
+priv fn confirm_settle_step(mut s: LoginState, session_id: i64, user_id: i64, counted: bool, max_failures: i64, all: bool) {
+    let l = name_limit(max_failures)
+    let sk = confirm_key(session_id)
+    attempt_back(mut s, sk, "", l, all)
+    if counted {
+        let uk = confirm_user_key(user_id)
+        attempt_back(mut s, uk, "", l, all)
+    }
+}
+
+// guess.wrong for a confirmation: true when the session's count is at its limit,
+// in which case the caller ends the session (Go's auth.confirm_signed_out).
+priv fn confirm_locked_step(mut s: LoginState, session_id: i64, now: u64) -> bool {
+    let sk = confirm_key(session_id)
+    blocked_secs(mut s, sk, now) > 0
+}
+
 // The service: the sign-in surface of the limiter. The routes need it as
 // `needs { LoginLimit }`; the layer below holds the state.
 shareable service LoginLimit {
@@ -289,6 +364,10 @@ shareable service LoginLimit {
     fn sign_in_unsettled(ip: str, name: str, unknown: bool, max_failures: i64)
     fn record_failure(ip: str, now: u64)
     fn record_success(ip: str)
+    fn confirm_start(session_id: i64, user_id: i64, session_old: bool, max_failures: i64, now: u64) -> ConfirmGate
+    fn confirm_right(session_id: i64, user_id: i64, counted: bool, max_failures: i64)
+    fn confirm_unsettled(session_id: i64, user_id: i64, counted: bool, max_failures: i64)
+    fn confirm_locked(session_id: i64, now: u64) -> bool
 }
 
 // The in-memory state for the lifetime of the layer. `provide` creates it once
@@ -319,6 +398,22 @@ layer LoginLimit.Memory: LoginLimit {
 
     fn record_success(ip: str) {
         std.sync.Shared.with_mutex(state, |s| record_success_step(mut s, ip))
+    }
+
+    fn confirm_start(session_id: i64, user_id: i64, session_old: bool, max_failures: i64, now: u64) -> ConfirmGate {
+        std.sync.Shared.with_mutex(state, |s| confirm_start_step(mut s, session_id, user_id, session_old, max_failures, now))
+    }
+
+    fn confirm_right(session_id: i64, user_id: i64, counted: bool, max_failures: i64) {
+        std.sync.Shared.with_mutex(state, |s| confirm_settle_step(mut s, session_id, user_id, counted, max_failures, true))
+    }
+
+    fn confirm_unsettled(session_id: i64, user_id: i64, counted: bool, max_failures: i64) {
+        std.sync.Shared.with_mutex(state, |s| confirm_settle_step(mut s, session_id, user_id, counted, max_failures, false))
+    }
+
+    fn confirm_locked(session_id: i64, now: u64) -> bool {
+        std.sync.Shared.with_mutex(state, |s| confirm_locked_step(mut s, session_id, now))
     }
 }
 
@@ -549,4 +644,147 @@ test "many attempts at the same time are counted exactly: twenty pass, twenty ar
         }
         assert open == 20
     }
+}
+
+// ---- tests: the confirmations of a signed-in session ---------------------------
+// The setting is 3 in these tests, so the lock comes at the third counted confirmation.
+
+priv fn confirm_is_counted(g: ConfirmGate) -> bool {
+    match g {
+        .Open { counted } => counted,
+        .Refused { retry_mins: _ } => false,
+    }
+}
+
+priv fn confirm_is_open(g: ConfirmGate) -> bool {
+    match g {
+        .Open { counted: _ } => true,
+        .Refused { retry_mins: _ } => false,
+    }
+}
+
+priv fn confirm_retry(g: ConfirmGate) -> u64 {
+    match g {
+        .Refused { retry_mins } => retry_mins,
+        .Open { counted: _ } => 0,
+    }
+}
+
+test "the confirm keys are per session and per account, and not the sign-in keys" {
+    assert confirm_key(7) == "confirm:7"
+    assert confirm_user_key(3) == "confirm-user:3"
+    assert name_key("demo-user") == "name:demo-user"
+}
+
+test "wrong confirmations are counted, and the third one ends the session" {
+    provide { LoginLimit.Memory } {
+        let now = t0()
+        assert confirm_is_counted(LoginLimit.confirm_start(1, 1, true, 3, now))
+        assert !LoginLimit.confirm_locked(1, now)
+        assert confirm_is_counted(LoginLimit.confirm_start(1, 1, true, 3, now))
+        assert !LoginLimit.confirm_locked(1, now)
+        // the third counts and reaches the limit: the caller ends the session on its wrong answer
+        assert confirm_is_counted(LoginLimit.confirm_start(1, 1, true, 3, now))
+        assert LoginLimit.confirm_locked(1, now)
+        // the next one is refused with Go's wait: 15 min + 1
+        assert confirm_retry(LoginLimit.confirm_start(1, 1, true, 3, now)) == 16
+        // the lock runs down with the window
+        assert LoginLimit.confirm_locked(1, now + minutes(14))
+        assert !LoginLimit.confirm_locked(1, now + minutes(15))
+    }
+}
+
+test "a right confirmation clears the session's and the account's counts" {
+    provide { LoginLimit.Memory } {
+        let now = t0()
+        assert confirm_is_counted(LoginLimit.confirm_start(2, 1, true, 3, now))
+        assert confirm_is_counted(LoginLimit.confirm_start(2, 1, true, 3, now))
+        LoginLimit.confirm_right(2, 1, true, 3)
+        // the counts are gone: two more are counted without a lock, and the third locks
+        assert confirm_is_counted(LoginLimit.confirm_start(2, 1, true, 3, now))
+        assert confirm_is_counted(LoginLimit.confirm_start(2, 1, true, 3, now))
+        assert !LoginLimit.confirm_locked(2, now)
+        assert confirm_is_counted(LoginLimit.confirm_start(2, 1, true, 3, now))
+        assert LoginLimit.confirm_locked(2, now)
+    }
+}
+
+test "an unsettled confirmation is taken back, and taking it back lifts the session lock" {
+    provide { LoginLimit.Memory } {
+        let now = t0()
+        assert confirm_is_counted(LoginLimit.confirm_start(3, 1, true, 3, now))
+        assert confirm_is_counted(LoginLimit.confirm_start(3, 1, true, 3, now))
+        assert confirm_is_counted(LoginLimit.confirm_start(3, 1, true, 3, now))
+        assert LoginLimit.confirm_locked(3, now)
+        LoginLimit.confirm_unsettled(3, 1, true, 3)
+        assert !LoginLimit.confirm_locked(3, now)
+        assert confirm_is_counted(LoginLimit.confirm_start(3, 1, true, 3, now))
+    }
+}
+
+test "the account's lock refuses a young session and takes its own count back" {
+    provide { LoginLimit.Memory } {
+        let now = t0()
+        // three sessions of demo-user each confirm once: the account count reaches 3 and locks
+        assert confirm_is_counted(LoginLimit.confirm_start(10, 1, true, 3, now))
+        assert confirm_is_counted(LoginLimit.confirm_start(11, 1, true, 3, now))
+        assert confirm_is_counted(LoginLimit.confirm_start(12, 1, true, 3, now))
+        // a fresh session (younger than 15 min) is refused, with Go's wait, and its count is taken back
+        assert confirm_retry(LoginLimit.confirm_start(13, 1, false, 3, now)) == 16
+        assert !LoginLimit.confirm_locked(13, now)
+        // the session count was taken back: an old session passes twice without a lock of its own
+        assert confirm_is_open(LoginLimit.confirm_start(13, 1, true, 3, now))
+        assert confirm_is_open(LoginLimit.confirm_start(13, 1, true, 3, now))
+        assert !LoginLimit.confirm_locked(13, now)
+        // a third one counts for the session and reaches its limit, so the session is locked
+        assert confirm_is_open(LoginLimit.confirm_start(13, 1, true, 3, now))
+        assert LoginLimit.confirm_locked(13, now)
+    }
+}
+
+test "an old session passes the account's lock without being counted, and a right answer there does not clear the account" {
+    provide { LoginLimit.Memory } {
+        let now = t0()
+        assert confirm_is_counted(LoginLimit.confirm_start(20, 1, true, 3, now))
+        assert confirm_is_counted(LoginLimit.confirm_start(21, 1, true, 3, now))
+        assert confirm_is_counted(LoginLimit.confirm_start(22, 1, true, 3, now))
+        // the account is locked: an old session is let through, but uncounted
+        let g = LoginLimit.confirm_start(23, 1, true, 3, now)
+        assert confirm_is_open(g)
+        assert !confirm_is_counted(g)
+        // its right answer touches only its own session: the account stays locked
+        LoginLimit.confirm_right(23, 1, false, 3)
+        assert confirm_retry(LoginLimit.confirm_start(24, 1, false, 3, now)) == 16
+        // and once the account lock is over, a new confirmation counts again
+        assert confirm_is_counted(LoginLimit.confirm_start(24, 1, false, 3, now + minutes(15)))
+    }
+}
+
+test "confirmations do not lock the sign-in page, and another account's sessions are their own" {
+    provide { LoginLimit.Memory } {
+        let now = t0()
+        assert confirm_is_counted(LoginLimit.confirm_start(30, 1, true, 3, now))
+        assert confirm_is_counted(LoginLimit.confirm_start(30, 1, true, 3, now))
+        assert confirm_is_counted(LoginLimit.confirm_start(30, 1, true, 3, now))
+        assert LoginLimit.confirm_locked(30, now)
+        // the address and the name are not affected by the confirmations
+        assert is_open(LoginLimit.sign_in_start("192.0.2.120", "demo-user", false, 3, now))
+        assert LoginLimit.blocked("192.0.2.120", now) == 0
+        // another account's session has its own count
+        assert confirm_is_counted(LoginLimit.confirm_start(31, 2, true, 3, now))
+        assert !LoginLimit.confirm_locked(31, now)
+    }
+}
+
+test "the pure decision: an account lock refuses a young session, takes its count back, and passes an old one uncounted" {
+    let s = LoginState { entries: Map.new<str, Attempt>() }
+    let now = t0()
+    assert confirm_is_counted(confirm_start_step(mut s, 40, 5, true, 2, now))
+    assert confirm_is_counted(confirm_start_step(mut s, 41, 5, true, 2, now))
+    assert confirm_retry(confirm_start_step(mut s, 42, 5, false, 2, now)) == 16
+    assert !confirm_locked_step(mut s, 42, now)
+    // an old session passes the account lock uncounted, but its own count still grows: the second reaches the limit of 2
+    assert confirm_is_open(confirm_start_step(mut s, 43, 5, true, 2, now))
+    assert !confirm_is_counted(confirm_start_step(mut s, 43, 5, true, 2, now))
+    assert confirm_locked_step(mut s, 43, now)
 }
