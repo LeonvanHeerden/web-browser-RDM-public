@@ -667,9 +667,29 @@ at its port as net.SplitHostPort does (a bare IPv6 address is kept). Audit: `boo
 `bookmark.updated` and `bookmark.deleted`, with Go's details keys in Go's sorted order. Deviations:
 a tag scope cannot be created or changed (400; Go's tag normalisation needs Unicode letter classes),
 but a tag bookmark that Go stored is shown, matched on the connection's tags by a case-insensitive
-comparison; the WinSCP import and the share access (`share_token`) are not declared, so the router
-answers those paths; a query string this build cannot read is 400 (Go takes the pairs it can read);
-a database error is 503; the events stream is not told of a change.
+comparison; the share access (`share_token`) is not declared, so the router answers those paths; a
+query string this build cannot read is 400 (Go takes the pairs it can read); a database error is 503;
+the events stream is not told of a change.
+
+`POST /api/bookmarks/import-winscp` (bookmarks.go importWinSCPHandler) reads a WinSCP.ini as the raw
+body and answers `{"found", "imported", "skipped"}`. The parser (`winscp_parse`, `winscp_unescape`) is
+Go's parseWinSCPBookmarks: the `[Configuration\Bookmarks\Remote…]` sections, the numeric and empty
+names that take the default name, the `%XX` escapes (a bad escape keeps the value, as url.PathUnescape
+fails), the `/` and `~` paths, and the repeats in the file. Its output on a sample with those cases
+(a BOM, CRLF, a site subsection, bad escapes) equals Go's function on the same text, checked by running
+the Go function. The import skips a bookmark that the owner already has (same name and path), a
+refused one and one past the limit, and stores the rest as global bookmarks; the audit entry
+`bookmark.imported` (target `WinSCP.ini`) is written for every request, an empty file included.
+Deviations: a file over 1 MB is refused by the framework's API cap with 413 (Go accepts 4 MB; the
+route's own 4 MB check is a second guard that the cap makes unreachable, because the route attributes
+have no per-route body limit); bytes that are not UTF-8 read as replacement characters (Go keeps the
+bytes); a database error other than busy, timeout or connection answers 503 (Go ignores a failed
+insert and goes on); the line scan stops at a line of about 1 MiB (Go's scanner buffer; the exact
+byte is not tested). Tests: the parser on the sample (the order, the notes, an empty file and a file
+of comments), the sign-in and CSRF refusals, the counts with the duplicates and the audit entry, a
+second import, an empty file, and 413 over the cap. Smoke test with the built binary: the sample
+imported (14 found, 13 imported, 1 skipped), the second import (0 imported), an empty body, 403 and 401,
+a GET (405), a 1.1 MB file (413), and the three audit entries.
 
 `POST /api/bookmarks/reorder` (bookmarks.go, reorder) gives the ids in the body positions 1, 2, …
 (at most 1000 ids); another user's id is left alone, and no audit entry is written (Go writes none).
