@@ -1,0 +1,305 @@
+namespace wrm.serve
+
+// The snippets API of the Blood port (remote-manager/snippets.go apiSnippetsHandler, and the
+// routes main.go declares for it): the list and the create on the collection, the update and the
+// delete on one snippet. The storage and its rules are wrm.snippets' (snippets.blood); the routes
+// keep Go's order of checks, status codes and JSON shapes, and write Go's audit entries
+// (snippet.created, snippet.updated, snippet.deleted) with Go's details keys in Go's order.
+// The routes are declared in serve.blood.
+//
+// Deviations, each also in blood/PORTING.md: the events stream is not told of a change
+// (notifySnippetsChanged; events are not ported); a database error is 503 (Go answers 500, or
+// ignores a failed delete and answers 200); an unknown scope is refused with the value quoted
+// as the text reads it (Go quotes the Go string); a GET on one snippet is not declared, so the
+// router answers it.
+
+pub const SN_BAD_JSON: str = "Invalid request"
+pub const SN_NOT_FOUND: str = "Not found"
+
+// The fields of a snippet as the browser sends them (Snippet in snippets.go). The key "group"
+// is read from the whole object (snip_decode), since a field cannot be named group here.
+@derive(std.Json)
+pub struct SnippetBody {
+    name: Option<str>,
+    command: Option<str>,
+    description: Option<str>,
+    scope: Option<str>,
+    scope_id: Option<i64>,
+    auto_run: Option<bool>,
+    shared: Option<bool>,
+    sort: Option<i64>,
+}
+
+// The typed body and the group, read from one request. A body that is not an object of the
+// right shapes, or a group that is not a string, is Bad JSON (nil), as Go's decoder refuses it.
+priv fn snip_decode(bytes: [u8]) -> Option<(SnippetBody, str)> {
+    let out = try {
+        let b: SnippetBody = std.json.decode_bytes<SnippetBody>(bytes)?
+        let root: std.json.Value = std.json.decode_bytes<std.json.Value>(bytes)?
+        let g = snip_group(root)
+        match g {
+            .Some(t) => .Some((b, t)),
+            .None => .None,
+        }
+    } catch {
+        std.json.Bad { .. } => .None,
+    }
+    out
+}
+
+// The group of the object: "" for an absent or null one, nil for a value that is not a string.
+priv fn snip_group(root: std.json.Value) -> Option<str> {
+    let v = root.get("group") catch { std.NotFound => std.json.Value.Null }
+    match v {
+        std.json.Value.Str { value: s } => .Some(s),
+        std.json.Value.Null => .Some(""),
+        _ => .None,
+    }
+}
+
+// The scope the body names, trimmed and lower-cased as the storage reads it (for the refusal of
+// an unknown scope). "" when the body does not decode.
+priv fn snip_scope(bytes: [u8]) -> str {
+    match snip_decode(bytes) {
+        .Some((b, _)) => std.text.lower(std.text.trim(snip_text(b.scope))),
+        .None => "",
+    }
+}
+
+priv fn snip_text(v: Option<str>) -> str {
+    match v {
+        .Some(s) => s.clone(),
+        .None => "",
+    }
+}
+
+priv fn snip_num(v: Option<i64>) -> i64 {
+    match v {
+        .Some(n) => n,
+        .None => 0,
+    }
+}
+
+priv fn snip_flag(v: Option<bool>) -> bool {
+    match v {
+        .Some(b) => b,
+        .None => false,
+    }
+}
+
+priv fn snip_bool_text(b: bool) -> str {
+    if b {
+        "true"
+    } else {
+        "false"
+    }
+}
+
+// The storage's input from the body and the group.
+priv fn snip_input(move body: SnippetBody, grp: str) -> wrm.snippets.SnippetInput {
+    wrm.snippets.SnippetInput {
+        name: snip_text(body.name),
+        command: snip_text(body.command),
+        description: snip_text(body.description),
+        grp: grp.clone(),
+        scope: snip_text(body.scope),
+        scope_id: snip_num(body.scope_id),
+        auto_run: snip_flag(body.auto_run),
+        shared: snip_flag(body.shared),
+        sort: snip_num(body.sort),
+    }
+}
+
+// One snippet as Go's Snippet JSON: id, owner (only for another user's snippet), mine, name,
+// command, description, group, scope, scope_id, auto_run, shared, sort, updated_at.
+priv fn snip_value(move row: wrm.snippets.SnippetRow, owner: str, mine: bool) -> std.json.Value {
+    let o = std.json.object()
+    o.push("id", std.json.Value.from_i64(row.id))
+    if owner.len() > 0 {
+        o.push("owner", std.json.Value.Str { value: owner.clone() })
+    }
+    o.push("mine", std.json.Value.Bool { value: mine })
+    o.push("name", std.json.Value.Str { value: row.name })
+    o.push("command", std.json.Value.Str { value: row.command })
+    o.push("description", std.json.Value.Str { value: row.description })
+    o.push("group", std.json.Value.Str { value: row.grp })
+    o.push("scope", std.json.Value.Str { value: row.scope })
+    o.push("scope_id", std.json.Value.from_i64(row.scope_id))
+    o.push("auto_run", std.json.Value.Bool { value: row.auto_run == 1 })
+    o.push("shared", std.json.Value.Bool { value: row.shared == 1 })
+    o.push("sort", std.json.Value.from_i64(row.sort))
+    o.push("updated_at", std.json.Value.Str { value: row.updated_at })
+    o.finish()
+}
+
+// { "ok": true } (the delete's answer).
+priv fn snip_ok() -> std.json.Value {
+    let o = std.json.object()
+    o.push("ok", std.json.Value.Bool { value: true })
+    o.finish()
+}
+
+// The audit details of a create or an update: Go's snippetAuditDetails, keys in Go's (sorted)
+// order, the command cut to 300 characters.
+priv fn snip_details(row: wrm.snippets.SnippetRow) -> str {
+    let cmd = wrm.audit.json_str(wrm.users.truncate_str(row.command, 300))
+    let scope = wrm.audit.json_str(row.scope)
+    let auto = snip_bool_text(row.auto_run == 1)
+    let shared = snip_bool_text(row.shared == 1)
+    "{\"auto_run\":${auto},\"command\":${cmd},\"id\":${row.id},\"scope\":${scope},\"scope_id\":${row.scope_id},\"shared\":${shared}}"
+}
+
+// GET /api/snippets (apiSnippetsHandler, GET): the snippets the user sees, their own and the
+// shared ones, in the storage's order. Another user's snippet names its owner.
+pub fn snippets_list_route(req: http.Request) -> http.Response needs { sql.Db, std.sys.Clock, std.sys.Env, std.sys.Stdio } fails { http.Answered } {
+    let out = try {
+        let user = session_user(req)?
+        wrm.snippets.ensure_schema()?
+        let rows = wrm.snippets.list_for_user(user)?
+        let items = std.buf.new<std.json.Value>()
+        for r in rows {
+            let mine = r.user_id == user
+            let owner = if mine { "" } else { username_of(r.user_id) }
+            items.push(snip_value(r.clone(), owner, mine))
+        }
+        json_ok(std.json.Value.List { items: items })
+    } catch {
+        http.Answered { answer: a } => fail http.Answered { answer: a },
+        sql.Error.Busy | sql.Error.Timeout => fail http.Answered { answer: json_error(503, CONN_BUSY) },
+        _ => fail http.Answered { answer: json_error(503, CONN_DB_DOWN) },
+    }
+    out
+}
+
+// POST /api/snippets (apiSnippetsHandler, POST): the CSRF rule, the sign-in, the body, the
+// storage's checks, the insert and the audit entry. 200 with the stored snippet (Go answers 200,
+// not 201).
+pub fn snippets_create_route(req: http.Request) -> http.Response needs { sql.Db, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio, wrm.audit_queue.AuditQueue } fails { http.Answered } {
+    if csrf_blocked(req) {
+        return json_error(403, CSRF_MESSAGE)
+    }
+    let decoded = snip_decode(req.body_bytes())
+    let scope = snip_scope(req.body_bytes())
+    let out = try {
+        let user = session_user(req)?
+        let .Some((body, grp)) = decoded else {
+            return json_error(400, SN_BAD_JSON)
+        }
+        wrm.store.ensure_schema()?
+        wrm.snippets.ensure_schema()?
+        wrm.connections.ensure_schema()?
+        let now = wrm.audit.now_rfc()
+        let id = wrm.snippets.create(user, snip_input(body, grp), now)?
+        let row = wrm.snippets.stored(id)?
+        let stored = wrm.store.load_all()?
+        let env = env_map()
+        let ip = ip_of(req, stored, env)
+        let username = username_of(user)
+        audit_write(stored, env, ip, user, username, "snippet.created", row.name, snip_details(row))
+        json_ok(snip_value(row, "", true))
+    } catch {
+        http.Answered { answer: a } => fail http.Answered { answer: a },
+        wrm.snippets.SnippetError.NameRequired => fail http.Answered { answer: json_error(400, "name is required (at most 120 characters)") },
+        wrm.snippets.SnippetError.CommandRequired => fail http.Answered { answer: json_error(400, "command is required (at most 20000 characters)") },
+        wrm.snippets.SnippetError.TextTooLong => fail http.Answered { answer: json_error(400, "description or group is too long") },
+        wrm.snippets.SnippetError.FolderNotFound => fail http.Answered { answer: json_error(400, "folder not found") },
+        wrm.snippets.SnippetError.ConnectionNotFound => fail http.Answered { answer: json_error(400, "connection not found") },
+        wrm.snippets.SnippetError.UnknownScope => fail http.Answered { answer: json_error(400, "unknown scope \"${scope}\"") },
+        wrm.snippets.SnippetError.ShareNeedsAdmin => fail http.Answered { answer: json_error(400, "only administrators can share snippets with everybody") },
+        wrm.snippets.SnippetError.ShareScope => fail http.Answered { answer: json_error(400, "shared snippets apply to all connections") },
+        wrm.snippets.SnippetError.ShareAutoRun => fail http.Answered { answer: json_error(400, "shared snippets cannot run on connect") },
+        wrm.snippets.SnippetError.PromptAutoRun => fail http.Answered { answer: json_error(400, "snippets with {{?…}} prompts cannot run on connect") },
+        wrm.snippets.SnippetError.TooMany => fail http.Answered { answer: json_error(400, "at most 1000 snippets per user") },
+        wrm.snippets.SnippetError.NotFound => fail http.Answered { answer: json_error(404, SN_NOT_FOUND) },
+        sql.Error.Busy | sql.Error.Timeout => fail http.Answered { answer: json_error(503, CONN_BUSY) },
+        _ => fail http.Answered { answer: json_error(503, CONN_DB_DOWN) },
+    }
+    out
+}
+
+// PUT /api/snippets/{id} (apiSnippetsHandler, PUT): the CSRF rule, the sign-in, the id, the
+// visibility ("Not found" for a snippet the user may not change, before the body is read), the
+// body, the storage's checks, the update and the audit entry. 200 with the stored snippet, its
+// owner not named (Go's answer has none).
+pub fn snippets_update_route(id: str, req: http.Request) -> http.Response needs { sql.Db, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio, wrm.audit_queue.AuditQueue } fails { http.Answered } {
+    if csrf_blocked(req) {
+        return json_error(403, CSRF_MESSAGE)
+    }
+    let decoded = snip_decode(req.body_bytes())
+    let scope = snip_scope(req.body_bytes())
+    let out = try {
+        let user = session_user(req)?
+        wrm.store.ensure_schema()?
+        wrm.snippets.ensure_schema()?
+        wrm.connections.ensure_schema()?
+        let .Some(sid) = parse_id(id) else {
+            return json_error(404, SN_NOT_FOUND)
+        }
+        let old = wrm.snippets.stored(sid)?
+        if !wrm.snippets.may_change(user, old)? {
+            return json_error(404, SN_NOT_FOUND)
+        }
+        let .Some((body, grp)) = decoded else {
+            return json_error(400, SN_BAD_JSON)
+        }
+        let now = wrm.audit.now_rfc()
+        wrm.snippets.update(user, sid, snip_input(body, grp), now)?
+        let row = wrm.snippets.stored(sid)?
+        let stored = wrm.store.load_all()?
+        let env = env_map()
+        let ip = ip_of(req, stored, env)
+        let username = username_of(user)
+        audit_write(stored, env, ip, user, username, "snippet.updated", row.name, snip_details(row))
+        let mine = row.user_id == user
+        json_ok(snip_value(row, "", mine))
+    } catch {
+        http.Answered { answer: a } => fail http.Answered { answer: a },
+        wrm.snippets.SnippetError.NameRequired => fail http.Answered { answer: json_error(400, "name is required (at most 120 characters)") },
+        wrm.snippets.SnippetError.CommandRequired => fail http.Answered { answer: json_error(400, "command is required (at most 20000 characters)") },
+        wrm.snippets.SnippetError.TextTooLong => fail http.Answered { answer: json_error(400, "description or group is too long") },
+        wrm.snippets.SnippetError.FolderNotFound => fail http.Answered { answer: json_error(400, "folder not found") },
+        wrm.snippets.SnippetError.ConnectionNotFound => fail http.Answered { answer: json_error(400, "connection not found") },
+        wrm.snippets.SnippetError.UnknownScope => fail http.Answered { answer: json_error(400, "unknown scope \"${scope}\"") },
+        wrm.snippets.SnippetError.ShareNeedsAdmin => fail http.Answered { answer: json_error(400, "only administrators can share snippets with everybody") },
+        wrm.snippets.SnippetError.ShareScope => fail http.Answered { answer: json_error(400, "shared snippets apply to all connections") },
+        wrm.snippets.SnippetError.ShareAutoRun => fail http.Answered { answer: json_error(400, "shared snippets cannot run on connect") },
+        wrm.snippets.SnippetError.PromptAutoRun => fail http.Answered { answer: json_error(400, "snippets with {{?…}} prompts cannot run on connect") },
+        wrm.snippets.SnippetError.TooMany => fail http.Answered { answer: json_error(400, "at most 1000 snippets per user") },
+        wrm.snippets.SnippetError.NotFound => fail http.Answered { answer: json_error(404, SN_NOT_FOUND) },
+        sql.Error.Busy | sql.Error.Timeout => fail http.Answered { answer: json_error(503, CONN_BUSY) },
+        _ => fail http.Answered { answer: json_error(503, CONN_DB_DOWN) },
+    }
+    out
+}
+
+// DELETE /api/snippets/{id} (apiSnippetsHandler, DELETE): the CSRF rule, the sign-in, the id, the
+// visibility, the delete and its audit entry. 200 with {"ok": true}. A failed delete is answered,
+// never a false 200.
+pub fn snippets_delete_route(id: str, req: http.Request) -> http.Response needs { sql.Db, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio, wrm.audit_queue.AuditQueue } fails { http.Answered } {
+    if csrf_blocked(req) {
+        return json_error(403, CSRF_MESSAGE)
+    }
+    let out = try {
+        let user = session_user(req)?
+        wrm.store.ensure_schema()?
+        wrm.snippets.ensure_schema()?
+        let .Some(sid) = parse_id(id) else {
+            return json_error(404, SN_NOT_FOUND)
+        }
+        let old = wrm.snippets.stored(sid)?
+        wrm.snippets.delete(user, sid)?
+        let stored = wrm.store.load_all()?
+        let env = env_map()
+        let ip = ip_of(req, stored, env)
+        let username = username_of(user)
+        let shared = snip_bool_text(old.shared == 1)
+        audit_write(stored, env, ip, user, username, "snippet.deleted", old.name, "{\"id\":${sid},\"shared\":${shared}}")
+        json_ok(snip_ok())
+    } catch {
+        http.Answered { answer: a } => fail http.Answered { answer: a },
+        wrm.snippets.SnippetError.NotFound => fail http.Answered { answer: json_error(404, SN_NOT_FOUND) },
+        sql.Error.Busy | sql.Error.Timeout => fail http.Answered { answer: json_error(503, CONN_BUSY) },
+        _ => fail http.Answered { answer: json_error(503, CONN_DB_DOWN) },
+    }
+    out
+}

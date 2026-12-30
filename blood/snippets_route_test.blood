@@ -1,0 +1,134 @@
+namespace wrm.serve
+
+// The route tests of the snippets API (snippets_routes.blood): the list, the create, the update and
+// the delete of /api/snippets with the bodies the web UI sends. They cover the shapes and the
+// answers, the owner's rule ("Not found" for another user's snippet), the share rule for a plain user,
+// the refusals (a missing name, a bad body, a group that is not text), the sign-in and the CSRF order,
+// and the audit entries. Accounts and sessions come from serve.blood's helpers. Invented names only:
+// demo-root, demo-user, demo-other. Each test is a fresh in-memory database.
+
+priv fn sn_post(token: str, body: str) -> http.TestRes needs { http.App } {
+    http.call_req(with_cookie(csrf_req(http.TestReq.post("/api/snippets")), token).body_json(body))
+}
+
+priv fn sn_put(id: str, token: str, body: str) -> http.TestRes needs { http.App } {
+    http.call_req(with_cookie(csrf_req(http.TestReq.put("/api/snippets/${id}")), token).body_json(body))
+}
+
+priv fn sn_delete(id: str, token: str) -> http.TestRes needs { http.App } {
+    http.call_req(with_cookie(csrf_req(http.TestReq.delete("/api/snippets/${id}")), token))
+}
+
+priv fn sn_list(token: str) -> http.TestRes needs { http.App } {
+    http.call_req(with_cookie(http.TestReq.get("/api/snippets"), token))
+}
+
+priv fn sn_count(action: str) -> i64 needs { sql.Db } fails { sql.Error } {
+    wrm.audit.ensure_schema()?
+    sql"SELECT COUNT(*) FROM audit_log WHERE action = $action".scalar<i64>()?
+}
+
+test "snippets: create answers the stored snippet, the list shows it, and snippet.created is written" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        let user = seed_user("demo-user", "hunter2", 0, 0, 0, 0)?
+        seed_session(user, "tok-demo-user", 30 * 86400)?
+        let made = sn_post("tok-demo-user", "{\"name\":\"demo-list\",\"command\":\"echo demo\",\"group\":\"ops\",\"scope\":\" ALL \"}")
+        assert made.status == 200
+        let text = made.body_text()?
+        assert text.contains("\"name\":\"demo-list\"")
+        assert text.contains("\"scope\":\"all\"")
+        assert text.contains("\"group\":\"ops\"")
+        assert text.contains("\"mine\":true")
+        assert !text.contains("\"owner\"")
+        let listed = sn_list("tok-demo-user")
+        assert listed.status == 200
+        assert (listed.body_text()?).contains("\"name\":\"demo-list\"")
+        assert sn_count("snippet.created")? == 1
+    }
+}
+
+test "snippets: a missing name, a bad body and a group that is not text are refused with Go's messages" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        let user = seed_user("demo-user", "hunter2", 0, 0, 0, 0)?
+        seed_session(user, "tok-demo-user", 30 * 86400)?
+        let no_name = sn_post("tok-demo-user", "{\"command\":\"echo\"}")
+        assert no_name.status == 400
+        assert (no_name.body_text()?) == "{\"error\":\"name is required (at most 120 characters)\"}"
+        let bad = sn_post("tok-demo-user", "{not json")
+        assert bad.status == 400
+        assert (bad.body_text()?) == "{\"error\":\"Invalid request\"}"
+        let number_group = sn_post("tok-demo-user", "{\"name\":\"demo-a\",\"command\":\"echo\",\"group\":5}")
+        assert number_group.status == 400
+        assert (number_group.body_text()?) == "{\"error\":\"Invalid request\"}"
+        assert sn_count("snippet.created")? == 0
+    }
+}
+
+test "snippets: the owner updates a snippet; another user gets Not found and nothing changes" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        let owner = seed_user("demo-user", "hunter2", 0, 0, 0, 0)?
+        seed_session(owner, "tok-demo-user", 30 * 86400)?
+        let other = seed_user("demo-other", "hunter2", 0, 0, 0, 0)?
+        seed_session(other, "tok-demo-other", 30 * 86400)?
+        assert sn_post("tok-demo-user", "{\"name\":\"demo-first\",\"command\":\"echo one\"}").status == 200
+        let sid = sql"SELECT id FROM snippets WHERE name = 'demo-first'".scalar<i64>()?
+        let stolen = sn_put("${sid}", "tok-demo-other", "{\"name\":\"demo-stolen\",\"command\":\"echo x\"}")
+        assert stolen.status == 404
+        assert (stolen.body_text()?) == "{\"error\":\"Not found\"}"
+        assert sql"SELECT COUNT(*) FROM snippets WHERE name = 'demo-first'".scalar<i64>()? == 1
+        let mine = sn_put("${sid}", "tok-demo-user", "{\"name\":\"demo-renamed\",\"command\":\"echo two\",\"group\":\"ops\"}")
+        assert mine.status == 200
+        let text = mine.body_text()?
+        assert text.contains("\"name\":\"demo-renamed\"")
+        assert text.contains("\"mine\":true")
+        assert sn_count("snippet.updated")? == 1
+    }
+}
+
+test "snippets: the owner deletes a snippet, a second delete is Not found, and snippet.deleted is written" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        let owner = seed_user("demo-user", "hunter2", 0, 0, 0, 0)?
+        seed_session(owner, "tok-demo-user", 30 * 86400)?
+        assert sn_post("tok-demo-user", "{\"name\":\"demo-gone\",\"command\":\"echo gone\"}").status == 200
+        let sid = sql"SELECT id FROM snippets WHERE name = 'demo-gone'".scalar<i64>()?
+        let gone = sn_delete("${sid}", "tok-demo-user")
+        assert gone.status == 200
+        assert (gone.body_text()?) == "{\"ok\":true}"
+        let again = sn_delete("${sid}", "tok-demo-user")
+        assert again.status == 404
+        assert sql"SELECT COUNT(*) FROM snippets WHERE name = 'demo-gone'".scalar<i64>()? == 0
+        assert sn_count("snippet.deleted")? == 1
+    }
+}
+
+test "snippets: a plain user cannot share; an administrator can, and another user sees the owner's shared snippet" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        let root = seed_user("demo-root", "bossPass", 1, 0, 0, 0)?
+        seed_session(root, "tok-demo-root", 30 * 86400)?
+        let user = seed_user("demo-user", "hunter2", 0, 0, 0, 0)?
+        seed_session(user, "tok-demo-user", 30 * 86400)?
+        let plain = sn_post("tok-demo-user", "{\"name\":\"demo-shared\",\"command\":\"echo s\",\"shared\":true}")
+        assert plain.status == 400
+        assert (plain.body_text()?) == "{\"error\":\"only administrators can share snippets with everybody\"}"
+        assert sn_post("tok-demo-root", "{\"name\":\"demo-shared\",\"command\":\"echo s\",\"shared\":true}").status == 200
+        let seen = sn_list("tok-demo-user")
+        assert seen.status == 200
+        let text = seen.body_text()?
+        assert text.contains("\"name\":\"demo-shared\"")
+        assert text.contains("\"owner\":\"demo-root\"")
+        assert text.contains("\"mine\":false")
+    }
+}
+
+test "snippets: no session is 401 and a request without the CSRF header is 403" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        let user = seed_user("demo-user", "hunter2", 0, 0, 0, 0)?
+        seed_session(user, "tok-demo-user", 30 * 86400)?
+        let bare = http.call_req(csrf_req(http.TestReq.post("/api/snippets")).body_json("{\"name\":\"demo-x\",\"command\":\"echo\"}"))
+        assert bare.status == 401
+        assert sn_list("no-such-token").status == 401
+        let no_header = http.call_req(with_cookie(http.TestReq.post("/api/snippets"), "tok-demo-user").body_json("{\"name\":\"demo-x\",\"command\":\"echo\"}"))
+        assert no_header.status == 403
+        assert sn_count("snippet.created")? == 0
+    }
+}

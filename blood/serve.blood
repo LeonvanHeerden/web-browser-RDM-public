@@ -115,6 +115,24 @@ service WrmApi {
     @http.request(req)
     fn connections_delete(id: str, req: http.Request) -> http.Response fails { http.Answered }
 
+    // The snippets (snippets.go apiSnippetsHandler): the list and the create on the collection, the
+    // update and the delete on one snippet (snippets_routes.blood).
+    @http.get(path: "/api/snippets")
+    @http.request(req)
+    fn snippets_list(req: http.Request) -> http.Response fails { http.Answered }
+
+    @http.post(path: "/api/snippets")
+    @http.request(req)
+    fn snippets_create(req: http.Request) -> http.Response fails { http.Answered }
+
+    @http.put(path: "/api/snippets/{id}")
+    @http.request(req)
+    fn snippets_update(id: str, req: http.Request) -> http.Response fails { http.Answered }
+
+    @http.delete(path: "/api/snippets/{id}")
+    @http.request(req)
+    fn snippets_delete(id: str, req: http.Request) -> http.Response fails { http.Answered }
+
     // The admin settings table the web UI calls (settings.go apiAdminSettingsHandler, GET and
     // PUT on /api/admin/settings). The routes build Go's answers (admin_settings_routes.blood).
     @http.get(path: "/api/admin/settings")
@@ -1021,6 +1039,23 @@ layer WrmApi.Sqlite: WrmApi needs { sql.Db, std.sys.Env, std.sys.Random, std.sys
 
     fn connections_delete(id: str, req: http.Request) -> http.Response fails { http.Answered } {
         connections_delete_route(id, req)?
+    }
+
+    // The snippets routes (snippets_routes.blood).
+    fn snippets_list(req: http.Request) -> http.Response fails { http.Answered } {
+        snippets_list_route(req)?
+    }
+
+    fn snippets_create(req: http.Request) -> http.Response fails { http.Answered } {
+        snippets_create_route(req)?
+    }
+
+    fn snippets_update(id: str, req: http.Request) -> http.Response fails { http.Answered } {
+        snippets_update_route(id, req)?
+    }
+
+    fn snippets_delete(id: str, req: http.Request) -> http.Response fails { http.Answered } {
+        snippets_delete_route(id, req)?
     }
 
     // The admin settings table (admin_settings_routes.blood): GET and PUT of /api/admin/settings.

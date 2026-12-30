@@ -621,7 +621,26 @@ ported); the table is made by the verifier when the installation has no audit en
 it at start). Tests: an administrator, a plain user (403, Go's message), an auditor, and a changed
 entry (ok false at that entry). Smoke test with the built binary: no session 401; the administrator
 `ok true`; a row changed with `sqlite3` (after the triggers are dropped) answers `ok false` with
-`broken_at` 1. The list route (`GET /api/admin/audit`, its filters and CSV export) is not ported.
+`broken_at` 1. The list route (`GET /api/admin/audit`) is in the entry below.
+
+**P2, snippets API (`snippets_routes.blood`, `snippets.blood`).** Ported the four routes of
+`/api/snippets` (snippets.go apiSnippetsHandler): `GET` the list (the snippets the user sees, their
+own and the shared ones, each with its owner's name when it is another user's), `POST` a create,
+`PUT /api/snippets/{id}` an update and `DELETE /api/snippets/{id}` a delete. The storage (the rules
+of validateSnippet, the owner's and the administrator's checks, the 1000 limit) is `snippets.blood`,
+whose functions are now public. Go's order is kept: the CSRF rule, the sign-in, the id, the
+visibility ("Not found" before the body is read on an update), the body, the storage's checks.
+Answers: a create and an update answer 200 with the stored snippet (Go's shape, no owner on the
+answer), a delete answers `{"ok":true}`. Audit: `snippet.created`, `snippet.updated` and
+`snippet.deleted`, with Go's details keys in Go's sorted order and the command cut to 300 characters.
+Deviations: the events stream is not told of a change (events are not ported); a database error is
+503 (Go answers 500, or ignores a failed delete and answers 200); an unknown scope names the value
+as the text reads it; a GET on one snippet is not declared, so the router answers it. Tests: the
+create and the list with the audit entry, the refusals (a missing name, a bad body, a group that is
+not text), the owner's update and another user's "Not found", the owner's delete and a second
+delete, a plain user's share refused and an administrator's share seen by another user with its
+owner, and the sign-in and CSRF refusals. Smoke test with the built binary: create, list, update,
+delete, a missing name (400), and the three audit entries.
 
 **P4, admin audit list (`admin_audit_routes.blood`, `audit_store.blood` `list_entries`).** Ported
 `GET /api/admin/audit` (audit.go apiAdminAuditHandler and queryAudit): the entries newest first, as
