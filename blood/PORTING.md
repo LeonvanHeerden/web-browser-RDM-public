@@ -374,9 +374,9 @@ reason, never silently skipped:
   transaction as the account. Refused with the reason (400, nothing created): an
   allowlist or proxy access mode, the Business or Enterprise level, a personal
   profile from a remote peer, an unknown profile or mode, and self-signed HTTPS.
-  An unknown security level is ignored, as Go ignores it. Go's audit entries for
-  these choices (`auth.register`, `access.install_profile_set`,
-  `security.level_changed`) are not written: the serve path has no audit writer.
+  An unknown security level is ignored, as Go ignores it. The audit entries of the
+  registration (`auth.register`, `access.install_profile_set`, `security.level_changed`)
+  are written in the account's transaction (see the P4 first-run entry below).
 - **E-mail confirmation.** When the shared `mail_settings` row says mail is
   ready, the route answers 403 instead of sending a link. A database with no
   `mail_settings` table counts as not ready, as in Go. A public URL of only
@@ -384,8 +384,7 @@ reason, never silently skipped:
 - **`local_login=break_glass`.** Go allows registration there when no directory
   provider is enabled; this build cannot count providers, so it refuses.
 
-Deferred: the in-memory attempt limiter (as for sign-in), the `auth.register`
-audit entry (the audit write path arrives with P4), the self-signed HTTPS of the
+Deferred: the in-memory attempt limiter (as for sign-in), the self-signed HTTPS of the
 first account (refused, see above), and the remote-peer check of the personal
 profile, which uses this build's transport approximation (loopback unless a proxy
 header says otherwise). `auth_config` reports `setup_code_required` from the
@@ -449,6 +448,36 @@ unknown name, the `local_login` limit, the break-glass notification to other
 administrators, `system.https_self_signed_failed`, and the alert and SIEM hooks. Go's verifier accepted
 a log that Blood wrote and extended (10 rows checked, 0 unsigned). Eleven tests cover
 the entries, the chain and the refusals.
+
+**P4, first-run entries in the account's transaction (`first_run.blood`,
+`audit_append.blood`, `serve.blood`).** The first account's audit entries are written in
+the same write transaction as the account, its choices and the retirement of the setup
+code (`first_run.create_first_admin`): `auth.register` (`{"admin":true}`), then
+`access.install_profile_set` and `security.level_changed` when those choices are stored,
+in Go's order and with Go's details. Each entry is chained by `append_in`, the transaction
+body of `append_entry`, so the signed mark moves in that transaction; the remembered mark
+is moved after the commit. The gates (`audit_enabled`) and the data key are read before
+the transaction. An entry the database refuses fails the whole creation (503, no account,
+no choice stored, the setup code still valid). This is the stricter option, chosen on the
+recommendation (decision 0e); Go keeps the account and queues the entry instead. The
+program-log line is printed before the write, as Go's auditWrite logs before it appends,
+so a refused write still shows its line. An ordinary registration keeps its `auth.register`
+after the insert, as before. The writes do not go through the queue, so nothing is queued
+for the first account.
+
+Crypto review (standing rule): the review has not started and no reviewer is named. This
+change touches the audit chain's write path, not the cipher, and keeps the chain rules.
+
+Tests: a refused write (a NUL byte in the level's entry, after the register and profile rows
+were written) rolls back all three rows, the account, the choices and the setup code
+(`first_run.blood`); the route refuses an unreadable mark with 503 and writes nothing, then
+makes the account and its three entries once the mark is removed, and the chain verifies
+(`audit_route_test.blood`); the three entries' chain verifies with the mark remembered.
+Cross-checked with the Go binary on empty databases with the same request (setup code,
+profile, access mode, level): the audit rows (id, user id, name, address, action, target,
+details, connection and session ids, signed) are identical, and both verifiers report ok.
+Deviations: a failed audit write refuses the account (Go keeps it); the three entries share
+one time (Go stamps each write).
 
 **P4, seventh increment — the audit write queue (`audit_queue.blood`).** Ported
 `pending_writes.go`. An audit entry the database does not take waits in memory and is
@@ -918,8 +947,6 @@ as of 2026-12-30.
 - **First-run choices refused until P5.** Allowlist and proxy access, the Business
   and Enterprise levels, and self-signed HTTPS (which needs TLS).
 - **TLS and HTTPS enforcement.** `require_https` and `hsts`. `pkg/tls` is unaudited.
-- **Serve-path audit entries.** `auth.register`, `access.install_profile_set` and
-  `security.level_changed` for the first-run choices are not written.
 - **WinSCP import size.** An upload over 1 MB is refused with 413; Go accepts 4 MB.
 - **No packages yet:** passkeys/WebAuthn, SSH CA, JIT access and device trust.
 - **Platforms.** Every `TODO(platform)` target in the OS support table. Linux is the
@@ -971,7 +998,10 @@ as of 2026-12-30.
    file (`<db>.key`), written at start-up before any account exists, and a SQL
    transaction cannot include a file write. Go writes these steps one after another
    (users.go: the insert, then `clearSetupCode`, then the choices). The single
-   transaction is a deviation from Go, recorded here.
+   transaction is a deviation from Go, recorded here. The first account's audit entries
+   (`auth.register` and the choices' entries) are in that transaction too: an entry the
+   database refuses fails the creation (Go keeps the account and queues the entry). Decided
+   on the recommendation, the stricter option (see the P4 first-run entry).
 1. ~~**Crypto gate:**~~ **Decided (2026-12-28): use Blood's crypto**, in the
    Go-compatible format (see blocker 1 above and `blood/crypto.blood`). The
    caveat stands: Blood's crypto is unaudited, so the Go binary stays the
