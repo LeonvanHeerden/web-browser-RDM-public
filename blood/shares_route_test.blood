@@ -1,0 +1,124 @@
+namespace wrm.serve
+
+// The route tests of the owner side of connection shares (shares_routes.blood). Invented names only:
+// demo-user, demo-other, demo-admin, demo-web. Each test is a fresh in-memory database.
+
+priv fn shr_post(path: str, token: str, body: str) -> http.TestRes needs { http.App } {
+    http.call_req(with_cookie(csrf_req(http.TestReq.post(path)), token).body_json(body))
+}
+
+priv fn shr_put(path: str, token: str, body: str) -> http.TestRes needs { http.App } {
+    http.call_req(with_cookie(csrf_req(http.TestReq.put(path)), token).body_json(body))
+}
+
+priv fn shr_delete(path: str, token: str) -> http.TestRes needs { http.App } {
+    http.call_req(with_cookie(csrf_req(http.TestReq.delete(path)), token))
+}
+
+priv fn shr_get(path: str, token: str) -> http.TestRes needs { http.App } {
+    http.call_req(with_cookie(http.TestReq.get(path), token))
+}
+
+test "shares: the owner creates, reads, edits, adds and removes members, rotates and deletes a share" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        conn_put_key()?
+        let owner = seed_user("demo-user", "hunter2", 0, 0, 0, 0)?
+        seed_session(owner, "tok-demo-user", 30 * 86400)?
+        let other = seed_user("demo-other", "hunter2", 0, 0, 0, 0)?
+        seed_session(other, "tok-demo-other", 30 * 86400)?
+        let made = http.call_req(with_cookie(csrf_req(http.TestReq.post("/api/connections")), "tok-demo-user").body_json(plain_body("demo-web", "192.0.2.10")))
+        assert made.status == 201
+        let cid = sql"SELECT id FROM connections WHERE name = 'demo-web'".scalar<i64>()?
+
+        let created = shr_post("/api/shares", "tok-demo-user", "{\"name\":\"demo-share\",\"connection_ids\":[${cid}],\"members\":[{\"username\":\"demo-other\",\"role\":\"viewer\"}]}")
+        assert created.status == 200
+        let text = created.body_text()?
+        assert text.contains("\"name\":\"demo-share\"")
+        assert text.contains("\"connections\":1")
+        assert text.contains("\"access_mode\":\"members\"")
+        assert text.contains("\"owner_username\":\"demo-user\"")
+        assert text.contains("\"share_url\":\"/share#")
+        assert text.contains("\"unknown_users\":null")
+        let sid = sql"SELECT id FROM share_links WHERE name = 'demo-share'".scalar<i64>()?
+        let token_before = sql"SELECT token FROM share_links WHERE id = ${sid}".scalar<str>()?
+        assert sql"SELECT COUNT(*) FROM share_items WHERE share_id = ${sid}".scalar<i64>()? == 1
+        assert sql"SELECT COUNT(*) FROM audit_log WHERE action = 'share.created'".scalar<i64>()? == 1
+
+        let listed = shr_get("/api/shares", "tok-demo-user")
+        assert listed.status == 200
+        assert (listed.body_text()?).contains("\"name\":\"demo-share\"")
+        let read = shr_get("/api/shares/${sid}", "tok-demo-user")
+        assert read.status == 200
+        assert (read.body_text()?).contains("\"username\":\"demo-other\"")
+        assert (read.body_text()?).contains("\"role\":\"viewer\"")
+        let bad_id = shr_get("/api/shares/abc", "tok-demo-user")
+        assert bad_id.status == 400
+        assert (bad_id.body_text()?) == "{\"error\":\"Bad ID\"}"
+        assert shr_get("/api/shares/${sid}", "tok-demo-other").status == 404
+        assert (shr_get("/api/shares/99999", "tok-demo-user").body_text()?) == "{\"error\":\"Not found\"}"
+        assert http.call_req(http.TestReq.get("/api/shares")).status == 401
+
+        let renamed = shr_put("/api/shares/${sid}", "tok-demo-user", "{\"name\":\"demo-renamed\"}")
+        assert renamed.status == 200
+        assert (renamed.body_text()?).contains("\"name\":\"demo-renamed\"")
+        assert sql"SELECT COUNT(*) FROM audit_log WHERE action = 'share.updated'".scalar<i64>()? == 1
+        let past = shr_put("/api/shares/${sid}", "tok-demo-user", "{\"expires_at\":\"2000-01-01T00:00:00Z\"}")
+        assert past.status == 400
+        assert (past.body_text()?) == "{\"error\":\"the expiry date is in the past\"}"
+        assert shr_put("/api/shares/${sid}", "tok-demo-user", "{\"access_mode\":\"public\"}").status == 400
+        assert shr_put("/api/shares/${sid}", "tok-demo-user", "{not json").status == 400
+        assert shr_put("/api/shares/${sid}", "tok-demo-other", "{\"name\":\"demo-theirs\"}").status == 404
+
+        let rotated = shr_post("/api/shares/${sid}/rotate", "tok-demo-user", "{}")
+        assert rotated.status == 200
+        let token_after = sql"SELECT token FROM share_links WHERE id = ${sid}".scalar<str>()?
+        assert token_after != token_before
+        assert (rotated.body_text()?).contains("/share#${token_after}")
+        assert sql"SELECT COUNT(*) FROM audit_log WHERE action = 'share.link_rotated'".scalar<i64>()? == 1
+
+        assert shr_post("/api/shares/${sid}/members", "tok-demo-user", "{\"username\":\"demo-nobody\"}").status == 404
+        let owner_as = shr_post("/api/shares/${sid}/members", "tok-demo-user", "{\"username\":\"demo-user\"}")
+        assert owner_as.status == 400
+        assert (owner_as.body_text()?) == "{\"error\":\"The owner is always a member\"}"
+        assert shr_post("/api/shares/${sid}/members", "tok-demo-user", "{\"username\":\"demo-other\",\"role\":\"owner\"}").status == 400
+        let added = shr_post("/api/shares/${sid}/members", "tok-demo-user", "{\"user_id\":${other},\"role\":\"observer\"}")
+        assert added.status == 200
+        assert (added.body_text()?).contains("\"role\":\"observer\"")
+        assert sql"SELECT COUNT(*) FROM audit_log WHERE action = 'share.member_added'".scalar<i64>()? == 1
+        assert (shr_get("/api/shares/${sid}/members", "tok-demo-user").body_text()?).contains("\"username\":\"demo-other\"")
+        assert shr_put("/api/shares/${sid}/members/${other}", "tok-demo-user", "{\"role\":\"owner\"}").status == 400
+        let role_ok = shr_put("/api/shares/${sid}/members/${other}", "tok-demo-user", "{\"role\":\"moderator\"}")
+        assert role_ok.status == 200
+        assert (role_ok.body_text()?).contains("\"role\":\"moderator\"")
+        let removed = shr_delete("/api/shares/${sid}/members/${other}", "tok-demo-user")
+        assert removed.status == 200
+        assert (removed.body_text()?) == "[]"
+        assert sql"SELECT COUNT(*) FROM audit_log WHERE action = 'share.member_removed'".scalar<i64>()? == 1
+
+        let gone = shr_delete("/api/shares/${sid}", "tok-demo-user")
+        assert gone.status == 200
+        assert (gone.body_text()?) == "{\"ok\":true}"
+        assert sql"SELECT COUNT(*) FROM share_links WHERE id = ${sid}".scalar<i64>()? == 0
+        assert sql"SELECT COUNT(*) FROM share_items WHERE share_id = ${sid}".scalar<i64>()? == 0
+        assert shr_get("/api/shares/${sid}", "tok-demo-user").status == 404
+    }
+}
+
+test "shares: an administrator reads another user's share; a change without the request header is refused" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        conn_put_key()?
+        let owner = seed_user("demo-user", "hunter2", 0, 0, 0, 0)?
+        seed_session(owner, "tok-demo-user", 30 * 86400)?
+        let admin = seed_user("demo-admin", "hunter2", 1, 0, 0, 0)?
+        seed_session(admin, "tok-demo-admin", 30 * 86400)?
+        let made = shr_post("/api/shares", "tok-demo-user", "{\"name\":\"demo-locked\",\"password\":\"demo-secret\"}")
+        assert made.status == 200
+        assert (made.body_text()?).contains("\"password_protected\":true")
+        let sid = sql"SELECT id FROM share_links WHERE name = 'demo-locked'".scalar<i64>()?
+        assert sql"SELECT password_hash FROM share_links WHERE id = ${sid}".scalar<str>()?.len() > 0
+        assert shr_get("/api/shares/${sid}", "tok-demo-admin").status == 200
+        let bare = http.call_req(with_cookie(http.TestReq.post("/api/shares"), "tok-demo-user").body_json("{}"))
+        assert bare.status == 403
+        assert sql"SELECT COUNT(*) FROM share_links".scalar<i64>()? == 1
+    }
+}

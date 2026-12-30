@@ -1,0 +1,833 @@
+namespace wrm.serve
+
+// The owner side of connection shares over HTTP (shares.go's apiSharesHandler and apiSharesByIDHandler):
+// the list and the create; the share as its owner edits it, its change and its deletion; the new link;
+// the members. Storage, the rules and the writes of one change are in shares.blood.
+//
+// The order of the checks is Go's: the CSRF rule (403, for every method that changes state), the
+// sign-in (401), the share id (400), the share and the owner or an administrator (404), the body
+// (Bad JSON), the rules (400), the write (503), then the audit entry and the stored answer.
+//
+// Not here yet: the participants (who joined a share), the share by its link and its access, the live
+// room. Go calls revalidateShare and closeShareEverywhere on these changes; they only reach open rooms,
+// and this build has none, so they are not called.
+
+// The body of a share change (shareInput). Every field is optional: a change keeps what it leaves out.
+@derive(std.Json)
+pub struct ShareBody {
+    name: Option<str>,
+    connection_ids: Option<Vec<i64>>,
+    folder_ids: Option<Vec<i64>>,
+    access_mode: Option<str>,
+    guest_role: Option<str>,
+    password: Option<str>,
+    clear_password: Option<bool>,
+    public: Option<bool>,
+    expires_at: Option<str>,
+    allow_tunnels: Option<bool>,
+    allow_edit: Option<bool>,
+    allow_tunnel_edit: Option<bool>,
+    active: Option<bool>,
+    members: Option<Vec<MemberBody>>,
+    teams: Option<Vec<TeamBody>>,
+    recipient_usernames: Option<Vec<str>>,
+}
+
+// A member in a share body (memberInput): a user id or a user name, and a role.
+@derive(std.Json)
+pub struct MemberBody {
+    username: Option<str>,
+    user_id: Option<i64>,
+    role: Option<str>,
+}
+
+// A team in a share body (teamMemberInput).
+@derive(std.Json)
+pub struct TeamBody {
+    team_id: Option<i64>,
+    role: Option<str>,
+}
+
+// The body of POST and PUT on a member. Go ignores a body that does not decode; so does this route.
+@derive(std.Json)
+pub struct MemberChangeBody {
+    username: Option<str>,
+    user_id: Option<i64>,
+    role: Option<str>,
+}
+
+pub const SHARE_TOO_LONG_PASSWORD: str = "Password too long"
+pub const SHARE_SERVER_ERROR: str = "Server error"
+pub const SHARE_INVALID_ROLE_OWNER: str = "The owner is always a member"
+pub const SHARE_INVALID_MEMBER_ROLE: str = "Invalid role"
+pub const SHARE_USER_NOT_FOUND: str = "User not found"
+pub const SHARE_NOT_FOUND: str = "Not found"
+pub const SHARE_DEFAULT_NAME: str = "Shared connections"
+pub const SHARE_UNSTORED_READ: str = "The change was stored, but WRM could not read the share back. Reload the page."
+pub const SHARE_DELETE_FAILED: str = "Everybody was disconnected, but the share is still there. The database did not store the change. Try again."
+pub const SHARE_ROTATE_FAILED: str = "Everybody was disconnected, but the old link still works. The database did not store the change. Try again."
+pub const SHARE_MEMBER_REMOVE_FAILED: str = "The person was disconnected, but is still a member. The database did not store the change. Try again."
+
+// A share that the caller may manage, with the caller's id.
+pub struct OwnedShare {
+    user: i64,
+    share: wrm.shares.ShareRow,
+}
+
+// What one create stored: the new share's id, the names that were not found, and its item count.
+pub struct ShareWritten {
+    id: i64,
+    unknown: Vec<str>,
+}
+
+// What one change stored: the item count (when the items were changed) and the names not found.
+pub struct ShareUpdated {
+    items: i64,
+    unknown: Vec<str>,
+}
+
+// Creates the tables the share routes read and write. Each route calls it, as the bookmarks routes do.
+priv fn shares_prepare() needs { sql.Db } fails { sql.Error } {
+    wrm.store.ensure_schema()?
+    wrm.users.ensure_schema()?
+    wrm.connections.ensure_schema()?
+    wrm.shares.ensure_schema()?
+}
+
+// Whether a user is an administrator who is not disabled (readIsAdmin).
+priv fn shares_is_admin(user_id: i64) -> bool needs { sql.Db } fails { sql.Error } {
+    match wrm.users.load_user_by_id(user_id)? {
+        .Some(u) => u.is_admin == 1i64 && u.disabled == 0i64,
+        .None => false,
+    }
+}
+
+// The share with this id, for its owner or an administrator (canManageShare). A bad id is 400; a share
+// that is not there, or not the caller's, is 404; a database that does not answer is 503.
+priv fn shares_owned(req: http.Request, id_text: str) -> OwnedShare needs { sql.Db, std.sys.Env, std.sys.Clock } fails { http.Answered } {
+    let user = session_user(req)?
+    let .Some(sid) = parse_id(id_text) else {
+        fail http.Answered { answer: json_error(400, "Bad ID") }
+    }
+    let found = try {
+        shares_prepare()?
+        wrm.shares.share_by_id(sid)?
+    } catch {
+        _ => fail http.Answered { answer: json_error(503, CONN_DB_DOWN) },
+    }
+    let .Some(share) = found else {
+        fail http.Answered { answer: json_error(404, SHARE_NOT_FOUND) }
+    }
+    if share.owner_id == user {
+        return OwnedShare { user: user, share: share }
+    }
+    let admin = try {
+        shares_is_admin(user)?
+    } catch {
+        _ => fail http.Answered { answer: json_error(503, CONN_DB_DOWN) },
+    }
+    if !admin {
+        fail http.Answered { answer: json_error(404, SHARE_NOT_FOUND) }
+    }
+    OwnedShare { user: user, share: share }
+}
+
+// The body of a share change, or None when it does not decode (Go's "Bad JSON").
+priv fn shares_decode(bytes: [u8]) -> Option<ShareBody> {
+    let out = try {
+        let b: ShareBody = std.json.decode_bytes<ShareBody>(bytes)?
+        .Some(b)
+    } catch {
+        std.json.Bad { .. } => .None,
+    }
+    out
+}
+
+// The body of a member change. A body that does not decode is an empty change (Go ignores the error).
+priv fn shares_member_body(bytes: [u8]) -> MemberChangeBody {
+    let out = try {
+        let b: MemberChangeBody = std.json.decode_bytes<MemberChangeBody>(bytes)?
+        b
+    } catch {
+        std.json.Bad { .. } => MemberChangeBody { username: .None, user_id: .None, role: .None },
+    }
+    out
+}
+
+// The access mode of a share (validateShareInput): members and users always; link when the setting allows
+// links for people without an account, or the owner is an administrator.
+priv fn shares_mode_ok(mode: str, owner: i64, stored: Map<str, str>, env: Map<str, str>) needs { sql.Db } fails { wrm.shares.ShareError, sql.Error } {
+    if mode == "members" || mode == "users" {
+        return
+    }
+    if mode == "link" {
+        let allowed = wrm.settings.setting_bool("allow_link_shares", stored, env)
+        if !allowed && !shares_is_admin(owner)? {
+            fail wrm.shares.ShareError.Refused { message: "the administrator has disabled shares for people without an account" }
+        }
+        return
+    }
+    fail wrm.shares.ShareError.Refused { message: "invalid access mode" }
+}
+
+// The default role of a guest: a role that can be given, up to operator (validateShareInput).
+priv fn shares_guest_ok(role: str) fails { wrm.shares.ShareError } {
+    if !wrm.shares.assignable(role, wrm.shares.role_rank(wrm.shares.ROLE_OPERATOR)) {
+        fail wrm.shares.ShareError.Refused { message: "invalid default role" }
+    }
+}
+
+// An expiry date as the owner gives it: empty stays empty; otherwise it must parse, lie in the future, and
+// is stored in UTC without its fraction of a second (validateShareInput).
+priv fn shares_expiry_norm(raw: str) -> str needs { std.sys.Clock } fails { wrm.shares.ShareError } {
+    if raw.len() == 0 {
+        return ""
+    }
+    let t = try { std.time.parse_rfc3339(raw)? } catch {
+        std.Malformed => fail wrm.shares.ShareError.Refused { message: "invalid expiry date" },
+    }
+    let now = std.sys.Clock.wall()
+    if t.ns < now.ns {
+        fail wrm.shares.ShareError.Refused { message: "the expiry date is in the past" }
+    }
+    std.time.format_rfc3339(std.time.Timestamp { ns: t.ns - t.ns % 1000000000i64 })
+}
+
+// The role of a member or team as the owner gives it: operator when none is given.
+priv fn shares_role_text(role: Option<str>) -> str {
+    let r = role ?? ""
+    if r.len() == 0 {
+        return wrm.shares.ROLE_OPERATOR
+    }
+    r.clone()
+}
+
+// The members as the storage takes them: a role that can be given to a member (moderator at most).
+priv fn shares_members_ok(list: Vec<MemberBody>) -> Vec<wrm.shares.MemberIn> fails { wrm.shares.ShareError } {
+    let out = Vec.new<wrm.shares.MemberIn>()
+    for m in list {
+        let role = shares_role_text(m.role)
+        if !wrm.shares.assignable(role, wrm.shares.role_rank(wrm.shares.ROLE_MODERATOR)) {
+            fail wrm.shares.ShareError.Refused { message: "invalid role \"${role}\"" }
+        }
+        out.push(wrm.shares.MemberIn { user_id: m.user_id ?? 0, username: m.username.clone() ?? "", role: role.clone() })
+    }
+    out
+}
+
+// The teams as the storage takes them, with the same roles as the members.
+priv fn shares_teams_ok(list: Vec<TeamBody>) -> Vec<wrm.shares.TeamIn> fails { wrm.shares.ShareError } {
+    let out = Vec.new<wrm.shares.TeamIn>()
+    for t in list {
+        let role = shares_role_text(t.role)
+        if !wrm.shares.assignable(role, wrm.shares.role_rank(wrm.shares.ROLE_MODERATOR)) {
+            fail wrm.shares.ShareError.Refused { message: "invalid role \"${role}\"" }
+        }
+        out.push(wrm.shares.TeamIn { team_id: t.team_id ?? 0, role: role.clone() })
+    }
+    out
+}
+
+// The recipients of a create without members: each becomes a member with the operator role.
+priv fn shares_recipients(names: Option<Vec<str>>) -> Vec<MemberBody> {
+    let out = Vec.new<MemberBody>()
+    for u in names ?? Vec.new<str>() {
+        out.push(MemberBody { username: .Some(u.clone()), user_id: .None, role: .Some(wrm.shares.ROLE_OPERATOR) })
+    }
+    out
+}
+
+// A name as stored: trimmed and cut to 120 bytes (validateShareInput).
+priv fn shares_name_norm(raw: str) -> str {
+    wrm.users.truncate_str(wrm.snippets.go_trim(raw), 120)
+}
+
+// The refusal of a link without an expiry, or one too far off (checkLinkShareExpiry), with the setting.
+priv fn shares_link_expiry_ok(mode: str, expires: str, stored: Map<str, str>, env: Map<str, str>) needs { std.sys.Clock } fails { wrm.shares.ShareError } {
+    let max_days = wrm.settings.setting_int("link_share_max_days", stored, env)
+    wrm.shares.check_link_expiry(mode, expires, max_days, std.sys.Clock.wall())?
+}
+
+// The bcrypt hash of a share password, or None when it cannot be made (the route answers 500).
+priv fn shares_hash(password: str) -> str needs { std.sys.Random } fails { wrm.shares.ShareError } {
+    try {
+        wrm.bcrypt.hash_password(password, wrm.bcrypt.DEFAULT_COST)?
+    } catch {
+        _ => fail wrm.shares.ShareError.Server,
+    }
+}
+
+// Finds the user a member change names: by id when one is given, else by name (trimmed). None when there is
+// no such user (Go's answerNotFound "User not found").
+priv fn shares_find_user(user_id: i64, username: str) -> Option<i64> needs { sql.Db } fails { sql.Error } {
+    if user_id != 0 {
+        let by_id = wrm.users.load_user_by_id(user_id)?
+        return match by_id {
+            .Some(u) => .Some(u.id),
+            .None => .None,
+        }
+    }
+    let name = wrm.snippets.go_trim(username)
+    let by_name = wrm.users.load_user_by_name(name)?
+    match by_name {
+        .Some(u) => .Some(u.id),
+        .None => .None,
+    }
+}
+
+// A list of usernames as JSON: null for none (Go's nil slice), else the names.
+priv fn shares_unknown_value(names: Vec<str>) -> std.json.Value {
+    if names.len() == 0 {
+        return std.json.Value.Null
+    }
+    let items = std.buf.new<std.json.Value>()
+    for n in names {
+        items.push(std.json.Value.Str { value: n.clone() })
+    }
+    std.json.Value.List { items: items }
+}
+
+// The fields of a share row as its owner edits it (shareDetails). A share that cannot be read is answered
+// 503 with the message given.
+priv fn shares_details_or(share: wrm.shares.ShareRow, unreadable: str) -> Vec<wrm.shares.Field> needs { sql.Db, std.sys.Clock } fails { http.Answered } {
+    try {
+        wrm.shares.details(share)?
+    } catch {
+        _ => fail http.Answered { answer: json_error(503, unreadable) },
+    }
+}
+
+// The share with this id, as its owner edits it, with the extra fields (share_url, unknown_users) merged into
+// Go's key order. A change is stored before this reads it: a share that cannot be read back is 503, with the
+// change itself kept.
+priv fn shares_stored(sid: i64, extra: Vec<wrm.shares.Field>) -> http.Response needs { sql.Db, std.sys.Clock } fails { http.Answered } {
+    let found = try {
+        wrm.shares.share_by_id(sid)?
+    } catch {
+        _ => fail http.Answered { answer: json_error(503, SHARE_UNSTORED_READ) },
+    }
+    let .Some(share) = found else {
+        fail http.Answered { answer: json_error(503, SHARE_UNSTORED_READ) }
+    }
+    let fields = shares_details_or(share, SHARE_UNSTORED_READ)?
+    let i: u64 = 0
+    while i < extra.len() {
+        fields = wrm.shares.with_field(fields, wrm.shares.field(extra[i].key.clone(), extra[i].value.clone()))
+        i = i + 1
+    }
+    json_ok(wrm.shares.object_of(fields))
+}
+
+// A share read for its owner (answerShare): a database that does not answer is 503.
+priv fn shares_read_one(share: wrm.shares.ShareRow) -> http.Response needs { sql.Db, std.sys.Clock } fails { http.Answered } {
+    json_ok(wrm.shares.object_of(shares_details_or(share, CONN_DB_DOWN)?))
+}
+
+// The members of a share as the page lists them (answerShare with "members").
+priv fn shares_members_answer(share: wrm.shares.ShareRow) -> http.Response needs { sql.Db, std.sys.Clock } fails { http.Answered } {
+    let fields = shares_details_or(share, CONN_DB_DOWN)?
+    let i: u64 = 0
+    let value = std.json.Value.List { items: std.buf.new<std.json.Value>() }
+    while i < fields.len() {
+        if fields[i].key == "members" {
+            value = fields[i].value.clone()
+        }
+        i = i + 1
+    }
+    json_ok(value)
+}
+
+// The audit detail of a change: a JSON object with its keys in Go's sorted order.
+priv fn shares_audit_text(fields: Vec<wrm.shares.Field>) -> str {
+    std.json.Value.encode(wrm.shares.object_of(fields))
+}
+
+// A field of an audit detail from a number.
+priv fn shares_num(key: str, n: i64) -> wrm.shares.Field {
+    wrm.shares.field(key.clone(), std.json.Value.from_i64(n))
+}
+
+// A field of an audit detail from a string.
+priv fn shares_text(key: str, s: str) -> wrm.shares.Field {
+    wrm.shares.field(key.clone(), std.json.Value.Str { value: s.clone() })
+}
+
+// A field of an audit detail from a flag.
+priv fn shares_flag(key: str, b: bool) -> wrm.shares.Field {
+    wrm.shares.field(key.clone(), std.json.Value.Bool { value: b })
+}
+
+// The audit detail of a share id only (share.deleted, share.link_rotated).
+priv fn shares_id_text(sid: i64) -> str {
+    let fields = Vec.new<wrm.shares.Field>()
+    fields.push(shares_num("share_id", sid))
+    shares_audit_text(fields)
+}
+
+// The answer of a route that deletes or rotates: {"ok": true}.
+priv fn shares_ok_answer() -> http.Response {
+    let fields = Vec.new<wrm.shares.Field>()
+    fields.push(wrm.shares.field("ok", std.json.Value.Bool { value: true }))
+    json_ok(wrm.shares.object_of(fields))
+}
+
+// The error of a failed change: a refusal of a rule is 400 with its message; anything else is a database
+// that did not take the change (503, nothing changed).
+// (Each route names its own arms; this is the shape they share.)
+
+// GET /api/shares (apiSharesHandler, GET): the caller's shares, newest first, each as the owner edits it.
+pub fn shares_list_route(req: http.Request) -> http.Response needs { sql.Db, std.sys.Clock, std.sys.Env } fails { http.Answered } {
+    let out = try {
+        let user = session_user(req)?
+        shares_prepare()?
+        let items = std.buf.new<std.json.Value>()
+        for s in wrm.shares.list_for_owner(user)? {
+            items.push(wrm.shares.object_of(wrm.shares.details(s)?))
+        }
+        json_ok(std.json.Value.List { items: items })
+    } catch {
+        http.Answered { answer: a } => fail http.Answered { answer: a },
+        _ => fail http.Answered { answer: json_error(503, CONN_DB_DOWN) },
+    }
+    out
+}
+
+// POST /api/shares (apiSharesHandler, POST): creates a share. The access mode defaults to members, or to
+// link when the share is public; the recipients' names become members with the operator role. 200 with the
+// share, share_url (the link fragment with the token) and unknown_users.
+pub fn shares_create_route(req: http.Request) -> http.Response needs { sql.Db, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Random, wrm.audit_queue.AuditQueue } fails { http.Answered } {
+    if csrf_blocked(req) {
+        return json_error(403, CSRF_MESSAGE)
+    }
+    let out = try {
+        let user = session_user(req)?
+        let decoded = shares_decode(req.body_bytes())
+        let .Some(body) = decoded else {
+            return json_error(400, "Bad JSON")
+        }
+        shares_prepare()?
+        let stored = wrm.store.load_all()?
+        let env = env_map()
+        let public = body.public ?? false
+        let mode_default = if public { "link" } else { "members" }
+        let mode = body.access_mode.clone() ?? mode_default
+        let members_in = match body.members.clone() {
+            .Some(list) => list,
+            .None => shares_recipients(body.recipient_usernames),
+        }
+        let name_in = shares_name_norm(body.name.clone() ?? "")
+        let name = if name_in.len() > 0 { name_in } else { SHARE_DEFAULT_NAME }
+        let guest_role = body.guest_role.clone() ?? wrm.shares.ROLE_VIEWER
+        shares_mode_ok(mode, user, stored, env)?
+        shares_guest_ok(guest_role)?
+        let expires = shares_expiry_norm(body.expires_at.clone() ?? "")?
+        let members = shares_members_ok(members_in)?
+        let teams = shares_teams_ok(body.teams.clone() ?? Vec.new<TeamBody>())?
+        let password = body.password.clone() ?? ""
+        if password.len() > 72 {
+            return json_error(400, SHARE_TOO_LONG_PASSWORD)
+        }
+        let ph = if password.len() > 0 { shares_hash(password)? } else { "" }
+        shares_link_expiry_ok(mode, expires, stored, env)?
+        let token = wrm.users.random_token(24)?
+        let tunnels = body.allow_tunnels ?? false
+        let edit = body.allow_edit ?? false
+        let tunnel_edit = body.allow_tunnel_edit ?? false
+        let conns = body.connection_ids.clone() ?? Vec.new<i64>()
+        let folders = body.folder_ids.clone() ?? Vec.new<i64>()
+        let conn_count = conns.len().to_i64()
+        let folder_count = folders.len().to_i64()
+        let now = wrm.audit.now_rfc()
+        let public_f = wrm.shares.flag(public)
+        let tunnels_f = wrm.shares.flag(tunnels)
+        let edit_f = wrm.shares.flag(edit)
+        let tunnel_edit_f = wrm.shares.flag(tunnel_edit)
+        let written = sql.tx_write(|mut t: sql.Tx| -> ShareWritten {
+            let made = t.returning_one<wrm.shares.IdRow>(sql"INSERT INTO share_links (owner_id, token, name, password_hash, public, active, created_at, access_mode, guest_role, expires_at, allow_tunnels, allow_edit, allow_tunnel_edit) VALUES ($user, $token, $name, NULLIF($ph, ''), $public_f, 1, $now, $mode, $guest_role, $expires, $tunnels_f, $edit_f, $tunnel_edit_f) RETURNING id")?
+            let sid = made.id
+            let _ = wrm.shares.apply_items(t, sid, user, .Some(conns.clone()), .Some(folders.clone()))?
+            let unknown = wrm.shares.apply_members(t, sid, user, members.clone())?
+            wrm.shares.apply_teams(t, sid, teams.clone())?
+            ShareWritten { id: sid, unknown: unknown }
+        })?
+        let fields = Vec.new<wrm.shares.Field>()
+        fields.push(shares_text("access_mode", mode))
+        fields.push(shares_flag("allow_edit", edit))
+        fields.push(shares_flag("allow_tunnel_edit", tunnel_edit))
+        fields.push(shares_flag("allow_tunnels", tunnels))
+        fields.push(shares_num("connections", conn_count))
+        fields.push(shares_text("expires_at", expires))
+        fields.push(shares_num("folders", folder_count))
+        fields.push(shares_text("guest_role", guest_role))
+        fields.push(shares_flag("password", ph.len() > 0))
+        fields.push(shares_num("share_id", written.id))
+        let username = wrm.shares.username_of(user)?
+        let ip = ip_of(req, stored, env)
+        audit_write(stored, env, ip, user, username, "share.created", name, shares_audit_text(fields))
+        let extra = Vec.new<wrm.shares.Field>()
+        extra.push(shares_text("share_url", "/share#${token}"))
+        extra.push(wrm.shares.field("unknown_users", shares_unknown_value(written.unknown.clone())))
+        shares_stored(written.id, extra)?
+    } catch {
+        http.Answered { answer: a } => fail http.Answered { answer: a },
+        wrm.shares.ShareError.Refused { message: m } => fail http.Answered { answer: json_error(400, m) },
+        wrm.shares.ShareError.Server => fail http.Answered { answer: json_error(500, SHARE_SERVER_ERROR) },
+        _ => fail http.Answered { answer: json_error(503, CONN_BUSY) },
+    }
+    out
+}
+
+// GET /api/shares/{id}: the share as its owner edits it.
+pub fn shares_get_route(id: str, req: http.Request) -> http.Response needs { sql.Db, std.sys.Clock, std.sys.Env } fails { http.Answered } {
+    let owned = shares_owned(req, id)?
+    shares_read_one(owned.share)?
+}
+
+// PUT /api/shares/{id} (apiSharesByIDHandler, PUT): changes what the body names; what it leaves out stays.
+// The rules are those of a create, checked against the share as it is now. All the changes are one
+// transaction. An audit entry lists what changed; a change that changes nothing writes none.
+pub fn shares_update_route(id: str, req: http.Request) -> http.Response needs { sql.Db, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Random, wrm.audit_queue.AuditQueue } fails { http.Answered } {
+    if csrf_blocked(req) {
+        return json_error(403, CSRF_MESSAGE)
+    }
+    let out = try {
+        let owned = shares_owned(req, id)?
+        let user = owned.user
+        let s = owned.share
+        let decoded = shares_decode(req.body_bytes())
+        let .Some(body) = decoded else {
+            return json_error(400, "Bad JSON")
+        }
+        shares_prepare()?
+        let stored = wrm.store.load_all()?
+        let env = env_map()
+        let mode_v = body.access_mode.clone() ?? s.access_mode.clone()
+        let guest_v = body.guest_role.clone() ?? s.guest_role.clone()
+        let expires_v = match body.expires_at.clone() {
+            .Some(e) => shares_expiry_norm(e)?,
+            .None => s.expires_at.clone(),
+        }
+        let name_in = shares_name_norm(body.name.clone() ?? "")
+        let members_new: Option<Vec<wrm.shares.MemberIn>> = match body.members.clone() {
+            .Some(list) => .Some(shares_members_ok(list)?),
+            .None => .None,
+        }
+        let teams_new: Option<Vec<wrm.shares.TeamIn>> = match body.teams.clone() {
+            .Some(list) => .Some(shares_teams_ok(list)?),
+            .None => .None,
+        }
+        if body.access_mode.is_some() {
+            shares_mode_ok(mode_v, s.owner_id, stored, env)?
+        }
+        if body.guest_role.is_some() {
+            shares_guest_ok(guest_v)?
+        }
+        let mode_diff = mode_v != s.access_mode
+        let expires_diff = expires_v != s.expires_at
+        if mode_diff || expires_diff {
+            shares_link_expiry_ok(mode_v, expires_v, stored, env)?
+        }
+        let hash_old = s.password_hash.clone()
+        let clear = body.clear_password ?? false
+        let password = body.password.clone() ?? ""
+        let hash_new = if password.len() > 0 { shares_hash(password)? } else { "" }
+        let ph_v = hash_old.clone()
+        let pw_state = ""
+        if clear && hash_old.len() > 0 {
+            ph_v = ""
+            pw_state = "removed"
+        } else if password.len() > 0 {
+            ph_v = hash_new.clone()
+            pw_state = "changed"
+        }
+        let name_changes = name_in.len() > 0 && name_in != s.name
+        let name_v = if name_in.len() > 0 { name_in.clone() } else { s.name.clone() }
+        let tun_old = s.allow_tunnels == 1i64
+        let tun_v = body.allow_tunnels ?? tun_old
+        let edit_old = s.allow_edit == 1i64
+        let edit_v = body.allow_edit ?? edit_old
+        let tedit_old = s.allow_tunnel_edit == 1i64
+        let tedit_v = body.allow_tunnel_edit ?? tedit_old
+        let pub_old = s.public == 1i64
+        let pub_v = body.public ?? pub_old
+        let active_old = s.active == 1i64
+        let active_v = body.active ?? active_old
+        let items_touched = body.connection_ids.is_some() || body.folder_ids.is_some()
+        let members_count = match body.members.clone() {
+            .Some(list) => list.len().to_i64(),
+            .None => -1i64,
+        }
+        let teams_count = match body.teams.clone() {
+            .Some(list) => list.len().to_i64(),
+            .None => -1i64,
+        }
+        let owner = s.owner_id
+        let sid = s.id
+        let applied = sql.tx_write(|mut t: sql.Tx| -> ShareUpdated {
+            wrm.shares.update_share(t, sid, name_v.clone(), mode_v.clone(), guest_v.clone(), wrm.shares.flag(tun_v), wrm.shares.flag(edit_v), wrm.shares.flag(tedit_v), ph_v.clone(), wrm.shares.flag(pub_v), expires_v.clone(), wrm.shares.flag(active_v))?
+            let items = if items_touched {
+                wrm.shares.apply_items(t, sid, owner, body.connection_ids.clone(), body.folder_ids.clone())?
+            } else {
+                0i64
+            }
+            let unknown = match members_new.clone() {
+                .Some(list) => wrm.shares.apply_members(t, sid, owner, list)?,
+                .None => Vec.new<str>(),
+            }
+            match teams_new.clone() {
+                .Some(list) => wrm.shares.apply_teams(t, sid, list)?,
+                .None => {},
+            }
+            ShareUpdated { items: items, unknown: unknown }
+        })?
+        let changes = Vec.new<wrm.shares.Field>()
+        if name_changes {
+            changes = wrm.shares.with_field(changes, shares_text("name", name_in))
+        }
+        if mode_diff {
+            changes = wrm.shares.with_field(changes, shares_text("access_mode", mode_v))
+        }
+        if guest_v != s.guest_role {
+            changes = wrm.shares.with_field(changes, shares_text("guest_role", guest_v))
+        }
+        if tun_v != tun_old {
+            changes = wrm.shares.with_field(changes, shares_flag("allow_tunnels", tun_v))
+        }
+        if edit_v != edit_old {
+            changes = wrm.shares.with_field(changes, shares_flag("allow_edit", edit_v))
+        }
+        if tedit_v != tedit_old {
+            changes = wrm.shares.with_field(changes, shares_flag("allow_tunnel_edit", tedit_v))
+        }
+        if pw_state.len() > 0 {
+            changes = wrm.shares.with_field(changes, shares_text("password", pw_state))
+        }
+        if pub_v != pub_old {
+            changes = wrm.shares.with_field(changes, shares_flag("public", pub_v))
+        }
+        if expires_diff {
+            changes = wrm.shares.with_field(changes, shares_text("expires_at", expires_v))
+        }
+        if active_v != active_old {
+            changes = wrm.shares.with_field(changes, shares_flag("active", active_v))
+        }
+        if items_touched {
+            changes = wrm.shares.with_field(changes, shares_num("items", applied.items))
+        }
+        if members_count >= 0 {
+            changes = wrm.shares.with_field(changes, shares_num("members", members_count))
+        }
+        if teams_count >= 0 {
+            changes = wrm.shares.with_field(changes, shares_num("teams", teams_count))
+        }
+        if changes.len() > 0 {
+            let username = wrm.shares.username_of(user)?
+            let ip = ip_of(req, stored, env)
+            let details = Vec.new<wrm.shares.Field>()
+            details.push(wrm.shares.field("changes", wrm.shares.object_of(changes)))
+            details.push(shares_num("share_id", sid))
+            audit_write(stored, env, ip, user, username, "share.updated", s.name, shares_audit_text(details))
+        }
+        let extra = Vec.new<wrm.shares.Field>()
+        extra.push(wrm.shares.field("unknown_users", shares_unknown_value(applied.unknown.clone())))
+        shares_stored(sid, extra)?
+    } catch {
+        http.Answered { answer: a } => fail http.Answered { answer: a },
+        wrm.shares.ShareError.Refused { message: m } => fail http.Answered { answer: json_error(400, m) },
+        wrm.shares.ShareError.Server => fail http.Answered { answer: json_error(500, SHARE_SERVER_ERROR) },
+        _ => fail http.Answered { answer: json_error(503, CONN_BUSY) },
+    }
+    out
+}
+
+// DELETE /api/shares/{id}: the share and everything it holds. A delete the database did not take is 503
+// and the share is still there.
+pub fn shares_delete_route(id: str, req: http.Request) -> http.Response needs { sql.Db, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio, wrm.audit_queue.AuditQueue } fails { http.Answered } {
+    if csrf_blocked(req) {
+        return json_error(403, CSRF_MESSAGE)
+    }
+    let out = try {
+        let owned = shares_owned(req, id)?
+        let user = owned.user
+        let s = owned.share
+        shares_prepare()?
+        try {
+            wrm.shares.delete_share(s.id)?
+        } catch {
+            _ => fail http.Answered { answer: json_error(503, SHARE_DELETE_FAILED) },
+        }
+        let stored = wrm.store.load_all()?
+        let env = env_map()
+        let username = wrm.shares.username_of(user)?
+        let ip = ip_of(req, stored, env)
+        audit_write(stored, env, ip, user, username, "share.deleted", s.name, shares_id_text(s.id))
+        shares_ok_answer()
+    } catch {
+        http.Answered { answer: a } => fail http.Answered { answer: a },
+        _ => fail http.Answered { answer: json_error(503, CONN_DB_DOWN) },
+    }
+    out
+}
+
+// POST /api/shares/{id}/rotate: a new link; the old one stops working. 200 with the share and its new share_url.
+pub fn shares_rotate_route(id: str, req: http.Request) -> http.Response needs { sql.Db, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Random, wrm.audit_queue.AuditQueue } fails { http.Answered } {
+    if csrf_blocked(req) {
+        return json_error(403, CSRF_MESSAGE)
+    }
+    let out = try {
+        let owned = shares_owned(req, id)?
+        let user = owned.user
+        let s = owned.share
+        shares_prepare()?
+        let token = wrm.users.random_token(24)?
+        try {
+            wrm.shares.set_token(s.id, token)?
+        } catch {
+            _ => fail http.Answered { answer: json_error(503, SHARE_ROTATE_FAILED) },
+        }
+        let stored = wrm.store.load_all()?
+        let env = env_map()
+        let username = wrm.shares.username_of(user)?
+        let ip = ip_of(req, stored, env)
+        audit_write(stored, env, ip, user, username, "share.link_rotated", s.name, shares_id_text(s.id))
+        let extra = Vec.new<wrm.shares.Field>()
+        extra.push(shares_text("share_url", "/share#${token}"))
+        shares_stored(s.id, extra)?
+    } catch {
+        http.Answered { answer: a } => fail http.Answered { answer: a },
+        _ => fail http.Answered { answer: json_error(503, CONN_DB_DOWN) },
+    }
+    out
+}
+
+// GET /api/shares/{id}/members: the members of the share.
+pub fn shares_members_list_route(id: str, req: http.Request) -> http.Response needs { sql.Db, std.sys.Clock, std.sys.Env } fails { http.Answered } {
+    let owned = shares_owned(req, id)?
+    shares_members_answer(owned.share)?
+}
+
+// POST /api/shares/{id}/members: adds a member by user id or name, with a role (operator by default). The
+// owner is never a member; a user who is not found is 404.
+pub fn shares_member_add_route(id: str, req: http.Request) -> http.Response needs { sql.Db, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio, wrm.audit_queue.AuditQueue } fails { http.Answered } {
+    if csrf_blocked(req) {
+        return json_error(403, CSRF_MESSAGE)
+    }
+    let out = try {
+        let owned = shares_owned(req, id)?
+        let user = owned.user
+        let s = owned.share
+        let body = shares_member_body(req.body_bytes())
+        let role = shares_role_text(body.role)
+        if !wrm.shares.assignable(role, wrm.shares.role_rank(wrm.shares.ROLE_MODERATOR)) {
+            return json_error(400, SHARE_INVALID_MEMBER_ROLE)
+        }
+        shares_prepare()?
+        let found = shares_find_user(body.user_id ?? 0, body.username.clone() ?? "")?
+        let .Some(target) = found else {
+            return json_error(404, SHARE_USER_NOT_FOUND)
+        }
+        if target == s.owner_id {
+            return json_error(400, SHARE_INVALID_ROLE_OWNER)
+        }
+        let now = wrm.audit.now_rfc()
+        let sid = s.id
+        sql.tx_write(|mut t: sql.Tx| -> () {
+            wrm.shares.put_member(t, sid, target, role.clone(), now.clone())?
+        })?
+        let stored = wrm.store.load_all()?
+        let env = env_map()
+        let username = wrm.shares.username_of(user)?
+        let target_name = wrm.shares.username_of(target)?
+        let ip = ip_of(req, stored, env)
+        let details = Vec.new<wrm.shares.Field>()
+        details.push(shares_text("role", role))
+        details.push(shares_num("share_id", sid))
+        details.push(shares_text("user", target_name))
+        audit_write(stored, env, ip, user, username, "share.member_added", s.name, shares_audit_text(details))
+        shares_members_answer(s)?
+    } catch {
+        http.Answered { answer: a } => fail http.Answered { answer: a },
+        _ => fail http.Answered { answer: json_error(503, CONN_BUSY) },
+    }
+    out
+}
+
+// PUT /api/shares/{id}/members/{uid}: sets the role of a member. A role that is not one a member can have
+// is 400.
+pub fn shares_member_update_route(id: str, uid: str, req: http.Request) -> http.Response needs { sql.Db, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio, wrm.audit_queue.AuditQueue } fails { http.Answered } {
+    if csrf_blocked(req) {
+        return json_error(403, CSRF_MESSAGE)
+    }
+    let out = try {
+        let owned = shares_owned(req, id)?
+        let user = owned.user
+        let s = owned.share
+        let target = match parse_id(uid) {
+            .Some(v) => v,
+            .None => 0i64,
+        }
+        let body = shares_member_body(req.body_bytes())
+        let role = body.role.clone() ?? ""
+        if !wrm.shares.assignable(role, wrm.shares.role_rank(wrm.shares.ROLE_MODERATOR)) {
+            return json_error(400, SHARE_INVALID_MEMBER_ROLE)
+        }
+        shares_prepare()?
+        try {
+            wrm.shares.set_member_role(s.id, target, role)?
+        } catch {
+            _ => fail http.Answered { answer: json_error(503, CONN_BUSY) },
+        }
+        let stored = wrm.store.load_all()?
+        let env = env_map()
+        let username = wrm.shares.username_of(user)?
+        let target_name = wrm.shares.username_of(target)?
+        let ip = ip_of(req, stored, env)
+        let details = Vec.new<wrm.shares.Field>()
+        details.push(shares_text("role", role))
+        details.push(shares_num("share_id", s.id))
+        details.push(shares_text("user", target_name))
+        audit_write(stored, env, ip, user, username, "share.member_role", s.name, shares_audit_text(details))
+        shares_members_answer(s)?
+    } catch {
+        http.Answered { answer: a } => fail http.Answered { answer: a },
+        _ => fail http.Answered { answer: json_error(503, CONN_BUSY) },
+    }
+    out
+}
+
+// DELETE /api/shares/{id}/members/{uid}: removes a member. The audit entry is written even when the user was
+// not a member, as Go writes it.
+pub fn shares_member_delete_route(id: str, uid: str, req: http.Request) -> http.Response needs { sql.Db, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio, wrm.audit_queue.AuditQueue } fails { http.Answered } {
+    if csrf_blocked(req) {
+        return json_error(403, CSRF_MESSAGE)
+    }
+    let out = try {
+        let owned = shares_owned(req, id)?
+        let user = owned.user
+        let s = owned.share
+        let target = match parse_id(uid) {
+            .Some(v) => v,
+            .None => 0i64,
+        }
+        shares_prepare()?
+        try {
+            wrm.shares.remove_member(s.id, target)?
+        } catch {
+            _ => fail http.Answered { answer: json_error(503, SHARE_MEMBER_REMOVE_FAILED) },
+        }
+        let stored = wrm.store.load_all()?
+        let env = env_map()
+        let username = wrm.shares.username_of(user)?
+        let target_name = wrm.shares.username_of(target)?
+        let ip = ip_of(req, stored, env)
+        let details = Vec.new<wrm.shares.Field>()
+        details.push(shares_num("share_id", s.id))
+        details.push(shares_text("user", target_name))
+        audit_write(stored, env, ip, user, username, "share.member_removed", s.name, shares_audit_text(details))
+        shares_members_answer(s)?
+    } catch {
+        http.Answered { answer: a } => fail http.Answered { answer: a },
+        _ => fail http.Answered { answer: json_error(503, CONN_BUSY) },
+    }
+    out
+}

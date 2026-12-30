@@ -165,6 +165,48 @@ service WrmApi {
     @http.request(req)
     fn bookmarks_import_winscp(req: http.Request) -> http.Response fails { http.Answered }
 
+    // The owner side of connection shares (shares_routes.blood; shares.go apiSharesHandler and
+    // apiSharesByIDHandler). The participants and the share by its link are not declared yet.
+    @http.get(path: "/api/shares")
+    @http.request(req)
+    fn shares_list(req: http.Request) -> http.Response fails { http.Answered }
+
+    @http.post(path: "/api/shares")
+    @http.request(req)
+    fn shares_create(req: http.Request) -> http.Response fails { http.Answered }
+
+    @http.get(path: "/api/shares/{id}")
+    @http.request(req)
+    fn shares_get(id: str, req: http.Request) -> http.Response fails { http.Answered }
+
+    @http.put(path: "/api/shares/{id}")
+    @http.request(req)
+    fn shares_update(id: str, req: http.Request) -> http.Response fails { http.Answered }
+
+    @http.delete(path: "/api/shares/{id}")
+    @http.request(req)
+    fn shares_delete(id: str, req: http.Request) -> http.Response fails { http.Answered }
+
+    @http.post(path: "/api/shares/{id}/rotate")
+    @http.request(req)
+    fn shares_rotate(id: str, req: http.Request) -> http.Response fails { http.Answered }
+
+    @http.get(path: "/api/shares/{id}/members")
+    @http.request(req)
+    fn shares_members_list(id: str, req: http.Request) -> http.Response fails { http.Answered }
+
+    @http.post(path: "/api/shares/{id}/members")
+    @http.request(req)
+    fn shares_member_add(id: str, req: http.Request) -> http.Response fails { http.Answered }
+
+    @http.put(path: "/api/shares/{id}/members/{uid}")
+    @http.request(req)
+    fn shares_member_update(id: str, uid: str, req: http.Request) -> http.Response fails { http.Answered }
+
+    @http.delete(path: "/api/shares/{id}/members/{uid}")
+    @http.request(req)
+    fn shares_member_delete(id: str, uid: str, req: http.Request) -> http.Response fails { http.Answered }
+
     // The per-user interface state and the in-app event list (user_state_routes.blood).
     @http.get(path: "/api/me/ui/{key}")
     @http.request(req)
@@ -1142,6 +1184,47 @@ layer WrmApi.Sqlite: WrmApi needs { sql.Db, std.sys.Env, std.sys.Random, std.sys
 
     fn bookmarks_import_winscp(req: http.Request) -> http.Response fails { http.Answered } {
         bookmarks_winscp_route(req)?
+    }
+
+    // The owner side of connection shares (shares_routes.blood).
+    fn shares_list(req: http.Request) -> http.Response fails { http.Answered } {
+        shares_list_route(req)?
+    }
+
+    fn shares_create(req: http.Request) -> http.Response fails { http.Answered } {
+        shares_create_route(req)?
+    }
+
+    fn shares_get(id: str, req: http.Request) -> http.Response fails { http.Answered } {
+        shares_get_route(id, req)?
+    }
+
+    fn shares_update(id: str, req: http.Request) -> http.Response fails { http.Answered } {
+        shares_update_route(id, req)?
+    }
+
+    fn shares_delete(id: str, req: http.Request) -> http.Response fails { http.Answered } {
+        shares_delete_route(id, req)?
+    }
+
+    fn shares_rotate(id: str, req: http.Request) -> http.Response fails { http.Answered } {
+        shares_rotate_route(id, req)?
+    }
+
+    fn shares_members_list(id: str, req: http.Request) -> http.Response fails { http.Answered } {
+        shares_members_list_route(id, req)?
+    }
+
+    fn shares_member_add(id: str, req: http.Request) -> http.Response fails { http.Answered } {
+        shares_member_add_route(id, req)?
+    }
+
+    fn shares_member_update(id: str, uid: str, req: http.Request) -> http.Response fails { http.Answered } {
+        shares_member_update_route(id, uid, req)?
+    }
+
+    fn shares_member_delete(id: str, uid: str, req: http.Request) -> http.Response fails { http.Answered } {
+        shares_member_delete_route(id, uid, req)?
     }
 
     fn me_ui_get(key: str, req: http.Request) -> http.Response fails { http.Answered } {

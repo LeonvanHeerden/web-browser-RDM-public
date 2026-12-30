@@ -1,0 +1,624 @@
+namespace wrm.shares
+
+// Blood port of the owner side of connection shares (remote-manager/shares.go): the tables Go creates
+// (main.go), the share model, the rules an owner's change must pass (validateShareInput,
+// checkLinkShareExpiry), the form of a share as its owner edits it (shareDetails), and the writes of one
+// change, which the caller runs in one transaction (applyShareItems, applyShareMembers, applyShareTeams).
+//
+// Not here yet: the people who join a share (their rows in share_participants, the access cookies and
+// passwords of a link, the live room). The table is created here so that those rows have a place; the
+// member changes clear a ban in it, as Go does.
+//
+// Teams: the share's teams are stored and read here. A team's own directory (create, rename, members)
+// belongs to the teams module; a team that does not exist is ignored, as Go ignores it.
+
+// Roles, least to most (shares.go roleRank). Owner is the creator; it is never given to a member.
+pub const ROLE_OBSERVER: str = "observer"
+pub const ROLE_VIEWER: str = "viewer"
+pub const ROLE_OPERATOR: str = "operator"
+pub const ROLE_MODERATOR: str = "moderator"
+pub const ROLE_OWNER: str = "owner"
+
+// The rank of a role; 0 for a role that does not exist.
+pub fn role_rank(role: str) -> i64 {
+    if role == ROLE_OBSERVER {
+        return 1
+    }
+    if role == ROLE_VIEWER {
+        return 2
+    }
+    if role == ROLE_OPERATOR {
+        return 3
+    }
+    if role == ROLE_MODERATOR {
+        return 4
+    }
+    if role == ROLE_OWNER {
+        return 5
+    }
+    0
+}
+
+// validAssignableRole: a role that can be given to a member or a team: a known role at most max_rank,
+// and never owner.
+pub fn assignable(role: str, max_rank: i64) -> bool {
+    let r = role_rank(role)
+    r > 0 && role != ROLE_OWNER && r <= max_rank
+}
+
+// The tables, as Go's main.go creates them, in their final columns. Go's ALTER statements for the
+// columns it added later refuse with "duplicate column" on such a database, which Go ignores.
+pub const SHARE_LINKS_DDL: str = "CREATE TABLE IF NOT EXISTS share_links (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        owner_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        token TEXT NOT NULL UNIQUE,
+        name TEXT NOT NULL,
+        password_hash TEXT DEFAULT NULL,
+        public INTEGER NOT NULL DEFAULT 1,
+        active INTEGER NOT NULL DEFAULT 1,
+        created_at TEXT NOT NULL,
+        access_mode TEXT NOT NULL DEFAULT 'link',
+        guest_role TEXT NOT NULL DEFAULT 'operator',
+        expires_at TEXT NOT NULL DEFAULT '',
+        allow_tunnels INTEGER NOT NULL DEFAULT 0,
+        allow_edit INTEGER NOT NULL DEFAULT 0,
+        allow_tunnel_edit INTEGER NOT NULL DEFAULT 0)"
+
+pub const SHARE_ITEMS_DDL: str = "CREATE TABLE IF NOT EXISTS share_items (
+        share_id INTEGER NOT NULL REFERENCES share_links(id) ON DELETE CASCADE,
+        connection_id INTEGER REFERENCES connections(id) ON DELETE CASCADE,
+        folder_id INTEGER REFERENCES folders(id) ON DELETE CASCADE)"
+
+pub const SHARE_MEMBERS_DDL: str = "CREATE TABLE IF NOT EXISTS share_members (
+        share_id INTEGER NOT NULL REFERENCES share_links(id) ON DELETE CASCADE,
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        role TEXT NOT NULL DEFAULT 'operator',
+        added_at TEXT NOT NULL DEFAULT '')"
+
+pub const SHARE_MEMBERS_INDEX: str = "CREATE UNIQUE INDEX IF NOT EXISTS ux_share_members ON share_members(share_id, user_id)"
+
+pub const SHARE_PARTICIPANTS_DDL: str = "CREATE TABLE IF NOT EXISTS share_participants (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        share_id INTEGER NOT NULL REFERENCES share_links(id) ON DELETE CASCADE,
+        pkey TEXT NOT NULL,
+        user_id INTEGER DEFAULT NULL REFERENCES users(id) ON DELETE CASCADE,
+        name TEXT NOT NULL DEFAULT '',
+        role TEXT NOT NULL DEFAULT '',
+        banned INTEGER NOT NULL DEFAULT 0,
+        first_seen TEXT NOT NULL DEFAULT '',
+        last_seen TEXT NOT NULL DEFAULT '',
+        last_ip TEXT NOT NULL DEFAULT '',
+        UNIQUE(share_id, pkey))"
+
+pub const TEAMS_DDL: str = "CREATE TABLE IF NOT EXISTS teams (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+        description TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL DEFAULT '')"
+
+pub const TEAM_MEMBERS_DDL: str = "CREATE TABLE IF NOT EXISTS team_members (
+        team_id INTEGER NOT NULL REFERENCES teams(id) ON DELETE CASCADE,
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        lead INTEGER NOT NULL DEFAULT 0,
+        added_at TEXT NOT NULL DEFAULT '',
+        PRIMARY KEY (team_id, user_id))"
+
+pub const SHARE_TEAMS_DDL: str = "CREATE TABLE IF NOT EXISTS share_teams (
+        share_id INTEGER NOT NULL REFERENCES share_links(id) ON DELETE CASCADE,
+        team_id INTEGER NOT NULL REFERENCES teams(id) ON DELETE CASCADE,
+        role TEXT NOT NULL DEFAULT 'operator',
+        added_at TEXT NOT NULL DEFAULT '',
+        PRIMARY KEY (share_id, team_id))"
+
+// ensure_schema creates the share tables with their index, and the teams tables the shares' teams read.
+// Running it again on a database Go wrote is a no-op.
+pub fn ensure_schema() needs { sql.Db } fails { sql.Error } {
+    sql.exec_script(SHARE_LINKS_DDL)?
+    sql.exec_script(SHARE_ITEMS_DDL)?
+    sql.exec_script(SHARE_MEMBERS_DDL)?
+    sql.exec_script(SHARE_MEMBERS_INDEX)?
+    sql.exec_script(SHARE_PARTICIPANTS_DDL)?
+    sql.exec_script(TEAMS_DDL)?
+    sql.exec_script(TEAM_MEMBERS_DDL)?
+    sql.exec_script(SHARE_TEAMS_DDL)?
+    add_folder_parent()?
+}
+
+// folders.parent_id, Go's migration (main.go). The folders module is not ported, but the share count walks
+// nested folders, so the column is added here as Go adds it. A database that has it refuses the statement
+// as a duplicate column: the no-op case, as in connections.blood's alter.
+priv fn add_folder_parent() needs { sql.Db } fails { sql.Error } {
+    let _ = try { sql"ALTER TABLE folders ADD COLUMN parent_id INTEGER DEFAULT NULL".exec()? } catch {
+        sql.Error.Syntax { .. } => 0i64,
+        _ => ?
+    }
+}
+
+// ─── Rows ────────────────────────────────────────────
+
+// One share_links row (shareCols). The flags are 0 or 1.
+@derive(sql.Row)
+pub struct ShareRow {
+    id: i64,
+    owner_id: i64,
+    token: str,
+    name: str,
+    password_hash: str,
+    public: i64,
+    active: i64,
+    created_at: str,
+    access_mode: str,
+    guest_role: str,
+    expires_at: str,
+    allow_tunnels: i64,
+    allow_edit: i64,
+    allow_tunnel_edit: i64,
+}
+
+const SHARE_SELECT: str = "SELECT id, owner_id, token, name, COALESCE(password_hash, '') AS password_hash, public, active, created_at, access_mode, guest_role, expires_at, allow_tunnels, allow_edit, allow_tunnel_edit FROM share_links WHERE "
+
+// One item of a share: a connection or a folder of the owner's, with its name.
+@derive(sql.Row)
+pub struct ShareItemRow {
+    connection_id: Option<i64>,
+    folder_id: Option<i64>,
+    name: str,
+}
+
+// One member of a share, with the user's name and display name.
+@derive(sql.Row)
+pub struct ShareMemberRow {
+    user_id: i64,
+    username: str,
+    display_name: str,
+    role: str,
+    added_at: str,
+}
+
+// One team of a share, with its role there and its member count.
+@derive(sql.Row)
+pub struct ShareTeamRow {
+    team_id: i64,
+    name: str,
+    role: str,
+    member_count: i64,
+}
+
+// One id column, for the reads of the members' rows.
+@derive(Copy, sql.Row)
+pub struct IdRow {
+    id: i64,
+}
+
+// One key and its JSON value, for an object whose keys Go's encoding/json writes in sorted order.
+pub struct Field {
+    key: str,
+    value: std.json.Value,
+}
+
+// ─── Reads ───────────────────────────────────────────
+
+// The share with this id, or None.
+pub fn share_by_id(id: i64) -> Option<ShareRow> needs { sql.Db } fails { sql.Error } {
+    let rows = sql"${sql.frag(SHARE_SELECT)}id = $id".query_as<ShareRow>()?
+    if rows.len() == 0 {
+        return .None
+    }
+    .Some(rows[0].clone())
+}
+
+// The shares of one owner, newest first (GET /api/shares).
+pub fn list_for_owner(owner: i64) -> Vec<ShareRow> needs { sql.Db } fails { sql.Error } {
+    sql"${sql.frag(SHARE_SELECT)}owner_id = $owner ORDER BY created_at DESC".query_as<ShareRow>()?
+}
+
+// The name of a user, or "" when there is none (usernameOf).
+pub fn username_of(user_id: i64) -> str needs { sql.Db } fails { sql.Error } {
+    match wrm.users.load_user_by_id(user_id)? {
+        .Some(u) => u.username.clone(),
+        .None => "",
+    }
+}
+
+// The items of a share: the connections and folders it holds.
+pub fn items_of(share_id: i64) -> Vec<ShareItemRow> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT si.connection_id AS connection_id, si.folder_id AS folder_id, COALESCE(c.name, f.name, '') AS name FROM share_items si LEFT JOIN connections c ON c.id = si.connection_id LEFT JOIN folders f ON f.id = si.folder_id WHERE si.share_id = $share_id ORDER BY si.rowid".query_as<ShareItemRow>()?
+}
+
+// The members of a share, by user name.
+pub fn members_of(share_id: i64) -> Vec<ShareMemberRow> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT m.user_id AS user_id, u.username AS username, COALESCE(u.display_name, '') AS display_name, m.role AS role, COALESCE(m.added_at, '') AS added_at FROM share_members m JOIN users u ON u.id = m.user_id WHERE m.share_id = $share_id ORDER BY u.username".query_as<ShareMemberRow>()?
+}
+
+// The teams of a share, by team name (case-insensitive), each with its member count.
+pub fn teams_of(share_id: i64) -> Vec<ShareTeamRow> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT t.id AS team_id, t.name AS name, st.role AS role, (SELECT COUNT(*) FROM team_members m WHERE m.team_id = t.id) AS member_count FROM share_teams st JOIN teams t ON t.id = st.team_id WHERE st.share_id = $share_id ORDER BY t.name COLLATE NOCASE".query_as<ShareTeamRow>()?
+}
+
+// One folder of the owner, with its parent (for the walk of the shared folders' subtree).
+@derive(Copy, sql.Row)
+pub struct FolderNodeRow {
+    id: i64,
+    parent_id: Option<i64>,
+}
+
+// One connection of the owner, with its folder (for the count of the connections a share gives).
+@derive(Copy, sql.Row)
+pub struct ConnNodeRow {
+    id: i64,
+    folder_id: Option<i64>,
+}
+
+// The folders a share's shared folders include: the shared folders and every folder nested under them,
+// all of them the owner's (shareFolderSubtreeSQL in Go). Go walks this with a recursive query; this build's
+// SQL does not run recursive queries, so the nesting is walked here until nothing more is added.
+pub fn shared_folder_ids(share_id: i64, owner: i64) -> Vec<i64> needs { sql.Db } fails { sql.Error } {
+    let tree = sql"SELECT id AS id, parent_id AS parent_id FROM folders WHERE user_id = $owner".query_as<FolderNodeRow>()?
+    let roots = sql"SELECT f.id AS id FROM folders f JOIN share_items si ON si.folder_id = f.id WHERE si.share_id = $share_id AND f.user_id = $owner".query_as<IdRow>()?
+    let inset = Vec.new<i64>()
+    for r in roots {
+        if !inset.contains(r.id) {
+            inset.push(r.id)
+        }
+    }
+    let changed = true
+    while changed {
+        changed = false
+        let i: u64 = 0
+        while i < tree.len() {
+            let parent = tree[i].parent_id ?? -1i64
+            let fid = tree[i].id
+            if parent >= 0 && inset.contains(parent) && !inset.contains(fid) {
+                inset.push(fid)
+                changed = true
+            }
+            i = i + 1
+        }
+    }
+    inset
+}
+
+// The owner's connections that this share gives: the ones it holds and those in its shared folders' subtree.
+// Each connection is counted once (readSharedConnections in Go).
+pub fn connection_count(share_id: i64, owner: i64) -> i64 needs { sql.Db } fails { sql.Error } {
+    let folders = shared_folder_ids(share_id, owner)?
+    let items = sql"SELECT connection_id AS id FROM share_items WHERE share_id = $share_id AND connection_id IS NOT NULL".query_as<IdRow>()?
+    let item_ids = Vec.new<i64>()
+    for it in items {
+        item_ids.push(it.id)
+    }
+    let conns = sql"SELECT id AS id, folder_id AS folder_id FROM connections WHERE user_id = $owner".query_as<ConnNodeRow>()?
+    let total: i64 = 0
+    for c in conns {
+        let in_item = item_ids.contains(c.id)
+        let in_folder = match c.folder_id {
+            .Some(f) => folders.contains(f),
+            .None => false,
+        }
+        if in_item || in_folder {
+            total = total + 1
+        }
+    }
+    total
+}
+
+// ─── Rules ───────────────────────────────────────────
+
+// A refusal of a change, with Go's message (the 400 of the route).
+pub enum ShareError {
+    Refused { message: str },
+    Server,
+}
+
+// The link expiry rule (checkLinkShareExpiry): links for people without an account need an expiry date
+// no later than max_days from now (a setting; 0 turns the rule off). now is the time of the check.
+pub fn check_link_expiry(mode: str, expires: str, max_days: i64, now: std.time.Timestamp) fails { ShareError } {
+    if mode != "link" || max_days <= 0 {
+        return
+    }
+    if expires.len() == 0 {
+        fail ShareError.Refused { message: "links for people without an account need an expiry date on this server (at most ${max_days} days)" }
+    }
+    let t = try { std.time.parse_rfc3339(expires)? } catch {
+        std.Malformed => fail ShareError.Refused { message: "invalid expiry date" },
+    }
+    let last_ns = now.ns + (max_days * 86400i64 + 3600i64) * 1000000000i64
+    if t.ns > last_ns {
+        fail ShareError.Refused { message: "links for people without an account may last at most ${max_days} days on this server" }
+    }
+}
+
+// Whether a share has expired: its expiry is set and has passed (ShareLink.expired).
+pub fn is_expired(expires: str, now: std.time.Timestamp) -> bool {
+    if expires.len() == 0 {
+        return false
+    }
+    let t = try { std.time.parse_rfc3339(expires)? } catch {
+        std.Malformed => return false,
+    }
+    now.ns > t.ns
+}
+
+// The value of a field of an object, by key: fields are kept in key order.
+pub fn field(move key: str, move value: std.json.Value) -> Field {
+    Field { key: key, value: value }
+}
+
+// Inserts a field where its key sorts, as Go's encoding/json writes the keys of a map.
+pub fn with_field(move fields: Vec<Field>, move f: Field) -> Vec<Field> {
+    let out = Vec.new<Field>()
+    let placed = false
+    let i: u64 = 0
+    while i < fields.len() {
+        if !placed && f.key < fields[i].key {
+            out.push(Field { key: f.key.clone(), value: f.value.clone() })
+            placed = true
+        }
+        out.push(Field { key: fields[i].key.clone(), value: fields[i].value.clone() })
+        i = i + 1
+    }
+    if !placed {
+        out.push(Field { key: f.key.clone(), value: f.value.clone() })
+    }
+    out
+}
+
+// The object of these fields, with its keys in the order they are given.
+pub fn object_of(fields: Vec<Field>) -> std.json.Value {
+    let o = std.json.object()
+    for f in fields {
+        o.push(f.key, f.value)
+    }
+    o.finish()
+}
+
+// The item of a share, as the owner's page lists it: id, name and type.
+pub fn item_value(it: ShareItemRow) -> std.json.Value {
+    let id: i64 = 0
+    let kind = "folder"
+    match it.connection_id {
+        .Some(c) => {
+            id = c
+            kind = "connection"
+        },
+        .None => {
+            id = it.folder_id ?? 0
+        },
+    }
+    let fields = Vec.new<Field>()
+    fields.push(field("id", std.json.Value.from_i64(id)))
+    fields.push(field("name", std.json.Value.Str { value: it.name.clone() }))
+    fields.push(field("type", std.json.Value.Str { value: kind }))
+    object_of(fields)
+}
+
+// A member, as the share's page lists it.
+pub fn member_value(m: ShareMemberRow) -> std.json.Value {
+    let fields = Vec.new<Field>()
+    fields.push(field("added_at", std.json.Value.Str { value: m.added_at.clone() }))
+    fields.push(field("display_name", std.json.Value.Str { value: m.display_name.clone() }))
+    fields.push(field("role", std.json.Value.Str { value: m.role.clone() }))
+    fields.push(field("user_id", std.json.Value.from_i64(m.user_id)))
+    fields.push(field("username", std.json.Value.Str { value: m.username.clone() }))
+    object_of(fields)
+}
+
+// A team of the share.
+pub fn team_value(t: ShareTeamRow) -> std.json.Value {
+    let fields = Vec.new<Field>()
+    fields.push(field("member_count", std.json.Value.from_i64(t.member_count)))
+    fields.push(field("name", std.json.Value.Str { value: t.name.clone() }))
+    fields.push(field("role", std.json.Value.Str { value: t.role.clone() }))
+    fields.push(field("team_id", std.json.Value.from_i64(t.team_id)))
+    object_of(fields)
+}
+
+// The share as its owner edits it (shareDetails): its fields in Go's key order. online is the number of
+// people in the share's room; this build has no room, so it is 0.
+pub fn details(share: ShareRow) -> Vec<Field> needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    let items = items_of(share.id)?
+    let members = members_of(share.id)?
+    let teams = teams_of(share.id)?
+    let owner = username_of(share.owner_id)?
+    let connections = connection_count(share.id, share.owner_id)?
+    let now = std.sys.Clock.wall()
+    let conn_ids = std.buf.new<std.json.Value>()
+    let folder_ids = std.buf.new<std.json.Value>()
+    let item_list = std.buf.new<std.json.Value>()
+    for it in items {
+        match it.connection_id {
+            .Some(c) => conn_ids.push(std.json.Value.from_i64(c)),
+            .None => {
+                match it.folder_id {
+                    .Some(f) => folder_ids.push(std.json.Value.from_i64(f)),
+                    .None => {},
+                }
+            },
+        }
+        item_list.push(item_value(it))
+    }
+    let member_list = std.buf.new<std.json.Value>()
+    for m in members {
+        member_list.push(member_value(m))
+    }
+    let team_list = std.buf.new<std.json.Value>()
+    for t in teams {
+        team_list.push(team_value(t))
+    }
+    let out = Vec.new<Field>()
+    out.push(field("access_mode", std.json.Value.Str { value: share.access_mode.clone() }))
+    out.push(field("active", std.json.Value.Bool { value: share.active == 1i64 }))
+    out.push(field("allow_edit", std.json.Value.Bool { value: share.allow_edit == 1i64 }))
+    out.push(field("allow_tunnel_edit", std.json.Value.Bool { value: share.allow_tunnel_edit == 1i64 }))
+    out.push(field("allow_tunnels", std.json.Value.Bool { value: share.allow_tunnels == 1i64 }))
+    out.push(field("connection_ids", std.json.Value.List { items: conn_ids }))
+    out.push(field("connections", std.json.Value.from_i64(connections)))
+    out.push(field("created_at", std.json.Value.Str { value: share.created_at.clone() }))
+    out.push(field("expired", std.json.Value.Bool { value: is_expired(share.expires_at, now) }))
+    out.push(field("expires_at", std.json.Value.Str { value: share.expires_at.clone() }))
+    out.push(field("folder_ids", std.json.Value.List { items: folder_ids }))
+    out.push(field("guest_role", std.json.Value.Str { value: share.guest_role.clone() }))
+    out.push(field("id", std.json.Value.from_i64(share.id)))
+    out.push(field("items", std.json.Value.List { items: item_list }))
+    out.push(field("members", std.json.Value.List { items: member_list }))
+    out.push(field("name", std.json.Value.Str { value: share.name.clone() }))
+    out.push(field("online", std.json.Value.from_i64(0)))
+    out.push(field("owner_id", std.json.Value.from_i64(share.owner_id)))
+    out.push(field("owner_username", std.json.Value.Str { value: owner }))
+    out.push(field("password_protected", std.json.Value.Bool { value: share.password_hash.len() > 0 }))
+    out.push(field("public", std.json.Value.Bool { value: share.public == 1i64 }))
+    out.push(field("teams", std.json.Value.List { items: team_list }))
+    out.push(field("token", std.json.Value.Str { value: share.token.clone() }))
+    out
+}
+
+// ─── Writes (the caller runs each in its transaction) ───────────────
+
+// The shares' connections and folders are replaced by these of the owner's when given (nil: they stay).
+// An item the owner does not have is ignored. Returns how many items the share has.
+pub fn apply_items(t: sql.Tx, share_id: i64, owner: i64, conns: Option<Vec<i64>>, folders: Option<Vec<i64>>) -> i64 needs { sql.Db } fails { sql.Error } {
+    match conns {
+        .Some(list) => {
+            let _ = t.exec(sql"DELETE FROM share_items WHERE share_id = $share_id AND connection_id IS NOT NULL")?
+            for cid in list {
+                let _ = t.exec(sql"INSERT INTO share_items (share_id, connection_id) SELECT $share_id, id FROM connections WHERE id = $cid AND user_id = $owner")?
+            }
+        },
+        .None => {},
+    }
+    match folders {
+        .Some(list) => {
+            let _ = t.exec(sql"DELETE FROM share_items WHERE share_id = $share_id AND folder_id IS NOT NULL")?
+            for fid in list {
+                let _ = t.exec(sql"INSERT INTO share_items (share_id, folder_id) SELECT $share_id, id FROM folders WHERE id = $fid AND user_id = $owner")?
+            }
+        },
+        .None => {},
+    }
+    t.scalar<i64>(sql"SELECT COUNT(*) FROM share_items WHERE share_id = $share_id")?
+}
+
+// A member as the owner gives it: a user id or a user name, and a role.
+pub struct MemberIn {
+    user_id: i64,
+    username: str,
+    role: str,
+}
+
+// The members of a share are replaced by these (applyShareMembers). A name that is no user is returned;
+// the owner and a repeat are skipped; a member added has its ban cleared. Returns the names not found.
+pub fn apply_members(t: sql.Tx, share_id: i64, owner: i64, members: Vec<MemberIn>) -> Vec<str> needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    let unknown = Vec.new<str>()
+    let kept = Vec.new<i64>()
+    let now = wrm.audit.now_rfc()
+    for m in members {
+        let name = wrm.snippets.go_trim(m.username)
+        let uid: i64 = m.user_id
+        if uid == 0 && name.len() > 0 {
+            uid = t.scalar_opt<i64>(sql"SELECT id FROM users WHERE username = $name")? ?? 0
+        }
+        if uid == 0 {
+            if name.len() > 0 {
+                unknown.push(m.username.clone())
+            }
+            continue
+        }
+        if uid == owner || kept.contains(uid) {
+            continue
+        }
+        kept.push(uid)
+        let role = m.role.clone()
+        let _ = t.exec(sql"INSERT INTO share_members (share_id, user_id, role, added_at) SELECT $share_id, id, $role, $now FROM users WHERE id = $uid ON CONFLICT(share_id, user_id) DO UPDATE SET role = excluded.role")?
+        let pkey = "u:${uid}"
+        let _ = t.exec(sql"UPDATE share_participants SET banned = 0 WHERE share_id = $share_id AND pkey = $pkey")?
+    }
+    let current = t.query_as<IdRow>(sql"SELECT user_id AS id FROM share_members WHERE share_id = $share_id")?
+    for row in current {
+        let gone = row.id
+        if !kept.contains(gone) {
+            let _ = t.exec(sql"DELETE FROM share_members WHERE share_id = $share_id AND user_id = $gone")?
+        }
+    }
+    unknown
+}
+
+// A team of the share as the owner gives it.
+pub struct TeamIn {
+    team_id: i64,
+    role: str,
+}
+
+// The teams of a share are replaced by these (applyShareTeams). A team that does not exist, or a repeat,
+// is skipped.
+pub fn apply_teams(t: sql.Tx, share_id: i64, teams: Vec<TeamIn>) -> () needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    let _ = t.exec(sql"DELETE FROM share_teams WHERE share_id = $share_id")?
+    let seen = Vec.new<i64>()
+    let now = wrm.audit.now_rfc()
+    for tm in teams {
+        if tm.team_id <= 0 || seen.contains(tm.team_id) {
+            continue
+        }
+        seen.push(tm.team_id)
+        let role = tm.role.clone()
+        let team = tm.team_id
+        let _ = t.exec(sql"INSERT INTO share_teams (share_id, team_id, role, added_at) SELECT $share_id, id, $role, $now FROM teams WHERE id = $team")?
+    }
+}
+
+// 1 or 0 for a flag column.
+pub fn flag(b: bool) -> i64 {
+    if b {
+        return 1i64
+    }
+    0i64
+}
+
+// Deletes a share and the rows that hang off it, in one transaction. The children are deleted here as
+// well as by the foreign keys (ON DELETE CASCADE), so the result does not depend on the connection
+// enforcing them.
+pub fn delete_share(id: i64) -> () needs { sql.Db } fails { sql.Error } {
+    sql.tx_write(|mut t: sql.Tx| -> () {
+        let _ = t.exec(sql"DELETE FROM share_items WHERE share_id = $id")?
+        let _ = t.exec(sql"DELETE FROM share_members WHERE share_id = $id")?
+        let _ = t.exec(sql"DELETE FROM share_teams WHERE share_id = $id")?
+        let _ = t.exec(sql"DELETE FROM share_participants WHERE share_id = $id")?
+        let _ = t.exec(sql"DELETE FROM share_links WHERE id = $id")?
+    })?
+}
+
+// Stores a new link token of a share (POST /api/shares/{id}/rotate).
+pub fn set_token(id: i64, token: str) -> () needs { sql.Db } fails { sql.Error } {
+    sql.tx_write(|mut t: sql.Tx| -> () {
+        let _ = t.exec(sql"UPDATE share_links SET token = $token WHERE id = $id")?
+    })?
+}
+
+// Adds a member, or sets the role of one already there, and clears the ban and role of the participant
+// row (addShareMember in Go). Runs in the caller's transaction.
+pub fn put_member(t: sql.Tx, share_id: i64, uid: i64, role: str, now: str) -> () needs { sql.Db } fails { sql.Error } {
+    let _ = t.exec(sql"INSERT INTO share_members (share_id, user_id, role, added_at) VALUES ($share_id, $uid, $role, $now) ON CONFLICT(share_id, user_id) DO UPDATE SET role = excluded.role")?
+    let pkey = "u:${uid}"
+    let _ = t.exec(sql"UPDATE share_participants SET banned = 0, role = '' WHERE share_id = $share_id AND pkey = $pkey")?
+}
+
+// Writes every column of a share's own row in one statement. The caller passes the new value of each
+// column, or the stored one where the change leaves it. An empty password hash is stored as NULL, as Go
+// stores it.
+pub fn update_share(t: sql.Tx, id: i64, name: str, mode: str, guest: str, tunnels: i64, edit: i64, tunnel_edit: i64, password_hash: str, pub_v: i64, expires: str, active_v: i64) -> () needs { sql.Db } fails { sql.Error } {
+    let _ = t.exec(sql"UPDATE share_links SET name = $name, access_mode = $mode, guest_role = $guest, allow_tunnels = $tunnels, allow_edit = $edit, allow_tunnel_edit = $tunnel_edit, password_hash = NULLIF($password_hash, ''), public = $pub_v, expires_at = $expires, active = $active_v WHERE id = $id")?
+}
+
+// Sets the role of a member (PUT /api/shares/{id}/members/{uid}). Like Go, a user who is not a member
+// changes nothing and is not an error.
+pub fn set_member_role(share_id: i64, uid: i64, role: str) -> () needs { sql.Db } fails { sql.Error } {
+    sql.tx_write(|mut t: sql.Tx| -> () {
+        let _ = t.exec(sql"UPDATE share_members SET role = $role WHERE share_id = $share_id AND user_id = $uid")?
+    })?
+}
+
+// Removes a member (DELETE /api/shares/{id}/members/{uid}).
+pub fn remove_member(share_id: i64, uid: i64) -> () needs { sql.Db } fails { sql.Error } {
+    sql.tx_write(|mut t: sql.Tx| -> () {
+        let _ = t.exec(sql"DELETE FROM share_members WHERE share_id = $share_id AND user_id = $uid")?
+    })?
+}
