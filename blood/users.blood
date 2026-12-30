@@ -852,6 +852,35 @@ pub fn sign_in_transport_error(require_https: bool, fwd: ForwardHeaders, trusted
     return ""
 }
 
+// localLoginLimited (oidc.go): password sign-in is limited to break-glass
+// administrators while local_login is break_glass AND a directory provider is
+// enabled (an OIDC or an LDAP one), so nobody is locked out of a WRM without a
+// directory sign-in. local_login is the caller's read of the setting. The
+// provider tables are Go's (initDB); a database without one has no provider
+// (this build does not create them), so it counts as none. A read that fails
+// is the caller's 503.
+pub fn local_login_limited(local_login: str) -> bool needs { sql.Db } fails { sql.Error } {
+    if local_login != "break_glass" {
+        return false
+    }
+    let oidc = if provider_table_exists("oidc_providers")? {
+        sql"SELECT COUNT(1) FROM oidc_providers WHERE enabled = 1".scalar<i64>()?
+    } else {
+        0i64
+    }
+    let ldap = if provider_table_exists("ldap_directories")? {
+        sql"SELECT COUNT(1) FROM ldap_directories WHERE enabled = 1".scalar<i64>()?
+    } else {
+        0i64
+    }
+    oidc > 0 || ldap > 0
+}
+
+// Whether a table exists in this database (sqlite_master).
+priv fn provider_table_exists(name: str) -> bool needs { sql.Db } fails { sql.Error } {
+    sql"SELECT COUNT(1) FROM sqlite_master WHERE type = 'table' AND name = $name".scalar<i64>()? > 0
+}
+
 // breakGlassIPAllowed from roles.go: an empty list allows every address;
 // otherwise the address must be listed exactly or inside a listed CIDR.
 // The list walk mirrors Go's: comma-separated, each entry trimmed, an

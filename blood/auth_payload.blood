@@ -429,12 +429,21 @@ pub fn policy_map(role: str, stored: Map<str, str>, env: Map<str, str>) -> std.j
 // apiAuthConfigHandler's payload. n_users is accountCount(): whether any
 // account exists (first run). The transport facts come from the forwarding
 // headers and their trust (the approximation in users.blood).
+// localLoginLimited as the sign-in page reads it: BreakGlassOnly hides the password form
+// behind the emergency sign-in. The route reads it from the database (users.blood).
+@derive(Copy)
+pub enum LocalLoginLimit {
+    Open,
+    BreakGlassOnly,
+}
+
 pub fn auth_config_payload(
     n_users: i64,
     stored: Map<str, str>,
     env: Map<str, str>,
     fwd: wrm.users.ForwardHeaders,
     trusted: bool,
+    local: LocalLoginLimit,
 ) -> std.json.Value {
     let o = std.json.object()
     o.push("version", std.json.Value.Str { value: APP_VERSION.clone() })
@@ -470,7 +479,11 @@ pub fn auth_config_payload(
     }
     // Directory sign-in buttons; local_login_limited hides the password form.
     o.push("sso", empty_list()) // TODO: oidcSignInOptions (OIDC not ported)
-    o.push("local_login_limited", std.json.Value.Bool { value: false }) // TODO: localLoginLimited (OIDC not ported)
+    let limited = match local {
+        LocalLoginLimit.BreakGlassOnly => true,
+        LocalLoginLimit.Open => false,
+    }
+    o.push("local_login_limited", std.json.Value.Bool { value: limited }) // localLoginLimited (users.blood)
     o.push("ldap", empty_list()) // TODO: ldapSignInOptions (LDAP not ported)
     o.push("passkey", std.json.Value.Bool { value: false }) // TODO: passkeyConfig (passkeys not ported)
     // v14.6.2: "Forgot password?" and the e-mail field of self-registration
@@ -538,7 +551,7 @@ test "config payload: first run and after accounts exist" {
         x_forwarded_for: "",
         x_forwarded_proto: "",
     }
-    let first = auth_config_payload(0, Map.new<str, str>(), Map.new<str, str>(), fwd, false)
+    let first = auth_config_payload(0, Map.new<str, str>(), Map.new<str, str>(), fwd, false, LocalLoginLimit.Open)
     let fr = first.get("first_run") catch { std.NotFound => std.json.Value.Bool { value: false } }
     assert (fr.as_bool() ?? false)
     let reg = first.get("registration_open") catch { std.NotFound => std.json.Value.Bool { value: false } }
@@ -546,7 +559,7 @@ test "config payload: first run and after accounts exist" {
     // the first-run screen's facts are there
     let level = first.get("security_level") catch { std.NotFound => std.json.Value.Str { value: "" } }
     assert (level.as_str() ?? "") == "home" // the spec default
-    let later = auth_config_payload(3, Map.new<str, str>(), Map.new<str, str>(), fwd, false)
+    let later = auth_config_payload(3, Map.new<str, str>(), Map.new<str, str>(), fwd, false, LocalLoginLimit.Open)
     let reg2 = later.get("registration_open") catch { std.NotFound => std.json.Value.Bool { value: false } }
     assert !(reg2.as_bool() ?? false) // registration closed by default once accounts exist
     // the first-run-only keys are absent once accounts exist

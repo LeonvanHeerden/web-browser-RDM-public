@@ -23,7 +23,9 @@ namespace wrm.user_state
 //
 // The functions stay private until the API layer wires them in (the handlers
 // are the path they replace), as sessions.blood does; the tests exercise them
-// fully. The one-column count, the row shapes and the constants are public.
+// fully. ensure_schema and event_record are public for the break-glass notice
+// (break_glass.blood), the one caller of the event list so far. The one-column
+// count, the row shapes and the constants are public.
 
 // userUIKeys (user_ui.go): the only keys a user may store. "ai" holds the
 // personal AI settings (ai_sessions_view.go).
@@ -77,7 +79,7 @@ pub struct CountN {
 
 // ensure_schema creates the two tables exactly as Go's initDB does, and the
 // index on user_events. Running it again on a database Go wrote is a no-op.
-priv fn ensure_schema() needs { sql.Db } fails { sql.Error } {
+pub fn ensure_schema() needs { sql.Db } fails { sql.Error } {
     sql.exec_script("CREATE TABLE IF NOT EXISTS user_ui (user_id INTEGER NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL DEFAULT '', PRIMARY KEY (user_id, key))")?
     sql.exec_script("CREATE TABLE IF NOT EXISTS user_events (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, event TEXT NOT NULL DEFAULT '', title TEXT NOT NULL DEFAULT '', body TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL DEFAULT '', read INTEGER NOT NULL DEFAULT 0)")?
     sql.exec_script("CREATE INDEX IF NOT EXISTS idx_user_events_user ON user_events(user_id, id)")?
@@ -148,7 +150,7 @@ priv fn truncate_bytes(s: str, n: u64) -> str {
 // row was stored. A zero user id or an empty title stores nothing. The title
 // and body are cut to their limits first; the repeated events are kept once
 // a day; the list then keeps only the newest EVENTS_KEEP events of the user.
-priv fn event_record(user_id: i64, event: str, title: str, body: str, now: std.time.Timestamp) -> bool needs { sql.Db } fails { sql.Error } {
+pub fn event_record(user_id: i64, event: str, title: str, body: str, now: std.time.Timestamp) -> bool needs { sql.Db } fails { sql.Error } {
     if user_id <= 0 || title.len() == 0 {
         return false
     }

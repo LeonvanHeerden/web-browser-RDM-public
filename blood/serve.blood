@@ -161,7 +161,8 @@ priv fn transport(req: http.Request, stored: Map<str, str>, env: Map<str, str>) 
 const SETUP_CODE_MESSAGE: str = "Enter the setup code: WRM printed it to its console/log at start and wrote it to first-admin-setup-code.txt next to its database."
 const SETUP_CODE_NONE_MESSAGE: str = "The first account needs a setup code, and this server has none: restart WRM to create one."
 const CONFLICT_MESSAGE: str = "The administrator account was just created. Sign in, or ask the administrator for an account."
-const LOCAL_LOGIN_REFUSED: str = "This build cannot register accounts while local sign-in is limited to break-glass accounts: it cannot see whether a directory provider is enabled. Ask an administrator to create the account."
+const DIRECTORY_ONLY_MESSAGE: str = "Accounts come from your organisation's directory: sign in with its button."
+const LOCAL_LOGIN_LIMITED_MESSAGE: str = "Sign in with your organisation's account. Sign-in with a local WRM password is kept for emergency administrators only."
 const MAIL_CONFIRM_REFUSED: str = "This build cannot send the e-mail confirmation that self-registration needs yet. Ask an administrator to create the account."
 const CSRF_MESSAGE: str = "Request blocked by CSRF protection — reload the page and try again"
 
@@ -257,14 +258,16 @@ priv fn finish_sign_in(req: http.Request, user: wrm.users.UserRow, stored: Map<s
         _ => ?
     }
     // finishLoginAs: auth.login with the method and the user agent (160 bytes), then the
-    // break-glass sign-in entry (breakGlassSignedIn). Both come after the session and the
-    // sign-in record, as in Go.
+    // break-glass sign-in (breakGlassSignedIn): its entry, and the notice in the list of
+    // every other active administrator. Both come after the session and the sign-in
+    // record, as in Go.
     let ua_audit = wrm.users.truncate_str(req.header("User-Agent") ?? "", 160)
     let ua_q = wrm.audit.json_str(ua_audit)
     audit_write(stored, env, ip, user.id, user.username, "auth.login", "", "{\"method\":${method_q},\"user_agent\":${ua_q}}")
     if wrm.users.user_break_glass(user) {
         let ip_q = wrm.audit.json_str(ip)
         audit_write(stored, env, ip, user.id, user.username, "auth.break_glass_login", user.username, "{\"ip\":${ip_q}}")
+        wrm.break_glass.notify_other_admins(user.id, user.username, ip, now)
     }
     let me = me_payload(user, restricted, stored, env, .None)
     (json_ok(me).with_added_header("Set-Cookie", made.1), true)
@@ -299,11 +302,16 @@ priv fn name_lock_message(retry_mins: u64) -> str {
 // ended. The audit entries and the messages are Go's; a right password is Right
 // only when the sign-in completed (finishLoginAs clears the counts there, after
 // the lockdown and the session).
-priv fn password_step(req: http.Request, username: str, password: str, found: Option<wrm.users.UserRow>, ip: str, now: std.time.Timestamp, lock: str, stored: Map<str, str>, env: Map<str, str>, fwd: wrm.users.ForwardHeaders, trusted: bool) -> (http.Response, GuessEnd) needs { sql.Db, std.sys.Random, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio, wrm.audit_queue.AuditQueue } {
+priv fn password_step(req: http.Request, username: str, password: str, found: Option<wrm.users.UserRow>, ip: str, now: std.time.Timestamp, lock: str, stored: Map<str, str>, env: Map<str, str>, fwd: wrm.users.ForwardHeaders, trusted: bool) -> (http.Response, GuessEnd) needs { sql.Db, std.sys.Random, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio, wrm.audit_queue.AuditQueue, wrm.login_limit.LoginLimit } {
     let .Some(user) = found else {
         // The dummy hash keeps a failed sign-in the same cost whether or not the
         // account exists (users.go). A wrong guess, counted for the name.
         let _ = wrm.bcrypt.verify(wrm.users.DUMMY_HASH, password)
+        // guess.wrong (helpers.go): when this guess locked the name, the lock is
+        // audited first, under the account name (lower case, no domain).
+        if wrm.login_limit.LoginLimit.name_blocked(username, std.sys.Clock.now()) {
+            audit_write(stored, env, ip, 0i64, wrm.login_limit.sign_in_account(username), "auth.account_locked", "", "{\"minutes\":\"15\",\"reason\":\"unknown user\"}")
+        }
         audit_write(stored, env, ip, 0i64, username, "auth.login_failed", "", "{\"reason\":\"unknown user\"}")
         return (json_error(401, "Invalid credentials"), GuessEnd.Wrong)
     }
@@ -324,9 +332,8 @@ priv fn password_step(req: http.Request, username: str, password: str, found: Op
             audit_write(stored, env, ip, user.id, user.username, "auth.login_failed", "", "{\"reason\":\"wrong password\"}")
             return (json_error(401, "Invalid credentials"), GuessEnd.Wrong)
         }
-        // The account states (users.go). The e-mail confirmation and the directory
-        // sign-in limit (localLoginLimited, OIDC) are not ported: the first stays
-        // false until mail lands, the second never fires until directories land.
+        // The account states (users.go). The e-mail confirmation is not ported: the
+        // flag stays false until mail lands.
         if user.disabled == 1 && user.activation_pending == 1 {
             audit_write(stored, env, ip, user.id, user.username, "auth.login_failed", "", "{\"reason\":\"account not confirmed\"}")
             return (json_error(403, "Confirm your e-mail address first: open the link WRM sent you when you registered."), GuessEnd.Unsettled)
@@ -334,6 +341,14 @@ priv fn password_step(req: http.Request, username: str, password: str, found: Op
         if user.disabled == 1 {
             audit_write(stored, env, ip, user.id, user.username, "auth.login_failed", "", "{\"reason\":\"account disabled\"}")
             return (json_error(403, "This account is disabled. Contact an administrator."), GuessEnd.Unsettled)
+        }
+        // localLoginLimited (users.go): while local_login is break_glass and a directory is
+        // enabled, only break-glass administrators sign in with a local password. A read
+        // that fails is the 503 of the outer catch, as Go's databaseDown.
+        let limited = wrm.users.local_login_limited(wrm.settings.get_setting("local_login", stored, env))?
+        if limited && !wrm.users.user_break_glass(user) {
+            audit_write(stored, env, ip, user.id, user.username, "auth.login_failed", "", "{\"reason\":\"local sign-in limited to break-glass administrators\"}")
+            return (json_error(403, LOCAL_LOGIN_LIMITED_MESSAGE), GuessEnd.Unsettled)
         }
         // The break-glass networks (roles.go breakGlassIPAllowed).
         if wrm.users.user_break_glass(user) && !wrm.users.break_glass_ip_allowed(ip, wrm.settings.get_setting("break_glass_ips", stored, env)) {
@@ -450,7 +465,12 @@ layer WrmApi.Sqlite: WrmApi needs { sql.Db, std.sys.Env, std.sys.Random, std.sys
             let stored = wrm.store.load_all()?
             let env = env_map()
             let (fwd, trusted) = transport(req, stored, env)
-            json_ok(auth_config_payload(n, stored, env, fwd, trusted))
+            let local = if wrm.users.local_login_limited(wrm.settings.get_setting("local_login", stored, env))? {
+                LocalLoginLimit.BreakGlassOnly
+            } else {
+                LocalLoginLimit.Open
+            }
+            json_ok(auth_config_payload(n, stored, env, fwd, trusted, local))
         } catch {
             _ => fail http.Answered { answer: json_error(503, wrm.users.ACCOUNTS_UNREADABLE_MESSAGE) }
         }
@@ -562,8 +582,9 @@ layer WrmApi.Sqlite: WrmApi needs { sql.Db, std.sys.Env, std.sys.Random, std.sys
     //   fix is a restart. There is no loopback shortcut (no peer address here).
     // - the e-mail confirmation (auth_mail.go) is refused when the shared
     //   database says mail is configured: this build cannot send the link.
-    // - the directory-only rule (localLoginLimited) cannot count the enabled
-    //   providers here, so local_login=break_glass refuses registration.
+    // - the directory-only rule (localLoginLimited) counts the enabled providers
+    //   in the shared database's tables (users.blood local_login_limited); a
+    //   database with none counts as no provider, so the rule does not apply.
     // - the sign-in limiter (loginBlocked, recordLoginResult) is wired: a locked
     //   address is refused, a wrong setup code and a taken name count for it, and a
     //   success does not clear it (see the note at the registration's finish).
@@ -622,9 +643,13 @@ layer WrmApi.Sqlite: WrmApi needs { sql.Db, std.sys.Env, std.sys.Random, std.sys
                 if wrm.settings.get_setting("registration", stored, env) != "open" {
                     return json_error(403, "Registration is disabled. Ask an administrator to create an account for you.")
                 }
-                if wrm.settings.get_setting("local_login", stored, env) == "break_glass" {
-                    return json_error(403, LOCAL_LOGIN_REFUSED)
-                }
+            }
+            // localLoginLimited (users.go): with local sign-in limited to break-glass
+            // accounts and a directory enabled, an account comes from the directory. Go
+            // writes no audit entry for this refusal.
+            let limited = wrm.users.local_login_limited(wrm.settings.get_setting("local_login", stored, env))?
+            if !first && limited {
+                return json_error(403, DIRECTORY_ONLY_MESSAGE)
             }
             // The first-run choices: accepted or refused before anything is written.
             let peer_loopback = wrm.users.request_from_loopback(ip)
@@ -1734,15 +1759,24 @@ test "register: a mail confirmation this build cannot send is refused" {
     }
 }
 
-test "register: local sign-in limited to break-glass refuses self-registration" {
+// localLoginLimited (users.go): local_login=break_glass limits registration only while a directory
+// provider is enabled. With none, the account is made; with an enabled one, the directory refuses it.
+test "register: local sign-in limited to break-glass refuses self-registration while a directory is enabled" {
     provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, WrmApi.Http.App, http.Call.Loopback } {
         let _ = seed_user("demo-admin", "hunter2", 1, 0, 0, 0)?
         let _ = wrm.store.save("registration", "open")?
         let _ = wrm.store.save("local_login", "break_glass")?
-        let res = http.call_req(register_req("{\"username\":\"demo-user\",\"password\":\"correct-horse\"}"))
+        // no directory provider exists: the limit does not apply
+        let open = http.call_req(register_req("{\"username\":\"demo-user\",\"password\":\"correct-horse\"}"))
+        assert open.status == 200
+        assert wrm.users.user_count()? == 2
+        // an enabled OIDC provider: a minimal fixture of Go's oidc_providers table (the name and enabled columns)
+        let _ = sql"CREATE TABLE IF NOT EXISTS oidc_providers (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE COLLATE NOCASE, enabled INTEGER NOT NULL DEFAULT 0)".exec()?
+        let _ = sql"INSERT INTO oidc_providers (name, enabled) VALUES ('demo-idp', 1)".exec()?
+        let res = http.call_req(register_req("{\"username\":\"demo-other\",\"password\":\"correct-horse\"}"))
         assert res.status == 403
-        assert (res.body_text()?).contains("break-glass")
-        assert wrm.users.user_count()? == 1
+        assert (res.body_text()?).contains("organisation's directory")
+        assert wrm.users.user_count()? == 2
     }
 }
 

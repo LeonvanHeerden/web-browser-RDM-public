@@ -209,3 +209,124 @@ test "audit: a level the environment forces writes no first-run level entry" {
         assert v.ok
     }
 }
+
+// ─── The limits and the break-glass notice (users.go, helpers.go, roles.go) ──────────
+
+// seed_account creates an account with the password hunter2 and the flags Go's users table keeps.
+priv fn seed_account(name: str, admin: i64, break_glass: i64, disabled: i64) -> i64 needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    wrm.store.ensure_schema()?
+    wrm.users.ensure_schema()?
+    let now_str = std.time.format_rfc3339(std.sys.Clock.wall())
+    let hash = HUNTER2_HASH
+    let _ = sql"INSERT INTO users (username, password_hash, is_admin, disabled, totp_enabled, break_glass, created_at) VALUES ($name, $hash, $admin, $disabled, 0, $break_glass, $now_str)".exec()?
+    sql"SELECT id FROM users WHERE username = $name".scalar<i64>()?
+}
+
+// A sign-in body with the CSRF header the UI sends.
+priv fn sign_in_req(body: str) -> http.TestReq {
+    http.TestReq.post("/api/auth/login").header("X-WRM-Request", "1").body_json(body)
+}
+
+// The break-glass notices of one recipient: the event, its title and its body.
+priv fn notice_count(user: str, title: str, body: str) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"SELECT COUNT(*) FROM user_events ue JOIN users u ON u.id = ue.user_id WHERE u.username = $user AND ue.event = 'security.break_glass_login' AND ue.title = $title AND ue.body = $body".scalar<i64>()?
+}
+
+// An enabled directory provider: a minimal fixture of Go's oidc_providers table (the name and enabled columns the count reads).
+priv fn enable_oidc_provider() needs { sql.Db } fails { sql.Error } {
+    let _ = sql"CREATE TABLE IF NOT EXISTS oidc_providers (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE COLLATE NOCASE, enabled INTEGER NOT NULL DEFAULT 0)".exec()?
+    let _ = sql"INSERT INTO oidc_providers (name, enabled) VALUES ('demo-idp', 1)".exec()?
+}
+
+test "audit: the attempt that locks an unknown name writes auth.account_locked first, under the lower-cased account name" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, wrm.serve.WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.serve.WrmApi.Http.App, http.Call.Loopback } {
+        audit_put_key()?
+        wrm.store.ensure_schema()?
+        let _ = wrm.store.save("login_max_failures", "3")?
+        // a domain prefix is dropped and the account name is lower-cased (startGuess's account)
+        for i in 0..3 {
+            let res = http.call_req(sign_in_req("{\"username\":\"DEMO\\\\Demo-Ghost\",\"password\":\"wrong\"}"))
+            assert res.status == 401
+        }
+        // each guess is written under the name as sent; the lock is written first, with no user id
+        assert audit_count("auth.login_failed", "DEMO\\Demo-Ghost", "127.0.0.1", "", "{\"reason\":\"unknown user\"}")? == 3
+        assert audit_count("auth.account_locked", "demo-ghost", "127.0.0.1", "", "{\"minutes\":\"15\",\"reason\":\"unknown user\"}")? == 1
+        assert sql"SELECT COUNT(*) FROM audit_log WHERE action = 'auth.account_locked' AND user_id IS NULL".scalar<i64>()? == 1
+        let locked_at = sql"SELECT MAX(id) FROM audit_log WHERE action = 'auth.account_locked'".scalar<i64>()?
+        let failed_at = sql"SELECT MAX(id) FROM audit_log WHERE action = 'auth.login_failed'".scalar<i64>()?
+        assert locked_at < failed_at
+        // the refused attempt is answered 429, and Go writes nothing for it
+        let refused = http.call_req(sign_in_req("{\"username\":\"DEMO\\\\Demo-Ghost\",\"password\":\"wrong\"}"))
+        assert refused.status == 429
+        assert audit_count("auth.account_locked", "demo-ghost", "127.0.0.1", "", "{\"minutes\":\"15\",\"reason\":\"unknown user\"}")? == 1
+        assert sql"SELECT COUNT(*) FROM audit_log WHERE action = 'auth.login_failed'".scalar<i64>()? == 3
+        let v = verify_chain(audit_data_key().view_of())?
+        assert v.ok
+        assert v.checked == 4
+    }
+}
+
+test "audit: local sign-in is refused with Go's reason while local_login is break_glass and a directory is enabled" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, wrm.serve.WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.serve.WrmApi.Http.App, http.Call.Loopback } {
+        audit_put_key()?
+        let _ = seed_account("demo-user", 0, 0, 0)?
+        let _ = seed_account("demo-boss", 1, 1, 0)?
+        let _ = wrm.store.save("local_login", "break_glass")?
+        // no directory provider yet: the limit does not apply, and a local sign-in is allowed
+        let free = http.call_req(sign_in_req("{\"username\":\"demo-user\",\"password\":\"hunter2\"}"))
+        assert free.status == 200
+        enable_oidc_provider()?
+        let cfg = http.call_req(http.TestReq.get("/api/auth/config"))
+        assert (cfg.body_text()?).contains("\"local_login_limited\":true")
+        // the right password of an ordinary account is refused after the password check
+        let res = http.call_req(sign_in_req("{\"username\":\"demo-user\",\"password\":\"hunter2\"}"))
+        assert res.status == 403
+        assert (res.body_text()?).contains("emergency administrators only")
+        assert audit_count("auth.login_failed", "demo-user", "127.0.0.1", "", "{\"reason\":\"local sign-in limited to break-glass administrators\"}")? == 1
+        // a break-glass administrator is not limited
+        let boss = http.call_req(sign_in_req("{\"username\":\"demo-boss\",\"password\":\"hunter2\"}"))
+        assert boss.status == 200
+        assert audit_count("auth.login", "demo-boss", "127.0.0.1", "", "{\"method\":\"password\",\"user_agent\":\"\"}")? == 1
+        // registration is refused by the same rule, and Go writes no entry for that refusal
+        let _ = wrm.store.save("registration", "open")?
+        let reg = http.call_req(register_req("{\"username\":\"demo-new\",\"password\":\"correct-horse\"}"))
+        assert reg.status == 403
+        assert (reg.body_text()?).contains("organisation's directory")
+        assert sql"SELECT COUNT(*) FROM audit_log WHERE action = 'auth.register'".scalar<i64>()? == 0
+        // the rows: auth.login (free), auth.login_failed (refused), auth.login and auth.break_glass_login (boss)
+        let v = verify_chain(audit_data_key().view_of())?
+        assert v.ok
+        assert v.checked == 4
+    }
+}
+
+test "audit: a break-glass sign-in writes auth.break_glass_login and keeps a notice for each other active administrator" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, wrm.serve.WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.serve.WrmApi.Http.App, http.Call.Loopback } {
+        audit_put_key()?
+        let _ = seed_account("demo-boss", 1, 1, 0)?
+        let _ = seed_account("demo-admin", 1, 0, 0)?
+        let _ = seed_account("demo-hr-admin", 1, 0, 0)?
+        let _ = seed_account("demo-retired", 1, 0, 1)?
+        let _ = seed_account("demo-user", 0, 0, 0)?
+        // no notify_prefs table yet (the notifications addon is not ported): every notice is English
+        let res = http.call_req(sign_in_req("{\"username\":\"demo-boss\",\"password\":\"hunter2\"}"))
+        assert res.status == 200
+        assert audit_count("auth.break_glass_login", "demo-boss", "127.0.0.1", "demo-boss", "{\"ip\":\"127.0.0.1\"}")? == 1
+        assert notice_count("demo-admin", "Break-glass administrator signed in", "The break-glass account demo-boss signed in from 127.0.0.1.")? == 1
+        assert notice_count("demo-hr-admin", "Break-glass administrator signed in", "The break-glass account demo-boss signed in from 127.0.0.1.")? == 1
+        // the recipient's language (notify_prefs, Go's table; the reader takes only the language)
+        let _ = sql"CREATE TABLE IF NOT EXISTS notify_prefs (user_id INTEGER PRIMARY KEY, lang TEXT NOT NULL DEFAULT 'en')".exec()?
+        let _ = sql"INSERT INTO notify_prefs (user_id, lang) VALUES ((SELECT id FROM users WHERE username = 'demo-hr-admin'), 'hr')".exec()?
+        let again = http.call_req(sign_in_req("{\"username\":\"demo-boss\",\"password\":\"hunter2\"}"))
+        assert again.status == 200
+        assert audit_count("auth.break_glass_login", "demo-boss", "127.0.0.1", "demo-boss", "{\"ip\":\"127.0.0.1\"}")? == 2
+        // the second notice reaches each administrator in their own language
+        assert notice_count("demo-admin", "Break-glass administrator signed in", "The break-glass account demo-boss signed in from 127.0.0.1.")? == 2
+        assert notice_count("demo-hr-admin", "Prijava break-glass administratora", "Break-glass račun demo-boss prijavio se s adrese 127.0.0.1.")? == 1
+        // nobody else: the signing-in account, the disabled administrator and the ordinary user get none
+        assert sql"SELECT COUNT(*) FROM user_events".scalar<i64>()? == 4
+        let v = verify_chain(audit_data_key().view_of())?
+        assert v.ok
+        assert v.checked == 4
+    }
+}
