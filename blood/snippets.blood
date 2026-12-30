@@ -1,0 +1,594 @@
+namespace wrm.snippets
+
+// Blood port of the snippets storage from remote-manager (the snippets table of
+// initDB in main.go, its index ix_snippets_user, and the storage calls and
+// validation of snippets.go: validateSnippet, the list of snippetsForUser, the
+// create, the update and the delete of the API handler). Go's table has no
+// later column, so the CREATE below is the final shape.
+//
+// A snippet is a saved command. Its owner is its user; an administrator may
+// share one with everybody (read-only for the others): a shared snippet applies
+// to all connections and never runs on connect. The validation is Go's, in
+// Go's order: the trimmed name, the command and the text limits, the scope with
+// its ownership check, then the share and run-on-connect rules.
+//
+// Storage-level rules here: the trim of each text (Go's strings.TrimSpace; the
+// command also loses its trailing blanks and CRLF becomes LF), the byte limits,
+// the scope values, the ownership of a folder or connection scope, the share
+// rule (only an administrator), the run-on-connect refusal of a {{?…}} prompt,
+// and the 1000-per-user cap. The admin checks read the users table, as Go's
+// isAdminUser does.
+//
+// Not here: the list's owner name (the users read belongs to the API), the
+// run-on-connect selection and the variable expansion, the keystrokes, the
+// audit entries and the change push. A snippet holds no secret.
+//
+// The functions stay priv until the API layer calls them (the lint's
+// unwired-export rule); only ensure_schema is pub, because wrm.store calls it.
+
+// ─── Schema (initDB in main.go) ──────────────────────
+
+// main.go's snippets CREATE, copied as Go writes it.
+priv const CREATE_SQL: str = "CREATE TABLE IF NOT EXISTS snippets (
+		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		user_id INTEGER NOT NULL,
+		name TEXT NOT NULL DEFAULT '',
+		command TEXT NOT NULL DEFAULT '',
+		description TEXT NOT NULL DEFAULT '',
+		grp TEXT NOT NULL DEFAULT '',
+		scope TEXT NOT NULL DEFAULT 'all',
+		scope_id INTEGER NOT NULL DEFAULT 0,
+		auto_run INTEGER NOT NULL DEFAULT 0,
+		shared INTEGER NOT NULL DEFAULT 0,
+		sort INTEGER NOT NULL DEFAULT 0,
+		created_at TEXT NOT NULL DEFAULT '',
+		updated_at TEXT NOT NULL DEFAULT '')"
+
+// main.go's index list, the snippets entry.
+priv const INDEX_SQL: str = "CREATE INDEX IF NOT EXISTS ix_snippets_user ON snippets(user_id)"
+
+// Creates the table and its index. Idempotent: a repeated call changes nothing.
+pub fn ensure_schema() needs { sql.Db } fails { sql.Error } {
+    sql.exec_script(CREATE_SQL)?
+    sql.exec_script(INDEX_SQL)?
+}
+
+// ─── Limits (snippets.go) ────────────────────────────
+
+pub const MAX_NAME: u64 = 120
+pub const MAX_COMMAND: u64 = 20000
+pub const MAX_DESCRIPTION: u64 = 1000
+pub const MAX_GROUP: u64 = 60
+// maxSnippetsPerUser
+pub const MAX_PER_USER: i64 = 1000
+
+// ─── Errors and values ───────────────────────────────
+
+// The storage outcomes. The comments give Go's message for the API to send.
+@derive(Copy, std.Eq, std.Show)
+pub enum SnippetError {
+    NameRequired,       // "name is required (at most 120 characters)"
+    CommandRequired,    // "command is required (at most 20000 characters)"
+    TextTooLong,        // "description or group is too long"
+    FolderNotFound,     // "folder not found"
+    ConnectionNotFound, // "connection not found"
+    UnknownScope,       // "unknown scope" (Go also names the value)
+    ShareNeedsAdmin,    // "only administrators can share snippets with everybody"
+    ShareScope,         // "shared snippets apply to all connections"
+    ShareAutoRun,       // "shared snippets cannot run on connect"
+    PromptAutoRun,      // "snippets with {{?…}} prompts cannot run on connect"
+    TooMany,            // "at most 1000 snippets per user"
+    NotFound,           // "Not found": no such snippet for this user
+}
+
+// The fields of a snippet as the API passes them in. The flags are plain bools.
+pub struct SnippetInput {
+    name: str,
+    command: str,
+    description: str,
+    grp: str,
+    scope: str,       // "all", "folder" or "connection" (any case, trimmed; "" is "all")
+    scope_id: i64,    // the folder or connection id; 0 for "all"
+    auto_run: bool,
+    shared: bool,
+    sort: i64,
+}
+
+// One stored snippet, as the list and the update read it. The flags are 0 or 1.
+@derive(sql.Row)
+pub struct SnippetRow {
+    id: i64,
+    user_id: i64,
+    name: str,
+    command: str,
+    description: str,
+    grp: str,
+    scope: str,
+    scope_id: i64,
+    auto_run: i64,
+    shared: i64,
+    sort: i64,
+    updated_at: str,
+}
+
+// The SELECT of the list and of the stored read, without the created_at column
+// (Go's snippetCols). It ends at WHERE; the caller adds the condition.
+priv const SNIPPET_SELECT: str = "SELECT id, user_id, name, command, description, grp, scope, scope_id, auto_run, shared, sort, updated_at FROM snippets WHERE "
+
+// ─── Pure rules ──────────────────────────────────────
+
+// Go's unicode.IsSpace: the Latin-1 spaces and the Unicode White_Space set.
+// (The same helper as login_limit.blood; std.text.trim only trims ASCII spaces.)
+priv fn go_space(c: u32) -> bool {
+    c == 9 || c == 10 || c == 11 || c == 12 || c == 13 || c == 32 || c == 133 || c == 160 || c == 5760 || (c >= 8192 && c <= 8202) || c == 8232 || c == 8233 || c == 8239 || c == 8287 || c == 12288
+}
+
+// strings.TrimSpace.
+priv fn go_trim(s: str) -> str {
+    let start: u64 = 0
+    let end = s.len()
+    while start < end {
+        let d = std.text.decode_char(s, start)
+        if !go_space(d.c) {
+            break
+        }
+        start += d.len
+    }
+    while end > start {
+        let p = std.text.char_start_before(s, end)
+        let d = std.text.decode_char(s, p)
+        if !go_space(d.c) {
+            break
+        }
+        end = p
+    }
+    s[start..end].clone()
+}
+
+// strings.TrimRight(command, " \t\n"): the trailing blanks, tabs and newlines.
+// The cut is after a non-space byte, so it is never inside a character.
+priv fn trim_right_command(s: str) -> str {
+    let b: [u8] = s
+    let end = b.len()
+    while end > 0 && (b[end - 1] == 32u8 || b[end - 1] == 9u8 || b[end - 1] == 10u8) {
+        end -= 1
+    }
+    s[0..end].clone()
+}
+
+priv fn is_regex_space(c: u8) -> bool {
+    c == 9u8 || c == 10u8 || c == 12u8 || c == 13u8 || c == 32u8
+}
+
+// snippetPromptRe = \{\{\s*\?[^}]*\}\} : a prompt {{?Label}} in the command.
+priv fn has_prompt(s: str) -> bool {
+    let b: [u8] = s
+    let i: u64 = 0
+    while i + 1 < b.len() {
+        if b[i] == 123u8 && b[i + 1] == 123u8 {
+            let j = i + 2
+            while j < b.len() && is_regex_space(b[j]) {
+                j += 1
+            }
+            if j < b.len() && b[j] == 63u8 {
+                let k = j + 1
+                while k < b.len() && b[k] != 125u8 {
+                    k += 1
+                }
+                if k + 1 < b.len() && b[k] == 125u8 && b[k + 1] == 125u8 {
+                    return true
+                }
+            }
+        }
+        i += 1
+    }
+    false
+}
+
+// The stored flag of a bool.
+priv fn flag(b: bool) -> i64 {
+    if b { 1i64 } else { 0i64 }
+}
+
+// ─── Storage calls ───────────────────────────────────
+
+// isAdminUser: the user exists, is not disabled and is an administrator.
+priv fn admin_of(user_id: i64) -> bool needs { sql.Db } fails { sql.Error } {
+    let n = sql.scalar<i64>("SELECT COUNT(1) FROM users WHERE id = $user_id AND is_admin = 1 AND disabled = 0", [])?
+    n == 1
+}
+
+// userOwnsFolder.
+priv fn owns_folder(user_id: i64, id: i64) -> bool needs { sql.Db } fails { sql.Error } {
+    let n = sql.scalar<i64>("SELECT COUNT(1) FROM folders WHERE id = $id AND user_id = $user_id", [])?
+    n == 1
+}
+
+// userOwnsConnection.
+priv fn owns_connection(user_id: i64, id: i64) -> bool needs { sql.Db } fails { sql.Error } {
+    let n = sql.scalar<i64>("SELECT COUNT(1) FROM connections WHERE id = $id AND user_id = $user_id", [])?
+    n == 1
+}
+
+// validateSnippet's storage part. `owner_id` is the snippet's user: Go checks the
+// scope against it, and the share rule against whether that user is an
+// administrator. The result is the stored form.
+priv fn normalized(owner_id: i64, move input: SnippetInput) -> SnippetInput needs { sql.Db } fails { sql.Error, SnippetError } {
+    let name = go_trim(input.name)
+    let grp = go_trim(input.grp)
+    let description = go_trim(input.description)
+    let command = trim_right_command(std.text.replace(input.command, "\r\n", "\n"))
+    let scope = std.text.lower(go_trim(input.scope))
+    if name.len() == 0 || name.len() > MAX_NAME {
+        fail SnippetError.NameRequired
+    }
+    if go_trim(command).len() == 0 || command.len() > MAX_COMMAND {
+        fail SnippetError.CommandRequired
+    }
+    if description.len() > MAX_DESCRIPTION || grp.len() > MAX_GROUP {
+        fail SnippetError.TextTooLong
+    }
+    let scope_kind = if scope.len() == 0 || scope == "all" { "all" } else { scope }
+    let scope_id = input.scope_id
+    if scope_kind == "all" {
+        scope_id = 0
+    } else if scope_kind == "folder" {
+        let owned = owns_folder(owner_id, scope_id)?
+        if scope_id <= 0 || !owned {
+            fail SnippetError.FolderNotFound
+        }
+    } else if scope_kind == "connection" {
+        let owned = owns_connection(owner_id, scope_id)?
+        if scope_id <= 0 || !owned {
+            fail SnippetError.ConnectionNotFound
+        }
+    } else {
+        fail SnippetError.UnknownScope
+    }
+    if input.shared {
+        let admin = admin_of(owner_id)?
+        if !admin {
+            fail SnippetError.ShareNeedsAdmin
+        }
+        if scope_kind != "all" {
+            fail SnippetError.ShareScope
+        }
+        if input.auto_run {
+            fail SnippetError.ShareAutoRun
+        }
+    }
+    if input.auto_run && has_prompt(command) {
+        fail SnippetError.PromptAutoRun
+    }
+    SnippetInput {
+        name: name,
+        command: command,
+        description: description,
+        grp: grp,
+        scope: scope_kind,
+        scope_id: scope_id,
+        auto_run: input.auto_run,
+        shared: input.shared,
+        sort: input.sort,
+    }
+}
+
+// The new snippet's id. The user must have fewer than MAX_PER_USER snippets.
+priv fn create(user_id: i64, move input: SnippetInput, now: str) -> i64 needs { sql.Db } fails { sql.Error, SnippetError } {
+    let s = normalized(user_id, input)?
+    let n = sql.scalar<i64>("SELECT COUNT(1) FROM snippets WHERE user_id = $user_id", [])?
+    if n >= MAX_PER_USER {
+        fail SnippetError.TooMany
+    }
+    let name = s.name
+    let command = s.command
+    let description = s.description
+    let grp = s.grp
+    let scope_kind = s.scope
+    let scope_id = s.scope_id
+    let auto_run = flag(s.auto_run)
+    let shared = flag(s.shared)
+    let sort_no = s.sort
+    sql"INSERT INTO snippets (user_id, name, command, description, grp, scope, scope_id, auto_run, shared, sort, created_at, updated_at) VALUES ($user_id, $name, $command, $description, $grp, $scope_kind, $scope_id, $auto_run, $shared, $sort_no, $now, $now)".exec()?
+    sql.scalar<i64>("SELECT last_insert_rowid()", [])?
+}
+
+// One snippet by id, whoever owns it. NotFound when there is none.
+priv fn stored(id: i64) -> SnippetRow needs { sql.Db } fails { sql.Error, SnippetError } {
+    let rows = sql"${sql.frag(SNIPPET_SELECT)}id = $id".query_as<SnippetRow>()?
+    if rows.len() == 0 {
+        fail SnippetError.NotFound
+    }
+    rows[0].clone()
+}
+
+// Go's visibility of a stored snippet for a change or a delete: its owner, or an
+// administrator for a shared one. Anybody else gets NotFound, as Go answers.
+priv fn may_change(caller_id: i64, old: SnippetRow) -> bool needs { sql.Db } fails { sql.Error } {
+    if old.user_id == caller_id {
+        return true
+    }
+    if old.shared != 1 {
+        return false
+    }
+    let admin = admin_of(caller_id)?
+    admin
+}
+
+// Overwrites a snippet the caller may change. Sharing needs an administrator (the
+// caller's check, after the validation, as Go's handler does).
+priv fn update(caller_id: i64, id: i64, move input: SnippetInput, now: str) needs { sql.Db } fails { sql.Error, SnippetError } {
+    let old = stored(id)?
+    let allowed = may_change(caller_id, old)?
+    if !allowed {
+        fail SnippetError.NotFound
+    }
+    let s = normalized(old.user_id, input)?
+    let caller_admin = admin_of(caller_id)?
+    if s.shared && !caller_admin {
+        fail SnippetError.ShareNeedsAdmin
+    }
+    let name = s.name
+    let command = s.command
+    let description = s.description
+    let grp = s.grp
+    let scope_kind = s.scope
+    let scope_id = s.scope_id
+    let auto_run = flag(s.auto_run)
+    let shared = flag(s.shared)
+    let sort_no = s.sort
+    let _ = sql"UPDATE snippets SET name = $name, command = $command, description = $description, grp = $grp, scope = $scope_kind, scope_id = $scope_id, auto_run = $auto_run, shared = $shared, sort = $sort_no, updated_at = $now WHERE id = $id".exec()?
+}
+
+// Deletes a snippet the caller may change. NotFound otherwise.
+priv fn delete(caller_id: i64, id: i64) needs { sql.Db } fails { sql.Error, SnippetError } {
+    let old = stored(id)?
+    let allowed = may_change(caller_id, old)?
+    if !allowed {
+        fail SnippetError.NotFound
+    }
+    let _ = sql"DELETE FROM snippets WHERE id = $id".exec()?
+}
+
+// The snippets a user sees: their own and the shared ones, in Go's order (group,
+// sort, name case-insensitively, id).
+priv fn list_for_user(user_id: i64) -> Vec<SnippetRow> needs { sql.Db } fails { sql.Error } {
+    sql"${sql.frag(SNIPPET_SELECT)}user_id = $user_id OR shared = 1 ORDER BY grp, sort, name COLLATE NOCASE, id".query_as<SnippetRow>()?
+}
+
+// ─── Shape check: the columns the CREATE leaves, as PRAGMA reads them ──
+
+// One PRAGMA table_info row, under the names SQLite gives its columns.
+@derive(sql.Row)
+priv struct ColInfo {
+    cid: i64,
+    name: str,
+    type: str,
+    notnull: i64,
+    dflt_value: Option<str>,
+    pk: i64,
+}
+
+// One line per column: "name TYPE notnull default pk;", "-" for no default.
+priv fn shape_of(table: str) -> str needs { sql.Db } fails { sql.Error } {
+    let rows = sql"PRAGMA table_info(${sql.frag(table)})".query_as<ColInfo>()?
+    let out = ""
+    for c in rows {
+        let d = match c.dflt_value {
+            .Some(v) => v.clone(),
+            .None => "-",
+        }
+        out.push("${c.name} ${c.type} ${c.notnull} ${d} ${c.pk};")
+    }
+    out
+}
+
+// Go's snippets columns, copied from the output of Go's statement run on SQLite.
+priv const GO_SNIPPETS_SHAPE: str = "id INTEGER 0 - 1;user_id INTEGER 1 - 0;name TEXT 1 '' 0;command TEXT 1 '' 0;description TEXT 1 '' 0;grp TEXT 1 '' 0;scope TEXT 1 'all' 0;scope_id INTEGER 1 0 0;auto_run INTEGER 1 0 0;shared INTEGER 1 0 0;sort INTEGER 1 0 0;created_at TEXT 1 '' 0;updated_at TEXT 1 '' 0;"
+
+// ─── Tests ───────────────────────────────────────────
+
+// The users, folder and connection the tests need, all invented: user 1 is an
+// administrator, users 2 and 3 are not; folder 1 and connection 1 belong to user 2.
+priv fn setup() needs { sql.Db } fails { sql.Error } {
+    wrm.users.ensure_schema()?
+    wrm.connections.ensure_schema()?
+    ensure_schema()?
+    sql"INSERT INTO users (id, username, password_hash, is_admin, created_at) VALUES (1, 'demo-admin', 'x', 1, '2026-01-02T03:04:05Z')".exec()?
+    sql"INSERT INTO users (id, username, password_hash, is_admin, created_at) VALUES (2, 'demo-user', 'x', 0, '2026-01-02T03:04:05Z')".exec()?
+    sql"INSERT INTO users (id, username, password_hash, is_admin, created_at) VALUES (3, 'demo-other', 'x', 0, '2026-01-02T03:04:05Z')".exec()?
+    sql"INSERT INTO folders (name, user_id) VALUES ('demo-folder', 2)".exec()?
+    let _ = sql"INSERT INTO connections (name, host, username, user_id) VALUES ('demo-host', '192.0.2.10', 'demo-user', 2)".exec()?
+}
+
+priv fn plain(move name: str, move command: str) -> SnippetInput {
+    SnippetInput {
+        name: name,
+        command: command,
+        description: "",
+        grp: "",
+        scope: "all",
+        scope_id: 0,
+        auto_run: false,
+        shared: false,
+        sort: 0,
+    }
+}
+
+test "ensure_schema creates Go's columns and the index, and is repeat-safe" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        ensure_schema()?
+        assert shape_of("snippets")? == GO_SNIPPETS_SHAPE
+        ensure_schema()?
+        assert shape_of("snippets")? == GO_SNIPPETS_SHAPE
+        let n = sql.scalar<i64>("SELECT COUNT(1) FROM sqlite_master WHERE type = 'index' AND name = 'ix_snippets_user'", [])?
+        assert n == 1
+    }
+}
+
+test "the store's schema creates the known_hosts and snippets tables" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        wrm.store.ensure_schema()?
+        let n = sql.scalar<i64>("SELECT COUNT(1) FROM sqlite_master WHERE type = 'table' AND name IN ('known_hosts', 'snippets')", [])?
+        assert n == 2
+        assert shape_of("snippets")? == GO_SNIPPETS_SHAPE
+    }
+}
+
+test "create, list, update and delete round-trip, with the trims" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        setup()?
+        let id = create(2, SnippetInput { name: "  demo-disk  ", command: "df -h   \r\n\n", description: "  disk  ", grp: " ops ", sort: 3, ..plain("x", "x") }, "2026-01-02T03:04:05Z")?
+        assert id > 0
+        let rows = list_for_user(2)?
+        assert rows.len() == 1
+        assert rows[0].name == "demo-disk"
+        assert rows[0].command == "df -h"
+        assert rows[0].description == "disk"
+        assert rows[0].grp == "ops"
+        assert rows[0].scope == "all"
+        assert rows[0].scope_id == 0
+        assert rows[0].auto_run == 0
+        assert rows[0].shared == 0
+        assert rows[0].sort == 3
+        assert rows[0].updated_at == "2026-01-02T03:04:05Z"
+        update(2, id, plain("demo-disk-2", "uptime"), "2026-01-02T04:00:00Z")?
+        let after = list_for_user(2)?
+        assert after[0].name == "demo-disk-2"
+        assert after[0].command == "uptime"
+        assert after[0].updated_at == "2026-01-02T04:00:00Z"
+        delete(2, id)?
+        assert list_for_user(2)?.len() == 0
+    }
+}
+
+test "the list is ordered by group, sort, name and id" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        setup()?
+        create(2, SnippetInput { name: "b", grp: "x", sort: 1, ..plain("b", "echo b") }, "2026-01-02T03:04:05Z")?
+        create(2, SnippetInput { name: "A", grp: "x", sort: 1, ..plain("A", "echo A") }, "2026-01-02T03:04:05Z")?
+        create(2, SnippetInput { name: "c", grp: "", sort: 9, ..plain("c", "echo c") }, "2026-01-02T03:04:05Z")?
+        let rows = list_for_user(2)?
+        assert rows[0].name == "c"
+        assert rows[1].name == "A"
+        assert rows[2].name == "b"
+    }
+}
+
+test "the name, command and text limits" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        setup()?
+        let name_empty = try { create(2, plain("   ", "uptime"), "t")?; false } catch { SnippetError.NameRequired => true, _ => ? }
+        assert name_empty
+        let name_long = try { create(2, plain(std.text.repeat("n", 121), "uptime"), "t")?; false } catch { SnippetError.NameRequired => true, _ => ? }
+        assert name_long
+        // 120 bytes is the most a name may have
+        create(2, plain(std.text.repeat("n", 120), "uptime"), "t")?
+        let body_blank = try { create(2, plain("demo-blank", " \t\r\n "), "t")?; false } catch { SnippetError.CommandRequired => true, _ => ? }
+        assert body_blank
+        let body_long = try { create(2, plain("demo-long", std.text.repeat("c", 20001)), "t")?; false } catch { SnippetError.CommandRequired => true, _ => ? }
+        assert body_long
+        create(2, plain("demo-max", std.text.repeat("c", 20000)), "t")?
+        let desc_long = try { create(2, SnippetInput { description: std.text.repeat("d", 1001), ..plain("demo-desc", "uptime") }, "t")?; false } catch { SnippetError.TextTooLong => true, _ => ? }
+        assert desc_long
+        let grp_long = try { create(2, SnippetInput { grp: std.text.repeat("g", 61), ..plain("demo-grp", "uptime") }, "t")?; false } catch { SnippetError.TextTooLong => true, _ => ? }
+        assert grp_long
+    }
+}
+
+test "the scope: values, and a folder or connection the user owns" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        setup()?
+        let bad = try { create(2, SnippetInput { scope: "server", ..plain("demo-bad", "uptime") }, "t")?; false } catch { SnippetError.UnknownScope => true, _ => ? }
+        assert bad
+        // an empty scope is "all", and an "all" snippet keeps scope_id 0
+        create(2, SnippetInput { scope: " ", scope_id: 7, ..plain("demo-any", "uptime") }, "t")?
+        assert list_for_user(2)?[0].scope_id == 0
+        let folder = create(2, SnippetInput { scope: "Folder", scope_id: 1, ..plain("demo-folder-snip", "uptime") }, "t")?
+        assert folder > 0
+        let conn = create(2, SnippetInput { scope: "connection", scope_id: 1, ..plain("demo-conn-snip", "uptime") }, "t")?
+        assert conn > 0
+        // another user's folder, a missing folder and an unknown connection are refused
+        let other_folder = try { create(3, SnippetInput { scope: "folder", scope_id: 1, ..plain("demo-x", "uptime") }, "t")?; false } catch { SnippetError.FolderNotFound => true, _ => ? }
+        assert other_folder
+        let no_folder = try { create(2, SnippetInput { scope: "folder", scope_id: 0, ..plain("demo-y", "uptime") }, "t")?; false } catch { SnippetError.FolderNotFound => true, _ => ? }
+        assert no_folder
+        let no_conn = try { create(2, SnippetInput { scope: "connection", scope_id: 99, ..plain("demo-z", "uptime") }, "t")?; false } catch { SnippetError.ConnectionNotFound => true, _ => ? }
+        assert no_conn
+    }
+}
+
+test "sharing needs an administrator, and a shared snippet is for all connections and never runs on connect" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        setup()?
+        let member = try { create(2, SnippetInput { shared: true, ..plain("demo-shared", "uptime") }, "t")?; false } catch { SnippetError.ShareNeedsAdmin => true, _ => ? }
+        assert member
+        // the scope is checked against the owner first (as Go does), so the administrator's folder is 2
+        sql"INSERT INTO folders (name, user_id) VALUES ('demo-admin-folder', 1)".exec()?
+        let scoped = try { create(1, SnippetInput { shared: true, scope: "folder", scope_id: 2, ..plain("demo-shared", "uptime") }, "t")?; false } catch { SnippetError.ShareScope => true, _ => ? }
+        assert scoped
+        let auto = try { create(1, SnippetInput { shared: true, auto_run: true, ..plain("demo-shared", "uptime") }, "t")?; false } catch { SnippetError.ShareAutoRun => true, _ => ? }
+        assert auto
+        let id = create(1, SnippetInput { shared: true, ..plain("demo-shared", "uptime") }, "t")?
+        assert id > 0
+        // a run-on-connect snippet of one's own may not carry a prompt
+        let prompt = try { create(2, SnippetInput { auto_run: true, ..plain("demo-prompt", "ssh {{?Host}}") }, "t")?; false } catch { SnippetError.PromptAutoRun => true, _ => ? }
+        assert prompt
+        // without run-on-connect, a prompt is allowed
+        create(2, plain("demo-prompt-ok", "ssh {{ ?Host=example.com }}"), "t")?
+        let shared_row = list_for_user(2)?
+        assert shared_row.len() == 2
+    }
+}
+
+test "the prompt rule matches Go's {{?…}} pattern" {
+    assert has_prompt("ssh {{?Host}}")
+    assert has_prompt("{{  ?Label=default }} done")
+    assert !has_prompt("echo {{host}}")
+    assert !has_prompt("echo {{ ? }")
+    assert !has_prompt("echo {{?a}")
+    assert !has_prompt("{?Label}")
+}
+
+test "per-user isolation: a user sees and changes only their own and the shared snippets" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        setup()?
+        let mine = create(2, plain("demo-mine", "uptime"), "t")?
+        let shared = create(1, SnippetInput { shared: true, ..plain("demo-shared", "uptime") }, "t")?
+        let theirs = create(3, plain("demo-theirs", "uptime"), "t")?
+        // user 2 sees their own and the shared snippet, not user 3's
+        let seen = list_for_user(2)?
+        assert seen.len() == 2
+        let names_user3 = list_for_user(3)?
+        assert names_user3.len() == 2
+        // user 2 cannot change or delete user 3's snippet, nor the administrator's shared one
+        let upd = try { update(2, theirs, plain("demo-x", "rm"), "t")?; false } catch { SnippetError.NotFound => true, _ => ? }
+        assert upd
+        let del = try { delete(2, theirs)?; false } catch { SnippetError.NotFound => true, _ => ? }
+        assert del
+        let shared_del = try { delete(2, shared)?; false } catch { SnippetError.NotFound => true, _ => ? }
+        assert shared_del
+        // an administrator may change and delete a shared snippet of another user, but not a private one
+        update(1, shared, plain("demo-shared-2", "uptime"), "t")?
+        let private_upd = try { update(1, mine, plain("demo-x", "rm"), "t")?; false } catch { SnippetError.NotFound => true, _ => ? }
+        assert private_upd
+        // the owner's own row is untouched by the refusals
+        assert list_for_user(2)?[0].name == "demo-mine"
+        delete(2, mine)?
+        assert list_for_user(2)?.len() == 0
+    }
+}
+
+test "a user holds at most 1000 snippets" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        setup()?
+        for i in 0..1000 {
+            let _ = create(2, plain("demo-n", "uptime"), "t")?
+        }
+        let full = try { create(2, plain("demo-over", "uptime"), "t")?; false } catch { SnippetError.TooMany => true, _ => ? }
+        assert full
+        assert list_for_user(2)?.len() == 1000
+        // another user is not limited by it
+        let _ = create(3, plain("demo-other", "uptime"), "t")?
+    }
+}
