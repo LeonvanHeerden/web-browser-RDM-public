@@ -124,6 +124,11 @@ service WrmApi {
     @http.put(path: "/api/admin/settings")
     @http.request(req)
     fn admin_settings_put(req: http.Request) -> http.Response fails { http.Answered }
+
+    // The session keepalive the browser polls (keepalive_routes.blood).
+    @http.get(path: "/api/auth/keepalive")
+    @http.request(req)
+    fn auth_keepalive(req: http.Request) -> http.Response fails { http.Answered }
 }
 
 // The layer reads and writes the real database, the same resolution the
@@ -1010,6 +1015,11 @@ layer WrmApi.Sqlite: WrmApi needs { sql.Db, std.sys.Env, std.sys.Random, std.sys
 
     fn admin_settings_put(req: http.Request) -> http.Response fails { http.Answered } {
         admin_settings_put_route(req)?
+    }
+
+    // The session keepalive (keepalive_routes.blood).
+    fn auth_keepalive(req: http.Request) -> http.Response fails { http.Answered } {
+        auth_keepalive_route(req)?
     }
 }
 

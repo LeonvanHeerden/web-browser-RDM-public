@@ -1,0 +1,14 @@
+namespace wrm.serve
+
+// GET /api/auth/keepalive (main.go apiAuthKeepaliveHandler): the browser calls it every minute, and a
+// 401 tells it the session has ended. requireAuth runs first, so the session checks, the screen lock
+// (the route is on its allowlist, lock.go) and the idle expiry are the ones every route has. The answer
+// is Go's map, in Go's key order: {"status":"alive","user_id":N}.
+
+pub fn auth_keepalive_route(req: http.Request) -> http.Response needs { sql.Db, std.sys.Env, std.sys.Clock } fails { http.Answered } {
+    let user = session_user(req)?
+    let o = std.json.object()
+    o.push("status", std.json.Value.Str { value: "alive" })
+    o.push("user_id", std.json.Value.from_i64(user))
+    json_ok(o.finish())
+}
