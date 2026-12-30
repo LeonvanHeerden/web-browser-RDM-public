@@ -15,7 +15,7 @@ update it as phases land.
 | `settings.blood` | Port of `remote-manager/settings.go`: the **full 231-entry settingSpec table** (generated from the Go source), Go-faithful `validate` (bool normalisation, int min/max, case-insensitive enums, json `"" -> "[]"`), `env_name` + alias env forcing, `resolve` (env > stored > default, invalid env falls through) |
 | `store.blood` | Port of the `app_settings` storage (initDB in `main.go`): `ensure_schema` (`CREATE TABLE IF NOT EXISTS`, additive), `load_all`, `save` (upsert) |
 | `audit.blood` | Port of the audit redaction rules from `remote-manager/audit.go` (`is_secret_key`, `redact_detail`) |
-| Tests | 228 tests, all passing (`blood test`), incl. SQLite round-trip, additive-migration, static-UI prefix/traversal/redirect, bcrypt, the auth and register routes, the audit chain (Go-written fixture, mark, chained append) and the Workboard storage |
+| Tests | 239 tests, all passing (`blood test`), incl. SQLite round-trip, additive-migration, static-UI prefix/traversal/redirect, bcrypt, the auth and register routes, the audit chain (Go-written fixture, mark, chained append) and the Workboard storage |
 | Build | `blood check`, `blood lint` (0 warnings; advice lines remain), `blood test`, `blood build` all green; binary smoke-tested end to end against a real SQLite file |
 
 Scale of what remains: `remote-manager/` is **653 Go files (~268,500 lines, 323 test
@@ -441,14 +441,31 @@ address, target and details keys are Go's; each write goes through `write_entry`
 (the chained append), and each also gets Go's `AUDIT …` program-log line. The
 data key is read at each write from `ENCRYPTION_KEY`, `ENCRYPTION_KEY_FILE` or
 `<db>.key` (`load_key`). With no key, the unsigned row Go writes is kept and the
-verifier refuses the log at it; a failed write is logged and the request goes on
-(Go keeps such an entry for a retry, which this build does not). Not written yet:
+verifier refuses the log at it; a failed write is logged and the request goes on,
+and the entry waits in the queue of the seventh increment. Not written yet:
 the second-step entries of two-factor sign-in, `auth.account_locked` for an
 unknown name, the `local_login` limit, the break-glass notification to other
-administrators, `system.https_self_signed_failed`, the alert and SIEM hooks, and
-the retry queue. Go's verifier accepted a log that Blood wrote and extended (10
-rows checked, 0 unsigned). Eleven tests cover the entries, the chain and the
-refusals.
+administrators, `system.https_self_signed_failed`, and the alert and SIEM hooks. Go's verifier accepted
+a log that Blood wrote and extended (10 rows checked, 0 unsigned). Eleven tests cover
+the entries, the chain and the refusals.
+
+**P4, seventh increment — the audit write queue (`audit_queue.blood`).** Ported
+`pending_writes.go`. An audit entry the database does not take waits in memory and is
+written, in order, when the database takes it again; the chain keeps the order of the
+calls, and each entry is hashed when it is written. The queue is bounded at 10000
+entries. An entry gets 5 tries, counted only while the database takes other writes,
+waiting 1 s doubling to 30 s; an entry refused for good is dropped. A full queue or a
+drop counts a loss, and when the queue empties `security.audit_lost` records how many
+were lost (Go's details). The decisions are pure; the state is the layer
+`AuditQueue.Memory` (a `Shared<Mutex>`, provided with `LoginLimit.Memory`), and
+`WrmApi.Sqlite` needs the service, so every `provide` with it provides the layer.
+`audit_write` writes through the queue, so a failed auth-route entry waits rather than
+being dropped. Deviations: retries happen on the next audit write once the wait has run
+out (no background loop); the queue is in memory and is not drained at exit (no stop
+hook); no alert or SIEM hook runs for a stored entry. Tests: the decisions; the queue
+against the database and the chain; a sign-in whose waiting entry is stored by the next
+sign-in. Smoke test: a refused sign-in's entry was stored first by the next sign-in,
+and Go's verifier accepted the log.
 
 **P2 storage, connections (`connections.blood`, namespace `wrm.connections`).** Port
 of the connections table from `initDB` (`main.go:1351-1365`, the connections
