@@ -13,6 +13,9 @@ namespace wrm.connections
 // sessions module (sessions.blood) creates its pane reference through
 // ensure_schema here.
 //
+// The API layer (connections_routes.blood, wrm.serve) makes Go's handler checks,
+// audit entries and JSON shapes on top of these calls.
+//
 // Secrets: the password and the private key are stored encrypted, as Go's
 // encryptValue does (wrm.crypto.encrypt_with with the data key, which the
 // caller loads with wrm.crypto.load_key(db_path)). The storage never loads a key
@@ -377,7 +380,8 @@ pub struct ConnectionInput {
 
 // One row of the list and of get: the columns the API shows. The secrets are
 // left out, and the notes and the BMC text have flags here and their own reads
-// (read_notes, read_bmc). The temp, ext and PuTTY columns are not read yet.
+// (read_notes, read_bmc). The quick-connection marker and the inventory id are
+// read for the view (temp_until, ext_id); the PuTTY column is not read yet.
 @derive(sql.Row)
 pub struct ConnectionRow {
     id: i64,
@@ -400,6 +404,8 @@ pub struct ConnectionRow {
     has_private_key: i64,
     has_notes: i64,
     has_bmc: i64,
+    temp_until: str,
+    ext_id: str,
 }
 
 // The stored secret columns of one connection (ENC: values), plus what the
@@ -435,7 +441,7 @@ priv struct SecretValues {
 
 // The SELECT of the list and of get: no secret column, flags instead. The
 // COALESCEs carry AS aliases, because the row decodes by name.
-const CONNECTION_SELECT: str = "SELECT id, name, protocol, host, COALESCE(username,'') AS username, auth_method, COALESCE(key_path,'') AS key_path, folder_id, jump_conn_id, proxy_id, COALESCE(web_path,'') AS web_path, key_id, credential_id, COALESCE(tags,'') AS tags, monitor, COALESCE(options,'') AS options, (COALESCE(password,'') <> '') AS has_password, (COALESCE(private_key,'') <> '') AS has_private_key, (COALESCE(notes,'') <> '') AS has_notes, (COALESCE(bmc,'') <> '') AS has_bmc FROM connections WHERE "
+const CONNECTION_SELECT: str = "SELECT id, name, protocol, host, COALESCE(username,'') AS username, auth_method, COALESCE(key_path,'') AS key_path, folder_id, jump_conn_id, proxy_id, COALESCE(web_path,'') AS web_path, key_id, credential_id, COALESCE(tags,'') AS tags, monitor, COALESCE(options,'') AS options, (COALESCE(password,'') <> '') AS has_password, (COALESCE(private_key,'') <> '') AS has_private_key, (COALESCE(notes,'') <> '') AS has_notes, (COALESCE(bmc,'') <> '') AS has_bmc, COALESCE(temp_until,'') AS temp_until, COALESCE(ext_id,'') AS ext_id FROM connections WHERE "
 
 // ─── Secrets (encryptValue / decryptValue, security.go) ─────
 
@@ -470,7 +476,7 @@ priv fn stored_of(user_id: i64, id: i64) -> StoredRow needs { sql.Db } fails { s
 }
 
 // The new row's id. The secrets are encrypted here, with the data key.
-priv fn create(user_id: i64, move input: ConnectionInput, password: str, private_key: str, data_key: [u8]) -> i64 needs { sql.Db, std.sys.Random } fails { sql.Error, ConnectionError, wrm.crypto.CryptoError, std.crypto.AeadError, std.os.Errno } {
+pub fn create(user_id: i64, move input: ConnectionInput, password: str, private_key: str, data_key: [u8]) -> i64 needs { sql.Db, std.sys.Random } fails { sql.Error, ConnectionError, wrm.crypto.CryptoError, std.crypto.AeadError, std.os.Errno } {
     let (c, keeps_no_secret) = normalized(input)?
     check_jump(user_id, 0, c.jump_conn_id)?
     let pw = if keeps_no_secret { "" } else { seal(data_key, password)? }
@@ -511,7 +517,7 @@ priv fn text_or(v: Option<str>) -> str {
 // Overwrites one user's connection. Go's keep rules: a None secret keeps the
 // stored ENC: value, Some("") clears it, any other Some is encrypted. A None
 // optional field keeps the stored value.
-priv fn update(user_id: i64, id: i64, move input: ConnectionInput, move password: Option<str>, move private_key: Option<str>, data_key: [u8]) needs { sql.Db, std.sys.Random } fails { sql.Error, ConnectionError, wrm.crypto.CryptoError, std.crypto.AeadError, std.os.Errno } {
+pub fn update(user_id: i64, id: i64, move input: ConnectionInput, move password: Option<str>, move private_key: Option<str>, data_key: [u8]) needs { sql.Db, std.sys.Random } fails { sql.Error, ConnectionError, wrm.crypto.CryptoError, std.crypto.AeadError, std.os.Errno } {
     let cur = stored_of(user_id, id)?
     let (c, keeps_no_secret) = normalized(input)?
     check_jump(user_id, id, c.jump_conn_id)?
@@ -566,19 +572,64 @@ priv fn update(user_id: i64, id: i64, move input: ConnectionInput, move password
     let _ = sql"UPDATE connections SET name = $name, protocol = $protocol, host = $host, username = $username, auth_method = $auth_method, password = $pw, private_key = $pk, key_path = $key_path, folder_id = $folder_id, jump_conn_id = $jump_conn_id, web_path = $web_path, key_id = $key_id, credential_id = $credential_id, proxy_id = $proxy_id, monitor = $mon, options = $options, tags = $tags, notes = $notes, bmc = $bmc WHERE id = $id AND user_id = $user_id".exec()?
 }
 
-// Deletes one user's connection, and clears the jump references to it that the
-// same user's other connections hold (Go's handler). The sessions' pane references
-// go with it through their ON DELETE SET NULL.
-priv fn delete(user_id: i64, id: i64) needs { sql.Db } fails { sql.Error, ConnectionError } {
+// Deletes one user's connection (Go's handler, apiConnectionByIDHandler). The
+// rows of the connection that no foreign key covers go first (deleteConnectionRows,
+// main.go), then the folders' jump defaults and the other connections' jump
+// references to it, then the row itself. The sessions' pane references go with it
+// through their ON DELETE SET NULL. The tables and the folder column are Go's:
+// where this database does not have one, that step is skipped (drop_optional).
+pub fn delete(user_id: i64, id: i64) needs { sql.Db } fails { sql.Error, ConnectionError } {
     if !owns(user_id, id)? {
         fail ConnectionError.NotFound
+    }
+    for t in child_tables() {
+        drop_optional(t, id)?
+    }
+    let _ = try { sql"UPDATE folders SET jump_conn_id = NULL WHERE jump_conn_id = $id AND user_id = $user_id".exec()? } catch {
+        sql.Error.Usage { .. } => 0i64,
+        _ => ?
     }
     let _ = sql"UPDATE connections SET jump_conn_id = NULL WHERE jump_conn_id = $id AND user_id = $user_id".exec()?
     let _ = sql"DELETE FROM connections WHERE id = $id AND user_id = $user_id".exec()?
 }
 
+// The connection-scoped tables of Go's deleteConnectionRows (the ones this build
+// does not create or read). Each has a conn_id column.
+priv fn child_tables() -> Vec<str> {
+    [
+        "connection_tunnels",
+        "connection_fields",
+        "connection_secrets",
+        "ssh_key_deployments",
+        "monitor_samples",
+        "monitor_profiles",
+        "log_settings",
+        "git_server_health",
+        "connection_order",
+    ]
+}
+
+// Deletes the rows of one connection from one table. A table this database does
+// not have is Go's table that this build never made: the statement fails as
+// Usage ("no such table"), and that is the no-op case. Any other error propagates.
+priv fn drop_optional(table: str, id: i64) needs { sql.Db } fails { sql.Error } {
+    let _ = try { sql"DELETE FROM ${sql.frag(table)} WHERE conn_id = $id".exec()? } catch {
+        sql.Error.Usage { .. } => 0i64,
+        _ => ?
+    }
+}
+
+// The fields as the storage stores them (normalizeConnection), with no write. The
+// same errors create and update give. The API checks the normalized values, so its
+// policy refusals read what would be stored, and the storage's 400s come first, as
+// Go's order has them. Normalizing again in create or update changes nothing.
+pub fn normalize(move input: ConnectionInput) -> ConnectionInput fails { ConnectionError } {
+    let (c, _) = normalized(input)?
+    c
+}
+
 // One user's connection, without its secrets. NotFound when it is not theirs.
-priv fn get(user_id: i64, id: i64) -> ConnectionRow needs { sql.Db } fails { sql.Error, ConnectionError } {
+pub fn get(user_id: i64, id: i64) -> ConnectionRow needs { sql.Db } fails { sql.Error, ConnectionError } {
     let rows = sql"${sql.frag(CONNECTION_SELECT)}user_id = $user_id AND id = $id".query_as<ConnectionRow>()?
     if rows.len() == 0 {
         fail ConnectionError.NotFound
@@ -588,12 +639,12 @@ priv fn get(user_id: i64, id: i64) -> ConnectionRow needs { sql.Db } fails { sql
 
 // One user's connections, by name (case-insensitive, like Go's readUserConnections),
 // without their secrets.
-priv fn list_for_user(user_id: i64) -> Vec<ConnectionRow> needs { sql.Db } fails { sql.Error } {
+pub fn list_for_user(user_id: i64) -> Vec<ConnectionRow> needs { sql.Db } fails { sql.Error } {
     sql"${sql.frag(CONNECTION_SELECT)}user_id = $user_id ORDER BY name COLLATE NOCASE, name, id".query_as<ConnectionRow>()?
 }
 
 // The notes (runbook) of one user's connection. "" when there are none.
-priv fn read_notes(user_id: i64, id: i64) -> str needs { sql.Db } fails { sql.Error, ConnectionError } {
+pub fn read_notes(user_id: i64, id: i64) -> str needs { sql.Db } fails { sql.Error, ConnectionError } {
     let rows = sql"SELECT COALESCE(notes,'') AS value FROM connections WHERE id = $id AND user_id = $user_id".query_as<TextValue>()?
     if rows.len() == 0 {
         fail ConnectionError.NotFound
@@ -613,7 +664,7 @@ priv fn read_bmc(user_id: i64, id: i64) -> str needs { sql.Db } fails { sql.Erro
 
 // The decrypted password and private key of one user's connection. A value that
 // cannot be decrypted is "". Server use only: never returned in a list.
-priv fn secrets_of(user_id: i64, id: i64, data_key: [u8]) -> ConnectionSecrets needs { sql.Db } fails { sql.Error, ConnectionError } {
+pub fn secrets_of(user_id: i64, id: i64, data_key: [u8]) -> ConnectionSecrets needs { sql.Db } fails { sql.Error, ConnectionError } {
     let cur = stored_of(user_id, id)?
     ConnectionSecrets {
         password: open(data_key, cur.password),
