@@ -344,3 +344,118 @@ pub fn bookmarks_delete_route(id: str, req: http.Request) -> http.Response needs
     }
     out
 }
+
+// The body of a reorder: the ids in their new order (Go's {"ids": [...]}).
+@derive(std.Json)
+pub struct BookmarkReorderBody {
+    ids: Option<Vec<i64>>,
+}
+
+// The body of a resolve: one bookmark and the connections to resolve it for (Go's {"id", "conns"}).
+@derive(std.Json)
+pub struct BookmarkResolveBody {
+    id: Option<i64>,
+    conns: Option<Vec<i64>>,
+}
+
+// POST /api/bookmarks/reorder (bookmarks.go, reorder): the CSRF rule, the sign-in, the body (at most
+// 1000 ids), then each id gets its position (1, 2, …). Another user's id is left alone. 200 {"ok": true}.
+// A failed write is 503 (Go ignores a failed write and answers ok).
+pub fn bookmarks_reorder_route(req: http.Request) -> http.Response needs { sql.Db, std.sys.Clock, std.sys.Env } fails { http.Answered } {
+    if csrf_blocked(req) {
+        return json_error(403, CSRF_MESSAGE)
+    }
+    let decoded: Option<BookmarkReorderBody> = try { .Some(std.json.decode_bytes<BookmarkReorderBody>(req.body_bytes())?) } catch {
+        std.json.Bad { .. } => .None,
+    }
+    let out = try {
+        let user = session_user(req)?
+        let .Some(body) = decoded else {
+            return json_error(400, BK_BAD_JSON)
+        }
+        let ids = body.ids ?? Vec.new<i64>()
+        if ids.len() > wrm.bookmarks.MAX_PER_USER.to_u64() {
+            return json_error(400, BK_BAD_JSON)
+        }
+        wrm.bookmarks.ensure_schema()?
+        let i: u64 = 0
+        let position: i64 = 1
+        while i < ids.len() {
+            wrm.bookmarks.set_sort(user, ids[i], position)?
+            position = position + 1
+            i = i + 1
+        }
+        let o = std.json.object()
+        o.push("ok", std.json.Value.Bool { value: true })
+        json_ok(o.finish())
+    } catch {
+        http.Answered { answer: a } => fail http.Answered { answer: a },
+        sql.Error.Busy | sql.Error.Timeout => fail http.Answered { answer: json_error(503, CONN_BUSY) },
+        _ => fail http.Answered { answer: json_error(503, CONN_DB_DOWN) },
+    }
+    out
+}
+
+// The connection of the owner with this id, or nothing when it is not theirs or does not exist.
+priv fn bk_conn(user: i64, cid: i64) -> Option<wrm.connections.ConnectionRow> needs { sql.Db } fails { sql.Error, wrm.connections.ConnectionError } {
+    let out = try { .Some(wrm.connections.get(user, cid)?) } catch {
+        wrm.connections.ConnectionError.NotFound => .None,
+        _ => ?,
+    }
+    out
+}
+
+// POST /api/bookmarks/resolve (bookmarks.go resolveBookmarkHandler): one bookmark's path and cd line
+// for several connections, keyed by the connection id. A connection that is not the owner's, or whose
+// owner is not the bookmark's, is left out; when none is left the answer is "Not found". Between 1 and
+// 200 connections; the CSRF rule and the sign-in come first (a request without a session is 401, where
+// Go answers 404: its resolve does not require a session before it looks the bookmark up).
+pub fn bookmarks_resolve_route(req: http.Request) -> http.Response needs { sql.Db, std.sys.Clock, std.sys.Env } fails { http.Answered } {
+    if csrf_blocked(req) {
+        return json_error(403, CSRF_MESSAGE)
+    }
+    let decoded: Option<BookmarkResolveBody> = try { .Some(std.json.decode_bytes<BookmarkResolveBody>(req.body_bytes())?) } catch {
+        std.json.Bad { .. } => .None,
+    }
+    let out = try {
+        let user = session_user(req)?
+        let .Some(body) = decoded else {
+            return json_error(400, BK_BAD_JSON)
+        }
+        let conns = body.conns ?? Vec.new<i64>()
+        if conns.len() == 0 || conns.len() > 200 {
+            return json_error(400, BK_BAD_JSON)
+        }
+        wrm.bookmarks.ensure_schema()?
+        wrm.connections.ensure_schema()?
+        let b = wrm.bookmarks.stored(bk_num(body.id))?
+        let o = std.json.object()
+        let found = false
+        let i: u64 = 0
+        while i < conns.len() {
+            let row = bk_conn(user, conns[i])?
+            if row is .Some(c) {
+                if b.user_id == user {
+                    let p = wrm.bookmarks.expand_path(b.path, c)
+                    let entry = std.json.object()
+                    let cd = wrm.bookmarks.cd_line(p)
+                    entry.push("path", std.json.Value.Str { value: p.clone() })
+                    entry.push("cd", std.json.Value.Str { value: cd })
+                    o.push("${conns[i]}", entry.finish())
+                    found = true
+                }
+            }
+            i = i + 1
+        }
+        if !found {
+            return json_error(404, BK_NOT_FOUND)
+        }
+        json_ok(o.finish())
+    } catch {
+        http.Answered { answer: a } => fail http.Answered { answer: a },
+        wrm.bookmarks.BookmarkError.NotFound => fail http.Answered { answer: json_error(404, BK_NOT_FOUND) },
+        sql.Error.Busy | sql.Error.Timeout => fail http.Answered { answer: json_error(503, CONN_BUSY) },
+        _ => fail http.Answered { answer: json_error(503, CONN_DB_DOWN) },
+    }
+    out
+}

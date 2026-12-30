@@ -285,6 +285,12 @@ pub fn delete(caller_id: i64, id: i64) needs { sql.Db } fails { sql.Error, Bookm
     let _ = sql"DELETE FROM bookmarks WHERE id = $id".exec()?
 }
 
+// Sets the sort of one of the owner's bookmarks (the reorder). Another user's id is left alone,
+// as Go's UPDATE with the owner in its WHERE does.
+pub fn set_sort(user_id: i64, id: i64, sort: i64) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"UPDATE bookmarks SET sort = $sort WHERE id = $id AND user_id = $user_id".exec()?
+}
+
 // ─── The connection view ─────────────────────────────
 
 // The tags of a connection: its comma list, split as Go's parseTags does (none for a blank text).
