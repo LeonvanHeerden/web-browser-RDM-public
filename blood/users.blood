@@ -734,7 +734,7 @@ pub fn forward_headers(req: http.Request) -> ForwardHeaders {
 // hostOnly from helpers.go: strip a ":port" suffix and the brackets of an
 // IPv6 literal, the way net.SplitHostPort does. Text that is not an
 // address passes through trimmed; the callers parse before trusting.
-priv fn host_only(hp: str) -> str {
+pub fn host_only(hp: str) -> str {
     let t = std.text.trim(hp)
     if t.starts_with("[") {
         let bytes: [u8] = t

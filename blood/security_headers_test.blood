@@ -1,0 +1,83 @@
+namespace wrm.serve
+
+// Route tests for the security headers (security_headers.blood). The routes run through
+// StaticUi, as the server runs them: the UI page, a static file, an /api/ answer and a refused
+// CSRF answer each carry Go's headers with Go's values. The expected values are the ones
+// security.go's securityMiddleware and contentSecurityPolicy set.
+
+// The headers every answer carries (the fixed values of securityMiddleware).
+priv fn expect_security_headers(res: http.Response, host: str) {
+    assert (res.header("X-Content-Type-Options") ?? "") == "nosniff"
+    assert (res.header("X-Frame-Options") ?? "") == "DENY"
+    assert (res.header("Referrer-Policy") ?? "") == "no-referrer"
+    assert (res.header("Permissions-Policy") ?? "") == "microphone=(self), camera=(), geolocation=(), payment=(), usb=(), interest-cohort=()"
+    assert (res.header("Cross-Origin-Opener-Policy") ?? "") == "same-origin"
+    assert (res.header("Cross-Origin-Resource-Policy") ?? "") == "same-origin"
+    // the CSP: the UI page's inline script is a hash source; the host names the websocket and
+    // the default addon-app ports (addon_app_ports) name the frame source
+    let csp = res.header("Content-Security-Policy") ?? ""
+    assert csp.starts_with("default-src 'self'; script-src 'self' 'sha256-")
+    assert csp.contains("; script-src-attr 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; media-src 'self' blob: data:; connect-src 'self' ws://${host} wss://${host}; frame-src 'self' https://demo.example.test:* http://demo.example.test:*; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
+    // a plain HTTP request gets no HSTS
+    assert res.header("Strict-Transport-Security") is .None
+}
+
+test "security headers: the UI page carries Go's headers" {
+    let patch = try { std.sys.EnvPatch.new().set("BLOOD_STATIC_DIR", "../remote-manager/static")? } catch { std.Malformed => std.sys.EnvPatch.new() }
+    provide { std.sys.SystemFs, std.sys.Env.Fixed(std.sys.EnvMap.apply(std.sys.EnvMap.empty(), patch)), std.sys.Clock.Live, std.sys.Random.Live, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, WrmApi.Http.App, StaticUi, http.Call.Loopback } {
+        wrm.store.ensure_schema()?
+        let idx = http.call(http.Method.Get, "/", "Host: demo.example.test:8787", "")
+        assert idx.status == 200
+        expect_security_headers(idx, "demo.example.test:8787")
+        // no no-store on the UI page: that is for /api/ only
+        assert (idx.header("Cache-Control") ?? "") != "no-store"
+    }
+}
+
+test "security headers: a static file and an /api/ answer" {
+    let patch = try { std.sys.EnvPatch.new().set("BLOOD_STATIC_DIR", "../remote-manager/static")? } catch { std.Malformed => std.sys.EnvPatch.new() }
+    provide { std.sys.SystemFs, std.sys.Env.Fixed(std.sys.EnvMap.apply(std.sys.EnvMap.empty(), patch)), std.sys.Clock.Live, std.sys.Random.Live, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, WrmApi.Http.App, StaticUi, http.Call.Loopback } {
+        wrm.store.ensure_schema()?
+        // a static file: the headers, and its own cache policy untouched
+        let pk = http.call(http.Method.Get, "/static/passkeys.js", "Host: demo.example.test:8787", "")
+        assert pk.status == 200
+        expect_security_headers(pk, "demo.example.test:8787")
+        assert (pk.header("Cache-Control") ?? "") == "no-cache"
+        // an /api/ answer: the headers, and no-store
+        let ver = http.call(http.Method.Get, "/api/version", "Host: demo.example.test:8787", "")
+        assert ver.status == 200
+        expect_security_headers(ver, "demo.example.test:8787")
+        assert (ver.header("Cache-Control") ?? "") == "no-store"
+    }
+}
+
+test "security headers: a refused CSRF answer carries them too" {
+    let patch = try { std.sys.EnvPatch.new().set("BLOOD_STATIC_DIR", "../remote-manager/static")? } catch { std.Malformed => std.sys.EnvPatch.new() }
+    provide { std.sys.SystemFs, std.sys.Env.Fixed(std.sys.EnvMap.apply(std.sys.EnvMap.empty(), patch)), std.sys.Clock.Live, std.sys.Random.Live, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, WrmApi.Http.App, StaticUi, http.Call.Loopback } {
+        wrm.store.ensure_schema()?
+        // a write without the X-WRM-Request header is refused with 403 before any sign-in
+        let bare = http.call(http.Method.Post, "/api/connections", "Host: demo.example.test:8787", "{}")
+        assert bare.status == 403
+        let msg = if bare.body is http.Body.Text(t) { t.clone() } else { "" }
+        assert msg.contains("CSRF protection")
+        expect_security_headers(bare, "demo.example.test:8787")
+        assert (bare.header("Cache-Control") ?? "") == "no-store"
+    }
+}
+
+test "security headers: HSTS follows the setting behind a trusted proxy only" {
+    let patch = try { std.sys.EnvPatch.new().set("BLOOD_STATIC_DIR", "../remote-manager/static")?.set("WRM_TRUST_PROXY", "1")? } catch { std.Malformed => std.sys.EnvPatch.new() }
+    provide { std.sys.SystemFs, std.sys.Env.Fixed(std.sys.EnvMap.apply(std.sys.EnvMap.empty(), patch)), std.sys.Clock.Live, std.sys.Random.Live, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, WrmApi.Http.App, StaticUi, http.Call.Loopback } {
+        wrm.store.ensure_schema()?
+        // the default setting (hsts = 1) sends the long max-age behind a trusted https proxy
+        let on = http.call(http.Method.Get, "/api/version", "Host: demo.example.test:8787\r\nX-Forwarded-Proto: https", "")
+        assert (on.header("Strict-Transport-Security") ?? "") == "max-age=15552000"
+        // the same request without the forwarded scheme gets no HSTS
+        let plain = http.call(http.Method.Get, "/api/version", "Host: demo.example.test:8787", "")
+        assert plain.header("Strict-Transport-Security") is .None
+        // hsts switched off sends max-age=0, which makes a browser forget an earlier entry
+        wrm.store.save("hsts", "0")?
+        let off = http.call(http.Method.Get, "/api/version", "Host: demo.example.test:8787\r\nX-Forwarded-Proto: https", "")
+        assert (off.header("Strict-Transport-Security") ?? "") == "max-age=0"
+    }
+}
