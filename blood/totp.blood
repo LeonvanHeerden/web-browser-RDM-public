@@ -1,0 +1,404 @@
+namespace wrm.totp
+
+// Blood port of the TOTP second factor from remote-manager (totp.go, and the
+// verify and storage calls of users.go: consumeUserSecondFactor's TOTP branch
+// and the 2FA setup and enable steps). RFC 6238 as WRM uses it: HMAC-SHA1,
+// six digits, 30-second steps, a window of one step either side, and replay
+// protection: an accepted step is refused again, and so is every earlier step.
+//
+// Pure except for new_secret (randomness) and the storage helpers at the
+// bottom. No route is wired here: serve.blood still refuses a sign-in for an
+// account with two-factor on (403) until the 2FA routes are ported.
+//
+// Not ported yet: the recovery codes (totp.go newRecoveryCodes and
+// useRecoveryCode, and the enable route's recovery_codes write), and the
+// enable route itself.
+//
+// Secrets: the shared secret is stored encrypted with wrm.crypto.encrypt_with
+// (Go's encryptValue): users.totp_pending while the setup runs, users.totp_secret
+// once the factor is on. Only second_factor and pending_secret read the plain
+// secret, and only to verify or to show the setup. The replay floor
+// (users.totp_last_step) and the enabled flag are plain columns, as in Go.
+//
+// Additive migrations: the totp_* columns and totp_last_step are added by
+// wrm.users.ensure_schema (Go's migration list). This module adds no column.
+
+// ─── Constants (totp.go) ─────────────────────────────
+
+pub const PERIOD: i64 = 30
+pub const ISSUER: str = "Web Remote Manager"
+pub const SECRET_BYTES: u64 = 20
+pub const CODE_MOD: u32 = 1000000u32
+pub const CODE_DIGITS: u64 = 6
+
+// The query escapes of ISSUER, as url.Values.Encode writes them (Go's
+// QueryEscape: a space is '+'). Pinned by a test against the encoder.
+priv const ISSUER_QUERY: str = "Web+Remote+Manager"
+
+// ─── Secret and codes (totp.go) ──────────────────────
+
+// newTOTPSecret: 20 random bytes in base32 without padding (32 characters).
+priv fn new_secret() -> str needs { std.sys.Random } fails { std.os.Errno } {
+    let raw = std.sys.Random.bytes(SECRET_BYTES)?
+    std.enc.base32_str(raw.view_of(), std.enc.Base32.StandardNoPad)
+}
+
+// decodeTOTPSecret: trim, drop the spaces, upper-case, pad to a multiple of
+// eight with '=' and decode RFC 4648 base32. None on any other character.
+priv fn decode_secret(text: str) -> Option<Vec<u8>> {
+    let s = std.text.ascii_upper_str(text.trim().replace(" ", ""))
+    while s.len() % 8 != 0 {
+        s.push("=")
+    }
+    let decoded = try std.enc.base32_decode_vec(std.bytes.of_str(s).view_of(), std.enc.Base32.Standard)
+    decoded.ok()
+}
+
+// totpCodeAt: the six-digit code of one time step (RFC 4226 dynamic
+// truncation of HMAC-SHA1 over the step as eight big-endian bytes).
+priv fn code_at(secret: [u8], step: i64) -> str {
+    let msg = std.bytes.Bytes.new()
+    msg.push_u64_be(step.to_u64())
+    let mac = std.crypto.hmac_sha1(secret, msg.view_of())
+    let off = (mac[19] & 0x0fu8).to_u64()
+    let v: u32 = ((mac[off] & 0x7fu8).to_u32() << 24u32)
+        | (mac[off + 1].to_u32() << 16u32)
+        | (mac[off + 2].to_u32() << 8u32)
+        | mac[off + 3].to_u32()
+    six_digits((v % CODE_MOD).to_u64())
+}
+
+// The decimal of n, zero-padded on the left to CODE_DIGITS.
+priv fn six_digits(n: u64) -> str {
+    let out = std.text.show(n)
+    while out.len() < CODE_DIGITS {
+        out = "0${out}"
+    }
+    out
+}
+
+// The time step of a wall-clock reading: whole seconds since the epoch over
+// PERIOD, floored (Go's time.Now().Unix() / totpPeriod).
+priv fn step_of(now: std.time.Timestamp) -> i64 {
+    let secs = if now.ns >= 0i64 { now.ns / 1000000000i64 } else { (now.ns - 999999999i64) / 1000000000i64 }
+    secs / PERIOD
+}
+
+// totpVerify on the decoded secret. Steps now, now-1 and now+1, in Go's order;
+// a step not after last_step is skipped (the replay rule). Returns the matched
+// step. An empty secret is refused: Go would verify against an empty HMAC key
+// when a stored secret cannot be decrypted, and that must not happen here.
+priv fn verify_at(secret: [u8], code_text: str, last_step: i64, now_step: i64) -> Option<i64> {
+    if secret.len() == 0u64 {
+        return .None
+    }
+    let code = code_text.trim().replace(" ", "")
+    if code.len() != CODE_DIGITS {
+        return .None
+    }
+    let offsets: Vec<i64> = [0i64, -1i64, 1i64]
+    for d in offsets {
+        let step = now_step + d
+        if step <= last_step {
+            continue
+        }
+        let want = std.bytes.of_str(code_at(secret, step))
+        let got = std.bytes.of_str(code)
+        if std.crypto.ct_eq(want.view_of(), got.view_of()) {
+            return .Some(step)
+        }
+    }
+    .None
+}
+
+// totpVerify with the base32 text of the secret, as the Go signature takes it.
+priv fn verify(secret_b32: str, code_text: str, last_step: i64, now_step: i64) -> Option<i64> {
+    let .Some(key) = decode_secret(secret_b32) else {
+        return .None
+    }
+    verify_at(key.view_of(), code_text, last_step, now_step)
+}
+
+// ─── otpauth URI (totpURI) ───────────────────────────
+
+// Go's url.PathEscape. std.url.encode_component escapes the sub-delimiters that
+// PathEscape keeps (`$ & + : = @`), so those are restored after encoding.
+priv fn path_escape(s: str) -> str {
+    let out = ""
+    std.url.encode_component(mut out, s)
+    out.replace("%24", "$").replace("%26", "&").replace("%2B", "+").replace("%3A", ":").replace("%3D", "=").replace("%40", "@")
+}
+
+// The otpauth:// URI an authenticator app reads: the label is
+// "Web Remote Manager:<username>" path-escaped; the query keys are in Go's
+// url.Values.Encode order (algorithm, digits, issuer, period, secret).
+priv fn otpauth_uri(username: str, secret_b32: str) -> str {
+    let label = path_escape("${ISSUER}:${username}")
+    let sec_q = ""
+    std.url.encode_form(mut sec_q, secret_b32)
+    "otpauth://totp/${label}?algorithm=SHA1&digits=6&issuer=${ISSUER_QUERY}&period=30&secret=${sec_q}"
+}
+
+// ─── Storage (users.totp_* columns) ──────────────────
+
+@derive(sql.Row)
+pub struct PendingRow {
+    secret: str,
+}
+
+@derive(sql.Row)
+pub struct FactorRow {
+    enabled: i64,
+    secret: str,
+    last_step: i64,
+}
+
+// Stores the secret of a started setup, encrypted (Go's
+// UPDATE users SET totp_pending = encryptValue(secret)). Returns the rows changed.
+priv fn store_pending(user_id: i64, secret_b32: str, data_key: [u8]) -> i64 needs { sql.Db, std.sys.Random } fails { sql.Error, wrm.crypto.CryptoError, std.crypto.AeadError, std.os.Errno } {
+    let stored = wrm.crypto.encrypt_with(data_key, secret_b32)?
+    sql"UPDATE users SET totp_pending = $stored WHERE id = $user_id".exec()?
+}
+
+// The plain secret of a started setup, or "" when none is started or the
+// stored value cannot be decrypted (Go's decryptValue).
+priv fn pending_secret(user_id: i64, data_key: [u8]) -> str needs { sql.Db } fails { sql.Error } {
+    let row = sql"SELECT COALESCE(totp_pending,'') AS secret FROM users WHERE id = $user_id".query_opt<PendingRow>()?
+    let .Some(r) = row else {
+        return ""
+    }
+    wrm.crypto.decrypt_with(data_key, r.secret) ?? ""
+}
+
+// Turns the factor on with the verified secret. The step that verified the
+// first code becomes the replay floor, and the pending setup is cleared
+// (Go's enable transaction, without the recovery codes). Returns the rows changed.
+priv fn enable_secret(user_id: i64, secret_b32: str, step: i64, data_key: [u8]) -> i64 needs { sql.Db, std.sys.Random } fails { sql.Error, wrm.crypto.CryptoError, std.crypto.AeadError, std.os.Errno } {
+    let stored = wrm.crypto.encrypt_with(data_key, secret_b32)?
+    sql"UPDATE users SET totp_secret = $stored, totp_enabled = 1, totp_pending = '', totp_last_step = $step WHERE id = $user_id".exec()?
+}
+
+// The conditional write of consumeUserSecondFactor: the step is kept only if
+// the stored secret is still the one that was checked and no later step was
+// kept. Returns the rows changed: 1 when the step was kept, 0 when refused.
+priv fn consume_step(user_id: i64, stored_secret: str, step: i64) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"UPDATE users SET totp_last_step = $step WHERE id = $user_id AND totp_enabled = 1 AND totp_secret = $stored_secret AND totp_last_step < $step".exec()?
+}
+
+// The TOTP branch of consumeUserSecondFactor. The code is checked against the
+// decrypted secret and the account's stored replay floor; an accepted step is
+// written back with consume_step, so two concurrent requests cannot both use
+// the same code. False on every other outcome (not enabled, no secret, wrong
+// data key, a refused code, a replay, or a lost write).
+priv fn second_factor(user_id: i64, code: str, now_step: i64, data_key: [u8]) -> bool needs { sql.Db } fails { sql.Error } {
+    let row = sql"SELECT totp_enabled AS enabled, COALESCE(totp_secret,'') AS secret, totp_last_step AS last_step FROM users WHERE id = $user_id".query_opt<FactorRow>()?
+    let .Some(r) = row else {
+        return false
+    }
+    if r.enabled != 1 || r.secret.len() == 0u64 {
+        return false
+    }
+    let plain = wrm.crypto.decrypt_with(data_key, r.secret) ?? ""
+    let .Some(step) = verify(plain, code, r.last_step, now_step) else {
+        return false
+    }
+    consume_step(user_id, r.secret, step)? == 1
+}
+
+// ─── Tests ───────────────────────────────────────────
+
+// The RFC 6238 Appendix B vectors for SHA-1, with the secret
+// "12345678901234567890". The RFC lists eight digits; the six digits WRM uses
+// are the last six of each value.
+test "RFC 6238 SHA-1 vectors, six digits" {
+    let key = std.bytes.of_str("12345678901234567890")
+    assert code_at(key.view_of(), 59i64 / PERIOD) == "287082"
+    assert code_at(key.view_of(), 1111111109i64 / PERIOD) == "081804"
+    assert code_at(key.view_of(), 1111111111i64 / PERIOD) == "050471"
+    assert code_at(key.view_of(), 1234567890i64 / PERIOD) == "005924"
+    assert code_at(key.view_of(), 2000000000i64 / PERIOD) == "279037"
+    assert code_at(key.view_of(), 20000000000i64 / PERIOD) == "353130"
+}
+
+test "the code keeps its leading zeros" {
+    let key = std.bytes.of_str("12345678901234567890")
+    // 1111111109 / 30 gives "081804": the zero is kept.
+    assert code_at(key.view_of(), 1111111109i64 / PERIOD).len() == 6u64
+    assert code_at(key.view_of(), 1111111109i64 / PERIOD).starts_with("0")
+}
+
+// Reference values from Go's totpCodeAt, totpURI and decodeTOTPSecret (the
+// verbatim functions of remote-manager/totp.go), for a second secret that is
+// not an RFC key. Two of the codes start with zero.
+test "codes, URIs and decoding match Go's output on a second secret" {
+    let secret = "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP"
+    let key = decode_secret(secret).get()?
+    let k = key.view_of()
+    assert code_at(k, 1000i64) == "199794"
+    assert code_at(k, 1001i64) == "534909"
+    assert code_at(k, 999i64) == "217149"
+    assert code_at(k, 37037036i64) == "088309"
+    assert code_at(k, 61000000i64) == "016901"
+    assert otpauth_uri("demo.user@example.com", secret) == "otpauth://totp/Web%20Remote%20Manager:demo.user@example.com?algorithm=SHA1&digits=6&issuer=Web+Remote+Manager&period=30&secret=JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP"
+    assert otpauth_uri("a_b-c.d", secret) == "otpauth://totp/Web%20Remote%20Manager:a_b-c.d?algorithm=SHA1&digits=6&issuer=Web+Remote+Manager&period=30&secret=JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP"
+    // Go decodes lower case and spaces the same way; a 29-character secret
+    // decodes (Go's padding rule) to the same 18 bytes.
+    let spaced = decode_secret("jbsw y3dp ehpk 3pxp jbsw y3dp ehpk 3pxp").get()?
+    assert std.enc.hex_str(spaced.view_of()) == "48656c6c6f21deadbeef48656c6c6f21deadbeef"
+    let short = decode_secret("GEZDGNBVGY3TQOJQGEZDGNBVGY3TQ").get()?
+    assert std.enc.hex_str(short.view_of()) == "313233343536373839303132333435363738"
+}
+
+test "the window is one step either side and nothing further" {
+    let key = std.bytes.of_str("12345678901234567890")
+    let k = key.view_of()
+    assert verify_at(k, code_at(k, 999i64), -1i64, 1000i64) == .Some(999i64)
+    assert verify_at(k, code_at(k, 1000i64), -1i64, 1000i64) == .Some(1000i64)
+    assert verify_at(k, code_at(k, 1001i64), -1i64, 1000i64) == .Some(1001i64)
+    assert verify_at(k, code_at(k, 998i64), -1i64, 1000i64) == .None
+    assert verify_at(k, code_at(k, 1002i64), -1i64, 1000i64) == .None
+}
+
+test "an accepted step is refused again, and so is every earlier step" {
+    let key = std.bytes.of_str("12345678901234567890")
+    let k = key.view_of()
+    let c = code_at(k, 1000i64)
+    assert verify_at(k, c, -1i64, 1000i64) == .Some(1000i64)
+    assert verify_at(k, c, 1000i64, 1000i64) == .None
+    assert verify_at(k, code_at(k, 999i64), 1000i64, 1000i64) == .None
+    assert verify_at(k, code_at(k, 1001i64), 1000i64, 1000i64) == .Some(1001i64)
+}
+
+test "spaces are ignored; the code must be exactly six characters" {
+    let key = std.bytes.of_str("12345678901234567890")
+    let k = key.view_of()
+    let c = code_at(k, 1000i64)
+    let spaced = "${c[0..3]} ${c[3..6]}"
+    assert verify_at(k, spaced, -1i64, 1000i64) == .Some(1000i64)
+    assert verify_at(k, "${c}0", -1i64, 1000i64) == .None
+    assert verify_at(k, c[0..5], -1i64, 1000i64) == .None
+    assert verify_at(k, "", -1i64, 1000i64) == .None
+}
+
+test "an empty secret is refused, not verified against an empty key" {
+    let empty = std.bytes.of_str("")
+    let key = std.bytes.of_str("12345678901234567890")
+    let code = code_at(key.view_of(), 1000i64)
+    assert verify_at(empty.view_of(), code, -1i64, 1000i64) == .None
+    assert verify("", code, -1i64, 1000i64) == .None
+}
+
+test "step_of floors the Unix time over the period" {
+    assert step_of(std.time.Timestamp { ns: 0i64 }) == 0i64
+    assert step_of(std.time.Timestamp { ns: 29999999999i64 }) == 0i64
+    assert step_of(std.time.Timestamp { ns: 30000000000i64 }) == 1i64
+    assert step_of(std.time.Timestamp { ns: 1111111109000000000i64 }) == 37037036i64
+}
+
+test "the base32 secret: RFC 4648 vector, spaces and case, round trip" {
+    let bytes = decode_secret("GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ").get()?
+    let hex = std.enc.hex_str(bytes.view_of())
+    assert hex == "3132333435363738393031323334353637383930"
+    let spaced = decode_secret("gezd gnbv gy3t qojq gezd gnbv gy3t qojq").get()?
+    assert std.enc.hex_str(spaced.view_of()) == hex
+    assert decode_secret("GEZDG!").is_none()
+}
+
+test "a new secret is 32 base32 characters and decodes to 20 bytes" {
+    provide { std.sys.Random.Live } {
+        let s = new_secret()?
+        assert s.len() == 32u64
+        let bytes = decode_secret(s).get()?
+        assert bytes.len() == 20u64
+        assert std.enc.base32_str(bytes.view_of(), std.enc.Base32.StandardNoPad) == s
+    }
+}
+
+test "the otpauth URI has Go's shape" {
+    assert otpauth_uri("demo-user", "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ") == "otpauth://totp/Web%20Remote%20Manager:demo-user?algorithm=SHA1&digits=6&issuer=Web+Remote+Manager&period=30&secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"
+}
+
+test "the URI label keeps '@' as Go's PathEscape does" {
+    let uri = otpauth_uri("demo.user@example.com", "GEZDGNBVGY3TQOJQ")
+    assert uri.starts_with("otpauth://totp/Web%20Remote%20Manager:demo.user@example.com?")
+}
+
+test "the issuer query constant is the encoder's output" {
+    let q = ""
+    std.url.encode_form(mut q, ISSUER)
+    assert q == ISSUER_QUERY
+}
+
+test "the secret is stored encrypted and read back only through second_factor" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        wrm.store.ensure_schema()?
+        wrm.users.ensure_schema()?
+        let key = wrm.crypto.legacy_derive_key("demo-totp-key-material-----")
+        let secret = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"
+        sql"INSERT INTO users (username, password_hash, is_admin, created_at) VALUES ('demo-user', 'x', 0, '2026-01-01T00:00:00Z')".exec()?
+        let id = sql.scalar<i64>("SELECT id FROM users WHERE username = 'demo-user'", [])?
+        store_pending(id, secret, key.view_of())?
+        let raw = sql.scalar<str>("SELECT totp_pending FROM users WHERE id = 1", [])?
+        assert raw.starts_with("ENC:")
+        assert !raw.contains(secret)
+        assert pending_secret(id, key.view_of())? == secret
+    }
+}
+
+test "the factor: enable, a code once, replay refused, earlier step refused, next step accepted" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        wrm.store.ensure_schema()?
+        wrm.users.ensure_schema()?
+        let key = wrm.crypto.legacy_derive_key("demo-totp-key-material-----")
+        let k = std.bytes.of_str("12345678901234567890")
+        let secret = std.enc.base32_str(k.view_of(), std.enc.Base32.StandardNoPad)
+        sql"INSERT INTO users (username, password_hash, is_admin, created_at) VALUES ('demo-user', 'x', 0, '2026-01-01T00:00:00Z')".exec()?
+        let id = sql.scalar<i64>("SELECT id FROM users WHERE username = 'demo-user'", [])?
+        assert enable_secret(id, secret, 0i64, key.view_of())? == 1
+        let raw = sql.scalar<str>("SELECT totp_secret FROM users WHERE id = 1", [])?
+        assert raw.starts_with("ENC:")
+        assert !raw.contains(secret)
+        assert second_factor(id, code_at(k.view_of(), 1000i64), 1000i64, key.view_of())?
+        assert !second_factor(id, code_at(k.view_of(), 1000i64), 1000i64, key.view_of())?
+        assert !second_factor(id, code_at(k.view_of(), 999i64), 1000i64, key.view_of())?
+        assert second_factor(id, code_at(k.view_of(), 1001i64), 1000i64, key.view_of())?
+    }
+}
+
+test "consume_step keeps a step once and never moves the floor back" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        wrm.store.ensure_schema()?
+        wrm.users.ensure_schema()?
+        let key = wrm.crypto.legacy_derive_key("demo-totp-key-material-----")
+        let secret = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"
+        sql"INSERT INTO users (username, password_hash, is_admin, created_at) VALUES ('demo-user', 'x', 0, '2026-01-01T00:00:00Z')".exec()?
+        let id = sql.scalar<i64>("SELECT id FROM users WHERE username = 'demo-user'", [])?
+        enable_secret(id, secret, 0i64, key.view_of())?
+        let stored = sql.scalar<str>("SELECT totp_secret FROM users WHERE id = 1", [])?
+        assert consume_step(id, stored, 2000i64)? == 1
+        assert consume_step(id, stored, 2000i64)? == 0
+        assert consume_step(id, stored, 1999i64)? == 0
+        assert consume_step(id, stored, 2001i64)? == 1
+    }
+}
+
+test "a wrong data key, a disabled factor and a missing secret all refuse" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        wrm.store.ensure_schema()?
+        wrm.users.ensure_schema()?
+        let key = wrm.crypto.legacy_derive_key("demo-totp-key-material-----")
+        let other = wrm.crypto.legacy_derive_key("demo-other-key-material-----")
+        let k = std.bytes.of_str("12345678901234567890")
+        let secret = std.enc.base32_str(k.view_of(), std.enc.Base32.StandardNoPad)
+        sql"INSERT INTO users (username, password_hash, is_admin, created_at) VALUES ('demo-user', 'x', 0, '2026-01-01T00:00:00Z')".exec()?
+        sql"INSERT INTO users (username, password_hash, is_admin, created_at) VALUES ('demo-other', 'x', 0, '2026-01-01T00:00:00Z')".exec()?
+        let id = sql.scalar<i64>("SELECT id FROM users WHERE username = 'demo-user'", [])?
+        let other_id = sql.scalar<i64>("SELECT id FROM users WHERE username = 'demo-other'", [])?
+        // Not enabled: only a started setup exists.
+        store_pending(other_id, secret, key.view_of())?
+        assert !second_factor(other_id, code_at(k.view_of(), 1000i64), 1000i64, key.view_of())?
+        enable_secret(id, secret, 0i64, key.view_of())?
+        assert !second_factor(id, code_at(k.view_of(), 1000i64), 1000i64, other.view_of())?
+        assert second_factor(id, code_at(k.view_of(), 1000i64), 1000i64, key.view_of())?
+    }
+}

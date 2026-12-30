@@ -39,6 +39,9 @@ regexes = [
   '''(Forgotten-Passw0rd-1454|Wrong-Passw0rd-1456)''',
   '''pw-ra54-reroute-true-123456''',
   '''pw-pk-second-123456''',
+  # The RFC 6238 Appendix B test key ("12345678901234567890") in base32 (RFC 4648),
+  # public test vector for the TOTP port (blood/totp.blood).
+  '''GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ''',
 ]
 
 [[allowlists]]
