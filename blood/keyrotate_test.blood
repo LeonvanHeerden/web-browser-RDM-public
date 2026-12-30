@@ -1,0 +1,315 @@
+namespace wrm.keyrotate
+
+// Tests of the key rotation (keyrotate.blood). The logic runs on the in-memory file system
+// (std.sys.MemFs) and an in-memory SQLite database; one test checks the file mode on disk.
+// Names are invented: the database is "kr.db" and its files are kr.db.key, .next and .old-<id>.
+
+priv fn k_old() -> Vec<u8> {
+    wrm.crypto.legacy_derive_key("old-demo-key-material-0123456789")
+}
+
+priv fn k_new() -> Vec<u8> {
+    wrm.crypto.legacy_derive_key("new-demo-key-material-0123456789")
+}
+
+priv fn k_third() -> Vec<u8> {
+    wrm.crypto.legacy_derive_key("third-demo-key-material-0123456789")
+}
+
+// The key of a key file, empty when there is none.
+priv fn file_key(path: str) -> Vec<u8> needs { std.sys.Fs } {
+    match wrm.crypto.key_in_file(path) {
+        .Some(k) => k,
+        .None => Vec.new<u8>(),
+    }
+}
+
+// The name of the file a rotation keeps the key file of content in (<path>.old-<id>).
+priv fn kept_name(path: str, content: str) -> str {
+    let id = std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(content).view_of()))
+    "${path}.old-${id[0..8]}"
+}
+
+// A database with a check of key, one encrypted secret under key, and two audit entries
+// written with key. The key file holds key.
+priv fn seed_db(db: str, key: [u8]) -> () needs { sql.Db, std.sys.Fs, std.sys.Random } fails { std.sys.IoError, sql.Error, wrm.crypto.CryptoError, std.crypto.AeadError, std.os.Errno, std.Malformed, wrm.audit.AuditAppendError } {
+    wrm.store.ensure_schema()?
+    wrm.audit.ensure_schema()?
+    sql.exec_script("CREATE TABLE secrets (id INTEGER PRIMARY KEY, label TEXT, value TEXT)")?
+    let v = wrm.crypto.encrypt_with(key, "hunter2")?
+    sql"INSERT INTO secrets (label, value) VALUES ('pw', $v)".exec()?
+    let check = wrm.crypto.key_check_value(key)?
+    let _ = wrm.store.save(wrm.crypto.CHECK_SETTING, check)?
+    let ts = "2026-01-02T03:04:05Z"
+    let _ = wrm.audit.write_entry(key, wrm.audit.AuditEntry { ts: ts.clone(), user_id: 1i64, username: "demo-admin", ip: "127.0.0.1", action: "admin.settings.set", target: "registration", details: "", conn_id: 0i64, session_id: 0i64 }, ts)?
+    let _ = wrm.audit.write_entry(key, wrm.audit.AuditEntry { ts: "2026-01-02T03:04:06Z", user_id: 2i64, username: "demo-user", ip: "::1", action: "login", target: "demo-user", details: "{}", conn_id: 0i64, session_id: 0i64 }, "2026-01-02T03:04:06Z")?
+    std.sys.Fs.write(db, std.bytes.of_str("database"))?
+    std.sys.Fs.write("${db}.key", std.bytes.of_str(wrm.crypto.key_file_content(key)))?
+}
+
+// The stored secret, as it is in the database now.
+priv fn stored_secret() -> str needs { sql.Db } fails { sql.Error } {
+    let rows = sql"SELECT value AS v FROM secrets WHERE label = 'pw'".query_as<wrm.crypto.KeyText>()?
+    rows[0].v.clone()
+}
+
+priv fn check_now() -> str needs { sql.Db } fails { sql.Error } {
+    wrm.store.ensure_schema()?
+    wrm.audit.ensure_schema()?
+    wrm.store.load_all()?.lookup(wrm.crypto.CHECK_SETTING) ?? ""
+}
+
+priv fn memfs_env() -> () {}
+
+test "a rotation re-encrypts the stored secrets and keeps the old key file as a backup" {
+    provide { std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        seed_db("kr.db", k_old().view_of())?
+        let old_content = std.sys.Fs.read_text("kr.db.key")?
+        let report = rotate_to("kr.db", "")?
+        assert report.contains("The encryption key was rotated: 1 value(s)")
+        let new = file_key("kr.db.key")
+        assert std.enc.hex_str(new.view_of()) != std.enc.hex_str(k_old().view_of())
+        assert wrm.crypto.decrypt_with(new.view_of(), stored_secret()?)? == "hunter2"
+        assert (wrm.crypto.decrypt_with(k_old().view_of(), stored_secret()?) ?? "") != "hunter2"
+        assert std.sys.Fs.read_text(kept_name("kr.db.key", old_content))? == old_content
+        assert !std.sys.Fs.exists("kr.db.key.next")?
+        assert check_now()? == wrm.crypto.key_check_value(new.view_of())?
+        assert wrm.audit.verify_report(new.view_of())?.starts_with("ok: 3 entries")
+        // the old key does not open the audit log's new entry (the rotation entry is signed with the new key)
+        assert !wrm.audit.verify_report(k_old().view_of())?.starts_with("ok:")
+    }
+}
+
+test "a refused change rolls the whole rotation back: the old key, the old secret and the files stay" {
+    provide { std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        seed_db("kr.db", k_old().view_of())?
+        sql.exec_script("CREATE TRIGGER refuse_check BEFORE UPDATE ON app_settings WHEN NEW.key = '_encryption_key_check' BEGIN SELECT RAISE(ABORT, 'refused by the test'); END")?
+        let before = std.sys.Fs.read_text("kr.db.key")?
+        let outcome = try {
+            let _ = rotate_to("kr.db", "")?
+            "rotated"
+        } catch {
+            wrm.crypto.KeyError.Refused { reason: r } => r,
+            _ => ?,
+        }
+        assert outcome.contains("nothing was changed")
+        assert std.sys.Fs.read_text("kr.db.key")? == before
+        assert !std.sys.Fs.exists("kr.db.key.next")?
+        assert !std.sys.Fs.exists(kept_name("kr.db.key", before))?
+        assert wrm.crypto.decrypt_with(k_old().view_of(), stored_secret()?)? == "hunter2"
+        assert check_now()? == wrm.crypto.key_check_value(k_old().view_of())?
+        assert wrm.audit.verify_report(k_old().view_of())?.starts_with("ok: 2 entries")
+    }
+}
+
+test "a second rotation keeps the first key as well, and the values open with the newest key" {
+    provide { std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        seed_db("kr.db", k_old().view_of())?
+        let first = std.sys.Fs.read_text("kr.db.key")?
+        let _ = rotate_to("kr.db", "")?
+        let second = std.sys.Fs.read_text("kr.db.key")?
+        let _ = rotate_to("kr.db", "")?
+        let third = file_key("kr.db.key")
+        assert wrm.crypto.decrypt_with(third.view_of(), stored_secret()?)? == "hunter2"
+        assert std.sys.Fs.read_text(kept_name("kr.db.key", first))? == first
+        assert std.sys.Fs.read_text(kept_name("kr.db.key", second))? == second
+        assert check_now()? == wrm.crypto.key_check_value(third.view_of())?
+        assert wrm.audit.verify_report(third.view_of())?.starts_with("ok: 4 entries")
+    }
+}
+
+test "a rotation committed but not moved is finished by the next start" {
+    provide { std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        seed_db("kr.db", k_old().view_of())?
+        let old_content = std.sys.Fs.read_text("kr.db.key")?
+        rotate_to("kr.db", "committed")?
+        assert std.sys.Fs.read_text("kr.db.key")? == old_content
+        assert std.sys.Fs.exists("kr.db.key.next")?
+        let new = file_key("kr.db.key.next")
+        // the database already uses the new key: the start moves it into place
+        let started = wrm.crypto.start_key("kr.db")?
+        assert std.enc.hex_str(started.key.view_of()) == std.enc.hex_str(new.view_of())
+        assert started.pending
+        assert !std.sys.Fs.exists("kr.db.key.next")?
+        assert std.enc.hex_str(file_key("kr.db.key").view_of()) == std.enc.hex_str(new.view_of())
+        assert std.sys.Fs.read_text(kept_name("kr.db.key", old_content))? == old_content
+    }
+}
+
+test "a rotation stopped before the commit leaves the database on the old key; a start ignores the new file" {
+    provide { std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        seed_db("kr.db", k_old().view_of())?
+        rotate_to("kr.db", "key-written")?
+        assert std.sys.Fs.exists("kr.db.key.next")?
+        let started = wrm.crypto.start_key("kr.db")?
+        assert std.enc.hex_str(started.key.view_of()) == std.enc.hex_str(k_old().view_of())
+        assert !started.pending
+        assert wrm.crypto.decrypt_with(k_old().view_of(), stored_secret()?)? == "hunter2"
+        // the next run replaces the leftover and completes
+        let _ = rotate_to("kr.db", "")?
+        assert wrm.crypto.decrypt_with(file_key("kr.db.key").view_of(), stored_secret()?)? == "hunter2"
+        assert !std.sys.Fs.exists("kr.db.key.next")?
+    }
+}
+
+test "a secret inside a JSON text is re-encrypted with the new key" {
+    provide { std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        seed_db("kr.db", k_old().view_of())?
+        let inner = wrm.crypto.encrypt_with(k_old().view_of(), "nested-secret")?
+        let doc = "{\"user\":\"demo\",\"pw\":\"${inner}\"}"
+        sql.exec_script("CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT)")?
+        sql"INSERT INTO notes (body) VALUES ($doc)".exec()?
+        let _ = rotate_to("kr.db", "")?
+        let body = sql"SELECT body AS v FROM notes".query_as<wrm.crypto.KeyText>()?
+        let token = wrm.crypto.secret_tokens(body[0].v)
+        assert token.len() == 1
+        assert wrm.crypto.decrypt_with(file_key("kr.db.key").view_of(), token[0])? == "nested-secret"
+    }
+}
+
+test "a table with an append-only trigger is rotated, and its trigger is put back" {
+    provide { std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        seed_db("kr.db", k_old().view_of())?
+        sql.exec_script("CREATE TABLE file_edits (id INTEGER PRIMARY KEY, body TEXT)")?
+        let v = wrm.crypto.encrypt_with(k_old().view_of(), "edit-body")?
+        sql"INSERT INTO file_edits (body) VALUES ($v)".exec()?
+        sql.exec_script("CREATE TRIGGER file_edits_no_update BEFORE UPDATE ON file_edits BEGIN SELECT RAISE(ABORT, 'append only'); END")?
+        let _ = rotate_to("kr.db", "")?
+        let got = sql"SELECT body AS v FROM file_edits".query_as<wrm.crypto.KeyText>()?
+        assert wrm.crypto.decrypt_with(file_key("kr.db.key").view_of(), got[0].v)? == "edit-body"
+        let triggers = sql"SELECT COUNT(1) FROM sqlite_master WHERE type = 'trigger' AND name = 'file_edits_no_update'".scalar<i64>()?
+        assert triggers == 1
+    }
+}
+
+test "values no key opens are left alone; the report names them" {
+    provide { std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        seed_db("kr.db", k_old().view_of())?
+        let lost = wrm.crypto.encrypt_with(k_third().view_of(), "lost")?
+        sql"INSERT INTO secrets (label, value) VALUES ('lost', $lost)".exec()?
+        let report = rotate_to("kr.db", "")?
+        assert report.contains("WARNING: 1 value(s) could not be opened")
+        assert report.contains("secrets.value (1)")
+        let row = sql"SELECT value AS v FROM secrets WHERE label = 'lost'".query_as<wrm.crypto.KeyText>()?
+        assert row[0].v == lost
+        assert wrm.crypto.decrypt_with(file_key("kr.db.key").view_of(), stored_secret()?)? == "hunter2"
+    }
+}
+
+test "a key that opens none of the values refuses the rotation, and nothing changes" {
+    provide { std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        // the check names the key file's key, but every secret was made with another key
+        wrm.store.ensure_schema()?
+        wrm.audit.ensure_schema()?
+        sql.exec_script("CREATE TABLE secrets (id INTEGER PRIMARY KEY, label TEXT, value TEXT)")?
+        let lost = wrm.crypto.encrypt_with(k_third().view_of(), "lost")?
+        sql"INSERT INTO secrets (label, value) VALUES ('lost', $lost)".exec()?
+        let _ = wrm.store.save(wrm.crypto.CHECK_SETTING, wrm.crypto.key_check_value(k_old().view_of())?)?
+        std.sys.Fs.write("kr.db", std.bytes.of_str("database"))?
+        std.sys.Fs.write("kr.db.key", std.bytes.of_str(wrm.crypto.key_file_content(k_old().view_of())))?
+        let outcome = try {
+            let _ = rotate_to("kr.db", "")?
+            "rotated"
+        } catch {
+            wrm.crypto.KeyError.Refused { reason: r } => r,
+            _ => ?,
+        }
+        assert outcome.contains("opens none of the encrypted values")
+        assert !std.sys.Fs.exists("kr.db.key.next")?
+        assert std.sys.Fs.read_text("kr.db.key")? == wrm.crypto.key_file_content(k_old().view_of())
+    }
+}
+
+test "a running server refuses the rotation; a heartbeat older than a minute does not" {
+    provide { std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        seed_db("kr.db", k_old().view_of())?
+        sql.exec_script("CREATE TABLE server_heartbeat (id INTEGER PRIMARY KEY CHECK (id = 1), pid INTEGER NOT NULL DEFAULT 0, host TEXT NOT NULL DEFAULT '', at TEXT NOT NULL DEFAULT '')")?
+        let now = wrm.audit.now_rfc()
+        sql"INSERT INTO server_heartbeat (id, pid, host, at) VALUES (1, 4242, 'demo-host', $now)".exec()?
+        let outcome = try {
+            let _ = rotate_to("kr.db", "")?
+            "rotated"
+        } catch {
+            wrm.crypto.KeyError.Refused { reason: r } => r,
+            _ => ?,
+        }
+        assert outcome.contains("was running on this database less than a minute ago (demo-host, process 4242)")
+        assert !std.sys.Fs.exists("kr.db.key.next")?
+        let _ = sql"UPDATE server_heartbeat SET at = '2026-01-02T03:04:05Z' WHERE id = 1".exec()?
+        let _ = rotate_to("kr.db", "")?
+        assert wrm.crypto.decrypt_with(file_key("kr.db.key").view_of(), stored_secret()?)? == "hunter2"
+    }
+}
+
+test "a database that is not there is refused before anything is created" {
+    provide { std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        let outcome = try {
+            let _ = rotate_to("missing.db", "")?
+            "rotated"
+        } catch {
+            wrm.crypto.KeyError.Refused { reason: r } => r,
+            _ => ?,
+        }
+        assert outcome.contains("no database at missing.db")
+        assert !std.sys.Fs.exists("missing.db.key")?
+    }
+}
+
+test "a lock held by another process refuses the rotation" {
+    provide { std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        seed_db("kr.db", k_old().view_of())?
+        let held = lock_database("kr.db")?
+        defer std.sys.Fs.close_quiet(move held)
+        let outcome = try {
+            let _ = rotate_to("kr.db", "")?
+            "rotated"
+        } catch {
+            wrm.crypto.KeyError.Refused { reason: r } => r,
+            _ => ?,
+        }
+        assert outcome.contains("is using the database kr.db")
+        assert !std.sys.Fs.exists("kr.db.key.next")?
+    }
+}
+
+// The key file the command writes is 0600 on disk and holds 64 hex characters and a newline.
+test "the new key file is mode 0600 on disk and holds the key as hex" {
+    provide { std.sys.Env.Empty, std.sys.Stdio.Null, std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        let db = "kr-mode-test.db"
+        if std.sys.Fs.exists("${db}.key")? { std.sys.Fs.remove("${db}.key")? }
+        std.sys.Fs.write(db, std.bytes.of_str("database"))?
+        std.sys.Fs.write("${db}.key", std.bytes.of_str(wrm.crypto.key_file_content(k_old().view_of())))?
+        wrm.store.ensure_schema()?
+        wrm.audit.ensure_schema()?
+        let check = wrm.crypto.key_check_value(k_old().view_of())?
+        let _ = wrm.store.save(wrm.crypto.CHECK_SETTING, check)?
+        let _ = rotate_to(db, "")?
+        let st = std.sys.Fs.stat("${db}.key")?
+        assert (st.mode & 511u16) == 384u16
+        let text = std.sys.Fs.read_text("${db}.key")?
+        assert text.len() == 65
+        assert text.ends_with("\n")
+        let kept = kept_name("${db}.key", wrm.crypto.key_file_content(k_old().view_of()))
+        if std.sys.Fs.exists(kept)? { std.sys.Fs.remove(kept)? }
+        if std.sys.Fs.exists("${db}.key")? { std.sys.Fs.remove("${db}.key")? }
+        if std.sys.Fs.exists(db)? { std.sys.Fs.remove(db)? }
+        if std.sys.Fs.exists("${db}.lock")? { std.sys.Fs.remove("${db}.lock")? }
+    }
+}
+
+// After a rotation the audit chain is checked with the earlier key of each range: a changed entry
+// written under the old key, and a removed rotation entry, both fail the check.
+test "the audit chain after a rotation finds a changed old entry and a removed rotation entry" {
+    provide { std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        seed_db("kr.db", k_old().view_of())?
+        let _ = rotate_to("kr.db", "")?
+        let new = file_key("kr.db.key")
+        assert wrm.audit.verify_report(new.view_of())?.starts_with("ok: 3 entries")
+        let _ = sql"UPDATE audit_log SET details = 'changed' WHERE id = 1".exec()?
+        assert !wrm.audit.verify_report(new.view_of())?.starts_with("ok:")
+        let _ = sql"UPDATE audit_log SET details = '' WHERE id = 1".exec()?
+        assert wrm.audit.verify_report(new.view_of())?.starts_with("ok: 3 entries")
+        let _ = sql"DELETE FROM audit_log WHERE id = 3".exec()?
+        assert !wrm.audit.verify_report(new.view_of())?.starts_with("ok:")
+    }
+}

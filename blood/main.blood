@@ -11,7 +11,7 @@ pub fn version() -> str {
 }
 
 pub fn usage() -> str {
-    "usage: wrm <command>\n\ncommands:\n  version         print the version\n  settings        list the default setting specs\n  settings-db     effective settings from the SQLite store\n  settings-set    validate and store one setting\n  secret-encrypt  encrypt one value with the installation key (Go-compatible)\n  secret-decrypt  decrypt one ENC: value with the installation key\n  secret-db       show which connection secrets can be read (no values)\n  sessions-db     saved sessions from the SQLite store (count + list)\n  audit-verify    verify the audit hash chain and its signed mark (DB_PATH=…)\n  audit-trim      remove the audit entries past audit_retention_days (DB_PATH=…)\n  serve           serve the HTTP API and the static UI (PORT=…, DB_PATH=…, BLOOD_STATIC_DIR=…)\n"
+    "usage: wrm <command>\n\ncommands:\n  version         print the version\n  settings        list the default setting specs\n  settings-db     effective settings from the SQLite store\n  settings-set    validate and store one setting\n  secret-encrypt  encrypt one value with the installation key (Go-compatible)\n  secret-decrypt  decrypt one ENC: value with the installation key\n  secret-db       show which connection secrets can be read (no values)\n  sessions-db     saved sessions from the SQLite store (count + list)\n  audit-verify    verify the audit hash chain and its signed mark (DB_PATH=…)\n  audit-trim      remove the audit entries past audit_retention_days (DB_PATH=…)\n  rotate-key      encrypt every stored secret with a new key; the server must be stopped (DB_PATH=…)\n  serve           serve the HTTP API and the static UI (PORT=…, DB_PATH=…, BLOOD_STATIC_DIR=…)\n"
 }
 
 pub fn main() -> u8 needs { std.sys.Host } fails { std.sys.IoError, settings.SettingError, sql.Error, crypto.CryptoError, crypto.KeyError, std.crypto.AeadError, std.os.Errno, std.Malformed, http.RouteConflict } {
@@ -192,11 +192,38 @@ pub fn main() -> u8 needs { std.sys.Host } fails { std.sys.IoError, settings.Set
         }
         return 0
     }
+    if cmd == "rotate-key" {
+        let db_path = std.sys.Env.var("DB_PATH") ?? "wrm.db"
+        if !std.sys.Fs.exists(db_path)? {
+            std.sys.Stdio.eprintln("no database at ${db_path} (set DB_PATH, or use the environment of the service)")
+            return 1
+        }
+        provide { std.sys.Random.Live, std.sys.Clock.Live, sql.sqlite.Open(db_path, .{}) } {
+            let report = try { keyrotate.rotate(db_path)? } catch {
+                crypto.KeyError.Refused { reason: r } => {
+                    std.sys.Stdio.eprintln(r)
+                    return 1
+                }
+                _ => ?
+            }
+            std.sys.Stdio.write_out(report)?
+        }
+        return 0
+    }
     if cmd == "serve" {
         let db_path = std.sys.Env.var("DB_PATH") ?? "wrm.db"
         // PORT env, like the Go binary; a bad value falls back to 8787.
         let port = std.num.parse_u64(std.sys.Env.var("PORT") ?? "8787") catch { std.Malformed => 8787, std.Overflow => 8787 }
         let port16 = if port == 0 || port > 65535 { 8787 } else { port.to_u16() }
+        // The database lock of a running server (keyrotate.lock_database): a rotate-key run, or a
+        // second server, is refused while it is held. Released when the process ends.
+        let lock = keyrotate.lock_database(db_path) catch {
+            crypto.KeyError.Refused { reason: r } => {
+                std.sys.Stdio.eprintln(r)
+                return 1
+            }
+        }
+        defer std.sys.Fs.close_quiet(move lock)
         // StaticUi wraps the API app: everything outside /api/ is served
         // from the static tree (BLOOD_STATIC_DIR, default "static").
         provide { serve.StaticUi, serve.WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, serve.WrmApi.Http.App, std.sys.Random.Live, std.sys.Clock.Live, sql.sqlite.Open(db_path, .{}) } {

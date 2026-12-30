@@ -1,0 +1,490 @@
+namespace wrm.keyrotate
+
+// Blood port of the encryption key rotation (remote-manager/keyrotation.go:
+// rotateEncryptionKeyCLI, rotateDatabase, secretWalk.database, newKeyFile,
+// verifyKeyFile, checkReplaceable, lockDatabaseForRotation, noRecentHeartbeat).
+// The command is `wrm rotate-key` (DB_PATH=...), with the server stopped.
+//
+// Every value WRM encrypts is "ENC:" + base64 wherever it is stored. The rotation
+// walks every text column of every table except audit_log (its rows are signed and
+// never changed; the audit side keeps the earlier signing key instead, audit_ranges.blood),
+// and replaces each value, also inside JSON and inside other encrypted values, so a new
+// column is covered the day it is added. A value that neither the key nor the public
+// default key opens is left as it is and reported.
+//
+// The database and the key are two places, so the order matters. At every moment the key
+// of the database is in <key file> or in <key file>.next, and the check value in the
+// database says which one:
+//   1. refuse while WRM (or another program) uses the database: the lock file <db>.lock is
+//      held exclusively (the serve command holds it too), and a Go server's heartbeat must
+//      be older than a minute
+//   2. write the new key to <key file>.next, sync it and read it back
+//   3. in ONE transaction: encrypt every value with the new key, keep the earlier data keys
+//      and the audit signing key, store the new check value, write security.key_rotated,
+//      and drop the secret that signs short-lived tokens (a start makes a new one)  -> COMMIT
+//   4. keep the old key file as <key file>.old-<id>, move .next to <key file>
+// Stopped before the commit: the database still uses the old key, and .next is ignored.
+// Stopped after it: a start (start_key) or the next run finds the key of .next by the
+// check value and finishes step 4.
+//
+// Not ported: the files WRM encrypts outside the database (Bitwarden and Medium profiles
+// are Go-only for now); the record of the previous keys is still written, so a Go start
+// converts those files. The PostgreSQL form, the cluster nodes, WRM_KEYSTORE and the
+// service key directory are Go-only (WRM_KEYSTORE is refused at start).
+// The lock is IMMEDIATE (sql.tx_write), not EXCLUSIVE: the write lock is what matters here.
+
+const LOCK_SUFFIX: str = ".lock"
+const CHECK_TMP_SUFFIX: str = ".check"
+const PREVIOUS_KEYS_SETTING: str = "_encryption_previous_keys"
+const SECRET_SETTING: str = "_server_secret"
+const HEARTBEAT_WINDOW_NS: i64 = 60000000000i64
+
+// The values of one rotation: how many were read with the old key, and the table.column
+// of each one that no known key opens (Go's secretWalk.readable and unreadable).
+pub struct Tally {
+    readable: i64,
+    unreadable: Vec<str>,
+}
+
+// The row of an id (rowid).
+@derive(sql.Row, Copy)
+pub struct RowRef {
+    id: i64,
+}
+
+// One text cell that may be NULL.
+@derive(sql.Row)
+pub struct OptText {
+    v: Option<str>,
+}
+
+// The heartbeat row a Go server writes (server_heartbeat).
+@derive(sql.Row)
+pub struct HeartbeatRow {
+    at: str,
+    host: str,
+    pid: i64,
+}
+
+// A name in double quotes, as SQLite takes it (quote_ident).
+priv fn quote_ident(s: str) -> str {
+    let inner = std.text.replace(s, "\"", "\"\"")
+    "\"${inner}\""
+}
+
+// The lock file of the database, held exclusively while a command that must be alone with the
+// database runs. The serve command holds it for its whole run, so the two cannot share it.
+// A refusal when another process holds it (flock, not blocking).
+pub fn lock_database(db_path: str) -> std.os.Fd needs { std.sys.Fs } fails { wrm.crypto.KeyError } {
+    let path = "${db_path}${LOCK_SUFFIX}"
+    let fd = try { std.sys.Fs.open(path, std.sys.OpenHow.ReadWriteCreate)? } catch {
+        _ => fail .Refused { reason: "cannot open the lock file ${path} of the database" },
+    }
+    let locked = try {
+        std.sys.Fs.lock(fd, std.os.FlockMode.ExclusiveNonBlocking)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+    if !locked {
+        std.sys.Fs.close_quiet(move fd)
+        fail .Refused { reason: "WRM (or another program) is using the database ${db_path}; stop the WRM service first" }
+    }
+    fd
+}
+
+// noRecentHeartbeat: refuses while a WRM server used the database less than a minute ago (the
+// Go server writes server_heartbeat every 20 seconds). A row that does not parse is no heartbeat.
+priv fn refuse_if_running(now_ns: i64) -> () needs { sql.Db } fails { wrm.crypto.KeyError, sql.Error } {
+    let has = sql"SELECT COUNT(1) FROM sqlite_master WHERE type = 'table' AND name = 'server_heartbeat'".scalar<i64>()?
+    if has == 0 {
+        return
+    }
+    let rows = sql"SELECT at, host, pid FROM server_heartbeat WHERE id = 1".query_as<HeartbeatRow>()?
+    if rows.len() == 0 {
+        return
+    }
+    let recent = try { std.time.parse_rfc3339(rows[0].at.clone())?.ns > now_ns - HEARTBEAT_WINDOW_NS } catch {
+        std.Malformed { .. } => false,
+    }
+    if recent {
+        fail .Refused { reason: "WRM was running on this database less than a minute ago (${rows[0].host}, process ${rows[0].pid}); stop it. After a crash, wait a minute and try again" }
+    }
+}
+
+// checkReplaceable: the key file is replaced by a copy of itself, which refuses a file that is
+// mounted on its own (a container secret). That must be known before the database changes.
+priv fn check_replaceable(path: str) -> () needs { std.sys.Fs } fails { wrm.crypto.KeyError, std.sys.IoError, std.Malformed } {
+    let content = std.sys.Fs.read_text(path)?
+    let tmp = "${path}${CHECK_TMP_SUFFIX}"
+    if !wrm.crypto.write_new_key(tmp, content) {
+        fail .Refused { reason: "the key file ${path} cannot be replaced, nothing was changed. Mount its folder writable for this command, or move the key to a file WRM can write" }
+    }
+    let _ = try { std.sys.Fs.rename(tmp, path)? } catch {
+        std.sys.IoError { .. } => {
+            let _ = drop_file(tmp)
+            fail .Refused { reason: "the key file ${path} cannot be replaced, nothing was changed. Mount its folder writable for this command, or move the key to a file WRM can write" }
+        }
+    }
+}
+
+// Removes a file this command wrote; a file that is already gone is no error.
+priv fn drop_file(p: str) -> bool needs { std.sys.Fs } {
+    try {
+        std.sys.Fs.remove(p)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+}
+
+// Whether the database names key as its key (the check value is written in the same transaction as
+// the walk, so this tells a committed rotation from a rolled back one).
+priv fn check_names(key: [u8]) -> bool needs { sql.Db } fails { sql.Error, std.Malformed } {
+    let stored = wrm.store.load_all()?.lookup(wrm.crypto.CHECK_SETTING) ?? ""
+    stored == wrm.crypto.key_check_value(key)?
+}
+
+// ─── the walk ────────────────────────────────────────────────────────
+
+// The encrypted values of a text, each re-encrypted with new (secretWalk.text). Values that
+// old does not open are kept; the public default key counts as no key (it is migrated by the Go
+// start, as Go's walk leaves them).
+priv fn rewrite_text(old: [u8], new: [u8], legacy: [u8], text: str, depth: u64, where: str, mut tally: Tally) -> str needs { std.sys.Random } fails { wrm.crypto.CryptoError, std.crypto.AeadError, std.os.Errno } {
+    if !text.contains(wrm.crypto.ENC_PREFIX) {
+        return text.clone()
+    }
+    let toks = wrm.crypto.secret_tokens(text)
+    let n = text.len()
+    let out = ""
+    let pos: u64 = 0
+    for tok in toks {
+        let .Some(at) = std.text.find_sub_in(text, pos, n, tok) else { break }
+        out.push(text[pos..at].clone())
+        out.push(rewrite_token(old, new, legacy, tok, depth, where, mut tally)?)
+        pos = at + tok.len()
+    }
+    out.push(text[pos..n].clone())
+    out
+}
+
+// The plain text of an encrypted value, or None when the key does not open it (a wrong key, or a
+// value that is not a whole token). Each failure of the open is named here.
+priv fn open_or_none(key: [u8], tok: str) -> Option<str> {
+    try {
+        .Some(wrm.crypto.decrypt_with(key, tok)?)
+    } catch {
+        wrm.crypto.CryptoError.NoKey => .None,
+        wrm.crypto.CryptoError.BadKeyLength => .None,
+        wrm.crypto.CryptoError.CiphertextShort => .None,
+        wrm.crypto.CryptoError.DecryptFailed => .None,
+        wrm.crypto.CryptoError.Base64Bad => .None,
+        std.crypto.AeadError.BadTag => .None,
+        std.crypto.AeadError.InvalidKeyLength => .None,
+        std.crypto.AeadError.InvalidNonceLength => .None,
+        std.crypto.AeadError.InputTooLong => .None,
+    }
+}
+
+// One encrypted value (secretWalk.token). A token that is not a value (bad base64, too short)
+// is kept without a count, as Go does.
+priv fn rewrite_token(old: [u8], new: [u8], legacy: [u8], tok: str, depth: u64, where: str, mut tally: Tally) -> str needs { std.sys.Random } fails { wrm.crypto.CryptoError, std.crypto.AeadError, std.os.Errno } {
+    if !wrm.crypto.is_secret_token(tok) {
+        return tok.clone()
+    }
+    let plain = open_or_none(old, tok)
+    match plain {
+        .Some(p) => {
+            tally.readable = tally.readable + 1
+            let inner = if depth < 4 {
+                rewrite_text(old, new, legacy, p, depth + 1, where, mut tally)?
+            } else {
+                p
+            }
+            wrm.crypto.encrypt_with(new, inner)?
+        }
+        .None => {
+            let other = open_or_none(legacy, tok)
+            if other is .None {
+                tally.unreadable.push(where.clone())
+            }
+            tok.clone()
+        }
+    }
+}
+
+// One table (secretWalk.table): the rows with a marker in any column, each text column with a
+// value re-encrypted and written back. The append-only triggers of a table are taken off for the
+// update and put back unchanged after it (as Go does for file_edits).
+priv fn rewrite_table(table: str, old: [u8], new: [u8], legacy: [u8], mut tally: Tally) -> () needs { sql.Db, std.sys.Random } fails { wrm.crypto.CryptoError, std.crypto.AeadError, std.os.Errno, sql.Error } {
+    let table_ident = quote_ident(table)
+    let cols = sql"PRAGMA table_info(${sql.frag(table_ident)})".query_as<wrm.crypto.TableColumn>()?
+    if cols.len() == 0 {
+        return
+    }
+    let cond = ""
+    let i: u64 = 0
+    while i < cols.len() {
+        if i > 0 {
+            cond.push(" OR ")
+        }
+        cond.push("instr(CAST(${quote_ident(cols[i].name.clone())} AS BLOB), x'454E433A') > 0")
+        i += 1
+    }
+    let ids = sql.query_as<RowRef>("SELECT rowid AS id FROM ${table_ident} WHERE ${cond}", [])?
+    if ids.len() == 0 {
+        return
+    }
+    let names = sql"SELECT name AS v FROM sqlite_master WHERE type = 'trigger' AND tbl_name = $table ORDER BY name".query_as<wrm.crypto.KeyText>()?
+    let defs = sql"SELECT sql AS v FROM sqlite_master WHERE type = 'trigger' AND tbl_name = $table ORDER BY name".query_as<wrm.crypto.KeyText>()?
+    let k: u64 = 0
+    while k < names.len() {
+        let _ = sql"DROP TRIGGER ${sql.frag(quote_ident(names[k].v.clone()))}".exec()?
+        k += 1
+    }
+    let r: u64 = 0
+    while r < ids.len() {
+        let id = ids[r].id
+        let c: u64 = 0
+        while c < cols.len() {
+            let ident = quote_ident(cols[c].name.clone())
+            let cur = sql"SELECT CAST(${sql.frag(ident)} AS TEXT) AS v FROM ${sql.frag(table_ident)} WHERE rowid = $id".query_as<OptText>()?
+            match cur[0].v.clone() {
+                .Some(text) => {
+                    let where = "${table}.${cols[c].name}"
+                    let next = rewrite_text(old, new, legacy, text, 0, where, mut tally)?
+                    if next != text {
+                        let _ = sql"UPDATE ${sql.frag(table_ident)} SET ${sql.frag(ident)} = $next WHERE rowid = $id".exec()?
+                    }
+                }
+                .None => {}
+            }
+            c += 1
+        }
+        r += 1
+    }
+    let d: u64 = 0
+    while d < defs.len() {
+        let _ = sql.exec(defs[d].v.clone(), [])?
+        d += 1
+    }
+}
+
+// Every table except the audit log (secretWalk.database), in name order.
+priv fn rewrite_database(old: [u8], new: [u8], legacy: [u8], mut tally: Tally) -> () needs { sql.Db, std.sys.Random } fails { wrm.crypto.CryptoError, std.crypto.AeadError, std.os.Errno, sql.Error } {
+    let tables = sql"SELECT name AS v FROM sqlite_master WHERE type = 'table' AND substr(name, 1, 7) != 'sqlite_' ORDER BY name".query_as<wrm.crypto.KeyText>()?
+    let i: u64 = 0
+    while i < tables.len() {
+        if tables[i].v != "audit_log" {
+            rewrite_table(tables[i].v.clone(), old, new, legacy, mut tally)?
+        }
+        i += 1
+    }
+}
+
+// ─── the record of the previous keys ─────────────────────────────────
+
+// The hex list of the earlier data keys, decrypted with the new key (decodePreviousKeys). The
+// walk has already encrypted the record with the new key.
+priv fn previous_keys(new_key: [u8], enc: str) -> Vec<str> fails { wrm.crypto.KeyError } {
+    if enc.len() == 0 {
+        return Vec.new<str>()
+    }
+    let plain = try { wrm.crypto.decrypt_with(new_key, enc)? } catch {
+        _ => fail .Refused { reason: "the record of the previous keys cannot be read with the new key; nothing was changed" },
+    }
+    let list: Vec<str> = std.json.decode(plain) catch {
+        _ => fail .Refused { reason: "the record of the previous keys is not a list of keys; nothing was changed" },
+    }
+    let i: u64 = 0
+    while i < list.len() {
+        if list[i].len() != 64 {
+            fail .Refused { reason: "the record of the previous keys is not a list of keys; nothing was changed" }
+        }
+        i += 1
+    }
+    list
+}
+
+// A list of strings as Go's json.Marshal writes []string (json_str escapes each one as Go does).
+priv fn strings_json(list: [str]) -> str {
+    let parts = Vec.new<str>()
+    let i: u64 = 0
+    while i < list.len() {
+        parts.push(wrm.audit.json_str(list[i].clone()))
+        i += 1
+    }
+    "[${std.text.join(parts, ",")}]"
+}
+
+// ─── the rotation ────────────────────────────────────────────────────
+
+// Everything that belongs to the transaction (rotateDatabase), run with the database as ambient
+// service of the transaction t. Returns the tally of the walk.
+priv fn rotate_in(t: sql.Tx, old_key: [u8], new_key: [u8], legacy: [u8], source: str) -> Tally needs { sql.Db, std.sys.Random } fails { wrm.crypto.KeyError, sql.Error, wrm.crypto.CryptoError, std.crypto.AeadError, std.os.Errno, std.Malformed } {
+    let tally = Tally { readable: 0i64, unreadable: Vec.new<str>() }
+    provide { sql.InTx(t.id()) } {
+        for name in ["app_settings", "audit_log"] {
+            let has = sql"SELECT COUNT(1) FROM sqlite_master WHERE type = 'table' AND name = $name".scalar<i64>()?
+            if has == 0 {
+                fail .Refused { reason: "this is not a database of this WRM version; start WRM once first" }
+            }
+        }
+        rewrite_database(old_key, new_key, legacy, mut tally)?
+        if tally.readable == 0i64 && tally.unreadable.len() > 0 {
+            fail .Refused { reason: "the key from ${source} opens none of the encrypted values in this database; run the command with the environment of the service (DB_PATH, and ENCRYPTION_KEY_FILE or ENCRYPTION_KEY if they are set there)" }
+        }
+        // The signing secret lies in the database in plain, so whoever had the database has it too.
+        // WRM makes a new one at the next start; only tokens that live for minutes depend on it.
+        let _ = sql"DELETE FROM app_settings WHERE key IN ('_server_secret', '_encryption_key_id')".exec()?
+        let enc = sql"SELECT value AS v FROM app_settings WHERE key = '_encryption_previous_keys'".query_as<wrm.crypto.KeyText>()?
+        let stored = if enc.len() > 0 { enc[0].v.clone() } else { "" }
+        let list = previous_keys(new_key, stored)?
+        list.push(std.enc.hex_str(old_key))
+        let record = wrm.crypto.encrypt_with(new_key, strings_json(list.view_of()))?
+        let _ = wrm.store.save(PREVIOUS_KEYS_SETTING, record)?
+        let _ = wrm.store.save(wrm.crypto.CHECK_SETTING, wrm.crypto.key_check_value(new_key)?)?
+    }
+    tally
+}
+
+// The command (rotateEncryptionKeyCLI). stop names the step after which it returns, for the
+// tests: "key-written" leaves the new key in <key file>.next and the database unchanged;
+// "committed" leaves the database committed and <key file>.next not moved (a start must finish it).
+// An empty stop runs the whole command. The report is the text the command prints.
+pub fn rotate_to(db_path: str, stop: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Clock, std.sys.Stdio, sql.Db } fails { wrm.crypto.KeyError, sql.Error, std.sys.IoError, std.Malformed, std.os.Errno } {
+    if !std.sys.Fs.exists(db_path)? {
+        fail .Refused { reason: "no database at ${db_path} (set DB_PATH, or use the environment of the service)" }
+    }
+    let lock = lock_database(db_path)?
+    defer std.sys.Fs.close_quiet(move lock)
+    let now_ns = std.sys.Clock.wall().ns
+    let has_settings = sql"SELECT COUNT(1) FROM sqlite_master WHERE type = 'table' AND name = 'app_settings'".scalar<i64>()? > 0
+    refuse_if_running(now_ns)?
+    let check = if has_settings { wrm.crypto.check_from_settings(wrm.store.load_all()?) } else { "" }
+    let cur = match wrm.crypto.find_key(db_path, check)? {
+        .Some(k) => k,
+        .None => fail .Refused { reason: "no encryption key was found; run the command with the environment of the service (DB_PATH, and ENCRYPTION_KEY_FILE or ENCRYPTION_KEY if they are set there)" },
+    }
+    if cur.pending {
+        wrm.crypto.finish_pending_key(cur.path)
+    }
+    let legacy = wrm.crypto.legacy_derive_key(wrm.crypto.LEGACY_DEFAULT_KEY)
+
+    // 1. The new key, durable and read back, before the database changes.
+    let raw = std.sys.Random.bytes(wrm.crypto.KEY_LEN)?
+    let new_key = raw.clone()
+    let target = if cur.from_env {
+        wrm.crypto.key_file_path(db_path)
+    } else {
+        try { std.sys.Fs.resolve(cur.path)? } catch {
+            std.sys.IoError { .. } => cur.path.clone(),
+        }
+    }
+    if std.sys.Fs.exists(target)? {
+        check_replaceable(target)?
+    }
+    let next = "${target}${wrm.crypto.NEXT_SUFFIX}"
+    if !wrm.crypto.write_new_key(next, wrm.crypto.key_file_content(new_key.view_of())) {
+        fail .Refused { reason: "the new key could not be written to ${next}, nothing was changed" }
+    }
+    let same = match wrm.crypto.key_in_file(next) {
+        .Some(k) => std.enc.hex_str(k.view_of()) == std.enc.hex_str(new_key.view_of()),
+        .None => false,
+    }
+    if !same {
+        let _ = drop_file(next)
+        fail .Refused { reason: "the new key could not be read back from ${next}, nothing was changed" }
+    }
+    if stop == "key-written" {
+        return ""
+    }
+
+    // 2. Everything in the database, in one transaction. A refusal of the walk rolls it back and
+    // drops .next; any other failure keeps .next, which a start ignores unless the commit happened.
+    let source = if cur.from_env { "environment" } else { "file" }
+    let tally = try {
+        sql.tx_write(|mut t: sql.Tx| -> Tally {
+            let walked = rotate_in(t, cur.key.clone(), new_key.clone(), legacy.clone(), source)?
+            let details = "{\"source\":\"${source}\",\"unreadable\":${walked.unreadable.len()},\"values\":${walked.readable}}"
+            let _ = wrm.audit.key_rotated(t, cur.key.clone(), new_key.clone(), wrm.audit.now_rfc(), details)?
+            walked
+        })?
+    } catch {
+        wrm.crypto.KeyError.Refused { reason: r } => {
+            let _ = drop_file(next)
+            fail .Refused { reason: "nothing was changed: ${r}" }
+        }
+        _ => {
+            // A database error: it may have come after the commit. The check value says which
+            // it is; when it cannot be read, .next is kept, because the commit may have happened.
+            let committed = try { check_names(new_key.view_of())? } catch {
+                sql.Error.Connection | sql.Error.Busy | sql.Error.Timeout | sql.Error.UniqueViolation | sql.Error.ForeignKeyViolation | sql.Error.Constraint | sql.Error.NotFound | sql.Error.Decode | sql.Error.Transaction | sql.Error.Usage | sql.Error.Internal => true,
+                sql.Error.Syntax { .. } => true,
+                sql.Error.MigrationMismatch { .. } => true,
+                std.Malformed { .. } => true,
+            }
+            if committed {
+                fail .Refused { reason: "the database change failed after it may have been committed; the new key is in ${next}: do not delete it. Start WRM, which finishes a committed rotation, or run the command again" }
+            }
+            let _ = drop_file(next)
+            fail .Refused { reason: "nothing was changed: the database change failed and was rolled back" }
+        }
+    }
+    if stop == "committed" {
+        return ""
+    }
+
+    // 3. The key file: the old one is kept, .next takes its place. A start finishes this step too.
+    let kept = try { wrm.crypto.promote_key_file(target)? } catch {
+        _ => fail .Refused { reason: "the database uses the new key, but the key file could not be moved. The key is in ${next}: do not delete it. WRM finds it there; move it to ${target}" },
+    }
+
+    // 4. The report.
+    let out = "The encryption key was rotated: ${tally.readable} value(s) in the database use the new key.\n"
+    out.push("  Key:          ${target}\n")
+    if kept.len() > 0 {
+        out.push("  Previous key: ${kept}\n")
+        out.push("                Only database backups from before now need it. Move it off this server; WRM does not delete it.\n")
+    }
+    if cur.from_env {
+        out.push("  ENCRYPTION_KEY in the environment is the previous key now: remove it. WRM reads the new key from the file above.\n")
+    }
+    if tally.unreadable.len() > 0 {
+        out.push("WARNING: ${tally.unreadable.len()} value(s) could not be opened with the previous key either and were left unchanged: ${unreadable_text(tally.unreadable.view_of())}. Enter them again.\n")
+    }
+    out.push("Start WRM again, then make a new backup of the database and, apart from it, of the key.\n")
+    out
+}
+
+// The command as the CLI runs it: no stop point.
+pub fn rotate(db_path: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Clock, std.sys.Stdio, sql.Db } fails { wrm.crypto.KeyError, sql.Error, std.sys.IoError, std.Malformed, std.os.Errno } {
+    rotate_to(db_path, "")?
+}
+
+// "table.column (n), ..." for the names of the values that no key opens, each name once.
+priv fn unreadable_text(names: [str]) -> str {
+    let parts = Vec.new<str>()
+    let i: u64 = 0
+    while i < names.len() {
+        let seen = false
+        let j: u64 = 0
+        while j < i {
+            if names[j] == names[i] {
+                seen = true
+            }
+            j += 1
+        }
+        if !seen {
+            let n: i64 = 0
+            for other in names {
+                if other == names[i] {
+                    n = n + 1
+                }
+            }
+            parts.push("${names[i]} (${n})")
+        }
+        i += 1
+    }
+    std.text.join(parts, ", ")
+}

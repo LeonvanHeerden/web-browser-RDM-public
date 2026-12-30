@@ -1,0 +1,179 @@
+namespace wrm.audit
+
+// Blood port of the signing keys of earlier entries (remote-manager/audit.go:
+// auditChainKey, loadAuditChainKeys, and the record that auditKeyRotated writes;
+// audit_mark.go's signedBy with earlier keys).
+//
+// A rotation of the data key changes the chain key, and audit rows are never
+// rewritten. So each earlier key is kept with the last entry it signed and that
+// entry's hash, in one value of app_settings ("_audit_chain_keys") that is
+// encrypted with the current data key. The keys decrypt nothing; without the
+// data key the ranges cannot be changed.
+//
+// The record is written as Go's json.Marshal writes []auditChainKey (until_id,
+// head, key as hex), so Go reads what Blood writes and the other way round.
+
+const RANGES_SETTING: str = "_audit_chain_keys"
+
+// One earlier signing key: the chain key of the entries up to until_id, and the
+// hash of the entry that ends that range.
+pub struct ChainRange {
+    until_id: i64,
+    head: str,
+    key: Vec<u8>,
+}
+
+// The record's fields with Go's names, for the JSON derive.
+@derive(std.Json)
+pub struct RangeJson {
+    until_id: i64,
+    head: str,
+    key: str,
+}
+
+// Why a record cannot be read. Its callers turn this into a refusal.
+@derive(Copy)
+priv enum RangesError {
+    Bad,
+}
+
+// A list of ranges as Go's json.Marshal writes it, then the bytes as str.
+pub fn ranges_json(list: [ChainRange]) -> str {
+    let out = Vec.new<u8>()
+    out.push(91u8)
+    let i: u64 = 0
+    while i < list.len() {
+        if i > 0 {
+            out.push(44u8)
+        }
+        push_text(mut out, "{\"until_id\":")
+        push_int(mut out, list[i].until_id)
+        push_text(mut out, ",\"head\":")
+        push_json_str(mut out, list[i].head.clone())
+        push_text(mut out, ",\"key\":")
+        push_json_str(mut out, std.enc.hex_str(list[i].key.view_of()))
+        out.push(125u8)
+        i += 1
+    }
+    out.push(93u8)
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+// The ranges of a record that holds them encrypted with data_key. An empty record holds
+// none. None when the record is not encrypted, does not open with the key, or is not a
+// list of valid ranges (loadAuditChainKeys' checks: keys of 32 bytes, ends in order).
+pub fn ranges_of(enc: str, data_key: [u8]) -> Option<Vec<ChainRange>> {
+    if enc.len() == 0 {
+        return .Some(Vec.new<ChainRange>())
+    }
+    try {
+        .Some(parse_ranges(enc, data_key)?)
+    } catch {
+        RangesError.Bad => .None,
+    }
+}
+
+priv fn parse_ranges(enc: str, data_key: [u8]) -> Vec<ChainRange> fails { RangesError } {
+    if !enc.starts_with(wrm.crypto.ENC_PREFIX) {
+        fail .Bad
+    }
+    let plain = try { wrm.crypto.decrypt_with(data_key, enc)? } catch {
+        _ => fail .Bad,
+    }
+    let rows: Vec<RangeJson> = std.json.decode(plain) catch {
+        _ => fail .Bad,
+    }
+    let out = Vec.new<ChainRange>()
+    let i: u64 = 0
+    while i < rows.len() {
+        let key = Vec.new<u8>()
+        let _ = key.push_hex_decoded(rows[i].key.clone()) catch {
+            std.Malformed => fail .Bad,
+        }
+        if key.len() != 32 {
+            fail .Bad
+        }
+        if i > 0 && rows[i].until_id <= rows[i - 1].until_id {
+            fail .Bad
+        }
+        out.push(ChainRange { until_id: rows[i].until_id, head: rows[i].head.clone(), key: key })
+        i += 1
+    }
+    out
+}
+
+// auditMark.signedBy with earlier keys: the mark is signed by the chain key of this log, or
+// by the key of the range its last entry lies in. The ranges are in order of until_id.
+pub fn signed_by(current: [u8], ranges: [ChainRange], m: AuditMark) -> bool {
+    let i: u64 = 0
+    while i < ranges.len() {
+        if m.last_id <= ranges[i].until_id {
+            return mark_signed(ranges[i].key.view_of(), m) || mark_signed(current, m)
+        }
+        i += 1
+    }
+    mark_signed(current, m)
+}
+
+// The data key's chain key, copied into a Vec (a range keeps its key).
+pub fn to_vec(k: [u8]) -> Vec<u8> {
+    let v = Vec.new<u8>()
+    for b in k {
+        v.push(b)
+    }
+    v
+}
+
+// ─── Tests ───────────────────────────────────────────────────────────
+
+priv fn range_key(seed: str) -> Vec<u8> {
+    to_vec(chain_key_of(std.bytes.of_str(seed).view_of()))
+}
+
+priv fn mark_at(last_id: i64, key: [u8]) -> AuditMark {
+    let unsigned = AuditMark { first_id: 1i64, first_ts: "2026-01-02T03:04:05Z", last_id: last_id, last_ts: "2026-01-02T03:04:07Z", hash: "h2:aa", keyed_from: 1i64, mac: "" }
+    AuditMark { first_id: 1i64, first_ts: "2026-01-02T03:04:05Z", last_id: last_id, last_ts: "2026-01-02T03:04:07Z", hash: "h2:aa", keyed_from: 1i64, mac: mark_mac(key, unsigned) }
+}
+
+test "a record of ranges round-trips through its encryption" {
+    provide { std.sys.Random.Live, std.sys.Clock.Live } {
+        let data = std.bytes.of_str("0123456789abcdef0123456789abcdef")
+        let list = Vec.new<ChainRange>()
+        list.push(ChainRange { until_id: 3i64, head: "h2:aa", key: range_key("one") })
+        list.push(ChainRange { until_id: 7i64, head: "h2:bb\"<", key: range_key("two") })
+        let enc = wrm.crypto.encrypt_with(data.view_of(), ranges_json(list.view_of()))?
+        let back = ranges_of(enc, data.view_of()) ?? Vec.new<ChainRange>()
+        assert back.len() == 2
+        assert back[0].until_id == 3i64
+        assert back[1].head == "h2:bb\"<"
+        assert back[1].key.view_of() == range_key("two").view_of()
+    }
+}
+
+test "a record that does not open, is not encrypted or is out of order is refused" {
+    provide { std.sys.Random.Live, std.sys.Clock.Live } {
+        let data = std.bytes.of_str("0123456789abcdef0123456789abcdef")
+        let other = std.bytes.of_str("ffffffffffffffffffffffffffffffff")
+        let list = Vec.new<ChainRange>()
+        list.push(ChainRange { until_id: 5i64, head: "h2:aa", key: range_key("a") })
+        list.push(ChainRange { until_id: 4i64, head: "h2:bb", key: range_key("b") })
+        let enc = wrm.crypto.encrypt_with(data.view_of(), ranges_json(list.view_of()))?
+        assert ranges_of(enc, data.view_of()) is .None
+        assert ranges_of("plain", data.view_of()) is .None
+        assert ranges_of(enc, other.view_of()) is .None
+        assert ranges_of("", data.view_of()) is .Some(_)
+    }
+}
+
+test "signed_by accepts the chain key and the key of the range the mark ends in" {
+    let cur = range_key("current")
+    let old = range_key("old")
+    let list = Vec.new<ChainRange>()
+    list.push(ChainRange { until_id: 4i64, head: "h2:aa", key: old.clone() })
+    assert signed_by(cur.view_of(), list.view_of(), mark_at(3i64, old.view_of()))
+    assert signed_by(cur.view_of(), list.view_of(), mark_at(3i64, cur.view_of()))
+    assert !signed_by(cur.view_of(), list.view_of(), mark_at(3i64, range_key("other").view_of()))
+    // a mark past the last range is signed by the current key only
+    assert !signed_by(cur.view_of(), list.view_of(), mark_at(9i64, old.view_of()))
+    assert signed_by(cur.view_of(), list.view_of(), mark_at(9i64, cur.view_of()))
+}
