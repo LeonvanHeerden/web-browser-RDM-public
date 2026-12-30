@@ -1,0 +1,214 @@
+namespace wrm.security_level
+
+// Blood port of the security levels of remote-manager/security_level.go: the rule table
+// (levelRules), levelNeed and levelMeets, and the deviation table (security_deviations): a
+// setting kept looser than its level, with the note its administrator gave.
+//
+// A rule's order is "|"-separated, loosest first (a value such as "read_only,ask,auto" holds
+// commas itself); an empty order is a number rule. any_of is "|"-separated too. Additive only:
+// ensure_schema is CREATE TABLE IF NOT EXISTS, the same DDL as Go's ensureTable.
+// The routes that write a deviation, and its audit entries, are in admin_settings_routes.blood.
+
+pub struct LevelRule {
+    key: str,
+    order: str,
+    any_of: str,
+    less: bool,
+    zero_off: bool,
+    need_home: str,
+    need_business: str,
+    need_enterprise: str,
+}
+
+// One rule, written in the order of the Go fields.
+priv fn rule(key: str, order: str, any_of: str, less: bool, zero_off: bool, home: str, business: str, enterprise: str) -> LevelRule {
+    LevelRule { key: key.clone(), order: order.clone(), any_of: any_of.clone(), less: less, zero_off: zero_off, need_home: home.clone(), need_business: business.clone(), need_enterprise: enterprise.clone() }
+}
+
+// levelRules (security_level.go), in Go's order. Empty strings are "" (no requirement).
+pub fn level_rules() -> Vec<LevelRule> {
+    let r = []
+    r.push(rule("addon_local_offers", "auto|ask|off", "", false, false, "", "ask", "ask"))
+    r.push(rule("require_https", "0|1", "", false, false, "", "1", "1"))
+    r.push(rule("access_mode", "any|allowlist|proxy", "allowlist|proxy", false, false, "", "allowlist", "allowlist"))
+    r.push(rule("hsts", "0|1", "", false, false, "", "", "1"))
+    r.push(rule("require_2fa", "off|admins|all", "", false, false, "", "all", "all"))
+    r.push(rule("password_min_length", "", "", false, false, "", "12", "14"))
+    r.push(rule("session_idle_hours", "", "", true, false, "", "12", "8"))
+    r.push(rule("session_max_days", "", "", true, false, "", "7", "1"))
+    r.push(rule("login_max_failures", "", "", true, false, "", "5", "5"))
+    r.push(rule("registration", "open|closed", "", false, false, "", "closed", "closed"))
+    r.push(rule("host_key_policy", "off|tofu|strict", "", false, false, "", "tofu", "strict"))
+    r.push(rule("allow_server_keys", "1|0", "", false, false, "", "0", "0"))
+    r.push(rule("update_allow_unsigned", "1|0", "", false, false, "", "0", "0"))
+    r.push(rule("allow_secret_export", "1|0", "", false, false, "", "0", "0"))
+    r.push(rule("allow_link_shares", "1|0", "", false, false, "", "", "0"))
+    r.push(rule("link_share_max_days", "", "", true, true, "", "30", "7"))
+    r.push(rule("ai_full_access", "1|0", "", false, false, "", "0", "0"))
+    r.push(rule("ai_full_access_blocked", "ask|deny", "", false, false, "", "deny", "deny"))
+    r.push(rule("ai_sensitive_reads", "ask|deny", "", false, false, "", "deny", "deny"))
+    r.push(rule("ai_allow_power", "ask|off", "", false, false, "", "off", "off"))
+    r.push(rule("ai_auto_until_grant", "1|0", "", false, false, "", "0", "0"))
+    r.push(rule("ai_mcp_modes", "read_only,ask,auto|read_only,ask|read_only", "", false, false, "", "read_only,ask", "read_only,ask"))
+    r.push(rule("winrm_require_tls", "0|1", "", false, false, "", "1", "1"))
+    r.push(rule("ai_mcp_elicitation", "1|0", "", false, false, "", "0", "0"))
+    r.push(rule("require_step_up", "0|1", "", false, false, "", "1", "1"))
+    r.push(rule("screen_lock_mode", "browser|remember|server", "", false, false, "", "server", "server"))
+    r.push(rule("screen_lock_max_minutes", "", "", true, true, "", "30", "15"))
+    r.push(rule("screen_lock_pin", "1|0", "", false, false, "", "", "0"))
+    r.push(rule("terminal_clipboard_write", "1|0", "", false, false, "", "0", "0"))
+    r.push(rule("terminal_links", "open|confirm|off", "", false, false, "", "confirm", "confirm"))
+    r.push(rule("terminal_inline_images", "1|0", "", false, false, "", "0", "0"))
+    r.push(rule("desktop_clipboard", "1|0", "", false, false, "", "0", "0"))
+    r.push(rule("desktop_file_transfer", "1|0", "", false, false, "", "0", "0"))
+    r.push(rule("local_login", "all|break_glass", "", false, false, "", "", "break_glass"))
+    r.push(rule("audit_enabled", "0|1", "", false, false, "", "1", "1"))
+    r.push(rule("audit_retention_days", "", "", false, false, "", "365", "730"))
+    r.push(rule("session_recording", "0|1", "", false, false, "", "1", "1"))
+    r.push(rule("recording_retention_days", "", "", false, false, "", "", "365"))
+    r.push(rule("password_reset_mail", "all|users|off", "", false, false, "", "", "users"))
+    r.push(rule("cli_password_reset", "alert|stopped|confirm", "", false, false, "", "stopped", "confirm"))
+    r
+}
+
+// The rule of a key, if the table has one.
+pub fn rule_for(key: str) -> Option<LevelRule> {
+    for r in level_rules() {
+        if r.key == key { return .Some(r.clone()) }
+    }
+    .None
+}
+
+// levelNeed: the minimum the level sets for key ("" when it sets none). An unknown level is
+// home, as in Go's levelIndex.
+pub fn level_need(level: str, key: str) -> str {
+    let .Some(r) = rule_for(key) else { return "" }
+    if level == "business" { return r.need_business.clone() }
+    if level == "enterprise" { return r.need_enterprise.clone() }
+    r.need_home.clone()
+}
+
+// The position of an item in a "|"-separated list (None when it is not there).
+priv fn position(list: str, item: str) -> Option<u64> {
+    let parts: Vec<str> = list.split("|")
+    for i in 0..parts.len() {
+        if parts[i] == item { return .Some(i) }
+    }
+    .None
+}
+
+// Go's pos(v) >= pos(need) with pos -1 for an item that is not in the order: an unknown
+// value meets only an unknown need, and any known value meets an unknown need.
+priv fn order_meets(order: str, value: str, need: str) -> bool {
+    match (position(order, value), position(order, need)) {
+        (.None, .None) => true,
+        (.None, .Some(_)) => false,
+        (.Some(_), .None) => true,
+        (.Some(a), .Some(b)) => a >= b,
+    }
+}
+
+// levelMeets: is value at least as strict as need? rule_applies is accessModeRuleApplies (the
+// access mode is a rule only off the personal profile).
+pub fn level_meets(key: str, value: str, need: str, rule_applies: bool) -> bool {
+    if need.len() == 0 { return true }
+    let .Some(r) = rule_for(key) else { return true }
+    if key == "access_mode" && !rule_applies { return true }
+    if r.any_of.len() > 0 {
+        return match position(r.any_of, value) {
+            .Some(_) => true,
+            .None => false,
+        }
+    }
+    if r.order.len() > 0 {
+        return order_meets(r.order, value, need)
+    }
+    let v = try { std.num.parse_i64(value)? } catch { std.Malformed | std.Overflow => return false }
+    let n = try { std.num.parse_i64(need)? } catch { std.Malformed | std.Overflow => return false }
+    if r.zero_off && v == 0 { return n == 0 }
+    if r.less { return v <= n }
+    v >= n
+}
+
+// ─── The deviation table (security_deviations) ───────
+
+// A row as the settings table shows it, with the fields in Go's struct order.
+@derive(sql.Row)
+pub struct Deviation {
+    key: str,
+    value: str,
+    required: str,
+    level: str,
+    note: str,
+    user_id: i64,
+    username: str,
+    created_at: str,
+}
+
+// ensureTable("security_deviations", ...) from main.go.
+pub fn ensure_schema() needs { sql.Db } fails { sql.Error } {
+    sql.exec_script("CREATE TABLE IF NOT EXISTS security_deviations (key TEXT PRIMARY KEY, value TEXT NOT NULL DEFAULT '', required TEXT NOT NULL DEFAULT '', level TEXT NOT NULL DEFAULT '', note TEXT NOT NULL DEFAULT '', user_id INTEGER NOT NULL DEFAULT 0, username TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL DEFAULT '')")?
+}
+
+// Every deviation (readSecurityDeviations).
+pub fn read_all() -> Vec<Deviation> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT key, value, required, level, note, user_id, username, created_at FROM security_deviations".query_as<Deviation>()?
+}
+
+// The note of one deviation, "" when there is none (deviationNote is read from the rows).
+pub fn note_in(rows: Vec<Deviation>, key: str) -> str {
+    for d in rows {
+        if d.key == key { return d.note.clone() }
+    }
+    ""
+}
+
+// Records a deviation: one row per key (recordDeviation's upsert).
+pub fn upsert(row: Deviation) -> i64 needs { sql.Db } fails { sql.Error } {
+    let key = row.key.clone()
+    let value = row.value.clone()
+    let required = row.required.clone()
+    let level = row.level.clone()
+    let note = row.note.clone()
+    let user_id = row.user_id
+    let username = row.username.clone()
+    let created_at = row.created_at.clone()
+    sql"INSERT INTO security_deviations (key, value, required, level, note, user_id, username, created_at) VALUES ($key, $value, $required, $level, $note, $user_id, $username, $created_at) ON CONFLICT(key) DO UPDATE SET value = excluded.value, required = excluded.required, level = excluded.level, note = excluded.note, user_id = excluded.user_id, username = excluded.username, created_at = excluded.created_at".exec()?
+}
+
+// Removes one deviation; the rows removed (removeDeviation audits only a removal).
+pub fn remove(key: str) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"DELETE FROM security_deviations WHERE key = $key".exec()?
+}
+
+test "the table has Go's 40 rules and the lookups read them" {
+    assert level_rules().len() == 40
+    assert level_need("home", "require_https") == ""
+    assert level_need("business", "require_https") == "1"
+    assert level_need("enterprise", "password_min_length") == "14"
+    assert level_need("nonsense", "password_min_length") == ""
+    assert level_need("business", "not_a_key") == ""
+}
+
+test "levelMeets: order, any-of, number and the access mode rule" {
+    // an order rule: the stricter value meets the need, a looser one does not
+    assert level_meets("require_https", "1", "1", true)
+    assert !level_meets("require_https", "0", "1", true)
+    // the ai_mcp_modes list is one value, so its position is found whole
+    assert level_meets("ai_mcp_modes", "read_only", "read_only,ask", true)
+    assert !level_meets("ai_mcp_modes", "read_only,ask,auto", "read_only", true)
+    // a number: at least the need, or at most it for the Less rules
+    assert level_meets("password_min_length", "14", "12", true)
+    assert !level_meets("password_min_length", "10", "12", true)
+    assert level_meets("session_idle_hours", "6", "12", true)
+    assert !level_meets("session_idle_hours", "13", "12", true)
+    // zero means no limit, which is the loosest value of link_share_max_days
+    assert !level_meets("link_share_max_days", "0", "7", true)
+    assert level_meets("link_share_max_days", "5", "7", true)
+    // the access mode is no rule on the personal profile
+    assert level_meets("access_mode", "any", "allowlist", false)
+    assert !level_meets("access_mode", "any", "allowlist", true)
+    assert level_meets("access_mode", "proxy", "allowlist", true)
+    // no need: everything meets it
+    assert level_meets("hsts", "0", "", true)
+}
