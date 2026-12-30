@@ -459,3 +459,79 @@ pub fn bookmarks_resolve_route(req: http.Request) -> http.Response needs { sql.D
     }
     out
 }
+
+// The store of one imported bookmark (bookmarks.go importWinSCPHandler): 1 when it is stored, 0 when
+// the rules or the limit refuse it (Go counts it as skipped). A database error the caller handles
+// (busy, timeout, connection) is counted as neither, as Go's ignored insert error is; any other
+// database error goes on to the 503 of the route.
+priv fn wp_store(user: i64, move name: str, move path: str, move note: str, move now: str) -> i64 needs { sql.Db } fails { sql.Error } {
+    let input = wrm.bookmarks.BookmarkInput { name: name, path: path, note: note, color: "", scope: "global", scope_id: 0, start_dir: false, shared: false, sort: 0 }
+    try {
+        let _ = wrm.bookmarks.create(user, input, now)?
+        1i64
+    } catch {
+        wrm.bookmarks.BookmarkError.PathRequired | wrm.bookmarks.BookmarkError.PathControl | wrm.bookmarks.BookmarkError.TooLong | wrm.bookmarks.BookmarkError.ColorBad | wrm.bookmarks.BookmarkError.FolderNotFound | wrm.bookmarks.BookmarkError.ConnectionNotFound | wrm.bookmarks.BookmarkError.TagNotPorted | wrm.bookmarks.BookmarkError.UnknownScope | wrm.bookmarks.BookmarkError.SharedNotGlobal | wrm.bookmarks.BookmarkError.TooMany | wrm.bookmarks.BookmarkError.NotFound => 0i64,
+        _ => ?,
+    }
+}
+
+// POST /api/bookmarks/import-winscp (bookmarks.go importWinSCPHandler): the CSRF rule, the sign-in, the
+// body (a WinSCP.ini of 4 MB at most, read as text), the duplicates of the owner's bookmarks, the limit
+// and the rules, the audit entry (bookmark.imported, target WinSCP.ini) and the counts: found, imported
+// and skipped. A file over the limit is 400.
+pub fn bookmarks_winscp_route(req: http.Request) -> http.Response needs { sql.Db, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio, wrm.audit_queue.AuditQueue } fails { http.Answered } {
+    if csrf_blocked(req) {
+        return json_error(403, CSRF_MESSAGE)
+    }
+    let out = try {
+        let user = session_user(req)?
+        let bytes = req.body_bytes()
+        if bytes.len() > wrm.bookmarks.WINSCP_MAX_BYTES {
+            return json_error(400, "The file is too large (4 MB at most)")
+        }
+        let text = std.text.from_utf8_lossy(bytes)
+        wrm.store.ensure_schema()?
+        wrm.bookmarks.ensure_schema()?
+        let now = wrm.audit.now_rfc()
+        let found = wrm.bookmarks.winscp_parse(text)
+        let found_n = found.len()
+        let existing = Map.new<str, str>()
+        for row in wrm.bookmarks.list_for_user(user)? {
+            existing.insert(wrm.bookmarks.import_key(row.name, row.path), "1")
+        }
+        let imported: i64 = 0
+        let skipped: i64 = 0
+        for b in found {
+            let key = wrm.bookmarks.import_key(b.name, b.path)
+            if (existing.lookup(key.clone()) ?? "").len() > 0 {
+                skipped = skipped + 1
+                continue
+            }
+            let stored = try { wp_store(user, b.name.clone(), b.path.clone(), b.note.clone(), now.clone())? } catch {
+                sql.Error.Busy | sql.Error.Timeout | sql.Error.Connection => -1i64,
+                _ => ?,
+            }
+            if stored == 1i64 {
+                imported = imported + 1
+                existing.insert(key, "1")
+            } else if stored == 0i64 {
+                skipped = skipped + 1
+            }
+        }
+        let stored_all = wrm.store.load_all()?
+        let env = env_map()
+        let ip = ip_of(req, stored_all, env)
+        let username = username_of(user)
+        audit_write(stored_all, env, ip, user, username, "bookmark.imported", "WinSCP.ini", "{\"imported\":${imported},\"skipped\":${skipped}}")
+        let o = std.json.object()
+        o.push("found", std.json.Value.from_i64(found_n.to_i64()))
+        o.push("imported", std.json.Value.from_i64(imported))
+        o.push("skipped", std.json.Value.from_i64(skipped))
+        json_ok(o.finish())
+    } catch {
+        http.Answered { answer: a } => fail http.Answered { answer: a },
+        sql.Error.Busy | sql.Error.Timeout => fail http.Answered { answer: json_error(503, CONN_BUSY) },
+        _ => fail http.Answered { answer: json_error(503, CONN_DB_DOWN) },
+    }
+    out
+}

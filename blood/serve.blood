@@ -160,6 +160,11 @@ service WrmApi {
     @http.request(req)
     fn bookmarks_resolve(req: http.Request) -> http.Response fails { http.Answered }
 
+    // The WinSCP import of the bookmarks (bookmarks_routes.blood).
+    @http.post(path: "/api/bookmarks/import-winscp")
+    @http.request(req)
+    fn bookmarks_import_winscp(req: http.Request) -> http.Response fails { http.Answered }
+
     // The admin settings table the web UI calls (settings.go apiAdminSettingsHandler, GET and
     // PUT on /api/admin/settings). The routes build Go's answers (admin_settings_routes.blood).
     @http.get(path: "/api/admin/settings")
@@ -1108,6 +1113,10 @@ layer WrmApi.Sqlite: WrmApi needs { sql.Db, std.sys.Env, std.sys.Random, std.sys
 
     fn bookmarks_resolve(req: http.Request) -> http.Response fails { http.Answered } {
         bookmarks_resolve_route(req)?
+    }
+
+    fn bookmarks_import_winscp(req: http.Request) -> http.Response fails { http.Answered } {
+        bookmarks_winscp_route(req)?
     }
 
     // The admin settings table (admin_settings_routes.blood): GET and PUT of /api/admin/settings.
