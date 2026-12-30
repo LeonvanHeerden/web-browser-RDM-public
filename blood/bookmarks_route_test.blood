@@ -60,9 +60,9 @@ test "bookmarks: a missing path, a control character, a bad colour, a tag scope 
         let colour = bk_post("tok-demo-user", "{\"path\":\"/srv/a\",\"color\":\"red\"}")
         assert colour.status == 400
         assert (colour.body_text()?) == "{\"error\":\"color must be #rrggbb\"}"
-        let tag = bk_post("tok-demo-user", "{\"path\":\"/srv/a\",\"scope\":\"tag\"}")
+        let tag = bk_post("tok-demo-user", "{\"path\":\"/srv/a\",\"scope\":\"tag\",\"tag\":\" : - \"}")
         assert tag.status == 400
-        assert (tag.body_text()?) == "{\"error\":\"tag bookmarks are not ported to this build yet\"}"
+        assert (tag.body_text()?) == "{\"error\":\"tag is required\"}"
         let odd = bk_post("tok-demo-user", "{\"path\":\"/srv/a\",\"scope\":\"weird\"}")
         assert odd.status == 400
         assert (odd.body_text()?) == "{\"error\":\"unknown scope \\\"weird\\\"\"}"
@@ -133,5 +133,45 @@ test "bookmarks: no session is 401, and a request without the CSRF header is 403
         let no_header = http.call_req(with_cookie(http.TestReq.post("/api/bookmarks"), "tok-demo-user").body_json("{\"path\":\"/srv/x\"}"))
         assert no_header.status == 403
         assert bk_count("bookmark.created")? == 0
+    }
+}
+
+test "bookmarks: a tag bookmark is stored with its normalized tag and no scope id; the view shows it only where the tag is; a gap tag is refused" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        conn_put_key()?
+        let user = seed_user("demo-user", "hunter2", 0, 0, 0, 0)?
+        seed_session(user, "tok-demo-user", 30 * 86400)?
+        let web = http.call_req(with_cookie(csrf_req(http.TestReq.post("/api/connections")), "tok-demo-user").body_json("{\"name\":\"demo-web\",\"protocol\":\"SSH\",\"host\":\"192.0.2.10\",\"username\":\"demo-user\",\"auth_method\":\"PASSWORD\",\"password\":\"demo-pass-1\",\"tags\":[\"env:prod\"]}"))
+        assert web.status == 201
+        let db = http.call_req(with_cookie(csrf_req(http.TestReq.post("/api/connections")), "tok-demo-user").body_json("{\"name\":\"demo-db\",\"protocol\":\"SSH\",\"host\":\"192.0.2.11\",\"username\":\"demo-user\",\"auth_method\":\"PASSWORD\",\"password\":\"demo-pass-1\",\"tags\":[\"role:db\"]}"))
+        assert db.status == 201
+        let web_id = sql"SELECT id FROM connections WHERE name = 'demo-web'".scalar<i64>()?
+        let db_id = sql"SELECT id FROM connections WHERE name = 'demo-db'".scalar<i64>()?
+        let made = bk_post("tok-demo-user", "{\"path\":\"/srv/tagged\",\"scope\":\"tag\",\"tag\":\" Env : Prod \",\"scope_id\":${web_id}}")
+        assert made.status == 200
+        let text = made.body_text()?
+        assert text.contains("\"scope\":\"tag\"")
+        assert text.contains("\"tag\":\"env:prod\"")
+        assert text.contains("\"scope_id\":0")
+        let stored = sql"SELECT COUNT(*) FROM bookmarks WHERE scope = 'tag' AND tag = 'env:prod' AND scope_id = 0".scalar<i64>()?
+        assert stored == 1
+        let gap = bk_post("tok-demo-user", "{\"path\":\"/srv/x\",\"scope\":\"tag\",\"tag\":\"ab\\u0345\"}")
+        assert gap.status == 400
+        assert (gap.body_text()?).contains("tag has a character this build cannot check yet")
+        let on_web = http.call_req(with_cookie(http.TestReq.get("/api/bookmarks?conn=${web_id}"), "tok-demo-user"))
+        assert on_web.status == 200
+        assert (on_web.body_text()?).contains("\"resolved\":\"/srv/tagged\"")
+        let on_db = http.call_req(with_cookie(http.TestReq.get("/api/bookmarks?conn=${db_id}"), "tok-demo-user"))
+        assert on_db.status == 200
+        assert !(on_db.body_text()?).contains("/srv/tagged")
+        let bid = sql"SELECT id FROM bookmarks WHERE scope = 'tag'".scalar<i64>()?
+        let changed = bk_put("${bid}", "tok-demo-user", "{\"path\":\"/srv/tagged\",\"scope\":\"tag\",\"tag\":\"Demo Tag\"}")
+        assert changed.status == 200
+        assert (changed.body_text()?).contains("\"tag\":\"demo-tag\"")
+        let blank = bk_put("${bid}", "tok-demo-user", "{\"path\":\"/srv/tagged\",\"scope\":\"tag\",\"tag\":\"!!\"}")
+        assert blank.status == 400
+        assert (blank.body_text()?) == "{\"error\":\"tag is required\"}"
+        assert bk_count("bookmark.created")? == 1
+        assert bk_count("bookmark.updated")? == 1
     }
 }

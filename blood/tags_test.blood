@@ -1,0 +1,60 @@
+namespace wrm.tags
+
+// Tests of the tag normalizer (tags.blood), against the outputs of Go's normalizeTag (inventory.go)
+// on the same inputs. A refused text is answered "<gap>" here. Invented names only: demo-web, demo-tag.
+
+priv fn tn(raw: str) -> str {
+    try { normalize_tag(raw)? } catch {
+        TagError.Gap => "<gap>",
+    }
+}
+
+test "tags: the ASCII rules: lower case, words joined with a dash, the colon spaces dropped, the other characters stripped" {
+    assert tn("Env : Prod") == "env:prod"
+    assert tn("  Web   Server  ") == "web-server"
+    assert tn("a,b;c|d") == "abcd"
+    assert tn(":-x-:") == "x"
+    assert tn("rack/a12@dc1+1#x_y.z") == "rack/a12@dc1+1#x_y.z"
+    assert tn("!!!") == ""
+    assert tn("") == ""
+    assert tn("   ") == ""
+    assert tn("a\tb\nc\u{000B}d\u{000C}e\rf") == "a-b-c-d-e-f"
+    assert tn("env\u{00A0}:prod") == "env-:prod"
+}
+
+test "tags: accented Latin, Cyrillic, Greek and CJK are kept and lower-cased as Go does; a combining accent is stripped" {
+    assert tn("Café Ünïcode") == "café-ünïcode"
+    assert tn("cafe\u{0301}") == "cafe"
+    assert tn("СЕРВЕР Ж") == "сервер-ж"
+    assert tn("ΟΔΟΣ") == "οδοσ"
+    assert tn("東京 dc1") == "東京-dc1"
+}
+
+test "tags: digits and letter numbers are kept; the fullwidth and the Roman forms are lower-cased" {
+    assert tn("rack 12") == "rack-12"
+    assert tn("２０ ²") == "２０-²"
+    assert tn("Ⅻ") == "ⅻ"
+}
+
+test "tags: a text over 64 bytes is cut at a character boundary, and a cut may leave a dash" {
+    assert tn(std.text.repeat("a", 70)) == std.text.repeat("a", 64)
+    assert tn(std.text.repeat("é", 33)) == std.text.repeat("é", 32)
+    assert tn(std.text.repeat("東", 22)) == std.text.repeat("東", 21)
+    assert tn("${std.text.repeat("a", 63)} b") == "${std.text.repeat("a", 63)}-"
+}
+
+test "tags: a combining mark, a circled letter or a character newer than Unicode 17 is refused, the whole text" {
+    assert tn("a\u{0345}") == "<gap>"
+    assert tn("abc\u{24D0}") == "<gap>"
+    assert tn("\u{0558}") == "<gap>"
+    assert tn("demo-tag") == "demo-tag"
+}
+
+test "tags: is_gap covers the ends of a range and leaves the letters next to it" {
+    assert is_gap(0x0345u32)
+    assert is_gap(0x036Fu32)
+    assert !is_gap(0x0370u32)
+    assert !is_gap(65u32)
+    assert !is_gap(0xE000u32)
+    assert !is_gap(0x10FFFFu32)
+}
