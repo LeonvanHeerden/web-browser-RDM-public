@@ -15,39 +15,8 @@ pub struct VersionInfo {
 }
 
 @derive(std.Json)
-pub struct SettingRow {
-    key: str,
-    value: str,
-}
-
-@derive(std.Json)
 pub struct SettingWrite {
     value: str,
-}
-
-// A database failure on a request path. sql.Error belongs to the sql package
-// and cannot carry an http.Status, so the routes wrap it (500).
-pub struct DbUnavailable {
-    detail: str,
-}
-
-impl http.Status for DbUnavailable {
-    fn status(_e: Self) -> u16 { 500 }
-}
-
-// A refused value: the admin panel shows the message, like a 422 form error.
-// A state-changing request the CSRF rule refuses (security.go
-// securityMiddleware): 403.
-pub struct CsrfBlocked {
-    detail: str,
-}
-
-impl http.Status for CsrfBlocked {
-    fn status(_e: Self) -> u16 { 403 }
-}
-
-impl http.Status for wrm.settings.SettingError {
-    fn status(_e: Self) -> u16 { 422 }
 }
 
 @derive(http.Api)
@@ -55,15 +24,17 @@ service WrmApi {
     @http.get(path: "/api/version")
     fn version() -> VersionInfo
 
+    // The settings table (main.go apiAdminSettingsHandler, GET). Both routes take the
+    // request: the sign-in and the administrator check read the session cookie, and
+    // the write also runs the CSRF rule. Their answers are built here, so they
+    // fail http.Answered with the ready Response, as the auth routes do.
     @http.get(path: "/api/settings")
-    fn settings() -> Vec<SettingRow> fails { DbUnavailable }
-
-    // The CSRF check needs the request (its headers), so the route takes it;
-    // @http.request parameters are left out of the typed contract.
-    @http.post(path: "/api/settings/{key}")
-    @http.body(w)
     @http.request(req)
-    fn set(key: str, w: SettingWrite, req: http.Request) -> SettingRow fails { wrm.settings.SettingError, DbUnavailable, std.NotFound, CsrfBlocked }
+    fn settings(req: http.Request) -> http.Response fails { http.Answered }
+
+    @http.post(path: "/api/settings/{key}")
+    @http.request(req)
+    fn set(key: str, req: http.Request) -> http.Response fails { http.Answered }
 
     // The sign-in surface (P3, users.go). These take the whole request: the
     // cookie, the forwarding headers and the JSON body all matter, and the
@@ -368,32 +339,57 @@ layer WrmApi.Sqlite: WrmApi needs { sql.Db, std.sys.Env, std.sys.Random, std.sys
         VersionInfo { version: "wrm-blood 0.2.0 (Blood port of WRM PRO)" }
     }
 
-    fn settings() -> Vec<SettingRow> fails { DbUnavailable } {
-        let rows = try {
+    // GET /api/settings (main.go apiAdminSettingsHandler, GET): every setting's
+    // effective value (getSetting: the environment, else the stored value, else the
+    // default). The sign-in and the administrator come first (requireAdmin).
+    fn settings(req: http.Request) -> http.Response fails { http.Answered } {
+        let _admin = admin_user(req)?
+        let out = try {
             wrm.store.ensure_schema()?
-            let out = Vec.new<SettingRow>()
+            let stored = wrm.store.load_all()?
+            let env = env_map()
+            let items = std.buf.new<std.json.Value>()
             for s in wrm.settings.default_specs() {
-                out.push(SettingRow { key: s.key.clone(), value: s.default.clone() })
+                items.push(setting_json(s.key, wrm.settings.get_setting(s.key, stored, env)))
             }
-            out
-        } catch { _ => fail DbUnavailable { detail: "database unavailable" } }
-        rows
+            json_ok(std.json.Value.List { items: items })
+        } catch {
+            _ => fail http.Answered { answer: json_error(500, "database unavailable") }
+        }
+        out
     }
 
-    fn set(key: str, w: SettingWrite, req: http.Request) -> SettingRow fails { wrm.settings.SettingError, DbUnavailable, std.NotFound, CsrfBlocked } {
+    // POST /api/settings/{key} (apiAdminSettingsHandler, PUT, for one key). The order
+    // is Go's middleware then handler: the CSRF rule, the sign-in and the administrator,
+    // the body ("Bad JSON"), the key ("unknown setting", 404), the value (422, the
+    // refusal of validate), then the store. 200 with the stored row.
+    fn set(key: str, req: http.Request) -> http.Response fails { http.Answered } {
         if csrf_blocked(req) {
-            fail CsrfBlocked { detail: "Request blocked by CSRF protection — reload the page and try again" }
+            return json_error(403, CSRF_MESSAGE)
+        }
+        let _admin = admin_user(req)?
+        let .Some(w) = decode_setting(req.body_bytes()) else {
+            return json_error(400, "Bad JSON")
         }
         let .Some(sp) = wrm.settings.spec_for(wrm.settings.default_specs(), key) else {
-            fail std.NotFound {}
+            return json_error(404, "unknown setting ${key}")
         }
-        let v = wrm.settings.validate(sp, w.value)?
-        let made = try {
+        let v = try {
+            wrm.settings.validate(sp, w.value)?
+        } catch {
+            wrm.settings.SettingError.BadBool => fail http.Answered { answer: json_error(422, "${key}: expected true/false") },
+            wrm.settings.SettingError.NotAnInt => fail http.Answered { answer: json_error(422, "${key}: expected a whole number") },
+            wrm.settings.SettingError.OutOfRange => fail http.Answered { answer: json_error(422, "${key}: out of range") },
+            wrm.settings.SettingError.BadChoice => fail http.Answered { answer: json_error(422, "${key}: not one of the allowed values") },
+        }
+        let out = try {
             wrm.store.ensure_schema()?
             wrm.store.save(key, v)?
-            SettingRow { key: key.clone(), value: v }
-        } catch { _ => fail DbUnavailable { detail: "database unavailable" } }
-        made
+            json_ok(setting_json(key, v))
+        } catch {
+            _ => fail http.Answered { answer: json_error(500, "database unavailable") }
+        }
+        out
     }
 
     // GET /api/auth/config (users.go): the sign-in page's facts — whether an
@@ -886,6 +882,47 @@ priv fn session_user(req: http.Request) -> i64 needs { sql.Db, std.sys.Env, std.
     s.user_id
 }
 
+// requireAdmin (users.go) for the settings routes: the sign-in first (session_user,
+// with its refusals), then the account must be an administrator and not disabled
+// (Go's readIsAdmin reads is_admin with disabled = 0). A signed-in account that is
+// not an administrator is 403 "Admin access required". The answer is the user's id.
+priv fn admin_user(req: http.Request) -> i64 needs { sql.Db, std.sys.Env, std.sys.Clock } fails { http.Answered } {
+    let user = session_user(req)?
+    let found = try {
+        wrm.users.load_user_by_id(user)?
+    } catch {
+        _ => fail http.Answered { answer: json_error(503, wrm.users.DB_DOWN_MESSAGE) }
+    }
+    let .Some(u) = found else {
+        // The session's account is gone: nobody is signed in for it.
+        fail http.Answered { answer: json_error(401, "Unauthorized") }
+    }
+    if !wrm.users.user_is_admin(u) || wrm.users.user_disabled(u) {
+        fail http.Answered { answer: json_error(403, "Admin access required") }
+    }
+    user
+}
+
+// The body of a setting write: {"value": "..."}. A body that is not a JSON object,
+// or has no string value, is Bad JSON (the same rule as decode_session).
+priv fn decode_setting(bytes: [u8]) -> Option<SettingWrite> {
+    let out = try {
+        let w: SettingWrite = std.json.decode_bytes<SettingWrite>(bytes)?
+        .Some(w)
+    } catch {
+        std.json.Bad { .. } => .None
+    }
+    out
+}
+
+// One setting row as the admin table reads it: {"key": ..., "value": ...}.
+priv fn setting_json(key: str, value: str) -> std.json.Value {
+    let o = std.json.object()
+    o.push("key", std.json.Value.Str { value: key.clone() })
+    o.push("value", std.json.Value.Str { value: value.clone() })
+    o.finish()
+}
+
 // The local time as RFC 3339 (Go's time.Now() in the server's zone, which the
 // sessions' defaults use). Without a zone offset the stamp is UTC (the
 // deviation in sessions_payload.blood).
@@ -989,31 +1026,88 @@ test "version endpoint answers" {
     }
 }
 
-test "settings endpoint lists the full table" {
+// A session cookie for an account, signed in through the login route (the path the
+// browser takes): the account's password is hunter2.
+priv fn sign_in_cookie(name: str) -> str needs { http.App } {
+    let res = http.call_req(csrf_req(http.TestReq.post("/api/auth/login")).body_json("{\"username\":\"${name}\",\"password\":\"hunter2\"}"))
+    cookie_of(res, "wrm_session")
+}
+
+// The settings table needs a signed-in administrator (apiAdminSettingsHandler).
+test "settings: the table needs a signed-in administrator" {
     provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, WrmApi.Http.App, http.Call.Loopback } {
-        let api = WrmApi.Http.Client { base: "http://local" }
-        let all = api.settings()?
-        assert all.len() == 231
+        let _ = seed_user("demo-admin", "hunter2", 1, 0, 0, 0)?
+        let _ = seed_user("demo-user", "hunter2", 0, 0, 0, 0)?
+        // no sign-in: 401
+        let bare = http.call_req(http.TestReq.get("/api/settings"))
+        assert bare.status == 401
+        assert (bare.body_text()?).contains("\"error\":\"Unauthorized\"")
+        // signed in, not an administrator: 403
+        let user = sign_in_cookie("demo-user")
+        assert user.len() > 0
+        let denied = http.call_req(http.TestReq.get("/api/settings").header("Cookie", "wrm_session=${user}"))
+        assert denied.status == 403
+        assert (denied.body_text()?).contains("Admin access required")
+        // the administrator reads the whole table
+        let admin = sign_in_cookie("demo-admin")
+        let all = http.call_req(http.TestReq.get("/api/settings").header("Cookie", "wrm_session=${admin}"))
+        assert all.status == 200
+        assert ((all.body_text()?).split("\"key\":").len() - 1) == 231
+    }
+}
+
+test "settings: a write needs the CSRF header, then a signed-in administrator" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        let _ = seed_user("demo-admin", "hunter2", 1, 0, 0, 0)?
+        let _ = seed_user("demo-user", "hunter2", 0, 0, 0, 0)?
+        wrm.store.ensure_schema()?
+        // no CSRF header and no sign-in: the CSRF refusal comes first (403, not 401)
+        let bare = http.call_req(http.TestReq.post("/api/settings/registration").body_json("{\"value\":\"open\"}"))
+        assert bare.status == 403
+        assert (bare.body_text()?).contains("CSRF")
+        // the CSRF header without a sign-in: 401, and the value is unchanged
+        let anon = http.call_req(csrf_req(http.TestReq.post("/api/settings/registration")).body_json("{\"value\":\"open\"}"))
+        assert anon.status == 401
+        assert (anon.body_text()?).contains("\"error\":\"Unauthorized\"")
+        let stored = wrm.store.load_all()?
+        assert (stored.lookup("registration") ?? "") == ""
+        // a signed-in account that is not an administrator: 403, value unchanged
+        let user = sign_in_cookie("demo-user")
+        let denied = http.call_req(csrf_req(http.TestReq.post("/api/settings/registration")).header("Cookie", "wrm_session=${user}").body_json("{\"value\":\"open\"}"))
+        assert denied.status == 403
+        assert (denied.body_text()?).contains("Admin access required")
+        let kept = wrm.store.load_all()?
+        assert (kept.lookup("registration") ?? "") == ""
+        // the administrator writes: 200, stored, and the table reads it back
+        let admin = sign_in_cookie("demo-admin")
+        let made = http.call_req(csrf_req(http.TestReq.post("/api/settings/registration")).header("Cookie", "wrm_session=${admin}").body_json("{\"value\":\"open\"}"))
+        assert made.status == 200
+        assert (made.body_text()?).contains("\"value\":\"open\"")
+        let saved = wrm.store.load_all()?
+        assert (saved.lookup("registration") ?? "") == "open"
+        let table = http.call_req(http.TestReq.get("/api/settings").header("Cookie", "wrm_session=${admin}"))
+        assert (table.body_text()?).contains("{\"key\":\"registration\",\"value\":\"open\"}")
     }
 }
 
 test "settings endpoint validates and stores a write" {
     provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, WrmApi.Http.App, http.Call.Loopback } {
-        // a write without the CSRF header is refused, before anything is stored
-        let blocked = http.call_req(http.TestReq.post("/api/settings/registration").body_json("{\"value\":\"open\"}"))
-        assert blocked.status == 403
-        wrm.store.ensure_schema()?
-        let stored = wrm.store.load_all()?
-        assert (stored.lookup("registration") ?? "") == ""
+        let _ = seed_user("demo-admin", "hunter2", 1, 0, 0, 0)?
+        let admin = sign_in_cookie("demo-admin")
         // the raw request carries the CSRF header the UI sends
-        let made = http.call_req(http.TestReq.post("/api/settings/registration").header("X-WRM-Request", "1").body_json("{\"value\":\"open\"}"))
+        let made = http.call_req(csrf_req(http.TestReq.post("/api/settings/registration")).header("Cookie", "wrm_session=${admin}").body_json("{\"value\":\"open\"}"))
         assert made.status == 200
         assert (made.body_text()?).contains("\"value\":\"open\"")
         // an invalid value is refused
-        let bad = http.call_req(http.TestReq.post("/api/settings/registration").header("X-WRM-Request", "1").body_json("{\"value\":\"maybe\"}"))
+        let bad = http.call_req(csrf_req(http.TestReq.post("/api/settings/registration")).header("Cookie", "wrm_session=${admin}").body_json("{\"value\":\"maybe\"}"))
         assert bad.status == 422
+        assert (bad.body_text()?).contains("registration: not one of the allowed values")
+        // a body without a value is Bad JSON
+        let bare = http.call_req(csrf_req(http.TestReq.post("/api/settings/registration")).header("Cookie", "wrm_session=${admin}").body_json("{}"))
+        assert bare.status == 400
+        assert (bare.body_text()?).contains("\"error\":\"Bad JSON\"")
         // an unknown key is a 404
-        let missing = http.call_req(http.TestReq.post("/api/settings/no_such_setting").header("X-WRM-Request", "1").body_json("{\"value\":\"x\"}"))
+        let missing = http.call_req(csrf_req(http.TestReq.post("/api/settings/no_such_setting")).header("Cookie", "wrm_session=${admin}").body_json("{\"value\":\"x\"}"))
         assert missing.status == 404
     }
 }
