@@ -667,16 +667,30 @@ at its port as net.SplitHostPort does (a bare IPv6 address is kept). Audit: `boo
 `bookmark.updated` and `bookmark.deleted`, with Go's details keys in Go's sorted order. Deviations:
 a tag scope cannot be created or changed (400; Go's tag normalisation needs Unicode letter classes),
 but a tag bookmark that Go stored is shown, matched on the connection's tags by a case-insensitive
-comparison; reorder, resolve, the WinSCP import and the share access (`share_token`) are not
-declared, so the router answers those paths; a query string this build cannot read is 400 (Go takes
-the pairs it can read); a database error is 503; the events stream is not told of a change. Tests:
-the create and the list with the default name and the audit entry, the refusals (a missing path, a
-control character, a bad colour, a tag scope, an unknown scope, a bad body), the connection view
+comparison; the WinSCP import and the share access (`share_token`) are not declared, so the router
+answers those paths; a query string this build cannot read is 400 (Go takes the pairs it can read);
+a database error is 503; the events stream is not told of a change.
+
+`POST /api/bookmarks/reorder` (bookmarks.go, reorder) gives the ids in the body positions 1, 2, …
+(at most 1000 ids); another user's id is left alone, and no audit entry is written (Go writes none).
+Deviation: a failed write is 503 (Go ignores it and answers ok).
+
+`POST /api/bookmarks/resolve` (bookmarks.go, resolveBookmarkHandler) takes `{"id", "conns"}` and
+answers the bookmark resolved for each of the caller's connections, keyed by connection id. Connections
+of another user are skipped; an unknown bookmark or another user's bookmark is 404 "Not found"; an
+empty or over-200 list is 400. Deviations: a request without a session is 401 (Go answers 404); the
+keys come out in insertion order (Go's JSON map is sorted).
+
+Tests: the create and the list with the default name and the audit entry, the refusals (a missing path,
+a control character, a bad colour, a tag scope, an unknown scope, a bad body), the connection view
 (expansion, the quoted cd line with an apostrophe, the start directory, another user's connection
 "Connection not found"), the owner's update and another user's "Not found", the delete and a second
-delete, and the sign-in and CSRF refusals. Smoke test with the built binary: a connection, a global
-and a connection-scoped bookmark, the view with the start directory, the tag refusal, the delete,
-and the three audit entries.
+delete, and the sign-in and CSRF refusals; reorder (positions, another user's id left alone, a bad
+body, no session); resolve (the expansion, an unknown connection skipped, another user's connection
+and bookmark refused, an empty list). Smoke test with the built binary: a connection, a global and a
+connection-scoped bookmark, the view with the start directory, the tag refusal, the delete, and the
+three audit entries; then reorder (positions, a bad body, no CSRF header), resolve (expansion, an
+unknown bookmark 404, an empty list 400, no session 401) and no audit entry for the reorder.
 
 **P5 — parity & ship gate.** Feature-by-feature diff vs. the Go binary; version,
 CHANGELOG, release notes, help articles (en/hr) per repo conventions; security
