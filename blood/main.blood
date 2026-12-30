@@ -14,7 +14,7 @@ pub fn usage() -> str {
     "usage: wrm <command>\n\ncommands:\n  version         print the version\n  settings        list the default setting specs\n  settings-db     effective settings from the SQLite store\n  settings-set    validate and store one setting\n  secret-encrypt  encrypt one value with the installation key (Go-compatible)\n  secret-decrypt  decrypt one ENC: value with the installation key\n  secret-db       show which connection secrets can be read (no values)\n  sessions-db     saved sessions from the SQLite store (count + list)\n  serve           serve the HTTP API and the static UI (PORT=…, DB_PATH=…, BLOOD_STATIC_DIR=…)\n"
 }
 
-pub fn main() -> u8 needs { std.sys.Host } fails { std.sys.IoError, settings.SettingError, sql.Error, crypto.CryptoError, std.crypto.AeadError, std.os.Errno, std.Malformed, http.RouteConflict } {
+pub fn main() -> u8 needs { std.sys.Host } fails { std.sys.IoError, settings.SettingError, sql.Error, crypto.CryptoError, crypto.KeyError, std.crypto.AeadError, std.os.Errno, std.Malformed, http.RouteConflict } {
     let args = std.os.args()
     if args.len() == 0 {
         std.sys.Stdio.write_out(usage())?
@@ -157,9 +157,19 @@ pub fn main() -> u8 needs { std.sys.Host } fails { std.sys.IoError, settings.Set
         // StaticUi wraps the API app: everything outside /api/ is served
         // from the static tree (BLOOD_STATIC_DIR, default "static").
         provide { serve.StaticUi, serve.WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, serve.WrmApi.Http.App, sql.sqlite.Open(db_path, .{}) } {
+            wrm.store.ensure_schema()?
+            // The encryption key (Go's initEncryptionKey, before the listener): loaded, made
+            // when the database holds nothing encrypted, or refused with Go's message.
+            let key = crypto.start_key(db_path) catch {
+                crypto.KeyError.Refused { reason: r } => {
+                    std.sys.Stdio.eprintln("Refusing to start without the encryption key for stored secrets: ${r}")
+                    return 1
+                }
+                _ => ?
+            }
+            std.sys.Stdio.eprintln("Encryption key for stored secrets: ${key.source}")
             // The first-run setup code (setupcode.go): made while no account exists,
             // printed and written beside the database, retired once accounts exist.
-            wrm.store.ensure_schema()?
             wrm.users.ensure_schema()?
             wrm.setup_code.prepare(db_path)?
             std.sys.Stdio.write_out("WRM Blood port: serving http://127.0.0.1:${port16}/ (Ctrl-C stops)\n")?

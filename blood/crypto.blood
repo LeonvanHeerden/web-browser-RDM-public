@@ -2,7 +2,9 @@ namespace wrm.crypto
 
 // Blood port of the secret encryption from remote-manager/security.go
 // (encryptWith / decryptWith / encryptValue / decryptValue) and the key
-// loading from keystore.go (ENCRYPTION_KEY, ENCRYPTION_KEY_FILE, <db>.key).
+// loading and start-up from keystore.go and security.go (ENCRYPTION_KEY,
+// ENCRYPTION_KEY_FILE, <db>.key, <dir>/keys/wrm.key, the key check value, the
+// refusals and the generated key file).
 //
 // The format is byte-compatible with Go: AES-256-GCM, a fresh random 12-byte
 // nonce per encryption, stored as "ENC:" + base64Std(nonce || ciphertext ||
@@ -11,15 +13,59 @@ namespace wrm.crypto
 // NOTE: Blood's crypto is unaudited (pre-alpha). The owner approved using it
 // for this port; the format stays Go-compatible so the Go binary remains the
 // fallback until Blood's crypto is audited. See blood/PORTING.md.
+//
+// Not ported here (see the start_key notes in blood/PORTING.md): WRM_KEYSTORE
+// (a start with it set is refused), key rotation (its .next files are not
+// finished at start), the public-default-key migration, and the audit mark's
+// signature check (a database with a mark and no key that opens a value is
+// refused).
 
 @derive(Copy)
 pub enum CryptoError {
-    NoKey,            // no ENCRYPTION_KEY, ENCRYPTION_KEY_FILE and no <db>.key
-    KeyFileShort,     // a key file with fewer than 16 characters
+    NoKey,            // no ENCRYPTION_KEY, ENCRYPTION_KEY_FILE and no key file
     BadKeyLength,     // a key that is not 32 bytes after derivation
     CiphertextShort,  // an ENC: value shorter than nonce + tag
     DecryptFailed,    // the tag does not verify (wrong key or damaged data)
     Base64Bad,        // the ENC: payload is not valid base64
+}
+
+// A start-up refusal (Go's log.Fatalf in initEncryptionKey). The reason is the
+// text Go prints after "Refusing to start without the encryption key ...".
+pub enum KeyError {
+    Refused { reason: str },
+}
+
+// The key a start uses and where it came from (Go's dataKey).
+pub struct StartedKey {
+    key: Vec<u8>,
+    from_env: bool,      // ENCRYPTION_KEY is the key
+    env_ignored: bool,   // ENCRYPTION_KEY is set but another key (a key file) is used
+    source: str,         // shown in the log, as Go's encryptionKeySource
+    path: str,           // the key file, "" for the environment
+}
+
+// The encrypted values of a database under one key (Go's secretWalk counts).
+@derive(Copy)
+pub struct SecretCount {
+    readable: i64,
+    unreadable: i64,
+}
+
+// One text value read from SQLite.
+@derive(sql.Row)
+pub struct KeyText {
+    v: str,
+}
+
+// One PRAGMA table_info row (connections.blood's ColInfo); the walk reads the name.
+@derive(sql.Row)
+pub struct TableColumn {
+    cid: i64,
+    name: str,
+    type: str,
+    notnull: i64,
+    dflt_value: Option<str>,
+    pk: i64,
 }
 
 pub const ENC_PREFIX: str = "ENC:"
@@ -27,6 +73,15 @@ pub const NONCE_LEN: u64 = 12
 pub const TAG_LEN: u64 = 16
 pub const KEY_LEN: u64 = 32
 pub const KEY_CHECK_INFO: str = "wrm-data-key-check"
+pub const KEY_ID_INFO: str = "wrm-key-id"
+pub const LEGACY_DEFAULT_KEY: str = "change-this-to-a-secure-32-char!"
+pub const MIN_KEY_CONTENT: u64 = 16
+pub const CHECK_SETTING: str = "_encryption_key_check"
+pub const ID_SETTING: str = "_encryption_key_id"
+pub const ID_PREFIX: str = "id:"
+pub const MARK_SETTING: str = "_audit_mark"
+pub const WRAPPED_FILE: str = "encryption.key.wrapped"
+pub const LOST_KEY_TEXT: str = "If that key is lost for good, wrm -new-encryption-key starts over with another key; the stored passwords and keys are lost then"
 
 // legacyDeriveKey from security.go: a short ENCRYPTION_KEY is filled up with
 // zeros to 32 characters and the first 32 bytes are used as the key. Go
@@ -41,7 +96,8 @@ pub fn legacy_derive_key(v: str) -> Vec<u8> {
 }
 
 // keyFromFileContent from keystore.go: 32 bytes of hex are used as the key,
-// anything else is SHA-256'd.
+// anything else is SHA-256'd. The hex is trimmed first, and it is decoded in
+// either case, as Go's hex.DecodeString does; the hash is of the trimmed text.
 pub fn key_from_content(content: str) -> Vec<u8> {
     let trimmed = content.trim()
     let probe = Vec.new<u8>()
@@ -56,26 +112,15 @@ pub fn key_from_content(content: str) -> Vec<u8> {
     }
 }
 
-// load_key mirrors the order Go uses: ENCRYPTION_KEY, then ENCRYPTION_KEY_FILE,
-// then the automatically generated <db>.key next to the database. The keystore
-// (WRM_KEYSTORE wrapped keys) is not supported here.
-pub fn load_key(db_path: str) -> Vec<u8> needs { std.sys.Env, std.sys.Fs } fails { CryptoError, std.sys.IoError, std.Malformed } {
-    if std.sys.Env.var("ENCRYPTION_KEY") is .Some(v) {
-        return legacy_derive_key(v)
+// The first `words` groups of two bytes of a MAC as lower hex (4 characters
+// each): key_check_value takes 8 (Go's hex(...)[:32]), key_id_value takes 4.
+priv fn hex_prefix(mac: [u8], words: u64) -> str fails { std.Malformed } {
+    let hex = Vec.new<u8>()
+    for i in 0..words {
+        let w = mac[2 * i].to_u64() * 256 + mac[2 * i + 1].to_u64()
+        hex.push_hex(w, 4, .Lower)
     }
-    if std.sys.Env.var("ENCRYPTION_KEY_FILE") is .Some(p) {
-        let text = std.sys.Fs.read_text(p)?
-        if text.trim().len() < 16 {
-            fail .KeyFileShort
-        }
-        return key_from_content(text)
-    }
-    let path = db_path.clone()
-    path.push(".key")
-    if !std.sys.Fs.exists(path)? {
-        fail .NoKey
-    }
-    key_from_content(std.sys.Fs.read_text(path)?)
+    hex.to_str()?
 }
 
 // key_check_value from keystore.go: the first 32 hex characters of
@@ -83,13 +128,508 @@ pub fn load_key(db_path: str) -> Vec<u8> needs { std.sys.Env, std.sys.Fs } fails
 // _encryption_key_check so WRM can tell whether a key matches the database.
 pub fn key_check_value(key: [u8]) -> str fails { std.Malformed } {
     let mac = std.crypto.hmac_sha256(key, std.bytes.of_str(KEY_CHECK_INFO).view_of())
-    let hex = Vec.new<u8>()
-    for i in 0..8 {
-        // two bytes per 4 hex chars: 32 chars, like Go's hex(...)[:32]
-        let w = mac[2 * i].to_u64() * 256 + mac[2 * i + 1].to_u64()
-        hex.push_hex(w, 4, .Lower)
+    hex_prefix(mac, 8)?
+}
+
+// encryptionKeyID from backup.go: the first 16 hex characters of
+// HMAC-SHA256(key, "wrm-key-id"). A restore stores it as _encryption_key_id.
+pub fn key_id_value(key: [u8]) -> str fails { std.Malformed } {
+    let mac = std.crypto.hmac_sha256(key, std.bytes.of_str(KEY_ID_INFO).view_of())
+    hex_prefix(mac, 4)?
+}
+
+// keyFits (keystore.go): the check names the key. Without a check every key
+// fits; "id:<id>" names it by its id.
+pub fn key_fits(check: str, key: [u8]) -> bool fails { std.Malformed } {
+    if check.starts_with(ID_PREFIX) {
+        let id = check[ID_PREFIX.len()..check.len()].clone()
+        return id == key_id_value(key)?
     }
-    hex.to_str()?
+    check.len() == 0 || check == key_check_value(key)?
+}
+
+// storedKeyCheck (keystore.go) from the app_settings values: the check value,
+// else "id:<id>" from a restore, else "" (no check stored).
+pub fn check_from_settings(stored: Map<str, str>) -> str {
+    let c = stored.lookup(CHECK_SETTING) ?? ""
+    if c.len() > 0 {
+        return c.clone()
+    }
+    let id = stored.lookup(ID_SETTING) ?? ""
+    if id.len() > 0 {
+        return "${ID_PREFIX}${id}"
+    }
+    ""
+}
+
+// The start-up rule for a database with no key (Go's missingKeyError): a
+// database that has a key check, or encrypted values, is refused; an empty
+// one gets a new key.
+pub fn refuse_without_key(check: str, secrets: i64) -> bool {
+    check.len() > 0 || secrets > 0
+}
+
+// The content of a generated key file (generateDataKeyFile): the 32 random
+// bytes as hex and a newline.
+pub fn key_file_content(key: [u8]) -> str {
+    "${std.enc.hex_str(key)}\n"
+}
+
+// The key of a key file's content, or None when it is too short to be a key
+// (readPlainKey: fewer than 16 characters after trimming).
+pub fn key_from_file(text: str) -> Option<Vec<u8>> {
+    if text.trim().len() < MIN_KEY_CONTENT {
+        return .None
+    }
+    .Some(key_from_content(text))
+}
+
+// The value of an environment variable: an empty one is unset, as in Go.
+priv fn env_value(name: str) -> str needs { std.sys.Env } {
+    (std.sys.Env.var(name) ?? "").clone()
+}
+
+// The directory of the database (filepath.Dir): "." when it has none.
+priv fn dir_of(db_path: str) -> str {
+    let d = std.path.parent(db_path) catch { std.NotFound => "." }
+    if d.len() == 0 {
+        return "."
+    }
+    d.clone()
+}
+
+// filepath.Join(dir, name) for the names used here.
+priv fn join_dir(dir: str, name: str) -> str {
+    if dir == "." {
+        return name.clone()
+    }
+    if dir.ends_with("/") {
+        return "${dir}${name}"
+    }
+    "${dir}/${name}"
+}
+
+// <db>.key: where Go generates the key (generatedKeyPaths, not a service).
+priv fn key_file_path(db_path: str) -> str {
+    "${db_path}.key"
+}
+
+// <dir>/keys/wrm.key: the second place a key is read from (serviceEncryptionKeyPath).
+priv fn service_key_path(db_path: str) -> str {
+    join_dir(join_dir(dir_of(db_path), "keys"), "wrm.key")
+}
+
+// The wrapped key file (wrappedKeyPath). Only named for the refusal: a key
+// store is not supported here.
+priv fn wrapped_path(db_path: str) -> str needs { std.sys.Env } {
+    let p = env_value("WRM_KEYSTORE_WRAPPED_FILE")
+    if p.len() > 0 {
+        return p
+    }
+    join_dir(dir_of(db_path), WRAPPED_FILE)
+}
+
+// Whether a path is a directory (false when it cannot be read).
+priv fn is_dir(path: str) -> bool needs { std.sys.Fs } {
+    let r = try {
+        match std.sys.Fs.stat(path)?.kind {
+            .Dir => true,
+            _ => false,
+        }
+    } catch { std.sys.IoError => false }
+    r
+}
+
+// readPlainKey: the key of a key file. A missing file, or one too short to be
+// a key, is None without an error; a read failure is reported as text.
+priv fn read_key_result(path: str) -> (Option<Vec<u8>>, str) needs { std.sys.Fs } {
+    let r = try {
+        if !std.sys.Fs.exists(path)? {
+            (.None, "")
+        } else {
+            (key_from_file(std.sys.Fs.read_text(path)?), "")
+        }
+    } catch {
+        std.sys.IoError => (.None, "cannot read encryption key file ${path}"),
+        std.Malformed => (.None, "cannot read encryption key file ${path}"),
+    }
+    r
+}
+
+// The encrypted-value scanner. A token is "ENC:" followed by at least 38 base64
+// characters and up to two "=", as encTokenRe (keyrotation.go) matches it.
+priv fn is_b64(c: u8) -> bool {
+    (c >= 65u8 && c <= 90u8) || (c >= 97u8 && c <= 122u8) || (c >= 48u8 && c <= 57u8) || c == 43u8 || c == 47u8
+}
+
+// secret_tokens returns the encrypted values inside a text, left to right and
+// without overlap, as encTokenRe finds them.
+pub fn secret_tokens(text: str) -> Vec<str> {
+    let out = Vec.new<str>()
+    let b = std.bytes.of_str(text)
+    let n = b.len()
+    let pos: u64 = 0
+    while pos < n {
+        let .Some(at) = std.text.find_sub_in(text, pos, n, ENC_PREFIX) else { break }
+        let start = at + ENC_PREFIX.len()
+        let end = start
+        while end < n && is_b64(b[end]) {
+            end = end + 1
+        }
+        if end - start >= 38 {
+            let eq: u64 = 0
+            while end < n && eq < 2 && b[end] == 61u8 {
+                end = end + 1
+                eq = eq + 1
+            }
+            out.push(text[at..end].clone())
+            pos = end
+        } else {
+            pos = at + 1
+        }
+    }
+    out
+}
+
+// A value counts as secret when its payload decodes to at least a nonce and a tag
+// (secretWalk.token skips the rest).
+priv fn is_secret_token(tok: str) -> bool {
+    let raw = std.enc.base64_decode_vec(std.bytes.of_str(tok[ENC_PREFIX.len()..tok.len()]).view_of(), .Standard) catch { std.Malformed => Vec.new<u8>() }
+    raw.len() >= NONCE_LEN + TAG_LEN
+}
+
+// Whether key opens the value. An empty key (no key) opens nothing.
+priv fn opens(key: [u8], tok: str) -> bool {
+    let r = try { decrypt_with(key, tok)?; true } catch {
+        CryptoError.NoKey => false,
+        CryptoError.BadKeyLength => false,
+        CryptoError.CiphertextShort => false,
+        CryptoError.DecryptFailed => false,
+        CryptoError.Base64Bad => false,
+        std.crypto.AeadError.BadTag => false,
+        std.crypto.AeadError.InvalidKeyLength => false,
+        std.crypto.AeadError.InvalidNonceLength => false,
+        std.crypto.AeadError.InputTooLong => false,
+    }
+    r
+}
+
+// The counts of one text: a secret the key opens is readable; one that neither
+// the key nor the public default key opens is unreadable (secretWalk.token).
+priv fn value_counts(key: [u8], legacy: [u8], text: str) -> SecretCount {
+    let c = SecretCount { readable: 0, unreadable: 0 }
+    for tok in secret_tokens(text) {
+        if !is_secret_token(tok) {
+            continue
+        }
+        if opens(key, tok) {
+            c.readable = c.readable + 1
+        } else if !opens(legacy, tok) {
+            c.unreadable = c.unreadable + 1
+        }
+    }
+    c
+}
+
+priv fn quote_ident(s: str) -> str {
+    let inner = std.text.replace(s, "\"", "\"\"")
+    "\"${inner}\""
+}
+
+// walk_secrets (secretWalk.database): every text column of every table except
+// the audit log, counted under key. An empty key counts every secret the
+// public default key does not open as unreadable.
+pub fn walk_secrets(key: [u8]) -> SecretCount needs { sql.Db } fails { sql.Error } {
+    let legacy = legacy_derive_key(LEGACY_DEFAULT_KEY)
+    let total = SecretCount { readable: 0, unreadable: 0 }
+    let tables = sql.query_as<KeyText>("SELECT name AS v FROM sqlite_master WHERE type = 'table' AND substr(name, 1, 7) != 'sqlite_' ORDER BY name", [])?
+    for t in tables {
+        if t.v == "audit_log" {
+            continue
+        }
+        let table_ident = quote_ident(t.v)
+        // PRAGMA table_info lists the columns without the hidden (generated) ones, as Go's
+        // pragma_table_xinfo WHERE hidden = 0 does; the table-valued form is not available here.
+        let cols = sql"PRAGMA table_info(${sql.frag(table_ident)})".query_as<TableColumn>()?
+        for col in cols {
+            let ident = quote_ident(col.name)
+            let rows = sql.query_as<KeyText>("SELECT CAST(${ident} AS TEXT) AS v FROM ${table_ident} WHERE instr(CAST(${ident} AS BLOB), x'454E433A') > 0", [])?
+            for r in rows {
+                let c = value_counts(key, legacy.view_of(), r.v)
+                total.readable = total.readable + c.readable
+                total.unreadable = total.unreadable + c.unreadable
+            }
+        }
+    }
+    total
+}
+
+// Whether the database has an audit mark (a non-empty _audit_mark). Go accepts a
+// mark signed by the key; this build cannot check it, so it refuses instead.
+priv fn mark_stored() -> bool needs { sql.Db } fails { sql.Error } {
+    let n = sql"SELECT COUNT(1) FROM app_settings WHERE key = '_audit_mark' AND value != ''".scalar<i64>()?
+    n > 0
+}
+
+// The key file that fits the check (findGeneratedKey): <db>.key, then <dir>/keys/wrm.key.
+// With no check the first key file that exists is the key; with a check only the one
+// it names. A read failure, or a key file of another key, is an error, as in Go.
+priv fn find_generated(db_path: str, check: str) -> Option<StartedKey> needs { std.sys.Env, std.sys.Fs } fails { KeyError, std.sys.IoError, std.Malformed } {
+    let paths = Vec.new<str>()
+    paths.push(key_file_path(db_path))
+    paths.push(service_key_path(db_path))
+    let mismatch = ""
+    let failed = ""
+    for p in paths {
+        let (k, err) = read_key_result(p)
+        if err.len() > 0 {
+            if check.len() == 0 {
+                fail .Refused { reason: err }
+            }
+            if failed.len() == 0 {
+                failed = err
+            }
+            continue
+        }
+        match k {
+            .Some(key) => {
+                if key_fits(check, key.view_of())? {
+                    return .Some(StartedKey { key: key, from_env: false, env_ignored: false, source: "file ${p}", path: p.clone() })
+                }
+                if mismatch.len() == 0 {
+                    mismatch = p.clone()
+                }
+            }
+            .None => {}
+        }
+    }
+    if check.len() == 0 {
+        return .None
+    }
+    if failed.len() > 0 {
+        fail .Refused { reason: failed }
+    }
+    if mismatch.len() > 0 {
+        fail .Refused { reason: mismatch_reason(mismatch, check, db_path)? }
+    }
+    .None
+}
+
+// keyMismatchError (keystore.go): a key was found, or none, that is not the key of
+// this database. where "" means that no key was found at all.
+priv fn mismatch_reason(where: str, check: str, db_path: str) -> str needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    let msg = if where.len() == 0 {
+        "the key this database is encrypted with was not found; ${key_places_text(db_path)?}"
+    } else {
+        "the key in ${where} is not the key this database is encrypted with"
+    }
+    let out = msg.clone()
+    let wrapped = wrapped_path(db_path)
+    if std.sys.Fs.exists(wrapped)? {
+        out.push("; a wrapped key exists at ${wrapped}, but WRM_KEYSTORE is not set")
+    }
+    out.push(". ")
+    out.push(LOST_KEY_TEXT)
+    out
+}
+
+// keyPlacesText (keystore.go): where the key file is expected, and which key files
+// exist but hold no key.
+priv fn key_places_text(db_path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let primary = key_file_path(db_path)
+    let service = service_key_path(db_path)
+    let where = if is_dir(join_dir(dir_of(db_path), "keys")) { service.clone() } else { primary.clone() }
+    let text = "put your copy of it in ${where} (owned by the account WRM runs as), or name it with ENCRYPTION_KEY_FILE or ENCRYPTION_KEY"
+    let paths = Vec.new<str>()
+    paths.push(primary)
+    paths.push(service)
+    for p in paths {
+        let note = short_key_note(p)?
+        text.push(note)
+    }
+    text
+}
+
+// A key file that exists, is no directory and holds no key (too short): the
+// note keyPlacesText adds. "" otherwise.
+priv fn short_key_note(p: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    if !std.sys.Fs.exists(p)? {
+        return ""
+    }
+    let st = std.sys.Fs.stat(p)?
+    let is_file = match st.kind {
+        .Dir => false,
+        _ => true,
+    }
+    if !is_file {
+        return ""
+    }
+    let (k, err) = read_key_result(p)
+    let empty = match k {
+        .Some(_) => false,
+        .None => true,
+    }
+    if err.len() == 0 && empty {
+        return "; the file ${p} is there but holds no key (${st.len} bytes), WRM does not overwrite it"
+    }
+    ""
+}
+
+// loadDataKey / loadPlainKey (keystore.go): the key this database uses, or None
+// when there is none. check: the database's stored check ("" when there is none);
+// a key that does not fit the check is refused. With check "", any key fits.
+pub fn find_key(db_path: str, check: str) -> Option<StartedKey> needs { std.sys.Env, std.sys.Fs } fails { KeyError, std.sys.IoError, std.Malformed } {
+    if env_value("WRM_KEYSTORE").len() > 0 {
+        fail .Refused { reason: "WRM_KEYSTORE is set, but the Blood build does not read key stores yet: unset it, or start with the Go binary" }
+    }
+    let env = env_value("ENCRYPTION_KEY")
+    if env.len() > 0 {
+        let key = legacy_derive_key(env)
+        if key_fits(check, key.view_of())? {
+            return .Some(StartedKey { key: key, from_env: true, env_ignored: false, source: "environment (ENCRYPTION_KEY)", path: "" })
+        }
+        // After a rotation the key is a file: WRM cannot change its own environment.
+        let rotated = try { find_generated(db_path, check)? } catch {
+            KeyError.Refused { .. } => .None,
+            std.sys.IoError => .None,
+            std.Malformed => .None,
+        }
+        if rotated is .Some(k) {
+            return .Some(StartedKey { key: k.key.clone(), from_env: false, env_ignored: true, source: k.source.clone(), path: k.path.clone() })
+        }
+        fail .Refused { reason: mismatch_reason("ENCRYPTION_KEY", check, db_path)? }
+    }
+    let file = env_value("ENCRYPTION_KEY_FILE")
+    if file.len() > 0 {
+        let (k, err) = read_key_result(file)
+        match k {
+            .Some(key) => {
+                if key_fits(check, key.view_of())? {
+                    return .Some(StartedKey { key: key, from_env: false, env_ignored: false, source: "file ${file}", path: file.clone() })
+                }
+                fail .Refused { reason: mismatch_reason(file, check, db_path)? }
+            }
+            .None => {
+                let why = if err.len() > 0 { err } else { "the file is missing or too short" }
+                fail .Refused { reason: "ENCRYPTION_KEY_FILE ${file}: cannot read a key (at least 16 characters): ${why}" }
+            }
+        }
+    }
+    match find_generated(db_path, check)? {
+        .Some(k) => return .Some(k),
+        .None => {}
+    }
+    let wrapped = wrapped_path(db_path)
+    if std.sys.Fs.exists(wrapped)? {
+        fail .Refused { reason: "the encryption key is wrapped by a key store (${wrapped}), but WRM_KEYSTORE is not set; set the WRM_KEYSTORE variables again" }
+    }
+    if check.len() > 0 {
+        fail .Refused { reason: mismatch_reason("", check, db_path)? }
+    }
+    .None
+}
+
+// load_key: the key of the database for the commands and the audit writer. It reads
+// only (no key is generated) and fails NoKey when there is none.
+pub fn load_key(db_path: str) -> Vec<u8> needs { std.sys.Env, std.sys.Fs } fails { CryptoError, std.sys.IoError, std.Malformed, KeyError } {
+    match find_key(db_path, "")? {
+        .Some(k) => k.key,
+        .None => fail .NoKey,
+    }
+}
+
+// The file write of a new key: created 0600 and renamed into place, durable
+// (Go's writeNewKeyFile + replaceFile, with the mode set at creation).
+priv fn write_new_key(path: str, content: str) -> bool needs { std.sys.Fs } {
+    // 384 is 0600: the file is never readable by others, not even briefly.
+    let f = try { std.sys.AtomicFile.create(path, 384u32)? } catch { std.sys.IoError => return false }
+    let bytes = std.bytes.of_str(content)
+    let wrote = try {
+        std.sys.AtomicFile.write_all(f, bytes.view_of())?
+        true
+    } catch { std.sys.IoError => false }
+    if !wrote {
+        std.sys.AtomicFile.abort(move f)
+        return false
+    }
+    try {
+        std.sys.AtomicFile.commit_durable(move f, std.os.SyncMode.Stable)?
+        true
+    } catch { std.sys.IoError => false }
+}
+
+// new_key_file: the random key of a new installation, written to <db>.key (Go's
+// generateDataKeyFile for a database that is not a service). It refuses to
+// overwrite a file that holds no key.
+priv fn new_key_file(db_path: str) -> StartedKey needs { std.sys.Fs, std.sys.Random, std.sys.Stdio } fails { KeyError, std.os.Errno } {
+    let path = key_file_path(db_path)
+    let raw = std.sys.Random.bytes(KEY_LEN)?
+    let present = try { std.sys.Fs.lstat(path)?; true } catch { std.sys.IoError => false }
+    if present {
+        fail .Refused { reason: "the encryption key file ${path} is there but holds no key, and WRM does not overwrite it. Put your copy of the key there. If there never was one (nothing in this database is encrypted), delete the file and start WRM again" }
+    }
+    if !write_new_key(path, key_file_content(raw.view_of())) {
+        fail .Refused { reason: "cannot write encryption key file ${path} (set ENCRYPTION_KEY instead)" }
+    }
+    std.sys.Stdio.eprintln("Generated a new random encryption key: ${path} — back it up: without it the stored passwords and keys cannot be decrypted. Keep that backup apart from database backups.")
+    StartedKey { key: raw, from_env: false, env_ignored: false, source: "file ${path}", path: path.clone() }
+}
+
+// remember (rememberDataKey): stores the key check once the key is known to belong to
+// this database, so that a later missing or other key stops the start. A key that
+// opens only some values is accepted without a check, as Go does.
+priv fn remember(check: str, key: [u8], source: str) -> () needs { sql.Db, std.sys.Stdio } fails { KeyError, sql.Error, std.Malformed } {
+    if check.len() > 0 && !check.starts_with(ID_PREFIX) {
+        return
+    }
+    if check.len() == 0 {
+        let c = try { walk_secrets(key)? } catch {
+            _ => {
+                std.sys.Stdio.eprintln("WARNING: WRM could not check whether the encryption key belongs to this database")
+                return
+            }
+        }
+        if c.unreadable > 0 {
+            // Not one value opens: another key, unless no mark says that this log was used
+            // (Go: an unsigned or absent mark lets it through).
+            if c.readable == 0 && mark_stored()? {
+                fail .Refused { reason: "the key from ${source} does not open any of the ${c.unreadable} encrypted value(s) of this database: it is the key of another one. Put the right key there. ${LOST_KEY_TEXT}" }
+            }
+            return
+        }
+    }
+    let _ = wrm.store.save(CHECK_SETTING, key_check_value(key)?)?
+    let _ = sql"DELETE FROM app_settings WHERE key = '_encryption_key_id'".exec()?
+}
+
+// start_key: the start-up of serve (Go's startEncryptionKey and initEncryptionKey's
+// first part). It loads the key, or refuses; when there is no key and the database
+// holds nothing encrypted it makes one. Every error means: do not start.
+pub fn start_key(db_path: str) -> StartedKey needs { std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio, sql.Db } fails { KeyError, sql.Error, std.sys.IoError, std.Malformed, std.os.Errno } {
+    wrm.store.ensure_schema()?
+    let check = check_from_settings(wrm.store.load_all()?)
+    let k = match find_key(db_path, check)? {
+        .Some(found) => found,
+        .None => {
+            let none = Vec.new<u8>()
+            let c = walk_secrets(none.view_of())?
+            if refuse_without_key(check, c.unreadable) {
+                fail .Refused { reason: "the database holds ${c.unreadable} encrypted value(s), but their key was not found; ${key_places_text(db_path)?}. ${LOST_KEY_TEXT}" }
+            }
+            new_key_file(db_path)?
+        }
+    }
+    if k.env_ignored {
+        std.sys.Stdio.eprintln("WARNING: ENCRYPTION_KEY is not the key of this database (an earlier one, or one that was set later) and is ignored; the key is in ${k.path}. Remove ENCRYPTION_KEY from the environment.")
+    }
+    remember(check, k.key.view_of(), k.source)?
+    if k.from_env {
+        let v = env_value("ENCRYPTION_KEY")
+        if v.len() < 32 || v == LEGACY_DEFAULT_KEY {
+            std.sys.Stdio.eprintln("WARNING: ENCRYPTION_KEY is shorter than 32 characters or publicly known: whoever copies the database can guess it and read every stored secret. Run wrm -rotate-encryption-key while WRM is stopped: it creates a random key file and re-encrypts the stored secrets. Then remove ENCRYPTION_KEY from the environment. (The Blood build has no rotation yet: use the Go binary for it.)")
+        }
+    }
+    k
 }
 
 // encryptWith from security.go: "ENC:" + base64Std(nonce || ct || tag).
@@ -134,7 +674,7 @@ pub fn decrypt_with(key: [u8], value: str) -> str fails { CryptoError, std.crypt
 }
 
 // encryptValue from security.go: encrypt with the installation key.
-pub fn encrypt_value(plaintext: str, db_path: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Random } fails { CryptoError, std.sys.IoError, std.Malformed, std.crypto.AeadError, std.os.Errno } {
+pub fn encrypt_value(plaintext: str, db_path: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Random } fails { CryptoError, std.sys.IoError, std.Malformed, std.crypto.AeadError, std.os.Errno, KeyError } {
     if plaintext.len() == 0 {
         return ""
     }
@@ -142,7 +682,7 @@ pub fn encrypt_value(plaintext: str, db_path: str) -> str needs { std.sys.Env, s
 }
 
 // decrypt_value with the Go fail-safe: an unreadable value becomes "".
-pub fn decrypt_value(value: str, db_path: str) -> str needs { std.sys.Env, std.sys.Fs } fails { CryptoError, std.sys.IoError, std.Malformed } {
+pub fn decrypt_value(value: str, db_path: str) -> str needs { std.sys.Env, std.sys.Fs } fails { CryptoError, std.sys.IoError, std.Malformed, KeyError } {
     if value.len() == 0 {
         return ""
     }
@@ -171,11 +711,117 @@ test "key_from_content hashes non-hex content" {
     }
 }
 
-test "key_check_value is stable and 32 chars" {
-    let k = legacy_derive_key("demo-key-for-check")
-    let c = key_check_value(k.view_of())?
-    assert c.len() == 32
-    assert c == key_check_value(k.view_of())?
+test "key_from_content matches Go on the file-content rule" {
+    // Vectors from Go's keyFromFileContent (scratch run of the same function).
+    // Upper-case hex with a newline, and lower-case hex with spaces and CRLF, are the key.
+    let upper = key_from_content("000102030405060708090A0B0C0D0E0F101112131415161718191A1B1C1D1E1F\n")
+    assert hex_of(upper) == "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+    let spaced = key_from_content("  000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f\r\n")
+    assert hex_of(spaced) == "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+    // Non-hex text, short hex and odd-length hex are hashed (of the trimmed text).
+    assert hex_of(key_from_content("not-a-hex-key-file\n")) == "691283ba5b3694d1614caa782edacc4b520639b890debaa108997605ef42bc5f"
+    assert hex_of(key_from_content("00010203\n")) == "d6bbff4501793f6776bc5ece5ee470d31d909af1ce1cdbc817c623921eef948a"
+    assert hex_of(key_from_content("0001020304050607080900\n")) == "71ecc357824cae1556e11c4127782c4d4a07b9dc9b4e2f95f3b1fd18afba6605"
+}
+
+priv fn hex_of(k: [u8]) -> str {
+    std.enc.hex_str(k)
+}
+
+test "key_check_value and key_id_value match Go" {
+    // Go: keyCheckValue and encryptionKeyID of legacyDeriveKey("0123456789abcdef0123456789abcdef").
+    let k = legacy_derive_key("0123456789abcdef0123456789abcdef")
+    assert key_check_value(k.view_of())? == "d9849fdb350cdf7dfd2defae78a485ea"
+    assert key_id_value(k.view_of())? == "d2e47ab24764dabe"
+    // A short key is padded with zeros first, and the check keeps the zero groups.
+    let short = legacy_derive_key("abc")
+    assert key_check_value(short.view_of())? == "cda76d04a6f1ac6ed5efb976042a627f"
+}
+
+test "key_fits follows the check" {
+    let k = legacy_derive_key("0123456789abcdef0123456789abcdef")
+    let other = legacy_derive_key("fedcba9876543210fedcba9876543210")
+    assert key_fits("", k.view_of())?
+    assert key_fits(key_check_value(k.view_of())?, k.view_of())?
+    assert !key_fits(key_check_value(k.view_of())?, other.view_of())?
+    assert key_fits("${ID_PREFIX}d2e47ab24764dabe", k.view_of())?
+    assert !key_fits("${ID_PREFIX}d2e47ab24764dabe", other.view_of())?
+}
+
+test "the stored check prefers the check value over a restored id" {
+    let m = Map.new<str, str>()
+    assert check_from_settings(m) == ""
+    m.insert(ID_SETTING.clone(), "d2e47ab24764dabe")
+    assert check_from_settings(m) == "id:d2e47ab24764dabe"
+    m.insert(CHECK_SETTING.clone(), "d9849fdb350cdf7dfd2defae78a485ea")
+    assert check_from_settings(m) == "d9849fdb350cdf7dfd2defae78a485ea"
+}
+
+test "refusal without a key: a checked or secret-holding database is refused" {
+    // has no key: an empty database (no check, no secrets) gets a new key
+    assert !refuse_without_key("", 0)
+    // has secrets, no key: refused
+    assert refuse_without_key("", 1)
+    // has a key check, no key: refused
+    assert refuse_without_key(key_check_value(legacy_derive_key("abc").view_of())?, 0)
+    // has both: refused
+    assert refuse_without_key("id:d2e47ab24764dabe", 2)
+}
+
+test "a generated key file holds the hex of the key and a newline" {
+    let k = Vec.new<u8>()
+    for i in 0..32 {
+        k.push(i.to_u8())
+    }
+    let content = key_file_content(k.view_of())
+    assert content == "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f\n"
+    assert content.len() == 65
+    // The content reads back as the same key (readPlainKey + keyFromFileContent).
+    let back = match key_from_file(content) {
+        .Some(b) => b,
+        .None => Vec.new<u8>(),
+    }
+    assert back.len() == 32
+    for i in 0..32 {
+        assert back[i] == k[i]
+    }
+}
+
+test "a file of fewer than 16 characters holds no key" {
+    assert key_from_file("abc\n") == .None
+    assert key_from_file("0123456789abcdef").is_some()
+}
+
+test "secret_tokens finds encrypted values and skips short text" {
+    let text = "a ENC:0123456789012345678901234567890123456789 b ENC:short c"
+    let toks = secret_tokens(text)
+    assert toks.len() == 1
+    assert toks[0].starts_with("ENC:01234")
+}
+
+test "walk_secrets counts values under the key and under no key" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        sql.exec_script("CREATE TABLE t (a TEXT, b TEXT)")?
+        let k = legacy_derive_key("demo-secret-key-material!!")
+        let legacy = legacy_derive_key(LEGACY_DEFAULT_KEY)
+        let mine = encrypt_with(k.view_of(), "hunter2")?
+        let old = encrypt_with(legacy.view_of(), "old")?
+        let other = encrypt_with(legacy_derive_key("demo-other-key-material---").view_of(), "lost")?
+        let x1 = mine.clone()
+        let y1 = old.clone()
+        sql"INSERT INTO t (a, b) VALUES($x1, $y1)".exec()?
+        let x2 = other.clone()
+        let y2 = "plain"
+        sql"INSERT INTO t (a, b) VALUES($x2, $y2)".exec()?
+        let under_key = walk_secrets(k.view_of())?
+        assert under_key.readable == 1
+        // the public-default value and the value of another key are not readable under k
+        assert under_key.unreadable == 1
+        let none = Vec.new<u8>()
+        let no_key = walk_secrets(none.view_of())?
+        assert no_key.readable == 0
+        assert no_key.unreadable == 2
+    }
 }
 
 test "encrypt round-trips with a fixed key" {
@@ -210,5 +856,93 @@ test "values without the prefix pass through" {
     provide { std.sys.Random.Live } {
         let key = legacy_derive_key("demo-secret-key-material!!")
         assert decrypt_with(key.view_of(), "plain-legacy-value")? == "plain-legacy-value"
+    }
+}
+
+test "a key file read from the file system decides the key (ENCRYPTION_KEY_FILE rule)" {
+    provide { std.sys.Env.Empty, std.sys.MemFs } {
+        // A generated key file's content, in the database's directory: the key comes back.
+        let raw = Vec.new<u8>()
+        for i in 0..32 {
+            raw.push((i + 1).to_u8())
+        }
+        std.sys.Fs.write("wrm.db.key", std.bytes.of_str(key_file_content(raw.view_of())))?
+        match find_key("wrm.db", "")? {
+            .Some(found) => {
+                assert found.key.len() == 32
+                assert hex_of(found.key.view_of()) == hex_of(raw.view_of())
+                assert found.path == "wrm.db.key"
+                assert !found.from_env
+            }
+            .None => assert false,
+        }
+    }
+}
+
+test "a key file of another key is refused against the check" {
+    provide { std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null } {
+        std.sys.Fs.write("wrm.db.key", std.bytes.of_str("0123456789abcdef0123456789abcdef\n"))?
+        let other = legacy_derive_key("fedcba9876543210fedcba9876543210")
+        let reason = try { find_key("wrm.db", key_check_value(other.view_of())?)?; "" } catch {
+            KeyError.Refused { reason: r } => r,
+            _ => ?,
+        }
+        assert reason.contains("is not the key this database is encrypted with")
+    }
+}
+
+test "a database with a key check and no key is refused" {
+    provide { std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        wrm.store.ensure_schema()?
+        let _ = wrm.store.save(CHECK_SETTING, "d9849fdb350cdf7dfd2defae78a485ea")?
+        let reason = try { start_key("wrm.db")?; "" } catch {
+            KeyError.Refused { reason: r } => r,
+            _ => ?,
+        }
+        assert reason.contains("the key this database is encrypted with was not found")
+    }
+}
+
+test "a database with secrets and no key is refused" {
+    provide { std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        wrm.store.ensure_schema()?
+        sql.exec_script("CREATE TABLE connections (id INTEGER PRIMARY KEY, password TEXT)")?
+        let k = legacy_derive_key("demo-secret-key-material!!")
+        let mine = encrypt_with(k.view_of(), "hunter2")?
+        let p = mine
+        sql"INSERT INTO connections (password) VALUES($p)".exec()?
+        let reason = try { start_key("wrm.db")?; "" } catch {
+            KeyError.Refused { reason: r } => r,
+            _ => ?,
+        }
+        assert reason.contains("the database holds 1 encrypted value(s), but their key was not found")
+        // Nothing was written: no check stored for a database that was refused.
+        let m = wrm.store.load_all()?
+        assert m.lookup(CHECK_SETTING).is_none()
+    }
+}
+
+test "a start with a key file stores the key check" {
+    provide { std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        wrm.store.ensure_schema()?
+        let raw = Vec.new<u8>()
+        for i in 0..32 {
+            raw.push((i + 7).to_u8())
+        }
+        std.sys.Fs.write("wrm.db.key", std.bytes.of_str(key_file_content(raw.view_of())))?
+        let started = start_key("wrm.db")?
+        assert hex_of(started.key.view_of()) == hex_of(raw.view_of())
+        let m = wrm.store.load_all()?
+        assert m.lookup(CHECK_SETTING) == .Some(key_check_value(raw.view_of())?)
+    }
+}
+
+test "an ENCRYPTION_KEY that is set is the key, and no file is written" {
+    provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("ENCRYPTION_KEY", "wrm-env-key-only-for-test-1")])?), std.sys.MemFs, std.sys.Stdio.Null, std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        wrm.store.ensure_schema()?
+        let started = start_key("wrm.db")?
+        assert started.from_env
+        assert started.path == ""
+        assert !std.sys.Fs.exists("wrm.db.key")?
     }
 }
