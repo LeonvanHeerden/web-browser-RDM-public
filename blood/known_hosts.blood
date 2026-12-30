@@ -1,0 +1,407 @@
+namespace wrm.known_hosts
+
+// Blood port of the known_hosts storage from remote-manager (the table of initDB
+// in main.go, its route column from initHostKeySchema in hostkeys.go, and the
+// storage calls of hostkeys.go: readHostKey, storeHostKey, addHostKey, seen,
+// the admin list and the admin delete). The SSH host key trust is Go's
+// trust-on-first-use: the first key a host shows is stored, and a later key is
+// compared with it. The comparison is pure (decide); the storage keeps what
+// was trusted.
+//
+// Additive migrations only: CREATE TABLE IF NOT EXISTS, then the ALTER for the
+// route column (a column that exists is refused as "duplicate column" and
+// skipped, as the connections module does). Go's CREATE lists added_by, so the
+// final table has Go's nine columns in this order: the eight of the CREATE, then
+// route.
+//
+// Fingerprints are Go's ssh.FingerprintSHA256: "SHA256:" followed by the
+// unpadded standard base64 of the SHA-256 of the key's wire bytes. The stored
+// public key is the standard base64 of the same bytes (Go's
+// base64.StdEncoding), so a match needs both to agree.
+//
+// The host is stored as the caller gives it. Go's normalizeHostKeyHost (the
+// lower case, the IPv4 spellings and the port form) belongs to the caller, as
+// the connections module leaves host normalization to its caller. The
+// "user-<id>://" names of Go's per-user keys are plain names here too.
+//
+// The functions stay priv until the SSH and API layers call them (the lint's
+// unwired-export rule); only ensure_schema is pub, because wrm.store calls it.
+// No secrets are stored: a public key is not secret.
+
+// ─── Schema (initDB and initHostKeySchema in Go) ─────
+
+// main.go's known_hosts CREATE, copied as Go writes it.
+priv const CREATE_SQL: str = "CREATE TABLE IF NOT EXISTS known_hosts (
+		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		host TEXT NOT NULL UNIQUE,
+		key_type TEXT NOT NULL,
+		fingerprint TEXT NOT NULL,
+		public_key TEXT NOT NULL,
+		first_seen TEXT NOT NULL,
+		last_seen TEXT NOT NULL,
+		added_by TEXT NOT NULL DEFAULT '')"
+
+// Go's migration (hostkeys.go, initHostKeySchema): the route column.
+priv const ROUTE_ALTER: str = "ALTER TABLE known_hosts ADD COLUMN route TEXT NOT NULL DEFAULT ''"
+
+// Creates the table and adds the route column. Idempotent: a repeated call on a
+// current database changes nothing.
+pub fn ensure_schema() needs { sql.Db } fails { sql.Error } {
+    sql.exec_script(CREATE_SQL)?
+    alter(ROUTE_ALTER)?
+}
+
+// One additive ALTER. The statement is a fixed literal from this file. A column
+// that already exists is refused as Syntax ("duplicate column"), the no-op case;
+// anything else propagates.
+priv fn alter(stmt: str) needs { sql.Db } fails { sql.Error } {
+    let _ = try { sql"${sql.frag(stmt)}".exec()? } catch {
+        sql.Error.Syntax { .. } => 0i64,
+        _ => ?
+    }
+}
+
+// ─── Errors and values ───────────────────────────────
+
+@derive(Copy, std.Eq, std.Show)
+pub enum KnownHostError {
+    NotFound, // "Not found": no such entry (the admin delete)
+}
+
+// One stored trusted key, as the trust checks read it.
+@derive(sql.Row)
+priv struct StoredKey {
+    id: i64,
+    key_type: str,
+    fingerprint: str,
+    public_key: str,
+    route: str,
+}
+
+// One row of the admin list: no key bytes, the times and who added it.
+@derive(sql.Row)
+pub struct KnownHostRow {
+    id: i64,
+    host: str,
+    key_type: str,
+    fingerprint: str,
+    first_seen: str,
+    last_seen: str,
+    added_by: str,
+}
+
+@derive(sql.Row)
+priv struct HostName {
+    host: str,
+}
+
+// The outcome of comparing a key a server showed with the trusted one.
+@derive(Copy, std.Eq, std.Show)
+priv enum KeyDecision {
+    Unknown,  // no key is trusted for the host: the caller decides whether to trust it
+    Match,    // the same key as the trusted one
+    Mismatch, // a different key: refused as a possible man-in-the-middle attack
+}
+
+// ─── Pure rules ──────────────────────────────────────
+
+// ssh.FingerprintSHA256 (x/crypto/ssh keys.go): "SHA256:" + base64.RawStdEncoding
+// of the SHA-256 of the key's wire bytes.
+priv fn fingerprint_of(key: [u8]) -> str {
+    let h = std.crypto.sha256(key)
+    "SHA256:${std.enc.base64_str(h, .StandardNoPad)}"
+}
+
+// The public key as Go stores it: base64.StdEncoding of the wire bytes.
+priv fn key_text(key: [u8]) -> str {
+    std.enc.base64_str(key, .Standard)
+}
+
+// hostkeys.go checkHostKey's comparison: the key is the trusted one when both the
+// fingerprint and the stored key text agree (Go compares both). No trusted key is
+// Unknown. A key that differs in either part is a Mismatch.
+priv fn decide(known: Option<StoredKey>, presented: [u8]) -> KeyDecision {
+    match known {
+        .None => KeyDecision.Unknown,
+        .Some(k) => if k.fingerprint == fingerprint_of(presented) && k.public_key == key_text(presented) {
+            KeyDecision.Match
+        } else {
+            KeyDecision.Mismatch
+        },
+    }
+}
+
+priv fn is_space_byte(c: u8) -> bool {
+    c == 32u8 || c == 9u8 || c == 10u8 || c == 13u8
+}
+
+// strings.Fields for the route list: the runs of non-space bytes, in order.
+priv fn fields(s: str) -> Vec<str> {
+    let out = Vec.new<str>()
+    let b: [u8] = s
+    let start: u64 = 0
+    let i: u64 = 0
+    while i <= b.len() {
+        let c: u8 = if i == b.len() { 32u8 } else { b[i] }
+        if is_space_byte(c) {
+            if i > start {
+                out.push(s[start..i].clone())
+            }
+            start = i + 1
+        }
+        i += 1
+    }
+    out
+}
+
+// hostkeys.go storedHostKey.seen: the route list a key keeps after it was seen
+// on `route`. A stored key with no route, or one already on this route, keeps its
+// list. A new route is appended. An empty route on a key that has routes gives
+// "" (Go's switch falls through to the empty route).
+priv fn merged_route(stored: str, route: str) -> str {
+    let routes = fields(stored)
+    let known = false
+    for r in routes {
+        if r == route {
+            known = true
+        }
+    }
+    if routes.len() == 0 || known {
+        return stored.clone()
+    }
+    if route.len() > 0 {
+        let joined = ""
+        for r in routes {
+            joined.push(r)
+            joined.push(" ")
+        }
+        joined.push(route)
+        return joined
+    }
+    ""
+}
+
+// ─── Storage calls ───────────────────────────────────
+
+// The trusted key of a host, or None when WRM trusts none for it.
+priv fn lookup(host: str) -> Option<StoredKey> needs { sql.Db } fails { sql.Error } {
+    let rows = sql"SELECT id, key_type, fingerprint, public_key, route FROM known_hosts WHERE host = $host".query_as<StoredKey>()?
+    if rows.len() == 0 {
+        .None
+    } else {
+        .Some(rows[0].clone())
+    }
+}
+
+// The trusted key of a host, which must exist (the tests' reads).
+priv fn must(host: str) -> StoredKey needs { sql.Db } fails { sql.Error, KnownHostError } {
+    match lookup(host)? {
+        .Some(k) => k,
+        .None => fail KnownHostError.NotFound,
+    }
+}
+
+// Trusts the first key a host shows (Go's addHostKey, INSERT OR IGNORE). true:
+// the key was stored. false: the host has a key already, and it stays.
+priv fn add_first(host: str, key_type: str, key: [u8], added_by: str, route: str, now: str) -> bool needs { sql.Db } fails { sql.Error } {
+    let fp = fingerprint_of(key)
+    let pk = key_text(key)
+    let n = sql"INSERT OR IGNORE INTO known_hosts (host, key_type, fingerprint, public_key, first_seen, last_seen, added_by, route) VALUES ($host, $key_type, $fp, $pk, $now, $now, $added_by, $route)".exec()?
+    n == 1
+}
+
+// Stores a key in place of the trusted one (Go's storeHostKey, an upsert on the
+// host): an administrator's replacement, which the API must have checked.
+priv fn replace_key(host: str, key_type: str, key: [u8], added_by: str, route: str, now: str) needs { sql.Db } fails { sql.Error } {
+    let fp = fingerprint_of(key)
+    let pk = key_text(key)
+    let _ = sql"INSERT INTO known_hosts (host, key_type, fingerprint, public_key, first_seen, last_seen, added_by, route) VALUES ($host, $key_type, $fp, $pk, $now, $now, $added_by, $route) ON CONFLICT(host) DO UPDATE SET key_type = excluded.key_type, fingerprint = excluded.fingerprint, public_key = excluded.public_key, first_seen = excluded.first_seen, last_seen = excluded.last_seen, added_by = excluded.added_by, route = excluded.route".exec()?
+}
+
+// Notes that a trusted key was seen again on `route` (Go's seen): the last-seen
+// time and the merged route list.
+priv fn touch(k: StoredKey, route: str, now: str) needs { sql.Db } fails { sql.Error } {
+    let kept = merged_route(k.route, route)
+    let id = k.id
+    let _ = sql"UPDATE known_hosts SET last_seen = $now, route = $kept WHERE id = $id".exec()?
+}
+
+// Forgets the key of one entry and returns its host (Go's admin delete).
+// NotFound when there is no such entry.
+priv fn remove_host(id: i64) -> str needs { sql.Db } fails { sql.Error, KnownHostError } {
+    let rows = sql"SELECT host FROM known_hosts WHERE id = $id".query_as<HostName>()?
+    if rows.len() == 0 {
+        fail KnownHostError.NotFound
+    }
+    let _ = sql"DELETE FROM known_hosts WHERE id = $id".exec()?
+    rows[0].host.clone()
+}
+
+// The admin list (Go's GET): by host, without the key bytes.
+priv fn list_hosts() -> Vec<KnownHostRow> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT id, host, key_type, fingerprint, first_seen, last_seen, COALESCE(added_by, '') AS added_by FROM known_hosts ORDER BY host".query_as<KnownHostRow>()?
+}
+
+// ─── Shape check: the columns the CREATE and the ALTER leave, as PRAGMA reads them ──
+
+// One PRAGMA table_info row, under the names SQLite gives its columns.
+@derive(sql.Row)
+priv struct ColInfo {
+    cid: i64,
+    name: str,
+    type: str,
+    notnull: i64,
+    dflt_value: Option<str>,
+    pk: i64,
+}
+
+// One line per column: "name TYPE notnull default pk;", "-" for no default.
+priv fn shape_of(table: str) -> str needs { sql.Db } fails { sql.Error } {
+    let rows = sql"PRAGMA table_info(${sql.frag(table)})".query_as<ColInfo>()?
+    let out = ""
+    for c in rows {
+        let d = match c.dflt_value {
+            .Some(v) => v.clone(),
+            .None => "-",
+        }
+        out.push("${c.name} ${c.type} ${c.notnull} ${d} ${c.pk};")
+    }
+    out
+}
+
+// Go's final known_hosts columns: the CREATE's eight, then route from the ALTER
+// (copied from the output of Go's statements run on SQLite).
+priv const GO_KNOWN_HOSTS_SHAPE: str = "id INTEGER 0 - 1;host TEXT 1 - 0;key_type TEXT 1 - 0;fingerprint TEXT 1 - 0;public_key TEXT 1 - 0;first_seen TEXT 1 - 0;last_seen TEXT 1 - 0;added_by TEXT 1 '' 0;route TEXT 1 '' 0;"
+
+// ─── Tests ───────────────────────────────────────────
+
+// The wire bytes of an invented host key (placeholder text, not a real key).
+priv fn demo_key() -> Vec<u8> {
+    std.bytes.of_str("demo-host-key-wire-bytes")
+}
+
+priv fn other_key() -> Vec<u8> {
+    std.bytes.of_str("demo-other-key-wire-bytes")
+}
+
+test "ensure_schema creates Go's columns and is repeat-safe" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        ensure_schema()?
+        assert shape_of("known_hosts")? == GO_KNOWN_HOSTS_SHAPE
+        ensure_schema()?
+        assert shape_of("known_hosts")? == GO_KNOWN_HOSTS_SHAPE
+    }
+}
+
+test "Go's CREATE and ALTER, verbatim, on an old table keep its rows" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        // the table before the route column existed, as Go's CREATE writes it
+        sql.exec_script("CREATE TABLE IF NOT EXISTS known_hosts (
+		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		host TEXT NOT NULL UNIQUE,
+		key_type TEXT NOT NULL,
+		fingerprint TEXT NOT NULL,
+		public_key TEXT NOT NULL,
+		first_seen TEXT NOT NULL,
+		last_seen TEXT NOT NULL,
+		added_by TEXT NOT NULL DEFAULT '')")?
+        sql"INSERT INTO known_hosts (host, key_type, fingerprint, public_key, first_seen, last_seen) VALUES ('demo-host:22', 'ssh-ed25519', 'SHA256:old', 'b2xk', '2026-01-02T03:04:05Z', '2026-01-02T03:04:05Z')".exec()?
+        ensure_schema()?
+        assert shape_of("known_hosts")? == GO_KNOWN_HOSTS_SHAPE
+        // the old row survives with the default of the added column
+        assert must("demo-host:22")?.route == ""
+        assert must("demo-host:22")?.fingerprint == "SHA256:old"
+        ensure_schema()?
+        assert shape_of("known_hosts")? == GO_KNOWN_HOSTS_SHAPE
+    }
+}
+
+test "the fingerprint is Go's SHA256 format" {
+    // The vector: SHA-256 and unpadded standard base64 of these wire bytes, computed with
+    // Go's crypto/sha256 and encoding/base64 as x/crypto v0.61.0's FingerprintSHA256 does.
+    assert fingerprint_of(demo_key().view_of()) == "SHA256:1LdbWIYFziPj5lnBVZMNsT9TuGuvIAp27TlBePci80w"
+    let fp = fingerprint_of(other_key().view_of())
+    assert fp.starts_with("SHA256:")
+    assert fp.len() == 50
+    assert !fp.contains("=")
+    assert key_text(demo_key().view_of()) == "ZGVtby1ob3N0LWtleS13aXJlLWJ5dGVz"
+}
+
+test "the mismatch decision: the same key matches, another key does not" {
+    assert decide(.None, demo_key().view_of()) == KeyDecision.Unknown
+    let known = StoredKey {
+        id: 1,
+        key_type: "ssh-ed25519",
+        fingerprint: fingerprint_of(demo_key().view_of()),
+        public_key: key_text(demo_key().view_of()),
+        route: "",
+    }
+    assert decide(.Some(known.clone()), demo_key().view_of()) == KeyDecision.Match
+    assert decide(.Some(known.clone()), other_key().view_of()) == KeyDecision.Mismatch
+    // a stored fingerprint that agrees with a key whose text does not is still a mismatch
+    let forged = StoredKey { public_key: "b2xk", ..known }
+    assert decide(.Some(forged), demo_key().view_of()) == KeyDecision.Mismatch
+}
+
+test "trust round trip: the first key stays, a replacement is stored, a lookup and a list find it" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        ensure_schema()?
+        let first = add_first("demo-host:22", "ssh-ed25519", demo_key().view_of(), "tofu", "", "2026-01-02T03:04:05Z")?
+        assert first
+        // a second first-use key does not replace the trusted one
+        let again = add_first("demo-host:22", "ssh-ed25519", other_key().view_of(), "tofu", "", "2026-01-02T03:04:06Z")?
+        assert !again
+        let k = must("demo-host:22")?
+        assert decide(.Some(k.clone()), demo_key().view_of()) == KeyDecision.Match
+        assert k.route == ""
+        // an administrator replaces the key on purpose
+        replace_key("demo-host:22", "ssh-ed25519", other_key().view_of(), "demo-admin", "", "2026-01-02T03:05:00Z")?
+        let replaced = must("demo-host:22")?
+        assert decide(.Some(replaced), other_key().view_of()) == KeyDecision.Match
+        // the list holds the entry, by host, without key bytes
+        let rows = list_hosts()?
+        assert rows.len() == 1
+        assert rows[0].host == "demo-host:22"
+        assert rows[0].added_by == "demo-admin"
+        assert rows[0].first_seen == "2026-01-02T03:05:00Z"
+        assert rows[0].fingerprint == fingerprint_of(other_key().view_of())
+        // nothing is trusted for another name
+        assert lookup("demo-other:22")?.is_none()
+    }
+}
+
+test "a remove returns the host and deletes the entry; an unknown id is NotFound" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        ensure_schema()?
+        add_first("demo-host:22", "ssh-ed25519", demo_key().view_of(), "tofu", "", "2026-01-02T03:04:05Z")?
+        let rows = list_hosts()?
+        let id = rows[0].id
+        assert remove_host(id)? == "demo-host:22"
+        assert list_hosts()?.len() == 0
+        assert lookup("demo-host:22")?.is_none()
+        let gone = try { remove_host(id)?; false } catch { KnownHostError.NotFound => true, _ => ? }
+        assert gone
+    }
+}
+
+test "a seen key keeps its route list, merged as Go's seen does" {
+    assert merged_route("", "") == ""
+    assert merged_route("", "j0p3") == ""
+    assert merged_route("j0p3", "j0p3") == "j0p3"
+    assert merged_route("j0p3", "j1p0") == "j0p3 j1p0"
+    assert merged_route("j0p3 j1p0", "j1p0") == "j0p3 j1p0"
+    // a seen with no route on a key that has routes gives "", as Go does
+    assert merged_route("j0p3", "") == ""
+}
+
+test "touch stores the merged route and the last-seen time" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        ensure_schema()?
+        add_first("demo-host:22", "ssh-ed25519", demo_key().view_of(), "tofu", "j0p3", "2026-01-02T03:04:05Z")?
+        let k = must("demo-host:22")?
+        touch(k, "j1p0", "2026-01-02T04:00:00Z")?
+        assert must("demo-host:22")?.route == "j0p3 j1p0"
+        let rows = list_hosts()?
+        assert rows[0].last_seen == "2026-01-02T04:00:00Z"
+    }
+}
