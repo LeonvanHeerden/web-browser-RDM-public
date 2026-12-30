@@ -650,11 +650,35 @@ details, user name and address), `action` or `type` (a prefix), `user`, `conn` a
 (positive numbers), `from` and `to` (a bare date is its whole day, a minute or an RFC 3339 time is
 its UTC second, an offset is converted), `before_id`, and `limit` (1 to 1000, 200 otherwise). The
 reader is the verify route's (an administrator or a security auditor). The list writes no entry, as
-Go's does. Deviations: the CSV export (`format=csv`) is refused with 400 (not ported); a query string
-this build cannot read is 400 (Go takes the first of a repeated parameter); a database error is 503
-(Go answers 500 with the error text). Tests: newest first and the filters, the date range, the
-refusals, a plain user (403) and no session (401); `time_bound` on Go's forms. Smoke test with the
-built binary: the list, `limit`, `q`, `action`, the date range, `before_id`, and `format=csv` (400).
+Go's does. Deviations: a query string this build cannot read is 400 (Go takes the first of a repeated
+parameter); a database error is 503 (Go answers 500 with the error text). Tests: newest first and the
+filters, the date range, the refusals, a plain user (403) and no session (401); `time_bound` on Go's
+forms. Smoke test with the built binary: the list, `limit`, `q`, `action`, the date range and
+`before_id`. The `format=csv` branch is the next entry.
+
+**P4, audit CSV export (`audit_csv.blood`, `admin_audit_routes.blood`).** Ported the `format=csv` branch
+of `GET /api/admin/audit` (audit.go apiAdminAuditHandler). It reads the rows of the list with the same
+filters, newest first, up to 100000 (queryAudit's cap; `limit` is not read). The header and the column
+order are Go's. The values are Go's: `csvSafe` on user, target and details (an apostrophe in front of a
+value that starts with `=`, `+`, `-`, `@`, a tab or a carriage return), and encoding/csv's quoting, which
+quotes a field that holds a comma, a double quote, a carriage return or a line feed, starts with a
+Unicode space, or is `\.` (the double quotes doubled, the line feeds kept). A missing connection or
+session id is an empty cell. The answer is `text/csv; charset=utf-8` with
+`attachment; filename=wrm-audit-<local time>.csv`. The export writes `admin.audit_export` with
+`{"rows":N}` after the rows are read and before the body, as Go does, so the entry is not in its own
+file. `format` must be exactly `csv` (Go does not trim it; `format=CSV` and `format=%20csv` are the JSON
+list). The access rule is the list's: an administrator or a security auditor, a plain user is 403 with
+Go's message. Deviations: a database error is 503 (Go answers 500 with the error text); the time in the
+file name is UTC when the system cannot give the zone offset (`local_stamp`, serve.blood). Tests
+(audit_route_test.blood): the exact body of four rows that exercise each quoting and formula rule, the
+header and the audit entry, the filters and the ignored `limit`, the `format` cases, a plain user (403)
+and a security auditor (200), and the cap (100005 rows give 100000, newest first). Cross-check
+against the Go binary (on databases seeded with the same rows, 10 demo rows with the quoting cases and
+a 100005-row bulk set): thirteen filtered exports and the cap are byte-identical in body, status and
+content type, both `format` fallbacks are JSON, and the `admin.audit_export` entries have the same
+counts. The unfiltered export was compared by its header and its seeded rows only: the sign-in and
+first-run entries of the two binaries differ, because the serve-path entries are not all written yet
+(the TODO list, "Serve-path audit entries"). A plain user's 403 on the CSV was not compared with Go.
 
 **P2, bookmarks (`bookmarks.blood`, `bookmarks_routes.blood`).** Ported the owner's bookmarks
 (bookmarks.go): the table as Go creates it, the rules of validateBookmark (path, control characters,
@@ -878,7 +902,6 @@ as of 2026-12-30.
   Go-stored tag bookmarks are shown and matched case-insensitively.
 - **2FA enrollment.** `/api/auth/2fa/setup`, `enable`, `disable` and `recovery`
   need a QR encoder.
-- **Audit CSV export.** Refused with 400 until it is ported.
 - **First-run choices refused until P5.** Allowlist and proxy access, the Business
   and Enterprise levels, and self-signed HTTPS (which needs TLS).
 - **TLS and HTTPS enforcement.** `require_https` and `hsts`. `pkg/tls` is unaudited.
