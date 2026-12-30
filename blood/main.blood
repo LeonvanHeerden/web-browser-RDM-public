@@ -45,7 +45,7 @@ pub fn main() -> u8 needs { std.sys.Host } fails { std.sys.IoError, settings.Set
                 env.insert(s.alias.clone(), av.clone())
             }
         }
-        provide { sql.sqlite.Open(db_path, .{}) } {
+        provide { std.sys.Random.Live, sql.sqlite.Open(db_path, .{}) } {
             store.ensure_schema()?
             let stored = store.load_all()?
             let out = ""
@@ -66,7 +66,7 @@ pub fn main() -> u8 needs { std.sys.Host } fails { std.sys.IoError, settings.Set
         let db_path = std.sys.Env.var("DB_PATH") ?? "wrm.db"
         let key = args[1]
         let value = args[2]
-        provide { sql.sqlite.Open(db_path, .{}) } {
+        provide { std.sys.Random.Live, sql.sqlite.Open(db_path, .{}) } {
             store.ensure_schema()?
             let .Some(sp) = settings.spec_for(settings.default_specs(), key) else {
                 std.sys.Stdio.write_out("unknown setting: $key\n")?
@@ -101,7 +101,7 @@ pub fn main() -> u8 needs { std.sys.Host } fails { std.sys.IoError, settings.Set
     }
     if cmd == "secret-db" {
         let db_path = std.sys.Env.var("DB_PATH") ?? "wrm.db"
-        provide { sql.sqlite.Open(db_path, .{}) } {
+        provide { std.sys.Random.Live, sql.sqlite.Open(db_path, .{}) } {
             store.ensure_schema()?
             let stored = store.load_all()?
             let key = crypto.load_key(db_path)?
@@ -136,7 +136,7 @@ pub fn main() -> u8 needs { std.sys.Host } fails { std.sys.IoError, settings.Set
     }
     if cmd == "sessions-db" {
         let db_path = std.sys.Env.var("DB_PATH") ?? "wrm.db"
-        provide { sql.sqlite.Open(db_path, .{}) } {
+        provide { std.sys.Random.Live, sql.sqlite.Open(db_path, .{}) } {
             // ensure_schema is a no-op on a database Go already shaped
             sessions.ensure_schema()?
             let n = sessions.count()?
@@ -156,7 +156,7 @@ pub fn main() -> u8 needs { std.sys.Host } fails { std.sys.IoError, settings.Set
         let port16 = if port == 0 || port > 65535 { 8787 } else { port.to_u16() }
         // StaticUi wraps the API app: everything outside /api/ is served
         // from the static tree (BLOOD_STATIC_DIR, default "static").
-        provide { serve.StaticUi, serve.WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, serve.WrmApi.Http.App, sql.sqlite.Open(db_path, .{}) } {
+        provide { serve.StaticUi, serve.WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, serve.WrmApi.Http.App, std.sys.Random.Live, sql.sqlite.Open(db_path, .{}) } {
             // The first-run setup code (setupcode.go): made while no account exists,
             // printed and written beside the database, retired once accounts exist.
             wrm.store.ensure_schema()?

@@ -46,7 +46,7 @@ pub fn save(key: str, value: str) -> i64 needs { sql.Db } fails { sql.Error } {
 }
 
 test "settings round-trip on memory sqlite" {
-    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
         ensure_schema()?
         save("registration", "open")?
         let m = load_all()?
@@ -59,7 +59,7 @@ test "settings round-trip on memory sqlite" {
 }
 
 test "ensure_schema is additive on an existing database" {
-    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
         sql.exec_script("CREATE TABLE app_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)")?
         sql"INSERT INTO app_settings(key, value) VALUES('registration', 'open')".exec()?
         ensure_schema()?
@@ -69,7 +69,7 @@ test "ensure_schema is additive on an existing database" {
 }
 
 test "save validates nothing here but stores raw text" {
-    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
         ensure_schema()?
         save("appearance_shared_themes", "[]")?
         let m = load_all()?
