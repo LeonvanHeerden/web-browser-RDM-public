@@ -1,0 +1,307 @@
+namespace wrm.audit_queue
+
+// Blood port of the writes that must not get lost (remote-manager/pending_writes.go:
+// keepWrite, flushPendingWrites and auditLost). An audit entry the database does not take
+// now waits in memory, and is written, in its order, when the database takes it again.
+//
+// Ported: the order (a new entry joins the waiting ones, so the chain keeps the order in
+// which things happened; an entry is hashed when it is written), the bound (QUEUE_MAX), the
+// tries of an entry (MAX_TRIES, counted only while the database takes other writes), the
+// waits between the tries (doubling from WAIT_FIRST_NS up to WAIT_MAX_NS), the drop of an
+// entry the database refuses for good, the count of what was lost, and the
+// security.audit_lost entry that says how many records were lost, with Go's details.
+//
+// Not the same as Go:
+//  - Go's flusher is a goroutine that sleeps between the tries. Blood has no such loop here:
+//    a waiting entry is tried by the next audit write that comes after its wait has run out.
+//    An idle server therefore keeps its waiting entries until the next audit write.
+//  - The queue is in memory, as Go's is ("WRM keeps it in memory"). It is not written to
+//    disk, and it ends with the process: Go's last chance at exit (finishPendingWrites) is
+//    not ported, since Blood has no stop hook here. Each entry is in the program log at
+//    once (the AUDIT line, written by the caller), as in Go.
+//  - No alert or SIEM hook runs for a stored entry (alerts.go, siem.go are not ported).
+//
+// The decisions are pure (the functions at the top, tested without a database). The state is
+// one value, QueueState, in a Shared<Mutex<...>> that the service AuditQueue holds for the
+// lifetime of its layer, as LoginLimit.Memory does. The writes happen under that lock, so
+// the order of the chain is the order of the calls. Every failure is answered inside: keep
+// never fails, and the caller goes on.
+
+// The numbers of pending_writes.go.
+const QUEUE_MAX: u64 = 10000
+const MAX_TRIES: i64 = 5
+const WAIT_FIRST_NS: u64 = 1000000000
+const WAIT_MAX_NS: u64 = 30000000000
+const LOST_ACTION: str = "security.audit_lost"
+
+// ─── Pure decisions ──────────────────────────────────
+
+// Where an entry goes (keepWrite): an empty queue gets it for a direct write, a waiting one
+// takes it behind the others, and a full one loses it.
+@derive(Copy, Eq)
+priv enum Place {
+    Direct,
+    Join,
+    Full,
+}
+
+priv fn place(waiting: u64, max: u64) -> Place {
+    if waiting == 0 { .Direct } else if waiting < max { .Join } else { .Full }
+}
+
+// A failed try of the head counts only while the database takes other writes: an outage
+// says nothing about this entry (flushPendingWrites).
+priv fn counted_tries(tries: i64, takes_other_writes: bool) -> i64 {
+    if takes_other_writes { tries + 1 } else { tries }
+}
+
+// After a failed try that counted: the entry waits for another try, or it is dropped at its
+// last try (Go: first.tries < pendingWritesTries).
+@derive(Copy, Eq)
+priv enum Next {
+    Wait,
+    Drop,
+}
+
+priv fn retry_or_drop(tries: i64) -> Next {
+    if tries < MAX_TRIES { .Wait } else { .Drop }
+}
+
+// The wait after a failed try, doubled up to the maximum (Go: wait = min(2*wait, max)).
+priv fn doubled_wait(wait_ns: u64) -> u64 {
+    if wait_ns * 2 > WAIT_MAX_NS { WAIT_MAX_NS } else { wait_ns * 2 }
+}
+
+// A try is due when its wait has run out (Go slept for it).
+priv fn due(now_ns: u64, next_at: u64) -> bool {
+    now_ns >= next_at
+}
+
+// security.audit_lost never counts as lost itself (Go: first.what != auditLostEntry), so a
+// lost event that is refused for good does not report itself.
+priv fn counts_as_lost(action: str) -> bool {
+    action != LOST_ACTION
+}
+
+// The details of security.audit_lost as Go's json.Marshal writes the map (keys sorted).
+priv fn lost_details(records: i64, since: str) -> str {
+    "{\"records\":${records},\"see\":\"the AUDIT lines of the program log\",\"since\":\"${since}\"}"
+}
+
+// The entry that reports a loss (auditLost: the user "system", no address, no target).
+priv fn lost_entry(records: i64, since: str) -> wrm.audit.AuditEntry needs { std.sys.Clock } {
+    wrm.audit.AuditEntry { ts: wrm.audit.now_rfc(), user_id: 0i64, username: "system", ip: "", action: LOST_ACTION, target: "", details: lost_details(records, since), conn_id: 0i64, session_id: 0i64 }
+}
+
+// ─── State ───────────────────────────────────────────
+
+// A waiting entry and its failed tries so far.
+priv struct Pending {
+    e: wrm.audit.AuditEntry,
+    tries: i64,
+}
+
+// The waiting entries in order: items by sequence number, first is the oldest (the head),
+// next is the number of the next entry to join. The counters are those of Go's pendingWrites:
+// since is when the first entry could not be stored, stored and lost count from then.
+// wait_ns is the wait after the next failed try; next_at is the monotonic time of the next
+// try of the head.
+priv struct QueueState {
+    items: Map<u64, Pending>,
+    first: u64,
+    next: u64,
+    since: str,
+    stored: i64,
+    lost: i64,
+    wait_ns: u64,
+    next_at: u64,
+}
+
+priv fn new_state() -> QueueState {
+    QueueState { items: Map.new<u64, Pending>(), first: 0, next: 0, since: "", stored: 0, lost: 0, wait_ns: WAIT_FIRST_NS, next_at: 0 }
+}
+
+priv fn queued(s: QueueState) -> u64 {
+    s.next - s.first
+}
+
+priv fn push(mut s: QueueState, move p: Pending) {
+    s.items.insert(s.next, move p)
+    s.next += 1
+}
+
+priv fn pop_head(mut s: QueueState) {
+    let _ = s.items.remove(s.first)
+    s.first += 1
+}
+
+// ─── Writes ──────────────────────────────────────────
+
+// One write of an entry (auditAppend): the chained write, with the time of the write. A key
+// that could not be read is a failed write; no key at all is the unsigned row Go writes.
+priv fn attempt(e: wrm.audit.AuditEntry, key: [u8], key_ok: bool) -> bool needs { sql.Db, std.sys.Clock, std.sys.Stdio } {
+    if !key_ok {
+        return false
+    }
+    let now = wrm.audit.now_rfc()
+    try {
+        let _ = wrm.audit.write_entry(key, e, now)?
+        true
+    } catch {
+        _ => {
+            std.sys.Stdio.eprintln("The database or the audit chain refused the write of ${e.action}.")
+            false
+        }
+    }
+}
+
+// databaseTakesWrites: a write to a table the audit does not use succeeds (Go's UPDATE of the
+// mark's setting, which changes nothing).
+priv fn takes_other_writes() -> bool needs { sql.Db, std.sys.Stdio } {
+    try {
+        let _ = sql"UPDATE app_settings SET value = value WHERE key = '_audit_mark'".exec()?
+        true
+    } catch {
+        _ => {
+            std.sys.Stdio.eprintln("The database does not take writes now (the audit mark's setting cannot be written).")
+            false
+        }
+    }
+}
+
+// flushPendingWrites: tries the head while it is due, and writes the entries behind it in
+// order as long as the database takes them (no wait between two entries that are written).
+// A failed try of the head ends the drain until its wait has run out. When the queue is
+// empty, the log line of Go is written, and the lost entries are reported.
+priv fn drain(mut s: QueueState, key: [u8], key_ok: bool) needs { sql.Db, std.sys.Clock, std.sys.Stdio } {
+    if !due(std.sys.Clock.now(), s.next_at) {
+        return
+    }
+    while queued(s) > 0 {
+        let .Some(head) = s.items.lookup(s.first) else {
+            return
+        }
+        if attempt(head.e, key, key_ok) {
+            pop_head(mut s)
+            s.stored += 1
+            s.wait_ns = WAIT_FIRST_NS
+        } else {
+            let tries = counted_tries(head.tries, takes_other_writes())
+            match retry_or_drop(tries) {
+                .Wait => {
+                    let _ = s.items.replace(s.first, Pending { e: head.e, tries: tries })
+                    s.next_at = std.sys.Clock.now() + s.wait_ns
+                    s.wait_ns = doubled_wait(s.wait_ns)
+                    return
+                }
+                .Drop => {
+                    std.sys.Stdio.eprintln("Audit entry ${head.e.action} is lost, the database refuses it.")
+                    if counts_as_lost(head.e.action) {
+                        s.lost += 1
+                    }
+                    pop_head(mut s)
+                    s.wait_ns = WAIT_FIRST_NS
+                }
+            }
+        }
+    }
+    std.sys.Stdio.eprintln("The database takes writes again: ${s.stored} stored late, ${s.lost} lost, since ${s.since}")
+    let lost = s.lost
+    let since = s.since.clone()
+    s.stored = 0
+    s.lost = 0
+    if lost > 0 {
+        keep_in(mut s, move lost_entry(lost, since), key, key_ok)
+    }
+}
+
+// keepWrite: an entry is written now when nothing waits and the database takes it; otherwise
+// it waits behind the others (after they were tried, if their wait has run out), or it is
+// lost when the queue is full.
+priv fn keep_in(mut s: QueueState, move e: wrm.audit.AuditEntry, key: [u8], key_ok: bool) needs { sql.Db, std.sys.Clock, std.sys.Stdio } {
+    if queued(s) > 0 {
+        drain(mut s, key, key_ok)
+    }
+    match place(queued(s), QUEUE_MAX) {
+        .Direct => {
+            if attempt(e, key, key_ok) {
+                return
+            }
+            std.sys.Stdio.eprintln("Audit entry ${e.action} cannot be stored now. WRM keeps it in memory and tries again.")
+            s.since = wrm.audit.now_rfc()
+            s.stored = 0
+            s.lost = 0
+            s.wait_ns = WAIT_FIRST_NS
+            s.next_at = std.sys.Clock.now()
+            push(mut s, move Pending { e: e, tries: 0 })
+        }
+        .Join => push(mut s, move Pending { e: e, tries: 0 }),
+        .Full => {
+            s.lost += 1
+            std.sys.Stdio.eprintln("Audit entry ${e.action} is lost for the database: ${queued(s)} writes wait already.")
+        }
+    }
+}
+
+// ─── The service ─────────────────────────────────────
+
+// keep never fails: a write the database refuses waits, or is lost and reported, and the
+// caller goes on. waiting is the number of entries that wait now; lost_now is what was lost
+// since the database last refused a write (reported when the queue empties).
+service AuditQueue {
+    fn keep(move e: wrm.audit.AuditEntry, key: Vec<u8>, key_ok: bool)
+    fn waiting() -> u64
+    fn lost_now() -> i64
+}
+
+// The in-memory queue for the lifetime of the layer. Every call takes the mutex, and the write
+// of an entry happens under it, so the entries reach the chain in the order of the calls.
+layer AuditQueue.Memory: AuditQueue needs { sql.Db, std.sys.Clock, std.sys.Stdio } {
+    let state: std.sync.Shared<std.sync.Mutex<QueueState>> = std.sync.Shared.new_mutex(new_state())
+
+    fn keep(move e: wrm.audit.AuditEntry, key: Vec<u8>, key_ok: bool) {
+        std.sync.Shared.with_mutex(state, |s| keep_in(mut s, move e, key.view_of(), key_ok))
+    }
+
+    fn waiting() -> u64 {
+        std.sync.Shared.with_mutex(state, |s| queued(s))
+    }
+
+    fn lost_now() -> i64 {
+        std.sync.Shared.with_mutex(state, |s| s.lost)
+    }
+}
+
+// ─── Tests: the decisions (the layer and the chain are tested in audit_queue_test.blood) ──
+
+test "place: an empty queue writes at once, a waiting one takes the entry behind, a full one loses it" {
+    assert place(0, 3) == Place.Direct
+    assert place(1, 3) == Place.Join
+    assert place(2, 3) == Place.Join
+    assert place(3, 3) == Place.Full
+}
+
+test "tries: only the tries made while the database takes other writes count; the last one drops" {
+    assert counted_tries(0, true) == 1
+    assert counted_tries(3, false) == 3
+    assert retry_or_drop(4) == Next.Wait
+    assert retry_or_drop(5) == Next.Drop
+}
+
+test "waits double from one second and stop at thirty" {
+    assert doubled_wait(WAIT_FIRST_NS) == 2000000000
+    assert doubled_wait(2000000000) == 4000000000
+    assert doubled_wait(16000000000) == WAIT_MAX_NS
+    assert doubled_wait(WAIT_MAX_NS) == WAIT_MAX_NS
+}
+
+test "a try is due when its wait has run out" {
+    assert due(10, 10)
+    assert !due(9, 10)
+}
+
+test "security.audit_lost never counts as lost, and its details are Go's JSON" {
+    assert !counts_as_lost(LOST_ACTION)
+    assert counts_as_lost("auth.login")
+    assert lost_details(2, "2026-01-02T03:04:05Z") == "{\"records\":2,\"see\":\"the AUDIT lines of the program log\",\"since\":\"2026-01-02T03:04:05Z\"}"
+}

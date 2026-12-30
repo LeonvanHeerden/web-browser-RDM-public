@@ -1,0 +1,178 @@
+namespace wrm.audit
+
+// The tests of the audit write queue (audit_queue.blood) against the database and the chain.
+// They live in this namespace so they reach the verifier (verify_chain stays private, see
+// audit_route_test.blood). Invented names only: demo-user, demo.* actions, 192.0.2.x.
+//
+// Time is the test clock: a waiting entry is tried when the clock has passed its wait. A
+// refused write is a trigger on audit_log that raises ABORT for one action; dropping the
+// trigger is the database taking writes again.
+
+priv fn q_key() -> Vec<u8> {
+    std.bytes.of_str("0123456789abcdef0123456789abcdef")
+}
+
+priv fn q_entry(action: str) -> AuditEntry {
+    AuditEntry { ts: "2026-01-02T03:04:05Z", user_id: 1i64, username: "demo-user", ip: "192.0.2.10", action: action.clone(), target: "", details: "", conn_id: 0i64, session_id: 0i64 }
+}
+
+// The actions of the log in id order, joined with "|".
+priv fn q_log() -> str needs { sql.Db } fails { sql.Error } {
+    let rows = sql"SELECT action AS v FROM audit_log ORDER BY id".query_as<TextValue>()?
+    let out = ""
+    for r in rows {
+        out = if out.len() == 0 { r.v.clone() } else { "${out}|${r.v}" }
+    }
+    out
+}
+
+// The database refuses the entries of one action.
+priv fn refuse(action: str) needs { sql.Db } fails { sql.Error } {
+    sql.exec_script("CREATE TRIGGER IF NOT EXISTS demo_refuse BEFORE INSERT ON audit_log WHEN NEW.action = '${action}' BEGIN SELECT RAISE(ABORT, 'demo refusal'); END")?
+}
+
+// The database takes writes again.
+priv fn allow() needs { sql.Db } fails { sql.Error } {
+    let _ = sql"DROP TRIGGER IF EXISTS demo_refuse".exec()?
+}
+
+priv fn queue_keep(action: str) needs { wrm.audit_queue.AuditQueue } {
+    wrm.audit_queue.AuditQueue.keep(q_entry(action), q_key(), true)
+}
+
+priv fn waiting() -> u64 needs { wrm.audit_queue.AuditQueue } {
+    wrm.audit_queue.AuditQueue.waiting()
+}
+
+priv fn lost_now() -> i64 needs { wrm.audit_queue.AuditQueue } {
+    wrm.audit_queue.AuditQueue.lost_now()
+}
+
+priv fn secs(n: i64) -> std.time.Duration {
+    std.time.seconds(n)
+}
+
+test "audit queue: a write the database takes is stored at once, and nothing waits" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, std.sys.Stdio.Null, sql.sqlite.Memory, wrm.audit_queue.AuditQueue.Memory } {
+        queue_keep("demo.first")
+        assert waiting() == 0
+        assert q_log()? == "demo.first"
+        let res = verify_chain(q_key().view_of())?
+        assert res.ok
+    }
+}
+
+test "audit queue: a refused write waits, later writes queue behind it, and they are stored in order" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, std.sys.Stdio.Null, sql.sqlite.Memory, wrm.audit_queue.AuditQueue.Memory } {
+        queue_keep("demo.seed")
+        refuse("demo.refused")?
+        // refused at once: the entry waits and is due at once (its first wait starts then)
+        queue_keep("demo.refused")
+        assert waiting() == 1
+        // a later entry joins the head; the head is tried again (refused, its wait is one second)
+        queue_keep("demo.later")
+        assert waiting() == 2
+        assert q_log()? == "demo.seed"
+        // the database takes writes again, but the wait has not run out: nothing is tried
+        allow()?
+        queue_keep("demo.newest")
+        assert waiting() == 3
+        assert q_log()? == "demo.seed"
+        // one second later the queue is drained: the head first, then the rest in order
+        std.sys.Clock.Test.advance(secs(1))
+        queue_keep("demo.newest2")
+        assert waiting() == 0
+        assert q_log()? == "demo.seed|demo.refused|demo.later|demo.newest|demo.newest2"
+        let res = verify_chain(q_key().view_of())?
+        assert res.ok
+        assert res.checked == 5
+    }
+}
+
+test "audit queue: an entry the database never takes is dropped after its tries, and the loss is stored" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, std.sys.Stdio.Null, sql.sqlite.Memory, wrm.audit_queue.AuditQueue.Memory } {
+        queue_keep("demo.seed")
+        refuse("demo.refused")?
+        queue_keep("demo.refused")
+        // four tries of the head that each fail (every one a minute after the last), each one
+        // with a later entry behind it
+        let n: i64 = 1
+        while n <= 4 {
+            std.sys.Clock.Test.advance(secs(60))
+            queue_keep("demo.later${n}")
+            n += 1
+        }
+        assert waiting() == 5
+        assert lost_now() == 0
+        // the fifth try is the last: the head is dropped, the entries behind it are written, the
+        // loss is stored (records 1), and the newest entry comes after it
+        std.sys.Clock.Test.advance(secs(60))
+        queue_keep("demo.later5")
+        assert waiting() == 0
+        assert q_log()? == "demo.seed|demo.later1|demo.later2|demo.later3|demo.later4|security.audit_lost|demo.later5"
+        let det = sql"SELECT details AS v FROM audit_log WHERE action = 'security.audit_lost'".query_as<TextValue>()?
+        assert det.len() == 1
+        assert det[0].v.contains("\"records\":1,")
+        let res = verify_chain(q_key().view_of())?
+        assert res.ok
+    }
+}
+
+test "audit queue: the queue is bounded; what does not fit is lost and counted" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, std.sys.Stdio.Null, sql.sqlite.Memory, wrm.audit_queue.AuditQueue.Memory } {
+        queue_keep("demo.seed")
+        refuse("demo.refused")?
+        queue_keep("demo.refused")
+        // the clock does not move: the head is not due again, so the entries only join; the
+        // queue holds 10000 (the head and 9999 entries), and the two that did not fit are lost
+        let n: i64 = 0
+        while n < 10001 {
+            queue_keep("demo.bulk")
+            n += 1
+        }
+        assert waiting() == 10000
+        assert lost_now() == 2
+    }
+}
+
+test "audit queue: an entry that cannot be signed waits, and is stored when the key can be read" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, std.sys.Stdio.Null, sql.sqlite.Memory, wrm.audit_queue.AuditQueue.Memory } {
+        queue_keep("demo.seed")
+        wrm.audit_queue.AuditQueue.keep(q_entry("demo.nokey"), q_key(), false)
+        assert waiting() == 1
+        assert q_log()? == "demo.seed"
+        // the next write has the key: the head goes first, then the new entry
+        queue_keep("demo.second")
+        assert waiting() == 0
+        assert q_log()? == "demo.seed|demo.nokey|demo.second"
+        let res = verify_chain(q_key().view_of())?
+        assert res.checked == 3
+    }
+}
+
+// The route: a sign-in whose entry the database refuses still signs in. The entry waits, and the
+// next sign-in stores it before its own entry, so the chain holds the two in the order they
+// happened. The routes come from wrm.serve (the same providers as audit_route_test.blood).
+test "audit: a sign-in whose entry the database refuses still signs in, and the next write stores it first" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, wrm.serve.WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.serve.WrmApi.Http.App, http.Call.Loopback } {
+        audit_put_key()?
+        ensure_schema()?
+        let _ = seed_user("demo-user", 0)?
+        refuse("auth.login")?
+        let first = http.call_req(http.TestReq.post("/api/auth/login").header("X-WRM-Request", "1").body_json("{\"username\":\"demo-user\",\"password\":\"hunter2\"}").header("User-Agent", "wrm-first"))
+        assert first.status == 200
+        assert audit_count("auth.login", "demo-user", "127.0.0.1", "", "{\"method\":\"password\",\"user_agent\":\"wrm-first\"}")? == 0
+        assert waiting() == 1
+        allow()?
+        let second = http.call_req(http.TestReq.post("/api/auth/login").header("X-WRM-Request", "1").body_json("{\"username\":\"demo-user\",\"password\":\"hunter2\"}").header("User-Agent", "wrm-second"))
+        assert second.status == 200
+        assert waiting() == 0
+        let rows = sql"SELECT details AS v FROM audit_log WHERE action = 'auth.login' ORDER BY id".query_as<TextValue>()?
+        assert rows.len() == 2
+        assert rows[0].v.contains("wrm-first")
+        assert rows[1].v.contains("wrm-second")
+        let res = verify_chain(audit_data_key().view_of())?
+        assert res.ok
+        assert res.checked == 2
+    }
+}
