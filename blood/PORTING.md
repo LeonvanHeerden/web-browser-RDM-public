@@ -584,14 +584,15 @@ exit gate (fourth increment above). Session/cookie plumbing lands with P3.
    Blood database creates its first administrator with the code the log and
    `first-admin-setup-code.txt` show. The first-run choices the build cannot apply
    (an allowlist or proxy access mode, the Business or Enterprise level, self-signed
-   HTTPS) are refused with the reason. Decide whether to port those next (they need
-   the enforcement and the TLS setup), or to keep them as refusals until P5 and
-   create such administrators with the Go binary.
-0a. **Register clears no address count on success.** Go clears the address after a
+   HTTPS) are refused with the reason. **Decided (2026-12-30, on the recommendation):
+   keep them refused until P5.** Such administrators are created with the Go binary
+   until then; porting them needs the enforcement and the TLS setup.
+0a. ~~**Register clears no address count on success.**~~ **Decided (2026-12-30, on the
+   recommendation): keep the stricter rule.** Go clears the address after a
    registration (users.go:531); this build does not, because registration needs
    no password and open registration would let one address reset its count with
-   each new account. Decide whether to keep the stricter rule (recommended) or to
-   match Go.
+   each new account. A later change could match Go only with a per-account limit
+   that a new account cannot reset.
 0b. ~~**Serve without a data key.**~~ **Decided (merged as PR #32, 2026-12-30):**
    `serve` follows Go's start-up. It loads the key as Go does (`ENCRYPTION_KEY`,
    `ENCRYPTION_KEY_FILE`, `<db>.key`, `<dir>/keys/wrm.key`) and checks it against
