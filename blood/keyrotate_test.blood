@@ -305,10 +305,16 @@ test "the audit chain after a rotation finds a changed old entry and a removed r
         let _ = rotate_to("kr.db", "")?
         let new = file_key("kr.db.key")
         assert wrm.audit.verify_report(new.view_of())?.starts_with("ok: 3 entries")
+        sql"DROP TRIGGER IF EXISTS audit_log_no_update".exec()?
+        sql"DROP TRIGGER IF EXISTS audit_log_no_delete".exec()?
         let _ = sql"UPDATE audit_log SET details = 'changed' WHERE id = 1".exec()?
         assert !wrm.audit.verify_report(new.view_of())?.starts_with("ok:")
+        sql"DROP TRIGGER IF EXISTS audit_log_no_update".exec()?
+        sql"DROP TRIGGER IF EXISTS audit_log_no_delete".exec()?
         let _ = sql"UPDATE audit_log SET details = '' WHERE id = 1".exec()?
         assert wrm.audit.verify_report(new.view_of())?.starts_with("ok: 3 entries")
+        sql"DROP TRIGGER IF EXISTS audit_log_no_update".exec()?
+        sql"DROP TRIGGER IF EXISTS audit_log_no_delete".exec()?
         let _ = sql"DELETE FROM audit_log WHERE id = 3".exec()?
         assert !wrm.audit.verify_report(new.view_of())?.starts_with("ok:")
     }

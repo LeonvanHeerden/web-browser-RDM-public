@@ -564,14 +564,28 @@ the Go vectors for an empty log, four appends and a legacy log; a Go-written log
 that Blood extends; tamper detection after an append; each refusal. A scratch
 run of Go's own verifier accepted the logs Blood wrote.
 
-**Not ported:** `security.audit_broken` (a forged, unreached or moved-start log is
-refused instead of recorded), earlier signing keys after a key rotation, the
-in-process memory of the newest mark (so a rolled-back database is not detected
-across a process), the retention trim (`auditTrim`) and its moves of the start,
-the PostgreSQL form, the `auditWrite` call sites (redaction, the details limit,
-the program log, alerts, SIEM, `keepWrite`), and the admin API. Legacy logs with
-unkeyed entries: Blood appends and writes the mark, but `verify_chain` still
-refuses such a log at the unkeyed entry (existing behaviour).
+**Not ported (as of this increment):** `security.audit_broken` (a forged, unreached or
+moved-start log is refused instead of recorded), the PostgreSQL form, the
+`auditWrite` call sites (redaction, the details limit, the program log, alerts,
+SIEM, `keepWrite`), and the admin API. Legacy logs with unkeyed entries: Blood
+appends and writes the mark, but `verify_chain` still refuses such a log at the
+unkeyed entry (existing behaviour). The earlier signing keys after a key rotation,
+the in-process memory of the newest mark, and the retention trim were ported later
+(see their increments below).
+
+**P4, append-only triggers (`audit_store.blood`).** Ported Go's
+`audit_log_no_update` and `audit_log_no_delete` triggers (`createAppendOnlyTriggers`,
+SQLite form). They are created with the table in `ensure_schema`, with Go's names
+and messages, so Go's `CREATE TRIGGER IF NOT EXISTS` is a no-op on a Blood
+database. Refused: any UPDATE of `audit_log`, and a DELETE of an entry younger
+than seven days. The retention trim deletes only older entries, so it passes.
+Tests that tamper with the log drop the triggers first, as Go's tests do (the
+attacker has the file). `trim_log` runs `ensure_schema` first, which creates the
+triggers again, so the Go-written trim test calls the trim core inside the
+transaction instead. Test: `append-only: the log refuses an UPDATE and a DELETE of
+a recent entry; an older one can go`. Not ported: the PostgreSQL form, and the
+triggers of `file_transfers`, `session_recordings` and `file_edits` (those tables
+are not in Blood yet).
 
 **P3, session keepalive (`keepalive_routes.blood`).** Ported `GET /api/auth/keepalive` (main.go
 apiAuthKeepaliveHandler): the browser polls it every minute, and a 401 ends its session view. The

@@ -149,6 +149,7 @@ test "a start that moved without the mark is refused by the verifier, and the tr
         let _ = trim_add("2026-06-01T00:00:00Z")?
         let _ = trim_add("2026-07-01T00:00:00Z")?
         // removed without the trim: the old entry and an entry inside the retention
+        drop_append_only_triggers()?
         let _ = sql"DELETE FROM audit_log WHERE id IN (1, 2)".exec()?
         let res = verify_chain(test_key().view_of())?
         assert !res.ok
@@ -173,6 +174,7 @@ test "a trim refuses a mark it cannot check, and changes nothing" {
         assert trim_outcome(test_key().view_of(), trim_cut(), trim_upper())? == "MarkForged"
         let _ = wrm.store.save("_audit_mark", good)?
         // the newest entry the mark names is gone: the log was cut off
+        drop_append_only_triggers()?
         let _ = sql"DELETE FROM audit_log WHERE id = 2".exec()?
         assert trim_outcome(test_key().view_of(), trim_cut(), trim_upper())? == "NotReached"
         assert trim_count()? == 1i64
@@ -214,7 +216,15 @@ test "the Go-written log, trimmed by this build, verifies and its mark names the
     provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory } {
         load_go_fixture()?
         // the rows of 17:07:17 are past the cutoff; the first row of 17:07:18 is the new start
-        let gone = trim_log(go_fixture_key().view_of(), "2026-12-29T17:07:18Z", trim_upper())?
+        // The cutoff is one day old, which the trim never uses (it keeps seven days): the append-only
+        // trigger would refuse these deletes, so the test drops it. audit_store's test covers the trigger.
+        drop_append_only_triggers()?
+        // trim_log runs ensure_schema first, which creates the triggers again; the trim core is
+        // called inside the transaction the way trim_log calls it.
+        let gone = sql.tx_write(|mut t: sql.Tx| -> i64 {
+            let ranges = tx_ranges(t, go_fixture_key().view_of())?
+            trim_in(t, chain_key_of(go_fixture_key().view_of()), ranges.view_of(), "2026-12-29T17:07:18Z", trim_upper())?
+        })?
         assert gone == 3i64
         assert trim_first_id()? == 4i64
         assert trim_mark_first()? == 4i64

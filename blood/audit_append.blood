@@ -631,6 +631,7 @@ test "a changed entry after appending is found at its id" {
         let _ = at(entry_1())?
         let _ = at(entry_2())?
         let _ = at(entry_3())?
+        drop_append_only_triggers()?
         let _ = sql"UPDATE audit_log SET details = 'changed' WHERE id = 2".exec()?
         let res = verify_chain(key_bytes().view_of())?
         assert !res.ok
@@ -644,6 +645,7 @@ test "a removed entry after appending breaks the link at the entry after it" {
         let _ = at(entry_1())?
         let _ = at(entry_2())?
         let _ = at(entry_3())?
+        drop_append_only_triggers()?
         let _ = sql"DELETE FROM audit_log WHERE id = 2".exec()?
         let res = verify_chain(key_bytes().view_of())?
         assert !res.ok
@@ -656,6 +658,7 @@ test "removing the newest appended entry is refused by the mark" {
         let _ = at(entry_1())?
         let _ = at(entry_2())?
         let _ = at(entry_3())?
+        drop_append_only_triggers()?
         let _ = sql"DELETE FROM audit_log WHERE id = 3".exec()?
         let res = verify_chain(key_bytes().view_of())?
         assert !res.ok
@@ -685,6 +688,7 @@ test "refused appends write nothing: no key, a NUL byte, a bad mark, a cut log" 
         assert row_count()? == 3i64
 
         let _ = wrm.store.save("_audit_mark", vec_mark_go_three())?
+        drop_append_only_triggers()?
         let _ = sql"DELETE FROM audit_log WHERE id = 3".exec()?
         assert outcome(key_bytes().view_of(), entry_4(), "2026-01-02T03:04:08Z")? == "NotReached"
         assert row_count()? == 2i64
@@ -696,6 +700,7 @@ test "an append is refused when the log starts at an entry other than its mark n
         seed_go_chain()?
         wrm.store.ensure_schema()?
         let _ = wrm.store.save("_audit_mark", vec_mark_go_three())?
+        drop_append_only_triggers()?
         let _ = sql"DELETE FROM audit_log WHERE id = 1".exec()?
         assert outcome(key_bytes().view_of(), entry_4(), "2026-01-02T03:04:08Z")? == "StartMoved"
         assert row_count()? == 2i64
@@ -712,6 +717,7 @@ test "a log put back to an older copy is refused with nothing written; the remem
         let _ = at(entry_3())?
         assert wrm.audit_mark_memory.AuditMarkMemory.remembered().last_id == 3i64
         // the copy taken after entry 1 is put back over the newer log: its rows and its mark
+        drop_append_only_triggers()?
         let _ = sql"DELETE FROM audit_log WHERE id > 1".exec()?
         let _ = wrm.store.save("_audit_mark", older)?
         assert outcome(key_bytes().view_of(), entry_4(), "2026-01-02T03:04:08Z")? == "RolledBack"
@@ -752,6 +758,7 @@ test "a process that starts on an older copy loads that copy's mark, and appends
         let _ = at(entry_1())?
         let older = mark_value()?
         let _ = at(entry_2())?
+        drop_append_only_triggers()?
         let _ = sql"DELETE FROM audit_log WHERE id > 1".exec()?
         let _ = wrm.store.save("_audit_mark", older)?
         // a new process: nothing is remembered, then the database's mark is read at start
