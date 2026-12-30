@@ -110,54 +110,77 @@ test "static ui refuses an API write without the CSRF header, whatever the path"
     }
 }
 
-layer StaticUi: http.App needs { http.App, std.sys.Fs, std.sys.Env } {
-    // Forward the inner API's routes; the static tree is matched in handle.
+// The static tree: BLOOD_STATIC_DIR, or "static" beside the working directory.
+priv fn static_dir() -> str needs { std.sys.Env } {
+    std.sys.Env.var("BLOOD_STATIC_DIR") ?? "static"
+}
+
+// The answer to one request, before the security headers are added: the API's answer for an
+// /api/ path, else the static tree's (or a redirect, or a 404).
+priv fn answer(mut req: http.Request) -> http.Response needs { http.App, std.sys.Fs, std.sys.Env } {
+    let target = clean_target(req)
+    // The API answers its own paths; everything else comes from the tree.
+    if target.starts_with("/api/") {
+        // Go's securityMiddleware runs before the router (security.go): a state-changing
+        // API request that fails the CSRF rule gets Go's JSON 403 whatever the path, even
+        // one this build does not serve yet. The route checks below repeat the rule.
+        if csrf_applies(req, target) && csrf_blocked(req) {
+            return json_error(403, CSRF_MESSAGE)
+        }
+        return http.App.handle(mut req)
+    }
+    let root = std.path.OsPath.from_str(static_dir())
+    // Go's faviconHandler (main.go) serves the embedded icon at the app root with its own
+    // type and a day's cache; a missing icon is a 404, as there.
+    if target == "/favicon.ico" {
+        return http.serve_file(root, "brand/favicon.ico", req, http.FileOptions { cache_control: .Some("public, max-age=86400") })
+    }
+    // Go's staticHandler (security.go) serves the UI's assets under the
+    // /static/ prefix — every script and image tag in the tree uses it —
+    // and redirects /static/ and /static/index.html to / so bookmarks
+    // from before v9 keep working. The tree root stays reachable too
+    // (the same public files, served without the prefix).
+    if target == "/static/" || target == "/static/index.html" {
+        return http.Response {
+            status: 302,
+            headers: "Location: /\r\n",
+            body: http.Body.Empty,
+            content_type: "",
+        }
+    }
+    if target.starts_with("/static/") {
+        let rel = target[8..target.len()].clone()
+        // Go's cache policy: vendor files are immutable for a week,
+        // everything else revalidates every time.
+        let opts = if rel.starts_with("vendor/") {
+            http.FileOptions { cache_control: .Some("public, max-age=604800, immutable") }
+        } else {
+            http.FileOptions { cache_control: .Some("no-cache") }
+        }
+        return http.serve_file(root, rel, req, opts)
+    }
+    http.serve_file(root, target, req, http.FileOptions {})
+}
+
+// The script sources of the UI page's inline scripts (the CSP of security.go), read from the
+// static tree once when the layer is made, as Go reads them once.
+priv fn ui_script_sources() -> Vec<str> needs { std.sys.Fs, std.sys.Env } {
+    wrm.serve.inline_hashes(static_dir())
+}
+
+layer StaticUi: http.App needs { http.App, std.sys.Fs, std.sys.Env, std.sys.Stdio, sql.Db } {
+    let script_hashes: Vec<str> = ui_script_sources()
+
+    // Forward the inner API's routes; the static tree is matched in answer.
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         http.App.routes(mut b)?
     }
 
+    // Every answer gets Go's security headers (security_headers.blood). The headers read the
+    // request, so they are made before the answer takes it.
     fn handle(mut req: http.Request) -> http.Response {
-        let target = clean_target(req)
-        // The API answers its own paths; everything else comes from the tree.
-        if target.starts_with("/api/") {
-            // Go's securityMiddleware runs before the router (security.go): a state-changing
-            // API request that fails the CSRF rule gets Go's JSON 403 whatever the path, even
-            // one this build does not serve yet. The route checks below repeat the rule.
-            if csrf_applies(req, target) && csrf_blocked(req) {
-                return json_error(403, CSRF_MESSAGE)
-            }
-            return http.App.handle(mut req)
-        }
-        let root = std.path.OsPath.from_str(std.sys.Env.var("BLOOD_STATIC_DIR") ?? "static")
-        // Go's faviconHandler (main.go) serves the embedded icon at the app root with its own
-        // type and a day's cache; a missing icon is a 404, as there.
-        if target == "/favicon.ico" {
-            return http.serve_file(root, "brand/favicon.ico", req, http.FileOptions { cache_control: .Some("public, max-age=86400") })
-        }
-        // Go's staticHandler (security.go) serves the UI's assets under the
-        // /static/ prefix — every script and image tag in the tree uses it —
-        // and redirects /static/ and /static/index.html to / so bookmarks
-        // from before v9 keep working. The tree root stays reachable too
-        // (the same public files, served without the prefix).
-        if target == "/static/" || target == "/static/index.html" {
-            return http.Response {
-                status: 302,
-                headers: "Location: /\r\n",
-                body: http.Body.Empty,
-                content_type: "",
-            }
-        }
-        if target.starts_with("/static/") {
-            let rel = target[8..target.len()].clone()
-            // Go's cache policy: vendor files are immutable for a week,
-            // everything else revalidates every time.
-            let opts = if rel.starts_with("vendor/") {
-                http.FileOptions { cache_control: .Some("public, max-age=604800, immutable") }
-            } else {
-                http.FileOptions { cache_control: .Some("no-cache") }
-            }
-            return http.serve_file(root, rel, req, opts)
-        }
-        http.serve_file(root, target, req, http.FileOptions {})
+        let path = clean_target(req)
+        let headers = wrm.serve.for_request(req, path, script_hashes)
+        wrm.serve.apply(answer(mut req), headers)
     }
 }

@@ -1,0 +1,197 @@
+namespace wrm.serve
+
+// The security headers of every answer (Go's securityMiddleware in security.go, and the
+// Content-Security-Policy of contentSecurityPolicy). Every answer of the Blood server passes
+// through StaticUi.handle (static_ui.blood), so every answer carries these headers, as Go's
+// middleware wraps the whole mux.
+//
+// A header the answer already carries is kept. In Go the middleware sets its headers before the
+// handler runs, so a handler that sets the same header again wins; apply keeps that order.
+//
+// Not ported yet:
+// - gitRelayBrowserOrigins (security.go): the Git relay origins a signed-in user may connect
+//   to. The Blood port has no Git sources yet, so connect-src has no extra origins. The CSP is
+//   then stricter than Go's for an account that has Git relay sources.
+// - TLS (r.TLS in isHTTPS): the Blood listener is plain HTTP. The forwarded X-Forwarded-Proto of
+//   a trusted proxy is read as Go reads it, so HSTS is sent behind a TLS-terminating proxy.
+
+// The fixed values of securityMiddleware (security.go).
+pub const PERMISSIONS_POLICY: str = "microphone=(self), camera=(), geolocation=(), payment=(), usb=(), interest-cohort=()"
+pub const HSTS_ON: str = "max-age=15552000"
+pub const HSTS_OFF: str = "max-age=0"
+
+// ASCII case fold of one byte: the (?i) of Go's inlineScriptRE for the letters it needs.
+priv fn fold(c: u8) -> u8 {
+    if c >= 65u8 && c <= 90u8 { c + 32u8 } else { c }
+}
+
+// The first place at or after `from` where `needle` (lower-case ASCII) starts in `html`,
+// compared ASCII case-insensitively.
+priv fn find_ci(html: [u8], from: u64, needle: str) -> Option<u64> {
+    let nb: [u8] = needle
+    let n = nb.len
+    let i = from
+    while i + n <= html.len {
+        let j: u64 = 0
+        while j < n && fold(html[i + j]) == nb[j] {
+            j += 1
+        }
+        if j == n {
+            return .Some(i)
+        }
+        i += 1
+    }
+    .None
+}
+
+// The CSP sources of the inline <script> blocks of the UI page, as Go's inlineScriptHashes
+// (security.go) finds them: Go's regexp `(?is)<script([^>]*)>(.*?)</script>` matches, a block
+// with a non-empty body and no src= attribute is hashed (sha256, standard base64). A match that
+// is skipped still uses up its text, as Go's FindAll does.
+pub fn script_sources(html: [u8]) -> Vec<str> {
+    let out = Vec.new<str>()
+    let pos: u64 = 0
+    while pos < html.len {
+        let .Some(at) = find_ci(html, pos, "<script") else { break }
+        let .Some(gt) = find_ci(html, at + 7, ">") else { break }
+        let .Some(close) = find_ci(html, gt + 1, "</script>") else { break }
+        let attrs = html[at + 7..gt]
+        let body = html[gt + 1..close]
+        if body.len > 0 && !(find_ci(attrs, 0, "src=") is .Some(_)) {
+            let d = std.crypto.sha256(body)
+            let raw = std.bytes.Bytes.new()
+            raw.push_bytes(d)
+            out.push("'sha256-${std.enc.base64_str(raw.view_of(), .Standard)}'")
+        }
+        pos = close + 9
+    }
+    out
+}
+
+// The script sources of the UI page: the inline blocks of index.html in the static tree `dir`.
+// Go computes them once (a sync.Once), so the layer calls this once at its creation. An
+// unreadable page gives none, as Go's inlineScriptHashes does.
+pub fn inline_hashes(dir: str) -> Vec<str> needs { std.sys.Fs } {
+    let html = try { std.sys.Fs.read("${dir}/index.html")? } catch { std.sys.IoError => Vec.new<u8>() }
+    script_sources(html.view_of())
+}
+
+// The Content-Security-Policy of contentSecurityPolicy (security.go), in Go's directive order.
+// `hashes` are the script sources of script_sources; `frames` is addon_frame_sources(...).
+pub fn csp(host: str, hashes: Vec<str>, frames: str) -> str {
+    let script = "script-src 'self'"
+    for h in hashes {
+        script.push(" ")
+        script.push(h)
+    }
+    let out = "default-src 'self'; "
+    out.push(script)
+    // The UI still uses on* attributes, so script-src-attr keeps them working while the script
+    // elements need a hash (see the comment in security.go).
+    out.push("; script-src-attr 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; media-src 'self' blob: data:; connect-src 'self' ws://")
+    out.push(host)
+    out.push(" wss://")
+    out.push(host)
+    out.push("; frame-src 'self'")
+    out.push(frames)
+    out.push("; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
+    out
+}
+
+// What contentSecurityPolicy adds to frame-src so the page may show addon apps
+// (addonAppFrameSources, addons_app.go). The settings decide the list; Blood has no addons yet.
+pub fn addon_frame_sources(domain: str, ports: str, host: str) -> str {
+    let d = std.text.lower(std.text.trim(domain))
+    if d.len() > 0 {
+        return " https://*.${d}:* http://*.${d}:*"
+    }
+    if std.text.trim(ports).len() == 0 {
+        return ""
+    }
+    let h = wrm.users.host_only(host)
+    let hh = if h.contains(":") { "[${h}]" } else { h }
+    " https://${hh}:* http://${hh}:*"
+}
+
+// The security headers of one answer as name and value pairs, in the order Go's middleware sets
+// them. `path` is the request path without its query (Go's r.URL.Path). `hashes` are the script
+// sources of the UI page (inline_hashes). The settings come from the store; when it cannot be
+// read they are the defaults, so the headers still go out.
+pub fn for_request(req: http.Request, path: str, hashes: Vec<str>) -> Vec<(str, str)> needs { sql.Db, std.sys.Env, std.sys.Stdio } {
+    let host = req.header("Host") ?? ""
+    let stored = try { wrm.store.load_all()? } catch {
+        _ => {
+            std.sys.Stdio.eprintln("security headers: the settings cannot be read; the defaults are used for the headers")
+            Map.new<str, str>()
+        },
+    }
+    let env = env_map()
+    let (fwd, trusted) = transport(req, stored, env)
+    let out = Vec.new<(str, str)>()
+    out.push(("X-Content-Type-Options", "nosniff"))
+    out.push(("X-Frame-Options", "DENY"))
+    out.push(("Referrer-Policy", "no-referrer"))
+    out.push(("Permissions-Policy", PERMISSIONS_POLICY))
+    out.push(("Cross-Origin-Opener-Policy", "same-origin"))
+    out.push(("Cross-Origin-Resource-Policy", "same-origin"))
+    let frames = addon_frame_sources(
+        wrm.settings.get_setting("addon_app_domain", stored, env),
+        wrm.settings.get_setting("addon_app_ports", stored, env),
+        host,
+    )
+    out.push(("Content-Security-Policy", csp(host, hashes, frames)))
+    // isHTTPS: a TLS connection (not in this listener) or a trusted proxy's X-Forwarded-Proto
+    if trusted && fwd.x_forwarded_proto.eq_ignore_ascii_case("https") {
+        let on = wrm.settings.setting_bool("hsts", stored, env)
+        out.push(("Strict-Transport-Security", if on { HSTS_ON } else { HSTS_OFF }))
+    }
+    if path.starts_with("/api/") {
+        out.push(("Cache-Control", "no-store"))
+    }
+    out
+}
+
+// Adds each header the answer does not set already (see the top of this file).
+pub fn apply(move r: http.Response, headers: Vec<(str, str)>) -> http.Response {
+    let out = r
+    for (name, value) in headers {
+        if !(out.header(name) is .Some(_)) {
+            out = out.with_header(name, value)
+        }
+    }
+    out
+}
+
+test "script sources: the inline blocks with a body and no src, as Go's regexp finds them" {
+    // Two inline blocks are hashed; the src block and the empty block are not. The sources are
+    // the sha256 of each body, computed with Python's hashlib over Go's regexp.
+    let html = "<p>x</p><script>var a = 1;</script><script src=\"x.js\"></script><SCRIPT type=module>\nlet b = 2;\n</SCRIPT><script></script>"
+    let got = script_sources(std.bytes.of_str(html).view_of())
+    assert got.len() == 2
+    assert got[0] == "'sha256-+dZ6udsWxNVoGfScAq7t5IIF5UJb4F6RhjbN6oe1p4w='"
+    assert got[1] == "'sha256-qn3NzDtKBOD7/h1ET8KKG9kHMkvcjrWkv4DUKPeh8kc='"
+}
+
+test "script sources: no closing tag means no block" {
+    let got = script_sources(std.bytes.of_str("<script>var a = 1;").view_of())
+    assert got.len() == 0
+}
+
+test "addon frame sources follow the settings, as addonAppFrameSources does" {
+    // no domain and no ports: nothing
+    assert addon_frame_sources("", "", "demo.example.test:8787") == ""
+    // the ports setting: the host name with any port
+    assert addon_frame_sources("", "18780-18879", "demo.example.test:8787") == " https://demo.example.test:* http://demo.example.test:*"
+    // an IPv6 host is bracketed
+    assert addon_frame_sources("", "18780-18879", "[::1]:8787") == " https://[::1]:* http://[::1]:*"
+    // a domain wins and is lower-cased
+    assert addon_frame_sources(" Apps.Example.Test ", "18780-18879", "demo.example.test") == " https://*.apps.example.test:* http://*.apps.example.test:*"
+}
+
+test "the CSP is Go's string, with the hashes and the host in place" {
+    let hashes = Vec.new<str>()
+    hashes.push("'sha256-AAAA='")
+    let got = csp("demo.example.test:8787", hashes, " https://demo.example.test:* http://demo.example.test:*")
+    let want = "default-src 'self'; script-src 'self' 'sha256-AAAA='; script-src-attr 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; media-src 'self' blob: data:; connect-src 'self' ws://demo.example.test:8787 wss://demo.example.test:8787; frame-src 'self' https://demo.example.test:* http://demo.example.test:*; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+    assert got == want
+}
