@@ -783,9 +783,10 @@ tag and not on the other, the refusal of a gap tag, the update, the blank tag). 
 Go binary and the Blood binary with the same 70 tag texts (create, then update of a seeded bookmark):
 the same status and body in 132 of 141 answers. The 9 others: three texts with a mark or a circled
 letter that Go normalises and Blood refuses; one text of a letter newer than Unicode 17 (Go strips it
-to nothing: 400 "tag is required", Blood refuses with the gap message); and the owner's plain list,
-where Go answers `mine` false and Blood `mine` true (not a tag difference: Go's list does not set
-`mine`, and this build does; left as it is).
+to nothing: 400 "tag is required", Blood refuses with the gap message). The owner's plain list
+answered `mine` true in Blood, where Go answers false (Go's list does not set `mine`); fixed in the
+same change, and the plain list now answers `mine` false, as Go does (cross-checked on the same
+seeded bookmark, identical apart from `updated_at`).
 
 `POST /api/bookmarks/import-winscp` (bookmarks.go importWinSCPHandler) reads a WinSCP.ini as the raw
 body and answers `{"found", "imported", "skipped"}`. The parser (`winscp_parse`, `winscp_unescape`) is
