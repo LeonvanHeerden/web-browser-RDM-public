@@ -491,8 +491,6 @@ test "audit list: newest first, the filters narrow, and the answers have Go's sh
         let odd = http.call_req(list_get("?conn=abc&limit=x", "tok-demo-admin"))
         assert odd.status == 200
         assert (odd.body_text()?).contains("\"id\":1,\"ts\"")
-        let csv = http.call_req(list_get("?format=csv", "tok-demo-admin"))
-        assert csv.status == 400
     }
 }
 
@@ -506,5 +504,127 @@ test "audit list: a plain user is refused with Go's message, and no session is 4
         assert (res.body_text()?).contains("Admin or security auditor access required")
         let bare = http.call_req(http.TestReq.get("/api/admin/audit"))
         assert bare.status == 401
+    }
+}
+
+// ─── GET /api/admin/audit?format=csv (admin_audit_routes.blood, the CSV export) ──────────
+
+// seed_export_row writes one row as Go's insert stores it: a zero connection or session id is NULL.
+priv fn seed_export_row(id: i64, ts: str, username: str, ip: str, action: str, target: str, details: str, conn_id: i64, session_id: i64, hash: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"INSERT INTO audit_log (id, ts, username, ip, action, target, details, conn_id, session_id, prev_hash, hash) VALUES ($id, $ts, $username, $ip, $action, $target, $details, NULLIF($conn_id, 0), NULLIF($session_id, 0), '', $hash)".exec()?
+}
+
+// Four fixed rows that exercise each rule of the export: the quoted and doubled quotes, the formula
+// guard, a line feed, a leading space, and the empty cells (a missing user, address, target, ids).
+priv fn seed_export_rows() needs { sql.Db } fails { sql.Error } {
+    wrm.audit.ensure_schema()?
+    seed_export_row(1, "2026-12-30T10:00:00Z", "demo-user", "192.0.2.10", "demo.plain", "host-a", "says \"hi\", then left", 7, 0, "h2:one")?
+    seed_export_row(2, "2026-12-30T10:01:00Z", "demo-admin", "192.0.2.11", "demo.formula", "=HYPERLINK(\"x\")", "-1+1", 0, 3, "h2:two")?
+    seed_export_row(3, "2026-12-30T10:02:00Z", "demo-other", "192.0.2.12", "demo.space", "two\nlines", " leading", 0, 0, "h2:three")?
+    seed_export_row(4, "2026-12-30T10:03:00Z", "", "", "demo.empty", "", "", 0, 0, "h2:four")?
+}
+
+test "audit csv: the export has Go's header, quoting and formula guard, and writes admin.audit_export" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, wrm.serve.WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, wrm.serve.WrmApi.Http.App, http.Call.Loopback } {
+        audit_put_key()?
+        seed_export_rows()?
+        let admin = seed_user("demo-admin", 1)?
+        seed_session(admin, "tok-demo-admin", 3600)?
+        let res = http.call_req(list_get("?format=csv", "tok-demo-admin"))
+        assert res.status == 200
+        assert (res.header("Content-Type") ?? "") == "text/csv; charset=utf-8"
+        let disp = res.header("Content-Disposition") ?? ""
+        assert disp.starts_with("attachment; filename=wrm-audit-")
+        assert disp.ends_with(".csv")
+        let want = "id,time_utc,user,ip,action,target,details,connection_id,session_id,hash\n4,2026-12-30T10:03:00Z,,,demo.empty,,,,,h2:four\n3,2026-12-30T10:02:00Z,demo-other,192.0.2.12,demo.space,\"two\nlines\",\" leading\",,,h2:three\n2,2026-12-30T10:01:00Z,demo-admin,192.0.2.11,demo.formula,\"'=HYPERLINK(\"\"x\"\")\",'-1+1,,3,h2:two\n1,2026-12-30T10:00:00Z,demo-user,192.0.2.10,demo.plain,host-a,\"says \"\"hi\"\", then left\",7,,h2:one\n"
+        assert (res.body_text()?) == want
+        let det = "{\"rows\":4}"
+        assert sql"SELECT COUNT(*) FROM audit_log WHERE action = 'admin.audit_export' AND username = 'demo-admin' AND details = $det".scalar<i64>()? == 1
+    }
+}
+
+test "audit csv: the filters narrow the export, limit is not read, and format is compared exactly" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, wrm.serve.WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, wrm.serve.WrmApi.Http.App, http.Call.Loopback } {
+        audit_put_key()?
+        seed_export_rows()?
+        let admin = seed_user("demo-admin", 1)?
+        seed_session(admin, "tok-demo-admin", 3600)?
+        let limited = (http.call_req(list_get("?format=csv&action=demo.&limit=1", "tok-demo-admin")).body_text()?)
+        assert limited.contains("\n4,2026-12-30T10:03:00Z,")
+        assert limited.contains("\n1,2026-12-30T10:00:00Z,")
+        let formula = (http.call_req(list_get("?format=csv&q=formula", "tok-demo-admin")).body_text()?)
+        assert formula.contains("\n2,2026-12-30T10:01:00Z,")
+        assert !formula.contains("demo.plain")
+        let conn = (http.call_req(list_get("?format=csv&conn=7", "tok-demo-admin")).body_text()?)
+        assert conn.contains("\n1,2026-12-30T10:00:00Z,")
+        assert !conn.contains("\n2,2026-12-30T10:01:00Z,")
+        let before = (http.call_req(list_get("?format=csv&before_id=3", "tok-demo-admin")).body_text()?)
+        assert before.contains("\n2,2026-12-30T10:01:00Z,")
+        assert !before.contains("\n3,2026-12-30T10:02:00Z,")
+        let upper = http.call_req(list_get("?format=CSV", "tok-demo-admin"))
+        assert upper.status == 200
+        assert (upper.body_text()?).starts_with("[{\"id\":")
+        let spaced = http.call_req(list_get("?format=%20csv", "tok-demo-admin"))
+        assert (spaced.body_text()?).starts_with("[")
+    }
+}
+
+test "audit csv: a plain user is refused with Go's message, and a security auditor may export" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, wrm.serve.WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, wrm.serve.WrmApi.Http.App, http.Call.Loopback } {
+        audit_put_key()?
+        seed_export_rows()?
+        let plain = seed_user("demo-user", 0)?
+        seed_session(plain, "tok-demo-user", 3600)?
+        let refused = http.call_req(list_get("?format=csv", "tok-demo-user"))
+        assert refused.status == 403
+        assert (refused.body_text()?).contains("Admin or security auditor access required")
+        assert (refused.header("Content-Type") ?? "") != "text/csv; charset=utf-8"
+        let aud = seed_user("demo-auditor", 0)?
+        sql"UPDATE users SET role = 'auditor' WHERE id = ${aud}".exec()?
+        seed_session(aud, "tok-demo-auditor", 3600)?
+        let res = http.call_req(list_get("?format=csv", "tok-demo-auditor"))
+        assert res.status == 200
+        assert (res.body_text()?).starts_with("id,time_utc,user,ip,action,target,details,connection_id,session_id,hash\n")
+        let det = "{\"rows\":4}"
+        assert sql"SELECT COUNT(*) FROM audit_log WHERE action = 'admin.audit_export' AND username = 'demo-auditor' AND details = $det".scalar<i64>()? == 1
+    }
+}
+
+// seed_bulk_rows writes ids 1 to total, all the same demo row. The driver has no recursive WITH, so
+// the rows go in as multi-row VALUES lists of 500.
+priv fn seed_bulk_rows(total: i64) needs { sql.Db } fails { sql.Error } {
+    let next: i64 = 1
+    while next <= total {
+        let last = if next + 499 < total { next + 499 } else { total }
+        let batch = std.text.Builder.new()
+        let k = next
+        while k <= last {
+            if k > next {
+                batch.push_str(",")
+            }
+            batch.push_str("(${k}, '2026-12-30T11:00:00Z', 'demo-user', '192.0.2.10', 'demo.bulk', '', '', '', 'h2:bulk')")
+            k += 1
+        }
+        let values = batch.finish()
+        sql.exec_script("INSERT INTO audit_log (id, ts, username, ip, action, target, details, prev_hash, hash) VALUES ${values}")?
+        next = last + 1
+    }
+}
+
+test "audit csv: the export is capped at 100000 rows, newest first" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, wrm.serve.WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, wrm.serve.WrmApi.Http.App, http.Call.Loopback } {
+        audit_put_key()?
+        wrm.audit.ensure_schema()?
+        seed_bulk_rows(100005)?
+        let admin = seed_user("demo-admin", 1)?
+        seed_session(admin, "tok-demo-admin", 3600)?
+        let res = http.call_req(list_get("?format=csv&action=demo.bulk", "tok-demo-admin"))
+        assert res.status == 200
+        let body = res.body_text()?
+        assert body.contains("\n100005,2026-12-30T11:00:00Z,")
+        assert body.contains("\n6,2026-12-30T11:00:00Z,")
+        assert !body.contains("\n5,2026-12-30T11:00:00Z,")
+        let det = "{\"rows\":100000}"
+        assert sql"SELECT COUNT(*) FROM audit_log WHERE action = 'admin.audit_export' AND details = $det".scalar<i64>()? == 1
     }
 }
