@@ -1,0 +1,729 @@
+namespace wrm.serve
+
+// The admin settings table of the Blood port (remote-manager/settings.go apiAdminSettingsHandler):
+// GET /api/admin/settings, the table the web UI reads, and PUT /api/admin/settings, the map the UI
+// sends: {"key": "value", ...}, with the optional "_deviation_notes". The Blood routes under
+// /api/settings are the port's own and stay as they are. The routes are declared in serve.blood.
+//
+// Go's order of the checks: the CSRF rule (securityMiddleware, PUT), the administrator (requireAdmin),
+// the step-up (requireStepUp, PUT), the body (Bad JSON), the refusals of the security level, the
+// backup and the file storage, then for each key in the body: skipped when the setting already has
+// the value, unknown, its check (validateSetting), its level and deviation (a looser value needs a
+// note). Then the Cloudflare pair, the access model (always a fresh confirmation), the personal
+// profile; then the store, the deviation records and the admin.settings entry. The answers and their
+// statuses are Go's: 400 jsonError, 403 for the step-up and the administrator, 503 for the store.
+//
+// Ported as Go has it: the GET item (value, default, kind, enum, min, max, locked, env, restart,
+// who, required, deviation); the checks of the bool, int, enum and plain string and json settings,
+// with Go's messages; the level rules and deviations, with the security.deviation and
+// security.deviation_removed entries; the Cloudflare pair; the step-up freshness (the sign-in moment
+// in auth_sessions.step_up_at within step_up_minutes) and its 403 answer; the admin.settings entry.
+//
+// Not ported, and refused where the request asks for them (blood/PORTING.md lists them too):
+// the checks of the settings that have their own validator (the listen and IP lists, the AI, the
+// update, the appearance, the SSH CA and the medium settings), a non-empty Cloudflare team domain,
+// the access model (its allowlist and proxy checks, after the step-up), a team who-policy, and
+// the runtime effects of a change (tunnels, AI sessions, TURN, nodes). There is no step-up route yet:
+// a stale step-up gets Go's 403 answer, and the confirmation cannot be given here.
+//
+// Deviations, each marked where it applies: a write is checked as a whole before anything is stored
+// (Go stores the keys before the first failing one); the body's values are checked in the order they
+// are sent (Go: map order); an array or object as a value is refused (Go stores its JSON text); a
+// number is stored as sent when it is not a whole number (Go re-formats it); the audit details
+// replace a value that holds an address or looks like JSON by "[redacted]" (Go masks the user part of
+// an address, and the secret keys inside JSON); the answers have no trailing newline.
+
+// ─── The answers (settings.go and roles.go) ───────────
+
+pub const ADM_BAD_JSON: str = "Bad JSON"
+pub const ADM_DB_DOWN: str = "The database is not reachable, try again"
+pub const ADM_SECURITY_LEVEL: str = "Change the security level in Admin → Security, which first shows what changes"
+pub const ADM_BACKUP: str = "Change the backup settings in Admin → Backups, which checks the target"
+pub const ADM_FILE_STORAGE: str = "Change the file storage in Admin → File storage, which checks the target"
+pub const ADM_STEP_UP: str = "Confirm with your password (and 2FA code) to continue"
+pub const ADM_ACCESS_NOT_PORTED: str = "The access model (the access mode and the allowlist) is not ported to this build yet: change it in WRM PRO."
+pub const ADM_NOT_CHECKED: str = "This build does not check this setting yet, so it is not stored: change it in WRM PRO."
+pub const ADM_TEAMS_NOT_PORTED: str = "Teams are not ported to this build yet: choose operators, or change the team policy in WRM PRO."
+pub const ADM_BAD_TYPE: str = "expected text, a number, true/false or null"
+pub const ADM_PERSONAL_REMOTE: str = "The personal profile keeps the main interface on localhost; open WRM on this computer to choose it, or choose the server profile."
+// The peer of this listener: http.serve binds 127.0.0.1, so every peer is loopback (Go's RemoteAddr
+// check of the personal profile can only pass here).
+pub const ADM_LISTENER_PEER: str = "127.0.0.1"
+
+// The settings the security-level rule refuses on their own page (backupSettings, fileStorageSettings).
+priv fn adm_backup_keys() -> Vec<str> {
+    let k = Vec.new<str>()
+    k.push("backup_enabled")
+    k.push("backup_storage_id")
+    k.push("backup_prefix")
+    k.push("backup_interval_minutes")
+    k.push("backup_lock_days")
+    k.push("backup_recipients")
+    k.push("backup_include_key")
+    k
+}
+
+priv fn adm_file_storage_keys() -> Vec<str> {
+    let k = Vec.new<str>()
+    k.push("file_storage")
+    k.push("file_storage_id")
+    k.push("file_storage_prefix")
+    k
+}
+
+// whoPolicies (roles.go): the policies that also accept operators and teams:<names>.
+priv fn adm_who_keys() -> Vec<str> {
+    let k = Vec.new<str>()
+    for name in ["tunnel_users", "tunnel_remote_forward", "serial_ports", "network_tools", "proxies", "git_checks", "git_update", "git_upgrade", "git_rollback", "git_restart", "git_install", "git_medium", "medium_native", "git_transfer", "git_gitignore_mr", "bitwarden", "ai_assistant", "ai_personal_keys", "ai_opencode", "ai_opencode_sandbox", "ai_mcp", "ssh_ca_users"] {
+        k.push(name.clone())
+    }
+    k
+}
+
+// The string and JSON settings whose Go validator is not ported: a write to one of them is refused
+// (the value is not stored unchecked). The value is only compared when it is the same as stored.
+priv fn adm_unchecked_keys() -> Vec<str> {
+    let k = Vec.new<str>()
+    for name in ["break_glass_ips", "share_listen_addr", "turn_public_ip", "addon_app_ports", "addon_app_domain", "turn_relay_ports", "ai_modes", "ai_mcp_modes", "ai_mcp_scopes", "ai_mcp_redirect_uris", "ai_mcp_allowed_origins", "ai_mcp_public_url", "ai_provider_kinds", "ai_opencode_version", "ai_opencode_registry", "ai_opencode_sandbox_image", "ai_opencode_path", "ai_delegate_models", "appearance_default_theme", "appearance_shared_themes", "ai_mode_rules", "update_repo", "update_signing_keys", "update_proxy", "ssh_ca_principals", "ssh_ca_source_address", "ssh_ca_user_principals", "medium_build_user"] {
+        k.push(name.clone())
+    }
+    k
+}
+
+priv fn adm_in(list: Vec<str>, key: str) -> bool {
+    for k in list {
+        if k == key { return true }
+    }
+    false
+}
+
+// The secret-key names of auditWrite's redaction (audit.go secretKey): the exact name, or the name
+// as a suffix or a prefix after an underscore.
+priv fn adm_secret_key(key: str) -> bool {
+    let k = std.text.lower(key)
+    for s in ["password", "passwd", "secret", "private_key", "passphrase", "token", "credential", "totp"] {
+        if k == s || k.ends_with("_${s}") || k.starts_with("${s}_") { return true }
+    }
+    false
+}
+
+// A value in the audit details (redactDetails, narrowed): a secret key's value, and an address with
+// a user part or a JSON text, is "[redacted]".
+priv fn adm_audit_value(key: str, value: str) -> str {
+    if adm_secret_key(key) { return "[redacted]" }
+    let t = std.text.trim(value)
+    if value.contains("://") || t.starts_with("{") || t.starts_with("[") { return "[redacted]" }
+    value.clone()
+}
+
+// The JSON text of a string as the audit log writes it (wrm.audit.json_str, quoted).
+priv fn adm_jstr(s: str) -> str {
+    wrm.audit.json_str(s)
+}
+
+// A JSON object of text values, its keys sorted as Go's map marshal writes them.
+priv fn adm_details(pairs: Map<str, str>, keys: Vec<str>) -> str {
+    let sorted = keys.clone()
+    sorted.sort()
+    let parts: Vec<str> = []
+    for k in sorted {
+        let v = pairs.lookup(k.clone()) ?? ""
+        parts.push("${adm_jstr(k)}:${adm_jstr(adm_audit_value(k, v))}")
+    }
+    let out = "{"
+    for i in 0..parts.len() {
+        if i > 0 { out.push(",") }
+        out.push(parts[i].clone())
+    }
+    out.push("}")
+    out
+}
+
+// ─── The checks of one value (validateSetting) ────────
+
+// The checked value and the Go message ("" when it is accepted). The value is trimmed, as Go's is.
+priv fn adm_check(sp: wrm.settings.SettingSpec, raw: str) -> (str, str) {
+    let v = std.text.trim(raw)
+    if sp.kind is .Bool {
+        let b = std.text.lower(v)
+        if b == "1" || b == "true" || b == "yes" || b == "on" { return ("1", "") }
+        if b == "0" || b == "false" || b == "no" || b == "off" || b == "" { return ("0", "") }
+        return ("", "expected true/false")
+    }
+    if sp.kind is .Int {
+        let n = try { std.num.parse_i64(v)? } catch { std.Malformed | std.Overflow => return ("", "expected a number") }
+        if n < sp.min || (sp.max > 0 && n > sp.max) {
+            return ("", "must be between ${sp.min} and ${sp.max}")
+        }
+        return (std.text.show(n), "")
+    }
+    if sp.kind is .Enum {
+        for c in sp.choices {
+            if std.text.lower(v) == std.text.lower(c) { return (c.clone(), "") }
+        }
+        let list = adm_join(sp.choices, ", ")
+        if adm_in(adm_who_keys(), sp.key) {
+            if std.text.lower(v) == "operators" { return ("operators", "") }
+            if std.text.lower(v).starts_with("teams:") { return ("", ADM_TEAMS_NOT_PORTED) }
+            return ("", "must be one of ${list}, operators or teams:<name>,<name>")
+        }
+        return ("", "must be one of ${list}")
+    }
+    if sp.kind is .Json {
+        if v.len() == 0 { return ("[]", "") }
+        if !adm_is_object_list(v) { return ("", "invalid JSON") }
+        if sp.key == "ai_mode_rules" || sp.key == "appearance_shared_themes" || adm_in(adm_unchecked_keys(), sp.key) {
+            return ("", ADM_NOT_CHECKED)
+        }
+        return (v.clone(), "")
+    }
+    // A string setting: the length limit, then its own validator (validateSetting's default).
+    if v.len() > 4096 { return ("", "value too long") }
+    if sp.key == "cf_access_team_domain" {
+        if v.len() == 0 { return ("", "") }
+        return ("", ADM_NOT_CHECKED)
+    }
+    if sp.key == "cf_access_aud" {
+        if v.len() > 512 || v.contains("\r") || v.contains("\n") || v.contains("\t") {
+            return ("", "not a valid audience")
+        }
+        return (v.clone(), "")
+    }
+    if sp.key == "access_allow_cidrs" {
+        // The access block refuses this write after its step-up; nothing is checked here.
+        return (v.clone(), "")
+    }
+    if adm_in(adm_unchecked_keys(), sp.key) { return ("", ADM_NOT_CHECKED) }
+    (v.clone(), "")
+}
+
+// json.Unmarshal into a list of objects: an array whose items are all objects, or null.
+priv fn adm_is_object_list(v: str) -> bool {
+    let root = try { std.json.Value.parse(v)? } catch { std.json.Bad { .. } => return false }
+    match root {
+        std.json.Value.Null => true,
+        std.json.Value.List { items } => {
+            for i in 0..items.len() {
+                if !std.buf.get(items, i).is_object() { return false }
+            }
+            true
+        },
+        _ => false,
+    }
+}
+
+priv fn adm_join(list: Vec<str>, sep: str) -> str {
+    let out = ""
+    for i in 0..list.len() {
+        if i > 0 { out.push(sep) }
+        out.push(list[i].clone())
+    }
+    out
+}
+
+// ─── The body (adminSettings PUT) ─────────────────────
+
+// One value of the body as text. bad: a value that is an array or an object (refused).
+pub struct AdmRaw {
+    value: str,
+    bad: bool,
+}
+
+// The body: the keys in the order sent, their values (the last one of a repeated key), and the
+// deviation notes of "_deviation_notes" (trimmed text values only, as Go reads them).
+pub struct AdmBody {
+    order: Vec<str>,
+    vals: Map<str, AdmRaw>,
+    notes: Map<str, str>,
+}
+
+// A JSON number as Go's float text: a whole number as its digits, anything else as sent.
+priv fn adm_number_text(text: str) -> str {
+    let out = try { std.text.show(std.num.parse_i64(text)?) } catch { std.Malformed | std.Overflow => text.clone() }
+    out
+}
+
+priv fn adm_raw(x: std.json.Value) -> AdmRaw {
+    match x {
+        std.json.Value.Str { value } => AdmRaw { value: value.clone(), bad: false },
+        std.json.Value.Bool { value } => AdmRaw { value: if value { "1" } else { "0" }, bad: false },
+        std.json.Value.Number { value } => AdmRaw { value: adm_number_text(value.text), bad: false },
+        std.json.Value.Null => AdmRaw { value: "null", bad: false },
+        _ => AdmRaw { value: "", bad: true },
+    }
+}
+
+// The body: a JSON object (or null, which Go reads as an empty map). Anything else is Bad JSON.
+pub fn adm_parse_body(bytes: [u8]) -> Option<AdmBody> {
+    let root = try { std.json.Value.parse_bytes(bytes)? } catch { std.json.Bad { .. } => return .None }
+    let order: Vec<str> = []
+    let vals = Map.new<str, AdmRaw>()
+    let notes = Map.new<str, str>()
+    match root {
+        std.json.Value.Null => {},
+        std.json.Value.Object { keys, values } => {
+            for i in 0..keys.len() {
+                let k = std.buf.get(keys, i).clone()
+                let item = std.buf.get(values, i).clone()
+                if k == "_deviation_notes" {
+                    match item {
+                        std.json.Value.Object { keys: nk, values: nv } => {
+                            for j in 0..nk.len() {
+                                match std.buf.get(nv, j) {
+                                    std.json.Value.Str { value } => notes.insert(std.buf.get(nk, j).clone(), std.text.trim(value)),
+                                    _ => {},
+                                }
+                            }
+                        },
+                        _ => {},
+                    }
+                } else {
+                    match vals.lookup(k.clone()) {
+                        .Some(_) => {},
+                        .None => order.push(k.clone()),
+                    }
+                    vals.insert(k.clone(), adm_raw(item))
+                }
+            }
+        },
+        _ => return .None,
+    }
+    .Some(AdmBody { order: order, vals: vals, notes: notes })
+}
+
+// ─── Reading the table (GET) ──────────────────────────
+
+// Is the security level's rule of this profile in force (accessModeRuleApplies: the effective
+// install profile is not personal). A profile that is not set reads as personal, as installProfile
+// infers it for this loopback listener.
+priv fn adm_rule_applies(stored: Map<str, str>, env: Map<str, str>) -> bool {
+    let p = valid_install_profile(wrm.settings.get_setting("install_profile", stored, env))
+    p == "server"
+}
+
+// The deviation row of a key, if there is one.
+priv fn adm_deviation_of(rows: Vec<wrm.security_level.Deviation>, key: str) -> Option<wrm.security_level.Deviation> {
+    for d in rows {
+        if d.key == key { return .Some(d.clone()) }
+    }
+    .None
+}
+
+// The deviation object of the table, with Go's struct field order.
+priv fn adm_deviation_json(d: wrm.security_level.Deviation) -> std.json.Value {
+    let o = std.json.object()
+    o.push("key", adm_str(d.key))
+    o.push("value", adm_str(d.value))
+    o.push("required", adm_str(d.required))
+    o.push("level", adm_str(d.level))
+    o.push("note", adm_str(d.note))
+    o.push("user_id", std.json.Value.from_i64(d.user_id))
+    o.push("username", adm_str(d.username))
+    o.push("created_at", adm_str(d.created_at))
+    o.finish()
+}
+
+priv fn adm_str(s: str) -> std.json.Value {
+    std.json.Value.Str { value: s.clone() }
+}
+
+priv fn adm_bool(b: bool) -> std.json.Value {
+    std.json.Value.Bool { value: b }
+}
+
+priv fn adm_kind_name(k: wrm.settings.SettingKind) -> str {
+    if k is .Bool { "bool" } else if k is .Int { "int" } else if k is .Enum { "enum" } else if k is .String { "string" } else { "json" }
+}
+
+// One row of the table, with the keys in Go's (sorted) order.
+priv fn adm_item(sp: wrm.settings.SettingSpec, stored: Map<str, str>, env: Map<str, str>, level: str, devs: Vec<wrm.security_level.Deviation>, applies: bool) -> std.json.Value {
+    let eff = wrm.settings.get_setting(sp.key, stored, env)
+    // An existing installation that never chose a profile shows the inferred one (personal here).
+    let val = if sp.key == "install_profile" && eff.len() == 0 { "personal" } else { eff.clone() }
+    let lock = wrm.settings.locked_by(sp, env)
+    let env_var = if lock.len() > 0 { lock.clone() } else { wrm.settings.env_name(sp.key) }
+    let need = wrm.security_level.level_need(level, sp.key)
+    let o = std.json.object()
+    o.push("default", adm_str(sp.default))
+    match adm_deviation_of(devs, sp.key) {
+        .Some(d) => o.push("deviation", adm_deviation_json(d)),
+        .None => {},
+    }
+    if sp.kind is .Enum {
+        let items = std.buf.new<std.json.Value>()
+        for c in sp.choices.clone() { items.push(adm_str(c)) }
+        o.push("enum", std.json.Value.List { items: items })
+    } else {
+        o.push("enum", std.json.Value.Null)
+    }
+    o.push("env", adm_str(env_var))
+    o.push("key", adm_str(sp.key))
+    o.push("kind", adm_str(adm_kind_name(sp.kind)))
+    o.push("locked", adm_bool(lock.len() > 0))
+    o.push("max", std.json.Value.from_i64(sp.max))
+    o.push("min", std.json.Value.from_i64(sp.min))
+    if need.len() > 0 { o.push("required", adm_str(need)) }
+    o.push("restart", adm_bool(sp.restart))
+    o.push("value", adm_str(val))
+    if adm_in(adm_who_keys(), sp.key) { o.push("who", adm_bool(true)) }
+    o.finish()
+}
+
+// GET /api/admin/settings (apiAdminSettingsHandler, GET): every setting, in the order of the
+// settings table. The administrator comes first (requireAdmin).
+pub fn admin_settings_get_route(req: http.Request) -> http.Response needs { sql.Db, std.sys.Env, std.sys.Clock } fails { http.Answered } {
+    let _admin = admin_user(req)?
+    let out = try {
+        wrm.store.ensure_schema()?
+        wrm.security_level.ensure_schema()?
+        let stored = wrm.store.load_all()?
+        let env = env_map()
+        let devs = wrm.security_level.read_all()?
+        let level = wrm.settings.get_setting("security_level", stored, env)
+        let applies = adm_rule_applies(stored, env)
+        let items = std.buf.new<std.json.Value>()
+        for sp in wrm.settings.default_specs() {
+            items.push(adm_item(sp, stored, env, level, devs, applies))
+        }
+        json_ok(std.json.Value.List { items: items })
+    } catch {
+        _ => fail http.Answered { answer: json_error(503, ADM_DB_DOWN) },
+    }
+    out
+}
+
+// ─── The step-up (roles.go requireStepUp, requireStepUpAlways) ───
+
+// Is a sign-in or a step-up moment within step_up_minutes (stepUpFresh: the moment is parsed, and
+// its age is under the minutes).
+priv fn adm_step_up_fresh(at: str, now: std.time.Timestamp, minutes: i64) -> bool {
+    if at.len() == 0 { return false }
+    let t = try { std.time.parse_rfc3339(at)? } catch { std.Malformed => return false }
+    std.time.between(t, now) < std.time.seconds(minutes * 60)
+}
+
+// The 403 answer of a step-up (the keys in Go's sorted order). Blood has no password or 2FA
+// confirmation yet, so the answer says what the account can confirm with and nothing more: no SSO
+// and no passkey; the password is the account's own (every account here has one).
+priv fn adm_step_up_answer(action: str, totp: bool) -> http.Response {
+    let o = std.json.object()
+    o.push("action", adm_str(action))
+    o.push("error", adm_str(ADM_STEP_UP))
+    o.push("passkey", adm_bool(false))
+    o.push("password", adm_bool(true))
+    o.push("sso", std.json.Value.List { items: std.buf.new<std.json.Value>() })
+    o.push("step_up", adm_bool(true))
+    o.push("totp", adm_bool(totp))
+    http.Response.json(403, o.finish())
+}
+
+// requireStepUp (always false: the policy require_step_up decides) and requireStepUpAlways (true:
+// the access model). A session confirmed within the window passes; any other gets the 403 answer.
+priv fn adm_step_up(req: http.Request, user: i64, stored: Map<str, str>, env: Map<str, str>, always: bool, action: str) -> () needs { sql.Db, std.sys.Clock } fails { http.Answered } {
+    let required = always || wrm.settings.setting_bool("require_step_up", stored, env)
+    if !required { return }
+    let now = std.sys.Clock.wall()
+    let idle = wrm.settings.setting_int("session_idle_hours", stored, env)
+    let (lock_on, _, _, _) = wrm.users.effective_lockdown(stored, env)
+    let sess = try { wrm.users.lookup_session(req.header("Cookie"), now, idle, lock_on)? } catch {
+        _ => fail http.Answered { answer: json_error(503, ADM_DB_DOWN) },
+    }
+    let minutes = wrm.settings.setting_int("step_up_minutes", stored, env)
+    let fresh = match sess {
+        .Some(s) => adm_step_up_fresh(s.step_up_at, now, minutes),
+        .None => false,
+    }
+    if fresh { return }
+    let u = try { wrm.users.load_user_by_id(user)? } catch {
+        _ => fail http.Answered { answer: json_error(503, ADM_DB_DOWN) },
+    }
+    let totp = match u {
+        .Some(x) => x.totp_enabled == 1,
+        .None => false,
+    }
+    fail http.Answered { answer: adm_step_up_answer(action, totp) }
+}
+
+// ─── The deviations and their entries (security_level.go) ─────
+
+// The entries of a deviation are written as Go's auditLogAs does, for the signed-in administrator.
+// A store that cannot keep the row is logged and passes (recordDeviation and removeDeviation log
+// their errors and go on).
+priv fn adm_record_deviation(req: http.Request, user: i64, key: str, note: str, stored: Map<str, str>, env: Map<str, str>) -> () needs { sql.Db, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio, wrm.audit_queue.AuditQueue } {
+    let level = wrm.settings.get_setting("security_level", stored, env)
+    let value = wrm.settings.get_setting(key, stored, env)
+    let need = wrm.security_level.level_need(level, key)
+    let note_kept = wrm.users.truncate_str(note, 500)
+    let username = username_of(user)
+    let now = std.time.format_rfc3339(std.sys.Clock.wall())
+    let stored_ok = try {
+        let _ = wrm.security_level.upsert(wrm.security_level.Deviation { key: key.clone(), value: value.clone(), required: need.clone(), level: level.clone(), note: note_kept.clone(), user_id: user, username: username.clone(), created_at: now })?
+        true
+    } catch {
+        _ => {
+            std.sys.Stdio.eprintln("security level: the deviation of ${key} could not be stored")
+            false
+        },
+    }
+    if !stored_ok {
+        return
+    }
+    let pairs = Map.new<str, str>()
+    pairs.insert("value", value.clone())
+    pairs.insert("required", need.clone())
+    pairs.insert("level", level.clone())
+    pairs.insert("note", note_kept.clone())
+    let keys: Vec<str> = ["value", "required", "level", "note"]
+    let det = adm_details(pairs, keys)
+    let ip = ip_of(req, stored, env)
+    audit_write_ref(stored, env, ip, username, user, "security.deviation", key, det, 0i64)
+}
+
+priv fn adm_remove_deviation(req: http.Request, user: i64, key: str, stored: Map<str, str>, env: Map<str, str>, why: str) -> () needs { sql.Db, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio, wrm.audit_queue.AuditQueue } {
+    let rows = try { wrm.security_level.remove(key)? } catch {
+        _ => {
+            std.sys.Stdio.eprintln("security level: the deviation of ${key} could not be removed")
+            return
+        },
+    }
+    if rows > 0 {
+        let username = username_of(user)
+        let pairs = Map.new<str, str>()
+        pairs.insert("value", wrm.settings.get_setting(key, stored, env))
+        pairs.insert("why", why.clone())
+        let keys: Vec<str> = ["value", "why"]
+        let det = adm_details(pairs, keys)
+        let ip = ip_of(req, stored, env)
+        audit_write_ref(stored, env, ip, username, user, "security.deviation_removed", key, det, 0i64)
+    }
+}
+
+// syncDeviation: a changed key keeps a deviation when it is looser than its level, with the note
+// given (or the one already kept, when the new note is too short); otherwise the deviation goes.
+priv fn adm_sync_deviation(req: http.Request, user: i64, key: str, note: str, stored: Map<str, str>, env: Map<str, str>) -> () needs { sql.Db, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio, wrm.audit_queue.AuditQueue } {
+    let level = wrm.settings.get_setting("security_level", stored, env)
+    let need = wrm.security_level.level_need(level, key)
+    let eff = wrm.settings.get_setting(key, stored, env)
+    let applies = adm_rule_applies(stored, env)
+    if need.len() == 0 || wrm.security_level.level_meets(key, eff, need, applies) {
+        adm_remove_deviation(req, user, key, stored, env, "the setting meets the security level")
+        return
+    }
+    let kept = try { wrm.security_level.note_in(wrm.security_level.read_all()?, key) } catch {
+        _ => {
+            std.sys.Stdio.eprintln("security level: the deviation of ${key} cannot be read; its note is not kept")
+            ""
+        },
+    }
+    let use_note = if note.len() < 3 { kept } else { note }
+    adm_record_deviation(req, user, key, use_note, stored, env)
+}
+
+// The answer of a looser value without a note: the deviation object and the error (Go's map).
+pub struct AdmRefusal {
+    key: str,
+    value: str,
+    required: str,
+    level: str,
+}
+
+priv fn adm_deviation_refusal(r: AdmRefusal) -> http.Response {
+    let d = std.json.object()
+    d.push("key", adm_str(r.key))
+    d.push("level", adm_str(r.level))
+    d.push("required", adm_str(r.required))
+    d.push("value", adm_str(r.value))
+    let o = std.json.object()
+    o.push("deviation", d.finish())
+    o.push("error", adm_str("${r.key}: the security level ${r.level} requires ${r.required}; a looser value is a deviation and needs a note"))
+    http.Response.json(400, o.finish())
+}
+
+// ─── The write (PUT) ──────────────────────────────────
+
+// One value to store: its key and the text the check reads.
+pub struct AdmValue {
+    key: str,
+    value: str,
+}
+
+priv fn adm_find(values: Vec<AdmValue>, key: str) -> Option<str> {
+    for v in values {
+        if v.key == key { return .Some(v.value.clone()) }
+    }
+    .None
+}
+
+priv fn adm_has(body: AdmBody, key: str) -> bool {
+    match body.vals.lookup(key) {
+        .Some(_) => true,
+        .None => false,
+    }
+}
+
+// The answer of a successful write: {"changed": {...}, "ok": true}, the changed keys sorted.
+priv fn adm_changed_answer(keys: Vec<str>, changed: Map<str, str>) -> http.Response {
+    let sorted = keys.clone()
+    sorted.sort()
+    let ch = std.json.object()
+    for k in sorted {
+        ch.push(k.clone(), adm_str(changed.lookup(k.clone()) ?? ""))
+    }
+    let o = std.json.object()
+    o.push("changed", ch.finish())
+    o.push("ok", adm_bool(true))
+    json_ok(o.finish())
+}
+
+// The PUT of the table (apiAdminSettingsHandler, PUT), in Go's order (see the top of this file).
+priv fn adm_put(req: http.Request, user: i64, body: AdmBody, stored: Map<str, str>, env: Map<str, str>) -> http.Response needs { sql.Db, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio, wrm.audit_queue.AuditQueue } fails { http.Answered, sql.Error } {
+    if adm_has(body, "security_level") { return json_error(400, ADM_SECURITY_LEVEL) }
+    for k in adm_backup_keys() {
+        if adm_has(body, k) { return json_error(400, ADM_BACKUP) }
+    }
+    for k in adm_file_storage_keys() {
+        if adm_has(body, k) { return json_error(400, ADM_FILE_STORAGE) }
+    }
+    let level = wrm.settings.get_setting("security_level", stored, env)
+    let applies = adm_rule_applies(stored, env)
+    let devs = wrm.security_level.read_all()?
+    // The keys of the body, each checked in turn; nothing is stored until all of them pass.
+    let values: Vec<AdmValue> = []
+    for k in body.order.clone() {
+        let r = match body.vals.lookup(k.clone()) {
+            .Some(x) => x,
+            .None => continue,
+        }
+        if r.bad { return json_error(400, "${k}: ${ADM_BAD_TYPE}") }
+        let eff = wrm.settings.get_setting(k, stored, env)
+        if eff == std.text.trim(r.value) { continue }
+        let sp = match wrm.settings.spec_for(wrm.settings.default_specs(), k) {
+            .Some(s) => s,
+            .None => return json_error(400, "unknown setting \"${k}\""),
+        }
+        let (nv, msg) = adm_check(sp, r.value)
+        if msg.len() > 0 { return json_error(400, "${k}: ${msg}") }
+        let need = wrm.security_level.level_need(level, k)
+        let note_len = (body.notes.lookup(k.clone()) ?? "").len()
+        let kept = wrm.security_level.note_in(devs, k)
+        if need.len() > 0 && !wrm.security_level.level_meets(k, nv, need, applies) && note_len < 3 && kept.len() == 0 {
+            return adm_deviation_refusal(AdmRefusal { key: k.clone(), value: nv, required: need, level: level })
+        }
+        values.push(AdmValue { key: k.clone(), value: r.value.clone() })
+    }
+    // The Cloudflare Access pair: clearing one side clears the other, as a half-cleared pair keeps
+    // an old audience or team domain (settings.go). The added keys are stored like any other.
+    let team_cleared = adm_find(values, "cf_access_team_domain") ?? "x"
+    if team_cleared == "" && adm_find(values, "cf_access_aud").is_none() {
+        values.push(AdmValue { key: "cf_access_aud", value: "" })
+    }
+    let aud_cleared = adm_find(values, "cf_access_aud") ?? "x"
+    if aud_cleared == "" && adm_find(values, "cf_access_team_domain").is_none() {
+        values.push(AdmValue { key: "cf_access_team_domain", value: "" })
+    }
+    // The access model: a fresh confirmation always, then this build refuses the write (its
+    // allowlist and proxy checks are not ported).
+    if adm_find(values, "access_allow_cidrs").is_some() || adm_find(values, "access_mode").is_some() {
+        adm_step_up(req, user, stored, env, true, "access_allowlist")?
+        return json_error(400, ADM_ACCESS_NOT_PORTED)
+    }
+    // The personal profile keeps the interface on localhost: the peer must be loopback (always so here).
+    let profile = adm_find(values, "install_profile") ?? ""
+    if profile == "personal" && !wrm.users.request_from_loopback(ADM_LISTENER_PEER) {
+        return json_error(400, ADM_PERSONAL_REMOTE)
+    }
+    // Each value to store, checked as a store would (the pair's keys too), and the environment lock:
+    // a key the environment forces is refused, and nothing is stored.
+    let plan: Vec<AdmValue> = []
+    for v in values {
+        let sp = match wrm.settings.spec_for(wrm.settings.default_specs(), v.key) {
+            .Some(s) => s,
+            .None => return json_error(400, "unknown setting \"${v.key}\""),
+        }
+        let (nv, msg) = adm_check(sp, v.value)
+        if msg.len() > 0 { return json_error(400, "${v.key}: ${msg}") }
+        let lock = wrm.settings.locked_by(sp, env)
+        if lock.len() > 0 { return json_error(400, wrm.settings.locked_message(v.key, lock)) }
+        plan.push(AdmValue { key: v.key.clone(), value: nv })
+    }
+    // The store: the keys in turn; the first failure stops the write (Go's setSetting order).
+    let changed_keys: Vec<str> = []
+    let changed: Map<str, str> = Map.new<str, str>()
+    let failed = for p in plan {
+        let saved = try {
+            let _ = wrm.store.save(p.key, p.value)?
+            true
+        } catch {
+            _ => {
+                std.sys.Stdio.eprintln("setting ${p.key} could not be stored")
+                false
+            },
+        }
+        if !saved { break true }
+        changed_keys.push(p.key.clone())
+        changed.insert(p.key.clone(), p.value.clone())
+    } else { false }
+    // Go reads the effective values after the store: the new ones, for the entries below.
+    let after = wrm.store.load_all()?
+    if changed_keys.len() > 0 {
+        let ip = ip_of(req, after, env)
+        let username = username_of(user)
+        audit_write_ref(after, env, ip, username, user, "admin.settings", "", adm_details(changed, changed_keys), 0i64)
+    }
+    for k in changed_keys.clone() {
+        adm_sync_deviation(req, user, k.clone(), body.notes.lookup(k.clone()) ?? "", after, env)
+    }
+    if failed { return json_error(503, ADM_DB_DOWN) }
+    adm_changed_answer(changed_keys, changed)
+}
+
+// PUT /api/admin/settings (apiAdminSettingsHandler, PUT). The CSRF rule comes first (the middleware),
+// then the administrator, the step-up, the body and the write.
+pub fn admin_settings_put_route(req: http.Request) -> http.Response needs { sql.Db, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio, wrm.audit_queue.AuditQueue } fails { http.Answered } {
+    if csrf_blocked(req) {
+        return json_error(403, CSRF_MESSAGE)
+    }
+    let user = admin_user(req)?
+    let out = try {
+        wrm.store.ensure_schema()?
+        wrm.users.ensure_schema()?
+        wrm.security_level.ensure_schema()?
+        let stored = wrm.store.load_all()?
+        let env = env_map()
+        adm_step_up(req, user, stored, env, false, "settings")?
+        let body = match adm_parse_body(req.body_bytes()) {
+            .Some(b) => b,
+            .None => return json_error(400, ADM_BAD_JSON),
+        }
+        adm_put(req, user, body, stored, env)?
+    } catch {
+        http.Answered { answer: a } => fail http.Answered { answer: a },
+        _ => fail http.Answered { answer: json_error(503, ADM_DB_DOWN) },
+    }
+    out
+}
+
+// ─── Tests of the pure parts ──────────────────────────
+
+test "the value checks give Go's messages" {
+    let bool_sp = wrm.settings.SettingSpec { key: "require_https", default: "0", kind: .Bool, choices: [], min: 0, max: 0, restart: false, alias: "" }
+    assert adm_check(bool_sp, " Yes ") == ("1", "")
+    assert adm_check(bool_sp, "maybe") == ("", "expected true/false")
+    let int_sp = wrm.settings.SettingSpec { key: "step_up_minutes", default: "10", kind: .Int, choices: [], min: 1, max: 240, restart: false, alias: "" }
+    assert adm_check(int_sp, "0") == ("", "must be between 1 and 240")
+    assert adm_check(int_sp, "x") == ("", "expected a number")
+    assert adm_check(int_sp, "30") == ("30", "")
+    let enum_sp = wrm.settings.SettingSpec { key: "registration", default: "closed", kind: .Enum, choices: ["closed", "open"], min: 0, max: 0, restart: false, alias: "" }
+    assert adm_check(enum_sp, "OPEN") == ("open", "")
+    assert adm_check(enum_sp, "shut") == ("", "must be one of closed, open")
+}
+
+test "the secret-key names and the audit values follow Go's redaction" {
+    assert adm_secret_key("password_min_length")
+    assert adm_secret_key("api_token")
+    assert adm_secret_key("private_key")
+    assert !adm_secret_key("registration")
+    assert adm_audit_value("registration", "open") == "open"
+    assert adm_audit_value("api_token", "abc") == "[redacted]"
+    assert adm_audit_value("ai_mcp_public_url", "https://user:pw@wrm.example.com") == "[redacted]"
+}

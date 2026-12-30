@@ -1,0 +1,287 @@
+namespace wrm.serve
+
+// The route tests of the admin settings table (admin_settings_routes.blood): GET and PUT of
+// /api/admin/settings with the body the web UI sends. They cover the item shape, the write and its
+// answer, the checks and their messages (nothing stored on a refusal), the sign-in, the
+// administrator and the CSRF order, the step-up, the security level's deviations and the audit
+// entries. Accounts and sessions come from serve.blood's helpers. Invented names only: demo-root,
+// demo-user. Each test is a fresh in-memory database, so the first account has id 1.
+
+priv fn adm_accounts() needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    let root = seed_user("demo-root", "bossPass", 1, 0, 0, 0)?
+    seed_session(root, "tok-demo-root", 30 * 86400)?
+    let plain = seed_user("demo-user", "hunter2", 0, 0, 0, 0)?
+    seed_session(plain, "tok-demo-user", 30 * 86400)?
+}
+
+// A session whose step-up is long past (the sign-in moment of 2020), for the step-up refusals.
+priv fn adm_stale_session(user_id: i64, raw_token: str) needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    let now = std.sys.Clock.wall()
+    let now_str = std.time.format_rfc3339(now)
+    let exp = std.time.add(now, std.time.seconds(30 * 86400)) ?? now
+    let exp_str = std.time.format_rfc3339(exp)
+    let tok = wrm.users.token_hash(raw_token)
+    let old = "2020-01-01T00:00:00Z"
+    let _ = sql"INSERT INTO auth_sessions (user_id, token, expires_at, last_active_at, created_at, ip, user_agent, restricted, step_up_at, identity_id) VALUES ($user_id, $tok, $exp_str, $now_str, $now_str, '', '', '', $old, 0)".exec()?
+}
+
+priv fn adm_get(token: str) -> http.TestRes needs { http.App } {
+    http.call_req(with_cookie(http.TestReq.get("/api/admin/settings"), token))
+}
+
+priv fn adm_send(token: str, body: str) -> http.TestRes needs { http.App } {
+    http.call_req(with_cookie(csrf_req(http.TestReq.put("/api/admin/settings")), token).body_json(body))
+}
+
+// The value of a setting as the table reads it (the registration item, whole).
+priv fn adm_registration_item(value: str) -> str {
+    "{\"default\":\"closed\",\"enum\":[\"closed\",\"open\"],\"env\":\"WRM_REGISTRATION\",\"key\":\"registration\",\"kind\":\"enum\",\"locked\":false,\"max\":0,\"min\":0,\"restart\":false,\"value\":\"${value}\"}"
+}
+
+// The audit entries of one action, newest first: the detail and the user name of the newest.
+priv fn adm_last_details(action: str) -> str needs { sql.Db } fails { sql.Error } {
+    sql"SELECT details FROM audit_log WHERE action = $action ORDER BY id DESC LIMIT 1".scalar<str>()?
+}
+
+priv fn adm_count(action: str, target: str) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"SELECT COUNT(*) FROM audit_log WHERE action = $action AND target = $target".scalar<i64>()?
+}
+
+// ─── The table (GET) ──────────────────────────────────
+
+test "admin settings: GET answers the administrator with the table in Go's item shape" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        adm_accounts()?
+        let res = adm_get("tok-demo-root")
+        assert res.status == 200
+        let body = res.body_text()?
+        // one item per settings-table entry, and the registration item whole
+        assert std.json.Value.parse(body)?.len() == 231
+        assert body.contains(adm_registration_item("closed"))
+        // the security level's item carries no required and no deviation (home)
+        assert body.contains("{\"default\":\"home\",\"enum\":[\"home\",\"business\",\"enterprise\"],\"env\":\"WRM_SECURITY_LEVEL\",\"key\":\"security_level\",\"kind\":\"enum\",\"locked\":false,\"max\":0,\"min\":0,\"restart\":false,\"value\":\"home\"}")
+        // a policy is a who-policy: it accepts operators and teams
+        assert body.contains("\"key\":\"serial_ports\"")
+        assert body.contains("\"who\":true")
+        assert !body.contains("\"deviation\":")
+        assert !body.contains("\"required\":")
+    }
+}
+
+test "admin settings: GET refuses a non-administrator, a missing session and an unknown session" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        adm_accounts()?
+        let plain = adm_get("tok-demo-user")
+        assert plain.status == 403
+        assert (plain.body_text()?).contains("\"error\":\"Admin access required\"")
+        let bare = http.call_req(http.TestReq.get("/api/admin/settings"))
+        assert bare.status == 401
+        assert (bare.body_text()?).contains("\"error\":\"Unauthorized\"")
+        let unknown = http.call_req(http.TestReq.get("/api/admin/settings").header("Cookie", "wrm_session=no-such-token"))
+        assert unknown.status == 401
+    }
+}
+
+// ─── The write (PUT): the answer and the checks ───────
+
+test "admin settings: PUT stores a valid map and answers the changed keys sorted" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        adm_accounts()?
+        let res = adm_send("tok-demo-root", "{\"registration\":\"open\",\"login_max_failures\":\"7\"}")
+        assert res.status == 200
+        assert (res.body_text()?) == "{\"changed\":{\"login_max_failures\":\"7\",\"registration\":\"open\"},\"ok\":true}"
+        assert (adm_get("tok-demo-root").body_text()?).contains(adm_registration_item("open"))
+    }
+}
+
+test "admin settings: PUT with a value that fails its check answers Go's 400 and stores nothing" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        adm_accounts()?
+        let res = adm_send("tok-demo-root", "{\"registration\":\"open\",\"step_up_minutes\":\"0\"}")
+        assert res.status == 400
+        assert (res.body_text()?) == "{\"error\":\"step_up_minutes: must be between 1 and 240\"}"
+        // the valid key before it was not stored either
+        assert (adm_get("tok-demo-root").body_text()?).contains(adm_registration_item("closed"))
+        let bad_bool = adm_send("tok-demo-root", "{\"require_https\":\"maybe\"}")
+        assert bad_bool.status == 400
+        assert (bad_bool.body_text()?) == "{\"error\":\"require_https: expected true/false\"}"
+        let bad_enum = adm_send("tok-demo-root", "{\"registration\":\"shut\"}")
+        assert bad_enum.status == 400
+        assert (bad_enum.body_text()?) == "{\"error\":\"registration: must be one of closed, open\"}"
+        let bad_number = adm_send("tok-demo-root", "{\"password_min_length\":\"many\"}")
+        assert (bad_number.body_text()?) == "{\"error\":\"password_min_length: expected a number\"}"
+    }
+}
+
+test "admin settings: PUT refuses an unknown key, a bad body and the keys with their own page" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        adm_accounts()?
+        let unknown = adm_send("tok-demo-root", "{\"no_such_key\":\"1\"}")
+        assert unknown.status == 400
+        assert (unknown.body_text()?) == "{\"error\":\"unknown setting \\\"no_such_key\\\"\"}"
+        let bad = adm_send("tok-demo-root", "not json")
+        assert bad.status == 400
+        assert (bad.body_text()?).contains("\"error\":\"Bad JSON\"")
+        let list = adm_send("tok-demo-root", "[1]")
+        assert list.status == 400
+        assert (list.body_text()?).contains("\"error\":\"Bad JSON\"")
+        // the security level and the backup and file storage have their own pages
+        let level = adm_send("tok-demo-root", "{\"security_level\":\"business\"}")
+        assert (level.body_text()?).contains("Change the security level in Admin")
+        let backup = adm_send("tok-demo-root", "{\"backup_enabled\":\"1\"}")
+        assert (backup.body_text()?).contains("Change the backup settings in Admin")
+        let storage = adm_send("tok-demo-root", "{\"file_storage\":\"1\"}")
+        assert (storage.body_text()?).contains("Change the file storage in Admin")
+        // a key whose check this build does not have is refused, not stored unchecked
+        let listen = adm_send("tok-demo-root", "{\"break_glass_ips\":\"10.0.0.0/8\"}")
+        assert listen.status == 400
+        assert (listen.body_text()?).contains("This build does not check this setting yet")
+        assert (adm_get("tok-demo-root").body_text()?).contains("\"key\":\"break_glass_ips\"")
+    }
+}
+
+test "admin settings: a value already stored is skipped, and an empty body changes nothing" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        adm_accounts()?
+        // the value already stored is skipped (Go's skip): nothing is changed, nothing is audited
+        let same = adm_send("tok-demo-root", "{\"registration\":\"closed\"}")
+        assert same.status == 200
+        assert (same.body_text()?) == "{\"changed\":{},\"ok\":true}"
+        assert (adm_count("admin.settings", "") ?? 0) == 0
+        let empty = adm_send("tok-demo-root", "{}")
+        assert (empty.body_text()?) == "{\"changed\":{},\"ok\":true}"
+    }
+}
+
+// ─── The sign-in, the administrator and the CSRF order ─
+
+test "admin settings: PUT refuses a non-administrator and a missing session, and stores nothing" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        adm_accounts()?
+        let plain = adm_send("tok-demo-user", "{\"registration\":\"open\"}")
+        assert plain.status == 403
+        assert (plain.body_text()?).contains("\"error\":\"Admin access required\"")
+        let bare = http.call_req(csrf_req(http.TestReq.put("/api/admin/settings")).body_json("{\"registration\":\"open\"}"))
+        assert bare.status == 401
+        assert (adm_get("tok-demo-root").body_text()?).contains(adm_registration_item("closed"))
+    }
+}
+
+test "admin settings: the CSRF rule is answered before the sign-in and the body" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        adm_accounts()?
+        // no header, no session: the CSRF answer comes first, as in Go's middleware
+        let bare = http.call_req(http.TestReq.put("/api/admin/settings").body_json("not json"))
+        assert bare.status == 403
+        assert (bare.body_text()?).contains("CSRF protection")
+        let plain = http.call_req(with_cookie(http.TestReq.put("/api/admin/settings"), "tok-demo-user").body_json("{\"registration\":\"open\"}"))
+        assert plain.status == 403
+        assert (plain.body_text()?).contains("CSRF protection")
+        assert (adm_get("tok-demo-root").body_text()?).contains(adm_registration_item("closed"))
+    }
+}
+
+// ─── The step-up (roles.go requireStepUp) ─────────────
+
+test "admin settings: with require_step_up on, a stale session gets Go's step-up answer and stores nothing" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        adm_accounts()?
+        let root = sql"SELECT id FROM users WHERE username = 'demo-root'".scalar<i64>()?
+        adm_stale_session(root, "tok-stale")?
+        let _ = wrm.store.save("require_step_up", "1")?
+        // the sign-in session is fresh (seed_session): the write goes through
+        let fresh = adm_send("tok-demo-root", "{\"registration\":\"open\"}")
+        assert fresh.status == 200
+        // the stale session must confirm first
+        let stale = adm_send("tok-stale", "{\"registration\":\"closed\"}")
+        assert stale.status == 403
+        let body = stale.body_text()?
+        assert body.contains("\"step_up\":true")
+        assert body.contains("\"action\":\"settings\"")
+        assert body.contains("\"totp\":false")
+        assert body.contains("\"sso\":[]")
+        assert body.contains("\"error\":\"Confirm with your password (and 2FA code) to continue\"")
+        assert (adm_get("tok-demo-root").body_text()?).contains(adm_registration_item("open"))
+    }
+}
+
+test "admin settings: the access model asks for a fresh confirmation even when the policy is off" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        adm_accounts()?
+        let root = sql"SELECT id FROM users WHERE username = 'demo-root'".scalar<i64>()?
+        adm_stale_session(root, "tok-stale")?
+        let stale = adm_send("tok-stale", "{\"access_mode\":\"proxy\"}")
+        assert stale.status == 403
+        assert (stale.body_text()?).contains("\"action\":\"access_allowlist\"")
+        // a fresh session passes the confirmation, and this build does not write the access model
+        let fresh = adm_send("tok-demo-root", "{\"access_mode\":\"proxy\"}")
+        assert fresh.status == 400
+        assert (fresh.body_text()?).contains("The access model (the access mode and the allowlist) is not ported")
+        assert (adm_get("tok-demo-root").body_text()?).contains("\"key\":\"access_mode\"")
+    }
+}
+
+// ─── The security level's deviations ──────────────────
+
+test "admin settings: a looser value needs a note, is recorded, and is removed when it meets the level" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        adm_accounts()?
+        let _ = wrm.store.save("security_level", "business")?
+        // require_https is 1 at business. The value meets the level, so it is stored as it is.
+        let meets = adm_send("tok-demo-root", "{\"require_https\":\"1\"}")
+        assert meets.status == 200
+        assert (meets.body_text()?) == "{\"changed\":{\"require_https\":\"1\"},\"ok\":true}"
+        assert adm_count("security.deviation", "require_https")? == 0
+        // 0 is looser, so the write is refused until a note comes with it
+        let looser = adm_send("tok-demo-root", "{\"require_https\":\"0\"}")
+        assert looser.status == 400
+        assert (looser.body_text()?).contains("\"deviation\":{\"key\":\"require_https\",\"level\":\"business\",\"required\":\"1\",\"value\":\"0\"}")
+        assert (looser.body_text()?).contains("a looser value is a deviation and needs a note")
+        // a note of three characters or more keeps the value, and the deviation is recorded
+        let noted = adm_send("tok-demo-root", "{\"require_https\":\"0\",\"_deviation_notes\":{\"require_https\":\"lab rig without TLS\"}}")
+        assert noted.status == 200
+        assert (noted.body_text()?) == "{\"changed\":{\"require_https\":\"0\"},\"ok\":true}"
+        let shown = adm_get("tok-demo-root").body_text()?
+        assert shown.contains("\"deviation\":{\"key\":\"require_https\",\"value\":\"0\",\"required\":\"1\",\"level\":\"business\",\"note\":\"lab rig without TLS\",\"user_id\":1,\"username\":\"demo-root\"")
+        assert shown.contains("\"required\":\"1\"")
+        assert adm_count("security.deviation", "require_https")? == 1
+        // back at the level: the deviation goes, with its entry
+        let back = adm_send("tok-demo-root", "{\"require_https\":\"1\"}")
+        assert back.status == 200
+        assert (adm_get("tok-demo-root").body_text()?).contains("\"key\":\"require_https\",\"kind\":\"bool\",\"locked\":false,\"max\":0,\"min\":0,\"required\":\"1\",\"restart\":false,\"value\":\"1\"}")
+        assert adm_count("security.deviation_removed", "require_https")? == 1
+    }
+}
+
+// ─── The audit entries ────────────────────────────────
+
+test "admin settings: a change is audited as admin.settings with the keys sorted and secret keys redacted" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        adm_accounts()?
+        let res = adm_send("tok-demo-root", "{\"registration\":\"open\",\"login_max_failures\":\"7\"}")
+        assert res.status == 200
+        assert (adm_last_details("admin.settings")?) == "{\"login_max_failures\":\"7\",\"registration\":\"open\"}"
+        let who = sql"SELECT username FROM audit_log WHERE action = 'admin.settings' ORDER BY id DESC LIMIT 1".scalar<str>()?
+        assert who == "demo-root"
+        // a setting whose name has a secret word is recorded with its value redacted (Go's secretKey)
+        let secret = adm_send("tok-demo-root", "{\"password_min_length\":\"14\"}")
+        assert secret.status == 200
+        assert (adm_last_details("admin.settings")?) == "{\"password_min_length\":\"[redacted]\"}"
+    }
+}
+
+test "admin settings: the Cloudflare pair clears together and both keys are stored and audited" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        adm_accounts()?
+        // a stored team domain, cleared with no audience sent: the audience is cleared too
+        let _ = wrm.store.save("cf_access_team_domain", "demo-team.example.com")?
+        let res = adm_send("tok-demo-root", "{\"cf_access_team_domain\":\"\"}")
+        assert res.status == 200
+        assert (res.body_text()?) == "{\"changed\":{\"cf_access_aud\":\"\",\"cf_access_team_domain\":\"\"},\"ok\":true}"
+        assert (adm_last_details("admin.settings")?) == "{\"cf_access_aud\":\"\",\"cf_access_team_domain\":\"\"}"
+        // a non-empty team domain needs the normaliser this build does not have
+        let team = adm_send("tok-demo-root", "{\"cf_access_team_domain\":\"demo-team.example.com\"}")
+        assert team.status == 400
+        assert (team.body_text()?).contains("This build does not check this setting yet")
+    }
+}

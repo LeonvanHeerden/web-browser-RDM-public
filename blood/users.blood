@@ -433,12 +433,14 @@ priv fn add_column(table: str, column: str) needs { sql.Db } fails { sql.Error }
 // ─── Sign-in sessions (users.go) ────────────────────
 
 // authSession from users.go (the ID/UserID/Restricted/LockedAt/Role the
-// lookup hands around; the step-up and identity columns are not ported yet).
+// lookup hands around, and the step-up moment StepUpAt; the identity column
+// is not ported yet). StepUpAt is "" for a session that never confirmed.
 pub struct AuthSession {
     id: i64,
     user_id: i64,
     restricted: str,
     locked_at: str,
+    step_up_at: str,
     role: str,
 }
 
@@ -452,6 +454,7 @@ pub struct SessionJoin {
     last_active_at: str,
     disabled: i64,
     locked_at: str,
+    step_up_at: str,
     break_glass: i64,
     is_admin: i64,
     role: str,
@@ -491,7 +494,7 @@ pub fn lookup_session(cookie_header: Option<str>, now: std.time.Timestamp, idle_
         return .None
     }
     let tok = token_hash(raw)
-    let row = sql"SELECT a.id, a.user_id, COALESCE(a.restricted,'') AS restricted, a.expires_at, COALESCE(a.last_active_at,'') AS last_active_at, u.disabled, COALESCE(a.locked_at,'') AS locked_at, COALESCE(u.break_glass,0) AS break_glass, u.is_admin, COALESCE(u.role,'') AS role FROM auth_sessions a JOIN users u ON u.id=a.user_id WHERE a.token = $tok".query_opt<SessionJoin>()?
+    let row = sql"SELECT a.id, a.user_id, COALESCE(a.restricted,'') AS restricted, a.expires_at, COALESCE(a.last_active_at,'') AS last_active_at, u.disabled, COALESCE(a.locked_at,'') AS locked_at, COALESCE(a.step_up_at,'') AS step_up_at, COALESCE(u.break_glass,0) AS break_glass, u.is_admin, COALESCE(u.role,'') AS role FROM auth_sessions a JOIN users u ON u.id=a.user_id WHERE a.token = $tok".query_opt<SessionJoin>()?
     let .Some(j) = row else {
         return .None
     }
@@ -519,7 +522,7 @@ pub fn lookup_session(cookie_header: Option<str>, now: std.time.Timestamp, idle_
             _ => ?
         }
     }
-    .Some(AuthSession { id: j.id, user_id: j.user_id, restricted: j.restricted, locked_at: j.locked_at, role: role_of(j.is_admin == 1, j.role) })
+    .Some(AuthSession { id: j.id, user_id: j.user_id, restricted: j.restricted, locked_at: j.locked_at, step_up_at: j.step_up_at, role: role_of(j.is_admin == 1, j.role) })
 }
 
 // delete_session: one sign-in ended (logout, revocation).

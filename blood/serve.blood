@@ -114,6 +114,16 @@ service WrmApi {
     @http.delete(path: "/api/connections/{id}")
     @http.request(req)
     fn connections_delete(id: str, req: http.Request) -> http.Response fails { http.Answered }
+
+    // The admin settings table the web UI calls (settings.go apiAdminSettingsHandler, GET and
+    // PUT on /api/admin/settings). The routes build Go's answers (admin_settings_routes.blood).
+    @http.get(path: "/api/admin/settings")
+    @http.request(req)
+    fn admin_settings_get(req: http.Request) -> http.Response fails { http.Answered }
+
+    @http.put(path: "/api/admin/settings")
+    @http.request(req)
+    fn admin_settings_put(req: http.Request) -> http.Response fails { http.Answered }
 }
 
 // The layer reads and writes the real database, the same resolution the
@@ -991,6 +1001,15 @@ layer WrmApi.Sqlite: WrmApi needs { sql.Db, std.sys.Env, std.sys.Random, std.sys
 
     fn connections_delete(id: str, req: http.Request) -> http.Response fails { http.Answered } {
         connections_delete_route(id, req)?
+    }
+
+    // The admin settings table (admin_settings_routes.blood): GET and PUT of /api/admin/settings.
+    fn admin_settings_get(req: http.Request) -> http.Response fails { http.Answered } {
+        admin_settings_get_route(req)?
+    }
+
+    fn admin_settings_put(req: http.Request) -> http.Response fails { http.Answered } {
+        admin_settings_put_route(req)?
     }
 }
 
