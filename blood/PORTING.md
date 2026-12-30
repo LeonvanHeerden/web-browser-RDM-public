@@ -289,6 +289,13 @@ sessions and the auth API.** Four new modules plus the auth routes:
 - **Method mismatch:** Blood's router auto-answers 405 for a wrong method
   (Go would run the handler and 405 itself); the UI falls back to
   `t('auth_failed')` either way.
+- **QR encoder (`qrcode.blood`):** the matrix is rsc.io/qr v0.2.0's, module for
+  module, for 23 inputs at all four levels (`testdata/qr_go_matrix.txt`, dumped
+  from Go). Two differences: the PNG bytes are not Go's (Go writes its own
+  fixed-Huffman deflate; this writer uses `std.compress.deflate.deflate_zlib`), and
+  there is no `tEXt` "Software" chunk. The pixels are Go's: Go's `image/png` decodes
+  the Blood PNG with no pixel differing from `rsc.io/qr`. The mask is 0 for every
+  code, as in Go (its library has no mask choice).
 - **TOTP-enabled accounts:** login refuses (403, honest message) rather than
   silently skipping the second factor; the TOTP flow itself is deferred.
 - **Rate limiting:** the DB-backed account lock (`users.blood`) and the in-memory
@@ -965,8 +972,9 @@ as of 2026-12-30.
   Blood tells marks from letters exactly, or when the Unicode versions agree and `TAG_GAP`
   is regenerated (the tag scope paragraph above). Go-stored tag bookmarks are shown and
   matched case-insensitively.
-- **2FA enrollment.** `/api/auth/2fa/setup`, `enable`, `disable` and `recovery`
-  need a QR encoder.
+- **2FA enrollment.** `/api/auth/2fa/setup`, `enable`, `disable` and `recovery`.
+  The QR encoder is ported (`qrcode.blood`, checked against rsc.io/qr's matrices);
+  the four routes are the next step.
 - **First-run choices refused until P5.** Allowlist and proxy access, the Business
   and Enterprise levels, and self-signed HTTPS (which needs TLS).
 - **TLS and HTTPS enforcement.** `require_https` and `hsts`. `pkg/tls` is unaudited.
