@@ -124,7 +124,7 @@ priv fn go_space(c: u32) -> bool {
 }
 
 // strings.TrimSpace.
-priv fn go_trim(s: str) -> str {
+pub fn go_trim(s: str) -> str {
     let start: u64 = 0
     let end = s.len()
     while start < end {

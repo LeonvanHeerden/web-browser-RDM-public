@@ -1,0 +1,137 @@
+namespace wrm.serve
+
+// The route tests of the bookmarks API (bookmarks_routes.blood): the owner's list, the create, the
+// update and the delete of /api/bookmarks, and the connection view (?conn=ID) with the path filled in,
+// the cd line and the start directory. They cover the shapes and the answers, the owner's rule ("Not
+// found" for another user's bookmark), the refusals with Go's messages, the sign-in and the CSRF
+// order, and the audit entries. Accounts and sessions come from serve.blood's helpers. Invented names
+// only: demo-user, demo-other, demo-web, demo.example.com. Each test is a fresh in-memory database.
+
+priv fn bk_post(token: str, body: str) -> http.TestRes needs { http.App } {
+    http.call_req(with_cookie(csrf_req(http.TestReq.post("/api/bookmarks")), token).body_json(body))
+}
+
+priv fn bk_put(id: str, token: str, body: str) -> http.TestRes needs { http.App } {
+    http.call_req(with_cookie(csrf_req(http.TestReq.put("/api/bookmarks/${id}")), token).body_json(body))
+}
+
+priv fn bk_delete(id: str, token: str) -> http.TestRes needs { http.App } {
+    http.call_req(with_cookie(csrf_req(http.TestReq.delete("/api/bookmarks/${id}")), token))
+}
+
+priv fn bk_list(token: str) -> http.TestRes needs { http.App } {
+    http.call_req(with_cookie(http.TestReq.get("/api/bookmarks"), token))
+}
+
+priv fn bk_count(action: str) -> i64 needs { sql.Db } fails { sql.Error } {
+    wrm.audit.ensure_schema()?
+    sql"SELECT COUNT(*) FROM audit_log WHERE action = $action".scalar<i64>()?
+}
+
+test "bookmarks: create answers the stored bookmark with its default name, the list shows it, and bookmark.created is written" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        let user = seed_user("demo-user", "hunter2", 0, 0, 0, 0)?
+        seed_session(user, "tok-demo-user", 30 * 86400)?
+        let made = bk_post("tok-demo-user", "{\"path\":\"/srv/demo-app/logs/\",\"scope\":\"ALL\",\"color\":\"#1a2b3c\"}")
+        assert made.status == 200
+        let text = made.body_text()?
+        assert text.contains("\"name\":\"logs\"")
+        assert text.contains("\"scope\":\"global\"")
+        assert text.contains("\"color\":\"#1a2b3c\"")
+        assert text.contains("\"mine\":true")
+        assert !text.contains("\"resolved\"")
+        let listed = bk_list("tok-demo-user")
+        assert listed.status == 200
+        assert (listed.body_text()?).contains("\"path\":\"/srv/demo-app/logs/\"")
+        assert bk_count("bookmark.created")? == 1
+    }
+}
+
+test "bookmarks: a missing path, a control character, a bad colour, a tag scope and a bad body are refused with Go's messages" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        let user = seed_user("demo-user", "hunter2", 0, 0, 0, 0)?
+        seed_session(user, "tok-demo-user", 30 * 86400)?
+        let no_path = bk_post("tok-demo-user", "{\"name\":\"demo-a\"}")
+        assert no_path.status == 400
+        assert (no_path.body_text()?) == "{\"error\":\"path is required (at most 1024 characters)\"}"
+        let control = bk_post("tok-demo-user", "{\"path\":\"/srv/a\\u0001b\"}")
+        assert control.status == 400
+        assert (control.body_text()?) == "{\"error\":\"the path must not contain control characters\"}"
+        let colour = bk_post("tok-demo-user", "{\"path\":\"/srv/a\",\"color\":\"red\"}")
+        assert colour.status == 400
+        assert (colour.body_text()?) == "{\"error\":\"color must be #rrggbb\"}"
+        let tag = bk_post("tok-demo-user", "{\"path\":\"/srv/a\",\"scope\":\"tag\"}")
+        assert tag.status == 400
+        assert (tag.body_text()?) == "{\"error\":\"tag bookmarks are not ported to this build yet\"}"
+        let odd = bk_post("tok-demo-user", "{\"path\":\"/srv/a\",\"scope\":\"weird\"}")
+        assert odd.status == 400
+        assert (odd.body_text()?) == "{\"error\":\"unknown scope \\\"weird\\\"\"}"
+        let bad = bk_post("tok-demo-user", "{not json")
+        assert bad.status == 400
+        assert (bad.body_text()?) == "{\"error\":\"Invalid request\"}"
+        assert bk_count("bookmark.created")? == 0
+    }
+}
+
+test "bookmarks: the connection view fills in the path and the cd line, and marks the start directory" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        conn_put_key()?
+        let user = seed_user("demo-user", "hunter2", 0, 0, 0, 0)?
+        seed_session(user, "tok-demo-user", 30 * 86400)?
+        let made_conn = http.call_req(with_cookie(csrf_req(http.TestReq.post("/api/connections")), "tok-demo-user").body_json(plain_body("demo-web", "192.0.2.10")))
+        assert made_conn.status == 201
+        let cid = sql"SELECT id FROM connections WHERE name = 'demo-web'".scalar<i64>()?
+        assert bk_post("tok-demo-user", "{\"path\":\"/home/{user}/data\",\"scope\":\"global\"}").status == 200
+        assert bk_post("tok-demo-user", "{\"path\":\"/srv/{name}/logs\",\"scope\":\"connection\",\"scope_id\":${cid},\"start_dir\":true}").status == 200
+        assert bk_post("tok-demo-user", "{\"path\":\"~/it's here\",\"scope\":\"connection\",\"scope_id\":${cid}}").status == 200
+        let view = http.call_req(with_cookie(http.TestReq.get("/api/bookmarks?conn=${cid}"), "tok-demo-user"))
+        assert view.status == 200
+        let text = view.body_text()?
+        assert text.contains("\"resolved\":\"/home/demo-user/data\"")
+        assert text.contains("\"cd\":\"cd -- '/home/demo-user/data'\"")
+        assert text.contains("\"resolved\":\"/srv/demo-web/logs\"")
+        assert text.contains("\"start\":{\"id\":")
+        assert text.contains("\"path\":\"/srv/demo-web/logs\"")
+        assert text.contains("\"cd\":\"cd -- ~/'it'\\\\''s here'\"")
+        let other = http.call_req(with_cookie(http.TestReq.get("/api/bookmarks?conn=99999"), "tok-demo-user"))
+        assert other.status == 404
+        assert (other.body_text()?) == "{\"error\":\"Connection not found\"}"
+    }
+}
+
+test "bookmarks: the owner updates and deletes; another user gets Not found; the audit entries are written" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        let owner = seed_user("demo-user", "hunter2", 0, 0, 0, 0)?
+        seed_session(owner, "tok-demo-user", 30 * 86400)?
+        let other = seed_user("demo-other", "hunter2", 0, 0, 0, 0)?
+        seed_session(other, "tok-demo-other", 30 * 86400)?
+        assert bk_post("tok-demo-user", "{\"path\":\"/srv/first\",\"name\":\"demo-first\"}").status == 200
+        let bid = sql"SELECT id FROM bookmarks WHERE name = 'demo-first'".scalar<i64>()?
+        let stolen = bk_put("${bid}", "tok-demo-other", "{\"path\":\"/srv/stolen\"}")
+        assert stolen.status == 404
+        assert (stolen.body_text()?) == "{\"error\":\"Not found\"}"
+        let mine = bk_put("${bid}", "tok-demo-user", "{\"path\":\"/srv/second\",\"name\":\"demo-second\",\"note\":\"moved\"}")
+        assert mine.status == 200
+        assert (mine.body_text()?).contains("\"name\":\"demo-second\"")
+        assert bk_count("bookmark.updated")? == 1
+        let gone = bk_delete("${bid}", "tok-demo-user")
+        assert gone.status == 200
+        assert (gone.body_text()?) == "{\"ok\":true}"
+        assert bk_delete("${bid}", "tok-demo-user").status == 404
+        assert bk_count("bookmark.deleted")? == 1
+        assert (bk_list("tok-demo-user").body_text()?) == "[]"
+    }
+}
+
+test "bookmarks: no session is 401, and a request without the CSRF header is 403" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        let user = seed_user("demo-user", "hunter2", 0, 0, 0, 0)?
+        seed_session(user, "tok-demo-user", 30 * 86400)?
+        let bare = http.call_req(csrf_req(http.TestReq.post("/api/bookmarks")).body_json("{\"path\":\"/srv/x\"}"))
+        assert bare.status == 401
+        assert bk_list("no-such-token").status == 401
+        let no_header = http.call_req(with_cookie(http.TestReq.post("/api/bookmarks"), "tok-demo-user").body_json("{\"path\":\"/srv/x\"}"))
+        assert no_header.status == 403
+        assert bk_count("bookmark.created")? == 0
+    }
+}

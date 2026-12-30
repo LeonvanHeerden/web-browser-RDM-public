@@ -655,6 +655,29 @@ this build cannot read is 400 (Go takes the first of a repeated parameter); a da
 refusals, a plain user (403) and no session (401); `time_bound` on Go's forms. Smoke test with the
 built binary: the list, `limit`, `q`, `action`, the date range, `before_id`, and `format=csv` (400).
 
+**P2, bookmarks (`bookmarks.blood`, `bookmarks_routes.blood`).** Ported the owner's bookmarks
+(bookmarks.go): the table as Go creates it, the rules of validateBookmark (path, control characters,
+name and note lengths, colour, the global, folder and connection scopes, sharing only for global),
+the storage, and the routes: `GET /api/bookmarks` (the list), `GET /api/bookmarks?conn=ID` (the
+bookmarks that apply to that connection, with `resolved` and `cd` filled in, and the start directory
+of the most specific scope), `POST` a create, `PUT /api/bookmarks/{id}` an update and
+`DELETE /api/bookmarks/{id}` a delete. The path variables (`{host}`, `{name}`, `{user}`, `$USER`,
+`${USER}`) and the cd line (`shellQuote`, a leading `~` outside the quotes) are Go's; `host` is cut
+at its port as net.SplitHostPort does (a bare IPv6 address is kept). Audit: `bookmark.created`,
+`bookmark.updated` and `bookmark.deleted`, with Go's details keys in Go's sorted order. Deviations:
+a tag scope cannot be created or changed (400; Go's tag normalisation needs Unicode letter classes),
+but a tag bookmark that Go stored is shown, matched on the connection's tags by a case-insensitive
+comparison; reorder, resolve, the WinSCP import and the share access (`share_token`) are not
+declared, so the router answers those paths; a query string this build cannot read is 400 (Go takes
+the pairs it can read); a database error is 503; the events stream is not told of a change. Tests:
+the create and the list with the default name and the audit entry, the refusals (a missing path, a
+control character, a bad colour, a tag scope, an unknown scope, a bad body), the connection view
+(expansion, the quoted cd line with an apostrophe, the start directory, another user's connection
+"Connection not found"), the owner's update and another user's "Not found", the delete and a second
+delete, and the sign-in and CSRF refusals. Smoke test with the built binary: a connection, a global
+and a connection-scoped bookmark, the view with the start directory, the tag refusal, the delete,
+and the three audit entries.
+
 **P5 — parity & ship gate.** Feature-by-feature diff vs. the Go binary; version,
 CHANGELOG, release notes, help articles (en/hr) per repo conventions; security
 review (`wrm-security-review` skill) before anything is called production-ready.

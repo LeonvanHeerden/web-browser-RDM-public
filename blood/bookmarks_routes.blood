@@ -1,0 +1,346 @@
+namespace wrm.serve
+
+// The bookmarks API of the Blood port (remote-manager/bookmarks.go apiBookmarksHandler and
+// bookmarksForConnHandler): the owner's list, the list for one connection (the bookmarks that apply,
+// their path and cd line filled in, and the start directory), create, update and delete. The rules
+// and the storage are wrm.bookmarks' (bookmarks.blood). The routes keep Go's order of checks, status
+// codes and JSON shapes, and write Go's audit entries (bookmark.created, bookmark.updated,
+// bookmark.deleted) with Go's details keys in Go's sorted order. The routes are declared in serve.blood.
+//
+// Not ported (blood/PORTING.md lists them too): creating or changing a tag bookmark (refused with
+// 400); reorder, resolve, the WinSCP import and the share access (share_token): those paths are not
+// declared, so the router answers them, and the connection view needs the owner's session. A
+// database error is 503 (Go answers 500); the events stream is not told of a change.
+
+pub const BK_BAD_JSON: str = "Invalid request"
+pub const BK_NOT_FOUND: str = "Not found"
+pub const BK_CONN_NOT_FOUND: str = "Connection not found"
+pub const BK_TAG_NOT_PORTED: str = "tag bookmarks are not ported to this build yet"
+
+// The fields of a bookmark as the browser sends them (Bookmark in bookmarks.go). The tag is not read:
+// only a tag scope uses it, and a tag scope is refused here.
+@derive(std.Json)
+pub struct BookmarkBody {
+    name: Option<str>,
+    path: Option<str>,
+    note: Option<str>,
+    color: Option<str>,
+    scope: Option<str>,
+    scope_id: Option<i64>,
+    start_dir: Option<bool>,
+    shared: Option<bool>,
+    sort: Option<i64>,
+}
+
+priv fn bk_decode(bytes: [u8]) -> Option<BookmarkBody> {
+    let out = try {
+        let b: BookmarkBody = std.json.decode_bytes<BookmarkBody>(bytes)?
+        .Some(b)
+    } catch {
+        std.json.Bad { .. } => .None,
+    }
+    out
+}
+
+priv fn bk_text(v: Option<str>) -> str {
+    match v {
+        .Some(s) => s.clone(),
+        .None => "",
+    }
+}
+
+priv fn bk_num(v: Option<i64>) -> i64 {
+    match v {
+        .Some(n) => n,
+        .None => 0,
+    }
+}
+
+priv fn bk_flag(v: Option<bool>) -> bool {
+    match v {
+        .Some(b) => b,
+        .None => false,
+    }
+}
+
+priv fn bk_bool_text(b: bool) -> str {
+    if b {
+        "true"
+    } else {
+        "false"
+    }
+}
+
+// The storage's input from the body. A value that is not sent is the zero value (Go's decoder).
+priv fn bk_input(move body: BookmarkBody) -> wrm.bookmarks.BookmarkInput {
+    wrm.bookmarks.BookmarkInput {
+        name: bk_text(body.name),
+        path: bk_text(body.path),
+        note: bk_text(body.note),
+        color: bk_text(body.color),
+        scope: bk_text(body.scope),
+        scope_id: bk_num(body.scope_id),
+        start_dir: bk_flag(body.start_dir),
+        shared: bk_flag(body.shared),
+        sort: bk_num(body.sort),
+    }
+}
+
+// The scope the body names, as the storage reads it (for the refusal of an unknown scope). "" when
+// the body does not decode.
+priv fn bk_scope(bytes: [u8]) -> str {
+    match bk_decode(bytes) {
+        .Some(b) => wrm.bookmarks.scope_kind(bk_text(b.scope)),
+        .None => "",
+    }
+}
+
+// One bookmark as Go's Bookmark JSON: id, owner (only for another user's bookmark), mine, name,
+// path, scope, scope_id, tag, color, note, start_dir, shared, sort, updated_at, and the resolved path
+// and cd line when they are set (the connection view).
+priv fn bk_value(move row: wrm.bookmarks.BookmarkRow, owner: str, mine: bool, resolved: str, cd: str) -> std.json.Value {
+    let o = std.json.object()
+    o.push("id", std.json.Value.from_i64(row.id))
+    if owner.len() > 0 {
+        o.push("owner", std.json.Value.Str { value: owner.clone() })
+    }
+    o.push("mine", std.json.Value.Bool { value: mine })
+    o.push("name", std.json.Value.Str { value: row.name })
+    o.push("path", std.json.Value.Str { value: row.path })
+    o.push("scope", std.json.Value.Str { value: row.scope })
+    o.push("scope_id", std.json.Value.from_i64(row.scope_id))
+    o.push("tag", std.json.Value.Str { value: row.tag })
+    o.push("color", std.json.Value.Str { value: row.color })
+    o.push("note", std.json.Value.Str { value: row.note })
+    o.push("start_dir", std.json.Value.Bool { value: row.start_dir == 1 })
+    o.push("shared", std.json.Value.Bool { value: row.shared == 1 })
+    o.push("sort", std.json.Value.from_i64(row.sort))
+    o.push("updated_at", std.json.Value.Str { value: row.updated_at })
+    if resolved.len() > 0 {
+        o.push("resolved", std.json.Value.Str { value: resolved.clone() })
+    }
+    if cd.len() > 0 {
+        o.push("cd", std.json.Value.Str { value: cd.clone() })
+    }
+    o.finish()
+}
+
+// The audit details of a create or an update: Go's bookmarkAuditDetails, keys in Go's (sorted)
+// order, the path cut to 300 characters.
+priv fn bk_details(row: wrm.bookmarks.BookmarkRow) -> str {
+    let path = wrm.audit.json_str(wrm.users.truncate_str(row.path, 300))
+    let scope = wrm.audit.json_str(row.scope)
+    let tag = wrm.audit.json_str(row.tag)
+    let shared = bk_bool_text(row.shared == 1)
+    let start = bk_bool_text(row.start_dir == 1)
+    "{\"id\":${row.id},\"path\":${path},\"scope\":${scope},\"scope_id\":${row.scope_id},\"shared\":${shared},\"start_dir\":${start},\"tag\":${tag}}"
+}
+
+// The value of one query parameter ("" when there is none). A query string this build cannot read is
+// 400 (Go takes the pairs it can read; the admin list answers the same way).
+priv fn bk_query(req: http.Request, key: str) -> str fails { http.Answered } {
+    let pairs = try { http.parse_query_pairs(std.text.from_utf8_lossy(req.query()))? } catch {
+        _ => fail http.Answered { answer: json_error(400, "The query string is not valid") },
+    }
+    for p in pairs {
+        if p.0 == key {
+            return p.1.clone()
+        }
+    }
+    ""
+}
+
+// The error of a storage refusal, with Go's message. The unknown scope names the value (scope).
+// Arms are written out in each route, since each catch names its own failures.
+
+// GET /api/bookmarks (apiBookmarksHandler, GET): the owner's bookmarks in the storage's order. With
+// ?conn=ID the bookmarks that apply to that connection, resolved, and the start directory
+// (bookmarksForConnHandler). A connection that is not the owner's is "Connection not found".
+pub fn bookmarks_list_route(req: http.Request) -> http.Response needs { sql.Db, std.sys.Clock, std.sys.Env } fails { http.Answered } {
+    let out = try {
+        let user = session_user(req)?
+        wrm.bookmarks.ensure_schema()?
+        wrm.connections.ensure_schema()?
+        let conn = bk_query(req, "conn")?
+        let rows = wrm.bookmarks.list_for_user(user)?
+        if conn.len() > 0 {
+            let c = wrm.connections.get(user, int_param(conn))?
+            let tags = wrm.bookmarks.tags_of(c.tags)
+            let items = std.buf.new<std.json.Value>()
+            let found = false
+            let start_id: i64 = 0
+            let start_name = ""
+            let start_path = ""
+            let best_rank: i64 = -1
+            for r in rows {
+                if !wrm.bookmarks.applies(r, c, tags) {
+                    continue
+                }
+                let resolved = wrm.bookmarks.expand_path(r.path, c)
+                let cd = wrm.bookmarks.cd_line(resolved)
+                if r.start_dir == 1 && wrm.bookmarks.scope_rank(r.scope) > best_rank {
+                    best_rank = wrm.bookmarks.scope_rank(r.scope)
+                    found = true
+                    start_id = r.id
+                    start_name = r.name.clone()
+                    start_path = resolved.clone()
+                }
+                items.push(bk_value(r.clone(), "", true, resolved, cd))
+            }
+            let o = std.json.object()
+            o.push("bookmarks", std.json.Value.List { items: items })
+            if found {
+                let s = std.json.object()
+                s.push("id", std.json.Value.from_i64(start_id))
+                s.push("name", std.json.Value.Str { value: start_name })
+                s.push("path", std.json.Value.Str { value: start_path })
+                o.push("start", s.finish())
+            } else {
+                o.push("start", std.json.Value.Null)
+            }
+            return json_ok(o.finish())
+        }
+        let items = std.buf.new<std.json.Value>()
+        for r in rows {
+            items.push(bk_value(r.clone(), "", true, "", ""))
+        }
+        json_ok(std.json.Value.List { items: items })
+    } catch {
+        http.Answered { answer: a } => fail http.Answered { answer: a },
+        wrm.connections.ConnectionError.NotFound => fail http.Answered { answer: json_error(404, BK_CONN_NOT_FOUND) },
+        sql.Error.Busy | sql.Error.Timeout => fail http.Answered { answer: json_error(503, CONN_BUSY) },
+        _ => fail http.Answered { answer: json_error(503, CONN_DB_DOWN) },
+    }
+    out
+}
+
+// POST /api/bookmarks (apiBookmarksHandler, POST): the CSRF rule, the sign-in, the body, the rules,
+// the insert and the audit entry. 200 with the stored bookmark (Go answers 200).
+pub fn bookmarks_create_route(req: http.Request) -> http.Response needs { sql.Db, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio, wrm.audit_queue.AuditQueue } fails { http.Answered } {
+    if csrf_blocked(req) {
+        return json_error(403, CSRF_MESSAGE)
+    }
+    let decoded = bk_decode(req.body_bytes())
+    let scope = bk_scope(req.body_bytes())
+    let out = try {
+        let user = session_user(req)?
+        let .Some(body) = decoded else {
+            return json_error(400, BK_BAD_JSON)
+        }
+        wrm.store.ensure_schema()?
+        wrm.bookmarks.ensure_schema()?
+        wrm.connections.ensure_schema()?
+        let now = wrm.audit.now_rfc()
+        let id = wrm.bookmarks.create(user, bk_input(body), now)?
+        let row = wrm.bookmarks.stored(id)?
+        let stored = wrm.store.load_all()?
+        let env = env_map()
+        let ip = ip_of(req, stored, env)
+        let username = username_of(user)
+        audit_write(stored, env, ip, user, username, "bookmark.created", row.name, bk_details(row))
+        json_ok(bk_value(row, "", true, "", ""))
+    } catch {
+        http.Answered { answer: a } => fail http.Answered { answer: a },
+        wrm.bookmarks.BookmarkError.PathRequired => fail http.Answered { answer: json_error(400, "path is required (at most 1024 characters)") },
+        wrm.bookmarks.BookmarkError.PathControl => fail http.Answered { answer: json_error(400, "the path must not contain control characters") },
+        wrm.bookmarks.BookmarkError.TooLong => fail http.Answered { answer: json_error(400, "name (120) or note (1000 characters) is too long") },
+        wrm.bookmarks.BookmarkError.ColorBad => fail http.Answered { answer: json_error(400, "color must be #rrggbb") },
+        wrm.bookmarks.BookmarkError.FolderNotFound => fail http.Answered { answer: json_error(400, "folder not found") },
+        wrm.bookmarks.BookmarkError.ConnectionNotFound => fail http.Answered { answer: json_error(400, "connection not found") },
+        wrm.bookmarks.BookmarkError.TagNotPorted => fail http.Answered { answer: json_error(400, BK_TAG_NOT_PORTED) },
+        wrm.bookmarks.BookmarkError.UnknownScope => fail http.Answered { answer: json_error(400, "unknown scope \"${scope}\"") },
+        wrm.bookmarks.BookmarkError.SharedNotGlobal => fail http.Answered { answer: json_error(400, "only global bookmarks can be shared") },
+        wrm.bookmarks.BookmarkError.TooMany => fail http.Answered { answer: json_error(400, "at most 1000 bookmarks per user") },
+        wrm.bookmarks.BookmarkError.NotFound => fail http.Answered { answer: json_error(404, BK_NOT_FOUND) },
+        sql.Error.Busy | sql.Error.Timeout => fail http.Answered { answer: json_error(503, CONN_BUSY) },
+        _ => fail http.Answered { answer: json_error(503, CONN_DB_DOWN) },
+    }
+    out
+}
+
+// PUT /api/bookmarks/{id} (apiBookmarksHandler, PUT): the CSRF rule, the sign-in, the id, the owner
+// ("Not found" before the body is read), the body, the rules, the update and the audit entry. 200
+// with the stored bookmark.
+pub fn bookmarks_update_route(id: str, req: http.Request) -> http.Response needs { sql.Db, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio, wrm.audit_queue.AuditQueue } fails { http.Answered } {
+    if csrf_blocked(req) {
+        return json_error(403, CSRF_MESSAGE)
+    }
+    let decoded = bk_decode(req.body_bytes())
+    let scope = bk_scope(req.body_bytes())
+    let out = try {
+        let user = session_user(req)?
+        wrm.store.ensure_schema()?
+        wrm.bookmarks.ensure_schema()?
+        wrm.connections.ensure_schema()?
+        let .Some(bid) = parse_id(id) else {
+            return json_error(404, BK_NOT_FOUND)
+        }
+        let old = wrm.bookmarks.stored(bid)?
+        if old.user_id != user {
+            return json_error(404, BK_NOT_FOUND)
+        }
+        let .Some(body) = decoded else {
+            return json_error(400, BK_BAD_JSON)
+        }
+        let now = wrm.audit.now_rfc()
+        wrm.bookmarks.update(user, bid, bk_input(body), now)?
+        let row = wrm.bookmarks.stored(bid)?
+        let stored = wrm.store.load_all()?
+        let env = env_map()
+        let ip = ip_of(req, stored, env)
+        let username = username_of(user)
+        audit_write(stored, env, ip, user, username, "bookmark.updated", row.name, bk_details(row))
+        json_ok(bk_value(row, "", true, "", ""))
+    } catch {
+        http.Answered { answer: a } => fail http.Answered { answer: a },
+        wrm.bookmarks.BookmarkError.PathRequired => fail http.Answered { answer: json_error(400, "path is required (at most 1024 characters)") },
+        wrm.bookmarks.BookmarkError.PathControl => fail http.Answered { answer: json_error(400, "the path must not contain control characters") },
+        wrm.bookmarks.BookmarkError.TooLong => fail http.Answered { answer: json_error(400, "name (120) or note (1000 characters) is too long") },
+        wrm.bookmarks.BookmarkError.ColorBad => fail http.Answered { answer: json_error(400, "color must be #rrggbb") },
+        wrm.bookmarks.BookmarkError.FolderNotFound => fail http.Answered { answer: json_error(400, "folder not found") },
+        wrm.bookmarks.BookmarkError.ConnectionNotFound => fail http.Answered { answer: json_error(400, "connection not found") },
+        wrm.bookmarks.BookmarkError.TagNotPorted => fail http.Answered { answer: json_error(400, BK_TAG_NOT_PORTED) },
+        wrm.bookmarks.BookmarkError.UnknownScope => fail http.Answered { answer: json_error(400, "unknown scope \"${scope}\"") },
+        wrm.bookmarks.BookmarkError.SharedNotGlobal => fail http.Answered { answer: json_error(400, "only global bookmarks can be shared") },
+        wrm.bookmarks.BookmarkError.TooMany => fail http.Answered { answer: json_error(400, "at most 1000 bookmarks per user") },
+        wrm.bookmarks.BookmarkError.NotFound => fail http.Answered { answer: json_error(404, BK_NOT_FOUND) },
+        sql.Error.Busy | sql.Error.Timeout => fail http.Answered { answer: json_error(503, CONN_BUSY) },
+        _ => fail http.Answered { answer: json_error(503, CONN_DB_DOWN) },
+    }
+    out
+}
+
+// DELETE /api/bookmarks/{id} (apiBookmarksHandler, DELETE): the CSRF rule, the sign-in, the id, the
+// owner, the delete and its audit entry. 200 with {"ok": true}. A failed delete is answered, never a
+// false 200.
+pub fn bookmarks_delete_route(id: str, req: http.Request) -> http.Response needs { sql.Db, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio, wrm.audit_queue.AuditQueue } fails { http.Answered } {
+    if csrf_blocked(req) {
+        return json_error(403, CSRF_MESSAGE)
+    }
+    let out = try {
+        let user = session_user(req)?
+        wrm.store.ensure_schema()?
+        wrm.bookmarks.ensure_schema()?
+        let .Some(bid) = parse_id(id) else {
+            return json_error(404, BK_NOT_FOUND)
+        }
+        let old = wrm.bookmarks.stored(bid)?
+        wrm.bookmarks.delete(user, bid)?
+        let stored = wrm.store.load_all()?
+        let env = env_map()
+        let ip = ip_of(req, stored, env)
+        let username = username_of(user)
+        let scope_json = wrm.audit.json_str(old.scope)
+        let details = "{\"id\":${bid},\"scope\":${scope_json}}"
+        audit_write(stored, env, ip, user, username, "bookmark.deleted", old.name, details)
+        let o = std.json.object()
+        o.push("ok", std.json.Value.Bool { value: true })
+        json_ok(o.finish())
+    } catch {
+        http.Answered { answer: a } => fail http.Answered { answer: a },
+        wrm.bookmarks.BookmarkError.NotFound => fail http.Answered { answer: json_error(404, BK_NOT_FOUND) },
+        sql.Error.Busy | sql.Error.Timeout => fail http.Answered { answer: json_error(503, CONN_BUSY) },
+        _ => fail http.Answered { answer: json_error(503, CONN_DB_DOWN) },
+    }
+    out
+}
