@@ -1,0 +1,64 @@
+namespace wrm.serve
+
+// The route tests of the bookmark reorder and resolve (bookmarks_routes.blood). Invented names only:
+// demo-user, demo-other, demo-web, demo-theirs. Each test is a fresh in-memory database.
+
+priv fn bkr_post(path: str, token: str, body: str) -> http.TestRes needs { http.App } {
+    http.call_req(with_cookie(csrf_req(http.TestReq.post(path)), token).body_json(body))
+}
+
+test "bookmarks reorder: the owner's ids take positions 1, 2, …; another user's id is left alone" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        let owner = seed_user("demo-user", "hunter2", 0, 0, 0, 0)?
+        seed_session(owner, "tok-demo-user", 30 * 86400)?
+        let other = seed_user("demo-other", "hunter2", 0, 0, 0, 0)?
+        seed_session(other, "tok-demo-other", 30 * 86400)?
+        assert bkr_post("/api/bookmarks", "tok-demo-user", "{\"path\":\"/srv/one\",\"name\":\"demo-one\"}").status == 200
+        let one = sql"SELECT id FROM bookmarks WHERE name = 'demo-one'".scalar<i64>()?
+        assert bkr_post("/api/bookmarks", "tok-demo-user", "{\"path\":\"/srv/two\",\"name\":\"demo-two\"}").status == 200
+        let two = sql"SELECT id FROM bookmarks WHERE name = 'demo-two'".scalar<i64>()?
+        assert bkr_post("/api/bookmarks", "tok-demo-other", "{\"path\":\"/srv/theirs\",\"name\":\"demo-theirs\",\"sort\":9}").status == 200
+        let theirs = sql"SELECT id FROM bookmarks WHERE name = 'demo-theirs'".scalar<i64>()?
+        let res = bkr_post("/api/bookmarks/reorder", "tok-demo-user", "{\"ids\":[${two},${one},${theirs}]}")
+        assert res.status == 200
+        assert (res.body_text()?) == "{\"ok\":true}"
+        assert sql"SELECT sort FROM bookmarks WHERE id = ${two}".scalar<i64>()? == 1
+        assert sql"SELECT sort FROM bookmarks WHERE id = ${one}".scalar<i64>()? == 2
+        assert sql"SELECT sort FROM bookmarks WHERE id = ${theirs}".scalar<i64>()? == 9
+        assert bkr_post("/api/bookmarks/reorder", "tok-demo-user", "{not json").status == 400
+        let bare = http.call_req(csrf_req(http.TestReq.post("/api/bookmarks/reorder")).body_json("{\"ids\":[]}"))
+        assert bare.status == 401
+    }
+}
+
+test "bookmarks resolve: one bookmark for the owner's connection, with a refusal for the other cases" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        conn_put_key()?
+        let owner = seed_user("demo-user", "hunter2", 0, 0, 0, 0)?
+        seed_session(owner, "tok-demo-user", 30 * 86400)?
+        let other = seed_user("demo-other", "hunter2", 0, 0, 0, 0)?
+        seed_session(other, "tok-demo-other", 30 * 86400)?
+        let made_conn = http.call_req(with_cookie(csrf_req(http.TestReq.post("/api/connections")), "tok-demo-user").body_json(plain_body("demo-web", "192.0.2.10")))
+        assert made_conn.status == 201
+        let cid = sql"SELECT id FROM connections WHERE name = 'demo-web'".scalar<i64>()?
+        let theirs_conn = http.call_req(with_cookie(csrf_req(http.TestReq.post("/api/connections")), "tok-demo-other").body_json(plain_body("demo-theirs", "192.0.2.20")))
+        assert theirs_conn.status == 201
+        let other_cid = sql"SELECT id FROM connections WHERE name = 'demo-theirs'".scalar<i64>()?
+        assert bkr_post("/api/bookmarks", "tok-demo-user", "{\"path\":\"/home/{user}/x\",\"scope\":\"global\"}").status == 200
+        let bid = sql"SELECT id FROM bookmarks WHERE path = '/home/{user}/x'".scalar<i64>()?
+        let res = bkr_post("/api/bookmarks/resolve", "tok-demo-user", "{\"id\":${bid},\"conns\":[${cid},99999]}")
+        assert res.status == 200
+        let text = res.body_text()?
+        assert text.contains("\"${cid}\":{\"path\":\"/home/demo-user/x\",\"cd\":\"cd -- '/home/demo-user/x'\"}")
+        assert !text.contains("99999")
+        let missing = bkr_post("/api/bookmarks/resolve", "tok-demo-user", "{\"id\":99999,\"conns\":[${cid}]}")
+        assert missing.status == 404
+        assert (missing.body_text()?) == "{\"error\":\"Not found\"}"
+        let not_mine = bkr_post("/api/bookmarks/resolve", "tok-demo-user", "{\"id\":${bid},\"conns\":[${other_cid}]}")
+        assert not_mine.status == 404
+        let empty = bkr_post("/api/bookmarks/resolve", "tok-demo-user", "{\"id\":${bid},\"conns\":[]}")
+        assert empty.status == 400
+        assert (empty.body_text()?) == "{\"error\":\"Invalid request\"}"
+        assert bkr_post("/api/bookmarks/resolve", "tok-demo-other", "{\"id\":${bid},\"conns\":[${cid}]}").status == 404
+    }
+}
