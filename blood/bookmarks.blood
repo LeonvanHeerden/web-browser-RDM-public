@@ -495,3 +495,141 @@ pub fn cd_line(p: str) -> str {
     let q = shell_quote(p)
     "cd -- ${q}"
 }
+
+// ─── The WinSCP import ───────────────────────────────
+
+// The largest WinSCP.ini the import reads (bookmarks.go winscpMaxFile).
+pub const WINSCP_MAX_BYTES: u64 = 4194304
+
+// A line this long or longer ends the read: Go's line scanner stops at its 1 MiB buffer and returns
+// what it has (bookmarks.go parseWinSCPBookmarks). The exact byte boundary is not tested.
+priv const WINSCP_MAX_LINE: u64 = 1048576
+
+// The key of a bookmark for the duplicate checks: the name and the path, length-prefixed so that no two
+// pairs share a key (Go joins them with a NUL byte).
+pub fn import_key(name: str, path: str) -> str {
+    "${name.len()}:${name}${path}"
+}
+
+// The value of one hex digit, or 255 when the byte is not one.
+priv fn winscp_hex(c: u8) -> u8 {
+    if c >= 48u8 && c <= 57u8 {
+        return c - 48u8
+    }
+    if c >= 97u8 && c <= 102u8 {
+        return c - 87u8
+    }
+    if c >= 65u8 && c <= 70u8 {
+        return c - 55u8
+    }
+    255u8
+}
+
+// winscpUnescape: the %XX escapes of a value (url.PathUnescape). A string with an escape that is not
+// two hex digits is kept as it is, as Go keeps it when the unescape fails. Bytes that are not UTF-8
+// after the decoding read as replacement characters (Go keeps the bytes).
+pub fn winscp_unescape(s: str) -> str {
+    if !s.contains("%") {
+        return s.clone()
+    }
+    let b = std.bytes.of_str(s)
+    let n = b.len()
+    let out = Vec.new<u8>()
+    let i: u64 = 0
+    while i < n {
+        if b[i] == 37u8 {
+            if i + 2 >= n {
+                return s.clone()
+            }
+            let hi = winscp_hex(b[i + 1])
+            let lo = winscp_hex(b[i + 2])
+            if hi == 255u8 || lo == 255u8 {
+                return s.clone()
+            }
+            out.push(hi * 16u8 + lo)
+            i = i + 3
+        } else {
+            out.push(b[i])
+            i = i + 1
+        }
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+// strconv.Atoi succeeds on the text: an optional sign (a + only once, not with another sign), then
+// decimal digits that fit an int64.
+priv fn winscp_atoi_ok(s: str) -> bool {
+    let t = if s.starts_with("+") { s[1..s.len()].clone() } else { s.clone() }
+    if t.len() == 0 || t.starts_with("+") {
+        return false
+    }
+    if s.starts_with("+") && t.starts_with("-") {
+        return false
+    }
+    try {
+        let _ = std.num.parse_i64(t)?
+        true
+    } catch {
+        std.Malformed | std.Overflow => false,
+    }
+}
+
+// parseWinSCPBookmarks: the remote directory bookmarks of a WinSCP.ini, the values of the
+// [Configuration\Bookmarks\Remote...] sections (one subsection per site). A name that is a number or
+// empty takes the default name of its path. Only values that start with / or ~ are paths; a name and a
+// path that repeat in the file are kept once. Every bookmark is global, with the note WinSCP (or
+// "WinSCP: site" in a subsection).
+pub fn winscp_parse(text: str) -> Vec<BookmarkInput> {
+    let out = Vec.new<BookmarkInput>()
+    let seen = Map.new<str, str>()
+    let in_bookmarks = false
+    let site = ""
+    let lines = text.split("\n")
+    let i: u64 = 0
+    while i < lines.len() {
+        let raw = lines[i].clone()
+        i = i + 1
+        if raw.len() >= WINSCP_MAX_LINE {
+            break
+        }
+        let stripped = if raw.starts_with("\u{FEFF}") { raw[3..raw.len()].clone() } else { raw.clone() }
+        let line = wrm.snippets.go_trim(stripped)
+        if line.len() == 0 || line.starts_with(";") || line.starts_with("#") {
+            continue
+        }
+        if line.starts_with("[") && line.ends_with("]") {
+            in_bookmarks = false
+            site = ""
+            let inner = line[1..line.len() - 1].clone()
+            let parts = inner.split("\\")
+            if parts.len() >= 3 && std.text.lower(parts[0]) == "configuration" && std.text.lower(parts[1]) == "bookmarks" && std.text.lower(parts[2]) == "remote" {
+                in_bookmarks = true
+                if parts.len() > 3 {
+                    let rest_at = parts[0].len() + parts[1].len() + parts[2].len() + 3
+                    site = winscp_unescape(inner[rest_at..inner.len()].clone())
+                }
+            }
+            continue
+        }
+        if !in_bookmarks {
+            continue
+        }
+        let .Some(eq) = std.text.find_sub_in(line, 0, line.len(), "=") else {
+            continue
+        }
+        let k = winscp_unescape(wrm.snippets.go_trim(line[0..eq].clone()))
+        let v = winscp_unescape(wrm.snippets.go_trim(line[eq + 1..line.len()].clone()))
+        if !v.starts_with("/") && !v.starts_with("~") {
+            continue
+        }
+        let name = if winscp_atoi_ok(k) || k.len() == 0 { default_name(v) } else { k.clone() }
+        let key = import_key(name, v)
+        if (seen.lookup(key.clone()) ?? "").len() > 0 {
+            continue
+        }
+        seen.insert(key, "1")
+        let note = if site.len() > 0 { "WinSCP: ${site}" } else { "WinSCP" }
+        out.push(BookmarkInput { name: name, path: v, note: note, color: "", scope: "global", scope_id: 0, start_dir: false, shared: false, sort: 0 })
+    }
+    out
+}

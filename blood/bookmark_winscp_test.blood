@@ -1,0 +1,81 @@
+namespace wrm.serve
+
+// The WinSCP import (bookmarks_routes.blood) and its parser (bookmarks.blood). The parser's expected
+// output is what Go's parseWinSCPBookmarks gives on the same text (checked with the Go function). Invented
+// names only: demo-user, demo-one, demo.example.
+
+priv const WSC_SAMPLE: str = "\u{FEFF}[Sessions\\demo]\nRemote=/not/imported\n[Configuration\\Bookmarks\\Remote]\ndemo-one=/srv/one\r\n1=/srv/two\n+3=/srv/three\n-4=/srv/minus\n=~/notes\n%64emo=%2Fsrv%2Fpercent\nbad=%zz/x\nOption=1\n; comment\n# comment\ndemo-one=/srv/one\n  spaced   =   /srv/spaced  \nplus=+/srv/x\n[configuration\\BOOKMARKS\\remote\\demo%2Eexample]\nhome=/home/demo-user/project\n=/home/demo-user/project\n[Configuration\\Bookmarks\\Remote\\plain]\ntrailing=/srv/trailing   \n[Configuration\\Bookmarks\\Remote\\]\nx=/srv/empty-site\n[Configuration\\Bookmarks\\Remote\\a\\b]\nab=/srv/ab\n[Configuration\\Bookmarks]\nignored=/srv/ignored\n[Configuration\\Bookmarks\\Remote\\demo%2Eexample]\nagain=/srv/one\ntilde=~\ndash=--5\n"
+
+priv fn wsc_post(path: str, token: str, body: str) -> http.TestRes needs { http.App } {
+    http.call_req(with_cookie(csrf_req(http.TestReq.post(path)), token).body_text(body))
+}
+
+test "winscp parse: the sample gives Go's bookmarks, in Go's order, with Go's notes" {
+    let found = wrm.bookmarks.winscp_parse(WSC_SAMPLE)
+    assert found.len() == 14
+    let out = ""
+    for b in found {
+        out = "${out}${b.name}|${b.path}|${b.note}\n"
+    }
+    let want = "demo-one|/srv/one|WinSCP\ntwo|/srv/two|WinSCP\nthree|/srv/three|WinSCP\nminus|/srv/minus|WinSCP\nnotes|~/notes|WinSCP\ndemo|/srv/percent|WinSCP\nspaced|/srv/spaced|WinSCP\nhome|/home/demo-user/project|WinSCP: demo.example\nproject|/home/demo-user/project|WinSCP: demo.example\ntrailing|/srv/trailing|WinSCP: plain\nx|/srv/empty-site|WinSCP\nab|/srv/ab|WinSCP: a\\b\nagain|/srv/one|WinSCP: demo.example\ntilde|~|WinSCP: demo.example\n"
+    assert out == want
+}
+
+test "winscp parse: no sections, and a file with only comments, gives nothing" {
+    assert wrm.bookmarks.winscp_parse("").len() == 0
+    assert wrm.bookmarks.winscp_parse("; nothing here\n# nor here\nKey=/srv/x\n").len() == 0
+}
+
+test "winscp import: the sign-in and CSRF refusals" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        let owner = seed_user("demo-user", "hunter2", 0, 0, 0, 0)?
+        seed_session(owner, "tok-demo-user", 30 * 86400)?
+        let no_csrf = http.call_req(with_cookie(http.TestReq.post("/api/bookmarks/import-winscp"), "tok-demo-user").body_text(WSC_SAMPLE))
+        assert no_csrf.status == 403
+        let no_session = http.call_req(csrf_req(http.TestReq.post("/api/bookmarks/import-winscp")).body_text(WSC_SAMPLE))
+        assert no_session.status == 401
+    }
+}
+
+test "winscp import: duplicates and refusals are counted, the audit entry is written, a second import adds nothing" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        let owner = seed_user("demo-user", "hunter2", 0, 0, 0, 0)?
+        seed_session(owner, "tok-demo-user", 30 * 86400)?
+        assert wsc_post("/api/bookmarks", "tok-demo-user", "{\"path\":\"/srv/one\",\"name\":\"demo-one\",\"scope\":\"global\"}").status == 200
+        let res = wsc_post("/api/bookmarks/import-winscp", "tok-demo-user", WSC_SAMPLE)
+        assert res.status == 200
+        assert (res.body_text()?) == "{\"found\":14,\"imported\":13,\"skipped\":1}"
+        assert sql"SELECT COUNT(*) FROM bookmarks".scalar<i64>()? == 14
+        assert sql"SELECT details FROM audit_log WHERE action = 'bookmark.imported' ORDER BY id DESC LIMIT 1".scalar<str>()? == "{\"imported\":13,\"skipped\":1}"
+        assert sql"SELECT target FROM audit_log WHERE action = 'bookmark.imported' ORDER BY id DESC LIMIT 1".scalar<str>()? == "WinSCP.ini"
+        let again = wsc_post("/api/bookmarks/import-winscp", "tok-demo-user", WSC_SAMPLE)
+        assert (again.body_text()?) == "{\"found\":14,\"imported\":0,\"skipped\":14}"
+        assert sql"SELECT COUNT(*) FROM bookmarks".scalar<i64>()? == 14
+    }
+}
+
+test "winscp import: an empty file is an import of nothing, and the audit entry is still written" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        let owner = seed_user("demo-user", "hunter2", 0, 0, 0, 0)?
+        seed_session(owner, "tok-demo-user", 30 * 86400)?
+        let res = wsc_post("/api/bookmarks/import-winscp", "tok-demo-user", "")
+        assert res.status == 200
+        assert (res.body_text()?) == "{\"found\":0,\"imported\":0,\"skipped\":0}"
+        assert sql"SELECT COUNT(*) FROM audit_log WHERE action = 'bookmark.imported'".scalar<i64>()? == 1
+    }
+}
+
+test "winscp import: a body over the 1 MB API cap is refused by the framework with 413" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        let owner = seed_user("demo-user", "hunter2", 0, 0, 0, 0)?
+        seed_session(owner, "tok-demo-user", 30 * 86400)?
+        let big = Vec.new<u8>()
+        for i in 0..MAX_API_BODY + 1 {
+            big.push(97)
+        }
+        let res = http.call_req(with_cookie(csrf_req(http.TestReq.post("/api/bookmarks/import-winscp")), "tok-demo-user").body_bytes(big.view_of()))
+        assert res.status == 413
+        wrm.bookmarks.ensure_schema()?
+        assert sql"SELECT COUNT(*) FROM bookmarks".scalar<i64>()? == 0
+    }
+}
