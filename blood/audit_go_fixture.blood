@@ -28,7 +28,7 @@ priv fn drop_mark() needs { sql.Db } fails { sql.Error } {
 }
 
 test "the chain written by the Go binary verifies in full" {
-    provide { std.sys.SystemFs, std.sys.Clock.Live, sql.sqlite.Memory } {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
         load_go_fixture()?
         drop_mark()?
         let res = verify_chain(go_fixture_key().view_of())?
@@ -40,7 +40,7 @@ test "the chain written by the Go binary verifies in full" {
 }
 
 test "the full Go log with its signed mark verifies" {
-    provide { std.sys.SystemFs, std.sys.Clock.Live, sql.sqlite.Memory } {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
         load_go_fixture()?
         let res = verify_chain(go_fixture_key().view_of())?
         assert res.ok
@@ -50,7 +50,7 @@ test "the full Go log with its signed mark verifies" {
 }
 
 test "the Go log cut off before its signed mark is refused" {
-    provide { std.sys.SystemFs, std.sys.Clock.Live, sql.sqlite.Memory } {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
         load_go_fixture()?
         let _ = sql"DELETE FROM audit_log WHERE id = 11".exec()?
         let res = verify_chain(go_fixture_key().view_of())?
@@ -60,7 +60,7 @@ test "the Go log cut off before its signed mark is refused" {
 }
 
 test "a changed row of the Go log is found at its id" {
-    provide { std.sys.SystemFs, std.sys.Clock.Live, sql.sqlite.Memory } {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
         load_go_fixture()?
         drop_mark()?
         let _ = sql"UPDATE audit_log SET details = '{\"reason\":\"changed\"}' WHERE id = 4".exec()?
@@ -72,7 +72,7 @@ test "a changed row of the Go log is found at its id" {
 }
 
 test "a removed row of the Go log breaks the link at the row after it" {
-    provide { std.sys.SystemFs, std.sys.Clock.Live, sql.sqlite.Memory } {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
         load_go_fixture()?
         drop_mark()?
         let _ = sql"DELETE FROM audit_log WHERE id = 6".exec()?
@@ -84,7 +84,7 @@ test "a removed row of the Go log breaks the link at the row after it" {
 }
 
 test "the Go log does not verify with another key" {
-    provide { std.sys.SystemFs, std.sys.Clock.Live, sql.sqlite.Memory } {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
         load_go_fixture()?
         drop_mark()?
         let other = std.bytes.of_str("ffffffffffffffffffffffffffffffff")

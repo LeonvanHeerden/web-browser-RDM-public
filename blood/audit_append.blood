@@ -383,7 +383,7 @@ priv fn mark_value() -> str needs { sql.Db } fails { sql.Error } {
 }
 
 test "an append to an empty log writes one entry and a mark verify_chain accepts" {
-    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
         let id = at(entry_1())?
         assert id == 1i64
         assert row_count()? == 1i64
@@ -398,7 +398,7 @@ test "an append to an empty log writes one entry and a mark verify_chain accepts
 }
 
 test "appended entries keep the chain whole: every row counted, every hash the Go hash" {
-    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
         let _ = at(entry_1())?
         let _ = at(entry_2())?
         let _ = at(entry_3())?
@@ -420,7 +420,7 @@ test "appended entries keep the chain whole: every row counted, every hash the G
 }
 
 test "the Go chain's three entries are written with the Go hashes and mark" {
-    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
         let _ = at(entry_alice())?
         let _ = at(entry_2())?
         let _ = at(entry_bob())?
@@ -435,7 +435,7 @@ test "the Go chain's three entries are written with the Go hashes and mark" {
 }
 
 test "an append to a log Go wrote, under Go's mark, extends the chain" {
-    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
         seed_go_chain()?
         wrm.store.ensure_schema()?
         let _ = wrm.store.save("_audit_mark", vec_mark_go_three())?
@@ -449,7 +449,7 @@ test "an append to a log Go wrote, under Go's mark, extends the chain" {
 }
 
 test "a log without a mark gets security.audit_mark_created first, as Go writes it" {
-    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
         ensure_schema()?
         wrm.store.ensure_schema()?
         // a legacy entry: no key, the hash of the unkeyed Go form (auditHash)
@@ -470,7 +470,7 @@ test "a log without a mark gets security.audit_mark_created first, as Go writes 
 }
 
 test "a changed entry after appending is found at its id" {
-    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
         let _ = at(entry_1())?
         let _ = at(entry_2())?
         let _ = at(entry_3())?
@@ -483,7 +483,7 @@ test "a changed entry after appending is found at its id" {
 }
 
 test "a removed entry after appending breaks the link at the entry after it" {
-    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
         let _ = at(entry_1())?
         let _ = at(entry_2())?
         let _ = at(entry_3())?
@@ -495,7 +495,7 @@ test "a removed entry after appending breaks the link at the entry after it" {
 }
 
 test "removing the newest appended entry is refused by the mark" {
-    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
         let _ = at(entry_1())?
         let _ = at(entry_2())?
         let _ = at(entry_3())?
@@ -508,7 +508,7 @@ test "removing the newest appended entry is refused by the mark" {
 }
 
 test "refused appends write nothing: no key, a NUL byte, a bad mark, a cut log" {
-    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
         seed_go_chain()?
         wrm.store.ensure_schema()?
         let _ = wrm.store.save("_audit_mark", vec_mark_go_three())?
@@ -535,7 +535,7 @@ test "refused appends write nothing: no key, a NUL byte, a bad mark, a cut log" 
 }
 
 test "an append is refused when the log starts at an entry other than its mark names" {
-    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
         seed_go_chain()?
         wrm.store.ensure_schema()?
         let _ = wrm.store.save("_audit_mark", vec_mark_go_three())?
@@ -588,7 +588,7 @@ priv fn vec_hash_s3_4() -> str { "h2:9787eaa4380da6f0a280560ede3b2fdf55bcbc0776a
 
 
 test "the stamp of an entry is Go's RFC 3339 form: UTC, whole seconds" {
-    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
         let s = now_rfc()
         assert s.len() == 20u64
         assert s.byte(19u64) == 90u8
@@ -597,7 +597,7 @@ test "the stamp of an entry is Go's RFC 3339 form: UTC, whole seconds" {
 }
 
 test "write_entry with a data key chains the entry as append_entry does" {
-    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
         let id = write_entry(key_bytes().view_of(), entry_1(), "2026-01-02T03:04:05Z")?
         assert id == 1i64
         assert hash_at(1i64)? == vec_hash_s1_1()
@@ -607,7 +607,7 @@ test "write_entry with a data key chains the entry as append_entry does" {
 }
 
 test "write_entry without a data key writes the row unsigned, as Go does, and no mark" {
-    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
         let empty = Vec.new<u8>()
         let id = write_entry(empty.view_of(), entry_1(), "2026-01-02T03:04:05Z")?
         assert id == 1i64

@@ -165,7 +165,7 @@ priv fn load_for(id: i64) -> SessionRow needs { sql.Db } fails { sql.Error, Sess
 }
 
 test "sessions round-trip on memory sqlite" {
-    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
         connections_fixture()?
         ensure_schema()?
         let a = create("desk", "2026-01-02 10:00:00", false, .None, "", .None, "", .Some(7), "")?
@@ -190,7 +190,7 @@ test "sessions round-trip on memory sqlite" {
 }
 
 test "layout limit is enforced" {
-    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
         connections_fixture()?
         ensure_schema()?
         let big = Vec.new<u8>()
@@ -210,7 +210,7 @@ test "layout limit is enforced" {
 }
 
 test "a locked session refuses a different layout" {
-    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
         connections_fixture()?
         ensure_schema()?
         let id = create("s", "2026-01-02 10:00:00", true, .None, "", .None, "", .Some(1), "old")?
@@ -228,7 +228,7 @@ test "a locked session refuses a different layout" {
 }
 
 test "ensure_schema is additive on an old database" {
-    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
         // the shape Go wrote before the layout column existed
         sql.exec_script("CREATE TABLE sessions (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, created_at TEXT NOT NULL, locked INTEGER NOT NULL DEFAULT 0, pane1_conn_id INTEGER, pane1_mode TEXT NOT NULL DEFAULT '', pane2_conn_id INTEGER, pane2_mode TEXT NOT NULL DEFAULT '', user_id INTEGER DEFAULT NULL)")?
         sql"INSERT INTO sessions(name, created_at, locked, user_id) VALUES('old', '2025-01-01 00:00:00', 0, 1)".exec()?
@@ -242,7 +242,7 @@ test "ensure_schema is additive on an old database" {
 }
 
 test "another user cannot see or delete the session" {
-    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
         connections_fixture()?
         ensure_schema()?
         let id = create("mine", "2026-01-02 10:00:00", false, .None, "", .None, "", .Some(1), "")?
@@ -254,7 +254,7 @@ test "another user cannot see or delete the session" {
 }
 
 test "a locked session needs force to delete" {
-    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
         connections_fixture()?
         ensure_schema()?
         let id = create("s", "2026-01-02 10:00:00", true, .None, "", .None, "", .Some(1), "")?
@@ -267,7 +267,7 @@ test "a locked session needs force to delete" {
 }
 
 test "a name is required on update, and the lock check comes first" {
-    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
         connections_fixture()?
         ensure_schema()?
         let id = create("s", "2026-01-02 10:00:00", true, .None, "", .None, "", .Some(1), "old")?

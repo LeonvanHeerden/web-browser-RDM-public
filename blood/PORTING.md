@@ -47,6 +47,13 @@ refusal), `secret-encrypt`/`secret-decrypt` round-trip, `secret-db` against a
 0.0.26 — the diff and upgrade guide show no material change to the packages
 or to the crypto/TLS/embed caveats. (`blood/wrm` is now git-ignored.)
 
+**Moved to Blood 0.0.27.** The manifest uses the 0.0.27 `Grant` form (`source: .Blood`),
+the lock is refreshed to the v0.0.27 tags, and every `provide` that builds the SQLite layer
+also provides `std.sys.Random.Live`: 0.0.27's SQL `random()` is seeded through that
+capability. This adds `.Random` to the `sql.sqlite` dependency and its `bsqlite` grant, the
+only capability change; it is random numbers, not host access. The gates run on the
+default compiler: `blood check`, `blood test` (228/228), `blood lint` (0 warnings), `blood build`.
+
 ## Blood readiness assessment (v0.0.26)
 
 **Ready or close:**

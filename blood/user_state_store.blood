@@ -252,7 +252,7 @@ test "pure rules: the daily events, the key list, the byte cut" {
 }
 
 test "ensure_schema creates Go's columns and the index" {
-    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
         ensure_schema()?
         assert shape_of("user_ui")? == USER_UI_SHAPE
         assert shape_of("user_events")? == USER_EVENTS_SHAPE
@@ -262,7 +262,7 @@ test "ensure_schema creates Go's columns and the index" {
 }
 
 test "Go's CREATE statements, verbatim, are accepted and read" {
-    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
         // remote-manager/main.go, initDB (user_ui, user_events and the index), copied as written
         sql.exec_script("CREATE TABLE IF NOT EXISTS user_ui (
 		user_id INTEGER NOT NULL,
@@ -300,7 +300,7 @@ test "Go's CREATE statements, verbatim, are accepted and read" {
 }
 
 test "user_ui round-trip: put, read, overwrite, reset" {
-    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
         ensure_schema()?
         let t0 = std.time.parse_rfc3339("2026-01-02T03:04:05Z")?
         let empty = ui_get(1, "layout")?
@@ -322,7 +322,7 @@ test "user_ui round-trip: put, read, overwrite, reset" {
 }
 
 test "user_ui refuses an unknown key and a value over the cap" {
-    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
         ensure_schema()?
         let t0 = std.time.parse_rfc3339("2026-01-02T03:04:05Z")?
         let k1 = try { let _ = ui_put(1, "secret", "{}", t0)?; 0i64 } catch { UserStateError.UnknownKey => 1i64, _ => ? }
@@ -346,7 +346,7 @@ test "user_ui refuses an unknown key and a value over the cap" {
 }
 
 test "user_ui is per user and cleared with the account" {
-    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
         ensure_schema()?
         let t0 = std.time.parse_rfc3339("2026-01-02T03:04:05Z")?
         let _ = ui_put(1, "workboard", "{\"tiles\":1}", t0)?
@@ -360,7 +360,7 @@ test "user_ui is per user and cleared with the account" {
 }
 
 test "event list: newest first, and the limit default" {
-    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
         ensure_schema()?
         let t0 = std.time.parse_rfc3339("2026-01-02T03:04:05Z")?
         assert event_record(1, "chat", "first", "b1", t0)?
@@ -376,7 +376,7 @@ test "event list: newest first, and the limit default" {
 }
 
 test "event record stores nothing for user 0 or an empty title" {
-    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
         ensure_schema()?
         let t0 = std.time.parse_rfc3339("2026-01-02T03:04:05Z")?
         assert !event_record(0, "chat", "t", "b", t0)?
@@ -387,7 +387,7 @@ test "event record stores nothing for user 0 or an empty title" {
 }
 
 test "event title and body are cut at a UTF-8 boundary" {
-    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
         ensure_schema()?
         let t0 = std.time.parse_rfc3339("2026-01-02T03:04:05Z")?
         // 299 bytes of a, then é (2 bytes): 301 bytes, cut to 300 falls back to 299
@@ -412,7 +412,7 @@ test "event title and body are cut at a UTF-8 boundary" {
 }
 
 test "a user keeps only the newest 200 events" {
-    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
         ensure_schema()?
         let t0 = std.time.parse_rfc3339("2026-01-02T03:04:05Z")?
         let i: i64 = 0
@@ -433,7 +433,7 @@ test "a user keeps only the newest 200 events" {
 }
 
 test "a repeated event is kept once a day" {
-    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
         ensure_schema()?
         let t0 = std.time.parse_rfc3339("2026-01-02T03:04:05Z")?
         let t1 = std.time.add(t0, std.time.seconds(3600))?
@@ -453,7 +453,7 @@ test "a repeated event is kept once a day" {
 }
 
 test "unread, mark read, mark all read, clear" {
-    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
         ensure_schema()?
         let t0 = std.time.parse_rfc3339("2026-01-02T03:04:05Z")?
         assert event_record(1, "chat", "a", "b", t0)?
@@ -475,7 +475,7 @@ test "unread, mark read, mark all read, clear" {
 }
 
 test "mark read ignores another user's events and takes at most 200 ids" {
-    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
         ensure_schema()?
         let t0 = std.time.parse_rfc3339("2026-01-02T03:04:05Z")?
         assert event_record(1, "chat", "mine-a", "b", t0)?
@@ -504,7 +504,7 @@ test "mark read ignores another user's events and takes at most 200 ids" {
 }
 
 test "a Blood-written row decodes as Go reads it" {
-    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
         ensure_schema()?
         let t0 = std.time.parse_rfc3339("2026-01-02T03:04:05Z")?
         let _ = ui_put(1, "prefs", "{\"lang\":\"hr\"}", t0)?
