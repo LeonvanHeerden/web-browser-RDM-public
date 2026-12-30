@@ -103,7 +103,7 @@ priv fn sessions_of(id: i64) -> i64 needs { sql.Db } fails { sql.Error } {
 // ─── The pending answer ─────────────────────────────
 
 test "two-factor: the right password gets the second step, with no session and no count" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, wrm.serve.WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.serve.WrmApi.Http.App, http.Call.Loopback } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, wrm.serve.WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, wrm.serve.WrmApi.Http.App, http.Call.Loopback } {
         put_key()?
         let id = seed_totp_user("demo-user")?
         let res = http.call_req(password_step_req("demo-user"))
@@ -122,7 +122,7 @@ test "two-factor: the right password gets the second step, with no session and n
 // ─── The code that completes the sign-in ─────────────
 
 test "two-factor: a right code completes the sign-in with a session cookie" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, wrm.serve.WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.serve.WrmApi.Http.App, http.Call.Loopback } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, wrm.serve.WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, wrm.serve.WrmApi.Http.App, http.Call.Loopback } {
         put_key()?
         let id = seed_totp_user("demo-user")?
         let pending = http.call_req(password_step_req("demo-user"))
@@ -142,7 +142,7 @@ test "two-factor: a right code completes the sign-in with a session cookie" {
 }
 
 test "two-factor: a code that was used is refused again, for a new sign-in too" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, wrm.serve.WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.serve.WrmApi.Http.App, http.Call.Loopback } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, wrm.serve.WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, wrm.serve.WrmApi.Http.App, http.Call.Loopback } {
         put_key()?
         let _ = seed_totp_user("demo-user")?
         let code = code_now(0)
@@ -157,7 +157,7 @@ test "two-factor: a code that was used is refused again, for a new sign-in too" 
 // ─── Refusals and the guess limits ───────────────────
 
 test "two-factor: a wrong code is counted, and the account locks at login_max_failures" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, wrm.serve.WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.serve.WrmApi.Http.App, http.Call.Loopback } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, wrm.serve.WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, wrm.serve.WrmApi.Http.App, http.Call.Loopback } {
         put_key()?
         let id = seed_totp_user("demo-user")?
         let _ = wrm.store.save("login_max_failures", "3")?
@@ -180,7 +180,7 @@ test "two-factor: a wrong code is counted, and the account locks at login_max_fa
 }
 
 test "two-factor: a token answers five attempts, and the sixth is refused even with the right code" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, wrm.serve.WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.serve.WrmApi.Http.App, http.Call.Loopback } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, wrm.serve.WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, wrm.serve.WrmApi.Http.App, http.Call.Loopback } {
         put_key()?
         let _ = seed_totp_user("demo-user")?
         let token = token_of(http.call_req(password_step_req("demo-user")).body_text()?)
@@ -194,7 +194,7 @@ test "two-factor: a token answers five attempts, and the sixth is refused even w
 }
 
 test "two-factor: a changed token, and a body that is not JSON, are the expired answer" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, wrm.serve.WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.serve.WrmApi.Http.App, http.Call.Loopback } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, wrm.serve.WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, wrm.serve.WrmApi.Http.App, http.Call.Loopback } {
         put_key()?
         let _ = seed_totp_user("demo-user")?
         let token = token_of(http.call_req(password_step_req("demo-user")).body_text()?)
@@ -213,7 +213,7 @@ test "two-factor: a changed token, and a body that is not JSON, are the expired 
 }
 
 test "two-factor: an account whose app was turned off after the password step is an invalid sign-in" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, wrm.serve.WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.serve.WrmApi.Http.App, http.Call.Loopback } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, wrm.serve.WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, wrm.serve.WrmApi.Http.App, http.Call.Loopback } {
         put_key()?
         let _ = seed_totp_user("demo-user")?
         let token = token_of(http.call_req(password_step_req("demo-user")).body_text()?)
@@ -225,7 +225,7 @@ test "two-factor: an account whose app was turned off after the password step is
 }
 
 test "two-factor: the CSRF header is required on the second step" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, wrm.serve.WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.serve.WrmApi.Http.App, http.Call.Loopback } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, wrm.serve.WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, wrm.serve.WrmApi.Http.App, http.Call.Loopback } {
         put_key()?
         let _ = seed_totp_user("demo-user")?
         let token = token_of(http.call_req(password_step_req("demo-user")).body_text()?)
@@ -245,7 +245,7 @@ priv fn put_recovery_code(id: i64, code: str) needs { sql.Db } fails { sql.Error
 }
 
 test "two-factor: a recovery code signs in once, and its use is audited with the codes left" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, wrm.serve.WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.serve.WrmApi.Http.App, http.Call.Loopback } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, wrm.serve.WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, wrm.serve.WrmApi.Http.App, http.Call.Loopback } {
         put_key()?
         let id = seed_totp_user("demo-user")?
         put_recovery_code(id, "abcde-fghjk")?

@@ -24,7 +24,7 @@ priv fn expect_security_headers(res: http.Response, host: str) {
 
 test "security headers: the UI page carries Go's headers" {
     let patch = try { std.sys.EnvPatch.new().set("BLOOD_STATIC_DIR", "../remote-manager/static")? } catch { std.Malformed => std.sys.EnvPatch.new() }
-    provide { std.sys.SystemFs, std.sys.Env.Fixed(std.sys.EnvMap.apply(std.sys.EnvMap.empty(), patch)), std.sys.Clock.Live, std.sys.Random.Live, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, WrmApi.Http.App, StaticUi, http.Call.Loopback } {
+    provide { std.sys.SystemFs, std.sys.Env.Fixed(std.sys.EnvMap.apply(std.sys.EnvMap.empty(), patch)), std.sys.Clock.Live, std.sys.Random.Live, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, StaticUi, http.Call.Loopback } {
         wrm.store.ensure_schema()?
         let idx = http.call(http.Method.Get, "/", "Host: demo.example.test:8787", "")
         assert idx.status == 200
@@ -36,7 +36,7 @@ test "security headers: the UI page carries Go's headers" {
 
 test "security headers: a static file and an /api/ answer" {
     let patch = try { std.sys.EnvPatch.new().set("BLOOD_STATIC_DIR", "../remote-manager/static")? } catch { std.Malformed => std.sys.EnvPatch.new() }
-    provide { std.sys.SystemFs, std.sys.Env.Fixed(std.sys.EnvMap.apply(std.sys.EnvMap.empty(), patch)), std.sys.Clock.Live, std.sys.Random.Live, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, WrmApi.Http.App, StaticUi, http.Call.Loopback } {
+    provide { std.sys.SystemFs, std.sys.Env.Fixed(std.sys.EnvMap.apply(std.sys.EnvMap.empty(), patch)), std.sys.Clock.Live, std.sys.Random.Live, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, StaticUi, http.Call.Loopback } {
         wrm.store.ensure_schema()?
         // a static file: the headers, and its own cache policy untouched
         let pk = http.call(http.Method.Get, "/static/passkeys.js", "Host: demo.example.test:8787", "")
@@ -53,7 +53,7 @@ test "security headers: a static file and an /api/ answer" {
 
 test "security headers: a refused CSRF answer carries them too" {
     let patch = try { std.sys.EnvPatch.new().set("BLOOD_STATIC_DIR", "../remote-manager/static")? } catch { std.Malformed => std.sys.EnvPatch.new() }
-    provide { std.sys.SystemFs, std.sys.Env.Fixed(std.sys.EnvMap.apply(std.sys.EnvMap.empty(), patch)), std.sys.Clock.Live, std.sys.Random.Live, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, WrmApi.Http.App, StaticUi, http.Call.Loopback } {
+    provide { std.sys.SystemFs, std.sys.Env.Fixed(std.sys.EnvMap.apply(std.sys.EnvMap.empty(), patch)), std.sys.Clock.Live, std.sys.Random.Live, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, StaticUi, http.Call.Loopback } {
         wrm.store.ensure_schema()?
         // a write without the X-WRM-Request header is refused with 403 before any sign-in
         let bare = http.call(http.Method.Post, "/api/connections", "Host: demo.example.test:8787", "{}")
@@ -67,7 +67,7 @@ test "security headers: a refused CSRF answer carries them too" {
 
 test "security headers: HSTS follows the setting behind a trusted proxy only" {
     let patch = try { std.sys.EnvPatch.new().set("BLOOD_STATIC_DIR", "../remote-manager/static")?.set("WRM_TRUST_PROXY", "1")? } catch { std.Malformed => std.sys.EnvPatch.new() }
-    provide { std.sys.SystemFs, std.sys.Env.Fixed(std.sys.EnvMap.apply(std.sys.EnvMap.empty(), patch)), std.sys.Clock.Live, std.sys.Random.Live, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, WrmApi.Http.App, StaticUi, http.Call.Loopback } {
+    provide { std.sys.SystemFs, std.sys.Env.Fixed(std.sys.EnvMap.apply(std.sys.EnvMap.empty(), patch)), std.sys.Clock.Live, std.sys.Random.Live, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, StaticUi, http.Call.Loopback } {
         wrm.store.ensure_schema()?
         // the default setting (hsts = 1) sends the long max-age behind a trusted https proxy
         let on = http.call(http.Method.Get, "/api/version", "Host: demo.example.test:8787\r\nX-Forwarded-Proto: https", "")

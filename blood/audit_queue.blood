@@ -139,7 +139,7 @@ priv fn pop_head(mut s: QueueState) {
 
 // One write of an entry (auditAppend): the chained write, with the time of the write. A key
 // that could not be read is a failed write; no key at all is the unsigned row Go writes.
-priv fn attempt(e: wrm.audit.AuditEntry, key: [u8], key_ok: bool) -> bool needs { sql.Db, std.sys.Clock, std.sys.Stdio } {
+priv fn attempt(e: wrm.audit.AuditEntry, key: [u8], key_ok: bool) -> bool needs { sql.Db, std.sys.Clock, std.sys.Stdio, wrm.audit_mark_memory.AuditMarkMemory } {
     if !key_ok {
         return false
     }
@@ -173,7 +173,7 @@ priv fn takes_other_writes() -> bool needs { sql.Db, std.sys.Stdio } {
 // order as long as the database takes them (no wait between two entries that are written).
 // A failed try of the head ends the drain until its wait has run out. When the queue is
 // empty, the log line of Go is written, and the lost entries are reported.
-priv fn drain(mut s: QueueState, key: [u8], key_ok: bool) needs { sql.Db, std.sys.Clock, std.sys.Stdio } {
+priv fn drain(mut s: QueueState, key: [u8], key_ok: bool) needs { sql.Db, std.sys.Clock, std.sys.Stdio, wrm.audit_mark_memory.AuditMarkMemory } {
     if !due(std.sys.Clock.now(), s.next_at) {
         return
     }
@@ -218,7 +218,7 @@ priv fn drain(mut s: QueueState, key: [u8], key_ok: bool) needs { sql.Db, std.sy
 // keepWrite: an entry is written now when nothing waits and the database takes it; otherwise
 // it waits behind the others (after they were tried, if their wait has run out), or it is
 // lost when the queue is full.
-priv fn keep_in(mut s: QueueState, move e: wrm.audit.AuditEntry, key: [u8], key_ok: bool) needs { sql.Db, std.sys.Clock, std.sys.Stdio } {
+priv fn keep_in(mut s: QueueState, move e: wrm.audit.AuditEntry, key: [u8], key_ok: bool) needs { sql.Db, std.sys.Clock, std.sys.Stdio, wrm.audit_mark_memory.AuditMarkMemory } {
     if queued(s) > 0 {
         drain(mut s, key, key_ok)
     }
@@ -256,7 +256,7 @@ service AuditQueue {
 
 // The in-memory queue for the lifetime of the layer. Every call takes the mutex, and the write
 // of an entry happens under it, so the entries reach the chain in the order of the calls.
-layer AuditQueue.Memory: AuditQueue needs { sql.Db, std.sys.Clock, std.sys.Stdio } {
+layer AuditQueue.Memory: AuditQueue needs { sql.Db, std.sys.Clock, std.sys.Stdio, wrm.audit_mark_memory.AuditMarkMemory } {
     let state: std.sync.Shared<std.sync.Mutex<QueueState>> = std.sync.Shared.new_mutex(new_state())
 
     fn keep(move e: wrm.audit.AuditEntry, key: Vec<u8>, key_ok: bool) {

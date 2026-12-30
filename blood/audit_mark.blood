@@ -73,7 +73,43 @@ priv fn start_moved(m: AuditMark, first_id: i64, expiry: str) -> bool {
     first_id == m.first_id || (str_before(m.first_ts, expiry) && (first_id == 0i64 || first_id > m.first_id))
 }
 
+// The mark of a log this process has not written or read yet (Go's zero auditMark). Its
+// last_id 0 means that nothing is remembered.
+pub fn no_mark() -> AuditMark {
+    AuditMark { first_id: 0i64, first_ts: "", last_id: 0i64, last_ts: "", hash: "", keyed_from: 0i64, mac: "" }
+}
+
+// The rollback rule of auditMarkNow's Removed state, on the entry id alone, as Go compares it:
+// known_last is the last entry of the newest mark this process remembers (0: none), found_last
+// the last entry of the signed mark the log holds (None: it has none). A log whose mark is
+// missing, or older than the remembered one, was put back. The caller has checked that the
+// mark is signed; the hash is not compared here (the log must reach its mark for that).
+priv fn rolled_back(known_last: i64, found_last: Option<i64>) -> bool {
+    if known_last == 0i64 {
+        return false
+    }
+    match found_last {
+        .Some(last) => last < known_last,
+        .None => true,
+    }
+}
+
 // ─── Tests: the vectors of remote-manager/audit_mark.go
+
+test "the rollback rule: a newer, an equal or an older mark, a missing one, and no remembered mark" {
+    assert !rolled_back(3i64, .Some(4i64))
+    assert !rolled_back(3i64, .Some(3i64))
+    assert rolled_back(3i64, .Some(2i64))
+    assert rolled_back(3i64, .None)
+    assert !rolled_back(0i64, .None)
+    assert !rolled_back(0i64, .Some(1i64))
+}
+
+test "no_mark is the zero mark: nothing remembered" {
+    let m = no_mark()
+    assert m.last_id == 0i64
+    assert m.mac == ""
+}
 
 priv fn vector_key() -> Vec<u8> {
     std.bytes.of_str("0123456789abcdef0123456789abcdef")

@@ -53,7 +53,7 @@ priv fn secs(n: i64) -> std.time.Duration {
 }
 
 test "audit queue: a write the database takes is stored at once, and nothing waits" {
-    provide { std.sys.Clock.Test, std.sys.Random.Live, std.sys.Stdio.Null, sql.sqlite.Memory, wrm.audit_queue.AuditQueue.Memory } {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, std.sys.Stdio.Null, sql.sqlite.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory } {
         queue_keep("demo.first")
         assert waiting() == 0
         assert q_log()? == "demo.first"
@@ -63,7 +63,7 @@ test "audit queue: a write the database takes is stored at once, and nothing wai
 }
 
 test "audit queue: a refused write waits, later writes queue behind it, and they are stored in order" {
-    provide { std.sys.Clock.Test, std.sys.Random.Live, std.sys.Stdio.Null, sql.sqlite.Memory, wrm.audit_queue.AuditQueue.Memory } {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, std.sys.Stdio.Null, sql.sqlite.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory } {
         queue_keep("demo.seed")
         refuse("demo.refused")?
         // refused at once: the entry waits and is due at once (its first wait starts then)
@@ -90,7 +90,7 @@ test "audit queue: a refused write waits, later writes queue behind it, and they
 }
 
 test "audit queue: an entry the database never takes is dropped after its tries, and the loss is stored" {
-    provide { std.sys.Clock.Test, std.sys.Random.Live, std.sys.Stdio.Null, sql.sqlite.Memory, wrm.audit_queue.AuditQueue.Memory } {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, std.sys.Stdio.Null, sql.sqlite.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory } {
         queue_keep("demo.seed")
         refuse("demo.refused")?
         queue_keep("demo.refused")
@@ -119,7 +119,7 @@ test "audit queue: an entry the database never takes is dropped after its tries,
 }
 
 test "audit queue: the queue is bounded; what does not fit is lost and counted" {
-    provide { std.sys.Clock.Test, std.sys.Random.Live, std.sys.Stdio.Null, sql.sqlite.Memory, wrm.audit_queue.AuditQueue.Memory } {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, std.sys.Stdio.Null, sql.sqlite.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory } {
         queue_keep("demo.seed")
         refuse("demo.refused")?
         queue_keep("demo.refused")
@@ -136,7 +136,7 @@ test "audit queue: the queue is bounded; what does not fit is lost and counted" 
 }
 
 test "audit queue: an entry that cannot be signed waits, and is stored when the key can be read" {
-    provide { std.sys.Clock.Test, std.sys.Random.Live, std.sys.Stdio.Null, sql.sqlite.Memory, wrm.audit_queue.AuditQueue.Memory } {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, std.sys.Stdio.Null, sql.sqlite.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory } {
         queue_keep("demo.seed")
         wrm.audit_queue.AuditQueue.keep(q_entry("demo.nokey"), q_key(), false)
         assert waiting() == 1
@@ -154,7 +154,7 @@ test "audit queue: an entry that cannot be signed waits, and is stored when the 
 // next sign-in stores it before its own entry, so the chain holds the two in the order they
 // happened. The routes come from wrm.serve (the same providers as audit_route_test.blood).
 test "audit: a sign-in whose entry the database refuses still signs in, and the next write stores it first" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, wrm.serve.WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.serve.WrmApi.Http.App, http.Call.Loopback } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, wrm.serve.WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, wrm.serve.WrmApi.Http.App, http.Call.Loopback } {
         audit_put_key()?
         ensure_schema()?
         let _ = seed_user("demo-user", 0)?

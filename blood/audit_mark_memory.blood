@@ -1,0 +1,93 @@
+namespace wrm.audit_mark_memory
+
+// Blood port of the newest signed mark that this process remembers (remote-manager/audit.go:
+// auditChain.last and auditKnown, and auditMarkAtStart in audit_mark.go).
+//
+// The writer (audit_append.blood) refuses a log whose mark is older than the remembered one,
+// or missing, so a database put back to an older copy while the process runs is noticed. The
+// remembered mark is read at start from the database (start_mark in audit_store.blood, which
+// the serve path calls before it listens) and moved after each successful append. A new
+// process therefore starts from whatever the database holds: across a restart only a copy
+// kept elsewhere can tell an older copy apart, as in Go.
+//
+// The mark is kept whole, as Go keeps it. last_id 0 means none (Go's known.LastID > 0). Every
+// call takes the mutex, as LoginLimit.Memory does. The writes move the mark under the queue's
+// lock (audit_queue.blood), so the remembered mark is the newest one written.
+
+// The newest mark this process remembers.
+service AuditMarkMemory {
+    fn remembered() -> wrm.audit.AuditMark
+    fn remember(move m: wrm.audit.AuditMark)
+}
+
+// The in-memory mark for the lifetime of the layer. `provide` creates it once and releases it
+// on exit; nothing starts remembered until the serve path loads it.
+layer AuditMarkMemory.Memory: AuditMarkMemory {
+    let state: std.sync.Shared<std.sync.Mutex<wrm.audit.AuditMark>> = std.sync.Shared.new_mutex(wrm.audit.no_mark())
+
+    fn remembered() -> wrm.audit.AuditMark {
+        std.sync.Shared.with_mutex(state, |s| copy_mark(s))
+    }
+
+    fn remember(move m: wrm.audit.AuditMark) {
+        std.sync.Shared.with_mutex(state, |s| set_mark(mut s, move m))
+    }
+}
+
+// A copy of the remembered mark, field by field (the mark holds strings, so it is not copied).
+priv fn copy_mark(s: wrm.audit.AuditMark) -> wrm.audit.AuditMark {
+    wrm.audit.AuditMark {
+        first_id: s.first_id,
+        first_ts: s.first_ts.clone(),
+        last_id: s.last_id,
+        last_ts: s.last_ts.clone(),
+        hash: s.hash.clone(),
+        keyed_from: s.keyed_from,
+        mac: s.mac.clone(),
+    }
+}
+
+// Replaces the remembered mark with m.
+priv fn set_mark(mut s: wrm.audit.AuditMark, move m: wrm.audit.AuditMark) {
+    s.first_id = m.first_id
+    s.first_ts = m.first_ts.clone()
+    s.last_id = m.last_id
+    s.last_ts = m.last_ts.clone()
+    s.hash = m.hash.clone()
+    s.keyed_from = m.keyed_from
+    s.mac = m.mac.clone()
+}
+
+// ─── Tests: the layer (the rollback check and the chain are tested in audit_append.blood and
+// audit_store.blood, which provide this layer)
+
+priv fn marked_at(last_id: i64) -> wrm.audit.AuditMark {
+    wrm.audit.AuditMark {
+        first_id: 1i64,
+        first_ts: "2026-01-02T03:04:05Z",
+        last_id: last_id,
+        last_ts: "2026-01-02T03:04:07Z",
+        hash: "h2:2a69d082e242d466c447a47e8d73ae03322c3f771f11304a329b97bea81017d5",
+        keyed_from: 1i64,
+        mac: "c05a81b6b64ac51d8b8aacb7fcf6ba5479374ab777b47ae85dbc6eba1438febe",
+    }
+}
+
+test "the layer starts with no mark, gives back the one it was given, and replaces it" {
+    provide { wrm.audit_mark_memory.AuditMarkMemory.Memory } {
+        assert wrm.audit_mark_memory.AuditMarkMemory.remembered().last_id == 0i64
+        wrm.audit_mark_memory.AuditMarkMemory.remember(marked_at(3i64))
+        let m = wrm.audit_mark_memory.AuditMarkMemory.remembered()
+        assert m.last_id == 3i64
+        assert m.hash == "h2:2a69d082e242d466c447a47e8d73ae03322c3f771f11304a329b97bea81017d5"
+        assert m.mac == "c05a81b6b64ac51d8b8aacb7fcf6ba5479374ab777b47ae85dbc6eba1438febe"
+        wrm.audit_mark_memory.AuditMarkMemory.remember(marked_at(4i64))
+        assert wrm.audit_mark_memory.AuditMarkMemory.remembered().last_id == 4i64
+    }
+}
+
+test "a new layer remembers nothing: the memory is per process" {
+    provide { wrm.audit_mark_memory.AuditMarkMemory.Memory } {
+        assert wrm.audit_mark_memory.AuditMarkMemory.remembered().last_id == 0i64
+    }
+}
