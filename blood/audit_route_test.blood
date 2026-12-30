@@ -157,6 +157,8 @@ test "audit: the first registration writes Go's entries in Go's order, and the c
         let level = sql"SELECT id FROM audit_log WHERE action = 'security.level_changed'".scalar<i64>()?
         let login = sql"SELECT id FROM audit_log WHERE action = 'auth.login'".scalar<i64>()?
         assert reg == 1
+        // the entry is the new account's: its user id is the account row (written straight after the insert)
+        assert sql"SELECT COUNT(*) FROM audit_log a JOIN users u ON u.id = a.user_id WHERE a.action = 'auth.register' AND u.username = 'demo-admin'".scalar<i64>()? == 1
         assert reg < profile && profile < level && level < login
         let v = verify_chain(audit_data_key().view_of())?
         assert v.ok

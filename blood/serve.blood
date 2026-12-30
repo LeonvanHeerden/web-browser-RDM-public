@@ -688,6 +688,28 @@ layer WrmApi.Sqlite: WrmApi needs { sql.Db, std.sys.Env, std.sys.Random, std.sys
                 wrm.login_limit.LoginLimit.record_failure(ip, std.sys.Clock.now())
                 return json_error(400, "Username already exists")
             }
+            // users.go order: the account's entry comes straight after its insert, before the
+            // account is read back for the sign-in. Its id is read the way the sign-in reads it.
+            let uid = try {
+                sql"SELECT id FROM users WHERE username = $username".scalar<i64>()?
+            } catch {
+                _ => fail http.Answered { answer: json_error(500, "Server error") }
+            }
+            // registration (users.go order): auth.register, then the first-run entries
+            // (access.install_profile_set, security.level_changed), then the sign-in.
+            let admin_det = if first { "{\"admin\":true}" } else { "{\"admin\":false}" }
+            audit_write(stored, env, ip, uid, username, "auth.register", "", admin_det)
+            if first {
+                if plan.profile.len() > 0 {
+                    let profile_q = wrm.audit.json_str(plan.profile)
+                    let mode_q = wrm.audit.json_str(plan.mode)
+                    audit_write(stored, env, ip, uid, username, "access.install_profile_set", plan.profile, "{\"access_mode\":${mode_q},\"profile\":${profile_q}}")
+                }
+                if plan.level.len() > 0 {
+                    let level_q = wrm.audit.json_str(plan.level)
+                    audit_write(stored, env, ip, uid, username, "security.level_changed", plan.level, "{\"by\":\"first-run screen\",\"from\":\"home\",\"to\":${level_q}}")
+                }
+            }
             let found = try {
                 wrm.users.load_user_by_name(username)?
             } catch {
@@ -695,21 +717,6 @@ layer WrmApi.Sqlite: WrmApi needs { sql.Db, std.sys.Env, std.sys.Random, std.sys
             }
             let .Some(user) = found else {
                 return json_error(500, "Server error")
-            }
-            // registration (users.go order): auth.register, then the first-run entries
-            // (access.install_profile_set, security.level_changed), then the sign-in.
-            let admin_det = if first { "{\"admin\":true}" } else { "{\"admin\":false}" }
-            audit_write(stored, env, ip, user.id, user.username, "auth.register", "", admin_det)
-            if first {
-                if plan.profile.len() > 0 {
-                    let profile_q = wrm.audit.json_str(plan.profile)
-                    let mode_q = wrm.audit.json_str(plan.mode)
-                    audit_write(stored, env, ip, user.id, user.username, "access.install_profile_set", plan.profile, "{\"access_mode\":${mode_q},\"profile\":${profile_q}}")
-                }
-                if plan.level.len() > 0 {
-                    let level_q = wrm.audit.json_str(plan.level)
-                    audit_write(stored, env, ip, user.id, user.username, "security.level_changed", plan.level, "{\"by\":\"first-run screen\",\"from\":\"home\",\"to\":${level_q}}")
-                }
             }
             // No success call on the limiter here, unlike Go (finishLoginAs clears the
             // address): a registration needs no password, so a success would let an
