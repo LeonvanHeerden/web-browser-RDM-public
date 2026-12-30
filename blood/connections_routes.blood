@@ -1,0 +1,1019 @@
+namespace wrm.serve
+
+// The connections API of the Blood port (remote-manager/main.go CONNECTIONS:
+// apiConnectionsHandler and apiConnectionByIDHandler; normalizeConnection and
+// validateJump are the storage's, wrm.connections). Five routes: list, get, create,
+// update and delete, with Go's order of checks, status codes and JSON shapes, and
+// Go's audit entries for create, update and delete (connection.created,
+// connection.updated, connection.deleted). The routes are declared in serve.blood.
+//
+// Not ported, and refused where the request asks for them (blood/PORTING.md lists
+// them too): folders (their links are kept, never set), proxies (only the stored
+// choice and "none"), visual labels, out-of-band management (BMC), remote desktop
+// options (only unchanged ones), quick connections (only saving a stored one is
+// refused), the SSH key store, the credentials vault, Bitwarden and WRM SSH
+// certificates, just-in-time access (a non-administrator's change is refused while
+// jit_enabled is on), the password step-up for a moved saved secret (a change of
+// address or route is refused when a saved password or BMC is involved), the sort
+// order, the folder defaults, live monitoring and tunnels.
+//
+// Deviations, each marked where it applies: the "changed" list of an update is made
+// from the stored values before and after (Go's is made from the request, in map
+// order); a body that is the JSON null is Bad JSON (Go: a nameless 400); tags are
+// accepted only in a plain form (a tag that Go would change is refused); a
+// proxy-only route shows no route text.
+
+// ─── The answers (main.go, db_unknown.go) ─────────────
+
+pub const CONN_BAD_ID: str = "Bad ID"
+pub const CONN_NOT_FOUND: str = "Not found"
+pub const CONN_BAD_JSON: str = "Bad JSON"
+pub const CONN_BUSY: str = "The database is busy; nothing was changed. Try again."
+pub const CONN_DB_DOWN: str = "The database is not reachable, try again"
+pub const CONN_KEY_UNREADABLE: str = "The encryption key cannot be read; nothing was changed. Check the server log."
+pub const CONN_SERVER_KEYS: str = "Key files on the WRM server can only be used by administrators"
+pub const CONN_SERIAL_DENIED: str = "Serial ports of the WRM server are not allowed for this account (policy serial_ports)"
+pub const CONN_NOTES_LIMIT: str = "notes are limited to 20000 characters"
+pub const CONN_TAG_INVALID: str = "a tag may use only lowercase letters, digits, _ . : and -, begin and end with a letter or a digit, and be at most 64 bytes"
+pub const CONN_LABEL_NOT_PORTED: str = "Visual labels are not ported to this build yet: change them in WRM PRO."
+pub const CONN_BMC_NOT_PORTED: str = "Out-of-band management (BMC) is not ported to this build yet: change it in WRM PRO."
+pub const CONN_OPTIONS_NOT_PORTED: str = "Remote desktop options are not ported to this build yet: change them in WRM PRO."
+pub const CONN_QUICK_NOT_PORTED: str = "Quick connections are not ported to this build yet: save them in WRM PRO."
+pub const CONN_FOLDER_NOT_PORTED: str = "Folders are not ported to this build yet: keep the folder of the connection, or change it in WRM PRO."
+pub const CONN_PROXY_NOT_PORTED: str = "Proxies are not ported to this build yet: keep the proxy of the connection, or change it in WRM PRO."
+pub const CONN_VAULT_NOT_PORTED: str = "The SSH key store, the credentials vault and Bitwarden logins are not ported to this build yet: keep the login of the connection, or change it in WRM PRO."
+pub const CONN_CERT_NOT_PORTED: str = "WRM SSH certificates are not ported to this build yet: change the login in WRM PRO."
+pub const CONN_JIT_NOT_PORTED: str = "Just-in-time access is on, and this build does not check it yet: make this change in WRM PRO."
+pub const CONN_MOVE_NOT_PORTED: str = "This changes the address or the route of a connection with a saved password (or one routed through it), which needs a password confirmation this build cannot ask for: make this change in WRM PRO."
+
+// The storage's refusals, with Go's messages (normalizeConnection, validateJump).
+pub const CONN_NAME_REQUIRED: str = "Name and host are required"
+pub const CONN_BAD_HOST: str = "Invalid host (use host or host:port)"
+pub const CONN_BAD_PROTOCOL: str = "Invalid protocol"
+pub const CONN_BAD_AUTH: str = "Invalid authentication method"
+pub const CONN_CERT_NEEDS_SSH: str = "WRM SSH certificates require an SSH or SFTP connection"
+pub const CONN_SERIAL_NAME: str = "Serial port: enter the device name, e.g. ttyUSB0, ttyS0 or ttyACM0"
+pub const CONN_DESKTOP_AUTH: str = "RDP, VNC and Telnet connections use a password or a vault credential"
+pub const CONN_BAD_WEB_PATH: str = "Invalid web path"
+pub const CONN_JUMP_SELF: str = "a connection cannot be its own jump host"
+pub const CONN_JUMP_NOT_FOUND: str = "jump host not found"
+pub const CONN_JUMP_NOT_SSH: str = "the jump host must be an SSH connection"
+pub const CONN_JUMP_LOOP: str = "this jump host leads back to the connection itself (loop)"
+pub const CONN_JUMP_DEPTH: str = "the jump host chain would have more than 5 hops"
+
+// ─── The request body ────────────────────────────────
+
+// The fields of a connection as the browser sends them (Connection in main.go). Each
+// field is Option: an absent one and a null one are the same (Go's nil). jump_id and
+// proxy_id are the exception (absent keeps the stored choice on update), so they are
+// read from the whole object too (decode_conn).
+@derive(std.Json)
+pub struct ConnBody {
+    name: Option<str>,
+    protocol: Option<str>,
+    host: Option<str>,
+    username: Option<str>,
+    auth_method: Option<str>,
+    password: Option<str>,
+    private_key: Option<str>,
+    key_path: Option<str>,
+    folder_id: Option<i64>,
+    jump_id: Option<i64>,
+    proxy_id: Option<i64>,
+    web_path: Option<str>,
+    key_id: Option<i64>,
+    credential_id: Option<i64>,
+    monitor: Option<bool>,
+    tags: Option<Vec<str>>,
+    options: Option<Map<str, str>>,
+    notes: Option<str>,
+    clear_password: Option<bool>,
+    clear_private_key: Option<bool>,
+    temporary: Option<bool>,
+}
+
+// The typed body and the whole object, read from one request. A body that is not an
+// object of the right shapes is Bad JSON (nil), as Go's decoder refuses it.
+pub fn decode_conn(bytes: [u8]) -> Option<(ConnBody, std.json.Value)> {
+    let out = try {
+        let b: ConnBody = std.json.decode_bytes<ConnBody>(bytes)?
+        let root: std.json.Value = std.json.decode_bytes<std.json.Value>(bytes)?
+        .Some((b, root))
+    } catch {
+        std.json.Bad { .. } => .None,
+    }
+    out
+}
+
+// The key is in the object (null counts as there).
+priv fn key_given(root: std.json.Value, key: str) -> bool {
+    let found = try {
+        let _ = root.get(key)?
+        true
+    } catch {
+        std.NotFound => false,
+    }
+    found
+}
+
+// The key is in the object with a value that is not null.
+priv fn value_given(root: std.json.Value, key: str) -> bool {
+    let v = root.get(key) catch { std.NotFound => std.json.Value.Null }
+    match v {
+        std.json.Value.Null => false,
+        _ => true,
+    }
+}
+
+// ─── Small helpers (read parameters: nothing here moves a caller's value) ──
+
+// The row a create checks against: a connection that does not exist yet, every field
+// empty (the stored choices are none, so the request's choices are the new ones).
+priv fn empty_row() -> wrm.connections.ConnectionRow {
+    wrm.connections.ConnectionRow {
+        id: 0,
+        name: "",
+        protocol: "",
+        host: "",
+        username: "",
+        auth_method: "",
+        key_path: "",
+        folder_id: .None,
+        jump_conn_id: .None,
+        proxy_id: .None,
+        web_path: "",
+        key_id: .None,
+        credential_id: .None,
+        tags: "",
+        monitor: 1,
+        options: "",
+        has_password: 0,
+        has_private_key: 0,
+        has_notes: 0,
+        has_bmc: 0,
+        temp_until: "",
+        ext_id: "",
+    }
+}
+
+// { "ok": true } (the update and delete answers).
+priv fn ok_value() -> std.json.Value {
+    let o = std.json.object()
+    o.push("ok", std.json.Value.Bool { value: true })
+    o.finish()
+}
+
+// The text of an Option<str>, "" for none.
+priv fn text_of(v: Option<str>) -> str {
+    match v {
+        .Some(s) => s.clone(),
+        .None => "",
+    }
+}
+
+// The number of an Option<i64>, 0 for none.
+priv fn num_of(v: Option<i64>) -> i64 {
+    match v {
+        .Some(n) => n,
+        .None => 0,
+    }
+}
+
+// The JSON of an optional number: null for none.
+priv fn opt_value(v: Option<i64>) -> std.json.Value {
+    match v {
+        .Some(n) => std.json.Value.from_i64(n),
+        .None => std.json.Value.Null,
+    }
+}
+
+// The JSON of a text (empty text stays empty).
+priv fn str_value(s: str) -> std.json.Value {
+    std.json.Value.Str { value: s.clone() }
+}
+
+// The length of an Option<str>, 0 for none.
+priv fn text_len(v: Option<str>) -> u64 {
+    match v {
+        .Some(s) => s.len(),
+        .None => 0,
+    }
+}
+
+// The secret a write sends: a clear is an empty value, a sent one is the new value, and
+// nothing keeps the stored one. Empty text is nothing.
+priv fn secret_of(sent: Option<str>, clear: bool) -> Option<str> {
+    if clear {
+        return .Some("")
+    }
+    match sent {
+        .Some(s) => if s.len() > 0 { .Some(s.clone()) } else { .None },
+        .None => .None,
+    }
+}
+
+// The stored choice of a reference is the number the request sends, and it was sent.
+priv fn same_link(sent: Option<i64>, stored: Option<i64>) -> bool {
+    match sent {
+        .Some(s) => match stored {
+            .Some(t) => s == t,
+            .None => false,
+        },
+        .None => false,
+    }
+}
+
+// A folder the request sets to another value than the stored one is refused: folders
+// are not ported, so their links are kept, never set (a null folder clears it, as Go).
+priv fn folder_refused(sent: Option<i64>, stored: Option<i64>) -> bool {
+    match sent {
+        .Some(_) => !same_link(sent, stored),
+        .None => false,
+    }
+}
+
+// A proxy the request sets to a number above zero, other than the stored one, is
+// refused (proxies are not ported). "none" (-1) and "as the folder" (0) are not.
+priv fn proxy_refused(sent: Option<i64>, stored: Option<i64>) -> bool {
+    num_of(sent) > 0 && !same_link(sent, stored)
+}
+
+// Routes compare as Go's route rule does: "as the folder" (0), none (-1), or a number.
+priv fn route_norm(v: i64) -> i64 {
+    if v == 0 { 0 } else if v < 0 { -1 } else { v }
+}
+
+// The options a request sends equal the stored ones (both as maps of strings).
+priv fn same_options(a: Map<str, str>, b: Map<str, str>) -> bool {
+    if a.len() != b.len() {
+        return false
+    }
+    for (k, v) in a.entries() {
+        match b.lookup(k) {
+            .Some(w) => {
+                if w != v {
+                    return false
+                }
+            }
+            .None => return false,
+        }
+    }
+    true
+}
+
+// Remote desktop options are not ported: a request that sends some other than the stored
+// ones is refused (sending none, or the same ones, changes nothing).
+priv fn options_refused(sent: Option<Map<str, str>>, stored: Map<str, str>) -> bool {
+    match sent {
+        .Some(m) => m.len() > 0 && !same_options(m, stored),
+        .None => false,
+    }
+}
+
+// The stored options as a map: empty when there are none, or when they do not read.
+priv fn stored_options(text: str) -> Map<str, str> {
+    if text.len() == 0 || text == "{}" {
+        return Map.new<str, str>()
+    }
+    let out = try {
+        std.json.decode<Map<str, str>>(text)?
+    } catch {
+        std.json.Bad { .. } => Map.new<str, str>(),
+    }
+    out
+}
+
+// ─── Policies (roles.go, console.go, users.go) ─────────
+
+// The role of a signed-in user as the policies read it: "" when the account is gone.
+priv fn role_of_user(user_id: i64) -> str needs { sql.Db } fails { sql.Error } {
+    match wrm.users.load_user_by_id(user_id)? {
+        .Some(u) => wrm.users.role_of(u.is_admin == 1, u.role),
+        .None => "",
+    }
+}
+
+// policyAllows (roles.go) for the who-policies this build reads. Auditors use no
+// feature. "teams:" names are not read yet (team membership is not ported), so only
+// administrators pass them: a stricter reading than Go's.
+priv fn who_allows(role: str, value: str) -> bool {
+    if role == "" || role == "auditor" {
+        return false
+    }
+    if value == "all" {
+        return true
+    }
+    if value == "admins" {
+        return role == "admin"
+    }
+    if value == "operators" {
+        return role == "admin" || role == "operator"
+    }
+    if value.starts_with("teams:") {
+        return role == "admin"
+    }
+    false
+}
+
+// serverKeysAllowed (main.go): administrators, or the setting.
+priv fn server_keys_allowed(role: str, stored: Map<str, str>, env: Map<str, str>) -> bool {
+    role == "admin" || wrm.settings.setting_bool("allow_server_keys", stored, env)
+}
+
+// jitGuardChange's switch: on while jit_enabled, for anyone but an administrator.
+priv fn jit_blocks(role: str, stored: Map<str, str>, env: Map<str, str>) -> bool {
+    role != "admin" && wrm.settings.setting_bool("jit_enabled", stored, env)
+}
+
+// ─── Tags (tagsString, inventory.go) ─────────────────
+
+// One tag of a request, in the plain form: lower case, letters, digits and "_ . : -",
+// beginning and ending with a letter or a digit, at most 64 bytes.
+priv fn tag_ok(t: str) -> bool {
+    let b: [u8] = t
+    if b.len() == 0 || b.len() > 64 {
+        return false
+    }
+    for i in 0..b.len() {
+        let c = b[i]
+        let alnum = (c >= 48u8 && c <= 57u8) || (c >= 97u8 && c <= 122u8)
+        let ok = alnum || c == 95u8 || c == 46u8 || c == 58u8 || c == 45u8
+        if !ok {
+            return false
+        }
+        if (i == 0 || i == b.len() - 1) && !alnum {
+            return false
+        }
+    }
+    true
+}
+
+// The tags of a request joined with "," (tagsString). Each comma-separated part is
+// lower-cased; empty parts are skipped and a repeated tag is kept once; at most 30
+// (maxConnTags). None when a part is not in the plain form.
+priv fn tags_text(list: Vec<str>) -> Option<str> {
+    let out: Vec<str> = Vec.new<str>()
+    for i in 0..list.len() {
+        for part in list[i].split(",") {
+            let t = std.text.lower(std.text.trim(part))
+            if t.len() == 0 {
+                continue
+            }
+            if !tag_ok(t) {
+                return .None
+            }
+            let seen = false
+            for j in 0..out.len() {
+                if out[j] == t {
+                    seen = true
+                }
+            }
+            if !seen && out.len() < 30 {
+                out.push(t)
+            }
+        }
+    }
+    let s = ""
+    for k in 0..out.len() {
+        if k > 0 {
+            s.push(",")
+        }
+        s.push(out[k].clone())
+    }
+    .Some(s)
+}
+
+// The tags of a request: absent keeps the stored ones on update; a refused tag is a 400.
+priv fn tags_field(t: Option<Vec<str>>) -> Option<str> fails { http.Answered } {
+    match t {
+        .Some(list) => match tags_text(list) {
+            .Some(s) => .Some(s),
+            .None => fail http.Answered { answer: json_error(400, CONN_TAG_INVALID) },
+        },
+        .None => .None,
+    }
+}
+
+// ─── The storage input ───────────────────────────────
+
+// The storage input of a request. The jump and proxy choices keep the stored ones when
+// the object does not send them (Go's apiConnectionByIDHandler); a reference is sent
+// only for its own login method (checkAuthRefs keeps a key for KEY_REF and a vault
+// credential for CREDENTIAL, and no other).
+priv fn input_of(move body: ConnBody, root: std.json.Value, c: wrm.connections.ConnectionRow, move tags: Option<str>) -> wrm.connections.ConnectionInput {
+    let auth = std.text.upper(std.text.trim(text_of(body.auth_method)))
+    let jump = if key_given(root, "jump_id") { body.jump_id } else { c.jump_conn_id }
+    let proxy = if key_given(root, "proxy_id") { body.proxy_id } else { c.proxy_id }
+    let key: Option<i64> = if auth == "KEY_REF" { body.key_id } else { .None }
+    let cred: Option<i64> = if auth == "CREDENTIAL" { body.credential_id } else { .None }
+    wrm.connections.ConnectionInput {
+        name: text_of(body.name),
+        protocol: text_of(body.protocol),
+        host: text_of(body.host),
+        username: text_of(body.username),
+        auth_method: text_of(body.auth_method),
+        key_path: text_of(body.key_path),
+        folder_id: body.folder_id,
+        jump_conn_id: jump,
+        proxy_id: proxy,
+        web_path: text_of(body.web_path),
+        key_id: key,
+        credential_id: cred,
+        monitor: body.monitor,
+        tags: tags,
+        options: .None,
+        notes: body.notes,
+        bmc: .None,
+    }
+}
+
+// What a create or an update writes: the storage input (already normalized, which
+// normalizing again leaves as it is) and the two secrets.
+pub struct ConnWrite {
+    input: wrm.connections.ConnectionInput,
+    password: Option<str>,
+    private_key: Option<str>,
+}
+
+// Whether a connection of the user's with a saved password or BMC reaches the stored
+// connection id through its jump hosts. The conservative reading of Go's passwordsBehind
+// (tunnel proxies are not read here).
+priv fn routed_through_saved(user_id: i64, id: i64) -> bool needs { sql.Db } fails { sql.Error } {
+    let rows = wrm.connections.list_for_user(user_id)?
+    for i in 0..rows.len() {
+        if rows[i].id == id || !(rows[i].has_password == 1 || rows[i].has_bmc == 1) {
+            continue
+        }
+        let cur = num_of(rows[i].jump_conn_id)
+        let hops = 0
+        while cur > 0 && hops <= wrm.connections.MAX_JUMP_DEPTH {
+            if cur == id {
+                return true
+            }
+            cur = jump_of(rows, cur)
+            hops += 1
+        }
+    }
+    false
+}
+
+// The jump host of a connection in a list (0 when none, or not in the list).
+priv fn jump_of(rows: Vec<wrm.connections.ConnectionRow>, id: i64) -> i64 {
+    for i in 0..rows.len() {
+        if rows[i].id == id {
+            return num_of(rows[i].jump_conn_id)
+        }
+    }
+    0
+}
+
+// The checks of a create (has_cur false, c empty) or an update (has_cur true, c the
+// stored row), in Go's order: the body's values, the refusals of what is not ported,
+// the storage's own checks (its 400s), the login methods, the policies, the
+// just-in-time guard and the saved-secret rule. Refusals are answers (http.Answered);
+// the storage's refusals pass through as ConnectionError.
+priv fn conn_write(user_id: i64, move body: ConnBody, root: std.json.Value, c: wrm.connections.ConnectionRow, has_cur: bool, stored: Map<str, str>, env: Map<str, str>) -> ConnWrite needs { sql.Db } fails { http.Answered, sql.Error, wrm.connections.ConnectionError } {
+    let tags = tags_field(body.tags)?
+    if value_given(root, "label") {
+        fail http.Answered { answer: json_error(400, CONN_LABEL_NOT_PORTED) }
+    }
+    if value_given(root, "bmc") {
+        fail http.Answered { answer: json_error(400, CONN_BMC_NOT_PORTED) }
+    }
+    if text_len(body.notes) > 20000 {
+        fail http.Answered { answer: json_error(400, CONN_NOTES_LIMIT) }
+    }
+    let clear_pw = body.clear_password ?? false
+    let clear_pk = body.clear_private_key ?? false
+    let pw = secret_of(body.password, clear_pw)
+    let pk = secret_of(body.private_key, clear_pk)
+
+    // The fields the request keeps or sets, normalized by the storage (its 400s first).
+    if folder_refused(body.folder_id, c.folder_id) {
+        fail http.Answered { answer: json_error(400, CONN_FOLDER_NOT_PORTED) }
+    }
+    let proxy_sent = if key_given(root, "proxy_id") { body.proxy_id } else { c.proxy_id }
+    if proxy_refused(proxy_sent, c.proxy_id) {
+        fail http.Answered { answer: json_error(400, CONN_PROXY_NOT_PORTED) }
+    }
+    if options_refused(body.options, stored_options(c.options)) {
+        fail http.Answered { answer: json_error(400, CONN_OPTIONS_NOT_PORTED) }
+    }
+    if !(body.temporary ?? true) && c.temp_until.len() > 0 {
+        fail http.Answered { answer: json_error(400, CONN_QUICK_NOT_PORTED) }
+    }
+    let norm = wrm.connections.normalize(input_of(move body, root, c, tags))?
+
+    let role = role_of_user(user_id)?
+    // The login methods (the key store, the vault, Bitwarden, the certificates): only the
+    // login a connection already has is kept, as it stands.
+    if norm.auth_method == "WRM_CA" {
+        fail http.Answered { answer: json_error(400, CONN_CERT_NOT_PORTED) }
+    }
+    if norm.auth_method == "BITWARDEN" {
+        fail http.Answered { answer: json_error(400, CONN_VAULT_NOT_PORTED) }
+    }
+    if norm.auth_method == "KEY_REF" && !(c.auth_method == norm.auth_method && same_link(norm.key_id, c.key_id)) {
+        fail http.Answered { answer: json_error(400, CONN_VAULT_NOT_PORTED) }
+    }
+    if norm.auth_method == "CREDENTIAL" && !(c.auth_method == norm.auth_method && same_link(norm.credential_id, c.credential_id)) {
+        fail http.Answered { answer: json_error(400, CONN_VAULT_NOT_PORTED) }
+    }
+    // The key files on the server: administrators, on create or when the method changes.
+    let server_key = norm.auth_method == "KEY_FILE" || norm.auth_method == "KEY_AUTO"
+    if server_key && c.auth_method != norm.auth_method && !server_keys_allowed(role, stored, env) {
+        fail http.Answered { answer: json_error(403, CONN_SERVER_KEYS) }
+    }
+    // Serial ports: the who-policy, on create or when the port or its device changes.
+    if norm.protocol == "SERIAL" && (c.protocol != "SERIAL" || norm.host != c.host) && !who_allows(role, wrm.settings.get_setting("serial_ports", stored, env)) {
+        fail http.Answered { answer: json_error(403, CONN_SERIAL_DENIED) }
+    }
+    if has_cur {
+        if jit_blocks(role, stored, env) {
+            fail http.Answered { answer: json_error(403, CONN_JIT_NOT_PORTED) }
+        }
+        // Go asks for a password step-up when a saved password (or a BMC password) would
+        // go to another address or route. This build cannot ask, so it refuses the change.
+        let addr_changed = c.protocol != norm.protocol || c.host != norm.host
+        let route_changed = route_norm(num_of(c.jump_conn_id)) != route_norm(num_of(norm.jump_conn_id))
+            || route_norm(num_of(c.proxy_id)) != route_norm(num_of(norm.proxy_id))
+        if (addr_changed || route_changed) && (c.has_password == 1 || c.has_bmc == 1 || routed_through_saved(user_id, c.id)?) {
+            fail http.Answered { answer: json_error(403, CONN_MOVE_NOT_PORTED) }
+        }
+    }
+    ConnWrite {
+        input: norm,
+        password: pw,
+        private_key: pk,
+    }
+}
+
+// ─── Route text, tunnels and the views ───────────────
+
+// The hop of a jump-host chain, or None when it is not the user's, is gone, or is not
+// an SSH connection (jumpPath answers "" for any of those).
+priv fn hop_of(user_id: i64, id: i64) -> Option<wrm.connections.ConnectionRow> needs { sql.Db } fails { sql.Error, wrm.connections.ConnectionError } {
+    let out = try {
+        let row = wrm.connections.get(user_id, id)?
+        if row.protocol == "SSH" || row.protocol == "SFTP" {
+            .Some(row)
+        } else {
+            .None
+        }
+    } catch {
+        wrm.connections.ConnectionError.NotFound => .None,
+        _ => ?,
+    }
+    out
+}
+
+// jumpPath (jump.go): the names of the jump hosts, in the order they are dialed, joined
+// with " → ". The chain is walked outward from the connection; the hops come out
+// nearest-last, so they are written in reverse. "" when there is none or it is broken.
+priv fn route_of(user_id: i64, start: i64) -> str needs { sql.Db } fails { sql.Error, wrm.connections.ConnectionError } {
+    if start <= 0 {
+        return ""
+    }
+    let names: Vec<str> = Vec.new<str>()
+    let cur = start
+    let hops = 0
+    while cur > 0 {
+        if hops >= wrm.connections.MAX_JUMP_DEPTH {
+            return ""
+        }
+        let hop = hop_of(user_id, cur)?
+        let row = match hop {
+            .Some(r) => r,
+            .None => return "",
+        }
+        names.push(row.name.clone())
+        cur = num_of(row.jump_conn_id)
+        hops += 1
+    }
+    let out = ""
+    let k = names.len()
+    while k > 0 {
+        k -= 1
+        if out.len() > 0 {
+            out.push(" → ")
+        }
+        out.push(names[k].clone())
+    }
+    out
+}
+
+// The configured port forwards of a connection (connection_tunnels, Go's table). A
+// database without that table answers 0, the same as one with no forward.
+priv fn tunnel_count(id: i64) -> i64 needs { sql.Db } fails { sql.Error } {
+    let out = try {
+        sql"SELECT COUNT(*) AS n FROM connection_tunnels WHERE conn_id = $id".scalar<i64>()?
+    } catch {
+        sql.Error.Usage { .. } => 0i64,
+        _ => ?,
+    }
+    out
+}
+
+// The connection's JSON (connView in main.go), in Go's field order, without the fields
+// this build does not have: the label, the folder path and name, the sort order, the
+// inherited defaults, the proxy name, the key and vault names, the BMC and the
+// just-in-time fields. jump_id and proxy_id show the stored choice (a number above
+// zero), and the choices as stored are shown as jump_choice and proxy_choice.
+// with_notes is for get (the notes are sent only there, as Go does).
+priv fn conn_view(row: wrm.connections.ConnectionRow, route: str, notes: str, with_notes: bool, tunnels: i64) -> std.json.Value {
+    let o = std.json.object()
+    o.push("id", std.json.Value.from_i64(row.id))
+    o.push("name", str_value(row.name))
+    o.push("protocol", str_value(row.protocol))
+    o.push("host", str_value(row.host))
+    o.push("username", str_value(row.username))
+    o.push("auth_method", str_value(row.auth_method))
+    o.push("key_path", str_value(row.key_path))
+    o.push("folder_id", opt_value(row.folder_id))
+    o.push("jump_id", opt_value(if num_of(row.jump_conn_id) > 0 { row.jump_conn_id } else { .None }))
+    o.push("proxy_id", opt_value(if num_of(row.proxy_id) > 0 { row.proxy_id } else { .None }))
+    o.push("jump_choice", opt_value(row.jump_conn_id))
+    o.push("proxy_choice", opt_value(row.proxy_id))
+    o.push("web_path", str_value(row.web_path))
+    if route.len() > 0 {
+        o.push("route", str_value(route))
+    }
+    o.push("has_password", std.json.Value.Bool { value: row.has_password == 1 })
+    o.push("has_private_key", std.json.Value.Bool { value: row.has_private_key == 1 })
+    o.push("tunnels", std.json.Value.from_i64(tunnels))
+    o.push("monitor", std.json.Value.Bool { value: row.monitor == 1 })
+    let opts = stored_options(row.options)
+    if opts.len() > 0 {
+        let oo = std.json.object()
+        for (k, v) in opts.entries() {
+            oo.push(k, str_value(v))
+        }
+        o.push("options", oo.finish())
+    }
+    match row.key_id {
+        .Some(k) => o.push("key_id", std.json.Value.from_i64(k)),
+        .None => (),
+    }
+    match row.credential_id {
+        .Some(k) => o.push("credential_id", std.json.Value.from_i64(k)),
+        .None => (),
+    }
+    let tags = std.buf.new<std.json.Value>()
+    for t in row.tags.split(",") {
+        if t.len() > 0 {
+            tags.push(str_value(t))
+        }
+    }
+    o.push("tags", std.json.Value.List { items: tags })
+    let colon = row.ext_id.split(":")
+    if row.ext_id.contains(":") && colon[0].len() > 0 {
+        o.push("source", str_value(colon[0]))
+    }
+    if row.temp_until.len() > 0 {
+        o.push("temporary", std.json.Value.Bool { value: true })
+    }
+    if row.has_notes == 1 {
+        o.push("has_notes", std.json.Value.Bool { value: true })
+    }
+    if with_notes && notes.len() > 0 {
+        o.push("notes", str_value(notes))
+    }
+    o.finish()
+}
+
+// The connection's view as the route answers it: with its route, its tunnels and, for
+// get, its notes.
+priv fn view_of(user_id: i64, row: wrm.connections.ConnectionRow, notes: str, with_notes: bool) -> std.json.Value needs { sql.Db } fails { sql.Error, wrm.connections.ConnectionError } {
+    let route = route_of(user_id, num_of(row.jump_conn_id))?
+    let tunnels = tunnel_count(row.id)?
+    conn_view(row, route, notes, with_notes, tunnels)
+}
+
+// ─── Audit details (auditLogRef's map, marshalled with its keys sorted) ───
+
+// A JSON string as the audit log writes it (wrm.audit.json_str).
+priv fn jstr(s: str) -> str {
+    wrm.audit.json_str(s)
+}
+
+// The entries of a JSON object, joined with ",": each entry is already "key":value.
+priv fn join_entries(entries: Vec<str>) -> str {
+    let out = ""
+    for i in 0..entries.len() {
+        if i > 0 {
+            out.push(",")
+        }
+        out.push(entries[i].clone())
+    }
+    out
+}
+
+// connection.created: {"auth","host","protocol","route"}.
+priv fn created_details(row: wrm.connections.ConnectionRow, route: str) -> str {
+    let e: Vec<str> = Vec.new<str>()
+    e.push("\"auth\":${jstr(row.auth_method)}")
+    e.push("\"host\":${jstr(row.host)}")
+    e.push("\"protocol\":${jstr(row.protocol)}")
+    e.push("\"route\":${jstr(route)}")
+    "{${join_entries(e)}}"
+}
+
+// connection.deleted: {"host","id","protocol"} of the row that was deleted.
+priv fn deleted_details(row: wrm.connections.ConnectionRow) -> str {
+    let e: Vec<str> = Vec.new<str>()
+    e.push("\"host\":${jstr(row.host)}")
+    e.push("\"id\":${row.id}")
+    e.push("\"protocol\":${jstr(row.protocol)}")
+    "{${join_entries(e)}}"
+}
+
+// The fields an update changed, from the stored values before and after (their order is
+// fixed; Go's is map order). The secrets are compared as plain text, which is what Go
+// compares too.
+priv fn changed_fields(was: wrm.connections.ConnectionRow, now: wrm.connections.ConnectionRow, was_s: wrm.connections.ConnectionSecrets, now_s: wrm.connections.ConnectionSecrets, was_notes: str, now_notes: str) -> Vec<str> {
+    let f: Vec<str> = Vec.new<str>()
+    if was_s.password != now_s.password {
+        f.push("password")
+    }
+    if was_s.private_key != now_s.private_key {
+        f.push("private_key")
+    }
+    if was.tags != now.tags {
+        f.push("tags")
+    }
+    if was.name != now.name {
+        f.push("name")
+    }
+    if was.host != now.host {
+        f.push("host")
+    }
+    if was.username != now.username {
+        f.push("username")
+    }
+    if was.protocol != now.protocol {
+        f.push("protocol")
+    }
+    if was.auth_method != now.auth_method {
+        f.push("auth_method")
+    }
+    if was.key_path != now.key_path {
+        f.push("key_path")
+    }
+    if num_of(was.jump_conn_id) != num_of(now.jump_conn_id) {
+        f.push("jump_host")
+    }
+    if was.web_path != now.web_path {
+        f.push("web_path")
+    }
+    if num_of(was.key_id) != num_of(now.key_id) {
+        f.push("ssh_key")
+    }
+    if num_of(was.credential_id) != num_of(now.credential_id) {
+        f.push("credential_ref")
+    }
+    if num_of(was.proxy_id) != num_of(now.proxy_id) {
+        f.push("proxy")
+    }
+    if num_of(was.folder_id) != num_of(now.folder_id) {
+        f.push("folder")
+    }
+    if was.monitor != now.monitor {
+        f.push("monitor")
+    }
+    if was_notes != now_notes {
+        f.push("notes")
+    }
+    f
+}
+
+// connection.updated: {"changed","folder_before","folder_id","id","monitor","tags",
+// "tags_before"}, the keys sorted and the optional ones only when they changed.
+priv fn updated_details(id: i64, was: wrm.connections.ConnectionRow, now: wrm.connections.ConnectionRow, changed: Vec<str>) -> str {
+    let e: Vec<str> = Vec.new<str>()
+    let names: Vec<str> = Vec.new<str>()
+    for i in 0..changed.len() {
+        names.push(jstr(changed[i]))
+    }
+    e.push("\"changed\":[${join_entries(names)}]")
+    if num_of(was.folder_id) != num_of(now.folder_id) {
+        e.push("\"folder_before\":${num_of(was.folder_id)}")
+        e.push("\"folder_id\":${num_of(now.folder_id)}")
+    }
+    e.push("\"id\":${id}")
+    if was.monitor != now.monitor {
+        let mon = if now.monitor == 1 { "true" } else { "false" }
+        e.push("\"monitor\":${mon}")
+    }
+    if was.tags != now.tags {
+        e.push("\"tags\":${jstr(now.tags)}")
+        e.push("\"tags_before\":${jstr(was.tags)}")
+    }
+    "{${join_entries(e)}}"
+}
+
+// ─── Routes ───────────────────────────────────────────
+
+// The data key the secrets are sealed with: the key of the database (Go's encryptValue).
+// A key that cannot be read is a refusal that changes nothing.
+priv fn data_key_of(env: Map<str, str>) -> Vec<u8> needs { std.sys.Env, std.sys.Fs } fails { http.Answered } {
+    let db_path = env.lookup("DB_PATH") ?? "wrm.db"
+    let out = try {
+        wrm.crypto.load_key(db_path)?
+    } catch {
+        _ => fail http.Answered { answer: json_error(503, CONN_KEY_UNREADABLE) },
+    }
+    out
+}
+
+// The client address of the request, as the audit entries carry it.
+priv fn ip_of(req: http.Request, stored: Map<str, str>, env: Map<str, str>) -> str {
+    let (fwd, trusted) = transport(req, stored, env)
+    wrm.users.client_ip(fwd, trusted)
+}
+
+// GET /api/connections (apiConnectionsHandler, GET): the user's connections by name,
+// without their notes. Go's list order (the sort order is not ported) is the storage's.
+pub fn connections_list_route(req: http.Request) -> http.Response needs { sql.Db, std.sys.Clock, std.sys.Env } fails { http.Answered } {
+    let out = try {
+        let user = session_user(req)?
+        wrm.connections.ensure_schema()?
+        let rows = wrm.connections.list_for_user(user)?
+        let items = std.buf.new<std.json.Value>()
+        for r in rows {
+            items.push(view_of(user, r, "", false)?)
+        }
+        json_ok(std.json.Value.List { items: items })
+    } catch {
+        http.Answered { answer: a } => fail http.Answered { answer: a },
+        sql.Error.Busy | sql.Error.Timeout => fail http.Answered { answer: json_error(503, CONN_BUSY) },
+        _ => fail http.Answered { answer: json_error(503, CONN_DB_DOWN) },
+    }
+    out
+}
+
+// GET /api/connections/{id} (apiConnectionByIDHandler, GET): one of the user's
+// connections with its notes. Another user's id is "Not found", as a missing one is.
+pub fn connections_get_route(id: str, req: http.Request) -> http.Response needs { sql.Db, std.sys.Clock, std.sys.Env } fails { http.Answered } {
+    let out = try {
+        let user = session_user(req)?
+        let .Some(cid) = parse_id(id) else {
+            return json_error(400, CONN_BAD_ID)
+        }
+        wrm.connections.ensure_schema()?
+        let row = wrm.connections.get(user, cid)?
+        let notes = wrm.connections.read_notes(user, cid)?
+        json_ok(view_of(user, row, notes, true)?)
+    } catch {
+        http.Answered { answer: a } => fail http.Answered { answer: a },
+        wrm.connections.ConnectionError.NotFound => fail http.Answered { answer: json_error(404, CONN_NOT_FOUND) },
+        sql.Error.Busy | sql.Error.Timeout => fail http.Answered { answer: json_error(503, CONN_BUSY) },
+        _ => fail http.Answered { answer: json_error(503, CONN_DB_DOWN) },
+    }
+    out
+}
+
+// POST /api/connections (apiConnectionsHandler, POST): the CSRF rule, the sign-in, the
+// body, the checks of conn_write, then the insert and the audit entry. 201 with the
+// connection's view (without notes, as Go's answer has none).
+pub fn connections_create_route(req: http.Request) -> http.Response needs { sql.Db, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio, wrm.audit_queue.AuditQueue } fails { http.Answered } {
+    if csrf_blocked(req) {
+        return json_error(403, CSRF_MESSAGE)
+    }
+    let out = try {
+        let user = session_user(req)?
+        let .Some((body, root)) = decode_conn(req.body_bytes()) else {
+            return json_error(400, CONN_BAD_JSON)
+        }
+        wrm.store.ensure_schema()?
+        wrm.connections.ensure_schema()?
+        let stored = wrm.store.load_all()?
+        let env = env_map()
+        let w = conn_write(user, body, root, empty_row(), false, stored, env)?
+        let key = data_key_of(env)?
+        let pw = text_of(w.password)
+        let pk = text_of(w.private_key)
+        let id = wrm.connections.create(user, w.input, pw, pk, key.view_of())?
+        let row = wrm.connections.get(user, id)?
+        let route = route_of(user, num_of(row.jump_conn_id))?
+        let tunnels = tunnel_count(id)?
+        let ip = ip_of(req, stored, env)
+        let username = username_of(user)
+        audit_write_ref(stored, env, ip, username, user, "connection.created", row.name, created_details(row, route), id)
+        http.Response.json(201, conn_view(row, route, "", false, tunnels))
+    } catch {
+        http.Answered { answer: a } => fail http.Answered { answer: a },
+        wrm.connections.ConnectionError.NameRequired => fail http.Answered { answer: json_error(400, CONN_NAME_REQUIRED) },
+        wrm.connections.ConnectionError.BadHost => fail http.Answered { answer: json_error(400, CONN_BAD_HOST) },
+        wrm.connections.ConnectionError.BadProtocol => fail http.Answered { answer: json_error(400, CONN_BAD_PROTOCOL) },
+        wrm.connections.ConnectionError.BadAuthMethod => fail http.Answered { answer: json_error(400, CONN_BAD_AUTH) },
+        wrm.connections.ConnectionError.CertNeedsSsh => fail http.Answered { answer: json_error(400, CONN_CERT_NEEDS_SSH) },
+        wrm.connections.ConnectionError.SerialName => fail http.Answered { answer: json_error(400, CONN_SERIAL_NAME) },
+        wrm.connections.ConnectionError.DesktopAuth => fail http.Answered { answer: json_error(400, CONN_DESKTOP_AUTH) },
+        wrm.connections.ConnectionError.BadWebPath => fail http.Answered { answer: json_error(400, CONN_BAD_WEB_PATH) },
+        wrm.connections.ConnectionError.JumpSelf => fail http.Answered { answer: json_error(400, CONN_JUMP_SELF) },
+        wrm.connections.ConnectionError.JumpNotFound => fail http.Answered { answer: json_error(400, CONN_JUMP_NOT_FOUND) },
+        wrm.connections.ConnectionError.JumpNotSsh => fail http.Answered { answer: json_error(400, CONN_JUMP_NOT_SSH) },
+        wrm.connections.ConnectionError.JumpLoop => fail http.Answered { answer: json_error(400, CONN_JUMP_LOOP) },
+        wrm.connections.ConnectionError.JumpDepth => fail http.Answered { answer: json_error(400, CONN_JUMP_DEPTH) },
+        wrm.connections.ConnectionError.NotFound => fail http.Answered { answer: json_error(404, CONN_NOT_FOUND) },
+        sql.Error.Busy | sql.Error.Timeout => fail http.Answered { answer: json_error(503, CONN_BUSY) },
+        _ => fail http.Answered { answer: json_error(503, CONN_DB_DOWN) },
+    }
+    out
+}
+
+// PUT /api/connections/{id} (apiConnectionByIDHandler, PUT): the CSRF rule, the sign-in,
+// the id, the owner ("Not found"), the body, the checks of conn_write, then the update
+// and the audit entry when something changed. 200 with {"ok": true}.
+pub fn connections_update_route(id: str, req: http.Request) -> http.Response needs { sql.Db, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio, wrm.audit_queue.AuditQueue } fails { http.Answered } {
+    if csrf_blocked(req) {
+        return json_error(403, CSRF_MESSAGE)
+    }
+    let out = try {
+        let user = session_user(req)?
+        let .Some(cid) = parse_id(id) else {
+            return json_error(400, CONN_BAD_ID)
+        }
+        wrm.store.ensure_schema()?
+        wrm.connections.ensure_schema()?
+        let stored = wrm.store.load_all()?
+        let env = env_map()
+        let was = wrm.connections.get(user, cid)?
+        let .Some((body, root)) = decode_conn(req.body_bytes()) else {
+            return json_error(400, CONN_BAD_JSON)
+        }
+        let w = conn_write(user, body, root, was, true, stored, env)?
+        let key = data_key_of(env)?
+        let was_secrets = wrm.connections.secrets_of(user, cid, key.view_of())?
+        let was_notes = wrm.connections.read_notes(user, cid)?
+        let pw = w.password
+        let pk = w.private_key
+        wrm.connections.update(user, cid, w.input, pw, pk, key.view_of())?
+        let now = wrm.connections.get(user, cid)?
+        let now_secrets = wrm.connections.secrets_of(user, cid, key.view_of())?
+        let now_notes = wrm.connections.read_notes(user, cid)?
+        let changed = changed_fields(was, now, was_secrets, now_secrets, was_notes, now_notes)
+        if changed.len() > 0 {
+            let ip = ip_of(req, stored, env)
+            let username = username_of(user)
+            let target = now.name.clone()
+            audit_write_ref(stored, env, ip, username, user, "connection.updated", target, updated_details(cid, was, now, changed), cid)
+        }
+        json_ok(ok_value())
+    } catch {
+        http.Answered { answer: a } => fail http.Answered { answer: a },
+        wrm.connections.ConnectionError.NotFound => fail http.Answered { answer: json_error(404, CONN_NOT_FOUND) },
+        wrm.connections.ConnectionError.NameRequired => fail http.Answered { answer: json_error(400, CONN_NAME_REQUIRED) },
+        wrm.connections.ConnectionError.BadHost => fail http.Answered { answer: json_error(400, CONN_BAD_HOST) },
+        wrm.connections.ConnectionError.BadProtocol => fail http.Answered { answer: json_error(400, CONN_BAD_PROTOCOL) },
+        wrm.connections.ConnectionError.BadAuthMethod => fail http.Answered { answer: json_error(400, CONN_BAD_AUTH) },
+        wrm.connections.ConnectionError.CertNeedsSsh => fail http.Answered { answer: json_error(400, CONN_CERT_NEEDS_SSH) },
+        wrm.connections.ConnectionError.SerialName => fail http.Answered { answer: json_error(400, CONN_SERIAL_NAME) },
+        wrm.connections.ConnectionError.DesktopAuth => fail http.Answered { answer: json_error(400, CONN_DESKTOP_AUTH) },
+        wrm.connections.ConnectionError.BadWebPath => fail http.Answered { answer: json_error(400, CONN_BAD_WEB_PATH) },
+        wrm.connections.ConnectionError.JumpSelf => fail http.Answered { answer: json_error(400, CONN_JUMP_SELF) },
+        wrm.connections.ConnectionError.JumpNotFound => fail http.Answered { answer: json_error(400, CONN_JUMP_NOT_FOUND) },
+        wrm.connections.ConnectionError.JumpNotSsh => fail http.Answered { answer: json_error(400, CONN_JUMP_NOT_SSH) },
+        wrm.connections.ConnectionError.JumpLoop => fail http.Answered { answer: json_error(400, CONN_JUMP_LOOP) },
+        wrm.connections.ConnectionError.JumpDepth => fail http.Answered { answer: json_error(400, CONN_JUMP_DEPTH) },
+        sql.Error.Busy | sql.Error.Timeout => fail http.Answered { answer: json_error(503, CONN_BUSY) },
+        _ => fail http.Answered { answer: json_error(503, CONN_DB_DOWN) },
+    }
+    out
+}
+
+// DELETE /api/connections/{id} (apiConnectionByIDHandler, DELETE): the CSRF rule, the
+// sign-in, the id, the owner, the just-in-time guard, the delete and its audit entry.
+// 200 with {"ok": true}. A failed delete is answered, never a false 200.
+pub fn connections_delete_route(id: str, req: http.Request) -> http.Response needs { sql.Db, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio, wrm.audit_queue.AuditQueue } fails { http.Answered } {
+    if csrf_blocked(req) {
+        return json_error(403, CSRF_MESSAGE)
+    }
+    let out = try {
+        let user = session_user(req)?
+        let .Some(cid) = parse_id(id) else {
+            return json_error(400, CONN_BAD_ID)
+        }
+        wrm.store.ensure_schema()?
+        wrm.connections.ensure_schema()?
+        let stored = wrm.store.load_all()?
+        let env = env_map()
+        let row = wrm.connections.get(user, cid)?
+        let role = role_of_user(user)?
+        if jit_blocks(role, stored, env) {
+            return json_error(403, CONN_JIT_NOT_PORTED)
+        }
+        wrm.connections.delete(user, cid)?
+        let ip = ip_of(req, stored, env)
+        let username = username_of(user)
+        let target = row.name.clone()
+        audit_write_ref(stored, env, ip, username, user, "connection.deleted", target, deleted_details(row), cid)
+        json_ok(ok_value())
+    } catch {
+        http.Answered { answer: a } => fail http.Answered { answer: a },
+        wrm.connections.ConnectionError.NotFound => fail http.Answered { answer: json_error(404, CONN_NOT_FOUND) },
+        sql.Error.Busy | sql.Error.Timeout => fail http.Answered { answer: json_error(503, CONN_BUSY) },
+        _ => fail http.Answered { answer: json_error(503, CONN_DB_DOWN) },
+    }
+    out
+}

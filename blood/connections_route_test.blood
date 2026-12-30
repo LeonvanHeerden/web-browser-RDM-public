@@ -1,0 +1,513 @@
+namespace wrm.serve
+
+// The route tests of the connections API (connections_routes.blood): each route's status,
+// shape and owner isolation, the CSRF and sign-in refusals, the secrets never returned,
+// the policies and refusals of what is not ported, and the audit entries. Accounts and
+// sessions come from serve.blood's helpers (seed_user, seed_session). Invented names only:
+// demo-host, demo-user, example.com, 192.0.2.x. Each test is a fresh in-memory database
+// and key file (std.sys.MemFs), so the first connection of a test is id 1.
+
+// The data key of the connection tests: the key file beside the test database (DB_PATH is
+// unset, so the database is wrm.db and its key wrm.db.key, in MemFs).
+priv fn conn_key_text() -> str { "0123456789abcdef0123456789abcdef" }
+
+priv fn conn_put_key() needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.write("wrm.db.key", b"0123456789abcdef0123456789abcdef")?
+}
+
+priv fn conn_data_key() -> Vec<u8> {
+    wrm.crypto.key_from_content(conn_key_text())
+}
+
+// Three accounts: demo-user and demo-other (plain users) and demo-root (an administrator),
+// one session each, and the key file.
+priv fn three_accounts() needs { sql.Db, std.sys.Clock, std.sys.Fs } fails { sql.Error, std.sys.IoError } {
+    conn_put_key()?
+    let owner = seed_user("demo-user", "hunter2", 0, 0, 0, 0)?
+    seed_session(owner, "tok-demo-user", 30 * 86400)?
+    let other = seed_user("demo-other", "bossPass", 0, 0, 0, 0)?
+    seed_session(other, "tok-demo-other", 30 * 86400)?
+    let root = seed_user("demo-root", "bossPass", 1, 0, 0, 0)?
+    seed_session(root, "tok-demo-root", 30 * 86400)?
+}
+
+priv fn conn_get(token: str, path: str) -> http.TestRes needs { http.App } {
+    http.call_req(with_cookie(http.TestReq.get(path), token))
+}
+
+priv fn conn_post(token: str, body: str) -> http.TestRes needs { http.App } {
+    http.call_req(with_cookie(csrf_req(http.TestReq.post("/api/connections")), token).body_json(body))
+}
+
+priv fn conn_put(token: str, id: str, body: str) -> http.TestRes needs { http.App } {
+    http.call_req(with_cookie(csrf_req(http.TestReq.put("/api/connections/${id}")), token).body_json(body))
+}
+
+priv fn conn_delete(token: str, id: str) -> http.TestRes needs { http.App } {
+    http.call_req(with_cookie(csrf_req(http.TestReq.delete("/api/connections/${id}")), token))
+}
+
+// The body of a plain SSH connection: demo-host at 192.0.2.10, password demo-pass-1.
+priv fn plain_body(name: str, host: str) -> str {
+    "{\"name\":\"${name}\",\"protocol\":\"SSH\",\"host\":\"${host}\",\"username\":\"demo-user\",\"auth_method\":\"PASSWORD\",\"password\":\"demo-pass-1\"}"
+}
+
+// The audit entries of one action (the row count with the connection id).
+priv fn conn_audit_count(action: str, target: str, conn_id: i64) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"SELECT COUNT(*) FROM audit_log WHERE action = $action AND target = $target AND conn_id = $conn_id".scalar<i64>()?
+}
+
+// ─── Sign-in, CSRF and the order of the checks ────────
+
+test "connections: the list needs a sign-in" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        three_accounts()?
+        let bare = http.call_req(http.TestReq.get("/api/connections"))
+        assert bare.status == 401
+        assert (bare.body_text()?).contains("\"error\":\"Unauthorized\"")
+        let unknown = http.call_req(http.TestReq.get("/api/connections").header("Cookie", "wrm_session=no-such-token"))
+        assert unknown.status == 401
+        assert conn_get("tok-demo-user", "/api/connections").status == 200
+    }
+}
+
+test "connections: a write without the CSRF header is refused before the sign-in" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        three_accounts()?
+        let post = http.call_req(with_cookie(http.TestReq.post("/api/connections"), "tok-demo-user").body_json(plain_body("demo-host", "192.0.2.10")))
+        assert post.status == 403
+        assert (post.body_text()?).contains("CSRF protection")
+        // no sign-in at all: the CSRF answer comes first, as in Go's middleware
+        let bare = http.call_req(http.TestReq.post("/api/connections").body_json(plain_body("demo-host", "192.0.2.10")))
+        assert bare.status == 403
+        let put = http.call_req(with_cookie(http.TestReq.put("/api/connections/1"), "tok-demo-user").body_json("{}"))
+        assert put.status == 403
+        let del = http.call_req(with_cookie(http.TestReq.delete("/api/connections/1"), "tok-demo-user"))
+        assert del.status == 403
+        // nothing was stored
+        assert (conn_get("tok-demo-user", "/api/connections").body_text()?) == "[]"
+    }
+}
+
+test "connections: a bad id, a bad body and a missing connection are refused in Go's order" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        three_accounts()?
+        let _ = conn_post("tok-demo-user", plain_body("demo-host", "192.0.2.10"))
+        let bad_get = conn_get("tok-demo-user", "/api/connections/abc")
+        assert bad_get.status == 400
+        assert (bad_get.body_text()?).contains("\"error\":\"Bad ID\"")
+        assert conn_put("tok-demo-user", "abc", "{}").status == 400
+        assert conn_delete("tok-demo-user", "abc").status == 400
+        let bad_json = conn_post("tok-demo-user", "not json")
+        assert bad_json.status == 400
+        assert (bad_json.body_text()?).contains("\"error\":\"Bad JSON\"")
+        // the owner is checked before the body is read: another user's id is Not found
+        let theirs = conn_put("tok-demo-other", "1", "not json")
+        assert theirs.status == 404
+        assert (theirs.body_text()?).contains("\"error\":\"Not found\"")
+        let missing = conn_get("tok-demo-user", "/api/connections/99")
+        assert missing.status == 404
+        let bad_put = conn_put("tok-demo-user", "1", "not json")
+        assert bad_put.status == 400
+        assert (bad_put.body_text()?).contains("\"error\":\"Bad JSON\"")
+    }
+}
+
+test "connections: an auditor reads the connections and cannot change them" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        three_accounts()?
+        let _ = conn_post("tok-demo-user", plain_body("demo-host", "192.0.2.10"))
+        sql"UPDATE users SET role = 'auditor' WHERE username = 'demo-user'".exec()?
+        let read = conn_get("tok-demo-user", "/api/connections")
+        assert read.status == 200
+        assert (read.body_text()?).contains("demo-host")
+        let wrote = conn_post("tok-demo-user", plain_body("demo-two", "192.0.2.11"))
+        assert wrote.status == 403
+        assert (wrote.body_text()?).contains("read-only access")
+    }
+}
+
+// ─── The shape of the answers and the secrets ─────────
+
+test "connections: create answers 201 with the view, and no secret is returned" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        three_accounts()?
+        let made = conn_post("tok-demo-user", plain_body("demo-host", "192.0.2.10"))
+        assert made.status == 201
+        let body = made.body_text()?
+        assert body.contains("\"id\":1")
+        assert body.contains("\"name\":\"demo-host\"")
+        assert body.contains("\"protocol\":\"SSH\"")
+        assert body.contains("\"host\":\"192.0.2.10\"")
+        assert body.contains("\"username\":\"demo-user\"")
+        assert body.contains("\"auth_method\":\"PASSWORD\"")
+        assert body.contains("\"folder_id\":null")
+        assert body.contains("\"jump_id\":null")
+        assert body.contains("\"jump_choice\":null")
+        assert body.contains("\"has_password\":true")
+        assert body.contains("\"has_private_key\":false")
+        assert body.contains("\"tags\":[]")
+        assert body.contains("\"monitor\":true")
+        assert body.contains("\"tunnels\":0")
+        assert !body.contains("demo-pass-1")
+        assert !body.contains("notes")
+        // the stored password is encrypted, and the list shows the flag only
+        let raw = sql"SELECT COALESCE(password,'') AS password FROM connections WHERE id = 1".scalar<str>()?
+        assert raw.starts_with("ENC:")
+        assert !raw.contains("demo-pass-1")
+        let list = conn_get("tok-demo-user", "/api/connections")
+        assert list.status == 200
+        let listed = list.body_text()?
+        assert listed.starts_with("[{")
+        assert listed.contains("\"has_password\":true")
+        assert !listed.contains("demo-pass-1")
+        assert !listed.contains("\"notes\"")
+        // the owner's data key reads the stored secret back (the server's use, never a response)
+        assert wrm.connections.secrets_of(1, 1, conn_data_key().view_of())?.password == "demo-pass-1"
+    }
+}
+
+test "connections: get answers the view with its notes; the list does not" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        three_accounts()?
+        let _ = conn_post("tok-demo-user", "{\"name\":\"demo-host\",\"host\":\"192.0.2.10\",\"notes\":\"demo runbook\"}")
+        let one = conn_get("tok-demo-user", "/api/connections/1")
+        assert one.status == 200
+        let body = one.body_text()?
+        assert body.contains("\"notes\":\"demo runbook\"")
+        assert body.contains("\"has_notes\":true")
+        assert body.contains("\"has_password\":false")
+        let list = conn_get("tok-demo-user", "/api/connections")
+        assert (list.body_text()?).contains("\"has_notes\":true")
+        assert !(list.body_text()?).contains("demo runbook")
+    }
+}
+
+test "connections: another user cannot see, change or delete a connection" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        three_accounts()?
+        let _ = conn_post("tok-demo-user", plain_body("demo-host", "192.0.2.10"))
+        let theirs = conn_get("tok-demo-other", "/api/connections")
+        assert theirs.status == 200
+        assert theirs.body_text()? == "[]"
+        let peek = conn_get("tok-demo-other", "/api/connections/1")
+        assert peek.status == 404
+        assert (peek.body_text()?).contains("\"error\":\"Not found\"")
+        let rename = conn_put("tok-demo-other", "1", "{\"name\":\"stolen\",\"host\":\"192.0.2.99\"}")
+        assert rename.status == 404
+        let gone = conn_delete("tok-demo-other", "1")
+        assert gone.status == 404
+        // the owner's connection is untouched
+        let mine = conn_get("tok-demo-user", "/api/connections/1")
+        assert mine.status == 200
+        assert (mine.body_text()?).contains("\"name\":\"demo-host\"")
+        assert !(mine.body_text()?).contains("stolen")
+    }
+}
+
+// ─── Create and update ────────────────────────────────
+
+test "connections: update changes the fields, keeps a secret that is not sent, and clears on request" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        three_accounts()?
+        let _ = conn_post("tok-demo-user", plain_body("demo-host", "192.0.2.10"))
+        let renamed = conn_put("tok-demo-user", "1", "{\"name\":\"demo-renamed\",\"protocol\":\"SSH\",\"host\":\"192.0.2.10\",\"username\":\"demo-admin\",\"auth_method\":\"PASSWORD\"}")
+        assert renamed.status == 200
+        assert renamed.body_text()?.contains("\"ok\":true")
+        assert wrm.connections.secrets_of(1, 1, conn_data_key().view_of())?.password == "demo-pass-1"
+        let one = conn_get("tok-demo-user", "/api/connections/1")
+        assert (one.body_text()?).contains("\"name\":\"demo-renamed\"")
+        assert (one.body_text()?).contains("\"username\":\"demo-admin\"")
+        assert (one.body_text()?).contains("\"has_password\":true")
+        // a new password is stored encrypted
+        let newpw = conn_put("tok-demo-user", "1", "{\"name\":\"demo-renamed\",\"host\":\"192.0.2.10\",\"password\":\"demo-pass-2\"}")
+        assert newpw.status == 200
+        assert wrm.connections.secrets_of(1, 1, conn_data_key().view_of())?.password == "demo-pass-2"
+        // clear_password removes it
+        let cleared = conn_put("tok-demo-user", "1", "{\"name\":\"demo-renamed\",\"host\":\"192.0.2.10\",\"clear_password\":true}")
+        assert cleared.status == 200
+        assert (conn_get("tok-demo-user", "/api/connections/1").body_text()?).contains("\"has_password\":false")
+        assert !(conn_get("tok-demo-user", "/api/connections/1").body_text()?).contains("demo-pass")
+    }
+}
+
+test "connections: update keeps the jump host and the monitor flag when the body leaves them out" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        three_accounts()?
+        let _ = conn_post("tok-demo-user", plain_body("demo-bastion", "192.0.2.10"))
+        let _ = conn_post("tok-demo-user", "{\"name\":\"demo-target\",\"host\":\"192.0.2.11\",\"jump_id\":1,\"monitor\":false}")
+        let t = conn_get("tok-demo-user", "/api/connections/2")
+        assert (t.body_text()?).contains("\"jump_id\":1")
+        assert (t.body_text()?).contains("\"route\":\"demo-bastion\"")
+        assert (t.body_text()?).contains("\"monitor\":false")
+        // the body names the target and leaves the route and the monitor out
+        let kept = conn_put("tok-demo-user", "2", "{\"name\":\"demo-target\",\"host\":\"192.0.2.11\"}")
+        assert kept.status == 200
+        let t2 = conn_get("tok-demo-user", "/api/connections/2").body_text()?
+        assert t2.contains("\"jump_id\":1")
+        assert t2.contains("\"monitor\":false")
+        // jump_id null clears the jump host
+        let cleared = conn_put("tok-demo-user", "2", "{\"name\":\"demo-target\",\"host\":\"192.0.2.11\",\"jump_id\":null}")
+        assert cleared.status == 200
+        assert (conn_get("tok-demo-user", "/api/connections/2").body_text()?).contains("\"jump_id\":null")
+    }
+}
+
+test "connections: the storage's refusals answer with Go's messages" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        three_accounts()?
+        let no_name = conn_post("tok-demo-user", "{\"host\":\"192.0.2.10\"}")
+        assert no_name.status == 400
+        assert (no_name.body_text()?).contains("\"error\":\"Name and host are required\"")
+        let space = conn_post("tok-demo-user", "{\"name\":\"demo-host\",\"host\":\"demo host\"}")
+        assert (space.body_text()?).contains("Invalid host (use host or host:port)")
+        let proto = conn_post("tok-demo-user", "{\"name\":\"demo-host\",\"host\":\"192.0.2.10\",\"protocol\":\"GOPHER\"}")
+        assert (proto.body_text()?).contains("\"error\":\"Invalid protocol\"")
+        let auth = conn_post("tok-demo-user", "{\"name\":\"demo-host\",\"host\":\"192.0.2.10\",\"auth_method\":\"NOPE\"}")
+        assert (auth.body_text()?).contains("\"error\":\"Invalid authentication method\"")
+        let serial = conn_post("tok-demo-user", "{\"name\":\"demo-serial\",\"host\":\"usb0\",\"protocol\":\"SERIAL\"}")
+        assert (serial.body_text()?).contains("Serial port: enter the device name")
+        let jump = conn_post("tok-demo-user", "{\"name\":\"demo-host\",\"host\":\"192.0.2.10\",\"jump_id\":99}")
+        assert jump.status == 400
+        assert (jump.body_text()?).contains("\"error\":\"jump host not found\"")
+        let long_notes = ""
+        for i in 0..20001 {
+            long_notes.push("n")
+        }
+        let notes = conn_post("tok-demo-user", "{\"name\":\"demo-host\",\"host\":\"192.0.2.10\",\"notes\":\"${long_notes}\"}")
+        assert notes.status == 400
+        assert (notes.body_text()?).contains("notes are limited to 20000 characters")
+        // nothing was stored by any of them
+        assert (conn_get("tok-demo-user", "/api/connections").body_text()?) == "[]"
+    }
+}
+
+test "connections: a label, a BMC, desktop options, a folder and a quick connection are refused, not dropped" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        three_accounts()?
+        let label = conn_post("tok-demo-user", "{\"name\":\"demo-host\",\"host\":\"192.0.2.10\",\"label\":{\"color\":\"red\"}}")
+        assert label.status == 400
+        assert (label.body_text()?).contains("Visual labels are not ported")
+        let bmc = conn_post("tok-demo-user", "{\"name\":\"demo-host\",\"host\":\"192.0.2.10\",\"bmc\":{\"host\":\"192.0.2.20\"}}")
+        assert bmc.status == 400
+        assert (bmc.body_text()?).contains("Out-of-band management (BMC) is not ported")
+        let opts = conn_post("tok-demo-user", "{\"name\":\"demo-rdp\",\"host\":\"192.0.2.12\",\"protocol\":\"RDP\",\"options\":{\"clipboard\":\"1\"}}")
+        assert opts.status == 400
+        assert (opts.body_text()?).contains("Remote desktop options are not ported")
+        // an empty options object is nothing to store
+        let empty_opts = conn_post("tok-demo-user", "{\"name\":\"demo-rdp\",\"host\":\"192.0.2.12\",\"protocol\":\"RDP\",\"auth_method\":\"PASSWORD\",\"password\":\"demo-pass-1\",\"options\":{}}")
+        assert empty_opts.status == 201
+        let folder = conn_post("tok-demo-user", "{\"name\":\"demo-host\",\"host\":\"192.0.2.10\",\"folder_id\":5}")
+        assert folder.status == 400
+        assert (folder.body_text()?).contains("Folders are not ported")
+        let quick = conn_post("tok-demo-user", "{\"name\":\"demo-quick\",\"host\":\"192.0.2.13\"}")
+        assert quick.status == 201
+        sql"UPDATE connections SET temp_until = '2026-01-01T00:00:00Z' WHERE id = 2".exec()?
+        let saved = conn_put("tok-demo-user", "2", "{\"name\":\"demo-quick\",\"host\":\"192.0.2.13\",\"temporary\":false}")
+        assert saved.status == 400
+        assert (saved.body_text()?).contains("Quick connections are not ported")
+        // a folder that stays as stored, and a proxy of none, are not refused
+        let same = conn_put("tok-demo-user", "2", "{\"name\":\"demo-quick\",\"host\":\"192.0.2.13\",\"folder_id\":null,\"proxy_id\":-1}")
+        assert same.status == 200
+    }
+}
+
+test "connections: the key store, the vault, Bitwarden and certificate logins are refused unless kept" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        three_accounts()?
+        let vault = conn_post("tok-demo-user", "{\"name\":\"demo-vault\",\"host\":\"192.0.2.10\",\"auth_method\":\"CREDENTIAL\",\"credential_id\":5}")
+        assert vault.status == 400
+        assert (vault.body_text()?).contains("are not ported to this build yet")
+        let keyref = conn_post("tok-demo-user", "{\"name\":\"demo-key\",\"host\":\"192.0.2.10\",\"auth_method\":\"KEY_REF\",\"key_id\":3}")
+        assert keyref.status == 400
+        let bitw = conn_post("tok-demo-user", "{\"name\":\"demo-bw\",\"host\":\"192.0.2.10\",\"auth_method\":\"BITWARDEN\"}")
+        assert bitw.status == 400
+        let cert = conn_post("tok-demo-user", "{\"name\":\"demo-ca\",\"host\":\"192.0.2.10\",\"auth_method\":\"WRM_CA\"}")
+        assert cert.status == 400
+        assert (cert.body_text()?).contains("WRM SSH certificates are not ported")
+        // a key or credential sent with a password login is not kept (checkAuthRefs)
+        let kept = conn_post("tok-demo-user", "{\"name\":\"demo-pw\",\"host\":\"192.0.2.10\",\"key_id\":3,\"credential_id\":4}")
+        assert kept.status == 201
+        assert (kept.body_text()?).contains("\"key_id\"") == false
+        assert (kept.body_text()?).contains("\"credential_id\"") == false
+    }
+}
+
+test "connections: a key file on the server needs an administrator, unless the setting allows it" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        three_accounts()?
+        let body = "{\"name\":\"demo-file\",\"host\":\"192.0.2.10\",\"auth_method\":\"KEY_FILE\",\"key_path\":\"/keys/demo\"}"
+        let refused = conn_post("tok-demo-user", body)
+        assert refused.status == 403
+        assert (refused.body_text()?).contains("\"error\":\"Key files on the WRM server can only be used by administrators\"")
+        let admin = conn_post("tok-demo-root", body)
+        assert admin.status == 201
+        assert (admin.body_text()?).contains("\"key_path\":\"/keys/demo\"")
+        // the setting opens it to everyone
+        wrm.store.save("allow_server_keys", "1")?
+        let allowed = conn_post("tok-demo-user", "{\"name\":\"demo-file2\",\"host\":\"192.0.2.11\",\"auth_method\":\"KEY_FILE\",\"key_path\":\"/keys/demo\"}")
+        assert allowed.status == 201
+    }
+}
+
+test "connections: a serial port needs the serial_ports policy" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        three_accounts()?
+        let body = "{\"name\":\"demo-serial\",\"host\":\"ttyUSB0\",\"protocol\":\"SERIAL\"}"
+        let refused = conn_post("tok-demo-user", body)
+        assert refused.status == 403
+        assert (refused.body_text()?).contains("Serial ports of the WRM server are not allowed for this account")
+        let admin = conn_post("tok-demo-root", body)
+        assert admin.status == 201
+        assert (admin.body_text()?).contains("\"protocol\":\"SERIAL\"")
+        wrm.store.save("serial_ports", "all")?
+        let allowed = conn_post("tok-demo-user", "{\"name\":\"demo-serial2\",\"host\":\"ttyS0\",\"protocol\":\"SERIAL\"}")
+        assert allowed.status == 201
+    }
+}
+
+test "connections: tags are kept in Go's plain form, and a tag Go would change is refused" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        three_accounts()?
+        let made = conn_post("tok-demo-user", "{\"name\":\"demo-host\",\"host\":\"192.0.2.10\",\"tags\":[\"Lab\",\"web\",\"lab\",\"\",\"edge,core\"]}")
+        assert made.status == 201
+        assert (made.body_text()?).contains("\"tags\":[\"lab\",\"web\",\"edge\",\"core\"]")
+        let bad = conn_post("tok-demo-user", "{\"name\":\"demo-two\",\"host\":\"192.0.2.11\",\"tags\":[\"bad tag\"]}")
+        assert bad.status == 400
+        assert (bad.body_text()?).contains("a tag may use only lowercase letters")
+        let stored = sql"SELECT COALESCE(tags,'') AS tags FROM connections WHERE id = 1".scalar<str>()?
+        assert stored == "lab,web,edge,core"
+    }
+}
+
+// ─── Jump hosts, saved secrets and the policies of a change ─────────
+
+test "connections: a saved password does not move to another address without a confirmation" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        three_accounts()?
+        let _ = conn_post("tok-demo-user", plain_body("demo-host", "192.0.2.10"))
+        let moved = conn_put("tok-demo-user", "1", "{\"name\":\"demo-host\",\"host\":\"192.0.2.99\"}")
+        assert moved.status == 403
+        assert (moved.body_text()?).contains("needs a password confirmation")
+        assert (conn_get("tok-demo-user", "/api/connections/1").body_text()?).contains("\"host\":\"192.0.2.10\"")
+        // a name change does not move it
+        let renamed = conn_put("tok-demo-user", "1", "{\"name\":\"demo-renamed\",\"host\":\"192.0.2.10\"}")
+        assert renamed.status == 200
+        // a connection without a saved password may move
+        let _ = conn_post("tok-demo-user", "{\"name\":\"demo-open\",\"host\":\"192.0.2.20\"}")
+        let open = conn_put("tok-demo-user", "2", "{\"name\":\"demo-open\",\"host\":\"192.0.2.21\"}")
+        assert open.status == 200
+    }
+}
+
+test "connections: moving a jump host refuses when a saved password of another connection goes through it" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        three_accounts()?
+        let _ = conn_post("tok-demo-user", "{\"name\":\"demo-bastion\",\"host\":\"192.0.2.10\"}")
+        let _ = conn_post("tok-demo-user", "{\"name\":\"demo-target\",\"host\":\"192.0.2.11\",\"jump_id\":1,\"password\":\"demo-pass-1\"}")
+        let moved = conn_put("tok-demo-user", "1", "{\"name\":\"demo-bastion\",\"host\":\"192.0.2.12\"}")
+        assert moved.status == 403
+        assert (moved.body_text()?).contains("needs a password confirmation")
+    }
+}
+
+test "connections: a jump host must be the user's own SSH connection, and a chain has no loop" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        three_accounts()?
+        let _ = conn_post("tok-demo-user", "{\"name\":\"demo-a\",\"host\":\"192.0.2.30\"}")
+        let _ = conn_post("tok-demo-user", "{\"name\":\"demo-b\",\"host\":\"192.0.2.31\",\"jump_id\":1}")
+        let _ = conn_post("tok-demo-other", "{\"name\":\"demo-foreign\",\"host\":\"192.0.2.32\"}")
+        let foreign = conn_post("tok-demo-user", "{\"name\":\"demo-c\",\"host\":\"192.0.2.33\",\"jump_id\":3}")
+        assert foreign.status == 400
+        assert (foreign.body_text()?).contains("\"error\":\"jump host not found\"")
+        let selfref = conn_put("tok-demo-user", "1", "{\"name\":\"demo-a\",\"host\":\"192.0.2.30\",\"jump_id\":1}")
+        assert selfref.status == 400
+        assert (selfref.body_text()?).contains("cannot be its own jump host")
+        let loopy = conn_put("tok-demo-user", "1", "{\"name\":\"demo-a\",\"host\":\"192.0.2.30\",\"jump_id\":2}")
+        assert loopy.status == 400
+        assert (loopy.body_text()?).contains("leads back to the connection itself")
+        // the refused update changed nothing
+        assert (conn_get("tok-demo-user", "/api/connections/1").body_text()?).contains("\"jump_id\":null")
+    }
+}
+
+test "connections: the route text names the jump hosts, and the tunnel count comes from the table" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        three_accounts()?
+        let _ = conn_post("tok-demo-user", "{\"name\":\"demo-gw\",\"host\":\"192.0.2.10\"}")
+        let _ = conn_post("tok-demo-user", "{\"name\":\"demo-bastion\",\"host\":\"192.0.2.11\",\"jump_id\":1}")
+        let _ = conn_post("tok-demo-user", "{\"name\":\"demo-app\",\"host\":\"192.0.2.12\",\"jump_id\":2}")
+        // the chain is dialed gw first, then bastion
+        assert (conn_get("tok-demo-user", "/api/connections/3").body_text()?).contains("\"route\":\"demo-gw → demo-bastion\"")
+        // a table Go wrote for this connection counts its forwards (this build never writes it)
+        sql.exec_script("CREATE TABLE connection_tunnels (id INTEGER PRIMARY KEY, conn_id INTEGER)")?
+        sql"INSERT INTO connection_tunnels (conn_id) VALUES (3)".exec()?
+        assert (conn_get("tok-demo-user", "/api/connections/3").body_text()?).contains("\"tunnels\":1")
+    }
+}
+
+// ─── Delete, the just-in-time guard and the audit entries ───
+
+test "connections: delete removes the connection, its rows, and the jump references to it" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        three_accounts()?
+        let _ = conn_post("tok-demo-user", plain_body("demo-bastion", "192.0.2.10"))
+        let _ = conn_post("tok-demo-user", "{\"name\":\"demo-target\",\"host\":\"192.0.2.11\",\"jump_id\":1}")
+        sql.exec_script("CREATE TABLE connection_tunnels (id INTEGER PRIMARY KEY, conn_id INTEGER)")?
+        sql"INSERT INTO connection_tunnels (conn_id) VALUES (1)".exec()?
+        let gone = conn_delete("tok-demo-user", "1")
+        assert gone.status == 200
+        assert gone.body_text()?.contains("\"ok\":true")
+        assert (conn_get("tok-demo-user", "/api/connections/1").status) == 404
+        // the target no longer names a jump host, and the bastion's rows went with it
+        assert (conn_get("tok-demo-user", "/api/connections/2").body_text()?).contains("\"jump_id\":null")
+        let tunnels = sql"SELECT COUNT(*) FROM connection_tunnels".scalar<i64>()?
+        assert tunnels == 0
+        let again = conn_delete("tok-demo-user", "1")
+        assert again.status == 404
+    }
+}
+
+test "connections: just-in-time access on refuses a non-administrator's change and not an administrator's" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        three_accounts()?
+        let _ = conn_post("tok-demo-user", plain_body("demo-host", "192.0.2.10"))
+        let _ = conn_post("tok-demo-root", plain_body("demo-root-host", "192.0.2.50"))
+        wrm.store.save("jit_enabled", "1")?
+        let put = conn_put("tok-demo-user", "1", "{\"name\":\"demo-renamed\",\"host\":\"192.0.2.10\"}")
+        assert put.status == 403
+        assert (put.body_text()?).contains("Just-in-time access is on")
+        assert conn_delete("tok-demo-user", "1").status == 403
+        // creating is not guarded (Go's create has no grant check)
+        assert conn_post("tok-demo-user", plain_body("demo-new", "192.0.2.60")).status == 201
+        assert conn_put("tok-demo-root", "2", "{\"name\":\"demo-root-host\",\"host\":\"192.0.2.50\"}").status == 200
+    }
+}
+
+test "connections: the audit log records create, update and delete with the connection id" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        three_accounts()?
+        wrm.store.save("audit_enabled", "1")?
+        let _ = conn_post("tok-demo-user", plain_body("demo-host", "192.0.2.10"))
+        assert conn_audit_count("connection.created", "demo-host", 1)? == 1
+        // Go's details of a create: sorted keys, the route empty, no secret
+        let want_created = "{\"auth\":\"PASSWORD\",\"host\":\"192.0.2.10\",\"protocol\":\"SSH\",\"route\":\"\"}"
+        let created = sql"SELECT COUNT(*) FROM audit_log WHERE action = 'connection.created' AND details = $want_created AND conn_id = 1".scalar<i64>()?
+        assert created == 1
+        let same_fields = "{\"name\":\"demo-renamed\",\"host\":\"192.0.2.10\",\"username\":\"demo-user\",\"protocol\":\"SSH\",\"auth_method\":\"PASSWORD\"}"
+        let _ = conn_put("tok-demo-user", "1", same_fields)
+        assert conn_audit_count("connection.updated", "demo-renamed", 1)? == 1
+        let want_changed = "{\"changed\":[\"name\"],\"id\":1}"
+        let changed = sql"SELECT COUNT(*) FROM audit_log WHERE action = 'connection.updated' AND details = $want_changed AND conn_id = 1".scalar<i64>()?
+        assert changed == 1
+        // an update that changes nothing writes no entry
+        let _ = conn_put("tok-demo-user", "1", same_fields)
+        assert sql"SELECT COUNT(*) FROM audit_log WHERE action = 'connection.updated'".scalar<i64>()? == 1
+        let _ = conn_delete("tok-demo-user", "1")
+        let want_deleted = "{\"host\":\"192.0.2.10\",\"id\":1,\"protocol\":\"SSH\"}"
+        let deleted = sql"SELECT COUNT(*) FROM audit_log WHERE action = 'connection.deleted' AND target = 'demo-renamed' AND details = $want_deleted AND conn_id = 1".scalar<i64>()?
+        assert deleted == 1
+        // no secret key is in any entry
+        assert sql"SELECT COUNT(*) FROM audit_log WHERE details LIKE '%demo-pass%'".scalar<i64>()? == 0
+    }
+}

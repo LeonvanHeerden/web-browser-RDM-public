@@ -79,6 +79,30 @@ service WrmApi {
     @http.delete(path: "/api/sessions/{id}")
     @http.request(req)
     fn sessions_delete(id: str, req: http.Request) -> http.Response fails { http.Answered }
+
+    // The connections (main.go CONNECTIONS, apiConnectionsHandler and
+    // apiConnectionByIDHandler). The answers carry Go's bodies, so the routes build
+    // them (connections_routes.blood). The sign-in comes after the CSRF rule, as for
+    // the sessions.
+    @http.get(path: "/api/connections")
+    @http.request(req)
+    fn connections_list(req: http.Request) -> http.Response fails { http.Answered }
+
+    @http.post(path: "/api/connections")
+    @http.request(req)
+    fn connections_create(req: http.Request) -> http.Response fails { http.Answered }
+
+    @http.get(path: "/api/connections/{id}")
+    @http.request(req)
+    fn connections_get(id: str, req: http.Request) -> http.Response fails { http.Answered }
+
+    @http.put(path: "/api/connections/{id}")
+    @http.request(req)
+    fn connections_update(id: str, req: http.Request) -> http.Response fails { http.Answered }
+
+    @http.delete(path: "/api/connections/{id}")
+    @http.request(req)
+    fn connections_delete(id: str, req: http.Request) -> http.Response fails { http.Answered }
 }
 
 // The layer reads and writes the real database, the same resolution the
@@ -159,6 +183,11 @@ priv fn audit_wanted(action: str, stored: Map<str, str>, env: Map<str, str>) -> 
 }
 
 priv fn audit_write(stored: Map<str, str>, env: Map<str, str>, ip: str, user_id: i64, username: str, action: str, target: str, details: str) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio, wrm.audit_queue.AuditQueue } {
+    audit_write_ref(stored, env, ip, username, user_id, action, target, details, 0i64)
+}
+
+// audit_write with the connection the entry is about (auditLogRef's ConnID; 0 for none).
+priv fn audit_write_ref(stored: Map<str, str>, env: Map<str, str>, ip: str, username: str, user_id: i64, action: str, target: str, details: str, conn_id: i64) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio, wrm.audit_queue.AuditQueue } {
     if !audit_wanted(action, stored, env) {
         return
     }
@@ -177,7 +206,7 @@ priv fn audit_write(stored: Map<str, str>, env: Map<str, str>, ip: str, user_id:
             (Vec.new<u8>(), false)
         }
     }
-    let e = wrm.audit.AuditEntry { ts: ts, user_id: user_id, username: username.clone(), ip: ip.clone(), action: action.clone(), target: target.clone(), details: det, conn_id: 0i64, session_id: 0i64 }
+    let e = wrm.audit.AuditEntry { ts: ts, user_id: user_id, username: username.clone(), ip: ip.clone(), action: action.clone(), target: target.clone(), details: det, conn_id: conn_id, session_id: 0i64 }
     wrm.audit_queue.AuditQueue.keep(move e, key, key_ok)
 }
 
@@ -843,6 +872,28 @@ layer WrmApi.Sqlite: WrmApi needs { sql.Db, std.sys.Env, std.sys.Random, std.sys
             _ => fail http.Answered { answer: json_error(500, SESSION_DB_ERROR) }
         }
         out
+    }
+
+    // The connections routes (connections_routes.blood): each takes the request and
+    // makes its own checks, in Go's order (the CSRF rule, the sign-in, the id, the owner).
+    fn connections_list(req: http.Request) -> http.Response fails { http.Answered } {
+        connections_list_route(req)?
+    }
+
+    fn connections_create(req: http.Request) -> http.Response fails { http.Answered } {
+        connections_create_route(req)?
+    }
+
+    fn connections_get(id: str, req: http.Request) -> http.Response fails { http.Answered } {
+        connections_get_route(id, req)?
+    }
+
+    fn connections_update(id: str, req: http.Request) -> http.Response fails { http.Answered } {
+        connections_update_route(id, req)?
+    }
+
+    fn connections_delete(id: str, req: http.Request) -> http.Response fails { http.Answered } {
+        connections_delete_route(id, req)?
     }
 }
 
