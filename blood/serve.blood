@@ -377,6 +377,31 @@ priv fn password_step(req: http.Request, username: str, password: str, found: Op
     out
 }
 
+// The refusal texts of validateSetting (settings.go), with the key in front, as setSetting's
+// caller returns them: the range of an int, the choices of an enum.
+priv fn range_message(key: str, sp: wrm.settings.SettingSpec) -> str {
+    "${key}: must be between ${std.text.show(sp.min)} and ${std.text.show(sp.max)}"
+}
+
+priv fn choice_message(key: str, sp: wrm.settings.SettingSpec) -> str {
+    "${key}: must be one of ${join_choices(sp.choices)}"
+}
+
+// strings.Join(choices, ", ") for the enum message.
+priv fn join_choices(choices: Vec<str>) -> str {
+    let out = ""
+    let first = true
+    for c in choices {
+        if first {
+            out = c.clone()
+            first = false
+        } else {
+            out = "${out}, ${c}"
+        }
+    }
+    out
+}
+
 layer WrmApi.Sqlite: WrmApi needs { sql.Db, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Fs, std.sys.Stdio, wrm.login_limit.LoginLimit, wrm.audit_queue.AuditQueue } {
 
     fn version() -> VersionInfo {
@@ -405,8 +430,9 @@ layer WrmApi.Sqlite: WrmApi needs { sql.Db, std.sys.Env, std.sys.Random, std.sys
 
     // POST /api/settings/{key} (apiAdminSettingsHandler, PUT, for one key). The order
     // is Go's middleware then handler: the CSRF rule, the sign-in and the administrator,
-    // the body ("Bad JSON"), the key ("unknown setting", 404), the value (422, the
-    // refusal of validate), then the store. 200 with the stored row.
+    // the body ("Bad JSON"), the key ("unknown setting", 400), the value (400 with the
+    // refusal's message, settings.go validateSetting), then the environment lock
+    // (setSetting), then the store. 200 with the stored row.
     fn set(key: str, req: http.Request) -> http.Response fails { http.Answered } {
         if csrf_blocked(req) {
             return json_error(403, CSRF_MESSAGE)
@@ -416,7 +442,7 @@ layer WrmApi.Sqlite: WrmApi needs { sql.Db, std.sys.Env, std.sys.Random, std.sys
             return json_error(400, "Bad JSON")
         }
         let .Some(sp) = wrm.settings.spec_for(wrm.settings.default_specs(), key) else {
-            return json_error(404, "unknown setting ${key}")
+            return json_error(400, "unknown setting \"${key}\"")
         }
         // settings.go: a key the environment forces is not written. A write of its effective
         // value is accepted and nothing is stored; any other value is refused with Go's message.
@@ -427,19 +453,22 @@ layer WrmApi.Sqlite: WrmApi needs { sql.Db, std.sys.Env, std.sys.Random, std.sys
         let env = env_map()
         let eff = wrm.settings.get_setting(key, stored, env)
         let lock = wrm.settings.locked_by(sp, env)
-        if lock.len() > 0 && std.text.trim(w.value) != eff {
-            return json_error(400, wrm.settings.locked_message(key, lock))
-        }
-        if lock.len() > 0 {
+        // A write of the value the environment already gives is accepted (Go skips it).
+        if lock.len() > 0 && std.text.trim(w.value) == eff {
             return json_ok(setting_json(key, eff))
         }
+        // Go validates the value in the handler before setSetting refuses a forced key,
+        // so a bad value gets its validation message even for a forced key.
         let v = try {
             wrm.settings.validate(sp, w.value)?
         } catch {
-            wrm.settings.SettingError.BadBool => fail http.Answered { answer: json_error(422, "${key}: expected true/false") },
-            wrm.settings.SettingError.NotAnInt => fail http.Answered { answer: json_error(422, "${key}: expected a whole number") },
-            wrm.settings.SettingError.OutOfRange => fail http.Answered { answer: json_error(422, "${key}: out of range") },
-            wrm.settings.SettingError.BadChoice => fail http.Answered { answer: json_error(422, "${key}: not one of the allowed values") },
+            wrm.settings.SettingError.BadBool => fail http.Answered { answer: json_error(400, "${key}: expected true/false") },
+            wrm.settings.SettingError.NotAnInt => fail http.Answered { answer: json_error(400, "${key}: expected a number") },
+            wrm.settings.SettingError.OutOfRange => fail http.Answered { answer: json_error(400, range_message(key, sp)) },
+            wrm.settings.SettingError.BadChoice => fail http.Answered { answer: json_error(400, choice_message(key, sp)) },
+        }
+        if lock.len() > 0 {
+            return json_error(400, wrm.settings.locked_message(key, lock))
         }
         let out = try {
             wrm.store.ensure_schema()?
@@ -1196,17 +1225,69 @@ test "settings endpoint validates and stores a write" {
         let made = http.call_req(csrf_req(http.TestReq.post("/api/settings/registration")).header("Cookie", "wrm_session=${admin}").body_json("{\"value\":\"open\"}"))
         assert made.status == 200
         assert (made.body_text()?).contains("\"value\":\"open\"")
-        // an invalid value is refused
+        // an invalid value is refused with Go's status (400) and message
         let bad = http.call_req(csrf_req(http.TestReq.post("/api/settings/registration")).header("Cookie", "wrm_session=${admin}").body_json("{\"value\":\"maybe\"}"))
-        assert bad.status == 422
-        assert (bad.body_text()?).contains("registration: not one of the allowed values")
+        assert bad.status == 400
+        assert (bad.body_text()?).contains("\"error\":\"registration: must be one of closed, open\"")
         // a body without a value is Bad JSON
         let bare = http.call_req(csrf_req(http.TestReq.post("/api/settings/registration")).header("Cookie", "wrm_session=${admin}").body_json("{}"))
         assert bare.status == 400
         assert (bare.body_text()?).contains("\"error\":\"Bad JSON\"")
-        // an unknown key is a 404
+        // an unknown key is a 400 with Go's quoted name
         let missing = http.call_req(csrf_req(http.TestReq.post("/api/settings/no_such_setting")).header("Cookie", "wrm_session=${admin}").body_json("{\"value\":\"x\"}"))
-        assert missing.status == 404
+        assert missing.status == 400
+        assert (missing.body_text()?).contains("\"error\":\"unknown setting \\\"no_such_setting\\\"\"")
+    }
+}
+
+// Go's refusal of a bool that is not a bool (settings.go: "expected true/false"): 400.
+test "settings: a bad bool is a 400 with Go's message" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        let _ = seed_user("demo-admin", "hunter2", 1, 0, 0, 0)?
+        let admin = sign_in_cookie("demo-admin")
+        let bad = http.call_req(csrf_req(http.TestReq.post("/api/settings/hsts")).header("Cookie", "wrm_session=${admin}").body_json("{\"value\":\"perhaps\"}"))
+        assert bad.status == 400
+        assert (bad.body_text()?).contains("\"error\":\"hsts: expected true/false\"")
+        assert wrm.store.load_all()?.lookup("hsts") == .None
+    }
+}
+
+// Go's refusal of an int outside its range (settings.go number: "must be between min and max"): 400.
+test "settings: an int out of range is a 400 with Go's bounds" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        let _ = seed_user("demo-admin", "hunter2", 1, 0, 0, 0)?
+        let admin = sign_in_cookie("demo-admin")
+        let high = http.call_req(csrf_req(http.TestReq.post("/api/settings/step_up_minutes")).header("Cookie", "wrm_session=${admin}").body_json("{\"value\":\"500\"}"))
+        assert high.status == 400
+        assert (high.body_text()?).contains("\"error\":\"step_up_minutes: must be between 1 and 240\"")
+        assert wrm.store.load_all()?.lookup("step_up_minutes") == .None
+    }
+}
+
+// Go's refusal of an int that is not a number (settings.go number: "expected a number"): 400.
+test "settings: an int that is not a number is a 400 with Go's message" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        let _ = seed_user("demo-admin", "hunter2", 1, 0, 0, 0)?
+        let admin = sign_in_cookie("demo-admin")
+        let word = http.call_req(csrf_req(http.TestReq.post("/api/settings/step_up_minutes")).header("Cookie", "wrm_session=${admin}").body_json("{\"value\":\"ten\"}"))
+        assert word.status == 400
+        assert (word.body_text()?).contains("\"error\":\"step_up_minutes: expected a number\"")
+        assert wrm.store.load_all()?.lookup("step_up_minutes") == .None
+    }
+}
+
+// A forced key with a bad value gets the validation message, as Go's handler validates first
+// (the lock message for a good different value is in the test above).
+test "settings: a forced key answers a bad value with the validation message" {
+    let patch = try { std.sys.EnvPatch.new().set("WRM_REGISTRATION", "open")? } catch { std.Malformed => std.sys.EnvPatch.new() }
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Fixed(std.sys.EnvMap.apply(std.sys.EnvMap.empty(), patch)), std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        wrm.store.ensure_schema()?
+        wrm.users.ensure_schema()?
+        let _ = seed_user("demo-admin", "hunter2", 1, 0, 0, 0)?
+        let admin = sign_in_cookie("demo-admin")
+        let bad = http.call_req(csrf_req(http.TestReq.post("/api/settings/registration")).header("Cookie", "wrm_session=${admin}").body_json("{\"value\":\"maybe\"}"))
+        assert bad.status == 400
+        assert (bad.body_text()?).contains("\"error\":\"registration: must be one of closed, open\"")
     }
 }
 

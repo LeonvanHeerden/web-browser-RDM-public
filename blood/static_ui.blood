@@ -32,6 +32,17 @@ priv fn clean_target(req: http.Request) -> str {
     tb[0..cut].to_str() catch { std.Malformed => "#" }
 }
 
+// Which requests the CSRF rule covers (security.go securityMiddleware): every method but
+// GET, HEAD and OPTIONS (safeMethod), on an /api/ path, except the incoming webhooks and the
+// restore report, which have no session and carry their own secret.
+priv fn csrf_applies(req: http.Request, target: str) -> bool {
+    let m = req.method()
+    if m is http.Method.Get || m is http.Method.Head || m is http.Method.Options {
+        return false
+    }
+    !(target.starts_with("/api/hooks/") || target == "/api/admin/backups/restore-report")
+}
+
 // The static tree the tests serve from: the repo's UI tree, one level up.
 test "static ui serves the tree and blocks traversal" {
     let patch = try { std.sys.EnvPatch.new().set("BLOOD_STATIC_DIR", "../remote-manager/static")? } catch { std.Malformed => std.sys.EnvPatch.new() }
@@ -70,6 +81,35 @@ test "static ui serves the tree and blocks traversal" {
     }
 }
 
+// Go's faviconHandler: the embedded icon at the root, image/x-icon, a day's cache.
+test "static ui serves the favicon at the root, as Go does" {
+    let patch = try { std.sys.EnvPatch.new().set("BLOOD_STATIC_DIR", "../remote-manager/static")? } catch { std.Malformed => std.sys.EnvPatch.new() }
+    provide { std.sys.SystemFs, std.sys.Env.Fixed(std.sys.EnvMap.apply(std.sys.EnvMap.empty(), patch)), std.sys.Clock.Live, std.sys.Random.Live, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, WrmApi.Http.App, StaticUi, http.Call.Loopback } {
+        let fav = http.call(http.Method.Get, "/favicon.ico", "", "")
+        assert fav.status == 200
+        assert fav.content_type.contains("image/x-icon")
+        assert fav.headers.contains("max-age=86400")
+    }
+}
+
+// Go's securityMiddleware refuses a state-changing /api/ request without the header on any
+// path, before the router; with the header the router answers, and a read is never refused.
+test "static ui refuses an API write without the CSRF header, whatever the path" {
+    let patch = try { std.sys.EnvPatch.new().set("BLOOD_STATIC_DIR", "../remote-manager/static")? } catch { std.Malformed => std.sys.EnvPatch.new() }
+    provide { std.sys.SystemFs, std.sys.Env.Fixed(std.sys.EnvMap.apply(std.sys.EnvMap.empty(), patch)), std.sys.Clock.Live, std.sys.Random.Live, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, WrmApi.Http.App, StaticUi, http.Call.Loopback } {
+        // a path this build does not serve: Go's JSON 403, not the router's 404
+        let bare = http.call_req(http.TestReq.post("/api/no_such_route"))
+        assert bare.status == 403
+        assert (bare.body_text()?).contains("\"error\":\"Request blocked by CSRF protection")
+        // with the header the rule passes and the router answers its own 404
+        let sent = http.call_req(http.TestReq.post("/api/no_such_route").header("X-WRM-Request", "1"))
+        assert sent.status == 404
+        // a read is never refused by the rule
+        let get = http.call_req(http.TestReq.get("/api/no_such_route"))
+        assert get.status == 404
+    }
+}
+
 layer StaticUi: http.App needs { http.App, std.sys.Fs, std.sys.Env } {
     // Forward the inner API's routes; the static tree is matched in handle.
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
@@ -80,9 +120,20 @@ layer StaticUi: http.App needs { http.App, std.sys.Fs, std.sys.Env } {
         let target = clean_target(req)
         // The API answers its own paths; everything else comes from the tree.
         if target.starts_with("/api/") {
+            // Go's securityMiddleware runs before the router (security.go): a state-changing
+            // API request that fails the CSRF rule gets Go's JSON 403 whatever the path, even
+            // one this build does not serve yet. The route checks below repeat the rule.
+            if csrf_applies(req, target) && csrf_blocked(req) {
+                return json_error(403, CSRF_MESSAGE)
+            }
             return http.App.handle(mut req)
         }
         let root = std.path.OsPath.from_str(std.sys.Env.var("BLOOD_STATIC_DIR") ?? "static")
+        // Go's faviconHandler (main.go) serves the embedded icon at the app root with its own
+        // type and a day's cache; a missing icon is a 404, as there.
+        if target == "/favicon.ico" {
+            return http.serve_file(root, "brand/favicon.ico", req, http.FileOptions { cache_control: .Some("public, max-age=86400") })
+        }
         // Go's staticHandler (security.go) serves the UI's assets under the
         // /static/ prefix — every script and image tag in the tree uses it —
         // and redirects /static/ and /static/index.html to / so bookmarks
