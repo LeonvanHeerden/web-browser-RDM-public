@@ -21,15 +21,14 @@ namespace wrm.user_state
 // the list limit default. The HTTP handlers apply their own body and JSON
 // checks before they call in.
 //
-// The functions stay private until the API layer wires them in (the handlers
-// are the path they replace), as sessions.blood does; the tests exercise them
-// fully. ensure_schema and event_record are public for the break-glass notice
-// (break_glass.blood), the one caller of the event list so far. The one-column
-// count, the row shapes and the constants are public.
+// The storage functions the routes call (user_state_routes.blood) are public; the
+// helpers that only these functions use stay private. ensure_schema and event_record
+// are also called by break_glass.blood. The one-column count, the row shapes and the
+// constants are public.
 
 // userUIKeys (user_ui.go): the only keys a user may store. "ai" holds the
 // personal AI settings (ai_sessions_view.go).
-priv fn ui_key_allowed(key: str) -> bool {
+pub fn ui_key_allowed(key: str) -> bool {
     key == "layout" || key == "workboard" || key == "appearance" || key == "lock" || key == "ai" || key == "prefs"
 }
 
@@ -89,7 +88,7 @@ pub fn ensure_schema() needs { sql.Db } fails { sql.Error } {
 
 // GET /api/me/ui/{key}: the stored value and its update time. A key the
 // storage does not allow is refused; a key the user has not set reads empty.
-priv fn ui_get(user_id: i64, key: str) -> UiRow needs { sql.Db } fails { sql.Error, UserStateError } {
+pub fn ui_get(user_id: i64, key: str) -> UiRow needs { sql.Db } fails { sql.Error, UserStateError } {
     if !ui_key_allowed(key) {
         fail UserStateError.UnknownKey
     }
@@ -103,7 +102,7 @@ priv fn ui_get(user_id: i64, key: str) -> UiRow needs { sql.Db } fails { sql.Err
 // PUT /api/me/ui/{key}: upserts the value and returns the update time (RFC
 // 3339, UTC). The value must be within the cap; the JSON-object check is the
 // handler's.
-priv fn ui_put(user_id: i64, key: str, value: str, now: std.time.Timestamp) -> str needs { sql.Db } fails { sql.Error, UserStateError } {
+pub fn ui_put(user_id: i64, key: str, value: str, now: std.time.Timestamp) -> str needs { sql.Db } fails { sql.Error, UserStateError } {
     if !ui_key_allowed(key) {
         fail UserStateError.UnknownKey
     }
@@ -116,7 +115,7 @@ priv fn ui_put(user_id: i64, key: str, value: str, now: std.time.Timestamp) -> s
 }
 
 // DELETE /api/me/ui/{key}: resets the key for this user.
-priv fn ui_delete(user_id: i64, key: str) needs { sql.Db } fails { sql.Error, UserStateError } {
+pub fn ui_delete(user_id: i64, key: str) needs { sql.Db } fails { sql.Error, UserStateError } {
     if !ui_key_allowed(key) {
         fail UserStateError.UnknownKey
     }
@@ -172,20 +171,20 @@ pub fn event_record(user_id: i64, event: str, title: str, body: str, now: std.ti
 
 // GET /api/me/events?limit=N: the newest events first. A limit outside
 // 1..=EVENTS_KEEP is 50, as the handler reads it.
-priv fn event_list(user_id: i64, limit: i64) -> Vec<EventRow> needs { sql.Db } fails { sql.Error } {
+pub fn event_list(user_id: i64, limit: i64) -> Vec<EventRow> needs { sql.Db } fails { sql.Error } {
     let n = if limit <= 0 || limit > EVENTS_KEEP { 50i64 } else { limit }
     sql"SELECT id, event, title, body, created_at, read FROM user_events WHERE user_id = $user_id ORDER BY id DESC LIMIT $n".query_as<EventRow>()?
 }
 
 // The unread count of the list (read = 0).
-priv fn event_unread(user_id: i64) -> i64 needs { sql.Db } fails { sql.Error } {
+pub fn event_unread(user_id: i64) -> i64 needs { sql.Db } fails { sql.Error } {
     sql"SELECT COUNT(1) FROM user_events WHERE user_id = $user_id AND read = 0".scalar<i64>()?
 }
 
 // POST /api/me/events/read with {"ids": [...]}: marks those events read. Like
 // the handler's loop, at most EVENTS_KEEP ids are taken; an id that is not
 // this user's marks nothing.
-priv fn event_mark_read(user_id: i64, ids: Vec<i64>) needs { sql.Db } fails { sql.Error } {
+pub fn event_mark_read(user_id: i64, ids: Vec<i64>) needs { sql.Db } fails { sql.Error } {
     let i: i64 = 0
     for id in ids {
         if i >= EVENTS_KEEP {
@@ -197,12 +196,12 @@ priv fn event_mark_read(user_id: i64, ids: Vec<i64>) needs { sql.Db } fails { sq
 }
 
 // POST /api/me/events/read with {"all": true}.
-priv fn event_mark_all_read(user_id: i64) needs { sql.Db } fails { sql.Error } {
+pub fn event_mark_all_read(user_id: i64) needs { sql.Db } fails { sql.Error } {
     let _ = sql"UPDATE user_events SET read = 1 WHERE user_id = $user_id".exec()?
 }
 
 // DELETE /api/me/events: clears the user's list.
-priv fn event_clear(user_id: i64) needs { sql.Db } fails { sql.Error } {
+pub fn event_clear(user_id: i64) needs { sql.Db } fails { sql.Error } {
     let _ = sql"DELETE FROM user_events WHERE user_id = $user_id".exec()?
 }
 
@@ -516,5 +515,68 @@ test "a Blood-written row decodes as Go reads it" {
         assert n == 1
         let e = sql.scalar<i64>("SELECT COUNT(1) FROM user_events WHERE user_id = 1 AND event = 'chat' AND title = 't' AND read = 0", [])?
         assert e == 1
+    }
+}
+
+// The stored form of a user_ui value (the value is a JSON object, checked by the handler): Go keeps the
+// text as the client sent it and writes it back through encoding/json, which drops the insignificant
+// whitespace and escapes <, > and & and the two line separators inside strings (\u003c, \u003e, \u0026,
+// \u2028, \u2029). Storing the written form gives Go's answer on the next read, byte for byte.
+pub fn compact_json(raw: [u8]) -> str {
+    let out = Vec.new<u8>()
+    let n = raw.len()
+    let i: u64 = 0
+    let in_str = false
+    while i < n {
+        let c = raw[i]
+        if in_str {
+            if c == 92u8 {
+                out.push(c)
+                if i + 1 < n {
+                    out.push(raw[i + 1])
+                }
+                i = i + 2
+                continue
+            }
+            if c == 34u8 {
+                in_str = false
+                out.push(c)
+            } else if c == 60u8 {
+                push_text(mut out, "\\u003c")
+            } else if c == 62u8 {
+                push_text(mut out, "\\u003e")
+            } else if c == 38u8 {
+                push_text(mut out, "\\u0026")
+            } else if c == 226u8 && i + 2 < n && raw[i + 1] == 128u8 && (raw[i + 2] == 168u8 || raw[i + 2] == 169u8) {
+                if raw[i + 2] == 168u8 {
+                    push_text(mut out, "\\u2028")
+                } else {
+                    push_text(mut out, "\\u2029")
+                }
+                i = i + 3
+                continue
+            } else {
+                out.push(c)
+            }
+            i = i + 1
+        } else {
+            if c == 34u8 {
+                in_str = true
+                out.push(c)
+            } else if c != 32u8 && c != 9u8 && c != 10u8 && c != 13u8 {
+                out.push(c)
+            }
+            i = i + 1
+        }
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+priv fn push_text(mut out: Vec<u8>, s: str) {
+    let sb = std.bytes.of_str(s)
+    let k: u64 = 0
+    while k < sb.len() {
+        out.push(sb[k])
+        k = k + 1
     }
 }
