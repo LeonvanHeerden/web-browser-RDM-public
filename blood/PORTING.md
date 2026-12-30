@@ -609,6 +609,20 @@ Tests: the right password, a wrong one, no session and a restricted session, a p
 that does not decode, the CSRF header, and the sign-out at the limit. Smoke test with the built binary:
 the CSRF refusal, the wrong and the right password with their audit entries.
 
+**P4, admin verify route (`admin_audit_routes.blood`).** Ported `GET /api/admin/audit/verify`
+(audit.go apiAdminAuditHandler, the verify branch). An administrator or a security auditor may read
+it (requireAuditRead); the answer is Go's auditVerifyResult in Go's field order, and the
+`admin.audit_verify` entry carries Go's details (`{"broken_at","checked","ok"}`). The check is
+`verify_chain_known` against the newest mark this process remembers (audit_mark_memory.blood), so
+the route is the caller that the verifier's public entry needed. Deviations: a key that cannot be
+read is 503 (Go checks the entries without the key); `unsigned` and `weak` are always 0 (an unkeyed
+entry is refused by this build's verifier, and the command-line entries of old versions are not
+ported); the table is made by the verifier when the installation has no audit entry yet (Go makes
+it at start). Tests: an administrator, a plain user (403, Go's message), an auditor, and a changed
+entry (ok false at that entry). Smoke test with the built binary: no session 401; the administrator
+`ok true`; a row changed with `sqlite3` (after the triggers are dropped) answers `ok false` with
+`broken_at` 1. The list route (`GET /api/admin/audit`, its filters and CSV export) is not ported.
+
 **P5 — parity & ship gate.** Feature-by-feature diff vs. the Go binary; version,
 CHANGELOG, release notes, help articles (en/hr) per repo conventions; security
 review (`wrm-security-review` skill) before anything is called production-ready.

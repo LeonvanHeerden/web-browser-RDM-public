@@ -370,3 +370,63 @@ test "audit: the second step writes Go's wrong-code, lock and recovery entries, 
         assert v.checked == 5
     }
 }
+
+// ─── GET /api/admin/audit/verify (admin_audit_routes.blood) ──────────
+
+priv fn verify_req(token: str) -> http.TestReq {
+    http.TestReq.get("/api/admin/audit/verify").header("Cookie", "wrm_session=${token}")
+}
+
+test "audit: the verify route answers an administrator with the chain check and writes admin.audit_verify" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, wrm.serve.WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, wrm.serve.WrmApi.Http.App, http.Call.Loopback } {
+        audit_put_key()?
+        let admin = seed_user("demo-admin", 1)?
+        seed_session(admin, "tok-demo-admin", 3600)?
+        let _ = seed_user("demo-user", 0)?
+        let _ = http.call_req(sign_in_req("{\"username\":\"demo-user\",\"password\":\"hunter2\"}"))
+        let res = http.call_req(verify_req("tok-demo-admin"))
+        assert res.status == 200
+        assert (res.body_text()?).contains("\"ok\":true")
+        assert (res.body_text()?).contains("\"unsigned\":0")
+        assert sql"SELECT COUNT(*) FROM audit_log WHERE action = 'admin.audit_verify' AND username = 'demo-admin'".scalar<i64>()? == 1i64
+    }
+}
+
+test "audit: the verify route refuses a plain user with Go's message" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, wrm.serve.WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, wrm.serve.WrmApi.Http.App, http.Call.Loopback } {
+        audit_put_key()?
+        let plain = seed_user("demo-user", 0)?
+        seed_session(plain, "tok-demo-user", 3600)?
+        let res = http.call_req(verify_req("tok-demo-user"))
+        assert res.status == 403
+        assert (res.body_text()?).contains("Admin or security auditor access required")
+    }
+}
+
+test "audit: a security auditor may read the verify route" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, wrm.serve.WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, wrm.serve.WrmApi.Http.App, http.Call.Loopback } {
+        audit_put_key()?
+        let aud = seed_user("demo-auditor", 0)?
+        sql"UPDATE users SET role = 'auditor' WHERE id = ${aud}".exec()?
+        seed_session(aud, "tok-demo-auditor", 3600)?
+        let res = http.call_req(verify_req("tok-demo-auditor"))
+        assert res.status == 200
+        assert (res.body_text()?).contains("\"ok\":true")
+    }
+}
+
+test "audit: a changed entry makes the verify route answer ok false at that entry" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, wrm.serve.WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, wrm.serve.WrmApi.Http.App, http.Call.Loopback } {
+        audit_put_key()?
+        let admin = seed_user("demo-admin", 1)?
+        seed_session(admin, "tok-demo-admin", 3600)?
+        let _ = seed_user("demo-user", 0)?
+        let _ = http.call_req(sign_in_req("{\"username\":\"demo-user\",\"password\":\"hunter2\"}"))
+        drop_append_only_triggers()?
+        sql"UPDATE audit_log SET details = 'changed' WHERE id = 1".exec()?
+        let res = http.call_req(verify_req("tok-demo-admin"))
+        assert res.status == 200
+        assert (res.body_text()?).contains("\"ok\":false")
+        assert (res.body_text()?).contains("\"broken_at\":1")
+    }
+}

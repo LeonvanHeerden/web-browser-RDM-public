@@ -180,7 +180,7 @@ priv fn verify_chain(data_key: [u8]) -> VerifyResult needs { sql.Db } fails { sq
 // not be older than the newest mark this process remembers (known_last, its
 // last entry; 0 for none), be reached by the log, and name the log's first entry.
 // Anything else is refused.
-priv fn verify_chain_known(data_key: [u8], known_last: i64) -> VerifyResult needs { sql.Db } fails { sql.Error } {
+pub fn verify_chain_known(data_key: [u8], known_last: i64) -> VerifyResult needs { sql.Db } fails { sql.Error } {
     let key = chain_key_of(data_key)
     let ranges = match ranges_of(ranges_text_db()?, data_key) {
         .Some(l) => l,
@@ -254,6 +254,35 @@ priv fn ranges_text_db() -> str needs { sql.Db } fails { sql.Error } {
         return ""
     }
     rows[0].v.clone()
+}
+
+// The answer of GET /api/admin/audit/verify (audit.go auditVerifyResult, in Go's field order), and
+// the details of its admin.audit_verify entry (Go's map, so its keys are sorted). The counts of
+// unsigned and weak entries are 0: this build's verifier refuses an unkeyed entry, and the
+// command-line entries of old versions are not ported. known_last is the newest mark this
+// process remembers (0: none).
+pub fn verify_answer(data_key: [u8], known_last: i64) -> (std.json.Value, str) needs { sql.Db } fails { sql.Error } {
+    // The table is made on the first write (Go makes it at start): an empty installation has none yet.
+    ensure_schema()?
+    let res = verify_chain_known(data_key, known_last)?
+    let first = sql"SELECT COALESCE(MIN(id), 0) FROM audit_log".scalar<i64>()?
+    let last = sql"SELECT COALESCE(MAX(id), 0) FROM audit_log".scalar<i64>()?
+    let o = std.json.object()
+    o.push("ok", std.json.Value.Bool { value: res.ok })
+    o.push("checked", std.json.Value.from_i64(res.checked))
+    o.push("first_id", std.json.Value.from_i64(first))
+    o.push("last_id", std.json.Value.from_i64(last))
+    o.push("unsigned", std.json.Value.from_i64(0i64))
+    o.push("weak", std.json.Value.from_i64(0i64))
+    if res.broken_at != 0i64 {
+        o.push("broken_at", std.json.Value.from_i64(res.broken_at))
+    }
+    if res.reason.len() > 0 {
+        o.push("reason", std.json.Value.Str { value: res.reason.clone() })
+    }
+    let okword = if res.ok { "true" } else { "false" }
+    let details = "{\"broken_at\":${res.broken_at},\"checked\":${res.checked},\"ok\":${okword}}"
+    (o.finish(), details)
 }
 
 // The verdict of verify_chain as one line of text, for the command line (main.blood).
