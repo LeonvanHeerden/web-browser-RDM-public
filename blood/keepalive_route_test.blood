@@ -1,0 +1,18 @@
+namespace wrm.serve
+
+// The route test of the session keepalive (keepalive_routes.blood): a signed-in user gets Go's answer,
+// and a request without a session gets 401, which is what ends the browser's session view.
+// Invented names only: demo-user.
+
+test "keepalive: a signed-in user is answered alive with the user id; no session is 401" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        let user = seed_user("demo-user", "hunter2", 0, 0, 0, 0)?
+        seed_session(user, "tok-demo-user", 30 * 86400)?
+        let res = http.call_req(with_cookie(http.TestReq.get("/api/auth/keepalive"), "tok-demo-user"))
+        assert res.status == 200
+        assert (res.body_text()?) == "{\"status\":\"alive\",\"user_id\":1}"
+        let bare = http.call_req(http.TestReq.get("/api/auth/keepalive"))
+        assert bare.status == 401
+        assert (bare.body_text()?) == "{\"error\":\"Unauthorized\"}"
+    }
+}

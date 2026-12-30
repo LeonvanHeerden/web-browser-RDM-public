@@ -573,6 +573,13 @@ the program log, alerts, SIEM, `keepWrite`), and the admin API. Legacy logs with
 unkeyed entries: Blood appends and writes the mark, but `verify_chain` still
 refuses such a log at the unkeyed entry (existing behaviour).
 
+**P3, session keepalive (`keepalive_routes.blood`).** Ported `GET /api/auth/keepalive` (main.go
+apiAuthKeepaliveHandler): the browser polls it every minute, and a 401 ends its session view. The
+route runs the same session checks as every route (session_user: the cookie, the idle expiry, the
+screen lock, which allows this route), and answers Go's map in Go's key order:
+`{"status":"alive","user_id":N}`. Test: a signed-in user gets the answer; no session gets 401.
+Smoke test with the built binary: the same two answers.
+
 **P5 — parity & ship gate.** Feature-by-feature diff vs. the Go binary; version,
 CHANGELOG, release notes, help articles (en/hr) per repo conventions; security
 review (`wrm-security-review` skill) before anything is called production-ready.
