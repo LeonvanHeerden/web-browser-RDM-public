@@ -1557,14 +1557,17 @@ test "settings endpoint refuses a write to a key the environment forces, with Go
     let patch = try { std.sys.EnvPatch.new().set("WRM_REGISTRATION", "open")? } catch { std.Malformed => std.sys.EnvPatch.new() }
     provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Fixed(std.sys.EnvMap.apply(std.sys.EnvMap.empty(), patch)), std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, WrmApi.Http.App, http.Call.Loopback } {
         wrm.store.ensure_schema()?
+        wrm.users.ensure_schema()?
+        let _ = seed_user("demo-admin", "hunter2", 1, 0, 0, 0)?
+        let admin = sign_in_cookie("demo-admin")
         // another value is refused with Go's status (400) and message, and nothing is stored
-        let refused = http.call_req(http.TestReq.post("/api/settings/registration").header("X-WRM-Request", "1").body_json("{\"value\":\"closed\"}"))
+        let refused = http.call_req(http.TestReq.post("/api/settings/registration").header("X-WRM-Request", "1").header("Cookie", "wrm_session=${admin}").body_json("{\"value\":\"closed\"}"))
         assert refused.status == 400
         assert (refused.body_text()?).contains("\"error\":\"registration is set by the environment variable WRM_REGISTRATION\"")
         let stored = wrm.store.load_all()?
         assert stored.lookup("registration") == .None
         // the value the environment already gives is skipped, as Go skips it: 200, nothing stored
-        let same = http.call_req(http.TestReq.post("/api/settings/registration").header("X-WRM-Request", "1").body_json("{\"value\":\"open\"}"))
+        let same = http.call_req(http.TestReq.post("/api/settings/registration").header("X-WRM-Request", "1").header("Cookie", "wrm_session=${admin}").body_json("{\"value\":\"open\"}"))
         assert same.status == 200
         let stored2 = wrm.store.load_all()?
         assert stored2.lookup("registration") == .None
@@ -1575,7 +1578,10 @@ test "settings endpoint refuses the security level the environment forces" {
     let patch = try { std.sys.EnvPatch.new().set("WRM_SECURITY_LEVEL", "business")? } catch { std.Malformed => std.sys.EnvPatch.new() }
     provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Fixed(std.sys.EnvMap.apply(std.sys.EnvMap.empty(), patch)), std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, WrmApi.Http.App, http.Call.Loopback } {
         wrm.store.ensure_schema()?
-        let refused = http.call_req(http.TestReq.post("/api/settings/security_level").header("X-WRM-Request", "1").body_json("{\"value\":\"enterprise\"}"))
+        wrm.users.ensure_schema()?
+        let _ = seed_user("demo-admin", "hunter2", 1, 0, 0, 0)?
+        let admin = sign_in_cookie("demo-admin")
+        let refused = http.call_req(http.TestReq.post("/api/settings/security_level").header("X-WRM-Request", "1").header("Cookie", "wrm_session=${admin}").body_json("{\"value\":\"enterprise\"}"))
         assert refused.status == 400
         assert (refused.body_text()?).contains("\"error\":\"security_level is set by the environment variable WRM_SECURITY_LEVEL\"")
         assert wrm.store.load_all()?.lookup("security_level") == .None
