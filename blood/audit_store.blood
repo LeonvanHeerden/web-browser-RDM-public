@@ -285,6 +285,80 @@ pub fn verify_answer(data_key: [u8], known_last: i64) -> (std.json.Value, str) n
     (o.finish(), details)
 }
 
+// ─── The list (audit.go queryAudit, GET /api/admin/audit) ───
+
+// The filters of the list (Go's query parameters). An empty text and a zero number are no filter:
+// Go ignores the parameters that are absent, and the numbers that are not positive.
+pub struct AuditFilter {
+    text: str,
+    action: str,
+    user: str,
+    conn: i64,
+    session: i64,
+    from: str,
+    to: str,
+    before: i64,
+    limit: i64,
+}
+
+// normalizeTimeBound: a bare date is its whole day (the upper bound is its last second), a minute
+// or an RFC 3339 time is the UTC second; anything else is compared as it is.
+pub fn time_bound(s: str, upper: bool) -> str {
+    if s.len() == 10 && s[4..5] == "-" && s[7..8] == "-" {
+        return if upper { "${s}T23:59:59Z" } else { "${s}T00:00:00Z" }
+    }
+    let full = if s.len() == 16 && s[13..14] == ":" { "${s}:00Z" } else { s.clone() }
+    let t = try { std.time.parse_rfc3339(full)? } catch { std.Malformed => return s.clone() }
+    let whole = t.ns - t.ns % 1000000000i64
+    std.time.format_rfc3339(std.time.Timestamp { ns: whole })
+}
+
+// The entries, newest first, with the filters; each row is Go's auditEntry in Go's field order.
+pub fn list_entries(f: AuditFilter) -> std.json.Value needs { sql.Db } fails { sql.Error } {
+    ensure_schema()?
+    let q_text = f.text.clone()
+    let q_like = "%${f.text}%"
+    let q_action = f.action.clone()
+    let q_action_like = "${f.action}%"
+    let q_user = f.user.clone()
+    let q_conn = f.conn
+    let q_session = f.session
+    let q_from = f.from.clone()
+    let q_to = f.to.clone()
+    let q_before = f.before
+    let q_limit = f.limit
+    let rows = sql"SELECT id, ts, user_id, username, ip, action, target, details, conn_id, session_id, prev_hash, hash FROM audit_log WHERE ($q_text = '' OR action LIKE ${q_like} OR target LIKE ${q_like} OR details LIKE ${q_like} OR username LIKE ${q_like} OR ip LIKE ${q_like}) AND ($q_action = '' OR action LIKE ${q_action_like}) AND ($q_user = '' OR username = $q_user) AND ($q_conn = 0 OR conn_id = $q_conn) AND ($q_session = 0 OR session_id = $q_session) AND ($q_from = '' OR ts >= $q_from) AND ($q_to = '' OR ts <= $q_to) AND ($q_before = 0 OR id < $q_before) ORDER BY id DESC LIMIT $q_limit".query_as<AuditRow>()?
+    let items = std.buf.new<std.json.Value>()
+    for r in rows {
+        let o = std.json.object()
+        o.push("id", std.json.Value.from_i64(r.id))
+        o.push("ts", std.json.Value.Str { value: r.ts.clone() })
+        let uid = match r.user_id {
+            .Some(v) => std.json.Value.from_i64(v),
+            .None => std.json.Value.Null,
+        }
+        o.push("user_id", uid)
+        o.push("username", std.json.Value.Str { value: r.username.clone() })
+        o.push("ip", std.json.Value.Str { value: r.ip.clone() })
+        o.push("action", std.json.Value.Str { value: r.action.clone() })
+        o.push("target", std.json.Value.Str { value: r.target.clone() })
+        o.push("details", std.json.Value.Str { value: r.details.clone() })
+        let cid = match r.conn_id {
+            .Some(v) => std.json.Value.from_i64(v),
+            .None => std.json.Value.Null,
+        }
+        o.push("conn_id", cid)
+        let sid = match r.session_id {
+            .Some(v) => std.json.Value.from_i64(v),
+            .None => std.json.Value.Null,
+        }
+        o.push("session_id", sid)
+        o.push("hash", std.json.Value.Str { value: r.hash.clone() })
+        items.push(o.finish())
+    }
+    std.json.Value.List { items: items }
+}
+
 // The verdict of verify_chain as one line of text, for the command line (main.blood).
 pub fn verify_report(data_key: [u8]) -> str needs { sql.Db } fails { sql.Error } {
     let res = verify_chain(data_key)?
@@ -573,4 +647,16 @@ test "append-only: the log refuses an UPDATE and a DELETE of a recent entry; an 
         let total = sql"SELECT COUNT(1) FROM audit_log".scalar<i64>()?
         assert total == 1i64
     }
+}
+
+// normalizeTimeBound (audit.go): a bare date is its whole day, a minute is its UTC second, an offset
+// is converted to UTC, and anything else is kept as it is.
+test "audit list: the time bounds are Go's normalizeTimeBound" {
+    assert time_bound("2026-10-01", false) == "2026-10-01T00:00:00Z"
+    assert time_bound("2026-10-01", true) == "2026-10-01T23:59:59Z"
+    assert time_bound("2026-10-01T10:30", false) == "2026-10-01T10:30:00Z"
+    assert time_bound("2026-10-01T12:00:00+02:00", false) == "2026-10-01T10:00:00Z"
+    assert time_bound("2026-10-01T10:30:00Z", true) == "2026-10-01T10:30:00Z"
+    assert time_bound("not a time", false) == "not a time"
+    assert time_bound("", false) == ""
 }

@@ -623,6 +623,19 @@ entry (ok false at that entry). Smoke test with the built binary: no session 401
 `ok true`; a row changed with `sqlite3` (after the triggers are dropped) answers `ok false` with
 `broken_at` 1. The list route (`GET /api/admin/audit`, its filters and CSV export) is not ported.
 
+**P4, admin audit list (`admin_audit_routes.blood`, `audit_store.blood` `list_entries`).** Ported
+`GET /api/admin/audit` (audit.go apiAdminAuditHandler and queryAudit): the entries newest first, as
+Go's auditEntry in Go's field order, with its filters: `q` (free text over the action, target,
+details, user name and address), `action` or `type` (a prefix), `user`, `conn` and `session`
+(positive numbers), `from` and `to` (a bare date is its whole day, a minute or an RFC 3339 time is
+its UTC second, an offset is converted), `before_id`, and `limit` (1 to 1000, 200 otherwise). The
+reader is the verify route's (an administrator or a security auditor). The list writes no entry, as
+Go's does. Deviations: the CSV export (`format=csv`) is refused with 400 (not ported); a query string
+this build cannot read is 400 (Go takes the first of a repeated parameter); a database error is 503
+(Go answers 500 with the error text). Tests: newest first and the filters, the date range, the
+refusals, a plain user (403) and no session (401); `time_bound` on Go's forms. Smoke test with the
+built binary: the list, `limit`, `q`, `action`, the date range, `before_id`, and `format=csv` (400).
+
 **P5 — parity & ship gate.** Feature-by-feature diff vs. the Go binary; version,
 CHANGELOG, release notes, help articles (en/hr) per repo conventions; security
 review (`wrm-security-review` skill) before anything is called production-ready.

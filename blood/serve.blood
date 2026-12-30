@@ -139,6 +139,11 @@ service WrmApi {
     @http.get(path: "/api/admin/audit/verify")
     @http.request(req)
     fn admin_audit_verify(req: http.Request) -> http.Response fails { http.Answered }
+
+    // The audit list (admin_audit_routes.blood): GET /api/admin/audit.
+    @http.get(path: "/api/admin/audit")
+    @http.request(req)
+    fn admin_audit_list(req: http.Request) -> http.Response fails { http.Answered }
 }
 
 // The layer reads and writes the real database, the same resolution the
@@ -1040,6 +1045,11 @@ layer WrmApi.Sqlite: WrmApi needs { sql.Db, std.sys.Env, std.sys.Random, std.sys
     // The audit chain check (admin_audit_routes.blood).
     fn admin_audit_verify(req: http.Request) -> http.Response fails { http.Answered } {
         admin_audit_verify_route(req)?
+    }
+
+    // The audit list (admin_audit_routes.blood).
+    fn admin_audit_list(req: http.Request) -> http.Response fails { http.Answered } {
+        admin_audit_list_route(req)?
     }
 }
 

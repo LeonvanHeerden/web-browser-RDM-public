@@ -29,6 +29,54 @@ priv fn audit_reader(req: http.Request) -> i64 needs { sql.Db, std.sys.Env, std.
     user
 }
 
+// A whole number of a query parameter (Go's Atoi): anything else is 0, which is no filter.
+priv fn int_param(s: str) -> i64 {
+    try { std.num.parse_i64(s)? } catch { std.Malformed | std.Overflow => 0i64 }
+}
+
+// GET /api/admin/audit (audit.go apiAdminAuditHandler, the list branch; queryAudit): the entries,
+// newest first. Filters: q (free text over the action, target, details, user name and address),
+// action or type (a prefix), user (the name), conn and session (positive numbers), from and to (times,
+// a bare date is its whole day), before_id, and limit (1 to 1000; 200 otherwise). The same reader as
+// the verify route. Deviations: the CSV export (format=csv) is refused with 400, as it is not ported;
+// a query string this build cannot read is 400 (Go takes the first of a repeated parameter); a
+// database error is 503 (Go answers 500 with the error text). The list writes no entry, as Go's does.
+pub fn admin_audit_list_route(req: http.Request) -> http.Response needs { sql.Db, std.sys.Env, std.sys.Clock } fails { http.Answered } {
+    let _who = audit_reader(req)?
+    let pairs = try { http.parse_query_pairs(std.text.from_utf8_lossy(req.query()))? } catch {
+        _ => fail http.Answered { answer: json_error(400, "The query string is not valid") },
+    }
+    let params = Map.new<str, str>()
+    for p in pairs {
+        match params.lookup(p.0.clone()) {
+            .Some(_) => {}
+            .None => params.insert(p.0.clone(), p.1.clone()),
+        }
+    }
+    let format = std.text.trim(params.lookup("format") ?? "")
+    if format == "csv" {
+        fail http.Answered { answer: json_error(400, "The CSV export is not ported to this build yet") }
+    }
+    let action_text = std.text.trim(params.lookup("action") ?? "")
+    let action = if action_text == "" { std.text.trim(params.lookup("type") ?? "") } else { action_text }
+    let limit_n = int_param(params.lookup("limit") ?? "")
+    let filter = wrm.audit.AuditFilter {
+        text: std.text.trim(params.lookup("q") ?? ""),
+        action: action,
+        user: std.text.trim(params.lookup("user") ?? ""),
+        conn: int_param(params.lookup("conn") ?? ""),
+        session: int_param(params.lookup("session") ?? ""),
+        from: wrm.audit.time_bound(std.text.trim(params.lookup("from") ?? ""), false),
+        to: wrm.audit.time_bound(std.text.trim(params.lookup("to") ?? ""), true),
+        before: int_param(params.lookup("before_id") ?? ""),
+        limit: if limit_n <= 0i64 || limit_n > 1000i64 { 200i64 } else { limit_n },
+    }
+    let value = try { wrm.audit.list_entries(filter)? } catch {
+        _ => fail http.Answered { answer: json_error(503, ADM_DB_DOWN) },
+    }
+    json_ok(value)
+}
+
 // The key message: the chain is keyed, so it cannot be checked without the database key.
 pub const AUDIT_KEY_MESSAGE: str = "The encryption key cannot be read, so the audit log cannot be checked: start WRM with its key"
 
