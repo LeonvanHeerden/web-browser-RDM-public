@@ -1,0 +1,119 @@
+namespace wrm.break_glass
+
+// Blood port of the break-glass notice of remote-manager (roles.go
+// breakGlassSignedIn): the part that is storage. A sign-in of a break-glass
+// administrator is audited (auth.break_glass_login, written by serve.blood's
+// finish_sign_in) and kept in the event list of every other active
+// administrator (user_events, the in-app list of recordUserEvent), each in the
+// recipient's own language.
+//
+// Not ported, and needs a notification channel Blood does not have yet: the
+// channels of notifyUser (notify_subscriptions and notify_pending, the
+// notifications addon of P4), and the live "events_changed" push to the open
+// browsers (there is no hub in Blood). Quiet hours and time zones belong to the
+// channels and are not read here.
+//
+// Go's notifyUser ignores every error of these writes, and so does this port:
+// a sign-in that has completed is not refused because its notice was not kept.
+
+// The title and the body of the notice (roles.go), in Croatian for "hr" and in
+// English for anything else (loadNotifyPrefs' validate keeps only those two).
+pub fn notice(lang: str, name: str, ip: str) -> (str, str) {
+    if lang == "hr" {
+        ("Prijava break-glass administratora", "Break-glass račun ${name} prijavio se s adrese ${ip}.")
+    } else {
+        ("Break-glass administrator signed in", "The break-glass account ${name} signed in from ${ip}.")
+    }
+}
+
+// The one column the language read returns (notify_prefs.lang).
+@derive(sql.Row)
+priv struct LangRow {
+    lang: str,
+}
+
+// The one column the administrator read returns (users.id).
+@derive(sql.Row, Copy)
+priv struct IdRow {
+    id: i64,
+}
+
+// The language a recipient's notice is written in (loadNotifyPrefs). A recipient
+// with no row, or a stored language other than hr, reads as English. A database
+// without the notify_prefs table (Usage: the notifications addon is not ported, so
+// its table may be absent) reads as English too, as Go's loadNotifyPrefs does
+// when its scan fails. Any other failure is reported and read as English.
+priv fn recipient_lang(user_id: i64) -> str needs { sql.Db, std.sys.Stdio } {
+    let rows: Vec<LangRow> = try {
+        sql"SELECT lang FROM notify_prefs WHERE user_id = $user_id".query_as<LangRow>()?
+    } catch {
+        sql.Error.Usage { .. } => Vec.new<LangRow>(),
+        _ => {
+            std.sys.Stdio.eprintln("break-glass notice: the language of user ${user_id} cannot be read; English is used")
+            Vec.new<LangRow>()
+        }
+    }
+    if rows.len() > 0 && rows[0].lang == "hr" {
+        "hr"
+    } else {
+        "en"
+    }
+}
+
+// The other active administrators (roles.go: is_admin, not disabled, not the
+// account that signed in). The table keeps no order, as Go's query has none.
+priv fn other_admins(user_id: i64) -> Vec<IdRow> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT id FROM users WHERE is_admin = 1 AND disabled = 0 AND id != $user_id".query_as<IdRow>()?
+}
+
+// breakGlassSignedIn's notice (after its audit entry): each other active
+// administrator gets the event in the list, in the language of their own
+// preferences. A failed write is reported and passed over, as Go ignores it: the
+// sign-in that has completed is not refused.
+pub fn notify_other_admins(user_id: i64, name: str, ip: str, now: std.time.Timestamp) needs { sql.Db, std.sys.Stdio } {
+    let admins: Vec<IdRow> = try {
+        other_admins(user_id)?
+    } catch {
+        _ => {
+            std.sys.Stdio.eprintln("break-glass notice: the administrators cannot be read; no notice is kept")
+            Vec.new<IdRow>()
+        }
+    }
+    let ready = try {
+        wrm.user_state.ensure_schema()?
+        true
+    } catch {
+        _ => {
+            std.sys.Stdio.eprintln("break-glass notice: the event list cannot be created; no notice is kept")
+            false
+        }
+    }
+    if !ready {
+        return
+    }
+    for a in admins {
+        let (title, body) = notice(recipient_lang(a.id), name, ip)
+        let _ = try {
+            wrm.user_state.event_record(a.id, "security.break_glass_login", title, body, now)?
+        } catch {
+            _ => {
+                std.sys.Stdio.eprintln("break-glass notice: user ${a.id} cannot be told; the write is passed over")
+                false
+            }
+        }
+    }
+}
+
+// ---- tests -------------------------------------------------------------------
+// Invented names and addresses only: demo-boss, demo-admin, 192.0.2.x.
+
+test "the break-glass notice is Croatian for hr and English for any other language" {
+    let (t_en, b_en) = notice("en", "demo-boss", "192.0.2.5")
+    assert t_en == "Break-glass administrator signed in"
+    assert b_en == "The break-glass account demo-boss signed in from 192.0.2.5."
+    let (t_hr, b_hr) = notice("hr", "demo-boss", "192.0.2.5")
+    assert t_hr == "Prijava break-glass administratora"
+    assert b_hr == "Break-glass račun demo-boss prijavio se s adrese 192.0.2.5."
+    let (t_other, _) = notice("de", "demo-boss", "192.0.2.5")
+    assert t_other == "Break-glass administrator signed in"
+}

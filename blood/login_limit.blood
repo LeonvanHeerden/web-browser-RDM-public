@@ -355,10 +355,24 @@ priv fn confirm_locked_step(mut s: LoginState, session_id: i64, now: u64) -> boo
     blocked_secs(mut s, sk, now) > 0
 }
 
+// loginBlocked(nameKey(g.account)) (helpers.go guess.wrong): whether the name that belongs to no
+// account is locked now. The caller passes the login name as sent; the key is built as startGuess
+// builds it.
+priv fn name_blocked_step(mut s: LoginState, name: str, now: u64) -> bool {
+    blocked_secs(mut s, name_key(account_of(name)), now) > 0
+}
+
+// The account a sign-in attempt is counted under (helpers.go g.account): the name without a
+// NetBIOS domain, cut to 200 bytes and lower-cased. An audit entry of an unknown name carries it.
+pub fn sign_in_account(name: str) -> str {
+    account_of(name)
+}
+
 // The service: the sign-in surface of the limiter. The routes need it as
 // `needs { LoginLimit }`; the layer below holds the state.
 shareable service LoginLimit {
     fn blocked(ip: str, now: u64) -> u64
+    fn name_blocked(name: str, now: u64) -> bool
     fn sign_in_start(ip: str, name: str, unknown: bool, max_failures: i64, now: u64) -> SignInGate
     fn sign_in_right(ip: str, name: str, unknown: bool, max_failures: i64)
     fn sign_in_unsettled(ip: str, name: str, unknown: bool, max_failures: i64)
@@ -378,6 +392,10 @@ layer LoginLimit.Memory: LoginLimit {
 
     fn blocked(ip: str, now: u64) -> u64 {
         std.sync.Shared.with_mutex(state, |s| blocked_secs(mut s, ip, now))
+    }
+
+    fn name_blocked(name: str, now: u64) -> bool {
+        std.sync.Shared.with_mutex(state, |s| name_blocked_step(mut s, name, now))
     }
 
     fn sign_in_start(ip: str, name: str, unknown: bool, max_failures: i64, now: u64) -> SignInGate {
