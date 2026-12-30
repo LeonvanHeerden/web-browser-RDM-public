@@ -483,7 +483,8 @@ is created there too, because SQLite refuses an insert into a table whose parent
 is missing (see the owner decisions). Not ported: the connections API and its
 handlers, the connection view, the SSH key store and the vault and their checks,
 the folder ownership check (the API must make it before storing a folder id),
-proxies, sync and folder links, the option and tag normalizers, the audit
+proxies, sync and folder links, the option normalizer, the connections' tag list
+(normalizeTags: the tags of a connection are still checked in their plain form), the audit
 entries and the delete cascades. Deviations: options, tags, notes and BMC text
 are stored as given (the caller normalizes); a serial port keeps no password on
 update (Go could keep an old one: stricter). Tests: 19 for the connections
@@ -666,11 +667,43 @@ of the most specific scope), `POST` a create, `PUT /api/bookmarks/{id}` an updat
 `${USER}`) and the cd line (`shellQuote`, a leading `~` outside the quotes) are Go's; `host` is cut
 at its port as net.SplitHostPort does (a bare IPv6 address is kept). Audit: `bookmark.created`,
 `bookmark.updated` and `bookmark.deleted`, with Go's details keys in Go's sorted order. Deviations:
-a tag scope cannot be created or changed (400; Go's tag normalisation needs Unicode letter classes),
-but a tag bookmark that Go stored is shown, matched on the connection's tags by a case-insensitive
-comparison; the share access (`share_token`) is not declared, so the router answers those paths; a
+a tag scope is created and changed with its tag normalized by `wrm.tags` (the paragraph below), and a
+tag with a character of the gap is refused; a tag bookmark that Go stored is shown, matched on the
+connection's tags by a case-insensitive comparison; the share access (`share_token`) is not declared, so the router answers those paths; a
 query string this build cannot read is 400 (Go takes the pairs it can read); a database error is 503;
 the events stream is not told of a change.
+
+**P2, tag scope (`tags.blood`, `wrm.tags`).** Ported Go's tag normaliser (inventory.go normalizeTag): a
+tag is lower case, made of letters, digits and `_ . : / @ + # -`, its words joined with `-`, and cut to
+64 bytes at a character boundary. Create and update store the normalised tag with scope id 0; a text
+that leaves nothing is 400 "tag is required". Go decides letter and digit by the Unicode categories L
+and N, lower-cases with the simple mapping and splits words at `unicode.IsSpace`. Blood's
+`std.text.is_alphanumeric` is the Alphabetic property or a number, `std.text.lower_char` the simple
+mapping, and `std.text.is_whitespace` the White_Space property. Blood's answers differ from Go's on
+14343 code points, the **gap**, in 285 ranges (`TAG_GAP` in tags.blood): 12833 unassigned in Unicode
+17.0.0 (Go's tables; Blood's are 18.0.0 and assign them), 1380 combining marks (Other_Alphabetic: Go
+strips them, Blood keeps them) and 130 symbols (circled and parenthesised letters, Other_Alphabetic).
+No code point that Go keeps is dropped by Blood, and the spaces agree everywhere. A tag with a gap
+character is refused with 400 "tag has a character this build cannot check yet: combining marks,
+circled letters and characters newer than Unicode 17 are refused". Go accepts some of those tags
+(it strips a mark and keeps the letters), so this is a gap in the port, not a match. The gap is closed
+when Blood can tell a letter from a mark exactly, or when the two Unicode versions agree; then the
+table is regenerated from Go's tables (the generator is a scratch program outside the repository, as
+the vectors of the audit chain are). Checks: a Go program copies normalizeTag verbatim and runs it on
+4,510,252 inputs (every code point alone, between letters, and beside a space and a colon; 60,000
+random texts up to 12 characters; 2,000 texts up to 90 characters), and Blood's `normalize_tag` runs
+on the same list. 4,436,439 results are equal, and the other 73,813 are refused, each with a gap
+character in the input; no other difference. Tests: `tags_test.blood` (the ASCII rules, the accented,
+Cyrillic, Greek and CJK texts, digits and letter numbers, the 64-byte cut that leaves a dash, the
+refusal of a mark, a circled letter and a newer letter, and `is_gap` at the range ends), and the
+route test of the tag bookmark (the stored tag and scope id 0, the view on the connection that has the
+tag and not on the other, the refusal of a gap tag, the update, the blank tag). HTTP cross-check, the
+Go binary and the Blood binary with the same 70 tag texts (create, then update of a seeded bookmark):
+the same status and body in 132 of 141 answers. The 9 others: three texts with a mark or a circled
+letter that Go normalises and Blood refuses; one text of a letter newer than Unicode 17 (Go strips it
+to nothing: 400 "tag is required", Blood refuses with the gap message); and the owner's plain list,
+where Go answers `mine` false and Blood `mine` true (not a tag difference: Go's list does not set
+`mine`, and this build does; left as it is).
 
 `POST /api/bookmarks/import-winscp` (bookmarks.go importWinSCPHandler) reads a WinSCP.ini as the raw
 body and answers `{"found", "imported", "skipped"}`. The parser (`winscp_parse`, `winscp_unescape`) is
@@ -874,8 +907,11 @@ as of 2026-12-30.
 - **Bookmark shares.** `share_token` on `GET /api/bookmarks?conn=ID` and
   `POST /api/bookmarks/resolve`.
 - **Folder-share revalidation.**
-- **Tag-scoped bookmarks.** Create and update need Unicode letter classes. Existing
-  Go-stored tag bookmarks are shown and matched case-insensitively.
+- **Tag-scoped bookmarks, the gap.** A tag with a combining mark, a circled letter or a
+  character newer than Unicode 17 is refused (400); Go normalises some of them. Closed when
+  Blood tells marks from letters exactly, or when the Unicode versions agree and `TAG_GAP`
+  is regenerated (the tag scope paragraph above). Go-stored tag bookmarks are shown and
+  matched case-insensitively.
 - **2FA enrollment.** `/api/auth/2fa/setup`, `enable`, `disable` and `recovery`
   need a QR encoder.
 - **Audit CSV export.** Refused with 400 until it is ported.

@@ -6,10 +6,11 @@ namespace wrm.bookmarks
 // storage, the connection view (applies, the start directory) and the path helpers; the routes are
 // in bookmarks_routes.blood.
 //
-// Not ported here (blood/PORTING.md lists them too): a tag bookmark cannot be created or changed
-// (Go's tag normalisation needs Unicode letter classes); a tag bookmark that Go stored is still
-// shown, matched on the connection's tags by a case-insensitive comparison. Not ported at all:
-// reorder, resolve (one bookmark for several connections), the WinSCP import and the shares.
+// A tag scope is normalized by wrm.tags (tags.blood). A tag with a character that cannot be checked the
+// way Go checks it is refused (TagGap), and so is an empty one (TagRequired); blood/PORTING.md has the
+// gap. A tag bookmark that Go stored is shown, matched on the connection's tags by a case-insensitive
+// comparison. Not ported at all: the share access (share_token) and resolve (one bookmark for several
+// connections).
 
 pub const MAX_PER_USER: i64 = 1000
 pub const MAX_PATH: u64 = 1024
@@ -35,7 +36,8 @@ pub enum BookmarkError {
     ColorBad,           // "color must be #rrggbb"
     FolderNotFound,     // "folder not found"
     ConnectionNotFound, // "connection not found"
-    TagNotPorted,       // "tag bookmarks are not ported to this build yet" (the route's text)
+    TagRequired,        // "tag is required"
+    TagGap,             // a tag character this build cannot check (the route's text, BK_TAG_GAP)
     UnknownScope,       // "unknown scope %q" (the route names the value)
     SharedNotGlobal,    // "only global bookmarks can be shared"
     TooMany,            // "at most 1000 bookmarks per user"
@@ -49,7 +51,8 @@ pub struct BookmarkInput {
     note: str,
     color: str,
     scope: str,      // "global", "folder" or "connection" (any case, trimmed; "" and "all" are global)
-    scope_id: i64,   // the folder or connection id; 0 for global
+    scope_id: i64,   // the folder or connection id; 0 for global and tag
+    tag: str,        // the tag of a "tag" scope, as the client sends it (normalized by normalized())
     start_dir: bool,
     shared: bool,
     sort: i64,       // 0 on a create means "after the last one"
@@ -148,6 +151,18 @@ pub fn owns_connection(user_id: i64, id: i64) -> bool needs { sql.Db } fails { s
     n == 1
 }
 
+// The stored tag of a tag scope: normalized as Go does (wrm.tags). TagGap for a character that cannot
+// be checked, TagRequired when nothing is left.
+pub fn scope_tag(raw: str) -> str fails { BookmarkError } {
+    let t = try { wrm.tags.normalize_tag(raw)? } catch {
+        wrm.tags.TagError.Gap => fail BookmarkError.TagGap,
+    }
+    if t.len() == 0 {
+        fail BookmarkError.TagRequired
+    }
+    t
+}
+
 // validateBookmark: the checks in Go's order, with the trimmed text. The result is the value stored.
 pub fn normalized(owner: i64, move input: BookmarkInput) -> BookmarkInput needs { sql.Db } fails { sql.Error, BookmarkError } {
     let path = wrm.snippets.go_trim(input.path)
@@ -174,7 +189,7 @@ pub fn normalized(owner: i64, move input: BookmarkInput) -> BookmarkInput needs 
         fail BookmarkError.ColorBad
     }
     let kind = scope_kind(input.scope)
-    let sid = if kind == "global" { 0i64 } else { input.scope_id }
+    let sid = if kind == "global" || kind == "tag" { 0i64 } else { input.scope_id }
     if kind == "folder" {
         let owned = owns_folder(owner, sid)?
         if sid <= 0 || !owned {
@@ -187,10 +202,8 @@ pub fn normalized(owner: i64, move input: BookmarkInput) -> BookmarkInput needs 
             fail BookmarkError.ConnectionNotFound
         }
     }
-    if kind == "tag" {
-        fail BookmarkError.TagNotPorted
-    }
-    if kind != "global" && kind != "folder" && kind != "connection" {
+    let tag = if kind == "tag" { scope_tag(input.tag)? } else { "" }
+    if kind != "global" && kind != "folder" && kind != "connection" && kind != "tag" {
         fail BookmarkError.UnknownScope
     }
     if input.shared && kind != "global" {
@@ -203,6 +216,7 @@ pub fn normalized(owner: i64, move input: BookmarkInput) -> BookmarkInput needs 
         color: color,
         scope: kind,
         scope_id: sid,
+        tag: tag,
         start_dir: input.start_dir,
         shared: input.shared,
         sort: input.sort,
@@ -249,11 +263,12 @@ pub fn create(user_id: i64, move input: BookmarkInput, now: str) -> i64 needs { 
     let path = s.path
     let scope_kind = s.scope
     let scope_id = s.scope_id
+    let tag = s.tag
     let color = s.color
     let note = s.note
     let start_dir = bflag(s.start_dir)
     let shared = bflag(s.shared)
-    sql"INSERT INTO bookmarks (user_id, name, path, scope, scope_id, tag, color, note, start_dir, shared, sort, created_at, updated_at) VALUES ($user_id, $name, $path, $scope_kind, $scope_id, '', $color, $note, $start_dir, $shared, $sort_no, $now, $now)".exec()?
+    sql"INSERT INTO bookmarks (user_id, name, path, scope, scope_id, tag, color, note, start_dir, shared, sort, created_at, updated_at) VALUES ($user_id, $name, $path, $scope_kind, $scope_id, $tag, $color, $note, $start_dir, $shared, $sort_no, $now, $now)".exec()?
     sql.scalar<i64>("SELECT last_insert_rowid()", [])?
 }
 
@@ -268,12 +283,13 @@ pub fn update(caller_id: i64, id: i64, move input: BookmarkInput, now: str) need
     let path = s.path
     let scope_kind = s.scope
     let scope_id = s.scope_id
+    let tag = s.tag
     let color = s.color
     let note = s.note
     let start_dir = bflag(s.start_dir)
     let shared = bflag(s.shared)
     let sort_no = s.sort
-    let _ = sql"UPDATE bookmarks SET name = $name, path = $path, scope = $scope_kind, scope_id = $scope_id, tag = '', color = $color, note = $note, start_dir = $start_dir, shared = $shared, sort = $sort_no, updated_at = $now WHERE id = $id".exec()?
+    let _ = sql"UPDATE bookmarks SET name = $name, path = $path, scope = $scope_kind, scope_id = $scope_id, tag = $tag, color = $color, note = $note, start_dir = $start_dir, shared = $shared, sort = $sort_no, updated_at = $now WHERE id = $id".exec()?
 }
 
 // Deletes a bookmark of the caller. NotFound for another user's or a missing one.
@@ -629,7 +645,7 @@ pub fn winscp_parse(text: str) -> Vec<BookmarkInput> {
         }
         seen.insert(key, "1")
         let note = if site.len() > 0 { "WinSCP: ${site}" } else { "WinSCP" }
-        out.push(BookmarkInput { name: name, path: v, note: note, color: "", scope: "global", scope_id: 0, start_dir: false, shared: false, sort: 0 })
+        out.push(BookmarkInput { name: name, path: v, note: note, color: "", scope: "global", scope_id: 0, tag: "", start_dir: false, shared: false, sort: 0 })
     }
     out
 }
