@@ -1,0 +1,55 @@
+namespace wrm.serve
+
+// GET /api/admin/audit/verify (audit.go apiAdminAuditHandler, the verify branch): the chain check of
+// the audit log, against the newest signed mark this process remembers (audit_mark_memory.blood).
+// An administrator, or a security auditor, may read it (roles.go requireAuditRead); the answer and
+// the admin.audit_verify entry are Go's.
+//
+// Deviations: a key that cannot be read is 503 (Go checks the entries without the key); the
+// unsigned and weak counts are 0 (see audit_store.blood verify_answer); the answer has no trailing
+// newline.
+
+// requireAuditRead: an administrator or a security auditor, and not a disabled account. Anything
+// else is 403 with Go's message.
+priv fn audit_reader(req: http.Request) -> i64 needs { sql.Db, std.sys.Env, std.sys.Clock } fails { http.Answered } {
+    let user = session_user(req)?
+    let found = try {
+        wrm.users.load_user_by_id(user)?
+    } catch {
+        _ => fail http.Answered { answer: json_error(503, wrm.users.DB_DOWN_MESSAGE) }
+    }
+    let .Some(u) = found else {
+        fail http.Answered { answer: json_error(401, "Unauthorized") }
+    }
+    let role = wrm.users.role_of(wrm.users.user_is_admin(u), u.role)
+    let allowed = !wrm.users.user_disabled(u) && (role == wrm.users.ROLE_ADMIN || role == wrm.users.ROLE_AUDITOR)
+    if !allowed {
+        fail http.Answered { answer: json_error(403, "Admin or security auditor access required") }
+    }
+    user
+}
+
+// The key message: the chain is keyed, so it cannot be checked without the database key.
+pub const AUDIT_KEY_MESSAGE: str = "The encryption key cannot be read, so the audit log cannot be checked: start WRM with its key"
+
+pub fn admin_audit_verify_route(req: http.Request) -> http.Response needs { sql.Db, std.sys.Env, std.sys.Clock, std.sys.Fs, std.sys.Stdio, wrm.audit_queue.AuditQueue, wrm.audit_mark_memory.AuditMarkMemory } fails { http.Answered } {
+    let who = audit_reader(req)?
+    let out = try {
+        wrm.store.ensure_schema()?
+        let stored = wrm.store.load_all()?
+        let env = env_map()
+        let db_path = env.lookup("DB_PATH") ?? "wrm.db"
+        let key = try { wrm.crypto.load_key(db_path)? } catch {
+            _ => fail http.Answered { answer: json_error(503, AUDIT_KEY_MESSAGE) },
+        }
+        let known = wrm.audit_mark_memory.AuditMarkMemory.remembered().last_id
+        let (value, details) = wrm.audit.verify_answer(key.view_of(), known)?
+        let username = username_of(who)
+        let ip = ip_of(req, stored, env)
+        audit_write(stored, env, ip, who, username, "admin.audit_verify", "", details)
+        json_ok(value)
+    } catch {
+        _ => fail http.Answered { answer: json_error(503, ADM_DB_DOWN) },
+    }
+    out
+}

@@ -134,6 +134,11 @@ service WrmApi {
     @http.post(path: "/api/auth/step-up")
     @http.request(req)
     fn auth_step_up(req: http.Request) -> http.Response fails { http.Answered }
+
+    // The audit chain check (admin_audit_routes.blood): GET /api/admin/audit/verify.
+    @http.get(path: "/api/admin/audit/verify")
+    @http.request(req)
+    fn admin_audit_verify(req: http.Request) -> http.Response fails { http.Answered }
 }
 
 // The layer reads and writes the real database, the same resolution the
@@ -433,7 +438,7 @@ priv fn join_choices(choices: Vec<str>) -> str {
     out
 }
 
-layer WrmApi.Sqlite: WrmApi needs { sql.Db, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Fs, std.sys.Stdio, wrm.login_limit.LoginLimit, wrm.audit_queue.AuditQueue } {
+layer WrmApi.Sqlite: WrmApi needs { sql.Db, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Fs, std.sys.Stdio, wrm.login_limit.LoginLimit, wrm.audit_queue.AuditQueue, wrm.audit_mark_memory.AuditMarkMemory } {
 
     fn version() -> VersionInfo {
         VersionInfo { version: "wrm-blood 0.2.0 (Blood port of WRM PRO)" }
@@ -1030,6 +1035,11 @@ layer WrmApi.Sqlite: WrmApi needs { sql.Db, std.sys.Env, std.sys.Random, std.sys
     // The step-up confirmation (step_up_routes.blood).
     fn auth_step_up(req: http.Request) -> http.Response fails { http.Answered } {
         auth_step_up_route(req)?
+    }
+
+    // The audit chain check (admin_audit_routes.blood).
+    fn admin_audit_verify(req: http.Request) -> http.Response fails { http.Answered } {
+        admin_audit_verify_route(req)?
     }
 }
 
