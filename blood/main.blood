@@ -156,7 +156,7 @@ pub fn main() -> u8 needs { std.sys.Host } fails { std.sys.IoError, settings.Set
         let port16 = if port == 0 || port > 65535 { 8787 } else { port.to_u16() }
         // StaticUi wraps the API app: everything outside /api/ is served
         // from the static tree (BLOOD_STATIC_DIR, default "static").
-        provide { serve.StaticUi, serve.WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, serve.WrmApi.Http.App, std.sys.Random.Live, sql.sqlite.Open(db_path, .{}) } {
+        provide { serve.StaticUi, serve.WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, serve.WrmApi.Http.App, std.sys.Random.Live, sql.sqlite.Open(db_path, .{}) } {
             wrm.store.ensure_schema()?
             // The encryption key (Go's initEncryptionKey, before the listener): loaded, made
             // when the database holds nothing encrypted, or refused with Go's message.

@@ -177,16 +177,17 @@ const CSRF_MESSAGE: str = "Request blocked by CSRF protection — reload the pag
 // audit_write keeps Go's rules: the gate (audit_enabled; the admin. and security. actions are
 // always recorded), the 4000-byte cut of the details, the program-log line, and the chained
 // write with the data key. The key is read at each write (wrm.crypto.load_key), so it is the
-// one the database and its mark were made with; a key that cannot be read writes nothing. A
-// database with no key gets the unsigned row Go's auditAppend writes. A failed write is logged
-// and the request goes on: Go keeps such an entry for a retry (keepWrite), this build does not.
+// one the database and its mark were made with. A database with no key gets the unsigned row
+// Go's auditAppend writes. The write goes through the queue (audit_queue.blood, keepWrite): an
+// entry the database does not take waits in memory and is written in order later, and the
+// request goes on. A key that cannot be read is a failed write, so the entry waits too.
 
 // audit_wanted is auditEnabled (audit.go).
 priv fn audit_wanted(action: str, stored: Map<str, str>, env: Map<str, str>) -> bool {
     action.starts_with("security.") || action.starts_with("admin.") || wrm.settings.setting_bool("audit_enabled", stored, env)
 }
 
-priv fn audit_write(stored: Map<str, str>, env: Map<str, str>, ip: str, user_id: i64, username: str, action: str, target: str, details: str) needs { sql.Db, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+priv fn audit_write(stored: Map<str, str>, env: Map<str, str>, ip: str, user_id: i64, username: str, action: str, target: str, details: str) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio, wrm.audit_queue.AuditQueue } {
     if !audit_wanted(action, stored, env) {
         return
     }
@@ -198,20 +199,15 @@ priv fn audit_write(stored: Map<str, str>, env: Map<str, str>, ip: str, user_id:
     let target_q = wrm.audit.json_str(target)
     std.sys.Stdio.eprintln("AUDIT action=${action} user=${user_q} ip=${ip} target=${target_q} ${det}")
     let db_path = env.lookup("DB_PATH") ?? "wrm.db"
-    let key = try { wrm.crypto.load_key(db_path)? } catch {
-        wrm.crypto.CryptoError.NoKey => Vec.new<u8>(),
+    let (key, key_ok) = try { (wrm.crypto.load_key(db_path)?, true) } catch {
+        wrm.crypto.CryptoError.NoKey => (Vec.new<u8>(), true),
         _ => {
-            std.sys.Stdio.eprintln("Audit entry ${action} is not stored: the encryption key cannot be read.")
-            return
+            std.sys.Stdio.eprintln("Audit entry ${action}: the encryption key cannot be read; the entry waits for a retry.")
+            (Vec.new<u8>(), false)
         }
     }
-    let e = wrm.audit.AuditEntry { ts: ts.clone(), user_id: user_id, username: username.clone(), ip: ip.clone(), action: action.clone(), target: target.clone(), details: det, conn_id: 0i64, session_id: 0i64 }
-    let _ = try { wrm.audit.write_entry(key.view_of(), e, ts)? } catch {
-        _ => {
-            std.sys.Stdio.eprintln("Audit entry ${action} is not stored now: the database or the audit chain refused it. WRM does not keep it for a retry yet.")
-            0i64
-        }
-    }
+    let e = wrm.audit.AuditEntry { ts: ts, user_id: user_id, username: username.clone(), ip: ip.clone(), action: action.clone(), target: target.clone(), details: det, conn_id: 0i64, session_id: 0i64 }
+    wrm.audit_queue.AuditQueue.keep(move e, key, key_ok)
 }
 
 // The name an entry carries for a user id (Go's auditLog reads the users table): "" when the
@@ -236,7 +232,7 @@ priv fn username_of(user_id: i64) -> str needs { sql.Db, std.sys.Stdio } {
 // created answers 500 "Server error", whatever the reason (finishLogin).
 // method is the Go method of the sign-in: "password", or "register" for the first sign-in
 // after a registration (finishLogin's argument).
-priv fn finish_sign_in(req: http.Request, user: wrm.users.UserRow, stored: Map<str, str>, env: Map<str, str>, fwd: wrm.users.ForwardHeaders, trusted: bool, now: std.time.Timestamp, ip: str, method: str) -> (http.Response, bool) needs { sql.Db, std.sys.Random, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { http.Answered, sql.Error } {
+priv fn finish_sign_in(req: http.Request, user: wrm.users.UserRow, stored: Map<str, str>, env: Map<str, str>, fwd: wrm.users.ForwardHeaders, trusted: bool, now: std.time.Timestamp, ip: str, method: str) -> (http.Response, bool) needs { sql.Db, std.sys.Random, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio, wrm.audit_queue.AuditQueue } fails { http.Answered, sql.Error } {
     let method_q = wrm.audit.json_str(method)
     let (lock_on, _, _, _) = wrm.users.effective_lockdown(stored, env)
     if lock_on && !wrm.users.user_break_glass(user) {
@@ -303,7 +299,7 @@ priv fn name_lock_message(retry_mins: u64) -> str {
 // ended. The audit entries and the messages are Go's; a right password is Right
 // only when the sign-in completed (finishLoginAs clears the counts there, after
 // the lockdown and the session).
-priv fn password_step(req: http.Request, username: str, password: str, found: Option<wrm.users.UserRow>, ip: str, now: std.time.Timestamp, lock: str, stored: Map<str, str>, env: Map<str, str>, fwd: wrm.users.ForwardHeaders, trusted: bool) -> (http.Response, GuessEnd) needs { sql.Db, std.sys.Random, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+priv fn password_step(req: http.Request, username: str, password: str, found: Option<wrm.users.UserRow>, ip: str, now: std.time.Timestamp, lock: str, stored: Map<str, str>, env: Map<str, str>, fwd: wrm.users.ForwardHeaders, trusted: bool) -> (http.Response, GuessEnd) needs { sql.Db, std.sys.Random, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio, wrm.audit_queue.AuditQueue } {
     let .Some(user) = found else {
         // The dummy hash keeps a failed sign-in the same cost whether or not the
         // account exists (users.go). A wrong guess, counted for the name.
@@ -366,7 +362,7 @@ priv fn password_step(req: http.Request, username: str, password: str, found: Op
     out
 }
 
-layer WrmApi.Sqlite: WrmApi needs { sql.Db, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Fs, std.sys.Stdio, wrm.login_limit.LoginLimit } {
+layer WrmApi.Sqlite: WrmApi needs { sql.Db, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Fs, std.sys.Stdio, wrm.login_limit.LoginLimit, wrm.audit_queue.AuditQueue } {
 
     fn version() -> VersionInfo {
         VersionInfo { version: "wrm-blood 0.2.0 (Blood port of WRM PRO)" }
@@ -986,7 +982,7 @@ priv fn cookie_of(res: http.TestRes, name: str) -> str {
 }
 
 test "version endpoint answers" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, WrmApi.Http.App, http.Call.Loopback } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, WrmApi.Http.App, http.Call.Loopback } {
         let api = WrmApi.Http.Client { base: "http://local" }
         let v = api.version()?
         assert v.version.contains("wrm-blood")
@@ -994,7 +990,7 @@ test "version endpoint answers" {
 }
 
 test "settings endpoint lists the full table" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, WrmApi.Http.App, http.Call.Loopback } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, WrmApi.Http.App, http.Call.Loopback } {
         let api = WrmApi.Http.Client { base: "http://local" }
         let all = api.settings()?
         assert all.len() == 231
@@ -1002,7 +998,7 @@ test "settings endpoint lists the full table" {
 }
 
 test "settings endpoint validates and stores a write" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, WrmApi.Http.App, http.Call.Loopback } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, WrmApi.Http.App, http.Call.Loopback } {
         // a write without the CSRF header is refused, before anything is stored
         let blocked = http.call_req(http.TestReq.post("/api/settings/registration").body_json("{\"value\":\"open\"}"))
         assert blocked.status == 403
@@ -1023,7 +1019,7 @@ test "settings endpoint validates and stores a write" {
 }
 
 test "config: first run before any account" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, WrmApi.Http.App, http.Call.Loopback } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, WrmApi.Http.App, http.Call.Loopback } {
         let res = http.call_req(http.TestReq.get("/api/auth/config"))
         assert res.status == 200
         let body = res.body_text()?
@@ -1039,7 +1035,7 @@ test "config: first run before any account" {
 }
 
 test "config: after an account exists" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, WrmApi.Http.App, http.Call.Loopback } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, WrmApi.Http.App, http.Call.Loopback } {
         let _ = seed_user("alice", "hunter2", 1, 0, 0, 0)?
         let res = http.call_req(http.TestReq.get("/api/auth/config"))
         assert res.status == 200
@@ -1052,7 +1048,7 @@ test "config: after an account exists" {
 }
 
 test "config: registration opens with the setting" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, WrmApi.Http.App, http.Call.Loopback } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, WrmApi.Http.App, http.Call.Loopback } {
         let _ = seed_user("alice", "hunter2", 1, 0, 0, 0)?
         let _ = wrm.store.save("registration", "open")?
         let res = http.call_req(http.TestReq.get("/api/auth/config"))
@@ -1062,7 +1058,7 @@ test "config: registration opens with the setting" {
 }
 
 test "login: bad JSON is refused" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, WrmApi.Http.App, http.Call.Loopback } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, WrmApi.Http.App, http.Call.Loopback } {
         let res = http.call_req(http.TestReq.post("/api/auth/login").header("X-WRM-Request", "1").body_text("not json"))
         assert res.status == 400
         assert (res.body_text()?).contains("\"error\":\"Bad JSON\"")
@@ -1070,7 +1066,7 @@ test "login: bad JSON is refused" {
 }
 
 test "login: unknown user is invalid credentials" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, WrmApi.Http.App, http.Call.Loopback } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, WrmApi.Http.App, http.Call.Loopback } {
         let _ = seed_user("alice", "hunter2", 1, 0, 0, 0)?
         let res = http.call_req(http.TestReq.post("/api/auth/login").header("X-WRM-Request", "1").body_json("{\"username\":\"bob\",\"password\":\"hunter2\"}"))
         assert res.status == 401
@@ -1079,7 +1075,7 @@ test "login: unknown user is invalid credentials" {
 }
 
 test "login: wrong password is invalid credentials" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, WrmApi.Http.App, http.Call.Loopback } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, WrmApi.Http.App, http.Call.Loopback } {
         let _ = seed_user("alice", "hunter2", 1, 0, 0, 0)?
         let res = http.call_req(http.TestReq.post("/api/auth/login").header("X-WRM-Request", "1").body_json("{\"username\":\"alice\",\"password\":\"wrong\"}"))
         assert res.status == 401
@@ -1088,7 +1084,7 @@ test "login: wrong password is invalid credentials" {
 }
 
 test "login: the right password signs in and answers me" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, WrmApi.Http.App, http.Call.Loopback } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, WrmApi.Http.App, http.Call.Loopback } {
         let _ = seed_user("alice", "hunter2", 1, 0, 0, 0)?
         let res = http.call_req(http.TestReq.post("/api/auth/login").header("X-WRM-Request", "1").body_json("{\"username\":\"alice\",\"password\":\"hunter2\"}").header("User-Agent", "wrm-test"))
         assert res.status == 200
@@ -1110,7 +1106,7 @@ test "login: the right password signs in and answers me" {
 }
 
 test "login: a restricted account's session is restricted" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, WrmApi.Http.App, http.Call.Loopback } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, WrmApi.Http.App, http.Call.Loopback } {
         // must_change_password: the session starts restricted (restrictionFor)
         wrm.store.ensure_schema()?
         wrm.users.ensure_schema()?
@@ -1125,7 +1121,7 @@ test "login: a restricted account's session is restricted" {
 }
 
 test "login: disabled account is refused" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, WrmApi.Http.App, http.Call.Loopback } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, WrmApi.Http.App, http.Call.Loopback } {
         let _ = seed_user("alice", "hunter2", 0, 1, 0, 0)?
         let res = http.call_req(http.TestReq.post("/api/auth/login").header("X-WRM-Request", "1").body_json("{\"username\":\"alice\",\"password\":\"hunter2\"}"))
         assert res.status == 403
@@ -1134,7 +1130,7 @@ test "login: disabled account is refused" {
 }
 
 test "login: a 2FA account is refused, never skipped" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, WrmApi.Http.App, http.Call.Loopback } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, WrmApi.Http.App, http.Call.Loopback } {
         let _ = seed_user("alice", "hunter2", 0, 0, 1, 0)?
         let res = http.call_req(http.TestReq.post("/api/auth/login").header("X-WRM-Request", "1").body_json("{\"username\":\"alice\",\"password\":\"hunter2\"}"))
         assert res.status == 403
@@ -1143,7 +1139,7 @@ test "login: a 2FA account is refused, never skipped" {
 }
 
 test "login: the account locks after the allowed failures" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, WrmApi.Http.App, http.Call.Loopback } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, WrmApi.Http.App, http.Call.Loopback } {
         let _ = seed_user("alice", "hunter2", 0, 0, 0, 0)?
         let _ = wrm.store.save("login_max_failures", "3")?
         // three wrong passwords: counted, the third one locks the account
@@ -1162,7 +1158,7 @@ test "login: the account locks after the allowed failures" {
 }
 
 test "login: lockdown refuses everyone but the break-glass administrator" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, WrmApi.Http.App, http.Call.Loopback } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, WrmApi.Http.App, http.Call.Loopback } {
         let _ = seed_user("alice", "hunter2", 0, 0, 0, 0)?
         let _ = seed_user("boss", "bossPass", 1, 0, 0, 1)? // break-glass admin
         let _ = wrm.store.save("_lockdown", "{\"on\":true,\"reason\":\"maintenance\"}")?
@@ -1177,7 +1173,7 @@ test "login: lockdown refuses everyone but the break-glass administrator" {
 
 test "login: the environment forces the lockdown" {
     let patch = try { std.sys.EnvPatch.new().set("WRM_LOCKDOWN", "1")? } catch { std.Malformed => std.sys.EnvPatch.new() }
-    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Fixed(std.sys.EnvMap.apply(std.sys.EnvMap.empty(), patch)), std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, WrmApi.Http.App, http.Call.Loopback } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Fixed(std.sys.EnvMap.apply(std.sys.EnvMap.empty(), patch)), std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, WrmApi.Http.App, http.Call.Loopback } {
         let _ = seed_user("boss", "bossPass", 1, 0, 0, 1)?
         let res = http.call_req(http.TestReq.post("/api/auth/login").header("X-WRM-Request", "1").body_json("{\"username\":\"boss\",\"password\":\"bossPass\"}"))
         assert res.status == 200 // the break-glass administrator is exempt
@@ -1188,7 +1184,7 @@ test "login: the environment forces the lockdown" {
 }
 
 test "me: no session is unauthorized" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, WrmApi.Http.App, http.Call.Loopback } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, WrmApi.Http.App, http.Call.Loopback } {
         let res = http.call_req(http.TestReq.get("/api/auth/me"))
         assert res.status == 401
         assert (res.body_text()?).contains("\"error\":\"Unauthorized\"")
@@ -1196,7 +1192,7 @@ test "me: no session is unauthorized" {
 }
 
 test "me: an expired session is unauthorized" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, WrmApi.Http.App, http.Call.Loopback } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, WrmApi.Http.App, http.Call.Loopback } {
         let id = seed_user("alice", "hunter2", 0, 0, 0, 0)?
         seed_session(id, "oldtoken", -3600)? // expired an hour ago
         let res = http.call_req(http.TestReq.get("/api/auth/me").header("Cookie", "wrm_session=oldtoken"))
@@ -1206,7 +1202,7 @@ test "me: an expired session is unauthorized" {
 }
 
 test "logout: ends the session and clears the cookie" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, WrmApi.Http.App, http.Call.Loopback } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, WrmApi.Http.App, http.Call.Loopback } {
         let id = seed_user("alice", "hunter2", 0, 0, 0, 0)?
         seed_session(id, "tok123", 30 * 86400)?
         let res = http.call_req(http.TestReq.post("/api/auth/logout").header("X-WRM-Request", "1").header("Cookie", "wrm_session=tok123"))
@@ -1222,7 +1218,7 @@ test "logout: ends the session and clears the cookie" {
 }
 
 test "logout: without a session is still ok" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, WrmApi.Http.App, http.Call.Loopback } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, WrmApi.Http.App, http.Call.Loopback } {
         let res = http.call_req(http.TestReq.post("/api/auth/logout").header("X-WRM-Request", "1"))
         assert res.status == 200
         assert (res.body_text()?).contains("\"status\":\"ok\"")
@@ -1230,7 +1226,7 @@ test "logout: without a session is still ok" {
 }
 
 test "login and logout refuse a request without the CSRF header" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, WrmApi.Http.App, http.Call.Loopback } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, WrmApi.Http.App, http.Call.Loopback } {
         let _ = seed_user("alice", "hunter2", 0, 0, 0, 0)?
         let bare = http.call_req(http.TestReq.post("/api/auth/login").body_json("{\"username\":\"alice\",\"password\":\"hunter2\"}"))
         assert bare.status == 403
@@ -1241,7 +1237,7 @@ test "login and logout refuse a request without the CSRF header" {
 }
 
 test "login refuses a cross-site origin and accepts its own host" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, WrmApi.Http.App, http.Call.Loopback } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, WrmApi.Http.App, http.Call.Loopback } {
         let _ = seed_user("alice", "hunter2", 0, 0, 0, 0)?
         let evil = http.call_req(http.TestReq.post("/api/auth/login").header("X-WRM-Request", "1").header("Origin", "https://evil.example").header("Host", "wrm.local").body_json("{\"username\":\"alice\",\"password\":\"hunter2\"}"))
         assert evil.status == 403
@@ -1251,7 +1247,7 @@ test "login refuses a cross-site origin and accepts its own host" {
 }
 
 test "login: a body over the 1 MB API cap is refused" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, WrmApi.Http.App, http.Call.Loopback } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, WrmApi.Http.App, http.Call.Loopback } {
         let big = Vec.new<u8>()
         for i in 0..MAX_API_BODY + 1 {
             big.push(97)
@@ -1264,7 +1260,7 @@ test "login: a body over the 1 MB API cap is refused" {
 }
 
 test "a wrong method on login is refused" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, WrmApi.Http.App, http.Call.Loopback } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, WrmApi.Http.App, http.Call.Loopback } {
         // the router answers 405 for a GET on the POST-only route (Go's
         // handler writes "Method not allowed" with the same status)
         let res = http.call_req(http.TestReq.get("/api/auth/login"))
@@ -1284,7 +1280,7 @@ priv fn register_req(body: str) -> http.TestReq {
 }
 
 test "register: the first account without the setup code is refused" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, WrmApi.Http.App, http.Call.Loopback } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, WrmApi.Http.App, http.Call.Loopback } {
         wrm.store.ensure_schema()?
         wrm.users.ensure_schema()?
         let _ = wrm.setup_code.create()?
@@ -1296,7 +1292,7 @@ test "register: the first account without the setup code is refused" {
 }
 
 test "register: a wrong setup code is refused" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, WrmApi.Http.App, http.Call.Loopback } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, WrmApi.Http.App, http.Call.Loopback } {
         wrm.store.ensure_schema()?
         wrm.users.ensure_schema()?
         let _ = wrm.setup_code.create()?
@@ -1309,7 +1305,7 @@ test "register: a wrong setup code is refused" {
 }
 
 test "register: with no stored setup code the first account is refused" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, WrmApi.Http.App, http.Call.Loopback } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, WrmApi.Http.App, http.Call.Loopback } {
         wrm.store.ensure_schema()?
         wrm.users.ensure_schema()?
         let res = http.call_req(register_req("{\"username\":\"demo-admin\",\"password\":\"correct-horse\",\"setup_code\":\"ABCD-EFGH-JKLM\"}"))
@@ -1320,7 +1316,7 @@ test "register: with no stored setup code the first account is refused" {
 }
 
 test "register: the right setup code makes the administrator and retires the code" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, WrmApi.Http.App, http.Call.Loopback } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, WrmApi.Http.App, http.Call.Loopback } {
         wrm.store.ensure_schema()?
         wrm.users.ensure_schema()?
         let code = wrm.setup_code.create()?
@@ -1341,7 +1337,7 @@ test "register: the right setup code makes the administrator and retires the cod
 }
 
 test "register: a refused first-run choice creates nothing and keeps the code" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, WrmApi.Http.App, http.Call.Loopback } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, WrmApi.Http.App, http.Call.Loopback } {
         wrm.store.ensure_schema()?
         wrm.users.ensure_schema()?
         let code = wrm.setup_code.create()?
@@ -1357,7 +1353,7 @@ test "register: a refused first-run choice creates nothing and keeps the code" {
 }
 
 test "config: the first run asks for the setup code only while one is stored" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, WrmApi.Http.App, http.Call.Loopback } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, WrmApi.Http.App, http.Call.Loopback } {
         wrm.store.ensure_schema()?
         wrm.users.ensure_schema()?
         let before = http.call_req(http.TestReq.get("/api/auth/config"))
@@ -1369,7 +1365,7 @@ test "config: the first run asks for the setup code only while one is stored" {
 }
 
 test "register: closed registration is refused" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, WrmApi.Http.App, http.Call.Loopback } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, WrmApi.Http.App, http.Call.Loopback } {
         let _ = seed_user("demo-admin", "hunter2", 1, 0, 0, 0)?
         // registration defaults to closed once an account exists
         let res = http.call_req(register_req("{\"username\":\"demo-user\",\"password\":\"correct-horse\"}"))
@@ -1380,7 +1376,7 @@ test "register: closed registration is refused" {
 }
 
 test "register: open registration creates the account with a verifying hash" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, WrmApi.Http.App, http.Call.Loopback } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, WrmApi.Http.App, http.Call.Loopback } {
         let _ = seed_user("demo-admin", "hunter2", 1, 0, 0, 0)?
         let _ = wrm.store.save("registration", "open")?
         // an e-mail field is sent too: this build does not read it (a
@@ -1406,7 +1402,7 @@ test "register: open registration creates the account with a verifying hash" {
 }
 
 test "register: the new account signs in through login" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, WrmApi.Http.App, http.Call.Loopback } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, WrmApi.Http.App, http.Call.Loopback } {
         let _ = seed_user("demo-admin", "hunter2", 1, 0, 0, 0)?
         let _ = wrm.store.save("registration", "open")?
         let made = http.call_req(register_req("{\"username\":\"demo-user\",\"password\":\"correct-horse\"}"))
@@ -1421,7 +1417,7 @@ test "register: the new account signs in through login" {
 }
 
 test "register: a taken username is refused" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, WrmApi.Http.App, http.Call.Loopback } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, WrmApi.Http.App, http.Call.Loopback } {
         let _ = seed_user("demo-admin", "hunter2", 1, 0, 0, 0)?
         let _ = wrm.store.save("registration", "open")?
         let taken = http.call_req(register_req("{\"username\":\"demo-admin\",\"password\":\"correct-horse\"}"))
@@ -1432,7 +1428,7 @@ test "register: a taken username is refused" {
 }
 
 test "register: invalid usernames and passwords are refused with Go's messages" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, WrmApi.Http.App, http.Call.Loopback } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, WrmApi.Http.App, http.Call.Loopback } {
         let _ = seed_user("demo-admin", "hunter2", 1, 0, 0, 0)?
         let _ = wrm.store.save("registration", "open")?
         // a one-character username: the length rule
@@ -1461,7 +1457,7 @@ test "register: invalid usernames and passwords are refused with Go's messages" 
 }
 
 test "register: a request without the CSRF header is refused" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, WrmApi.Http.App, http.Call.Loopback } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, WrmApi.Http.App, http.Call.Loopback } {
         let _ = seed_user("demo-admin", "hunter2", 1, 0, 0, 0)?
         let _ = wrm.store.save("registration", "open")?
         let bare = http.call_req(http.TestReq.post("/api/auth/register").body_json("{\"username\":\"demo-user\",\"password\":\"correct-horse\"}"))
@@ -1472,7 +1468,7 @@ test "register: a request without the CSRF header is refused" {
 }
 
 test "register: a bad body is Bad JSON" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, WrmApi.Http.App, http.Call.Loopback } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, WrmApi.Http.App, http.Call.Loopback } {
         let _ = seed_user("demo-admin", "hunter2", 1, 0, 0, 0)?
         let _ = wrm.store.save("registration", "open")?
         let res = http.call_req(http.TestReq.post("/api/auth/register").header("X-WRM-Request", "1").body_text("not json"))
@@ -1482,7 +1478,7 @@ test "register: a bad body is Bad JSON" {
 }
 
 test "register: a mail confirmation this build cannot send is refused" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, WrmApi.Http.App, http.Call.Loopback } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, WrmApi.Http.App, http.Call.Loopback } {
         let _ = seed_user("demo-admin", "hunter2", 1, 0, 0, 0)?
         let _ = wrm.store.save("registration", "open")?
         // mail configured in the shared database (mail.go's mail_settings row)
@@ -1503,7 +1499,7 @@ test "register: a mail confirmation this build cannot send is refused" {
 }
 
 test "register: local sign-in limited to break-glass refuses self-registration" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, WrmApi.Http.App, http.Call.Loopback } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, WrmApi.Http.App, http.Call.Loopback } {
         let _ = seed_user("demo-admin", "hunter2", 1, 0, 0, 0)?
         let _ = wrm.store.save("registration", "open")?
         let _ = wrm.store.save("local_login", "break_glass")?
@@ -1515,7 +1511,7 @@ test "register: local sign-in limited to break-glass refuses self-registration" 
 }
 
 test "register: under lockdown the account exists but is not signed in" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, WrmApi.Http.App, http.Call.Loopback } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, WrmApi.Http.App, http.Call.Loopback } {
         let _ = seed_user("demo-admin", "hunter2", 1, 0, 0, 0)?
         let _ = wrm.store.save("registration", "open")?
         let _ = wrm.store.save("_lockdown", "{\"on\":true,\"reason\":\"maintenance\"}")?
@@ -1561,7 +1557,7 @@ priv fn two_accounts() needs { sql.Db, std.sys.Clock } fails { sql.Error } {
 }
 
 test "sessions: the list needs a sign-in" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, WrmApi.Http.App, http.Call.Loopback } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, WrmApi.Http.App, http.Call.Loopback } {
         let bare = http.call_req(http.TestReq.get("/api/sessions"))
         assert bare.status == 401
         assert (bare.body_text()?).contains("\"error\":\"Unauthorized\"")
@@ -1571,7 +1567,7 @@ test "sessions: the list needs a sign-in" {
 }
 
 test "sessions: create answers 201 and the list returns the session" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, WrmApi.Http.App, http.Call.Loopback } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, WrmApi.Http.App, http.Call.Loopback } {
         two_accounts()?
         let made = post_session("tok-demo-user", "{\"name\":\"desk\",\"layout\":\"lay\"}")
         assert made.status == 201
@@ -1598,7 +1594,7 @@ test "sessions: create answers 201 and the list returns the session" {
 }
 
 test "sessions: a layout over 256 KiB is refused on create and update" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, WrmApi.Http.App, http.Call.Loopback } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, WrmApi.Http.App, http.Call.Loopback } {
         two_accounts()?
         let big = Vec.new<u8>()
         for i in 0..wrm.sessions.MAX_LAYOUT + 1 {
@@ -1620,7 +1616,7 @@ test "sessions: a layout over 256 KiB is refused on create and update" {
 }
 
 test "sessions: a locked session refuses a new layout until it is unlocked" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, WrmApi.Http.App, http.Call.Loopback } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, WrmApi.Http.App, http.Call.Loopback } {
         two_accounts()?
         let made = post_session("tok-demo-user", "{\"name\":\"s\",\"locked\":true,\"layout\":\"old\"}")
         assert made.status == 201
@@ -1641,7 +1637,7 @@ test "sessions: a locked session refuses a new layout until it is unlocked" {
 }
 
 test "sessions: another user cannot see, change or delete a session" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, WrmApi.Http.App, http.Call.Loopback } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, WrmApi.Http.App, http.Call.Loopback } {
         two_accounts()?
         let _ = post_session("tok-demo-user", "{\"name\":\"private\"}")
         let theirs = http.call_req(with_cookie(http.TestReq.get("/api/sessions"), "tok-demo-admin"))
@@ -1661,7 +1657,7 @@ test "sessions: another user cannot see, change or delete a session" {
 }
 
 test "sessions: delete needs force for a locked session" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, WrmApi.Http.App, http.Call.Loopback } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, WrmApi.Http.App, http.Call.Loopback } {
         two_accounts()?
         let _ = post_session("tok-demo-user", "{\"name\":\"s\",\"locked\":true}")
         let plain = http.call_req(with_cookie(csrf_req(http.TestReq.delete("/api/sessions/1")), "tok-demo-user"))
@@ -1675,7 +1671,7 @@ test "sessions: delete needs force for a locked session" {
 }
 
 test "sessions: an unlocked session is deleted without force" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, WrmApi.Http.App, http.Call.Loopback } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, WrmApi.Http.App, http.Call.Loopback } {
         two_accounts()?
         let _ = post_session("tok-demo-user", "{\"name\":\"plain\"}")
         let gone = http.call_req(with_cookie(csrf_req(http.TestReq.delete("/api/sessions/1")), "tok-demo-user"))
@@ -1686,7 +1682,7 @@ test "sessions: an unlocked session is deleted without force" {
 }
 
 test "sessions: a write without the CSRF header is refused before the sign-in" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, WrmApi.Http.App, http.Call.Loopback } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, WrmApi.Http.App, http.Call.Loopback } {
         two_accounts()?
         let _ = post_session("tok-demo-user", "{\"name\":\"s\"}")
         let post = http.call_req(with_cookie(http.TestReq.post("/api/sessions"), "tok-demo-user").body_json("{\"name\":\"x\"}"))
@@ -1707,7 +1703,7 @@ test "sessions: a write without the CSRF header is refused before the sign-in" {
 }
 
 test "sessions: a bad id, a blank name and a bad body are refused in Go's order" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, WrmApi.Http.App, http.Call.Loopback } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, WrmApi.Http.App, http.Call.Loopback } {
         two_accounts()?
         let _ = post_session("tok-demo-user", "{\"name\":\"s\"}")
         let bad_id = put_session("tok-demo-user", "abc", "{\"name\":\"x\"}")
@@ -1726,7 +1722,7 @@ test "sessions: a bad id, a blank name and a bad body are refused in Go's order"
 }
 
 test "sessions: a restricted session is refused with its reason" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, WrmApi.Http.App, http.Call.Loopback } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, WrmApi.Http.App, http.Call.Loopback } {
         let _ = seed_user("demo-user", "hunter2", 0, 0, 0, 0)?
         let _ = sql"UPDATE users SET must_change_password = 1 WHERE username = 'demo-user'".exec()?
         let login = http.call_req(http.TestReq.post("/api/auth/login").header("X-WRM-Request", "1").body_json("{\"username\":\"demo-user\",\"password\":\"hunter2\"}"))
@@ -1740,7 +1736,7 @@ test "sessions: a restricted session is refused with its reason" {
 }
 
 test "sessions: an auditor reads the list but cannot write" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, WrmApi.Http.App, http.Call.Loopback } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, WrmApi.Http.App, http.Call.Loopback } {
         two_accounts()?
         let _ = post_session("tok-demo-user", "{\"name\":\"s\"}")
         let _ = sql"UPDATE users SET role = 'auditor' WHERE username = 'demo-user'".exec()?
@@ -1754,7 +1750,7 @@ test "sessions: an auditor reads the list but cannot write" {
 }
 
 test "sessions: a locked sign-in session waits for the unlock in server screen-lock mode" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, WrmApi.Http.App, http.Call.Loopback } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, WrmApi.Http.App, http.Call.Loopback } {
         two_accounts()?
         let _ = sql"UPDATE auth_sessions SET locked_at = '2026-01-01 10:00:00' WHERE user_id = 1".exec()?
         // the browser lock mode leaves the server out of it (lock.go screenLockRefuses)
@@ -1781,7 +1777,7 @@ priv fn login_req(body: str) -> http.TestReq {
 }
 
 test "login: twenty failed sign-ins from one address lock it, whichever names they were for" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, WrmApi.Http.App, http.Call.Loopback } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, WrmApi.Http.App, http.Call.Loopback } {
         let _ = seed_user("demo-admin", "hunter2", 1, 0, 0, 0)?
         // the account lock is out of the way: this checks the address limit only
         let _ = wrm.store.save("login_max_failures", "50")?
@@ -1798,7 +1794,7 @@ test "login: twenty failed sign-ins from one address lock it, whichever names th
 }
 
 test "login: a locked name that belongs to no account is refused with the account-lock text" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, WrmApi.Http.App, http.Call.Loopback } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, WrmApi.Http.App, http.Call.Loopback } {
         wrm.store.ensure_schema()?
         wrm.users.ensure_schema()?
         let _ = wrm.store.save("login_max_failures", "3")?
@@ -1816,7 +1812,7 @@ test "login: a locked name that belongs to no account is refused with the accoun
 }
 
 test "login: a right password clears the account's failures, and the account lock with them" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, WrmApi.Http.App, http.Call.Loopback } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, WrmApi.Http.App, http.Call.Loopback } {
         let _ = seed_user("demo-user", "hunter2", 0, 0, 0, 0)?
         let _ = wrm.store.save("login_max_failures", "3")?
         for _i in 0..2 {
@@ -1836,7 +1832,7 @@ test "login: a right password clears the account's failures, and the account loc
 }
 
 test "login: a right password clears its own account's failures on the address, not the others" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, WrmApi.Http.App, http.Call.Loopback } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, WrmApi.Http.App, http.Call.Loopback } {
         let _ = seed_user("demo-user", "hunter2", 0, 0, 0, 0)?
         let _ = wrm.store.save("login_max_failures", "50")?
         // ten wrong passwords for demo-user on this address, then the right one: its
@@ -1856,7 +1852,7 @@ test "login: a right password clears its own account's failures on the address, 
 }
 
 test "login: a sign-in refused after the password (a disabled account) is taken back, not counted" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, WrmApi.Http.App, http.Call.Loopback } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, WrmApi.Http.App, http.Call.Loopback } {
         let _ = seed_user("demo-user", "hunter2", 0, 1, 0, 0)?
         let _ = wrm.store.save("login_max_failures", "50")?
         // a right password of a disabled account is no guess: its attempt goes back,
@@ -1872,7 +1868,7 @@ test "login: a sign-in refused after the password (a disabled account) is taken 
 }
 
 test "register: an address the limiter has locked gets no registration" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, WrmApi.Http.App, http.Call.Loopback } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, WrmApi.Http.App, http.Call.Loopback } {
         let _ = seed_user("demo-admin", "hunter2", 1, 0, 0, 0)?
         let _ = wrm.store.save("registration", "open")?
         for i in 0..20 {
@@ -1887,7 +1883,7 @@ test "register: an address the limiter has locked gets no registration" {
 }
 
 test "register: a taken name counts for the address, and twenty of them lock it" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, WrmApi.Http.App, http.Call.Loopback } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, WrmApi.Http.App, http.Call.Loopback } {
         let _ = seed_user("demo-admin", "hunter2", 1, 0, 0, 0)?
         let _ = wrm.store.save("registration", "open")?
         for _i in 0..20 {
@@ -1902,7 +1898,7 @@ test "register: a taken name counts for the address, and twenty of them lock it"
 }
 
 test "register: a wrong setup code counts for the address, and twenty of them lock it" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, WrmApi.Http.App, http.Call.Loopback } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, WrmApi.Http.App, http.Call.Loopback } {
         wrm.store.ensure_schema()?
         wrm.users.ensure_schema()?
         let _ = wrm.setup_code.create()?
@@ -1936,7 +1932,7 @@ priv fn disable_user(name: str) needs { sql.Db } fails { sql.Error } {
 // guess.end (helpers.go): an attempt with the right password that the account states refuse (no
 // verdict) leaves the account's count as it was. Go's end() takes the attempt back the same way.
 test "login: a disabled account's right password is refused and keeps its failure count" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, WrmApi.Http.App, http.Call.Loopback } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, WrmApi.Http.App, http.Call.Loopback } {
         let _ = seed_user("demo-user", "hunter2", 0, 0, 0, 0)?
         let _ = wrm.store.save("login_max_failures", "50")?
         // one wrong password counts: the baseline
@@ -1956,7 +1952,7 @@ test "login: a disabled account's right password is refused and keeps its failur
 }
 
 test "login: a break-glass administrator refused from another network keeps its failure count" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, WrmApi.Http.App, http.Call.Loopback } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, WrmApi.Http.App, http.Call.Loopback } {
         let _ = seed_user("demo-admin", "bossPass", 1, 0, 0, 1)?
         let _ = wrm.store.save("login_max_failures", "50")?
         let wrong = http.call_req(login_req("{\"username\":\"demo-admin\",\"password\":\"wrong\"}"))
@@ -1973,7 +1969,7 @@ test "login: a break-glass administrator refused from another network keeps its 
 }
 
 test "login: a wrong password stays counted, one for each guess" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, WrmApi.Http.App, http.Call.Loopback } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, WrmApi.Http.App, http.Call.Loopback } {
         let _ = seed_user("demo-user", "hunter2", 0, 0, 0, 0)?
         let _ = wrm.store.save("login_max_failures", "50")?
         let first = http.call_req(login_req("{\"username\":\"demo-user\",\"password\":\"wrong\"}"))
@@ -1991,7 +1987,7 @@ test "login: a wrong password stays counted, one for each guess" {
 // login_max_failures-1 and lifts the lock. (Without the lock branch, the count would stay at 0
 // and the lock would stay on the account, so this result tells the two apart.)
 test "login: the attempt that sets the lock and then ends unsettled restores the count and lifts the lock" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, WrmApi.Http.App, http.Call.Loopback } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, WrmApi.Http.App, http.Call.Loopback } {
         let _ = seed_user("demo-user", "hunter2", 0, 0, 0, 0)?
         let _ = wrm.store.save("login_max_failures", "3")?
         let w1 = http.call_req(login_req("{\"username\":\"demo-user\",\"password\":\"wrong\"}"))
@@ -2017,7 +2013,7 @@ test "login: the attempt that sets the lock and then ends unsettled restores the
 // A refused attempt (the account lock is in effect) is no guess and changes nothing: the take-back
 // is not run for it, so neither the count nor the lock moves.
 test "login: a sign-in refused by the account lock changes neither the count nor the lock" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, WrmApi.Http.App, http.Call.Loopback } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, WrmApi.Http.App, http.Call.Loopback } {
         let _ = seed_user("demo-user", "hunter2", 0, 0, 0, 0)?
         let _ = wrm.store.save("login_max_failures", "3")?
         for _i in 0..3 {
@@ -2038,7 +2034,7 @@ test "login: a sign-in refused by the account lock changes neither the count nor
 // account_take_back (users.blood) matches the lock exactly: a newer lock on the account is left
 // alone, and without a lock the count drops by one where it is above zero.
 test "account take-back lifts only the lock the attempt set, and drops a plain count by one" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, WrmApi.Http.App, http.Call.Loopback } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, WrmApi.Http.App, http.Call.Loopback } {
         let id = seed_user("demo-user", "hunter2", 0, 0, 0, 0)?
         let _ = sql"UPDATE users SET failed_logins = 3, locked_until = '2099-01-01T00:00:00Z' WHERE id = $id".exec()?
         let _ = wrm.users.account_take_back(id, "2030-01-01T00:00:00Z", 3)?
