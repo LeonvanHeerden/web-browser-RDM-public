@@ -27,8 +27,11 @@ namespace wrm.audit
 //
 // An OK means the chain is intact and, with a mark, that the log reaches it.
 // Without a mark an OK does not prove the log is complete at its end.
-// The CLI's unkeyed entries are not ported; they fail the link or hash check, so
-// they are reported, never passed.
+// verify_chain checks as a new process does: the CLI's audit-verify, which remembers no mark.
+// verify_chain_known also refuses a log older than the mark this process remembers
+// (audit_mark_memory.blood). It is private: the server has no verify route yet.
+// The CLI's unkeyed entries are not ported; they fail the link or hash check, so they are
+// reported, never passed.
 
 // The columns of Go's audit_log table, including the four Go adds later with
 // ALTER (conn_id, session_id, prev_hash, hash). NULL ids read as 0, as Go's
@@ -134,13 +137,38 @@ priv fn refused(reason: str) -> VerifyResult {
     VerifyResult { ok: false, checked: 0i64, broken_at: 0i64, reason: reason.clone() }
 }
 
+// The mark of a log at start (auditMarkAtStart's read): the signed mark the database holds, or
+// no mark (last_id 0) when there is none, when it cannot be read, or when this key does not
+// sign it. The serve path remembers it (audit_mark_memory.blood). Go's start also writes
+// security.audit_broken for a log that does not reach its mark; this build refuses the next
+// write instead.
+pub fn start_mark(data_key: [u8]) -> AuditMark needs { sql.Db } fails { sql.Error } {
+    let key = chain_key_of(data_key)
+    let mark_raw = mark_text()?
+    if mark_raw.len() == 0 {
+        return no_mark()
+    }
+    let .Some(m) = parse_mark(mark_raw) else { return no_mark() }
+    if !mark_signed(key, m) {
+        return no_mark()
+    }
+    m
+}
+
+// verify_chain: the CLI's check, in a new process, so it remembers no mark (as Go's
+// verifyAuditChainIn does for a backup).
+priv fn verify_chain(data_key: [u8]) -> VerifyResult needs { sql.Db } fails { sql.Error } {
+    verify_chain_known(data_key, 0i64)?
+}
+
 // verifyAuditChainFrom, for the core case. data_key is the installation's
 // data key; the chain key is derived from it, and the ranges of earlier keys
 // are read with it (loadAuditChainKeys). With a signed mark (the core of
 // auditMarkNow): the mark must parse, be signed by this key or an earlier one,
-// be reached by the log, and name the log's first entry. Anything else is
-// refused.
-priv fn verify_chain(data_key: [u8]) -> VerifyResult needs { sql.Db } fails { sql.Error } {
+// not be older than the newest mark this process remembers (known_last, its
+// last entry; 0 for none), be reached by the log, and name the log's first entry.
+// Anything else is refused.
+priv fn verify_chain_known(data_key: [u8], known_last: i64) -> VerifyResult needs { sql.Db } fails { sql.Error } {
     let key = chain_key_of(data_key)
     let ranges = match ranges_of(ranges_text_db()?, data_key) {
         .Some(l) => l,
@@ -156,10 +184,15 @@ priv fn verify_chain(data_key: [u8]) -> VerifyResult needs { sql.Db } fails { sq
         if !signed_by(key, ranges.view_of(), m) {
             return refused("the signed mark is not signed by this log's key or by an earlier key of it; the log is not passed")
         }
+        if rolled_back(known_last, .Some(m.last_id)) {
+            return refused("an older state of the log was put back; the newest entries are missing; the log is not passed")
+        }
         if !reaches_mark(m)? {
             return refused("the log does not reach its signed mark: its newest entries are missing; the log is not passed")
         }
         mark_first = m.first_id
+    } else if rolled_back(known_last, .None) {
+        return refused("the signed record of the ends of the log was removed; the log is not passed")
     }
     let rows = load_rows()?
     let prev = ""
@@ -396,6 +429,54 @@ test "an empty mark value is no mark" {
         let res = verify_chain(test_key().view_of())?
         assert res.ok
         assert res.checked == 3
+    }
+}
+
+test "a log older than the mark this process remembers is refused; an equal or older memory passes" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        seed_go_chain()?
+        wrm.store.ensure_schema()?
+        let _ = wrm.store.save("_audit_mark", vector_mark_json())?
+        let same = verify_chain_known(test_key().view_of(), 3i64)?
+        assert same.ok
+        let behind = verify_chain_known(test_key().view_of(), 2i64)?
+        assert behind.ok
+        let newer = verify_chain_known(test_key().view_of(), 4i64)?
+        assert !newer.ok
+        assert newer.checked == 0
+        assert newer.reason.contains("older state")
+    }
+}
+
+test "a log whose mark is gone is refused when the process remembers one; with none it passes" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        seed_go_chain()?
+        wrm.store.ensure_schema()?
+        let none = verify_chain_known(test_key().view_of(), 0i64)?
+        assert none.ok
+        let gone = verify_chain_known(test_key().view_of(), 3i64)?
+        assert !gone.ok
+        assert gone.reason.contains("removed")
+    }
+}
+
+test "the start mark is the signed mark the log holds; a missing, unreadable or unsigned one is no mark" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        seed_go_chain()?
+        wrm.store.ensure_schema()?
+        let absent = start_mark(test_key().view_of())?
+        assert absent.last_id == 0i64
+        let _ = wrm.store.save("_audit_mark", vector_mark_json())?
+        let m = start_mark(test_key().view_of())?
+        assert m.last_id == 3i64
+        assert m.hash == "h2:2a69d082e242d466c447a47e8d73ae03322c3f771f11304a329b97bea81017d5"
+        let other = "{\"first_id\":1,\"first_ts\":\"2026-01-02T03:04:05Z\",\"last_id\":3,\"last_ts\":\"2026-01-02T03:04:07Z\",\"hash\":\"h2:2a69d082e242d466c447a47e8d73ae03322c3f771f11304a329b97bea81017d5\",\"keyed_from\":1,\"mac\":\"2514af30dad4835c667734f678c65b907bd0ea220cfc2c9672daa8a229baf41f\"}"
+        let _ = wrm.store.save("_audit_mark", other)?
+        let forged = start_mark(test_key().view_of())?
+        assert forged.last_id == 0i64
+        let _ = wrm.store.save("_audit_mark", "not json")?
+        let unreadable = start_mark(test_key().view_of())?
+        assert unreadable.last_id == 0i64
     }
 }
 

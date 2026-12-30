@@ -55,7 +55,7 @@ priv fn audit_count(action: str, username: str, ip: str, target: str, details: s
 }
 
 test "audit: a sign-in writes auth.login, and the audit chain verifies" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, wrm.serve.WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.serve.WrmApi.Http.App, http.Call.Loopback } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, wrm.serve.WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, wrm.serve.WrmApi.Http.App, http.Call.Loopback } {
         audit_put_key()?
         let _ = seed_user("demo-user", 0)?
         let res = http.call_req(http.TestReq.post("/api/auth/login").header("X-WRM-Request", "1").body_json("{\"username\":\"demo-user\",\"password\":\"hunter2\"}").header("User-Agent", "wrm-test"))
@@ -68,7 +68,7 @@ test "audit: a sign-in writes auth.login, and the audit chain verifies" {
 }
 
 test "audit: a wrong password and an unknown user write auth.login_failed with Go's reasons" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, wrm.serve.WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.serve.WrmApi.Http.App, http.Call.Loopback } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, wrm.serve.WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, wrm.serve.WrmApi.Http.App, http.Call.Loopback } {
         audit_put_key()?
         let _ = seed_user("demo-user", 0)?
         let wrong = http.call_req(http.TestReq.post("/api/auth/login").header("X-WRM-Request", "1").body_json("{\"username\":\"demo-user\",\"password\":\"wrong\"}"))
@@ -87,7 +87,7 @@ test "audit: a wrong password and an unknown user write auth.login_failed with G
 }
 
 test "audit: the attempt that locks the account writes auth.account_locked first; a refusal writes nothing" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, wrm.serve.WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.serve.WrmApi.Http.App, http.Call.Loopback } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, wrm.serve.WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, wrm.serve.WrmApi.Http.App, http.Call.Loopback } {
         audit_put_key()?
         let _ = seed_user("demo-user", 0)?
         let _ = wrm.store.save("login_max_failures", "3")?
@@ -110,7 +110,7 @@ test "audit: the attempt that locks the account writes auth.account_locked first
 }
 
 test "audit: under lockdown a correct password writes auth.login_failed with the method" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, wrm.serve.WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.serve.WrmApi.Http.App, http.Call.Loopback } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, wrm.serve.WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, wrm.serve.WrmApi.Http.App, http.Call.Loopback } {
         audit_put_key()?
         let _ = seed_user("demo-admin", 1)?
         let _ = seed_user("demo-user", 0)?
@@ -123,7 +123,7 @@ test "audit: under lockdown a correct password writes auth.login_failed with the
 }
 
 test "audit: a logout writes auth.logout once the session has ended" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, wrm.serve.WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.serve.WrmApi.Http.App, http.Call.Loopback } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, wrm.serve.WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, wrm.serve.WrmApi.Http.App, http.Call.Loopback } {
         audit_put_key()?
         let id = seed_user("demo-user", 0)?
         seed_session(id, "tok-audit", 30 * 86400)?
@@ -140,7 +140,7 @@ test "audit: a logout writes auth.logout once the session has ended" {
 }
 
 test "audit: the first registration writes Go's entries in Go's order, and the chain verifies" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, wrm.serve.WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.serve.WrmApi.Http.App, http.Call.Loopback } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, wrm.serve.WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, wrm.serve.WrmApi.Http.App, http.Call.Loopback } {
         audit_put_key()?
         wrm.store.ensure_schema()?
         wrm.users.ensure_schema()?
@@ -167,7 +167,7 @@ test "audit: the first registration writes Go's entries in Go's order, and the c
 }
 
 test "audit: with audit_enabled off a sign-in writes no entry" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, wrm.serve.WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.serve.WrmApi.Http.App, http.Call.Loopback } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, wrm.serve.WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, wrm.serve.WrmApi.Http.App, http.Call.Loopback } {
         audit_put_key()?
         let _ = seed_user("demo-user", 0)?
         ensure_schema()?
@@ -179,7 +179,7 @@ test "audit: with audit_enabled off a sign-in writes no entry" {
 }
 
 test "audit: without a data key the sign-in row is written unsigned, as Go writes it, and the check refuses it" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, wrm.serve.WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.serve.WrmApi.Http.App, http.Call.Loopback } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, wrm.serve.WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, wrm.serve.WrmApi.Http.App, http.Call.Loopback } {
         // no key file: the installation has no data key
         let _ = seed_user("demo-user", 0)?
         let res = http.call_req(http.TestReq.post("/api/auth/login").header("X-WRM-Request", "1").body_json("{\"username\":\"demo-user\",\"password\":\"hunter2\"}"))
@@ -193,7 +193,7 @@ test "audit: without a data key the sign-in row is written unsigned, as Go write
 
 test "audit: a level the environment forces writes no first-run level entry" {
     let patch = try { std.sys.EnvPatch.new().set("WRM_SECURITY_LEVEL", "business")? } catch { std.Malformed => std.sys.EnvPatch.new() }
-    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Fixed(std.sys.EnvMap.apply(std.sys.EnvMap.empty(), patch)), std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, wrm.serve.WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.serve.WrmApi.Http.App, http.Call.Loopback } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Fixed(std.sys.EnvMap.apply(std.sys.EnvMap.empty(), patch)), std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, wrm.serve.WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, wrm.serve.WrmApi.Http.App, http.Call.Loopback } {
         audit_put_key()?
         wrm.store.ensure_schema()?
         wrm.users.ensure_schema()?
@@ -239,7 +239,7 @@ priv fn enable_oidc_provider() needs { sql.Db } fails { sql.Error } {
 }
 
 test "audit: the attempt that locks an unknown name writes auth.account_locked first, under the lower-cased account name" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, wrm.serve.WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.serve.WrmApi.Http.App, http.Call.Loopback } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, wrm.serve.WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, wrm.serve.WrmApi.Http.App, http.Call.Loopback } {
         audit_put_key()?
         wrm.store.ensure_schema()?
         let _ = wrm.store.save("login_max_failures", "3")?
@@ -267,7 +267,7 @@ test "audit: the attempt that locks an unknown name writes auth.account_locked f
 }
 
 test "audit: local sign-in is refused with Go's reason while local_login is break_glass and a directory is enabled" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, wrm.serve.WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.serve.WrmApi.Http.App, http.Call.Loopback } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, wrm.serve.WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, wrm.serve.WrmApi.Http.App, http.Call.Loopback } {
         audit_put_key()?
         let _ = seed_account("demo-user", 0, 0, 0)?
         let _ = seed_account("demo-boss", 1, 1, 0)?
@@ -301,7 +301,7 @@ test "audit: local sign-in is refused with Go's reason while local_login is brea
 }
 
 test "audit: a break-glass sign-in writes auth.break_glass_login and keeps a notice for each other active administrator" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, wrm.serve.WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.serve.WrmApi.Http.App, http.Call.Loopback } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, wrm.serve.WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, wrm.serve.WrmApi.Http.App, http.Call.Loopback } {
         audit_put_key()?
         let _ = seed_account("demo-boss", 1, 1, 0)?
         let _ = seed_account("demo-admin", 1, 0, 0)?
@@ -336,7 +336,7 @@ test "audit: a break-glass sign-in writes auth.break_glass_login and keeps a not
 // The account has two-factor on (its secret is never checked here: the codes are wrong or recovery
 // codes), so the password step answers the pending token.
 test "audit: the second step writes Go's wrong-code, lock and recovery entries, and the chain verifies" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, wrm.serve.WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.serve.WrmApi.Http.App, http.Call.Loopback } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, wrm.serve.WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, wrm.serve.WrmApi.Http.App, http.Call.Loopback } {
         audit_put_key()?
         let id = seed_user("demo-user", 0)?
         let _ = wrm.store.save("login_max_failures", "2")?

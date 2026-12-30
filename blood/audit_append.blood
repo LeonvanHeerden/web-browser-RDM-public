@@ -13,19 +13,25 @@ namespace wrm.audit
 // entry security.audit_mark_created, which Go writes as well.
 //
 // Refused, with nothing written: no data key, a NUL byte in a field, a mark that
-// cannot be read or is not signed by this key, a log that does not reach its
+// cannot be read or is not signed by this key, a log older than the mark this process
+// remembers (or with no mark while one is remembered), a log that does not reach its
 // mark, and a log whose first entry is not the one the mark names (a move at the
-// start). Go writes security.audit_broken for the first three and keeps the mark's
-// start for the last, or accepts a move after retention. This build refuses
-// those logs instead, as verify_chain does.
+// start). Go records security.audit_broken for an unreadable, forged, missing or older
+// mark and for a log that does not reach its mark, and keeps the mark's start for a
+// move (or accepts it after retention). This build refuses those logs instead, as
+// verify_chain does. The remembered mark is the one audit_mark_memory.blood keeps; Go's
+// rule compares the entry ids only (auditMarkNow).
 //
-// The retention trim (auditTrim) is ported as trim_log, its rule in audit_trim.blood.
+// The retention trim (auditTrim) is ported as trim_log, its rule in audit_trim.blood. Go's
+// trim remembers no mark either, so trim_log does not use the memory.
 //
 // The earlier signing keys after a key rotation are kept and checked (audit_ranges.blood,
 // key_rotated, the trim and the append check every mark with them).
 //
-// Not ported: the in-process memory of the newest mark (auditKnown), and the security.audit_broken entries. An appended log passes verify_chain only while
-// it has no unkeyed entry; verify_chain refuses such a log.
+// The newest mark this process wrote is remembered (audit_mark_memory.blood, Go's auditKnown):
+// a write that finds the log put back before it refuses (RolledBack) and writes nothing.
+// Not ported: the security.audit_broken entries. An appended log passes verify_chain only
+// while it has no unkeyed entry; verify_chain refuses such a log.
 
 // The fields of one entry to append (Go's auditRow). ts is the entry's time, RFC
 // 3339 in UTC, as Go's nowRFC() writes it.
@@ -47,6 +53,7 @@ pub struct AuditEntry {
     NulByte,
     MarkUnreadable,
     MarkForged,
+    RolledBack,
     NotReached,
     StartMoved,
     RangesUnreadable,
@@ -177,8 +184,10 @@ priv fn tx_ranges(t: sql.Tx, data_key: [u8]) -> Vec<ChainRange> needs { sql.Db }
 
 // The body of auditExtend's chained branch, inside the transaction t. key signs the new
 // entries; mark_key is the chain key the mark must be signed with, the current one or an
-// earlier one (ranges, as audit_ranges.blood).
-priv fn extend_in(t: sql.Tx, key: [u8], mark_key: [u8], ranges: [ChainRange], e: AuditEntry, now: str) -> i64 needs { sql.Db } fails { sql.Error, std.Malformed, AuditAppendError } {
+// earlier one (ranges, as audit_ranges.blood). known_last is the last entry of the mark this
+// process remembers (0: none). The body returns the mark that the transaction wrote, so the
+// caller can remember it once the commit is done.
+priv fn extend_in(t: sql.Tx, key: [u8], mark_key: [u8], ranges: [ChainRange], known_last: i64, e: AuditEntry, now: str) -> AuditMark needs { sql.Db } fails { sql.Error, std.Malformed, AuditAppendError } {
     let mark_raw = tx_mark_text(t)?
     let has_mark = mark_raw.len() > 0
     let first = tx_first(t)?
@@ -189,6 +198,9 @@ priv fn extend_in(t: sql.Tx, key: [u8], mark_key: [u8], ranges: [ChainRange], e:
         if !signed_by(mark_key, ranges, m) {
             fail .MarkForged
         }
+        if rolled_back(known_last, .Some(m.last_id)) {
+            fail .RolledBack
+        }
         let reached = t.scalar<i64>(sql"SELECT COUNT(1) FROM audit_log WHERE id = ${m.last_id} AND hash = ${m.hash}")?
         if reached == 0i64 {
             fail .NotReached
@@ -198,6 +210,10 @@ priv fn extend_in(t: sql.Tx, key: [u8], mark_key: [u8], ranges: [ChainRange], e:
         }
         keyed_from = m.keyed_from
     } else {
+        // Remembered but gone from the log: the log was put back (Go's Removed state).
+        if rolled_back(known_last, .None) {
+            fail .RolledBack
+        }
         // A log that has entries but no mark yet: the mark is made now, and the
         // entry says so, as Go's first branch does.
         let c = tx_counts(t)?
@@ -226,7 +242,7 @@ priv fn extend_in(t: sql.Tx, key: [u8], mark_key: [u8], ranges: [ChainRange], e:
     let signed = AuditMark { first_id: f_id, first_ts: f_ts, last_id: el.id, last_ts: e.ts.clone(), hash: el.hash.clone(), keyed_from: keyed_from, mac: mark_mac(key, unsigned) }
     let value = mark_json(signed)?
     let _ = t.exec(sql"INSERT INTO app_settings(key, value) VALUES('_audit_mark', $value) ON CONFLICT(key) DO UPDATE SET value = $value")?
-    el.id
+    signed
 }
 
 // The time an entry is stamped with (Go's nowRFC: RFC 3339, UTC, whole seconds).
@@ -240,7 +256,7 @@ pub fn now_rfc() -> str needs { std.sys.Clock } {
 // moved to it, in one transaction. ts is the entry's own time; now is the time of
 // the write, which stamps security.audit_mark_created when a log gets its first
 // mark (Go's nowRFC()). Returns the id of the entry.
-priv fn append_entry(data_key: [u8], e: AuditEntry, now: str) -> i64 needs { sql.Db } fails { sql.Error, std.Malformed, AuditAppendError } {
+priv fn append_entry(data_key: [u8], e: AuditEntry, now: str) -> i64 needs { sql.Db, wrm.audit_mark_memory.AuditMarkMemory } fails { sql.Error, std.Malformed, AuditAppendError } {
     if data_key.len() == 0 {
         // Never sign with a key anybody can derive (Go writes such entries unsigned).
         fail .NoKey
@@ -251,10 +267,16 @@ priv fn append_entry(data_key: [u8], e: AuditEntry, now: str) -> i64 needs { sql
     ensure_schema()?
     wrm.store.ensure_schema()?
     let key = chain_key_of(data_key)
-    sql.tx_write(|mut t: sql.Tx| -> i64 {
+    // The remembered mark is read before the transaction, as Go's auditUpdate reads auditKnown.
+    let known_last = wrm.audit_mark_memory.AuditMarkMemory.remembered().last_id
+    let mark = sql.tx_write(|mut t: sql.Tx| -> AuditMark {
         let ranges = tx_ranges(t, data_key)?
-        extend_in(t, key, key, ranges.view_of(), e, now)?
+        extend_in(t, key, key, ranges.view_of(), known_last, e, now)?
     })?
+    let id = mark.last_id
+    // Remembered once the commit is done: a failed write leaves the memory as it was.
+    wrm.audit_mark_memory.AuditMarkMemory.remember(move mark)
+    id
 }
 
 // The audit side of a key rotation (auditKeyRotated), inside the transaction t of the rotation
@@ -285,7 +307,9 @@ pub fn key_rotated(t: sql.Tx, old_key: [u8], new_key: [u8], now: str, details: s
         let _ = t.exec(sql"INSERT INTO app_settings(key, value) VALUES('_audit_chain_keys', $stored) ON CONFLICT(key) DO UPDATE SET value = $stored")?
     }
     let e = AuditEntry { ts: now.clone(), user_id: 0i64, username: "cli", ip: "", action: "security.key_rotated", target: "", details: details.clone(), conn_id: 0i64, session_id: 0i64 }
-    extend_in(t, new_chain, old_chain, ranges.view_of(), e, now)?
+    // The rotation runs in a process that remembers no mark, so no rollback is checked here.
+    let mark = extend_in(t, new_chain, old_chain, ranges.view_of(), 0i64, e, now)?
+    mark.last_id
 }
 
 // The unsigned row of Go's auditRow.insert with empty prev and hash, for an installation
@@ -314,7 +338,7 @@ priv fn insert_unkeyed(e: AuditEntry) -> i64 needs { sql.Db } fails { sql.Error 
 // exactly as append_entry does. Without one, Go writes the row unsigned (empty prev and hash)
 // and moves no mark; this does the same, so the entry is kept, and verify_chain then refuses
 // the log at that entry, as it refuses Go's unsigned rows.
-pub fn write_entry(data_key: [u8], e: AuditEntry, now: str) -> i64 needs { sql.Db } fails { sql.Error, std.Malformed, AuditAppendError } {
+pub fn write_entry(data_key: [u8], e: AuditEntry, now: str) -> i64 needs { sql.Db, wrm.audit_mark_memory.AuditMarkMemory } fails { sql.Error, std.Malformed, AuditAppendError } {
     if data_key.len() == 0 {
         let id = insert_unkeyed(e)?
         return id
@@ -458,13 +482,13 @@ priv fn vec_hash_go_2() -> str { "h2:5d18ad00909d8e53cdde390d58c21617c5b8cd0d2b7
 priv fn vec_hash_go_3() -> str { "h2:2a69d082e242d466c447a47e8d73ae03322c3f771f11304a329b97bea81017d5" }
 
 // Appends with the entry's own time as the time of the write.
-priv fn at(e: AuditEntry) -> i64 needs { sql.Db } fails { sql.Error, std.Malformed, AuditAppendError } {
+priv fn at(e: AuditEntry) -> i64 needs { sql.Db, wrm.audit_mark_memory.AuditMarkMemory } fails { sql.Error, std.Malformed, AuditAppendError } {
     let ts = e.ts.clone()
     append_entry(key_bytes().view_of(), e, ts)?
 }
 
 // The name of the refusal, or "ok": a test checks which one, nothing else.
-priv fn outcome(data_key: [u8], e: AuditEntry, now: str) -> str needs { sql.Db } fails { sql.Error, std.Malformed } {
+priv fn outcome(data_key: [u8], e: AuditEntry, now: str) -> str needs { sql.Db, wrm.audit_mark_memory.AuditMarkMemory } fails { sql.Error, std.Malformed } {
     let res = try {
         let _ = append_entry(data_key, e, now)?
         "ok"
@@ -476,6 +500,7 @@ priv fn outcome(data_key: [u8], e: AuditEntry, now: str) -> str needs { sql.Db }
         AuditAppendError.NotReached => "NotReached",
         AuditAppendError.StartMoved => "StartMoved",
         AuditAppendError.RangesUnreadable => "RangesUnreadable",
+        AuditAppendError.RolledBack => "RolledBack",
         _ => ?
     }
     res
@@ -515,7 +540,7 @@ priv fn mark_value() -> str needs { sql.Db } fails { sql.Error } {
 }
 
 test "an append to an empty log writes one entry and a mark verify_chain accepts" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory } {
         let id = at(entry_1())?
         assert id == 1i64
         assert row_count()? == 1i64
@@ -530,7 +555,7 @@ test "an append to an empty log writes one entry and a mark verify_chain accepts
 }
 
 test "appended entries keep the chain whole: every row counted, every hash the Go hash" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory } {
         let _ = at(entry_1())?
         let _ = at(entry_2())?
         let _ = at(entry_3())?
@@ -552,7 +577,7 @@ test "appended entries keep the chain whole: every row counted, every hash the G
 }
 
 test "the Go chain's three entries are written with the Go hashes and mark" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory } {
         let _ = at(entry_alice())?
         let _ = at(entry_2())?
         let _ = at(entry_bob())?
@@ -567,7 +592,7 @@ test "the Go chain's three entries are written with the Go hashes and mark" {
 }
 
 test "an append to a log Go wrote, under Go's mark, extends the chain" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory } {
         seed_go_chain()?
         wrm.store.ensure_schema()?
         let _ = wrm.store.save("_audit_mark", vec_mark_go_three())?
@@ -581,7 +606,7 @@ test "an append to a log Go wrote, under Go's mark, extends the chain" {
 }
 
 test "a log without a mark gets security.audit_mark_created first, as Go writes it" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory } {
         ensure_schema()?
         wrm.store.ensure_schema()?
         // a legacy entry: no key, the hash of the unkeyed Go form (auditHash)
@@ -602,7 +627,7 @@ test "a log without a mark gets security.audit_mark_created first, as Go writes 
 }
 
 test "a changed entry after appending is found at its id" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory } {
         let _ = at(entry_1())?
         let _ = at(entry_2())?
         let _ = at(entry_3())?
@@ -615,7 +640,7 @@ test "a changed entry after appending is found at its id" {
 }
 
 test "a removed entry after appending breaks the link at the entry after it" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory } {
         let _ = at(entry_1())?
         let _ = at(entry_2())?
         let _ = at(entry_3())?
@@ -627,7 +652,7 @@ test "a removed entry after appending breaks the link at the entry after it" {
 }
 
 test "removing the newest appended entry is refused by the mark" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory } {
         let _ = at(entry_1())?
         let _ = at(entry_2())?
         let _ = at(entry_3())?
@@ -640,7 +665,7 @@ test "removing the newest appended entry is refused by the mark" {
 }
 
 test "refused appends write nothing: no key, a NUL byte, a bad mark, a cut log" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory } {
         seed_go_chain()?
         wrm.store.ensure_schema()?
         let _ = wrm.store.save("_audit_mark", vec_mark_go_three())?
@@ -667,13 +692,77 @@ test "refused appends write nothing: no key, a NUL byte, a bad mark, a cut log" 
 }
 
 test "an append is refused when the log starts at an entry other than its mark names" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory } {
         seed_go_chain()?
         wrm.store.ensure_schema()?
         let _ = wrm.store.save("_audit_mark", vec_mark_go_three())?
         let _ = sql"DELETE FROM audit_log WHERE id = 1".exec()?
         assert outcome(key_bytes().view_of(), entry_4(), "2026-01-02T03:04:08Z")? == "StartMoved"
         assert row_count()? == 2i64
+    }
+}
+
+// ─── The remembered mark (audit_mark_memory.blood): a log put back is refused, nothing written
+
+test "a log put back to an older copy is refused with nothing written; the remembered mark stays" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory } {
+        let _ = at(entry_1())?
+        let older = mark_value()?
+        let _ = at(entry_2())?
+        let _ = at(entry_3())?
+        assert wrm.audit_mark_memory.AuditMarkMemory.remembered().last_id == 3i64
+        // the copy taken after entry 1 is put back over the newer log: its rows and its mark
+        let _ = sql"DELETE FROM audit_log WHERE id > 1".exec()?
+        let _ = wrm.store.save("_audit_mark", older)?
+        assert outcome(key_bytes().view_of(), entry_4(), "2026-01-02T03:04:08Z")? == "RolledBack"
+        assert row_count()? == 1i64
+        assert mark_value()? == older
+        assert wrm.audit_mark_memory.AuditMarkMemory.remembered().last_id == 3i64
+    }
+}
+
+test "a mark that is gone from a log this process wrote is refused with nothing written" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory } {
+        let _ = at(entry_1())?
+        let _ = sql"DELETE FROM app_settings WHERE key = '_audit_mark'".exec()?
+        assert outcome(key_bytes().view_of(), entry_2(), "2026-01-02T03:04:06Z")? == "RolledBack"
+        assert row_count()? == 1i64
+        assert mark_value()? == ""
+    }
+}
+
+test "the remembered mark follows each append; a refused append leaves it as it was" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory } {
+        assert wrm.audit_mark_memory.AuditMarkMemory.remembered().last_id == 0i64
+        let _ = at(entry_1())?
+        assert wrm.audit_mark_memory.AuditMarkMemory.remembered().last_id == 1i64
+        let _ = at(entry_2())?
+        let m = wrm.audit_mark_memory.AuditMarkMemory.remembered()
+        assert m.last_id == 2i64
+        assert m.hash == vec_hash_s1_2()
+        let no_key = Vec.new<u8>()
+        assert outcome(no_key.view_of(), entry_3(), "2026-01-02T03:04:07Z")? == "NoKey"
+        assert wrm.audit_mark_memory.AuditMarkMemory.remembered().last_id == 2i64
+        assert row_count()? == 2i64
+    }
+}
+
+test "a process that starts on an older copy loads that copy's mark, and appends to it" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory } {
+        let _ = at(entry_1())?
+        let older = mark_value()?
+        let _ = at(entry_2())?
+        let _ = sql"DELETE FROM audit_log WHERE id > 1".exec()?
+        let _ = wrm.store.save("_audit_mark", older)?
+        // a new process: nothing is remembered, then the database's mark is read at start
+        wrm.audit_mark_memory.AuditMarkMemory.remember(no_mark())
+        wrm.audit_mark_memory.AuditMarkMemory.remember(start_mark(key_bytes().view_of())?)
+        assert wrm.audit_mark_memory.AuditMarkMemory.remembered().last_id == 1i64
+        // the table is AUTOINCREMENT: the deleted id 2 is not reused
+        let id = at(entry_2())?
+        assert id == 3i64
+        assert row_count()? == 2i64
+        assert verify_chain(key_bytes().view_of())?.ok
     }
 }
 
@@ -720,7 +809,7 @@ priv fn vec_hash_s3_4() -> str { "h2:9787eaa4380da6f0a280560ede3b2fdf55bcbc0776a
 
 
 test "the stamp of an entry is Go's RFC 3339 form: UTC, whole seconds" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory } {
         let s = now_rfc()
         assert s.len() == 20u64
         assert s.byte(19u64) == 90u8
@@ -729,7 +818,7 @@ test "the stamp of an entry is Go's RFC 3339 form: UTC, whole seconds" {
 }
 
 test "write_entry with a data key chains the entry as append_entry does" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory } {
         let id = write_entry(key_bytes().view_of(), entry_1(), "2026-01-02T03:04:05Z")?
         assert id == 1i64
         assert hash_at(1i64)? == vec_hash_s1_1()
@@ -739,7 +828,7 @@ test "write_entry with a data key chains the entry as append_entry does" {
 }
 
 test "write_entry without a data key writes the row unsigned, as Go does, and no mark" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory } {
         let empty = Vec.new<u8>()
         let id = write_entry(empty.view_of(), entry_1(), "2026-01-02T03:04:05Z")?
         assert id == 1i64

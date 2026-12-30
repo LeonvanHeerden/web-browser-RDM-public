@@ -50,7 +50,7 @@ priv fn adm_count(action: str, target: str) -> i64 needs { sql.Db } fails { sql.
 // ─── The table (GET) ──────────────────────────────────
 
 test "admin settings: GET answers the administrator with the table in Go's item shape" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, WrmApi.Http.App, http.Call.Loopback } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, http.Call.Loopback } {
         adm_accounts()?
         let res = adm_get("tok-demo-root")
         assert res.status == 200
@@ -69,7 +69,7 @@ test "admin settings: GET answers the administrator with the table in Go's item 
 }
 
 test "admin settings: GET refuses a non-administrator, a missing session and an unknown session" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, WrmApi.Http.App, http.Call.Loopback } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, http.Call.Loopback } {
         adm_accounts()?
         let plain = adm_get("tok-demo-user")
         assert plain.status == 403
@@ -85,7 +85,7 @@ test "admin settings: GET refuses a non-administrator, a missing session and an 
 // ─── The write (PUT): the answer and the checks ───────
 
 test "admin settings: PUT stores a valid map and answers the changed keys sorted" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, WrmApi.Http.App, http.Call.Loopback } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, http.Call.Loopback } {
         adm_accounts()?
         let res = adm_send("tok-demo-root", "{\"registration\":\"open\",\"login_max_failures\":\"7\"}")
         assert res.status == 200
@@ -95,7 +95,7 @@ test "admin settings: PUT stores a valid map and answers the changed keys sorted
 }
 
 test "admin settings: PUT with a value that fails its check answers Go's 400 and stores nothing" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, WrmApi.Http.App, http.Call.Loopback } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, http.Call.Loopback } {
         adm_accounts()?
         let res = adm_send("tok-demo-root", "{\"registration\":\"open\",\"step_up_minutes\":\"0\"}")
         assert res.status == 400
@@ -114,7 +114,7 @@ test "admin settings: PUT with a value that fails its check answers Go's 400 and
 }
 
 test "admin settings: PUT refuses an unknown key, a bad body and the keys with their own page" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, WrmApi.Http.App, http.Call.Loopback } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, http.Call.Loopback } {
         adm_accounts()?
         let unknown = adm_send("tok-demo-root", "{\"no_such_key\":\"1\"}")
         assert unknown.status == 400
@@ -141,7 +141,7 @@ test "admin settings: PUT refuses an unknown key, a bad body and the keys with t
 }
 
 test "admin settings: a value already stored is skipped, and an empty body changes nothing" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, WrmApi.Http.App, http.Call.Loopback } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, http.Call.Loopback } {
         adm_accounts()?
         // the value already stored is skipped (Go's skip): nothing is changed, nothing is audited
         let same = adm_send("tok-demo-root", "{\"registration\":\"closed\"}")
@@ -156,7 +156,7 @@ test "admin settings: a value already stored is skipped, and an empty body chang
 // ─── The sign-in, the administrator and the CSRF order ─
 
 test "admin settings: PUT refuses a non-administrator and a missing session, and stores nothing" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, WrmApi.Http.App, http.Call.Loopback } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, http.Call.Loopback } {
         adm_accounts()?
         let plain = adm_send("tok-demo-user", "{\"registration\":\"open\"}")
         assert plain.status == 403
@@ -168,7 +168,7 @@ test "admin settings: PUT refuses a non-administrator and a missing session, and
 }
 
 test "admin settings: the CSRF rule is answered before the sign-in and the body" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, WrmApi.Http.App, http.Call.Loopback } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, http.Call.Loopback } {
         adm_accounts()?
         // no header, no session: the CSRF answer comes first, as in Go's middleware
         let bare = http.call_req(http.TestReq.put("/api/admin/settings").body_json("not json"))
@@ -184,7 +184,7 @@ test "admin settings: the CSRF rule is answered before the sign-in and the body"
 // ─── The step-up (roles.go requireStepUp) ─────────────
 
 test "admin settings: with require_step_up on, a stale session gets Go's step-up answer and stores nothing" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, WrmApi.Http.App, http.Call.Loopback } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, http.Call.Loopback } {
         adm_accounts()?
         let root = sql"SELECT id FROM users WHERE username = 'demo-root'".scalar<i64>()?
         adm_stale_session(root, "tok-stale")?
@@ -206,7 +206,7 @@ test "admin settings: with require_step_up on, a stale session gets Go's step-up
 }
 
 test "admin settings: the access model asks for a fresh confirmation even when the policy is off" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, WrmApi.Http.App, http.Call.Loopback } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, http.Call.Loopback } {
         adm_accounts()?
         let root = sql"SELECT id FROM users WHERE username = 'demo-root'".scalar<i64>()?
         adm_stale_session(root, "tok-stale")?
@@ -224,7 +224,7 @@ test "admin settings: the access model asks for a fresh confirmation even when t
 // ─── The security level's deviations ──────────────────
 
 test "admin settings: a looser value needs a note, is recorded, and is removed when it meets the level" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, WrmApi.Http.App, http.Call.Loopback } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, http.Call.Loopback } {
         adm_accounts()?
         let _ = wrm.store.save("security_level", "business")?
         // require_https is 1 at business. The value meets the level, so it is stored as it is.
@@ -256,7 +256,7 @@ test "admin settings: a looser value needs a note, is recorded, and is removed w
 // ─── The audit entries ────────────────────────────────
 
 test "admin settings: a change is audited as admin.settings with the keys sorted and secret keys redacted" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, WrmApi.Http.App, http.Call.Loopback } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, http.Call.Loopback } {
         adm_accounts()?
         let res = adm_send("tok-demo-root", "{\"registration\":\"open\",\"login_max_failures\":\"7\"}")
         assert res.status == 200
@@ -271,7 +271,7 @@ test "admin settings: a change is audited as admin.settings with the keys sorted
 }
 
 test "admin settings: the Cloudflare pair clears together and both keys are stored and audited" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, WrmApi.Http.App, http.Call.Loopback } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, http.Call.Loopback } {
         adm_accounts()?
         // a stored team domain, cleared with no audience sent: the audience is cleared too
         let _ = wrm.store.save("cf_access_team_domain", "demo-team.example.com")?

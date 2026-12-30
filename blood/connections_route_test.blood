@@ -60,7 +60,7 @@ priv fn conn_audit_count(action: str, target: str, conn_id: i64) -> i64 needs { 
 // ─── Sign-in, CSRF and the order of the checks ────────
 
 test "connections: the list needs a sign-in" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, WrmApi.Http.App, http.Call.Loopback } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, http.Call.Loopback } {
         three_accounts()?
         let bare = http.call_req(http.TestReq.get("/api/connections"))
         assert bare.status == 401
@@ -72,7 +72,7 @@ test "connections: the list needs a sign-in" {
 }
 
 test "connections: a write without the CSRF header is refused before the sign-in" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, WrmApi.Http.App, http.Call.Loopback } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, http.Call.Loopback } {
         three_accounts()?
         let post = http.call_req(with_cookie(http.TestReq.post("/api/connections"), "tok-demo-user").body_json(plain_body("demo-host", "192.0.2.10")))
         assert post.status == 403
@@ -90,7 +90,7 @@ test "connections: a write without the CSRF header is refused before the sign-in
 }
 
 test "connections: a bad id, a bad body and a missing connection are refused in Go's order" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, WrmApi.Http.App, http.Call.Loopback } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, http.Call.Loopback } {
         three_accounts()?
         let _ = conn_post("tok-demo-user", plain_body("demo-host", "192.0.2.10"))
         let bad_get = conn_get("tok-demo-user", "/api/connections/abc")
@@ -114,7 +114,7 @@ test "connections: a bad id, a bad body and a missing connection are refused in 
 }
 
 test "connections: an auditor reads the connections and cannot change them" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, WrmApi.Http.App, http.Call.Loopback } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, http.Call.Loopback } {
         three_accounts()?
         let _ = conn_post("tok-demo-user", plain_body("demo-host", "192.0.2.10"))
         sql"UPDATE users SET role = 'auditor' WHERE username = 'demo-user'".exec()?
@@ -130,7 +130,7 @@ test "connections: an auditor reads the connections and cannot change them" {
 // ─── The shape of the answers and the secrets ─────────
 
 test "connections: create answers 201 with the view, and no secret is returned" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, WrmApi.Http.App, http.Call.Loopback } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, http.Call.Loopback } {
         three_accounts()?
         let made = conn_post("tok-demo-user", plain_body("demo-host", "192.0.2.10"))
         assert made.status == 201
@@ -168,7 +168,7 @@ test "connections: create answers 201 with the view, and no secret is returned" 
 }
 
 test "connections: get answers the view with its notes; the list does not" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, WrmApi.Http.App, http.Call.Loopback } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, http.Call.Loopback } {
         three_accounts()?
         let _ = conn_post("tok-demo-user", "{\"name\":\"demo-host\",\"host\":\"192.0.2.10\",\"notes\":\"demo runbook\"}")
         let one = conn_get("tok-demo-user", "/api/connections/1")
@@ -184,7 +184,7 @@ test "connections: get answers the view with its notes; the list does not" {
 }
 
 test "connections: another user cannot see, change or delete a connection" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, WrmApi.Http.App, http.Call.Loopback } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, http.Call.Loopback } {
         three_accounts()?
         let _ = conn_post("tok-demo-user", plain_body("demo-host", "192.0.2.10"))
         let theirs = conn_get("tok-demo-other", "/api/connections")
@@ -208,7 +208,7 @@ test "connections: another user cannot see, change or delete a connection" {
 // ─── Create and update ────────────────────────────────
 
 test "connections: update changes the fields, keeps a secret that is not sent, and clears on request" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, WrmApi.Http.App, http.Call.Loopback } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, http.Call.Loopback } {
         three_accounts()?
         let _ = conn_post("tok-demo-user", plain_body("demo-host", "192.0.2.10"))
         let renamed = conn_put("tok-demo-user", "1", "{\"name\":\"demo-renamed\",\"protocol\":\"SSH\",\"host\":\"192.0.2.10\",\"username\":\"demo-admin\",\"auth_method\":\"PASSWORD\"}")
@@ -232,7 +232,7 @@ test "connections: update changes the fields, keeps a secret that is not sent, a
 }
 
 test "connections: update keeps the jump host and the monitor flag when the body leaves them out" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, WrmApi.Http.App, http.Call.Loopback } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, http.Call.Loopback } {
         three_accounts()?
         let _ = conn_post("tok-demo-user", plain_body("demo-bastion", "192.0.2.10"))
         let _ = conn_post("tok-demo-user", "{\"name\":\"demo-target\",\"host\":\"192.0.2.11\",\"jump_id\":1,\"monitor\":false}")
@@ -254,7 +254,7 @@ test "connections: update keeps the jump host and the monitor flag when the body
 }
 
 test "connections: the storage's refusals answer with Go's messages" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, WrmApi.Http.App, http.Call.Loopback } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, http.Call.Loopback } {
         three_accounts()?
         let no_name = conn_post("tok-demo-user", "{\"host\":\"192.0.2.10\"}")
         assert no_name.status == 400
@@ -283,7 +283,7 @@ test "connections: the storage's refusals answer with Go's messages" {
 }
 
 test "connections: a label, a BMC, desktop options, a folder and a quick connection are refused, not dropped" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, WrmApi.Http.App, http.Call.Loopback } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, http.Call.Loopback } {
         three_accounts()?
         let label = conn_post("tok-demo-user", "{\"name\":\"demo-host\",\"host\":\"192.0.2.10\",\"label\":{\"color\":\"red\"}}")
         assert label.status == 400
@@ -313,7 +313,7 @@ test "connections: a label, a BMC, desktop options, a folder and a quick connect
 }
 
 test "connections: the key store, the vault, Bitwarden and certificate logins are refused unless kept" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, WrmApi.Http.App, http.Call.Loopback } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, http.Call.Loopback } {
         three_accounts()?
         let vault = conn_post("tok-demo-user", "{\"name\":\"demo-vault\",\"host\":\"192.0.2.10\",\"auth_method\":\"CREDENTIAL\",\"credential_id\":5}")
         assert vault.status == 400
@@ -334,7 +334,7 @@ test "connections: the key store, the vault, Bitwarden and certificate logins ar
 }
 
 test "connections: a key file on the server needs an administrator, unless the setting allows it" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, WrmApi.Http.App, http.Call.Loopback } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, http.Call.Loopback } {
         three_accounts()?
         let body = "{\"name\":\"demo-file\",\"host\":\"192.0.2.10\",\"auth_method\":\"KEY_FILE\",\"key_path\":\"/keys/demo\"}"
         let refused = conn_post("tok-demo-user", body)
@@ -351,7 +351,7 @@ test "connections: a key file on the server needs an administrator, unless the s
 }
 
 test "connections: a serial port needs the serial_ports policy" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, WrmApi.Http.App, http.Call.Loopback } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, http.Call.Loopback } {
         three_accounts()?
         let body = "{\"name\":\"demo-serial\",\"host\":\"ttyUSB0\",\"protocol\":\"SERIAL\"}"
         let refused = conn_post("tok-demo-user", body)
@@ -367,7 +367,7 @@ test "connections: a serial port needs the serial_ports policy" {
 }
 
 test "connections: tags are kept in Go's plain form, and a tag Go would change is refused" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, WrmApi.Http.App, http.Call.Loopback } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, http.Call.Loopback } {
         three_accounts()?
         let made = conn_post("tok-demo-user", "{\"name\":\"demo-host\",\"host\":\"192.0.2.10\",\"tags\":[\"Lab\",\"web\",\"lab\",\"\",\"edge,core\"]}")
         assert made.status == 201
@@ -383,7 +383,7 @@ test "connections: tags are kept in Go's plain form, and a tag Go would change i
 // ─── Jump hosts, saved secrets and the policies of a change ─────────
 
 test "connections: a saved password does not move to another address without a confirmation" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, WrmApi.Http.App, http.Call.Loopback } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, http.Call.Loopback } {
         three_accounts()?
         let _ = conn_post("tok-demo-user", plain_body("demo-host", "192.0.2.10"))
         let moved = conn_put("tok-demo-user", "1", "{\"name\":\"demo-host\",\"host\":\"192.0.2.99\"}")
@@ -401,7 +401,7 @@ test "connections: a saved password does not move to another address without a c
 }
 
 test "connections: moving a jump host refuses when a saved password of another connection goes through it" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, WrmApi.Http.App, http.Call.Loopback } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, http.Call.Loopback } {
         three_accounts()?
         let _ = conn_post("tok-demo-user", "{\"name\":\"demo-bastion\",\"host\":\"192.0.2.10\"}")
         let _ = conn_post("tok-demo-user", "{\"name\":\"demo-target\",\"host\":\"192.0.2.11\",\"jump_id\":1,\"password\":\"demo-pass-1\"}")
@@ -412,7 +412,7 @@ test "connections: moving a jump host refuses when a saved password of another c
 }
 
 test "connections: a jump host must be the user's own SSH connection, and a chain has no loop" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, WrmApi.Http.App, http.Call.Loopback } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, http.Call.Loopback } {
         three_accounts()?
         let _ = conn_post("tok-demo-user", "{\"name\":\"demo-a\",\"host\":\"192.0.2.30\"}")
         let _ = conn_post("tok-demo-user", "{\"name\":\"demo-b\",\"host\":\"192.0.2.31\",\"jump_id\":1}")
@@ -432,7 +432,7 @@ test "connections: a jump host must be the user's own SSH connection, and a chai
 }
 
 test "connections: the route text names the jump hosts, and the tunnel count comes from the table" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, WrmApi.Http.App, http.Call.Loopback } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, http.Call.Loopback } {
         three_accounts()?
         let _ = conn_post("tok-demo-user", "{\"name\":\"demo-gw\",\"host\":\"192.0.2.10\"}")
         let _ = conn_post("tok-demo-user", "{\"name\":\"demo-bastion\",\"host\":\"192.0.2.11\",\"jump_id\":1}")
@@ -449,7 +449,7 @@ test "connections: the route text names the jump hosts, and the tunnel count com
 // ─── Delete, the just-in-time guard and the audit entries ───
 
 test "connections: delete removes the connection, its rows, and the jump references to it" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, WrmApi.Http.App, http.Call.Loopback } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, http.Call.Loopback } {
         three_accounts()?
         let _ = conn_post("tok-demo-user", plain_body("demo-bastion", "192.0.2.10"))
         let _ = conn_post("tok-demo-user", "{\"name\":\"demo-target\",\"host\":\"192.0.2.11\",\"jump_id\":1}")
@@ -469,7 +469,7 @@ test "connections: delete removes the connection, its rows, and the jump referen
 }
 
 test "connections: just-in-time access on refuses a non-administrator's change and not an administrator's" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, WrmApi.Http.App, http.Call.Loopback } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, http.Call.Loopback } {
         three_accounts()?
         let _ = conn_post("tok-demo-user", plain_body("demo-host", "192.0.2.10"))
         let _ = conn_post("tok-demo-root", plain_body("demo-root-host", "192.0.2.50"))
@@ -485,7 +485,7 @@ test "connections: just-in-time access on refuses a non-administrator's change a
 }
 
 test "connections: the audit log records create, update and delete with the connection id" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, WrmApi.Http.App, http.Call.Loopback } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, http.Call.Loopback } {
         three_accounts()?
         wrm.store.save("audit_enabled", "1")?
         let _ = conn_post("tok-demo-user", plain_body("demo-host", "192.0.2.10"))

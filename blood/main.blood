@@ -226,7 +226,7 @@ pub fn main() -> u8 needs { std.sys.Host } fails { std.sys.IoError, settings.Set
         defer std.sys.Fs.close_quiet(move lock)
         // StaticUi wraps the API app: everything outside /api/ is served
         // from the static tree (BLOOD_STATIC_DIR, default "static").
-        provide { serve.StaticUi, serve.WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, serve.WrmApi.Http.App, std.sys.Random.Live, std.sys.Clock.Live, sql.sqlite.Open(db_path, .{}) } {
+        provide { serve.StaticUi, serve.WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, serve.WrmApi.Http.App, std.sys.Random.Live, std.sys.Clock.Live, sql.sqlite.Open(db_path, .{}) } {
             wrm.store.ensure_schema()?
             // The encryption key (Go's initEncryptionKey, before the listener): loaded, made
             // when the database holds nothing encrypted, or refused with Go's message.
@@ -238,6 +238,10 @@ pub fn main() -> u8 needs { std.sys.Host } fails { std.sys.IoError, settings.Set
                 _ => ?
             }
             std.sys.Stdio.eprintln("Encryption key for stored secrets: ${key.source}")
+            // The newest signed mark of the audit log, read at start and remembered for the rollback
+            // check (auditMarkAtStart). Nothing is remembered when the log has no signed mark.
+            let start_mark = wrm.audit.start_mark(key.key.view_of())?
+            wrm.audit_mark_memory.AuditMarkMemory.remember(move start_mark)
             // The retention trim (cleanupAuditLog). Go's maintenanceLoop runs it at start and then
             // once a day on the leader; this is the start. The daily repeat needs a maintenance
             // loop, which the Blood serve does not have yet.

@@ -46,7 +46,7 @@ priv fn csrf_applies(req: http.Request, target: str) -> bool {
 // The static tree the tests serve from: the repo's UI tree, one level up.
 test "static ui serves the tree and blocks traversal" {
     let patch = try { std.sys.EnvPatch.new().set("BLOOD_STATIC_DIR", "../remote-manager/static")? } catch { std.Malformed => std.sys.EnvPatch.new() }
-    provide { std.sys.SystemFs, std.sys.Env.Fixed(std.sys.EnvMap.apply(std.sys.EnvMap.empty(), patch)), std.sys.Clock.Live, std.sys.Random.Live, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, WrmApi.Http.App, StaticUi, http.Call.Loopback } {
+    provide { std.sys.SystemFs, std.sys.Env.Fixed(std.sys.EnvMap.apply(std.sys.EnvMap.empty(), patch)), std.sys.Clock.Live, std.sys.Random.Live, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, StaticUi, http.Call.Loopback } {
         // the index is served from the tree
         let idx = http.call(http.Method.Get, "/", "", "")
         assert idx.status == 200
@@ -84,7 +84,7 @@ test "static ui serves the tree and blocks traversal" {
 // Go's faviconHandler: the embedded icon at the root, image/x-icon, a day's cache.
 test "static ui serves the favicon at the root, as Go does" {
     let patch = try { std.sys.EnvPatch.new().set("BLOOD_STATIC_DIR", "../remote-manager/static")? } catch { std.Malformed => std.sys.EnvPatch.new() }
-    provide { std.sys.SystemFs, std.sys.Env.Fixed(std.sys.EnvMap.apply(std.sys.EnvMap.empty(), patch)), std.sys.Clock.Live, std.sys.Random.Live, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, WrmApi.Http.App, StaticUi, http.Call.Loopback } {
+    provide { std.sys.SystemFs, std.sys.Env.Fixed(std.sys.EnvMap.apply(std.sys.EnvMap.empty(), patch)), std.sys.Clock.Live, std.sys.Random.Live, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, StaticUi, http.Call.Loopback } {
         let fav = http.call(http.Method.Get, "/favicon.ico", "", "")
         assert fav.status == 200
         assert fav.content_type.contains("image/x-icon")
@@ -96,7 +96,7 @@ test "static ui serves the favicon at the root, as Go does" {
 // path, before the router; with the header the router answers, and a read is never refused.
 test "static ui refuses an API write without the CSRF header, whatever the path" {
     let patch = try { std.sys.EnvPatch.new().set("BLOOD_STATIC_DIR", "../remote-manager/static")? } catch { std.Malformed => std.sys.EnvPatch.new() }
-    provide { std.sys.SystemFs, std.sys.Env.Fixed(std.sys.EnvMap.apply(std.sys.EnvMap.empty(), patch)), std.sys.Clock.Live, std.sys.Random.Live, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, WrmApi.Http.App, StaticUi, http.Call.Loopback } {
+    provide { std.sys.SystemFs, std.sys.Env.Fixed(std.sys.EnvMap.apply(std.sys.EnvMap.empty(), patch)), std.sys.Clock.Live, std.sys.Random.Live, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, StaticUi, http.Call.Loopback } {
         // a path this build does not serve: Go's JSON 403, not the router's 404
         let bare = http.call_req(http.TestReq.post("/api/no_such_route"))
         assert bare.status == 403
