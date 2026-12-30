@@ -1,0 +1,491 @@
+namespace wrm.bookmarks
+
+// The bookmarks of the Blood port (remote-manager/bookmarks.go): a named remote directory with a
+// scope (global, folder or connection), variables filled in for the connection it is shown on, and
+// the cd line a terminal is given. This file holds the table, the rules of validateBookmark, the
+// storage, the connection view (applies, the start directory) and the path helpers; the routes are
+// in bookmarks_routes.blood.
+//
+// Not ported here (blood/PORTING.md lists them too): a tag bookmark cannot be created or changed
+// (Go's tag normalisation needs Unicode letter classes); a tag bookmark that Go stored is still
+// shown, matched on the connection's tags by a case-insensitive comparison. Not ported at all:
+// reorder, resolve (one bookmark for several connections), the WinSCP import and the shares.
+
+pub const MAX_PER_USER: i64 = 1000
+pub const MAX_PATH: u64 = 1024
+pub const MAX_NAME: u64 = 120
+pub const MAX_NOTE: u64 = 1000
+
+// The table as Go creates it (main.go ensureTable), so a database written by either side opens
+// with the other.
+pub const CREATE_SQL: str = "CREATE TABLE IF NOT EXISTS bookmarks (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, name TEXT NOT NULL DEFAULT '', path TEXT NOT NULL DEFAULT '', scope TEXT NOT NULL DEFAULT 'global', scope_id INTEGER NOT NULL DEFAULT 0, tag TEXT NOT NULL DEFAULT '', color TEXT NOT NULL DEFAULT '', note TEXT NOT NULL DEFAULT '', start_dir INTEGER NOT NULL DEFAULT 0, shared INTEGER NOT NULL DEFAULT 0, sort INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL DEFAULT '')"
+
+pub fn ensure_schema() needs { sql.Db } fails { sql.Error } {
+    sql.exec_script(CREATE_SQL)?
+}
+
+// ─── Errors and values ───────────────────────────────
+
+// The storage outcomes. The comments give Go's message for the API to send.
+@derive(Copy, std.Eq, std.Show)
+pub enum BookmarkError {
+    PathRequired,       // "path is required (at most 1024 characters)"
+    PathControl,        // "the path must not contain control characters"
+    TooLong,            // "name (120) or note (1000 characters) is too long"
+    ColorBad,           // "color must be #rrggbb"
+    FolderNotFound,     // "folder not found"
+    ConnectionNotFound, // "connection not found"
+    TagNotPorted,       // "tag bookmarks are not ported to this build yet" (the route's text)
+    UnknownScope,       // "unknown scope %q" (the route names the value)
+    SharedNotGlobal,    // "only global bookmarks can be shared"
+    TooMany,            // "at most 1000 bookmarks per user"
+    NotFound,           // "Not found": no such bookmark for this user
+}
+
+// The fields of a bookmark as the API passes them in (the tag is not one: only tag scopes use it).
+pub struct BookmarkInput {
+    name: str,
+    path: str,
+    note: str,
+    color: str,
+    scope: str,      // "global", "folder" or "connection" (any case, trimmed; "" and "all" are global)
+    scope_id: i64,   // the folder or connection id; 0 for global
+    start_dir: bool,
+    shared: bool,
+    sort: i64,       // 0 on a create means "after the last one"
+}
+
+// One stored bookmark. The flags are 0 or 1.
+@derive(sql.Row)
+pub struct BookmarkRow {
+    id: i64,
+    user_id: i64,
+    name: str,
+    path: str,
+    scope: str,
+    scope_id: i64,
+    tag: str,
+    color: str,
+    note: str,
+    start_dir: i64,
+    shared: i64,
+    sort: i64,
+    updated_at: str,
+}
+
+// ─── Pure rules ──────────────────────────────────────
+
+// The name a bookmark gets when it has none: the last segment of the path (its trailing slashes
+// ignored), or the whole path when that segment is empty; at most 120 characters (bookmarkDefaultName).
+pub fn default_name(p: str) -> str {
+    let b = std.bytes.of_str(p)
+    let n = b.len()
+    let end = n
+    while end > 0 && b[end - 1] == 47u8 {
+        end = end - 1
+    }
+    let start: u64 = 0
+    let i: u64 = 0
+    while i < end {
+        if b[i] == 47u8 {
+            start = i + 1
+        }
+        i = i + 1
+    }
+    let seg = Vec.new<u8>()
+    let j = start
+    while j < end {
+        seg.push(b[j])
+        j = j + 1
+    }
+    let s = std.text.from_utf8_lossy(seg.view_of())
+    if s.len() == 0 {
+        return wrm.users.truncate_str(p, MAX_NAME)
+    }
+    wrm.users.truncate_str(s, MAX_NAME)
+}
+
+// #rrggbb, or nothing (bookmarkColorRe).
+pub fn color_ok(c: str) -> bool {
+    if c.len() == 0 {
+        return true
+    }
+    let b = std.bytes.of_str(c)
+    if b.len() != 7 || b[0] != 35u8 {
+        return false
+    }
+    let i: u64 = 1
+    while i < 7 {
+        let d = b[i]
+        let hex = (d >= 48u8 && d <= 57u8) || (d >= 65u8 && d <= 70u8) || (d >= 97u8 && d <= 102u8)
+        if !hex {
+            return false
+        }
+        i = i + 1
+    }
+    true
+}
+
+// The whitespace-trimmed, lower-cased scope and the kind it names ("global", "folder", "connection",
+// "tag", or the text itself for an unknown scope).
+pub fn scope_kind(scope: str) -> str {
+    let s = std.text.lower(wrm.snippets.go_trim(scope))
+    if s.len() == 0 || s == "global" || s == "all" {
+        return "global"
+    }
+    s
+}
+
+// The owner's folder (userOwnsFolder).
+pub fn owns_folder(user_id: i64, id: i64) -> bool needs { sql.Db } fails { sql.Error } {
+    let n = sql"SELECT COUNT(1) FROM folders WHERE id = $id AND user_id = $user_id".scalar<i64>()?
+    n == 1
+}
+
+// The owner's connection (userOwnsConnection).
+pub fn owns_connection(user_id: i64, id: i64) -> bool needs { sql.Db } fails { sql.Error } {
+    let n = sql"SELECT COUNT(1) FROM connections WHERE id = $id AND user_id = $user_id".scalar<i64>()?
+    n == 1
+}
+
+// validateBookmark: the checks in Go's order, with the trimmed text. The result is the value stored.
+pub fn normalized(owner: i64, move input: BookmarkInput) -> BookmarkInput needs { sql.Db } fails { sql.Error, BookmarkError } {
+    let path = wrm.snippets.go_trim(input.path)
+    let note = wrm.snippets.go_trim(input.note)
+    let color = wrm.snippets.go_trim(input.color)
+    let name = wrm.snippets.go_trim(input.name)
+    if path.len() == 0 || path.len() > MAX_PATH {
+        fail BookmarkError.PathRequired
+    }
+    let pb = std.bytes.of_str(path)
+    let i: u64 = 0
+    while i < pb.len() {
+        let c = pb[i]
+        if c < 32u8 || c == 127u8 {
+            fail BookmarkError.PathControl
+        }
+        i = i + 1
+    }
+    let final_name = if name.len() == 0 { default_name(path) } else { name }
+    if final_name.len() > MAX_NAME || note.len() > MAX_NOTE {
+        fail BookmarkError.TooLong
+    }
+    if !color_ok(color) {
+        fail BookmarkError.ColorBad
+    }
+    let kind = scope_kind(input.scope)
+    let sid = if kind == "global" { 0i64 } else { input.scope_id }
+    if kind == "folder" {
+        let owned = owns_folder(owner, sid)?
+        if sid <= 0 || !owned {
+            fail BookmarkError.FolderNotFound
+        }
+    }
+    if kind == "connection" {
+        let owned = owns_connection(owner, sid)?
+        if sid <= 0 || !owned {
+            fail BookmarkError.ConnectionNotFound
+        }
+    }
+    if kind == "tag" {
+        fail BookmarkError.TagNotPorted
+    }
+    if kind != "global" && kind != "folder" && kind != "connection" {
+        fail BookmarkError.UnknownScope
+    }
+    if input.shared && kind != "global" {
+        fail BookmarkError.SharedNotGlobal
+    }
+    BookmarkInput {
+        name: final_name,
+        path: path,
+        note: note,
+        color: color,
+        scope: kind,
+        scope_id: sid,
+        start_dir: input.start_dir,
+        shared: input.shared,
+        sort: input.sort,
+    }
+}
+
+priv fn bflag(b: bool) -> i64 {
+    if b {
+        1
+    } else {
+        0
+    }
+}
+
+// ─── Storage ─────────────────────────────────────────
+
+// One bookmark by id, whoever owns it. NotFound when there is none.
+pub fn stored(id: i64) -> BookmarkRow needs { sql.Db } fails { sql.Error, BookmarkError } {
+    let rows = sql"SELECT id, user_id, name, path, scope, scope_id, tag, color, note, start_dir, shared, sort, updated_at FROM bookmarks WHERE id = $id".query_as<BookmarkRow>()?
+    if rows.len() == 0 {
+        fail BookmarkError.NotFound
+    }
+    rows[0].clone()
+}
+
+// The owner's bookmarks, in Go's order (sort, name case-insensitively, id).
+pub fn list_for_user(user_id: i64) -> Vec<BookmarkRow> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT id, user_id, name, path, scope, scope_id, tag, color, note, start_dir, shared, sort, updated_at FROM bookmarks WHERE user_id = $user_id ORDER BY sort, name COLLATE NOCASE, id".query_as<BookmarkRow>()?
+}
+
+// Stores a new bookmark of the user and returns its id (the limit is checked first, as Go does).
+pub fn create(user_id: i64, move input: BookmarkInput, now: str) -> i64 needs { sql.Db } fails { sql.Error, BookmarkError } {
+    let s = normalized(user_id, input)?
+    let n = sql"SELECT COUNT(1) FROM bookmarks WHERE user_id = $user_id".scalar<i64>()?
+    if n >= MAX_PER_USER {
+        fail BookmarkError.TooMany
+    }
+    let sort_no = if s.sort == 0 {
+        sql"SELECT COALESCE(MAX(sort), 0) + 1 FROM bookmarks WHERE user_id = $user_id".scalar<i64>()?
+    } else {
+        s.sort
+    }
+    let name = s.name
+    let path = s.path
+    let scope_kind = s.scope
+    let scope_id = s.scope_id
+    let color = s.color
+    let note = s.note
+    let start_dir = bflag(s.start_dir)
+    let shared = bflag(s.shared)
+    sql"INSERT INTO bookmarks (user_id, name, path, scope, scope_id, tag, color, note, start_dir, shared, sort, created_at, updated_at) VALUES ($user_id, $name, $path, $scope_kind, $scope_id, '', $color, $note, $start_dir, $shared, $sort_no, $now, $now)".exec()?
+    sql.scalar<i64>("SELECT last_insert_rowid()", [])?
+}
+
+// Overwrites a bookmark of the caller. NotFound for another user's or a missing one.
+pub fn update(caller_id: i64, id: i64, move input: BookmarkInput, now: str) needs { sql.Db } fails { sql.Error, BookmarkError } {
+    let old = stored(id)?
+    if old.user_id != caller_id {
+        fail BookmarkError.NotFound
+    }
+    let s = normalized(caller_id, input)?
+    let name = s.name
+    let path = s.path
+    let scope_kind = s.scope
+    let scope_id = s.scope_id
+    let color = s.color
+    let note = s.note
+    let start_dir = bflag(s.start_dir)
+    let shared = bflag(s.shared)
+    let sort_no = s.sort
+    let _ = sql"UPDATE bookmarks SET name = $name, path = $path, scope = $scope_kind, scope_id = $scope_id, tag = '', color = $color, note = $note, start_dir = $start_dir, shared = $shared, sort = $sort_no, updated_at = $now WHERE id = $id".exec()?
+}
+
+// Deletes a bookmark of the caller. NotFound for another user's or a missing one.
+pub fn delete(caller_id: i64, id: i64) needs { sql.Db } fails { sql.Error, BookmarkError } {
+    let old = stored(id)?
+    if old.user_id != caller_id {
+        fail BookmarkError.NotFound
+    }
+    let _ = sql"DELETE FROM bookmarks WHERE id = $id".exec()?
+}
+
+// ─── The connection view ─────────────────────────────
+
+// The tags of a connection: its comma list, split as Go's parseTags does (none for a blank text).
+pub fn tags_of(text: str) -> Vec<str> {
+    let out = Vec.new<str>()
+    if wrm.snippets.go_trim(text).len() == 0 {
+        return out
+    }
+    let n = text.len()
+    let pos: u64 = 0
+    while pos <= n {
+        let .Some(at) = std.text.find_sub_in(text, pos, n, ",") else {
+            out.push(text[pos..n].clone())
+            break
+        }
+        out.push(text[pos..at].clone())
+        pos = at + 1
+    }
+    out
+}
+
+// The rank of a scope: the most specific one wins the start directory (scopeRank in Go).
+pub fn scope_rank(scope: str) -> i64 {
+    match scope {
+        "global" => 0,
+        "folder" => 1,
+        "tag" => 2,
+        "connection" => 3,
+        _ => -1,
+    }
+}
+
+// bookmarkApplies: whether a bookmark is offered on a connection with these tags.
+pub fn applies(b: BookmarkRow, c: wrm.connections.ConnectionRow, tags: Vec<str>) -> bool {
+    if b.scope == "global" {
+        return true
+    }
+    if b.scope == "folder" {
+        return match c.folder_id {
+            .Some(f) => f == b.scope_id,
+            .None => false,
+        }
+    }
+    if b.scope == "connection" {
+        return c.id == b.scope_id
+    }
+    if b.scope == "tag" {
+        let want = std.text.lower(b.tag)
+        for t in tags {
+            if std.text.lower(t) == want {
+                return true
+            }
+        }
+    }
+    false
+}
+
+// The host of a connection without its port (net.SplitHostPort): "[v6]:port" and "name:port" give
+// the host; a bare IPv6 address, or a host without a port, is kept as it is.
+pub fn host_part(move h: str) -> str {
+    let n = h.len()
+    if h.starts_with("[") {
+        let .Some(at) = std.text.find_sub_in(h, 0, n, "]:") else {
+            return h
+        }
+        return h[1..at].clone()
+    }
+    let .Some(first) = std.text.find_sub_in(h, 0, n, ":") else {
+        return h
+    }
+    let more = std.text.find_sub_in(h, first + 1, n, ":")
+    if more.is_some() {
+        return h
+    }
+    h[0..first].clone()
+}
+
+// Whether the bytes of tok are at position i of b.
+priv fn at_token(b: [u8], n: u64, i: u64, tok: str) -> bool {
+    let t = std.bytes.of_str(tok)
+    let m = t.len()
+    if i + m > n {
+        return false
+    }
+    let k: u64 = 0
+    while k < m {
+        if b[i + k] != t[k] {
+            return false
+        }
+        k = k + 1
+    }
+    true
+}
+
+priv fn word_byte(c: u8) -> bool {
+    (c >= 48u8 && c <= 57u8) || (c >= 65u8 && c <= 90u8) || (c >= 97u8 && c <= 122u8) || c == 95u8
+}
+
+priv fn push_str(mut out: Vec<u8>, s: str) {
+    let sb = std.bytes.of_str(s)
+    let k: u64 = 0
+    while k < sb.len() {
+        out.push(sb[k])
+        k = k + 1
+    }
+}
+
+// expandBookmarkPath: {host} {name} {user} $USER ${USER}, filled in for the connection. A user
+// variable on a connection without a user name stays as written. Scanned left to right, as the
+// regular expression replaces them.
+pub fn expand_path(p: str, c: wrm.connections.ConnectionRow) -> str {
+    let host = host_part(c.host.clone())
+    let b = std.bytes.of_str(p)
+    let n = b.len()
+    let out = Vec.new<u8>()
+    let i: u64 = 0
+    while i < n {
+        let (len, rep) = var_at(b, n, i, host, c)
+        if len == 0 {
+            out.push(b[i])
+            i = i + 1
+        } else {
+            push_str(mut out, rep)
+            i = i + len
+        }
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+// The variable that starts at i: its length and its text (0 when none starts there).
+priv fn var_at(b: [u8], n: u64, i: u64, host: str, c: wrm.connections.ConnectionRow) -> (u64, str) {
+    if at_token(b, n, i, "{host}") {
+        return (6u64, host.clone())
+    }
+    if at_token(b, n, i, "{name}") {
+        return (6u64, c.name.clone())
+    }
+    if at_token(b, n, i, "{user}") {
+        return (6u64, user_or(c.username.clone(), "{user}"))
+    }
+    if at_token(b, n, i, "$${USER}") {
+        return (7u64, user_or(c.username.clone(), "$${USER}"))
+    }
+    if at_token(b, n, i, "$$USER") {
+        let after = i + 5
+        if after == n || !word_byte(b[after]) {
+            return (5u64, user_or(c.username.clone(), "$$USER"))
+        }
+    }
+    (0u64, "")
+}
+
+priv fn user_or(move user: str, move keep: str) -> str {
+    if user.len() == 0 {
+        return keep
+    }
+    user
+}
+
+// shellQuote: a single-quoted word, with the quote, the backslash and the bang escaped as Go does.
+pub fn shell_quote(s: str) -> str {
+    let out = Vec.new<u8>()
+    out.push(39u8)
+    let b = std.bytes.of_str(s)
+    let k: u64 = 0
+    while k < b.len() {
+        let c = b[k]
+        if c == 39u8 {
+            push_str(mut out, "'\\''")
+        } else if c == 92u8 {
+            push_str(mut out, "'\\\\'")
+        } else if c == 33u8 {
+            push_str(mut out, "'\\!'")
+        } else {
+            out.push(c)
+        }
+        k = k + 1
+    }
+    out.push(39u8)
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+// bookmarkCd: the line a terminal is given. A leading ~ stays outside the quotes, so the remote
+// shell expands it to the home directory.
+pub fn cd_line(p: str) -> str {
+    if p == "~" {
+        return "cd -- ~"
+    }
+    if p.starts_with("~/") {
+        let b = std.bytes.of_str(p)
+        let n = b.len()
+        let k: u64 = 2
+        while k < n && b[k] == 47u8 {
+            k = k + 1
+        }
+        if k == n {
+            return "cd -- ~/"
+        }
+        let rest = shell_quote(p[k..n].clone())
+        return "cd -- ~/${rest}"
+    }
+    let q = shell_quote(p)
+    "cd -- ${q}"
+}
