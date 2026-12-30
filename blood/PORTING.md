@@ -735,6 +735,52 @@ JSON object is 400 (Go's decoder reads the first value and ignores the rest); a 
 list answers 503 (Go answers the empty list). Creating events is not wired yet: the break-glass notice
 is the one caller so far.
 
+**P2, connection shares, the owner side (`shares.blood`, `shares_routes.blood`).** The owner's routes
+of shares.go: `GET` and `POST /api/shares` (the list, newest first, and a create), `GET`, `PUT` and
+`DELETE /api/shares/{id}`, `POST /api/shares/{id}/rotate` (a new link), and `GET`, `POST` on
+`/api/shares/{id}/members`, `PUT` and `DELETE` on `/api/shares/{id}/members/{uid}`. The tables are the ones
+Go's main.go creates (`share_links`, `share_items`, `share_members` with its unique index,
+`share_participants`, `share_teams`, `teams`, `team_members`); the share's rows are read as Go's
+shareDetails writes them. The rules are Go's: the access modes (members, users, link; link only when the
+setting allows it or the owner is an administrator), the default role of a guest, the expiry (in the
+future, stored in UTC to the second, and the link-expiry rule when `link_share_max_days` is set), the
+name (trimmed, 120 bytes), the roles of members and teams (operator by default, moderator at most, never
+owner), the owner who is never a member, and a member added having its ban cleared. Every change is one
+transaction. The audit entries are `share.created`, `share.updated` (with the `changes` Go lists),
+`share.deleted`, `share.link_rotated`, `share.member_added`, `share.member_removed` and `share.member_role`,
+with Go's detail keys in Go's order. A share's owner, or an administrator who is not disabled, may manage
+it; another user gets 404. The order of the checks is Go's: CSRF (403), sign-in (401), the id (400), the
+share (404), the body (Bad JSON), the rules (400), the write (503), then the audit entry and the stored
+share.
+
+Cross-check with the Go binary built from the same base: the same sequence (create with a connection and
+a member, read, list, rename, rotate, the member refusals, delete, read after delete) gives the same
+status codes and the same JSON bodies, except that Go's bodies end with a newline and Blood's do not; the
+audit rows are identical, including the nested `changes` object.
+
+Deviations: `online` is always 0 and no open room is closed on a change or a delete (this build has no
+room; Go's `revalidateShare` and `closeShareEverywhere` do nothing here). The participants
+(`/api/shares/{id}/participants`), the share by its link (`/api/share/{token}`), `/api/shared`, the
+access cookies and the guests are not ported, so the router answers those paths. A database error while
+counting a share's connections is 503 (Go counts 0 and answers 200). The write failures use the busy
+text or the unreachable text; Go's disk-full wording is not ported. The member bodies: a body that does
+not decode is an empty change, but Go keeps the fields it decoded before the bad one, and Blood keeps
+none. A share's password hash is stored as NULL when there is none, as Go stores it. Deleting a share
+removes its rows explicitly in the transaction, so the result does not depend on foreign keys being on.
+A nested folder is found by walking `folders.parent_id` in Blood: this build's SQL does not run
+recursive queries. `folders.parent_id` is added here as Go's migration adds it (a duplicate column is
+the no-op case). Link expiry compares against 86400 seconds per day plus the hour of slack; Go adds
+calendar days in local time, which can differ by an hour across a daylight-saving change.
+
+Tests (`shares_route_test.blood`, invented names only): the owner's create (the connection, the member,
+the response fields and the audit entry), the list, the read, the other user's 404, the bad id, the
+rename and the audit entry, a past expiry, a bad access mode, a bad body, a rotate with a new token, the
+member refusals (not found, the owner, a bad role), the add, the role change, the removal, the delete,
+and the read after the delete; an administrator reads another user's share with a password; a change
+without the CSRF header is 403, and it writes nothing. Smoke test with the built binary: create, list,
+read, rename, an expiry in the past (400), rotate, CSRF (403), no session (401), delete, read after
+delete (404) and the four audit entries.
+
 **P5 — parity & ship gate.** Feature-by-feature diff vs. the Go binary; version,
 CHANGELOG, release notes, help articles (en/hr) per repo conventions; security
 review (`wrm-security-review` skill) before anything is called production-ready.
