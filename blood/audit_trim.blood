@@ -1,0 +1,138 @@
+namespace wrm.audit
+
+// Blood port of the retention trim (remote-manager/audit_mark.go: auditTrim, and the
+// retention step of cleanupAuditLog in audit.go). This file is the decision only: which
+// rows go, which entry is the new start, and whether the signed mark follows it. The
+// database step is trim_log in audit_append.blood, which runs this rule inside one write
+// transaction.
+//
+// The rule, as Go applies it:
+//   - cutoff = now minus keep_days(audit_retention_days) days. A row is a candidate when
+//     its ts is before the cutoff. The window is the rows with cutoff <= ts <= now + 1 day.
+//   - threshold = the lowest id in the window, or the newest id when the window is empty.
+//     The mark's last entry is never passed: threshold <= mark.last_id. So the newest entry
+//     always stays, and so does the entry the mark names as its end.
+//   - a row goes when ts < cutoff AND id < threshold. A row dated back (ts before the cutoff,
+//     but after a newer row) stays until the newer rows before it go.
+//   - the mark moves to the new first entry when that id is greater than the mark's first id
+//     and the mark's first entry is older than the cutoff. The trim signs the mark again in
+//     the same transaction. No row is written about the trim (Go writes none).
+
+// The number of days kept: the setting, but never fewer than seven (auditMinRetentionDays).
+pub fn keep_days(configured: i64) -> i64 {
+    if configured < 7i64 {
+        return 7i64
+    }
+    configured
+}
+
+const DAY_NS: i64 = 86400000000000i64
+
+// An instant as RFC 3339 in UTC, whole seconds, as Go's time.RFC3339 writes it.
+priv fn whole_rfc(ns: i64) -> str {
+    std.time.format_rfc3339(std.time.Timestamp { ns: ns - ns % 1000000000i64 })
+}
+
+// The cutoff: days before now (Go's time.Now().UTC().AddDate(0, 0, -days)).
+pub fn cutoff_at(now_ns: i64, days: i64) -> str {
+    whole_rfc(now_ns - days * DAY_NS)
+}
+
+// The end of the window: one day after now (Go's AddDate(0, 0, 1)).
+pub fn upper_at(now_ns: i64) -> str {
+    whole_rfc(now_ns + DAY_NS)
+}
+
+// The rows with id below the threshold may go (when they are also older than the cutoff).
+// in_window is the lowest id with cutoff <= ts <= upper, 0 when there is none; newest is the
+// highest id, 0 for an empty log; mark_last is the mark's last entry, 0 without a mark.
+pub fn trim_threshold(in_window: i64, newest: i64, mark_last: i64) -> i64 {
+    let base = if in_window > 0i64 { in_window } else { newest }
+    if mark_last > 0i64 && mark_last < base {
+        return mark_last
+    }
+    base
+}
+
+// Byte-wise "a is before b", as Go compares strings with <.
+priv fn before(a: str, b: str) -> bool {
+    let n = if a.len() < b.len() { a.len() } else { b.len() }
+    let i: u64 = 0
+    while i < n {
+        if a.byte(i) != b.byte(i) {
+            return a.byte(i) < b.byte(i)
+        }
+        i += 1
+    }
+    a.len() < b.len()
+}
+
+// Whether a row goes: it is older than the cutoff and below the threshold.
+priv fn removes(id: i64, ts: str, threshold: i64, cutoff: str) -> bool {
+    id < threshold && before(ts, cutoff)
+}
+
+// Whether the mark moves to the new first entry: the new start is after the mark's start,
+// and the mark's start is older than the cutoff (the rows before it have gone with the trim).
+pub fn mark_follows_trim(mark_first_id: i64, mark_first_ts: str, new_first_id: i64, cutoff: str) -> bool {
+    new_first_id > mark_first_id && before(mark_first_ts, cutoff)
+}
+
+// ─── Tests: the rule, on fixed instants (no clock)
+
+// 2026-01-10T00:00:00Z
+priv fn jan10_ns() -> i64 {
+    1768003200000000000i64
+}
+
+test "the kept days never go below the minimum of seven" {
+    assert keep_days(0i64) == 7i64
+    assert keep_days(6i64) == 7i64
+    assert keep_days(7i64) == 7i64
+    assert keep_days(365i64) == 365i64
+}
+
+test "the cutoff and the window end are whole-second RFC 3339 instants" {
+    assert cutoff_at(jan10_ns(), 7i64) == "2026-01-03T00:00:00Z"
+    assert cutoff_at(jan10_ns(), 365i64) == "2025-01-10T00:00:00Z"
+    // a fraction of a second is cut, as Go's Format(time.RFC3339) does
+    assert cutoff_at(jan10_ns() + 1900000000i64, 7i64) == "2026-01-03T00:00:01Z"
+    assert upper_at(jan10_ns()) == "2026-01-11T00:00:00Z"
+}
+
+test "the threshold: the window's lowest id, the newest id when there is none, never past the mark's end" {
+    // an empty log
+    assert trim_threshold(0i64, 0i64, 0i64) == 0i64
+    // nothing in the window: the newest id is the threshold, so the newest row stays
+    assert trim_threshold(0i64, 9i64, 0i64) == 9i64
+    // the window starts at id 5: ids below it may go
+    assert trim_threshold(5i64, 9i64, 0i64) == 5i64
+    // the mark names id 3 as its end: rows from 3 on stay
+    assert trim_threshold(5i64, 9i64, 3i64) == 3i64
+    // everything expired, the mark's end is the newest row: it stays
+    assert trim_threshold(0i64, 9i64, 9i64) == 9i64
+}
+
+test "a row goes only when it is older than the cutoff and below the threshold" {
+    let cut = "2026-01-03T00:00:00Z"
+    // below the threshold and older: goes
+    assert removes(4i64, "2025-12-01T00:00:00Z", 5i64, cut)
+    // the threshold itself stays
+    assert !removes(5i64, "2025-12-01T00:00:00Z", 5i64, cut)
+    // exactly at the cutoff stays
+    assert !removes(4i64, cut, 5i64, cut)
+    // dated back: older than the cutoff but after the threshold, stays
+    assert !removes(6i64, "2025-12-01T00:00:00Z", 5i64, cut)
+}
+
+test "the mark follows a trim only when its start is older than the cutoff and the new start is later" {
+    let cut = "2026-01-03T00:00:00Z"
+    assert mark_follows_trim(1i64, "2025-01-01T00:00:00Z", 4i64, cut)
+    // the mark's start is not older than the cutoff: nothing moves
+    assert !mark_follows_trim(1i64, cut, 4i64, cut)
+    assert !mark_follows_trim(1i64, "2026-02-01T00:00:00Z", 4i64, cut)
+    // the start did not move
+    assert !mark_follows_trim(1i64, "2025-01-01T00:00:00Z", 1i64, cut)
+    // an empty log has no start to name
+    assert !mark_follows_trim(1i64, "2025-01-01T00:00:00Z", 0i64, cut)
+}

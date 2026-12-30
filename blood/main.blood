@@ -11,7 +11,7 @@ pub fn version() -> str {
 }
 
 pub fn usage() -> str {
-    "usage: wrm <command>\n\ncommands:\n  version         print the version\n  settings        list the default setting specs\n  settings-db     effective settings from the SQLite store\n  settings-set    validate and store one setting\n  secret-encrypt  encrypt one value with the installation key (Go-compatible)\n  secret-decrypt  decrypt one ENC: value with the installation key\n  secret-db       show which connection secrets can be read (no values)\n  sessions-db     saved sessions from the SQLite store (count + list)\n  serve           serve the HTTP API and the static UI (PORT=…, DB_PATH=…, BLOOD_STATIC_DIR=…)\n"
+    "usage: wrm <command>\n\ncommands:\n  version         print the version\n  settings        list the default setting specs\n  settings-db     effective settings from the SQLite store\n  settings-set    validate and store one setting\n  secret-encrypt  encrypt one value with the installation key (Go-compatible)\n  secret-decrypt  decrypt one ENC: value with the installation key\n  secret-db       show which connection secrets can be read (no values)\n  sessions-db     saved sessions from the SQLite store (count + list)\n  audit-verify    verify the audit hash chain and its signed mark (DB_PATH=…)\n  audit-trim      remove the audit entries past audit_retention_days (DB_PATH=…)\n  serve           serve the HTTP API and the static UI (PORT=…, DB_PATH=…, BLOOD_STATIC_DIR=…)\n"
 }
 
 pub fn main() -> u8 needs { std.sys.Host } fails { std.sys.IoError, settings.SettingError, sql.Error, crypto.CryptoError, crypto.KeyError, std.crypto.AeadError, std.os.Errno, std.Malformed, http.RouteConflict } {
@@ -149,6 +149,29 @@ pub fn main() -> u8 needs { std.sys.Host } fails { std.sys.IoError, settings.Set
         }
         return 0
     }
+    if cmd == "audit-verify" {
+        let db_path = std.sys.Env.var("DB_PATH") ?? "wrm.db"
+        provide { std.sys.Random.Live, sql.sqlite.Open(db_path, .{}) } {
+            let key = crypto.load_key(db_path)?
+            std.sys.Stdio.write_out(wrm.audit.verify_report(key.view_of())?)?
+        }
+        return 0
+    }
+    if cmd == "audit-trim" {
+        let db_path = std.sys.Env.var("DB_PATH") ?? "wrm.db"
+        provide { std.sys.Random.Live, std.sys.Clock.Live, sql.sqlite.Open(db_path, .{}) } {
+            wrm.store.ensure_schema()?
+            let key = crypto.load_key(db_path)?
+            let gone = try { wrm.audit.run_trim(key.view_of())? } catch {
+                _ => {
+                    std.sys.Stdio.eprintln("audit retention: the trim was refused and removed nothing; audit-verify says what is wrong with the log")
+                    return 1
+                }
+            }
+            std.sys.Stdio.write_out("audit retention: removed ${gone} entries\n")?
+        }
+        return 0
+    }
     if cmd == "serve" {
         let db_path = std.sys.Env.var("DB_PATH") ?? "wrm.db"
         // PORT env, like the Go binary; a bad value falls back to 8787.
@@ -156,7 +179,7 @@ pub fn main() -> u8 needs { std.sys.Host } fails { std.sys.IoError, settings.Set
         let port16 = if port == 0 || port > 65535 { 8787 } else { port.to_u16() }
         // StaticUi wraps the API app: everything outside /api/ is served
         // from the static tree (BLOOD_STATIC_DIR, default "static").
-        provide { serve.StaticUi, serve.WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, serve.WrmApi.Http.App, std.sys.Random.Live, sql.sqlite.Open(db_path, .{}) } {
+        provide { serve.StaticUi, serve.WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, serve.WrmApi.Http.App, std.sys.Random.Live, std.sys.Clock.Live, sql.sqlite.Open(db_path, .{}) } {
             wrm.store.ensure_schema()?
             // The encryption key (Go's initEncryptionKey, before the listener): loaded, made
             // when the database holds nothing encrypted, or refused with Go's message.
@@ -168,6 +191,18 @@ pub fn main() -> u8 needs { std.sys.Host } fails { std.sys.IoError, settings.Set
                 _ => ?
             }
             std.sys.Stdio.eprintln("Encryption key for stored secrets: ${key.source}")
+            // The retention trim (cleanupAuditLog). Go's maintenanceLoop runs it at start and then
+            // once a day on the leader; this is the start. The daily repeat needs a maintenance
+            // loop, which the Blood serve does not have yet.
+            let trimmed = try { wrm.audit.run_trim(key.key.view_of())? } catch {
+                _ => {
+                    std.sys.Stdio.eprintln("audit retention: the trim did not run and removed nothing; audit-verify shows why")
+                    0i64
+                }
+            }
+            if trimmed > 0i64 {
+                std.sys.Stdio.eprintln("audit retention: removed ${trimmed} entries")
+            }
             // The first-run setup code (setupcode.go): made while no account exists,
             // printed and written beside the database, retired once accounts exist.
             wrm.users.ensure_schema()?
