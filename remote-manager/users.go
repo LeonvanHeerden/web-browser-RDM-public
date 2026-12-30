@@ -839,13 +839,44 @@ func apiAuthRegisterHandler(w http.ResponseWriter, r *http.Request) {
 		jsonOK(w, map[string]interface{}{"pending_confirmation": true, "email": pendingAddr})
 		return
 	}
-	now := time.Now().UTC().Format(time.RFC3339)
-	insert := `INSERT INTO users (username, password_hash, is_admin, created_at, password_changed_at) VALUES (?,?,0,?,?)`
 	if first {
-		// The database decides: of several first registrations at once, one becomes administrator.
-		insert = `INSERT INTO users (username, password_hash, is_admin, created_at, password_changed_at) SELECT ?,?,1,?,? WHERE NOT EXISTS (SELECT 1 FROM users)`
+		level := ""
+		if l, ok := validSecurityLevel(payload.SecurityLevel); ok {
+			level = l
+		}
+		res, err := completeFirstRun(r, firstRunChoices{
+			Username:       payload.Username,
+			Hash:           hash,
+			InstallProfile: firstProfile,
+			AccessMode:     firstMode,
+			AccessCIDRs:    firstCIDRs,
+			SecurityLevel:  level,
+			SelfSignedTLS:  payload.SelfSignedTLS,
+		})
+		if err != nil {
+			var fe *firstRunError
+			if !errors.As(err, &fe) {
+				jsonError(w, "Server error", http.StatusInternalServerError)
+				return
+			}
+			if fe.cause != nil {
+				log.Printf("first-run setup (%d): %v", fe.status, fe.cause)
+			}
+			if fe.status == http.StatusBadRequest {
+				recordLoginResult(ip, false) // a name that is taken counts as a failed attempt, as before
+			}
+			jsonError(w, fe.msg, fe.status)
+			return
+		}
+		if res.restartRequired {
+			w.Header().Set("X-WRM-Restart-Required", "1")
+		}
+		finishLogin(w, r, res.user, "register")
+		return
 	}
-	res, err := db.Exec(insert, payload.Username, hash, now, now)
+	now := time.Now().UTC().Format(time.RFC3339)
+	res, err := db.Exec(`INSERT INTO users (username, password_hash, is_admin, created_at, password_changed_at) VALUES (?,?,0,?,?)`,
+		payload.Username, hash, now, now)
 	if err != nil && !strings.Contains(err.Error(), "UNIQUE") {
 		accountsUnreadable(w, err)
 		return
@@ -860,35 +891,7 @@ func apiAuthRegisterHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id, _ := res.LastInsertId()
-	if first {
-		clearSetupCode()
-	}
-	auditLogAs(r, int(id), payload.Username, "auth.register", "", map[string]bool{"admin": first})
-	if first {
-		if firstProfile != "" {
-			if _, err := setSetting("install_profile", firstProfile); err == nil {
-				auditLogAs(r, int(id), payload.Username, "access.install_profile_set", firstProfile, map[string]string{"profile": firstProfile, "access_mode": firstMode})
-			}
-		}
-		if firstCIDRs != "" {
-			setSetting("access_allow_cidrs", firstCIDRs)
-		}
-		if firstMode != "" {
-			setSetting("access_mode", firstMode)
-		}
-	}
-	if first && payload.SecurityLevel != "" {
-		applyFirstRunLevel(r, int(id), payload.SecurityLevel)
-	}
-	if first && payload.SelfSignedTLS && !tlsConfigured() {
-		if _, _, err := configureSelfSignedHTTPS(r, int(id)); err == nil {
-			removeDeviation(r, int(id), "require_https", "self-signed HTTPS will be on after the restart")
-			w.Header().Set("X-WRM-Restart-Required", "1")
-		} else {
-			log.Printf("self-signed HTTPS at first run: %v", err)
-			auditLogAs(r, int(id), payload.Username, "system.https_self_signed_failed", "", map[string]string{"error": truncateStr(err.Error(), 200)})
-		}
-	}
+	auditLogAs(r, int(id), payload.Username, "auth.register", "", map[string]bool{"admin": false})
 	u, err := loadUser("id=?", id)
 	if err != nil {
 		jsonError(w, "Server error", 500)

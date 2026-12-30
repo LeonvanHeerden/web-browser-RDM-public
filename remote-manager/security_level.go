@@ -461,15 +461,10 @@ func applySecurityLevelAtStart(initial string) {
 	}
 }
 
-// applyFirstRunLevel stores the level the first administrator chose on the first-run screen.
-func applyFirstRunLevel(r *http.Request, userID int, level string) {
-	l, ok := validSecurityLevel(level)
-	if !ok || levelChosen() || settingLocked("security_level") {
-		return
-	}
-	if _, err := setSetting("security_level", l); err != nil {
-		return
-	}
+// firstRunLevelEffects runs what the level chosen on the first-run screen sets off, after the
+// account and the choice are committed: the audit entry, the HTTPS deviation, and enforcement of
+// the level's rules. The choice itself is stored with the account (first_run.go).
+func firstRunLevelEffects(r *http.Request, userID int, l string) {
 	auditLog(r, userID, "security.level_changed", l, map[string]string{"from": "home", "to": l, "by": "first-run screen"})
 	// Choosing Business over plain HTTP must not lock the administrator out of the next sign-in.
 	if levelNeed(l, "require_https") == "1" && !secureTransport(r) && !settingBool("require_https") && !settingLocked("require_https") && !tlsConfigured() {

@@ -331,7 +331,12 @@ func TestFirstRunSecurityLevel(t *testing.T) {
 	h, _ := hashPassword("pw-first-run-admin-12345")
 	res, _ := db.Exec(`INSERT INTO users (username, password_hash, is_admin, created_at) VALUES ('sl-first', ?, 1, ?)`, h, time.Now().UTC().Format(time.RFC3339))
 	id, _ := res.LastInsertId()
-	applyFirstRunLevel(req, int(id), "business")
+	// The screen stores the level with the account (completeFirstRun); here the stored level is
+	// set directly and its effects are run.
+	if _, err := setSetting("security_level", "business"); err != nil {
+		t.Fatalf("store the level: %v", err)
+	}
+	firstRunLevelEffects(req, int(id), "business")
 	if securityLevel() != "business" || getSetting("require_2fa") != "all" {
 		t.Fatalf("first run: %s %s", securityLevel(), getSetting("require_2fa"))
 	}

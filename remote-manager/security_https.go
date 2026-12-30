@@ -87,16 +87,26 @@ func serviceEnvFilePath() string {
 	return filepath.Join(filepath.Dir(resolveDBPath()), name+".env")
 }
 
-// configureSelfSignedHTTPS writes HTTPS_SELF_SIGNED=1 and the current request host into
-// the service environment file. The running process keeps serving its old scheme until
-// an administrator restarts it; no privilege is raised and no other variable is lost.
-func configureSelfSignedHTTPS(r *http.Request, userID int) (string, []string, error) {
+// selfSignedEnvChange is the service environment file as the HTTPS choice leaves it: the planned
+// content, the hosts it names, and what was there before, so that restore can put it back when
+// the database change that goes with it fails.
+type selfSignedEnvChange struct {
+	path    string
+	data    []byte
+	hosts   []string
+	old     []byte
+	existed bool
+}
+
+// planSelfSignedEnv works out the service environment file with HTTPS_SELF_SIGNED=1 and the
+// current request host. Nothing is written.
+func planSelfSignedEnv(r *http.Request) (*selfSignedEnvChange, error) {
 	path := serviceEnvFilePath()
 	env := map[string]string{}
 	if data, err := os.ReadFile(path); err == nil { // #nosec G304 -- operator/service env file path from -env-file or the service data directory
 		env = parseEnvFile(string(data))
 	} else if !os.IsNotExist(err) {
-		return "", nil, fmt.Errorf("read the service environment file: %v", err)
+		return nil, fmt.Errorf("read the service environment file: %v", err)
 	}
 	if _, ok := env["DB_PATH"]; !ok {
 		env["DB_PATH"] = resolveDBPath()
@@ -130,22 +140,85 @@ func configureSelfSignedHTTPS(r *http.Request, userID int) (string, []string, er
 	}
 	addHost(h)
 	env["HTTPS_SELF_SIGNED_HOSTS"] = strings.Join(hosts, ",")
-	if dir := filepath.Dir(path); dir != "" && dir != "." {
-		if err := os.MkdirAll(dir, 0o700); err != nil {
-			return "", nil, fmt.Errorf("create the data directory: %v", err)
-		}
-	}
 	name := currentServiceName
 	if name == "" {
 		name = "wrm"
 	}
-	if err := os.WriteFile(path, []byte(formatEnvFile(name, env)), 0o600); err != nil {
-		return "", nil, fmt.Errorf("write the service environment file: %v", err)
+	return &selfSignedEnvChange{path: path, data: []byte(formatEnvFile(name, env)), hosts: hosts}, nil
+}
+
+// apply writes the planned file atomically, after remembering what it replaces.
+func (c *selfSignedEnvChange) apply() error {
+	old, err := os.ReadFile(c.path) // #nosec G304 -- the service env file path, as in planSelfSignedEnv
+	switch {
+	case err == nil:
+		c.old, c.existed = old, true
+	case !os.IsNotExist(err):
+		return fmt.Errorf("read the service environment file: %v", err)
 	}
-	_ = os.Chmod(path, 0o600)
-	log.Printf("Self-signed HTTPS configured in %s (hosts %q); restart WRM to use it", path, strings.Join(hosts, ","))
-	auditLog(r, userID, "system.https_self_signed_configured", "", map[string]interface{}{"env_file": path, "hosts": strings.Join(hosts, ",")})
-	return path, hosts, nil
+	if dir := filepath.Dir(c.path); dir != "" && dir != "." {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return fmt.Errorf("create the data directory: %v", err)
+		}
+	}
+	if err := writeFileAtomic(c.path, c.data, 0o600); err != nil {
+		return fmt.Errorf("write the service environment file: %v", err)
+	}
+	return nil
+}
+
+// restore puts the file back as apply found it: its old content, or no file at all.
+func (c *selfSignedEnvChange) restore() {
+	if !c.existed {
+		os.Remove(c.path)
+		return
+	}
+	if err := writeFileAtomic(c.path, c.old, 0o600); err != nil {
+		log.Printf("the service environment file could not be restored: %v", err)
+	}
+}
+
+// writeFileAtomic replaces path with data in one step: the data goes to a temporary file in the
+// same folder, which is then renamed over path. A crash or a full disk leaves either the old file
+// or the new one, never a cut-off mix of the two.
+func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
+	f, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".tmp-*")
+	if err != nil {
+		return err
+	}
+	tmp := f.Name()
+	defer os.Remove(tmp) // gone after the rename; removes what a failed write left behind
+	if _, err := f.Write(data); err != nil {
+		f.Close()
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	if err := os.Chmod(tmp, perm); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
+}
+
+// configureSelfSignedHTTPS writes HTTPS_SELF_SIGNED=1 and the current request host into
+// the service environment file. The running process keeps serving its old scheme until
+// an administrator restarts it; no privilege is raised and no other variable is lost.
+func configureSelfSignedHTTPS(r *http.Request, userID int) (string, []string, error) {
+	c, err := planSelfSignedEnv(r)
+	if err != nil {
+		return "", nil, err
+	}
+	if err := c.apply(); err != nil {
+		return "", nil, err
+	}
+	log.Printf("Self-signed HTTPS configured in %s (hosts %q); restart WRM to use it", c.path, strings.Join(c.hosts, ","))
+	auditLog(r, userID, "system.https_self_signed_configured", "", map[string]interface{}{"env_file": c.path, "hosts": strings.Join(c.hosts, ",")})
+	return c.path, c.hosts, nil
 }
 
 // httpsRequiredExempt lists the only paths allowed over plain HTTP non-loopback when
