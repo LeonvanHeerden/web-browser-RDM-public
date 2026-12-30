@@ -430,3 +430,51 @@ test "audit: a changed entry makes the verify route answer ok false at that entr
         assert (res.body_text()?).contains("\"broken_at\":1")
     }
 }
+
+// ─── GET /api/admin/audit (admin_audit_routes.blood, the list) ──────────
+
+priv fn list_get(path: str, token: str) -> http.TestReq {
+    http.TestReq.get("/api/admin/audit${path}").header("Cookie", "wrm_session=${token}")
+}
+
+test "audit list: newest first, the filters narrow, and the answers have Go's shape" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, wrm.serve.WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, wrm.serve.WrmApi.Http.App, http.Call.Loopback } {
+        audit_put_key()?
+        let admin = seed_user("demo-admin", 1)?
+        seed_session(admin, "tok-demo-admin", 3600)?
+        let _ = seed_user("demo-user", 0)?
+        let _ = http.call_req(sign_in_req("{\"username\":\"demo-user\",\"password\":\"hunter2\"}"))
+        let _ = http.call_req(sign_in_req("{\"username\":\"demo-user\",\"password\":\"hunter2\"}"))
+        let all = http.call_req(list_get("", "tok-demo-admin"))
+        assert all.status == 200
+        assert (all.body_text()?).starts_with("[{\"id\":2,\"ts\":")
+        let older = http.call_req(list_get("?before_id=2", "tok-demo-admin"))
+        assert (older.body_text()?).contains("\"id\":1,\"ts\"")
+        assert !(older.body_text()?).contains("\"id\":2,\"ts\"")
+        let by_user = http.call_req(list_get("?user=demo-user&action=auth.login", "tok-demo-admin"))
+        assert (by_user.body_text()?).contains("\"id\":2,\"ts\"")
+        assert (by_user.body_text()?).contains("\"id\":1,\"ts\"")
+        let none = http.call_req(list_get("?q=nomatch", "tok-demo-admin"))
+        assert (none.body_text()?) == "[]"
+        let dated = http.call_req(list_get("?from=2020-01-01&to=2020-01-02", "tok-demo-admin"))
+        assert (dated.body_text()?) == "[]"
+        let odd = http.call_req(list_get("?conn=abc&limit=x", "tok-demo-admin"))
+        assert odd.status == 200
+        assert (odd.body_text()?).contains("\"id\":1,\"ts\"")
+        let csv = http.call_req(list_get("?format=csv", "tok-demo-admin"))
+        assert csv.status == 400
+    }
+}
+
+test "audit list: a plain user is refused with Go's message, and no session is 401" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, wrm.serve.WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, wrm.serve.WrmApi.Http.App, http.Call.Loopback } {
+        audit_put_key()?
+        let plain = seed_user("demo-user", 0)?
+        seed_session(plain, "tok-demo-user", 3600)?
+        let res = http.call_req(list_get("", "tok-demo-user"))
+        assert res.status == 403
+        assert (res.body_text()?).contains("Admin or security auditor access required")
+        let bare = http.call_req(http.TestReq.get("/api/admin/audit"))
+        assert bare.status == 401
+    }
+}
