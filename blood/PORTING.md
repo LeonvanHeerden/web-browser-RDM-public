@@ -86,11 +86,12 @@ default compiler: `blood check`, `blood test` (228/228), `blood lint` (0 warning
    ported and Blood's crypto is audited.
 2. **TLS / HTTPS enforcement** (`require_https`, `hsts`). `pkg/tls` is unaudited.
    → Same gate as above.
-3. **Cross-platform targets.** Blood supports macOS 15+ arm64, Linux x86-64-v3 and
-   arm64. WRM cross-builds for Windows, FreeBSD and 32-bit arm. Those targets are
-   **`TODO(platform)`** for the Blood port: revisit and implement them once Blood
-   supports the target properly. Until then the Go build is the supported build
-   for those platforms (see the OS support status table below).
+3. **Cross-platform targets.** Owner decision (2026-12-30): **Linux only for now**
+   (x86-64-v3 and arm64). Every other WRM target is **`TODO(platform)`** for the Blood
+   port: macOS (arm64 and amd64), Windows, FreeBSD, OpenBSD, Android, 32-bit arm and
+   32-bit x86. Blood can build some of them, but they are not targets until Blood
+   supports them properly and the owner adds them back. Until then the Go build is the
+   supported build for those platforms (see the OS support status table below).
 4. **Embedded UI.** Resolved by the P2 spike: Blood has **no `embed` mechanism**
    (no keyword, no std helper), so the 4.7 MB `static/` tree cannot be baked into
    the binary the way Go does it. **Owner decision (2026-12-29): keep the sidecar
@@ -114,7 +115,7 @@ Blood supports the target, and use the Go build for those platforms meanwhile.
 |---|---|---|
 | `linux/amd64` (x86-64-v3 CPU) | Builds and runs | Supported |
 | `linux/arm64` | Builds and runs | Supported |
-| `darwin/arm64` (macOS 15+) | Builds and runs | Supported |
+| `darwin/arm64` (macOS 15+) | Builds and runs | `TODO(platform)` — not a target for now (owner decision 2026-12-30: Linux only) |
 | `linux/arm` (GOARM 6, 7) | No | `TODO(platform)` — Blood has no 32-bit arm target |
 | `linux/386` | No | `TODO(platform)` — Blood has no 32-bit x86 target |
 | `darwin/amd64` (Intel macOS) | Cross-compile only | `TODO(platform)` — not a runnable Blood target; revisit when supported |
@@ -865,11 +866,11 @@ exit gate (fourth increment above). Session/cookie plumbing lands with P3.
    Go-compatible format (see blocker 1 above and `blood/crypto.blood`). The
    caveat stands: Blood's crypto is unaudited, so the Go binary stays the
    running server until the P5 parity/ship gate and a crypto audit.
-2. **Targets:** Blood currently supports only Linux x86-64-v3, Linux arm64 and
-   macOS 15+ arm64; every other WRM target is marked `TODO(platform)` in the OS
-   support status table above. Decide whether dropping those targets for the
-   Blood build is acceptable, or whether the shape is a dual-build (Go for the
-   other targets + Blood where supported).
+2. ~~**Targets:**~~ **Decided (2026-12-30): Linux only for now** (x86-64-v3 and
+   arm64). Every other WRM target stays `TODO(platform)` (see the OS support status
+   table above) until Blood supports it and the owner adds it back. Until then the
+   Go build covers those platforms, so the Blood build is a dual build: Go for the
+   other targets, Blood for Linux.
 3. ~~**UI strategy:**~~ **Decided (2026-12-29): keep the sidecar `static/`
    folder as it is in P2**, served with `http.serve_file` from
    `BLOOD_STATIC_DIR`. No embedded/generated data file for now. The comparison
