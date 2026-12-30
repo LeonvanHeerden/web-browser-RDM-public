@@ -1,0 +1,224 @@
+namespace wrm.audit
+
+// Database tests of the retention trim (trim_log in audit_append.blood) and of the verifier
+// after it. The rule itself is tested on fixed instants in audit_trim.blood. Every log here is
+// written by the chained append, with invented names and fixed instants, so the tests do not
+// depend on the clock.
+
+priv fn trim_entry(ts: str, action: str) -> AuditEntry {
+    AuditEntry { ts: ts.clone(), user_id: 1i64, username: "demo-user", ip: "127.0.0.1", action: action.clone(), target: "", details: "", conn_id: 0i64, session_id: 0i64 }
+}
+
+// One chained entry, dated ts.
+priv fn trim_add(ts: str) -> i64 needs { sql.Db } fails { sql.Error, std.Malformed, AuditAppendError } {
+    append_entry(test_key().view_of(), trim_entry(ts, "auth.login"), "2026-12-30T00:00:00Z")?
+}
+
+priv fn trim_count() -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"SELECT COUNT(1) FROM audit_log".scalar<i64>()?
+}
+
+priv fn trim_first_id() -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"SELECT COALESCE(MIN(id), 0) FROM audit_log".scalar<i64>()?
+}
+
+priv fn trim_has_row(id: i64) -> bool needs { sql.Db } fails { sql.Error } {
+    sql"SELECT COUNT(1) FROM audit_log WHERE id = ${id}".scalar<i64>()? == 1i64
+}
+
+// The start and the start's time the stored mark names; 0 and "" without a readable mark.
+priv fn trim_mark_first() -> i64 needs { sql.Db } fails { sql.Error } {
+    let .Some(m) = parse_mark(mark_text()?) else { return 0i64 }
+    m.first_id
+}
+
+priv fn trim_mark_first_ts() -> str needs { sql.Db } fails { sql.Error } {
+    let .Some(m) = parse_mark(mark_text()?) else { return "" }
+    m.first_ts
+}
+
+// The refusal's name, or "ok", or "failed" for any other failure (the rollback test needs it).
+priv fn trim_outcome(data_key: [u8], cutoff: str, upper: str) -> str needs { sql.Db } fails { sql.Error, std.Malformed } {
+    let res = try {
+        let _ = trim_log(data_key, cutoff, upper)?
+        "ok"
+    } catch {
+        AuditAppendError.NoKey => "NoKey",
+        AuditAppendError.NulByte => "NulByte",
+        AuditAppendError.MarkUnreadable => "MarkUnreadable",
+        AuditAppendError.MarkForged => "MarkForged",
+        AuditAppendError.NotReached => "NotReached",
+        AuditAppendError.StartMoved => "StartMoved",
+        sql.Error.Constraint => "failed",
+        _ => ?
+    }
+    res
+}
+
+// A mark whose MAC is not this key's (the vector of audit_store.blood's other-key test).
+priv fn other_key_mark() -> str {
+    "{\"first_id\":1,\"first_ts\":\"2026-01-02T03:04:05Z\",\"last_id\":3,\"last_ts\":\"2026-01-02T03:04:07Z\",\"hash\":\"h2:2a69d082e242d466c447a47e8d73ae03322c3f771f11304a329b97bea81017d5\",\"keyed_from\":1,\"mac\":\"2514af30dad4835c667734f678c65b907bd0ea220cfc2c9672daa8a229baf41f\"}"
+}
+
+// A log: 2024 entries, then entries in 2026. The trim cutoff is 2025-12-01, the window ends 2026-12-31.
+priv fn trim_cut() -> str { "2025-12-01T00:00:00Z" }
+priv fn trim_upper() -> str { "2026-12-31T00:00:00Z" }
+
+test "the trim removes what is past retention, the chain verifies after it, and a second trim finds nothing" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        let _ = trim_add("2024-01-05T00:00:00Z")?
+        let _ = trim_add("2024-06-01T00:00:00Z")?
+        let _ = trim_add("2026-06-01T00:00:00Z")?
+        let _ = trim_add("2026-07-01T00:00:00Z")?
+        let gone = trim_log(test_key().view_of(), trim_cut(), trim_upper())?
+        assert gone == 2i64
+        assert trim_count()? == 2i64
+        assert trim_first_id()? == 3i64
+        // the mark names the new first entry, with its time, and is signed again
+        assert trim_mark_first()? == 3i64
+        assert trim_mark_first_ts()? == "2026-06-01T00:00:00Z"
+        let res = verify_chain(test_key().view_of())?
+        assert res.ok
+        assert res.checked == 2i64
+        // a second trim with the same cutoff moves nothing
+        assert trim_log(test_key().view_of(), trim_cut(), trim_upper())? == 0i64
+        assert trim_mark_first()? == 3i64
+        // an entry after the trim links to the kept log and verifies
+        let _ = trim_add("2026-08-01T00:00:00Z")?
+        let res2 = verify_chain(test_key().view_of())?
+        assert res2.ok
+        assert res2.checked == 3i64
+    }
+}
+
+test "the boundaries: an entry at the cutoff stays, and a dated-back old entry after the new start stays" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        let _ = trim_add("2024-01-05T00:00:00Z")?
+        let _ = trim_add("2025-12-01T00:00:00Z")?
+        let _ = trim_add("2026-02-01T00:00:00Z")?
+        let _ = trim_add("2024-03-01T00:00:00Z")?
+        let _ = trim_add("2026-03-01T00:00:00Z")?
+        let gone = trim_log(test_key().view_of(), trim_cut(), trim_upper())?
+        assert gone == 1i64
+        assert !trim_has_row(1i64)?
+        assert trim_has_row(2i64)?
+        assert trim_has_row(4i64)?
+        assert trim_count()? == 4i64
+        // the new start is the entry at the cutoff, and the mark names it
+        assert trim_first_id()? == 2i64
+        assert trim_mark_first()? == 2i64
+        assert trim_mark_first_ts()? == "2025-12-01T00:00:00Z"
+        let res = verify_chain(test_key().view_of())?
+        assert res.ok
+        assert res.checked == 4i64
+    }
+}
+
+test "a trim that moves nothing leaves the rows and the mark as they were" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        let _ = trim_add("2026-06-01T00:00:00Z")?
+        let _ = trim_add("2026-07-01T00:00:00Z")?
+        let before = mark_text()?
+        assert trim_log(test_key().view_of(), trim_cut(), trim_upper())? == 0i64
+        assert trim_count()? == 2i64
+        assert mark_text()? == before
+        let res = verify_chain(test_key().view_of())?
+        assert res.ok
+    }
+}
+
+test "everything expired: the newest entry stays and the mark names it" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        let _ = trim_add("2024-01-05T00:00:00Z")?
+        let _ = trim_add("2024-02-05T00:00:00Z")?
+        assert trim_log(test_key().view_of(), trim_cut(), trim_upper())? == 1i64
+        assert trim_count()? == 1i64
+        assert trim_has_row(2i64)?
+        assert trim_mark_first()? == 2i64
+        let res = verify_chain(test_key().view_of())?
+        assert res.ok
+        assert res.checked == 1i64
+    }
+}
+
+test "a start that moved without the mark is refused by the verifier, and the trim does not sign it" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        let _ = trim_add("2024-01-05T00:00:00Z")?
+        let _ = trim_add("2026-06-01T00:00:00Z")?
+        let _ = trim_add("2026-07-01T00:00:00Z")?
+        // removed without the trim: the old entry and an entry inside the retention
+        let _ = sql"DELETE FROM audit_log WHERE id IN (1, 2)".exec()?
+        let res = verify_chain(test_key().view_of())?
+        assert !res.ok
+        assert res.reason.contains("signed mark")
+        // the trim refuses the same log and changes nothing
+        assert trim_outcome(test_key().view_of(), trim_cut(), trim_upper())? == "StartMoved"
+        assert trim_count()? == 1i64
+        assert trim_mark_first()? == 1i64
+    }
+}
+
+test "a trim refuses a mark it cannot check, and changes nothing" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        let _ = trim_add("2024-01-05T00:00:00Z")?
+        let _ = trim_add("2026-06-01T00:00:00Z")?
+        let good = mark_text()?
+        let empty = Vec.new<u8>()
+        assert trim_outcome(empty.view_of(), trim_cut(), trim_upper())? == "NoKey"
+        let _ = wrm.store.save("_audit_mark", "not json")?
+        assert trim_outcome(test_key().view_of(), trim_cut(), trim_upper())? == "MarkUnreadable"
+        let _ = wrm.store.save("_audit_mark", other_key_mark())?
+        assert trim_outcome(test_key().view_of(), trim_cut(), trim_upper())? == "MarkForged"
+        let _ = wrm.store.save("_audit_mark", good)?
+        // the newest entry the mark names is gone: the log was cut off
+        let _ = sql"DELETE FROM audit_log WHERE id = 2".exec()?
+        assert trim_outcome(test_key().view_of(), trim_cut(), trim_upper())? == "NotReached"
+        assert trim_count()? == 1i64
+        assert trim_has_row(1i64)?
+    }
+}
+
+test "a trim that fails after removing rows rolls back: the rows and the mark are as they were" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        let _ = trim_add("2024-01-05T00:00:00Z")?
+        let _ = trim_add("2026-06-01T00:00:00Z")?
+        let before = mark_text()?
+        // the mark write of the trim is refused, after the rows were removed
+        let _ = sql.exec_script("CREATE TRIGGER trim_test_no_mark_update BEFORE UPDATE ON app_settings BEGIN SELECT RAISE(ABORT, 'refused for the test'); END")?
+        assert trim_outcome(test_key().view_of(), trim_cut(), trim_upper())? == "failed"
+        assert trim_count()? == 2i64
+        assert trim_first_id()? == 1i64
+        assert mark_text()? == before
+        let res = verify_chain(test_key().view_of())?
+        assert res.ok
+        assert res.checked == 2i64
+    }
+}
+
+test "a log without a mark is trimmed without one, as Go does" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        seed_go_chain()?
+        let gone = trim_log(test_key().view_of(), "2026-01-02T03:04:06Z", trim_upper())?
+        assert gone == 1i64
+        assert trim_count()? == 2i64
+        assert mark_text()? == ""
+        let res = verify_chain(test_key().view_of())?
+        assert res.ok
+        assert res.checked == 2i64
+    }
+}
+
+test "the Go-written log, trimmed by this build, verifies and its mark names the new start" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        load_go_fixture()?
+        // the rows of 17:07:17 are past the cutoff; the first row of 17:07:18 is the new start
+        let gone = trim_log(go_fixture_key().view_of(), "2026-12-29T17:07:18Z", trim_upper())?
+        assert gone == 3i64
+        assert trim_first_id()? == 4i64
+        assert trim_mark_first()? == 4i64
+        assert trim_mark_first_ts()? == "2026-12-29T17:07:18Z"
+        let res = verify_chain(go_fixture_key().view_of())?
+        assert res.ok
+        assert res.checked == 8i64
+    }
+}

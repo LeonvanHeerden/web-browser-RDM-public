@@ -19,9 +19,10 @@ namespace wrm.audit
 // start for the last, or accepts a move after retention. This build refuses
 // those logs instead, as verify_chain does.
 //
+// The retention trim (auditTrim) is ported as trim_log, its rule in audit_trim.blood.
+//
 // Not ported: the earlier signing keys after a key rotation, the in-process memory
-// of the newest mark (auditKnown), the retention trim (auditTrim), and the
-// security.audit_broken entries. An appended log passes verify_chain only while
+// of the newest mark (auditKnown), and the security.audit_broken entries. An appended log passes verify_chain only while
 // it has no unkeyed entry; verify_chain refuses such a log.
 
 // The fields of one entry to append (Go's auditRow). ts is the entry's time, RFC
@@ -277,6 +278,83 @@ pub fn json_str(s: str) -> str {
     push_json_str(mut out, s)
     // The bytes are the UTF-8 of a str with ASCII escapes added, so the lossy decode is exact.
     std.text.from_utf8_lossy(out.view_of())
+}
+
+// ─── The retention trim (auditTrim; the rule is in audit_trim.blood) ───
+
+// The trim of one log, in one transaction with the write lock (sql.tx_write, as auditTx
+// does). It removes the rows the rule names and moves the mark to the new first entry when
+// the rule moves the start. Refused, with nothing removed: no data key; a mark that cannot be
+// read, is not signed by this key or does not reach the log; a log whose start is not the one
+// its mark names. The last refusal matters: an unsigned move that the trim signed would be
+// accepted by verify_chain afterwards. Without a mark the rows go and nothing is signed, as
+// Go does. Returns the rows removed.
+pub fn trim_log(data_key: [u8], cutoff: str, upper: str) -> i64 needs { sql.Db } fails { sql.Error, std.Malformed, AuditAppendError } {
+    if data_key.len() == 0 {
+        // Go trims without the key and leaves the mark as it is; this build waits for the key.
+        fail .NoKey
+    }
+    ensure_schema()?
+    wrm.store.ensure_schema()?
+    let key = chain_key_of(data_key)
+    sql.tx_write(|mut t: sql.Tx| -> i64 {
+        trim_in(t, key, cutoff, upper)?
+    })?
+}
+
+// The body of trim_log, inside the transaction t.
+priv fn trim_in(t: sql.Tx, key: [u8], cutoff: str, upper: str) -> i64 needs { sql.Db } fails { sql.Error, std.Malformed, AuditAppendError } {
+    let mark_raw = tx_mark_text(t)?
+    let has_mark = mark_raw.len() > 0
+    let mark = AuditMark { first_id: 0i64, first_ts: "", last_id: 0i64, last_ts: "", hash: "", keyed_from: 1i64, mac: "" }
+    if has_mark {
+        let .Some(m) = parse_mark(mark_raw) else { fail .MarkUnreadable }
+        if !mark_signed(key, m) {
+            fail .MarkForged
+        }
+        let reached = t.scalar<i64>(sql"SELECT COUNT(1) FROM audit_log WHERE id = ${m.last_id} AND hash = ${m.hash}")?
+        if reached == 0i64 {
+            fail .NotReached
+        }
+        let start = tx_first(t)?
+        if start.id != m.first_id {
+            fail .StartMoved
+        }
+        mark = m
+    }
+    let in_window = t.scalar<i64>(sql"SELECT COALESCE(MIN(id), 0) FROM audit_log WHERE ts >= ${cutoff} AND ts <= ${upper}")?
+    let newest = t.scalar<i64>(sql"SELECT COALESCE(MAX(id), 0) FROM audit_log")?
+    let mark_last = if has_mark { mark.last_id } else { 0i64 }
+    let threshold = trim_threshold(in_window, newest, mark_last)
+    let gone = t.scalar<i64>(sql"SELECT COUNT(1) FROM audit_log WHERE ts < ${cutoff} AND id < ${threshold}")?
+    let _ = t.exec(sql"DELETE FROM audit_log WHERE ts < ${cutoff} AND id < ${threshold}")?
+    if has_mark {
+        let start = tx_first(t)?
+        let new_ts = start.ts.clone()
+        if mark_follows_trim(mark.first_id, mark.first_ts, start.id, cutoff) {
+            let unsigned = AuditMark { first_id: start.id, first_ts: new_ts.clone(), last_id: mark.last_id, last_ts: mark.last_ts.clone(), hash: mark.hash.clone(), keyed_from: mark.keyed_from, mac: "" }
+            let signed = AuditMark { first_id: start.id, first_ts: new_ts, last_id: mark.last_id, last_ts: mark.last_ts.clone(), hash: mark.hash.clone(), keyed_from: mark.keyed_from, mac: mark_mac(key, unsigned) }
+            let value = mark_json(signed)?
+            let _ = t.exec(sql"INSERT INTO app_settings(key, value) VALUES('_audit_mark', $value) ON CONFLICT(key) DO UPDATE SET value = $value")?
+        }
+    }
+    gone
+}
+
+// The retention job's trim with the settings and the clock (cleanupAuditLog's first step):
+// the days are audit_retention_days (the setting, or its WRM_ variable), never fewer than
+// seven. Returns the rows removed.
+pub fn run_trim(data_key: [u8]) -> i64 needs { sql.Db, std.sys.Clock, std.sys.Env } fails { sql.Error, std.Malformed, AuditAppendError } {
+    let stored = wrm.store.load_all()?
+    let env = Map.new<str, str>()
+    let name = wrm.settings.env_name("audit_retention_days")
+    let forced = std.sys.Env.var(name) ?? ""
+    if forced != "" {
+        env.insert(name, forced)
+    }
+    let days = keep_days(wrm.settings.setting_int("audit_retention_days", stored, env))
+    let now = std.sys.Clock.wall().ns
+    trim_log(data_key, cutoff_at(now, days), upper_at(now))?
 }
 
 // ─── Tests: the vectors of remote-manager/audit.go and audit_mark.go, from a

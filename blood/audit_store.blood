@@ -13,9 +13,13 @@ namespace wrm.audit
 //
 // A signed mark (the `_audit_mark` internal setting) is checked when there is
 // one: it must parse, be signed by this key, be reached by the log (the entry
-// it names is there with its hash), and name the log's first entry. A mark
-// signed by an earlier key, and moves at the start (retention), are not ported,
-// so those logs are refused.
+// it names is there with its hash), and name the log's first entry. A move at
+// the start is accepted only when the mark names the new first entry, which the
+// retention trim writes in the same transaction (audit_append.blood, trim_log).
+// Any other move is refused. Go's verifier also accepts an unsigned move whose
+// old start is past the retention; that is not ported, so such a log is refused
+// (the mark's start is the only record of what was there). A mark signed by an
+// earlier key (after a rotation) is not ported, so those logs are refused.
 //
 // An OK means the chain is intact and, with a mark, that the log reaches it.
 // Without a mark an OK does not prove the log is complete at its end.
@@ -153,7 +157,7 @@ priv fn verify_chain(data_key: [u8]) -> VerifyResult needs { sql.Db } fails { sq
     let checked: i64 = 0
     for r in rows {
         if has_mark && checked == 0 && r.id != mark_first {
-            return VerifyResult { ok: false, checked, broken_at: r.id, reason: "the log starts at an entry other than its signed mark names; moves at the start are not ported, so the log is not passed" }
+            return VerifyResult { ok: false, checked, broken_at: r.id, reason: "the log starts at an entry other than its signed mark names: a move at the start the mark does not record is not passed" }
         }
         if !(r.hash.len() >= 3 && r.hash[0..3] == "h2:") {
             return VerifyResult { ok: false, checked, broken_at: r.id, reason: "entry ${r.id} is not keyed (no h2: hash); this build verifies keyed entries only" }
@@ -172,6 +176,15 @@ priv fn verify_chain(data_key: [u8]) -> VerifyResult needs { sql.Db } fails { sq
         checked += 1
     }
     VerifyResult { ok: true, checked, broken_at: 0i64, reason: "" }
+}
+
+// The verdict of verify_chain as one line of text, for the command line (main.blood).
+pub fn verify_report(data_key: [u8]) -> str needs { sql.Db } fails { sql.Error } {
+    let res = verify_chain(data_key)?
+    if res.ok {
+        return "ok: ${res.checked} entries checked\n"
+    }
+    "refused at entry ${res.broken_at} after ${res.checked} checked entries: ${res.reason}\n"
 }
 
 // ─── Tests: the Go chain of three entries (vectors from remote-manager/audit.go)
