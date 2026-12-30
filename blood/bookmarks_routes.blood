@@ -203,8 +203,9 @@ pub fn bookmarks_list_route(req: http.Request) -> http.Response needs { sql.Db, 
             return json_ok(o.finish())
         }
         let items = std.buf.new<std.json.Value>()
+        // Go's plain list (loadBookmarks) never sets Mine, so every row says mine: false here.
         for r in rows {
-            items.push(bk_value(r.clone(), "", true, "", ""))
+            items.push(bk_value(r.clone(), "", false, "", ""))
         }
         json_ok(std.json.Value.List { items: items })
     } catch {

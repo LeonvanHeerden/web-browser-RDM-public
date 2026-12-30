@@ -43,6 +43,8 @@ test "bookmarks: create answers the stored bookmark with its default name, the l
         let listed = bk_list("tok-demo-user")
         assert listed.status == 200
         assert (listed.body_text()?).contains("\"path\":\"/srv/demo-app/logs/\"")
+        assert (listed.body_text()?).contains("\"mine\":false")
+        assert !(listed.body_text()?).contains("\"mine\":true")
         assert bk_count("bookmark.created")? == 1
     }
 }
