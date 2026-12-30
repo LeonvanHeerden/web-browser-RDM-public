@@ -1,0 +1,81 @@
+namespace wrm.serve
+
+// The route tests of the step-up (step_up_routes.blood): the right password confirms and stores the
+// moment, a wrong one is counted and audited, a session that reached its limit is signed out, and the
+// refusals (no session, a restricted session, a passkey proof, a body that does not decode, the CSRF
+// header). Invented names only: demo-user. Each test is a fresh in-memory database.
+
+priv fn su_post(token: str, body: str) -> http.TestRes needs { http.App } {
+    http.call_req(csrf_req(with_cookie(http.TestReq.post("/api/auth/step-up"), token)).body_json(body))
+}
+
+priv fn su_count(action: str) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"SELECT COUNT(*) FROM audit_log WHERE action = $action".scalar<i64>()?
+}
+
+test "step-up: the right password confirms, the moment is stored, and auth.step_up is written" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        let user = seed_user("demo-user", "hunter2", 0, 0, 0, 0)?
+        seed_session(user, "tok-demo-user", 30 * 86400)?
+        sql"UPDATE auth_sessions SET step_up_at = '2020-01-01T00:00:00Z' WHERE user_id = ${user}".exec()?
+        let res = su_post("tok-demo-user", "{\"password\":\"hunter2\",\"action\":\"2fa_setup\"}")
+        assert res.status == 200
+        assert (res.body_text()?).ends_with(",\"ok\":true}")
+        assert sql"SELECT step_up_at FROM auth_sessions WHERE user_id = ${user}".scalar<str>()? != "2020-01-01T00:00:00Z"
+        assert sql"SELECT COUNT(*) FROM audit_log WHERE action = 'auth.step_up' AND target = '2fa_setup' AND details = '{\"method\":\"password\"}'".scalar<i64>()? == 1i64
+    }
+}
+
+test "step-up: a wrong password is refused with Go's message and audited" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        let user = seed_user("demo-user", "hunter2", 0, 0, 0, 0)?
+        seed_session(user, "tok-demo-user", 30 * 86400)?
+        let res = su_post("tok-demo-user", "{\"password\":\"nope\",\"action\":\"2fa_setup\"}")
+        assert res.status == 403
+        assert (res.body_text()?) == "{\"error\":\"Wrong password\"}"
+        assert su_count("auth.step_up_failed")? == 1i64
+        assert su_count("auth.step_up")? == 0i64
+    }
+}
+
+test "step-up: a request without a session, or from a restricted session, is 401" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        let user = seed_user("demo-user", "hunter2", 0, 0, 0, 0)?
+        seed_session(user, "tok-demo-user", 30 * 86400)?
+        let bare = http.call_req(csrf_req(http.TestReq.post("/api/auth/step-up")).body_json("{\"password\":\"hunter2\"}"))
+        assert bare.status == 401
+        sql"UPDATE auth_sessions SET restricted = 'password' WHERE user_id = ${user}".exec()?
+        let restricted = su_post("tok-demo-user", "{\"password\":\"hunter2\"}")
+        assert restricted.status == 401
+    }
+}
+
+test "step-up: a passkey proof is refused, a body that does not decode is 400, and the CSRF header is required" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        let user = seed_user("demo-user", "hunter2", 0, 0, 0, 0)?
+        seed_session(user, "tok-demo-user", 30 * 86400)?
+        let passkey = su_post("tok-demo-user", "{\"passkey\":{\"id\":\"x\"}}")
+        assert passkey.status == 403
+        assert (passkey.body_text()?).contains("Passkeys are not ported")
+        let bad = su_post("tok-demo-user", "{not json")
+        assert bad.status == 400
+        assert (bad.body_text()?) == "{\"error\":\"Bad JSON\"}"
+        let no_header = http.call_req(with_cookie(http.TestReq.post("/api/auth/step-up"), "tok-demo-user").body_json("{\"password\":\"hunter2\"}"))
+        assert no_header.status == 403
+    }
+}
+
+test "step-up: the wrong password that reaches the limit signs the session out" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        wrm.store.ensure_schema()?
+        let _ = wrm.store.save("login_max_failures", "2")?
+        let user = seed_user("demo-user", "hunter2", 0, 0, 0, 0)?
+        seed_session(user, "tok-demo-user", 30 * 86400)?
+        let first = su_post("tok-demo-user", "{\"password\":\"nope\"}")
+        assert first.status == 403
+        let second = su_post("tok-demo-user", "{\"password\":\"nope\"}")
+        assert second.status == 401
+        assert (second.body_text()?) == "{\"error\":\"Too many wrong attempts; you were signed out\",\"signed_out\":true}"
+        assert sql"SELECT COUNT(*) FROM auth_sessions WHERE user_id = ${user}".scalar<i64>()? == 0i64
+    }
+}

@@ -129,6 +129,11 @@ service WrmApi {
     @http.get(path: "/api/auth/keepalive")
     @http.request(req)
     fn auth_keepalive(req: http.Request) -> http.Response fails { http.Answered }
+
+    // The step-up confirmation (step_up_routes.blood): POST /api/auth/step-up.
+    @http.post(path: "/api/auth/step-up")
+    @http.request(req)
+    fn auth_step_up(req: http.Request) -> http.Response fails { http.Answered }
 }
 
 // The layer reads and writes the real database, the same resolution the
@@ -1020,6 +1025,11 @@ layer WrmApi.Sqlite: WrmApi needs { sql.Db, std.sys.Env, std.sys.Random, std.sys
     // The session keepalive (keepalive_routes.blood).
     fn auth_keepalive(req: http.Request) -> http.Response fails { http.Answered } {
         auth_keepalive_route(req)?
+    }
+
+    // The step-up confirmation (step_up_routes.blood).
+    fn auth_step_up(req: http.Request) -> http.Response fails { http.Answered } {
+        auth_step_up_route(req)?
     }
 }
 
