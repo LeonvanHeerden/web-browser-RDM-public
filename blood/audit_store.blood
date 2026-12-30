@@ -213,7 +213,7 @@ priv fn test_key() -> Vec<u8> {
 }
 
 test "a Go-chained log verifies in full" {
-    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
         seed_go_chain()?
         let res = verify_chain(test_key().view_of())?
         assert res.ok
@@ -223,7 +223,7 @@ test "a Go-chained log verifies in full" {
 }
 
 test "a changed entry is found at its id" {
-    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
         seed_go_chain()?
         let _ = sql"UPDATE audit_log SET details = 'changed' WHERE id = 2".exec()?
         let res = verify_chain(test_key().view_of())?
@@ -234,7 +234,7 @@ test "a changed entry is found at its id" {
 }
 
 test "a removed entry breaks the link at the entry after it" {
-    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
         seed_go_chain()?
         let _ = sql"DELETE FROM audit_log WHERE id = 2".exec()?
         let res = verify_chain(test_key().view_of())?
@@ -244,7 +244,7 @@ test "a removed entry breaks the link at the entry after it" {
 }
 
 test "an unkeyed entry is refused, not passed" {
-    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
         seed_go_chain()?
         let _ = sql"UPDATE audit_log SET hash = 'deadbeef' WHERE id = 3".exec()?
         let res = verify_chain(test_key().view_of())?
@@ -254,7 +254,7 @@ test "an unkeyed entry is refused, not passed" {
 }
 
 test "a log with a signed mark is refused, not passed" {
-    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
         seed_go_chain()?
         // the mark's value is not checked here: its presence alone refuses the log
         wrm.store.ensure_schema()?
@@ -273,7 +273,7 @@ priv fn vector_mark_json() -> str {
 }
 
 test "a log with a valid signed mark verifies" {
-    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
         seed_go_chain()?
         wrm.store.ensure_schema()?
         let _ = wrm.store.save("_audit_mark", vector_mark_json())?
@@ -284,7 +284,7 @@ test "a log with a valid signed mark verifies" {
 }
 
 test "a log cut off before its signed mark is refused" {
-    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
         seed_go_chain()?
         wrm.store.ensure_schema()?
         let _ = wrm.store.save("_audit_mark", vector_mark_json())?
@@ -296,7 +296,7 @@ test "a log cut off before its signed mark is refused" {
 }
 
 test "a changed signed mark is refused" {
-    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
         seed_go_chain()?
         wrm.store.ensure_schema()?
         let moved = "{\"first_id\":1,\"first_ts\":\"2026-01-02T03:04:05Z\",\"last_id\":2,\"last_ts\":\"2026-01-02T03:04:07Z\",\"hash\":\"h2:2a69d082e242d466c447a47e8d73ae03322c3f771f11304a329b97bea81017d5\",\"keyed_from\":1,\"mac\":\"c05a81b6b64ac51d8b8aacb7fcf6ba5479374ab777b47ae85dbc6eba1438febe\"}"
@@ -308,7 +308,7 @@ test "a changed signed mark is refused" {
 }
 
 test "a mark signed with another key is refused" {
-    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
         seed_go_chain()?
         wrm.store.ensure_schema()?
         let other = "{\"first_id\":1,\"first_ts\":\"2026-01-02T03:04:05Z\",\"last_id\":3,\"last_ts\":\"2026-01-02T03:04:07Z\",\"hash\":\"h2:2a69d082e242d466c447a47e8d73ae03322c3f771f11304a329b97bea81017d5\",\"keyed_from\":1,\"mac\":\"2514af30dad4835c667734f678c65b907bd0ea220cfc2c9672daa8a229baf41f\"}"
@@ -320,7 +320,7 @@ test "a mark signed with another key is refused" {
 }
 
 test "an unreadable mark is refused" {
-    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
         seed_go_chain()?
         wrm.store.ensure_schema()?
         let _ = wrm.store.save("_audit_mark", "not json")?
@@ -331,7 +331,7 @@ test "an unreadable mark is refused" {
 }
 
 test "a log that starts at another entry than its mark names is refused" {
-    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
         seed_go_chain()?
         wrm.store.ensure_schema()?
         let _ = wrm.store.save("_audit_mark", vector_mark_json())?
@@ -343,7 +343,7 @@ test "a log that starts at another entry than its mark names is refused" {
 }
 
 test "an empty mark value is no mark" {
-    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
         seed_go_chain()?
         wrm.store.ensure_schema()?
         let _ = wrm.store.save("_audit_mark", "")?
@@ -354,7 +354,7 @@ test "an empty mark value is no mark" {
 }
 
 test "a key other than the installation's fails the check" {
-    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
         seed_go_chain()?
         let other = std.bytes.of_str("ffffffffffffffffffffffffffffffff")
         let res = verify_chain(other)?

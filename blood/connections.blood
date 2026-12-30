@@ -684,7 +684,7 @@ priv fn plain_input(name: str, host: str) -> ConnectionInput {
 }
 
 test "ensure_schema creates Go's columns and indexes" {
-    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
         ensure_schema()?
         assert shape_of("connections")? == GO_CONNECTIONS_SHAPE
         ensure_schema()?
@@ -695,7 +695,7 @@ test "ensure_schema creates Go's columns and indexes" {
 }
 
 test "Go's CREATE statement, verbatim, is accepted and then migrated" {
-    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
         // remote-manager/main.go, initDB: folders, then connections, as Go writes them
         sql.exec_script("CREATE TABLE IF NOT EXISTS folders (
 		id INTEGER PRIMARY KEY AUTOINCREMENT,

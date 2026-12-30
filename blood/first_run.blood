@@ -180,7 +180,7 @@ test "self-signed HTTPS on the first account is refused" {
 }
 
 test "the first account, its choices and the setup code are written together" {
-    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
         wrm.store.ensure_schema()?
         wrm.users.ensure_schema()?
         let _ = wrm.store.save("_setup_code_hash", "placeholder")?
