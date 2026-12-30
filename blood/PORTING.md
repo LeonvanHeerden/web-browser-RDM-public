@@ -861,6 +861,12 @@ exit gate (fourth increment above). Session/cookie plumbing lands with P3.
    that schema, because SQLite refuses an insert into `connections` while
    `folders` is missing; the folders port must keep it or replace it with the full
    folders schema.
+0d. ~~**Settings writes and `security_level`.**~~ **Decided (2026-12-30): keep the
+   refusal.** The generic settings write refuses `security_level` with 400, so the
+   level changes only through the security page, which shows what changes first; Go
+   does the same (settings.go). The first-run screen is not affected: it stores the
+   level through its own path (`first_run.plan`, Go's applyFirstRunLevel), and
+   `WRM_SECURITY_LEVEL` still locks the level there.
 1. ~~**Crypto gate:**~~ **Decided (2026-12-28): use Blood's crypto**, in the
    Go-compatible format (see blocker 1 above and `blood/crypto.blood`). The
    caveat stands: Blood's crypto is unaudited, so the Go binary stays the
