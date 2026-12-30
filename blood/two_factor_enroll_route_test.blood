@@ -1,0 +1,223 @@
+namespace wrm.totp
+
+// The route tests of the two-factor enrollment (two_factor_enroll_routes.blood): the setup's step-up,
+// the pending secret and the enable with its recovery codes, the disable's password and code (with
+// the code counted when wrong), the recovery codes, and the restrictions of a session. They live in
+// this namespace so they can generate the codes with code_at, and reuse put_key, seed_totp_user,
+// audit_rows and the other helpers of two_factor_route_test.blood. Invented names only: demo-user.
+// Each test is a fresh in-memory database; the data key is the key file beside it (MemFs).
+
+// An account without two-factor sign-in (the password hunter2).
+priv fn en_user(name: str) -> i64 needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    wrm.store.ensure_schema()?
+    wrm.users.ensure_schema()?
+    let now_str = std.time.format_rfc3339(std.sys.Clock.wall())
+    let _ = sql"INSERT INTO users (username, password_hash, is_admin, disabled, created_at) VALUES ($name, $HUNTER2_HASH, 0, 0, $now_str)".exec()?
+    sql"SELECT id FROM users WHERE username = $name".scalar<i64>()?
+}
+
+// A sign-in session for a raw token, with its restriction and its last step-up moment (a time
+// string: fresh now, or a stale one).
+priv fn en_session(user_id: i64, token: str, restricted: str, step_up: str) needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    let now = std.sys.Clock.wall()
+    let now_str = std.time.format_rfc3339(now)
+    let exp = std.time.add(now, std.time.seconds(30 * 86400)) ?? now
+    let exp_str = std.time.format_rfc3339(exp)
+    let tok = wrm.users.token_hash(token)
+    let _ = sql"INSERT INTO auth_sessions (user_id, token, expires_at, last_active_at, created_at, ip, user_agent, restricted, step_up_at, identity_id) VALUES ($user_id, $tok, $exp_str, $now_str, $now_str, '', '', $restricted, $step_up, 0)".exec()?
+}
+
+// A fresh step-up moment, as sign-in leaves one.
+priv fn en_fresh() -> str needs { std.sys.Clock } {
+    std.time.format_rfc3339(std.sys.Clock.wall())
+}
+
+// One POST of the enrollment routes with the session's cookie and the CSRF header.
+priv fn en_post(token: str, path: str, body: str) -> http.TestRes needs { http.App } {
+    http.call_req(http.TestReq.post(path).header("X-WRM-Request", "1").header("Cookie", "wrm_session=${token}").body_json(body))
+}
+
+// The text of one string field of a JSON answer ("" when absent).
+priv fn en_field(body: str, key: str) -> str {
+    let parts = body.split("\"${key}\":\"")
+    if parts.len() < 2u64 {
+        return ""
+    }
+    let cut = parts[1].split("\"")
+    cut[0].clone()
+}
+
+// The code of the current step, moved by offset steps, for a base32 secret.
+priv fn en_code(secret: str, offset: i64) -> str needs { std.sys.Clock } {
+    let key = match decode_secret(secret) {
+        .Some(b) => b,
+        .None => Vec.new<u8>(),
+    }
+    code_at(key.view_of(), step_of(std.sys.Clock.wall()) + offset)
+}
+
+// ─── The setup ───────────────────────────────────────
+
+test "setup: an unrestricted session needs a fresh step-up; with one it answers the secret, the URI and the QR code" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, wrm.serve.WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, wrm.serve.WrmApi.Http.App, http.Call.Loopback } {
+        put_key()?
+        let id = en_user("demo-user")?
+        en_session(id, "tok-demo-user", "", "2020-01-01T00:00:00Z")?
+        let stale = en_post("tok-demo-user", "/api/auth/2fa/setup", "{}")
+        assert stale.status == 403
+        assert (stale.body_text()?).contains("\"step_up\":true")
+        assert (stale.body_text()?).contains("\"action\":\"2fa_setup\"")
+        let fresh = en_fresh()
+        sql"UPDATE auth_sessions SET step_up_at = $fresh WHERE user_id = $id".exec()?
+        let res = en_post("tok-demo-user", "/api/auth/2fa/setup", "{}")
+        assert res.status == 200
+        let body = res.body_text()?
+        assert body.starts_with("{\"qr\":\"data:image/png;base64,")
+        assert body.contains("\"uri\":\"otpauth://totp/Web%20Remote%20Manager:demo-user?algorithm=SHA1&digits=6&issuer=Web+Remote+Manager&period=30&secret=")
+        assert en_field(body, "secret").len() == 32u64
+        assert sql"SELECT COUNT(*) FROM users WHERE id = ${id} AND totp_pending != ''".scalar<i64>()? == 1i64
+    }
+}
+
+test "setup: an account with two-factor on is refused with Go's message" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, wrm.serve.WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, wrm.serve.WrmApi.Http.App, http.Call.Loopback } {
+        put_key()?
+        let id = seed_totp_user("demo-user")?
+        en_session(id, "tok-demo-user", "", "2020-01-01T00:00:00Z")?
+        let res = en_post("tok-demo-user", "/api/auth/2fa/setup", "{}")
+        assert res.status == 400
+        assert (res.body_text()?) == "{\"error\":\"Two-factor authentication is already enabled\"}"
+    }
+}
+
+// ─── The enable ──────────────────────────────────────
+
+test "enable: nothing pending and a wrong code are refused; the right code turns two-factor on with ten recovery codes" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, wrm.serve.WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, wrm.serve.WrmApi.Http.App, http.Call.Loopback } {
+        put_key()?
+        let id = en_user("demo-user")?
+        en_session(id, "tok-demo-user", "", en_fresh())?
+        let early = en_post("tok-demo-user", "/api/auth/2fa/enable", "{\"code\":\"000000\"}")
+        assert early.status == 400
+        assert (early.body_text()?) == "{\"error\":\"Start the setup again\"}"
+        let setup = en_post("tok-demo-user", "/api/auth/2fa/setup", "{}")
+        assert setup.status == 200
+        let secret = en_field(setup.body_text()?, "secret")
+        let wrong = en_post("tok-demo-user", "/api/auth/2fa/enable", "{\"code\":\"000001\"}")
+        assert wrong.status == 400
+        assert (wrong.body_text()?) == "{\"error\":\"Invalid code — check the time on your phone and try again\"}"
+        let right = en_post("tok-demo-user", "/api/auth/2fa/enable", "{\"code\":\"${en_code(secret, 0)}\"}")
+        assert right.status == 200
+        let body = right.body_text()?
+        assert body.starts_with("{\"recovery_codes\":[\"")
+        assert body.split(",").len() == 10u64
+        assert sql"SELECT totp_enabled FROM users WHERE id = ${id}".scalar<i64>()? == 1i64
+        assert audit_rows("auth.2fa_enabled", "")? == 1i64
+    }
+}
+
+// ─── The disable ─────────────────────────────────────
+
+test "disable: a wrong password is refused, a wrong code is counted, and the right password and code turn it off" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, wrm.serve.WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, wrm.serve.WrmApi.Http.App, http.Call.Loopback } {
+        put_key()?
+        let id = seed_totp_user("demo-user")?
+        en_session(id, "tok-demo-user", "", en_fresh())?
+        let wrong_pw = en_post("tok-demo-user", "/api/auth/2fa/disable", "{\"password\":\"nope\",\"code\":\"000000\"}")
+        assert wrong_pw.status == 400
+        assert (wrong_pw.body_text()?) == "{\"error\":\"Wrong password\"}"
+        let wrong_code = en_post("tok-demo-user", "/api/auth/2fa/disable", "{\"password\":\"hunter2\",\"code\":\"000000\"}")
+        assert wrong_code.status == 400
+        assert (wrong_code.body_text()?) == "{\"error\":\"Invalid verification code\"}"
+        let right = en_post("tok-demo-user", "/api/auth/2fa/disable", "{\"password\":\"hunter2\",\"code\":\"${en_code(DEMO_SECRET, 0)}\"}")
+        assert right.status == 200
+        assert (right.body_text()?) == "{\"ok\":true}"
+        assert sql"SELECT totp_enabled FROM users WHERE id = ${id}".scalar<i64>()? == 0i64
+        assert audit_rows("auth.2fa_disabled", "")? == 1i64
+    }
+}
+
+test "disable: an account that does not have two-factor on is refused" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, wrm.serve.WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, wrm.serve.WrmApi.Http.App, http.Call.Loopback } {
+        put_key()?
+        let id = en_user("demo-user")?
+        en_session(id, "tok-demo-user", "", en_fresh())?
+        let res = en_post("tok-demo-user", "/api/auth/2fa/disable", "{\"password\":\"hunter2\"}")
+        assert res.status == 400
+        assert (res.body_text()?) == "{\"error\":\"Two-factor authentication is not enabled\"}"
+    }
+}
+
+// ─── The recovery codes ──────────────────────────────
+
+test "recovery: the password regenerates ten codes; a wrong password is refused and changes nothing" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, wrm.serve.WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, wrm.serve.WrmApi.Http.App, http.Call.Loopback } {
+        put_key()?
+        let id = seed_totp_user("demo-user")?
+        en_session(id, "tok-demo-user", "", en_fresh())?
+        let before = sql"SELECT recovery_codes FROM users WHERE id = ${id}".scalar<str>()?
+        let wrong = en_post("tok-demo-user", "/api/auth/2fa/recovery", "{\"password\":\"nope\"}")
+        assert wrong.status == 400
+        assert (wrong.body_text()?) == "{\"error\":\"Wrong password\"}"
+        assert sql"SELECT recovery_codes FROM users WHERE id = ${id}".scalar<str>()? == before
+        let right = en_post("tok-demo-user", "/api/auth/2fa/recovery", "{\"password\":\"hunter2\"}")
+        assert right.status == 200
+        assert (right.body_text()?).split(",").len() == 10u64
+        assert sql"SELECT recovery_codes FROM users WHERE id = ${id}".scalar<str>()? != before
+        assert audit_rows("auth.recovery_codes_regenerated", "")? == 1i64
+    }
+}
+
+// ─── The restrictions and the sign-in ────────────────
+
+test "a password-restricted session is refused; an mfa-restricted one may set up and enable, and nothing else" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, wrm.serve.WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, wrm.serve.WrmApi.Http.App, http.Call.Loopback } {
+        put_key()?
+        let id = en_user("demo-user")?
+        en_session(id, "tok-pw", "password", en_fresh())?
+        let pw = en_post("tok-pw", "/api/auth/2fa/setup", "{}")
+        assert pw.status == 403
+        assert (pw.body_text()?) == "{\"error\":\"You must change your password first\"}"
+        sql"UPDATE auth_sessions SET restricted = 'mfa' WHERE user_id = ${id}".exec()?
+        let disable = en_post("tok-pw", "/api/auth/2fa/disable", "{\"password\":\"hunter2\"}")
+        assert disable.status == 403
+        assert (disable.body_text()?) == "{\"error\":\"Two-factor authentication must be set up first\"}"
+        let setup = en_post("tok-pw", "/api/auth/2fa/setup", "{}")
+        assert setup.status == 200
+    }
+}
+
+test "the enrollment needs a session, and the CSRF header" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, wrm.serve.WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, wrm.serve.WrmApi.Http.App, http.Call.Loopback } {
+        put_key()?
+        let id = en_user("demo-user")?
+        en_session(id, "tok-demo-user", "", en_fresh())?
+        let bare = http.call_req(http.TestReq.post("/api/auth/2fa/setup").header("X-WRM-Request", "1").body_json("{}"))
+        assert bare.status == 401
+        let no_header = http.call_req(http.TestReq.post("/api/auth/2fa/setup").header("Cookie", "wrm_session=tok-demo-user").body_json("{}"))
+        assert no_header.status == 403
+    }
+}
+
+// ─── The helpers ─────────────────────────────────────
+
+test "recovery codes have Go's shape, and the stored hashes are those of the codes" {
+    provide { std.sys.Random.Live } {
+        let (codes, hashed) = new_recovery_codes()?
+        assert codes.len() == 10u64
+        let i = 0u64
+        while i < codes.len() {
+            let c = codes[i].clone()
+            assert c.len() == 11u64
+            assert c[5..6] == "-"
+            assert hashed.contains("\"${wrm.users.sha256_hex("wrm-recovery:${c}")}\"")
+            i += 1u64
+        }
+        assert hashed.starts_with("[\"")
+    }
+}
+
+test "data_url is a PNG data URL of the text" {
+    let url = wrm.qrcode.data_url("otpauth://totp/Web%20Remote%20Manager:demo-user?secret=AAAAAAAAAAAAAAAA")
+    assert url.starts_with("data:image/png;base64,iVBORw0KGgo")
+}

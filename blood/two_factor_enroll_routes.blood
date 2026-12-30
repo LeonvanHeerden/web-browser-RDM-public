@@ -1,0 +1,319 @@
+namespace wrm.serve
+
+// The two-factor enrollment routes of the Blood port (remote-manager/users.go apiAuth2FAHandler):
+// POST /api/auth/2fa/setup, /enable, /disable and /recovery. The TOTP helpers are in totp.blood
+// (begin_setup, check_pending, enable_tx, disable_write, store_recovery, new_recovery_codes), the
+// QR code in qrcode.blood (data_url), the password and confirmation limit in password_routes.blood.
+//
+// The order of the checks is Go's: the CSRF rule, the sign-in (401, or 503 when the database cannot
+// say), the restriction (403: a password-restricted session gets nothing here; an mfa-restricted one
+// only setup and enable), the account (503), then the action:
+// - setup: an account that has two-factor on is refused (400); an unrestricted session needs a fresh
+//   step-up (requireStepUpAlways: the server screen lock answers 423, a stale session 403 with what the
+//   account can confirm with). A new secret is stored encrypted as the pending setup; the answer is
+//   the secret, the otpauth URI and the QR code.
+// - enable: the pending secret checks the code (400 "Start the setup again" with nothing pending, 400
+//   for a wrong code, no guess counted). The factor is written with ten recovery codes in one
+//   transaction; a restricted session that set up the account's first factor is released by it, and
+//   one that finds a second factor already is refused (403). The answer is the recovery codes.
+// - disable: refused when two-factor is off (400) or the security policy requires it (403). The
+//   password is confirmed under the sign-in limit (checkPasswordLimited), then the code, which is
+//   counted when wrong and ends the session when the limit is reached. The factor is turned off where
+//   the stored secret is still the one checked (409 when it changed).
+// - recovery: two-factor on, the password confirmed, and ten new recovery codes replace the old.
+//
+// Audit entries (Go's auditLogAs with nil details, so empty details here): auth.2fa_enabled,
+// auth.2fa_disabled, auth.recovery_codes_regenerated.
+//
+// Not ported, and why (blood/PORTING.md lists them too):
+// - the security notice by e-mail (mail.go): this build sends no mail.
+// - the passkey half: passkeys are not ported, so Go's hasSecondFactor and noSecondFactorSQL reduce to
+//   totp_enabled (their passkey-off form). The setup's second-factor refusal (errFactorExists) is
+//   therefore never reached for a restricted session that already has one; the enable's check is kept.
+// - the single-sign-on providers in the step-up answer: none are ported, so that list is always empty.
+//
+// Deviations, each small: an unknown method or path is the router's answer (not Go's JSON 404 "Not
+// found"); a GET on these paths is the router's answer (not Go's 405); a body that does not decode reads
+// as empty fields, and a body with a wrong field type loses the fields it had right too (as in
+// password_routes.blood); a data key that cannot be read answers 500 "Server error" before any guess is
+// counted (Go would check the code against an empty key).
+
+// The body (users.go's struct): both fields are optional on the wire.
+@derive(std.Json)
+pub struct EnrollBody {
+    code: Option<str>,
+    password: Option<str>,
+}
+
+// The answers of the route (users.go, helpers.go, passkeys.go). The messages are Go's, except
+// ENROLL_KEY_ERROR, which is this port's (Go has no such failure).
+pub const ENROLL_ALREADY: str = "Two-factor authentication is already enabled"
+pub const ENROLL_NOT_ENABLED: str = "Two-factor authentication is not enabled"
+pub const ENROLL_START_AGAIN: str = "Start the setup again"
+pub const ENROLL_BAD_CODE: str = "Invalid code — check the time on your phone and try again"
+pub const ENROLL_POLICY: str = "Two-factor authentication is required by the security policy"
+pub const ENROLL_WRONG_PASSWORD: str = "Wrong password"
+pub const ENROLL_WRONG_CODE: str = "Invalid verification code"
+pub const ENROLL_CODE_ERROR: str = "Could not verify the code. Try again."
+pub const ENROLL_DISABLE_ERROR: str = "Could not disable two-factor authentication. Try again."
+pub const ENROLL_CHANGED: str = "Two-factor settings changed. Try again."
+pub const ENROLL_FACTOR_EXISTS: str = "Sign in again and confirm with your second factor"
+pub const ENROLL_RESTRICTED_PASSWORD: str = "You must change your password first"
+pub const ENROLL_RESTRICTED_MFA: str = "Two-factor authentication must be set up first"
+pub const ENROLL_KEY_ERROR: str = "Server error"
+
+// A body that does not decode reads as empty fields (Go's Decode error is ignored).
+priv fn decode_enroll(bytes: [u8]) -> EnrollBody {
+    let out = try {
+        let b: EnrollBody = std.json.decode_bytes<EnrollBody>(bytes)?
+        b
+    } catch {
+        std.json.Bad { .. } => EnrollBody { code: .None, password: .None },
+    }
+    out
+}
+
+// POST /api/auth/2fa/{setup,enable,disable,recovery} (apiAuth2FAHandler). The action is the path's
+// last segment; the four routes in serve.blood pass it.
+pub fn two_factor_enroll_route(req: http.Request, action: str) -> http.Response needs { sql.Db, std.sys.Random, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio, wrm.audit_queue.AuditQueue, wrm.login_limit.LoginLimit } fails { http.Answered } {
+    if csrf_blocked(req) {
+        return json_error(403, CSRF_MESSAGE)
+    }
+    let body = decode_enroll(req.body_bytes())
+    let out = try {
+        wrm.store.ensure_schema()?
+        wrm.users.ensure_schema()?
+        let stored = wrm.store.load_all()?
+        let env = env_map()
+        let (lock_on, _, _, _) = wrm.users.effective_lockdown(stored, env)
+        let now = std.sys.Clock.wall()
+        let idle = wrm.settings.setting_int("session_idle_hours", stored, env)
+        let sess = wrm.users.lookup_session(req.header("Cookie"), now, idle, lock_on)?
+        let .Some(s) = sess else {
+            return json_error(401, "Unauthorized")
+        }
+        if s.restricted == "password" {
+            return json_error(403, ENROLL_RESTRICTED_PASSWORD)
+        }
+        if s.restricted == "mfa" && action != "setup" && action != "enable" {
+            return json_error(403, ENROLL_RESTRICTED_MFA)
+        }
+        let user = wrm.users.load_user_by_id(s.user_id)?
+        let .Some(u) = user else {
+            return json_error(503, wrm.users.DB_DOWN_MESSAGE)
+        }
+        let (fwd, trusted) = transport(req, stored, env)
+        let ip = wrm.users.client_ip(fwd, trusted)
+        let code = text_or(body.code)
+        let password = text_or(body.password)
+        if action == "setup" {
+            return setup_answer(s, u, now, stored, env)?
+        }
+        if action == "enable" {
+            return enable_answer(s, u, code, now, stored, env, ip)?
+        }
+        if action == "disable" {
+            return disable_answer(s, u, code, password, now, stored, env, ip)?
+        }
+        return recovery_answer(s, u, password, now, stored, env, ip)?
+    } catch {
+        http.Answered { answer: a } => fail http.Answered { answer: a },
+        _ => fail http.Answered { answer: json_error(503, wrm.users.DB_DOWN_MESSAGE) },
+    }
+    out
+}
+
+// The data key (wrm.crypto.load_key), read from the database's key file. A key that cannot be read
+// answers 500 before any guess is counted.
+priv fn enroll_key(env: Map<str, str>) -> Vec<u8> needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { http.Answered } {
+    let db_path = env.lookup("DB_PATH") ?? "wrm.db"
+    try {
+        wrm.crypto.load_key(db_path)?
+    } catch {
+        _ => {
+            std.sys.Stdio.eprintln("two-factor: the encryption key cannot be read; nothing was changed")
+            fail http.Answered { answer: json_error(500, ENROLL_KEY_ERROR) }
+        }
+    }
+}
+
+// requireStepUpAlways (roles.go): the server screen lock answers 423; a confirmation within
+// step_up_minutes passes (None); any other gets the 403 answer. A locked session in server mode waits
+// for its unlock, as screenLockRefuses does.
+priv fn step_up_always(s: wrm.users.AuthSession, u: wrm.users.UserRow, action: str, now: std.time.Timestamp, stored: Map<str, str>, env: Map<str, str>) -> Option<http.Response> {
+    let mode = wrm.settings.get_setting("screen_lock_mode", stored, env)
+    if s.locked_at.len() > 0 && mode == "server" {
+        return .Some(screen_locked_refusal())
+    }
+    let minutes = wrm.settings.setting_int("step_up_minutes", stored, env)
+    if adm_step_up_fresh(s.step_up_at, now, minutes) {
+        return .None
+    }
+    .Some(enroll_step_up_refusal(action, u))
+}
+
+// The 403 answer of requireStepUpAlways, with Go's keys (sorted). What the account can confirm with
+// here: the password (when it has one), the authenticator app (when on); no passkey and no SSO.
+priv fn enroll_step_up_refusal(action: str, u: wrm.users.UserRow) -> http.Response {
+    let o = std.json.object()
+    o.push("action", std.json.Value.Str { value: action.clone() })
+    o.push("error", std.json.Value.Str { value: ADM_STEP_UP })
+    o.push("passkey", std.json.Value.Bool { value: false })
+    o.push("password", std.json.Value.Bool { value: u.password_hash.len() > 0 })
+    o.push("sso", std.json.Value.List { items: std.buf.new<std.json.Value>() })
+    o.push("step_up", std.json.Value.Bool { value: true })
+    o.push("totp", std.json.Value.Bool { value: u.totp_enabled == 1 })
+    http.Response.json(403, o.finish())
+}
+
+// confirmAccount (users.go): an account without a password confirms with a fresh step-up; one with a
+// password confirms it under the sign-in limit (checkPasswordLimited). None when the confirmation
+// passed; Some(the answer) otherwise.
+priv fn confirm_account(s: wrm.users.AuthSession, u: wrm.users.UserRow, password: str, action: str, now: std.time.Timestamp, stored: Map<str, str>, env: Map<str, str>, ip: str) -> Option<http.Response> needs { sql.Db, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio, wrm.audit_queue.AuditQueue, wrm.login_limit.LoginLimit } fails { sql.Error } {
+    if u.password_hash.len() == 0 {
+        return step_up_always(s, u, action, now, stored, env)
+    }
+    let limit = wrm.settings.setting_int("login_max_failures", stored, env)
+    let session_old = old_enough(session_created(s.id), now)
+    match confirm_current(s.id, u, password, session_old, limit, stored, env, ip)? {
+        PwCheck.Right => .None,
+        PwCheck.Refused => .Some(json_error(429, PW_LOCKED)),
+        PwCheck.Wrong => .Some(json_error(400, ENROLL_WRONG_PASSWORD)),
+    }
+}
+
+// The 2FA codes of the answers: {"recovery_codes": [...]} as Go writes them.
+priv fn recovery_codes_answer(codes: Vec<str>) -> http.Response {
+    let items = std.buf.new<std.json.Value>()
+    for c in codes {
+        items.push(std.json.Value.Str { value: c.clone() })
+    }
+    let o = std.json.object()
+    o.push("recovery_codes", std.json.Value.List { items: items })
+    json_ok(o.finish())
+}
+
+// The setup action: a new secret, pending until the enable.
+priv fn setup_answer(s: wrm.users.AuthSession, u: wrm.users.UserRow, now: std.time.Timestamp, stored: Map<str, str>, env: Map<str, str>) -> http.Response needs { sql.Db, std.sys.Random, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { http.Answered } {
+    if u.totp_enabled == 1 {
+        return json_error(400, ENROLL_ALREADY)
+    }
+    // An unrestricted session confirms first. A restricted one (the sign-in password only) starts its
+    // setup without it: the setup is how its restriction is released.
+    if s.restricted.len() == 0 {
+        match step_up_always(s, u, "2fa_setup", now, stored, env) {
+            .Some(refusal) => return refusal,
+            .None => {},
+        }
+    }
+    let key = enroll_key(env)?
+    let (secret, uri) = try { wrm.totp.begin_setup(u.id, u.username, key.view_of())? } catch {
+        _ => fail http.Answered { answer: json_error(503, PW_UNCHANGED) },
+    }
+    let qr = wrm.qrcode.data_url(uri)
+    let o = std.json.object()
+    o.push("qr", std.json.Value.Str { value: qr })
+    o.push("secret", std.json.Value.Str { value: secret })
+    o.push("uri", std.json.Value.Str { value: uri })
+    json_ok(o.finish())
+}
+
+// The enable action: the pending secret checks the code; the factor is written with new recovery codes.
+priv fn enable_answer(s: wrm.users.AuthSession, u: wrm.users.UserRow, code: str, now: std.time.Timestamp, stored: Map<str, str>, env: Map<str, str>, ip: str) -> http.Response needs { sql.Db, std.sys.Random, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio, wrm.audit_queue.AuditQueue } fails { sql.Error, http.Answered } {
+    let key = enroll_key(env)?
+    let step_now = wrm.totp.step_of(now)
+    match wrm.totp.check_pending(u.id, code, step_now, key.view_of())? {
+        .NotStarted => json_error(400, ENROLL_START_AGAIN),
+        .Wrong => json_error(400, ENROLL_BAD_CODE),
+        .Right { secret: secret, step: step } => {
+            let (codes, hashed) = try { wrm.totp.new_recovery_codes()? } catch {
+                _ => fail http.Answered { answer: json_error(503, PW_UNCHANGED) },
+            }
+            let stored_secret = try { wrm.crypto.encrypt_with(key.view_of(), secret)? } catch {
+                _ => fail http.Answered { answer: json_error(503, PW_UNCHANGED) },
+            }
+            let first = s.restricted == "mfa"
+            let done = try { wrm.totp.enable_tx(u.id, s.id, first, stored_secret, step, hashed)? } catch {
+                _ => fail http.Answered { answer: json_error(503, PW_UNCHANGED) },
+            }
+            if done == 0 {
+                return json_error(403, ENROLL_FACTOR_EXISTS)
+            }
+            audit_write(stored, env, ip, u.id, u.username, "auth.2fa_enabled", "", "")
+            recovery_codes_answer(codes)
+        },
+    }
+}
+
+// The disable action: the password, then the code (counted when wrong), then the write.
+priv fn disable_answer(s: wrm.users.AuthSession, u: wrm.users.UserRow, code: str, password: str, now: std.time.Timestamp, stored: Map<str, str>, env: Map<str, str>, ip: str) -> http.Response needs { sql.Db, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio, wrm.audit_queue.AuditQueue, wrm.login_limit.LoginLimit } fails { sql.Error, http.Answered } {
+    if u.totp_enabled != 1 {
+        return json_error(400, ENROLL_NOT_ENABLED)
+    }
+    if mfa_required_by_policy(u.is_admin == 1, stored, env) {
+        return json_error(403, ENROLL_POLICY)
+    }
+    // The key is read before any count is taken: a key that cannot be read is not a guess.
+    let key = enroll_key(env)?
+    match confirm_account(s, u, password, "2fa_disable", now, stored, env, ip)? {
+        .Some(refusal) => return refusal,
+        .None => {},
+    }
+    // startConfirm for the code: the session and the account are counted again.
+    let limit = wrm.settings.setting_int("login_max_failures", stored, env)
+    let mono = std.sys.Clock.now()
+    let session_old = old_enough(session_created(s.id), now)
+    let counted = match wrm.login_limit.LoginLimit.confirm_start(s.id, u.id, session_old, limit, mono) {
+        .Refused { retry_mins: mins } => return json_error(429, "Too many wrong confirmations. Try again in ${mins} min."),
+        .Open { counted } => counted,
+    }
+    let (factor, _) = try { consume_second_factor(u, code, now, key.view_of())? } catch {
+        _ => {
+            std.sys.Stdio.eprintln("two-factor disable: the second factor cannot be checked: a database error")
+            // g.end() without a right answer: the attempt is taken back.
+            wrm.login_limit.LoginLimit.confirm_unsettled(s.id, u.id, counted, limit)
+            return json_error(500, ENROLL_CODE_ERROR)
+        },
+    }
+    if factor == "" {
+        // g.wrong: the attempt stays counted, and the sign-in session ends when the limit is reached.
+        if wrm.login_limit.LoginLimit.confirm_locked(s.id, mono) {
+            end_session_on_confirm(s.id, u, stored, env, ip, "2fa")?
+        }
+        return json_error(400, ENROLL_WRONG_CODE)
+    }
+    // A right code: the attempt is taken back (g.end), as Go does, and the factor is turned off.
+    wrm.login_limit.LoginLimit.confirm_unsettled(s.id, u.id, counted, limit)
+    let n = try { wrm.totp.disable_write(u.id, u.totp_secret)? } catch {
+        _ => {
+            std.sys.Stdio.eprintln("two-factor disable: the factor cannot be turned off: a database error")
+            return json_error(500, ENROLL_DISABLE_ERROR)
+        },
+    }
+    if n != 1 {
+        return json_error(409, ENROLL_CHANGED)
+    }
+    audit_write(stored, env, ip, u.id, u.username, "auth.2fa_disabled", "", "")
+    let o = std.json.object()
+    o.push("ok", std.json.Value.Bool { value: true })
+    json_ok(o.finish())
+}
+
+// The recovery action: the password, then ten new codes in place of the old ones.
+priv fn recovery_answer(s: wrm.users.AuthSession, u: wrm.users.UserRow, password: str, now: std.time.Timestamp, stored: Map<str, str>, env: Map<str, str>, ip: str) -> http.Response needs { sql.Db, std.sys.Random, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio, wrm.audit_queue.AuditQueue, wrm.login_limit.LoginLimit } fails { sql.Error, http.Answered } {
+    if u.totp_enabled != 1 {
+        return json_error(400, ENROLL_NOT_ENABLED)
+    }
+    match confirm_account(s, u, password, "2fa_recovery", now, stored, env, ip)? {
+        .Some(refusal) => return refusal,
+        .None => {},
+    }
+    let (codes, hashed) = try { wrm.totp.new_recovery_codes()? } catch {
+        _ => fail http.Answered { answer: json_error(503, PW_UNCHANGED) },
+    }
+    let _ = try { wrm.totp.store_recovery(u.id, hashed)? } catch {
+        _ => fail http.Answered { answer: json_error(503, PW_UNCHANGED) },
+    }
+    audit_write(stored, env, ip, u.id, u.username, "auth.recovery_codes_regenerated", "", "")
+    recovery_codes_answer(codes)
+}

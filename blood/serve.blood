@@ -260,6 +260,23 @@ service WrmApi {
     @http.request(req)
     fn auth_step_up(req: http.Request) -> http.Response fails { http.Answered }
 
+    // The two-factor enrollment (two_factor_enroll_routes.blood, users.go apiAuth2FAHandler).
+    @http.post(path: "/api/auth/2fa/setup")
+    @http.request(req)
+    fn auth_2fa_setup(req: http.Request) -> http.Response fails { http.Answered }
+
+    @http.post(path: "/api/auth/2fa/enable")
+    @http.request(req)
+    fn auth_2fa_enable(req: http.Request) -> http.Response fails { http.Answered }
+
+    @http.post(path: "/api/auth/2fa/disable")
+    @http.request(req)
+    fn auth_2fa_disable(req: http.Request) -> http.Response fails { http.Answered }
+
+    @http.post(path: "/api/auth/2fa/recovery")
+    @http.request(req)
+    fn auth_2fa_recovery(req: http.Request) -> http.Response fails { http.Answered }
+
     // The audit chain check (admin_audit_routes.blood): GET /api/admin/audit/verify.
     @http.get(path: "/api/admin/audit/verify")
     @http.request(req)
@@ -1304,6 +1321,23 @@ layer WrmApi.Sqlite: WrmApi needs { sql.Db, std.sys.Env, std.sys.Random, std.sys
     // The step-up confirmation (step_up_routes.blood).
     fn auth_step_up(req: http.Request) -> http.Response fails { http.Answered } {
         auth_step_up_route(req)?
+    }
+
+    // POST /api/auth/2fa/{setup,enable,disable,recovery}: two_factor_enroll_routes.blood.
+    fn auth_2fa_setup(req: http.Request) -> http.Response fails { http.Answered } {
+        two_factor_enroll_route(req, "setup")?
+    }
+
+    fn auth_2fa_enable(req: http.Request) -> http.Response fails { http.Answered } {
+        two_factor_enroll_route(req, "enable")?
+    }
+
+    fn auth_2fa_disable(req: http.Request) -> http.Response fails { http.Answered } {
+        two_factor_enroll_route(req, "disable")?
+    }
+
+    fn auth_2fa_recovery(req: http.Request) -> http.Response fails { http.Answered } {
+        two_factor_enroll_route(req, "recovery")?
     }
 
     // The audit chain check (admin_audit_routes.blood).

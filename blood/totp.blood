@@ -10,11 +10,10 @@ namespace wrm.totp
 // bottom. The second sign-in step uses second_factor, step_of and
 // consume_recovery (two_factor_routes.blood, the sign-in's answer and route).
 //
-// Recovery codes: only their use at sign-in is ported (useRecoveryCode and the
-// conditional write of consumeUserSecondFactor). Not ported yet: their
-// generation (newRecoveryCodes), which the enable route makes, and the enable
-// route itself. So the enable route and the setup route are not ported: an
-// account gets two-factor sign-in only from the Go binary.
+// Recovery codes: their use at sign-in (useRecoveryCode and the conditional write of
+// consumeUserSecondFactor) and their generation (newRecoveryCodes). The four enrollment routes
+// (setup, enable, disable, recovery: users.go apiAuth2FAHandler) are in
+// two_factor_enroll_routes.blood and use the helpers at the bottom of this file.
 //
 // Secrets: the shared secret is stored encrypted with wrm.crypto.encrypt_with
 // (Go's encryptValue): users.totp_pending while the setup runs, users.totp_secret
@@ -273,6 +272,105 @@ pub fn consume_recovery(user_id: i64, stored_secret: str, code: str) -> Option<u
         tries += 1
     }
     .None
+}
+
+// ─── Enrollment (the setup, enable, disable and recovery routes) ───
+
+// The recovery-code alphabet of Go's newRecoveryCodes: 31 characters, no 0, 1, i, l or o.
+priv const RECOVERY_ALPHABET: str = "abcdefghjkmnpqrstuvwxyz23456789"
+priv const RECOVERY_COUNT: u64 = 10u64
+priv const RECOVERY_LEN: u64 = 10u64
+
+// newRecoveryCodes: ten codes of ten characters with a dash after the fifth. Each random byte
+// picks its character by its value modulo the alphabet's length, as Go does. Answers the codes and
+// the stored form: a JSON array of the SHA-256 hex hashes of "wrm-recovery:" plus the code.
+pub fn new_recovery_codes() -> (Vec<str>, str) needs { std.sys.Random } fails { std.os.Errno } {
+    let codes = Vec.new<str>()
+    let hashes = Vec.new<str>()
+    let n: u64 = 0u64
+    while n < RECOVERY_COUNT {
+        let raw = std.sys.Random.bytes(RECOVERY_LEN)?
+        let code = ""
+        let j: u64 = 0u64
+        while j < RECOVERY_LEN {
+            if j == 5u64 {
+                code = "${code}-"
+            }
+            let k = raw[j].to_u64() % 31u64
+            code = "${code}${RECOVERY_ALPHABET[k..k + 1u64]}"
+            j += 1u64
+        }
+        codes.push(code.clone())
+        hashes.push("\"${wrm.users.sha256_hex("wrm-recovery:${code}")}\"")
+        n += 1u64
+    }
+    (codes, "[${std.text.join(hashes, ",")}]")
+}
+
+// The setup route's secret (totpSecret in apiAuth2FAHandler): a new one, stored encrypted as the
+// pending setup. Answers the secret and the otpauth URI an authenticator app reads.
+pub fn begin_setup(user_id: i64, username: str, data_key: [u8]) -> (str, str) needs { sql.Db, std.sys.Random } fails { sql.Error, wrm.crypto.CryptoError, std.crypto.AeadError, std.os.Errno } {
+    let secret = new_secret()?
+    let _ = store_pending(user_id, secret, data_key)?
+    (secret, otpauth_uri(username, secret))
+}
+
+// What the enable route found of the pending setup: no setup started (or its secret cannot be
+// read), a code that does not match, or the verified secret with the step that matched.
+pub enum PendingCheck {
+    NotStarted,
+    Wrong,
+    Right { secret: str, step: i64 },
+}
+
+// The enable route's check: the code against the pending secret, with no replay floor yet (Go's
+// totpVerify(secret, code, 0)).
+pub fn check_pending(user_id: i64, code: str, now_step: i64, data_key: [u8]) -> PendingCheck needs { sql.Db } fails { sql.Error } {
+    let secret = pending_secret(user_id, data_key)?
+    if secret.len() == 0 {
+        return PendingCheck.NotStarted
+    }
+    match verify(secret, code, 0i64, now_step) {
+        .Some(step) => PendingCheck.Right { secret: secret.clone(), step: step },
+        .None => PendingCheck.Wrong,
+    }
+}
+
+// The enable transaction (Go's enable). A restricted session that set up the account's first
+// factor (first_factor) first locks the account's row and must find it without a second factor;
+// when it does not, nothing is written and the answer is 0 (errFactorExists). Otherwise the other
+// sign-ins that were restricted to the setup are ended, this session is released, and the factor
+// is written with its hashed recovery codes. Answers 1 when the factor is on.
+pub fn enable_tx(user_id: i64, session_id: i64, first_factor: bool, stored: str, step: i64, hashed: str) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql.tx_write(|mut t: sql.Tx| -> i64 {
+        let ok = 1i64
+        if first_factor {
+            let _ = t.exec(sql"UPDATE users SET totp_enabled = totp_enabled WHERE id = $user_id")?
+            let none = t.scalar<i64>(sql"SELECT COUNT(*) FROM users WHERE id = $user_id AND totp_enabled = 0")?
+            if none != 1 {
+                ok = 0i64
+            }
+        }
+        if ok == 1i64 {
+            if first_factor {
+                let _ = t.exec(sql"DELETE FROM auth_sessions WHERE user_id = $user_id AND restricted = 'mfa' AND id != $session_id")?
+                let _ = t.exec(sql"UPDATE auth_sessions SET restricted = '' WHERE id = $session_id AND restricted = 'mfa'")?
+            }
+            let _ = t.exec(sql"UPDATE users SET totp_secret = $stored, totp_enabled = 1, totp_pending = '', totp_last_step = $step, recovery_codes = $hashed WHERE id = $user_id")?
+        }
+        ok
+    })?
+}
+
+// The disable route's write: the factor is turned off, where the stored secret is still the one that
+// was checked. Returns the rows changed: 1 when it was turned off, 0 when the settings changed.
+pub fn disable_write(user_id: i64, stored_secret: str) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"UPDATE users SET totp_secret = '', totp_enabled = 0, totp_pending = '', recovery_codes = '' WHERE id = $user_id AND totp_enabled = 1 AND totp_secret = $stored_secret".exec()?
+}
+
+// The recovery route's write: the hashed codes replace the old ones. Returns the rows changed.
+pub fn store_recovery(user_id: i64, hashed: str) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"UPDATE users SET recovery_codes = $hashed WHERE id = $user_id".exec()?
 }
 
 // ─── Tests ───────────────────────────────────────────

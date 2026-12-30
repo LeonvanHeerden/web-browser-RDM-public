@@ -24,7 +24,7 @@ namespace wrm.serve
 // use rather than at start (Go makes it at start), so two first requests can make two
 // secrets and the second overwrites the first: the token of the first then expires,
 // and the user signs in again (harmless). The enrollment routes (setup, enable,
-// disable, recovery) are not ported: see blood/PORTING.md.
+// disable, recovery) are in two_factor_enroll_routes.blood.
 
 // The answers (users.go apiAuthMFAHandler). The expired answer also covers a body that
 // does not decode, as Go's ignored decode error leaves the token empty.
