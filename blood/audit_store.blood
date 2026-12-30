@@ -68,6 +68,18 @@ pub fn ensure_schema() needs { sql.Db } fails { sql.Error } {
     add_column("session_id INTEGER DEFAULT NULL")?
     add_column("prev_hash TEXT NOT NULL DEFAULT ''")?
     add_column("hash TEXT NOT NULL DEFAULT ''")?
+    // Append-only at the database level, as Go's initDB makes them: no UPDATE at all, and no
+    // DELETE of an entry younger than the minimum retention (seven days, Go's
+    // auditMinRetentionDays). The retention trim deletes only older entries, so it passes.
+    sql.exec_script("CREATE TRIGGER IF NOT EXISTS audit_log_no_update BEFORE UPDATE ON audit_log BEGIN SELECT RAISE(ABORT, 'audit_log is append-only'); END")?
+    sql.exec_script("CREATE TRIGGER IF NOT EXISTS audit_log_no_delete BEFORE DELETE ON audit_log WHEN OLD.ts > strftime('%Y-%m-%dT%H:%M:%SZ','now','-7 days') BEGIN SELECT RAISE(ABORT, 'audit_log is append-only: recent entries cannot be deleted'); END")?
+}
+
+// Drops the append-only triggers. Only the tests that tamper with the log use it: the attacker
+// has the file, so the verifier must catch the change (Go's tests drop them the same way).
+priv fn drop_append_only_triggers() needs { sql.Db } fails { sql.Error } {
+    sql.exec_script("DROP TRIGGER IF EXISTS audit_log_no_update")?
+    sql.exec_script("DROP TRIGGER IF EXISTS audit_log_no_delete")?
 }
 
 // An additive column. A column that already exists is refused as Syntax
@@ -304,6 +316,7 @@ test "a Go-chained log verifies in full" {
 test "a changed entry is found at its id" {
     provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
         seed_go_chain()?
+        drop_append_only_triggers()?
         let _ = sql"UPDATE audit_log SET details = 'changed' WHERE id = 2".exec()?
         let res = verify_chain(test_key().view_of())?
         assert !res.ok
@@ -315,6 +328,7 @@ test "a changed entry is found at its id" {
 test "a removed entry breaks the link at the entry after it" {
     provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
         seed_go_chain()?
+        drop_append_only_triggers()?
         let _ = sql"DELETE FROM audit_log WHERE id = 2".exec()?
         let res = verify_chain(test_key().view_of())?
         assert !res.ok
@@ -325,6 +339,7 @@ test "a removed entry breaks the link at the entry after it" {
 test "an unkeyed entry is refused, not passed" {
     provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
         seed_go_chain()?
+        drop_append_only_triggers()?
         let _ = sql"UPDATE audit_log SET hash = 'deadbeef' WHERE id = 3".exec()?
         let res = verify_chain(test_key().view_of())?
         assert !res.ok
@@ -367,6 +382,7 @@ test "a log cut off before its signed mark is refused" {
         seed_go_chain()?
         wrm.store.ensure_schema()?
         let _ = wrm.store.save("_audit_mark", vector_mark_json())?
+        drop_append_only_triggers()?
         let _ = sql"DELETE FROM audit_log WHERE id = 3".exec()?
         let res = verify_chain(test_key().view_of())?
         assert !res.ok
@@ -414,6 +430,7 @@ test "a log that starts at another entry than its mark names is refused" {
         seed_go_chain()?
         wrm.store.ensure_schema()?
         let _ = wrm.store.save("_audit_mark", vector_mark_json())?
+        drop_append_only_triggers()?
         let _ = sql"DELETE FROM audit_log WHERE id = 1".exec()?
         let res = verify_chain(test_key().view_of())?
         assert !res.ok
@@ -487,5 +504,44 @@ test "a key other than the installation's fails the check" {
         let res = verify_chain(other)?
         assert !res.ok
         assert res.broken_at == 1
+    }
+}
+
+// The triggers of Go's initDB: an UPDATE of any entry is refused, a DELETE of an entry younger
+// than seven days is refused, and an older entry can still be deleted (the retention trim does).
+test "append-only: the log refuses an UPDATE and a DELETE of a recent entry; an older one can go" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        ensure_schema()?
+        let now = wrm.audit.now_rfc()
+        sql"INSERT INTO audit_log (ts, action) VALUES ('2020-01-01T00:00:00Z', 'old.entry')".exec()?
+        sql"INSERT INTO audit_log (ts, action) VALUES (${now}, 'new.entry')".exec()?
+        let updated = try {
+            sql"UPDATE audit_log SET details = 'changed' WHERE id = 1".exec()?
+            true
+        } catch {
+            sql.Error.Constraint => false,
+            _ => ?
+        }
+        assert !updated
+        let deleted_recent = try {
+            sql"DELETE FROM audit_log WHERE id = 2".exec()?
+            true
+        } catch {
+            sql.Error.Constraint => false,
+            _ => ?
+        }
+        assert !deleted_recent
+        let deleted_old = try {
+            sql"DELETE FROM audit_log WHERE id = 1".exec()?
+            true
+        } catch {
+            sql.Error.Constraint => false,
+            _ => ?
+        }
+        assert deleted_old
+        let kept = sql"SELECT COUNT(1) FROM audit_log WHERE action = 'new.entry' AND details = ''".scalar<i64>()?
+        assert kept == 1i64
+        let total = sql"SELECT COUNT(1) FROM audit_log".scalar<i64>()?
+        assert total == 1i64
     }
 }
