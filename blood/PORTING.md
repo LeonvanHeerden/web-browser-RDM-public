@@ -594,6 +594,21 @@ screen lock, which allows this route), and answers Go's map in Go's key order:
 `{"status":"alive","user_id":N}`. Test: a signed-in user gets the answer; no session gets 401.
 Smoke test with the built binary: the same two answers.
 
+**P3, step-up confirmation (`step_up_routes.blood`).** Ported `POST /api/auth/step-up`
+(roles.go apiAuthStepUpHandler), the confirmation that a sensitive action asks for. The account's
+password confirms the holder, and its second factor too when it has one (the sign-in's second-step
+check); the session's `step_up_at` is then the moment of the confirmation, which the freshness rule
+(`step_up_minutes`) reads. The order is Go's: CSRF, the session (a restricted one is 401), the body,
+the confirmation limit (429 with the minutes to wait, Go's text), the password, the second factor,
+the store and the `auth.step_up` entry; a wrong guess is counted, audited as `auth.step_up_failed`,
+and at the limit the session is deleted (`auth.confirm_signed_out`, reason `step-up: …`) and answered
+401 with `signed_out: true` and the cookie cleared. Deviations: a passkey proof is refused with 403
+before any guess is counted (passkeys are not ported); an account with no password gets Go's
+passkey-only answer; a second factor or key that cannot be read is 500 and the attempt stays counted.
+Tests: the right password, a wrong one, no session and a restricted session, a passkey proof, a body
+that does not decode, the CSRF header, and the sign-out at the limit. Smoke test with the built binary:
+the CSRF refusal, the wrong and the right password with their audit entries.
+
 **P5 — parity & ship gate.** Feature-by-feature diff vs. the Go binary; version,
 CHANGELOG, release notes, help articles (en/hr) per repo conventions; security
 review (`wrm-security-review` skill) before anything is called production-ready.

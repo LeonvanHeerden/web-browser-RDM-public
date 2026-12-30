@@ -1,0 +1,153 @@
+namespace wrm.serve
+
+// POST /api/auth/step-up (roles.go apiAuthStepUpHandler): the confirmation that a sensitive action
+// asks for. The account's password confirms that the person at the browser is its holder, and its
+// second factor too when the account has one; the session's step_up_at is then the moment of the
+// confirmation, and the freshness rule (step_up_minutes) reads it.
+//
+// Go's order: the CSRF rule (securityMiddleware), the session (a restricted one is refused as not
+// signed in), the body (Bad JSON), the account, the confirmation limit (startConfirm, 429 with the
+// minutes to wait), the password (wrong: guess.wrong, the audit entry, 403), the second factor, then
+// the confirmation's guess is settled, step_up_at is stored, and the step_up entry is written.
+//
+// Deviations: a passkey proof is refused with 403 before any guess is counted (passkeys are not
+// ported); an account with no password gets Go's answer for a passkey-only account; a second factor
+// that cannot be read is 500 and the attempt stays counted.
+
+pub const SU_PASSKEY: str = "Passkeys are not ported to this build yet: confirm with your password"
+pub const SU_NO_PASSWORD: str = "Confirm with your passkey or your organisation's sign-in"
+pub const SU_WRONG_PASSWORD: str = "Wrong password"
+pub const SU_WRONG_CODE: str = "Invalid verification code"
+pub const SU_CODE_ERROR: str = "Could not verify the code. Try again."
+pub const SU_SIGNED_OUT: str = "Too many wrong attempts; you were signed out"
+
+// The body (Go's struct: password, code, action, passkey). A passkey that is not null is a proof.
+@derive(std.Json)
+pub struct StepUpBody {
+    password: Option<str>,
+    code: Option<str>,
+    action: Option<str>,
+    passkey: Option<std.json.Value>,
+}
+
+// The answers that end the step with a wrong guess: the guess is counted, the attempt is audited,
+// and a session that reached its limit is signed out with the cookie cleared (Go's guess.wrong, then
+// the audit entry, then the answer).
+priv fn step_up_wrong(s_id: i64, u: wrm.users.UserRow, action: str, reason: str, msg: str, mono: u64, stored: Map<str, str>, env: Map<str, str>, ip: str) -> http.Response needs { sql.Db, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio, wrm.audit_queue.AuditQueue, wrm.login_limit.LoginLimit } fails { sql.Error } {
+    let ended = wrm.login_limit.LoginLimit.confirm_locked(s_id, mono)
+    if ended {
+        let _ = try { sql"DELETE FROM auth_sessions WHERE id = $s_id".exec()? } catch {
+            sql.Error.Busy | sql.Error.Timeout | sql.Error.Connection => 0i64,
+            _ => ?,
+        }
+        audit_write(stored, env, ip, u.id, u.username, "auth.confirm_signed_out", "", "{\"reason\":\"step-up: ${reason}\"}")
+    }
+    let details = "{\"reason\":\"${reason}\"}"
+    audit_write(stored, env, ip, u.id, u.username, "auth.step_up_failed", action, details)
+    if ended {
+        // Go's map: the error and signed_out, in Go's key order.
+        let o = std.json.object()
+        o.push("error", std.json.Value.Str { value: SU_SIGNED_OUT })
+        o.push("signed_out", std.json.Value.Bool { value: true })
+        let res = http.Response.json(401, o.finish())
+        let clears = wrm.users.clear_cookie_headers()
+        let i = 0u64
+        let res2 = res
+        while i < clears.len() {
+            res2 = res2.with_added_header("Set-Cookie", clears[i].clone())
+            i += 1
+        }
+        return res2
+    }
+    json_error(403, msg)
+}
+
+// POST /api/auth/step-up.
+pub fn auth_step_up_route(req: http.Request) -> http.Response needs { sql.Db, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio, wrm.audit_queue.AuditQueue, wrm.login_limit.LoginLimit } fails { http.Answered } {
+    if csrf_blocked(req) {
+        return json_error(403, CSRF_MESSAGE)
+    }
+    let body = try { std.json.decode_bytes<StepUpBody>(req.body_bytes())? } catch {
+        std.json.Bad { .. } => return json_error(400, "Bad JSON"),
+    }
+    let out = try {
+        wrm.store.ensure_schema()?
+        wrm.users.ensure_schema()?
+        let stored = wrm.store.load_all()?
+        let env = env_map()
+        let (lock_on, _, _, _) = wrm.users.effective_lockdown(stored, env)
+        let now = std.sys.Clock.wall()
+        let idle = wrm.settings.setting_int("session_idle_hours", stored, env)
+        let sess = wrm.users.lookup_session(req.header("Cookie"), now, idle, lock_on)?
+        let .Some(s) = sess else {
+            return json_error(401, "Unauthorized")
+        }
+        // notSignedIn for a restricted session: it confirms nothing until its restriction is gone.
+        if s.restricted.len() > 0 {
+            return json_error(401, "Unauthorized")
+        }
+        if body.passkey is .Some(_) {
+            return json_error(403, SU_PASSKEY)
+        }
+        let action = wrm.users.truncate_str(std.text.trim(text_or(body.action)), 60)
+        let user = wrm.users.load_user_by_id(s.user_id)?
+        let .Some(u) = user else {
+            return json_error(503, wrm.users.DB_DOWN_MESSAGE)
+        }
+        let (fwd, trusted) = transport(req, stored, env)
+        let ip = wrm.users.client_ip(fwd, trusted)
+        // startConfirm: the limit's own count for this session and the account.
+        let limit = wrm.settings.setting_int("login_max_failures", stored, env)
+        let session_old = old_enough(session_created(s.id), now)
+        let mono = std.sys.Clock.now()
+        let counted = match wrm.login_limit.LoginLimit.confirm_start(s.id, u.id, session_old, limit, mono) {
+            .Refused { retry_mins: mins } => return json_error(429, "Too many wrong confirmations. Try again in ${mins} min."),
+            .Open { counted } => counted,
+        }
+        // A passkey-only account (no password) has no password to confirm with here.
+        if u.password_hash.len() == 0 {
+            return json_error(403, SU_NO_PASSWORD)
+        }
+        let password = text_or(body.password)
+        if !wrm.bcrypt.verify(u.password_hash, password) {
+            return step_up_wrong(s.id, u, action, "wrong password", SU_WRONG_PASSWORD, mono, stored, env, ip)?
+        }
+        let method = "password"
+        if u.totp_enabled == 1 {
+            let code = std.text.trim(text_or(body.code))
+            let db_path = env.lookup("DB_PATH") ?? "wrm.db"
+            let key = try { wrm.crypto.load_key(db_path)? } catch {
+                _ => {
+                    std.sys.Stdio.eprintln("step-up: the encryption key cannot be read; the code is not checked")
+                    return json_error(500, SU_CODE_ERROR)
+                }
+            }
+            let (factor, _) = try { consume_second_factor(u, code, now, key.view_of())? } catch {
+                _ => {
+                    std.sys.Stdio.eprintln("step-up: the second factor cannot be checked: a database error")
+                    return json_error(500, SU_CODE_ERROR)
+                }
+            }
+            if factor == "" {
+                return step_up_wrong(s.id, u, action, "wrong 2FA code", SU_WRONG_CODE, mono, stored, env, ip)?
+            }
+            method = "password+${factor}"
+        }
+        wrm.login_limit.LoginLimit.confirm_right(s.id, u.id, counted, limit)
+        let now_str = wrm.audit.now_rfc()
+        let _ = try { sql"UPDATE auth_sessions SET step_up_at = $now_str WHERE id = ${s.id}".exec()? } catch {
+            _ => fail http.Answered { answer: json_error(503, PW_UNCHANGED) },
+        }
+        audit_write(stored, env, ip, u.id, u.username, "auth.step_up", action, "{\"method\":\"${method}\"}")
+        // The answer is Go's map, in Go's key order.
+        let minutes = wrm.settings.setting_int("step_up_minutes", stored, env)
+        let o = std.json.object()
+        o.push("minutes", std.json.Value.from_i64(minutes))
+        o.push("ok", std.json.Value.Bool { value: true })
+        json_ok(o.finish())
+    } catch {
+        http.Answered { answer: a } => fail http.Answered { answer: a },
+        _ => fail http.Answered { answer: json_error(503, wrm.users.DB_DOWN_MESSAGE) },
+    }
+    out
+}
