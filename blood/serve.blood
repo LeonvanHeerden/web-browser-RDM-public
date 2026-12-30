@@ -207,6 +207,14 @@ service WrmApi {
     @http.request(req)
     fn shares_member_delete(id: str, uid: str, req: http.Request) -> http.Response fails { http.Answered }
 
+    @http.get(path: "/api/shares/{id}/participants")
+    @http.request(req)
+    fn shares_participants_list(id: str, req: http.Request) -> http.Response fails { http.Answered }
+
+    @http.put(path: "/api/shares/{id}/participants/{pid}")
+    @http.request(req)
+    fn shares_participant_update(id: str, pid: str, req: http.Request) -> http.Response fails { http.Answered }
+
     // The per-user interface state and the in-app event list (user_state_routes.blood).
     @http.get(path: "/api/me/ui/{key}")
     @http.request(req)
@@ -1225,6 +1233,14 @@ layer WrmApi.Sqlite: WrmApi needs { sql.Db, std.sys.Env, std.sys.Random, std.sys
 
     fn shares_member_delete(id: str, uid: str, req: http.Request) -> http.Response fails { http.Answered } {
         shares_member_delete_route(id, uid, req)?
+    }
+
+    fn shares_participants_list(id: str, req: http.Request) -> http.Response fails { http.Answered } {
+        shares_participants_list_route(id, req)?
+    }
+
+    fn shares_participant_update(id: str, pid: str, req: http.Request) -> http.Response fails { http.Answered } {
+        shares_participant_update_route(id, pid, req)?
     }
 
     fn me_ui_get(key: str, req: http.Request) -> http.Response fails { http.Answered } {
