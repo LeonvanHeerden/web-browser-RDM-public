@@ -803,6 +803,35 @@ unknown id (404), another user (404), and the audit count.
 CHANGELOG, release notes, help articles (en/hr) per repo conventions; security
 review (`wrm-security-review` skill) before anything is called production-ready.
 
+**P5 ship gate checklist** (decided 2026-12-30: a checklist the owner signs off).
+Nothing is called production-ready until every line is checked, or has an accepted
+reason written next to it.
+
+- [ ] **Parity:** every Go route and setting is ported, or refused with the reason
+      listed in this file. No silent gap.
+- [ ] **Cross-checks:** for each route family, Go and Blood on the same seeded
+      database give the same statuses and bodies, except the documented deviations.
+- [ ] **Audit:** `GET /api/admin/audit/verify` passes on a Go-written log and on a
+      Blood-written log.
+- [ ] **Upgrade path:** a Go-written database opens in Blood, and a Blood-written
+      database starts on the Go binary. Both tested.
+- [ ] **Platform:** the Linux x86-64-v3 and arm64 builds pass the smoke test. Other
+      platforms stay `TODO(platform)`.
+- [ ] **Crypto audit:** done by a named reviewer, findings fixed, then the full
+      source re-check done and recorded here (TODO list, first item).
+- [ ] **Security review:** the `wrm-security-review` checklist and scanners run,
+      findings fixed.
+- [ ] **Soak:** the Blood build ran on a staging instance for the period the owner
+      sets (suggested: 14 days), with no data loss, no audit-queue loss and no
+      unexplained errors in the log.
+- [ ] **Rollback:** the way back to the Go binary is written down and was tested on
+      a copy.
+- [ ] **Release docs:** CHANGELOG, release notes and help articles (en and hr), per
+      the repository's conventions.
+- [ ] **TODO list:** every item is done, or still refused with its reason.
+
+Owner sign-off: name ____________ date ____________ (not signed yet).
+
 ## P2 spike results (2026-12-28)
 
 The spike program is kept as `blood/spikes/http_api.blood.txt` (its manifest as
@@ -827,6 +856,38 @@ The spike program is kept as `blood/spikes/http_api.blood.txt` (its manifest as
 **Resolved since the spike:** the UI catch-all (the `StaticUi` layer),
 serving the tree efficiently (sidecar + prefix mapping), and the browser
 exit gate (fourth increment above). Session/cookie plumbing lands with P3.
+
+## TODO (Blood port)
+
+Open items, in the order they should be handled. Each one is still outstanding
+as of 2026-12-30.
+
+- **Crypto review (standing rule).** Before every Blood update lands, check the
+  review status of the crypto audit. When the audit completes, re-check the whole
+  Blood source (crypto, the audit chain and mark, key handling, sessions and
+  sign-in first) and record the result here. Status: no reviewer named yet.
+- **Participant join and guest access.** The join, guest cookies,
+  `/api/share/{token}` and `/api/shared` need a room and a guest access model.
+  Shares stay accounts-only until P5; guest access is built after that.
+- **Share room behaviour.** `online` is always 0, and no open room is closed on a
+  change, because this build has no room. Lands with the room model.
+- **Bookmark shares.** `share_token` on `GET /api/bookmarks?conn=ID` and
+  `POST /api/bookmarks/resolve`.
+- **Folder-share revalidation.**
+- **Tag-scoped bookmarks.** Create and update need Unicode letter classes. Existing
+  Go-stored tag bookmarks are shown and matched case-insensitively.
+- **2FA enrollment.** `/api/auth/2fa/setup`, `enable`, `disable` and `recovery`
+  need a QR encoder.
+- **Audit CSV export.** Refused with 400 until it is ported.
+- **First-run choices refused until P5.** Allowlist and proxy access, the Business
+  and Enterprise levels, and self-signed HTTPS (which needs TLS).
+- **TLS and HTTPS enforcement.** `require_https` and `hsts`. `pkg/tls` is unaudited.
+- **Serve-path audit entries.** `auth.register`, `access.install_profile_set` and
+  `security.level_changed` for the first-run choices are not written.
+- **WinSCP import size.** An upload over 1 MB is refused with 413; Go accepts 4 MB.
+- **No packages yet:** passkeys/WebAuthn, SSH CA, JIT access and device trust.
+- **Platforms.** Every `TODO(platform)` target in the OS support table. Linux is the
+  only target for now.
 
 ## Decisions needed from the owner
 
@@ -868,10 +929,20 @@ exit gate (fourth increment above). Session/cookie plumbing lands with P3.
    does the same (settings.go). The first-run screen is not affected: it stores the
    level through its own path (`first_run.plan`, Go's applyFirstRunLevel), and
    `WRM_SECURITY_LEVEL` still locks the level there.
+0e. ~~**First-account write order.**~~ **Decided (2026-12-30): one transaction.** The
+   account, its first-run choices and the retirement of the setup code are one write
+   transaction (`first_run.create_first_admin`). The data key is not in it: it is a
+   file (`<db>.key`), written at start-up before any account exists, and a SQL
+   transaction cannot include a file write. Go writes these steps one after another
+   (users.go: the insert, then `clearSetupCode`, then the choices). The single
+   transaction is a deviation from Go, recorded here.
 1. ~~**Crypto gate:**~~ **Decided (2026-12-28): use Blood's crypto**, in the
    Go-compatible format (see blocker 1 above and `blood/crypto.blood`). The
    caveat stands: Blood's crypto is unaudited, so the Go binary stays the
    running server until the P5 parity/ship gate and a crypto audit.
+   **Decided (2026-12-30): proceed without waiting for the audit.** Every Blood
+   update checks the review status first, and the full source is re-checked when the
+   audit completes (TODO list).
 2. ~~**Targets:**~~ **Decided (2026-12-30): Linux only for now** (x86-64-v3 and
    arm64). Every other WRM target stays `TODO(platform)` (see the OS support status
    table above) until Blood supports it and the owner adds it back. Until then the
@@ -898,6 +969,13 @@ exit gate (fourth increment above). Session/cookie plumbing lands with P3.
 4. **Naming/branching:** this work lives on a `claude/…` branch per repo
    convention; the Blood tree does **not** touch `ROADMAP.md` versions until the
    owner says the port is a roadmap item.
+
+5. ~~**Participant join and guest access.**~~ **Decided (2026-12-30, on the
+   recommendation): shares stay accounts-only until P5.** Guest access is built
+   after that. The open items are in the TODO list.
+6. ~~**P5 ship gate.**~~ **Decided (2026-12-30, on the recommendation): a checklist
+   the owner signs off**, below the P5 paragraph. The soak length is still for the
+   owner to set (suggested: 14 days).
 
 ## How to run the skeleton
 
