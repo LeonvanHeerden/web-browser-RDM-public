@@ -712,6 +712,29 @@ connection-scoped bookmark, the view with the start directory, the tag refusal, 
 three audit entries; then reorder (positions, a bad body, no CSRF header), resolve (expansion, an
 unknown bookmark 404, an empty list 400, no session 401) and no audit entry for the reorder.
 
+**P2, per-user state and the event list (`user_state_routes.blood`, `user_state_store.blood`).**
+The HTTP layer over the storage that was already in place (user_ui.go, workboard.go). `GET`, `PUT` and
+`DELETE /api/me/ui/{key}`: the keys `layout`, `workboard`, `appearance`, `lock`, `ai` and `prefs`; any
+other key is 404 "Not found". `PUT` checks the CSRF header, the key, then the body: over 256 KiB is 400
+"Too large (256 KiB at most)", and a body whose `value` is not a JSON object is 400 "value must be a
+JSON object". The stored text is the value as Go writes it on the next read: `compact_json` drops the
+insignificant whitespace and escapes `<`, `>`, `&` and the two line separators inside strings, which
+is what `json.RawMessage` gives through `json.Marshal` (checked against Go's output on the test inputs).
+The GET answer keeps Go's key order (`updated_at`, then `value`); an unset key is `null` with an empty
+time. `GET /api/me/events?limit=N` answers `{"events": [...], "unread": n}` with each event's keys in
+Go's order (id, event, title, body, at, read); a limit outside 1..200 is 50. `POST /api/me/events/read`
+takes `{"ids": [...]}` (at most 200 ids are taken) or `{"all": true}`, and `DELETE /api/me/events`
+clears the list. Each user sees only their own state and events. Tests: the compacting of the escapes
+and whitespace, the sign-in, CSRF and key refusals, a value stored and read back and reset, the
+refusals of a non-object value and the size cap, the isolation between users, and the event list
+(the order, the unread count, the limit, the marks, a bad body and the clear). Smoke test with the
+built binary: the same answers, the headers (`application/json`) and a 405 on the key for POST.
+Deviations: the `events_changed` push is not sent (no events stream, as elsewhere in this build); a
+body with two `value` keys keeps the first (Go keeps the last); the events body with data after the
+JSON object is 400 (Go's decoder reads the first value and ignores the rest); a database error on the
+list answers 503 (Go answers the empty list). Creating events is not wired yet: the break-glass notice
+is the one caller so far.
+
 **P5 — parity & ship gate.** Feature-by-feature diff vs. the Go binary; version,
 CHANGELOG, release notes, help articles (en/hr) per repo conventions; security
 review (`wrm-security-review` skill) before anything is called production-ready.
