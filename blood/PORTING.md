@@ -15,7 +15,7 @@ update it as phases land.
 | `settings.blood` | Port of `remote-manager/settings.go`: the **full 231-entry settingSpec table** (generated from the Go source), Go-faithful `validate` (bool normalisation, int min/max, case-insensitive enums, json `"" -> "[]"`), `env_name` + alias env forcing, `resolve` (env > stored > default, invalid env falls through) |
 | `store.blood` | Port of the `app_settings` storage (initDB in `main.go`): `ensure_schema` (`CREATE TABLE IF NOT EXISTS`, additive), `load_all`, `save` (upsert) |
 | `audit.blood` | Port of the audit redaction rules from `remote-manager/audit.go` (`is_secret_key`, `redact_detail`) |
-| Tests | 214 tests, all passing (`blood test`), incl. SQLite round-trip, additive-migration, static-UI prefix/traversal/redirect, bcrypt, the auth and register routes, the audit chain (Go-written fixture, mark, chained append) and the Workboard storage |
+| Tests | 228 tests, all passing (`blood test`), incl. SQLite round-trip, additive-migration, static-UI prefix/traversal/redirect, bcrypt, the auth and register routes, the audit chain (Go-written fixture, mark, chained append) and the Workboard storage |
 | Build | `blood check`, `blood lint` (0 warnings; advice lines remain), `blood test`, `blood build` all green; binary smoke-tested end to end against a real SQLite file |
 
 Scale of what remains: `remote-manager/` is **653 Go files (~268,500 lines, 323 test
@@ -592,10 +592,18 @@ exit gate (fourth increment above). Session/cookie plumbing lands with P3.
    no password and open registration would let one address reset its count with
    each new account. Decide whether to keep the stricter rule (recommended) or to
    match Go.
-0b. **Serve without a data key.** Go refuses to start without an encryption key.
-   Blood's `serve` still starts; the audit rows it writes then carry no signature,
-   and the verifier refuses the log at them. Decide whether `serve` should refuse
-   to start without a key, as Go does (recommended), or keep the current behaviour.
+0b. ~~**Serve without a data key.**~~ **Decided (merged as PR #32, 2026-12-30):**
+   `serve` follows Go's start-up. It loads the key as Go does (`ENCRYPTION_KEY`,
+   `ENCRYPTION_KEY_FILE`, `<db>.key`, `<dir>/keys/wrm.key`) and checks it against
+   `_encryption_key_check`. A database with no encrypted values gets a new key in
+   `<db>.key` (64 hex characters and a newline, mode 0600). Any other database
+   without its key is refused with Go's message, exit 1, before the listener opens.
+   Not ported (refused or left for later): `WRM_KEYSTORE` (refused at start), the
+   pending `.next` files of a key rotation (a check mismatch is refused instead),
+   the "kept key" hint, the legacy default-key migration (values under the public
+   default key stay as they are until the Go binary starts), and the audit mark's
+   signature (a mark with no key that opens any value is refused, where Go accepts
+   a mark signed by the key).
 0c. ~~**The `connections` base table.**~~ **Decided (merged with the connections
    storage):** `connections.blood` owns the table: Go's `CREATE TABLE` and the 17
    ALTERs, in Go's order. `sessions.blood` calls its `ensure_schema`, so there is
