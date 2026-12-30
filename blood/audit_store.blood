@@ -313,8 +313,8 @@ pub fn time_bound(s: str, upper: bool) -> str {
     std.time.format_rfc3339(std.time.Timestamp { ns: whole })
 }
 
-// The entries, newest first, with the filters; each row is Go's auditEntry in Go's field order.
-pub fn list_entries(f: AuditFilter) -> std.json.Value needs { sql.Db } fails { sql.Error } {
+// The rows of queryAudit, newest first, with the filters. The list and the CSV export read them.
+pub fn query_rows(f: AuditFilter) -> Vec<AuditRow> needs { sql.Db } fails { sql.Error } {
     ensure_schema()?
     let q_text = f.text.clone()
     let q_like = "%${f.text}%"
@@ -327,7 +327,12 @@ pub fn list_entries(f: AuditFilter) -> std.json.Value needs { sql.Db } fails { s
     let q_to = f.to.clone()
     let q_before = f.before
     let q_limit = f.limit
-    let rows = sql"SELECT id, ts, user_id, username, ip, action, target, details, conn_id, session_id, prev_hash, hash FROM audit_log WHERE ($q_text = '' OR action LIKE ${q_like} OR target LIKE ${q_like} OR details LIKE ${q_like} OR username LIKE ${q_like} OR ip LIKE ${q_like}) AND ($q_action = '' OR action LIKE ${q_action_like}) AND ($q_user = '' OR username = $q_user) AND ($q_conn = 0 OR conn_id = $q_conn) AND ($q_session = 0 OR session_id = $q_session) AND ($q_from = '' OR ts >= $q_from) AND ($q_to = '' OR ts <= $q_to) AND ($q_before = 0 OR id < $q_before) ORDER BY id DESC LIMIT $q_limit".query_as<AuditRow>()?
+    sql"SELECT id, ts, user_id, username, ip, action, target, details, conn_id, session_id, prev_hash, hash FROM audit_log WHERE ($q_text = '' OR action LIKE ${q_like} OR target LIKE ${q_like} OR details LIKE ${q_like} OR username LIKE ${q_like} OR ip LIKE ${q_like}) AND ($q_action = '' OR action LIKE ${q_action_like}) AND ($q_user = '' OR username = $q_user) AND ($q_conn = 0 OR conn_id = $q_conn) AND ($q_session = 0 OR session_id = $q_session) AND ($q_from = '' OR ts >= $q_from) AND ($q_to = '' OR ts <= $q_to) AND ($q_before = 0 OR id < $q_before) ORDER BY id DESC LIMIT $q_limit".query_as<AuditRow>()?
+}
+
+// The entries, newest first, with the filters; each row is Go's auditEntry in Go's field order.
+pub fn list_entries(f: AuditFilter) -> std.json.Value needs { sql.Db } fails { sql.Error } {
+    let rows = query_rows(f)?
     let items = std.buf.new<std.json.Value>()
     for r in rows {
         let o = std.json.object()

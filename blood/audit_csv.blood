@@ -1,0 +1,81 @@
+namespace wrm.audit
+
+// The CSV export of the audit list (audit.go apiAdminAuditHandler, the format=csv branch): the rows
+// of queryAudit, written with Go's encoding/csv rules. The header and the column order are Go's, and
+// so are csvSafe (user, target and details: a value a spreadsheet would read as a formula gets an
+// apostrophe) and the quoting of a field. A field is quoted when it is `\.`, holds a comma, a double
+// quote, a carriage return or a line feed, or starts with a Unicode space; its double quotes are
+// doubled, and its line feeds stay as they are. A missing connection or session id is an empty cell
+// (intPtrStr). Every record ends with a line feed.
+
+pub const CSV_HEADER: str = "id,time_utc,user,ip,action,target,details,connection_id,session_id,hash"
+
+// csvSafe (audit.go): = + - @, a tab or a carriage return as the first byte gets an apostrophe.
+pub fn csv_safe(s: str) -> str {
+    if s.starts_with("=") || s.starts_with("+") || s.starts_with("-") || s.starts_with("@") || s.starts_with("\t") || s.starts_with("\r") {
+        return "'${s}"
+    }
+    s.clone()
+}
+
+// Go's unicode.IsSpace: the Latin-1 spaces and the Unicode White_Space set (the same helper as
+// snippets.blood, which is private there).
+priv fn go_space(c: u32) -> bool {
+    c == 9 || c == 10 || c == 11 || c == 12 || c == 13 || c == 32 || c == 133 || c == 160 || c == 5760 || (c >= 8192 && c <= 8202) || c == 8232 || c == 8233 || c == 8239 || c == 8287 || c == 12288
+}
+
+// encoding/csv's fieldNeedsQuotes: an empty field is bare.
+priv fn csv_needs_quotes(field: str) -> bool {
+    if field.len() == 0 {
+        return false
+    }
+    if field == "\\." || field.contains(",") || field.contains("\"") || field.contains("\r") || field.contains("\n") {
+        return true
+    }
+    let d = std.text.decode_char(field, 0)
+    go_space(d.c)
+}
+
+// One cell as encoding/csv writes it.
+priv fn csv_cell(field: str) -> str {
+    if !csv_needs_quotes(field) {
+        return field.clone()
+    }
+    let doubled = field.replace("\"", "\"\"")
+    "\"${doubled}\""
+}
+
+// intPtrStr: the number, or an empty cell when there is none.
+priv fn id_cell(v: Option<i64>) -> str {
+    match v {
+        .Some(n) => "${n}",
+        .None => "",
+    }
+}
+
+// One record: the row's fields in Go's column order.
+priv fn csv_record(r: AuditRow) -> str {
+    let id = "${r.id}"
+    let ts = csv_cell(r.ts)
+    let user = csv_cell(csv_safe(r.username))
+    let ip = csv_cell(r.ip)
+    let action = csv_cell(r.action)
+    let target = csv_cell(csv_safe(r.target))
+    let details = csv_cell(csv_safe(r.details))
+    let conn = id_cell(r.conn_id)
+    let sess = id_cell(r.session_id)
+    let hash = csv_cell(r.hash)
+    "${id},${ts},${user},${ip},${action},${target},${details},${conn},${sess},${hash}"
+}
+
+// The whole export: the header, then one record per row, newest first as the rows come.
+pub fn csv_text(rows: Vec<AuditRow>) -> str {
+    let out = std.text.Builder.new()
+    out.push_str(CSV_HEADER)
+    out.push_str("\n")
+    for r in rows {
+        out.push_str(csv_record(r))
+        out.push_str("\n")
+    }
+    out.finish()
+}

@@ -38,11 +38,14 @@ priv fn int_param(s: str) -> i64 {
 // newest first. Filters: q (free text over the action, target, details, user name and address),
 // action or type (a prefix), user (the name), conn and session (positive numbers), from and to (times,
 // a bare date is its whole day), before_id, and limit (1 to 1000; 200 otherwise). The same reader as
-// the verify route. Deviations: the CSV export (format=csv) is refused with 400, as it is not ported;
-// a query string this build cannot read is 400 (Go takes the first of a repeated parameter); a
-// database error is 503 (Go answers 500 with the error text). The list writes no entry, as Go's does.
-pub fn admin_audit_list_route(req: http.Request) -> http.Response needs { sql.Db, std.sys.Env, std.sys.Clock } fails { http.Answered } {
-    let _who = audit_reader(req)?
+// the verify route. The list writes no entry, as Go's does.
+//
+// format=csv (exactly "csv", as Go compares it) is the CSV download (admin_audit_csv_answer): the same
+// filters, up to 100000 rows, and limit is not read. Deviations: a query string this build cannot read
+// is 400 (Go takes the first of a repeated parameter); a database error is 503 (Go answers 500 with the
+// error text).
+pub fn admin_audit_list_route(req: http.Request) -> http.Response needs { sql.Db, std.sys.Env, std.sys.Clock, std.sys.Fs, std.sys.Stdio, wrm.audit_queue.AuditQueue } fails { http.Answered } {
+    let who = audit_reader(req)?
     let pairs = try { http.parse_query_pairs(std.text.from_utf8_lossy(req.query()))? } catch {
         _ => fail http.Answered { answer: json_error(400, "The query string is not valid") },
     }
@@ -53,10 +56,8 @@ pub fn admin_audit_list_route(req: http.Request) -> http.Response needs { sql.Db
             .None => params.insert(p.0.clone(), p.1.clone()),
         }
     }
-    let format = std.text.trim(params.lookup("format") ?? "")
-    if format == "csv" {
-        fail http.Answered { answer: json_error(400, "The CSV export is not ported to this build yet") }
-    }
+    // Go compares the raw value with "csv": no trimming, so " csv" is the JSON list.
+    let csv = (params.lookup("format") ?? "") == "csv"
     let action_text = std.text.trim(params.lookup("action") ?? "")
     let action = if action_text == "" { std.text.trim(params.lookup("type") ?? "") } else { action_text }
     let limit_n = int_param(params.lookup("limit") ?? "")
@@ -69,12 +70,55 @@ pub fn admin_audit_list_route(req: http.Request) -> http.Response needs { sql.Db
         from: wrm.audit.time_bound(std.text.trim(params.lookup("from") ?? ""), false),
         to: wrm.audit.time_bound(std.text.trim(params.lookup("to") ?? ""), true),
         before: int_param(params.lookup("before_id") ?? ""),
-        limit: if limit_n <= 0i64 || limit_n > 1000i64 { 200i64 } else { limit_n },
+        limit: if csv { AUDIT_CSV_ROW_CAP } else if limit_n <= 0i64 || limit_n > 1000i64 { 200i64 } else { limit_n },
+    }
+    if csv {
+        let answer = admin_audit_csv_answer(req, who, filter)?
+        return answer
     }
     let value = try { wrm.audit.list_entries(filter)? } catch {
         _ => fail http.Answered { answer: json_error(503, ADM_DB_DOWN) },
     }
     json_ok(value)
+}
+
+// queryAudit's row cap for the CSV export (audit.go: queryAudit(r, 100000)).
+pub const AUDIT_CSV_ROW_CAP: i64 = 100000i64
+
+// The local time as a file-name stamp, 20060102-150405 (Go's time.Now() in the server's zone, as
+// local_stamp gives it; UTC when the zone offset cannot be read).
+priv fn file_stamp() -> str needs { std.sys.Clock } {
+    let s = local_stamp()
+    let y = s[0..4].clone()
+    let mo = s[5..7].clone()
+    let d = s[8..10].clone()
+    let h = s[11..13].clone()
+    let mi = s[14..16].clone()
+    let se = s[17..19].clone()
+    "${y}${mo}${d}-${h}${mi}${se}"
+}
+
+// The CSV download (audit.go, the format=csv branch). The rows are read first, then the export writes
+// its admin.audit_export entry with the row count, then the body: so the entry is not in its own file,
+// as in Go. The file name is wrm-audit-<local time>.csv; the content type is text/csv; charset=utf-8.
+// A database error is 503 (Go answers 500 with the error text).
+priv fn admin_audit_csv_answer(req: http.Request, who: i64, filter: wrm.audit.AuditFilter) -> http.Response needs { sql.Db, std.sys.Env, std.sys.Clock, std.sys.Fs, std.sys.Stdio, wrm.audit_queue.AuditQueue } fails { http.Answered } {
+    let out = try {
+        let rows = wrm.audit.query_rows(filter)?
+        wrm.store.ensure_schema()?
+        let stored = wrm.store.load_all()?
+        let env = env_map()
+        let ip = ip_of(req, stored, env)
+        let username = username_of(who)
+        let n = rows.len()
+        audit_write(stored, env, ip, who, username, "admin.audit_export", "", "{\"rows\":${n}}")
+        let text = wrm.audit.csv_text(rows)
+        let name = "wrm-audit-${file_stamp()}.csv"
+        http.Response.text(200, text).with_content_type("text/csv; charset=utf-8").with_header("Content-Disposition", "attachment; filename=${name}")
+    } catch {
+        _ => fail http.Answered { answer: json_error(503, ADM_DB_DOWN) },
+    }
+    out
 }
 
 // The key message: the chain is keyed, so it cannot be checked without the database key.
