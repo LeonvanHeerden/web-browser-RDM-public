@@ -331,6 +331,22 @@ pub fn resolve(spec: SettingSpec, stored: Map<str, str>, env: Map<str, str>) -> 
     }
 }
 
+// locked_by: the environment variable that forces a setting (settingEnv in
+// settings.go): WRM_<KEY>, else the spec's alias. An empty variable forces
+// nothing, and an invalid one still counts (settingLocked tests only that it is
+// set). "" when no variable forces the key.
+pub fn locked_by(sp: SettingSpec, env: Map<str, str>) -> str {
+    let own = env_name(sp.key)
+    if (env.lookup(own) ?? "").len() > 0 { return own }
+    if sp.alias != "" && (env.lookup(sp.alias.clone()) ?? "").len() > 0 { return sp.alias.clone() }
+    ""
+}
+
+// locked_message is Go's setSetting refusal for a forced key.
+pub fn locked_message(key: str, name: str) -> str {
+    "${key} is set by the environment variable ${name}"
+}
+
 test "table has all 231 specs and known keys resolve" {
     let specs = default_specs()
     assert specs.len() == 231
@@ -394,6 +410,29 @@ test "env override wins and is locked" {
     assert v == "open" && locked
     let (v2, locked2) = resolve(sp, Map.new<str, str>(), Map.new<str, str>())
     assert v2 == "closed" && !locked2
+}
+
+test "a forced key is locked, and the refusal names the variable" {
+    let found = spec_for(default_specs(), "security_level")
+    assert found.is_some()
+    let .Some(sp) = found else { return }
+    let env = Map.new<str, str>()
+    assert locked_by(sp, env) == ""
+    env.insert("WRM_SECURITY_LEVEL", "business")
+    assert locked_by(sp, env) == "WRM_SECURITY_LEVEL"
+    assert locked_message("security_level", locked_by(sp, env)) == "security_level is set by the environment variable WRM_SECURITY_LEVEL"
+    // an empty variable forces nothing, as in Go
+    env.insert("WRM_SECURITY_LEVEL", "")
+    assert locked_by(sp, env) == ""
+}
+
+test "an alias forces its setting too" {
+    let found = spec_for(default_specs(), "tunnels_enabled")
+    assert found.is_some()
+    let .Some(sp) = found else { return }
+    let env = Map.new<str, str>()
+    env.insert("TUNNELS_ENABLED", "0")
+    assert locked_by(sp, env) == "TUNNELS_ENABLED"
 }
 
 test "alias env override works" {

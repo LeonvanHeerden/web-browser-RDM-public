@@ -73,6 +73,26 @@ pub fn main() -> u8 needs { std.sys.Host } fails { std.sys.IoError, settings.Set
                 return 2
             }
             let v = settings.validate(sp, value)?
+            // A key the environment forces is not written (settings.go setSetting), as the
+            // settings route refuses it; a write of its effective value changes nothing.
+            let stored = store.load_all()?
+            let env = Map.new<str, str>()
+            for name in [settings.env_name(sp.key), sp.alias.clone()] {
+                if name.len() > 0 {
+                    let .Some(ev) = std.sys.Env.var(name) else { continue }
+                    env.insert(name.clone(), ev.clone())
+                }
+            }
+            let lock = settings.locked_by(sp, env)
+            if lock.len() > 0 {
+                let eff = settings.get_setting(key, stored, env)
+                if std.text.trim(value) == eff {
+                    std.sys.Stdio.write_out("${key} = ${eff}\n")?
+                    return 0
+                }
+                std.sys.Stdio.write_out("${settings.locked_message(key, lock)}\n")?
+                return 2
+            }
             store.save(key, v)?
             std.sys.Stdio.write_out("${key} = ${v}\n")?
         }
