@@ -1,0 +1,235 @@
+namespace wrm.serve
+
+// The per-user interface state and the in-app event list: the HTTP layer over the storage in
+// user_state_store.blood (user_ui.go's apiUserUIHandler and workboard.go's apiUserEventsHandler).
+// Every route needs a signed-in user (401 without one); the state-changing ones need the CSRF header
+// first (403), as Go's middleware runs before the handler.
+
+pub const UI_TOO_LARGE: str = "Too large (256 KiB at most)"
+pub const UI_NOT_OBJECT: str = "value must be a JSON object"
+pub const EVENTS_BAD_JSON: str = "Bad JSON"
+
+// The body of POST /api/me/events/read (workboard.go): {"ids": [...]} or {"all": true}.
+@derive(std.Json)
+pub struct EventsReadBody {
+    ids: Option<Vec<i64>>,
+    all: Option<bool>,
+}
+
+// The clock as a whole-second timestamp, the way Go's RFC 3339 stamps are cut.
+priv fn us_now() -> std.time.Timestamp needs { std.sys.Clock } {
+    let t = std.sys.Clock.wall()
+    std.time.Timestamp { ns: t.ns - t.ns % 1000000000i64 }
+}
+
+// The first value of a query parameter, or "" (the Go r.URL.Query().Get).
+priv fn us_query(req: http.Request, key: str) -> str fails { http.Answered } {
+    let pairs = try { http.parse_query_pairs(std.text.from_utf8_lossy(req.query()))? } catch {
+        _ => fail http.Answered { answer: json_error(400, "The query string is not valid") },
+    }
+    for p in pairs {
+        if p.0 == key {
+            return p.1.clone()
+        }
+    }
+    ""
+}
+
+// The stored text of a PUT's value: the body must be a JSON object with a "value" that is a JSON
+// object (Go's struct decode and the map decode of that value). The text is compacted as Go writes it.
+// Nothing when the body or the value is not one.
+priv fn ui_value_text(bytes: [u8]) -> Option<str> {
+    let valid = try {
+        let _ = std.json.Value.parse_bytes(bytes)?
+        true
+    } catch {
+        std.json.Bad { .. } => false,
+    }
+    if !valid {
+        return .None
+    }
+    let cursor = std.json.Cursor.new(bytes)
+    let found = try { cursor.get_field("value")? } catch {
+        std.json.Bad { .. } => .None,
+    }
+    let .Some(v) = found else {
+        return .None
+    }
+    let kind = try { v.kind()? } catch {
+        std.json.Bad { .. } => return .None,
+    }
+    if !(kind is std.json.Kind.Object) {
+        return .None
+    }
+    let raw = try { v.raw()? } catch {
+        std.json.Bad { .. } => return .None,
+    }
+    .Some(wrm.user_state.compact_json(raw))
+}
+
+// GET /api/me/ui/{key}: the stored value (null when none) and its update time. A key the storage does
+// not allow is 404 (userUIKeys). Go's keys are sorted in the answer: updated_at, then value.
+pub fn me_ui_get_route(key: str, req: http.Request) -> http.Response needs { sql.Db, std.sys.Clock, std.sys.Env } fails { http.Answered } {
+    let out = try {
+        let user = session_user(req)?
+        if !wrm.user_state.ui_key_allowed(key) {
+            return json_error(404, BK_NOT_FOUND)
+        }
+        wrm.user_state.ensure_schema()?
+        let row = wrm.user_state.ui_get(user, key)?
+        let v = if row.value.len() > 0 { row.value.clone() } else { "null" }
+        let at = std.json.Value.encode(std.json.Value.Str { value: row.updated_at.clone() })
+        http.Response.text(200, "{\"updated_at\":${at},\"value\":${v}}").with_header("Content-Type", "application/json")
+    } catch {
+        http.Answered { answer: a } => fail http.Answered { answer: a },
+        wrm.user_state.UserStateError.UnknownKey => fail http.Answered { answer: json_error(404, BK_NOT_FOUND) },
+        sql.Error.Busy | sql.Error.Timeout => fail http.Answered { answer: json_error(503, CONN_BUSY) },
+        _ => fail http.Answered { answer: json_error(503, CONN_DB_DOWN) },
+    }
+    out
+}
+
+// PUT /api/me/ui/{key} with {"value": {...}}: the CSRF rule, the sign-in, the key (404), the size of the
+// body (400 over 256 KiB), the JSON object, the store and the update time. 200 {"ok": true, "updated_at"}.
+pub fn me_ui_put_route(key: str, req: http.Request) -> http.Response needs { sql.Db, std.sys.Clock, std.sys.Env } fails { http.Answered } {
+    if csrf_blocked(req) {
+        return json_error(403, CSRF_MESSAGE)
+    }
+    let out = try {
+        let user = session_user(req)?
+        if !wrm.user_state.ui_key_allowed(key) {
+            return json_error(404, BK_NOT_FOUND)
+        }
+        let bytes = req.body_bytes()
+        if bytes.len() > wrm.user_state.UI_MAX_BYTES {
+            return json_error(400, UI_TOO_LARGE)
+        }
+        let .Some(value) = ui_value_text(bytes) else {
+            return json_error(400, UI_NOT_OBJECT)
+        }
+        wrm.user_state.ensure_schema()?
+        let at = wrm.user_state.ui_put(user, key, value, us_now())?
+        let o = std.json.object()
+        o.push("ok", std.json.Value.Bool { value: true })
+        o.push("updated_at", std.json.Value.Str { value: at })
+        json_ok(o.finish())
+    } catch {
+        http.Answered { answer: a } => fail http.Answered { answer: a },
+        wrm.user_state.UserStateError.UnknownKey => fail http.Answered { answer: json_error(404, BK_NOT_FOUND) },
+        wrm.user_state.UserStateError.ValueTooLarge => fail http.Answered { answer: json_error(400, UI_TOO_LARGE) },
+        sql.Error.Busy | sql.Error.Timeout => fail http.Answered { answer: json_error(503, CONN_BUSY) },
+        _ => fail http.Answered { answer: json_error(503, CONN_DB_DOWN) },
+    }
+    out
+}
+
+// DELETE /api/me/ui/{key}: the CSRF rule, the sign-in, the key (404), then the reset. 200 {"ok": true}.
+pub fn me_ui_delete_route(key: str, req: http.Request) -> http.Response needs { sql.Db, std.sys.Clock, std.sys.Env } fails { http.Answered } {
+    if csrf_blocked(req) {
+        return json_error(403, CSRF_MESSAGE)
+    }
+    let out = try {
+        let user = session_user(req)?
+        if !wrm.user_state.ui_key_allowed(key) {
+            return json_error(404, BK_NOT_FOUND)
+        }
+        wrm.user_state.ensure_schema()?
+        wrm.user_state.ui_delete(user, key)?
+        let o = std.json.object()
+        o.push("ok", std.json.Value.Bool { value: true })
+        json_ok(o.finish())
+    } catch {
+        http.Answered { answer: a } => fail http.Answered { answer: a },
+        wrm.user_state.UserStateError.UnknownKey => fail http.Answered { answer: json_error(404, BK_NOT_FOUND) },
+        sql.Error.Busy | sql.Error.Timeout => fail http.Answered { answer: json_error(503, CONN_BUSY) },
+        _ => fail http.Answered { answer: json_error(503, CONN_DB_DOWN) },
+    }
+    out
+}
+
+// GET /api/me/events?limit=N: {"events": [...newest first], "unread": n}. A limit outside 1..200 is 50.
+// Each event has Go's keys in Go's order: id, event, title, body, at, read.
+pub fn me_events_list_route(req: http.Request) -> http.Response needs { sql.Db, std.sys.Clock, std.sys.Env } fails { http.Answered } {
+    let out = try {
+        let user = session_user(req)?
+        let raw_limit = us_query(req, "limit")?
+        let limit = try { std.num.parse_i64(raw_limit)? } catch {
+            std.Malformed | std.Overflow => 0i64,
+        }
+        wrm.user_state.ensure_schema()?
+        let rows = wrm.user_state.event_list(user, limit)?
+        let unread = wrm.user_state.event_unread(user)?
+        let items = std.buf.new<std.json.Value>()
+        for r in rows {
+            let e = std.json.object()
+            e.push("id", std.json.Value.from_i64(r.id))
+            e.push("event", std.json.Value.Str { value: r.event.clone() })
+            e.push("title", std.json.Value.Str { value: r.title.clone() })
+            e.push("body", std.json.Value.Str { value: r.body.clone() })
+            e.push("at", std.json.Value.Str { value: r.created_at.clone() })
+            e.push("read", std.json.Value.Bool { value: r.read == 1i64 })
+            items.push(e.finish())
+        }
+        let o = std.json.object()
+        o.push("events", std.json.Value.List { items: items })
+        o.push("unread", std.json.Value.from_i64(unread))
+        json_ok(o.finish())
+    } catch {
+        http.Answered { answer: a } => fail http.Answered { answer: a },
+        sql.Error.Busy | sql.Error.Timeout => fail http.Answered { answer: json_error(503, CONN_BUSY) },
+        _ => fail http.Answered { answer: json_error(503, CONN_DB_DOWN) },
+    }
+    out
+}
+
+// POST /api/me/events/read with {"ids": [...]} or {"all": true}: the CSRF rule, the sign-in, the body
+// (Bad JSON), then the marks. 200 {"ok": true}.
+pub fn me_events_read_route(req: http.Request) -> http.Response needs { sql.Db, std.sys.Clock, std.sys.Env } fails { http.Answered } {
+    if csrf_blocked(req) {
+        return json_error(403, CSRF_MESSAGE)
+    }
+    let out = try {
+        let user = session_user(req)?
+        let decoded: Option<EventsReadBody> = try { .Some(std.json.decode_bytes<EventsReadBody>(req.body_bytes())?) } catch {
+            std.json.Bad { .. } => .None,
+        }
+        let .Some(body) = decoded else {
+            return json_error(400, EVENTS_BAD_JSON)
+        }
+        wrm.user_state.ensure_schema()?
+        let all = body.all ?? false
+        if all {
+            wrm.user_state.event_mark_all_read(user)?
+        } else {
+            wrm.user_state.event_mark_read(user, body.ids ?? Vec.new<i64>())?
+        }
+        let o = std.json.object()
+        o.push("ok", std.json.Value.Bool { value: true })
+        json_ok(o.finish())
+    } catch {
+        http.Answered { answer: a } => fail http.Answered { answer: a },
+        sql.Error.Busy | sql.Error.Timeout => fail http.Answered { answer: json_error(503, CONN_BUSY) },
+        _ => fail http.Answered { answer: json_error(503, CONN_DB_DOWN) },
+    }
+    out
+}
+
+// DELETE /api/me/events: the CSRF rule, the sign-in, then the list is cleared. 200 {"ok": true}.
+pub fn me_events_clear_route(req: http.Request) -> http.Response needs { sql.Db, std.sys.Clock, std.sys.Env } fails { http.Answered } {
+    if csrf_blocked(req) {
+        return json_error(403, CSRF_MESSAGE)
+    }
+    let out = try {
+        let user = session_user(req)?
+        wrm.user_state.ensure_schema()?
+        wrm.user_state.event_clear(user)?
+        let o = std.json.object()
+        o.push("ok", std.json.Value.Bool { value: true })
+        json_ok(o.finish())
+    } catch {
+        http.Answered { answer: a } => fail http.Answered { answer: a },
+        sql.Error.Busy | sql.Error.Timeout => fail http.Answered { answer: json_error(503, CONN_BUSY) },
+        _ => fail http.Answered { answer: json_error(503, CONN_DB_DOWN) },
+    }
+    out
+}

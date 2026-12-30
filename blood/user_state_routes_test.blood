@@ -1,0 +1,138 @@
+namespace wrm.serve
+
+// The per-user state and the event list (user_state_routes.blood) and the compacting of a stored value
+// (user_state_store.blood compact_json). Invented names only: demo-user, demo-other.
+
+priv fn us_put(path: str, token: str, body: str) -> http.TestRes needs { http.App } {
+    http.call_req(with_cookie(csrf_req(http.TestReq.put(path)), token).body_text(body))
+}
+
+priv fn us_post(path: str, token: str, body: str) -> http.TestRes needs { http.App } {
+    http.call_req(with_cookie(csrf_req(http.TestReq.post(path)), token).body_text(body))
+}
+
+priv fn us_get(path: str, token: str) -> http.TestRes needs { http.App } {
+    http.call_req(with_cookie(http.TestReq.get(path), token))
+}
+
+test "compact json: whitespace goes, and < > & and the line separators are escaped inside strings" {
+    let out = wrm.user_state.compact_json(std.bytes.of_str("{ \"a\" : [1, 2],\n \"b\":\"x<y&z>\u{2028}\", \"q\": \"a\\\"<\" }"))
+    assert out == "{\"a\":[1,2],\"b\":\"x\\u003cy\\u0026z\\u003e\\u2028\",\"q\":\"a\\\"\\u003c\"}"
+}
+
+test "user state: the sign-in, CSRF and key refusals" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        let owner = seed_user("demo-user", "hunter2", 0, 0, 0, 0)?
+        seed_session(owner, "tok-demo-user", 30 * 86400)?
+        let anon = http.call_req(http.TestReq.get("/api/me/ui/layout"))
+        assert anon.status == 401
+        let no_csrf = http.call_req(with_cookie(http.TestReq.put("/api/me/ui/layout"), "tok-demo-user").body_text("{\"value\":{}}"))
+        assert no_csrf.status == 403
+        let unknown = us_get("/api/me/ui/nope", "tok-demo-user")
+        assert unknown.status == 404
+        assert (unknown.body_text()?) == "{\"error\":\"Not found\"}"
+        let bad_key = us_put("/api/me/ui/nope", "tok-demo-user", "not json")
+        assert bad_key.status == 404
+    }
+}
+
+test "user state: a value is stored as Go writes it, read back, and reset" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        let owner = seed_user("demo-user", "hunter2", 0, 0, 0, 0)?
+        seed_session(owner, "tok-demo-user", 30 * 86400)?
+        let empty = us_get("/api/me/ui/layout", "tok-demo-user")
+        assert empty.status == 200
+        assert (empty.body_text()?) == "{\"updated_at\":\"\",\"value\":null}"
+        let put = us_put("/api/me/ui/layout", "tok-demo-user", "{ \"value\" : {\"panels\": [1, 2], \"tag\": \"<b>\"} }")
+        assert put.status == 200
+        assert (put.body_text()?).contains("\"ok\":true,\"updated_at\":\"")
+        let got = us_get("/api/me/ui/layout", "tok-demo-user")
+        assert got.status == 200
+        assert (got.body_text()?).contains("\"value\":{\"panels\":[1,2],\"tag\":\"\\u003cb\\u003e\"}}")
+        assert (got.body_text()?).contains("{\"updated_at\":\"")
+        let reset = http.call_req(with_cookie(csrf_req(http.TestReq.delete("/api/me/ui/layout")), "tok-demo-user"))
+        assert reset.status == 200
+        assert (reset.body_text()?) == "{\"ok\":true}"
+        assert (us_get("/api/me/ui/layout", "tok-demo-user").body_text()?) == "{\"updated_at\":\"\",\"value\":null}"
+    }
+}
+
+test "user state: a value that is not an object is refused with Go's message, and the size cap" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        let owner = seed_user("demo-user", "hunter2", 0, 0, 0, 0)?
+        seed_session(owner, "tok-demo-user", 30 * 86400)?
+        for body in ["{\"value\":[1]}", "{\"value\":null}", "{\"value\":\"x\"}", "{\"other\":{}}", "[1]", "{\"value\":{}} trailing"] {
+            let res = us_put("/api/me/ui/workboard", "tok-demo-user", body)
+            assert res.status == 400
+            assert (res.body_text()?) == "{\"error\":\"value must be a JSON object\"}"
+        }
+        let big = Vec.new<u8>()
+        for i in 0..262145 {
+            big.push(97)
+        }
+        let res = http.call_req(with_cookie(csrf_req(http.TestReq.put("/api/me/ui/workboard")), "tok-demo-user").body_bytes(big.view_of()))
+        assert res.status == 400
+        assert (res.body_text()?) == "{\"error\":\"Too large (256 KiB at most)\"}"
+    }
+}
+
+test "user state: one user's state is not another's" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        let owner = seed_user("demo-user", "hunter2", 0, 0, 0, 0)?
+        seed_session(owner, "tok-demo-user", 30 * 86400)?
+        let other = seed_user("demo-other", "hunter2", 0, 0, 0, 0)?
+        seed_session(other, "tok-demo-other", 30 * 86400)?
+        assert us_put("/api/me/ui/prefs", "tok-demo-user", "{\"value\":{\"theme\":\"dark\"}}").status == 200
+        assert (us_get("/api/me/ui/prefs", "tok-demo-other").body_text()?) == "{\"updated_at\":\"\",\"value\":null}"
+        assert (us_get("/api/me/ui/prefs", "tok-demo-user").body_text()?).contains("\"theme\":\"dark\"")
+    }
+}
+
+test "user events: the list, the unread count, the limit, the marks, the clear and the user's own list" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        let owner = seed_user("demo-user", "hunter2", 0, 0, 0, 0)?
+        seed_session(owner, "tok-demo-user", 30 * 86400)?
+        let other = seed_user("demo-other", "hunter2", 0, 0, 0, 0)?
+        seed_session(other, "tok-demo-other", 30 * 86400)?
+        wrm.user_state.ensure_schema()?
+        let now = std.sys.Clock.wall()
+        assert wrm.user_state.event_record(owner, "demo.first", "First", "one", now)?
+        assert wrm.user_state.event_record(owner, "demo.second", "Second", "two", now)?
+        assert wrm.user_state.event_record(other, "demo.other", "Theirs", "x", now)?
+        let anon = http.call_req(http.TestReq.get("/api/me/events"))
+        assert anon.status == 401
+        let list = us_get("/api/me/events", "tok-demo-user")
+        assert list.status == 200
+        let text = list.body_text()?
+        assert text.contains("\"unread\":2")
+        assert text.contains("{\"id\":2,\"event\":\"demo.second\",\"title\":\"Second\",\"body\":\"two\",\"at\":\"")
+        assert text.contains("\"read\":false}")
+        let second_at = std.text.find_sub_in(text, 0, text.len(), "\"title\":\"Second\"") ?? 1000000000
+        let first_at = std.text.find_sub_in(text, 0, text.len(), "\"title\":\"First\"") ?? 0
+        assert second_at < first_at
+        assert !text.contains("Theirs")
+        let one = us_get("/api/me/events?limit=1", "tok-demo-user").body_text()?
+        assert one.contains("\"title\":\"Second\"")
+        assert !one.contains("\"title\":\"First\"")
+        let bad_limit = us_get("/api/me/events?limit=abc", "tok-demo-user").body_text()?
+        assert bad_limit.contains("\"title\":\"First\"")
+        let one_read = us_post("/api/me/events/read", "tok-demo-user", "{\"ids\":[1]}")
+        assert one_read.status == 200
+        assert (one_read.body_text()?) == "{\"ok\":true}"
+        assert us_get("/api/me/events", "tok-demo-user").body_text()?.contains("\"unread\":1")
+        assert us_post("/api/me/events/read", "tok-demo-user", "{\"all\":true}").status == 200
+        assert us_get("/api/me/events", "tok-demo-user").body_text()?.contains("\"unread\":0")
+        let bad = us_post("/api/me/events/read", "tok-demo-user", "not json")
+        assert bad.status == 400
+        assert (bad.body_text()?) == "{\"error\":\"Bad JSON\"}"
+        let no_csrf = http.call_req(with_cookie(http.TestReq.post("/api/me/events/read"), "tok-demo-user").body_text("{\"all\":true}"))
+        assert no_csrf.status == 403
+        let theirs = us_get("/api/me/events", "tok-demo-other").body_text()?
+        assert theirs.contains("\"unread\":1")
+        assert theirs.contains("\"title\":\"Theirs\"")
+        let cleared = http.call_req(with_cookie(csrf_req(http.TestReq.delete("/api/me/events")), "tok-demo-user"))
+        assert cleared.status == 200
+        assert (us_get("/api/me/events", "tok-demo-user").body_text()?) == "{\"events\":[],\"unread\":0}"
+        assert us_get("/api/me/events", "tok-demo-other").body_text()?.contains("\"title\":\"Theirs\"")
+    }
+}

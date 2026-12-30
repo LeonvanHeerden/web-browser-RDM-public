@@ -165,6 +165,31 @@ service WrmApi {
     @http.request(req)
     fn bookmarks_import_winscp(req: http.Request) -> http.Response fails { http.Answered }
 
+    // The per-user interface state and the in-app event list (user_state_routes.blood).
+    @http.get(path: "/api/me/ui/{key}")
+    @http.request(req)
+    fn me_ui_get(key: str, req: http.Request) -> http.Response fails { http.Answered }
+
+    @http.put(path: "/api/me/ui/{key}")
+    @http.request(req)
+    fn me_ui_put(key: str, req: http.Request) -> http.Response fails { http.Answered }
+
+    @http.delete(path: "/api/me/ui/{key}")
+    @http.request(req)
+    fn me_ui_delete(key: str, req: http.Request) -> http.Response fails { http.Answered }
+
+    @http.get(path: "/api/me/events")
+    @http.request(req)
+    fn me_events_list(req: http.Request) -> http.Response fails { http.Answered }
+
+    @http.delete(path: "/api/me/events")
+    @http.request(req)
+    fn me_events_clear(req: http.Request) -> http.Response fails { http.Answered }
+
+    @http.post(path: "/api/me/events/read")
+    @http.request(req)
+    fn me_events_read(req: http.Request) -> http.Response fails { http.Answered }
+
     // The admin settings table the web UI calls (settings.go apiAdminSettingsHandler, GET and
     // PUT on /api/admin/settings). The routes build Go's answers (admin_settings_routes.blood).
     @http.get(path: "/api/admin/settings")
@@ -1117,6 +1142,30 @@ layer WrmApi.Sqlite: WrmApi needs { sql.Db, std.sys.Env, std.sys.Random, std.sys
 
     fn bookmarks_import_winscp(req: http.Request) -> http.Response fails { http.Answered } {
         bookmarks_winscp_route(req)?
+    }
+
+    fn me_ui_get(key: str, req: http.Request) -> http.Response fails { http.Answered } {
+        me_ui_get_route(key, req)?
+    }
+
+    fn me_ui_put(key: str, req: http.Request) -> http.Response fails { http.Answered } {
+        me_ui_put_route(key, req)?
+    }
+
+    fn me_ui_delete(key: str, req: http.Request) -> http.Response fails { http.Answered } {
+        me_ui_delete_route(key, req)?
+    }
+
+    fn me_events_list(req: http.Request) -> http.Response fails { http.Answered } {
+        me_events_list_route(req)?
+    }
+
+    fn me_events_clear(req: http.Request) -> http.Response fails { http.Answered } {
+        me_events_clear_route(req)?
+    }
+
+    fn me_events_read(req: http.Request) -> http.Response fails { http.Answered } {
+        me_events_read_route(req)?
     }
 
     // The admin settings table (admin_settings_routes.blood): GET and PUT of /api/admin/settings.
