@@ -134,7 +134,7 @@ Linux arm64 or macOS 15+ arm64 host.
 | `main.go` (4,473 ln): bootstrap, routing, embed | `main.blood` + `http` pkg | skeleton only |
 | `settings.go` (1,061 ln) | `settings.blood` + `store.blood` | full table + validation + env forcing + SQLite storage ported; the "who" policy enum extension (operators / teams) and structural JSON validation remain; admin write API remains (CLI `settings-set` covers the write path) |
 | `audit.go` / `audit_mark.go` / `auditor.go` | `audit.blood`, `audit_chain.blood` | redaction rules and the hash-chain primitives (chain key, `h2:` HMAC over Go's JSON bytes) ported and vector-tested; chain-keyed storage, marks, rotation, retention, verify and the API remain |
-| `users.go` (1,982 ln), auth, sessions, passkeys | `users.blood` + auth | accounts/sessions/auth routes ported (P3, below); passkeys still blocked (no packages), TOTP/LDAP/OIDC deferred |
+| `users.go` (1,982 ln), auth, sessions, passkeys | `users.blood` + auth | accounts/sessions/auth routes ported (P3, below); TOTP sign-in and 2FA enrollment ported (below); passkeys still blocked (no packages), LDAP/OIDC deferred |
 | SQLite storage (`initDB`, migrations) | `sql.sqlite` via `sql` pkg | app_settings ported and tested (additive); the other ~40 tables follow with P2 |
 | `static/` web UI (4.7 MB, vanilla JS) | sidecar `static/` dir served via `http.serve_file` | P2 spike: no Blood `embed`, so sidecar files are the shape; translations `LANGS.en`/`LANGS.hr` unchanged (JS stays) |
 | Addons (git, AI, MCP, notify, jobs, lint…) | one Blood module per addon | later phases; several need packages that don't exist yet (MCP exists: `pkg/mcp`) |
@@ -529,6 +529,28 @@ CRUD round trip, per-user isolation, encrypted secrets as `ENC:` values, no
 secret in a list, the normalizer rules and the jump-host rules). Smoke test: the
 built binary starts on the Blood schema, and Go starts on a copy of the
 Blood-written database with no migration warnings.
+
+**P4, two-factor enrollment (`two_factor_enroll_routes.blood`, `totp.blood`, `qrcode.blood`).** Ported
+`POST /api/auth/2fa/setup`, `enable`, `disable` and `recovery` (Go's `apiAuth2FAHandler`), with Go's check
+order, messages, status codes and audit entries (`auth.2fa_enabled`, `auth.2fa_disabled`,
+`auth.recovery_codes_regenerated`). The helpers are in `totp.blood`: the pending secret (encrypted, as
+Go), the enable transaction (a restricted session's first factor, as `firstFactor`), the disable write
+and the recovery codes (`newRecoveryCodes`). `qrcode.blood` gains `data_url` (Go's `qrDataURL`).
+The step-up of the setup and of a password-less account is `adm_step_up` (`requireStepUpAlways`), and
+the password confirmation under the sign-in limit is the password route's `confirm_current`.
+Cross-check with the Go binary on one seeded database: the same 20-step scenario (setup, a stale
+step-up, wrong and right codes, a replayed code, recovery codes for disable, recovery regeneration,
+the restrictions and bad JSON) gives the same statuses and messages for 18 steps, the same database
+state and the same audit rows. Two steps differ outside the 2FA routes: the sign-in answer's body
+(its shape is the sign-in route's, not ported here) and a GET on a route (Go's JSON 405, the router's
+plain 405). Deviations: no e-mail notice (mail is not sent); passkeys are off, so Go's
+`hasSecondFactor` is `totp_enabled`; the step-up answer lists no SSO providers (none are ported); a
+key that cannot be read answers 500 before any guess is counted (Go would check against an empty
+key); a body that does not decode reads as empty fields. Tests: 10 (the setup's step-up and its
+refusal, a second setup refused, the enable's pending and wrong-code refusals and the right code, the
+disable's password, code and success, the refusal of an account without two-factor, the recovery
+codes, the restrictions, the session and CSRF refusals, the recovery code shape and hashes, the QR
+data URL).
 
 **P4 — addons.** Git workspace, jobs, notifications, lint, MCP (`pkg/mcp` exists).
 Each addon gets its own module + tests mirroring the Go `_test.go` coverage.
@@ -972,9 +994,6 @@ as of 2026-12-30.
   Blood tells marks from letters exactly, or when the Unicode versions agree and `TAG_GAP`
   is regenerated (the tag scope paragraph above). Go-stored tag bookmarks are shown and
   matched case-insensitively.
-- **2FA enrollment.** `/api/auth/2fa/setup`, `enable`, `disable` and `recovery`.
-  The QR encoder is ported (`qrcode.blood`, checked against rsc.io/qr's matrices);
-  the four routes are the next step.
 - **First-run choices refused until P5.** Allowlist and proxy access, the Business
   and Enterprise levels, and self-signed HTTPS (which needs TLS).
 - **TLS and HTTPS enforcement.** `require_https` and `hsts`. `pkg/tls` is unaudited.

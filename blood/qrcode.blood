@@ -818,6 +818,15 @@ priv fn png(code: QrCode, scale: u64) -> Vec<u8> {
     std.bytes.Bytes.into_vec(out)
 }
 
+// Go's qrDataURL (totp.go): the text at level M, scaled by six, as a PNG data URL. "" when no code
+// fits the text, as Go's error answer.
+pub fn data_url(text: str) -> str {
+    match encode(text, Level.M) {
+        .Some(code) => "data:image/png;base64,${std.enc.base64_str(png(code, 6u64).view_of(), .Standard)}",
+        .None => "",
+    }
+}
+
 priv const PNG_SIGNATURE: [u8; 8] = [137u8, 80u8, 78u8, 71u8, 13u8, 10u8, 26u8, 10u8]
 
 // ─── Tests ───────────────────────────────────────────
