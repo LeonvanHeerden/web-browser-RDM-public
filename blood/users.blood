@@ -392,6 +392,13 @@ pub fn ensure_schema() needs { sql.Db } fails { sql.Error } {
         "ai_full_access INTEGER NOT NULL DEFAULT 0",
         "webauthn_handle TEXT NOT NULL DEFAULT ''",
         "recording_level TEXT NOT NULL DEFAULT ''",
+        // mail.go's migration list (the e-mail address and its confirmation). The password
+        // change clears a pending address (mailDropPending); the rest is read by nothing here yet.
+        "email TEXT NOT NULL DEFAULT ''",
+        "email_verified INTEGER NOT NULL DEFAULT 0",
+        "email_pending TEXT NOT NULL DEFAULT ''",
+        "email_token TEXT NOT NULL DEFAULT ''",
+        "email_token_at TEXT NOT NULL DEFAULT ''",
     ]
     for c in user_columns {
         add_column("users", c)?

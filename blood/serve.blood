@@ -61,6 +61,11 @@ service WrmApi {
     @http.request(req)
     fn auth_logout(req: http.Request) -> http.Response fails { http.Answered }
 
+    // The own password (users.go apiAuthPasswordHandler): password_routes.blood.
+    @http.post(path: "/api/auth/password")
+    @http.request(req)
+    fn auth_password(req: http.Request) -> http.Response fails { http.Answered }
+
     // The saved sessions (main.go apiSessionsHandler and apiSessionByIDHandler).
     // They take the request: the CSRF rule and the sign-in both read it. The
     // answers carry Go's bodies and statuses, so they are built by the route.
@@ -797,6 +802,11 @@ layer WrmApi.Sqlite: WrmApi needs { sql.Db, std.sys.Env, std.sys.Random, std.sys
             _ => fail http.Answered { answer: logout_answer(503) }
         }
         out
+    }
+
+    // POST /api/auth/password: the route is in password_routes.blood.
+    fn auth_password(req: http.Request) -> http.Response fails { http.Answered } {
+        auth_password_route(req)?
     }
 
     // GET /api/sessions (main.go apiSessionsHandler, GET): the signed-in
