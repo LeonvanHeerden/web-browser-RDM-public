@@ -274,7 +274,7 @@ priv fn normalized(owner_id: i64, move input: SnippetInput) -> SnippetInput need
 }
 
 // The new snippet's id. The user must have fewer than MAX_PER_USER snippets.
-priv fn create(user_id: i64, move input: SnippetInput, now: str) -> i64 needs { sql.Db } fails { sql.Error, SnippetError } {
+pub fn create(user_id: i64, move input: SnippetInput, now: str) -> i64 needs { sql.Db } fails { sql.Error, SnippetError } {
     let s = normalized(user_id, input)?
     let n = sql.scalar<i64>("SELECT COUNT(1) FROM snippets WHERE user_id = $user_id", [])?
     if n >= MAX_PER_USER {
@@ -294,7 +294,7 @@ priv fn create(user_id: i64, move input: SnippetInput, now: str) -> i64 needs { 
 }
 
 // One snippet by id, whoever owns it. NotFound when there is none.
-priv fn stored(id: i64) -> SnippetRow needs { sql.Db } fails { sql.Error, SnippetError } {
+pub fn stored(id: i64) -> SnippetRow needs { sql.Db } fails { sql.Error, SnippetError } {
     let rows = sql"${sql.frag(SNIPPET_SELECT)}id = $id".query_as<SnippetRow>()?
     if rows.len() == 0 {
         fail SnippetError.NotFound
@@ -304,7 +304,7 @@ priv fn stored(id: i64) -> SnippetRow needs { sql.Db } fails { sql.Error, Snippe
 
 // Go's visibility of a stored snippet for a change or a delete: its owner, or an
 // administrator for a shared one. Anybody else gets NotFound, as Go answers.
-priv fn may_change(caller_id: i64, old: SnippetRow) -> bool needs { sql.Db } fails { sql.Error } {
+pub fn may_change(caller_id: i64, old: SnippetRow) -> bool needs { sql.Db } fails { sql.Error } {
     if old.user_id == caller_id {
         return true
     }
@@ -317,7 +317,7 @@ priv fn may_change(caller_id: i64, old: SnippetRow) -> bool needs { sql.Db } fai
 
 // Overwrites a snippet the caller may change. Sharing needs an administrator (the
 // caller's check, after the validation, as Go's handler does).
-priv fn update(caller_id: i64, id: i64, move input: SnippetInput, now: str) needs { sql.Db } fails { sql.Error, SnippetError } {
+pub fn update(caller_id: i64, id: i64, move input: SnippetInput, now: str) needs { sql.Db } fails { sql.Error, SnippetError } {
     let old = stored(id)?
     let allowed = may_change(caller_id, old)?
     if !allowed {
@@ -341,7 +341,7 @@ priv fn update(caller_id: i64, id: i64, move input: SnippetInput, now: str) need
 }
 
 // Deletes a snippet the caller may change. NotFound otherwise.
-priv fn delete(caller_id: i64, id: i64) needs { sql.Db } fails { sql.Error, SnippetError } {
+pub fn delete(caller_id: i64, id: i64) needs { sql.Db } fails { sql.Error, SnippetError } {
     let old = stored(id)?
     let allowed = may_change(caller_id, old)?
     if !allowed {
@@ -352,7 +352,7 @@ priv fn delete(caller_id: i64, id: i64) needs { sql.Db } fails { sql.Error, Snip
 
 // The snippets a user sees: their own and the shared ones, in Go's order (group,
 // sort, name case-insensitively, id).
-priv fn list_for_user(user_id: i64) -> Vec<SnippetRow> needs { sql.Db } fails { sql.Error } {
+pub fn list_for_user(user_id: i64) -> Vec<SnippetRow> needs { sql.Db } fails { sql.Error } {
     sql"${sql.frag(SNIPPET_SELECT)}user_id = $user_id OR shared = 1 ORDER BY grp, sort, name COLLATE NOCASE, id".query_as<SnippetRow>()?
 }
 
