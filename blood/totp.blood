@@ -7,12 +7,14 @@ namespace wrm.totp
 // protection: an accepted step is refused again, and so is every earlier step.
 //
 // Pure except for new_secret (randomness) and the storage helpers at the
-// bottom. No route is wired here: serve.blood still refuses a sign-in for an
-// account with two-factor on (403) until the 2FA routes are ported.
+// bottom. The second sign-in step uses second_factor, step_of and
+// consume_recovery (two_factor_routes.blood, the sign-in's answer and route).
 //
-// Not ported yet: the recovery codes (totp.go newRecoveryCodes and
-// useRecoveryCode, and the enable route's recovery_codes write), and the
-// enable route itself.
+// Recovery codes: only their use at sign-in is ported (useRecoveryCode and the
+// conditional write of consumeUserSecondFactor). Not ported yet: their
+// generation (newRecoveryCodes), which the enable route makes, and the enable
+// route itself. So the enable route and the setup route are not ported: an
+// account gets two-factor sign-in only from the Go binary.
 //
 // Secrets: the shared secret is stored encrypted with wrm.crypto.encrypt_with
 // (Go's encryptValue): users.totp_pending while the setup runs, users.totp_secret
@@ -79,7 +81,7 @@ priv fn six_digits(n: u64) -> str {
 
 // The time step of a wall-clock reading: whole seconds since the epoch over
 // PERIOD, floored (Go's time.Now().Unix() / totpPeriod).
-priv fn step_of(now: std.time.Timestamp) -> i64 {
+pub fn step_of(now: std.time.Timestamp) -> i64 {
     let secs = if now.ns >= 0i64 { now.ns / 1000000000i64 } else { (now.ns - 999999999i64) / 1000000000i64 }
     secs / PERIOD
 }
@@ -190,7 +192,7 @@ priv fn consume_step(user_id: i64, stored_secret: str, step: i64) -> i64 needs {
 // written back with consume_step, so two concurrent requests cannot both use
 // the same code. False on every other outcome (not enabled, no secret, wrong
 // data key, a refused code, a replay, or a lost write).
-priv fn second_factor(user_id: i64, code: str, now_step: i64, data_key: [u8]) -> bool needs { sql.Db } fails { sql.Error } {
+pub fn second_factor(user_id: i64, code: str, now_step: i64, data_key: [u8]) -> bool needs { sql.Db } fails { sql.Error } {
     let row = sql"SELECT totp_enabled AS enabled, COALESCE(totp_secret,'') AS secret, totp_last_step AS last_step FROM users WHERE id = $user_id".query_opt<FactorRow>()?
     let .Some(r) = row else {
         return false
@@ -203,6 +205,74 @@ priv fn second_factor(user_id: i64, code: str, now_step: i64, data_key: [u8]) ->
         return false
     }
     consume_step(user_id, r.secret, step)? == 1
+}
+
+// ─── Recovery codes at sign-in (totp.go useRecoveryCode, consumeUserSecondFactor) ───
+
+// useRecoveryCode: the code is trimmed, lower-cased and stripped of spaces, and a
+// ten-character code gets its dash in the middle, as Go does. Its hash ("wrm-recovery:"
+// plus the code, SHA-256 hex) is looked for in the stored JSON array of hashes; the
+// match is removed. Some(the remaining array, JSON as Go's json.Marshal writes it) when
+// a code matched; None when none did or the stored value is not a JSON array.
+pub fn use_recovery_code(stored: str, code: str) -> Option<str> {
+    let c = std.text.lower(code.trim().replace(" ", ""))
+    let norm = if c.len() == 10 { "${c[0..5]}-${c[5..10]}" } else { c }
+    let hashes: Vec<str> = std.json.decode(stored) catch { std.json.Bad => Vec.new<str>() }
+    let want = std.bytes.of_str(wrm.users.sha256_hex("wrm-recovery:${norm}"))
+    let rest = Vec.new<str>()
+    let found = false
+    for h in hashes {
+        let same = std.crypto.ct_eq(std.bytes.of_str(h).view_of(), want.view_of())
+        if same && !found {
+            found = true
+        } else {
+            rest.push(h.clone())
+        }
+    }
+    if !found {
+        return .None
+    }
+    let quoted = Vec.new<str>()
+    for h in rest {
+        quoted.push("\"${h}\"")
+    }
+    .Some("[${std.text.join(quoted, ",")}]")
+}
+
+@derive(sql.Row)
+pub struct CodesRow {
+    codes: str,
+}
+
+// recoveryCodesLeft (totp.go): the codes a stored array still holds.
+priv fn codes_left(stored: str) -> u64 {
+    let codes: Vec<str> = std.json.decode(stored) catch { std.json.Bad => Vec.new<str>() }
+    codes.len()
+}
+
+// The conditional write of the recovery branch: the codes are read, one code is
+// used and the array written back only while it is still the one that was read, so
+// two concurrent requests cannot use the same code (Go retries the same way, ten
+// times). Some(the codes left) when a code was used; None when none matched or the
+// account is no longer on two-factor sign-in with this secret.
+pub fn consume_recovery(user_id: i64, stored_secret: str, code: str) -> Option<u64> needs { sql.Db } fails { sql.Error } {
+    let tries: u64 = 0
+    while tries < 10 {
+        let row = sql"SELECT COALESCE(recovery_codes,'') AS codes FROM users WHERE id = $user_id AND totp_enabled = 1 AND totp_secret = $stored_secret".query_opt<CodesRow>()?
+        let .Some(r) = row else {
+            return .None
+        }
+        let codes = r.codes
+        let .Some(rest) = use_recovery_code(codes, code) else {
+            return .None
+        }
+        let n = sql"UPDATE users SET recovery_codes = $rest WHERE id = $user_id AND totp_enabled = 1 AND totp_secret = $stored_secret AND COALESCE(recovery_codes,'') = $codes".exec()?
+        if n == 1 {
+            return .Some(codes_left(rest))
+        }
+        tries += 1
+    }
+    .None
 }
 
 // ─── Tests ───────────────────────────────────────────
@@ -400,5 +470,37 @@ test "a wrong data key, a disabled factor and a missing secret all refuse" {
         enable_secret(id, secret, 0i64, key.view_of())?
         assert !second_factor(id, code_at(k.view_of(), 1000i64), 1000i64, other.view_of())?
         assert second_factor(id, code_at(k.view_of(), 1000i64), 1000i64, key.view_of())?
+    }
+}
+
+test "recovery codes: normalised as Go does, used once, the rest kept in order" {
+    let h1 = wrm.users.sha256_hex("wrm-recovery:abcde-fghjk")
+    let h2 = wrm.users.sha256_hex("wrm-recovery:zyxwv-utsrq")
+    let stored = "[\"${h1}\",\"${h2}\"]"
+    let rest = use_recovery_code(stored, " ABCDE fghjk ").get()?
+    assert rest == "[\"${h2}\"]"
+    assert use_recovery_code(rest, "abcdefghjk").is_none()
+    assert use_recovery_code(stored, "abcde-fghjkx").is_none()
+    assert use_recovery_code(stored, "zyxwvutsrq").get()? == "[\"${h1}\"]"
+    assert use_recovery_code("not a json array", "abcdefghjk").is_none()
+    assert use_recovery_code("", "abcdefghjk").is_none()
+}
+
+test "the second factor: a recovery code signs in once, and the count is kept" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        wrm.store.ensure_schema()?
+        wrm.users.ensure_schema()?
+        let key = wrm.crypto.legacy_derive_key("demo-totp-key-material-----")
+        let secret = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"
+        sql"INSERT INTO users (username, password_hash, is_admin, created_at) VALUES ('demo-user', 'x', 0, '2026-01-01T00:00:00Z')".exec()?
+        let id = sql.scalar<i64>("SELECT id FROM users WHERE username = 'demo-user'", [])?
+        enable_secret(id, secret, 0i64, key.view_of())?
+        let h1 = wrm.users.sha256_hex("wrm-recovery:abcde-fghjk")
+        let codes_json = "[\"${h1}\"]"
+        sql"UPDATE users SET recovery_codes = $codes_json WHERE id = $id".exec()?
+        let stored = sql.scalar<str>("SELECT totp_secret FROM users WHERE id = 1", [])?
+        assert consume_recovery(id, stored, "abcdefghjk")? == .Some(0u64)
+        assert consume_recovery(id, stored, "abcdefghjk")? == .None
+        assert sql.scalar<str>("SELECT recovery_codes FROM users WHERE id = 1", [])? == "[]"
     }
 }

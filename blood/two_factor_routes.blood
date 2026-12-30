@@ -1,0 +1,346 @@
+namespace wrm.serve
+
+// The second sign-in step of the Blood port (remote-manager/users.go apiAuthMFAHandler,
+// passkeys.go askSecondStep, and the token helpers newMFAToken and parseMFAToken). A
+// correct password on an account with the authenticator app on gets the pending answer
+// instead of a session: {"mfa_required": true, "mfa_token": ..., "mfa_methods": ["totp"]}.
+// The browser then posts the token and a six-digit code (or a recovery code) to
+// POST /api/auth/mfa, and the session is made only there.
+//
+// The token is Go's: "uid.exp.nonce.sig", where exp is the Unix time five minutes after
+// it was made, nonce is 12 random bytes in base64url, and sig is the base64url
+// HMAC-SHA256 over "mfa" NUL payload NUL, keyed by the installation's server secret.
+// The secret is stored in app_settings as "_server_secret" (hex), as Go stores it, so
+// a token made by either binary on the same database is read by the other.
+//
+// The guesses are Go's: the address limit (LoginLimit.sign_in_start), the account's
+// failure count and lock (users.blood, account_attempt), the per-token limit of five
+// attempts (LoginLimit.mfa_attempt), and the audit entries of the second step.
+//
+// Deviations, each marked where it applies: the passkey steps (passkeys are not ported,
+// so the methods list is always ["totp"]); the directory second step (oidcMFAIdentity:
+// directories are not ported); a key that cannot be read answers 500 without a guess
+// (Go would verify against an empty key); the server secret is made at the first
+// use rather than at start (Go makes it at start), so two first requests can make two
+// secrets and the second overwrites the first: the token of the first then expires,
+// and the user signs in again (harmless). The enrollment routes (setup, enable,
+// disable, recovery) are not ported: see blood/PORTING.md.
+
+// The answers (users.go apiAuthMFAHandler). The expired answer also covers a body that
+// does not decode, as Go's ignored decode error leaves the token empty.
+const MFA_TOKEN_SECS: i64 = 300
+const MFA_MAX_ATTEMPTS: i64 = 5
+const MFA_SECRET_KEY: str = "_server_secret"
+const MFA_EXPIRED: str = "The sign-in step expired. Enter your password again."
+const MFA_WRONG_CODES: str = "Too many wrong codes. Enter your password again."
+const MFA_INVALID_SIGNIN: str = "Invalid sign-in"
+const MFA_INVALID_CODE: str = "Invalid verification code"
+const MFA_CODE_ERROR: str = "Could not verify the code. Try again."
+
+// The second-step body: {mfa_token, code}. Absent fields read as "" (text_or).
+@derive(std.Json)
+pub struct MfaBody {
+    mfa_token: Option<str>,
+    code: Option<str>,
+}
+
+// A body that does not decode reads as no token and no code, as Go's ignored
+// json.Decode error does; the route then answers the expired step.
+pub fn decode_mfa(bytes: [u8]) -> Option<MfaBody> {
+    if bytes.len() > MAX_API_BODY {
+        return .None
+    }
+    let out = try {
+        let b: MfaBody = std.json.decode_bytes<MfaBody>(bytes)?
+        .Some(b)
+    } catch {
+        std.json.Bad { .. } => .None
+    }
+    out
+}
+
+// ─── The server secret (security.go initServerSecret) ─
+
+@derive(sql.Row)
+pub struct MfaSecretRow {
+    value: str,
+}
+
+// The stored secret, read as Go reads it: hex that decodes to at least 32 bytes.
+// None when there is none (or it is not usable): the token then cannot be checked.
+priv fn server_secret_read() -> Option<Vec<u8>> needs { sql.Db } fails { sql.Error } {
+    let row = sql"SELECT value AS value FROM app_settings WHERE key = '_server_secret'".query_opt<MfaSecretRow>()?
+    let .Some(r) = row else {
+        return .None
+    }
+    let probe = Vec.new<u8>()
+    let ok = try { probe.push_hex_decoded(r.value)?; true } catch { std.Malformed => false }
+    if ok && probe.len() >= 32u64 {
+        .Some(probe)
+    } else {
+        .None
+    }
+}
+
+// The secret to sign with: the stored one, or a new one of 32 random bytes stored as hex.
+priv fn server_secret() -> Vec<u8> needs { sql.Db, std.sys.Random } fails { sql.Error, std.os.Errno } {
+    match server_secret_read()? {
+        .Some(s) => s,
+        .None => {
+            let raw = std.sys.Random.bytes(32)?
+            let hex = std.enc.hex_str(raw.view_of())
+            wrm.store.save(MFA_SECRET_KEY, hex)?
+            raw
+        }
+    }
+}
+
+// ─── The token (users.go newMFAToken, parseMFAToken) ─
+
+// The signature over the payload: base64url (no padding) of HMAC-SHA256 over
+// "mfa" NUL payload NUL (security.go signValue with the parts "mfa" and payload).
+priv fn sign_mfa(secret: [u8], payload: str) -> str {
+    let msg = std.bytes.Bytes.new()
+    msg.push_str("mfa")
+    msg.push_byte(0u8)
+    msg.push_str(payload)
+    msg.push_byte(0u8)
+    let mac = std.crypto.hmac_sha256(secret, msg.view_of())
+    std.enc.base64_str(mac, .UrlNoPad)
+}
+
+// newMFAToken: a token for the account that expires at exp_secs (Unix seconds).
+priv fn new_token(secret: [u8], user_id: i64, exp_secs: i64) -> str needs { std.sys.Random } fails { std.os.Errno } {
+    let nonce = wrm.users.random_token(12)?
+    let payload = "${user_id}.${exp_secs}.${nonce}"
+    "${payload}.${sign_mfa(secret, payload)}"
+}
+
+// parseMFAToken: the account id and the nonce of a token whose signature is right, that
+// has four dot-separated parts (the payload's three and the signature), a positive id and
+// has not expired at now_secs. None for every other token, as Go's parse refuses them all.
+priv fn parse_token(token: str, secret: [u8], now_secs: i64) -> Option<(i64, str)> {
+    let parts: Vec<str> = token.split(".")
+    if parts.len() != 4u64 {
+        return .None
+    }
+    let payload = "${parts[0]}.${parts[1]}.${parts[2]}"
+    let want = sign_mfa(secret, payload)
+    if !std.crypto.ct_eq(std.bytes.of_str(want).view_of(), std.bytes.of_str(parts[3]).view_of()) {
+        return .None
+    }
+    let uid = std.num.parse_i64(parts[0]) ?? 0i64
+    let exp = std.num.parse_i64(parts[1]) ?? 0i64
+    if uid <= 0i64 || now_secs > exp {
+        return .None
+    }
+    .Some((uid, parts[2].clone()))
+}
+
+// The Unix time in whole seconds of a wall-clock reading.
+priv fn unix_secs(now: std.time.Timestamp) -> i64 {
+    now.ns / 1000000000i64
+}
+
+// ─── The pending answer (askSecondStep) ─
+
+// The answer of a correct password that a second step follows: the token, and the
+// methods. Only the authenticator app is a method here (no passkeys). The keys are in
+// Go's order (encoding/json sorts a map's keys).
+priv fn pending_answer(user_id: i64, now: std.time.Timestamp) -> http.Response needs { sql.Db, std.sys.Random } fails { sql.Error, std.os.Errno } {
+    let secret = server_secret()?
+    let tok = new_token(secret.view_of(), user_id, unix_secs(now) + MFA_TOKEN_SECS)?
+    let methods = std.buf.new<std.json.Value>()
+    methods.push(std.json.Value.Str { value: "totp" })
+    let o = std.json.object()
+    o.push("mfa_methods", std.json.Value.List { items: methods })
+    o.push("mfa_required", std.json.Value.Bool { value: true })
+    o.push("mfa_token", std.json.Value.Str { value: tok })
+    json_ok(o.finish())
+}
+
+// ─── The second step (apiAuthMFAHandler) ─
+
+// The code of the step: the authenticator app first, then a recovery code (consumeUserSecondFactor).
+// The method is "totp", "recovery_code" or "" for a refused code; left is the number of
+// recovery codes the account has after a recovery code was used.
+priv fn consume_second_factor(user: wrm.users.UserRow, code: str, now: std.time.Timestamp, key: [u8]) -> (str, u64) needs { sql.Db } fails { sql.Error } {
+    if wrm.totp.second_factor(user.id, code, wrm.totp.step_of(now), key)? {
+        return ("totp", 0u64)
+    }
+    match wrm.totp.consume_recovery(user.id, user.totp_secret, code)? {
+        .Some(left) => ("recovery_code", left),
+        .None => ("", 0u64),
+    }
+}
+
+// The step after its guard: the code, the wrong-code entries, and the finish (the
+// same finishLogin as the password sign-in, with the method of the step). The guess ends
+// as the caller settles it: Right for a completed sign-in, Wrong for a refused code (the
+// attempt stays counted), Unsettled for a sign-in that the lockdown or the session refused.
+priv fn second_step(req: http.Request, user: wrm.users.UserRow, code: str, lock: str, now: std.time.Timestamp, ip: str, stored: Map<str, str>, env: Map<str, str>, fwd: wrm.users.ForwardHeaders, trusted: bool) -> (http.Response, GuessEnd) needs { sql.Db, std.sys.Random, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio, wrm.audit_queue.AuditQueue } {
+    // The data key decrypts the secret. Without it the code cannot be checked: answer
+    // 500 and take the attempt back, rather than check against an empty key.
+    let db_path = env.lookup("DB_PATH") ?? "wrm.db"
+    let key = try { wrm.crypto.load_key(db_path)? } catch {
+        _ => {
+            std.sys.Stdio.eprintln("sign-in: the encryption key cannot be read; the second step is refused")
+            return (json_error(500, MFA_CODE_ERROR), GuessEnd.Unsettled)
+        }
+    }
+    let (method, left) = try { consume_second_factor(user, code, now, key.view_of())? } catch {
+        _ => {
+            std.sys.Stdio.eprintln("sign-in: the second factor cannot be checked: a database error; the answer is 500")
+            return (json_error(500, MFA_CODE_ERROR), GuessEnd.Unsettled)
+        }
+    }
+    if method == "" {
+        // guess.wrong (helpers.go): the attempt that set the lock is audited first.
+        if lock.len() > 0 {
+            audit_write(stored, env, ip, user.id, user.username, "auth.account_locked", "", "{\"minutes\":\"15\",\"reason\":\"2fa\"}")
+        }
+        audit_write(stored, env, ip, user.id, user.username, "auth.login_failed", "", "{\"reason\":\"wrong 2FA code\"}")
+        return (json_error(401, MFA_INVALID_CODE), GuessEnd.Wrong)
+    }
+    let out = try {
+        if method == "recovery_code" {
+            audit_write(stored, env, ip, user.id, user.username, "auth.recovery_code_used", "", "{\"left\":${left}}")
+        }
+        let (resp, signed) = finish_sign_in(req, user, stored, env, fwd, trusted, now, ip, method)?
+        (resp, if signed { GuessEnd.Right } else { GuessEnd.Unsettled })
+    } catch {
+        // The session-creation answer passes through unchanged.
+        http.Answered { answer: a } => (a, GuessEnd.Unsettled),
+        _ => {
+            std.sys.Stdio.eprintln("sign-in: a database error on the sign-in path; the answer is 503")
+            (json_error(503, wrm.users.DB_DOWN_MESSAGE), GuessEnd.Unsettled)
+        }
+    }
+    out
+}
+
+// POST /api/auth/mfa (users.go apiAuthMFAHandler). The order of the checks is Go's: the
+// CSRF rule, the transport, the address lock, the token (expired or forged: 401), the
+// per-token attempts, the account (disabled or without the app: "Invalid sign-in"), the
+// address and account guess (startGuess), then the code. A right code signs in; a wrong
+// one is counted and audited. The router answers other methods with 405.
+pub fn auth_mfa_route(req: http.Request) -> http.Response needs { sql.Db, std.sys.Random, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio, wrm.audit_queue.AuditQueue, wrm.login_limit.LoginLimit } fails { http.Answered } {
+    if csrf_blocked(req) {
+        return json_error(403, CSRF_MESSAGE)
+    }
+    let (token, code) = match decode_mfa(req.body_bytes()) {
+        .Some(b) => (text_or(b.mfa_token), std.text.trim(text_or(b.code))),
+        .None => ("", ""),
+    }
+    let out = try {
+        wrm.store.ensure_schema()?
+        wrm.users.ensure_schema()?
+        let stored = wrm.store.load_all()?
+        let env = env_map()
+        let (fwd, trusted) = transport(req, stored, env)
+        let require_https = wrm.settings.setting_bool("require_https", stored, env)
+        let msg = wrm.users.sign_in_transport_error(require_https, fwd, trusted)
+        if msg.len() > 0 {
+            return json_error(403, msg)
+        }
+        let ip = wrm.users.client_ip(fwd, trusted)
+        let mono = std.sys.Clock.now()
+        let blocked = wrm.login_limit.LoginLimit.blocked(ip, mono)
+        if blocked > 0 {
+            return json_error(429, "Too many failed attempts. Try again in ${blocked} s.")
+        }
+        let now = std.sys.Clock.wall()
+        let .Some(secret) = server_secret_read()? else {
+            return json_error(401, MFA_EXPIRED)
+        }
+        let .Some((uid, nonce)) = parse_token(token, secret.view_of(), unix_secs(now)) else {
+            return json_error(401, MFA_EXPIRED)
+        }
+        if wrm.login_limit.LoginLimit.mfa_attempt(nonce) > MFA_MAX_ATTEMPTS {
+            return json_error(401, MFA_WRONG_CODES)
+        }
+        let .Some(user) = wrm.users.load_user_by_id(uid)? else {
+            return json_error(401, MFA_INVALID_SIGNIN)
+        }
+        if user.disabled == 1 || user.totp_enabled != 1 {
+            return json_error(401, MFA_INVALID_SIGNIN)
+        }
+        // startGuess (helpers.go) for a known account: the address first, then the account.
+        // Neither refusal is a guess, so nothing is taken back for it.
+        let limit = wrm.settings.setting_int("login_max_failures", stored, env)
+        match wrm.login_limit.LoginLimit.sign_in_start(ip, user.username, false, limit, mono) {
+            .AddressLimited { retry_secs } => return json_error(429, "Too many failed attempts. Try again in ${retry_secs} s."),
+            .NameLimited { retry_mins } => return json_error(429, name_lock_message(retry_mins)),
+            .Open => {},
+        }
+        let (wait, lock) = try { wrm.users.account_attempt(user.id, now, limit)? } catch {
+            _ => {
+                std.sys.Stdio.eprintln("sign-in limit: the account lock cannot be read; the sign-in is refused")
+                return json_error(503, wrm.users.DB_DOWN_MESSAGE)
+            }
+        }
+        if wait > 0 {
+            return json_error(429, wrm.users.account_lock_msg(wait))
+        }
+        let (resp, end) = second_step(req, user, code, lock, now, ip, stored, env, fwd, trusted)
+        // guess.right / guess.end (helpers.go), as auth_login settles its guess.
+        match end {
+            GuessEnd.Right => wrm.login_limit.LoginLimit.sign_in_right(ip, user.username, false, limit),
+            GuessEnd.Wrong => {},
+            GuessEnd.Unsettled => {
+                wrm.login_limit.LoginLimit.sign_in_unsettled(ip, user.username, false, limit)
+                let _ = try { wrm.users.account_take_back(user.id, lock, limit)? } catch {
+                    sql.Error.Busy | sql.Error.Timeout | sql.Error.Connection => 0i64,
+                    _ => ?
+                }
+            }
+        }
+        resp
+    } catch {
+        _ => fail http.Answered { answer: json_error(503, wrm.users.DB_DOWN_MESSAGE) }
+    }
+    out
+}
+
+// ─── Tests: the pure pieces (the routes are tested in two_factor_route_test.blood) ───
+
+// The vector of Go's signValue("mfa", "demo.payload") under the key "0123456789abcdef0123456789abcdef"
+// (computed with Python's hmac and base64 modules, outside this repository).
+test "the signature is Go's: base64url HMAC-SHA256 over \"mfa\" NUL payload NUL" {
+    let secret = std.bytes.of_str("0123456789abcdef0123456789abcdef")
+    assert sign_mfa(secret.view_of(), "demo.payload") == "qUDAL5h2naUyaHUMr_oZ7IRE7XslFGV-JOONmD4ijZ0"
+}
+
+test "the token round-trips, and a changed payload, a wrong secret or an expired token is refused" {
+    provide { std.sys.Random.Live } {
+        let secret = std.bytes.of_str("0123456789abcdef0123456789abcdef")
+        let tok = new_token(secret.view_of(), 7i64, 1000i64)?
+        let (uid, nonce) = parse_token(tok, secret.view_of(), 999i64).get()?
+        assert uid == 7i64
+        assert nonce.len() == 16u64
+        assert parse_token(tok, secret.view_of(), 1001i64).is_none()
+        let other = std.bytes.of_str("fedcba9876543210fedcba9876543210")
+        assert parse_token(tok, other.view_of(), 999i64).is_none()
+        let forged = "9${tok[1..tok.len()]}"
+        assert parse_token(forged, secret.view_of(), 999i64).is_none()
+        assert parse_token("", secret.view_of(), 999i64).is_none()
+        assert parse_token("1.2.3", secret.view_of(), 1i64).is_none()
+    }
+}
+
+test "a non-positive account id is refused even with a right signature" {
+    provide { std.sys.Random.Live } {
+        let secret = std.bytes.of_str("0123456789abcdef0123456789abcdef")
+        let tok = new_token(secret.view_of(), 0i64, 1000i64)?
+        assert parse_token(tok, secret.view_of(), 1i64).is_none()
+    }
+}
+
+test "the second-step body: fields read as text, a broken body as nothing" {
+    let raw = std.bytes.of_str("{\"mfa_token\":\"a.b.c.d\",\"code\":\"123456\"}")
+    let b = decode_mfa(raw.view_of()).get()?
+    assert text_or(b.mfa_token) == "a.b.c.d"
+    assert text_or(b.code) == "123456"
+    let broken = std.bytes.of_str("not json")
+    assert decode_mfa(broken.view_of()).is_none()
+}

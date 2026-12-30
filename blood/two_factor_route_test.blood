@@ -1,0 +1,263 @@
+namespace wrm.totp
+
+// The route tests of the second sign-in step (two_factor_routes.blood), reached through the
+// HTTP layer as the browser reaches them: the pending answer of the password step, the code
+// that completes the sign-in, the refusals and the guess limits. They live in this namespace so
+// they can generate the codes with code_at (the RFC 6238 code of a step, priv here). The
+// audit entries of the second step are checked with the chain in audit_route_test.blood.
+// Invented names only: demo-user, demo-other. Each test is a fresh in-memory database; the data
+// key is the key file beside it (DB_PATH is unset: wrm.db.key, in MemFs).
+
+// The fixture hash of hunter2 (cost 4), as the route tests use it.
+const HUNTER2_HASH: str = "$$2a$$04$$2gAmMVqbxY7scH3omZjj7.Z.NuNZlAd/MmumVKBhtKg.x64GM51rm"
+
+// The shared secret of the test accounts (base32 of "12345678901234567890"), and its bytes.
+const DEMO_SECRET: str = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"
+
+priv fn key_text() -> str { "0123456789abcdef0123456789abcdef" }
+
+priv fn put_key() needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.write("wrm.db.key", b"0123456789abcdef0123456789abcdef")?
+}
+
+priv fn data_key() -> Vec<u8> {
+    wrm.crypto.key_from_content(key_text())
+}
+
+// An account with two-factor sign-in on (its secret stored encrypted, as enable_secret stores it).
+priv fn seed_totp_user(name: str) -> i64 needs { sql.Db, std.sys.Clock, std.sys.Random } fails { sql.Error, wrm.crypto.CryptoError, std.crypto.AeadError, std.os.Errno } {
+    wrm.store.ensure_schema()?
+    wrm.users.ensure_schema()?
+    let hash = HUNTER2_HASH
+    let now_str = std.time.format_rfc3339(std.sys.Clock.wall())
+    let _ = sql"INSERT INTO users (username, password_hash, is_admin, disabled, created_at) VALUES ($name, $hash, 0, 0, $now_str)".exec()?
+    let id = sql"SELECT id FROM users WHERE username = $name".scalar<i64>()?
+    let key = data_key()
+    enable_secret(id, DEMO_SECRET, 0i64, key.view_of())?
+    id
+}
+
+// The secret's bytes, for the codes.
+priv fn secret_bytes() -> Vec<u8> {
+    match decode_secret(DEMO_SECRET) {
+        .Some(b) => b,
+        .None => Vec.new<u8>(),
+    }
+}
+
+// The code of the current step, moved by offset steps (the window is one step either side).
+priv fn code_now(offset: i64) -> str needs { std.sys.Clock } {
+    let key = secret_bytes()
+    code_at(key.view_of(), step_of(std.sys.Clock.wall()) + offset)
+}
+
+// The session cookie of a response ("" when it sets none), as serve.blood's cookie_of reads it.
+priv fn session_cookie(res: http.TestRes) -> str {
+    let all = res.headers_all("Set-Cookie")
+    let i = 0u64
+    while i < all.len() {
+        let v = http.Cookie.get(all[i].clone(), "wrm_session") ?? ""
+        if v.len() > 0 {
+            return v
+        }
+        i += 1
+    }
+    ""
+}
+
+// The mfa_token of a pending answer body ("" when the body has none).
+priv fn token_of(body: str) -> str {
+    let parts = body.split("\"mfa_token\":\"")
+    if parts.len() < 2u64 {
+        return ""
+    }
+    let rest = parts[1].clone()
+    let cut = rest.split("\"")
+    cut[0].clone()
+}
+
+// The password step of an account (hunter2): the pending answer.
+priv fn password_step_req(name: str) -> http.TestReq {
+    http.TestReq.post("/api/auth/login").header("X-WRM-Request", "1").header("User-Agent", "wrm-test").body_json("{\"username\":\"${name}\",\"password\":\"hunter2\"}")
+}
+
+// The second step with a token and a code.
+priv fn mfa_req(token: str, code: str) -> http.TestReq {
+    http.TestReq.post("/api/auth/mfa").header("X-WRM-Request", "1").header("User-Agent", "wrm-test").body_json("{\"mfa_token\":\"${token}\",\"code\":\"${code}\"}")
+}
+
+// The number of audit rows with this action and details (the chained log of the auth routes).
+priv fn audit_rows(action: str, details: str) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"SELECT COUNT(*) FROM audit_log WHERE action = $action AND details = $details".scalar<i64>()?
+}
+
+// The lock of the account, as stored ("" when none).
+priv fn locked_until_of(id: i64) -> str needs { sql.Db } fails { sql.Error } {
+    sql"SELECT COALESCE(locked_until,'') AS v FROM users WHERE id = $id".scalar<str>()?
+}
+
+priv fn sessions_of(id: i64) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"SELECT COUNT(*) FROM auth_sessions WHERE user_id = $id".scalar<i64>()?
+}
+
+// ─── The pending answer ─────────────────────────────
+
+test "two-factor: the right password gets the second step, with no session and no count" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, wrm.serve.WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.serve.WrmApi.Http.App, http.Call.Loopback } {
+        put_key()?
+        let id = seed_totp_user("demo-user")?
+        let res = http.call_req(password_step_req("demo-user"))
+        assert res.status == 200
+        let body = res.body_text()?
+        assert body.contains("\"mfa_required\":true")
+        assert body.contains("\"mfa_methods\":[\"totp\"]")
+        assert token_of(body).len() > 0
+        assert session_cookie(res) == ""
+        assert sessions_of(id)? == 0
+        // the password attempt had no verdict, so its count is taken back
+        assert sql.scalar<i64>("SELECT failed_logins FROM users WHERE id = 1", [])? == 0
+    }
+}
+
+// ─── The code that completes the sign-in ─────────────
+
+test "two-factor: a right code completes the sign-in with a session cookie" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, wrm.serve.WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.serve.WrmApi.Http.App, http.Call.Loopback } {
+        put_key()?
+        let id = seed_totp_user("demo-user")?
+        let pending = http.call_req(password_step_req("demo-user"))
+        let token = token_of(pending.body_text()?)
+        let res = http.call_req(mfa_req(token, code_now(0)))
+        assert res.status == 200
+        let session = session_cookie(res)
+        assert session.len() > 0
+        assert (res.body_text()?).contains("\"username\":\"demo-user\"")
+        assert sessions_of(id)? == 1
+        // Go's audit entry of the completed sign-in: the method is totp
+        assert audit_rows("auth.login", "{\"method\":\"totp\",\"user_agent\":\"wrm-test\"}")? == 1
+        // the session cookie works on /api/auth/me
+        let me = http.call_req(http.TestReq.get("/api/auth/me").header("Cookie", "wrm_session=${session}"))
+        assert me.status == 200
+    }
+}
+
+test "two-factor: a code that was used is refused again, for a new sign-in too" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, wrm.serve.WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.serve.WrmApi.Http.App, http.Call.Loopback } {
+        put_key()?
+        let _ = seed_totp_user("demo-user")?
+        let code = code_now(0)
+        let first = http.call_req(mfa_req(token_of(http.call_req(password_step_req("demo-user")).body_text()?), code))
+        assert first.status == 200
+        let second = http.call_req(mfa_req(token_of(http.call_req(password_step_req("demo-user")).body_text()?), code))
+        assert second.status == 401
+        assert (second.body_text()?).contains("Invalid verification code")
+    }
+}
+
+// ─── Refusals and the guess limits ───────────────────
+
+test "two-factor: a wrong code is counted, and the account locks at login_max_failures" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, wrm.serve.WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.serve.WrmApi.Http.App, http.Call.Loopback } {
+        put_key()?
+        let id = seed_totp_user("demo-user")?
+        let _ = wrm.store.save("login_max_failures", "3")?
+        let token = token_of(http.call_req(password_step_req("demo-user")).body_text()?)
+        // three wrong codes on one token: the third sets the account lock
+        for i in 0..3 {
+            let res = http.call_req(mfa_req(token, "abcdef"))
+            assert res.status == 401
+            assert (res.body_text()?).contains("Invalid verification code")
+            assert (locked_until_of(id)? == "") == (i < 2)
+        }
+        assert audit_rows("auth.account_locked", "{\"minutes\":\"15\",\"reason\":\"2fa\"}")? == 1
+        assert audit_rows("auth.login_failed", "{\"reason\":\"wrong 2FA code\"}")? == 3
+        // the right code is refused while the lock lasts, and no session is made
+        let locked = http.call_req(mfa_req(token, code_now(0)))
+        assert locked.status == 429
+        assert (locked.body_text()?).contains("Account temporarily locked")
+        assert sessions_of(id)? == 0
+    }
+}
+
+test "two-factor: a token answers five attempts, and the sixth is refused even with the right code" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, wrm.serve.WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.serve.WrmApi.Http.App, http.Call.Loopback } {
+        put_key()?
+        let _ = seed_totp_user("demo-user")?
+        let token = token_of(http.call_req(password_step_req("demo-user")).body_text()?)
+        for i in 0..5 {
+            assert http.call_req(mfa_req(token, "abcdef")).status == 401
+        }
+        let sixth = http.call_req(mfa_req(token, code_now(0)))
+        assert sixth.status == 401
+        assert (sixth.body_text()?).contains("Too many wrong codes. Enter your password again.")
+    }
+}
+
+test "two-factor: a changed token, and a body that is not JSON, are the expired answer" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, wrm.serve.WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.serve.WrmApi.Http.App, http.Call.Loopback } {
+        put_key()?
+        let _ = seed_totp_user("demo-user")?
+        let token = token_of(http.call_req(password_step_req("demo-user")).body_text()?)
+        // the user id in the token is part of the signature: another id is refused
+        let forged = "9${token[1..token.len()]}"
+        let res = http.call_req(mfa_req(forged, code_now(0)))
+        assert res.status == 401
+        assert (res.body_text()?).contains("The sign-in step expired")
+        let broken = http.call_req(http.TestReq.post("/api/auth/mfa").header("X-WRM-Request", "1").body_json("not json"))
+        assert broken.status == 401
+        assert (broken.body_text()?).contains("The sign-in step expired")
+        // no token at all
+        let none = http.call_req(mfa_req("", code_now(0)))
+        assert none.status == 401
+    }
+}
+
+test "two-factor: an account whose app was turned off after the password step is an invalid sign-in" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, wrm.serve.WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.serve.WrmApi.Http.App, http.Call.Loopback } {
+        put_key()?
+        let _ = seed_totp_user("demo-user")?
+        let token = token_of(http.call_req(password_step_req("demo-user")).body_text()?)
+        sql"UPDATE users SET totp_enabled = 0 WHERE username = 'demo-user'".exec()?
+        let res = http.call_req(mfa_req(token, code_now(0)))
+        assert res.status == 401
+        assert (res.body_text()?).contains("Invalid sign-in")
+    }
+}
+
+test "two-factor: the CSRF header is required on the second step" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, wrm.serve.WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.serve.WrmApi.Http.App, http.Call.Loopback } {
+        put_key()?
+        let _ = seed_totp_user("demo-user")?
+        let token = token_of(http.call_req(password_step_req("demo-user")).body_text()?)
+        let code = code_now(0)
+        let res = http.call_req(http.TestReq.post("/api/auth/mfa").body_json("{\"mfa_token\":\"${token}\",\"code\":\"${code}\"}"))
+        assert res.status == 403
+    }
+}
+
+// ─── Recovery codes at the second step ──────────────
+
+// A stored recovery code (the hash the Go binary keeps: SHA-256 of "wrm-recovery:" and the code).
+priv fn put_recovery_code(id: i64, code: str) needs { sql.Db } fails { sql.Error } {
+    let h = wrm.users.sha256_hex("wrm-recovery:${code}")
+    let codes_json = "[\"${h}\"]"
+    let _ = sql"UPDATE users SET recovery_codes = $codes_json WHERE id = $id".exec()?
+}
+
+test "two-factor: a recovery code signs in once, and its use is audited with the codes left" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, wrm.serve.WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.serve.WrmApi.Http.App, http.Call.Loopback } {
+        put_key()?
+        let id = seed_totp_user("demo-user")?
+        put_recovery_code(id, "abcde-fghjk")?
+        let first = http.call_req(mfa_req(token_of(http.call_req(password_step_req("demo-user")).body_text()?), "ABCDE fghjk"))
+        assert first.status == 200
+        assert session_cookie(first).len() > 0
+        assert sql.scalar<str>("SELECT recovery_codes FROM users WHERE id = 1", [])? == "[]"
+        assert audit_rows("auth.recovery_code_used", "{\"left\":0}")? == 1
+        assert audit_rows("auth.login", "{\"method\":\"recovery_code\",\"user_agent\":\"wrm-test\"}")? == 1
+        // the same code again is refused
+        let again = http.call_req(mfa_req(token_of(http.call_req(password_step_req("demo-user")).body_text()?), "abcdefghjk"))
+        assert again.status == 401
+        assert (again.body_text()?).contains("Invalid verification code")
+    }
+}

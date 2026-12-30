@@ -330,3 +330,43 @@ test "audit: a break-glass sign-in writes auth.break_glass_login and keeps a not
         assert v.checked == 4
     }
 }
+
+// The second step's entries (users.go apiAuthMFAHandler, guess.wrong, the recovery use): a wrong
+// code, the code that sets the account lock, a recovery code that signs in, and the chain over them.
+// The account has two-factor on (its secret is never checked here: the codes are wrong or recovery
+// codes), so the password step answers the pending token.
+test "audit: the second step writes Go's wrong-code, lock and recovery entries, and the chain verifies" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, wrm.serve.WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.serve.WrmApi.Http.App, http.Call.Loopback } {
+        audit_put_key()?
+        let id = seed_user("demo-user", 0)?
+        let _ = wrm.store.save("login_max_failures", "2")?
+        let key = audit_data_key()
+        let stored_secret = wrm.crypto.encrypt_with(key.view_of(), "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ")?
+        let h = wrm.users.sha256_hex("wrm-recovery:abcde-fghjk")
+        let codes_json = "[\"${h}\"]"
+        let _ = sql"UPDATE users SET totp_enabled = 1, totp_secret = $stored_secret, recovery_codes = $codes_json WHERE id = $id".exec()?
+        let pending = http.call_req(http.TestReq.post("/api/auth/login").header("X-WRM-Request", "1").header("User-Agent", "wrm-test").body_json("{\"username\":\"demo-user\",\"password\":\"hunter2\"}"))
+        assert pending.status == 200
+        let all = pending.body_text()?
+        let token = all.split("\"mfa_token\":\"")[1].clone().split("\"")[0].clone()
+        // two wrong codes: the first is counted, the second sets the lock (login_max_failures is 2)
+        for i in 0..2 {
+            let res = http.call_req(http.TestReq.post("/api/auth/mfa").header("X-WRM-Request", "1").header("User-Agent", "wrm-test").body_json("{\"mfa_token\":\"${token}\",\"code\":\"abcdef\"}"))
+            assert res.status == 401
+        }
+        assert audit_count("auth.login_failed", "demo-user", "127.0.0.1", "", "{\"reason\":\"wrong 2FA code\"}")? == 2
+        assert audit_count("auth.account_locked", "demo-user", "127.0.0.1", "", "{\"minutes\":\"15\",\"reason\":\"2fa\"}")? == 1
+        // the lock passes (its end, as the clock would have it), and a recovery code signs in
+        let _ = sql"UPDATE users SET locked_until = '', failed_logins = 0 WHERE id = $id".exec()?
+        let again = http.call_req(http.TestReq.post("/api/auth/login").header("X-WRM-Request", "1").header("User-Agent", "wrm-test").body_json("{\"username\":\"demo-user\",\"password\":\"hunter2\"}"))
+        let token2 = again.body_text()?.split("\"mfa_token\":\"")[1].clone().split("\"")[0].clone()
+        let ok = http.call_req(http.TestReq.post("/api/auth/mfa").header("X-WRM-Request", "1").header("User-Agent", "wrm-test").body_json("{\"mfa_token\":\"${token2}\",\"code\":\"abcdefghjk\"}"))
+        assert ok.status == 200
+        assert audit_count("auth.recovery_code_used", "demo-user", "127.0.0.1", "", "{\"left\":0}")? == 1
+        assert audit_count("auth.login", "demo-user", "127.0.0.1", "", "{\"method\":\"recovery_code\",\"user_agent\":\"wrm-test\"}")? == 1
+        // the password steps that were pending took their own attempts back: no login_failed for them
+        let v = verify_chain(audit_data_key().view_of())?
+        assert v.ok
+        assert v.checked == 5
+    }
+}

@@ -66,6 +66,12 @@ service WrmApi {
     @http.request(req)
     fn auth_password(req: http.Request) -> http.Response fails { http.Answered }
 
+    // The second sign-in step (two_factor_routes.blood, users.go apiAuthMFAHandler): the
+    // token from the password step and a code.
+    @http.post(path: "/api/auth/mfa")
+    @http.request(req)
+    fn auth_mfa(req: http.Request) -> http.Response fails { http.Answered }
+
     // The saved sessions (main.go apiSessionsHandler and apiSessionByIDHandler).
     // They take the request: the CSRF rule and the sign-in both read it. The
     // answers carry Go's bodies and statuses, so they are built by the route.
@@ -360,12 +366,12 @@ priv fn password_step(req: http.Request, username: str, password: str, found: Op
             audit_write(stored, env, ip, user.id, user.username, "auth.login_failed", "", "{\"reason\":\"break-glass account from a network not in break_glass_ips\"}")
             return (json_error(403, "This emergency (break-glass) account may only sign in from the networks the administrator allowed."), GuessEnd.Unsettled)
         }
-        // askSecondStep (passkeys.go): a TOTP or passkey account answers the second
-        // step instead of a session. The second step is not ported, and a sign-in
-        // must never silently skip a second factor — so the account is refused
-        // with the truth.
+        // askSecondStep (passkeys.go): a TOTP account answers the second step with a
+        // pending token instead of a session (two_factor_routes.blood). No session and no
+        // sign-in record here, so the guess is Unsettled: its attempt is taken back, as
+        // Go's deferred guess.end does when the password step has no verdict.
         if user.totp_enabled == 1 {
-            return (json_error(403, "This account has two-factor sign-in enabled, which this build does not complete yet. Sign in with the WRM PRO binary, or ask an administrator to disable 2FA for the account."), GuessEnd.Unsettled)
+            return (pending_answer(user.id, now)?, GuessEnd.Unsettled)
         }
         // finishLogin (users.go): the lockdown, the session, the sign-in record and
         // the me answer. The flag says whether the sign-in completed.
@@ -861,6 +867,11 @@ layer WrmApi.Sqlite: WrmApi needs { sql.Db, std.sys.Env, std.sys.Random, std.sys
     // POST /api/auth/password: the route is in password_routes.blood.
     fn auth_password(req: http.Request) -> http.Response fails { http.Answered } {
         auth_password_route(req)?
+    }
+
+    // POST /api/auth/mfa (two_factor_routes.blood): the second sign-in step.
+    fn auth_mfa(req: http.Request) -> http.Response fails { http.Answered } {
+        auth_mfa_route(req)?
     }
 
     // GET /api/sessions (main.go apiSessionsHandler, GET): the signed-in
@@ -1412,12 +1423,14 @@ test "login: disabled account is refused" {
     }
 }
 
-test "login: a 2FA account is refused, never skipped" {
+test "login: a 2FA account gets the second step, and no session" {
     provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, WrmApi.Http.App, http.Call.Loopback } {
         let _ = seed_user("alice", "hunter2", 0, 0, 1, 0)?
         let res = http.call_req(http.TestReq.post("/api/auth/login").header("X-WRM-Request", "1").body_json("{\"username\":\"alice\",\"password\":\"hunter2\"}"))
-        assert res.status == 403
-        assert (res.body_text()?).contains("two-factor")
+        assert res.status == 200
+        assert (res.body_text()?).contains("\"mfa_required\":true")
+        assert (res.body_text()?).contains("\"mfa_methods\":[\"totp\"]")
+        assert cookie_of(res, "wrm_session") == ""
     }
 }
 
