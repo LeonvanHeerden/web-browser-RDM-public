@@ -205,7 +205,7 @@ func firstRunSettingValues(c firstRunChoices) ([]settingValue, bool, error) {
 			return fmt.Errorf("unknown setting %q", key)
 		}
 		if settingLocked(key) {
-			log.Printf("first-run screen: %s is set by the environment, the choice is not stored", key)
+			log.Print("first-run screen: a choice that the environment sets is not stored")
 			return nil
 		}
 		v, err := validateSetting(spec, value)
