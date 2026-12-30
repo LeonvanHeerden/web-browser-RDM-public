@@ -66,6 +66,7 @@ pub const SHARE_DEFAULT_NAME: str = "Shared connections"
 pub const SHARE_UNSTORED_READ: str = "The change was stored, but WRM could not read the share back. Reload the page."
 pub const SHARE_DELETE_FAILED: str = "Everybody was disconnected, but the share is still there. The database did not store the change. Try again."
 pub const SHARE_ROTATE_FAILED: str = "Everybody was disconnected, but the old link still works. The database did not store the change. Try again."
+pub const SHARE_BAN_FAILED: str = "The person was disconnected, but is not banned. The database did not store the change. Try again."
 pub const SHARE_MEMBER_REMOVE_FAILED: str = "The person was disconnected, but is still a member. The database did not store the change. Try again."
 
 // A share that the caller may manage, with the caller's id.
@@ -825,6 +826,121 @@ pub fn shares_member_delete_route(id: str, uid: str, req: http.Request) -> http.
         details.push(shares_text("user", target_name))
         audit_write(stored, env, ip, user, username, "share.member_removed", s.name, shares_audit_text(details))
         shares_members_answer(s)?
+    } catch {
+        http.Answered { answer: a } => fail http.Answered { answer: a },
+        _ => fail http.Answered { answer: json_error(503, CONN_BUSY) },
+    }
+    out
+}
+
+// The body of PUT /participants/{pid}: a role and/or a ban. A body that does not decode is an empty change.
+@derive(std.Json)
+pub struct ParticipantBody {
+    role: Option<str>,
+    banned: Option<bool>,
+}
+
+priv fn shares_participant_body(bytes: [u8]) -> ParticipantBody {
+    let out = try {
+        let b: ParticipantBody = std.json.decode_bytes<ParticipantBody>(bytes)?
+        b
+    } catch {
+        std.json.Bad { .. } => ParticipantBody { role: .None, banned: .None },
+    }
+    out
+}
+
+// An optional text field of an audit detail: null when absent.
+priv fn shares_opt_text(key: str, v: Option<str>) -> wrm.shares.Field {
+    match v {
+        .Some(s) => shares_text(key, s),
+        .None => wrm.shares.field(key.clone(), std.json.Value.Null),
+    }
+}
+
+// An optional flag of an audit detail: null when absent.
+priv fn shares_opt_flag(key: str, v: Option<bool>) -> wrm.shares.Field {
+    match v {
+        .Some(b) => shares_flag(key, b),
+        .None => wrm.shares.field(key.clone(), std.json.Value.Null),
+    }
+}
+
+// The participants list as the owner's page reads it (shareParticipants). A database error is 503 (Go answers
+// the empty list).
+priv fn shares_participants_answer(share: wrm.shares.ShareRow) -> http.Response needs { sql.Db } fails { http.Answered } {
+    let rows = try {
+        wrm.shares.participants_of(share.id)?
+    } catch {
+        _ => fail http.Answered { answer: json_error(503, CONN_DB_DOWN) },
+    }
+    let items = std.buf.new<std.json.Value>()
+    let guest = share.guest_role.clone()
+    for p in rows {
+        items.push(wrm.shares.participant_value(p, share.owner_id, guest))
+    }
+    json_ok(std.json.Value.List { items: items })
+}
+
+// GET /api/shares/{id}/participants (shareParticipants): everyone who has joined the share, most recent first.
+pub fn shares_participants_list_route(id: str, req: http.Request) -> http.Response needs { sql.Db, std.sys.Clock, std.sys.Env } fails { http.Answered } {
+    let owned = shares_owned(req, id)?
+    shares_participants_answer(owned.share)?
+}
+
+// PUT /api/shares/{id}/participants/{pid} (apiSharesByIDHandler): a role (an override, or a member's role)
+// and/or a ban; a ban of a member removes the member. A role that is not one a member can have is 400. 200 with
+// the participants list.
+pub fn shares_participant_update_route(id: str, pid: str, req: http.Request) -> http.Response needs { sql.Db, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio, wrm.audit_queue.AuditQueue } fails { http.Answered } {
+    if csrf_blocked(req) {
+        return json_error(403, CSRF_MESSAGE)
+    }
+    let out = try {
+        let owned = shares_owned(req, id)?
+        let user = owned.user
+        let s = owned.share
+        let pid_n = match parse_id(pid) {
+            .Some(v) => v,
+            .None => 0i64,
+        }
+        let found = try {
+            shares_prepare()?
+            wrm.shares.participant_key(s.id, pid_n)?
+        } catch {
+            _ => fail http.Answered { answer: json_error(503, CONN_DB_DOWN) },
+        }
+        let .Some(part) = found else {
+            return json_error(404, SHARE_NOT_FOUND)
+        }
+        let body = shares_participant_body(req.body_bytes())
+        let role_new = body.role.clone()
+        let banned_new = body.banned
+        match role_new.clone() {
+            .Some(r) => {
+                if r.len() > 0 && !wrm.shares.assignable(r, wrm.shares.role_rank(wrm.shares.ROLE_MODERATOR)) {
+                    return json_error(400, SHARE_INVALID_MEMBER_ROLE)
+                }
+            },
+            .None => {},
+        }
+        let banning = banned_new ?? false
+        let failed_text = if banning { SHARE_BAN_FAILED } else { CONN_BUSY }
+        try {
+            wrm.shares.update_participant(s.id, part.pkey, part.user_id, role_new, banned_new)?
+        } catch {
+            _ => fail http.Answered { answer: json_error(503, failed_text) },
+        }
+        let stored = wrm.store.load_all()?
+        let env = env_map()
+        let username = wrm.shares.username_of(user)?
+        let ip = ip_of(req, stored, env)
+        let details = Vec.new<wrm.shares.Field>()
+        details.push(shares_opt_flag("banned", banned_new))
+        details.push(shares_text("participant", part.name))
+        details.push(shares_opt_text("role", role_new))
+        details.push(shares_num("share_id", s.id))
+        audit_write(stored, env, ip, user, username, "share.participant_updated", s.name, shares_audit_text(details))
+        shares_participants_answer(s)?
     } catch {
         http.Answered { answer: a } => fail http.Answered { answer: a },
         _ => fail http.Answered { answer: json_error(503, CONN_BUSY) },

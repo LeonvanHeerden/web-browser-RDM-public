@@ -122,3 +122,47 @@ test "shares: an administrator reads another user's share; a change without the 
         assert sql"SELECT COUNT(*) FROM share_links".scalar<i64>()? == 1
     }
 }
+
+test "shares: the owner lists participants, sets a guest's role, changes a member's role and bans the member" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        let owner = seed_user("demo-user", "hunter2", 0, 0, 0, 0)?
+        seed_session(owner, "tok-demo-user", 30 * 86400)?
+        let other = seed_user("demo-other", "hunter2", 0, 0, 0, 0)?
+        seed_session(other, "tok-demo-other", 30 * 86400)?
+        let made = shr_post("/api/shares", "tok-demo-user", "{\"name\":\"demo-share\",\"members\":[{\"username\":\"demo-other\",\"role\":\"viewer\"}]}")
+        assert made.status == 200
+        let sid = sql"SELECT id FROM share_links WHERE name = 'demo-share'".scalar<i64>()?
+        let pk = "u:${other}"
+        let guest_key = "g:demo-guest"
+        let _ = sql"INSERT INTO share_participants (share_id, pkey, user_id, name, role, first_seen, last_seen) VALUES ($sid, $pk, $other, 'demo-other', '', '2026-01-01T00:00:00Z', '2026-01-02T00:00:00Z')".exec()?
+        let _ = sql"INSERT INTO share_participants (share_id, pkey, name, role, first_seen, last_seen, last_ip) VALUES ($sid, $guest_key, 'demo-guest', '', '2026-01-01T00:00:00Z', '2026-01-03T00:00:00Z', '192.0.2.44')".exec()?
+        let list = shr_get("/api/shares/${sid}/participants", "tok-demo-user")
+        assert list.status == 200
+        let text = list.body_text()?
+        assert text.contains("\"username\":\"demo-other\"")
+        assert text.contains("\"member\":true")
+        assert text.contains("\"guest\":true")
+        assert text.contains("\"online\":false")
+        assert text.contains("\"last_ip\":\"192.0.2.44\"")
+        let guest_id = sql"SELECT id FROM share_participants WHERE pkey = $guest_key".scalar<i64>()?
+        let member_id = sql"SELECT id FROM share_participants WHERE pkey = $pk".scalar<i64>()?
+        assert shr_get("/api/shares/${sid}/participants", "tok-demo-other").status == 404
+        let set_guest = shr_put("/api/shares/${sid}/participants/${guest_id}", "tok-demo-user", "{\"role\":\"observer\"}")
+        assert set_guest.status == 200
+        assert (set_guest.body_text()?).contains("\"role\":\"observer\"")
+        assert sql"SELECT role FROM share_participants WHERE id = ${guest_id}".scalar<str>()? == "observer"
+        let set_member = shr_put("/api/shares/${sid}/participants/${member_id}", "tok-demo-user", "{\"role\":\"moderator\"}")
+        assert set_member.status == 200
+        assert sql"SELECT role FROM share_members WHERE share_id = ${sid} AND user_id = ${other}".scalar<str>()? == "moderator"
+        assert sql"SELECT role FROM share_participants WHERE id = ${member_id}".scalar<str>()? == ""
+        let ban = shr_put("/api/shares/${sid}/participants/${member_id}", "tok-demo-user", "{\"banned\":true}")
+        assert ban.status == 200
+        assert (ban.body_text()?).contains("\"banned\":true")
+        assert sql"SELECT COUNT(*) FROM share_members WHERE share_id = ${sid} AND user_id = ${other}".scalar<i64>()? == 0
+        assert sql"SELECT banned FROM share_participants WHERE id = ${member_id}".scalar<i64>()? == 1
+        assert shr_put("/api/shares/${sid}/participants/${guest_id}", "tok-demo-user", "{\"role\":\"owner\"}").status == 400
+        assert shr_put("/api/shares/${sid}/participants/99999", "tok-demo-user", "{\"role\":\"viewer\"}").status == 404
+        assert shr_put("/api/shares/${sid}/participants/${guest_id}", "tok-demo-other", "{\"role\":\"viewer\"}").status == 404
+        assert sql"SELECT COUNT(*) FROM audit_log WHERE action = 'share.participant_updated'".scalar<i64>()? == 3
+    }
+}

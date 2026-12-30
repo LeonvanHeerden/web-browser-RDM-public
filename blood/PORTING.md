@@ -781,6 +781,23 @@ without the CSRF header is 403, and it writes nothing. Smoke test with the built
 read, rename, an expiry in the past (400), rotate, CSRF (403), no session (401), delete, read after
 delete (404) and the four audit entries.
 
+**P2, connection shares, participants on the owner side (`shares.blood`, `shares_routes.blood`).**
+`GET /api/shares/{id}/participants` lists the people who have joined the share (shareParticipants): only
+rows that have been seen, most recent first, each with its effective role (the override, else the member
+role, else the guest role; the owner's is owner), `guest`, `member`, `banned`, the seen times and the last
+address. `PUT /api/shares/{id}/participants/{pid}` sets a role and/or a ban: a member's role is changed in
+the member list; anyone else gets a per-share override (`""` clears it); a ban clears the ban of a member
+and removes the member, as Go does. A role that is not one a member can have is 400 "Invalid role"; a
+participant of another share is 404. The audit entry is `share.participant_updated` with Go's keys.
+The join that writes these rows is not ported, so the tests seed them. Cross-check with the Go binary on
+a seeded guest row: the list, the role, the ban, the refusals and the audit rows are identical (after the
+trailing newline). Deviations: `online` is always false (no room); a database error on the list is 503
+(Go answers the empty list); the user of a row is read from its `user_id` column (Go reads the id out of
+the `u:` key; both are written together); a body that does not decode is an empty change, but Go keeps
+the fields it decoded before a bad one. Tests: the list with a member and a guest, another user's list
+(404), the guest's override, the member's role, the ban that removes the member, the owner role (400), an
+unknown id (404), another user (404), and the audit count.
+
 **P5 — parity & ship gate.** Feature-by-feature diff vs. the Go binary; version,
 CHANGELOG, release notes, help articles (en/hr) per repo conventions; security
 review (`wrm-security-review` skill) before anything is called production-ready.

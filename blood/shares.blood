@@ -622,3 +622,107 @@ pub fn remove_member(share_id: i64, uid: i64) -> () needs { sql.Db } fails { sql
         let _ = t.exec(sql"DELETE FROM share_members WHERE share_id = $share_id AND user_id = $uid")?
     })?
 }
+
+// One participant of a share who has been seen, with the user's name and the member role (shareParticipants).
+@derive(sql.Row)
+pub struct ParticipantRow {
+    id: i64,
+    pkey: str,
+    user_id: i64,
+    name: str,
+    role: str,
+    banned: i64,
+    first_seen: str,
+    last_seen: str,
+    last_ip: str,
+    username: str,
+    member_role: str,
+}
+
+// The key, the user and the name of one participant row (the lookup of PUT /participants/{pid}).
+@derive(sql.Row)
+pub struct ParticipantKeyRow {
+    pkey: str,
+    user_id: i64,
+    name: str,
+}
+
+// The participants that have been seen, most recent first (Go's query: a row with no first_seen is not
+// listed).
+pub fn participants_of(share_id: i64) -> Vec<ParticipantRow> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT p.id AS id, p.pkey AS pkey, COALESCE(p.user_id, 0) AS user_id, p.name AS name, p.role AS role, p.banned AS banned, COALESCE(p.first_seen, '') AS first_seen, COALESCE(p.last_seen, '') AS last_seen, COALESCE(p.last_ip, '') AS last_ip, COALESCE(u.username, '') AS username, COALESCE(m.role, '') AS member_role FROM share_participants p LEFT JOIN users u ON u.id = p.user_id LEFT JOIN share_members m ON m.share_id = p.share_id AND m.user_id = p.user_id WHERE p.share_id = $share_id AND p.first_seen != '' ORDER BY p.last_seen DESC".query_as<ParticipantRow>()?
+}
+
+// The participant row with this id in this share, or None.
+pub fn participant_key(share_id: i64, pid: i64) -> Option<ParticipantKeyRow> needs { sql.Db } fails { sql.Error } {
+    let rows = sql"SELECT pkey AS pkey, COALESCE(user_id, 0) AS user_id, name AS name FROM share_participants WHERE id = $pid AND share_id = $share_id".query_as<ParticipantKeyRow>()?
+    if rows.len() == 0 {
+        return .None
+    }
+    .Some(rows[0].clone())
+}
+
+// A participant as the owner's page lists it (shareParticipants): the effective role is the role the person
+// has, which is the override, else the member role, else the guest role; the owner's is owner.
+// online is always false: this build has no room.
+pub fn participant_value(p: ParticipantRow, owner: i64, guest_role: str) -> std.json.Value {
+    let effective = p.role.clone()
+    if effective.len() == 0 {
+        effective = p.member_role.clone()
+    }
+    if effective.len() == 0 {
+        effective = guest_role.clone()
+    }
+    if p.user_id == owner {
+        effective = ROLE_OWNER
+    }
+    let fields = Vec.new<Field>()
+    fields.push(field("banned", std.json.Value.Bool { value: p.banned == 1i64 }))
+    fields.push(field("first_seen", std.json.Value.Str { value: p.first_seen.clone() }))
+    fields.push(field("guest", std.json.Value.Bool { value: p.pkey.starts_with("g:") }))
+    fields.push(field("id", std.json.Value.from_i64(p.id)))
+    fields.push(field("last_ip", std.json.Value.Str { value: p.last_ip.clone() }))
+    fields.push(field("last_seen", std.json.Value.Str { value: p.last_seen.clone() }))
+    fields.push(field("member", std.json.Value.Bool { value: p.member_role.len() > 0 }))
+    fields.push(field("name", std.json.Value.Str { value: p.name.clone() }))
+    fields.push(field("online", std.json.Value.Bool { value: false }))
+    fields.push(field("role", std.json.Value.Str { value: effective }))
+    fields.push(field("role_override", std.json.Value.Str { value: p.role.clone() }))
+    fields.push(field("username", std.json.Value.Str { value: p.username.clone() }))
+    object_of(fields)
+}
+
+// Sets the role of a participant (storeParticipantRole). A member keeps the role in share_members; anyone else
+// gets a per-share override, and "" clears it. Runs in the caller's transaction.
+pub fn store_participant_role(t: sql.Tx, share_id: i64, pkey: str, user: i64, role: str) -> () needs { sql.Db } fails { sql.Error } {
+    if user > 0 && role.len() > 0 {
+        let changed = t.exec(sql"UPDATE share_members SET role = $role WHERE share_id = $share_id AND user_id = $user")?
+        if changed > 0 {
+            return
+        }
+    }
+    let _ = t.exec(sql"INSERT INTO share_participants (share_id, pkey, name, role, first_seen, last_seen) VALUES ($share_id, $pkey, '', $role, '', '') ON CONFLICT(share_id, pkey) DO UPDATE SET role = excluded.role")?
+}
+
+// Bans or lets back in a participant (storeParticipantBanned). A ban of a user also removes the member.
+pub fn store_participant_banned(t: sql.Tx, share_id: i64, pkey: str, user: i64, banned: bool) -> () needs { sql.Db } fails { sql.Error } {
+    let b = flag(banned)
+    let _ = t.exec(sql"INSERT INTO share_participants (share_id, pkey, name, banned, first_seen, last_seen) VALUES ($share_id, $pkey, '', $b, '', '') ON CONFLICT(share_id, pkey) DO UPDATE SET banned = excluded.banned")?
+    if user > 0 && banned {
+        let _ = t.exec(sql"DELETE FROM share_members WHERE share_id = $share_id AND user_id = $user")?
+    }
+}
+
+// The role and the ban of one participant, in one transaction (PUT /api/shares/{id}/participants/{pid}).
+pub fn update_participant(share_id: i64, pkey: str, user: i64, role: Option<str>, banned: Option<bool>) -> () needs { sql.Db } fails { sql.Error } {
+    sql.tx_write(|mut t: sql.Tx| -> () {
+        match role.clone() {
+            .Some(r) => wrm.shares.store_participant_role(t, share_id, pkey.clone(), user, r)?,
+            .None => {},
+        }
+        match banned.clone() {
+            .Some(b) => wrm.shares.store_participant_banned(t, share_id, pkey.clone(), user, b)?,
+            .None => {},
+        }
+    })?
+}
