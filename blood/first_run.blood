@@ -6,9 +6,9 @@ namespace wrm.first_run
 // the server is refused before the account exists, with the reason, so nothing is
 // silently skipped. A choice that changes nothing (no profile, no level) stores nothing.
 //
-// Not written yet: Go's audit entries for these choices (auth.register,
-// access.install_profile_set, security.level_changed). The serve path has no audit
-// writer, so they are a documented gap until it does (blood/PORTING.md).
+// The audit entries for these choices (auth.register, access.install_profile_set,
+// security.level_changed) are written by serve.blood auth_register, after the account
+// exists, in Go's order (blood/PORTING.md, P4 sixth increment).
 
 pub const PROFILE_MESSAGE: str = "Choose personal or server for the installation profile"
 pub const PERSONAL_REMOTE_MESSAGE: str = "The personal profile keeps the main interface on localhost. Open WRM on this computer (localhost) to choose it, or choose the server profile."
@@ -38,8 +38,10 @@ priv fn refused(msg: str) -> Plan {
 // level and the HTTPS choice (which Go applies after the account exists; here they are
 // checked before it). Go's own validity rule for a level is applied: an unknown level
 // is ignored, as validSecurityLevel and applyFirstRunLevel ignore it. A level already
-// stored is not stored again (levelChosen).
-pub fn plan(profile_in: str, mode_in: str, cidrs_in: str, level_in: str, self_signed: bool, peer_is_loopback: bool, stored: Map<str, str>) -> Plan {
+// stored is not stored again (levelChosen). A level the environment forces
+// (WRM_SECURITY_LEVEL) is ignored silently, not refused and not stored: Go's
+// applyFirstRunLevel returns at settingLocked before it does anything.
+pub fn plan(profile_in: str, mode_in: str, cidrs_in: str, level_in: str, self_signed: bool, peer_is_loopback: bool, stored: Map<str, str>, level_locked: bool) -> Plan {
     let profile_req = std.text.lower(std.text.trim(profile_in))
     let mode_req = std.text.lower(std.text.trim(mode_in))
     let cidrs_req = std.text.trim(cidrs_in)
@@ -68,7 +70,7 @@ pub fn plan(profile_in: str, mode_in: str, cidrs_in: str, level_in: str, self_si
         }
     }
     let level_req = std.text.lower(std.text.trim(level_in))
-    if level_req.len() > 0 && !(stored.lookup("security_level") is .Some(_)) {
+    if level_req.len() > 0 && !level_locked && !(stored.lookup("security_level") is .Some(_)) {
         if level_req == "home" {
             p.level = "home"
         } else if level_req == "business" || level_req == "enterprise" {
@@ -110,7 +112,7 @@ priv fn put_in(t: sql.Tx, key: str, value: str) -> i64 needs { sql.Db } fails { 
 }
 
 test "the first-run screen's defaults are accepted and stored" {
-    let p = plan("personal", "", "", "home", false, true, Map.new<str, str>())
+    let p = plan("personal", "", "", "home", false, true, Map.new<str, str>(), false)
     assert p.refusal.len() == 0
     assert p.profile == "personal"
     assert p.mode.len() == 0
@@ -118,50 +120,50 @@ test "the first-run screen's defaults are accepted and stored" {
 }
 
 test "a server profile with the any access mode is accepted" {
-    let p = plan("server", "any", "", "home", false, true, Map.new<str, str>())
+    let p = plan("server", "any", "", "home", false, true, Map.new<str, str>(), false)
     assert p.refusal.len() == 0
     assert p.profile == "server"
     assert p.mode == "any"
 }
 
 test "the profile is case-insensitive, as in Go" {
-    let p = plan("Personal", "", "", "", false, true, Map.new<str, str>())
+    let p = plan("Personal", "", "", "", false, true, Map.new<str, str>(), false)
     assert p.refusal.len() == 0
     assert p.profile == "personal"
 }
 
 test "no choices store nothing" {
-    let p = plan("", "", "", "", false, true, Map.new<str, str>())
+    let p = plan("", "", "", "", false, true, Map.new<str, str>(), false)
     assert p.refusal.len() == 0
     assert p.profile.len() == 0
     assert p.level.len() == 0
 }
 
 test "a personal profile from a remote peer is refused" {
-    let p = plan("personal", "", "", "home", false, false, Map.new<str, str>())
+    let p = plan("personal", "", "", "home", false, false, Map.new<str, str>(), false)
     assert p.refusal == PERSONAL_REMOTE_MESSAGE
 }
 
 test "an unknown profile is refused" {
-    let p = plan("kiosk", "", "", "", false, true, Map.new<str, str>())
+    let p = plan("kiosk", "", "", "", false, true, Map.new<str, str>(), false)
     assert p.refusal == PROFILE_MESSAGE
 }
 
 test "the allowlist and proxy access modes are refused, not ignored" {
-    let a = plan("server", "allowlist", "192.0.2.0/24", "", false, true, Map.new<str, str>())
+    let a = plan("server", "allowlist", "192.0.2.0/24", "", false, true, Map.new<str, str>(), false)
     assert a.refusal == MODE_NOT_PORTED_MESSAGE
-    let x = plan("server", "proxy", "", "", false, true, Map.new<str, str>())
+    let x = plan("server", "proxy", "", "", false, true, Map.new<str, str>(), false)
     assert x.refusal == MODE_NOT_PORTED_MESSAGE
-    let bad = plan("server", "open", "", "", false, true, Map.new<str, str>())
+    let bad = plan("server", "open", "", "", false, true, Map.new<str, str>(), false)
     assert bad.refusal == MODE_MESSAGE
 }
 
 test "the Business and Enterprise levels are refused, an unknown level is ignored" {
-    let b = plan("personal", "", "", "business", false, true, Map.new<str, str>())
+    let b = plan("personal", "", "", "business", false, true, Map.new<str, str>(), false)
     assert b.refusal == LEVEL_NOT_PORTED_MESSAGE
-    let e = plan("personal", "", "", "Enterprise", false, true, Map.new<str, str>())
+    let e = plan("personal", "", "", "Enterprise", false, true, Map.new<str, str>(), false)
     assert e.refusal == LEVEL_NOT_PORTED_MESSAGE
-    let u = plan("personal", "", "", "paranoid", false, true, Map.new<str, str>())
+    let u = plan("personal", "", "", "paranoid", false, true, Map.new<str, str>(), false)
     assert u.refusal.len() == 0
     assert u.level.len() == 0
 }
@@ -169,13 +171,35 @@ test "the Business and Enterprise levels are refused, an unknown level is ignore
 test "a level already stored is not stored again" {
     let stored = Map.new<str, str>()
     stored.insert("security_level", "home")
-    let p = plan("personal", "", "", "home", false, true, stored)
+    let p = plan("personal", "", "", "home", false, true, stored, false)
     assert p.refusal.len() == 0
     assert p.level.len() == 0
 }
 
+test "a level the environment forces is ignored, not refused and not stored" {
+    // WRM_SECURITY_LEVEL is set: the first screen's level, whatever it says, changes nothing
+    let b = plan("personal", "", "", "business", false, true, Map.new<str, str>(), true)
+    assert b.refusal.len() == 0
+    assert b.level.len() == 0
+    let e = plan("personal", "", "", "Enterprise", false, true, Map.new<str, str>(), true)
+    assert e.refusal.len() == 0
+    assert e.level.len() == 0
+    let h = plan("personal", "", "", "home", false, true, Map.new<str, str>(), true)
+    assert h.refusal.len() == 0
+    assert h.level.len() == 0
+    // the other first-run choices are still checked and stored
+    let p = plan("server", "any", "", "business", false, true, Map.new<str, str>(), true)
+    assert p.refusal.len() == 0
+    assert p.profile == "server"
+    assert p.mode == "any"
+    assert p.level.len() == 0
+    // and the refusals of those choices still apply
+    let bad = plan("kiosk", "", "", "business", false, true, Map.new<str, str>(), true)
+    assert bad.refusal == PROFILE_MESSAGE
+}
+
 test "self-signed HTTPS on the first account is refused" {
-    let p = plan("personal", "", "", "home", true, true, Map.new<str, str>())
+    let p = plan("personal", "", "", "home", true, true, Map.new<str, str>(), false)
     assert p.refusal == HTTPS_NOT_PORTED_MESSAGE
 }
 
@@ -184,7 +208,7 @@ test "the first account, its choices and the setup code are written together" {
         wrm.store.ensure_schema()?
         wrm.users.ensure_schema()?
         let _ = wrm.store.save("_setup_code_hash", "placeholder")?
-        let p = plan("personal", "", "", "home", false, true, Map.new<str, str>())
+        let p = plan("personal", "", "", "home", false, true, Map.new<str, str>(), false)
         let n = create_first_admin("demo-admin", "hash", "2026-01-02T03:04:05Z", p)?
         assert n == 1
         assert wrm.users.user_count()? == 1
@@ -196,5 +220,19 @@ test "the first account, its choices and the setup code are written together" {
         let again = create_first_admin("demo-user", "hash", "2026-01-02T03:04:06Z", p)?
         assert again == 0
         assert wrm.users.user_count()? == 1
+    }
+}
+
+test "a forced level stores no security_level row with the first account" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        wrm.store.ensure_schema()?
+        wrm.users.ensure_schema()?
+        let p = plan("personal", "", "", "business", false, true, Map.new<str, str>(), true)
+        assert p.refusal.len() == 0
+        let n = create_first_admin("demo-admin", "hash", "2026-01-02T03:04:05Z", p)?
+        assert n == 1
+        let stored = wrm.store.load_all()?
+        assert stored.lookup("install_profile") == .Some("personal")
+        assert stored.lookup("security_level") == .None
     }
 }

@@ -188,3 +188,22 @@ test "audit: without a data key the sign-in row is written unsigned, as Go write
         assert !v.ok
     }
 }
+
+test "audit: a level the environment forces writes no first-run level entry" {
+    let patch = try { std.sys.EnvPatch.new().set("WRM_SECURITY_LEVEL", "business")? } catch { std.Malformed => std.sys.EnvPatch.new() }
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Fixed(std.sys.EnvMap.apply(std.sys.EnvMap.empty(), patch)), std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, wrm.serve.WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.serve.WrmApi.Http.App, http.Call.Loopback } {
+        audit_put_key()?
+        wrm.store.ensure_schema()?
+        wrm.users.ensure_schema()?
+        let code = wrm.setup_code.create()?
+        let res = http.call_req(register_req("{\"username\":\"demo-admin\",\"password\":\"correct-horse\",\"setup_code\":\"${code}\",\"install_profile\":\"personal\",\"security_level\":\"enterprise\"}").header("User-Agent", "wrm-test"))
+        assert res.status == 200
+        // Go's applyFirstRunLevel returns at the lock: no security.level_changed, no level stored
+        assert sql"SELECT COUNT(*) FROM audit_log WHERE action = 'security.level_changed'".scalar<i64>()? == 0
+        assert audit_count("auth.register", "demo-admin", "127.0.0.1", "", "{\"admin\":true}")? == 1
+        assert audit_count("access.install_profile_set", "demo-admin", "127.0.0.1", "personal", "{\"access_mode\":\"\",\"profile\":\"personal\"}")? == 1
+        assert wrm.store.load_all()?.lookup("security_level") == .None
+        let v = verify_chain(audit_data_key().view_of())?
+        assert v.ok
+    }
+}

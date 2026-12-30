@@ -403,6 +403,21 @@ layer WrmApi.Sqlite: WrmApi needs { sql.Db, std.sys.Env, std.sys.Random, std.sys
         let .Some(sp) = wrm.settings.spec_for(wrm.settings.default_specs(), key) else {
             return json_error(404, "unknown setting ${key}")
         }
+        // settings.go: a key the environment forces is not written. A write of its effective
+        // value is accepted and nothing is stored; any other value is refused with Go's message.
+        let stored = try {
+            wrm.store.ensure_schema()?
+            wrm.store.load_all()?
+        } catch { _ => fail http.Answered { answer: json_error(503, "database unavailable") } }
+        let env = env_map()
+        let eff = wrm.settings.get_setting(key, stored, env)
+        let lock = wrm.settings.locked_by(sp, env)
+        if lock.len() > 0 && std.text.trim(w.value) != eff {
+            return json_error(400, wrm.settings.locked_message(key, lock))
+        }
+        if lock.len() > 0 {
+            return json_ok(setting_json(key, eff))
+        }
         let v = try {
             wrm.settings.validate(sp, w.value)?
         } catch {
@@ -614,7 +629,7 @@ layer WrmApi.Sqlite: WrmApi needs { sql.Db, std.sys.Env, std.sys.Random, std.sys
             // The first-run choices: accepted or refused before anything is written.
             let peer_loopback = wrm.users.request_from_loopback(ip)
             let plan = if first {
-                wrm.first_run.plan(text_or(b.install_profile), text_or(b.access_mode), text_or(b.access_allow_cidrs), text_or(b.security_level), b.https_self_signed ?? false, peer_loopback, stored)
+                wrm.first_run.plan(text_or(b.install_profile), text_or(b.access_mode), text_or(b.access_allow_cidrs), text_or(b.security_level), b.https_self_signed ?? false, peer_loopback, stored, setting_locked("security_level", env))
             } else {
                 wrm.first_run.no_choices()
             }
@@ -1494,6 +1509,69 @@ test "register: a refused first-run choice creates nothing and keeps the code" {
         assert (biz.body_text()?).contains("Business or Enterprise")
         assert wrm.users.user_count()? == 0
         assert wrm.setup_code.is_active(wrm.store.load_all()?)
+    }
+}
+
+test "register: a level the environment forces is reported fixed and ignored on the first screen" {
+    let patch = try { std.sys.EnvPatch.new().set("WRM_SECURITY_LEVEL", "business")? } catch { std.Malformed => std.sys.EnvPatch.new() }
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Fixed(std.sys.EnvMap.apply(std.sys.EnvMap.empty(), patch)), std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        wrm.store.ensure_schema()?
+        wrm.users.ensure_schema()?
+        // the first-run screen shows the forced level and marks it fixed, as Go does
+        let cfg = http.call_req(http.TestReq.get("/api/auth/config"))
+        assert (cfg.body_text()?).contains("\"security_level\":\"business\"")
+        assert (cfg.body_text()?).contains("\"security_level_fixed\":true")
+        let code = wrm.setup_code.create()?
+        // Go ignores the screen's choice (no refusal for Enterprise, nothing stored)
+        let res = http.call_req(register_req("{\"username\":\"demo-admin\",\"password\":\"correct-horse\",\"setup_code\":\"${code}\",\"install_profile\":\"personal\",\"security_level\":\"enterprise\"}"))
+        assert res.status == 200
+        assert wrm.users.user_count()? == 1
+        let stored = wrm.store.load_all()?
+        assert stored.lookup("security_level") == .None
+        assert stored.lookup("install_profile") == .Some("personal")
+        assert stored.lookup("_setup_code_hash") == .None
+    }
+}
+
+test "register: without the environment the screen's Business level is still refused" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        wrm.store.ensure_schema()?
+        wrm.users.ensure_schema()?
+        let cfg = http.call_req(http.TestReq.get("/api/auth/config"))
+        assert (cfg.body_text()?).contains("\"security_level_fixed\":false")
+        let code = wrm.setup_code.create()?
+        let res = http.call_req(register_req("{\"username\":\"demo-admin\",\"password\":\"correct-horse\",\"setup_code\":\"${code}\",\"security_level\":\"business\"}"))
+        assert res.status == 400
+        assert wrm.users.user_count()? == 0
+    }
+}
+
+test "settings endpoint refuses a write to a key the environment forces, with Go's message" {
+    let patch = try { std.sys.EnvPatch.new().set("WRM_REGISTRATION", "open")? } catch { std.Malformed => std.sys.EnvPatch.new() }
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Fixed(std.sys.EnvMap.apply(std.sys.EnvMap.empty(), patch)), std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        wrm.store.ensure_schema()?
+        // another value is refused with Go's status (400) and message, and nothing is stored
+        let refused = http.call_req(http.TestReq.post("/api/settings/registration").header("X-WRM-Request", "1").body_json("{\"value\":\"closed\"}"))
+        assert refused.status == 400
+        assert (refused.body_text()?).contains("\"error\":\"registration is set by the environment variable WRM_REGISTRATION\"")
+        let stored = wrm.store.load_all()?
+        assert stored.lookup("registration") == .None
+        // the value the environment already gives is skipped, as Go skips it: 200, nothing stored
+        let same = http.call_req(http.TestReq.post("/api/settings/registration").header("X-WRM-Request", "1").body_json("{\"value\":\"open\"}"))
+        assert same.status == 200
+        let stored2 = wrm.store.load_all()?
+        assert stored2.lookup("registration") == .None
+    }
+}
+
+test "settings endpoint refuses the security level the environment forces" {
+    let patch = try { std.sys.EnvPatch.new().set("WRM_SECURITY_LEVEL", "business")? } catch { std.Malformed => std.sys.EnvPatch.new() }
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Fixed(std.sys.EnvMap.apply(std.sys.EnvMap.empty(), patch)), std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        wrm.store.ensure_schema()?
+        let refused = http.call_req(http.TestReq.post("/api/settings/security_level").header("X-WRM-Request", "1").body_json("{\"value\":\"enterprise\"}"))
+        assert refused.status == 400
+        assert (refused.body_text()?).contains("\"error\":\"security_level is set by the environment variable WRM_SECURITY_LEVEL\"")
+        assert wrm.store.load_all()?.lookup("security_level") == .None
     }
 }
 
