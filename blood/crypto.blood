@@ -14,11 +14,14 @@ namespace wrm.crypto
 // for this port; the format stays Go-compatible so the Go binary remains the
 // fallback until Blood's crypto is audited. See blood/PORTING.md.
 //
-// Not ported here (see the start_key notes in blood/PORTING.md): WRM_KEYSTORE
-// (a start with it set is refused), key rotation (its .next files are not
-// finished at start), the public-default-key migration, and the audit mark's
-// signature check (a database with a mark and no key that opens a value is
-// refused).
+// The key rotation (keyrotate.blood) writes <key file>.next first and promotes it after the
+// database commit. A start finishes an interrupted promotion (pending_key, promote_key_file),
+// as Go's loadDataKey does, and a .next that the database does not name is ignored.
+//
+// Not ported here (see the start_key notes in blood/PORTING.md): WRM_KEYSTORE (a start with
+// it set is refused), the public-default-key migration, and the audit mark's signature check
+// with a key that is not the database's (a database with a mark and no key that opens a value
+// is refused).
 
 @derive(Copy)
 pub enum CryptoError {
@@ -42,6 +45,7 @@ pub struct StartedKey {
     env_ignored: bool,   // ENCRYPTION_KEY is set but another key (a key file) is used
     source: str,         // shown in the log, as Go's encryptionKeySource
     path: str,           // the key file, "" for the environment
+    pending: bool,       // the key is in <path>.next of an interrupted rotation, not yet moved
 }
 
 // The encrypted values of a database under one key (Go's secretWalk counts).
@@ -210,12 +214,12 @@ priv fn join_dir(dir: str, name: str) -> str {
 }
 
 // <db>.key: where Go generates the key (generatedKeyPaths, not a service).
-priv fn key_file_path(db_path: str) -> str {
+pub fn key_file_path(db_path: str) -> str {
     "${db_path}.key"
 }
 
 // <dir>/keys/wrm.key: the second place a key is read from (serviceEncryptionKeyPath).
-priv fn service_key_path(db_path: str) -> str {
+pub fn service_key_path(db_path: str) -> str {
     join_dir(join_dir(dir_of(db_path), "keys"), "wrm.key")
 }
 
@@ -293,7 +297,7 @@ pub fn secret_tokens(text: str) -> Vec<str> {
 
 // A value counts as secret when its payload decodes to at least a nonce and a tag
 // (secretWalk.token skips the rest).
-priv fn is_secret_token(tok: str) -> bool {
+pub fn is_secret_token(tok: str) -> bool {
     let raw = std.enc.base64_decode_vec(std.bytes.of_str(tok[ENC_PREFIX.len()..tok.len()]).view_of(), .Standard) catch { std.Malformed => Vec.new<u8>() }
     raw.len() >= NONCE_LEN + TAG_LEN
 }
@@ -380,7 +384,7 @@ priv fn find_generated(db_path: str, check: str) -> Option<StartedKey> needs { s
     paths.push(service_key_path(db_path))
     let mismatch = ""
     let failed = ""
-    for p in paths {
+    for p in paths.clone() {
         let (k, err) = read_key_result(p)
         if err.len() > 0 {
             if check.len() == 0 {
@@ -394,7 +398,7 @@ priv fn find_generated(db_path: str, check: str) -> Option<StartedKey> needs { s
         match k {
             .Some(key) => {
                 if key_fits(check, key.view_of())? {
-                    return .Some(StartedKey { key: key, from_env: false, env_ignored: false, source: "file ${p}", path: p.clone() })
+                    return .Some(StartedKey { key: key, from_env: false, env_ignored: false, source: "file ${p}", path: p.clone(), pending: false })
                 }
                 if mismatch.len() == 0 {
                     mismatch = p.clone()
@@ -405,6 +409,13 @@ priv fn find_generated(db_path: str, check: str) -> Option<StartedKey> needs { s
     }
     if check.len() == 0 {
         return .None
+    }
+    // A rotation that was committed but not moved yet (findGeneratedKey's pendingPlainKey).
+    for p in paths.clone() {
+        match pending_key(p, check)? {
+            .Some(k) => return .Some(k),
+            .None => {}
+        }
     }
     if failed.len() > 0 {
         fail .Refused { reason: failed }
@@ -486,7 +497,7 @@ pub fn find_key(db_path: str, check: str) -> Option<StartedKey> needs { std.sys.
     if env.len() > 0 {
         let key = legacy_derive_key(env)
         if key_fits(check, key.view_of())? {
-            return .Some(StartedKey { key: key, from_env: true, env_ignored: false, source: "environment (ENCRYPTION_KEY)", path: "" })
+            return .Some(StartedKey { key: key, from_env: true, env_ignored: false, source: "environment (ENCRYPTION_KEY)", path: "", pending: false })
         }
         // After a rotation the key is a file: WRM cannot change its own environment.
         let rotated = try { find_generated(db_path, check)? } catch {
@@ -495,7 +506,7 @@ pub fn find_key(db_path: str, check: str) -> Option<StartedKey> needs { std.sys.
             std.Malformed => .None,
         }
         if rotated is .Some(k) {
-            return .Some(StartedKey { key: k.key.clone(), from_env: false, env_ignored: true, source: k.source.clone(), path: k.path.clone() })
+            return .Some(StartedKey { key: k.key.clone(), from_env: false, env_ignored: true, source: k.source.clone(), path: k.path.clone(), pending: k.pending })
         }
         fail .Refused { reason: mismatch_reason("ENCRYPTION_KEY", check, db_path)? }
     }
@@ -505,11 +516,19 @@ pub fn find_key(db_path: str, check: str) -> Option<StartedKey> needs { std.sys.
         match k {
             .Some(key) => {
                 if key_fits(check, key.view_of())? {
-                    return .Some(StartedKey { key: key, from_env: false, env_ignored: false, source: "file ${file}", path: file.clone() })
+                    return .Some(StartedKey { key: key, from_env: false, env_ignored: false, source: "file ${file}", path: file.clone(), pending: false })
+                }
+                match pending_key(file, check)? {
+                    .Some(p) => return .Some(p),
+                    .None => {}
                 }
                 fail .Refused { reason: mismatch_reason(file, check, db_path)? }
             }
             .None => {
+                match pending_key(file, check)? {
+                    .Some(p) => return .Some(p),
+                    .None => {}
+                }
                 let why = if err.len() > 0 { err } else { "the file is missing or too short" }
                 fail .Refused { reason: "ENCRYPTION_KEY_FILE ${file}: cannot read a key (at least 16 characters): ${why}" }
             }
@@ -538,9 +557,84 @@ pub fn load_key(db_path: str) -> Vec<u8> needs { std.sys.Env, std.sys.Fs } fails
     }
 }
 
+// The key a key file holds, None when there is no file, it cannot be read or it is too short
+// to be a key (readPlainKey).
+pub fn key_in_file(path: str) -> Option<Vec<u8>> needs { std.sys.Fs } {
+    let (k, err) = read_key_result(path)
+    if err.len() > 0 {
+        return .None
+    }
+    k
+}
+
+// The suffixes of a rotation's files (keyFileNextSuffix, keyFileOldInfix in keyrotation.go).
+pub const NEXT_SUFFIX: str = ".next"
+pub const OLD_INFIX: str = ".old-"
+
+// pendingPlainKey: the key of a rotation that was committed to the database but whose file is
+// not moved yet (<path>.next), when the stored check names it. Without a check there is none.
+priv fn pending_key(path: str, check: str) -> Option<StartedKey> needs { std.sys.Fs } fails { std.Malformed } {
+    if check.len() == 0 {
+        return .None
+    }
+    let (k, err) = read_key_result("${path}${NEXT_SUFFIX}")
+    if err.len() > 0 {
+        return .None
+    }
+    match k {
+        .Some(key) => {
+            if !key_fits(check, key.view_of())? {
+                return .None
+            }
+            .Some(StartedKey { key: key, from_env: false, env_ignored: false, source: "file ${path}", path: path.clone(), pending: true })
+        }
+        .None => .None,
+    }
+}
+
+// sync_dir: makes a rename in dir durable (Go's syncDir).
+priv fn sync_dir(dir: str) -> () needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(dir, std.sys.OpenHow.Read)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.sync(fd, std.os.SyncMode.Stable)?
+}
+
+// promoteKeyFile: keeps the key file at path as <path>.old-<id>, where <id> is the first eight
+// hex characters of the SHA-256 of its content (as Go names it), and moves <path>.next to path.
+// path exists at every moment: the rename replaces it. Returns the kept file, "" when there was
+// no key file. Refused, with the key file unchanged, when the old key cannot be kept.
+pub fn promote_key_file(path: str) -> str needs { std.sys.Fs } fails { KeyError, std.sys.IoError, std.Malformed } {
+    let kept = ""
+    if std.sys.Fs.exists(path)? {
+        let old = std.sys.Fs.read_text(path)?
+        let id = std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(old).view_of()))
+        kept = "${path}${OLD_INFIX}${id[0..8]}"
+        let same = std.sys.Fs.exists(kept)? && std.sys.Fs.read_text(kept)? == old
+        if !same && !write_new_key(kept, old) {
+            fail .Refused { reason: "the previous key could not be kept in ${kept}; the key file ${path} is unchanged" }
+        }
+    }
+    std.sys.Fs.rename("${path}${NEXT_SUFFIX}", path)?
+    sync_dir(dir_of(path))?
+    kept
+}
+
+// finishKeyFile: moves the key of an interrupted rotation into place when a start finds it. A
+// failure is not fatal: the key is known and stays in <path>.next, and the warning says so.
+pub fn finish_pending_key(path: str) -> () needs { std.sys.Fs, std.sys.Stdio } {
+    let kept = try { promote_key_file(path)? } catch {
+        _ => {
+            std.sys.Stdio.eprintln("WARNING: the encryption key of an interrupted rotation is in ${path}${NEXT_SUFFIX} and could not be moved to ${path}: do not delete it; move it by hand.")
+            return
+        }
+    }
+    let note = if kept.len() > 0 { ", the previous one is kept in ${kept}" } else { "" }
+    std.sys.Stdio.eprintln("Finished an interrupted encryption key rotation: ${path} holds the new key${note}")
+}
+
 // The file write of a new key: created 0600 and renamed into place, durable
 // (Go's writeNewKeyFile + replaceFile, with the mode set at creation).
-priv fn write_new_key(path: str, content: str) -> bool needs { std.sys.Fs } {
+pub fn write_new_key(path: str, content: str) -> bool needs { std.sys.Fs } {
     // 384 is 0600: the file is never readable by others, not even briefly.
     let f = try { std.sys.AtomicFile.create(path, 384u32)? } catch { std.sys.IoError => return false }
     let bytes = std.bytes.of_str(content)
@@ -572,7 +666,7 @@ priv fn new_key_file(db_path: str) -> StartedKey needs { std.sys.Fs, std.sys.Ran
         fail .Refused { reason: "cannot write encryption key file ${path} (set ENCRYPTION_KEY instead)" }
     }
     std.sys.Stdio.eprintln("Generated a new random encryption key: ${path} — back it up: without it the stored passwords and keys cannot be decrypted. Keep that backup apart from database backups.")
-    StartedKey { key: raw, from_env: false, env_ignored: false, source: "file ${path}", path: path.clone() }
+    StartedKey { key: raw, from_env: false, env_ignored: false, source: "file ${path}", path: path.clone(), pending: false }
 }
 
 // remember (rememberDataKey): stores the key check once the key is known to belong to
@@ -619,6 +713,9 @@ pub fn start_key(db_path: str) -> StartedKey needs { std.sys.Env, std.sys.Fs, st
             new_key_file(db_path)?
         }
     }
+    if k.pending {
+        finish_pending_key(k.path)
+    }
     if k.env_ignored {
         std.sys.Stdio.eprintln("WARNING: ENCRYPTION_KEY is not the key of this database (an earlier one, or one that was set later) and is ignored; the key is in ${k.path}. Remove ENCRYPTION_KEY from the environment.")
     }
@@ -626,7 +723,7 @@ pub fn start_key(db_path: str) -> StartedKey needs { std.sys.Env, std.sys.Fs, st
     if k.from_env {
         let v = env_value("ENCRYPTION_KEY")
         if v.len() < 32 || v == LEGACY_DEFAULT_KEY {
-            std.sys.Stdio.eprintln("WARNING: ENCRYPTION_KEY is shorter than 32 characters or publicly known: whoever copies the database can guess it and read every stored secret. Run wrm -rotate-encryption-key while WRM is stopped: it creates a random key file and re-encrypts the stored secrets. Then remove ENCRYPTION_KEY from the environment. (The Blood build has no rotation yet: use the Go binary for it.)")
+            std.sys.Stdio.eprintln("WARNING: ENCRYPTION_KEY is shorter than 32 characters or publicly known: whoever copies the database can guess it and read every stored secret. Run rotate-key while WRM is stopped (DB_PATH=... wrm rotate-key): it creates a random key file and re-encrypts the stored secrets. Then remove ENCRYPTION_KEY from the environment.")
         }
     }
     k

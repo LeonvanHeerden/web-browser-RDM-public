@@ -12,19 +12,23 @@ namespace wrm.audit
 // reported as not verified, never as OK.
 //
 // A signed mark (the `_audit_mark` internal setting) is checked when there is
-// one: it must parse, be signed by this key, be reached by the log (the entry
-// it names is there with its hash), and name the log's first entry. A move at
+// one: it must parse, be signed by this key or an earlier one (audit_ranges.blood),
+// be reached by the log (the entry it names is there with its hash), and name the
+// log's first entry. A move at
 // the start is accepted only when the mark names the new first entry, which the
 // retention trim writes in the same transaction (audit_append.blood, trim_log).
 // Any other move is refused. Go's verifier also accepts an unsigned move whose
 // old start is past the retention; that is not ported, so such a log is refused
-// (the mark's start is the only record of what was there). A mark signed by an
-// earlier key (after a rotation) is not ported, so those logs are refused.
+// (the mark's start is the only record of what was there).
+//
+// After a key rotation each entry is checked with the key of its range: a range
+// ends at its until_id, and the entry after that end must link to the head the
+// range recorded. A log whose last range is not reached is refused.
 //
 // An OK means the chain is intact and, with a mark, that the log reaches it.
 // Without a mark an OK does not prove the log is complete at its end.
-// Key rotation and the CLI's unkeyed entries are not ported either; they fail
-// the link or hash check, so they are reported, never passed.
+// The CLI's unkeyed entries are not ported; they fail the link or hash check, so
+// they are reported, never passed.
 
 // The columns of Go's audit_log table, including the four Go adds later with
 // ALTER (conn_id, session_id, prev_hash, hash). NULL ids read as 0, as Go's
@@ -55,7 +59,7 @@ pub struct VerifyResult {
 }
 
 // The table as Go creates it (initDB), then the later columns by ALTER.
-priv fn ensure_schema() needs { sql.Db } fails { sql.Error } {
+pub fn ensure_schema() needs { sql.Db } fails { sql.Error } {
     sql.exec_script("CREATE TABLE IF NOT EXISTS audit_log (id INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT NOT NULL, user_id INTEGER DEFAULT NULL, username TEXT NOT NULL DEFAULT '', ip TEXT NOT NULL DEFAULT '', action TEXT NOT NULL, target TEXT NOT NULL DEFAULT '', details TEXT NOT NULL DEFAULT '')")?
     add_column("conn_id INTEGER DEFAULT NULL")?
     add_column("session_id INTEGER DEFAULT NULL")?
@@ -131,12 +135,17 @@ priv fn refused(reason: str) -> VerifyResult {
 }
 
 // verifyAuditChainFrom, for the core case. data_key is the installation's
-// data key; the chain key is derived from it. With a signed mark (the core of
-// auditMarkNow, without earlier keys): the mark must parse, be signed by this
-// key, be reached by the log, and name the log's first entry. Anything else
-// is refused.
+// data key; the chain key is derived from it, and the ranges of earlier keys
+// are read with it (loadAuditChainKeys). With a signed mark (the core of
+// auditMarkNow): the mark must parse, be signed by this key or an earlier one,
+// be reached by the log, and name the log's first entry. Anything else is
+// refused.
 priv fn verify_chain(data_key: [u8]) -> VerifyResult needs { sql.Db } fails { sql.Error } {
     let key = chain_key_of(data_key)
+    let ranges = match ranges_of(ranges_text_db()?, data_key) {
+        .Some(l) => l,
+        .None => return refused("the signing keys of the entries before a key rotation cannot be read; the log is not passed"),
+    }
     let mark_raw = mark_text()?
     let has_mark = mark_raw.len() > 0
     let mark_first: i64 = 0i64
@@ -144,8 +153,8 @@ priv fn verify_chain(data_key: [u8]) -> VerifyResult needs { sql.Db } fails { sq
         let .Some(m) = parse_mark(mark_raw) else {
             return refused("the signed mark cannot be read (audit_mark.go); the log is not passed")
         }
-        if !mark_signed(key, m) {
-            return refused("the signed mark is not signed by this log's key (a rotated key is not ported); the log is not passed")
+        if !signed_by(key, ranges.view_of(), m) {
+            return refused("the signed mark is not signed by this log's key or by an earlier key of it; the log is not passed")
         }
         if !reaches_mark(m)? {
             return refused("the log does not reach its signed mark: its newest entries are missing; the log is not passed")
@@ -155,6 +164,8 @@ priv fn verify_chain(data_key: [u8]) -> VerifyResult needs { sql.Db } fails { sq
     let rows = load_rows()?
     let prev = ""
     let checked: i64 = 0
+    let last_id: i64 = 0i64
+    let part: u64 = 0
     for r in rows {
         if has_mark && checked == 0 && r.id != mark_first {
             return VerifyResult { ok: false, checked, broken_at: r.id, reason: "the log starts at an entry other than its signed mark names: a move at the start the mark does not record is not passed" }
@@ -165,17 +176,39 @@ priv fn verify_chain(data_key: [u8]) -> VerifyResult needs { sql.Db } fails { sq
         if row_has_nul(r) {
             return VerifyResult { ok: false, checked, broken_at: r.id, reason: "entry ${r.id} holds a NUL byte; this build does not verify it" }
         }
+        // The range of an earlier key ends at its until_id; the entry after it must link to its head.
+        while part < ranges.len() && r.id > ranges[part].until_id {
+            if checked > 0 && prev != ranges[part].head {
+                return VerifyResult { ok: false, checked, broken_at: r.id, reason: "the entries before the key rotation are not the ones that were there then" }
+            }
+            part += 1
+        }
         if checked > 0 && r.prev_hash != prev {
             return VerifyResult { ok: false, checked, broken_at: r.id, reason: "an entry before this one was removed or changed" }
         }
-        let want = chain_hash(key, r.prev_hash, r.ts, r.user_id ?? 0i64, r.username, r.ip, r.action, r.target, r.details, r.conn_id ?? 0i64, r.session_id ?? 0i64)
+        let k = if part < ranges.len() { ranges[part].key.clone() } else { to_vec(key) }
+        let want = chain_hash(k.view_of(), r.prev_hash, r.ts, r.user_id ?? 0i64, r.username, r.ip, r.action, r.target, r.details, r.conn_id ?? 0i64, r.session_id ?? 0i64)
         if want != r.hash {
             return VerifyResult { ok: false, checked, broken_at: r.id, reason: "this entry was changed" }
         }
         prev = r.hash.clone()
+        last_id = r.id
         checked += 1
     }
+    if checked > 0 && part < ranges.len() {
+        return VerifyResult { ok: false, checked, broken_at: last_id, reason: "the entries after the key rotation were removed" }
+    }
     VerifyResult { ok: true, checked, broken_at: 0i64, reason: "" }
+}
+
+// The record of the earlier signing keys as app_settings holds it ("" when there is none).
+priv fn ranges_text_db() -> str needs { sql.Db } fails { sql.Error } {
+    wrm.store.ensure_schema()?
+    let rows = sql"SELECT value AS v FROM app_settings WHERE key = '_audit_chain_keys'".query_as<MarkValue>()?
+    if rows.len() == 0 {
+        return ""
+    }
+    rows[0].v.clone()
 }
 
 // The verdict of verify_chain as one line of text, for the command line (main.blood).

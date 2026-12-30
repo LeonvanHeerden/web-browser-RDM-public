@@ -49,6 +49,7 @@ priv fn trim_outcome(data_key: [u8], cutoff: str, upper: str) -> str needs { sql
         AuditAppendError.MarkForged => "MarkForged",
         AuditAppendError.NotReached => "NotReached",
         AuditAppendError.StartMoved => "StartMoved",
+        AuditAppendError.RangesUnreadable => "RangesUnreadable",
         sql.Error.Constraint => "failed",
         _ => ?
     }
