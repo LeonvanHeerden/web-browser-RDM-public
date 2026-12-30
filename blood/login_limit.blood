@@ -58,9 +58,16 @@ priv struct Attempt {
 }
 
 // loginAttempts: one entry per key (an address, or "name:<account>").
+// mfa: the attempts of each second-step token (mfaAttempts in users.go), counted per
+// nonce; a token that is used more than MFA_MAX_ATTEMPTS times is refused.
 priv struct LoginState {
     entries: Map<str, Attempt>,
+    mfa: Map<str, i64>,
 }
+
+// users.go mfaAttempts: a token's attempts are counted with no window; the map is
+// reset once it holds more than MFA_RESET_ABOVE nonces.
+const MFA_RESET_ABOVE: u64 = 10000
 
 @derive(Copy)
 // The decision of a sign-in start. The numbers are the ones the Go messages
@@ -368,11 +375,24 @@ pub fn sign_in_account(name: str) -> str {
     account_of(name)
 }
 
+// mfaAttempts (users.go apiAuthMFAHandler): one more attempt of a second-step token. The
+// count includes the right codes, as Go's does; the caller refuses above its maximum.
+// The map is reset after the count, once it is over MFA_RESET_ABOVE, as Go does.
+priv fn mfa_attempt_step(mut s: LoginState, nonce: str) -> i64 {
+    let n = s.mfa.lookup_str(nonce).unwrap_or(0) + 1
+    s.mfa.insert(nonce.clone(), n)
+    if s.mfa.len() > MFA_RESET_ABOVE {
+        s.mfa = Map.new<str, i64>()
+    }
+    n
+}
+
 // The service: the sign-in surface of the limiter. The routes need it as
 // `needs { LoginLimit }`; the layer below holds the state.
 shareable service LoginLimit {
     fn blocked(ip: str, now: u64) -> u64
     fn name_blocked(name: str, now: u64) -> bool
+    fn mfa_attempt(nonce: str) -> i64
     fn sign_in_start(ip: str, name: str, unknown: bool, max_failures: i64, now: u64) -> SignInGate
     fn sign_in_right(ip: str, name: str, unknown: bool, max_failures: i64)
     fn sign_in_unsettled(ip: str, name: str, unknown: bool, max_failures: i64)
@@ -388,7 +408,7 @@ shareable service LoginLimit {
 // and releases it on exit. Every operation takes the mutex, runs one pure step
 // and gives the lock back; nothing inside can trap, so the lock cannot poison.
 layer LoginLimit.Memory: LoginLimit {
-    let state: std.sync.Shared<std.sync.Mutex<LoginState>> = std.sync.Shared.new_mutex(LoginState { entries: Map.new<str, Attempt>() })
+    let state: std.sync.Shared<std.sync.Mutex<LoginState>> = std.sync.Shared.new_mutex(LoginState { entries: Map.new<str, Attempt>(), mfa: Map.new<str, i64>() })
 
     fn blocked(ip: str, now: u64) -> u64 {
         std.sync.Shared.with_mutex(state, |s| blocked_secs(mut s, ip, now))
@@ -396,6 +416,10 @@ layer LoginLimit.Memory: LoginLimit {
 
     fn name_blocked(name: str, now: u64) -> bool {
         std.sync.Shared.with_mutex(state, |s| name_blocked_step(mut s, name, now))
+    }
+
+    fn mfa_attempt(nonce: str) -> i64 {
+        std.sync.Shared.with_mutex(state, |s| mfa_attempt_step(mut s, nonce))
     }
 
     fn sign_in_start(ip: str, name: str, unknown: bool, max_failures: i64, now: u64) -> SignInGate {
@@ -632,7 +656,7 @@ test "the account key drops the domain, trims Go's spaces, lower-cases and cuts 
 }
 
 test "the map is swept of expired entries once it holds more than 20000 keys" {
-    let s = LoginState { entries: Map.new<str, Attempt>() }
+    let s = LoginState { entries: Map.new<str, Attempt>(), mfa: Map.new<str, i64>() }
     let now = t0()
     let i: u64 = 0
     while i < 20001 {
@@ -795,7 +819,7 @@ test "confirmations do not lock the sign-in page, and another account's sessions
 }
 
 test "the pure decision: an account lock refuses a young session, takes its count back, and passes an old one uncounted" {
-    let s = LoginState { entries: Map.new<str, Attempt>() }
+    let s = LoginState { entries: Map.new<str, Attempt>(), mfa: Map.new<str, i64>() }
     let now = t0()
     assert confirm_is_counted(confirm_start_step(mut s, 40, 5, true, 2, now))
     assert confirm_is_counted(confirm_start_step(mut s, 41, 5, true, 2, now))
@@ -805,4 +829,13 @@ test "the pure decision: an account lock refuses a young session, takes its coun
     assert confirm_is_open(confirm_start_step(mut s, 43, 5, true, 2, now))
     assert !confirm_is_counted(confirm_start_step(mut s, 43, 5, true, 2, now))
     assert confirm_locked_step(mut s, 43, now)
+}
+
+test "the second-step token counts every attempt, the right ones too, and keeps each nonce apart" {
+    let s = LoginState { entries: Map.new<str, Attempt>(), mfa: Map.new<str, i64>() }
+    assert mfa_attempt_step(mut s, "demo-nonce-a") == 1
+    assert mfa_attempt_step(mut s, "demo-nonce-a") == 2
+    assert mfa_attempt_step(mut s, "demo-nonce-b") == 1
+    assert mfa_attempt_step(mut s, "demo-nonce-a") == 3
+    assert s.mfa.len() == 2
 }
