@@ -145,7 +145,7 @@ Linux arm64 or macOS 15+ arm64 host.
 | Addons (git, AI, MCP, notify, jobs, lint…) | one Blood module per addon | later phases; several need packages that don't exist yet (MCP exists: `pkg/mcp`) |
 | Secrets at rest (`encryptValue`) | `crypto.blood` (owner decision 2026-12-28) | format-compatible port done; CLI `secret-encrypt`/`secret-decrypt`/`secret-db`; server use lands with P3 |
 | SSH CA, device trust | — | blocked: SSH CA needs an SSH package (`ssh_ca.go` imports `golang.org/x/crypto/ssh`); JIT is not ported (`jit*.go` import only the standard library); device trust needs OIDC and LDAP, which are not ported (`security_posture.go:387-389`) |
-| JIT access | `jit.go`, `jit_manage.go`, `jit_scope.go` | slices 1 and 2 done (policy, schema, requests and decisions); slices 3 and 4 open, see the JIT section |
+| JIT access | `jit.go`, `jit_manage.go`, `jit_scope.go` | slices 1 to 3 done (policy, schema, requests and decisions, admin rules); slice 4 open, see the JIT section |
 | `tools/` (test-parts, check-ui, check-links, wiki) | keep as-is (Node/shell) | no change |
 
 ## Phases
@@ -1567,10 +1567,24 @@ A malformed address text is a parse error for the caller, not an input here (Go'
   gate does not exempt admins; that gate is slice 4). Lazy expiry: a grant past `expires_at` reads as
   expired on every call; there is no background loop (Blood's serve has no maintenance loop).
 
-**Still open after slice 2.**
+**Slice 3 (done): the admin rule routes.** `access_rules_routes.blood`, routed in `serve.blood`:
+`GET|POST|PUT|DELETE /api/admin/access-rules` (the id in the body or, for DELETE, in the query),
+`GET|POST|PUT|DELETE /api/admin/access-rules/{id}`, `GET /api/admin/access-rules/choices` and the
+preview (`GET` with the query, `POST` with the body). Writes need the step-up action `access.rule`;
+they are audited as `access.rule_set` and `access.rule_delete`. The list counts the connections each
+rule covers and the ones it covers through a shared server (`covered`, `covered_also`). Checked against
+Go: 69 requests on two seeded databases, all statuses and normalised bodies equal; the step-up refusal
+(403 with `step_up: true`) equal. `rule_from_input` (slice 1) is now called with the existence checks
+Go makes (`rule_refs`).
 
-- Slice 3: the admin rule routes (`/api/admin/access-rules`, its choices and preview, the audit
-  `access.rule_set` and `access.rule_delete`).
+- Deviations in slice 3: a tag with a character this build cannot normalize is refused in the preview
+  (400, as the request route refuses it); Go normalizes it with its own tag table. An approver that
+  names a team is refused, as in slice 2 (owner question b). The routes answer the same statuses and
+  texts as Go for the paths they take, including the 405 and the "Bad ID" for a segment that is not
+  a rule id.
+
+**Still open after slice 3.**
+
 - Slice 4: the gate on the connect paths (`jitAllows`, `jitCheckReq`), the break-glass path
   (`jitBreakGlass`, audit `access.break_glass`, alert, notice), and the per-route `jit_blocks`
   refusals: `connections_routes.blood` keeps `jit_blocks` on every route whose gate is not yet ported.
@@ -1680,8 +1694,8 @@ as of 2026-12-30.
 - **Blocked:** passkeys/WebAuthn (no P-256 verifier in `blood/`), SSH CA (`ssh_ca.go`
   imports `golang.org/x/crypto/ssh`, so it needs a package) and device trust (needs OIDC and
   LDAP, not ported: `security_posture.go:387-389`).
-- **JIT access:** slices 1 and 2 are done (policy, schema, requests and decisions); slices 3
-  and 4 are open, see the JIT section. Its blocker is the internal dependencies (vault, proxies, BMC,
+- **JIT access:** slices 1 to 3 are done (policy, schema, requests and decisions, admin rules);
+  slice 4 (the gate) is open, see the JIT section. Its blocker is the internal dependencies (vault, proxies, BMC,
   teams, notification channels, live sessions, folder routes), not a package: `jit*.go` import
   only the standard library.
 - **Alert and SIEM hooks: the local parts (S2, S3) are done; channels remain.** The rules (S1,
