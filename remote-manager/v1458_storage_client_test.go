@@ -5,6 +5,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -91,5 +92,31 @@ func TestV1458StorageTransportsAreBounded(t *testing.T) {
 	defer s3Transports.Unlock()
 	if n := len(s3Transports.m); n > s3TransportsMax {
 		t.Errorf("%d transports", n)
+	}
+}
+
+// A client builds two transports in a row, and the second may evict the first while the map is
+// full. The client then keeps a transport that is no longer shared, and its next request opens a
+// connection the one before it did not need. The victim must be a transport that was not just
+// given out.
+func TestV1458StorageClientKeepsItsTransport(t *testing.T) {
+	for i := range s3TransportsMax {
+		s3TransportFor(&url.URL{Scheme: "https", Host: "filler-" + strconv.Itoa(i) + ".example.com"}, "", s3AnswerWait)
+	}
+	for trial := range 1000 {
+		c, err := newS3Client(s3Config{Endpoint: "https://client-" + strconv.Itoa(trial) + ".example.com", Bucket: "demo"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		own := c.http.Transport.(*http.Transport)
+		s3Transports.Lock()
+		kept := false
+		for _, tr := range s3Transports.m {
+			kept = kept || tr == own
+		}
+		s3Transports.Unlock()
+		if !kept {
+			t.Fatalf("trial %d: the transport of a new client was evicted by the second one it built", trial)
+		}
 	}
 }
