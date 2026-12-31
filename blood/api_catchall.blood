@@ -1,0 +1,190 @@
+namespace wrm.serve
+
+// The /api/ catch-all (blood/PORTING.md, the catch-all item): the answer to a request under /api/ that
+// needs the sign-in gate or that the router does not take with the method it sent. It runs Go's checks in
+// Go's order (remote-manager/security.go authGate, main.go newRouter's mux, the ServeMux of net/http):
+//
+//   1. the sign-in gate (authGate): a path that is not public needs a usable session, else 401 "Unauthorized"
+//      for every method and shape, unknown paths included. Public paths (publicAPIPaths) skip the gate;
+//   2. the mux's path cleaning: a path with "//", "/./" or "/../" is redirected (307) to the cleaned path;
+//   3. the router: a route takes the request; a route with the wrong method is 405 "Method not allowed" (the
+//      handlers' usual answer); a path no route takes is 404 "404 page not found" (http.NotFound, Go's root).
+//      Go's mux also redirects a bare subtree path (/api/mcp) to its slash form; this build does not, because
+//      it cannot tell which bare paths Go routes itself (blood/PORTING.md).
+//
+// The CSRF rule (securityMiddleware) runs before this, in static_ui.blood, and the SIEM handler's own paths
+// are answered by admin_siem_unmatched (its administrator check is the handler's, not the mux's).
+//
+// What this does not copy: the handlers of Go's subtrees answer an unknown sub-path with their own statuses
+// (a "Not found", a "Bad ID", an administrator's 403), and the routes this build does not port are answered by
+// the router here. The restricted, locked and auditor refusals of authGate are the routes' in this build.
+// blood/PORTING.md lists each remaining difference with its path.
+
+// Go's publicAPIPaths, the /api/ entries (security.go): the exact paths, then the prefixes that end in a slash.
+// A path on this list needs no session at the gate; its handler decides.
+const PUBLIC_API_EXACT: str = "/api/health /api/version /api/admin/backups/restore-report /api/auth/config /api/auth/register /api/auth/login /api/auth/logout /api/auth/mfa /api/auth/passkey/begin /api/auth/passkey/finish /api/auth/oidc/start /api/auth/oidc/callback /api/auth/oidc/result /api/auth/verify-email /api/auth/forgot /api/auth/reset /api/auth/activate"
+const PUBLIC_API_PREFIXES: str = "/api/share/ /api/hooks/ /api/addon-panel/ /api/mcp/"
+
+// Go's publicAPIPaths for a path under /api/ (the path after percent-decoding, as authGate reads it).
+pub fn public_api_path(path: str) -> bool {
+    for p in PUBLIC_API_EXACT.split(" ") {
+        if p == path {
+            return true
+        }
+    }
+    for p in PUBLIC_API_PREFIXES.split(" ") {
+        if path.starts_with(p) {
+            return true
+        }
+    }
+    false
+}
+
+// Go's path.Clean for a rooted path, with ServeMux's rule for the trailing slash (cleanPath): a path that
+// ends in "/" keeps it, except the root. "//" and "." segments go, ".." takes the segment before it away.
+pub fn clean_api_path(p: str) -> str {
+    // out is "/a/b" for the segments kept so far (empty for the root)
+    let out = ""
+    for seg in p.split("/") {
+        if seg.len() == 0 || seg == "." {
+            continue
+        }
+        if seg == ".." {
+            if out.len() > 0 {
+                out = out[0..last_slash(out)].clone()
+            }
+            continue
+        }
+        out = "${out}/${seg}"
+    }
+    let cleaned = if out.len() == 0 { "/" } else { out }
+    if p.ends_with("/") && cleaned != "/" {
+        return "${cleaned}/"
+    }
+    cleaned
+}
+
+// The index of the last slash of a path built as "/a/b": where its last segment starts.
+priv fn last_slash(s: str) -> u64 {
+    let parts: Vec<str> = s.split("/")
+    s.len() - parts[parts.len() - 1].len() - 1
+}
+
+// The request path as Go's authGate and mux read it: percent-decoded (r.URL.Path). A malformed escape is
+// read as the bytes it has (Go answers 400 for it; this build does not check that).
+pub fn decode_api_path(raw: str) -> str {
+    let out = ""
+    std.enc.push_percent_decode_lossy(mut out, raw)
+    out
+}
+
+// The query of the request with its "?" (empty when there is none), as Go's redirect keeps it. A query that
+// is not UTF-8 cannot be written in this build's Location header: None, and the redirect is refused (400).
+priv fn request_query(req: http.Request) -> Option<str> {
+    let parsed: Option<str> = try { Option.Some(req.query().to_str()?) } catch { std.Malformed => Option.None }
+    match parsed {
+        Option.Some(q) => if q.len() == 0 { Option.Some("") } else { Option.Some("?${q}") },
+        Option.None => Option.None,
+    }
+}
+
+// The mux's redirect to a path, with the request's query: 307 to the path, or 400 for a query this build
+// cannot write (the deviation is in blood/PORTING.md).
+priv fn mux_redirect(req: http.Request, path: str) -> http.Response {
+    match request_query(req) {
+        .Some(q) => redirect_response("${path}${q}", req.method()),
+        .None => http.Response.text(400, "Bad Request").with_content_type("text/plain; charset=utf-8"),
+    }
+}
+
+// The body Go's http.Redirect writes for a GET or a HEAD: an HTML link, with the URL escaped as Go's
+// htmlEscape escapes it. Other methods get no body and no content type.
+priv fn redirect_response(location: str, method: http.Method) -> http.Response {
+    let is_read = method is http.Method.Get || method is http.Method.Head
+    if is_read {
+        let href = location.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&#34;").replace("'", "&#39;")
+        return http.Response.text(307, "<a href=\"${href}\">Temporary Redirect</a>.\n\n").with_content_type("text/html; charset=utf-8").with_header("Location", location)
+    }
+    http.Response.empty(307).with_header("Location", location)
+}
+
+// The sign-in gate (authGate): None when the request may go on, else the refusal. A path on the public
+// list needs no session. The refusals of a session (restricted, locked, auditor) are not made here: the
+// routes and the SIEM handler make them as before.
+priv fn sign_in_refusal(req: http.Request, path: str) -> Option<http.Response> needs { sql.Db, std.sys.Env, std.sys.Clock } {
+    if public_api_path(path) {
+        return .None
+    }
+    let out = try {
+        let _ = signed_in(req)?
+        .None
+    } catch {
+        http.Answered { answer: a } => .Some(a),
+    }
+    out
+}
+
+// The answer to a request under /api/ after the CSRF rule: the gate, the mux's cleaning redirect, the SIEM
+// handler's paths, then the router. Go's order; each step names its rule above.
+pub fn api_answer(mut req: http.Request, target: str) -> http.Response needs { http.App, sql.Db, std.sys.Env, std.sys.Clock } {
+    let path = decode_api_path(target)
+    let method = req.method()
+    match sign_in_refusal(req, path) {
+        .Some(refused) => refused,
+        .None => {
+            let cleaned = clean_api_path(path)
+            if cleaned != path {
+                return mux_redirect(req, cleaned)
+            }
+            if siem_handler_path(path) && !siem_route_taken(method, path) {
+                return admin_siem_unmatched(req)
+            }
+            // The router's own answer to a request it does not take: 404 for no route, 405 for a route
+            // with another method. None when a route takes the request, which the router then answers.
+            match http.unmatched_response(req) {
+                .None => http.App.handle(mut req),
+                .Some(unmatched) => {
+                    if unmatched.status == 405 {
+                        return json_error(405, "Method not allowed")
+                    }
+                    http.Response.text(404, "404 page not found").with_content_type("text/plain; charset=utf-8")
+                }
+            }
+        }
+    }
+}
+
+// ─── Tests of the pure parts ─────────────────────────
+
+test "catch-all: the public list is Go's, exact paths and the prefixes" {
+    assert public_api_path("/api/version")
+    assert public_api_path("/api/auth/logout")
+    assert public_api_path("/api/mcp/demo-token/x")
+    assert public_api_path("/api/share/demo-token")
+    assert !public_api_path("/api/version/")
+    assert !public_api_path("/api/share")
+    assert !public_api_path("/api/auth/me")
+    assert !public_api_path("/api/no-such-route")
+}
+
+test "catch-all: the path is cleaned as Go's path.Clean and ServeMux do" {
+    assert clean_api_path("/api//version") == "/api/version"
+    assert clean_api_path("/api/./version") == "/api/version"
+    assert clean_api_path("/api/version/.") == "/api/version"
+    assert clean_api_path("/api/admin//siem") == "/api/admin/siem"
+    assert clean_api_path("/api/a/../version") == "/api/version"
+    assert clean_api_path("/api/../../version") == "/version"
+    assert clean_api_path("/api/version/") == "/api/version/"
+    assert clean_api_path("/api/") == "/api/"
+    assert clean_api_path("/api/version") == "/api/version"
+}
+
+test "catch-all: a redirect escapes its link as Go's htmlEscape does" {
+    let res = redirect_response("/a<b>/&\"'", http.Method.Get)
+    assert res.status == 307
+    let text = res.body.as_bytes().to_str() catch { std.Malformed => "#" }
+    assert text == "<a href=\"/a&lt;b&gt;/&amp;&#34;&#39;\">Temporary Redirect</a>.\n\n"
+    let post = redirect_response("/api/mcp/", http.Method.Post)
+    assert post.status == 307
+    assert post.body.len() == 0
+}

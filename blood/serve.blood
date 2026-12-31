@@ -1404,13 +1404,10 @@ layer WrmApi.Sqlite: WrmApi needs { sql.Db, std.sys.Env, std.sys.Random, std.sys
     }
 }
 
-// requireAuth for the saved-sessions routes (main.go requireAuth, users.go
-// lookupSession). The session cookie must name a usable session: none is 401
-// "Unauthorized", a database that cannot say is 503 (notSignedIn). A restricted
-// session is refused with its reason (403), a locked one in server
-// screen-lock mode with 423 (lock.go), and an auditor may read but not write
-// (auditor.go). The checks run in Go's order; the answer is the user's id.
-priv fn session_user(req: http.Request) -> i64 needs { sql.Db, std.sys.Env, std.sys.Clock } fails { http.Answered } {
+// The sign-in part of Go's authGate (security.go): the session cookie must name a usable session. The
+// answer is the session with the stored settings and the environment the refusals read; a database that
+// cannot say is 503 (notSignedIn). The api_catchall.blood gate calls this part alone.
+priv fn signed_in(req: http.Request) -> (wrm.users.AuthSession, Map<str, str>, Map<str, str>) needs { sql.Db, std.sys.Env, std.sys.Clock } fails { http.Answered } {
     let found = try {
         wrm.store.ensure_schema()?
         wrm.users.ensure_schema()?
@@ -1428,6 +1425,17 @@ priv fn session_user(req: http.Request) -> i64 needs { sql.Db, std.sys.Env, std.
     let .Some(s) = sess else {
         fail http.Answered { answer: json_error(401, "Unauthorized") }
     }
+    (s, stored, env)
+}
+
+// requireAuth for the saved-sessions routes (main.go requireAuth, users.go
+// lookupSession). The session cookie must name a usable session: none is 401
+// "Unauthorized", a database that cannot say is 503 (notSignedIn). A restricted
+// session is refused with its reason (403), a locked one in server
+// screen-lock mode with 423 (lock.go), and an auditor may read but not write
+// (auditor.go). The checks run in Go's order; the answer is the user's id.
+priv fn session_user(req: http.Request) -> i64 needs { sql.Db, std.sys.Env, std.sys.Clock } fails { http.Answered } {
+    let (s, stored, env) = signed_in(req)?
     if s.restricted.len() > 0 {
         fail http.Answered { answer: restricted_refusal(s.restricted) }
     }

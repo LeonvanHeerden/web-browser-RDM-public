@@ -101,12 +101,12 @@ test "static ui refuses an API write without the CSRF header, whatever the path"
         let bare = http.call_req(http.TestReq.post("/api/no_such_route"))
         assert bare.status == 403
         assert (bare.body_text()?).contains("\"error\":\"Request blocked by CSRF protection")
-        // with the header the rule passes and the router answers its own 404
+        // with the header the rule passes, and the sign-in gate answers 401 (Go's authGate, before the mux)
         let sent = http.call_req(http.TestReq.post("/api/no_such_route").header("X-WRM-Request", "1"))
-        assert sent.status == 404
-        // a read is never refused by the rule
+        assert sent.status == 401
+        // a read is never refused by the rule, and the gate answers it the same way
         let get = http.call_req(http.TestReq.get("/api/no_such_route"))
-        assert get.status == 404
+        assert get.status == 401
     }
 }
 
@@ -127,13 +127,9 @@ priv fn answer(mut req: http.Request) -> http.Response needs { http.App, std.sys
         if csrf_applies(req, target) && csrf_blocked(req) {
             return json_error(403, CSRF_MESSAGE)
         }
-        // The SIEM handler answers every path and method under its prefix itself (Go's mux
-        // sends them all to apiAdminSIEMHandler, after authGate): a path no route takes gets
-        // the sign-in and administrator checks, then 404, never the router's own 404 or 405.
-        if siem_handler_path(target) && !siem_route_taken(req.method(), target) {
-            return admin_siem_unmatched(req)
-        }
-        return http.App.handle(mut req)
+        // Go's authGate, the mux and the SIEM handler, then the router (api_catchall.blood):
+        // the sign-in comes before the mux's own answers, as in Go.
+        return api_answer(mut req, target)
     }
     let root = std.path.OsPath.from_str(static_dir())
     // Go's faviconHandler (main.go) serves the embedded icon at the app root with its own
