@@ -1,0 +1,412 @@
+namespace wrm.siem_jsonl
+
+// The tests of the SIEM jsonl destination (siem_jsonl.blood): the lines against Go's bytes, the file
+// (mode, symbolic links, rotation with an injected limit, the folder), the export pass (the cursor,
+// a failed write, the actions, the off-machine kinds, a disabled destination) and two route tests
+// (a login writes its entry to the file; a failed export does not fail the login).
+//
+// Invented names only: demo-*, 192.0.2.x, /var/log/wrm on the in-memory file layer, and one scratch
+// folder under /tmp for the mode test. The Go vectors come from a driver outside the repository
+// (siem_driver_test in a copy of remote-manager): the six rows below, and the lines siemSendFile wrote.
+
+// The host name the Go driver sets (siemHostname). The version is OBSERVER_VERSION, which the driver sets too.
+const GO_HOST: str = "demo-host"
+
+// The hash (cost 4) of hunter2, as audit_route_test.blood uses it.
+const HUNTER2_HASH: str = "$$2a$$04$$2gAmMVqbxY7scH3omZjj7.Z.NuNZlAd/MmumVKBhtKg.x64GM51rm"
+
+const GO_LINE_1: str = "{\"@timestamp\":\"2026-01-02T03:04:05Z\",\"details\":{\"ip\":\"192.0.2.10\",\"rule\":\"failed_signins\",\"source_action\":\"auth.login_failed\",\"summary\":\"Demo \\u003calert\\u003e \\u0026 more\",\"summary_hr\":\"Demo upozorenje\",\"target\":\"demo-user\",\"user\":\"demo-user\"},\"event\":{\"action\":\"security.alert\",\"category\":\"security\",\"id\":1,\"kind\":\"alert\",\"outcome\":\"success\"},\"hash\":{\"prev\":\"\",\"this\":\"h2:0001\"},\"observer\":{\"hostname\":\"demo-host\",\"product\":\"WRM PRO\",\"version\":\"wrm-blood 0.2.0 (Blood port of WRM PRO)\"},\"target\":\"failed_signins\",\"user\":{\"name\":\"system\"}}"
+const GO_LINE_2: str = "{\"@timestamp\":\"2026-01-02T03:04:06Z\",\"connection_id\":7,\"details\":{\"method\":\"password\",\"user_agent\":\"wrm-test\"},\"event\":{\"action\":\"auth.login\",\"category\":\"auth\",\"id\":2,\"kind\":\"event\",\"outcome\":\"success\"},\"hash\":{\"prev\":\"h2:0001\",\"this\":\"h2:0002\"},\"observer\":{\"hostname\":\"demo-host\",\"product\":\"WRM PRO\",\"version\":\"wrm-blood 0.2.0 (Blood port of WRM PRO)\"},\"session_id\":9,\"source\":{\"ip\":\"192.0.2.10\"},\"user\":{\"id\":1,\"name\":\"demo-admin\",\"roles\":[\"admin\"]}}"
+const GO_LINE_3: str = "{\"@timestamp\":\"2026-01-02T03:04:07Z\",\"details\":{\"a\":1000,\"big\":12345678901234567000,\"n\":-0.0001,\"n6\":1000000,\"s\":\"q\\\"\\\\/\\u0001 \\u2028 é\",\"z\":[1,2.5,{\"a\":null,\"b\":true}]},\"event\":{\"action\":\"admin.setting_changed\",\"category\":\"admin\",\"id\":3,\"kind\":\"event\",\"outcome\":\"success\"},\"hash\":{\"prev\":\"h2:0002\",\"this\":\"h2:0003\"},\"observer\":{\"hostname\":\"demo-host\",\"product\":\"WRM PRO\",\"version\":\"wrm-blood 0.2.0 (Blood port of WRM PRO)\"},\"source\":{\"ip\":\"192.0.2.11\"},\"target\":\"demo \\u003csetting\\u003e\",\"user\":{\"directory\":{\"directory\":\"demo-ldap\",\"dn\":\"cn=demo-auditor,dc=example,dc=com\",\"kind\":\"ldap\",\"subject\":\"demo-key\"},\"id\":3,\"name\":\"demo-auditor\",\"roles\":[\"auditor\"]}}"
+const GO_LINE_4: str = "{\"@timestamp\":\"2026-01-02T03:04:08Z\",\"details\":{\"text\":\"not json \\u003ctag\\u003e\"},\"event\":{\"action\":\"login\",\"category\":\"login\",\"id\":4,\"kind\":\"event\",\"outcome\":\"success\"},\"hash\":{\"prev\":\"h2:0003\",\"this\":\"h2:0004\"},\"observer\":{\"hostname\":\"demo-host\",\"product\":\"WRM PRO\",\"version\":\"wrm-blood 0.2.0 (Blood port of WRM PRO)\"},\"user\":{\"directory\":{\"kind\":\"oidc\",\"provider\":\"demo-idp\",\"subject\":\"demo-subject\"},\"email\":\"demo-user@example.com\",\"id\":2,\"name\":\"demo-user\",\"roles\":[\"user\"]}}"
+const GO_LINE_5: str = "{\"@timestamp\":\"2026-01-02T03:04:09Z\",\"details\":{},\"event\":{\"action\":\"auth.login_failed\",\"category\":\"auth\",\"id\":5,\"kind\":\"event\",\"outcome\":\"failure\"},\"hash\":{\"prev\":\"h2:0004\",\"this\":\"h2:0005\"},\"observer\":{\"hostname\":\"demo-host\",\"product\":\"WRM PRO\",\"version\":\"wrm-blood 0.2.0 (Blood port of WRM PRO)\"},\"source\":{\"ip\":\"192.0.2.12\"},\"target\":\"demo-user\",\"user\":{\"name\":\"demo-user\"}}"
+const GO_LINE_6: str = "{\"@timestamp\":\"2026-01-02T03:04:10Z\",\"event\":{\"action\":\"siem.test\",\"category\":\"siem\",\"id\":6,\"kind\":\"event\",\"outcome\":\"success\"},\"hash\":{\"prev\":\"h2:0005\",\"this\":\"h2:0006\"},\"observer\":{\"hostname\":\"demo-host\",\"product\":\"WRM PRO\",\"version\":\"wrm-blood 0.2.0 (Blood port of WRM PRO)\"},\"target\":\"demo-jsonl\",\"user\":{\"name\":\"system\"}}"
+const GO_LINE_7: str = "{\"@timestamp\":\"2026-01-02T03:04:11Z\",\"details\":{\"text\":\"{\\\"a\\\":1e400,\\\"b\\\":1}\"},\"event\":{\"action\":\"auth.login\",\"category\":\"auth\",\"id\":7,\"kind\":\"event\",\"outcome\":\"success\"},\"hash\":{\"prev\":\"h2:0006\",\"this\":\"h2:0007\"},\"observer\":{\"hostname\":\"demo-host\",\"product\":\"WRM PRO\",\"version\":\"wrm-blood 0.2.0 (Blood port of WRM PRO)\"},\"user\":{\"directory\":{\"kind\":\"oidc\",\"provider\":\"demo-idp\",\"subject\":\"demo-subject\"},\"email\":\"demo-user@example.com\",\"id\":2,\"name\":\"demo-user\",\"roles\":[\"user\"]}}"
+
+priv fn vector_row(n: i64) -> wrm.audit.AuditRow {
+    if n == 1i64 {
+        return wrm.audit.AuditRow { id: 1i64, ts: "2026-01-02T03:04:05Z", user_id: .None, username: "system", ip: "", action: "security.alert", target: "failed_signins", details: "{\"rule\":\"failed_signins\",\"source_action\":\"auth.login_failed\",\"summary\":\"Demo <alert> & more\",\"summary_hr\":\"Demo upozorenje\",\"user\":\"demo-user\",\"ip\":\"192.0.2.10\",\"target\":\"demo-user\"}", conn_id: .None, session_id: .None, prev_hash: "", hash: "h2:0001" }
+    }
+    if n == 2i64 {
+        return wrm.audit.AuditRow { id: 2i64, ts: "2026-01-02T03:04:06Z", user_id: .Some(1i64), username: "demo-admin", ip: "192.0.2.10", action: "auth.login", target: "", details: "{\"method\":\"password\",\"user_agent\":\"wrm-test\"}", conn_id: .Some(7i64), session_id: .Some(9i64), prev_hash: "h2:0001", hash: "h2:0002" }
+    }
+    if n == 3i64 {
+        return wrm.audit.AuditRow { id: 3i64, ts: "2026-01-02T03:04:07Z", user_id: .Some(3i64), username: "demo-auditor", ip: "192.0.2.11", action: "admin.setting_changed", target: "demo <setting>", details: "{\"z\":[1,2.5,{\"b\":true,\"a\":null}],\"a\":1e3,\"n\":-0.0001,\"big\":12345678901234567890,\"n6\":1000000,\"s\":\"q\\\"\\\\/\\u0001 \\u2028 é\"}", conn_id: .None, session_id: .None, prev_hash: "h2:0002", hash: "h2:0003" }
+    }
+    if n == 4i64 {
+        return wrm.audit.AuditRow { id: 4i64, ts: "2026-01-02T03:04:08Z", user_id: .Some(2i64), username: "demo-user", ip: "", action: "login", target: "", details: "not json <tag>", conn_id: .None, session_id: .None, prev_hash: "h2:0003", hash: "h2:0004" }
+    }
+    if n == 5i64 {
+        return wrm.audit.AuditRow { id: 5i64, ts: "2026-01-02T03:04:09Z", user_id: .None, username: "demo-user", ip: "192.0.2.12", action: "auth.login_failed", target: "demo-user", details: "{}", conn_id: .None, session_id: .None, prev_hash: "h2:0004", hash: "h2:0005" }
+    }
+    if n == 6i64 {
+        return wrm.audit.AuditRow { id: 6i64, ts: "2026-01-02T03:04:10Z", user_id: .None, username: "system", ip: "", action: "siem.test", target: "demo-jsonl", details: "", conn_id: .None, session_id: .None, prev_hash: "h2:0005", hash: "h2:0006" }
+    }
+    if n == 7i64 {
+        return wrm.audit.AuditRow { id: 7i64, ts: "2026-01-02T03:04:11Z", user_id: .Some(2i64), username: "demo-user", ip: "", action: "auth.login", target: "", details: "{\"a\":1e400,\"b\":1}", conn_id: .None, session_id: .None, prev_hash: "h2:0006", hash: "h2:0007" }
+    }
+    wrm.audit.AuditRow { id: 0i64, ts: "", user_id: .None, username: "", ip: "", action: "", target: "", details: "", conn_id: .None, session_id: .None, prev_hash: "", hash: "" }
+}
+
+priv fn vector_user(n: i64) -> SiemUser {
+    if n == 1 {
+        return SiemUser { has_id: false, id: 0i64, roles: "", email: "", directory: "" }
+    }
+    if n == 2 {
+        return SiemUser { has_id: true, id: 1i64, roles: "admin", email: "", directory: "" }
+    }
+    if n == 3 {
+        return SiemUser { has_id: true, id: 3i64, roles: "auditor", email: "", directory: "{\"directory\":\"demo-ldap\",\"dn\":\"cn=demo-auditor,dc=example,dc=com\",\"kind\":\"ldap\",\"subject\":\"demo-key\"}" }
+    }
+    if n == 4 {
+        return SiemUser { has_id: true, id: 2i64, roles: "user", email: "demo-user@example.com", directory: "{\"kind\":\"oidc\",\"provider\":\"demo-idp\",\"subject\":\"demo-subject\"}" }
+    }
+    if n == 5 {
+        return SiemUser { has_id: false, id: 0i64, roles: "", email: "", directory: "" }
+    }
+    if n == 6 {
+        return SiemUser { has_id: false, id: 0i64, roles: "", email: "", directory: "" }
+    }
+    if n == 7 {
+        return SiemUser { has_id: true, id: 2i64, roles: "user", email: "demo-user@example.com", directory: "{\"kind\":\"oidc\",\"provider\":\"demo-idp\",\"subject\":\"demo-subject\"}" }
+    }
+    SiemUser { has_id: false, id: 0i64, roles: "", email: "", directory: "" }
+}
+
+// The lines in a text (each ends with a newline).
+priv fn lines_of(text: str) -> i64 {
+    let n = 0i64
+    for i in 0..text.len() {
+        if text.byte(i) == 10u8 {
+            n += 1i64
+        }
+    }
+    n
+}
+
+// Why a path is refused (empty when it is accepted).
+priv fn refusal_of(p: str) -> str needs { std.sys.Fs } {
+    try {
+        check_path(p)?
+        ""
+    } catch {
+        SiemError.Refused { reason } => reason,
+        SiemError.Write { path } => path,
+    }
+}
+
+test "a line is Go's bytes for each of the seven vectors" {
+    assert line(vector_row(1), vector_user(1), OBSERVER_VERSION, GO_HOST) == GO_LINE_1
+    assert line(vector_row(2), vector_user(2), OBSERVER_VERSION, GO_HOST) == GO_LINE_2
+    assert line(vector_row(3), vector_user(3), OBSERVER_VERSION, GO_HOST) == GO_LINE_3
+    assert line(vector_row(4), vector_user(4), OBSERVER_VERSION, GO_HOST) == GO_LINE_4
+    assert line(vector_row(5), vector_user(5), OBSERVER_VERSION, GO_HOST) == GO_LINE_5
+    assert line(vector_row(6), vector_user(6), OBSERVER_VERSION, GO_HOST) == GO_LINE_6
+    assert line(vector_row(7), vector_user(7), OBSERVER_VERSION, GO_HOST) == GO_LINE_7
+}
+
+// The users and identities of the Go driver: demo-admin (1, an administrator), demo-user (2, an OIDC
+// identity with an e-mail address), demo-auditor (3, the auditor role and an LDAP identity).
+priv fn seed_identities() needs { sql.Db } fails { sql.Error } {
+    wrm.users.ensure_schema()?
+    let now_str = "2026-01-01T00:00:00Z"
+    let _ = sql"INSERT INTO users (username, password_hash, is_admin, disabled, totp_enabled, break_glass, created_at, role) VALUES ('demo-admin', 'x', 1, 0, 0, 0, $now_str, '')".exec()?
+    let _ = sql"INSERT INTO users (username, password_hash, is_admin, disabled, totp_enabled, break_glass, created_at, role) VALUES ('demo-user', 'x', 0, 0, 0, 0, $now_str, '')".exec()?
+    let _ = sql"INSERT INTO users (username, password_hash, is_admin, disabled, totp_enabled, break_glass, created_at, role) VALUES ('demo-auditor', 'x', 0, 0, 0, 0, $now_str, 'auditor')".exec()?
+    sql.exec_script("CREATE TABLE IF NOT EXISTS oidc_providers (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE COLLATE NOCASE, enabled INTEGER NOT NULL DEFAULT 0)")?
+    sql.exec_script("CREATE TABLE IF NOT EXISTS user_identities (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, provider_id INTEGER NOT NULL, subject TEXT NOT NULL, email TEXT NOT NULL DEFAULT '')")?
+    sql.exec_script("CREATE TABLE IF NOT EXISTS ldap_directories (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE COLLATE NOCASE)")?
+    sql.exec_script("CREATE TABLE IF NOT EXISTS ldap_identities (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, directory_id INTEGER NOT NULL, object_key TEXT NOT NULL, dn TEXT NOT NULL DEFAULT '')")?
+    let _ = sql"INSERT INTO oidc_providers (name, enabled) VALUES ('demo-idp', 1)".exec()?
+    let _ = sql"INSERT INTO user_identities (user_id, provider_id, subject, email) VALUES (2, 1, 'demo-subject', 'demo-user@example.com')".exec()?
+    let _ = sql"INSERT INTO ldap_directories (name) VALUES ('demo-ldap')".exec()?
+    let _ = sql"INSERT INTO ldap_identities (user_id, directory_id, object_key, dn) VALUES (3, 1, 'demo-key', 'cn=demo-auditor,dc=example,dc=com')".exec()?
+}
+
+test "the identities come from the tables, and the lines of those users are Go's bytes" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory } {
+        seed_identities()?
+        assert line(vector_row(2), identity_of(vector_row(2).user_id)?, OBSERVER_VERSION, GO_HOST) == GO_LINE_2
+        assert line(vector_row(3), identity_of(vector_row(3).user_id)?, OBSERVER_VERSION, GO_HOST) == GO_LINE_3
+        assert line(vector_row(4), identity_of(vector_row(4).user_id)?, OBSERVER_VERSION, GO_HOST) == GO_LINE_4
+        assert line(vector_row(7), identity_of(vector_row(7).user_id)?, OBSERVER_VERSION, GO_HOST) == GO_LINE_7
+    }
+}
+
+test "the paths: absolute, a log name, a real folder, and no symbolic link" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/var/log/wrm")?
+        assert refusal_of("audit.jsonl") == "enter an absolute file path, for example /var/log/wrm/audit.jsonl"
+        assert refusal_of("/var/log/wrm/audit.txt") == "the file name must end in .jsonl, .json or .log"
+        assert refusal_of("/var/log/wrm/audit.jsonl") == ""
+        assert refusal_of("/var/log/wrm/audit.LOG") == ""
+        assert refusal_of("/no-such-dir/audit.jsonl") == "the folder /no-such-dir does not exist"
+        std.sys.Fs.symlink("/var/log/wrm/real.jsonl", "/var/log/wrm/link.jsonl")?
+        assert refusal_of("/var/log/wrm/link.jsonl") == "the file is a symbolic link; use the real path"
+    }
+}
+
+test "a symbolic link is refused, and the file it names is not written" {
+    provide { std.sys.MemFs, std.sys.Stdio.Null } {
+        std.sys.Fs.make_dir_all("/var/log/wrm")?
+        std.sys.Fs.write("/var/log/wrm/real.jsonl", std.bytes.of_str(""))?
+        std.sys.Fs.symlink("/var/log/wrm/real.jsonl", "/var/log/wrm/link.jsonl")?
+        let why = try {
+            append_lines("/var/log/wrm/link.jsonl", "{}\n", FILE_MAX, FILE_KEEP)?
+            "written"
+        } catch {
+            SiemError.Refused { reason } => reason,
+            SiemError.Write { path } => path,
+        }
+        assert why == "the file is a symbolic link; use the real path"
+        assert std.sys.Fs.read_text("/var/log/wrm/real.jsonl")? == ""
+    }
+}
+
+test "the file is created 0600 and the lines are appended" {
+    provide { std.sys.SystemFs, std.sys.Stdio.Null } {
+        let dir = "/tmp/wrm-blood-siem-jsonl-test"
+        if std.sys.Fs.exists(dir)? {
+            std.sys.Fs.remove_tree(dir)?
+        }
+        std.sys.Fs.make_dir_all(dir)?
+        let p = "${dir}/audit.jsonl"
+        append_lines(p, "{\"a\":1}\n", FILE_MAX, FILE_KEEP)?
+        append_lines(p, "{\"a\":2}\n", FILE_MAX, FILE_KEEP)?
+        let st = std.sys.Fs.stat(p)?
+        assert (st.mode & 511u16) == 384u16
+        assert std.sys.Fs.read_text(p)? == "{\"a\":1}\n{\"a\":2}\n"
+        std.sys.Fs.remove_tree(dir)?
+    }
+}
+
+test "rotation keeps the current file and three old ones, at the limit it is given" {
+    provide { std.sys.MemFs, std.sys.Stdio.Null } {
+        std.sys.Fs.make_dir_all("/var/log/wrm")?
+        let p = "/var/log/wrm/audit.jsonl"
+        let k = 0i64
+        while k < 6 {
+            append_lines(p, "0123456789012345\n", 10u64, 3u64)?
+            k += 1
+        }
+        assert std.sys.Fs.exists(p)?
+        assert std.sys.Fs.exists("${p}.1")?
+        assert std.sys.Fs.exists("${p}.2")?
+        assert std.sys.Fs.exists("${p}.3")?
+        assert !std.sys.Fs.exists("${p}.4")?
+        assert std.sys.Fs.read_text(p)? == "0123456789012345\n"
+    }
+}
+
+test "a file under the limit is not rotated" {
+    provide { std.sys.MemFs, std.sys.Stdio.Null } {
+        std.sys.Fs.make_dir_all("/var/log/wrm")?
+        let p = "/var/log/wrm/audit.jsonl"
+        append_lines(p, "a\n", 10u64, 3u64)?
+        append_lines(p, "b\n", 10u64, 3u64)?
+        assert !std.sys.Fs.exists("${p}.1")?
+        assert std.sys.Fs.read_text(p)? == "a\nb\n"
+    }
+}
+
+// A destination to create, through create (the fields in the order of DestSpec).
+priv fn make_dest(name: str, kind: str, path: str, config: str, enabled: bool, start_all: bool) -> i64 needs { sql.Db, std.sys.Clock, std.sys.Fs } fails { sql.Error, SiemError } {
+    create(DestSpec { name: name.clone(), kind: kind.clone(), path: path.clone(), config: config.clone(), enabled: enabled, start_all: start_all })?
+}
+
+// The export pass and the destinations: the table, the cursor and the failure record.
+priv fn setup_tables() needs { sql.Db } fails { sql.Error } {
+    wrm.audit.ensure_schema()?
+    wrm.store.ensure_schema()?
+}
+
+// One audit row, as the audit log holds it (the chain fields are left empty: the pass does not read them).
+priv fn put_audit(action: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"INSERT INTO audit_log (ts, user_id, username, ip, action, target, details, conn_id, session_id, prev_hash, hash) VALUES ('2026-01-02T03:04:05Z', NULL, 'demo-user', '192.0.2.10', $action, '', '{}', NULL, NULL, '', '')".exec()?
+}
+
+priv fn cursor_of(id: i64) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"SELECT cursor FROM siem_destinations WHERE id = $id".scalar<i64>()?
+}
+
+priv fn failed_of(id: i64) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"SELECT failed FROM siem_destinations WHERE id = $id".scalar<i64>()?
+}
+
+priv fn error_of(id: i64) -> str needs { sql.Db } fails { sql.Error } {
+    sql"SELECT last_error FROM siem_destinations WHERE id = $id".scalar<str>()?
+}
+
+priv fn read_file(p: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    if std.sys.Fs.exists(p)? {
+        std.sys.Fs.read_text(p)?
+    } else {
+        ""
+    }
+}
+
+test "the export writes each entry once, and the cursor moves to the newest" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory } {
+        setup_tables()?
+        std.sys.Fs.make_dir_all("/var/log/wrm")?
+        let id = make_dest("demo-jsonl", "jsonl", "/var/log/wrm/audit.jsonl", "{}", true, true)?
+        put_audit("auth.login")?
+        put_audit("auth.login_failed")?
+        export_all("demo-host")
+        assert lines_of(read_file("/var/log/wrm/audit.jsonl")?) == 2
+        assert cursor_of(id)? == 2
+        export_all("demo-host")
+        assert lines_of(read_file("/var/log/wrm/audit.jsonl")?) == 2
+        put_audit("admin.setting_changed")?
+        export_all("demo-host")
+        assert lines_of(read_file("/var/log/wrm/audit.jsonl")?) == 3
+        assert cursor_of(id)? == 3
+        assert failed_of(id)? == 0
+    }
+}
+
+test "a new destination starts at the newest entry unless it takes all of them" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory } {
+        setup_tables()?
+        std.sys.Fs.make_dir_all("/var/log/wrm")?
+        put_audit("auth.login")?
+        put_audit("auth.login")?
+        let now_id = make_dest("demo-now", "jsonl", "/var/log/wrm/now.jsonl", "{}", true, false)?
+        let all_id = make_dest("demo-all", "jsonl", "/var/log/wrm/all.jsonl", "{}", true, true)?
+        assert cursor_of(now_id)? == 2
+        assert cursor_of(all_id)? == 0
+        export_all("demo-host")
+        assert lines_of(read_file("/var/log/wrm/now.jsonl")?) == 0
+        assert lines_of(read_file("/var/log/wrm/all.jsonl")?) == 2
+    }
+}
+
+test "the actions of a destination select the lines; the cursor passes the entries it does not take" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory } {
+        setup_tables()?
+        std.sys.Fs.make_dir_all("/var/log/wrm")?
+        let id = make_dest("demo-auth", "jsonl", "/var/log/wrm/auth.jsonl", "{\"actions\":[\"auth.\"]}", true, true)?
+        put_audit("auth.login")?
+        put_audit("admin.setting_changed")?
+        put_audit("auth.login_failed")?
+        export_all("demo-host")
+        let text = read_file("/var/log/wrm/auth.jsonl")?
+        assert lines_of(text) == 2
+        assert !text.contains("admin.setting_changed")
+        assert cursor_of(id)? == 3
+    }
+}
+
+test "a failed write leaves the cursor, records the failure, and the next pass writes what waited" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory } {
+        setup_tables()?
+        std.sys.Fs.make_dir_all("/var/log/wrm")?
+        let id = make_dest("demo-jsonl", "jsonl", "/var/log/wrm/audit.jsonl", "{}", true, true)?
+        put_audit("auth.login")?
+        put_audit("auth.login")?
+        std.sys.Fs.remove_tree("/var/log/wrm")?
+        export_all("demo-host")
+        assert cursor_of(id)? == 0
+        assert failed_of(id)? == 1
+        assert error_of(id)? == "the folder /var/log/wrm does not exist"
+        std.sys.Fs.make_dir_all("/var/log/wrm")?
+        export_all("demo-host")
+        assert cursor_of(id)? == 2
+        assert lines_of(read_file("/var/log/wrm/audit.jsonl")?) == 2
+        assert error_of(id)? == ""
+    }
+}
+
+test "a kind other than jsonl is refused at creation, and a row of that kind is never written to" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory } {
+        setup_tables()?
+        std.sys.Fs.make_dir_all("/var/log/wrm")?
+        let why = try {
+            let _ = make_dest("demo-syslog", "syslog", "192.0.2.10:6514", "{}", true, true)?
+            "stored"
+        } catch {
+            SiemError.Refused { reason } => reason,
+            SiemError.Write { path } => path,
+            _ => ?,
+        }
+        assert why.starts_with("kind \"syslog\" sends the audit entries off this machine")
+        assert sql"SELECT COUNT(*) FROM siem_destinations".scalar<i64>()? == 0
+        let _ = sql"INSERT INTO siem_destinations (name, kind, url, enabled, cursor) VALUES ('demo-syslog', 'syslog', '192.0.2.10:6514', 1, 0)".exec()?
+        put_audit("auth.login")?
+        export_all("demo-host")
+        let sid = sql"SELECT id FROM siem_destinations WHERE name = 'demo-syslog'".scalar<i64>()?
+        assert cursor_of(sid)? == 0
+        assert failed_of(sid)? == 0
+        assert sql"SELECT sent FROM siem_destinations WHERE id = $sid".scalar<i64>()? == 0
+        assert !std.sys.Fs.exists("/var/log/wrm/audit.jsonl")?
+    }
+}
+
+test "a disabled jsonl destination is skipped" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory } {
+        setup_tables()?
+        std.sys.Fs.make_dir_all("/var/log/wrm")?
+        let id = make_dest("demo-off", "jsonl", "/var/log/wrm/off.jsonl", "{}", false, true)?
+        put_audit("auth.login")?
+        export_all("demo-host")
+        assert cursor_of(id)? == 0
+        assert !std.sys.Fs.exists("/var/log/wrm/off.jsonl")?
+    }
+}
+
+test "the table is additive: a second ensure keeps the destinations" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory } {
+        setup_tables()?
+        std.sys.Fs.make_dir_all("/var/log/wrm")?
+        let _ = make_dest("demo-jsonl", "jsonl", "/var/log/wrm/audit.jsonl", "{}", true, true)?
+        ensure_schema()?
+        ensure_schema()?
+        assert sql"SELECT COUNT(*) FROM siem_destinations WHERE name = 'demo-jsonl'".scalar<i64>()? == 1
+    }
+}
+
+// ─── The route: an audit write through a login ───
+
+priv fn put_key() needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.write("wrm.db.key", b"0123456789abcdef0123456789abcdef")?
+}
+
+priv fn seed_user(name: str) -> i64 needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    wrm.store.ensure_schema()?
+    wrm.users.ensure_schema()?
+    let now_str = std.time.format_rfc3339(std.sys.Clock.wall())
+    let hash = HUNTER2_HASH
+    let _ = sql"INSERT INTO users (username, password_hash, is_admin, disabled, totp_enabled, break_glass, created_at) VALUES ($name, $hash, 0, 0, 0, 0, $now_str)".exec()?
+    sql"SELECT id FROM users WHERE username = $name".scalar<i64>()?
+}
+
+test "a login writes its entry to the jsonl file, and the login answers" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, wrm.serve.WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, wrm.serve.WrmApi.Http.App, http.Call.Loopback } {
+        put_key()?
+        let _ = seed_user("demo-user")?
+        std.sys.Fs.make_dir_all("/var/log/wrm")?
+        let id = make_dest("demo-jsonl", "jsonl", "/var/log/wrm/audit.jsonl", "{}", true, true)?
+        let res = http.call_req(http.TestReq.post("/api/auth/login").header("X-WRM-Request", "1").body_json("{\"username\":\"demo-user\",\"password\":\"hunter2\"}").header("User-Agent", "wrm-test"))
+        assert res.status == 200
+        let text = std.sys.Fs.read_text("/var/log/wrm/audit.jsonl")?
+        assert lines_of(text) == 1
+        assert text.contains("\"action\":\"auth.login\"")
+        assert text.contains("\"name\":\"demo-user\"")
+        assert cursor_of(id)? == 1
+    }
+}
+
+test "a failed export does not fail the login: the entry is kept and the failure is recorded" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, wrm.serve.WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, wrm.serve.WrmApi.Http.App, http.Call.Loopback } {
+        put_key()?
+        let _ = seed_user("demo-user")?
+        std.sys.Fs.make_dir_all("/var/log/wrm")?
+        let id = make_dest("demo-jsonl", "jsonl", "/var/log/wrm/audit.jsonl", "{}", true, true)?
+        std.sys.Fs.remove_tree("/var/log/wrm")?
+        let res = http.call_req(http.TestReq.post("/api/auth/login").header("X-WRM-Request", "1").body_json("{\"username\":\"demo-user\",\"password\":\"hunter2\"}").header("User-Agent", "wrm-test"))
+        assert res.status == 200
+        assert sql"SELECT COUNT(*) FROM audit_log WHERE action = 'auth.login'".scalar<i64>()? == 1
+        assert cursor_of(id)? == 0
+        assert failed_of(id)? == 1
+    }
+}
