@@ -793,16 +793,20 @@ fails), the `/` and `~` paths, and the repeats in the file. Its output on a samp
 the Go function. The import skips a bookmark that the owner already has (same name and path), a
 refused one and one past the limit, and stores the rest as global bookmarks; the audit entry
 `bookmark.imported` (target `WinSCP.ini`) is written for every request, an empty file included.
-Deviations: a file over 1 MB is refused by the framework's API cap with 413 (Go accepts 4 MB; the
-route's own 4 MB check is a second guard that the cap makes unreachable, because the route attributes
-have no per-route body limit); bytes that are not UTF-8 read as replacement characters (Go keeps the
+The route's body cap is 8 MB (`max_body` on its `@http.post` attribute, a per-route limit of the
+framework; the API default is 1 MB), so a file of 1 MB to 4 MB is read as Go reads it. Deviation: the
+route's own 4 MB check answers 400 "The file is too large (4 MB at most)", as Go does, for a body of 4 MB
+to 8 MB; a body over 8 MB is refused by the framework with 413 before the route runs, where Go answers
+400. The framework's cap must be finite (the body is buffered), so this stays. Bytes that are not UTF-8
+read as replacement characters (Go keeps the
 bytes); a database error other than busy, timeout or connection answers 503 (Go ignores a failed
 insert and goes on); the line scan stops at a line of about 1 MiB (Go's scanner buffer; the exact
 byte is not tested). Tests: the parser on the sample (the order, the notes, an empty file and a file
 of comments), the sign-in and CSRF refusals, the counts with the duplicates and the audit entry, a
-second import, an empty file, and 413 over the cap. Smoke test with the built binary: the sample
-imported (14 found, 13 imported, 1 skipped), the second import (0 imported), an empty body, 403 and 401,
-a GET (405), a 1.1 MB file (413), and the three audit entries.
+second import, an empty file, a 1.1 MB file (read, 200), a 4.1 MB file (400 with Go's message), and 413
+over the 8 MB cap. Smoke test with the built binary (before the cap change): the sample imported (14
+found, 13 imported, 1 skipped), the second import (0 imported), an empty body, 403 and 401, a GET (405),
+a 1.1 MB file (413), and the three audit entries.
 
 `POST /api/bookmarks/reorder` (bookmarks.go, reorder) gives the ids in the body positions 1, 2, …
 (at most 1000 ids); another user's id is left alone, and no audit entry is written (Go writes none).
@@ -994,7 +998,6 @@ as of 2026-12-30.
 - **First-run choices refused until P5.** Allowlist and proxy access, the Business
   and Enterprise levels, and self-signed HTTPS (which needs TLS).
 - **TLS and HTTPS enforcement.** `require_https` and `hsts`. `pkg/tls` is unaudited.
-- **WinSCP import size.** An upload over 1 MB is refused with 413; Go accepts 4 MB.
 - **No packages yet:** passkeys/WebAuthn, SSH CA, JIT access and device trust.
 - **Platforms.** Every `TODO(platform)` target in the OS support table. Linux is the
   only target for now.

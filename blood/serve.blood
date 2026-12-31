@@ -160,8 +160,10 @@ service WrmApi {
     @http.request(req)
     fn bookmarks_resolve(req: http.Request) -> http.Response fails { http.Answered }
 
-    // The WinSCP import of the bookmarks (bookmarks_routes.blood).
-    @http.post(path: "/api/bookmarks/import-winscp")
+    // The WinSCP import of the bookmarks (bookmarks_routes.blood). Its body cap is 8 MB, not the 1 MB API
+    // default: the route's own check (Go's winscpMaxFile, 4 MB) answers 400 for a body up to 8 MB, and the
+    // framework refuses a larger one with 413 before the route runs.
+    @http.post(path: "/api/bookmarks/import-winscp", max_body: 8388608)
     @http.request(req)
     fn bookmarks_import_winscp(req: http.Request) -> http.Response fails { http.Answered }
 
