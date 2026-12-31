@@ -1,0 +1,97 @@
+namespace wrm.serve
+
+// GET /api/health (main.go healthHandler): the answer of load balancers and monitoring. 200 when the
+// database answers and the readiness checks pass, 503 otherwise. No session is needed (the public
+// list of api_catchall.blood). Go's checks, in Go's order:
+// - the database: a ping, `select 1` on the connection, the statement of the Go driver's Ping. Go gives
+//   the ping a 3 s deadline; Blood sets none here (the statement takes no lock, so a writer does not
+//   hold it).
+// - the encryption key: Go checks that its key in memory has 16 bytes or more. Blood reads the key
+//   again with the key reader (wrm.crypto.load_key); no key is "missing", and so is a key that cannot
+//   be read.
+// - the data directory: the directory of the database file (filepath.Dir of DB_PATH) must be a
+//   directory (wrm.setup_code.file_dir, the directory the setup code file is written to).
+// The disk check of Go (databaseIsFull, the database out of space) has no counterpart: Blood keeps
+// no database-full flag, so the body has no "disk" entry (blood/PORTING.md, E5).
+// Every answer carries Cache-Control: no-store. The JSON map has Go's keys in Go's order, and the
+// newline of Go's encoder; the database-down body is Go's raw text, without a newline.
+
+// The answer of the route. The database is checked first: when it does not answer, the answer is
+// unavailable_answer and no further check runs.
+pub fn health_route(db_path: str) -> http.Response needs { sql.Db, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    if !database_answers() {
+        return unavailable_answer()
+    }
+    let key_ok = encryption_key_ok(db_path)
+    let dir_ok = data_dir_ok(db_path)
+    let ready = key_ok && dir_ok
+    // Go's map keys in sorted order: checks, ready, status, version; inside checks: data_dir, database,
+    // encryption_key.
+    let checks = std.json.object()
+    checks.push("data_dir", std.json.Value.Str { value: check_word(dir_ok) })
+    checks.push("database", std.json.Value.Str { value: "ok" })
+    checks.push("encryption_key", std.json.Value.Str { value: check_word(key_ok) })
+    let o = std.json.object()
+    o.push("checks", checks.finish())
+    o.push("ready", std.json.Value.Bool { value: ready })
+    o.push("status", std.json.Value.Str { value: if ready { "ok" } else { "degraded" } })
+    o.push("version", std.json.Value.Str { value: BUILD_VERSION })
+    let body = "${std.json.Value.encode(o.finish())}\n"
+    let code: u16 = if ready { 200 } else { 503 }
+    http.Response.text(code, body).with_content_type("application/json").with_header("Cache-Control", "no-store")
+}
+
+// Go's database-down answer: 503 with the raw text {"status":"error","database":"unavailable"} (no
+// newline, as Go writes it), Cache-Control no-store and the JSON content type.
+pub fn unavailable_answer() -> http.Response {
+    http.Response.text(503, "{\"status\":\"error\",\"database\":\"unavailable\"}").with_content_type("application/json").with_header("Cache-Control", "no-store")
+}
+
+// The database ping (Go's db.PingContext): `select 1` on the connection, as the Go driver's Ping
+// runs it. A failure is logged here, since the answer does not say why.
+priv fn database_answers() -> bool needs { sql.Db, std.sys.Stdio } {
+    try {
+        let _ = sql"SELECT 1".scalar<i64>()?
+        true
+    } catch {
+        _ => {
+            std.sys.Stdio.eprintln("health: the database does not answer; the answer is 503")
+            false
+        }
+    }
+}
+
+// Go's check value: "ok" or "missing".
+priv fn check_word(ok: bool) -> str {
+    if ok { "ok" } else { "missing" }
+}
+
+// The key check. The key reader gives the key of the database (a key file, the environment, or the
+// key file of a rotation). NoKey is "missing" without a log line; any other failure to read a key is
+// "missing" too, and it is logged, since the reason is not in the answer.
+priv fn encryption_key_ok(db_path: str) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    try {
+        let _ = wrm.crypto.load_key(db_path)?
+        true
+    } catch {
+        wrm.crypto.CryptoError.NoKey => false,
+        _ => {
+            std.sys.Stdio.eprintln("health: the encryption key cannot be read; the answer is missing")
+            false
+        }
+    }
+}
+
+// The data directory check: the directory of the database file is there and is a directory (Go's
+// os.Stat and IsDir). A directory that cannot be read is not there.
+priv fn data_dir_ok(db_path: str) -> bool needs { std.sys.Fs } {
+    let dir = wrm.setup_code.file_dir(db_path)
+    try {
+        match std.sys.Fs.stat(dir)?.kind {
+            .Dir => true,
+            _ => false,
+        }
+    } catch {
+        std.sys.IoError => false,
+    }
+}

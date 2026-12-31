@@ -1,0 +1,63 @@
+namespace wrm.serve
+
+// The route tests of the health answer (health_routes.blood, main.go healthHandler): the database
+// answer, the key and the data directory checks, the status codes and bodies Go gives, the
+// Cache-Control header, and that the route needs no session. Invented names only: demo-*.
+
+const HEALTH_VERSION_JSON: str = "\"version\":\"wrm-blood 0.2.0 (Blood port of WRM PRO)\"}\n"
+
+// Healthy: the database answers, the key is there (from the environment), and the data directory (the
+// directory of wrm.db, "." in the test file system) exists. No cookie is sent: the route is public.
+test "health: 200 with Go's body when the database, the key and the data directory are ok; no session needed" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Fixed(std.sys.EnvMap.from([("ENCRYPTION_KEY", "wrm-env-key-only-for-test-1")])?), std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        let res = http.call_req(http.TestReq.get("/api/health"))
+        assert res.status == 200
+        assert (res.body_text()?) == "{\"checks\":{\"data_dir\":\"ok\",\"database\":\"ok\",\"encryption_key\":\"ok\"},\"ready\":true,\"status\":\"ok\",${HEALTH_VERSION_JSON}"
+        assert (res.header("Cache-Control") ?? "") == "no-store"
+        assert (res.header("Content-Type") ?? "") == "application/json"
+    }
+}
+
+// The database-down answer (the ping of health_route fails: no test can make Go's or Blood's `select 1`
+// fail from outside, so the answer itself is checked): 503, Go's raw body with no newline, the no-store
+// header and the JSON content type.
+test "health: the database-unavailable answer is 503 with Go's raw body and the no-store header" {
+    let res = unavailable_answer()
+    assert res.status == 503
+    assert res.content_type == "application/json"
+    assert (res.header("Cache-Control") ?? "") == "no-store"
+    match res.body {
+        .Text(t) => assert t == "{\"status\":\"error\",\"database\":\"unavailable\"}",
+        _ => assert false,
+    }
+}
+
+// No key anywhere (no environment key, no key file): 503 "degraded", the key check says missing.
+test "health: 503 degraded with the key check missing when no encryption key is found" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        let res = http.call_req(http.TestReq.get("/api/health"))
+        assert res.status == 503
+        assert (res.body_text()?) == "{\"checks\":{\"data_dir\":\"ok\",\"database\":\"ok\",\"encryption_key\":\"missing\"},\"ready\":false,\"status\":\"degraded\",${HEALTH_VERSION_JSON}"
+        assert (res.header("Cache-Control") ?? "") == "no-store"
+    }
+}
+
+// The key file of the database (wrm.db.key) is the key the reader finds: 200 with the key check ok.
+test "health: a key file next to the database counts as the key" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        std.sys.Fs.write("wrm.db.key", std.bytes.of_str("0123456789abcdef0123456789abcdef\n"))?
+        let res = http.call_req(http.TestReq.get("/api/health"))
+        assert res.status == 200
+        assert (res.body_text()?).contains("\"encryption_key\":\"ok\"")
+    }
+}
+
+// The directory of the database does not exist: 503 degraded, the data directory check says missing.
+test "health: 503 degraded with the data directory check missing when the directory is gone" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Fixed(std.sys.EnvMap.from([("ENCRYPTION_KEY", "wrm-env-key-only-for-test-1"), ("DB_PATH", "demo-gone/wrm.db")])?), std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        let res = http.call_req(http.TestReq.get("/api/health"))
+        assert res.status == 503
+        assert (res.body_text()?) == "{\"checks\":{\"data_dir\":\"missing\",\"database\":\"ok\",\"encryption_key\":\"ok\"},\"ready\":false,\"status\":\"degraded\",${HEALTH_VERSION_JSON}"
+        assert (res.header("Cache-Control") ?? "") == "no-store"
+    }
+}

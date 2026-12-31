@@ -14,6 +14,9 @@ pub struct VersionInfo {
     version: str,
 }
 
+// The build string the version and the health answers carry (main.go AppVersion).
+pub const BUILD_VERSION: str = "wrm-blood 0.2.0 (Blood port of WRM PRO)"
+
 @derive(std.Json)
 pub struct SettingWrite {
     value: str,
@@ -23,6 +26,11 @@ pub struct SettingWrite {
 service WrmApi {
     @http.get(path: "/api/version")
     fn version() -> VersionInfo
+
+    // The readiness answer (main.go healthHandler, health_routes.blood). It takes no request: it is
+    // public, and its answers (200 and 503) are built by the route.
+    @http.get(path: "/api/health")
+    fn health() -> http.Response
 
     // The settings table (main.go apiAdminSettingsHandler, GET). Both routes take the
     // request: the sign-in and the administrator check read the session cookie, and
@@ -647,7 +655,13 @@ priv fn join_choices(choices: Vec<str>) -> str {
 layer WrmApi.Sqlite: WrmApi needs { sql.Db, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Fs, std.sys.Stdio, wrm.login_limit.LoginLimit, wrm.audit_queue.AuditQueue, wrm.audit_mark_memory.AuditMarkMemory } {
 
     fn version() -> VersionInfo {
-        VersionInfo { version: "wrm-blood 0.2.0 (Blood port of WRM PRO)" }
+        VersionInfo { version: BUILD_VERSION }
+    }
+
+    // GET /api/health (health_routes.blood): the database, the encryption key and the data directory.
+    fn health() -> http.Response {
+        let env = env_map()
+        health_route(env.lookup("DB_PATH") ?? "wrm.db")
     }
 
     // GET /api/settings (main.go apiAdminSettingsHandler, GET): every setting's

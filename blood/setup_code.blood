@@ -78,7 +78,7 @@ pub fn is_active(stored: Map<str, str>) -> bool {
 
 // file_dir is the directory of the database (filepath.Dir in Go): "." when the path
 // has no directory part.
-priv fn file_dir(db_path: str) -> str {
+pub fn file_dir(db_path: str) -> str {
     let d = std.path.parent(db_path) catch { std.NotFound => "." }
     if d.len() == 0 {
         return "."
