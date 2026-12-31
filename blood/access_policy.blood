@@ -136,7 +136,7 @@ pub struct GrantTerms {
 // ─── Who-values (roles.go, jit.go) ───────────────────
 
 // jitRuleApprovers: the approvers of a rule; an empty value is "operators".
-priv fn rule_approvers(r: AccessRule) -> str {
+pub fn rule_approvers(r: AccessRule) -> str {
     if r.approvers == "" {
         return "operators"
     }
@@ -146,7 +146,7 @@ priv fn rule_approvers(r: AccessRule) -> str {
 // jitWhoParts: a request under several rules names the approvers of each, joined by " + "; an
 // approver must be allowed by all of them. A team name may contain a plus sign, so a part that is not
 // all, admins, operators or teams:... joins the part before it again.
-priv fn who_parts(who: str) -> Vec<str> {
+pub fn who_parts(who: str) -> Vec<str> {
     let out = Vec.new<str>()
     let cur = ""
     let have = false
@@ -203,7 +203,7 @@ priv fn validate_who_value(v: str, known_teams: Vec<str>) -> str fails { PolicyE
 
 // policyAllows (roles.go): whether a user with this role and these team names passes a who-value.
 // Auditors use no feature. A team name is matched without case, as the Go query does.
-priv fn policy_allows(role: str, teams: Vec<str>, value: str) -> bool {
+pub fn policy_allows(role: str, teams: Vec<str>, value: str) -> bool {
     if role == "" || role == "auditor" {
         return false
     }
@@ -232,7 +232,7 @@ priv fn policy_allows(role: str, teams: Vec<str>, value: str) -> bool {
 }
 
 // jitWhoAllows (jit.go): every part of a request's who-value passes.
-priv fn who_allows(role: str, teams: Vec<str>, who: str) -> bool {
+pub fn who_allows(role: str, teams: Vec<str>, who: str) -> bool {
     for p in who_parts(who) {
         if !policy_allows(role, teams, p) {
             return false
@@ -243,7 +243,7 @@ priv fn who_allows(role: str, teams: Vec<str>, who: str) -> bool {
 
 // jitApproverAllowed (jit.go): the approver may decide a request of another person. An empty who-value
 // means administrators only (Go's isAdminUser: the role is "admin" exactly when is_admin is set).
-priv fn approver_allowed(actor_id: i64, requester_id: i64, role: str, teams: Vec<str>, who: str) -> bool {
+pub fn approver_allowed(actor_id: i64, requester_id: i64, role: str, teams: Vec<str>, who: str) -> bool {
     if actor_id <= 0 || requester_id == actor_id {
         return false
     }
@@ -262,7 +262,7 @@ priv fn approver_allowed(actor_id: i64, requester_id: i64, role: str, teams: Vec
 // win, a reason is required when any rule wants one, and the approvers are every rule's (joined by
 // " + "). Without a rule the settings and "operators" hold. The default is kept at most the maximum
 // and at least 1, except with no rule, where Go returns the settings as they are.
-priv fn effective_terms(rules: Vec<AccessRule>, s: RuleSettings) -> Effective {
+pub fn effective_terms(rules: Vec<AccessRule>, s: RuleSettings) -> Effective {
     let max = s.max_minutes
     if max <= 0 {
         max = FALLBACK_MAX_MINUTES
@@ -303,7 +303,7 @@ priv fn effective_terms(rules: Vec<AccessRule>, s: RuleSettings) -> Effective {
 
 // The minutes and reason checks of apiAccessCreateRequest (jit.go, inline in the handler). minutes None
 // or 0 asks for the default. The reason is trimmed before the check. Returns the minutes of the request.
-priv fn check_request(eff: Effective, minutes: Option<i64>, reason: str) -> i64 fails { PolicyError } {
+pub fn check_request(eff: Effective, minutes: Option<i64>, reason: str) -> i64 fails { PolicyError } {
     let m = eff.default_minutes
     match minutes {
         .Some(v) => {
@@ -463,7 +463,7 @@ priv fn in_folder(folders: Vec<FolderNode>, m: ConnMeta, folder_id: i64) -> bool
 
 // inScope: the connection is the one the scope names, is in the folder it names, or carries the tag.
 // A value that is not an integer names no connection or folder (Go's Atoi gives 0 there).
-priv fn in_scope(folders: Vec<FolderNode>, kind: str, value: str, m: ConnMeta) -> bool {
+pub fn in_scope(folders: Vec<FolderNode>, kind: str, value: str, m: ConnMeta) -> bool {
     let id = match go_atoi(std.text.trim(value)) {
         .Some(n) => n,
         .None => 0,
@@ -481,7 +481,7 @@ priv fn in_scope(folders: Vec<FolderNode>, kind: str, value: str, m: ConnMeta) -
 }
 
 // scopeRules: the rules without an owner restriction that name this scope (a tag or a folder).
-priv fn scope_rules(rules: Vec<AccessRule>, kind: str, value: str) -> Vec<AccessRule> {
+pub fn scope_rules(rules: Vec<AccessRule>, kind: str, value: str) -> Vec<AccessRule> {
     let out = Vec.new<AccessRule>()
     for r in rules {
         if r.owner_id == 0 && r.scope_kind == kind && same_fold(r.scope_value, value) {
@@ -492,20 +492,20 @@ priv fn scope_rules(rules: Vec<AccessRule>, kind: str, value: str) -> Vec<Access
 }
 
 // covers: the rule protects the connection: its owner restriction (0 = any) and its scope match.
-priv fn covers(folders: Vec<FolderNode>, r: AccessRule, m: ConnMeta) -> bool {
+pub fn covers(folders: Vec<FolderNode>, r: AccessRule, m: ConnMeta) -> bool {
     (r.owner_id <= 0 || m.user_id == r.owner_id) && in_scope(folders, r.scope_kind, r.scope_value, m)
 }
 
 // appliesTo: the rule covers the connection, and the person is not its owner with standing access
 // (applies_to_owner = false).
-priv fn applies_to(folders: Vec<FolderNode>, user_id: i64, r: AccessRule, m: ConnMeta) -> bool {
+pub fn applies_to(folders: Vec<FolderNode>, user_id: i64, r: AccessRule, m: ConnMeta) -> bool {
     (r.applies_to_owner || m.user_id != user_id) && covers(folders, r, m)
 }
 
 // bindsOthers: the rule on connection c also holds for the other connection m to the same server. A
 // rule by connection always does; a scope the person chose (a tag, a folder) binds only the connections
 // of the person, of an administrator, or with the person's own vault or BMC credential.
-priv fn binds_others(user_id: i64, r: AccessRule, c: ConnMeta, m: ConnMeta) -> bool {
+pub fn binds_others(user_id: i64, r: AccessRule, c: ConnMeta, m: ConnMeta) -> bool {
     r.scope_kind == SCOPE_CONNECTION || c.owner_admin || c.user_id == user_id || c.user_id == m.user_id || c.user_id == m.cred_owner || c.user_id == m.bmc_owner
 }
 
@@ -551,7 +551,7 @@ priv fn teams_prefix(v: str) -> bool {
 
 // strconv.Atoi on text: an optional sign and digits. None for anything else, and for a number out of
 // the int64 range (Go's Atoi also reports that as an error).
-priv fn go_atoi(s: str) -> Option<i64> {
+pub fn go_atoi(s: str) -> Option<i64> {
     try { .Some(std.num.parse_i64(s)?) } catch { std.Malformed | std.Overflow => .None }
 }
 

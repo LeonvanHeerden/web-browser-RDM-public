@@ -1,0 +1,184 @@
+namespace wrm.access_requests
+
+// The requests and grants of just-in-time access in Blood (jit.go accessRequestCols, loadAccessRequests and
+// the writes of the request, approval and denial routes). Slice 2 of the JIT port. The table is
+// access_requests (access_store.blood). Every read here is one Go statement; the names a view shows are
+// read by the route (access_routes.blood), not here.
+//
+// Times are the RFC 3339 text Go writes (nowRFC); a comparison of two such texts is a comparison of their
+// instants, as Go's SQL comparison makes it, so the queries compare the text.
+
+// One access_requests row (accessRequest). Nullable columns read as 0 (COALESCE, as Go's accessRequestCols).
+@derive(sql.Row)
+pub struct RequestRow {
+    id: i64,
+    user_id: i64,
+    conn_id: i64,
+    scope_kind: str,
+    scope_value: str,
+    reason: str,
+    ticket: str,
+    minutes: i64,
+    status: str,
+    requested_at: str,
+    decided_by: i64,
+    decided_at: str,
+    decision_note: str,
+    starts_at: str,
+    expires_at: str,
+    revoked_by: i64,
+    revoked_at: str,
+    rule_id: i64,
+    approvers: str,
+    max_minutes: i64,
+    used_at: str,
+    expiring_notified: i64,
+    target: str,
+}
+
+// The column list of every read (jit.go accessRequestCols, in Go's order).
+pub const REQUEST_COLS: str = "id, user_id, COALESCE(conn_id, 0) AS conn_id, scope_kind, scope_value, reason, ticket, minutes, status, requested_at, COALESCE(decided_by, 0) AS decided_by, decided_at, decision_note, starts_at, expires_at, COALESCE(revoked_by, 0) AS revoked_by, revoked_at, COALESCE(rule_id, 0) AS rule_id, approvers, max_minutes, used_at, expiring_notified, target"
+
+@derive(sql.Row, Copy)
+pub struct CountN {
+    n: i64,
+}
+
+// One request by id (jit.go loadAccessRequest); None when it is not there.
+pub fn get(id: i64) -> Option<RequestRow> needs { sql.Db } fails { sql.Error } {
+    let rows = sql"SELECT ${sql.frag(REQUEST_COLS)} FROM access_requests WHERE id = $id".query_as<RequestRow>()?
+    if rows.len() == 0 {
+        return .None
+    }
+    .Some(rows[0].clone())
+}
+
+// The newest 200 requests of a person (apiAccessListRequests).
+pub fn of_user(user_id: i64) -> Vec<RequestRow> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT ${sql.frag(REQUEST_COLS)} FROM access_requests WHERE user_id = $user_id ORDER BY id DESC LIMIT 200".query_as<RequestRow>()?
+}
+
+// The pending requests, the oldest first (jitPendingForUser reads them all and filters by approver).
+pub fn pending() -> Vec<RequestRow> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT ${sql.frag(REQUEST_COLS)} FROM access_requests WHERE status = 'pending' ORDER BY requested_at, id".query_as<RequestRow>()?
+}
+
+// The grants of a person that are approved and not yet expired, the one that ends first first
+// (apiAccessGrantsHandler). now is the RFC 3339 text of the moment.
+pub fn active_of_user(user_id: i64, now: str) -> Vec<RequestRow> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT ${sql.frag(REQUEST_COLS)} FROM access_requests WHERE user_id = $user_id AND status = 'approved' AND expires_at > $now ORDER BY expires_at".query_as<RequestRow>()?
+}
+
+// The five newest requests of a person (jitRecentGrantsFor).
+pub fn recent_of_user(user_id: i64) -> Vec<RequestRow> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT ${sql.frag(REQUEST_COLS)} FROM access_requests WHERE user_id = $user_id ORDER BY id DESC LIMIT 5".query_as<RequestRow>()?
+}
+
+// The approved, unexpired grants of other people (jitRevocable reads them all and filters by approver).
+pub fn active_of_others(user_id: i64, now: str) -> Vec<RequestRow> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT ${sql.frag(REQUEST_COLS)} FROM access_requests WHERE status = 'approved' AND expires_at > $now AND user_id <> $user_id ORDER BY expires_at, id".query_as<RequestRow>()?
+}
+
+// How many approved, unexpired grants a person has (jitActiveGrantCount).
+pub fn active_count(user_id: i64, now: str) -> i64 needs { sql.Db } fails { sql.Error } {
+    let rows = sql"SELECT COUNT(1) AS n FROM access_requests WHERE user_id = $user_id AND status = 'approved' AND expires_at > $now".query_as<CountN>()?
+    rows[0].n
+}
+
+// The fields of a new pending request. A scope request has no connection (conn_id 0) and no target ("").
+pub struct NewRequest {
+    user_id: i64,
+    conn_id: i64,
+    scope_kind: str,
+    scope_value: str,
+    reason: str,
+    ticket: str,
+    minutes: i64,
+    requested_at: str,
+    rule_id: i64,
+    approvers: str,
+    max_minutes: i64,
+    target: str,
+}
+
+// Stores a pending request and answers its id (jit.go: the connection branch and the scope branch).
+pub fn insert_request(r: NewRequest) -> i64 needs { sql.Db } fails { sql.Error } {
+    let user_id = r.user_id
+    let conn_id = r.conn_id
+    let scope_kind = r.scope_kind
+    let scope_value = r.scope_value
+    let reason = r.reason
+    let ticket = r.ticket
+    let minutes = r.minutes
+    let requested_at = r.requested_at
+    let rule_id = r.rule_id
+    let approvers = r.approvers
+    let max_minutes = r.max_minutes
+    let target = r.target
+    let _ = sql"INSERT INTO access_requests (user_id, conn_id, scope_kind, scope_value, reason, ticket, minutes, status, requested_at, rule_id, approvers, max_minutes, target) VALUES ($user_id, NULLIF($conn_id, 0), $scope_kind, $scope_value, $reason, $ticket, $minutes, 'pending', $requested_at, $rule_id, $approvers, $max_minutes, $target)".exec()?
+    sql.scalar<i64>("SELECT last_insert_rowid()", [])?
+}
+
+// The cancel of a pending request (apiAccessDecision, cancel): the rows changed, 0 when it was decided first.
+pub fn cancel(id: i64) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"UPDATE access_requests SET status = 'cancelled' WHERE id = $id AND status = 'pending'".exec()?
+}
+
+// The approval of a pending request, with its terms (apiAccessDecision, approve): the rows changed.
+pub fn approve(id: i64, decided_by: i64, decided_at: str, note: str, expires_at: str, minutes: i64, approvers: str, target: str) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"UPDATE access_requests SET status = 'approved', decided_by = $decided_by, decided_at = $decided_at, decision_note = $note, starts_at = $decided_at, expires_at = $expires_at, minutes = $minutes, approvers = $approvers, target = $target WHERE id = $id AND status = 'pending'".exec()?
+}
+
+// The denial of a pending request (apiAccessDecision, deny): the rows changed.
+pub fn deny(id: i64, decided_by: i64, decided_at: str, note: str) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"UPDATE access_requests SET status = 'denied', decided_by = $decided_by, decided_at = $decided_at, decision_note = $note WHERE id = $id AND status = 'pending'".exec()?
+}
+
+// The revoke of an approved grant (apiAccessDecision, revoke): the rows changed.
+pub fn revoke(id: i64, revoked_by: i64, revoked_at: str) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"UPDATE access_requests SET status = 'revoked', revoked_by = $revoked_by, revoked_at = $revoked_at WHERE id = $id AND status = 'approved'".exec()?
+}
+
+// The name and the address of a connection (jitEnrichRequest): "" for both when it is gone.
+pub fn conn_name_host(conn_id: i64) -> (str, str) needs { sql.Db } fails { sql.Error } {
+    let rows = sql"SELECT COALESCE(name, '') AS name, COALESCE(host, '') AS host FROM connections WHERE id = $conn_id".query_as<ConnNameRow>()?
+    if rows.len() == 0 {
+        return ("", "")
+    }
+    (rows[0].name.clone(), rows[0].host.clone())
+}
+
+@derive(sql.Row)
+priv struct ConnNameRow {
+    name: str,
+    host: str,
+}
+
+// The name of a folder or connection a scope names (jitScopeName): "" when the scope is gone or a tag.
+pub fn scope_name(kind: str, value: str) -> str needs { sql.Db } fails { sql.Error } {
+    let id = match wrm.access_policy.go_atoi(std.text.trim(value)) {
+        .Some(n) => n,
+        .None => 0,
+    }
+    if id <= 0 {
+        return ""
+    }
+    if kind == "connection" {
+        let rows = sql"SELECT COALESCE(name, '') AS name FROM connections WHERE id = $id".query_as<NameRow>()?
+        if rows.len() > 0 {
+            return rows[0].name.clone()
+        }
+    }
+    if kind == "folder" {
+        let rows = sql"SELECT COALESCE(name, '') AS name FROM folders WHERE id = $id".query_as<NameRow>()?
+        if rows.len() > 0 {
+            return rows[0].name.clone()
+        }
+    }
+    ""
+}
+
+@derive(sql.Row)
+priv struct NameRow {
+    name: str,
+}

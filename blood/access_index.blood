@@ -1,0 +1,534 @@
+namespace wrm.access_index
+
+// The matching index of just-in-time access (JIT) in Blood: Go's loadJITIndex and jitIndex (jit.go,
+// jit_scope.go), the part that names a server. The pure matching is access_policy.blood; this module
+// reads the database for it and answers the server names.
+//
+// What is read, once per check: the rules (access_rules), the connections with their effective jump host
+// (helpers.go effJumpSQL: a folder's jump host applies when the connection has none), the folders (their
+// owner and parent), and the trusted SSH host keys (known_hosts). The folder columns Go adds by migration
+// (parent_id, jump_conn_id, proxy_id) are made by access_store.blood, so a database this build wrote has
+// them too.
+//
+// Refused with Unported (403, the request or the change is not made): a connection with a proxy, a BMC or
+// a vault login, on itself or on a hop of its route (owner decision (g): they stay refused under JIT); any
+// BMC in the database while rules exist (its addresses name servers that are not read here); an IPv6
+// address; a port that is not digits; an IPv4 spelling that inet_aton reads (10.1, 0x0a000001, 012.0.0.1).
+// Go normalises those; this build does not, so it refuses rather than under-match. A rule set that cannot
+// be read is 503 (jitReadError).
+
+// Go's errJITUnreadable text.
+pub const UNREADABLE_MESSAGE: str = "The access rules cannot be read right now. Try again in a moment."
+// A connection this build cannot match exactly (see the header).
+pub const UNPORTED_MESSAGE: str = "Just-in-time access for this connection is not ported to this build yet: make this change in WRM PRO."
+
+// A refusal: the HTTP status and the text Go's jitError carries.
+pub struct Refusal {
+    code: u16,
+    msg: str,
+}
+
+// One connection as the matching reads it (jitConnMeta). jump_id: the effective jump host, 0 = none.
+// unported: a proxy, a BMC or a vault login is set on it.
+pub struct IdxConn {
+    id: i64,
+    name: str,
+    host: str,
+    protocol: str,
+    user_id: i64,
+    owner_admin: bool,
+    folder_id: Option<i64>,
+    tags: Vec<str>,
+    jump_id: i64,
+    unported: bool,
+}
+
+// One trusted host key (known_hosts): the name it is kept under and the key.
+pub struct HostKey {
+    host: str,
+    key: str,
+}
+
+// The rules, the connections, the folders and the host keys of one check.
+pub struct Index {
+    rules: Vec<wrm.access_policy.AccessRule>,
+    conns: Vec<IdxConn>,
+    folders: Vec<wrm.access_policy.FolderNode>,
+    host_keys: Vec<HostKey>,
+    bmc_any: bool,
+}
+
+// One rule a person needs a grant for: conn is the connection it covers, server the server of the route it
+// was found for (jitNeed).
+pub struct Need {
+    rule: wrm.access_policy.AccessRule,
+    conn: IdxConn,
+    server: str,
+}
+
+// access_rules rows (jit.go accessRuleCols); the boolean columns as 0 and 1.
+@derive(sql.Row)
+priv struct RuleRow {
+    id: i64,
+    scope_kind: str,
+    scope_value: str,
+    owner_id: i64,
+    approvers: str,
+    max_minutes: i64,
+    default_minutes: i64,
+    require_reason: i64,
+    applies_to_owner: i64,
+    created_by: i64,
+    created_at: str,
+}
+
+@derive(sql.Row)
+priv struct ConnRow {
+    id: i64,
+    name: str,
+    host: str,
+    protocol: str,
+    user_id: i64,
+    is_admin: i64,
+    folder_id: Option<i64>,
+    tags: str,
+    jump_id: i64,
+    unported: i64,
+}
+
+@derive(sql.Row, Copy)
+priv struct FolderRow {
+    id: i64,
+    owner: i64,
+    parent: i64,
+}
+
+@derive(sql.Row)
+priv struct HostRow {
+    host: str,
+    public_key: str,
+}
+
+@derive(sql.Row, Copy)
+priv struct CountN {
+    n: i64,
+}
+
+// One rule by id (jit.go loadAccessRule); None when it is gone.
+pub fn load_rule(id: i64) -> Option<wrm.access_policy.AccessRule> needs { sql.Db } fails { sql.Error } {
+    for r in load_rules()? {
+        if r.id == id {
+            return .Some(r.clone())
+        }
+    }
+    .None
+}
+
+// The rules of the database, in id order (jit.go loadAccessRules).
+pub fn load_rules() -> Vec<wrm.access_policy.AccessRule> needs { sql.Db } fails { sql.Error } {
+    let rows = sql"SELECT id, scope_kind, scope_value, owner_id, approvers, max_minutes, default_minutes, require_reason, applies_to_owner, created_by, created_at FROM access_rules ORDER BY id".query_as<RuleRow>()?
+    let out = Vec.new<wrm.access_policy.AccessRule>()
+    for r in rows {
+        out.push(wrm.access_policy.AccessRule { id: r.id, scope_kind: r.scope_kind.clone(), scope_value: r.scope_value.clone(), owner_id: r.owner_id, approvers: r.approvers.clone(), max_minutes: r.max_minutes, default_minutes: r.default_minutes, require_reason: r.require_reason == 1, applies_to_owner: r.applies_to_owner == 1, created_by: r.created_by, created_at: r.created_at.clone() })
+    }
+    out
+}
+
+// Reads the rules and, when there are any, what they are matched against (loadJITIndex). A read that fails
+// is the unreadable refusal (jitReadError).
+pub fn load() -> Index needs { sql.Db, std.sys.Stdio } fails { Refusal } {
+    let rules = try { load_rules()? } catch {
+        _ => fail unreadable(),
+    }
+    // The connections are read even without rules: a request for a connection reads its meta first (Go's
+    // loadJitConnMeta), and a rule-less answer then says that no rule applies.
+    let ix = Index { rules: rules, conns: Vec.new<IdxConn>(), folders: Vec.new<wrm.access_policy.FolderNode>(), host_keys: Vec.new<HostKey>(), bmc_any: false }
+    try { read_rest(move ix)? } catch {
+        _ => fail unreadable(),
+    }
+}
+
+priv fn unreadable() -> Refusal needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("jit: read access rules: the database did not answer")
+    Refusal { code: 503, msg: UNREADABLE_MESSAGE }
+}
+
+// The connections, folders, host keys and the BMC flag, read into the index.
+priv fn read_rest(move ix: Index) -> Index needs { sql.Db } fails { sql.Error } {
+    let conns = sql"SELECT c.id AS id, COALESCE(c.name, '') AS name, COALESCE(c.host, '') AS host, COALESCE(c.protocol, '') AS protocol, COALESCE(c.user_id, 0) AS user_id, COALESCE((SELECT u.is_admin FROM users u WHERE u.id = c.user_id AND u.disabled = 0), 0) AS is_admin, c.folder_id AS folder_id, COALESCE(c.tags, '') AS tags, CASE WHEN c.protocol = 'SERIAL' THEN 0 WHEN c.jump_conn_id IS NULL THEN CASE WHEN f.jump_conn_id = c.id THEN 0 ELSE COALESCE(f.jump_conn_id, 0) END WHEN c.jump_conn_id < 0 THEN 0 ELSE c.jump_conn_id END AS jump_id, CASE WHEN c.auth_method IN ('CREDENTIAL', 'KEY_REF') OR COALESCE(c.bmc, '') <> '' OR (CASE WHEN c.protocol = 'SERIAL' THEN 0 WHEN c.proxy_id IS NULL THEN COALESCE(f.proxy_id, 0) WHEN c.proxy_id < 0 THEN 0 ELSE c.proxy_id END) <> 0 THEN 1 ELSE 0 END AS unported FROM connections c LEFT JOIN folders f ON f.id = c.folder_id AND f.user_id = c.user_id ORDER BY c.id".query_as<ConnRow>()?
+    for c in conns {
+        ix.conns.push(IdxConn { id: c.id, name: c.name.clone(), host: c.host.clone(), protocol: c.protocol.clone(), user_id: c.user_id, owner_admin: c.is_admin == 1, folder_id: c.folder_id, tags: parse_tags(c.tags), jump_id: c.jump_id, unported: c.unported == 1 })
+    }
+    let bmc = sql"SELECT COUNT(1) AS n FROM connections WHERE COALESCE(bmc, '') <> ''".query_as<CountN>()?
+    ix.bmc_any = bmc[0].n > 0
+    let folders = sql"SELECT id, COALESCE(user_id, 0) AS owner, COALESCE(parent_id, 0) AS parent FROM folders".query_as<FolderRow>()?
+    for f in folders {
+        ix.folders.push(wrm.access_policy.FolderNode { id: f.id, owner: f.owner, parent: f.parent })
+    }
+    let hosts = sql"SELECT host, public_key FROM known_hosts WHERE key_type NOT LIKE 'tls%'".query_as<HostRow>()?
+    for h in hosts {
+        ix.host_keys.push(HostKey { host: h.host.clone(), key: h.public_key.clone() })
+    }
+    ix
+}
+
+// The tags of a connection (inventory.go parseTags): the stored list split at commas, blanks dropped.
+priv fn parse_tags(s: str) -> Vec<str> {
+    let out = Vec.new<str>()
+    for p in s.split(",") {
+        let t = std.text.trim(p)
+        if t != "" {
+            out.push(t)
+        }
+    }
+    out
+}
+
+// ─── Names of servers (hostkeys.go, main.go, helpers.go, tunnels.go) ───
+
+// ensurePort: the address with the port its protocol implies, unless it names one already.
+priv fn ensure_port(host: str, protocol: str) -> str fails { Refusal } {
+    if colon_count(std.text.trim_matches(host, "[]")) > 1 {
+        fail unported()
+    }
+    if host.contains(":") {
+        return host.clone()
+    }
+    let p = std.text.upper(protocol)
+    if p == "FTP" || p == "FTPS" {
+        return "${host}:21"
+    }
+    if p == "HTTP" {
+        return "${host}:80"
+    }
+    if p == "HTTPS" {
+        return "${host}:443"
+    }
+    if p == "RDP" {
+        return "${host}:3389"
+    }
+    if p == "VNC" {
+        return "${host}:5900"
+    }
+    if p == "TELNET" {
+        return "${host}:23"
+    }
+    if p == "SERIAL" {
+        return host.clone()
+    }
+    "${host}:22"
+}
+
+priv fn unported() -> Refusal {
+    Refusal { code: 403, msg: UNPORTED_MESSAGE }
+}
+
+// normalizeHostKeyHost: the normal form of host:port (lower case, no dot at the end, an IPv4 address in its
+// dotted form, the port as a number). A text without a port is only lower-cased, as Go's error branch does.
+priv fn normalize_hostport(hp: str) -> str fails { Refusal } {
+    let colons = colon_count(hp)
+    if colons == 0 {
+        return std.text.lower(hp)
+    }
+    if colons > 1 {
+        fail unported()
+    }
+    let parts: Vec<str> = hp.split(":")
+    let port = parts[1].clone()
+    if !is_digits(port) || port.len() > 5 {
+        fail unported()
+    }
+    let n = match wrm.access_policy.go_atoi(port) {
+        .Some(v) => v,
+        .None => fail unported(),
+    }
+    if n > 65535 {
+        fail unported()
+    }
+    "${normalize_host(parts[0].clone())?}:${std.text.show(n)}"
+}
+
+// normalizeHost: lower case, trimmed, one dot at the end removed. An IPv4 address in its dotted form stays.
+// A spelling that inet_aton reads as a number (every label decimal, or 0x and hex) is refused.
+priv fn normalize_host(raw: str) -> str fails { Refusal } {
+    let h = std.text.trim(std.text.lower(raw))
+    let t = if h.ends_with(".") { h[0..h.len() - 1].clone() } else { h.clone() }
+    if t.contains(":") {
+        fail unported()
+    }
+    if is_dotted_quad(t) {
+        return t
+    }
+    let numeric = t.len() > 0
+    for l in t.split(".") {
+        let hexed = l.starts_with("0x") && is_hex(l[2..l.len()].clone())
+        if !is_digits(l) && !hexed {
+            numeric = false
+        }
+    }
+    if numeric {
+        fail unported()
+    }
+    t
+}
+
+// hostOnly: the host of a host:port, a bracketed address unbracketed. IPv6 is refused.
+priv fn host_only(hp: str) -> str fails { Refusal } {
+    let colons = colon_count(hp)
+    if colons > 1 {
+        fail unported()
+    }
+    if colons == 1 {
+        let parts: Vec<str> = hp.split(":")
+        return std.text.trim_matches(parts[0].clone(), "[]")
+    }
+    std.text.trim_matches(hp, "[]")
+}
+
+// isLoopbackHost: empty, localhost, or an address in 127/8.
+priv fn is_loopback_host(h0: str) -> bool {
+    let h = std.text.trim_matches(std.text.trim(h0), "[]")
+    if h == "" || std.text.lower(h) == "localhost" {
+        return true
+    }
+    let parts: Vec<str> = h.split(".")
+    parts.len() == 4 && parts[0] == "127"
+}
+
+// userHostKey: the name of a host key that counts for one user's connections only.
+priv fn user_host_key(user_id: i64, host: str) -> str {
+    "user-${std.text.show(user_id)}://${host}"
+}
+
+// jitIndex.server: the server the connection reaches. A loopback address behind a jump host is a port of
+// that host.
+pub fn server_of(ix: Index, c: IdxConn) -> str fails { Refusal } {
+    let proto = std.text.upper(c.protocol)
+    if proto == "SERIAL" {
+        return "serial:${std.text.trim(c.host)}"
+    }
+    let full = normalize_hostport(ensure_port(std.text.trim(c.host), proto)?)?
+    if c.jump_id > 0 && colon_count(full) == 1 {
+        let parts: Vec<str> = full.split(":")
+        if is_loopback_host(parts[0].clone()) {
+            match conn_of(ix, c.jump_id) {
+                .Some(j) => return "${normalize_host(host_only(j.host)?)?}:${parts[1].clone()}",
+                .None => {}
+            }
+        }
+    }
+    full
+}
+
+// The connection with this id, when it is in the index.
+pub fn conn_of(ix: Index, id: i64) -> Option<IdxConn> {
+    for c in ix.conns {
+        if c.id == id {
+            return .Some(c.clone())
+        }
+    }
+    .None
+}
+
+// serverKeys: the server, and the trusted SSH host key of it under the shared name and the user's own.
+priv fn server_keys(ix: Index, c: IdxConn) -> Vec<str> fails { Refusal } {
+    let keys = Vec.new<str>()
+    keys.push(server_of(ix, c)?)
+    if is_ssh(c.protocol) && ix.host_keys.len() > 0 {
+        let host = normalize_hostport(ensure_port(c.host, c.protocol)?)?
+        for h in [host.clone(), user_host_key(c.user_id, host)] {
+            match host_key(ix, h) {
+                .Some(k) => keys.push("key ${k}"),
+                .None => {}
+            }
+        }
+    }
+    keys
+}
+
+// isSSHProtocol: SSH, SFTP, or no protocol.
+priv fn is_ssh(protocol: str) -> bool {
+    let p = std.text.upper(protocol)
+    p == "SSH" || p == "SFTP" || p == ""
+}
+
+// The trusted key kept under a name, when there is one.
+priv fn host_key(ix: Index, host: str) -> Option<str> {
+    for h in ix.host_keys {
+        if h.host == host && h.key != "" {
+            return .Some(h.key.clone())
+        }
+    }
+    .None
+}
+
+// route (jitIndex.route): the connection, then the connections it is reached through (its jump hosts, each
+// in turn). A hop that is unported refuses the route.
+pub fn route_of(ix: Index, m: IdxConn) -> Vec<IdxConn> fails { Refusal } {
+    if m.unported {
+        fail unported()
+    }
+    let out = Vec.new<IdxConn>()
+    out.push(m.clone())
+    let i: u64 = 0
+    while i < out.len() {
+        let cur = out[i].clone()
+        if cur.jump_id > 0 {
+            match conn_of(ix, cur.jump_id) {
+                .Some(h) => {
+                    if h.unported {
+                        fail unported()
+                    }
+                    if !has_id(out, h.id) {
+                        out.push(h.clone())
+                    }
+                }
+                .None => {}
+            }
+        }
+        i = i + 1u64
+    }
+    out
+}
+
+priv fn has_id(list: Vec<IdxConn>, id: i64) -> bool {
+    for c in list {
+        if c.id == id {
+            return true
+        }
+    }
+    false
+}
+
+// routeServers: the servers of the route, the text a request keeps (its grant ends with the address it was
+// asked for).
+pub fn route_servers(ix: Index, m: IdxConn) -> str fails { Refusal } {
+    let names = Vec.new<str>()
+    for hop in route_of(ix, m)? {
+        names.push(server_of(ix, hop)?)
+    }
+    std.text.join(names, " ")
+}
+
+// sameServer: the connection, then every other saved connection with a key of the same server, in id order.
+pub fn same_server(ix: Index, m: IdxConn) -> Vec<IdxConn> fails { Refusal } {
+    let mine = server_keys(ix, m)?
+    let out = Vec.new<IdxConn>()
+    out.push(m.clone())
+    for c in ix.conns {
+        if c.id == m.id {
+            continue
+        }
+        let shared = false
+        for k in server_keys(ix, c)? {
+            if mine.contains(k) {
+                shared = true
+            }
+        }
+        if shared {
+            out.push(c.clone())
+        }
+    }
+    out
+}
+
+// The policy's view of a connection (access_policy.blood ConnMeta). The vault and BMC owners are 0: a
+// connection with either is unported and refused before an owner is compared.
+pub fn meta_of(c: IdxConn) -> wrm.access_policy.ConnMeta {
+    wrm.access_policy.ConnMeta { id: c.id, user_id: c.user_id, folder_id: c.folder_id, tags: c.tags.clone(), owner_admin: c.owner_admin, cred_owner: 0, bmc_owner: 0 }
+}
+
+// The scope-wide rules a request names (jitIndex.scopeRules): no owner restriction, this scope.
+pub fn scope_rules_of(ix: Index, kind: str, value: str) -> Vec<wrm.access_policy.AccessRule> {
+    wrm.access_policy.scope_rules(ix.rules, kind, value)
+}
+
+// The rules of a need list, in its order.
+pub fn need_rules(needs: Vec<Need>) -> Vec<wrm.access_policy.AccessRule> {
+    let out = Vec.new<wrm.access_policy.AccessRule>()
+    for n in needs {
+        out.push(n.rule.clone())
+    }
+    out
+}
+
+// needs (jitIndex.needs): the rules that hold when user opens m, those of m's route first, then the
+// connections of each server the route reaches. Refused while a BMC is in the database and rules exist.
+pub fn needs_of(ix: Index, user: i64, m: IdxConn) -> Vec<Need> fails { Refusal } {
+    let out = Vec.new<Need>()
+    if ix.rules.len() == 0 {
+        return out
+    }
+    if ix.bmc_any {
+        fail unported()
+    }
+    let folders = ix.folders.clone()
+    let seen = Vec.new<str>()
+    for hop in route_of(ix, m)? {
+        let server = server_of(ix, hop)?
+        for c in same_server(ix, hop)? {
+            for r in ix.rules {
+                let key = "${std.text.show(r.id)}:${std.text.show(c.id)}"
+                let cm = meta_of(c)
+                let mm = meta_of(m)
+                if seen.contains(key.clone()) || !wrm.access_policy.applies_to(folders, user, r, cm) || (c.id != hop.id && !wrm.access_policy.binds_others(user, r, cm, mm)) {
+                    continue
+                }
+                seen.push(key)
+                out.push(Need { rule: r.clone(), conn: c.clone(), server: server.clone() })
+            }
+        }
+    }
+    out
+}
+
+// The number of colons in a text.
+priv fn colon_count(s: str) -> u64 {
+    s.split(":").len() - 1u64
+}
+
+// Whether the text is all decimal digits (and not empty).
+priv fn is_digits(s: str) -> bool {
+    if s.len() == 0 {
+        return false
+    }
+    for b in std.bytes.of_str(s) {
+        if b < 48u8 || b > 57u8 {
+            return false
+        }
+    }
+    true
+}
+
+// Whether the text is all lower-case hex digits (an empty text counts as yes).
+priv fn is_hex(s: str) -> bool {
+    for b in std.bytes.of_str(s) {
+        let decimal = b >= 48u8 && b <= 57u8
+        let letter = b >= 97u8 && b <= 102u8
+        if !decimal && !letter {
+            return false
+        }
+    }
+    true
+}
+
+// A dotted IPv4 address in its one canonical form: four decimal parts from 0 to 255, no leading zero.
+priv fn is_dotted_quad(h: str) -> bool {
+    let parts: Vec<str> = h.split(".")
+    if parts.len() != 4 {
+        return false
+    }
+    for p in parts {
+        if !is_digits(p) || p.len() > 3 || (p.len() > 1 && p.starts_with("0")) {
+            return false
+        }
+        let v = match wrm.access_policy.go_atoi(p) {
+            .Some(n) => n,
+            .None => return false,
+        }
+        if v > 255 {
+            return false
+        }
+    }
+    true
+}
