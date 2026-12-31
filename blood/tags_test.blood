@@ -9,6 +9,70 @@ priv fn tn(raw: str) -> str {
     }
 }
 
+// The fixture's hex code points (space separated, "-" for an empty text) as their code points.
+priv fn hexval(c: u8) -> u32 {
+    if c >= 97u8 && c <= 102u8 {
+        (c - 87u8).to_u32()
+    } else if c >= 65u8 && c <= 70u8 {
+        (c - 55u8).to_u32()
+    } else {
+        (c - 48u8).to_u32()
+    }
+}
+
+priv fn hex_cps(s: str) -> Vec<u32> {
+    let out = Vec.new<u32>()
+    if s == "-" {
+        return out
+    }
+    let b = std.bytes.of_str(s)
+    let n = b.len()
+    let v: u32 = 0
+    let have = false
+    let i: u64 = 0
+    while i <= n {
+        let c: u8 = if i < n { b[i] } else { 32u8 }
+        if c == 32u8 {
+            if have {
+                out.push(v)
+                v = 0u32
+                have = false
+            }
+        } else {
+            v = v * 16u32 + hexval(c)
+            have = true
+        }
+        i += 1u64
+    }
+    out
+}
+
+// The text of the code points; with skip_gap the gap characters are left out (the text Go would see
+// after dropping them).
+priv fn cps_text(cps: Vec<u32>, skip_gap: bool) -> str {
+    let out = std.text.Builder.new()
+    let i: u64 = 0
+    while i < cps.len() {
+        let u = cps[i]
+        if !(skip_gap && is_gap(u)) {
+            out.push_char(std.text.Char(u))
+        }
+        i += 1u64
+    }
+    out.finish()
+}
+
+priv fn cps_has_gap(cps: Vec<u32>) -> bool {
+    let i: u64 = 0
+    while i < cps.len() {
+        if is_gap(cps[i]) {
+            return true
+        }
+        i += 1u64
+    }
+    false
+}
+
 test "tags: the ASCII rules: lower case, words joined with a dash, the colon spaces dropped, the other characters stripped" {
     assert tn("Env : Prod") == "env:prod"
     assert tn("  Web   Server  ") == "web-server"
@@ -57,4 +121,33 @@ test "tags: is_gap covers the ends of a range and leaves the letters next to it"
     assert !is_gap(65u32)
     assert !is_gap(0xE000u32)
     assert !is_gap(0x10FFFFu32)
+}
+
+test "tags: the Go 17.0.0 fixture (testdata/tags_go17_matrix.txt) gives Go's answer; a refusal only for a gap character, and then Go's answer without it" {
+    provide { std.sys.SystemFs } {
+        let text = std.sys.Fs.read_text("testdata/tags_go17_matrix.txt")?
+        let lines = text.lines()
+        let n: u64 = 0
+        let refused: u64 = 0
+        let i: u64 = 0
+        while i < lines.len() {
+            let f: Vec<str> = lines[i].split("\t")
+            if f.len() == 2u64 {
+                let ins = hex_cps(f[0].clone())
+                let want = cps_text(hex_cps(f[1].clone()), false)
+                let got = tn(cps_text(ins, false))
+                if got == "<gap>" {
+                    assert cps_has_gap(ins)
+                    assert tn(cps_text(ins, true)) == want
+                    refused += 1u64
+                } else {
+                    assert got == want
+                }
+                n += 1u64
+            }
+            i += 1u64
+        }
+        assert n == 4050u64
+        assert refused > 0u64
+    }
 }
