@@ -1,0 +1,134 @@
+namespace wrm.access_store
+
+// The tests of the JIT tables (access_store.blood): the columns against the output of Go's statements
+// run on SQLite (jit.go initJITSchema, the final tables after the ALTER), the three indexes, a repeated
+// call, and a database that Go wrote. Invented names only (demo-*).
+
+// One PRAGMA table_info row.
+@derive(sql.Row)
+priv struct ColInfo {
+    cid: i64,
+    name: str,
+    type: str,
+    notnull: i64,
+    dflt_value: Option<str>,
+    pk: i64,
+}
+
+// One line per column: "name TYPE notnull default pk;", "-" for no default.
+priv fn shape_of(table: str) -> str needs { sql.Db } fails { sql.Error } {
+    let rows = sql"PRAGMA table_info(${sql.frag(table)})".query_as<ColInfo>()?
+    let out = ""
+    for c in rows {
+        let d = match c.dflt_value {
+            .Some(v) => v.clone(),
+            .None => "-",
+        }
+        out.push("${c.name} ${c.type} ${c.notnull} ${d} ${c.pk};")
+    }
+    out
+}
+
+// Go's final columns of access_rules and access_requests (the output of the statements, on SQLite 3.55).
+priv const GO_RULES_SHAPE: str = "id INTEGER 0 - 1;scope_kind TEXT 1 'connection' 0;scope_value TEXT 1 '' 0;owner_id INTEGER 1 0 0;approvers TEXT 1 '' 0;max_minutes INTEGER 1 480 0;default_minutes INTEGER 1 60 0;require_reason INTEGER 1 1 0;applies_to_owner INTEGER 1 1 0;created_by INTEGER 1 0 0;created_at TEXT 1 '' 0;"
+priv const GO_REQUESTS_SHAPE: str = "id INTEGER 0 - 1;user_id INTEGER 1 - 0;conn_id INTEGER 0 NULL 0;scope_kind TEXT 1 'connection' 0;scope_value TEXT 1 '' 0;reason TEXT 1 '' 0;ticket TEXT 1 '' 0;minutes INTEGER 1 60 0;status TEXT 1 'pending' 0;requested_at TEXT 1 '' 0;decided_by INTEGER 0 NULL 0;decided_at TEXT 1 '' 0;decision_note TEXT 1 '' 0;starts_at TEXT 1 '' 0;expires_at TEXT 1 '' 0;revoked_by INTEGER 0 NULL 0;revoked_at TEXT 1 '' 0;rule_id INTEGER 0 NULL 0;approvers TEXT 1 '' 0;max_minutes INTEGER 1 0 0;used_at TEXT 1 '' 0;expiring_notified INTEGER 1 0 0;target TEXT 1 '' 0;"
+
+// The number of the three indexes of initJITSchema that exist.
+priv fn index_count() -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"SELECT COUNT(1) FROM sqlite_master WHERE type = 'index' AND name IN ('ix_access_req_user_status_exp', 'ix_access_req_conn', 'ix_access_rules_scope')".scalar<i64>()?
+}
+
+test "ensure_schema creates Go's columns and indexes, and is repeat-safe" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        ensure_schema()?
+        assert shape_of("access_rules")? == GO_RULES_SHAPE
+        assert shape_of("access_requests")? == GO_REQUESTS_SHAPE
+        assert index_count()? == 3
+        ensure_schema()?
+        assert shape_of("access_rules")? == GO_RULES_SHAPE
+        assert shape_of("access_requests")? == GO_REQUESTS_SHAPE
+        assert index_count()? == 3
+    }
+}
+
+test "a database written by Go's statements is accepted unchanged, and its rows stay" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        // Go's statements as jit.go writes them (the target column after the CREATE, as Go's ALTER does)
+        sql.exec_script("CREATE TABLE IF NOT EXISTS access_rules (
+		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		scope_kind TEXT NOT NULL DEFAULT 'connection',
+		scope_value TEXT NOT NULL DEFAULT '',
+		owner_id INTEGER NOT NULL DEFAULT 0,
+		approvers TEXT NOT NULL DEFAULT '',
+		max_minutes INTEGER NOT NULL DEFAULT 480,
+		default_minutes INTEGER NOT NULL DEFAULT 60,
+		require_reason INTEGER NOT NULL DEFAULT 1,
+		applies_to_owner INTEGER NOT NULL DEFAULT 1,
+		created_by INTEGER NOT NULL DEFAULT 0,
+		created_at TEXT NOT NULL DEFAULT '')")?
+        sql.exec_script("CREATE TABLE IF NOT EXISTS access_requests (
+		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		user_id INTEGER NOT NULL,
+		conn_id INTEGER DEFAULT NULL,
+		scope_kind TEXT NOT NULL DEFAULT 'connection',
+		scope_value TEXT NOT NULL DEFAULT '',
+		reason TEXT NOT NULL DEFAULT '',
+		ticket TEXT NOT NULL DEFAULT '',
+		minutes INTEGER NOT NULL DEFAULT 60,
+		status TEXT NOT NULL DEFAULT 'pending',
+		requested_at TEXT NOT NULL DEFAULT '',
+		decided_by INTEGER DEFAULT NULL,
+		decided_at TEXT NOT NULL DEFAULT '',
+		decision_note TEXT NOT NULL DEFAULT '',
+		starts_at TEXT NOT NULL DEFAULT '',
+		expires_at TEXT NOT NULL DEFAULT '',
+		revoked_by INTEGER DEFAULT NULL,
+		revoked_at TEXT NOT NULL DEFAULT '',
+		rule_id INTEGER DEFAULT NULL,
+		approvers TEXT NOT NULL DEFAULT '',
+		max_minutes INTEGER NOT NULL DEFAULT 0,
+		used_at TEXT NOT NULL DEFAULT '',
+		expiring_notified INTEGER NOT NULL DEFAULT 0)")?
+        sql.exec_script("ALTER TABLE access_requests ADD COLUMN target TEXT NOT NULL DEFAULT ''")?
+        sql.exec_script("INSERT INTO access_rules (scope_kind, scope_value, owner_id, approvers, created_by, created_at) VALUES ('tag', 'env:demo', 0, 'operators', 1, '2026-01-02T03:04:05Z')")?
+        sql.exec_script("INSERT INTO access_requests (user_id, scope_kind, scope_value, status, target) VALUES (2, 'tag', 'env:demo', 'pending', 'demo-web')")?
+        ensure_schema()?
+        assert shape_of("access_rules")? == GO_RULES_SHAPE
+        assert shape_of("access_requests")? == GO_REQUESTS_SHAPE
+        assert index_count()? == 3
+        assert sql"SELECT COUNT(1) FROM access_rules WHERE scope_value = 'env:demo'".scalar<i64>()? == 1
+        assert sql"SELECT target FROM access_requests WHERE user_id = 2".scalar<str>()? == "demo-web"
+    }
+}
+
+test "a request table from before the target column gets it last, as Go's ALTER adds it" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        sql.exec_script("CREATE TABLE IF NOT EXISTS access_requests (
+		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		user_id INTEGER NOT NULL,
+		conn_id INTEGER DEFAULT NULL,
+		scope_kind TEXT NOT NULL DEFAULT 'connection',
+		scope_value TEXT NOT NULL DEFAULT '',
+		reason TEXT NOT NULL DEFAULT '',
+		ticket TEXT NOT NULL DEFAULT '',
+		minutes INTEGER NOT NULL DEFAULT 60,
+		status TEXT NOT NULL DEFAULT 'pending',
+		requested_at TEXT NOT NULL DEFAULT '',
+		decided_by INTEGER DEFAULT NULL,
+		decided_at TEXT NOT NULL DEFAULT '',
+		decision_note TEXT NOT NULL DEFAULT '',
+		starts_at TEXT NOT NULL DEFAULT '',
+		expires_at TEXT NOT NULL DEFAULT '',
+		revoked_by INTEGER DEFAULT NULL,
+		revoked_at TEXT NOT NULL DEFAULT '',
+		rule_id INTEGER DEFAULT NULL,
+		approvers TEXT NOT NULL DEFAULT '',
+		max_minutes INTEGER NOT NULL DEFAULT 0,
+		used_at TEXT NOT NULL DEFAULT '',
+		expiring_notified INTEGER NOT NULL DEFAULT 0)")?
+        sql.exec_script("INSERT INTO access_requests (user_id, scope_kind, scope_value, status) VALUES (3, 'folder', '7', 'approved')")?
+        ensure_schema()?
+        assert shape_of("access_requests")? == GO_REQUESTS_SHAPE
+        assert sql"SELECT COUNT(1) FROM access_requests WHERE user_id = 3 AND target = ''".scalar<i64>()? == 1
+    }
+}

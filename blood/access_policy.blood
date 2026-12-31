@@ -1,0 +1,605 @@
+namespace wrm.access_policy
+
+// The pure policy of just-in-time access (JIT), slice 1 of the port. Ported from the Go server:
+//   - who-values (roles.go: policyAllows, validateWhoValue; jit.go: jitRuleApprovers, jitWhoParts,
+//     jitWhoAllows, jitApproverAllowed),
+//   - the terms of a rule and of a request (jit.go: jitEffectiveFor, the minutes and reason checks of
+//     apiAccessCreateRequest, which are inline in that handler in Go),
+//   - the rule validation (jit.go: normalizeAccessRuleInput),
+//   - the scope match (jit_scope.go: inFolder, inScope, scopeRules, covers, appliesTo, bindsOthers,
+//     and the scope and terms part of answers; jit.go: jitTagMatch).
+//
+// Nothing here reads the database, the clock or the network. What the Go code reads from the database
+// is an input of these functions: the team names, the team memberships and the role of a user, the
+// existence of a connection, folder or owner (RuleRefs), the settings (RuleSettings), the time of a
+// rule (`now`), and the folders and connections (FolderNode, ConnMeta). The caller reads them with the
+// Go queries; that caller is not ported yet (blood/PORTING.md, the JIT item).
+//
+// Not here, and why:
+//   - needs, route, sameServer, serverKeys, server, routeServers, bmcHops, answers' connection branch:
+//     they name a server by its address and host key (normalizeHostKeyHost, ensurePort, hostOnly,
+//     isLoopbackHost, the known_hosts table, the BMC address helpers). Those ports come with the
+//     connection layer.
+//   - grantsOf, the expiry and the start checks of a grant: they compare times (parseTS) with the clock.
+//   - jitDecisionTerms, jitRequestTarget, jitScopeName, jitApproverAllowed's rule lookup: database names.
+//
+// Errors carry the text Go's error carries (fmt.Errorf or jitError's msg), so the route can answer
+// the same words. Invented names only in the tests (demo-*).
+
+pub const SCOPE_CONNECTION: str = "connection"
+pub const SCOPE_FOLDER: str = "folder"
+pub const SCOPE_TAG: str = "tag"
+
+// inventory.go maxConnTags: a scope tag list keeps at most this many tags.
+priv const MAX_CONN_TAGS: u64 = 30
+
+// normalizeAccessRuleInput: the minutes of a rule or a request are between 1 and this.
+priv const MAX_RULE_MINUTES: i64 = 1440
+
+// jitEffectiveFor's fallbacks when the settings hold nothing usable.
+priv const FALLBACK_MAX_MINUTES: i64 = 480
+priv const FALLBACK_DEFAULT_MINUTES: i64 = 60
+
+// A refusal: the text of Go's error.
+pub struct PolicyError {
+    msg: str,
+}
+
+// accessRule (jit.go): one rule. owner_id 0 = any owner. max_minutes 0 = no limit in answers.
+pub struct AccessRule {
+    id: i64,
+    scope_kind: str,
+    scope_value: str,
+    owner_id: i64,
+    approvers: str,
+    max_minutes: i64,
+    default_minutes: i64,
+    require_reason: bool,
+    applies_to_owner: bool,
+    created_by: i64,
+    created_at: str,
+}
+
+// accessRuleInput (jit.go): the body of an admin's rule write. A None is an absent JSON field.
+pub struct RuleInput {
+    id: i64,
+    scope_kind: str,
+    scope_value: str,
+    owner_id: Option<i64>,
+    approvers: str,
+    max_minutes: Option<i64>,
+    default_minutes: Option<i64>,
+    require_reason: Option<bool>,
+    applies_to_owner: Option<bool>,
+}
+
+// The settings jit_max_minutes, jit_default_minutes and jit_require_reason, as the caller reads them.
+@derive(Copy)
+pub struct RuleSettings {
+    max_minutes: i64,
+    default_minutes: i64,
+    require_reason: bool,
+}
+
+// The existence checks normalizeAccessRuleInput makes in the database, as the caller ran them: the
+// connection or folder that the scope names (only when its kind is connection or folder and the value
+// is a positive id), and the owner (only when owner_id is above 0). Go looks at them in that order and
+// only where it needs them; a caller passes false elsewhere.
+@derive(Copy)
+pub struct RuleRefs {
+    scope_exists: bool,
+    owner_exists: bool,
+}
+
+// jitEffective (jit.go): the terms that hold for one request. rule_id is the first rule (0 = none).
+pub struct Effective {
+    max_minutes: i64,
+    default_minutes: i64,
+    require_reason: bool,
+    approvers: str,
+    rule_id: i64,
+}
+
+// The fields of a connection that the scope match reads (jitConnMeta). folder_id None = no folder.
+// owner_admin: its owner is an administrator. cred_owner and bmc_owner: the owners of the vault
+// credential it logs in with and of its BMC credential (0 = none).
+pub struct ConnMeta {
+    id: i64,
+    user_id: i64,
+    folder_id: Option<i64>,
+    tags: Vec<str>,
+    owner_admin: bool,
+    cred_owner: i64,
+    bmc_owner: i64,
+}
+
+// One row of the folders table: its owner and its parent folder (0 = top level).
+@derive(Copy)
+pub struct FolderNode {
+    id: i64,
+    owner: i64,
+    parent: i64,
+}
+
+// The fields of an approved grant that the terms and the scope check read (accessRequest). The
+// decider's role and team names are read by the caller from decided_by (empty role = no decider).
+pub struct GrantTerms {
+    scope_kind: str,
+    scope_value: str,
+    minutes: i64,
+    reason: str,
+    approvers: str,
+    decider_role: str,
+    decider_teams: Vec<str>,
+}
+
+// ─── Who-values (roles.go, jit.go) ───────────────────
+
+// jitRuleApprovers: the approvers of a rule; an empty value is "operators".
+priv fn rule_approvers(r: AccessRule) -> str {
+    if r.approvers == "" {
+        return "operators"
+    }
+    r.approvers.clone()
+}
+
+// jitWhoParts: a request under several rules names the approvers of each, joined by " + "; an
+// approver must be allowed by all of them. A team name may contain a plus sign, so a part that is not
+// all, admins, operators or teams:... joins the part before it again.
+priv fn who_parts(who: str) -> Vec<str> {
+    let out = Vec.new<str>()
+    let cur = ""
+    let have = false
+    for p in who.split(" + ") {
+        if p == "all" || p == "admins" || p == "operators" || p.starts_with("teams:") || !have {
+            if have {
+                out.push(cur)
+            }
+            cur = p.clone()
+            have = true
+        } else {
+            cur = "${cur} + ${p}"
+        }
+    }
+    if have {
+        out.push(cur)
+    }
+    out
+}
+
+// validateWhoValue (roles.go): "operators" or "teams:<name>,<name>", each name an existing team (its
+// stored spelling is returned; the names are compared without case). A name repeated in another
+// case is kept once. known_teams is the list of team names the caller read.
+priv fn validate_who_value(v: str, known_teams: Vec<str>) -> str fails { PolicyError } {
+    if same_fold(v, "operators") {
+        return "operators"
+    }
+    if !teams_prefix(v) {
+        fail PolicyError { msg: "not a who-value" }
+    }
+    let names = Vec.new<str>()
+    let seen = Vec.new<str>()
+    let rest = v[6..v.len()].clone()
+    for raw in rest.split(",") {
+        let n = std.text.trim(raw)
+        if n == "" {
+            continue
+        }
+        let stored = find_team(known_teams, n)
+        let .Some(name) = stored else {
+            fail PolicyError { msg: "unknown team \"${n}\"" }
+        }
+        let key = std.text.lower(name)
+        if !seen.contains(key) {
+            seen.push(key)
+            names.push(name)
+        }
+    }
+    if names.len() == 0 {
+        fail PolicyError { msg: "name at least one team: teams:<name>,<name>" }
+    }
+    "teams:${std.text.join(names, ",")}"
+}
+
+// policyAllows (roles.go): whether a user with this role and these team names passes a who-value.
+// Auditors use no feature. A team name is matched without case, as the Go query does.
+priv fn policy_allows(role: str, teams: Vec<str>, value: str) -> bool {
+    if role == "" || role == "auditor" {
+        return false
+    }
+    if value == "all" {
+        return true
+    }
+    if value == "admins" {
+        return role == "admin"
+    }
+    if value == "operators" {
+        return role == "admin" || role == "operator"
+    }
+    if value.starts_with("teams:") {
+        if role == "admin" {
+            return true
+        }
+        let rest = value[6..value.len()].clone()
+        for part in rest.split(",") {
+            let n = std.text.trim(part)
+            if n != "" && in_team(teams, n) {
+                return true
+            }
+        }
+    }
+    false
+}
+
+// jitWhoAllows (jit.go): every part of a request's who-value passes.
+priv fn who_allows(role: str, teams: Vec<str>, who: str) -> bool {
+    for p in who_parts(who) {
+        if !policy_allows(role, teams, p) {
+            return false
+        }
+    }
+    true
+}
+
+// jitApproverAllowed (jit.go): the approver may decide a request of another person. An empty who-value
+// means administrators only (Go's isAdminUser: the role is "admin" exactly when is_admin is set).
+priv fn approver_allowed(actor_id: i64, requester_id: i64, role: str, teams: Vec<str>, who: str) -> bool {
+    if actor_id <= 0 || requester_id == actor_id {
+        return false
+    }
+    if role == "" || role == "auditor" {
+        return false
+    }
+    if who == "" {
+        return role == "admin"
+    }
+    who_allows(role, teams, who)
+}
+
+// ─── Terms (jit.go) ──────────────────────────────────
+
+// jitEffectiveFor: the terms of the rules that hold for one request. The shortest maximum and default
+// win, a reason is required when any rule wants one, and the approvers are every rule's (joined by
+// " + "). Without a rule the settings and "operators" hold. The default is kept at most the maximum
+// and at least 1, except with no rule, where Go returns the settings as they are.
+priv fn effective_terms(rules: Vec<AccessRule>, s: RuleSettings) -> Effective {
+    let max = s.max_minutes
+    if max <= 0 {
+        max = FALLBACK_MAX_MINUTES
+    }
+    let def = s.default_minutes
+    if def <= 0 {
+        def = FALLBACK_DEFAULT_MINUTES
+    }
+    let req = s.require_reason
+    if rules.len() == 0 {
+        return Effective { max_minutes: max, default_minutes: def, require_reason: req, approvers: "operators", rule_id: 0 }
+    }
+    let who = Vec.new<str>()
+    let i: u64 = 0
+    while i < rules.len() {
+        let r = rules[i].clone()
+        if r.max_minutes > 0 && r.max_minutes < max {
+            max = r.max_minutes
+        }
+        if r.default_minutes > 0 && (i == 0u64 || r.default_minutes < def) {
+            def = r.default_minutes
+        }
+        req = req || r.require_reason
+        let a = rule_approvers(r)
+        if !who.contains(a) {
+            who.push(a)
+        }
+        i = i + 1u64
+    }
+    if def > max {
+        def = max
+    }
+    if def <= 0 {
+        def = 1
+    }
+    Effective { max_minutes: max, default_minutes: def, require_reason: req, approvers: std.text.join(who, " + "), rule_id: rules[0].id }
+}
+
+// The minutes and reason checks of apiAccessCreateRequest (jit.go, inline in the handler). minutes None
+// or 0 asks for the default. The reason is trimmed before the check. Returns the minutes of the request.
+priv fn check_request(eff: Effective, minutes: Option<i64>, reason: str) -> i64 fails { PolicyError } {
+    let m = eff.default_minutes
+    match minutes {
+        .Some(v) => {
+            if v > 0 {
+                m = v
+            }
+        }
+        .None => {}
+    }
+    if m < 1 || m > eff.max_minutes {
+        fail PolicyError { msg: "This request allows between 1 and ${std.text.show(eff.max_minutes)} minutes" }
+    }
+    if eff.require_reason && std.text.trim(reason) == "" {
+        fail PolicyError { msg: "Write why you need access (a reason is required)" }
+    }
+    m
+}
+
+// ─── Rule validation (normalizeAccessRuleInput, jit.go) ───
+
+// normalizeAccessRuleInput: the rule an admin's write makes, or the first refusal in Go's order: the
+// scope kind, the scope value (a positive id that exists, or one tag), the owner, the approvers, the
+// maximum, the default (at least 1, at most the maximum), and the reason and owner flags, which take the
+// settings or true when absent. actor_id is the administrator; now is the time of the write (the caller
+// reads the clock).
+priv fn rule_from_input(input: RuleInput, actor_id: i64, now: str, s: RuleSettings, known_teams: Vec<str>, refs: RuleRefs) -> AccessRule fails { PolicyError } {
+    let kind = std.text.lower(std.text.trim(input.scope_kind))
+    if kind == "" {
+        kind = SCOPE_CONNECTION
+    }
+    if kind != SCOPE_CONNECTION && kind != SCOPE_FOLDER && kind != SCOPE_TAG {
+        fail PolicyError { msg: "scope_kind must be connection, folder or tag" }
+    }
+    let v = std.text.trim(input.scope_value)
+    if v == "" {
+        fail PolicyError { msg: "scope_value is required (connection/folder id or a tag such as env:prod)" }
+    }
+    let scope_value = ""
+    if kind == SCOPE_CONNECTION || kind == SCOPE_FOLDER {
+        let id = match go_atoi(v) {
+            .Some(n) => n,
+            .None => fail PolicyError { msg: "scope_value must be a positive id" },
+        }
+        if id <= 0 {
+            fail PolicyError { msg: "scope_value must be a positive id" }
+        }
+        if !refs.scope_exists {
+            if kind == SCOPE_CONNECTION {
+                fail PolicyError { msg: "connection ${std.text.show(id)} does not exist" }
+            }
+            fail PolicyError { msg: "folder ${std.text.show(id)} does not exist" }
+        }
+        scope_value = std.text.show(id)
+    } else {
+        let tags = tag_list(v)?
+        if tags.len() != 1 {
+            fail PolicyError { msg: "use one tag such as env:prod" }
+        }
+        scope_value = tags[0].clone()
+    }
+    let owner = 0i64
+    match input.owner_id {
+        .Some(o) => {
+            if o < 0 {
+                fail PolicyError { msg: "owner_id must be 0 (any owner) or a user id" }
+            }
+            if o > 0 && !refs.owner_exists {
+                fail PolicyError { msg: "owner ${std.text.show(o)} does not exist" }
+            }
+            owner = o
+        }
+        .None => {}
+    }
+    let who = std.text.trim(input.approvers)
+    if who == "" {
+        who = "operators"
+    }
+    let approvers = ""
+    if same_fold(who, "admins") {
+        approvers = "admins"
+    } else {
+        approvers = try { validate_who_value(who, known_teams)? } catch {
+            e => fail PolicyError { msg: "approvers: ${e.msg}" },
+        }
+    }
+    let max = match input.max_minutes {
+        .Some(v) => v,
+        .None => s.max_minutes,
+    }
+    if max < 1 || max > MAX_RULE_MINUTES {
+        fail PolicyError { msg: "max_minutes must be between 1 and 1440" }
+    }
+    let def = match input.default_minutes {
+        .Some(v) => v,
+        .None => s.default_minutes,
+    }
+    if def < 1 || def > MAX_RULE_MINUTES {
+        fail PolicyError { msg: "default_minutes must be between 1 and 1440" }
+    }
+    if def > max {
+        fail PolicyError { msg: "default_minutes (${std.text.show(def)}) cannot be longer than max_minutes (${std.text.show(max)})" }
+    }
+    let req = match input.require_reason {
+        .Some(v) => v,
+        .None => s.require_reason,
+    }
+    let app = match input.applies_to_owner {
+        .Some(v) => v,
+        .None => true,
+    }
+    AccessRule { id: input.id, scope_kind: kind, scope_value: scope_value, owner_id: owner, approvers: approvers, max_minutes: max, default_minutes: def, require_reason: req, applies_to_owner: app, created_by: actor_id, created_at: now.clone() }
+}
+
+// ─── Scope match (jit_scope.go, jit.go) ──────────────
+
+// jitTagMatch: the tag is one of the connection's tags, without case. An empty value matches nothing.
+priv fn tag_match(tags: Vec<str>, value: str) -> bool {
+    let v = std.text.trim(value)
+    if v == "" {
+        return false
+    }
+    for t in tags {
+        if same_fold(t, v) {
+            return true
+        }
+    }
+    false
+}
+
+// inFolder: the connection is in the folder or in one of its subfolders. A folder of another owner
+// breaks the walk, and so does a walk of more than 64 steps (a cycle or a missing parent).
+priv fn in_folder(folders: Vec<FolderNode>, m: ConnMeta, folder_id: i64) -> bool {
+    if folder_id <= 0 {
+        return false
+    }
+    let cur = match m.folder_id {
+        .Some(f) => f,
+        .None => return false,
+    }
+    let n: u64 = 0
+    while n < 64 && cur > 0 {
+        let f = match folder_of(folders, cur) {
+            .Some(x) => x,
+            .None => return false,
+        }
+        if f.owner != m.user_id {
+            return false
+        }
+        if cur == folder_id {
+            return true
+        }
+        cur = f.parent
+        n = n + 1u64
+    }
+    false
+}
+
+// inScope: the connection is the one the scope names, is in the folder it names, or carries the tag.
+// A value that is not an integer names no connection or folder (Go's Atoi gives 0 there).
+priv fn in_scope(folders: Vec<FolderNode>, kind: str, value: str, m: ConnMeta) -> bool {
+    let id = match go_atoi(std.text.trim(value)) {
+        .Some(n) => n,
+        .None => 0,
+    }
+    if kind == SCOPE_CONNECTION {
+        return id > 0 && id == m.id
+    }
+    if kind == SCOPE_FOLDER {
+        return in_folder(folders, m, id)
+    }
+    if kind == SCOPE_TAG {
+        return tag_match(m.tags, value)
+    }
+    false
+}
+
+// scopeRules: the rules without an owner restriction that name this scope (a tag or a folder).
+priv fn scope_rules(rules: Vec<AccessRule>, kind: str, value: str) -> Vec<AccessRule> {
+    let out = Vec.new<AccessRule>()
+    for r in rules {
+        if r.owner_id == 0 && r.scope_kind == kind && same_fold(r.scope_value, value) {
+            out.push(r.clone())
+        }
+    }
+    out
+}
+
+// covers: the rule protects the connection: its owner restriction (0 = any) and its scope match.
+priv fn covers(folders: Vec<FolderNode>, r: AccessRule, m: ConnMeta) -> bool {
+    (r.owner_id <= 0 || m.user_id == r.owner_id) && in_scope(folders, r.scope_kind, r.scope_value, m)
+}
+
+// appliesTo: the rule covers the connection, and the person is not its owner with standing access
+// (applies_to_owner = false).
+priv fn applies_to(folders: Vec<FolderNode>, user_id: i64, r: AccessRule, m: ConnMeta) -> bool {
+    (r.applies_to_owner || m.user_id != user_id) && covers(folders, r, m)
+}
+
+// bindsOthers: the rule on connection c also holds for the other connection m to the same server. A
+// rule by connection always does; a scope the person chose (a tag, a folder) binds only the connections
+// of the person, of an administrator, or with the person's own vault or BMC credential.
+priv fn binds_others(user_id: i64, r: AccessRule, c: ConnMeta, m: ConnMeta) -> bool {
+    r.scope_kind == SCOPE_CONNECTION || c.owner_admin || c.user_id == user_id || c.user_id == m.user_id || c.user_id == m.cred_owner || c.user_id == m.bmc_owner
+}
+
+// The scope and the terms of answers (jit_scope.go), for a grant that names a tag, a folder or a
+// connection scope rather than one connection: it must name the rule's scope and hold the connection,
+// and its minutes, reason and approvers must satisfy the rule. Go's answers checks the connection
+// branch (with the server address) separately; that branch is not ported.
+priv fn grant_answers(folders: Vec<FolderNode>, g: GrantTerms, r: AccessRule, conn: ConnMeta) -> bool {
+    if g.scope_kind != r.scope_kind || !same_fold(g.scope_value, r.scope_value) || !in_scope(folders, g.scope_kind, g.scope_value, conn) {
+        return false
+    }
+    let who = rule_approvers(r)
+    (r.max_minutes <= 0 || g.minutes <= r.max_minutes) && (!r.require_reason || g.reason != "") && (who_parts(g.approvers).contains(who) || policy_allows(g.decider_role, g.decider_teams, who))
+}
+
+// ─── Helpers ─────────────────────────────────────────
+
+// Go's EqualFold for these texts, as Unicode lower case.
+priv fn same_fold(a: str, b: str) -> bool {
+    std.text.lower(a) == std.text.lower(b)
+}
+
+// Whether the first six bytes are "teams:" without case (Go: len >= 6 and EqualFold(v[:6], "teams:")).
+priv fn teams_prefix(v: str) -> bool {
+    let b = std.bytes.of_str(v)
+    let want = std.bytes.of_str("teams:")
+    if b.len() < 6u64 {
+        return false
+    }
+    let i: u64 = 0
+    while i < 6u64 {
+        let c = b[i]
+        if c >= 65u8 && c <= 90u8 {
+            c = c + 32u8
+        }
+        if c != want[i] {
+            return false
+        }
+        i = i + 1u64
+    }
+    true
+}
+
+// strconv.Atoi on text: an optional sign and digits. None for anything else, and for a number out of
+// the int64 range (Go's Atoi also reports that as an error).
+priv fn go_atoi(s: str) -> Option<i64> {
+    try { .Some(std.num.parse_i64(s)?) } catch { std.Malformed | std.Overflow => .None }
+}
+
+// The team names the user is in (a name matches without case).
+priv fn in_team(teams: Vec<str>, name: str) -> bool {
+    for t in teams {
+        if same_fold(t, name) {
+            return true
+        }
+    }
+    false
+}
+
+// The stored spelling of a team name the caller listed (a name matches without case).
+priv fn find_team(teams: Vec<str>, name: str) -> Option<str> {
+    for t in teams {
+        if same_fold(t, name) {
+            return .Some(t.clone())
+        }
+    }
+    .None
+}
+
+// The folder with this id.
+priv fn folder_of(folders: Vec<FolderNode>, id: i64) -> Option<FolderNode> {
+    for f in folders {
+        if f.id == id {
+            return .Some(f)
+        }
+    }
+    .None
+}
+
+// normalizeTags (inventory.go): the scope value split at ",", ";" and "|", each part normalized as a tag,
+// without repeats, at most MAX_CONN_TAGS. A tag this build cannot normalize is refused (tags.blood's gap).
+priv fn tag_list(raw: str) -> Vec<str> fails { PolicyError } {
+    let parts = std.text.replace(std.text.replace(raw, ";", ","), "|", ",")
+    let out = Vec.new<str>()
+    for p in parts.split(",") {
+        let t = try { wrm.tags.normalize_tag(p)? } catch {
+            wrm.tags.TagError.Gap => fail PolicyError { msg: "this tag has a character this build cannot normalize yet" },
+        }
+        if t != "" && !out.contains(t) {
+            out.push(t)
+            if out.len() == MAX_CONN_TAGS {
+                return out
+            }
+        }
+    }
+    out
+}
