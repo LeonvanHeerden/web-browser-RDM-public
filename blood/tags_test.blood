@@ -1,12 +1,10 @@
 namespace wrm.tags
 
 // Tests of the tag normalizer (tags.blood), against the outputs of Go's normalizeTag (inventory.go)
-// on the same inputs. A refused text is answered "<gap>" here. Invented names only: demo-web, demo-tag.
+// on the same inputs. Invented names only: demo-web, demo-tag.
 
 priv fn tn(raw: str) -> str {
-    try { normalize_tag(raw)? } catch {
-        TagError.Gap => "<gap>",
-    }
+    normalize_tag(raw)
 }
 
 // The fixture's hex code points (space separated, "-" for an empty text) as their code points.
@@ -47,16 +45,12 @@ priv fn hex_cps(s: str) -> Vec<u32> {
     out
 }
 
-// The text of the code points; with skip_gap the gap characters are left out (the text Go would see
-// after dropping them).
-priv fn cps_text(cps: Vec<u32>, skip_gap: bool) -> str {
+// The text of the code points.
+priv fn cps_text(cps: Vec<u32>) -> str {
     let out = std.text.Builder.new()
     let i: u64 = 0
     while i < cps.len() {
-        let u = cps[i]
-        if !(skip_gap && is_gap(u)) {
-            out.push_char(std.text.Char(u))
-        }
+        out.push_char(std.text.Char(cps[i]))
         i += 1u64
     }
     out.finish()
@@ -107,11 +101,29 @@ test "tags: a text over 64 bytes is cut at a character boundary, and a cut may l
     assert tn("${std.text.repeat("a", 63)} b") == "${std.text.repeat("a", 63)}-"
 }
 
-test "tags: a combining mark, a circled letter or a character newer than Unicode 17 is refused, the whole text" {
-    assert tn("a\u{0345}") == "<gap>"
-    assert tn("abc\u{24D0}") == "<gap>"
-    assert tn("\u{0558}") == "<gap>"
+test "tags: a gap character is dropped, as Go drops it: a combining mark, a circled letter, a character newer than Unicode 17" {
+    assert tn("a\u{0345}") == "a"
+    assert tn("abc\u{24D0}") == "abc"
+    assert tn("\u{0558}") == ""
+    assert tn("ab\u{0345}cd") == "abcd"
+    assert tn("env\u{0345}:prod") == "env:prod"
+    assert tn("a \u{0345} b") == "a--b"
+    assert tn("a: \u{0345} b") == "a:-b"
     assert tn("demo-tag") == "demo-tag"
+}
+
+test "tags: the fixture's range boundaries (testdata/tags_go17_matrix.txt): both sides of the gap give Go's answer" {
+    assert tn("a\u{0344}b") == "ab"
+    assert tn("a\u{0345}b") == "ab"
+    assert tn("a\u{0346}b") == "ab"
+    assert tn("a\u{0362}b") == "ab"
+    assert tn("a\u{0363}b") == "ab"
+    assert tn("a\u{036F}b") == "ab"
+    assert tn("a\u{0370}b") == "a\u{0371}b"
+    assert tn("a\u{0557}b") == "ab"
+    assert tn("a\u{0558}b") == "ab"
+    assert tn("a\u{0559}b") == "a\u{0559}b"
+    assert tn("a\u{058A}b") == "ab"
 }
 
 test "tags: is_gap covers the ends of a range and leaves the letters next to it" {
@@ -123,31 +135,27 @@ test "tags: is_gap covers the ends of a range and leaves the letters next to it"
     assert !is_gap(0x10FFFFu32)
 }
 
-test "tags: the Go 17.0.0 fixture (testdata/tags_go17_matrix.txt) gives Go's answer; a refusal only for a gap character, and then Go's answer without it" {
+test "tags: the Go 17.0.0 fixture (testdata/tags_go17_matrix.txt) gives Go's answer, with and without gap characters" {
     provide { std.sys.SystemFs } {
         let text = std.sys.Fs.read_text("testdata/tags_go17_matrix.txt")?
         let lines = text.lines()
         let n: u64 = 0
-        let refused: u64 = 0
+        let with_gap: u64 = 0
         let i: u64 = 0
         while i < lines.len() {
             let f: Vec<str> = lines[i].split("\t")
             if f.len() == 2u64 {
                 let ins = hex_cps(f[0].clone())
-                let want = cps_text(hex_cps(f[1].clone()), false)
-                let got = tn(cps_text(ins, false))
-                if got == "<gap>" {
-                    assert cps_has_gap(ins)
-                    assert tn(cps_text(ins, true)) == want
-                    refused += 1u64
-                } else {
-                    assert got == want
+                let want = cps_text(hex_cps(f[1].clone()))
+                assert tn(cps_text(ins)) == want
+                if cps_has_gap(ins) {
+                    with_gap += 1u64
                 }
                 n += 1u64
             }
             i += 1u64
         }
         assert n == 4050u64
-        assert refused > 0u64
+        assert with_gap > 0u64
     }
 }

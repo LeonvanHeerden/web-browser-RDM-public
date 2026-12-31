@@ -358,7 +358,7 @@ priv fn rule_from_input(input: RuleInput, actor_id: i64, now: str, s: RuleSettin
         }
         scope_value = std.text.show(id)
     } else {
-        let tags = tag_list(v)?
+        let tags = tag_list(v)
         if tags.len() != 1 {
             fail PolicyError { msg: "use one tag such as env:prod" }
         }
@@ -586,14 +586,12 @@ priv fn folder_of(folders: Vec<FolderNode>, id: i64) -> Option<FolderNode> {
 }
 
 // normalizeTags (inventory.go): the scope value split at ",", ";" and "|", each part normalized as a tag,
-// without repeats, at most MAX_CONN_TAGS. A tag this build cannot normalize is refused (tags.blood's gap).
-priv fn tag_list(raw: str) -> Vec<str> fails { PolicyError } {
+// without repeats, at most MAX_CONN_TAGS. A gap character is dropped, as Go drops it (tags.blood).
+priv fn tag_list(raw: str) -> Vec<str> {
     let parts = std.text.replace(std.text.replace(raw, ";", ","), "|", ",")
     let out = Vec.new<str>()
     for p in parts.split(",") {
-        let t = try { wrm.tags.normalize_tag(p)? } catch {
-            wrm.tags.TagError.Gap => fail PolicyError { msg: "this tag has a character this build cannot normalize yet" },
-        }
+        let t = wrm.tags.normalize_tag(p)
         if t != "" && !out.contains(t) {
             out.push(t)
             if out.len() == MAX_CONN_TAGS {

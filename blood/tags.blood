@@ -1,8 +1,8 @@
 namespace wrm.tags
 
-// The tag normalizer of the Go server (inventory.go normalizeTag), used by the tag-scoped bookmarks.
-// A tag is lower case, made of letters, digits and the characters _ . : / @ + # -, its words joined
-// with "-", and at most 64 bytes. The connections' tag list (normalizeTags, tagsString) is not here.
+// The tag normalizer of the Go server (inventory.go normalizeTag), used by the tag-scoped bookmarks and by the
+// access rules' tag scope. A tag is lower case, made of letters, digits and the characters _ . : / @ + # -, its
+// words joined with "-", and at most 64 bytes. The connections' tag list (normalizeTags, tagsString) is not here.
 //
 // Go decides letter and digit by the Unicode categories L and N (unicode.IsLetter, unicode.IsNumber),
 // lower-cases with the simple mapping (unicode.ToLower) and splits words at unicode.IsSpace. Blood's
@@ -10,18 +10,13 @@ namespace wrm.tags
 // code point except the ones in TAG_GAP (tags_gap.blood), for two reasons: Blood's Alphabetic property
 // also holds for combining marks and circled letters (Go strips them), and Blood's tables are Unicode
 // 18.0.0 while Go 1.27 has Unicode 17.0.0 (a character assigned in 18.0.0 is kept by Blood and stripped
-// by Go). A tag with such a character is refused (TagError.Gap, 400) instead of being normalized by a
-// guess. TAG_GAP holds the 14343 code points, in 285 ranges, where the answers differ: 12833 unassigned
-// in Unicode 17.0.0, 1380 combining marks and 130 symbols. Go drops every one of them. The table is
-// generated from the Unicode 17.0.0 files by tools/unicode17_gap.py (blood/PORTING.md, the tag section).
+// by Go). Go drops every gap character, so a gap character is dropped here too, at the step where Go strips
+// the characters, after the words are joined: it takes a word of its own, as in Go ("a <gap> b" is "a--b").
+// TAG_GAP holds the 14343 code points, in 285 ranges, where the answers differ: 12833 unassigned
+// in Unicode 17.0.0, 1380 combining marks and 130 symbols. The table is generated from the Unicode 17.0.0
+// files by tools/unicode17_gap.py (blood/PORTING.md, the tag section).
 
 pub const TAG_MAX_BYTES: u64 = 64
-
-// The text cannot be normalized the way Go does: a character is in TAG_GAP.
-@derive(Copy, std.Eq, std.Show)
-pub enum TagError {
-    Gap,
-}
 
 // Whether the character is in TAG_GAP (a binary search over the ranges).
 pub fn is_gap(c: u32) -> bool {
@@ -42,22 +37,11 @@ pub fn is_gap(c: u32) -> bool {
     false
 }
 
-// normalizeTag. A character in the gap is refused. Otherwise, in Go's order: the ASCII spaces around a
-// colon go; the words (split at every Unicode space) are joined with "-"; each character is lower-cased
-// and kept when it is a letter, a digit or one of _ . : / @ + # -; the ":" and "-" at both ends go; the
-// text is cut to 64 bytes at a character boundary, so a cut can leave a "-" or ":" at the end, as Go's
-// does. The result may be empty.
-pub fn normalize_tag(raw: str) -> str fails { TagError } {
-    let n = raw.len()
-    let at: u64 = 0
-    while at < n {
-        let d = std.text.decode_char(raw, at)
-        let u: u32 = d.c
-        if is_gap(u) {
-            fail TagError.Gap
-        }
-        at = at + d.len
-    }
+// normalizeTag, in Go's order: the ASCII spaces around a colon go; the words (split at every Unicode space) are
+// joined with "-"; each character is lower-cased and kept when it is a letter, a digit or one of _ . : / @ + # -
+// (a gap character is dropped); the ":" and "-" at both ends go; the text is cut to 64 bytes at a character
+// boundary, so a cut can leave a "-" or ":" at the end, as Go's does. The result may be empty.
+pub fn normalize_tag(raw: str) -> str {
     let spaced = drop_colon_spaces(raw)
     let joined = join_words(spaced)
     let kept = keep_tag_chars(joined)
@@ -144,7 +128,8 @@ priv fn tag_punct(u: u32) -> bool {
 }
 
 // Each character lower-cased (unicode.ToLower), kept when it is a letter, a digit or one of _ . : / @ + # -
-// (the strip of Go's tag regular expression, applied after the lower-casing as Go does).
+// (the strip of Go's tag regular expression, applied after the lower-casing as Go does). A gap character is
+// dropped: Go's strip drops it too, whatever its lower case.
 priv fn keep_tag_chars(s: str) -> str {
     let out = std.text.Builder.new()
     let n = s.len()
@@ -152,10 +137,13 @@ priv fn keep_tag_chars(s: str) -> str {
     while at < n {
         let d = std.text.decode_char(s, at)
         at = at + d.len
-        let low = std.text.lower_char(d.c)
-        let u: u32 = low
-        if std.text.is_alphanumeric(low) || tag_punct(u) {
-            out.push_char(low)
+        let c: u32 = d.c
+        if !is_gap(c) {
+            let low = std.text.lower_char(d.c)
+            let u: u32 = low
+            if std.text.is_alphanumeric(low) || tag_punct(u) {
+                out.push_char(low)
+            }
         }
     }
     out.finish()

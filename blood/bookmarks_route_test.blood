@@ -157,23 +157,25 @@ test "bookmarks: a tag bookmark is stored with its normalized tag and no scope i
         assert text.contains("\"scope_id\":0")
         let stored = sql"SELECT COUNT(*) FROM bookmarks WHERE scope = 'tag' AND tag = 'env:prod' AND scope_id = 0".scalar<i64>()?
         assert stored == 1
-        let gap = bk_post("tok-demo-user", "{\"path\":\"/srv/x\",\"scope\":\"tag\",\"tag\":\"ab\\u0345\"}")
-        assert gap.status == 400
-        assert (gap.body_text()?).contains("tag has a character this build cannot check yet")
+        let dropped = bk_post("tok-demo-user", "{\"path\":\"/srv/x\",\"scope\":\"tag\",\"tag\":\"ab\\u0345\"}")
+        assert dropped.status == 200
+        assert (dropped.body_text()?).contains("\"tag\":\"ab\"")
+        let dropped_rows = sql"SELECT COUNT(*) FROM bookmarks WHERE scope = 'tag' AND tag = 'ab' AND scope_id = 0".scalar<i64>()?
+        assert dropped_rows == 1
         let on_web = http.call_req(with_cookie(http.TestReq.get("/api/bookmarks?conn=${web_id}"), "tok-demo-user"))
         assert on_web.status == 200
         assert (on_web.body_text()?).contains("\"resolved\":\"/srv/tagged\"")
         let on_db = http.call_req(with_cookie(http.TestReq.get("/api/bookmarks?conn=${db_id}"), "tok-demo-user"))
         assert on_db.status == 200
         assert !(on_db.body_text()?).contains("/srv/tagged")
-        let bid = sql"SELECT id FROM bookmarks WHERE scope = 'tag'".scalar<i64>()?
+        let bid = sql"SELECT id FROM bookmarks WHERE scope = 'tag' AND tag = 'env:prod'".scalar<i64>()?
         let changed = bk_put("${bid}", "tok-demo-user", "{\"path\":\"/srv/tagged\",\"scope\":\"tag\",\"tag\":\"Demo Tag\"}")
         assert changed.status == 200
         assert (changed.body_text()?).contains("\"tag\":\"demo-tag\"")
         let blank = bk_put("${bid}", "tok-demo-user", "{\"path\":\"/srv/tagged\",\"scope\":\"tag\",\"tag\":\"!!\"}")
         assert blank.status == 400
         assert (blank.body_text()?) == "{\"error\":\"tag is required\"}"
-        assert bk_count("bookmark.created")? == 1
+        assert bk_count("bookmark.created")? == 2
         assert bk_count("bookmark.updated")? == 1
     }
 }

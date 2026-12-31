@@ -8,7 +8,7 @@ namespace wrm.serve
 // bookmark.deleted) with Go's details keys in Go's sorted order. The routes are declared in serve.blood.
 //
 // A tag bookmark is created and changed with its tag normalized by wrm.tags. A tag with a character this
-// build cannot check (blood/PORTING.md, the tag gap) is 400 with BK_TAG_GAP, an empty tag is 400 "tag is
+// build cannot check is gone: a gap character is dropped, as Go drops it, and an empty tag is 400 "tag is
 // required". Not ported (blood/PORTING.md lists them too): the share access (share_token) and resolve,
 // whose paths are not declared, so the router answers them. A database error is 503 (Go answers 500);
 // the events stream is not told of a change.
@@ -16,7 +16,6 @@ namespace wrm.serve
 pub const BK_BAD_JSON: str = "Invalid request"
 pub const BK_NOT_FOUND: str = "Not found"
 pub const BK_CONN_NOT_FOUND: str = "Connection not found"
-pub const BK_TAG_GAP: str = "tag has a character this build cannot check yet: combining marks, circled letters and characters newer than Unicode 17 are refused"
 
 // The fields of a bookmark as the browser sends them (Bookmark in bookmarks.go).
 @derive(std.Json)
@@ -251,7 +250,6 @@ pub fn bookmarks_create_route(req: http.Request) -> http.Response needs { sql.Db
         wrm.bookmarks.BookmarkError.FolderNotFound => fail http.Answered { answer: json_error(400, "folder not found") },
         wrm.bookmarks.BookmarkError.ConnectionNotFound => fail http.Answered { answer: json_error(400, "connection not found") },
         wrm.bookmarks.BookmarkError.TagRequired => fail http.Answered { answer: json_error(400, "tag is required") },
-        wrm.bookmarks.BookmarkError.TagGap => fail http.Answered { answer: json_error(400, BK_TAG_GAP) },
         wrm.bookmarks.BookmarkError.UnknownScope => fail http.Answered { answer: json_error(400, "unknown scope \"${scope}\"") },
         wrm.bookmarks.BookmarkError.SharedNotGlobal => fail http.Answered { answer: json_error(400, "only global bookmarks can be shared") },
         wrm.bookmarks.BookmarkError.TooMany => fail http.Answered { answer: json_error(400, "at most 1000 bookmarks per user") },
@@ -304,7 +302,6 @@ pub fn bookmarks_update_route(id: str, req: http.Request) -> http.Response needs
         wrm.bookmarks.BookmarkError.FolderNotFound => fail http.Answered { answer: json_error(400, "folder not found") },
         wrm.bookmarks.BookmarkError.ConnectionNotFound => fail http.Answered { answer: json_error(400, "connection not found") },
         wrm.bookmarks.BookmarkError.TagRequired => fail http.Answered { answer: json_error(400, "tag is required") },
-        wrm.bookmarks.BookmarkError.TagGap => fail http.Answered { answer: json_error(400, BK_TAG_GAP) },
         wrm.bookmarks.BookmarkError.UnknownScope => fail http.Answered { answer: json_error(400, "unknown scope \"${scope}\"") },
         wrm.bookmarks.BookmarkError.SharedNotGlobal => fail http.Answered { answer: json_error(400, "only global bookmarks can be shared") },
         wrm.bookmarks.BookmarkError.TooMany => fail http.Answered { answer: json_error(400, "at most 1000 bookmarks per user") },
@@ -475,7 +472,7 @@ priv fn wp_store(user: i64, move name: str, move path: str, move note: str, move
         let _ = wrm.bookmarks.create(user, input, now)?
         1i64
     } catch {
-        wrm.bookmarks.BookmarkError.PathRequired | wrm.bookmarks.BookmarkError.PathControl | wrm.bookmarks.BookmarkError.TooLong | wrm.bookmarks.BookmarkError.ColorBad | wrm.bookmarks.BookmarkError.FolderNotFound | wrm.bookmarks.BookmarkError.ConnectionNotFound | wrm.bookmarks.BookmarkError.TagRequired | wrm.bookmarks.BookmarkError.TagGap | wrm.bookmarks.BookmarkError.UnknownScope | wrm.bookmarks.BookmarkError.SharedNotGlobal | wrm.bookmarks.BookmarkError.TooMany | wrm.bookmarks.BookmarkError.NotFound => 0i64,
+        wrm.bookmarks.BookmarkError.PathRequired | wrm.bookmarks.BookmarkError.PathControl | wrm.bookmarks.BookmarkError.TooLong | wrm.bookmarks.BookmarkError.ColorBad | wrm.bookmarks.BookmarkError.FolderNotFound | wrm.bookmarks.BookmarkError.ConnectionNotFound | wrm.bookmarks.BookmarkError.TagRequired | wrm.bookmarks.BookmarkError.UnknownScope | wrm.bookmarks.BookmarkError.SharedNotGlobal | wrm.bookmarks.BookmarkError.TooMany | wrm.bookmarks.BookmarkError.NotFound => 0i64,
         _ => ?,
     }
 }
