@@ -450,8 +450,7 @@ data key is read at each write from `ENCRYPTION_KEY`, `ENCRYPTION_KEY_FILE` or
 `<db>.key` (`load_key`). With no key, the unsigned row Go writes is kept and the
 verifier refuses the log at it; a failed write is logged and the request goes on,
 and the entry waits in the queue of the seventh increment. Not written yet:
-the second-step entries of two-factor sign-in, `auth.account_locked` for an
-unknown name, the `local_login` limit, the break-glass notification to other
+the `local_login` limit, the break-glass notification to other
 administrators, `system.https_self_signed_failed`, and the alert and SIEM hooks. Go's verifier accepted
 a log that Blood wrote and extended (10 rows checked, 0 unsigned). Eleven tests cover
 the entries, the chain and the refusals.
@@ -470,6 +469,36 @@ settings and audit rows, in the same order (timestamps differ). Tests: the trans
 audit row; with a mark that cannot be read the account is made and the entries wait; once the
 mark is readable and the wait has run out, the next audit write writes them in order and the
 chain verifies.
+
+**P4, second-step and unknown-name entries (verified; the code was already on `main`, this
+increment adds no code).** The two items that were listed as not written are written:
+`auth.account_locked` for an unknown name (`serve.blood`, `password_step`), and the entries of
+the second step (`two_factor_routes.blood`, `second_step`). Each goes through `audit_write`, so
+the gate, the queue and the chain are the same as for the other auth entries. The unknown-name
+lock is audited before the attempt's `auth.login_failed` (`{"reason":"unknown user"}`), under the
+lower-cased name without a NetBIOS domain, with user id 0 (Go's `guess.wrong`, then
+`auditLogAs(..., username, ...)` with the trimmed name). In the second step: `auth.account_locked`
+(`{"minutes":"15","reason":"2fa"}`) before `auth.login_failed` (`{"reason":"wrong 2FA code"}`) on
+the attempt that sets the lock; `auth.recovery_code_used` (`{"left":N}`) before the sign-in's
+`auth.login` with method `recovery_code`; and `auth.login` with method `totp` for a right code.
+Go's sources: `users.go` (`apiAuthLoginHandler`, `apiAuthMFAHandler`) and `helpers.go`
+(`guess.wrong`).
+
+Go comparison (`remote-manager/` built from `origin/main` de22e4c, and the Blood build of the same
+tree; empty databases, one per scenario; the same requests from 127.0.0.1 with the same user
+agent). Four scenarios: an unknown name `DEMO\Demo-Ghost` sent eleven times (the tenth attempt
+locks it); ten right passwords each followed by a wrong code (the tenth wrong code locks the
+account, the eleventh password is refused); a wrong code and then a right code; a recovery code.
+The HTTP statuses agree at every step (401, 429, 200), and the audit rows agree in action,
+target, details, user name, address, user id and order. The one difference is Go's
+`security.alert` rows (`failed_signins`, 2 in each lock scenario): Blood writes none, because
+the alert hooks are not ported (listed above). The Go check is a scratch script outside the
+repository.
+
+Tests (already in the suite): `audit_route_test.blood` (the unknown-name lock, and the second
+step's wrong-code, lock and recovery entries) and `two_factor_route_test.blood` (the right code
+writes `auth.login` with method `totp`; the recovery code is audited with the codes left).
+
 
 Crypto review (standing rule): the review has not started and no reviewer is named. This
 change touches the audit chain's write path, not the cipher, and keeps the chain rules.
