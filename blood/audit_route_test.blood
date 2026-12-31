@@ -166,28 +166,26 @@ test "audit: the first registration writes Go's entries in Go's order, and the c
     }
 }
 
-test "audit: a first registration whose audit write is refused makes no account, and the code still works" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, wrm.serve.WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, wrm.serve.WrmApi.Http.App, http.Call.Loopback } {
+test "audit: a first registration whose audit write is refused keeps the account, and the entries wait until they are written" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, wrm.serve.WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, wrm.serve.WrmApi.Http.App, http.Call.Loopback } {
         audit_put_key()?
         wrm.store.ensure_schema()?
         wrm.users.ensure_schema()?
         let code = wrm.setup_code.create()?
-        // A mark that cannot be read: the chained write refuses, so the transaction of the account rolls back.
+        // A mark that cannot be read: each chained write is refused, so its entry waits in the queue.
+        // As in Go, the account is still made (the audit write does not refuse the registration).
         let _ = wrm.store.save("_audit_mark", "not json")?
         let body = "{\"username\":\"demo-admin\",\"password\":\"correct-horse\",\"setup_code\":\"${code}\",\"install_profile\":\"personal\",\"security_level\":\"home\"}"
-        let refused = http.call_req(register_req(body).header("User-Agent", "wrm-test"))
-        assert refused.status == 503
-        assert wrm.users.user_count()? == 0
-        assert sql"SELECT COUNT(*) FROM audit_log".scalar<i64>()? == 0
-        let stored = wrm.store.load_all()?
-        assert stored.lookup("install_profile") == .None
-        assert stored.lookup("security_level") == .None
-        assert stored.lookup("_setup_code_hash") is .Some(_)
-        // With the mark gone (no entries yet) the same request makes the account, its entries and all.
-        let _ = sql"DELETE FROM app_settings WHERE key = '_audit_mark'".exec()?
         let res = http.call_req(register_req(body).header("User-Agent", "wrm-test"))
         assert res.status == 200
         assert wrm.users.user_count()? == 1
+        assert wrm.audit_queue.AuditQueue.waiting() >= 3
+        assert sql"SELECT COUNT(*) FROM audit_log".scalar<i64>()? == 0
+        // With the mark readable again, after the queue's wait has run out (one second, then doubling), the next audit write writes the waiting entries first, in order.
+        std.sys.Clock.Test.advance(std.time.seconds(60))
+        let _ = sql"DELETE FROM app_settings WHERE key = '_audit_mark'".exec()?
+        let _ = http.call_req(sign_in_req("{\"username\":\"demo-admin\",\"password\":\"correct-horse\"}"))
+        assert wrm.audit_queue.AuditQueue.waiting() == 0
         assert audit_count("auth.register", "demo-admin", "127.0.0.1", "", "{\"admin\":true}")? == 1
         assert audit_count("access.install_profile_set", "demo-admin", "127.0.0.1", "personal", "{\"access_mode\":\"\",\"profile\":\"personal\"}")? == 1
         assert audit_count("security.level_changed", "demo-admin", "127.0.0.1", "home", "{\"by\":\"first-run screen\",\"from\":\"home\",\"to\":\"home\"}")? == 1

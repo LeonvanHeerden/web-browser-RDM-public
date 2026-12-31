@@ -391,34 +391,6 @@ priv fn audit_write_ref(stored: Map<str, str>, env: Map<str, str>, ip: str, user
     wrm.audit_queue.AuditQueue.keep(move e, key, key_ok)
 }
 
-// The data key the audit chain is signed with, for the first registration's entries
-// (audit_write_ref's rule): an empty key when the installation has none. None when the
-// key file cannot be read: the account is then not made, since its entries could not be written.
-priv fn chain_key(env: Map<str, str>) -> Option<Vec<u8>> needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
-    let db_path = env.lookup("DB_PATH") ?? "wrm.db"
-    try {
-        .Some(wrm.crypto.load_key(db_path)?)
-    } catch {
-        wrm.crypto.CryptoError.NoKey => .Some(Vec.new<u8>()),
-        _ => {
-            std.sys.Stdio.eprintln("The encryption key cannot be read: the first account is not created, since its audit entries could not be written.")
-            .None
-        }
-    }
-}
-
-// The gates of the first registration's entries (audit_wanted, which reads audit_enabled), and
-// the time they are stamped with. The entries themselves are written by first_run.
-priv fn first_audit(stored: Map<str, str>, env: Map<str, str>, move ip: str) -> wrm.first_run.FirstAudit needs { std.sys.Clock } {
-    wrm.first_run.FirstAudit {
-        ts: wrm.audit.now_rfc(),
-        ip: ip,
-        register: audit_wanted("auth.register", stored, env),
-        profile: audit_wanted("access.install_profile_set", stored, env),
-        level: audit_wanted("security.level_changed", stored, env),
-    }
-}
-
 // The name an entry carries for a user id (Go's auditLog reads the users table): "" when the
 // account is gone, "#<id>" when the read itself fails.
 priv fn username_of(user_id: i64) -> str needs { sql.Db, std.sys.Stdio } {
@@ -925,25 +897,38 @@ layer WrmApi.Sqlite: WrmApi needs { sql.Db, std.sys.Env, std.sys.Random, std.sys
             // The insert: a name already taken (UNIQUE) is refused; any other
             // database fault is the accounts-unreadable 503.
             if first {
-                // The first account, its choices, the retirement of the code and the entries of
-                // the registration (auth.register, then the choices' entries, Go's order) in one
-                // transaction: when an entry cannot be written, no account is made either. The
-                // entries are written by wrm.first_run, which the sign-in then reads back.
-                let data_key = match chain_key(env) {
-                    .Some(k) => k,
-                    .None => return json_error(503, wrm.users.ACCOUNTS_UNREADABLE_MESSAGE),
-                }
-                let gates = first_audit(stored, env, ip.clone())
+                // The first account, its choices and the retirement of the setup code in one
+                // transaction (owner decision 0e). Then the entries of the registration, in Go's
+                // order, through the audit queue, as Go writes them after the insert: an entry the
+                // database cannot take waits and is written later; the account stays.
+                let profile_name = plan.profile.clone()
+                let mode_name = plan.mode.clone()
+                let level_name = plan.level.clone()
                 let made = try {
-                    wrm.first_run.create_first_admin(username, hash, now_str, plan, gates, data_key.view_of())?
+                    wrm.first_run.create_first_admin(username, hash, now_str, plan)?
                 } catch {
                     _ => {
-                        std.sys.Stdio.eprintln("The first account was not created: the database or its audit log refused the write. Nothing was written.")
+                        std.sys.Stdio.eprintln("The first account was not created: the database refused the write. Nothing was written.")
                         fail http.Answered { answer: json_error(503, wrm.users.ACCOUNTS_UNREADABLE_MESSAGE) }
                     }
                 }
                 if made != 1 {
                     return json_error(409, CONFLICT_MESSAGE)
+                }
+                let first_uid = try {
+                    sql"SELECT id FROM users WHERE username = $username".scalar<i64>()?
+                } catch {
+                    _ => fail http.Answered { answer: json_error(500, "Server error") }
+                }
+                audit_write(stored, env, ip, first_uid, username, "auth.register", "", "{\"admin\":true}")
+                if profile_name.len() > 0 {
+                    let profile_q = wrm.audit.json_str(profile_name)
+                    let mode_q = wrm.audit.json_str(mode_name)
+                    audit_write(stored, env, ip, first_uid, username, "access.install_profile_set", profile_name, "{\"access_mode\":${mode_q},\"profile\":${profile_q}}")
+                }
+                if level_name.len() > 0 {
+                    let level_q = wrm.audit.json_str(level_name)
+                    audit_write(stored, env, ip, first_uid, username, "security.level_changed", level_name, "{\"by\":\"first-run screen\",\"from\":\"home\",\"to\":${level_q}}")
                 }
             } else {
                 let taken = try {
